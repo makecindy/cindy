@@ -16,7 +16,7 @@ import {
   teammateFolderOfProjectPath,
 } from '@cindy/maker-shared/teammate-project';
 import { sessionTaskProjectDirectory } from '@cindy/maker-shared/worktree-paths';
-import { matchesTaskCreators } from '@/features/bots/botFollowScopes';
+import { isGroupChatTaskSession, matchesTaskCreators } from '@/features/bots/botFollowScopes';
 import type { TaskListMode } from '@/hooks/useTaskListMode';
 import type { Session } from '@/lib/ccAgent.types';
 import { isOrcaLeadSession } from '@/lib/orcaSessionIdentity';
@@ -50,6 +50,7 @@ type TaskContentFilters = Pick<UseSidebarFilterReturn, 'lastActivity' | 'creator
   tags?: FilterTags;
   hideIm?: boolean;
   hideTaskCreated?: boolean;
+  hideGroupChat?: boolean;
 };
 
 export interface SidebarDisplayFilterRules {
@@ -57,6 +58,7 @@ export interface SidebarDisplayFilterRules {
   hideAutomations: boolean;
   hideIm?: boolean;
   hideTaskCreated: boolean;
+  hideGroupChat?: boolean;
   creators: FilterCreators;
   projects: FilterProjects;
   tags?: FilterTags;
@@ -158,19 +160,20 @@ export function cutoffForLastActivity(
 
 export function filterSidebarTasks(
   sessions: Session[],
-  { hideAutomations, hideIm = false, hideTaskCreated = false, creators, lastActivity, tags }: TaskContentFilters,
+  { hideAutomations, hideIm = false, hideTaskCreated = false, hideGroupChat = false, creators, lastActivity, tags }: TaskContentFilters,
   creatorIndex: ReadonlyMap<string, ReadonlySet<string>>,
   now = Date.now(),
   attention?: SidebarTaskAttentionSignals,
 ): Session[] {
   const cutoff = cutoffForLastActivity(lastActivity, now);
   const matchesTags = tagFilterPredicate(tags);
-  if (!matchesTags && !hideAutomations && !hideIm && !hideTaskCreated && creators === 'all' && cutoff === null) return sessions;
+  if (!matchesTags && !hideAutomations && !hideIm && !hideTaskCreated && !hideGroupChat && creators === 'all' && cutoff === null) return sessions;
   return sessions.filter(session =>
     (!matchesTags || matchesTags(session))
     && (!hideAutomations || !isAutomationHiddenSidebarSession(session))
     && (!hideIm || !isImSidebarSession(session))
     && (!hideTaskCreated || !isTaskCreatedHiddenByFilter(session, attention))
+    && (!hideGroupChat || !isGroupChatTaskSession(session, creatorIndex))
     && (cutoff === null || sessionActivityMs(session) >= cutoff)
     && matchesTaskCreators(session, creators, creatorIndex));
 }
@@ -273,6 +276,7 @@ function isSessionHiddenWithPrepared(
   if (rules.hideAutomations && isAutomationHiddenSidebarSession(normalized)) return true;
   if (rules.hideIm && isImSidebarSession(normalized)) return true;
   if (rules.hideTaskCreated && isTaskCreatedHiddenByFilter(normalized, prepared.attention)) return true;
+  if (rules.hideGroupChat && isGroupChatTaskSession(normalized, taskCreatorIndex)) return true;
   if (cutoff !== null && sessionActivityMs(normalized) < cutoff) return true;
   if (!matchesTaskCreators(normalized, rules.creators, taskCreatorIndex)) return true;
   if (vendorPredicate && !vendorPredicate(normalized)) return true;

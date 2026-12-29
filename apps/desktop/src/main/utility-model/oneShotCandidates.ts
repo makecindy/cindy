@@ -12,6 +12,7 @@ import { ensureManagedOllamaReadyForSession } from '../local-model-runtime/prefl
 import { getUtilityModelChainProfiles } from './UtilityModelSelection.js';
 import { getEffectiveAuxiliaryModelChain } from './resolveAuxiliaryModelChain.js';
 import { reportAuxiliaryChainOutcome } from './auxiliaryChainOutcomeSink.js';
+import { remoteUtilityText } from './remoteUtilityText.js';
 import { createOneShotCandidates } from './oneShotCandidatesCore.js';
 import { getDesktopSelectableCatalog } from '../maker-host/createDesktopProviderService.js';
 import { acquireSubscriptionAccount, readLegacySubscriptionBelowReserve } from '../subscription-accounts/runtime.js';
@@ -64,6 +65,8 @@ const desktopOneShot = createOneShotCandidates({
   isAuxiliaryModelTemporarilyUnavailable,
   captureAuxiliaryHealthObserver,
   reportAuxiliaryChainOutcome: (...args) => reportAuxiliaryChainOutcome(...args),
+  requestRemoteText: (...args) => remoteUtilityText.request(...args),
+  captureRemoteRoute: (route) => remoteUtilityText.captureRoute(route),
 });
 type Instance = typeof desktopOneShot;
 export const captureAuxiliaryRoutes = desktopOneShot.captureAuxiliaryRoutes;

@@ -647,6 +647,40 @@ it('opens an empty new task when its editor unmounted before the first send was 
   }
 });
 
+it('clears an inline image new-task draft even if its editor unmounts while submission is in flight', async () => {
+  const key = remoteNewMakerDraftKey('draft-inline-spill');
+  const url = 'cindy-media://blobs/' + 'a'.repeat(64) + '.png';
+  const payload = 'YWFh'.repeat(3 * 1024 * 1024);
+  const inlineImage = {
+    id: 'inline-shot',
+    name: 'shot.png',
+    ext: '.png',
+    path: 'clipboard://paste',
+    mimeType: 'image/png',
+    size: payload.length * 0.75,
+    category: 'image' as const,
+    base64: payload,
+  };
+  const cacheImageFromBuffer = vi.fn(async () => ({ url }));
+  window.electronAPI = new Proxy(api, {
+    get: (target, name) => (name === 'cacheImageFromBuffer' ? cacheImageFromBuffer : Reflect.get(target, name)),
+  });
+  const input = <ChatInput {...props} sessionId={undefined} draftKey={key} deviceLinkDeviceId="draft-inline-spill" onSend={vi.fn()} />;
+  const view = render(input);
+  saveComposerDraft(key, { text: plainTextToTiptapDoc('First message'), attachments: [inlineImage] });
+  const submission = captureNewTaskDraftSubmission(key, () => true, () => clearDraftAndNotify(key, { reason: 'sent' }));
+  try {
+    view.unmount();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    submission.clearIfUnchanged();
+    expect(getComposerDraft(key)).toBeUndefined();
+  } finally {
+    submission.dispose();
+    cleanup();
+    clearDraft(key);
+  }
+});
+
 it('keeps the unconfirmed staging of the composing draft when its own input unmounts', async () => {
   const key = 'staging-ime-unmount-self';
   const owner = 'staging-ime-owner';
@@ -3366,6 +3400,82 @@ it.each([
   } finally {
     await act(async () => { reply.resolve(false); });
     view.unmount();
+    clearDraft(source);
+    clearDraft(next);
+  }
+});
+
+it.each([
+  { switchBack: false, newer: true },
+  { switchBack: false, newer: false },
+  { switchBack: true, newer: true },
+])('removes a spilled inline image after a restored send is accepted (switchBack=$switchBack, newer=$newer)', async ({ switchBack, newer }) => {
+  const source = 'deferred-directory-inline-source';
+  const next = 'deferred-directory-inline-next';
+  const url = 'cindy-media://blobs/' + 'b'.repeat(64) + '.png';
+  const payload = 'YWFh'.repeat(3 * 1024 * 1024);
+  const image = {
+    id: 'sent-image', name: 'sent.png', path: 'clipboard://sent-image',
+    mimeType: 'image/png', ext: '.png', size: payload.length * 0.75, category: 'image' as const, base64: payload,
+  };
+  const replacement = { ...image, id: 'new-image', path: 'clipboard://new-image', size: 1, base64: 'AQ==' };
+  const cacheImageFromBuffer = vi.fn(async () => ({ url }));
+  window.electronAPI = new Proxy(api, {
+    get: (target, name) => (name === 'cacheImageFromBuffer' ? cacheImageFromBuffer : Reflect.get(target, name)),
+  });
+  let accept: (() => void) | undefined;
+  const reply = Promise.withResolvers<boolean>();
+  const onSend = vi.fn<NonNullable<ComponentProps<typeof ChatInput>['onSend']>>(
+    (_text, _model, _effort, _permission, _files, _mentions, options) => {
+      accept = options?.onDeferredAccepted;
+      return reply.promise;
+    },
+  );
+  const inputProps = { ...companionProps(), onSend };
+  function Composer({ task }: { task: string }) {
+    const attachmentState = useAttachments(task, task);
+    return <ChatInput {...inputProps} sessionId={task} draftKey={task} attachmentState={attachmentState} />;
+  }
+  const lines = () => h.editor!.getText({ blockSeparator: '\n' }).split('\n').filter(Boolean);
+  const attachmentIds = () => (getComposerDraft(source)?.attachments ?? []).map(({ id }) => id);
+  saveComposerDraft(source, { text: plainTextToTiptapDoc('Plain message'), attachments: [image] });
+  const view = render(<Composer task={source} />);
+  try {
+    h.editor!.view.setProps({ handleScrollToSelection: () => true });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' })); });
+    await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+    if (newer) {
+      await act(async () => {
+        h.editor!.commands.setContent('Newer draft');
+        saveComposerDraft(source, { text: plainTextToTiptapDoc('Newer draft'), attachments: [replacement] });
+      });
+    }
+    await act(async () => { reply.resolve(false); });
+    expect(lines()).toEqual(newer ? ['Plain message', 'Newer draft'] : ['Plain message']);
+    expect(attachmentIds()).toEqual(newer ? [image.id, replacement.id] : [image.id]);
+
+    view.rerender(<Composer task={next} />);
+    await act(async () => { h.editor!.commands.setContent('Other task draft'); });
+    await waitFor(() => {
+      expect(cacheImageFromBuffer).toHaveBeenCalledOnce();
+      expect(getComposerDraft(source)?.attachments.find((file) => file.id === image.id)?.url).toBe(url);
+    });
+    if (switchBack) {
+      view.rerender(<Composer task={source} />);
+      await act(async () => {});
+    }
+    await act(async () => { accept!(); });
+    if (!switchBack) {
+      expect(h.editor!.getText()).toBe('Other task draft');
+      view.rerender(<Composer task={source} />);
+      await act(async () => {});
+    }
+    expect(lines()).toEqual(newer ? ['Newer draft'] : []);
+    expect(attachmentIds()).toEqual(newer ? [replacement.id] : []);
+  } finally {
+    await act(async () => { reply.resolve(false); });
+    view.unmount();
+    window.electronAPI = api;
     clearDraft(source);
     clearDraft(next);
   }

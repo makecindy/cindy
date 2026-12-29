@@ -18,6 +18,7 @@ import { useWallpaper, WallpaperContext, wallpaperRaisedFill, wallpaperReadingFi
 import { ProcessDisclosureViewport } from '@/session/useProcessDisclosureViewport';
 import { consumeRenderErrorBoundary } from '@/debug/renderErrorBoundary';
 import { hasActiveNativeModal, presentNativeActionMenu } from '@/session/nativeModalPresentation';
+import { RECONCILED_WATCHDOG_INTERVAL_MS, reconcileForegroundStateFromNative, resetAppForegroundStateForTests } from '@/platform/appForegroundState';
 import { ApiError } from '@/api/client';
 
 const testThemeContext = createContext('light');
@@ -49,6 +50,7 @@ const h = vi.hoisted(() => ({
   focused: true, themeMode: 'light', accountGeneration: 1,
   nativeMenus: true,
   appState: 'active',
+  windowSceneState: 'foregroundActive',
   appStateListeners: new Set<(state: string) => void>(),
   screenReader: false,
   reduceMotion: true,
@@ -134,7 +136,8 @@ vi.mock('@/session/SelectionMenuText', () => ({
       'data-style': JSON.stringify(Object.assign({}, ...[style].flat(Infinity).filter(Boolean))) }, children);
   },
 }));
-vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => null }));
+vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: (name: string) => name === 'CindyBackgroundWork'
+  ? { getForegroundState: async () => ({ appState: 'active', windowSceneState: h.windowSceneState }) } : null }));
 vi.mock('expo-file-system', () => ({ Directory: class {}, File: class {}, Paths: { cache: 'file:///test-cache' } }));
 vi.mock('expo-web-browser', () => ({ openBrowserAsync: vi.fn(async () => ({})) }));
 vi.mock('@/components/ChatReplyIcon', () => ({ ChatReplyIcon: () => null }));
@@ -720,6 +723,7 @@ beforeEach(() => {
   h.exported = []; h.pngExport.mockResolvedValue('encoded');
   h.uuid = 0; h.inputs = {}; h.teammateQuery = ''; h.teammates = { rows: [], loading: false, failed: false };
   h.appState = 'active'; h.appStateListeners.clear();
+  h.windowSceneState = 'foregroundActive';
   h.screenReader = false; h.reduceMotion = true; h.screenReaderListeners.forEach(listener => listener(false));
   h.platform.OS = 'ios'; h.focused = true; h.inputFocused = false; h.keyboardVisible = false; h.keyboardAvoidingView = null; h.headerBlur = []; h.headerFade = []; h.screenOptions = [];
   h.insets = { top: 59, bottom: 34, left: 0, right: 0 };
@@ -740,6 +744,7 @@ afterEach(async () => {
     root.unmount();
     for (const dismiss of h.informationalAlertDismissals.splice(0)) dismiss();
   });
+  resetAppForegroundStateForTests();
   vi.useRealTimers();
 });
 
@@ -3557,11 +3562,16 @@ describe('group settings', () => {
     expect(byId('botGroup.settings')).not.toBeNull();
   }
 
-  it.each(['ios', 'android'])('acknowledges visible personal mentions while preserving the draft and keeps offscreen or covered mentions unread (%s)', async platform => {
+  it.each([['ios', 'active'], ['android', 'active'], ['ios', 'iOS confirms foreground']])(
+    'acknowledges visible personal mentions while preserving the draft and keeps offscreen or covered mentions unread (%s, %s)', async (platform, state) => {
     vi.useFakeTimers();
     h.platform.OS = platform;
+    if (state !== 'active') {
+      h.appState = 'background';
+      expect(await reconcileForegroundStateFromNative('device-link-init', { force: true })).toBe(true);
+    }
     h.chat.server = true; h.chat.verified = true;
-    const room = 'personal-mention-draft-' + platform;
+    const room = 'personal-mention-draft-' + platform + (state === 'active' ? '' : '-reconciled');
     const first = message('qa-first-' + platform, 1, { authorName: 'Nana', authorBotId: 'nana', authorKind: 'user', isSelf: false, content: '@我 第一条' });
     const second = message('qa-second-' + platform, 2, { ...first, id: 'qa-second-' + platform, sequence: 2, createdAt: 2000, content: '@我 第二条' });
     let unread = [second, first].map(item => ({ messageId: item.id, sequence: String(item.sequence), authorName: 'Nana', text: item.content }));
@@ -3762,6 +3772,135 @@ describe('group settings', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
     expect(receipts.sort()).toEqual([original.id, later.id].sort());
     expect(byId('botGroup.mentionsUnreadDot')).toBeNull();
+  });
+
+  it('keeps paging past five history pages to locate an older unread personal mention', async () => {
+    vi.useFakeTimers();
+    h.platform.OS = 'ios';
+    h.chat.server = true; h.chat.verified = true;
+    const room = 'personal-mention-deep-history';
+    const original = message('deep-original', 1, { authorKind: 'user', isSelf: false, content: '@我 很早的提及' });
+    const latest = message('latest-msg', 700, { authorKind: 'user', isSelf: false, content: '最新消息' });
+    const mention = { messageId: original.id, sequence: String(original.sequence), authorName: 'Nana', text: original.content };
+    h.chat.act.mockImplementation(async () => ({ result: { mentions: [mention], hasMore: false } }));
+    let current = group({ id: room, serverBacked: true, supportsPersonalMask: true, messages: [latest], hasMoreBefore: true, plans: [], openPlan: null });
+    let pagesLoaded = 0;
+    h.chat.loadOlder = vi.fn(async () => {
+      pagesLoaded += 1;
+      const older = pagesLoaded === 6
+        ? [original]
+        : [message(`filler-${pagesLoaded}`, 700 - pagesLoaded * 100, { authorKind: 'user', isSelf: false, content: `历史消息 ${pagesLoaded}` })];
+      current = { ...current, messages: [...older, ...current.messages], hasMoreBefore: pagesLoaded < 6, updatedAt: current.updatedAt + 1 };
+      h.chat = { pending: [], ...h.chat, state: { kind: 'ready', group: current } };
+      root.render(el(testThemeContext.Provider, { value: h.themeMode },
+        el(BotGroupChatScreen, { drawerCoveringChat: false, deviceId: 'mac', deviceName: 'Mac', groupId: room, sessionEntry: h.sessionEntry })));
+    });
+    h.nativeMentionLayout = { id: original.id, contentY: 140, height: 60, viewportY: 100, viewportHeight: 400, offset: 0, contentLength: 800 };
+    h.alert.mockClear();
+    await render(current, 'ready', undefined, 'mac', room);
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 400 } } });
+      h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 800 }, layoutMeasurement: { height: 400 } } });
+    });
+    await click('botGroup.mentionsButton');
+    await click('botGroup.mention.' + original.id);
+    for (let step = 0; step < 6; step++) {
+      await act(async () => { await Promise.resolve(); });
+    }
+    expect(h.chat.loadOlder).toHaveBeenCalledTimes(6);
+    expect(h.alert).not.toHaveBeenCalled();
+    await act(async () => {
+      (byId('botGroup.row.' + original.id) as any).nativeLayout({ nativeEvent: { layout: { y: 140, height: 80 } } });
+      (byId('botGroup.original.' + original.id) as any).nativeLayout({ nativeEvent: { layout: { y: 0, height: 60 } } });
+    });
+    await act(async () => { await vi.advanceTimersToNextFrame(); });
+    expect(byId('botGroup.highlight.' + original.id)).not.toBeNull();
+  });
+
+  it('bounds consecutive stalled mention loads across pushes and resets the count on older history', async () => {
+    const mention = { messageId: 'old-mention', sequence: '1', authorName: 'Nana', text: '@我' };
+    h.chat.act.mockImplementation(async () => ({ result: { mentions: [mention], hasMore: false } }));
+    let finish!: () => void;
+    const loadOlder = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+    Object.assign(h.chat, { server: true, verified: true, loadingOlder: false, loadOlder });
+    let current = group({ id: 'mention-push', serverBacked: true, supportsPersonalMask: true,
+      messages: [message('latest', 700, {})], pageOldestSequence: 700, hasMoreBefore: true, plans: [], openPlan: null });
+    await render(current, 'ready', undefined, 'mac', current.id);
+    await click('botGroup.mentionsButton');
+    await click('botGroup.mention.old-mention');
+    for (let attempt = 1; attempt <= 10; attempt++) {
+      expect(loadOlder).toHaveBeenCalledTimes(attempt);
+      current = attempt === 5
+        ? { ...current, pageOldestSequence: 600, messages: [message('older', 600, {}), ...current.messages] }
+        : { ...current, messages: [...current.messages, message('push-' + attempt, 700 + attempt, {})] };
+      await render(current, 'ready', undefined, 'mac', current.id);
+      await act(async () => { finish(); });
+    }
+    expect(loadOlder).toHaveBeenCalledTimes(10);
+    expect(h.alert.mock.lastCall?.[0]).toBe('groupChat.quote.unavailable');
+  });
+
+  it('waits for an in-flight older load before paging for an unread personal mention', async () => {
+    h.platform.OS = 'ios';
+    h.chat.server = true; h.chat.verified = true;
+    const room = 'personal-mention-inflight';
+    const original = message('old-mention', 1, { authorKind: 'user', isSelf: false, content: '@我 等待翻页' });
+    const latest = message('latest-msg', 700, { authorKind: 'user', isSelf: false, content: '最新消息' });
+    const mention = { messageId: original.id, sequence: '1', authorName: 'Nana', text: original.content };
+    h.chat.act.mockImplementation(async () => ({ result: { mentions: [mention], hasMore: false } }));
+    const base = group({ id: room, serverBacked: true, supportsPersonalMask: true, messages: [latest], hasMoreBefore: true, plans: [], openPlan: null });
+    h.chat.loadingOlder = true;
+    h.chat.loadOlder = vi.fn(() => new Promise<void>(() => {}));
+    h.alert.mockClear();
+    await render(base, 'ready', undefined, 'mac', room);
+    await click('botGroup.mentionsButton');
+    await click('botGroup.mention.' + original.id);
+    expect(h.chat.loadOlder).not.toHaveBeenCalled();
+    h.chat.loadingOlder = false;
+    await render({ ...base, updatedAt: base.updatedAt + 1 }, 'ready', undefined, 'mac', room);
+    expect(h.chat.loadOlder).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops a missing mention jump when the latest page is exhausted in a merged unread window', async () => {
+    const rows = (start: number, count: number) => Array.from({ length: count }, (_, i) =>
+      message('msg' + (start + i), start + i, { serverSequence: String(start + i) }));
+    const mention = { messageId: 'gone', sequence: '1', authorName: 'Nana', text: '@我' };
+    h.chat.act.mockImplementation(async () => ({ result: { mentions: [mention], hasMore: false } }));
+    const loadOlder = vi.fn(() => new Promise<void>(() => {}));
+    Object.assign(h.chat, { server: true, verified: true, loadingOlder: true, loadOlder, markRead: vi.fn(),
+      threadMeta: { shares: {}, readSeq: '6' },
+      loadReadingPage: vi.fn().mockResolvedValue({ messages: rows(7, 50), plans: [], next: '56' }) });
+    const base = group({ id: 'merged-mention', serverBacked: true, supportsPersonalMask: true, messages: rows(37, 100), hasMoreBefore: true, pageOldestSequence: 37 });
+    await render(base, 'ready', undefined, 'mac', 'merged-mention');
+    expect(byId('botGroup.row.msg7')).not.toBeNull();
+    expect(byId('botGroup.row.msg136')).not.toBeNull();
+    await click('botGroup.mentionsButton');
+    await click('botGroup.mention.gone');
+    h.chat.loadingOlder = false;
+    await render({ ...base, hasMoreBefore: false }, 'ready', undefined, 'mac', 'merged-mention');
+    expect(loadOlder).not.toHaveBeenCalled();
+    expect(h.alert.mock.lastCall?.[0]).toBe('groupChat.quote.unavailable');
+  });
+
+  it('still caps non-mention quote jumps at five history pages', async () => {
+    h.platform.OS = 'ios';
+    h.chat.server = true; h.chat.verified = true;
+    const room = 'quote-jump-five-page-cap';
+    const quoteReply = message('quote-reply', 700, {
+      authorKind: 'user', isSelf: false, content: '回复旧消息',
+      quote: { messageId: 'missing-quote-target', sequence: 1, authorName: 'Nana', authorKind: 'user', excerpt: '很早的引用原文', attachmentCount: 0, attachmentName: null },
+    });
+    const base = group({ id: room, serverBacked: true, supportsPersonalMask: true, messages: [quoteReply], hasMoreBefore: true, plans: [], openPlan: null });
+    h.chat.loadingOlder = false;
+    h.chat.loadOlder = vi.fn(async () => {});
+    h.alert.mockClear();
+    await render(base, 'ready', undefined, 'mac', room);
+    await click('botGroup.quote');
+    for (let step = 0; step < 6; step++) {
+      await act(async () => { await Promise.resolve(); });
+    }
+    expect(h.chat.loadOlder).toHaveBeenCalledTimes(5);
+    expect(h.alert.mock.lastCall?.slice(0, 1)).toEqual(['groupChat.quote.unavailable']);
   });
 
   it('dismisses a mention sheet when its group loses focus or changes without marking the mention read', async () => {
@@ -4808,6 +4947,65 @@ describe('direct server group presentation', () => {
   });
 });
 
+
+it('acknowledges the measured group tail when iOS confirms foreground', async () => {
+  h.appState = 'background';
+  h.chat.server = true;
+  h.chat.markRead = vi.fn(async () => {});
+  await render(group({ messages: [message('incoming', 12, { authorKind: 'user', isSelf: false })], plans: [], openPlan: null }));
+  await act(async () => {
+    h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+    h.scroll.onContentSizeChange(400, 400);
+  });
+  expect(h.chat.markRead).not.toHaveBeenCalled();
+  await act(async () => {
+    expect(await reconcileForegroundStateFromNative('device-link-init', { force: true })).toBe(true);
+  });
+  expect(h.chat.markRead).toHaveBeenLastCalledWith(['incoming']);
+  await act(async () => { h.appStateListeners.forEach(listener => listener('background')); });
+  h.chat.markRead.mockClear();
+  await act(async () => { h.scroll.onContentSizeChange(400, 400); });
+  expect(h.chat.markRead).not.toHaveBeenCalled();
+});
+
+it('pauses tail reads and restarts mention dwell when only the reconciled iOS scene becomes inactive', async () => {
+  vi.useFakeTimers();
+  h.appState = 'background';
+  expect(await reconcileForegroundStateFromNative('device-link-init', { force: true })).toBe(true);
+  h.chat.server = true; h.chat.verified = true;
+  h.chat.markRead = vi.fn(async () => {});
+  const incoming = message('scene-mention', 1, { authorKind: 'user', isSelf: false, content: '@我' });
+  const readIds: string[] = [];
+  h.chat.act.mockImplementation(async (_action: string, input?: { readIds?: string[] }) => {
+    if (input?.readIds) readIds.push(...input.readIds);
+    const mentions = readIds.length ? [] : [{ messageId: incoming.id, sequence: '1', authorName: 'Nana', text: incoming.content }];
+    return { result: { mentions, hasMore: false } };
+  });
+  const room = 'scene-visibility';
+  await render(group({ id: room, serverBacked: true, supportsPersonalMask: true, messages: [incoming],
+    hasMoreBefore: false, plans: [], openPlan: null }), 'ready', undefined, 'mac', room);
+  const advance = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  await advance(RECONCILED_WATCHDOG_INTERVAL_MS - 400);
+  await act(async () => {
+    h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+    (byId('botGroup.row.scene-mention') as any).nativeLayout({ nativeEvent: { layout: { y: 150, height: 100 } } });
+    (byId('botGroup.original.scene-mention') as any).nativeLayout({ nativeEvent: { layout: { y: 10, height: 60 } } });
+  });
+  h.windowSceneState = 'foregroundInactive';
+  await advance(400);
+  h.chat.markRead.mockClear();
+  await act(async () => { h.scroll.onContentSizeChange(400, 400); });
+  await advance(800);
+  expect.soft(h.chat.markRead).not.toHaveBeenCalled();
+  expect(readIds).toEqual([]);
+  h.windowSceneState = 'foregroundActive';
+  await advance(RECONCILED_WATCHDOG_INTERVAL_MS - 800);
+  expect(h.chat.markRead).toHaveBeenLastCalledWith([incoming.id]);
+  await advance(799);
+  expect(readIds).toEqual([]);
+  await advance(1);
+  expect(readIds).toEqual([incoming.id]);
+});
 
 it.each([true, false])('acknowledges other humans at the measured visible tail (direct: %s)', async server => {
   h.chat.server = server;

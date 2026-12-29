@@ -103,6 +103,8 @@ const SIDEBAR_CONTENT_FILTER_KEY_FRAGMENTS = [
   'cc-agent.sidebar.filter.inbox.hideIm',
   'cc-agent.sidebar.filter.hideTaskCreated',
   'cc-agent.sidebar.filter.inbox.hideTaskCreated',
+  'cc-agent.sidebar.filter.hideGroupChat',
+  'cc-agent.sidebar.filter.inbox.hideGroupChat',
   'cc-agent.sidebar.filter.hideEmptyProjects',
 ] as const;
 
@@ -581,6 +583,25 @@ export function persistHideTaskCreated(hide: boolean, mode: TaskListMode): void 
   }
 }
 
+export const HIDE_GROUP_CHAT_KEYS: Record<TaskListMode, string> = {
+  tasks: 'cc-agent.sidebar.filter.hideGroupChat',
+  inbox: 'cc-agent.sidebar.filter.inbox.hideGroupChat',
+};
+
+export function loadHideGroupChat(mode: TaskListMode): boolean {
+  try { return safeStorage()?.getItem(HIDE_GROUP_CHAT_KEYS[mode]) === 'true'; } catch { return false; }
+}
+
+export function persistHideGroupChat(hide: boolean, mode: TaskListMode): void {
+  try {
+    if (hide) safeStorage()?.setItem(HIDE_GROUP_CHAT_KEYS[mode], 'true');
+    else safeStorage()?.removeItem(HIDE_GROUP_CHAT_KEYS[mode]);
+    notifySidebarFilterChange();
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to persist group-chat hide filter:', err);
+  }
+}
+
 export function pluginSourcesStorageKey(ownerId: string | null, mode: TaskListMode): string {
   return JSON.stringify([PLUGIN_SOURCES_KEY, ownerId, mode]);
 }
@@ -654,11 +675,13 @@ export function sidebarHideCount(filter: ProjectRowScope & {
   hideAutomations: boolean;
   hideIm?: boolean;
   hideTaskCreated?: boolean;
+  hideGroupChat?: boolean;
   hideEmptyProjects?: boolean;
 }, mode: TaskListMode = 'tasks'): number {
   return (filter.hideAutomations ? 1 : 0)
     + (filter.hideIm ? 1 : 0)
     + (filter.hideTaskCreated ? 1 : 0)
+    + (filter.hideGroupChat ? 1 : 0)
     + (filter.hideEmptyProjects && canHideEmptyProjects(filter, mode) ? 1 : 0)
     + (filter.creators === 'none' ? 1 : 0);
 }
@@ -673,6 +696,7 @@ export function sidebarContentFilterCount(filter: ProjectRowScope & {
   hideIm?: boolean;
   pluginSources?: import('@cindy/maker-shared/mcp-apps').PluginSessionFilter;
   hideTaskCreated?: boolean;
+  hideGroupChat?: boolean;
   hideEmptyProjects?: boolean;
 }, mode: TaskListMode = 'tasks'): number {
   return sidebarNarrowFilterCount(filter) + sidebarHideCount(filter, mode);
