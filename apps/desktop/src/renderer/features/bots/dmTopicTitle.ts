@@ -273,6 +273,16 @@ export function useConfirmedDmTopicTitle(sessionId: string | null | undefined, d
   return useTitle(getConfirmedDmTopicTitle, sessionId, deviceId);
 }
 
+export function warmDmTopicTitle(sessionId: string, deviceId?: string): Promise<string | undefined> {
+  startDmTopicTitleSync();
+  const entry = entryFor(sessionId, deviceId);
+  if (entry.title !== undefined && !entry.readAgain) return Promise.resolve(entry.title);
+  return readTitle(entry).then(() => {
+    releaseEntries([entry]);
+    return entry.title;
+  });
+}
+
 export function applyReadDmTopicTitles(topics: readonly { sessionId: string; title: string }[], deviceId: string): void {
   for (const topic of topics) {
     const entry = entries.get(entryKey(topic.sessionId, deviceId));

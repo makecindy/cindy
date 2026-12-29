@@ -500,7 +500,6 @@ export async function readBotProfileProjection(
         {
           id: row.id,
           title: row.title,
-          ...(row.titleSource ? { titleSource: row.titleSource } : {}),
           kind:
             link.role === 'canonical'
               ? 'chat'

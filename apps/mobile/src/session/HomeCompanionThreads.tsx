@@ -39,7 +39,7 @@ function CompanionTopicRow({ deviceId, thread, active, refreshKey, onOpen }: Com
   return (
     <TopicRenameMenu deviceId={deviceId} session={session} writable={ready && active && query.online}
       testID={`home.teammateThread.menu.${thread.sessionId}`}>
-      {({ title: topicTitle, onLongPress }) => {
+      {({ title: topicTitle, saving, onLongPress }) => {
         const title = topicTitle || t('groupChat.thread.title');
         const label = pending ? t('devices.resources.loading') : ready ? title : t('devices.resources.retry');
         return (
@@ -50,7 +50,7 @@ function CompanionTopicRow({ deviceId, thread, active, refreshKey, onOpen }: Com
             onPress={() => ready ? onOpen({
               ...session,
               title: topicTitle ?? session.title,
-              ...(topicTitle ? { titleSource: session.titleSource === 'auto' ? 'auto' : 'user' } : {}),
+              ...(saving ? { titleSource: 'user' as const } : {}),
             }, thread) : query.refresh()}
             onLongPress={onLongPress}
             style={styles.nestedRow}

@@ -82,7 +82,7 @@ const PROFILE_RESULT_FIELDS = {
   'result[].capabilities.modelChain[]': MODEL_ROUTE_FIELDS,
   'result[].capabilities.modelChainOverride[]': MODEL_ROUTE_FIELDS,
   'result[].sessions[]': {
-    id: 'required', title: 'required', titleSource: 'optional', kind: 'required', updatedAt: 'required', status: 'required',
+    id: 'required', title: 'required', kind: 'required', updatedAt: 'required', status: 'required',
     role: 'required', groupId: 'optional', threadRoot: 'optional', profileVersion: 'required', runtimeSnapshot: 'optional',
   } satisfies WireFields<Session>,
   'result[].sessions[].threadRoot': {

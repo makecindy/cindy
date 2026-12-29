@@ -18,7 +18,7 @@ export function TopicRenameMenu({ deviceId, session, writable, testID, children 
   session: RemoteSession | null;
   writable: boolean;
   testID?: string;
-  children: (bind: { title: string | undefined; onLongPress?: () => void }) => ReactNode;
+  children: (bind: { title: string | undefined; saving: boolean; onLongPress?: () => void }) => ReactNode;
 }) {
   const { t } = useTranslation();
   const { invoke } = useDeviceLinkActions();
@@ -64,7 +64,7 @@ export function TopicRenameMenu({ deviceId, session, writable, testID, children 
         setEditing(target);
       },
     }}>
-      {({ onLongPress }) => children({ title, onLongPress })}
+      {({ onLongPress }) => children({ title, saving: saving !== null, onLongPress })}
     </RowActionContextMenu>
     <MountOnFirstOpen open={editing !== null}>{() => <RenameSessionModal
       title={t('groupChat.thread.renameTopicTitle')}

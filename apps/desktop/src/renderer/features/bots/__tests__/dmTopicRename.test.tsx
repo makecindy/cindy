@@ -608,9 +608,14 @@ describe('the topic list', () => {
   it('keeps New Maker on the list and reopened tab after a manual rename while still treating an unrenamed default draft as unnamed', async () => {
     h.rootMessage = '请帮我整理周末计划';
     const renamedRow = { ...topic('a', '请帮我整理周末计划', 1000) };
-    const unnamedDraft = { ...topic('d', 'New Maker', 500), titleSource: 'default' as const };
+    const unnamedDraft = { ...topic('d', 'New Maker', 500) };
     h.profiles = [{ id: 'bot', sessions: [renamedRow, unnamedDraft] }];
     h.getProfile.mockResolvedValue({ id: 'bot', sessions: [renamedRow, unnamedDraft] });
+    h.get.mockImplementation(async (id: string) => (
+      id === 'a'
+        ? { id, title: '请帮我整理周末计划', titleSource: 'auto' }
+        : { id, title: 'New Maker', titleSource: 'default' }
+    ));
     h.update.mockImplementation(async (id: string, patch: object) => ({ id, titleSource: 'user', ...patch }));
     const view = render(list());
     fireEvent.click(screen.getByText('Topics'));
@@ -627,7 +632,7 @@ describe('the topic list', () => {
     view.unmount();
 
     setDataOwnerGeneration(`cold-${++owner}`);
-    const persistedRenamed = { ...renamedRow, title: 'New Maker', titleSource: 'user' as const };
+    const persistedRenamed = { ...renamedRow, title: 'New Maker' };
     h.profiles = [{ id: 'bot', sessions: [persistedRenamed] }];
     h.getProfile.mockResolvedValue({ id: 'bot', sessions: [persistedRenamed] });
     h.get.mockImplementation(async (id: string) => (
@@ -636,11 +641,16 @@ describe('the topic list', () => {
         : { id, title: 'New Maker', titleSource: 'default' }
     ));
 
+    const reopenedFromMessage = render(list());
+    await settle();
+    fireEvent.click(screen.getByText('Open from message'));
+    expect(h.openTab).toHaveBeenLastCalledWith(expect.objectContaining({ threadSessionId: 'a', title: 'New Maker' }));
+    reopenedFromMessage.unmount();
+
+    setDataOwnerGeneration(`cold-${++owner}`);
     const reopenedList = render(list());
     fireEvent.click(screen.getByText('Topics'));
     fireEvent.click(await screen.findByText('New Maker'));
-    expect(h.openTab).toHaveBeenLastCalledWith(expect.objectContaining({ threadSessionId: 'a', title: 'New Maker' }));
-    fireEvent.click(screen.getByText('Open from message'));
     expect(h.openTab).toHaveBeenLastCalledWith(expect.objectContaining({ threadSessionId: 'a', title: 'New Maker' }));
     reopenedList.unmount();
 
