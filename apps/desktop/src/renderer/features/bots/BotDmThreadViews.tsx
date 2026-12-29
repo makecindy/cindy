@@ -20,6 +20,7 @@ import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import type { ComposerBotMention } from '@/lib/fileTypes';
 import type { Message } from '@/lib/ccAgent.types';
 import type { BotChatIdentity } from './BotSessionContentHeader';
+import { useDmTopicTitle } from './dmTopicTitle';
 import { hasBlockingEscapeOverlay, isPlainUnconsumedEscape } from '@/features/right-sidebar/plugins/web-browser/lib/browserCommentEscape';
 import { ThreadPanel, ThreadPanelRoot } from './ThreadPanel';
 import type { ThreadPanelResize } from './useThreadPanelResize';
@@ -103,6 +104,7 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
   const { root, status: rootStatus, retry: retryRoot } = useRootMessage(rootSessionId, rootClientId, visible, deviceId);
   const panelRef = useRef<HTMLElement>(null);
   const threadSessionId = state.kind === 'ready' ? state.sessionId : null;
+  const title = useDmTopicTitle(threadSessionId, deviceId);
   const jump = useMemo(() => threadSessionId && focusMessageId ? {
     kind: 'conversation-search' as const, sessionId: threadSessionId,
     messageId: focusMessageId, messageIdKind: 'clientId' as const, messageClientId: focusMessageId,
@@ -211,7 +213,7 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
       )}
   </ThreadPanelRoot>;
   return (
-    <ThreadPanel embedded={embedded} panelRef={panelRef} rootClientId={rootClientId} onClose={onClose} resize={resize}>
+    <ThreadPanel title={title} embedded={embedded} panelRef={panelRef} rootClientId={rootClientId} onClose={onClose} resize={resize}>
       <div className="flex min-h-0 flex-1 flex-col">
         {state.kind === 'ready' ? (
           <CCAgentSessionView

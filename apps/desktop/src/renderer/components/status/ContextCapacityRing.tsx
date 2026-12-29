@@ -5,6 +5,7 @@ import { useCodexContextWindow } from '@/hooks/useCodexContextWindow';
 import { getModelsForVendor } from '@/lib/modelDefinitions';
 import { resolveDisplayContextWindow } from '@/lib/contextWindow';
 import { CODEX_MAX_COMPACTION_PCT, codexAutoCompactCeiling } from '../../../shared/modelContextLimit';
+import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { resolveRouteContextWindowBounds } from '../../../shared/sessionContextWindow';
 import { ContextWindowBudgetChip } from './ContextWindowBudgetChip';
 import { ContextBreakdownSection } from './ContextBreakdownSection';
@@ -69,7 +70,11 @@ export function ContextCapacityRing(props: ContextCapacityRingProps) {
   const executionModelWindow = useMemo(() => {
     if (!agentDeviceId || !providers || reportedOnly || vendorKey === 'codex') return undefined;
     return resolveRouteContextWindowBounds(
-      providers, vendorKey === 'cc' ? 'claude-code' : vendorKey, providerId, model, 'remote',
+      providers,
+      vendorKey === 'cc' ? 'claude-code' : vendorKey,
+      providerId,
+      model,
+      isProviderShareAgentDeviceId(agentDeviceId) ? 'share' : 'remote',
     )?.defaultWindow;
   }, [agentDeviceId, providers, reportedOnly, vendorKey, providerId, model]);
   const renderContent = (sharedWindow: number | null) => {
@@ -89,6 +94,7 @@ export function ContextCapacityRing(props: ContextCapacityRingProps) {
   if (sessionId && !reportedOnly) {
     return (
       <ContextWindowBudgetChip
+        visible={visible}
         sessionId={sessionId}
         contextTokens={contextTokens}
         model={model}

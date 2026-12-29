@@ -22,7 +22,7 @@ import type { CompanionImportApi, CompanionImportSelection } from '@cindy/maker-
 import { createTaskMigrationBridge } from './taskMigration';
 import type { PluginModelSelection } from '@cindy/device-link';
 import type { WorktreeRecycleAction, WorktreeRecycleStatus } from '../shared/worktreeRecycle';
-import type { ConfirmedGhostUninstall, GhostControlPointCandidate, GhostControlPointInfo, GhostPickerModel, GhostStartTaskPointData, GhostStartTaskRouteResult } from '../shared/ghost';
+import type { ConfirmedGhostUninstall, GhostControlPointCandidate, GhostControlPointInfo, GhostPickerModel, GhostUnreadEntry, GhostStartTaskPointData, GhostStartTaskRouteResult } from '../shared/ghost';
 import {
   SETUP_MIGRATION_IPC,
   type SetupMigrationApi,
@@ -656,6 +656,7 @@ const fanOutRsbBrowserCommand = createIpcFanOut('rsb:browser-command');
 const fanOutRsbBrowserBridgePin = createIpcFanOut('rsb-browser-bridge:pin');
 const fanOutRsbBrowserBridgeUnpin = createIpcFanOut('rsb-browser-bridge:unpin');
 const fanOutRsbBrowserBridgeResourceEvent = createIpcFanOut('rsb-browser-bridge:resource-event');
+const fanOutRsbBrowserBridgeAutomationFeedback = createIpcFanOut('rsb-browser-bridge:automation-feedback');
 const fanOutProcessMonitorSample = createIpcFanOut(PROCESS_MONITOR_SAMPLE_CHANNEL);
 const fanOutRsbBrowserBridgeTabOpRequest = createIpcFanOut('rsb-browser-bridge:tab-op-request');
 const fanOutGitContextChanged = createIpcFanOut('git-context:changed');
@@ -1509,16 +1510,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
     markUsed: (id: string): Promise<{ ids: string[] }> =>
       ipcRenderer.invoke('ghosts:mark-used', id),
-    unreadSync: (): { entries: { ghostId: string; summary?: string; at: number }[] } => {
+    unreadSync: (): { entries: GhostUnreadEntry[] } => {
       try {
         const result = ipcRenderer.sendSync('ghosts:unread') as { entries?: unknown } | null;
         if (!Array.isArray(result?.entries)) return { entries: [] };
-        const entries: { ghostId: string; summary?: string; at: number }[] = [];
+        const entries: GhostUnreadEntry[] = [];
         for (const raw of result.entries) {
           if (typeof raw !== 'object' || raw === null) continue;
-          const { ghostId, summary, at } = raw as Record<string, unknown>;
+          const { ghostId, summary, needsAction, at } = raw as Record<string, unknown>;
           if (typeof ghostId !== 'string' || typeof at !== 'number') continue;
-          entries.push({ ghostId, ...(typeof summary === 'string' ? { summary } : {}), at });
+          entries.push({
+            ghostId,
+            ...(typeof summary === 'string' ? { summary } : {}),
+            ...(needsAction === true ? { needsAction: true } : {}),
+            at,
+          });
         }
         return { entries };
       } catch {
@@ -4954,6 +4960,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
   engineRoot: {
     source: (kind: 'claude-code' | 'codex', action: 'get' | 'choose' | 'reset'): Promise<{ path: string; invalid: boolean }> =>
       ipcRenderer.invoke('engine-root:source', kind, action),
+    managedCli: (
+      kind: 'claude-code' | 'codex',
+      action: 'get' | 'uninstall' | 'install',
+    ): Promise<{
+      disabled: boolean;
+      lockedByEnv: boolean;
+      cleanupIncomplete?: boolean;
+      hasResidualFiles?: boolean;
+    }> =>
+      ipcRenderer.invoke('engine-root:managed-cli', kind, action),
     get: (): Promise<string> => ipcRenderer.invoke('engine-root:get'),
     choose: (): Promise<string> => ipcRenderer.invoke('engine-root:choose'),
     reset: (): Promise<string> => ipcRenderer.invoke('engine-root:reset'),
@@ -6037,6 +6053,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     discardFile: (params: {
       sessionId: string;
       targets: ReviewFileTarget[];
+      expectedRepoRoot?: string | null;
+      ignoreWhitespace?: boolean;
     }): Promise<ReviewStageOperationResult> =>
       ipcRenderer.invoke('git-review:discard-file', params),
     stageHunk: (params: ReviewHunkOperationRequest): Promise<ReviewStageOperationResult> =>
@@ -6056,6 +6074,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     discardAll: (params: {
       sessionId: string;
       targets: ReviewFileTarget[];
+      expectedRepoRoot?: string | null;
+      ignoreWhitespace?: boolean;
     }): Promise<ReviewStageOperationResult> => ipcRenderer.invoke('git-review:discard-all', params),
     commit: (params: ReviewCommitRequest): Promise<ReviewCommitResult> =>
       ipcRenderer.invoke('git-review:commit', params),
@@ -6678,6 +6698,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('local-db:session-import:cancel', { requestId }),
       relocate: (sessionId: string, workingDir: string): Promise<unknown> =>
         ipcRenderer.invoke('local-db:session-import:relocate', { sessionId, workingDir }),
+      listOriginal: (request: { providerId: string; cwd?: string }): Promise<unknown> =>
+        ipcRenderer.invoke('local-db:session-import:list-original', request),
+      openOriginal: (request: { providerId: string; id: string }): Promise<unknown> =>
+        ipcRenderer.invoke('local-db:session-import:open-original', request),
       onProgress: (cb: (view: unknown) => void) => fanOutSessionImportProgress(cb as IpcCallback),
     },
     sessionShare: {
@@ -6848,6 +6872,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('rsb-browser-bridge:force-kill', input),
     onResourceEvent: (cb: (event: unknown) => void) =>
       fanOutRsbBrowserBridgeResourceEvent(cb as IpcCallback),
+    onAutomationFeedback: (cb: (event: unknown) => void) =>
+      fanOutRsbBrowserBridgeAutomationFeedback(cb as IpcCallback),
   },
 
   processMonitor: {
