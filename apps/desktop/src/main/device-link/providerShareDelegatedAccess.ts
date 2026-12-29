@@ -476,12 +476,14 @@ export function delegatedProviderShareLeases(): Array<{ peer: string; sessionId:
   return [...leases].flatMap(([peer, tasks]) => [...tasks].map(([sessionId, lease]) => ({ peer, sessionId, lease })));
 }
 
-export function revokeStandbyReshares(match: (controller: string) => boolean, key?: string): Set<string> {
-  const revoked = new Set<string>();
+export function revokeStandbyReshares(match: (controller: string) => boolean, key?: string): Map<string, Set<string>> {
+  const revoked = new Map<string, Set<string>>();
   for (const { peer, sessionId, lease } of delegatedProviderShareLeases()) {
     if (!lease.reshare || (key !== undefined && key !== lease.reshare.key) || !match(lease.reshare.upstream)) continue;
     invalidateProviderShareDelegation(peer, sessionId, lease.nonce);
-    revoked.add(peer);
+    const sessions = revoked.get(peer) ?? new Set<string>();
+    sessions.add(sessionId);
+    revoked.set(peer, sessions);
   }
   return revoked;
 }

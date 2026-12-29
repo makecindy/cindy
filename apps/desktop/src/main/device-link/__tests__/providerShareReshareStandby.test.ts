@@ -52,13 +52,14 @@ vi.mock('../providerShareApi.js', () => ({
 }));
 vi.mock('../../maker-host/subscription-fast-policy.js', () => ({ notifySubscriptionFastPolicyChanged: async () => {} }));
 vi.mock('../providerShareHost.js', () => ({
-  ownedProviderShareGuestAccess: (peer: string) => f.owned && peer === upstream ? { providerId: 'local' } : null,
-  getProviderShareHostLoadedSnapshot: () => [{ shareId: 'upstream', members: [{
+  ownedProviderShareGuestAccess: (peer: string) => f.owned && [upstream, otherUpstream].includes(peer) ? { providerId: 'local' } : null,
+  getProviderShareHostLoadedSnapshot: () => ['upstream', 'other'].map(shareId => ({ shareId, members: [{
     memberId: 'pool-member', status: f.member, joinedAt: new Date(f.joinedAt).toISOString(),
-  }] }],
+  }] })),
 }));
 
 const upstream = providerShareGuestPeer('upstream', 'pool-member', 'pool-pc');
+const otherUpstream = providerShareGuestPeer('other', 'pool-member', 'pool-pc');
 const downstream = providerShareGuestPeer('pool', 'visitor', 'guest');
 const approval = { shareId: 'upstream', memberId: 'pool-member', deviceId: 'pool-pc', key: reshareKeyFor('pool', 'visitor'),
   state: 'approved', requestedAt: 1500 };
@@ -70,15 +71,19 @@ beforeEach(() => {
   f.revoked = [];
   f.approvals.mockReset().mockReturnValue([approval]);
   f.receive.mockReset();
-  f.request.mockReset().mockResolvedValue({
+  f.request.mockReset().mockResolvedValue(preparation());
+});
+
+function preparation() {
+  return {
     joinedAt: 2000, ownerDeviceId: 'pool-pc', groupProviderId: 'group', allowFast: true, revision: 5,
     assignments: [{
       shareId: 'pool', memberId: 'visitor', guestDeviceId: 'guest', executorDeviceId: 'executor',
       providerId: 'local', sessionId: 'task', model: 'allowed', kind: 'codex', generation: 'lease', expiresAt: Date.now() + 60_000,
       reshare: { shareId: 'upstream', memberId: 'pool-member', joinedAt: 1000 },
     }],
-  });
-});
+  };
+}
 
 it('accepts only the approved model, agent and session and attributes both sides of the share', async () => {
   await prepareShareAvailability(downstream);
@@ -95,7 +100,7 @@ it('accepts only the approved model, agent and session and attributes both sides
   await capture.mock.calls[0][0]();
   expect(f.request.mock.calls.map(([, action]) => action)).toEqual(['prepare', 'accept', 'accept', 'complete']);
   expect(revokeStandbyReshares(peer => peer === upstream, 'unrelated').size).toBe(0);
-  expect(revokeStandbyReshares(peer => peer === upstream, approval.key)).toEqual(new Set([downstream]));
+  expect(revokeStandbyReshares(peer => peer === upstream, approval.key)).toEqual(new Map([[downstream, new Set(['task'])]]));
   expect(delegatedProviderShareGuestAccess(downstream)).toBeNull();
   expect(delegatedProviderShareReceiptAuthority(downstream, 'task')).toMatchObject({ upstream, availability: true });
 });
@@ -121,10 +126,10 @@ it.each(['withdrawn', 'old approval', 'different recipient', 'paused', 'rejoined
   },
 );
 
-it('opens the guest session and delivers a turn to the assigned executor only while approval holds', async () => {
+it('keeps a concurrent guest session running when only the other upstream share is revoked', async () => {
   const root = await mkdtemp(join(tmpdir(), 'cindy-reshare-'));
   const send = vi.fn(async () => {});
-  const stopped = Promise.withResolvers<void>();
+  const stops: Array<() => void> = [];
   const host = createRemoteAgentHost({
     runsRoot: root, isAgentAvailable: () => true, checkHostedReserve: async () => 'ok',
     captureOwner: () => 'executor', isOwnerCurrent: scope => scope === 'executor',
@@ -141,17 +146,20 @@ it('opens the guest session and delivers a turn to the assigned executor only wh
       beginDelegatedTurn: beginShareAvailabilityTurn, allocate: async () => null, status: () => {},
       release: async () => {}, switch: async () => ({}), usage: () => {}, delegate: async () => false, forget: () => true,
     },
-    startHosted: async input => ({
-      id: 'sdk', agentKind: input.kind, model: input.options.model, send, steer: async () => {}, setModel: async () => {},
-      events: async function* () { await stopped.promise; }, abort: async () => {}, close: async () => { stopped.resolve(); },
-      getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }), setInteractionResolver() {},
-    }),
+    startHosted: async input => {
+      const stopped = Promise.withResolvers<void>();
+      stops.push(stopped.resolve);
+      return {
+        id: randomUUID(), agentKind: input.kind, model: input.options.model, send, steer: async () => {}, setModel: async () => {},
+        events: async function* () { await stopped.promise; }, abort: async () => {}, close: async () => { stopped.resolve(); },
+        getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }), setInteractionResolver() {},
+      };
+    },
   });
-  try {
-    await prepareShareAvailability(downstream);
+  async function open(sessionId: string) {
     const runId = randomUUID();
     await host.handle(downstream, { op: 'open', runId, agentKind: 'codex', payload: { json: {
-      sessionId: 'task', virtualWorkspace: true, options: { model: 'allowed', providerId: 'group' },
+      sessionId, virtualWorkspace: true, options: { model: 'allowed', providerId: 'group' },
       workspace: { workingDir: '/guest/project', platform: 'linux', shell: 'bash' },
       projectFiles: [], ancestorFiles: [], personal: { files: [] }, mcpServers: [],
     } } });
@@ -159,16 +167,38 @@ it('opens the guest session and delivers a turn to the assigned executor only wh
       const poll = await host.handle(downstream, { op: 'poll', runs: [{ runId, cursor: 0 }], waitMs: 0 }) as { runs: Array<{ data?: string }> };
       expect(Buffer.from(poll.runs[0]?.data ?? '', 'base64').toString('utf8')).toContain('"t":"started"');
     }, { timeout: 10_000 });
-    const dispatch = () => host.handle(downstream, { op: 'call', runId, callId: randomUUID(), method: 'send',
+    return () => host.handle(downstream, { op: 'call', runId, callId: randomUUID(), method: 'send',
       payload: { json: [{ content: 'hello', attachments: [] }] } });
+  }
+  try {
+    const prepared = preparation();
+    const first = prepared.assignments[0];
+    prepared.assignments.push({ ...first, sessionId: 'other-task', generation: 'other-lease',
+      reshare: { ...first.reshare, shareId: 'other' } });
+    const otherApproval = { ...approval, shareId: 'other' };
+    f.request.mockResolvedValue(prepared);
+    f.approvals.mockReturnValue([approval, otherApproval]);
+    await prepareShareAvailability(downstream);
+    const dispatch = await open('task');
     await dispatch();
     await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
     expect(f.request.mock.calls.map(([, action]) => action)).toEqual(['prepare', 'prepare', 'accept', 'accept', 'complete']);
-    f.approvals.mockReturnValue([]);
+    const otherDispatch = await open('other-task');
+    expect(host.runCount()).toBe(2);
+    f.approvals.mockReturnValue([otherApproval]);
+    const sessions = revokeStandbyReshares(peer => peer === upstream, approval.key);
+    expect(sessions).toEqual(new Map([[downstream, new Set(['task'])]]));
+    await host.abortSessions(sessions);
+    expect(host.runCount()).toBe(1);
     await expect(dispatch()).rejects.toThrow();
     expect(send).toHaveBeenCalledTimes(1);
+    await otherDispatch();
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    f.approvals.mockReturnValue([]);
+    await expect(otherDispatch()).rejects.toThrow();
+    expect(send).toHaveBeenCalledTimes(2);
   } finally {
-    stopped.resolve();
+    for (const stop of stops) stop();
     await host.dispose();
     await rm(root, { force: true, recursive: true });
   }

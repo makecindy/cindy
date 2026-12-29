@@ -16,6 +16,7 @@ import { pendingCleanupStandbyGuests, reconcileStandbyGuest, standbyGuestFenceSt
 import { withAvailabilityPolicyLock, rememberAvailabilityShare } from './providerShareAvailabilityPolicy.js';
 import type { ShareAvailabilityModel as Model } from './providerShareAvailabilityModels.js';
 import { createShareAvailabilityPublisher } from './providerShareAvailabilityPublisherCore.js';
+import { getProviderShareHostLoadedSnapshot, ownedProviderShareGuestAccess } from './providerShareHost.js';
 import { listProviderShareReshares } from './providerShareReshareStore.js';
 import { ownerTokenLimitAllows } from './providerShareBudgetRuntime.js';
 import { parseProviderSharePeer, providerShareGuestPeer, ProviderShareScopeChangedError, type ProviderShareOwned } from '@cindy/device-link';
@@ -199,10 +200,9 @@ async function readCatalog(
 }
 
 const preparations = new Map<string, Promise<void>>();
-async function standbyReshareGuard(ownerDeviceId: string, row: Assignment) {
+function standbyReshareGuard(ownerDeviceId: string, row: Assignment) {
   const source = row.reshare;
   if (source === undefined) return undefined;
-  const { getProviderShareHostLoadedSnapshot, ownedProviderShareGuestAccess } = await import('./providerShareHost.js');
   const upstream = providerShareGuestPeer(source.shareId, source.memberId, ownerDeviceId);
   const key = reshareKeyFor(row.shareId, row.memberId);
   return {
@@ -304,8 +304,7 @@ export async function prepareShareAvailability(
     for (const row of prepared.assignments) {
       if (row.shareId !== peer.shareId || row.memberId !== peer.memberId || row.guestDeviceId !== peer.deviceId
         || row.executorDeviceId !== getDeviceId()) throw new Error('Shared executor identity mismatch');
-      const reshare = row.reshare === undefined ? undefined : await standbyReshareGuard(prepared.ownerDeviceId, row);
-      verify();
+      const reshare = standbyReshareGuard(prepared.ownerDeviceId, row);
       if (reshare && !reshare.allowed()) {
         for (const item of delegatedProviderShareLeases()) {
           if (item.peer === controller && item.sessionId === row.sessionId && item.lease.availability) {

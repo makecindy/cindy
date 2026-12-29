@@ -2099,6 +2099,7 @@ export function installRemoteAgentHost(options: {
       void current.abortAll(reason);
     },
     abortControllers: (match) => current.abortControllers(match),
+    abortSessions: sessions => current.abortSessions(sessions),
     revalidateModelAccess: () => current.revalidateModelAccess(),
     abortReshare: (match, reshareKey) => current.abortReshare(match, reshareKey),
     purgeControllers: purgeMemberControllers,
