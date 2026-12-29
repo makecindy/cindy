@@ -26,6 +26,8 @@ sources:
   - "apps/desktop/src/main/localDb/ipc/botRemoteResourceProvider.ts"
   - "apps/desktop/src/main/localDb/ipc/botRemoteResourceProjection.ts"
   - "apps/desktop/src/main/worktree/projectCheckoutCore.ts"
+  - "apps/desktop/src/main/worktree/recoveredProjectCore.ts"
+  - "apps/desktop/src/renderer/components/chat/WorktreeCheckoutNotice.tsx"
   - "apps/desktop/src/main/worktree/WorktreeManager.ts"
   - "apps/desktop/src/main/worktree/checkoutAdviceCore.ts"
   - "apps/desktop/src/main/worktree/hibernateWorktreeCore.ts"
@@ -95,8 +97,8 @@ sources:
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
-verified: 2026-12-28
-verifiedRevision: 31f82dc4d71aa2349e250d0d563c798ec771f90b
+verified: 2026-12-29
+verifiedRevision: bf69b0165aef262412d90312e9f9e2e1cf1e3adf
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -140,7 +142,9 @@ With automatic cleanup enabled, an idle worktree used by one session may hiberna
 
 **Done** archives ordinary sessions. Open an archived session and send a message to resume it. Cindy tries to restore the workspace first. If Cindy can’t verify its status yet, follow the recovery prompt and retry.
 
-If Cindy confirms that a local managed worktree is gone and can’t be restored, you can keep asking questions in the same session. Cindy automatically uses a separate conversation folder for that session and keeps the original project association. It won’t switch to the main checkout or copy the original code and uncommitted changes into the conversation folder. Restore the worktree or create a new one before editing code.
+If Cindy can’t restore a removed local worktree, you can keep chatting in the same Claude Code, Codex, or Pi session. When you next send a message, the desktop app shows **Read-only project**. You can ask Cindy to inspect the current files in the main project folder, including uncommitted changes. Changes lost with the old worktree aren’t recovered.
+
+Choose **Got it** to dismiss the notice and keep asking questions. Cindy requests a new worktree when you need to edit, build, or test. You can also choose **Create new worktree now**. The new worktree starts at the Git commit checked out in the main folder when the conversation resumed. It doesn’t include uncommitted changes from that folder. If creation fails, you can still read the project and retry from the notice.
 
 If an archived session had handed work to another session on the same computer, Cindy restores it when the result comes back, handles the result quietly, and archives it again. It stays in the list if something needs your attention.
 

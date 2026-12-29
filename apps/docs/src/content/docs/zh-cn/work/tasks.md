@@ -26,6 +26,8 @@ sources:
   - "apps/desktop/src/main/localDb/ipc/botRemoteResourceProvider.ts"
   - "apps/desktop/src/main/localDb/ipc/botRemoteResourceProjection.ts"
   - "apps/desktop/src/main/worktree/projectCheckoutCore.ts"
+  - "apps/desktop/src/main/worktree/recoveredProjectCore.ts"
+  - "apps/desktop/src/renderer/components/chat/WorktreeCheckoutNotice.tsx"
   - "apps/desktop/src/main/worktree/WorktreeManager.ts"
   - "apps/desktop/src/main/worktree/checkoutAdviceCore.ts"
   - "apps/desktop/src/main/worktree/hibernateWorktreeCore.ts"
@@ -95,8 +97,8 @@ sources:
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
-verified: 2026-12-28
-verifiedRevision: 31f82dc4d71aa2349e250d0d563c798ec771f90b
+verified: 2026-12-29
+verifiedRevision: bf69b0165aef262412d90312e9f9e2e1cf1e3adf
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -140,7 +142,9 @@ verifiedRevision: 31f82dc4d71aa2349e250d0d563c798ec771f90b
 
 普通任务点 **完成** 后会归档。要继续时，打开历史任务，直接发送新消息。Cindy 会先尝试恢复任务和工作区。如果暂时无法确认工作区状态，请按提示处理后重试。
 
-如果 Cindy 确认本机托管的工作树已被清理且无法恢复，你可以在原任务里继续提问。Cindy 会自动使用这个任务的独立对话目录，保留原项目关联，不会切到主仓库。原来的代码和未提交的改动不会自动复制到对话目录。需要继续改代码时，请先恢复原工作树或新建工作树。
+如果本机托管的 worktree 已清理且无法恢复，使用 Claude Code、Codex 或 Pi 的任务仍能继续。下一次发送消息时，桌面端会显示 **项目只读**。你可以让 Cindy 查看项目主目录里的当前文件，包括未提交的修改。已清理的 worktree 中没有保留下来的改动无法找回。
+
+点 **我知道了** 可以收起提示，继续提问。需要编辑、编译或测试时，Cindy 会按需申请创建独立副本。你也可以点 **立即创建新 worktree**。新副本使用恢复对话时主目录所处的 Git 提交，不会带入主目录里未提交的修改。创建失败后仍可只读查看项目，并从提示条重试。
 
 如果归档的任务曾把工作派给同一台电脑上的其他任务，对方交回结果时，Cindy 会自动恢复它，静默处理后重新归档。需要你处理时，任务会留在列表里。
 
