@@ -8,7 +8,7 @@ import { drizzleForWrite } from './client/drizzleProxy.js';
 import type { DbClient } from './client/DbClient.js';
 import { getCurrentDbClientSnapshot, getDbClient, onCurrentDbClientInstalled } from './client/current';
 import { listCindyMakePendingFailureSessionIds } from './cindyMakeAttention';
-import { sidebarErrorOccurredAfter, undismissedSidebarError } from './sessionTerminal.js';
+import { nonTerminalBoundaryMessage, sidebarErrorOccurredAfter, undismissedSidebarError } from './sessionTerminal.js';
 import {
   getSessionInterruptionBootAt,
   setSessionInterruptionBootAtForTests,
@@ -662,6 +662,7 @@ function pendingErrorTailIds(db: DbClient['drizzle'], ids?: string[], occurrence
       WHERE tail.session_id = ${sessions.id}
         AND tail.rewind_at IS NULL
         AND tail.created_at > COALESCE(${sessions.clearedAt}, 0)
+        AND ${nonTerminalBoundaryMessage('tail')}
       ORDER BY tail.created_at DESC, tail.rowid DESC
       LIMIT 1
     )`)

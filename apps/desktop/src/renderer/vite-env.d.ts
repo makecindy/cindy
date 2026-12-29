@@ -1904,21 +1904,16 @@ interface ElectronAPI {
      *  与 onNotify 的分工是持久状态对一次性 toast——用户没去看就一直亮着。
      *  summary/at 只在 unread:true 时给。 */
     onBadge: (
-      callback: (payload: {
-        ghostId: string;
-        unread: boolean;
-        summary?: string;
-        at?: number;
-      }) => void,
+      callback: (payload: import('../shared/ghost').GhostBadgePush) => void,
     ) => () => void;
     /** badge 槽:未读全量快照(换账号后整表替换;逐条 onBadge 只表达增量)。 */
     onUnreadSnapshot: (
       callback: (payload: {
-        entries: Array<{ ghostId: string; summary?: string; at: number }>;
+        entries: import('../shared/ghost').GhostUnreadEntry[];
       }) => void,
     ) => () => void;
     /** badge 槽:未读角标首帧快照(同步读,避免绿点晚一帧跳出来)。 */
-    unreadSync: () => { entries: Array<{ ghostId: string; summary?: string; at: number }> };
+    unreadSync: () => { entries: import('../shared/ghost').GhostUnreadEntry[] };
     /** badge 槽:用户侧熄灭未读(打开面板 = 明确已读)。seenAt = 当时看到的那条
      *  的点亮时刻,main 据此条件删除,避免陈旧清除抹掉更新的未读。 */
     clearUnread: (id: string, seenAt?: number) => Promise<{ ok: boolean }>;
@@ -2059,6 +2054,8 @@ interface ElectronAPI {
     recommendations: (pluginIds?: string[]) => Promise<import('../shared/pluginMarket').PluginMarketItem[]>;
     snapshot: () => Promise<import('../shared/pluginMarket').PluginMarketSnapshot>;
     detail: (pluginId: string, options?: { includeReadme?: boolean; includeUpdates?: boolean }) => Promise<import('../shared/pluginMarket').PluginMarketDetail>;
+    organizationPreviews: (ids: string[]) => Promise<import('@cindy/maker-shared/botGroupChat').GroupPluginPreview[]>;
+    publicSharePreview: (url: string) => Promise<import('@cindy/maker-shared/botGroupChat').GroupPluginPreview | null>;
     prepareShare: (pluginId: string, options?: import('../shared/share').ShareOptions) => Promise<import('../shared/share').ShareContent>;
     prepareLocalShare: (instanceId: string, operationId: string, options: import('../shared/share').ShareOptions, expected: import('../shared/share').LocalPluginShareBinding, uploadConfirmed: boolean) => Promise<import('../shared/share').SharePreparation>;
     localShareDetail: (snapshotId: string) => Promise<import('@cindy/plugin-protocol').LocalPluginShareSnapshot>;
@@ -2299,11 +2296,11 @@ interface ElectronAPI {
      */
     consumeShortcutRecoveryFailure: () => Promise<{ failed: boolean }>;
     onGlobalShortcutTrigger: (
-      callback: (payload?: { id?: string; phase?: 'start' | 'tap' | 'end' }) => void,
+      callback: (payload?: { id?: string; phase?: 'start' | 'tap' | 'end' | 'cancel' }) => void,
     ) => () => void;
     claimGlobalShortcutTrigger: (id: string) => void;
     onGlobalOverlayCommand: (
-      callback: (command: { type: 'start' | 'submit' | 'cancel' }) => void,
+      callback: (command: { type: 'start' | 'submit' } | { type: 'cancel'; restorePasteTarget?: boolean }) => void,
     ) => () => void;
     adviseDictionaryLearning: (payload: VoiceInputDictionaryAdviceInput) => Promise<
       | {
@@ -2330,7 +2327,9 @@ interface ElectronAPI {
       rawTranscriptText?: string,
     ) => Promise<VoiceInputGlobalResult>;
     restoreGlobalPasteTargetFocus: () => Promise<VoiceInputGlobalResult>;
-    closeGlobalOverlay: (options?: { preservePasteTarget?: boolean }) => Promise<{ ok: true }>;
+    closeGlobalOverlay: (
+      options?: { preservePasteTarget?: boolean; restorePasteTarget?: boolean },
+    ) => Promise<{ ok: true }>;
     showGlobalOverlay: () => Promise<VoiceInputGlobalResult>;
     beginGlobalOverlayDrag: () => void;
     moveGlobalOverlayDrag: () => void;
@@ -2528,6 +2527,7 @@ interface ElectronAPI {
    * 弹出窗口自身(sidebarWindowPreload)另有 getAssignment / 握手 / mergeBack 等。
    */
   sidebarTabWindow: {
+    groupPluginShare?: Pick<ElectronAPI['pluginMarket'], 'query' | 'organizationPreviews' | 'publicSharePreview' | 'prepareShare'>;
     navigateGroupTopic?: (
       tabId: string,
       target: import('../shared/sidebarTabWindow').SidebarGroupTopicNavigation,
@@ -4658,6 +4658,15 @@ interface ElectronAPI {
   };
   engineRoot: {
     source(kind: 'claude-code' | 'codex', action: 'get' | 'choose' | 'reset'): Promise<{ path: string; invalid: boolean }>;
+    managedCli?(
+      kind: 'claude-code' | 'codex',
+      action: 'get' | 'uninstall' | 'install',
+    ): Promise<{
+      disabled: boolean;
+      lockedByEnv: boolean;
+      cleanupIncomplete?: boolean;
+      hasResidualFiles?: boolean;
+    }>;
     get(): Promise<string>;
     choose(): Promise<string>;
     reset(): Promise<string>;
@@ -5408,6 +5417,7 @@ interface ElectronAPI {
   worktreeCleanupCandidatesV3?: (req: import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesRequest & { refreshSizes?: boolean; sizesStale?: boolean; cacheOnly?: boolean; viewId?: string } & import('../shared/worktreeWorkspaceClutter').WorktreeStoragePageRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesResponse>;
   worktreeOpenMultiboxUi?: (req: import('../shared/worktreeWorkspaceClutter').WorktreeOpenMultiboxUiRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeOpenMultiboxUiResult>;
   worktreeCandidateSize?: (request: import('../shared/worktreeWorkspaceClutter').WorktreeCandidateSizeRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeCandidateSize | null>;
+  worktreeCurrentSizeV2?: (request: { sessionId: string; viewId: string; cancel?: boolean }) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeCandidateSize | null>;
   worktreeCurrentSize?: (request: { sessionId: string; viewId: string; cancel?: boolean }) => Promise<{ bytes: number; measuredAt: number } | null>;
   worktreeUnmergedStatus?: (request: import('../shared/worktreeUnmerged').WorktreeUnmergedStatusRequest) => Promise<import('../shared/worktreeUnmerged').WorktreeUnmergedStatusResponse>;
   worktreeCleanupIdle?: (req: import('../shared/worktreeWorkspaceClutter').WorktreeDirectCleanupRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeDirectCleanupResult>;
@@ -5717,6 +5727,8 @@ interface ElectronAPI {
     discardFile: (params: {
       sessionId: string;
       targets: import('@/lib/gitReview.types').ReviewFileTarget[];
+      expectedRepoRoot?: string | null;
+      ignoreWhitespace?: boolean;
     }) => Promise<import('@/lib/gitReview.types').ReviewStageOperationResult>;
     stageHunk: (
       params: import('@/lib/gitReview.types').ReviewHunkOperationRequest,
@@ -5738,6 +5750,8 @@ interface ElectronAPI {
     discardAll: (params: {
       sessionId: string;
       targets: import('@/lib/gitReview.types').ReviewFileTarget[];
+      expectedRepoRoot?: string | null;
+      ignoreWhitespace?: boolean;
     }) => Promise<import('@/lib/gitReview.types').ReviewStageOperationResult>;
     commit: (
       params: import('@/lib/gitReview.types').ReviewCommitRequest,
@@ -6342,6 +6356,8 @@ interface ElectronAPI {
       status: (requestId?: string) => Promise<import('../shared/sessionImport').ImportJobView | null>;
       cancel: (requestId: string) => Promise<boolean>;
       relocate: (sessionId: string, workingDir: string) => Promise<{ ok: true }>;
+      listOriginal: (request: { providerId: string; cwd?: string }) => Promise<import('../shared/sessionImport').OriginalSessionList>;
+      openOriginal: (request: { providerId: string; id: string }) => Promise<import('../shared/sessionImport').OriginalSessionOpening>;
       onProgress: (cb: (view: import('../shared/sessionImport').ImportJobView) => void) => () => void;
     };
     sessionShare: {
@@ -6581,6 +6597,7 @@ interface ElectronAPI {
       dropped: string[];
       kept: number;
       pinnedTabIds: string[];
+      controlledTabIds?: string[];
     }>;
     /** 工具栏截图按钮:main 端 capturePage 后写入系统剪贴板。失败抛 IPC error。 */
     captureScreenshot: (input: { tabId: string }) => Promise<{ ok: true }>;
@@ -6612,6 +6629,9 @@ interface ElectronAPI {
     /** main → renderer:资源看门狗事件(evict-request / kill-notice / cpu-alert)。 */
     onResourceEvent: (
       cb: (event: import('../shared/rsbBrowserBridge').RsbBrowserBridgeResourceEvent) => void,
+    ) => () => void;
+    onAutomationFeedback: (
+      cb: (event: import('../shared/rsbBrowserBridge').RsbBrowserAutomationFeedbackEvent) => void,
     ) => () => void;
   };
 

@@ -24,11 +24,12 @@ declare module './family-ports.js' {
 
 const commands = [
   'plugin-market:consume-removal-notice', 'plugin-market:install', 'plugin-market:install-local-share',
+  'plugin-market:organization-previews',
   'plugin-market:snapshot', 'plugin-market:query', 'plugin-market:lookup', 'plugin-market:recommendations',
   'plugin-market:pending-updates',
   'plugin-market:detail', 'plugin-market:review-target', 'plugin-market:reviews', 'plugin-market:reviews:v2', 'plugin-market:reviews:v3', 'plugin-market:my-review',
   'plugin-market:put-my-review', 'plugin-market:local-icons', 'plugin-market:local-share-detail',
-  'plugin-market:prepare-share', 'plugin-market:prepare-local-share', 'plugin-market:release-local-share',
+  'plugin-market:public-share-preview', 'plugin-market:prepare-share', 'plugin-market:prepare-local-share', 'plugin-market:release-local-share',
 ] as const;
 type MarketCommand = typeof commands[number];
 
@@ -195,6 +196,12 @@ export const wave4MarketFamily = {
     'plugin-market:put-my-review': {
       result: { review: 'required', summary: 'required' } satisfies ResultFields<PutMyPluginReviewResponse>,
       ...own, ...summary,
+    },
+    'plugin-market:organization-previews': {
+      'result[]': { pluginId: 'required', name: 'required', description: 'required', icon: 'optional' } satisfies ResultFields<import('@cindy/maker-shared/botGroupChat').GroupPluginPreview>,
+    },
+    'plugin-market:public-share-preview': {
+      result: { pluginId: 'required', name: 'required', description: 'required', icon: 'optional' } satisfies ResultFields<import('@cindy/maker-shared/botGroupChat').GroupPluginPreview>,
     },
     'plugin-market:local-share-detail': {
       result: localShareSnapshotFields,

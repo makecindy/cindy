@@ -66,6 +66,7 @@ import {
 import type { TaskArchiveDocument } from '../m10/deviceTaskOperations.js';
 import { createSessionRecordsRuntime, type LocalRuntimePorts } from './sessionRecordsRuntime.js';
 import { createAccountRecordSources } from '../account-record-sources.js';
+import { DEVICE_HISTORY_AREAS, isDeviceHistoryChannel } from '../deviceHistoryQuery.js';
 import { assembleAccountRecordOperations } from '../../assembly/account-record-operations-stage5.js';
 import type { createHostWorktreeLifecycle } from '../worktree-lifecycle.js';
 import { createSessionRecordExecutionRuntime, type SessionRecordRuntimePorts } from './sessionRecordExecutionRuntime.js';
@@ -136,7 +137,7 @@ import { assembleTaskCopySource } from '../../assembly/task-copy.js';
 import type { TaskArrival } from './taskArrivalCore.js';
 import type { TaskBindingOwners } from './taskBindingsCore.js';
 import type { TaskTurns } from './taskWaitingCore.js';
-import { TASK_MIGRATION_LOCAL_CHANNEL } from '@cindy/device-link';
+import { DL_HISTORY_QUERY_CHANNEL, TASK_MIGRATION_LOCAL_CHANNEL } from '@cindy/device-link';
 import { taskCopyWindowFailure } from './taskCopyWindowCore.js';
 
 type Request = HostIpcHandlerContext & { readonly wallpaperDownloadId?: string };
@@ -1020,7 +1021,7 @@ const personalControls = ['telegramBot:set-config', 'telegramBot:set-online', 't
   'discordBot:set-config', 'discordBot:reconnect', 'discordBot:disconnect', 'feishuBot:clear'];
 const imKeys = new Set<string>([...personalControls, ...IM_PERSONAL_CHANNELS.filter(key =>
   !IM_PERSONAL_RUNTIME_CHANNELS.some(other => other === key)), ...IM_TEAMMATE_STAGE5_CHANNELS, ...IM_OFFICIAL_CHANNELS, ...hookControls]);
-const historyChannel = 'local-db:history:query';
+const historyChannel = DL_HISTORY_QUERY_CHANNEL;
 const recordKeys: readonly History[] = [historyChannel, 'local-db:messages:updateContent', 'local-db:sessions:discard-unused',
   'local-db:sessions:patch-meta', 'local-db:sessions:project-archive', 'local-db:sessions:restore-if-archived'];
 
@@ -1518,6 +1519,11 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
       if (name === 'maker:composer-draft:mutate') return value => composer().mutate(req, args(value)[0]);
     }
     const ctx = { ...req, signal: grant.signal, assertCallerAuthorized: grant.assertCurrent };
+    const historyCall = () => {
+      const { document } = grant.registration;
+      return { request: remote ? { ...req, callerDocument: document } : req, document, signal: grant.signal,
+        assertCurrent: grant.assertCurrent, ...(remote ? { assertWritable: grant.assertBeforeCommit } : {}) };
+    };
     const control = area === 'im' && imKeys.has(name) ? hookControls.find(key => key === name) : undefined;
     if (control) return value => enqueue(grant, captureHookControl(control, args(value), ctx, grant, {
       connection, assertOwner: input.assertImOwner, publish: input.publish,
@@ -1563,11 +1569,11 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
         case 'task-management:request': return value => collaboration.taskManagement(req, grant, args(value)[0]);
       }
     }
-    if (area === 'sessionHistory' && isSessionHistoryWriteChannel(name) && !remote) return value => (historyWrites ??= createSessionHistoryWrites({
+    if (area === 'sessionHistory' && isSessionHistoryWriteChannel(name)) return value => (historyWrites ??= createSessionHistoryWrites({
       profile, admission, readOwner: ports.readOwnerStamp, holdGeneration, engine, publish: input.publish,
       executor: () => input.historyWrites?.executor() ?? null, contextRecovery: () => input.historyWrites?.contextRecovery() ?? null,
       getMaker: () => input.historyWrites?.getMaker() ?? null,
-    }))(name, args(value), { request: req, document: grant.registration.document, signal: grant.signal, assertCurrent: grant.assertCurrent });
+    }))(name, args(value), historyCall());
     if (area === 'workerLifecycle') {
       switch (name) {
         case 'maker:set-extra-dirs': return value => members().setExtraDirs(req, args(value)[0], args(value)[1]);
@@ -1603,12 +1609,11 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
       writable ??= createWritableDirectoryRuntime({ ...local, ...input.members, documentScope: 'connection' });
       return writable.setWritableDirs(req, id, dirs);
     };
-    if (area === 'sessionTools' && isSessionHistoryReadChannel(name) && !remote && input.history) {
+    if (area === 'sessionTools' && isSessionHistoryReadChannel(name) && input.history) {
       const history = input.history;
       return value => (historyReads ??= createSessionHistoryReads({ profile, admission, readOwner: ports.readOwnerStamp,
         holdGeneration, getMaker: () => history.getMaker(), executor: () => history.executor(),
-        contextRecovery: () => history.contextRecovery() }))(name, args(value),
-      { request: req, document: grant.registration.document, signal: grant.signal, assertCurrent: grant.assertCurrent });
+        contextRecovery: () => history.contextRecovery() }))(name, args(value), historyCall());
     }
     if (area === 'plugins' && name === 'ghosts:library-overview')
       return value => createNodeLibraryOverview({ ...origin, plugins: input.plugins })(args(value)[0], ctx);
@@ -2203,7 +2208,7 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
       };
     }
     if (area === 'plugins') {
-      if (name === 'plugin-contributions:cancel-review' || name === 'plugin-contributions:mark-review-read' ||
+      if (name === 'plugin-contributions:delist' || name === 'plugin-contributions:cancel-review' || name === 'plugin-contributions:mark-review-read' ||
           name === 'plugin-contributions:review-updates' || name === 'plugin-author:review-updates') {
         const review = reviews ??= createPluginReviewSource({ ...pluginSource(), profileDir: profile, runtime: publisher,
           admission: () => { verify(); return reviewLease; }, isHeldForDesktop: () => !!ports.heldReason(),
@@ -2238,6 +2243,10 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
         case 'local-db:session-import:scan': return raw => sessions().scan(req, z.object({ force: z.boolean().optional() }).nullish().parse(raw)?.force);
         case 'local-db:session-import:cancel': return raw => sessions().cancel(req, z.object({ requestId: z.string() }).parse(raw).requestId);
         case 'local-db:session-import:start': return raw => sessions().start(req, z.object({ keys: z.array(z.string()) }).parse(raw).keys);
+        case 'local-db:session-import:list-original': return raw =>
+          sessions().listOriginal(req, z.object({ providerId: z.string(), cwd: z.string().optional() }).parse(raw));
+        case 'local-db:session-import:open-original': return raw =>
+          sessions().openOriginal(req, z.object({ providerId: z.string(), id: z.string() }).parse(raw));
         case 'local-db:session-import:relocate': return raw => {
           const { sessionId, workingDir } = z.object({ sessionId: z.string(), workingDir: z.string() }).parse(raw);
           return sessions().relocate(req, sessionId, workingDir);
@@ -2511,7 +2520,8 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
       admission: ports.admission, captureDocument: req => scope(req)?.assertBeforeCommit ?? null });
     function remoteScope(req: Request, origin: NonNullable<ReturnType<typeof getDeviceLinkInvokeContext>>): Wave4Scope | null {
       const peer = origin.controllerDeviceId;
-      if (!sources?.second || !peer || origin.sharedTask || origin.channel !== historyChannel ||
+      const { channel } = origin;
+      if (!sources?.second || !peer || origin.sharedTask || !isDeviceHistoryChannel(channel) ||
           !req.registerReplyCheck || !req.assertCallerAuthorized || !req.onReplyFinished || req.caller !== 'local') return null;
       const ended = new AbortController();
       const signal = AbortSignal.any([life.signal, req.signal, ended.signal]);
@@ -2519,18 +2529,19 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
         signal.throwIfAborted();
         verify();
         req.assertCallerAuthorized!();
-        if (origin.controllerDeviceId !== peer || origin.sharedTask || origin.channel !== historyChannel ||
+        if (origin.controllerDeviceId !== peer || origin.sharedTask || origin.channel !== channel ||
             req.owner.dataOwnerId !== originalOwner.dataOwnerId || req.owner.ownerGeneration !== originalOwner.ownerGeneration) retired();
       };
       authorize();
       const authority = sources.second.captureDeviceAuthority(peer, 'read', authorize);
-      if (!authority) return null;
+      const writer = channel === historyChannel ? authority : sources.second.captureDeviceAuthority(peer, 'write', authorize);
+      if (!authority || !writer) return null;
       const check = () => { authorize(); authority.assertDeliveryCurrent(); };
       const generation = ports.profileHoldGeneration();
       const write = () => {
         check();
         if (generation !== ports.profileHoldGeneration() || getDeviceLinkInvokeContext() !== origin) retired();
-        authority.check();
+        writer.check();
         ports.assertWritable();
         originalLease.assertCurrent();
       };
@@ -2619,7 +2630,7 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
               return account.invoke(name, [], req);
             });
           }
-          if (origin && (area !== 'records' || name !== historyChannel)) return null;
+          if (origin && (origin.channel !== name || !isDeviceHistoryChannel(name) || DEVICE_HISTORY_AREAS[name] !== area)) return null;
           const operation = (!origin && third?.bind(area, name, req, grant)) || mounted()?.bind(area, name, req, grant, !!origin);
           if (operation) return (payload: unknown) => run(() => operation(payload), false, isCloudChatReadOnly(area, name, payload));
           if (origin) return null;

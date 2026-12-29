@@ -464,16 +464,28 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
       let schedulable = config.members.map(scheduleMember);
       let picked = select(schedulable);
       if (!picked.key && !pluginGroup && !input.preview && !input.quotaRebalance) {
-        const retry = resolved.filter(r => r.member.kind === 'share' && !paused(r)
-          && !input.exclude?.has(r.member.key) && cooledUntil(r.member.key) === null
-          && (r.state === 'offline' || (r.state === 'ok' && (r.providerContinuity?.stale === true
-            || !offersModel(r, input)))))
-          .map(r => r.member);
+        const scope = groupCoolingScope(input.providerId, input.model);
+        const retry = resolved.filter(r => {
+          const { member } = r;
+          if (member.kind !== 'share' || paused(r) || input.exclude?.has(member.key)) return false;
+          if (cooledUntil(member.key) === null) return r.state === 'offline'
+            || (r.state === 'ok' && (r.providerContinuity?.stale === true || !offersModel(r, input)));
+          const remembered = cooling.get(coolKey(input.providerId, member.key));
+          const report = remembered && coolingReports.get(remembered);
+          return input.agentKind === 'claude-code' && !!remembered && !!report && !!scope
+            && !(remembered[''] > now) && !(report.backoff[scope] > now)
+            && remembered[scope] - report.at > PROVIDER_GROUP_FAILURE_COOLDOWN_MS;
+        }).map(r => r.member);
         if (retry.length) {
           const refreshed = await deps.directory.resolveMembers(input.providerId, { ...config, members: retry },
-            { liveShares: true, quickMs: PROVIDER_GROUP_PICK_QUICK_MS, enough: () => true });
+            { fresh: true, liveShares: true, quickMs: PROVIDER_GROUP_PICK_QUICK_MS, enough: () => true });
           for (const r of refreshed) {
-            if (!r.pending) resolvedByKey.set(r.member.key, r);
+            if (r.pending) continue;
+            resolvedByKey.set(r.member.key, r);
+            if (r.member.kind === 'share' && !r.providerContinuity?.stale && offersModel(r, input) && !paused(r)) {
+              const options = poolReadOptions(input, r.member);
+              await recoverPoolCooling(input.providerId, r, input.model, options.remote, options.ownComputer);
+            }
           }
           resolved = Array.from(resolvedByKey.values());
           now = deps.now();

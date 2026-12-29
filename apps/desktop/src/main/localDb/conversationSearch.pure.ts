@@ -13,6 +13,14 @@ import {
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 import { fuzzyMatch, type FuzzyMatchResult } from '../../shared/fuzzyMatch.js';
 import { isSyntheticTriggerText } from '../../shared/interruptedTurn.js';
+import {
+  isOrcaCommunicationObject,
+  isSingleKeyTextObject,
+  isSingleTextBlockObject,
+  isStructuredAssistantContentObject,
+  isStructuredContentBlockArray,
+  isStructuredUserContentObject,
+} from '../../shared/messageContentShape.js';
 
 export type FuzzyTitleMatch = FuzzyMatchResult;
 
@@ -200,8 +208,9 @@ export function normalizeConversationContentPreview(
   query: string,
   max = 180,
   agentMeta?: string | null,
+  options?: { alreadyProjected?: boolean },
 ): NormalizedConversationContentPreview {
-  const visibleText = visibleMessageTextForConversationSearch(role, content, agentMeta);
+  const visibleText = visibleMessageTextForConversationSearch(role, content, agentMeta, options);
   const anchor = primaryKeywordRange(visibleText, query);
   const snippet = anchor ? visibleSnippet(visibleText, anchor, max) : null;
   return {
@@ -211,17 +220,87 @@ export function normalizeConversationContentPreview(
   };
 }
 
-export function visibleMessageTextForConversationSearch(role: string, content: unknown, agentMeta?: string | null): string {
-  const text = visibleMessageText(role, content);
+export function visibleMessageTextForConversationSearch(
+  role: string,
+  content: unknown,
+  agentMeta?: string | null,
+  options?: { alreadyProjected?: boolean },
+): string {
+  const text = visibleMessageText(role, content, options);
   const meta = tryParseJsonLike(agentMeta ?? '') as { origin?: { kind?: unknown } } | null;
   const displayText = role === 'user' && meta?.origin?.kind === 'session'
     ? forwardedRequestDisplayText(text) : text;
   return displayText.replace(/\s+/g, ' ').trim();
 }
 
-export function visibleMessageText(role: string, content: unknown, options?: { preserveWhitespace?: boolean }): string {
-  const parsed = typeof content === 'string' ? tryParseJsonLike(content) : content;
-  const rawText = roleVisibleText(role, parsed);
+function tryUnwrapSerializedJsonString(value: string): string | null {
+  if (
+    value.length < 2 ||
+    value[0] !== '"' ||
+    value[value.length - 1] !== '"' ||
+    value !== value.trim()
+  ) {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return typeof parsed === 'string' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function roleVisibleTextFromParsedString(role: string, raw: string, parsed: unknown): string {
+  if (role === 'user') {
+    if (
+      isStructuredUserContentObject(parsed) ||
+      isOrcaCommunicationObject(parsed) ||
+      isSingleTextBlockObject(parsed) ||
+      isStructuredContentBlockArray(parsed)
+    ) {
+      return userVisibleText(parsed);
+    }
+    return isSyntheticTriggerText(raw) ? '' : raw;
+  }
+  if (role === 'assistant') {
+    if (isStructuredContentBlockArray(parsed)) {
+      return textBlocksText(parsed);
+    }
+    if (isSingleTextBlockObject(parsed) || isSingleKeyTextObject(parsed)) {
+      return parsed.text;
+    }
+    if (isStructuredAssistantContentObject(parsed)) {
+      return assistantVisibleText(parsed);
+    }
+    return raw;
+  }
+  return roleVisibleText(role, parsed);
+}
+
+export function visibleMessageText(
+  role: string,
+  content: unknown,
+  options?: { preserveWhitespace?: boolean; alreadyProjected?: boolean },
+): string {
+  let rawText: string;
+  if (typeof content === 'string') {
+    if (options?.alreadyProjected) {
+      rawText = roleVisibleText(role, content);
+    } else {
+      const unwrapped = tryUnwrapSerializedJsonString(content);
+      if (unwrapped !== null) {
+        rawText = role === 'user' && isSyntheticTriggerText(unwrapped) ? '' : unwrapped;
+      } else {
+        const parsed = tryParseJsonLike(content);
+        rawText =
+          parsed === content
+            ? roleVisibleText(role, content)
+            : roleVisibleTextFromParsedString(role, content, parsed);
+      }
+    }
+  } else {
+    rawText = roleVisibleText(role, content);
+  }
   const text = role === 'assistant' ? stripInternalWebCitations(rawText) : rawText;
   return options?.preserveWhitespace ? text : text.trim();
 }

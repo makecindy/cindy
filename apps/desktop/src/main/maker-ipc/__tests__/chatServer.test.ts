@@ -131,7 +131,7 @@ import { isRetiredGroupWelcomeInput, ChatResponseError, REACTION_REVISION_MESSAG
 import { t } from '../../i18n.desktop.js';
 import { signalBotProfilesChanged } from '../botProfilesChangedSignal.js';
 import { projectBotGroupExecutionFailures } from '@cindy/maker-shared/botGroupPresentation';
-import { botGroupRuntimeFailureCode, settleClosedBotGroupTurn, settleUndispatchedBotGroupTurn } from '../botGroupRuntimeFailure.js';
+import { activeBotGroupInputId, botGroupRuntimeFailureCode, buildBotGroupLocalFailureDiagnostic, settleClosedBotGroupTurn, settleStoppedBotGroupTurn, settleUndispatchedBotGroupTurn } from '../botGroupRuntimeFailure.js';
 import { authorizeGroupTool, reportGroupTaskCreated } from '../botGroupToolAuthorization.js';
 import { createQueuedDispatchReceipts } from '../queuedDispatchReceipts.js';
 import { createAutoPermissionReviewer, type AutoPermissionReviewerDeps } from '../../maker-host/auto-permission-reviewer.js';
@@ -2843,6 +2843,15 @@ describe('Chat Server result delivery and refresh', () => {
     expect(deliveries()).toHaveLength(0);
   });
 
+  it('leaves a running execution unsettled when the shutdown interruption arrives after disposal', async () => {
+    await start();
+    const activeInputClientId = vi.mocked(deps.dispatch).mock.calls[0][0].clientId;
+    service.dispose();
+    expect(await service.settleLaneTurn({ sessionId: 'lane', activeInputClientId, outcome: 'done', resultText: '', interrupted: true })).toBe(false);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fixture.handle.mock.calls.filter(([, , body]) => ['cancel', 'complete', 'fail'].includes(String(body?.action)))).toEqual([]);
+  });
+
   it('renews a live long task beyond the former wall-clock limit', async () => {
     deps.isGroupInputLive = vi.fn(() => true);
     await start();
@@ -2877,6 +2886,57 @@ describe('Chat Server result delivery and refresh', () => {
     expect(failures()).toHaveLength(1);
     release();
     await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it('cancels a task-page stop at once and starts the next message without waiting for the orphan grace', async () => {
+    const register = (await realReplyFs.readFile(new URL('../register.ts', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
+    const handler = register.match(/onStoppedTurnRelease: (\(sessionId\) => \{[\s\S]*?\n    \}),\n/)?.[1];
+    if (!handler) throw new Error('Stop release handler not found');
+    let running = false;
+    const next = { ...execution, id: '40000000-0000-4000-8000-000000000002', source_message_id: '50000000-0000-4000-8000-000000000002' };
+    const queued = [execution, next];
+    fixture.handle.mockImplementation(route => route === '/executions/claim'
+      ? { body: { execution: queued.shift() ?? null } } : response(route));
+    const onStoppedTurnRelease = (sessionId: string) => new Function(
+      'settleStoppedBotGroupTurn', 'activeBotGroupInputId', 'botGroupChatServiceHolder', 'agentInputCoordinatorHolder', 'log',
+      `return ${handler}`,
+    )(settleStoppedBotGroupTurn, activeBotGroupInputId, service, coordinator, { warn: vi.fn() })(sessionId);
+    const coordinator: AgentInputCoordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {}, steerToAgent: vi.fn(), createUserMessage: vi.fn(),
+      sendToAgent: async (_id, _message, _createOpts, opts) => {
+        running = true;
+        await opts.persistUserMessage?.onPersisted?.();
+        return { kind: 'session-dispatch', source: 'claude-code', dispatched: true };
+      },
+      abortSession: async () => { running = false; }, reconcileTurnIdle: () => !running, onStoppedTurnRelease,
+      isTurnRunning: () => running, hasPendingInteraction: () => false, getAgentKind: () => 'claude-code',
+      getSdkSessionId: async () => 'native', touchUserSend: vi.fn(async () => {}), emitProjection: vi.fn(),
+    });
+    deps.isGroupInputLive = (sessionId, clientId) => coordinator.isInputLive(sessionId, clientId);
+    deps.dispatch = vi.fn(async input => {
+      coordinator.enqueue('lane', { clientId: input.clientId!, text: 'question', persistedContent: 'question', model: 'fixture', effort: '',
+        workingDir: '/unused', permissionMode: 'auto', createOpts: { agentKind: 'claude-code', model: 'fixture', workingDir: '/unused' },
+        chatMessage: { clientId: input.clientId!, role: 'user', content: 'question', createdAt: '2026-10-03T00:00:00Z' } });
+      await input.onAccepted?.();
+      return { ok: true as const, targetSessionId: input.targetSessionId, wakeKind: 'queued' };
+    });
+    const settled = () => fixture.handle.mock.calls.filter(([, , body]) => ['cancel', 'complete', 'fail'].includes(String(body?.action)))
+      .map(([route, , body]) => [String(route).split('/')[4], body.action, JSON.stringify(body.content ?? null)]);
+    await start();
+    const stoppedInput = vi.mocked(deps.dispatch).mock.calls[0][0].clientId!;
+    expect(coordinator.getActiveInputClientId('lane')).toBe(stoppedInput);
+    coordinator.stop('lane', { keepQueue: true, pauseQueue: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled()).toEqual([[execution.id, 'cancel', 'null']]);
+    await service.settleLaneTurn({ sessionId: 'lane', activeInputClientId: coordinator.getActiveInputClientId('lane'),
+      outcome: 'done', resultText: '', interrupted: true });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(deps.dispatch).toHaveBeenCalledTimes(2);
+    const nextInput = vi.mocked(deps.dispatch).mock.calls[1][0].clientId!;
+    await service.settleLaneTurn({ ...terminal, activeInputClientId: nextInput });
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(settled()).toEqual([[execution.id, 'cancel', 'null'], [next.id, 'complete', expect.stringContaining('Finished reply')]]);
+    coordinator.onSessionClosed('lane');
   });
 
   it('resets the orphan grace when the original input becomes live again', async () => {
@@ -5666,6 +5726,17 @@ describe('Chat Server result delivery and refresh', () => {
     expect(deps.dispatch).toHaveBeenCalledOnce();
   });
 
+  it('reports rate limiting when the dispatch history request returns 429 without an error code', async () => {
+    fixture.handle.mockImplementation(route => route.includes('/messages?all=true&limit=100&before=')
+      ? { status: 429, body: {} } : response(route));
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(deps.dispatch).not.toHaveBeenCalled();
+    const failures = fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail');
+    expect(failures).toHaveLength(1);
+    expect(failures[0][2]).toMatchObject({ detail: 'cindy-runtime-error:RATE_LIMITED' });
+  });
+
   it.each([{ codexErrorInfo: 'serverOverloaded' }, { reason: 'upstream-overload' }, { errorStatus: 529 }])
     ('submits only the capacity category after the SDK terminal %j', async signals => {
       await start();
@@ -6323,6 +6394,29 @@ describe('Chat Server result delivery and refresh', () => {
     expect(notice).toMatchObject({ sequence: 7, authorName: 'Bot', runtimeFailureCode: code === 'private token and path' ? 'RUNTIME_ERROR' : code });
     expect(notice.runtimeFailureReason).toBe(code === 'RUNTIME_TIMEOUT' ? 'unclaimed_timeout' : undefined);
     expect(JSON.stringify(notice)).not.toContain('private token and path');
+  });
+
+  it('keeps the terminal status on the executor and sends only the public failure code', async () => {
+    await start();
+    const failureDiagnostic = buildBotGroupLocalFailureDiagnostic({ raw: { status: 'interrupted' } }, 'runtime', 'lane');
+    await service.settleLaneTurn({ ...terminal, outcome: 'error', failureCode: 'RUNTIME_ERROR', failureDiagnostic });
+    const sent = fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail');
+    expect(sent).toHaveLength(1);
+    expect(sent[0]![2]).toMatchObject({ detail: 'cindy-runtime-error:RUNTIME_ERROR' });
+    expect(JSON.stringify(sent)).not.toContain('interrupted');
+    fixture.handle.mockImplementation(route => route.includes('/execution-failures?')
+      ? { body: [{ ...execution, status: 'failed', failure_code: 'RUNTIME_ERROR' }] } : response(route));
+    const read = async () => {
+      const result = await service.getGroup(roomId, { sourceMessageIds: [execution.source_message_id] });
+      if (!result.ok) throw new Error(result.errorCode);
+      return result.group.executionFailures;
+    };
+    expect(await read()).toMatchObject([{ code: 'RUNTIME_ERROR', localDiagnostic: { summary: 'Turn ended with status: interrupted' } }]);
+    service.dispose();
+    service = startServer();
+    const other = await read();
+    expect(other).toMatchObject([{ code: 'RUNTIME_ERROR' }]);
+    expect(other?.[0]).not.toHaveProperty('localDiagnostic');
   });
 
   it.each(['failed', 'queued', 'running', 'succeeded', 'cancelled'])('returns failure state separately from the requested message page (status: %s)', async status => {
