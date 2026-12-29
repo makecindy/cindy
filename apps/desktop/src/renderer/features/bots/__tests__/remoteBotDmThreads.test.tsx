@@ -1352,6 +1352,30 @@ describe('remote companion topic list', () => {
       });
     });
 
+    it.each(['the list', 'a message'])('takes the name read when a topic is opened from %s, even when no notice of the rename arrived', async (from) => {
+      const topicReads = () => invokeCalls('local-db:sessions:get').filter(call => call[2][0] === 'older').length;
+      if (from === 'the list') await openWithTab();
+      else {
+        h.threadsByDevice.home = [{ rootClientId: 'user-root', rootSessionId: 'canonical', sessionId: 'older', replyCount: 1, lastReplyAt: 10, lastAssistantAt: 10, createdAt: 1 }];
+        render(<><OpenTab /><RemoteBotSessionView /></>);
+        await waitFor(() => expect(tabTitle()).toBe('Older topic'));
+      }
+      const before = topicReads();
+      sessions.older = topicRow('older', { title: 'Renamed meanwhile' });
+      fireEvent.click(from === 'the list' ? row() : await screen.findByRole('button', { name: 'user-open-topic:1' }));
+      if (from === 'the list') {
+        await waitFor(() => expect(h.openTab).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ threadSessionId: 'older', deviceId: 'home' })));
+      } else {
+        await waitFor(() => expect(document.querySelector('[data-thread-session="older"]')).not.toBeNull(), { timeout: 5000 });
+        expect(document.querySelector('aside h2')?.textContent).toBe('Renamed meanwhile');
+      }
+      expect(tabTitle()).toBe('Renamed meanwhile');
+      expect(topicReads()).toBe(before + 1);
+      await showWindow('hidden');
+      await showWindow('visible');
+      expect(topicReads()).toBe(before + 2);
+    });
+
     it('opens a topic pressed while its new name is still being saved under that name', async () => {
       await openWithTab();
       const release = Promise.withResolvers<void>();

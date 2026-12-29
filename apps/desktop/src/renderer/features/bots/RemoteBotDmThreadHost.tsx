@@ -172,6 +172,7 @@ export function RemoteBotDmThreadHost({
       const existingProjection = projectionsRef.current.find((session) =>
         session.threadRoot?.rootSessionId === rootSessionId && session.threadRoot.rootClientId === rootClientId);
       const knownSessionId = threadsRef.current.get(rootClientId)?.sessionId ?? existingProjection?.id ?? null;
+      const keepReadTitle = knownSessionId ? followDmTopicRead(knownSessionId, deviceId) : null;
       const resolved = await resolveRemoteBotDmThreadSession({
         deviceId,
         botId: bot.id,
@@ -200,6 +201,7 @@ export function RemoteBotDmThreadHost({
         setOpen({ rootClientId, state: { kind: 'failed', message: t('bots.dmThread.openFailed') } });
         return;
       }
+      if (resolved.session.id === knownSessionId) keepReadTitle?.(resolved.session.title);
       setOpen({ rootClientId, state: { kind: 'ready', sessionId: resolved.session.id } });
       reload();
     })();
@@ -248,6 +250,7 @@ export function RemoteBotDmThreadHost({
       }
       if (useNativeSidebar) {
         openNativeThread(topic.rootClientId, topic);
+        keepReadTitle(session.title);
       } else {
         commitRemoteBotDmThreadSession(deviceId, deviceName, session);
         keepReadTitle(session.title);

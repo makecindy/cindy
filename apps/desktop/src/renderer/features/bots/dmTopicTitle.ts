@@ -245,7 +245,7 @@ export function followDmTopicRead(sessionId: string, deviceId: string): (title: 
   return (title) => {
     if (!entry || entry.revision !== revision) return;
     if (entry.title !== title) applyTitle(entry, title);
-    entry.justRead = true;
+    entry.justRead = entry.readers === 0;
   };
 }
 

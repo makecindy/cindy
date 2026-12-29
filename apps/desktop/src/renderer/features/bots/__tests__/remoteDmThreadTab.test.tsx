@@ -137,6 +137,12 @@ const restoredState: DmThreadTabState = {
   botName: 'Writer',
 };
 
+function TabTitle({ state }: { state: DmThreadTabState }) {
+  const Title = getTabKind('dm-thread')!.TabPillTitle;
+  return <span data-testid="tab"><Title state={state} sessionId="canonical" active={false} t={((key: string) => key) as never} /></span>;
+}
+const settle = () => act(async () => { for (let turn = 0; turn < 40; turn += 1) await Promise.resolve(); });
+
 describe('remote companion topic tab', () => {
   it('creates a remote topic through the owning device and never reads or writes local topic data', async () => {
     const state: DmThreadTabState = {
@@ -190,10 +196,8 @@ describe('remote companion topic tab', () => {
   it('reads the name once when the tab title, the tab and the topic appear one after another', async () => {
     const state = { ...restoredState, threadSessionId: 'named-topic' };
     const context = ctx();
-    const Title = getTabKind('dm-thread')!.TabPillTitle;
-    const settle = () => act(async () => { for (let turn = 0; turn < 40; turn += 1) await Promise.resolve(); });
     const steps = [
-      <Title key="title" state={state} sessionId="canonical" active={false} t={((key: string) => key) as never} />,
+      <TabTitle key="title" state={state} />,
       <DmThreadTabBody key="tab" state={state} ctx={context} active={false} />,
       <BotDmThreadPanel key="topic" deviceId="home" bot={{ id: 'writer', name: 'Writer', avatar: null, avatarColor: null }}
         rootSessionId="canonical" rootClientId="root" state={{ kind: 'ready', sessionId: 'named-topic' }}
@@ -209,6 +213,24 @@ describe('remote companion topic tab', () => {
     await settle();
     expect(document.querySelector('aside h2')?.textContent).toBe('Remote topic');
     expect(invokeCalls('local-db:sessions:get', 'home')).toHaveLength(1);
+  });
+
+  it('takes the name from the check that opens a restored tab, even when no notice of the rename arrived', async () => {
+    const state = { ...restoredState, threadSessionId: 'restored-topic' };
+    const context = ctx();
+    const tab = (active: boolean) => <><TabTitle state={state} /><DmThreadTabBody state={state} ctx={context} active={active} /></>;
+    const view = render(tab(false));
+    await settle();
+    expect(screen.getByTestId('tab').textContent).toBe('Remote topic');
+    const invoke = h.invoke.getMockImplementation()!;
+    h.invoke.mockImplementation(async (device, channel, args) =>
+      channel === 'local-db:sessions:get' ? { ...thread, id: args[0], title: 'Renamed meanwhile' } : invoke(device, channel, args));
+    view.rerender(tab(true));
+    await waitFor(() => expect(document.querySelector('[data-thread-session="restored-topic"]')).not.toBeNull(), { timeout: 5000 });
+    await settle();
+    expect(screen.getByTestId('tab').textContent).toBe('Renamed meanwhile');
+    expect(document.querySelector('aside')?.getAttribute('aria-label')).toBe('Renamed meanwhile');
+    expect(invokeCalls('local-db:sessions:get', 'home')).toHaveLength(2);
   });
 
   it('does not recreate a missing topic if the tab hides during lookup', async () => {

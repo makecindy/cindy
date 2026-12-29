@@ -25,7 +25,7 @@ import {
   type BotDmThreadPanelState,
 } from '@/features/bots/BotDmThreadViews';
 import type { DmThreadTabState } from '@/features/bots/botGroupSidebarSession';
-import { newTopicTitle, topicTabTitle, useConfirmedDmTopicTitle } from '@/features/bots/dmTopicTitle';
+import { followDmTopicRead, newTopicTitle, topicTabTitle, useConfirmedDmTopicTitle } from '@/features/bots/dmTopicTitle';
 import type { BotChatIdentity } from '@/features/bots/BotSessionContentHeader';
 import {
   commitRemoteBotDmThreadSession,
@@ -146,6 +146,7 @@ function RemoteDmThreadTabBody({
       ?? threadsRef.current.get(state.rootClientId)?.sessionId
       ?? projection?.id
       ?? null;
+    const keepReadTitle = knownSessionId ? followDmTopicRead(knownSessionId, deviceId) : null;
     void resolveRemoteBotDmThreadSession({
       deviceId,
       botId: state.botId,
@@ -174,6 +175,7 @@ function RemoteDmThreadTabBody({
         setPanelState({ kind: 'failed', message: tRef.current('bots.dmThread.openFailed') });
         return;
       }
+      if (resolved.session.id === knownSessionId) keepReadTitle?.(resolved.session.title);
       readySessionRef.current = resolved.session.id;
       setPanelState({ kind: 'ready', sessionId: resolved.session.id });
       if (resolved.session.id !== threadSessionIdRef.current) {
