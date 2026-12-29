@@ -106,6 +106,12 @@ vi.mock('@/cindy-brain/useRemoteTaskShortcuts', () => ({
       refresh: vi.fn(),
     } : undefined,
 }));
+vi.mock('@/cindy-brain/useLocalTaskShortcuts', () => ({
+  useLocalTaskShortcuts: (sessionId: string | null) => sessionId === 'local-task' ? {
+    items: [{ deviceId: null, sessionId, pluginId: 'studio', callId: 'card', actionId: 'play', label: 'Play · Orbit', icon: 'gamepad' }],
+    isCurrent: () => true,
+  } : undefined,
+}));
 vi.mock('@/features/remote-desktop/TaskRemoteDesktopButton', () => ({
   TaskRemoteDesktopButton: ({ deviceId }: { deviceId: string }) => (
     <button type="button" data-testid="mock-remote-desktop-button" data-device-id={deviceId}>
@@ -212,6 +218,7 @@ import { makerChatStore, type SessionStatusInfo } from '@/lib/makerChatStore';
 import { MainLayout } from '../MainLayout';
 import { InvisibleWindowDragStrip } from '../windowDrag';
 import { _resetRsbWindowStateForTests } from '@/lib/rightSidebarWindowState';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { __resetRsbFractionMigrationForTests } from '@/hooks/useRightSidebarResize';
 import { _resetStore, ensureHydrated, patchTabState } from '@/features/right-sidebar/store';
 
@@ -486,6 +493,27 @@ describe('MainLayout Windows new-chat right-sidebar fixed trigger DOM order', ()
       const main = shortcut.closest<HTMLElement>('[data-panel-drag-root="chat-main"]');
       expect(main?.style.getPropertyValue('--content-top-right-actions-inset')).toBe('96px');
     }
+  });
+
+  it.each(['darwin', 'win32'] as const)('shows the shortcut for a task on this computer without remote controls on %s', async platform => {
+    const { trigger } = await mountDraftRoute({ platform, sessionId: 'local-task' });
+    const shortcut = await screen.findByRole('button', { name: 'Play · Orbit' });
+    expect(screen.queryByTestId('mock-remote-desktop-button')).toBeNull();
+    expect(getAppRegion(shortcut)).toBe('no-drag');
+    if (platform === 'darwin') {
+      expect(shortcut.closest('header')).not.toBeNull();
+    } else {
+      expect(trigger.contains(shortcut)).toBe(true);
+      expect(trigger.querySelectorAll('button').length).toBe(2);
+      const main = shortcut.closest<HTMLElement>('[data-panel-drag-root="chat-main"]');
+      expect(main?.style.getPropertyValue('--content-top-right-actions-inset')).toBe('64px');
+    }
+  });
+
+  it.each(['remote-device-1', sharedTaskHostPeer('shared', 'host')])('never offers local cards for a task opened from %s', async deviceLinkDeviceId => {
+    await mountDraftRoute({ platform: 'darwin', deviceLinkDeviceId, sessionId: 'local-task' });
+    await act(async () => {});
+    expect(screen.queryByRole('button', { name: 'Play · Orbit' })).toBeNull();
   });
 
   it('keeps companion Windows remote-desktop controls inside the same post-route no-drag container', async () => {
