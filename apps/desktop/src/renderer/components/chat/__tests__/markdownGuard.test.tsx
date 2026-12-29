@@ -161,6 +161,18 @@ describe('markdownGuard', () => {
     expect(view.getByText('result 9')).toBeTruthy();
   });
 
+  it('projects overflow blocks with standalone carriage returns and preserves source anchors', () => {
+    const block = (label: string) => ['```cindy-ui', JSON.stringify({
+      version: 1, seq: 1, op: 'create', id: 'result', kind: 'text', props: { text: label },
+    }), '```'].join('\r');
+    const content = [deepQuote, ...Array.from({ length: 9 }, (_, i) => block(`result ${i + 1}`)), 'after'].join('\r');
+    const view = render(<MarkdownRenderer workingDir="" content={content} renderRichAnswers emitSourceLines />);
+    expect(view.getByText('result 9')).toBeTruthy();
+    expect(view.getAllByRole('status')).toHaveLength(1);
+    expect(view.container.textContent).not.toMatch(/cindy-ui|"op"/);
+    expect(view.container.querySelector('[data-source-line="29"]')?.textContent).toBe('after');
+  });
+
   it('counts mixed Markdown line endings like the renderer without changing normal lists', () => {
     const content = '- a\r- b\r\n- c\n- d';
     const { container } = render(<MarkdownRenderer workingDir="" content={content} />);

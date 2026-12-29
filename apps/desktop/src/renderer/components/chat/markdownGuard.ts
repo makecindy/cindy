@@ -394,7 +394,7 @@ export function degradedAnswerParts(source: string, renderRichAnswers = false, e
     } else {
       flush(key);
       if (blocks >= MAX_FALLBACK_RICH_BLOCKS || body.length > remaining) {
-        result.push({ kind: 'overflow', key, source: source.slice(key, end) });
+        result.push({ kind: 'overflow', key, source: normalized.slice(key, end) });
       } else {
         result.push({ kind: 'rich', key, source: body, complete: true });
         blocks++;
