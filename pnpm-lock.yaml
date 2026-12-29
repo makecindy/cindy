@@ -1689,6 +1689,9 @@ importers:
       '@anthropic-ai/sdk':
         specifier: 0.93.0
         version: 0.93.0(zod@4.6.7)
+      '@cindy/file-browser-core':
+        specifier: workspace:*
+        version: link:../file-browser-core
       '@cindy/frontmatter':
         specifier: workspace:*
         version: link:../frontmatter
