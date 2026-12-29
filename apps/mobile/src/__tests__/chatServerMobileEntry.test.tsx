@@ -846,6 +846,7 @@ it('keeps an older page when thread summary hydration finishes while it is loadi
   let loading!: Promise<void>;
   await act(async () => { loading = chat.loadOlder!(); });
   expect(chat.loadingOlder).toBe(true);
+  expect(chat.loadOlder!()).toBe(loading);
   await act(async () => { finishPreview([{ ...initial[0], id: '00000000-0000-4000-8000-000000000301', seq: '301', threadRootId: initial[0].id }]); });
   await act(async () => { finishOlder([older]); await loading; });
   expect(chat.state).toMatchObject({ kind: 'ready', group: { hasMoreBefore: false } });
