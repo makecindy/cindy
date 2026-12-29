@@ -9750,7 +9750,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     getLiveSession: sessionId => maker.getSession(sessionId),
   });
   registerStopAgentTaskHandler(createElectronIpcHandlerRegistry(), {
-    getLiveSession: backgroundCommands.getLiveSession,
+    getLiveSession: sessionId => {
+      const scope = captureDataOwnerBroadcastScope();
+      return backgroundCommands.captureStopTarget(sessionId, () => isDataOwnerBroadcastScopeCurrent(scope));
+    },
     stopDetachedTask: piSubagentControl.stopDetachedTask,
   });
   ipcMain.handle(MAKER_INVOKE.CONTROL_PI_SUBAGENT, (event, input: unknown) => {

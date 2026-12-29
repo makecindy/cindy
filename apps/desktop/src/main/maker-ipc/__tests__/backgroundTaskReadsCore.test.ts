@@ -114,13 +114,21 @@ describe('background task read core shared by Desktop and Host', () => {
       tasks: [{ taskId: 'held' }, { taskId: 'live' }], pendingContinuations: 2,
     });
     const ipc = new IpcHarness();
+    let owner = 1;
     registerStopAgentTaskHandler(ipc, {
-      getLiveSession: commands.getLiveSession,
+      getLiveSession: id => {
+        const startOwner = owner;
+        return commands.captureStopTarget(id, () => startOwner === owner);
+      },
       stopDetachedTask: async () => { moved = true; return false; },
     });
     await ipc.invoke(MAKER_INVOKE.STOP_AGENT_TASK, 'row', 'held');
     expect(live.stopBackgroundTask).toHaveBeenCalledExactlyOnceWith('held');
     expect(held.stopBackgroundTask).not.toHaveBeenCalled();
+    const stale = ipc.invoke(MAKER_INVOKE.STOP_AGENT_TASK, 'row', 'held');
+    owner++;
+    await stale;
+    expect(live.stopBackgroundTask).toHaveBeenCalledTimes(1);
   });
 
   it('tails only local live sessions and maps failures to the renderer reasons', async () => {

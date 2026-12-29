@@ -28,10 +28,10 @@ export function registerStopAgentTaskHandler(
         throwIpcError('INVALID_PARAMS', 'taskId required');
       }
 
+      const session = deps.getLiveSession(sessionId);
       let stage: 'stop-detached' | 'stop-runtime' = 'stop-detached';
       try {
         if (await deps.stopDetachedTask?.(sessionId, taskId)) return { ok: true as const };
-        const session = deps.getLiveSession(sessionId);
         if (!session) return { ok: true as const };
         stage = 'stop-runtime';
         await session.stopBackgroundTask(taskId);

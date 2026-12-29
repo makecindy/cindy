@@ -53,6 +53,13 @@ export function createBackgroundCommandAccess(deps: BackgroundCommandSources) {
   }
   return {
     getLiveSession,
+    captureStopTarget(sessionId: string, isCurrent: () => boolean) {
+      return {
+        async stopBackgroundTask(id: string) {
+          if (isCurrent()) await getLiveSession(sessionId)?.stopBackgroundTask(id);
+        },
+      };
+    },
     snapshot: (sessionId: string) => snapshotSessionBackgroundTasks(getLiveSession(sessionId)),
     async closeSession(sessionId: string) {
       await Promise.all([deps.discardHeldCommands(sessionId), deps.closeSession(sessionId)]);
