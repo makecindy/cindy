@@ -549,6 +549,12 @@ describe('INVOKE_TIMEOUT_OVERRIDES_MS', () => {
       INVOKE_TIMEOUT_OVERRIDES_MS['maker:worker:dispatch-ui-assignment'],
     ).toBeGreaterThan(30_000);
   });
+
+  it('跨设备开启协同与建员按桌面端建会话预算等待慢启动,不被默认 30s 截断', () => {
+    for (const channel of ['maker:session:enable-orca', 'maker:worker:create']) {
+      expect(INVOKE_TIMEOUT_OVERRIDES_MS[channel]).toBeGreaterThanOrEqual(120_000);
+    }
+  });
 });
 
 describe('computeAllowlistHash', () => {

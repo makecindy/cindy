@@ -730,6 +730,25 @@ function sameReleaseRecoveryHarness(
   return { ...h, item, evidence, dir };
 }
 
+it('resolves only accessible enterprise summaries without fetching details', async () => {
+  setCurrentOrganization();
+  const org = organizationDefaultSummary();
+  const other = summary({ id: 'c' + 'b'.repeat(24) });
+  const h = harness([org, other]);
+  await expect(h.service.organizationPreviews([org.id, other.id, org.id])).resolves.toEqual([
+    { pluginId: org.id, name: org.name, description: org.description, icon: null },
+  ]);
+  expect(h.api.resolve).toHaveBeenCalledTimes(1);
+  expect(h.api.resolve.mock.calls[0]![0]).toHaveLength(2);
+  expect(h.api.detail).not.toHaveBeenCalled();
+  await expect(h.service.organizationPreviews(['local:demo'])).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+  await expect(h.service.organizationPreviews(Array(101).fill(org.id))).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+  h.api.resolve.mockResolvedValueOnce({ schemaVersion: 2, removals: [], results: [{ key: '0', status: 'unavailable' }],
+    currentOrganization: { organizationId: 'org-1', orgSlug: 'acme', pluginPrefix: 'acme' },
+    organizationAccessError: { code: 'PLUGIN_ORGANIZATION_CONTEXT_UNAVAILABLE', message: 'Unavailable' } });
+  await expect(h.service.organizationPreviews([org.id])).rejects.toMatchObject({ code: 'PLUGIN_ORGANIZATION_CONTEXT_UNAVAILABLE' });
+});
+
 describe('workflow display author projection', () => {
   it.each(['verified', 'missing', 'mismatch'] as const)('binds older-version attribution only to verified installed package evidence (%s)', async state => {
     const h = sameReleaseRecoveryHarness('market', 'legacy');

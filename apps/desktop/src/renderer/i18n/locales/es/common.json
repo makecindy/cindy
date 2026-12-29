@@ -1448,7 +1448,7 @@
     "screenRecording": "Grabación de pantalla",
     "accessibility": "Control del teclado y el ratón",
     "screenRecordingHelp": "Permite que la copia de {{app}} que estás usando grabe la pantalla en Grabación de pantalla o Grabación de pantalla y audio del sistema. Vuelve a abrir {{app}} si macOS te lo pide.",
-    "accessibilityHelp": "En Privacidad y seguridad, selecciona la app indicada por macOS. Si ves System & App Protection Override, elige las apps que puede controlar. En versiones anteriores, activa Accesibilidad.",
+    "accessibilityHelp": "En Privacidad y seguridad, selecciona la app indicada por macOS. Si ves «Anulación de las protecciones del sistema y las apps», elige las apps que puede controlar. En versiones anteriores, activa Accesibilidad.",
     "permissionChecking": "Comprobando…",
     "permissionGranted": "Concedido",
     "permissionUnknown": "Sin confirmar",
@@ -1464,7 +1464,7 @@
     "title": "Escritorio remoto",
     "allow": "Permitir escritorio remoto",
     "allowHint": "Permite que tus dispositivos con sesión iniciada vean y usen todas las aplicaciones de esta computadora. También activa el control del dispositivo arriba.",
-    "permissionHint": "En la computadora, permite la grabación de pantalla y la accesibilidad en la configuración del sistema y luego vuelve a conectarte. En macOS 27.3 o posterior, el permiso de control está en «System & App Protection Override». En versiones anteriores, está en Accesibilidad.",
+    "permissionHint": "En la computadora, permite la grabación de pantalla y la accesibilidad en la configuración del sistema y luego vuelve a conectarte. En macOS 27.3 o posterior, el permiso de control está en «Anulación de las protecciones del sistema y las apps». En versiones anteriores, está en Accesibilidad.",
     "inputUnsupported": "El entorno de escritorio actual de esta computadora no admite el control remoto del teclado y el ratón en Cindy.",
     "controlUnavailable": "El control remoto de teclado y mouse no está disponible temporalmente. Vuelve a conectarte para intentarlo de nuevo.",
     "standbyHint": "Al activar esta opción, el servicio puede esperar conexiones en segundo plano tras salir de Cindy. Los dispositivos pueden volver a conectarse tras la desconexión. Desactiva esta opción para detener el servicio.",
@@ -1695,7 +1695,7 @@
     "credentialSigningRequired": "A la versión de desarrollo de la Mac le falta la configuración de firma. Configura la firma, reinicia Cindy en la Mac y vuelve a intentarlo.",
     "credentialPasswordRejected": "No se aceptó la contraseña de inicio de sesión de la Mac. Vuelve a ingresarla.",
     "credentialIdentityChanged": "No se pudo verificar la identidad de la computadora. No se envió ninguna contraseña a un dispositivo no verificado.",
-    "credentialAccessibilityRequired": "En el Mac remoto, comprueba el permiso de control de la app que indica la guía del escritorio remoto y vuelve a conectarte. En macOS 27.3 o posterior, el permiso de control está en «System & App Protection Override». En versiones anteriores, está en Accesibilidad.",
+    "credentialAccessibilityRequired": "En el Mac remoto, comprueba el permiso de control de la app que indica la guía del escritorio remoto y vuelve a conectarte. En macOS 27.3 o posterior, el permiso de control está en «Anulación de las protecciones del sistema y las apps». En versiones anteriores, está en Accesibilidad.",
     "credentialUnlockUnavailable": "No se pudo desbloquear esta Mac de forma segura. Selecciona tu cuenta en su pantalla de bloqueo y luego vuelve a conectarte; si aún falla, desbloquea la Mac localmente.",
     "disconnecting": "Desconectando…",
     "loadingDisplayModes": "Cargando resoluciones…",
@@ -3536,6 +3536,22 @@
       "harnessUpdateAvailable": "Actualización disponible",
       "harnessCheck": "Buscar actualizaciones",
       "harnessCheckedAt": "Última comprobación: {{time}}",
+      "harnessUninstallButton": "Desinstalar {{name}}",
+      "harnessCleanupResidualButton": "Limpiar archivos restantes",
+      "harnessUninstallTitle": "Desinstalar {{name}}",
+      "harnessUninstallDescription": "Elimina los archivos locales del CLI de {{name}} gestionados por Cindy, detiene las tareas locales activas que usan {{name}} y desactiva las descargas automáticas en segundo plano. Puedes volver a instalarlo aquí en cualquier momento.",
+      "harnessUninstallConfirm": "Desinstalar {{name}}",
+      "harnessUninstalling": "Desinstalando…",
+      "harnessUninstalledToast": "{{name}} desinstalado y descargas automáticas desactivadas",
+      "harnessUninstallPartialToast": "Las descargas automáticas de {{name}} están desactivadas, pero algunos archivos siguen en uso. Reinicia Cindy y vuelve a desinstalar para completar la limpieza.",
+      "harnessUninstallFailed": "No se pudo desinstalar {{name}}. Inténtalo de nuevo más tarde.",
+      "harnessUninstalledFootnote": "Desinstalado de este equipo. Las descargas automáticas están desactivadas.",
+      "harnessEnvDisabledFootnote": "Desactivado por variable de entorno. Las descargas automáticas están desactivadas.",
+      "harnessInstallButton": "Instalar {{name}}",
+      "harnessInstalling": "Instalando…",
+      "harnessInstalledToast": "{{name}} instalado",
+      "harnessInstallFailed": "No se pudo instalar {{name}}. Comprueba tu red e inténtalo de nuevo.",
+      "harnessUninstalledError": "Desinstalado de este equipo. Vuelve a instalarlo en Ajustes → Acerca de para usarlo.",
       "logsDirLabel": "Directorio de registros",
       "openLogsDir": "Abrir",
       "openLogsDirTooltip": "Abrir el directorio de registros en el administrador de archivos del sistema",
@@ -3651,7 +3667,8 @@
       "version": {
         "loading": "Detectando…",
         "notReady": "Aún no está listo",
-        "unknown": "Desconocido"
+        "unknown": "Desconocido",
+        "uninstalled": "Desinstalado"
       },
       "storage": {
         "dialogueDirectoryTitle": "Espacio de conversación",
@@ -4081,7 +4098,7 @@
         },
         "accessibility": {
           "label": "Entrada automática",
-          "tooltip": "Permite que Cindy inserte dictados en las apps elegidas, lea texto cercano al cursor para revisarlo y detecte cambios para el diccionario. Utiliza Accesibilidad o System & App Protection Override, según la opción que muestre tu Mac."
+          "tooltip": "Permite que Cindy inserte dictados en las apps elegidas, lea texto cercano al cursor para revisarlo y detecte cambios para el diccionario. Utiliza Accesibilidad o «Anulación de las protecciones del sistema y las apps», según la opción que muestre tu Mac."
         }
       },
       "interactionSound": {
@@ -4510,7 +4527,41 @@
       "timeRange7d": "Últimos 7 días",
       "timeRange30d": "Últimos 30 días",
       "quickSelect7d": "Seleccionar últimos 7 días ({{count}})",
-      "quickSelectExistingDir": "Solo carpetas existentes"
+      "quickSelectExistingDir": "Solo carpetas existentes",
+      "original": {
+        "title": "Abrir conversaciones originales",
+        "description": "Conversaciones que guardan tus propios motores de plugins. Solo se leen al desplegar un motor. A diferencia de una importación, si continúas en Cindy se escribe en la conversación original.",
+        "refresh": "Actualizar lista",
+        "loading": "Leyendo conversaciones…",
+        "empty": "No hay conversaciones que mostrar",
+        "notListable": "Este motor no ofrece una lista de conversaciones.",
+        "cannotContinue": "Este motor solo enumera sus conversaciones y no permite continuarlas, así que no se pueden abrir en Cindy.",
+        "truncated": "La lista está incompleta. Solo se muestran las conversaciones leídas hasta ahora.",
+        "copied": "Copia ya importada",
+        "open": "Abrir original",
+        "openTask": "Abrir tarea",
+        "more": "Mostrar más",
+        "confirm": {
+          "title": "¿Abrir la conversación original?",
+          "body": "Si continúas en Cindy, se escribe en la conversación original de {{engine}}. Si se está ejecutando en otro lugar, espera a que termine."
+        },
+        "issue": {
+          "engine-unavailable": "Este motor no está disponible ahora. Revísalo en Configuración → Proveedores e inténtalo de nuevo.",
+          "signed-out": "Este motor requiere que vuelvas a iniciar sesión. Hazlo e inténtalo de nuevo.",
+          "timeout": "El motor no respondió a tiempo. Inténtalo de nuevo.",
+          "not-listed": "Esta conversación ya no está en la lista. Actualiza la lista.",
+          "missing-dir": "La carpeta original ya no existe, así que no se puede abrir esta conversación.",
+          "directory-unconfirmed": "No se pudo confirmar si la carpeta original existe. Inténtalo de nuevo.",
+          "cannot-continue": "Este motor no permite continuar sus conversaciones.",
+          "other-account": "Ya pertenece a otra cuenta de este motor, así que no se puede abrir con la cuenta predeterminada.",
+          "failed": "No se pudo conectar con la conversación original. No se ha modificado. Inténtalo de nuevo."
+        },
+        "marker": {
+          "from": "Conversación original de {{source}} · {{date}}",
+          "shown": "Todo lo anterior procede de la conversación original. Los mensajes nuevos se escriben en ella.",
+          "unavailable": "Conectado a la conversación original, pero {{source}} no proporcionó el historial, así que los mensajes anteriores no se ven aquí. Los mensajes nuevos se escriben en ella."
+        }
+      }
     },
     "connections": {
       "codex": {
@@ -7531,7 +7582,7 @@
         "permissionIntro": {
           "title": "Activar la automatización de la computadora",
           "description": "{{appName}} instalará o iniciará Cua Driver localmente para leer la pantalla y realizar acciones como hacer clic y escribir. Actívalo solo si iniciaste intencionalmente una tarea de automatización de la computadora.",
-          "macosDescription": "{{appName}} instalará o iniciará Cua Driver localmente para leer la pantalla y realizar acciones como hacer clic y escribir. Actívalo solo si iniciaste intencionalmente una tarea de automatización de la computadora. Permite la grabación de pantalla a CuaDriver. En System & App Protection Override, elige las apps que puede controlar. En versiones anteriores de macOS, activa Accesibilidad.",
+          "macosDescription": "{{appName}} instalará o iniciará Cua Driver localmente para leer la pantalla y realizar acciones como hacer clic y escribir. Actívalo solo si iniciaste intencionalmente una tarea de automatización de la computadora. Permite la grabación de pantalla a CuaDriver. En «Anulación de las protecciones del sistema y las apps», elige las apps que puede controlar. En versiones anteriores de macOS, activa Accesibilidad.",
           "confirm": "Continuar",
           "cancel": "Ahora no"
         },
@@ -7552,7 +7603,7 @@
         },
         "permissions": {
           "title": "Acceso al sistema",
-          "macosHint": "Permite la grabación de pantalla a CuaDriver. En System & App Protection Override, elige las apps que puede controlar. En versiones anteriores, activa Accesibilidad.",
+          "macosHint": "Permite la grabación de pantalla a CuaDriver. En «Anulación de las protecciones del sistema y las apps», elige las apps que puede controlar. En versiones anteriores, activa Accesibilidad.",
           "accessibilityLabel": "Control del teclado y el ratón",
           "screenRecordingLabel": "Grabación de pantalla",
           "grant": "Autorizar",
@@ -7944,7 +7995,8 @@
           "failed": {
             "deploy": "La implementación no se completó",
             "upgrade": "La actualización no se completó",
-            "uninstall": "La eliminación no se completó"
+            "uninstall": "La eliminación no se completó",
+            "update": "La actualización no se completó"
           },
           "elapsed": "Tiempo transcurrido: {{time}}",
           "logs": "Registro de implementación",
@@ -7970,7 +8022,9 @@
             "verify": "Comprobar que esta computadora pueda acceder",
             "finish": "Listo",
             "remove": "Detener el servicio y eliminar archivos"
-          }
+          },
+          "updateIncompleteHint": "La última actualización no se completó. Es posible que la configuración del relay en el servidor haya cambiado; vuelve a intentarlo.",
+          "retryUpdate": "Reintentar actualización"
         },
         "server": {
           "inUse": "En uso",
@@ -14432,6 +14486,7 @@
     "browser": {
       "newTab": "Nueva pestaña",
       "audible": "Reproduciendo audio",
+      "agentControlling": "El agente está controlando esta pestaña",
       "urlPlaceholder": "Ingresa una URL o busca",
       "goBack": "Atrás",
       "goForward": "Adelante",
@@ -15619,6 +15674,7 @@
       "actionFailed": "La acción no se completó. Inténtalo de nuevo en unos momentos.",
       "deleteFailed": "El amigo no fue eliminado.",
       "localCopyDeleted": "Solo se eliminó la copia del amigo en este equipo.",
+      "importedAutomationsNotRestored": "Estas automatizaciones en la aplicación original no se restauraron: {{names}}.",
       "restart": "Reiniciar amigo",
       "restartDescription": "Detén la ejecución actual y prepara un nuevo inicio. Se conservan el historial de conversaciones, los recuerdos y los archivos.",
       "restarting": "Reiniciando…",
@@ -15977,6 +16033,16 @@
         "addTopicTitle": "Añadir título de tema",
         "removeTopicTitle": "Quitar título de tema",
         "topicPostManagersOnly": "Solo el propietario y los administradores pueden crear nuevos temas. Abre un tema existente para participar.",
+        "sendPlugin": "Enviar complemento",
+        "searchPlugins": "Buscar complementos públicos",
+        "noPlugins": "No se encontraron complementos",
+        "morePlugins": "Más complementos",
+        "publicPlugins": "Complementos públicos",
+        "organizationPlugins": "Complementos de la organización",
+        "searchOrganizationPlugins": "Buscar complementos de la organización",
+        "organizationPluginDenied": "Complemento de la organización · Sin acceso",
+        "pluginDetails": "Ver detalles",
+        "removePlugin": "Quitar complemento",
         "newTopic": "Nuevo tema",
         "closeNewTopic": "Cerrar cuadro de tema",
         "slowmodeActive": "Modo lento: 1 mensaje cada {{duration}}",
@@ -17726,7 +17792,8 @@
       "you": "Tú",
       "rootNotLoaded": "El mensaje original no está en el historial cargado",
       "rootUnavailable": "El mensaje original ya no está en este chat, así que no se puede iniciar un hilo aquí",
-      "openFailed": "El hilo no se abrió. Vuelve a intentarlo."
+      "openFailed": "El hilo no se abrió. Vuelve a intentarlo.",
+      "empty": "Aún no hay hilos"
     },
     "projects": {
       "title": "Proyectos vinculados",
@@ -17849,7 +17916,7 @@
         "remoteOffline": "{{device}} está sin conexión. Conéctalo e inténtalo de nuevo.",
         "remoteControlOff": "{{device}} no permite el control remoto.",
         "remoteMainTaskUnavailable": "La tarea principal del amigo de destino no está disponible. Abre {{target}} en {{device}} y vuelve a intentarlo.",
-        "remoteModelUnavailable": "Configura un modelo predeterminado disponible en {{device}} y vuelve a intentarlo.",
+        "remoteModelUnavailable": "En «{{device}}», abre Proveedores → Enrutamiento inteligente → Modelos de los amigos. Elige un modelo predeterminado disponible y vuelve a intentar copiar al amigo.",
         "cindyBlocked": "La identidad predeterminada de Cindy no se puede copiar a otros equipos.",
         "failed": "No se pudo copiar la configuración de «{{name}}» a {{device}}.",
         "partialRemoteCreate": "Se creó «{{createdName}}» en «{{device}}», pero falló la aplicación de su configuración. Confirma abajo para reintentar la actualización."
@@ -20485,7 +20552,7 @@
       "unavailable": "La inserción automática no está disponible en la aplicación actual. Copia la transcripción e introdúcela manualmente.",
       "unconfirmed": "No se pudo confirmar si la inserción automática se completó. Copia la transcripción si lo necesitas.",
       "permission": "Se requiere permiso de accesibilidad para insertar la entrada de voz en la aplicación actual. Concede el permiso y vuelve a intentarlo.",
-      "appNotAllowed": "{{app}} no tiene permiso para controlar esta app, así que no se insertó el texto. Añade esta app para {{app}} en «System & App Protection Override», o copia el texto y pégalo tú.",
+      "appNotAllowed": "{{app}} no tiene permiso para controlar esta app, así que no se insertó el texto. Añade esta app para {{app}} en «Anulación de las protecciones del sistema y las apps», o copia el texto y pégalo tú.",
       "failed": "Falló la inserción automática. Copia la transcripción e introdúcela manualmente.",
       "copiedToClipboard": "Pulsa Ctrl+V para pegar en la aplicación actual.",
       "clipboardUnconfirmed": "No se pudo confirmar que se actualizara el portapapeles del sistema. Haz clic en Copiar para copiar el texto manualmente."
@@ -20629,7 +20696,21 @@
       "jumpToSourceContext": "Ir a la pregunta original",
       "followedUpBelow": "Respondido más abajo",
       "followUpSending": "Enviando respuesta…",
-      "addFollowUp": "Añadir más"
+      "addFollowUp": "Añadir más",
+      "restoredTitle": "Preguntas de antes del reinicio · {{count}}",
+      "restoredAskedAt": "Preguntado {{time}}",
+      "restoredStale": "Esta pregunta ya se gestionó o ya no está disponible",
+      "restoredVerifyFailed": "No se pudo comprobar esta pregunta ahora. Inténtalo de nuevo.",
+      "restoredDismiss": "Dejar de recordar",
+      "restoredDismissHint": "No se envía ningún mensaje a la tarea; las tarjetas siguen en el historial del chat",
+      "restoredFollowUpDisclaimer": "Pregunta de antes del reinicio. La tarea comprobará si tu respuesta aún aplica.",
+      "restoredPage": "{{index}}/{{total}}",
+      "restoredPrevious": "Anterior",
+      "restoredNext": "Siguiente",
+      "restoredExpand": "Mostrar preguntas de antes del reinicio",
+      "restoredCollapse": "Ocultar preguntas de antes del reinicio",
+      "restoredLoadFailed": "No se puede cargar esta pregunta ahora",
+      "restoredRetry": "Reintentar"
     },
     "planReviewBubble": {
       "title": "Revisión del plan",
@@ -20885,6 +20966,9 @@
       "networkRecoveryAutoContinue": "Continúa automáticamente al volver la red",
       "networkRecoveryRemoteDeviceAutoContinue": "Continúa automáticamente al reconectar el dispositivo",
       "networkRecoveryAutoContinueTitle": "Esta tarea continuará automáticamente cuando se restablezca la conexión, salvo que intervengas antes",
+      "remoteRunWaiting": "La ejecución se interrumpió. Se está esperando a que se recupere la computadora donde se ejecutaba; después continuará la conversación original.",
+      "remoteRunEnded": "La ejecución se interrumpió. Si no continúa automáticamente, puedes continuar la conversación original manualmente.",
+      "remoteRunManual": "La ejecución se interrumpió y no continuará automáticamente. Revisa los resultados existentes y continúa la conversación original manualmente.",
       "usageLimitReached": "La cuenta del modelo alcanzó su límite de uso",
       "usageLimitReachedWithReset": "La cuenta del modelo alcanzó su límite de uso. Se espera que el uso se restablezca el {{resetAt}}.",
       "usageLimitReachedNoReset": "La cuenta del modelo alcanzó su límite de uso. Espera a que se restablezca el límite o cambia a otro modelo antes de reintentar.",
@@ -21001,7 +21085,8 @@
       "usageLimitReachedWithProvider": "Tu cuenta de {{provider}} ha alcanzado el límite de uso",
       "usageLimitReachedWithResetWithProvider": "Tu cuenta de {{provider}} ha alcanzado el límite de uso. Se espera que se restablezca el {{resetAt}}.",
       "usageLimitReachedNoResetWithProvider": "Tu cuenta de {{provider}} ha alcanzado el límite de uso. Espera a que se restablezca o cambia a otro modelo.",
-      "invalidEncryptedContentWithProvider": "{{provider}} no puede leer parte del historial cifrado. Vuelve al proveedor original o continúa en una tarea nueva."
+      "invalidEncryptedContentWithProvider": "{{provider}} no puede leer parte del historial cifrado. Vuelve al proveedor original o continúa en una tarea nueva.",
+      "acpPolicyRefusal": "El motor rechazó este turno según su política de acceso."
     },
     "backgroundActivity": {
       "status": "Hay subtareas en segundo plano que siguen consumiendo uso del modelo…",
@@ -22169,6 +22254,8 @@
       "mailRemoveAttachment": "Quitar {{name}}",
       "mailUpdated": "Borrador actualizado (solo lectura)",
       "mailLegacy": "Historial de borradores (solo lectura)",
+      "mailBodyTooLong": "El mensaje supera el límite de longitud. Acórtalo antes de enviarlo.",
+      "mailBodyInvalidCharacter": "El mensaje contiene caracteres de control no compatibles. Elimínalos antes de enviarlo.",
       "taskAutoArchived": "Se archivó «{{title}}»",
       "taskAutoArchivedUndo": "Deshacer",
       "taskAutoArchivePending": "Se archivará al salir de esta tarea",
@@ -22940,6 +23027,11 @@
       "taskInfoTip": {
         "tokens": "Tokens totales",
         "cost": "Costo total"
+      },
+      "unmergedChanges": {
+        "label": "Sin fusionar",
+        "uncommitted": "Hay cambios sin confirmar",
+        "unmerged": "Confirmado, pero aún sin fusionar en la rama de destino"
       },
       "dateGroup": {
         "today": "Hoy",
@@ -23901,6 +23993,7 @@
         "menuSave": "Guardar",
         "menuInsertTable": "Insertar tabla",
         "externalChangeBlocked": "El archivo cambió en el disco. El guardado automático está en pausa; guarda manualmente para sobrescribirlo.",
+        "externalChangeManualBlocked": "El archivo cambió en el disco. Guarda de nuevo para sobrescribirlo o vuelve a abrir el archivo para cargar el contenido más reciente.",
         "accessAcl": "No se pueden conservar los permisos del archivo. Copia el borrador, comprueba los permisos y las herramientas de ACL y vuelve a intentarlo.",
         "targetChanged": "El archivo ahora apunta a otra ubicación. Tu borrador sigue en el editor. Cópialo antes de volver a abrir el archivo.",
         "notUtf8": "El archivo no está codificado en UTF-8, así que no se guardó para no dañar su contenido. Copia solo el texto que agregaste y edita el archivo en un editor compatible con su codificación.",
@@ -25268,6 +25361,7 @@
       "multiPrompt_one": "Investiga esta automatización bloqueada, encuentra la causa raíz e identifica las soluciones disponibles:\n\n{{details}}\n\nPrimero revisa el estado actual y las alternativas disponibles con las herramientas de automatizaciones, uso de suscripción, proveedores y registros. Presenta un diagnóstico claro y opciones breves para que pueda confirmar en un solo paso antes de cambiar ajustes, cambiar de modelo o volver a ejecutarla.",
       "multiPrompt_other": "Investiga estas {{count}} automatizaciones bloqueadas, resume las causas comunes e individuales e identifica las soluciones disponibles:\n\n{{details}}\n\nPrimero revisa el estado actual y las alternativas disponibles con las herramientas de automatizaciones, uso de suscripción, proveedores y registros. Presenta un diagnóstico claro y opciones breves para que pueda confirmar en un solo paso antes de cambiar ajustes, cambiar de modelo o volver a ejecutarlas."
     },
+    "permissionAutoPaused": "La tarea se pausó automáticamente tras {{runs}} ejecuciones seguidas sin autorización para usar la herramienta{{tools}}. Activa «Revisión automática» o autoriza la herramienta y reanuda la tarea.",
     "groupRunPending": "Ejecución completada. El envío al grupo requiere confirmación. Abre la automatización en el equipo donde se ejecutó.",
     "groupRunHistory": "Un resultado quedó en el historial a la espera de confirmación de envío al grupo. La confirmación se aplica a futuras ejecuciones.",
     "groupConfirmOnDevice": "Abre esta automatización en {{device}} para revisar el grupo y el remitente.",
@@ -25654,7 +25748,7 @@
       "expired": "La entrada manual finalizó tras esperar demasiado."
     },
     "failure": {
-      "permission": "Cindy no puede leer la interfaz de este Mac. Comprueba el permiso de control de la copia de Cindy que está en ejecución. En macOS 27.3 o posterior, el permiso de control está en «System & App Protection Override». En versiones anteriores, está en Accesibilidad. Si Cindy solo puede controlar algunas apps, añade también esta.",
+      "permission": "Cindy no puede leer la interfaz de este Mac. Comprueba el permiso de control de la copia de Cindy que está en ejecución. En macOS 27.3 o posterior, el permiso de control está en «Anulación de las protecciones del sistema y las apps». En versiones anteriores, está en Accesibilidad. Si Cindy solo puede controlar algunas apps, añade también esta.",
       "target_gone": "La ventana de destino se cerró.",
       "unreadable": "No se puede leer esta pantalla. Completa el paso en la computadora anfitriona y devuelve el control al Agent.",
       "action_failed": "Esa acción no surtió efecto. Comprueba la pantalla y vuelve a intentarlo.",
@@ -27255,7 +27349,8 @@
       "starting": "Empezando…",
       "cancel": "Cancelar",
       "failed": "No se pudo crear el objetivo",
-      "busy": "Ya hay otra creación en curso. Inténtalo de nuevo en un momento."
+      "busy": "Ya hay otra creación en curso. Inténtalo de nuevo en un momento.",
+      "attachmentsNotIncluded": "Los archivos adjuntos, las imágenes y los comentarios de la página del cuadro de entrada no se incluyen en el objetivo y permanecerán en el cuadro de entrada."
     },
     "usageLimitedUntil": "se reanuda {{time}}",
     "capacityRetryAt": "Se reintentará a las {{time}}",
@@ -28165,7 +28260,7 @@
     },
     "requirements": {
       "platform": "Se admiten Windows x64, macOS x64/arm64 y Linux x64/arm64. Compila en el sistema operativo correspondiente.",
-      "git": "Requiere Git 2.x o posterior en funcionamiento. No necesitas una cuenta de GitHub.",
+      "git": "Requiere Git 2.36 o posterior en funcionamiento (actualiza Git si es anterior). No necesitas una cuenta de GitHub.",
       "gitLfs": "Requiere Git LFS para obtener archivos grandes del código fuente.",
       "node": "Requiere Node.js ≥ 22.12.",
       "pnpm": "Requiere pnpm ≥ 10.7 y < 11; se recomienda 10.33.2. Las descargas automáticas están desactivadas para esta comprobación.",
@@ -30159,6 +30254,7 @@
   "crashDiagnosis": {
     "title": "Cindy se cerró inesperadamente",
     "description": "¿Quieres diagnosticar la causa? Prepararemos un borrador de tarea con los detalles del cierre y registros sin datos sensibles para que lo revises antes de enviarlo. También puede deberse a un cierre forzado o un corte de energía.",
+    "windowsHangHint": "Si el Visor de eventos de Windows muestra un evento AppHang de Cindy a la hora del cierre, la aplicación había dejado de responder.",
     "windowProcessKilled": {
       "title": "El proceso de ventana de Cindy fue terminado externamente",
       "description": "Otro programa o el sistema finalizó por la fuerza el proceso de ventana, lo que cerró Cindy. ¿Quieres diagnosticar la causa? Prepararemos un borrador de tarea con los detalles del cierre y registros sin datos sensibles para que lo revises antes de enviarlo."
@@ -30316,7 +30412,7 @@
     "title": "Enrutamiento inteligente",
     "description": "Combina fuentes que ya tienes en Proveedores de modelos en una sola opción. Elígela en «Enrutamiento inteligente» del selector de modelos y Cindy decide qué fuente usar.",
     "routes": "Rutas",
-    "routesDescription": "Combina varias fuentes en una sola opción. Un modelo inteligente reúne varios modelos concretos y elige uno para usar. Un proveedor inteligente une varias cuentas o equipos del mismo proveedor: elige un modelo como siempre y la ruta decide cuál lo ejecuta. Los proveedores de la misma marca se combinan automáticamente.",
+    "routesDescription": "Un modelo inteligente elige entre los modelos que indiques. Un proveedor inteligente combina automáticamente las cuentas y los equipos del mismo proveedor. Tú eliges el modelo y la ruta elige la fuente. Para cambiar de modelo según la hora, crea dos rutas de modelos inteligentes y luego elige «Un horario» en «Excepciones» de la ruta habitual.",
     "sourceCount_one": "{{count}} fuente",
     "sourceCount_many": "{{count}} fuentes",
     "sourceCount_other": "{{count}} fuentes",
@@ -30922,11 +31018,11 @@
     }
   },
   "macControlPermission": {
-    "pane": "System & App Protection Override",
-    "selectApp": "En «System & App Protection Override», pulsa ⓘ junto a {{app}}. Si no aparece, añade la app en ejecución con +.",
+    "pane": "Anulación de las protecciones del sistema y las apps",
+    "selectApp": "En «Anulación de las protecciones del sistema y las apps», pulsa ⓘ junto a {{app}}. Si no aparece, añade la app en ejecución con +.",
     "review": "$t(macControlPermission.selectApp)\nSi se ofrece, puedes limitar el control a las apps que elijas. El control total permite acceder a todas las apps y datos. Si estás de acuerdo, lee y confirma cada punto y permite el acceso al final de la ventana.",
-    "reviewWholeMac": "$t(macControlPermission.selectApp)\nEl teclado y el ratón remotos actúan en todo el Mac, por lo que necesitan controlar el Mac completo: al añadirla con +, elige «Override System Protections»; si la app ya aparece, activa «Control Your Entire Mac and All Apps» en ⓘ. Si solo se permiten algunas apps, macOS bloquea toda entrada remota de teclado y ratón. Revisa el acceso que indica macOS antes de permitirlo.",
-    "chosenAppsOnly": "{{app}} solo puede controlar las apps que elegiste, así que macOS bloquea toda entrada remota de teclado y ratón. Para el control remoto, pulsa ⓘ junto a {{app}} en «System & App Protection Override» y activa «Control Your Entire Mac and All Apps»."
+    "reviewWholeMac": "$t(macControlPermission.selectApp)\nEl teclado y el ratón remotos actúan en todo el Mac, por lo que necesitan controlar el Mac completo: al añadirla con +, elige «Anular protecciones del sistema»; si la app ya aparece, activa «Controlar todo el Mac y las apps» en ⓘ. Si solo se permiten algunas apps, macOS bloquea toda entrada remota de teclado y ratón. Revisa el acceso que indica macOS antes de permitirlo.",
+    "chosenAppsOnly": "{{app}} solo puede controlar las apps que elegiste, así que macOS bloquea toda entrada remota de teclado y ratón. Para el control remoto, pulsa ⓘ junto a {{app}} en «Anulación de las protecciones del sistema y las apps» y activa «Controlar todo el Mac y las apps»."
   },
   "shortcuts": {
     "palette": {

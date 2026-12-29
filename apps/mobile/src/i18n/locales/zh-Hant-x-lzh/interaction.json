@@ -172,7 +172,23 @@
     "jumpToSourceContext": "尋原處",
     "followedUpBelow": "下方已補答",
     "followUpSending": "方遣補答…",
-    "addFollowUp": "續補"
+    "addFollowUp": "續補",
+    "restoredTitle": "重啟前之問 · {{count}}",
+    "restoredAskedAt": "問於 {{time}}",
+    "restoredStale": "此問已處置或已失效",
+    "restoredVerifyFailed": "暫未核得，請再試",
+    "restoredSendFailed": "補答未發，請再試",
+    "restoredSendUnconfirmed": "未得回音，可再試",
+    "restoredExpand": "展重啟前之問",
+    "restoredCollapse": "收重啟前之問",
+    "restoredDismiss": "勿復提醒",
+    "restoredDismissHint": "不致書於任務，卡仍存於言錄",
+    "restoredFollowUpDisclaimer": "重啟前之問，既呈則由任務自斷其可否。",
+    "restoredPage": "{{index}}/{{total}}",
+    "restoredPrevious": "前一",
+    "restoredNext": "後一",
+    "restoredLoadFailed": "此問暫不可讀",
+    "restoredRetry": "再試"
   },
   "kinds": {
     "permission": {
@@ -372,7 +388,7 @@
       "expired": "候之過久，代書已終。"
     },
     "failure": {
-      "permission": "Cindy 無法讀取這台 Mac 的介面。請檢查執行中的這份 Cindy 是否有控制權限。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「System & App Protection Override」，舊版選「輔助使用」。若只允許 Cindy 控制部分 App，請把這個 App 也加進去。",
+      "permission": "Cindy 無法讀取這台 Mac 的介面。請檢查執行中的這份 Cindy 是否有控制權限。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「覆蓋系統與App防護」，舊版選「輔助使用」。若只允許 Cindy 控制部分 App，請把這個 App 也加進去。",
       "target_gone": "目標之窗已闔。",
       "unreadable": "此介面不可讀。可於主機之上徑自竟之，再交還 Agent。",
       "action_failed": "方才之舉未生效，請察介面後再試。",

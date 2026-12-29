@@ -2,6 +2,7 @@ import { getFontEmbedCSS, toBlob as domNodeToBlob } from 'html-to-image';
 
 import { inlineFlowchartColors, PREVIEW_BACKGROUND_ATTR } from '@/lib/mermaidDiagram';
 import { createLogger } from '@/lib/logger';
+import { contrastRatio, isDarkBackground, parseCssColor } from '../../shared/theme-import/color';
 
 const log = createLogger('RasterizeToImage');
 
@@ -62,11 +63,15 @@ function flattenOverSurface(bg: string): string {
   return `rgb(${r}, ${g}, ${b})`;
 }
 
+function hasVisibleBackground(bg: string): boolean {
+  return !!bg && bg !== 'transparent' && !/^rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*0\s*\)$/.test(bg);
+}
+
 export function resolveExportBackground(from?: Element | null): string {
   let el: Element | null = from ?? null;
   while (el) {
     const bg = window.getComputedStyle(el).backgroundColor;
-    if (bg && bg !== 'transparent' && !/^rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*0\s*\)$/.test(bg)) {
+    if (hasVisibleBackground(bg)) {
       return flattenOverSurface(bg);
     }
     el = el.parentElement;
@@ -87,6 +92,32 @@ function prepareSvgForExport(svgText: string): SVGSVGElement {
   return svg;
 }
 
+function addSequenceBackdrop(svg: SVGSVGElement, preview: Element | null): boolean {
+  if (!preview || svg.getAttribute('aria-roledescription') !== 'sequence') return false;
+  const rendered = preview.querySelector('svg');
+  if (!rendered || svg.style.backgroundColor || svg.style.backgroundImage) return false;
+  const style = getComputedStyle(rendered);
+  if (hasVisibleBackground(style.backgroundColor) || (style.backgroundImage && style.backgroundImage !== 'none')) return false;
+  const message = rendered.querySelector('.messageText');
+  const ink = message && parseCssColor(getComputedStyle(message).fill);
+  if (!ink || isDarkBackground(ink)) return false;
+  const background = resolveExportBackground(preview);
+  const surface = parseCssColor(background);
+  if (!surface || !isDarkBackground(surface) || contrastRatio(ink, surface) < 4.5) return false;
+
+  const { x, y, width, height } = svg.viewBox.baseVal;
+  if (width <= 0 || height <= 0) return false;
+  svg.style.color = style.color;
+  const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+  rect.setAttribute('x', String(x));
+  rect.setAttribute('y', String(y));
+  rect.setAttribute('width', String(width));
+  rect.setAttribute('height', String(height));
+  rect.setAttribute('fill', background);
+  svg.prepend(rect);
+  return true;
+}
+
 export function svgToBlob(svgText: string, preview: Element | null): Blob {
   const svg = prepareSvgForExport(svgText);
   const usePreviewBackground = svg.hasAttribute(PREVIEW_BACKGROUND_ATTR);
@@ -96,7 +127,8 @@ export function svgToBlob(svgText: string, preview: Element | null): Blob {
       svg.style.backgroundColor = resolveExportBackground(preview);
     }
   }
-  const content = usePreviewBackground || svg.classList.contains('flowchart')
+  const hasBackdrop = usePreviewBackground || addSequenceBackdrop(svg, preview);
+  const content = hasBackdrop || svg.classList.contains('flowchart')
     ? new XMLSerializer().serializeToString(svg)
     : svgText;
   return new Blob([content], { type: 'image/svg+xml' });

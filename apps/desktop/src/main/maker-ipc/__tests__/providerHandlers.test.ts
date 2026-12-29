@@ -3186,6 +3186,497 @@ describe('provider:custom:* CRUD handlers', () => {
     expect(headers.get('pi')).toBeUndefined();
   });
 
+  it('merges headers case-insensitively only for requested agents whose endpoint did not change', async () => {
+    mountDb();
+    const harness = new IpcHarness();
+    const headers = new Map<AgentKind, Record<string, string>>();
+    registerProviderHandlers(harness, makeDeps({
+      readCustomProviderHeadersForMutation: vi.fn((_providerId, agent: AgentKind) =>
+        headers.has(agent) ? { ...headers.get(agent)! } : null),
+      storeCustomProviderHeaders: vi.fn((_providerId, agent: AgentKind, value: Record<string, string>) => {
+        headers.set(agent, { ...value });
+        return true;
+      }),
+      removeCustomProviderHeaders: vi.fn((_providerId, agent: AgentKind) => {
+        headers.delete(agent);
+        return { success: true };
+      }),
+    }));
+    const config: CustomProviderConfig = {
+      id: 'merge-headers',
+      name: 'Merge Headers',
+      auth: { method: 'apiKey' },
+      runtimes: {
+        pi: {
+          baseUrl: 'https://gateway.example/v1',
+          wireProtocol: 'openai-chat',
+          models: [{ id: 'm', name: 'M' }],
+          headers: { 'X-Gateway-Auth': 'secret', 'X-Org': 'org-1' },
+        },
+        codex: {
+          baseUrl: 'https://codex.example/v1',
+          wireProtocol: 'openai-responses',
+          models: [{ id: 'c', name: 'C' }],
+          headers: { 'X-Codex-Auth': 'codex-secret', 'X-Org': 'codex-org' },
+        },
+      },
+    };
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, config)).resolves.toEqual({ ok: true });
+
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+      ...config,
+      runtimes: {
+        pi: { ...config.runtimes.pi!, headers: { 'X-Trace': 'trace-1' } },
+        codex: { ...config.runtimes.codex!, headers: undefined },
+      },
+    }, {}, { source: 'manual-settings', mergeExistingHeaderAgents: ['pi'] })).resolves.toEqual({ ok: true });
+    expect(headers.get('pi')).toEqual({
+      'X-Gateway-Auth': 'secret',
+      'X-Org': 'org-1',
+      'X-Trace': 'trace-1',
+    });
+    expect(headers.get('codex')).toEqual({
+      'X-Codex-Auth': 'codex-secret',
+      'X-Org': 'codex-org',
+    });
+
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+      ...config,
+      runtimes: {
+        pi: { ...config.runtimes.pi!, headers: { 'x-org': 'org-2' } },
+        codex: { ...config.runtimes.codex!, baseUrl: 'https://codex-moved.example/v1', headers: { 'X-Codex-New': 'v2' } },
+      },
+    }, {}, { source: 'manual-settings', mergeExistingHeaderAgents: ['pi', 'codex'] })).resolves.toEqual({ ok: true });
+    const piHeaders = headers.get('pi')!;
+    expect(piHeaders['X-Gateway-Auth']).toBe('secret');
+    expect(piHeaders['X-Trace']).toBe('trace-1');
+    const orgEntries = Object.entries(piHeaders).filter(([name]) => name.toLowerCase() === 'x-org');
+    expect(orgEntries).toEqual([['x-org', 'org-2']]);
+    expect(Object.keys(piHeaders)).toHaveLength(3);
+    expect(headers.get('codex')).toEqual({ 'X-Codex-New': 'v2' });
+
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+      ...config,
+      runtimes: {
+        pi: { ...config.runtimes.pi!, headers: { 'X-Replaced-Only': 'yes' } },
+        codex: { ...config.runtimes.codex!, baseUrl: 'https://codex-moved.example/v1', headers: undefined },
+      },
+    })).resolves.toEqual({ ok: true });
+    expect(headers.get('pi')).toEqual({ 'X-Replaced-Only': 'yes' });
+  });
+
+  it('rejects undecryptable stored headers when mergeExistingHeaderAgents is requested and rejects invalid merge options', async () => {
+    mountDb();
+    const harness = new IpcHarness();
+    const headers = new Map<AgentKind, Record<string, string> | UnrecoverableProviderCredential>();
+    registerProviderHandlers(harness, makeDeps({
+      readCustomProviderHeadersForMutation: vi.fn((_providerId, agent: AgentKind) => headers.get(agent) ?? null),
+      storeCustomProviderHeaders: vi.fn((_providerId, agent: AgentKind, value: Record<string, string>) => {
+        headers.set(agent, { ...value });
+        return true;
+      }),
+      removeCustomProviderHeaders: vi.fn((_providerId, agent: AgentKind) => {
+        headers.delete(agent);
+        return { success: true };
+      }),
+    }));
+    const config: CustomProviderConfig = {
+      id: 'merge-validation',
+      name: 'Merge Validation',
+      auth: { method: 'apiKey' },
+      runtimes: {
+        pi: {
+          baseUrl: 'https://gateway.example/v1',
+          wireProtocol: 'openai-chat',
+          models: [{ id: 'm', name: 'M' }],
+          headers: { 'X-Gateway-Auth': 'secret' },
+        },
+      },
+    };
+    await expect(
+      harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, config, {}, { mergeExistingHeaderAgents: ['pi'] }),
+    ).rejects.toThrow(/invalid custom provider create options/);
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, config)).resolves.toEqual({ ok: true });
+
+    for (const invalidOptions of [
+      { mergeExistingHeaderAgents: [] },
+      { mergeExistingHeaderAgents: ['unknown-agent'] },
+      { mergeExistingHeaderAgents: ['pi', 'pi'] },
+      { appendSpeechModelsOnly: true, mergeExistingHeaderAgents: ['pi'] },
+    ]) {
+      await expect(
+        harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config, {}, invalidOptions),
+      ).rejects.toThrow(/invalid custom provider update options/);
+    }
+
+    headers.set('pi', UNRECOVERABLE_PROVIDER_CREDENTIAL);
+    modelRefreshDiagnostics.mockClear();
+    await expect(
+      harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+        ...config,
+        runtimes: { pi: { ...config.runtimes.pi!, headers: { 'X-Trace': '1' } } },
+      }, {}, { source: 'manual-settings', mergeExistingHeaderAgents: ['pi'] }),
+    ).rejects.toThrow(/existing pi provider headers cannot be decrypted/);
+    expect(headers.get('pi')).toBe(UNRECOVERABLE_PROVIDER_CREDENTIAL);
+    expect(modelRefreshDiagnostics).not.toHaveBeenCalled();
+
+    const hostHarness = new IpcHarness();
+    registerProviderHandlers(hostHarness, makeDeps({
+      readCustomProviderHeadersForMutation: vi.fn((_providerId, agent: AgentKind) => headers.get(agent) ?? null),
+      logUnrecoverableHeaderRead: true,
+    }));
+    modelRefreshDiagnostics.mockClear();
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await expect(
+        hostHarness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+          ...config,
+          runtimes: { pi: { ...config.runtimes.pi!, headers: { 'X-Trace': 'host-secret' } } },
+        }, {}, { source: 'manual-settings', mergeExistingHeaderAgents: ['pi'] }),
+      ).rejects.toThrow(/existing pi provider headers cannot be decrypted/);
+    }
+    expect(modelRefreshDiagnostics.mock.calls).toEqual([[
+      'maker-ipc:provider',
+      'read existing custom provider headers failed',
+      {
+        operation: 'provider-headers-mutation',
+        stage: 'merge-existing-headers',
+        agent: 'pi',
+        code: 'CREDENTIAL_UNRECOVERABLE',
+      },
+    ]]);
+    expect(JSON.stringify(modelRefreshDiagnostics.mock.calls)).not.toContain('host-secret');
+  });
+
+  it('logs a single controlled diagnostic without leaking secrets when reading stored headers throws during mutation', async () => {
+    mountDb();
+    const harness = new IpcHarness();
+    let storedHeaders: Record<string, string> | null = { 'X-Gateway-Auth': 'stored-secret-token' };
+    let readBehavior: () => Record<string, string> | null = () => (storedHeaders ? { ...storedHeaders } : null);
+    const storeCustomProviderHeaders = vi.fn((_providerId, _agent: AgentKind, value: Record<string, string>) => {
+      storedHeaders = { ...value };
+      return true;
+    });
+    const removeCustomProviderHeaders = vi.fn(() => {
+      storedHeaders = null;
+      return { success: true };
+    });
+    registerProviderHandlers(harness, makeDeps({
+      readCustomProviderHeadersForMutation: vi.fn(() => readBehavior()),
+      storeCustomProviderHeaders,
+      removeCustomProviderHeaders,
+    }));
+    const config: CustomProviderConfig = {
+      id: 'header-read-diagnostics',
+      name: 'Header Read Diagnostics',
+      auth: { method: 'apiKey' },
+      runtimes: {
+        pi: {
+          baseUrl: 'https://gateway.example/v1',
+          wireProtocol: 'openai-chat',
+          models: [{ id: 'm', name: 'M' }],
+          headers: { 'X-Gateway-Auth': 'stored-secret-token' },
+        },
+      },
+    };
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, config)).resolves.toEqual({ ok: true });
+    storeCustomProviderHeaders.mockClear();
+    removeCustomProviderHeaders.mockClear();
+
+    const cases: Array<{ error: unknown; expectedCode: string }> = [
+      { error: new Error('provider credential encryption is unavailable'), expectedCode: 'CREDENTIAL_ENCRYPTION_UNAVAILABLE' },
+      { error: new Error('existing provider header credentials are unreadable'), expectedCode: 'CREDENTIAL_FILE_UNREADABLE' },
+      { error: new Error('provider secret owner is unavailable'), expectedCode: 'CREDENTIAL_OWNER_UNAVAILABLE' },
+      {
+        error: Object.assign(new Error('raw-secret-leak: X-Gateway-Auth=stored-secret-token'), { code: 'EACCES' }),
+        expectedCode: 'EACCES',
+      },
+      { error: new Error('unexpected header X-Trace=incoming-secret-value'), expectedCode: 'UNKNOWN' },
+    ];
+
+    for (const { error, expectedCode } of cases) {
+      modelRefreshDiagnostics.mockClear();
+      readBehavior = () => { throw error; };
+      await expect(
+        harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+          ...config,
+          name: 'Should Not Save',
+          runtimes: { pi: { ...config.runtimes.pi!, headers: { 'X-Trace': 'incoming-secret-value' } } },
+        }, {}, { source: 'manual-settings', mergeExistingHeaderAgents: ['pi'] }),
+      ).rejects.toThrow(/failed to read existing pi provider headers/);
+
+      expect(modelRefreshDiagnostics.mock.calls).toEqual([[
+        'maker-ipc:provider',
+        'read existing custom provider headers failed',
+        {
+          operation: 'provider-headers-mutation',
+          stage: 'merge-existing-headers',
+          agent: 'pi',
+          code: expectedCode,
+        },
+      ]]);
+      const serialized = JSON.stringify(modelRefreshDiagnostics.mock.calls);
+      expect(serialized).not.toContain('stored-secret-token');
+      expect(serialized).not.toContain('incoming-secret-value');
+      expect(serialized).not.toContain('raw-secret-leak');
+      expect(serialized).not.toContain('X-Gateway-Auth');
+      expect(serialized).not.toContain('X-Trace');
+      expect(storeCustomProviderHeaders).not.toHaveBeenCalled();
+      expect(removeCustomProviderHeaders).not.toHaveBeenCalled();
+      expect(storedHeaders).toEqual({ 'X-Gateway-Auth': 'stored-secret-token' });
+      expect((await getCustomProvider(config.id))?.name).toBe('Header Read Diagnostics');
+    }
+
+    modelRefreshDiagnostics.mockClear();
+    readBehavior = () => { throw new Error('existing provider header credentials are unreadable'); };
+    await expect(
+      harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+        ...config,
+        runtimes: { pi: { ...config.runtimes.pi!, headers: { 'X-Replace': 'replace-secret' } } },
+      }),
+    ).rejects.toThrow(/failed to read existing pi provider headers/);
+    expect(modelRefreshDiagnostics.mock.calls).toEqual([[
+      'maker-ipc:provider',
+      'read existing custom provider headers failed',
+      {
+        operation: 'provider-headers-mutation',
+        stage: 'diff-existing-headers',
+        agent: 'pi',
+        code: 'CREDENTIAL_FILE_UNREADABLE',
+      },
+    ]]);
+
+    modelRefreshDiagnostics.mockClear();
+    let reads = 0;
+    readBehavior = () => {
+      reads += 1;
+      if (reads === 1) return { 'X-Gateway-Auth': 'stored-secret-token' };
+      throw Object.assign(new Error('disk-secret-leak'), { code: 'EIO' });
+    };
+    await expect(
+      harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+        ...config,
+        runtimes: { pi: { ...config.runtimes.pi!, headers: { 'X-Replace': 'replace-secret' } } },
+      }),
+    ).rejects.toThrow(/failed to read existing pi provider headers/);
+    expect(modelRefreshDiagnostics.mock.calls).toEqual([[
+      'maker-ipc:provider',
+      'read existing custom provider headers failed',
+      {
+        operation: 'provider-headers-mutation',
+        stage: 'stage-existing-headers',
+        agent: 'pi',
+        code: 'EIO',
+      },
+    ]]);
+    expect(JSON.stringify(modelRefreshDiagnostics.mock.calls)).not.toContain('disk-secret-leak');
+    expect(storeCustomProviderHeaders).not.toHaveBeenCalled();
+    expect(removeCustomProviderHeaders).not.toHaveBeenCalled();
+    expect(storedHeaders).toEqual({ 'X-Gateway-Auth': 'stored-secret-token' });
+  });
+
+  it('throttles repeated header-read failure warnings per stage/agent/code window and resumes after expiry', async () => {
+    mountDb();
+    let now = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const harness = new IpcHarness();
+      const storedHeaders = new Map<AgentKind, Record<string, string>>([
+        ['pi', { 'X-Gateway-Auth': 'stored-pi-secret' }],
+        ['codex', { 'X-Gateway-Auth': 'stored-codex-secret' }],
+      ]);
+      let readFailure: ((agent: AgentKind) => unknown) | null = null;
+      registerProviderHandlers(harness, makeDeps({
+        readCustomProviderHeadersForMutation: vi.fn((_providerId, agent: AgentKind) => {
+          if (readFailure) throw readFailure(agent);
+          return storedHeaders.has(agent) ? { ...storedHeaders.get(agent)! } : null;
+        }),
+        storeCustomProviderHeaders: vi.fn((_providerId, agent: AgentKind, value: Record<string, string>) => {
+          storedHeaders.set(agent, { ...value });
+          return true;
+        }),
+        removeCustomProviderHeaders: vi.fn((_providerId, agent: AgentKind) => {
+          storedHeaders.delete(agent);
+          return { success: true };
+        }),
+      }));
+      const config: CustomProviderConfig = {
+        id: 'header-read-throttle',
+        name: 'Header Read Throttle',
+        auth: { method: 'apiKey' },
+        runtimes: {
+          pi: {
+            baseUrl: 'https://pi.example/v1',
+            wireProtocol: 'openai-chat',
+            models: [{ id: 'm', name: 'M' }],
+            headers: { 'X-Gateway-Auth': 'stored-pi-secret' },
+          },
+          codex: {
+            baseUrl: 'https://codex.example/v1',
+            wireProtocol: 'openai-responses',
+            models: [{ id: 'c', name: 'C' }],
+            headers: { 'X-Gateway-Auth': 'stored-codex-secret' },
+          },
+        },
+      };
+      await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, config)).resolves.toEqual({ ok: true });
+
+      const mergeUpdate = (agent: 'pi' | 'codex') =>
+        harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+          ...config,
+          runtimes: {
+            ...config.runtimes,
+            [agent]: { ...config.runtimes[agent]!, headers: { 'X-Trace': 'retry-trace' } },
+          },
+        }, {}, { source: 'manual-settings', mergeExistingHeaderAgents: [agent] });
+
+      modelRefreshDiagnostics.mockClear();
+      readFailure = () => new Error('provider credential encryption is unavailable');
+
+      await expect(mergeUpdate('pi')).rejects.toThrow(/failed to read existing pi provider headers/);
+      now += 1_000;
+      await expect(mergeUpdate('pi')).rejects.toThrow(/failed to read existing pi provider headers/);
+      now += 1_000;
+      await expect(mergeUpdate('pi')).rejects.toThrow(/failed to read existing pi provider headers/);
+      expect(modelRefreshDiagnostics.mock.calls).toEqual([[
+        'maker-ipc:provider',
+        'read existing custom provider headers failed',
+        {
+          operation: 'provider-headers-mutation',
+          stage: 'merge-existing-headers',
+          agent: 'pi',
+          code: 'CREDENTIAL_ENCRYPTION_UNAVAILABLE',
+        },
+      ]]);
+
+      await expect(mergeUpdate('codex')).rejects.toThrow(/failed to read existing codex provider headers/);
+      readFailure = () => new Error('existing provider header credentials are unreadable');
+      await expect(mergeUpdate('pi')).rejects.toThrow(/failed to read existing pi provider headers/);
+      await expect(
+        harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+          ...config,
+          runtimes: {
+            codex: { ...config.runtimes.codex!, headers: undefined },
+            pi: { ...config.runtimes.pi!, headers: { 'X-Replace': 'replace-val' } },
+          },
+        }),
+      ).rejects.toThrow(/failed to read existing pi provider headers/);
+      expect(modelRefreshDiagnostics.mock.calls).toHaveLength(4);
+      expect(modelRefreshDiagnostics.mock.calls.slice(1)).toEqual([
+        [
+          'maker-ipc:provider',
+          'read existing custom provider headers failed',
+          {
+            operation: 'provider-headers-mutation',
+            stage: 'merge-existing-headers',
+            agent: 'codex',
+            code: 'CREDENTIAL_ENCRYPTION_UNAVAILABLE',
+          },
+        ],
+        [
+          'maker-ipc:provider',
+          'read existing custom provider headers failed',
+          {
+            operation: 'provider-headers-mutation',
+            stage: 'merge-existing-headers',
+            agent: 'pi',
+            code: 'CREDENTIAL_FILE_UNREADABLE',
+          },
+        ],
+        [
+          'maker-ipc:provider',
+          'read existing custom provider headers failed',
+          {
+            operation: 'provider-headers-mutation',
+            stage: 'diff-existing-headers',
+            agent: 'pi',
+            code: 'CREDENTIAL_FILE_UNREADABLE',
+          },
+        ],
+      ]);
+
+      modelRefreshDiagnostics.mockClear();
+      readFailure = () => new Error('provider credential encryption is unavailable');
+      now += 28_000;
+      await expect(mergeUpdate('pi')).rejects.toThrow(/failed to read existing pi provider headers/);
+      expect(modelRefreshDiagnostics.mock.calls).toEqual([[
+        'maker-ipc:provider',
+        'read existing custom provider headers failed',
+        {
+          operation: 'provider-headers-mutation',
+          stage: 'merge-existing-headers',
+          agent: 'pi',
+          code: 'CREDENTIAL_ENCRYPTION_UNAVAILABLE',
+          suppressed: 2,
+        },
+      ]]);
+      expect(storedHeaders.get('pi')).toEqual({ 'X-Gateway-Auth': 'stored-pi-secret' });
+      expect(storedHeaders.get('codex')).toEqual({ 'X-Gateway-Auth': 'stored-codex-secret' });
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('accepts a model discovery receipt fetched with merged headers when saving with mergeExistingHeaderAgents', async () => {
+    mountDb();
+    const config: CustomProviderConfig = {
+      id: 'merge-discovery-source',
+      name: 'Gateway',
+      auth: { method: 'apiKey' },
+      runtimes: {
+        pi: {
+          baseUrl: 'https://gateway.example/v1',
+          wireProtocol: 'openai-chat',
+          models: [{ id: 'a/gpt-5.5', name: 'GPT', opaqueModelId: true }],
+        },
+      },
+    };
+    await createCustomProvider(config);
+    const { fetchProviderModels } = await import('../../maker-host/provider-model-fetch');
+    let savedHeaders: Record<string, string> | null = { 'X-Gateway-Auth': 'secret', 'X-Org': 'Old' };
+    const harness = new IpcHarness();
+    registerProviderHandlers(harness, makeDeps({
+      beginRouteMutation: beginProviderRouteMutation,
+      readCustomProviderHeadersForMutation: () => savedHeaders ? { ...savedHeaders } : null,
+      storeCustomProviderHeaders: (_id, _agent, value) => { savedHeaders = { ...value }; return true; },
+      removeCustomProviderHeaders: () => { savedHeaders = null; return { success: true }; },
+      readSavedProviderRoute: () => ({ baseUrl: config.runtimes.pi!.baseUrl, modelsUrl: null }),
+      fetchModels: spec => fetchProviderModels(spec, async (_url, init) => {
+        const reqHeaders = new Headers(init?.headers);
+        if (reqHeaders.get('x-gateway-auth') !== 'secret') return new Response('{}', { status: 401 });
+        const source = `${reqHeaders.get('x-org')}:${reqHeaders.get('x-trace') ?? 'none'}`;
+        return new Response(JSON.stringify({ data: [{ id: 'a/gpt-5.5', display_name: 'GPT',
+          owned_by: source, magpie_label: `GPT · ${source}` }] }));
+      }),
+    }));
+    const fetched = await harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+      agent: 'pi',
+      baseUrl: config.runtimes.pi!.baseUrl,
+      wireProtocol: 'openai-chat',
+      savedProviderId: config.id,
+      authMethod: 'apiKey',
+      headers: { 'X-Trace': 'trace-9' },
+    }) as { ok: boolean; models: DiscoveredModel[] };
+    expect(fetched.ok).toBe(true);
+    expect(fetched.models[0].discoveredSource?.providerId).toBe('Old:trace-9');
+
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+      ...config,
+      runtimes: {
+        pi: {
+          ...config.runtimes.pi!,
+          models: mergeDiscoveredRuntimeModels(config.runtimes.pi!.models, fetched.models),
+          headers: { 'X-Trace': 'trace-9' },
+        },
+      },
+    }, {}, { source: 'manual-settings', mergeExistingHeaderAgents: ['pi'] });
+    expect(savedHeaders).toEqual({
+      'X-Gateway-Auth': 'secret',
+      'X-Org': 'Old',
+      'X-Trace': 'trace-9',
+    });
+    expect((await getCustomProvider(config.id))!.runtimes.pi!.models[0].discoveredSource?.providerId).toBe('Old:trace-9');
+  });
+
   it('clears a stored API key when an update moves the runtime to a different endpoint', async () => {
     mountDb();
     const harness = new IpcHarness();
@@ -5146,7 +5637,7 @@ describe('provider:test-connection handler', () => {
         modelId: 'm',
         authMethod: 'apiKey',
         apiKey: 'fresh-key',
-        headers: { 'user-agent': 'explicit-agent', 'x-tenant': 'explicit' },
+      headers: { 'user-agent': 'explicit-agent', 'x-tenant': 'explicit', 'X-Trace': 'trace-probe' },
       },
     })).resolves.toMatchObject({ ok: true });
     expect(readCustomProviderHeadersForMutation).toHaveBeenCalledWith('saved-1', 'codex');
@@ -5160,9 +5651,260 @@ describe('provider:test-connection handler', () => {
           originator: 'codex_cli_rs',
           'user-agent': 'explicit-agent',
           'x-tenant': 'explicit',
+          'X-Trace': 'trace-probe',
         },
       }),
     });
+
+    testConnection.mockClear();
+    readCustomProviderHeadersForMutation.mockClear();
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, {
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: {
+        agent: 'codex',
+        baseUrl: 'https://other.example/v1',
+        modelId: 'm',
+        authMethod: 'apiKey',
+        apiKey: 'fresh-key',
+        headers: { 'X-New-Host': 'host-v2' },
+      },
+    })).resolves.toMatchObject({ ok: true });
+    expect(readCustomProviderHeadersForMutation).not.toHaveBeenCalled();
+    expect(testConnection).toHaveBeenCalledWith({
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: expect.objectContaining({
+        agent: 'codex',
+        baseUrl: 'https://other.example/v1',
+        headers: { 'X-New-Host': 'host-v2' },
+      }),
+    });
+  });
+
+  it('retains saved credential headers on incremental adhoc probes only for header-only connections without explicit key or endpoint change', async () => {
+    const harness = new IpcHarness();
+    const testConnection = vi.fn(async () => ({ ok: true as const, latencyMs: 1 }));
+    let savedKey: string | null | UnrecoverableProviderCredential = null;
+    const readCustomProviderHeadersForMutation = vi.fn(() => ({
+      Authorization: 'Bearer header-only-secret',
+      'X-API-Key': 'header-only-key',
+      'X-Tenant': 'stored',
+    }));
+    registerProviderHandlers(harness, makeDeps({
+      testConnection,
+      readSavedProviderRoute: () => savedProbeRoute,
+      readCustomProviderHeadersForMutation,
+      readCustomProviderKeyForMutation: vi.fn(() => savedKey),
+    }));
+
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, {
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: {
+        agent: 'codex',
+        baseUrl: 'https://saved.example/v1',
+        modelId: 'm',
+        authMethod: 'apiKey',
+        apiKey: null,
+        headers: { 'X-Trace': 'trace-probe' },
+      },
+    })).resolves.toMatchObject({ ok: true });
+    expect(testConnection).toHaveBeenCalledWith({
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: expect.objectContaining({
+        apiKey: null,
+        headers: {
+          Authorization: 'Bearer header-only-secret',
+          'X-API-Key': 'header-only-key',
+          'X-Tenant': 'stored',
+          'X-Trace': 'trace-probe',
+        },
+      }),
+    });
+
+    testConnection.mockClear();
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, {
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: {
+        agent: 'codex',
+        baseUrl: 'https://saved.example/v1',
+        modelId: 'm',
+        authMethod: 'apiKey',
+        apiKey: null,
+        headers: { authorization: 'Bearer explicit-override', 'X-Trace': 'trace-2' },
+      },
+    })).resolves.toMatchObject({ ok: true });
+    expect(testConnection).toHaveBeenCalledWith({
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: expect.objectContaining({
+        headers: {
+          'X-API-Key': 'header-only-key',
+          'X-Tenant': 'stored',
+          authorization: 'Bearer explicit-override',
+          'X-Trace': 'trace-2',
+        },
+      }),
+    });
+
+    testConnection.mockClear();
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, {
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: {
+        agent: 'codex',
+        baseUrl: 'https://saved.example/v1',
+        modelId: 'm',
+        authMethod: 'apiKey',
+        apiKey: 'explicit-new-key',
+        headers: { 'X-Trace': 'trace-3' },
+      },
+    })).resolves.toMatchObject({ ok: true });
+    expect(testConnection).toHaveBeenCalledWith({
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: expect.objectContaining({
+        apiKey: 'explicit-new-key',
+        headers: {
+          'X-Tenant': 'stored',
+          'X-Trace': 'trace-3',
+        },
+      }),
+    });
+
+    savedKey = 'existing-separate-key';
+    testConnection.mockClear();
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, {
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: {
+        agent: 'codex',
+        baseUrl: 'https://saved.example/v1',
+        modelId: 'm',
+        authMethod: 'apiKey',
+        apiKey: null,
+        headers: { 'X-Trace': 'trace-4' },
+      },
+    })).resolves.toMatchObject({ ok: true });
+    expect(testConnection).toHaveBeenCalledWith({
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: expect.objectContaining({
+        apiKey: null,
+        headers: {
+          'X-Tenant': 'stored',
+          'X-Trace': 'trace-4',
+        },
+      }),
+    });
+
+    savedKey = null;
+    testConnection.mockClear();
+    readCustomProviderHeadersForMutation.mockClear();
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, {
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: {
+        agent: 'codex',
+        baseUrl: 'https://moved.example/v1',
+        modelId: 'm',
+        authMethod: 'apiKey',
+        apiKey: null,
+        headers: { 'X-Trace': 'trace-5' },
+      },
+    })).resolves.toMatchObject({ ok: true });
+    expect(readCustomProviderHeadersForMutation).not.toHaveBeenCalled();
+    expect(testConnection).toHaveBeenCalledWith({
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: expect.objectContaining({
+        baseUrl: 'https://moved.example/v1',
+        headers: { 'X-Trace': 'trace-5' },
+      }),
+    });
+  });
+
+  it('logs one throttled controlled diagnostic when Desktop probe saved-key lookup fails outside providerSecretStore', async () => {
+    const harness = new IpcHarness();
+    const testConnection = vi.fn(async () => ({ ok: true as const, latencyMs: 1 }));
+    let keyReadImpl: () => string | null | UnrecoverableProviderCredential = () => {
+      throw new Error('provider credential encryption is unavailable');
+    };
+    const secretPayload = 'synthetic-probe-key-secret';
+    const headerSecret = 'synthetic-probe-header-secret';
+    registerProviderHandlers(harness, makeDeps({
+      testConnection,
+      readSavedProviderRoute: () => savedProbeRoute,
+      readCustomProviderHeadersForMutation: vi.fn(() => ({
+        Authorization: `Bearer ${headerSecret}`,
+        'X-Tenant': 'stored',
+      })),
+      readCustomProviderKeyForMutation: vi.fn(() => keyReadImpl()),
+    }));
+
+    modelRefreshDiagnostics.mockClear();
+    const invokeProbe = () => harness.invoke(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, {
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: {
+        agent: 'codex',
+        baseUrl: 'https://saved.example/v1',
+        modelId: 'm',
+        authMethod: 'apiKey',
+        apiKey: null,
+        headers: { 'X-Trace': 'trace-err' },
+      },
+    });
+
+    await expect(invokeProbe()).resolves.toMatchObject({ ok: true });
+    await expect(invokeProbe()).resolves.toMatchObject({ ok: true });
+    expect(testConnection).toHaveBeenLastCalledWith({
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: expect.objectContaining({
+        headers: { 'X-Tenant': 'stored', 'X-Trace': 'trace-err' },
+      }),
+    });
+    expect(modelRefreshDiagnostics.mock.calls).toEqual([[
+      'maker-ipc:provider',
+      'read saved custom provider key for connection probe failed',
+      {
+        operation: 'provider-connection-probe',
+        stage: 'probe-saved-key-check',
+        agent: 'codex',
+        code: 'CREDENTIAL_ENCRYPTION_UNAVAILABLE',
+      },
+    ]]);
+
+    modelRefreshDiagnostics.mockClear();
+    keyReadImpl = () => {
+      throw new Error(`unexpected key decode failure: ${secretPayload}`);
+    };
+    await expect(invokeProbe()).resolves.toMatchObject({ ok: true });
+    expect(modelRefreshDiagnostics.mock.calls).toEqual([[
+      'maker-ipc:provider',
+      'read saved custom provider key for connection probe failed',
+      {
+        operation: 'provider-connection-probe',
+        stage: 'probe-saved-key-check',
+        agent: 'codex',
+        code: 'CREDENTIAL_READ_FAILED',
+      },
+    ]]);
+    expect(JSON.stringify(modelRefreshDiagnostics.mock.calls)).not.toContain(secretPayload);
+    expect(JSON.stringify(modelRefreshDiagnostics.mock.calls)).not.toContain(headerSecret);
+
+    modelRefreshDiagnostics.mockClear();
+    keyReadImpl = () => UNRECOVERABLE_PROVIDER_CREDENTIAL;
+    await expect(invokeProbe()).resolves.toMatchObject({ ok: true });
+    keyReadImpl = () => {
+      throw new Error('existing provider credential is unreadable');
+    };
+    await expect(invokeProbe()).resolves.toMatchObject({ ok: true });
+    expect(modelRefreshDiagnostics.mock.calls).toEqual([]);
   });
 
   const unrecoverableHeaderReadCases: Array<
@@ -7811,6 +8553,20 @@ describe('remote provider access writes', () => {
     expect(setRemoteProviderInvocationEnabled).not.toHaveBeenCalled();
     await harness.invoke(MAKER_INVOKE.PROVIDER_REMOTE_ACCESS_SET, { providerId: 'openai', enabled: true });
     expect(setRemoteProviderInvocationEnabled).toHaveBeenCalledExactlyOnceWith('openai', true);
+  });
+
+  it('refuses remote access writes for local-only Google AI Ultra', async () => {
+    const harness = new IpcHarness();
+    const setRemoteProviderInvocationEnabled = vi.fn();
+    const deps = makeDeps({
+      listProviders: async () => [catalogView('google-ai-ultra', {})],
+      getRemoteProviderInvocationEnabled: () => false,
+      setRemoteProviderInvocationEnabled,
+    });
+    registerProviderHandlers(harness, deps);
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_REMOTE_ACCESS_SET, { providerId: 'google-ai-ultra', enabled: true }))
+      .rejects.toThrow('PRECONDITION_FAILED');
+    expect(setRemoteProviderInvocationEnabled).not.toHaveBeenCalled();
   });
 });
 
