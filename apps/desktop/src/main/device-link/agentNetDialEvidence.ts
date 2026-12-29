@@ -20,28 +20,23 @@ interface DialFailure {
 
 type DialSocket = Partial<Pick<AgentNetWorkerSocket, 'relayConnected' | 'relayRoute' | 'peerRoutes'>>;
 
-function relayVia(socket: DialSocket | undefined): RelayRoute['via'] | null {
-  try {
-    return socket?.relayRoute?.()?.via ?? null;
-  } catch {
-    return null;
-  }
-}
+type EvidenceStage = 'report' | 'relay-state' | 'relay-route' | 'peer-routes';
 
 export class AgentNetDialFailures {
   private readonly failures = new Map<string, DialFailure>();
+  private readonly warnedStages = new Set<EvidenceStage>();
+
+  constructor(private readonly warn: (message: string) => void) {}
 
   note(deviceId: string, report: PeerDialReport, socket: DialSocket | undefined): void {
-    if (report.outcome !== 'failed') {
-      this.forget(deviceId);
-      return;
-    }
-    this.failures.set(deviceId, {
+    this.forget(deviceId);
+    const failure = this.collect('report', () => report.outcome !== 'failed' ? null : {
       reason: report.reason,
       attempt: report.attempt,
-      relay: report.relayConnected ? relayVia(socket) : 'down',
+      relay: report.relayConnected ? this.relayVia(socket) : 'down' as const,
       at: performance.now(),
     });
+    if (failure) this.failures.set(deviceId, failure);
   }
 
   forget(deviceId: string): void {
@@ -51,13 +46,32 @@ export class AgentNetDialFailures {
   read(deviceId: string, socket: DialSocket): AgentNetDialEvidence {
     const noted = this.failures.get(deviceId);
     const failure = noted && performance.now() - noted.at <= DIAL_FAILURE_FRESH_MS ? noted : null;
-    const liveRelay = socket.relayConnected?.() === false ? 'down' : relayVia(socket);
     return {
       reason: failure?.reason ?? null,
       attempt: failure?.attempt ?? null,
-      relay: failure ? failure.relay : liveRelay,
-      otherPeerLinked: socket.peerRoutes?.()
-        .some((route) => route.deviceId !== deviceId && route.path !== 'connecting') ?? null,
+      relay: failure ? failure.relay : this.liveRelay(socket),
+      otherPeerLinked: this.collect('peer-routes', () => socket.peerRoutes?.()
+        .some((route) => route.deviceId !== deviceId && route.path !== 'connecting') ?? null),
     };
+  }
+
+  private relayVia(socket: DialSocket | undefined): RelayRoute['via'] | null {
+    return this.collect('relay-route', () => socket?.relayRoute?.()?.via ?? null);
+  }
+
+  private liveRelay(socket: DialSocket): AgentNetDialRelay | null {
+    return this.collect('relay-state', () => socket.relayConnected?.() === false) ? 'down' : this.relayVia(socket);
+  }
+
+  private collect<T>(stage: EvidenceStage, read: () => T): T | null {
+    try {
+      return read();
+    } catch {
+      if (!this.warnedStages.has(stage)) {
+        this.warnedStages.add(stage);
+        this.warn(`agent-net dial evidence unavailable stage=${stage}`);
+      }
+      return null;
+    }
   }
 }

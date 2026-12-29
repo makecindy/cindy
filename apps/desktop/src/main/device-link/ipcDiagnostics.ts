@@ -164,6 +164,7 @@ export function createDeviceLinkIpcDiagnostics(
     try {
       return { dial: readDialEvidence(deviceId) };
     } catch {
+      safeEmit('dial evidence unavailable', { code });
       return {};
     }
   }

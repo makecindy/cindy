@@ -988,7 +988,7 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
   if (!workerFile) throw new Error('AGENT_NET_WORKER_BUNDLE_MISSING');
   let approver = sharingDelegationApprover(api, assertOwner);
   const connectedAt = new Map<string, number>();
-  const dialFailures = new AgentNetDialFailures();
+  const dialFailures = new AgentNetDialFailures((message) => agentNetLog.warn(message));
   const notifyCovered = new Set<string>();
   const checkRemoval = async () => {
     try { await api.directory(AbortSignal.timeout(3000)); }
@@ -1023,9 +1023,7 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
       if (route) { connectedAt.set(deviceId, performance.now()); dialFailures.forget(deviceId); }
       else connectedAt.delete(deviceId);
     },
-    onPeerDial(deviceId, report) {
-      try { dialFailures.note(deviceId, report, socket); } catch { dialFailures.forget(deviceId); }
-    },
+    onPeerDial(deviceId, report) { dialFailures.note(deviceId, report, socket); },
     onDirectory(directory) {
       assertOwner();
       liveMembers()?.noteDirectory(directory.map((view) => ({ deviceId: view.certificate.deviceId, online: view.online })));
