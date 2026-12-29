@@ -338,19 +338,28 @@ function createTopicActivityReader(
   rosterSeeds?: Record<string, number>,
 ) {
   let positions = knownPositions;
-  let unsettled: ReadonlySet<string> | undefined;
+  let settlementSnapshot: ReturnType<typeof assistantSamplingSettlements.list> | undefined;
   const readPositions = () => positions ??= mergeHostReadPositions(new Map());
   return {
     readPositions,
     async read(topicSessionIds: readonly string[], assertCurrent: () => void): Promise<ReadonlyMap<string, BotTopicActivity>> {
       if (!topicSessionIds.length) return new Map();
-      unsettled ??= new Set(assistantSamplingSettlements.list().map(entry => entry.sessionId));
-      for (const id of topicSessionIds) if (unsettled.has(id)) await flushAssistantSamplingMetadata(id);
+      const pendingItemIdsByTopic = Object.fromEntries(
+        topicSessionIds.map(id => [id, getPendingAssistantSamplingItemIds(id)]),
+      );
+      const topicIds = new Set(topicSessionIds);
+      const settlements = (settlementSnapshot ??= assistantSamplingSettlements.list()).filter(entry => topicIds.has(entry.sessionId));
+      const unsettledClientIdsByTopic: Record<string, string[]> = {};
+      for (const entry of settlements) (unsettledClientIdsByTopic[entry.sessionId] ??= []).push(entry.persistId);
+      for (const id of new Set(settlements.map(entry => entry.sessionId))) {
+        if (await flushAssistantSamplingMetadata(id)) delete unsettledClientIdsByTopic[id];
+      }
       assertCurrent();
       const missingReadPositions = rosterSeeds ?? {};
       const activity = await readBotTopicActivity(client.drizzle, topicSessionIds, {
         readPositions: readPositions(), isTurnRunning: isBotTurnRunning,
-        pendingItemIds: getPendingAssistantSamplingItemIds,
+        pendingItemIds: id => pendingItemIdsByTopic[id] ?? [],
+        unsettledClientIdsByTopic,
         assertCurrent, missingReadPositions,
       });
       if (!rosterSeeds) {

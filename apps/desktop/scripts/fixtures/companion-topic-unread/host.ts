@@ -74,7 +74,9 @@ export function createCompanionHost(scenario: string, push: Push) {
       isTurnRunning: () => false, readModelChain: async () => [],
       async readTopicActivity(ids) {
         const missingReadPositions = {};
-        const activity = await readBotTopicActivity(store, ids, { readPositions, missingReadPositions, isTurnRunning: () => false, assertCurrent() {} });
+        const activity = await readBotTopicActivity(store, ids, {
+          readPositions, missingReadPositions, isTurnRunning: () => false, pendingItemIds: () => [], assertCurrent() {},
+        });
         if (Object.keys(missingReadPositions).length) ledger.seed(missingReadPositions);
         return activity;
       },

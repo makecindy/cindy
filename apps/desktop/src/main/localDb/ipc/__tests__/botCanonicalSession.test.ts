@@ -6193,6 +6193,35 @@ describe('Bots list unread projection', () => {
     expect(await unread()).toEqual([0]);
   });
 
+  it('keeps a first topic seed before an accepted reply while its settlement write is failing', async () => {
+    const { main } = await topicsFor('legacy-first-seed-settlement-failure', 0);
+    const id = 'legacy-unseeded-settlement-topic';
+    insertMessage(main, { id: 'legacy-settlement-root', role: 'user', content: 'Root', createdAt: 10 });
+    h.sqlite!.prepare('INSERT INTO sessions (id, title, source, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(id, id, 'bot', 'active', 20, 20);
+    h.sqlite!.prepare('INSERT INTO bot_session_links (id, bot_id, session_id, role, route_key, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(`link-${id}`, 'bot-1', id, 'thread', `dm-thread:${main}:legacy-settlement-root`, 20);
+    insertMessage(id, { id: 'older', role: 'assistant', content: 'Older reply', createdAt: 40,
+      agentMeta: { turnCompleted: true } });
+    insertMessage(id, { id: 'accepted', role: 'assistant', content: 'Accepted reply', createdAt: 50,
+      agentMeta: { agentMessageId: 'item-50', samplingAttemptPending: { runtimeId: 'finished' }, turnCompleted: true } });
+    insertMessage(id, { id: 'newer', role: 'assistant', content: 'Newer visible reply', createdAt: 60,
+      agentMeta: { turnCompleted: true } });
+    const { assistantSamplingSettlements } = await import('../../../assistantSamplingSettlement.js');
+    assistantSamplingSettlements.put({ sessionId: id, persistId: 'accepted', patch: { samplingAttemptPending: false } });
+    const messageApi = await import('../messages.js');
+    const patch = vi.spyOn(messageApi, 'patchMessageAgentMetaWithResult').mockRejectedValue(new Error('transient SQLite failure'));
+    try {
+      await invoke('local-db:bots:list', undefined);
+      const file = JSON.parse(readFileSync(appSessionState.ownerScopedUserDataPath('bot-read-state.json'), 'utf8'));
+      expect(file.positions[`thread:${id}`]).toBe(49);
+    } finally { patch.mockRestore(); }
+
+    const [listed] = await invoke('local-db:bots:list', undefined);
+    expect(listed.sessions.find((session: { id: string }) => session.id === id)?.unreadCount).toBe(2);
+    expect(assistantSamplingSettlements.list(id)).toEqual([]);
+  });
+
   it.each(['while a later turn runs', 'after the next turn ended'])('holds a topic read at a reply still being confirmed, but not after its lost ending is sealed (%s)', async stage => {
     const { topics: [topic], read, unread } = await topicsFor(`lost-ending-${stage.length}`, 1);
     const id = topic!;

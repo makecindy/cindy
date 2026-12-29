@@ -218,6 +218,7 @@ export const botTopicReadKey = (topicSessionId: string) => `thread:${topicSessio
 
 function topicReadPositionHoldCondition(
   pendingItemIdsByTopic: Readonly<Record<string, readonly string[]>>,
+  unsettledClientIdsByTopic: Readonly<Record<string, readonly string[]>>,
   runningTopicIds: readonly string[],
 ) {
   const unconfirmed = sql`(COALESCE(json_extract(${messages.agentMeta}, '$.samplingAttemptPending'), 0) != 0
@@ -227,8 +228,17 @@ function topicReadPositionHoldCondition(
         ON pending_item.value = json_extract(${messages.agentMeta}, '$.agentMessageId')
       WHERE pending_topic.key = ${messages.sessionId}
     ))`;
-  if (!runningTopicIds.length) return unconfirmed;
-  return or(unconfirmed, and(
+  const unsettledSettlement = sql`(COALESCE(json_extract(${messages.agentMeta}, '$.samplingAttemptPending'), 0) != 0
+    AND json_extract(${messages.agentMeta}, '$.failedSamplingAttempt') IS NULL
+    AND EXISTS (
+      SELECT 1 FROM json_each(${JSON.stringify(unsettledClientIdsByTopic)}) AS settlement_topic
+      JOIN json_each(settlement_topic.value) AS settlement_item
+        ON settlement_item.value = ${messages.clientId}
+      WHERE settlement_topic.key = ${messages.sessionId}
+    ))`;
+  const unsettledReplies = or(unconfirmed, unsettledSettlement);
+  if (!runningTopicIds.length) return unsettledReplies;
+  return or(unsettledReplies, and(
     inArray(messages.sessionId, [...runningTopicIds]),
     sql`${canonicalReplyCompleted()} IS NOT 1`,
     ...canonicalReplyVisibility(),
@@ -242,6 +252,7 @@ export async function readBotTopicActivity(
     readPositions: ReadonlyMap<string, number>;
     isTurnRunning(id: string): boolean;
     pendingItemIds(id: string): readonly string[];
+    unsettledClientIdsByTopic?: Readonly<Record<string, readonly string[]>>;
     assertCurrent(): void;
     missingReadPositions?: Record<string, number>;
   },
@@ -314,6 +325,7 @@ export async function readBotTopicActivity(
       : [];
     if (missingIds.length && missingReadPositions) {
       const pendingItemIdsByTopic = Object.fromEntries(missingIds.map(id => [id, options.pendingItemIds(id)]));
+      const unsettledClientIdsByTopic = options.unsettledClientIdsByTopic ?? {};
       const runningIds = missingIds.filter(id => options.isTurnRunning(id));
       const heldRows = await db.select({ topicId: messages.sessionId, createdAt: messages.createdAt }).from(messages).where(and(
         inArray(messages.sessionId, missingIds),
@@ -321,7 +333,7 @@ export async function readBotTopicActivity(
         isNull(messages.rewindAt),
         gt(messages.createdAt, sql`COALESCE((SELECT ${sessions.clearedAt} FROM ${sessions}
           WHERE ${sessions.id} = ${messages.sessionId}), 0)`),
-        topicReadPositionHoldCondition(pendingItemIdsByTopic, runningIds),
+        topicReadPositionHoldCondition(pendingItemIdsByTopic, unsettledClientIdsByTopic, runningIds),
       )).orderBy(messages.sessionId, messages.createdAt, messages.id);
       options.assertCurrent();
       const firstHeldAt = new Map<string, number>();
@@ -378,7 +390,7 @@ export async function clampBotTopicReadAt(
     isNull(messages.rewindAt),
     gt(messages.createdAt, floor),
     lte(messages.createdAt, readAt),
-    topicReadPositionHoldCondition({ [topicSessionId]: live.pendingItemIds }, live.running ? [topicSessionId] : []),
+    topicReadPositionHoldCondition({ [topicSessionId]: live.pendingItemIds }, {}, live.running ? [topicSessionId] : []),
   )).orderBy(messages.createdAt).limit(1);
   return held ? held.createdAt - 1 : readAt;
 }
