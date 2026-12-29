@@ -346,6 +346,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         await finishHistory(false, isDurableHistoryAnchor(observed) ? observed : undefined);
         return true;
       }
+      if (retryDeadline !== undefined && retryDeadline > Date.now()) return false;
       const epoch = deps.connectionEpoch?.(record.deviceId);
       const history = await readHistoryForSettlement(record).catch((readError: unknown) => {
         if (current(record)) traceAnchorFailure(readError);
@@ -462,14 +463,22 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         }
         if (unconfirmed || blockedReads.has(id(record))) return;
         const epoch = deps.connectionEpoch?.(record.deviceId);
-        blockedReads.add(id(record));
+        let failedRetryably = false;
         const history = await readHistoryForSettlement(record).catch((error: unknown) => {
+          failedRetryably = deps.retryable(error);
           if (current(record)) traceAnchorFailure(error);
           return undefined;
         });
+        if (!failedRetryably && current(record) && deps.connectionEpoch?.(record.deviceId) === epoch) {
+          blockedReads.add(id(record));
+        }
         if (history?.kind === 'found' && current(record) && deps.canRun(record)
           && deps.connectionEpoch?.(record.deviceId) === epoch) {
           await finishHistory(false, history.anchor);
+        } else if (failedRetryably && current(record)) {
+          const count = (attempts.get(id(record)) ?? 0) + 1;
+          attempts.set(id(record), count);
+          due.set(id(record), Date.now() + Math.min(30_000, 1_000 * 2 ** Math.min(count, 5)));
         }
         return;
       }
@@ -756,6 +765,13 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         }
         return;
       }
+      if (!resending && !isDurableOutboxHandedOff(record) && !hasUncreatedHostSession(record)) {
+        const earlyObserved = pushedHistory();
+        if (isDurableHistoryAnchor(earlyObserved)) {
+          await finishHistory(false, earlyObserved);
+          return;
+        }
+      }
       if (!current(record)) return;
       const clearBoundaryAtSend = record.clearBoundaryMs;
       const firstAttempt = !resending && neverSent(record);
@@ -825,8 +841,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
             return await retireDeletedSession();
           }
         }
-        if (deps.retryable(error) && (inspectSent(record) || cancellingSent(record))
-          && (retryDeadline === undefined || retryDeadline <= Date.now())) {
+        if (deps.retryable(error) && (inspectSent(record) || cancellingSent(record))) {
           if (await settleAfterTimeout()) return;
         }
         throw error;
@@ -968,7 +983,8 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           if (
             history.kind === 'missing'
             && projection.inputDeliveryVersion === 1
-            && receipt?.state === 'unknown'
+            && Array.isArray(projection.deliveryReceipts)
+            && state === 'unknown'
             && !projectionContainsInput(projection, record.item.clientId)
           ) {
             await finish();
@@ -1309,7 +1325,8 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
   const needsAnchor = (record: DurableOutboxRecord) => historyOnly(record)
     && record.historyConfirmed === true && !record.retrySafe && !record.historyAnchor;
   const inspectSent = (record: DurableOutboxRecord) => (record.state === 'sending'
-      || record.state === 'confirming' || record.state === 'host-owned')
+      || record.state === 'confirming' || record.state === 'host-owned'
+      || (record.state === 'queued' && record.enqueueStarted === true))
     && !isDurableOutboxHandedOff(record) && !record.chat && !record.cancelRequested
     && !record.suspended && !record.historyConfirmation
     && !hasUncreatedHostSession(record)
@@ -1348,8 +1365,9 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           const session = JSON.stringify([record.deviceId, record.item.sessionId]);
           if (sessions.has(session)) {
             if (!record.cancelRequested) {
+              const observed = Boolean(deps.observedHistory?.(record));
               const canInspect = inspectObservedUnconfirmed(record)
-                || (inspectSent(record) && (!blockedReads.has(key) || Boolean(deps.observedHistory?.(record))));
+                || (inspectSent(record) && (observed || (!blockedReads.has(key) && (due.get(key) ?? 0) <= Date.now())));
               if (!canInspect || inFlight.has(key) || !deps.canRun(record)) continue;
               inspectKeys.add(key);
               candidates.set(key, record);
@@ -1419,12 +1437,21 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
     stop() {
       stopped = true;
     },
-    wake(deviceId?: string) {
+    wake(deviceId?: string, sessionId?: string) {
       if (!deviceId) {
         due.clear();
         anchorReads.clear();
         blockedReads.clear();
         anchorWakes.clear();
+        return;
+      }
+      if (sessionId) {
+        const prefix = `[${JSON.stringify(deviceId)},${JSON.stringify(sessionId)},`;
+        for (const entries of [due, anchorReads, blockedReads]) {
+          for (const key of entries.keys()) {
+            if (key.startsWith(prefix)) entries.delete(key);
+          }
+        }
         return;
       }
       anchorWakes.delete(deviceId);

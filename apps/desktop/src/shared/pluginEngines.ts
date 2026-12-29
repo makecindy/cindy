@@ -361,6 +361,11 @@ export function isPureHostRoutedPluginEngine(
   return Boolean(engine.hostModelRouting?.protocols.length || engine.hostModelRoutingDeclared);
 }
 
+export function offersOriginalSessions(engine: PluginEngineView): boolean {
+  return !engine.accountProviderOf && !engine.suspended && engine.availability.state !== 'unavailable'
+    && !isPureHostRoutedPluginEngine(engine);
+}
+
 export function isByokRelayOnlyPluginEngine(
   engine: Pick<PluginEngineView, 'hostModelRouting' | 'models' | 'byokModelRelay' | 'hostModelRoutingDeclared' | 'accounts' | 'standaloneProvider' | 'disabledModels' | 'boundByokModels'>,
 ): boolean {
