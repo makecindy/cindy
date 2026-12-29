@@ -6,6 +6,8 @@ import type { Editor } from '@tiptap/react';
 import { type InstalledGhost } from '../../../../shared/ghost';
 import { __resetGhostRecentUsageStoreForTest } from '@/cindy-brain/useGhostRecentUsage';
 import { PluginUiProvider } from '@/cindy-brain/PluginUiContributions';
+import * as palette from '../SlashCommandPalette';
+import { MENU_CURRENT_ROW_ATTR } from '@/components/ui/dropdown-menu-highlight';
 import { pluginUiInterestKey, type PluginUiInterest } from '../../../../shared/pluginUi';
 import type { ComposerSuggestionEntry } from '@/lib/composerSuggestion';
 import type { UnifiedCommand } from '@/lib/slashCommands';
@@ -640,6 +642,40 @@ it('opens an empty new task when its editor unmounted before the first send was 
     submission.clearIfUnchanged();
     render(input);
     expect(h.editor!.isEmpty).toBe(true);
+  } finally {
+    submission.dispose();
+    cleanup();
+    clearDraft(key);
+  }
+});
+
+it('clears an inline image new-task draft even if its editor unmounts while submission is in flight', async () => {
+  const key = remoteNewMakerDraftKey('draft-inline-spill');
+  const url = 'cindy-media://blobs/' + 'a'.repeat(64) + '.png';
+  const payload = 'YWFh'.repeat(3 * 1024 * 1024);
+  const inlineImage = {
+    id: 'inline-shot',
+    name: 'shot.png',
+    ext: '.png',
+    path: 'clipboard://paste',
+    mimeType: 'image/png',
+    size: payload.length * 0.75,
+    category: 'image' as const,
+    base64: payload,
+  };
+  const cacheImageFromBuffer = vi.fn(async () => ({ url }));
+  window.electronAPI = new Proxy(api, {
+    get: (target, name) => (name === 'cacheImageFromBuffer' ? cacheImageFromBuffer : Reflect.get(target, name)),
+  });
+  const input = <ChatInput {...props} sessionId={undefined} draftKey={key} deviceLinkDeviceId="draft-inline-spill" onSend={vi.fn()} />;
+  const view = render(input);
+  saveComposerDraft(key, { text: plainTextToTiptapDoc('First message'), attachments: [inlineImage] });
+  const submission = captureNewTaskDraftSubmission(key, () => true, () => clearDraftAndNotify(key, { reason: 'sent' }));
+  try {
+    view.unmount();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    submission.clearIfUnchanged();
+    expect(getComposerDraft(key)).toBeUndefined();
   } finally {
     submission.dispose();
     cleanup();
@@ -3371,6 +3407,82 @@ it.each([
   }
 });
 
+it.each([
+  { switchBack: false, newer: true },
+  { switchBack: false, newer: false },
+  { switchBack: true, newer: true },
+])('removes a spilled inline image after a restored send is accepted (switchBack=$switchBack, newer=$newer)', async ({ switchBack, newer }) => {
+  const source = 'deferred-directory-inline-source';
+  const next = 'deferred-directory-inline-next';
+  const url = 'cindy-media://blobs/' + 'b'.repeat(64) + '.png';
+  const payload = 'YWFh'.repeat(3 * 1024 * 1024);
+  const image = {
+    id: 'sent-image', name: 'sent.png', path: 'clipboard://sent-image',
+    mimeType: 'image/png', ext: '.png', size: payload.length * 0.75, category: 'image' as const, base64: payload,
+  };
+  const replacement = { ...image, id: 'new-image', path: 'clipboard://new-image', size: 1, base64: 'AQ==' };
+  const cacheImageFromBuffer = vi.fn(async () => ({ url }));
+  window.electronAPI = new Proxy(api, {
+    get: (target, name) => (name === 'cacheImageFromBuffer' ? cacheImageFromBuffer : Reflect.get(target, name)),
+  });
+  let accept: (() => void) | undefined;
+  const reply = Promise.withResolvers<boolean>();
+  const onSend = vi.fn<NonNullable<ComponentProps<typeof ChatInput>['onSend']>>(
+    (_text, _model, _effort, _permission, _files, _mentions, options) => {
+      accept = options?.onDeferredAccepted;
+      return reply.promise;
+    },
+  );
+  const inputProps = { ...companionProps(), onSend };
+  function Composer({ task }: { task: string }) {
+    const attachmentState = useAttachments(task, task);
+    return <ChatInput {...inputProps} sessionId={task} draftKey={task} attachmentState={attachmentState} />;
+  }
+  const lines = () => h.editor!.getText({ blockSeparator: '\n' }).split('\n').filter(Boolean);
+  const attachmentIds = () => (getComposerDraft(source)?.attachments ?? []).map(({ id }) => id);
+  saveComposerDraft(source, { text: plainTextToTiptapDoc('Plain message'), attachments: [image] });
+  const view = render(<Composer task={source} />);
+  try {
+    h.editor!.view.setProps({ handleScrollToSelection: () => true });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' })); });
+    await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+    if (newer) {
+      await act(async () => {
+        h.editor!.commands.setContent('Newer draft');
+        saveComposerDraft(source, { text: plainTextToTiptapDoc('Newer draft'), attachments: [replacement] });
+      });
+    }
+    await act(async () => { reply.resolve(false); });
+    expect(lines()).toEqual(newer ? ['Plain message', 'Newer draft'] : ['Plain message']);
+    expect(attachmentIds()).toEqual(newer ? [image.id, replacement.id] : [image.id]);
+
+    view.rerender(<Composer task={next} />);
+    await act(async () => { h.editor!.commands.setContent('Other task draft'); });
+    await waitFor(() => {
+      expect(cacheImageFromBuffer).toHaveBeenCalledOnce();
+      expect(getComposerDraft(source)?.attachments.find((file) => file.id === image.id)?.url).toBe(url);
+    });
+    if (switchBack) {
+      view.rerender(<Composer task={source} />);
+      await act(async () => {});
+    }
+    await act(async () => { accept!(); });
+    if (!switchBack) {
+      expect(h.editor!.getText()).toBe('Other task draft');
+      view.rerender(<Composer task={source} />);
+      await act(async () => {});
+    }
+    expect(lines()).toEqual(newer ? ['Newer draft'] : []);
+    expect(attachmentIds()).toEqual(newer ? [replacement.id] : []);
+  } finally {
+    await act(async () => { reply.resolve(false); });
+    view.unmount();
+    window.electronAPI = api;
+    clearDraft(source);
+    clearDraft(next);
+  }
+});
+
 it('keeps text entered immediately after a plain send in the next draft', async () => {
   const onSend = vi.fn().mockResolvedValue(true);
   render(<ChatInput {...companionProps()} sessionId="queue-shortcut" onSend={onSend} />);
@@ -4102,6 +4214,276 @@ describe.each([
     await press({ isComposing: true, metaKey: true });
     await press({ isComposing: true });
     expect(onSend).not.toHaveBeenCalled();
+  });
+});
+
+describe('ChatInput inline Skill selection', () => {
+  const skills = [
+    { kind: 'agent-skill', name: 'demo', source: 'skill', scope: 'repo', path: '/workspace/.agents/skills/demo/SKILL.md', runtimeStatus: 'loaded' },
+    { kind: 'agent-skill', name: 'lib', source: 'skill', scope: 'repo', path: '/workspace/.agents/skills/lib/SKILL.md', runtimeStatus: 'loaded' },
+  ] as const;
+
+  beforeEach(async () => {
+    const actual = await vi.importActual<typeof palette>('../SlashCommandPalette');
+    vi.spyOn(palette, 'SlashCommandPalette').mockImplementation(actual.SlashCommandPalette);
+    Element.prototype.scrollIntoView ??= () => {};
+  });
+
+  afterEach(() => {
+    window.electronAPI = api;
+    clearDraft('inline-skill-draft-restore');
+    roster.commands = null;
+    roster.onLoad = null;
+  });
+
+  async function mount(onSend: ReturnType<typeof vi.fn>, sessionId = 'inline-skill-selection', commands: readonly UnifiedCommand[] = skills) {
+    roster.commands = commands;
+    roster.onLoad = vi.fn();
+    render(<ChatInput {...companionProps()} sessionId={sessionId} onSend={onSend} />);
+    await waitFor(() => expect(h.editor).not.toBeNull());
+    await waitFor(() => expect(roster.onLoad).toHaveBeenCalled());
+    h.editor!.view.setProps({ handleScrollToSelection: () => true });
+    await act(async () => { await Promise.resolve(); });
+  }
+
+  async function typeSlashQuery(editor: Editor, query: string) {
+    await act(async () => {
+      const from = editor.state.selection.from;
+      const insert = () => editor.state.tr.insertText('/', from, from);
+      expect(editor.view.props.handleTextInput?.(editor.view, from, from, '/', insert)).toBe(false);
+      editor.chain().insertContent('/').run();
+      editor.chain().insertContent(query).run();
+    });
+  }
+
+  it('reuses loaded Skills inline and reloads commands for the next leading slash', async () => {
+    await mount(vi.fn().mockResolvedValue(true));
+    const editor = h.editor!;
+    const reads = vi.fn();
+    roster.onLoad = reads;
+    await act(async () => {
+      editor.commands.setContent('<p>text</p>');
+      editor.commands.setTextSelection(5);
+    });
+    await typeSlashQuery(editor, 'demo');
+    expect(document.body.contains(await screen.findByRole('button', { name: 'demo' }))).toBe(true);
+    expect(reads).not.toHaveBeenCalled();
+    await act(async () => {
+      editor.commands.setContent('<p>/</p>');
+      editor.commands.setTextSelection(2);
+    });
+    await waitFor(() => expect(reads).toHaveBeenCalled());
+  });
+
+  it('retries a pending Pi catalog when an inline query has no matching Skill yet', async () => {
+    vi.useFakeTimers();
+    roster.commands = [skills[1]];
+    let status: 'pending' | 'loaded' = 'pending';
+    roster.onLoad = (_agentKind, _workingDir, options) => {
+      (options as { onPiRuntimeStatus?: (value: string) => void }).onPiRuntimeStatus?.(status);
+    };
+    render(<ChatInput {...props} sessionId="pi-inline-retry" deviceLinkDeviceId={null}
+      runtimeAgentKind="pi" vendorKey="pi" onSend={vi.fn()} />);
+    const editor = h.editor!;
+    editor.view.setProps({ handleScrollToSelection: () => true });
+    await act(async () => {
+      editor.commands.setContent('<p>正文</p>');
+      editor.commands.setTextSelection(3);
+    });
+    await typeSlashQuery(editor, 'demo');
+    expect(screen.queryByRole('button', { name: 'demo' })).toBeNull();
+
+    status = 'loaded';
+    roster.commands = [...roster.commands, { ...skills[0], scope: 'user', origin: 'package' }];
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(screen.queryByRole('button', { name: 'demo' })).toBeTruthy();
+  });
+
+  it.each(['正文', 'abc'])('inserts a selected Skill after %s and preserves text after the caret', async prefix => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    await mount(onSend);
+    const editor = h.editor!;
+    await act(async () => {
+      editor.commands.setContent(`<p>${prefix}后文</p>`);
+      editor.commands.setTextSelection(1 + prefix.length);
+    });
+    await typeSlashQuery(editor, 'demo');
+    await act(async () => { fireEvent.keyDown(editor.view.dom, { key: 'Tab', code: 'Tab' }); });
+
+    expect(editor.getText()).toBe(`${prefix} /demo 后文`);
+    expect(editor.state.selection.from).toBe(1 + `${prefix} /demo `.length);
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it.each(['moved', 'removed', 'empty'])('resolves the keyboard-selected Skill after the roster is refreshed (%s)', async change => {
+    localStorage.clear();
+    _resetComposerSendShortcutPreferenceForTests();
+    const onSend = vi.fn().mockResolvedValue(true);
+    let refreshRoster: (() => void) | undefined;
+    window.electronAPI = new Proxy(api, {
+      get: (target, name) => name === 'skillhub'
+        ? { onLocalStateChanged: (callback: () => void) => { refreshRoster = callback; return noOp; } }
+        : Reflect.get(target, name),
+    });
+    await mount(onSend);
+    const editor = h.editor!;
+    await act(async () => {
+      editor.commands.setContent('<p>说明</p>');
+      editor.commands.setTextSelection(1 + '说明'.length);
+    });
+    await typeSlashQuery(editor, 'de');
+    fireEvent.keyDown(editor.view.dom, { key: 'ArrowDown', code: 'ArrowDown' });
+    const selected = () => screen.getByRole('button', { name: 'demo' }).hasAttribute(MENU_CURRENT_ROW_ATTR);
+    expect(selected()).toBe(true);
+    const delta = { ...skills[0], name: 'delta' };
+    roster.commands = change === 'moved' ? [delta, { ...skills[0] }] : change === 'removed' ? [delta] : [];
+    act(() => refreshRoster?.());
+    if (change !== 'empty') await screen.findByRole('button', { name: 'delta' });
+    if (change === 'moved') expect(selected()).toBe(true);
+    else await waitFor(() => expect(screen.queryByRole('button', { name: 'demo' })).toBeNull());
+    await act(async () => { fireEvent.keyDown(editor.view.dom, { key: 'Enter', code: 'Enter' }); });
+
+    expect(onSend).not.toHaveBeenCalled();
+    expect(editor.getText()).toBe(change === 'moved' ? '说明 /demo ' : '说明/de');
+    if (change !== 'moved') {
+      await act(async () => { fireEvent.keyDown(editor.view.dom, { key: 'Enter', code: 'Enter' }); });
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+      expect(onSend.mock.calls[0][0]).toBe('说明/de');
+    }
+  });
+
+  it('keeps inline Skills available after a same-owner generation change but isolates another owner', async () => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    const previous = getDataOwnerGeneration();
+    try {
+      setDataOwnerGeneration('inline-owner');
+      await mount(onSend, 'inline-skill-owner');
+      const editor = h.editor!;
+      act(() => setDataOwnerGeneration('inline-owner'));
+      act(() => { editor.commands.insertContent('abc'); });
+      await typeSlashQuery(editor, 'demo');
+      expect(screen.getByRole('button', { name: 'demo' })).toBeTruthy();
+      fireEvent.keyDown(editor.view.dom, { key: 'Tab', code: 'Tab' });
+      expect(editor.getText()).toBe('abc /demo ');
+
+      act(() => setDataOwnerGeneration('another-owner'));
+      act(() => { editor.commands.insertContent('src'); });
+      await typeSlashQuery(editor, 'lib');
+      expect(screen.queryByRole('button', { name: 'lib' })).toBeNull();
+      fireEvent.keyDown(editor.view.dom, { key: 'Tab', code: 'Tab' });
+      expect(editor.getText()).toBe('abc /demo src/lib');
+      expect(onSend).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+      setDataOwnerGeneration(previous.dataOwnerId, previous.generation);
+    }
+  });
+
+  it('does not treat a restored same-position path slash as the previously typed inline Skill trigger', async () => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    const sessionId = 'inline-skill-draft-restore';
+    await mount(onSend, sessionId);
+    const editor = h.editor!;
+    await act(async () => {
+      editor.commands.setContent('<p>abc</p>');
+      editor.commands.setTextSelection(1 + 'abc'.length);
+    });
+    await typeSlashQuery(editor, 'demo');
+    expect(editor.getText()).toBe('abc/demo');
+
+    act(() => saveComposerDraft(sessionId, { text: plainTextToTiptapDoc('src/lib'), attachments: [] }));
+    await waitFor(() => expect(editor.getText()).toBe('src/lib'));
+    await act(async () => { fireEvent.keyDown(editor.view.dom, { key: 'Tab', code: 'Tab' }); });
+
+    expect(editor.getText()).toBe('src/lib');
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it('moves Tab from a hovered unavailable Skill to an available Skill before inserting', async () => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    await mount(onSend, 'inline-skill-unavailable-hover', [
+      { ...skills[0], name: 'demo-unavailable', runtimeStatus: 'discovered' },
+      skills[0],
+    ]);
+    const editor = h.editor!;
+    await act(async () => {
+      editor.commands.setContent('<p>说明</p>');
+      editor.commands.setTextSelection(1 + '说明'.length);
+    });
+    await typeSlashQuery(editor, 'demo');
+    const unavailable = screen.getByRole('button', { name: /demo-unavailable/ });
+    fireEvent.mouseEnter(unavailable);
+    expect(unavailable.hasAttribute(MENU_CURRENT_ROW_ATTR)).toBe(true);
+    await act(async () => { fireEvent.keyDown(editor.view.dom, { key: 'Tab', code: 'Tab' }); });
+
+    expect(screen.getByRole('button', { name: 'demo' }).hasAttribute(MENU_CURRENT_ROW_ATTR)).toBe(true);
+    expect(editor.getText()).toBe('说明/demo');
+    expect(onSend).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.keyDown(editor.view.dom, { key: 'Tab', code: 'Tab' }); });
+
+    expect(editor.getText()).toBe('说明 /demo ');
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it('cycles permissions on Shift+Tab without accepting an inline Skill', async () => {
+    roster.commands = skills;
+    h.deviceCapabilities = {
+      availableModels: [], hasFastMode: false, effortLevels: [],
+      permissionModes: [{ id: 'ask', displayName: 'Ask' }, { id: 'auto', displayName: 'Auto' }],
+    };
+    const onModeChange = vi.fn();
+    try {
+      render(<ChatInput {...props} sessionId={undefined} draftKey="inline-permission"
+        deviceLinkDeviceId={null} hideRuntimeControls={false} vendorKey="cc" runtimeAgentKind="claude-code"
+        initialPermissionMode="ask" onPermissionModeDidChange={onModeChange} onSend={vi.fn()} />);
+      const editor = h.editor!;
+      editor.view.setProps({ handleScrollToSelection: () => true });
+      act(() => { editor.commands.insertContent('src'); });
+      await typeSlashQuery(editor, 'lib');
+      await screen.findByRole('button', { name: 'lib' });
+      await act(async () => { fireEvent.keyDown(editor.view.dom, { key: 'Tab', code: 'Tab', shiftKey: true }); });
+      expect(editor.getText()).toBe('src/lib');
+      expect(onModeChange).toHaveBeenCalledWith('auto');
+    } finally {
+      h.deviceCapabilities = null;
+    }
+  });
+
+  it('excludes an inline Skill replaced by a project plugin setup action', async () => {
+    roster.commands = [{ ...skills[0], name: 'pr' }];
+    const input = { ...companionProps(), sessionId: 'inline-plugin-setup', onSend: vi.fn() };
+    const view = render(<ChatInput {...input} />);
+    const editor = h.editor!;
+    editor.view.setProps({ handleScrollToSelection: () => true });
+    act(() => { editor.commands.insertContent('正文'); });
+    await typeSlashQuery(editor, 'pr');
+    await screen.findByRole('button', { name: 'pr' });
+
+    const onSelect = vi.fn();
+    view.rerender(<ChatInput {...input} pluginSkillSetup={{
+      entries: [{ skillName: 'pr', description: 'needs GitHub', replacesInstalled: true }], onSelect,
+    }} />);
+    expect(screen.queryByRole('button', { name: 'pr' })).toBeNull();
+    fireEvent.keyDown(editor.view.dom, { key: 'Tab', code: 'Tab' });
+    expect(editor.getText()).toBe('正文/pr');
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('sends an unselected skill-like English path unchanged when Enter is pressed', async () => {
+    localStorage.clear();
+    _resetComposerSendShortcutPreferenceForTests();
+    const onSend = vi.fn().mockResolvedValue(true);
+    await mount(onSend);
+    const editor = h.editor!;
+    await act(async () => {
+      editor.commands.setContent('<p>src</p>');
+      editor.commands.setTextSelection(1 + 'src'.length);
+    });
+    await typeSlashQuery(editor, 'lib');
+    await act(async () => { fireEvent.keyDown(editor.view.dom, { key: 'Enter', code: 'Enter' }); });
+
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(onSend.mock.calls[0][0]).toBe('src/lib');
   });
 });
 

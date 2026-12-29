@@ -100,6 +100,8 @@ sources:
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "apps/desktop/help-knowledge/voice-input.md"
   - "docs/faq.md"
+  - "packages/maker-core/src/agents/acp/session.ts"
+  - "apps/desktop/src/renderer/components/chat/SystemCard.tsx"
   - "packages/maker-core/src/agents/claude-code/index.ts"
   - "packages/maker-core/src/agents/codex/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
@@ -213,6 +215,12 @@ verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 上下文占比可能来自上一次成功请求。工具返回后，Cindy 会重新估算下一次请求的大小。即使上次占比还没到自动压缩阈值，这次请求也可能放不下。
 
 在支持恢复的本机 Pi 任务中，如果缩短工具结果后仍然超限，且已开启自动压缩、有可压缩的历史，Pi 会尝试压缩一次，再用已有的工具结果继续。若仍无法继续，可减少图片或缩小查询范围。重试前请先核对已完成的操作，避免重复提交。
+
+## 查看插件引擎的上下文
+
+在 ACP 插件引擎任务里发送 `/context`，展开 **上下文用量**。**文本估算**列出 Cindy 下发和可见的文本，包括指令、已下发的工具声明和对话文本。支持上报窗口用量的引擎会在卡片中另外显示实测值。
+
+缓存用量显示「—」表示引擎的缓存回执不完整。引擎明确上报缓存为零时，命中率仍可显示为 0%。
 
 ## 压缩插件引擎的上下文
 
