@@ -349,16 +349,20 @@ export function writePersistedRemoteComposerDraft(
             currentRemovedAttachmentIds.every((id, index) => id === nextRemovedAttachmentIds[index]);
           const newerThanConfirmed = (updatedAt: number) =>
             confirmation.localUpdatedAt === undefined || updatedAt > confirmation.localUpdatedAt;
-          const dropsPendingRemoval =
-            currentRemovedAttachmentIds.some((id) => !nextRemovedAttachmentIds.includes(id)) &&
-            !snapshot.pendingClear;
           if (
             current.revision > confirmation.revision ||
             (current.dirtyText && newerThanConfirmed(current.updatedAt) && !sameSnapshotIntent) ||
-            (current.pendingClear && newerThanConfirmed(current.pendingClear.clearedAt) && !sameSnapshotIntent) ||
-            (dropsPendingRemoval && !sameSnapshotIntent)
+            (current.pendingClear && newerThanConfirmed(current.pendingClear.clearedAt) && !sameSnapshotIntent)
           ) {
             return false;
+          }
+          if (!snapshot.pendingClear && current.pendingRemovedAttachmentIds?.length) {
+            snapshot = {
+              ...snapshot,
+              pendingRemovedAttachmentIds: [
+                ...new Set([...(snapshot.pendingRemovedAttachmentIds ?? []), ...current.pendingRemovedAttachmentIds]),
+              ],
+            };
           }
         }
         previous = current;

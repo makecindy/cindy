@@ -4357,7 +4357,7 @@ describe('composerDraftSyncBridge', () => {
     expect(activeText.get(sessionKey)).toEqual(newer);
   });
 
-  it('keeps another window pending attachment removal when confirming remote text', async () => {
+  it.each([false, true])('keeps another window pending attachment removal when confirming remote text (older dirty text: %s)', async (olderDirty) => {
     const sessionKey = 'remote-sess-other-window-removal';
     const key = `${ownerPrefix}${sessionKey}`;
     const textDoc = plainTextToComposerDocument('hello');
@@ -4380,15 +4380,17 @@ describe('composerDraftSyncBridge', () => {
       v: 1,
       deviceId: 'mac-mini',
       sessionKey,
-      text: textDoc,
-      updatedAt: Date.now() + 100,
+      text: olderDirty ? plainTextToComposerDocument('stale text') : textDoc,
+      updatedAt: olderDirty ? draft.updatedAt - 100 : Date.now() + 100,
       revision: 0,
+      ...(olderDirty ? { dirtyText: true } : {}),
       pendingRemovedAttachmentIds: ['removed-from-other-window'],
     })).toBe(true);
 
     response.resolve({ applied: true, revision: 1, draft });
     await pushing;
-    expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toEqual([{
+    const snapshots = readPersistedRemoteComposerDrafts(ownerPrefix);
+    expect(snapshots).toEqual([{
       localKey: sessionKey,
       snapshot: expect.objectContaining({ pendingRemovedAttachmentIds: ['removed-from-other-window'] }),
     }]);
@@ -4415,6 +4417,11 @@ describe('composerDraftSyncBridge', () => {
         attachmentId: 'removed-from-other-window',
       }),
     ]);
+    expect(remoteInvoke).not.toHaveBeenCalledWith('mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, [
+      expect.objectContaining({ op: 'setText' }),
+    ]);
+    expect(snapshots[0]?.snapshot).toMatchObject({ text: textDoc, revision: 1 });
+    expect(snapshots[0]?.snapshot.dirtyText).toBeUndefined();
   });
 
   it('preserves unsynced local text when removeAttachment broadcasts draft=null', async () => {
