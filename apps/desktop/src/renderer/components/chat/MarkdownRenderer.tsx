@@ -1212,15 +1212,12 @@ function useResolvedMarkdownTarget(
       const verdict = peekRemotePathVerdictForRender(remoteOrigin, workingDir, remoteAbsPath);
       const decision = decideRemoteLit(
         verdict, candidate.href, candidate.originalHref, remoteHomePath?.kind,
+        fromBarePath && Boolean(candidate.attachmentFallback),
       );
-      if (!decision.lit) {
-        return fromBarePath && verdict === 'nonfile' && candidate.attachmentFallback
-          ? resolvedLocalFromResult(candidate, { status: 'unique', absPath: candidate.attachmentFallback })
-          : null;
-      }
+      if (!decision.lit) return null;
       return resolvedLocalFromResult(candidate, {
         status: 'unique',
-        absPath: remoteAbsPath,
+        absPath: decision.useAttachment ? candidate.attachmentFallback! : remoteAbsPath,
         kind: decision.kind,
       });
     }

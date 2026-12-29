@@ -201,11 +201,12 @@ function classifyLocalCandidate(
   localKind: MarkdownLocalKind,
   files?: readonly KnownLocalFileRef[],
   allowFragment = true,
+  directoryHref = href,
 ): MarkdownTarget {
   const knownPath = resolveKnownLocalFileHref(href, files);
   const lineInfo = splitLocalLineSuffix(originalHref, allowFragment);
-  const hasRelativeDirectory = /[\\/]|%2f|%5c/i.test(href) &&
-    !/^(?:file:\/\/|[\\/]|[a-z]:[\\/]|~[\\/]|%2f|%5c)/i.test(href);
+  const hasRelativeDirectory = /[\\/]|%2f|%5c/i.test(directoryHref) &&
+    !/^(?:file:\/\/|[\\/]|[a-z]:[\\/]|~[\\/]|%2f|%5c)/i.test(directoryHref);
   if (knownPath && !hasRelativeDirectory) {
     return {
       kind: 'resolved-local',
@@ -234,14 +235,16 @@ export function isAmbiguousPathShape(href: string, originalHref?: string): boole
   return !looksLikeFilePath(href);
 }
 
-export type RemoteLitDecision = { lit: false } | { lit: true; kind: 'file' | 'directory' };
+export type RemoteLitDecision = { lit: false } | { lit: true; kind: 'file' | 'directory'; useAttachment?: boolean };
 
 export function decideRemoteLit(
   verdict: 'file' | 'directory' | 'nonfile' | 'forbidden' | 'unknown' | undefined,
   href: string,
   originalHref?: string,
   resolvedKind?: 'file' | 'directory',
+  hasAttachmentFallback = false,
 ): RemoteLitDecision {
+  if (verdict === 'nonfile' && hasAttachmentFallback) return { lit: true, kind: 'file', useAttachment: true };
   if (verdict === 'file') return { lit: true, kind: 'file' };
   if (verdict === 'directory') return { lit: true, kind: 'directory' };
   if (verdict === 'unknown' && resolvedKind) return { lit: true, kind: resolvedKind };

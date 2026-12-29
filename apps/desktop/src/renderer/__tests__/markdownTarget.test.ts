@@ -296,6 +296,14 @@ describe('classifyMarkdownLinkTarget', () => {
     });
   });
 
+  it.each(['guide.md#api/cli', 'guide.md#api%2Fcli', 'guide.md#api%5Ccli'])(
+    'keeps the attachment for a bare filename with a slash in its fragment %s', (href) => {
+      expect(classifyMarkdownLinkTarget(href, [
+        { name: 'guide.md', path: '/uploads/guide.md' },
+      ])).toMatchObject({ kind: 'resolved-local', absPath: '/uploads/guide.md' });
+    },
+  );
+
   it.each(['report#final.pdf', 'a%20b.pdf', '报告 1.pdf'])(
     'resolves the encoded link to literal attachment %s outside the workspace', (name) => {
       const path = `/uploads/${name}`;
@@ -461,6 +469,13 @@ describe('decideRemoteLit(远程会话点亮的唯一判据)', () => {
   it('nonfile / 尚未验证 → 纯文本', () => {
     expect(lit('nonfile')).toEqual({ lit: false });
     expect(lit(undefined)).toEqual({ lit: false });
+  });
+
+  it('only uses an attachment fallback when the remote path is missing', () => {
+    expect(decideRemoteLit('nonfile', 'docs/guide.md', undefined, undefined, true))
+      .toEqual({ lit: true, kind: 'file', useAttachment: true });
+    expect(decideRemoteLit('forbidden', 'docs/guide.md', undefined, undefined, true))
+      .toEqual({ lit: false });
   });
 
   it('unknown 按形状分档(§14.5 规则 5)', () => {
