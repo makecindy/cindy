@@ -171,19 +171,26 @@ async function deleteViaCreatorManage(page, workId) {
           } catch {
             return;
           }
-          for (const key of ['aweme_id', 'item_id', 'work_id', 'group_id']) {
-            for (const paramValue of parsed.searchParams.getAll(key)) {
-              checkExplicitId(paramValue);
+          const checkSearchParams = (params) => {
+            for (const key of ['aweme_id', 'item_id', 'work_id', 'group_id', 'modal_id']) {
+              for (const paramValue of params.getAll(key)) {
+                checkExplicitId(paramValue);
+              }
             }
-          }
-          for (const paramValue of parsed.searchParams.getAll('id')) {
-            const idValue = String(paramValue ?? '').trim();
-            if (!idValue) continue;
-            if (targetIdSet.has(idValue)) {
-              matchedTargetId = true;
-            } else if (otherIdSet.has(idValue)) {
-              matchedOtherId = true;
+            for (const paramValue of params.getAll('id')) {
+              const idValue = String(paramValue ?? '').trim();
+              if (!idValue) continue;
+              if (targetIdSet.has(idValue)) {
+                matchedTargetId = true;
+              } else if (otherIdSet.has(idValue)) {
+                matchedOtherId = true;
+              }
             }
+          };
+          checkSearchParams(parsed.searchParams);
+          const hashQueryIndex = parsed.hash ? parsed.hash.indexOf('?') : -1;
+          if (hashQueryIndex !== -1) {
+            checkSearchParams(new URLSearchParams(parsed.hash.slice(hashQueryIndex + 1)));
           }
           const pathAndHash = parsed.pathname + (parsed.hash || '');
           let decoded = pathAndHash;
@@ -214,6 +221,7 @@ async function deleteViaCreatorManage(page, workId) {
             checkExplicitId(el.getAttribute('data-work-id'));
             checkExplicitId(el.getAttribute('data-item-id'));
             checkExplicitId(el.getAttribute('data-group-id'));
+            checkExplicitId(el.getAttribute('data-modal-id'));
             checkUrl(el.getAttribute('href'));
             checkUrl(el.getAttribute('src'));
             checkUrl(el.getAttribute('data-src'));
@@ -225,6 +233,7 @@ async function deleteViaCreatorManage(page, workId) {
             checkExplicitId(el.dataset.workId);
             checkExplicitId(el.dataset.itemId);
             checkExplicitId(el.dataset.groupId);
+            checkExplicitId(el.dataset.modalId);
           }
           if (typeof el.href === 'string') checkUrl(el.href);
           if (typeof el.src === 'string') checkUrl(el.src);
@@ -256,7 +265,10 @@ async function deleteViaCreatorManage(page, workId) {
           }
           let matchedCard = idMatches.length === 1 ? idMatches[0].card : null;
           if (!matchedCard) {
-            if (!target.title) {
+            if (inspected.some((entry) => entry.matchedOtherId)) {
+              lastFailure = { ok: false, reason: 'card_not_found', aweme_id: target.item.aweme_id, item_id: target.item.item_id, title: target.title, cardCount: cards.length, listCount: target.listCount };
+              if (cards.length >= target.listCount) return lastFailure;
+            } else if (!target.title) {
               lastFailure = { ok: false, reason: 'card_identity_unverifiable', aweme_id: target.item.aweme_id, item_id: target.item.item_id, cardCount: cards.length, listCount: target.listCount };
               if (cards.length >= target.listCount) return lastFailure;
             } else if (target.titleCountInList > 1) {

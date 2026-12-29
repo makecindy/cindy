@@ -383,6 +383,7 @@ describe("bundled OpenCLI recipes", () => {
           document,
           fetch,
           URL,
+          URLSearchParams,
           AbortController,
           setTimeout: (run: () => void) => run(),
           clearTimeout: () => {},
@@ -588,6 +589,55 @@ describe("bundled OpenCLI recipes", () => {
     );
     expect(playbackVideoIdWithTitleFallback.clickedCards).toEqual(['1001']);
     expect(playbackVideoIdWithTitleFallback.outcome).toEqual({ ok: true, result: [{ status: '✅ 已通过后台管理删除 1001' }] });
+
+    const modalIdTruncatedTargetVsOldWork = await runDeleteScenario(
+      [{ aweme_id: '1001', desc: '这是一条非常长的完整标题' }, { aweme_id: '1002', desc: '乙' }],
+      [
+        { id: '1001', title: '这是一条非常长...', href: 'https://www.douyin.com/?modal_id=1001' },
+        { id: '9999', title: '这是一条非常长的完整标题', href: 'https://www.douyin.com/?modal_id=9999' },
+      ],
+      '1001',
+    );
+    expect(modalIdTruncatedTargetVsOldWork.clickedCards).toEqual(['1001']);
+    expect(modalIdTruncatedTargetVsOldWork.confirmedCards).toEqual(['1001']);
+    expect(modalIdTruncatedTargetVsOldWork.outcome).toEqual({ ok: true, result: [{ status: '✅ 已通过后台管理删除 1001' }] });
+
+    const modalIdConflictingBlocksTitle = await runDeleteScenario(
+      [{ aweme_id: '1001', desc: '甲' }, { aweme_id: '1002', desc: '乙' }],
+      [
+        { id: '9999', title: '甲', href: 'https://www.douyin.com/?modal_id=9999' },
+        { id: '1002', title: '乙', href: 'https://www.douyin.com/?modal_id=1002' },
+      ],
+      '1001',
+    );
+    expect(modalIdConflictingBlocksTitle.clickedCards).toEqual([]);
+    expect(modalIdConflictingBlocksTitle.fallbackPosted).toBe(false);
+    expect(modalIdConflictingBlocksTitle.outcome.ok).toBe(false);
+    if (!modalIdConflictingBlocksTitle.outcome.ok) expect(String(modalIdConflictingBlocksTitle.outcome.error)).toContain('card_not_found');
+
+    const shareVideoUrlMatchesWorkId = await runDeleteScenario(
+      [{ aweme_id: '1001', desc: '完整标题' }, { aweme_id: '1002', desc: '乙' }],
+      [
+        { id: '1002', title: '乙', href: 'https://www.iesdouyin.com/share/video/1002/' },
+        { id: '1001', title: '完整...', href: 'https://www.iesdouyin.com/share/video/1001/' },
+      ],
+      '1001',
+    );
+    expect(shareVideoUrlMatchesWorkId.clickedCards).toEqual(['1001']);
+    expect(shareVideoUrlMatchesWorkId.outcome).toEqual({ ok: true, result: [{ status: '✅ 已通过后台管理删除 1001' }] });
+
+    const otherCardWorkIdBlocksTitleFallback = await runDeleteScenario(
+      [{ aweme_id: '1001', desc: '甲' }, { aweme_id: '1002', desc: '乙' }],
+      [
+        { id: '9999', title: '甲' },
+        { id: '1002', title: '乙', href: 'https://www.douyin.com/video/1002' },
+      ],
+      '1001',
+    );
+    expect(otherCardWorkIdBlocksTitleFallback.clickedCards).toEqual([]);
+    expect(otherCardWorkIdBlocksTitleFallback.fallbackPosted).toBe(false);
+    expect(otherCardWorkIdBlocksTitleFallback.outcome.ok).toBe(false);
+    if (!otherCardWorkIdBlocksTitleFallback.outcome.ok) expect(String(otherCardWorkIdBlocksTitleFallback.outcome.error)).toContain('card_not_found');
   });
 
   it.each(['instagram', 'xiaohongshu', 'wechat-channels'])('reports %s publishing failures without temporary screenshot paths', async site => {
