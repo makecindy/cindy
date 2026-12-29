@@ -10,6 +10,7 @@ import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLin
 import { mergeSidebarWindowBack } from '@/features/right-sidebar/lib/mergeSidebarWindowBack';
 import {
   addHostedTabId,
+  getHostedTabIds,
   setHostedTabIds,
   useHostedTabIds,
 } from '@/features/right-sidebar/lib/tabHosting';
@@ -92,7 +93,9 @@ export function SidebarTabWindowLayout() {
     const addedIds = new Set([...current.keys()].filter((id) => !previous?.has(id)));
     tabAssignmentsRef.current = current;
     if (next.handoff) {
-      importTabSnapshot(next.handoff, previous === null ? {} : { onlyTabIds: addedIds });
+      const hosted = getHostedTabIds();
+      const incoming = new Set([...addedIds].filter(id => !hosted.has(id)));
+      importTabSnapshot(next.handoff, previous === null ? {} : { onlyTabIds: incoming });
     }
     setHostedTabIds([...current.keys()]);
     const stillAssigned = (id: string) => !tearingDownRef.current &&
