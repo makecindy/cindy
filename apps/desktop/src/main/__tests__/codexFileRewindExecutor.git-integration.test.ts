@@ -129,6 +129,94 @@ describe('executeCodexFileRewindPlan', () => {
     expect(await refExists('refs/xdt/pre-rollback/rb-root')).toBe(true);
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
+  it('preserves editor saves to the target and unrelated file when the first revert cannot start', async () => {
+    await commitFile('notes.txt', 'original notes\n', 'notes');
+    const savepoint = await editedSavepoint();
+    const original = await head();
+    let saved = false;
+    const run = async (args: readonly string[], cwd?: string) => {
+      if (args[0] === 'revert' && args[1] === '--no-commit') {
+        await writeFile('app.txt', 'new target\n');
+        await writeFile('notes.txt', 'new notes\n');
+        saved = true;
+      }
+      return gitExec(args, cwd);
+    };
+    await expect(executeCodexFileRewindPlan(await plan(savepoint), { gitExec: run }))
+      .rejects.toMatchObject({ code: 'REWIND_GIT_FAILED' });
+    expect(saved).toBe(true);
+    expect(await head()).toBe(original);
+    expect(await fs.readFile(path.join(repoPath, 'app.txt'), 'utf8')).toBe('new target\n');
+    expect(await fs.readFile(path.join(repoPath, 'notes.txt'), 'utf8')).toBe('new notes\n');
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('unwinds a later conflict without consuming unrelated staging and working edits', async () => {
+    await commitFile('notes.txt', 'original notes\n', 'notes');
+    await commitFile('other.txt', 'original other\n', 'other');
+    const older = await editedSavepoint();
+    const newer = await commitFile('other.txt', 'newer\n', 'newer');
+    const original = await commitFile('app.txt', 'user change\n', 'user');
+    const run = async (args: readonly string[], cwd?: string) => {
+      const result = await gitExec(args, cwd);
+      if (args[1] === '--no-commit' && args[2] === newer) {
+        await writeFile('notes.txt', 'staged\n');
+        await gitExec(['add', 'notes.txt'], repoPath);
+        await writeFile('notes.txt', 'not staged\n');
+      }
+      return result;
+    };
+    await expect(executeCodexFileRewindPlan(await planFor([newer, older]), { gitExec: run }))
+      .rejects.toMatchObject({ code: 'REWIND_GIT_CONFLICT' });
+    expect(await head()).toBe(original);
+    expect(await gitStdout(['show', ':notes.txt'])).toBe('staged\n');
+    expect(await fs.readFile(path.join(repoPath, 'notes.txt'), 'utf8')).toBe('not staged\n');
+    expect(await gitStdout(['status', '--porcelain=v1'])).toBe('MM notes.txt\n');
+    expect(await findBlockedGitOperationMarker(repoPath, gitExec)).toBeNull();
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('preserves an editor replacement before the cleanup Git process starts', async () => {
+    const savepoint = await editedSavepoint();
+    const original = await head();
+    let saved = false;
+    const run: typeof gitExec = async (args, cwd, options) => {
+      if (args.includes('commit')) throw new GitExecError({ args, exitCode: 1, stderr: 'blocked', stdout: '' });
+      if (args[0] === 'restore') {
+        await writeFile('app.txt', 'late save\n');
+        saved = true;
+      }
+      return gitExec(args, cwd, options);
+    };
+    await expect(executeCodexFileRewindPlan(await plan(savepoint), { gitExec: run, createRollbackId: () => 'race' }))
+      .rejects.toThrow('refs/xdt/pre-rollback/race');
+    expect(saved).toBe(true);
+    expect(await head()).toBe(original);
+    expect(await fs.readFile(path.join(repoPath, 'app.txt'), 'utf8')).toBe('late save\n');
+    expect(await refExists('refs/xdt/pre-rollback/race')).toBe(true);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it.each(['rollback', 'compensation'])('keeps recovery evidence when %s commit and cleanup fail', async kind => {
+    const savepoint = await editedSavepoint();
+    const input = await plan(savepoint);
+    const execution = kind === 'compensation' ? await executeCodexFileRewindPlan(input) : null;
+    const original = await head();
+    const ref = 'refs/xdt/' + (execution ? 'pre-undo-rollback' : 'pre-rollback') + '/blocked';
+    const commands: string[] = [];
+    const run = async (args: readonly string[], cwd?: string) => {
+      commands.push(args.join(' '));
+      if (args.includes('commit') || args.includes('restore') || args[0] === 'reset' || args[1] === '--quit') {
+        throw new GitExecError({ args, exitCode: 1, stderr: 'blocked', stdout: '' });
+      }
+      return gitExec(args, cwd);
+    };
+    const deps = { gitExec: run, createRollbackId: () => 'blocked' };
+    const action = execution ? compensateCodexFileRewindExecution(execution, 'sess-1', deps) : executeCodexFileRewindPlan(input, deps);
+    await expect(action).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED' });
+    await expect(action).rejects.toThrow(ref);
+    expect(await head()).toBe(original);
+    expect((await gitStdout(['rev-parse', ref])).trim()).toBe(original);
+    expect(commands.some(cmd => cmd.startsWith('reset --hard') || cmd === 'revert --abort')).toBe(false);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
   it('rejects a dirty worktree before creating a rollback commit', async () => {
     const savepoint = await editedSavepoint();
     await writeFile('other.txt', 'staged\n');
@@ -244,6 +332,122 @@ describe('executeCodexFileRewindPlan', () => {
     expect(await refExists('refs/xdt/pre-rollback/rb-conflict')).toBe(false);
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
+  it('does not accept a user-staged replacement as the three-way revert result', async () => {
+    const savepoint = await editedSavepoint();
+    const original = await head();
+    const run: typeof gitExec = async (args, cwd, options) => {
+      if (args.includes('commit')) {
+        await writeFile('app.txt', 'staged by user\n');
+        await gitExec(['add', 'app.txt'], repoPath);
+        throw new GitExecError({ args, exitCode: 1, stdout: '', stderr: 'commit failed' });
+      }
+      return gitExec(args, cwd, options);
+    };
+    await expect(executeCodexFileRewindPlan(await plan(savepoint), { gitExec: run, createRollbackId: () => 'external' }))
+      .rejects.toThrow('refs/xdt/pre-rollback/external');
+    expect(await head()).toBe(original);
+    expect(await gitStdout(['show', ':app.txt'])).toBe('staged by user\n');
+    expect(await fs.readFile(path.join(repoPath, 'app.txt'), 'utf8')).toBe('staged by user\n');
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('keeps a staged parent blob that replaced a completed three-way revert before failure', async () => {
+    const middle = 'one\ntwo\nthree\nfour\nfive\n';
+    const parent = 'base\n' + middle + 'end\n';
+    await commitFile('other.txt', parent, 'seed other');
+    const older = await editedSavepoint();
+    await writeFile('other.txt', 'turn\n' + middle + 'end\n');
+    const newer = await snapshot();
+    const original = await commitFile('other.txt', 'turn\n' + middle + 'user\n', 'user edit');
+    const run: typeof gitExec = async (args, cwd, options) => {
+      if (args[1] === '--no-commit' && args[2] === older) {
+        await writeFile('other.txt', parent);
+        await gitExec(['add', 'other.txt'], repoPath);
+        throw new GitExecError({ args, exitCode: 1, stdout: '', stderr: 'next step failed' });
+      }
+      return gitExec(args, cwd, options);
+    };
+    await expect(executeCodexFileRewindPlan(await planFor([newer, older]), { gitExec: run, createRollbackId: () => 'late-index' }))
+      .rejects.toThrow('refs/xdt/pre-rollback/late-index');
+    expect(await head()).toBe(original);
+    expect(await gitStdout(['show', ':other.txt'])).toBe(parent);
+    expect(await fs.readFile(path.join(repoPath, 'other.txt'), 'utf8')).toBe(parent);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('cleans a three-way revert after a later nonconflicting user commit and a conflict', async () => {
+    const middle = 'one\ntwo\nthree\nfour\nfive\n';
+    await commitFile('other.txt', 'base\n' + middle + 'end\n', 'seed other');
+    const older = await editedSavepoint();
+    await writeFile('other.txt', 'turn\n' + middle + 'end\n');
+    const newer = await snapshot();
+    const user = 'turn\n' + middle + 'user\n';
+    await writeFile('other.txt', user);
+    const original = await commitFile('app.txt', 'conflict\n', 'user edits both files');
+    await expect(executeCodexFileRewindPlan(await planFor([newer, older]), { createRollbackId: () => 'three-way' }))
+      .rejects.toMatchObject({ code: 'REWIND_GIT_CONFLICT' });
+    expect(await head()).toBe(original);
+    expect(await fs.readFile(path.join(repoPath, 'other.txt'), 'utf8')).toBe(user);
+    expect(await fs.readFile(path.join(repoPath, 'app.txt'), 'utf8')).toBe('conflict\n');
+    expect(await gitStdout(['status', '--porcelain'])).toBe('');
+    expect(await findBlockedGitOperationMarker(repoPath, gitExec)).toBeNull();
+    expect(await refExists('refs/xdt/pre-rollback/three-way')).toBe(false);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('cleans a tracked symlink revert without changing its destination', async () => {
+    const native = process.platform !== 'win32';
+    await gitExec(['config', 'core.symlinks', String(native)], repoPath);
+    await writeFile('first', 'first contents');
+    await writeFile('second', 'second contents');
+    const link = path.join(repoPath, 'link');
+    const commitLink = async (target: string) => {
+      await writeFile('link-text', target);
+      const oid = (await gitStdout(['hash-object', '-w', 'link-text'])).trim();
+      await fs.rm(path.join(repoPath, 'link-text'));
+      await gitExec(['update-index', '--add', '--cacheinfo', '120000,' + oid + ',link'], repoPath);
+      await gitExec(['checkout-index', '-f', 'link'], repoPath);
+      await gitExec(['commit', '--no-gpg-sign', '-m', 'link target'], repoPath);
+      return head();
+    };
+    await commitLink('first');
+    const older = await editedSavepoint();
+    const newer = await commitLink('second');
+    const original = await commitFile('app.txt', 'conflict\n', 'user edit');
+    await expect(executeCodexFileRewindPlan(await planFor([newer, older])))
+      .rejects.toMatchObject({ code: 'REWIND_GIT_CONFLICT' });
+    expect(await head()).toBe(original);
+    expect(await gitStdout(['ls-files', '--stage', 'link'])).toMatch(/^120000 /);
+    expect(native ? await fs.readlink(link) : await fs.readFile(link, 'utf8')).toBe('second');
+    expect(await fs.readFile(path.join(repoPath, 'first'), 'utf8')).toBe('first contents');
+    expect(await fs.readFile(path.join(repoPath, 'second'), 'utf8')).toBe('second contents');
+    expect(await gitStdout(['status', '--porcelain'])).toBe('');
+    expect(await findBlockedGitOperationMarker(repoPath, gitExec)).toBeNull();
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it.each([false, true])('protects earlier reverts if quitting an empty revert fails (persistent: %s)', async persistent => {
+    const older = await editedSavepoint();
+    const newer = await commitFile('new.txt', 'new\n', 'new file');
+    const original = await head();
+    let quits = 0;
+    const run: typeof gitExec = async (args, cwd, options) => {
+      if (args[1] === '--no-commit' && args[2] === older) {
+        throw new GitExecError({ args, exitCode: 1, stdout: '', stderr: 'nothing to commit' });
+      }
+      if (args[1] === '--quit' && (++quits === 1 || persistent)) {
+        throw new GitExecError({ args, exitCode: 1, stdout: '', stderr: 'quit failed' });
+      }
+      return gitExec(args, cwd, options);
+    };
+    const result = executeCodexFileRewindPlan(await planFor([newer, older]), {
+      gitExec: run, createRollbackId: () => 'empty-quit',
+    });
+    await expect(result).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED' });
+    const ref = 'refs/xdt/pre-rollback/empty-quit';
+    if (persistent) await expect(result).rejects.toThrow(ref);
+    expect(await refExists(ref)).toBe(persistent);
+    expect(await head()).toBe(original);
+    expect(await gitStdout(['status', '--porcelain'])).toBe('');
+    expect(quits).toBe(2);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
   it('restores prior no-commit reverts when a later savepoint conflicts', async () => {
     await commitFile('app.txt', 'base\n', 'seed app');
     await commitFile('other.txt', 'other base\n', 'seed other');
@@ -253,13 +457,23 @@ describe('executeCodexFileRewindPlan', () => {
     const newerSavepoint = await snapshot();
     const userHead = await commitFile('app.txt', 'user change\n', 'user change');
 
-    await expect(executeCodexFileRewindPlan(await planFor([newerSavepoint, olderSavepoint]), { createRollbackId: () => 'rb-multi-conflict' }))
+    const reads: Array<readonly string[]> = [];
+    const run: typeof gitExec = (args, cwd, options) => {
+      if (args.includes('diff') || args.includes('diff-tree')) reads.push(args);
+      return gitExec(args, cwd, options);
+    };
+    await expect(executeCodexFileRewindPlan(await planFor([newerSavepoint, olderSavepoint]), {
+      createRollbackId: () => 'rb-multi-conflict', gitExec: run,
+    }))
       .rejects.toMatchObject({ code: 'REWIND_GIT_CONFLICT' });
     expect(await head()).toBe(userHead);
     expect(await gitStdout(['show', 'HEAD:app.txt'])).toBe('user change\n');
     expect(await gitStdout(['show', 'HEAD:other.txt'])).toBe('other snapshot\n');
     expect((await gitStdout(['status', '--porcelain=v1'])).trim()).toBe('');
-    expect(await refExists('refs/xdt/pre-rollback/rb-multi-conflict')).toBe(false);
+    expect(reads.some(args => args.includes('diff-tree'))).toBe(true);
+    expect(reads.some(args => args.includes('AUTO_MERGE'))).toBe(true);
+    for (const args of reads) expect(args).toContain('--no-optional-locks');
+        expect(await refExists('refs/xdt/pre-rollback/rb-multi-conflict')).toBe(false);
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
   it('skips empty reverts without creating a rollback commit', async () => {
@@ -286,7 +500,8 @@ describe('executeCodexFileRewindPlan', () => {
         throw new GitExecError({ args, exitCode: 1, stdout: '', stderr: 'nothing to commit, working tree clean' });
       }
       if (args[0] === 'revert' && args[1] === '--quit') return { stdout: '', stderr: '' };
-      if (args[0] === 'diff' && args[1] === '--cached' && args[2] === '--quiet') {
+      if (args.includes('diff') && args.includes('--raw')) return { stdout: '', stderr: '' };
+      if (args.includes('diff') && args.includes('--cached') && args.includes('--quiet')) {
         if (staged) throw new GitExecError({ args, exitCode: 1, stdout: '', stderr: '' });
         return { stdout: '', stderr: '' };
       }

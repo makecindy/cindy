@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { promises as fs } from 'node:fs';
+import { lstatSync, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { withWorktreeGitAdmission, gitExec, GitExecError, type GitExecResult } from '../worktree/gitExec';
+import { withWorktreeGitAdmission, gitExec, GitExecError } from '../worktree/gitExec';
 import { gitPathOutput } from '../worktree/gitPathOutput';
 import { buildCommitMessage, type SnapshotMeta } from './snapshotTrailers';
 import { getHead } from './gitSnapshotService';
@@ -20,7 +20,7 @@ export interface CodexFileRewindExecutionResult {
 
 type CompletedCodexFileRewindExecutionResult = CodexFileRewindExecutionResult & { rollbackCommit: string };
 
-interface CodexFileRewindExecutorDeps { beforeWrite?: () => void; gitExec: (args: readonly string[], cwd?: string) => Promise<GitExecResult>; getHead: (repoRoot: string) => Promise<string>; createRollbackId: () => string; }
+interface CodexFileRewindExecutorDeps { beforeWrite?: () => void; gitExec: typeof gitExec; getHead: (repoRoot: string) => Promise<string>; createRollbackId: () => string; }
 export interface CodexFileRewindLockedRollbackHooks<T> {
   commitThreadRollback: (execution: CodexFileRewindExecutionResult | null) => Promise<T>;
   onCompensationError?: (error: unknown, execution: CompletedCodexFileRewindExecutionResult) => void;
@@ -76,14 +76,14 @@ async function executeCodexFileRewindPlanLocked(plan: Extract<CodexRewindPlan, {
   await ensureCleanWorktree(plan.repoRoot, d);
   await d.gitExec(['update-ref', protectRef, 'HEAD'], plan.repoRoot);
 
-  const applied = await applyProtectedReverts(plan.repoRoot, protectRef, plan.revertCommitsNewestFirst, 'Codex 文件 rewind 遇到 Git 冲突，已中止，当前工作区未改变', d);
+  const applied = await applyProtectedReverts(plan.repoRoot, protectRef, plan.revertCommitsNewestFirst, 'Codex 文件 rewind 遇到 Git 冲突，已中止', d);
   const revertedCommits = plan.revertCommitsNewestFirst.filter((commit) => !applied.skippedCommits.includes(commit));
   if (revertedCommits.length === 0 || !(await hasStagedChanges(plan.repoRoot, d))) {
-    await abortAndDeleteProtectRef(plan.repoRoot, protectRef, d);
+    await finishReverts(plan.repoRoot, protectRef, d);
     return { repoRoot: plan.repoRoot, rollbackId, protectRef, rollbackCommit: null, revertedCommits: [], skippedCommits: applied.skippedCommits.length ? applied.skippedCommits : [...plan.revertCommitsNewestFirst] };
   }
 
-  const rollbackCommit = await commitProtectedRewind(plan.repoRoot, 'Codex rewind files', { sessionId: plan.sessionId, kind: 'rollback', rollbackId, rollbackTarget: plan.targetMessageClientId, reverts: revertedCommits, protectRef, branch: plan.currentBranch }, protectRef, d);
+  const rollbackCommit = await commitProtectedRewind(plan.repoRoot, 'Codex rewind files', { sessionId: plan.sessionId, kind: 'rollback', rollbackId, rollbackTarget: plan.targetMessageClientId, reverts: revertedCommits, protectRef, branch: plan.currentBranch }, protectRef, d, applied.expected);
 
   return { repoRoot: plan.repoRoot, rollbackId, protectRef, rollbackCommit, revertedCommits, skippedCommits: applied.skippedCommits };
 }
@@ -101,36 +101,56 @@ async function compensateCodexFileRewindExecutionLocked(execution: CompletedCode
 
   await ensureCleanWorktree(execution.repoRoot, d);
   await d.gitExec(['update-ref', protectRef, 'HEAD'], execution.repoRoot);
-  await applyProtectedReverts(execution.repoRoot, protectRef, [execution.rollbackCommit], 'Codex 文件 rewind 补偿遇到 Git 冲突，已中止', d);
-  if (!(await hasStagedChanges(execution.repoRoot, d))) { await abortAndDeleteProtectRef(execution.repoRoot, protectRef, d); return; }
+  const applied = await applyProtectedReverts(execution.repoRoot, protectRef, [execution.rollbackCommit], 'Codex 文件 rewind 补偿遇到 Git 冲突，已中止', d);
+  if (!(await hasStagedChanges(execution.repoRoot, d))) { await finishReverts(execution.repoRoot, protectRef, d); return; }
 
-  await commitProtectedRewind(execution.repoRoot, 'Codex rewind compensation', { sessionId, kind: 'rollback-undo', rollbackId, rollbackTarget: execution.rollbackCommit, reverts: [execution.rollbackCommit], protectRef }, protectRef, d);
+  await commitProtectedRewind(execution.repoRoot, 'Codex rewind compensation', { sessionId, kind: 'rollback-undo', rollbackId, rollbackTarget: execution.rollbackCommit, reverts: [execution.rollbackCommit], protectRef }, protectRef, d, applied.expected);
 }
 
-async function applyProtectedReverts(repoRoot: string, protectRef: string, commitsNewestFirst: readonly string[], conflictMessage: string, deps: CodexFileRewindExecutorDeps): Promise<{ skippedCommits: string[]; conflictFiles?: string[] }> {
-  let applied: Awaited<ReturnType<typeof applyRevertsNoCommit>>;
-  try { applied = await applyRevertsNoCommit(repoRoot, commitsNewestFirst, deps); } catch (err) { await abortAndDeleteProtectRef(repoRoot, protectRef, deps); throw err; }
-  if (!applied.conflictFiles) return applied;
-  await abortAndDeleteProtectRef(repoRoot, protectRef, deps);
-  throw new CodexFileRewindExecutionError('REWIND_GIT_CONFLICT', conflictMessage, applied.conflictFiles);
+const readOnlyDiff = ['--no-optional-locks', '-c', 'diff.autoRefreshIndex=false', 'diff'];
+
+async function stagedEntries(repoRoot: string, base: string, deps: CodexFileRewindExecutorDeps) {
+  const { stdout } = await deps.gitExec([...readOnlyDiff, '--cached', '--raw', '--no-abbrev', '--no-renames', '-z', base], repoRoot);
+  const entries = stdout.split('\0');
+  const result = new Map<string, string>();
+  for (let i = 0; i < entries.length - 1; i += 2) result.set(entries[i + 1], entries[i]);
+  return result;
 }
 
-async function applyRevertsNoCommit(repoRoot: string, commitsNewestFirst: readonly string[], deps: CodexFileRewindExecutorDeps): Promise<{ skippedCommits: string[]; conflictFiles?: string[] }> {
+async function applyProtectedReverts(repoRoot: string, protectRef: string, commitsNewestFirst: readonly string[], conflictMessage: string, deps: CodexFileRewindExecutorDeps) {
   const skippedCommits: string[] = [];
+  const completed: string[] = [];
+  let expected = new Map<string, string>();
   for (const commit of commitsNewestFirst) {
     try {
       await deps.gitExec(['revert', '--no-commit', commit], repoRoot);
     } catch (err) {
       const conflictFiles = await safeListConflictFiles(repoRoot, deps);
-      if (conflictFiles.length > 0 || isConflictError(err)) return { skippedCommits, conflictFiles };
-      if (isEmptyRevertError(err)) {
-        await deps.gitExec(['revert', '--quit'], repoRoot).catch(() => undefined); skippedCommits.push(commit); continue;
+      if (conflictFiles.length > 0 || isConflictError(err)) {
+        await finishReverts(repoRoot, protectRef, deps, [...completed, commit], expected, commit);
+        throw new CodexFileRewindExecutionError('REWIND_GIT_CONFLICT', conflictMessage, conflictFiles);
       }
-      await abortRevert(repoRoot, deps);
+      if (isEmptyRevertError(err)) {
+        try {
+          await deps.gitExec(['revert', '--quit'], repoRoot);
+        } catch (quitError) {
+          await finishReverts(repoRoot, protectRef, deps, completed, expected);
+          throw toRewindGitFailed(quitError);
+        }
+        skippedCommits.push(commit);
+        continue;
+      }
+      await finishReverts(repoRoot, protectRef, deps, completed, expected);
       throw toRewindGitFailed(err);
     }
+    completed.push(commit);
+    try {
+      expected = await stagedEntries(repoRoot, protectRef, deps);
+    } catch {
+      throw cleanupFailed(protectRef);
+    }
   }
-  return { skippedCommits };
+  return { skippedCommits, expected };
 }
 
 async function commitXdtRewind(repoRoot: string, label: string, meta: SnapshotMeta, deps: CodexFileRewindExecutorDeps): Promise<string> {
@@ -147,24 +167,102 @@ function toGitConfigPath(filePath: string): string {
   return filePath.replace(/\\/g, '/');
 }
 
-async function commitProtectedRewind(repoRoot: string, label: string, meta: SnapshotMeta, protectRef: string, deps: CodexFileRewindExecutorDeps): Promise<string> {
-  try { return await commitXdtRewind(repoRoot, label, meta, deps); } catch (err) { await abortAndDeleteProtectRef(repoRoot, protectRef, deps); throw toRewindGitFailed(err); }
+async function commitProtectedRewind(repoRoot: string, label: string, meta: SnapshotMeta, protectRef: string, deps: CodexFileRewindExecutorDeps, expected: ReadonlyMap<string, string>): Promise<string> {
+  try { return await commitXdtRewind(repoRoot, label, meta, deps); } catch (err) { await finishReverts(repoRoot, protectRef, deps, meta.reverts, expected); throw toRewindGitFailed(err); }
 }
 
-async function abortAndDeleteProtectRef(repoRoot: string, protectRef: string, deps: CodexFileRewindExecutorDeps): Promise<void> {
-  await abortRevert(repoRoot, deps); await resetToProtectRef(repoRoot, protectRef, deps); await deleteProtectRef(repoRoot, protectRef, deps);
+async function finishReverts(
+  repoRoot: string, protectRef: string, deps: CodexFileRewindExecutorDeps,
+  applied: readonly string[] = [], expected?: ReadonlyMap<string, string>, conflict?: string,
+): Promise<void> {
+  const run = async (...args: string[]) => (await deps.gitExec(args, repoRoot)).stdout;
+  const requireMatch = (ok: boolean) => {
+    if (!ok) throw new Error('Rewind state changed');
+  };
+  try {
+    const original = (await run('rev-parse', '--verify', protectRef)).trim();
+    requireMatch(await deps.getHead(repoRoot) === original);
+    const parents = new Map<string, string>();
+    const conflicted = new Set<string>();
+    if (conflict) requireMatch((await run('rev-parse', '--verify', 'REVERT_HEAD')).trim() === conflict);
+    for (const commit of applied) {
+      const raw = await run('--no-optional-locks', 'diff-tree', '--root', '-r', '--no-commit-id', '--no-renames', '--no-abbrev', '-z', commit);
+      const entries = raw.split('\0');
+      for (let i = 0; i < entries.length - 1; i += 2) {
+        const [mode, , oid] = entries[i].slice(1).split(' ');
+        const file = entries[i + 1];
+        requireMatch(!!file && !file.includes('\uFFFD') && !!oid);
+        parents.set(file, mode + ' ' + oid);
+        if (commit === conflict) conflicted.add(file);
+      }
+    }
+    if (parents.size) {
+      const stamp = (file: string, allowLink: boolean) => {
+        const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+        if (!stat) return null;
+        requireMatch(stat.isFile() || (allowLink && stat.isSymbolicLink()));
+        return [stat.dev, stat.ino, stat.size, stat.mode, stat.mtimeNs, stat.ctimeNs].join(':');
+      };
+      const index = path.resolve(repoRoot, gitPathOutput(await run('rev-parse', '--git-path', 'index')));
+      const versions = new Map([[index, stamp(index, false)]]);
+      const diff = (...args: string[]) => run(...readOnlyDiff, ...args);
+      const staged = await stagedEntries(repoRoot, original, deps);
+      const clean: string[] = [];
+      const merged: string[] = [];
+      const unmerged: string[] = [];
+      for (const [file, entry] of staged) {
+        if (!parents.has(file)) continue;
+        if (!conflicted.has(file)) requireMatch(expected?.get(file) === entry);
+        const [, mode, , oid, status] = entry.split(' ');
+        const absolute = path.join(repoRoot, file);
+        const version = stamp(absolute, mode === '120000' || status === 'U');
+        versions.set(absolute, version);
+        const spec = `:(literal)${file}`;
+        if (status === 'U') {
+          requireMatch(conflicted.has(file));
+          unmerged.push(spec);
+        } else {
+          if (parents.get(file) !== mode + ' ' + oid) merged.push(spec);
+          if (status === 'D') requireMatch(version === null);
+          clean.push(spec);
+        }
+      }
+      if (conflict) requireMatch(unmerged.length > 0);
+      if (merged.length) {
+        let tree = original;
+        for (const commit of applied) {
+          const output = await run('merge-tree', '--write-tree', '--merge-base=' + commit, tree, commit + '^')
+            .catch((error: unknown) => {
+              if (commit === conflict && error instanceof GitExecError && error.exitCode === 1) return error.stdout;
+              throw error;
+            });
+          tree = output.split('\n', 1)[0].trim();
+          requireMatch(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(tree));
+        }
+        await diff('--cached', '--quiet', tree, '--', ...merged);
+      }
+      if (unmerged.length) await diff('--quiet', 'AUTO_MERGE', '--', ...unmerged);
+      if (clean.length) await diff('--quiet', '--', ...clean);
+      if (clean.length || unmerged.length) {
+        const paths = [...clean, ...unmerged];
+        requireMatch(await deps.getHead(repoRoot) === original);
+        await deps.gitExec(['restore', `--source=${original}`, '--staged', '--worktree', '--', ...paths], repoRoot, {
+          assertBeforeSpawn() {
+            for (const [file, version] of versions) requireMatch(stamp(file, file !== index) === version);
+          },
+        });
+        await diff('--quiet', original, '--', ...paths);
+      }
+    }
+    await run('revert', '--quit');
+    await run('update-ref', '-d', protectRef, original);
+  } catch {
+    throw cleanupFailed(protectRef);
+  }
 }
 
-async function abortRevert(repoRoot: string, deps: CodexFileRewindExecutorDeps): Promise<void> {
-  await deps.gitExec(['revert', '--abort'], repoRoot).catch(() => undefined);
-}
-
-async function resetToProtectRef(repoRoot: string, protectRef: string, deps: CodexFileRewindExecutorDeps): Promise<void> {
-  await deps.gitExec(['reset', '--hard', protectRef], repoRoot).catch(() => undefined);
-}
-
-async function deleteProtectRef(repoRoot: string, protectRef: string, deps: CodexFileRewindExecutorDeps): Promise<void> {
-  await deps.gitExec(['update-ref', '-d', protectRef], repoRoot).catch(() => undefined);
+function cleanupFailed(protectRef: string): CodexFileRewindExecutionError {
+  return new CodexFileRewindExecutionError('REWIND_GIT_FAILED', `文件回退清理未完成，请检查工作区和暂存区。已保留恢复引用 ${protectRef}`);
 }
 
 async function ensureCleanWorktree(repoRoot: string, deps: CodexFileRewindExecutorDeps): Promise<void> {
@@ -186,7 +284,7 @@ async function resolveDirectGitDir(repoRoot: string): Promise<string | null> {
   if (hasGitDirEnvOverride()) return null;
   const dotGitPath = path.join(repoRoot, '.git');
   try {
-    const stat = await fs.stat(dotGitPath);
+    const stat = await fs.stat(dotGitPath, { bigint: true });
     if (stat.isDirectory()) return path.resolve(dotGitPath);
     if (!stat.isFile() || stat.size <= 0 || stat.size > GITFILE_MAX_BYTES) return null;
     const raw = await fs.readFile(dotGitPath, 'utf8');
@@ -195,7 +293,7 @@ async function resolveDirectGitDir(repoRoot: string): Promise<string | null> {
     const target = match[1];
     if (!target || target.startsWith(' ') || target.endsWith(' ')) return null;
     const resolved = path.isAbsolute(target) ? path.resolve(target) : path.resolve(repoRoot, target);
-    const targetStat = await fs.stat(resolved);
+    const targetStat = await fs.stat(resolved, { bigint: true });
     return targetStat.isDirectory() ? resolved : null;
   } catch {
     return null;
@@ -261,7 +359,7 @@ async function pathExists(filePath: string): Promise<boolean> {
 
 async function hasStagedChanges(repoRoot: string, deps: CodexFileRewindExecutorDeps): Promise<boolean> {
   try {
-    await deps.gitExec(['diff', '--cached', '--quiet'], repoRoot); return false;
+    await deps.gitExec([...readOnlyDiff, '--cached', '--quiet'], repoRoot); return false;
   } catch (err) {
     if (err instanceof GitExecError && err.exitCode === 1) return true;
     throw toRewindGitFailed(err);
@@ -270,7 +368,7 @@ async function hasStagedChanges(repoRoot: string, deps: CodexFileRewindExecutorD
 
 async function safeListConflictFiles(repoRoot: string, deps: CodexFileRewindExecutorDeps): Promise<string[]> {
   try {
-    const { stdout } = await deps.gitExec(['diff', '--name-only', '--diff-filter=U'], repoRoot);
+    const { stdout } = await deps.gitExec([...readOnlyDiff, '--name-only', '--diff-filter=U'], repoRoot);
     return stdout.split('\n').map((s) => s.trim()).filter(Boolean);
   } catch { return []; }
 }
