@@ -6281,8 +6281,9 @@ function CCAgentSessionContent({
       handoffRestoredRef.current = restoreKey;
       clearComposerVoiceDictation(sessionId);
       saveComposerDraft(sessionId, {
-        text: plainTextToTiptapDoc(payload.text),
-        attachments: [],
+        text: payload.draft?.text ?? plainTextToTiptapDoc(payload.text),
+        attachments: payload.draft?.attachments ?? [],
+        ...(payload.draft?.browserComments?.length ? { browserComments: payload.draft.browserComments } : {}),
         builtInSkillIntent: payload.builtInSkillIntent,
       });
       toast.info(
@@ -6296,7 +6297,15 @@ function CCAgentSessionContent({
 
   const pendingConsumedRef = useRef(false);
   useEffect(() => {
-    if (awaitingCreation || creationPreview?.dispatching || !sessionId || !historyLoaded || !session) return;
+    if (
+      awaitingCreation ||
+      creationPreview?.dispatching ||
+      worktreeCreation?.status === 'creating' ||
+      worktreeCreation?.status === 'handing-off-first-input' ||
+      !sessionId ||
+      !historyLoaded ||
+      !session
+    ) return;
     const workingDir = session.workingDir;
     if (!workingDir) return;
     if (pendingConsumedRef.current) return;
@@ -6384,14 +6393,14 @@ function CCAgentSessionContent({
         if (!isDataOwnerGenerationCurrent(handoffOwner)) return;
         pendingText = slashDispatch.message;
         if (slashDispatch.handled) {
-          if (newTaskTeam) orcaTeamEnableRuns.captureLeadInputRejection(sessionId)?.();
+          if (newTaskTeam || pending.teamLeadInputPending) orcaTeamEnableRuns.captureLeadInputRejection(sessionId)?.();
           if (!slashDispatch.accepted) {
             restoreRemoteOptimisticDraft(sessionId, {
               clientId: `pending-review:${pending.createdAt}`,
-              text: plainTextToTiptapDoc(pending.text),
+              text: pending.recoveryDraftDoc ?? plainTextToTiptapDoc(pending.text),
               builtInSkillIntent: pending.builtInSkillIntent,
               attachments: pending.files ?? [],
-              browserComments: [],
+              browserComments: pending.browserComments ?? [],
             });
           }
           await deliverRecoverableHandoff(sessionId, () => true);
@@ -6539,6 +6548,7 @@ function CCAgentSessionContent({
     sendMessage,
     session,
     sessionId,
+    worktreeCreation?.status,
   ]);
 
   const pendingGoalConsumedRef = useRef(false);
@@ -6554,11 +6564,12 @@ function CCAgentSessionContent({
     const handoffOwner = getDataOwnerGeneration();
     void (async () => {
       let deferredUiAssignment: DeferredUiAssignment | undefined;
-      setRemoteHandoffPreparing(sessionId, true);
       const deviceId = getStickySessionDeviceId(sessionId);
       const goalSubscription = deviceId
         ? createRemoteSessionSubscription(deviceId, sessionId)
         : null;
+      setRemoteHandoffPreparing(sessionId, true);
+      const releaseGoalHandoff = worktreeCreationStore.holdFirstInputHandoff(sessionId);
       try {
         if (goalSubscription) {
           await goalSubscription.subscribe({ reuse: true });
@@ -6623,6 +6634,7 @@ function CCAgentSessionContent({
         }
       } finally {
         setRemoteHandoffPreparing(sessionId, false);
+        releaseGoalHandoff();
         goalSubscription?.release();
       }
     })();
@@ -7885,7 +7897,14 @@ function CCAgentSessionContent({
             )}
 
             {viewVisible && !readOnly && sessionId && localTaskComposer && !session?.agentDeviceId && (
-              <WorktreeCheckoutNotice sessionId={sessionId} style={{ width: inputWidth }} />
+              <WorktreeCheckoutNotice
+                sessionId={sessionId}
+                style={{ width: inputWidth }}
+                canRequestCheckout={readOnlySnapshot && !pluginEngineTask &&
+                  (session?.agentKind === 'codex' || session?.agentKind === 'cc') &&
+                  !composerBlocked && !takeoverMask && !activeQueueComposerEdit && !cindyMakeInputLocked &&
+                  !shareSelectionActive && !isAgentBusy}
+              />
             )}
 
             {viewVisible && !readOnly && sessionId && localTaskComposer && !session?.agentDeviceId && (
@@ -7966,6 +7985,7 @@ function CCAgentSessionContent({
                   </div>
                 ) : pendingPlanReview ? (
                   <PlanReviewCards
+                    key={sessionId}
                     pending={pendingPlanReview}
                     onAnnotationsChange={setPlanReviewAnnotations}
                     viewerState={planViewerState}
@@ -8465,6 +8485,7 @@ function CCAgentSessionContent({
                       && !(taskAccountDeviceId === remoteDeviceId && remoteSessionUnavailable)
                       && usageAccount.kind !== 'unreadable' && (usageEngine?.reportsUsage || !usageCatalogue) && (
                       <PluginEngineUsageChip key={JSON.stringify([dataOwnerGeneration, taskAccountDeviceId, pluginUsageKey, pluginUsageSessionId, borrowedPluginEngine, hostedForDeviceId])}
+                        visible={viewVisible}
                         engineKey={pluginUsageKey} name={usageEngine?.name} deviceId={taskAccountDeviceId}
                         providerId={usageChipProviderId}
                         modelId={pluginEngineSwitchIntent?.model ?? session?.model ?? null}
@@ -8481,6 +8502,7 @@ function CCAgentSessionContent({
                     )}
                     {!pluginUsageKey && (!pluginEngineTask || agentSwitchIntent) && (
                       <TodaySpendChip
+                        visible={viewVisible}
                         vendorKey={normalizeDbAgentKind(displayAgentKind)}
                         modelId={agentSwitchIntent?.model ?? session?.model ?? null}
                         modelName={taskMixedModelName}

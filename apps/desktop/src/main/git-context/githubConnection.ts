@@ -26,13 +26,15 @@ export async function githubConnection(deps: {
   let source: 'gh-cli' | 'token' | 'github-app' = 'gh-cli';
   try {
     let token = await deps.readGh();
-    let appReadFailed = false;
+    let appFailureStatus: 'auth' | 'network' | null = null;
     if (!token && deps.readApp) {
       source = 'github-app';
       try {
         token = await deps.readApp();
-      } catch {
-        appReadFailed = true;
+      } catch (error) {
+        appFailureStatus = error instanceof Error && error.message === 'GITHUB_AUTHORIZATION_REFRESH_PENDING'
+          ? 'auth'
+          : 'network';
         token = null;
       }
     }
@@ -41,7 +43,7 @@ export async function githubConnection(deps: {
       token = await deps.readFallback();
     }
     if (!token) {
-      return appReadFailed ? { status: 'network', source: 'github-app' } : { status: 'missing' };
+      return appFailureStatus ? { status: appFailureStatus, source: 'github-app' } : { status: 'missing' };
     }
     const response = await deps.fetch('https://api.github.com/user', {
       headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' },

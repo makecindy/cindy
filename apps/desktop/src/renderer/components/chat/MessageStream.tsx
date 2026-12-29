@@ -7656,10 +7656,10 @@ export function MessageStream({
       <MemoryEntryInspectorProvider key={`memory-inspector:${sessionId ?? ''}`}>
       <GhostFulfillmentContext.Provider value={ghostCallsByUserTurn}>
         <>
+          {sessionId ? (
+            <SelectionQuoteButton sessionId={sessionId} draftKey={quoteDraftKey} containerRef={scrollRef} dismissOnCopy onAskInSideChat={onAskInSideChat} />
+          ) : null}
           <div className="relative h-full w-full">
-            {sessionId ? (
-              <SelectionQuoteButton sessionId={sessionId} draftKey={quoteDraftKey} containerRef={scrollRef} dismissOnCopy onAskInSideChat={onAskInSideChat} />
-            ) : null}
             <div
               ref={scrollRef}
               data-scroll-container=""

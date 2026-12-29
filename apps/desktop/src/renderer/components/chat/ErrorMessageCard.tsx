@@ -1,6 +1,6 @@
 import { remoteRunInterruptionKey } from '@cindy/maker-shared/synthetic-trigger';
 import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscription-selection';
-import { ACP_ACTION_REQUIRED_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { ModelGroupRecoveryDetails } from './ModelGroupRecoveryDetails';
 import { PluginActionRequiredNotice } from './PluginActionRequiredNotice';
 import type { ModelGroupRecoveryStop } from '../../../shared/modelGroupRecoveryStop';
@@ -298,6 +298,17 @@ export function ErrorMessageCard({
       ? explain
       : undefined;
   const showRawToggle = kind === 'reply-error' && Boolean(decoded) && !pluginManagedSignIn;
+
+  if (reason === ACP_POLICY_REFUSAL_REASON) {
+    return (
+      <ErrorNotice
+        key={`${reason}:${kind}`}
+        className="p-2"
+        data-testid="error-message-card"
+        message={message.trim() || t('chat.errorBanner.acpPolicyRefusal')}
+      />
+    );
+  }
 
   if (reason === ACP_ACTION_REQUIRED_REASON) {
     return (
