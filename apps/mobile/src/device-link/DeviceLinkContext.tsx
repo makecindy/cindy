@@ -2687,6 +2687,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       }
 
       clearOnePresenceWipeTimer(presenceWipeTimersRef.current, deviceId);
+      resetControlledPluginEnginesBackoff(deviceId);
+      invalidatePluginEnginesCache(deviceId);
+      invalidateControlledPluginEnginesCache(deviceId);
       void rehydrate(deviceId);
     });
 

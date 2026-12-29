@@ -310,6 +310,44 @@ describe('relay reconnect while a backoff retry is pending', () => {
     view.unmount();
   });
 
+  it('re-reads a failed initial locations list after a reconnect reset', async () => {
+    const host = 'resume-locations-failed-host';
+    let locationReads = 0;
+    const invoke = vi.fn((...args: unknown[]) => {
+      const [deviceId, channel, payload] = args as [string, string, Array<{ op?: string }>];
+      if (deviceId === host && channel === 'maker:model-catalog:read' && payload?.[0]?.op === 'locations') {
+        locationReads += 1;
+        if (locationReads === 1) {
+          return Promise.reject(Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' }));
+        }
+        return Promise.resolve({ locations: [{ agentDeviceId: 'studio', name: 'Studio Mac' }] });
+      }
+      return Promise.resolve([]);
+    }) as unknown as LocationsInvoke;
+    const view = renderHook(() => useControlledRemotePluginEngines({
+      controlledDeviceId: host,
+      enabled: true,
+      pushRefreshActive: true,
+      discoverAll: true,
+      invoke,
+      connectionEpoch: 0,
+    }));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(locationReads).toBe(1);
+    await act(async () => {
+      resetControlledPluginEnginesBackoff();
+      await Promise.resolve();
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS + 10);
+    });
+    expect(locationReads).toBe(2);
+    view.unmount();
+  });
+
   it('wakes the affected readers when a reconnect reset clears their retry', async () => {
     const failing = vi.fn(async () => {
       throw Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
