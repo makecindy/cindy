@@ -68,6 +68,7 @@ export class RemoteViewerConnection {
   private readonly safetyState: ViewerSafety = new ViewerSafety(
     () => this.macClipboardPeers().map(peer => peer.safetyState),
     () => this.macClipboardBusy(),
+    () => this.controlling && this.caps?.clipboardSync ? this.lease : null,
   );
   private clipboardProgress: number | null = null;
   private clipboardGrace = 0;

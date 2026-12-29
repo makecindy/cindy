@@ -48,7 +48,7 @@ describe('standalone remote viewer authority', () => {
   afterEach(() => {
     vi.useRealTimers();
   });
-  function syncFixture(focused: () => boolean, viewers: RemoteViewerConnection[] = []) {
+  function syncFixture(focused: () => boolean, viewers: RemoteViewerConnection[] = [], lease = 'lease') {
     const stop = vi.fn();
     const clipboard: ViewerClipboard = {
       stop,
@@ -59,7 +59,7 @@ describe('standalone remote viewer authority', () => {
     const request = vi.fn(async (_target, message, check): Promise<unknown> => {
       check();
       if (message.op === 'capabilities') return { clipboardSync: true };
-      if (message.op === 'start') return { lease: 'lease', controlling: false };
+      if (message.op === 'start') return { lease, controlling: false };
       if (message.op === 'control') return { controlling: true };
       return { enabled: message.enabled };
     });
@@ -82,7 +82,7 @@ describe('standalone remote viewer authority', () => {
       const generation = connection.generation;
       await connection.request(generation, { op: 'capabilities' });
       await connection.request(generation, { op: 'start', displayId: '1' });
-      await connection.request(generation, { op: 'control', lease: 'lease', enabled: true });
+      await connection.request(generation, { op: 'control', lease, enabled: true });
       return generation;
     };
     return { connection, request, enables, control, stop, clipboard };
@@ -523,6 +523,68 @@ describe('standalone remote viewer authority', () => {
       second.connection.deactivate();
     },
   );
+  it.each((['local', 'remote'] as const).flatMap(source =>
+    ['unchanged', 'target changed', 'view only'].map(state => ({ source, state })),
+  ))('clears only the unchanged copy after switching Mac leases ($source source, $state)', async ({ source, state }) => {
+    const viewers: RemoteViewerConnection[] = [];
+    const first = syncFixture(() => true, viewers, 'first');
+    const second = syncFixture(() => true, viewers, 'second');
+    const target = source === 'local' ? 'remote' : 'local';
+    const versions = { local: 1, remote: 1 };
+    const cleared: string[] = [];
+    let empty = false;
+    const read = (side: keyof typeof versions) => {
+      if (empty && side === source) throw new Error('CLIPBOARD_EMPTY');
+      return JSON.stringify({ text: String(versions[side]) });
+    };
+    for (const viewer of [first, second]) {
+      viewer.clipboard.version = async () => String(versions.local);
+      viewer.clipboard.read = async () => read('local');
+      viewer.clipboard.write = async () => String(++versions.local);
+      viewer.clipboard.emptyIsCleared = () => true;
+      viewer.clipboard.clear = async version => {
+        cleared.push('local-' + version);
+        return String(++versions.local);
+      };
+      const original = viewer.request.getMockImplementation()!;
+      viewer.request.mockImplementation(async (device, message, check) => {
+        check();
+        if (message.op === 'capabilities')
+          return { platform: 'darwin', clipboardSync: true, clipboardInline: true, clipboardClear: true, clipboardEmptyIsCleared: true };
+        if (message.op === 'clipboardVersion') return { version: String(versions.remote) };
+        if (message.op === 'clipboardContent') {
+          if (message.action === 'copy') {
+            const data = read('remote');
+            return { data, length: data.length };
+          }
+          if (message.action === 'clear') cleared.push(message.lease + '-' + message.version);
+          return { version: String(++versions.remote) };
+        }
+        return original(device, message, check);
+      });
+      await viewer.connection.safety(await viewer.control());
+    }
+    const controlFirst = (enabled: boolean) =>
+      first.connection.request(first.connection.generation, { op: 'control', lease: 'first', enabled });
+    for (const viewer of [first, second]) {
+      if (viewer === second && state === 'view only') await controlFirst(false);
+      versions[source]++;
+      await viewer.connection.focusChanged();
+      expect(versions[target]).toBe(versions[source]);
+    }
+    if (state === 'view only') await controlFirst(true);
+    await first.connection.focusChanged();
+    empty = true;
+    versions[source]++;
+    if (state === 'target changed') versions[target]++;
+    await first.connection.focusChanged();
+    const expected = target === 'local' ? 'local-3' : state === 'view only' ? 'second-3' : 'first-3';
+    expect(cleared).toEqual(state === 'unchanged' ? [expected] : []);
+    await second.connection.focusChanged();
+    expect(cleared).toEqual(state === 'target changed' ? [] : [expected]);
+    first.connection.deactivate();
+    second.connection.deactivate();
+  });
   it('keeps the computer sync on across focus changes: one last pass on blur, an immediate one on focus', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     let focused = true;

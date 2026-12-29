@@ -42,6 +42,7 @@ export class ViewerSafety {
   constructor(
     private readonly clipboardPeers: () => ViewerSafety[] = () => [],
     private readonly manualClipboardPending: () => boolean = () => false,
+    private readonly activeClipboardLease: () => string | null = () => null,
   ) {}
 
   private clipboard: ViewerClipboard | undefined;
@@ -101,9 +102,14 @@ export class ViewerSafety {
     this.shareClipboardBaseline('manual');
   }
   private shareClipboardBaseline(source: 'manual' | 'sync'): void {
+    const { syncedCopy, ...baseline } = this.baseline;
     for (const peer of this.clipboardPeers()) {
-      const remote = source === 'sync' ? this.baseline.remote : peer.baseline.remote;
-      peer.baseline = { ...this.baseline, remote };
+      const lease = syncedCopy && peer.activeClipboardLease();
+      peer.baseline = {
+        ...baseline,
+        remote: source === 'sync' ? baseline.remote : peer.baseline.remote,
+        syncedCopy: syncedCopy && lease ? { side: syncedCopy.side, lease } : undefined,
+      };
     }
   }
   private inheritClipboardDigests(): void {
