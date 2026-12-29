@@ -3,7 +3,17 @@ import { pluginTaskErrorDetails } from './pluginTasks';
 import type { GhostContextUsageResult, GhostHostCapabilitiesResult, GhostPipeSessionStateRequest, GhostPipeSessionStateResult } from './ghost';
 import { PLUGIN_UI_STATE_BATCH_LIMIT, type PluginUiControlState, type PluginUiInterest, type PluginUiTarget } from './pluginUi';
 type HostMessageListener = (payload: unknown) => void;
-export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; id: string; nativeUiConsumers?: PluginUiInterest[] }>; send: (payload: unknown) => Promise<any>; supportsDownloadConfirm?: true }) {
+export type GhostBridgeErrorTransport = 'error' | 'plain-data';
+export interface GhostBridgeOptions {
+  errorTransport?: GhostBridgeErrorTransport;
+}
+export function bridgeRejection(message: string, fields: Record<string, unknown>, transport: GhostBridgeErrorTransport): unknown {
+  const error = Object.assign(new Error(message), fields);
+  if (transport === 'error') return error;
+  return { name: error.name, message: error.message, stack: error.stack, ...fields };
+}
+export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; id: string; nativeUiConsumers?: PluginUiInterest[] }>; send: (payload: unknown) => Promise<any>; supportsDownloadConfirm?: true }, options: GhostBridgeOptions = {}) {
+  const transport = options.errorTransport ?? 'error';
   const listeners = new Set<HostMessageListener>();
   let consumerRevision = 0;
   const uiConsumers = new Map<string, Map<string, string | undefined>>();
@@ -160,22 +170,22 @@ export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; i
     async (req: Record<string, unknown> = {}): Promise<unknown> => {
       const result = await ports.send({ ...req, type: 'targets-request', kind });
       if (result?.ok === true) return result.data;
-      throw Object.assign(new Error(result?.error?.message ?? 'Target request failed'),
-        { code: result?.error?.code ?? 'HOST_NOT_READY', ...pluginTaskErrorDetails(result?.error) });
+      throw bridgeRejection(result?.error?.message ?? 'Target request failed',
+        { code: result?.error?.code ?? 'HOST_NOT_READY', ...pluginTaskErrorDetails(result?.error) }, transport);
     },
   ])),
   observe: Object.fromEntries([['projectTasks', 'project-tasks'], ['openTask', 'open-task'], ['openSession', 'open-session'], ['sessionStatus', 'session-status']].map(([name, kind]) => [name,
     async (req: Record<string, unknown> = {}): Promise<unknown> => {
       const result = await ports.send({ ...req, type: 'observe-request', kind });
       if (result?.ok === true) return result.data;
-      throw Object.assign(new Error(result?.error?.message ?? 'Observe request failed'), { code: result?.error?.code ?? 'HOST_NOT_READY' });
+      throw bridgeRejection(result?.error?.message ?? 'Observe request failed', { code: result?.error?.code ?? 'HOST_NOT_READY' }, transport);
     },
   ])),
   companions: Object.fromEntries(['capabilities', 'list', 'avatar', 'reply', 'history', 'open', 'interaction', 'answer', 'watch', 'unwatch'].map(kind => [kind,
     async (req: Record<string, unknown> = {}): Promise<unknown> => {
       const result = await ports.send({ ...req, type: 'companions-request', kind });
       if (result?.ok === true) return result.data;
-      throw Object.assign(new Error(result?.error?.message ?? 'Companion request failed'), { code: result?.error?.code ?? 'HOST_NOT_READY' });
+      throw bridgeRejection(result?.error?.message ?? 'Companion request failed', { code: result?.error?.code ?? 'HOST_NOT_READY' }, transport);
     },
   ])),
   tasks: Object.fromEntries(
@@ -183,10 +193,10 @@ export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; i
       kind, async (req: Record<string, unknown> = {}): Promise<unknown> => {
         const result = await ports.send({ ...req, type: 'tasks-request', kind });
         if (result?.ok === true) return result.data;
-        throw Object.assign(new Error(result?.error?.message ?? 'Task request failed'), {
+        throw bridgeRejection(result?.error?.message ?? 'Task request failed', {
           code: result?.error?.code ?? 'HOST_NOT_READY', retryable: result?.error?.retryable === true,
           ...pluginTaskErrorDetails(result?.error),
-        });
+        }, transport);
       },
     ]),
   ),

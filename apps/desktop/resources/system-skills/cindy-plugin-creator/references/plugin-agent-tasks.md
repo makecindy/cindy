@@ -427,6 +427,7 @@ IM 里的一个提问，Agent 常常用 `send_to_session` 开一件任务去做�
 超出上限时 `code` 仍为 `PERMISSION_DENIED`，另带机器可读的 `reason: 'PERMISSION_MODE_EXCEEDS_PLUGIN_POLICY'`
 和 `requiredPermissionMode`（至少需要放宽到的档位）；其它原因的 `PERMISSION_DENIED` 不带该 `reason`。
 `tasks.create` 与 project 的 `targets.send` 共用这份上限和错误字段。
+桌面内嵌插件页面里这份拒绝要跨 Electron `contextBridge` 隔离边界，只能带纯数据字段，插件读到的是带 `message`、`code`、`reason`、`requiredPermissionMode` 的普通对象而不是 Error 实例；Host 页面里仍是 Error。插件一律按属性读取，不要依赖 `instanceof Error`。
 requestWriteAccess 支持 acceptEdits/auto；`capabilities().fullAccessWriteRequest === true` 时还支持 `bypassPermissions`，宿主弹出独立的完全访问确认，不沿用 Auto 文案。启用卡片保留原写回规则，隐藏时只改目标 Session。
 不接受自报 confirmed。权限参与幂等摘要，同键修改返回冲突；缺省旧请求可重放，旧 Host 未声明支持时不发新参数。
 

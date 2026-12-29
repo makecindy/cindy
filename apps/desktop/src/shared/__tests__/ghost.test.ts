@@ -8,7 +8,7 @@ import {
   validateStoredGhostManifest as validateStoredProtocolManifest,
   type GhostHostUi,
 } from '@cindy/plugin-protocol';
-import { createGhostPageBridge } from '../ghostPageBridge';
+import { createGhostPageBridge, type GhostBridgeErrorTransport } from '../ghostPageBridge';
 
 it.each([2, 3])('preserves preferred navigation icons and ignores malformed hints in schema v%s', schemaVersion => {
   const base = {
@@ -5754,4 +5754,54 @@ it('lists fileOpener as its own permission, caps it to reviewed extensions and k
   const installed = validateInstalledGhostManifest({ ...base, node: undefined, fileOpener: { extensions: ['.docx'] } });
   expect(installed.ok).toBe(true);
   if (installed.ok) expect(installed.manifest.fileOpener).toBeUndefined();
+});
+
+describe('ghost · 插件拒绝错误的跨隔离边界形态', () => {
+  const denial = {
+    ok: false,
+    error: {
+      code: 'PERMISSION_DENIED',
+      message: 'permission mode exceeds plugin policy',
+      retryable: false,
+      reason: 'PERMISSION_MODE_EXCEEDS_PLUGIN_POLICY',
+      requiredPermissionMode: 'bypassPermissions',
+    },
+  };
+  const bridgeWith = (errorTransport?: GhostBridgeErrorTransport) => createGhostPageBridge({
+    ping: async () => ({ ok: true, id: 'demo' }),
+    send: async () => denial,
+  }, errorTransport ? { errorTransport } : {});
+
+  it('同 realm 的宿主页面仍收到带机器可读字段的 Error', async () => {
+    const failure = await bridgeWith().api.tasks.create({}).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure).toMatchObject({
+      code: 'PERMISSION_DENIED',
+      retryable: false,
+      reason: 'PERMISSION_MODE_EXCEEDS_PLUGIN_POLICY',
+      requiredPermissionMode: 'bypassPermissions',
+    });
+  });
+
+  it('跨隔离边界的纯数据形态带上同一批字段', async () => {
+    const failure = await bridgeWith('plain-data').api.tasks.create({}).catch((error: unknown) => error);
+    expect(failure).not.toBeInstanceOf(Error);
+    expect(failure).toMatchObject({
+      name: 'Error',
+      message: 'permission mode exceeds plugin policy',
+      code: 'PERMISSION_DENIED',
+      retryable: false,
+      reason: 'PERMISSION_MODE_EXCEEDS_PLUGIN_POLICY',
+      requiredPermissionMode: 'bypassPermissions',
+    });
+  });
+
+  it('项目目标投递的拒绝同样带上上限字段', async () => {
+    const failure = await bridgeWith('plain-data').api.targets.send({}).catch((error: unknown) => error);
+    expect(failure).toMatchObject({
+      code: 'PERMISSION_DENIED',
+      reason: 'PERMISSION_MODE_EXCEEDS_PLUGIN_POLICY',
+      requiredPermissionMode: 'bypassPermissions',
+    });
+  });
 });
