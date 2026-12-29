@@ -620,8 +620,8 @@ class AcpRouter {
       || (this.buffered.length < 2048 && typeof params.sessionId === 'string' && this.announced.has(params.sessionId))) this.buffered.push(params);
   }
 
-  async request(method: string, params: AcpRecord, signal: AbortSignal): Promise<unknown> {
-    if (this.target) return this.target.handleRequest(method, params, signal);
+  async request(method: string, params: AcpRecord, signal: AbortSignal, afterReply: (callback: () => void) => void): Promise<unknown> {
+    if (this.target) return this.target.handleRequest(method, params, signal, afterReply);
     if (method === 'session/request_permission') return { outcome: { outcome: 'cancelled' } };
     if (method === ACP_ELICITATION_CREATE_METHOD) return { action: 'cancel' };
     throw methodNotFound(method);
@@ -734,7 +734,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
     ...(opts.logger ? { logger: opts.logger } : {}),
     ...(opts.requestTimeoutMs !== undefined ? { requestTimeoutMs: opts.requestTimeoutMs } : {}),
     onNotification: (method, params) => router.notification(method, params),
-    onRequest: (method, params, signal) => router.request(method, params, signal),
+    onRequest: (method, params, signal, afterReply) => router.request(method, params, signal, afterReply),
   });
   try {
     const snapshotSource = opts.reviewMode || opts.hostToolsOnly ? undefined : opts.contextSnapshot;
@@ -2564,28 +2564,28 @@ export class AcpSession {
     return false;
   }
 
-  async handleRequest(method: string, params: AcpRecord, signal: AbortSignal): Promise<unknown> {
+  async handleRequest(method: string, params: AcpRecord, signal: AbortSignal, afterReply: (callback: () => void) => void): Promise<unknown> {
     if (method === 'session/request_permission' && (params.sessionId === this.id || this.subagents.get(params.sessionId))) {
       if (this.hostToolsOnly && (this.closing || !this.isApplicationToolCall(params.toolCall, true))) {
         return { outcome: selected(firstOfKind(normalizePermissionOptions(params.options), ['reject_once'])) };
       }
-      this.waitingForInteractionAnswer += 1;
-      try {
-        return { outcome: await this.decidePermission(params, signal) };
-      } finally {
-        this.waitingForInteractionAnswer -= 1;
-      }
+      this.waitForInteractionReply(afterReply);
+      return { outcome: await this.decidePermission(params, signal) };
     }
     if (!this.hostToolsOnly && method === ACP_ELICITATION_CREATE_METHOD
       && (params.sessionId === undefined || params.sessionId === this.id || this.subagents.get(params.sessionId))) {
-      this.waitingForInteractionAnswer += 1;
-      try {
-        return await this.handleElicitation(params, signal);
-      } finally {
-        this.waitingForInteractionAnswer -= 1;
-      }
+      this.waitForInteractionReply(afterReply);
+      return this.handleElicitation(params, signal);
     }
     throw methodNotFound(method);
+  }
+
+  private waitForInteractionReply(afterReply: (callback: () => void) => void): void {
+    this.waitingForInteractionAnswer += 1;
+    afterReply(() => {
+      this.waitingForInteractionAnswer -= 1;
+      if (this.pendingPrompts.length > 0) this.pump();
+    });
   }
 
   private isApplicationToolCall(value: unknown, allowKnownId: boolean): boolean {
@@ -2655,7 +2655,7 @@ export class AcpSession {
   }
 
   private pump(refreshAttempted = false): void {
-    if (this.turn || this.ended || this.closing) return;
+    if (this.turn || this.ended || this.closing || this.waitingForInteractionAnswer > 0) return;
     if (this.pumpRefreshWaiting) return;
     const queued = this.pendingPrompts[0];
     const queuedText = queued?.blocks.find((block): block is Extract<AcpContentBlock, { type: 'text' }> => block.type === 'text')?.text ?? '';
