@@ -8822,6 +8822,7 @@ it.each(['authorized', 'timeout', 'cancelled'] as const)('gates send on a pendin
 
 it('resumes and sends a pool-backed shared task directly on the approved pool host', async () => {
   standbyPlacement.directory = root;
+  const lookup = vi.spyOn(availability, 'lookupShareAvailability').mockResolvedValue(null);
   const shareId = 'pool-share';
   const resourceId = 'pool-00000000-0000-4000-8000-000000000001';
   const poolHost = 'pool-host';
@@ -8866,6 +8867,7 @@ it('resumes and sends a pool-backed shared task directly on the approved pool ho
   });
   historyInvoke.mockImplementation(async (device, _channel, [request]) => {
     calls.push({ device, op: request.op });
+    if (request.op === 'direct-locate') return { ok: false, error: { code: 'REMOTE_AGENT_INVALID', message: 'No pool history location' } };
     if (device !== poolPeer) return { ok: false, error: { code: 'DEVICE_OFFLINE', message: 'unexpected device' } };
     if (disallowed.has(request.op)) return { ok: false, error: { code: 'REMOTE_AGENT_UNAVAILABLE', message: 'Pool request not authorized' } };
     try {
@@ -8884,6 +8886,12 @@ it('resumes and sends a pool-backed shared task directly on the approved pool ho
   });
   let handle: AgentSessionHandle | undefined;
   try {
+    const ownerCalls = calls.length;
+    await expect(start({ agentKind: 'claude-code', deviceId: `share:${shareId}`,
+      options: { sessionId: 'owner-history-task', workingDir: project, model: 'm', resumeSessionId: 'owner-native' } })).rejects.toThrow();
+    expect(calls.slice(ownerCalls).some(call => call.op === 'direct-locate')).toBe(true);
+    expect(calls.slice(ownerCalls).some(call => call.op === 'open' && call.device === poolPeer)).toBe(false);
+    const poolCalls = calls.length;
     handle = await start({ agentKind: 'claude-code', deviceId: `share:${shareId}`,
       options: { sessionId: 'pool-task', workingDir: project, model: 'm' } });
     await handle.send({ type: 'user', content: 'first' });
@@ -8911,8 +8919,8 @@ it('resumes and sends a pool-backed shared task directly on the approved pool ho
       options: { sessionId: 'pool-task', workingDir: project, model: 'm', resumeSessionId: nativeId } });
     await handle.send({ type: 'user', content: 'fourth' });
     expect(sends).toEqual(['first', 'second', 'third', 'fourth']);
-    expect(calls.every(call => call.device === poolPeer)).toBe(true);
-    expect(calls.some(call => disallowed.has(call.op))).toBe(false);
+    expect(calls.slice(poolCalls).every(call => call.device === poolPeer)).toBe(true);
+    expect(calls.slice(poolCalls).some(call => disallowed.has(call.op))).toBe(false);
     replacePoolTargets(new Map());
     for (const listener of guestPermission.listeners) listener();
     await expect(handle.send({ type: 'user', content: 'revoked' })).rejects.toThrow();
@@ -8920,6 +8928,7 @@ it('resumes and sends a pool-backed shared task directly on the approved pool ho
   } finally {
     await handle?.close();
     await member.dispose();
+    lookup.mockRestore();
     guestPermission.availabilityOwner = undefined;
     replacePoolTargets(new Map());
     historyInvoke.mockReset(); historyOpenLink.mockReset();

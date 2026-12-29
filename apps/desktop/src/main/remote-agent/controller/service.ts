@@ -1,4 +1,4 @@
-import { logicalPoolShare, poolTargetByResourceId, poolTargetFor, receivedHostPeer } from '../../device-link/agentNetPoolTarget.js';
+import { logicalPoolShare, poolTargetByResourceId, poolTargetFor, poolTargetsByShareId, receivedHostPeer } from '../../device-link/agentNetPoolTarget.js';
 import { remoteReadShareIdentity, remoteRunResume, type RemoteRunEndedClaim, type RemoteRunReadCheckpoint } from './readRecovery';
 import type { SharedAccessTeardown } from './proxyHandle';
 import type { RemoteEventProjection } from './eventProjection';
@@ -260,7 +260,10 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     const initialOwnerPeer = initialShareId && initialOwner?.hostDeviceId
       ? receivedHostPeer(initialOwner) : undefined;
     const initialOwnerCloseEpoch = initialOwnerPeer ? getRemoteLinkCloseEpoch(initialOwnerPeer) : undefined;
+    const standbyPlacement = input.agentKind !== 'acp' && initialShareId && input.options.sessionId
+      ? await readAgentNetStandbyPlacement(initialShareId, input.options.sessionId) : undefined;
     const poolPlacement = initialShareId && input.options.sessionId
+      && (projectedPoolTarget || poolTargetsByShareId(initialShareId).length)
       ? await readAgentNetPoolPlacement(initialShareId, input.options.sessionId).catch(() => undefined) : undefined;
     const placedTarget = poolPlacement ? poolTargetByResourceId(poolPlacement.resourceId) : undefined;
     const placementTarget = poolPlacement && placedTarget && initialOwner
@@ -269,7 +272,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       && placedTarget.shareHostDeviceId === originalShareHost && placedTarget.shareProviderId === originalShareProvider
       && providerShareHostPeer(placedTarget.resourceId, placedTarget.hostDeviceId) === poolPlacement.target
       ? placedTarget : undefined;
-    const poolTarget = placementTarget ?? projectedPoolTarget;
+    const poolTarget = placementTarget ?? (input.options.resumeSessionId || standbyPlacement ? undefined : projectedPoolTarget);
     const poolPeer = poolTarget && initialOwner
       ? (placementTarget ? poolPlacement!.target : initialOwnerPeer) : undefined;
     const initialPoolCloseEpoch = poolPeer ? getRemoteLinkCloseEpoch(poolPeer) : undefined;
@@ -412,7 +415,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         log.warn('shared provider failed direct allocation release will expire', { error: String(error) });
       }
     };
-    const standbyPlacement = input.agentKind !== 'acp' && shareId && sessionId ? await readAgentNetStandbyPlacement(shareId, sessionId) : undefined;
     const handoffPlacement = switchToken ? standbyPlacement : undefined;
     const registerHistoricalRestoreSwitchRecovery = (error: unknown): void => {
       if (!opts.resumeSessionId || standbyPlacement || !shareId || !sessionId || !groupSwitch
