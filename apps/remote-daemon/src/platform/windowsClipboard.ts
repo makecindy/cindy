@@ -27,6 +27,8 @@ type Transfer = {
   selection: boolean;
   version?: string;
   content?: RemoteClipboardContent;
+  sync?: true;
+  clear?: true;
 };
 type ClipboardPorts = Required<
   Pick<DesktopControllerDeps, 'clipboard' | 'clipboardContent' | 'clipboardVersion' | 'stopClipboardVersion'>
@@ -46,6 +48,7 @@ export type WindowsClipboardFailure = (
 type Failure = Parameters<WindowsClipboardFailure>;
 
 const REPORT_INTERVAL_MS = 60_000;
+const PROBE_RETRY_MS = 5_000;
 
 function launchCode(error: unknown): Failure[1] {
   const code = (error as NodeJS.ErrnoException | undefined)?.code;
@@ -108,7 +111,7 @@ export function exchange(
         state = 'transfer';
         child.stdin.write(JSON.stringify(request) + '\n');
       } else if (state === 'transfer' && output === 'commit\n') {
-        if (!request.content && !(request.textOnly && request.selection))
+        if (!request.content && !request.clear && !(request.textOnly && request.selection))
           return fail(unavailable, ['reply', 'INVALID_REPLY']);
         output = '';
         state = 'commit';
@@ -169,16 +172,22 @@ export function createWindowsClipboard(
   };
   let ready: Promise<boolean> | undefined;
   let pending: { sync: boolean; controller: AbortController } | undefined;
-  const supported = () => (ready ??= probe().then(
-    (available) => {
-      if (!available) reportOnce('probe', 'INVALID_REPLY');
-      return available;
-    },
-    (error: unknown) => {
-      reportOnce('probe', probeCode(error));
-      return false;
-    },
-  ));
+  let retryAfter = 0;
+  const probeFailed = (code: Failure[1]) => {
+    ready = undefined;
+    retryAfter = now() + PROBE_RETRY_MS;
+    reportOnce('probe', code);
+    return false;
+  };
+  const supported = () => {
+    if (ready) return ready;
+    if (now() < retryAfter) return Promise.resolve(false);
+    ready = probe().then(
+      (available) => available || probeFailed('INVALID_REPLY'),
+      (error: unknown) => probeFailed(probeCode(error)),
+    );
+    return ready;
+  };
   async function run(request: Transfer, isCurrent: () => boolean, sync: boolean) {
     if (!(await supported())) throw new Error(unavailable);
     if (!isCurrent()) throw new Error(expired);
@@ -209,7 +218,7 @@ export function createWindowsClipboard(
       else if (value.error === unavailable || value.error === failed) reportOnce('transfer', 'NATIVE_FAILURE');
       throw new Error(known ? String(value.error) : unavailable);
     }
-    if (!request.content) return parseClipboardContent(reply);
+    if (!request.content && !request.clear) return parseClipboardContent(reply);
     if (!('version' in value) || typeof value.version !== 'string' || !/^\d{1,10}$/.test(value.version)) {
       reportOnce('reply', 'INVALID_REPLY');
       throw new Error(failed);
@@ -277,6 +286,8 @@ export function createWindowsClipboard(
             selection: action === 'copy' && !options?.sync,
             content,
             version: options?.version,
+            ...(options?.sync ? { sync: true as const } : {}),
+            ...(action === 'clear' ? { clear: true as const } : {}),
           },
           isCurrent,
           !!options?.sync,

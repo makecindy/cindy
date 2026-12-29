@@ -70,10 +70,11 @@ describe('history FTS ranking through production search', () => {
       drizzle: drizzle(db), vecAvailable: false,
       query: async <T = unknown,>(sql: string, params: unknown[] = []): Promise<T[]> => {
         const actual = db.prepare(sql).all(...params);
-        if (sql.includes('ORDER BY') && sql.includes('messages_fts MATCH')) {
-          const legacy = sql.replace("AND messages_fts.rank MATCH 'bm25()'", '')
-            .replace('ORDER BY messages_fts.rank', 'ORDER BY bm25(messages_fts)');
-          comparisons.push({ actual, legacy: db.prepare(legacy).all(...params) });
+        if (sql.includes('json_group_array(messages_fts.rowid')) {
+          const legacy = db.prepare(
+            'SELECT rowid FROM messages_fts WHERE messages_fts MATCH ? ORDER BY bm25(messages_fts)',
+          ).pluck().all(...params);
+          comparisons.push({ actual: JSON.parse((actual[0] as { rowids: string }).rowids), legacy });
           plans.push(...db.prepare('EXPLAIN QUERY PLAN ' + sql).all(...params).map(row => (row as { detail: string }).detail));
         }
         return actual as T[];
@@ -156,9 +157,12 @@ describe('history FTS ranking through production search', () => {
     expect(ids).toEqual(['tie-7','tie-5','tie-6','tie-3','tie-8','tie-4','tie-2']);
   });
 
-  it('avoids an external sort for high-hit FTS ranking', async () => {
+  it('ranks high-hit searches without reading message rows', async () => {
     await searchChatHistoryHybrid(defaults);
-    expect(plans.some(detail => detail.includes('USE TEMP B-TREE FOR ORDER BY'))).toBe(false);
+    expect(comparisons[0]?.actual.length).toBeGreaterThan(65);
+    expect(plans.filter(detail => /^(SCAN|SEARCH) /.test(detail))).toEqual([
+      expect.stringMatching(/^SCAN messages_fts VIRTUAL TABLE/),
+    ]);
   });
 
   it('keeps underscore, dot, colon, and hyphen identifiers intact without scattered or space-separated noise', async () => {
@@ -464,7 +468,7 @@ describe('history FTS ranking through production search', () => {
       const busyClient: DbClient = {
         ...baseClient,
         query: async <T,>(sql: string, params: unknown[] = []): Promise<T[]> => {
-          if (sql.includes('messages_fts')) {
+          if (sql.includes(' AS rowids')) {
             ftsCalls += 1;
             if (ftsCalls === 2) {
               throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
@@ -557,10 +561,10 @@ describe('history FTS ranking through production search', () => {
     const hydrateFailClient: DbClient = {
       ...baseClient,
       query: async <T,>(sql: string, params: unknown[] = []): Promise<T[]> => {
-        if (sql.includes('json_each(')) {
+        if (sql.startsWith('SELECT id, content FROM messages')) {
           throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
         }
-        if (sql.includes('CROSS JOIN messages m')) {
+        if (sql.includes(') picked')) {
           sawCrossJoinAfterHydrateFail = true;
         }
         return baseClient.query<T>(sql, params);
@@ -587,7 +591,7 @@ describe('history FTS ranking through production search', () => {
     const failingOwnerClient: DbClient = {
       ...baseClient,
       query: async <T,>(sql: string, params: unknown[] = []): Promise<T[]> => {
-        if (sql.includes('messages_fts')) {
+        if (sql.includes(' AS rowids')) {
           ftsCalls += 1;
           if (ftsCalls === 2) throw new Error('database handle closed by owner switch');
         }

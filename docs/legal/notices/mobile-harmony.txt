@@ -559,7 +559,7 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ==============================================================================
-SECTION 2: npm packages (79 packages)
+SECTION 2: npm packages (81 packages)
 ==============================================================================
 
 - @braintree/sanitize-url@7.1.2 — MIT — https://registry.npmjs.org/@braintree/sanitize-url/-/sanitize-url-7.1.2.tgz
@@ -568,6 +568,8 @@ SECTION 2: npm packages (79 packages)
 - @chevrotain/utils@11.1.2 — Apache-2.0 — https://registry.npmjs.org/@chevrotain/utils/-/utils-11.1.2.tgz
 - @iconify/utils@3.0.2 — MIT — https://registry.npmjs.org/@iconify/utils/-/utils-3.0.2.tgz
 - @mermaid-js/parser@1.2.0 — MIT — https://registry.npmjs.org/@mermaid-js/parser/-/parser-1.2.0.tgz
+- @noble/curves@1.9.7 — MIT — https://registry.npmjs.org/@noble/curves/-/curves-1.9.7.tgz
+- @noble/hashes@1.8.0 — MIT — https://registry.npmjs.org/@noble/hashes/-/hashes-1.8.0.tgz
 - @ungap/structured-clone@1.3.3 — ISC — https://registry.npmjs.org/@ungap/structured-clone/-/structured-clone-1.3.3.tgz
 - @upsetjs/venn.js@2.0.0 — MIT — https://registry.npmjs.org/@upsetjs/venn.js/-/venn.js-2.0.0.tgz
 - chevrotain@11.1.2 — Apache-2.0 — https://registry.npmjs.org/chevrotain/-/chevrotain-11.1.2.tgz
@@ -930,7 +932,32 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[5] Applies to: npm:@ungap/structured-clone@1.3.3
+[5] Applies to: npm:@noble/curves@1.9.7, npm:@noble/hashes@1.8.0
+------------------------------------------------------------------------------
+The MIT License (MIT)
+
+Copyright (c) 2022 Paul Miller (https://paulmillr.com)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the “Software”), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+------------------------------------------------------------------------------
+[6] Applies to: npm:@ungap/structured-clone@1.3.3
 ------------------------------------------------------------------------------
 ISC License
 
@@ -949,7 +976,7 @@ OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 
 ------------------------------------------------------------------------------
-[6] Applies to: npm:@upsetjs/venn.js@2.0.0
+[7] Applies to: npm:@upsetjs/venn.js@2.0.0
 ------------------------------------------------------------------------------
 MIT License
 
@@ -975,7 +1002,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[7] Applies to: npm:chevrotain-allstar@0.3.1
+[8] Applies to: npm:chevrotain-allstar@0.3.1
 ------------------------------------------------------------------------------
 Copyright 2022 TypeFox GmbH
 
@@ -995,7 +1022,7 @@ DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[8] Applies to: npm:cose-base@1.0.3, npm:cose-base@2.2.0
+[9] Applies to: npm:cose-base@1.0.3, npm:cose-base@2.2.0
 ------------------------------------------------------------------------------
 MIT License
 
@@ -1020,7 +1047,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[9] Applies to: npm:cytoscape@3.33.3
+[10] Applies to: npm:cytoscape@3.33.3
 ------------------------------------------------------------------------------
 Copyright (c) 2016-2026, The Cytoscape Consortium.
 
@@ -1076,7 +1103,7 @@ SOFTWARE.`;
 fs.writeFileSync(path.join(__dirname, 'LICENSE'), license);
 
 ------------------------------------------------------------------------------
-[10] Applies to: npm:cytoscape-cose-bilkent@4.1.0
+[11] Applies to: npm:cytoscape-cose-bilkent@4.1.0
 ------------------------------------------------------------------------------
 Copyright (c) 2016-2018, The Cytoscape Consortium.
 
@@ -1099,7 +1126,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[11] Applies to: npm:cytoscape-fcose@2.2.0
+[12] Applies to: npm:cytoscape-fcose@2.2.0
 ------------------------------------------------------------------------------
 Copyright (c) 2018 - present, iVis-at-Bilkent.
 
@@ -1122,7 +1149,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[12] Applies to: npm:d3@7.9.0, npm:d3-array@3.2.4
+[13] Applies to: npm:d3@7.9.0, npm:d3-array@3.2.4
 ------------------------------------------------------------------------------
 Copyright 2010-2023 Mike Bostock
 
@@ -1139,7 +1166,7 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 
 ------------------------------------------------------------------------------
-[13] Applies to: npm:d3-array@2.12.1
+[14] Applies to: npm:d3-array@2.12.1
 ------------------------------------------------------------------------------
 Copyright 2010-2020 Mike Bostock
 All rights reserved.
@@ -1170,7 +1197,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------------
-[14] Applies to: npm:d3-axis@3.0.0, npm:d3-brush@3.0.0, npm:d3-chord@3.0.1, npm:d3-dispatch@3.0.1, npm:d3-drag@3.0.0, npm:d3-force@3.0.0, npm:d3-format@3.1.0, npm:d3-hierarchy@3.1.2, npm:d3-interpolate@3.0.1, npm:d3-polygon@3.0.1, npm:d3-quadtree@3.0.1, npm:d3-random@3.0.1, npm:d3-scale@4.0.2, npm:d3-selection@3.0.0, npm:d3-time-format@4.1.0, npm:d3-timer@3.0.1, npm:d3-transition@3.0.1, npm:d3-zoom@3.0.0
+[15] Applies to: npm:d3-axis@3.0.0, npm:d3-brush@3.0.0, npm:d3-chord@3.0.1, npm:d3-dispatch@3.0.1, npm:d3-drag@3.0.0, npm:d3-force@3.0.0, npm:d3-format@3.1.0, npm:d3-hierarchy@3.1.2, npm:d3-interpolate@3.0.1, npm:d3-polygon@3.0.1, npm:d3-quadtree@3.0.1, npm:d3-random@3.0.1, npm:d3-scale@4.0.2, npm:d3-selection@3.0.0, npm:d3-time-format@4.1.0, npm:d3-timer@3.0.1, npm:d3-transition@3.0.1, npm:d3-zoom@3.0.0
 ------------------------------------------------------------------------------
 Copyright 2010-2021 Mike Bostock
 
@@ -1187,7 +1214,7 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 
 ------------------------------------------------------------------------------
-[15] Applies to: npm:d3-color@3.1.0, npm:d3-shape@3.2.0, npm:d3-time@3.1.0
+[16] Applies to: npm:d3-color@3.1.0, npm:d3-shape@3.2.0, npm:d3-time@3.1.0
 ------------------------------------------------------------------------------
 Copyright 2010-2022 Mike Bostock
 
@@ -1204,7 +1231,7 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 
 ------------------------------------------------------------------------------
-[16] Applies to: npm:d3-contour@4.0.2
+[17] Applies to: npm:d3-contour@4.0.2
 ------------------------------------------------------------------------------
 Copyright 2012-2023 Mike Bostock
 
@@ -1221,7 +1248,7 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 
 ------------------------------------------------------------------------------
-[17] Applies to: npm:d3-delaunay@6.0.4
+[18] Applies to: npm:d3-delaunay@6.0.4
 ------------------------------------------------------------------------------
 Copyright 2018-2021 Observable, Inc.
 Copyright 2021 Mapbox
@@ -1239,7 +1266,7 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 
 ------------------------------------------------------------------------------
-[18] Applies to: npm:d3-dsv@3.0.1
+[19] Applies to: npm:d3-dsv@3.0.1
 ------------------------------------------------------------------------------
 Copyright 2013-2021 Mike Bostock
 
@@ -1256,7 +1283,7 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 
 ------------------------------------------------------------------------------
-[19] Applies to: npm:d3-ease@3.0.1
+[20] Applies to: npm:d3-ease@3.0.1
 ------------------------------------------------------------------------------
 Copyright 2010-2021 Mike Bostock
 Copyright 2001 Robert Penner
@@ -1288,7 +1315,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------------
-[20] Applies to: npm:d3-fetch@3.0.1
+[21] Applies to: npm:d3-fetch@3.0.1
 ------------------------------------------------------------------------------
 Copyright 2016-2021 Mike Bostock
 
@@ -1305,7 +1332,7 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 
 ------------------------------------------------------------------------------
-[21] Applies to: npm:d3-geo@3.1.1
+[22] Applies to: npm:d3-geo@3.1.1
 ------------------------------------------------------------------------------
 Copyright 2010-2024 Mike Bostock
 
@@ -1343,7 +1370,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[22] Applies to: npm:d3-path@1.0.9
+[23] Applies to: npm:d3-path@1.0.9
 ------------------------------------------------------------------------------
 Copyright 2015-2016 Mike Bostock
 All rights reserved.
@@ -1374,7 +1401,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------------
-[23] Applies to: npm:d3-path@3.1.0
+[24] Applies to: npm:d3-path@3.1.0
 ------------------------------------------------------------------------------
 Copyright 2015-2022 Mike Bostock
 
@@ -1391,7 +1418,7 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 
 ------------------------------------------------------------------------------
-[24] Applies to: npm:d3-sankey@0.12.3
+[25] Applies to: npm:d3-sankey@0.12.3
 ------------------------------------------------------------------------------
 Copyright 2015, Mike Bostock
 All rights reserved.
@@ -1422,7 +1449,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------------
-[25] Applies to: npm:d3-scale-chromatic@3.1.0
+[26] Applies to: npm:d3-scale-chromatic@3.1.0
 ------------------------------------------------------------------------------
 Copyright 2010-2024 Mike Bostock
 
@@ -1454,7 +1481,7 @@ CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 
 ------------------------------------------------------------------------------
-[26] Applies to: npm:d3-shape@1.3.7
+[27] Applies to: npm:d3-shape@1.3.7
 ------------------------------------------------------------------------------
 Copyright 2010-2015 Mike Bostock
 All rights reserved.
@@ -1485,7 +1512,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------------
-[27] Applies to: npm:dagre-d3-es@7.0.14
+[28] Applies to: npm:dagre-d3-es@7.0.14
 ------------------------------------------------------------------------------
 Original dagre-d3 copyright: Copyright (c) 2013 Chris Pettitt
 Original dagre copyright: Copyright (c) 2012-2014 Chris Pettitt
@@ -1512,7 +1539,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[28] Applies to: npm:dayjs@1.11.20
+[29] Applies to: npm:dayjs@1.11.20
 ------------------------------------------------------------------------------
 MIT License
 
@@ -1537,7 +1564,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[29] Applies to: npm:dompurify@3.4.0
+[30] Applies to: npm:dompurify@3.4.0
 ------------------------------------------------------------------------------
 DOMPurify
 Copyright 2025 Dr.-Ing. Mario Heiderich, Cure53
@@ -2108,7 +2135,7 @@ Exhibit B - “Incompatible With Secondary Licenses” Notice
       the Mozilla Public License, v. 2.0.
 
 ------------------------------------------------------------------------------
-[30] Applies to: npm:es-toolkit@1.45.1
+[31] Applies to: npm:es-toolkit@1.45.1
 ------------------------------------------------------------------------------
 MIT License
 
@@ -2137,7 +2164,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[31] Applies to: npm:hachure-fill@0.5.2
+[32] Applies to: npm:hachure-fill@0.5.2
 ------------------------------------------------------------------------------
 MIT License
 
@@ -2162,7 +2189,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[32] Applies to: npm:internmap@2.0.3
+[33] Applies to: npm:internmap@2.0.3
 ------------------------------------------------------------------------------
 Copyright 2021 Mike Bostock
 
@@ -2179,7 +2206,7 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 
 ------------------------------------------------------------------------------
-[33] Applies to: npm:js-yaml@4.1.1
+[34] Applies to: npm:js-yaml@4.1.1
 ------------------------------------------------------------------------------
 (The MIT License)
 
@@ -2204,7 +2231,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[34] Applies to: npm:katex@0.16.45, npm:katex@0.18.10
+[35] Applies to: npm:katex@0.16.45, npm:katex@0.18.10
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -2229,7 +2256,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[35] Applies to: npm:khroma@2.1.0
+[36] Applies to: npm:khroma@2.1.0
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -2254,7 +2281,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[36] Applies to: npm:langium@4.2.0
+[37] Applies to: npm:langium@4.2.0
 ------------------------------------------------------------------------------
 Copyright 2021 TypeFox GmbH
 
@@ -2274,7 +2301,7 @@ DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[37] Applies to: npm:layout-base@1.0.2, npm:layout-base@2.0.1
+[38] Applies to: npm:layout-base@1.0.2, npm:layout-base@2.0.1
 ------------------------------------------------------------------------------
 MIT License
 
@@ -2299,7 +2326,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[38] Applies to: npm:lodash-es@4.17.23, npm:lodash-es@4.18.1
+[39] Applies to: npm:lodash-es@4.17.23, npm:lodash-es@4.18.1
 ------------------------------------------------------------------------------
 Copyright OpenJS Foundation and other contributors <https://openjsf.org/>
 
@@ -2350,7 +2377,7 @@ licenses; we recommend you read them, as their terms may differ from the
 terms above.
 
 ------------------------------------------------------------------------------
-[39] Applies to: npm:marked@16.3.0
+[40] Applies to: npm:marked@16.3.0
 ------------------------------------------------------------------------------
 # License information
 
@@ -2398,7 +2425,7 @@ Redistribution and use in source and binary forms, with or without modification,
 This software is provided by the copyright holders and contributors “as is” and any express or implied warranties, including, but not limited to, the implied warranties of merchantability and fitness for a particular purpose are disclaimed. In no event shall the copyright owner or contributors be liable for any direct, indirect, incidental, special, exemplary, or consequential damages (including, but not limited to, procurement of substitute goods or services; loss of use, data, or profits; or business interruption) however caused and on any theory of liability, whether in contract, strict liability, or tort (including negligence or otherwise) arising in any way out of the use of this software, even if advised of the possibility of such damage.
 
 ------------------------------------------------------------------------------
-[40] Applies to: npm:mermaid@11.16.0
+[41] Applies to: npm:mermaid@11.16.0
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -2423,7 +2450,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[41] Applies to: npm:path-data-parser@0.1.0, npm:points-on-curve@0.2.0
+[42] Applies to: npm:path-data-parser@0.1.0, npm:points-on-curve@0.2.0
 ------------------------------------------------------------------------------
 MIT License
 
@@ -2448,7 +2475,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[42] Applies to: npm:pinyin-pro@3.29.5
+[43] Applies to: npm:pinyin-pro@3.29.5
 ------------------------------------------------------------------------------
 MIT License
 
@@ -2473,7 +2500,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[43] Applies to: npm:points-on-path@0.2.1
+[44] Applies to: npm:points-on-path@0.2.1
 ------------------------------------------------------------------------------
 MIT License
 
@@ -2498,7 +2525,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[44] Applies to: npm:roughjs@4.6.6
+[45] Applies to: npm:roughjs@4.6.6
 ------------------------------------------------------------------------------
 MIT License
 
@@ -2523,7 +2550,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[45] Applies to: npm:stylis@4.3.6
+[46] Applies to: npm:stylis@4.3.6
 ------------------------------------------------------------------------------
 MIT License
 
@@ -2548,7 +2575,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[46] Applies to: npm:ts-dedent@2.2.0
+[47] Applies to: npm:ts-dedent@2.2.0
 ------------------------------------------------------------------------------
 MIT License
 
@@ -2573,7 +2600,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[47] Applies to: npm:uuid@14.0.0
+[48] Applies to: npm:uuid@14.0.0
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -2586,7 +2613,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[48] Applies to: npm:vscode-jsonrpc@8.2.0, npm:vscode-languageserver-protocol@3.17.5, npm:vscode-languageserver-textdocument@1.0.12, npm:vscode-languageserver-types@3.17.5
+[49] Applies to: npm:vscode-jsonrpc@8.2.0, npm:vscode-languageserver-protocol@3.17.5, npm:vscode-languageserver-textdocument@1.0.12, npm:vscode-languageserver-types@3.17.5
 ------------------------------------------------------------------------------
 Copyright (c) Microsoft Corporation
 

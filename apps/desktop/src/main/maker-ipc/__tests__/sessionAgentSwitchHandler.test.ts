@@ -1,3 +1,4 @@
+import { admitRemotePluginEngineSwitchTarget } from '../pluginEngineSessionAdmission';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -1419,12 +1420,24 @@ describe('same-harness native relocation', () => {
     );
   });
 
+  it.each([['acp', false], ['cc', undefined]] as const)('does not hand a %s speed to the built-in engine that takes over', async (agentKind, expected) => {
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({
+        agentKind, model: 'm', providerId: agentKind === 'acp' ? 'acp-plugin:example:engine' : 'anthropic', fastMode: true, source: 'desktop',
+      })),
+    });
+    await performSessionAgentSwitch(deps, { sessionId: 's1', targetAgentKind: 'codex', model: 'gpt-5.4', providerId: 'openai', applyNow: true });
+    const patch = vi.mocked(deps.applyAgentSwitchToDb).mock.calls[0]![1] as { fastMode?: unknown };
+    expect(patch.fastMode).toBe(expected);
+  });
+
   it('preserves the selected plugin effort during prepareCleanSafetyRebuildForSession', async () => {
-    const admitPluginEngineTarget = vi.fn((target: { providerId: string; model: string; effort?: string; permissionMode?: string | null }) => ({
+    const admitPluginEngineTarget = vi.fn((target: { providerId: string; model: string; effort?: string; carriedFastMode?: boolean; permissionMode?: string | null }) => ({
       providerId: target.providerId,
       engineName: 'Antigravity',
       model: target.model,
       effort: target.effort ?? '',
+      fastMode: target.carriedFastMode ?? false,
       permissionMode: target.permissionMode ?? 'ask',
     }));
     const { deps } = makeDeps({
@@ -1433,6 +1446,7 @@ describe('same-harness native relocation', () => {
         model: 'gemini-3-pro',
         providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
         effort: 'max',
+        fastMode: true,
         sdkSessionId: 'acp-thread-1',
         source: 'desktop',
       })),
@@ -1459,6 +1473,7 @@ describe('same-harness native relocation', () => {
       agentKind: 'acp',
       model: 'gemini-3-pro',
       effort: 'max',
+      fastMode: true,
       sdkSessionId: null,
     }));
   });
@@ -4710,7 +4725,7 @@ it.each(['cancel', 'owner'] as const)('does not mutate a local session after plu
       await Promise.resolve();
       if (cause === 'cancel') controller.abort(new Error('switch cancelled'));
       else owner++;
-      return { model: 'test', effort: 'high', permissionMode: 'default', engineName: 'Example' };
+      return { model: 'test', effort: 'high', permissionMode: 'default', fastMode: false, engineName: 'Example' };
     },
   });
   await expect(performSessionAgentSwitch(deps, {
@@ -4721,6 +4736,56 @@ it.each(['cancel', 'owner'] as const)('does not mutate a local session after plu
   expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
 });
 
+it.each(['available', 'missing', 'disabled'])('rechecks scheduled ACP on the current remote computer when the plugin is %s', async state => {
+  const providerId = 'acp-plugin:_root__example:ag';
+  const engine = {
+    key: '_root__example:ag', providerId, ghostId: '_root__example', harnessId: 'ag', name: 'Example',
+    availability: { state: 'available' }, models: [{ id: 'test', displayName: 'Test' }],
+    remoteUse: { supported: true, enabled: true },
+  };
+  let row = makeRow({ source: 'desktop', agentKind: 'codex', providerId: 'openai', agentDeviceId: 'studio' });
+  const listEngines = vi.fn(async (_deviceId: string) => ({ ok: true, result: [engine] }));
+  const admitRemote = (deviceId: string, target: Parameters<typeof admitRemotePluginEngineSwitchTarget>[2]) =>
+    admitRemotePluginEngineSwitchTarget({ listEngines, unreachableCode: 'PRECONDITION_FAILED' }, deviceId, target);
+  const { deps } = makeDeps({
+    getSessionRow: async () => ({ ...row }),
+    admitRemotePluginEngineTarget: admitRemote,
+    admitPluginEngineTarget: vi.fn(() => {
+      if (state === 'available') throw new Error('Plugin missing locally');
+      return { model: 'test', effort: '', permissionMode: 'default', fastMode: false, engineName: 'Example' };
+    }),
+    applyAgentSwitchToDb: async (_id, patch) => { row = { ...row, ...patch, providerId: patch.providerId ?? null }; },
+  });
+  const run = applyScheduledModelSelection({ agentKind: 'acp', providerId, model: 'test', effort: null, fastMode: false }, {
+    getTarget: async () => ({ agentKind: row.agentKind === 'acp' ? 'acp' : 'codex', status: 'active', agentDeviceId: row.agentDeviceId }),
+    isBusy: () => false,
+    resolveSelection: async route => {
+      await admitRemote(route.agentDeviceId!, route);
+      if (state === 'missing') listEngines.mockResolvedValue({ ok: true, result: [] });
+      if (state === 'disabled') listEngines.mockResolvedValue({ ok: true, result: [{ ...engine, remoteUse: { supported: true, enabled: false } }] });
+      return route;
+    },
+    switchHarness: route => performSessionAgentSwitch(deps, {
+      sessionId: 's1', targetAgentKind: route.agentKind, agentDeviceId: route.agentDeviceId,
+      providerId: route.providerId, model: route.model, effort: route.effort, fastMode: route.fastMode,
+      applyNow: true, configStaged: true, scheduledModelSwitch: true,
+    }),
+    applyModel: vi.fn(),
+  });
+  if (state === 'available') {
+    const expected = { agentKind: 'acp', agentDeviceId: 'studio', providerId, model: 'test' };
+    await expect(run).resolves.toMatchObject(expected);
+    expect(row).toMatchObject(expected);
+  } else {
+    await expect(run).rejects.toThrow('停用或卸载');
+    expect(row.agentKind).toBe('codex');
+    expect(deps.bootstrapSwitchedSession).not.toHaveBeenCalled();
+  }
+  expect(listEngines.mock.calls).toEqual(state === 'available'
+    ? [['studio'], ['studio'], ['studio']] : [['studio'], ['studio']]);
+  expect(deps.admitPluginEngineTarget).not.toHaveBeenCalled();
+});
+
 it.each([true, false])('switches a plugin engine to another computer with an explicit handoff (keeps group: %s)', async group => {
   const clearProviderGroupBinding = vi.fn(async () => {});
   const { deps } = makeDeps({
@@ -4729,7 +4794,7 @@ it.each([true, false])('switches a plugin engine to another computer with an exp
       agentDeviceId: null, sdkSessionId: 'native-local',
     })),
     admitRemotePluginEngineTarget: vi.fn(async () => ({
-      model: 'test', effort: '', permissionMode: 'default', engineName: 'Example',
+      model: 'test', effort: '', permissionMode: 'default', fastMode: false, engineName: 'Example',
     })),
     listMessagesForHandoff: vi.fn(async () => [
       { role: 'user', content: 'Sort the fruit names.', createdAt: 1 },

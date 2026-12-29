@@ -28,7 +28,7 @@ export async function encodeRecap(options: {
   const canvas = document.createElement('canvas');
   const movie = await createRecapMovie(canvas, data, portrait, theme);
   try {
-    movie.draw(scenes[0], 0, 0, source);
+    movie.draw(scenes[0], 0, 0, source, scenes.length);
     const fps = RECAP_FPS;
     const duration = scenes.reduce((sum, scene) => sum + sceneDuration(scene), 0) / 1000;
     const videoOptions = {
@@ -73,7 +73,7 @@ export async function encodeRecap(options: {
             start += sceneDuration(scenes[index]);
             index++;
           }
-          movie.draw(scenes[index], index, ms - start, source);
+          movie.draw(scenes[index], index, ms - start, source, scenes.length);
           await video.add(i / fps, 1 / fps);
           if (i % 12 === 0) {
             progress(Math.floor((i / count) * 99));

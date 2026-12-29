@@ -1,4 +1,5 @@
 import { REMOTE_RESOURCE_LIST_CHANNEL } from '@cindy/device-link';
+import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import type {
   RemoteCollectionItem,
   RemoteCollectionListResponse,
@@ -35,7 +36,7 @@ export function createTeammateDirectory(deps: {
   return {
     async list() {
       const devices = (await deps.listDevices()).devices.filter(
-        (row) => !row.isSelf && !['ios', 'android'].includes(row.platform ?? ''),
+        (row) => !row.isSelf && !isMobilePlatform(row.platform),
       );
       const agents: Awaited<ReturnType<TeammateDirectory['list']>>['agents'] = [];
       const unavailableDevices: Awaited<

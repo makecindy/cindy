@@ -1110,6 +1110,42 @@ describe('WechatIM host boundary', () => {
     expect(unavailable).toContain('回复“允许”执行一次');
   });
 
+  it.each(['拒绝', '取消', 'deny', 'no', 'N'])('dismisses the plan instead of revising it when the peer replies %s', (text) => {
+    expect(__testing.parseWechatInteractionReply({ kind: 'plan_review', requestId: 'plan', plan: 'Plan' }, text)).toEqual({
+      kind: 'plan_review', behavior: 'deny', reason: 'wechat_user_denied', dismissed: true,
+    });
+    expect(__testing.parseWechatInteractionReply({ kind: 'permission', requestId: 'tool', toolName: 'Bash', input: {} }, text)).toEqual({
+      kind: 'permission', behavior: 'deny', reason: 'wechat_user_denied',
+    });
+  });
+
+  it.each(['timeout', 'User denied', '再加一步测试'])('asks again instead of settling the plan when the peer replies %s', (text) => {
+    expect(__testing.parseWechatInteractionReply({ kind: 'plan_review', requestId: 'plan', plan: 'Plan' }, text)).toBeNull();
+  });
+
+  it.each(['timeout', 'send-failed', 'replaced'] as const)('dismisses an unanswered plan after %s', async (arm) => {
+    const im = new WechatIM(deps());
+    const send = vi.spyOn(im, 'sendText').mockResolvedValue({ messageId: 'prompt' });
+    if (arm === 'send-failed') send.mockRejectedValueOnce(new Error('socket hang up'));
+    vi.useFakeTimers();
+    try {
+      const pending = im.handleTextInteraction('peer-1', { kind: 'plan_review', requestId: 'plan', plan: 'Plan' }, { timeoutMs: 1_000 });
+      if (arm === 'timeout') await vi.advanceTimersByTimeAsync(1_000);
+      if (arm === 'replaced') {
+        const next = im.handleTextInteraction('peer-1', { kind: 'permission', requestId: 'tool', toolName: 'Bash', input: {} }, { timeoutMs: 1_000 });
+        await vi.advanceTimersByTimeAsync(1_000);
+        await expect(next).resolves.toEqual({ kind: 'permission', behavior: 'deny', reason: 'wechat_interaction_timeout' });
+      }
+      await expect(pending).resolves.toEqual({
+        kind: 'plan_review',
+        behavior: 'deny',
+        reason: { timeout: 'wechat_interaction_timeout', 'send-failed': 'wechat_interaction_send_failed',
+          replaced: 'replaced_by_new_request' }[arm],
+        dismissed: true,
+      });
+    } finally { vi.useRealTimers(); await im.dispose(); }
+  });
+
   it('cancels only the matching one-shot interaction when its central route closes', async () => {
     const im = new WechatIM(deps());
     vi.spyOn(im, 'sendText').mockResolvedValue({ messageId: 'interaction-prompt' });
@@ -1152,6 +1188,69 @@ describe('WechatIM host boundary', () => {
       kind: 'permission',
       behavior: 'deny',
       reason: 'wechat_interaction_send_failed',
+    });
+  });
+
+  describe('plans longer than one WeChat message', () => {
+    const planRequest = (size: number) => ({
+      kind: 'plan_review' as const,
+      requestId: 'long-plan',
+      plan: Array.from({ length: size }, (_, index) => String.fromCodePoint(0x4e00 + (index % 5_000))).join(''),
+    });
+    const approve = { kind: 'plan_review' as const, behavior: 'allow' as const };
+
+    it.each([
+      [3_000, 1],
+      [3_600, 2],
+      [9_000, 2],
+    ])('sends a %i-character plan in %i part(s) and waits for the reply', async (size, parts) => {
+      const im = new WechatIM(deps());
+      const sent: string[] = [];
+      vi.spyOn(im, 'sendText').mockImplementation(async (_userId, text) => {
+        if (Array.from(text).length > 3_500) throw new Error('PROTOCOL_ERROR');
+        sent.push(text);
+        return { messageId: `part-${sent.length}` };
+      });
+      const request = planRequest(size);
+      const pending = im.handleTextInteraction('peer-1', request, { timeoutMs: 60_000 });
+      await vi.waitFor(() => expect(sent).toHaveLength(parts));
+
+      expect(sent.join('')).toContain(request.plan.slice(0, 6_000));
+      expect(sent.at(-1)).toContain('回复“');
+      expect(im.cancelTextInteraction('peer-1', request.requestId, approve)).toBe(true);
+      await expect(pending).resolves.toEqual(approve);
+    });
+
+    it.each(['sent', 'failed'])('keeps an answer given before a part is %s and sends no more parts', async (outcome) => {
+      const im = new WechatIM(deps());
+      const request = planRequest(6_000);
+      const answer = () => im.cancelTextInteraction('peer-1', request.requestId, approve);
+      const send = vi.spyOn(im, 'sendText').mockImplementation(async () => {
+        if (outcome === 'sent') answer();
+        else if (send.mock.calls.length === 2) {
+          answer();
+          throw new Error('socket hang up');
+        }
+        return { messageId: 'part' };
+      });
+
+      await expect(im.handleTextInteraction('peer-1', request, { timeoutMs: 60_000 })).resolves.toEqual(approve);
+      expect(send).toHaveBeenCalledTimes(outcome === 'sent' ? 1 : 2);
+    });
+
+    it('ends the review when a later part cannot be sent', async () => {
+      const im = new WechatIM(deps());
+      vi.spyOn(im, 'sendText')
+        .mockResolvedValueOnce({ messageId: 'part-1' })
+        .mockRejectedValue(new Error('socket hang up'));
+      const request = planRequest(6_000);
+
+      await expect(im.handleTextInteraction('peer-1', request, { timeoutMs: 60_000 })).resolves.toMatchObject({
+        kind: 'plan_review',
+        behavior: 'deny',
+        reason: 'wechat_interaction_send_failed',
+      });
+      expect(im.cancelTextInteraction('peer-1', request.requestId, approve)).toBe(false);
     });
   });
 
@@ -1663,6 +1762,96 @@ describe('WechatIM host boundary', () => {
       expect(mediaMocks.removeReleasedWechatFiles).toHaveBeenCalledWith(released),
     );
     await vi.waitFor(() => expect(im.getState().phase).toBe('connected'));
+
+    await im.dispose();
+  });
+
+  it('broadcasts cancel state via instanceScope after the original authorize scope aborts, stays silent when instanceScope loses authority, and suppresses terminal broadcast on re-authorize', async () => {
+    const broadcasts: Array<{ phase: string }> = [];
+    let instanceLive = true;
+    const instanceAbort = new AbortController();
+    const makeScope = (
+      signal: AbortSignal,
+      checkLive: () => boolean,
+      bot = 'personal',
+    ): import('../../domesticImOwnershipCore').DomesticImScope => ({
+      owner: 'owner-1',
+      platform: 'wechat',
+      bot,
+      profileHoldGeneration: 0,
+      signal,
+      assertCurrent() {
+        if (!checkLive() || signal.aborted) throw new Error('SCOPE_CLOSED');
+      },
+      assertDelivery() {
+        if (!checkLive() || signal.aborted) throw new Error('SCOPE_CLOSED');
+      },
+      forBot: nextBot => makeScope(signal, checkLive, nextBot),
+    });
+    const instanceScope = makeScope(instanceAbort.signal, () => instanceLive);
+    const testHost = host();
+    testHost.ipc.broadcast = vi.fn((channel: string, payload: unknown) => {
+      if (channel === 'wechatBot:state-changed') {
+        broadcasts.push(payload as { phase: string });
+      }
+    });
+    const waitingTransport = (): WechatTransport => ({
+      beginAuthorization: vi.fn(async () => ({
+        id: 'challenge-1',
+        qrCodeUrl: 'https://ilinkai.weixin.qq.com/qr/challenge-1',
+        createdAt: 1,
+      })),
+      waitAuthorization: vi.fn((_challenge, signal) => new Promise((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(new WechatIlinkError('ABORTED', 'aborted', true)), { once: true });
+      })),
+    } as unknown as WechatTransport);
+
+    const db = fakeDb();
+    const im = new WechatIM({
+      ...deps({
+        host: testHost,
+        getDbClient: () => db,
+        createTransport: vi.fn(() => waitingTransport()),
+      }),
+      instanceScope,
+    });
+
+    const authAbort1 = new AbortController();
+    let authScopeLive1 = true;
+    await im.authorize(authAbort1.signal, {
+      scope: makeScope(authAbort1.signal, () => authScopeLive1),
+      openUrl: async () => undefined,
+    });
+    await vi.waitFor(() => expect(im.getState().phase).toBe('waiting_confirmation'));
+
+    broadcasts.length = 0;
+    authScopeLive1 = false;
+    authAbort1.abort();
+    expect(im.getState().phase).toBe('disconnected');
+    expect(broadcasts.map(b => b.phase)).toEqual(['disconnected']);
+
+    const authAbort2 = new AbortController();
+    await im.authorize(authAbort2.signal, {
+      scope: makeScope(authAbort2.signal, () => true),
+      openUrl: async () => undefined,
+    });
+    await vi.waitFor(() => expect(im.getState().phase).toBe('waiting_confirmation'));
+
+    broadcasts.length = 0;
+    const authAbort3 = new AbortController();
+    await im.authorize(authAbort3.signal, {
+      scope: makeScope(authAbort3.signal, () => true),
+      openUrl: async () => undefined,
+    });
+    await vi.waitFor(() => expect(im.getState().phase).toBe('waiting_confirmation'));
+    expect(broadcasts.map(b => b.phase)).toEqual(['authorizing', 'waiting_confirmation']);
+
+    broadcasts.length = 0;
+    instanceLive = false;
+    instanceAbort.abort();
+    im.cancelAuthorization();
+    expect(im.getState().phase).toBe('disconnected');
+    expect(broadcasts).toEqual([]);
 
     await im.dispose();
   });

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import path from 'node:path';
 import { GitRunError, gitChildEnv, runGit } from './gitRunner.js';
-import { parseMergeTreeConflictFiles } from '../worktree/branchSync.js';
+import { MERGE_TREE_ARGS, parseMergeTreeConflictFiles } from '../worktree/branchSync.js';
 import { isSafeAutomaticRebase } from '../worktree/rebaseSafety.js';
 import type { ReviewPushConfirmForce, ReviewScope, ReviewStatus } from './types.js';
 
@@ -249,7 +249,7 @@ async function preflightMergeTreeForPush(
 ): Promise<{ conflict: boolean; conflictFiles: string[] }> {
   try {
     await runGit(
-      ['merge-tree', '--write-tree', '--name-only', '--no-messages', localRef, trackingRef],
+      [...MERGE_TREE_ARGS, localRef, trackingRef],
       { cwd: repoRoot, timeoutMs: 10_000 },
     );
     return { conflict: false, conflictFiles: [] };
@@ -281,7 +281,7 @@ async function fetchTrackingBranchForPush(
         target.remote,
         `+refs/heads/${target.remoteBranch}:${target.trackingRef}`,
       ],
-      { cwd: repoRoot, timeoutMs: 60_000, maxStdoutBytes: GIT_WRITE_MAX_STDOUT_BYTES },
+      { cwd: repoRoot, timeoutMs: 60_000, maxStdoutBytes: GIT_WRITE_MAX_STDOUT_BYTES, settleAfterExit: true },
     );
     return true;
   } catch {
