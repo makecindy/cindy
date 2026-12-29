@@ -182,9 +182,9 @@ mountPage({
           name={ctx.data.usage === 'balance' ? 'DeepSeek Harness' : 'Antigravity'}
           deviceId={ctx.data.usage === 'remote' ? 'quota-host' : null} sessionId="fixture-session" running={false} />}
         <ContextCapacityRing
-          reportedOnly={Boolean(ctx.data.usage)}
+          reportedOnly={Boolean(ctx.data.usage || ctx.data.pluginCompaction)}
           sessionId="fixture-session"
-          providerId="xd"
+          providerId={ctx.data.pluginCompaction ? 'acp-plugin:example:cli' : 'xd'}
           agentDeviceId={ctx.data.shared ? 'share:team' : undefined}
           providers={ctx.data.shared ? { providers: [{
             id: 'xd', name: 'Shared', source: 'user', agents: ['codex', 'claude-code'], auth: { method: 'apiKey' }, routing: {},
@@ -196,10 +196,16 @@ mountPage({
               contextWindowOverride: 536_000, contextWindowVerified: true, efforts: [], defaultEffort: null,
             }] },
           }] } : undefined}
-          model={ctx.data.unknown ? 'unknown' : ctx.data.claude ? 'claude-opus-4-6' : 'fixture-model'}
+          model={ctx.data.pluginCompaction ? 'fixture-1m-model' : ctx.data.unknown ? 'unknown' : ctx.data.claude ? 'claude-opus-4-6' : 'fixture-model'}
           vendorKey={ctx.data.codex ? 'codex' : 'cc'}
-          contextTokens={ctx.data.received ? 120_000 : ctx.data.shared ? 64_320 : ctx.data.claude ? 160_000 : ctx.data.high ? 250_240 : 32_640}
-          sdkContextWindow={ctx.data.received || ctx.data.usage === 'missing' ? 0 : ctx.data.shared ? 509_200 : ctx.data.claude ? 400_000 : 272_000}
+          contextTokens={ctx.data.pluginCompaction ? 480_000 : ctx.data.received ? 120_000 : ctx.data.shared ? 64_320 : ctx.data.claude ? 160_000 : ctx.data.high ? 250_240 : 32_640}
+          sdkContextWindow={ctx.data.pluginCompaction ? 1_048_576 : ctx.data.received || ctx.data.usage === 'missing' ? 0 : ctx.data.shared ? 509_200 : ctx.data.claude ? 400_000 : 272_000}
+          autoCompactThreshold={ctx.data.pluginCompaction === 'reported' ? 524_288 : undefined}
+          observedAutoCompactThreshold={
+            ctx.data.pluginCompaction === 'observed'
+              ? { tokens: 524_288, contextWindow: 1_048_576, model: 'fixture-1m-model' }
+              : undefined
+          }
           disabled={ctx.data.readOnly === true}
           onCompact={!ctx.data.usage && !ctx.data.codex && !ctx.data.readOnly ? forbid('compact') : undefined}
         />

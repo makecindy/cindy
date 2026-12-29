@@ -3563,7 +3563,17 @@ describe('makerChatStore text delta batching', () => {
     });
     const after = makerChatStore.getSnapshot(SESSION_ID);
     expect(after.messages.at(-1)?.systemCardType).toBe('compact');
-    expect(after.agentStatus).toEqual(before.agentStatus);
+    expect(after.agentStatus).toEqual({
+      ...before.agentStatus,
+      ...(data.trigger === 'manual'
+        ? {}
+        : {
+            observedAutoCompactThreshold: {
+              tokens: data.preTokens ?? 486_723,
+              contextWindow: before.agentStatus.contextWindow,
+            },
+          }),
+    });
     expect(after.contextReadingRevision).toBe(before.contextReadingRevision);
   });
 
