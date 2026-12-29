@@ -9,7 +9,6 @@ import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import { useInCompanionSplitPane, useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
 import { useProjectInfo } from './hooks/useProjectInfo';
 import { SessionProjectSettingsDialog } from './sidebar/SessionProjectMenuButton';
-import { acquireQueueEditLock, releaseQueueEditLock, type QueueEditLockOwner } from '@/components/new-chat/pendingQueueLocks';
 import { getLiveErrorMessageClientId, type ChatMessage } from '@/lib/makerChatStore';
 import { usePendingToolRoute } from '@/lib/toolFailureRecovery';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
@@ -316,7 +315,7 @@ import { DiffPanelContainer } from '@/components/diff-panel/DiffPanelShell';
 import { ChatDisplaySnapshotProvider } from '@/components/chat/ChatDisplaySnapshotContext';
 import { useCCAgentChat, useLiveChatHeavySnapshot, useLiveSessionTelemetry } from '@/hooks/useCCAgentChat';
 import { ackErrorAlertHandled } from '@/lib/errorAlertAck';
-import { cleanupRemovedCachedImage, useAttachments } from '@/hooks/useAttachments';
+import { useAttachments } from '@/hooks/useAttachments';
 import { useCCSessionActions, useCCSessionById } from '@/hooks/useCCSessions';
 import { SessionContentHeaderRegistration } from './SessionContentHeader';
 import { LinkedSideChatOrigin } from './LinkedSideChatOrigin';
@@ -470,13 +469,21 @@ import { RICH_ANSWER_CALL_CHANNEL, type RichPluginCallResult } from '@cindy/make
 import type { AttachedFile, ComposerBotMention, MentionedResource } from '@/lib/fileTypes';
 import { serializeAttachedFiles } from '@/lib/messageAttachmentPayload';
 import { startReviewOnDevice } from '@/lib/startReviewOnDevice';
-import { cleanupStagedChatAttachmentFiles } from '@/lib/chatAttachmentStageCleanup';
 import {
   isQueueComposerEditCurrent,
   queueMessageToComposerEditDraft,
   rebaseQueueComposerEditContentAfterSlashCommandRewrite,
   type QueueComposerEditState,
 } from '@/lib/queueComposerEdit';
+import {
+  beginQueueComposerEditSession,
+  completeQueueComposerEditSession,
+  discardQueueComposerEditSession,
+  getQueueComposerEdit,
+  isQueueComposerEditSaving,
+  setQueueComposerEditSaving,
+  subscribeQueueComposerEdit,
+} from '@/lib/queueComposerEditStore';
 import type { SerializedComposerContent } from '@/components/new-chat/composerContentSerialization';
 import { parseUserContent, type PastedTextRange, type SlashCommandRange } from '@/lib/imageRef';
 import { createLogger } from '@/lib/logger';
@@ -514,7 +521,6 @@ import {
 } from '@/state/pendingFirstMessage';
 import {
   clearDraftAndNotify as clearComposerDraftAndNotify,
-  discardDraft as discardComposerDraft,
   flushDraft as flushComposerDraft,
   getDraft as getComposerDraft,
   saveDraft as saveComposerDraft,
@@ -1683,18 +1689,24 @@ function CCAgentSessionContent({
   const projectInfo = useProjectInfo(session?.deviceLinkDeviceId ?? null);
   const [projectSettingsOpen, setProjectSettingsOpen] = useState(false);
 
-  const [queueComposerEdit, setQueueComposerEdit] = useState<QueueComposerEditState | null>(null);
-  const activeQueueComposerEdit =
-    queueComposerEdit?.sessionId === sessionId ? queueComposerEdit : null;
-  const queueComposerEditRef = useRef(queueComposerEdit);
-  queueComposerEditRef.current = queueComposerEdit;
+  const subscribeCurrentQueueComposerEdit = useCallback(
+    (listener: () => void) => subscribeQueueComposerEdit(sessionId, listener),
+    [sessionId],
+  );
+  const getCurrentQueueComposerEdit = useCallback(
+    () => getQueueComposerEdit(sessionId),
+    [sessionId],
+  );
+  const activeQueueComposerEdit = useSyncExternalStore(
+    subscribeCurrentQueueComposerEdit,
+    getCurrentQueueComposerEdit,
+    getCurrentQueueComposerEdit,
+  );
+  const queueComposerEditRef = useRef(activeQueueComposerEdit);
+  queueComposerEditRef.current = activeQueueComposerEdit;
   const currentSessionIdRef = useRef(sessionId);
   currentSessionIdRef.current = sessionId;
   const queueComposerEditSavingRef = useRef(false);
-  const queueComposerEditCleanupRef = useRef<{
-    edit: QueueComposerEditState;
-    files: readonly AttachedFile[];
-  } | null>(null);
   const composerDraftKey = activeQueueComposerEdit?.draftKey ?? draftKeyProp ?? sessionId;
   const { mode: authMode, user: authUser, dataOwnerId, dataOwnerGeneration, deviceId: selfDeviceId } = useAuth();
   useEffect(() => {
@@ -1702,8 +1714,6 @@ function CCAgentSessionContent({
     return watchRemoteComposerDraft(remoteDeviceId, sessionId);
   }, [remoteDeviceId, sessionId, activeQueueComposerEdit, draftKeyProp, viewVisible, dataOwnerGeneration]);
   const attachmentState = useAttachments(confirmedSessionId ?? sidebarTargetSessionId ?? sessionId, composerDraftKey);
-  const queueComposerEditAttachmentsRef = useRef<readonly AttachedFile[]>([]);
-  queueComposerEditAttachmentsRef.current = attachmentState.attachments;
   const isCurrentQueueComposerEdit = useCallback(
     (edit: QueueComposerEditState) =>
       isQueueComposerEditCurrent(queueComposerEditRef.current, currentSessionIdRef.current, edit),
@@ -2079,98 +2089,61 @@ function CCAgentSessionContent({
     viewVisible && session?.id === sessionId && historyLoaded ? sessionId ?? null : null,
     ownsWindowRoute && !isCompactRail && !isOrcaMode,
   );
-  const clearQueueComposerEditDraft = useCallback(
-    (edit: NonNullable<typeof queueComposerEdit>, files: readonly AttachedFile[]) => {
-      const originalIds = new Set(edit.originalAttachmentIds);
-      const addedFiles = files.filter((file) => !originalIds.has(file.id));
-      for (const file of addedFiles) cleanupRemovedCachedImage(file);
-      cleanupStagedChatAttachmentFiles(addedFiles);
-      discardComposerDraft(edit.draftKey);
-    },
-    [],
-  );
-  const clearQueueComposerEditDraftWithFiles = useCallback(
-    (edit: QueueComposerEditState, files: readonly AttachedFile[]) => {
-      const filesById = new Map(files.map((file) => [file.id, file]));
-      for (const file of getComposerDraft(edit.draftKey)?.attachments ?? []) {
-        filesById.set(file.id, file);
-      }
-      clearQueueComposerEditDraft(edit, [...filesById.values()]);
-    },
-    [clearQueueComposerEditDraft],
-  );
-
-  const queueEditLockOwnerRef = useRef<QueueEditLockOwner | null>(null);
   const beginQueueComposerEdit = useCallback(
     (entry: QueuedMessage) => {
       if (!sessionId || activeQueueComposerEdit) return;
-      queueEditLockOwnerRef.current = acquireQueueEditLock(queueEditLockOwnerRef.current, entry.clientId, setQueueEditLock);
       const prepared = queueMessageToComposerEditDraft(sessionId, entry);
-      const nextEdit = {
+      const nextEdit: QueueComposerEditState = {
         sessionId,
         clientId: entry.clientId,
         draftKey: prepared.draftKey,
         originalAttachmentIds: prepared.originalAttachmentIds,
       };
       saveComposerDraft(prepared.draftKey, prepared.draft);
+      if (
+        !beginQueueComposerEditSession(
+          nextEdit,
+          () => setQueueEditLock(entry.clientId, true),
+          () => setQueueEditLock(entry.clientId, false),
+        )
+      ) {
+        return;
+      }
       queueComposerEditRef.current = nextEdit;
-      setQueueComposerEdit(nextEdit);
     },
     [activeQueueComposerEdit, sessionId, setQueueEditLock],
   );
 
   const cancelQueueComposerEdit = useCallback(() => {
-    if (queueComposerEditSavingRef.current) return;
     const edit = activeQueueComposerEdit;
     if (!edit || !isCurrentQueueComposerEdit(edit)) return;
-    clearQueueComposerEditDraft(edit, attachmentState.attachments);
+    if (queueComposerEditSavingRef.current || isQueueComposerEditSaving(edit)) return;
+    if (
+      !discardQueueComposerEditSession(edit.sessionId, {
+        expectedEdit: edit,
+        extraFiles: attachmentState.attachments,
+        releaseLock: true,
+      })
+    ) {
+      return;
+    }
     attachmentState.clearFiles();
     queueComposerEditRef.current = null;
-    setQueueComposerEdit(null);
   }, [
     activeQueueComposerEdit,
     attachmentState,
-    clearQueueComposerEditDraft,
     isCurrentQueueComposerEdit,
   ]);
 
   useEffect(() => {
-    return () => {
-      const edit = queueComposerEditRef.current;
-      if (!edit || edit.sessionId !== sessionId) return;
-      const files = [...queueComposerEditAttachmentsRef.current];
-      if (queueComposerEditSavingRef.current) {
-        queueComposerEditCleanupRef.current = { edit, files };
-        return;
-      }
-      clearQueueComposerEditDraftWithFiles(edit, files);
-      queueComposerEditRef.current = null;
-    };
-  }, [clearQueueComposerEditDraftWithFiles, sessionId]);
-
-  useEffect(() => {
-    if (queueComposerEdit && queueComposerEdit.sessionId !== sessionId) {
-      setQueueComposerEdit(null);
-    }
-  }, [queueComposerEdit, sessionId]);
-
-  useEffect(() => {
     if (
       activeQueueComposerEdit &&
+      confirmedSessionId === activeQueueComposerEdit.sessionId &&
       !pendingQueue.some((entry) => entry.clientId === activeQueueComposerEdit.clientId)
     ) {
       cancelQueueComposerEdit();
     }
-  }, [activeQueueComposerEdit, cancelQueueComposerEdit, pendingQueue]);
-
-  useEffect(() => {
-    const clientId = activeQueueComposerEdit?.clientId;
-    if (!clientId) return;
-    queueEditLockOwnerRef.current = acquireQueueEditLock(queueEditLockOwnerRef.current, clientId, setQueueEditLock);
-    return () => {
-      queueEditLockOwnerRef.current = releaseQueueEditLock(queueEditLockOwnerRef.current, clientId);
-    };
-  }, [activeQueueComposerEdit?.clientId, setQueueEditLock]);
+  }, [activeQueueComposerEdit, cancelQueueComposerEdit, confirmedSessionId, pendingQueue]);
 
   const remoteMakeCards = useSessionResourceCards({
     deviceId: session?.source === 'cindy-make' && session.status === 'active' && !session.clearedAt
@@ -4828,7 +4801,15 @@ function CCAgentSessionContent({
   const submitQueueComposerEdit = useCallback(
     async (clientId: string, content: SerializedComposerContent, files: AttachedFile[]) => {
       const edit = activeQueueComposerEdit;
-      if (!edit || edit.clientId !== clientId || queueComposerEditSavingRef.current) return false;
+      if (
+        !edit ||
+        edit.clientId !== clientId ||
+        queueComposerEditSavingRef.current ||
+        isQueueComposerEditSaving(edit)
+      ) {
+        return false;
+      }
+      setQueueComposerEditSaving(edit, true);
       queueComposerEditSavingRef.current = true;
       let rowDisappeared = false;
       let updateSucceeded = false;
@@ -4862,29 +4843,26 @@ function CCAgentSessionContent({
         }
         updateSucceeded = true;
         clearComposerDraftAndNotify(edit.draftKey, { reason: 'sent' });
+        completeQueueComposerEditSession(edit);
         if (!isCurrentQueueComposerEdit(edit)) return true;
         attachmentState.clearFiles();
         queueComposerEditRef.current = null;
-        setQueueComposerEdit(null);
         return true;
       } finally {
         queueComposerEditSavingRef.current = false;
-        const pendingCleanup =
-          queueComposerEditCleanupRef.current?.edit.draftKey === edit.draftKey
-            ? queueComposerEditCleanupRef.current
-            : null;
-        if (pendingCleanup) queueComposerEditCleanupRef.current = null;
-        if (!updateSucceeded && pendingCleanup) {
-          queueMicrotask(() =>
-            clearQueueComposerEditDraftWithFiles(edit, [...pendingCleanup.files, ...files]),
-          );
-        } else if (rowDisappeared && !pendingCleanup) {
+        setQueueComposerEditSaving(edit, false);
+        if (!updateSucceeded && rowDisappeared) {
           queueMicrotask(() => {
             if (isCurrentQueueComposerEdit(edit)) {
               cancelQueueComposerEdit();
               return;
             }
-            clearQueueComposerEditDraftWithFiles(edit, files);
+            discardQueueComposerEditSession(edit.sessionId, {
+              expectedEdit: edit,
+              extraFiles: files,
+              releaseLock: true,
+              ignoreSaving: true,
+            });
           });
         }
       }
@@ -4895,7 +4873,6 @@ function CCAgentSessionContent({
       activeQueueComposerEdit,
       attachmentState,
       cancelQueueComposerEdit,
-      clearQueueComposerEditDraftWithFiles,
       isCurrentQueueComposerEdit,
       maybeDispatchDesktopSlashCommand,
       updateQueueItemContent,

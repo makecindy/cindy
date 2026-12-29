@@ -536,6 +536,10 @@ import {
 } from '@/lib/issueConfirmDraftStore';
 import { clearUserMessageEditDrafts } from '@/lib/userMessageEditDrafts';
 import {
+  discardQueueComposerEditSession,
+  reconcileQueueComposerEditWithProjection,
+} from '@/lib/queueComposerEditStore';
+import {
   canStartComposerSteer,
   canStartQueuedSteer,
   deriveErrorRetryText,
@@ -3621,6 +3625,7 @@ function _purgeSession(
   if (!opts?.keepWindowCards) {
     windowSystemCards.delete(sessionId);
     clearUserMessageEditDrafts(sessionId);
+    discardQueueComposerEditSession(sessionId, { ignoreSaving: true, releaseLock: true });
   }
   localHistoryClears.delete(sessionId);
   discardPendingTextDelta(sessionId);
@@ -5729,6 +5734,13 @@ function applyInputProjection(
   syncProjectedSteerImageNames(projection.sessionId, projectedState);
   if (projectedState?.error && projectedState.errorPersistId) {
     loadActivePersistedErrorRow(projection.sessionId, projectedState.errorPersistId);
+  }
+  if (projectedState) {
+    reconcileQueueComposerEditWithProjection(
+      projection.sessionId,
+      projectedState.pendingQueue,
+      projectedState.queueEditLocks,
+    );
   }
   logAutoResumeHandoffBanner(projection.sessionId, beforeProjection, sessions.get(projection.sessionId));
   if (deferredPersistFromProjection.payload) {

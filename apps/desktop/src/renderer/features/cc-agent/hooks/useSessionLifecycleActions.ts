@@ -16,6 +16,7 @@ import * as sessionService from '@/lib/sessionService';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { clearSessionScroll, invalidateSessionScrollBookmark, sessionScrollKey } from '@/lib/sessionScrollStore';
 import { discardDraft as discardComposerDraft } from '@/lib/composerDraftStore';
+import { discardQueueComposerEditSession } from '@/lib/queueComposerEditStore';
 import { cleanupSessionLayoutPrefs } from '@/lib/sessionLayoutPrefs';
 import { sessionsStore, type SessionStatusTransitionToken } from '@/lib/sessionsStore';
 import { useCCSessions } from '@/hooks/useCCSessions';
@@ -305,6 +306,7 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
       const isOtherDeviceChat = action === 'archive' && rowTarget?.kind === 'local' &&
         getStickySessionDeviceId(sessionId) !== undefined;
       if ((!rowTarget || !isDeviceLinkSession) && !isOtherDeviceChat) makerChatStore.purgeSession(sessionId);
+      discardQueueComposerEditSession(sessionId, { ignoreSaving: true, releaseLock: true });
       if (action === 'archive') {
         invalidateSessionScrollBookmark(sessionId, deviceId);
       } else {

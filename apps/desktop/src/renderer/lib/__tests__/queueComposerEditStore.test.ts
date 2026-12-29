@@ -1,0 +1,170 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import {
+  getDraft,
+  plainTextToTiptapDoc,
+  saveDraft,
+  setComposerDraftOwner,
+} from '@/lib/composerDraftStore';
+import type { AttachedFile } from '@/lib/fileTypes';
+import {
+  queueComposerEditDraftKey,
+  type QueueComposerEditState,
+} from '@/lib/queueComposerEdit';
+import {
+  beginQueueComposerEditSession,
+  completeQueueComposerEditSession,
+  discardQueueComposerEditSession,
+  getQueueComposerEdit,
+  isQueueComposerEditSaving,
+  reconcileQueueComposerEditWithProjection,
+  setQueueComposerEditSaving,
+  subscribeQueueComposerEdit,
+} from '@/lib/queueComposerEditStore';
+
+const cleanupCachedImages = vi.fn(async () => undefined);
+const cleanupStagedChatAttachments = vi.fn(async () => undefined);
+
+function makeFile(overrides: Partial<AttachedFile> & { id: string }): AttachedFile {
+  return {
+    name: `${overrides.id}.png`,
+    path: `/tmp/${overrides.id}.bin`,
+    ext: '.png',
+    size: 100,
+    category: 'image',
+    mimeType: 'image/png',
+    url: `xdt-image://session/${overrides.id}.png`,
+    ...overrides,
+  };
+}
+
+function makeEdit(sessionId: string, clientId: string, originalAttachmentIds: string[] = []): QueueComposerEditState {
+  return {
+    sessionId,
+    clientId,
+    draftKey: queueComposerEditDraftKey(sessionId, clientId),
+    originalAttachmentIds,
+  };
+}
+
+beforeEach(() => {
+  cleanupCachedImages.mockClear();
+  cleanupStagedChatAttachments.mockClear();
+  vi.stubGlobal('electronAPI', {
+    cleanupCachedImages,
+    cleanupStagedChatAttachments,
+  });
+  setDataOwnerGeneration('owner-a', 1);
+  setComposerDraftOwner('owner-a');
+});
+
+afterEach(() => {
+  window.dispatchEvent(new Event('pagehide'));
+  setDataOwnerGeneration(null, 0);
+  setComposerDraftOwner(null);
+  vi.unstubAllGlobals();
+  window.localStorage.clear();
+});
+
+describe('queueComposerEditStore', () => {
+  it('isolates paused edits across sessions and releases locks at most once', () => {
+    const editA = makeEdit('sess-a', 'q-a', ['orig-a']);
+    const editB = makeEdit('sess-b', 'q-b');
+    const acquireA = vi.fn();
+    const releaseA = vi.fn();
+    const acquireB = vi.fn();
+    const releaseB = vi.fn();
+    const listenerA = vi.fn();
+    const listenerB = vi.fn();
+
+    const offA = subscribeQueueComposerEdit('sess-a', listenerA);
+    const offB = subscribeQueueComposerEdit('sess-b', listenerB);
+
+    expect(beginQueueComposerEditSession(editA, acquireA, releaseA)).toBe(true);
+    expect(beginQueueComposerEditSession(editB, acquireB, releaseB)).toBe(true);
+    expect(acquireA).toHaveBeenCalledTimes(1);
+    expect(acquireB).toHaveBeenCalledTimes(1);
+    expect(getQueueComposerEdit('sess-a')).toEqual(editA);
+    expect(getQueueComposerEdit('sess-b')).toEqual(editB);
+
+    completeQueueComposerEditSession(editA);
+    completeQueueComposerEditSession(editA);
+    expect(releaseA).toHaveBeenCalledTimes(1);
+    expect(getQueueComposerEdit('sess-a')).toBeNull();
+    expect(getQueueComposerEdit('sess-b')).toEqual(editB);
+    expect(releaseB).not.toHaveBeenCalled();
+
+    discardQueueComposerEditSession('sess-b');
+    expect(releaseB).toHaveBeenCalledTimes(1);
+    expect(getQueueComposerEdit('sess-b')).toBeNull();
+
+    offA();
+    offB();
+  });
+
+  it('protects an in-flight save from cancel and projection reconciliation until saving completes', () => {
+    const edit = makeEdit('sess-save', 'q-1', ['orig']);
+    const release = vi.fn();
+    const orig = makeFile({ id: 'orig', cacheUrlShared: true, stagedPathShared: true });
+    const added = makeFile({ id: 'added' });
+    saveDraft(edit.draftKey, {
+      text: plainTextToTiptapDoc('updated'),
+      attachments: [orig, added],
+    });
+    beginQueueComposerEditSession(edit, vi.fn(), release);
+
+    expect(setQueueComposerEditSaving(edit, true)).toBe(true);
+    expect(isQueueComposerEditSaving(edit)).toBe(true);
+    expect(discardQueueComposerEditSession('sess-save', { expectedEdit: edit })).toBe(false);
+    reconcileQueueComposerEditWithProjection('sess-save', [], []);
+    expect(getQueueComposerEdit('sess-save')).toEqual(edit);
+    expect(release).not.toHaveBeenCalled();
+
+    expect(setQueueComposerEditSaving(edit, false)).toBe(true);
+    reconcileQueueComposerEditWithProjection('sess-save', [], ['q-1']);
+    expect(getQueueComposerEdit('sess-save')).toBeNull();
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(getDraft(edit.draftKey)).toBeUndefined();
+    expect(cleanupCachedImages).toHaveBeenCalledWith([added.url]);
+    expect(cleanupStagedChatAttachments).toHaveBeenCalledWith([added.path]);
+  });
+
+  it('clears paused edits and cleans up added attachments on data owner change without leaking to the next owner', () => {
+    const edit = makeEdit('sess-owner', 'q-owner', ['orig']);
+    const release = vi.fn();
+    const added = makeFile({ id: 'added-owner' });
+    saveDraft(edit.draftKey, {
+      text: plainTextToTiptapDoc('draft'),
+      attachments: [makeFile({ id: 'orig' }), added],
+    });
+    beginQueueComposerEditSession(edit, vi.fn(), release);
+
+    setDataOwnerGeneration('owner-b', 2);
+    setComposerDraftOwner('owner-b');
+
+    expect(getQueueComposerEdit('sess-owner')).toBeNull();
+    expect(release).not.toHaveBeenCalled();
+    expect(cleanupCachedImages).toHaveBeenCalledWith([added.url]);
+    expect(cleanupStagedChatAttachments).toHaveBeenCalledWith([added.path]);
+  });
+
+  it('releases all held edit locks and cleans up added files on pagehide', () => {
+    const edit = makeEdit('sess-unload', 'q-unload', ['orig']);
+    const release = vi.fn();
+    const added = makeFile({ id: 'added-unload' });
+    saveDraft(edit.draftKey, {
+      text: plainTextToTiptapDoc('draft'),
+      attachments: [makeFile({ id: 'orig' }), added],
+    });
+    beginQueueComposerEditSession(edit, vi.fn(), release);
+
+    window.dispatchEvent(new Event('pagehide'));
+
+    expect(getQueueComposerEdit('sess-unload')).toBeNull();
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(getDraft(edit.draftKey)).toBeUndefined();
+    expect(cleanupCachedImages).toHaveBeenCalledWith([added.url]);
+    expect(cleanupStagedChatAttachments).toHaveBeenCalledWith([added.path]);
+  });
+});

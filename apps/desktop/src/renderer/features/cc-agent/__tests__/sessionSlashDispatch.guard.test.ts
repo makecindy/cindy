@@ -407,7 +407,11 @@ it('waits for a cold skill before saving a queue edit and rebases its metadata',
   const update = vi.fn(async () => true);
   Object.assign(h.environment, {
     activeQueueComposerEdit: { clientId: 'queued', sessionId: 'cold', draftKey: 'draft' },
-    queueComposerEditSavingRef: { current: false }, queueComposerEditCleanupRef: { current: null },
+    queueComposerEditSavingRef: { current: false },
+    isQueueComposerEditSaving: () => false,
+    setQueueComposerEditSaving: vi.fn(() => true),
+    completeQueueComposerEditSession: vi.fn(),
+    discardQueueComposerEditSession: vi.fn(),
     rebaseQueueComposerEditContentAfterSlashCommandRewrite, updateQueueItemContent: update,
     clearComposerDraftAndNotify: vi.fn(), isCurrentQueueComposerEdit: () => false,
     hasComposerVoiceDictation: () => false,
