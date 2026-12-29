@@ -45,7 +45,6 @@ internal object FileSaveSupport {
     val name = fileName?.trim().orEmpty()
     val dot = name.lastIndexOf('.')
     if (dot <= 0 || dot == name.length - 1) return FALLBACK_MIME
-    // Match the document provider, which lowercases the extension with the default locale.
     val extension = name.substring(dot + 1).lowercase(Locale.getDefault())
     return normalizeMimeType(mimeForExtension(extension))
   }
