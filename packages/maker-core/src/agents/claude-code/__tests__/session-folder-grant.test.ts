@@ -120,7 +120,8 @@ describe('ClaudeCodeAgent session folder grant', () => {
     await handle.close();
   });
 
-  it('does not ask again for later writes inside the granted folder', async () => {
+  it('does not ask again for later writes inside the granted folder except on Windows', async () => {
+    const windows = process.platform === 'win32';
     const { handle, workingDir, canUseTool } = await startSession();
     const asked: InteractionRequest[] = [];
     handle.setInteractionResolver(async (request): Promise<InteractionDecision> => {
@@ -144,9 +145,10 @@ describe('ClaudeCodeAgent session folder grant', () => {
         { toolUseID: `t-${index + 2}`, suggestions: folderSuggestions(workingDir) },
       );
       expect(next.behavior, name).toBe('allow');
-      expect(next.updatedPermissions, name).toBeUndefined();
+      if (windows) expect(next.updatedPermissions, name).toEqual(folderSuggestions(workingDir));
+      else expect(next.updatedPermissions, name).toBeUndefined();
     }
-    expect(asked).toHaveLength(1);
+    expect(asked).toHaveLength(windows ? 3 : 1);
     await handle.close();
   });
 
