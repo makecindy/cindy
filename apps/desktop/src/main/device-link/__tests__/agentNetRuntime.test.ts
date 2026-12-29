@@ -389,6 +389,60 @@ it.each(['issued', 'denied', 'auth-failed', 'issue-denied', 'failed', 'network',
     expect(new Set(records.map(row => row.request)).size).toBe(1);
   } finally { socket.close(); uninstall(); vi.mocked(outboundFetch).mockReset(); }
 });
+it('folds repeated host authorize denied diagnostics per resource over 60s and resets after approval', async () => {
+  const host = generateIdentity('host-throttle'), guest = generateIdentity('guest-throttle');
+  const { bootstrap } = createPrivateNetwork('Throttle', host);
+  const api = new AgentNetClient('https://agent-net.example.test', host, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, { fetch: outboundFetch });
+  let allow = false;
+  const commit = vi.spyOn(api, 'acceptDelegationRequest').mockImplementation(async (req) => createDelegation(host, bootstrap.ownerCertificate, {
+    kind: req.kind, resourceId: req.resourceId, guest, scope: req.scope, id: req.id, now: Date.now(),
+  }));
+  const uninstall = installAgentNetSharingPolicy(async () => allow);
+  vi.spyOn(fs.promises, 'readFile').mockResolvedValue(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
+  vi.spyOn(fs, 'existsSync').mockReturnValue(true);
+  const socket = Object.assign(new EventEmitter(), { close: vi.fn() });
+  socket.close.mockImplementation(() => socket.emit('close', 1000));
+  const open = vi.spyOn(AgentNetWorkerSocket, 'open').mockResolvedValue(socket as unknown as AgentNetWorkerSocket);
+  vi.useFakeTimers();
+  try {
+    await openScopedAgentNetAppSocket(api, () => {});
+    const makeRequest = (): DelegationRequest => ({
+      id: randomUUID(), kind: 'provider-share', resourceId: 'share-denied-storm',
+      networkId: bootstrap.networkId, hostDeviceId: host.deviceId, guestDeviceId: guest.deviceId,
+      guestSigningKey: guest.signingKey, guestTransportKey: guest.transportKey,
+      requestedAt: Date.now(), expiresAt: Date.now() + MAX_GRANT_LIFETIME_MS,
+      scope: { memberId: 'member-1', memberVersion: 1, guestSubject: 'guest-account' },
+    });
+    const readDiagnostics = () => state.diagnostics.mock.calls.map(([line]) => String(line))
+      .filter(line => line.startsWith('agent-net sharing diagnostic '))
+      .map(line => JSON.parse(line.slice('agent-net sharing diagnostic '.length)));
+
+    open.mock.calls[0][0].onDelegationRequests!([makeRequest()]);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(readDiagnostics().filter(r => r.stage === 'authorize' && r.outcome === 'denied')).toHaveLength(1);
+    expect(readDiagnostics().filter(r => r.stage === 'authorize' && r.outcome === 'started')).toHaveLength(1);
+
+    open.mock.calls[0][0].onDelegationRequests!([makeRequest(), makeRequest()]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(readDiagnostics().filter(r => r.stage === 'authorize' && r.outcome === 'denied')).toHaveLength(1);
+    expect(readDiagnostics().filter(r => r.stage === 'authorize' && r.outcome === 'started')).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    open.mock.calls[0][0].onDelegationRequests!([makeRequest()]);
+    await vi.advanceTimersByTimeAsync(10);
+    const deniedAfterWindow = readDiagnostics().filter(r => r.stage === 'authorize' && r.outcome === 'denied');
+    expect(deniedAfterWindow).toHaveLength(2);
+    expect(deniedAfterWindow[1]).toMatchObject({ failures: expect.any(Number), suppressed: expect.any(Number) });
+    expect(deniedAfterWindow[1].suppressed).toBeGreaterThanOrEqual(2);
+
+    allow = true;
+    open.mock.calls[0][0].onDelegationRequests!([makeRequest()]);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(commit).toHaveBeenCalledTimes(1);
+    expect(readDiagnostics().some(r => r.stage === 'authorize' && r.outcome === 'ok')).toBe(true);
+    expect(readDiagnostics().some(r => r.stage === 'issue' && r.outcome === 'ok')).toBe(true);
+  } finally { socket.close(); uninstall(); vi.mocked(outboundFetch).mockReset(); }
+});
 it.each([true, false])('routes confirmed removal on a cached desktop identity (encrypted only=%s)', async (onlyEncrypted) => {
   state.official = true;
   state.onlyEncrypted = onlyEncrypted;

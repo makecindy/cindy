@@ -63,7 +63,7 @@ import { splitDoubanTitle } from '../../../opencli-vendor/clis/douban/utils.js';
 // @ts-expect-error Pinned upstream JavaScript helpers have no declarations.
 import { requirePackageName } from '../../../opencli-vendor/clis/packagist/utils.js';
 import { render } from '../../../opencli-vendor/src/pipeline/template.js';
-import { stepSort } from '../../../opencli-vendor/src/pipeline/steps/transform.js';
+import { stepMap, stepSort } from '../../../opencli-vendor/src/pipeline/steps/transform.js';
 import { wrapForEval } from '../../../opencli-vendor/src/browser/utils.js';
 
 vi.mock('node:child_process', async importOriginal => ({
@@ -234,6 +234,322 @@ describe("bundled OpenCLI recipes", () => {
     })));
   });
 
+  function createFakeBilibiliPage(
+    searchResults: Array<{ mid: number | string; uname: string }>,
+    initialRelations: Record<string, number> = {},
+  ) {
+    const relations = new Map<string, number>(Object.entries(initialRelations));
+    const writes: Array<{ url: string; params: Record<string, string> }> = [];
+    let searchCalls = 0;
+    const fakeFetch = async (url: string, init?: { method?: string; body?: string }) => {
+      const parsed = new URL(url);
+      let payload: unknown;
+      if (parsed.pathname === '/x/web-interface/nav') {
+        payload = {
+          code: 0,
+          data: {
+            mid: 999,
+            wbi_img: {
+              img_url: 'https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png',
+              sub_url: 'https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png',
+            },
+          },
+        };
+      } else if (parsed.pathname === '/x/web-interface/wbi/search/type') {
+        searchCalls += 1;
+        payload = { code: 0, data: { result: searchResults } };
+      } else if (parsed.pathname === '/x/relation') {
+        const fid = parsed.searchParams.get('fid') ?? '';
+        payload = { code: 0, data: { attribute: relations.get(fid) ?? 0 } };
+      } else if (parsed.pathname === '/x/relation/modify' && init?.method === 'POST') {
+        const params = Object.fromEntries(new URLSearchParams(init.body ?? ''));
+        writes.push({ url: parsed.pathname, params });
+        relations.set(params.fid, params.act === '1' ? 2 : 0);
+        payload = { code: 0, data: {} };
+      } else if (parsed.pathname === '/x/web-interface/view') {
+        payload = { code: 0, data: { aid: 12345 } };
+      } else if (parsed.pathname === '/x/v2/reply/add' && init?.method === 'POST') {
+        const params = Object.fromEntries(new URLSearchParams(init.body ?? ''));
+        writes.push({ url: parsed.pathname, params });
+        payload = { code: 0, data: { rpid: 55555 } };
+      } else if (parsed.pathname === '/x/relation/followings') {
+        payload = { code: 0, data: { total: 0, list: [] } };
+      } else {
+        throw new Error(`Unexpected fake Bilibili URL: ${url}`);
+      }
+      const text = JSON.stringify(payload);
+      return { status: 200, json: async () => payload, text: async () => text };
+    };
+    const evaluateInFakeBilibili = async (js: string) => {
+      const fn = runInNewContext(`(${js})`, {
+        fetch: fakeFetch,
+        document: { cookie: 'bili_jct=testcsrf' },
+        URLSearchParams,
+      }) as () => Promise<unknown>;
+      return await fn();
+    };
+    const page = {
+      goto: async () => {},
+      wait: async () => {},
+      evaluate: evaluateInFakeBilibili,
+    } as unknown as IPage;
+    const runtimeCall = async (request: BrowserControlRequest) => {
+      if (request.action === 'open' || request.action === 'navigate') {
+        return { ok: true, action: request.action, data: { targetId: 'bili-tab' } };
+      }
+      if (request.action === 'act' && request.request?.kind === 'evaluate') {
+        const fn = request.request.fn ?? '';
+        if (fn.includes('MutationObserver')) {
+          return { ok: true, action: request.action, data: { result: true } };
+        }
+        const run = runInNewContext(fn, {
+          fetch: fakeFetch,
+          document: { cookie: 'bili_jct=testcsrf' },
+          URLSearchParams,
+        }) as () => Promise<unknown>;
+        return { ok: true, action: request.action, data: { result: await run() } };
+      }
+      return { ok: true, action: request.action, data: {} };
+    };
+    return { page, runtimeCall, writes, getSearchCalls: () => searchCalls };
+  }
+
+  it('requires exact Bilibili username match for follow, unfollow, and comment mentions', async () => {
+    const fixture = createFakeBilibiliPage([
+      { mid: 666, uname: '<em class="keyword">小明</em>的搬运号' },
+      { mid: 100, uname: '<em class="keyword">小明</em>' },
+    ]);
+
+    const followed = await executeAdapter('bilibili/follow', { target: '小明' }, fixture.page);
+    expect(followed).toEqual([
+      { mid: '100', name: '小明', status: 'followed', url: 'https://space.bilibili.com/100' },
+    ]);
+    expect(fixture.writes).toEqual([
+      { url: '/x/relation/modify', params: { fid: '100', act: '1', re_src: '11', csrf: 'testcsrf' } },
+    ]);
+
+    const alreadyFollowing = await executeAdapter('bilibili/follow', { target: '小明' }, fixture.page);
+    expect(alreadyFollowing).toEqual([
+      { mid: '100', name: '小明', status: 'already-following', url: 'https://space.bilibili.com/100' },
+    ]);
+
+    const unfollowed = await executeAdapter('bilibili/unfollow', { target: '小明' }, fixture.page);
+    expect(unfollowed).toEqual([
+      { mid: '100', name: '小明', status: 'unfollowed', url: 'https://space.bilibili.com/100' },
+    ]);
+    expect(fixture.writes.at(-1)).toEqual({
+      url: '/x/relation/modify',
+      params: { fid: '100', act: '2', re_src: '11', csrf: 'testcsrf' },
+    });
+
+    const notFollowing = await executeAdapter('bilibili/unfollow', { target: '小明' }, fixture.page);
+    expect(notFollowing).toEqual([
+      { mid: '100', name: '小明', status: 'not-following', url: 'https://space.bilibili.com/100' },
+    ]);
+
+    const commented = await executeAdapter(
+      'bilibili/comment',
+      { bvid: 'BV1xx411c7mD', message: '你好 @小明', execute: true },
+      fixture.page,
+    );
+    expect(commented).toEqual([
+      {
+        rpid: '55555',
+        bvid: 'BV1xx411c7mD',
+        oid: '12345',
+        message: '你好 @小明',
+        mentions: '小明 (100)',
+        url: 'https://www.bilibili.com/video/BV1xx411c7mD#reply55555',
+      },
+    ]);
+    expect(fixture.writes.at(-1)).toEqual({
+      url: '/x/v2/reply/add',
+      params: {
+        oid: '12345',
+        type: '1',
+        message: '你好 @小明',
+        plat: '1',
+        at_name_to_mid: JSON.stringify({ 小明: 100 }),
+        csrf: 'testcsrf',
+      },
+    });
+  });
+
+  it('rejects non-exact Bilibili username search matches and lists candidates', async () => {
+    const fixture = createFakeBilibiliPage(
+      [
+        { mid: 666, uname: '<em class="keyword">小明</em>的搬运号' },
+        { mid: 777, uname: '<em class="keyword">小明</em>官方' },
+      ],
+      { '666': 2 },
+    );
+
+    await expect(executeAdapter('bilibili/follow', { target: '小明' }, fixture.page))
+      .rejects.toThrow(/小明的搬运号 \(666\).*小明官方 \(777\)/);
+    await expect(executeAdapter('bilibili/unfollow', { target: '小明' }, fixture.page))
+      .rejects.toThrow(/小明的搬运号 \(666\).*小明官方 \(777\)/);
+    await expect(
+      executeAdapter('bilibili/comment', { bvid: 'BV1xx411c7mD', message: '你好 @小明', execute: true }, fixture.page),
+    ).rejects.toThrow(/小明的搬运号 \(666\).*小明官方 \(777\)/);
+    await expect(executeAdapter('bilibili/following', { uid: '小明' }, fixture.page))
+      .rejects.toThrow(/小明的搬运号 \(666\).*小明官方 \(777\)/);
+    expect(fixture.writes).toEqual([]);
+  });
+
+  it('keeps numeric UID and space URL paths bypassing Bilibili user search', async () => {
+    const fixture = createFakeBilibiliPage([]);
+
+    const followed = await executeAdapter('bilibili/follow', { target: '100' }, fixture.page);
+    expect(followed).toEqual([
+      { mid: '100', name: '', status: 'followed', url: 'https://space.bilibili.com/100' },
+    ]);
+
+    const unfollowed = await executeAdapter(
+      'bilibili/unfollow',
+      { target: 'https://space.bilibili.com/100' },
+      fixture.page,
+    );
+    expect(unfollowed).toEqual([
+      { mid: '100', name: '', status: 'unfollowed', url: 'https://space.bilibili.com/100' },
+    ]);
+
+    const commented = await executeAdapter(
+      'bilibili/comment',
+      { bvid: 'BV1xx411c7mD', message: '你好 @100', execute: true },
+      fixture.page,
+    );
+    expect(commented).toEqual([
+      {
+        rpid: '55555',
+        bvid: 'BV1xx411c7mD',
+        oid: '12345',
+        message: '你好 @100',
+        mentions: '100',
+        url: 'https://www.bilibili.com/video/BV1xx411c7mD#reply55555',
+      },
+    ]);
+    expect(fixture.getSearchCalls()).toBe(0);
+
+    const plainComment = await executeAdapter(
+      'bilibili/comment',
+      { bvid: 'BV1xx411c7mD', message: '你好 @不存在的人', execute: true },
+      fixture.page,
+    );
+    expect(plainComment).toEqual([
+      {
+        rpid: '55555',
+        bvid: 'BV1xx411c7mD',
+        oid: '12345',
+        message: '你好 @不存在的人',
+        mentions: '',
+        url: 'https://www.bilibili.com/video/BV1xx411c7mD#reply55555',
+      },
+    ]);
+    expect(fixture.writes.at(-1)?.params.at_name_to_mid).toBeUndefined();
+  });
+
+  it('does not suspend Bilibili recipes on username disambiguation errors and allows UID retry via MCP', async () => {
+    const fixture = createFakeBilibiliPage([
+      { mid: 666, uname: '<em class="keyword">小明</em>的搬运号' },
+      { mid: 777, uname: '<em class="keyword">小明</em>官方' },
+    ]);
+    const saved = new Map<string, Recipe>();
+    let version = 0;
+    const connect = async () => {
+      const server = createBrowserMcpServer({
+        getRuntime: () => ({ call: fixture.runtimeCall }),
+        getUserRecipes: async () => ({
+          version: `bilibili-disambiguation-${version}`,
+          recipes: saved,
+          siteGuides: new Map(),
+        }),
+        saveUserRecipe: async ({ recipe }) => {
+          const parsed = RecipeSchema.parse(recipe);
+          saved.set(parsed.id, parsed);
+          version += 1;
+          return { ok: true };
+        },
+      });
+      const client = new Client({ name: 'bilibili-disambiguation', version: '1' });
+      const [a, b] = InMemoryTransport.createLinkedPair();
+      await Promise.all([server.connect(a), client.connect(b)]);
+      return { server, client };
+    };
+    const run = async (client: Client, recipeId: string, inputs: Record<string, unknown>) => {
+      const response = await client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'browser', args: { action: 'recipe', recipeId, inputs } },
+      });
+      return JSON.parse((response.content as Array<{ text: string }>)[0].text);
+    };
+
+    const first = await connect();
+    try {
+      const ambiguousFollow = await run(first.client, 'opencli:bilibili/follow', { target: '小明' });
+      expect(ambiguousFollow).toMatchObject({ ok: false, failureKind: 'input' });
+      expect(ambiguousFollow.message).toMatch(/小明的搬运号 \(666\).*小明官方 \(777\)/);
+      expect(saved.size).toBe(0);
+      expect(fixture.writes).toEqual([]);
+
+      const retriedFollow = await run(first.client, 'opencli:bilibili/follow', { target: '666' });
+      expect(retriedFollow).toMatchObject({
+        ok: true,
+        output: [{ mid: '666', name: '', status: 'followed', url: 'https://space.bilibili.com/666' }],
+      });
+      expect(saved.size).toBe(0);
+
+      const ambiguousComment = await run(first.client, 'opencli:bilibili/comment', {
+        bvid: 'BV1xx411c7mD',
+        message: '你好 @小明',
+        execute: true,
+      });
+      expect(ambiguousComment).toMatchObject({ ok: false, failureKind: 'input' });
+      expect(ambiguousComment.message).toMatch(/小明的搬运号 \(666\).*小明官方 \(777\)/);
+      expect(saved.size).toBe(0);
+
+      const retriedComment = await run(first.client, 'opencli:bilibili/comment', {
+        bvid: 'BV1xx411c7mD',
+        message: '你好 @666',
+        execute: true,
+      });
+      expect(retriedComment).toMatchObject({
+        ok: true,
+        output: [
+          {
+            rpid: '55555',
+            bvid: 'BV1xx411c7mD',
+            oid: '12345',
+            message: '你好 @666',
+            mentions: '666',
+            url: 'https://www.bilibili.com/video/BV1xx411c7mD#reply55555',
+          },
+        ],
+      });
+      expect(saved.size).toBe(0);
+    } finally {
+      await first.client.close();
+      await first.server.close();
+    }
+
+    const next = await connect();
+    try {
+      const nextSessionUnfollow = await run(next.client, 'opencli:bilibili/unfollow', { target: '666' });
+      expect(nextSessionUnfollow).toMatchObject({
+        ok: true,
+        output: [{ mid: '666', name: '', status: 'unfollowed', url: 'https://space.bilibili.com/666' }],
+      });
+      const nextSessionFollow = await run(next.client, 'opencli:bilibili/follow', { target: '666' });
+      expect(nextSessionFollow).toMatchObject({
+        ok: true,
+        output: [{ mid: '666', name: '', status: 'followed', url: 'https://space.bilibili.com/666' }],
+      });
+      expect(saved.size).toBe(0);
+    } finally {
+      await next.client.close();
+      await next.server.close();
+    }
+  });
+
   it('sorts finite numbers numerically in pipeline sort while preserving string and mixed handling', async () => {
     const losers = await stepSort(null, { by: 'sort_change' }, [
       { symbol: 'A', sort_change: -0.01 },
@@ -342,6 +658,69 @@ describe("bundled OpenCLI recipes", () => {
 
     const v2exNodes = await executeAdapter('v2ex/nodes', { limit: 3 }, {} as IPage) as Array<{ name: string; topics: number }>;
     expect(v2exNodes.map(row => [row.name, row.topics])).toEqual([['large', 120], ['mid', 42], ['small', 5]]);
+  });
+
+  it('rejects jimeng/generate when model is specified and generates normally when omitted', async () => {
+    const createFakeJimengPage = () => {
+      const gotos: string[] = [];
+      let clicks = 0;
+      let insertedPrompt = '';
+      const document = {
+        querySelectorAll: (selector: string) => {
+          if (selector === '[contenteditable="true"]') return [{ focus: () => {} }];
+          if (selector.includes('dreamina-sign')) {
+            return clicks > 0 ? [{ src: 'https://example.test/dreamina-sign/generated.png' }] : [];
+          }
+          return [];
+        },
+        querySelector: (selector: string) => selector === '.lv-btn.lv-btn-primary[class*="circle"]'
+          ? { click: () => { clicks += 1; } }
+          : null,
+        execCommand: (command: string, _ui: boolean, value?: string) => {
+          if (command === 'insertText' && typeof value === 'string') insertedPrompt = value;
+        },
+      };
+      const page = {
+        goto: async (url: string) => { gotos.push(url); },
+        wait: async () => {},
+        evaluate: async (js: string) => runInNewContext(js, { document, setTimeout: (run: () => void) => run() }),
+      } as unknown as IPage;
+      return { page, gotos, getClicks: () => clicks, getInsertedPrompt: () => insertedPrompt };
+    };
+
+    for (const model of ['high_aes_general_v40', 'high_aes_general_v50']) {
+      const fixture = createFakeJimengPage();
+      const onStart = vi.fn();
+      await expect(
+        executeAdapter('jimeng/generate', { prompt: '一只猫', model, wait: 1 }, fixture.page, undefined, onStart),
+      ).rejects.toThrow('即梦配方暂不支持指定模型');
+      expect(onStart).not.toHaveBeenCalled();
+      expect(fixture.gotos).toEqual([]);
+      expect(fixture.getClicks()).toBe(0);
+    }
+
+    const recipe = loadRecipes().get('opencli:jimeng/generate');
+    expect(recipe?.inputs?.model?.default).toBeUndefined();
+    expect(recipe?.inputs?.model?.description).toContain('暂不支持指定模型');
+
+    for (const extra of [{}, { model: '' }, { model: '   ' }]) {
+      const okFixture = createFakeJimengPage();
+      const onStart = vi.fn();
+      const result = await executeAdapter('jimeng/generate', { prompt: '一只猫', wait: 1, ...extra }, okFixture.page, undefined, onStart);
+      expect(onStart).toHaveBeenCalledTimes(1);
+      expect(okFixture.gotos).toEqual([
+        'https://jimeng.jianying.com',
+        'https://jimeng.jianying.com/ai-tool/generate?type=image&workspace=0',
+      ]);
+      expect(okFixture.getInsertedPrompt()).toBe('一只猫');
+      expect(okFixture.getClicks()).toBe(1);
+      expect(result).toEqual([{
+        status: 'success',
+        prompt: '一只猫',
+        image_count: 1,
+        image_urls: 'https://example.test/dreamina-sign/generated.png',
+      }]);
+    }
   });
 
   it.each(['instagram', 'xiaohongshu', 'wechat-channels'])('reports %s publishing failures without temporary screenshot paths', async site => {
@@ -459,6 +838,69 @@ describe("bundled OpenCLI recipes", () => {
     expect(splitDoubanTitle('中文 标题')).toEqual({ title: '中文', originalTitle: '标题' });
     expect(requirePackageName('vendor/foo-bar.123').full).toBe('vendor/foo-bar.123');
     expect(() => requirePackageName('vendor/foo..bar')).toThrow('not a valid Composer name');
+  });
+
+  it('skips sanitizing unused data and root context in pipeline template expressions', async () => {
+    const rows = Array.from({ length: 200 }, (_, i) => ({
+      symbol: `SYM${i}`,
+      price: String(i + 1),
+    }));
+    const payload = { meta: 'top', rows, asks: [['101', '5'], ['102', '6']] };
+
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    const parseSpy = vi.spyOn(JSON, 'parse');
+
+    const mapped = await stepMap(null, {
+      select: 'rows',
+      rank: '${{ index + 1 }}',
+      doubled: '${{ Number(item.price) * 2 }}',
+      label: '${{ args.prefix + item.symbol }}',
+      missing: '${{ item.missing }}',
+    }, payload, { prefix: 'p-' }) as Array<Record<string, unknown>>;
+
+    expect(mapped).toHaveLength(200);
+    expect(mapped[0]).toEqual({ rank: 1, doubled: 2, label: 'p-SYM0', missing: undefined });
+    expect(mapped[199]).toEqual({ rank: 200, doubled: 400, label: 'p-SYM199', missing: undefined });
+    expect(stringifySpy.mock.calls.filter(([value]) => value === rows || value === payload)).toHaveLength(0);
+    expect(parseSpy.mock.calls.filter(([text]) => text.startsWith('[') || text.includes('"meta"'))).toHaveLength(0);
+
+    stringifySpy.mockClear();
+    parseSpy.mockClear();
+
+    const smallRows = [{ symbol: 'A', data: 10 }, { symbol: 'B', data: 20 }, { symbol: 'C', data: 30 }];
+    const smallPayload = { meta: 'depth', rows: smallRows, asks: [['101', '5'], ['102', '6']] };
+
+    const withRoot = await stepMap(null, {
+      select: 'rows',
+      ask_price: '${{ root.asks[index]?.[0] ?? "" }}',
+      tag: '${{ root.meta + ":" + (index + 1) }}',
+    }, smallPayload, {}) as Array<Record<string, unknown>>;
+
+    expect(withRoot).toEqual([
+      { ask_price: '101', tag: 'depth:1' },
+      { ask_price: '102', tag: 'depth:2' },
+      { ask_price: '', tag: 'depth:3' },
+    ]);
+    expect(parseSpy.mock.calls.filter(([text]) => text.startsWith('['))).toHaveLength(0);
+
+    parseSpy.mockClear();
+
+    const withData = await stepMap(null, {
+      select: 'rows',
+      total: '${{ data.length + index }}',
+      nested: '${{ item.data + 1 }}',
+    }, smallPayload, {}) as Array<Record<string, unknown>>;
+
+    expect(withData).toEqual([
+      { total: 3, nested: 11 },
+      { total: 4, nested: 21 },
+      { total: 5, nested: 31 },
+    ]);
+    expect(parseSpy.mock.calls.filter(([text]) => text.includes('"meta"'))).toHaveLength(0);
+
+    expect(render('${{ data.length + root.asks.length }}', { data: smallRows, root: smallPayload })).toBe(5);
+    expect(render('${{ this["da" + "ta"] }}', { data: smallRows })).toBeUndefined();
+    expect(render('${{ this["ro" + "ot"] }}', { root: smallPayload })).toBeUndefined();
   });
   it.each([true, false, 'true'])('rejects Proton code mode %s before page effects', async value => {
     const effect = vi.fn(async () => { throw new Error('unexpected mailbox read'); });
