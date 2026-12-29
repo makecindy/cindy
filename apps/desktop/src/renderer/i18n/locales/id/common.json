@@ -17654,7 +17654,7 @@
         "remoteOffline": "{{device}} sedang offline. Online-kan lalu coba lagi.",
         "remoteControlOff": "{{device}} tidak mengizinkan kontrol jarak jauh.",
         "remoteMainTaskUnavailable": "Tugas utama rekan tujuan tidak tersedia. Buka {{target}} di {{device}}, lalu coba lagi.",
-        "remoteModelUnavailable": "Atur model default rekan yang tersedia di {{device}}, lalu coba lagi.",
+        "remoteModelUnavailable": "Di {{device}}, buka Penyedia model → Grup model → Model rekan. Pilih model default yang tersedia, lalu coba salin rekan lagi.",
         "cindyBlocked": "Identitas Cindy default tidak dapat disalin ke komputer lain.",
         "failed": "Gagal menyalin konfigurasi “{{name}}” ke {{device}}.",
         "partialRemoteCreate": "“{{createdName}}” dibuat di “{{device}}”, tetapi penerapan pengaturannya gagal. Konfirmasi di bawah untuk mencoba pembaruan lagi."
@@ -24960,6 +24960,7 @@
       "permission": "Menunggu status izin",
       "other": "Eksekusi ditunda"
     },
+    "permissionAutoPaused": "Tugas dijeda otomatis karena penggunaan alat{{tools}} tidak disetujui dalam {{runs}} eksekusi berturut-turut. Aktifkan “Peninjauan otomatis” (“Otomatis” untuk ACP) atau izinkan penggunaan alat, lalu lanjutkan jadwal.",
     "groupRunPending": "Eksekusi berhasil. Pengiriman ke grup perlu dikonfirmasi. Di komputer yang menjalankannya, buka Otomasi lalu pilih jadwal ini.",
     "groupRunHistory": "Satu hasil tersimpan di riwayat karena pengiriman ke grup menunggu konfirmasi. Konfirmasi berlaku untuk eksekusi berikutnya.",
     "groupConfirmOnDevice": "Di {{device}}, buka Otomasi lalu pilih jadwal ini untuk memeriksa grup dan pengirim.",
@@ -27816,7 +27817,7 @@
     },
     "requirements": {
       "platform": "Mendukung Windows x64, macOS x64/arm64, dan Linux x64/arm64; build di OS yang sesuai.",
-      "git": "Perlu Git 2.x atau lebih baru yang bisa dijalankan; akun GitHub tidak diperlukan.",
+      "git": "Perlu Git 2.36 atau lebih baru yang bisa dijalankan (perbarui Git jika lebih lama); akun GitHub tidak diperlukan.",
       "gitLfs": "Perlu Git LFS untuk mengambil berkas besar di kode sumber.",
       "node": "Perlu Node.js ≥ 22.12.",
       "pnpm": "Perlu pnpm ≥ 10.7 dan < 11; 10.33.2 direkomendasikan. Unduhan otomatis dimatikan saat pemeriksaan.",
@@ -29776,6 +29777,7 @@
   "crashDiagnosis": {
     "title": "Cindy terakhir keluar secara tak terduga",
     "description": "Mau mendiagnosis penyebabnya? Kami akan menyiapkan draf tugas berisi detail keluar dan log yang sudah disamarkan untuk kamu periksa sebelum dikirim. Keluar paksa atau listrik mati juga bisa menyebabkan keluar tak terduga.",
+    "windowsHangHint": "Jika Peraga Peristiwa Windows mencatat AppHang untuk Cindy pada saat aplikasi keluar, berarti aplikasi saat itu tidak merespons.",
     "windowProcessKilled": {
       "title": "Proses jendela Cindy dihentikan dari luar",
       "description": "Proses jendela dihentikan paksa oleh program lain atau sistem, sehingga Cindy tertutup. Mau mendiagnosis penyebabnya? Kami akan menyiapkan draf tugas berisi detail keluar dan log yang sudah disamarkan untuk kamu periksa sebelum dikirim."

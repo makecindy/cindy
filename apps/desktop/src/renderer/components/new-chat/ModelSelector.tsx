@@ -2,6 +2,7 @@ import { getGroupedUpstreamAccess, upstreamApplicationForModel, UpstreamApplicat
 import { ModelIconMark } from './ModelIconMark';
 export { ModelIconMark, ProviderMark } from './ModelIconMark';
 import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
+import { isAntigravityEngine, pluginEngineHarnessIconDataUrl, pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { compactModelDisplayName, listedSourceFolds, type CatalogModel } from '@cindy/model-providers';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { ProviderShareQuotaViewingContext, useProviderShareQuotaViewing } from '@/features/provider-share/useProviderShareWeeklyQuota';
@@ -510,13 +511,12 @@ function modelDisplayProvider(
 }
 
 function hostRoutedPluginEngineModelName(
-  providers: readonly ProviderView[],
+  provider: ProviderView,
   engine: PluginEngineChoice | null,
-  hostProviderId: string,
   modelId: string,
 ): string | undefined {
-  const provider = providers.find((item) => item.id === hostProviderId);
-  if (!provider || !engine || !supportsPluginEngineHostProvider(
+  const hostProviderId = provider.id;
+  if (!engine || !supportsPluginEngineHostProvider(
     engine, hostProviderId, id => isHostModelXaiSubscription(id, provider),
   )) return undefined;
   if (hostProviderId.startsWith('byok-')) {
@@ -5148,7 +5148,7 @@ export function ModelSelector({
   const resolveTriggerSpeed = (
     engine: PluginEngineChoice | null | undefined, providerId: string, modelId: string, requested: unknown,
   ) => !pluginEngineHostProviderIdFromProviderId(providerId) && resolvePluginEngineFastMode(engine, modelId, requested);
-  const triggerEngine: {
+  const selectedTriggerEngine: {
     name: string;
     engine: PluginEngineChoice | null;
     iconDataUrl?: string;
@@ -5201,6 +5201,22 @@ export function ModelSelector({
             && resolveTriggerSpeed(engine, active.providerId, active.modelId, active.fastMode),
         };
       })();
+  const triggerHostProviderId = pluginEngineHostProviderIdFromProviderId(selectedTriggerEngine?.providerId);
+  const hostProvider = triggerHostProviderId ? providers.find(item => item.id === triggerHostProviderId) : undefined;
+  const routedHarness = triggerHostProviderId && !triggerHostProviderId.startsWith('byok-')
+    && !deviceId && !pluginEngineSession?.agentDeviceId && !activeRouteBadgeName
+    && selectedTriggerEngine?.engine && !selectedTriggerEngine.engine.deviceId
+    && isAntigravityEngine(selectedTriggerEngine.engine)
+    && (!hostProvider || (hostProvider.source === 'user' && !hostProvider.auth.native && hostProvider.access?.kind !== 'subscription'))
+      ? selectedTriggerEngine.engine : null;
+  const routedSourceName = routedHarness && hostProvider?.name.trim() ? providerDisplayName(hostProvider, t) : null;
+  const triggerEngine = routedHarness && selectedTriggerEngine
+    ? {
+        ...selectedTriggerEngine,
+        name: [pluginEngineHarnessName(routedHarness), routedSourceName].filter(Boolean).join(' · '),
+        iconDataUrl: pluginEngineHarnessIconDataUrl(routedHarness),
+      }
+    : selectedTriggerEngine;
   const triggerEngineEffortLabel = triggerEngine?.effort
     ? modelCompactEffortLabel(resolvedTranslationLanguage(i18n), t, null, triggerEngine.effort)
     : null;
@@ -5209,9 +5225,8 @@ export function ModelSelector({
     : null;
   const triggerEngineSpeedLabel = triggerEngine?.fastMode ? pluginEngineSpeedLabel(triggerEngine.fastMode) : null;
   const shownTriggerFast = triggerEngine ? triggerEngine.fastMode : triggerFastOn;
-  const triggerHostProviderId = pluginEngineHostProviderIdFromProviderId(triggerEngine?.providerId);
-  const hostModelName = triggerEngine && triggerHostProviderId
-    ? hostRoutedPluginEngineModelName(providers, triggerEngine.engine, triggerHostProviderId, triggerEngine.modelId)
+  const hostModelName = triggerEngine && hostProvider
+    ? hostRoutedPluginEngineModelName(hostProvider, triggerEngine.engine, triggerEngine.modelId)
     : undefined;
   const fallbackSessionModelName = !triggerEngine?.engine && !triggerEngine?.pending
     ? (pluginEngineSession?.modelName ?? null)
@@ -5993,7 +6008,7 @@ export function ModelSelector({
               />
             )}
           </span>
-          {!engineIconOnly && !isCompactToolbar && !triggerEngineKnownModelName && (
+          {!engineIconOnly && (routedSourceName || (!isCompactToolbar && !triggerEngineKnownModelName)) && (
             <>
               <span
                 className={cn(
@@ -6001,7 +6016,7 @@ export function ModelSelector({
                   isCreateAgentVariant ? 'text-12' : dense ? 'text-12' : 'text-13',
                 )}
               >
-                {triggerEngine.name}
+                {routedSourceName ?? triggerEngine.name}
               </span>
               <span
                 className={cn(

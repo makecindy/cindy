@@ -17592,7 +17592,7 @@
         "remoteOffline": "「{{device}}」已离线，请上线后重试。",
         "remoteControlOff": "「{{device}}」未开放远程控制。",
         "remoteMainTaskUnavailable": "目标伙伴的主任务暂不可用。请在「{{device}}」上打开「{{target}}」后重试。",
-        "remoteModelUnavailable": "请先在「{{device}}」设置可用的伙伴默认模型，再重试。",
+        "remoteModelUnavailable": "请在「{{device}}」打开「模型供应商 → 智能路由 → 伙伴的模型」，选择一个可用的默认模型，再重试复制。",
         "cindyBlocked": "不能跨设备复制默认 Cindy 身份。",
         "failed": "未能将「{{name}}」的配置复制到「{{device}}」，请重试。",
         "partialRemoteCreate": "已在「{{device}}」创建「{{createdName}}」，但写入配置失败。确认下方选项后可继续更新该伙伴。"
@@ -24859,6 +24859,7 @@
       "singlePrompt": "请帮我排查下面这条运行受阻的自动化，查明完整原因和当前可用的解决选项：\n\n自动化：{{name}}\n{{details}}\n\n请先用可用的自动化、订阅用量、模型供应商和日志工具核查现状以及当前有余量的替代方案；先给出清晰结论和建议，再用简短选项让我一步确认后再修改自动化配置、切换模型来源或重新运行。",
       "multiPrompt_other": "请帮我排查下面这 {{count}} 项运行受阻的自动化，汇总共同原因与各自状态，并查明当前可用的解决选项：\n\n{{details}}\n\n请先用可用的自动化、订阅用量、模型供应商和日志工具核查现状以及当前有余量的替代方案；先给出清晰结论和建议，再用简短选项让我一步确认后再修改自动化配置、切换模型来源或重新运行。"
     },
+    "permissionAutoPaused": "连续 {{runs}} 次运行时无人批准工具权限{{tools}}，任务已自动暂停。请切换到“自动审批”或批准工具权限，然后恢复任务。",
     "groupRunPending": "计划已执行成功；群投递待确认。请在执行电脑的自动化详情中查看。",
     "groupRunHistory": "有一次运行的结果因等待群投递确认而保留在记录里。确认仅对今后的运行生效。",
     "groupConfirmOnDevice": "请在「{{device}}」上打开此计划的自动化详情，核对群聊和发送身份。",
@@ -27709,7 +27710,7 @@
     },
     "requirements": {
       "platform": "支持 Windows x64、macOS x64/arm64、Linux x64/arm64，在对应系统上构建。",
-      "git": "需要可运行的 Git 2.x 或更新版本，不需要 GitHub 账号。",
+      "git": "需要可运行的 Git 2.36 或更新版本，版本过低时请先升级 Git；不需要 GitHub 账号。",
       "gitLfs": "需要 Git LFS，用于获取源码中的大文件。",
       "node": "需要 Node.js ≥ 22.12。",
       "pnpm": "需要 pnpm ≥ 10.7 且 < 11；推荐 10.33.2。检查时禁止自动下载。",
@@ -29660,6 +29661,7 @@
   "crashDiagnosis": {
     "title": "Cindy 上次意外退出了",
     "description": "要诊断原因吗？我们会把退出信息和脱敏日志整理成任务草稿，供你检查后发送。强制退出或断电也可能导致意外退出。",
+    "windowsHangHint": "如果 Windows 事件查看器中有与此次退出时间相符的 Cindy AppHang 记录，说明应用当时无响应。",
     "windowProcessKilled": {
       "title": "Cindy 上次的窗口进程被外部终止了",
       "description": "窗口进程被其他程序或系统强制结束，导致 Cindy 退出。要诊断原因吗？我们会把退出信息和脱敏日志整理成任务草稿，供你检查后发送。"

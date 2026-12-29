@@ -17897,7 +17897,7 @@
         "remoteOffline": "{{device}} est hors ligne. Remettez-le en ligne puis réessayez.",
         "remoteControlOff": "{{device}} n’autorise pas le contrôle à distance.",
         "remoteMainTaskUnavailable": "La tâche principale de l’ami sélectionné est indisponible. Ouvrez {{target}} sur {{device}}, puis réessayez.",
-        "remoteModelUnavailable": "Définissez un modèle par défaut disponible sur {{device}}, puis réessayez.",
+        "remoteModelUnavailable": "Sur « {{device}} », ouvrez Fournisseurs → Routage intelligent → Modèles des amis. Choisissez un modèle par défaut disponible, puis réessayez de copier l’ami.",
         "cindyBlocked": "L’identité Cindy par défaut ne peut pas être copiée vers un autre ordinateur.",
         "failed": "Impossible de copier la configuration de « {{name}} » vers {{device}}.",
         "partialRemoteCreate": "« {{createdName}} » a été créé sur « {{device}} », mais l’application des paramètres a échoué. Confirmez ci-dessous pour réessayer la mise à jour."
@@ -25342,6 +25342,7 @@
       "multiPrompt_one": "Examinez cette automatisation bloquée, trouvez la cause racine et identifiez les solutions disponibles :\n\n{{details}}\n\nVérifiez d’abord l’état actuel et les alternatives disponibles à l’aide des outils d’automatisation, d’utilisation d’abonnement, de fournisseur et de journaux. Présentez un diagnostic clair et des options concises à confirmer en une étape avant de modifier la configuration, changer de modèle ou relancer l’automatisation.",
       "multiPrompt_other": "Examinez ces {{count}} automatisations bloquées, résumez les causes communes et individuelles et identifiez les solutions disponibles :\n\n{{details}}\n\nVérifiez d’abord l’état actuel et les alternatives disponibles à l’aide des outils d’automatisation, d’utilisation d’abonnement, de fournisseur et de journaux. Présentez un diagnostic clair et des options concises à confirmer en une étape avant de modifier la configuration, changer de modèle ou les relancer."
     },
+    "permissionAutoPaused": "Mise en pause automatique après {{runs}} exécutions consécutives sans approbation de l’outil{{tools}}. Activez « Revue auto » ou autorisez l’outil, puis relancez la planification.",
     "groupRunPending": "Exécution réussie. L’envoi au groupe attend une confirmation. Ouvrez l’automatisation sur l’ordinateur qui l’a exécutée.",
     "groupRunHistory": "Un résultat est resté dans l’historique en attente de confirmation de l’envoi au groupe. La confirmation vaut pour les prochaines exécutions.",
     "groupConfirmOnDevice": "Ouvrez cette automatisation sur {{device}} pour vérifier le groupe et l’expéditeur.",
@@ -28240,7 +28241,7 @@
     },
     "requirements": {
       "platform": "Windows x64, macOS x64/arm64 et Linux x64/arm64 sont pris en charge. Compilez sur le système d'exploitation correspondant.",
-      "git": "Nécessite une installation fonctionnelle de Git 2.x ou plus récent. Aucun compte GitHub n'est nécessaire.",
+      "git": "Nécessite une installation fonctionnelle de Git 2.36 ou plus récent (mettez Git à jour si votre version est plus ancienne). Aucun compte GitHub n'est nécessaire.",
       "gitLfs": "Nécessite Git LFS pour récupérer les fichiers volumineux des sources.",
       "node": "Nécessite Node.js ≥ 22.12.",
       "pnpm": "Nécessite pnpm ≥ 10.7 et < 11 ; 10.33.2 est recommandé. Les téléchargements automatiques sont désactivés pour cette vérification.",
@@ -30234,6 +30235,7 @@
   "crashDiagnosis": {
     "title": "Cindy s’est fermée de manière inattendue",
     "description": "Voulez-vous en diagnostiquer la cause ? Nous préparerons un brouillon de tâche avec les détails de l’arrêt et des journaux expurgés, à vérifier avant envoi. Un arrêt forcé ou une coupure de courant peut aussi en être la cause.",
+    "windowsHangHint": "Si l’Observateur d’événements Windows affiche un événement AppHang pour Cindy à l’heure de la fermeture, l’application ne répondait plus.",
     "windowProcessKilled": {
       "title": "Le processus de fenêtre de Cindy a été arrêté de l’extérieur",
       "description": "Le processus de fenêtre a été arrêté de force par un autre programme ou par le système, ce qui a fermé Cindy. Voulez-vous en diagnostiquer la cause ? Nous préparerons un brouillon de tâche avec les détails de l’arrêt et des journaux expurgés, à vérifier avant envoi."

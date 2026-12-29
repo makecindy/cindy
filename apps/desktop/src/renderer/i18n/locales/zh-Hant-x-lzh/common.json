@@ -17592,7 +17592,7 @@
         "remoteOffline": "「{{device}}」已離網，請俟在網後再試。",
         "remoteControlOff": "「{{device}}」未開遙馭。",
         "remoteMainTaskUnavailable": "此同伴之主差事暫不可用。請於「{{device}}」啟「{{target}}」後再試。",
-        "remoteModelUnavailable": "請先於「{{device}}」定可用之常模，再試。",
+        "remoteModelUnavailable": "請於「{{device}}」啟「模型供方 → 智慧路由 → 同伴之模型」，擇一可用之常模，乃復試複製。",
         "cindyBlocked": "常設 Cindy 本身不可跨機複錄。",
         "failed": "未能錄「{{name}}」之置至「{{device}}」，請再試。",
         "partialRemoteCreate": "已於「{{device}}」立「{{createdName}}」，然寫設未竟。確下項可續更之。"
@@ -24859,6 +24859,7 @@
       "singlePrompt": "請為我查察下述受阻之自動差事，明其緣由與今可用之解法：\n\n自動差事：{{name}}\n{{details}}\n\n請先以自動差事、訂閱用量、供方與日誌諸具核查實況及尚有餘裕之替選；先陳明斷語與建議，列簡目待我一覆確認後，再易設定、換模型之源或重行。",
       "multiPrompt_other": "請為我查察下述 {{count}} 樁受阻之自動差事，綜其共因與各況，並明今可用之解法：\n\n{{details}}\n\n請先以自動差事、訂閱用量、供方與日誌諸具核查實況及尚有餘裕之替選；先陳明斷語與建議，列簡目待我一覆確認後，再易設定、換模型之源或重行。"
     },
+    "permissionAutoPaused": "連行 {{runs}} 次，工具之請{{tools}}皆無人准，故已自停。請改用「自審」或允其用此工具，再續此務。",
     "groupRunPending": "計畫已執行成功，群組傳送待確認。請在執行電腦的自動化詳情中查看。",
     "groupRunHistory": "有一次執行的結果因等待群組傳送確認而保留在紀錄中。確認僅適用於之後的執行。",
     "groupConfirmOnDevice": "請在「{{device}}」上開啟此計畫的自動化詳情，核對群組和傳送身分。",
@@ -27706,7 +27707,7 @@
     },
     "requirements": {
       "platform": "支 Windows x64、macOS x64/arm64、Linux x64/arm64，須於相應系統上建置。",
-      "git": "須可行之 Git 2.x 或更新之版，無須 GitHub 名籍。",
+      "git": "須可行之 Git 2.36 或更新之版，若版過舊請先升級 Git；無須 GitHub 名籍。",
       "gitLfs": "須 Git LFS，以取原始碼中之大型檔案。",
       "node": "須 Node.js ≥ 22.12。",
       "pnpm": "須 pnpm ≥ 10.7 且 < 11；宜 10.33.2。檢查時禁自動下載。",
@@ -29657,6 +29658,7 @@
   "crashDiagnosis": {
     "title": "Cindy 前次異常而止",
     "description": "欲究其因乎？將取退出之記與已隱敏文之日誌，備為差事草稿，閱定乃發。強止或斷電，亦可致此。",
+    "windowsHangHint": "若 Windows 事件檢視器所載 Cindy AppHang 與此次退出同時，則知其時應用未應。",
     "windowProcessKilled": {
       "title": "Cindy 前次窗程為外所止",
       "description": "窗程為他程式或系統強止，致 Cindy 閉。欲究其因乎？將取退出之記與已隱敏文之日誌，備為差事草稿，閱定乃發。"
