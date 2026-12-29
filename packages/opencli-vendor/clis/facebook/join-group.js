@@ -87,11 +87,11 @@ function buildJoinGroupScript(target) {
     PENDING_EXACT.has(t) || PENDING_PHRASES.some((phrase) => t.includes(phrase))
   );
   const isRelationshipAction = (el) => isJoined(el) || isPending(el) || isJoinGroup(el);
-  const isDisabledOrHidden = (el) => el.hasAttribute('disabled')
-    || el.getAttribute('aria-disabled') === 'true'
-    || el.hasAttribute('hidden')
+  const isHidden = (el) => el.hasAttribute('hidden')
     || el.getAttribute('aria-hidden') === 'true'
     || Boolean(el.closest('[hidden], [aria-hidden="true"]'));
+  const isDisabled = (el) => el.hasAttribute('disabled')
+    || el.getAttribute('aria-disabled') === 'true';
 
   const isFbHost = (host) => {
     const h = String(host || '').toLowerCase();
@@ -130,16 +130,16 @@ function buildJoinGroupScript(target) {
 
   const findGroupAnchor = (main) => {
     const h1 = Array.from(main.querySelectorAll('h1'))
-      .find((el) => !isDisabledOrHidden(el) && !el.closest(EXCLUDED_SELECTOR) && clean(el.textContent));
+      .find((el) => !isHidden(el) && !el.closest(EXCLUDED_SELECTOR) && clean(el.textContent));
     if (h1) return h1;
 
     const groupLink = Array.from(main.querySelectorAll('a[href]')).find((link) =>
-      !isDisabledOrHidden(link) && !link.closest(EXCLUDED_SELECTOR) && matchesTargetGroupHref(link.getAttribute('href'))
+      !isHidden(link) && !link.closest(EXCLUDED_SELECTOR) && matchesTargetGroupHref(link.getAttribute('href'))
     );
     if (groupLink) return groupLink;
 
     const header = Array.from(main.querySelectorAll('header'))
-      .find((el) => !isDisabledOrHidden(el) && !el.closest(EXCLUDED_SELECTOR));
+      .find((el) => !isHidden(el) && !el.closest(EXCLUDED_SELECTOR));
     return header || null;
   };
 
@@ -158,7 +158,7 @@ function buildJoinGroupScript(target) {
 
   const collectHeaderButtons = (scope, anchor) => {
     return Array.from(scope.querySelectorAll('[role="button"], button')).filter((btn) =>
-      !isDisabledOrHidden(btn)
+      !isHidden(btn)
       && !btn.closest(EXCLUDED_SELECTOR)
       && !belongsToAnotherOrSuggestion(btn, scope, anchor)
     );
@@ -218,7 +218,7 @@ function buildJoinGroupScript(target) {
     return [{ status: 'Join request pending', group: groupName }];
   }
 
-  const joinBtn = buttons.find(isJoinGroup);
+  const joinBtn = buttons.find((btn) => isJoinGroup(btn) && !isDisabled(btn));
   if (!joinBtn) {
     return [{ status: 'Join button not found', group: groupName }];
   }

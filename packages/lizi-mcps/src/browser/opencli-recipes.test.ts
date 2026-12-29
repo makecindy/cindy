@@ -355,7 +355,7 @@ describe("bundled OpenCLI recipes", () => {
       return el;
     }
 
-    function createFacebookPage(root: FakeEl) {
+    function createFacebookPage(root: FakeEl, redirectedUrl?: string) {
       const visitedUrls: string[] = [];
       let currentUrl = 'https://www.facebook.com';
       const document = {
@@ -365,7 +365,7 @@ describe("bundled OpenCLI recipes", () => {
       const page = {
         goto: async (url: string) => {
           visitedUrls.push(url);
-          currentUrl = url;
+          currentUrl = redirectedUrl && url !== 'https://www.facebook.com' ? redirectedUrl : url;
         },
         wait: async () => {},
         evaluate: async (js: string) => runInNewContext(js, {
@@ -768,6 +768,127 @@ describe("bundled OpenCLI recipes", () => {
       await expect(executeAdapter('facebook/add-friend', { username: 'people/Alice' }, emptyPage.page))
         .rejects.toThrow(/\/people\/<name>\/<id>/);
       expect(emptyPage.visitedUrls).toEqual([]);
+    });
+
+    it('matches self avatar links against canonical vanity URL after profile redirect', async () => {
+      for (const input of ['https://www.facebook.com/profile.php?id=1000123456789', '1000123456789'] as const) {
+        let aliceClicks = 0;
+        let bobClicks = 0;
+        const root = h('body', {}, [
+          h('div', { role: 'main' }, [
+            h('div', {}, [
+              h('a', { href: '/alice/photo', 'aria-label': 'Alice' }, [
+                h('svg', { role: 'img', 'aria-label': 'Alice' }),
+              ]),
+              h('div', {}, [
+                h('div', { role: 'button' }, ['Add Friend'], (btn) => {
+                  aliceClicks += 1;
+                  btn.textContent = 'Cancel Request';
+                }),
+              ]),
+            ]),
+            h('div', {}, [
+              h('a', { href: '/bob' }, ['Bob']),
+              h('div', { role: 'button' }, ['Add Friend'], () => { bobClicks += 1; }),
+            ]),
+          ]),
+        ]);
+        const { page } = createFacebookPage(root, 'https://www.facebook.com/alice');
+        expect(await executeAdapter('facebook/add-friend', { username: input }, page))
+          .toEqual([{ status: 'Friend request sent', username: '1000123456789' }]);
+        expect(aliceClicks).toBe(1);
+        expect(bobClicks).toBe(0);
+      }
+    });
+
+    it('retains visible disabled controls when reading relationship state without clicking disabled targets', async () => {
+      let aliceClicks = 0;
+      const disabledAfterAddRoot = h('body', {}, [
+        h('div', { role: 'main' }, [
+          h('div', {}, [
+            h('h1', {}, ['Alice']),
+            h('div', { role: 'button' }, ['Add Friend'], (btn) => {
+              aliceClicks += 1;
+              btn.textContent = 'Friend request sent';
+              btn.setAttribute('aria-disabled', 'true');
+            }),
+          ]),
+        ]),
+      ]);
+      const disabledAfterAdd = createFacebookPage(disabledAfterAddRoot);
+      expect(await executeAdapter('facebook/add-friend', { username: 'alice' }, disabledAfterAdd.page))
+        .toEqual([{ status: 'Friend request sent', username: 'alice' }]);
+      expect(aliceClicks).toBe(1);
+
+      let bobClicks = 0;
+      const initiallyDisabledFriendsRoot = h('body', {}, [
+        h('div', { role: 'main' }, [
+          h('div', {}, [
+            h('h1', {}, ['Alice']),
+            h('div', { role: 'button', 'aria-disabled': 'true' }, ['Friends']),
+          ]),
+          h('div', {}, [
+            h('a', { href: '/bob' }, ['Bob']),
+            h('div', { role: 'button' }, ['Add Friend'], () => { bobClicks += 1; }),
+          ]),
+        ]),
+      ]);
+      const initiallyDisabledFriends = createFacebookPage(initiallyDisabledFriendsRoot);
+      expect(await executeAdapter('facebook/add-friend', { username: 'alice' }, initiallyDisabledFriends.page))
+        .toEqual([{ status: 'Already friends', username: 'alice' }]);
+      expect(bobClicks).toBe(0);
+
+      let disabledAddClicks = 0;
+      const disabledAddTargetRoot = h('body', {}, [
+        h('div', { role: 'main' }, [
+          h('div', {}, [
+            h('h1', {}, ['Alice']),
+            h('div', { role: 'button', 'aria-disabled': 'true' }, ['Add Friend'], () => { disabledAddClicks += 1; }),
+          ]),
+        ]),
+      ]);
+      const disabledAddTarget = createFacebookPage(disabledAddTargetRoot);
+      expect(await executeAdapter('facebook/add-friend', { username: 'alice' }, disabledAddTarget.page))
+        .toEqual([{ status: 'Add Friend button not found', username: 'alice' }]);
+      expect(disabledAddClicks).toBe(0);
+
+      let groupClicks = 0;
+      const disabledAfterJoinRoot = h('body', {}, [
+        h('div', { role: 'main' }, [
+          h('div', {}, [
+            h('h1', {}, ['Target Group']),
+            h('div', { role: 'button' }, ['Join group'], (btn) => {
+              groupClicks += 1;
+              btn.textContent = 'Joined';
+              btn.setAttribute('aria-disabled', 'true');
+            }),
+          ]),
+        ]),
+      ]);
+      const disabledAfterJoin = createFacebookPage(disabledAfterJoinRoot);
+      expect(await executeAdapter('facebook/join-group', { group: 'target-group' }, disabledAfterJoin.page))
+        .toEqual([{ status: 'Joined group', group: 'Target Group' }]);
+      expect(groupClicks).toBe(1);
+
+      let otherGroupClicks = 0;
+      const initiallyDisabledJoinedRoot = h('body', {}, [
+        h('div', { role: 'main' }, [
+          h('div', {}, [
+            h('h1', {}, ['Target Group']),
+            h('button', { disabled: '' }, ['Joined']),
+          ]),
+          h('section', { 'aria-label': 'Suggested groups' }, [
+            h('div', {}, [
+              h('a', { href: '/groups/other' }, ['Other Group']),
+              h('div', { role: 'button' }, ['Join group'], () => { otherGroupClicks += 1; }),
+            ]),
+          ]),
+        ]),
+      ]);
+      const initiallyDisabledJoined = createFacebookPage(initiallyDisabledJoinedRoot);
+      expect(await executeAdapter('facebook/join-group', { group: 'target-group' }, initiallyDisabledJoined.page))
+        .toEqual([{ status: 'Already a member', group: 'Target Group' }]);
+      expect(otherGroupClicks).toBe(0);
     });
   });
 

@@ -89,11 +89,11 @@ function buildAddFriendScript(target) {
   const RESERVED_PATHS = new Set([
     'help', 'policies', 'privacy', 'settings', 'friends', 'groups', 'events',
     'watch', 'marketplace', 'gaming', 'bookmarks', 'notifications', 'messages',
-    'login', 'recover', 'hashtag', 'search', 'sharer', 'dialog', 'photo',
-    'photos', 'video', 'videos', 'reel', 'reels', 'stories', 'posts',
-    'permalink.php', 'l.php', 'pages', 'ads', 'business', 'legal', 'about',
-    'terms', 'cookies', 'directory', 'places', 'notes', 'live', 'fundraise',
-    'saved', 'memories', 'onthisday',
+    'login', 'recover', 'checkpoint', 'home.php', 'index.php', 'hashtag',
+    'search', 'sharer', 'dialog', 'photo', 'photos', 'video', 'videos',
+    'reel', 'reels', 'stories', 'posts', 'permalink.php', 'l.php', 'pages',
+    'ads', 'business', 'legal', 'about', 'terms', 'cookies', 'directory',
+    'places', 'notes', 'live', 'fundraise', 'saved', 'memories', 'onthisday',
   ]);
   const FRIENDS_EXACT = new Set(['好友', 'friends', 'friend', '已是好友']);
   const ADD_EXACT = new Set(['加好友', '添加好友', 'add friend']);
@@ -114,11 +114,11 @@ function buildAddFriendScript(target) {
     PENDING_EXACT.has(t) || PENDING_PHRASES.some((phrase) => t.includes(phrase))
   );
   const isRelationshipAction = (el) => isFriends(el) || isPending(el) || isAddFriend(el);
-  const isDisabledOrHidden = (el) => el.hasAttribute('disabled')
-    || el.getAttribute('aria-disabled') === 'true'
-    || el.hasAttribute('hidden')
+  const isHidden = (el) => el.hasAttribute('hidden')
     || el.getAttribute('aria-hidden') === 'true'
     || Boolean(el.closest('[hidden], [aria-hidden="true"]'));
+  const isDisabled = (el) => el.hasAttribute('disabled')
+    || el.getAttribute('aria-disabled') === 'true';
 
   const isFbHost = (host) => {
     const h = String(host || '').toLowerCase();
@@ -129,43 +129,58 @@ function buildAddFriendScript(target) {
     try { return decodeURIComponent(value); } catch { return value; }
   };
 
-  const matchesTargetProfileHref = (href) => {
-    if (!href) return false;
+  const extractProfileIdentity = (rawUrl) => {
+    if (!rawUrl) return null;
     try {
-      const parsed = new URL(href, window.location.href);
-      if (!isFbHost(parsed.hostname)) return false;
+      const parsed = new URL(rawUrl, window.location.href);
+      if (!isFbHost(parsed.hostname)) return null;
       const path = parsed.pathname.replace(/\\/+$/, '').toLowerCase();
-      if (target.profileId) {
-        if (path === '/profile.php') {
-          return (parsed.searchParams.get('id') || '').trim() === target.profileId;
-        }
-        const segs = path.split('/').filter(Boolean);
-        if (segs[0] === 'people' && segs.length >= 3 && safeDecodeLocal(segs[2]) === target.profileId.toLowerCase()) {
-          return true;
-        }
+      if (!path || path === '/') return null;
+      if (path === '/profile.php') {
+        const id = (parsed.searchParams.get('id') || '').trim().toLowerCase();
+        return id ? { id, slug: null } : null;
       }
-      const wanted = '/' + String(target.username).toLowerCase();
-      return path === wanted || path.startsWith(wanted + '/');
+      const segs = path.split('/').filter(Boolean);
+      if (segs.length === 0) return null;
+      if (segs[0] === 'people') {
+        const id = segs.length >= 3 ? safeDecodeLocal(segs[2]).trim().toLowerCase() : '';
+        return id ? { id, slug: null } : null;
+      }
+      const seg0 = safeDecodeLocal(segs[0]).trim().toLowerCase();
+      if (!seg0 || RESERVED_PATHS.has(seg0)) return null;
+      return { id: /^\\d+$/.test(seg0) ? seg0 : null, slug: seg0 };
     } catch {
-      return false;
+      return null;
     }
+  };
+
+  const resolvedIdentity = extractProfileIdentity(window.location.href);
+  const targetIdLower = target.profileId ? String(target.profileId).toLowerCase() : null;
+  const targetUserLower = String(target.username).toLowerCase();
+
+  const matchesTargetProfileHref = (href) => {
+    const linkIdentity = extractProfileIdentity(href);
+    if (!linkIdentity) return false;
+    if (targetIdLower && (linkIdentity.id === targetIdLower || linkIdentity.slug === targetIdLower)) {
+      return true;
+    }
+    if (linkIdentity.slug === targetUserLower) {
+      return true;
+    }
+    if (resolvedIdentity) {
+      if (resolvedIdentity.id && (linkIdentity.id === resolvedIdentity.id || linkIdentity.slug === resolvedIdentity.id)) {
+        return true;
+      }
+      if (resolvedIdentity.slug && linkIdentity.slug === resolvedIdentity.slug) {
+        return true;
+      }
+    }
+    return false;
   };
 
   const isOtherProfileHref = (href) => {
     if (!href || matchesTargetProfileHref(href)) return false;
-    try {
-      const parsed = new URL(href, window.location.href);
-      if (!isFbHost(parsed.hostname)) return false;
-      const path = parsed.pathname.replace(/\\/+$/, '').toLowerCase();
-      if (!path || path === '/') return false;
-      if (path === '/profile.php') return Boolean((parsed.searchParams.get('id') || '').trim());
-      const segs = path.split('/').filter(Boolean);
-      if (segs.length === 0) return false;
-      if (segs[0] === 'people') return segs.length >= 3;
-      return !RESERVED_PATHS.has(segs[0]);
-    } catch {
-      return false;
-    }
+    return Boolean(extractProfileIdentity(href));
   };
 
   const isSuggestionContainer = (el) => {
@@ -176,11 +191,11 @@ function buildAddFriendScript(target) {
 
   const findProfileAnchor = (main) => {
     const h1 = Array.from(main.querySelectorAll('h1'))
-      .find((el) => !isDisabledOrHidden(el) && !el.closest(EXCLUDED_SELECTOR) && clean(el.textContent));
+      .find((el) => !isHidden(el) && !el.closest(EXCLUDED_SELECTOR) && clean(el.textContent));
     if (h1) return h1;
 
     const mediaLink = Array.from(main.querySelectorAll('a[aria-label][href]')).find((link) => {
-      if (isDisabledOrHidden(link) || link.closest(EXCLUDED_SELECTOR)) return false;
+      if (isHidden(link) || link.closest(EXCLUDED_SELECTOR)) return false;
       const image = link.querySelector('[role="img"][aria-label]');
       return matchesTargetProfileHref(link.getAttribute('href'))
         && Boolean(image)
@@ -189,12 +204,12 @@ function buildAddFriendScript(target) {
     if (mediaLink) return mediaLink;
 
     const profileLink = Array.from(main.querySelectorAll('a[href]')).find((link) =>
-      !isDisabledOrHidden(link) && !link.closest(EXCLUDED_SELECTOR) && matchesTargetProfileHref(link.getAttribute('href'))
+      !isHidden(link) && !link.closest(EXCLUDED_SELECTOR) && matchesTargetProfileHref(link.getAttribute('href'))
     );
     if (profileLink) return profileLink;
 
     const header = Array.from(main.querySelectorAll('header'))
-      .find((el) => !isDisabledOrHidden(el) && !el.closest(EXCLUDED_SELECTOR));
+      .find((el) => !isHidden(el) && !el.closest(EXCLUDED_SELECTOR));
     return header || null;
   };
 
@@ -213,7 +228,7 @@ function buildAddFriendScript(target) {
 
   const collectHeaderButtons = (scope, anchor) => {
     return Array.from(scope.querySelectorAll('[role="button"], button')).filter((btn) =>
-      !isDisabledOrHidden(btn)
+      !isHidden(btn)
       && !btn.closest(EXCLUDED_SELECTOR)
       && !belongsToAnotherOrSuggestion(btn, scope, anchor)
     );
@@ -256,7 +271,7 @@ function buildAddFriendScript(target) {
     return [{ status: 'Friend request pending', username: target.username }];
   }
 
-  const addBtn = buttons.find(isAddFriend);
+  const addBtn = buttons.find((btn) => isAddFriend(btn) && !isDisabled(btn));
   if (!addBtn) {
     return [{ status: 'Add Friend button not found', username: target.username }];
   }
