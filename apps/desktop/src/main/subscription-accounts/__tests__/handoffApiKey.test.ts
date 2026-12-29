@@ -26,6 +26,13 @@ vi.mock('../nativeCli.js', async original => ({
     canDispatch: () => true,
   }),
   readNativeAccountUsage: async () => ({}),
+  readNativeCodexAccountAndUsage: (dir: string) => ({
+    auth: Promise.resolve({ authenticated: true, identity: `${path.basename(dir)}@example.test` }),
+    usage: Promise.resolve({}),
+    usageError: Promise.resolve(undefined),
+    requestUsage: () => {},
+    skipUsage: () => {},
+  }),
   codexAccountRpc: async (_dir: string, method: string) => (
     method === 'model/list' ? { data: [{ id: 'gpt-6' }], nextCursor: null } : undefined
   ),

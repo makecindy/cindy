@@ -61,6 +61,20 @@ vi.mock('../nativeCli.js', () => ({
   codexAccountRpc: h.rpc,
   readNativeCodexTokens: vi.fn(async () => ({ canDispatch: () => false })),
   readNativeAccountUsage: h.usage,
+  readNativeCodexAccountAndUsage: (directory: string) => {
+    const gate = Promise.withResolvers<void>();
+    const usageError = Promise.withResolvers<unknown>();
+    const usageRead = gate.promise.then(() => h.usage('openai', directory));
+    void usageRead.catch((error: unknown) => usageError.resolve(error));
+    void usageRead.then(() => usageError.resolve(undefined), () => undefined);
+    return {
+      auth: h.read('openai', directory),
+      usage: usageRead.then((value) => value, () => undefined),
+      usageError: usageError.promise,
+      requestUsage: gate.resolve,
+      skipUsage: gate.reject,
+    };
+  },
   loginNativeAccount: vi.fn(),
   createNativeLongLivedToken: vi.fn(),
   removeNativeLongLivedToken: vi.fn(),

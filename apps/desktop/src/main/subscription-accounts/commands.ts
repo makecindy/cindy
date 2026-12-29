@@ -119,6 +119,7 @@ export function parseSubscriptionAccountCommand(raw: unknown, localSettings = fa
       action: 'read',
       providerId,
       ...(value.forceRefresh === true ? { forceRefresh: true } : {}),
+      ...(!localSettings && value.background === true ? { background: true as const } : {}),
     };
   }
   if (value.action === 'preview' && isSubscriptionProvider(providerId)) return { action: 'preview', providerId };

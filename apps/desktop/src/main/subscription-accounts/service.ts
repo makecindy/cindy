@@ -75,6 +75,10 @@ async function executeAccountCommand(
   const staleWhileRevalidate = command.action === 'read'
     && command.forceRefresh !== true
     && (options?.staleWhileRevalidate ?? Boolean(getDeviceLinkInvokeContext()));
+  const readOptions = {
+    ...(staleWhileRevalidate ? { staleWhileRevalidate: true } : {}),
+    ...(command.action === 'read' && command.background === true ? { passive: true } : {}),
+  };
   if (isPluginEngineProviderIdShape(command.providerId)) {
     return runPluginEngineAccountCommand(
       command,
@@ -91,7 +95,7 @@ async function executeAccountCommand(
     command,
     assertCanMerge,
     undefined,
-    staleWhileRevalidate ? { staleWhileRevalidate: true } : undefined,
+    Object.keys(readOptions).length ? readOptions : undefined,
   );
   const kind = result.kind ?? resolveSubscriptionPoolProvider(command.providerId)?.kind;
   if (
@@ -118,7 +122,10 @@ async function executeAccountCommand(
         ? readAccountBinding(`native:${meta.sdkSessionId}`, kind)?.accountId
         : undefined;
       if (result.boundAccountId && !result.accounts.some(account => account.id === result.boundAccountId)) {
-        result = await readSubscriptionPool(command.providerId, false, command.taskId, meta?.sdkSessionId);
+        result = await readSubscriptionPool(
+          command.providerId, false, command.taskId, meta?.sdkSessionId,
+          Object.keys(readOptions).length ? readOptions : undefined,
+        );
         assertCurrent();
       }
     }

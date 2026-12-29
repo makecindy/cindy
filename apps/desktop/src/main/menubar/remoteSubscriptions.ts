@@ -47,6 +47,7 @@ type InvokeResult = { ok: true; result: unknown } | { ok: false; error: { code: 
 
 export interface RemoteSubscriptionDeps {
   nowMs: number;
+  background?: boolean;
   forceRefresh?: boolean;
   listDevices(): Promise<{ devices: DeviceLinkDeviceView[] }>;
   invoke(deviceId: string, channel: string, args: unknown[]): Promise<InvokeResult>;
@@ -111,6 +112,7 @@ async function readAccount(
     const response = await deps.invoke(device.id, SUBSCRIPTION_ACCOUNTS_CHANNEL, [{
       action: 'read',
       providerId: provider.id,
+      ...(deps.background === true ? { background: true } : {}),
       ...(deps.forceRefresh ? { forceRefresh: true } : {}),
     }]);
     if (response.ok) {

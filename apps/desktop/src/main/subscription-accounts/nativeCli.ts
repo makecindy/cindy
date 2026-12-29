@@ -158,8 +158,7 @@ export async function readNativeAccount(
     if (state.errorReason === 'codex_auth_mode_apikey') logCodexFailure(state.errorReason);
     return state;
   } catch (error) {
-    if (error instanceof CodexAccountConnectionClosedError) throw new CodexAccountReadClosedError(error.reason);
-    throw error;
+    throw accountReadFailure(error);
   }
 }
 
@@ -249,15 +248,56 @@ export async function readNativeAccountUsage(
       ...(claudeUsage && probeStartedAt !== undefined ? { probeStartedAt } : {}),
     };
   }
-  const rateLimits = await codexAccountRpc(directory, 'account/rateLimits/read', {}) as {
-    rateLimits?: { planType?: unknown };
-  } | null;
+  const rateLimits = await codexAccountRpc(directory, 'account/rateLimits/read', {});
+  return codexUsageFromRateLimits(rateLimits);
+}
+
+function codexUsageFromRateLimits(rateLimits: unknown): NativeAccountUsageRead {
+  const value = rateLimits as { rateLimits?: { planType?: unknown } } | null | undefined;
   return {
     codexUsage: providerGroupCodexUsageFromReads(null, rateLimits, Date.now()),
     codexCredits: codexCredits(rateLimits),
     codexResetCreditExpiries: codexResetCreditExpiries(rateLimits),
-    codexPlan: typeof rateLimits?.rateLimits?.planType === 'string'
-      ? rateLimits.rateLimits.planType.trim() || undefined : undefined,
+    codexPlan: typeof value?.rateLimits?.planType === 'string'
+      ? value.rateLimits.planType.trim() || undefined : undefined,
+  };
+}
+
+export function readNativeCodexAccountAndUsage(directory: string): {
+  auth: Promise<NativeAccountState>;
+  usage: Promise<NativeAccountUsageRead | undefined>;
+  usageError: Promise<unknown>;
+  requestUsage(): void;
+  skipUsage(): void;
+} {
+  const auth = Promise.withResolvers<NativeAccountState>();
+  const usageGate = Promise.withResolvers<void>();
+  const usageError = Promise.withResolvers<unknown>();
+  let usageSkipped = false;
+  let authSettled = false;
+  const read = runCodexAccountRpc(directory, [
+    { method: 'account/read', params: { refreshToken: false },
+      onResult: (value) => { authSettled = true; auth.resolve(parseNativeCodexAccount(value)); } },
+    { method: 'account/rateLimits/read', params: {}, beforeDispatch: () => usageGate.promise },
+  ], {});
+  void read.catch((error) => {
+    const failure = accountReadFailure(error);
+    auth.reject(failure);
+  });
+  void read.then(
+    () => usageError.resolve(undefined),
+    (error: unknown) => {
+      const failure = accountReadFailure(error);
+      if (authSettled && !usageSkipped) usageError.resolve(failure);
+      else { usageError.resolve(undefined); }
+    },
+  );
+  return {
+    auth: auth.promise,
+    usage: read.then(([, rateLimits]) => codexUsageFromRateLimits(rateLimits), () => undefined),
+    usageError: usageError.promise,
+    requestUsage: () => usageGate.resolve(),
+    skipUsage: () => { usageSkipped = true; usageGate.reject(new Error('Codex account quota was not needed')); },
   };
 }
 
@@ -430,11 +470,25 @@ function closeWindowsAccountProbe(child: ChildProcessWithoutNullStreams): void {
   try { child.stdin.end(); } catch { }
 }
 
+interface CodexAccountRequest {
+  method: string;
+  params: unknown;
+  checkPrevious?: (result: unknown) => void;
+  onResult?: (result: unknown) => void;
+  beforeDispatch?: () => Promise<void>;
+}
+
 class CodexAccountConnectionClosedError extends Error {
   constructor(readonly reason: string) {
     super(reason);
     this.name = 'CodexAccountConnectionClosedError';
   }
+}
+
+function accountReadFailure(error: unknown): unknown {
+  return error instanceof CodexAccountConnectionClosedError
+    ? new CodexAccountReadClosedError(error.reason)
+    : error;
 }
 
 function isReadOnlyCodexAccountRpc(
@@ -472,7 +526,7 @@ async function accountReadCatalogArgs(): Promise<string[]> {
 async function runCodexAccountRpcOnce(
   binary: string,
   directory: string,
-  requests: ReadonlyArray<{ method: string; params: unknown; checkPrevious?: (result: unknown) => void }>,
+  requests: ReadonlyArray<CodexAccountRequest>,
   { canDispatch, refreshId, checkCredential }: {
     canDispatch?: () => boolean | Promise<boolean>;
     refreshId?: string;
@@ -522,6 +576,7 @@ async function runCodexAccountRpcOnce(
       try {
         const request = requests[results.length];
         request.checkPrevious?.(results.at(-1));
+        await request.beforeDispatch?.();
         if (canDispatch) {
           const allowed = canDispatch();
           if (!(typeof allowed === 'boolean' ? allowed : await allowed))
@@ -593,6 +648,11 @@ async function runCodexAccountRpcOnce(
           void dispatch();
         } else {
           results.push(message.result);
+          try {
+            requests[results.length - 1]!.onResult?.(message.result);
+          } catch {
+            return finish(new Error('Codex account response could not be read'));
+          }
           if (results.length === requests.length) return finish();
           clearTimeout(timer);
           timer = startTimeout();
@@ -613,7 +673,7 @@ async function runCodexAccountRpcOnce(
 
 function runCodexAccountRpc(
   directory: string,
-  requests: ReadonlyArray<{ method: string; params: unknown; checkPrevious?: (result: unknown) => void }>,
+  requests: ReadonlyArray<CodexAccountRequest>,
   options: {
     canDispatch?: () => boolean | Promise<boolean>;
     refreshId?: string;
