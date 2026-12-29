@@ -1,3 +1,4 @@
+import type { InstalledGhost } from '../../shared/ghost.js';
 import type { GhostAssistantScreenResult } from './subscriptionGateway.js';
 
 const NON_SUCCESS_DONE_STATUSES = new Set(['failed', 'cancelled', 'interrupted']);
@@ -7,6 +8,10 @@ export function isSuccessfulAssistantReplyDoneData(data: unknown): boolean {
   const record = data as Record<string, unknown>;
   if (record.is_error === true) return false;
   return typeof record.status !== 'string' || !NON_SUCCESS_DONE_STATUSES.has(record.status);
+}
+
+export function hasEnabledAssistantReplyHook(ghosts: readonly Pick<InstalledGhost, 'enabled' | 'manifest'>[]): boolean {
+  return ghosts.some((g) => g.enabled && g.manifest.subscribe?.hooks?.includes('will-assistant-message'));
 }
 
 export interface AssistantRenderCard {
@@ -73,18 +78,20 @@ export async function runAssistantReplyHook(
     try {
       const result = await deps.screen(sessionId, text);
       if (deps.isCurrent && !deps.isCurrent()) return;
-      if (result.action === 'rewrite') {
-        if (deps.isCurrent && !deps.isCurrent()) return;
+      if (result.action === 'allow') return;
+      const rewriteBy = result.action === 'rewrite' ? result : result.rewriteBy;
+      if (rewriteBy) {
         await deps.persistRewrite(sessionId, clientId, result.text);
         if (deps.isCurrent && !deps.isCurrent()) return;
         deps.broadcastRewritten({
           sessionId,
           clientId,
-          ghostId: result.ghostId,
-          ghostName: result.ghostName,
+          ghostId: rewriteBy.ghostId,
+          ghostName: rewriteBy.ghostName,
           text: result.text,
         });
-      } else if (result.action === 'render') {
+      }
+      if (result.action === 'render') {
         if (deps.isCurrent && !deps.isCurrent()) return;
         await deps.applyRenderCard(sessionId, clientId, {
           ghostId: result.ghostId,

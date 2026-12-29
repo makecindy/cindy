@@ -2,7 +2,7 @@ import { messageContentToPreview } from './messageNormalize.js';
 import { stripTrailingPathSeparators } from './pathText.js';
 import { presentationDate, presentationText, type PresentationLocalizer } from './presentationLocalization.js';
 import { isSyntheticTriggerText } from './syntheticTrigger.js';
-import { getSessionListActivityAt, hasPendingSessionInterruption, type SessionErrorAttentionDeadline, type SessionInterruptionState } from './sessionActivity.js';
+import { getSessionListActivityAt, hasPendingSessionInterruption, type SessionActivitySource, type SessionErrorAttentionDeadline, type SessionInterruptionState } from './sessionActivity.js';
 import type { RemoteSchedule, RemoteScheduleRun } from './scheduleTypes.js';
 import { toMillis, isUnreadScheduleRun, isUnreadFailedScheduleRun, activeScheduleFailures, classifyScheduleFailure, compareFailedScheduleRuns, scheduleRunMissingPlugin, readPrecheckContext, readPrCheckDiagnosis, type FailedScheduleRunSnapshot } from './scheduleModel.js';
 import { isTimedAutoRun } from './liveTaskPriority.js';
@@ -113,6 +113,7 @@ export interface RemoteSessionLiveActivity {
   compactDetail: string;
   interactionKind?: string;
   attention?: boolean;
+  source?: SessionActivitySource;
 }
 
 export function resolvePluginPageListActivity<T extends Pick<RemoteSessionLiveActivity, 'phase' | 'attention'> | null | undefined>(
@@ -120,13 +121,13 @@ export function resolvePluginPageListActivity<T extends Pick<RemoteSessionLiveAc
   live: T,
 ): T | RemoteSessionLiveActivity {
   const phase = session.pluginPageActivityPhase;
-  if (session.source !== 'plugin-page' || !phase || phase === 'idle' ||
-      (live?.phase === 'error' && live.attention === true)) return live;
+  if (session.source !== 'plugin-page' || !phase || phase === 'idle') return live;
   return {
     sessionId: session.id,
     phase,
     compactDetail: session.preview ?? '',
-    attention: phase !== 'error' && live?.attention === true,
+    attention: live?.attention === true && (phase === 'completed' || live.phase === phase),
+    source: 'plugin-page',
   };
 }
 

@@ -168,7 +168,12 @@ export function createShareLifecycleCore(input: ShareLifecycleSources & {
   }
 
   function open(scope: Scope): Runtime {
-    const current = () => running && live === runtime && input.scope()?.key === scope.key;
+    let expired = false;
+    const current = () => {
+      if (expired || !running || live !== runtime) return false;
+      expired = input.scope()?.key !== scope.key;
+      return !expired;
+    };
     const controller = new AbortController();
     const membership = createShareMembership({
       signal: controller.signal,

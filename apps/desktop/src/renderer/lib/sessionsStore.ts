@@ -1586,8 +1586,12 @@ export const sessionsStore = {
     clearAllTrailingRefreshTimers();
     lastNotificationRefreshCompletedAt.clear();
     consecutiveNotificationRefreshes.clear();
-    hookSubscriberCounts.clear();
-    hookManagedFilters.clear();
+    for (const [filter, count] of hookSubscriberCounts) {
+      if (count <= 0) hookSubscriberCounts.delete(filter);
+    }
+    for (const filter of hookManagedFilters) {
+      if (!hookSubscriberCounts.has(filter)) hookManagedFilters.delete(filter);
+    }
     sessionSpendOverrides.clear();
     autoTitlePreviews.clear();
     sessionTitleOverrides.clear();

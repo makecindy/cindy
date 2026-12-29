@@ -1,5 +1,5 @@
 import { normalizeVideoSettlementDisplays, type VideoSettlementDisplay } from '../../../shared/videoSettlementDisplay.js';
-import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, lt, lte, or, sql, type SQL } from 'drizzle-orm';
 import { historyViewFailure, isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
 import { sumUsageAmounts, supplementalConversationAmounts } from '@cindy/maker-shared/usage-cost-details';
 import { historyOutlineContent, historyOutlineContentStamp, withHistoryArtifacts } from './historyViewOutline';
@@ -14,7 +14,8 @@ import { parseAgentMetaRecord } from '../messageMutations.js';
 import { throwIpcError, requireString } from '../../utils/ipcValidate';
 import { recoverGeneratedImagesForHistory } from '../../cindy-media/generatedImageRecovery';
 import type { restoreTaskImageRows } from '../../cindy-media/taskImageDelivery';
-import { buildTurnUsageDetails, normalizeTurnUsageDetails } from '../../../shared/turnUsageDetails.js';
+import { buildTurnUsageDetails, normalizeTurnUsageDetails, type TurnUsageDetails } from '../../../shared/turnUsageDetails.js';
+import { mediaValueEstimates } from '../../../shared/mediaValueEstimates.js';
 import {
   addCompatibleRegionalMoney,
   asValueEstimateMoney,
@@ -24,7 +25,7 @@ import {
   type RegionalMoney,
 } from '../../../shared/regionalMoney.js';
 import type { Message } from '../../../renderer/lib/ccAgent.types';
-import { createHistoryViewReader } from './historyViewReader';
+import { createHistoryViewReader, HISTORY_OUTLINE_BATCH_SIZE, HISTORY_OUTLINE_QUERY_CHUNK } from './historyViewReader';
 import { HISTORY_SESSION_WRITES_TABLE } from '../historySessionWrites';
 import { measureTraceOperation } from '../../performance-trace/measure';
 import { createLogger } from '../../logger';
@@ -55,7 +56,10 @@ function notAutoResumeAgentMetaSql() {
 }
 
 export interface PriorUserRoundCost {
+  targetCost?: RegionalMoney;
+  targetUsage?: TurnUsageDetails;
   amounts?: RegionalMoney[];
+  conversationAmounts?: RegionalMoney[];
   additionalCosts?: RegionalMoney[];
   videoSettlements?: VideoSettlementDisplay[];
   money: RegionalMoney | null;
@@ -67,7 +71,7 @@ export interface PriorUserRoundCost {
 export function createReadMessagesList(ports: LocalHistoryReadPorts) {
   return async function readMessagesList(sessionId: unknown, opts: unknown, skipImport = false, outline = false) {
     const sid = requireString(sessionId, 'sessionId');
-    const limit = outline ? 1000 : clampLimit((opts as { limit?: number } | undefined)?.limit);
+    const limit = clampLimit((opts as { limit?: number } | undefined)?.limit, outline);
     const before = (opts as { before?: string } | undefined)?.before;
     const beforeTs = (opts as { beforeTs?: number } | undefined)?.beforeTs;
     const after = (opts as { after?: string } | undefined)?.after;
@@ -112,38 +116,26 @@ export function createReadMessagesList(ports: LocalHistoryReadPorts) {
       .limit(1);
     const clearedAtMs = sessionRow[0]?.clearedAt ?? null;
 
-    const conds: (SQL<unknown> | undefined)[] = [
-      eq(messages.sessionId, sid),
-      isNull(messages.rewindAt),
-    ];
+    const readsForwardFromCursor = afterCursor !== null
+      && (clearedAtMs === null || afterCursor.createdAt > clearedAtMs);
+    let position: SQL | undefined;
     if (beforeCursor) {
-      conds.push(
-        or(
-          lt(messages.createdAt, beforeCursor.createdAt),
-          and(eq(messages.createdAt, beforeCursor.createdAt), lt(messageRowid, beforeCursor.rowid)),
-        ),
-      );
+      position = sql`(${messages.createdAt}, ${messageRowid}) < (${beforeCursor.createdAt}, ${beforeCursor.rowid})`;
     } else if (beforeMs !== null) {
-      conds.push(lt(messages.createdAt, beforeMs));
-    } else if (afterCursor) {
-      conds.push(
-        or(
-          gt(messages.createdAt, afterCursor.createdAt),
-          and(eq(messages.createdAt, afterCursor.createdAt), gt(messageRowid, afterCursor.rowid)),
-        ),
-      );
+      position = lt(messages.createdAt, beforeMs);
+    } else if (afterCursor && readsForwardFromCursor) {
+      position = sql`(${messages.createdAt}, ${messageRowid}) > (${afterCursor.createdAt}, ${afterCursor.rowid})`;
     }
-    if (clearedAtMs !== null) conds.push(gt(messages.createdAt, clearedAtMs));
-    const whereExpr = and(...conds);
+    let clearBound = clearedAtMs === null || readsForwardFromCursor ? undefined : gt(messages.createdAt, clearedAtMs);
 
-    const read = (batchLimit: number, cursor?: SQL) => db
+    const read = (batchLimit: number) => db
       .select({
         ...getMessageSelectFields(),
         ...(outline ? { content: historyOutlineContent(), historyContentStamp: historyOutlineContentStamp() } : {}),
         rowid: messageRowid,
       })
       .from(messages)
-      .where(and(whereExpr, cursor))
+      .where(and(eq(messages.sessionId, sid), isNull(messages.rewindAt), position, clearBound))
       .orderBy(
         afterCursor ? asc(messages.createdAt) : desc(messages.createdAt),
         afterCursor ? asc(messageRowid) : desc(messageRowid),
@@ -151,10 +143,10 @@ export function createReadMessagesList(ports: LocalHistoryReadPorts) {
       .limit(batchLimit);
     const rows: Awaited<ReturnType<typeof read>> = [];
     let delivery: ReturnType<typeof readGroupRunDeliveries> | undefined;
-    let cursor: SQL | undefined;
+    const queryLimit = outline ? HISTORY_OUTLINE_QUERY_CHUNK : MAX_LIMIT;
+    let batchLimit = Math.min(limit, queryLimit);
     while (rows.length < limit) {
-      const batchLimit = cursor ? Math.max(limit - rows.length, DEFAULT_LIMIT) : limit;
-      const batch = await measureTraceOperation('local-db:messages:query', async () => read(batchLimit, cursor));
+      const batch = await measureTraceOperation('local-db:messages:query', async () => read(batchLimit));
       for (const row of batch) {
         if (row.role === 'assistant' && row.content.includes(BOT_GROUP_NO_REPLY_SENTINEL)) {
           const message = messageToCamel(row);
@@ -170,9 +162,11 @@ export function createReadMessagesList(ports: LocalHistoryReadPorts) {
       }
       if (batch.length < batchLimit || rows.length === limit) break;
       const last = batch[batch.length - 1];
-      const compare = afterCursor ? gt : lt;
-      cursor = or(compare(messages.createdAt, last.createdAt),
-        and(eq(messages.createdAt, last.createdAt), compare(messageRowid, last.rowid)));
+      batchLimit = Math.min(queryLimit, Math.max(limit - rows.length, DEFAULT_LIMIT));
+      if (afterCursor) clearBound = undefined;
+      position = afterCursor
+        ? sql`(${messages.createdAt}, ${messageRowid}) > (${last.createdAt}, ${last.rowid})`
+        : sql`(${messages.createdAt}, ${messageRowid}) < (${last.createdAt}, ${last.rowid})`;
     }
     const orderedRows = afterCursor ? rows.slice().reverse() : rows;
     const restoreImages = ports.restoreTaskImages;
@@ -195,9 +189,14 @@ export async function readHistorySessionRevision(sessionId: string): Promise<str
       (SELECT count(*) FROM temp.sqlite_master WHERE type = 'table' AND name = ?) AS counted
     FROM pragma_data_version`, [HISTORY_SESSION_WRITES_TABLE]);
   if (!version.counted) return `${current.clientEpoch}:${version.version}:${version.changes}`;
-  const [session] = await current.client.query<{ version: number }>(
-    `SELECT version FROM temp.${HISTORY_SESSION_WRITES_TABLE} WHERE session_id = ?`, [sessionId]);
-  return `${current.clientEpoch}:${version.version}:s${session?.version ?? 0}`;
+  const [session] = await current.client.query<{ version: number; hidden: number }>(
+    `SELECT version, hidden_edits AS hidden FROM temp.${HISTORY_SESSION_WRITES_TABLE} WHERE session_id = ?`, [sessionId]);
+  return `${current.clientEpoch}:${version.version}:s${session?.version ?? 0}:h${session?.hidden ?? 0}`;
+}
+
+export function historyHiddenEditRevision(revision: string): string | undefined {
+  const counted = /^(.+):s\d+(:h\d+)$/.exec(revision);
+  return counted ? `${counted[1]}${counted[2]}` : undefined;
 }
 
 function createUnavailablePageLog() {
@@ -223,6 +222,7 @@ export function createLocalHistoryViewReader(ports: LocalHistoryViewReaderPorts)
     shareScope: () => (ports.isDeviceLinkCaller?.() ? 'device-link' : 'local'),
     isVolatileItemId: (id: string) => id.startsWith('history-live:'),
     revision: readHistorySessionRevision,
+    hiddenEditRevision: historyHiddenEditRevision,
     outline: (sid, opts, skipImport) => readMessagesList(sid, opts, skipImport, true),
     hydrate: async (sid, ids) => {
       const imageDbClient = getDbClient();
@@ -294,10 +294,10 @@ export function createLocalHistoryViewReader(ports: LocalHistoryViewReaderPorts)
   };
 }
 
-function clampLimit(raw: unknown): number {
+function clampLimit(raw: unknown, outline: boolean): number {
   const n = typeof raw === 'number' ? raw : Number(raw);
-  if (!Number.isFinite(n) || n <= 0) return DEFAULT_LIMIT;
-  return Math.min(Math.max(Math.floor(n), 1), MAX_LIMIT);
+  if (!Number.isFinite(n) || n <= 0) return outline ? HISTORY_OUTLINE_BATCH_SIZE : DEFAULT_LIMIT;
+  return Math.min(Math.max(Math.floor(n), 1), outline ? HISTORY_OUTLINE_BATCH_SIZE : MAX_LIMIT);
 }
 
 export function getMessageSelectFields() {
@@ -405,12 +405,10 @@ export async function hydrateLegacyUserTurnCosts(
           )[0]?.clearedAt ?? null;
     const visibleAfterClear =
       clearedAtMs == null ? [] : [gt(messages.createdAt, clearedAtMs)];
+    const visibleRole = sql`${messages.role} IN ('user', 'assistant')`;
     const olderThanOldestOnPage =
       hasFiniteRowid(oldestOnPage.rowid)
-        ? or(
-            lt(messages.createdAt, oldestCreatedAtMs),
-            and(eq(messages.createdAt, oldestCreatedAtMs), lt(messageRowid, oldestOnPage.rowid)),
-          )
+        ? sql`(${messages.createdAt}, ${messageRowid}) < (${oldestCreatedAtMs}, ${oldestOnPage.rowid})`
         : lt(messages.createdAt, oldestCreatedAtMs);
     const priorUser = oldestIsRealUser && hasFiniteRowid(oldestOnPage.rowid)
       ? [{ createdAt: oldestCreatedAtMs, rowid: oldestOnPage.rowid }]
@@ -423,7 +421,8 @@ export async function hydrateLegacyUserTurnCosts(
       .where(
         and(
           eq(messages.sessionId, sessionId),
-          eq(messages.role, 'user'),
+          sql`${messages.role} = 'user'`,
+          visibleRole,
           isNull(messages.rewindAt),
           ...visibleAfterClear,
           olderThanOldestOnPage,
@@ -435,17 +434,11 @@ export async function hydrateLegacyUserTurnCosts(
     const newestOnPage = newestHistoryMessage(history);
     const newestCreatedAtMs = Date.parse(newestOnPage.createdAt);
     const fromPriorUser = priorUser[0]
-      ? or(
-          gt(messages.createdAt, priorUser[0].createdAt),
-          and(eq(messages.createdAt, priorUser[0].createdAt), gte(messageRowid, priorUser[0].rowid)),
-        )
+      ? sql`(${messages.createdAt}, ${messageRowid}) >= (${priorUser[0].createdAt}, ${priorUser[0].rowid})`
       : undefined;
     const throughNewestOnPage = Number.isFinite(newestCreatedAtMs)
       ? hasFiniteRowid(newestOnPage.rowid)
-        ? or(
-            lt(messages.createdAt, newestCreatedAtMs),
-            and(eq(messages.createdAt, newestCreatedAtMs), lte(messageRowid, newestOnPage.rowid)),
-          )
+        ? sql`(${messages.createdAt}, ${messageRowid}) <= (${newestCreatedAtMs}, ${newestOnPage.rowid})`
         : lte(messages.createdAt, newestCreatedAtMs)
       : undefined;
     const dbRows = await db
@@ -458,11 +451,11 @@ export async function hydrateLegacyUserTurnCosts(
       .where(
         and(
           eq(messages.sessionId, sessionId),
-          inArray(messages.role, ['user', 'assistant']),
+          visibleRole,
           isNull(messages.rewindAt),
-          ...visibleAfterClear,
           ...(fromPriorUser ? [fromPriorUser] : []),
           ...(throughNewestOnPage ? [throughNewestOnPage] : []),
+          ...visibleAfterClear,
         ),
       )
       .orderBy(asc(messages.createdAt), asc(messageRowid));
@@ -474,6 +467,8 @@ export async function hydrateLegacyUserTurnCosts(
   }
 
   const totalsByClientId = new Map<string, PriorUserRoundCost>();
+  const conversationByClientId = new Map<string, RegionalMoney[]>();
+  let conversationAmounts: RegionalMoney[] | undefined;
   const mixedRoundByClientId = new Map<string, RegionalMoney[]>();
   const additionalByClientId = new Map<string, RegionalMoney[]>();
   const roundMoneyByClientId = new Map<string, { money: RegionalMoney; isEstimate: boolean }>();
@@ -490,12 +485,15 @@ export async function hydrateLegacyUserTurnCosts(
       hasRealUserBoundary = true;
       videoSettlements = normalizeVideoSettlementDisplays(row.meta?.videoSettlements);
       const recorded = row.meta?.mediaCosts;
-      additionalCosts = Array.isArray(recorded) ? recorded.map(normalizeRegionalMoney)
+      const mediaCosts = Array.isArray(recorded) ? recorded.map(normalizeRegionalMoney)
         .filter((value): value is RegionalMoney => !!value && value.amount > 0) : [];
+      const mediaEstimates = mediaValueEstimates(row.meta);
+      additionalCosts = [...mediaCosts, ...mediaEstimates];
+      conversationAmounts = mediaEstimates.length ? [] : undefined;
       roundValues = [...additionalCosts];
       roundAmounts = sumUsageAmounts(additionalCosts);
       costUsd = additionalCosts.filter(value => value.currency === 'USD').reduce((sum, value) => sum + value.amount, 0);
-      hasEstimatedValue = false;
+      hasEstimatedValue = mediaEstimates.some(value => value.currency === 'USD');
       continue;
     }
     if (row.role !== 'assistant') continue;
@@ -511,6 +509,10 @@ export async function hydrateLegacyUserTurnCosts(
     if (segment.length) {
       roundValues = sumMoneyByCurrency([...roundValues, ...segment]);
       roundAmounts = sumUsageAmounts([...roundAmounts, ...segment]);
+    }
+    if (conversationAmounts) {
+      conversationAmounts = sumUsageAmounts([...conversationAmounts, ...segment]);
+      if (pageAssistantClientIds.has(row.clientId)) conversationByClientId.set(row.clientId, conversationAmounts);
     }
     if (hasRealUserBoundary && roundAmounts.length > 1 && pageAssistantClientIds.has(row.clientId)) {
       mixedRoundByClientId.set(row.clientId, roundAmounts);
@@ -558,7 +560,8 @@ export async function hydrateLegacyUserTurnCosts(
           userTurnCostUsd: round.money.currency === 'USD' ? round.money.amount : undefined,
           userTurnCostIsEstimate: round.isEstimate,
         } : {}),
-        turnUsageDetails: buildTurnUsageDetails({ ...normalizeTurnUsageDetails(agentMeta?.turnUsageDetails, agentMeta?.turnCostIsEstimate === true), additionalCosts: additional, userTurnAmounts, videoSettlements }) ?? undefined,
+        turnUsageDetails: buildTurnUsageDetails({ ...normalizeTurnUsageDetails(agentMeta?.turnUsageDetails, agentMeta?.turnCostIsEstimate === true), additionalCosts: additional, userTurnAmounts,
+          userTurnConversationAmounts: conversationByClientId.get(message.clientId), videoSettlements }) ?? undefined,
       } };
       continue;
     }
@@ -642,6 +645,14 @@ async function readPriorUserRoundBoundary(
   }
 }
 
+function assistantSegmentCost(meta: ReturnType<typeof parseAgentMetaRecord>) {
+  const money = normalizeRegionalMoney(meta?.turnCost) ??
+    (typeof meta?.turnCostUsd === 'number' && Number.isFinite(meta.turnCostUsd) && meta.turnCostUsd > 0
+      ? legacyUsdMoney(meta.turnCostUsd) : undefined);
+  return money && (money.kind === 'value-estimate' || meta?.turnCostIsEstimate === true)
+    ? asValueEstimateMoney(money) : money;
+}
+
 export async function readPriorUserRoundCost(
   sessionId: string,
   assistantClientId: string,
@@ -649,7 +660,7 @@ export async function readPriorUserRoundCost(
 ): Promise<PriorUserRoundCost> {
   const db = client.drizzle;
   const [target] = await db
-    .select({ createdAt: messages.createdAt, rowid: messageRowid })
+    .select({ createdAt: messages.createdAt, rowid: messageRowid, agentMeta: messages.agentMeta })
     .from(messages)
     .where(
       and(
@@ -669,10 +680,7 @@ export async function readPriorUserRoundCost(
     .limit(1);
   const visibleAfterClear =
     session?.clearedAt == null ? [] : [gt(messages.createdAt, session.clearedAt)];
-  const beforeTarget = or(
-    lt(messages.createdAt, target.createdAt),
-    and(eq(messages.createdAt, target.createdAt), lt(messageRowid, target.rowid)),
-  );
+  const beforeTarget = sql`(${messages.createdAt}, ${messageRowid}) < (${target.createdAt}, ${target.rowid})`;
 
   const { boundary, isFirstUserRound } = await readPriorUserRoundBoundary(
     db,
@@ -682,10 +690,7 @@ export async function readPriorUserRoundCost(
   );
   if (!boundary) return { money: null, costUsd: 0, hasEstimatedValue: false };
 
-  const afterBoundary = or(
-    gt(messages.createdAt, boundary.createdAt),
-    and(eq(messages.createdAt, boundary.createdAt), gt(messageRowid, boundary.rowid)),
-  );
+  const afterBoundary = sql`(${messages.createdAt}, ${messageRowid}) > (${boundary.createdAt}, ${boundary.rowid})`;
   const assistantRows = await db
     .select({ agentMeta: messages.agentMeta })
     .from(messages)
@@ -715,21 +720,17 @@ export async function readPriorUserRoundCost(
     }
   }
   const estimatedCurrencies = new Set<RegionalMoney['currency']>();
+  for (const value of mediaValueEstimates(boundary.meta)) {
+    values.push(value);
+    additionalCosts.push(value);
+    estimatedCurrencies.add(value.currency);
+  }
   for (const row of assistantRows) {
     const meta = parseAgentMetaRecord(row.agentMeta);
-    const structured = normalizeRegionalMoney(meta?.turnCost);
-    const legacy =
-      typeof meta?.turnCostUsd === 'number' &&
-      Number.isFinite(meta.turnCostUsd) &&
-      meta.turnCostUsd > 0
-        ? legacyUsdMoney(meta.turnCostUsd)
-        : undefined;
-    const rawSegment = structured ?? legacy;
-    const isEstimate = rawSegment?.kind === 'value-estimate' || meta?.turnCostIsEstimate === true;
-    const segment = rawSegment && isEstimate ? asValueEstimateMoney(rawSegment) : rawSegment;
+    const segment = assistantSegmentCost(meta);
     if (segment && segment.amount > 0) {
       values.push(segment);
-      if (isEstimate) estimatedCurrencies.add(segment.currency);
+      if (segment.kind === 'value-estimate') estimatedCurrencies.add(segment.currency);
     }
     for (const value of supplementalConversationAmounts(meta)) {
       values.push(value);
@@ -739,8 +740,16 @@ export async function readPriorUserRoundCost(
   const amounts = sumUsageAmounts(values);
   const money = addCompatibleRegionalMoney(values);
   const hasEstimatedValue = money !== null && estimatedCurrencies.has(money.currency);
+  const hasMediaEstimate = additionalCosts.some(cost => cost.kind === 'value-estimate');
+  const targetMeta = hasMediaEstimate
+    ? parseAgentMetaRecord(target.agentMeta) : null;
   return {
     ...(amounts.length > 1 && { amounts }),
+    ...(hasMediaEstimate && {
+      targetCost: assistantSegmentCost(targetMeta),
+      targetUsage: normalizeTurnUsageDetails(targetMeta?.turnUsageDetails, targetMeta?.turnCostIsEstimate === true),
+      conversationAmounts: sumUsageAmounts(values.slice(additionalCosts.length)),
+    }),
     money,
     costUsd: money?.currency === 'USD' ? money.amount : 0,
     hasEstimatedValue,

@@ -1686,7 +1686,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
         </p>
       </SettingsSection>
 
-      <SettingsSection>
+      <SettingsSection caption={t('settings.computerUse.directControl.toggleHint')}>
         <SettingsCard id="automation-computer">
           <SettingsRow
             lead={

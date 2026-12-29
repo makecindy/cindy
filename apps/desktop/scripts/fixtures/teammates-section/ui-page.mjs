@@ -45,6 +45,65 @@ export default {
       about: 'Pinned display sorting changes task order and restores the manual order without changing view style',
       data: { showPinned: true, profiles: [], remoteBots: [], route: '/bots' },
     },
+    'pinned-collapsed-avatars': {
+      about: 'Minimal Dock-style pinned divider, auto-enabled collapsed avatars, clean avatars without pin stickers, overflow fit, and local avatar context menu',
+      storage: {
+        'sidebar.teammatesSection.v1.owner.ui-fixture': 'collapsed',
+        'sidebar.pinnedBotGroups.v1.owner.ui-fixture': JSON.stringify({ 'group-trip': 200 }),
+      },
+      data: {
+        showPinned: true,
+        sidebarWidth: 260,
+        route: '/bots/mate-1',
+        profiles: [
+          { ...profiles[0], name: 'Cindy', avatar: 'cindy://avatar/preset/cindy', pinnedAt: 300, lastMessageAt: Date.now() - 180000 },
+          { ...profiles[1], name: '写作伙伴', avatar: 'cindy://avatar/preset/dash', pinnedAt: 100, lastMessageAt: Date.now() - 120000 },
+          { ...profiles[2], name: '研究伙伴', avatar: 'cindy://avatar/preset/lizi', lastMessageAt: Date.now() - 60000 },
+          { ...profiles[3], name: '设计伙伴', avatar: 'cindy://avatar/preset/dash', lastMessageAt: Date.now() - 50000 },
+          { ...profiles[4], name: '翻译伙伴', avatar: 'cindy://avatar/preset/lizi', lastMessageAt: Date.now() - 40000 },
+          { ...profiles[5], name: '评审伙伴', avatar: 'cindy://avatar/preset/cindy', lastMessageAt: Date.now() - 30000 },
+        ],
+        unread: { 'mate-3': 1, 'mate-6': 1 },
+        activities: [['chat-1', { sessionId: 'chat-1', phase: 'needs-interaction' }]],
+        remoteBots: [],
+        groups: [{
+          id: 'group-trip', name: '周末出游', replyMode: 'all', speakingMode: 'auto',
+          members: ['dash', 'lizi'].map((preset, index) => ({
+            botId: `pin-member-${index}`, name: preset, avatar: `cindy://avatar/preset/${preset}`, avatarColor: 'violet', status: 'active',
+          })),
+          speakingBotIds: [], organizerBotId: 'pin-member-0', projectDir: null,
+          lastMessage: { authorKind: 'user', isSelf: false, authorName: 'Alex', preview: '@你 周末集合时间确认', createdAt: Date.now() - 90000 },
+          planningBotId: null, openPlan: null, createdAt: 1, updatedAt: Date.now() - 90000,
+          serverUnread: { count: 2, mentioned: true },
+        }],
+      },
+    },
+    'compact-list': {
+      about: 'Compact local, remote, multi-device and group rows keep two lines, timestamps and status across UI font sizes',
+      data: {
+        sidebarWidth: 280, route: '/bots', unread: { 'mate-2': 1 },
+        profiles: [
+          { ...profiles[0], id: 'cindy-default', avatar: 'cindy://avatar/preset/cindy', lastMessageAt: Date.now(), lastMessagePreview: '日程已更新' },
+          { ...profiles[1], avatar: 'cindy://avatar/live/blackcat', lastMessageAt: Date.now() - 60000, lastMessagePreview: '草稿已完成' },
+        ],
+        remoteBots: ['cindy-default', 'editor'].map((id, index) => ({
+          id, name: index ? 'Editor' : 'Cindy', deviceId: 'studio', deviceName: 'Studio', online: true,
+          avatar: 'cindy://avatar/preset/lizi', avatarColor: 'violet', activityAt: Date.now() - 120000, preview: '已校对',
+        })),
+        groups: [{
+          id: 'review', name: '周报', replyMode: 'all', speakingMode: 'auto',
+          members: ['dash', 'lizi'].map(preset => ({ botId: preset, name: preset, avatar: `cindy://avatar/preset/${preset}`, avatarColor: 'violet', status: 'active' })),
+          organizerBotId: 'dash', projectDir: null, speakingBotIds: [], planningBotId: null, openPlan: null,
+          lastMessage: { authorKind: 'user', isSelf: false, authorName: 'Alex', preview: '周五发布', createdAt: Date.now() - 180000 },
+          serverUnread: { count: 2, mentioned: false }, createdAt: 1, updatedAt: Date.now() - 180000,
+        }],
+        sessions: [{
+          id: 'draft', title: 'Draft', userId: 'ui-fixture', status: 'active', workspaceKind: 'dialogue', agentKind: 'pi',
+          createdBySession: { kind: 'session', sessionId: 'chat-1', botId: 'mate-2', botName: 'Writer' },
+          createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), _count: { messages: 1 },
+        }],
+      },
+    },
     'collapse-attention': {
       about: 'Independent icon/list choice; collapsed avatars opt-in preserves the default attention-only behavior',
       data: { showPinned: true, profiles: [
@@ -409,6 +468,50 @@ export default {
     },
   },
   async check(page, ui) {
+    if (ui.case === 'compact-list') {
+      const section = page.locator('[data-sidebar-section="teammates"]');
+      await section.getByTestId('bot-nested-toggle').waitFor();
+      const rows = section.locator('[data-testid="cindy-device-row"], [data-bot-group-id], button:has([data-teammate-timestamp])');
+      assert.equal(await rows.count(), 4);
+      for (const row of await rows.all()) assert.equal(Math.round((await row.boundingBox()).height), 59);
+      await section.getByRole('button', { name: await ui.t('bots.title'), exact: true }).hover();
+      await section.getByRole('button', { name: await ui.t('ccAgent.sidebar.viewStyle'), exact: true }).click();
+      const compact = page.getByRole('menuitem', { name: await ui.t('bots.list.viewCompact'), exact: true });
+      assert.equal(await compact.count(), 1);
+      await ui.capture('menu');
+      await compact.click();
+      for (const size of [14, 18, 24, 12]) {
+        if (size !== 14) await section.evaluate((root, uiSize) => {
+          for (const [token, base] of Object.entries({ xs: 12, 11: 11, 12: 12, 14: 14 })) {
+            root.style.setProperty(`--text-${token}`, `${Math.round(base * uiSize / 14)}px`);
+          }
+        }, size);
+        await ui.capture(`compact-${size}`, { locator: section });
+        const picker = section.getByRole('combobox');
+        assert.equal(await picker.count(), 1);
+        const [content, height] = await picker.evaluate(node => [node.scrollHeight, node.clientHeight]);
+        assert.ok(content <= height, `device picker content ${content}px exceeds ${height}px at ${size}px`);
+        assert.equal(await section.locator('[data-teammate-status="unread"]').count(), 1);
+        for (const preview of ['日程已更新', '草稿已完成', '已校对', '周五发布']) assert.ok((await section.innerText()).includes(preview));
+        for (const row of await rows.all()) {
+          const box = await row.boundingBox();
+          if (size === 14) assert.ok(Math.abs(box.height - 48) <= 1, `row height ${box.height}`);
+          if (size > 14) assert.ok(box.height > 49, `row height ${box.height}`);
+          const avatar = await row.locator('.w-9.h-9').first().boundingBox();
+          assert.equal(avatar.width, 36);
+          assert.equal(avatar.height, 36);
+          const time = row.locator('[data-teammate-timestamp]');
+          assert.ok(await time.innerText());
+          const stamp = await time.boundingBox();
+          const toggle = row.locator('..').getByTestId('bot-nested-toggle');
+          if (await toggle.count()) {
+            const button = await toggle.boundingBox();
+            assert.ok(stamp.y + stamp.height <= button.y && button.y + button.height <= box.y + box.height, `toggle overlaps timestamp or row edge at ${size}px`);
+          }
+        }
+      }
+      return;
+    }
     if (ui.case === 'nested-collapsed-spacing') {
       const section = page.locator('[data-sidebar-section="teammates"]');
       await section.getByTestId('bot-nested-toggle').nth(1).waitFor();
@@ -520,6 +623,42 @@ export default {
       await section.getByRole('button', { name: await ui.t('ccAgent.sidebar.viewStyle'), exact: true }).click();
       await page.getByRole('menuitem', { name: await ui.t('bots.list.viewIcons') }).click();
     };
+    if (ui.case === 'pinned-collapsed-avatars') {
+      const section = page.locator('[data-sidebar-section="teammates"]');
+      const divider = section.locator('[data-teammate-pin-divider]');
+      await divider.waitFor({ state: 'visible' });
+      assert.equal(await divider.count(), 1);
+      assert.equal(await section.locator('button[data-teammate-pinned]').count(), 3);
+      assert.equal(await section.locator('button[data-teammate-pinned] svg.lucide-pin').count(), 0);
+      assert.equal(await page.evaluate(() => localStorage.getItem('sidebar.teammatesCollapsedAvatars.v1.owner.ui-fixture')), 'true');
+      const overflowButton = section.getByRole('button', { name: /\+\d+/ });
+      await overflowButton.waitFor({ state: 'visible' });
+      const fit = await section.evaluate((root) => {
+        const dividerNode = root.querySelector('[data-teammate-pin-divider]');
+        const strip = dividerNode?.parentElement;
+        if (!strip) return null;
+        const stripRect = strip.getBoundingClientRect();
+        const items = [...strip.querySelectorAll('button')].map((button) => {
+          const rect = button.getBoundingClientRect();
+          return { label: button.getAttribute('aria-label'), left: rect.left, right: rect.right };
+        });
+        return { stripLeft: stripRect.left, stripRight: stripRect.right, scrollWidth: strip.scrollWidth, clientWidth: strip.clientWidth, items };
+      });
+      assert.ok(fit && fit.items.length >= 4);
+      assert.ok(fit.scrollWidth <= fit.clientWidth + 1, `strip overflowed: scrollWidth=${fit.scrollWidth} clientWidth=${fit.clientWidth}`);
+      for (const item of fit.items) {
+        assert.ok(item.right <= fit.stripRight + 1, `avatar button clipped on right: ${JSON.stringify(item)} vs ${fit.stripRight}`);
+      }
+      await ui.capture('pinned-collapsed-strip', { locator: section });
+      await ui.capture('pinned-collapsed-sidebar');
+      const localAvatar = section.getByRole('button', { name: `Cindy · ${await ui.t('bots.list.pinned')}`, exact: true });
+      await localAvatar.click({ button: 'right' });
+      const unpinItem = page.getByRole('menuitem', { name: await ui.t('bots.list.unpin'), exact: true });
+      await unpinItem.waitFor({ state: 'visible' });
+      await ui.capture('pinned-local-avatar-menu');
+      await page.keyboard.press('Escape');
+      return;
+    }
     if (ui.case === 'collapse-attention') {
       const header = page.getByRole('button', { name: await ui.t('bots.title'), exact: true });
       await ui.capture('expanded-list');
@@ -556,12 +695,12 @@ export default {
       await ui.capture('collapsed-icons');
       await openDisplayMenu();
       assert.equal(await avatarsOption.count(), 0);
-      await page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.viewStyleListWide') }).click();
+      await page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.viewStyleListWide'), exact: true }).click();
       await header.click();
       await showIcons();
       await ui.capture('expanded-icons');
       await openDisplayMenu();
-      await page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.viewStyleListWide') }).click();
+      await page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.viewStyleListWide'), exact: true }).click();
       await header.click();
       await openDisplayMenu();
       await avatarsOption.click();
@@ -859,7 +998,12 @@ export default {
     if (ui.case === 'states') {
       const expandedAvatar = await selectedRow.locator('[aria-hidden="true"]').first().boundingBox();
       assert.equal(await page.locator('[data-teammate-status="running"]').count(), 0, 'expanded running uses the subtitle only');
-      for (const state of ['awaiting', 'done', 'unread', 'error']) {
+      for (const name of ['Researcher', 'Designer']) {
+        const row = page.locator('[data-sidebar-section="teammates"] button').filter({ has: page.getByTitle(name, { exact: true }) });
+        assert.equal((await row.locator('[data-teammate-unread-count]').innerText()).trim(), '1');
+        assert.equal(await row.locator('[data-teammate-status]').count(), 0, 'the unread count replaces the finished point');
+      }
+      for (const state of ['awaiting', 'error']) {
         const dot = page.locator(`[data-teammate-status="${state}"]`);
         assert.equal(await dot.count(), 1);
         const size = await dot.evaluate(node => ({ width: node.getBoundingClientRect().width, height: node.getBoundingClientRect().height }));

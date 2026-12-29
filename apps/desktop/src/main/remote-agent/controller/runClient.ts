@@ -8,6 +8,7 @@ import {
 
 import {
   DeviceLinkError,
+  isLegacyRemoteChannelDenial,
   REMOTE_AGENT_CHANNEL,
   REMOTE_AGENT_INVOKE_TIMEOUT_MS,
   REMOTE_AGENT_MAX_INLINE_PAYLOAD_CHARS,
@@ -36,6 +37,7 @@ import { LineSplitter } from '../eventLog';
 import { openPayloadFieldBytes, remoteAgentStartupTiming, type StartupPayloadStats } from '../startupTiming';
 import { isRetryableLinkError, RemoteAgentPoller, type PolledRun, type RemoteAgentInvoke } from './poller';
 import { isDeliveryBackpressure, RemoteAgentDeliveryGate } from './deliveryPressure';
+import type { PushTiming } from './pushTiming';
 import { currentScheduledModelDispatch } from './scheduledModelDispatch';
 import { MAX_REMOTE_READ_PARTIAL_BYTES, type RemoteRunReadPosition } from './readRecovery';
 
@@ -126,7 +128,8 @@ export interface RemoteAgentRunHandlers {
   onClosed(reason: string, error?: RemoteAgentErrorInfo, idleReclaimed?: boolean): void;
   holdsRemote?(): boolean;
   walkApproval?(): RemoteAgentWalkApproval | undefined;
-  onSend?(): void;
+  onSend?(): Promise<void> | undefined;
+  isSendCurrent?(): boolean;
   onReadInterrupted?(position: RemoteRunReadPosition): boolean;
   onReadRestored?(): void;
   recoverAuthorization?(options?: { force?: boolean }): Promise<void>;
@@ -472,6 +475,9 @@ export class RemoteAgentRunClient implements PolledRun {
         } : {}),
         beforeDispatch: () => {
           requireActive();
+          if (method === 'send' && this.handlers.isSendCurrent?.() === false) {
+            throw new DOMException('The remote task connection changed before delivery.', 'AbortError');
+          }
           schedule?.signal?.throwIfAborted();
           schedule?.assertCurrent?.();
           if (retry && generation !== this.sendGeneration) {
@@ -490,8 +496,27 @@ export class RemoteAgentRunClient implements PolledRun {
           await dispatch(true);
         }
       };
+      if (method === 'send') {
+        const authorization = this.handlers.onSend?.();
+        if (authorization) {
+          const timeout = new AbortController();
+          const waitSignal = AbortSignal.any([
+            timeout.signal, this.deliveryAbort.signal, ...(signal ? [signal] : []),
+          ]);
+          try {
+            await Promise.race([authorization.catch(() => undefined), delayFor(350, undefined, { signal: waitSignal })]);
+          } catch (error) {
+            if (!waitSignal.aborted) throw error;
+          } finally {
+            timeout.abort();
+          }
+        }
+        requireActive();
+        if (this.handlers.isSendCurrent?.() === false) {
+          throw new DOMException('The remote task connection changed before delivery.', 'AbortError');
+        }
+      }
       const delivered = delivery();
-      if (method === 'send') this.handlers.onSend?.();
       try {
         await delivered;
       } catch (error) {
@@ -534,7 +559,7 @@ export class RemoteAgentRunClient implements PolledRun {
     });
   }
 
-  async push(frames: RemoteAgentPushFrame[]): Promise<void> {
+  async push(frames: RemoteAgentPushFrame[], timing?: PushTiming): Promise<void> {
     if (this.closed || frames.length === 0) return;
     this.pushSeq += 1;
     const seq = this.pushSeq;
@@ -544,8 +569,15 @@ export class RemoteAgentRunClient implements PolledRun {
       for (let attempt = 1; ; attempt += 1) {
         if (this.closed) return;
         try {
-          await this.deliveryGate.invoke(() => this.invoke([{ op: 'push', runId: this.runId, seq, frames,
-            ...(this.holdsRemote() ? { hold: true } : {}) }]), this.deliveryAbort.signal);
+          const observation = timing?.beginAttempt();
+          try {
+            await this.deliveryGate.invoke(() => {
+              const args = [{ op: 'push', runId: this.runId, seq, frames, ...(this.holdsRemote() ? { hold: true } : {}) }];
+              return observation ? this.invoke(args, observation.enter()) : this.invoke(args);
+            }, this.deliveryAbort.signal);
+          } finally {
+            observation?.finish();
+          }
           return;
         } catch (error) {
           this.recordInvokeTimeout(error, 'push-invoke-timeout', () => ({ pushSeq: seq, attempt }));
@@ -782,7 +814,7 @@ export function remoteAgentLinkError(error: { code?: string; message?: string } 
     : typeof (error as { message?: unknown })?.message === 'string'
       ? (error as { message: string }).message
       : 'remote agent request failed';
-  if (code === 'CHANNEL_NOT_ALLOWED') {
+  if (code === 'CHANNEL_NOT_ALLOWED' && isLegacyRemoteChannelDenial(code, message)) {
     return Object.assign(
       new Error("[REMOTE_AGENT_PEER_TOO_OLD] Cindy on the other computer is too old to run agents for this computer."),
       { code: 'REMOTE_AGENT_PEER_TOO_OLD' },
@@ -834,6 +866,14 @@ export function remoteAgentInvoker(
         : await invoke(deviceId, REMOTE_AGENT_CHANNEL, args);
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') throw error;
+      const request = args[0];
+      if (request && typeof request === 'object' && 'op' in request && request.op === 'worker-archive' && error instanceof Error) {
+        if (error.message === '[PRECONDITION_FAILED] Worker account changed'
+          || (error instanceof DeviceLinkError && error.code === 'NOT_CONNECTED' && error.message === 'remote read account changed')) {
+          throw new Error('[REMOTE_AGENT_ACCOUNT_CHANGED] Worker account changed', { cause: error });
+        }
+        if ('code' in error && error.code === 'WORKER_STATE_CHANGED') throw error;
+      }
       throw remoteAgentLinkError(error, deviceId);
     }
     if (result.ok) return result.result;

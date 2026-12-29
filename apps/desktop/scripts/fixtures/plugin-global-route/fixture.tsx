@@ -4,6 +4,7 @@ import { ctx, mountPage } from '../../ui-page/harness';
 import { MainLayout } from '../../../src/renderer/components/layout/MainLayout';
 import { openPluginUiView } from '../../../src/renderer/features/right-sidebar/lib/openPluginUiView';
 import { useTabGroupHost } from '../../../src/renderer/features/right-sidebar/tabGroupHost';
+import { useBotPluginFocusedSession } from '../../../src/renderer/features/bots/useBotPluginFocusedSession';
 import { SessionRightSidebarRegistration } from '../../../src/renderer/features/cc-agent/SessionRightSidebarRegistration';
 import { addGlobalPluginTab, removeGlobalTab, setActiveGlobalTabId, useGlobalTabs } from '../../../src/renderer/features/right-sidebar/globalTabs';
 import { createDefaultLayout } from '../../../src/shared/layoutTree';
@@ -28,7 +29,8 @@ let layout = createDefaultLayout();
 const layoutListeners = new Set<(state: { layout: typeof layout }) => void>();
 
 function CompanionSwitch() {
-  const [stage, setStage] = useState<'first' | 'pending' | 'second' | 'away'>('first');
+  const [stage, setStage] = useState<'first' | 'pending' | 'remote' | 'second' | 'away'>('first');
+  useBotPluginFocusedSession(null, stage === 'remote');
   const { setRightSidebarAvailable, setRightSidebarSessionId, onToggleRightSidebar } = useOutletContext<{
     setRightSidebarAvailable: (available: boolean) => void;
     setRightSidebarSessionId: (id: string | null) => void;
@@ -41,11 +43,11 @@ function CompanionSwitch() {
     return () => declare(false);
   }, [declare, stage]);
   return <div className="p-6">
-    <SessionRightSidebarRegistration key={stage} ownsRoute={stage !== 'away'} readOnly={stage === 'pending'}
+    <SessionRightSidebarRegistration key={stage} ownsRoute={stage !== 'away'} readOnly={stage === 'pending' || stage === 'remote'}
       sessionId={stage} workdir="" remoteHostId={null} partnerScope={rightCompanionSwitch}
       setAvailable={setRightSidebarAvailable} setSessionId={setRightSidebarSessionId} />
     <p className="text-12 text-[var(--text-secondary)]">隔离验收场景，非产品默认界面</p>
-    <p>{({ first: '伙伴 A', pending: '伙伴 B · 正在核验，只读', second: '伙伴 B', away: '离开聊天' })[stage]}</p>
+    <p>{({ first: '伙伴 A', pending: '伙伴 B · 正在核验，只读', remote: '远端伙伴 · 正在核验，只读', second: '伙伴 B', away: '离开聊天' })[stage]}</p>
     <button data-ui-page-control onClick={() => {
       if (rightCompanionSwitch) {
         const tab = addGlobalPluginTab('board', { ghost, view: 'main' });
@@ -56,6 +58,7 @@ function CompanionSwitch() {
       }
     }}>打开全局页</button>
     <button data-ui-page-control onClick={() => setStage('pending')}>切换伙伴</button>
+    <button data-ui-page-control onClick={() => setStage('remote')}>切换远端伙伴</button>
     <button data-ui-page-control onClick={() => setStage('second')}>完成核验</button>
     <button data-ui-page-control onClick={() => setStage('away')}>离开对话</button>
   </div>;

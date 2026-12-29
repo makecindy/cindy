@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Maximize2, MessageSquarePlus, Minimize2, Minus, Pencil, Plus, Trash2, X } from 'lucide-react';
 
@@ -12,7 +12,13 @@ import {
   type PlanAnnotation,
 } from './planAnnotations';
 
+export interface PlanViewerHandle {
+  commitForFeedback: () => PlanAnnotation[] | null;
+}
+
 interface PlanViewerCardProps {
+  ref?: Ref<PlanViewerHandle>;
+  onHasNewCommentChange?: (hasComment: boolean) => void;
   pending: PendingPlanReview;
   viewerState: PlanViewerState;
   workingDir: string;
@@ -36,6 +42,8 @@ interface OutlineEntry {
 }
 
 export function PlanViewerCard({
+  ref,
+  onHasNewCommentChange,
   pending,
   viewerState,
   workingDir,
@@ -89,6 +97,12 @@ export function PlanViewerCard({
   const [newComment, setNewComment] = useState('');
   const [editingAnnotationId, setEditingAnnotationId] = useState<string | null>(null);
   const [editingComment, setEditingComment] = useState('');
+  const editInputRef = useRef<HTMLTextAreaElement>(null);
+  const hasNewComment = Boolean(selectionDraft?.commenting && newComment.trim());
+
+  useEffect(() => {
+    onHasNewCommentChange?.(hasNewComment);
+  }, [hasNewComment, onHasNewCommentChange]);
 
   const updateAnnotations = (next: PlanAnnotation[]) => {
     if (onAnnotationsChange) onAnnotationsChange(next);
@@ -105,10 +119,7 @@ export function PlanViewerCard({
 
   useEffect(() => {
     if (viewerState !== 'edit' && viewerState !== 'minimized') return;
-    setSelectionDraft(null);
-    setNewComment('');
-    setEditingAnnotationId(null);
-    setEditingComment('');
+    setSelectionDraft((draft) => draft?.commenting ? draft : null);
   }, [viewerState]);
 
   const syncSelection = useCallback(() => {
@@ -151,15 +162,16 @@ export function PlanViewerCard({
     handleDismissSelection();
   };
 
-  const handleSaveAnnotation = () => {
-    if (!selectionDraft) return;
-    const comment = newComment.trim();
-    if (!comment) return;
-    updateAnnotations([
-      ...annotations,
-      { id: createPlanAnnotationId(), quote: selectionDraft.quote, comment },
-    ]);
+  const appendDraft = (items: PlanAnnotation[]) => {
+    if (!hasNewComment || !selectionDraft) return items;
+    const item = { id: createPlanAnnotationId(), quote: selectionDraft.quote, comment: newComment.trim() };
     handleDismissSelection();
+    return [...items, item];
+  };
+
+  const handleSaveAnnotation = () => {
+    const next = appendDraft(annotations);
+    if (next !== annotations) updateAnnotations(next);
   };
 
   const handleStartEditAnnotation = (annotation: PlanAnnotation) => {
@@ -172,17 +184,23 @@ export function PlanViewerCard({
     setEditingComment('');
   };
 
-  const handleSaveEditAnnotation = () => {
-    if (!editingAnnotationId) return;
+  const applyEdit = () => {
+    if (!editingAnnotationId || !annotations.some(({ id }) => id === editingAnnotationId)) {
+      return annotations;
+    }
     const comment = editingComment.trim();
-    if (!comment) return;
-    updateAnnotations(
-      annotations.map((annotation) =>
-        annotation.id === editingAnnotationId ? { ...annotation, comment } : annotation,
-      ),
-    );
-    setEditingAnnotationId(null);
-    setEditingComment('');
+    if (!comment) {
+      if (editInputRef.current) editInputRef.current.focus();
+      else onStateChange('expanded');
+      return null;
+    }
+    handleCancelEditAnnotation();
+    return annotations.map((item) => item.id === editingAnnotationId ? { ...item, comment } : item);
+  };
+
+  const handleSaveEditAnnotation = () => {
+    const next = applyEdit();
+    if (next && next !== annotations) updateAnnotations(next);
   };
 
   const handleDeleteAnnotation = (id: string) => {
@@ -192,6 +210,16 @@ export function PlanViewerCard({
       setEditingComment('');
     }
   };
+
+  useImperativeHandle(ref, () => ({
+    commitForFeedback() {
+      const edited = applyEdit();
+      if (!edited) return null;
+      const next = appendDraft(edited);
+      if (next !== annotations) updateAnnotations(next);
+      return next;
+    },
+  }));
 
   if (viewerState === 'minimized') {
     return (
@@ -531,6 +559,8 @@ export function PlanViewerCard({
                       {isEditingAnnotation ? (
                         <div className="flex flex-col gap-1.5">
                           <textarea
+                            autoFocus
+                            ref={editInputRef}
                             value={editingComment}
                             onChange={(e) => setEditingComment(e.target.value)}
                             onKeyDown={(e) => {

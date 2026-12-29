@@ -69,6 +69,7 @@ export const TASK_ACTION_TOOLS: ReadonlySet<string> = new Set([
   'send_group_message',
   'reply_group_thread',
   'set_group_reaction',
+  'set_group_avatar',
 ]);
 
 export function isProjectAccessAction(tool: string | undefined, args: unknown): boolean {
@@ -164,7 +165,9 @@ type TaskActionDeliveryCallbacks = {
   onRecordedDispatchRejected?: () => void;
   [LOCAL_TASK_ACTION_DELIVERY_BASELINE]?: LocalTaskActionDeliveryBaseline;
 };
-export type TaskActionDeliveryGuard = (() => Promise<void>) & TaskActionDeliveryCallbacks;
+export type TaskActionDeliveryGuard = (() => Promise<void>) & TaskActionDeliveryCallbacks & {
+  assertSenderCurrent?: () => void;
+};
 type BoundLocalTaskActionAuth = {
   readonly target: string;
   readonly clientId: string;
@@ -243,9 +246,27 @@ function digestFileSummary(
   ]) ?? null;
 }
 
-function digestOriginSummary(origin: AgentInputQueuedMessage['origin']) {
+type LocalTaskActionDigestFormat = 'current' | 'legacy-group-reply-flag-slot';
+
+function digestOriginSummary(
+  origin: AgentInputQueuedMessage['origin'],
+  format: LocalTaskActionDigestFormat,
+) {
   if (!origin) return null;
   if (origin.kind === 'session') {
+    if (format === 'legacy-group-reply-flag-slot') {
+      return [
+        'session',
+        origin.senderSessionId,
+        origin.senderBotId ?? null,
+        origin.displayText ?? null,
+        origin.groupThread ?? null,
+        origin.groupRequest ?? null,
+        origin.groupReplyUnavailable === true ? true : null,
+        origin.pluginReply ?? null,
+        ...(origin.dispatchReceipt ? [['dispatch-receipt', origin.dispatchReceipt.status ?? null]] : []),
+      ];
+    }
     return [
       'session',
       origin.senderSessionId,
@@ -255,6 +276,7 @@ function digestOriginSummary(origin: AgentInputQueuedMessage['origin']) {
       origin.groupRequest ?? null,
       origin.pluginReply ?? null,
       ...(origin.dispatchReceipt ? [['dispatch-receipt', origin.dispatchReceipt.status ?? null]] : []),
+      ...(origin.groupReplyUnavailable === true ? [['group-reply-unavailable']] : []),
     ];
   }
   if (origin.kind === 'orca') {
@@ -293,7 +315,15 @@ export function localTaskActionAuthDigest(
   item: AgentInputQueuedMessage,
   baseline: LocalTaskActionDeliveryBaseline,
 ): string {
-  const stable = sanitizeQueuedMessageForPersistence(item);
+  return digestLocalTaskAction(targetSessionId, sanitizeQueuedMessageForPersistence(item), baseline, 'current');
+}
+
+function digestLocalTaskAction(
+  targetSessionId: string,
+  stable: AgentInputQueuedMessage,
+  baseline: LocalTaskActionDeliveryBaseline,
+  format: LocalTaskActionDigestFormat,
+): string {
   return createHash('sha256')
     .update(
       JSON.stringify([
@@ -313,7 +343,7 @@ export function localTaskActionAuthDigest(
         stable.mentions ?? null,
         stable.agentReferences ?? null,
         digestChatMessageSummary(stable.chatMessage),
-        digestOriginSummary(stable.origin),
+        digestOriginSummary(stable.origin, format),
         digestFileSummary(stable.files),
         digestFileSummary(stable.contextFiles),
         stable.autoReviewUserText ?? null,
@@ -386,6 +416,23 @@ export function isLocalTaskActionRestorableItem(item: AgentInputQueuedMessage): 
 
 function isPersistableLocalTaskActionItem(item: AgentInputQueuedMessage): boolean {
   return isLocalTaskActionRestorableItem(item) && !hasUnpersistableChatImagePayload(item);
+}
+
+export function restoreLocalTaskActionAuth(
+  target: string,
+  item: AgentInputQueuedMessage,
+  auth: unknown,
+): PersistedLocalTaskActionAuth | undefined {
+  if (!isPersistedLocalTaskActionAuth(auth) || !isLocalTaskActionRestorableItem(item)) return undefined;
+  const stable = sanitizeQueuedMessageForPersistence(item);
+  const textDigest = digestLocalTaskAction(target, stable, auth, 'current');
+  if (auth.textDigest === textDigest) return auth;
+  const { origin } = stable;
+  if (
+    origin?.kind !== 'session'
+    || auth.textDigest !== digestLocalTaskAction(target, stable, auth, 'legacy-group-reply-flag-slot')
+  ) return undefined;
+  return { ...auth, textDigest };
 }
 
 export function readPersistedLocalTaskActionAuth(
@@ -666,7 +713,7 @@ export function isTaskActionAdmittedByReceiptRoute(): boolean {
   return actionContext.getStore()?.dispatchReceipt?.receiptRoute === true;
 }
 
-export function captureTaskActionDeliveryGuard(): (() => Promise<void>) | undefined {
+export function captureTaskActionDeliveryGuard(): TaskActionDeliveryGuard | undefined {
   return actionContext.getStore()?.assertDeliveryCurrent;
 }
 

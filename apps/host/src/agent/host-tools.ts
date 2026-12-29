@@ -6,11 +6,15 @@ import {
   resolveActiveCompanionBotIdForSession,
 } from '../../../desktop/src/main/scheduler-host/cindyGroupDelivery.js';
 import { runFeishuCard } from '../../../desktop/src/main/im/feishu/personalCards.js';
+import { readChannelToolScope } from '../../../desktop/src/main/im/shared/channelToolScope.js';
+import fs from 'node:fs';
 import { holdError, holdRefusal, type ProfileHold } from './profile-hold.js';
+import { hostModelPriceOverrides } from './modelPriceOverridesCore.js';
 import type { createHostSessionControl } from './session-control.js';
 import { createLiziMcpProviders, createSendToSessionCreateBreaker, createSendToSessionCreateDeduplicator, type HostDiagnosticsToolCallbacks, type OrcaMcpDeps, type SchedulerMcpDeps, type ToolCallAuthorizer, type TurnNotificationCallbacks, type XdtHelperMcpDeps } from '@cindy/mcps';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { readSessionDelegationDepth } from '../../../desktop/src/main/maker-ipc/sessionDelegationDepthCore.js';
+import { readAgentResourceSettings } from '../../../desktop/src/main/maker-host/agent-resource-settings-store.js';
 import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.js';
 import type { Session } from '@cindy/maker-core';
 import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
@@ -34,7 +38,6 @@ import { readCurrentSessionProject, renameProject, removeProject } from '../../.
 import { scheduleRefusalLabel } from '../../../desktop/src/main/mcp-integrations/scheduleRefusalLabelsCore.js';
 import { updateProjectInfo } from '../../../desktop/src/main/projectInfoCore.js';
 import { resolveHelperSurface } from '../../../desktop/src/main/mcp-integrations/helperSurface.js';
-import { DeviceLinkError } from '@cindy/device-link';
 import type { ChatHistoryReaderDeps } from '../../../desktop/src/main/mcp-integrations/remoteChatHistory.js';
 import { getCurrentDbClientSnapshot, tryGetDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { HostTerminalService } from '../../../desktop/src/main/terminal/hostTerminalService.js';
@@ -62,14 +65,16 @@ interface Options {
   deviceId?(): string;
   onProjectsChanged?(catalogChanged: boolean): void;
   getGhost(id: string): InstalledGhost | null;
+  onActionAdmitted?(id: string): void;
   getHostToolGhost?(id: string): PluginHostToolGhost | null;
   getSession(id: string): Session | undefined;
   confirmations: ReturnType<typeof createHostConfirmations>;
   learn?: ReturnType<typeof import('./learn-runtime.js').createHostLearnRuntime>['tools'];
-  scheduler?: Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript' | 'provisionDedicatedSession'>;
+  scheduler?: Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript' | 'provisionDedicatedSession' | 'pluginEventSources' | 'webhookStatus'>;
   getPluginPendingCallLookup?: () => {
     pendingCallSessionIdFor(ghostId: string, callId: string): string | null;
     pendingCallSessionIdsFor(ghostId: string): readonly string[];
+    isSessionCardActionBusy?(sessionId: string): boolean;
   } | null;
   terminal?: HostTerminalService;
   assertNewWork?: () => void;
@@ -105,6 +110,9 @@ export function createHostToolService(options: Options) {
     readDelegationDepth: (sessionId, maxHops) => {
       const db = current() ? tryGetDbClient() : null;
       return readSessionDelegationDepth(db, sessionId, maxHops);
+    },
+    limits: {
+      maxDelegationDepth: () => readAgentResourceSettings().maxDelegationDepth,
     },
     onCheckDegraded: (event) => createBreakerLogger.warn('send_to_session create circuit breaker check degraded', { ...event }),
     onTripped: (event) => {
@@ -200,11 +208,12 @@ export function createHostToolService(options: Options) {
     beginProjectImportWait: id => options.getSession(id)?.beginProjectImportWait(),
     deviceId: () => options.deviceId?.() ?? 'local',
     withAccountDataAccess,
-    invokeRemote: async (device, channel, args, request) => {
-      request?.preSend?.();
-      if (!options.invokeRemote) throw new DeviceLinkError('NOT_CONNECTED', 'Device Link is unavailable');
-      return options.invokeRemote(device, channel, args);
-    },
+    ...(options.invokeRemote ? {
+      invokeRemote: async (device, channel, args, request) => {
+        request?.preSend?.();
+        return options.invokeRemote!(device, channel, args);
+      },
+    } : {}),
     local: {
       createProject: async input => {
         const result = await createProject(input);
@@ -273,6 +282,11 @@ export function createHostToolService(options: Options) {
         });
       },
       resolveCallerCompanionBotId: resolveActiveCompanionBotIdForSession,
+      isWechatCaller: context => {
+        const sessionInstanceId = context.sessionInstanceId
+          ?? (context.sessionId ? options.getSession(context.sessionId)?.instanceId : undefined);
+        return readChannelToolScope({ sessionId: context.sessionId, sessionInstanceId })?.channel === 'wechat';
+      },
       ...options.scheduler,
       ...(options.getPluginPendingCallLookup ? {
         getPluginPendingCallSessionIds: (pluginId: string) => {
@@ -311,8 +325,9 @@ export function createHostToolService(options: Options) {
             ),
           }
         : {}),
-      ...(options.sessionControl ? { sessionControl: options.sessionControl,
+      ...(options.sessionControl ? { sessionControl: { ...options.sessionControl, crossDeviceAvailable: false },
         sessionQueue: {
+          crossDeviceAvailable: false,
           listSessionQueue: (id: string) => options.sessionControl!.listSessionQueue(id),
           listSessionQueuedCounts: async (ids: string[]) => {
             const counts: Record<string, number> = {};
@@ -329,6 +344,7 @@ export function createHostToolService(options: Options) {
         pluginCall: getPluginHostToolCaller,
         getGhost: options.getGhost,
         supportsPluginServer,
+        crossDeviceAvailable: false,
         listDevices: async (context) => {
           const assertNotBlocked = () => {
             if (
@@ -373,7 +389,7 @@ export function createHostToolService(options: Options) {
       },
       history: createHistoryToolCallbacks({
         authorizeCall,
-        invokeRemote: options.invokeRemote ?? (async () => { throw new DeviceLinkError('NOT_CONNECTED', 'Device Link is unavailable'); }),
+        invokeRemote: options.invokeRemote,
         ...(options.companionHistory ? {
           companionCloud: {
             ...options.companionHistory,
@@ -428,9 +444,28 @@ export function createHostToolService(options: Options) {
     },
     request(id: string, payload: unknown, pageCurrent: () => boolean) {
       return handlePluginHostToolRequest(id, payload, () => current() && pageCurrent(), withPluginSchedulerApproval(id, {
+        onActionAdmitted: options.onActionAdmitted,
         owner: options.owner, getGhost: options.getHostToolGhost ?? options.getGhost,
         modelRegistry: () => getActiveCatalog().modelRegistry ?? null,
-        createRuntime: (server, caller) => supportsPluginServer(server) ? createProviderHostToolRuntime(providers, server, caller) : null,
+        modelPriceOverrides: hostModelPriceOverrides,
+        createRuntime: (server, caller) => {
+          if (!supportsPluginServer(server)) return null;
+          const root = server === 'cindy_docs' ? ownerScopedPath(options.profileDir, options.ownerId, 'ghost-fs', caller.pluginId) : '';
+          const runtime = createProviderHostToolRuntime(providers, server, caller, root);
+          if (!runtime || !root) return runtime;
+          return {
+            describe: tool => runtime.describe(tool),
+            close: () => runtime.close(),
+            call: async (tool, args) => {
+              if (!current() || !pageCurrent()) throw new Error('PERMISSION_DENIED');
+              const held = options.profileHold?.();
+              if (held) throw holdError(held);
+              await fs.promises.mkdir(root, { recursive: true });
+              if (!current() || !pageCurrent()) throw new Error('PERMISSION_DENIED');
+              return runtime.call(tool, args);
+            },
+          };
+        },
         unavailableRuntimeError: { errorCode: 'UNSUPPORTED_CAPABILITY',
           message: payload && typeof payload === 'object' && 'server' in payload && payload.server === 'cindy_computer'
             ? 'Computer control is not connected to this Node plugin runtime.'

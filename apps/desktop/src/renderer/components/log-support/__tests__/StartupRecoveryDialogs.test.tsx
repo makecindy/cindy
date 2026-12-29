@@ -77,6 +77,94 @@ it('keeps the dialog open for retry when preparation fails', async () => {
   await waitFor(() => expect(mocks.prefill).toHaveBeenCalledTimes(1));
 });
 
+it('explains an externally killed window process while keeping diagnosis and dismissal available', async () => {
+  Object.assign(window.electronAPI, { platform: 'win32' });
+  mocks.get.mockResolvedValue({ count: 1, details: 'exit summary', cause: 'window-process-killed' });
+  render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
+  await screen.findByText(zhCN.crashDiagnosis.windowProcessKilled.title);
+  expect(screen.getByText(zhCN.crashDiagnosis.windowProcessKilled.description)).toBeTruthy();
+  expect(screen.getByRole('alertdialog').textContent).not.toContain(zhCN.crashDiagnosis.windowsHangHint);
+  expect(screen.queryByText(zhCN.crashDiagnosis.title)).toBeNull();
+  expect(screen.queryByText(zhCN.crashDiagnosis.description)).toBeNull();
+  expect(screen.getByRole('button', { name: '暂不处理' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '诊断问题' }));
+  await waitFor(() => expect(mocks.prefill).toHaveBeenCalledTimes(1));
+  expect(mocks.prefill.mock.calls[0][0]).toContain('redacted evidence');
+  expect(mocks.prefill.mock.calls[0][0]).toContain('exit summary');
+  expect(mocks.dismiss).toHaveBeenCalledTimes(1);
+});
+
+it('explains a main renderer crash while keeping diagnosis and dismissal available', async () => {
+  Object.assign(window.electronAPI, { platform: 'win32' });
+  mocks.get.mockResolvedValue({ count: 1, details: 'exit summary', cause: 'renderer-crashed' });
+  render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
+  await screen.findByText('Cindy 上次的界面进程崩溃了');
+  expect(screen.getByText('主窗口的界面进程崩溃，导致 Cindy 退出。要诊断原因吗？我们会把退出信息和脱敏日志整理成任务草稿，供你检查后发送。')).toBeTruthy();
+  expect(screen.getByRole('alertdialog').textContent).not.toContain(zhCN.crashDiagnosis.windowsHangHint);
+  expect(screen.queryByText(zhCN.crashDiagnosis.title)).toBeNull();
+  expect(screen.queryByText(zhCN.crashDiagnosis.description)).toBeNull();
+  expect(screen.queryByText(zhCN.crashDiagnosis.windowProcessKilled.title)).toBeNull();
+  expect(screen.getByRole('button', { name: '暂不处理' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '诊断问题' }));
+  await waitFor(() => expect(mocks.prefill).toHaveBeenCalledTimes(1));
+  expect(mocks.prefill.mock.calls[0][0]).toContain('Cindy 上次的界面进程崩溃了');
+  expect(mocks.prefill.mock.calls[0][0]).toContain('redacted evidence');
+  expect(mocks.dismiss).toHaveBeenCalledTimes(1);
+});
+
+it('explains a renderer out-of-memory exit without assuming which window closed while keeping diagnosis and dismissal available', async () => {
+  Object.assign(window.electronAPI, { platform: 'win32' });
+  mocks.get.mockResolvedValue({ count: 1, details: 'exit summary', cause: 'renderer-oom' });
+  render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
+  await screen.findByText('Cindy 上次的界面进程内存不足了');
+  expect(screen.getByText('界面进程因内存不足退出，导致 Cindy 关闭。要诊断原因吗？我们会把退出信息和脱敏日志整理成任务草稿，供你检查后发送。')).toBeTruthy();
+  expect(screen.getByRole('alertdialog').textContent).not.toContain(zhCN.crashDiagnosis.windowsHangHint);
+  expect(screen.queryByText(zhCN.crashDiagnosis.title)).toBeNull();
+  expect(screen.queryByText(zhCN.crashDiagnosis.description)).toBeNull();
+  expect(screen.queryByText(zhCN.crashDiagnosis.windowProcessKilled.title)).toBeNull();
+  expect(screen.queryByText(zhCN.crashDiagnosis.rendererCrashed.title)).toBeNull();
+  expect(screen.getByRole('button', { name: '暂不处理' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '诊断问题' }));
+  await waitFor(() => expect(mocks.prefill).toHaveBeenCalledTimes(1));
+  expect(mocks.prefill.mock.calls[0][0]).toContain('Cindy 上次的界面进程内存不足了');
+  expect(mocks.prefill.mock.calls[0][0]).toContain('redacted evidence');
+  expect(mocks.dismiss).toHaveBeenCalledTimes(1);
+});
+
+it('explains how to verify a hang on Windows without diagnosing one from a missing exit record', async () => {
+  Object.assign(window.electronAPI, { platform: 'win32' });
+  mocks.get.mockResolvedValue({ count: 1, details: JSON.stringify({
+    kind: 'abnormal', version: '0.1.202', startedAt: '2026-12-24T01:13:06.023Z',
+    lastHeartbeatAt: '2026-12-25T02:14:31.001Z', aliveAtLeastSec: 90084, heartbeatIntervalSec: 30,
+  }) });
+  render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
+  await screen.findByText(zhCN.crashDiagnosis.title);
+  const dialog = screen.getByRole('alertdialog');
+  expect(dialog.textContent).toContain('如果 Windows 事件查看器中有与此次退出时间相符的 Cindy AppHang 记录，说明应用当时无响应。');
+  expect(dialog.textContent).toContain(zhCN.crashDiagnosis.description);
+  expect(mocks.prepare).not.toHaveBeenCalled();
+});
+
+it('keeps the generic unexpected exit copy for other exit reasons', async () => {
+  render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
+  await screen.findByText(zhCN.crashDiagnosis.title);
+  expect(screen.getByText(zhCN.crashDiagnosis.description)).toBeTruthy();
+  expect(screen.queryByText(zhCN.crashDiagnosis.windowProcessKilled.title)).toBeNull();
+  expect(screen.queryByText(zhCN.crashDiagnosis.windowProcessKilled.description)).toBeNull();
+  expect(screen.getByRole('button', { name: '诊断问题' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: '暂不处理' })).toBeTruthy();
+  expect(screen.getByRole('alertdialog').textContent).not.toContain(zhCN.crashDiagnosis.windowsHangHint);
+});
+
+it.each(['darwin', 'linux'] as const)('omits the Windows hang hint for a generic unexpected exit on %s', async (platform) => {
+  Object.assign(window.electronAPI, { platform });
+  render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
+  await screen.findByText(zhCN.crashDiagnosis.title);
+  const dialog = screen.getByRole('alertdialog');
+  expect(dialog.textContent).toContain(zhCN.crashDiagnosis.description);
+  expect(dialog.textContent).not.toContain(zhCN.crashDiagnosis.windowsHangHint);
+});
+
 it('leaves ordinary startup alone when there is no unexpected exit', async () => {
   mocks.get.mockResolvedValue(null);
   render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);

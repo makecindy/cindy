@@ -21,6 +21,7 @@ const RECONCILE_GIT_OPTS = {
   timeoutMs: 5_000,
   lowPriority: true,
   repairSafeDirectory: false,
+  avoidMacGitInstallPrompt: true,
   extraEnv: { LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' },
 };
 

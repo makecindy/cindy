@@ -107,6 +107,7 @@
     "harness": "Harness",
     "restoreRecommended": "推奨設定に戻す",
     "saveFailed": "保存できませんでした。再試行してください。",
+    "computerUnresponsive": "「{{device}}」から応答がないため、設定は変更されていません。オンラインか確認して、もう一度お試しください。",
     "configure": "設定",
     "syncFailed": "お気に入りを同期できません。選択画面を開き直してください。リモートのパソコンの Cindy を更新する必要がある場合があります。",
     "timeUnit": {

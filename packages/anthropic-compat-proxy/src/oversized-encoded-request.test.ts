@@ -488,6 +488,40 @@ describe('oversized zstd requests', () => {
     await vi.waitFor(async () => expect(await spools()).toEqual([]));
   });
 
+  function compressiblePayload(images = 6, size = 600_000, text = 200_000) {
+    return Buffer.from(JSON.stringify({ model: 'fixture', input: [
+      ...Array.from({ length: images }, (_, index) => ([
+        { type: 'function_call', call_id: `call_${index}`, name: 'read', arguments: '{}' },
+        { type: 'function_call_output', call_id: `call_${index}`, output: [
+          { type: 'input_text', text: `synthetic result ${index}` },
+          { type: 'input_image', image_url: `data:image/png;base64,${randomBytes(size).toString('base64')}` },
+        ] },
+      ])).flat(),
+      { role: 'user', content: [{ type: 'input_text', text: 'x'.repeat(text) }] },
+    ] }));
+  }
+
+  it.each([413, 400])('decodes and trims a within-budget zstd request after an upstream %s', async rejection => {
+    const limit = 4 * 1024 * 1024;
+    const plain = compressiblePayload();
+    const encoded = zstdCompressSync(plain);
+    expect(plain.length).toBeGreaterThan(limit);
+    expect(encoded.length).toBeLessThanOrEqual(limit);
+    const { proxy, received, sources } = await harness({ limit, statuses: [rejection] });
+    const result = await post(proxy.url, encoded, zstd);
+    expect(result.status).toBe(200);
+    expect(received).toHaveLength(2);
+    expect(received[0]!.body.equals(encoded)).toBe(true);
+    expect(received[0]!.headers['content-encoding']).toBe('zstd');
+    expect(received[1]!.body.length).toBeLessThanOrEqual(limit);
+    expect(received[1]!.headers['content-encoding']).toBeUndefined();
+    expect(Number(received[1]!.headers['content-length'])).toBe(received[1]!.body.length);
+    expect(() => JSON.parse(received[1]!.body.toString())).not.toThrow();
+    expect(sources).toHaveLength(1);
+    expect(sources[0]!.equals(plain)).toBe(true);
+    await vi.waitFor(async () => expect(await spools()).toEqual([]));
+  });
+
   it('keeps a size retry that works on the outbound body when the decoded source was discarded', async () => {
     const requestSizeRetry = vi.fn(async (body: Buffer) => Buffer.from(JSON.stringify({ ...JSON.parse(body.toString()), input: [] })));
     const { proxy, received, sources } = await customToolHarness({ failedSpool: true, requestSizeRetry });

@@ -9,7 +9,7 @@ import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 import { createLogger } from '../logger.js';
 import { t } from '../i18n.desktop.js';
 import { observeDesktopStartupResult } from '../devStartupStatus.js';
-import { defaultPtySpawn } from '../terminal/ptyFactory.js';
+import { spawnCommandPty } from '../terminal/ptyFactory.js';
 import { makeTestEnvironment } from './testRunner.js';
 import { getMakeRuntimeSourceIdentity } from './runtimeVersion.js';
 import { cleanupPersonalVersions } from './personalVersionCleanup.js';
@@ -542,7 +542,7 @@ async function launchTarget(
   if (item.targetId === 'original' && original.development) {
     const dev = original.development;
     if (!path.isAbsolute(dev.node)) throw versionError('unavailable');
-    const child = defaultPtySpawn(
+    const child = spawnCommandPty(
       dev.node,
       [path.join(dev.root, 'scripts', 'desktop-dev-runner.mjs'), dev.mode],
       {
