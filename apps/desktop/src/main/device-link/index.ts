@@ -1,4 +1,5 @@
 import { observeSleepDecision } from '../sleepAware.js';
+import { extractRemoteTurnStartedSessionIds } from './remoteSessionTurnStart.js';
 import { trackMobileNotification, mobileNotificationDismissalBatch, acknowledgeMobileNotificationDismissals, onMobileNotificationDismissalsChanged } from './notificationDismissalHost.js';
 import { RemoteControlConsent, REMOTE_CONTROL_CONSENT_CHANNEL, consentDeviceName } from './remoteControlConsent.js';
 import { cancelRemoteControlConsentPrompts, promptRemoteControlConsent } from './remoteControlConsentPrompt.js';
@@ -4061,6 +4062,11 @@ export function onRemotePushChannel(listener: (deviceId: string, channel: string
   remotePushChannelListeners.add(listener);
   return () => { remotePushChannelListeners.delete(listener); };
 }
+const remoteSessionTurnStartedListeners = new Set<(deviceId: string, sessionId: string) => void>();
+export function onRemoteSessionTurnStarted(listener: (deviceId: string, sessionId: string) => void): () => void {
+  remoteSessionTurnStartedListeners.add(listener);
+  return () => { remoteSessionTurnStartedListeners.delete(listener); };
+}
 function notifyRemotePushChannel(deviceId: string, channel: string, payload?: unknown): void {
   const raw = channel === 'subscription-accounts:changed' && payload && typeof payload === 'object'
     ? payload as Record<string, unknown> : null;
@@ -4070,6 +4076,13 @@ function notifyRemotePushChannel(deviceId: string, channel: string, payload?: un
   } : undefined;
   for (const listener of remotePushChannelListeners) {
     try { listener(deviceId, channel, detail); } catch { }
+  }
+  if (remoteSessionTurnStartedListeners.size > 0) {
+    for (const sessionId of extractRemoteTurnStartedSessionIds(channel, payload)) {
+      for (const listener of remoteSessionTurnStartedListeners) {
+        try { listener(deviceId, sessionId); } catch { }
+      }
+    }
   }
 }
 
