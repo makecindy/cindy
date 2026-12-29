@@ -1,3 +1,4 @@
+import { feedbackId, parseDiscussionPage, parseFeedbackWrite } from '@cindy/plugin-protocol';
 import { marketOperation } from './stage5MarketCatalogCore.js';
 import { marketPackageReads } from './stage5MarketShareCore.js';
 import { installedSourceProofOf, customSourceIdsOf, installedSourceIdFromProof, type CustomSourceIds } from './customMarketPackageCore.js';
@@ -2652,12 +2653,55 @@ export class PluginMarketService {
     return { ...page, items: page.items.map(({ isMine: _isMine, ...item }) => item) };
   }
 
+  async feedback(target: PluginReviewTarget | null, ids: string[], page?: import('@cindy/plugin-protocol').FeedbackOptions) {
+    this.checkReadScope();
+    return this.runForOwner(async owner => {
+      const context = this.reviewContext(owner, target ?? undefined);
+      if (!Array.isArray(ids) || ids.length > 50 || (target ? !ids.length || !isValidPluginResourceId(target.pluginId) : ids.length)) {
+        throwIpcError('INVALID_PARAMS', 'Invalid feedback query');
+      }
+      if (!target && !context.token) return [];
+      if (page && ('watch' in page ? target || !/^(?:[a-f0-9]{64}|-)$/.test(page.watch) : !target || ids.length !== 1)) {
+        throwIpcError('INVALID_PARAMS', 'Invalid discussion query');
+      }
+      return this.api.feedback(target?.pluginId ?? null, ids.map(feedbackId), context,
+        page && !('watch' in page) ? parseDiscussionPage(page) : page);
+    });
+  }
+
+  async writeFeedback(target: PluginReviewTarget | null, value: unknown) {
+    this.checkReadScope();
+    const input = parseFeedbackWrite(value);
+    if (target ? input.pluginId !== target.pluginId : input.action !== 'read') {
+      throwIpcError('INVALID_PARAMS', target ? 'Mismatched feedback target' : 'Missing feedback target');
+    }
+    if (!isValidPluginResourceId(input.pluginId)) throwIpcError('INVALID_PARAMS', 'Invalid Plugin ID');
+    return this.runForOwner(async owner => {
+      const context = this.reviewContext(owner, target ?? undefined);
+      if (owner.mode !== 'cloud' || !context.token) throwIpcError('PERMISSION_DENIED', 'Sign in to review');
+      return this.api.writeFeedback(input, context);
+    });
+  }
+
   async reviewsV3(target: PluginReviewTarget, cursor: string | null = null, textOnly?: boolean) {
+    const page = await this.reviewsV4(target, cursor, { textOnly });
+    const { unrepliedCount: _unrepliedCount, ...rest } = page;
+    return rest;
+  }
+
+  async reviewsV4(
+    target: PluginReviewTarget,
+    cursor: string | null = null,
+    options?: { textOnly?: boolean; unreplied?: boolean; sort?: 'latest' | 'activity'; limit?: number },
+  ) {
     this.checkReadScope();
     return this.runForOwner(async owner => {
       const context = this.reviewContext(owner, target);
       if (!isValidPluginResourceId(target.pluginId) || (cursor !== null && (typeof cursor !== 'string' || !cursor || cursor.length > 4096))) throwIpcError('INVALID_PARAMS', 'Invalid reviews request');
-      return this.api.reviews(target.pluginId, cursor, context, textOnly);
+      if (options?.limit !== undefined && (!Number.isSafeInteger(options.limit) || options.limit < 1 || options.limit > 50)) {
+        throwIpcError('INVALID_PARAMS', 'Invalid reviews limit');
+      }
+      return this.api.reviews(target.pluginId, cursor, context, options?.textOnly, options);
     });
   }
 

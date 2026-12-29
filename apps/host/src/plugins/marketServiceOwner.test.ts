@@ -216,7 +216,10 @@ test('the twelve market commands read an admitted profile without ledger recover
   const { localIcons, ...market } = commands;
   assert.equal(typeof localIcons, 'function');
   const ipcKeys = Object.keys(market).filter(key => key.startsWith('plugin-market:'));
-  assert.equal(ipcKeys.length, 12);
+  assert.equal(ipcKeys.length, 15);
+  assert.ok(ipcKeys.includes('plugin-market:reviews:v4'));
+  assert.ok(ipcKeys.includes('plugin-market:feedback'));
+  assert.ok(ipcKeys.includes('plugin-market:feedback-write'));
   assert.ok(ipcKeys.includes('plugin-market:consume-removal-notice'));
   const inventory = async () => {
     const root = runtime.root();

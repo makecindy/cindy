@@ -1,8 +1,19 @@
 import type { ContributionRequestScope } from './contributionPrepareCore.js';
+import type { DiscussionPage, ReviewFeedback } from '@cindy/plugin-protocol';
+import { PluginMarketApi } from '../plugin-market/api.js';
 import type { z } from 'zod';
 import * as wire from '../../shared/pluginContributionContract.js';
 import type { ApiFetchOptions } from '../serverApiClient.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+
+export type AuthorReply = { pluginId: string; id: string; revision: string; text: string; anonymous?: boolean };
+export type AuthorReplyApproval = (review: string, pluginName: string | undefined, role: 'author' | 'reviewer' | 'user', anonymous?: boolean) => Promise<boolean>;
+export type ReviewReadQuery =
+  | { action: 'inbox'; watch?: string }
+  | { action: 'list'; pluginId: string; cursor?: string; textOnly?: boolean; unreplied?: boolean; sort?: 'latest' | 'activity'; limit?: number; includeThreads?: boolean }
+  | { action: 'mine'; pluginId: string }
+  | { action: 'thread'; pluginId: string; reviewId: string; before?: string; after?: string; recent?: boolean };
+export type ReviewMarkReadInput = { pluginId: string; kind: 'review' | 'reply' };
 
 export interface ContributionApiUser {
   id: string;
@@ -104,6 +115,139 @@ export class ContributionApiCore {
     }
     this.subject = { authority: issuer, membershipId: claims.sub };
     return token;
+  }
+
+  private reviewMarket() {
+    const market = new PluginMarketApi((path, options) => this.ports.serverFetch(path, {
+      ...options, baseUrl: this.endpoint, redirect: 'error', beforeHop: this.assertCurrent,
+      redactErrorDetails: true, logLabel: '/api/plugins/reviews/feedback',
+    }), this.ports.appVersion);
+    const context = async () => {
+      await this.assertCaller?.();
+      const { token } = await this.authorize();
+      this.assertCurrent();
+      return { token, assertCurrent: this.assertCurrent };
+    };
+    return { market, context };
+  }
+
+  private replyMeta(entry?: ReviewFeedback) {
+    if (!entry || (!entry.canReply && entry.kind !== 'review' && entry.kind !== 'reply')) return {};
+    const head = entry.thread?.items.filter(item => item.status === 'approved').at(-1)?.id ?? entry.revision;
+    return {
+      can_reply_as: entry.kind === 'review' ? 'author' : entry.kind === 'reply' ? 'reviewer' : 'user',
+      reply_ref: `${entry.pluginId}.${entry.id}.${head}`,
+    };
+  }
+
+  async readReviews(query: ReviewReadQuery): Promise<Record<string, unknown>> {
+    const { market, context } = this.reviewMarket();
+    if (query.action === 'inbox') {
+      const watch = query.watch ?? '-';
+      const rows = await market.feedback(null, [], await context(), { watch });
+      if (rows === null) return { unchanged: true, watch, items: [] };
+      return {
+        unchanged: false,
+        watch: rows[0]?.stamp ?? '-',
+        items: rows.map(row => ({
+          plugin_id: row.pluginId,
+          ...(row.name ? { plugin_name: row.name } : {}),
+          review_id: row.id,
+          kind: row.kind,
+          revision: row.revision,
+        })),
+      };
+    }
+    if (query.action === 'mine') {
+      const result = await market.myReview(query.pluginId, await context());
+      const review = result.review;
+      let feedback: ReviewFeedback | undefined;
+      if (review && review.text.trim() && (!review.textModerationStatus || review.textModerationStatus === 'approved')) {
+        const rows = await market.feedback(query.pluginId, [review.id], await context());
+        feedback = rows?.find(row => row.pluginId === query.pluginId && row.id === review.id);
+      }
+      return {
+        review: review ? { ...review, ...(feedback?.thread ? { thread: feedback.thread } : {}), ...this.replyMeta(feedback) } : null,
+        author_preview: result.authorPreview,
+      };
+    }
+    if (query.action === 'thread') {
+      const page: DiscussionPage | undefined = query.before ? { before: query.before }
+        : query.after ? { after: query.after }
+        : query.recent === false ? undefined : { recent: true };
+      const rows = await market.feedback(query.pluginId, [query.reviewId], await context(), page);
+      const current = rows?.find(row => row.pluginId === query.pluginId && row.id === query.reviewId);
+      if (!current) return { found: false, thread: null };
+      return {
+        found: true,
+        plugin_id: current.pluginId,
+        ...(current.name ? { plugin_name: current.name } : {}),
+        review_id: current.id,
+        ...(current.text !== undefined ? { review_text: current.text, stars: current.stars, version: current.version } : {}),
+        ...(current.updatedAt ? { updated_at: current.updatedAt } : {}),
+        thread: current.thread ?? null,
+        ...this.replyMeta(current),
+      };
+    }
+    const page = await market.reviews(query.pluginId, query.cursor ?? null, await context(), query.textOnly, {
+      unreplied: query.unreplied,
+      sort: query.sort,
+      limit: query.limit,
+    });
+    const feedbackById = new Map<string, ReviewFeedback>();
+    if (query.includeThreads !== false) {
+      const writtenIds = page.items.filter(item => item.text.trim()).map(item => item.id).slice(0, 50);
+      if (writtenIds.length) {
+        const rows = await market.feedback(query.pluginId, writtenIds, await context());
+        for (const row of rows ?? []) {
+          if (row.pluginId === query.pluginId) feedbackById.set(row.id, row);
+        }
+      }
+    }
+    return {
+      plugin_id: query.pluginId,
+      summary: page.summary,
+      ...(page.textCount !== undefined ? { text_count: page.textCount } : {}),
+      ...(page.unrepliedCount !== undefined ? { unreplied_count: page.unrepliedCount } : {}),
+      next_cursor: page.nextCursor,
+      items: page.items.map(item => {
+        const entry = feedbackById.get(item.id);
+        return {
+          ...item,
+          ...(entry?.thread ? { thread: entry.thread } : {}),
+          ...this.replyMeta(entry),
+        };
+      }),
+    };
+  }
+
+  async markReviewRead(input: ReviewMarkReadInput): Promise<boolean> {
+    const { market, context } = this.reviewMarket();
+    return market.writeFeedback({ action: 'read', pluginId: input.pluginId, kind: input.kind }, await context());
+  }
+
+  async replyToReview(input: AuthorReply, approve: AuthorReplyApproval) {
+    const { market, context } = this.reviewMarket();
+    const rows = await market.feedback(input.pluginId, [input.id], await context(), { recent: true });
+    const current = rows?.find(row => row.pluginId === input.pluginId && row.id === input.id);
+    const head = current?.thread ? (current.thread.items.filter(item => item.status === 'approved').at(-1)?.id ?? current.revision) : current?.revision;
+    const canReply = Boolean(current?.canReply || current?.kind === 'review' || current?.kind === 'reply');
+    if (!current || !canReply || !current.text || !current.thread || head !== input.revision) {
+      throwIpcError('CONTRIBUTION_REVISION_STALE', 'Reopen or refresh the review before replying');
+    }
+    const role = current.kind === 'review' ? 'author' : current.kind === 'reply' ? 'reviewer' : 'user';
+    const anonymous = role === 'user' ? (input.anonymous ?? true) : undefined;
+    if (!await approve(current.text, current.name, role, anonymous)) return false;
+    return market.writeFeedback({
+      pluginId: input.pluginId,
+      id: input.id,
+      text: input.text,
+      action: 'message',
+      messageId: globalThis.crypto.randomUUID(),
+      revision: current.thread.revision,
+      expectedHead: head,
+      ...(anonymous === undefined ? {} : { anonymous }),
+    }, await context());
   }
 
   async request<S extends z.ZodTypeAny>(

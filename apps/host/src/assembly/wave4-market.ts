@@ -24,7 +24,8 @@ declare module './family-ports.js' {
 const commands = [
   'plugin-market:consume-removal-notice', 'plugin-market:install', 'plugin-market:install-local-share',
   'plugin-market:snapshot', 'plugin-market:query', 'plugin-market:lookup', 'plugin-market:recommendations',
-  'plugin-market:detail', 'plugin-market:review-target', 'plugin-market:reviews', 'plugin-market:reviews:v2', 'plugin-market:reviews:v3', 'plugin-market:my-review',
+  'plugin-market:feedback', 'plugin-market:feedback-write',
+  'plugin-market:detail', 'plugin-market:review-target', 'plugin-market:reviews', 'plugin-market:reviews:v2', 'plugin-market:reviews:v3', 'plugin-market:reviews:v4', 'plugin-market:my-review',
   'plugin-market:put-my-review', 'plugin-market:local-icons', 'plugin-market:local-share-detail',
   'plugin-market:prepare-share', 'plugin-market:prepare-local-share', 'plugin-market:release-local-share',
 ] as const;
@@ -158,20 +159,32 @@ export const wave4MarketFamily = {
       'result.counts': { all: 'required', public: 'required', organization: 'required', personal: 'required', custom: 'required',
         official: 'optional', community: 'optional', organizationAdopted: 'optional' } satisfies ResultFields<NonNullable<PluginMarketPage['counts']>>,
     },
+    'plugin-market:feedback': {
+      'result[]': { id: 'required', pluginId: 'required', revision: 'required', kind: 'required',
+        name: 'optional', text: 'optional', version: 'optional', stars: 'optional', updatedAt: 'optional',
+        stamp: 'optional', thread: 'optional',
+      } satisfies ResultFields<import('@cindy/plugin-protocol').ReviewFeedback>,
+    },
+    'plugin-market:feedback-write': {},
     'plugin-market:review-target': {
       result: { pluginId: 'required', serverRoot: 'required', ownerKey: 'required', installedVersion: 'required',
         canReadOwnReview: 'optional' } satisfies ResultFields<PluginReviewTarget>,
     },
     'plugin-market:reviews': {
-      result: { items: 'required', nextCursor: 'required', summary: 'required' } satisfies ResultFields<Omit<PluginReviewsPage, 'textCount'>>,
+      result: { items: 'required', nextCursor: 'required', summary: 'required' } satisfies ResultFields<Omit<PluginReviewsPage, 'textCount' | 'unrepliedCount'>>,
       'result.items[]': review, 'result.items[].author': author, ...summary,
     },
     'plugin-market:reviews:v2': {
-      result: { items: 'required', nextCursor: 'required', summary: 'required', textCount: 'optional' } satisfies ResultFields<PluginReviewsPage>,
+      result: { items: 'required', nextCursor: 'required', summary: 'required', textCount: 'optional' } satisfies ResultFields<Omit<PluginReviewsPage, 'unrepliedCount'>>,
       'result.items[]': review, 'result.items[].author': author, ...summary,
     },
     'plugin-market:reviews:v3': {
-      result: { items: 'required', nextCursor: 'required', summary: 'required', textCount: 'optional' } satisfies ResultFields<PluginReviewsPage>,
+      result: { items: 'required', nextCursor: 'required', summary: 'required', textCount: 'optional' } satisfies ResultFields<Omit<PluginReviewsPage, 'unrepliedCount'>>,
+      'result.items[]': { ...review, isMine: 'optional' } satisfies ResultFields<PluginReviewsPage['items'][number]>,
+      'result.items[].author': author, ...summary,
+    },
+    'plugin-market:reviews:v4': {
+      result: { items: 'required', nextCursor: 'required', summary: 'required', textCount: 'optional', unrepliedCount: 'optional' } satisfies ResultFields<PluginReviewsPage>,
       'result.items[]': { ...review, isMine: 'optional' } satisfies ResultFields<PluginReviewsPage['items'][number]>,
       'result.items[].author': author, ...summary,
     },

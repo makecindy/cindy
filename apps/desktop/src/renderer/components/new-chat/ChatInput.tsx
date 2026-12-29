@@ -2054,8 +2054,16 @@ export function ChatInput({
     },
     [],
   );
+  const initialDraftContent = useMemo(() => {
+    if (storageKey === undefined) return undefined;
+    const draft = getComposerDraft(storageKey);
+    return draft?.text && tiptapDocHasContent(draft.text)
+      ? normalizeRestoredComposerDraft(draft.text)
+      : undefined;
+  }, []);
   const editor = useEditor({
     shouldRerenderOnTransaction: false,
+    ...(initialDraftContent ? { content: initialDraftContent } : {}),
     autofocus: !disableAutofocus && !disabled ? 'end' : false,
     editable: !composerEditorLocked,
     extensions: [

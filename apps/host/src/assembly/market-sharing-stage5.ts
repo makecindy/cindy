@@ -7,7 +7,7 @@ import type { PluginMarketService } from '../../../desktop/src/main/plugin-marke
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 
 type OwnerMarket = Pick<PluginMarketService, 'snapshot' | 'query' | 'recommendations' | 'lookup' | 'detail' |
-  'consumeRemovalNotice' | 'reviewTarget' | 'reviews' | 'reviewsV3' | 'myReview' | 'putMyReview' | 'localIcons'>;
+  'consumeRemovalNotice' | 'reviewTarget' | 'reviews' | 'reviewsV3' | 'feedback' | 'writeFeedback' | 'myReview' | 'putMyReview' | 'localIcons'>;
 
 export function assembleMarketSharing(runtime: {
   current(): MarketScope & { holdGeneration: number; revision: string };
@@ -36,6 +36,8 @@ export function assembleMarketSharing(runtime: {
       'plugin-market:lookup': bindCommand(view.lookup.bind(view)),
       'plugin-market:detail': bindCommand(view.detail.bind(view)),
       'plugin-market:consume-removal-notice': bindCommand(view.consumeRemovalNotice.bind(view)),
+      'plugin-market:feedback': bindCommand(view.feedback.bind(view)),
+      'plugin-market:feedback-write': bindCommand(view.writeFeedback.bind(view)),
       'plugin-market:review-target': bindCommand(view.reviewTarget.bind(view)),
       'plugin-market:reviews': bindCommand(view.reviews.bind(view)),
       'plugin-market:reviews:v2': bindCommand(view.reviews.bind(view)),

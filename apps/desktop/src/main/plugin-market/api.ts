@@ -36,6 +36,7 @@ import {
   parsePluginRecommendations,
   parsePluginResolveRequest,
   parsePluginResolveResponse,
+  parseReviewFeedback, type FeedbackWrite,
   parseMyPluginReview,
   parsePluginReviewsPage,
   parsePutMyPluginReviewResponse,
@@ -267,9 +268,10 @@ export class PluginMarketApi {
     };
   }
 
-  private async reviewRequest(pluginId: string, suffix: string, method: string, context: PluginReviewRequestContext & { dispatched?(): void }, body?: PutMyPluginReview): Promise<unknown> {
+  private async reviewRequest(pluginId: string | null, suffix: string, method: string, context: PluginReviewRequestContext & { dispatched?(): void }, body?: PutMyPluginReview | FeedbackWrite): Promise<unknown> {
     context.assertCurrent();
-    const request = (token: string | null) => this.fetcher<unknown>(`/api/plugins/${encodeURIComponent(pluginId)}/reviews${suffix}`, {
+    const request = (token: string | null) => this.fetcher<unknown>(pluginId === null
+      ? '/api/plugins/review-feedback' + (suffix.startsWith('?watch=') ? suffix : '') : `/api/plugins/${encodeURIComponent(pluginId)}/reviews${suffix}`, {
       ...this.requestOptions(), method, token, skipAutoRefresh: true, skipSessionInvalidation: true,
       allowedRedactedErrorCodes: [...PLUGIN_MARKET_PASSTHROUGH_ERROR_CODES, 'TOKEN_EXPIRED'],
       beforeDispatch: () => { context.assertCurrent(); context.dispatched?.(); },
@@ -291,9 +293,41 @@ export class PluginMarketApi {
     return response;
   }
 
-  async reviews(pluginId: string, cursor: string | null, context: PluginReviewRequestContext, textOnly?: boolean) {
-    const query = new URLSearchParams({ limit: '20' });
+  async feedback(pluginId: string | null, ids: string[], context: PluginReviewRequestContext, page?: import('@cindy/plugin-protocol').FeedbackOptions) {
+    const suffix = page && 'watch' in page ? '?watch=' + encodeURIComponent(page.watch)
+      : '/feedback?ids=' + ids.join(',') + (!page ? '' : 'before' in page ? '&before=' + page.before
+        : 'after' in page ? '&after=' + page.after : '&recent=1');
+    try {
+      const result = await this.reviewRequest(pluginId, suffix, 'GET', context);
+      return result == null && page && 'watch' in page ? null : parseReviewFeedback(result);
+    } catch (error) {
+      if (page && 'watch' in page && (error as { code?: string })?.code === 'EMPTY_RESPONSE' && httpStatus(error) === 200) {
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  async writeFeedback(input: FeedbackWrite, context: PluginReviewRequestContext) {
+    const result = await this.reviewRequest(input.pluginId, '/feedback', 'PUT', context, input);
+    if (!result || typeof result !== 'object' || !('applied' in result) || result.applied !== true) {
+      throwIpcError('INVALID_PARAMS', 'Invalid feedback response');
+    }
+    return true;
+  }
+
+  async reviews(
+    pluginId: string,
+    cursor: string | null,
+    context: PluginReviewRequestContext,
+    textOnly?: boolean,
+    options?: { unreplied?: boolean; sort?: 'latest' | 'activity'; limit?: number },
+  ) {
+    const limit = options?.limit ?? 20;
+    const query = new URLSearchParams({ limit: String(limit) });
     if (textOnly !== undefined) query.set('textOnly', String(textOnly));
+    if (options?.unreplied !== undefined) query.set('unreplied', String(options.unreplied));
+    if (options?.sort !== undefined) query.set('sort', options.sort);
     if (cursor) query.set('cursor', cursor);
     return parsePluginReviewsPage(await this.reviewRequest(pluginId, `?${query}`, 'GET', context));
   }

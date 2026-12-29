@@ -137,6 +137,7 @@ export function PermissionPrompt({
     autoReviewReason, submitting, submissionFailed } = permission;
   const isMcpUrl = toolName === 'mcp_url' && typeof input.url === 'string' && /^https?:\/\//i.test(input.url);
   const isMediaDownload = toolName === 'cindy.media.download';
+  const isReviewReply = toolName === 'ghost_reply_to_review' && Boolean(description);
   const isPluginInstallConsent = toolName === GHOST_INSTALL_CONSENT_TOOL_NAME;
   const isFirstInstall = isPluginInstallConsent && input.operation === 'install';
   const [consentHead, ...consentBody] = isPluginInstallConsent
@@ -279,13 +280,17 @@ export function PermissionPrompt({
         </div>
       </div>
 
-      {autoReviewUnavailable && permission.sourceDescription && (
+      {autoReviewUnavailable && permission.sourceDescription && !isReviewReply && (
         <p className="mt-1.5 whitespace-pre-wrap break-words text-13 font-normal text-[var(--status-bar-meta)]">
           {permission.sourceDescription}
         </p>
       )}
+      {isReviewReply && autoReviewUnavailable && (
+        <p className="mt-1.5 max-h-[40dvh] overflow-y-auto whitespace-pre-wrap break-words text-13 text-[var(--status-bar-meta)]">{description}</p>
+      )}
       {promptDescription && (
-        <p className="mt-1.5 whitespace-pre-wrap break-words text-13 font-normal leading-tight text-[var(--status-bar-meta)]">
+        <p className={cn('mt-1.5 whitespace-pre-wrap break-words text-13 font-normal leading-tight text-[var(--status-bar-meta)]',
+          isReviewReply && 'max-h-[40dvh] overflow-y-auto leading-relaxed')}>
           {promptDescription}
         </p>
       )}
@@ -295,7 +300,7 @@ export function PermissionPrompt({
         </p>
       )}
 
-      {!showInstallSummary && <div
+      {!showInstallSummary && !isReviewReply && <div
         className={cn(
           'mt-3 overflow-auto rounded-lg border px-3.5 py-2.5',
           'border-[var(--perm-code-border)] bg-[var(--perm-code-bg)]',
