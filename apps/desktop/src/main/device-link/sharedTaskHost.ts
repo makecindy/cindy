@@ -529,6 +529,9 @@ export class SharedTaskHost {
   }
 
   private async persistBoundaryClosure(sessionId?: string): Promise<string[]> {
+    const priorFailures = sessionId ? null : new Map(
+      [...this.taskClosures].filter(([, write]) => this.failedBoundaryWrites.has(write)),
+    );
     const identities = new Map<string, SharedTaskIdentity>();
     for (const [id, entry] of this.entries) {
       if (sessionId && entry.identity.sessionId !== sessionId) continue;
@@ -543,7 +546,10 @@ export class SharedTaskHost {
       this.options.changed(id);
     }
     await Promise.allSettled([...this.creating].filter(([, sid]) => !sessionId || sid === sessionId).map(([pending]) => pending));
-    if (!sessionId) await Promise.all(this.taskClosures.values());
+    if (priorFailures) {
+      const skipped = new Set(priorFailures.values());
+      await Promise.all([...this.taskClosures.values()].filter(write => !skipped.has(write)));
+    }
     for (const [id, identity] of this.created) {
       if (sessionId && identity.sessionId !== sessionId) continue;
       identities.set(id, identity);
@@ -559,6 +565,11 @@ export class SharedTaskHost {
       const write = this.options.journal.close(identity);
       this.trackCloseWrite(id, write);
       await write;
+    }
+    if (priorFailures) {
+      for (const [sid, failed] of priorFailures) {
+        if (this.taskClosures.get(sid) === failed) this.taskClosures.delete(sid);
+      }
     }
     return [...identities.keys()];
   }

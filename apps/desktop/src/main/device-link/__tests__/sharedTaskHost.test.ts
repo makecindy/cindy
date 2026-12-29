@@ -989,6 +989,122 @@ describe('task host sharedTask lifecycle', () => {
     expect(api.create).toHaveBeenCalledTimes(1);
   });
 
+  describe('account closure after a session journal failure', () => {
+    beforeEach(async () => {
+      options.creationState = { pending: new Map(), identities: new Map() };
+      host = new SharedTaskHost(options);
+      api.create.mockImplementation(async (sessionId: string) => ({ sharedTaskId: 'share-' + sessionId, revision: 1 }));
+      api.get.mockImplementation(async (id: string) => ({
+        ...detail(), sharedTaskId: id, sessionId: id.slice('share-'.length),
+      }));
+      await host.open('S1');
+      await host.open('S2');
+    });
+
+    async function failFirstClose() {
+      const persist = options.journal.close;
+      options.journal.close = vi.fn().mockRejectedValueOnce(new Error('S1 disk failed')).mockImplementation(persist);
+      await expect(host.closeLocallyForBoundary('S1')).rejects.toThrow('S1 disk failed');
+    }
+
+    it('retries the failed receipt and durably closes both tasks', async () => {
+      await failFirstClose();
+      await expect(host.closeLocallyForBoundary()).resolves.toEqual(['share-S1', 'share-S2']);
+      expect(records.get('share-S1')?.terminal).toBe(true);
+      expect(records.get('share-S2')?.terminal).toBe(true);
+      await expect(host.dispose()).resolves.toBeUndefined();
+      await expect(host.closeLocallyForBoundary()).resolves.toEqual(['share-S1', 'share-S2']);
+    });
+
+    it.each([false, true])('waits for the active close and respects a new error (%s)', async (fails) => {
+      await failFirstClose();
+      const persist = options.journal.close;
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      options.journal.close = vi.fn().mockImplementationOnce(async (identity) => {
+        entered.resolve();
+        await release.promise;
+        await persist(identity);
+      }).mockImplementation(persist);
+      const second = host.closeLocallyForBoundary('S2');
+      const lateError = new Error('S2 disk failed');
+      const secondResult = second.then(() => undefined, (error: unknown) => error);
+      await entered.promise;
+      const settled = vi.fn();
+      const result = host.closeLocallyForBoundary().then(settled, settled);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const wasWaiting = settled.mock.calls.length === 0;
+      if (fails) release.reject(lateError);
+      else release.resolve();
+      await result;
+      expect(wasWaiting).toBe(true);
+      if (fails) {
+        expect(await secondResult).toBe(lateError);
+        expect(settled).toHaveBeenCalledWith(lateError);
+        expect(records.get('share-S2')?.terminal).toBe(false);
+      } else {
+        expect(await secondResult).toBeUndefined();
+        expect(settled).toHaveBeenCalledWith(['share-S1', 'share-S2']);
+        expect(records.get('share-S2')?.terminal).toBe(true);
+      }
+    });
+
+    it('keeps a failed receipt as a barrier for opens and for a successor', async () => {
+      await failFirstClose();
+      await expect(host.open('S1')).rejects.toThrow('S1 disk failed');
+      const successor = new SharedTaskHost(options);
+      await expect(successor.open('S1')).rejects.toThrow('S1 disk failed');
+      await expect(successor.closeLocallyForBoundary('S1')).rejects.toThrow('S1 disk failed');
+      await expect(successor.closeLocallyForBoundary()).rejects.toThrow('S1 disk failed');
+      expect(api.create).toHaveBeenCalledTimes(2);
+    });
+
+    it('clears the resolved failure from shared creationState for a same-scope successor', async () => {
+      await failFirstClose();
+      await expect(host.closeLocallyForBoundary()).resolves.toEqual(['share-S1', 'share-S2']);
+      expect(records.get('share-S1')?.terminal).toBe(true);
+      expect(records.get('share-S2')?.terminal).toBe(true);
+      expect(options.creationState?.taskClosures?.size).toBe(0);
+      await expect(host.dispose(true)).resolves.toBeUndefined();
+      const successor = new SharedTaskHost(options);
+      await expect(successor.closeLocallyForBoundary()).resolves.toEqual(['share-S1', 'share-S2']);
+    });
+
+    it('retains the shared failure for a successor when account retry also fails or is replaced by a newer failure', async () => {
+      await failFirstClose();
+      const persist = options.journal.close;
+      options.journal.close = vi.fn().mockRejectedValueOnce(new Error('S1 retry failed')).mockImplementation(persist);
+      await expect(host.closeLocallyForBoundary()).rejects.toThrow('S1 retry failed');
+      expect(options.creationState?.taskClosures?.size).toBe(1);
+      const blockedSuccessor = new SharedTaskHost(options);
+      await expect(blockedSuccessor.closeLocallyForBoundary()).rejects.toThrow('S1 disk failed');
+
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      let callIndex = 0;
+      options.journal.close = vi.fn(async (identity) => {
+        callIndex += 1;
+        if (callIndex === 1) {
+          entered.resolve();
+          await release.promise;
+          await persist(identity);
+          return;
+        }
+        if (identity.sessionId === 'S1') throw new Error('S1 replacement failed');
+        await persist(identity);
+      });
+      const accountClose = host.closeLocallyForBoundary();
+      await entered.promise;
+      const replacement = host.closeLocallyForBoundary('S1').then(() => undefined, (error: unknown) => error);
+      await expect(replacement).resolves.toMatchObject({ message: 'S1 replacement failed' });
+      release.resolve();
+      await expect(accountClose).resolves.toEqual(['share-S1', 'share-S2']);
+      expect(options.creationState?.taskClosures?.size).toBe(1);
+      const successorAfterReplacement = new SharedTaskHost(options);
+      await expect(successorAfterReplacement.closeLocallyForBoundary()).rejects.toThrow('S1 replacement failed');
+    });
+  });
+
   it('closes only the archived task and propagates a journal failure', async () => {
     await host.open('session');
     await host.closeLocallyForBoundary('another-task');
