@@ -3,6 +3,7 @@ import { act, type ComponentProps, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { BotGroupRoundView, BotGroupThreadSummary } from '@cindy/maker-shared/botGroupChat';
+import { reconcileForegroundStateFromNative, resetAppForegroundStateForTests } from '@/platform/appForegroundState';
 import { i18n } from '@/i18n';
 import { clearPresentationDateFormatters } from '@/i18n/dateFormatters';
 import { BotGroupThreadListSheet } from '@/session/BotGroupThreadListSheet';
@@ -15,6 +16,8 @@ const native = vi.hoisted(() => ({
   changeText: null as null | ((text: string) => void),
 }));
 
+vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: (name: string) => name === 'CindyBackgroundWork'
+  ? { getForegroundState: async () => ({ appState: 'active', windowSceneState: 'foregroundActive' }) } : null }));
 vi.mock('react-native', () => ({
   ActivityIndicator: () => <i data-testid="spinner" />,
   AppState: {
@@ -106,6 +109,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await act(async () => root.unmount());
+  resetAppForegroundStateForTests();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -152,6 +156,21 @@ function snippet(rootId: string) {
 function deviceLocaleDate(at: number) {
   return deviceLocaleMonthDay.call(new Date(at), undefined, MONTH_DAY);
 }
+
+it.each(['before', 'after'])('loads threads when iOS confirms foreground %s opening the sheet', async timing => {
+  native.appState = 'background';
+  const listThreads = vi.fn(async () => ({ threads: [thread('topic', Date.now())], hasMore: false, nextBefore: null }));
+  if (timing === 'after') {
+    await draw({ listThreads });
+    expect(listThreads).not.toHaveBeenCalled();
+  }
+  await act(async () => {
+    expect(await reconcileForegroundStateFromNative('device-link-init', { force: true })).toBe(true);
+  });
+  if (timing === 'before') await draw({ listThreads });
+  expect(listThreads).toHaveBeenCalledTimes(1);
+  expect(rows()).toEqual(['topic']);
+});
 
 it('formats month-day dates with one cached formatter instead of one per row per render', async () => {
   const now = Date.UTC(2026, 11, 22, 12);
