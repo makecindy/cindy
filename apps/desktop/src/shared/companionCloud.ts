@@ -21,6 +21,7 @@ export interface CompanionCloudActor {
   arrivalNotices?: CompanionArrivalNoticeKind[];
   profileFailure?: BotProfileSourceFailure;
   needsModelSetup?: boolean;
+  localPrunedBefore?: number;
 }
 
 export interface CompanionCloudSnapshot {

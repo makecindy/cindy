@@ -4,7 +4,6 @@ import {
   Document,
   HeadingLevel,
   LevelFormat,
-  Packer,
   PageBreak,
   Paragraph,
   ShadingType,
@@ -15,6 +14,7 @@ import {
   type IParagraphOptions,
   type ParagraphChild,
 } from 'docx';
+import { decodeHTMLStrict } from 'entities';
 import { marked, type Token, type Tokens } from 'marked';
 
 import {
@@ -47,12 +47,27 @@ const HEADING_BY_DEPTH = [
 ] as const;
 
 const PAGE_BREAK_RE = /^<!--\s*pagebreak\s*-->$/i;
+const LINE_BREAK_RE = /^<br\s*\/?>$/i;
+const LEADING_LINE_BREAK_RE = /^<br\s*\/?>[ \t]*(?:\r?\n|$)/i;
 
 interface InlineStyle {
   bold?: boolean;
   italics?: boolean;
   strike?: boolean;
   color?: string;
+}
+
+function decodeTextReferences(text: string): string {
+  const pattern = /&(?:#[0-9]{1,7}|#[xX][\da-fA-F]{1,6}|[a-zA-Z][a-zA-Z0-9]+);/g;
+  return text.replace(pattern, (reference) => {
+    const decoded = decodeHTMLStrict(reference);
+    const code = decoded.charCodeAt(0);
+    const invalidControl = code < 32 && code !== 9 && code !== 10 && code !== 13;
+    if (invalidControl || code === 0xfffe || code === 0xffff) {
+      return reference;
+    }
+    return decoded;
+  });
 }
 
 function inlineRuns(
@@ -121,6 +136,15 @@ function inlineRuns(
         out.push(new TextRun({ text: `[图片: ${label}]`, italics: true, ...style }));
         break;
       }
+      case 'html': {
+        const raw = (token as Tokens.HTML | Tokens.Tag).raw;
+        out.push(
+          LINE_BREAK_RE.test(raw)
+            ? new TextRun({ text: '', break: 1 })
+            : new TextRun({ text: raw, ...style }),
+        );
+        break;
+      }
       default: {
         const nested = (token as { tokens?: Token[] }).tokens;
         if (nested && nested.length > 0) {
@@ -129,7 +153,10 @@ function inlineRuns(
         }
         const text =
           (token as { text?: string; raw?: string }).text ?? (token as { raw?: string }).raw ?? '';
-        if (text.length > 0) out.push(new TextRun({ text, ...style }));
+        const plain = token.type === 'text' && (token as Tokens.Text).escaped === false;
+        if (text.length > 0) {
+          out.push(new TextRun({ text: plain ? decodeTextReferences(text) : text, ...style }));
+        }
         break;
       }
     }
@@ -179,7 +206,15 @@ function listParagraphs(
     const marker = numbering ? { numbering } : { bullet: { level } };
     let markerWritten = false;
     const writeMarker = (children: ParagraphChild[]): void => {
-      out.push(new Paragraph({ children, ...marker, spacing: { after: 60 } }));
+      out.push(
+        new Paragraph({
+          children: item.task
+            ? [new TextRun({ text: item.checked ? '☑ ' : '☐ ' }), ...children]
+            : children,
+          ...marker,
+          spacing: { after: 60 },
+        }),
+      );
       markerWritten = true;
     };
 
@@ -360,10 +395,21 @@ function blocksFromTokens(
         );
         break;
       case 'html': {
-        const raw = ((token as Tokens.HTML).raw ?? '').trim();
+        let raw = ((token as Tokens.HTML).raw ?? '').trim();
+        let strippedLineBreak = false;
+        while (LEADING_LINE_BREAK_RE.test(raw)) {
+          out.push(new Paragraph({ children: [], ...quoteStyle }));
+          raw = raw.replace(LEADING_LINE_BREAK_RE, '').trimStart();
+          strippedLineBreak = true;
+        }
+        if (raw.length === 0) {
+          break;
+        }
         if (PAGE_BREAK_RE.test(raw)) {
           out.push(new Paragraph({ children: [new PageBreak()] }));
-        } else if (raw.length > 0) {
+        } else if (strippedLineBreak) {
+          out.push(...blocksFromTokens(marked.lexer(raw), ctx, inQuote));
+        } else {
           out.push(new Paragraph({ children: [new TextRun({ text: raw })] }));
         }
         break;
@@ -389,10 +435,10 @@ export interface MarkdownToDocxOptions {
   theme?: DocsThemeName;
 }
 
-export async function markdownToDocxBuffer(
+export function buildMarkdownDocument(
   markdown: string,
-  options: MarkdownToDocxOptions = {},
-): Promise<Buffer> {
+  options: MarkdownToDocxOptions,
+): Document {
   const theme = resolveDocsTheme(options.theme ?? DEFAULT_DOCS_THEME);
   const title = options.title?.trim() ?? '';
   const useCover = Boolean(title) && (options.cover ?? true);
@@ -421,7 +467,7 @@ export async function markdownToDocxBuffer(
     children,
   };
 
-  const doc = new Document({
+  return new Document({
     ...(title.length > 0 ? { title } : {}),
     background: { color: theme.background },
     styles: docxDocumentStyles(theme),
@@ -450,5 +496,4 @@ export async function markdownToDocxBuffer(
         ]
       : [bodySection],
   });
-  return Packer.toBuffer(doc);
 }

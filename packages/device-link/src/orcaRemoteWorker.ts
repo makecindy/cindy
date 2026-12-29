@@ -203,6 +203,7 @@ export interface OrcaRemoteWorkerOpenRequest {
   agentDeviceId?: string | null;
   effort?: string;
   fastMode?: boolean | 'ultrafast';
+  fastModeCarried?: true;
   permissionMode: OrcaRemoteWorkerPermissionMode;
   workingDir?: string;
   title: string;
@@ -211,6 +212,7 @@ export interface OrcaRemoteWorkerOpenRequest {
     leadSessionId: string;
     leadTitle: string;
     workerLabel: string;
+    routeTaskEffort?: string | null;
   };
 }
 
@@ -382,6 +384,9 @@ export function parseOrcaRemoteWorkerOpenRequest(raw: unknown): OrcaRemoteWorker
   if (raw.hidden !== undefined && typeof raw.hidden !== 'boolean') {
     throw new Error('[INVALID_PARAMS] hidden must be boolean');
   }
+  const rawRouteTaskEffort = raw.lead.routeTaskEffort;
+  const routeTaskEffort = rawRouteTaskEffort === undefined || rawRouteTaskEffort === null
+    || (typeof rawRouteTaskEffort === 'string' && rawRouteTaskEffort.length <= 32) ? rawRouteTaskEffort : '';
   return {
     sessionId: raw.sessionId,
     agentKind: agentKind as OrcaRemoteWorkerAgentKind,
@@ -393,6 +398,7 @@ export function parseOrcaRemoteWorkerOpenRequest(raw: unknown): OrcaRemoteWorker
     ...(raw.agentDeviceId !== undefined ? { agentDeviceId: parseAgentDeviceId(raw.agentDeviceId) } : {}),
     ...(effort ? { effort } : {}),
     ...((typeof raw.fastMode === 'boolean' || raw.fastMode === 'ultrafast') ? { fastMode: raw.fastMode } : {}),
+    ...(raw.fastModeCarried === true ? { fastModeCarried: true as const } : {}),
     permissionMode: permissionMode as OrcaRemoteWorkerPermissionMode,
     ...(workingDir ? { workingDir } : {}),
     title: requiredString(raw.title, 'title'),
@@ -401,6 +407,7 @@ export function parseOrcaRemoteWorkerOpenRequest(raw: unknown): OrcaRemoteWorker
       leadSessionId,
       leadTitle: optString(raw.lead.leadTitle) ?? '',
       workerLabel: requiredString(raw.lead.workerLabel, 'lead.workerLabel', 32),
+      ...(modelGroup && routeTaskEffort !== undefined ? { routeTaskEffort } : {}),
     },
   };
 }

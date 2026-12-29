@@ -48,12 +48,14 @@ export function TeammateStatusDot({
 
 export function TeammateRowStatus({
   status,
+  unreadCount = 0,
   groupUnread,
   mentioned = false,
   notificationMode,
   inline = false,
 }: {
   status: TeammateStatus;
+  unreadCount?: number;
   groupUnread?: number;
   mentioned?: boolean;
   notificationMode?: ChatGroupNotificationMode;
@@ -92,7 +94,7 @@ export function TeammateRowStatus({
           <CountBadge
             count={groupUnread}
             label={[
-              t('sidebar.teammateUnreadCount', { count: groupUnread }),
+              t('sidebar.teammateUnreadMessageCount', { count: groupUnread }),
               t('bots.groupChat.server.thread.hintMentioned'),
             ].join(' · ')}
             tone="unread"
@@ -110,7 +112,7 @@ export function TeammateRowStatus({
         <span data-teammate-unread-count>
           <CountBadge
             count={groupUnread}
-            label={t('sidebar.teammateUnreadCount', { count: groupUnread })}
+            label={t('sidebar.teammateUnreadMessageCount', { count: groupUnread })}
             tone="neutral"
           />
         </span>
@@ -119,9 +121,13 @@ export function TeammateRowStatus({
     return null;
   }
 
-  if (status === 'idle' || status === 'running') return null;
-  return <span data-teammate-row-status className={cn('pointer-events-none flex h-4 items-center justify-end', !inline && 'absolute right-2.5')}>
-    <TeammateStatusDot status={status} mentioned={mentioned} inline />
+  const showDot = status === 'awaiting' || status === 'error' || (unreadCount <= 0 && (status === 'done' || status === 'unread'));
+  if (!showDot && unreadCount <= 0) return null;
+  return <span data-teammate-row-status className={cn('pointer-events-none flex h-4 items-center justify-end gap-1', !inline && 'absolute right-2.5')}>
+    {showDot ? <TeammateStatusDot status={status} mentioned={mentioned} inline /> : null}
+    {unreadCount > 0 ? <span data-teammate-unread-count>
+      <CountBadge count={unreadCount} label={t('sidebar.teammateUnreadMessageCount', { count: unreadCount })} tone="neutral" />
+    </span> : null}
   </span>;
 }
 

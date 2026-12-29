@@ -7,7 +7,9 @@ import {
   type SharedTaskHostState,
 } from '@cindy/device-link';
 import { hasPendingSessionInterruption } from '@cindy/maker-shared/session-activity';
+import { isHandledCompletedTask } from '@cindy/maker-shared/live-task-priority';
 import type { Session } from '@/lib/ccAgent.types';
+import { useTaskListMode } from '@/hooks/useTaskListMode';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { isArchivedOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
 import {
@@ -58,8 +60,11 @@ import { useAllProjectInfo } from '../hooks/useProjectInfo';
 import { MENU_ITEM_CLASS, MENU_ROW_CLASS } from './menuStyles';
 import { readPluginUiEntries, PluginUiSessionMenuItems } from '@/cindy-brain/PluginUiContributions';
 import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
+import { canOpenSideChat } from '@/features/right-sidebar/lib/sideChatEligibility';
+import { isSidebarWindow } from '@/lib/sidebarWindow';
 
 const TASK_MENU_COLLISION_PADDING = { top: 58, right: 8, bottom: 8, left: 8 };
+const openingSideChatKeys = new Set<string>();
 
 interface Props {
   session: Session;
@@ -71,6 +76,7 @@ interface Props {
   allowArchiveWhenWriteBlocked?: boolean;
   sideOffset?: number;
   returnFocus: () => void;
+  restoreFocusOnEscape?: boolean;
   onRename: () => void;
   onPin: () => void;
   onArchive: () => void;
@@ -120,6 +126,7 @@ function ActiveSessionTaskMenu({
   allowArchiveWhenWriteBlocked = false,
   sideOffset = 4,
   returnFocus,
+  restoreFocusOnEscape = false,
   onRename,
   onPin,
   onArchive,
@@ -250,6 +257,10 @@ function ActiveSessionTaskMenu({
         sharedTaskId: hosted.sharedTaskId,
         title: session.title,
         hostDeviceId: session.deviceLinkDeviceId || undefined,
+        owned: hosted.ownerAccountId && hosted.hostDeviceId && hosted.sessionId === session.id
+            && (!session.deviceLinkDeviceId || hosted.hostDeviceId === session.deviceLinkDeviceId)
+          ? { ...hosted, local: !session.deviceLinkDeviceId }
+          : undefined,
       });
     else setDialog({ kind: 'manage' });
   };
@@ -257,7 +268,9 @@ function ActiveSessionTaskMenu({
     setDialog(null);
     requestAnimationFrame(returnFocus);
   };
+  const { mode: taskListMode } = useTaskListMode();
   const archived = session.status === 'archived';
+  const handledCompleted = (taskListMode === 'inbox' || teammateTask) && isHandledCompletedTask(session);
   const empty = isEmptyDraftSession(session);
   const pinned = session.pinnedAt != null;
   const pluginPage = session.source === 'plugin-page';
@@ -327,6 +340,14 @@ function ActiveSessionTaskMenu({
     : localProjectInfo;
   const showProjectSettings = !teammateTask && session.workspaceKind === 'project' && !peer &&
     (taskProjectInfo?.settingsVersion ?? 0) >= 6;
+  const showSideChat =
+    !guest &&
+    !pluginPage &&
+    !archived &&
+    !empty &&
+    !session.remoteHostId &&
+    !isSidebarWindow() &&
+    canOpenSideChat(session);
   const pinShortcut = useAppShortcutDisplay('toggle-task-pin');
   const snoozeShortcut = useAppShortcutDisplay('snooze-task');
   const renameShortcut = useAppShortcutDisplay('rename-task');
@@ -373,6 +394,26 @@ function ActiveSessionTaskMenu({
     suppressCloseAutoFocusRef.current = true;
     onRename();
   };
+  const handleOpenSideChat = () => {
+    const key = `${session.deviceLinkDeviceId ?? ''}:${session.id}`;
+    if (ownerActionsBlocked || openingSideChatKeys.has(key)) return;
+    suppressCloseAutoFocusRef.current = true;
+    openingSideChatKeys.add(key);
+    void import('@/features/right-sidebar/lib/openSideChatTab')
+      .then(({ openSideChatTab }) =>
+        openSideChatTab(session.id, {
+          deviceId: session.deviceLinkDeviceId ?? null,
+          parentSession: session,
+          activateTargetSession: true,
+        }),
+      )
+      .catch(() => {
+        toast.error(t('chat.sideChat.failed'));
+      })
+      .finally(() => {
+        openingSideChatKeys.delete(key);
+      });
+  };
   const item = (key: string, action: () => void, disabled = false) => {
     const shortcut = shortcutForKey(key);
     return (
@@ -381,6 +422,12 @@ function ActiveSessionTaskMenu({
         {shortcut ? <DropdownMenuShortcut aria-hidden>{shortcut}</DropdownMenuShortcut> : null}
       </DropdownMenuItem>
     );
+  };
+  const handleEscapeKeyDown = (event: KeyboardEvent) => {
+    if (!restoreFocusOnEscape || event.defaultPrevented) return;
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) returnFocus();
+    });
   };
   const separator = <DropdownMenuSeparator />;
   return (
@@ -397,6 +444,7 @@ function ActiveSessionTaskMenu({
         sideOffset={sideOffset}
         collisionPadding={TASK_MENU_COLLISION_PADDING}
         className="flex max-h-[var(--radix-dropdown-menu-content-available-height)] min-w-32 flex-col"
+        onEscapeKeyDown={handleEscapeKeyDown}
         onClick={(event) => event.stopPropagation()}
         onCloseAutoFocus={(event) => {
           if (dialog || suppressCloseAutoFocusRef.current) {
@@ -416,6 +464,7 @@ function ActiveSessionTaskMenu({
                 item(pinned ? 'unpin' : 'pin', onPin, ownerActionsBlocked)}
               {canSnooze && (
                 <SessionSnoozeSubmenu
+                  onEscapeKeyDown={handleEscapeKeyDown}
                   session={session}
                   action={snoozeAction}
                   shortcut={effectiveShortcuts?.snooze}
@@ -479,6 +528,7 @@ function ActiveSessionTaskMenu({
                   />
                 </DropdownMenuSubTrigger>
                 <DropdownMenuSubContent
+                  onEscapeKeyDown={handleEscapeKeyDown}
                   sideOffset={4}
                   className="min-w-40"
                 >
@@ -518,6 +568,7 @@ function ActiveSessionTaskMenu({
             <>
               {!pluginPage && !archived && !empty && !session.remoteHostId && !session.taskMove && (
                 <TaskMoveSubmenu
+                  onEscapeKeyDown={handleEscapeKeyDown}
                   session={session}
                   disabled={ownerActionsBlocked}
                   localProjects={move}
@@ -534,6 +585,15 @@ function ActiveSessionTaskMenu({
               {(!archived || pluginPage) && !empty && (
                 <>
                   {separator}
+                  {showSideChat && (
+                    <DropdownMenuItem
+                      className={MENU_ITEM_CLASS}
+                      disabled={ownerActionsBlocked}
+                      onSelect={handleOpenSideChat}
+                    >
+                      {t('chat.sideChat.title')}
+                    </DropdownMenuItem>
+                  )}
                   {item('openInNewWindow', onOpenInNewWindow, ownerActionsBlocked)}
                 </>
               )}
@@ -556,7 +616,7 @@ function ActiveSessionTaskMenu({
         {!guest && (
           <div className="shrink-0" data-task-menu-footer>
             {separator}
-            {archived
+            {archived || handledCompleted
               ? !isArchivedOrcaWorkerSession(session) && item('unarchive', onUnarchive, ownerActionsBlocked && !allowUnarchiveWhenWriteBlocked)
               : !empty && item('archived', onArchive, ownerActionsBlocked && !(allowArchiveWhenWriteBlocked && !guest))}
             {item('delete', onDelete, ownerActionsBlocked)}

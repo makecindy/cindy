@@ -1,4 +1,6 @@
+import { subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import type { MobileAtResourceItem, MobileSlashCommand } from '@/device-link/mobileMakerTransport';
+import { subscribeSelfHostedRelayRoute } from '@/device-link/selfHostedRelayRouting';
 
 export interface CachedAtResourceScan {
   items: readonly MobileAtResourceItem[];
@@ -97,3 +99,11 @@ export function resetComposerPaletteCache(): void {
   atScanCache.clear();
   slashCache.clear();
 }
+
+subscribeMobileAuthOwner(() => {
+  resetComposerPaletteCache();
+});
+
+subscribeSelfHostedRelayRoute(() => {
+  resetComposerPaletteCache();
+});

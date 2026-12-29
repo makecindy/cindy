@@ -3,11 +3,10 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
-vi.mock('@cindy/maker-core', () => ({
+vi.mock('@cindy/maker-core', async () => ({
+  ...await vi.importActual<typeof import('../../../../../../packages/maker-core/src/session-send-outcome.js')>(
+    '../../../../../../packages/maker-core/src/session-send-outcome.js'),
   LOCAL_AGENT_CLIENT: Symbol('local-agent-client'),
-  assertSendDispatched: (result: { accepted: boolean }) => {
-    if (!result.accepted) throw new Error('not dispatched');
-  },
 }));
 import { openLocalAgentRuntime, resolveLocalAgentClaudeSessionId } from '../runtime.js';
 import { createLocalAgentGroupRouteResolver, type LocalAgentRouteResolver } from '../groupRoute.js';
@@ -413,6 +412,17 @@ describe('local client runtime lifecycle', () => {
     const listener = f.first.setInteractionListener.mock.calls[0][0];
     const answer = await listener({kind:'permission',toolName:'read',metadata:{hostOwnedConfirmation:'shared_provider_credential'}});
     expect(answer).toEqual({kind:'permission',behavior:'deny',reason:'host_interaction_unavailable'});
+  });
+  it('does not auto-approve a catastrophic delete confirmation in full access mode', async () => {
+    const f = await fixture({ access: 'full' });
+    const listener = f.first.setInteractionListener.mock.calls[0][0];
+    const answer = await listener({
+      kind: 'permission',
+      toolName: 'Bash',
+      input: { command: 'rm -rf ~' },
+      metadata: { permissionScope: 'once', hostOwnedConfirmation: 'catastrophic_delete' },
+    });
+    expect(answer).toEqual({ kind: 'permission', behavior: 'deny', reason: 'host_interaction_unavailable' });
   });
   it('persists visible steer before delivery and never delivers a failed write', async () => {
     const f = await fixture({ visible: true });

@@ -1,6 +1,7 @@
 import type { AgentKind, Effort, EngineKind } from '@cindy/maker-core';
 import type { Session as RendererSession } from '../../renderer/lib/ccAgent.types';
 import { makerToDbAgentKind } from '../../shared/agentKindConversion.js';
+import type { RecoveryCandidateReason } from '../../shared/modelGroupRecoveryStop.js';
 import { modelGroupCandidateKey } from '../../shared/modelGroups.js';
 import { clearAllSessionProviders } from '../maker-host/session-provider-store.js';
 import { clearAllSessionRuntimeAxes } from '../maker-host/session-effort-store.js';
@@ -171,6 +172,7 @@ interface SessionRuntimeControlState {
   pendingRouteExplicit: boolean;
   fallbackHop: number;
   visitedRoutes: Set<string>;
+  fallbackFailures?: Map<string, RecoveryCandidateReason>;
   failedRoutes: Map<string, number>;
   lastRouteChange: SessionRuntimeRouteChange | null;
 }
@@ -246,6 +248,17 @@ export function sessionRuntimeGenerationMatches(
   return expectedGeneration === undefined || getSessionRuntimeGeneration(sessionId) === expectedGeneration;
 }
 
+export function captureSessionRuntimeOverrideCleanup(sessionId: string): (() => void) | undefined {
+  const state = states.get(sessionId);
+  if (!state?.effectiveOverride || state.pending) return;
+  const { generation, effectiveOverride } = state;
+  return () => {
+    if (states.get(sessionId) !== state || state.generation !== generation
+      || state.pending || state.effectiveOverride !== effectiveOverride) return;
+    state.effectiveOverride = null;
+  };
+}
+
 export function recordUserSessionRuntimeMutation(
   sessionId: string,
   options?: { preserveEffective?: boolean },
@@ -256,7 +269,7 @@ export function recordUserSessionRuntimeMutation(
   state.pending = null;
   state.pendingRouteExplicit = true;
   state.fallbackHop = 0;
-  state.visitedRoutes.clear();
+  resetVisitedRoutes(state);
   return state.generation;
 }
 
@@ -317,7 +330,7 @@ export function recordRecoveredSessionRuntimeMutation(
   state.pending = null;
   state.pendingRouteExplicit = true;
   state.fallbackHop = 0;
-  state.visitedRoutes.clear();
+  resetVisitedRoutes(state);
   return state.generation;
 }
 
@@ -350,7 +363,7 @@ export function recordUserSessionRuntimeAxisMutation(
       }
     : null;
   state.fallbackHop = 0;
-  state.visitedRoutes.clear();
+  resetVisitedRoutes(state);
   if (state.effectiveOverride) {
     state.effectiveOverride = { ...state.effectiveOverride, ...patch };
   }
@@ -375,7 +388,7 @@ export function acceptSessionRuntimeAxisMutation(params: {
   }
   if (params.source === 'agent') {
     state.fallbackHop = 0;
-    state.visitedRoutes.clear();
+    resetVisitedRoutes(state);
   }
   return state.generation;
 }
@@ -406,7 +419,7 @@ export function deferSessionRuntimeAxisMutation(params: {
   if (!hadPendingMutation) state.pendingRouteExplicit = false;
   if (params.source === 'agent') {
     state.fallbackHop = 0;
-    state.visitedRoutes.clear();
+    resetVisitedRoutes(state);
   }
   return state.generation;
 }
@@ -454,9 +467,7 @@ export function acceptSessionRuntimeMutation(params: {
     (params.deferred && samePendingTarget ? previousPending?.thinking : undefined);
   const candidate: FallbackRouteProfile = params.profile;
   const { accountId: _accountId, ...rawProfile } = candidate;
-  const profile: SessionRuntimeControlProfile = rawProfile.agentKind === 'acp'
-    ? { ...rawProfile, fastMode: false }
-    : rawProfile;
+  const profile: SessionRuntimeControlProfile = rawProfile;
   const accepted: PendingSessionRuntimeMutation = {
     generation: state.generation,
     source: params.source,
@@ -480,13 +491,23 @@ export function acceptSessionRuntimeMutation(params: {
     state.visitedRoutes.add(routeKey(params.profile));
   } else {
     state.fallbackHop = 0;
-    state.visitedRoutes.clear();
+    resetVisitedRoutes(state);
   }
   return state.generation;
 }
 
+function resetVisitedRoutes(state: SessionRuntimeControlState): void {
+  state.visitedRoutes.clear();
+  state.fallbackFailures = undefined;
+}
+
+export function sessionRuntimeFallbackFailures(sessionId: string): Map<string, RecoveryCandidateReason> {
+  return stateFor(sessionId).fallbackFailures ??= new Map();
+}
+
 export function startSessionRuntimeFallbackTurn(sessionId: string): void {
-  states.get(sessionId)?.visitedRoutes.clear();
+  const state = states.get(sessionId);
+  if (state) resetVisitedRoutes(state);
 }
 
 export function recordFailedSessionRuntimeFallbackCandidate(

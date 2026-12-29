@@ -32,6 +32,8 @@ vi.mock('../../local-themes/omarchy', async (original) => ({
   ...await original<typeof import('../../local-themes/omarchy')>(),
   watchOmarchyTheme: () => null,
 }));
+vi.mock('../../mainConfirmation.js', () => ({ confirmInWindow: vi.fn() }));
+vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) => key }));
 vi.mock('../../logger', () => ({ createLogger: () => ({ warn() {}, info() {} }) }));
 vi.mock('../../appSessionState', () => ({
   onAppSessionInvalidated: vi.fn(),
@@ -174,6 +176,37 @@ describe('Cindy file IPC', () => {
     expect(await invoke(await file({ 'cindy.json': null }))).toEqual({ type: 'invalid' });
     expect(fs.existsSync(state.home)).toBe(false);
     expect(state.otherSend).not.toHaveBeenCalled();
+  });
+
+  it('removes an installed theme through IPC after checking the sender and broadcasts the updated list', async () => {
+    expect(await invoke(await file(themePackage))).toEqual({ type: 'theme', names: ['Mist'] });
+    registerLocalThemesIpc();
+    state.guard.mockClear(); state.refresh.mockClear(); state.send.mockClear(); state.otherSend.mockClear();
+    expect(await state.handlers.get('local-themes:remove')!(event, 'mist-local')).toEqual({
+      success: true, id: 'mist-local', packageRemoved: true,
+    });
+    expect(state.guard).toHaveBeenCalledWith(event);
+    expect(state.refresh).toHaveBeenCalledOnce();
+    for (const send of [state.send, state.otherSend]) {
+      expect(send).toHaveBeenLastCalledWith('local-themes:changed', expect.objectContaining({
+        success: true, themes: [],
+      }));
+    }
+    expect(loadLocalThemesSync().themes).toEqual([]);
+    expect(fs.readdirSync(path.join(state.home, '.cindy', 'themes', '.packages'))
+      .filter(name => /^[a-f0-9]{64}$/.test(name))).toEqual([]);
+  });
+
+  it('rejects local theme removal from an untrusted sender without touching installed files', async () => {
+    expect(await invoke(await file(themePackage))).toEqual({ type: 'theme', names: ['Mist'] });
+    registerLocalThemesIpc();
+    state.guard.mockClear(); state.refresh.mockClear(); state.send.mockClear(); state.otherSend.mockClear();
+    state.guard.mockImplementationOnce(() => { throw new Error('Untrusted sender'); });
+    await expect(state.handlers.get('local-themes:remove')!(event, 'mist-local')).rejects.toThrow('Untrusted sender');
+    expect(state.guard).toHaveBeenCalledWith(event);
+    expect(loadLocalThemesSync().themes.map(theme => theme.id)).toEqual(['mist-local']);
+    expect(state.refresh).not.toHaveBeenCalled();
+    expect(state.send).not.toHaveBeenCalled();
   });
 
   it('drops a pending import when its application session changes', async () => {

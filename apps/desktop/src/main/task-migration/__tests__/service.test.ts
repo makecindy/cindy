@@ -1,11 +1,13 @@
 vi.mock('../../mcp-integrations/moveSession', () => ({ moveSessionProjectFromHost: vi.fn() }));
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
+import Database from 'better-sqlite3';
 import syncFs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { prepareMoveContinuation } from '../arrivalDispatchCore';
 import { agentNetMediaDestination } from '../../device-link/agentNetMediaRouting';
 import {
   parseAttachmentOssRef,
@@ -22,6 +24,10 @@ const state = vi.hoisted(() => ({
   rows: new Map<string, Map<string, Record<string, unknown>>>(),
   files: new Map<string, string>(),
   uploadDestinations: [] as Array<string | undefined>,
+  peerUploadAttempts: [] as Array<[unknown, unknown]>,
+  peerPartLimit: null as number | null,
+  uploadSizes: [] as number[],
+  uploadedBytes: new Map<string, Buffer>(),
   imports: vi.fn(),
   created: vi.fn(),
   snapshot: vi.fn(),
@@ -32,8 +38,11 @@ const state = vi.hoisted(() => ({
   exported: vi.fn(),
   uploadedProgress: vi.fn(),
   stallUpload: undefined as undefined | (() => void),
+  stallPartLimitProbe: undefined as undefined | (() => void),
   loseReply: '' as string,
   importsFail: false,
+  afterImport: undefined as (() => void) | undefined,
+  revoked: false,
   importRejects: null as string | null,
   siblingRunning: false,
   noSpace: false,
@@ -150,7 +159,7 @@ vi.mock('../../device-link/invoke-context', () => ({
   },
 }));
 vi.mock('../../device-link/settings-store.desktop', () => ({
-  readDeviceLinkSettings: () => ({ remoteControlEnabled: true, revokedControllers: [] }),
+  readDeviceLinkSettings: () => ({ remoteControlEnabled: true, revokedControllers: state.revoked ? ['A'] : [] }),
 }));
 vi.mock('../../device-link', () => ({
   getSelfDeviceId: device,
@@ -187,7 +196,17 @@ vi.mock('../../device-link', () => ({
     return { ok: true, result };
   },
 }));
-vi.mock('../../device-link/filePeer', () => ({ tryUploadPeerAttachment: async () => null }));
+vi.mock('../../device-link/filePeer', () => ({ tryUploadPeerAttachment: async (...args: unknown[]) => {
+  state.peerUploadAttempts.push([args[0], args[6]]);
+  return null;
+}, taskCopyPeerPartLimit: async (_device: string, _invoke: unknown, signal?: AbortSignal) => {
+  if (state.stallPartLimitProbe) {
+    state.stallPartLimitProbe();
+    await new Promise<void>(resolve => signal?.addEventListener('abort', () => resolve(), { once: true }));
+    return null;
+  }
+  return state.peerPartLimit;
+} }));
 vi.mock('../../device-link/mediaTransfer.desktop', () => ({
   MAX_MEDIA_BYTES: 2 * 1024 ** 3,
   removeRemote: (key: string) => state.remove(key),
@@ -207,6 +226,8 @@ vi.mock('../../device-link/mediaTransfer.desktop', () => ({
     opts.onProgress?.(bytes.length);
     await state.uploadedProgress(bytes.length);
     state.files.set(key, file);
+    state.uploadedBytes.set(key, bytes);
+    state.uploadSizes.push(bytes.length);
     return { key, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
   },
 }));
@@ -218,7 +239,7 @@ vi.mock('../../device-link/remoteAttachment', () => ({
       state.archiveDownloadFails = false;
       throw new Error('download interrupted');
     }
-    await fs.copyFile(state.files.get(ref.ossKey)!, destination);
+    await fs.writeFile(destination, state.uploadedBytes.get(ref.ossKey)!);
   },
 }));
 vi.mock('../../security/trustedAppRenderer', () => ({ assertTrustedAppRendererEvent() {} }));
@@ -401,6 +422,7 @@ vi.mock('../../session-share/sessionShareImport', () => ({
         orcaRole: 'worker',
       });
     }
+    state.afterImport?.();
     if (state.importsFail) {
       state.importsFail = false;
       throw new Error('DB committed but acknowledgement lost');
@@ -527,6 +549,7 @@ describe('resumable cross-computer copy', () => {
     state.exported.mockClear();
     state.uploadedProgress.mockReset();
     state.stallUpload = undefined;
+    state.stallPartLimitProbe = undefined;
     state.root = await fs.realpath(
       await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-migration-service-')),
     );
@@ -535,6 +558,10 @@ describe('resumable cross-computer copy', () => {
     state.dbs.clear();
     state.files.clear();
     state.uploadDestinations = [];
+    state.peerUploadAttempts = [];
+    state.peerPartLimit = null;
+    state.uploadSizes = [];
+    state.uploadedBytes.clear();
     state.imports.mockClear();
     state.created.mockReset();
     state.snapshot.mockClear();
@@ -543,6 +570,8 @@ describe('resumable cross-computer copy', () => {
     state.remove.mockReset();
     state.loseReply = '';
     state.importsFail = false;
+    state.afterImport = undefined;
+    state.revoked = false;
     state.importRejects = null;
     state.siblingRunning = false;
     state.noSpace = false;
@@ -639,9 +668,19 @@ describe('resumable cross-computer copy', () => {
   it('binds every outbound fallback upload to the migration destination', async () => {
     await start();
     expect((await settled()).stage).toBe('complete');
+    expect(state.peerUploadAttempts.length).toBe(state.uploadDestinations.length);
+    expect(new Set(state.peerUploadAttempts.map(([device, purpose]) => `${device}:${purpose}`))).toEqual(new Set(['B:task-copy']));
     expect(state.uploadDestinations.length).toBeGreaterThan(0);
     expect(new Set(state.uploadDestinations)).toEqual(new Set(['B']));
     expect(agentNetMediaDestination()).toBeUndefined();
+  });
+
+  it('splits every file to the task attachment limit a Host target advertises and still completes', async () => {
+    state.peerPartLimit = 64;
+    await start();
+    expect((await settled()).stage).toBe('complete');
+    expect(Math.max(...state.uploadSizes)).toBeLessThanOrEqual(64);
+    expect(state.uploadSizes).toContain(64);
   });
 
   it('flushes journal files using writable handles without truncation', async () => {
@@ -705,6 +744,184 @@ describe('resumable cross-computer copy', () => {
     });
     expect(await fs.readFile(path.join(state.root, 'shared', 'draft'), 'utf8')).toBe('original');
   });
+  async function registerProject(durable = false) {
+    const parent = path.join(state.root, 'selected');
+    await fs.mkdir(parent);
+    await fs.writeFile(path.join(parent, 'keep'), 'previous');
+    const db = new Database(path.join(state.root, 'target.db'));
+    db.exec('CREATE TABLE recent_workdirs(path TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL)');
+    db.prepare('INSERT INTO recent_workdirs VALUES (?, 1)').run(parent);
+    if (durable) {
+      db.exec('CREATE TABLE sessions(id TEXT PRIMARY KEY, working_dir TEXT, remote_host_id TEXT, agent_device_id TEXT, status TEXT, source TEXT)');
+    } else db.table('sessions', {
+      columns: ['id', 'working_dir', 'remote_host_id', 'agent_device_id', 'status', 'source'],
+      rows: function* () {
+        for (const row of state.rows.get('B')!.values()) {
+          yield [row.id, row.workingDir, row.remoteHostId ?? null, row.agentDeviceId ?? null, row.status, row.source];
+        }
+      },
+    });
+    const target = state.dbs.get('B')!;
+    const query = target.query.getMockImplementation()!;
+    target.query.mockImplementation(async (sql: string, params: unknown[] = []) =>
+      sql.includes('recent_workdirs') ? db.prepare(sql).all(...params) : query(sql, params));
+    Object.assign(target, { withMemberDatabase: (read: (handle: Database.Database) => unknown) => read(db) });
+    return { db, parent };
+  }
+
+  function addNewerProjects(db: Database.Database, parent: string) {
+    const add = db.prepare('INSERT INTO recent_workdirs VALUES (?, 3)');
+    db.transaction(() => {
+      for (let index = 0; index < 101; index++) add.run(path.join(parent, String(index)));
+    })();
+  }
+
+  describe('explicit project', () => {
+    let db: Database.Database;
+    let parent: string;
+    const send = () => requestTaskMigration({
+      action: 'start', sessionId: 'fork', targetDeviceId: 'B', targetProject: parent,
+    });
+    const received = () => migrationScope().readIncoming((state.lastReceive as { id: string }).id)!;
+
+    beforeEach(async () => {
+      ({ db, parent } = await registerProject());
+    });
+    afterEach(() => { db?.close(); });
+
+    it.each(['registration', 'parent', 'child', 'occupied'])('rejects a changed %s during download', async edge => {
+      let child = '';
+      state.archiveDownloadGate = async () => {
+        child = received().workingDir;
+        if (edge === 'registration') db.exec('UPDATE recent_workdirs SET last_used_at = 2');
+        if (edge === 'parent') {
+          await fs.rename(parent, parent + '-old');
+          await fs.mkdir(parent);
+          await fs.mkdir(child);
+        }
+        if (edge === 'child') {
+          await fs.rename(child, child + '-old');
+          await fs.mkdir(child);
+        }
+        if (edge === 'occupied') await fs.writeFile(path.join(child, 'draft'), 'another writer');
+      };
+      await send();
+      expect((await settled()).stage).toBe('transferring');
+      expect(path.dirname(child)).toBe(parent);
+      expect(state.imports).not.toHaveBeenCalled();
+      expect(state.created).not.toHaveBeenCalled();
+      if (edge === 'occupied') expect(await fs.readFile(path.join(child, 'draft'), 'utf8')).toBe('another writer');
+      else if (edge !== 'registration') expect(await fs.readdir(child)).toEqual([]);
+      expect(await fs.readFile(path.join(edge === 'parent' ? parent + '-old' : parent, 'keep'), 'utf8')).toBe('previous');
+    });
+
+    it('keeps the concurrent winner and uses the next managed name', async () => {
+      const mkdir = syncFs.mkdirSync;
+      let taken = '';
+      const spy = vi.spyOn(syncFs, 'mkdirSync').mockImplementation((file, options) => {
+        const name = path.basename(String(file));
+        if (!taken && name.startsWith('cindy-') && name.includes((state.lastReceive as { id: string })?.id.slice(0, 8))) {
+          taken = path.join(parent, name);
+          mkdir(taken);
+          syncFs.writeFileSync(path.join(taken, 'mine'), 'keep');
+        }
+        return mkdir(file, options);
+      });
+      try {
+        await send();
+        expect((await settled()).stage).toBe('complete');
+      } finally {
+        spy.mockRestore();
+      }
+      const record = state.context.run({ device: 'B' }, received);
+      expect(record.workingDir).toBe(taken + ' 2');
+      expect(await fs.readFile(path.join(taken, 'mine'), 'utf8')).toBe('keep');
+      expect(await fs.readdir(taken)).toEqual(['mine']);
+      expect(await fs.readFile(path.join(record.workingDir, 'draft'), 'utf8')).toBe('original');
+    });
+
+    it('rechecks the registered project in the import commit hook', async () => {
+      state.imports.mockImplementationOnce(() => db.exec('DELETE FROM recent_workdirs'));
+      await send();
+      const status = await settled();
+      expect(status.stage).toBe('transferring');
+      expect(state.imports).toHaveBeenCalledOnce();
+      expect(state.rows.get('B')!.has(status.targetSessionId!)).toBe(false);
+      expect(state.created).not.toHaveBeenCalled();
+    });
+
+    it('leaves a partially restored folder intact when the transfer is cancelled', async () => {
+      state.restoresFail = true;
+      await send();
+      const status = await settled();
+      expect(status.stage).toBe('transferring');
+      const child = state.context.run({ device: 'B' }, received).workingDir;
+      await expect(state.context.run({ device: 'B', peer: 'A' }, () =>
+        requestTaskMigration({ action: 'cancel-receive', id: status.targetSessionId, sourceSessionId: 'fork' }),
+      )).resolves.toMatchObject({ stage: 'cancelled' });
+      expect(await fs.readFile(path.join(child, 'draft'), 'utf8')).toBe('original');
+      expect(await fs.readFile(path.join(parent, 'keep'), 'utf8')).toBe('previous');
+      expect(state.imports).not.toHaveBeenCalled();
+    });
+
+    it('requires the original directory to reconcile a lost import reply', async () => {
+      state.importsFail = true;
+      await send();
+      expect((await settled()).stage).toBe('transferring');
+      const child = state.context.run({ device: 'B' }, received).workingDir;
+      await fs.rename(child, child + '-old');
+      await fs.mkdir(child);
+      await requestTaskMigration({ action: 'retry', sessionId: 'fork' });
+      expect((await settled()).stage).toBe('transferring');
+      expect(state.created).not.toHaveBeenCalled();
+      await fs.rmdir(child);
+      await fs.rename(child + '-old', child);
+      await requestTaskMigration({ action: 'retry', sessionId: 'fork' });
+      expect((await settled()).stage).toBe('complete');
+      expect(state.imports).toHaveBeenCalledOnce();
+      expect(state.created).toHaveBeenCalledOnce();
+    });
+
+    it('keeps an unknown commit pending across writer retirement, retry and cancellation', async () => {
+      state.importRejects = 'DB_TRANSPORT_OUTCOME_UNKNOWN';
+      await send();
+      expect((await settled()).stage).toBe('transferring');
+      const pending = state.context.run({ device: 'B', peer: 'A' }, () => {
+        const record = { ...received(), commitWriter: { pid: process.pid, nonce: 'prior-run' } };
+        migrationScope().save(record);
+        return record;
+      });
+      expect(pending.commitPending).toBe(true);
+      await requestTaskMigration({ action: 'retry', sessionId: 'fork' });
+      expect((await settled()).stage).toBe('transferring');
+      await state.context.run({ device: 'B', peer: 'A' }, async () => {
+        for (const request of [
+          state.lastReceive,
+          { action: 'cancel-receive', id: pending.id, sourceSessionId: 'fork' },
+        ]) await expect(requestTaskMigration(request)).rejects.toThrow('MIGRATION_CANNOT_CANCEL');
+        expect(received()).toEqual(pending);
+      });
+      expect(state.imports).toHaveBeenCalledOnce();
+      expect(state.created).not.toHaveBeenCalled();
+    });
+
+    it('rolls back only the new empty directory and retries once under the original registration', async () => {
+      state.archiveDownloadFails = true;
+      await send();
+      const interrupted = await settled();
+      expect(interrupted.stage).toBe('transferring');
+      expect(await fs.readdir(parent)).toEqual(['keep']);
+      await requestTaskMigration({ action: 'retry', sessionId: 'fork' });
+      expect((await settled()).stage).toBe('complete');
+      const record = state.context.run({ device: 'B' }, received);
+      expect(record.id).toBe(interrupted.targetSessionId);
+      expect(path.dirname(record.workingDir)).toBe(parent);
+      expect(await fs.readFile(path.join(record.workingDir, 'draft'), 'utf8')).toBe('original');
+      expect(state.imports).toHaveBeenCalledOnce();
+      expect(await fs.readFile(path.join(parent, 'keep'), 'utf8')).toBe('previous');
+    });
+  });
+
   it('filters stale project history and rechecks a directory removed after listing', async () => {
     const existing = path.join(state.root, 'shared');
     const missing = path.join(state.root, 'missing');
@@ -997,6 +1214,25 @@ describe('resumable cross-computer copy', () => {
       fs.stat(path.join(state.root, 'A', 'task-copies', 'outgoing', status.targetSessionId!)),
     ).rejects.toMatchObject({ code: 'ENOENT' });
     state.stallUpload = undefined;
+    await start();
+    expect((await settled()).stage).toBe('complete');
+  });
+  it('cancelling while the Host part-limit probe is stalled stops the copy without waiting for the probe', async () => {
+    let probing!: () => void;
+    const stalled = new Promise<void>((resolve) => (probing = resolve));
+    state.stallPartLimitProbe = () => probing();
+    expect((await start()).cancellable).toBe(true);
+    await stalled;
+    expect(await requestTaskMigration({ action: 'cancel', sessionId: 'fork' })).toMatchObject({
+      running: true,
+      cancelling: true,
+    });
+    const status = await settled();
+    expect(status.stage).toBe('cancelled');
+    expect(status.error).toBeUndefined();
+    expect(state.peerUploadAttempts).toEqual([]);
+    expect(state.files.size).toBe(0);
+    state.stallPartLimitProbe = undefined;
     await start();
     expect((await settled()).stage).toBe('complete');
   });
@@ -1679,7 +1915,7 @@ describe('resumable cross-computer copy', () => {
         writeDivider: vi.fn(async () => {}),
         bindings: {
           list: vi.fn(async () => []),
-          pack: vi.fn(async () => ({ schedules: [], goals: [] })),
+          pack: vi.fn(async () => ({ bundle: { schedules: [], goals: [] }, basis: { schedules: [], goals: [] } })),
           restore: vi.fn(async () => ({ schedules: [], goals: [] })),
           settle: vi.fn(async () => ({ moved: [], paused: [] })),
           resumeGoals: vi.fn(async () => {}),
@@ -1705,6 +1941,504 @@ describe('resumable cross-computer copy', () => {
       return requestTaskMigration({ action: 'status', sessionId: 'fork' });
     }
 
+    it.each(['unchanged', 'child', 'parent', 'after-divider', 'restore', 'dispatch'] as const)(
+      'explicit project arrival rechecks %s before resuming',
+      async (edge) => {
+        const { db, parent } = await registerProject();
+        try {
+          host.continueTask.mockRejectedValue(new Error('temporarily unavailable'));
+          await requestTaskMigration({
+            action: 'start',
+            sessionId: 'fork',
+            targetDeviceId: 'B',
+            targetProject: parent,
+            move: { autoContinue: true },
+          });
+          const target = (await moved()).targetSessionId!;
+          await vi.waitFor(() => expect(host.continueTask).toHaveBeenCalledTimes(1));
+          await state.context.run({ device: 'B' }, async () => {
+            const receipt = migrationScope().readIncoming(target)!;
+            expect(receipt.stage).toBe('active');
+            expect(receipt.move?.continued).toBeUndefined();
+            expect(receipt.move?.divided).toBe(true);
+            if (edge === 'unchanged') {
+              state.revoked = true;
+              host.continueTask.mockClear();
+              await recoverTaskMoveArrivals();
+              expect(host.continueTask).not.toHaveBeenCalled();
+              expect(migrationScope().readIncoming(target)).toEqual(receipt);
+              state.revoked = false;
+            }
+            const child = receipt.workingDir;
+            expect(await fs.readFile(path.join(child, 'draft'), 'utf8')).toBe('original');
+            const replace = async () => {
+              const dir = edge === 'parent' ? parent : child;
+              await fs.rename(dir, dir + '-old');
+              await fs.mkdir(child, { recursive: true });
+              await fs.writeFile(path.join(child, 'unrelated'), 'different project');
+            };
+            if (edge === 'child' || edge === 'parent') await replace();
+            if (edge === 'after-divider') {
+              migrationScope().save({ ...receipt, move: { ...receipt.move!, divided: undefined } });
+              host.writeDivider.mockImplementationOnce(replace);
+            }
+            const enqueue = vi.fn();
+            const duringResume = edge === 'restore' || edge === 'dispatch';
+            let interrupt = true;
+            host.continueTask.mockClear().mockImplementation(async () => {
+              const swap = interrupt;
+              interrupt = false;
+              const check = await prepareMoveContinuation(async () => {
+                if (edge === 'restore' && swap) await replace();
+              });
+              if (edge === 'dispatch' && swap) await replace();
+              check?.();
+              enqueue();
+            });
+            db.exec('UPDATE recent_workdirs SET last_used_at = 2');
+            await recoverTaskMoveArrivals();
+            const continued = migrationScope().readIncoming(target)?.move?.continued;
+            expect(host.continueTask).toHaveBeenCalledTimes(
+              edge === 'unchanged' || duringResume ? 1 : 0,
+            );
+            expect(enqueue).toHaveBeenCalledTimes(edge === 'unchanged' ? 1 : 0);
+            expect(!!continued).toBe(edge === 'unchanged');
+            if (edge !== 'unchanged') {
+              const dir = edge === 'parent' ? parent : child;
+              await fs.rename(dir, dir + '-other');
+              await fs.rename(dir + '-old', dir);
+              expect(await fs.readFile(path.join(child, 'draft'), 'utf8')).toBe('original');
+              await recoverTaskMoveArrivals();
+              await recoverTaskMoveArrivals();
+              expect(host.continueTask).toHaveBeenCalledTimes(duringResume ? 2 : 1);
+              expect(enqueue).toHaveBeenCalledOnce();
+              expect(migrationScope().readIncoming(target)?.move?.continued).toBe(true);
+            }
+            expect(state.imports).toHaveBeenCalledTimes(1);
+          });
+        } finally {
+          db.close();
+        }
+      },
+    );
+
+    it.each(['opened', 'evicted', 'restart', 'member', 'revoked', 'database'] as const)(
+      'explicit project first activation after SQLite commit: %s',
+      async edge => {
+        const project = await registerProject(true);
+        const { parent } = project;
+        let db = project.db;
+        const target = state.dbs.get('B')!;
+        Object.assign(target, { withMemberDatabase: (read: (handle: Database.Database) => unknown) => read(db) });
+        target.query.mockImplementation(async (sql: string) => sql.includes('recent_workdirs') ? db.prepare(sql).all() : []);
+        target.queryOne.mockImplementation(async (sql: string, args: string[]) => db.prepare(sql).get(...args));
+        const restart = edge !== 'opened' && edge !== 'evicted';
+        try {
+          if (edge === 'member') await team();
+          state.afterImport = () => {
+            const insert = db.prepare('INSERT INTO sessions VALUES (?, ?, NULL, NULL, ?, ?)');
+            db.transaction(() => {
+              for (const row of state.rows.get('B')!.values())
+                insert.run(row.id, row.workingDir, row.status, row.source);
+            })();
+            db.exec('UPDATE recent_workdirs SET last_used_at = 2');
+            if (edge !== 'opened') addNewerProjects(db, parent);
+            if (restart) throw Object.assign(new Error('lost commit'), { code: 'DB_TRANSPORT_OUTCOME_UNKNOWN' });
+          };
+          await requestTaskMigration({
+            action: 'start', sessionId: 'fork', targetDeviceId: 'B', targetProject: parent,
+            move: { autoContinue: false },
+          });
+          const result = await settled();
+          const id = result.targetSessionId!;
+          const read = () => state.context.run({ device: 'B' }, () => migrationScope().readIncoming(id)!);
+          expect(state.imports).toHaveBeenCalledOnce();
+          const count = () => db.prepare('SELECT COUNT(*) AS n FROM sessions').get();
+          expect(count()).toEqual({ n: edge === 'member' ? 3 : 1 });
+          if (restart) {
+            expect(result.stage).toBe('transferring');
+            const pending = read();
+            expect(pending).toMatchObject({ stage: 'receiving', commitPending: true });
+            const file = db.name;
+            db.close();
+            if (edge === 'database') {
+              await fs.rename(file, file + '.saved');
+              await fs.copyFile(file + '.saved', file);
+            }
+            db = new Database(file, { fileMustExist: true });
+            state.context.run({ device: 'B' }, () => migrationScope().save({
+              ...pending, commitWriter: { pid: process.pid, nonce: 'prior-run' },
+            }));
+            const original = read();
+            const uploads = state.uploadDestinations.length;
+            if (edge !== 'restart') {
+              state.revoked = edge === 'revoked';
+              if (edge === 'member')
+                db.prepare("UPDATE sessions SET agent_device_id = 'other' WHERE id = ?").run(pending.workers![0].sessionId);
+              await requestTaskMigration({ action: 'retry', sessionId: 'fork' });
+              expect((await settled()).stage).toBe('transferring');
+              expect(read()).toEqual(original);
+              expect(host.closeRuntime).not.toHaveBeenCalled();
+              expect(state.created).not.toHaveBeenCalled();
+              state.revoked = false;
+              if (edge === 'member') db.exec('UPDATE sessions SET agent_device_id = NULL');
+              if (edge === 'database') {
+                db.close();
+                await fs.rename(file, file + '.other');
+                await fs.rename(file + '.saved', file);
+                db = new Database(file, { fileMustExist: true });
+              }
+            }
+            await requestTaskMigration({ action: 'retry', sessionId: 'fork' });
+            expect((await settled()).stage).toBe('complete');
+            expect(state.uploadDestinations).toHaveLength(uploads);
+          } else expect(result.stage).toBe('complete');
+          await moved();
+          expect(read().stage).toBe('active');
+          expect(state.imports).toHaveBeenCalledOnce();
+          expect(state.created).toHaveBeenCalledTimes(edge === 'member' ? 3 : 1);
+          expect(host.closeRuntime).toHaveBeenCalledTimes(edge === 'member' ? 3 : 1);
+        } finally {
+          if (db.open) db.close();
+        }
+      },
+    );
+
+    it.each(['unchanged', 'child'] as const)(
+      'explicit project lost receive acknowledgement with %s',
+      async (edge) => {
+        const { db, parent } = await registerProject();
+        try {
+          state.loseReply = 'receive';
+          await requestTaskMigration({
+            action: 'start',
+            sessionId: 'fork',
+            targetDeviceId: 'B',
+            targetProject: parent,
+            move: { autoContinue: false },
+          });
+          const status = await settled();
+          expect(status).toMatchObject({ stage: 'transferring', confirming: true });
+          const target = status.targetSessionId!;
+          const incoming = state.context.run({ device: 'B' }, () =>
+            migrationScope().readIncoming(target)!,
+          );
+          expect(incoming.stage).toBe('active');
+          const child = incoming.workingDir;
+          expect(await fs.readFile(path.join(child, 'draft'), 'utf8')).toBe('original');
+          if (edge === 'child') {
+            await fs.rename(child, child + '-old');
+            await fs.mkdir(child);
+            await fs.writeFile(path.join(child, 'unrelated'), 'different project');
+            await state.context.run({ device: 'B', peer: 'A' }, async () => {
+              for (const request of [
+                state.lastReceive,
+                { action: 'receipt', id: target, sourceSessionId: 'fork' },
+                { action: 'cancel-receive', id: target, sourceSessionId: 'fork' },
+              ])
+                await expect(requestTaskMigration(request)).rejects.toThrow('MIGRATION_TARGET_UNKNOWN');
+              expect(migrationScope().readIncoming(target)).toEqual(incoming);
+            });
+            expect(await fs.readFile(path.join(child, 'unrelated'), 'utf8')).toBe('different project');
+          } else {
+            db.exec('UPDATE recent_workdirs SET last_used_at = 2');
+            addNewerProjects(db, parent);
+          }
+          await requestTaskMigration({ action: 'retry', sessionId: 'fork' });
+          const result = await settled();
+          expect(state.imports).toHaveBeenCalledTimes(1);
+          expect(result.stage).toBe(edge === 'unchanged' ? 'complete' : 'transferring');
+          if (edge === 'child') {
+            expect(host.closeRuntime).not.toHaveBeenCalled();
+            expect(readTaskMoveState('fork')?.state).toBe('moving');
+            await fs.rename(child, child + '-other');
+            await fs.rename(child + '-old', child);
+            await requestTaskMigration({ action: 'retry', sessionId: 'fork' });
+            await moved();
+            expect(host.closeRuntime).toHaveBeenCalledTimes(1);
+            expect(state.imports).toHaveBeenCalledTimes(1);
+          }
+        } finally {
+          db.close();
+        }
+      },
+    );
+
+    it('explicit project receipt checks registration and every member, including separate worker folders', async () => {
+      const { db, parent } = await registerProject();
+      try {
+        await team();
+        await requestTaskMigration({
+          action: 'start',
+          sessionId: 'fork',
+          targetDeviceId: 'B',
+          targetProject: parent,
+          move: { autoContinue: false },
+        });
+        const id = (await moved()).targetSessionId!;
+        await state.context.run({ device: 'B', peer: 'A' }, async () => {
+          const query = () => requestTaskMigration({ action: 'receipt', id, sourceSessionId: 'fork' });
+          const receipt = migrationScope().readIncoming(id)!;
+          const worker = receipt.workers!.find((member) => member.workingDir !== receipt.workingDir)!;
+          const row = state.rows.get('B')!.get(worker.sessionId)!;
+          row.workingDir = receipt.workingDir;
+          await expect(query()).rejects.toThrow('MIGRATION_TARGET_UNKNOWN');
+          row.workingDir = worker.workingDir;
+          await fs.rename(worker.workingDir, worker.workingDir + '-old');
+          await fs.mkdir(worker.workingDir);
+          await expect(query()).rejects.toThrow('MIGRATION_TARGET_UNKNOWN');
+          await fs.rmdir(worker.workingDir);
+          await fs.rename(worker.workingDir + '-old', worker.workingDir);
+          db.exec('UPDATE recent_workdirs SET rowid = 2');
+          await expect(query()).rejects.toThrow('MIGRATION_TARGET_UNKNOWN');
+          db.exec('UPDATE recent_workdirs SET rowid = 1');
+          await expect(query()).resolves.toMatchObject({ stage: 'active' });
+          expect(state.imports).toHaveBeenCalledOnce();
+        });
+      } finally {
+        db.close();
+      }
+    });
+
+    it.each([false, true])('guards explicit project move finalization with replacement=%s', async replace => {
+      const { db, parent } = await registerProject();
+      try {
+        if (replace) state.archiveDownloadGate = async () => {
+          await fs.rename(parent, parent + '-old');
+          await fs.mkdir(parent);
+        };
+        await requestTaskMigration({
+          action: 'start', sessionId: 'fork', targetDeviceId: 'B', targetProject: parent,
+          move: { autoContinue: false },
+        });
+        if (replace) {
+          expect((await settled()).stage).toBe('transferring');
+          expect(host.closeRuntime).not.toHaveBeenCalled();
+          expect(state.imports).not.toHaveBeenCalled();
+          expect(await fs.readdir(parent)).toEqual([]);
+          await expect(requestTaskMigration({ action: 'cancel', sessionId: 'fork' }))
+            .resolves.toMatchObject({ stage: 'cancelled' });
+          expect(readTaskMoveState('fork')).toBeNull();
+        } else {
+          const done = await moved();
+          const child = state.rows.get('B')!.get(done.targetSessionId!)!.workingDir as string;
+          expect(path.dirname(child)).toBe(parent);
+          expect(await fs.readFile(path.join(child, 'draft'), 'utf8')).toBe('original');
+          expect(host.closeRuntime).toHaveBeenCalledExactlyOnceWith('fork');
+        }
+        expect(await fs.readFile(path.join(replace ? parent + '-old' : parent, 'keep'), 'utf8')).toBe('previous');
+      } finally {
+        db.close();
+      }
+    });
+
+    let currentPair: Record<string, any>;
+    let currentGoals: Record<string, Map<string, Record<string, unknown>>> | null = null;
+    let beforeSettle: ((id: string) => Promise<void>) | undefined;
+    const bindingScenarios = ['unchanged', 'edited', 'during-settle', 'replaced', 'added', 'legacy', 'normal', 'restart'] as const;
+    it.each(bindingScenarios)('settles moved automations by what was packed when the source changes them (%s)', scenario =>
+      settleMovedBindings(scenario, false));
+    it.each(bindingScenarios)('settles automations of a task moved into an existing project without touching edited ones (%s)', scenario =>
+      settleMovedBindings(scenario, true));
+    async function settleMovedBindings(scenario: typeof bindingScenarios[number], intoProject: boolean) {
+      const { default: Database } = await import('better-sqlite3');
+      const { drizzle } = await import('drizzle-orm/better-sqlite3');
+      const { getTableConfig, SQLiteTable } = await import('drizzle-orm/sqlite-core');
+      const { is } = await import('drizzle-orm');
+      const schema = await import('../../localDb/schema');
+      const { Scheduler } = await import('@cindy/maker-scheduler');
+      const { DrizzleScheduleStorage } = await import('../../scheduler-host/storage');
+      const { createScheduleOperations, settleMovedSchedule } = await import('../../maker-ipc/scheduleOperationsCore');
+      const make = () => {
+        const raw = new Database(':memory:');
+        for (const table of Object.values(schema)) {
+          if (!is(table, SQLiteTable)) continue;
+          const { name, columns } = getTableConfig(table);
+          if (!/^schedule|^sessions$/.test(name)) continue;
+          raw.exec('CREATE TABLE IF NOT EXISTS "' + name + '" (' + columns.map(c => '"' + c.name + '" ' + c.getSQLType() +
+            (c.primary ? ' PRIMARY KEY' : '')).join(',') + ')');
+        }
+        const db = drizzle(raw, { schema });
+        const storage = new DrizzleScheduleStorage(() => db as never, vi.fn());
+        const scheduler = new Scheduler({ storage, runner: { fire: vi.fn() } });
+        const ops = createScheduleOperations({ withScheduler: fn => fn({ storage, scheduler }),
+          isRemoteInvoke: () => false, hookPathDeps: {} as never, broadcast() {}, warn() {} });
+        return { raw, storage, scheduler, ops };
+      };
+      const a = make();
+      const b = make();
+      currentPair = { A: a, B: b };
+      beforeSettle = undefined;
+      const here = () => currentPair[device()];
+      a.raw.prepare("INSERT INTO sessions (id, status, agent_kind) VALUES (?, 'active', 'acp')").run('fork');
+      const existing = intoProject ? await registerProject() : null;
+      const goalRecord = { status: 'active', objective: 'Ship it', budgetTokens: null, maxTurns: 20, noProgressLimit: 3,
+        turnsUsed: 4, tokensUsed: 1200, startedAt: 1000 };
+      currentGoals = existing ? { A: new Map([['fork', goalRecord]]), B: new Map() } : null;
+      const goalsHere = () => currentGoals![device()];
+      const goalController = {
+        getStatus: async (id: string) => {
+          const goal = goalsHere().get(id);
+          return goal ? { sessionId: id, ...goal } : null;
+        },
+        pauseGoal: async (id: string, reason: string) => {
+          goalsHere().set(id, { ...goalsHere().get(id), status: 'paused', lastReason: reason });
+        },
+        settleMovedGoal: async (id: string, decide: (state: Record<string, unknown> | null) => string, reason: string) => {
+          const goal = goalsHere().get(id);
+          if (decide(goal ? { sessionId: id, ...goal } : null) !== 'pause') return 'kept';
+          goalsHere().set(id, { ...goal, status: 'paused', lastReason: reason });
+          return 'paused';
+        },
+        importMovedGoal: async (input: { sessionId: string }) => {
+          if (goalsHere().has(input.sessionId)) return false;
+          const { sessionId: _id, ...goal } = input;
+          goalsHere().set(input.sessionId, goal);
+          return true;
+        },
+        resumeGoal: async () => {},
+      };
+      try {
+        vi.doMock('../../maker-ipc/schedule', () => ({
+          scheduleHostAccess: {
+            list: () => here().scheduler.list(),
+            settleMoved: async (id: string, decide: Parameters<typeof settleMovedSchedule>[3]) => {
+              await beforeSettle?.(id);
+              return settleMovedSchedule(fn => fn({ storage: here().storage, scheduler: here().scheduler }),
+                { broadcast() {}, warn() {} }, id, decide);
+            },
+            restoreMoved: (input: any, move: any) => {
+              here().raw.prepare("INSERT OR IGNORE INTO sessions (id, status, agent_kind) VALUES (?, 'active', 'acp')").run(input.targetSessionId);
+              return here().scheduler.restoreMovedSchedule(input, move);
+            },
+          },
+          pauseScheduleClearingUnread: (id: string) => here().scheduler.pause(id),
+        }));
+        vi.doMock('../../goal-host', () => ({ getGoalController: () => currentGoals ? goalController : null }));
+        vi.doMock('../../hook-control/taskCards', () => ({ hasOfficialBoundTask: () => false }));
+        vi.doMock('../../device-link/sharedTaskRuntime', () => ({ closeSharedTaskForTask: vi.fn() }));
+        vi.doMock('../../im/shared/orchestrator', () => ({ getImOrchestrator: vi.fn() }));
+        vi.doMock('../../im/shared/taskMoveNotice', () => ({ taskMoveImNotice: vi.fn() }));
+        const real = await import('../moveBindings');
+        host.bindings.list.mockImplementation(real.listTaskMoveBindings);
+        host.bindings.pack.mockImplementation((ids: string[]) => real.packTaskMoveBindings(ids));
+        host.bindings.restore.mockImplementation(real.restoreTaskMoveBindings);
+        host.bindings.settle.mockImplementation(real.settleTaskMoveBindings);
+        const base = { prompt: 'check in', kind: 'cron', timezone: 'UTC', agentKind: 'acp', useWorktree: false,
+          targetSessionId: 'fork', notify: { desktop: false, feishu: false }, recurring: true } as const;
+        const original = await a.scheduler.create({ ...base, name: 'Weekly', cronExpr: '0 9 * * 1' });
+        const daily = scenario === 'restart' ? await a.scheduler.create({ ...base, name: 'Daily', cronExpr: '0 9 * * *' }) : null;
+        if (scenario !== 'normal') state.loseReply = 'receive';
+        if (existing) await requestTaskMigration({
+          action: 'start', sessionId: 'fork', targetDeviceId: 'B', targetProject: existing.parent, move: { autoContinue: false },
+        });
+        else await startMove({ autoContinue: false });
+        let result: Awaited<ReturnType<typeof requestTaskMigration>>;
+        let kept: string | null = null;
+        let added: string | null = null;
+        const edited = 'Edited after receipt loss';
+        if (scenario === 'normal') result = await moved();
+        else {
+          expect(await settled()).toMatchObject({ stage: 'transferring', confirming: true });
+          expect(readTaskMoveState('fork')?.state).toBe('moving');
+          const pending = migrationScope().read('fork');
+          if (pending?.kind !== 'outgoing') throw new Error('Expected an outgoing move');
+          expect(pending.bindingBasis?.schedules.map(item => item.id)).toEqual([original.id, ...(daily ? [daily.id] : [])]);
+          const editGoal = () => currentGoals?.A.set('fork', { ...currentGoals.A.get('fork'), objective: 'Ship it later' });
+          if (scenario === 'edited' || scenario === 'restart') {
+            await a.ops['maker:schedule:update'](original.id, { name: edited });
+            editGoal();
+            kept = original.id;
+          }
+          if (scenario === 'during-settle') beforeSettle = async id => {
+            beforeSettle = undefined;
+            await a.ops['maker:schedule:update'](id, { name: edited });
+            editGoal();
+            kept = id;
+          };
+          if (scenario === 'replaced') {
+            await a.ops['maker:schedule:delete'](original.id);
+            added = (await a.scheduler.create({ ...base, name: 'Weekly', cronExpr: '0 9 * * 1' })).id;
+          }
+          if (scenario === 'added') added = (await a.scheduler.create({ ...base, name: 'Added', cronExpr: '0 9 * * 2' })).id;
+          if (scenario === 'legacy') {
+            const { bindingBasis: _basis, ...legacy } = pending;
+            migrationScope().save(legacy);
+            kept = original.id;
+          }
+          result = await requestTaskMigration({ action: 'cancel', sessionId: 'fork' });
+        }
+        const record = migrationScope().read('fork');
+        if (record?.kind !== 'outgoing') throw new Error('Expected an outgoing move');
+        expect(record).toMatchObject({ stage: 'complete', finalized: true });
+        expect(syncFs.existsSync(path.join(migrationScope().root, 'outgoing', record.id))).toBe(false);
+        expect((await b.scheduler.list()).map(x => x.name).sort()).toEqual(['Weekly', ...(daily ? ['Daily'] : [])].sort());
+        expect(state.imports).toHaveBeenCalledTimes(1);
+        expect(readTaskMoveState('fork')?.state).toBe('moved');
+        const source = async () => (await a.scheduler.list()).map(x => [x.id, x.name, x.status]).sort();
+        const expectedSource = [
+          ...(kept ? [[kept, scenario === 'legacy' ? 'Weekly' : edited, 'active']] : []),
+          ...(added ? [[added, scenario === 'added' ? 'Added' : 'Weekly', 'active']] : []),
+        ].sort();
+        expect(await source()).toEqual(expectedSource);
+        const movedNames = [...(kept ? [] : ['Weekly']), ...(daily ? ['Daily'] : [])];
+        const goalKept = ['edited', 'restart', 'during-settle', 'legacy'].includes(scenario);
+        const goalMoved = existing && !goalKept ? [{ kind: 'goal', moves: true }] : [];
+        expect(result.movedBindings ?? []).toEqual([...movedNames.map(name => ({ kind: 'schedule', name, moves: true })), ...goalMoved]);
+        expect(result.pausedBindings ?? []).toEqual([]);
+        if (scenario === 'restart') {
+          migrationScope().save({ ...record, finalized: undefined, movedBindings: undefined, pausedBindings: undefined });
+          host.bindings.settle.mockClear();
+          await vi.waitFor(async () => {
+            await requestTaskMigration({ action: 'status', sessionId: 'fork' });
+            expect(migrationScope().read('fork')).toMatchObject({ finalized: true });
+          });
+          expect(host.bindings.settle).toHaveBeenCalledOnce();
+          expect(await source()).toEqual(expectedSource);
+          expect((await requestTaskMigration({ action: 'status', sessionId: 'fork' })).movedBindings)
+            .toEqual([{ kind: 'schedule', name: 'Daily', moves: true }]);
+          expect(state.imports).toHaveBeenCalledTimes(1);
+        }
+        if (existing) {
+          expect(await fs.readFile(path.join(existing.parent, 'keep'), 'utf8')).toBe('previous');
+          const incoming = state.context.run({ device: 'B' }, () => migrationScope().readIncoming(record.targetSessionId)!);
+          expect(path.dirname(incoming.workingDir)).toBe(existing.parent);
+          expect(incoming.selectedProject).toMatchObject({ project: existing.parent });
+          expect(await fs.readFile(path.join(incoming.workingDir, 'draft'), 'utf8')).toBe('original');
+          expect(host.closeRuntime.mock.calls).toEqual(Array(scenario === 'restart' ? 2 : 1).fill(['fork']));
+          expect(currentGoals!.A.get('fork')).toMatchObject(goalKept
+            ? { status: 'active', objective: scenario === 'legacy' ? 'Ship it' : 'Ship it later' }
+            : { status: 'paused', objective: 'Ship it', lastReason: 'paused: task moved to another computer' });
+          const arrived = currentGoals!.B.get(record.targetSessionId);
+          expect(arrived).toMatchObject({ status: 'paused', objective: 'Ship it', lastReason: 'paused: task moved to this computer' });
+        }
+        const digests = (record.bindingBasis?.schedules ?? []).map(item => item.digest);
+        expect(digests.length).toBe(scenario === 'legacy' ? 0 : daily ? 2 : 1);
+        const targetFiles: string[] = [];
+        const walk = (dir: string) => {
+          for (const entry of syncFs.readdirSync(dir, { withFileTypes: true })) {
+            const file = path.join(dir, entry.name);
+            if (entry.isDirectory()) walk(file);
+            else targetFiles.push(syncFs.readFileSync(file, 'latin1'));
+          }
+        };
+        walk(state.context.run({ device: 'B' }, () => migrationScope().root));
+        expect(targetFiles.length).toBeGreaterThan(0);
+        for (const text of targetFiles) {
+          expect(text).not.toContain('bindingBasis');
+          for (const digest of digests) expect(text).not.toContain(digest);
+        }
+      } finally {
+        beforeSettle = undefined;
+        currentGoals = null;
+        existing?.db.close();
+        for (const instance of [a, b]) {
+          await instance.scheduler.stop();
+          instance.raw.close();
+        }
+      }
+    }
+
     it('moves the task, locks this copy for good and continues it on arrival', async () => {
       const goal = {
         sessionId: 'fork',
@@ -1717,12 +2451,20 @@ describe('resumable cross-computer copy', () => {
         tokensUsed: 10,
         startedAt: 1,
       };
+      const basis = {
+        schedules: ['s1', 's2'].map((id, index) => ({ id, digest: String(index).repeat(64), status: 'active',
+          binding: { kind: 'schedule', name: index ? 'Hourly' : 'Nightly', moves: true } })),
+        goals: [{ sessionId: 'fork', digest: 'f'.repeat(64) }],
+      };
       host.bindings.pack.mockResolvedValue({
-        schedules: [
-          { id: 's1', sessionId: 'fork', paused: false, input: { name: 'Nightly' } },
-          { id: 's2', sessionId: 'fork', paused: false, input: { name: 'Hourly' } },
-        ],
-        goals: [goal],
+        bundle: {
+          schedules: [
+            { id: 's1', sessionId: 'fork', paused: false, input: { name: 'Nightly' } },
+            { id: 's2', sessionId: 'fork', paused: false, input: { name: 'Hourly' } },
+          ],
+          goals: [goal],
+        },
+        basis,
       });
       host.bindings.restore.mockResolvedValue({ schedules: ['s1'], goals: ['fork'] });
       host.bindings.settle.mockResolvedValue({
@@ -1755,7 +2497,8 @@ describe('resumable cross-computer copy', () => {
       expect(host.bindings.settle).toHaveBeenCalledWith(['fork'], {
         schedules: ['s1'],
         goals: ['fork'],
-      });
+      }, basis);
+      expect(JSON.stringify(host.bindings.restore.mock.calls[0][0])).not.toContain('f'.repeat(64));
       expect(host.closeRuntime).toHaveBeenCalledExactlyOnceWith('fork');
       expect(host.writeDivider).toHaveBeenCalledWith('fork', `task-move:${target}:out`, {
         direction: 'out',
@@ -1810,12 +2553,15 @@ describe('resumable cross-computer copy', () => {
 
     it('recovers an unfinished arrival at startup without replaying completed steps', async () => {
       host.bindings.pack.mockResolvedValue({
-        schedules: [],
-        goals: [{
-          sessionId: 'fork', objective: 'Run checks', status: 'paused',
-          budgetTokens: null, maxTurns: 20, noProgressLimit: null,
-          turnsUsed: 2, tokensUsed: 10, startedAt: 1,
-        }],
+        bundle: {
+          schedules: [],
+          goals: [{
+            sessionId: 'fork', objective: 'Run checks', status: 'paused',
+            budgetTokens: null, maxTurns: 20, noProgressLimit: null,
+            turnsUsed: 2, tokensUsed: 10, startedAt: 1,
+          }],
+        },
+        basis: { schedules: [], goals: [] },
       });
       host.bindings.restore.mockResolvedValue({ schedules: [], goals: ['fork'] });
       host.continueTask.mockRejectedValue(new Error('temporarily unavailable'));
@@ -1902,10 +2648,66 @@ describe('resumable cross-computer copy', () => {
       expect(host.bindings.settle).toHaveBeenCalledOnce();
     });
 
+    it('keeps cancellation busy only for the committing record until the source lock returns', async () => {
+      state.boundaryBusy = true;
+      const waiting = await startMove({ autoContinue: false });
+      const journal = migrationScope();
+      const file = path.join(journal.root, 'source-fork.lock');
+      const status = () => requestTaskMigration({ action: 'status', sessionId: 'fork' });
+      const entered = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      const rename = fs.rename;
+      const hold = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+        if (from === file && String(to).startsWith(file + '.release-')) {
+          entered.resolve();
+          await finish.promise;
+        }
+        return rename(from, to);
+      });
+      try {
+        host.hasInputSince.mockResolvedValue(true);
+        state.boundaryBusy = false;
+        idle('fork');
+        await entered.promise;
+        expect(syncFs.existsSync(file)).toBe(true);
+        const old = journal.read('fork')!;
+        expect(old).toMatchObject({ stage: 'cancelled', id: waiting.targetSessionId });
+        const projected = await status();
+        await expect(requestTaskMigration({ action: 'retry', sessionId: 'fork' })).rejects.toThrow('MIGRATION_TASK_BUSY');
+        await expect(startMove({ autoContinue: false })).rejects.toThrow('MIGRATION_TASK_BUSY');
+        expect(journal.read('fork')).toEqual(old);
+        await state.context.run({ device: 'C' }, async () => {
+          migrationScope().save(old);
+          expect(await status()).toMatchObject({ stage: 'cancelled', running: false });
+        });
+        const original = state.dbs.get('A')!;
+        state.dbs.set('A', state.dbs.get('C')!);
+        try {
+          expect(await status()).toMatchObject({ stage: 'cancelled', running: false });
+        } finally { state.dbs.set('A', original); }
+        expect(projected).toMatchObject({ stage: 'cancelled', running: true });
+        expect(projected.cancellable).toBeUndefined();
+      } finally {
+        finish.resolve();
+        hold.mockRestore();
+        await vi.waitFor(() => expect(syncFs.existsSync(file)).toBe(false));
+      }
+      expect(await settled()).toMatchObject({ stage: 'cancelled', running: false });
+      host.hasInputSince.mockResolvedValue(false);
+      const next = await startMove({ autoContinue: false });
+      expect(next.targetSessionId).not.toBe(waiting.targetSessionId);
+      expect(await moved()).toMatchObject({ targetSessionId: next.targetSessionId });
+      expect(state.imports).toHaveBeenCalledOnce();
+    });
+
     it('keeps the task here when the user writes to it before the turn ends', async () => {
       state.boundaryBusy = true;
       await startMove({ autoContinue: true });
       host.hasInputSince.mockResolvedValue(true);
+      let duringCommit: ReturnType<typeof requestTaskMigration> | undefined;
+      host.patched.mockImplementationOnce(() => {
+        duringCommit = requestTaskMigration({ action: 'status', sessionId: 'fork' });
+      });
       state.boundaryBusy = false;
       idle('fork');
       await vi.waitFor(async () =>
@@ -1913,6 +2715,8 @@ describe('resumable cross-computer copy', () => {
           { stage: 'cancelled', error: 'MIGRATION_KEPT_HERE' },
         ),
       );
+      expect(await duringCommit).toMatchObject({ stage: 'cancelled', running: true });
+      expect(await settled()).toMatchObject({ stage: 'cancelled', running: false });
       expect(host.hasInputSince).toHaveBeenCalledWith(['fork'], expect.any(Number));
       expect(state.snapshot).not.toHaveBeenCalled();
       expect(readTaskMoveState('fork')).toBeNull();
@@ -1974,7 +2778,7 @@ describe('resumable cross-computer copy', () => {
       expect(kept.stage).toBe('complete');
       expect(readTaskMoveState('fork')?.state).toBe('moved');
       expect(state.imports).toHaveBeenCalledTimes(1);
-      expect(host.bindings.settle).toHaveBeenCalledExactlyOnceWith(['fork'], restored);
+      expect(host.bindings.settle).toHaveBeenCalledExactlyOnceWith(['fork'], restored, { schedules: [], goals: [] });
     });
 
     it('returns the completed move when the cancelling IPC frame changes during settlement', async () => {
@@ -2133,7 +2937,7 @@ describe('resumable cross-computer copy', () => {
       expect(host.bindings.settle).toHaveBeenCalledWith(['fork', ...state.workers], {
         schedules: [],
         goals: [],
-      });
+      }, { schedules: [], goals: [] });
       const receipt = state.context.run({ device: 'B' }, () => migrationScope().readIncoming(done.targetSessionId!))!;
       const [sharedWorker, separateWorker] = receipt.workers!;
       const leadDir = path.join(state.root, 'shared');

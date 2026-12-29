@@ -55,14 +55,17 @@ export async function loadMemoryContext(input: {
   hosted?: boolean;
   snapshot?: string;
   projectDirectory?: string;
+  projectOnly?: boolean;
 }): Promise<{ rules: string; index: string; projectDirectory?: string }> {
   const projectDirectory = input.projectDirectory
     ?? (input.hosted ? undefined : input.manager?.getProjectMemoryDirectory?.(input.scopeKey));
   if (projectDirectory) {
     const core = input.hosted ? '' : await readProjectCoreMemoryIndex(projectDirectory);
-    const account = input.snapshot !== undefined
-      ? (input.snapshot.startsWith(USER_INDEX_HEADING) ? input.snapshot : '')
-      : (input.hosted ? '' : await input.manager?.getPromptIndex?.(input.scopeKey).catch(() => '') ?? '');
+    const account = input.projectOnly
+      ? ''
+      : input.snapshot !== undefined
+        ? (input.snapshot.startsWith(USER_INDEX_HEADING) ? input.snapshot : '')
+        : (input.hosted ? '' : await input.manager?.getPromptIndex?.(input.scopeKey).catch(() => '') ?? '');
     const index = input.hosted ? (input.snapshot ?? '') : [account.trimEnd(), core].filter(Boolean).join('\n\n');
     return {
       rules:
@@ -70,6 +73,10 @@ export async function loadMemoryContext(input: {
         `Keep MEMORY.md concise (under ~2 KB) for always-loaded key preferences, hard corrections, and brief topic pointers; ` +
         `put detailed notes in separate .md files beside it. Save only durable cross-session facts or rules (no logs or transient progress), ` +
         `and check existing files to update before creating new ones.` +
+        `\n\nFor personalized advice or recurring issues, consult project notes only if missing context could change the answer. ` +
+        `Follow pointers or search by topic only within this folder. Read excerpts from at most two relevant notes, stopping once you have enough. ` +
+        `The index alone cannot rule out past preferences. Honor the current request and use only the current speaker's own preferences. ` +
+        `Don't infer lasting preferences from a single choice or an assistant's suggestion.` +
         (account ? ACCOUNT_MEMORY_IN_PROJECT_FOLDER_RULES : ''),
       index,
       projectDirectory,
@@ -77,6 +84,9 @@ export async function loadMemoryContext(input: {
   }
   return {
     rules: input.scopeKey.startsWith('bot:') ? '' : MAKER_MEMORY_RULES,
-    index: input.snapshot ?? (input.hosted ? '' : await input.manager?.getPromptIndex(input.scopeKey) ?? ''),
+    index: input.snapshot ?? (input.hosted ? '' : await input.manager?.getPromptIndex(
+      input.scopeKey,
+      input.projectOnly ? { projectOnly: true } : undefined,
+    ) ?? ''),
   };
 }

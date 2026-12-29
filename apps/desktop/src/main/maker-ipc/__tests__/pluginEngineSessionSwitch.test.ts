@@ -60,6 +60,7 @@ function makeDeps(row: AgentSwitchSessionRow, overrides: Partial<MakerSessionAge
       model: target.model,
       effort: target.effort === 'high' || target.effort === 'max' ? target.effort : '',
       permissionMode: target.permissionMode === 'bypassPermissions' ? 'bypassPermissions' : 'default',
+      fastMode: false,
       engineName: 'DeepSeek Harness',
     })),
     describePluginEngine: vi.fn((providerId) => (providerId === ENGINE ? 'DeepSeek Harness' : null)),
@@ -114,7 +115,7 @@ describe('handoff budget when switching engines', () => {
       resolveLocalPluginHandoffWindow: getPluginEngineHandoffWindow,
       resolveHandoffWindow: async () => 100_000,
       admitRemotePluginEngineTarget: async (_device, target) => ({
-        model: target.model, effort: '', permissionMode: 'default', engineName: 'Fixture engine',
+        model: target.model, effort: '', permissionMode: 'default', fastMode: false, engineName: 'Fixture engine',
       }),
     });
     await performSessionAgentSwitch(deps, {
@@ -175,6 +176,7 @@ describe('handoff budget when switching engines', () => {
         model: target.model,
         effort: 'high',
         permissionMode: 'default',
+        fastMode: false,
         engineName: 'Antigravity',
       }),
     });
@@ -386,6 +388,7 @@ describe('switching a task onto a plugin engine', () => {
     { name: 'a Telegram IM task', row: { source: 'telegram' } },
     { name: 'a Feishu IM task', row: { source: 'feishu' } },
     { name: 'a collaboration lead', row: { orcaRole: 'lead' as const } },
+    { name: 'a companion collaboration lead', row: { source: 'bot', orcaRole: 'lead' as const } },
     { name: 'a collaboration worker', row: { orcaRole: 'worker' as const } },
     { name: 'a scheduler task', row: { source: 'scheduler' } },
     { name: 'a learn task', row: { source: 'learn' } },
@@ -411,7 +414,7 @@ describe('switching a task onto a plugin engine', () => {
     { source: 'discord-hook', agentDeviceId: 'mini' },
   ])('allows $source task to switch onto a plugin engine (device=$agentDeviceId)', async ({ source, agentDeviceId }) => {
     const admitRemotePluginEngineTarget = vi.fn(async () => ({
-      model: 'gemini-4-neon', effort: 'high', permissionMode: 'default', engineName: 'Antigravity',
+      model: 'gemini-4-neon', effort: 'high', permissionMode: 'default', fastMode: false, engineName: 'Antigravity',
     }));
     const { deps, pendingSwitches } = makeDeps(makeRow({ source }), { admitRemotePluginEngineTarget });
     const staged = await performSessionAgentSwitch(deps, {
@@ -467,7 +470,7 @@ describe('switching a task onto a plugin engine', () => {
     const { deps, pendingSwitches } = makeDeps(makeRow(), {
       admitPluginEngineTarget: vi.fn((target) => {
         if (!pluginEnabled) throw new Error('提供这个引擎的插件已停用或卸载。请重新选择模型。');
-        return { model: target.model, effort: '', permissionMode: 'default', engineName: 'DeepSeek Harness' };
+        return { model: target.model, effort: '', permissionMode: 'default', fastMode: false, engineName: 'DeepSeek Harness' };
       }),
     });
     await performSessionAgentSwitch(deps, { sessionId: 's1', targetAgentKind: 'acp', model: 'default', providerId: ENGINE });
@@ -500,6 +503,7 @@ describe('switching a task onto a plugin engine', () => {
       model: target.model,
       effort: 'high',
       permissionMode: 'default',
+      fastMode: false,
       engineName: 'Antigravity',
     }));
     const row = makeRow({ agentKind: 'cc', model: 'claude-opus-5-5', providerId: 'anthropic', agentDeviceId });
@@ -537,6 +541,7 @@ describe('switching a task onto a plugin engine', () => {
       model: 'gemini-4-neon',
       effort: 'high',
       permissionMode: 'default',
+      fastMode: false,
       engineName: 'Antigravity',
     }));
     const { deps } = makeDeps(makeRow({ agentDeviceId: 'mini', providerId: 'anthropic' }), {
@@ -570,7 +575,7 @@ describe('switching a task onto a plugin engine', () => {
 
   it('switches to a shared plugin engine via remote admission, while rejecting raw wire peers or unwired remote targets', async () => {
     const admitRemotePluginEngineTarget = vi.fn(async () => ({
-      model: 'deepseek-v4', effort: 'high', permissionMode: 'default', engineName: 'DeepSeek Harness',
+      model: 'deepseek-v4', effort: 'high', permissionMode: 'default', fastMode: false, engineName: 'DeepSeek Harness',
     }));
     const { deps, pendingSwitches } = makeDeps(makeRow(), { admitRemotePluginEngineTarget });
     await performSessionAgentSwitch(deps, {
@@ -602,7 +607,7 @@ describe('switching a task onto a plugin engine', () => {
 
   it('leaves the ordinary route and the intent intact when the execution computer stops offering the engine before send', async () => {
     const admitRemotePluginEngineTarget = vi.fn()
-      .mockResolvedValueOnce({ model: 'default', effort: '', permissionMode: 'ask', engineName: 'DSH' })
+      .mockResolvedValueOnce({ model: 'default', effort: '', permissionMode: 'ask', fastMode: false, engineName: 'DSH' })
       .mockRejectedValueOnce(new Error('engine disabled'));
     const { deps, pendingSwitches } = makeDeps(makeRow(), { admitRemotePluginEngineTarget });
     await performSessionAgentSwitch(deps, {
@@ -703,7 +708,7 @@ describe('switching a plugin-engine task back to a built-in engine', () => {
     const row = { ...makeRow(), effort: 'high' };
     const { deps } = makeDeps(row, {
       admitRemotePluginEngineTarget: async (_deviceId, target) => ({
-        model: target.model, effort: '', permissionMode: 'default', engineName: 'Remote Engine',
+        model: target.model, effort: '', permissionMode: 'default', fastMode: false, engineName: 'Remote Engine',
       }),
     });
     await performSessionAgentSwitch(deps, {
@@ -740,7 +745,7 @@ describe('switching a plugin-engine task back to a built-in engine', () => {
     const OTHER_ENGINE = 'acp-plugin:alternate:engine';
     const botRow = makeRow({ source: 'bot', agentKind: 'pi', model: 'glm-5', providerId: 'xd' });
     const admitRemotePluginEngineTarget = vi.fn(async (_deviceId: string, target: { model: string }) => ({
-      model: target.model, effort: '', permissionMode: 'default', engineName: 'Remote Engine',
+      model: target.model, effort: '', permissionMode: 'default', fastMode: false, engineName: 'Remote Engine',
     }));
     const { deps } = makeDeps(botRow, { admitRemotePluginEngineTarget });
 
@@ -1170,7 +1175,7 @@ describe('parked session reuse for resumable ACP plugin engines', () => {
         resolveLocalPluginHandoffWindow: () => 1_000_000,
         resolveLocalPluginResumeSupport: () => true,
         admitPluginEngineTarget: (target) => ({
-          model: target.model, effort: 'high', permissionMode: 'default', engineName: 'Antigravity',
+          model: target.model, effort: 'high', permissionMode: 'default', fastMode: false, engineName: 'Antigravity',
         }),
       },
     );
@@ -1226,7 +1231,7 @@ describe('parked session reuse for resumable ACP plugin engines', () => {
       resolveLocalPluginHandoffWindow: () => 1_000_000,
       resolveLocalPluginResumeSupport: () => true,
       admitPluginEngineTarget: (target) => ({
-        model: target.model, effort: 'high', permissionMode: 'default', engineName: 'Antigravity',
+        model: target.model, effort: 'high', permissionMode: 'default', fastMode: false, engineName: 'Antigravity',
       }),
     });
     await performSessionAgentSwitch(overfull.deps, {
@@ -1242,7 +1247,7 @@ describe('parked session reuse for resumable ACP plugin engines', () => {
 
     const shared = makeDeps(makeRow({ agentKind: 'codex', agentDeviceId: 'share:s1' }), {
       admitRemotePluginEngineTarget: vi.fn(async () => ({
-        model: 'gemini-4-neon', effort: 'high', permissionMode: 'default', engineName: 'Antigravity',
+        model: 'gemini-4-neon', effort: 'high', permissionMode: 'default', fastMode: false, engineName: 'Antigravity',
       })),
     });
     await performSessionAgentSwitch(shared.deps, {
@@ -1271,7 +1276,7 @@ describe('parked session reuse for resumable ACP plugin engines', () => {
         resolveLocalPluginHandoffWindow: () => 1_000_000,
         resolveLocalPluginResumeSupport: () => true,
         admitPluginEngineTarget: (target) => ({
-          model: target.model, effort: 'high', permissionMode: 'default', engineName: 'Antigravity',
+          model: target.model, effort: 'high', permissionMode: 'default', fastMode: false, engineName: 'Antigravity',
         }),
         bootstrapSwitchedSession: vi.fn(async () => {
           throw new Error('[PLUGIN_ENGINE_RESUME_UNAVAILABLE] expired');

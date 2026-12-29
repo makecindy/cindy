@@ -52,7 +52,11 @@ class CindyHoldToTalkModule : Module() {
 
     AsyncFunction("availability") { locale: String, promise: Promise ->
       val context = appContext.reactContext
-      if (destroyed.get() || context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
+      if (destroyed.get() || context == null) {
+        promise.resolve("unavailable")
+        return@AsyncFunction
+      }
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
         promise.resolve("unsupported")
         return@AsyncFunction
       }
@@ -77,7 +81,7 @@ class CindyHoldToTalkModule : Module() {
           promise.resolve(true)
           return@checkAvailabilityApi33
         }
-        if (status == "unsupported") {
+        if (status != "needsDownload") {
           promise.resolve(false)
           return@checkAvailabilityApi33
         }
@@ -103,7 +107,7 @@ class CindyHoldToTalkModule : Module() {
           promise.resolve(false)
           return@checkAvailabilityApi33
         }
-        if (status == "unsupported" || (status == "needsDownload" && !allowDownload)) {
+        if (status != "ready" && !(status == "needsDownload" && allowDownload)) {
           startingSessions.remove(sessionId)
           promise.resolve(false)
           return@checkAvailabilityApi33
@@ -189,10 +193,10 @@ class CindyHoldToTalkModule : Module() {
         callback(status, matchedLocale)
       }
     }
-    mainHandler.postDelayed({ resolve("unsupported", null) }, AVAILABILITY_TIMEOUT_MS)
+    mainHandler.postDelayed({ resolve("unavailable", null) }, AVAILABILITY_TIMEOUT_MS)
     mainHandler.post {
       if (destroyed.get()) {
-        resolve("unsupported", null)
+        resolve("unavailable", null)
         return@post
       }
       runCatching {
@@ -226,12 +230,12 @@ class CindyHoldToTalkModule : Module() {
             }
 
             override fun onError(error: Int) {
-              resolve("unsupported", null)
+              resolve("unavailable", null)
             }
           },
         )
       }.onFailure {
-        resolve("unsupported", null)
+        resolve("unavailable", null)
       }
     }
   }
@@ -320,6 +324,7 @@ class CindyHoldToTalkModule : Module() {
         recognizer = createdRecognizer
         val session = AndroidOnDevicePcmSession(
           recognizer = createdRecognizer,
+          readFd = pipe[0],
           writeStream = ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]),
           onTranscript = { text, isFinal ->
             if (destroyed.get()) return@AndroidOnDevicePcmSession
@@ -359,7 +364,6 @@ class CindyHoldToTalkModule : Module() {
         }
         createdRecognizer.setRecognitionListener(session.listener)
         createdRecognizer.startListening(intent)
-        runCatching { readFd?.close() }
         readFd = null
         startingSessions.remove(sessionId)
         if (destroyed.get() || cancelledSessions.remove(sessionId)) {
@@ -374,10 +378,10 @@ class CindyHoldToTalkModule : Module() {
         if (registered) {
           sessions.remove(sessionId)?.cancel(mainHandler)
         } else {
+          runCatching { readFd?.close() }
           runCatching { writeFd?.close() }
           runCatching { recognizer?.destroy() }
         }
-        runCatching { readFd?.close() }
         callback(false)
       }
     }
@@ -426,6 +430,7 @@ class CindyHoldToTalkModule : Module() {
 
 private class AndroidOnDevicePcmSession(
   private val recognizer: SpeechRecognizer,
+  private val readFd: ParcelFileDescriptor,
   private val writeStream: OutputStream,
   private val onTranscript: (String, Boolean) -> Unit,
   private val onError: (String) -> Unit,
@@ -435,18 +440,24 @@ private class AndroidOnDevicePcmSession(
   }
   private val closed = AtomicBoolean(false)
   private val finished = AtomicBoolean(false)
+  private val readClosed = AtomicBoolean(false)
   private val writeClosed = AtomicBoolean(false)
   private val latestText = AtomicReference("")
   private val finishCallback = AtomicReference<((String) -> Unit)?>(null)
 
   val listener = object : RecognitionListener {
-    override fun onReadyForSpeech(params: Bundle?) {}
-    override fun onBeginningOfSpeech() {}
+    override fun onReadyForSpeech(params: Bundle?) {
+      closeReadEnd()
+    }
+    override fun onBeginningOfSpeech() {
+      closeReadEnd()
+    }
     override fun onRmsChanged(rmsdB: Float) {}
     override fun onBufferReceived(buffer: ByteArray?) {}
     override fun onEndOfSpeech() {}
 
     override fun onPartialResults(partialResults: Bundle?) {
+      closeReadEnd()
       if (closed.get() || finished.get()) return
       val text = extractBestTranscript(partialResults) ?: return
       latestText.set(text)
@@ -455,6 +466,7 @@ private class AndroidOnDevicePcmSession(
 
     override fun onResults(results: Bundle?) {
       finished.set(true)
+      closeReadEnd()
       closeWriteEnd()
       val text = extractBestTranscript(results) ?: latestText.get()
       latestText.set(text)
@@ -468,6 +480,7 @@ private class AndroidOnDevicePcmSession(
 
     override fun onError(error: Int) {
       finished.set(true)
+      closeReadEnd()
       closeWriteEnd()
       val callback = finishCallback.getAndSet(null)
       if (callback != null) {
@@ -515,8 +528,11 @@ private class AndroidOnDevicePcmSession(
       closed.set(true)
       closeWriteEnd()
       writerExecutor.shutdownNow()
-      mainHandler.post {
+      if (!mainHandler.post {
         runCatching { recognizer.destroy() }
+        closeReadEnd()
+      }) {
+        closeReadEnd()
       }
       onDone(latestText.get())
       return
@@ -529,8 +545,11 @@ private class AndroidOnDevicePcmSession(
         finishCallback.set(null)
         closeWriteEnd()
         writerExecutor.shutdownNow()
-        mainHandler.post {
+        if (!mainHandler.post {
           runCatching { recognizer.destroy() }
+          closeReadEnd()
+        }) {
+          closeReadEnd()
         }
         onDone(text)
       }
@@ -555,9 +574,18 @@ private class AndroidOnDevicePcmSession(
     finishCallback.getAndSet(null)?.invoke("")
     closeWriteEnd()
     writerExecutor.shutdownNow()
-    mainHandler.post {
+    if (!mainHandler.post {
       runCatching { recognizer.cancel() }
       runCatching { recognizer.destroy() }
+      closeReadEnd()
+    }) {
+      closeReadEnd()
+    }
+  }
+
+  private fun closeReadEnd() {
+    if (readClosed.compareAndSet(false, true)) {
+      runCatching { readFd.close() }
     }
   }
 

@@ -49,6 +49,7 @@ function normalizeService(value: unknown): BotImFeishuService | undefined {
 function normalizeFeishuReply(raw: unknown): FeishuReplySettings | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const reply: FeishuReplySettings = {};
+  if ('directTopics' in raw && raw.directTopics === true) reply.directTopics = true;
   if ('reactions' in raw && raw.reactions === false) reply.reactions = false;
   if ('progressCard' in raw && raw.progressCard === false) reply.progressCard = false;
   return Object.keys(reply).length ? reply : undefined;
@@ -242,8 +243,8 @@ export function authorizedIMessageRoute(record: Pick<BotImConnectionRecord, 'iMe
   return route?.authorization === authorization ? route : undefined;
 }
 
-export async function removeDelegatedIMessageGroups(botId: string): Promise<void> {
-  if (!listBotImConnections().some(row => Object.values(row.iMessageGroupRoutes ?? {}).some(route => route.botId === botId))) return;
+export async function removeDelegatedIMessageGroups(botId: string, assertWritable?: () => void): Promise<boolean> {
+  if (!listBotImConnections().some(row => Object.values(row.iMessageGroupRoutes ?? {}).some(route => route.botId === botId))) return false;
   await file.updateAtomic(({ value }) => {
     const connections = { ...value.connections };
     for (const [id, row] of Object.entries(connections)) {
@@ -251,7 +252,8 @@ export async function removeDelegatedIMessageGroups(botId: string): Promise<void
         Object.fromEntries(Object.entries(row.iMessageGroupRoutes).filter(([, route]) => route.botId !== botId)) };
     }
     return { connections };
-  }, { preserveDefaults: true });
+  }, { preserveDefaults: true, assertWritable });
+  return true;
 }
 
 export async function claimIMessageGroup(id: string, chat: string, botId: string, revision: string,
@@ -317,11 +319,13 @@ export async function archiveBotImTaskRow(
   sessionId: string,
   reclaimable: readonly BotImTaskArchiveCleanup[] = [],
   activity?: BotImTaskArchiveActivity,
+  assertWritable?: () => void,
 ): Promise<BotImConnectionRecord | null> {
   const owner = activeOwnerScopeKey();
   let next: BotImConnectionRecord | null = null;
   await file.updateAtomic((current) => {
     if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throw new Error('OWNER_CHANGED');
+    assertWritable?.();
     const existing = current.value.connections[expected.id];
     if (!existing || existing.botId !== expected.botId || existing.channel !== expected.channel || existing.botContextId !== expected.botContextId) return current.value;
     if (activity && (archivedCutoff(existing, sessionId) !== archivedCutoff(expected, sessionId)
@@ -361,7 +365,7 @@ export async function archiveBotImTaskRow(
     assertArchiveCapacity(connections);
     next = { id: expected.id, ...merged };
     return { connections };
-  }, { preserveDefaults: true });
+  }, { preserveDefaults: true, assertWritable });
   if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throw new Error('OWNER_CHANGED');
   return next;
 }
@@ -371,6 +375,7 @@ export async function setBotImConnectionGroupActivation(
   chatId: string,
   mode: 'mention' | 'always',
   authorization?: string | null,
+  assertWritable?: () => void,
 ): Promise<BotImConnectionRecord | null> {
   const document = await file.updateAtomic(({ value }) => {
     const record = value.connections[id];
@@ -385,7 +390,7 @@ export async function setBotImConnectionGroupActivation(
     if (mode === 'always') next[chatId] = mode;
     else delete next[chatId];
     return { connections: { ...value.connections, [id]: { ...record, groupActivation: next } } };
-  }, { preserveDefaults: true });
+  }, { preserveDefaults: true, assertWritable });
   return document.connections[id] ? { id, ...document.connections[id] } : null;
 }
 
@@ -407,7 +412,7 @@ export async function setBotImConnectionFeishuReplySetting(
   { id, setting, enabled }: FeishuReplySettingInput,
   assertWritable?: () => void,
 ): Promise<boolean> {
-  if ((setting !== 'progressCard' && setting !== 'reactions') || typeof enabled !== 'boolean') return false;
+  if ((setting !== 'progressCard' && setting !== 'reactions' && setting !== 'directTopics') || typeof enabled !== 'boolean') return false;
   const personal = id === PERSONAL_FEISHU_CONNECTION_ID;
   if (!personal && !isBotImConnectionId(id)) return false;
   const result = await file.updateAtomic(({ value }) => {

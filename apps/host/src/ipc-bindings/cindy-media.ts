@@ -10,10 +10,13 @@ import {
   type StorageStatsResult, type StorageReconcileResult,
 } from '../../../desktop/src/main/cindy-media/storageReadCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { createLogger } from '../../../desktop/src/main/logger.js';
 import { readOwnerCachedImage } from '../../../desktop/src/main/cindy-media/ownerCachedImage.js';
 import { reconcileHostMedia } from '../media-reconciliation.js';
 import { MediaDirectoryChangedError } from '../../../desktop/src/main/cindy-media/mediaDirectory.js';
 import type { HostIpcBinding, HostIpcHandlerContext, HostIpcResultFields, ResultFields } from './index.js';
+
+const log = createLogger('cindy-media-storage-ipc');
 
 export interface CindyMediaDeps {
   getUserDataDir(): string;
@@ -74,13 +77,22 @@ export function cindyMediaIpcBindings(deps: CindyMediaDeps): Record<string, Host
         getChatAttachmentsDirStats: () => getProfileFixedDirectoryStats(profileDir, chatAttachmentOwnerCacheRoot(profileDir, ownerId)),
       });
     }),
-    'cindy-media:storage-reconcile': (_args, ctx) => withOwnerMediaRead(ctx, (db, ownerId) =>
-      reconcileHostMedia(deps.getUserDataDir(), ownerId, db)),
+    'cindy-media:storage-reconcile': async (_args, ctx) => {
+      const { result } = await withOwnerMediaRead(ctx,
+        (db, ownerId) => reconcileHostMedia(deps.getUserDataDir(), ownerId, db),
+        ({ result, diagnostics }) => {
+          if (result.orphanCount || result.missingCount || result.strayCount || result.orphanScanIncomplete) {
+            log.warn('reconcile found inconsistencies', JSON.stringify(diagnostics));
+          }
+        });
+      return result;
+    },
   };
 
   async function withOwnerMediaRead<T>(
     ctx: HostIpcHandlerContext,
     read: (db: LedgerDb, ownerId: string, check: () => void) => Promise<T>,
+    afterRead?: (result: T) => void,
   ): Promise<T> {
     const { dataOwnerId } = ctx.owner;
     const snapshot = getCurrentDbClientSnapshot();
@@ -90,8 +102,9 @@ export function cindyMediaIpcBindings(deps: CindyMediaDeps): Record<string, Host
       throwIpcError('OWNER_CHANGED', 'Media storage belongs to an inactive account');
     }
 
+    let result: T;
     try {
-      return await read(snapshot.client.drizzle, dataOwnerId, assertCurrent);
+      result = await read(snapshot.client.drizzle, dataOwnerId, assertCurrent);
     } catch (error) {
       if (error instanceof MediaDirectoryChangedError || (error as NodeJS.ErrnoException)?.code === 'ENOENT') {
         throwIpcError('PRECONDITION_FAILED', 'Media directory changed during inspection');
@@ -100,6 +113,9 @@ export function cindyMediaIpcBindings(deps: CindyMediaDeps): Record<string, Host
     } finally {
       assertCurrent();
     }
+
+    afterRead?.(result);
+    return result;
 
     function assertCurrent() {
       ctx.signal.throwIfAborted();

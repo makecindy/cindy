@@ -1,5 +1,6 @@
 import { resolveSystemLocale, type SupportedLocale } from "@/i18n/locale";
 import { getLocales } from "expo-localization";
+import { addLocaleListener } from "expo-localization/build/ExpoLocalization";
 
 import { getManualLocaleOverride } from "@/i18n/appLanguage";
 
@@ -1865,11 +1866,23 @@ export function resolveLoginLocale(
   return resolveSystemLocale(languageTag);
 }
 
+let cachedSystemLoginLocale: LoginLocale | null = null;
+let localeInvalidationArmed = false;
+
 export function getLoginLanguage(): LoginLocale {
-  return (
-    getManualLocaleOverride() ??
-    resolveLoginLocale(getLocales()[0]?.languageTag)
-  );
+  const manualLocale = getManualLocaleOverride();
+  if (manualLocale) return manualLocale;
+  if (cachedSystemLoginLocale !== null) return cachedSystemLoginLocale;
+  cachedSystemLoginLocale = resolveLoginLocale(getLocales()[0]?.languageTag);
+  if (!localeInvalidationArmed) {
+    localeInvalidationArmed = true;
+    if (typeof addLocaleListener === "function") {
+      addLocaleListener(() => {
+        cachedSystemLoginLocale = null;
+      });
+    }
+  }
+  return cachedSystemLoginLocale;
 }
 
 export function getAuthLocale(): "zh-CN" | "en" {

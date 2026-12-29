@@ -1,3 +1,4 @@
+import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { isPluginInstanceKey } from '../../../../desktop/src/shared/pluginIdentity.js';
 import type { DomainAdmissionLease } from '../../assembly/domain-admission.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
@@ -11,7 +12,7 @@ type Plugin = Pick<Runtime, 'ownerId' | 'profileDir' | 'assertCurrent' | 'assert
 };
 
 function unavailable(): never {
-  throw new Error('[PRECONDITION_FAILED] Plugin credential authority changed');
+  throwIpcError('PRECONDITION_FAILED', 'Plugin credential authority changed');
 }
 
 export function createPluginCredentialRuntime(ports: {

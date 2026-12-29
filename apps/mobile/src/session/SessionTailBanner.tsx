@@ -1,3 +1,5 @@
+import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
+import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import type { MobilePluginEngine } from './pluginEngines';
 import { useBoundByokLoginMessage } from './boundByokLogin';
 import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
@@ -54,6 +56,17 @@ export function SessionTailBanner({
   );
   const isInterrupted =
     state.kind === 'interrupted' || state.continueKind === 'interrupted';
+  const isPolicyRefusal = state.kind === 'error-tail' && state.reason === ACP_POLICY_REFUSAL_REASON;
+  const policyRefusalMessage = isPolicyRefusal
+    ? (state.rawError?.trim() || t('session.tail.acpPolicyRefusal'))
+    : null;
+  const actionRequiredMessage = state.kind === 'error-tail' && state.reason === ACP_ACTION_REQUIRED_REASON && state.rawError
+    ? localizeAgentError(state.reason, null, state.rawError, undefined, undefined, {
+        actionRequired: state.actionRequired,
+        ...(boundByokLoginEngine && (!state.providerId || state.providerId === boundByokLoginEngine.providerId)
+          ? { pluginEngineName: pluginEngineHarnessName(boundByokLoginEngine) } : {}),
+      })
+    : null;
   const namedError = state.kind === 'error-tail' && state.rawError && providerName
     ? localizeAgentError(state.reason, null, state.rawError, undefined, undefined, {
         providerId: state.providerId ?? providerId,
@@ -62,13 +75,13 @@ export function SessionTailBanner({
       })
     : null;
   const text =
-    state.kind === 'error-tail' && state.continueKind === 'error'
+    policyRefusalMessage ?? actionRequiredMessage ?? (state.kind === 'error-tail' && state.continueKind === 'error'
       ? state.summaryKey
         ? t(state.summaryKey)
         : namedError?.includes(providerName ?? '\0') ? namedError : state.text
-      : t('session.tail.interrupted');
+      : t('session.tail.interrupted'));
   const errorExplain =
-    state.kind === 'error-tail' && state.rawError && !isInterrupted
+    state.kind === 'error-tail' && state.rawError && !isInterrupted && state.reason !== ACP_ACTION_REQUIRED_REASON && !isPolicyRefusal
       ? resolveMobileErrorExplain(
           {
             message: state.rawError,
@@ -85,11 +98,12 @@ export function SessionTailBanner({
     && isProviderSafetyRefusalError(state.rawError ?? '', state.reason ?? undefined);
   const safetyRefusalNeedsModelSwitch = isProviderSafetyRefusal && !modelSwitchedSinceRefusal;
   const showContinue =
-    state.kind === 'interrupted'
-    || (isProviderSafetyRefusal ? Boolean(modelSwitchedSinceRefusal) : state.retryable);
+    !isPolicyRefusal
+    && (state.kind === 'interrupted'
+      || (isProviderSafetyRefusal ? Boolean(modelSwitchedSinceRefusal) : state.retryable));
   const showSwitchModelAndRetry = safetyRefusalNeedsModelSwitch && Boolean(onSwitchModelAndRetry);
-  const effectiveProviderGroupSwitchOffer = isProviderSafetyRefusal ? null : providerGroupSwitchOffer;
-  const switchOffer = effectiveProviderGroupSwitchOffer ?? modelGroupSwitchOffer;
+  const effectiveProviderGroupSwitchOffer = isPolicyRefusal || isProviderSafetyRefusal ? null : providerGroupSwitchOffer;
+  const switchOffer = isPolicyRefusal ? null : (effectiveProviderGroupSwitchOffer ?? modelGroupSwitchOffer);
   const actions = (
     <>
       {switchOffer ? (
@@ -117,11 +131,7 @@ export function SessionTailBanner({
           primary={!switchOffer}
           disabled={busy}
           busy={busy}
-          label={
-            isInterrupted || (state.kind === 'error-tail' && state.reason === 'codex_reconnect_stalled')
-              ? t('session.tail.continueTask')
-              : t('session.tail.retry')
-          }
+          label={t('session.tail.continueTask')}
           onPress={onContinue}
           testID="session.tailBanner.continue"
         />

@@ -1,5 +1,6 @@
 import { ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron';
 
+import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { TERMINAL_INVOKE, TERMINAL_PUSH } from './channels.js';
 import {
@@ -54,6 +55,7 @@ export function registerTerminalHandlers(options?: TerminalHandlersOptions): Pty
   const manager = service.manager;
 
   ipcMain.handle(TERMINAL_INVOKE.CREATE, (event: IpcMainInvokeEvent, params: unknown) => {
+    assertTrustedAppRendererEvent(event);
     const opts = parseCreateParams(params, event.sender);
     const multiboxEnv = getMultiboxEnvForWorkingDir(opts.cwd);
     const resolvedOpts: CreateOptions = {
@@ -73,14 +75,16 @@ export function registerTerminalHandlers(options?: TerminalHandlersOptions): Pty
     }
   });
 
-  ipcMain.handle(TERMINAL_INVOKE.WRITE, (_event, idArg: unknown, dataArg: unknown) => {
+  ipcMain.handle(TERMINAL_INVOKE.WRITE, (event, idArg: unknown, dataArg: unknown) => {
+    assertTrustedAppRendererEvent(event);
     const id = requireString(idArg, 'id');
     const data = requireString(dataArg, 'data');
     if (!manager.has(id)) throwIpcError('TERMINAL_NOT_FOUND', `pty session not found: ${id}`);
     manager.write(id, data);
   });
 
-  ipcMain.handle(TERMINAL_INVOKE.RESIZE, (_event, idArg: unknown, colsArg: unknown, rowsArg: unknown) => {
+  ipcMain.handle(TERMINAL_INVOKE.RESIZE, (event, idArg: unknown, colsArg: unknown, rowsArg: unknown) => {
+    assertTrustedAppRendererEvent(event);
     const id = requireString(idArg, 'id');
     const cols = requirePositiveInt(colsArg, 'cols');
     const rows = requirePositiveInt(rowsArg, 'rows');
@@ -88,12 +92,14 @@ export function registerTerminalHandlers(options?: TerminalHandlersOptions): Pty
     manager.resize(id, cols, rows);
   });
 
-  ipcMain.handle(TERMINAL_INVOKE.DISPOSE, (_event, idArg: unknown) => {
+  ipcMain.handle(TERMINAL_INVOKE.DISPOSE, (event, idArg: unknown) => {
+    assertTrustedAppRendererEvent(event);
     const id = requireString(idArg, 'id');
     manager.dispose(id);
   });
 
   ipcMain.handle(TERMINAL_INVOKE.RESTART, (event, idArg: unknown) => {
+    assertTrustedAppRendererEvent(event);
     const id = requireString(idArg, 'id');
     if (!manager.has(id)) throwIpcError('TERMINAL_NOT_FOUND', `pty session not found: ${id}`);
     try {
@@ -111,7 +117,8 @@ export function registerTerminalHandlers(options?: TerminalHandlersOptions): Pty
     }
   });
 
-  ipcMain.handle(TERMINAL_INVOKE.READ, (_event, idArg: unknown, cursorArg?: unknown, generationArg?: unknown) => {
+  ipcMain.handle(TERMINAL_INVOKE.READ, (event, idArg: unknown, cursorArg?: unknown, generationArg?: unknown) => {
+    assertTrustedAppRendererEvent(event);
     const id = requireString(idArg, 'id');
     const cursor = cursorArg === undefined ? 0 : requireNonNegativeInt(cursorArg, 'cursor');
     const generation = generationArg === undefined ? undefined : requireString(generationArg, 'generation');
@@ -119,15 +126,18 @@ export function registerTerminalHandlers(options?: TerminalHandlersOptions): Pty
     return manager.read(id, cursor, generation);
   });
 
-  ipcMain.handle(TERMINAL_INVOKE.LIST_AVAILABLE_SHELLS, (): AvailableShell[] => {
+  ipcMain.handle(TERMINAL_INVOKE.LIST_AVAILABLE_SHELLS, (event): AvailableShell[] => {
+    assertTrustedAppRendererEvent(event);
     return probeAvailableShells();
   });
 
-  ipcMain.handle(TERMINAL_INVOKE.GET_DEFAULT_SHELL_PREF, (): ShellId => {
+  ipcMain.handle(TERMINAL_INVOKE.GET_DEFAULT_SHELL_PREF, (event): ShellId => {
+    assertTrustedAppRendererEvent(event);
     return getDefaultShellPref();
   });
 
-  ipcMain.handle(TERMINAL_INVOKE.SET_DEFAULT_SHELL_PREF, (_event, valueArg: unknown) => {
+  ipcMain.handle(TERMINAL_INVOKE.SET_DEFAULT_SHELL_PREF, (event, valueArg: unknown) => {
+    assertTrustedAppRendererEvent(event);
     if (typeof valueArg !== 'string' || !VALID_SHELL_PREFS.has(valueArg as ShellId)) {
       throwIpcError('INVALID_PARAMS', `invalid shell pref: ${String(valueArg)}`);
     }

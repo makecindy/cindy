@@ -1,4 +1,5 @@
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { apiFetchRaw } from '@/api/client';
 import { installPeerUpload, installPeerUploadProbe } from '@/device-link/peerFileRegistry';
 import { installMobileAgentNetMedia } from '@/device-link/agentNetMediaRegistry';
@@ -14,6 +15,9 @@ vi.mock('@/session/mobileAttachmentSha256', () => ({
 
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
+});
+beforeEach(() => {
+  setMobileAuthOwner('alice');
 });
 
 const size = OSS_ATTACHMENT_MAX_BYTES + 1;

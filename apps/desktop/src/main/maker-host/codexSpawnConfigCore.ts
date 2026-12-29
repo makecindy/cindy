@@ -107,7 +107,7 @@ export function createCodexSpawnConfig(ports: {
                 return build(id, session);
               };
               closeHostMcpInstances = () => {
-                for (const id of instances) bridge.closeSessionInstance(id);
+                for (const id of instances) bridge.closeSessionInstance(id, 'host');
                 instances.clear();
               };
             } else {
@@ -286,6 +286,7 @@ export function createCodexSpawnConfig(ports: {
                 modelId: requestedCatalogModel,
                 declareFastMode,
                 declareUltrafastMode,
+                ...(guestProviderId ? { allowFallbackApplyPatch: false } : {}),
                 ...budgets,
                 ...(smartSubagentConfig
                   ? { baseCatalog: smartSubagentConfig.modelCatalog }

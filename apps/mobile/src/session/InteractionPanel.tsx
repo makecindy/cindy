@@ -3,9 +3,12 @@ import type { ScrollViewInstance } from 'react-native';
 import { IssueConfirmCard, type MobileIssueConfirmRequest } from './IssueConfirmCard';
 import { clearIssueConfirmDraft, clearPluginPublishDraft } from './interactionDraftStore';
 import {
+  PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE,
   PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
   askAnswerError,
   askQuestionOptions,
+  encodeSingleSelectAnswer,
+  hasPluginInstallAlwaysAllowForge,
   matchSpokenAskOptionIndices,
   parseRecommendedOptionLabel,
   type AskQuestionContextTarget,
@@ -86,6 +89,7 @@ import {
   buildCollapsedPendingInteractionPresentation,
   canCollapsePendingInteraction,
   canStartInteractionResolve,
+  describePermissionAction,
   encodeMultiSelectAnswer,
   resolveInteractionResilient,
   isPendingInteractionCollapsed,
@@ -93,6 +97,7 @@ import {
   interactionKind,
   normalizeAskQuestions,
   pendingInteractionSummaryText,
+  permissionPreviewText,
   planReviewFilePath,
   planReviewPlan,
   readRequestId,
@@ -772,8 +777,11 @@ function InteractionItem({
       if (kind === 'ask_user_question') clearAskUserDraft(currentRequestId);
       if (kind === 'plan_review') clearPlanReviewDraft(currentRequestId);
       if (kind === 'issue_confirm') clearIssueConfirmDraft(currentRequestId);
-      if (kind === 'plugin_publish_confirm') clearPluginPublishDraft(currentRequestId);
-      if (optimisticDismiss) {
+      if (kind === 'plugin_publish_confirm') {
+        clearPluginPublishDraft(currentRequestId);
+        remoteSessionStore.dismissInteraction(sessionId, currentRequestId);
+      }
+      if (optimisticDismiss || kind === 'plugin_publish_confirm') {
         remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, currentRequestId, { kind: 'confirmed' });
       } else if (options.resolvedRevision !== undefined) {
         remoteSessionStore.markInteractionRevisionResolved(
@@ -969,6 +977,9 @@ function PermissionCard({
   const suggestions = sessionScopedPermissionSuggestions(item.request.suggestions);
   const requestId = readRequestId(item);
   const [armedDecision, setArmedDecision] = useState<'allow-once' | 'always-allow' | 'trust-share' | null>(null);
+  const avatar = item.request.toolName === 'cindy.group.avatar';
+  const preview = (item.request.input as { preview?: unknown } | undefined)?.preview;
+  const [loadedAvatar, setLoadedAvatar] = useState<string | null>(null);
   const isPluginInstall = item.request.toolName === 'cindy.plugin.install';
   const sharedProviderTrust = allowTrustShare && !isPluginInstall ? presentation.sharedProviderTrust ?? null : null;
   const installInput = isPluginInstall
@@ -1012,7 +1023,27 @@ function PermissionCard({
       variant="secondary"
     />
   );
-  const alwaysButton = !isPluginInstall && permissionState.canShowAlwaysAllow ? (
+  const canAlwaysAllowForgePlugin =
+    isPluginInstall &&
+    allowTrustShare &&
+    !installSourceUnverified &&
+    (isFirstInstall || !installSummary) &&
+    hasPluginInstallAlwaysAllowForge(item.request.suggestions);
+  const alwaysButton = canAlwaysAllowForgePlugin ? (
+    <ResolveButton
+      key="always"
+      accessibilityLabel={t('interaction.permission.alwaysAllowForgePluginAccessibility')}
+      busy={busy}
+      label={t('interaction.permission.alwaysAllowForgePlugin')}
+      onPress={() => onDecision(
+        buildPermissionDecision('allow', { permissionUpdates: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE] }),
+      )}
+      requestId={requestId}
+      touchStyle={resolveButtonLayoutStyle(touchLayout, 'secondary', companion)}
+      testID="interaction.permission.alwaysAllowButton"
+      variant="secondary"
+    />
+  ) : !isPluginInstall && permissionState.canShowAlwaysAllow ? (
     <ResolveButton
       key="always"
       accessibilityLabel={t('interaction.permission.alwaysAllowAccessibility')}
@@ -1033,13 +1064,14 @@ function PermissionCard({
   const allowButton = (
     <ResolveButton
       key="allow"
-      disabled={installSourceUnverified && (isFirstInstall || !installSummary)}
+      disabled={(avatar && (!requestId || loadedAvatar !== requestId)) || (installSourceUnverified && (isFirstInstall || !installSummary))}
       accessibilityLabel={t(isFirstInstall ? 'interaction.permission.install' : installSummary ? 'interaction.companion.details' : isMcpUrl ? 'interaction.permission.mcpComplete' : 'interaction.permission.allowOnceAccessibility')}
       armed={armedDecision === 'allow-once'}
       busy={busy}
       confirmLabel={t('interaction.permission.allowOnceConfirm')}
       label={t(isFirstInstall ? 'interaction.permission.install' : installSummary ? 'interaction.companion.details' : isMcpUrl ? 'interaction.permission.mcpComplete' : 'interaction.permission.allowOnce')}
-      onPress={() => installSummary && !isFirstInstall ? setShowInstallDetails(true) : requestDecision('allow-once', buildPermissionDecision('allow'))}
+      onPress={() => installSummary && !isFirstInstall ? setShowInstallDetails(true) : requestDecision('allow-once',
+        buildPermissionDecision('allow', avatar ? { updatedInput: { groupAvatarPreview: requestId } } : undefined))}
       requestId={requestId}
       touchStyle={resolveButtonLayoutStyle(touchLayout, 'primary', companion)}
       testID="interaction.permission.allowOnceButton"
@@ -1067,13 +1099,24 @@ function PermissionCard({
         onPress={() => { void Linking.openURL(url).catch((error) => onError(formatRemoteError(error))); }}>
         {url}
       </Text> : null}
-      {installSummary ? <Text style={styles.body}>{presentation.description?.split('\n', 1)[0]}</Text> : isMcpUrl ? (!companion && presentation.description ? <Text style={styles.body}>{presentation.description}</Text> : null) : <PermissionEvidence
+      {avatar ? <>
+        {!companion && presentation.description ? <Text style={styles.body}>{presentation.description}</Text> : null}
+        {typeof preview === 'string' && preview.startsWith('data:image/jpeg;base64,') && (
+          <Image key={requestId} source={{ uri: preview }} accessibilityLabel={presentation.description ?? permissionState.title}
+            style={{ width: 112, height: 112, borderRadius: radius.pill }} onLoad={() => setLoadedAvatar(requestId)} />
+        )}
+      </> : installSummary ? <Text style={styles.body}>{presentation.description?.split('\n', 1)[0]}</Text> : isMcpUrl ? (!companion && presentation.description ? <Text style={styles.body}>{presentation.description}</Text> : null) : <PermissionEvidence
         input={displayRequest.input}
         armed={armedDecision === 'allow-once' || armedDecision === 'always-allow'}
         presentation={presentation}
         riskWarningText={permissionState.riskWarningText}
         touchLayout={touchLayout}
       />}
+      {!isPluginInstall && permissionState.canShowAlwaysAllow && presentation.sessionAllowScope ? (
+        <Text style={styles.body} testID="interaction.permission.sessionAllowScope">
+          {t('interaction.permission.sessionAllowScope', { scope: presentation.sessionAllowScope.join(t('interaction.permission.sessionAllowScopeSeparator')) })}
+        </Text>
+      ) : null}
       {installRepository ? <Text style={styles.body} testID="interaction.permission.installRepository">{installRepository}</Text> : null}
       {isPluginInstall && installInput?.originSourceChanged === true
         && (installInput.origin === 'market' || installInput.origin === 'custom-market') ? (
@@ -1171,9 +1214,18 @@ function PermissionEvidence({
   const { colors } = useTheme();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const fields = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
-  const facts = Object.entries(fields).filter((entry): entry is [string, string] =>
-    typeof entry[1] === 'string' && ['path', 'file_path', 'url', 'command', 'ghost_id', 'tool'].includes(entry[0]));
-  const fullDetails = Object.keys(fields).length ? JSON.stringify(fields, null, 2) : presentation.code;
+  const facts = useMemo(() => Object.entries(fields).filter((entry): entry is [string, string] =>
+    typeof entry[1] === 'string' && ['path', 'file_path', 'url', 'command', 'ghost_id', 'tool'].includes(entry[0])), [input]);
+  const fullDetails = useMemo(() => {
+    if (!Object.keys(fields).length) return presentation.code;
+    const action = describePermissionAction(presentation.toolName, fields as Record<string, unknown>);
+    if (!action.files) return JSON.stringify(fields, null, 2);
+    const others = action.patch ? [] : Object.entries(fields).filter(([key, value]) => key !== 'changes' && value !== null);
+    return [
+      permissionPreviewText(action, { maxLength: Number.POSITIVE_INFINITY, localizer: mobilePresentationLocalizer }),
+      ...(others.length ? [JSON.stringify(Object.fromEntries(others), null, 2)] : []),
+    ].join('\n\n');
+  }, [input, presentation.code, presentation.toolName]);
   if (companion) {
     const primaryKey = ['command', 'url', 'file_path', 'path'].find((key) => facts.some(([name]) => name === key));
     const primary = facts.find(([name]) => name === primaryKey)?.[1] ?? null;
@@ -1377,6 +1429,13 @@ function AskUserQuestionForm({
   }, mobilePresentationLocalizer), [currentIndex, i18nInstance.language, questions]);
   const current = presentation.current;
   const isWithdrawn = typeof item.request.withdrawalReason === 'string';
+  const allowCombinedSingleAnswer = !isWithdrawn;
+  const restoreSelection = useCallback((question: AskQuestion, answer: string | undefined) => {
+    const options = isWithdrawn ? [] : askQuestionOptions(question);
+    return selectionFromAnswer({ ...question, options }, answer, {
+      allowSingleSelectSupplement: allowCombinedSingleAnswer && !question.answerConstraints,
+    });
+  }, [allowCombinedSingleAnswer, isWithdrawn]);
   const freeTextOnly = !!current && (isWithdrawn || askQuestionOptions(current).length === 0);
   const reportTrailingInset = useContext(PendingAnswerTrailingInsetContext);
   const answerLayoutRef = useRef({ cardHeight: 0, composerBottom: 0 });
@@ -1413,15 +1472,12 @@ function AskUserQuestionForm({
   useEffect(() => {
     if (!current || syncedIndexRef.current === currentIndex) return;
     syncedIndexRef.current = currentIndex;
-    const next = selectionFromAnswer(
-      { ...current, options: askQuestionOptions(current) },
-      answers[answerKey(current)],
-    );
+    const next = restoreSelection(current, answers[answerKey(current)]);
     setSelectedLabels(next.selectedLabels);
     setCustomInput(next.customInput);
     selectionRef.current = { start: next.customInput.length, end: next.customInput.length };
     setShowCustomInput(next.showCustomInput);
-  }, [answers, current, currentIndex]);
+  }, [answers, current, currentIndex, restoreSelection]);
 
   useEffect(() => {
     if (!requestId || draftCompletedRef.current) return;
@@ -1467,13 +1523,20 @@ function AskUserQuestionForm({
   const options = isWithdrawn ? [] : askQuestionOptions(current);
   optionsLengthRef.current = options.length;
   const isMulti = !isWithdrawn && current.multiSelect === true;
+  const canCombineSingleAnswer = allowCombinedSingleAnswer && !isMulti && options.length > 0 && !current.answerConstraints;
   const currentAnswerKey = answerKey(current);
   const existingAnswer = answers[currentAnswerKey];
   const trimmedCustomInput = customInput.trim();
   const customModeActive = showCustomInput || options.length === 0;
   const canSubmitMulti = selectedLabels.size > 0 || trimmedCustomInput.length > 0;
-  const singleAnswer = customModeActive ? trimmedCustomInput : existingAnswer;
-  const canSubmitSingle = !isMulti && (singleAnswer ?? '').trim().length > 0;
+  const selectedOption = canCombineSingleAnswer
+    ? options.find((option) => selectedLabels.has(option.label))?.label ?? ''
+    : '';
+  const singleAnswerForText = (text: string) => {
+    if (canCombineSingleAnswer) return encodeSingleSelectAnswer(selectedOption, text.trim());
+    return customModeActive ? text.trim() : existingAnswer ?? '';
+  };
+  const canSubmitSingle = !isMulti && singleAnswerForText(customInput).trim().length > 0;
   const optionsCaption = options.length > 0
     ? t('interaction.panel.askOptionCount', { count: options.length })
     : t('interaction.panel.askFreeInput');
@@ -1518,7 +1581,7 @@ function AskUserQuestionForm({
       options.some((option) => selectedLabels.has(option.label)) || customInput.trim().length > 0;
     const draftAnswer = isMulti
       ? (hasMultiSelection ? encodeMultiSelectAnswer(options, selectedLabels, customInput) : '')
-      : customModeActive ? customInput.trim() : (existingAnswer ?? '');
+      : singleAnswerForText(customInput);
     setValidationError(null);
     const prevAnswer = answers[currentAnswerKey];
     const wasSkipped = skippedKeys.has(currentAnswerKey);
@@ -1599,10 +1662,7 @@ function AskUserQuestionForm({
           if (nextSkipped.has(otherKey)) continue;
           const otherErr = askAnswerError(otherQ, nextAnswers[otherKey] ?? '');
           if (otherErr) {
-            const targetSelection = selectionFromAnswer(
-              { ...otherQ, options: askQuestionOptions(otherQ) },
-              nextAnswers[otherKey],
-            );
+            const targetSelection = restoreSelection(otherQ, nextAnswers[otherKey]);
             setSelectedLabels(targetSelection.selectedLabels);
             setCustomInput(targetSelection.customInput);
             setShowCustomInput(targetSelection.showCustomInput);
@@ -1613,7 +1673,7 @@ function AskUserQuestionForm({
         }
       }
       draftCompletedRef.current = !item.retainedDraft;
-      const finalSelection = selectionFromAnswer({ ...current, options }, isExplicitSkip ? '' : answer);
+      const finalSelection = restoreSelection(current, isExplicitSkip ? '' : answer);
       saveAskUserDraft(requestId, {
         answers: nextAnswers, currentIndex,
         customInput: finalSelection.customInput,
@@ -1632,10 +1692,7 @@ function AskUserQuestionForm({
     } else {
       const nextQuestion = questions[nextIndex];
       if (nextQuestion) {
-        const nextSelection = selectionFromAnswer(
-          { ...nextQuestion, options: askQuestionOptions(nextQuestion) },
-          nextAnswers[answerKey(nextQuestion)],
-        );
+        const nextSelection = restoreSelection(nextQuestion, nextAnswers[answerKey(nextQuestion)]);
         setSelectedLabels(nextSelection.selectedLabels);
         setCustomInput(nextSelection.customInput);
         setShowCustomInput(nextSelection.showCustomInput);
@@ -1664,7 +1721,13 @@ function AskUserQuestionForm({
     const answer = choices[matches[0]]?.label ?? (ordinalIndex !== null ? choices[ordinalIndex - 1]?.label : undefined);
     if (answer) {
       onStartAnswer();
-      advance(isMulti ? encodeMultiSelectAnswer(choices, new Set([...selectedLabels, answer]), customInput) : answer);
+      advance(
+        isMulti
+          ? encodeMultiSelectAnswer(choices, new Set([...selectedLabels, answer]), customInput)
+          : canCombineSingleAnswer
+            ? encodeSingleSelectAnswer(answer, customInput.trim())
+            : answer,
+      );
     }
   };
   useEffect(() => {
@@ -1708,8 +1771,8 @@ function AskUserQuestionForm({
         Keyboard.dismiss();
         advance(encodeMultiSelectAnswer(options, selectedLabels, text));
       } else {
-        const answer = customModeActive ? text.trim() : existingAnswer;
-        if (answer?.trim()) {
+        const answer = singleAnswerForText(text);
+        if (answer.trim()) {
           Keyboard.dismiss();
           advance(answer);
         }
@@ -1724,6 +1787,11 @@ function AskUserQuestionForm({
     Keyboard.dismiss();
     playHaptic('selection');
     onStartAnswer();
+    if (canCombineSingleAnswer) {
+      clearCurrentAnswer();
+      setSelectedLabels((prev) => prev.has(label) ? new Set() : new Set([label]));
+      return;
+    }
     if (!isMulti) {
       setShowCustomInput(false);
       setCustomInput('');
@@ -1857,7 +1925,7 @@ function AskUserQuestionForm({
           {options.map((option, index) => {
             const { displayLabel, recommended } = parseRecommendedOptionLabel(option.label, option.recommended);
             const spokenLabel = recommended ? t('interaction.panel.recommendedOption', { label: displayLabel }) : displayLabel;
-            const selected = isMulti
+            const selected = isMulti || canCombineSingleAnswer
               ? selectedLabels.has(option.label)
               : existingAnswer === option.label;
             const optionPreview = option.preview?.trim() ? option.preview : undefined;
@@ -1947,7 +2015,7 @@ function AskUserQuestionForm({
                 accessibilityLabel={t('interaction.panel.customAnswerPlaceholder')}
                 disabled={busy || voiceLocked}
                 onPress={() => {
-                  if (!isMulti) {
+                  if (!isMulti && !canCombineSingleAnswer) {
                     clearCurrentAnswer();
                     setSelectedLabels(new Set());
                   }

@@ -1,3 +1,4 @@
+import { offersFastMode } from '@cindy/maker-shared/agent-capabilities';
 import { randomUUID } from 'node:crypto';
 import {
   connectedProvidersForAgent,
@@ -25,7 +26,9 @@ import {
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   isPluginEngineEffort,
+  pluginEngineHostProviderIdFromProviderId,
   pluginEngineKeyFromProviderId,
+  resolveHostRoutedPluginProviderModel,
   type PluginEngineView,
 } from '../../shared/pluginEngines.js';
 import { GHOST_REMOTE_AGENT_MODELS } from './ghostAgentModels.js';
@@ -53,12 +56,13 @@ export function getPluginModelPickerAgents(): readonly string[] {
   return agentProvider();
 }
 
-let pluginEnginesProvider: () => readonly PluginEngineView[] = () => [];
-export function setPluginModelPickerPluginEnginesProvider(provider: () => readonly PluginEngineView[]): void {
+type PluginEngineReader = (providerId?: string, model?: string) => Promise<readonly PluginEngineView[]>;
+let pluginEnginesProvider: PluginEngineReader = async () => [];
+export function setPluginModelPickerPluginEnginesProvider(provider: PluginEngineReader): void {
   pluginEnginesProvider = provider;
 }
-export function getPluginModelPickerPluginEngines(): readonly PluginEngineView[] {
-  return pluginEnginesProvider();
+export function getPluginModelPickerPluginEngines(providerId?: string, model?: string): Promise<readonly PluginEngineView[]> {
+  return pluginEnginesProvider(providerId, model);
 }
 
 export function chooseModelPickerWindow<W>(
@@ -108,14 +112,24 @@ export interface PluginModelPickerTarget {
 export function isPluginEngineModelRouteAvailable(
   route: PluginModelPickerRoute,
   engines: readonly PluginEngineView[],
+  views?: readonly ProviderView[],
 ): boolean {
-  if (route.agentKind !== 'acp' || route.fastMode !== false) return false;
+  if (route.agentKind !== 'acp') return false;
   const key = pluginEngineKeyFromProviderId(route.providerId);
   if (!key) return false;
   const engine = engines.find((item) => item.key === key || item.providerId === route.providerId);
   if (!engine || engine.suspended || engine.availability.state === 'unavailable') return false;
   const model = route.model.trim();
   if (!model) return false;
+  const hostProviderId = pluginEngineHostProviderIdFromProviderId(route.providerId);
+  if (hostProviderId) {
+    if (route.fastMode || route.agentDeviceId || engine.accountProviderOf || engine.key.includes('~')) return false;
+    const view = views?.find((item) => item.id === hostProviderId);
+    if (!view) return false;
+    const resolved = resolveHostRoutedPluginProviderModel(engine, view, model);
+    if (!resolved) return false;
+    return !route.effort || (isPluginEngineEffort(route.effort) && resolved.efforts.includes(route.effort));
+  }
   if (engine.disabledModels?.some((item) => item.id === model)) return false;
   if (model === PLUGIN_ENGINE_DEFAULT_MODEL) {
     if (engine.defaultModelAllowed === false) return false;
@@ -126,7 +140,7 @@ export function isPluginEngineModelRouteAvailable(
     const offered = engine.models.find((item) => item.id === model)?.efforts ?? [];
     if (!isPluginEngineEffort(route.effort) || !offered.includes(route.effort)) return false;
   }
-  return true;
+  return !route.fastMode || offersFastMode(engine.models.find((item) => item.id === model)?.speeds, route.fastMode);
 }
 
 export function isPluginModelPickerRouteAvailable(
@@ -136,7 +150,7 @@ export function isPluginModelPickerRouteAvailable(
   pluginEngines?: readonly PluginEngineView[],
 ): boolean {
   if (route.agentKind === 'acp') {
-    return isPluginEngineModelRouteAvailable(route, pluginEngines ?? []);
+    return isPluginEngineModelRouteAvailable(route, pluginEngines ?? [], views);
   }
   const agent = route.agentKind === 'cc' ? 'claude-code' : route.agentKind;
   if (!agents.includes(agent)) return false;
@@ -159,7 +173,7 @@ export async function isGhostCardModelRouteAvailable(
   sources: {
     localViews(): Promise<ProviderView[]>;
     localAgents(): readonly string[];
-    localPluginEngines?: () => readonly PluginEngineView[];
+    localPluginEngines?: PluginEngineReader;
     locations?: (() => Promise<{ locations: readonly { agentDeviceId: string }[] }>) | null;
     remoteViews?: ((agentDeviceId: string) => Promise<ProviderView[]>) | null;
     remotePluginEngines?: ((agentDeviceId: string) => Promise<readonly PluginEngineView[]>) | null;
@@ -167,9 +181,13 @@ export async function isGhostCardModelRouteAvailable(
 ): Promise<boolean> {
   const { agentDeviceId, ...base } = route;
   if (base.agentKind === 'acp') {
+    const isHostRouted = !!pluginEngineHostProviderIdFromProviderId(base.providerId);
     if (!agentDeviceId) {
-      return isPluginEngineModelRouteAvailable(base, sources.localPluginEngines?.() ?? []);
+      const engines = await sources.localPluginEngines?.(base.providerId, base.model) ?? [];
+      const views = isHostRouted ? await sources.localViews() : undefined;
+      return isPluginEngineModelRouteAvailable(base, engines, views);
     }
+    if (isHostRouted) return false;
     if (!sources.locations || !sources.remotePluginEngines) return false;
     const { locations } = await sources.locations();
     if (!locations.some((location) => location.agentDeviceId === agentDeviceId)) return false;

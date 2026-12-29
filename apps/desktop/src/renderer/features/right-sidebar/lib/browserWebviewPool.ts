@@ -1,6 +1,7 @@
 import type { WebviewTag } from 'electron';
 
 import { BROWSER_PARTITION } from './browserPartition';
+import { releaseBrowserAudio } from './browserWebviewAudio';
 
 export type BrowserWebviewGuestFailure =
   | { kind: 'render-process-gone'; reason: string }
@@ -202,6 +203,7 @@ class BrowserWebviewPoolImpl {
       this.lifecycleCleanups.delete(tabId);
     }
     e.activeOwner = null;
+    releaseBrowserAudio(e.webview);
     e.wrapper.remove();
     this.entries.delete(tabId);
     if (this.pinned.delete(tabId)) {

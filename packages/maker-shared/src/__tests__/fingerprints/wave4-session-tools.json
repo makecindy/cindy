@@ -1,4 +1,6 @@
 {
+  "maker:apply-new-maker-worktree-branch-pref": "20ecd5a881d27d7b",
+  "maker:get-session-tree": "7e66c75f43b0c394",
   "maker:help:ask": "85bd2efc1a34ce61",
   "maker:help:feedback:create": "31fc881732f12dc6",
   "maker:issues:list-mine": "7186f5d012607c88",
@@ -7,6 +9,8 @@
   "maker:project-automation:reconcile": "2894da1fa9f67899",
   "maker:project-automation:remove-schedule": "1da709fad4b9e05b",
   "maker:project-automation:upsert-schedule": "dcaab0c7c971d2a2",
+  "maker:rewind:preview": "59ddd60759209d0b",
+  "maker:set-writable-dirs": "92c15ce108123486",
   "worktree:checkout": "32a6aad378c813da",
   "worktree:sync-branch": "5e40487e8030d53a"
 }

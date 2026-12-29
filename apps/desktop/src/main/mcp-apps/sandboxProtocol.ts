@@ -1,3 +1,4 @@
+import { onWebContentsEvent } from '../webContentsEventHubCore.js';
 import { assetPrefix, type createPluginAssets } from './pluginAssets.js';
 import { McpAppWindowLimitError } from '@cindy/maker-shared/mcp-app-controller';
 import { withHostAppSdk } from '@cindy/maker-shared/mcp-app-sdk';
@@ -28,6 +29,8 @@ const headEndMarker = `<!--cindy-mcp-app-theme-${randomUUID()}-->`;
 const frameHeader = 'X-Cindy-Mcp-App-Frame';
 let fileReader: ((id: string, token: string, request: Request) => Promise<Response>) | undefined;
 export function setMcpAppFileReader(read: typeof fileReader): void { fileReader = read; }
+let readOwner = (): object | null => getCurrentDbClientSnapshot() ?? null;
+export function setMcpAppDocumentOwner(read: () => object | null): void { readOwner = read; }
 let callerCleanup: ((caller: string) => Promise<void>) | undefined;
 export function setMcpAppCallerCleanup(cleanup?: (caller: string) => Promise<void>): void {
   callerCleanup = cleanup;
@@ -43,6 +46,8 @@ interface DisplayMount {
   sandboxFrame?: WebFrameMain;
   frameTreeNodeId?: number;
   sandboxCommitted?: boolean;
+  resourceFrame?: { sandbox: WebFrameMain; frameTreeNodeId: number };
+  resourceLost?: true;
   onLost?: McpAppDisplayOptions['onLost'];
 }
 interface AppDocumentEntry {
@@ -82,7 +87,7 @@ function hashSdkAsset(sdk: NonNullable<McpAppDocument['sdk']>): string {
   return value;
 }
 function preparedAppHtml(document: McpAppDocument): string {
-  const owner = getCurrentDbClientSnapshot();
+  const owner = readOwner();
   const addons = document.sdk?.addons?.['cindy/view-state'];
   const composer = document.sdk?.addons?.['cindy/composer-attachment'];
   const key = `${hashText(document.html)}:${document.sdk ? hashSdkAsset(document.sdk) : 'none'}`;
@@ -181,11 +186,11 @@ export function supplyMcpAppDocument(
   const display = createDisplayMount(document.viewId, caller, displayOptions);
   documents.set(document.viewId, {
     html: withMcpAppTheme(preparedAppHtml(document), hostContext ?? {}, document.readyWhen === 'document-load', reportInteraction),
-    assets, remotePackage, fileKey: randomUUID(), document, owner: getCurrentDbClientSnapshot(), caller, display, dispose,
+    assets, remotePackage, fileKey: randomUUID(), document, owner: readOwner(), caller, display, dispose,
     bridge: invoke ? { key: randomUUID(), invoke } : undefined,
   });
 }
-export function notifyMcpAppSandboxFailed(frame: WebFrameMain | undefined, reason?: 'MCP_PLUGIN_UNAVAILABLE'): void {
+export function notifyMcpAppSandboxFailed(frame: WebFrameMain | undefined, reason?: 'MCP_PLUGIN_UNAVAILABLE' | 'MCP_APP_RESOURCE_NAVIGATION_FAILED'): void {
   try {
     const failure = { jsonrpc: '2.0', method: 'ui/notifications/sandbox-failed', params: reason ? { code: reason } : undefined };
     void frame?.executeJavaScript?.(`window.parent.postMessage(${JSON.stringify(failure)}, '*')`).catch(() => {});
@@ -209,9 +214,10 @@ export function clearMcpAppDocuments(): void {
 export function mountRemoteAppDocument(
   input: unknown, caller: string, invoke?: InvokeMcpAppFrame, dispose?: () => void,
   hostContext?: McpAppThemeContext, assets?: ReturnType<typeof createPluginAssets>, displayOptions?: McpAppDisplayOptions,
+  files?: true, reportInteraction = false,
 ): string {
   const document = input as McpAppDocument;
-  if (!getCurrentDbClientSnapshot()) throw new Error('MCP_APP_OWNER_UNAVAILABLE');
+  if (!readOwner()) throw new Error('MCP_APP_OWNER_UNAVAILABLE');
   if (
     !document ||
     typeof document.html !== 'string' ||
@@ -222,8 +228,8 @@ export function mountRemoteAppDocument(
     throw new McpAppWindowLimitError('document');
   const policy = appCsp({ csp: document.policy });
   const id = randomUUID();
-  const csp = assets ? policy.header.replace(/connect-src [^;]*/, match => match.replace("'none'", '').concat(" 'self'")) : policy.header;
-  supplyMcpAppDocument({ ...document, viewId: id, csp, policy: policy.csp }, caller, invoke, dispose, hostContext, assets, false, assets ? true : undefined, displayOptions);
+  const csp = assets || files ? policy.header.replace(/connect-src [^;]*/, match => match.replace("'none'", '').concat(" 'self'")) : policy.header;
+  supplyMcpAppDocument({ ...document, viewId: id, csp, policy: policy.csp }, caller, invoke, dispose, hostContext, assets, reportInteraction, assets ? true : undefined, displayOptions);
   return id;
 }
 export function unmountRemoteAppDocument(id: string, caller: string): void {
@@ -232,7 +238,7 @@ export function unmountRemoteAppDocument(id: string, caller: string): void {
 }
 export function assertMcpAppDocumentCaller(id: string, caller: string): void {
   const entry = documents.get(id);
-  if (!entry || entry.owner !== getCurrentDbClientSnapshot() || entry.caller !== caller)
+  if (!entry || entry.owner !== readOwner() || entry.caller !== caller)
     throw new Error('MCP_APP_VIEW_UNAVAILABLE');
 }
 function isSandboxFrameUrl(url: string | undefined, id: string): boolean {
@@ -247,7 +253,7 @@ function isCurrentSandboxFrame(frame: WebFrameMain | undefined, id: string): boo
   }
 }
 function currentMount(id: string, entry: AppDocumentEntry): boolean {
-  return documents.get(id) === entry && entry.owner === getCurrentDbClientSnapshot();
+  return documents.get(id) === entry && entry.owner === readOwner();
 }
 export function assertMcpAppCarrierLive(carrier: NonNullable<McpAppDisplayOptions['carrier']>): void {
   try {
@@ -275,7 +281,7 @@ export function registerMcpAppProtocol(): void {
         const frame = details.frame;
         try {
           const frameUrl = isAsset ? frame?.url.split('#', 1)[0] : frame?.url;
-          if (!entry || !frame || frame.detached || entry.owner !== getCurrentDbClientSnapshot() ||
+          if (!entry || !frame || frame.detached || entry.owner !== readOwner() ||
               !isDisplayContents(entry.display, details.webContentsId) ||
               (entry.display.carrier && frame.parent !== entry.display.carrier.frame) ||
               (entry.remotePackage && !isCurrentSandboxFrame(frame.parent ?? undefined, id)) ||
@@ -293,7 +299,7 @@ export function registerMcpAppProtocol(): void {
       const entry = documents.get(url.hostname);
       const frame = details.frame;
       if (details.method !== 'POST' || !entry?.bridge || !frame ||
-        entry.owner !== getCurrentDbClientSnapshot() ||
+        entry.owner !== readOwner() ||
         !isDisplayContents(entry.display, details.webContentsId) ||
         !isCurrentSandboxFrame(frame, url.hostname) ||
         (entry.display.carrier && frame !== entry.display.carrier.frame) ||
@@ -327,13 +333,30 @@ export function registerMcpAppProtocol(): void {
         if (entry.display?.carrier?.contents === contents) loseMcpAppDisplay(id, entry);
       }
     };
-    contents.on('destroyed', releaseContents);
-    contents.on('render-process-gone', releaseContents);
-    contents.on('did-frame-navigate', (_event, url, _code, _status, isMainFrame, processId, routingId) => {
+    onWebContentsEvent(contents, 'destroyed', releaseContents);
+    onWebContentsEvent(contents, 'render-process-gone', releaseContents);
+    const resourceMount = (frame: WebFrameMain | undefined) => {
+      const sandbox = frame?.parent;
+      if (!frame || frame.detached || !sandbox || !sandbox.url.startsWith('cindy-mcp-app:')) return;
+      const id = new URL(sandbox.url).hostname;
+      const entry = documents.get(id);
+      const display = entry?.display;
+      if (!entry?.bridge || !currentMount(id, entry) || !isDisplayContents(display, contents.id) ||
+          !isCurrentSandboxFrame(sandbox, id) ||
+          (display.carrier && sandbox !== display.carrier.frame) ||
+          (display.sandboxFrame && sandbox !== display.sandboxFrame)) return;
+      return { display, sandbox };
+    };
+    onWebContentsEvent(contents, 'did-frame-navigate', (_event, url, _code, _status, isMainFrame, processId, routingId) => {
       if (isMainFrame) releaseCaller();
       try {
         const frame = webFrameMain.fromId(processId, routingId);
         const frameTreeNodeId = frame?.frameTreeNodeId;
+        if (!isMainFrame && frameTreeNodeId !== undefined) {
+          const resource = resourceMount(frame);
+          if (resource && !resource.display.resourceLost && isMcpAppFrameNavigationAllowed(resource.sandbox.url, url))
+            resource.display.resourceFrame = { sandbox: resource.sandbox, frameTreeNodeId };
+        }
         for (const [id, entry] of documents) {
           const display = entry.display;
           if (!display || display.contentsId !== contents.id) continue;
@@ -347,6 +370,22 @@ export function registerMcpAppProtocol(): void {
         }
       } catch (error) { if (!isDisposedFrameError(error)) throw error; }
     });
+    const resourceLoadFailed = (_event: Electron.Event, _code: number, description: string, url: string,
+      isMainFrame: boolean, processId: number, routingId: number) => {
+      if (isMainFrame || description !== 'ERR_BLOCKED_BY_CSP') return;
+      try {
+        const frame = webFrameMain.fromId(processId, routingId);
+        const resource = resourceMount(frame);
+        const bound = resource?.display.resourceFrame;
+        if (!frame || !resource || !bound || resource.display.resourceLost || bound.sandbox !== resource.sandbox ||
+            bound.frameTreeNodeId !== frame.frameTreeNodeId || frame.url !== url ||
+            isMcpAppFrameNavigationAllowed(resource.sandbox.url, url)) return;
+        resource.display.resourceLost = true;
+        notifyMcpAppSandboxFailed(resource.sandbox, 'MCP_APP_RESOURCE_NAVIGATION_FAILED');
+      } catch (error) { if (!isDisposedFrameError(error)) throw error; }
+    };
+    onWebContentsEvent(contents, 'did-fail-provisional-load', resourceLoadFailed);
+    onWebContentsEvent(contents, 'did-fail-load', resourceLoadFailed);
     contents.on('before-input-event', (event, input) => {
       if (
         input.type !== 'keyDown' ||
@@ -365,7 +404,7 @@ export function registerMcpAppProtocol(): void {
           const url = new URL(frame.url);
           if (url.pathname !== '/sandbox' || url.hostname.endsWith('-view')) continue;
           const entry = documents.get(url.hostname);
-          if (!entry || entry.owner !== getCurrentDbClientSnapshot() ||
+          if (!entry || entry.owner !== readOwner() ||
               !isDisplayContents(entry.display, contents.id) ||
               (entry.display.carrier && entry.display.carrier.frame !== frame) ||
               (entry.display.sandboxFrame && entry.display.sandboxFrame !== frame)) return;
@@ -389,7 +428,7 @@ export function registerMcpAppProtocol(): void {
           const entry = documents.get(url.hostname.slice(0, -5));
           if (!url.hostname.endsWith('-view') || url.pathname !== (entry?.assets?.entryPath ?? '/resource')) continue;
           nestedDomains =
-            entry?.owner === getCurrentDbClientSnapshot()
+            entry?.owner === readOwner()
               ? (entry.document.policy?.frameDomains ?? [])
               : [];
           break;
@@ -407,7 +446,7 @@ export function registerMcpAppProtocol(): void {
     const id = url.hostname.replace(/-view$/, '');
     const entry = documents.get(id);
     const doc = entry?.document;
-    if (!doc || entry?.owner !== getCurrentDbClientSnapshot())
+    if (!doc || entry?.owner !== readOwner())
       return new Response(null, { status: 404 });
     if (url.hostname === `${id}-view` && url.pathname === HOST_APP_SDK_PATH &&
         request.method === 'GET' && !url.search && !url.hash && doc.sdk) {
@@ -431,22 +470,29 @@ export function registerMcpAppProtocol(): void {
     }
     if (url.pathname === '/bridge' && url.hostname === id) {
       const bridge = entry.bridge;
-      const frame = entry.display?.sandboxFrame;
+      const display = entry.display;
+      const frame = display?.sandboxFrame;
       const displayCurrent = () => currentMount(id, entry) &&
-        entry.display?.sandboxFrame === frame && isCurrentSandboxFrame(frame, id) &&
-        !entry.display?.carrier?.contents.isDestroyed();
+        display?.sandboxFrame === frame && isCurrentSandboxFrame(frame, id) &&
+        !display?.carrier?.contents.isDestroyed();
+      const navigationFailed = () => Response.json({ code: 'MCP_APP_RESOURCE_NAVIGATION_FAILED' }, { status: 410 });
       if (request.method !== 'POST' || !bridge ||
         request.headers.get(frameHeader) !== bridge.key || !displayCurrent())
         return new Response(null, { status: 403 });
       try {
+        if (display?.resourceLost) return navigationFailed();
         const text = await readBridgeBody(request);
         if (!displayCurrent()) return new Response(null, { status: 403 });
+        if (display?.resourceLost) return navigationFailed();
         const result = await bridge.invoke(JSON.parse(text), () => {
           if (!displayCurrent()) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
+          if (display?.resourceLost) throw new Error('MCP_APP_RESOURCE_NAVIGATION_FAILED');
         });
-        return displayCurrent() ? Response.json(result, { headers: { 'Cache-Control': 'no-store' } })
-          : new Response(null, { status: 403 });
+        if (!displayCurrent()) return new Response(null, { status: 403 });
+        if (display?.resourceLost) return navigationFailed();
+        return Response.json(result, { headers: { 'Cache-Control': 'no-store' } });
       } catch (error) {
+        if (display?.resourceLost && displayCurrent()) return navigationFailed();
         const code = error instanceof Error ? (extractIpcError(error)?.message ?? error.message) : undefined;
         if (code === 'MCP_PLUGIN_UNAVAILABLE' || code === 'MCP_APP_SERVER_CHANGED')
           return Response.json({ code }, { status: 410 });

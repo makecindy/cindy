@@ -5,6 +5,7 @@ import { alignMxgraphWithGate } from '@/lib/hiddenAnimationGate';
 import { createLogger } from '@/lib/logger';
 
 import viewerUrl from '@/vendor/drawio/viewer-static.min.js?url';
+import { restrictDrawioLinks } from './drawioLinkPolicy';
 import { UnrenderablePlaceholder } from './UnrenderablePlaceholder';
 
 const log = createLogger('DrawioPreview');
@@ -17,6 +18,7 @@ interface DrawioGraphViewer {
 declare global {
   interface Window {
     GraphViewer?: DrawioGraphViewer;
+    DOM_PURIFY_CONFIG?: Record<string, unknown>;
   }
 }
 
@@ -31,6 +33,7 @@ function loadViewerOnce(): Promise<DrawioGraphViewer> {
     script.async = true;
     script.onload = () => {
       if (window.GraphViewer) {
+        restrictDrawioLinks(window);
         resolve(window.GraphViewer);
       } else {
         viewerLoadPromise = null;

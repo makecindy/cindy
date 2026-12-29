@@ -797,4 +797,170 @@ describe('PR status synchronization, push updates and periodic refresh clock', (
     resetMobilePrPushOwnerFence('mac');
     expect(acceptMobilePrPushOwnerStamp('mac', { dataOwnerId: 'u1', ownerGeneration: 1 }, 'u1')).toBe(true);
   });
+
+  it('bounds truncated fallback reads, skips hidden rows and reuses only the size hint across relinks', async () => {
+    const batch = Array.from({ length: 2_000 }, () => ref);
+    let visible = true;
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    const remote = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === 'git-context:pr-refs:list-all') return batch;
+      await wait;
+      return [];
+    });
+    const invoke = guardPrReads(remote as never, () => 'gen-big');
+    const read = (session: string, generation: string) => loadHomeSessionPr(
+      invoke, 'large-pc', session, null, false, false, false,
+      { batchGenerationKey: generation, shouldContinue: () => visible },
+    );
+    const requests = Array.from({ length: 17 }, (_, i) => read('s' + i, 'gen-big'));
+    await vi.waitFor(() => expect(remote.mock.calls.filter(([, c]) => c === REFS)).toHaveLength(2));
+    visible = false;
+    release();
+    await Promise.all(requests);
+    expect(remote.mock.calls.filter(([, c]) => c === REFS)).toHaveLength(2);
+    expect(requests[16].isCancelled()).toBe(true);
+    visible = true;
+    await read('s16', 'gen-reconnected');
+    expect(remote.mock.calls.filter(([, c]) => c === REFS)).toHaveLength(3);
+    expect(remote.mock.calls.filter(([, c]) => c === 'git-context:pr-refs:list-all')).toHaveLength(1);
+  });
+
+  it('caches truncated list-all responses past 10s so large hosts do not re-download 2000 rows every 10s', async () => {
+    vi.useFakeTimers();
+    try {
+      const truncatedBatch = Array.from({ length: 2_000 }, (_, i) => ({
+        ...ref,
+        id: `other-${i}`,
+        sessionId: `other-${i}`,
+        prNumber: i + 100,
+        lastSeenAt: 1,
+      }));
+      const remote = vi.fn(async (_deviceId: string, channel: string) => {
+        if (channel === 'git-context:pr-refs:list-all') return truncatedBatch;
+        if (channel === REFS) return [];
+        return [];
+      });
+      const invoke = guardPrReads(remote as never, () => 'gen-trunc-ttl');
+      await loadHomeSessionPr(invoke, 'big-mac-ttl', 's-1', null, false, false, false, { batchGenerationKey: 'gen-trunc-ttl' });
+      vi.advanceTimersByTime(60_000);
+      await loadHomeSessionPr(invoke, 'big-mac-ttl', 's-2', null, false, false, false, { batchGenerationKey: 'gen-trunc-ttl' });
+      expect(remote.mock.calls.filter(([, ch]) => ch === 'git-context:pr-refs:list-all')).toHaveLength(1);
+      expect(remote.mock.calls.filter(([, ch]) => ch === REFS)).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves PR status pushes and hydrated values when an in-flight Home PR refresh is cancelled', async () => {
+    const scope = '1';
+    const deviceId = 'mac-cancel';
+    const sessionId = 's-cancel';
+    const key = homeSessionPrCacheKey(scope, deviceId, sessionId, false);
+    const openStatus = {
+      ok: true as const,
+      owner: ref.owner,
+      repo: ref.repo,
+      prNumber: ref.prNumber,
+      status: 'open' as const,
+      title: 'PR 1',
+      htmlUrl: ref.url,
+      branch: 'main',
+      unresolvedCount: 1,
+      observedAt: 100,
+    };
+    const mergedStatus = {
+      ...openStatus,
+      status: 'merged' as const,
+      unresolvedCount: 0,
+      observedAt: 200,
+    };
+
+    refreshHomeSessionPr(
+      key,
+      async () => ({ ref: { ...ref, sessionId }, status: openStatus }),
+      { now: 1_000 },
+    );
+    await vi.waitFor(() => expect(readHomeSessionPr(key)?.status).toMatchObject({ status: 'open', observedAt: 100 }));
+
+    let releaseRefresh!: () => void;
+    let cancelled = false;
+    const waitRefresh = new Promise<void>((resolve) => { releaseRefresh = resolve; });
+    refreshHomeSessionPr(
+      key,
+      (previous) => Object.assign(
+        waitRefresh.then(() => previous),
+        {
+          cancel: () => {
+            cancelled = true;
+            releaseRefresh();
+          },
+          isCancelled: () => cancelled,
+        },
+      ),
+      { now: 10_000, bypassMinRefetch: true },
+    );
+
+    expect(applyHomeSessionPrStatus(scope, deviceId, mergedStatus)).toBe(true);
+    expect(readHomeSessionPr(key)?.status).toMatchObject({ status: 'merged', observedAt: 200 });
+
+    cancelled = true;
+    releaseRefresh();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(readHomeSessionPr(key)?.status).toMatchObject({ status: 'merged', observedAt: 200 });
+
+    let resumed = false;
+    refreshHomeSessionPr(
+      key,
+      async (previous) => {
+        resumed = true;
+        return previous;
+      },
+      { now: 11_000, eventful: true },
+    );
+    await vi.waitFor(() => expect(resumed).toBe(true));
+
+    const coldKey = homeSessionPrCacheKey(scope, deviceId, 's-cold-hydrate', false);
+    const hydratedValue: HomeSessionPrInfo = {
+      ref: { ...ref, id: 'pr-cold', sessionId: 's-cold-hydrate' },
+      status: openStatus,
+    };
+    const readStorage = vi.spyOn(AsyncStorage, 'getItem').mockResolvedValueOnce(JSON.stringify({
+      version: 1,
+      rows: [{ deviceId, sessionId: 's-cold-hydrate', related: false, value: hydratedValue }],
+    }));
+    try {
+      let releaseCold!: () => void;
+      let coldCancelled = false;
+      const waitCold = new Promise<void>((resolve) => { releaseCold = resolve; });
+      refreshHomeSessionPr(
+        coldKey,
+        (previous) => Object.assign(
+          waitCold.then(() => previous),
+          {
+            cancel: () => {
+              coldCancelled = true;
+              releaseCold();
+            },
+            isCancelled: () => coldCancelled,
+          },
+        ),
+        { now: 12_000 },
+      );
+
+      await hydrateHomeSessionPr(scope, 'user-hydrate');
+      expect(readHomeSessionPr(coldKey)?.ref.id).toBe('pr-cold');
+
+      coldCancelled = true;
+      releaseCold();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(readHomeSessionPr(coldKey)?.ref.id).toBe('pr-cold');
+    } finally {
+      readStorage.mockRestore();
+    }
+  });
 });

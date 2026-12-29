@@ -11,6 +11,7 @@ import { createMobileTailFollower } from '@/session/messageTailFollower';
 import { RichContentRuntime } from '@/session/richContentRuntime';
 import { mobileDebugEnabled, mobileDebugLog, setMobileDebugSink } from '@/debug/mobileDebugLog';
 import { createScrollDebugSampler } from '@/debug/scrollDebugSampler';
+import { spacing } from '@/theme/tokens';
 
 const source = ts.createSourceFile('MessageRenderer.tsx', readFileSync(
   resolve(process.cwd(), 'src/session/MessageRenderer.tsx'), 'utf8',
@@ -20,8 +21,8 @@ const renderer = source.statements.find((node): node is ts.FunctionDeclaration =
 ));
 const callbackNames = [
   'markProgrammaticScroll', 'clearProgrammaticScroll', 'markMobileMvcpSettle',
-  'isUserControllingScroll', 'revealPositionedHistory', 'getTailFollower', 'scrollToEndProgrammatically', 'runStickToLatestVerify',
-  'repinAfterViewportExpand', 'checkTurnTopAnchor', 'reconcileDisclosureViewportShrink', 'normalizeMessageScrollMetrics',
+  'isUserControllingScroll', 'revealPositionedHistory', 'getTailFollower', 'resumeDisclosureFollow', 'scrollToEndProgrammatically', 'runStickToLatestVerify',
+  'repinAfterViewportExpand', 'checkTurnTopAnchor', 'reconcileDisclosureViewportShrink', 'normalizeMessageScrollMetrics', 'holdForOpenDisclosure',
   'scrollToOffsetProgrammatically', 'scrollToIndexProgrammatically',
   'saveCurrentReadingPosition', 'refreshReadingPositionAfterResize', 'takeOverEntryPosition',
   'scrollToBottom', 'handleScroll', 'handleHistoryTouchStart', 'maybeTriggerHistoryTouch',
@@ -58,13 +59,16 @@ const visibilityCompiled = ts.transpileModule(`return (${visibilityCallback})();
 function harness(richContent: RichContentRuntime | null = new RichContentRuntime(), inspection?: ReturnType<typeof useProcessDisclosureViewport>) {
   const ref = <T>(current: T) => ({ current });
   const listContentLength = ref<number | undefined>(undefined);
+  const listScroll = ref<number | undefined>(undefined);
+  const nativeScrollTo = vi.fn();
+  const listData = [{ key: 'saved', type: 'message', message: { role: 'user', content: 'Question' } }];
   const state = {
-    onUserScrollBeginRef: ref<(() => void) | undefined>(undefined),
+    onUserScrollBeginRef: ref<(() => void) | undefined>(undefined), releaseYieldingHome: vi.fn(),
     historyActiveRef: ref(true),
     historyPositioningRef: ref(true),
     nearBottomRef: ref(true), readingOlderRef: ref(false),
     focusedItemKeyRef: ref<string | null>(null),
-    disclosureResizePendingRef: ref(new Map<string, boolean>()),
+    disclosureResizePendingRef: ref(new Map<string, { row: string; step: 'opening' | 'open' | 'closed' }>()),
     disclosureFollowSuspendedRef: ref(false),
     disclosureViewportRef: ref<scrollModel.MessageScrollMetrics | null>(null),
     inlineEditorCountRef: ref(0),
@@ -76,9 +80,12 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     programmaticScrollGenerationRef: ref(0), programmaticScrollTimerRef: ref<unknown>(null),
     programmaticScrollInFlightRef: ref(false), programmaticAnimatedScrollInFlightRef: ref(false),
     programmaticScrollSettleAtRef: ref(0), mvcpSettleAtRef: ref(0),
+    legendListScrollPendingRef: ref(false),
+    historyPrependNativeMvcpDisabledRef: ref(false),
     tailFollowerRef: ref(null),
     initialAnchorDoneRef: ref(true),
-    reopeningAnchorRef: ref<{ anchor: { key: string; viewportOffset: number }; expires: number; corrections: number } | null>(null),
+    reopeningAnchorRef: ref<{ anchor: { key: string; viewportOffset: number }; expires: number; corrections: number; source?: 'turn-top' } | null>(null),
+    loadNewerNearEnd: vi.fn(), requestLoadNewer: vi.fn(), loadingNewerRef: { current: false }, lastLoadNewerKeyRef: { current: null }, detachedReadingRef: { current: false }, detachedReading: false, previousWindowDetachedRef: { current: false },
     reopeningFrameRef: ref<number | null>(null),
     readingPositionActiveRef: ref(() => true),
     initialRevealAnimationRef: ref<{ stop: () => void } | null>({ stop: vi.fn() }),
@@ -88,7 +95,7 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     messageListVisibility: { viewportChanged() {} },
     shareSelectionActiveRef: ref(false),
     itemsForStructureRef: ref([]),
-    entryBookmarkRef: ref(null),
+    entryBookmarkRef: ref(null), companionEntryReleasedRef: ref(false),
     readingTailRef: ref<{ clientId: string } | undefined>(undefined),
     scrollMetricsRef: ref({ contentHeight: 2000, offsetY: 1200, viewportHeight: 800 }),
   };
@@ -111,12 +118,15 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     getCurrentHistoryTopOffsetAdjustment: vi.fn(() => 0),
     resolveMobileMessageHistoryAnchorOffset: vi.fn(() => 600),
     ...scrollModel, ...state, createMobileTailFollower, mobileDebugEnabled, mobileDebugLog,
+    Platform: { OS: 'android' }, spacing,
+    CANCEL_LEGEND_LIST_SCROLL_SENTINEL: {},
     sampleScrollDebug: createScrollDebugSampler(),
     initialRevealProgress: { setValue: vi.fn() }, setListRevealed: vi.fn(),
     listRef: ref({
-      getState: () => ({ scrollLength: state.scrollMetricsRef.current.viewportHeight, scroll: state.scrollMetricsRef.current.offsetY,
+      getState: () => ({ scrollLength: state.scrollMetricsRef.current.viewportHeight, scroll: listScroll.current ?? state.scrollMetricsRef.current.offsetY,
         ...(listContentLength.current !== undefined ? { contentLength: listContentLength.current } : {}),
         data: [{ key: 'saved' }], sizeAtIndex: () => 1000 }),
+      getNativeScrollRef: () => ({ scrollTo: nativeScrollTo }),
       scrollToEnd: tailScroll,
       scrollToIndex: vi.fn(),
       scrollToOffset: ({ offset, animated }: { offset: number; animated: boolean }) => {
@@ -125,11 +135,12 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
       },
     }), bottomOverlayHeight: undefined,
     useRef: ref, useCallback: (callback: unknown) => callback,
-    listData: [{ key: 'saved', type: 'message', message: { role: 'user', content: 'Question' } }],
+    listData, listDataRef: ref(listData), previousItemKeysRef: ref(listData.map(item => item.key)),
     attemptAutoLoadEarlier: vi.fn(), handoffHistoryPrependToUser: vi.fn(),
     scheduleHistoryPrependUserHandoffSettle: vi.fn(), scheduleQueuedLoadEarlierFlush: vi.fn(),
+    scheduleAndroidHistoryPrependCommitCheck: vi.fn(), noteAndroidNativeMvcpActivity: vi.fn(),
     refreshPreviousUserTarget: vi.fn(), scheduleStickyShareCheck: vi.fn(),
-    scheduleHistoryAnchorRestore: vi.fn(), restoreHistoryAnchorOnce: vi.fn(),
+    scheduleHistoryAnchorRestore: vi.fn(),
     cancelHistoryPrependTransaction: vi.fn(),
     setIsAwayFromBottom: vi.fn(), setHasNewMessages: vi.fn(), setPreviousUserTarget: vi.fn(),
   };
@@ -143,7 +154,7 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     contentOffset: { y: offsetY }, layoutMeasurement: { height: viewportHeight },
   } });
   return {
-    ...callbacks, state, listContentLength, tailScroll, scrollEvent, processViewport,
+    ...callbacks, state, listContentLength, listScroll, nativeScrollTo, tailScroll, scrollEvent, processViewport,
     setPositioning: (enabled: boolean) => {
       state.historyPositioningRef.current = enabled;
       const bindings = { ...environment, ...callbacks, historyPositioning: enabled };
@@ -364,11 +375,88 @@ describe('streaming follow yields to the reader', () => {
     h.state.initialRevealAnimationRef.current = null;
     h.handleScroll(h.scrollEvent(500));
     expect(h.state.reopeningAnchorRef.current).not.toBeNull();
+    expect(h.state.releaseYieldingHome).not.toHaveBeenCalled();
     h.reconcileReopeningAnchor();
     h.handleScroll(h.scrollEvent(600));
     expect(h.state.reopeningAnchorRef.current).toBeNull();
+    expect(h.state.releaseYieldingHome).toHaveBeenCalledTimes(focused ? 1 : 0);
     h.handleContentSize(400, 2600);
     settle();
+    expect(h.tailScroll).not.toHaveBeenCalled();
+  });
+  const openAtReplyTop = () => {
+    const h = harness();
+    h.state.nearBottomRef.current = false;
+    h.state.reopeningAnchorRef.current = {
+      anchor: { key: 'saved', viewportOffset: 16 }, expires: Date.now() + 1500, corrections: 0, source: 'turn-top',
+    };
+    h.listScroll.current = 600;
+    return h;
+  };
+  it('moves on to the reply top when the native list stops partway while the list model already counts as arrived', () => {
+    const h = openAtReplyTop();
+    h.handleScroll(h.scrollEvent(960));
+    vi.advanceTimersByTime(32);
+    expect(h.nativeScrollTo).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(16);
+    expect(h.nativeScrollTo).toHaveBeenCalledExactlyOnceWith({ y: 600, animated: false });
+    expect(h.state.releaseYieldingHome).not.toHaveBeenCalled();
+    h.handleScroll(h.scrollEvent(600));
+    settle();
+    expect(h.state.releaseYieldingHome).toHaveBeenCalledOnce();
+    expect(h.state.reopeningAnchorRef.current).toBeNull();
+    expect(h.nativeScrollTo).toHaveBeenCalledOnce();
+    expect(h.tailScroll).not.toHaveBeenCalled();
+  });
+  it('lets the sidebar go once the wait finds the list already at the reply top', () => {
+    const h = openAtReplyTop();
+    h.handleScroll(h.scrollEvent(960));
+    h.state.scrollMetricsRef.current.offsetY = 600;
+    vi.advanceTimersByTime(32);
+    expect(h.state.releaseYieldingHome).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(16);
+    expect(h.state.releaseYieldingHome).toHaveBeenCalledOnce();
+    expect(h.nativeScrollTo).not.toHaveBeenCalled();
+  });
+  it('does not scroll again when the native list reaches the reply top within the same frame', () => {
+    const h = openAtReplyTop();
+    h.handleScroll(h.scrollEvent(960));
+    h.handleScroll(h.scrollEvent(600));
+    settle();
+    expect(h.nativeScrollTo).not.toHaveBeenCalled();
+    expect(h.tailScroll).not.toHaveBeenCalled();
+  });
+  it('does not scroll again when the position from before the jump is reported while the jump is still on its way', () => {
+    const h = openAtReplyTop();
+    h.handleScroll(h.scrollEvent(3000));
+    vi.advanceTimersByTime(32);
+    h.handleScroll(h.scrollEvent(1820));
+    vi.advanceTimersByTime(32);
+    h.handleScroll(h.scrollEvent(600));
+    settle();
+    expect(h.nativeScrollTo).not.toHaveBeenCalled();
+    expect(h.state.reopeningAnchorRef.current).toBeNull();
+    expect(h.tailScroll).not.toHaveBeenCalled();
+  });
+  it('gives up on a missed reply top when its time runs out during the wait', () => {
+    const h = openAtReplyTop();
+    vi.advanceTimersByTime(1470);
+    h.handleScroll(h.scrollEvent(960));
+    settle();
+    expect(h.nativeScrollTo).not.toHaveBeenCalled();
+    expect(h.state.reopeningAnchorRef.current).toBeNull();
+  });
+  it.each(['before', 'after', 'a moment after'])('leaves the list where a finger lands %s it stops short of the reply top', (order) => {
+    const h = openAtReplyTop();
+    if (order === 'before') h.handleHistoryTouchStart(touch());
+    h.handleScroll(h.scrollEvent(960));
+    if (order === 'a moment after') {
+      vi.advanceTimersByTime(32);
+      h.handleHistoryTouchStart(touch());
+    }
+    if (order === 'after') h.handleHistoryTouchStart(touch());
+    settle();
+    expect(h.nativeScrollTo).not.toHaveBeenCalled();
     expect(h.tailScroll).not.toHaveBeenCalled();
   });
   it('keeps reveal state settled after a delayed native stop value and keyboard rerenders', () => {
@@ -834,10 +922,20 @@ describe('streaming follow yields to the reader', () => {
     expect(h.tailScroll).not.toHaveBeenCalled();
   });
 
+  it('reveals an Android history at the native end when the virtual height includes the last row gap', () => {
+    const h = harness();
+    h.state.scrollMetricsRef.current = { contentHeight: 1702.48, offsetY: 788.19, viewportHeight: 914.29 };
+    h.listContentLength.current = 1718.375;
+    h.runStickToLatestVerify();
+    vi.advanceTimersByTime(64);
+    expect(h.tailScroll).not.toHaveBeenCalled();
+    expect(h.setListRevealed).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
   it('recovers when a delayed short-layout onScroll arrives after LegendList has already expanded', () => {
     const h = harness();
     h.state.scrollMetricsRef.current = { contentHeight: 141834, offsetY: 140878, viewportHeight: 956 };
-    h.listContentLength.current = 141834;
+    h.listContentLength.current = 141834 + spacing.lg;
     h.handleScroll({ nativeEvent: { contentSize: { height: 18618 },
       contentOffset: { y: 17662 }, layoutMeasurement: { height: 956 } } });
     settle();
@@ -877,6 +975,18 @@ describe('streaming follow yields to the reader', () => {
     expect(h.tailScroll).not.toHaveBeenCalled();
     expect(h.state.scrollMetricsRef.current.offsetY).toBe(1680);
     expect(h.state.userScrollForOlderRef.current).toBe(true);
+  });
+
+  it.each([
+    { gap: scrollModel.MOBILE_FOLLOW_REPIN_END_TOLERANCE, repin: true },
+    { gap: scrollModel.MOBILE_FOLLOW_REPIN_END_TOLERANCE + 1, repin: false },
+  ])('excludes the Android last row spacing from a $gap pt gap after viewport expansion', ({ gap, repin }) => {
+    const h = readHistory(2400, 420, 1680);
+    h.listContentLength.current = 2400 + spacing.lg + gap;
+    h.handleListLayout({ nativeEvent: { layout: { height: 800 } } });
+    h.handleScroll(h.scrollEvent(1600, 2400));
+    expect(h.state.nearBottomRef.current).toBe(repin);
+    expect(h.state.userScrollForOlderRef.current).toBe(!repin);
   });
 
   it('accepts a real clamp after a delayed short list sample', () => {

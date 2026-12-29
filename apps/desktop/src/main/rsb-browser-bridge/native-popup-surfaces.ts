@@ -1,3 +1,4 @@
+import { subscribeWebContentsEvents } from '../webContentsEventHubCore.js';
 import { randomUUID } from 'node:crypto';
 
 import {
@@ -235,12 +236,10 @@ export function createRsbNativePopupSurface(
     cleanupSurface(record, true);
     if (!popupContents.isDestroyed()) popupContents.close();
   };
-  hostContents.once('destroyed', handleOwnerDestroyed);
-  hostContents.on('did-start-navigation', handleOwnerNavigation);
-  record.detachOwnerObservers = () => {
-    hostContents.removeListener('destroyed', handleOwnerDestroyed);
-    hostContents.removeListener('did-start-navigation', handleOwnerNavigation);
-  };
+  record.detachOwnerObservers = subscribeWebContentsEvents(hostContents,
+    ['destroyed', handleOwnerDestroyed, 'once'],
+    ['did-start-navigation', handleOwnerNavigation],
+  );
   record.claimTimer = setTimeout(() => {
     if (surfaces.get(surfaceId) !== record || record.tabId) return;
     log.warn('disposing unclaimed native popup surface', { surfaceId });

@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ipcMain, type IpcMainInvokeEvent } from 'electron';
 
+vi.mock('../../subscription-accounts/quotaWriterCore.js', () => ({
+  withDesktopSubscriptionWriter: <T>(work: () => Promise<T>) => work(),
+}));
 vi.mock('electron', () => ({ ipcMain: { handle: vi.fn() } }));
 vi.mock('../fastPolicyRuntime.js', () => ({ groupFastPolicyPending: vi.fn(() => false), syncGroupFastPolicy: vi.fn(async () => {}) }));
 vi.mock('../../device-link/dispatch.desktop.js', () => ({ notifyProviderShareCatalogChanged: vi.fn() }));
@@ -954,7 +957,7 @@ describe('provider management on a cloud instance under maintenance', () => {
     save,
     { action: 'manage-group', command: { action: 'delete-if-current', providerId: 'anthropic', expectedConfig: config } },
     ...(['create-link', 'approve', 'reject', 'set-member', 'set-member-note', 'reshare-decide', 'set-run-limits',
-      'reset-run-limits', 'set-visibility', 'set-model-access', 'set-fast-policy'] as const).map(share),
+      'reset-run-limits', 'set-visibility', 'set-model-access', 'set-member-token-limit', 'set-fast-policy'] as const).map(share),
   ] satisfies ProviderManagementRequest[])('refuses $command.action once maintenance has begun, without running it', async (request) => {
     const gate = underMaintenance();
     gate.preparing = true;
@@ -967,7 +970,7 @@ describe('provider management on a cloud instance under maintenance', () => {
     { action: 'manage-group', command: { action: 'get', providerId: 'anthropic' } },
     { action: 'manage-group', command: { action: 'candidates', providerId: 'anthropic' } },
     ...(['owned', 'shared-provider-ids', 'own-usage', 'usage-history', 'get-run-limits', 'get-visibility',
-      'quota-account', 'get-model-access', 'get-fast-policy'] as const).map(share),
+      'quota-account', 'get-model-access', 'get-member-token-limit', 'get-fast-policy'] as const).map(share),
   ] satisfies ProviderManagementRequest[])('still answers $command.action during maintenance', async (request) => {
     const gate = underMaintenance();
     gate.preparing = true;

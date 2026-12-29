@@ -87,6 +87,8 @@ import {
   captureActivePushTokenRead,
   configureForegroundNotificationBehavior,
   retryPendingUnregister,
+  setPushTaskBadgePreferenceOwner,
+  shouldDeferAutomaticPushRegistration,
   syncPushRegistration,
   enablePushNotifications,
   writePushEnabled,
@@ -99,7 +101,7 @@ import { createServerTaskBadgeSync, type TaskBadgeSnapshot } from '@/notificatio
 import { readAndroidPushAvailability, setAndroidPushAvailability } from '../notifications/androidPushAvailability';
 import { readChatBackgroundEnabled } from '../notifications/chatBackground';
 
-import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 
 const REGISTERED_KEY = 'cindy.push.registered';
 const PENDING_KEY = 'cindy.push.pendingUnregister';
@@ -904,6 +906,140 @@ describe('push notification realm routing', () => {
       expect(JSON.stringify(failureLogs)).not.toContain('echoed-apns-token');
     } finally {
       setMobileDebugSink(undefined);
+    }
+  });
+
+  it('omits taskBadgeVersion when Home filters are active and restores it when cleared', async () => {
+    const { saveHomeViewPreferences } = await import('@/session/homeViewPreferenceStore');
+    const apiFetch = vi.fn().mockResolvedValue({ registered: true, deliveryConfigured: true });
+    const owner = JSON.stringify([undefined, undefined, undefined, 'fixture-user']);
+    setPushTaskBadgePreferenceOwner(owner);
+    await writePushEnabled(true);
+
+    await expect(syncPushRegistration({ enabled: true, apiFetch })).resolves.toBe('registered');
+    const firstDeviceLinkCall = apiFetch.mock.calls.find(([path]) => path === '/api/device-link/push-token');
+    expect(firstDeviceLinkCall?.[1]?.body).toMatchObject({ taskBadgeVersion: 1 });
+
+    apiFetch.mockClear();
+    await expect(syncPushRegistration({ enabled: true, apiFetch, skipConfirmed: true })).resolves.toBe('registered');
+    expect(apiFetch).not.toHaveBeenCalled();
+
+    await saveHomeViewPreferences({ hideAutomations: true });
+    await expect(syncPushRegistration({ enabled: true, apiFetch, skipConfirmed: true })).resolves.toBe('registered');
+    const filteredCall = apiFetch.mock.calls.find(([path]) => path === '/api/device-link/push-token');
+    expect(filteredCall).toBeDefined();
+    expect(filteredCall?.[1]?.body).not.toHaveProperty('taskBadgeVersion');
+
+    apiFetch.mockClear();
+    await saveHomeViewPreferences({ hideIm: true });
+    await expect(syncPushRegistration({ enabled: true, apiFetch, skipConfirmed: true })).resolves.toBe('registered');
+    expect(apiFetch).not.toHaveBeenCalled();
+
+    await saveHomeViewPreferences({ hideAutomations: false, hideIm: false });
+    await expect(syncPushRegistration({ enabled: true, apiFetch, skipConfirmed: true })).resolves.toBe('registered');
+    const restoredCall = apiFetch.mock.calls.find(([path]) => path === '/api/device-link/push-token');
+    expect(restoredCall?.[1]?.body).toMatchObject({ taskBadgeVersion: 1 });
+  });
+
+  it('scopes the selected-device task badge to the registering account', async () => {
+    const { saveHomeViewPreferences } = await import('@/session/homeViewPreferenceStore');
+    const apiFetch = vi.fn().mockResolvedValue({ registered: true, deliveryConfigured: true });
+    const preferenceOwner = JSON.stringify([undefined, undefined, undefined, 'fixture-user']);
+    const accountKey = getMobileAuthOwner().accountKey;
+    setPushTaskBadgePreferenceOwner(preferenceOwner);
+    await writePushEnabled(true);
+
+    await saveHomeViewPreferences({
+      selectedDevice: { deviceId: 'device-d', name: 'D' },
+      selectedDeviceOwner: accountKey,
+    });
+    await expect(syncPushRegistration({ enabled: true, apiFetch })).resolves.toBe('registered');
+    expect(apiFetch.mock.calls.find(([path]) => path === '/api/device-link/push-token')?.[1]?.body)
+      .not.toHaveProperty('taskBadgeVersion');
+
+    apiFetch.mockClear();
+    await saveHomeViewPreferences({ selectedDevice: null });
+    await expect(syncPushRegistration({ enabled: true, apiFetch, skipConfirmed: true })).resolves.toBe('registered');
+    expect(apiFetch.mock.calls.find(([path]) => path === '/api/device-link/push-token')?.[1]?.body)
+      .toMatchObject({ taskBadgeVersion: 1 });
+
+    setMobileAuthOwner('other-user', 'cn');
+    setPushTaskBadgePreferenceOwner(JSON.stringify([undefined, undefined, undefined, 'other-user']));
+    apiFetch.mockClear();
+    await saveHomeViewPreferences({
+      selectedDevice: { deviceId: 'device-d', name: 'D' },
+      selectedDeviceOwner: accountKey,
+    });
+    await expect(syncPushRegistration({ enabled: true, apiFetch })).resolves.toBe('registered');
+    expect(apiFetch.mock.calls.find(([path]) => path === '/api/device-link/push-token')?.[1]?.body)
+      .toMatchObject({ taskBadgeVersion: 1 });
+  });
+
+  it('omits taskBadgeVersion when owner-scoped project filter is active or preference read fails', async () => {
+    const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
+    const { saveHomeViewPreferences } = await import('@/session/homeViewPreferenceStore');
+    const apiFetch = vi.fn().mockResolvedValue({ registered: true, deliveryConfigured: true });
+    const owner = JSON.stringify(['p-1', 'personal', null, 'fixture-user']);
+    setPushTaskBadgePreferenceOwner(owner);
+
+    await saveHomeViewPreferences({ projectFilter: { owner, value: ['device:mac-1:/repo/a'] } });
+    await expect(syncPushRegistration({ enabled: true, apiFetch })).resolves.toBe('registered');
+    expect(apiFetch.mock.calls.find(([path]) => path === '/api/device-link/push-token')?.[1]?.body)
+      .not.toHaveProperty('taskBadgeVersion');
+
+    apiFetch.mockClear();
+    const getItemSpy = vi.spyOn(AsyncStorage, 'getItem').mockImplementation(async (key: string) => {
+      if (key === 'xdt-maker.mobile.home.view-preferences.v1') throw new Error('disk failure');
+      return store.get(key) ?? null;
+    });
+    try {
+      await expect(syncPushRegistration({ enabled: true, apiFetch })).resolves.toBe('registered');
+      expect(apiFetch.mock.calls.find(([path]) => path === '/api/device-link/push-token')?.[1]?.body)
+        .not.toHaveProperty('taskBadgeVersion');
+    } finally {
+      getItemSpy.mockRestore();
+    }
+  });
+
+  it('logs structured iOS Agent-Net validation and Keychain OSStatus diagnostic codes without triggering server cooldown', async () => {
+    const { setMobileDebugSink } = await import('@/debug/mobileDebugLog');
+    const { installMobileAgentNetPush } = await import('@/device-link/agentNetPushRegistry');
+    const logs: Array<{ level: string; scope: string; args: unknown[] }> = [];
+    setMobileDebugSink((level, scope, args) => logs.push({ level, scope, args }));
+    const mutate = vi.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('AGENT_NET_NOTIFICATION_CONFIG_INVALID:EXPIRED'), { code: 'ERR_UNEXPECTED' }))
+      .mockRejectedValueOnce(Object.assign(new Error("Calling the 'configureNotifications' function has failed\n→ Caused by: AGENT_NET_NOTIFICATION_KEYCHAIN_FAILED:UPDATE:-34018"), { code: 'ERR_UNEXPECTED' }));
+    installMobileAgentNetPush({
+      selected: () => true,
+      mutate,
+      clear: () => {},
+      scope: () => 'scope-1',
+      refreshPreferences: async () => {},
+    });
+    try {
+      await writePushEnabled(true);
+      await expect(syncPushRegistration({ enabled: true, apiFetch: vi.fn() })).rejects.toThrow('AGENT_NET_NOTIFICATION_CONFIG_INVALID:EXPIRED');
+      await expect(syncPushRegistration({ enabled: true, apiFetch: vi.fn() })).rejects.toThrow('AGENT_NET_NOTIFICATION_KEYCHAIN_FAILED:UPDATE:-34018');
+      expect(logs).toContainEqual(expect.objectContaining({
+        level: 'warn',
+        scope: 'network',
+        args: ['push registration', { stage: 'failed', code: 'AGENT_NET_NOTIFICATION_CONFIG_INVALID:EXPIRED' }],
+      }));
+      expect(logs).toContainEqual(expect.objectContaining({
+        level: 'warn',
+        scope: 'network',
+        args: ['push registration', { stage: 'failed', code: 'AGENT_NET_NOTIFICATION_KEYCHAIN_FAILED:UPDATE:-34018' }],
+      }));
+      expect(shouldDeferAutomaticPushRegistration()).toBe(false);
+    } finally {
+      setMobileDebugSink(undefined);
+      installMobileAgentNetPush({
+        selected: () => false,
+        mutate: async () => {},
+        clear: () => {},
+        scope: () => null,
+        refreshPreferences: async () => {},
+      });
     }
   });
 });

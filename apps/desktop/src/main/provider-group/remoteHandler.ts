@@ -24,6 +24,7 @@ export const PROVIDER_GROUP_MAX_REMOTE_COOLDOWN_MS = 8 * 24 * 60 * 60_000;
 
 export interface ProviderGroupRemoteHandlerDeps {
   readBoundReserve?(controller: string, request: Extract<ReturnType<typeof parseProviderGroupRemoteRequest>, { action: 'bound-reserve' }>): Promise<boolean | undefined>;
+  readLocalReservePercent(providerId: string): number;
   prepareContinuity?(controller: string, request: Extract<ReturnType<typeof parseProviderGroupRemoteRequest>, { action: 'pick' }>,
     member: import('../../shared/providerGroup.js').ProviderGroupMember): Promise<Extract<ProviderGroupRemotePick, { kind: 'member' }>['continuity']>;
   bindFastPolicy?(input: { group: string; deviceId?: string | null; sessionId: string; controllerDeviceId?: string }): Promise<void>;
@@ -31,7 +32,8 @@ export interface ProviderGroupRemoteHandlerDeps {
   readGroup(providerId: string): ProviderGroupConfig | null;
   isRemoteAllowed(providerId: string): boolean;
   now(): number;
-  replaceReportedUsage(controller: string, sinceDay: string | null, rows: ProviderGroupRemoteUsageRow[]): void;
+  replaceReportedUsage?(controller: string, sinceDay: string | null, rows: ProviderGroupRemoteUsageRow[]): void;
+  acceptReportedUsage?(controller: string, report: { seq: number; sinceDay: string | null; rows: ProviderGroupRemoteUsageRow[] }): Promise<boolean>;
   sessionGroup(sessionId: string): Promise<ProviderGroupSessionGroup>;
   rebalanceSuggestion?(sessionId: string): Promise<ProviderGroupRebalanceSuggestion>;
   rebalanceDecision?(sessionId: string, memberKey: string, remember: boolean, clientId?: string): Promise<boolean>;
@@ -127,6 +129,7 @@ export async function handleProviderGroupRemote(
       const excluded = new Set(request.exclude);
       while (true) {
         const configuration = JSON.stringify(deps.readGroup(providerId));
+        const localReserve = deps.readLocalReservePercent(providerId);
         const pick = await scope.router.pick({
           providerId,
           agentKind: request.agentKind,
@@ -135,6 +138,7 @@ export async function handleProviderGroupRemote(
           ownComputer: true,
           ...(request.quotaRebalance ? { quotaRebalance: request.quotaRebalance } : {}),
           ...(request.reservePercent ? { reservePercent: request.reservePercent } : {}),
+          ...(localReserve > 0 ? { localReservePercent: localReserve } : {}),
           ...(excluded.size > 0 ? { fresh: true } : {}),
           onPicked: (memberKey) =>
             scope.externalLoad.recordPick(controller, request.sessionId, providerId, memberKey),
@@ -143,7 +147,13 @@ export async function handleProviderGroupRemote(
         if (pick.kind === 'unavailable')
           return {
             kind: 'unavailable',
-            ...(pick.full ? { full: true as const } : pick.usageLimit ? { usageLimit: pick.usageLimit } : {}),
+            ...(pick.full
+              ? { full: true as const }
+              : pick.usageLimit
+                ? { usageLimit: pick.usageLimit }
+                : pick.cooling
+                  ? { cooling: pick.cooling }
+                  : {}),
             ...(request.reservePercent ? { reserveApplied: true as const } : {}),
           };
         const { key, kind, agentDeviceId, providerId: memberProviderId } = pick.member;
@@ -261,8 +271,10 @@ export async function handleProviderGroupRemote(
         }
       }
       const rows = incoming.filter((row) => row.memberKey !== PROVIDER_GROUP_LOCAL_MEMBER_KEY);
-      deps.replaceReportedUsage(controller, request.sinceDay, rows);
-      seqs.set(controller, request.seq);
+      if (deps.acceptReportedUsage) await deps.acceptReportedUsage(controller, { seq: request.seq, sinceDay: request.sinceDay, rows });
+      else if (deps.replaceReportedUsage) deps.replaceReportedUsage(controller, request.sinceDay, rows);
+      else throwIpcError('UNSUPPORTED_CAPABILITY', 'Usage reports are not accepted on this computer');
+      seqs.set(controller, Math.max(seqs.get(controller) ?? -1, request.seq));
       if ((pending?.get(controller)?.seq ?? Infinity) <= request.seq) pending?.delete(controller);
       return ack(true);
     }

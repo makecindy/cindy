@@ -1,5 +1,6 @@
 import { subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import { getColdStartValue, putColdStartValue } from './mobileColdStartCache';
+import { subscribeSelfHostedRelayRoute } from '@/device-link/selfHostedRelayRouting';
+import { flushColdStartCache, getColdStartValue, putColdStartValue } from './mobileColdStartCache';
 import { hostDraftModelGroupFromDefaults, type NewSessionAgentKind, type NewSessionRuntime } from './newSession';
 
 export interface NewSessionHostDefaults {
@@ -31,12 +32,22 @@ export function applyNewSessionHostModelGroupPush(deviceId: string, payload: unk
 
 export const clearNewSessionHostDefaults = () => cache.clear();
 subscribeMobileAuthOwner(clearNewSessionHostDefaults);
+subscribeSelfHostedRelayRoute(clearNewSessionHostDefaults);
 
 export function getNewSessionHostDefaults(deviceId: string): NewSessionHostDefaults | null {
   const cached = cache.get(deviceId);
-  if (cached) return cached;
-  const byAgent = getColdStartValue('defaults', deviceId);
-  return byAgent ? { deviceId, byAgent } : null;
+  const saved = getColdStartValue('defaults', deviceId, { allowRetainedDisplay: true });
+  if (!saved) return cached ?? null;
+  const { selectedModelGroup, ...byAgent } = saved;
+  if (cached && (selectedModelGroup === undefined || cached.selectedModelGroup !== undefined)
+    && Object.keys(byAgent).every(agent => Object.hasOwn(cached.byAgent, agent))) return cached;
+  const merged = {
+    deviceId,
+    byAgent: { ...byAgent, ...cached?.byAgent },
+    ...(selectedModelGroup !== undefined ? { selectedModelGroup } : {}),
+    ...(cached?.selectedModelGroup !== undefined ? { selectedModelGroup: cached.selectedModelGroup } : {}),
+  };
+  return merged;
 }
 
 export function cacheNewSessionHostDefaults(
@@ -44,7 +55,8 @@ export function cacheNewSessionHostDefaults(
   expected: NewSessionHostDefaults | null,
 ): NewSessionHostDefaults {
   const current = cache.get(next.deviceId);
-  const byAgent = { ...next.byAgent };
+  const saved = getNewSessionHostDefaults(next.deviceId);
+  const byAgent = { ...saved?.byAgent, ...next.byAgent };
   if (current && current !== expected) {
     for (const agent of Object.keys(current.byAgent) as NewSessionAgentKind[]) {
       if (current.byAgent[agent] !== expected?.byAgent[agent]) {
@@ -52,19 +64,23 @@ export function cacheNewSessionHostDefaults(
       }
     }
   }
-  const modelGroupChangedDuringRead =
-    current && current !== expected && current.selectedModelGroup !== expected?.selectedModelGroup;
+  const modelGroupChangedDuringRead = current && current !== expected
+    && current.selectedModelGroup !== undefined
+    && current.selectedModelGroup !== expected?.selectedModelGroup;
   const selectedModelGroup = modelGroupChangedDuringRead
     ? current.selectedModelGroup
     : next.selectedModelGroup !== undefined
       ? next.selectedModelGroup
-      : current?.selectedModelGroup;
+      : saved?.selectedModelGroup;
   const merged: NewSessionHostDefaults = {
     ...next,
     byAgent,
     ...(selectedModelGroup !== undefined ? { selectedModelGroup } : {}),
   };
-  putColdStartValue('defaults', next.deviceId, byAgent);
+  putColdStartValue('defaults', next.deviceId, {
+    ...byAgent,
+    ...(selectedModelGroup !== undefined ? { selectedModelGroup } : {}),
+  });
   cache.set(next.deviceId, merged);
   return merged;
 }
@@ -83,6 +99,7 @@ export function rememberNewSessionHostRuntime(
     byAgent: { ...current?.byAgent, [runtime.agentKind]: runtime },
     ...(selectedModelGroup !== undefined ? { selectedModelGroup } : {}),
   }, current);
+  void flushColdStartCache();
 }
 
 export function rememberNewSessionHostModelGroup(
@@ -90,9 +107,15 @@ export function rememberNewSessionHostModelGroup(
   selection: { type: 'route'; id: string } | null,
 ): void {
   const current = getNewSessionHostDefaults(deviceId);
+  const byAgent = current?.byAgent ?? {};
+  putColdStartValue('defaults', deviceId, {
+    ...byAgent,
+    selectedModelGroup: selection,
+  });
+  void flushColdStartCache();
   cache.set(deviceId, {
     deviceId,
-    byAgent: current?.byAgent ?? {},
+    byAgent,
     selectedModelGroup: selection,
   });
 }

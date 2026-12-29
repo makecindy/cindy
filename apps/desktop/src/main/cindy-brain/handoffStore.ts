@@ -212,6 +212,12 @@ export class GhostHandoffStore {
     return this.holds.has(instance);
   }
 
+  activeCount(): number {
+    let count = this.queues.size + this.relocating.size;
+    for (const held of this.holds.values()) count += held;
+    return count;
+  }
+
   blockForRelocation(instances: readonly string[]): () => void {
     const added = [...new Set(instances)].filter((instance) => !this.relocating.has(instance));
     for (const instance of added) this.relocating.add(instance);

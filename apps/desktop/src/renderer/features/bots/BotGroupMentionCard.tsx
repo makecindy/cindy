@@ -4,7 +4,7 @@ import type { BotGroupMemberView, BotGroupMention } from '../../../shared/botGro
 import { BotAvatar } from './BotAvatar';
 import { BotGroupExternalBadge } from './BotGroupExternalBadge';
 import { chatGroupOwnedCompanionLabels } from '@cindy/maker-shared/botGroupPresentation';
-import { BOT_GROUP_BOT_BROADCAST_LABELS } from '@cindy/maker-shared/botGroupMentions';
+import { BOT_GROUP_BOT_BROADCAST_LABELS, BOT_GROUP_HUMAN_BROADCAST_LABELS, matchesBotGroupMentionLabel } from '@cindy/maker-shared/botGroupMentions';
 import { botGroupMemberDisplayName } from './BotGroupTimelineModel';
 
 export { BOT_GROUP_BOT_BROADCAST_LABELS };
@@ -15,9 +15,9 @@ export function botGroupMentionMember(label: string, members: readonly BotGroupM
   mentions: BotGroupMention, allLabel: string, serverBacked = false): BotGroupMemberView | undefined {
   const name = label.replace(/^@/, '').trim();
   const fallback = serverBacked && !mentions.all && !mentions.allBots && mentions.botIds.length === 0;
-  const broadcast = [allLabel, '所有人', '全員', '모두', 'all', 'everyone'].some((label) => label.toLowerCase() === name.toLowerCase());
+  const broadcast = matchesBotGroupMentionLabel(`@${name}`, [allLabel, ...BOT_GROUP_HUMAN_BROADCAST_LABELS]);
   if ((mentions.all || fallback) && broadcast) return undefined;
-  const botBroadcast = BOT_GROUP_BOT_BROADCAST_LABELS.some(label => label.toLowerCase() === name.toLowerCase());
+  const botBroadcast = matchesBotGroupMentionLabel(`@${name}`, BOT_GROUP_BOT_BROADCAST_LABELS);
   if ((mentions.allBots || fallback) && botBroadcast) return undefined;
   const mentioned = new Set(mentions.botIds);
   const matches = members.filter((member) => (fallback || mentioned.has(member.botId))

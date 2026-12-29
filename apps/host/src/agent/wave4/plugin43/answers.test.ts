@@ -28,6 +28,8 @@ import { createHostAnswerRoute, createHostPluginGateway, guardAnswerDispatcher }
 import { hostRuntimeLayout } from '../../../runtime-layout.mjs';
 import { configureHostOwner } from '../../claude-auth.mjs';
 import { admitHostProfile } from '../../handover-admission.js';
+import { captureColdPluginTask } from '../../m7/coldPluginTaskCore.js';
+import { createPluginTaskOrigins } from '../../../plugins/pluginTaskOriginCore.js';
 import { createPluginAnswerSource, type PluginAnswerPorts } from './answers.js';
 
 const key = '_ns__acme__hello';
@@ -99,7 +101,7 @@ function fixture(t: TestContext, readCredential: Options['credentials']['read'] 
     instanceKey: key, namespace: 'acme', dir, enabled: true, approval: { state: 'approved', revision: 'r1' },
     manifest: { id: 'hello', kind: 'chip', name: 'Hello', version: '1.0.0', tools: [{ name: 'submit' }] },
   };
-  const hooks = { before: () => {}, result: () => {} };
+  const hooks = { before: () => {}, result: () => {}, sent: (_callId: string) => {} };
   const getGhost = (instance: string) => instance === key ? ghost as unknown as InstalledGhost : null;
   const pipe: GhostPipeDispatcher = new GhostPipeDispatcher({
     getGhost, spawn: unexpected, runtimeStateOf: () => 'running',
@@ -107,6 +109,7 @@ function fixture(t: TestContext, readCredential: Options['credentials']['read'] 
       assert.equal(instance, key);
       assert.equal(payload.tool, 'submit');
       fs.appendFileSync(file, String(payload.args.value));
+      hooks.sent(payload.callId);
       const result = state.success ? { ok: true, result: fs.readFileSync(file, 'utf8') } : { ok: false, message: 'declined' };
       const { accepted } = pipe.handleToolResult(instance, { callId: payload.callId, ...result });
       if (accepted) state.accepted++;
@@ -128,6 +131,7 @@ function fixture(t: TestContext, readCredential: Options['credentials']['read'] 
   const calls = new Set<string>();
   const runtime = {
     profileDir: profile, ownerId, dispatcher: pipe, getGhost, getHostToolGhost: getGhost,
+    root: (...parts: string[]) => join(profile, ...parts), bindPluginPageViews: () => () => {},
     current: () => !state.boundary,
     assertCurrent: () => assert.equal(state.boundary, false),
     assertPluginAvailable: () => lease.assertCurrent(),
@@ -462,4 +466,86 @@ test('a mismatched session row cannot authorize the clicked task', async t => {
   await assert.rejects(f.request(false).remote());
   assert.equal(f.observed.length, 0);
   assert.equal(f.delivered(), '');
+});
+
+function insertColdReceipt() {
+  const row = { id: randomUUID(), pluginId: key, operation: 'create' as const, targetId: '',
+    requestKey: randomUUID(), fingerprint: 'content', payload: '{}', revision: 1, createdAt: 2 };
+  host.db.prepare(`INSERT INTO sessions(id,created_at,updated_at,source,permission_mode,agent_kind)
+    VALUES (?,1,1,'plugin','ask','codex')`).run(row.id);
+  host.db.prepare(`INSERT INTO plugin_task_requests(id,plugin_id,operation,target_id,request_key,fingerprint,payload,revision,created_at)
+    VALUES (@id,@pluginId,@operation,@targetId,@requestKey,@fingerprint,@payload,@revision,@createdAt)`).run(row);
+  return row;
+}
+
+test('cold receipt loses authority on start even if cold again, changed rows and database replacement', () => {
+  for (const change of ['started', 'plan', 'cleared', 'receipt', 'database', 'retire']) {
+    const receipt = insertColdReceipt();
+    let watch: (() => void) | undefined;
+    let live = false;
+    const proof = captureColdPluginTask(getCurrentDbClientSnapshot()!, receipt, 1, {
+      isLive: () => live,
+      watchStart(id, invalidate) {
+        assert.equal(id, receipt.id);
+        watch = invalidate;
+        return () => { watch = undefined; };
+      },
+    });
+    proof.assertCurrent();
+    assert.ok(watch);
+    if (change === 'started') {
+      live = true;
+      watch();
+      live = false;
+    }
+    if (change === 'cleared') host.db.prepare('UPDATE sessions SET cleared_at=3 WHERE id=?').run(receipt.id);
+    if (change === 'plan') host.db.prepare('UPDATE sessions SET plan_mode_enabled=1 WHERE id=?').run(receipt.id);
+    if (change === 'receipt') host.db.prepare("UPDATE plugin_task_requests SET fingerprint='other' WHERE id=?").run(receipt.id);
+    if (change === 'database') host.replaceDb();
+    if (change === 'retire') proof.invalidate();
+    assert.throws(proof.assertCurrent, /PERMISSION_DENIED/);
+    assert.equal(watch, undefined);
+    host.db.prepare('UPDATE sessions SET plan_mode_enabled=0,cleared_at=NULL WHERE id=?').run(receipt.id);
+    assert.throws(proof.assertCurrent, /PERMISSION_DENIED/);
+    assert.deepEqual(host.db.prepare('SELECT permission_mode FROM sessions WHERE id=?').get(receipt.id), { permission_mode: 'ask' });
+  }
+});
+
+test('pending origin crosses the local answer gateway once and cannot outlive lost delivery', async t => {
+  const f = fixture(t);
+  const origins = createPluginTaskOrigins();
+  origins.reset(true);
+  const req = f.request();
+  Object.assign(req.request, { nativeHostInstance: 'native' });
+  const row = insertColdReceipt();
+  let claimed: ReturnType<typeof origins.claimOrigin> = null;
+  const captured = () => claimed;
+  f.ports.captureTaskSource = (request, registration, id) => {
+    assert.equal(request, req.request);
+    assert.equal(id, f.id);
+    assert.equal(registration.document, request.callerDocument);
+    return { lease: host.lease, assertCurrent: () => host.lease.assertCurrent() };
+  };
+  f.hooks.sent = callId => {
+    origins.sent(f.pipe, key, callId);
+    const capture = origins.begin(key, callId, row.requestKey, revision => assert.equal(revision, 'r1'));
+    assert.ok(capture);
+    const proof = captureColdPluginTask(getCurrentDbClientSnapshot()!, row, 1, {
+      isLive: () => false, watchStart: () => () => {},
+    });
+    capture(row, proof);
+    claimed = origins.claimOrigin(key, row.id);
+    assert.equal(claimed?.origin.request, req.request);
+    assert.equal(claimed?.origin.sessionId, f.id);
+    assert.equal(claimed?.cold, proof);
+    proof.invalidate();
+    assert.equal(origins.claimOrigin(key, row.id), null);
+  };
+  f.hooks.result = () => req.stream.abort();
+  await assert.rejects(req.local());
+  const claim = captured();
+  assert.ok(claim);
+  assert.throws(claim.check);
+  await assert.rejects(req.local());
+  assert.deepEqual([f.state.prompts, f.state.accepted, f.delivered()], [1, 1, 'once']);
 });

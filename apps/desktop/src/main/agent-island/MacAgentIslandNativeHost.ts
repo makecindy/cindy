@@ -5,9 +5,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 
-import type { AgentIslandDisplayState, AgentIslandSoundChoice } from '../../shared/agentIsland.js';
+import {
+  DEFAULT_AGENT_ISLAND_SOUND_VOLUME,
+  normalizeAgentIslandSoundVolume,
+  type AgentIslandDisplayState,
+  type AgentIslandSoundChoice,
+} from '../../shared/agentIsland.js';
 import type { AgentIslandLayoutPreference } from './geometry.js';
 import { createLogger } from '../logger.js';
+import { encodeNativeJsonLine, stringifyWellFormedJson } from '../utils/nativeJson.js';
 
 const log = createLogger('agent-island:native');
 
@@ -40,6 +46,7 @@ const MAC_AGENT_ISLAND_SOUNDS_SOURCE_RELATIVE = path.join(
   MAC_AGENT_ISLAND_SOUNDS_DIR,
 );
 const HELPER_START_TIMEOUT_MS = 2_500;
+const HELPER_TERMINATE_GRACE_MS = 2_000;
 const HELPER_RESTART_MAX_ATTEMPTS = 3;
 const HELPER_RESTART_BASE_DELAY_MS = 1_000;
 const HELPER_RESTART_MAX_DELAY_MS = 5_000;
@@ -139,6 +146,7 @@ type NativePayload = {
   displayId?: unknown;
   soundId?: unknown;
   soundPath?: unknown;
+  volume?: unknown;
   screens?: unknown;
   preferredDisplayId?: unknown;
 };
@@ -155,15 +163,15 @@ export class MacAgentIslandNativeHost {
   private child: NativeProcess | null = null;
   private starting: Promise<boolean> | null = null;
   private ready = false;
-  private stdoutBuffer = '';
   private pendingUpdate: NativeUpdate | null = null;
   private updateFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private lastSentUpdateKey: string | null = null;
   private lastSentUrgentSignature: string | null = null;
   private lastSentUpdateAt = -Infinity;
-  private pendingSounds: AgentIslandSoundChoice[] = [];
+  private pendingSounds: Array<{ sound: AgentIslandSoundChoice; volume: number }> = [];
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
   private restartHealthyTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly terminatingChildren = new WeakSet<NativeProcess>();
   private restartAttempts = 0;
   private permanentlyFailed = false;
   private lifecycleToken = 0;
@@ -204,13 +212,14 @@ export class MacAgentIslandNativeHost {
     return true;
   }
 
-  playSound(sound: AgentIslandSoundChoice): boolean {
+  playSound(sound: AgentIslandSoundChoice, volume: number = DEFAULT_AGENT_ISLAND_SOUND_VOLUME): boolean {
     if (this.permanentlyFailed || (sound.type === 'builtin' && sound.id === 'none')) return false;
+    const normalizedVolume = normalizeAgentIslandSoundVolume(volume);
     if (this.ready && this.child) {
-      this.sendSound(sound);
+      this.sendSound(sound, normalizedVolume);
       return true;
     }
-    this.pendingSounds.push(sound);
+    this.pendingSounds.push({ sound, volume: normalizedVolume });
     if (this.restartTimer) return true;
     void this.ensureStarted();
     return true;
@@ -238,28 +247,41 @@ export class MacAgentIslandNativeHost {
     this.restartAttempts = 0;
     this.pendingUpdate = null;
     this.pendingSounds.splice(0, this.pendingSounds.length);
-    this.stdoutBuffer = '';
     this.clearPointerZones();
     const child = this.child;
     this.child = null;
     this.ready = false;
     this.starting = null;
-    if (!child || child.killed) return;
+    if (!child) return;
     try {
-      child.stdin.write(`${JSON.stringify({ type: 'shutdown' })}\n`);
+      child.stdin.write(encodeNativeJsonLine({ type: 'shutdown' }));
     } catch {
     }
+    this.terminateChild(child);
+  }
+
+  private terminateChild(child: NativeProcess): void {
+    if (this.terminatingChildren.has(child) || hasChildExited(child)) return;
+    this.terminatingChildren.add(child);
+    const forceKillTimer = setTimeout(() => {
+      if (hasChildExited(child)) return;
+      log.warn('native helper did not exit in time; forcing termination');
+      child.kill('SIGKILL');
+    }, HELPER_TERMINATE_GRACE_MS);
+    forceKillTimer.unref();
+    child.once('exit', () => clearTimeout(forceKillTimer));
     child.kill();
   }
 
   private async ensureStarted(): Promise<boolean> {
     if (this.ready && this.child) return true;
     if (this.starting) return this.starting;
-    this.starting = this.startChildProcess()
+    const attempt = this.startChildProcess()
       .finally(() => {
-        this.starting = null;
+        if (this.starting === attempt) this.starting = null;
       });
-    return this.starting;
+    this.starting = attempt;
+    return attempt;
   }
 
   private async startChildProcess(): Promise<boolean> {
@@ -287,13 +309,13 @@ export class MacAgentIslandNativeHost {
         },
       });
       if (this.lifecycleToken !== lifecycleToken || this.permanentlyFailed) {
-        if (!child.killed) child.kill();
+        this.terminateChild(child);
         resolve(false);
         return;
       }
       this.child = child;
       this.ready = false;
-      this.stdoutBuffer = '';
+      let stdoutBuffer = '';
       this.resetUpdateDeliveryState();
       this.clearPointerZones();
 
@@ -302,10 +324,12 @@ export class MacAgentIslandNativeHost {
         if (settled) return;
         settled = true;
         if (startTimer) clearTimeout(startTimer);
-        if (!ok && this.child === child) {
-          this.child = null;
-          this.ready = false;
-          if (!child.killed) child.kill();
+        if (!ok) {
+          if (this.child === child) {
+            this.child = null;
+            this.ready = false;
+          }
+          this.terminateChild(child);
         }
         resolve(ok);
       };
@@ -322,15 +346,15 @@ export class MacAgentIslandNativeHost {
 
       child.stdout.setEncoding('utf8');
       child.stdout.on('data', (chunk: string) => {
-        this.stdoutBuffer += chunk;
-        let newlineIndex = this.stdoutBuffer.indexOf('\n');
+        stdoutBuffer += chunk;
+        let newlineIndex = stdoutBuffer.indexOf('\n');
         while (newlineIndex >= 0) {
-          const line = this.stdoutBuffer.slice(0, newlineIndex).trim();
-          this.stdoutBuffer = this.stdoutBuffer.slice(newlineIndex + 1);
+          const line = stdoutBuffer.slice(0, newlineIndex).trim();
+          stdoutBuffer = stdoutBuffer.slice(newlineIndex + 1);
           if (line) {
             this.handlePayloadLine(line, child, settle);
           }
-          newlineIndex = this.stdoutBuffer.indexOf('\n');
+          newlineIndex = stdoutBuffer.indexOf('\n');
         }
       });
 
@@ -348,7 +372,7 @@ export class MacAgentIslandNativeHost {
           this.clearRestartHealthyTimer();
           this.resetUpdateDeliveryState();
           this.clearPointerZones();
-          if (!child.killed) child.kill();
+          this.terminateChild(child);
         }
         log.warn('native helper stdin error', { error: error.message });
         if (!settled) {
@@ -367,6 +391,7 @@ export class MacAgentIslandNativeHost {
           this.clearRestartHealthyTimer();
           this.resetUpdateDeliveryState();
           this.clearPointerZones();
+          this.terminateChild(child);
         }
         log.warn('native helper process error', { error: error.message });
         if (!settled) {
@@ -527,7 +552,7 @@ export class MacAgentIslandNativeHost {
       const reply = (success: boolean): void => {
         if (this.child !== child || typeof requestId !== 'string') return;
         try {
-          child.stdin.write(`${JSON.stringify({ type: 'completion-action-result', requestId, success })}\n`);
+          child.stdin.write(encodeNativeJsonLine({ type: 'completion-action-result', requestId, success }));
         } catch (error) {
           log.warn('failed to send completion action result', { error });
         }
@@ -651,7 +676,7 @@ export class MacAgentIslandNativeHost {
     const dedupKey = buildNativeUpdateDedupKey(update);
     if (dedupKey === this.lastSentUpdateKey) return;
     try {
-      this.child.stdin.write(`${JSON.stringify(update)}\n`);
+      this.child.stdin.write(encodeNativeJsonLine(update));
       this.lastSentUpdateKey = dedupKey;
       this.lastSentUrgentSignature = buildUrgentTransitionSignature(update);
       this.lastSentUpdateAt = Date.now();
@@ -665,18 +690,18 @@ export class MacAgentIslandNativeHost {
   private flushPendingSounds(): void {
     if (!this.ready || !this.child || this.pendingSounds.length === 0) return;
     const sounds = this.pendingSounds.splice(0, this.pendingSounds.length);
-    for (const sound of sounds) {
-      this.sendSound(sound);
+    for (const { sound, volume } of sounds) {
+      this.sendSound(sound, volume);
     }
   }
 
-  private sendSound(sound: AgentIslandSoundChoice): void {
+  private sendSound(sound: AgentIslandSoundChoice, volume: number): void {
     if (!this.ready || !this.child) return;
     const payload = sound.type === 'custom'
-      ? { type: 'play-sound', soundPath: sound.path }
-      : { type: 'play-sound', soundId: sound.id };
+      ? { type: 'play-sound', soundPath: sound.path, volume }
+      : { type: 'play-sound', soundId: sound.id, volume };
     try {
-      this.child.stdin.write(`${JSON.stringify(payload)}\n`);
+      this.child.stdin.write(encodeNativeJsonLine(payload));
     } catch (error) {
       log.warn('failed to send native helper sound command', {
         sound: sound.type === 'custom' ? sound.path : sound.id,
@@ -759,6 +784,10 @@ export class MacAgentIslandNativeHost {
   }
 }
 
+function hasChildExited(child: NativeProcess): boolean {
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
 function normalizeDisplayStateForDedup(state: AgentIslandDisplayState): AgentIslandDisplayState {
   const normalizedUpdatedAt = state.mode === 'expanded'
     ? Math.floor(state.updatedAt / 1_000)
@@ -776,7 +805,7 @@ function buildNativeUpdateDedupKey(update: NativeUpdate): string {
         ]),
       )
     : undefined;
-  return JSON.stringify({
+  return stringifyWellFormedJson({
     type: update.type,
     state: normalizeDisplayStateForDedup(update.state),
     frame: update.frame,

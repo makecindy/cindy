@@ -45,6 +45,14 @@ export interface ModelGroupsPickerProps {
   detachDisabled?: boolean;
   memberPinned?: boolean;
   onAttach?(selection: ModelGroupSelection, taskEffort?: string): void;
+  onAttachSourceModel?(selection: ModelGroupSelection, model: {
+    providerId: string;
+    modelId: string;
+    effort?: string;
+    favoriteUid?: string | null;
+    effortChosen?: true;
+    resetToRecommended?: true;
+  }): void;
   onPickMerged?(
     selection: ModelGroupSelection,
     context: { effort?: string; taskEffort?: true; fastMode?: true | 'ultrafast' },

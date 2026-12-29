@@ -1,5 +1,5 @@
 import { getPluginHostUi, getPluginToolUi, parseGhostUi, pluginHasToolUi, pluginToolVisible, pluginUiDomains, pluginUiPermissionsExpand } from '../toolUi.js';
-import { hostUiApprovalSubjects, isInlineComposerAction, isDynamicComposerContribution, type GhostHostUiContribution } from '../hostUi.js';
+import { hostUiApprovalSubjects, isHostUiPosition, isInlineComposerAction, isDynamicComposerContribution, type GhostHostUi, type GhostHostUiContribution } from '../hostUi.js';
 import {
   GHOST_HARNESS_GUEST_WORKSPACE_ARG,
   GHOST_HARNESS_REMOTE_WORKSPACE_ARG,
@@ -16,12 +16,17 @@ import {
   GHOST_MANIFEST_SCHEMA_VERSION,
   GHOST_MAIN_VIEW_ICONS,
   GHOST_NETWORK_MAX_SECRETS,
+  GHOST_SECRET_INJECT_MAX,
   GHOST_SUBSCRIBE_TOPICS,
   GHOST_OAUTH_SCOPES_MAX,
   GHOST_TOOLS_MAX,
   LEGACY_GHOST_SLOTS,
   compareCindyVersions,
   ghostManifestUsesOidcToken,
+  ghostSecretExplicitInjectHosts,
+  ghostSecretInjectHosts,
+  ghostSecretInjections,
+  ghostSecretInjectionScope,
   isSafeGhostRelativePath,
   isValidCindyVersion,
   isValidGhostId,
@@ -241,6 +246,26 @@ describe('Ghost manifest contract', () => {
           { id: 'offline', available: false },
         ],
       });
+    });
+
+    it('normalizes per-model speeds and stays compatible with engines that never declare them', () => {
+      const read = (speeds?: unknown) => parseGhostHarnessAvailability({
+        harnesses: [{ id: 'engine', available: true, models: [{ id: 'model', name: 'Model', ...(speeds === undefined ? {} : { speeds }) }] }],
+      }, ['engine']);
+      const speedsOf = (speeds?: unknown) => {
+        const parsed = read(speeds);
+        return parsed.ok ? parsed.harnesses[0]?.models?.[0]?.speeds : parsed.reason;
+      };
+      expect(speedsOf()).toBeUndefined();
+      expect(speedsOf(['ultrafast', 'standard', 'fast', 'fast'])).toEqual(['standard', 'fast', 'ultrafast']);
+      expect(speedsOf(['ultrafast', 'standard'])).toEqual(['standard', 'ultrafast']);
+      expect(speedsOf(['standard'])).toEqual(['standard']);
+      expect(speedsOf(['standard', 'future-speed'])).toEqual(['standard']);
+      expect(speedsOf(['future-speed'])).toBeUndefined();
+      expect(speedsOf(['fast', 'future-speed'])).toEqual(['fast']);
+      for (const malformed of ['fast', [1], [''], Array.from({ length: 17 }, () => 'fast')]) {
+        expect(read(malformed)).toMatchObject({ ok: false, reason: expect.stringContaining('speeds') });
+      }
     });
 
     it('parses hostModelRouting when available, skips unknown protocols, and rejects malformed shapes', () => {
@@ -615,6 +640,67 @@ describe('Ghost manifest contract', () => {
     expect(validateGhostManifest(manifest(GHOST_NETWORK_MAX_SECRETS + 1))).toMatchObject({
       ok: false,
       reason: expect.stringContaining(`1–${GHOST_NETWORK_MAX_SECRETS} 条`),
+    });
+  });
+
+  describe('network.secrets[].inject as a list of headers', () => {
+    const withInject = (inject: unknown, source?: string) => ({
+      ...validManifest,
+      settingsHtml: 'settings.html',
+      tools: undefined,
+      slots: ['network'],
+      network: {
+        hosts: ['mcp.example.com', 'api.example.com'],
+        secrets: [{ key: 'account', label: 'Account', ...(source ? { source } : {}), inject }],
+      },
+    });
+
+    it('keeps the single object form unchanged and normalizes each list item', () => {
+      const single = validateGhostManifest(withInject({ header: 'Authorization', format: 'Bearer {value}' }));
+      expect(single.ok && single.manifest.network?.secrets?.[0]?.inject).toEqual({ header: 'Authorization', format: 'Bearer {value}' });
+
+      const list = validateGhostManifest(withInject([
+        { header: 'Authorization', format: 'Bearer {value}', hosts: ['MCP.example.com'] },
+        { header: 'x-user-access-token', format: '{value}', hosts: ['mcp.example.com'] },
+        { header: 'x-acs-access-token', format: '{value}', hosts: ['api.example.com'] },
+      ]));
+      expect(list.ok && list.manifest.network?.secrets?.[0]?.inject).toEqual([
+        { header: 'Authorization', format: 'Bearer {value}', hosts: ['mcp.example.com'] },
+        { header: 'x-user-access-token', format: '{value}', hosts: ['mcp.example.com'] },
+        { header: 'x-acs-access-token', format: '{value}', hosts: ['api.example.com'] },
+      ]);
+    });
+
+    it('rejects empty, oversized, duplicate-header and invalid item lists', () => {
+      const item = (header: string) => ({ header, format: '{value}', hosts: ['api.example.com'] });
+      expect(validateGhostManifest(withInject([]))).toMatchObject({ ok: false, reason: expect.stringContaining(`1–${GHOST_SECRET_INJECT_MAX} 项`) });
+      expect(validateGhostManifest(withInject(Array.from({ length: GHOST_SECRET_INJECT_MAX + 1 }, (_, index) => item(`X-Key-${index}`)))))
+        .toMatchObject({ ok: false, reason: expect.stringContaining(`1–${GHOST_SECRET_INJECT_MAX} 项`) });
+      expect(validateGhostManifest(withInject([item('X-Key'), { ...item('x-key'), hosts: ['mcp.example.com'] }])))
+        .toMatchObject({ ok: false, reason: expect.stringContaining('重复请求头') });
+      expect(validateGhostManifest(withInject([item('X-Key'), { header: 'Cookie', format: '{value}' }])))
+        .toMatchObject({ ok: false, reason: expect.stringContaining('协议关键头') });
+      expect(validateGhostManifest(withInject([item('X-Key'), { header: 'X-Other', format: '{value}', hosts: ['other.example.com'] }])))
+        .toMatchObject({ ok: false, reason: expect.stringContaining('逐字取自 network.hosts') });
+      expect(validateGhostManifest(withInject([item('X-Key'), 'X-Other']))).toMatchObject({ ok: false, reason: expect.stringContaining('inject 必填') });
+    });
+
+    it('keeps host-managed sources on the single object form', () => {
+      const list = [{ header: 'Authorization', format: 'Bearer {value}', hosts: ['api.example.com'] }];
+      expect(validateGhostManifest(withInject(list, 'oidc-token'))).toMatchObject({ ok: false, reason: expect.stringContaining('只能写单个对象') });
+      expect(validateGhostManifest(withInject(list, 'gh-cli'))).toMatchObject({ ok: false, reason: expect.stringContaining('只能写单个对象') });
+    });
+
+    it('resolves each item scope and the union of injected hosts', () => {
+      const networkHosts = ['mcp.example.com', '*.example.org', 'https://local.example.com:8443'];
+      const items = [
+        { header: 'Authorization', format: 'Bearer {value}', hosts: ['mcp.example.com'] },
+        { header: 'X-Key', format: '{value}' },
+      ];
+      expect(ghostSecretInjections(items[0]!)).toEqual([items[0]]);
+      expect(ghostSecretInjectionScope(items[1]!, networkHosts)).toEqual(['mcp.example.com', '*.example.org']);
+      expect(ghostSecretInjectHosts(items, networkHosts)).toEqual(['mcp.example.com', '*.example.org']);
+      expect(ghostSecretExplicitInjectHosts(items)).toEqual(['mcp.example.com']);
     });
   });
 
@@ -2645,6 +2731,40 @@ describe('interactive page declarations', () => {
     expect(validateGhostManifest({ ...base, mcpApps: { ...base.mcpApps, host } }).ok).toBe(true);
     expect(hostUiApprovalSubjects(host)).toContainEqual(expect.objectContaining({ key: 'contribution:help-menu' }));
   });
+  it('accepts message.selection contributions with role matching, views and tools', () => {
+    const host = { views: [{ id: 'task-board', title: 'Task', resourceUri: 'ui://planner', scope: 'task' }],
+      contributions: [
+        { id: 'selection-view', title: 'Inspect', position: 'message.selection', view: 'task-board', match: { roles: ['assistant'] } },
+        { id: 'selection-tool', title: 'Annotate', position: 'message.selection', tool: 'help', arguments: { scope: 'fixed' } },
+      ] } satisfies GhostHostUi;
+    expect(isHostUiPosition('message.selection')).toBe(true);
+    const raw = { ...base, mcpApps: { ...base.mcpApps, host } };
+    expect(validateGhostManifest(raw)).toMatchObject({ ok: true, manifest: { mcpApps: { host } } });
+    expect(hostUiApprovalSubjects(host).find(subject => subject.key === 'contribution:selection-view')?.detail)
+      .toContain('"position":"message.selection"');
+    expect(hostUiApprovalSubjects(host).map(subject => subject.key))
+      .toEqual(expect.arrayContaining(['contribution:selection-view', 'contribution:selection-tool']));
+    for (const contribution of [
+      { id: 'bad-status', title: 'Bad', position: 'message.selection', kind: 'status' },
+      { id: 'bad-select', title: 'Bad', position: 'message.selection', kind: 'select', tool: 'help', options: [{ label: 'One', value: 'one' }] },
+      { id: 'bad-view', title: 'Bad', position: 'message.selection', view: 'missing' },
+      { id: 'bad-popover', title: 'Bad', position: 'message.selection', view: 'task-board', presentation: 'popover' },
+      { id: 'bad-role', title: 'Bad', position: 'message.selection', tool: 'help', match: { roles: ['system'] } },
+    ]) {
+      expect(validateGhostManifest({ ...base, mcpApps: { ...base.mcpApps,
+        host: { views: host.views, contributions: [contribution] } } }).ok).toBe(false);
+    }
+    const invalidStored = { ...base, mcpApps: { ...base.mcpApps, host: {
+      contributions: [{ id: 'old', title: 'Old toolbar', position: 'composer.toolbar', tool: 'help' },
+        { id: 'selection', title: 'Invalid selection', position: 'message.selection', kind: 'select', tool: 'help',
+          options: [{ label: 'One', value: 'one' }] }],
+    } } };
+    const stored = validateStoredGhostManifest(invalidStored);
+    expect(stored.ok).toBe(true);
+    expect(getPluginHostUi(stored.ok ? stored.manifest : {} as never)?.contributions).toEqual([
+      { id: 'old', title: 'Old toolbar', position: 'composer.toolbar', tool: 'help' },
+    ]);
+  });
   it('keeps all eight legacy subjects unchanged when old packages contain previously unknown provider metadata', () => {
     const positions = ['composer.toolbar', 'session.header', 'statusbar', 'message.actions', 'message.menu', 'turn.footer', 'message.body', 'tool.body'];
     const host = { views: [{ id: 'page', title: 'Page', resourceUri: 'ui://planner' }],
@@ -2710,6 +2830,28 @@ describe('interactive page declarations', () => {
       { views: [{ id: 'page', title: 'Page', resourceUri: 'ui://planner', scope: 'task' }],
         contributions: [{ id: 'settings', title: 'Settings', position: 'settings.section', view: 'page' }] },
     ]) expect(validateGhostManifest({ ...base, mcpApps: { ...base.mcpApps, host } }).ok).toBe(false);
+  });
+  it('limits message access to local assistant action tools and separates it from icon styling', () => {
+    const item = { id: 'explain', title: 'Explain', position: 'message.actions', tool: 'help' };
+    const parse = (fields: Record<string, unknown>) => validateGhostManifest({ ...base, mcpApps: { ...base.mcpApps,
+      host: { contributions: [{ ...item, ...fields }] } } });
+    const old = hostUiApprovalSubjects({ contributions: [item] });
+    for (const tools of [{}, { help: { visibility: ['model'] } }]) {
+      const mcpApps = { ui: { ...base.mcpApps.ui, tools },
+        host: { contributions: [{ ...item, messageAccess: 'read' }] } };
+      expect(validateGhostManifest({ ...base, mcpApps }).ok).toBe(false);
+      expect(validateGhostManifest({ ...base, mcpApps: { ...mcpApps, host: { contributions: [item] } } }).ok).toBe(true);
+    }
+    expect(hostUiApprovalSubjects({ contributions: [{ ...item, icon: 'languages', iconOnly: true }] })).toEqual(old);
+    for (const messageAccess of ['read', 'append', 'transform'] as const) {
+      expect(parse({ messageAccess, icon: 'languages', iconOnly: true }).ok).toBe(true);
+      expect(hostUiApprovalSubjects({ contributions: [{ ...item, messageAccess }] }))
+        .toContainEqual(expect.objectContaining({ key: 'messageAccess:' + messageAccess }));
+    }
+    for (const fields of [{ messageAccess: 'all' }, { messageAccess: 'read', position: 'composer.toolbar' },
+      { messageAccess: 'read', match: { roles: ['user'] } }, { messageAccess: 'append', remoteSessions: true },
+      { messageAccess: 'read', kind: 'select', options: [{ label: 'A', value: 'a' }] }, { iconOnly: true }])
+      expect(parse(fields).ok).toBe(false);
   });
   it('approves attachment matching and a sidebar view as distinct contributions', () => {
     const host = { views: [{ id: 'section', title: 'Section', resourceUri: 'ui://planner' }], contributions: [

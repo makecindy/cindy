@@ -4,10 +4,16 @@ import { afterEach, beforeEach, vi } from "vitest";
 import { DeviceLinkError } from "@cindy/device-link";
 import PluginsScreen from "@/plugins/PluginsScreen";
 import { __retainedForTests } from "@/plugins/usePluginManagement";
+import { clearPluginMarketCache } from "@/plugins/usePluginMarket";
 import { __testing as slotTesting } from "@/plugins/pluginManagementSlot";
 import { createPluginPromptReads } from "@/plugins/pluginPromptReads";
+import { forwardNavigationLock } from "@/utils/navigationLock";
 
 const fixture = vi.hoisted(() => ({
+  sharedPlugin: undefined as string | undefined,
+  sharedPluginShareId: undefined as string | undefined,
+  openURL: vi.fn(async () => {}),
+  sharedOrganizationPlugin: undefined as string | undefined,
   props: new Map<string, any>(),
   keyboardDismiss: vi.fn(),
   originalSettingsMounts: 0,
@@ -18,6 +24,7 @@ const fixture = vi.hoisted(() => ({
   realManagement: false,
   realConfirmation: false,
   accountGeneration: 0,
+  connectionEpoch: 1,
   wire: vi.fn(),
   subscribe: vi.fn(async () => {}),
   unsubscribe: vi.fn(async () => {}),
@@ -35,6 +42,10 @@ const fixture = vi.hoisted(() => ({
   refresh: vi.fn(),
   alert: vi.fn(),
   push: vi.fn(),
+  navigation: {
+    isFocused: () => fixture.focused,
+    addListener: () => () => undefined,
+  },
   blocks: [] as any[],
   stubTaskSettings: false,
   extraRows: [] as any[],
@@ -93,6 +104,10 @@ vi.mock("@/session/ModelPickerSheet", () => ({
 vi.mock("@/session/permissionPresentation", () => ({
   permissionPresentation: (mode: string) => ({ label: mode }),
 }));
+vi.mock("@/plugins/groupPluginShare", () => ({
+  groupPluginMarketId: vi.fn(),
+  groupPluginShareUrl: (id: string) => id && "https://share.invalid/s/" + id,
+}));
 vi.mock("@/plugins/pluginManagementClient", async (importOriginal) => {
   const actual = await importOriginal<any>();
   return { ...actual, createPluginManagementClient: (...args: any[]) => fixture.realManagement
@@ -131,6 +146,7 @@ vi.mock("react-native", async () => {
     } },
     ActivityIndicator: view,
     Alert: { alert: fixture.alert },
+    Linking: { openURL: fixture.openURL },
     BackHandler: { addEventListener: () => ({ remove() {} }) },
     Image: view,
     Pressable: (p: any) => {
@@ -155,19 +171,26 @@ vi.mock("react-native-safe-area-context", async () => ({
   SafeAreaView: ({ children }: any) => createElement("div", null, children),
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
-vi.mock("expo-router", () => ({
-  Stack: {
-    Screen: (p: any) => {
-      fixture.props.set("stack", p.options);
-      return null;
+vi.mock("expo-router", async () => {
+  const { useEffect } = await import("react");
+  return {
+    Stack: {
+      Screen: (p: any) => {
+        fixture.props.set("stack", p.options);
+        return null;
+      },
     },
-  },
-  useIsFocused: () => fixture.focused,
-  useLocalSearchParams: () => ({}),
-  useRouter: () => ({ push: fixture.push }),
-}));
+    useIsFocused: () => fixture.focused,
+    useLocalSearchParams: () => ({ sharedPlugin: fixture.sharedPlugin, sharedPluginShareId: fixture.sharedPluginShareId,
+      sharedOrganizationPlugin: fixture.sharedOrganizationPlugin }),
+    useNavigation: () => fixture.navigation,
+    useRouter: () => ({ push: fixture.push }),
+    useFocusEffect: (effect: () => void | (() => void)) => { useEffect(effect, [effect]); },
+  };
+});
 vi.mock("@/utils/backGuard", () => ({ goBackGuarded: vi.fn() }));
 vi.mock("react-i18next", () => ({
+  initReactI18next: { type: "3rdParty", init: () => {} },
   useTranslation: () => ({
     t: (key: string, options?: { device?: string }) =>
       key === "plugins.updateComputer" && options?.device ? `${key}: ${options.device}` : key,
@@ -212,7 +235,7 @@ export function resourceListener(listener: (device: string, payload: any) => voi
   return () => { fixture.resourceListeners.delete(listener); };
 }
 vi.mock("@/device-link/DeviceLinkContext", () => ({
-  useDeviceLink: () => ({ invoke: fixture.wire, subscribe: fixture.subscribe, unsubscribe: fixture.unsubscribe,
+  useDeviceLink: () => ({ connectionEpoch: fixture.connectionEpoch, invoke: fixture.wire, subscribe: fixture.subscribe, unsubscribe: fixture.unsubscribe,
     onRemoteResourceChanged: resourceListener,
   }),
 }));
@@ -340,7 +363,12 @@ export let element: HTMLDivElement;
 beforeEach(() => {
   slotTesting.reset();
   __retainedForTests?.clear();
+  clearPluginMarketCache();
   fixture.props.clear();
+  fixture.sharedPlugin = undefined;
+  fixture.sharedPluginShareId = undefined;
+  fixture.openURL.mockClear();
+  fixture.sharedOrganizationPlugin = undefined;
   fixture.originalSettingsMounts = 0;
   fixture.catalogAccountId = undefined;
   fixture.maker.listPluginEngines.mockReset().mockResolvedValue([]);
@@ -348,6 +376,7 @@ beforeEach(() => {
   fixture.realConfirmation = false;
   fixture.promptReads = null;
   fixture.accountGeneration = 0;
+  fixture.connectionEpoch = 1;
   fixture.wire.mockReset();
   fixture.management = { state: null, controller: null };
   fixture.marketManagement = { state: null, controller: null };
@@ -375,6 +404,7 @@ beforeEach(() => {
   fixture.listError = null;
   fixture.listFailedDeviceIds = null;
   fixture.push.mockClear();
+  forwardNavigationLock.reset();
   fixture.enabled = true;
   fixture.online = true;
   fixture.focused = true;

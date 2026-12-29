@@ -1,7 +1,11 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
+import { captureRemoteInputStop } from '@/session/remoteInputStop';
+import { remoteSessionStore } from '@/session/remoteSessionStore';
 import {
   buildMessageEditAttachments,
   commitMessageEditRewind,
+  MESSAGE_EDIT_STOP_OPTIONS,
   mergeMessageEditDraft,
   messageEditErrorText,
 } from '@/session/messageEdit';
@@ -13,13 +17,15 @@ import {
 } from '@/session/composerDocument';
 
 describe('commitMessageEditRewind', () => {
+  afterEach(() => remoteSessionStore.clear());
+
   it('stops the running turn only at send time, waits it out and binds the latest-message guard', async () => {
     const running = Object.assign(new Error('turn still running'), { code: 'SESSION_RUNNING' });
     const rewindCommit = vi.fn()
       .mockRejectedValueOnce(running)
       .mockRejectedValueOnce(running)
       .mockResolvedValueOnce({ id: 's1' });
-    const requestStop = vi.fn();
+    const requestStop = vi.fn().mockResolvedValue({});
 
     await expect(commitMessageEditRewind({
       rewindCommit,
@@ -28,9 +34,49 @@ describe('commitMessageEditRewind', () => {
       sleep: async () => undefined,
     })).resolves.toEqual({ id: 's1' });
 
-    expect(requestStop).toHaveBeenCalledTimes(1);
+    expect(requestStop).toHaveBeenCalledExactlyOnceWith();
     expect(rewindCommit).toHaveBeenCalledTimes(3);
     expect(rewindCommit).toHaveBeenLastCalledWith({ requireLatestUser: true, allowFileRestore: false });
+  });
+
+  it.each([false, true])('requests a paused queue and retries only if no pending input is visible (visible=%s)', async visible => {
+    let pending = false;
+    const invoke = vi.fn<RemoteInvoke>()
+      .mockRejectedValueOnce(Object.assign(new Error('running'), { code: 'SESSION_RUNNING' }))
+      .mockResolvedValueOnce({ sessionId: 's1', pendingQueue: [], queuePaused: false })
+      .mockResolvedValueOnce({ id: 's1' });
+    const maker = createMobileMakerTransport({ deviceId: 'device', invoke: invoke as RemoteInvoke });
+    remoteSessionStore.applyRemotePush('device', 'maker:input:projection', {
+      sessionId: 's1', pendingQueue: [], clearBoundaryMs: 100,
+    }, 1);
+    const requestStop = captureRemoteInputStop(maker.input, 'device', 's1', MESSAGE_EDIT_STOP_OPTIONS);
+    const result = await commitMessageEditRewind({
+      rewindCommit: opts => maker.rewindCommit('s1', 'A', opts),
+      requestStop,
+      hasPendingInput: () => pending,
+      sleep: async () => { pending = visible; },
+    });
+
+    const rewind = ['device', 'maker:rewind:commit', ['s1', 'A', { requireLatestUser: true }]];
+    expect(invoke.mock.calls).toEqual([
+      rewind,
+      ['device', 'maker:input:stop', ['s1', {
+        keepQueue: true, pauseQueue: true, expectedClearBoundaryMs: 100, stopRequestId: expect.stringMatching(/^[a-f0-9]{8}$/),
+      }]],
+      ...(visible ? [] : [rewind]),
+    ]);
+    expect(result).toEqual(visible ? null : { id: 's1' });
+  });
+
+  it('keeps the retry limit when the single stop fails', async () => {
+    const running = Object.assign(new Error('running'), { code: 'SESSION_RUNNING' });
+    const rewindCommit = vi.fn().mockRejectedValue(running);
+    const requestStop = vi.fn().mockRejectedValue(new Error('offline'));
+    await expect(commitMessageEditRewind({
+      rewindCommit, requestStop, attempts: 2, sleep: async () => undefined,
+    })).rejects.toBe(running);
+    expect(requestStop).toHaveBeenCalledTimes(1);
+    expect(rewindCommit).toHaveBeenCalledTimes(3);
   });
 
   it('does not stop the turn when the edit was abandoned before the first rejection arrived', async () => {

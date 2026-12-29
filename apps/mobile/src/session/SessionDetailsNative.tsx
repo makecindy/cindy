@@ -25,6 +25,7 @@ export interface SessionDetailsTrailingAction {
 }
 
 export interface SessionDetailsAction {
+  icon?: import("lucide-react-native").LucideIcon;
   label: string;
   testID: string;
   disabled?: boolean;

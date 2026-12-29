@@ -1,3 +1,4 @@
+import { subscribeWebContentsEvents } from '../webContentsEventHubCore.js';
 import path from 'node:path';
 import type { IpcMainInvokeEvent } from 'electron';
 import { requireBoundedString, requireString } from '../utils/ipcValidate.js';
@@ -10,21 +11,22 @@ export function createGitWatchHandlers(service: GitContextService) {
     const existing = registrations.get(sender);
     if (existing) return existing;
     const directories = new Map<string, Set<string>>();
-    registrations.set(sender, directories);
     const release = () => {
       for (const [directory, consumers] of directories) {
         for (const consumer of consumers) void service.unwatch(directory, consumer);
       }
       directories.clear();
     };
-    sender.on('did-navigate', release);
-    sender.on('render-process-gone', release);
-    sender.once('destroyed', () => {
-      release();
-      sender.removeListener('did-navigate', release);
-      sender.removeListener('render-process-gone', release);
-      registrations.delete(sender);
-    });
+    const dispose = subscribeWebContentsEvents(sender,
+      ['did-navigate', release],
+      ['render-process-gone', release],
+      ['destroyed', () => {
+        dispose();
+        registrations.delete(sender);
+        release();
+      }, 'once'],
+    );
+    registrations.set(sender, directories);
     return directories;
   }
 

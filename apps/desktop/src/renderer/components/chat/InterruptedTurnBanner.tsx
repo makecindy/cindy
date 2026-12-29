@@ -1,3 +1,5 @@
+import type { AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import type { ModelGroupRecoveryStop } from '../../../shared/modelGroupRecoveryStop';
 import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 
 import type { OutputLimitDetails } from '@cindy/maker-shared';
@@ -8,8 +10,9 @@ import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { extractUsageLimitRecoveryHint } from '@/lib/usageLimitRecovery';
 import type { ToolLoopErrorDetails } from '@cindy/maker-core';
-import { ErrorBanner, type ErrorRecoverySwitchOffer } from './ErrorBanner';
-import { errorReasonI18nKey } from './errorReasonI18n';
+import { codexCompactProxyLimit } from '@cindy/maker-shared/context-overflow-error';
+import { ErrorBanner, type ErrorRecoverySwitchOffer, type PendingModelSwitch } from './ErrorBanner';
+import { errorReasonI18nKey, isInputLimitGuidance } from './errorReasonI18n';
 import type { ErrorDiagnosisSource } from '@/lib/errorDiagnosisPrompt';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Button } from '@/components/ui/button';
@@ -68,6 +71,8 @@ export function InterruptedTurnBanner({
 export const ERROR_TAIL_RETRY_TOKEN = '__xdt_error_tail_continue__';
 
 export function ErrorTailErrorBanner({
+  failureId,
+  pendingModelSwitch,
   onReselectFailedModel,
   onSwitchModelAndRetry,
   modelSwitchedSinceRefusal,
@@ -75,7 +80,9 @@ export function ErrorTailErrorBanner({
   modelGroupSwitch,
   providerGroupSwitch,
   errorText,
+  savedInterruptedReply,
   onContinue,
+  onCompactAndRecover,
   onDismiss,
   dismissOnEscape,
   agentKind,
@@ -83,32 +90,42 @@ export function ErrorTailErrorBanner({
   agentDeviceId,
   deviceLinkDeviceId,
   modelId,
+  pendingModelId,
   providerId,
   onSwitchToClaudeSubscription,
   onViewBalance,
   errorSourceProviderId,
+  errorSourceProviderName,
   silentEncryptedRetryEnabled,
   onForkStripEncrypted,
   forkStripEncryptedRunning,
+  onContinueInCopy,
   onDiagnose,
   errorReason,
   errorCreatedAt,
+  usageResetAt,
   reconnectHandoff,
+  modelGroupRecoveryStop,
   toolLoop,
   outputLimit,
+  actionRequired,
   onSilentStopContinue,
   sessionSource,
   className,
   style,
 }: {
   errorText: string;
+  failureId?: string;
+  pendingModelSwitch?: PendingModelSwitch | null;
   onReselectFailedModel?: () => void;
   onSwitchModelAndRetry?: () => void;
   modelSwitchedSinceRefusal?: boolean;
+  savedInterruptedReply?: boolean;
   onChooseComputer?: () => void;
   modelGroupSwitch?: ErrorRecoverySwitchOffer | null;
   providerGroupSwitch?: ErrorRecoverySwitchOffer | null;
   onContinue: () => Promise<void> | void;
+  onCompactAndRecover?: () => Promise<void> | void;
   onDismiss: () => void;
   dismissOnEscape?: boolean;
   agentKind?: 'cc' | 'codex' | 'pi' | 'acp';
@@ -116,24 +133,31 @@ export function ErrorTailErrorBanner({
   remoteHostId?: string;
   deviceLinkDeviceId?: string | null;
   modelId?: string;
+  pendingModelId?: string;
   providerId?: string | null;
   onSwitchToClaudeSubscription?: () => Promise<void>;
   onViewBalance?: () => void;
   errorSourceProviderId?: string | null;
+  errorSourceProviderName?: string;
   silentEncryptedRetryEnabled?: boolean;
   onForkStripEncrypted?: () => void | Promise<void>;
   forkStripEncryptedRunning?: boolean;
+  onContinueInCopy?: () => Promise<void>;
   onDiagnose?: (error: ErrorDiagnosisSource) => void;
   errorReason?: string | null;
   errorCreatedAt?: string | number | null;
+  usageResetAt?: number;
   reconnectHandoff?: ReconnectHandoff;
+  modelGroupRecoveryStop?: ModelGroupRecoveryStop;
   toolLoop?: ToolLoopErrorDetails;
   outputLimit?: OutputLimitDetails;
+  actionRequired?: AcpActionRequiredDetails;
   onSilentStopContinue?: () => void;
   sessionSource?: string | null;
   className?: string;
   style?: React.CSSProperties;
 }) {
+  const errorKey = errorReasonI18nKey(errorReason, errorText);
   const usageLimitRecovery = useMemo(() => {
     const parsedCreatedAt =
       typeof errorCreatedAt === 'number'
@@ -146,10 +170,11 @@ export function ErrorTailErrorBanner({
       {
         message: errorText,
         ...(errorReason ? { reason: errorReason } : {}),
+        usageResetAt,
       },
       anchorMs,
     );
-  }, [errorText, errorReason, errorCreatedAt]);
+  }, [errorText, errorReason, errorCreatedAt, usageResetAt]);
 
   return (
     <ErrorBanner
@@ -160,12 +185,21 @@ export function ErrorTailErrorBanner({
       modelGroupSwitch={modelGroupSwitch}
       providerGroupSwitch={providerGroupSwitch}
       error={errorText}
+      failureId={failureId}
+      pendingModelSwitch={pendingModelSwitch}
+      savedInterruptedReply={savedInterruptedReply}
+      retryAsContinuation
       errorReason={errorReason}
       reconnectHandoff={reconnectHandoff}
+      modelGroupRecoveryStop={modelGroupRecoveryStop}
       toolLoop={toolLoop}
       outputLimit={outputLimit}
-      retryText={errorReasonI18nKey(errorReason, errorText) === 'chat.errorBanner.contextOverflow' ? undefined : ERROR_TAIL_RETRY_TOKEN}
+      actionRequired={actionRequired}
+      retryText={isInputLimitGuidance(errorKey) ? undefined : ERROR_TAIL_RETRY_TOKEN}
+      onContinueAfterError={errorKey === 'chat.errorBanner.acpInlineMediaLimit' || (agentKind === 'codex' && codexCompactProxyLimit(errorText))
+        ? async () => onContinue() : undefined}
       onRetry={() => void onContinue()}
+      onCompactAndRecover={onCompactAndRecover}
       onCancel={onDismiss}
       dismissOnEscape={dismissOnEscape}
       onSilentStopContinue={onSilentStopContinue}
@@ -175,13 +209,16 @@ export function ErrorTailErrorBanner({
       remoteHostId={remoteHostId}
       deviceLinkDeviceId={deviceLinkDeviceId}
       modelId={modelId}
+      pendingModelId={pendingModelId}
       providerId={providerId}
       onSwitchToClaudeSubscription={onSwitchToClaudeSubscription}
       onViewBalance={onViewBalance}
       errorSourceProviderId={errorSourceProviderId}
+      errorSourceProviderName={errorSourceProviderName}
       silentEncryptedRetryEnabled={silentEncryptedRetryEnabled}
       onForkStripEncrypted={onForkStripEncrypted}
       forkStripEncryptedRunning={forkStripEncryptedRunning}
+      onContinueInCopy={onContinueInCopy}
       onDiagnose={onDiagnose}
       sessionSource={sessionSource}
       className={className}

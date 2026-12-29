@@ -1462,7 +1462,7 @@ it('keeps manual project order while creation-time tasks stay stable inside each
 });
 
 describe('per-sort numeric keys', () => {
-  it.each(['recency', 'created'] as const)('reads group %s keys at most once per sort and refreshes on the next sort', (sortBy) => {
+  it.each(['recency', 'created', 'priority'] as const)('reads group %s keys at most once per sort and refreshes on the next sort', (sortBy) => {
     let reads = 0;
     const field = sortBy === 'created' ? 'createdAt' : 'updatedAt';
     const projects = [3, 1, 5, 2, 4].map((day) => project(String(day),
@@ -1487,7 +1487,7 @@ describe('per-sort numeric keys', () => {
     expect(sort()[0]).toBe('p:1');
   });
 
-  it('reads each activity key a bounded number of times and observes later in-place updates', () => {
+  it.each(['recency', 'priority'] as const)('reads each %s key once and observes later in-place updates', (sortBy) => {
     let reads = 0;
     const rows = Array.from({ length: 100 }, (_, i) => {
       const row = session({ id: String(i), updatedAt: new Date(i * 1000).toISOString() });
@@ -1503,10 +1503,10 @@ describe('per-sort numeric keys', () => {
       });
       return row;
     });
-    expect(sortSessionsForMainList(rows, 'recency')[0].id).toBe('99');
+    expect(sortSessionsForMainList(rows, sortBy)[0].id).toBe('99');
     expect(reads).toBe(100);
     rows[0].updatedAt = '2030-01-01T00:00:00Z';
-    expect(sortSessionsForMainList(rows, 'recency')[0].id).toBe('0');
+    expect(sortSessionsForMainList(rows, sortBy)[0].id).toBe('0');
   });
   it('preserves stable ties, created-id ties and invalid userSendAt semantics', () => {
     const a = session({ id: 'z', updatedAt: '2026-01-01T00:00:00Z' });
@@ -1852,6 +1852,26 @@ describe('IM sidebar group (groupIm)', () => {
       [null, ['im:Local IM']],
       ['studio', ['im:Remote IM']],
     ]);
+  });
+
+  it('omits projects left empty after automation grouping when hideEmptyProjects is enabled', () => {
+    const scheduled = session({ id: 'sched-1', title: 'Daily', source: 'scheduler', updatedAt: '2026-12-03T10:00:00Z' });
+    const base = {
+      projects: [
+        { ...project('AutoOnly', [scheduled]), isPersistentLocal: true },
+        { ...project('Empty', []), isPersistentLocal: true },
+      ],
+      dialogues: [],
+      groupBy: 'project' as const,
+      groupDialogue: true,
+      groupAutomation: true,
+      sortBy: 'recency' as const,
+      manualProjectOrder: [],
+    };
+    expect(buildMainListEntries({ ...base, hideEmptyProjects: false }).filter((e) => e.kind === 'project')).toHaveLength(2);
+    const hidden = buildMainListEntries({ ...base, hideEmptyProjects: true });
+    expect(hidden.filter((e) => e.kind === 'project')).toEqual([]);
+    expect(hidden.find((e) => e.kind === 'automations-group')?.sessions.map((s) => s.id)).toEqual(['sched-1']);
   });
 });
 

@@ -43,6 +43,7 @@ export async function listWorkLouderCodexTaskCatalog(
     eq(sessions.status, 'active'),
     inArray(sessions.source, DESKTOP_TASK_LIST_SESSION_SOURCES),
     or(isNull(sessions.orcaRole), ne(sessions.orcaRole, 'worker')),
+    isNull(sessions.orcaRemoteLead),
   );
   const rows = await db
     .select({

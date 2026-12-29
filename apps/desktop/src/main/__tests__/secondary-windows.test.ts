@@ -1,3 +1,5 @@
+import { pathToFileURL } from 'node:url';
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 interface MockSecondaryWindowInstance {
@@ -23,12 +25,14 @@ interface MockSecondaryWindowInstance {
 }
 
 const mocks = vi.hoisted(() => ({
+  retentionV2Enabled: false,
   loadURL: vi.fn(),
   loadFile: vi.fn(),
   installWindowZoomRestoration: vi.fn(),
   browserWindowOptions: [] as Array<Record<string, unknown>>,
   readWindowThemeSnapshot: vi.fn<() => { mode: string; needsTransparentWindow?: boolean } | null>(() => null),
   createdWindows: [] as MockSecondaryWindowInstance[],
+  openExternal: vi.fn(async () => undefined),
 }));
 vi.mock('electron', () => ({
   BrowserWindow: class {
@@ -71,6 +75,7 @@ vi.mock('electron', () => ({
     emitWebContents = (event: string, ...args: unknown[]) => {
       for (const listener of [...(this.webContentsListeners.get(event) ?? [])]) listener(...args);
     };
+    destroy = () => this.emit('closed');
     hookWindowMessage = vi.fn();
     loadURL = mocks.loadURL;
     loadFile = mocks.loadFile;
@@ -83,7 +88,10 @@ vi.mock('electron', () => ({
   ipcMain: { on: vi.fn(), handle: vi.fn() },
   nativeTheme: { shouldUseDarkColors: false },
   screen: {},
-  shell: {},
+  shell: { openExternal: mocks.openExternal },
+}));
+vi.mock('../mcp-apps/retentionV2Flag.js', () => ({
+  get mcpAppRetentionV2Enabled() { return mocks.retentionV2Enabled; },
 }));
 vi.mock('../logger.js', () => ({ createLogger: () => ({ info: vi.fn() }) }));
 vi.mock('../app-shortcuts/new-maker-window-shortcut.js', () => ({
@@ -116,6 +124,7 @@ import {
   findSecondaryWindowForGroupChat,
   findSecondaryWindowForSession,
   openSessionInNewWindow,
+  prewarmSecondaryWindow,
   registerSecondaryWindowIpc,
   updateSecondaryWindowVisibleSessions,
 } from '../secondary-windows';
@@ -124,6 +133,7 @@ import {
   configureGpuRenderingPolicy,
   resetActiveGpuRenderingPolicyForTest,
 } from '../gpuRenderingPolicy';
+import { MCP_APP_RETENTION_V2_ARGUMENT } from '../../shared/mcpAppRetentionFlag';
 import { createGpuFallbackArgument } from '../../shared/windowBackdrop';
 import { createVoiceGlobalShortcutSupportedArgument } from '../../shared/voiceInputData';
 import type { BrowserWindow } from 'electron';
@@ -140,6 +150,7 @@ afterEach(() => {
     if (!win.destroyed) win.emit('closed');
   }
   mocks.createdWindows.length = 0;
+  mocks.retentionV2Enabled = false;
   resetActiveGpuRenderingPolicyForTest();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -153,6 +164,26 @@ describe('session window link targets', () => {
     try {
       openSessionInNewWindow('task', null);
       expect(bindForegroundInput).toHaveBeenCalledExactlyOnceWith(mocks.createdWindows[0]);
+    } finally {
+      __resetSecondaryWindowsForTests();
+    }
+  });
+
+  it.each([false, true])('passes retention v2 to regular and prewarmed session preloads (%s)', enabled => {
+    mocks.retentionV2Enabled = enabled;
+    vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173/');
+    try {
+      openSessionInNewWindow('retention-task', null);
+      prewarmSecondaryWindow();
+      expect(mocks.loadURL.mock.calls.map(([url]) => {
+        const query = new URL(url).searchParams;
+        return [query.get('bootSession'), query.get('spare')];
+      })).toEqual([['retention-task', null], [null, '1']]);
+      expect(mocks.browserWindowOptions.map(({ webPreferences }) => {
+        const preferences = webPreferences as { preload: string; additionalArguments: string[] };
+        expect(preferences.preload).toMatch(/(?:^|[/\\])preload\.js$/);
+        return preferences.additionalArguments.filter(arg => arg === MCP_APP_RETENTION_V2_ARGUMENT);
+      })).toEqual(enabled ? [[MCP_APP_RETENTION_V2_ARGUMENT], [MCP_APP_RETENTION_V2_ARGUMENT]] : [[], []]);
     } finally {
       __resetSecondaryWindowsForTests();
     }
@@ -186,6 +217,27 @@ describe('session window link targets', () => {
       secondaryWindow: '1',
       bootSession: 'local-task',
     });
+  });
+
+  it.each([
+    ['packaged', undefined],
+    ['development', 'http://localhost:5173/'],
+  ])('keeps a %s session window on Cindy pages', (_mode, devServerUrl) => {
+    vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', devServerUrl);
+    openSessionInNewWindow('task', null);
+    const navigate = (url: string) => {
+      const event = { preventDefault: vi.fn() };
+      mocks.createdWindows[0]!.emitWebContents('will-navigate', event, url);
+      return event.preventDefault.mock.calls.length > 0;
+    };
+
+    if (devServerUrl) expect(navigate(mocks.loadURL.mock.calls[0]![0])).toBe(false);
+    for (const url of [new URL('other.html', pathToFileURL(__filename)).toString(), 'data:text/html,x', 'about:blank', 'custom-app://open', 'not a url']) {
+      expect(navigate(url), url).toBe(true);
+    }
+    expect(mocks.openExternal).not.toHaveBeenCalled();
+    expect(navigate('https://example.com/docs')).toBe(true);
+    expect(mocks.openExternal).toHaveBeenCalledExactlyOnceWith('https://example.com/docs');
   });
 
   it('installs zoom restoration for the boot-route in-page navigation', () => {

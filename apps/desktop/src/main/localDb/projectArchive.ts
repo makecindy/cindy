@@ -55,7 +55,7 @@ export async function readProjectArchiveMembers(
           : remoteHostId
             ? eq(sessions.remoteHostId, remoteHostId)
             : isNull(sessions.remoteHostId),
-        sql`(${sessions.orcaRole} IS NULL OR ${sessions.orcaRole} <> 'worker')`,
+        sql`(${sessions.orcaRole} IS NULL OR ${sessions.orcaRole} <> 'worker') AND ${sessions.orcaRemoteLead} IS NULL`,
         or(
           eq(sessions.workspaceKind, 'project'),
           sql`EXISTS (

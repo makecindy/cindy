@@ -7,6 +7,7 @@ import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { BranchSyncResult, BranchSyncStatus } from '../../../desktop/src/shared/worktreeBranchSync.js';
 import type { CheckoutReceipt, CheckoutResult, CheckoutSession, CheckoutStatus, LinkedWorktreeInfo } from '../../../desktop/src/shared/worktreeCheckout.js';
 import { assertHostTaskOwner, captureHostTaskWriteAdmission } from '../agent/provisional-session-commit.js';
+import type { NewMakerWorktreeBranchPreferenceSnapshot } from '../agent/worktree-branch-preferences.js';
 import { getHostDocumentLifetime } from '../ipc/document-lifetime.js';
 import type { HostIpcBinding, HostIpcHandlerContext, HostIpcResultFields, ResultFields } from '../ipc-bindings/index.js';
 import type { HostAssemblyContext, HostFamilyAssembly } from './context.js';
@@ -85,6 +86,9 @@ export const wave4SessionToolsAssembly = {
     'maker:help:feedback:create': { result: { id: required, createdAt: required, question: required,
       answer: required, title: required, body: required, locale: required } satisfies ResultFields<HelpFeedbackDraft> },
     'maker:maker-memory:reset': { result: { removedCount: required } satisfies ResultFields<MemoryResetResult> },
+    'maker:apply-new-maker-worktree-branch-pref': {
+      result: { baseRepo: required, sourceBranch: required, revision: required } satisfies ResultFields<NewMakerWorktreeBranchPreferenceSnapshot>,
+    },
     'maker:help:ask': {
       'result|0': { kind: required, answer: required, action: optional }, 'result|1': { kind: required },
       'result|0.action|0': { kind: required }, 'result|0.action|1': { kind: required, tab: required },
@@ -131,7 +135,19 @@ export const wave4SessionToolsAssembly = {
       guard.deliver();
       return result;
     };
+    const spread = (name: string): HostIpcBinding => async (args, req) => {
+      const guard = capture(ctx, req);
+      const run = guard.owner.operation('sessionTools', name);
+      if (!run) throwIpcError('UNSUPPORTED_CAPABILITY', 'Session tool unavailable');
+      const result = await run([...args]);
+      guard.deliver();
+      return result;
+    };
     return {
+      'maker:apply-new-maker-worktree-branch-pref': operation('maker:apply-new-maker-worktree-branch-pref'),
+      'maker:get-session-tree': spread('maker:get-session-tree'),
+      'maker:rewind:preview': spread('maker:rewind:preview'),
+      'maker:set-writable-dirs': spread('maker:set-writable-dirs'),
       'maker:help:ask': operation('maker:help:ask'),
       'maker:issues:list-mine': operation('maker:issues:list-mine'),
       'worktree:checkout': operation('worktree:checkout'),

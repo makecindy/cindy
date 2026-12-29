@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { ghostFileOpenerMatches } from '@cindy/plugin-protocol';
 
+import type { PluginFileOpener } from '../../shared/openPathResult.js';
 import type { InstalledGhost } from '../../shared/ghost.js';
 
 export const GHOST_FILE_OPEN_TIMEOUT_MS = 15_000;
@@ -34,22 +35,30 @@ export class GhostFileOpenerSlot {
 
   constructor(private readonly deps: GhostFileOpenerDeps) {}
 
-  candidate(filePath: string): InstalledGhost | null {
-    return (
-      this.deps.listGhosts().find(
-        (ghost) =>
-          ghost.enabled &&
-          ghost.manifest.node !== undefined &&
-          ghost.approval.state === 'approved' &&
-          ghostFileOpenerMatches({ extensions: ghost.approvedFileOpenerExtensions ?? [] }, filePath) &&
-          this.deps.isEnabledByUser(this.deps.instanceId(ghost)),
-      ) ?? null
-    );
+  private matches(ghost: InstalledGhost, filePath: string): boolean {
+    return ghost.enabled &&
+      ghost.manifest.node !== undefined &&
+      ghost.approval.state === 'approved' &&
+      ghostFileOpenerMatches({ extensions: ghost.approvedFileOpenerExtensions ?? [] }, filePath) &&
+      this.deps.isEnabledByUser(this.deps.instanceId(ghost));
   }
 
-  async open(filePath: string, requestIsCurrent: () => boolean): Promise<GhostFileOpenOutcome> {
+  list(filePath: string): PluginFileOpener[] {
+    return this.deps.listGhosts()
+      .filter((ghost) => this.matches(ghost, filePath))
+      .map((ghost) => ({ instanceId: this.deps.instanceId(ghost), name: ghost.manifest.name }));
+  }
+
+  async open(
+    filePath: string,
+    requestIsCurrent: () => boolean,
+    selectedInstanceId?: string,
+  ): Promise<GhostFileOpenOutcome> {
     if (!requestIsCurrent()) return { handled: false, reason: 'unavailable' };
-    const ghost = this.candidate(filePath);
+    const ghost = this.deps.listGhosts().find((item) =>
+      (selectedInstanceId === undefined || this.deps.instanceId(item) === selectedInstanceId) &&
+      this.matches(item, filePath),
+    );
     if (!ghost) return { handled: false, reason: 'no-plugin' };
     const instanceId = this.deps.instanceId(ghost);
     const requestId = this.deps.newRequestId?.() ?? randomUUID();

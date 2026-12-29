@@ -1,12 +1,16 @@
 import { createHash } from 'node:crypto';
 
-export function migrationNativeContext(migrationId: string, nativeIds: readonly string[]) {
+export function migrationNativeContext(
+  migrationId: string,
+  nativeIds: readonly string[],
+  overrides?: ReadonlyMap<string, string>,
+) {
   const ids = new Map(
     nativeIds.map((id) => {
       const hex = createHash('sha256').update(`${migrationId}\0${id}`).digest('hex');
       return [
         id,
-        `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`,
+        overrides?.get(id) ?? `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`,
       ];
     }),
   );
@@ -61,7 +65,7 @@ export function migrationNativeContext(migrationId: string, nativeIds: readonly 
       ids.has(row.payload.id)
     ) {
       return text.replace(
-        /("id"\s*:\s*)("(?:[^"\\]|\\.)*")/g,
+        /("(?:id|session_id)"\s*:\s*)("(?:[^"\\]|\\.)*")/g,
         (_match, prefix: string, value: string) =>
           `${prefix}${JSON.stringify(id(JSON.parse(value)))}`,
       );

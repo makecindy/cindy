@@ -73,6 +73,16 @@ function isHostReadAction(action: unknown): action is (typeof PROVIDER_GROUP_HOS
   return typeof action === 'string' && (PROVIDER_GROUP_HOST_READ_ACTIONS as readonly string[]).includes(action);
 }
 
+export function hostProviderGroupMemberLocator(deps: Pick<ProviderGroupHostReadDeps, 'listProviderViews' | 'localDeviceId'>): ProviderGroupMemberLocator {
+  return {
+    async resolveImplicitProvider(agentKind: AgentKind, model: string, agentDeviceId?: string) {
+      if (agentDeviceId) return null;
+      return effectiveSourceIdForModel(await deps.listProviderViews(), null, model, agentKind);
+    },
+    localDeviceId: deps.localDeviceId,
+  };
+}
+
 export function createProviderGroupHostReadDeps(deps: ProviderGroupHostReadDeps): ProviderGroupCommandDeps {
   const { runtime } = deps;
   const groups = hostProviderGroupView(deps.groups);
@@ -81,13 +91,7 @@ export function createProviderGroupHostReadDeps(deps: ProviderGroupHostReadDeps)
     return view;
   };
   const refuseUnreachableShares = (view: ProviderGroupView) => runtime.readsSharedComputers ? view : refuseShares(view);
-  const locator: ProviderGroupMemberLocator = {
-    async resolveImplicitProvider(agentKind: AgentKind, model: string, agentDeviceId?: string) {
-      if (agentDeviceId) return null;
-      return effectiveSourceIdForModel(await deps.listProviderViews(), null, model, agentKind);
-    },
-    localDeviceId: deps.localDeviceId,
-  };
+  const locator = hostProviderGroupMemberLocator(deps);
   return {
     listLocalAccounts: deps.listProviderViews,
     mergeLocalAccounts: unsupported,

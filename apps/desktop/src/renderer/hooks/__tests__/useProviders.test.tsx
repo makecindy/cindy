@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
   cachedOwnerGeneration: 1,
   cachedProviders: [] as ProviderView[],
   cachedProviderOrder: [] as string[],
+  providerChangedListener: null as null | (() => void),
+  onProvidersChanged: vi.fn(),
   latestListener: null as null | ((snapshot: {
     dataOwnerId: string | null;
     ownerGeneration: number;
@@ -47,6 +49,13 @@ describe('useProviders', () => {
     mocks.cachedOwnerGeneration = 1;
     mocks.cachedProviders = [];
     mocks.cachedProviderOrder = [];
+    mocks.providerChangedListener = null;
+    mocks.onProvidersChanged.mockImplementation((listener: () => void) => {
+      mocks.providerChangedListener = listener;
+      return () => {
+        if (mocks.providerChangedListener === listener) mocks.providerChangedListener = null;
+      };
+    });
     mocks.latestListener = null;
     mocks.getCachedProvidersSnapshot.mockImplementation(() =>
       mocks.cachedOwnerId === mocks.authState.dataOwnerId
@@ -66,6 +75,18 @@ describe('useProviders', () => {
         };
       },
     );
+    Object.assign(window, { electronAPI: { maker: { onProvidersChanged: mocks.onProvidersChanged } } });
+  });
+
+  it('returns the same empty lists on every render until the catalog arrives', () => {
+    mocks.cachedOwnerId = 'another-owner';
+    const hook = renderHook(() => useProviders());
+    const first = hook.result.current;
+    hook.rerender();
+
+    expect(first.loading).toBe(true);
+    expect(hook.result.current.providers).toBe(first.providers);
+    expect(hook.result.current.providerOrder).toBe(first.providerOrder);
   });
 
   it('awaits the atomic providers and capabilities snapshot refresh', async () => {
@@ -73,6 +94,19 @@ describe('useProviders', () => {
 
     await act(async () => {
       expect(await result.current.refetch()).toBe(true);
+    });
+
+    expect(mocks.refreshLocalCatalogSnapshot).toHaveBeenCalledOnce();
+  });
+
+  it('refreshes the local catalog when the main process reports provider changes', async () => {
+    renderHook(() => useProviders());
+
+    expect(mocks.onProvidersChanged).toHaveBeenCalledOnce();
+
+    await act(async () => {
+      mocks.providerChangedListener?.();
+      await Promise.resolve();
     });
 
     expect(mocks.refreshLocalCatalogSnapshot).toHaveBeenCalledOnce();

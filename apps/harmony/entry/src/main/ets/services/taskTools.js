@@ -72,7 +72,8 @@ export function desktopViewer(workspace, host = workspace.state.device, devicePa
       capabilities=caps;
       accepting = lease.controlling;
       return { canControl: !!caps.canControl, controlling: accepting, width: lease.display.width, height: lease.display.height,
-        displays:caps.displays.map(d=>({id:d.id,title:d.name||d.id})),displayId:lease.display.id||caps.displays[0]?.id,clipboard:caps.clipboardText===true };
+        displays:caps.displays.map(d=>({id:d.id,title:d.name||d.id})),displayId:lease.display.id||caps.displays[0]?.id,clipboard:caps.clipboardText===true,
+        platform: typeof caps.platform === 'string' ? caps.platform : '', switchInputSourceSupported: caps.switchInputSource === true, extendedKeys: caps.extendedKeys === true };
     },
     async control(enabled) {
       cancelInput();
@@ -105,6 +106,22 @@ export function desktopViewer(workspace, host = workspace.state.device, devicePa
       const result = queue.then(dispatch);
       queue = result.catch(() => {});
       return result;
+    },
+    async switchInputSource() {
+      const lease = session.lease, epoch = controlEpoch;
+      if (!accepting || !lease?.controlling || !current()) throw new Error('DESKTOP_VIEW_ONLY');
+      if (capabilities?.switchInputSource) {
+        const switched = await session.switchInputSource().catch(() => false);
+        if (epoch !== controlEpoch || !current() || session.lease !== lease) return false;
+        if (switched) return true;
+      }
+      if (!accepting || epoch !== controlEpoch || !current() || session.lease !== lease || !lease.controlling) throw new Error('DESKTOP_VIEW_ONLY');
+      const keys = capabilities?.platform === 'win32' ? ['MetaLeft', 'Space'] : ['ControlLeft', 'Space'];
+      await this.input([
+        ...keys.map(code => ({ kind: 'key', code, down: true })),
+        ...[...keys].reverse().map(code => ({ kind: 'key', code, down: false })),
+      ]);
+      return true;
     },
     async iceServers() {
       const lease=session.lease;
