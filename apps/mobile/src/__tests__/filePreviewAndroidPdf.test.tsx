@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Screen from '../../app/files/preview/[sessionId]';
 import { storeCachedListing } from '@/session/fileBrowserCache';
+import { i18n } from '@/i18n';
 
 const state = vi.hoisted(() => ({
   focused: true,
@@ -19,6 +20,10 @@ const state = vi.hoisted(() => ({
   exportFile: vi.fn(),
   shareTemp: vi.fn(),
   shareAsync: vi.fn(),
+  saveFileAs: undefined as undefined | ((sourceUri: string, fileName: string, mimeType?: string) => Promise<'saved' | 'cancelled'>),
+  deletedFiles: [] as string[],
+  lightboxSignal: new AbortController().signal,
+  lightboxSaveResult: '',
   pager: null as any,
   params: { sessionId: 'task', deviceId: 'device', relPath: 'docs/report.pdf', absPath: '' },
 }));
@@ -85,14 +90,33 @@ vi.mock('@/theme', async () => {
   return { ...tokens, monoFont: 'monospace', useTheme: () => ({ colors: tokens.darkColors }), useThemedStyles: (make: any) => make(tokens.darkColors) };
 });
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: { getItem: async () => null, setItem: async () => {}, multiRemove: async () => {} } }));
-vi.mock('lucide-react-native', () => Object.fromEntries(['ArrowDownToLine', 'Copy', 'Database', 'File', 'Info', 'MessageSquarePlus', 'Share'].map((key) => [key, () => null])));
+vi.mock('lucide-react-native', () => Object.fromEntries(['ArrowDownToLine', 'Copy', 'Database', 'Download', 'File', 'Info', 'MessageSquarePlus', 'Share'].map((key) => [key, () => null])));
+vi.mock('expo-modules-core', () => ({
+  requireOptionalNativeModule: (name: string) => name === 'CindyIncomingShare'
+    ? { ...(state.saveFileAs ? { saveFileAs: state.saveFileAs } : {}), shareFiles: state.shareAsync }
+    : null,
+}));
 vi.mock('expo-clipboard', () => ({}));
 vi.mock('expo-image', () => ({ Image: () => null }));
 vi.mock('expo-sharing', () => ({ shareAsync: state.shareAsync }));
 vi.mock('react-native-webview', () => ({ WebView: () => null }));
 vi.mock("expo-file-system", () => ({
   File: class {
-    exists = false;
+    uri: string;
+    parentDirectory: { name: string; exists: boolean; list(): unknown[]; delete(): void };
+    constructor(uri: string) {
+      this.uri = uri;
+      const slash = uri.lastIndexOf('/');
+      const parentUri = slash >= 0 ? uri.slice(0, slash) : '';
+      this.parentDirectory = {
+        name: parentUri.split('/').pop() ?? '',
+        exists: true,
+        list: () => [],
+        delete: () => { state.deletedFiles.push(parentUri); },
+      };
+    }
+    get exists() { return !state.deletedFiles.includes(this.uri); }
+    delete() { state.deletedFiles.push(this.uri); }
   },
 }));
 vi.mock("@/session/ModelDocumentPreview", () => ({
@@ -118,11 +142,13 @@ vi.mock('@/session/FileTransferBusyNotice', () => ({ FileTransferBusyNotice: () 
 vi.mock('@/session/HtmlFileReader', () => ({}));
 vi.mock('@/session/HtmlPreviewLoading', () => ({}));
 vi.mock('@/session/HtmlBrowserChrome', () => ({
-  HtmlBrowserChrome: ({ onShare, onClose, title }: { onShare(): void; onClose(): void; title: string }) => (
+  HtmlBrowserChrome: ({ onShare, onSave, onClose, title, notice }: { onShare(): void; onSave?: () => void; onClose(): void; title: string; notice?: string | null }) => (
     <div data-testid="preview.header">
       {title}
       <button data-testid="preview.close" onClick={onClose} />
       <button data-testid="preview.share" onClick={onShare} />
+      {onSave ? <button data-testid="preview.save" onClick={onSave} /> : null}
+      {notice ? <span data-testid="filePreview.notice">{notice}</span> : null}
     </div>
   ),
 }));
@@ -130,14 +156,25 @@ vi.mock("@/session/PreviewChrome", () => ({ PreviewFooter: () => null }));
 vi.mock('@/session/HtmlWebsiteBrowser', () => ({}));
 vi.mock('@/session/mobileHtmlPreview', () => ({}));
 vi.mock('@/session/useHtmlSnapshot', () => ({}));
-vi.mock('@/components/MobilePrimitives', () => ({ MainWindowActionButton: () => null }));
+vi.mock('@/components/MobilePrimitives', () => ({ MainWindowActionButton: ({ action }: { action: { label: string; onPress(): void; busy?: boolean } }) => createElement('button', { 'data-testid': 'mobile.action', disabled: !!action.busy, onClick: action.onPress }, action.label) }));
 vi.mock('@/session/FileBrowserSegmentedControl', () => ({}));
 vi.mock('@/session/MarkdownFileReader', () => ({}));
 vi.mock('@/session/mediaPlayerWebView', () => ({}));
 vi.mock('@/session/NativeVideoPlayer', () => ({}));
 vi.mock('@/session/fileThumbnails', () => ({ useFileThumbnail: () => null }));
-vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: ({ onClose }: { onClose(): void }) => (
-  <button data-testid="lightbox.close" onClick={onClose} />
+vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: ({ onClose, onSaveFile, images, initialUrl }: {
+  onClose(): void; onSaveFile?: (...args: unknown[]) => unknown; images?: Array<{ payload?: { media?: Record<string, unknown> } }>; initialUrl?: string;
+}) => (
+  <div>
+    <button data-testid="lightbox.close" onClick={onClose} />
+    {onSaveFile ? <button data-testid="lightbox.save" onClick={() => {
+      const media = images?.[0]?.payload?.media ?? { kind: 'image', url: initialUrl, title: 'image', previewable: false };
+      Promise.resolve(onSaveFile(media, initialUrl, media.mimeType, state.lightboxSignal)).then(
+        () => { state.lightboxSaveResult = 'resolved'; },
+        (error: unknown) => { state.lightboxSaveResult = error instanceof Error ? error.message : String(error); },
+      );
+    }} /> : null}
+  </div>
 ) }));
 vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({
   downloadRemoteMediaShareTemp: state.shareTemp,
@@ -164,6 +201,9 @@ beforeEach(() => {
   state.exportFile.mockReset().mockResolvedValue('https://oss.example.invalid/report.pdf');
   state.shareTemp.mockReset().mockResolvedValue('file:///cache/share/x/report.pdf');
   state.shareAsync.mockReset().mockResolvedValue(undefined);
+  state.saveFileAs = undefined;
+  state.deletedFiles = [];
+  state.lightboxSaveResult = '';
   host = document.createElement('div');
   root = createRoot(host);
   storeCachedListing(state.scope, '/repo', 'docs', entries);
@@ -345,5 +385,198 @@ describe('Android PDF preview', () => {
       'https://oss.example.invalid/report.pdf', 'application/pdf', 'report.pdf', expect.anything(),
     );
     expect(state.shareAsync).toHaveBeenCalledExactlyOnceWith('file:///cache/share/x/report.pdf', { mimeType: 'application/pdf' });
+  });
+
+  it('saves the original of a previewable file through Android Save As and removes the staging copy', async () => {
+    const save = vi.fn().mockResolvedValue('saved');
+    state.saveFileAs = save;
+    await act(async () => { root.render(<Screen />); });
+
+    const button = host.querySelector<HTMLButtonElement>('[data-testid="preview.save"]');
+    expect(button).not.toBeNull();
+    await act(async () => { button!.click(); });
+
+    expect(state.exportFile).toHaveBeenCalledTimes(2);
+    expect(state.exportFile.mock.calls.at(-1)?.slice(1)).toEqual(['/repo', 'docs/report.pdf', 7]);
+    expect(state.exportFile.mock.calls.at(-1)?.[0]).toMatchObject({ stream: false, latest: true });
+    expect(state.shareTemp).toHaveBeenCalledWith(
+      'https://oss.example.invalid/report.pdf', 'application/pdf', 'report.pdf', expect.anything(),
+    );
+    expect(save).toHaveBeenCalledExactlyOnceWith('file:///cache/share/x/report.pdf', 'report.pdf', 'application/pdf');
+    expect(state.shareAsync).not.toHaveBeenCalled();
+    expect(state.deletedFiles).toContain('file:///cache/share/x/report.pdf');
+    expect(state.deletedFiles).toContain('file:///cache/share/x');
+  });
+
+  it('hides the preview save entry when the installed native package has no save bridge', async () => {
+    state.saveFileAs = undefined;
+    await act(async () => { root.render(<Screen />); });
+    expect(host.querySelector('[data-testid="preview.save"]')).toBeNull();
+    expect(host.querySelector('[data-testid="preview.share"]')).not.toBeNull();
+  });
+
+  it('saves a markdown lightbox image through the Android bridge with cleanup', async () => {
+    state.saveFileAs = vi.fn().mockResolvedValue('saved');
+    state.shareTemp.mockResolvedValue('file:///cache/share/img/diagram.png');
+    await renderFocused(true);
+    const page = state.pager.renderItem({ item: state.pager.data[0], index: 0 }).props.children.props;
+    act(() => page.onOpenMarkdownLightbox({
+      images: [{
+        key: 'embedded', title: 'diagram.png', url: 'file:///embedded.png',
+        payload: { kind: 'media', title: 'diagram.png', body: '', media: { kind: 'image', url: 'file:///embedded.png', title: 'diagram.png', previewable: false } },
+      }],
+      initialUrl: 'file:///embedded.png',
+    }));
+    const button = host.querySelector<HTMLButtonElement>('[data-testid="lightbox.save"]');
+    expect(button).not.toBeNull();
+    await act(async () => { button!.click(); for (let i = 0; i < 6; i++) await Promise.resolve(); });
+    expect(state.shareTemp).toHaveBeenCalledWith('file:///embedded.png', 'image/png', 'diagram.png', state.lightboxSignal);
+    expect(state.saveFileAs).toHaveBeenCalledExactlyOnceWith('file:///cache/share/img/diagram.png', 'diagram.png', 'image/png');
+    expect(state.deletedFiles).toContain('file:///cache/share/img/diagram.png');
+  });
+
+  it('hides both save and share when a preview failure page only offers retry', async () => {
+    state.saveFileAs = vi.fn().mockResolvedValue('saved');
+    state.exportFile.mockRejectedValueOnce(new Error('read failed'));
+    await act(async () => { root.render(<Screen />); });
+    expect(host.querySelector('[data-testid="filePreview.unsupported"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="filePreview.unsupportedSave"]')).toBeNull();
+    expect(host.querySelector('[data-testid="filePreview.unsupportedDownload"]')).toBeNull();
+    expect(host.querySelector('[data-testid="mobile.action"]')).not.toBeNull();
+  });
+
+  it('saves the selected image original from the lightbox as an awaitable result and cleans its temp file', async () => {
+    state.params.relPath = 'docs/sample.png';
+    storeCachedListing(state.scope, '/repo', 'docs', [
+      { name: 'sample.png', relPath: 'docs/sample.png', type: 'file', size: 500, mtimeMs: 1 },
+    ]);
+    state.exportFile.mockResolvedValue('file:///sample.png');
+    state.shareTemp.mockResolvedValue('file:///cache/share/img/sample.png');
+    const save = vi.fn().mockResolvedValue('saved');
+    state.saveFileAs = save;
+    await renderFocused(true);
+    const button = host.querySelector<HTMLButtonElement>('[data-testid="lightbox.save"]');
+    expect(button).not.toBeNull();
+    await act(async () => { button!.click(); await Promise.resolve(); await Promise.resolve(); });
+    expect(save).toHaveBeenCalledOnce();
+    expect(save.mock.calls[0]?.[1]).toBe('sample.png');
+    expect(state.deletedFiles).toContain('file:///cache/share/img/sample.png');
+    expect(state.deletedFiles).toContain('file:///cache/share/img');
+  });
+
+  it('cancels a pending image download and allows another lightbox save before the old download settles', async () => {
+    state.params.relPath = 'docs/sample.png';
+    storeCachedListing(state.scope, '/repo', 'docs', [
+      { name: 'sample.png', relPath: state.params.relPath, type: 'file', size: 500, mtimeMs: 1 },
+    ]);
+    state.exportFile.mockResolvedValue('file:///sample.png');
+    const first = new AbortController();
+    state.lightboxSignal = first.signal;
+    let finish!: (uri: string) => void;
+    state.shareTemp.mockImplementationOnce(() => new Promise<string>(resolve => { finish = resolve; }))
+      .mockResolvedValue('file:///cache/share/new/sample.png');
+    state.saveFileAs = vi.fn().mockResolvedValue('saved');
+    await renderFocused(true);
+    const save = () => host.querySelector<HTMLButtonElement>('[data-testid="lightbox.save"]')!.click();
+    await act(async () => { save(); });
+    const downloadSignal = state.shareTemp.mock.calls[0][3] as AbortSignal;
+    expect(downloadSignal.aborted).toBe(false);
+    act(() => first.abort());
+    expect.soft(downloadSignal.aborted).toBe(true);
+
+    state.lightboxSignal = new AbortController().signal;
+    await act(async () => { save(); });
+    expect.soft(state.saveFileAs).toHaveBeenCalledExactlyOnceWith('file:///cache/share/new/sample.png', 'sample.png', 'image/png');
+    await act(async () => { finish('file:///cache/share/old/sample.png'); });
+    expect(state.deletedFiles).toContain('file:///cache/share/old/sample.png');
+    expect(state.saveFileAs).toHaveBeenCalledExactlyOnceWith('file:///cache/share/new/sample.png', 'sample.png', 'image/png');
+  });
+
+  it('rejects the lightbox save promise on a real write failure without showing the hidden bottom notice', async () => {
+    state.params.relPath = 'docs/sample.png';
+    storeCachedListing(state.scope, '/repo', 'docs', [
+      { name: 'sample.png', relPath: 'docs/sample.png', type: 'file', size: 500, mtimeMs: 1 },
+    ]);
+    state.exportFile.mockResolvedValue('file:///sample.png');
+    state.shareTemp.mockResolvedValue('file:///cache/share/img/sample.png');
+    state.saveFileAs = vi.fn().mockRejectedValue(new Error('disk full'));
+    await renderFocused(true);
+    const button = host.querySelector<HTMLButtonElement>('[data-testid="lightbox.save"]');
+    await act(async () => { button!.click(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+    expect(state.lightboxSaveResult).toBe('FILE_SAVE_FAILED');
+    expect(host.querySelector('[data-testid="filePreview.notice"]')).toBeNull();
+  });
+});
+
+describe('Android unsupported preview file save', () => {
+  const crx = { name: 'release.crx', relPath: 'docs/release.crx', type: 'file' as const, size: 17, mtimeMs: 9 };
+
+  beforeEach(() => {
+    state.params.relPath = crx.relPath;
+    state.exportFile.mockResolvedValue('https://oss.example.invalid/release.crx');
+    state.shareTemp.mockResolvedValue('file:///cache/share/crx/release.crx');
+    storeCachedListing(state.scope, '/repo', 'docs', [crx]);
+  });
+
+  it('saves the original crx from the unsupported page with its name and octet-stream MIME', async () => {
+    const save = vi.fn().mockResolvedValue('saved');
+    state.saveFileAs = save;
+    await act(async () => { root.render(<Screen />); });
+
+    expect(host.querySelector('[data-testid="filePreview.unsupported"]')).not.toBeNull();
+    const share = host.querySelector<HTMLButtonElement>('[data-testid="filePreview.unsupportedDownload"]');
+    expect(share).not.toBeNull();
+    const button = host.querySelector<HTMLButtonElement>('[data-testid="filePreview.unsupportedSave"]');
+    expect(button).not.toBeNull();
+    await act(async () => { button!.click(); });
+
+    expect(state.exportFile).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ stream: false, latest: true }),
+      '/repo', 'docs/release.crx', 9,
+    );
+    expect(state.shareTemp).toHaveBeenCalledExactlyOnceWith(
+      'https://oss.example.invalid/release.crx', 'application/octet-stream', 'release.crx', expect.anything(),
+    );
+    expect(save).toHaveBeenCalledExactlyOnceWith('file:///cache/share/crx/release.crx', 'release.crx', 'application/octet-stream');
+    expect(state.shareAsync).not.toHaveBeenCalled();
+    expect(state.deletedFiles).toContain('file:///cache/share/crx/release.crx');
+    expect(state.deletedFiles).toContain('file:///cache/share/crx');
+  });
+
+  it('does not report an error or write when the system save picker is cancelled', async () => {
+    const save = vi.fn().mockResolvedValue('cancelled');
+    state.saveFileAs = save;
+    await act(async () => { root.render(<Screen />); });
+
+    const button = host.querySelector<HTMLButtonElement>('[data-testid="filePreview.unsupportedSave"]');
+    await act(async () => { button!.click(); });
+
+    expect(save).toHaveBeenCalledOnce();
+    expect(host.querySelector('[data-testid="filePreview.notice"]')?.textContent ?? '').not.toContain(i18n.t('files.preview.saveFailed'));
+    expect(state.deletedFiles).toContain('file:///cache/share/crx/release.crx');
+  });
+
+  it('shows a save failure notice when the Android bridge rejects a real write error', async () => {
+    const save = vi.fn().mockRejectedValue(new Error('disk full'));
+    state.saveFileAs = save;
+    await act(async () => { root.render(<Screen />); });
+
+    const button = host.querySelector<HTMLButtonElement>('[data-testid="filePreview.unsupportedSave"]');
+    await act(async () => { button!.click(); });
+
+    expect(save).toHaveBeenCalledOnce();
+    expect(host.querySelector('[data-testid="filePreview.notice"]')?.textContent).toBe(i18n.t('files.preview.saveFailed'));
+    expect(state.deletedFiles).toContain('file:///cache/share/crx/release.crx');
+  });
+
+  it('hides the unsupported page save entry when the native bridge is unavailable but keeps export sharing', async () => {
+    state.saveFileAs = undefined;
+    await act(async () => { root.render(<Screen />); });
+
+    expect(host.querySelector('[data-testid="filePreview.unsupportedSave"]')).toBeNull();
+    const share = host.querySelector<HTMLButtonElement>('[data-testid="filePreview.unsupportedDownload"]');
+    expect(share).not.toBeNull();
+    await act(async () => { share!.click(); });
+    expect(state.shareAsync).toHaveBeenCalledOnce();
   });
 });

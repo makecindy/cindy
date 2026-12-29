@@ -129,7 +129,7 @@ On phones and computers, the list shows the first five files. Expand it to see t
 
 On the same device, video and file cards share cached copies of the original. While the version is unchanged and the copy is still available, you can save a fully cached video or replay a downloaded one without downloading it again. Connections that support range requests can fetch just the missing parts.
 
-Tap the share icon beside a file to save or forward it. You can tap several files; they download one after another, each with its own progress. Tap the progress ring to cancel that file; tap again to continue from the part already downloaded. You can switch to another task while files download.
+Tap the share icon beside a file to save or forward it. On Android, a download icon beside it opens **Save to Phone** and lets you choose a destination in the system Save As picker while keeping the original filename and extension. You can tap several files; they download one after another, each with its own progress. Tap the progress ring to cancel that file; tap again to continue from the part already downloaded. You can switch to another task while files download.
 
 For multiple files, tap **Share / Save All**. Once the downloads finish, choose a destination in the system share sheet. If the button says **ZIP**, extract the archive to get the individual originals.
 
@@ -137,7 +137,7 @@ If the download fails, check that the computer running the task is online and th
 
 ## Save a group chat attachment on your phone
 
-Tap the file card in the group message. If your phone can’t preview the file, such as an Excel workbook, tap **Export / Share** below the notice. Use the system menu to save the file or open it in another app. A filename in the message text may be plain text.
+Tap the file card in the group message. If your phone can’t preview the file, such as an Excel workbook, tap **Export / Share** below the notice. Use the system menu to save the file or open it in another app; on Android, you can also tap **Save to Phone** to pick a destination directly. Supported PDF, text, web page, and image previews also offer **Save to Phone**. A filename in the message text may be plain text.
 
 If the download fails, tap **Export / Share** again after you reconnect. If access is denied, check that your current account still has access to the group and the attachment.
 

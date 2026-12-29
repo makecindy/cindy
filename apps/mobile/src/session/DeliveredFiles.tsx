@@ -3,7 +3,7 @@ import { AccessibilityInfo, Platform, StyleSheet, View } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
 import { Text } from '@/components/AppText';
 import { useTranslation } from 'react-i18next';
-import { ChevronDown, ChevronUp, RotateCw, Share, Square } from 'lucide-react-native';
+import { ChevronDown, ChevronUp, Download, RotateCw, Share, Square } from 'lucide-react-native';
 import { DELIVERY_VISIBLE_LIMIT, deliveryFileDetail } from '@cindy/maker-shared';
 import { attachmentPreviewKind, hasVideoCover } from '@cindy/maker-shared/attachment-preview';
 import type { PayloadToolFile } from '@cindy/maker-shared/payload-summary';
@@ -11,12 +11,13 @@ import { FileTypeIcon } from '@/components/FileTypeIcon';
 import { getEffectiveAppState } from '@/platform/appForegroundState';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme } from '@/theme';
 import {
-  fileDownloadKey, fileDownloads, useFileDownloadState,
+  FILE_DOWNLOAD_CANCELLED, fileDownloadKey, fileDownloads, useFileDownloadState,
   type FileDownloadClaim, type FileDownloadState,
 } from './fileDownloads';
 import { MessageContentOpenButton } from './MessageContentOpenButton';
 import { useMessageHistoryActive } from './messageHistoryActivity';
 import { nativeFileShare } from './nativeFileShare';
+import { nativeFileSave } from './nativeFileSave';
 
 const THUMBNAIL_SIZE = 36;
 const RING_SIZE = 28;
@@ -45,13 +46,16 @@ function ProgressRing({ percent }: { percent: number }) {
   </View>;
 }
 
-function DeliveredFileRow({ file, first, deviceId, open, renderThumbnail, onShare }: {
+function DeliveredFileRow({ file, first, deviceId, open, renderThumbnail, onShare, onSave, saving, saveDisabled }: {
   file: PayloadToolFile;
   first: boolean;
   deviceId?: string;
   open?: (file: PayloadToolFile) => void;
   renderThumbnail: (file: PayloadToolFile, size: number, fallback: ReactNode) => ReactNode;
   onShare: (file: PayloadToolFile) => void;
+  onSave?: (file: PayloadToolFile) => void;
+  saving?: boolean;
+  saveDisabled?: boolean;
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -102,6 +106,10 @@ function DeliveredFileRow({ file, first, deviceId, open, renderThumbnail, onShar
       {active ? <ProgressRing percent={percent} />
         : <Action color={colors.textSecondary} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
     </MessageContentOpenButton>}
+    {!!deviceId && onSave && <MessageContentOpenButton accessibilityLabel={t('files.browser.saveToPhone') + ' ' + name}
+      disabled={saveDisabled} busy={saving} style={styles.share} testID="message.delivery.save" onPress={() => onSave(file)}>
+      <Download color={colors.textSecondary} size={iconSize.lg} strokeWidth={iconStroke.regular} />
+    </MessageContentOpenButton>}
   </View>;
 }
 
@@ -125,11 +133,16 @@ export function DeliveredFiles({ files, open, deviceId, renderThumbnail }: {
   const [batchDone, setBatchDone] = useState<number | null>(null);
   const batchKeys = useRef<string[]>([]);
   const batchRun = useRef<{ cancelled: boolean } | null>(null);
+  const [savingKey, setSavingKey] = useState<string | null>(null);
+  const savingRef = useRef(false);
+  const [saveFailed, setSaveFailed] = useState('');
+  const saveAvailable = !!nativeFileSave();
   const [expanded, setExpanded] = useState(false);
 
   const share = async (selection: PayloadToolFile[], onFile?: () => void, run?: { cancelled: boolean }) => {
     if (!deviceId) return;
     setShareFailed(false);
+    setSaveFailed('');
     const settled = await Promise.allSettled(selection.map(async file => {
       const claim = await fileDownloads.start({ deviceId, url: file.url, name: nameOf(file), size: file.size });
       onFile?.();
@@ -155,6 +168,33 @@ export function DeliveredFiles({ files, open, deviceId, renderThumbnail }: {
       release(handedOff);
     }
   };
+  const save = async (file: PayloadToolFile) => {
+    const saveMethod = nativeFileSave();
+    if (!deviceId || !saveMethod || savingRef.current) return;
+    const key = fileDownloadKey(deviceId, file.url);
+    const name = nameOf(file);
+    savingRef.current = true;
+    setSavingKey(key);
+    setSaveFailed('');
+    let claim: FileDownloadClaim | undefined;
+    try {
+      claim = await fileDownloads.start({ deviceId, url: file.url, name, size: file.size });
+      const outcome = await saveMethod(
+        claim.file.uri,
+        claim.file.name,
+        claim.file.mimeType?.trim() || 'application/octet-stream',
+      );
+      if (outcome !== 'saved' && outcome !== 'cancelled') throw new Error('FILE_SAVE_FAILED');
+    } catch (error) {
+      const cancelled = error instanceof Error
+        && (error.message === FILE_DOWNLOAD_CANCELLED || error.message === 'SHARE_CANCELLED' || error.message === 'FILE_SAVE_CANCELLED');
+      if (claim && !cancelled) setSaveFailed(name);
+    } finally {
+      claim?.release(false);
+      savingRef.current = false;
+      setSavingKey(current => current === key ? null : current);
+    }
+  };
   const shareAll = async () => {
     if (!deviceId || batchDone !== null) return;
     batchKeys.current = files.map(file => fileDownloadKey(deviceId, file.url)).filter(key => !isActive(fileDownloads.getState(key)));
@@ -171,6 +211,7 @@ export function DeliveredFiles({ files, open, deviceId, renderThumbnail }: {
   };
 
   const failureText = shareFailed ? t('files.browser.shareFailed') : '';
+  const saveFailureText = saveFailed ? saveFailed + ' · ' + t('files.browser.saveFailed') : '';
   const lastFailure = useRef('');
   useEffect(() => {
     if (lastFailure.current === failureText) return;
@@ -189,8 +230,14 @@ export function DeliveredFiles({ files, open, deviceId, renderThumbnail }: {
     : t('files.browser.cancelDownload') + ' (' + batchDone + '/' + files.length + ')';
   const BatchIcon = batchDone === null ? Share : Square;
   return <View style={[styles.group, { backgroundColor: colors.surfaceElevated, borderColor: colors.border }]}>
-    {visible.map((file, index) => <DeliveredFileRow key={file.url} file={file} first={index === 0} deviceId={deviceId}
-      open={open} renderThumbnail={renderThumbnail} onShare={selected => void share([selected])} />)}
+    {visible.map((file, index) => {
+      const key = deviceId ? fileDownloadKey(deviceId, file.url) : '';
+      return <DeliveredFileRow key={file.url} file={file} first={index === 0} deviceId={deviceId}
+        open={open} renderThumbnail={renderThumbnail} onShare={selected => void share([selected])}
+        onSave={saveAvailable ? selected => void save(selected) : undefined}
+        saving={savingKey !== null && savingKey === key} saveDisabled={savingKey !== null} />;
+    })}
+    {!!saveFailureText && <Text accessibilityLiveRegion="polite" style={[styles.detail, styles.status, { color: colors.errorText }]}>{saveFailureText}</Text>}
     {!!failureText && <Text accessibilityLiveRegion="polite" style={[styles.detail, styles.status, { color: colors.errorText }]}>{failureText}</Text>}
     {(files.length > DELIVERY_VISIBLE_LIMIT || batch) && (
       <View style={[styles.footer, { borderColor: colors.border }]}>

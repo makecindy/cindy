@@ -100,6 +100,8 @@ import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import { isScopedPeer } from '@cindy/device-link';
 import { subagentActivityLabelKey, type SubagentDetailTarget } from '@/device-link/piSubagentControl';
 import { downloadRemoteMediaShareTemp } from './remoteMediaDiskCacheExpo';
+import { imageMimeFromUrl } from './remoteMediaDiskCache';
+import { nativeFileSave } from './nativeFileSave';
 import { usePluginResultCard } from './usePluginResultCard';
 import { releaseYieldingHome, releaseYieldingHomeWhen, trackShownBody } from './homeYield';
 import { MessageListRevealContext, MessageListKeepKeyboardContext } from './messageListReveal';
@@ -2532,6 +2534,22 @@ export function MessageRenderer(incomingProps: {
   const initialLightboxImage = attachmentPages?.[attachmentIndex] ?? (lightboxImages
     ? lightboxImages[galleryImageIndexForPayload(lightboxImages, payload)]
     : undefined);
+  const saveLightboxImage = useCallback(async (
+    media: MobileMessageGalleryImage['payload']['media'],
+    displayUri: string,
+    mimeType: string | undefined,
+    signal: AbortSignal,
+  ) => {
+    const pages = attachmentPages ?? lightboxImages ?? [];
+    const image = pages.find((page): page is MobileMessageGalleryImage =>
+      'payload' in page && page.payload?.media === media)
+      ?? pages.find((page): page is MobileMessageGalleryImage =>
+        'payload' in page && page.payload?.media.url === media.url);
+    const mime = mimeType ?? imageMimeFromUrl(displayUri) ?? 'image/jpeg';
+    const { saveMediaUrlToPhone } = await import('./saveFileToPhone');
+    await saveMediaUrlToPhone(displayUri, mime, image?.title || media.title || 'image', signal);
+  }, [attachmentPages, lightboxImages]);
+  const saveLightboxAvailable = !!nativeFileSave();
   const bottomPadding = mobileMessageListBottomPadding(bottomOverlayHeight, contentBottomInset);
   const topPadding = mobileMessageListTopPadding(topOverlayHeight);
   listBottomPaddingRef.current = bottomPadding;
@@ -4947,6 +4965,7 @@ export function MessageRenderer(incomingProps: {
           onReleaseRemoteMedia={onReleaseRemoteMedia}
           onResolveRemoteMedia={onResolveRemoteMedia}
           onShareImage={onShareImage}
+          onSaveFile={saveLightboxAvailable ? saveLightboxImage : undefined}
         />
       ) : attachmentPages && initialLightboxImage ? (
         <ImageLightbox
@@ -4958,6 +4977,7 @@ export function MessageRenderer(incomingProps: {
           onReleaseRemoteMedia={onReleaseRemoteMedia}
           onResolveRemoteMedia={onResolveRemoteMedia}
           onShareImage={onShareImage}
+          onSaveFile={saveLightboxAvailable ? saveLightboxImage : undefined}
         />
       ) : (
         <MessagePayloadModal

@@ -86,6 +86,7 @@ vi.mock("react-native-safe-area-context", () => ({
 }));
 vi.mock("lucide-react-native", () => ({
   Download: () => null,
+  FolderDown: () => null,
   MessageSquarePlus: () => null,
   Pen: () => null,
   Share: () => null,
@@ -2185,6 +2186,71 @@ describe("image viewer actions", () => {
     act(() => runtime.nodes.get("Image").onLoad({ source: { width: 400, height: 800 } }));
     await act(async () => { await runtime.nodes.get("message.imageLightboxSave").onPress(); });
     expect(runtime.savePreviewImage).toHaveBeenCalledWith(props.initialUrl, undefined, "Image");
+  });
+
+  it('keeps the displayed cache file protected through a pending save and releases it on failure', async () => {
+    const cache = await import('@/session/remoteMediaDiskCache');
+    const release = vi.fn();
+    const retain = vi.spyOn(cache, 'retainProtectedRemoteMediaFile').mockReturnValueOnce(release);
+    const pending = Promise.withResolvers<void>();
+    try {
+      const { props } = mount({ onSaveFile: () => pending.promise });
+      press('message.imageLightboxSaveFile');
+      expect(retain).toHaveBeenCalledExactlyOnceWith(props.initialUrl);
+      expect(release).not.toHaveBeenCalled();
+      await act(async () => { pending.reject(new Error('disk full')); });
+      expect(release).toHaveBeenCalledOnce();
+    } finally {
+      retain.mockRestore();
+    }
+  });
+
+  it('cancels an unfinished image save download when the lightbox closes', async () => {
+    const pending = Promise.withResolvers<void>();
+    const onSaveFile = vi.fn<NonNullable<ImageLightboxProps['onSaveFile']>>(() => pending.promise);
+    mount({ onSaveFile });
+    press('message.imageLightboxSaveFile');
+    await act(async () => { await Promise.resolve(); });
+    const signal = onSaveFile.mock.calls[0]![3];
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(signal?.aborted).toBe(false);
+    act(() => root.render(null));
+    expect(signal?.aborted).toBe(true);
+    await act(async () => { pending.resolve(); });
+  });
+
+  it('does not report an account change during image save as a write failure', async () => {
+    mount({ onSaveFile: vi.fn().mockRejectedValue(new Error('FILE_SAVE_CANCELLED')) });
+    await act(async () => { press('message.imageLightboxSaveFile'); });
+    expect(runtime.alerts).toEqual([]);
+    expect(runtime.nodes.get('message.imageLightboxSaveFile').disabled).toBe(false);
+  });
+
+  it("shows save-to-phone busy state on the lightbox button and alerts inside the lightbox on failure", async () => {
+    let reject!: (error: Error) => void;
+    const onSaveFile = vi.fn(() => new Promise<void>((_resolve, fail) => { reject = fail; }));
+    mount({ onSaveFile });
+    const button = () => runtime.nodes.get("message.imageLightboxSaveFile");
+    expect(button()).toBeTruthy();
+    expect(button().disabled).toBe(false);
+    press("message.imageLightboxSaveFile");
+    await act(async () => { await Promise.resolve(); });
+    expect(onSaveFile).toHaveBeenCalledOnce();
+    expect(button().disabled).toBe(true);
+    await act(async () => { reject(new Error("disk full")); });
+    expect(runtime.alerts.at(-1)?.[0]).toBe("files.preview.saveFailed");
+    expect(button().disabled).toBe(false);
+  });
+
+  it("keeps save-to-phone disabled until the active image is ready", () => {
+    const image = {
+      key: "remote",
+      url: "xdt-image://cache/remote.png",
+      title: "remote.png",
+      payload: { kind: "media" as const, media: { kind: "image" as const, url: "xdt-image://cache/remote.png", previewable: false } },
+    } as unknown as ImageLightboxProps["images"][number];
+    mount({ images: [image], initialUrl: image.url, onSaveFile: vi.fn() });
+    expect(runtime.nodes.get("message.imageLightboxSaveFile").disabled).toBe(true);
   });
 
   it.each(['replace', 'close'])('does not alert for a pending share after the image has left (%s)', async mode => {
