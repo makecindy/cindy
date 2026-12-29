@@ -4610,10 +4610,33 @@ export async function acquireSubscriptionAccount(
     } }),
     changeModel: async (nextModel, apply) => {
       if (provider === 'openai' && !api && !control && !readLegacyCodexProviderId(selected)) {
-        await snapshot(state, provider, selected);
+        const info = await snapshot(state, provider, selected);
+        const localCodex = agent === 'codex' && !options.remote;
+        if (localCodex) {
+          assertCurrent(nextModel, true);
+          if (info.unavailable) {
+            if (!info.unreachable || info.codexErrorReason === 'codex_config_invalid')
+              throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+            const nativeKey = keys.find(key => key.startsWith('native:'));
+            const identity = nativeKey && liveCodexAccountKey && liveCodexAccountKey === info.lastConfirmed?.accountKey
+              && nextModel === currentModel
+              ? { owner: state.owner, providerId: ref.providerId, accountId: selected, nativeKey, accountKey: liveCodexAccountKey }
+              : undefined;
+            throw new CodexAccountReadDeferred(identity && info.retryDelayMs ? info.at + info.retryDelayMs : undefined, identity);
+          }
+          if (!info.auth.authenticated)
+            throw new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login');
+          const retry = codexAccountReadRetryAttempt.getStore()?.identity;
+          if (retry && (retry.accountKey !== info.accountKey || retry.accountId !== selected
+            || retry.owner !== state.owner || retry.providerId !== ref.providerId || !keys.includes(retry.nativeKey)))
+            throw codexAccountReadRetryIdentityChanged();
+        }
         await refreshSubscriptionPoolCodexModels(false, undefined, new Set([selected]));
-        if (!codexAccountSupportsModel(state, selected, nextModel))
+        if (!codexAccountSupportsModel(state, selected, nextModel)) {
+          if (localCodex && state.codexModels.get(selected)?.unreachable)
+            throw new CodexAccountReadDeferred(undefined);
           throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account does not offer this model');
+        }
       }
       assertCurrent(nextModel, true);
       const previous = currentModel;

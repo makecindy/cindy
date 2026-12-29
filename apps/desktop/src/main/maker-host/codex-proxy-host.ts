@@ -598,8 +598,11 @@ function observeInboundWebSocketUsage(
 
 function observeInboundWebSocketFailure(threadId: string, message: Buffer, recoverChild: boolean): void {
   if (!threadId || message.length === 0) return;
-  if (message.length > (recoverChild ? CODEX_FAILURE_WS_INSPECT_MAX_BYTES : CODEX_CAPACITY_WS_INSPECT_MAX_BYTES)) return;
-  if (
+  if (message.length > CODEX_FAILURE_WS_INSPECT_MAX_BYTES) return;
+  const largeMainFrame = !recoverChild && message.length > CODEX_CAPACITY_WS_INSPECT_MAX_BYTES;
+  if (largeMainFrame) {
+    if (!message.includes('"response.failed"')) return;
+  } else if (
     !message.includes('"error"')
     && !message.includes('"response.failed"')
     && !message.includes('server_is_overloaded')
@@ -609,7 +612,7 @@ function observeInboundWebSocketFailure(threadId: string, message: Buffer, recov
     return;
   }
   const parsed = parseJsonObject(message.toString('utf8'));
-  if (!parsed) return;
+  if (!parsed || (largeMainFrame && parsed.type !== 'response.failed')) return;
   const signal = extractCodexUpstreamCapacitySignal(parsed);
   if (signal) recordObservedUpstreamCapacity(threadId, signal);
   if (!recoverChild || (parsed.type !== 'error' && parsed.type !== 'response.failed')) return;

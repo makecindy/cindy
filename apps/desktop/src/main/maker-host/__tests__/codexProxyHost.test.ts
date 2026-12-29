@@ -12623,6 +12623,50 @@ describe('Codex HTTP 429 budget responses', () => {
 
 });
 
+it('recognizes long overload backoff in a large failed response on the main WebSocket', async () => {
+  const host = await freshCodexProxyHost();
+  mockState.createAnthropicCompatProxy.mockResolvedValueOnce({ url: 'http://127.0.0.1:43211', dispose: vi.fn() });
+  await host.ensureCodexProxyReady();
+  host.registerComposed('large-session', 'large-root', '');
+  const proxy = mockState.createAnthropicCompatProxy.mock.calls[0]![0];
+  const transforms = proxy.webSocketTransforms({ url: '/responses', headers: { 'thread-id': 'large-root' } });
+  const pushed = vi.fn();
+  const unsubscribe = host.subscribeCodexUpstreamCapacity('large-session', pushed);
+  const write = async (payload: unknown) => {
+    const body = Buffer.from(JSON.stringify(payload));
+    const header = Buffer.alloc(10);
+    header[0] = 0x81;
+    header[1] = 127;
+    header.writeBigUInt64BE(BigInt(body.length), 2);
+    transforms.inbound.write(Buffer.concat([header, body]));
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  try {
+    transforms.inbound.resume();
+    transforms.outbound.resume();
+    const text = 'partial output '.repeat(5000);
+    await write({ type: 'response.output_text.delta', delta: text + 'response.failed server_overloaded' });
+    expect(pushed).not.toHaveBeenCalled();
+    await write({
+      type: 'response.failed',
+      response: {
+        output: [{ type: 'message', content: [{ type: 'output_text', text }] }],
+        error: { code: 'server_overloaded', retry_after_seconds: 329 },
+      },
+    });
+    expect(pushed).toHaveBeenCalledExactlyOnceWith({
+      threadId: 'large-root',
+      signal: { code: 'server_overloaded', retryAfterMs: 329_000, observedAt: expect.any(Number) },
+    });
+  } finally {
+    unsubscribe();
+    transforms.inbound.destroy();
+    transforms.outbound.destroy();
+    host.unregister('large-session');
+    await host.disposeCodexProxy();
+  }
+});
+
 it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 responses without leaking bodies', async () => {
   const host = await freshCodexProxyHost();
   const { extractCodexUpstreamCapacitySignal } = await import('../codex-proxy-host.js');
