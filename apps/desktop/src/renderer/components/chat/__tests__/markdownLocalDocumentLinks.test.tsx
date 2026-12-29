@@ -27,7 +27,7 @@ beforeEach(() => {
   workingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-doc-links-'));
 });
 
-function renderLink(href: string, files: readonly string[], streaming = false, attached?: string | { name: string; path: string }[]) {
+function renderLink(href: string, files: readonly string[], streaming = false, attached?: string | { name: string; path: string }[], bare = false) {
   for (const file of files) {
     const dest = path.join(workingDir, file);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -42,7 +42,7 @@ function renderLink(href: string, files: readonly string[], streaming = false, a
   render(
     <MemoryRouter>
       <Tooltip.Provider>
-        <MarkdownRenderer content={`[guide.md](${href})`} workingDir={workingDir} isStreaming={streaming}
+        <MarkdownRenderer content={bare ? href : `[guide.md](${href})`} workingDir={workingDir} isStreaming={streaming}
           localFileRefs={typeof attached === 'string' ? [{ name: path.basename(attached), path: path.join(workingDir, attached) }] : attached} />
       </Tooltip.Provider>
     </MemoryRouter>,
@@ -125,6 +125,18 @@ describe('local Markdown document links', () => {
     fireEvent.click(screen.getByRole('link', { name: 'guide.md' }));
     expect(await screen.findByText('/uploads/guide.md')).toBeTruthy();
 
+  });
+
+  it('opens a unique attachment for an auto-linked path after the workspace precheck misses', async () => {
+    renderLink('docs/guide.md', [], false, [{ name: 'guide.md', path: '/uploads/guide.md' }], true);
+    fireEvent.click(await screen.findByRole('link', { name: 'docs/guide.md' }));
+    expect(await screen.findByText('/uploads/guide.md')).toBeTruthy();
+  });
+
+  it('prefers the workspace file for an auto-linked path with a matching attachment', async () => {
+    renderLink('docs/guide.md', ['docs/guide.md'], false, [{ name: 'guide.md', path: '/uploads/guide.md' }], true);
+    fireEvent.click(await screen.findByRole('link', { name: 'docs/guide.md' }));
+    expect(await screen.findByText(path.join(workingDir, 'docs/guide.md'))).toBeTruthy();
   });
 
   it('refreshes a missing document when clicked again before precheck', async () => {

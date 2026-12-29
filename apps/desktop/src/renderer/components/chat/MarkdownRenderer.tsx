@@ -1170,6 +1170,7 @@ function useResolvedMarkdownTarget(
   target: MarkdownTarget,
   workingDir: string,
   isStreaming: boolean,
+  fromBarePath = false,
 ): MarkdownTarget {
   const { origin: fileOrigin, disableFileSidebar } = useChatSessionFile();
   const remoteOrigin = isRemoteFileOrigin(fileOrigin) ? fileOrigin : null;
@@ -1212,7 +1213,11 @@ function useResolvedMarkdownTarget(
       const decision = decideRemoteLit(
         verdict, candidate.href, candidate.originalHref, remoteHomePath?.kind,
       );
-      if (!decision.lit) return null;
+      if (!decision.lit) {
+        return fromBarePath && verdict === 'nonfile' && candidate.attachmentFallback
+          ? resolvedLocalFromResult(candidate, { status: 'unique', absPath: candidate.attachmentFallback })
+          : null;
+      }
       return resolvedLocalFromResult(candidate, {
         status: 'unique',
         absPath: remoteAbsPath,
@@ -1512,7 +1517,7 @@ function MarkdownTargetLink({
     const target = classifyMarkdownLinkTarget(href, localFileRefs, allowDocumentFragment);
     return allowPrivilegedLinks ? target : stripPrivilegedMarkdownTarget(target);
   }, [href, localFileRefs, allowPrivilegedLinks, allowDocumentFragment]);
-  const target = useResolvedMarkdownTarget(initialTarget, workingDir, isStreaming);
+  const target = useResolvedMarkdownTarget(initialTarget, workingDir, isStreaming, fromBarePath);
   const localLifetime = useRef<MarkdownClickLifetime>({ generation: 0, active: 0 });
   const currentLifetime = useRef(localLifetime.current);
   useLayoutEffect(() => {
@@ -1579,14 +1584,16 @@ function MarkdownTargetLink({
             absPath,
           });
           if (!isCurrent()) return;
-          if (verdict === 'nonfile' || verdict === 'forbidden') {
+          if (verdict === 'forbidden' || (verdict === 'nonfile' && !target.attachmentFallback)) {
             toast.error(t(verdict === 'forbidden' ? 'chat.remoteFile.forbidden' : 'chat.markdownRenderer.fileUnavailable'));
             return;
           }
-          result = {
-            status: 'unique', absPath,
-            kind: verdict === 'unknown' ? homeResult?.kind ?? 'file' : verdict === 'directory' ? 'directory' : 'file',
-          };
+          result = verdict === 'nonfile' && target.attachmentFallback
+            ? { status: 'unique', absPath: target.attachmentFallback }
+            : {
+                status: 'unique', absPath,
+                kind: verdict === 'unknown' ? homeResult?.kind ?? 'file' : verdict === 'directory' ? 'directory' : 'file',
+              };
         } else {
           const lookups = localLinkLookups(target);
           let step = lookups.next();
