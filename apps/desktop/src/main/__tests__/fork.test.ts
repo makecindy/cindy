@@ -446,6 +446,42 @@ describe('side chat IPC after rebuilding task history', () => {
     }, schema.embeddingJobs, schema.mcpAppViewStates, schema.mediaRefs);
   });
 
+  it('rejects a historical fork when a deleted question tombstone lacks round evidence', async () => {
+    await withForkReceiptDb(async db => {
+      await deleteParentMessage(db, 'next', 'later reply');
+      db.update(messages).set({ agentMeta: null }).where(eq(messages.role, 'message_tombstone')).run();
+      await expect(forkSessionAtMessage(sessionId, 'a')).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
+      expect(db.select().from(sessions).all()).toHaveLength(1);
+    }, schema.embeddingJobs, schema.mcpAppViewStates, schema.mediaRefs);
+  });
+
+  it.each([
+    ['head:1', { deleteEvidence: 1, messageId: 'tomb', head: 1, round: 'tomb', tool: null }],
+    ['deleteEvidence:true', { deleteEvidence: true, messageId: 'tomb', head: true, round: 'tomb', tool: null }],
+  ])('keeps the same-round tail when a tombstone has mismatched JSON types (%s)', async (_label, meta) => {
+    await withForkReceiptDb(async db => {
+      db.update(sessions).set({ agentKind: 'acp', providerId: PLUGIN_PROVIDER, sdkSessionId: null })
+        .where(eq(sessions.id, sessionId)).run();
+      db.insert(messages).values([
+        { id: 'tomb', clientId: 'tomb', sessionId, role: 'message_tombstone', content: 'null',
+          createdAt: 110, rewindAt: 150, agentMeta: JSON.stringify(meta) },
+        { id: 'tail', clientId: 'tail', sessionId, role: 'assistant', content: JSON.stringify('same-round tail'),
+          createdAt: 120 },
+      ]).run();
+      const child = await forkSessionAtMessage(sessionId, 'a');
+      const rows = db.select().from(messages).where(eq(messages.sessionId, child.id))
+        .orderBy(messages.createdAt, sql`rowid`).all();
+      const visible = rows.filter(row => row.rewindAt === null).map(row => row.content);
+      expect(visible).toContain(JSON.stringify('question'));
+      expect(visible).toContain(JSON.stringify('answer'));
+      expect(visible).toContain(JSON.stringify('same-round tail'));
+      expect(visible).not.toContain(JSON.stringify('excluded turn'));
+      const handoff = await findPendingAgentHandoff(child.id);
+      expect(handoff).toContain('same-round tail');
+      expect(handoff).not.toContain('excluded turn');
+    }, schema.embeddingJobs, schema.mcpAppViewStates, schema.mediaRefs);
+  });
+
   it('forks the earlier ACP reply after deletion and rewind with a fresh history handoff', async () => {
     await withForkReceiptDb(async db => {
       await deleteParentMessage(db, 'a2');
