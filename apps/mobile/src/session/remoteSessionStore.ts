@@ -168,8 +168,6 @@ function noteModelEffortSnapshot(
   pendingFields: readonly string[],
 ): void {
   if (!pendingFields.includes('model') || pendingFields.includes('effort')) return;
-  // A snapshot can confirm the new model with the old effort. Invalidate only
-  // the setModel response, so another in-flight metadata read can still land.
   if (incoming.effort !== local.effort || (incoming.model === local.model && typeof incoming.effort === 'string')) {
     sessionMetaWriteGuard.advanceSnapshotFences(incoming.id, ['modelEffortSnapshot']);
   }
