@@ -2522,6 +2522,25 @@ describe('provider group guest relay admission', () => {
     } finally { await dispose(); }
   });
 
+  it('keeps a resumed relay in member concurrency without counting another new open', async () => {
+    const { env, open, dispose } = group();
+    try {
+      await env.owner.handle(peer('healthy', 'other'), allocation);
+      const original = await open('returning');
+      await Promise.all(['a', 'b', 'c'].map(id => open(id)));
+      await original.client.close('close', 'navigation');
+      const resumed = await openAsGuest(env, peer('returning'), openPayload('returning',
+        { options: { resumeSessionId: original.started.id } }));
+      await expect(open('rotated')).rejects.toThrow('[MEMBER_RELAY_LIMIT]');
+      await resumed.client.close('close', 'navigation');
+      for (let i = 0; i < 8; i++) {
+        const next = await open('next-' + i);
+        await next.client.close('close', 'navigation');
+      }
+      await expect(open('extra')).rejects.toThrow('[MEMBER_RELAY_RATE]');
+    } finally { await dispose(); }
+  });
+
   it('tracks local failover and returns the slot when connecting the replacement throws', async () => {
     const { env, open, dispose } = group(true);
     try {

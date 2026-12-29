@@ -5924,7 +5924,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           payload = { ...payload, options: { ...payload.options, providerId: resolved } };
         }
         let relayTo: GroupRelayMember | null = null;
-        let freshGroupPlan = false;
+        let groupOpen: 'new' | 'continuation' | undefined;
         let blockedResumeMember: GroupRelayMember | null = null;
         let avoid: string[] = [];
         let reserved: GroupRelayLoad | undefined;
@@ -5940,6 +5940,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           const resumeId = payload.options.resumeSessionId;
           if (resumeId) {
             relayTo = await relayMemberOf(controller, resumeId);
+            if (relayTo) groupOpen = 'continuation';
             const targetMember = relayTo ?? localGroupMember(providerId);
             if (deps.groupRelay.isMemberAllowed?.(providerId, targetMember.memberKey) === false) {
               blockedResumeMember = targetMember;
@@ -6001,7 +6002,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               const { memberKey, agentDeviceId, providerId: memberProviderId, sameAccount } = plan;
               relayTo = { memberKey, agentDeviceId, providerId: memberProviderId, sameAccount };
             }
-            freshGroupPlan = !!plan && !switchExclusion && !relayResume;
+            if (plan) groupOpen = switchExclusion || relayResume ? 'continuation' : 'new';
           }
         } else if (localAccountSwitchOnly && !payload.options.resumeSessionId && payload.groupSwitchToken) {
           const hostSessionId = hostSessionIdFor(controller, payload.sessionId);
@@ -6061,9 +6062,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         try {
           if (!pluginEngine && controllerTrust === 'guest' && !relayKey && deps.directGuestExecution
             && !deps.directGuestExecution.sessionDelegated(controller, payload.sessionId)) {
-            if (freshGroupPlan) {
+            if (groupOpen) {
               reservation = relayLimits.reserve(deps.directGuestExecution.ownerScope(), controller,
-                payload.sessionId, request.agentKind, payload.options.model, relayTo?.sameAccount === true);
+                payload.sessionId, request.agentKind, payload.options.model, relayTo?.sameAccount === true, groupOpen);
             }
             await deps.directGuestExecution.acceptRelay?.(controller, payload.sessionId, !!payload.options.resumeSessionId);
             if (runs.has(key(controller, request.runId))) { reserved?.release(); return {}; }

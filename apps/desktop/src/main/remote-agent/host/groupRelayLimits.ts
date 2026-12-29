@@ -46,20 +46,21 @@ export function createGroupRelayLimits(now: () => number, runs: ReadonlyMap<stri
     else recent.failedMember = peer.memberId;
   }
 
-  function reserve(scope: string, controller: string, sessionId: string, kind: string, model: string, initialRelay: boolean) {
+  function reserve(scope: string, controller: string, sessionId: string, kind: string, model: string,
+    initialRelay: boolean, mode: 'new' | 'continuation' = 'new') {
     const peer = parseProviderSharePeer(controller);
     if (peer?.role !== 'guest') return;
     const route = JSON.stringify([scope, peer.shareId, kind, model]);
     const task = JSON.stringify([route, controller, sessionId]);
     const at = now();
-    if ((fallbackUntil.get(task) ?? 0) > at) {
+    if (mode === 'new' && (fallbackUntil.get(task) ?? 0) > at) {
       return { commit: () => { if (initialRelay) fallbackUntil.delete(task); return undefined; } };
     }
     if ((health.get(route)?.until ?? 0) <= at) return;
     const member = JSON.stringify([scope, peer.shareId, peer.memberId]);
     const recentAt = (time: number) => (openings.get(member) ?? []).filter(start => start > time - GROUP_RELAY_WINDOW_MS);
     let reserved = false;
-    if (initialRelay) {
+    if (mode === 'new' && initialRelay) {
       const waiting = pending.get(member) ?? 0;
       let active = waiting;
       for (const run of runs.values()) {
@@ -96,7 +97,7 @@ export function createGroupRelayLimits(now: () => number, runs: ReadonlyMap<stri
         member, active: false,
         select(active) {
           meter.active = active;
-          if (!active || recorded) return;
+          if (mode === 'continuation' || !active || recorded) return;
           recorded = true;
           const time = now();
           remember(openings, member, [...recentAt(time), time].slice(-GROUP_RELAY_MEMBER_OPENS));

@@ -76,6 +76,19 @@ describe('provider group relay sliding window', () => {
     expect(() => open('limited')).toThrow('[MEMBER_RELAY_RATE]');
   });
 
+  it('tracks a verified handoff only on the group relay and preserves its unused fallback', () => {
+    const { runs, success, limits, open } = fixture();
+    success();
+    for (const id of ['a', 'b', 'c']) runs.set(id, { relayMeter: open(id), closing: false });
+    const handoff = limits.reserve('account', peer('direct'), 'direct', 'codex', 'model', false, 'continuation')!.commit()!;
+    runs.set('handoff', { relayMeter: handoff, closing: false });
+    handoff.select(true);
+    expect(() => open('busy')).toThrow('[MEMBER_RELAY_LIMIT]');
+    handoff.select(false);
+    expect(open('free')).toBeDefined();
+    expect(limits.reserve('account', peer('direct'), 'direct', 'codex', 'model', true)?.commit()).toBeUndefined();
+  });
+
   it('does not turn a pinned renewal into an exemption for a new relay open', () => {
     const { limits, success } = fixture();
     success();
