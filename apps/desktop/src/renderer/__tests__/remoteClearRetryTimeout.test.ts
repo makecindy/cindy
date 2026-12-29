@@ -125,11 +125,28 @@ function makeQueuedMessage(clientId: string, text: string, offsetMs: number): Ag
   return {
     clientId,
     text,
-    createdAt: new Date(BASE_TIME_MS + offsetMs).toISOString(),
+    persistedContent: text,
     model: 'claude-sonnet-4-6',
     effort: 'medium',
-    permissionModeAtSend: 'default',
+    permissionMode: 'default',
     workingDir: '/tmp/project',
+    chatMessage: {
+      clientId,
+      role: 'user',
+      content: text,
+      isStreaming: false,
+      createdAt: new Date(BASE_TIME_MS + offsetMs).toISOString(),
+    },
+    createOpts: {
+      agentKind: 'claude-code',
+      workingDir: '/tmp/project',
+      model: 'claude-sonnet-4-6',
+      effort: 'medium',
+      permissionMode: 'default',
+      userPrompt: '',
+      makerMemoryEnabled: true,
+      displayReasoning: 'summarized',
+    },
   };
 }
 
