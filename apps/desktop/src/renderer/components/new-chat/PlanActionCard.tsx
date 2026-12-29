@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CornerDownLeft, Pencil } from 'lucide-react';
 
@@ -12,37 +12,43 @@ import { VoiceInputButton } from '@/voice-input/VoiceInputButton';
 import { SendButton } from './SendButton';
 import { ListComposerTextarea } from './ListComposerTextarea';
 import { sixAnswerRows, useAnswerComposerExpanded } from './useAnswerComposerExpanded';
+import { useCardInputDeviceActions } from './useCardInputDeviceActions';
 import { formatPlanReviewFeedback, type PlanAnnotation } from './planAnnotations';
 
 interface PlanActionCardProps {
   keyboardShortcutsEnabled?: boolean;
+  inputDeviceActionsEnabled?: boolean;
   requestId: string;
   submitting?: boolean;
   onRespond: (requestId: string, approved: boolean, feedback?: string) => void;
   onCancel?: (requestId: string) => void;
   annotations?: PlanAnnotation[];
+  hasNewComment?: boolean;
+  commitAnnotations?: () => PlanAnnotation[] | null;
 }
 
 const EMPTY_PLAN_ANNOTATIONS: PlanAnnotation[] = [];
 
 export function PlanActionCard({
   requestId, submitting: submitted = false, onRespond, onCancel, keyboardShortcutsEnabled: keyboardShortcutsRequested = true,
+  inputDeviceActionsEnabled = false,
   annotations: annotationsProp,
+  hasNewComment = false,
+  commitAnnotations,
 }: PlanActionCardProps) {
   const { t } = useTranslation();
   const annotations = annotationsProp ?? EMPTY_PLAN_ANNOTATIONS;
-  const feedbackAnnotations = useMemo(
-    () => annotations.filter((annotation) => annotation.comment.trim().length > 0),
-    [annotations],
-  );
-  const hasAnnotations = feedbackAnnotations.length > 0;
-  const buildFeedbackText = useCallback(
-    (overall: string) =>
-      formatPlanReviewFeedback(feedbackAnnotations, overall, {
+  const hasAnnotations = hasNewComment || annotations.some((item) => item.comment.trim());
+  const prepareFeedbackText = useCallback(
+    (overall: string) => {
+      const current = commitAnnotations ? commitAnnotations() : annotations;
+      if (!current) return '';
+      return formatPlanReviewFeedback(current, overall, {
         quoteLabel: t('newChat.planReview.feedbackQuoteLabel'),
         commentLabel: t('newChat.planReview.feedbackCommentLabel'),
-      }),
-    [feedbackAnnotations, t],
+      });
+    },
+    [commitAnnotations, annotations, t],
   );
   const paneFocused = useSplitPaneFocus();
   const keyboardShortcutsEnabled = keyboardShortcutsRequested && paneFocused;
@@ -106,7 +112,7 @@ export function PlanActionCard({
       try {
         const finalText = await voiceRef.current.stop();
         if (!mountedRef.current || finalText === null) return;
-        const formatted = buildFeedbackText(finalText);
+        const formatted = prepareFeedbackText(finalText);
         if (!formatted) return;
         onRespond(requestId, false, formatted);
       } finally {
@@ -115,10 +121,10 @@ export function PlanActionCard({
       }
       return;
     }
-    const formatted = buildFeedbackText(feedbackRef.current);
+    const formatted = prepareFeedbackText(feedbackRef.current);
     if (!formatted) return;
     onRespond(requestId, false, formatted);
-  }, [buildFeedbackText, requestId, onRespond, submitted]);
+  }, [prepareFeedbackText, requestId, onRespond, submitted]);
 
   const handleCancel = useCallback(() => {
     if (submitted || !onCancel || voiceSubmitRef.current) return;
@@ -168,7 +174,7 @@ export function PlanActionCard({
   useEffect(() => {
     if (!keyboardShortcutsEnabled) return;
     const handler = (e: KeyboardEvent) => {
-      if (isEditing || submitted) return;
+      if (e.repeat || isEditing || submitted) return;
       if (e.key !== 'Enter' && e.key !== 'Escape') return;
       if (shouldCardShortcutYield(e, e.key === 'Escape' ? 'dismiss' : 'activate', cardRef.current)) return;
       if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
@@ -183,6 +189,19 @@ export function PlanActionCard({
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
   }, [keyboardShortcutsEnabled, isEditing, submitted, handleApprove, handleCancel, onCancel]);
+
+  const handleDeviceApprove = useCallback(() => {
+    if (!isEditing) handleApprove();
+  }, [isEditing, handleApprove]);
+  const handleDeviceDecline = useCallback(() => {
+    if (!isEditing) handleCancel();
+  }, [isEditing, handleCancel]);
+  useCardInputDeviceActions({
+    enabled: inputDeviceActionsEnabled,
+    cardRef,
+    onApprove: handleDeviceApprove,
+    onDecline: handleDeviceDecline,
+  });
 
   const hasFeedbackText = displayedFeedback.trim().length > 0;
 
@@ -260,10 +279,10 @@ export function PlanActionCard({
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
-                  void handleSubmitFeedback();
+                  if (!e.repeat) void handleSubmitFeedback();
                 }
                 if (e.key === 'Escape') {
-                  if (voiceRef.current.isBusy || voiceSubmitRef.current) return;
+                  if (e.repeat || voiceRef.current.isBusy || voiceSubmitRef.current) return;
                   e.preventDefault();
                   setIsEditing(false);
                   setFeedback('');

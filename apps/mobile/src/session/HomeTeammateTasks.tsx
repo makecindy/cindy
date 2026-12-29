@@ -1,4 +1,4 @@
-import { memo, useState } from 'react';
+import { memo, useState, type ReactNode } from 'react';
 import { LayoutAnimation, Pressable, StyleSheet, View } from 'react-native';
 import { ChevronDown, ChevronRight, Circle, CircleCheck, Clock } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
@@ -17,13 +17,18 @@ import {
   spacing,
   typeScale,
   useTheme,
-  useThemedStyles,
   type ThemeColors,
 } from '@/theme';
+import { useReadingThemedStyles } from '@/theme/useReadingStyles';
 import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
 import { useWallpaper } from '@/theme/wallpaper';
 import { useMinuteNow } from '@/utils/useMinuteNow';
-import { isNestedTaskActive, resolveSidebarActiveFill, useHighlightedHomeSelection } from './HomeActiveSelectionContext';
+import {
+  EMPTY_HOME_ACTIVE_SELECTION, isNestedTaskActive, resolveSidebarActiveFill, useHighlightedHomeSelection, type HomeActiveSelection,
+} from './HomeActiveSelectionContext';
+import { DimmingPressable } from './HomeReadingRow';
+import { PendingOpenFill } from './PendingOpenFill';
+import { useShownSelection } from './pendingOpen';
 import { SessionRightSpinner } from './SessionRightSpinner';
 import type {
   MobileTeammateTaskItem,
@@ -43,7 +48,7 @@ function taskGroupName(session: RemoteSession): string | undefined {
   return session.createdBySession?.botId ? session.createdBySession.groupName?.trim() || undefined : undefined;
 }
 
-function animateExpandToggle() {
+export function animateExpandToggle() {
   if (typeof LayoutAnimation?.configureNext === 'function' && LayoutAnimation.Presets?.easeInEaseOut) {
     LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
   }
@@ -90,7 +95,7 @@ export const MobileTaskStatusGlyph = memo(function MobileTaskStatusGlyph({
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
-  const styles = useThemedStyles(makeStyles);
+  const styles = useReadingThemedStyles(makeStyles);
   if (status === 'error') {
     return (
       <View style={styles.glyphSlot} testID="mobile.taskGlyph.error">
@@ -155,8 +160,8 @@ export const MobileTaskStatusGlyph = memo(function MobileTaskStatusGlyph({
   );
 });
 
-const TaskRowAge = memo(function TaskRowAge({ timestampMs }: { timestampMs: number }) {
-  const styles = useThemedStyles(makeStyles);
+export const TaskRowAge = memo(function TaskRowAge({ timestampMs }: { timestampMs: number }) {
+  const styles = useReadingThemedStyles(makeStyles);
   const { t } = useTranslation();
   const now = useMinuteNow();
   if (!Number.isFinite(timestampMs) || timestampMs <= 0) return null;
@@ -171,30 +176,43 @@ const TaskRowAge = memo(function TaskRowAge({ timestampMs }: { timestampMs: numb
   );
 });
 
+export function useTeammateTaskStyles() {
+  return useReadingThemedStyles(makeStyles);
+}
+
+function useShownTaskSelection(selection: HomeActiveSelection, tasks: readonly MobileTeammateTaskItem[]): HomeActiveSelection {
+  const current = tasks.find(({ session }) => isNestedTaskActive(selection, session))?.session;
+  const shown = useShownSelection(!!current, { kind: 'task', id: current?.id ?? '', deviceId: current?.deviceLinkDeviceId });
+  return shown ? selection : EMPTY_HOME_ACTIVE_SELECTION;
+}
+
 export const HomeTeammateNestedTasks = memo(function HomeTeammateNestedTasks({
   teammateKey,
   summary,
   expanded,
   lastPartner,
   onOpenTask,
+  children,
 }: {
   teammateKey: string;
-  summary: MobileTeammateTasksSummary;
+  summary?: MobileTeammateTasksSummary;
   expanded: boolean;
   lastPartner: boolean;
-  onOpenTask(session: RemoteSession): void;
+  onOpenTask?(session: RemoteSession): void;
+  children?: ReactNode;
 }) {
   const { t } = useTranslation();
   const { colors, mode } = useTheme();
-  const styles = useThemedStyles(makeStyles);
+  const styles = useReadingThemedStyles(makeStyles);
   const wallpaper = useWallpaper();
   const readingSurface = useWallpaperReadingSurface(wallpaper);
   const activeSelection = useHighlightedHomeSelection();
   const activeFill = resolveSidebarActiveFill(colors, mode, wallpaper);
   const [showAll, setShowAll] = useState(false);
 
-  const tasks = summary.sidebarTasks;
-  if (tasks.length === 0 || !expanded) return null;
+  const tasks = onOpenTask && summary ? summary.sidebarTasks : [];
+  const selection = useShownTaskSelection(activeSelection, tasks);
+  if ((!tasks.length && !children) || !expanded) return null;
 
   const visibleTasks = showAll ? tasks : tasks.slice(0, MAX_NESTED_PREVIEW);
   const hiddenCount = tasks.length - visibleTasks.length;
@@ -210,22 +228,22 @@ export const HomeTeammateNestedTasks = memo(function HomeTeammateNestedTasks({
         const groupName = taskGroupName(item.session);
         const statusLabelKey = mobileTaskStatusLabelKey(item.status, item.unreadDone);
         const statusLabel = statusLabelKey ? t(statusLabelKey) : null;
-        const active = isNestedTaskActive(activeSelection, item.session);
+        const active = isNestedTaskActive(selection, item.session);
         return (
-          <Pressable
+          <DimmingPressable
             key={`${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
             accessibilityRole="button"
             accessibilityLabel={[title, groupName, statusLabel].filter(Boolean).join(', ')}
-            accessibilityState={activeSelection.highlightSidebarSelection ? { selected: active } : undefined}
-            onPress={() => onOpenTask(item.session)}
-            style={({ pressed }) => [
+            accessibilityState={activeSelection.highlightSidebarSelection ? { selected: isNestedTaskActive(activeSelection, item.session) } : undefined}
+            onPress={() => onOpenTask?.(item.session)}
+            style={[
               styles.nestedRow,
               activeSelection.highlightSidebarSelection && styles.sidebarTaskRow,
               active && { backgroundColor: activeFill },
-              pressed && mobileInteractionStyles.pressed,
             ]}
             testID={`home.teammateTask.${item.session.id}`}
           >
+            <PendingOpenFill kind="task" id={item.session.id} deviceId={item.session.deviceLinkDeviceId} hidden={active} style={styles.pendingFill} />
             <MobileTaskStatusGlyph status={item.status} unread={item.unreadDone} />
             <Text
               numberOfLines={1}
@@ -243,7 +261,7 @@ export const HomeTeammateNestedTasks = memo(function HomeTeammateNestedTasks({
               </Text>
             ) : null}
             <TaskRowAge timestampMs={item.activityAtMs} />
-          </Pressable>
+          </DimmingPressable>
         );
       })}
       {canToggleMore ? (
@@ -268,6 +286,7 @@ export const HomeTeammateNestedTasks = memo(function HomeTeammateNestedTasks({
           </Text>
         </Pressable>
       ) : null}
+      {children}
     </View>
   );
 });
@@ -294,33 +313,32 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
 }) {
   const { t } = useTranslation();
   const { colors, mode } = useTheme();
-  const styles = useThemedStyles(makeStyles);
+  const styles = useReadingThemedStyles(makeStyles);
   const wallpaper = useWallpaper();
   const readingSurface = useWallpaperReadingSurface(wallpaper);
   const activeSelection = useHighlightedHomeSelection();
   const activeFill = resolveSidebarActiveFill(colors, mode, wallpaper);
   const [showAll, setShowAll] = useState(false);
+  const selection = useShownTaskSelection(activeSelection, entries.map(({ item }) => item));
 
   if (entries.length === 0) return null;
 
   const uniquePartnerCount = new Set(entries.map((entry) => entry.teammateKey)).size;
   const workingCount = entries.filter((entry) => entry.item.status === 'running').length;
   const hasError = entries.some((entry) => entry.item.status === 'error');
-  const hasAwaiting = entries.some((entry) => entry.item.status === 'awaiting');
+  const awaitingCount = entries.filter((entry) => entry.item.status === 'awaiting').length;
+  const hasAwaiting = awaitingCount > 0;
   const hasUnreadDone = entries.some((entry) => entry.item.unreadDone);
 
-  const summaryLabel =
-    workingCount > 0 && workingCount < entries.length
-      ? `${t('devices.sessionImport.groupTasks', { count: entries.length })} · ${t('devices.list.menu.inbox.working')} ${workingCount}`
-      : workingCount > 0
-        ? `${t('devices.list.menu.inbox.working')} ${workingCount}`
-        : t('devices.sessionImport.groupTasks', { count: entries.length });
-  const summaryStatusLabels = [
-    ...(hasError ? [t(mobileTaskStatusLabelKey('error'))] : []),
-    ...(hasAwaiting ? [t(mobileTaskStatusLabelKey('awaiting'))] : []),
-    ...(hasUnreadDone ? [t(mobileTaskStatusLabelKey('pending', true))] : []),
-  ];
-  const toggleAccessibilityLabel = [summaryLabel, ...summaryStatusLabels].filter(Boolean).join(', ');
+  const summaryLabel = hasAwaiting
+    ? t('devices.companions.needsResponse', { count: awaitingCount })
+    : '';
+  const toggleAccessibilityLabel = [
+    summaryLabel || (expanded ? t('devices.companions.collapseNested') : t('devices.companions.expandNested')),
+    hasError && t(mobileTaskStatusLabelKey('error')),
+    workingCount > 0 && t(mobileTaskStatusLabelKey('running')),
+    hasUnreadDone && t(mobileTaskStatusLabelKey('pending', true)),
+  ].filter(Boolean).join(', ');
 
   const visibleEntries = showAll ? entries : entries.slice(0, MAX_NESTED_PREVIEW);
   const hiddenCount = entries.length - visibleEntries.length;
@@ -366,22 +384,22 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
             const groupName = taskGroupName(item.session);
             const statusLabelKey = mobileTaskStatusLabelKey(item.status, item.unreadDone);
             const statusLabel = statusLabelKey ? t(statusLabelKey) : null;
-            const active = isNestedTaskActive(activeSelection, item.session);
+            const active = isNestedTaskActive(selection, item.session);
             return (
-              <Pressable
+              <DimmingPressable
                 key={`strip-task:${entry.teammateKey}:${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
                 accessibilityRole="button"
                 accessibilityLabel={[entry.teammateName, title, groupName, statusLabel].filter(Boolean).join(', ')}
-                accessibilityState={activeSelection.highlightSidebarSelection ? { selected: active } : undefined}
+                accessibilityState={activeSelection.highlightSidebarSelection ? { selected: isNestedTaskActive(activeSelection, item.session) } : undefined}
                 onPress={() => onOpenTask(item.session)}
-                style={({ pressed }) => [
+                style={[
                   styles.stripTaskRow,
                   activeSelection.highlightSidebarSelection && styles.sidebarTaskRow,
                   active && { backgroundColor: activeFill },
-                  pressed && mobileInteractionStyles.pressed,
                 ]}
                 testID={`home.teammatesStripTask.${item.session.id}`}
               >
+                <PendingOpenFill kind="task" id={item.session.id} deviceId={item.session.deviceLinkDeviceId} hidden={active} style={styles.pendingFill} />
                 <MobileTaskStatusGlyph status={item.status} unread={item.unreadDone} />
                 {uniquePartnerCount > 1 ? (
                   <RemoteCompanionAvatar
@@ -408,7 +426,7 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
                   </Text>
                 ) : null}
                 <TaskRowAge timestampMs={item.activityAtMs} />
-              </Pressable>
+              </DimmingPressable>
             );
           })}
           {canToggleMore ? (
@@ -468,6 +486,7 @@ const makeStyles = (colors: ThemeColors) =>
       borderBottomColor: colors.border,
       borderBottomWidth: StyleSheet.hairlineWidth,
     },
+    pendingFill: { left: -spacing.sm, right: -spacing.sm, borderRadius: radius.control },
     nestedRow: {
       minHeight: TASK_ROW_MIN_HEIGHT,
       flexDirection: 'row',

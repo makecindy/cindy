@@ -541,3 +541,15 @@ it('normalizes optional teammate pinned and pinnedAt display fields', () => {
   expect(row({ pinned: 'yes', pinnedAt: 'bad' })).not.toHaveProperty('pinned');
   expect(row({ pinned: true, pinnedAt: -5 })).not.toHaveProperty('pinnedAt');
 });
+
+it('keeps topic unread fields apart from the main chat and tells a missing count from zero', () => {
+  const row = (display: Record<string, unknown>) => normalizeRemoteCollectionItems({
+    items: [{ ref: { collectionId: 'teammates', kind: 'bot', id: 'bot' }, display: { title: 'Cindy', ...display }, links: [], revision: '1' }],
+  }, 'teammates')[0].display;
+  expect(row({ unreadCount: 0, topicUnreadCount: 3, topicPreview: 'Draft two is ready', topicTimestamp: 2_000, preview: 'Main', timestamp: 1_000 }))
+    .toEqual({ title: 'Cindy', preview: 'Main', timestamp: 1_000, unreadCount: 0, topicUnreadCount: 3, topicPreview: 'Draft two is ready', topicTimestamp: 2_000 });
+  expect(row({})).toEqual({ title: 'Cindy' });
+  for (const count of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '3', null]) {
+    expect(row({ unreadCount: count, topicUnreadCount: count, topicTimestamp: 'later', topicPreview: { value: 1 } })).toEqual({ title: 'Cindy' });
+  }
+});

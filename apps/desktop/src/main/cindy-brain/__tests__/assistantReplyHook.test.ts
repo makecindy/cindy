@@ -118,6 +118,44 @@ describe('runAssistantReplyHook', () => {
     expect(calls.setPending).toHaveBeenLastCalledWith('s1', 'c1', false);
   });
 
+  const combined = {
+    action: 'render',
+    ghostId: 'card',
+    ghostName: '图表',
+    html: '<div>图表</div>',
+    text: '最终正文',
+    rewriteBy: { ghostId: 'editor', ghostName: '校对' },
+  } as const;
+
+  it('组合结果只保存一次改写正文，正文和卡片分别署名', async () => {
+    const { deps, calls } = makeDeps({ screen: async () => combined });
+    await runAssistantReplyHook(deps, 's1', 'c1', '原文');
+
+    expect(calls.persistRewrite.mock.calls).toEqual([['s1', 'c1', combined.text]]);
+    expect(calls.broadcastRewritten.mock.calls).toEqual([[
+      { sessionId: 's1', clientId: 'c1', ...combined.rewriteBy, text: combined.text },
+    ]]);
+    expect(calls.applyRenderCard.mock.calls).toEqual([[
+      's1', 'c1', { ghostId: 'card', ghostName: '图表', html: combined.html },
+    ]]);
+    expect(calls.setPending.mock.calls).toEqual([['s1', 'c1', true], ['s1', 'c1', false]]);
+  });
+
+  it('保存改写时切换账号，停止向新账号广播和落卡', async () => {
+    let current = true;
+    const { deps, calls } = makeDeps({
+      screen: async () => combined,
+      isCurrent: () => current,
+    });
+    calls.persistRewrite.mockImplementationOnce(async () => { current = false; });
+    await runAssistantReplyHook(deps, 's1', 'c1', '原文');
+
+    expect(calls.persistRewrite).toHaveBeenCalledOnce();
+    expect(calls.broadcastRewritten).not.toHaveBeenCalled();
+    expect(calls.applyRenderCard).not.toHaveBeenCalled();
+    expect(calls.setPending.mock.calls).toEqual([['s1', 'c1', true]]);
+  });
+
   it('screen 抛错:吞掉,pending 仍被关闭(finally)', async () => {
     const { deps, calls } = makeDeps({
       screen: async () => {

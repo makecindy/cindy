@@ -3,14 +3,24 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 const MARKER = 'resume-interrupted-tasks-on-startup.json';
+const UPDATE_RESUME_MAX_AGE_MS = 30 * 60_000;
 
-export function requestStartupInterruptedResumeMarker(userDataDir: string): (() => void) | undefined {
+export interface AppliedUpdate {
+  version: string | undefined;
+  ownerId: string | null;
+}
+
+export function requestStartupInterruptedResumeMarker(
+  userDataDir: string,
+  update?: AppliedUpdate,
+): (() => void) | undefined {
   const file = path.join(userDataDir, MARKER);
   const temporary = `${file}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`;
   const contents = JSON.stringify({
     resume: true,
     reason: 'application-update',
     at: Date.now(),
+    ...update,
     token: randomUUID(),
   }) + '\n';
   try {
@@ -31,16 +41,31 @@ export function requestStartupInterruptedResumeMarker(userDataDir: string): (() 
 
 const latchedMarkers = new Map<string, { requested: boolean; rendererConsumed: boolean }>();
 
-export function consumeStartupInterruptedResumeMarker(userDataDir: string): boolean {
+function takeResumeRequest(userDataDir: string): Record<string, unknown> | null {
   const file = path.join(userDataDir, MARKER);
   try {
     const raw = fs.readFileSync(file, 'utf8');
     fs.unlinkSync(file);
     const value = JSON.parse(raw) as { resume?: unknown };
-    return value.resume === true;
+    return value.resume === true ? value : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+export function consumeStartupInterruptedResumeMarker(userDataDir: string): boolean {
+  return takeResumeRequest(userDataDir) !== null;
+}
+
+export function consumeUpdateResume(userDataDir: string) {
+  const request = takeResumeRequest(userDataDir);
+  if (!request) return null;
+  const { version, ownerId, at } = request;
+  return {
+    version,
+    ownerId,
+    isRecent: () => typeof at === 'number' && Math.abs(Date.now() - at) <= UPDATE_RESUME_MAX_AGE_MS,
+  };
 }
 
 export function latchStartupInterruptedResumeMarker(userDataDir: string): boolean {

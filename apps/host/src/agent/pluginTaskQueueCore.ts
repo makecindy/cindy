@@ -1,3 +1,4 @@
+import type { MessageSourcePlugin, MessageSourcePluginRelay } from '@cindy/maker-shared/message-source';
 import { createMainI18n } from '../../../desktop/src/main/i18n.js';
 import { buildPluginMessage } from '../../../desktop/src/shared/pluginMessage.js';
 import type { AgentInputQueuedMessage, AgentInputSerializedFile } from '../../../desktop/src/shared/agentInputQueue.js';
@@ -13,6 +14,7 @@ const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().loca
 
 interface TaskContent {
   context?: string;
+  relay?: MessageSourcePluginRelay;
   files: AgentInputSerializedFile[];
   contextFiles: AgentInputSerializedFile[];
   assertPending(): void;
@@ -47,8 +49,10 @@ function taskInput(clientId: string, original: string, { context, files, context
 
 interface TaskHandoff {
   requireDurable: true;
-  sourcePlugin: { pluginId: string; name?: string };
+  ownPluginTask?: true;
+  sourcePlugin: MessageSourcePlugin;
   autoReviewUserText?: string | { kind: 'delegated-continuation' };
+  channelGuestInput?: true;
   validateTarget(): Promise<{ ok: true } | { ok: false; errorCode: string; message: string }>;
   assertTaskPending(): void;
   onQueueAcceptanceStarted(): void;
@@ -79,6 +83,7 @@ interface PluginQueueOwner {
   command(id: string, work: () => Promise<void>): Promise<unknown>;
   withSessionLock(id: string, work: () => Promise<void>): Promise<void>;
   readExecution(id: string): SessionExecutionIdentity | null;
+  readLiveText?(id: string, inputId?: string): string | null;
   enqueue(id: string, item: TaskInput, handoff: TaskHandoff): Promise<{ ok?: boolean; message?: string; errorCode?: string; wakeKind?: string }>;
   abort(id: string, guard: () => void): Promise<void>;
   flush(id: string): Promise<void>;
@@ -105,7 +110,7 @@ export function createPluginTaskQueue(owner: PluginQueueOwner) {
   };
   return {
     async enqueueInput(id: string, clientId: string, text: string, pluginId: string,
-      validate: () => Promise<void>, content: TaskContent) {
+      validate: () => Promise<void>, content: TaskContent & { fromGuest: boolean }) {
       const guard = async () => {
         check();
         await validate();
@@ -116,8 +121,10 @@ export function createPluginTaskQueue(owner: PluginQueueOwner) {
         assertTaskPending: content.assertPending,
         onQueueAcceptanceStarted: content.onQueueAcceptanceStarted,
         requireDurable: true,
-        sourcePlugin: { pluginId },
-        autoReviewUserText: text,
+        ownPluginTask: true,
+        inheritTargetPlanMode: true,
+        sourcePlugin: { pluginId, ...(content.relay ? { relay: content.relay } : {}) },
+        ...(content.fromGuest ? { channelGuestInput: true as const } : { autoReviewUserText: text }),
         async validateTarget() {
           await guard();
           return { ok: true };
@@ -147,6 +154,7 @@ export function createPluginTaskQueue(owner: PluginQueueOwner) {
         ...(input.onAccepted ? { onFirstGroupInputAccepted: input.onAccepted } : {}),
         ...(input.firstInput ? { handoffFirstInput: true as const } : {}),
         requireDurable: true,
+        inheritTargetPlanMode: true,
         sourcePlugin: input.sourcePlugin,
         async validateTarget() {
           await guard();
@@ -168,6 +176,16 @@ export function createPluginTaskQueue(owner: PluginQueueOwner) {
       const active = execution ? coordinator.getActiveInputClientIds(id, execution.generation) : [];
       return { execution, pending, active };
     },
+    ...(owner.readLiveText ? {
+      readLivePreview(id: string, inputId?: string): { execution: SessionExecutionIdentity | null; text: string | null } | null {
+        if (!owner.current()) return null;
+        const execution = owner.readExecution(id);
+        if (!execution) return null;
+        const text = owner.readLiveText!(id, inputId);
+        if (!owner.current()) return null;
+        return { execution, text: text || null };
+      },
+    } : {}),
     async inspect(id: string) {
       check();
       await owner.command(id, async () => { check(); });

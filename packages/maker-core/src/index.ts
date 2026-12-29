@@ -38,7 +38,13 @@ export {
   resolveReviewReadPath,
   type ReviewReadGrant,
 } from './agents/shared/review-read-scope.js';
-export { isReviewSensitiveCredentialPath, isSensitiveCredentialPath } from './agents/shared/sensitive-credential-paths.js';
+export {
+  isReviewSensitiveCredentialPath,
+  isReviewSensitiveCredentialPathWithinAnyRoot,
+  isReviewSensitiveCredentialPathWithinRoot,
+  isReviewSensitiveCredentialRoot,
+  isSensitiveCredentialPath,
+} from './agents/shared/sensitive-credential-paths.js';
 export { GITHUB_READ_ONLY_QUERIES, isReadOnlyGithubQueryArgs, permitsProjectQuery, resolveProjectQueryToolInput } from './agents/shared/project-query.js';
 export {
   buildStartupContextFootprint,
@@ -116,6 +122,7 @@ export {
   USER_MEMORY_SCOPE_KEY,
   parseBotMemoryScopeKey,
   memoryScopeDirName,
+  localMemoryPathIdentity,
   buildFilename,
   parseFilename,
   findCoreHeading,
@@ -124,6 +131,7 @@ export {
   SSH_SCOPE_KEY_PREFIX,
   type MemoryStorageMeta,
 } from './memory/storage.js';
+export { activeMemoryScopeDirNames } from './memory/scope-directory.js';
 export {
   findListedMemoryProject,
   resolveMemoryScopeKey,

@@ -1156,6 +1156,7 @@ function isEmptyAssistantMessageWithSupportedMetadata(item: JsonObject): boolean
   if (['id', 'status', 'phase'].some((fieldName) => (
     item[fieldName] !== undefined && typeof item[fieldName] !== 'string'
   ))) return false;
+  if (item.end_turn !== undefined && typeof item.end_turn !== 'boolean') return false;
   return Object.keys(item).every((fieldName) => (
     fieldName === 'type'
     || fieldName === 'id'
@@ -1163,6 +1164,7 @@ function isEmptyAssistantMessageWithSupportedMetadata(item: JsonObject): boolean
     || fieldName === 'content'
     || fieldName === 'status'
     || fieldName === 'phase'
+    || fieldName === 'end_turn'
   ));
 }
 
@@ -1407,17 +1409,19 @@ export function translateResponsesRequest(
       'Responses reasoning effort cannot fit within max_output_tokens for the Anthropic bridge',
     );
   }
+  const requiresTrailingThinking = anth.thinking?.type === 'enabled'
+    && !trailingTurnSupportsThinking(normalizedMessages);
+  const hasForcedToolChoice = forcedToolChoice(anth.tool_choice);
   if (
     anth.thinking
     && anth.thinking.type !== 'disabled'
-    && (
-      !trailingTurnSupportsThinking(normalizedMessages)
-      || forcedToolChoice(anth.tool_choice)
-    )
+    && (requiresTrailingThinking || hasForcedToolChoice)
   ) {
     if (cannotDisableThinking) {
       throw new InvalidResponsesRequestError(
-        'This Anthropic model requires signed thinking history for tool continuation or forced tool choice',
+        hasForcedToolChoice
+          ? 'This Anthropic model does not support forced tool choice'
+          : 'This Anthropic model requires signed thinking history for tool continuation',
       );
     }
     anth.thinking = { type: 'disabled' };

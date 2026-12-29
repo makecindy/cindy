@@ -129,10 +129,19 @@ describe('GhostMainViewNavEntries', () => {
     fireEvent.click(workspace);
     expect(workspace.querySelector(dot)).toBeTruthy();
 
+    const actionDot = '[class*="--card-status-error"]';
+    act(() => {
+      __ingestGhostBadgeForTest(items[1].instanceId, { unread: true, needsAction: true });
+    });
+    expect(workspace.querySelector(dot)).toBeNull();
+    expect(workspace.querySelector(actionDot)).toBeTruthy();
+    expect(alpha.querySelector(actionDot)).toBeNull();
+
     act(() => {
       __ingestGhostBadgeForTest(items[1].instanceId, { unread: false });
     });
     expect(workspace.querySelector(dot)).toBeNull();
+    expect(workspace.querySelector(actionDot)).toBeNull();
     expect(workspace.getAttribute('aria-description')).toBeNull();
   });
 

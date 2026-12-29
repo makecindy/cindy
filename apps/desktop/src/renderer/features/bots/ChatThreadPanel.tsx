@@ -19,6 +19,8 @@ import { Tip } from '@/components/ui/tooltip';
 import { RenameTopicDialog } from './RenameTopicDialog';
 import { useAttachments } from '@/hooks/useAttachments';
 import { useGroupAttachmentDrop } from '@/hooks/useGroupAttachmentDrop';
+import { JumpToBottomChip } from '@/components/chat/JumpToBottomChip';
+import { useJumpToBottomVisibility } from '@/components/chat/useJumpToBottomVisibility';
 import { ShareSelectionBar } from '@/components/chat/ShareSelectionBar';
 import { shareSelectionStore, useShareSelectionActive } from '@/components/chat/shareSelectionStore';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
@@ -204,7 +206,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   stopping?: boolean;
   group: BotGroupDetail; rootId: string; quoteSources?: readonly BotGroupMessageView[];
   timelineDay?: number;
-  focus?: { messageId: string; nonce: number; personalMention?: boolean } | null;
+  focus?: { messageId: string; nonce: number; personalMention?: boolean; onLocated?: () => void } | null;
   sharedReplies?: BotGroupSharedReplies;
   onPostPending?: (source: BotGroupMessageView) => (messageId: string | null) => void;
   onRevealShare?: (messageId: string) => boolean;
@@ -242,6 +244,8 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const mentionPositionLocked = useRef(false);
   useEffect(() => { mentionPositionLocked.current = false; }, [rootId]);
   const processScroll = useProcessDisclosureScroll(scrollRef, contentRef, stickToBottomRef, STICK_TO_BOTTOM_PX);
+  const previousScrollTop = useRef(0);
+  const jumpDown = useJumpToBottomVisibility();
   const resumeFollow = useCallback(() => {
     mentionPositionLocked.current = false;
     processScroll.resumeFollow();
@@ -788,8 +792,9 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
       const { scrollHeight, scrollTop, clientHeight } = scrollRef.current;
       stickToBottomRef.current = scrollHeight - scrollTop - clientHeight < STICK_TO_BOTTOM_PX;
     }
+    focus?.onLocated?.();
     return true;
-  }, [focus?.personalMention, mentionHistory, rootId]);
+  }, [focus, mentionHistory, rootId]);
 
   async function postToMain(messageId: string, fromComposer: boolean, acceptedSource?: BotGroupMessageView) {
     if (readOnly || postingRef.current.has(messageId)) return false;
@@ -896,8 +901,9 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     ),
     onSaved: onSent,
   });
+  const canSendRichAnswer = !readOnly && !sharing && !root?.locked;
   const sendRichAnswer = useCallback(async (text: string, sourceMessage: Pick<BotGroupMessageView, 'id' | 'authorKind' | 'authorBotId'>) => {
-    if (readOnly || sharing) return false;
+    if (!canSendRichAnswer) return false;
     const owner = getDataOwnerGeneration();
     const attemptKey = JSON.stringify([group.id, rootId, sourceMessage.id, text]);
     const input = { text, clientId: richReplyClientId(attemptKey),
@@ -913,7 +919,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
       if (isDataOwnerGenerationCurrent(owner)) onSendSettled(input.clientId, { ok: false });
       return false;
     }
-  }, [group.assistantEnabled, group.id, members, onSendSettled, onSendStart, onSent, readOnly, rootId, sharing]);
+  }, [canSendRichAnswer, group.assistantEnabled, group.id, members, onSendSettled, onSendStart, onSent, rootId]);
   const quoteSourceMap = useMemo(
     () => new Map(quoteSources.map((message) => [message.id, message])),
     [quoteSources],
@@ -1008,6 +1014,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     const rowMenuActions = [renameAction, postAction, deleteAction].filter((item): item is NonNullable<typeof item> => Boolean(item));
     return (
       <BotGroupTimelineItem
+        pluginShares
         mentionReadGroupId={!editingMessageId && paneFocused && visible && hasRead && !sharing && isDataOwnerGenerationCurrent(windowOwner.current) ? group.id : undefined}
         mentionReadThreadRootId={isRoot ? undefined : rootId}
         firstRow={isRoot}
@@ -1033,14 +1040,14 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         readOnly={readOnly}
         onEdit={editable ? onEditMessage : undefined}
         edit={editingMessageId === message.id ? editSession ?? undefined : undefined}
-        onRichSend={sendRichAnswer}
+        onRichSend={canSendRichAnswer ? sendRichAnswer : undefined}
         reactionGroupId={group.id}
         readersEnabled={group.supportsMessageReaders === true}
         readReceiptMessageId={readReceipt?.messageId}
         readReceiptRead={readReceipt?.read}
         reactionReads={reactionReads}
         reactionRevision={messageReactionRevision(group, message.id)}
-        onQuote={!sharing && !readOnly && !root?.deleted && !message.pending && isBotGroupMessageQuotable(message, rootId) ? onQuoteMessage : undefined}
+        onQuote={!sharing && !readOnly && !root?.deleted && !root?.locked && !message.pending && isBotGroupMessageQuotable(message, rootId) ? onQuoteMessage : undefined}
         quoteDisplay={quoteDisplays.get(message.id)?.display}
         onLocateQuote={!isRoot ? onLocateQuoteMessage : undefined}
         onChanged={onChanged}
@@ -1064,6 +1071,14 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     navigate();
     if (!wasFollowing && stickToBottomRef.current) refreshRef.current();
     acknowledgeTaskResults();
+  };
+  const jumpToBottom = () => {
+    const element = scrollRef.current;
+    if (!element) return;
+    navigateTimeline(() => {
+      resumeFollow();
+      pinToBottom(element);
+    });
   };
 
   const onRootResolvedRef = useRef(onRootResolved);
@@ -1293,10 +1308,14 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
             onPointerUp={processScroll.onPointerUp}
             onPointerCancel={processScroll.onPointerUp}
             onScroll={event => {
+              const element = event.currentTarget;
               navigateTimeline(() => {
                 const following = processScroll.onScroll(event);
                 stickToBottomRef.current = !mentionPositionLocked.current && following;
               });
+              const atBottom = element.scrollHeight - element.scrollTop - element.clientHeight < STICK_TO_BOTTOM_PX;
+              jumpDown.onScroll(element.scrollTop - previousScrollTop.current, atBottom);
+              previousScrollTop.current = element.scrollTop;
               syncFollowFloating();
             }}>
           <div ref={contentRef} className="flex min-w-0 flex-col">
@@ -1345,6 +1364,11 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
             ) : null}
             </div>
           </div>
+          {!sharing ? (
+            <div inert={!jumpDown.visible}>
+              <JumpToBottomChip visible={jumpDown.visible} bottomOffset={12} onClick={jumpToBottom} />
+            </div>
+          ) : null}
         </div>
         {sharing ? (
           <div className="shrink-0 pb-5">

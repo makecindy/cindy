@@ -40,6 +40,7 @@ import { projectStoredMessageContent } from './mapper.js';
 import { normalizeDbEngineKind } from '../../shared/agentKindConversion.js';
 import {
   buildExplicitAllTokensMessagesFtsMatch,
+  CLOUD_HISTORY_FTS_ROWIDS_SQL,
   buildExplicitCloudHistorySegmentedCjkFtsMatch,
   buildExplicitFallbackMessagesFtsMatch,
   buildExplicitMessagesFtsMatch,
@@ -201,7 +202,7 @@ export async function searchConversations(
   const cloudCandidateByBot = new Map<string, SessionRow>();
   const botDirectSessionIds = new Map<string, string[]>();
   for (const row of sessionRows) {
-    if (!row.companionId || row.companionStatus !== 'active') continue;
+    if (!row.companionId || row.companionStatus === 'deleting') continue;
     if (row.companionRole === 'canonical' && row.status === 'active') {
       cloudCandidateByBot.set(row.companionId, row);
     }
@@ -281,6 +282,9 @@ export async function searchConversations(
         const roleClause = cloudHistoryOnly
           ? "AND m.role = 'assistant' AND m.client_id >= ? AND m.client_id < ? AND m.content GLOB ?"
           : "AND m.role IN ('user', 'assistant', 'ask_user', 'plan_review')";
+        const candidateClause = cloudHistoryOnly
+          ? ` AND +rowid IN (${CLOUD_HISTORY_FTS_ROWIDS_SQL})`
+          : '';
         const paginationClause = cloudHistoryOnly ? 'LIMIT ?' : 'LIMIT ? OFFSET ?';
         const queryParams: unknown[] = [JSON.stringify(allowedSessionIds)];
         if (cloudHistoryOnly) {
@@ -301,7 +305,7 @@ export async function searchConversations(
             WHERE m.session_id IN (SELECT value FROM json_each(?))
               AND m.rewind_at IS NULL AND (s.cleared_at IS NULL OR m.created_at > s.cleared_at)
               ${roleClause}
-              ${match ? 'AND m.id IN (SELECT message_id FROM messages_fts WHERE messages_fts MATCH ?)' : ''}
+              ${match ? `AND m.id IN (SELECT message_id FROM messages_fts WHERE messages_fts MATCH ?${candidateClause})` : ''}
               ${cursorClause}
             ORDER BY m.created_at DESC, m.id DESC ${paginationClause}`, queryParams);
         const pageRows: ExplicitMatchRow[] = rows.slice(0, EXPLICIT_CONTENT_PAGE_LIMIT);
@@ -310,10 +314,10 @@ export async function searchConversations(
           const bucket = hitsBySession.get(row.sessionId);
           if (bucket && bucket.length >= 3 && compareExplicitHits(row, bucket[2]!) >= 0) continue;
           const projectedContent = projectStoredMessageContent(row.role, row.content, row.clientId, row.agentMeta);
-          const visible = visibleMessageTextForConversationSearch(row.role, projectedContent, row.agentMeta);
+          const visible = visibleMessageTextForConversationSearch(row.role, projectedContent, row.agentMeta, { alreadyProjected: true });
           if (!matchExplicitConversationSearchText(visible, parsedQuery)) continue;
           seenMessageIds.add(row.id);
-          const preview = normalizeConversationContentPreview(row.role, projectedContent, query, 180, row.agentMeta);
+          const preview = normalizeConversationContentPreview(row.role, projectedContent, query, 180, row.agentMeta, { alreadyProjected: true });
           const nextEntry: ExplicitHitEntry = {
             createdAt: row.createdAt,
             id: row.id,
@@ -411,11 +415,12 @@ export async function searchConversations(
     const messageClientId = message?.clientId;
     if (!messageClientId) continue;
     const hitContext = hit.context.find((item) => item.isHit) ?? hit.context[0] ?? null;
-    const preview = normalizeConversationContentPreview(hit.role, hitContext?.content ?? '', query, 180, message?.agentMeta);
+    const preview = normalizeConversationContentPreview(hit.role, hitContext?.content ?? '', query, 180, message?.agentMeta, { alreadyProjected: true });
     const visibleText = visibleMessageTextForConversationSearch(
       hit.role,
       hitContext?.content ?? '',
       message?.agentMeta,
+      { alreadyProjected: true },
     );
     const ftsRank =
       preview.keywordMatchedVisibleText || visibleTextMatchesMessagesFtsQuery(visibleText, query)
@@ -546,7 +551,7 @@ async function resolveCloudCompanionContentHits(input: {
     const seenCloudIds = new Set<string>();
     let added = 0;
     const rankedBotHits = botHits.map((hit) => {
-      const visibleText = visibleMessageTextForConversationSearch(hit.role, hit.text, null);
+      const visibleText = visibleMessageTextForConversationSearch(hit.role, hit.text, null, { alreadyProjected: true });
       const boost = input.explicit ? 0 : contentRelevanceScoreBoost(visibleText, input.query);
       return { hit, boost };
     }).sort((a, b) => b.boost - a.boost || b.hit.createdAt - a.hit.createdAt);
@@ -555,7 +560,7 @@ async function resolveCloudCompanionContentHits(input: {
       if (seenCloudIds.has(hit.messageId)) continue;
       seenCloudIds.add(hit.messageId);
       if (knownIds.has(hit.messageId) || presentKeys.has(`${hit.role}:${hit.createdAt}`)) continue;
-      const preview = normalizeConversationContentPreview(hit.role, hit.text, input.query, 180, null);
+      const preview = normalizeConversationContentPreview(hit.role, hit.text, input.query, 180, null, { alreadyProjected: true });
       output.push({
         session,
         hit: {
