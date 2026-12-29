@@ -7473,6 +7473,7 @@ function CCAgentSessionContent({
     activeErrorClientId: bannerErrorClientId,
     retryErrorClientId,
     onRetryError: handleDismissedErrorRetry,
+    onViewBalance: canAccessBilling ? handleViewBalance : undefined,
     onReselectFailedModel: !isStreaming && !agentStatus.isRunning ? reselectFailedModel : undefined,
     showSavedPiInterruptedReplies,
     activeVoiceCallId,
