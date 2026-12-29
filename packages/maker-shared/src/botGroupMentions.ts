@@ -60,6 +60,13 @@ function markdownLinkLabelRanges(input: string): Array<[number, number]> {
   const openBrackets: number[] = [];
   let i = 0;
   while (i < input.length) {
+    if (input[i] === '\\') {
+      let slashEnd = i;
+      while (input[slashEnd] === '\\') slashEnd += 1;
+      const next = input[slashEnd];
+      i = (slashEnd - i) % 2 === 1 && (next === '[' || next === ']') ? slashEnd + 1 : slashEnd;
+      continue;
+    }
     if (input[i] === '!' && input[i + 1] === '[') {
       openBrackets.push(i + 1);
       i += 2;
@@ -91,12 +98,29 @@ function markdownLinkLabelRanges(input: string): Array<[number, number]> {
     }
     i += 1;
   }
-  return ranges;
+  if (ranges.length <= 1) return ranges;
+  ranges.sort(([startA, endA], [startB, endB]) => startA - startB || endA - endB);
+  const merged: Array<[number, number]> = [];
+  for (const [start, end] of ranges) {
+    const last = merged[merged.length - 1];
+    if (last && start <= last[1]) {
+      if (end > last[1]) last[1] = end;
+    } else {
+      merged.push([start, end]);
+    }
+  }
+  return merged;
 }
 
 function isMentionSuppressedInLinkLabel(ranges: readonly [number, number][], index: number): boolean {
-  for (const [start, end] of ranges) {
-    if (index >= start && index < end) return true;
+  let low = 0;
+  let high = ranges.length - 1;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    const [start, end] = ranges[mid]!;
+    if (index < start) high = mid - 1;
+    else if (index >= end) low = mid + 1;
+    else return true;
   }
   return false;
 }
@@ -169,19 +193,28 @@ interface MentionToken {
   picked?: true;
 }
 
-function validPickedLabel(text: string, mention: BotGroupTrackedMention): string | undefined {
+function validPickedLabel(
+  text: string,
+  mention: BotGroupTrackedMention,
+  linkLabelRanges: readonly [number, number][] = markdownLinkLabelRanges(text),
+): string | undefined {
   const { start } = mention;
   const label = mention.label.trim();
   return label && start >= 0 && isBotGroupMentionMarker(text[start]) && isMentionStart(text, start)
-    && !isFullWidthMentionSuppressedInLinkLabel(text, markdownLinkLabelRanges(text), start)
+    && !isFullWidthMentionSuppressedInLinkLabel(text, linkLabelRanges, start)
     && text.startsWith(label, start + 1) && endsAtBoundary(label, text[start + 1 + label.length])
     ? label : undefined;
 }
 
-function scanMentionTokens(text: string, entries: readonly LabelEntry[], tracked: readonly BotGroupTrackedMention[] = []): MentionToken[] {
+function scanMentionTokens(
+  text: string,
+  entries: readonly LabelEntry[],
+  tracked: readonly BotGroupTrackedMention[] = [],
+  linkLabelRanges: readonly [number, number][] = markdownLinkLabelRanges(text),
+): MentionToken[] {
   const pickedByStart = new Map<number, MentionToken>();
   for (const mention of tracked) {
-    const label = validPickedLabel(text, mention);
+    const label = validPickedLabel(text, mention, linkLabelRanges);
     if (!label) continue;
     const start = mention.start;
     const end = start + 1 + label.length;
@@ -191,13 +224,17 @@ function scanMentionTokens(text: string, entries: readonly LabelEntry[], tracked
       start, end, picked: true, entry: { label, all: false, botIds: [mention.botId], aliasIds: [] },
     });
   }
-  return scanMentionRanges(text, entries, [...pickedByStart.values()].sort((a, b) => a.start - b.start));
+  return scanMentionRanges(text, entries, [...pickedByStart.values()].sort((a, b) => a.start - b.start), linkLabelRanges);
 }
 
-function scanMentionRanges(text: string, entries: readonly LabelEntry[], reserved: readonly MentionToken[] = []): MentionToken[] {
+function scanMentionRanges(
+  text: string,
+  entries: readonly LabelEntry[],
+  reserved: readonly MentionToken[] = [],
+  linkLabelRanges: readonly [number, number][] = markdownLinkLabelRanges(text),
+): MentionToken[] {
   let reservedIndex = 0;
   const tokens: MentionToken[] = [];
-  const linkLabelRanges = markdownLinkLabelRanges(text);
   let index = nextBotGroupMentionMarkerIndex(text, 0);
   while (index >= 0) {
     let next = index + 1;
@@ -268,11 +305,17 @@ export interface BotGroupRelayStep {
 
 const STEP_CONNECTOR = /(?:然后|接着|随后|之后|最后|再由|再|\b(?:and then|then|next))\s*$/i;
 const STEP_BOUNDARY = /(?:^|[\n，,。.;；、→>：:])\s*$/;
-const STEP_EDGE = /^[\s，,。.;；、→>：:\-]+|[\s，,。.;；、→>：:\-]+$/g;
+const STEP_EDGE_CHAR = /^[\s，,。.;；、→>：:-]$/;
 
-function hasBotGroupMentionMarkerFollowedByText(text: string): boolean {
-  for (let index = 0; index < text.length; index++) {
-    if (isBotGroupMentionMarker(text[index]) && /\S/.test(text[index + 1] ?? '')) return true;
+function hasBotGroupMentionMarkerFollowedByText(
+  text: string,
+  linkLabelRanges: readonly [number, number][],
+  start = 0,
+  end = text.length,
+): boolean {
+  for (let index = start; index < end; index++) {
+    if (isBotGroupMentionMarker(text[index]) && index + 1 < end && /\S/.test(text[index + 1] ?? '')
+      && !isFullWidthMentionSuppressedInLinkLabel(text, linkLabelRanges, index)) return true;
   }
   return false;
 }
@@ -281,17 +324,25 @@ export function splitBotGroupRelaySteps(
   text: string,
   input: { members: readonly BotGroupMentionMember[]; allLabels: readonly string[]; allBotLabels?: readonly string[] },
 ): BotGroupRelayStep[] | null {
-  const tokens = scanMentionTokens(text, buildLabelEntries(input.members, input.allLabels, input.allBotLabels));
+  const linkLabelRanges = markdownLinkLabelRanges(text);
+  const tokens = scanMentionTokens(text, buildLabelEntries(input.members, input.allLabels, input.allBotLabels), [], linkLabelRanges);
   if (!tokens.length) return null;
-  if (hasBotGroupMentionMarkerFollowedByText(text.slice(0, tokens[0]!.start))) return null;
+  if (hasBotGroupMentionMarkerFollowedByText(text, linkLabelRanges, 0, tokens[0]!.start)) return null;
   const steps: BotGroupRelayStep[] = [];
   for (const [index, token] of tokens.entries()) {
     const [botId] = token.entry.all || token.entry.allBots ? [] : typedTargets(token.entry).botIds;
     if (!botId) return null;
     if (index > 0 && !STEP_BOUNDARY.test(text.slice(tokens[index - 1]!.end, token.start).replace(STEP_CONNECTOR, ''))) return null;
-    const span = text.slice(token.end, tokens[index + 1]?.start ?? text.length);
-    const task = (index + 1 < tokens.length ? span.replace(STEP_CONNECTOR, '') : span).replace(STEP_EDGE, '');
-    if (!task || hasBotGroupMentionMarkerFollowedByText(task)) return null;
+    let taskStart = token.end;
+    let taskEnd = tokens[index + 1]?.start ?? text.length;
+    if (index + 1 < tokens.length) {
+      const connector = STEP_CONNECTOR.exec(text.slice(taskStart, taskEnd));
+      if (connector) taskEnd = taskStart + connector.index;
+    }
+    while (taskStart < taskEnd && STEP_EDGE_CHAR.test(text[taskStart]!)) taskStart += 1;
+    while (taskEnd > taskStart && STEP_EDGE_CHAR.test(text[taskEnd - 1]!)) taskEnd -= 1;
+    const task = text.slice(taskStart, taskEnd);
+    if (!task || hasBotGroupMentionMarkerFollowedByText(text, linkLabelRanges, taskStart, taskEnd)) return null;
     steps.push({ botId, task });
   }
   return steps;
@@ -325,11 +376,12 @@ export function retainBotGroupTrackedMentions(
     mapRange = (start, end) => end <= prefix ? start : start >= previousEnd ? start + delta : undefined;
   }
   const tracked: BotGroupTrackedMention[] = [];
+  const linkLabelRanges = markdownLinkLabelRanges(text);
   for (const mention of input.tracked) {
     const start = mapRange(mention.start, mention.start + 1 + mention.label.trim().length);
     if (start === undefined) continue;
     const mapped = start === mention.start ? mention : { ...mention, start };
-    if (validPickedLabel(text, mapped)) tracked.push(mapped);
+    if (validPickedLabel(text, mapped, linkLabelRanges)) tracked.push(mapped);
   }
   return tracked;
 }
@@ -381,7 +433,8 @@ export function insertBotGroupMention(
 export function botGroupReplyMention(
   text: string, tracked: readonly BotGroupTrackedMention[], author: BotGroupMentionMember | undefined,
 ) {
-  const previous = tracked.find(pick => pick.replyAuthor && pick.start === 0 && validPickedLabel(text, pick));
+  const linkLabelRanges = markdownLinkLabelRanges(text);
+  const previous = tracked.find(pick => pick.replyAuthor && pick.start === 0 && validPickedLabel(text, pick, linkLabelRanges));
   const label = author?.name.trim();
   if (!previous && !label) return null;
   let end = previous ? previous.label.length + 1 : 0;
@@ -407,8 +460,9 @@ export function insertBotGroupMemberMention(
   const end = Math.max(start, Math.min(selection.end, text.length));
   if (start === end) {
     const probeEnd = start > 0 && text[start - 1] === ' ' ? start - 1 : start;
+    const linkLabelRanges = markdownLinkLabelRanges(text);
     const endingPick = tracked.find(
-      pick => pick.start + 1 + pick.label.trim().length === probeEnd && validPickedLabel(text, pick),
+      pick => pick.start + 1 + pick.label.trim().length === probeEnd && validPickedLabel(text, pick, linkLabelRanges),
     );
     if (endingPick) {
       if (endingPick.botId === member.botId) {
@@ -436,6 +490,7 @@ export function insertBotGroupMemberMention(
   const nextText = before + inserted + after;
   const caret = mentionStart + inserted.length + (hasTrailingSpace ? 1 : 0);
   const delta = nextText.length - text.length;
+  const nextLinkLabelRanges = markdownLinkLabelRanges(nextText);
   const nextTracked = tracked
     .flatMap(pick => {
       const pickEnd = pick.start + 1 + pick.label.trim().length;
@@ -443,7 +498,7 @@ export function insertBotGroupMemberMention(
       if (pick.start >= end) return [{ ...pick, start: pick.start + delta }];
       return [];
     })
-    .filter(pick => validPickedLabel(nextText, pick));
+    .filter(pick => validPickedLabel(nextText, pick, nextLinkLabelRanges));
   nextTracked.push({ botId: member.botId, label, start: mentionStart });
   return { text: nextText, caret, tracked: nextTracked, duplicated: false };
 }

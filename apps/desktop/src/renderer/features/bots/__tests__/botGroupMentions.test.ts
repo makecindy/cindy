@@ -521,4 +521,67 @@ describe('full-width bot group mentions', () => {
     expect(text.slice(3, 6)).toBe('＠小满');
     expect(text.slice(8, 11)).toBe('＠阿布');
   });
+
+  it('handles escaped and nested brackets in markdown link labels', () => {
+    const escapedClose = '[＠小满 \\] notes](https://example.com)';
+    expect(resolve(escapedClose)).toEqual({ all: false, botIds: [] });
+    expect(botGroupMentionRanges(escapedClose, '小满')).toEqual([]);
+    expect(resolve('[＠小满 \\[](https://example.com)')).toEqual({ all: false, botIds: [] });
+    expect(resolve('[＠小满 \\[草稿\\] 的会](https://example.com)')).toEqual({ all: false, botIds: [] });
+    expect(resolve('[＠小满 [草稿] 的会](https://example.com)')).toEqual({ all: false, botIds: [] });
+    expect(resolve('[＠小满 \\[1\\] [2]](https://example.com)')).toEqual({ all: false, botIds: [] });
+
+    for (const count of [1, 2, 3, 4]) {
+      const slashes = '\\'.repeat(count);
+      const withNotes = `[＠小满 ${slashes}] notes](https://example.com)`;
+      const immediate = `[＠小满 ${slashes}](https://example.com)`;
+      const odd = count % 2 === 1;
+      expect(resolve(withNotes)).toEqual({ all: false, botIds: odd ? [] : ['xiaoman'] });
+      expect(botGroupMentionRanges(withNotes, '小满')).toEqual(odd ? [] : [{ start: 1, end: 4 }]);
+      expect(resolve(immediate)).toEqual({ all: false, botIds: odd ? ['xiaoman'] : [] });
+    }
+
+    expect(resolve('[＠小满 的会](https://example.com')).toEqual({ all: false, botIds: ['xiaoman'] });
+    expect(resolve('[＠小满 的会 https://example.com')).toEqual({ all: false, botIds: ['xiaoman'] });
+    const afterLink = '[＠小满](https://example.com)＠阿布 看下';
+    expect(resolve(afterLink)).toEqual({ all: false, botIds: ['abu'] });
+    expect(botGroupMentionRanges(afterLink, '小满')).toEqual([]);
+    expect(botGroupMentionRanges(afterLink, '阿布').map(({ start, end }) => afterLink.slice(start, end)))
+      .toEqual(['＠阿布']);
+
+    const halfWidth = '[@小满](https://example.com)';
+    expect(resolve(halfWidth)).toEqual({ all: false, botIds: ['xiaoman'] });
+    expect(botGroupMentionRanges(halfWidth, '小满').map(({ start, end }) => halfWidth.slice(start, end)))
+      .toEqual(['@小满']);
+    const fenced = '```\n＠小满\n```';
+    expect(resolve(fenced)).toEqual(resolve(fenced.replace('＠', '@')));
+    expect(resolve(fenced).botIds).toEqual(['xiaoman']);
+  });
+
+  it('ignores full-width markers in link labels when splitting relay steps', () => {
+    expect(splitBotGroupRelaySteps('@小满 检查 [＠小满 的会](cindy://session/s1)，然后 @阿布 实现', input)).toEqual([
+      { botId: 'xiaoman', task: '检查 [＠小满 的会](cindy://session/s1)' },
+      { botId: 'abu', task: '实现' },
+    ]);
+    expect(splitBotGroupRelaySteps('@小满 检查 [＠小满 \\] notes](https://example.com)，然后 @阿布 实现', input)).toEqual([
+      { botId: 'xiaoman', task: '检查 [＠小满 \\] notes](https://example.com)' },
+      { botId: 'abu', task: '实现' },
+    ]);
+    expect(splitBotGroupRelaySteps('@小满 检查 [@小满 的会](cindy://session/s1)，然后 @阿布 实现', input)).toBeNull();
+  });
+
+  it('parses long text with many link labels and tracked mentions without rescanning per mention', () => {
+    const link = '[＠小满 \\] notes](https://example.com) ';
+    const count = 3000;
+    const text = `${link.repeat(count)}尾文`;
+    const tracked: Array<{ botId: string; label: string; start: number }> = [];
+    for (let index = text.indexOf('＠小满'); index >= 0; index = text.indexOf('＠小满', index + 3)) {
+      tracked.push({ botId: 'xiaoman', label: '小满', start: index });
+    }
+    const startedAt = performance.now();
+    const mentions = resolveBotGroupMentions(text, { members, allLabels: [], tracked });
+    const elapsedMs = performance.now() - startedAt;
+    expect(mentions).toEqual({ all: false, botIds: [] });
+    expect(elapsedMs).toBeLessThan(500);
+  });
 });
