@@ -5316,6 +5316,7 @@ function CCAgentSessionContent({
             restoreRemoteOptimisticDraft(composerDraftKey, {
               clientId: optimisticMessage.clientId,
               text: plainTextToTiptapDoc(message),
+              ...(opts?.literalText ? { literalText: true } : {}),
               builtInSkillIntent: opts?.builtInSkillIntent,
               attachments: files ?? [],
               browserComments: [],

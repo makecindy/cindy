@@ -1314,6 +1314,49 @@ describe('restart persistence (text only)', () => {
     for (const { key, oldValue, newValue } of storage.changes.slice(from)) dispatchStorage(key, newValue, oldValue);
   }
 
+  it.each(['storage', 'host'])('round-trips literal slash questions through %s until edited', async backend => {
+    const key = 'literal-restart';
+    const text = plainTextToTiptapDoc('/compact explain this command');
+    let records: unknown[] = [];
+    vi.stubGlobal('localStorage', new MemoryStorage());
+    vi.stubGlobal('window', {});
+    if (backend === 'host') {
+      vi.stubGlobal('window', { electronAPI: { composerDraft: {
+        list: async () => ({ drafts: records, revision: records.length, clearedBySessionKey: {} }),
+        mutate: async (mutation: { sessionKey: string; text: string; richDoc: JSONContent }) => {
+          const record = { ...mutation, richDocText: mutation.text, updatedAt: Date.now(), revision: 1, attachments: [] };
+          records = [record];
+          return { applied: true, draft: record, revision: 1 };
+        },
+      } } });
+    }
+    async function open() {
+      const store = await restart();
+      store.setComposerDraftOwner('literal-owner');
+      await store.waitForComposerDraftHydration();
+      return store;
+    }
+    try {
+      const first = await open();
+      first.saveDraft(key, draft({ text, literalText: true }));
+      first.flushComposerDraftPersistence();
+      await Promise.resolve();
+      if (backend === 'host') vi.stubGlobal('localStorage', new MemoryStorage());
+      const second = await open();
+      expect(second.getDraft(key)).toMatchObject({ text, literalText: true });
+      expect(second.getDraft(key)?.text).toEqual(text);
+      const edited = plainTextToTiptapDoc('/compact');
+      second.saveDraft(key, draft({ text: edited }), { silent: true });
+      second.flushComposerDraftPersistence();
+      await Promise.resolve();
+      const third = await open();
+      expect(third.getDraft(key)?.text).toEqual(edited);
+      expect(third.getDraft(key)?.literalText).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('restores task text for the same account only, without attachments or scoped composers', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('localStorage', new MemoryStorage());

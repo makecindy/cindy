@@ -485,6 +485,19 @@ export function withRecordedImageMigration(file: AttachedFile): AttachedFile {
   return info ? withMigratedImageUrl(file, info) : file;
 }
 
+type PersistedDraftDocument = JSONContent & { cindyLiteralText?: true };
+
+function persistedDocument(draft?: ComposerDraft): PersistedDraftDocument | null {
+  const text = draft?.text ?? null;
+  return text && draft?.literalText ? { ...text, cindyLiteralText: true } : text;
+}
+
+function restoreDocument(text: PersistedDraftDocument | null): Pick<ComposerDraft, 'text' | 'literalText'> {
+  if (!text || !('cindyLiteralText' in text)) return { text, literalText: undefined };
+  const { cindyLiteralText, ...document } = text;
+  return { text: document, literalText: cindyLiteralText === true || undefined };
+}
+
 const syncBridge = createComposerDraftSyncBridge({
   beginLocalImageAdd: (localKey, id, url, knownIds) => {
     const key = draftKey(localKey);
@@ -528,7 +541,7 @@ const syncBridge = createComposerDraftSyncBridge({
     const key = draftKey(localKey);
     const existing = drafts.get(key);
     return {
-      text: existing?.text ?? null,
+      text: persistedDocument(existing),
       attachments: existing?.attachments ?? [],
       hasPendingLocalTextTimer: persistTimers.has(key),
     };
@@ -549,6 +562,7 @@ const syncBridge = createComposerDraftSyncBridge({
       const next: ComposerDraft = {
         ...(existing ?? { text: null, attachments: [] }),
         text: null,
+        literalText: undefined,
         attachments: [],
       };
       if (draftHasContent(next)) {
@@ -588,19 +602,19 @@ const syncBridge = createComposerDraftSyncBridge({
       existing !== undefined &&
       areSyncedAttachmentListsEqual(existingAttachments, candidateAttachments);
     const nextAttachments = attachmentsUnchanged ? existingAttachments : candidateAttachments;
-    const existingText = existing?.text ?? null;
+    const existingText = persistedDocument(existing);
     const nextText = update.text !== undefined ? update.text : existingText;
     if (update.text !== undefined) cancelPersistDraft(key);
     if (existing && attachmentsUnchanged) {
       if (existingText === nextText || JSON.stringify(existingText) === JSON.stringify(nextText)) return;
       if (!tiptapDocHasContent(existingText) && !tiptapDocHasContent(nextText)) {
-        storeDraft(key, { ...existing, text: nextText });
+        storeDraft(key, { ...existing, ...restoreDocument(nextText) });
         return;
       }
     }
     const nextDraft: ComposerDraft = {
       ...(existing ?? { text: null, attachments: [] }),
-      text: nextText,
+      ...restoreDocument(nextText),
       attachments: nextAttachments,
     };
     if (draftHasContent(nextDraft)) {
@@ -703,7 +717,7 @@ function hydratePersistedDrafts(): void {
   for (const { sessionId, text } of readPersistedComposerDrafts(prefix)) {
     const key = `${prefix}${sessionId}`;
     if (drafts.has(key)) continue;
-    storeDraft(key, { text, attachments: [] });
+    storeDraft(key, { ...restoreDocument(text), attachments: [] });
     persistedTextSnapshots.set(key, JSON.stringify(text));
     notifyDraftListeners(key, 'storage-sync');
     recomputeDraftPresence(sessionId, key);
@@ -751,7 +765,7 @@ function applyOtherWindowDraftChange(event: StorageEvent): void {
   const key = `${prefix}${change.sessionId}`;
   flushDraft(change.sessionId);
   const existing = drafts.get(key);
-  const current = existing?.text && tiptapDocHasContent(existing.text) ? JSON.stringify(existing.text) : undefined;
+  const current = existing?.text && tiptapDocHasContent(existing.text) ? JSON.stringify(persistedDocument(existing)) : undefined;
   const hasLocalEdit = persistTimers.has(key) && current !== persistedTextSnapshots.get(key);
   const incoming = change.text && tiptapDocHasContent(change.text) ? change.text : null;
   const serialized = incoming ? JSON.stringify(incoming) : undefined;
@@ -760,13 +774,13 @@ function applyOtherWindowDraftChange(event: StorageEvent): void {
   if (hasLocalEdit && current !== serialized) return;
   cancelPersistDraft(key);
   if (current === serialized) return;
-  storeDraft(key, { ...(existing ?? { attachments: [] }), text: incoming });
+  storeDraft(key, { ...(existing ?? { attachments: [] }), ...restoreDocument(incoming) });
   notifyDraftListeners(key, 'storage-sync');
   recomputeDraftPresence(change.sessionId, key);
 }
 
 function persistDraftText(sessionId: string, key: string): void {
-  const text = drafts.get(key)?.text ?? null;
+  const text = persistedDocument(drafts.get(key));
   if (isHostComposerDraftBridgeAvailable()) {
     void syncBridge.pushText(sessionId, text);
     return;
@@ -1092,17 +1106,19 @@ function saveDraftAtKey(
   const { builtInSkillIntent: _previousIntent, literalText: _previousLiteralText, ...withoutIntent } = withQuotes;
   const permissionModeOverride = withoutIntent.permissionModeOverride ?? previous?.permissionModeOverride;
   const nextDraft = permissionModeOverride === undefined ? withoutIntent : { ...withoutIntent, permissionModeOverride };
-  if (key === draftKey(sessionId) && isHostComposerDraftBridgeAvailable() &&
-      JSON.stringify(previous?.text ?? null) !== JSON.stringify(nextDraft.text ?? null)) {
-    syncBridge.stageLocalTextEdit(sessionId, nextDraft.text ?? null);
-  }
-  storeDraft(key, {
+  const savedDraft: ComposerDraft = {
     ...nextDraft,
     ...(intent && leadingSlashInvocation(leadingText)?.name === intent.commandName
       ? { builtInSkillIntent: intent }
       : {}),
     ...(literalText ? { literalText: true } : {}),
-  });
+  };
+  if (key === draftKey(sessionId) && isHostComposerDraftBridgeAvailable() &&
+      (previous?.literalText !== savedDraft.literalText ||
+       JSON.stringify(previous?.text ?? null) !== JSON.stringify(savedDraft.text))) {
+    syncBridge.stageLocalTextEdit(sessionId, persistedDocument(savedDraft));
+  }
+  storeDraft(key, savedDraft);
   if (!opts?.silent) {
     const set = listeners.get(key);
     if (set)

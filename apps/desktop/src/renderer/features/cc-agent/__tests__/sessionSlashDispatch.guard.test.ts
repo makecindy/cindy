@@ -96,6 +96,23 @@ function harness(agentKind = 'pi', remoteDeviceId?: string, runtimeOnly = false)
   return { create, send, release, environment, handleSend, bind };
 }
 
+it('keeps literal slash intent on recovery after deferred session creation fails', async () => {
+  const h = harness('claude');
+  const restore = vi.fn();
+  Object.assign(h.environment, {
+    awaitingSessionCreation: true, deferredCreationSendRef: { current: null },
+    typedWhileAwaitingCreationRef: { current: false }, setDeferredCreationSend: vi.fn(),
+    onPendingSendStateChange: vi.fn(), getDataOwnerGeneration: () => 1,
+    isDataOwnerGenerationCurrent: () => true, composerDraftKey: 'cold',
+    crypto: { randomUUID: () => 'pending' }, buildUserMessageAttachmentPayload: () => ({}),
+    restoreRemoteOptimisticDraft: restore, plainTextToTiptapDoc: (text: string) => ({ text }),
+  });
+  const message = '/compact explain this command';
+  await h.handleSend(message, 'model', 'medium', 'ask', [], [], { literalText: true });
+  h.environment.deferredCreationSendRef.current.restoreDraft();
+  expect(restore).toHaveBeenCalledWith('cold', expect.objectContaining({ literalText: true, text: { text: message } }));
+});
+
 function clearHarness(remoteDeviceId?: string) {
   const h = harness('codex', remoteDeviceId);
   const clearSession = vi.fn(async (_id: string) => {});
