@@ -2,7 +2,7 @@ import { and, eq, sql } from 'drizzle-orm';
 
 import type { DbClient } from './client/DbClient';
 import { sessions } from './schema';
-import { lastUserMessageOriginSql } from './sessionLastUserMessageOrigin.js';
+import { schedulerLastUserMessageOriginSql } from './sessionLastUserMessageOrigin.js';
 
 export async function writeSessionListActivity(
   dbClient: DbClient,
@@ -29,6 +29,6 @@ export async function writeSessionListActivity(
       lastActivityAt: sessions.lastActivityAt,
       updatedAt: sessions.updatedAt,
       source: sessions.source,
-      lastUserMessageOrigin: lastUserMessageOriginSql,
+      lastUserMessageOrigin: schedulerLastUserMessageOriginSql,
     });
 }

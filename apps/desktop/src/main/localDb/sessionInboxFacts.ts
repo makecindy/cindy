@@ -8,7 +8,7 @@ import {
 import { sessions } from './schema.js';
 import { queryAutoRunTimings } from './autoRunTimings.js';
 import { getDbClient } from './client/current.js';
-import { lastUserMessageOriginSql } from './sessionLastUserMessageOrigin.js';
+import { schedulerLastUserMessageOriginSql } from './sessionLastUserMessageOrigin.js';
 import { isTeammateInboxTask } from '../../shared/sessionInbox.js';
 
 export interface SessionInboxFacts extends TaskInboxState {
@@ -51,7 +51,7 @@ export async function readSessionInboxFactsBatch(
         workingDir: sessions.workingDir,
         worktreePath: sessions.worktreePath,
         companionRole: sql<string | null>`(SELECT l.role FROM bot_session_links l WHERE l.session_id = ${sessions.id} LIMIT 1)`,
-        lastUserMessageOrigin: lastUserMessageOriginSql,
+        lastUserMessageOrigin: schedulerLastUserMessageOriginSql,
       })
       .from(sessions)
       .where(inArray(sessions.id, sessionIds.slice(offset, offset + FACTS_BATCH_SIZE)));

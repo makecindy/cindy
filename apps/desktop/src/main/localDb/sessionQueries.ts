@@ -16,7 +16,7 @@ import { sessionListRevision } from './ipc/sessionListSingleFlight.js';
 import { withSyncReadBatch } from '../readBatchScope.js';
 import { scanPreviewRows } from './previewScan.js';
 import { projectSessionContextWindow, type ContextWindowSession } from '../../shared/sessionContextWindow';
-import { lastUserMessageOriginSql } from './sessionLastUserMessageOrigin.js';
+import { lastUserMessageOriginSql, schedulerLastUserMessageOriginSql } from './sessionLastUserMessageOrigin.js';
 
 const OUTER_SESSION_ID_SQL = sql`${sql.identifier('sessions')}.${sql.identifier('id')}`;
 const OUTER_SESSION_CLEARED_AT_SQL = sql`${sql.identifier('sessions')}.${sql.identifier('cleared_at')}`;
@@ -100,7 +100,7 @@ function sessionReadSelection(includePluginSession: boolean) {
     session: sessions,
     ...(includePluginSession ? { pluginSessionJson: PLUGIN_SESSION_SOURCE_SQL } : {}),
     imChannel: IM_SESSION_CHANNEL_SQL,
-    lastUserMessageOrigin: lastUserMessageOriginSql,
+    lastUserMessageOrigin: schedulerLastUserMessageOriginSql,
     companionJson: historyCompanionJson(OUTER_SESSION_ID_SQL).as('companion_json'),
     tagsJson:
       sql<string>`(SELECT coalesce(json_group_array(json_object('id',t.id,'name',t.name,'nameCustomized',json(CASE WHEN t.name_customized THEN 'true' ELSE 'false' END),'color',t.color,'favoriteOrder',t.favorite_order,'sortOrder',t.sort_order,'revision',t.revision)), '[]') FROM task_tags t JOIN session_task_tags st ON st.tag_id=t.id WHERE st.session_id=${OUTER_SESSION_ID_SQL})`.as(

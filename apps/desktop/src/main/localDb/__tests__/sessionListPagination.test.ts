@@ -96,7 +96,11 @@ it('retains manual delivery provenance across silent turns and uses the authorit
         ('manual-then-silent-input','active','scheduler',1000,2000,NULL,4000,100),
         ('manual-null-meta','active','scheduler',1000,2000,NULL,4000,100),
         ('auto-then-silent','active','scheduler',2000,2000,'silent',4000,100),
-        ('manual-then-loud','active','scheduler',4000,4000,NULL,4000,100);
+        ('manual-then-loud','active','scheduler',4000,4000,NULL,4000,100),
+        ('manual-then-long-silent-tail','active','scheduler',1000,2000,'silent',9000,100),
+        ('manual-just-after-cutoff-then-silent-tail','active','scheduler',2000,2000,'silent',9000,100),
+        ('manual-after-long-silent-tail','active','scheduler',1000,2000,'silent',9000,100),
+        ('ordinary-desktop','active','desktop',1000,2000,NULL,4000,100);
     `);
     const insert = sqlite.prepare("INSERT INTO messages (id,client_id,session_id,role,content,agent_meta,created_at) VALUES (?,?,?,?,?,?,?)");
     insert.run('m1', 'm1', 'manual-then-silent', 'user', 'continue', JSON.stringify({ origin: { kind: 'desktop' } }), 1000);
@@ -114,6 +118,17 @@ it('retains manual delivery provenance across silent turns and uses the authorit
     insert.run('a2', 'a2', 'auto-then-silent', 'user', 'silent check', JSON.stringify({ origin: { kind: 'scheduler' } }), 3000);
     insert.run('l1', 'l1', 'manual-then-loud', 'user', 'continue', JSON.stringify({ origin: { kind: 'desktop' } }), 1000);
     insert.run('l2', 'l2', 'manual-then-loud', 'user', 'scheduled report', JSON.stringify({ origin: { kind: 'scheduler' } }), 3000);
+    insert.run('lt0', 'lt0', 'manual-then-long-silent-tail', 'user', 'continue', JSON.stringify({ origin: { kind: 'desktop' } }), 1000);
+    insert.run('ac0', 'ac0', 'manual-just-after-cutoff-then-silent-tail', 'user', 'scheduled check', JSON.stringify({ origin: { kind: 'scheduler' } }), 1000);
+    insert.run('ac1', 'ac1', 'manual-just-after-cutoff-then-silent-tail', 'user', 'continue', JSON.stringify({ origin: { kind: 'desktop' } }), 2001);
+    insert.run('at0', 'at0', 'manual-after-long-silent-tail', 'user', 'scheduled check', JSON.stringify({ origin: { kind: 'scheduler' } }), 1000);
+    for (let i = 0; i < 64; i++) {
+      insert.run(`lt-s${i}`, `lt-s${i}`, 'manual-then-long-silent-tail', 'user', 'silent tick', JSON.stringify({ origin: { kind: 'scheduler' } }), 3000 + i);
+      insert.run(`ac-s${i}`, `ac-s${i}`, 'manual-just-after-cutoff-then-silent-tail', 'user', 'silent tick', JSON.stringify({ origin: { kind: 'scheduler' } }), 3000 + i);
+      insert.run(`at-s${i}`, `at-s${i}`, 'manual-after-long-silent-tail', 'user', 'silent tick', JSON.stringify({ origin: { kind: 'scheduler' } }), 3000 + i);
+    }
+    insert.run('at-m1', 'at-m1', 'manual-after-long-silent-tail', 'user', 'manual tip', JSON.stringify({ origin: { kind: 'desktop' } }), 4000);
+    insert.run('od1', 'od1', 'ordinary-desktop', 'user', 'hello', JSON.stringify({ origin: { kind: 'desktop' } }), 1000);
     sqlite.exec('ANALYZE');
     const captured: Array<{ sql: string; params: unknown[] }> = [];
     const prepare = sqlite.prepare.bind(sqlite);
@@ -129,7 +144,7 @@ it('retains manual delivery provenance across silent turns and uses the authorit
       return stmt;
     }) as typeof sqlite.prepare);
     const db = drizzle(sqlite) as unknown as DbClient['drizzle'];
-    const rows = await selectOrdinarySessionListRows(db, { cap: 10, statusFilter: 'active' });
+    const rows = await selectOrdinarySessionListRows(db, { cap: 20, statusFilter: 'active' });
     const origins = new Map(rows.map(row => {
       const projected = projectSessionReadResult(flattenSessionReadRow(row));
       return [projected.id, projected.lastUserMessageOrigin];
@@ -140,12 +155,18 @@ it('retains manual delivery provenance across silent turns and uses the authorit
     expect(origins.get('manual-null-meta')).toBe('');
     expect(origins.get('auto-then-silent')).toBe('scheduler');
     expect(origins.get('manual-then-loud')).toBe('scheduler');
+    expect(origins.get('manual-then-long-silent-tail')).toBe('desktop');
+    expect(origins.get('manual-just-after-cutoff-then-silent-tail')).toBe('desktop');
+    expect(origins.get('manual-after-long-silent-tail')).toBe('desktop');
+    expect(origins.get('ordinary-desktop')).toBeUndefined();
     const originQuery = captured.find(entry => entry.sql.includes('last_user_message_origin'));
     expect(originQuery).toBeDefined();
     const plan = (prepare(`EXPLAIN QUERY PLAN ${originQuery!.sql}`).all(...originQuery!.params) as Array<{ detail: string }>)
       .map(entry => entry.detail)
       .join('\n');
-    expect(plan).toContain('SEARCH tail USING INDEX idx_messages_session_authority');
+    expect(plan).toContain('SEARCH tail USING INDEX idx_messages_session_authority (session_id=? AND created_at>?)');
+    expect(plan).toContain('SEARCH tail USING INDEX idx_messages_session_authority (session_id=? AND created_at<?)');
+    expect(plan).not.toContain('SEARCH tail USING INDEX idx_messages_session_authority (session_id=?)');
     expect(plan).not.toMatch(/tail USING INDEX idx_messages_session_created/);
   } finally { sqlite.close(); }
 });

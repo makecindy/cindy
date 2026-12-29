@@ -14,7 +14,7 @@ import {
   setSessionInterruptionBootAtForTests,
 } from './sessionInterruptionBoot';
 import { botProfiles, botSessionLinks, messages, sessions } from './schema';
-import { lastUserMessageOriginSql } from './sessionLastUserMessageOrigin.js';
+import { schedulerLastUserMessageOriginSql } from './sessionLastUserMessageOrigin.js';
 import { createLogger } from '../logger';
 import { DESKTOP_TASK_LIST_SESSION_SOURCES } from '../../shared/sessionSource.js';
 import { boundedSummary } from '../maker-ipc/recoveryCoordinator.js';
@@ -336,7 +336,7 @@ async function writeTurnInboxPolicy(
       ))
       .returning({
         source: sessions.source,
-        lastUserMessageOrigin: lastUserMessageOriginSql,
+        lastUserMessageOrigin: schedulerLastUserMessageOriginSql,
       })
       .all();
     if (!updated) return false;
