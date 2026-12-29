@@ -23,9 +23,12 @@ export function BotCloudSyncRow({ bot, localOnly }: { bot: { id: string; name: s
   const { t } = useTranslation();
   const [pending, setPending] = useState<Pending>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ text: string; whileClearing: boolean } | null>(null);
   const inFlight = useRef(false);
   const off = !!localOnly;
+  const clearing = useRef(false);
+  clearing.current = !!localOnly?.clearing;
+  if (error?.whileClearing && !localOnly?.clearing) setError(null);
 
   const run = async (enabled: boolean, clearCloud: boolean) => {
     const api = companionCloudApi();
@@ -37,9 +40,12 @@ export function BotCloudSyncRow({ bot, localOnly }: { bot: { id: string; name: s
     try {
       const result = await api.setCompanionCloudSync(bot.id, enabled, clearCloud ? { clearCloud } : undefined);
       if (!isDataOwnerGenerationCurrent(owner)) return;
-      if (!result.ok) setError(t(FAILURE_KEYS[result.code] ?? 'bots.cloud.sync.failed', { name: bot.name }));
+      if (!result.ok) {
+        const code = result.code === 'BUSY' && !(enabled && clearing.current) ? 'FAILED' : result.code;
+        setError({ text: t(FAILURE_KEYS[code] ?? 'bots.cloud.sync.failed', { name: bot.name }), whileClearing: code === 'BUSY' });
+      }
     } catch {
-      if (isDataOwnerGenerationCurrent(owner)) setError(t('bots.cloud.sync.failed', { name: bot.name }));
+      if (isDataOwnerGenerationCurrent(owner)) setError({ text: t('bots.cloud.sync.failed', { name: bot.name }), whileClearing: false });
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -70,7 +76,7 @@ export function BotCloudSyncRow({ bot, localOnly }: { bot: { id: string; name: s
             {t('bots.cloud.sync.clearAction')}
           </button>
         ) : null}
-        {error ? <p role="alert" className="mt-1 text-12 leading-[1.5] text-[var(--text-danger)]">{error}</p> : null}
+        {error ? <p role="alert" className="mt-1 text-12 leading-[1.5] text-[var(--text-danger)]">{error.text}</p> : null}
       </div>
       <Switch
         aria-label={t('bots.cloud.sync.label')}

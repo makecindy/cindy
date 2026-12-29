@@ -19,6 +19,7 @@ import { registerMedia } from '@/lib/mediaPlaybackBus';
 import { useVideoContextMenu } from './useVideoContextMenu';
 import { VideoLightbox } from './VideoLightbox';
 import { PreviewButton } from './PreviewChrome';
+import { MediaSidebarAction } from './MediaSidebarAction';
 
 export type ChatVideoVariant = 'tool-output';
 
@@ -168,7 +169,8 @@ export function ChatVideoView({ src, filename, variant, sessionId }: ChatVideoVi
             else setFailedSrc(displaySrc);
           }}
         />
-      <div className="absolute right-2 top-2 flex rounded-full bg-[var(--surface-elevated)]">
+        <div className="absolute right-2 top-2 flex rounded-full bg-[var(--surface-elevated)]">
+          <MediaSidebarAction kind="video" src={displaySrc} filename={filename} sessionId={sessionId} mediaRef={videoRef} />
           <PreviewButton label={t('chat.media.saveAs')} onClick={() => {
             void window.electronAPI.saveMediaAs({ url: displaySrc })
               .catch(() => toast.error(t('chat.userMessage.attachmentSaveFailed')));
@@ -189,8 +191,10 @@ export function ChatVideoView({ src, filename, variant, sessionId }: ChatVideoVi
       {previewTime !== null ? (
         <VideoLightbox
           src={displaySrc}
+          sessionId={sessionId}
           filename={filename}
           initialTime={previewTime}
+          forceModal
           onClose={(time) => {
             setPreviewTime(null);
             if (videoRef.current) {

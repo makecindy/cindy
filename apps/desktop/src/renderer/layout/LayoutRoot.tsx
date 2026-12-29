@@ -14,7 +14,6 @@ import {
 
 import {
   MIN_SPLIT_CHILD_FRACTION,
-  tabGroupIdFromPanelKind,
   transferSplitFraction,
   transferSplitFractionRelay,
   type Layout,
@@ -23,7 +22,6 @@ import {
 } from '../../shared/layoutTree';
 import { RIGHT_SIDEBAR_MIN_WIDTH } from '../hooks/useRightSidebarResize';
 import { SidebarPresentationContext, useSidebarPresentation } from './sidebarPresentation';
-import { sidebarExpansionWidth } from './sidebarExpansion';
 import {
   clearAllRightTabsPreferredWidths,
   readRightTabsPreferredWidth,
@@ -300,15 +298,19 @@ function StaticDivider({ direction, id }: { direction: 'row' | 'column'; id: str
   );
 }
 
-function isParkablePaneNode(node: LayoutNode): boolean {
-  if (node.type !== 'pane') return false;
-  const groupId = tabGroupIdFromPanelKind(node.panelKind);
-  return groupId !== null && groupId !== 'right';
-}
-
 function containsPanelKind(node: LayoutNode, kind: string): boolean {
   if (node.type === 'pane') return node.panelKind === kind;
   return node.children.some((child) => containsPanelKind(child.node, kind));
+}
+
+function isNodeCollapsedByRightTabs(node: LayoutNode, rightTabsCollapsed: boolean): boolean {
+  if (!rightTabsCollapsed) return false;
+  if (node.type === 'pane') return node.panelKind === 'right-tabs';
+  const visibleChildren = activeSplitLedger(node.children).entries;
+  return (
+    visibleChildren.length > 0 &&
+    visibleChildren.every((child) => isNodeCollapsedByRightTabs(child.node, true))
+  );
 }
 
 interface NodeViewProps {
@@ -319,6 +321,7 @@ interface NodeViewProps {
   liveFractions: Record<string, number> | null;
   maximizedKind: string | null;
   chatOnly?: boolean;
+  rightTabsCollapsed?: boolean;
   onLive: (live: Record<string, number> | null) => void;
   onCommitted: (layout: Layout) => void;
 }
@@ -331,6 +334,7 @@ function NodeView({
   liveFractions,
   maximizedKind,
   chatOnly = false,
+  rightTabsCollapsed = false,
   onLive,
   onCommitted,
 }: NodeViewProps): ReactNode {
@@ -351,6 +355,15 @@ function NodeView({
   const rendered = chatOnly
     ? ledger.entries.filter((entry) => containsChat(entry.node))
     : ledger.mounted;
+  const visibleEntries = rendered.filter((entry) => !entry.parked);
+  const activeEntries = visibleEntries.filter(
+    (entry) => !isNodeCollapsedByRightTabs(entry.node, rightTabsCollapsed),
+  );
+  const collapsedAnyRightTabs = activeEntries.length < visibleEntries.length;
+  const activeScale = activeEntries.reduce((sum, entry) => sum + entry.fraction, 0);
+  const firstActiveIndex = visibleEntries.findIndex(
+    (entry) => !isNodeCollapsedByRightTabs(entry.node, rightTabsCollapsed),
+  );
   const items: ReactNode[] = [];
   let previous: SplitChildEntry | null = null;
   let activeIndex = -1;
@@ -359,16 +372,24 @@ function NodeView({
     const i = entry.parked ? -1 : activeIndex;
     const entryHasMaximized =
       maximizedKind !== null && containsPanelKind(entry.node, maximizedKind);
-    if (previous !== null && !entry.parked && maximizedKind === null) {
+    const collapsedRightTabs = isNodeCollapsedByRightTabs(entry.node, rightTabsCollapsed);
+    const hiddenFromFlow = entry.parked || collapsedRightTabs;
+    const activeShare = !hiddenFromFlow
+      ? activeScale > 0
+        ? entry.fraction / activeScale
+        : 1 / Math.max(1, activeEntries.length)
+      : 0;
+    const activeEntry: SplitChildEntry = hiddenFromFlow ? entry : { ...entry, share: activeShare };
+    if (previous !== null && !hiddenFromFlow && maximizedKind === null) {
       items.push(
         node.direction === 'column' ? (
           <ColumnDivider
             key={`divider-${entry.node.id}`}
             splitId={node.id}
             top={previous}
-            bottom={entry}
+            bottom={activeEntry}
             containerRef={splitRef}
-            shareScale={ledger.scale}
+            shareScale={activeScale}
             onLive={onLive}
             onCommitted={onCommitted}
           />
@@ -381,24 +402,29 @@ function NodeView({
         ),
       );
     }
-    const share = liveFractions?.[entry.node.id] ?? entry.share;
+    const share = liveFractions?.[entry.node.id] ?? activeShare;
     const hiddenByMaximize = maximizedKind !== null && !entryHasMaximized;
-    const collapsed = hiddenByMaximize || entry.parked;
+    const collapsed = hiddenByMaximize || hiddenFromFlow;
     const childAtWindowTop =
       atWindowTop &&
-      !entry.parked &&
-      (node.direction === 'row' || (maximizedKind !== null ? entryHasMaximized : i === 0));
+      !collapsed &&
+      (node.direction === 'row' ||
+        (maximizedKind !== null ? entryHasMaximized : i === firstActiveIndex));
     const childAtWindowLeft =
       atWindowLeft &&
-      !entry.parked &&
-      (node.direction === 'column' || (maximizedKind !== null ? entryHasMaximized : i === 0));
-    const fillsColumn = entryHasMaximized || (chatOnly && rendered.length === 1);
+      !collapsed &&
+      (node.direction === 'column' ||
+        (maximizedKind !== null ? entryHasMaximized : i === firstActiveIndex));
+    const fillsColumn =
+      !hiddenFromFlow &&
+      (entryHasMaximized ||
+        (activeEntries.length === 1 && (chatOnly || collapsedAnyRightTabs)));
     items.push(
       <div
         key={entry.node.id}
         data-layout-node-id={entry.node.id}
-        aria-hidden={entry.parked || undefined}
-        inert={entry.parked || undefined}
+        aria-hidden={collapsed || undefined}
+        inert={collapsed || undefined}
         className={`flex min-h-0 min-w-0 overflow-hidden ${
           node.direction === 'column' ? 'w-full flex-col' : 'h-full flex-row'
         } ${fillsColumn ? 'flex-1' : 'flex-none'}`}
@@ -420,12 +446,13 @@ function NodeView({
           liveFractions={liveFractions}
           maximizedKind={maximizedKind}
           chatOnly={chatOnly}
+          rightTabsCollapsed={rightTabsCollapsed}
           onLive={onLive}
           onCommitted={onCommitted}
         />
       </div>,
     );
-    if (!entry.parked) previous = entry;
+    if (!hiddenFromFlow) previous = activeEntry;
   });
   return (
     <div
@@ -821,6 +848,10 @@ function RootDivider({
     };
 
     const onMove = (me: PointerEvent) => {
+      if (typeof me.buttons === 'number' && me.buttons === 0) {
+        finish(false);
+        return;
+      }
       const d = Math.min(dMax, Math.max(dMin, (me.clientX - startX) / available));
       lastD = d;
       scheduleLive({
@@ -844,15 +875,22 @@ function RootDivider({
       document.removeEventListener('pointermove', onMove);
       document.removeEventListener('pointerup', onUp);
       document.removeEventListener('pointercancel', onCancel);
+      document.removeEventListener('visibilitychange', onHidden);
+      window.removeEventListener('blur', onCancel);
       if (commitIt && lastD !== 0) commit(lastD, relay, dragBaseLayout ?? undefined);
       onLive(null);
     };
     const onUp = () => finish(true);
     const onCancel = () => finish(false);
+    const onHidden = () => {
+      if (document.visibilityState === 'hidden') finish(false);
+    };
     activeDragCancelRef.current = onCancel;
     document.addEventListener('pointermove', onMove);
     document.addEventListener('pointerup', onUp);
     document.addEventListener('pointercancel', onCancel);
+    document.addEventListener('visibilitychange', onHidden);
+    window.addEventListener('blur', onCancel);
   };
 
   const onDoubleClick = () => {
@@ -999,6 +1037,10 @@ function ColumnDivider({
     };
 
     const onMove = (moveEvent: PointerEvent) => {
+      if (typeof moveEvent.buttons === 'number' && moveEvent.buttons === 0) {
+        finish(false);
+        return;
+      }
       const delta = Math.min(
         bottomRoom,
         Math.max(-topRoom, (moveEvent.clientY - startY) / available),
@@ -1020,15 +1062,22 @@ function ColumnDivider({
       document.removeEventListener('pointermove', onMove);
       document.removeEventListener('pointerup', onUp);
       document.removeEventListener('pointercancel', onCancel);
+      document.removeEventListener('visibilitychange', onHidden);
+      window.removeEventListener('blur', onCancel);
       if (commitChange && lastDelta !== 0) commit(lastDelta);
       onLive(null);
     };
     const onUp = () => finish(true);
     const onCancel = () => finish(false);
+    const onHidden = () => {
+      if (document.visibilityState === 'hidden') finish(false);
+    };
     activeDragCancelRef.current = onCancel;
     document.addEventListener('pointermove', onMove);
     document.addEventListener('pointerup', onUp);
     document.addEventListener('pointercancel', onCancel);
+    document.addEventListener('visibilitychange', onHidden);
+    window.addEventListener('blur', onCancel);
   };
 
   const onDoubleClick = () => {
@@ -1059,6 +1108,7 @@ interface LayoutRootProps {
   onInstalledGhostsChange?: (ghosts: InstalledGhost[]) => void;
   suppressNonChatPanels?: boolean;
   rightTabsCollapsed?: boolean;
+  rightTabsMaximized?: boolean;
   rightTabsWidthScope?: RightTabsWidthScope;
   sidebarExpansionReady?: boolean;
   onRightTabsAutoCollapse?: () => void;
@@ -1068,6 +1118,7 @@ export function LayoutRoot({
   onInstalledGhostsChange,
   suppressNonChatPanels = false,
   rightTabsCollapsed = false,
+  rightTabsMaximized = false,
   rightTabsWidthScope = 'default',
   sidebarExpansionReady = true,
   onRightTabsAutoCollapse,
@@ -1141,30 +1192,10 @@ export function LayoutRoot({
   const lastExpansionEntry = expansionEntries.at(-1);
   const expandsRight = lastExpansionEntry?.node.type === 'pane' &&
     lastExpansionEntry.node.panelKind === 'right-tabs';
-  const skipNextNativeCollapseRef = useRef(false);
   const sidebarPresentation = useSidebarPresentation(
     layoutRootRef,
     rightTabsCollapsed || suppressNonChatPanels,
     sidebarExpansionReady && expandsRight,
-    () => sidebarExpansionWidth(layoutRootRef.current?.getBoundingClientRect().width ?? 0,
-      expansionEntries.filter((entry) => !containsChat(entry.node)).map((entry) => {
-        const isRightTabs = entry.node.type === 'pane' && entry.node.panelKind === 'right-tabs';
-        const rightTarget = isRightTabs
-          ? effectiveRightTabsTarget(expansionEntries, entry, rightTabsWidthScope, scopedRightTabsWidth)
-          : null;
-        return {
-          share: rightTarget?.share ?? entry.share,
-          min: paneMinPx(entry.node),
-          sidebar: isRightTabs,
-          preferredWidth: rightTarget
-            ? rightTarget.preferredWidth
-            : entry.node.type === 'pane'
-              ? entry.node.preferredWidth
-              : undefined,
-        };
-      })),
-    skipNextNativeCollapseRef,
-    rightTabsWidthScope,
   );
   const pendingSidebarResizeRef = useRef<{
     scope: RightTabsWidthScope;
@@ -1203,8 +1234,7 @@ export function LayoutRoot({
   };
 
   captureSidebarResizeSnapshot.current = () => {
-    if (!sidebarExpansionReady || !expandsRight || rightTabsCollapsed || suppressNonChatPanels ||
-        sidebarPresentation.frozenWidth !== undefined) return null;
+    if (!sidebarExpansionReady || !expandsRight || rightTabsCollapsed || suppressNonChatPanels) return null;
     const root = layoutRootRef.current;
     const width = root?.querySelector<HTMLElement>('[data-panel-drag-root="right-tabs"]')?.getBoundingClientRect().width ?? 0;
     const chat = root?.querySelector<HTMLElement>('[data-panel-drag-root="chat-main"]');
@@ -1278,9 +1308,6 @@ export function LayoutRoot({
       activeNonChatFloorPx > 0
         ? `min(${CHAT_MIN_PX}px, max(0px, calc(100cqw - ${activeNonChatFloorPx}px)))`
         : `min(${CHAT_MIN_PX}px, 100cqw)`,
-    ...(sidebarPresentation.frozenWidth === undefined ? {} : {
-      flex: 'none', width: sidebarPresentation.frozenWidth,
-    }),
   } as CSSProperties;
 
   useEffect(() => {
@@ -1327,8 +1354,7 @@ export function LayoutRoot({
       !onRightTabsAutoCollapse ||
       rightTabsCollapsed ||
       suppressNonChatPanels ||
-      maximizedKind !== null ||
-      sidebarPresentation.frozenWidth !== undefined
+      maximizedKind !== null
     ) {
       return;
     }
@@ -1352,7 +1378,6 @@ export function LayoutRoot({
       if (!windowShrank) return;
       if (wasWideEnough || winWidth < threshold) {
         collapsedTriggered = true;
-        skipNextNativeCollapseRef.current = true;
         autoCollapseCbRef.current?.();
       }
     };
@@ -1366,7 +1391,6 @@ export function LayoutRoot({
     maximizedKind,
     onRightTabsAutoCollapse,
     rightTabsCollapsed,
-    sidebarPresentation.frozenWidth,
     suppressNonChatPanels,
   ]);
   const maximizeCtx = useMemo<PanelMaximizeState>(
@@ -1538,18 +1562,11 @@ export function LayoutRoot({
       saveScopedOtherPaneGeometry(nextScope, nextWidth, nextOtherPanePixels);
     }
   };
-  if (
-    rightTabsCollapsed &&
-    sidebarPresentation.frozenWidth !== undefined &&
-    widthAnchor.current !== null &&
-    widthAnchor.current.scope !== 'default' &&
-    Math.abs(sidebarPresentation.frozenWidth - widthAnchor.current.width) > 0.5
-  ) {
-    saveScopedOtherPaneGeometry(
-      widthAnchor.current.scope,
-      sidebarPresentation.frozenWidth,
-      captureOtherPanePixels(widthAnchor.current),
-    );
+  if (rightTabsCollapsed && widthAnchor.current && widthAnchor.current.scope !== 'default') {
+    const width = layoutRootRef.current?.getBoundingClientRect().width ?? 0;
+    if (width > 0 && Math.abs(width - widthAnchor.current.width) > 0.5) {
+      saveScopedOtherPaneGeometry(widthAnchor.current.scope, width, captureOtherPanePixels(widthAnchor.current));
+    }
   }
   const expandedWidth = sidebarPresentation.expandedWidth;
   if (expandedWidth === undefined) widthAnchor.current = null;
@@ -1671,92 +1688,51 @@ export function LayoutRoot({
   }, [layout, ghostSyncVersion, maximizedKind, suppressNonChatPanels]);
 
   const content = layout.content;
+  const isColumnRoot = content.type === 'split' && content.direction === 'column';
   let body: ReactNode;
   if (content.type === 'split') {
     const ledger = activeSplitLedger(content.children);
     const visible = ledger.entries.filter((e) => !suppressNonChatPanels || containsChat(e.node));
     const rendered = suppressNonChatPanels ? visible : ledger.mounted;
     const leftmostIndex = visible.findIndex(
-      ({ node }) => !(rightTabsCollapsed && node.type === 'pane' && node.panelKind === 'right-tabs'),
+      ({ node }) => !isNodeCollapsedByRightTabs(node, rightTabsCollapsed),
     );
+    const usesMainLayoutMaximize =
+      !isColumnRoot &&
+      visible.some(({ node }) => node.type === 'pane' && node.panelKind === 'right-tabs') &&
+      visible.every(
+        ({ node }) => node.type === 'pane' && (node.panelKind === 'chat-main' || node.panelKind === 'right-tabs'),
+      );
+    const effectiveMaximizedKind =
+      maximizedKind ??
+      (!usesMainLayoutMaximize && rightTabsMaximized && !rightTabsCollapsed && !suppressNonChatPanels
+        ? 'right-tabs'
+        : null);
     const maximizedEntry =
-      maximizedKind === null
+      effectiveMaximizedKind === null
         ? undefined
-        : visible.find((entry) => containsPanelKind(entry.node, maximizedKind));
-    if (maximizedEntry) {
-      body = (
-        <>
-          {rendered.map((entry) =>
-            entry === maximizedEntry ? (
-              <div key={entry.node.id} className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-                <NodeView
-                  node={entry.node}
-                  liveFractions={liveFractions}
-                  maximizedKind={maximizedKind}
-                  onLive={setLiveFractions}
-                  onCommitted={handleColumnDividerCommitted}
-                />
-              </div>
-            ) : (
-              <div key={entry.node.id} aria-hidden className="flex w-0 flex-none overflow-hidden">
-                <NodeView
-                  node={entry.node}
-                  atWindowLeft={false}
-                  liveFractions={liveFractions}
-                  maximizedKind={maximizedKind}
-                  onLive={setLiveFractions}
-                  onCommitted={handleColumnDividerCommitted}
-                />
-              </div>
-            ),
-          )}
-        </>
-      );
-      return (
-        <PanelMaximizeContext.Provider value={maximizeCtx}>
-          <PaneWidthProvider value={rootWidths.panelWidths}>
-            <div
-              ref={layoutRootRef}
-              data-testid="layout-root-content"
-              className="flex min-w-0 flex-1 overflow-hidden"
-              style={rootStyle}
-            >
-              <SidebarPresentationContext.Provider value={expandsRight ? sidebarPresentation : null}>
-                {body}
-              </SidebarPresentationContext.Provider>
-            </div>
-          </PaneWidthProvider>
-        </PanelMaximizeContext.Provider>
-      );
-    }
+        : visible.find((entry) => containsPanelKind(entry.node, effectiveMaximizedKind));
+    const isCollapsedRootRightTabs = (entry: SplitChildEntry): boolean =>
+      isNodeCollapsedByRightTabs(entry.node, rightTabsCollapsed) &&
+      (isColumnRoot || entry.node.type === 'split');
+    const activeColumnEntries = isColumnRoot
+      ? rendered.filter((entry) => !entry.parked && !isCollapsedRootRightTabs(entry))
+      : [];
+    const activeColumnScale = activeColumnEntries.reduce((sum, entry) => sum + entry.fraction, 0);
     const items: ReactNode[] = [];
     let prev: SplitChildEntry | null = null;
     let activeIndex = -1;
     rendered.forEach((entry) => {
       if (!entry.parked) activeIndex += 1;
       const i = entry.parked ? -1 : activeIndex;
-      if (entry.parked) {
-        items.push(
-          <div
-            key={entry.node.id}
-            data-layout-root-child-id={entry.node.id}
-            aria-hidden
-            inert
-            className="flex h-full min-h-0 w-0 min-w-0 flex-none overflow-hidden"
-          >
-            <NodeView
-              node={entry.node}
-              atWindowLeft={false}
-              liveFractions={liveFractions}
-              maximizedKind={null}
-              onLive={setLiveFractions}
-              onCommitted={handleColumnDividerCommitted}
-            />
-          </div>,
-        );
-        return;
-      }
-      if (prev !== null) {
+      const isMaximizedEntry = entry === maximizedEntry;
+      const hiddenByMaximize = maximizedEntry !== undefined && !isMaximizedEntry;
+      const collapsedRightTabs = isCollapsedRootRightTabs(entry);
+      const hiddenFromFlow = entry.parked || collapsedRightTabs;
+      const collapsed = hiddenFromFlow || hiddenByMaximize;
+      const isRowSplit = entry.node.type === 'split' && content.direction === 'row';
+
+      if (prev !== null && !hiddenFromFlow && !maximizedEntry) {
         if (content.direction === 'row') {
           items.push(
             <RootDivider
@@ -1795,58 +1771,78 @@ export function LayoutRoot({
           );
         }
       }
-      if (entry.node.type === 'split' && content.direction === 'row') {
+
+      const columnShare =
+        isColumnRoot && !hiddenFromFlow
+          ? activeColumnScale > 0
+            ? entry.fraction / activeColumnScale
+            : 1 / Math.max(1, activeColumnEntries.length)
+          : entry.share;
+      const share = liveFractions?.[entry.node.id] ?? columnShare;
+      const fillsColumnRoot =
+        isColumnRoot && !hiddenFromFlow && (isMaximizedEntry || activeColumnEntries.length === 1);
+      let wrapperClassName: string;
+      let wrapperStyle: CSSProperties | undefined;
+      if (collapsed) {
+        wrapperClassName =
+          content.direction === 'column'
+            ? 'flex h-0 min-h-0 w-full min-w-0 flex-none overflow-hidden'
+            : 'flex h-full min-h-0 w-0 min-w-0 flex-none overflow-hidden';
+      } else if (isMaximizedEntry || fillsColumnRoot) {
+        wrapperClassName =
+          content.direction === 'column'
+            ? 'flex w-full min-h-0 min-w-0 flex-1 overflow-hidden'
+            : 'flex h-full min-h-0 min-w-0 flex-1 overflow-hidden';
+      } else if (isColumnRoot) {
+        wrapperClassName = 'flex w-full min-h-0 min-w-0 shrink overflow-hidden';
+        wrapperStyle = { flexBasis: `${share * 100}%` };
+      } else if (isRowSplit) {
         const elastic = containsChat(entry.node);
-        items.push(
-          <div
-            key={entry.node.id}
-            data-layout-root-child-id={entry.node.id}
-            className={
-              elastic
-                ? 'flex h-full min-h-0 min-w-[var(--layout-chat-min,min(400px,100%))] flex-1 overflow-hidden'
-                : 'flex h-full min-h-0 min-w-0 shrink overflow-hidden'
-            }
-            style={elastic ? undefined : { width: rootWidths.splitWidths[entry.node.id] }}
-          >
-            <NodeView
-              node={entry.node}
-              fillPane
-              atWindowLeft={i === leftmostIndex}
-              liveFractions={liveFractions}
-              maximizedKind={null}
-              chatOnly={suppressNonChatPanels}
-              onLive={setLiveFractions}
-              onCommitted={handleColumnDividerCommitted}
-            />
-          </div>,
-        );
-      } else if (isParkablePaneNode(entry.node)) {
-        items.push(
-          <div key={entry.node.id} data-layout-root-child-id={entry.node.id} className="contents">
-            <NodeView
-              node={entry.node}
-              atWindowLeft={i === leftmostIndex}
-              liveFractions={liveFractions}
-              maximizedKind={null}
-              onLive={setLiveFractions}
-              onCommitted={handleColumnDividerCommitted}
-            />
-          </div>,
-        );
+        wrapperClassName = elastic
+          ? 'flex h-full min-h-0 min-w-[var(--layout-chat-min,min(400px,100%))] flex-1 overflow-hidden'
+          : 'flex h-full min-h-0 min-w-0 shrink overflow-hidden';
+        wrapperStyle = elastic ? undefined : { width: rootWidths.splitWidths[entry.node.id] };
       } else {
-        items.push(
+        wrapperClassName = 'contents';
+      }
+
+      const childAtWindowTop = collapsed
+        ? false
+        : isColumnRoot
+          ? isMaximizedEntry
+            ? true
+            : i === leftmostIndex
+          : true;
+      const childAtWindowLeft = collapsed
+        ? false
+        : isMaximizedEntry || isColumnRoot
+          ? true
+          : i === leftmostIndex;
+
+      items.push(
+        <div
+          key={entry.node.id}
+          data-layout-root-child-id={entry.node.id}
+          aria-hidden={collapsed || undefined}
+          inert={collapsed || undefined}
+          className={wrapperClassName}
+          style={wrapperStyle}
+        >
           <NodeView
-            key={entry.node.id}
             node={entry.node}
-            atWindowLeft={i === leftmostIndex}
+            fillPane={isRowSplit || isColumnRoot || isMaximizedEntry}
+            atWindowTop={childAtWindowTop}
+            atWindowLeft={childAtWindowLeft}
             liveFractions={liveFractions}
-            maximizedKind={null}
+            maximizedKind={isMaximizedEntry ? effectiveMaximizedKind : null}
+            chatOnly={isRowSplit || isColumnRoot ? suppressNonChatPanels : undefined}
+            rightTabsCollapsed={rightTabsCollapsed}
             onLive={setLiveFractions}
             onCommitted={handleColumnDividerCommitted}
-          />,
-        );
-      }
-      prev = entry;
+          />
+        </div>,
+      );
+      if (!hiddenFromFlow) prev = entry;
     });
     body = <>{items}</>;
   } else {
@@ -1855,6 +1851,7 @@ export function LayoutRoot({
         node={content}
         liveFractions={liveFractions}
         maximizedKind={maximizedKind}
+        rightTabsCollapsed={rightTabsCollapsed}
         onLive={setLiveFractions}
         onCommitted={handleColumnDividerCommitted}
       />
@@ -1865,8 +1862,13 @@ export function LayoutRoot({
       <PaneWidthProvider value={rootWidths.panelWidths}>
         <div
           ref={layoutRootRef}
+          data-layout-root=""
           data-testid="layout-root-content"
-          className="flex min-w-0 flex-1 overflow-hidden"
+          className={
+            isColumnRoot
+              ? 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'
+              : 'flex min-w-0 flex-1 overflow-hidden'
+          }
           style={rootStyle}
         >
           <SidebarPresentationContext.Provider value={expandsRight ? sidebarPresentation : null}>

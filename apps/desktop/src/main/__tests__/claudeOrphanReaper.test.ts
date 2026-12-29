@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const logger = {
@@ -34,6 +37,7 @@ async function importReaper(options: {
   execFileSync?: ExecFileSyncMock;
   spawnSync?: SpawnSyncMock;
   nativeScanner?: (() => Array<{ pid: number; ppid: number; cmdLine: string }> | null) | 'default';
+  nativePinnedKill?: (pid: number) => unknown;
 }) {
   vi.resetModules();
   setPlatform(options.platform);
@@ -45,6 +49,18 @@ async function importReaper(options: {
     execFileSync: options.execFileSync ?? vi.fn(),
     spawnSync: options.spawnSync ?? vi.fn(),
   }));
+  if (options.nativePinnedKill) {
+    const nativePinnedKill = options.nativePinnedKill;
+    vi.doMock('../utils/win32NativeProbe.js', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('../utils/win32NativeProbe.js')>();
+      return {
+        ...actual,
+        terminateWin32PinnedProcessTreeNative: nativePinnedKill,
+      };
+    });
+  } else {
+    vi.doUnmock('../utils/win32NativeProbe.js');
+  }
   const mod = await import('../claude-orphan-reaper');
   if (options.nativeScanner === 'default') {
     mod.setWindowsNativeClaudeScannerForTest(null);
@@ -59,10 +75,183 @@ describe('reapClaudeOrphansSync', () => {
     vi.restoreAllMocks();
     vi.doUnmock('../logger');
     vi.doUnmock('node:child_process');
+    vi.doUnmock('../utils/win32NativeProbe.js');
     restorePlatform();
     logger.debug.mockReset();
     logger.info.mockReset();
     logger.warn.mockReset();
+  });
+
+  it('退出时按登记身份清理改名的 Claude，身份不匹配时不回退到按 PID 清理', async () => {
+    const kill = vi.fn((pid: number) => ({ status: pid === 501 ? 'terminated' : 'identity-mismatch' }));
+    const execFileSync = vi.fn();
+    const { reapClaudeOrphansSync } = await importReaper({
+      platform: 'win32', nativePinnedKill: kill, execFileSync,
+      nativeScanner: () => [{ pid: 502, ppid: process.pid, cmdLine: 'claude.exe' }],
+    });
+    const probe = await import('../utils/win32NativeProbe.js');
+    vi.spyOn(probe, 'readWin32ProcessIdentityNative').mockReturnValue({
+      status: 'ok', creationTimeTicks: '123', executablePath: 'D:\\Tools\\claude-local.exe',
+      commandLine: 'claude-local.exe --print',
+    });
+    vi.spyOn(await import('../userDataPath.js'), 'userDataPath').mockImplementation(() => {
+      throw Object.assign(new Error('private'), { code: 'EACCES' });
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { registerAgentProcess } = await import('../process-monitor/codex-process-registry.js');
+    registerAgentProcess(501, 'claude', 'task-host');
+    registerAgentProcess(502, 'claude', 'task-host');
+    registerAgentProcess(503, 'claude', 'task-host')();
+    registerAgentProcess(504, 'codex', 'task-host');
+    expect(reapClaudeOrphansSync()).toMatchObject({ scannedTotal: 2, killedSelfSpawned: 1 });
+    expect(kill).toHaveBeenCalledTimes(2);
+    expect(kill).toHaveBeenCalledWith(501, expect.objectContaining({ start: '123' }));
+    expect(execFileSync).not.toHaveBeenCalled();
+    expect(warn.mock.calls).toEqual([['Claude ownership failed', { operation: 'register', reason: 'EACCES' }]]);
+  });
+
+  it.each(['fallback', 'failed', 'timeout'])('原生清理返回 %s 时仅对身份仍匹配的直接子进程使用 taskkill', async status => {
+    const execFileSync = vi.fn((file: string) => {
+      if (file !== 'taskkill') throw Object.assign(new Error(), { code: 'EPERM' });
+    });
+    const { reapClaudeOrphansSync } = await importReaper({
+      platform: 'win32', execFileSync,
+      nativePinnedKill: () => ({ status, reason: 'descendant-open-failed' }),
+      nativeScanner: () => [501, 502].map(pid => ({ pid, ppid: process.pid, cmdLine: 'claude.exe' })),
+    });
+    const probe = await import('../utils/win32NativeProbe.js');
+    let reused = false;
+    vi.spyOn(probe, 'readWin32ProcessIdentityNative').mockImplementation(pid => ({
+      status: 'ok' as const, creationTimeTicks: reused && pid === 502 ? '456' : '123',
+      executablePath: 'D:\\Tools\\claude.exe', commandLine: 'claude.exe --print',
+    }));
+    vi.spyOn(await import('../userDataPath.js'), 'userDataPath').mockImplementation(() => {
+      throw Object.assign(new Error(), { code: 'EACCES' });
+    });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { registerAgentProcess } = await import('../process-monitor/codex-process-registry.js');
+    registerAgentProcess(501, 'claude', 'task-host');
+    registerAgentProcess(502, 'claude', 'task-host');
+    reused = true;
+    expect(reapClaudeOrphansSync()).toMatchObject({ scannedTotal: 2, killedSelfSpawned: 1 });
+    expect(execFileSync).toHaveBeenCalledTimes(1);
+    expect(execFileSync).toHaveBeenCalledWith(
+      'taskkill', ['/T', '/F', '/PID', '501'], expect.objectContaining({ timeout: 1000 }),
+    );
+  });
+
+  it.each(['identity-mismatch', 'fallback'])('原生清理返回 %s 时保留扫描到的 claude.exe 直接子进程清理', async status => {
+    const execFileSync = vi.fn();
+    const { reapClaudeOrphansSync } = await importReaper({
+      platform: 'win32', execFileSync,
+      nativePinnedKill: () => ({ status }),
+      nativeScanner: () => [501, 502, 503, 504].map(pid => ({ pid, ppid: process.pid, cmdLine: 'claude.exe' })),
+    });
+    const probe = await import('../utils/win32NativeProbe.js');
+    const identity = {
+      status: 'ok' as const, creationTimeTicks: '123', executablePath: 'D:\\Tools\\claude.exe',
+      commandLine: 'claude.exe --print',
+    };
+    const read = vi.spyOn(probe, 'readWin32ProcessIdentityNative').mockReturnValue(identity);
+    vi.spyOn(await import('../userDataPath.js'), 'userDataPath').mockImplementation(() => {
+      throw Object.assign(new Error(), { code: 'EACCES' });
+    });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { registerAgentProcess } = await import('../process-monitor/codex-process-registry.js');
+    for (const pid of [501, 502, 503, 504]) registerAgentProcess(pid, 'claude', 'task-host');
+    read.mockImplementation(pid => {
+      if (pid === 504) return { status: 'missing' };
+      if (pid === 501 && status === 'fallback') return { status: 'fallback' };
+      return {
+        ...identity, executablePath: identity.executablePath + '.old.123',
+        creationTimeTicks: pid === 502 ? '456' : identity.creationTimeTicks,
+        commandLine: pid === 503 ? 'other' : identity.commandLine,
+      };
+    });
+    expect(reapClaudeOrphansSync()).toMatchObject({ scannedTotal: 4, killedSelfSpawned: 1 });
+    expect(execFileSync).toHaveBeenCalledTimes(1);
+    expect(execFileSync).toHaveBeenCalledWith(
+      'taskkill', ['/T', '/F', '/PID', '501'], expect.objectContaining({ timeout: 1000 }),
+    );
+  });
+
+  it.each([
+    ['failed', 'fallback', true],
+    ['timeout', 'fallback', true],
+    ['fallback', 'throw', true],
+    ['failed', 'throw', true],
+    ['timeout', 'throw', true],
+    ['identity-mismatch', 'fallback', false],
+    ['identity-mismatch', 'throw', false],
+  ] as const)(
+    '原生清理返回 %s 且身份重读为 %s 时按是否排除身份不匹配决定 taskkill',
+    async (status, readMode, shouldKill) => {
+      const execFileSync = vi.fn();
+      const { reapClaudeOrphansSync } = await importReaper({
+        platform: 'win32', execFileSync,
+        nativePinnedKill: () => (
+          status === 'identity-mismatch'
+            ? { status }
+            : { status, reason: 'descendant-open-failed' }
+        ),
+        nativeScanner: () => [501, 502].map(pid => ({ pid, ppid: process.pid, cmdLine: 'claude.exe' })),
+      });
+      const probe = await import('../utils/win32NativeProbe.js');
+      const read = vi.spyOn(probe, 'readWin32ProcessIdentityNative').mockImplementation(pid => ({
+        status: 'ok' as const,
+        creationTimeTicks: '123',
+        executablePath: pid === 502 ? 'D:\\Tools\\claude-local.exe' : 'D:\\Tools\\claude.exe',
+        commandLine: 'claude.exe --print',
+      }));
+      vi.spyOn(await import('../userDataPath.js'), 'userDataPath').mockImplementation(() => {
+        throw Object.assign(new Error(), { code: 'EACCES' });
+      });
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const { registerAgentProcess } = await import('../process-monitor/codex-process-registry.js');
+      registerAgentProcess(501, 'claude', 'task-host');
+      registerAgentProcess(502, 'claude', 'task-host');
+      read.mockImplementation(() => {
+        if (readMode === 'throw') throw new Error('probe unavailable');
+        return { status: 'fallback' };
+      });
+      expect(reapClaudeOrphansSync()).toMatchObject({
+        scannedTotal: 2,
+        killedSelfSpawned: shouldKill ? 1 : 0,
+      });
+      if (shouldKill) {
+        expect(execFileSync).toHaveBeenCalledTimes(1);
+        expect(execFileSync).toHaveBeenCalledWith(
+          'taskkill', ['/T', '/F', '/PID', '501'], expect.objectContaining({ timeout: 1000 }),
+        );
+      } else {
+        expect(execFileSync).not.toHaveBeenCalled();
+      }
+      if (readMode === 'throw') {
+        expect(logger.debug).toHaveBeenCalledWith(
+          'failed to verify registered child',
+          expect.objectContaining({ pid: 501, error: expect.stringContaining('probe unavailable') }),
+        );
+      }
+    },
+  );
+
+  it('按错误码节流并隐藏未知的扫描错误', async () => {
+    await importReaper({ platform: 'win32' });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let code = 'ENOSPC';
+    vi.spyOn(await import('../userDataPath.js'), 'userDataPath').mockImplementation(() => {
+      throw Object.assign(new Error('private'), { code });
+    });
+    const { historicalClaudeProcesses } = await import('../process-monitor/windows-claude-ownership.js');
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    historicalClaudeProcesses();
+    historicalClaudeProcesses();
+    code = 'private';
+    historicalClaudeProcesses();
+    now.mockReturnValue(61000);
+    historicalClaudeProcesses();
+    expect(warn.mock.calls).toEqual(['ENOSPC', 'UNKNOWN', 'UNKNOWN'].map(reason =>
+      ['Claude ownership failed', { operation: 'scan', reason }]));
   });
 
   it('kills current main-process children and historical same-region orphans', async () => {
@@ -115,6 +304,34 @@ describe('reapClaudeOrphansSync', () => {
       'taskkill',
       ['/T', '/F', '/PID', String(externalPid)],
       expect.anything(),
+    );
+  });
+
+  it('kills historical orphans launched from a registered custom managed engine root', async () => {
+    const historicalPid = 222;
+    const execFileSync = vi.fn((file: string) => {
+      if (file === 'taskkill') return '';
+      return `${historicalPid}|99999|D:\\Cindy Engines\\claude-code\\2.1.219\\claude.exe --setting-sources user`;
+    });
+    const killSpy = vi.spyOn(process, 'kill').mockImplementation(((pid: number) => {
+      if (pid === 99999) {
+        const err = new Error('missing') as NodeJS.ErrnoException;
+        err.code = 'ESRCH';
+        throw err;
+      }
+      return true;
+    }) as typeof process.kill);
+    const { registerClaudeEngineRootMarkers, reapClaudeOrphansSync } = await importReaper({ platform: 'win32', execFileSync });
+    registerClaudeEngineRootMarkers('D:\\Cindy Engines');
+
+    const result = reapClaudeOrphansSync();
+
+    expect(result.killedHistoricalOrphans).toBe(1);
+    expect(killSpy).toHaveBeenCalledWith(99999, 0);
+    expect(execFileSync).toHaveBeenCalledWith(
+      'taskkill',
+      ['/T', '/F', '/PID', String(historicalPid)],
+      expect.objectContaining({ stdio: 'ignore' }),
     );
   });
 
@@ -355,6 +572,42 @@ describe('reapHistoricalClaudeOrphans', () => {
     restorePlatform();
   });
 
+  it('重启只清理身份仍匹配的本机 Claude，保留独立进程和复用的 PID', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'claude-reap-'));
+    const kill = vi.fn(() => ({ status: 'terminated' }));
+    const cmdLine = 'D:\\Tools\\claude.exe --print';
+    const owner = process.pid;
+    const pidDescriptor = Object.getOwnPropertyDescriptor(process, 'pid')!;
+    try {
+      const { reapHistoricalClaudeOrphans } = await importReaper({
+        platform: 'win32', nativePinnedKill: kill,
+        nativeScanner: () => [501, 502, 503, 504].map(pid => ({ pid, ppid: owner, cmdLine })),
+      });
+      const probe = await import('../utils/win32NativeProbe.js');
+      const read = vi.spyOn(probe, 'readWin32ProcessIdentityNative');
+      const identity = {
+        status: 'ok' as const, creationTimeTicks: '123', executablePath: 'D:\\Tools\\claude.exe',
+        commandLine: cmdLine,
+      };
+      read.mockReturnValue(identity);
+      vi.spyOn(await import('../userDataPath.js'), 'userDataPath').mockImplementation(name => path.join(dir, name));
+      const { registerAgentProcess } = await import('../process-monitor/codex-process-registry.js');
+      registerAgentProcess(501, 'claude', 'task-host');
+      registerAgentProcess(502, 'claude', 'task-host');
+      registerAgentProcess(504, 'claude', 'task-host')();
+      read.mockImplementation(pid => pid === 502 ? { ...identity, creationTimeTicks: '456' } : identity);
+      Object.defineProperty(process, 'pid', { value: owner + 10000 });
+      vi.spyOn(process, 'kill').mockImplementation(() => { throw Object.assign(new Error(), { code: 'ESRCH' }); });
+      expect((await reapHistoricalClaudeOrphans()).killedHistoricalOrphans).toBe(1);
+      expect(kill).toHaveBeenCalledTimes(1);
+      expect(kill).toHaveBeenCalledWith(501, expect.objectContaining({ start: '123' }));
+    } finally {
+      Object.defineProperty(process, 'pid', pidDescriptor);
+      vi.doUnmock('../utils/win32NativeProbe.js');
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     [
       'win32',
@@ -411,6 +664,7 @@ describe('Windows native koffi scanner', () => {
     vi.restoreAllMocks();
     vi.doUnmock('../logger');
     vi.doUnmock('node:child_process');
+    vi.doUnmock('../utils/win32NativeProbe.js');
     restorePlatform();
     logger.debug.mockReset();
     logger.info.mockReset();
@@ -728,4 +982,294 @@ describe('Windows native koffi scanner', () => {
       expect(execFileSync).not.toHaveBeenCalledWith('powershell.exe', expect.anything(), expect.anything());
     });
   }
+});
+
+describe('killPinnedWindowsProcessTree', () => {
+  const validIdentity = {
+    start: '639000000000000000',
+    executable: 'C:\\Program Files\\nodejs\\node.exe',
+    commandHash: 'a'.repeat(64),
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.doUnmock('../logger');
+    vi.doUnmock('node:child_process');
+    vi.doUnmock('../utils/win32NativeProbe.js');
+    restorePlatform();
+    logger.debug.mockReset();
+    logger.info.mockReset();
+    logger.warn.mockReset();
+  });
+
+  it('uses native pinned termination without invoking PowerShell for definitive outcomes', async () => {
+    const mod = await import('../claude-orphan-reaper');
+    const execPowerShell = vi.fn();
+
+    expect(
+      mod.killPinnedWindowsProcessTree(4321, validIdentity, {
+        nativeKill: () => ({ status: 'terminated' }),
+        execPowerShell: execPowerShell as never,
+      }),
+    ).toEqual({ status: 'terminated', via: 'native' });
+
+    expect(
+      mod.killPinnedWindowsProcessTree(4321, validIdentity, {
+        nativeKill: () => ({ status: 'identity-mismatch' }),
+        execPowerShell: execPowerShell as never,
+      }),
+    ).toEqual({ status: 'identity-mismatch', via: 'native' });
+
+    expect(
+      mod.killPinnedWindowsProcessTree(4321, validIdentity, {
+        nativeKill: () => ({ status: 'not-found' }),
+        execPowerShell: execPowerShell as never,
+      }),
+    ).toEqual({ status: 'not-found', via: 'native' });
+
+    expect(
+      mod.killPinnedWindowsProcessTree(4321, validIdentity, {
+        nativeKill: () => ({ status: 'timeout', reason: 'wait-for-exit-timeout-1000ms' }),
+        execPowerShell: execPowerShell as never,
+      }),
+    ).toEqual({ status: 'timeout', via: 'native', reason: 'wait-for-exit-timeout-1000ms' });
+
+    expect(
+      mod.killPinnedWindowsProcessTree(4321, validIdentity, {
+        nativeKill: () => ({ status: 'failed', reason: 'terminate-process-failed-5' }),
+        execPowerShell: execPowerShell as never,
+      }),
+    ).toEqual({ status: 'failed', via: 'native', reason: 'terminate-process-failed-5' });
+
+    expect(execPowerShell).not.toHaveBeenCalled();
+  });
+
+  it('falls back to PowerShell only on native fallback or throw and separates timeout from identity mismatch', async () => {
+    const mod = await import('../claude-orphan-reaper');
+
+    const okExec = vi.fn(() => Buffer.alloc(0));
+    expect(
+      mod.killPinnedWindowsProcessTree(4321, validIdentity, {
+        nativeKill: () => ({ status: 'fallback', reason: 'open-process-access-denied' }),
+        execPowerShell: okExec as never,
+      }),
+    ).toEqual({ status: 'terminated', via: 'powershell' });
+    expect(okExec).toHaveBeenCalledTimes(1);
+
+    const timeoutExec = vi.fn(() => {
+      throw Object.assign(new Error('ETIMEDOUT'), { code: 'ETIMEDOUT', killed: true, status: null });
+    });
+    const timeoutResult = mod.killPinnedWindowsProcessTree(4321, validIdentity, {
+      nativeKill: () => {
+        throw new Error('koffi crash');
+      },
+      execPowerShell: timeoutExec as never,
+    });
+    expect(timeoutResult.status).toBe('timeout');
+    expect(timeoutResult.via).toBe('powershell');
+
+    const taskkillTimeoutExec = vi.fn(() => {
+      throw Object.assign(new Error('exit 44'), { status: mod.WINDOWS_PINNED_KILL_TIMEOUT_EXIT_CODE });
+    });
+    expect(
+      mod.killPinnedWindowsProcessTree(4321, validIdentity, {
+        nativeKill: () => ({ status: 'fallback', reason: 'native-win32-unavailable' }),
+        execPowerShell: taskkillTimeoutExec as never,
+      }),
+    ).toEqual({ status: 'timeout', via: 'powershell', reason: 'taskkill-wait-timeout' });
+
+    const mismatchExec = vi.fn(() => {
+      throw Object.assign(new Error('exit 42'), {
+        status: mod.WINDOWS_PINNED_KILL_IDENTITY_MISMATCH_EXIT_CODE,
+      });
+    });
+    expect(
+      mod.killPinnedWindowsProcessTree(4321, validIdentity, {
+        nativeKill: () => ({ status: 'fallback', reason: 'native-win32-unavailable' }),
+        execPowerShell: mismatchExec as never,
+      }),
+    ).toEqual({ status: 'identity-mismatch', via: 'powershell' });
+
+    const missingExec = vi.fn(() => {
+      throw Object.assign(new Error('exit 43'), {
+        status: mod.WINDOWS_PINNED_KILL_NOT_FOUND_EXIT_CODE,
+      });
+    });
+    expect(
+      mod.killPinnedWindowsProcessTree(4321, validIdentity, {
+        nativeKill: () => ({ status: 'fallback', reason: 'native-win32-unavailable' }),
+        execPowerShell: missingExec as never,
+      }),
+    ).toEqual({ status: 'not-found', via: 'powershell' });
+
+    const failedExec = vi.fn(() => {
+      throw Object.assign(new Error('exit 45'), {
+        status: mod.WINDOWS_PINNED_KILL_FAILED_EXIT_CODE,
+      });
+    });
+    const failedResult = mod.killPinnedWindowsProcessTree(4321, validIdentity, {
+      nativeKill: () => ({ status: 'fallback', reason: 'native-win32-unavailable' }),
+      execPowerShell: failedExec as never,
+    });
+    expect(failedResult.status).toBe('failed');
+    expect(failedResult.via).toBe('powershell');
+  });
+
+  it('rejects malformed PID or identity without invoking native or PowerShell', async () => {
+    const mod = await import('../claude-orphan-reaper');
+    const nativeKill = vi.fn();
+    const execPowerShell = vi.fn();
+
+    expect(
+      mod.killPinnedWindowsProcessTree(0, validIdentity, {
+        nativeKill: nativeKill as never,
+        execPowerShell: execPowerShell as never,
+      }),
+    ).toEqual({ status: 'failed', via: 'native', reason: 'invalid-process-identity' });
+
+    expect(
+      mod.killPinnedWindowsProcessTree(4321, { ...validIdentity, start: 'not-ticks' }, {
+        nativeKill: nativeKill as never,
+        execPowerShell: execPowerShell as never,
+      }),
+    ).toEqual({ status: 'failed', via: 'native', reason: 'invalid-process-identity' });
+
+    expect(nativeKill).not.toHaveBeenCalled();
+    expect(execPowerShell).not.toHaveBeenCalled();
+  });
+
+  it('killProcessTree logs warn on native fallback degradation and timeout, but stays quiet on native identity mismatch', async () => {
+    const execFileSync = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        throw Object.assign(new Error('ETIMEDOUT'), { code: 'ETIMEDOUT', killed: true, status: null });
+      })
+      .mockImplementationOnce(() => {
+        throw Object.assign(new Error('mismatch'), { status: 42 });
+      });
+    const nativePinnedKill = vi
+      .fn()
+      .mockReturnValueOnce({ status: 'identity-mismatch' })
+      .mockReturnValueOnce({ status: 'fallback', reason: 'open-process-access-denied' })
+      .mockReturnValueOnce({ status: 'fallback', reason: 'open-process-access-denied' });
+    const { killProcessTree } = await importReaper({
+      platform: 'win32',
+      execFileSync,
+      nativePinnedKill,
+    });
+
+    expect(killProcessTree(4321, new Map(), validIdentity)).toBe(false);
+    expect(logger.warn).not.toHaveBeenCalled();
+
+    expect(killProcessTree(4321, new Map(), validIdentity)).toBe(false);
+    expect(logger.warn).toHaveBeenCalledWith(
+      'native pinned windows kill unavailable; falling back to powershell',
+      expect.objectContaining({ pid: 4321, reason: 'open-process-access-denied' }),
+    );
+    expect(logger.warn).toHaveBeenCalledWith(
+      'pinned windows process tree termination failed',
+      expect.objectContaining({ pid: 4321, status: 'timeout', via: 'powershell' }),
+    );
+
+    logger.warn.mockClear();
+    expect(killProcessTree(4321, new Map(), validIdentity)).toBe(false);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledWith(
+      'native pinned windows kill unavailable; falling back to powershell',
+      expect.objectContaining({ pid: 4321, reason: 'open-process-access-denied' }),
+    );
+  });
+
+  it('redacts Windows user paths before logging fallback warnings or returning PowerShell error reasons', async () => {
+    const execFileSync = vi.fn(() => {
+      throw Object.assign(
+        new Error("Command failed: C:\\Users\\O'Brien (Corp)\\AppData\\Local\\Cindy\\powershell.exe"),
+        { code: 'ENOENT' },
+      );
+    });
+    const nativePinnedKill = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        throw Object.assign(
+          new Error(
+            [
+              "Cannot find module 'koffi'",
+              'Require stack:',
+              "- C:\\Users\\O'Brien\\AppData\\Local\\Cindy\\win32NativeProbe.js",
+              "- \\\\fileserver\\Team Share\\O'Brien (Corp)\\koffi.node",
+            ].join('\n'),
+          ),
+          { code: 'MODULE_NOT_FOUND' },
+        );
+      })
+      .mockReturnValueOnce({
+        status: 'fallback',
+        reason: "load failed at C:\\Users\\Alice Smith <- C:\\Users\\O'Brien (Corp) <- \\\\fileserver\\Team Share",
+      });
+    const { killPinnedWindowsProcessTree } = await importReaper({
+      platform: 'win32',
+      execFileSync,
+      nativePinnedKill,
+    });
+
+    const result = killPinnedWindowsProcessTree(4321, validIdentity);
+    expect(result.status).toBe('failed');
+    if (result.status !== 'failed') return;
+    expect(result.reason).toContain('...\\powershell.exe');
+    expect(result.reason).toContain('ENOENT');
+    expect(result.reason).not.toContain('Brien');
+    expect(result.reason).not.toContain('Corp');
+    expect(result.reason).not.toContain('AppData');
+
+    expect(logger.warn).toHaveBeenCalledWith(
+      'native pinned windows kill unavailable; falling back to powershell',
+      expect.objectContaining({
+        pid: 4321,
+        reason: expect.stringContaining('...\\win32NativeProbe.js'),
+      }),
+    );
+    const loggedReason = String((logger.warn.mock.calls[0]?.[1] as { reason?: string })?.reason ?? '');
+    expect(loggedReason).toContain('MODULE_NOT_FOUND');
+    expect(loggedReason).toContain('...\\koffi.node');
+    expect(loggedReason).not.toContain('Brien');
+    expect(loggedReason).not.toContain('Corp');
+    expect(loggedReason).not.toContain('AppData');
+    expect(loggedReason).not.toContain('fileserver');
+    expect(loggedReason).not.toContain('Team Share');
+
+    logger.warn.mockClear();
+    killPinnedWindowsProcessTree(4321, validIdentity);
+    const secondLoggedReason = String((logger.warn.mock.calls[0]?.[1] as { reason?: string })?.reason ?? '');
+    expect(secondLoggedReason).toBe(
+      'load failed at <redacted-path> <- <redacted-path> <- <redacted-path>',
+    );
+  });
+
+  it('killPinnedWindowsProcessTreeAsync maps async execFile numeric exit codes to structured outcomes', async () => {
+    const cases = [
+      [42, { status: 'identity-mismatch', via: 'powershell' }],
+      [43, { status: 'not-found', via: 'powershell' }],
+      [44, { status: 'timeout', via: 'powershell', reason: 'taskkill-wait-timeout' }],
+    ] as const;
+    for (const [exitCode, expected] of cases) {
+      const execFile = vi.fn((...args: unknown[]) => {
+        const callback = args[3] as (error: unknown) => void;
+        callback(
+          Object.assign(new Error(`Command failed: exit ${exitCode}`), {
+            code: exitCode,
+            killed: false,
+            signal: null,
+          }),
+        );
+      });
+      const { killPinnedWindowsProcessTreeAsync } = await importReaper({
+        platform: 'win32',
+        execFile,
+        nativePinnedKill: () => ({ status: 'fallback', reason: 'open-process-access-denied' }),
+      });
+
+      await expect(killPinnedWindowsProcessTreeAsync(4321, validIdentity)).resolves.toEqual(expected);
+      expect(execFile).toHaveBeenCalledTimes(1);
+    }
+  });
 });

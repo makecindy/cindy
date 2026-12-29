@@ -6,12 +6,13 @@ import type { RemoteSession } from './types';
 
 export interface SessionDrawerRouteTarget {
   taskListEntry?: 'sidebar';
-  sessionEntry?: 'taskList';
+  sessionEntry?: 'taskList' | 'drillDown';
   deviceId: string;
   deviceIdSource?: 'mcp-app';
   deviceName: string;
   sessionId: string;
   focusClientId?: string;
+  focusComposerRequestKey?: string;
   companionSettings?: 'capabilities';
   offlineWatchGeneration?: string;
   resourceCollectionId?: string;
@@ -47,6 +48,19 @@ export function switchDrawerSessionInPlace(
   });
 }
 
+export function switchSideChatInPlace(
+  navigation: SessionRouteParamsNavigation,
+  current: { sessionEntry?: unknown; taskListEntry?: unknown } | undefined,
+  target: Pick<SessionDrawerRouteTarget, 'deviceId' | 'deviceName' | 'sessionId' | 'focusComposerRequestKey'>,
+): void {
+  navigation.replaceParams({
+    ...target,
+    ...(current?.sessionEntry === 'drillDown' || current?.sessionEntry === 'taskList'
+      ? { sessionEntry: current.sessionEntry } : {}),
+    ...(current?.taskListEntry === 'sidebar' ? { taskListEntry: 'sidebar' as const } : {}),
+  });
+}
+
 export function taskListSessionTarget(
   item: RemoteSessionListItem,
   findDevice: (sessionId: string) => string | null | undefined,
@@ -67,7 +81,7 @@ export function taskListSessionTarget(
 
 export function pushSessionDrillDown(
   router: Pick<ReturnType<typeof useRouter>, 'push'>,
-  params: SessionDrawerRouteTarget & { focusRequestKey?: string; focusComposerRequestKey?: string },
+  params: SessionDrawerRouteTarget & { focusRequestKey?: string },
 ): void {
   router.push({
     pathname: '/sessions/[sessionId]',

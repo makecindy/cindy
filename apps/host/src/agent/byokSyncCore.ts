@@ -1,4 +1,10 @@
-import type { ByokProvider, ProviderView } from '@cindy/model-providers';
+import {
+  BYOK_MEDIA_PASSTHROUGH_CAPABILITY,
+  BYOK_PLUGIN_ENGINES_CAPABILITY,
+  BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY,
+  type ByokProvider,
+  type ProviderView,
+} from '@cindy/model-providers';
 import type { ByokCache } from '../../../desktop/src/main/model-access/byokCache.js';
 import {
   createByokSync,
@@ -10,10 +16,16 @@ import {
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import type { ByokStatus } from '../../../desktop/src/shared/modelAccess.js';
-import { createByokProjection } from './byok-projection.js';
+import { createByokProjection, type HostByokMediaDirectory } from './byok-projection.js';
 import { holdError, type ProfileHold } from './profile-hold.js';
 
 export type HostByokProfileMode = 'shared' | 'exclusive';
+
+export const HOST_BYOK_DIRECTORY_CAPABILITIES = [
+  BYOK_PLUGIN_ENGINES_CAPABILITY,
+  BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY,
+  BYOK_MEDIA_PASSTHROUGH_CAPABILITY,
+] as const;
 
 export interface HostByokSnapshotSource {
   readSnapshot(key: string): Promise<string | null>;
@@ -44,9 +56,10 @@ function projectDisplayViews(
   connections: readonly ByokConnection[],
 ): ProviderView[] {
   const ready = new Set(connections.map((entry) => entry.provider.id));
-  return directory.map(({ id, name }) => ({
+  return directory.map(({ id, name, mediaModels }) => ({
     id,
     name,
+    ...(mediaModels?.length ? { byokMediaModels: mediaModels } : {}),
     connected: ready.has(id),
     source: 'organization',
     auth: { method: 'managed' },
@@ -84,7 +97,16 @@ export function createHostByokCoordinator(options: HostByokCoordinatorOptions) {
       getDisplayProviders(onUnavailable?: () => void) {
         return projection.getDisplayProviders(onUnavailable);
       },
-      async sync(_signal?: AbortSignal): Promise<boolean> {
+      readMedia(): HostByokMediaDirectory | null {
+        return closed ? null : projection.peekMedia();
+      },
+      awaitMedia(): Promise<HostByokMediaDirectory | null> {
+        return closed ? Promise.resolve(null) : projection.readMedia();
+      },
+      refreshMedia(): Promise<void> {
+        return closed ? Promise.resolve() : projection.refreshMedia();
+      },
+      async sync(_signal?: AbortSignal, _minimumIntervalMs = 0): Promise<boolean> {
         if (closed) throwIpcError('OWNER_CHANGED', 'Active account unavailable');
         const hold = heldReason();
         if (hold !== null) throw holdError(hold);
@@ -108,6 +130,7 @@ export function createHostByokCoordinator(options: HostByokCoordinatorOptions) {
   let scope: string | null = null;
   let closed = false;
   let providers: ProviderView[] = [];
+  let media: HostByokMediaDirectory | null = null;
   let activeFence: ByokOperationFence | null = null;
 
   const captureFence = (): ByokOperationFence => {
@@ -127,6 +150,7 @@ export function createHostByokCoordinator(options: HostByokCoordinatorOptions) {
   };
 
   const syncEngine = createByokSync({
+    capabilities: HOST_BYOK_DIRECTORY_CAPABILITIES,
     cache: executor.cache,
     onDirectoryAccepted: () => {
       if (closed || isHeld() || activeFence?.isCurrent() === false) return;
@@ -138,9 +162,13 @@ export function createHostByokCoordinator(options: HostByokCoordinatorOptions) {
     },
     captureOperationFence: captureFence,
     fetch: executor.fetch,
-    replace: (owner, connections, directory = connections.map((entry) => entry.provider), live, authoritative) => {
-      executor.replace?.(owner, connections, directory, live, authoritative);
+    replace: (owner, connections, directory = connections.map((entry) => entry.provider), live, authoritative, paused) => {
+      executor.replace?.(owner, connections, directory, live, authoritative, paused);
       providers = !closed && owner ? projectDisplayViews(directory, connections) : [];
+      const mediaConnections = connections.filter((entry) => entry.provider.mediaModels?.length);
+      media = !closed && owner && mediaConnections.length
+        ? { organizationId: owner.organizationId, connections: mediaConnections }
+        : null;
     },
   });
 
@@ -157,6 +185,7 @@ export function createHostByokCoordinator(options: HostByokCoordinatorOptions) {
       identity = {};
       activeFence = null;
       providers = [];
+      media = null;
       const owner: ByokOwner | null =
         next && cacheScope && orgId
           ? { scope: next, cacheScope, organizationId: orgId }
@@ -169,11 +198,21 @@ export function createHostByokCoordinator(options: HostByokCoordinatorOptions) {
     async getDisplayProviders(_onUnavailable?: () => void): Promise<ProviderView[]> {
       return structuredClone(providers);
     },
-    async sync(signal?: AbortSignal): Promise<boolean> {
+    readMedia(): HostByokMediaDirectory | null {
+      return closed ? null : media;
+    },
+    awaitMedia(): Promise<HostByokMediaDirectory | null> {
+      return Promise.resolve(closed ? null : media);
+    },
+    async refreshMedia(): Promise<void> {
+      if (closed || isHeld()) return;
+      await syncEngine.sync(0).catch(() => false);
+    },
+    async sync(signal?: AbortSignal, minimumIntervalMs = 0): Promise<boolean> {
       if (closed) throwIpcError('OWNER_CHANGED', 'Active account unavailable');
       const hold = heldReason();
       if (hold !== null) throw holdError(hold);
-      const confirmed = await syncEngine.sync(0, signal);
+      const confirmed = await syncEngine.sync(minimumIntervalMs, signal);
       if (closed) throwIpcError('OWNER_CHANGED', 'Active account unavailable');
       return confirmed;
     },
@@ -189,6 +228,7 @@ export function createHostByokCoordinator(options: HostByokCoordinatorOptions) {
       scope = null;
       activeFence = null;
       providers = [];
+      media = null;
       syncEngine.cancel(false);
       syncEngine.setOwner(null);
     },

@@ -146,31 +146,33 @@ export function mergeModelMetadata(
   ...layers: (ModelMetadata | undefined)[]
 ): ModelMetadata {
   const result: ModelMetadata = {};
-  for (const layer of layers) {
-    if (layer === undefined) continue;
-    const fields = pickModelMetadata(layer);
-    Object.assign(result, fields);
-    for (const [flagKey, modality] of MODALITY_FLAG_FIELDS) {
-      const flag = fields[flagKey];
-      if (flag !== undefined && fields.modalities === undefined && result.modalities) {
-        const hasModality = result.modalities.input.includes(modality);
-        if (flag === false && hasModality) {
-          result.modalities = {
-            ...result.modalities,
-            input: result.modalities.input.filter((item) => item !== modality),
-          };
-        } else if (flag === true && !hasModality) {
-          result.modalities = {
-            ...result.modalities,
-            input: [...result.modalities.input, modality],
-          };
-        }
-      } else if (fields.modalities !== undefined && flag === undefined && result[flagKey] !== undefined) {
-        result[flagKey] = fields.modalities.input.includes(modality);
+  for (const layer of layers) mergeModelMetadataLayer(result, layer);
+  return result;
+}
+
+export function mergeModelMetadataLayer(result: ModelMetadata, layer: ModelMetadata | undefined): void {
+  if (layer === undefined) return;
+  const fields = pickModelMetadata(layer);
+  Object.assign(result, fields);
+  for (const [flagKey, modality] of MODALITY_FLAG_FIELDS) {
+    const flag = fields[flagKey];
+    if (flag !== undefined && fields.modalities === undefined && result.modalities) {
+      const hasModality = result.modalities.input.includes(modality);
+      if (flag === false && hasModality) {
+        result.modalities = {
+          ...result.modalities,
+          input: result.modalities.input.filter((item) => item !== modality),
+        };
+      } else if (flag === true && !hasModality) {
+        result.modalities = {
+          ...result.modalities,
+          input: [...result.modalities.input, modality],
+        };
       }
+    } else if (fields.modalities !== undefined && flag === undefined && result[flagKey] !== undefined) {
+      result[flagKey] = fields.modalities.input.includes(modality);
     }
   }
-  return result;
 }
 export function findBaseModel(
   registry: ModelRegistry | undefined,
@@ -237,6 +239,9 @@ export function resolveModelMetadata(
           .map((route) => ({ entry, route })),
       ) ?? [],
   )[0];
+  const catalogDefaults = matched && registry
+    ? registryEntryDefaults(registry, matched.entry, matched.route, agent)
+    : findBaseModel(registry, modelId)?.defaults;
   const defaults =
     matched && registry
       ? registryEntryDefaults(
@@ -247,7 +252,7 @@ export function resolveModelMetadata(
           providerDefaults,
         )
       : mergeModelMetadata(
-          findBaseModel(registry, modelId)?.defaults,
+          catalogDefaults,
           providerDefaults,
         );
   const familyDefaults = generationDefaults ?? mergeModelMetadata(
@@ -261,7 +266,14 @@ export function resolveModelMetadata(
       .map(({ entry, route }) => generationCapabilities(registryEntryDefaults(registry!, entry, route, agent))),
   );
   const inheritedLiveWindow = live?.[inheritedContextWindow] === true;
-  const currentLive = inheritedLiveWindow ? { ...live, contextWindow: undefined } : live;
+  const useCatalogEfforts = !!catalogDefaults?.efforts?.length &&
+    live?.reasoningOffEffort === "none" && live.efforts?.length === 0 &&
+    live.supportsReasoning === undefined;
+  const currentLive = inheritedLiveWindow || useCatalogEfforts ? {
+    ...live,
+    ...(inheritedLiveWindow ? { contextWindow: undefined } : {}),
+    ...(useCatalogEfforts ? { efforts: undefined, defaultEffort: undefined, reasoningOffEffort: undefined } : {}),
+  } : live;
   const result: ResolvedModelMetadata = mergeModelMetadata(
     familyDefaults,
     inheritedLiveWindow ? { contextWindow: live?.contextWindow } : undefined,
@@ -551,7 +563,7 @@ export function mergeDiscoveredRuntimeModels(
         ...(hideNew ? { defaultEnabled: false } : {}),
       });
     else {
-      const { discoveredCost: _staleCost, ...existingModel } = models[index];
+      const { discoveredCost: _staleCost, missingUpstream: _missing, ...existingModel } = models[index];
       models[index] = {
         ...existingModel,
         ...accountCapabilities,

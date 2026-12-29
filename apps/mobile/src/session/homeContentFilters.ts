@@ -2,7 +2,12 @@ import { isSharedTaskPeer } from '@cindy/device-link';
 import { matchesPluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 import { mobileHomeSessionProjectKey } from '@cindy/maker-shared/mobile-home';
 import { getSessionListActivityAt, isSessionRightStatusWaitingOrError } from '@cindy/maker-shared/session-activity';
-import { groupAutomationListItems, isAutomationHiddenSidebarSession, isImSidebarSession } from '@cindy/maker-shared/session-list';
+import {
+  groupAutomationListItems,
+  isAutomationHiddenSidebarSession,
+  isGroupChatSidebarSession,
+  isImSidebarSession,
+} from '@cindy/maker-shared/session-list';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import {
   DAY_MS,
@@ -52,7 +57,10 @@ export function createHomeTaskContentPredicate(filters: HomeContentFilters, nowM
     const { session, lastActivityAt } = row;
     if (filters.hideAutomations && isAutomationHiddenSidebarSession(session)) return false;
     if (filters.hideIm && isImSidebarSession(session)) return false;
-    if (filters.hideTaskCreated && isTaskCreatedSession(session) && !isTaskCreatedRowWaitingOrError(row)) return false;
+    if (filters.hideTaskCreated && isTaskCreatedSession(session)
+      && !isTaskCreatedRowWaitingOrError(row) && !filters.wasWaitingBeforeOffline?.(session.id)) return false;
+    if (filters.hideGroupChat && !isSharedTaskPeer(session.deviceLinkDeviceId)
+      && (isGroupChatSidebarSession(session) || isGroupAssistant?.())) return false;
     if (filters.teammates === 'none') {
       if (!isSharedTaskPeer(session.deviceLinkDeviceId)
         && (teammateKey() || session.createdBySession?.groupId || isGroupAssistant?.())) return false;
@@ -72,6 +80,7 @@ export function createHomeContentFilter(
     !filters.hideAutomations
     && !filters.hideIm
     && !filters.hideTaskCreated
+    && !filters.hideGroupChat
     && (filters.vendor === 'all' || filters.vendor.length === 0)
     && filters.lastActivity === 'all'
     && (!filters.teammates || filters.teammates === 'all')

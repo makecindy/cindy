@@ -62,6 +62,7 @@ export class AskpassHost {
   private preparing: Promise<void> | null = null;
   private lifecycleGeneration = 0;
   private exitCleanupRegistered = false;
+  private readonly pendingCleanupDirs = new Set<string>();
   private readonly key = randomBytes(32);
   private readonly routes = new Map<string, string>();
   private readonly probe: ProcessProbe;
@@ -69,12 +70,17 @@ export class AskpassHost {
   private readonly platform: NodeJS.Platform;
   private readonly onProcessExit = () => {
     this.exitCleanupRegistered = false;
-    const dir = this.dir;
-    this.dir = null;
-    if (!dir) return;
-    try {
-      rmSync(dir, { recursive: true, force: true });
-    } catch {
+    const dirs = new Set(this.pendingCleanupDirs);
+    this.pendingCleanupDirs.clear();
+    if (this.dir) {
+      dirs.add(this.dir);
+      this.dir = null;
+    }
+    for (const dir of dirs) {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+      }
     }
   };
 
@@ -124,28 +130,51 @@ export class AskpassHost {
     return out;
   }
 
-  async close(): Promise<void> {
-    this.lifecycleGeneration += 1;
-    if (this.exitCleanupRegistered) {
+  private syncExitCleanup(): void {
+    const needed = this.dir !== null || this.pendingCleanupDirs.size > 0;
+    if (needed && !this.exitCleanupRegistered) {
+      this.exitCleanupRegistered = true;
+      process.once('exit', this.onProcessExit);
+    } else if (!needed && this.exitCleanupRegistered) {
       process.removeListener('exit', this.onProcessExit);
       this.exitCleanupRegistered = false;
     }
+  }
+
+  private async teardownCurrent(): Promise<void> {
     const server = this.server;
     this.server = null;
     const dir = this.dir;
     this.dir = null;
-    if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
-    if (dir) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    if (dir) this.pendingCleanupDirs.add(dir);
+    this.syncExitCleanup();
+    if (server) {
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+    if (dir) {
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      this.pendingCleanupDirs.delete(dir);
+    }
+    this.syncExitCleanup();
+  }
+
+  async close(): Promise<void> {
+    this.lifecycleGeneration += 1;
+    await this.teardownCurrent();
   }
 
   private async doPrepare(): Promise<void> {
-    if (this.dir && this.server?.listening) {
-      const alive = await stat(this.socketPath!).then((s) => s.isSocket(), () => false)
-        && await stat(this.helperPath!).then((s) => s.isFile(), () => false);
-      if (alive) return;
-      await this.close();
-    }
     const generation = this.lifecycleGeneration;
+    if (this.dir && this.server?.listening) {
+      const socketPath = this.socketPath!;
+      const helperPath = this.helperPath!;
+      const alive = await stat(socketPath).then((s) => s.isSocket(), () => false)
+        && await stat(helperPath).then((s) => s.isFile(), () => false);
+      if (alive || this.lifecycleGeneration !== generation) return;
+      await this.teardownCurrent();
+      if (this.lifecycleGeneration !== generation) return;
+    }
     const dir = await mkdtemp(path.join(this.deps.tmpRoot ?? os.tmpdir(), 'cindy-ih-'));
     let server: http.Server | null = null;
     try {
@@ -166,20 +195,23 @@ export class AskpassHost {
       });
       await chmod(socket, 0o600).catch(() => undefined);
       if (this.lifecycleGeneration !== generation) {
+        listeningServer.closeAllConnections?.();
         await new Promise<void>((resolve) => listeningServer.close(() => resolve()));
         await rm(dir, { recursive: true, force: true }).catch(() => undefined);
         return;
       }
       this.dir = dir;
       this.server = listeningServer;
-      if (!this.exitCleanupRegistered) {
-        this.exitCleanupRegistered = true;
-        process.once('exit', this.onProcessExit);
-      }
+      this.syncExitCleanup();
     } catch (error) {
       if (server) {
         await new Promise<void>((resolve) => {
-          try { server!.close(() => resolve()); } catch { resolve(); }
+          try {
+            server!.closeAllConnections?.();
+            server!.close(() => resolve());
+          } catch {
+            resolve();
+          }
         });
       }
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);

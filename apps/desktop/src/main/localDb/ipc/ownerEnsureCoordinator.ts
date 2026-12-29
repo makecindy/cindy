@@ -23,7 +23,7 @@ interface OwnerEnsureCoordinatorDeps {
     recovery?: DataOwnerPushStamp,
     request?: OwnerEnsureRequest,
   ): void | OwnerEnsureBlock | Promise<void | OwnerEnsureBlock>;
-  ensureReady(ownerId: string): Promise<OwnerEnsureResult>;
+  ensureReady(ownerId: string, isCurrent: () => boolean): Promise<OwnerEnsureResult>;
   onReady?(ownerId: string): void | Promise<void>;
   onReadyError?(ownerId: string, error: unknown): void;
   getCorruptionError?(ownerId: string): Error | null;
@@ -64,7 +64,7 @@ export function createOwnerEnsureCoordinator(deps: OwnerEnsureCoordinatorDeps) {
       if (!isCurrent()) return staleResult();
       if (blocked) return blocked;
 
-      const result = await deps.ensureReady(ownerId);
+      const result = await deps.ensureReady(ownerId, isCurrent);
       if (!isCurrent()) {
         await deps.discardReadyOwner(ownerId);
         return staleResult();

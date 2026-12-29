@@ -39,6 +39,19 @@ export function fingerprintImDefaultSettings(raw: ImDefaultSettings): string {
   ]);
 }
 
+export function defaultFingerprintUsesModelGroup(fp: string, modelGroupId: string): boolean {
+  const start = fp.indexOf('[');
+  if (start < 0) return false;
+  let value: unknown;
+  try {
+    value = JSON.parse(fp.slice(start));
+  } catch {
+    return false;
+  }
+  return Array.isArray(value) && value.some((item) => typeof item === 'string'
+    && (item === modelGroupId || defaultFingerprintUsesModelGroup(item, modelGroupId)));
+}
+
 function parseRoute(value: unknown): ImDefaultRoute | null {
   if (!value || typeof value !== 'object') return null;
   const r = value as Record<string, unknown>;
@@ -161,14 +174,15 @@ export function decideImDefaultRoute(input: {
   targetFp: string;
   pendingIntent?: ImDefaultRoute;
   pendingRev?: number;
+  movedByModelGroup?: boolean;
   normalizeProvider?: (route: ImDefaultRoute) => string | null;
 }): ImDefaultRouteDecision {
   const same = (a: ImDefaultRoute, b: ImDefaultRoute) =>
     sameImDefaultRoute(a, b, input.normalizeProvider);
   const { record, current, target, pendingIntent } = input;
   if (record.manual) return { kind: 'manual' };
-  const followingNow =
-    same(current, record.route) || (!!record.pendingRoute && same(current, record.pendingRoute));
+  const followingNow = input.movedByModelGroup === true
+    || same(current, record.route) || (!!record.pendingRoute && same(current, record.pendingRoute));
   if (pendingIntent) {
     const ours = recordClaimsPendingIntent(record, pendingIntent, input.pendingRev, input.normalizeProvider);
     if (!ours) {

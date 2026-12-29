@@ -22,6 +22,7 @@ export const REMOTE_VIEWER = {
   LOCALE: 'remote-desktop-viewer:locale',
   FULLSCREEN: 'remote-desktop-viewer:fullscreen',
   RESIZE: 'remote-desktop-viewer:resize',
+  FLOATING: 'remote-desktop-viewer:floating',
   INPUT_FOCUS: 'remote-desktop-viewer:input-focus',
   PREFERENCES: 'remote-desktop-viewer:preferences',
   SAFETY: 'remote-desktop-viewer:safety',
@@ -30,6 +31,8 @@ export const REMOTE_VIEWER = {
   RESOLUTION: 'remote-desktop-viewer:resolution',
   CHANNEL_REQUEST: 'remote-desktop-viewer:channel-request',
   CHANNEL_REPLY: 'remote-desktop-viewer:channel-reply',
+  ACTIVE_TARGETS: 'remote-desktop-viewer:active-targets',
+  ACTIVE_TARGETS_CHANGED: 'remote-desktop-viewer:active-targets-changed',
   SYSTEM_KEY: 'remote-desktop-viewer:system-key',
   SHORTCUT_PERMISSION: 'remote-desktop-viewer:shortcut-permission',
 } as const;
@@ -220,7 +223,15 @@ export interface RemoteViewerCredentialState {
   biometricAvailable: boolean;
   biometricVerification: boolean;
 }
+export const FLOATING_VIEWER_BAR_HEIGHT = 34;
+export type FloatingViewerCommand =
+  | { kind: 'enter'; aspect: number }
+  | { kind: 'leave' }
+  | { kind: 'opacity'; percent: number }
+  | { kind: 'ignoreMouse'; enabled: boolean };
+
 export interface RemoteDesktopViewerApi {
+  floating?(generation: number, command: FloatingViewerCommand): Promise<void>;
   state(): Promise<RemoteViewerState>;
   request(
     generation: number,

@@ -13,6 +13,12 @@ const SENSITIVE_FIELD_NAMES =
   'secret[_-]?access[_-]?key|refresh[_-]?token|access[_-]?token|id[_-]?token|client[_-]?secret|' +
   'private[_-]?key|credential|credentials|authorization|cookie|session[_-]?key';
 
+const PREFIXED_SENSITIVE_FIELD = `(?<![\\w-])([\\w-]*(?:${SENSITIVE_FIELD_NAMES}))`;
+
+const EXACT_SENSITIVE_FIELD = new RegExp(`(?:^|-)(?:${SENSITIVE_FIELD_NAMES})$`, 'i');
+
+const PRESENCE_VALUE = /^(?:true|false|null|undefined)$/i;
+
 const AUTH_HEADER_NAMES = 'authorization|proxy-authorization|cookie|set-cookie|x-api-key';
 
 const AUTH_SCHEMES = 'Bearer|Basic|Digest|Negotiate|NTLM|Token|Bot|ApiKey|AWS4-HMAC-SHA256';
@@ -27,7 +33,7 @@ const RULES: readonly RedactRule[] = [
     name: 'sensitive-field-quoted-key',
     pattern: new RegExp(
       `((\\\\?['"\`])[\\w-]*(?:${SENSITIVE_FIELD_NAMES})\\2\\s*[:=]\\s*)` +
-        `(?:(\\\\?['"\`])(?:\\\\.|(?!\\3)[^\\n])*\\3|[^\\s&;,]+)`,
+        `(?:(\\\\?['"\`])(?:\\\\[^\\n]|(?!\\3)[^\\n\\\\])*\\\\?\\3|[^\\s&;,]+)`,
       'gi',
     ),
     replace: (_m, keyPart: string) => `${keyPart}${tag('sensitive-field')}`,
@@ -43,7 +49,7 @@ const RULES: readonly RedactRule[] = [
   {
     name: 'sensitive-field-auth-scheme',
     pattern: new RegExp(
-      `\\b(${SENSITIVE_FIELD_NAMES})\\s*[:=]\\s*(?:${AUTH_SCHEMES})\\b[^\\n]*`,
+      `${PREFIXED_SENSITIVE_FIELD}\\s*[:=]\\s*(?:${AUTH_SCHEMES})\\b[^\\n]*`,
       'gi',
     ),
     replace: (_m, name: string) => `${name}=${tag('sensitive-field')}`,
@@ -51,15 +57,28 @@ const RULES: readonly RedactRule[] = [
   {
     name: 'sensitive-field-quoted',
     pattern: new RegExp(
-      `\\b(${SENSITIVE_FIELD_NAMES})\\s*[:=]\\s*(['"\`])(?:\\\\.|(?!\\2)[^\\n])*\\2`,
+      `${PREFIXED_SENSITIVE_FIELD}\\s*[:=]\\s*(['"\`])(?:\\\\[^\\n]|(?!\\2)[^\\n\\\\])*\\\\?\\2`,
       'gi',
     ),
     replace: (_m, name: string) => `${name}=${tag('sensitive-field')}`,
   },
   {
     name: 'sensitive-field-kv',
-    pattern: new RegExp(`\\b(${SENSITIVE_FIELD_NAMES})\\s*[:=]\\s*([^\\s&;,"']+)`, 'gi'),
-    replace: (_m, name: string) => `${name}=${tag('sensitive-field')}`,
+    pattern: new RegExp(`${PREFIXED_SENSITIVE_FIELD}\\s*[:=]\\s*([^\\s&;,"']+)`, 'gi'),
+    replace: (match, name: string, value: string) =>
+      PRESENCE_VALUE.test(value) && !EXACT_SENSITIVE_FIELD.test(name)
+        ? match
+        : `${name}=${tag('sensitive-field')}`,
+  },
+  {
+    name: 'sensitive-cli-argument',
+    pattern: new RegExp(
+      `(?<![\\w-])(--[\\w-]*(?:${SENSITIVE_FIELD_NAMES}))(\\\\?['"\`]?\\s*,\\s*|\\s+)` +
+        `(?:(\\\\?['"\`])(?:\\\\[^\\n]|(?!\\3)[^\\n\\\\])*\\\\?\\3|(?!-)[^\\s,'"\`]+)`,
+      'gi',
+    ),
+    replace: (_m, flag: string, separator: string) =>
+      `${flag}${separator}${tag('sensitive-field')}`,
   },
 
   {
@@ -81,6 +100,21 @@ const RULES: readonly RedactRule[] = [
     name: 'github-token',
     pattern: /\b(?:gh[pousr]|github_pat)_[A-Za-z0-9_]{16,}/g,
     replace: () => tag('github-token'),
+  },
+  {
+    name: 'gitlab-token',
+    pattern: /\bgl(?:pat|oas|ptt|dt|rt|cbt|ft|soat|imt|agent)-[A-Za-z0-9_.-]{16,}/g,
+    replace: () => tag('gitlab-token'),
+  },
+  {
+    name: 'npm-token',
+    pattern: /\bnpm_[A-Za-z0-9]{30,}/g,
+    replace: () => tag('npm-token'),
+  },
+  {
+    name: 'google-oauth-token',
+    pattern: /\bya29\.[A-Za-z0-9_-]{16,}/g,
+    replace: () => tag('google-oauth-token'),
   },
   {
     name: 'cloud-access-key',

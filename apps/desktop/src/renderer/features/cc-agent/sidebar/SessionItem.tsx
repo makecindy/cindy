@@ -1,4 +1,4 @@
-import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
+import { isHandledCompletedTask } from '@cindy/maker-shared/live-task-priority';
 import { usePointerNavigationFocus } from './usePointerNavigationFocus';
 import { LIVE_TASK_PRIORITY } from '@cindy/maker-shared/live-task-priority';
 import { ResolvedProjectIcon } from './ResolvedProjectIcon';
@@ -6,6 +6,7 @@ import { SessionSnoozeAction, useSessionSnooze } from './SessionSnoozeAction';
 import { SessionTaskMenu } from './SessionTaskMenu';
 import {
   getSessionArchivedActivityAt,
+  getSessionInboxActivityAt,
   getSessionListActivityAt,
 } from '@cindy/maker-shared/session-activity';
 import { resolvePluginPageListActivity } from '@cindy/maker-shared/session-list';
@@ -52,6 +53,7 @@ import { buildSessionDeepLink } from '@/lib/deepLink';
 import { createLogger } from '@/lib/logger';
 import { buildSessionInfoPieces, SessionInfoMeta } from './SessionInfoMeta';
 import { useTaskInfoWorktree } from './sessionWorktreeInfo';
+import { useSessionUnmerged } from './useSessionUnmerged';
 import { useTaskInfoFields } from '../hooks/useTaskInfoFields';
 import { highlightSegments } from '../lib/highlightSegments';
 import { useScrollActiveRowIntoView } from '../lib/scrollIntoNearestView';
@@ -98,7 +100,7 @@ import {
   useOrcaLeadWorkerAttentionKind,
 } from '../lib/orcaLeadWorkerAttention';
 import { useSessionAttentionUrgency } from '../contexts/SessionAttentionUrgencyContext';
-import { useRemoteSessionScheduleInfo } from '@/features/device-link/remoteProjectsStore';
+import { capturePreviewDeletion, remoteProjectsStore, useRemoteSessionScheduleInfo } from '@/features/device-link/remoteProjectsStore';
 import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { useRemoteLeadWorkerRunning } from '../lib/sessionLampAggregation';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
@@ -121,6 +123,7 @@ import {
 import { shouldPrefetchSessionOnPointerDown } from './sessionSwitchPrefetch';
 import { useCindyMakeActivity } from './useCindyMakeActivity';
 import { CINDY_MAKE_SESSION_SOURCE } from '../../../../shared/cindyMakeSession';
+import { isRestoredAwaitingQuestion, useRestoredAwaitingQuestions } from '@/lib/restoredAwaitingQuestions';
 
 let _scheduleIndexPromise: Promise<ScheduleSidebarIndexRun[]> | null = null;
 function loadScheduleSidebarIndexRunsCached(): Promise<ScheduleSidebarIndexRun[]> {
@@ -298,6 +301,7 @@ export interface SessionItemProps {
     sessionId: string,
     action: 'delete' | 'archive' | 'archive-now' | 'complete' | 'unarchive',
     sharedTaskId?: string,
+    session?: Session,
   ) => void;
   onRename: (sessionId: string, newTitle: string) => void;
   onTogglePin: (sessionId: string, currentlyPinned: boolean) => void;
@@ -460,19 +464,13 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   const canOpenTaskMenu = !navigationOnly || isSharedTaskPeer(session.deviceLinkDeviceId ?? '');
   const isPinned = session.pinnedAt != null;
   const isEmpty = isEmptyDraftSession(session);
-  const activityIso = inboxMode && session.status === 'archived'
-    ? getSessionArchivedActivityAt(session)
-    : getSessionListActivityAt(session);
+  const activityIso = !inboxMode
+    ? getSessionListActivityAt(session)
+    : session.status === 'archived'
+      ? getSessionArchivedActivityAt(session)
+      : getSessionInboxActivityAt(session);
   const infoPrRef = taskInfoFields.includes('pr') ? prRefs[0] : undefined;
   const infoWorktree = useTaskInfoWorktree(session, taskInfoFields.includes('worktree'));
-  const infoPieces = buildSessionInfoPieces(
-    session,
-    taskInfoFields,
-    activityIso,
-    t,
-    infoPrRef != null,
-    infoWorktree != null,
-  );
   const ownAttentionKind = useSessionAttentionKind(session.id, session.deviceLinkDeviceId);
   const orcaWorkerAttentionKind = useOrcaLeadWorkerAttentionKind(session.id);
   const attentionKind = mergeOrcaLeadAttentionKind(ownAttentionKind, orcaWorkerAttentionKind);
@@ -492,9 +490,11 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
     : hasAttentionNotification ||
       orcaWorkerAttentionKind !== undefined ||
       remoteSchedule?.hasUnreadRun === true;
+  useRestoredAwaitingQuestions();
   const sessionActivity = projectSidebarSessionActivity({
     interruption: session,
     pendingIssueConfirm,
+    restoredAwaitingQuestion: !session.deviceLinkDeviceId && isRestoredAwaitingQuestion(session.id),
     sessionId: session.id,
     title: session.title,
     recordStatus: session.status,
@@ -620,7 +620,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
           ),
         })
       : displayTitle;
-  const isArchived = session.status === 'archived' || (inboxMode && isHandledImTask(session));
+  const isArchived = session.status === 'archived' || (inboxMode && isHandledCompletedTask(session));
   const inboxActionsEnabled = inboxMode && (!navigationOnly || allowInboxActions);
   const offlineInboxIntent = useOfflineInboxIntent(session.deviceLinkDeviceId, session.id);
   const canOfflineInboxQueue =
@@ -656,6 +656,20 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   });
 
   const rowRef = useRef<HTMLDivElement>(null);
+  const unmerged = useSessionUnmerged(session, rowRef, {
+    enabled: taskInfoFields.includes('unmerged'),
+    hasPrRef: prRefs.length > 0,
+    isRunning: sessionActivity.currentTurnActive === true,
+  });
+  const infoPieces = buildSessionInfoPieces(
+    session,
+    taskInfoFields,
+    activityIso,
+    t,
+    infoPrRef != null,
+    infoWorktree != null,
+    unmerged != null,
+  );
   const { onClick: trackPointerNavigation, cancel: cancelPointerNavigation } =
     usePointerNavigationFocus(rowRef, isNavigationActive);
   const dragStartTargetRef = useRef<Element | null>(null);
@@ -808,11 +822,12 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   });
 
   const handleDeleteSelect = useStableCallback(() => {
-    if (remoteWritesBlocked) {
+    if (remoteWritesBlocked && capturePreviewDeletion(session)?.kind !== 'discard') {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
       return;
     }
-    onAction(session.id, 'delete');
+    if (remoteProjectsStore.getCreationPreview(session.id)) onAction(session.id, 'delete', undefined, session);
+    else onAction(session.id, 'delete');
   });
 
   const handlePinSelect = useStableCallback(() => {
@@ -990,6 +1005,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
     sourceLabel,
     hasAutomation: boundSchedules.length > 0 || isAutomationGenerated,
     followerNames: followers.length > 0 ? followers.map((bot) => bot.name) : undefined,
+    unmerged,
   };
 
   return (
@@ -1364,6 +1380,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
             allowSnoozeWhenWriteBlocked={canOfflineInboxQueue && !hideInboxActions}
             allowUnarchiveWhenWriteBlocked={pendingOfflineArchive}
             allowArchiveWhenWriteBlocked={canQueueOfflineArchive}
+            allowDeleteWhenWriteBlocked={menuPos !== null && capturePreviewDeletion(session)?.kind === 'discard'}
             session={session} open={menuPos !== null} sideOffset={2} writeBlocked={remoteWritesBlocked}
             returnFocus={() => rowRef.current?.focus()}
             restoreFocusOnEscape

@@ -123,6 +123,7 @@ async function fixture(t: TestContext, legacy = false) {
   cleanup.push(() => slot.disposeAll());
   const events: string[] = [], grants: Array<string | null> = [], errors: unknown[] = [];
   const gate = new PluginRetirement({
+    log: { warn() {} },
     identity: () => ({ owner: 'A', revision: 'r1' }), invalidate: key => events.push('invalidate:' + key),
     async revoke(key) { events.push('stop:' + key); await slot.disposeGhost(key); },
   });
@@ -737,4 +738,15 @@ test('unbind drift cannot renew the same path after a directory replacement', as
   assert.deepEqual(f.slots(), []);
   assert.deepEqual(f.changes, [null]);
   verify(f.root);
+});
+
+test('a second window confirming unbind after drift cannot revoke the restored default grant', async t => {
+  const f = await commandsFixture(t, 'custom');
+  fs.renameSync(f.picked, f.picked + '-original');
+  plant(f.root);
+  assert.deepEqual((await f.a.invoke('unbind')).result, { ok: true });
+  assert.deepEqual(f.slots(), [libraryExtraDirSlot(f.root)]);
+  assert.deepEqual((await f.b.invoke('unbind')).result, { ok: true });
+  assert.deepEqual(f.slots(), [libraryExtraDirSlot(f.root)]);
+  assert.deepEqual(f.changes, [f.root]);
 });

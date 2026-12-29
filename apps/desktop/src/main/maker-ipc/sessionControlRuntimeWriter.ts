@@ -1,9 +1,10 @@
+import { assertStandardSpeedHonored } from './pluginEngineSessionAdmission.js';
 import { acpHarnessKeyFromProviderId, type AgentKind, type Effort, type EngineKind } from '@cindy/maker-core';
 import type { SessionRuntimeProfile as ToolRuntimeProfile } from '@cindy/mcps';
 import { effectiveSourceIdForModel, findCatalogModel, type ProviderView } from '@cindy/model-providers';
 import { isPluginEngineEffort } from '../../shared/pluginEngines.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
-import { markModelGroupSessionTaskEffort, unbindModelGroupSession } from '../model-groups/sessionBindings.js';
+import { markModelGroupSessionTaskEffort, targetMatchesPickedKey, unbindModelGroupSession } from '../model-groups/sessionBindings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { withSendToSessionLock } from './sendToSessionLock.js';
 import { performSessionAgentSwitch } from './sessionAgentSwitchHandler.js';
@@ -89,6 +90,7 @@ type RuntimeRoutePorts<Kind extends EngineKind> = Pick<SessionRuntimeSelectionPo
       expectedGeneration?: number;
       beforeMutation?: () => Promise<void>;
       preserveModelGroupBinding?: boolean;
+      modelGroupPickedKey?: string;
       patch: {
         harness?: EngineKind;
         agentDeviceId?: string | null;
@@ -107,7 +109,7 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
     shouldApplyExclusiveProviderRerouteLive, applySessionRuntimeSelection, runtimeSelectionRequiresModelWindowConfirmation,
     isSelfDeviceId, settlePendingRuntimeControlIfIdle, applyModelGroup } = ports;
   const writeConcrete: RuntimeWriter<Kind> = async ({
-    targetSessionId, expectedGeneration, patch, beforeMutation, preserveModelGroupBinding, builtinSourceOnly,
+    targetSessionId, expectedGeneration, patch, beforeMutation, preserveModelGroupBinding, modelGroupPickedKey, builtinSourceOnly,
   }) => {
     if (builtinSourceOnly && patch.harness === 'acp') {
       return {
@@ -153,9 +155,6 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
           if (builtinSourceOnly) {
             throwIpcError('UNSUPPORTED_CAPABILITY', 'Plugin engines are unavailable for this built-in runtime control.');
           }
-          if (profile.fastMode !== false) {
-            throwIpcError('INVALID_PARAMS', 'Fast is unavailable for plugin engines');
-          }
           if (!profile.providerId || !acpHarnessKeyFromProviderId(profile.providerId)) {
             throwIpcError('INVALID_PARAMS', 'harness "acp" requires a valid plugin engine provider_id (acp-plugin:...)');
           }
@@ -163,6 +162,7 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
             providerId: profile.providerId,
             model: profile.model,
             effort: profile.effort ?? '',
+            ...(explicit.fast ? { fastMode: profile.fastMode } : { carriedFastMode: profile.fastMode }),
           };
           const admitted = profile.agentDeviceId
             ? (agentSwitchDeps.admitRemotePluginEngineTarget
@@ -171,12 +171,13 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
             : (agentSwitchDeps.admitPluginEngineTarget
                 ? await agentSwitchDeps.admitPluginEngineTarget(target)
                 : throwIpcError('UNSUPPORTED_CAPABILITY', 'Plugin engines are unavailable on this host'));
+          if (explicit.fast) assertStandardSpeedHonored(profile.fastMode, admitted.fastMode);
           return {
             ...profile,
             model: admitted.model,
             providerId: profile.providerId,
             effort: isPluginEngineEffort(admitted.effort) ? (admitted.effort as Effort) : null,
-            fastMode: false,
+            fastMode: admitted.fastMode,
           };
         }
         const builtinProfile: SessionRuntimeProfile = {
@@ -202,8 +203,9 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
       },
       stage: async (id, profile, assertSelectionCurrent, beforeMutation, source) => {
         const previous = !changesRoute ? agentSwitchPending.get(id) : undefined;
-        const pickedKey = previous?.modelGroupPickedKey;
-        const preserveBinding = Boolean(pickedKey) || (!changesRoute && source === 'user'
+        const pickedKey = modelGroupPickedKey && targetMatchesPickedKey(modelGroupPickedKey, profile)
+          ? modelGroupPickedKey : previous?.modelGroupPickedKey;
+        const preserveBinding = Boolean(pickedKey) || (!changesRoute && (source === 'user' || previous)
           ? previous?.preserveModelGroupBinding === true
           : keepModelGroupBinding);
         const switchResult = await performSessionAgentSwitch(agentSwitchDeps, {
@@ -221,7 +223,7 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
             id,
             profile.model,
             profile.providerId,
-            { effort: profile.effort, fastMode: false },
+            { effort: profile.effort, fastMode: profile.fastMode },
             {
               source: 'agent',
               sessionLockHeld: true,
@@ -266,13 +268,6 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
           message: `session ${targetSessionId} not found`,
         };
       }
-      if (normalizedPatch.fastMode !== undefined && normalizedPatch.fastMode !== false) {
-        return {
-          ok: false,
-          errorCode: 'INVALID_ARGS',
-          message: 'Fast is unavailable for plugin engines',
-        };
-      }
       if (normalizedPatch.providerId !== undefined && normalizedPatch.providerId !== acpProfiles.effective.providerId) {
         if (!normalizedPatch.providerId || !acpHarnessKeyFromProviderId(normalizedPatch.providerId)) {
           return {
@@ -290,13 +285,14 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
         : acpProfiles.effective;
       const nextModel = normalizedPatch.model?.trim() || mergeBase.model;
       const nextEffort = normalizedPatch.effort !== undefined ? normalizedPatch.effort : mergeBase.effort;
+      const nextFastMode = normalizedPatch.fastMode ?? mergeBase.fastMode;
       let response: Awaited<ReturnType<typeof applySessionRuntimeSelection>>;
       try {
         response = await applySessionRuntimeSelection(
           targetSessionId,
           nextModel,
           acpProfiles.effective.providerId,
-          { effort: nextEffort, fastMode: false },
+          { effort: nextEffort, fastMode: nextFastMode },
           {
             source: 'agent',
             beforeMutation,
@@ -349,7 +345,7 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
             ...acpProfiles.effective,
             model: response.effectiveModelId ?? nextModel,
             effort: nextEffort,
-            fastMode: false,
+            fastMode: nextFastMode,
           });
       return {
         ok: true,
@@ -403,11 +399,12 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
         code === 'REMOTE_AGENT_SHARE_PAUSED' ||
         code === 'REMOTE_AGENT_SHARE_REMOVED' ||
         code === 'REMOTE_AGENT_SHARE_UNAVAILABLE' ||
-        code === 'REMOTE_AGENT_SHARE_LEGACY_DISABLED'
+        code === 'REMOTE_AGENT_SHARE_LEGACY_DISABLED' ||
+        code === 'HARNESS_SWITCH_NOT_READY'
       ) {
         return {
           ok: false,
-          errorCode: 'ROUTE_UNAVAILABLE',
+          errorCode: code === 'HARNESS_SWITCH_NOT_READY' ? 'CONFLICT' : 'ROUTE_UNAVAILABLE',
           message: error instanceof Error ? error.message : String(error),
         };
       }

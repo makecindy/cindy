@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   ExecutionPolicyIntegrityError,
+  adaptAutoReviewToExecutionSubject,
   adaptCloudGroupToExecutionSubject,
   adaptImBotToExecutionSubject,
   adaptImHookToExecutionSubject,
@@ -9,6 +10,8 @@ import {
   adaptProviderShareToExecutionSubject,
   adaptSharedTaskToExecutionSubject,
   assertSealedExecutionSubject,
+  createBotLanePermissionEvaluator,
+  deriveExecutionActor,
   effectiveBotLanePermissionModeFromPolicy,
   evaluateAutoReviewPolicy,
   evaluateCapabilityPolicy,
@@ -16,6 +19,7 @@ import {
   evaluateMessageSourcePolicy,
   evaluateTaskActionPolicy,
   evaluateTurnExecutionPolicy,
+  isExternalAutoReviewRequester,
   isSealedExecutionSubject,
   resolveHostExecutionSubject,
   type ExecutionCapability,
@@ -148,7 +152,6 @@ describe('Self Zone equality across all outlets and permission modes', () => {
         });
         expect(turn).toEqual({
           zone: 'self',
-          effectivePermissionMode: mode,
           attachTurnPolicy: false,
           forceConfirmProfile: 'none',
           hardDenyDestructive: false,
@@ -171,17 +174,20 @@ describe('Self Zone equality across all outlets and permission modes', () => {
       expect(evaluateAutoReviewPolicy(subject)).toEqual({
         allowFastApprove: true,
         allowLocalTierFastApprove: true,
-        stripUserIntent: false,
+        userIntentAuthority: 'owner',
+        confirmMemoryAccess: false,
       });
       expect(evaluateAutoReviewPolicy(subject, { leadAuthorizationRevoked: true })).toEqual({
         allowFastApprove: false,
         allowLocalTierFastApprove: true,
-        stripUserIntent: false,
+        userIntentAuthority: 'owner',
+        confirmMemoryAccess: false,
       });
       expect(evaluateAutoReviewPolicy(subject, { hasDelegatedTaskScope: true })).toEqual({
         allowFastApprove: false,
         allowLocalTierFastApprove: false,
-        stripUserIntent: false,
+        userIntentAuthority: 'owner',
+        confirmMemoryAccess: false,
       });
     }
   });
@@ -271,6 +277,61 @@ describe('External Zone Golden Compatibility Matrix across all 7 legacy adapters
     });
   });
 
+  it('answers the mode cap and the Full access exemption for every IM bot turn', () => {
+    const skipsInFullAccess = new Set<ImBotAdapterChannel>(['feishu', 'telegram', 'discord', 'imessage']);
+    for (const channel of IM_CHANNELS) {
+      for (const companion of [false, true]) {
+        for (const guestCapped of [false, true]) {
+          const guest = { channel, isOwner: false, chatKind: 'group' as const, companion, guestCapped };
+          const label = JSON.stringify(guest);
+          for (const mode of PERMISSION_MODES) {
+            const turn = evaluateTurnExecutionPolicy(adaptImBotToExecutionSubject(guest), {
+              taskPermissionMode: mode,
+              guestCapped,
+            });
+            const skipped = mode === 'bypassPermissions' && companion && !guestCapped && skipsInFullAccess.has(channel);
+            expect(turn.attachTurnPolicy, `${label} ${mode}`).toBe(!skipped);
+            expect(turn.permissionModeCap, `${label} ${mode}`).toBe(guestCapped ? 'auto' : undefined);
+          }
+          for (const configuredPermissionMode of ['ask', 'auto'] as const) {
+            for (const isOwner of [false, true]) {
+              expect(evaluateTurnExecutionPolicy(
+                adaptImBotToExecutionSubject({ ...guest, isOwner, configuredPermissionMode }),
+                { guestCapped },
+              ).permissionModeCap, `${label} ${configuredPermissionMode} owner=${isOwner}`).toBe(configuredPermissionMode);
+            }
+          }
+        }
+        const owner = evaluateTurnExecutionPolicy(
+          adaptImBotToExecutionSubject({ channel, isOwner: true, chatKind: 'group', companion }),
+          { taskPermissionMode: 'bypassPermissions' },
+        );
+        expect(owner.attachTurnPolicy).toBe(false);
+        expect(owner.permissionModeCap).toBeUndefined();
+      }
+    }
+  });
+
+  it('classifies auto-review requesters once for every engine and the reviewer', () => {
+    const cases = [
+      [undefined, false],
+      [{ requesterAuthority: 'owner', source: 'group' }, false],
+      [{ requesterAuthority: 'unknown', source: 'direct' }, false],
+      [{ requesterAuthority: 'unknown', source: 'group' }, true],
+      [{ requesterAuthority: 'guest', source: 'direct' }, true],
+      [{ requesterAuthority: 'guest', source: 'group' }, true],
+    ] as const;
+    for (const [authorizationContext, external] of cases) {
+      expect(isExternalAutoReviewRequester(authorizationContext)).toBe(external);
+      expect(evaluateAutoReviewPolicy(adaptAutoReviewToExecutionSubject({ authorizationContext }))).toEqual({
+        allowFastApprove: !external,
+        allowLocalTierFastApprove: !external,
+        userIntentAuthority: external ? 'guest' : 'owner',
+        confirmMemoryAccess: external,
+      });
+    }
+  });
+
   it('preserves official IM hook, cloud group route_key, peer inbox, plugin IM, shared task, and provider share adapters', () => {
     expect(adaptImHookToExecutionSubject({ authenticatedOwner: true }).zone).toBe('self');
     expect(adaptImHookToExecutionSubject({ authenticatedOwner: false }).zone).toBe('external');
@@ -282,7 +343,7 @@ describe('External Zone Golden Compatibility Matrix across all 7 legacy adapters
     const groupRo = adaptCloudGroupToExecutionSubject({
       routeKey: 'group:11111111-1111-1111-1111-111111111111:access:tools:2:policy:ro',
     });
-    expect(evaluateTurnExecutionPolicy(groupRo, { taskPermissionMode: 'bypassPermissions' }).effectivePermissionMode).toBe('ask');
+    expect(evaluateTurnExecutionPolicy(groupRo, { taskPermissionMode: 'bypassPermissions' }).permissionModeCap).toBe('ask');
     expect(
       effectiveBotLanePermissionModeFromPolicy(
         'bypassPermissions',
@@ -301,7 +362,7 @@ describe('External Zone Golden Compatibility Matrix across all 7 legacy adapters
     const peerInbox = adaptPeerInboxToExecutionSubject({ arrival: 'scheduled' });
     expect(peerInbox.zone).toBe('external');
     expect(evaluateTurnExecutionPolicy(peerInbox, { taskPermissionMode: 'bypassPermissions' })).toMatchObject({
-      effectivePermissionMode: 'auto',
+      permissionModeCap: 'auto',
       attachTurnPolicy: true,
       forceConfirmProfile: 'guest-destructive',
       hardDenyDestructive: true,
@@ -341,7 +402,7 @@ describe('External Zone Golden Compatibility Matrix across all 7 legacy adapters
     const sharedGuest = adaptSharedTaskToExecutionSubject({ isSharedGuestTurn: true });
     expect(sharedGuest.zone).toBe('external');
     expect(evaluateTurnExecutionPolicy(sharedGuest, { taskPermissionMode: 'bypassPermissions' })).toMatchObject({
-      effectivePermissionMode: 'auto',
+      permissionModeCap: 'auto',
       forceConfirmProfile: 'guest-memory-only',
       hardDenyDestructive: false,
     });
@@ -369,6 +430,57 @@ describe('External Zone Golden Compatibility Matrix across all 7 legacy adapters
         shareTrusted: true,
       }),
     ).toEqual({ confirmCredentials: false, reason: 'trusted-share' });
+  });
+
+  it('limits guest delegation to the helper send action without granting general task access', () => {
+    const facts = {
+      accountScopeActive: false, outlet: 'session-handoff' as const,
+      sharedTaskGuest: true, sharedTaskGuestDelegation: true,
+    };
+    const guest = resolveHostExecutionSubject(facts);
+    const action = { server: 'cindy_helper', tool: 'send_to_session' };
+    const permission = { permissionMode: 'auto', planModeEnabled: false, isCurrent: () => true };
+    expect(guest.zone).toBe('external');
+    expect(evaluateCapabilityPolicy(guest, 'taskActions').allowed).toBe(false);
+    expect(evaluateCapabilityPolicy(guest, 'outboundIm').allowed).toBe(false);
+    expect(evaluateTaskActionPolicy(guest, { action, permission }).verdict).toBe('allow-runtime-permissions');
+    expect(evaluateTaskActionPolicy(guest, {
+      action, permission: { ...permission, planModeEnabled: true },
+      ownerDirectInput: true, isReceiptReply: true, isActiveOrcaTeam: true, isScheduledOrigin: true,
+    }).verdict).toBe('deny');
+    for (const other of [undefined, { ...action, server: 'cindy_orca' }, { ...action, tool: 'steer_session' }]) {
+      expect(evaluateTaskActionPolicy(guest, { action: other, permission }).verdict).toBe('deny');
+    }
+    for (const override of [
+      { sharedTaskGuestDelegation: false }, { sharedTaskGuest: false }, { channelNonOwner: true },
+      { peerInboxGuest: true }, { providerShareGuest: true }, { cloudGroupMode: 'tools' as const },
+      { botLinkRole: 'group', botRouteKey: 'group:unknown:guest' },
+    ]) {
+      const restricted = resolveHostExecutionSubject({ ...facts, ...override });
+      expect(evaluateTaskActionPolicy(restricted, { action, permission }).verdict).toBe('deny');
+    }
+  });
+
+  it('denies task actions in the shared-task context without attributing the refusal to automatic turns', () => {
+    const permission = {
+      permissionMode: 'bypassPermissions',
+      planModeEnabled: false,
+      isCurrent: () => true,
+    };
+    const sharedGuest = adaptSharedTaskToExecutionSubject({ isSharedGuestTurn: true });
+    const sharedVerdict = evaluateTaskActionPolicy(sharedGuest, { permission });
+    expect(sharedVerdict.verdict).toBe('deny');
+    if (sharedVerdict.verdict !== 'deny') throw new Error('expected shared-task denial');
+    expect(sharedVerdict.reason).not.toMatch(/automatic/i);
+    expect(sharedVerdict.reason).toMatch(/shared-task context/);
+    expect(sharedVerdict.reason).toMatch(/owner/);
+    expect(sharedVerdict.reason).toMatch(/personal task/);
+
+    const otherGuest = adaptPeerInboxToExecutionSubject({});
+    expect(evaluateTaskActionPolicy(otherGuest, { permission })).toEqual({
+      verdict: 'deny',
+      reason: 'External surface "peer-inbox" is not allowed to perform task actions.',
+    });
   });
 
   it('enforces fail-closed botLinkRole and botRouteKey attestation in resolveHostExecutionSubject', () => {
@@ -492,7 +604,7 @@ describe('External Zone Golden Compatibility Matrix across all 7 legacy adapters
       evaluateTurnExecutionPolicy(ownerAutoLane, { taskPermissionMode: 'bypassPermissions' }),
     ).toMatchObject({
       zone: 'self',
-      effectivePermissionMode: 'auto',
+      permissionModeCap: 'auto',
       attachTurnPolicy: false,
       hardDenyDestructive: false,
     });
@@ -506,7 +618,7 @@ describe('External Zone Golden Compatibility Matrix across all 7 legacy adapters
       evaluateTurnExecutionPolicy(ownerAskLane, { taskPermissionMode: 'auto' }),
     ).toMatchObject({
       zone: 'self',
-      effectivePermissionMode: 'ask',
+      permissionModeCap: 'ask',
       attachTurnPolicy: false,
       hardDenyDestructive: false,
     });
@@ -545,8 +657,8 @@ describe('External Zone Golden Compatibility Matrix across all 7 legacy adapters
     const groupToolsRo = adaptCloudGroupToExecutionSubject({ mode: 'tools', guestPolicy: 'ro' });
     const groupChat = adaptCloudGroupToExecutionSubject({ mode: 'chat' });
     expect(groupOwner.zone).toBe('self');
-    expect(evaluateTurnExecutionPolicy(groupToolsAuto, { taskPermissionMode: 'bypassPermissions' }).effectivePermissionMode).toBe('auto');
-    expect(evaluateTurnExecutionPolicy(groupToolsRo, { taskPermissionMode: 'bypassPermissions' }).effectivePermissionMode).toBe('ask');
+    expect(evaluateTurnExecutionPolicy(groupToolsAuto, { taskPermissionMode: 'bypassPermissions' }).permissionModeCap).toBe('auto');
+    expect(evaluateTurnExecutionPolicy(groupToolsRo, { taskPermissionMode: 'bypassPermissions' }).permissionModeCap).toBe('ask');
     expect(evaluateCapabilityPolicy(groupChat, 'workspaceWrite').allowed).toBe(false);
 
     const peerNow = adaptPeerInboxToExecutionSubject({ arrival: 'now' });
@@ -588,5 +700,90 @@ describe('External Zone Golden Compatibility Matrix across all 7 legacy adapters
       });
       expect(subject.zone, unknownRoute).toBe('external');
     }
+  });
+
+  it('keeps createBotLanePermissionEvaluator self-contained for isolated worker evaluation', () => {
+    const source = createBotLanePermissionEvaluator.toString();
+    expect(source).not.toMatch(/__vite_ssr_import_|import_/);
+
+    const instantiate = new Function(
+      'const __name = (fn, name) => Object.defineProperty(fn, "name", { configurable: true, value: name });\n'
+      + `return (${source})();`,
+    ) as () => ReturnType<typeof createBotLanePermissionEvaluator>;
+    const isolated = instantiate();
+
+    const pluginHash = 'd'.repeat(64);
+    const cases: Array<[string | undefined, string, string | null | undefined]> = [
+      ['bypassPermissions', 'group', 'group:g1:access:tools:1:policy:ro'],
+      ['plan', 'group', 'group:g1:access:tools:1:policy:ro'],
+      [undefined, 'group', 'group:g1:access:tools:1:policy:ro:thread:t1'],
+      ['bypassPermissions', 'group', 'group:g1:access:tools:1:mask:owner1:policy:ro'],
+      ['bypassPermissions', 'group', 'group:g1:access:tools:2:mask:owner1:policy:auto:talk:m1'],
+      ['acceptEdits', 'group', 'group:g1:access:tools:2:policy:auto'],
+      ['default', 'group', 'group:g1:access:tools:2:policy:auto'],
+      ['bypassPermissions', 'group', 'group:g1:access:tools:2:mask:owner1:policy:full:personal-digest'],
+      ['bypassPermissions', 'channel', `im:plugin:abcdef123456:guest:${pluginHash}`],
+      ['bypassPermissions', 'channel', `im:plugin:abcdef123456:owner:${pluginHash}:ask`],
+      ['bypassPermissions', 'channel', `im:plugin:abcdef123456:owner:${pluginHash}:auto`],
+      ['ask', 'channel', `im:plugin:abcdef123456:owner:${pluginHash}:auto`],
+      ['bypassPermissions', 'channel', `im:plugin:abcdef123456:owner:${pluginHash}`],
+      ['bypassPermissions', 'channel', 'im:plugin:malformed'],
+    ];
+
+    for (const [baseMode, role, routeKey] of cases) {
+      expect(isolated.effectiveBotLanePermissionModeFromPolicy(baseMode, role, routeKey)).toBe(
+        effectiveBotLanePermissionModeFromPolicy(baseMode, role, routeKey),
+      );
+    }
+  });
+
+  it('derives structured execution actors from sealed subjects with fail-closed external classification', () => {
+    const ownerOutlets: readonly SelfZoneOutlet[] = [
+      'desktop',
+      'mobile',
+      'remote-control',
+      'im-owner',
+      'im-hook',
+      'plugin-im-owner',
+      'companion',
+      'cloud-group-owner',
+    ];
+    for (const outlet of ownerOutlets) {
+      const subject = resolveHostExecutionSubject({ accountScopeActive: true, outlet });
+      expect(deriveExecutionActor(subject)).toEqual({ version: 1, kind: 'owner', surface: outlet });
+    }
+
+    const automationOutlets: readonly SelfZoneOutlet[] = [
+      'scheduler',
+      'session-handoff',
+      'plugin-task',
+    ];
+    for (const outlet of automationOutlets) {
+      const subject = resolveHostExecutionSubject({ accountScopeActive: true, outlet });
+      expect(deriveExecutionActor(subject)).toEqual({ version: 1, kind: 'automation', surface: outlet });
+    }
+
+    expect(deriveExecutionActor(adaptSharedTaskToExecutionSubject({ isSharedGuestTurn: true }))).toEqual({
+      version: 1,
+      kind: 'guest',
+      surface: 'shared-task',
+    });
+    expect(deriveExecutionActor(adaptPeerInboxToExecutionSubject())).toEqual({
+      version: 1,
+      kind: 'guest',
+      surface: 'peer-inbox',
+    });
+    expect(deriveExecutionActor(adaptProviderShareToExecutionSubject({ isGuest: true }))).toEqual({
+      version: 1,
+      kind: 'guest',
+      surface: 'provider-share-guest',
+    });
+    expect(deriveExecutionActor(resolveHostExecutionSubject({ accountScopeActive: false, outlet: 'desktop' }))).toEqual({
+      version: 1,
+      kind: 'unknown',
+      surface: 'im-bot',
+    });
+    expect(() => deriveExecutionActor({ zone: 'self', outlet: 'desktop' } as unknown as ExecutionSubject))
+      .toThrow(ExecutionPolicyIntegrityError);
   });
 });

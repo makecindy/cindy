@@ -67,6 +67,19 @@ describe('buildSetupPlan', () => {
     expect(plan.plugins[0]).toMatchObject({ key: 'plugin:xd:mivo', state: 'ready', consent: null, enabledOnSource: false });
   });
 
+  it('shows the custom market release being approved even when the source installed an older version', () => {
+    const pluginId = 'custom:acme/tool';
+    const consent = { ...installFacts('tool'), version: '2.0.0' };
+    const plan = buildSetupPlan(planInputs({
+      snapshot: snapshot({
+        plugins: [plugin({ ghostId: 'tool', source: 'custom-market', marketName: 'acme', pluginId, version: '1.0.0' })],
+      }),
+      marketNames: new Set(['acme']),
+      catalog: new Map([[pluginId, { pluginId, releaseId: 'custom:acme:tool:2.0.0', version: '2.0.0', consent }]]),
+    }));
+    expect(plan.plugins[0]).toMatchObject({ state: 'ready', version: '2.0.0', consent });
+  });
+
   it('installs custom-market plugins only when their marketplace is portable or already here', () => {
     const plan = buildSetupPlan(
       planInputs({
@@ -354,6 +367,40 @@ describe('optimization regressions: loopback MCP, same-platform settings, plugin
       label: 'handwritten',
       ref: 'handwritten',
     });
+  });
+
+  it('marks same-name skills from a different source as kept while reflecting matching-source toggles and coexisting settings', () => {
+    const plan = buildSetupPlan(
+      planInputs({
+        snapshot: snapshot({
+          transfer: 2,
+          skills: [
+            { name: 'same-on', version: '1.0.0', catalogScope: 'market', origin: 'installed', enabled: true },
+            { name: 'same-off', version: '1.0.0', catalogScope: 'market', origin: 'installed', enabled: true },
+            { name: 'conflict-market', version: '1.0.0', catalogScope: 'market', origin: 'installed', enabled: true },
+            { name: 'conflict-local', version: null, catalogScope: null, origin: null, enabled: true },
+          ],
+          settings: [{ id: 'collaboration', values: { workerSoftLimit: 3 } }],
+        }),
+        localSkills: new Map([
+          ['same-on', { enabled: true }],
+          ['same-off', { enabled: false }],
+          ['conflict-market', { conflict: true }],
+          ['conflict-local', { conflict: true }],
+        ]),
+        settings: [{ id: 'collaboration', customized: {} }],
+      }),
+    );
+    expect(plan.skills.map((item) => [item.name, item.state, item.localTransfer ?? null])).toEqual([
+      ['same-on', 'present', null],
+      ['same-off', 'ready', null],
+      ['conflict-market', 'kept', null],
+      ['conflict-local', 'kept', null],
+    ]);
+    expect(plan.settings).toEqual([
+      { key: 'settings:collaboration', id: 'collaboration', changeCount: 1, keptCount: 0, state: 'ready' },
+    ]);
+    expect(plan.checklist.some((item) => item.kind === 'skill-manual')).toBe(false);
   });
 
   it('accepts newly added portable renderer prefs while still dropping hardware/display ids', () => {

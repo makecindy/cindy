@@ -1,3 +1,4 @@
+import { timedStallWork } from '@/debug/stallWork';
 import { observeDiskWrite } from '../debug/androidCrashWork';
 import { Directory, File, Paths } from 'expo-file-system';
 import { requireOptionalNativeModule } from 'expo-modules-core';
@@ -10,6 +11,7 @@ export interface NativeHistoryStorage {
 
 export interface HistoryDiskIOOptions {
   storage?: 'document' | 'cache';
+  skipIdenticalWrites?: boolean;
   excludeFromBackup?: ((directoryUri: string) => Promise<boolean>) | null;
 }
 
@@ -102,13 +104,18 @@ export function createHistoryDiskIO(
     return backupExclusionAttempt;
   };
 
-  const listDir = (dir: Directory) =>
-    dir.exists ? dir.list().filter(item => item instanceof File).map(item => item.name) : [];
+  const fileExists = timedStallWork('history_fs', (file: File) => file.exists);
+  const removeFile = timedStallWork('history_fs', (file: File) => { if (file.exists) file.delete(); });
+  const ensureDirectory = timedStallWork('history_fs', (dir: Directory) =>
+    dir.create({ intermediates: true, idempotent: true }));
+  const moveFile = timedStallWork('history_fs', (from: File, to: File) => from.moveSync(to, { overwrite: true }));
+  const listDir = timedStallWork('history_fs', (dir: Directory) =>
+    dir.exists ? dir.list().filter(item => item instanceof File).map(item => item.name) : []);
 
   const io: HistoryDiskIO & { exists(name: string): Promise<boolean> } = {
     async exists(name) {
-      if (documentDirectory && new File(documentDirectory, name).exists) return true;
-      return new File(cacheDirectory, name).exists;
+      if (documentDirectory && fileExists(new File(documentDirectory, name))) return true;
+      return fileExists(new File(cacheDirectory, name));
     },
     async files() {
       const names = new Set<string>(listDir(cacheDirectory));
@@ -120,38 +127,38 @@ export function createHistoryDiskIO(
     async read(name) {
       if (documentDirectory) {
         const docFile = new File(documentDirectory, name);
-        if (docFile.exists) return docFile.text();
+        if (fileExists(docFile)) return docFile.text();
       }
       const cacheFile = new File(cacheDirectory, name);
-      if (cacheFile.exists) return cacheFile.text();
+      if (fileExists(cacheFile)) return cacheFile.text();
       return null;
     },
     async write(name, text) {
       const useDocument = documentDirectory !== null && await ensureDocumentBackupExcluded();
       const targetDirectory = useDocument ? documentDirectory! : cacheDirectory;
-      const trackDigest = !name.startsWith('view-');
+      const trackDigest = options?.skipIdenticalWrites !== false && !name.startsWith('view-');
       const digest = trackDigest ? writeDigest(text) : null;
       const previous = trackDigest ? writtenDigests.get(name) : undefined;
       const targetFile = new File(targetDirectory, name);
-      if (digest !== null && previous && previous.dirUri === targetDirectory.uri && previous.digest === digest && targetFile.exists) {
+      if (digest !== null && previous && previous.dirUri === targetDirectory.uri && previous.digest === digest && fileExists(targetFile)) {
         const shadowDirectory = useDocument ? cacheDirectory : documentDirectory;
         if (shadowDirectory) {
           try {
             const shadowFile = new File(shadowDirectory, name);
-            if (shadowFile.exists) shadowFile.delete();
+            removeFile(shadowFile);
           } catch {
           }
         }
         return;
       }
-      targetDirectory.create({ intermediates: true, idempotent: true });
+      ensureDirectory(targetDirectory);
       const temporary = new File(targetDirectory, `${name}.tmp`);
       const temporaryUri = temporary.uri;
       const observed = observeDiskWrite();
       try {
         const fs = await import('expo-file-system/legacy');
         await fs.writeAsStringAsync(temporary.uri, text);
-        temporary.moveSync(targetFile, { overwrite: true });
+        moveFile(temporary, targetFile);
         observed?.();
         if (digest !== null) {
           writtenDigests.set(name, { dirUri: targetDirectory.uri, digest });
@@ -162,13 +169,13 @@ export function createHistoryDiskIO(
         throw error;
       } finally {
         const leftover = new File(temporaryUri);
-        if (leftover.exists) leftover.delete();
+        removeFile(leftover);
       }
       const shadowDirectory = useDocument ? cacheDirectory : documentDirectory;
       if (shadowDirectory) {
         try {
           const shadowFile = new File(shadowDirectory, name);
-          if (shadowFile.exists) shadowFile.delete();
+          removeFile(shadowFile);
         } catch {
         }
       }
@@ -179,14 +186,14 @@ export function createHistoryDiskIO(
       if (documentDirectory) {
         try {
           const file = new File(documentDirectory, name);
-          if (file.exists) file.delete();
+          removeFile(file);
         } catch (error) {
           firstError = error;
         }
       }
       try {
         const cacheFile = new File(cacheDirectory, name);
-        if (cacheFile.exists) cacheFile.delete();
+        removeFile(cacheFile);
       } catch (error) {
         if (firstError === undefined) firstError = error;
       }
@@ -195,11 +202,11 @@ export function createHistoryDiskIO(
   };
   if (documentDirectory && excludeFromBackupFn) {
     io.promoteLegacy = async (name, text, getIndex) => {
-      if (new File(documentDirectory, name).exists || !new File(cacheDirectory, name).exists) return;
+      if (fileExists(new File(documentDirectory, name)) || !fileExists(new File(cacheDirectory, name))) return;
       if (!await ensureDocumentBackupExcluded()) return;
       const index = getIndex();
       if (index === null) return;
-      if (!new File(documentDirectory, 'index.json').exists) await io.write('index.json', index);
+      if (!fileExists(new File(documentDirectory, 'index.json'))) await io.write('index.json', index);
       await io.write(name, text);
     };
   }

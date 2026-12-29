@@ -4579,7 +4579,8 @@
         ]
       },
       "minorityByDesign": {
-        "zh-TW": "狀態標籤統一用「執行中」；「進行中」保留給 Active / In Progress 等其他英文語境，避免同一詞跨概念混用。"
+        "zh-TW": "狀態標籤統一用「執行中」；「進行中」保留給 Active / In Progress 等其他英文語境，避免同一詞跨概念混用。",
+        "fr": "状态标签与明确运行态短语统一用「en cours d'exécution」（句首用「En cours d'exécution」）；法语完整句中英文 running 常按语法自然译作「en cours」、动词变位（s'exécuter / exécuter / fonctionner）或采用弯撇号「en cours d’exécution」，不为凑占比强改自然语境表达。"
       },
       "forbidden": {
         "zh-CN": [
@@ -4769,6 +4770,7 @@
         "desktop:chat.remoteError.REMOTE_COMPAT_MODE_UNSUPPORTED",
         "desktop:chat.rewind.errors.remoteNotSupported",
         "desktop:chat.systemCard.context.noLiveSession",
+        "desktop:chat.systemCard.contextRebuild.labelNewSession",
         "desktop:chat.userMessage.forkErrors.codexStateUnavailable",
         "desktop:chat.rewind.errors.noLiveQuery",
         "desktop:chat.userMessage.forkErrors.unsupportedHistory",
@@ -5004,7 +5006,24 @@
         "mobile/relay:settings.selfHostedHint",
         "mobile/relay:settings.sharedHint",
         "mobile/session:remoteError.REMOTE_NATIVE_OAUTH_UNAVAILABLE",
-        "mobile/sharedTask:login"
+        "mobile/sharedTask:login",
+        "desktop:settings.sessionImport.original.cannotContinue",
+        "desktop:settings.sessionImport.original.confirm.body",
+        "desktop:settings.sessionImport.original.confirm.title",
+        "desktop:settings.sessionImport.original.description",
+        "desktop:settings.sessionImport.original.empty",
+        "desktop:settings.sessionImport.original.issue.cannot-continue",
+        "desktop:settings.sessionImport.original.issue.failed",
+        "desktop:settings.sessionImport.original.issue.missing-dir",
+        "desktop:settings.sessionImport.original.issue.not-listed",
+        "desktop:settings.sessionImport.original.loading",
+        "desktop:settings.sessionImport.original.marker.from",
+        "desktop:settings.sessionImport.original.marker.shown",
+        "desktop:settings.sessionImport.original.marker.unavailable",
+        "desktop:settings.sessionImport.original.notListable",
+        "desktop:settings.sessionImport.original.open",
+        "desktop:settings.sessionImport.original.title",
+        "desktop:settings.sessionImport.original.truncated"
       ],
       "alsoAllowed": {
         "zh-CN": [
@@ -5064,6 +5083,20 @@
       },
       "checkCase": false,
       "note": "任务右键菜单里的通知开关，是普通句子不是品牌词，故 checkCase 为 false。开关两态成对出现：未静音时显示「消息免打扰」（点了就静音），已静音时显示「允许消息通知」（点了就恢复）；英文对为 Mute notifications / Allow notifications。与设置里的全局通知开关（ccAgent.settings.notifications）区分：这个是单个任务的。中文不用「免打扰模式」「静音」。「允许消息通知」是反面文案，未列入 translations，待五语用例变多后一并裁决。"
+    },
+    {
+      "id": "session-recap",
+      "status": "proposed",
+      "en": "Progress recap",
+      "translations": {
+        "zh-CN": "上次进展回顾",
+        "zh-TW": "上次進展回顧",
+        "ja": "前回の進捗の振り返り",
+        "ko": "지난 진행 상황 요약",
+        "id": "Rangkuman progres"
+      },
+      "checkCase": false,
+      "note": "回到安静了一段时间的任务时，输入框上方自动显示的一小段进展说明，由辅助模型生成，不写入对话。卡片标题用口语说法（上次进展 / Where you left off）。与年度用量回顾、置顶任务摘要是不同功能。"
     },
     {
       "id": "share-link",

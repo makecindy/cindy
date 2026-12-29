@@ -139,3 +139,19 @@ it('delivers both committed settings receipts when the write grant ends at publi
   expect(reset.isCustomized).toBe(false);
   expect(reset).toEqual(await readHostCollaborationSettings(profile));
 });
+
+it('persists valid companion limits and resets only rotation overrides', async () => {
+  const rotation = { softMessages: 50, hardMessages: 100, softBytes: 500, hardBytes: 1000,
+    idleMinutes: 5, intervalMinutes: 2, contextTokens: 80_000 };
+  await commands('set', args('workerIdleReleaseMinutes', 7), allow, allow);
+  const save = (value: unknown) => commands('set', args('botRotation', value), allow, allow);
+  await save(rotation);
+  for (const patch of [{ contextTokens: 0 }, { idleMinutes: -1 }, { intervalMinutes: 36000 },
+    { softMessages: 101 }, { hardBytes: 1 }, { softBytes: 1.5 }]) {
+    await expect(save({ ...rotation, ...patch })).rejects.toThrow('INVALID_PARAMS');
+  }
+  expect((await readHostCollaborationSettings(profile)).botRotation).toEqual(rotation);
+  await save(null);
+  expect((await readHostCollaborationSettings(profile)).botRotation).toBeUndefined();
+  expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({ workerIdleReleaseMinutes: 7 });
+});

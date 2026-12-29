@@ -98,7 +98,7 @@ describe('mobile session page async controls', () => {
     const alert = vi.fn();
     const remove = callback('deleteMessage', { deviceId: 'd1', sessionId: 's1', messageActionBusy: null,
       Alert: { alert }, t: (key: string) => key, maker: { deleteMessage: hostDelete },
-      remoteSessionStore: { removeMessages, trackMessageDeletion: () => ({ confirms: () => false, release: () => {} }) },
+      remoteSessionStore: { removeMessages, trackMessageDeletion: () => ({ confirms: () => false, retain: () => {}, release: () => {} }) },
       setMessageActionBusy: busy, setError: vi.fn() });
     remove('requested');
     expect(hostDelete).not.toHaveBeenCalled();
@@ -293,5 +293,135 @@ describe('reading position across a requested deletion', () => {
     save();
     await next.reply(['m2']);
     expect(bookmark()).toBeUndefined();
+  });
+
+  it.each([
+    { name: 'one message', returned: ['m2'], pushed: ['m2'] },
+    { name: 'a group in another order', returned: ['q2', 'm2'], pushed: ['m2', 'q2'] },
+  ])('keeps a position saved after the reply for $name until the matching push arrives', async ({ returned, pushed }) => {
+    const pending = request();
+    hostRows = hostRows.filter(id => !pushed.includes(id));
+    await pending.reply(returned);
+    expect(bookmark()).toBeUndefined();
+    await entry.view.refresh();
+    expect(entry.view.getSnapshot().ready).toBe(true);
+    const reset = vi.spyOn(entry.view, 'reset');
+    const saved = save();
+    push(pushed);
+    expect(bookmark()).toBe(saved);
+    expect(reset).toHaveBeenCalledTimes(1);
+    expect(entry.view.getSnapshot().ready).toBe(false);
+    await entry.view.refresh();
+    expect(openSubscriptions).toBe(0);
+    push(['q1'], 'q1');
+    expect(bookmark()).toBeUndefined();
+  });
+
+  it.each([
+    ['the pushed group has more messages', () => push(['m2', 'q2'])],
+    ['the pushed group belongs to another request', () => push(['m2'], 'q2')],
+  ] as const)('clears a position saved after the reply when %s', async (_name, interfere) => {
+    const pending = request();
+    await pending.reply(['m2']);
+    save();
+    interfere();
+    expect(bookmark()).toBeUndefined();
+    expect(openSubscriptions).toBe(0);
+  });
+
+  it('stops vouching for a reply-first deletion after a push from another device', async () => {
+    const pending = request();
+    await pending.reply(['m2']);
+    const saved = save();
+    push(['m2'], 'm2', 'other');
+    expect(bookmark()).toBe(saved);
+    expect(openSubscriptions).toBe(0);
+    push(['m2']);
+    expect(bookmark()).toBeUndefined();
+  });
+
+  it('stops vouching for a reply-first deletion after a push from another session', async () => {
+    const pending = request();
+    await pending.reply(['m2']);
+    const saved = save();
+    remoteSessionStore.applyRemotePush(device, 'local-db:messages:deleted', {
+      sessionId: 'other-task', clientId: 'm2', clientIds: ['m2'],
+    });
+    expect(bookmark()).toBe(saved);
+    expect(openSubscriptions).toBe(0);
+    push(['m2']);
+    expect(bookmark()).toBeUndefined();
+  });
+
+  it('stops vouching for a reply-first deletion after the account changes', async () => {
+    const pending = request();
+    await pending.reply(['m2']);
+    save();
+    setMobileAuthOwner('second-reader');
+    expect(openSubscriptions).toBe(0);
+    save();
+    push(['m2']);
+    expect(bookmark()).toBeUndefined();
+  });
+
+  it('stops vouching for a reply-first deletion after the page is left', async () => {
+    const pending = request();
+    await pending.reply(['m2']);
+    save();
+    remoteSessionStore.leaveSessionMessageDetail(session, 'detail-blur');
+    expect(openSubscriptions).toBe(0);
+    save();
+    push(['m2']);
+    expect(bookmark()).toBeUndefined();
+  });
+
+  it('stops vouching for a reply-first deletion after the message returns', async () => {
+    const pending = request();
+    await pending.reply(['m2']);
+    const saved = save();
+    load(all);
+    expect(openSubscriptions).toBe(0);
+    push(['m2']);
+    expect(bookmark()).toBeUndefined();
+  });
+
+  it('does not vouch for a reply-first deletion after the request failed', async () => {
+    const failed = request();
+    await failed.fail();
+    expect(openSubscriptions).toBe(0);
+    save();
+    push(['m2']);
+    expect(bookmark()).toBeUndefined();
+  });
+
+  it('releases a retained reply-first deletion when the push does not arrive in time', async () => {
+    vi.useFakeTimers();
+    try {
+      const pending = request();
+      await pending.reply(['m2']);
+      expect(openSubscriptions).toBeGreaterThan(0);
+      save();
+      vi.advanceTimersByTime(60_000);
+      expect(openSubscriptions).toBe(0);
+      push(['m2']);
+      expect(bookmark()).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('releases a request that never returns so a late reply cannot vouch for the push', async () => {
+    vi.useFakeTimers();
+    try {
+      const pending = request();
+      vi.advanceTimersByTime(60_000);
+      await pending.reply(['m2']);
+      save();
+      push(['m2']);
+      expect(bookmark()).toBeUndefined();
+      expect(openSubscriptions).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

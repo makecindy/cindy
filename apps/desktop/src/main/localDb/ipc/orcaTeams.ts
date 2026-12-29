@@ -1,6 +1,8 @@
 import { ipcMain } from 'electron';
 
+import { isDeviceLinkInvoke } from '../../device-link/invoke-context.js';
 import {
+  getLocalTeamByLeadSession,
   getTeamByLeadSession,
   getTeamByWorkerSession,
   updateWorkerStatus,
@@ -41,7 +43,8 @@ export function registerOrcaWorkflowIpc(): void {
   ipcMain.handle(
     'local-db:orca-workflows:get-by-lead',
     async (_e, leadSessionId: unknown) => {
-      return getTeamByLeadSession(requireString(leadSessionId, 'leadSessionId'));
+      const id = requireString(leadSessionId, 'leadSessionId');
+      return isDeviceLinkInvoke() ? getTeamByLeadSession(id) : getLocalTeamByLeadSession(id);
     },
   );
 

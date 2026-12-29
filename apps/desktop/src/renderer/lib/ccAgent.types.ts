@@ -111,8 +111,10 @@ export interface CcMeta {
   totalCostUsd?: number;
   fastModeState?: string;
   agentTaskStatus?: AgentTaskTerminalStatus;
+  backgroundBashResult?: { taskId: string; summary?: string };
   observedThinking?: string | null;
   piToolResultUnconfirmed?: true;
+  toolResultIsError?: boolean;
 
   delivery?: 'turn' | 'steer';
   queuedBatchHeadClientId?: string;
@@ -137,7 +139,9 @@ export interface CcMeta {
   sourceDevice?: MessageSourceDevice;
   dispatchRoute?: import('@cindy/maker-shared/message-source').MessageDispatchRoute;
   sourcePlugin?: MessageSourcePlugin;
+  engineReported?: true;
   sourceGroup?: MessageSourceGroup;
+  privateTextEncoded?: boolean;
   explicitDelivery?: boolean;
   voiceCall?: import("@cindy/maker-core").VoiceCallRecord;
 
@@ -147,6 +151,7 @@ export interface CcMeta {
   userTurnCostUsd?: number;
   userTurnCost?: RegionalMoney;
   userTurnCostIsEstimate?: boolean;
+  mediaCosts?: unknown;
   turnUsageDetails?: TurnUsageDetails;
 
   modelMismatch?: { selected: string; actual: string; providerName?: string };
@@ -252,6 +257,8 @@ export interface Session {
   runtimePluginsSelected?: boolean;
   modelGroupBinding?: ModelGroupSessionListBindingView['modelGroupBinding'];
   modelGroupCurrentBinding?: ModelGroupSessionListBindingView['modelGroupCurrentBinding'];
+  pluginEngineDisplay?: import('@cindy/maker-shared').SessionPluginEngineDisplay | null;
+  remoteModelDisplay?: import('@cindy/maker-shared').SessionRemoteModelDisplay | null;
   planModeEnabled?: boolean;
   clearedAt: string | null;
   pinnedAt: string | null;
@@ -367,7 +374,7 @@ export interface Message {
   content: unknown;
   toolUseId: string | null;
   agentMeta: AgentMeta | null;
-  agentKind?: 'cc' | 'codex' | 'pi' | null;
+  agentKind?: AgentKind | 'acp' | null;
   toolLoop?: ToolLoopErrorDetails;
   outputLimit?: OutputLimitDetails;
   createdAt: string;

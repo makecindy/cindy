@@ -30,6 +30,7 @@ import { chatServerTaskCards, chatServerWorkspaces } from '../../../desktop/src/
 import { createChatExecutionCore } from '../../../desktop/src/main/maker-ipc/chatExecutionCore.ts';
 import { configureHostOwner } from './claude-auth.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import { readHostDeviceName } from '../platform/machine-status.ts';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createHostMessageStore } from '../message-store.ts';
 import { inspectWaitingGroupSession } from './group-handoff-inspection.ts';
@@ -85,7 +86,7 @@ async function until(predicate, label) {
   throw new Error(`Did not observe ${label}`);
 }
 
-async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, startupLosses, extraRooms = 0,
+async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, startupLosses, extraRooms = 0, privateGroup = false,
   loopback = false, roomKind = 'group', upload, decidePlan, beforeRequest, native, dropEditReceipt = false, teammateMentions = false } = {}) {
   const profile = mkdtempSync(path.join(os.tmpdir(), 'cindy-g2-host-'));
   const sharedProfile = process.env.XDT_OFFICIAL_SHARED_PROFILE;
@@ -114,7 +115,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
   const peer = { id: peerActor, kind: 'bot', externalId: peerId, name: 'Desktop buddy', homeDeviceId: deskId };
   const cindy = { id: assistantId, kind: 'bot', externalId: 'group-assistant', name: 'Cindy' };
   const guest = { id: guestId, kind: 'human', externalId: 'other-account', name: 'Guest' };
-  const actors = [human, actor, peer, cindy, guest];
+  const actors = privateGroup ? [human, actor, peer, cindy] : [human, actor, peer, cindy, guest];
   const members = actors.map(a => ({ ...a, state: 'joined', role: a.id === humanId ? 'owner' : 'member',
     ownerActorId: a.id === guestId ? guestId : a.id === assistantId ? null : humanId,
     ...(a.kind === 'bot' ? { guestAccess: 'chat', accessRevision: 1 } : {}) }));
@@ -186,7 +187,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       lose('identity');
       return { actor: human, deviceId: hostId, capabilities: legacy ? {} : sendCaps, groupAssistantActorId: assistantId };
     }
-    if (route === '/actors') { lose('directory'); return structuredClone(actors); }
+    if (route === '/actors') { lose('directory'); return structuredClone(privateGroup ? [human, actor, peer] : actors); }
     if (route === '/conversations?limit=100') return rooms;
     if (route === '/executions/availability') {
       assert.equal(actorId, undefined, 'availability uses the signed-in account, not a delegated bot');
@@ -573,7 +574,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       t.after(() => gate.resume.resolve());
       return gate;
     },
-    queue: () => queue, maker: () => maker, chat: request, loss: (phase, count = 1) => lostReceipts.set(phase, count),
+    emitted, queue: () => queue, maker: () => maker, chat: request, loss: (phase, count = 1) => lostReceipts.set(phase, count),
     executionReady: () => bound.executionReady(), stopExecution: () => bound.stopExecution(),
     invalidateProfileGeneration() { profileGeneration++; },
     profileGenerationReads: () => profileGenerationReads,
@@ -1203,6 +1204,28 @@ test('retries the directory and availability after reconnect with no new work no
   assert.equal(reads('/executions/claim'), 1);
 });
 
+test('refreshes group assistant availability while the Host stays idle', async t => {
+  const f = await fixture(t);
+  const probes = () => f.requests.filter(request => request.route === '/executions/availability');
+  await until(() => probes().length >= 1, 'the initial availability probe');
+  const initial = probes().length;
+  for (let cycle = 1; cycle <= 3; cycle++) {
+    await f.advance(30_000);
+    await f.advance();
+    await until(() => probes().length >= initial + cycle, `availability probe ${cycle} while idle`);
+  }
+  const idle = probes().slice(initial);
+  for (const probe of idle) {
+    assert.equal(probe.method, 'POST');
+    assert.ok(probe.body.botIds.includes(f.assistantId), 'availability includes the bound group assistant');
+    assert.equal(probe.body.deviceName, readHostDeviceName(), 'availability includes the Host device name');
+  }
+  f.stopExecution();
+  const stopped = probes().length;
+  await f.advance(90_000);
+  assert.equal(probes().length, stopped, 'a disposed executor stops probing availability');
+});
+
 test('recovers group executor startup after identity and directory failures', async t => {
   const f = await fixture(t, { startupLosses: { identity: 1, directory: 2 } });
   const reads = route => f.requests.filter(request => request.route === route).length;
@@ -1388,6 +1411,171 @@ test('routes group Cindy into a visible task, and stops only its leased input', 
   assert.equal(f.requests.filter(req => req.body?.action === 'cancel').length, 1);
 });
 
+for (const [engine, terminal] of [
+  ['Codex', { type: 'done', source: 'codex', data: { cancelled: true, raw: { id: 'turn-1', status: 'interrupted' } } }],
+  ['Claude Code', { type: 'done', source: 'claude-code', data: { is_error: true, terminal_reason: 'aborted_streaming' } }],
+]) test(`never posts the last message of an interrupted ${engine} turn to the group`, async t => {
+  const f = await fixture(t);
+  const posted = () => JSON.stringify(f.requests.filter(req => req.body?.action === 'complete').map(req => req.body.content));
+  await f.send('Please draft this', [f.assistantId]);
+  await f.advance();
+  const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'the group task');
+  const first = [...f.executions.values()][0];
+  session.emit({ type: 'text', source: terminal.source, data: { text: 'Unapproved draft', isFinal: true } });
+  session.emit(terminal);
+  await until(() => !['queued', 'running'].includes(first.status), 'the interrupted receipt');
+  assert.doesNotMatch(posted(), /Unapproved draft/);
+  assert.equal(first.status, 'cancelled');
+  await f.send('Try again', [f.assistantId]);
+  await f.advance();
+  await until(() => session.sent.length === 2, 'the next group input');
+  session.emit({ type: 'text', source: terminal.source, data: { text: 'Approved reply', isFinal: true } });
+  session.emit({ type: 'done', source: terminal.source, data: { raw: { id: 'turn-2', status: 'completed' } } });
+  await until(() => [...f.executions.values()][1]?.status === 'succeeded', 'the next reply receipt');
+  assert.match(posted(), /Approved reply/);
+  assert.doesNotMatch(posted(), /Unapproved draft/);
+});
+
+for (const [name, terminal, status] of [
+  ['drops the draft when a stopped turn never reports its end', undefined, 'cancelled'],
+  ['keeps a finished reply whose end arrives right after the stop', { type: 'done', source: 'pi', data: { status: 'cancelled', replyDelivered: true } }, 'succeeded'],
+]) test(name, async t => {
+  const f = await fixture(t);
+  await f.send('Please draft this', [f.assistantId]);
+  await f.advance();
+  const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'the group task');
+  const execution = [...f.executions.values()][0];
+  session.emit({ type: 'text', source: 'pi', data: { text: 'Last message', isFinal: true } });
+  const abort = session.abort;
+  session.abort = async () => {
+    await abort();
+    if (terminal) void Promise.resolve().then(() => {}).then(() => session.emit(terminal));
+  };
+  await f.queue().abortSession(session.id);
+  await until(() => !['queued', 'running'].includes(execution.status), 'the stopped receipt');
+  const posted = JSON.stringify(f.requests.filter(req => req.body?.action === 'complete').map(req => req.body.content));
+  assert.equal(execution.status, status);
+  assert.equal(posted.includes('Last message'), status === 'succeeded');
+});
+
+for (const [name, end, status] of [
+  ['posts the finished reply once when the engine rejects the stop', 'reply', 'succeeded'],
+  ['cancels once when a second stop succeeds after a rejected one', 'stop', 'cancelled'],
+]) test(name, async t => {
+  const f = await fixture(t);
+  await f.send('Please draft this', [f.assistantId]);
+  await f.advance();
+  const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'the group task');
+  const execution = [...f.executions.values()][0];
+  const requests = action => f.requests.filter(req => req.body?.action === action);
+  let running = true;
+  let rejected = true;
+  session.isTurnRunning = () => running;
+  session.wasStopRejected = () => rejected;
+  session.abort = async () => { running = false; };
+  session.emit({ type: 'text', source: 'claude-code', data: { text: 'Last message', isFinal: true } });
+  await assert.rejects(f.queue().abortSession(session.id), /Stop request was rejected/);
+  await f.advance();
+  assert.equal(requests('cancel').length, 0);
+  assert.equal(execution.status, 'running');
+  if (end === 'reply') session.emit({ type: 'done', source: 'claude-code', data: { raw: { id: 'turn-1', status: 'completed' } } });
+  if (end === 'stop') {
+    rejected = false;
+    await f.queue().abortSession(session.id);
+  }
+  await until(() => !['queued', 'running'].includes(execution.status), 'the receipt');
+  await f.advance(30_000);
+  assert.equal(execution.status, status);
+  assert.equal(['complete', 'cancel', 'fail'].flatMap(requests).length, 1);
+  assert.equal(JSON.stringify(requests('complete').map(req => req.body.content)).includes('Last message'), end === 'reply');
+});
+
+for (const rejectedStop of [0, 1]) for (const rejectedFirst of [true, false]) {
+  test(`cancels once when overlapping stops disagree (rejected=${rejectedStop}, first=${rejectedFirst})`, async t => {
+    const f = await fixture(t);
+    await f.send('Please draft this', [f.assistantId]);
+    await f.advance();
+    const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'the group task');
+    const execution = [...f.executions.values()][0];
+    const attempts = [Promise.withResolvers(), Promise.withResolvers()];
+    let calls = 0;
+    let running = true;
+    session.isTurnRunning = () => running;
+    session.abort = async () => attempts[calls++]?.promise;
+    session.emit({ type: 'text', source: 'claude-code', data: { text: 'Half a reply', isFinal: true } });
+    const stops = [f.queue().abortSession(session.id), f.queue().abortSession(session.id)]
+      .map(stop => stop.then(() => 'stopped', () => 'rejected'));
+    await until(() => calls === 2, 'both stops reaching the engine');
+    const reject = async () => { attempts[rejectedStop].reject(new Error('control rejected')); assert.equal(await stops[rejectedStop], 'rejected'); };
+    if (rejectedFirst) await reject();
+    running = false;
+    attempts[1 - rejectedStop].resolve();
+    if (!rejectedFirst) await reject();
+    assert.equal(await stops[1 - rejectedStop], 'stopped');
+    await until(() => !['queued', 'running'].includes(execution.status), 'the receipt');
+    session.emit({ type: 'done', source: 'claude-code', data: { is_error: true, terminal_reason: 'aborted_streaming' } });
+    await f.advance();
+    assert.equal(execution.status, 'cancelled');
+    assert.deepEqual(['complete', 'cancel', 'fail'].map(action => f.requests.filter(req => req.body?.action === action).length), [0, 1, 0]);
+  });
+}
+
+test('waits for the second stop before settling a turn whose first stop was rejected', async t => {
+  const f = await fixture(t);
+  await f.send('Please draft this', [f.assistantId]);
+  await f.advance();
+  const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'the group task');
+  const execution = [...f.executions.values()][0];
+  const second = Promise.withResolvers();
+  let calls = 0;
+  session.isTurnRunning = () => calls === 0;
+  session.wasStopRejected = () => true;
+  session.abort = async () => { if (++calls === 2) await second.promise; };
+  session.emit({ type: 'text', source: 'claude-code', data: { text: 'Finished reply', isFinal: true } });
+  await assert.rejects(f.queue().abortSession(session.id), /Stop request was rejected/);
+  const stopping = Promise.resolve(f.queue().stop(session.id)).then(() => {}, () => {});
+  await until(() => calls === 2, 'the second stop reaching the engine');
+  for (let i = 0; i < 4; i += 1) await f.advance();
+  assert.equal(execution.status, 'running');
+  second.resolve();
+  await stopping;
+  await f.advance();
+  assert.equal(execution.status, 'running');
+  session.emit({ type: 'done', source: 'claude-code', data: { raw: { id: 'turn-1', status: 'completed' } } });
+  await until(() => !['queued', 'running'].includes(execution.status), 'the receipt');
+  assert.equal(execution.status, 'succeeded');
+  assert.equal(f.requests.filter(req => req.body?.action === 'cancel').length, 0);
+});
+
+test('stays cancelled when another stop loses its authority after the first one succeeded', async t => {
+  const f = await fixture(t);
+  await f.send('Please draft this', [f.assistantId]);
+  await f.advance();
+  const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'the group task');
+  const execution = [...f.executions.values()][0];
+  let running = true;
+  let late;
+  let succeeded = false;
+  let revoked = false;
+  session.isTurnRunning = () => running;
+  session.abort = async () => { running = false; };
+  session.emit({ type: 'text', source: 'claude-code', data: { text: 'Half a reply', isFinal: true } });
+  const push = f.emitted.push;
+  f.emitted.push = event => {
+    if (event.type === 'turn_stopped' && !succeeded) {
+      succeeded = true;
+      late = f.queue().abortSession(session.id, () => { if (revoked) throw new Error('revoked'); })
+        .then(() => 'stopped', error => error.message);
+    } else if (event.type === 'turn_stop_requested' && succeeded) revoked = true;
+    return push.call(f.emitted, event);
+  };
+  await f.queue().abortSession(session.id);
+  await until(() => !['queued', 'running'].includes(execution.status), 'the receipt');
+  assert.equal(await late, 'revoked');
+  assert.equal(execution.status, 'cancelled');
+  assert.equal(f.requests.filter(req => req.body?.action === 'complete').length, 0);
+});
+
 test('claims busy group Cindy requests across same-group thread and another group when /executions omits conversation_id', async t => {
   const f = await fixture(t, { extraRooms: 1 });
   const otherRoom = f.rooms[1];
@@ -1429,6 +1617,23 @@ test('denies revoked group tools and keeps failures and continue in the same gro
   assert.ok(group.executionFailures.some(failure => failure.executionId === row.id));
   await f.act('continue', {});
   assert.equal([...f.executions.values()].at(-1).source_message_id, row.source_message_id);
+});
+
+test('reports cloud-group on denied assistant handoffs to a companion in an owner lane', async t => {
+  const f = await fixture(t, { privateGroup: true });
+  const assistant = f.actors.find(actor => actor.id === f.assistantId);
+  const message = f.say(assistant, '@Cloud buddy review the proposal', {
+    origin: 'bot', actingFor: { actorId: f.human.id, name: f.human.name },
+  });
+  f.enqueue(message, { requester_id: f.human.id, access_mode: 'owner' });
+  await f.advance();
+  const source = await until(() => f.maker().listActiveSessions().find(routeActor), 'the companion handoff');
+  for (const target of [{ title: 'Review' }, { target_session_id: randomUUID() }]) {
+    const result = await f.sendToSession(source.id, { ...target, message: 'Review the proposal' });
+    assert.equal(result.errorCode, 'TASK_ACTION_AUTHORIZATION_REQUIRED', JSON.stringify(result));
+    assert.match(result.data.hint, /External surface "cloud-group"/);
+  }
+  done(source);
 });
 
 async function startDetachedReview(t, f) {
@@ -1479,6 +1684,12 @@ test('runs an authorized group handoff and retries task card updates after the l
   await f.advance(15_000);
   assert.equal(f.profileGenerationReads(), emptyProfileReads, 'a confirmed empty card store does not start a timer');
   const target = await startDetachedReview(t, f);
+  const createdByRow = f.sqlite.prepare('SELECT created_by_session FROM sessions WHERE id = ?').get(target.id);
+  assert.equal(typeof createdByRow?.created_by_session, 'string', 'the new group task persists its creator provenance');
+  const createdBySession = JSON.parse(createdByRow.created_by_session);
+  assert.equal(createdBySession.botId, 'cloud-buddy');
+  assert.equal(createdBySession.groupName, f.scope.name);
+  assert.equal(Object.hasOwn(createdBySession, 'groupId'), false);
   const posts = () => f.requests.filter(req => req.body?.operationId?.startsWith('task-reply:'));
   const edits = () => f.requests.filter(req => req.method === 'PATCH' && req.body?.operationId?.startsWith('task-card:'));
   await f.advance(1_000);
@@ -1490,7 +1701,7 @@ test('runs an authorized group handoff and retries task card updates after the l
     .map(warning => warning.fields.code);
   assert.deepEqual(cardWarnings(), ['REQUEST_TIMEOUT']);
   await f.advance(1_000);
-  f.loss('profile-generation', 2);
+  f.loss('profile-generation', 3);
   for (let attempt = 0; attempt < 2; attempt++) {
     await f.advance(15_000);
     assert.equal(edits().length, 0);
@@ -1765,6 +1976,25 @@ test('keeps a live group receipt and chat-only permissions across a context rebu
   done(second, 'Answered with the rebuilt context');
   await until(() => row.status === 'succeeded', 'the original group lease receiving its reply');
   assert.deepEqual(f.requests.flatMap(request => ['fail', 'complete'].includes(request.body?.action) ? [request.body.action] : []), ['complete']);
+});
+
+test('settles an unsupported ACP guest turn with a chat-only notice and clears the queue', async t => {
+  const f = await fixture(t);
+  const maker = f.maker();
+  const createSession = maker.createSession.bind(maker);
+  let session;
+  t.mock.method(maker, 'createSession', async options => {
+    session = await createSession({ ...options, agentKind: 'acp' });
+    return session;
+  });
+  const row = f.enqueue(f.say(f.guest, 'Explain this in the group'));
+  await f.advance();
+  await until(() => session && (f.queue().projection(session.id).error || row.status !== 'running' || session.sent.length), 'the guest dispatch result');
+  assert.equal(session.agentKind, 'acp');
+  assert.equal(session.sent.length, 0);
+  await until(() => row.status === 'succeeded', 'completion after the capability rejection');
+  assert.equal(f.requests.filter(r => r.body?.operationId === `capability:${row.id}:${row.epoch}:CHAT_ONLY_ENGINE_UNSUPPORTED`).length, 1);
+  assert.equal(f.queue().projection(session.id).pendingQueue.length, 0);
 });
 
 test('joins a new cloud buddy to an existing lane room and keeps guest requests chat-only', async t => {
@@ -2168,6 +2398,11 @@ test('native group dispatches all fourteen room, plan and thread actions with or
   await run('chat-server:reply', { groupId, rootId: root.id, text: 'Reply', clientId: randomUUID(), mentions: { all: false, botIds: [] } });
   const reply = f.messages.find(m => m.threadRootId === root.id);
   assert.equal(reply.content[0].text, 'Reply');
+  const botRoot = f.say(f.actor, 'Bot topic');
+  await run('chat-server:reply', { groupId, rootId: botRoot.id, text: 'Plain reply', clientId: randomUUID(), mentions: { all: false, botIds: [] } });
+  assert.deepEqual(writes().at(-1).body.mentions, [f.botActor]);
+  await run('chat-server:reply', { groupId, rootId: botRoot.id, text: 'Rich reply', clientId: randomUUID(), mentions: { all: false, botIds: [] }, skipRootAuthorInference: true });
+  assert.deepEqual(writes().at(-1).body.mentions, []);
   const quoted = await run('chat-server:reply', { groupId, rootId: root.id, text: 'Quoted', clientId: randomUUID(),
     quote: { messageId: reply.id }, mentions: { all: false, botIds: [] } });
   assert.equal(f.messages.find(m => m.id === quoted.messageId).content[0].type, 'card');

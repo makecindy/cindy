@@ -196,6 +196,9 @@ function publisherHarness(overrides: Partial<ShareAvailabilityPublisherPorts> = 
     publishKey: shareId => `owner-a:${shareId}`,
     legacyAllowed: () => true,
     agentNetShare: () => false,
+    receivedLocalShare: () => null,
+    reshares: () => [],
+    ownerQuotaAllows: () => true,
     deviceId: () => SELF,
     readGroup: () => group,
     settings: () => ({ remoteControlEnabled: true, revokedControllers: ['blocked-1'], disabledControlDeviceIds: [] }),
@@ -250,4 +253,48 @@ test('the shared publisher skips Agent-Net and foreign shares and disables a rem
   const removed = publisherHarness({ listProviders: async () => [] });
   await removed.publish([share('pub-5')]);
   assert.deepEqual(removed.calls, ['disable:pub-5']);
+});
+
+test('the shared publisher skips untouched disabled shares and revokes active ones via disable without calling publish', async () => {
+  resetStandbyPublishBackoff();
+  const disabledSettings = { remoteControlEnabled: false, revokedControllers: [], disabledControlDeviceIds: [] };
+  const untouched = publisherHarness({
+    settings: () => disabledSettings,
+    request: async (_shareId, action) => {
+      untouched.requests.push({ action, body: {} });
+      if (action === 'policy') return { revision: 0, executors: [] } as never;
+      throw Object.assign(new Error('Only the online owner can register executors'), { statusCode: 409, code: 'CONFLICT' });
+    },
+  });
+  await untouched.publish([share('pub-disabled-0')]);
+  await untouched.publish([share('pub-disabled-0')]);
+  assert.deepEqual(untouched.requests.map(row => row.action), ['policy']);
+  assert.deepEqual(untouched.calls, []);
+
+  const existing = publisherHarness({
+    settings: () => disabledSettings,
+    request: async (_shareId, action) => {
+      existing.requests.push({ action, body: {} });
+      if (action === 'policy') return { revision: 9, executors: [] } as never;
+      throw Object.assign(new Error('Only the online owner can register executors'), { statusCode: 409, code: 'CONFLICT' });
+    },
+  });
+  await existing.publish([share('pub-disabled-9')]);
+  await existing.publish([share('pub-disabled-9')]);
+  assert.deepEqual(existing.requests.map(row => row.action), ['policy']);
+  assert.deepEqual(existing.calls, ['disable:pub-disabled-9']);
+
+  const absent = publisherHarness({
+    settings: () => disabledSettings,
+    request: async (_shareId, action) => {
+      absent.requests.push({ action, body: {} });
+      return { revision: 3, executors: [] } as never;
+    },
+    disable: async () => {
+      throw Object.assign(new Error('Not found'), { statusCode: 404, code: 'NOT_FOUND' });
+    },
+  });
+  await absent.publish([share('pub-disabled-absent')]);
+  await absent.publish([share('pub-disabled-absent')]);
+  assert.deepEqual(absent.requests.map(row => row.action), ['policy']);
 });
