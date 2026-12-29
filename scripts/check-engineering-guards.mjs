@@ -129,6 +129,7 @@ const STAT_FUNC_NAMES = new Set(['stat', 'lstat', 'fstat', 'statSync', 'lstatSyn
 const FRONTMATTER_PACKAGE_PREFIX = 'packages/frontmatter/';
 const FRONTMATTER_PARSER_MODULE_RE = /^gray-matter(?:\/|$)/;
 const NATIVE_MESSAGE_BOX_ALLOWLIST = new Set([
+  'apps/desktop/src/main/agent-binaries/initialEngineChoiceDialog.desktop.ts',
   'apps/desktop/src/main/agent-island/archiveConfirmation.ts',
   'apps/desktop/src/main/agent-island/service.ts',
   'apps/desktop/src/main/installCliCommand.ts',

@@ -918,7 +918,7 @@ function RichAnswerDocument({
       {doc.roots.map((id) => (
         <Fragment key={id}>{render(id)}</Fragment>
       ))}
-      {doc.issues > 0 && (
+      {(doc.issues > 0 || doc.rejectedCount > 0) && (
         <div className="rich-answer-caption" role="status">
           {t('richAnswer.incomplete')}
           {doc.rejectedLines.map(({ line, seq, id, reason, field }, index) => (

@@ -197,18 +197,17 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   const initialContentRef = useRef('');
   const initialResolvedPathRef = useRef<string | undefined>(undefined);
   const initialContentNormalizedRef = useRef('');
-  const latestDiskContentRef = useRef('');
-  const latestResolvedPathRef = useRef<string | undefined>(undefined);
+  const latestDiskRef = useRef<Extract<FileContent, { kind: 'text' }> | null>(null);
   const confirmedExternalContentRef = useRef<string | null>(null);
   const externalWarningActiveRef = useRef(false);
   const inFlightWriteContentRef = useRef<string | null>(null);
 
-  const setBaseline = useCallback((raw: string, resolvedPath?: string) => {
+  const setBaseline = useCallback((raw: string, resolvedPath?: string, keepExternalWarning = false) => {
     initialResolvedPathRef.current = resolvedPath;
     initialContentRef.current = raw;
     initialContentNormalizedRef.current = normalizeBaseline(raw);
     confirmedExternalContentRef.current = null;
-    if (externalWarningActiveRef.current) {
+    if (!keepExternalWarning && externalWarningActiveRef.current) {
       externalWarningActiveRef.current = false;
       setSaveError(null);
     }
@@ -225,6 +224,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   }, [workdir, remoteHostId, deviceId, relPath]);
 
   const hasUnsavedEdits = useCallback(() => {
+    if (editorRef.current?.hasPendingChanges?.()) return true;
     const value = editorRef.current?.getValue();
     return value != null && normalizeBaseline(value) !== initialContentNormalizedRef.current;
   }, []);
@@ -421,15 +421,14 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     };
   }, [autosave]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (content.kind === 'text') {
-      latestDiskContentRef.current = content.content;
-      latestResolvedPathRef.current = content.resolvedPath;
+      latestDiskRef.current = content;
     }
   }, [content]);
 
   useEffect(() => {
-    if (dirty) return;
+    if (dirty || editorRef.current?.hasPendingChanges?.()) return;
     if (editMode && !alwaysEdit && !isNotUtf8) return;
     if (content.kind !== 'text') return;
     const editor = editorRef.current;
@@ -518,19 +517,22 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
       await pending.catch(() => false);
       if (saveTargetRef.current !== target) return false;
     }
+    if (!opts?.silent) editorRef.current?.flushPendingChanges?.();
     const editorValue = editorRef.current?.getValue();
     if (editorValue == null) return true;
     const original = initialContentRef.current;
     const originalNormalized = normalizeBaseline(original);
     if (!savingRef.current && normalizeBaseline(editorValue) === originalNormalized) {
-      setDirty(false);
-      return true;
+      const stillDirty = hasUnsavedEdits();
+      setDirty(stillDirty);
+      return !stillDirty;
     }
+    const diskAtStart = latestDiskRef.current;
     const targetChanged =
       initialResolvedPathRef.current !== undefined &&
-      latestResolvedPathRef.current !== undefined &&
-      initialResolvedPathRef.current !== latestResolvedPathRef.current;
-    const externalDiskNormalized = normalizeBaseline(latestDiskContentRef.current);
+      diskAtStart?.resolvedPath !== undefined &&
+      initialResolvedPathRef.current !== diskAtStart.resolvedPath;
+    const externalDiskNormalized = normalizeBaseline(diskAtStart?.content ?? '');
     const externalChanged = externalDiskNormalized !== originalNormalized;
     if (opts?.guardExternalChange && (targetChanged || externalChanged)) {
       const msg = targetChanged
@@ -598,18 +600,22 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
           return false;
         }
         const resolvedPath = res.resolvedPath ?? expectedResolvedPath;
-        if (isCurrent()) {
-          setBaseline(next, resolvedPath);
-          latestDiskContentRef.current = next;
-          latestResolvedPathRef.current = resolvedPath;
-        }
-        onSaved?.({
+        const saved = {
           content: next,
           size: res.size,
           mtimeMs: res.mtimeMs,
           truncated: false,
           resolvedPath,
-        });
+        };
+        if (isCurrent()) {
+          const latest = latestDiskRef.current;
+          const superseded = latest !== null && latest !== diskAtStart && latest.relPath === relPath &&
+            latest.mtimeMs > res.mtimeMs && normalizeBaseline(latest.content) !== nextNormalized;
+          setBaseline(next, resolvedPath, superseded);
+          if (superseded) return false;
+          latestDiskRef.current = { kind: 'text', relPath, ...saved };
+        }
+        onSaved?.(saved);
         if (!opts?.silent) {
           toast.success(t('ccAgent.workdirBrowse.fileBody.saved'));
         }
@@ -648,7 +654,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   useImperativeHandle(
     ref,
     () => ({
-      isDirty: () => allowEdit && editMode && dirty,
+      isDirty: () => allowEdit && editMode && (dirty || Boolean(editorRef.current?.hasPendingChanges?.())),
       save: () => (allowEdit ? writeToDisk() : Promise.resolve(true)),
     }),
     [allowEdit, editMode, dirty, writeToDisk],
@@ -657,7 +663,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   useEffect(() => {
     if (!visible) return;
     const handle: FileBodyHandle = {
-      isDirty: () => allowEdit && editMode && dirty,
+      isDirty: () => allowEdit && editMode && (dirty || Boolean(editorRef.current?.hasPendingChanges?.())),
       save: () => (allowEdit ? writeToDisk() : Promise.resolve(true)),
     };
     setActiveFileBodyHandle(handle);
@@ -1280,10 +1286,21 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
                 imageBaseDir={imageBaseDir}
                 imageRemoteOrigin={imageRemoteOrigin}
                 onScroll={handleEditorScroll}
+                onPendingEditChange={
+                  editMode
+                    ? (pending) => {
+                        const hasChange = savingRef.current || pending || hasUnsavedEdits();
+                        setDirty(hasChange);
+                      }
+                    : undefined
+                }
                 onChange={
                   editMode
                     ? (val) => {
-                        const hasChange = savingRef.current || val !== initialContentNormalizedRef.current;
+                        const hasChange =
+                          savingRef.current ||
+                          val !== initialContentNormalizedRef.current ||
+                          Boolean(editorRef.current?.hasPendingChanges?.());
                         setDirty(hasChange);
                         if (isSvg) setSvgDraft(val);
                         if (isCsv) setCsvDraft(val);
