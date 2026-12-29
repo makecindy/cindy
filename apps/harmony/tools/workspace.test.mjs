@@ -2459,6 +2459,11 @@ test('opens historical Harmony Worker search results and hidden Worker notificat
   await assert.rejects(app.openTask('unknown-id'), /请选择当前电脑上的任务/);
   await assert.rejects(app.openTask('deleted-worker'), /请选择当前电脑上的任务/);
 
+  await assert.rejects(app.routeNotification({fromLink:true,task:'unknown-id'}));
+  await app.routeNotification({fromLink:true,task:'archived-worker'});
+  assert.equal(app.state.task,'archived-worker');
+  assert.equal(app.state.device,'a');
+  await app.back();
   app.external({taskLink:{host:'a', task:'local-worker', message:'example-message'}});
   await app.openNotification();
   assert.equal(app.state.focusClientId,'example-message');

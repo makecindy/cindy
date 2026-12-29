@@ -3563,6 +3563,24 @@ export class Workspace {
     if (!current() || version !== this.version) return;
     if (target.fromLink && !target.host) {
       const hosts = new Set(this.state.homeIndex?.filter(row => row.id === target.task).map(row => row.host));
+      if (!hosts.size) {
+        const devices = this.state.devices.filter(row => this.available(row.id));
+        const probe = async ({ id }) => {
+          const check = () => {
+            if (!current() || version !== this.version || !this.available(id)) throw feedbackError('action_unavailable');
+          };
+          try {
+            check();
+            const row = await this.settings.invokePeerWithOptions(id, 'local-db:sessions:get', [target.task], { preSend: check });
+            check();
+            if (row?.id === target.task && !row.hiddenAt && row.status !== 'deleted') hosts.add(id);
+          } catch {}
+        };
+        for (let i = 0; i < devices.length && hosts.size < 2; i += 3) {
+          await Promise.all(devices.slice(i, i + 3).map(probe));
+          if (!current() || version !== this.version) return;
+        }
+      }
       if (hosts.size !== 1) throw feedbackError('action_unavailable');
       target.host = [...hosts][0];
     }
