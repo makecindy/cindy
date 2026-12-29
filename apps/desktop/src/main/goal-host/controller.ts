@@ -359,6 +359,7 @@ export function decideNextGoalState(prev: GoalCounters, outcome: TurnOutcome): G
 }
 
 interface TurnAccumulator {
+  usageResumeDue?: boolean;
   editTerminal?: Promise<void>;
   terminalRevision?: number;
   editing?: { generation: number; gate: ReturnType<typeof createGoalEditBoundary> };
@@ -1017,9 +1018,15 @@ export class GoalController {
       return next;
     } finally {
       if (!ownsOperationBoundary) this.releaseAdoptedBoundary(operationBoundary);
-      if (ownsOperationBoundary && this.turns.get(sessionId) === operationBoundary) {
-        this.turns.delete(sessionId);
-      }
+      if (ownsOperationBoundary) this.releaseIdleBoundary(sessionId, operationBoundary);
+    }
+  }
+
+  private releaseIdleBoundary(sessionId: string, boundary: TurnAccumulator): void {
+    if (this.turns.get(sessionId) !== boundary) return;
+    this.turns.delete(sessionId);
+    if (boundary.usageResumeDue && !this.disposing && !this.usageResumeTimers.has(sessionId)) {
+      this.scheduleUsageResume(sessionId, this.now());
     }
   }
 
@@ -1541,13 +1548,13 @@ export class GoalController {
     try {
       state = await this.deps.storage.get(sessionId);
     } catch (error) {
-      if (this.turns.get(sessionId) === lifecycleBoundary) this.turns.delete(sessionId);
+      this.releaseIdleBoundary(sessionId, lifecycleBoundary);
       throw error;
     }
     if (this.disposed || this.disposing) return;
     if (this.turns.get(sessionId) !== lifecycleBoundary) return;
     if (!state || state.status !== 'active') {
-      if (this.turns.get(sessionId) === lifecycleBoundary) this.turns.delete(sessionId);
+      this.releaseIdleBoundary(sessionId, lifecycleBoundary);
       return;
     }
     let releaseAgentSwitchLock = (): void => {};
@@ -2706,8 +2713,12 @@ export class GoalController {
 
   private async autoResumeFromUsageLimit(sessionId: string): Promise<void> {
     this.usageResumeTimers.delete(sessionId);
-    if (this.disposed) return;
-    if (this.turns.has(sessionId)) return;
+    if (this.disposed || this.disposing) return;
+    const boundary = this.turns.get(sessionId);
+    if (boundary) {
+      boundary.usageResumeDue = true;
+      return;
+    }
     const lifecycleBoundary = freshTurn();
     this.turns.set(sessionId, lifecycleBoundary);
     const isCurrent = (): boolean => this.turns.get(sessionId) === lifecycleBoundary;

@@ -43,9 +43,10 @@ import {
 } from '../shared/overload-error.js';
 import {
   CONTEXT_OVERFLOW_REASON,
+  PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE,
   isContextOverflowErrorMessage,
   llamaContextSizeRejection,
-} from '../shared/context-overflow-error.js';
+} from '@cindy/maker-shared/context-overflow-error';
 import {
   UPSTREAM_STREAM_INTERRUPTED_REASON,
   isStreamInterruptedErrorMessage,
@@ -1763,7 +1764,7 @@ function translatePiEventInternal(
           : ctx.generationDurationMs;
       const hostAbortRequested = isCurrentTurnHostAbortRequested(ctx);
       const pendingAssistantError = hostAbortRequested ? null : ctx.requestWindowExceeded ? {
-        message: 'Even with shortened tool results, this request may exceed the context window. Compact the task or start a new task with smaller inputs.',
+        message: PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE,
         sdkError: 'Pi estimated context overflow before sending the request',
         reason: CONTEXT_OVERFLOW_REASON,
       } : ctx.pendingAssistantError;

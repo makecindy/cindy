@@ -32,6 +32,7 @@ import type {
 
 import { isClaudeLiveAccountRejection } from '../subscriptionAccountRejection';
 import { sharedTurnRejectionDiagnostic } from '../sharedTurnRejection';
+import { markUndeliveredSend } from '../undeliveredSend';
 import type { ExecutorAction } from '../executor/gate';
 import type { ExecutorConfirmation } from '../executor/executor';
 import type { ExecutorWorkspace } from '../executor/workspace';
@@ -563,6 +564,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     try {
       client = await link.ensure();
     } catch (error) {
+      if (method === 'send') markUndeliveredSend(error);
       if (method !== 'send' || opts?.origin?.kind === 'goal' || !isRetryableLinkError(error)
         || (error instanceof RemoteAgentRemoteError && error.phase === 'start')) throw error;
       rememberRemoteSendRejection(deps.sendDiagnosticHop, 'link-ensure', error);
@@ -621,19 +623,27 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       terminalEventDelivered = false;
       activeTurn = true;
     }
+    let handedToTransport = false;
     try {
       await client.callWithId(callId, method, [wireMessage, encoded.wire], opts?.signal,
-        evidence && (() => {
-          evidence.assertBeforeWrite?.();
+        () => {
+          evidence?.assertBeforeWrite?.();
+          handedToTransport = true;
+          if (!evidence) return;
           evidence.handedToTransport = true;
           if (evidence.captureLiveQuota === 'initial') liveQuotaProgress = { callId, observed: false };
-        }), undefined, evidence?.captureLiveQuota === 'replacement',
+        }, undefined, evidence?.captureLiveQuota === 'replacement',
         method === 'send' ? evidence?.onRequestWritten : undefined);
       if (method === 'send') {
         terminalOwnership.acceptSend(callId);
         localBackgroundNotice?.consume();
       }
     } catch (error) {
+      const linkError = error instanceof Error ? error.cause : undefined;
+      const notWritten = linkError instanceof DeviceLinkError && linkError.inFlight === false;
+      const mayBeInFlight = [error, linkError].some(failure =>
+        (failure as { inFlight?: unknown } | undefined)?.inFlight === true);
+      if (method === 'send' && !mayBeInFlight && (!handedToTransport || notWritten)) markUndeliveredSend(error);
       const rejectedByHost = error instanceof RemoteAgentRemoteError && error.phase !== 'start';
       const quotaRejected = rejectedByHost && (claude ? isClaudeLiveAccountRejection(error.info)
         : error.info.code === 'SUBSCRIPTION_ACCOUNT_LIMITED' || error.info.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE')
@@ -649,8 +659,6 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       const rejected = quotaRejected || (error instanceof RemoteAgentRemoteError && error.info.code === 'TURN_DISPATCH_REJECTED');
       if (evidence?.handedToTransport
         && (evidence.captureLiveQuota !== 'initial' || quotaRejected || !rejectedByHost)) {
-        const linkError = error instanceof Error ? error.cause : undefined;
-        const notWritten = linkError instanceof DeviceLinkError && linkError.inFlight === false;
         evidence.failure = { kind: rejected ? 'rejected' : notWritten ? 'not-written' : 'unconfirmed', error };
       }
       if (method !== 'send' || beforeInterruption === interruption) {

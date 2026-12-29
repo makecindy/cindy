@@ -311,10 +311,33 @@ it('shows idle Feishu channel sessions in a default-collapsed channels group eve
       updatedAt: '2026-12-26T09:30:00Z',
       companion: { id: 'cindy-default', role: 'channel', channel: 'feishu' },
     },
+    {
+      id: 'snoozed-task',
+      title: 'Snoozed QA',
+      status: 'active',
+      snoozedUntil: '2099-12-27T00:00:00Z',
+      updatedAt: '2026-12-26T09:20:00Z',
+      taskTeammate: { id: 'cindy-default' },
+    },
+    {
+      id: 'archived-task',
+      title: 'Archived QA',
+      status: 'archived',
+      updatedAt: '2026-12-26T09:10:00Z',
+      taskTeammate: { id: 'cindy-default' },
+    },
   ];
   await act(async () => root.render(<CompanionGlanceSheet visible onClose={() => {}} name="Cindy" avatar={undefined} botId="cindy-default"
     deviceId="pc" deviceName="PC" sessionId="chat" online cloudHome={false} onOpenTask={() => {}}
     onOpenCindy={() => {}} onSwitchHome={() => {}} />));
+  const sectionOrder = [...host.querySelectorAll('[data-testid^="companion.glance.section."]:not([data-testid$=".toggle"])')]
+    .map(el => el.getAttribute('data-testid'));
+  expect(sectionOrder).toEqual([
+    'companion.glance.section.active',
+    'companion.glance.section.snoozed',
+    'companion.glance.section.archived',
+    'companion.glance.section.channels',
+  ]);
   const channelsSection = host.querySelector('[data-testid="companion.glance.section.channels"]')!;
   expect(channelsSection).toBeTruthy();
   expect(channelsSection.textContent).not.toContain('Feishu · Enterprise QA');
