@@ -27233,8 +27233,21 @@
         "userDecisionLocked": "This link is locked by a user decision.",
         "featureDisabled": "Direct peer collaboration was turned off. This view is now read-only.",
         "cleanupPending": "Disabling peer collaboration is still finishing. Retry shortly.",
-        "teamInactive": "This team is no longer active and cannot update links."
-      }
+        "teamInactive": "This team is no longer active and cannot update links.",
+        "savedButRefreshFailed": "Perubahan tautan tersimpan, tetapi gagal menyegarkan daftar terbaru. Muat ulang untuk mencoba lagi.",
+        "confirmImpactChanged": "Pesan tertunda untuk tautan yang akan diputus telah berubah. Periksa kembali sebelum menyimpan.",
+        "confirmLinksChanged": "Tautan tim berubah saat konfirmasi. Tinjau pembaruan sebelum menyimpan.",
+        "invalidDraftHint": "{{count}} perubahan tertunda merujuk pada anggota yang diarsipkan atau tidak tersedia. Hapus untuk menyimpan perubahan lainnya."
+      },
+      "pruneInvalidDraft": "Hapus perubahan tidak valid",
+      "reloadConfirmTitle": "Buang perubahan yang belum disimpan dan muat ulang?",
+      "reloadConfirmBody": "Anda memiliki {{count}} perubahan tautan yang belum disimpan. Memuat ulang tautan terbaru akan membuang draf ini.",
+      "reloadConfirmAction": "Buang & Muat Ulang",
+      "disconnectConsumingInfo": "{{count}} pesan sedang diproses; memutus koneksi tidak akan menghentikan giliran aktif.",
+      "disconnectImpactIncomplete": "Riwayat lebih lama atau antrean yang belum dipulihkan tidak dapat diverifikasi sepenuhnya; pesan tertunda sebelumnya mungkin juga dibatalkan setelah disimpan.",
+      "saveImpactIncompleteItem": "{{memberA}} ↔ {{memberB}}: ditemukan {{count}} pesan tertunda, ditambah riwayat atau antrean yang belum diverifikasi yang mungkin membatalkan pesan lain.",
+      "saveImpactIncompleteZeroItem": "{{memberA}} ↔ {{memberB}}: riwayat lebih lama atau antrean yang belum dipulihkan tidak dapat diverifikasi sepenuhnya; pesan tertunda mungkin tetap dibatalkan.",
+      "saveImpactConsumingItem": "{{memberA}} ↔ {{memberB}}: {{count}} sedang diproses (giliran aktif tidak terpengaruh)."
     }
   },
   "splitGroup": {

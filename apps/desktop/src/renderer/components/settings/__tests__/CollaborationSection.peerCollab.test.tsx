@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OrcaPeerCollabSettingsView } from '@cindy/maker-shared/orca-peer-board-sync';
+import { __testing as dataOwnerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 import { CollaborationSection } from '../CollaborationSection';
 import { collaborationSettings } from '../CollaborationSection.settings-search';
@@ -200,7 +201,128 @@ describe('CollaborationSection peer collab setting (5.03 / 5.04)', () => {
       expect(api.resetCollaborationSettings).toHaveBeenCalledTimes(1);
       expect(toast.error).toHaveBeenCalledWith('settings.defaults.restoreFailed');
     });
+    expect(toast.success).not.toHaveBeenCalled();
     const spinbuttons = screen.getAllByRole('spinbutton') as HTMLInputElement[];
     expect(spinbuttons[0]!.value).toBe('5');
+  });
+
+  it('does not deadlock saving or toast saveFailed when window.focus refresh races with setEnabled(false) (B5)', async () => {
+    dataOwnerTesting.reset();
+    setDataOwnerGeneration('acct-a', 1);
+    const onView: OrcaPeerCollabSettingsView = {
+      envMode: 'on',
+      enabled: true,
+      effectiveEnabled: true,
+      isCustomized: true,
+      defaults: { enabled: false },
+    };
+    const offView: OrcaPeerCollabSettingsView = {
+      envMode: 'on',
+      enabled: false,
+      effectiveEnabled: false,
+      isCustomized: false,
+      defaults: { enabled: false },
+    };
+    let resolveSet!: (v: OrcaPeerCollabSettingsView) => void;
+    let resolveFocusRefresh!: (v: OrcaPeerCollabSettingsView) => void;
+    const setPromise = new Promise<OrcaPeerCollabSettingsView>((r) => { resolveSet = r; });
+    const focusPromise = new Promise<OrcaPeerCollabSettingsView>((r) => { resolveFocusRefresh = r; });
+
+    const getSettings = vi.fn()
+      .mockResolvedValueOnce(onView)
+      .mockReturnValueOnce(focusPromise);
+    const setSettings = vi.fn().mockReturnValueOnce(setPromise);
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      orcaPeerCollab: { getSettings, setSettings },
+      localDb: {
+        orcaWorkflows: {
+          getCollaborationSettings: vi.fn(async () => ({
+            workerSoftLimit: 5,
+            workerHardLimit: 8,
+            workerIdleReleaseMinutes: 30,
+            isCustomized: false,
+          })),
+          setCollaborationSetting: vi.fn(),
+          resetCollaborationSettings: vi.fn(),
+        },
+      },
+    };
+
+    render(<CollaborationSection />);
+    const toggle = await screen.findByRole('switch', { name: 'settings.collaboration.peerCollab' });
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+
+    fireEvent.click(toggle);
+    expect((toggle as HTMLButtonElement).disabled).toBe(true);
+
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      resolveSet(offView);
+      resolveFocusRefresh(onView);
+      await Promise.all([setPromise, focusPromise]);
+    });
+
+    await waitFor(() => {
+      expect((toggle as HTMLButtonElement).disabled).toBe(false);
+      expect(toggle.getAttribute('aria-checked')).toBe('false');
+    });
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('resets saving and reloads cleanly when switching data owner during in-flight setSettings (B5)', async () => {
+    dataOwnerTesting.reset();
+    setDataOwnerGeneration('acct-a', 1);
+    const onView: OrcaPeerCollabSettingsView = {
+      envMode: 'on',
+      enabled: true,
+      effectiveEnabled: true,
+      isCustomized: true,
+      defaults: { enabled: false },
+    };
+    const acctBView: OrcaPeerCollabSettingsView = {
+      envMode: 'on',
+      enabled: false,
+      effectiveEnabled: false,
+      isCustomized: false,
+      defaults: { enabled: false },
+    };
+    let resolveStaleSet!: (v: OrcaPeerCollabSettingsView) => void;
+    const staleSetPromise = new Promise<OrcaPeerCollabSettingsView>((r) => { resolveStaleSet = r; });
+    const getSettings = vi.fn()
+      .mockResolvedValueOnce(onView)
+      .mockResolvedValueOnce(acctBView);
+    const setSettings = vi.fn().mockReturnValueOnce(staleSetPromise);
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      orcaPeerCollab: { getSettings, setSettings },
+      localDb: {
+        orcaWorkflows: {
+          getCollaborationSettings: vi.fn(async () => ({
+            workerSoftLimit: 5,
+            workerHardLimit: 8,
+            workerIdleReleaseMinutes: 30,
+            isCustomized: false,
+          })),
+          setCollaborationSetting: vi.fn(),
+          resetCollaborationSettings: vi.fn(),
+        },
+      },
+    };
+
+    render(<CollaborationSection />);
+    const toggle = await screen.findByRole('switch', { name: 'settings.collaboration.peerCollab' });
+    fireEvent.click(toggle);
+    expect((toggle as HTMLButtonElement).disabled).toBe(true);
+
+    await act(async () => {
+      setDataOwnerGeneration('acct-b', 2);
+      resolveStaleSet(onView);
+      await staleSetPromise;
+    });
+
+    await waitFor(() => {
+      const nextToggle = screen.getByRole('switch', { name: 'settings.collaboration.peerCollab' }) as HTMLButtonElement;
+      expect(nextToggle.disabled).toBe(false);
+      expect(nextToggle.getAttribute('aria-checked')).toBe('false');
+    });
   });
 });

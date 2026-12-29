@@ -27655,8 +27655,21 @@
         "userDecisionLocked": "This link is locked by a user decision.",
         "featureDisabled": "Direct peer collaboration was turned off. This view is now read-only.",
         "cleanupPending": "Disabling peer collaboration is still finishing. Retry shortly.",
-        "teamInactive": "This team is no longer active and cannot update links."
-      }
+        "teamInactive": "This team is no longer active and cannot update links.",
+        "savedButRefreshFailed": "Les liens ont été enregistrés, mais l’actualisation de la liste a échoué. Rechargez pour réessayer.",
+        "confirmImpactChanged": "Les messages en attente d’un lien à déconnecter ont changé. Vérifiez à nouveau avant d’enregistrer.",
+        "confirmLinksChanged": "Les liens de l’équipe ont changé pendant la confirmation. Vérifiez les mises à jour avant d’enregistrer.",
+        "invalidDraftHint": "{{count}} modifications en attente concernent des membres archivés ou indisponibles. Retirez-les pour enregistrer le reste."
+      },
+      "pruneInvalidDraft": "Retirer les modifications invalides",
+      "reloadConfirmTitle": "Ignorer les modifications non enregistrées et recharger ?",
+      "reloadConfirmBody": "Vous avez {{count}} modifications de lien non enregistrées. Recharger les derniers liens annulera ce brouillon.",
+      "reloadConfirmAction": "Ignorer et recharger",
+      "disconnectConsumingInfo": "{{count}} messages sont en cours de traitement ; la déconnexion n’interrompra pas les tours actifs.",
+      "disconnectImpactIncomplete": "L’historique antérieur ou des files non restaurées n’ont pas pu être entièrement vérifiés ; des messages en attente plus anciens peuvent aussi être annulés après l’enregistrement.",
+      "saveImpactIncompleteItem": "{{memberA}} ↔ {{memberB}} : {{count}} messages en attente détectés, plus un historique ou des files non restaurées pouvant en annuler davantage.",
+      "saveImpactIncompleteZeroItem": "{{memberA}} ↔ {{memberB}} : l’historique antérieur ou des files non restaurées n’ont pas pu être entièrement vérifiés ; des messages en attente peuvent tout de même être annulés.",
+      "saveImpactConsumingItem": "{{memberA}} ↔ {{memberB}} : {{count}} en cours de traitement (tours actifs non affectés)."
     }
   },
   "splitGroup": {

@@ -27129,8 +27129,21 @@
         "userDecisionLocked": "This link is locked by a user decision.",
         "featureDisabled": "Direct peer collaboration was turned off. This view is now read-only.",
         "cleanupPending": "Disabling peer collaboration is still finishing. Retry shortly.",
-        "teamInactive": "This team is no longer active and cannot update links."
-      }
+        "teamInactive": "This team is no longer active and cannot update links.",
+        "savedButRefreshFailed": "連携関係は保存されましたが、最新一覧の更新に失敗しました。再読み込みして再試行してください。",
+        "confirmImpactChanged": "切断対象の待機中メッセージが変化したため確認を中止しました。再度確認してから保存してください。",
+        "confirmLinksChanged": "確認中にチームの連携関係が更新されました。最新状態を確認してから再度保存してください。",
+        "invalidDraftHint": "{{count}} 件の未保存変更にアーカイブ済みまたは接続不可のメンバーが含まれています。無効項目を除外して残りを保存できます。"
+      },
+      "pruneInvalidDraft": "無効な変更を除外",
+      "reloadConfirmTitle": "未保存の変更を破棄して再読み込みしますか？",
+      "reloadConfirmBody": "未保存の連携変更が {{count}} 件あります。最新の関係を再読み込みすると下書きは破棄されます。",
+      "reloadConfirmAction": "破棄して再読み込み",
+      "disconnectConsumingInfo": "現在処理中のメッセージが {{count}} 件ありますが、切断しても実行中のターンは中断されません。",
+      "disconnectImpactIncomplete": "未復元のキューまたは過去の履歴をすべて確認できなかったため、保存後に古い待機中メッセージが無効になる可能性があります。",
+      "saveImpactIncompleteItem": "{{memberA}} ↔ {{memberB}}：待機中メッセージ {{count}} 件を検出しました。未確認の履歴や未復元キューにより他にも無効になる可能性があります。",
+      "saveImpactIncompleteZeroItem": "{{memberA}} ↔ {{memberB}}：未確認の履歴または未復元キューがあるため、待機中メッセージが無効になる可能性を否定できません。",
+      "saveImpactConsumingItem": "{{memberA}} ↔ {{memberB}}：処理中 {{count}} 件（実行中のターンには影響しません）。"
     }
   },
   "splitGroup": {

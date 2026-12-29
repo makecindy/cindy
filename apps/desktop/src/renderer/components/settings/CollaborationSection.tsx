@@ -209,7 +209,9 @@ export function CollaborationSection() {
           checked={peerCollab.settings.effectiveEnabled}
           disabled={peerCollab.saving}
           onCheckedChange={(checked) => {
+            const owner = getDataOwnerGeneration();
             void peerCollab.setEnabled(checked).then((result) => {
+              if (!isDataOwnerGenerationCurrent(owner)) return;
               if (!result.ok) {
                 toast.error(translate.current('localAgent.saveFailed'));
                 void peerCollab.refresh();
@@ -264,6 +266,7 @@ export function CollaborationSection() {
             if (shouldResetPeerCollab && !peerResult.ok) {
               toast.error(translate.current('settings.defaults.restoreFailed'));
               void peerCollab.refresh();
+              return;
             }
             if ((latestKeyRequest.current.botRotation ?? 0) > request) return;
             setRotationDraft(current => {

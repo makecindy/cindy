@@ -27314,8 +27314,21 @@
         "userDecisionLocked": "This link is locked by a user decision.",
         "featureDisabled": "Direct peer collaboration was turned off. This view is now read-only.",
         "cleanupPending": "Disabling peer collaboration is still finishing. Retry shortly.",
-        "teamInactive": "This team is no longer active and cannot update links."
-      }
+        "teamInactive": "This team is no longer active and cannot update links.",
+        "savedButRefreshFailed": "Link changes were saved, but refreshing the latest list failed. Reload to retry.",
+        "confirmImpactChanged": "Pending messages for a disconnecting link changed. Review again before saving.",
+        "confirmLinksChanged": "Team links changed while confirming. Review the updates before saving.",
+        "invalidDraftHint": "{{count}} pending link edits reference archived or unavailable members. Remove them to save remaining changes."
+      },
+      "pruneInvalidDraft": "Remove invalid edits",
+      "reloadConfirmTitle": "Discard unsaved changes and reload?",
+      "reloadConfirmBody": "You have {{count}} unsaved link changes. Reloading the latest links will discard this draft.",
+      "reloadConfirmAction": "Discard & Reload",
+      "disconnectConsumingInfo": "{{count}} messages are currently being processed; disconnecting will not interrupt active turns.",
+      "disconnectImpactIncomplete": "Earlier history or unrestored queues could not be fully verified; earlier pending messages may also be voided after saving.",
+      "saveImpactIncompleteItem": "{{memberA}} ↔ {{memberB}}: {{count}} pending messages found, plus unverified earlier history or unrestored queues that may void additional messages.",
+      "saveImpactIncompleteZeroItem": "{{memberA}} ↔ {{memberB}}: earlier history or unrestored queues could not be fully verified; pending messages may still be voided after saving.",
+      "saveImpactConsumingItem": "{{memberA}} ↔ {{memberB}}: {{count}} currently being processed (active turns are unaffected)."
     }
   },
   "splitGroup": {

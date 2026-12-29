@@ -8,11 +8,15 @@
   background: var(--peer-canvas-surface);
 }
 
+.peer-link-stage-sizer {
+  position: relative;
+  margin-inline: auto;
+}
+
 .peer-link-stage {
-  transform-origin: top center;
+  transform-origin: top left;
   width: 100%;
   max-width: 1080px;
-  margin-inline: auto;
 }
 
 .peer-link-board {
@@ -28,7 +32,7 @@
 .peer-link-grid {
   display: grid;
   grid-template-columns: repeat(1, minmax(0, 1fr));
-  gap: 14px 44px;
+  gap: 22px 48px;
 }
 
 @media (min-width: 640px) {

@@ -27129,8 +27129,21 @@
         "userDecisionLocked": "該連線已由使用者鎖定，無法覆寫。",
         "featureDisabled": "成員間直接協作已關閉，目前編排為唯讀狀態。",
         "cleanupPending": "協同關閉收尾尚未完成，稍後再試。",
-        "teamInactive": "目前團隊已結束或無法使用，無法儲存通訊關係。"
-      }
+        "teamInactive": "目前團隊已結束或無法使用，無法儲存通訊關係。",
+        "savedButRefreshFailed": "通聯已存，然重錄新表未果，可再點重載。",
+        "confirmImpactChanged": "待斷之列訊息有變，已止此確，請覆核再存。",
+        "confirmLinksChanged": "群內通聯甫變，已止此確，請覆核再存。",
+        "invalidDraftHint": "有 {{count}} 項擬改涉已歸檔或難通者，可先去失效項再存餘改。"
+      },
+      "pruneInvalidDraft": "去其失效之擬改",
+      "reloadConfirmTitle": "棄未存之改而重載乎？",
+      "reloadConfirmBody": "今猶有 {{count}} 處未存之改，重載最新通聯將棄此草稿。",
+      "reloadConfirmAction": "棄而重載",
+      "disconnectConsumingInfo": "雙方有 {{count}} 息方處，斷之不絕行中之回。",
+      "disconnectImpactIncomplete": "有未復之列或昔錄未盡核，恐尚有待投之息存後失效，難保無礙。",
+      "saveImpactIncompleteItem": "{{memberA}} ↔ {{memberB}}：已察 {{count}} 待投之息，且昔錄或佇列未盡核，恐更有失效者。",
+      "saveImpactIncompleteZeroItem": "{{memberA}} ↔ {{memberB}}：昔錄或佇列未盡核，難保無礙，恐猶有待投之息失效。",
+      "saveImpactConsumingItem": "{{memberA}} ↔ {{memberB}}：{{count}} 息方處（行中之回無礙）。"
     }
   },
   "splitGroup": {

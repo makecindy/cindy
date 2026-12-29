@@ -3,13 +3,16 @@ import type {
   OrcaBoardLinkView,
   OrcaBoardLiveQueueOverlay,
   OrcaBoardMessageSummary,
+  OrcaBoardPageCursor,
 } from '@cindy/maker-shared/orca-peer-board-sync';
 import {
   adoptServerLinksKeepingDraftEdits,
   applyPeerLinkChangeToDraft,
   buildPeerLinkMembers,
   canonicalPeerPair,
+  collectDisconnectImpactsWithBoundedPaging,
   computeDisconnectImpact,
+  computePairDisconnectImpact,
   computePairPendingDeliveryCount,
   computePeerLinkDeltaChanges,
   createPeerLinkDraft,
@@ -19,8 +22,12 @@ import {
   groupPeerLinkMembersByDevice,
   isPairActiveInDraft,
   listConnectedPeers,
+  mergeSavedServerLinks,
   parsePeerPairKey,
   peerPairKey,
+  pruneInvalidDraftChanges,
+  pruneLocalStateAfterSave,
+  shouldAcceptLiveQueueOverlay,
   undoPeerLinkDraft,
 } from '../orcaPeerLinkDraft';
 import type { WorkerTeamDevice, WorkerTeamExistingMember } from '../workerTeamDraft';
@@ -326,7 +333,7 @@ describe('orcaPeerLinkDraft', () => {
         liveQueue,
         messages,
       }),
-    ).toBe(3);
+    ).toBe(1);
 
     const impacts = computeDisconnectImpact({
       changes: [
@@ -339,9 +346,240 @@ describe('orcaPeerLinkDraft', () => {
     expect(impacts).toHaveLength(1);
     expect(impacts[0]).toMatchObject({
       pairKey: 's-a::s-b',
-      pendingCount: 3,
+      pendingCount: 1,
       consumingCount: 1,
+      messageIds: ['m-2'],
+      consumingMessageIds: ['m-1'],
+      incomplete: true,
+      incompleteReason: 'unverified_pending',
     });
+  });
+
+  it('merges delta-only setTeamLinks links by pairKey without dropping untouched links and prunes voided local entries (B1)', () => {
+    const existing = [
+      makeLink({ memberASessionId: 's-a', memberBSessionId: 's-b', linkEpoch: 1 }),
+      makeLink({ memberASessionId: 's-c', memberBSessionId: 's-d', linkEpoch: 2 }),
+    ];
+    const deltaReturned = [
+      makeLink({ memberASessionId: 's-a', memberBSessionId: 's-c', linkEpoch: 1 }),
+    ];
+    const merged = mergeSavedServerLinks(existing, deltaReturned);
+    expect(merged.map((l) => peerPairKey(l.memberASessionId, l.memberBSessionId))).toEqual([
+      's-a::s-b',
+      's-a::s-c',
+      's-c::s-d',
+    ]);
+
+    const liveQueue = makeLiveQueue({
+      'm-void': {
+        messageId: 'm-void',
+        recipientSessionId: 's-b',
+        senderSessionId: 's-a',
+        position: 0,
+        deliveryMode: 'queue',
+        mergedMessageIds: [],
+        held: false,
+        consuming: false,
+        editable: true,
+        cancellable: true,
+        mergeable: true,
+      },
+      'm-keep': {
+        messageId: 'm-keep',
+        recipientSessionId: 's-d',
+        senderSessionId: 's-c',
+        position: 0,
+        deliveryMode: 'queue',
+        mergedMessageIds: [],
+        held: false,
+        consuming: false,
+        editable: true,
+        cancellable: true,
+        mergeable: true,
+      },
+    });
+    const pruned = pruneLocalStateAfterSave({
+      liveQueue,
+      messages: [
+        makeMessageSummary({ id: 'm-void', senderSessionId: 's-a', recipientSessionId: 's-b', deliveryStatus: 'queued' }),
+        makeMessageSummary({ id: 'm-keep', senderSessionId: 's-c', recipientSessionId: 's-d', deliveryStatus: 'queued' }),
+      ],
+      voidedMessageIds: ['m-void'],
+    });
+    expect(Object.keys(pruned.liveQueue?.queuedByMessageId ?? {})).toEqual(['m-keep']);
+    expect(pruned.messages.find((m) => m.id === 'm-void')?.deliveryStatus).toBe('voided_disconnected');
+    expect(pruned.messages.find((m) => m.id === 'm-keep')?.deliveryStatus).toBe('queued');
+  });
+
+  it('isolates per-pair undo across all 12 concurrent external connect/disconnect combinations (B2 / E7)', () => {
+    for (const external of ['none', 'connect', 'disconnect'] as const) {
+      for (const local of ['connect', 'disconnect'] as const) {
+        for (const steps of [1, 2] as const) {
+          const baseline = local === 'disconnect' ? [makeLink({ memberASessionId: 'A', memberBSessionId: 'B' })] : [];
+          const prior = external === 'disconnect' ? [makeLink({ memberASessionId: 'C', memberBSessionId: 'D' })] : [];
+          const changed = external === 'none'
+            ? []
+            : [makeLink({ memberASessionId: 'C', memberBSessionId: 'D', status: external === 'connect' ? 'active' : 'disconnected', linkEpoch: 2, decisionSource: 'lead' })];
+
+          let draft = createPeerLinkDraft([...baseline, ...prior]);
+          draft = applyPeerLinkChangeToDraft(draft, 'A', 'B', local).draft;
+          if (steps === 2) {
+            draft = applyPeerLinkChangeToDraft(draft, 'E', 'F', 'connect').draft;
+          }
+          const rebased = detectPeerLinkConflicts({ draft, latestServerLinks: [...baseline, ...changed] });
+          expect(rebased.conflicts).toEqual([]);
+          draft = rebased.nonConflictingRebasedDraft;
+
+          for (let step = 1; step <= steps; step += 1) {
+            draft = undoPeerLinkDraft(draft);
+            const expectedDelta = steps === 2 && step === 1 ? [`A::B:${local}`] : [];
+            expect(computePeerLinkDeltaChanges(draft).map((c) => `${c.pairKey}:${c.action}`)).toEqual(expectedDelta);
+            expect(isPairActiveInDraft(draft, 'C', 'D')).toBe(external === 'connect');
+          }
+        }
+      }
+    }
+  });
+
+  it('enforces monotonic liveQueueSeq and syncEpoch acceptance (B3)', () => {
+    const q1 = { ...makeLiveQueue({}), hostInstanceId: 'h1', syncEpoch: 1, liveQueueSeq: 1 };
+    const q2 = { ...makeLiveQueue({}), hostInstanceId: 'h1', syncEpoch: 1, liveQueueSeq: 2 };
+    const qEpoch2 = { ...makeLiveQueue({}), hostInstanceId: 'h1', syncEpoch: 2, liveQueueSeq: 1 };
+    expect(shouldAcceptLiveQueueOverlay(null, q2)).toBe(true);
+    expect(shouldAcceptLiveQueueOverlay({ hostInstanceId: 'h1', syncEpoch: 1, liveQueueSeq: 2 }, q1)).toBe(false);
+    expect(shouldAcceptLiveQueueOverlay({ hostInstanceId: 'h1', syncEpoch: 1, liveQueueSeq: 2 }, q2)).toBe(true);
+    expect(shouldAcceptLiveQueueOverlay({ hostInstanceId: 'h1', syncEpoch: 1, liveQueueSeq: 2 }, qEpoch2)).toBe(true);
+    expect(shouldAcceptLiveQueueOverlay({ hostInstanceId: 'h1', syncEpoch: 2, liveQueueSeq: 1 }, q2)).toBe(false);
+  });
+
+  it('handles held plain, steer-fallback, active steer, cancelled stale, and bounded paging for unrestored queues (B4)', async () => {
+    const restoredLiveQueue: OrcaBoardLiveQueueOverlay = {
+      ...makeLiveQueue({
+        'm-held-plain': {
+          messageId: 'm-held-plain',
+          recipientSessionId: 's-b',
+          senderSessionId: 's-a',
+          position: 0,
+          deliveryMode: 'queue',
+          mergedMessageIds: [],
+          held: true,
+          consuming: false,
+          editable: false,
+          cancellable: false,
+          mergeable: false,
+        },
+        'm-steer-active': {
+          messageId: 'm-steer-active',
+          recipientSessionId: 's-a',
+          senderSessionId: 's-b',
+          position: 0,
+          deliveryMode: 'steer',
+          mergedMessageIds: [],
+          held: false,
+          consuming: false,
+          editable: true,
+          cancellable: true,
+          mergeable: true,
+        },
+        'm-cancelled-stale': {
+          messageId: 'm-cancelled-stale',
+          recipientSessionId: 's-b',
+          senderSessionId: 's-a',
+          position: 1,
+          deliveryMode: 'queue',
+          mergedMessageIds: [],
+          held: false,
+          consuming: false,
+          editable: true,
+          cancellable: true,
+          mergeable: true,
+        },
+        'm-uncertain-held': {
+          messageId: 'm-uncertain-held',
+          recipientSessionId: 's-b',
+          senderSessionId: 's-a',
+          position: 2,
+          deliveryMode: 'queue',
+          mergedMessageIds: [],
+          held: true,
+          consuming: false,
+          editable: false,
+          cancellable: false,
+          mergeable: false,
+        },
+      }),
+      queueRestoredBySession: { 's-a': true, 's-b': true },
+    };
+    const impact = computePairDisconnectImpact({
+      memberASessionId: 's-a',
+      memberBSessionId: 's-b',
+      liveQueue: restoredLiveQueue,
+      messages: [
+        makeMessageSummary({ id: 'm-held-plain', senderSessionId: 's-a', recipientSessionId: 's-b', deliveryStatus: 'queued' }),
+        makeMessageSummary({ id: 'm-steer-active', senderSessionId: 's-b', recipientSessionId: 's-a', deliveryStatus: 'queued' }),
+        makeMessageSummary({ id: 'm-cancelled-stale', senderSessionId: 's-a', recipientSessionId: 's-b', deliveryStatus: 'cancelled' }),
+        makeMessageSummary({ id: 'm-uncertain-held', senderSessionId: 's-a', recipientSessionId: 's-b', deliveryStatus: 'uncertain' }),
+        makeMessageSummary({ id: 'm-pending-orphan', senderSessionId: 's-a', recipientSessionId: 's-b', deliveryStatus: 'pending' }),
+      ],
+      hasMore: false,
+    });
+    expect(impact).toMatchObject({
+      pendingCount: 1,
+      consumingCount: 0,
+      messageIds: ['m-held-plain'],
+      incomplete: false,
+    });
+
+    const unrestoredQueue: OrcaBoardLiveQueueOverlay = {
+      ...makeLiveQueue({}),
+      queueRestoredBySession: { 's-a': true, 's-b': false },
+    };
+    const cursor1: OrcaBoardPageCursor = { createdAt: 1000, id: 'm-fill' };
+    const paged = await collectDisconnectImpactsWithBoundedPaging({
+      changes: [{ pairKey: 's-a::s-b', memberASessionId: 's-a', memberBSessionId: 's-b', action: 'disconnect' }],
+      liveQueue: unrestoredQueue,
+      messages: [],
+      hasMore: true,
+      nextBeforeCursor: cursor1,
+      fetchOlderPage: async () => ({
+        ok: true,
+        messages: [
+          makeMessageSummary({ id: 'm-old-1', senderSessionId: 's-a', recipientSessionId: 's-b', deliveryStatus: 'queued' }),
+        ],
+        hasMore: false,
+        nextBeforeCursor: null,
+      }),
+    });
+    expect(paged.impacts[0]).toMatchObject({
+      pendingCount: 1,
+      messageIds: ['m-old-1'],
+      incomplete: false,
+    });
+  });
+
+  it('prunes only invalid archived endpoints while preserving valid draft changes and undo entries (E8)', () => {
+    const members = buildPeerLinkMembers({
+      existingMembers: [
+        makeExistingMember('w1', 'A'),
+        makeExistingMember('w3', 'C'),
+        makeExistingMember('w4', 'D'),
+      ],
+      existingNames: new Map(),
+      devices: [],
+      localDeviceName: 'Local Mac',
+      localPlatform: 'darwin',
+      unknownDeviceName: 'Remote',
+    });
+    let draft = createPeerLinkDraft([]);
+    draft = applyPeerLinkChangeToDraft(draft, 'session-w1', 'session-archived', 'connect').draft;
+    draft = applyPeerLinkChangeToDraft(draft, 'session-w3', 'session-w4', 'connect').draft;
+
+    const pruned = pruneInvalidDraftChanges(draft, members);
+    expect(pruned.prunedPairKeys).toEqual(['session-archived::session-w1']);
+    expect(computePeerLinkDeltaChanges(pruned.draft).map((c) => c.pairKey)).toEqual(['session-w3::session-w4']);
+    expect(pruned.draft.undoStack).toHaveLength(1);
+    const afterUndo = undoPeerLinkDraft(pruned.draft);
+    expect(computePeerLinkDeltaChanges(afterUndo)).toEqual([]);
   });
 
   it('detects missing or unconnectable endpoints before submit', () => {

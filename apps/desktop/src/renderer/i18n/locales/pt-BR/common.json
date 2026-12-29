@@ -27655,8 +27655,21 @@
         "userDecisionLocked": "This link is locked by a user decision.",
         "featureDisabled": "Direct peer collaboration was turned off. This view is now read-only.",
         "cleanupPending": "Disabling peer collaboration is still finishing. Retry shortly.",
-        "teamInactive": "This team is no longer active and cannot update links."
-      }
+        "teamInactive": "This team is no longer active and cannot update links.",
+        "savedButRefreshFailed": "Os vínculos foram salvos, mas falhou a atualização da lista. Recarregue para tentar novamente.",
+        "confirmImpactChanged": "As mensagens pendentes de um vínculo a desconectar mudaram. Revise novamente antes de salvar.",
+        "confirmLinksChanged": "Os vínculos da equipe mudaram durante a confirmação. Revise as atualizações antes de salvar.",
+        "invalidDraftHint": "{{count}} alterações pendentes referenciam membros arquivados ou indisponíveis. Remova-as para salvar o restante."
+      },
+      "pruneInvalidDraft": "Remover alterações inválidas",
+      "reloadConfirmTitle": "Descartar alterações não salvas e recarregar?",
+      "reloadConfirmBody": "Você tem {{count}} alterações de vínculo não salvas. Recarregar os vínculos mais recentes descartará este rascunho.",
+      "reloadConfirmAction": "Descartar e recarregar",
+      "disconnectConsumingInfo": "{{count}} mensagens estão sendo processadas; desconectar não interromperá turnos ativos.",
+      "disconnectImpactIncomplete": "Não foi possível verificar totalmente o histórico anterior ou filas não restauradas; mensagens pendentes mais antigas também podem ser anuladas ao salvar.",
+      "saveImpactIncompleteItem": "{{memberA}} ↔ {{memberB}}: {{count}} mensagens pendentes encontradas, além de histórico ou filas não restauradas que podem anular mais mensagens.",
+      "saveImpactIncompleteZeroItem": "{{memberA}} ↔ {{memberB}}: histórico anterior ou filas não restauradas não puderam ser totalmente verificados; mensagens pendentes ainda podem ser anuladas.",
+      "saveImpactConsumingItem": "{{memberA}} ↔ {{memberB}}: {{count}} em processamento (turnos ativos não são afetados)."
     }
   },
   "splitGroup": {

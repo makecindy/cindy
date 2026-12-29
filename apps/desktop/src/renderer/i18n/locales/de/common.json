@@ -27316,8 +27316,21 @@
         "userDecisionLocked": "This link is locked by a user decision.",
         "featureDisabled": "Direct peer collaboration was turned off. This view is now read-only.",
         "cleanupPending": "Disabling peer collaboration is still finishing. Retry shortly.",
-        "teamInactive": "This team is no longer active and cannot update links."
-      }
+        "teamInactive": "This team is no longer active and cannot update links.",
+        "savedButRefreshFailed": "Verbindungen wurden gespeichert, aber das Aktualisieren der Liste ist fehlgeschlagen. Zum Wiederholen neu laden.",
+        "confirmImpactChanged": "Die ausstehenden Nachrichten einer zu trennenden Verbindung haben sich geändert. Bitte erneut prüfen und speichern.",
+        "confirmLinksChanged": "Die Teamverbindungen wurden während der Bestätigung geändert. Bitte erneut prüfen und speichern.",
+        "invalidDraftHint": "{{count}} ausstehende Änderungen betreffen archivierte oder nicht verfügbare Mitglieder. Entfernen Sie sie, um die übrigen Änderungen zu speichern."
+      },
+      "pruneInvalidDraft": "Ungültige Änderungen entfernen",
+      "reloadConfirmTitle": "Ungespeicherte Änderungen verwerfen und neu laden?",
+      "reloadConfirmBody": "Es gibt {{count}} ungespeicherte Verbindungsänderungen. Beim Neuladen wird dieser Entwurf verworfen.",
+      "reloadConfirmAction": "Verwerfen & neu laden",
+      "disconnectConsumingInfo": "{{count}} Nachrichten werden gerade verarbeitet; das Trennen unterbricht keine laufenden Durchläufe.",
+      "disconnectImpactIncomplete": "Ältere Verläufe oder nicht wiederhergestellte Warteschlangen konnten nicht vollständig geprüft werden; frühere ausstehende Nachrichten können nach dem Speichern verfallen.",
+      "saveImpactIncompleteItem": "{{memberA}} ↔ {{memberB}}: {{count}} ausstehende Nachrichten gefunden; ungeprüfte ältere Verläufe oder nicht wiederhergestellte Warteschlangen können weitere Nachrichten ungültig machen.",
+      "saveImpactIncompleteZeroItem": "{{memberA}} ↔ {{memberB}}: Ältere Verläufe oder nicht wiederhergestellte Warteschlangen konnten nicht vollständig geprüft werden; ausstehende Nachrichten können dennoch verfallen.",
+      "saveImpactConsumingItem": "{{memberA}} ↔ {{memberB}}: {{count}} in Bearbeitung (laufende Durchläufe bleiben unberührt)."
     }
   },
   "splitGroup": {

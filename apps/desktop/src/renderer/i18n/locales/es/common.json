@@ -27655,8 +27655,21 @@
         "userDecisionLocked": "This link is locked by a user decision.",
         "featureDisabled": "Direct peer collaboration was turned off. This view is now read-only.",
         "cleanupPending": "Disabling peer collaboration is still finishing. Retry shortly.",
-        "teamInactive": "This team is no longer active and cannot update links."
-      }
+        "teamInactive": "This team is no longer active and cannot update links.",
+        "savedButRefreshFailed": "Los enlaces se guardaron, pero falló la actualización de la lista. Recarga para reintentar.",
+        "confirmImpactChanged": "Cambiaron los mensajes pendientes de un enlace por desconectar. Revisa de nuevo antes de guardar.",
+        "confirmLinksChanged": "Los enlaces del equipo cambiaron durante la confirmación. Revisa las actualizaciones antes de guardar.",
+        "invalidDraftHint": "{{count}} cambios pendientes hacen referencia a miembros archivados o no disponibles. Quítalos para guardar el resto."
+      },
+      "pruneInvalidDraft": "Quitar cambios no válidos",
+      "reloadConfirmTitle": "¿Descartar cambios sin guardar y recargar?",
+      "reloadConfirmBody": "Tienes {{count}} cambios de enlace sin guardar. Recargar los enlaces más recientes descartará este borrador.",
+      "reloadConfirmAction": "Descartar y recargar",
+      "disconnectConsumingInfo": "Hay {{count}} mensajes procesándose ahora; desconectar no interrumpirá los turnos activos.",
+      "disconnectImpactIncomplete": "No se pudo verificar todo el historial anterior ni las colas sin restaurar; otros mensajes pendientes podrían quedar anulados al guardar.",
+      "saveImpactIncompleteItem": "{{memberA}} ↔ {{memberB}}: {{count}} mensajes pendientes detectados, además de historial o colas sin restaurar que podrían anular más mensajes.",
+      "saveImpactIncompleteZeroItem": "{{memberA}} ↔ {{memberB}}: no se pudo verificar todo el historial anterior ni las colas sin restaurar; aún podrían anularse mensajes pendientes.",
+      "saveImpactConsumingItem": "{{memberA}} ↔ {{memberB}}: {{count}} en proceso (los turnos activos no se ven afectados)."
     }
   },
   "splitGroup": {
