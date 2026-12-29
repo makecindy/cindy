@@ -1513,6 +1513,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     getPresenceAvailability,
     getPresenceSnapshots,
     getSubscriptionIdentity,
+    onSubscriptionChanged,
     trackSubscriptionWait,
     onAgentsChanged,
     readDeviceList,
@@ -4867,18 +4868,59 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       });
       const needsAck = (getSubscriptionIdentity?.(deviceId, ['sessions', `session:${sessionId}`]) ?? null) === null;
       const subscribed = () => (getSubscriptionIdentity?.(deviceId, ['sessions', `session:${sessionId}`]) ?? null) !== null;
-      const refreshIfNewer = (newest: number) => {
+      const activeTurnStart = storedSessionAtStart?.activeTurnStartedAt ?? 0;
+      const settledActivityNewest = Math.max(
+        storedSessionAtStart?.lastTurnEndedAt ?? 0,
+        Date.parse(storedSessionAtStart?.lastActivityAt ?? '') || 0,
+      );
+      const userSendNewest = Date.parse(storedSessionAtStart?.userSendAt ?? '') || 0;
+      const refreshIfNewer = (newest: number, includeSyncedFloor = false) => {
         if (earlyPage || !Number.isFinite(newest) || newest <= 0 || subscriptionRetryIsStale() || !messageAuthorityCurrent()) return;
         const snapshot = historyView.view.getSnapshot();
+        const floor = includeSyncedFloor
+          ? Math.max(historyViewEndMs(snapshot), historyView.getSyncedActivityMs?.() ?? 0)
+          : historyViewEndMs(snapshot);
         if (snapshot.ready && snapshot.stale && !snapshot.loading && !snapshot.error && historyView.view.isActive()
-          && newest > historyViewEndMs(snapshot)) {
+          && newest > floor) {
           finishTaskSync?.sending();
           earlyPage = historyView.view.refreshLatest();
         }
       };
-      if (isReopen && needsAck) refreshIfNewer(storedSessionAtStart?.activeTurnStartedAt ?? 0);
-      await waitForCachedSubscription(syncRun, isReopen && needsAck, sessionsReady, subscribed,
-        () => refreshIfNewer(Date.parse(storedSessionAtStart?.userSendAt ?? '')));
+      const triggerImmediateEarlyPage = () => {
+        refreshIfNewer(activeTurnStart);
+        refreshIfNewer(settledActivityNewest, true);
+      };
+      const shouldWaitForAck = () => needsAck
+        && !options.replaceMessages
+        && storedSessionAtStart !== null
+        && (isReopen || historyView.view.getSnapshot().ready || historyView.isCacheRestoring?.() === true);
+      const subscribeWaitChanges = onSubscriptionChanged || historyView.subscribeCacheState
+        ? (listener: () => void) => {
+          const unsubs: Array<() => void> = [];
+          if (onSubscriptionChanged) unsubs.push(onSubscriptionChanged(listener));
+          if (historyView.subscribeCacheState) {
+            unsubs.push(historyView.subscribeCacheState(() => {
+              if (needsAck && !subscribed()) triggerImmediateEarlyPage();
+              listener();
+            }));
+          }
+          return () => {
+            for (const unsub of unsubs) unsub();
+          };
+        }
+        : undefined;
+      if (isReopen && needsAck) triggerImmediateEarlyPage();
+      await waitForCachedSubscription(
+        syncRun,
+        shouldWaitForAck,
+        sessionsReady,
+        subscribed,
+        () => {
+          refreshIfNewer(userSendNewest);
+          refreshIfNewer(settledActivityNewest, true);
+        },
+        subscribeWaitChanges,
+      );
     };
     const retryRead = <T,>(read: () => Promise<T>): Promise<T> => {
       let failedAtVersion: number | null = null;
@@ -4978,6 +5020,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           || !remoteSessionStore.isSessionMessageWindowSynced(sessionId, storedSessionAtStart),
         isWindowSynced: (sessionMeta) => remoteSessionStore.isSessionMessageWindowSynced(sessionId, sessionMeta),
         readLatest: async () => {
+          const settledActivityAtReadStart = Math.max(
+            storedSessionAtStart?.lastTurnEndedAt ?? 0,
+            Date.parse(storedSessionAtStart?.lastActivityAt ?? '') || 0,
+          );
           if (options.replaceMessages && historyView.view.getSnapshot().ready) historyView.view.reset();
           const latestCommit = earlyPage && ackAtReadStart === null && !forceHistoryRefresh
             ? await earlyPage
@@ -4985,6 +5031,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           const viewState = historyView.view.getSnapshot();
           if (latestCommit && latestCommit === viewState.readReceipt && viewState.ready && !viewState.stale && !viewState.error) {
             usedHistoryView = true;
+            if (settledActivityAtReadStart > 0) historyView.noteSyncedActivityMs?.(settledActivityAtReadStart);
             return { messages: [], limit: 20, reducedByPayloadTooLarge: false };
           }
           if (viewState.error && !isHistoryViewUnavailable(viewState.error)) throw viewState.error;
@@ -5099,7 +5146,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setOutboxTransportHold((current) => current?.deviceId === deviceId ? null : current);
       setLastSyncedAt(Date.now());
       setContentSyncedKey(contentKeyAtStart);
-      if (contentKeyAtStart !== null && contentRecoveryKeyRef.current === contentKeyAtStart) {
+      const currentAck = getSubscriptionIdentity?.(deviceId, ['sessions', `session:${sessionId}`]) ?? null;
+      const currentContentKey = currentAck === null ? null
+        : JSON.stringify([deviceId, sessionId, readAckEpochRef.current, currentAck]);
+      if (contentKeyAtStart !== null
+        && (contentRecoveryKeyRef.current === contentKeyAtStart || currentContentKey === contentKeyAtStart)) {
         syncRun.satisfy('subscription-acked');
         reportSyncPhase('complete');
       }
@@ -5119,7 +5170,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       finishTaskSync?.(false);
       if (!syncRun.isStale() && messageAuthorityCurrent()) setLoading(false);
     }
-  }, [beginTaskSync, deviceId, deviceName, exitQuestionReading, getSubscriptionIdentity, latchOutboxTransportHold, maker, notificationResponse, openLink, params.resourceKind, reopenLink, returnFromMissingSession, leavingMissingSession, remoteHistoryAvailable, sessionId, setError, subscribe, t]);
+  }, [beginTaskSync, deviceId, deviceName, exitQuestionReading, getSubscriptionIdentity, latchOutboxTransportHold, maker, notificationResponse, onSubscriptionChanged, openLink, params.resourceKind, reopenLink, returnFromMissingSession, leavingMissingSession, remoteHistoryAvailable, sessionId, setError, subscribe, t]);
   const remoteSyncContextKey = JSON.stringify([
     deviceId,
     sessionId,

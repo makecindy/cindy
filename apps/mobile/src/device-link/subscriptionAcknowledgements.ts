@@ -113,8 +113,19 @@ export class SubscriptionAcknowledgements extends Map<string, Set<Topic>> {
   private invalidations = new Map<string, number>();
   private topicInvalidations = new Map<string, Map<Topic, number>>();
   private clearedAt = 0;
+  private listeners = new Set<() => void>();
   constructor(private readonly changed: () => void) {
     super();
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
+
+  private notifyChanged(): void {
+    for (const listener of [...this.listeners]) listener();
+    this.changed();
   }
 
   identity(deviceId: string, topics: readonly Topic[]): number | null {
@@ -159,7 +170,7 @@ export class SubscriptionAcknowledgements extends Map<string, Set<Topic>> {
     if (previous && [...previous].some((topic) => !topics.has(topic))) {
       this.invalidate(deviceId, [...previous].filter(topic => !topics.has(topic)));
     }
-    this.changed();
+    this.notifyChanged();
     return this;
   }
 
@@ -168,7 +179,7 @@ export class SubscriptionAcknowledgements extends Map<string, Set<Topic>> {
     this.revisions.delete(deviceId);
     this.topicInvalidations.delete(deviceId);
     this.invalidations.set(deviceId, ++this.revision);
-    if (deleted) this.changed();
+    if (deleted) this.notifyChanged();
     return deleted;
   }
 
@@ -179,6 +190,6 @@ export class SubscriptionAcknowledgements extends Map<string, Set<Topic>> {
     this.invalidations.clear();
     this.topicInvalidations.clear();
     this.clearedAt = ++this.revision;
-    if (hadTopics) this.changed();
+    if (hadTopics) this.notifyChanged();
   }
 }

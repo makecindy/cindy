@@ -24,6 +24,12 @@ describe('lowPriorityReadGate', () => {
     expect(isLowPriorityRead('maker:schedule:list-sidebar-index-runs')).toBe(true);
     expect(isLowPriorityRead('sidebar-settings:get-project-auto-icon')).toBe(true);
     expect(isLowPriorityRead('sidebar-settings:get-project-icon-image')).toBe(true);
+    expect(isLowPriorityRead('maker:bot-delegations:list')).toBe(true);
+    expect(isLowPriorityRead('maker:side-chat:list:v1')).toBe(true);
+    expect(isLowPriorityRead('maker:goal:get-status')).toBe(true);
+    expect(isLowPriorityRead('maker:get-session-agent-switch-intent')).toBe(true);
+    expect(isLowPriorityRead('maker:provider-share:received-catalogs')).toBe(true);
+    expect(isLowPriorityRead('worktree:restore-status')).toBe(true);
     expect(isLowPriorityRead('maker:remote-resources:invoke')).toBe(false);
     expect(isLowPriorityRead('maker:send')).toBe(false);
   });

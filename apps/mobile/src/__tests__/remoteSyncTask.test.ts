@@ -171,6 +171,116 @@ describe('remote sync coordinator', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('wakes immediately on ACK event without 50ms polling when subscribed', async () => {
+    vi.useFakeTimers();
+    const acks = new SubscriptionAcknowledgements(() => {});
+    const topics = ['sessions', 'session:s'] as const;
+    const pendingSub = deferred();
+    const controller = new AbortController();
+    let reads = 0;
+    const slow = vi.fn();
+    const waiting = waitForCachedSubscription(
+      { signal: controller.signal },
+      true,
+      pendingSub.promise,
+      () => acks.identity('d', topics) !== null,
+      slow,
+      (listener) => acks.subscribe(listener),
+    ).then(() => { reads++; });
+    await vi.advanceTimersByTimeAsync(123);
+    expect(reads).toBe(0);
+    acks.set('d', new Set(topics));
+    await Promise.resolve();
+    await waiting;
+    expect(reads).toBe(1);
+    expect(slow).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    pendingSub.resolve();
+  });
+
+  it('stops waiting immediately when cache restore settles with a miss', async () => {
+    vi.useFakeTimers();
+    const listeners = new Set<() => void>();
+    const pendingSub = deferred();
+    const controller = new AbortController();
+    let restoring = true;
+    let reads = 0;
+    const waiting = waitForCachedSubscription(
+      { signal: controller.signal },
+      () => restoring,
+      pendingSub.promise,
+      () => false,
+      undefined,
+      (listener) => {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      },
+    ).then(() => { reads++; });
+    await vi.advanceTimersByTimeAsync(15);
+    expect(reads).toBe(0);
+    restoring = false;
+    for (const listener of listeners) listener();
+    await Promise.resolve();
+    await waiting;
+    expect(reads).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+    pendingSub.resolve();
+  });
+
+  it('re-arms slow and deadline timers when event-driven timers fire 1ms early with no notifications', async () => {
+    vi.useFakeTimers();
+    const realSetTimeout = globalThis.setTimeout;
+    let shavedSlow = false;
+    let shavedDeadline = false;
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+      let delay = timeout;
+      if (!shavedSlow && delay === 500) {
+        shavedSlow = true;
+        delay = 499;
+      } else if (!shavedDeadline && delay === 2000) {
+        shavedDeadline = true;
+        delay = 1999;
+      }
+      return realSetTimeout(handler, delay, ...args);
+    }) as typeof setTimeout);
+    const listeners = new Set<() => void>();
+    const pendingSub = deferred();
+    const controller = new AbortController();
+    const slow = vi.fn();
+    let settled = false;
+    try {
+      const waiting = waitForCachedSubscription(
+        { signal: controller.signal },
+        true,
+        pendingSub.promise,
+        () => false,
+        slow,
+        (listener) => {
+          listeners.add(listener);
+          return () => { listeners.delete(listener); };
+        },
+      ).then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(499);
+      expect(slow).not.toHaveBeenCalled();
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(slow).toHaveBeenCalledTimes(1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1499);
+      expect(settled).toBe(false);
+      expect(listeners.size).toBe(1);
+      await vi.advanceTimersByTimeAsync(201);
+      await waiting;
+      expect(settled).toBe(true);
+      expect(slow).toHaveBeenCalledTimes(1);
+      expect(listeners.size).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+      pendingSub.resolve();
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
+  });
+
   it.each([false, true])('coalesces cached return but preserves an ACK after snapshot start (%s)', async (lateAck) => {
     vi.useFakeTimers();
     const subscription = deferred();

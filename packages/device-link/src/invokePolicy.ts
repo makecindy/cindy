@@ -12,7 +12,10 @@ import type { InvokePayload } from './protocol.js';
 import { REMOTE_AGENT_CHANNEL, isRemoteAgentReadInvoke, remoteAgentInvokeHoldMs } from './remoteAgent.js';
 import { FILE_PEER_CHANNEL, FILE_PEER_STREAM_RPC_MAX_TIMEOUT_MS } from './filePeer.js';
 import { PROVIDER_GROUP_REMOTE_CHANNEL } from './providerGroup.js';
-import { PROVIDER_SHARE_GROUP_STATUS_REQUEST } from './providerShareCatalog.js';
+import {
+  PROVIDER_SHARE_GROUP_STATUS_REQUEST,
+  PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
+} from './providerShareCatalog.js';
 import { REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL } from './remoteResources.js';
 import { SSH_ACCESS_CHANNEL } from './sshAccess.js';
 import { isSshTunnelCloseInvoke, isSshTunnelReadInvoke, isSshTunnelUnscheduledInvoke, sshTunnelInvokeHoldMs } from './sshTunnel.js';
@@ -64,6 +67,12 @@ const BACKGROUND_INVOKE_CHANNELS = new Set([
   'sidebar-settings:get-project-icon-image',
   'maker:session:prewarm',
   'ghosts:composer-list',
+  'maker:bot-delegations:list',
+  'maker:side-chat:list:v1',
+  'maker:goal:get-status',
+  'maker:get-session-agent-switch-intent',
+  PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
+  'worktree:restore-status',
   SSH_ACCESS_CHANNEL,
 ]);
 
