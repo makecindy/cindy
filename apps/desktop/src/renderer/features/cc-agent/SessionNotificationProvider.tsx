@@ -217,7 +217,9 @@ export function SessionNotificationProvider({ children }: { children: ReactNode 
 }
 
 function ViewedSessionAttentionSync({ scope }: { scope: ReturnType<typeof useSessionScope> }) {
-  const { viewedSessionId, activeViewedDeviceId, viewedSessionSource, remoteProjectSessions } = scope;
+  const { activeViewedDeviceId, viewedSessionSource, remoteProjectSessions } = scope;
+  const remoteBot = useMatch('/bots/remote/:deviceId/:botId/*');
+  const viewedSessionId = remoteBot ? undefined : scope.activeViewedSessionId;
   const scheduleSessionIndex = usePublishedAutomationScheduleSessionIndex();
   const remoteScheduleIndex = useRemoteScheduleIndex();
   const viewedSessionDeviceId = activeViewedDeviceId;
@@ -258,11 +260,12 @@ function ViewedSessionAttentionSync({ scope }: { scope: ReturnType<typeof useSes
   );
   useEffect(() => {
     if (!viewedSessionId || !viewingOrdinarySession) return;
+    if (!viewedSessionDeviceId && !document.hasFocus()) return;
     markAutomationSessionRunsRead(viewedSessionId, viewedSessionDeviceId);
     if (viewedSessionDeviceId) {
       clearSystemSessionAttention(viewedSessionId, 'passive', viewedSessionDeviceId);
     } else {
-      clearSystemSessionAttention(viewedSessionId);
+      clearSystemSessionAttention(viewedSessionId, 'passive', undefined, { dismissReadCompletions: true });
     }
   }, [
     viewedSessionId,
@@ -277,20 +280,24 @@ function ViewedSessionAttentionSync({ scope }: { scope: ReturnType<typeof useSes
   useEffect(() => {
     if (!viewedSessionId || !viewingOrdinarySession) return;
     const handler = () => {
-      clearSystemSessionAttention(viewedSessionId);
+      if (viewedSessionDeviceId) clearSystemSessionAttention(viewedSessionId, 'passive', viewedSessionDeviceId);
+      else {
+        markAutomationSessionRunsRead(viewedSessionId);
+        clearSystemSessionAttention(viewedSessionId, 'passive', undefined, { dismissReadCompletions: true });
+      }
     };
     window.addEventListener('focus', handler);
     return () => window.removeEventListener('focus', handler);
-  }, [viewedSessionId, viewingOrdinarySession]);
+  }, [viewedSessionId, viewedSessionDeviceId, viewingOrdinarySession, markAutomationSessionRunsRead]);
   const activeLocalIslandActivity = useAgentIslandActivity(viewedSessionId ?? '', 'completed');
   const activeLocalUnreadCompletion =
     activeLocalIslandActivity?.phase === 'completed' && activeLocalIslandActivity.attention === true
       ? activeLocalIslandActivity.completionToken ?? String(activeLocalIslandActivity.lastActivityAtMs ?? '')
       : null;
   useEffect(() => {
-    if (!viewedSessionId || !viewingOrdinarySession || activeLocalUnreadCompletion === null) return;
+    if (!viewedSessionId || viewedSessionDeviceId || !viewingOrdinarySession || activeLocalUnreadCompletion === null) return;
     if (getSessionDeviceId(viewedSessionId) !== undefined || !document.hasFocus()) return;
-    clearSystemSessionAttention(viewedSessionId);
-  }, [viewedSessionId, viewingOrdinarySession, activeLocalUnreadCompletion]);
+    clearSystemSessionAttention(viewedSessionId, 'passive', undefined, { dismissReadCompletions: true });
+  }, [viewedSessionId, viewedSessionDeviceId, viewingOrdinarySession, activeLocalUnreadCompletion]);
   return null;
 }

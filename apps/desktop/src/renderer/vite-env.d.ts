@@ -3667,6 +3667,7 @@ interface ElectronAPI {
     sessionId: string,
     intent?: 'explicit' | 'passive',
     expectedCompletionToken?: string,
+    options?: { dismissReadCompletions?: boolean },
   ) => Promise<void>;
   /**
    * main → renderer 的会话已读广播(payload:{ sessionId, intent })。清除来源可能是

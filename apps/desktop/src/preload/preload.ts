@@ -4189,12 +4189,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     sessionId: string,
     intent?: 'explicit' | 'passive',
     expectedCompletionToken?: string,
+    options?: { dismissReadCompletions?: boolean },
   ): Promise<void> =>
     ipcRenderer.invoke(
       'notification:clear-session-attention',
       sessionId,
       intent,
       expectedCompletionToken,
+      ...(options !== undefined ? [options] : []),
     ),
   onSessionAttentionCleared: fanOutSessionAttentionCleared,
   onSessionAttentionMarked: fanOutSessionAttentionMarked,

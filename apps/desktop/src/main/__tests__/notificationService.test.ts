@@ -36,7 +36,7 @@ class FakeNotification extends EventEmitter {
   toastXml = '';
   visible = false;
   readonly close = vi.fn(() => { this.visible = false; });
-  constructor(readonly options: { body?: string }) {
+  constructor(readonly options: { body?: string; id?: string }) {
     super();
     notificationInstances.push(this);
     notificationCtor(options);
@@ -2026,7 +2026,7 @@ describe('notificationService — channels 分发', () => {
 });
 
 
-describe('macOS latest session reply notification', () => {
+describe('session reply notifications', () => {
   let service: typeof import('../notificationService');
   const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
   const bodies = () => notificationInstances.filter(n => n.visible).map(n => n.options.body);
@@ -2056,6 +2056,43 @@ describe('macOS latest session reply notification', () => {
     for (const notification of notificationInstances) notification.emit('close');
     keepNotificationsOpen = false;
     Object.defineProperty(process, 'platform', platformDescriptor);
+  });
+
+  it('targets only local Windows completions after the banner times out', () => {
+    Object.defineProperty(process, 'platform', { ...platformDescriptor, value: 'win32' });
+    deliver('First');
+    deliver('Schedule');
+    deliver('Other', { sessionId: 'other' });
+    deliver('Remote', { deviceId: 'phone', markAttention: false });
+    deliver('Error', { kind: 'error' });
+    deliver('Question', { kind: 'needs-reply' });
+    deliver('No session', { sessionId: '' });
+    ownerScopeKey = 'other:1';
+    deliver('Other account');
+    for (const notice of notificationInstances) notice.emit('close', { reason: 'timedOut' });
+    ownerScopeKey = 'reply-account:1';
+    service.dismissReadCompletions('reply-session');
+    expect(notificationInstances.map(n => n.close.mock.calls.length)).toEqual([1, 1, 0, 0, 0, 0, 0, 0]);
+    const ids = notificationInstances.slice(0, 2).map(n => n.options.id);
+    expect(ids[0]).toBeTruthy();
+    expect(ids[1]).toBeTruthy();
+    expect(ids[0]).not.toBe(ids[1]);
+  });
+
+  it('cancels only Windows deliveries started before the read', async () => {
+    Object.defineProperty(process, 'platform', { ...platformDescriptor, value: 'win32' });
+    vi.useFakeTimers();
+    const barrier = Promise.withResolvers<import('../localDb/sessionNotificationPreview').SessionNotificationPreview>();
+    readSessionNotificationPreview.mockReturnValueOnce(barrier.promise);
+    const payload = { sessionId: 'pending-win', title: 'Task', kind: 'done' };
+    await registeredHandlers.get('notification:show-session-event')!({}, payload);
+    service.dismissReadCompletions(payload.sessionId);
+    barrier.resolve({});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(notificationInstances).toHaveLength(0);
+    await registeredHandlers.get('notification:show-session-event')!({}, payload);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(notificationInstances).toHaveLength(1);
   });
 
   it('replaces the previous reply and ignores its delayed close and failed events', () => {

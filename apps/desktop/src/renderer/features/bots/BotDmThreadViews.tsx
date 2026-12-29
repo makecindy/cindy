@@ -11,9 +11,10 @@ import { isWindowShown } from '@/hooks/useWindowVisible';
 import { isEditableKeyboardTarget } from '@/lib/editableKeyboardTarget';
 import { makerChatStore, mapServerMessages, type ChatMessage } from '@/lib/makerChatStore';
 import { ApiError } from '@/lib/httpClient';
+import { createLogger } from '@/lib/logger';
 import { aroundClientId } from '@/lib/messageService';
 import { extractIpcError } from '@/utils/ipcError';
-import { isManualUnreadHeld } from '@/lib/sessionAttentionStore';
+import { clearSessionAttention, clearSystemSessionAttention, getSessionAttentionKind, isManualUnreadHeld, subscribeSessionCompletion } from '@/lib/sessionAttentionStore';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
@@ -26,7 +27,9 @@ import { ThreadPanel, ThreadPanelRoot } from './ThreadPanel';
 import type { ThreadPanelResize } from './useThreadPanelResize';
 import { BotGroupTimelineItem } from './BotGroupTimelineItem';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
-import { botDmThreadReadKey, markBotRead } from './botReadState';
+import { botDmThreadReadKey, getBotLastReadAt, markBotRead } from './botReadState';
+
+const log = createLogger('BotDmThreadPanel');
 
 function useRootMessage(rootSessionId: string, rootClientId: string, visible: boolean, deviceId?: string) {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
@@ -115,33 +118,65 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
   const readableThreadId = !deviceId && visible && !pendingJump ? threadSessionId : null;
   const completion = useAgentIslandActivity(readableThreadId ?? '', 'completed');
   const readOwner = useRef(getDataOwnerGeneration());
-  const activeThread = useRef<{ sessionId: string; token?: string } | null>(null);
   const token = completion?.attention ? completion.completionToken : undefined;
+  const activeRead = useRef<((at: number) => void) | null>(null);
+  const readAttempt = useRef(0);
+  const dismissedInForeground = useRef(false);
+  useLayoutEffect(() => {
+    const reset = () => {
+      readAttempt.current++;
+      dismissedInForeground.current = false;
+    };
+    reset();
+    if (!readableThreadId) return;
+    const unsubscribe = subscribeSessionCompletion(sessionId => {
+      if (sessionId === readableThreadId) reset();
+    });
+    window.addEventListener('blur', reset);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('blur', reset);
+    };
+  }, [readableThreadId]);
+
+  const onReadThrough = useCallback(function readThrough(at: number) {
+    const isCurrent = () => activeRead.current === readThrough && isDataOwnerGenerationCurrent(readOwner.current)
+      && isWindowShown() && document.hasFocus();
+    if (!readableThreadId || !Number.isFinite(at) || !isCurrent()) return;
+    const attempt = ++readAttempt.current;
+    const key = botDmThreadReadKey(readableThreadId);
+    markBotRead(key, at);
+    const covers = (latest: number | null | undefined) => typeof latest === 'number'
+      && Number.isFinite(latest) && latest > 0 && at >= latest && at >= (getBotLastReadAt(key) ?? 0);
+    if (isManualUnreadHeld(readableThreadId)) return;
+    if (token && completion) {
+      const restored = completion.startedAtMs === completion.lastActivityAtMs;
+      if (at < Math.max(lastAssistantAt ?? 0, restored ? 0 : completion.startedAtMs ?? 0)) return;
+    } else if (!covers(lastAssistantAt)) return;
+    const kind = getSessionAttentionKind(readableThreadId);
+    const retry = kind === undefined && (token || (window.electronAPI.platform === 'win32' && !dismissedInForeground.current));
+    if (kind !== 'done' && !retry) return;
+
+    void window.electronAPI.localDb.bots.dmThread.list({ botId: bot.id, rootSessionId }).then(rows => {
+      if (attempt !== readAttempt.current || !isCurrent() || getSessionAttentionKind(readableThreadId) !== kind) return;
+      const thread = rows.find(row => row.rootClientId === rootClientId && row.sessionId === readableThreadId);
+      if (!covers(thread?.lastAssistantAt) || isManualUnreadHeld(readableThreadId)) return;
+      const options = { dismissReadCompletions: true, expectedCompletionToken: token };
+      if (retry) {
+        clearSystemSessionAttention(readableThreadId, 'passive', undefined, options);
+      } else if (!clearSessionAttention(readableThreadId, { intent: 'passive', ...options })) {
+        return;
+      }
+      dismissedInForeground.current = true;
+    }).catch(error => {
+      log.warn('Topic read confirmation failed', { code: extractIpcError(error)?.code ?? 'INTERNAL' });
+    });
+  }, [bot.id, readableThreadId, rootClientId, rootSessionId, lastAssistantAt, completion, token]);
 
   useLayoutEffect(() => {
-    activeThread.current = readableThreadId ? { sessionId: readableThreadId, token } : null;
-    return () => { activeThread.current = null; };
-  }, [readableThreadId, token]);
-
-  const onReadThrough = useCallback((at: number) => {
-    const active = activeThread.current;
-    if (!threadSessionId || active?.sessionId !== threadSessionId || !Number.isFinite(at)) return;
-    const canRead = () => activeThread.current === active && isDataOwnerGenerationCurrent(readOwner.current)
-      && isWindowShown() && document.hasFocus();
-    if (!canRead()) return;
-    markBotRead(botDmThreadReadKey(threadSessionId), at);
-    if (!completion || !token || active.token !== token || isManualUnreadHeld(threadSessionId)) return;
-    const restored = completion.startedAtMs === completion.lastActivityAtMs;
-    if (at < Math.max(lastAssistantAt ?? 0, restored ? 0 : completion.startedAtMs ?? 0)) return;
-    void window.electronAPI.localDb.bots.dmThread.list({ botId: bot.id, rootSessionId })
-      .then(threads => {
-        if (!canRead() || isManualUnreadHeld(threadSessionId)) return;
-        const latest = threads.find(row => row.sessionId === threadSessionId && row.rootClientId === rootClientId)?.lastAssistantAt;
-        if (latest == null || !Number.isFinite(latest) || at < latest) return;
-        return window.electronAPI.notificationClearSessionAttention?.(threadSessionId, 'passive', token);
-      })
-      .catch(() => undefined);
-  }, [bot.id, rootClientId, rootSessionId, threadSessionId, lastAssistantAt, completion, token]);
+    activeRead.current = onReadThrough;
+    return () => { activeRead.current = null; };
+  }, [onReadThrough]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
