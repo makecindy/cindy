@@ -3450,6 +3450,22 @@
       "harnessUpdateAvailable": "有新版",
       "harnessCheck": "察更新",
       "harnessCheckedAt": "前察：{{time}}",
+      "harnessUninstallButton": "卸除 {{name}}",
+      "harnessCleanupResidualButton": "清掃餘檔",
+      "harnessUninstallTitle": "卸除 {{name}}",
+      "harnessUninstallDescription": "將刪去 Cindy 於本機所託管之 {{name}} CLI 諸檔，止現用 {{name}} 之本機諸務，並閉後臺自下之能。日後可隨時復裝於此。",
+      "harnessUninstallConfirm": "確認卸除",
+      "harnessUninstalling": "卸除中…",
+      "harnessUninstalledToast": "已卸除 {{name}} 並閉自動下載",
+      "harnessUninstallPartialToast": "已閉 {{name}} 自動下載，然尚有殘檔見佔，重啟 Cindy 後可再行卸除。",
+      "harnessUninstallFailed": "卸除 {{name}} 未遂，請稍後再試。",
+      "harnessUninstalledFootnote": "已自本機卸除，不復自動預下或更新。",
+      "harnessEnvDisabledFootnote": "已由環境變數停用，不復自動下載。",
+      "harnessInstallButton": "裝設 {{name}}",
+      "harnessInstalling": "裝設中…",
+      "harnessInstalledToast": "已裝設 {{name}}",
+      "harnessInstallFailed": "裝設 {{name}} 未遂，請察網路後再試。",
+      "harnessUninstalledError": "已自本機卸除。欲用之，請往「設定 → 關於」復裝。",
       "logsDirLabel": "日誌目錄",
       "openLogsDir": "啟",
       "openLogsDirTooltip": "於系統檔案管理器中啟日誌目錄",
@@ -3565,7 +3581,8 @@
       "version": {
         "loading": "方測…",
         "notReady": "尚未就緒",
-        "unknown": "未詳"
+        "unknown": "未詳",
+        "uninstalled": "已卸除"
       },
       "storage": {
         "dialogueDirectoryTitle": "言談工作區",
@@ -17592,7 +17609,7 @@
         "remoteOffline": "「{{device}}」已離網，請俟在網後再試。",
         "remoteControlOff": "「{{device}}」未開遙馭。",
         "remoteMainTaskUnavailable": "此同伴之主差事暫不可用。請於「{{device}}」啟「{{target}}」後再試。",
-        "remoteModelUnavailable": "請先於「{{device}}」定可用之常模，再試。",
+        "remoteModelUnavailable": "請於「{{device}}」啟「模型供方 → 智慧路由 → 同伴之模型」，擇一可用之常模，乃復試複製。",
         "cindyBlocked": "常設 Cindy 本身不可跨機複錄。",
         "failed": "未能錄「{{name}}」之置至「{{device}}」，請再試。",
         "partialRemoteCreate": "已於「{{device}}」立「{{createdName}}」，然寫設未竟。確下項可續更之。"
@@ -27707,7 +27724,7 @@
     },
     "requirements": {
       "platform": "支 Windows x64、macOS x64/arm64、Linux x64/arm64，須於相應系統上建置。",
-      "git": "須可行之 Git 2.x 或更新之版，無須 GitHub 名籍。",
+      "git": "須可行之 Git 2.36 或更新之版，若版過舊請先升級 Git；無須 GitHub 名籍。",
       "gitLfs": "須 Git LFS，以取原始碼中之大型檔案。",
       "node": "須 Node.js ≥ 22.12。",
       "pnpm": "須 pnpm ≥ 10.7 且 < 11；宜 10.33.2。檢查時禁自動下載。",
@@ -29800,7 +29817,7 @@
     "title": "智慧路由",
     "description": "合模型供方已有之數源為一項。擇模型時於「智慧路由」取之，此番用何源，由 Cindy 定奪。",
     "routes": "路",
-    "routesDescription": "合數源為一項。智慧模型聚數指定之模型，由路擇其一而用；智慧供方合同家之數帳號、數電腦為一，擇模型如常，由路定用何者。同家者自合之。",
+    "routesDescription": "智慧模型擇君所定之模型。智慧供方自合一家之帳號與電腦，君擇模型，路擇來源。欲依時段換模型，先建兩智慧模型路由，再於常用路由之「例外」擇「某時段」。",
     "sourceCount_one": "{{count}} 源",
     "sourceCount_other": "{{count}} 源",
     "strategy": {
