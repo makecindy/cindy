@@ -1,4 +1,8 @@
 {
+  "localUnread": {
+    "clear": "Ungelesen-Markierungen in dieser Seitenleiste entfernen",
+    "result": "Entfernt {{cleared}} · Übersprungen {{skipped}}"
+  },
   "unattendedService": {
     "title": "Unbeaufsichtigter Start",
     "hint": "Nach einem Neustart schon vor der Desktop-Anmeldung von anderen Geräten aus arbeiten.",

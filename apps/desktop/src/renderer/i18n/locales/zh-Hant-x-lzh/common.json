@@ -1,4 +1,8 @@
 {
+  "localUnread": {
+    "clear": "清本機側欄未讀之記",
+    "result": "已清 {{cleared}} 項，餘 {{skipped}} 項"
+  },
   "unattendedService": {
     "title": "無人值守啟動",
     "hint": "開機毋須登入桌面，即可自他機辦事。",

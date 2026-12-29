@@ -1,3 +1,4 @@
+import { useVisibleTaskKind } from '@/features/cc-agent/sidebar/localTaskMarks';
 import { isHandledCompletedTask } from '@cindy/maker-shared/live-task-priority';
 import { usePointerNavigationFocus } from './usePointerNavigationFocus';
 import { LIVE_TASK_PRIORITY } from '@cindy/maker-shared/live-task-priority';
@@ -470,7 +471,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
       : getSessionInboxActivityAt(session);
   const infoPrRef = taskInfoFields.includes('pr') ? prRefs[0] : undefined;
   const infoWorktree = useTaskInfoWorktree(session, taskInfoFields.includes('worktree'));
-  const ownAttentionKind = useSessionAttentionKind(session.id, session.deviceLinkDeviceId);
+  const ownAttentionKind = useVisibleTaskKind(session.id, useSessionAttentionKind(session.id, session.deviceLinkDeviceId));
   const orcaWorkerAttentionKind = useOrcaLeadWorkerAttentionKind(session.id);
   const attentionKind = mergeOrcaLeadAttentionKind(ownAttentionKind, orcaWorkerAttentionKind);
   const isUrgentFromContext = useSessionAttentionUrgency(session.id);

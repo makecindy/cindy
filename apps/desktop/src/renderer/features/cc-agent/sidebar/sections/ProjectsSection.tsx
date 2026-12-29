@@ -1,3 +1,4 @@
+import { useVisibleTaskKinds } from '@/features/cc-agent/sidebar/localTaskMarks';
 import { useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { isCindyMakeFamilySource } from '../../../../../shared/cindyMakeMerge';
@@ -483,7 +484,7 @@ export function ProjectsSection({
   const projectNodesToggleDisabled = allKnownProjects.length === 0;
   const disableSessionCollapse = false;
 
-  const attentionKinds = useSessionAttentionKindsWithOrcaLeads();
+  const attentionKinds = useVisibleTaskKinds(useSessionAttentionKindsWithOrcaLeads());
   const urgentSet = useSessionAttentionUrgencySet();
   const remoteUnreadScheduleRows = useRemoteUnreadScheduleRows();
   const remoteActivityRevision = useRemoteSessionActivityRevision('phase');

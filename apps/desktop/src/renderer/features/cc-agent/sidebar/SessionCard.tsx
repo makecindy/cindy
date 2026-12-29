@@ -1,3 +1,4 @@
+import { useVisibleTaskKind } from '@/features/cc-agent/sidebar/localTaskMarks';
 import { isHandledCompletedTask } from '@cindy/maker-shared/live-task-priority';
 import { usePointerNavigationFocus } from './usePointerNavigationFocus';
 import { LIVE_TASK_PRIORITY } from '@cindy/maker-shared/live-task-priority';
@@ -243,7 +244,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   const snoozeAction = useSessionSnooze(session);
   const canOpenTaskMenu = !navigationOnly || isSharedTaskPeer(session.deviceLinkDeviceId ?? '');
   const islandActivity = useAgentIslandActivity(session.id);
-  const ownAttentionKind = useSessionAttentionKind(session.id, session.deviceLinkDeviceId);
+  const ownAttentionKind = useVisibleTaskKind(session.id, useSessionAttentionKind(session.id, session.deviceLinkDeviceId));
   const orcaWorkerAttentionKind = useOrcaLeadWorkerAttentionKind(session.id);
   const attentionKind = mergeOrcaLeadAttentionKind(ownAttentionKind, orcaWorkerAttentionKind);
   const isUrgentFromContext = useSessionAttentionUrgency(session.id);

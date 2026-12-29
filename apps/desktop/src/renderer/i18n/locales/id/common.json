@@ -1,4 +1,8 @@
 {
+  "localUnread": {
+    "clear": "Hapus penanda belum dibaca di bilah sisi ini",
+    "result": "Dihapus {{cleared}} · Dilewati {{skipped}}"
+  },
   "unattendedService": {
     "title": "Mulai tanpa pengawasan",
     "hint": "Setelah komputer dimulai ulang, jalankan tugas dari perangkat lain sebelum masuk ke desktop.",

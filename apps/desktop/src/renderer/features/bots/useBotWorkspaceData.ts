@@ -38,6 +38,7 @@ import { useActiveFollowUpSessions } from '@/features/scheduler/lib/scheduleSess
 import { useCCSessions } from '@/hooks/useCCSessions';
 import type { Session } from '@/lib/ccAgent.types';
 import { makerChatStore, type SessionStatusInfo } from '@/lib/makerChatStore';
+import { useVisibleTaskKinds } from '@/features/cc-agent/sidebar/localTaskMarks';
 import { useSessionAttentionKinds, type AttentionKind } from '@/lib/sessionAttentionStore';
 import {
   getInflightSilencedSessionIdsSnapshot,
@@ -625,6 +626,7 @@ export interface SidebarPartnerDescriptor {
 export function useBotNestedTasksMap(
   partners: readonly SidebarPartnerDescriptor[],
   excludedSessionKeys?: ReadonlySet<string>,
+  sidebar = false,
 ): ReadonlyMap<string, BotWorkspaceTasksSummary> {
   const { sessions: local, isLoading, error } = useCCSessions({ includeArchived: 'active' });
   const remote = useRemoteProjectSessions();
@@ -669,7 +671,9 @@ export function useBotNestedTasksMap(
     return ids;
   }, [localRunningSnapshot]);
   const { displayRunningSessionIds } = useSessionDisplayRunningState(allSessions, localRunningIds);
-  const attentionKinds = useSessionAttentionKinds();
+  const rawKinds = useSessionAttentionKinds();
+  const visibleKinds = useVisibleTaskKinds(rawKinds);
+  const attentionKinds = sidebar ? visibleKinds : rawKinds;
   const remoteActivityRevision = useRemoteSessionActivityRevision();
   const inboxContext = useBotWorkspaceInboxContext(allSessions);
   const nowMs = useTaskInboxClock(allSessions, inboxContext.getAutoRuns);
@@ -820,6 +824,7 @@ export function useTaskCreatorIndexWithGroupTasks(sessions: readonly Session[]) 
 export function useGroupNestedTasksMap(
   groups: readonly BotGroupSummary[],
   nowMs?: number,
+  sidebar = false,
 ): ReadonlyMap<string, BotWorkspaceTasksSummary> {
   const { sessions: local } = useCCSessions({ includeArchived: 'active' });
   const remote = useRemoteProjectSessions();
@@ -843,7 +848,9 @@ export function useGroupNestedTasksMap(
     return ids;
   }, [localRunningSnapshot]);
   const { displayRunningSessionIds } = useSessionDisplayRunningState(allSessions, localRunningIds);
-  const attentionKinds = useSessionAttentionKinds();
+  const rawKinds = useSessionAttentionKinds();
+  const visibleKinds = useVisibleTaskKinds(rawKinds);
+  const attentionKinds = sidebar ? visibleKinds : rawKinds;
   const remoteActivityRevision = useRemoteSessionActivityRevision();
   const inboxContext = useBotWorkspaceInboxContext(allSessions);
 

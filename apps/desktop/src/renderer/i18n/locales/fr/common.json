@@ -1,4 +1,8 @@
 {
+  "localUnread": {
+    "clear": "Effacer les indicateurs de non-lecture de cette barre latérale",
+    "result": "Effacés {{cleared}} · Ignorés {{skipped}}"
+  },
   "unattendedService": {
     "title": "Démarrage sans session",
     "hint": "Après un redémarrage, lancez des tâches depuis un autre appareil sans vous connecter au bureau.",

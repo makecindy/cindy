@@ -1,4 +1,8 @@
 {
+  "localUnread": {
+    "clear": "清除本机侧栏未读标记",
+    "result": "已清除 {{cleared}} 项，未处理 {{skipped}} 项"
+  },
   "unattendedService": {
     "title": "无人值守启动",
     "hint": "开机后无需登录桌面，即可从其他设备处理任务。",

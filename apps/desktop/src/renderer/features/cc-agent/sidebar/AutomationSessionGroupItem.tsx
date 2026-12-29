@@ -1,3 +1,4 @@
+import { useVisibleTaskKind, useVisibleTaskKinds } from '@/features/cc-agent/sidebar/localTaskMarks';
 import { MountedMenuContent } from './MountedMenuContent';
 import {
   useCallback,
@@ -232,7 +233,7 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
       () => group.sessions.map((session) => session.id),
       [group.sessions],
     );
-    const groupAttentionKinds = useSessionsAttentionKindMap(groupSessionIds);
+    const groupAttentionKinds = useVisibleTaskKinds(useSessionsAttentionKindMap(groupSessionIds));
     const groupUrgentSessionIds = useSessionsAttentionUrgencyIdSet(groupSessionIds);
     const groupRemotePhases = useRemoteSessionsPhaseMap(group.sessions);
     const collapsedAttention = useMemo(
@@ -293,7 +294,7 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
     });
     const visibleSessions = childView.visibleSessions;
     const latestUrgentFromSchedule = useSessionAttentionUrgency(latestSessionId ?? '');
-    const latestChatKind = useSessionAttentionKind(latestSessionId ?? '');
+    const latestChatKind = useVisibleTaskKind(latestSessionId ?? '', useSessionAttentionKind(latestSessionId ?? ''));
     const latestLocalActivity = useAgentIslandActivity(latestSessionId ?? '');
     const latestRemoteActivity = useRemoteSessionActivity(
       latestSessionId ?? '',

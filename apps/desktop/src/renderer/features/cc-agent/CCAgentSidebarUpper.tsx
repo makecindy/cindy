@@ -117,6 +117,7 @@ import {
   type DeleteWorktreeWarningKey,
 } from '@/lib/worktreeRemovalWarning';
 import { useSessionRunningStatus } from '@/hooks/useSessionRunningStatus';
+import { useTaskMarks, useVisibleNotifications, useVisibleTaskKinds } from './sidebar/localTaskMarks';
 import { useAttachedSessionIds } from '@/hooks/useAttachedSessionIds';
 import type { Session } from '@/lib/ccAgent.types';
 import {
@@ -733,8 +734,11 @@ export function CCAgentSidebarUpper() {
       ).map((session) => session.id),
     [searchProjectSessions, hiddenProjectKeys, projectKeyScope],
   );
-  const chatAttentionNotifications = useSessionAttentionSnapshot();
+  const rawChatNotifications = useSessionAttentionSnapshot();
   const unreadPluginPageIds = useUnreadPluginPageIds(allSessionsForAttention);
+  const { notifications: chatAttentionNotifications, schedules: scheduleSessionIndex } = useTaskMarks(
+    allSessionsForAttention, rawChatNotifications, usePublishedAutomationScheduleSessionIndex(), unreadPluginPageIds,
+  );
   const rawAttentionNotifications = useMemo(
     () => unreadPluginPageIds.length
       ? new Set([...chatAttentionNotifications, ...unreadPluginPageIds])
@@ -747,7 +751,6 @@ export function CCAgentSidebarUpper() {
     [rawAttentionNotifications, orcaLeadWorkerAttention],
   );
   const { search } = useLocation();
-  const scheduleSessionIndex = usePublishedAutomationScheduleSessionIndex();
   const remoteScheduleIndex = useRemoteScheduleIndex();
   const unreadFailedScheduleSessionIds = useMemo(() => {
     const next = new Set<string>();
@@ -1328,11 +1331,12 @@ function ExpandedView({
 
   const attachedSessionIds = useAttachedSessionIds();
 
-  const { runningSessionIds, notifications, clearNotification } = useSidebarSessionStatus(sessions);
+  const { runningSessionIds, notifications: rawNotifications, clearNotification } = useSidebarSessionStatus(sessions);
+  const notifications = useVisibleNotifications(rawNotifications);
   const remoteScheduleIndex = useRemoteScheduleIndex();
   const remoteUnreadScheduleRows = useRemoteUnreadScheduleRows();
   const remoteWaitingRows = useRemoteSidebarWaitingRows();
-  const attentionKinds = useSessionAttentionKindsWithOrcaLeads();
+  const attentionKinds = useVisibleTaskKinds(useSessionAttentionKindsWithOrcaLeads());
   const orcaLeadWorkerAttention = useOrcaLeadWorkerAttention();
   const urgentSet = useSessionAttentionUrgencySet();
   const unreadScheduleSessionIds = useMemo(() => {
@@ -4241,7 +4245,7 @@ function CollapsedView({
     viewedSessionDeviceId,
     registerViewed: false,
   });
-  const attentionKinds = useSessionAttentionKindsWithOrcaLeads();
+  const attentionKinds = useVisibleTaskKinds(useSessionAttentionKindsWithOrcaLeads());
   const urgentSet = useSessionAttentionUrgencySet();
   const handleOpenNewInNewWindow = useStableCallback(() => {
     void openNewTaskInNewWindow(location.pathname, () => {
@@ -4432,7 +4436,7 @@ function RailPanels({
   } | null>(null);
   const projectMenuAnchorRef = useRef<HTMLElement | null>(null);
 
-  const attentionKinds = useSessionAttentionKindsWithOrcaLeads();
+  const attentionKinds = useVisibleTaskKinds(useSessionAttentionKindsWithOrcaLeads());
   const urgentSet = useSessionAttentionUrgencySet();
   const [showAllProjects, setShowAllProjects] = useState(false);
   useEffect(() => {

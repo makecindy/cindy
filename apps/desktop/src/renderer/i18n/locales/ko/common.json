@@ -1,4 +1,8 @@
 {
+  "localUnread": {
+    "clear": "이 기기의 사이드바에서 읽지 않음 표시 지우기",
+    "result": "{{cleared}}개 삭제, {{skipped}}개 건너뜀"
+  },
   "unattendedService": {
     "title": "무인 시작",
     "hint": "재부팅 후 데스크톱에 로그인하기 전에 다른 기기에서 작업을 실행하세요.",

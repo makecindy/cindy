@@ -1,3 +1,4 @@
+import { useVisibleTaskKinds } from '@/features/cc-agent/sidebar/localTaskMarks';
 import { useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   AlignJustify,
@@ -220,7 +221,7 @@ export function PinnedSection({
   }, [collapsed]);
 
   const activities = useActionableAgentIslandActivities();
-  const attentionKinds = useSessionAttentionKinds();
+  const attentionKinds = useVisibleTaskKinds(useSessionAttentionKinds());
   const remoteUnreadScheduleRows = useRemoteUnreadScheduleRows();
   useRemoteSessionActivityRevision('phase');
   const needsAttention = (session: Session) => hasPendingSessionInterruption(session)

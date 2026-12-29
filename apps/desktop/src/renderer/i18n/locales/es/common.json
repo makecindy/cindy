@@ -1,4 +1,8 @@
 {
+  "localUnread": {
+    "clear": "Borrar indicadores de no leídos en esta barra lateral",
+    "result": "Borrados {{cleared}} · Omitidos {{skipped}}"
+  },
   "unattendedService": {
     "title": "Inicio desatendido",
     "hint": "Tras reiniciar, ejecuta tareas desde otro dispositivo sin entrar en el escritorio.",

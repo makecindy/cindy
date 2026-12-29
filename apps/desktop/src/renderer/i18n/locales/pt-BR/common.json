@@ -1,4 +1,8 @@
 {
+  "localUnread": {
+    "clear": "Limpar indicadores de não lidos nesta barra lateral",
+    "result": "Removidos {{cleared}} · Ignorados {{skipped}}"
+  },
   "unattendedService": {
     "title": "Inicialização autônoma",
     "hint": "Após reiniciar, execute tarefas de outro dispositivo antes de entrar na área de trabalho.",

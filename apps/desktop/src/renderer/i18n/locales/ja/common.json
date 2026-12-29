@@ -1,4 +1,8 @@
 {
+  "localUnread": {
+    "clear": "この端末のサイドバーの未読マークを消す",
+    "result": "{{cleared}} 件を消去、{{skipped}} 件をスキップ"
+  },
   "unattendedService": {
     "title": "無人起動",
     "hint": "再起動後、デスクトップにログインせずに他の端末からタスクを実行できます。",

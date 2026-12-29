@@ -1,4 +1,8 @@
 {
+  "localUnread": {
+    "clear": "Clear unread badges in this sidebar",
+    "result": "Cleared {{cleared}} · Skipped {{skipped}}"
+  },
   "unattendedService": {
     "title": "Unattended startup",
     "hint": "After a restart, access sessions from another device before signing in to the desktop.",

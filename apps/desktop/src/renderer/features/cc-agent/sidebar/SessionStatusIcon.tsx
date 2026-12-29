@@ -1,3 +1,4 @@
+import { useVisibleTaskKind } from '@/features/cc-agent/sidebar/localTaskMarks';
 import type { ReactNode } from 'react';
 import { isSharedTaskPeer, providerSharePickerState } from '@cindy/device-link';
 import { Archive, Pencil, RadioTower, UsersRound } from 'lucide-react';
@@ -176,7 +177,7 @@ export function SessionStatusIcon({
       : null;
   const isOrcaLead = isOrcaLeadSession(session);
   const isArchived = session.status === 'archived';
-  const ownAttentionKind = useSessionAttentionKind(session.id, session.deviceLinkDeviceId);
+  const ownAttentionKind = useVisibleTaskKind(session.id, useSessionAttentionKind(session.id, session.deviceLinkDeviceId));
   const orcaWorkerAttentionKind = useOrcaLeadWorkerAttentionKind(session.id);
   const attentionKind = mergeOrcaLeadAttentionKind(ownAttentionKind, orcaWorkerAttentionKind);
   const hasAttentionDot =

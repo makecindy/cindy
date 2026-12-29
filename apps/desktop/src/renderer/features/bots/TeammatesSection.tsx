@@ -126,7 +126,8 @@ import { preloadBotGroupDetail } from './botGroupDetailCache';
 import { BOT_GROUP_SETTINGS_PARAM, botGroupActivityAt } from './botGroupPresentation';
 import { preloadBotChatRoute } from './botRoutePreload';
 import { chatErrorKey } from './chatError';
-import { subscribeBotReadState, getBotLastReadAtMap, isBotGroupUnread, botGroupUnreadCount } from './botReadState';
+import { useTeammateMarks } from './sidebarUnread';
+import { subscribeBotReadState, getBotLastReadAtMap, botGroupUnreadCount } from './botReadState';
 import { withoutBotHiddenLanes } from './botGroupLane';
 import { BotRelativeTimestamp } from './BotRelativeTimestamp';
 import { botListSubtitleText } from './botListDisplay';
@@ -172,7 +173,7 @@ import {
   useBotUnreadCounts,
   type BotProfile,
 } from './botStore';
-import { botTopicUnreadCount, withLatestTopicMessage, withTopicUnreadCounts } from './botTopicUnread';
+import { botTopicUnreadCount, withLatestTopicMessage } from './botTopicUnread';
 
 const log = createLogger('TeammatesSection');
 const readTeammatesRailAnchor = () => {
@@ -507,9 +508,11 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
   const profilesLoaded = hasLoadedBotProfiles();
   const bots = useMemo(() => withoutShadowedBots(allBots, cloud), [allBots, cloud]);
   const { groups } = useBotGroupList();
-  useSyncExternalStore(subscribeBotReadState, readRevision, readRevision);
+  const groupReadRevision = useSyncExternalStore(subscribeBotReadState, readRevision, readRevision);
   const mainUnreadByBotId = useBotUnreadCounts();
-  const unreadByBotId = useMemo(() => withTopicUnreadCounts(allBots, mainUnreadByBotId), [allBots, mainUnreadByBotId]);
+  const { unread: unreadByBotId, isGroupUnread: isBotGroupUnread } = useTeammateMarks(
+    bots, mainUnreadByBotId, groups, remoteBots, groupReadRevision,
+  );
   const rosterBots = bots.filter((bot) => bot.status !== 'archived');
   const archivedBots = bots.filter((bot) => bot.status === 'archived');
   const [showHidden, setShowHidden] = useState(false);
@@ -886,7 +889,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
     }
     return list;
   }, [currentCindy, visibleChats]);
-  const { nestedTasksByGroup, nestedTasksByPartner } = useCompanionNestedTasks(nestedPartners, groups, inboxNow);
+  const { nestedTasksByGroup, nestedTasksByPartner } = useCompanionNestedTasks(nestedPartners, groups, inboxNow, true);
   const cindyIds = useRemoteCindyIds();
   const taskDoneAckByKey = usePartnerTaskDoneAckMap(dataOwnerId);
   const ackKeyForBot = (bot: { id: string; deviceId?: string; templateId?: string } | undefined) => {
