@@ -599,6 +599,44 @@ it.each([
   expect(await h.store.read(h.root, accepted.botId, () => {})).toBeUndefined();
 });
 
+it('redacts fallback sourceId before recording skipped automation restore warnings', async () => {
+  const secret = 'fixture-secret-automation-id-98765';
+  h.verified = true;
+  h.snapshot.items = [
+    {
+      view: { id: 'env', category: 'connections', name: 'Env', selected: true },
+      env: { API_KEY: secret },
+    },
+    {
+      view: { id: 'task', category: 'automations', name: 'Report', enabled: true, selected: true },
+      automation: {
+        sourceId: secret,
+        fingerprint: 'fixture-secret-id',
+        original: { id: secret, enabled: true },
+        input: { name: 'Report', prompt: 'Read data', enabled: false, triggers: [{ id: 'tick', kind: 'interval', intervalMs: 60000 }] },
+      },
+    },
+  ];
+  const [source] = await listCompanionImportSources('fixture');
+  const preview = await previewCompanionImport(source!.id, 'fixture');
+  const selection = { requestId: 'legacy-redact-id-12345', previewId: preview.id, name: 'Ada', entryIds: ['env', 'task'], takeover: true };
+  const accepted = await startCompanionImport(selection, 'fixture');
+  await vi.waitFor(async () => expect((await getCompanionImportResult(selection.requestId))?.status).toBe('complete'));
+  const receiptFile = path.join(h.root, 'companion-imports', `${selection.requestId}.json`);
+  const legacyReceipt = JSON.parse(await fs.readFile(receiptFile, 'utf8'));
+  delete legacyReceipt.entryNames;
+  await fs.writeFile(receiptFile, JSON.stringify(legacyReceipt));
+  h.pause.mockImplementationOnce(() => { throw new CompanionImportError('SOURCE_AUTOMATION_CHANGED'); });
+  await withBotProfileLocks([accepted.botId], () => prepareCompanionImportDeletion(accepted.botId));
+  const rawSaved = await fs.readFile(receiptFile, 'utf8');
+  expect(rawSaved).not.toContain(secret);
+  const saved = JSON.parse(rawSaved);
+  expect(saved.routines.task.sourceRestoreSkipped).toEqual({ code: 'SOURCE_AUTOMATION_CHANGED', name: '[API_KEY]' });
+  const warnings = await readSkippedImportAutomationRestoreWarnings(h.root, accepted.botId);
+  expect(warnings).toEqual(['IMPORTED_AUTOMATION_RESTORE_SKIPPED:[API_KEY]']);
+  expect(JSON.stringify(warnings)).not.toContain(secret);
+});
+
 it('keeps transient handback failure retryable while preserving permanently skipped automation record', async () => {
   h.verified = true;
   h.sourceStates.set('missing-task', true);

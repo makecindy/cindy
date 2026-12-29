@@ -452,13 +452,19 @@ function skippedAutomationLabel(
   const fromReceipt = receipt.entryNames?.[entryId]?.trim();
   if (fromReceipt) return fromReceipt;
   const binding = environment?.automations?.[routineId];
+  const redact = (value: string) =>
+    (environment ? createEnvironmentRedactor(importedContentRedactions(environment))(value) : value).trim().slice(0, 160);
   const rawName = typeof binding?.original.name === 'string' ? binding.original.name.trim() : '';
   if (rawName) {
-    const redacted = environment ? createEnvironmentRedactor(importedContentRedactions(environment))(rawName) : rawName;
-    if (redacted.trim()) return redacted.trim().slice(0, 160);
+    const redacted = redact(rawName);
+    if (redacted) return redacted;
   }
-  const sourceId = binding?.sourceId ?? (typeof binding?.original.id === 'string' ? binding.original.id : '');
-  return sourceId.trim() || entryId;
+  const rawSourceId = (binding?.sourceId ?? (typeof binding?.original.id === 'string' ? binding.original.id : '')).trim();
+  if (rawSourceId) {
+    const redacted = redact(rawSourceId);
+    if (redacted) return redacted;
+  }
+  return redact(entryId) || entryId;
 }
 
 export async function cancelCompanionImportsForDeletion(botId: string, giveUp?: (code: string) => void): Promise<void> {
