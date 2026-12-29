@@ -27,6 +27,8 @@ import { blockedProviderShareSources, confirmProviderShareSourcesWithdrawn, isPr
   isProviderShareSourceBlocked, onRemoteProviderAccessChanged } from '../maker-host/remote-provider-access-store.js';
 import { createProviderShareDeletionCleanup } from './providerShareDeletionCleanupCore.js';
 import { withAvailabilityPolicyLock } from './providerShareAvailabilityPolicy.js';
+import { setAgentNetPoolDisabler } from './agentNetPoolDisabler.js';
+import { disableAgentNetPoolPolicy } from './agentNetPoolPublish.js';
 import { onDeviceLinkSettingChanged } from './settings-store.desktop.js';
 import { CONTROLLED_MODEL_CATALOG_CHANGED } from '../../shared/controlledModelCatalog.js';
 import {
@@ -40,6 +42,7 @@ import {
   executeProviderShareModelAccessCommand, parseProviderShareModelAccessCommand, type ProviderShareModelAccessPorts,
 } from './providerShareModelAccessCore.js';
 import {
+  memberBudgetAllowsCached,
   readMemberBudgetStatus,
   readMemberTokenLimitStatus,
   readOwnerTokenLimitStatus,
@@ -154,7 +157,9 @@ import {
   withdrawProviderShareRequest,
   getConfirmedReceivedShareIds,
 } from './providerShareGuest.js';
-import { agentNetSharingRoute, newProviderShareSource, onAgentNetProviderShareRecovered, ownedProviderShareSource, providerShareSourceConfirmed,
+import { startAgentNetPoolSync } from './agentNetPoolSync.js';
+import { configureAgentNetPoolGuests, isAgentNetPoolGuest, poolModelAllowed, revokeAgentNetPoolGuests } from './agentNetPoolGuest.js';
+import { agentNetPoolGuestProof, agentNetSharingRoute, newProviderShareSource, onAgentNetProviderShareRecovered, ownedProviderShareSource, providerShareSourceConfirmed,
   reachableProviderShareSources } from './agentNetSharing.js';
 import { handleProviderShareAgentNetLink, linkReceivedProviderShares, reconcileLinkedProviderShares,
   revokeLinkedProviderShareGuests } from './agentNetLinkedShares.js';
@@ -259,6 +264,7 @@ function abortStandbyReshares(match: (controller: string) => boolean, key?: stri
 
 function revoke(match: (controller: string) => boolean, purge: boolean): void {
   if (!legacyControl.isActive()) return;
+  revokeAgentNetPoolGuests(match);
   abortStandbyReshares(match);
   if (purge) {
     const assertLegacy = legacyControl.capture();
@@ -338,6 +344,7 @@ function retryDirectForgets(): Promise<void> {
 function abortReshares(records: readonly ProviderShareReshareRecord[]): void {
   for (const record of records) {
     const match = providerShareReshareControllerMatcher(record);
+    revokeAgentNetPoolGuests(match, record.key);
     abortStandbyReshares(match, record.key);
     void abortProviderShareReshareRuns(match, record.key).catch((error) => {
       log.warn('provider share reshare abort failed', { error: error instanceof Error ? error.message : String(error) });
@@ -360,6 +367,7 @@ function pruneReshares(match: (record: ProviderShareReshareRecord) => boolean): 
   });
 }
 
+let poolSync: ReturnType<typeof startAgentNetPoolSync> | undefined;
 const reshareDecidePorts: ProviderShareReshareDecidePorts = {
   async decide(id, decision, now, check) {
     const result = await decideProviderShareReshare(id, decision, now, check);
@@ -368,7 +376,7 @@ const reshareDecidePorts: ProviderShareReshareDecidePorts = {
     return result;
   },
   abort: (records) => abortReshares(records),
-  changed: () => emit(PROVIDER_SHARE_IPC.OWNED_CHANGED, null),
+  changed: () => { poolSync?.kick(false); emit(PROVIDER_SHARE_IPC.OWNED_CHANGED, null); },
   now: () => Date.now(),
 };
 
@@ -392,6 +400,7 @@ const reshareEvents: ProviderShareReshareEvents = {
   },
   revoked(records) {
     abortReshares(records);
+    poolSync?.kick(false);
     publishReshareChanges(records);
   },
 };
@@ -408,7 +417,10 @@ let availabilitySnapshot: string | undefined;
 let availabilityShareSnapshots = new Map<string, string>();
 function queueAvailabilitySync(reasons: { publish?: boolean; guests?: boolean; usage?: boolean }): void {
   if (!running || !legacyControl.isActive()) return;
-  if (reasons.publish) availabilityPendingPublish = true;
+  if (reasons.publish) {
+    poolSync?.kick();
+    availabilityPendingPublish = true;
+  }
   if (reasons.guests) availabilityPendingGuests = true;
   if (reasons.usage) availabilityPendingUsage = true;
   if (!availabilityPendingPublish && !availabilityPendingGuests && !availabilityPendingUsage) return;
@@ -454,6 +466,21 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
   if (!legacyControl.isActive()) return;
   stopAvailabilityPublisher?.();
   resetAllStandbySyncBackoff();
+  setAgentNetPoolDisabler(disableAgentNetPoolPolicy);
+  configureAgentNetPoolGuests({
+    owner: providerShareOwnerKey,
+    host: () => getDeviceId() || '',
+    network: id => {
+      const route = agentNetSharingRoute('provider-share', id);
+      if (route && !route.retired && !route.guest && !route.memberId && route.hostDeviceId === getDeviceId()) return route.networkId;
+    },
+    proof: (peer, shareId) => agentNetPoolGuestProof(peer, shareId),
+    source: ownedProviderShareGuestAccess,
+    approvals: () => listProviderShareReshares(),
+    revoke: matches => {
+      void revokeProviderShareControllers(matches, false).catch(() => log.warn('pool guest shutdown failed'));
+    },
+  });
   const pluginCatalogSnapshots = new Map<string, string>();
   const receivedStandbyOnline = new Map<string, boolean | undefined>();
   const syncSharedPluginCatalogs = (syncOptions?: { notify?: boolean }) => {
@@ -571,6 +598,9 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
   (directForgetTimer as { unref?: () => void }).unref?.();
   const readInvoke = options.invoke;
   running = true;
+  poolSync?.stop();
+  poolSync = startAgentNetPoolSync({ scope: providerShareOwnerKey, shares: getProviderShareHostSnapshot,
+    failed: () => log.debug('native pool sync unavailable') });
   void retryDirectForgets();
   startDesktopProviderShareCustody(custodyService);
   setProviderShareReshareEvents(reshareEvents);
@@ -728,6 +758,10 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
 }
 
 export function stopProviderShareRuntime(): void {
+  poolSync?.stop();
+  poolSync = undefined;
+  setAgentNetPoolDisabler(undefined);
+  configureAgentNetPoolGuests(null);
   stopAvailabilityPublisher?.();
   stopAvailabilityPublisher = undefined;
   invalidateSharedProviderCatalogCache();
@@ -1302,7 +1336,9 @@ export function registerProviderShareIpc(options: { hostClientMode?: boolean; le
     },
     modelAllowed: (controller, providerId, model) => {
       const access = providerShareGuestAccess(controller);
-      return access?.providerId === providerId && remoteModelAccess.allows(providerId, model, access.memberId);
+      return access?.providerId === providerId && remoteModelAccess.allows(providerId, model, access.memberId)
+        && (!isAgentNetPoolGuest(controller) || (poolModelAllowed(controller, model)
+          && memberBudgetAllowsCached(providerId, model, access.memberId)));
     },
     hasExplicitModelSelection: (controller, providerId) => {
       const access = providerShareGuestAccess(controller);
@@ -1321,7 +1357,7 @@ export function registerProviderShareIpc(options: { hostClientMode?: boolean; le
     insightsCurrent: insights.isCurrent,
     agentNetLink: handleProviderShareAgentNetLink,
     guestAccess: providerShareGuestAccess,
-    catalogGuestAccess: ownedProviderShareGuestAccess,
+    catalogGuestAccess: controller => isAgentNetPoolGuest(controller) ? providerShareGuestAccess(controller) : ownedProviderShareGuestAccess(controller),
     revision: providerShareAccessRevision,
     ensureKnown: controller => ensureProviderSharePeerKnown(controller, prepareShareAvailability),
     hasShares: () => getProviderShareHostSnapshot().length > 0,
