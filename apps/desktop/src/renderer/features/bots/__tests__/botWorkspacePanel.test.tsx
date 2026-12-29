@@ -160,6 +160,7 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   remoteProjectsStore: {
     getSessionDeviceId: (id: string) => h.remoteSessions.find((s) => s.id === id)?.deviceLinkDeviceId,
     getVisibleMergedRemoteSessions: () => h.remoteSessions,
+    getCreationPreview: () => undefined,
     pinSessionOrigin: h.pin,
     getDeviceSessions: (id: string) => h.remoteSessions.filter((s) => s.deviceLinkDeviceId === id),
     getSessionScheduleBindings: () => [],
