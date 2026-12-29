@@ -21,8 +21,12 @@ export default {
     const dialog = page.getByRole('alertdialog');
     await dialog.getByText(await ui.t('legalTermsUpdate.title'), { exact: true }).waitFor();
     const agree = dialog.getByRole('button', { name: await ui.t('legalTermsUpdate.agree'), exact: true });
-    assert.equal(await agree.evaluate((el) => el === document.activeElement), true);
+    const dialogFocused = () => dialog.evaluate((el) => el === document.activeElement);
+    assert.equal(await dialogFocused(), true);
     await ui.capture('confirm');
+    await page.keyboard.press('Space');
+    await page.keyboard.press('Enter');
+    assert.equal(await dialogFocused(), true);
     await agree.click();
     await dialog.waitFor({ state: 'hidden' });
     await ui.capture('after-agree');

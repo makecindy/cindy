@@ -3,16 +3,18 @@ import { activeOwnerScopeKey } from '../../../../../desktop/src/main/appSessionS
 import { readTurnUsageResetAt } from '../../../../../desktop/src/main/goal-host/usageLimit.js';
 import { isNativeProviderAuthBound, isNativeProviderAuthSharedSystemCredential } from '../../../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
 import { coolingScope, currentCooling, PROVIDER_GROUP_COOLING_SCOPE_CAP, PROVIDER_GROUP_FAILURE_COOLDOWN_MS,
-  type ProviderGroupCooling } from '../../../../../desktop/src/main/provider-group/cooling.js';
-import { readSubscriptionAccountCooling } from '../../../../../desktop/src/main/provider-group/coolingStore.js';
+  type ProviderGroupCooling, type ProviderGroupPersistedCooling } from '../../../../../desktop/src/main/provider-group/cooling.js';
+import { mergeCooling, readSubscriptionAccountCooling,
+  type SubscriptionAccountCoolingStore } from '../../../../../desktop/src/main/provider-group/coolingStore.js';
 import { decideProviderGroupFailure, providerGroupFailureSignals } from '../../../../../desktop/src/main/provider-group/failurePolicy.js';
 import type { ProviderGroupRuntimePorts } from '../../../../../desktop/src/main/provider-group/runtimeCore.js';
 import { PROVIDER_GROUP_DEFAULT_COOLDOWN_MS } from '../../../../../desktop/src/main/provider-group/router.js';
 import { applyRouteWeightStep, fiveHourTightFor, pickRouteMember, routeMembersFull, routeSchedulingCandidates,
   type RouteWeightStep, type SchedulableMember } from '../../../../../desktop/src/main/provider-group/scheduler.js';
 import { providerGroupMemberUsageState } from '../../../../../desktop/src/main/provider-group/usage.js';
-import { apiKeyPoolMember, apiKeyPoolMembers, poolDispatchOrder } from '../../../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
+import { apiKeyPoolAllowsAutoSwitch, apiKeyPoolMember, apiKeyPoolMembers, poolDispatchOrder } from '../../../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
 import { apiKeyEngineModel } from '../../../../../desktop/src/main/subscription-accounts/apiKeyModel.js';
+import type { LegacyCodexAccountRunOptions } from '../../../../../desktop/src/main/subscription-accounts/legacyAccountAccessCore.js';
 import { accountProviderId, pinnedOwnAccount, providerAccounts, readProviderStrategy, resolveSubscriptionPoolProvider,
   type SubscriptionPoolProviderRef } from '../../../../../desktop/src/main/subscription-accounts/placement.js';
 import { readAccountBinding, readLegacyCodexProviderId, readPool, writeAccountBindings } from '../../../../../desktop/src/main/subscription-accounts/store.js';
@@ -20,11 +22,12 @@ import { effectiveConcurrencyLimit } from '../../../../../desktop/src/shared/pro
 import { DEFAULT_ROUTE_STRATEGY } from '../../../../../desktop/src/shared/routeStrategy.js';
 import type { SubscriptionAccountConfig, SubscriptionPoolConfig, SubscriptionPoolScheduling,
   SubscriptionProvider } from '../../../../../desktop/src/shared/subscriptionAccounts.js';
+import { PROVIDER_GROUP_REAL_TIMERS, type ProviderGroupBoundTimers } from './boundedSourceCore.js';
 import type { AcquireMixedAccount } from './mixedPoolCore.js';
 
 type Check = () => void;
-type AcquireOptions = Parameters<AcquireMixedAccount>[4];
-type MixedAccountLease = NonNullable<Awaited<ReturnType<AcquireMixedAccount>>>;
+type AcquireOptions = Parameters<AcquireMixedAccount>[4] & { keepBound?: true };
+export type MixedAccountLease = NonNullable<Awaited<ReturnType<AcquireMixedAccount>>> & { readonly pinned: boolean; assertCurrent(): void };
 type Access = { remote: boolean; ownComputer: boolean };
 
 export interface MixedSubscriptionFacts {
@@ -44,13 +47,24 @@ export interface MixedApiKeyFacts {
   revision(connectionId: string): number;
 }
 
+export interface MixedCoolingStore extends SubscriptionAccountCoolingStore {
+  epoch(): number;
+}
+
 export interface MixedAccountPorts {
+  kind?: SubscriptionProvider;
   subscription?(accountId: string, check: Check): Promise<MixedSubscriptionFacts | null>;
+  knownSubscription?(accountId: string): MixedSubscriptionFacts | null;
+  coolingStore?: MixedCoolingStore;
   apiKeys: MixedApiKeyFacts;
   routeAllows(providerId: string, model: string, access: Access): boolean;
+  legacyCanRun(providerId: string, model: string, options: LegacyCodexAccountRunOptions): boolean;
   assertWritable(): void;
   now?(): number;
   changed?(providerId: string): void;
+  timers?: ProviderGroupBoundTimers;
+  credential?(accountId: string): string | undefined;
+  rejectCredential?(accountId: string, failure: { owner: string; credential?: string }): void;
 }
 
 interface Request extends Access {
@@ -66,6 +80,8 @@ interface Request extends Access {
   selectionProvider: string;
   needsModels: boolean;
   creditsFallback: boolean;
+  control: boolean;
+  keepBound: boolean;
 }
 
 interface Member extends SchedulableMember {
@@ -77,7 +93,10 @@ interface Member extends SchedulableMember {
   signingIn: boolean;
   belowReserve: boolean;
   planQuotaCooling: boolean;
+  retryAt?: number | null;
 }
+
+export const MIXED_ACCOUNT_CLOSE_WAIT_MS = 5_000;
 
 const NO_ACCOUNT = 'No subscription account is available';
 const FULL = '[SUBSCRIPTION_ACCOUNTS_FULL] every available subscription account has reached its concurrency limit';
@@ -85,30 +104,62 @@ const CHANGED = 'The task subscription account changed';
 const API_UNAVAILABLE = '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task API key account is unavailable';
 const DISCONNECTED = '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Subscription account was disconnected';
 const LOGIN_REQUIRED = '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login';
+const LIMITED = '[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset';
+const POOL_LIMITED = '[SUBSCRIPTION_POOL_MODEL_LIMITED] Subscription usage limit for this model';
 const SIGNING_IN = '[SUBSCRIPTION_ACCOUNT_SIGNING_IN] The task subscription account is signing in';
 
 function refused(): never {
   throw new Error('[UNSUPPORTED_CAPABILITY] Mixed pool account cannot be proved');
 }
 
-function defaultAccountBound(pool: Pick<SubscriptionPoolConfig, 'legacyCodexDefault'>): boolean {
-  return isNativeProviderAuthBound('openai', { repair: false })
-    && (pool.legacyCodexDefault === true || isNativeProviderAuthSharedSystemCredential('openai', { repair: false }));
+function defaultAccountBound(kind: SubscriptionProvider, pool: Pick<SubscriptionPoolConfig, 'legacyCodexDefault'>): boolean {
+  return isNativeProviderAuthBound(kind, { repair: false })
+    && (kind !== 'openai' || pool.legacyCodexDefault === true || isNativeProviderAuthSharedSystemCredential('openai', { repair: false }));
 }
 
-function proven(account: SubscriptionAccountConfig, pool: SubscriptionPoolConfig, info: MixedSubscriptionFacts): MixedSubscriptionFacts {
-  if (account.id === 'default' && !defaultAccountBound(pool)) return { authenticated: false };
-  const linked = account.linkedLogin;
+function limited(message: string, until: number | null | undefined, at: number, extra = ''): Error {
+  return new Error(message + (until && Number.isFinite(until) && until > at ? `\nresetAtMs=${until}` : '') + extra);
+}
+
+function expectedLogin(kind: SubscriptionProvider, account: SubscriptionAccountConfig | undefined): { identity: string; accountKey?: string } | undefined {
+  return account?.linkedLogin ?? (kind === 'anthropic' && account?.reloginIdentity ? { identity: account.reloginIdentity } : undefined);
+}
+
+function proven(kind: SubscriptionProvider, account: SubscriptionAccountConfig, pool: SubscriptionPoolConfig, info: MixedSubscriptionFacts): MixedSubscriptionFacts {
+  if (account.id === 'default' && !defaultAccountBound(kind, pool)) return { authenticated: false };
+  const linked = expectedLogin(kind, account);
   if (!linked || !info.authenticated || (info.identity?.trim().toLowerCase() === linked.identity.toLowerCase()
     && (linked.accountKey === undefined || info.accountKey === linked.accountKey))) return info;
   return { authenticated: false, identity: linked.identity };
 }
 
 function bare(model: string | undefined): string | undefined {
-  return model?.replace(/^chatgpt\//, '');
+  return model?.replace(/^chatgpt\//, '') || undefined;
+}
+
+function unseen(value: ProviderGroupCooling | undefined, seen: readonly ProviderGroupCooling[]): ProviderGroupCooling | undefined {
+  if (value === undefined || typeof value === 'number') return value === undefined || seen.includes(value) ? undefined : value;
+  const kept = Object.entries(value).filter(([scope, until]) =>
+    !seen.some(raw => typeof raw === 'number' ? scope === '' && raw === until : raw[scope] === until));
+  return kept.length ? Object.fromEntries(kept) : undefined;
+}
+
+function withoutSeen(kind: SubscriptionProvider, current: ProviderGroupPersistedCooling, removing: ReadonlyMap<string, readonly ProviderGroupCooling[]>) {
+  const members = current[kind];
+  if (!members || !removing.size) return current;
+  const next = { ...members };
+  for (const [id, seen] of removing) {
+    const value = unseen(next[id], seen);
+    if (value === undefined) delete next[id];
+    else next[id] = value;
+  }
+  const result: ProviderGroupPersistedCooling = { ...current, [kind]: next };
+  if (!Object.keys(next).length) delete result[kind];
+  return result;
 }
 
 export function createMixedAccountAllocator(ports: MixedAccountPorts) {
+  const kind = ports.kind ?? 'openai';
   const owner = activeOwnerScopeKey();
   const running = new Map<string, Set<symbol>>();
   const lastPicked = new Map<string, string>();
@@ -117,22 +168,35 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
   const authCooling = new Map<string, number>();
   const legacyCooling = new Map<string, { owner: string; raw: number; scopes: Record<string, number> }>();
   const known = new Map<string, MixedSubscriptionFacts>();
+  const pausedReads = new Set<string>();
+  const cleared = new Map<string, number>();
+  let clearedAll = 0;
+  const clears = (id: string) => clearedAll + (cleared.get(id) ?? 0);
+  const hidden = new Map<string, ProviderGroupCooling[]>();
+  const removals = new Map<string, ProviderGroupCooling[]>();
+  const saves = new Map<string, { id: string; scope: string; until: number; cleared: number; epoch: number }>();
+  let epoch = ports.coolingStore?.epoch();
+  let flushing = false;
+  let again = false;
   let closed = false;
+  let abandoned = false;
+  let closing: Promise<void> | undefined;
+  let flight: Promise<void> = Promise.resolve();
   const now = () => ports.now?.() ?? Date.now();
   const live = () => { if (closed || activeOwnerScopeKey() !== owner) refused(); };
   const runningOf = (id: string) => running.get(id)?.size ?? 0;
   const changed = (providerId: string) => { if (!closed) ports.changed?.(providerId); };
 
-  function remember(id: string, info: MixedSubscriptionFacts | null | undefined, pool = readPool('openai')) {
+  function remember(id: string, info: MixedSubscriptionFacts | null | undefined, pool = readPool(kind)) {
     const account = pool?.accounts.find(entry => entry.id === id);
-    const value = info && account && pool ? proven(account, pool, info) : undefined;
+    const value = info && account && pool ? proven(kind, account, pool, info) : undefined;
     if (value) known.set(id, value);
     else known.delete(id);
     return value;
   }
 
   function scopedAccounts(accounts: readonly SubscriptionAccountConfig[], selection: string, ref: SubscriptionPoolProviderRef) {
-    return poolDispatchOrder(selection, [...providerAccounts(ref.kind, [...accounts], selection), ...apiKeyPoolMembers(selection)]);
+    return poolDispatchOrder(selection, [...providerAccounts(ref.kind, [...accounts], selection), ...(kind === 'openai' ? apiKeyPoolMembers(selection) : [])]);
   }
 
   function routeAdmits(request: Request, id: string, model: string) {
@@ -146,11 +210,9 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
       && routeAdmits(request, connectionId, request.model);
   }
 
-  function legacyCanRun(request: Request, id: string, newRoute: boolean, model = request.model) {
+  function legacyCanRun(request: Request, id: string, change: { newRoute: boolean; modelSwitch?: boolean }, model = request.model) {
     const imported = readLegacyCodexProviderId(id);
-    if (!imported) return true;
-    if (request.remote && !ports.routeAllows(imported, model, request)) return false;
-    return !newRoute || ports.routeAllows(imported, model, request);
+    return !imported || ports.legacyCanRun(imported, model, { remote: request.remote, ownComputer: request.ownComputer, ...change });
   }
 
   function supportsModel(id: string, facts: MixedSubscriptionFacts | undefined, model: string) {
@@ -159,21 +221,24 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     return !!facts?.models?.some(entry => bare(entry) === wanted);
   }
 
+  const usageOf = (info: MixedSubscriptionFacts | null | undefined, model: string | undefined, at: number) =>
+    providerGroupMemberUsageState(info?.usage ?? {}, bare(model), at, kind === 'openai' ? 'codex' : 'claude-code');
+
   function profileKey(id: string) {
     const info = known.get(id);
     const identity = info?.authenticated && !info.unavailable ? info.accountKey : undefined;
-    return JSON.stringify([accountProviderId('openai', id), identity ? 'identity' : 'profile', identity ?? id]);
+    return JSON.stringify([accountProviderId(kind, id), identity ? 'identity' : 'profile', identity ?? id]);
   }
 
   function peers(id: string) {
-    const accounts = readPool('openai')?.accounts ?? [];
+    const accounts = readPool(kind)?.accounts ?? [];
     if (!accounts.some(account => account.id === id)) return [id];
     const key = profileKey(id);
     return accounts.filter(account => profileKey(account.id) === key).map(account => account.id);
   }
 
   function persistedCooling() {
-    try { return readSubscriptionAccountCooling().openai ?? {}; } catch { return {}; }
+    try { return (ports.coolingStore ? ports.coolingStore.read() : readSubscriptionAccountCooling())[kind] ?? {}; } catch { return {}; }
   }
 
   function localCooling(id: string, at: number) {
@@ -183,10 +248,136 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     return scopes;
   }
 
+  function writable() {
+    try {
+      ports.assertWritable();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function flush() {
+    const store = ports.coolingStore;
+    if (!store || abandoned) return;
+    if (flushing) {
+      again = true;
+      return;
+    }
+    flushing = true;
+    flight = (async () => {
+      try {
+        do {
+          again = false;
+          syncEpoch();
+          const at = store.epoch();
+          const fresh = (entry: { id: string; cleared: number }) => clears(entry.id) === entry.cleared;
+          const batch = [...saves.values()].filter(entry => entry.epoch === at && fresh(entry));
+          saves.clear();
+          const removing = new Map(removals);
+          if (!batch.length && !removing.size) break;
+          const guard = () => {
+            if (abandoned || activeOwnerScopeKey() !== owner || store.epoch() !== at) refused();
+            ports.assertWritable();
+          };
+          try {
+            await store.update(current => {
+              const delta: Record<string, Record<string, number>> = {};
+              for (const entry of batch) {
+                if (closed || !fresh(entry)) continue;
+                const scopes = delta[entry.id] ??= {};
+                scopes[entry.scope] = Math.max(scopes[entry.scope] ?? 0, entry.until);
+              }
+              return mergeCooling(withoutSeen(kind, current, removing), Object.keys(delta).length ? { [kind]: delta } : {}, now());
+            }, guard);
+            for (const [id, seen] of removing) if (removals.get(id) === seen) removals.delete(id);
+          } catch {
+            for (const entry of batch) {
+              const key = JSON.stringify([entry.id, entry.scope]);
+              if (!saves.has(key) && fresh(entry)) saves.set(key, entry);
+            }
+            break;
+          }
+        } while (again && !abandoned);
+      } finally {
+        flushing = false;
+      }
+    })();
+  }
+
+  function clearable() {
+    if (activeOwnerScopeKey() !== owner) return false;
+    syncEpoch();
+    return removals.size > 0 && writable();
+  }
+
+  async function finishClears() {
+    if (flushing) await flight;
+    if (!clearable()) return;
+    flush();
+    await flight;
+  }
+
+  function shut(): Promise<void> {
+    closed = true;
+    running.clear();
+    pausedReads.clear();
+    saves.clear();
+    const abandon = () => {
+      abandoned = true;
+      removals.clear();
+    };
+    if (!clearable()) {
+      abandon();
+      return Promise.resolve();
+    }
+    const timers = ports.timers ?? PROVIDER_GROUP_REAL_TIMERS;
+    return new Promise(resolve => {
+      const limit = timers.set(() => done(), MIXED_ACCOUNT_CLOSE_WAIT_MS);
+      const done = () => {
+        timers.clear(limit);
+        abandon();
+        resolve();
+      };
+      void finishClears().then(done, done);
+    });
+  }
+
+  function save(id: string, scope: string, until: number) {
+    const store = ports.coolingStore;
+    if (!store) return;
+    const key = JSON.stringify([id, scope]);
+    const entry = { id, scope, until, cleared: clears(id), epoch: store.epoch() };
+    const previous = saves.get(key);
+    saves.set(key, previous && previous.cleared === entry.cleared && previous.epoch === entry.epoch
+      ? { ...entry, until: Math.max(previous.until, until) } : entry);
+    flush();
+  }
+
+  function syncEpoch() {
+    const store = ports.coolingStore;
+    if (!store || store.epoch() === epoch || !writable()) return;
+    epoch = store.epoch();
+    removals.clear();
+    hidden.clear();
+    const at = now();
+    const persisted = persistedCooling();
+    for (const [id, scopes] of [...cooling]) {
+      const disk = storedCooling(id, persisted[id], at);
+      const kept = Object.entries(currentCooling(scopes, at)).filter(([scope, until]) => (disk[scope] ?? 0) >= until);
+      if (kept.length) cooling.set(id, Object.fromEntries(kept));
+      else cooling.delete(id);
+    }
+    for (const id of [...authCooling.keys()]) if (!((cooling.get(id)?.[''] ?? 0) > at)) authCooling.delete(id);
+  }
+
   function storedCooling(id: string, value: ProviderGroupCooling | undefined, at: number) {
     if (typeof value !== 'number') {
       legacyCooling.delete(id);
-      return currentCooling(value, at);
+      const mask = hidden.get(id)?.filter(raw => Object.keys(currentCooling(raw, at)).length > 0);
+      if (mask?.length) hidden.set(id, mask);
+      else hidden.delete(id);
+      return currentCooling(mask?.length ? unseen(value, mask) : value, at);
     }
     const scope = activeOwnerScopeKey();
     let entry = legacyCooling.get(id);
@@ -215,6 +406,38 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     return peers(id).some(peer => (authCooling.get(peer) ?? 0) > at);
   }
 
+  function memoryCooled(id: string, at: number) {
+    return Object.keys(localCooling(id, at)).length > 0 || (authCooling.get(id) ?? 0) > at;
+  }
+
+  function clearCooling(provider: SubscriptionProvider, accountId: string | null) {
+    if (provider !== kind || closed || activeOwnerScopeKey() !== owner) return;
+    syncEpoch();
+    if (accountId === null) clearedAll++;
+    const at = now();
+    const persisted = persistedCooling();
+    const ids = accountId !== null ? [accountId]
+      : [...new Set([...cooling.keys(), ...authCooling.keys(), ...legacyCooling.keys(), ...Object.keys(persisted)])];
+    const providers = new Set<string>();
+    for (const id of ids) {
+      const raw = persisted[id];
+      const active = memoryCooled(id, at)
+        || ((ports.coolingStore || typeof raw === 'number') && Object.keys(storedCooling(id, raw, at)).length > 0);
+      cooling.delete(id);
+      authCooling.delete(id);
+      if (typeof raw === 'number') legacyCooling.set(id, { owner: activeOwnerScopeKey(), raw, scopes: {} });
+      else legacyCooling.delete(id);
+      cleared.set(id, (cleared.get(id) ?? 0) + 1);
+      if (raw !== undefined && ports.coolingStore) {
+        hidden.set(id, [...hidden.get(id) ?? [], raw]);
+        removals.set(id, [...removals.get(id) ?? [], raw]);
+      }
+      if (active) providers.add(accountProviderId(kind, id));
+    }
+    flush();
+    for (const providerId of providers) changed(providerId);
+  }
+
   function blockReason(request: Request, account: SubscriptionAccountConfig, facts: ReadonlyMap<string, MixedSubscriptionFacts>) {
     const api = apiKeyPoolMember(account.id);
     if (api) return ports.apiKeys.unavailable(api.connectionId, request.agent) ? 'unusable' : null;
@@ -223,80 +446,106 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     if (!info || info.unavailable) return null;
     if (!info.authenticated) return 'unusable';
     if (info.models && !supportsModel(account.id, info, request.model)) return 'unusable';
-    const usage = providerGroupMemberUsageState(info.usage ?? {}, bare(request.model), now(), 'codex');
-    return usage.limited ? 'plan-exhausted' : null;
+    return usageOf(info, request.model, now()).limited ? 'plan-exhausted' : null;
   }
 
   function freshUnusable(request: Request, account: SubscriptionAccountConfig | undefined, facts: ReadonlyMap<string, MixedSubscriptionFacts>) {
-    if (!account || request.resuming || request.accountId) return false;
+    if (!account || request.resuming || request.keepBound || request.accountId) return false;
     if (request.exclude.has(account.id)) return true;
     if (apiKeyPoolMember(account.id)) return false;
     const info = facts.get(account.id);
     if (!info || info.signingIn || info.unavailable || !info.authenticated) return true;
     if (request.needsModels && !supportsModel(account.id, info, request.model)) return true;
-    return !legacyCanRun(request, account.id, true);
+    return !legacyCanRun(request, account.id, { newRoute: true });
   }
 
-  function prepare(providerId: string, model: string, keys: readonly string[], options: AcquireOptions): Request {
+  function prepare(providerId: string, model: string, keys: readonly string[], options: AcquireOptions, control = false): Request {
     live();
+    syncEpoch();
+    if (saves.size || removals.size) flush();
     const ref = resolveSubscriptionPoolProvider(providerId);
-    if (!ref || ref.kind !== 'openai' || !model || options.includeApiKeys !== true) refused();
-    const pool = readPool('openai') ?? refused();
-    const found = keys.map(key => readAccountBinding(key, 'openai')).filter(entry => entry !== undefined);
+    if (!ref || ref.kind !== kind || (kind === 'openai' && (!model || control)) || options.includeApiKeys !== true) refused();
+    const pool = readPool(kind) ?? refused();
+    const found = keys.map(key => readAccountBinding(key, kind)).filter(entry => entry !== undefined);
     let binding: (typeof found)[number] | undefined = found[0];
     if (found.some(entry => entry.accountId !== binding?.accountId)) throw new Error(CHANGED);
-    if (binding && !options.accountId && ref.providerId !== (binding.via ?? 'openai')
-      && accountProviderId('openai', binding.accountId) !== ref.providerId) {
+    if (binding && !options.accountId && ref.providerId !== (binding.via ?? kind)
+      && accountProviderId(kind, binding.accountId) !== ref.providerId) {
       if (options.resuming) throw new Error(CHANGED);
       binding = undefined;
     }
     let accountId = options.accountId;
     if (!binding && !accountId) {
       const own = pinnedOwnAccount(ref);
-      if (own && (ref.providerId !== 'openai' || options.resuming)) accountId = own;
+      if (own && (ref.providerId !== kind || options.resuming)) accountId = own;
     }
     const target = accountId ?? binding?.accountId;
-    const selectionProvider = target ? accountProviderId('openai', target) : ref.providerId;
-    if (pool.disconnected && selectionProvider === 'openai') throw new Error('Subscription provider was disconnected');
+    const selectionProvider = target ? accountProviderId(kind, target) : ref.providerId;
+    if (pool.disconnected && selectionProvider === kind) throw new Error('Subscription provider was disconnected');
     return {
       ref, model, keys, agent: options.agent, remote: options.remote, ownComputer: options.ownComputer,
       resuming: options.resuming, exclude: new Set(options.exclude), reservePercent: options.reservePercent ?? 0,
       ...(accountId ? { accountId } : {}), ...(binding ? { binding } : {}),
-      selectionProvider, needsModels: !options.resuming, creditsFallback: true,
+      selectionProvider, needsModels: kind === 'openai' && !options.resuming, creditsFallback: kind === 'openai',
+      control, keepBound: options.keepBound === true,
     };
   }
 
   async function readFacts(request: Request, check: Check) {
-    const pool = readPool('openai') ?? refused();
+    const pool = readPool(kind) ?? refused();
     const target = request.accountId ?? request.binding?.accountId;
-    const ids = scopedAccounts(pool.accounts, request.selectionProvider, request.ref)
-      .filter(account => !apiKeyPoolMember(account.id) && (!account.paused || account.id === target))
-      .map(account => account.id);
+    const scoped = scopedAccounts(pool.accounts, request.selectionProvider, request.ref).filter(account => !apiKeyPoolMember(account.id));
+    const only = target && (request.keepBound || request.control);
+    const ids = scoped.filter(account => only ? account.id === target : !account.paused || account.id === target).map(account => account.id);
+    const paused = scoped.filter(account => account.paused && account.id !== target).map(account => account.id);
     const facts = new Map<string, MixedSubscriptionFacts>();
     const read = ports.subscription;
+    const cached = ports.knownSubscription;
     if (read) {
-      const settled = await Promise.allSettled(ids.map(async id => id === 'default' && !defaultAccountBound(pool)
+      if (cached && paused.length) {
+        const at = now();
+        const persisted = persistedCooling();
+        for (const id of paused) {
+          if (!cached(id) && (memoryCooled(id, at) || Object.keys(storedCooling(id, persisted[id], at)).length > 0)) pausedRead(id, read, check);
+        }
+      }
+      const results = await Promise.allSettled(ids.map(async id => id === 'default' && !defaultAccountBound(kind, pool)
         ? { authenticated: false } : await read(id, check)));
       check();
       live();
-      const latest = readPool('openai');
-      settled.forEach((entry, index) => {
+      const latest = readPool(kind);
+      results.forEach((entry, index) => {
         const value = remember(ids[index]!, entry.status === 'fulfilled' ? entry.value : null, latest);
         if (value) facts.set(ids[index]!, value);
       });
+      if (cached) {
+        for (const id of paused) {
+          const info = cached(id);
+          if (info) remember(id, info, latest);
+        }
+      }
     }
     return facts;
   }
 
+  function pausedRead(id: string, read: NonNullable<MixedAccountPorts['subscription']>, check: Check) {
+    if (pausedReads.has(id)) return;
+    pausedReads.add(id);
+    void (async () => {
+      try { await read(id, check); } catch { } finally { pausedReads.delete(id); }
+    })();
+  }
+
   function plan(request: Request, facts: ReadonlyMap<string, MixedSubscriptionFacts>) {
     live();
-    const latest = readPool('openai');
-    if (!latest || (latest.disconnected && request.selectionProvider === 'openai')) throw new Error('Subscription accounts changed');
+    const latest = readPool(kind);
+    if (!latest || (latest.disconnected && request.selectionProvider === kind)) throw new Error('Subscription accounts changed');
     const group = scopedAccounts(latest.accounts, request.selectionProvider, request.ref);
     const distinct = new Set(group.filter(account => !account.paused).map(account => profileKey(account.id))).size;
     const { binding } = request;
+    const target = request.accountId ?? binding?.accountId;
     const bound = binding && group.find(account => account.id === binding.accountId);
-    const fresh = !request.resuming;
+    const fresh = !request.resuming && !request.keepBound && !request.control;
     const freshPaused = fresh && !!binding && (!bound || bound.paused === true);
     const reason = fresh && !freshPaused && bound && !request.accountId ? blockReason(request, bound, facts) : null;
     const freshExcluded = fresh && !freshPaused && !!bound && !request.accountId && request.exclude.has(bound.id);
@@ -305,8 +554,8 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     const at = now();
     const build = (rebind: boolean, credits: boolean): Member[] => group.map(account => {
       const api = apiKeyPoolMember(account.id);
-      const base = { key: account.id, id: account.id, paused: account.paused, weight: account.weight,
-        running: runningOf(account.id), limit: effectiveConcurrencyLimit(account) };
+      const base = { key: account.id, id: account.id, paused: account.paused && !(request.control && account.id === target), weight: account.weight,
+        running: runningOf(account.id), limit: request.control ? Number.POSITIVE_INFINITY : effectiveConcurrencyLimit(account) };
       if (api) {
         const usable = !planQuotaOnly && apiAllowed(request, api.connectionId);
         return { ...base, connectionId: api.connectionId, usable, authenticated: usable, unavailable: !usable,
@@ -314,22 +563,24 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
       }
       const info = facts.get(account.id);
       const identity = info ?? known.get(account.id);
-      const usage = providerGroupMemberUsageState(info?.usage ?? {}, bare(request.model), at, 'codex');
-      const cooled = info?.authenticated && (!binding || rebind) && distinct >= 2 ? coolingOf(account.id, request.model) : undefined;
+      const usage = usageOf(info, request.model, at);
+      const cooled = !request.control && info?.authenticated && (!binding || rebind) && distinct >= 2 ? coolingOf(account.id, request.model) : undefined;
       const admissible = !info?.signingIn && info?.authenticated === true && !info.unavailable
         && (!request.needsModels || supportsModel(account.id, info, request.model))
-        && legacyCanRun(request, account.id, (!binding || rebind) && !request.resuming);
+        && legacyCanRun(request, account.id, { newRoute: (!binding || rebind) && !request.resuming });
       const authHeld = cooled !== undefined && authCooled(account.id, at);
       const belowReserve = request.reservePercent > 0 && (usage.limited
         || (usage.minWindowLeft != null && usage.minWindowLeft <= request.reservePercent));
       return {
         ...base,
         ...(identity?.authenticated && !identity.unavailable && identity.accountKey ? { accountKey: identity.accountKey } : {}),
-        usable: admissible && !belowReserve && (!usage.limited || credits) && !cooled,
+        usable: admissible && (request.control || (!belowReserve && (!usage.limited || (credits && kind === 'openai')) && !cooled)),
         authenticated: info?.authenticated === true,
         unavailable: !info || info.unavailable === true,
         signingIn: info?.signingIn === true,
         belowReserve,
+        ...(kind === 'anthropic' && info?.authenticated && !info.unavailable && !info.signingIn && (usage.limited || cooled?.modelLimited)
+          ? { retryAt: usage.limited && !usage.resetAtMs ? null : Math.max(usage.limited ? usage.resetAtMs ?? 0 : 0, cooled?.until ?? 0) } : {}),
         planQuotaCooling: !account.paused && admissible && !usage.limited && cooled !== undefined && !cooled.modelLimited && !authHeld,
         urgency: usage.urgency,
         fiveHourTight: usage.fiveHourTight,
@@ -342,7 +593,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     const rebinding = freshPaused || freshBlocked;
     let pinned = (rebinding ? undefined : binding?.accountId) ?? request.accountId;
     const exclude = freshBlocked ? new Set([...request.exclude, bound!.id]) : request.exclude;
-    const strategy = request.selectionProvider === 'openai' ? latest.strategy
+    const strategy = request.selectionProvider === kind ? latest.strategy
       : readProviderStrategy(request.selectionProvider) ?? DEFAULT_ROUTE_STRATEGY;
     const counters = weights.get(request.selectionProvider);
     const candidates = (entries: readonly Member[]) => {
@@ -361,7 +612,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
           limit: Math.min(...peers.map(peer => peer.limit)), weight: peers[0]!.weight };
       });
       return { candidates: merged, exclude: excluded, lastPicked: last,
-        keepUnknownQuota: apiKeyPoolMembers(request.selectionProvider).length > 0 };
+        keepUnknownQuota: kind === 'openai' && apiKeyPoolMembers(request.selectionProvider).length > 0 };
     };
     let members = build(rebinding, pinned !== undefined);
     let grouped = candidates(members);
@@ -385,7 +636,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
           urgency: next?.urgency ?? null, fiveHourTight: next ? fiveHourTightFor(next) : false, headroom: next?.headroom ?? null,
           ...(next?.minWindowLeft !== undefined ? { minWindowLeft: next.minWindowLeft } : {}) };
       },
-      pick(): { selected: string; step?: RouteWeightStep } {
+      pick(): { selected: string; pinned: boolean; step?: RouteWeightStep } {
         const picked = pinned === undefined ? pickRouteMember(grouped.candidates, strategy, { ...grouped, weightCounters: counters }) : null;
         let choice = pinned ?? picked?.key ?? null;
         if (freshBlocked && !freshExcluded && !choice) {
@@ -399,28 +650,37 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
           const reserve = member ? [member] : members.filter(entry => !entry.paused && !grouped.exclude.has(entry.id));
           if (reserve.some(entry => entry.belowReserve))
             throw new Error('[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":["belowReserve"]}');
-          if (pinned === undefined) throw new Error(NO_ACCOUNT);
+          if (pinned === undefined) {
+            const active = members.filter(entry => !entry.paused && !grouped.exclude.has(entry.id));
+            const full = active.filter(entry => entry.retryAt !== undefined);
+            const signedOut = active.filter(entry => !entry.authenticated && !entry.unavailable && !entry.signingIn);
+            if (!full.length || full.length + signedOut.length !== active.length) throw new Error(NO_ACCOUNT);
+            throw limited(POOL_LIMITED, Math.min(...full.map(entry => entry.retryAt ?? Infinity)), at,
+              signedOut.length ? '\notherAccountSignedOut=true' : '');
+          }
           if (!member || (member.unavailable && !member.connectionId))
             throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
           if (member.signingIn) throw new Error(SIGNING_IN);
           if (!member.authenticated) throw new Error(member.connectionId ? API_UNAVAILABLE : LOGIN_REQUIRED);
+          if (member.retryAt !== undefined && !member.paused) throw limited(LIMITED, member.retryAt, at);
           throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account cannot be used for this request');
         }
-        return { selected: choice, ...(picked?.weightStep ? { step: picked.weightStep } : {}) };
+        return { selected: choice, pinned: pinned !== undefined, ...(picked?.weightStep ? { step: picked.weightStep } : {}) };
       },
     };
   }
 
-  function lease(request: Request, selected: string, check: Check): MixedAccountLease {
+  function lease(request: Request, selected: string, pinned: boolean, check: Check): MixedAccountLease {
     const api = apiKeyPoolMember(selected);
     const revision = api ? ports.apiKeys.revision(api.connectionId) : undefined;
     const token = Symbol(selected);
+    const generation = clears(selected);
     const active = running.get(selected) ?? new Set<symbol>();
     let released = false;
     const disconnected = (pool: SubscriptionPoolConfig | null) => !pool
-      || (pool.disconnected === true && accountProviderId('openai', selected) === 'openai')
+      || (pool.disconnected === true && accountProviderId(kind, selected) === kind)
       || !pool.accounts.some(account => account.id === selected)
-      || (selected === 'default' && !defaultAccountBound(pool));
+      || (selected === 'default' && !defaultAccountBound(kind, pool));
     const assertCurrent = (model = request.model, modelSwitch = false) => {
       live();
       if (released) refused();
@@ -435,30 +695,38 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
           throw new Error(API_UNAVAILABLE);
         return;
       }
-      if (disconnected(readPool('openai'))) throw new Error(DISCONNECTED);
-      if ((request.remote || modelSwitch) && !legacyCanRun(request, selected, modelSwitch, model))
+      if (disconnected(readPool(kind))) throw new Error(DISCONNECTED);
+      if ((request.remote || modelSwitch) && !legacyCanRun(request, selected, { newRoute: false, modelSwitch }, model))
         throw new Error(request.remote ? 'Subscription account remote access was revoked' : 'Subscription account does not allow this model');
     };
-    const linkedLogin = () => readPool('openai')?.accounts.find(entry => entry.id === selected)?.linkedLogin;
+    const config = () => readPool(kind)?.accounts.find(entry => entry.id === selected);
+    const linkedLogin = () => expectedLogin(kind, config());
     const assertIdentity = (info: MixedSubscriptionFacts | undefined) => {
       const linked = linkedLogin();
       if (linked && (!info?.authenticated || info.identity?.trim().toLowerCase() !== linked.identity.toLowerCase()
         || (linked.accountKey !== undefined && info.accountKey !== linked.accountKey)))
         throw new Error(LOGIN_REQUIRED);
     };
-    const linked = !api && linkedLogin() !== undefined;
+    const linked = !api && config()?.linkedLogin !== undefined;
+    const credential = api ? undefined : ports.credential?.(selected);
     const handle: MixedAccountLease = {
       accountId: selected,
+      pinned,
+      assertCurrent: () => assertCurrent(),
       ...(api ? { apiConnectionId: api.connectionId } : {}),
       assertDispatchable(model?: string) {
         assertCurrent(model, model !== undefined && model !== request.model);
-        const account = api ? apiKeyPoolMember(selected) : readPool('openai')?.accounts.find(entry => entry.id === selected);
+        const account = api ? apiKeyPoolMember(selected) : config();
         if (account?.paused)
           throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled; retry to switch accounts');
         if (api && ports.apiKeys.unavailable(api.connectionId, request.agent)) throw new Error(API_UNAVAILABLE);
         if (api) return;
-        if (known.get(selected)?.signingIn) throw new Error(SIGNING_IN);
-        assertIdentity(known.get(selected));
+        const info = kind === 'anthropic' ? ports.knownSubscription?.(selected) ?? known.get(selected) : known.get(selected);
+        if (info?.signingIn) throw new Error(SIGNING_IN);
+        assertIdentity(info);
+        if (kind !== 'anthropic' || !info || info.unavailable) return;
+        const usage = usageOf(info, model ?? request.model, now());
+        if (usage.limited) throw limited(LIMITED, usage.resetAtMs, now());
       },
       ...(linked ? {
         async verifyLinkedLogin() {
@@ -471,7 +739,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
       } : {}),
       async bind(keys, beforeWrite) {
         assertCurrent();
-        await writeAccountBindings(keys, 'openai', selected, request.ref.providerId, () => {
+        await writeAccountBindings(keys, kind, selected, request.ref.providerId, () => {
           assertCurrent();
           beforeWrite?.();
           ports.assertWritable();
@@ -498,7 +766,11 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
         const decision = decideProviderGroupFailure(signals, phase);
         if (decision.action !== 'switch') return false;
         if (api) return decision.cause === 'auth' || decision.cause === 'usage-limit' || decision.cause === 'overload';
+        if (decision.cause === 'auth' && (credential !== undefined || kind === 'anthropic'))
+          ports.rejectCredential?.(selected, { owner, ...(credential !== undefined ? { credential } : {}) });
         if (!decision.cool) return true;
+        if (ports.coolingStore && clears(selected) !== generation) return true;
+        syncEpoch();
         const at = now();
         const usageLimit = decision.cause === 'usage-limit';
         const resetAt = usageLimit ? readTurnUsageResetAt(signals, at) : null;
@@ -511,10 +783,12 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
         scopes[scope] = Math.max(previous, until);
         cooling.set(selected, Object.fromEntries(Object.entries(scopes).slice(-PROVIDER_GROUP_COOLING_SCOPE_CAP)));
         if (decision.cause === 'auth') authCooling.set(selected, Math.max(authCooling.get(selected) ?? 0, until));
+        save(selected, scope, scopes[scope]!);
         changed(request.ref.providerId);
         return true;
       },
     };
+    if (request.control) return handle;
     running.set(selected, active);
     active.add(token);
     try {
@@ -526,43 +800,82 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     return handle;
   }
 
-  const acquire: AcquireMixedAccount = async (providerId, model, keys, control, options, check) => {
+  const acquire = async (providerId: string, model: string, keys: string[], control: boolean, options: AcquireOptions, check: Check): Promise<MixedAccountLease> => {
     check();
-    if (control !== false) refused();
-    const request = prepare(providerId, model, keys, options);
+    const request = prepare(providerId, model, keys, options, control);
     const facts = await readFacts(request, check);
-    const { selected, step } = plan(request, facts).pick();
+    const { selected, pinned, step } = plan(request, facts).pick();
     check();
     live();
+    if (control) return lease(request, selected, pinned, check);
     lastPicked.set(request.selectionProvider, selected);
     if (step?.pickedKey === selected) weights.set(request.selectionProvider, applyRouteWeightStep(weights.get(request.selectionProvider), step));
-    return lease(request, selected, check);
+    return lease(request, selected, pinned, check);
+  };
+
+  const canSwitchAccount = async (providerId: string, hostSessionId: string, model: string, check: Check): Promise<boolean> => {
+    try {
+      live();
+      check();
+      const ref = resolveSubscriptionPoolProvider(providerId);
+      if (!ref || ref.kind !== 'openai') return false;
+      const pool = readPool('openai');
+      if (!pool || (pool.disconnected === true && ref.providerId === 'openai')) return false;
+      const key = `task:${hostSessionId}`;
+      const readBound = () => readAccountBinding(key, 'openai')?.accountId ?? pinnedOwnAccount(ref);
+      const boundId = readBound();
+      if (!boundId) return false;
+      const destination = accountProviderId('openai', boundId);
+      if (destination !== ref.providerId) return false;
+      const request = prepare(providerId, model, [key], {
+        includeApiKeys: true,
+        agent: model.startsWith('chatgpt/') ? 'pi' : 'codex',
+        remote: true,
+        ownComputer: false,
+        resuming: false,
+        exclude: new Set([boundId]),
+      });
+      const admits = () => accountProviderId('openai', boundId) === destination
+        && (!apiKeyPoolMembers(destination).length || apiKeyPoolAllowsAutoSwitch(destination))
+        && routeAdmits(request, destination, model) && routeAdmits(request, request.ref.providerId, model);
+      if (!admits()) return false;
+      const facts = await readFacts(request, () => { live(); check(); });
+      live();
+      check();
+      if (readBound() !== boundId || !admits()) return false;
+      return plan(request, facts).pick().selected !== boundId;
+    } catch {
+      return false;
+    }
   };
 
   return {
     acquire,
+    canSwitchAccount,
     readSubscriptionPoolScheduling: (async (providerId, model, options = {}) => {
       live();
-      if (options.capability || resolveSubscriptionPoolProvider(providerId)?.kind !== 'openai' || !readPool('openai')) return null;
+      if (options.capability || resolveSubscriptionPoolProvider(providerId)?.kind !== kind || !readPool(kind)) return null;
       const request = { ...prepare(providerId, model, [], {
-        includeApiKeys: true, agent: options.agent ?? (model.startsWith('chatgpt/') ? 'pi' : 'codex'),
+        includeApiKeys: true, agent: options.agent ?? (kind === 'anthropic' ? 'claude-code' : model.startsWith('chatgpt/') ? 'pi' : 'codex'),
         remote: options.remote === true, ownComputer: options.ownComputer === true, resuming: false, exclude: new Set(),
         ...(options.reservePercent ? { reservePercent: options.reservePercent } : {}),
       }), creditsFallback: options.excludeCreditsFallback !== true };
       const facts = await readFacts(request, live);
       return plan(request, facts).schedule();
     }) satisfies ProviderGroupRuntimePorts['readSubscriptionPoolScheduling'],
+    clearCooling,
     memoryCooling(provider: SubscriptionProvider, accountId: string): ProviderGroupCooling | undefined {
-      if (provider !== 'openai' || closed || activeOwnerScopeKey() !== owner) return undefined;
+      if (provider !== kind || closed || activeOwnerScopeKey() !== owner) return undefined;
+      syncEpoch();
       const scopes = currentCooling(cooling.get(accountId), now());
       return Object.keys(scopes).length ? scopes : undefined;
     },
     load(accountId: string): number {
       return runningOf(accountId);
     },
-    close() {
-      closed = true;
-      running.clear();
+    close(): Promise<void> {
+      closing ??= shut();
+      return closing;
     },
   };
 }

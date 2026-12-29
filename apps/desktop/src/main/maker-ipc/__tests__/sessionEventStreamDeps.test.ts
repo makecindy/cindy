@@ -109,6 +109,18 @@ describe('session event persistence dependencies', () => {
 
     persist(event);
     expect(mocks.markPiToolResultsUnconfirmed).toHaveBeenCalledExactlyOnceWith('session-pi', ['call-1', 'call-2']);
+
+    mocks.markPiToolResultsUnconfirmed.mockClear();
+    const remotePiSession = { id: 'session-pi-remote', remoteHostId: 'remote-1', agentKind: 'pi' } as unknown as Session;
+    persistSessionStreamEvent(deps, remotePiSession, {
+      event: { type: 'error', source: 'pi', data: {
+        isTerminal: true, reason: 'pi-rpc-disconnected',
+        message: 'pi RPC disconnected (EOF); tool outcome is unknown',
+        unconfirmedToolUseIds: ['call-3'],
+      } },
+      eventAgentMeta: null,
+    } as unknown as PreparedSessionEvent);
+    expect(mocks.markPiToolResultsUnconfirmed).toHaveBeenCalledExactlyOnceWith('session-pi-remote', ['call-3']);
   });
 
   it('captures worker text through the dependency inherited from the session entry', () => {

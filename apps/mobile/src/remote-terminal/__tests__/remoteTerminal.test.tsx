@@ -17,6 +17,8 @@ import { classifyRemoteTerminalError } from '../errorClassifier';
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
+  confirm: vi.fn(),
+  nativeDraft: null as string | null,
   clipboardText: 'echo pasted',
   params: { deviceId: 'pc-1', deviceName: 'Work Mac' } as Record<string, string>,
   eventListeners: new Set<(deviceId: string, payload: RemoteTerminalPushPayload) => void>(),
@@ -230,7 +232,7 @@ vi.mock('@/components/AppText', async () => {
           disabled: editable === false,
           value: value ?? '',
           placeholder,
-          onChange: (e: { target: { value: string } }) => onChangeText?.(e.target.value),
+          onChange: (e: { target: { value: string } }) => onChangeText?.(mocks.nativeDraft ?? e.target.value),
           onKeyDown: (e: { key: string }) => {
             onKeyPress?.({ nativeEvent: { key: e.key } });
             if (e.key === 'Enter') onSubmitEditing?.();
@@ -271,6 +273,7 @@ vi.mock('@/components/mobileInteractionStyles', () => ({
 vi.mock('@/platform/chrome', async () => {
   const React = await import('react');
   return {
+    showConfirm: mocks.confirm,
     simpleScreenSafeAreaEdges: () => ['top', 'bottom'],
     SimpleStackHeader: ({
       title,
@@ -419,6 +422,9 @@ describe('RemoteTerminalScreen', () => {
     document.body.appendChild(container);
     root = createRoot(container);
     mocks.invoke.mockReset();
+    mocks.nativeDraft = null;
+    mocks.confirm.mockReset().mockResolvedValue(false);
+    mocks.clipboardText = 'echo pasted';
     mocks.eventListeners.clear();
     mocks.disconnectListeners.clear();
     mocks.params = { deviceId: 'pc-1', deviceName: 'Work Mac' };
@@ -463,10 +469,10 @@ describe('RemoteTerminalScreen', () => {
     await act(async () => {});
   };
 
-  const pushOutput = (sessionId: string, seq: number, chunk: string) =>
+  const pushOutput = (sessionId: string, seq: number, chunk: string, generation = 'gen-1') =>
     act(async () => {
       for (const listener of mocks.eventListeners) {
-        listener('pc-1', { sessionId, generation: 'gen-1', event: { type: 'data', seq, chunk } });
+        listener('pc-1', { sessionId, generation, event: { type: 'data', seq, chunk } });
       }
     });
 
@@ -486,6 +492,278 @@ describe('RemoteTerminalScreen', () => {
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
   };
+
+  const pressKey = (key: string) => act(async () => {
+    container.querySelector<HTMLButtonElement>('[data-testid="remoteTerminal.key.' + key + '"]')!.click();
+  });
+
+  const terminalWrites = () => mocks.invoke.mock.calls
+    .filter(([, , [request]]) => request.op === 'write')
+    .map(([, , [request]]) => request.data);
+
+  it('writes a cleaned bracketed paste in one request and respects mode changes', async () => {
+    await mountRunningSession('term_paste');
+    await pushOutput('term_paste', 1, '\x1b[?1;20');
+    await pushOutput('term_paste', 2, '04h');
+    mocks.clipboardText = '\x1b[200~echo a\r\n\x1b[201~echo\tb\x03\x7f\x9b201~\n';
+    await pressKey('paste');
+    expect(terminalWrites()).toEqual(['\x1b[200~echo a\recho\tb\r\x1b[201~']);
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    await pushOutput('term_paste', 3, '\x1b[?2004l');
+    await pressKey('paste');
+    expect(mocks.confirm).toHaveBeenCalledOnce();
+    expect(terminalWrites()).toHaveLength(1);
+  });
+
+  it.each(['\n', '\r', '\r\n'])('previews a trailing newline %j and keeps the draft on cancel', async (end) => {
+    await mountRunningSession('term_preview');
+    await typeDraft('echo ');
+    mocks.clipboardText = 'a' + end;
+    await pressKey('paste');
+    expect(terminalWrites()).toEqual([]);
+    expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({ message: 'echo a\n' }));
+    mocks.confirm.mockResolvedValueOnce(true);
+    await pressKey('paste');
+    expect(terminalWrites()).toEqual(['echo a\r']);
+  });
+
+  const disablePaste = '\x1b[?2004l';
+  it.each(Array.from({ length: disablePaste.length - 1 }, (_, i) => i + 1))(
+    'confirms multiline paste after clearing at offset %i of the disable sequence',
+    async (cut) => {
+      await mountRunningSession('term_clear');
+      await pushOutput('term_clear', 1, '\x1b[?2004h' + disablePaste.slice(0, cut));
+      await pressKey('clear');
+      await pushOutput('term_clear', 2, disablePaste.slice(cut));
+      mocks.clipboardText = 'echo a\necho b';
+      await pressKey('paste');
+      expect(mocks.confirm).toHaveBeenCalledOnce();
+      expect(terminalWrites()).toEqual([TERMINAL_SHORTCUT_SEQUENCES.clear]);
+    },
+  );
+
+  it.each(['during', 'after'] as const)(
+    'keeps live output when an old read finishes %s same-generation replay',
+    async (timing) => {
+      const sessionId = 'term_reattach';
+      const status = { version: 1, enabled: true };
+      const opened = {
+        version: 1, sessionId, generation: 'gen-1', cursor: 2,
+        shellId: 'zsh', shellDisplayName: 'zsh', pid: 42, cwd: '/work/app',
+        cols: 80, rows: 24, status: 'running', exit: null, reattached: true,
+      };
+      const replay = {
+        version: 1, sessionId, generation: 'gen-1', cursor: 2,
+        chunks: [{ seq: 1, data: '[one]' }, { seq: 2, data: '[two]' }],
+        resetRequired: false, truncated: false, hasMore: false, droppedBytes: 0, exit: null,
+      };
+      let finishOld!: (value: unknown) => void;
+      let finishNew!: (value: unknown) => void;
+      if (timing === 'during') {
+        mocks.invoke.mockResolvedValueOnce(status).mockResolvedValueOnce({ ...opened, reattached: false })
+          .mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }));
+        await mountRunningSession(sessionId);
+      } else {
+        await mountRunningSession(sessionId);
+        mocks.invoke.mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }));
+        await pushOutput(sessionId, 2, '[two]');
+      }
+      mocks.invoke.mockResolvedValueOnce(status).mockResolvedValueOnce(opened)
+        .mockImplementationOnce(() => new Promise(resolve => { finishNew = resolve; }));
+      await act(async () => {
+        for (const disconnect of mocks.disconnectListeners) disconnect('pc-1');
+      });
+      await pushOutput(sessionId, 3, '[three]');
+      expect(container.textContent).not.toContain('[three]');
+      if (timing === 'during') await act(async () => finishOld(replay));
+      await act(async () => finishNew(replay));
+      expect(container.textContent).toContain('[one][two][three]');
+      if (timing === 'after') await act(async () => finishOld(replay));
+      await pushOutput(sessionId, 4, '[four]');
+      expect(container.textContent).toContain('[one][two][three][four]');
+    },
+  );
+
+  const replacementTerminal = (sessionId: string, cursor: number) => ({
+    version: 1, sessionId, generation: 'gen-2', cursor,
+    shellId: 'zsh', shellDisplayName: 'zsh', pid: 43, cwd: '/work/app',
+    cols: 80, rows: 24, status: 'running', exit: null, reattached: false,
+  });
+
+  const disconnectHost = () => act(async () => {
+    for (const disconnect of mocks.disconnectListeners) disconnect('pc-1');
+  });
+
+  it.each([
+    ['term_probe', 1],
+    ['term_other', 0],
+  ] as const)('shows replacement output before a heartbeat for %s at cursor %i', async (sessionId, cursor) => {
+    await mountRunningSession('term_probe');
+    let finishStatus!: (value: unknown) => void;
+    let finishOldRead!: (value: unknown) => void;
+    mocks.invoke
+      .mockImplementationOnce(() => new Promise(resolve => { finishStatus = resolve; }))
+      .mockImplementationOnce(() => new Promise(resolve => { finishOldRead = resolve; }))
+      .mockResolvedValueOnce(replacementTerminal(sessionId, cursor))
+      .mockResolvedValueOnce({
+        version: 1, sessionId, generation: 'gen-2', cursor: 1,
+        chunks: [{ seq: 1, data: '[new]' }], resetRequired: false, truncated: false,
+        hasMore: false, droppedBytes: 0, exit: null,
+      });
+    await disconnectHost();
+    await pushOutput('term_probe', 5, '[old push]');
+    const reads = () => mocks.invoke.mock.calls
+      .filter(([, , [request]]) => request.op === 'read')
+      .map(([, , [request]]) => request.generation);
+    expect(reads()).toEqual(['gen-1']);
+    await act(async () => finishStatus({ version: 1, enabled: true }));
+    const readsBeforeOldReply = reads();
+    await act(async () => finishOldRead({
+      version: 1, sessionId: 'term_probe', generation: 'gen-1', cursor: 5,
+      chunks: [{ seq: 5, data: '[old read]' }], resetRequired: true, truncated: true,
+      hasMore: false, droppedBytes: 10, exit: null,
+    }));
+    await pushOutput(sessionId, cursor + 1, '[live]', 'gen-2');
+    expect(renderedRows()[0]?.textContent).toBe(cursor ? '[new][live]' : '[live]');
+    expect(readsBeforeOldReply).toEqual(cursor ? ['gen-1', 'gen-2'] : ['gen-1']);
+    expect(mocks.invoke.mock.calls.some(([, , [request]]) => request.op === 'ping')).toBe(false);
+  });
+
+  it.each(['status', 'open'])('keeps reconnecting when the old terminal closes during %s', async (op) => {
+    await mountRunningSession('term_probe');
+    const status = { version: 1, enabled: true };
+    const opened = replacementTerminal(op === 'status' ? 'term_new' : 'term_probe', 0);
+    let finish!: (value: unknown) => void;
+    if (op === 'open') mocks.invoke.mockResolvedValueOnce(status);
+    mocks.invoke.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    if (op === 'status') mocks.invoke.mockResolvedValueOnce(opened);
+    await disconnectHost();
+    expect(mocks.invoke.mock.calls.at(-1)?.[2][0].op).toBe(op);
+    await act(async () => {
+      for (const listener of mocks.eventListeners) listener('pc-1', {
+        sessionId: 'term_probe', generation: 'gen-1', event: { type: 'closed', reason: 'closed' },
+      });
+    });
+    await act(async () => finish(op === 'status' ? status : opened));
+    await pushOutput(opened.sessionId, 1, '[connected]', opened.generation);
+    expect(renderedRows()[0]?.textContent).toBe('[connected]');
+    expect(container.querySelector('[data-testid="remoteTerminal.disconnectedBanner"]')).toBeNull();
+    expect(mocks.invoke.mock.calls.some(([, , [request]]) => request.op === 'close')).toBe(false);
+  });
+
+  it.each(['disabled', 'revoked'] as const)('stops a pending reconnect when access is %s', async (reason) => {
+    await mountRunningSession('term_probe');
+    let finishOpen!: (value: unknown) => void;
+    mocks.invoke.mockResolvedValueOnce({ version: 1, enabled: true })
+      .mockImplementationOnce(() => new Promise(resolve => { finishOpen = resolve; }));
+    await disconnectHost();
+    await act(async () => {
+      for (const listener of mocks.eventListeners) listener('pc-1', {
+        sessionId: 'term_probe', generation: 'gen-1', event: { type: 'closed', reason },
+      });
+    });
+    await act(async () => finishOpen(replacementTerminal('term_probe', 1)));
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('remoteTerminal.errors.' + reason);
+    expect(mocks.invoke.mock.calls.some(([, , [request]]) => request.op === 'read')).toBe(false);
+  });
+
+  it('drains the restarted terminal while a previous read is still pending', async () => {
+    const sessionId = 'term_restart_replay';
+    await mountRunningSession(sessionId);
+    await act(async () => {
+      for (const listener of mocks.eventListeners) listener('pc-1', {
+        sessionId, generation: 'gen-1', event: { type: 'exit', exit: { code: 0, signal: null }, cursor: 0 },
+      });
+    });
+    let finishOld!: (value: unknown) => void;
+    let finishNew!: (value: unknown) => void;
+    mocks.invoke.mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }))
+      .mockResolvedValueOnce(replacementTerminal(sessionId, 1))
+      .mockImplementationOnce(() => new Promise(resolve => { finishNew = resolve; }));
+    await pushOutput(sessionId, 5, '[old]');
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="remoteTerminal.restart"]')!.click());
+    await pushOutput(sessionId, 2, '[live]', 'gen-2');
+    await act(async () => finishOld(null));
+    await act(async () => finishNew({
+      version: 1, sessionId, generation: 'gen-2', cursor: 1,
+      chunks: [{ seq: 1, data: '[restart]' }], resetRequired: false, truncated: false,
+      hasMore: false, droppedBytes: 0, exit: null,
+    }));
+    expect(renderedRows()[0]?.textContent).toBe('[restart][live]');
+  });
+
+  it('asks again after reconnecting without fresh mode information', async () => {
+    await mountRunningSession('term_again');
+    await pushOutput('term_again', 1, '\x1b[?2004h');
+    mocks.invoke.mockResolvedValueOnce({ version: 1, enabled: true }).mockResolvedValueOnce({
+      version: 1, sessionId: 'term_again', generation: 'gen-1', cursor: 1,
+      shellId: 'zsh', shellDisplayName: 'zsh', pid: 42, cwd: '/work/app',
+      cols: 80, rows: 24, status: 'running', exit: null, reattached: true,
+    });
+    await act(async () => {
+      for (const disconnect of mocks.disconnectListeners) disconnect('pc-1');
+    });
+    mocks.clipboardText = 'echo a\n';
+    await pressKey('paste');
+    expect(mocks.confirm).toHaveBeenCalledOnce();
+    expect(terminalWrites()).toEqual([]);
+    await pushOutput('term_again', 2, '\x1b[?2004h');
+    await pressKey('paste');
+    expect(terminalWrites()).toEqual(['\x1b[200~echo a\r\x1b[201~']);
+  });
+
+  it('forgets paste mode when replay replaces the output', async () => {
+    await mountRunningSession('term_reset');
+    await pushOutput('term_reset', 1, '\x1b[?2004h');
+    mocks.invoke.mockResolvedValueOnce({
+      version: 1, sessionId: 'term_reset', generation: 'gen-1', cursor: 3,
+      chunks: [{ seq: 3, data: 'ready' }], resetRequired: true, truncated: true,
+      hasMore: false, droppedBytes: 10, exit: null,
+    });
+    await pushOutput('term_reset', 3, 'ready');
+    expect(container.textContent).toContain('ready');
+    mocks.clipboardText = 'echo a\n';
+    await pressKey('paste');
+    expect(mocks.confirm).toHaveBeenCalledOnce();
+    expect(terminalWrites()).toEqual([]);
+  });
+
+  it('protects a native multiline draft on shortcuts but leaves explicit send unchanged', async () => {
+    await mountRunningSession('term_native');
+    mocks.nativeDraft = 'echo a\necho b';
+    await typeDraft('echo a');
+    await pressKey('tab');
+    expect(terminalWrites()).toEqual([]);
+    expect(mocks.confirm).toHaveBeenCalledOnce();
+    await pushOutput('term_native', 1, '\x1b[?2004h');
+    await pressKey('left');
+    expect(terminalWrites()).toEqual(['\x1b[200~echo a\recho b\x1b[201~\x1b[D']);
+    await typeDraft('echo a');
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="remoteTerminal.send"]')!.click());
+    expect(terminalWrites().at(-1)).toBe('echo a\necho b\r');
+  });
+
+  it('masks private input in the multiline preview', async () => {
+    await mountRunningSession('term_private');
+    await pressKey('secret');
+    mocks.clipboardText = 'echo a\n';
+    await pressKey('paste');
+    expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({ message: '••••••\n' }));
+    expect(terminalWrites()).toEqual([]);
+  });
+
+  it('drops a paste confirmed after switching computers', async () => {
+    await mountRunningSession('term_switch');
+    let confirm!: (value: boolean) => void;
+    mocks.confirm.mockImplementationOnce(() => new Promise(resolve => { confirm = resolve; }));
+    mocks.clipboardText = 'echo a\n';
+    await pressKey('paste');
+    expect(mocks.confirm).toHaveBeenCalledOnce();
+    mocks.params = { deviceId: 'pc-2' };
+    await act(async () => root.render(createElement(RemoteTerminalScreen)));
+    await act(async () => confirm(true));
+    expect(terminalWrites()).toEqual([]);
+  });
 
   it('shows desktop upgrade prompt when older host returns CHANNEL_NOT_ALLOWED', async () => {
     mocks.invoke.mockRejectedValueOnce(new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'not allowed'));

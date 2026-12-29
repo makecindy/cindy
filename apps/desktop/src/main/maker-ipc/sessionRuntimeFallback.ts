@@ -1,6 +1,8 @@
 import { and, eq } from 'drizzle-orm';
 import { parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import { effectiveSourceIdForModel } from '@cindy/model-providers';
+import { makerToDbEngineKind } from '../../shared/agentKindConversion.js';
+import { modelGroupCandidateKey } from '../../shared/modelGroups.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
@@ -10,6 +12,8 @@ import {
   isConnectionUnreachableError,
   isRemoteLocationUnavailableError,
   modelGroupFailureScope,
+  modelGroupSwitchCause,
+  recoveryCandidateFailure,
   type ModelGroupRecovery,
   type RuntimeFallbackResult,
 } from './botCandidateRecovery.js';
@@ -18,6 +22,7 @@ export type { ModelGroupRecovery } from './botCandidateRecovery.js';
 import { hasExplicitSessionTaskModel } from './botDelegationHistory.js';
 import { isContextUsageUnknownError } from './contextUsageUnknownError.js';
 import { isRemoteModelSwitchRouteChangeError } from './runtimeSetModel.js';
+import type { ModelGroupRecoveryRequest } from '../model-groups/switchOffer.js';
 import type { MakerSessionAgentSwitchHandlerDeps } from './sessionAgentSwitchHandler.js';
 import { withSendToSessionLock } from './sendToSessionLock.js';
 import {
@@ -27,6 +32,7 @@ import {
   getSessionRuntimeControlSnapshot,
   pickSessionRuntimeFallback,
   recordFailedSessionRuntimeFallbackCandidate,
+  sessionRuntimeFallbackFailures,
   sessionRuntimeControlOwnerEpochMatches,
   type FallbackRouteProfile,
   type SessionRuntimeProfile,
@@ -88,7 +94,7 @@ export interface SessionRuntimeFallbackPorts<RuntimeSession extends { agentKind:
     sessionId: string,
     current: FallbackRouteProfile,
     visited: readonly string[],
-    recovery: Omit<ModelGroupRecovery, 'locationUnavailable'> & { unavailableDeviceId?: string },
+    recovery: Omit<ModelGroupRecovery, 'locationUnavailable'> & Pick<ModelGroupRecoveryRequest, 'unavailableDeviceId' | 'diagnostics'>,
     generation: number,
   ): Promise<{
     candidate: FallbackRouteProfile | null;
@@ -146,6 +152,10 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
     };
     let runtimeSession: RuntimeSession | null = null;
     let blockAutoResumeForModelWindowConfirmation = false;
+    let modelGroupRecoveryStop: RuntimeFallbackResult<RuntimeSession>['modelGroupRecoveryStop'];
+    const stopped = (outcome: 'exhausted' | 'failed'): RuntimeFallbackResult<RuntimeSession> => ({
+      session: runtimeSession, outcome, ...(modelGroupRecoveryStop ? { modelGroupRecoveryStop } : {}),
+    });
     try {
       let profiles: {
         effective: FallbackRouteProfile;
@@ -158,6 +168,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
             model: sessions.model,
             providerId: sessions.providerId,
             effort: sessions.effort,
+            fastMode: sessions.fastMode,
           })
           .from(sessions)
           .where(and(eq(sessions.id, sessionId), eq(sessions.status, 'active'), eq(sessions.agentKind, 'acp')))
@@ -170,7 +181,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
               model: pluginRow.model,
               providerId: pluginRow.providerId?.trim() || null,
               effort: pluginRow.effort,
-              fastMode: false,
+              fastMode: pluginRow.fastMode ?? false,
             },
             control: getSessionRuntimeControlSnapshot(sessionId),
           };
@@ -203,6 +214,13 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
           recovery.manual ? [] : control.visitedRoutes,
           {
             ...recovery,
+            ...(recovery.failureReason && !recovery.manual ? {
+              diagnostics: {
+                failureReason: recovery.failureReason,
+                failures: sessionRuntimeFallbackFailures(sessionId),
+                recordStop: result => { modelGroupRecoveryStop = result; },
+              },
+            } : {}),
             ...(unavailableDeviceId ? { unavailableDeviceId } : {}),
             ...(!recovery.manual ? { coolingRoutes: control.coolingRoutes } : {}),
             ...(botFallback.isBot && botFallback.candidate !== null
@@ -221,7 +239,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
       if (group?.candidate) {
         candidate = group.candidate;
       } else if (groupRecovery && !botFallback.isBot) {
-        if (!group) return { session: null, outcome: 'exhausted' };
+        if (!group) return stopped('exhausted');
         candidate = null;
       }
       let groupLabels = usingGroup ? group?.labels : undefined;
@@ -262,7 +280,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
             maxHops: 2,
           });
       }
-      if (!candidate) return { session: null, outcome: botFallback.routeLocked ? 'unchanged' : 'exhausted' };
+      if (!candidate) return botFallback.routeLocked ? { session: null, outcome: 'unchanged' } : stopped('exhausted');
       runtimeSession = maker.getSession(sessionId) ?? null;
       if (runtimeSession) {
         pendingSessionRuntimeFallbackRebuilds.set(runtimeSession, attemptToken);
@@ -299,6 +317,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
       };
       const advanceConfiguredRoute = async (
         failed: FallbackRouteProfile,
+        message?: string,
       ): Promise<boolean> => {
         if (groupRecovery?.manualOffer) return false;
         if (!await recordFailedCandidate(failed) || !isCurrent()) return false;
@@ -306,6 +325,15 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
           const latestControl = getSessionRuntimeControlSnapshot(sessionId);
           if (latestControl.pending || latestControl.generation !== expectedGeneration ||
               !canApplyAutomaticRuntimeSelection(sessionId, latestControl.generation)) return false;
+          if (failed !== currentForFallback && failed.providerId && groupRecovery.failureReason && !groupRecovery.manual) {
+            const signals = { reason: 'LAZY_CREATE_FAILED', message };
+            const key = modelGroupCandidateKey({
+              ...failed, providerId: failed.providerId, agentKind: makerToDbEngineKind(failed.agentKind),
+            });
+            sessionRuntimeFallbackFailures(sessionId).set(key, message
+              ? recoveryCandidateFailure(modelGroupSwitchCause(signals, modelGroupFailureScope(signals)))
+              : 'failed');
+          }
           const next = await readGroupCandidate(currentForFallback, latestControl, groupRecovery);
           if (next?.candidate) {
             candidate = next.candidate;
@@ -471,7 +499,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
             if (!result) return { session: runtimeSession, outcome: 'superseded' };
             if (!result.switched) {
               if (await advanceConfiguredRoute(selected)) return 'continue';
-              return { session: runtimeSession, outcome: 'exhausted' };
+              return stopped('exhausted');
             }
             if (!result.engineReady) {
               const code = result.bootstrapError && parseAgentErrorCode(result.bootstrapError)?.code;
@@ -492,7 +520,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
                 });
               }
               if (committedGeneration === undefined || result.retryPending || groupRecovery?.manual || !recoverableBootstrap) {
-                return { session: runtimeSession, outcome: 'failed' };
+                return stopped('failed');
               }
               expectedGeneration = committedGeneration;
               currentForFallback = selected;
@@ -503,6 +531,9 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
                 const bootstrapUnreachable = Boolean(bootstrapSignals && isConnectionUnreachableError(bootstrapSignals));
                 groupRecovery = {
                   ...groupRecovery,
+                  ...(groupRecovery.failureReason && bootstrapSignals ? {
+                    failureReason: recoveryCandidateFailure(modelGroupSwitchCause(bootstrapSignals, bootstrapScope)),
+                  } : {}),
                   accountUnavailable: groupCooling
                     ? false
                     : (poolLimited || code === 'SUBSCRIPTION_ACCOUNT_LIMITED' || code === 'SUBSCRIPTION_POOL_MODEL_LIMITED'
@@ -516,7 +547,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
                 return { session: runtimeSession, outcome: 'superseded' };
               }
               if (await advanceConfiguredRoute(selected)) return 'continue';
-              return { session: runtimeSession, outcome: 'exhausted' };
+              return stopped('exhausted');
             }
           } catch (error) {
             if (isContextUsageUnknownError(error)) throw error;
@@ -545,6 +576,9 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
                 const catchUnreachable = isConnectionUnreachableError(catchSignals);
                 groupRecovery = {
                   ...groupRecovery,
+                  ...(groupRecovery.failureReason ? {
+                    failureReason: recoveryCandidateFailure(modelGroupSwitchCause(catchSignals, catchScope)),
+                  } : {}),
                   accountUnavailable: catchScope === 'connection' || catchUnreachable,
                   connectionUnreachable: catchUnreachable ? true : undefined,
                 };
@@ -552,7 +586,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
               if (usingGroup && !groupRecovery?.manual && await advanceConfiguredRoute(selected)) return 'continue';
               throw error;
             }
-            if (await advanceConfiguredRoute(selected)) return 'continue';
+            if (await advanceConfiguredRoute(selected, errMessage)) return 'continue';
             throw error;
           }
           log.info('automatic Bot runtime fallback switched harness', {
@@ -594,7 +628,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
               if (switched === 'continue') continue;
               return switched;
             }
-            if (await advanceConfiguredRoute(selected)) continue;
+            if (await advanceConfiguredRoute(selected, errMessage)) continue;
             throw error;
           }
           if (
@@ -609,7 +643,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
                 ...(errCode ? { code: errCode } : {}),
               });
             }
-            if (await advanceConfiguredRoute(selected)) continue;
+            if (await advanceConfiguredRoute(selected, errMessage)) continue;
             throw error;
           }
           switchOfferAdmission?.assertCurrent();
@@ -634,7 +668,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
                 ...(retryCode ? { code: retryCode } : {}),
               });
             }
-            if (await advanceConfiguredRoute(selected)) continue;
+            if (await advanceConfiguredRoute(selected, retryMessage)) continue;
             throw retryError;
           }
         }
@@ -648,7 +682,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
           );
         }
         if (result.deferred && requireRouteChange) {
-          return { session: runtimeSession, outcome: 'failed' };
+          return stopped('failed');
         }
         log.info('automatic session runtime fallback evaluated', {
           sessionId,
@@ -662,7 +696,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
         });
         return result.superseded ? { session: runtimeSession, outcome: 'superseded' } : switchedResult(runtimeSession, selected);
       }
-      return { session: runtimeSession, outcome: 'exhausted' };
+      return stopped('exhausted');
     } catch (error) {
       log.warn('automatic session runtime fallback skipped after switch failure', {
         sessionId,
@@ -674,7 +708,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
         if (runtimeSession) pendingSessionRuntimeFallbackRebuilds.delete(runtimeSession);
         throw error;
       }
-      return { session: runtimeSession, outcome: 'failed' };
+      return stopped('failed');
     }
   };
 }

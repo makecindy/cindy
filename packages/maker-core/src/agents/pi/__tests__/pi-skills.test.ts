@@ -111,4 +111,24 @@ describe('PiAgent.listAgentSkills (filesystem discovery, no binary spawn)', () =
     await agent.listAgentSkills({ workingDir, includeManagedPiPackages: true, palettePreview: true });
     expect(resolver.mock.calls[1]?.[0]?.palettePreview).toBe(true);
   });
+
+  it('forwards forceReload to the package resolver', async () => {
+    const resolver = vi.fn(async (_options?: { palettePreview?: boolean; forceReload?: boolean }) => ({
+      extensions: [], skills: [], promptTemplates: [], packageRoots: [],
+    }));
+    const agent = new PiAgent({ ...buildDeps(), resolvePiManagedPackageResources: resolver });
+
+    await agent.listAgentSkills({
+      workingDir,
+      includeManagedPiPackages: true,
+      palettePreview: false,
+      forceReload: true,
+      paletteRefreshId: 'paired',
+    });
+    expect(resolver.mock.calls[0]?.[0]).toMatchObject({
+      palettePreview: false,
+      forceReload: true,
+      paletteRefreshId: 'paired',
+    });
+  });
 });

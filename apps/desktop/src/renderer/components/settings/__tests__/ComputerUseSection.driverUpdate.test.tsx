@@ -170,6 +170,29 @@ describe('ComputerUseSection driver update completion', () => {
     await act(async () => granting.resolve({ ok: false, stdout: '', stderr: '', status }));
   });
 
+  it.each([false, true])('keeps session sync hints with their controls outside driver details (macOS=%s)', async (macos) => {
+    const { setEnabled } = installApi(macos);
+    render(<ComputerUseSection />);
+    await screen.findByText(`${updateKey}.available: ${newVersion}`);
+
+    const computer = screen.getByRole('switch', {
+      name: 'settings.computerUse.directControl.toggleAria',
+    });
+    const android = screen.getByRole('switch', { name: 'settings.computerUse.android.toggleAria' });
+    const hint = screen.getByText('settings.computerUse.directControl.toggleHint');
+    const androidHint = screen.getByText('settings.computerUse.android.toggleHint');
+    expect(computer.closest('section')?.contains(hint)).toBe(true);
+    expect(android.closest('section')?.contains(androidHint)).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', {
+      name: 'settings.computerUse.directControl.permissions.moreDetails',
+    }));
+    expect(screen.getByText('settings.computerUse.directControl.driverInfo')).toBeTruthy();
+    expect(screen.getByText('settings.computerUse.directControl.toggleHint')).toBe(hint);
+    expect(computer.getAttribute('aria-checked')).toBe('true');
+    expect(setEnabled).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])('shows macOS permission guidance only on macOS (%s)', async (macos) => {
     installApi(macos);
     render(<ComputerUseSection />);

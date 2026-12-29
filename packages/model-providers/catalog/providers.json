@@ -3399,6 +3399,11 @@
       "docsUrl": "https://open-design.ai",
       "models": [],
       "runtimes": {
+        "claude-code": {
+          "baseUrl": "https://amr-link.open-design.ai",
+          "modelsUrl": "https://amr-link.open-design.ai/v1/models",
+          "wireProtocol": "anthropic-messages"
+        },
         "codex": {
           "baseUrl": "https://amr-link.open-design.ai/v1",
           "modelsUrl": "https://amr-link.open-design.ai/v1/models",
@@ -3453,6 +3458,75 @@
         "pi": {
           "baseUrl": "https://tokenrhythm.studio/v1",
           "modelsUrl": "https://tokenrhythm.studio/v1/models",
+          "wireProtocol": "openai-chat"
+        }
+      }
+    },
+    {
+      "id": "ainestra-cloud",
+      "name": "Ainestra Cloud",
+      "docsUrl": "https://docs.ainestracloud.com/clients/ide-sdk/",
+      "models": [],
+      "runtimes": {
+        "claude-code": {
+          "baseUrl": "https://api.ainestracloud.com/v1",
+          "modelsUrl": "https://api.ainestracloud.com/v1/models",
+          "wireProtocol": "openai-responses"
+        },
+        "codex": {
+          "baseUrl": "https://api.ainestracloud.com/v1",
+          "modelsUrl": "https://api.ainestracloud.com/v1/models",
+          "wireProtocol": "openai-responses"
+        },
+        "pi": {
+          "baseUrl": "https://api.ainestracloud.com/v1",
+          "modelsUrl": "https://api.ainestracloud.com/v1/models",
+          "wireProtocol": "openai-chat"
+        }
+      }
+    },
+    {
+      "id": "trustedrouter",
+      "name": "TrustedRouter",
+      "docsUrl": "https://trustedrouter.com/docs/agent-setup",
+      "models": [],
+      "runtimes": {
+        "claude-code": {
+          "baseUrl": "https://api.trustedrouter.com/v1",
+          "modelsUrl": "https://api.trustedrouter.com/v1/models",
+          "wireProtocol": "openai-responses"
+        },
+        "codex": {
+          "baseUrl": "https://api.trustedrouter.com/v1",
+          "modelsUrl": "https://api.trustedrouter.com/v1/models",
+          "wireProtocol": "openai-responses"
+        },
+        "pi": {
+          "baseUrl": "https://api.trustedrouter.com/v1",
+          "modelsUrl": "https://api.trustedrouter.com/v1/models",
+          "wireProtocol": "openai-chat"
+        }
+      }
+    },
+    {
+      "id": "martllm",
+      "name": "MartLLM",
+      "docsUrl": "https://martllm.com/docs/quickstart",
+      "models": [],
+      "runtimes": {
+        "claude-code": {
+          "baseUrl": "https://api.martllm.com",
+          "modelsUrl": "https://api.martllm.com/v1/models",
+          "wireProtocol": "anthropic-messages"
+        },
+        "codex": {
+          "baseUrl": "https://api.martllm.com/v1",
+          "modelsUrl": "https://api.martllm.com/v1/models",
+          "wireProtocol": "openai-responses"
+        },
+        "pi": {
+          "baseUrl": "https://api.martllm.com/v1",
+          "modelsUrl": "https://api.martllm.com/v1/models",
           "wireProtocol": "openai-chat"
         }
       }

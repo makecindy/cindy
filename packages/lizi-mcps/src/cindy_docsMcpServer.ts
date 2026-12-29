@@ -2,7 +2,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 
-import { DocsToolRegistry } from './cindy_docsToolRegistry.js';
+import { DocsToolRegistry, type DocsToolResult } from './cindy_docsToolRegistry.js';
+import { errorPayload } from './cindy-docs/_payload.js';
 import {
   registerInspectPdfTool,
   registerMakeDocxTool,
@@ -12,7 +13,7 @@ import {
   registerRenderPdfTool,
 } from './cindy-docs/index.js';
 import type { DocsMcpDeps, DocsMcpSessionCtx } from './cindy-docs/types.js';
-import { createScopedSessionContextProxy, resolveLiziMcpSessionContext } from './session-context.js';
+import { createScopedSessionContextProxy, getLiziMcpSessionContext, resolveLiziMcpSessionContext, runWithLiziMcpSessionContext } from './session-context.js';
 import { logToolResultErrorCode } from './tool-error-telemetry.js';
 import type { LiziMcpLogger } from './types.js';
 import type { HostToolMcpServer, HostToolRuntime } from './host-tool-runtime.js';
@@ -122,8 +123,59 @@ function getSharedDocsBundle(deps: DocsMcpDeps): SharedDocsBundle {
   return bundle;
 }
 
+const AUTH_IPC_CODE_RE = /^\[([A-Z0-9_]+)\]\s*/;
+
+function extractAuthorizedErrorCode(error: unknown, message: string): string {
+  const ownCode = error && typeof error === 'object' && 'code' in error
+    ? (error as { code?: unknown }).code
+    : undefined;
+  if (typeof ownCode === 'string' && /^[A-Z0-9_]+$/.test(ownCode)) {
+    return ownCode;
+  }
+  const bracketed = AUTH_IPC_CODE_RE.exec(message);
+  if (bracketed?.[1]) {
+    return bracketed[1];
+  }
+  if (message === 'OWNER_SCOPE_CHANGED') return 'OWNER_SCOPE_CHANGED';
+  if (message === 'PERMISSION_DENIED') return 'PERMISSION_DENIED';
+  if (message.includes('PRECONDITION_FAILED')) return 'PRECONDITION_FAILED';
+  return 'INTERNAL';
+}
+
+async function callDocsTool(
+  deps: DocsMcpDeps,
+  registry: DocsToolRegistry,
+  sessionCtx: DocsMcpSessionCtx,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<DocsToolResult> {
+  const invoke = () => {
+    const run = () => runWithDocsSessionContext(sessionCtx, () => registry.call(name, args));
+    return getLiziMcpSessionContext() !== undefined ? run() : runWithLiziMcpSessionContext(sessionCtx, run);
+  };
+  if (!deps.authorizeCall) return invoke();
+  const ctx = resolveLiziMcpSessionContext(sessionCtx);
+  const decision = await deps.authorizeCall({
+    sessionId: ctx.sessionId,
+    sessionInstanceId: ctx.sessionInstanceId,
+    caller: ctx.hostCaller,
+    server: 'cindy_docs',
+    tool: name,
+    args,
+  });
+  if (!decision.ok) return errorPayload(decision.errorCode, decision.message);
+  if (!decision.run) return invoke();
+  try {
+    return await decision.run(invoke);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return errorPayload(extractAuthorizedErrorCode(error, message), message);
+  }
+}
+
 function registerTopLevelTools(
   server: McpServer,
+  deps: DocsMcpDeps,
   shared: SharedDocsBundle,
   sessionCtx: DocsMcpSessionCtx,
   telemetry: { logger?: LiziMcpLogger; getSessionId: () => string | undefined },
@@ -136,7 +188,7 @@ function registerTopLevelTools(
         inputSchema: entry.schema,
       },
       async (args: Record<string, unknown>) => {
-        const result = await runWithDocsSessionContext(sessionCtx, () => shared.registry.call(entry.name, args));
+        const result = await callDocsTool(deps, shared.registry, sessionCtx, entry.name, args);
         logToolResultErrorCode({
           logger: telemetry.logger,
           server: 'cindy_docs',
@@ -161,7 +213,7 @@ function createCindyDocsRegistry(
     registerMakePptxTool(registry, sessionCtx, deps.writeDocsOutput);
     registerMakeXlsxTool(registry, sessionCtx, deps.writeDocsOutput);
   }
-  registerReadSheetTool(registry, sessionCtx);
+  registerReadSheetTool(registry, sessionCtx, deps.logger);
   if (deps.renderHtmlToPdf && deps.writeDocsOutput) {
     registerRenderPdfTool(
       registry,
@@ -177,6 +229,7 @@ function createCindyDocsRegistry(
 }
 
 function buildCindyDocsHostTools(
+  deps: DocsMcpDeps,
   registry: DocsToolRegistry,
   sessionCtx: DocsMcpSessionCtx,
   close: () => Promise<void>,
@@ -188,7 +241,7 @@ function buildCindyDocsHostTools(
       return tool ? { name: tool.name, category: tool.category } : undefined;
     },
     call: (name: string, args?: Record<string, unknown>) =>
-      runWithDocsSessionContext(sessionCtx, () => registry.call(name, args)),
+      callDocsTool(deps, registry, sessionCtx, name, args ?? {}),
     close,
   };
 }
@@ -198,7 +251,7 @@ export function createCindyDocsHostTools(
   sessionCtx: DocsMcpSessionCtx,
 ): HostToolRuntime {
   const shared = getSharedDocsBundle(deps);
-  return buildCindyDocsHostTools(shared.registry, sessionCtx, async () => {});
+  return buildCindyDocsHostTools(deps, shared.registry, sessionCtx, async () => {});
 }
 
 export function createCindyDocsMcpServer(
@@ -208,12 +261,12 @@ export function createCindyDocsMcpServer(
   const server = new McpServer({ name: 'cindy_docs', version: '1.0.0' });
   const shared = getSharedDocsBundle(deps);
 
-  registerTopLevelTools(server, shared, sessionCtx, {
+  registerTopLevelTools(server, deps, shared, sessionCtx, {
     ...(deps.logger ? { logger: deps.logger } : {}),
     getSessionId: () => resolveLiziMcpSessionContext(sessionCtx).sessionId,
   });
 
-  return Object.assign(server, { hostTools: buildCindyDocsHostTools(shared.registry, sessionCtx, () => server.close()) });
+  return Object.assign(server, { hostTools: buildCindyDocsHostTools(deps, shared.registry, sessionCtx, () => server.close()) });
 }
 
 export type { DocsMcpDeps, DocsMcpSessionCtx } from './cindy-docs/types.js';

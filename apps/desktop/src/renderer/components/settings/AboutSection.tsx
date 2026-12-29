@@ -10,11 +10,15 @@ import {
 
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
-import { checkForUpdateWithToast } from '@/lib/checkForUpdateWithToast';
+import {
+  checkForUpdateWithToast,
+  isSameVersionAppUpdate,
+  readyUpdateWarningKey,
+} from '@/lib/checkForUpdateWithToast';
 import { Switch } from '@/components/ui/switch';
 import { Select } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
-import { downloadPercentLabel } from '@/components/ui/download-meter';
+import { DownloadMeter, downloadPercentLabel } from '@/components/ui/download-meter';
 import { Spinner } from '@/components/ui/spinner';
 import {
   buildAutoUpdateWindowOptions,
@@ -108,6 +112,7 @@ const DESKTOP_SOCIAL_LINKS = [
 function useAgentBinaryVersion(kind: AgentKind, checkOnMount: boolean): {
   state: AgentVersionState;
   check: () => void;
+  refresh: (checkLatest?: boolean) => Promise<void>;
 } {
   const [state, setState] = useState<AgentVersionState>(INITIAL);
   const mounted = useRef(false);
@@ -122,6 +127,14 @@ function useAgentBinaryVersion(kind: AgentKind, checkOnMount: boolean): {
       .then(
         (latest) => {
           if (!mounted.current) return;
+          if (latest.error === 'engine_disabled') {
+            setState({
+              ...INITIAL,
+              loading: false,
+              error: 'engine_disabled',
+            });
+            return;
+          }
           const probeFailed = !latest.version && latest.error !== 'binary_not_ready';
           const failed = latest.latestCheckFailed || probeFailed;
           setState((prev) => {
@@ -155,14 +168,46 @@ function useAgentBinaryVersion(kind: AgentKind, checkOnMount: boolean): {
       });
   }, [kind]);
 
+  const refresh = useCallback(async (checkLatest = false) => {
+    try {
+      const res = await window.electronAPI.maker.agent.getBinaryVersion(kind);
+      if (!mounted.current) return;
+      if (res.error === 'engine_disabled') {
+        setState({
+          ...INITIAL,
+          loading: false,
+          error: 'engine_disabled',
+        });
+        return;
+      }
+      setState((prev) => ({
+        ...prev,
+        loading: false,
+        version: res.version,
+        error: res.error,
+        latestVersion: null,
+        updateAvailable: false,
+        checkFailed: false,
+        checkedAt: null,
+      }));
+      if (checkLatest) check();
+    } catch (err: unknown) {
+      if (!mounted.current) return;
+      const message = err instanceof Error ? err.message : String(err);
+      setState((prev) => ({ ...prev, loading: false, version: null, error: message }));
+    }
+  }, [kind, check]);
+
   useEffect(() => {
     mounted.current = true;
     let cancelled = false;
+    let disabled = false;
     void window.electronAPI.maker.agent
       .getBinaryVersion(kind)
       .then(
         (res) => {
           if (cancelled) return;
+          disabled = res.error === 'engine_disabled';
           setState((prev) => ({ ...prev, loading: false, version: res.version, error: res.error }));
         },
         (err: unknown) => {
@@ -172,7 +217,7 @@ function useAgentBinaryVersion(kind: AgentKind, checkOnMount: boolean): {
         },
       )
       .then(() => {
-        if (!cancelled && checkOnMount) check();
+        if (!cancelled && !disabled && checkOnMount) check();
       });
     return () => {
       cancelled = true;
@@ -180,7 +225,7 @@ function useAgentBinaryVersion(kind: AgentKind, checkOnMount: boolean): {
     };
   }, [kind, check, checkOnMount]);
 
-  return { state, check };
+  return { state, check, refresh };
 }
 
 const SEMVER_RE = /\d+\.\d+\.\d+(?:[-+.\w]*)?/;
@@ -191,6 +236,7 @@ function extractSemver(raw: string): string {
 
 function renderVersion(state: AgentVersionState, t: (key: string) => string): string {
   if (state.loading) return t('settings.about.version.loading');
+  if (state.error === 'engine_disabled') return t('settings.about.version.uninstalled');
   if (state.version) return extractSemver(state.version);
   if (state.error === 'binary_not_ready') return t('settings.about.version.notReady');
   return t('settings.about.version.unknown');
@@ -225,11 +271,11 @@ export function AgentVersionsRows() {
 function HarnessVersionBlock({ kind, name, id, label, hostClient }: {
   kind: AgentKind; name: string; id?: string; label: string; hostClient: boolean;
 }) {
-  const { state, check } = useAgentBinaryVersion(kind, !hostClient);
+  const { state, check, refresh } = useAgentBinaryVersion(kind, !hostClient);
   return (
     <SettingsBlock id={id} className="p-0">
       <AgentVersionRow kind={kind} name={name} label={label}
-        state={state} onCheck={check} hostClient={hostClient} />
+        state={state} onCheck={check} onRefresh={refresh} hostClient={hostClient} />
     </SettingsBlock>
   );
 }
@@ -240,6 +286,7 @@ function AgentVersionRow({
   label,
   state,
   onCheck,
+  onRefresh,
   hostClient,
 }: {
   kind: AgentKind;
@@ -247,26 +294,57 @@ function AgentVersionRow({
   label: string;
   state: AgentVersionState;
   onCheck: () => void;
+  onRefresh: (checkLatest?: boolean) => Promise<void>;
   hostClient: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const { confirm } = useConfirmDialog();
   const [preparing, setPreparing] = useState(false);
+  const [managingAction, setManagingAction] = useState<'uninstalling' | 'installing' | null>(null);
+  const [lockedByEnv, setLockedByEnv] = useState(false);
+  const [hasResidualFiles, setHasResidualFiles] = useState(false);
   const preparingRef = useRef(false);
   const active = useRef(true);
   useEffect(() => {
     active.current = true;
     return () => { active.current = false; };
   }, []);
+  const managedCliApi = !hostClient && kind !== 'pi' ? window.electronAPI.engineRoot?.managedCli : undefined;
+  const isDisabled = state.error === 'engine_disabled';
+  useEffect(() => {
+    if (!managedCliApi || !isDisabled || kind === 'pi') {
+      setLockedByEnv(false);
+      setHasResidualFiles(false);
+      return;
+    }
+    let cancelled = false;
+    void managedCliApi(kind, 'get').then(
+      (res) => {
+        if (!cancelled) {
+          setLockedByEnv(res.lockedByEnv);
+          setHasResidualFiles(Boolean(res.hasResidualFiles));
+        }
+      },
+      () => {
+        if (!cancelled) {
+          setLockedByEnv(false);
+          setHasResidualFiles(false);
+        }
+      },
+    );
+    return () => { cancelled = true; };
+  }, [managedCliApi, isDisabled, kind]);
   const stateRef = useRef(state);
   stateRef.current = state;
   const currentVersion = state.version ? extractSemver(state.version) : null;
   const latestVersion = state.latestVersion ? extractSemver(state.latestVersion) : null;
-  const updateAvailable = Boolean(state.updateAvailable && currentVersion && latestVersion);
+  const updateAvailable = Boolean(!isDisabled && state.updateAvailable && currentVersion && latestVersion);
+  const busy = preparing || managingAction !== null;
   const canUpdate = () => {
     const next = stateRef.current;
     return Boolean(
       active.current && !next.checking &&
+        next.error !== 'engine_disabled' &&
         next.updateAvailable &&
         next.version &&
         next.latestVersion &&
@@ -274,15 +352,19 @@ function AgentVersionRow({
         extractSemver(next.latestVersion),
     );
   };
-  const status = preparing
-    ? t('settings.about.piKernel.download')
-    : state.checking
-    ? t('settings.about.harnessChecking')
-    : state.checkFailed
-      ? t('settings.about.harnessCheckFailed')
-      : updateAvailable
-        ? t('settings.about.harnessUpdateAvailable')
-        : '';
+  const status = managingAction === 'uninstalling'
+    ? t('settings.about.harnessUninstalling')
+    : managingAction === 'installing'
+      ? t('settings.about.harnessInstalling')
+      : preparing
+        ? t('settings.about.piKernel.download')
+        : state.checking
+          ? t('settings.about.harnessChecking')
+          : state.checkFailed
+            ? t('settings.about.harnessCheckFailed')
+            : updateAvailable
+              ? t('settings.about.harnessUpdateAvailable')
+              : '';
 
   const handleUpdate = async () => {
     if (hostClient || kind === 'pi') return;
@@ -345,33 +427,180 @@ function AgentVersionRow({
     }
   };
 
+  const runManagedCliUninstall = async () => {
+    if (!managedCliApi || kind === 'pi' || busy) return;
+    setManagingAction('uninstalling');
+    try {
+      const result = await managedCliApi(kind, 'uninstall');
+      if (!active.current) return;
+      setLockedByEnv(result.lockedByEnv);
+      setHasResidualFiles(Boolean(result.hasResidualFiles ?? result.cleanupIncomplete));
+      await onRefresh(false);
+      if (!active.current) return;
+      if (result.cleanupIncomplete) {
+        toast.warning(t('settings.about.harnessUninstallPartialToast', { name }));
+      } else {
+        toast.success(t('settings.about.harnessUninstalledToast', { name }));
+      }
+    } catch {
+      if (active.current) toast.error(t('settings.about.harnessUninstallFailed', { name }));
+    } finally {
+      if (active.current) setManagingAction(null);
+    }
+  };
+
+  const handleUninstall = async () => {
+    if (!managedCliApi || kind === 'pi' || busy) return;
+    const confirmed = await confirm({
+      title: t('settings.about.harnessUninstallTitle', { name }),
+      description: t('settings.about.harnessUninstallDescription', { name }),
+      confirmText: t('settings.about.harnessUninstallConfirm', { name }),
+      cancelText: t('settings.about.harnessUpdateCancel'),
+      confirmVariant: 'destructive',
+    });
+    if (!confirmed || !active.current) return;
+    await runManagedCliUninstall();
+  };
+
+  const handleInstall = async () => {
+    if (!managedCliApi || kind === 'pi' || busy || lockedByEnv) return;
+    setManagingAction('installing');
+    try {
+      await managedCliApi(kind, 'install');
+      if (!active.current) return;
+      setLockedByEnv(false);
+      setHasResidualFiles(false);
+      await onRefresh(true);
+      if (active.current) toast.success(t('settings.about.harnessInstalledToast', { name }));
+    } catch {
+      if (active.current) toast.error(t('settings.about.harnessInstallFailed', { name }));
+    } finally {
+      if (active.current) setManagingAction(null);
+    }
+  };
+
   return (
     <HarnessVersionMenuRow
       label={label}
       manageLabel={t('settings.about.harnessManage', { name })}
       version={renderVersion(state, t)}
       status={status}
-      pending={state.checking || preparing}
+      pending={state.checking || busy}
     >
-      <HarnessVersionMenuItem
-        label={t('settings.about.harnessUpdateButton', { name })}
-        version={latestVersion}
-        disabled={hostClient || !updateAvailable || state.checking || preparing}
-        onSelect={() => void handleUpdate()}
-      />
-      {hostClient && <HarnessMenuFootnote>{t('settings.about.hostHarnessUpdateUnavailable')}</HarnessMenuFootnote>}
-      <DropdownMenuSeparator />
-      <DropdownMenuItem className={HARNESS_MENU_ITEM_CLASS} disabled={state.checking || preparing} onSelect={onCheck}>
-        {state.checking ? t('settings.about.harnessChecking') : t('settings.about.harnessCheck')}
-      </DropdownMenuItem>
-      {state.checkedAt && (
-        <HarnessMenuFootnote>
-          {t('settings.about.harnessCheckedAt', {
-            time: new Date(state.checkedAt).toLocaleString(i18n.language),
-          })}
-        </HarnessMenuFootnote>
+      {isDisabled && managedCliApi ? (
+        <>
+          <DropdownMenuItem
+            className={HARNESS_MENU_ITEM_CLASS}
+            disabled={busy || lockedByEnv}
+            onSelect={() => void handleInstall()}
+          >
+            {managingAction === 'installing'
+              ? t('settings.about.harnessInstalling')
+              : t('settings.about.harnessInstallButton', { name })}
+          </DropdownMenuItem>
+          {hasResidualFiles && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                variant="danger"
+                className={HARNESS_MENU_ITEM_CLASS}
+                disabled={busy}
+                onSelect={() => void runManagedCliUninstall()}
+              >
+                {managingAction === 'uninstalling'
+                  ? t('settings.about.harnessUninstalling')
+                  : t('settings.about.harnessCleanupResidualButton')}
+              </DropdownMenuItem>
+            </>
+          )}
+          <HarnessMenuFootnote>
+            {t(lockedByEnv ? 'settings.about.harnessEnvDisabledFootnote' : 'settings.about.harnessUninstalledFootnote')}
+          </HarnessMenuFootnote>
+        </>
+      ) : (
+        <>
+          <HarnessVersionMenuItem
+            label={t('settings.about.harnessUpdateButton', { name })}
+            version={latestVersion}
+            disabled={hostClient || !updateAvailable || state.checking || busy}
+            onSelect={() => void handleUpdate()}
+          />
+          {hostClient && <HarnessMenuFootnote>{t('settings.about.hostHarnessUpdateUnavailable')}</HarnessMenuFootnote>}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem className={HARNESS_MENU_ITEM_CLASS} disabled={state.checking || busy} onSelect={onCheck}>
+            {state.checking ? t('settings.about.harnessChecking') : t('settings.about.harnessCheck')}
+          </DropdownMenuItem>
+          {state.checkedAt && (
+            <HarnessMenuFootnote>
+              {t('settings.about.harnessCheckedAt', {
+                time: new Date(state.checkedAt).toLocaleString(i18n.language),
+              })}
+            </HarnessMenuFootnote>
+          )}
+          {managedCliApi && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                variant="danger"
+                className={HARNESS_MENU_ITEM_CLASS}
+                disabled={busy || state.checking}
+                onSelect={() => void handleUninstall()}
+              >
+                {managingAction === 'uninstalling'
+                  ? t('settings.about.harnessUninstalling')
+                  : t('settings.about.harnessUninstallButton', { name })}
+              </DropdownMenuItem>
+            </>
+          )}
+        </>
       )}
     </HarnessVersionMenuRow>
+  );
+}
+
+function LocalEngineRow({ kind }: { kind: 'claude-code' | 'codex' }) {
+  const { t } = useTranslation();
+  const [source, setSource] = useState<{ path: string; invalid: boolean }>();
+  const [busy, setBusy] = useState(false);
+  const api = window.electronAPI.engineRoot;
+  useEffect(() => {
+    let disposed = false;
+    void api.source(kind, 'get').then(value => {
+      if (!disposed) setSource(value);
+    }).catch(() => {
+      if (!disposed) setSource({ path: '', invalid: true });
+    });
+    return () => { disposed = true; };
+  }, [api, kind]);
+
+  async function change(action: 'choose' | 'reset') {
+    setBusy(true);
+    try {
+      setSource(await api.source(kind, action));
+    } catch {
+      toast.error(t('settings.about.storage.localEngineError'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const name = kind === 'codex' ? 'Codex' : 'Claude Code';
+  return (
+    <SettingsRow wrap title={name}
+      hint={<><span className="[overflow-wrap:anywhere]">{source?.path || (source && !source.invalid && t('settings.about.storage.managedEngine'))}</span>
+        <br />{source?.invalid && <>{t('settings.about.storage.localEngineError')}<br /></>}
+        {t('settings.about.storage.engineRootHint')}</>}
+      trailing={<div className="flex flex-wrap gap-2">
+        <Button data-settings-search-action="Choose a local Windows engine executable" variant="secondary" size="sm" disabled={busy || !source}
+          aria-label={name + ' — ' + t('settings.about.storage.localEngine')} onClick={() => void change('choose')}>
+          {t('settings.about.storage.localEngine')}
+        </Button>
+        {(source?.path || source?.invalid) && <Button data-settings-search-action="Restore the managed Windows engine" variant="secondary" size="sm" disabled={busy}
+          aria-label={name + ' — ' + t('settings.about.storage.managedEngine')} onClick={() => void change('reset')}>
+          {t('settings.about.storage.managedEngine')}
+        </Button>}
+      </div>}
+    />
   );
 }
 
@@ -417,6 +646,10 @@ function EngineRootRow() {
           </Button>}
         </div>}
       />
+      {window.electronAPI.platform === 'win32' && <>
+        <LocalEngineRow kind="claude-code" />
+        <LocalEngineRow kind="codex" />
+      </>}
     </SettingsBlock>
   );
 }
@@ -1299,7 +1532,7 @@ function AppVersionRow({
   label: string;
 }) {
   const { t } = useTranslation();
-  const { status, version, download } = useUpdateStatus();
+  const { status, version, errorCode, download, downloadingVersion } = useUpdateStatus();
   const [checking, setChecking] = useState(false);
   const checkingRef = useRef(false);
   const mountedRef = useRef(true);
@@ -1317,16 +1550,24 @@ function AppVersionRow({
   const isDownloading = status === 'downloading' || status === 'superseding';
   const isReady = status === 'ready';
   const isChecking = !isDownloading && (checking || status === 'checking');
-  const downloadingVersion = status === 'downloading' ? version : undefined;
-  const toastTargetVersion = status === 'superseding' ? undefined : version;
-  const downloadPercent =
-    download && typeof download.total === 'number' && download.total > 0
-      ? downloadPercentLabel(download.percent)
-      : null;
-  const progressPercent =
-    downloadPercent !== null && downloadPercent > 0 && downloadPercent < 100
-      ? downloadPercent
-      : null;
+  const readyWarningKey = isReady ? readyUpdateWarningKey(errorCode) : undefined;
+  const isNativeBuildSwitch = isReady && !readyWarningKey && isSameVersionAppUpdate(version);
+  const rawDownloadingTarget = isDownloading
+    ? (downloadingVersion ?? (status === 'downloading' ? version : undefined))
+    : undefined;
+  const downloadingTarget =
+    rawDownloadingTarget && !isSameVersionAppUpdate(rawDownloadingTarget)
+      ? rawDownloadingTarget
+      : undefined;
+  const toastTargetVersion = status === 'superseding'
+    ? undefined
+    : (version ?? (status === 'downloading' ? downloadingVersion : undefined));
+  const trustedDownload = download
+    ? typeof download.total === 'number' && download.total > 0
+      ? download
+      : { ...download, percent: null }
+    : undefined;
+  const progressPercent = trustedDownload ? downloadPercentLabel(trustedDownload.percent) : null;
 
   const buttonLabel = isChecking
     ? t('settings.about.checkForUpdates.checking')
@@ -1334,19 +1575,25 @@ function AppVersionRow({
       ? progressPercent !== null
         ? t('settings.about.checkForUpdates.downloadingProgress', { progress: progressPercent })
         : t('settings.about.checkForUpdates.downloading')
-      : isReady
-        ? t('settings.about.checkForUpdates.ready')
-        : t('settings.about.checkForUpdates.button');
+      : isNativeBuildSwitch
+        ? t('update.banner.nativeBuildTitle')
+        : isReady
+          ? t('settings.about.checkForUpdates.ready')
+          : t('settings.about.checkForUpdates.button');
 
   const buttonTooltip = isDownloading
-    ? downloadingVersion
-      ? t('settings.about.checkForUpdates.downloadingTooltipVersion', { version: downloadingVersion })
+    ? downloadingTarget
+      ? t('settings.about.checkForUpdates.downloadingTooltipVersion', { version: downloadingTarget })
       : t('settings.about.checkForUpdates.downloadingTooltip')
-    : isReady
-      ? version
-        ? t('settings.about.checkForUpdates.readyTooltipVersion', { version })
-        : t('settings.about.checkForUpdates.readyTooltip')
-      : t('settings.about.checkForUpdates.tooltip');
+    : isNativeBuildSwitch
+      ? t('update.banner.nativeBuildSubtitle')
+      : readyWarningKey
+        ? t(readyWarningKey)
+        : isReady
+          ? version
+            ? t('settings.about.checkForUpdates.readyTooltipVersion', { version })
+            : t('settings.about.checkForUpdates.readyTooltip')
+          : t('settings.about.checkForUpdates.tooltip');
 
   const handleCheck = async () => {
     if (!canCheckForUpdates || checkingRef.current) return;
@@ -1368,43 +1615,62 @@ function AppVersionRow({
     }
   };
 
+  const trailing = (
+    <div className="flex min-w-0 items-center gap-2.5">
+      <span
+        title={versionDetail}
+        className="truncate text-13 font-medium tabular-nums text-[var(--settings-section-title)]"
+      >
+        {versionDisplay}
+      </span>
+      {canCheckForUpdates && (
+        <Button
+          type="button"
+          data-settings-search-action="Check for app updates immediately"
+          variant="secondary"
+          size="sm"
+          compact
+          className="-mr-1 tabular-nums"
+          disabled={isChecking}
+          aria-busy={isChecking || undefined}
+          title={buttonTooltip}
+          onClick={() => void handleCheck()}
+        >
+          {isChecking || isDownloading ? (
+            <Spinner size={12} />
+          ) : isReady ? (
+            <Check size={12.5} strokeWidth={2} aria-hidden className="text-[var(--status-success)]" />
+          ) : (
+            <RefreshCw size={12.5} strokeWidth={1.75} aria-hidden />
+          )}
+          <span>{buttonLabel}</span>
+        </Button>
+      )}
+    </div>
+  );
+
+  if (isDownloading && trustedDownload) {
+    const progressLabel = downloadingTarget
+      ? t('settings.about.checkForUpdates.downloadingProgressLabelVersion', {
+          version: downloadingTarget,
+        })
+      : t('settings.about.checkForUpdates.downloadingProgressLabel');
+    return (
+      <SettingsField
+        id={id}
+        title={<span title={versionDetail}>{label}</span>}
+        action={trailing}
+      >
+        <DownloadMeter label={progressLabel} progress={trustedDownload} />
+      </SettingsField>
+    );
+  }
+
   return (
     <SettingsRow
       id={id}
       title={<span title={versionDetail}>{label}</span>}
-      trailing={
-        <div className="flex min-w-0 items-center gap-2.5">
-          <span
-            title={versionDetail}
-            className="truncate text-13 font-medium tabular-nums text-[var(--settings-section-title)]"
-          >
-            {versionDisplay}
-          </span>
-          {canCheckForUpdates && (
-            <Button
-              type="button"
-              data-settings-search-action="Check for app updates immediately"
-              variant="secondary"
-              size="sm"
-              compact
-              className="-mr-1 tabular-nums"
-              disabled={isChecking}
-              aria-busy={isChecking || undefined}
-              title={buttonTooltip}
-              onClick={() => void handleCheck()}
-            >
-              {isChecking || isDownloading ? (
-                <Spinner size={12} />
-              ) : isReady ? (
-                <Check size={12.5} strokeWidth={2} aria-hidden className="text-[var(--status-success)]" />
-              ) : (
-                <RefreshCw size={12.5} strokeWidth={1.75} aria-hidden />
-              )}
-              <span>{buttonLabel}</span>
-            </Button>
-          )}
-        </div>
-      }
+      trailing={trailing}
     />
   );
 }

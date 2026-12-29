@@ -1,11 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { z, ZodError } from 'zod';
+import { isValidPluginResourceId } from '@cindy/plugin-protocol';
 import type { GroupChatToolCallbacks, GroupToolOutcome } from '@cindy/mcps';
 import { botGroupMentionAudience, resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
 import {
+  botGroupPictureUrl,
   botGroupThreadShareOperationId,
   buildBotGroupQuoteCard,
   buildBotGroupThreadShareCard,
+  groupPluginLink,
+  groupPluginMessage,
+  organizationPluginReference,
   readBotGroupQuote,
   readBotGroupThreadShareCard,
   type BotGroupMention,
@@ -66,7 +71,15 @@ export interface GroupMessageWriteGuard {
   acceptResponse?: () => boolean;
 }
 
+export interface GroupAvatarPorts {
+  api: ChatRequest;
+  upload(image: { type: 'set'; data: Uint8Array; mimeType: string }, check: () => void, signal: AbortSignal): Promise<string>;
+  patch<T>(route: string, method: string, data: unknown, actor: string | undefined, guard: GroupMessageWriteGuard): Promise<T>;
+  changed(roomId: string): void;
+}
+
 export interface ChatServerAgentToolsPorts {
+  groupAvatar?: Pick<GroupAvatarPorts, 'upload' | 'patch'>;
   ensureReady(): Promise<void>;
   selfId(): string;
   supportsMessageSearch(): boolean;
@@ -112,10 +125,16 @@ export interface ChatServerAgentToolsPorts {
   taskCards?(): Record<string, { roomId: string; taskId: string; deviceId: string | null }>;
 }
 
+export interface GroupPluginMarket {
+  lookup(id: string): Promise<'public' | 'organization' | 'personal' | null>;
+  share(id: string): Promise<string>;
+}
+
 type StripCaller<T> = Omit<T, 'callerSessionId'> & { defaultGroupId?: string };
 type WriteInput<T> = StripCaller<T> & {
   beforeWrite?: () => Promise<void> | void;
   asBotId?: string;
+  pluginMarket?: GroupPluginMarket;
 };
 
 export interface ResolvedGroupActorTarget {
@@ -137,6 +156,7 @@ export type GroupActorTargetLookup =
     };
 
 export interface GroupChatAgentService {
+  groupAvatar?: GroupAvatarPorts;
   defaultGroupForSession(sessionId: string): string | undefined;
   canPostAsGroupBuddy?(actorId: string, botId: string): boolean;
   resolveSessionGroupBinding(sessionId: string): { groupId: string; threadRootId?: string; sender: 'assistant' } | undefined;
@@ -319,6 +339,13 @@ function mapShareFailure(error: unknown, shareOperationId: string): Record<strin
 
 type GroupPostBody = Record<string, unknown> & { mentions: string[] };
 
+type SavedSend = {
+  signature: string;
+  quotedMessageId: string | null;
+  body: GroupPostBody | Promise<GroupPostBody>;
+  pluginScope?: 'public' | 'organization';
+};
+
 function teammateMentionReceipt(snapshot: Snapshot, mentions: string[]) {
   const targets = new Set(mentions);
   const teammates = snapshot.members.filter(member => member.kind === 'bot' && targets.has(member.id));
@@ -331,18 +358,8 @@ function teammateMentionReceipt(snapshot: Snapshot, mentions: string[]) {
 }
 
 export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): GroupChatAgentService {
-  const idempotentSendCache = new Map<
-    string,
-    {
-      signature: string;
-      quotedMessageId: string | null;
-      body: GroupPostBody;
-    }
-  >();
-  const rememberIdempotentSend = (
-    key: string,
-    entry: { signature: string; quotedMessageId: string | null; body: GroupPostBody },
-  ) => {
+  const idempotentSendCache = new Map<string, SavedSend>();
+  const rememberIdempotentSend = (key: string, entry: SavedSend) => {
     idempotentSendCache.delete(key);
     idempotentSendCache.set(key, entry);
     if (idempotentSendCache.size > MAX_IDEMPOTENT_SEND_CACHE) {
@@ -350,6 +367,47 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
       if (oldest !== undefined) idempotentSendCache.delete(oldest);
     }
   };
+
+  async function pluginPost(
+    input: { text: string; pluginId?: string; pluginMarket?: GroupPluginMarket },
+    guard: GroupMessageWriteGuard, key: string | null, signature: string | null,
+    quotedMessageId: string | null, build: (text: string) => GroupPostBody,
+  ): Promise<GroupPostBody> {
+    const { pluginId, pluginMarket } = input;
+    if (!isValidPluginResourceId(pluginId) || !pluginMarket)
+      throw new AgentGroupToolError('INVALID_PARAMS', '请使用市场中可分享的插件编号。');
+    const caption = input.text.trim();
+    const marker = organizationPluginReference(pluginId);
+    if (caption.length + marker.length + (caption ? 1 : 0) > 8000 || !groupPluginLink(groupPluginMessage(caption, marker)))
+      throw new AgentGroupToolError('INVALID_PARAMS', '请缩短配文并检查代码块是否已结束。');
+    await guard.prepare?.();
+    guard.check?.();
+    const scope = await pluginMarket.lookup(pluginId).catch(() => null);
+    if (scope !== 'public' && scope !== 'organization')
+      throw new AgentGroupToolError('PLUGIN_UNAVAILABLE', '插件不可用或当前账号无权分享。');
+    await guard.prepare?.();
+    guard.check?.();
+    const saved = key ? idempotentSendCache.get(key) : undefined;
+    if (saved) {
+      if (saved.signature !== signature || saved.pluginScope !== scope)
+        throw new AgentGroupToolError('INVALID_PARAMS', '同一幂等键只能重试原消息。');
+      return saved.body;
+    }
+    const prepare = async () => {
+      const reference = scope === 'organization' ? marker : await pluginMarket.share(pluginId).catch(() => null);
+      if (!reference) throw new AgentGroupToolError('SHARE_FAILED', '生成插件分享链接失败，消息未发送。');
+      const text = groupPluginMessage(caption, reference);
+      if (text.length > 8000) throw new AgentGroupToolError('INVALID_PARAMS', '添加插件后消息过长，请缩短配文。');
+      return build(text);
+    };
+    const body = prepare();
+    if (key && signature) rememberIdempotentSend(key, { signature, quotedMessageId, body, pluginScope: scope });
+    try { return await body; }
+    catch (error) {
+      if (key && idempotentSendCache.get(key)?.body === body) idempotentSendCache.delete(key);
+      throw error;
+    }
+  }
 
   const attachmentLabel = (block: Message['content'][number]) =>
     ports.projection.attachmentName
@@ -587,13 +645,20 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
   function projectMember(member: Member, members: Member[]) {
     const self = ports.selfId();
     const botProfile = ports.localBot?.(member.id);
+    const isAssistant = ports.projection.isAssistant(member);
+    const avatarUrl = isAssistant
+      ? null
+      : (botGroupPictureUrl(member.groupAvatar)
+        ?? botGroupPictureUrl(member.avatar)
+        ?? botGroupPictureUrl(member.defaultAvatarUrl));
     return {
       actor_id: member.id,
       ...(botProfile ? { bot_id: botProfile.id } : {}),
-      kind: ports.projection.isAssistant(member) ? 'assistant' : member.kind,
+      kind: isAssistant ? 'assistant' : member.kind,
       name: ports.projection.memberName(member, members),
       raw_name: member.displayName || member.name,
       ...(member.nickname ? { nickname: member.nickname } : {}),
+      ...(avatarUrl ? { avatar_url: avatarUrl } : {}),
       role: member.role,
       is_self: member.id === self,
       is_owned: member.ownerActorId === self || Boolean(botProfile),
@@ -691,6 +756,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
   }
 
   return {
+    ...(ports.groupAvatar ? { groupAvatar: { ...ports.groupAvatar, api: ports.api, changed: ports.changed } } : {}),
     defaultGroupForSession,
     canPostAsGroupBuddy,
     resolveSessionGroupBinding,
@@ -1273,7 +1339,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           }
           postActorId = bot.actorId;
         }
-        const text = z.string().trim().min(1).max(8000).parse(input.text);
+        const text = z.string().trim().min(input.pluginId ? 0 : 1).max(8000).parse(input.text);
         const quotedId = input.quoteMessageId ? chatId.parse(input.quoteMessageId) : null;
         const operationId = input.idempotencyKey ?? randomUUID();
         const authorActorId = postActorId ?? ports.selfId();
@@ -1281,6 +1347,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         const signature = cacheKey
           ? JSON.stringify({
               text,
+              pluginId: input.pluginId,
               quoteMessageId: quotedId,
               mentionActorIds: input.mentionActorIds ?? [],
               mentionAll: input.mentionAll === true,
@@ -1288,13 +1355,16 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             })
           : null;
         const cached = cacheKey ? idempotentSendCache.get(cacheKey) : undefined;
+        const guard = interactiveWriteGuard(s, input, postActorId);
+        if (cached && (cached.pluginScope || input.pluginId) && cached.signature !== signature)
+          throw new AgentGroupToolError('INVALID_PARAMS', '同一幂等键只能重试原消息。');
         let postBody: GroupPostBody;
         let quotedMessageId: string | null;
-        if (cached && cached.signature === signature) {
-          postBody = cached.body;
+        if (cached && cached.signature === signature && !input.pluginId) {
+          postBody = await cached.body;
           quotedMessageId = cached.quotedMessageId;
         } else {
-          const quote = quotedId
+          const quote = quotedId && !cached?.pluginScope
             ? await ports.quoteSnapshot(roomId, quotedId, Promise.resolve(s.members), false)
             : null;
           const mentionPayload = resolveHumanWriteMentions(s, input.mentionActorIds, input.mentionAll);
@@ -1302,17 +1372,17 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             ? mentionPayload.recipients.filter(id => id !== postActorId)
             : mentionPayload.recipients;
           const caps = ports.caps();
-          quotedMessageId = quote?.messageId ?? null;
-          postBody = {
+          quotedMessageId = cached?.pluginScope ? cached.quotedMessageId : quote?.messageId ?? null;
+          const build = (text: string) => ({
             operationId,
             content: [...(quote ? [buildBotGroupQuoteCard(quote)] : []), { type: 'text', text }],
             mentions: recipients,
             ...(mentionPayload.namedMentions ? { namedMentions: mentionPayload.namedMentions } : {}),
             ...(mentionPayload.mentionAudience ? { mentionAudience: mentionPayload.mentionAudience } : {}),
             ...(caps.independentReplies ? { independentReplies: true } : {}),
-          };
+          });
+          postBody = input.pluginId ? await pluginPost(input, guard, cacheKey, signature, quotedMessageId, build) : build(text);
         }
-        const guard = interactiveWriteGuard(s, input, postActorId);
         let insertedCacheEntry = false;
         let posted: { id: string; seq?: string };
         try {
@@ -1320,7 +1390,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             prepare: guard.prepare,
             check() {
               guard.check?.();
-              if (!insertedCacheEntry && cacheKey && signature && !cached) {
+              if (!insertedCacheEntry && cacheKey && signature && !cached && !input.pluginId) {
                 rememberIdempotentSend(cacheKey, { signature, quotedMessageId, body: postBody });
                 insertedCacheEntry = true;
               }
@@ -1370,7 +1440,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           postActorId = bot.actorId;
         }
         const authorActorId = postActorId ?? ports.selfId();
-        const text = z.string().trim().min(1).max(8000).parse(input.text);
+        const text = z.string().trim().min(input.pluginId ? 0 : 1).max(8000).parse(input.text);
         const targetId = chatId.parse(input.targetMessageId);
         const target = await readSingleMessage(roomId, targetId);
         if (!target || target.deleted || target.origin === 'system') {
@@ -1398,13 +1468,17 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           : mentionPayload.recipients;
         const caps = ports.caps();
         const guard = interactiveWriteGuard(s, input, postActorId);
-        const posted = await ports.postMessage<{ id: string; seq?: string }>(roomId, {
+        const cacheKey = input.idempotencyKey && input.pluginId ? `${authorActorId}:${roomId}:${operationId}` : null;
+        const signature = cacheKey ? JSON.stringify({ text, rootId, pluginId: input.pluginId, mentions: input.mentionActorIds ?? [] }) : null;
+        const build = (text: string) => ({
           operationId,
           threadRootId: rootId,
           content: [{ type: 'text', text }],
           mentions: recipients,
           ...(caps.independentReplies ? { independentReplies: true } : {}),
-        }, postActorId, guard);
+        });
+        const body = input.pluginId ? await pluginPost(input, guard, cacheKey, signature, null, build) : build(text);
+        const posted = await ports.postMessage<{ id: string; seq?: string }>(roomId, body, postActorId, guard);
         ports.changed(roomId);
 
         let sharedToMain = false;
