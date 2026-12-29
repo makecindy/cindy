@@ -1,6 +1,6 @@
 import { providerShareGuestPeer } from '@cindy/device-link';
 import { describe, expect, it, vi } from 'vitest';
-import { createGroupRelayLimits, GROUP_RELAY_WINDOW_MS } from '../host/groupRelayLimits';
+import { createGroupRelayLimits, GROUP_RELAY_WINDOW_MS, type RelayMeter } from '../host/groupRelayLimits';
 import { isRemoteRunLimitError } from '../controller/connectionPool';
 
 const request = { op: 'allocate', agentKind: 'codex', model: 'model', sessionId: 'direct' } as const;
@@ -9,11 +9,12 @@ const peer = (device: string, share = 'share-a') => providerShareGuestPeer(share
 function fixture() {
   let at = 0;
   const warn = vi.fn();
-  const limits = createGroupRelayLimits(() => at, new Map(), warn);
+  const runs = new Map<string, { relayMeter?: RelayMeter; closing: boolean }>();
+  const limits = createGroupRelayLimits(() => at, runs, warn);
   const success = (share = 'share-a') => limits.allocated('account', peer('direct', share), request, { leaseDurationMs: 60_000 });
   const open = (device: string, share = 'share-a') =>
-    limits.prepare('account', peer(device, share), 'task', 'codex', 'model')?.();
-  return { warn, limits, success, open, advance(ms: number) { at += ms; } };
+    limits.reserve('account', peer(device, share), 'task', 'codex', 'model', true)?.commit();
+  return { warn, runs, limits, success, open, advance(ms: number) { at += ms; } };
 }
 
 describe('provider group relay sliding window', () => {
@@ -44,23 +45,53 @@ describe('provider group relay sliding window', () => {
     limits.allocated('account', peer('cached'), request, { leaseDurationMs: 30 * 60_000 });
     advance(24 * 60_000);
     limits.allocated('account', providerShareGuestPeer('share-a', 'member-b', 'other'), request, {});
-    const open = () => limits.prepare('account', peer('cached'), 'direct', 'codex', 'model')?.();
+    const open = () => limits.reserve('account', peer('cached'), 'direct', 'codex', 'model', true)?.commit();
     expect(open()).toBeUndefined();
     expect(open()).toBeDefined();
-    limits.allocated('account', peer('cached'), request, 'history');
+    limits.allocated('account', peer('cached'), request, 'fallback');
     expect(open()).toBeUndefined();
     expect(open()).toBeDefined();
+  });
+
+  it('holds an admission through async work and counts only the current executor without charging retries', () => {
+    const { runs, success, limits, open } = fixture();
+    success();
+    const reserve = (id: string, relay: boolean) => limits.reserve('account', peer(id), 'task', 'codex', 'model', relay);
+    const switched = reserve('local', false)!.commit()!;
+    runs.set('local', { relayMeter: switched, closing: false });
+    const pending = ['a', 'b', 'c', 'd'].map(id => reserve(id, true)!);
+    expect(() => open('busy')).toThrow('[MEMBER_RELAY_LIMIT]');
+    pending[0].release?.();
+    pending[0].release?.();
+    switched.select(true);
+    expect(() => open('busy')).toThrow('[MEMBER_RELAY_LIMIT]');
+    switched.select(false);
+    expect(open('free')).toBeDefined();
+    for (const item of pending) item.release?.();
+    for (let i = 0; i < 12; i++) {
+      switched.select(false);
+      switched.select(true);
+    }
+    for (let i = 0; i < 10; i++) expect(open('next-' + i)).toBeDefined();
+    expect(() => open('limited')).toThrow('[MEMBER_RELAY_RATE]');
+  });
+
+  it('does not turn a pinned renewal into an exemption for a new relay open', () => {
+    const { limits, success } = fixture();
+    success();
+    limits.allocated('account', peer('renewal'), { ...request, preferredExecutorDeviceId: 'mini' }, {});
+    expect(limits.reserve('account', peer('renewal'), 'direct', 'codex', 'model', true)?.commit()).toBeDefined();
   });
 
   it('requires recent matching direct evidence and consumes only one matching fallback', () => {
     const { success, limits, advance, open } = fixture();
     success();
-    const fallback = () => limits.prepare('account', peer('direct'), 'direct', 'codex', 'model')?.();
+    const fallback = () => limits.reserve('account', peer('direct'), 'direct', 'codex', 'model', true)?.commit();
     expect(fallback()).toBeUndefined();
     expect(fallback()).toBeDefined();
-    expect(limits.prepare('account', peer('other'), 'task', 'codex', 'other')?.()).toBeUndefined();
-    expect(limits.prepare('other', peer('other'), 'task', 'codex', 'model')?.()).toBeUndefined();
-    expect(limits.prepare('account', 'local', 'task', 'codex', 'model')).toBeUndefined();
+    expect(limits.reserve('account', peer('other'), 'task', 'codex', 'other', true)?.commit()).toBeUndefined();
+    expect(limits.reserve('other', peer('other'), 'task', 'codex', 'model', true)?.commit()).toBeUndefined();
+    expect(limits.reserve('account', 'local', 'task', 'codex', 'model', true)).toBeUndefined();
     advance(60_000);
     expect(open('after-expiry')).toBeUndefined();
     limits.allocated('account', peer('direct'), { ...request, preferredExecutorDeviceId: 'mini' }, { leaseDurationMs: 60_000 });

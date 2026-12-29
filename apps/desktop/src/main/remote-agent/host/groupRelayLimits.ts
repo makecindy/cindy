@@ -10,7 +10,8 @@ const MAX_ENTRIES = 4096;
 const WARN_INTERVAL_MS = 30_000;
 
 type Allocation = Extract<RemoteAgentRequest, { op: 'allocate' }>;
-type ActiveRun = { relayMemberKey?: string; closing: boolean };
+export type RelayMeter = { member: string; active: boolean; select(active: boolean): void };
+type ActiveRun = { relayMeter?: RelayMeter; closing: boolean };
 
 function remember<T>(table: Map<string, T>, key: string, value: T): void {
   table.delete(key);
@@ -22,18 +23,19 @@ export function createGroupRelayLimits(now: () => number, runs: ReadonlyMap<stri
   warn: (message: string, meta: Record<string, unknown>) => void) {
   const health = new Map<string, { until: number; failedMember?: string }>();
   const fallbackUntil = new Map<string, number>();
+  const pending = new Map<string, number>();
   const openings = new Map<string, number[]>();
   let lastWarning = -Infinity;
   let suppressed = 0;
 
-  function allocated(scope: string, controller: string, request: Allocation, result: { leaseDurationMs?: number } | null | 'history') {
+  function allocated(scope: string, controller: string, request: Allocation, result: { leaseDurationMs?: number } | null | 'fallback') {
     const peer = parseProviderSharePeer(controller);
-    if (peer?.role !== 'guest') return;
+    if (peer?.role !== 'guest' || request.preferredExecutorDeviceId) return;
     const at = now();
     const route = JSON.stringify([scope, peer.shareId, request.agentKind, request.model]);
-    const leaseMs = result && result !== 'history' ? Math.min(result.leaseDurationMs ?? MAX_LEASE_MS, MAX_LEASE_MS) : 0;
+    const leaseMs = result && result !== 'fallback' ? Math.min(result.leaseDurationMs ?? MAX_LEASE_MS, MAX_LEASE_MS) : 0;
     remember(fallbackUntil, JSON.stringify([route, controller, request.sessionId]), at + Math.max(leaseMs, FALLBACK_MS));
-    if (request.preferredExecutorDeviceId || result === 'history') return;
+    if (result === 'fallback') return;
     if (result) {
       remember(health, route, { until: at + Math.min(leaseMs, DIRECT_HEALTH_MS) });
       return;
@@ -44,26 +46,28 @@ export function createGroupRelayLimits(now: () => number, runs: ReadonlyMap<stri
     else recent.failedMember = peer.memberId;
   }
 
-  function prepare(scope: string, controller: string, sessionId: string, kind: string, model: string) {
+  function reserve(scope: string, controller: string, sessionId: string, kind: string, model: string, initialRelay: boolean) {
     const peer = parseProviderSharePeer(controller);
     if (peer?.role !== 'guest') return;
     const route = JSON.stringify([scope, peer.shareId, kind, model]);
     const task = JSON.stringify([route, controller, sessionId]);
+    const at = now();
+    if ((fallbackUntil.get(task) ?? 0) > at) {
+      return { commit: () => { if (initialRelay) fallbackUntil.delete(task); return undefined; } };
+    }
+    if ((health.get(route)?.until ?? 0) <= at) return;
     const member = JSON.stringify([scope, peer.shareId, peer.memberId]);
-    const check = (commit: boolean) => {
-      const at = now();
-      if ((fallbackUntil.get(task) ?? 0) > at) {
-        if (commit) fallbackUntil.delete(task);
-        return;
-      }
-      if ((health.get(route)?.until ?? 0) <= at) return;
-      let active = 0;
+    const recentAt = (time: number) => (openings.get(member) ?? []).filter(start => start > time - GROUP_RELAY_WINDOW_MS);
+    let reserved = false;
+    if (initialRelay) {
+      const waiting = pending.get(member) ?? 0;
+      let active = waiting;
       for (const run of runs.values()) {
-        if (!run.closing && run.relayMemberKey === member) active++;
+        if (!run.closing && run.relayMeter?.active && run.relayMeter.member === member) active++;
       }
-      const recent = (openings.get(member) ?? []).filter(time => time > at - GROUP_RELAY_WINDOW_MS);
+      const recent = recentAt(at);
       const busy = active >= GROUP_RELAY_MEMBER_CONCURRENCY;
-      if (busy || recent.length >= GROUP_RELAY_MEMBER_OPENS) {
+      if (busy || recent.length + waiting >= GROUP_RELAY_MEMBER_OPENS) {
         if (at < lastWarning || at - lastWarning >= WARN_INTERVAL_MS) {
           lastWarning = at;
           warn('provider group guest relay open limited', {
@@ -75,12 +79,34 @@ export function createGroupRelayLimits(now: () => number, runs: ReadonlyMap<stri
           ? '[REMOTE_AGENT_BUSY] [MEMBER_RELAY_LIMIT] Close an existing shared task before starting another.'
           : '[REMOTE_AGENT_BUSY] [MEMBER_RELAY_RATE] Too many new shared tasks. Please wait before trying again.');
       }
-      if (commit) remember(openings, member, [...recent, at]);
-      return member;
-    };
-    check(false);
-    return () => check(true);
+      pending.set(member, waiting + 1);
+      reserved = true;
+    }
+    function release() {
+      if (!reserved) return;
+      reserved = false;
+      const count = pending.get(member)!;
+      if (count === 1) pending.delete(member);
+      else pending.set(member, count - 1);
+    }
+    function commit(): RelayMeter {
+      release();
+      let recorded = false;
+      const meter: RelayMeter = {
+        member, active: false,
+        select(active) {
+          meter.active = active;
+          if (!active || recorded) return;
+          recorded = true;
+          const time = now();
+          remember(openings, member, [...recentAt(time), time].slice(-GROUP_RELAY_MEMBER_OPENS));
+        },
+      };
+      meter.select(initialRelay);
+      return meter;
+    }
+    return { commit, release };
   }
 
-  return { allocated, prepare };
+  return { allocated, reserve };
 }

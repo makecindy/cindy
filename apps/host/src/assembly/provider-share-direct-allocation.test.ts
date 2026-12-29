@@ -111,6 +111,22 @@ test('allocation has no production importers or global writers', () => {
     'assembly/provider-share-direct-allocation.ts', 'assembly/provider-share-direct-guest.ts'].map(file => path.normalize(file)));
 });
 
+test('reports direct allocation eligibility only after member policy checks pass', async t => {
+  const f = await fixture(t);
+  const decisions: boolean[] = [];
+  const observe = (delegable: boolean) => { decisions.push(delegable); };
+  f.state.model = false;
+  assert.equal(await f.direct.allocate(peer, request, observe), null);
+  assert.deepEqual(decisions, []);
+  f.state.model = true;
+  f.state.delegated = false;
+  assert.equal(await f.direct.allocate(peer, request, observe), null);
+  assert.deepEqual(decisions, [false]);
+  f.state.delegated = true;
+  assert.ok(await f.direct.allocate(peer, request, observe));
+  assert.deepEqual(decisions, [false, true]);
+});
+
 test('records before delivery and commits only after policy and grant', async t => {
   const f = await fixture(t);
   f.scope.transport.grant = async (route, epoch) => {

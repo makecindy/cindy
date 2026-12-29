@@ -1258,7 +1258,7 @@ export function installRemoteAgentHost(options: {
           finish();
         }
       },
-      async allocate(controller, request) {
+      async allocate(controller, request, onPolicy) {
         await usage.preload?.();
         const preparing = request.op === 'standby-prepare';
         const requestedExecutor = request.op === 'allocate' ? request.preferredExecutorDeviceId : undefined;
@@ -1335,8 +1335,11 @@ export function installRemoteAgentHost(options: {
         const access = ownedProviderShareGuestAccess(controller);
         if (peer?.role !== 'guest' || !access || !isRemoteProviderInvocationAllowed(access.providerId)) return unavailable('denied');
         if (!remoteModelAccess.allowsDelegatedExecution(access.providerId, request.model, access.memberId)) {
-          return unavailable(remoteModelAccess.allows(access.providerId, request.model, access.memberId) ? 'policy' : 'model');
+          if (!remoteModelAccess.allows(access.providerId, request.model, access.memberId)) return unavailable('model');
+          onPolicy?.(false);
+          return unavailable('policy');
         }
+        onPolicy?.(true);
         if (!directRoutes.has(routeKey)) {
           if (directRoutes.size + reservedDirectRoutes.size >= maxDirectRoutes) {
             const now = Date.now();

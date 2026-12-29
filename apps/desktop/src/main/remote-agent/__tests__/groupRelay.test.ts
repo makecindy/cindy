@@ -2456,12 +2456,15 @@ describe('provider group guest relay admission', () => {
   const peer = (device: string, member = 'member-a') => providerShareGuestPeer('share-a', member, device);
   const allocation = { op: 'allocate', agentKind: 'claude-code', model: 'claude-opus', sessionId: 'allocated' };
 
-  function group() {
+  function group(failStart = false) {
     const allocate = vi.fn(async (): Promise<{ deviceId: string; generation: string } | null> =>
       ({ deviceId: 'mini', generation: runId() }));
     const acceptRelay = vi.fn(async () => {});
-    const env = setup({ owner: { directGuestExecution: {
-      ownerScope: () => 'account', allocate, acceptRelay, status() {}, release: async () => {}, switch: async () => ({}),
+    const env = setup({ owner: { failStart, directGuestExecution: {
+      ownerScope: () => 'account', allocate: (controller, _, onPolicy) => {
+        if (controller !== peer('denied')) onPolicy?.(controller !== peer('restricted') && controller !== peer('restricted', 'other'));
+        return allocate();
+      }, acceptRelay, status() {}, release: async () => {}, switch: async () => ({}),
       sessionAllowed: () => true, sessionDelegated: (_, id) => id === 'delegated',
       usage() {}, delegate: async () => true, forget: () => true,
     } } });
@@ -2483,6 +2486,7 @@ describe('provider group guest relay admission', () => {
       expect(opened).toHaveLength(4);
       expect(results.find(result => result.status === 'rejected')?.reason.message).toContain('[MEMBER_RELAY_LIMIT]');
       expect(env.memberStarted.mini).toHaveLength(4);
+      expect(acceptRelay).toHaveBeenCalledTimes(4);
       const release = vi.fn();
       env.relay.plan.mockResolvedValueOnce({ kind: 'member', ...MEMBER_MINI, load: { setRunning: vi.fn(), release } });
       acceptRelay.mockClear();
@@ -2504,6 +2508,8 @@ describe('provider group guest relay admission', () => {
         { options: { resumeSessionId: fallback.started.id } }));
       await resumed.client.close('close', 'navigation');
       await opened[0].client.close('close', 'navigation');
+      acceptRelay.mockRejectedValueOnce(new Error('handoff failed'));
+      await expect(open('handoff')).rejects.toThrow('handoff failed');
       const connect = env.relay.connect.getMockImplementation()!;
       env.relay.connect.mockImplementationOnce(() => { throw new Error('executor offline'); });
       await expect(open('failed')).rejects.toThrow('executor offline');
@@ -2516,6 +2522,25 @@ describe('provider group guest relay admission', () => {
     } finally { await dispose(); }
   });
 
+  it('tracks local failover and returns the slot when connecting the replacement throws', async () => {
+    const { env, open, dispose } = group(true);
+    try {
+      await env.owner.handle(peer('ok'), allocation);
+      await Promise.all(['a', 'b', 'c'].map(id => open(id)));
+      env.relay.noteStartFailure.mockReturnValue(true);
+      env.relay.plan.mockResolvedValueOnce({ kind: 'local' });
+      env.relay.connect.mockImplementationOnce(() => { throw new Error('replacement offline'); });
+      await expect(open('failed-local')).rejects.toThrow('replacement offline');
+      expect(env.owner.runCount()).toBe(3);
+      env.relay.plan.mockResolvedValueOnce({ kind: 'local' });
+      const switched = await open('switched');
+      await expect(open('busy')).rejects.toThrow('[MEMBER_RELAY_LIMIT]');
+      await switched.client.close('close', 'navigation');
+      const replacement = await open('replacement');
+      await replacement.client.close('close', 'navigation');
+    } finally { await dispose(); }
+  });
+
   it('fails open without a successful allocation and while direct allocation is degraded', async () => {
     const { env, allocate, open, dispose } = group();
     try {
@@ -2523,6 +2548,15 @@ describe('provider group guest relay admission', () => {
       await Promise.all(first.map(item => item.client.close('close', 'navigation')));
       await env.owner.handle(peer('ok'), allocation);
       await Promise.all(Array.from({ length: 4 }, (_, i) => open('guest-' + i)));
+      await expect(open('extra')).rejects.toThrow('[MEMBER_RELAY_LIMIT]');
+      allocate.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+      await env.owner.handle(peer('restricted'), allocation);
+      await env.owner.handle(peer('restricted', 'other'), allocation);
+      const allowed = await open('restricted', 'allocated');
+      await allowed.client.close('close', 'navigation');
+      allocate.mockResolvedValueOnce(null);
+      await env.owner.handle(peer('denied'), allocation);
+      await expect(open('denied', 'allocated')).rejects.toThrow('[MEMBER_RELAY_LIMIT]');
       await expect(open('extra')).rejects.toThrow('[MEMBER_RELAY_LIMIT]');
       allocate.mockResolvedValueOnce(null);
       await env.owner.handle(peer('unavailable', 'other'), allocation);
