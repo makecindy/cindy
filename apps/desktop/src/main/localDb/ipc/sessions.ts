@@ -2489,17 +2489,15 @@ function removeImAttachmentsIfStillDeleted(sessionId: string, isCurrent?: () => 
   const ownerScope = captureOwnerScope();
   const root = imAttachmentsRoot();
   return withSessionRouteLock(sessionId, async () => {
-    if (isCurrent?.() === false) return;
-    if (isOwnerScopeCurrent(ownerScope)) {
-      let row: SessionRowSnapshot | null;
-      try {
-        row = await getSessionRowSnapshotStrict(sessionId);
-      } catch {
-        return;
-      }
-      if (row && row.status !== 'deleted') return;
+    if (isCurrent?.() === false || !isOwnerScopeCurrent(ownerScope)) return;
+    let row: SessionRowSnapshot | null;
+    try {
+      row = await getSessionRowSnapshotStrict(sessionId);
+    } catch {
+      return;
     }
-    if (isCurrent?.() === false) return;
+    if (row && row.status !== 'deleted') return;
+    if (isCurrent?.() === false || !isOwnerScopeCurrent(ownerScope)) return;
     await removeImSessionAttachmentDirs(sessionId, root);
   });
 }

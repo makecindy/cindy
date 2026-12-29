@@ -1406,6 +1406,26 @@ describe('local-db:sessions:update handler wiring', () => {
     );
   });
 
+  it('preserves inbound documents when the owner changes while queued for deletion', async () => {
+    h.captureOwnerScope = true;
+    const dir = path.join(h.userDataDir!, 'im-attachments', 'telegram', 'sessions', 'codex-local');
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, 'file'), 'original');
+    const queued: Array<() => Promise<unknown>> = [];
+    setSessionRouteLockImplementation(async (id, task) => {
+      if (id === 'codex-local' && h.sqlite!.prepare("SELECT 1 FROM sessions WHERE id=? AND status='deleted'").get(id)) {
+        queued.push(task);
+        return undefined as never;
+      }
+      return task();
+    });
+    await invokeUpdate('codex-local', { status: 'deleted' });
+    expect(queued.length).toBeGreaterThan(0);
+    h.ownerGeneration++;
+    await Promise.all(queued.map(task => task()));
+    expect(await readFile(path.join(dir, 'file'), 'utf8')).toBe('original');
+  });
+
   it('recovers cleanup only for deleted parent tasks after restart', async () => {
     const userData = h.userDataDir!;
     const parentRoot = path.join(userData, 'pi-agent-home', 'runtime', 'pi-subagent-runs');

@@ -17,6 +17,8 @@ vi.mock('../../maker-host/model-route-guard-live.js', () => ({
   resolveNewTaskDefaultModelRoute: async () => ({ model: 'model', providerId: 'provider' }),
 }));
 
+const { buildPersistedUserContent } = await import('../../im/messagePersistenceCore');
+const { imAttachmentsRoot, removeImSessionAttachmentDirs } = await import('../../im/shared/inboundFileStaging');
 const schema = await import('../../localDb/schema');
 const { runMigrationReplay } = await import('../../localDb/migrationRunner');
 const { createBetterSqliteDatabase } = await import('../../localDb/betterSqliteFactory');
@@ -156,6 +158,81 @@ async function cleanStorage() {
     draftUrls: [], zeroRefHashes: zeroRef.hashes, evictCacheHashes: [], deadDirNames: [], cleanTmpFiles: false,
   });
 }
+
+function imDir(id: string) {
+  return path.join(imAttachmentsRoot(), 'telegram', 'sessions', id);
+}
+
+async function documentMessage(id: string, created: number, extra?: string) {
+  fs.mkdirSync(imDir('source'), { recursive: true });
+  const doc = path.join(imDir('source'), id + '.pdf');
+  fs.writeFileSync(doc, id);
+  const content = buildPersistedUserContent('read', [doc, ...(extra ? [extra] : [])].map(absPath => ({
+    kind: 'file', absPath, mimeType: 'application/pdf', originalName: path.basename(absPath), size: 3,
+  })));
+  await addMessage('source', id, 'user', content, created);
+  return doc;
+}
+
+async function copiedFiles(id: string): Promise<string[]> {
+  const rows = await client.query<{ content: string }>("SELECT content FROM messages WHERE session_id=? AND role='user'", [id]);
+  return rows.flatMap(row => JSON.parse(row.content).files?.map((file: { path: string }) => file.path) ?? []);
+}
+
+it.each([false, true])('keeps inbound documents across two forks and parent cleanup (inline=%s)', async inline => {
+  await addTask('source');
+  await documentMessage('doc', 100);
+  await addMessage('source', 'answer', 'assistant', 'done', 101);
+  if (inline) await openClient(true);
+  const b = await forks.forkSessionAtMessage('source', 'answer');
+  const answer = await client.queryOne<{ client_id: string }>("SELECT client_id FROM messages WHERE session_id=? AND role='assistant'", [b.id]);
+  const c = await forks.forkSessionAtMessage(b.id, answer!.client_id);
+  for (const id of ['source', b.id]) {
+    expect(fs.existsSync(imDir(id))).toBe(true);
+    await deleteTask(id);
+    await removeImSessionAttachmentDirs(id);
+    expect(fs.existsSync(imDir(id))).toBe(false);
+  }
+  const [file] = await copiedFiles(c.id);
+  expect(path.dirname(file!)).toBe(imDir(c.id));
+  expect(fs.readFileSync(file!, 'utf8')).toBe('doc');
+});
+
+it('copies inbound documents only for included rows and leaves external files alone', async () => {
+  await addTask('source');
+  const external = path.join(state.root, 'external.pdf');
+  fs.writeFileSync(external, 'external');
+  await documentMessage('cleared', 10);
+  await client.exec("UPDATE sessions SET cleared_at=10 WHERE id='source'");
+  await documentMessage('rewound', 20);
+  await client.exec("UPDATE messages SET rewind_at=21 WHERE id='rewound'");
+  await documentMessage('current', 30, external);
+  await addMessage('source', 'answer', 'assistant', 'done', 31);
+  await documentMessage('later', 32);
+  const child = await forks.forkSessionAtMessage('source', 'later');
+  const [doc, outside] = await copiedFiles(child.id);
+  expect(fs.readdirSync(imDir(child.id))).toEqual([path.basename(doc!)]);
+  expect(fs.readFileSync(doc!, 'utf8')).toBe('current');
+  expect(outside).toBe(external);
+  await removeImSessionAttachmentDirs(child.id);
+  expect(fs.readFileSync(external, 'utf8')).toBe('external');
+});
+
+it('rolls back inbound documents on transaction failure and retains image references on retry', async () => {
+  await addTask('source');
+  const doc = await documentMessage('doc', 90);
+  const image = await addImage('image');
+  await addMessage('source', 'picture', 'user', { images: [{ url: image.url }] }, 100);
+  await addMessage('source', 'answer', 'assistant', 'done', 101);
+  await client.exec("CREATE TRIGGER refuse_refs BEFORE INSERT ON media_refs BEGIN SELECT RAISE(ABORT, 'refs refused'); END");
+  await expect(forks.forkSessionAtMessage('source', 'answer')).rejects.toThrow('refs refused');
+  expect(fs.readdirSync(path.dirname(imDir('source')))).toEqual(['source']);
+  expect(fs.readFileSync(doc, 'utf8')).toBe('doc');
+  await client.exec('DROP TRIGGER refuse_refs');
+  const child = await forks.forkSessionAtMessage('source', 'answer');
+  await expect(guestOpens(child.id, image.url)).resolves.toBeUndefined();
+  expect(path.dirname((await copiedFiles(child.id))[0]!)).toBe(imDir(child.id));
+});
 
 it.each([false, true])('lets a guest open only the images a fork copied (inline worker: %s)', async (inline) => {
   const { sent, made } = await seedTask();

@@ -1,3 +1,4 @@
+import { copyForkDocuments, discardForkDocuments } from './forkInboundDocuments.js';
 import { getUserDataDir } from '../userDataPath.js';
 import { bindHistoryDirectory, canRecoverAcpRewind, claimSideChat, forkError, type ForkErrorCode } from './sessionBranchCreationCore.js';
 import { activeDataOwnerId, ownerGeneration, isOwnerBoundaryPending, ownerScopedPath } from '../ownerContext.js';
@@ -1211,18 +1212,37 @@ function collectClaudeToolParentUuids(
   return [...uuids];
 }
 
-async function commitForkSession<T extends ForkSessionArgs>(client: DbClient, inheritedBudget: number | (() => Promise<void>) | null, args: T, preSend?: () => void, retainNative?: () => void) {
+async function commitForkSession<T extends ForkSessionArgs>(
+  client: DbClient, inheritedBudget: number | (() => Promise<void>) | null,
+  args: T, rows: Parameters<typeof computeForkSourceMessagesDigest>[0],
+  preSend?: () => void, retainNative?: () => void,
+) {
   const child = args.newSession;
   const readChild = async () => {
     const [row] = await client.drizzle.select().from(sessions).where(eq(sessions.id, child.id));
     return row;
   };
+  const created = new Set<string>();
+  let snapshot: ReturnType<typeof getCurrentDbClientSnapshot>;
+  const check = () => {
+    snapshot ??= getCurrentDbClientSnapshot();
+    if (snapshot?.client !== client || getCurrentDbClientSnapshot() !== snapshot
+      || snapshot.userId !== activeDataOwnerId() || isOwnerBoundaryPending()) throw new Error('Session owner changed');
+    preSend?.();
+  };
+  let submitted = false;
   try {
-    if (preSend) await client.tx('fork.session', args, undefined, preSend);
+    const documents = await copyForkDocuments(rows, args.sourceSessionId, child.id, created, check);
+    if (created.size) {
+      args.inboundContents = documents;
+      args.sourceMessagesDigest ??= computeForkSourceMessagesDigest(rows);
+      check();
+    }
+    submitted = true;
+    if (created.size || preSend) await client.tx('fork.session', args, undefined, created.size ? check : preSend);
     else await client.tx('fork.session', args);
-    retainNative?.();
   } catch (error) {
-    if (isDbTransportOutcomeUnknown(error)) {
+    if (submitted && isDbTransportOutcomeUnknown(error)) {
       retainNative?.();
       const row = await readChild().catch(() => undefined);
       if (row?.id === child.id && row.parentSessionId === child.parentSessionId
@@ -1234,6 +1254,7 @@ async function commitForkSession<T extends ForkSessionArgs>(client: DbClient, in
       });
       throw error;
     }
+    await discardForkDocuments(created).catch(() => log.warn('fork: document cleanup failed'));
     if (inheritedBudget !== null) {
       preSend?.();
       if (typeof inheritedBudget === 'function') await inheritedBudget();
@@ -1246,6 +1267,7 @@ async function commitForkSession<T extends ForkSessionArgs>(client: DbClient, in
     }
     throw error;
   }
+  retainNative?.();
   return readChild();
 }
 
@@ -1669,7 +1691,7 @@ async function forkSessionAtMessage(
       newMessageIds,
       recoveryMarker,
     },
-    options.beforeEffect,
+    sourceMessages, options.beforeEffect,
   );
   if (!row) {
     throw new Error('Fork session 创建后查询失败');
@@ -1898,7 +1920,7 @@ async function stripFork(ports: ForkOrchestrationPorts, sourceSessionId: string,
       newMessageIds,
       recoveryMarker,
     },
-    writer?.assertCurrent, writer?.retain,
+    sourceMessages, writer?.assertCurrent, writer?.retain,
   );
   if (!row) {
     throw new Error('Fork session 创建后查询失败');

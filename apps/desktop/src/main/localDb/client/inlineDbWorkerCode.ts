@@ -2466,6 +2466,7 @@ function computeForkSourceMessagesDigest(rows) {
 
 function forkSession(readyDb, args) {
   const payload = asRecord(args, 'fork.session args');
+  const documents = payload.inboundContents == null ? null : asRecord(payload.inboundContents, 'inboundContents');
   const sourceSessionId = expectString(payload.sourceSessionId, 'sourceSessionId');
   const sourceClearedAt = nullableNumber(payload.sourceClearedAt);
   const targetCreatedAt = expectNumber(payload.targetCreatedAt, 'targetCreatedAt');
@@ -2584,7 +2585,9 @@ function forkSession(readyDb, args) {
         ids.clientId,
         newSessionId,
         message.role,
-        sanitizeForkedMessageContent(message, {
+        message.role === 'user' && documents?.[i] != null
+          ? expectString(documents[i], 'inboundContent')
+          : sanitizeForkedMessageContent(message, {
           detachAgentSwitchSessions,
           resetHandoffBoundaryClientId,
           getForkClientIds,

@@ -151,6 +151,7 @@ export interface SessionTreeRehydrateArgs {
 }
 
 export interface ForkSessionArgs {
+  inboundContents?: Record<number, string>;
   sourceAnchorClientId?: string;
   sourceMessagesDigest?: string;
   sourceSessionId: string;

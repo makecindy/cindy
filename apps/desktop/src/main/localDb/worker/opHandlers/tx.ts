@@ -3875,6 +3875,7 @@ function parseRewindAgentMeta(raw: string | null): { uuid?: string; transcriptPa
 
 function forkSession(db: Database.Database, args: unknown, assertCommit?: () => void): { messageCount: number } {
   const payload = asRecord(args, 'fork.session args');
+  const documents = payload.inboundContents == null ? null : asRecord(payload.inboundContents, 'inboundContents');
   const sourceSessionId = expectString(payload.sourceSessionId, 'sourceSessionId');
   const sourceClearedAt = nullableNumber(payload.sourceClearedAt);
   const targetCreatedAt = expectNumber(payload.targetCreatedAt, 'targetCreatedAt');
@@ -4030,7 +4031,9 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
         ids.clientId,
         newSessionId,
         message.role,
-        sanitizeForkedMessageContent(message, {
+        message.role === 'user' && documents?.[i] != null
+          ? expectString(documents[i], 'inboundContent')
+          : sanitizeForkedMessageContent(message, {
           detachAgentSwitchSessions,
           resetHandoffBoundaryClientId,
           getForkClientIds,
