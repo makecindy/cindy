@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
+import { captureFailedPreviewDiscard } from '@/features/device-link/remoteProjectsStore';
 import { beginBulkSessionAction } from '../lib/bulkSessionAction';
 
 export function callbacksFromSessionModule(file: string) {
@@ -27,4 +28,4 @@ export function callbacksFromSessionModule(file: string) {
 
 const load = callbacksFromSessionModule('CCAgentSidebarUpper.tsx');
 export const loadSidebarCallback = (name: string, bindings: Record<string, unknown>) =>
-  load(name, { beginBulkSessionAction, ...bindings });
+  load(name, { beginBulkSessionAction, captureFailedPreviewDiscard, ...bindings });

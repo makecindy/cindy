@@ -78,7 +78,7 @@ import {
 import { moveTaskNow } from './sidebar/taskMoveDispatch';
 import type { SessionMoveTarget } from './sidebar/sessionMoveTarget';
 import { SessionShareExportDialog } from './sidebar/SessionShareExportDialog';
-import { remoteProjectsStore, useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
+import { captureFailedPreviewDiscard, remoteProjectsStore, useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
 import {
   removeOfflineInboxIntent,
   useOfflineInboxIntent,
@@ -517,11 +517,12 @@ export function SessionContentHeader({
   ]);
 
   const handleDelete = useCallback(async () => {
-    if (remoteWritesBlocked) {
+    const discardFailedPreview = captureFailedPreviewDiscard(session);
+    if (readOnly || sharedGuest || (remoteWritesBlocked && !discardFailedPreview)) {
       showRemoteWriteBlockedToast();
       return;
     }
-    const warningKey = deleteWorktreeWarningKey(
+    const warningKey = discardFailedPreview ? null : deleteWorktreeWarningKey(
       await resolveWorktreeRemovalPreflight(session.id, session.deviceLinkDeviceId),
     );
     const ok = await confirmDialog({
@@ -549,6 +550,7 @@ export function SessionContentHeader({
         : null;
     await runSessionAction(session.id, 'delete', {
       activeSessionId: session.id,
+      discardFailedPreview,
       deleteRedirectRoute,
       deleteTarget: session.sideChatPromoted ? 'task' : session.source === 'side-chat' ? 'side-chat' : undefined,
     });
@@ -557,10 +559,9 @@ export function SessionContentHeader({
     remoteWritesBlocked,
     routeSessionById,
     runSessionAction,
-    session.id,
-    session.orcaRole,
-    session.sideChatPromoted,
-    session.source,
+    readOnly,
+    session,
+    sharedGuest,
     showRemoteWriteBlockedToast,
     t,
   ]);
@@ -819,6 +820,7 @@ export function SessionContentHeader({
             allowSnoozeWhenWriteBlocked={canOfflineInboxQueue && !isInboxWorking}
             allowUnarchiveWhenWriteBlocked={canUndoOfflineComplete}
             allowArchiveWhenWriteBlocked={canQueueOfflineArchive}
+            allowDeleteWhenWriteBlocked={!readOnly && !sharedGuest && menuOpen && !!captureFailedPreviewDiscard(session)}
             returnFocus={() => menuTriggerRef.current?.focus()}
             onRename={startEdit}
             onPin={() => void handleTogglePin()}

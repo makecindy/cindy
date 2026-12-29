@@ -29,6 +29,7 @@ import { clearCachedMessages } from './mirrorCacheClient';
 import { clearStickySessionOrigin, getStickySessionDeviceId } from './stickySessionOrigin';
 import { removeRemoteSessionActivityEntry } from './remoteSessionActivityStore';
 import {
+  captureFailedCreationRemoval,
   completePendingRemoteCreation,
   retainFailedRemoteCreation,
 } from '@/lib/desktopRemoteOutbox';
@@ -933,6 +934,40 @@ function removeDeviceInternal(deviceId: string, markExplicitlyRemoved: boolean):
   ) {
     subs.forEach((fn) => fn());
   }
+}
+
+function standaloneCreation(session: Pick<Session, 'id' | 'deviceLinkDeviceId'>) {
+  const deviceId = session.deviceLinkDeviceId;
+  const preview = creationPreviews.get(session.id);
+  if (!deviceId || preview?.row.deviceLinkDeviceId !== deviceId ||
+    shards.get(deviceId)?.sessions.some(row => row.id === session.id)) return;
+  return preview;
+}
+
+export function captureFailedPreviewDiscard(session?: Pick<Session, 'id' | 'deviceLinkDeviceId'>) {
+  const deviceId = session?.deviceLinkDeviceId;
+  if (!session || !deviceId) return;
+  const preview = standaloneCreation(session);
+  if (!preview?.editAfterFailure || preview.dispatching || preview.handedOff) return;
+  const { id } = session;
+  const remove = captureFailedCreationRemoval(id, deviceId, preview.message.clientId);
+  const matches = (candidate?: CreationPreview) =>
+    candidate?.row.deviceLinkDeviceId === deviceId && candidate.message.clientId === preview.message.clientId &&
+    candidate.editAfterFailure === preview.editAfterFailure && !candidate.dispatching && !candidate.handedOff;
+  return async () => {
+    if (!remove || !await remove(() => matches(standaloneCreation(session)))) return false;
+    if (!matches(creationPreviews.get(id))) return false;
+    const stillStandalone = !!standaloneCreation(session);
+    creationPreviews.delete(id);
+    const pin = pinnedOrigins.get(id);
+    if (stillStandalone && pin?.kind === 'session' && pin.deviceId === deviceId) {
+      pinnedOrigins.delete(id);
+      clearStickySessionOrigin(id);
+      dropSessionOverlays(id);
+    }
+    recompute();
+    return stillStandalone;
+  };
 }
 
 const actions = {
