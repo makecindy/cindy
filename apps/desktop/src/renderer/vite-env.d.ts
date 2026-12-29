@@ -2044,7 +2044,14 @@ interface ElectronAPI {
   pluginMarket: {
     authorUsage: (pluginId: string) => Promise<import('@cindy/plugin-protocol').PluginAuthorUsage | null>;
     reviewTarget: (request: import('../shared/pluginMarket').PluginReviewTargetRequest) => Promise<import('../shared/pluginMarket').PluginReviewTarget>;
-    reviews: (target: import('../shared/pluginMarket').PluginReviewTarget, cursor?: string | null, textOnly?: boolean) => Promise<import('@cindy/plugin-protocol').PluginReviewsPage>;
+    reviews: (
+      target: import('../shared/pluginMarket').PluginReviewTarget,
+      cursor?: string | null,
+      textOnly?: boolean,
+      options?: { unreplied?: boolean; sort?: 'latest' | 'activity' },
+    ) => Promise<import('@cindy/plugin-protocol').PluginReviewsPage>;
+    feedback: (target: import('../shared/pluginMarket').PluginReviewTarget | null, ids: string[], page?: import('@cindy/plugin-protocol').FeedbackOptions) => Promise<import('@cindy/plugin-protocol').ReviewFeedback[] | null>;
+    writeFeedback: (target: import('../shared/pluginMarket').PluginReviewTarget | null, input: import('@cindy/plugin-protocol').FeedbackWrite) => Promise<boolean>;
     myReview: (target: import('../shared/pluginMarket').PluginReviewTarget) => Promise<import('@cindy/plugin-protocol').MyPluginReviewResponse>;
     putMyReview: (target: import('../shared/pluginMarket').PluginReviewTarget, input: Pick<import('@cindy/plugin-protocol').PutMyPluginReview, 'anonymous' | 'stars' | 'text'>) => Promise<import('@cindy/plugin-protocol').PutMyPluginReviewResponse>;
     deleteMyReview: (target: import('../shared/pluginMarket').PluginReviewTarget) => Promise<void>;
