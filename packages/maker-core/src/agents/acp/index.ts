@@ -13,6 +13,7 @@ export {
   type AcpElicitationValue,
   type AcpInitializeResult,
   type AcpMcpServer,
+  type AcpNativeSessionInfo,
   type AcpTurnTiming,
 } from './protocol.js';
 export { AcpGenerationTiming, isAcpSummarizedThinkingModel } from './generation-timing.js';
@@ -65,6 +66,17 @@ export {
   type AcpStartupFootprintBlocks,
   type OpenAcpSessionOptions,
 } from './session.js';
+export {
+  AcpNativeSessionUnsupportedError,
+  attachAcpNativeSession,
+  listAcpNativeSessions,
+  type AcpAttachedNativeSession,
+  type AcpHistoryMessage,
+  type AcpNativeSessionAccess,
+  type AcpNativeSessionList,
+  type AttachNativeSessionInput,
+  type ListNativeSessionsInput,
+} from './native-sessions.js';
 export {
   ACP_PLUGIN_PROVIDER_PREFIX,
   AcpAgent,
