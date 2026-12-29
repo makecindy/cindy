@@ -138,7 +138,27 @@ describe('markdownGuard', () => {
     expect(view.container.textContent).toContain('middle');
     expect(view.container.textContent).toContain('tail');
     expect(view.container.textContent).not.toMatch(/cindy-ui|"op"|x{100}/);
-    expect(view.container.querySelectorAll('[data-markdown-plain-fallback]')).toHaveLength(2);
+    expect(view.getAllByRole('status')).toHaveLength(93);
+  });
+
+  it('shows readable overflow blocks after streaming without exposing protocol or changing line anchors', () => {
+    const block = (label: string) => ['```cindy-ui', JSON.stringify({
+      version: 1, seq: 1, op: 'create', id: 'result', kind: 'text', props: { text: label },
+    }), '```'].join('\n');
+    const large = block('large result ' + 'x'.repeat(33_000));
+    const content = [deepQuote, large, ...Array.from({ length: 9 }, (_, i) => block(`result ${i + 1}`)), 'after'].join('\n');
+    const reply = (streaming: boolean) => <MarkdownRenderer workingDir="" content={content} renderRichAnswers isStreaming={streaming} emitSourceLines />;
+    const view = render(reply(true));
+    expect(view.queryByText('result 9')).toBeNull();
+    expect(view.queryByText(/large result/)).toBeNull();
+    view.rerender(reply(false));
+    expect(view.getAllByRole('status')).toHaveLength(2);
+    expect(view.getByText('result 9')).toBeTruthy();
+    expect(view.getByText(/large result/)).toBeTruthy();
+    expect(view.container.textContent).not.toMatch(/cindy-ui|"op"/);
+    expect(view.container.querySelector('[data-source-line="32"]')?.textContent).toBe('after');
+    view.rerender(reply(false));
+    expect(view.getByText('result 9')).toBeTruthy();
   });
 
   it('counts mixed Markdown line endings like the renderer without changing normal lists', () => {

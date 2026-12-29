@@ -6,7 +6,7 @@ import { SettingsLinkChip } from './SettingsLinkChip';
 import '@/styles/chatContentDirection.css';
 import { VideoSitePreview } from './VideoSitePreview';
 import { youtubeVideo } from '@cindy/maker-shared/rich-answer';
-import { splitRichAnswer, richMediaSource, richMarkdown, richString, type RichNode } from '@cindy/maker-shared/rich-answer';
+import { splitRichAnswer, richAnswerText, richMediaSource, richMarkdown, richString, type RichNode } from '@cindy/maker-shared/rich-answer';
 import { DraftFrameCard } from './DraftFrameCard';
 import { RichAnswer, type RichMediaRenderOptions } from './RichAnswer';
 import { WorkspaceMediaSrc } from './useWorkspaceMediaPath';
@@ -1751,6 +1751,18 @@ const PlainTextMarkdownFallback = memo(function PlainTextMarkdownFallback({
   );
 });
 
+const OverflowRichAnswer = memo(function OverflowRichAnswer({ source, isStreaming }: { source: string; isStreaming?: boolean }) {
+  const { t } = useTranslation();
+  const text = useMemo(() => isStreaming ? '' : richAnswerText(source), [source, isStreaming]);
+  if (isStreaming) return null;
+  return (
+    <div className="rich-answer">
+      <div className="rich-answer-caption" role="status">{t('richAnswer.incomplete')}</div>
+      {text && <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]" dir="auto">{text}</div>}
+    </div>
+  );
+});
+
 type MarkdownRendererBaseProps = MarkdownRendererProps & { preserveOriginalImage?: boolean };
 
 const MarkdownRendererBase = memo(function MarkdownRendererBase(props: MarkdownRendererBaseProps) {
@@ -2377,6 +2389,8 @@ function MessageMarkdown(incoming: MarkdownRendererProps) {
   const children = parts.map(part => part.kind === 'plain'
     ? <PlainTextMarkdownFallback key={part.key} content={part.source} startLine={part.startLine}
         emitSourceLines={props.emitSourceLines} sourceLineAnchor={props.sourceLineAnchor} />
+    : part.kind === 'overflow'
+    ? <OverflowRichAnswer key={part.key} source={part.source} isStreaming={props.isStreaming} />
     : part.kind === 'draft'
     ? <DraftFrameCard key={part.key} title={part.draft?.title} width={part.draft?.width} align={part.draft?.align} rawBody={part.source}>
         <MarkdownRendererBase {...props} content={part.source} isStreaming={!part.complete && props.isStreaming} mediaStreaming={props.isStreaming ?? false} streamFadeKey={`${props.streamFadeKey}:${part.key}`} gallerySection={section(part.key)} />

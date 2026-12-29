@@ -366,7 +366,8 @@ function scanMarkdown(
 
 type DegradedAnswerPart =
   | { kind: 'plain'; key: number; source: string; startLine: number }
-  | { kind: 'rich'; key: number; source: string; complete: true };
+  | { kind: 'rich'; key: number; source: string; complete: true }
+  | { kind: 'overflow'; key: number; source: string };
 
 export function degradedAnswerParts(source: string, renderRichAnswers = false, emitSourceLines = false): DegradedAnswerPart[] {
   if (!renderRichAnswers || !/cindy-ui/i.test(source)) {
@@ -387,14 +388,18 @@ export function degradedAnswerParts(source: string, renderRichAnswers = false, e
     text.length = 0;
   };
   const addBlock = (key: number, end: number, body?: string) => {
-    if (body === undefined || blocks >= MAX_FALLBACK_RICH_BLOCKS || body.length > remaining) {
+    if (body === undefined) {
       text.push(source.slice(cursor, key));
       if (emitSourceLines) text.push(source.slice(key, end).replace(/[^\r\n]+/g, ''));
     } else {
       flush(key);
-      result.push({ kind: 'rich', key, source: body, complete: true });
-      blocks++;
-      remaining -= body.length;
+      if (blocks >= MAX_FALLBACK_RICH_BLOCKS || body.length > remaining) {
+        result.push({ kind: 'overflow', key, source: source.slice(key, end) });
+      } else {
+        result.push({ kind: 'rich', key, source: body, complete: true });
+        blocks++;
+        remaining -= body.length;
+      }
       if (emitSourceLines) {
         const breaks = /\r\n?|\n/g;
         breaks.lastIndex = start;
