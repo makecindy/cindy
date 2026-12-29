@@ -128,8 +128,42 @@ export function createGhostSessionTapWith(ports: GhostSessionTapPorts, sessionId
     activity.reset();
   };
 
+  const failOrRetryResolve = (): void => {
+    if (attempts >= MAX_ATTEMPTS) {
+      discardSubscription();
+      prPending.length = 0;
+      return;
+    }
+    state = 'unknown';
+  };
+
+  const describeResolveError = (err: unknown): string => {
+    try {
+      if (err instanceof Error) return err.name || 'Error';
+      if (typeof err === 'string') return 'string';
+      return typeof err;
+    } catch {
+      return 'unknown';
+    }
+  };
+
+  const handleResolveError = (err: unknown): void => {
+    if (disposed) return;
+    const attempt = attempts;
+    failOrRetryResolve();
+    const reason = describeResolveError(err);
+    try {
+      ports.log.warn('ghost session tap eligibility check failed', {
+        sessionId,
+        attempt,
+        reason,
+      });
+    } catch {
+    }
+  };
+
   const kickResolve = (): void => {
-    if (state !== 'unknown') return;
+    if (disposed || state !== 'unknown') return;
     if (attempts >= MAX_ATTEMPTS) {
       discardSubscription();
       prPending.length = 0;
@@ -137,10 +171,17 @@ export function createGhostSessionTapWith(ports: GhostSessionTapPorts, sessionId
     }
     state = 'resolving';
     attempts += 1;
-    const resolution = ports.isEligible(sessionId).then((info) => {
+    let eligibilityPromise: Promise<Awaited<ReturnType<IsEligible>>>;
+    try {
+      eligibilityPromise = Promise.resolve(ports.isEligible(sessionId));
+    } catch (err) {
+      handleResolveError(err);
+      return;
+    }
+    const resolution = eligibilityPromise.then((info) => {
       if (disposed) return;
       if (info.outcome === 'retry') {
-        state = 'unknown';
+        failOrRetryResolve();
         return;
       }
       if (info.outcome === 'ineligible') {
@@ -167,7 +208,7 @@ export function createGhostSessionTapWith(ports: GhostSessionTapPorts, sessionId
       });
       for (const event of replay) publish(...event);
       for (const ev of replayPr) dispatchPrPublishEvent(ev);
-    });
+    }, handleResolveError);
     if (ports.onUnhandledPrs) {
       trackPendingPrPublishFallback(sessionId, resolution);
     }
@@ -208,13 +249,13 @@ export function createGhostSessionTapWith(ports: GhostSessionTapPorts, sessionId
     },
     interactionObserver: {
       onStart(request, route) {
-        if (state === 'ineligible' || state === 'pr-fallback-only') return;
+        if (disposed || state === 'ineligible' || state === 'pr-fallback-only') return;
         if (!origin.acceptsInteraction(route)) return;
         activity.startInteraction(request.kind, request.requestId);
         if (state !== 'eligible') kickResolve();
       },
       onEnd(request, route) {
-        if (state === 'ineligible' || state === 'pr-fallback-only') return;
+        if (disposed || state === 'ineligible' || state === 'pr-fallback-only') return;
         void route;
         activity.endInteraction(request.kind, request.requestId);
         if (state !== 'eligible') kickResolve();
