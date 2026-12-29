@@ -15156,7 +15156,6 @@
       "showLess": "收起",
       "doneCount_other": "已完成 {{count}}",
       "recentTasks": "近期任务",
-      "silentTasks": "静默任务",
       "channelSessions": "消息平台任务",
       "activeTasksHint": "查看结果不会完成任务",
       "unread": "未读结果",
@@ -20848,6 +20847,10 @@
       "dismissTitle": "关闭历史失败提示"
     },
     "worktreeCheckoutPending": "工作区 {{workspace}} 待检出。检出时才会创建分支 {{branch}}。只读快照限制插件调用和外部访问，暂不支持桌面操作。可在本任务中请 Cindy 检出后继续。仅凭工具缺失无法判断插件是否已安装、已授权或网关是否正常。",
+    "worktreeCheckoutRecovery": "如需用 SSH 等工具查询外部信息，请在本任务中申请创建隔离副本并确认检出。工具和联网仍受任务权限限制。",
+    "worktreeCheckoutInsert": "填入检出请求",
+    "worktreeCheckoutRequest": "请申请创建隔离副本，用我指定的工具继续查询外部信息。",
+    "worktreeCheckoutInsertFailed": "未能填入请求，请在输入框可用后重试。",
     "worktreeRestoreBanner": {
       "text": "该任务的 worktree「{{name}}」已被回收（目录不存在）。",
       "textAutoRestoreFailed": "发消息时未能自动恢复 worktree「{{name}}」：{{message}}。",
