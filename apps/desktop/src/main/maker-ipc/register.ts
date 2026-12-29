@@ -188,6 +188,8 @@ import { clearSessionAttention, markSessionNeedsAttention } from '../appBadgeSer
 import { createPluginBackgroundTaskHandlers, revealAllPluginHiddenTasks } from './pluginHiddenTasks.js';
 import { setSessionHidden } from '../localDb/ipc/sessionHidden.js';
 import { isSessionHiddenSync, isSessionNotificationsMutedSync } from '../localDb/sessionFlagRegistry.js';
+import { readSessionInboxFacts } from '../localDb/sessionInboxFacts.js';
+import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import { notifyAgentIslandBotGroupChanged } from '../localDb/agentIslandSessionPatch.js';
 import { ghostDeclaresHiddenTasks } from '../../shared/ghost.js';
 import { controlOwnedSessionExecution, isSameSessionExecution, stopOwnedSessionInput, withdrawOwnedSessionInputs } from './sessionExecutionOwnership.js';
@@ -3892,6 +3894,7 @@ export async function readStartupInterruptedActivity(): Promise<StartupInterrupt
   const questions = await findInterruptedAwaitingAnswerCards(rows);
   const groups = new Map<string, StartupInterruptedTask>();
   const asked = new Map<string, StartupInterruptedTask>();
+  const snoozedAsked = new Map<string, StartupInterruptedTask>();
   const unresolved = new Set(rows.map(({ sessionId, startedAt }) => JSON.stringify([sessionId, startedAt])));
   const leads = new Map<string, Awaited<ReturnType<typeof readLead>>>();
   const canOpen = async (id: string) => ['ordinary', 'visible'].includes(await readRemoteBotSessionAccess(id, 'active-session'));
@@ -3934,8 +3937,15 @@ export async function readStartupInterruptedActivity(): Promise<StartupInterrupt
     }
     if (targetId === sessionId && !await canOpen(sessionId)) continue;
     const target = targetId === sessionId ? row : lead;
+    let snoozed = false;
+    if (asking) {
+      if (target?.orcaRole === 'worker' || (targetId !== sessionId && isSessionNotificationsMutedSync(sessionId))) continue;
+      const facts = await readSessionInboxFacts(targetId);
+      if (facts?.status === 'archived') continue;
+      if (facts && facts.kind !== 'canonical' && taskSnoozeUntil(facts) > Date.now()) snoozed = true;
+    }
     const direct = row.orcaRole !== 'worker' && row.source !== 'scheduler' && row.userSendAt != null;
-    const bucket = asking ? asked : groups;
+    const bucket = asking ? (snoozed ? snoozedAsked : asked) : groups;
     const task = bucket.get(targetId) ?? {
       sessionId: targetId, title: target?.title ?? '', startedAt, direct, interruptions: [],
     };
@@ -3947,7 +3957,7 @@ export async function readStartupInterruptedActivity(): Promise<StartupInterrupt
   const sorted = (list: Map<string, StartupInterruptedTask>) => [...list.values()].sort((a, b) =>
     Number(b.direct) - Number(a.direct) || b.startedAt - a.startedAt || a.sessionId.localeCompare(b.sessionId));
   return current()
-    ? { waiting, unresolved: [...unresolved], tasks: sorted(groups), awaitingAnswer: sorted(asked), exhausted: rows.length === 0 }
+    ? { waiting, unresolved: [...unresolved], tasks: sorted(groups), awaitingAnswer: sorted(asked), snoozedAwaitingAnswer: sorted(snoozedAsked), exhausted: rows.length === 0 }
     : pending;
 }
 

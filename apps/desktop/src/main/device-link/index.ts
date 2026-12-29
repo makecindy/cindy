@@ -1280,6 +1280,7 @@ export interface DeviceLinkServiceOptions {
     getNotificationRequestIds?(sessionId: string): string[];
     subscribeTaskOverview(listener: () => void): () => void;
     setStartupInterruptedTasks?(tasks: StartupInterruptedActivity['tasks'], awaitingAnswer?: StartupInterruptedActivity['tasks']): void;
+    setStartupSnoozedAwaitingTasks?(tasks: StartupInterruptedActivity['tasks']): void;
     restoredAwaitingQuestionTasks?(): StartupInterruptedActivity['tasks'];
   };
   readStartupInterruptedActivity?: () => Promise<StartupInterruptedActivity>;
@@ -1731,6 +1732,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         const enabled = readDeviceLinkSettings().remoteControlEnabled;
         if (activity.unresolved !== null) {
           options.taskActivity?.setStartupInterruptedTasks?.(enabled ? activity.tasks : [], enabled ? activity.awaitingAnswer : []);
+          options.taskActivity?.setStartupSnoozedAwaitingTasks?.(enabled ? activity.snoozedAwaitingAnswer ?? [] : []);
         }
         try {
           startupNotice?.update(activity, canNotifyStartupTask, account);
