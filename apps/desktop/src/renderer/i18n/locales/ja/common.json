@@ -15411,6 +15411,7 @@
       "actionFailed": "操作が完了しませんでした。しばらくしてから再試行してください。",
       "deleteFailed": "削除は完了しませんでした。",
       "localCopyDeleted": "このコンピューター上の仲間のコピーのみを削除しました。",
+      "importedAutomationsNotRestored": "元のアプリにある次の自動化タスクは復元されませんでした：{{names}}。",
       "restart": "仲間を再起動",
       "restartDescription": "現在の実行を停止して再開の準備をします。会話履歴、メモリ、ファイルは保持されます。",
       "restarting": "再起動中…",

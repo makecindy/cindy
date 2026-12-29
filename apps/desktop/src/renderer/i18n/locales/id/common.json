@@ -15464,6 +15464,7 @@
       "actionFailed": "Tindakan tidak selesai. Coba lagi nanti.",
       "deleteFailed": "Penghapusan tidak selesai.",
       "localCopyDeleted": "Hanya salinan Rekan di komputer ini yang dihapus.",
+      "importedAutomationsNotRestored": "Otomatisasi berikut di aplikasi asal tidak dipulihkan: {{names}}.",
       "restart": "Mulai ulang Rekan",
       "restartDescription": "Hentikan proses yang sedang berjalan dan siapkan awal baru. Riwayat obrolan, memori, dan berkas tetap disimpan.",
       "restarting": "Memulai ulang…",

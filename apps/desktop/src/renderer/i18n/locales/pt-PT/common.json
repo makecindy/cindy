@@ -15674,6 +15674,7 @@
       "actionFailed": "A ação não foi concluída. Tente novamente dentro de momentos.",
       "deleteFailed": "O amigo não foi eliminado.",
       "localCopyDeleted": "Apenas a cópia do amigo neste computador foi eliminada.",
+      "importedAutomationsNotRestored": "Estas automatizações na aplicação original não foram restauradas: {{names}}.",
       "restart": "Reiniciar amigo",
       "restartDescription": "Pare a execução atual e prepare um novo início. O histórico de conversas, as memórias e os ficheiros são mantidos.",
       "restarting": "A reiniciar…",
