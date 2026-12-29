@@ -96,7 +96,7 @@ export function TeammateStatusDot({
         testID="teammate.status.mutedUnread"
         label={t('groupChat.settings.notifications.mentions')}
         cutout={resolvedCutout}
-        size={TEAMMATE_AVATAR.mutedDot + 2 * TEAMMATE_AVATAR.badgeBorder}
+        size={TEAMMATE_AVATAR.mutedDotWithBorder}
         offset={0}
       />
     );
