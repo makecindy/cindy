@@ -70,6 +70,7 @@ function executionHost(extra: Partial<Parameters<typeof createRemoteAgentHost>[0
   const host = createRemoteAgentHost({
     isAgentAvailable: () => true,
     startHosted: async () => { throw new Error('unused'); },
+    checkHostedReserve: async () => 'ok',
     isControllerAuthorized: () => true,
     controllerTrust: controller => controller === GUEST ? 'guest' : 'owner',
     providerAccess: { resolve: async () => 'team', isAllowed: id => id === 'team' },
