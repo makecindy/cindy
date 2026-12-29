@@ -1861,6 +1861,123 @@ describe('AcpSession turns', () => {
     }
   });
 
+  it('downgrades external GIF file blocks on send and steer without changing other file links', async () => {
+    const agent = createFakeAgent({
+      handlers: {
+        initialize: () => ({
+          protocolVersion: 1,
+          agentCapabilities: { promptCapabilities: {} },
+          _meta: { steering: { supported: true } },
+        }),
+        '_session/steering': () => ({ outcome: 'injected' }),
+      },
+    });
+    const cwd = resolve('project');
+    const localGif = join(cwd, 'local.gif');
+    const { session, events } = await open(agent, { cwd });
+    try {
+      await session.send({
+        type: 'user',
+        content: [
+          { type: 'text', text: 'Check this animation' },
+          { type: 'file', path: resolve('media', 'blobs', 'clip.gif'), mimeType: 'image/gif' },
+          { type: 'file', path: localGif, mimeType: 'image/gif' },
+          { type: 'file', path: NOTES },
+        ],
+      });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      await session.steer({
+        type: 'user',
+        content: [{ type: 'file', path: 'C:\\Temp\\extra.GIF' }],
+      });
+      const steering = agent.sent.find(message => message.method === '_session/steering')!;
+      expect(asRecord(steering.params).prompt).toEqual([
+        { type: 'text', text: expect.stringContaining('extra.GIF') },
+      ]);
+      const prompt = agent.prompts[0]!.params.prompt as AcpRecord[];
+      expect(prompt).toEqual([
+        { type: 'text', text: 'Check this animation' },
+        { type: 'text', text: expect.stringContaining('does not declare image input support') },
+        { type: 'resource_link', uri: pathToFileURL(localGif).href, name: 'local.gif', mimeType: 'image/gif' },
+        { type: 'resource_link', uri: pathToFileURL(NOTES).href, name: 'notes.md' },
+      ]);
+      expect(prompt[1]!.text).toContain('clip.gif');
+      expect(prompt[1]!.text).not.toContain('blobs');
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('keeps links to image files in negotiated reference directories only while still authorized', async () => {
+    const ref = resolve('ref');
+    const libraryRoot = resolve('library');
+    const agent = createFakeAgent({
+      agentCapabilities: { promptCapabilities: {}, sessionCapabilities: { additionalDirectories: {}, resume: {} } },
+    });
+    const { session, events } = await open(agent, { cwd: resolve('project'), extraDirs: [ref, libraryRoot], libraryRoot });
+    const files = [
+      { type: 'file' as const, path: join(ref, 'logo.svg'), mimeType: 'text/plain' },
+      { type: 'file' as const, path: join(ref, 'clip.gif'), mimeType: 'image/gif' },
+    ];
+    try {
+      expect(agent.sent.find(m => m.method === 'session/new')?.params).toMatchObject({ additionalDirectories: [ref] });
+      await session.send({ type: 'user', content: [
+        ...files,
+        { type: 'file', path: join(libraryRoot, 'library.gif') },
+        { type: 'file', path: resolve('ref-other', 'other.svg') },
+      ] });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      expect(agent.prompts[0]!.params.prompt).toEqual(expect.arrayContaining([
+        { type: 'resource_link', uri: pathToFileURL(files[0]!.path).href, name: 'logo.svg', mimeType: 'text/plain' },
+        { type: 'resource_link', uri: pathToFileURL(files[1]!.path).href, name: 'clip.gif', mimeType: 'image/gif' },
+        { type: 'text', text: expect.stringContaining('library.gif') },
+        { type: 'text', text: expect.stringContaining('other.svg') },
+      ]));
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+      const next = resolve('next');
+      await session.setExtraDirs([next]);
+      await session.send({ type: 'user', content: [...files, { type: 'file', path: join(next, 'pending.gif') }] });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      expect(agent.prompts[1]!.params.prompt).not.toContainEqual(expect.objectContaining({ type: 'resource_link' }));
+      agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('recognizes external image files beyond the inline formats by extension or MIME type', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { promptCapabilities: { image: false } } });
+    const { session } = await open(agent, { cwd: 'D:\\project' });
+    const names = ['photo.bmp', 'photo.HEIC', 'photo.heif', 'photo.avif', 'photo.svg', 'photo.tif',
+      'photo.tiff', 'photo.ico', 'photo.tga', 'photo.apng', 'photo.jfif', 'photo.jxl'];
+    try {
+      await session.send({
+        type: 'user',
+        content: [
+          { type: 'text', text: 'Compare these files' },
+          ...names.map(name => ({
+            type: 'file' as const, path: `D:\\pictures\\${name}`,
+            mimeType: name.endsWith('.svg') ? 'text/plain' : 'application/octet-stream',
+          })),
+          { type: 'file', path: 'D:\\pictures\\upload.bin', mimeType: 'IMAGE/JXL' },
+        ],
+      });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      const prompt = agent.prompts[0]!.params.prompt;
+      expect(prompt).toEqual([
+        { type: 'text', text: 'Compare these files' },
+        ...[...names, 'upload.bin'].map(name => ({ type: 'text', text: expect.stringContaining(name) })),
+      ]);
+      expect(JSON.stringify(prompt)).not.toContain('pictures');
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    } finally {
+      await session.close();
+    }
+  });
+
   it('keeps inline base64 images when promptCapabilities.image is true and falls back to text for unsupported out-of-workspace image formats', async () => {
     const workspaceDir = resolve('workspace-vision');
     const blobPath = resolve('cindy-media-blobs', 'vision.png');
