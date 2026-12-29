@@ -5079,6 +5079,7 @@ describe('a plugin engine of another computer', () => {
       historyInvoke.mockResolvedValue({ ok: true, result: null });
 
       const host = createRemoteAgentHost({
+        checkHostedReserve: async () => 'ok' as const,
         isAgentAvailable: () => true,
         controllerTrust: () => 'guest',
         startHosted: async (input) => {
