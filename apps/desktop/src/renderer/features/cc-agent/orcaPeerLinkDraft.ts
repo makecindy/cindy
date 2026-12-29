@@ -590,7 +590,7 @@ export function adoptServerLinksKeepingDraftEdits(
 export function buildPeerLinkConflictSignature(conflicts: readonly PeerLinkConflict[]): string {
   return [...conflicts]
     .sort((a, b) => a.pairKey.localeCompare(b.pairKey))
-    .map((c) => `${c.pairKey}:${c.desiredAction}:${c.latestStatus}:${c.latestLinkEpoch}:${c.latestDecisionSource ?? ''}`)
+    .map((c) => `${c.pairKey}:${c.desiredAction}:${c.baselineStatus}:${c.latestStatus}:${c.latestLinkEpoch}:${c.latestDecisionSource ?? ''}`)
     .join('|');
 }
 

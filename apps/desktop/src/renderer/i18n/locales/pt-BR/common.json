@@ -27681,7 +27681,9 @@
       "disconnectUncertainInfo": "{{count}} mensagens estão com entrega não confirmada e permanecerão isoladas em vez de serem invalidadas ao salvar.",
       "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}}: {{count}} mensagens com entrega não confirmada (mantidas isoladas, não invalidadas).",
       "sshProjectEntryBadge": "Indisponível para projetos SSH",
-      "sshProjectEntryHint": "A orquestração de comunicação entre pares ainda não é compatível com equipes em projetos remotos SSH. O gerenciamento da equipe continua funcionando normalmente."
+      "sshProjectEntryHint": "A orquestração de comunicação entre pares ainda não é compatível com equipes em projetos remotos SSH. O gerenciamento da equipe continua funcionando normalmente.",
+      "conflictUpdatedReverify": "Os detalhes do conflito acabaram de mudar. Nada foi salvo — revise a lista atualizada antes de aplicar suas escolhas.",
+      "disconnectImpactLoading": "Verificando o impacto nas mensagens pendentes desta conexão…"
     }
   },
   "splitGroup": {

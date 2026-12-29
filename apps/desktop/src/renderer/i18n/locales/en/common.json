@@ -27340,7 +27340,9 @@
       "disconnectUncertainInfo": "{{count}} messages have unconfirmed handoff status and will stay isolated rather than being voided on save.",
       "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}}: {{count}} messages have unconfirmed handoff status (kept isolated, not voided).",
       "sshProjectEntryBadge": "Unavailable for SSH projects",
-      "sshProjectEntryHint": "Communication link orchestration is not yet supported for teams in SSH remote projects. Team management here continues as usual."
+      "sshProjectEntryHint": "Communication link orchestration is not yet supported for teams in SSH remote projects. Team management here continues as usual.",
+      "conflictUpdatedReverify": "Conflict details just changed. Nothing was saved—review the updated list before applying your choices.",
+      "disconnectImpactLoading": "Checking pending peer message impact…"
     }
   },
   "splitGroup": {

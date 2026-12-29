@@ -27259,7 +27259,9 @@
       "disconnectUncertainInfo": "{{count}} pesan memiliki status serah terima yang belum terkonfirmasi dan akan tetap terisolasi, tidak dibatalkan saat disimpan.",
       "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}}: {{count}} pesan dengan status serah terima belum terkonfirmasi (tetap terisolasi, tidak dibatalkan).",
       "sshProjectEntryBadge": "Tidak tersedia untuk proyek SSH",
-      "sshProjectEntryHint": "Orkestrasi tautan komunikasi belum didukung untuk tim di proyek jarak jauh SSH. Pengelolaan tim tetap berjalan seperti biasa."
+      "sshProjectEntryHint": "Orkestrasi tautan komunikasi belum didukung untuk tim di proyek jarak jauh SSH. Pengelolaan tim tetap berjalan seperti biasa.",
+      "conflictUpdatedReverify": "Detail konflik baru saja berubah. Tidak ada yang disimpan—tinjau daftar terbaru sebelum menerapkan pilihan Anda.",
+      "disconnectImpactLoading": "Memeriksa dampak pesan rekan yang tertunda…"
     }
   },
   "splitGroup": {

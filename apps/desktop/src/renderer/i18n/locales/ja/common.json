@@ -27155,7 +27155,9 @@
       "disconnectUncertainInfo": "引き継ぎ状態が未確定のメッセージが {{count}} 件あります。保存時は破棄されず隔離状態のまま維持されます。",
       "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}}：引き継ぎ未確定のメッセージ {{count}} 件（破棄されず隔離維持）。",
       "sshProjectEntryBadge": "SSHプロジェクトでは利用不可",
-      "sshProjectEntryHint": "SSHリモートプロジェクトのチームではメンバー間通信の編成にまだ対応していません。通常のチーム管理はそのまま利用できます。"
+      "sshProjectEntryHint": "SSHリモートプロジェクトのチームではメンバー間通信の編成にまだ対応していません。通常のチーム管理はそのまま利用できます。",
+      "conflictUpdatedReverify": "競合内容が更新されました。変更は保存されていません。最新の競合を確認してから再度実行してください。",
+      "disconnectImpactLoading": "保留中のメンバー間メッセージへの影響を確認しています…"
     }
   },
   "splitGroup": {

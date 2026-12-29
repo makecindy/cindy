@@ -27342,7 +27342,9 @@
       "disconnectUncertainInfo": "{{count}} Nachrichten haben einen unbestätigten Übergabestatus und bleiben isoliert, statt beim Speichern verworfen zu werden.",
       "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}}: {{count}} Nachrichten mit unbestätigter Übergabe (bleiben isoliert, nicht verworfen).",
       "sshProjectEntryBadge": "Für SSH-Projekte nicht verfügbar",
-      "sshProjectEntryHint": "Die Kommunikationsorchestrierung wird für Teams in SSH-Remote-Projekten noch nicht unterstützt. Die Teamverwaltung funktioniert wie gewohnt."
+      "sshProjectEntryHint": "Die Kommunikationsorchestrierung wird für Teams in SSH-Remote-Projekten noch nicht unterstützt. Die Teamverwaltung funktioniert wie gewohnt.",
+      "conflictUpdatedReverify": "Die Konfliktdetails wurden gerade aktualisiert. Es wurde nichts gespeichert – prüfe die aktualisierte Liste, bevor du deine Einstellungen anwendest.",
+      "disconnectImpactLoading": "Auswirkungen auf ausstehende Peer-Nachrichten werden geprüft…"
     }
   },
   "splitGroup": {

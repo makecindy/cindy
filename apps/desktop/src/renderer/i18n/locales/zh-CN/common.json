@@ -27158,7 +27158,9 @@
       "disconnectUncertainInfo": "当前有 {{count}} 条消息交接状态待确认，保存断开时将保持隔离、不会按待投直接作废。",
       "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}}：{{count}} 条交接状态待确认（保持隔离，不会按待投作废）。",
       "sshProjectEntryBadge": "SSH 项目暂不支持编排",
-      "sshProjectEntryHint": "当前团队绑定在 SSH 远程项目中，暂不支持同伴通信编排，本机团队管理不受影响。"
+      "sshProjectEntryHint": "当前团队绑定在 SSH 远程项目中，暂不支持同伴通信编排，本机团队管理不受影响。",
+      "conflictUpdatedReverify": "冲突列表刚有更新，未写入任何改动，请重新核对后再点击「按我的设置保存」。",
+      "disconnectImpactLoading": "正在检查待投同伴消息影响…"
     }
   },
   "splitGroup": {

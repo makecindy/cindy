@@ -27681,7 +27681,9 @@
       "disconnectUncertainInfo": "{{count}} messages ont un statut de remise non confirmé et resteront isolés au lieu d’être annulés lors de l’enregistrement.",
       "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}} : {{count}} messages au statut de remise non confirmé (conservés isolés, non annulés).",
       "sshProjectEntryBadge": "Indisponible pour les projets SSH",
-      "sshProjectEntryHint": "L’orchestration des liens entre pairs n’est pas encore prise en charge pour les équipes dans un projet distant SSH. La gestion d’équipe reste disponible normalement."
+      "sshProjectEntryHint": "L’orchestration des liens entre pairs n’est pas encore prise en charge pour les équipes dans un projet distant SSH. La gestion d’équipe reste disponible normalement.",
+      "conflictUpdatedReverify": "Les détails du conflit viennent d’être mis à jour. Rien n’a été enregistré ; vérifiez la liste actualisée avant d’appliquer vos choix.",
+      "disconnectImpactLoading": "Vérification de l’impact sur les messages en attente entre pairs…"
     }
   },
   "splitGroup": {

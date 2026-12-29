@@ -27681,7 +27681,9 @@
       "disconnectUncertainInfo": "{{count}} mensajes tienen entrega sin confirmar y permanecerán aislados en lugar de anularse al guardar.",
       "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}}: {{count}} mensajes con entrega sin confirmar (se mantienen aislados, no anulados).",
       "sshProjectEntryBadge": "No disponible en proyectos SSH",
-      "sshProjectEntryHint": "La orquestación de enlaces de comunicación aún no es compatible con equipos en proyectos remotos SSH. La gestión del equipo sigue funcionando con normalidad."
+      "sshProjectEntryHint": "La orquestación de enlaces de comunicación aún no es compatible con equipos en proyectos remotos SSH. La gestión del equipo sigue funcionando con normalidad.",
+      "conflictUpdatedReverify": "Los detalles del conflicto acaban de cambiar. No se guardó nada; revisa la lista actualizada antes de aplicar tu configuración.",
+      "disconnectImpactLoading": "Comprobando el impacto en los mensajes pendientes de esta conexión…"
     }
   },
   "splitGroup": {

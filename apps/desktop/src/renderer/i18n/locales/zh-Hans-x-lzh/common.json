@@ -27155,7 +27155,9 @@
       "disconnectUncertainInfo": "今有 {{count}} 札交接未明，存断之时仍存隔离，不作待投径废。",
       "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}}：{{count}} 札交接未明（仍存隔离，不作待投径废）。",
       "sshProjectEntryBadge": "SSH 远役暂未通编排",
-      "sshProjectEntryHint": "今队系于 SSH 远役，暂未通同伴通信编排，本机队务如常。"
+      "sshProjectEntryHint": "今队系于 SSH 远役，暂未通同伴通信编排，本机队务如常。",
+      "conflictUpdatedReverify": "冲突列表方有更易，未写寸改，请复核后再行保存。",
+      "disconnectImpactLoading": "方核待投同伴消息之影响…"
     }
   },
   "splitGroup": {
