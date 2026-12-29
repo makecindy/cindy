@@ -273,15 +273,20 @@ describe.each(['ios', 'android'] as const)('rows below a folded row that closes 
     await chat.tap();
     await chat.pass(1000);
     expect([chat.foldHeight() > MESSAGE, chat.gapBelow()]).toEqual([true, 0]);
-    await chat.tap();
-    const gaps = [chat.gapBelow()];
-    const tail = [chat.tailGap()];
-    while (chat.foldHeight() > HEADER) {
-      await chat.pass(FRAME);
+    const gaps: number[] = [];
+    const tail: unknown[] = [];
+    const shown = await chat.whatShowsAheadOfReact(async () => {
+      await chat.tap();
       gaps.push(chat.gapBelow());
       tail.push(chat.tailGap());
-    }
+      while (chat.foldHeight() > HEADER) {
+        await chat.pass(FRAME);
+        gaps.push(chat.gapBelow());
+        tail.push(chat.tailGap());
+      }
+    });
     expect(gaps.length).toBeGreaterThan(5);
+    expect(shown.filter(({ gap }) => Math.abs(gap) >= 0.5)).toEqual([]);
     expect(Math.max(...gaps.map(Math.abs))).toBeLessThan(0.5);
     expect(new Set(tail)).toEqual(new Set([0]));
   });
@@ -292,11 +297,14 @@ describe.each(['ios', 'android'] as const)('rows below a folded row that closes 
     await chat.fold();
     const heights = [chat.foldHeight()];
     const gaps = [chat.gapBelow()];
-    for (let frame = 0; frame < 25; frame += 1) {
-      await chat.pass(FRAME);
-      heights.push(chat.foldHeight());
-      gaps.push(chat.gapBelow());
-    }
+    const shown = await chat.whatShowsAheadOfReact(async () => {
+      for (let frame = 0; frame < 25; frame += 1) {
+        await chat.pass(FRAME);
+        heights.push(chat.foldHeight());
+        gaps.push(chat.gapBelow());
+      }
+    });
+    expect(shown.filter(({ gap }) => Math.abs(gap) >= 0.5)).toEqual([]);
     expect(heights[0]).toBeGreaterThan(MESSAGE);
     expect(heights.at(-1)).toBe(HEADER);
     expect(Math.max(...gaps.map(Math.abs))).toBeLessThan(0.5);

@@ -73,14 +73,20 @@ export function ProcessDisclosureBody({ open, revision = open, instant = false, 
   const [contentHeight, setContentHeight] = useState(0);
   const height = useRef(new Animated.Value(0)).current;
   const [uncovered, setUncovered] = useState(0);
+  const [drawnHeight, setDrawnHeight] = useState(0);
   const atRest = useRef(true);
   const bounded = travel !== undefined;
   const furthest = bounded ? Math.min(contentHeight, travel) : contentHeight;
   const [disclosure, setDisclosure] = useState({ revision, open, moving: false });
-  const still = onResize !== undefined && reduceMotion !== false;
+  const movesRowsBelow = onResize !== undefined;
+  const still = movesRowsBelow && reduceMotion !== false;
   if (disclosure.revision !== revision || disclosure.open !== open) setDisclosure({ revision, open, moving: !instant && !still });
   const onClosedRef = useRef(onClosed);
-  useLayoutEffect(() => { onClosedRef.current = onClosed; });
+  const onResizeRef = useRef(onResize);
+  useLayoutEffect(() => {
+    onClosedRef.current = onClosed;
+    onResizeRef.current = onResize;
+  });
   useLayoutEffect(() => {
     if (open || !disclosure.moving) setMounted(open);
     if (!disclosure.moving) {
@@ -93,7 +99,8 @@ export function ProcessDisclosureBody({ open, revision = open, instant = false, 
     atRest.current = false;
     const settled = () => setDisclosure(current => current.revision === revision && current.open === open ? { revision, open, moving: false } : current);
     if (open && bounded && reduceMotion === false) return animateDisclosureOpening(height, furthest, settled);
-    const resizing = onResize ? height.addListener(onResize) : null;
+    if (movesRowsBelow) height.stopAnimation(setDrawnHeight);
+    const drawing = movesRowsBelow ? height.addListener(({ value }) => setDrawnHeight(value)) : null;
     const animation = Animated.timing(height, { toValue: open ? furthest : 0,
       duration: reduceMotion === false ? listDisclosureMotion.duration : 0, useNativeDriver: false });
     animation.start(({ finished }) => {
@@ -106,25 +113,25 @@ export function ProcessDisclosureBody({ open, revision = open, instant = false, 
       settled();
     });
     return () => {
-      if (resizing !== null) height.removeListener(resizing);
+      if (drawing !== null) height.removeListener(drawing);
       animation.stop();
     };
-  }, [revision, open, contentHeight, bounded, furthest, height, reduceMotion, disclosure.moving, onResize]);
-  const laidOutOpen = useRef(open);
+  }, [revision, open, contentHeight, bounded, furthest, height, reduceMotion, disclosure.moving, movesRowsBelow]);
+  const laidOut = useRef({ open, drawnHeight });
   useLayoutEffect(() => {
-    if (laidOutOpen.current === open) return;
-    laidOutOpen.current = open;
-    if (!still) return;
-    if (!open) {
+    const { open: wasOpen, drawnHeight: before } = laidOut.current;
+    if (wasOpen === open && before === drawnHeight) return;
+    laidOut.current = { open, drawnHeight };
+    if (still && !open) {
       setUncovered(0);
       onClosedRef.current?.();
     }
-    onResize();
-  }, [open, still, onResize]);
+    onResizeRef.current?.();
+  }, [open, drawnHeight, still]);
   if (!open && !mounted) return null;
   const opacity = !shownWhole || !disclosure.moving ? undefined : contentHeight === 0 ? 0
-    : height.interpolate({ inputRange: [contentHeight - SUMMARY_TITLE_CLEARANCE, contentHeight], outputRange: [0, 1], extrapolate: 'clamp' });
-  return <Animated.View style={{ height: disclosure.moving ? height : undefined, overflow: 'hidden', opacity }}
+    : Math.min(1, Math.max(0, 1 - (contentHeight - drawnHeight) / SUMMARY_TITLE_CLEARANCE));
+  return <Animated.View style={{ height: !disclosure.moving ? undefined : movesRowsBelow ? drawnHeight : height, overflow: 'hidden', opacity }}
     onLayout={event => {
       const visible = event.nativeEvent.layout.height;
       if (bounded) setUncovered(visible);
