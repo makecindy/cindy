@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { configureUserDataDir, getUserDataDir } from '../../userDataPath.js';
+import { provisionDecoupledWorkspace } from '../../workspace-migration/service.js';
 import * as directories from '../../utils/pinnedDirectory.js';
 import { attachmentSummary, issueAttachmentRef, resolveAttachmentRefs } from '../teammateAttachmentRefs.js';
 
@@ -22,6 +23,49 @@ describe('teammate PDF attachments', () => {
   afterAll(async () => { await fs.rm(root, { recursive: true, force: true }); });
 
   const issue = (file: string) => issueAttachmentRef({ ...target, source: { kind: 'workspace', workingDir, path: file } });
+
+  it.each([false, true])('accepts only a recorded workspace link and target identity (linked profile: %s)', async linked => {
+    const previous = getUserDataDir();
+    const physicalOwner = path.join(root, 'owner-' + linked);
+    const owner = linked ? path.join(root, 'linked-owner') : physicalOwner;
+    const drive = path.join(root, 'custom-' + linked);
+    await fs.mkdir(path.join(physicalOwner, 'bots', target.teammateId), { recursive: true });
+    if (linked) await fs.symlink(physicalOwner, owner, process.platform === 'win32' ? 'junction' : 'dir');
+    await fs.mkdir(drive);
+    try {
+      configureUserDataDir(owner);
+      const workspace = await provisionDecoupledWorkspace(owner, target.teammateId, drive);
+      const physical = await fs.realpath(workspace);
+      await fs.mkdir(path.join(physical, 'nested'));
+      await fs.writeFile(path.join(physical, 'nested', 'report.pdf'), pdf);
+      const issueReport = (teammateId = target.teammateId) => issueAttachmentRef({
+        ...target, teammateId, source: { kind: 'workspace', workingDir: workspace, path: 'nested/report.pdf' },
+      });
+      const receipt = await issueReport();
+      if (!receipt.ok) throw new Error(receipt.errorCode);
+      const resolve = () => resolveAttachmentRefs({ ...target, refs: [receipt.ref] });
+      expect(await resolve()).toMatchObject({ ok: true, files: [{ bytes: pdf }] });
+      expect(await issueReport('other')).toMatchObject({ ok: false });
+      await fs.rename(physical, path.join(drive, 'previous'));
+      await fs.mkdir(path.join(physical, 'nested'), { recursive: true });
+      await fs.writeFile(path.join(physical, 'nested', 'report.pdf'), pdf);
+      expect(await issueReport()).toMatchObject({ ok: false });
+      expect(await resolve()).toMatchObject({ ok: false });
+    } finally {
+      configureUserDataDir(previous);
+    }
+  });
+
+  it('rejects a workspace link without a migration record', async () => {
+    const home = path.join(root, 'unmanaged', 'bots', target.teammateId);
+    await fs.mkdir(home, { recursive: true });
+    await fs.writeFile(path.join(workingDir, 'unmanaged.pdf'), pdf);
+    const workspace = path.join(home, 'workspace');
+    await fs.symlink(workingDir, workspace, process.platform === 'win32' ? 'junction' : 'dir');
+    expect(await issueAttachmentRef({
+      ...target, source: { kind: 'workspace', workingDir: workspace, path: 'unmanaged.pdf' },
+    })).toMatchObject({ ok: false });
+  });
 
   it('pins the approved logical workspace on issue and resolve', async () => {
     const previous = getUserDataDir();
