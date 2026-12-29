@@ -170,6 +170,9 @@ export function ModelCompactionSettings({
               }
               setDraft(pct);
             }}
+            onPointerUp={() => {
+              if (!policy.isCustomized && draft === policy.pct) commit(draft);
+            }}
             onValueCommit={(next: number[]) => {
               const pct = next[0];
               if (typeof pct === 'number') commit(pct);
