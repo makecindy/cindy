@@ -583,7 +583,7 @@ export function resolveHostRoutedPluginHarnessEfforts(
 
 const HOST_ROUTED_PLUGIN_AGENT_ORDER: readonly AgentKind[] = ['codex', 'pi', 'claude-code'];
 
-function stripHostRoutedModelPrefix(modelId: string, hostProviderId: string, isXai: boolean): string {
+export function stripHostRoutedModelPrefix(modelId: string, hostProviderId: string, isXai: boolean): string {
   const trimmed = modelId.trim();
   if (isXai) {
     if (trimmed.startsWith('xai/')) return trimmed.slice('xai/'.length);
