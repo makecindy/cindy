@@ -600,6 +600,18 @@ describe('extractStep', () => {
       expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([loginLabel]);
     },
   );
+
+  it('still splits a separate offscreen OTP form after bare Send when the current form has no contact field', () => {
+    const step = extractStep(snapshot([
+      node('0', 'AXWebArea', { url: 'https://example.test/contact', frame: [0, 60, 1200, 840] }),
+      node('0.1', 'AXTextArea', { title: 'Message', frame: [100, 200, 400, 120] }),
+      node('0.2', 'AXButton', { title: 'Send', frame: [100, 340, 100, 36] }),
+      node('0.3', 'AXTextField', { title: 'Verification code', frame: [100, 900, 300, 0] }),
+      node('0.4', 'AXButton', { title: 'Confirm', frame: [100, 900, 120, 0] }),
+    ]));
+    expect(step.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['Message']);
+    expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Send']);
+  });
 });
 
 describe('contentTypeFor', () => {

@@ -477,7 +477,7 @@ function isFormEndAction(control: ScreenControl): boolean {
 }
 
 function isContactField(control: ScreenControl): boolean {
-  return isOwnerField(control) &&
+  return isOwnerField(control) && !control.multiline &&
     (control.contentType === 'tel' || control.contentType === 'email' || control.contentType === 'username');
 }
 
@@ -501,11 +501,10 @@ function isInlineOtpSend(
   run: Array<Extract<InputHandoffControl, { kind: 'text' }>>,
 ): boolean {
   if (!isBareSendAction(controls[index]) || !run.length) return false;
-  const hasContact = run.some(isContactField);
-  if (run.some((field) => isOtpCodeField(field, hasContact))) return false;
+  if (!run.some(isContactField) || run.some((field) => isOtpCodeField(field, true))) return false;
   for (let i = index + 1; i < controls.length; i++) {
     const candidate = controls[i];
-    if (isOwnerField(candidate)) return isOtpCodeField(candidate, hasContact);
+    if (isOwnerField(candidate)) return isOtpCodeField(candidate, true);
     if (isFormEndAction(candidate)) return false;
   }
   return false;
