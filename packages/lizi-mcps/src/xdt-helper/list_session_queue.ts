@@ -121,10 +121,9 @@ export function registerListSessionQueueTool(
       if (normalized.remote && ctx && !callerSessionId && ctx.hostCaller?.kind !== "plugin") {
         return errorPayload("NO_SESSION_CONTEXT", "当前 MCP 调用没有绑定 session，无法跨电脑查询队列。");
       }
-      const result =
-        normalized.remote && callerSessionId
-          ? await deps.listSessionQueue(normalized.sessionId, callerSessionId)
-          : await deps.listSessionQueue(normalized.sessionId);
+      const result = callerSessionId
+        ? await deps.listSessionQueue(normalized.sessionId, callerSessionId)
+        : await deps.listSessionQueue(normalized.sessionId);
       if (!result.ok) {
         if (result.errorCode === "NOT_FOUND") {
           return errorPayload(

@@ -64,6 +64,8 @@ export interface PendingLocalAttachmentUpload {
   sourceId?: string;
   failed?: boolean;
   retryableFailure?: boolean;
+  hashPercent?: number;
+  stalled?: boolean;
   progress?: PendingLocalAttachmentUploadProgress;
   uploaded?: boolean;
 }
@@ -85,6 +87,7 @@ export interface MobileLocalAttachmentUploadDeps {
       signal?: AbortSignal;
       isAdopted?: () => boolean;
       timing?: AttachmentUploadTiming;
+      onPreparationProgress?: (hashedBytes?: number) => void;
       onProgress?: (loaded: number, total: number) => void;
       restartProgress?: () => (loaded: number, total: number) => void;
     },
@@ -138,6 +141,7 @@ export interface MobileLocalAttachmentUploadController {
 }
 
 const MAX_CONCURRENT_UPLOADS = 3;
+const FILE_PROGRESS_NOTICE_MS = 30_000;
 
 export function isCameraUnavailableOnSimulator(
   platformOs: string,
@@ -156,6 +160,8 @@ interface UploadTask {
   token: string | Promise<string | null>;
   state: 'queued' | 'running' | 'failed';
   retryableFailure?: boolean;
+  hashPercent?: number;
+  stalled?: boolean;
   progress?: PendingLocalAttachmentUploadProgress;
   uploaded?: boolean;
   discarded: boolean;
@@ -204,6 +210,8 @@ export function createMobileLocalAttachmentUploadController(
         sourceId: task.candidate.sourceId,
         failed: task.state === 'failed' || undefined,
         retryableFailure: task.state === 'failed' && task.retryableFailure ? true : undefined,
+        hashPercent: task.hashPercent,
+        stalled: task.stalled,
         progress: task.state === 'running' && task.progress ? { ...task.progress } : undefined,
         uploaded: task.state === 'running' && task.uploaded ? true : undefined,
       });
@@ -363,19 +371,45 @@ export function createMobileLocalAttachmentUploadController(
     let uploadedAttachment: RemoteSerializedAttachment | undefined;
     let uploadToken: string | null = null;
     let reportingProgress = false;
+    let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+    let lastActivity = performance.now();
+    const checkActivity = () => {
+      if (disposed || task.discarded || signal.aborted) return;
+      const remaining = FILE_PROGRESS_NOTICE_MS - (performance.now() - lastActivity);
+      if (remaining > 0) {
+        noticeTimer = setTimeout(checkActivity, remaining);
+        return;
+      }
+      task.stalled = true;
+      if (!task.claimed) notifyPending();
+    };
+    const markActivity = () => {
+      if (task.candidate.kind !== 'file' || disposed || task.discarded || signal.aborted) return false;
+      lastActivity = performance.now();
+      const resumed = task.stalled === true;
+      if (noticeTimer === undefined || resumed) noticeTimer = setTimeout(checkActivity, FILE_PROGRESS_NOTICE_MS);
+      task.stalled = undefined;
+      return resumed;
+    };
+    markActivity();
     let progressSegment = 0;
+    let highestLoaded = -1;
     const progressReporter = (segment: number) => (loaded: number, total: number) => {
       if (task.outboxProgress && segment === progressSegment) return task.outboxProgress.onProgress(loaded, total);
       if (segment !== progressSegment || !reportingProgress || disposed || task.discarded || signal.aborted) return;
       const next = { loaded: Math.min(loaded, total), total };
       const percent = pendingUploadProgressPercent(next);
-      if (percent === pendingUploadProgressPercent(task.progress)) return;
+      const advanced = percent !== null && next.loaded > highestLoaded;
+      if (advanced) highestLoaded = next.loaded;
+      const resumed = advanced && markActivity();
+      if (!resumed && percent === pendingUploadProgressPercent(task.progress)) return;
       task.progress = percent === null ? undefined : next;
       if (!task.claimed) notifyPending();
     };
     const restartProgress = () => {
       progressSegment += 1;
-      if (reportingProgress && task.progress) {
+      highestLoaded = -1;
+      if (reportingProgress && (markActivity() || task.progress)) {
         task.progress = undefined;
         if (!disposed && !task.discarded && !task.claimed) notifyPending();
       }
@@ -405,10 +439,22 @@ export function createMobileLocalAttachmentUploadController(
       }
       clearTimeout(timer);
       reportingProgress = true;
+      if (markActivity() && !task.claimed) notifyPending();
+      const onPreparationProgress = (hashedBytes?: number) => {
+        if (!reportingProgress || disposed || task.discarded || signal.aborted) return;
+        const percent = hashedBytes === undefined ? undefined : Math.floor(hashedBytes / size * 100);
+        if (!markActivity() && task.hashPercent === percent) return;
+        task.hashPercent = percent;
+        if (!task.claimed) notifyPending();
+      };
       const uploadPromise = deps.upload(
         { name: prepared.name, size, mimeType: prepared.mimeType || undefined, ...(source.sharedTaskId ? { sharedTaskId: source.sharedTaskId } : {}), ...(source.deviceId ? { deviceId: source.deviceId } : {}) },
         prepared.uri,
-        { token, signal, timing: task.timing, isAdopted: () => task.adopted === true, onProgress: progressReporter(progressSegment), restartProgress },
+        {
+          token, signal, timing: task.timing, isAdopted: () => task.adopted === true,
+          onProgress: progressReporter(progressSegment), restartProgress,
+          onPreparationProgress: source.kind === 'file' ? onPreparationProgress : undefined,
+        },
       );
       task.uploadPromise = uploadPromise;
       task.uploadToken = token;
@@ -423,7 +469,8 @@ export function createMobileLocalAttachmentUploadController(
       }
       armTimeout();
       task.uploaded = true;
-      if (!disposed && !task.discarded && !task.claimed && pendingUploadProgressPercent(task.progress) !== 100) notifyPending();
+      const resumed = markActivity();
+      if (!disposed && !task.discarded && !task.claimed && (resumed || pendingUploadProgressPercent(task.progress) !== 100)) notifyPending();
       if (task.handoff) await task.handoff.promise;
       if (task.adopted) {
         uploadedAttachment = undefined;
@@ -452,6 +499,7 @@ export function createMobileLocalAttachmentUploadController(
         }
       }
     } catch (err) {
+      clearTimeout(noticeTimer);
       reportingProgress = false;
       task.progress = undefined;
       if (!task.adopted && uploadedAttachment) deps.discard(uploadedAttachment, uploadToken);
@@ -467,6 +515,9 @@ export function createMobileLocalAttachmentUploadController(
       reportingProgress = false;
       task.progress = undefined;
       task.uploaded = false;
+      task.hashPercent = undefined;
+      task.stalled = undefined;
+      clearTimeout(noticeTimer);
       clearTimeout(timer);
       signal.removeEventListener('abort', onAbort);
       if (task.handoff) await task.handoff.promise;
