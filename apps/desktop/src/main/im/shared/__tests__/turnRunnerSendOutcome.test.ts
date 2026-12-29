@@ -2959,23 +2959,44 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     }
   });
 
-  it.each(['pending', 'enabled', 'restored'])('blocks a Feishu member send when Pi Plan changes during preparation (%s)', async phase => {
+  it.each([
+    'pending', 'enabled', 'restored', 'auto', 'tracked', 'conditional', 'plan', 'settled', 'answer',
+  ])('invalidates Feishu member access on Pi mode changes (%s)', async phase => {
     const ended = deferred<void>();
+    const terminal = deferred<void>();
     const update = deferred<void>();
+    const answerDone = deferred<void>();
+    const duringPreparation = ['pending', 'enabled', 'restored'].includes(phase);
+    const abort = vi.fn(async () => {});
+    const change = vi.fn(async () => {});
+    let revoke = () => {};
     let enabled = false;
     const handle = {
       id: 'pi', agentKind: 'pi', model: 'm',
       setPlanMode: vi.fn(async (next: boolean) => { await update.promise; enabled = next; }),
       getPlanMode: () => enabled, getExecutionPlanMode: () => enabled,
       send: vi.fn(async () => {}), isTurnRunning: () => false, setInteractionResolver() {},
-      close: async () => { ended.resolve(); },
-      async *events() { await ended.promise; yield* [] as AgentEvent[]; },
+      abort, setPermissionMode: change,
+      close: async () => { terminal.resolve(); answerDone.resolve(); ended.resolve(); },
+      async *events() {
+        await terminal.promise;
+        yield { type: 'done', data: {}, source: 'pi' } as AgentEvent;
+        if (phase === 'answer') {
+          await answerDone.promise;
+          yield { type: 'done', data: { status: 'cancelled' }, source: 'pi' } as AgentEvent;
+        }
+        await ended.promise;
+      },
     } as unknown as AgentSessionHandle;
     const session = new Session({ id: 'feishu-session', agentKind: 'pi', workDir: '/repo',
       handle, permissionMode: 'bypassPermissions', turnStallMs: 0,
       logger: { ...mocks.logger, trace() {}, fatal() {}, child() { return this; } },
-      capabilities: { planMode: { supported: true } } as Capabilities,
+      capabilities: {
+        planMode: { supported: true }, setPermissionModeMidSession: { supported: true },
+        permissionModes: [{ id: 'auto' }, { id: 'bypassPermissions' }],
+      } as unknown as Capabilities,
     });
+    const send = vi.spyOn(session, 'send');
     mocks.getMaker.mockReturnValue(createMakerHarness(session));
     const stop = vi.fn();
     const localRunner = createTurnRunner(fakeAdapter, { ...fakeRepo, peekSessionById: mocks.findActiveSession }, fakeCards, {
@@ -2991,9 +3012,10 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
           channel: 'feishu', chatKind: 'group', chatId: 'oc_demo', respondent: 'ou_ben', botId: 'cli_test_bot',
           laneUserId: 'g/oc_demo', threadId: '', triggerMessageId: 'om_input',
           im: mocks.feishuIm as never, requesterIsOwner: false, companion: false,
-          memberFullAccess: { current: () => true, watch: () => stop },
+          memberFullAccess: { current: () => true, watch: cb => { revoke = cb; return stop; } },
         },
         beforeProviderStart: async () => {
+          if (!duringPreparation) return;
           pending = session.setPlanMode(true);
           if (phase === 'pending') return;
           update.resolve();
@@ -3001,12 +3023,63 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
           if (phase === 'restored') await session.setPlanMode(false);
         },
       });
+      if (!duringPreparation) {
+        expect(result.kind).toBe('accepted');
+        if (result.kind !== 'accepted') return;
+        const { readChannelToolScope } = await import('../channelToolScope');
+        const read = () => readChannelToolScope({ sessionId: session.id, sessionInstanceId: session.instanceId });
+        expect(read()?.requesterIsOwner).toBe(false);
+        const original = session.permissionModeState;
+        expect(await session.setPermissionModeIfUnchanged({ ...original, generation: -1 }, 'auto')).toBe(false);
+        expect(abort).not.toHaveBeenCalled();
+        if (phase === 'answer') {
+          const { withTelegramQuestionPolicy } = await import('../../../maker-ipc/telegramQuestionReply');
+          const origin = send.mock.calls[0]![1]?.origin;
+          const previousRevoke = revoke;
+          terminal.resolve();
+          await result.terminal;
+          expect(stop).toHaveBeenCalledOnce();
+          const answer = await withTelegramQuestionPolicy(origin, session, options => session.send('answer', options));
+          expect(answer.accepted).toBe(true);
+          previousRevoke();
+          expect(abort).not.toHaveBeenCalled();
+          await session.setPermissionMode('auto');
+          expect(abort).toHaveBeenCalledOnce();
+          answerDone.resolve();
+          await vi.waitFor(() => expect(stop).toHaveBeenCalledTimes(2));
+          return;
+        }
+        if (phase !== 'settled') {
+          if (phase === 'plan') {
+            update.resolve();
+            await session.setPlanMode(true);
+          } else if (phase === 'conditional') {
+            expect(await session.setPermissionModeIfUnchanged(original, 'auto')).toBe(true);
+          } else if (phase === 'tracked') await session.setPermissionModeTracked('auto');
+          else await session.setPermissionMode('auto');
+          expect(abort).toHaveBeenCalledOnce();
+          if (phase !== 'plan') expect(abort.mock.invocationCallOrder[0]).toBeLessThan(change.mock.invocationCallOrder[0]!);
+          expect(read).toThrow('FEISHU_MEMBER_ACCESS_CHANGED');
+          revoke();
+          expect(abort).toHaveBeenCalledOnce();
+        }
+        terminal.resolve();
+        await result.terminal;
+        expect(stop).toHaveBeenCalledOnce();
+        expect(read()).toBeNull();
+        await session.setPermissionMode('bypassPermissions');
+        revoke();
+        expect(abort).toHaveBeenCalledTimes(phase === 'settled' ? 0 : 1);
+        return;
+      }
       expect(handle.setPlanMode).toHaveBeenCalledWith(true);
       expect(session.stablePlanModeState?.enabled).toBe(phase === 'pending' ? undefined : phase === 'enabled');
       expect(handle.send).not.toHaveBeenCalled();
       expect(result.kind).toBe('rejected');
       expect(stop).toHaveBeenCalledOnce();
     } finally {
+      terminal.resolve();
+      answerDone.resolve();
       update.resolve();
       await pending;
       await localRunner.disposeAllSessions();
@@ -3018,6 +3091,8 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     ['g/oc_demo', 'ou_alex', 'full'],
     ['g/oc_demo/omt_topic', 'ou_ben', 'full'],
     ['g/oc_demo', 'ou_alex', 'revoke'],
+    ['g/oc_demo', 'ou_alex', 'recycle'],
+    ['g/oc_demo', 'ou_alex', 'recycle-lower'],
     ['g/oc_demo/omt_topic', 'ou_ben', 'retry'],
     ['g/oc_demo', 'ou_alex', 'off'],
     ['g/oc_demo', 'ou_ben', 'lower'],
@@ -3040,7 +3115,17 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     }
     Object.defineProperty(h.session, 'stablePermissionModeState', { get: () => ({ ...runtime }) });
     h.session.getTurnGeneration = () => 1;
-    mocks.getMaker.mockReturnValue(createMakerHarness(h.session));
+    const recycle = scenario.startsWith('recycle');
+    const previous = createSessionHarness(async () => ({ accepted: true }));
+    Object.defineProperty(previous.session, 'stablePermissionModeState', { value: { mode: 'bypassPermissions', generation: 0 } });
+    Object.defineProperty(previous.session, 'stablePlanModeState', { value: { enabled: false, generation: 0 } });
+    const maker = createMakerHarness(recycle ? previous.session : h.session);
+    if (recycle) maker.recyclePiRuntimeIfResourcesDrifted.mockImplementationOnce(async () => {
+      if (scenario === 'recycle-lower') runtime.mode = 'ask';
+      maker.getSession.mockReturnValue(h.session);
+      return true;
+    });
+    mocks.getMaker.mockReturnValue(maker);
     if (scenario === 'downgraded-at-acceptance') {
       mocks.persistUserMessage.mockImplementationOnce(async () => {
         runtime.mode = 'auto';
@@ -3053,6 +3138,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     const peekSessionById = async () => ({ ...(await mocks.findActiveSession()), permissionMode: runtime.mode });
     const localRunner = createTurnRunner(fakeAdapter, { ...fakeRepo, peekSessionById }, fakeCards, {
       personalGuests: { queueLimit: 5 },
+      ...(recycle ? { acquirePendingAgentSwitch: async () => vi.fn() } : {}),
       ...(scenario === 'retry' ? { canSwitchAccount: async () => true, prepareUnhealthySession: async () => {} } : {}),
     });
     try {
@@ -3071,6 +3157,11 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
         },
       });
       const options = h.send.mock.calls[0]?.[1];
+      if (recycle) {
+        expect(maker.recyclePiRuntimeIfResourcesDrifted).toHaveBeenCalledWith(previous.session);
+        expect(previous.send).not.toHaveBeenCalled();
+        expect(previous.acquireTurnLease).not.toHaveBeenCalled();
+      }
       expect(options?.executionActor).toEqual({ version: 1, kind: 'guest', surface: 'im-bot' });
       if (scenario === 'stale' || scenario === 'downgraded-at-acceptance' || scenario === 'plan-pending-at-acceptance') {
         expect(result.kind).toBe('rejected');
@@ -3078,7 +3169,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
         return;
       }
       expect(result.kind).toBe('accepted');
-      if (['lower', 'off', 'plan-pending', 'plan-enabled', 'plan-armed'].includes(scenario)) {
+      if (['lower', 'recycle-lower', 'off', 'plan-pending', 'plan-enabled', 'plan-armed'].includes(scenario)) {
         expect(options?.turnPermissionPolicy?.autoReviewContext?.requesterAuthority).toBe('guest');
         expect(watch).not.toHaveBeenCalled();
       } else {
@@ -3099,6 +3190,8 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
             expect(retry?.turnPermissionPolicy).toBeUndefined();
             expect(isGuestChannelQuestionOrigin(retry?.origin)).toBe(true);
             expect(watch).toHaveBeenCalledTimes(2);
+            watch.mock.calls[0]![0]();
+            expect(h.session.abort).not.toHaveBeenCalled();
           } finally { vi.useRealTimers(); }
         }
         if (scenario === 'revoke') {

@@ -2112,7 +2112,7 @@ export function createTurnRunner(
     };
     const permission = session.stablePermissionModeState;
     const planGeneration = nonPlanGeneration();
-    if (!permission || planGeneration === undefined) return;
+    if (permission?.mode !== 'bypassPermissions' || planGeneration === undefined) return;
     const row = await repo.peekSessionById(item.rowId);
     if (!row || row.permissionMode !== permission.mode) return;
     if (!access.current()) throw new Error('FEISHU_MEMBER_ACCESS_CHANGED');
@@ -2121,29 +2121,49 @@ export function createTurnRunner(
       memberFullAccess: true, taskPermissionMode: permission.mode,
     });
     if (decision.attachTurnPolicy || decision.permissionModeCap) return;
+    let revoked = false;
+    const taskCurrent = () => {
+      const live = session.stablePermissionModeState;
+      return !revoked && state.makerSession === session && live?.mode === permission.mode &&
+        live.generation === permission.generation && nonPlanGeneration() === planGeneration;
+    };
+    const current = () => taskCurrent() && access.current();
     const assertCurrent = () => {
       scope.assertCurrent?.();
-      if (state.makerSession !== session || nonPlanGeneration() !== planGeneration ||
-          session.stablePermissionModeState?.generation !== permission.generation ||
-          !access.current()) throw new Error('IM group permissions changed before dispatch');
+      if (!current()) throw new Error('IM group permissions changed before dispatch');
     };
     return {
+      taskCurrent,
       assertCurrent,
-      hardDeny: () => !access.current() || decision.hardDenyDestructive,
+      hardDeny: () => !current() || decision.hardDenyDestructive,
       reserve() {
         assertCurrent();
         const generation = session.getTurnGeneration();
-        const release = session.acquireTurnLease();
-        const stop = access.watch(() => {
-          if (session.getTurnGeneration() !== generation) return;
+        let released = false;
+        const revoke = () => {
+          if (released || revoked || session.getTurnGeneration() !== generation) return;
+          revoked = true;
           if (state.queue[0] === item.turn) {
             item.turn.stopRequested = true;
             item.turn.terminalKind = 'aborted';
             item.turn.permissionWait?.abort();
           }
           void session.abort().catch(() => log.warn('Member turn abort failed'));
-        });
-        return () => { stop(); release(); };
+        };
+        const release = session.acquireTurnLease(revoke);
+        let stop: (() => void) | undefined;
+        const cleanup = () => {
+          if (released) return;
+          released = true;
+          try { stop?.(); } finally { release(); }
+        };
+        try {
+          stop = access.watch(revoke);
+          return cleanup;
+        } catch (error) {
+          cleanup();
+          throw error;
+        }
       },
     };
   }
@@ -2435,10 +2455,6 @@ export function createTurnRunner(
           )
         : withPlanReconcile;
 
-      const memberAccess = await resolveMemberAccess(state, userId, item);
-      const effectiveTurnPolicy = memberAccess ? undefined : await resolveEffectiveTurnPolicy(item);
-
-
       if (item.turn.terminalKind === 'aborted') {
         const index = state.queue.indexOf(item.turn);
         if (index >= 0) state.queue.splice(index, 1);
@@ -2495,6 +2511,8 @@ export function createTurnRunner(
         }
         log.info('im send: restarted task without the account memory index before dispatch');
       }
+      const memberAccess = await resolveMemberAccess(state, userId, item);
+      const effectiveTurnPolicy = memberAccess ? undefined : await resolveEffectiveTurnPolicy(item);
       const turnTerminalNow = (): 'done' | 'aborted' | 'error' => item.turn.terminalKind;
       if (turnTerminalNow() === 'aborted') {
         const index = state.queue.indexOf(item.turn);
@@ -2578,6 +2596,7 @@ export function createTurnRunner(
               sessionId: rowId,
               sessionInstanceId: state.makerSession.instanceId,
               scope: item.channelToolScope,
+              memberTaskCurrent: memberAccess?.taskCurrent,
             });
           }
           const questionPresentation = item.turn.questionRespondentId ? {
@@ -5792,6 +5811,7 @@ export function createTurnRunner(
               sessionId: rowId,
               sessionInstanceId: state.makerSession.instanceId,
               scope: item.channelToolScope,
+              memberTaskCurrent: memberAccess?.taskCurrent,
             });
           }
           const retryLiveRequesterIsOwner = resolveLiveTurnRequesterIsOwner(item);
