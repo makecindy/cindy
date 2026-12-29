@@ -14,6 +14,19 @@ import {
   type StoredRemoteWorkerCompanion,
 } from '../orcaRemoteCompanionStore.js';
 
+const loggerWarn = vi.hoisted(() => vi.fn());
+
+vi.mock('../../logger.js', () => ({
+  createLogger: () => ({
+    trace: vi.fn(),
+    debug: vi.fn(),
+    info: vi.fn(),
+    warn: loggerWarn,
+    error: vi.fn(),
+    fatal: vi.fn(),
+  }),
+}));
+
 const FILE_NAME = 'orca-remote-companions.v1.json';
 
 function makeCompanion(index: number, overrides: Partial<StoredRemoteWorkerCompanion> = {}): StoredRemoteWorkerCompanion {
@@ -57,10 +70,12 @@ describe('orcaRemoteCompanionStore', () => {
     configureUserDataDir(tempRoot);
     appSessionState.commitVolatileAppSession('cloud', 'owner-a', true);
     clearRemoteWorkerCompanionCacheForTests();
+    loggerWarn.mockReset();
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.useRealTimers();
     clearRemoteWorkerCompanionCacheForTests();
     configureUserDataDir(prevUserDataDir);
     appSessionState.commitVolatileAppSession('local', null, true);
@@ -308,5 +323,124 @@ describe('orcaRemoteCompanionStore', () => {
     expect(fs.readFileSync(fileB, 'utf8')).toBe(rawB);
     expect(listTmpFiles(path.dirname(fileB))).toEqual([]);
     expect(readRemoteWorkerCompanion('shared-proxy')).toEqual(compB1);
+  });
+
+  it('throttles repeated unreadable-store warnings while still retrying every read', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+    const filePath = appSessionState.ownerScopedUserDataPath(FILE_NAME);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, '{not-json', 'utf8');
+    const readSpy = vi.spyOn(fs, 'readFileSync');
+
+    for (let i = 0; i < 20; i += 1) {
+      expect(readRemoteWorkerCompanion('proxy-1')).toBeUndefined();
+    }
+    expect(readSpy).toHaveBeenCalledTimes(20);
+    expect(loggerWarn).toHaveBeenCalledTimes(1);
+    expect(loggerWarn).toHaveBeenLastCalledWith('remote worker companion store is unreadable', { code: 'INVALID_JSON' });
+
+    vi.advanceTimersByTime(29_999);
+    expect(readRemoteWorkerCompanion('proxy-1')).toBeUndefined();
+    expect(loggerWarn).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(1);
+    expect(readRemoteWorkerCompanion('proxy-1')).toBeUndefined();
+    expect(loggerWarn).toHaveBeenCalledTimes(2);
+  });
+
+  it('clears read throttling after a successful re-read', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+    const filePath = appSessionState.ownerScopedUserDataPath(FILE_NAME);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, '{not-json', 'utf8');
+
+    expect(readRemoteWorkerCompanion('proxy-1')).toBeUndefined();
+    expect(loggerWarn).toHaveBeenCalledTimes(1);
+
+    writeV1File(filePath, { 'proxy-1': makeCompanion(1) });
+    expect(readRemoteWorkerCompanion('proxy-1')).toEqual(makeCompanion(1));
+
+    const releaseBoundary = appSessionState.beginAppSessionBoundary();
+    releaseBoundary();
+    fs.writeFileSync(filePath, JSON.stringify({ version: 2, entries: {} }), 'utf8');
+    expect(readRemoteWorkerCompanion('proxy-1')).toBeUndefined();
+    expect(loggerWarn).toHaveBeenCalledTimes(2);
+    expect(loggerWarn).toHaveBeenLastCalledWith('remote worker companion store is unreadable', { code: 'UNSUPPORTED_VERSION' });
+  });
+
+  it('tracks separate warning phases and logs only whitelisted error codes', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+    const filePath = appSessionState.ownerScopedUserDataPath(FILE_NAME);
+    writeV1File(filePath, { 'proxy-1': makeCompanion(1) });
+    const origReadFileSync = fs.readFileSync.bind(fs);
+
+    let thrown: unknown = Object.assign(new Error('io failure'), { code: 'EIO' });
+    const readSpy = vi.spyOn(fs, 'readFileSync').mockImplementation(((target: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+      if (target === filePath) throw thrown;
+      return (origReadFileSync as (...args: unknown[]) => unknown)(target, ...rest);
+    }) as typeof fs.readFileSync);
+
+    expect(readRemoteWorkerCompanion('proxy-1')).toBeUndefined();
+    expect(loggerWarn).toHaveBeenCalledTimes(1);
+    expect(loggerWarn).toHaveBeenLastCalledWith('failed to read remote worker companion store', { code: 'EIO' });
+
+    readSpy.mockRestore();
+    fs.writeFileSync(filePath, '{not-json', 'utf8');
+    expect(readRemoteWorkerCompanion('proxy-1')).toBeUndefined();
+    expect(loggerWarn).toHaveBeenCalledTimes(2);
+    expect(loggerWarn).toHaveBeenLastCalledWith('remote worker companion store is unreadable', { code: 'INVALID_JSON' });
+
+    vi.advanceTimersByTime(30_000);
+    thrown = Object.assign(new Error('nonstandard failure'), { code: 'CUSTOM_FAILURE' });
+    const readSpy2 = vi.spyOn(fs, 'readFileSync').mockImplementation(((target: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+      if (target === filePath) throw thrown;
+      return (origReadFileSync as (...args: unknown[]) => unknown)(target, ...rest);
+    }) as typeof fs.readFileSync);
+    expect(readRemoteWorkerCompanion('proxy-1')).toBeUndefined();
+    expect(loggerWarn).toHaveBeenCalledTimes(3);
+    expect(loggerWarn).toHaveBeenLastCalledWith('failed to read remote worker companion store', { code: 'UNKNOWN' });
+    readSpy2.mockRestore();
+  });
+
+  it('keeps results unchanged when reading the error code throws', () => {
+    const filePath = appSessionState.ownerScopedUserDataPath(FILE_NAME);
+    writeV1File(filePath, { 'proxy-1': makeCompanion(1) });
+    const errorWithThrowingCode = new Error('broken error');
+    Object.defineProperty(errorWithThrowingCode, 'code', {
+      get() {
+        throw new Error('code lookup failed');
+      },
+    });
+    vi.spyOn(fs, 'readFileSync').mockImplementationOnce(((target: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+      throw errorWithThrowingCode;
+    }) as typeof fs.readFileSync);
+
+    expect(readRemoteWorkerCompanion('proxy-1')).toBeUndefined();
+    expect(loggerWarn).toHaveBeenCalledTimes(1);
+    expect(loggerWarn).toHaveBeenLastCalledWith('failed to read remote worker companion store', { code: 'UNKNOWN' });
+  });
+
+  it('does not propagate errors thrown while writing warnings', () => {
+    const filePath = appSessionState.ownerScopedUserDataPath(FILE_NAME);
+    writeV1File(filePath, { 'proxy-1': makeCompanion(1) });
+    loggerWarn.mockImplementation(() => {
+      throw new Error('warn failed');
+    });
+
+    fs.writeFileSync(filePath, '{not-json', 'utf8');
+    expect(readRemoteWorkerCompanion('proxy-1')).toBeUndefined();
+    expect(() => saveRemoteWorkerCompanion('proxy-501', makeCompanion(501))).not.toThrow();
+    expect(fs.readFileSync(filePath, 'utf8')).toBe('{not-json');
+
+    const raw = writeV1File(filePath, { 'proxy-1': makeCompanion(1) });
+    vi.spyOn(fs, 'writeFileSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('no space left'), { code: 'ENOSPC' });
+    });
+    expect(() => saveRemoteWorkerCompanion('proxy-502', makeCompanion(502))).not.toThrow();
+    expect(fs.readFileSync(filePath, 'utf8')).toBe(raw);
+    expect(readRemoteWorkerCompanion('proxy-1')).toEqual(makeCompanion(1));
   });
 });

@@ -22,6 +22,8 @@ vi.mock('../../appCapabilities.js', () => ({
 }));
 vi.mock('../../appSessionState.js', () => ({
   isAppSessionBoundaryPending: () => io.boundaryPending,
+  onAppSessionInvalidated: () => () => {},
+  onAppSessionCommitted: () => () => {},
 }));
 vi.mock('../../device-link/ipc.js', () => ({
   handleListDevices: io.handleListDevices,

@@ -32,13 +32,15 @@ interface FileIdentity {
 
 const FILE_NAME = 'orca-remote-companions.v1.json';
 const MAX_ENTRIES = 500;
-const CONTROLLED_CODE_RE = /^[A-Z][A-Z0-9_]{1,31}$/;
+const WARN_THROTTLE_MS = 30_000;
+const SAFE_ERROR_CODES = new Set(['EIO', 'EACCES', 'EPERM', 'EBUSY', 'ENOSPC', 'EMFILE']);
 
 const log = createLogger('orcaRemoteCompanionStore');
 
 let diskCache: DiskCacheEntry | null = null;
 let unbackedCache: UnbackedCacheEntry | null = null;
 let invalidationEpoch = 0;
+const lastWarnAt = new Map<string, number>();
 
 function invalidateCaches(): void {
   invalidationEpoch += 1;
@@ -86,9 +88,35 @@ function isTargetStillCurrent(expectedScope: string, expectedPath: string, expec
   return resolveScopeKey() === expectedScope && resolveStorePath() === expectedPath;
 }
 
-function failureCode(error: unknown, fallback = 'UNKNOWN'): string {
-  const code = (error as NodeJS.ErrnoException | null)?.code;
-  return typeof code === 'string' && CONTROLLED_CODE_RE.test(code) ? code : fallback;
+function readErrorCode(error: unknown): unknown {
+  try {
+    return (error as NodeJS.ErrnoException | null | undefined)?.code;
+  } catch {
+    return undefined;
+  }
+}
+
+function failureCode(error: unknown): string {
+  const code = readErrorCode(error);
+  return typeof code === 'string' && SAFE_ERROR_CODES.has(code) ? code : 'UNKNOWN';
+}
+
+function warnOperationFailure(operation: string, phase: string, message: string, code: string): void {
+  const key = `${operation}:${phase}`;
+  const now = Date.now();
+  const last = lastWarnAt.get(key);
+  if (last !== undefined && now - last < WARN_THROTTLE_MS) return;
+  try {
+    log.warn(message, { code });
+    lastWarnAt.set(key, now);
+  } catch {
+  }
+}
+
+function clearWarnThrottle(operation: string): void {
+  for (const key of lastWarnAt.keys()) {
+    if (key.startsWith(`${operation}:`)) lastWarnAt.delete(key);
+  }
 }
 
 function parseEntry(raw: unknown): StoredRemoteWorkerCompanion | null {
@@ -140,19 +168,22 @@ function readDiskSnapshot(
   try {
     raw = fs.readFileSync(filePath, 'utf8');
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException | null)?.code;
+    const code = readErrorCode(error);
     if (code === 'ENOENT') {
-      return isTargetStillCurrent(expectedScope, filePath, expectedEpoch) ? new Map() : null;
+      if (!isTargetStillCurrent(expectedScope, filePath, expectedEpoch)) return null;
+      clearWarnThrottle('read');
+      return new Map();
     }
-    log.warn('failed to read remote worker companion store', { code: failureCode(error, 'READ_FAILED') });
+    warnOperationFailure('read', 'read', 'failed to read remote worker companion store', failureCode(error));
     return null;
   }
   const parsed = parseStoreFile(raw);
   if (!parsed.ok) {
-    log.warn('remote worker companion store is unreadable', { code: parsed.code });
+    warnOperationFailure('read', 'parse', 'remote worker companion store is unreadable', parsed.code);
     return null;
   }
   if (!isTargetStillCurrent(expectedScope, filePath, expectedEpoch)) return null;
+  clearWarnThrottle('read');
   return parsed.map;
 }
 
@@ -206,7 +237,7 @@ function flushScopeMap(
     committed = true;
     return true;
   } catch (error) {
-    log.warn('failed to persist remote worker companion store', { code: failureCode(error, 'WRITE_FAILED') });
+    warnOperationFailure('persist', 'write', 'failed to persist remote worker companion store', failureCode(error));
     return false;
   } finally {
     if (ownedTmp && !committed) {
@@ -278,7 +309,7 @@ export function saveRemoteWorkerCompanion(
   if (!scope) {
     diskCache = null;
     unbackedCache = null;
-    log.warn('skipped remote worker companion save without owner scope', { code: 'OWNER_SCOPE_UNAVAILABLE' });
+    warnOperationFailure('save', 'scope', 'skipped remote worker companion save without owner scope', 'OWNER_SCOPE_UNAVAILABLE');
     return;
   }
   const filePath = resolveStorePath();
@@ -313,7 +344,7 @@ export function removeRemoteWorkerCompanion(proxySessionId: string): void {
   if (!scope) {
     diskCache = null;
     unbackedCache = null;
-    log.warn('skipped remote worker companion remove without owner scope', { code: 'OWNER_SCOPE_UNAVAILABLE' });
+    warnOperationFailure('remove', 'scope', 'skipped remote worker companion remove without owner scope', 'OWNER_SCOPE_UNAVAILABLE');
     return;
   }
   const filePath = resolveStorePath();
@@ -347,4 +378,5 @@ export function removeRemoteWorkerCompanion(proxySessionId: string): void {
 export function clearRemoteWorkerCompanionCacheForTests(): void {
   diskCache = null;
   unbackedCache = null;
+  lastWarnAt.clear();
 }

@@ -28,6 +28,7 @@ vi.mock('../../appSessionState', () => ({
   getDataOwnerLifetime: () => 0,
   getActiveAppSession: () => ({ dataOwnerId: ownerKey, generation: ownerGeneration }),
   onAppSessionInvalidated: () => () => {},
+  onAppSessionCommitted: () => () => {},
   activeOwnerScopeKey: (): string => `cloud:${ownerKey}:${ownerGeneration}`,
   isAppSessionBoundaryPending: (): boolean => false,
   ownerScopedUserDataPath: (...parts: string[]): string =>
