@@ -98,7 +98,7 @@ sources:
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
 verified: 2026-12-29
-verifiedRevision: d1b63129078f9484a694bcddd123fbc63066ed05
+verifiedRevision: 1d59aaba379a69ebd97490c73bb1b77ca0e2c390
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -143,6 +143,8 @@ With automatic cleanup enabled, an idle worktree used by one session may hiberna
 **Done** archives ordinary sessions. Open an archived session and send a message to resume it. Cindy tries to restore the workspace first. If Cindy can’t verify its status yet, follow the recovery prompt and retry.
 
 If Cindy can’t restore a removed local worktree, you can keep chatting in the same Claude Code, Codex, or Pi session. When you next send a message, the desktop app shows **Read-only project**. You can ask Cindy to inspect the current files in the main project folder, including uncommitted changes. Changes lost with the old worktree aren’t recovered.
+
+While a shared task is in **Read-only project** mode, only the task owner can ask Cindy to read the main folder or create a new worktree. For guests, Cindy reads project files from the Git commit pinned when the conversation resumed.
 
 Choose **Got it** to dismiss the notice and keep asking questions. Cindy requests a new worktree when you need to edit, build, or test. You can also choose **Create new worktree now**. The new worktree starts at the Git commit checked out in the main folder when the conversation resumed. It doesn’t include uncommitted changes from that folder. If creation fails, you can still read the project and retry from the notice.
 

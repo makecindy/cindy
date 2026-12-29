@@ -98,7 +98,7 @@ sources:
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
 verified: 2026-12-29
-verifiedRevision: d1b63129078f9484a694bcddd123fbc63066ed05
+verifiedRevision: 1d59aaba379a69ebd97490c73bb1b77ca0e2c390
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -143,6 +143,8 @@ verifiedRevision: d1b63129078f9484a694bcddd123fbc63066ed05
 普通任务点 **完成** 后会归档。要继续时，打开历史任务，直接发送新消息。Cindy 会先尝试恢复任务和工作区。如果暂时无法确认工作区状态，请按提示处理后重试。
 
 如果本机托管的 worktree 已清理且无法恢复，使用 Claude Code、Codex 或 Pi 的任务仍能继续。下一次发送消息时，桌面端会显示 **项目只读**。你可以让 Cindy 查看项目主目录里的当前文件，包括未提交的修改。已清理的 worktree 中没有保留下来的改动无法找回。
+
+共享任务处于 **项目只读** 状态时，只有任务所有者可以让 Cindy 查看主目录里的当前文件或创建新 worktree。访客提问时，Cindy 只能从恢复对话时固定的 Git 提交中读取项目文件。
 
 点 **我知道了** 可以收起提示，继续提问。需要编辑、编译或测试时，Cindy 会按需申请创建独立副本。你也可以点 **立即创建新 worktree**。新副本使用恢复对话时主目录所处的 Git 提交，不会带入主目录里未提交的修改。创建失败后仍可只读查看项目，并从提示条重试。
 
