@@ -2756,6 +2756,10 @@ describe('createContextOverflowRollover', () => {
     '413 {"error":{"type":"request_too_large"}}',
     '413 length limit exceeded',
     '413 Upstream rejected this request as too large.',
+    'Upstream rejected this request as too large.',
+    'Request body too large',
+    'Payload Too Large',
+    'request body too large: 73166403 bytes exceeds proxy limit of 33554432 bytes',
   ])('keeps the failed request in a cold Pi handoff only for a fresh input after %s', async sdkError => {
     const deps = makeDeps([
       msg('user', 'Compare the remaining diagrams', 'failed'),
@@ -2943,6 +2947,7 @@ describe('createContextOverflowRollover', () => {
   });
 
   it.each([
+    { sdkError: 'upload failed: Payload Too Large' }, { sdkError: '429 Request body too large' },
     { sdkError: '413' }, { sdkError: 'upload failed: HTTP 413 request_too_large' },
     { sdkError: 'HTTP 413 file upload failed' }, { sdkError: '400 invalid_request_error' },
     { sdkError: '429 request_too_large' }, { message: 'HTTP 413 request_too_large' },
@@ -3064,11 +3069,15 @@ describe('createContextOverflowRollover', () => {
     expect(deps.onRebuilt).not.toHaveBeenCalled();
   });
 
-  it('excludes a newly queued companion message from handoff when preparing a Pi 413 recovery', async () => {
+  it.each([
+    'HTTP 413 request_too_large: request body exceeds 33554432 bytes',
+    'Upstream rejected this request as too large.',
+    'request body too large: >73166403 bytes exceeds proxy limit of 33554432 bytes',
+  ])('excludes a newly queued companion message from handoff when preparing a Pi 413 recovery: %s', async sdkError => {
     const source = [
       msg('user', 'Compare screenshots', 'u1'),
       { ...msg('tool_result', { content: [{ type: 'text', text: 'First screenshot read' }, { type: 'image', data: 'IMG_BYTES_1' }] }, 'tr1'), toolUseId: 'read-1' },
-      msg('error', { sdkError: 'HTTP 413 request_too_large: request body exceeds 33554432 bytes' }, 'e1'),
+      msg('error', { sdkError }, 'e1'),
       msg('user', 'Continue with summary', 'queued-1'),
     ];
     const deps = makeDeps(source, 'pi');
