@@ -2114,7 +2114,7 @@ describe('computer mcp integration', () => {
       }), {
         assertCurrent() {},
         async execute(operation) {
-          const { name, args } = operation as { name: 'drag' | 'click' | 'get_window_state' | 'list_windows'; args: Record<string, unknown> };
+          const { name, args } = operation as { name: 'drag' | 'click' | 'hotkey' | 'get_window_state' | 'list_windows'; args: Record<string, unknown> };
           if (name === 'get_window_state') {
             encodeComputerRpcError(Object.assign(new Error('private window detail'), { code: 'window_id_not_found' }));
           }
@@ -2173,6 +2173,21 @@ describe('computer mcp integration', () => {
         });
         expect(replies.join('')).not.toMatch(/private detail|private window detail|SIGUSR1/);
         expect(mcpCallToolMock).not.toHaveBeenCalled();
+        mcpCallToolMock.mockResolvedValue({
+          isError: true,
+          content: [{ type: 'text', text: 'private shortcut detail' }],
+          structuredContent: { code: 'window_not_key', effect: 'refused' },
+        });
+        const shortcut = await server.hostTools.call('hotkey', { pid: 7, window_id: 1, keys: ['cmd', 's'] });
+        const [refusal] = shortcut.content;
+        if (refusal.type !== 'text') throw new Error('Expected shortcut refusal');
+        expect(JSON.parse(refusal.text)).toMatchObject({
+          ok: false,
+          errorCode: 'window_not_key',
+          data: { hint: expect.stringContaining('invoke_menu') },
+        });
+        expect(replies.join('')).not.toContain('private shortcut detail');
+        expect(mcpCallToolMock.mock.calls.filter(([call]) => call.name === 'hotkey')).toHaveLength(1);
       } finally {
         caller.close();
         executor.close();
