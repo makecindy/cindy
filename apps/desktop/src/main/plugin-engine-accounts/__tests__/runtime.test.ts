@@ -1949,6 +1949,82 @@ describe('plugin engine account pool', () => {
     expect(await readPluginEngineTaskUsage(ENGINE, 'unassigned')).toBeNull();
   });
 
+  it('marks a failed local task quota read without dropping the cached snapshot', async () => {
+    h.harnesses[0]!.reportsUsage = true;
+    const snapshot = { updatedAt: Date.now(), windows: [{ label: 'Quota', remainingPercent: 73 }] };
+    h.usage.set(A, snapshot);
+    await writePluginEngineBindings(ENGINE, ['task:worker-failure'], A, PROVIDER);
+    const probe = vi.spyOn(pluginHarnesses, 'readPluginHarnessUsage');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const start = Date.now();
+    try {
+      expect(await readPluginEngineTaskUsage(ENGINE, 'worker-failure', { fallbackToOriginal: false })).toEqual(snapshot);
+      vi.setSystemTime(start + 60_001);
+      probe.mockImplementationOnce(async (_key, _dir, options) => {
+        options?.onWorkerFailure?.();
+        return null;
+      });
+      expect(await readPluginEngineTaskUsage(ENGINE, 'worker-failure', { fallbackToOriginal: false }))
+        .toEqual({ ...snapshot, readFailed: true });
+    } finally {
+      vi.useRealTimers();
+      probe.mockRestore();
+    }
+  });
+
+  it('keeps a persisted snapshot when the quota worker fails after restart', async () => {
+    h.harnesses[0]!.reportsUsage = true;
+    const snapshot = { updatedAt: 1000, windows: [{ label: 'Quota', remainingPercent: 51 }] };
+    await writePluginEngineBindings(ENGINE, ['task:persisted-failure'], A, PROVIDER);
+    const persistence = await import('../../usage/usageSnapshotPersistenceCore.js');
+    const canRead = vi.spyOn(persistence, 'canReadPersistedUsageSnapshots').mockReturnValue(true);
+    const readPersisted = vi.spyOn(persistence, 'readPersistedUsageSnapshot').mockResolvedValue({ data: snapshot, savedAt: Date.now() - 120_000 });
+    const writePersisted = vi.spyOn(persistence, 'writePersistedUsageSnapshot').mockResolvedValue(undefined);
+    const probe = vi.spyOn(pluginHarnesses, 'readPluginHarnessUsage');
+    try {
+      probe.mockImplementationOnce(async (_key, _dir, options) => {
+        options?.onWorkerFailure?.();
+        return null;
+      });
+      expect(await readPluginEngineTaskUsage(ENGINE, 'persisted-failure', { fallbackToOriginal: false }))
+        .toEqual({ ...snapshot, readFailed: true });
+      expect(readPersisted).toHaveBeenCalled();
+      expect(writePersisted).not.toHaveBeenCalled();
+    } finally {
+      probe.mockRestore();
+      writePersisted.mockRestore();
+      readPersisted.mockRestore();
+      canRead.mockRestore();
+    }
+  });
+
+  it('clears a failed forced refresh inside the fresh window', async () => {
+    h.harnesses[0]!.reportsUsage = true;
+    const snapshot = { updatedAt: Date.now(), windows: [{ label: 'Quota', remainingPercent: 64 }] };
+    h.usage.set(A, snapshot);
+    await writePluginEngineBindings(ENGINE, ['task:fresh-window'], A, PROVIDER);
+    const probe = vi.spyOn(pluginHarnesses, 'readPluginHarnessUsage');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const start = Date.now();
+    try {
+      expect(await readPluginEngineTaskUsage(ENGINE, 'fresh-window', { fallbackToOriginal: false })).toEqual(snapshot);
+      vi.setSystemTime(start + 10_000);
+      probe.mockImplementationOnce(async (_key, _dir, options) => {
+        options?.onWorkerFailure?.();
+        return snapshot;
+      });
+      expect(await readPluginEngineTaskUsage(ENGINE, 'fresh-window', { fallbackToOriginal: false, forceRefresh: true }))
+        .toEqual({ ...snapshot, readFailed: true });
+      vi.setSystemTime(start + 15_000);
+      const recovered = await readPluginEngineTaskUsage(ENGINE, 'fresh-window', { fallbackToOriginal: false });
+      expect(recovered).toEqual(snapshot);
+      expect(recovered).not.toHaveProperty('readFailed');
+    } finally {
+      vi.useRealTimers();
+      probe.mockRestore();
+    }
+  });
+
   it('reads the quota again right after a sign-in instead of keeping the empty answer for a minute', async () => {
     h.harnesses[0]!.reportsUsage = true;
     h.status.set(A, { state: 'signed-out' });
