@@ -1003,13 +1003,15 @@
       "visibilityTitle": "Información compartida",
       "visibilityNote": "Se aplica a todos los que utilizan este proveedor compartido. Desactivar los permisos de visualización no afecta el uso del modelo.",
       "allowQuota": "Permitir ver la asignación restante",
+      "allowQuotaDescription": "Los invitados pueden ver la asignación restante de cada cuenta anónima. Si comparten este proveedor como parte de un grupo, otras personas también podrían ver estas asignaciones.",
       "allowUsage": "Permitir ver detalles de uso",
       "saveFailed": "No se pudieron guardar los permisos para compartir",
       "quotaTitle": "Asignación restante",
       "quotaNote": "Esta asignación es compartida por la cuenta, no reservada para ti.",
-      "groupNote": "Las cuentas se muestran por separado; no se suman porcentajes. Es posible que se omitan algunas cuentas. Se excluyen las cuentas prestadas por otros, y la misma cuenta en varias computadoras puede aparecer más de una vez.",
+      "groupNote": "Las cuentas son anónimas y los porcentajes se muestran por separado. Una cuenta utilizada en varias computadoras puede aparecer más de una vez.",
       "account": "Cuenta {{number}}",
-      "noOwnAccounts": "Este grupo no tiene cuentas propias cuya asignación pueda compartirse",
+      "partialQuota": "Algunas asignaciones no se han compartido o no están disponibles temporalmente.",
+      "noQuota": "No hay asignaciones de cuenta que mostrar en este momento.",
       "usageNote": "El uso histórico incluye al propietario y a los usuarios actuales. Las cantidades son estimaciones.",
       "relayNote": "El uso retransmitido se agrupa por separado porque se desconocen los usuarios finales. No se cuenta como uso propio del propietario.",
       "relay": "Uso retransmitido",
@@ -1150,6 +1152,12 @@
           "computer": "Computadora en el grupo",
           "parties": "Personas"
         }
+      },
+      "search": {
+        "party": "Buscar personas",
+        "computer": "Buscar computadoras",
+        "model": "Buscar modelos",
+        "empty": "Sin resultados"
       },
       "stack": {
         "aria": "Colorea las barras por",
@@ -3590,6 +3598,22 @@
       "harnessUpdateAvailable": "Actualización disponible",
       "harnessCheck": "Buscar actualizaciones",
       "harnessCheckedAt": "Última comprobación: {{time}}",
+      "harnessUninstallButton": "Desinstalar {{name}}",
+      "harnessCleanupResidualButton": "Limpiar archivos restantes",
+      "harnessUninstallTitle": "Desinstalar {{name}}",
+      "harnessUninstallDescription": "Elimina los archivos locales del CLI de {{name}} gestionados por Cindy, detiene las tareas locales activas que usan {{name}} y desactiva las descargas automáticas en segundo plano. Puedes volver a instalarlo aquí en cualquier momento.",
+      "harnessUninstallConfirm": "Desinstalar {{name}}",
+      "harnessUninstalling": "Desinstalando…",
+      "harnessUninstalledToast": "{{name}} desinstalado y descargas automáticas desactivadas",
+      "harnessUninstallPartialToast": "Las descargas automáticas de {{name}} están desactivadas, pero algunos archivos siguen en uso. Reinicia Cindy y vuelve a desinstalar para completar la limpieza.",
+      "harnessUninstallFailed": "No se pudo desinstalar {{name}}. Inténtalo de nuevo más tarde.",
+      "harnessUninstalledFootnote": "Desinstalado de este equipo. Las descargas automáticas están desactivadas.",
+      "harnessEnvDisabledFootnote": "Desactivado por variable de entorno. Las descargas automáticas están desactivadas.",
+      "harnessInstallButton": "Instalar {{name}}",
+      "harnessInstalling": "Instalando…",
+      "harnessInstalledToast": "{{name}} instalado",
+      "harnessInstallFailed": "No se pudo instalar {{name}}. Comprueba tu red e inténtalo de nuevo.",
+      "harnessUninstalledError": "Desinstalado de este equipo. Vuelve a instalarlo en Ajustes → Acerca de para usarlo.",
       "logsDirLabel": "Directorio de registros",
       "openLogsDir": "Abrir",
       "openLogsDirTooltip": "Abrir el directorio de registros en el administrador de archivos del sistema",
@@ -3705,7 +3729,8 @@
       "version": {
         "loading": "Detectando…",
         "notReady": "Aún no está listo",
-        "unknown": "Desconocido"
+        "unknown": "Desconocido",
+        "uninstalled": "Desinstalado"
       },
       "storage": {
         "dialogueDirectoryTitle": "Espacio de conversación",
@@ -4564,7 +4589,41 @@
       "timeRange7d": "Últimos 7 días",
       "timeRange30d": "Últimos 30 días",
       "quickSelect7d": "Seleccionar últimos 7 días ({{count}})",
-      "quickSelectExistingDir": "Solo carpetas existentes"
+      "quickSelectExistingDir": "Solo carpetas existentes",
+      "original": {
+        "title": "Abrir conversaciones originales",
+        "description": "Conversaciones que guardan tus propios motores de plugins. Solo se leen al desplegar un motor. A diferencia de una importación, si continúas en Cindy se escribe en la conversación original.",
+        "refresh": "Actualizar lista",
+        "loading": "Leyendo conversaciones…",
+        "empty": "No hay conversaciones que mostrar",
+        "notListable": "Este motor no ofrece una lista de conversaciones.",
+        "cannotContinue": "Este motor solo enumera sus conversaciones y no permite continuarlas, así que no se pueden abrir en Cindy.",
+        "truncated": "La lista está incompleta. Solo se muestran las conversaciones leídas hasta ahora.",
+        "copied": "Copia ya importada",
+        "open": "Abrir original",
+        "openTask": "Abrir tarea",
+        "more": "Mostrar más",
+        "confirm": {
+          "title": "¿Abrir la conversación original?",
+          "body": "Si continúas en Cindy, se escribe en la conversación original de {{engine}}. Si se está ejecutando en otro lugar, espera a que termine."
+        },
+        "issue": {
+          "engine-unavailable": "Este motor no está disponible ahora. Revísalo en Configuración → Proveedores e inténtalo de nuevo.",
+          "signed-out": "Este motor requiere que vuelvas a iniciar sesión. Hazlo e inténtalo de nuevo.",
+          "timeout": "El motor no respondió a tiempo. Inténtalo de nuevo.",
+          "not-listed": "Esta conversación ya no está en la lista. Actualiza la lista.",
+          "missing-dir": "La carpeta original ya no existe, así que no se puede abrir esta conversación.",
+          "directory-unconfirmed": "No se pudo confirmar si la carpeta original existe. Inténtalo de nuevo.",
+          "cannot-continue": "Este motor no permite continuar sus conversaciones.",
+          "other-account": "Ya pertenece a otra cuenta de este motor, así que no se puede abrir con la cuenta predeterminada.",
+          "failed": "No se pudo conectar con la conversación original. No se ha modificado. Inténtalo de nuevo."
+        },
+        "marker": {
+          "from": "Conversación original de {{source}} · {{date}}",
+          "shown": "Todo lo anterior procede de la conversación original. Los mensajes nuevos se escriben en ella.",
+          "unavailable": "Conectado a la conversación original, pero {{source}} no proporcionó el historial, así que los mensajes anteriores no se ven aquí. Los mensajes nuevos se escriben en ella."
+        }
+      }
     },
     "connections": {
       "codex": {
@@ -6224,6 +6283,10 @@
         "title": "Sincronizar respuestas del escritorio con WeChat",
         "hint": "Si está activado, las respuestas finales de los turnos iniciados en el escritorio dentro de una conversación personal de WeChat vinculada también se envían a su contacto de WeChat. No se sincronizan el progreso, las llamadas a herramientas ni los errores."
       },
+      "longTaskProcessingNotice": {
+        "title": "Avisos de tareas largas en curso",
+        "hint": "Cuando está activado, WeChat personal envía periódicamente un aviso de que una tarea larga sigue en curso. Cuando está desactivado, se mantienen el estado «escribiendo», las respuestas normales, las preguntas y solicitudes de aprobación y los avisos de finalización o error."
+      },
       "unbind": {
         "title": "¿Desvincular WeChat personal?",
         "description": "La desvinculación detiene la mensajería, elimina las credenciales locales de WeChat y borra las tareas sin terminar. Las tareas existentes de Cindy, el historial y los archivos adjuntos guardados permanecen.",
@@ -6238,7 +6301,8 @@
         "workingDirSaved": "Directorio de trabajo para nuevas conversaciones WeChat actualizado",
         "workingDirReset": "Las nuevas conversaciones WeChat ahora usan el directorio predeterminado",
         "workingDirFailed": "No se pudo actualizar el directorio de trabajo. Selecciónelo nuevamente.",
-        "syncDesktopRepliesFailed": "No se pudo actualizar la sincronización de respuestas del escritorio. Inténtalo de nuevo."
+        "syncDesktopRepliesFailed": "No se pudo actualizar la sincronización de respuestas del escritorio. Inténtalo de nuevo.",
+        "longTaskProcessingNoticeFailed": "No se pudieron actualizar los avisos de tareas largas. Inténtalo de nuevo."
       },
       "companion": {
         "assigned": "Las respuestas provienen del amigo vinculado.",
@@ -10968,7 +11032,7 @@
       "uninstall": "Desinstalar",
       "uninstallConfirm": {
         "title": "¿Desinstalar “{{name}}”?",
-        "description": "Se eliminarán su panel y sus capacidades. Su lugar en el diseño se conservará y se restaurará si lo vuelves a instalar.",
+        "description": "Se eliminarán su panel y sus capacidades, y se borrarán de forma permanente la configuración, la información de inicio de sesión y los archivos guardados de este complemento. Esta acción no se puede deshacer. Se conservarán su biblioteca y su lugar en el diseño; si vuelves a instalarlo, tendrás que configurarlo e iniciar sesión de nuevo.",
         "cancel": "Cancelar"
       },
       "setupGate": {
@@ -12204,6 +12268,7 @@
           "RELEASE_NOTES_REQUIRED": "No se envió a revisión: escribe las notas de la versión en un solo idioma en ghost.json.releaseNotes en el código fuente del complemento, instala el complemento actualizado y luego envíalo a revisión. Introduce las traducciones por separado en la plataforma del mercado.",
           "VERSION_ALREADY_SUBMITTED": "Esta versión ya se envió. Cambia el número de versión e instala el complemento actualizado antes de volver a enviarlo a revisión.",
           "PLUGIN_PENDING_RELEASE_EXISTS": "Hay otra versión en revisión. Consulta o cancela esa revisión primero.",
+          "PLUGIN_PENDING_DELIST_EXISTS": "Hay una solicitud de retirada en revisión para este complemento. Espera a que finalice antes de enviar una nueva versión.",
           "CONTRIBUTION_PACKAGE_CHANGED": "El complemento instalado cambió después de mostrar el resumen. Actualiza y revísalo de nuevo.",
           "PLUGIN_DISABLED_BY_ADMIN": "Retirado por un administrador. Solo un administrador puede volver a publicarlo.",
           "PLUGIN_REVIEW_REQUIRED": "Aún no hay ninguna versión aprobada, así que no se puede publicar.",
@@ -12254,6 +12319,23 @@
         "refreshSummary": "Volver a comprobar",
         "versionConsumedHint": "Una vez que se acepta un envío para revisión, su número de versión no se puede reutilizar, incluso después de una cancelación o un rechazo.",
         "cancelReview": "Cancelar esta revisión",
+        "delist": {
+          "more": "Más acciones",
+          "action": "Solicitar retirada",
+          "confirm": "Enviar solicitud",
+          "impact": "Una vez aprobada, se detendrán las instalaciones y actualizaciones desde la tienda. Se conservarán las copias instaladas y los datos.",
+          "reason": "Motivo de la retirada",
+          "selectReason": "Elige el motivo",
+          "maintenance": "Fin del mantenimiento",
+          "replacement": "Sustituido",
+          "mistake": "Publicado por error",
+          "security": "Seguridad o privacidad",
+          "other": "Otro",
+          "placeholder": "Explica el motivo sin incluir claves ni datos personales.",
+          "reviewing": "Retirada en revisión",
+          "submitted": "Solicitud de retirada enviada",
+          "rejected": "Solicitud de retirada rechazada"
+        },
         "cancelReviewTitle": "¿Cancelar la revisión de {{name}} {{version}}?",
         "cancelReviewDescription": "La versión publicada actualmente seguirá disponible. La versión {{version}} ya se envió y no se puede volver a enviar. Usa un nuevo número de versión.",
         "keepReview": "Mantener revisión",
@@ -14489,6 +14571,7 @@
     "browser": {
       "newTab": "Nueva pestaña",
       "audible": "Reproduciendo audio",
+      "agentControlling": "El agente está controlando esta pestaña",
       "urlPlaceholder": "Ingresa una URL o busca",
       "goBack": "Atrás",
       "goForward": "Adelante",
@@ -15419,7 +15502,6 @@
       "doneCount_one": "{{count}} completado",
       "doneCount_other": "{{count}} completados",
       "recentTasks": "Tareas recientes",
-      "silentTasks": "Tareas silenciosas",
       "channelSessions": "Tareas de mensajería",
       "activeTasksHint": "Ver el resultado no completa la tarea.",
       "unread": "Resultado no leído",
@@ -15676,6 +15758,7 @@
       "actionFailed": "La acción no se completó. Inténtalo de nuevo en unos momentos.",
       "deleteFailed": "El amigo no fue eliminado.",
       "localCopyDeleted": "Solo se eliminó la copia del amigo en este equipo.",
+      "importedAutomationsNotRestored": "Estas automatizaciones en la aplicación original no se restauraron: {{names}}.",
       "restart": "Reiniciar amigo",
       "restartDescription": "Detén la ejecución actual y prepara un nuevo inicio. Se conservan el historial de conversaciones, los recuerdos y los archivos.",
       "restarting": "Reiniciando…",
@@ -17793,7 +17876,8 @@
       "you": "Tú",
       "rootNotLoaded": "El mensaje original no está en el historial cargado",
       "rootUnavailable": "El mensaje original ya no está en este chat, así que no se puede iniciar un hilo aquí",
-      "openFailed": "El hilo no se abrió. Vuelve a intentarlo."
+      "openFailed": "El hilo no se abrió. Vuelve a intentarlo.",
+      "empty": "Aún no hay hilos"
     },
     "projects": {
       "title": "Proyectos vinculados",
@@ -17916,7 +18000,7 @@
         "remoteOffline": "{{device}} está sin conexión. Conéctalo e inténtalo de nuevo.",
         "remoteControlOff": "{{device}} no permite el control remoto.",
         "remoteMainTaskUnavailable": "La tarea principal del amigo de destino no está disponible. Abre {{target}} en {{device}} y vuelve a intentarlo.",
-        "remoteModelUnavailable": "Configura un modelo predeterminado disponible en {{device}} y vuelve a intentarlo.",
+        "remoteModelUnavailable": "En «{{device}}», abre Proveedores → Enrutamiento inteligente → Modelos de los amigos. Elige un modelo predeterminado disponible y vuelve a intentar copiar al amigo.",
         "cindyBlocked": "La identidad predeterminada de Cindy no se puede copiar a otros equipos.",
         "failed": "No se pudo copiar la configuración de «{{name}}» a {{device}}.",
         "partialRemoteCreate": "Se creó «{{createdName}}» en «{{device}}», pero falló la aplicación de su configuración. Confirma abajo para reintentar la actualización."
@@ -21085,7 +21169,8 @@
       "usageLimitReachedWithProvider": "Tu cuenta de {{provider}} ha alcanzado el límite de uso",
       "usageLimitReachedWithResetWithProvider": "Tu cuenta de {{provider}} ha alcanzado el límite de uso. Se espera que se restablezca el {{resetAt}}.",
       "usageLimitReachedNoResetWithProvider": "Tu cuenta de {{provider}} ha alcanzado el límite de uso. Espera a que se restablezca o cambia a otro modelo.",
-      "invalidEncryptedContentWithProvider": "{{provider}} no puede leer parte del historial cifrado. Vuelve al proveedor original o continúa en una tarea nueva."
+      "invalidEncryptedContentWithProvider": "{{provider}} no puede leer parte del historial cifrado. Vuelve al proveedor original o continúa en una tarea nueva.",
+      "acpPolicyRefusal": "El motor rechazó este turno según su política de acceso."
     },
     "backgroundActivity": {
       "status": "Hay subtareas en segundo plano que siguen consumiendo uso del modelo…",
@@ -21190,6 +21275,10 @@
       "dismissTitle": "Cerrar aviso de error anterior"
     },
     "worktreeCheckoutPending": "El espacio {{workspace}} está pendiente de extracción. La rama {{branch}} se creará al extraerlo. La instantánea de solo lectura limita las llamadas a complementos y el acceso externo e impide controlar el escritorio. Pide a Cindy que extraiga el espacio y continúe aquí. La ausencia de herramientas no indica si el complemento está instalado o autorizado ni si la puerta de enlace funciona.",
+    "worktreeCheckoutRecovery": "Para consultas externas con SSH u otras herramientas, solicita una copia aislada en esta tarea y confirma la extracción. Se mantienen los permisos de la tarea.",
+    "worktreeCheckoutInsert": "Insertar solicitud de extracción",
+    "worktreeCheckoutRequest": "Solicita una copia aislada y continúa mi consulta externa con las herramientas indicadas.",
+    "worktreeCheckoutInsertFailed": "No se pudo insertar la solicitud. Vuelve a intentarlo cuando el campo de texto esté disponible.",
     "worktreeRestoreBanner": {
       "text": "Se eliminó el worktree «{{name}}» de esta tarea (falta el directorio).",
       "textAutoRestoreFailed": "No se pudo restaurar automáticamente el worktree «{{name}}» al enviar el mensaje: {{message}}.",
@@ -25360,6 +25449,7 @@
       "multiPrompt_one": "Investiga esta automatización bloqueada, encuentra la causa raíz e identifica las soluciones disponibles:\n\n{{details}}\n\nPrimero revisa el estado actual y las alternativas disponibles con las herramientas de automatizaciones, uso de suscripción, proveedores y registros. Presenta un diagnóstico claro y opciones breves para que pueda confirmar en un solo paso antes de cambiar ajustes, cambiar de modelo o volver a ejecutarla.",
       "multiPrompt_other": "Investiga estas {{count}} automatizaciones bloqueadas, resume las causas comunes e individuales e identifica las soluciones disponibles:\n\n{{details}}\n\nPrimero revisa el estado actual y las alternativas disponibles con las herramientas de automatizaciones, uso de suscripción, proveedores y registros. Presenta un diagnóstico claro y opciones breves para que pueda confirmar en un solo paso antes de cambiar ajustes, cambiar de modelo o volver a ejecutarlas."
     },
+    "permissionAutoPaused": "La tarea se pausó automáticamente tras {{runs}} ejecuciones seguidas sin autorización para usar la herramienta{{tools}}. Activa «Revisión automática» o autoriza la herramienta y reanuda la tarea.",
     "groupRunPending": "Ejecución completada. El envío al grupo requiere confirmación. Abre la automatización en el equipo donde se ejecutó.",
     "groupRunHistory": "Un resultado quedó en el historial a la espera de confirmación de envío al grupo. La confirmación se aplica a futuras ejecuciones.",
     "groupConfirmOnDevice": "Abre esta automatización en {{device}} para revisar el grupo y el remitente.",
@@ -28258,7 +28348,7 @@
     },
     "requirements": {
       "platform": "Se admiten Windows x64, macOS x64/arm64 y Linux x64/arm64. Compila en el sistema operativo correspondiente.",
-      "git": "Requiere Git 2.x o posterior en funcionamiento. No necesitas una cuenta de GitHub.",
+      "git": "Requiere Git 2.36 o posterior en funcionamiento (actualiza Git si es anterior). No necesitas una cuenta de GitHub.",
       "gitLfs": "Requiere Git LFS para obtener archivos grandes del código fuente.",
       "node": "Requiere Node.js ≥ 22.12.",
       "pnpm": "Requiere pnpm ≥ 10.7 y < 11; se recomienda 10.33.2. Las descargas automáticas están desactivadas para esta comprobación.",
@@ -30252,6 +30342,7 @@
   "crashDiagnosis": {
     "title": "Cindy se cerró inesperadamente",
     "description": "¿Quieres diagnosticar la causa? Prepararemos un borrador de tarea con los detalles del cierre y registros sin datos sensibles para que lo revises antes de enviarlo. También puede deberse a un cierre forzado o un corte de energía.",
+    "windowsHangHint": "Si el Visor de eventos de Windows muestra un evento AppHang de Cindy a la hora del cierre, la aplicación había dejado de responder.",
     "windowProcessKilled": {
       "title": "El proceso de ventana de Cindy fue terminado externamente",
       "description": "Otro programa o el sistema finalizó por la fuerza el proceso de ventana, lo que cerró Cindy. ¿Quieres diagnosticar la causa? Prepararemos un borrador de tarea con los detalles del cierre y registros sin datos sensibles para que lo revises antes de enviarlo."
@@ -30409,7 +30500,7 @@
     "title": "Enrutamiento inteligente",
     "description": "Combina fuentes que ya tienes en Proveedores de modelos en una sola opción. Elígela en «Enrutamiento inteligente» del selector de modelos y Cindy decide qué fuente usar.",
     "routes": "Rutas",
-    "routesDescription": "Combina varias fuentes en una sola opción. Un modelo inteligente reúne varios modelos concretos y elige uno para usar. Un proveedor inteligente une varias cuentas o equipos del mismo proveedor: elige un modelo como siempre y la ruta decide cuál lo ejecuta. Los proveedores de la misma marca se combinan automáticamente.",
+    "routesDescription": "Un modelo inteligente elige entre los modelos que indiques. Un proveedor inteligente combina automáticamente las cuentas y los equipos del mismo proveedor. Tú eliges el modelo y la ruta elige la fuente. Para cambiar de modelo según la hora, crea dos rutas de modelos inteligentes y luego elige «Un horario» en «Excepciones» de la ruta habitual.",
     "sourceCount_one": "{{count}} fuente",
     "sourceCount_many": "{{count}} fuentes",
     "sourceCount_other": "{{count}} fuentes",

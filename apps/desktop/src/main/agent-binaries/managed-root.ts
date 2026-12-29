@@ -35,10 +35,24 @@ function checkOwnership(root: string): boolean {
   return !!owned;
 }
 
+export function isOwnedCustomEngineRoot(root: string): boolean {
+  if (!root) return false;
+  try {
+    return checkOwnership(root);
+  } catch {
+    return false;
+  }
+}
+
 let active: string | undefined;
 export function usesCustomEngineRoot(): boolean {
   active ??= configuredEngineRoot();
   return !!active;
+}
+
+export function activeEngineRoot(): string {
+  active ??= configuredEngineRoot();
+  return active;
 }
 
 export function engineRoot(kind?: string): string {

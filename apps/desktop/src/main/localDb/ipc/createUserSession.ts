@@ -193,7 +193,7 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
       userData: ports.userDataDir,
     });
     const localUserProject = createBody?.workspaceKind === 'project' && !createBody.remoteHostId &&
-      createBody.projectDir === undefined && !ports.review && !createBody.source && !isDeviceLinkInvoke();
+      createBody.projectDir === undefined && !ports.review && !createBody.source && (!isDeviceLinkInvoke() || !createBody.orcaRole);
     const membership = localUserProject && projectLookupDir
       ? await projectForUserTask(projectLookupDir)
       : requestedKind === 'project' && !createBody?.remoteHostId
