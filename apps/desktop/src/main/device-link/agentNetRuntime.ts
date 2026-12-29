@@ -156,9 +156,28 @@ export function agentNetDeviceAccepted(deviceId: string): boolean {
   return !rule || (!rule.refused.includes(deviceId) && (rule.allowed === null || rule.allowed.includes(deviceId)));
 }
 const scopedSockets = new Set<AgentNetAppSocket>();
+const MAX_HOST_SHARING_DIAGNOSTICS = 512;
 function sharingDelegationApprover(api: AgentNetClient, assertCurrent: () => void) {
+  const diagnostics = new Map<string, ReturnType<typeof createAgentNetSharingDiagnostics>>();
+  const diagnosticFor = (request: { kind: 'provider-share' | 'shared-task'; resourceId: string }) => {
+    const key = `${request.kind}:${request.resourceId}`;
+    let emit = diagnostics.get(key);
+    if (emit) {
+      diagnostics.delete(key);
+      diagnostics.set(key, emit);
+      return emit;
+    }
+    emit = createAgentNetSharingDiagnostics({ ...request, role: 'host' });
+    while (diagnostics.size >= MAX_HOST_SHARING_DIAGNOSTICS) {
+      const oldest = diagnostics.keys().next().value;
+      if (oldest === undefined) break;
+      diagnostics.delete(oldest);
+    }
+    diagnostics.set(key, emit);
+    return emit;
+  };
   return createDelegationApprover(api, assertCurrent, async request => {
-    const diagnostic = createAgentNetSharingDiagnostics({ ...request, role: 'host' });
+    const diagnostic = diagnosticFor(request);
     const context = { requestId: request.id, requestExpiresAt: request.expiresAt, memberVersion: request.scope.memberVersion };
     const startedAt = Date.now();
     diagnostic({ ...context, stage: 'authorize', outcome: 'started' });
@@ -171,10 +190,10 @@ function sharingDelegationApprover(api: AgentNetClient, assertCurrent: () => voi
     }
   }, (_code, request, error, phase) => {
     if (phase !== 'issue') return;
-    createAgentNetSharingDiagnostics({ ...request, role: 'host' })({ stage: 'issue', outcome: 'failed',
+    diagnosticFor(request)({ stage: 'issue', outcome: 'failed',
       requestId: request.id, requestExpiresAt: request.expiresAt, memberVersion: request.scope.memberVersion, error });
   }, (request, delegation) => {
-    createAgentNetSharingDiagnostics({ ...request, role: 'host' })({ stage: 'issue', outcome: 'ok', grant: delegation,
+    diagnosticFor(request)({ stage: 'issue', outcome: 'ok', grant: delegation,
       requestId: request.id, requestExpiresAt: request.expiresAt, memberVersion: request.scope.memberVersion });
   });
 }

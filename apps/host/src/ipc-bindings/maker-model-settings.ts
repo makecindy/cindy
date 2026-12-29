@@ -44,7 +44,7 @@ import {
 } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import {
   getCustomProvider,
-  updateCustomProvider,
+  renameCustomProvider,
 } from '../../../desktop/src/main/maker-host/custom-provider-store.js';
 import {
   readModelCatalogOverrides,
@@ -1126,6 +1126,11 @@ export function makerModelSettingsIpcBindings(
             assertCanWrite(ownerScope, 'active account changed before persisting provider presentation');
             assertRequestedOwner(requestedOwner.dataOwnerId, requestedOwner.ownerGeneration);
           };
+          const isSameRequestedOwner = () =>
+            !isAppSessionBoundaryPending()
+            && activeOwnerScopeKey() === ownerScope
+            && getActiveDataOwnerPushStamp().dataOwnerId === requestedOwner.dataOwnerId
+            && getActiveDataOwnerPushStamp().ownerGeneration === requestedOwner.ownerGeneration;
           if (provider.source === 'builtin') {
             await setProviderPresentation(providerId, { name }, { assertWritable: assertPresentationWritable });
           } else {
@@ -1147,15 +1152,11 @@ export function makerModelSettingsIpcBindings(
             if (name && current.name !== name) {
               try {
                 assertPresentationWritable();
-                if (!(await updateCustomProvider(id, { ...current, name }, Date.now(), { assertWritable: assertPresentationWritable }))) {
+                if (!(await renameCustomProvider(id, name, Date.now(), { assertWritable: assertPresentationWritable }))) {
                   throwIpcError('NOT_FOUND', 'Provider not found');
                 }
               } catch (error) {
-                if (
-                  !deps.isProfileHeld()
-                  && !isAppSessionBoundaryPending()
-                  && activeOwnerScopeKey() === ownerScope
-                ) {
+                if (!deps.isProfileHeld() && isSameRequestedOwner()) {
                   if (icon !== undefined) {
                     await setProviderConnectionIcon(
                       providerId,
@@ -1166,11 +1167,7 @@ export function makerModelSettingsIpcBindings(
                 }
                 throw error;
               }
-              const sameOwnerAfterCommit =
-                !isAppSessionBoundaryPending()
-                && activeOwnerScopeKey() === ownerScope
-                && getActiveDataOwnerPushStamp().dataOwnerId === requestedOwner.dataOwnerId
-                && getActiveDataOwnerPushStamp().ownerGeneration === requestedOwner.ownerGeneration;
+              const sameOwnerAfterCommit = isSameRequestedOwner();
               if (sameOwnerAfterCommit && !deps.isProfileHeld() && provider.auth?.method === 'oauth') {
                 await setProviderPresentation(
                   providerId,
