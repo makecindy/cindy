@@ -1050,6 +1050,29 @@ function pi400ErrorEnvelope(rawError: string, signals: NonSecretErrorSignals) {
   };
 }
 
+function piModelNotFoundEnvelopeStatus(rawError: string): 400 | 404 | undefined {
+  if (rawError.length > 64 * 1024) return undefined;
+  const trimmed = rawError.trim();
+  const match = /^(?:HTTP\s+)?(400|404)\s*:/i.exec(trimmed);
+  if (!match) return undefined;
+  const status = Number(match[1]) as 400 | 404;
+  try {
+    const body = JSON.parse(trimmed.slice(match[0].length));
+    const readCode = (obj: unknown): unknown => {
+      if (!obj || typeof obj !== 'object') return undefined;
+      const rec = obj as { code?: unknown; type?: unknown; error?: { code?: unknown; type?: unknown } };
+      return rec.error?.code ?? rec.code ?? rec.error?.type ?? rec.type;
+    };
+    if (readCode(body) === 'model_not_found') return status;
+    if (typeof body?.message === 'string' && !body.error) {
+      if (readCode(JSON.parse(body.message)) === 'model_not_found') return status;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 function isOpenCodeGoRegionRejection(error: string): boolean {
   if (error.length > 64 * 1024) return false;
   const prefix = /^(?:400(?::\s*|\s+)|opencode-go API error \(400\):\s*)(?=\{)/.exec(error);
@@ -1188,7 +1211,8 @@ function isPiUsageResetError(message: string, errorStatus: number | undefined, u
 function piAssistantErrorOf(rawError: string, api?: string): PiPendingAssistantError {
   const signals = extractNonSecretErrorSignals(rawError);
   const envelope = pi400ErrorEnvelope(rawError, signals);
-  const errorStatus = signals.errorStatus ?? envelope?.errorStatus;
+  const modelNotFoundStatus = envelope ? undefined : piModelNotFoundEnvelopeStatus(rawError);
+  const errorStatus = signals.errorStatus ?? envelope?.errorStatus ?? modelNotFoundStatus;
   const reportedStatus = piReportedHttpStatus(rawError) ?? errorStatus;
   const redactedError = redactSensitiveText(rawError);
   const readableError = envelope?.message ? redactSensitiveText(envelope.message) : redactedError;
@@ -1198,7 +1222,8 @@ function piAssistantErrorOf(rawError: string, api?: string): PiPendingAssistantE
     ? piUsageResetAtFromMessage(rawError, Date.now()) : null;
   const fallbackReason = api === 'openai-responses' && isPiConcurrencyLimit(rawError)
     ? UPSTREAM_OVERLOAD_REASON
-    : (errorStatus === 400 || errorStatus === 404) && envelope?.modelUnavailable ? 'model_unavailable'
+    : (errorStatus === 400 || errorStatus === 404) && (envelope?.modelUnavailable || modelNotFoundStatus !== undefined)
+      ? 'model_unavailable'
       : (errorStatus === 404 || signals.reason === 'model_unavailable') ? signals.reason : undefined;
   return {
     message: readableError,

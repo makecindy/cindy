@@ -10940,6 +10940,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         reuseExisting?: true;
         slot?: string;
         reload?: true;
+        pauseWhenHidden?: true;
       } | null;
       if (!p || typeof p.name !== 'string') return;
       if (typeof p.sessionId !== 'string' || typeof p.url !== 'string') return;
@@ -10950,6 +10951,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
             ...(p.reuseExisting === true ? { reuseExisting: true as const } : {}),
             ...(isValidPluginPreviewSlot(p.slot) ? { slot: p.slot } : {}),
             ...(p.reload === true ? { reload: true as const } : {}),
+            ...(p.pauseWhenHidden === true ? { pauseWhenHidden: true as const } : {}),
           }
         : undefined;
       void openUrlInSidebarBrowser(p.sessionId, p.url, { userInitiated: false, pluginPreview }).catch(() => {
@@ -12435,6 +12437,7 @@ type RemoteOptimisticDispatchResult =
   | { kind: 'failed'; error: unknown };
 
 type RemoteOptimisticPreparationResult =
+  | { kind: 'waiting-for-write' }
   | { kind: 'ready' }
   | { kind: 'deferred' }
   | { kind: 'cancelled' }
@@ -12462,7 +12465,7 @@ async function prepareRemoteOptimisticSend(
   }
   if (record.outboxPersistence || record.materializationPending) {
     record.phase = 'preflight';
-    return { kind: 'deferred' };
+    return record.outboxPersistence ? { kind: 'waiting-for-write' } : { kind: 'deferred' };
   }
   if (!record.preflightCompleted && record.beforeEnqueue) {
     record.phase = 'preflight';
@@ -13165,6 +13168,11 @@ function settleRemoteOptimisticFailure(sessionId: string, clientId: string, erro
   }));
 }
 
+function pumpAfterRemoteOutboxHeadRemoval(sessionId: string): void {
+  if (remoteOptimisticRetryTimers.has(sessionId) || !remoteOptimisticSendRecords(sessionId)?.size) return;
+  void pumpRemoteOptimisticSends(sessionId);
+}
+
 async function pumpRemoteOptimisticSends(sessionId: string): Promise<void> {
   if (isRemoteCreationBlockingSend(sessionId)) return;
   const existing = remoteOptimisticPumps.get(sessionId);
@@ -13182,6 +13190,7 @@ async function pumpRemoteOptimisticSends(sessionId: string): Promise<void> {
     }
     return;
   }
+  let waitingForWrite: RemoteOptimisticSendRecord | undefined;
   let run!: Promise<void>;
   // eslint-disable-next-line prefer-const
   run = (async () => {
@@ -13190,6 +13199,10 @@ async function pumpRemoteOptimisticSends(sessionId: string): Promise<void> {
       const record = firstUnacceptedRemoteOptimisticSend(sessionId);
       if (!record || record.dispatching || record.localDelivery || record.timeoutRecovery === 'stopped') return;
       const prepared = await prepareRemoteOptimisticSend(sessionId, record);
+      if (prepared.kind === 'waiting-for-write') {
+        waitingForWrite = record;
+        return;
+      }
       if (prepared.kind === 'deferred') return;
       if (prepared.kind === 'cancelled') {
         if (remoteOptimisticPumps.get(sessionId) !== run) return;
@@ -13212,7 +13225,15 @@ async function pumpRemoteOptimisticSends(sessionId: string): Promise<void> {
       }
     }
   })().finally(() => {
-    if (remoteOptimisticPumps.get(sessionId) === run) remoteOptimisticPumps.delete(sessionId);
+    if (remoteOptimisticPumps.get(sessionId) !== run) return;
+    remoteOptimisticPumps.delete(sessionId);
+    if (!waitingForWrite) return;
+    if (!isRemoteOptimisticSendRegistered(sessionId, waitingForWrite)) {
+      pumpAfterRemoteOutboxHeadRemoval(sessionId);
+    } else if (!waitingForWrite.outboxPersistence &&
+        firstUnacceptedRemoteOptimisticSend(sessionId) === waitingForWrite) {
+      void pumpRemoteOptimisticSends(sessionId);
+    }
   });
   remoteOptimisticPumps.set(sessionId, run);
   return run;
@@ -16831,8 +16852,10 @@ async function sendMessageCore(
         !isRemoteOptimisticSendScopeActive(sessionId, remoteScopeAtStart!)) {
       if (!persisted) opts?.onRemoteOutboxPersistenceFailed?.();
       if (isRemoteOptimisticSendRegistered(sessionId, remoteRecord)) {
+        const wasHead = firstUnacceptedRemoteOptimisticSend(sessionId) === remoteRecord;
         clearRemoteOptimisticSend(sessionId, queued.clientId);
         toast.error(i18n.t('richAnswer.sendFailed'));
+        if (wasHead) pumpAfterRemoteOutboxHeadRemoval(sessionId);
       }
       return false;
     }
@@ -17272,8 +17295,10 @@ async function steerMessageCore(
     if (!persisted || !isRemoteOptimisticSendRegistered(sessionId, remoteRecord) ||
         !isRemoteOptimisticSendScopeActive(sessionId, remoteScopeAtStart!)) {
       if (isRemoteOptimisticSendRegistered(sessionId, remoteRecord)) {
+        const wasHead = firstUnacceptedRemoteOptimisticSend(sessionId) === remoteRecord;
         clearRemoteOptimisticSend(sessionId, queued.clientId);
         toast.error(i18n.t('richAnswer.sendFailed'));
+        if (wasHead) pumpAfterRemoteOutboxHeadRemoval(sessionId);
       }
       return false;
     }

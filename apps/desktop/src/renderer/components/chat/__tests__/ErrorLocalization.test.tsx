@@ -126,7 +126,7 @@ async function showPiContextOverflow(maxOutputTokens?: number, nextAttempt?: 'co
           reasoning: 'fixtureOpaqueReasoning', description: 'fixture private tool description',
         };
         const input = [
-          { role: 'user', content: [{ type: 'input_text', text: privateValues.input + '界'.repeat(150_000) }] },
+          { role: 'user', content: [{ type: 'input_text', text: privateValues.input + '界'.repeat(300_000) }] },
           { type: 'reasoning', id: 'rs_read', summary: [], encrypted_content: privateValues.reasoning },
           { type: 'function_call', call_id: 'call_read', name: 'read', arguments: JSON.stringify({ path: privateValues.path }) },
           { type: 'function_call_output', call_id: 'call_read', output: privateValues.result },

@@ -81,6 +81,17 @@ describe('cacheHitRate', () => {
     ).toBeCloseTo(0.6);
   });
 
+  it('excludes unavailable ACP cache counts from the rate while retaining their tokens', () => {
+    const unknown = model({ agentKind: 'acp', inputTokens: 1_000, cacheUsageUnavailable: true });
+    expect(buildModelRows(payload({ models: [unknown] }))[0]).toMatchObject({ tokens: 1_000, cacheHitRate: null });
+    const zero = model({ agentKind: 'acp', inputTokens: 30 });
+    expect(buildModelRows(payload({ models: [zero] }))[0]?.cacheHitRate).toBe(0);
+    const measured = model({ agentKind: 'acp', inputTokens: 50, cacheReadTokens: 50 });
+    const mixed = payload({ models: [unknown, measured, zero] });
+    expect(buildModelRows(mixed)[0]).toMatchObject({ tokens: 1_130, cacheHitRate: 50 / 130 });
+    expect(buildSummary(mixed).cacheHitRate).toBe(50 / 130);
+  });
+
   it('分母为 0 时返回 null 而不是 0 —— 没有上下文可复用与命中率为零是两回事', () => {
     expect(cacheHitRate({ inputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 })).toBeNull();
   });
