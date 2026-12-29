@@ -949,11 +949,46 @@ function freeformStemTitle(filename: string): string {
   return filename.replace(/\.md$/i, '').replace(/[_-]+/g, ' ').trim() || filename;
 }
 
-export function coreCommentState(line: string, inComment = false): 'none' | 'open' | 'closed' {
-  if (!inComment && !line.includes('<!--')) return 'none';
+function coreFrontmatterEnd(body: string): number {
+  if (!/^---[ \t]*\r?\n/.test(body)) return -1;
+  const end = body.search(/\n---[ \t]*(?=\r?\n|$)/);
+  if (end < 0) return -1;
+  try {
+    const data = load(body.slice(body.indexOf('\n') + 1, end));
+    return data && typeof data === 'object' && !Array.isArray(data) ? end : -1;
+  } catch {
+    return -1;
+  }
+}
+
+function coreCodeSpans(body: string) {
+  const blockStart = /^ {0,3}(?:~{3,}|`{3,}|#{1,6}(?:[ \t]|$)|>|(?:[-*+]|1[.)])[ \t]+)/;
+  const divider = /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|=+[ \t]*)$/;
+  const nextLine = /\r?\n([^\r\n]*)/g;
   const lastRun = new Map<number, number>();
-  for (const run of line.matchAll(/`+/g)) lastRun.set(run[0].length, run.index);
-  let codeWidth = 0;
+  let paragraphEnd = -1;
+  return {
+    width: 0,
+    runs(line: string, offset: number) {
+      if (offset < paragraphEnd) return lastRun;
+      paragraphEnd = offset + line.length;
+      if (!/^ {0,3}#{1,6}(?:[ \t]|$)/.test(line)) {
+        nextLine.lastIndex = paragraphEnd;
+        for (let next = nextLine.exec(body); next; next = nextLine.exec(body)) {
+          if (!next[1].trim() || blockStart.test(next[1]) || divider.test(next[1])) break;
+          paragraphEnd = nextLine.lastIndex;
+        }
+      }
+      lastRun.clear();
+      for (const run of body.slice(offset, paragraphEnd).matchAll(/`+/g)) lastRun.set(run[0].length, offset + run.index);
+      return lastRun;
+    },
+  };
+}
+
+export function coreCommentState(line: string, inComment = false, code = coreCodeSpans(line), offset = 0): 'none' | 'open' | 'closed' {
+  if (!inComment && !line.includes('<!--') && !line.includes('`')) return 'none';
+  const lastRun = code.runs(line, offset);
   let state: 'none' | 'open' | 'closed' = inComment ? 'open' : 'none';
   for (const match of line.matchAll(/`+|<!--|-->/g)) {
     const token = match[0];
@@ -961,8 +996,8 @@ export function coreCommentState(line: string, inComment = false): 'none' | 'ope
       if (token === '-->') state = 'closed';
       continue;
     }
-    if (codeWidth) {
-      if (token[0] === '`' && token.length === codeWidth) codeWidth = 0;
+    if (code.width) {
+      if (token[0] === '`' && token.length === code.width) code.width = 0;
       continue;
     }
     let start = match.index;
@@ -971,14 +1006,15 @@ export function coreCommentState(line: string, inComment = false): 'none' | 'ope
     if (token === '<!--' && !escaped) state = 'open';
     if (token[0] === '`') {
       const width = token.length - Number(escaped);
-      if ((lastRun.get(width) ?? -1) > match.index) codeWidth = width;
+      if ((lastRun.get(width) ?? -1) > offset + match.index) code.width = width;
     }
   }
   return state;
 }
 
 export function* coreLinesOutsideFences(body: string, { skipMetadata = false } = {}) {
-  const frontmatterEnd = skipMetadata && /^---\r?\n/.test(body) ? body.search(/\n---[ \t]*(?=\r?\n|$)/) : -1;
+  const frontmatterEnd = skipMetadata ? coreFrontmatterEnd(body) : -1;
+  const code = skipMetadata && body.includes('<!--') ? coreCodeSpans(body) : null;
   let inComment = false;
   let fence: string | null = null;
   for (const match of body.matchAll(/[^\r\n]+/g)) {
@@ -996,8 +1032,8 @@ export function* coreLinesOutsideFences(body: string, { skipMetadata = false } =
       fence = marker[1];
       continue;
     }
-    if (skipMetadata) {
-      inComment = coreCommentState(line, inComment) === 'open';
+    if (code) {
+      inComment = coreCommentState(line, inComment, code, match.index) === 'open';
       if (inComment) continue;
     }
     yield match;

@@ -60,6 +60,35 @@ describe('project core memory budget', () => {
     expect(index).toContain('- travel.md');
   });
 
+  it('treats invalid YAML between thematic breaks as regular Markdown', async () => {
+    const prefix = '---\n# Memory\n- Keep releases private.';
+    await writeFile(file, [prefix, 'x'.repeat(5000), '---', '- travel.md'].join('\n'));
+    const { index } = await loadMemoryContext({ scopeKey: directory, projectDirectory: directory, snapshot: '' });
+    expect(index.startsWith(prefix)).toBe(true);
+    expect(index.endsWith('\n- travel.md')).toBe(true);
+  });
+
+  it.each(['`', '``'])('tracks a %s code span across lines without opening an HTML comment', async delimiter => {
+    const prefix = ['Use ' + delimiter + 'this', 'text <!--', 'literally' + delimiter, '- Keep releases private.'].join('\r\n');
+    await writeFile(file, [prefix, 'x'.repeat(5000), '- travel.md'].join('\r\n'));
+    const { index } = await loadMemoryContext({ scopeKey: directory, projectDirectory: directory, snapshot: '' });
+    expect(index.startsWith(prefix)).toBe(true);
+    expect(index.endsWith('\n- travel.md')).toBe(true);
+  });
+
+  it.each([
+    ['blank line', ['unmatched `', 'text <!--', '', 'next `']],
+    ['heading', ['# Memory `', 'text <!--', 'next `']],
+    ['thematic break', ['unmatched `', 'text <!--', '---', 'next `']],
+    ['list', ['unmatched `', 'text <!--', '- next `']],
+    ['real comment after code', ['Use `this', 'text <!--', 'literally` <!--']],
+  ] as const)('keeps real comments hidden across a %s', async (_, lines) => {
+    await writeFile(file, ['# Memory', 'x'.repeat(5000), ...lines, '- hidden.md', '-->', '- travel.md'].join('\n'));
+    const index = await readProjectCoreMemoryIndex(directory);
+    expect(index).not.toContain('hidden.md');
+    expect(index.endsWith('\n- travel.md')).toBe(true);
+  });
+
   it('keeps closed examples intact and skips pointers from frontmatter', async () => {
     const prefix = '# Memory\n~~~\nExample\n~~~';
     await writeFile(file, `${prefix}\n${'x'.repeat(5000)}\n- topic.md`);
