@@ -297,6 +297,7 @@ import { UpgradeBanner } from '@/components/chat/UpgradeBanner';
 import { SessionRecapCard } from '@/components/chat/SessionRecapCard';
 import { WorktreeBaseStaleBanner } from '@/components/chat/WorktreeBaseStaleBanner';
 import { WorktreeCheckoutNotice } from '@/components/chat/WorktreeCheckoutNotice';
+import { WorktreeDependenciesBanner } from '@/components/chat/WorktreeDependenciesBanner';
 import { WorktreeRestoreBanner } from '@/components/chat/WorktreeRestoreBanner';
 import { TaskMoveBanner } from './TaskMoveBanner';
 import { ConnectProviderBanner } from '@/components/onboarding/ConnectProviderBanner';
@@ -6564,11 +6565,12 @@ function CCAgentSessionContent({
     const handoffOwner = getDataOwnerGeneration();
     void (async () => {
       let deferredUiAssignment: DeferredUiAssignment | undefined;
-      setRemoteHandoffPreparing(sessionId, true);
       const deviceId = getStickySessionDeviceId(sessionId);
       const goalSubscription = deviceId
         ? createRemoteSessionSubscription(deviceId, sessionId)
         : null;
+      setRemoteHandoffPreparing(sessionId, true);
+      const releaseGoalHandoff = worktreeCreationStore.holdFirstInputHandoff(sessionId);
       try {
         if (goalSubscription) {
           await goalSubscription.subscribe({ reuse: true });
@@ -6633,6 +6635,7 @@ function CCAgentSessionContent({
         }
       } finally {
         setRemoteHandoffPreparing(sessionId, false);
+        releaseGoalHandoff();
         goalSubscription?.release();
       }
     })();
@@ -7895,7 +7898,14 @@ function CCAgentSessionContent({
             )}
 
             {viewVisible && !readOnly && sessionId && localTaskComposer && !session?.agentDeviceId && (
-              <WorktreeCheckoutNotice sessionId={sessionId} style={{ width: inputWidth }} />
+              <WorktreeCheckoutNotice
+                sessionId={sessionId}
+                style={{ width: inputWidth }}
+                canRequestCheckout={readOnlySnapshot && !pluginEngineTask &&
+                  (session?.agentKind === 'codex' || session?.agentKind === 'cc') &&
+                  !composerBlocked && !takeoverMask && !activeQueueComposerEdit && !cindyMakeInputLocked &&
+                  !shareSelectionActive && !isAgentBusy}
+              />
             )}
 
             {viewVisible && !readOnly && sessionId && localTaskComposer && !session?.agentDeviceId && (
@@ -7905,6 +7915,10 @@ function CCAgentSessionContent({
                 busy={isStreaming || agentStatus.isRunning}
                 style={{ width: inputWidth }}
               />
+            )}
+
+            {viewVisible && !readOnly && sessionId && localTaskComposer && !session?.agentDeviceId && (
+              <WorktreeDependenciesBanner sessionId={sessionId} style={{ width: inputWidth }} />
             )}
 
             {viewVisible && !readOnly && sessionId && rightSidebarDeviceLinkDeviceId !== undefined && !isStreaming && !agentStatus.isRunning && (
@@ -8476,6 +8490,7 @@ function CCAgentSessionContent({
                       && !(taskAccountDeviceId === remoteDeviceId && remoteSessionUnavailable)
                       && usageAccount.kind !== 'unreadable' && (usageEngine?.reportsUsage || !usageCatalogue) && (
                       <PluginEngineUsageChip key={JSON.stringify([dataOwnerGeneration, taskAccountDeviceId, pluginUsageKey, pluginUsageSessionId, borrowedPluginEngine, hostedForDeviceId])}
+                        visible={viewVisible}
                         engineKey={pluginUsageKey} name={usageEngine?.name} deviceId={taskAccountDeviceId}
                         providerId={usageChipProviderId}
                         modelId={pluginEngineSwitchIntent?.model ?? session?.model ?? null}
@@ -8492,6 +8507,7 @@ function CCAgentSessionContent({
                     )}
                     {!pluginUsageKey && (!pluginEngineTask || agentSwitchIntent) && (
                       <TodaySpendChip
+                        visible={viewVisible}
                         vendorKey={normalizeDbAgentKind(displayAgentKind)}
                         modelId={agentSwitchIntent?.model ?? session?.model ?? null}
                         modelName={taskMixedModelName}

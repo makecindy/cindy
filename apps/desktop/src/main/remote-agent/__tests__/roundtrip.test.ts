@@ -49,6 +49,7 @@ import { createResponsivenessTracker, isProviderShareHostProbeEligible, OPEN_LIN
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RemoteConnectionPool } from '../controller/connectionPool';
+import * as registry from '../../process-monitor/codex-process-registry';
 import { RemoteAgentPoller } from '../controller/poller';
 import { RemoteAgentRunClient, remoteAgentInvoker } from '../controller/runClient';
 import { forkRemoteAgentSession } from '../controller/fork';
@@ -1010,6 +1011,32 @@ describe('remote agent round trip', () => {
         [MAIN_OWNED_SEND_CONTEXT]: { origin, rawChannelText: 'work' },
       };
       await handle.send({ type: 'user', content: 'work' }, opts);
+      await handle.steer!({ type: 'user', content: 'followup' }, opts);
+      expect(received).toHaveLength(2);
+      for (const sent of received) {
+        expect(sent.turnPermissionPolicy?.origin).toEqual(origin);
+        expect(sent.turnPermissionPolicy?.forceConfirmToolCall('Bash', {})).toBe(true);
+        expect(sent[MAIN_OWNED_SEND_CONTEXT]).toEqual(opts[MAIN_OWNED_SEND_CONTEXT]);
+      }
+    } finally { await handle?.close(); host.dispose(); }
+  });
+
+  it('delivers Cindy message policy and identity to the remote execution handle', async () => {
+    const received: SendOptions[] = [];
+    const host = createHost(undefined, undefined, input => ({
+      ...fakeHostedAgent(input),
+      send: async (_message, opts) => { received.push(opts ?? {}); },
+      steer: async (_message, opts) => { received.push(opts ?? {}); },
+    }));
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await startRemoteAgentSession('pi', { sessionId: 'cindy-peer-guest', workingDir: project, model: 'm' }, makeDeps(host));
+      const origin = { kind: 'im', channel: 'cindy', taskId: 'peer-msg-1' } as const;
+      const opts: SendOptions = {
+        turnPermissionPolicy: { origin, confirmationSurface: 'desktop', forceConfirmToolCall: () => true },
+        [MAIN_OWNED_SEND_CONTEXT]: { origin, rawChannelText: 'hello from peer' },
+      };
+      await handle.send({ type: 'user', content: 'hello from peer' }, opts);
       await handle.steer!({ type: 'user', content: 'followup' }, opts);
       expect(received).toHaveLength(2);
       for (const sent of received) {
@@ -2817,6 +2844,39 @@ describe('a plugin engine of another computer', () => {
   const start = (host: ReturnType<typeof createRemoteAgentHost>) => startRemoteAgentSession('acp', {
     sessionId: 'plugin-task', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
   }, makeDeps(host));
+
+  it.each(['claude-code', 'pi', 'acp'] as const)('attributes local %s commands to the controller task', async kind => {
+    const { host, started } = createPluginEngineHost();
+    const track = vi.spyOn(registry, 'trackTaskExecutionProcess');
+    const sessionId = randomUUID();
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await startRemoteAgentSession(kind, {
+        sessionId, workingDir: project, model: 'default', permissionMode: 'bypassPermissions',
+        ...(kind === 'acp' ? { providerId: ENGINE } : {}),
+      }, makeDeps(host));
+      const { url, token } = (kind === 'acp' ? started : hostInputs)[0]!.tunnel;
+      const command = 'echo local-command';
+      const result = await fetch(url + (kind === 'pi' ? '/exec/exec.run' : '/mcp/cindy_exec'), {
+        method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify(kind === 'pi' ? { command } : {
+          jsonrpc: '2.0', id: 3, method: 'tools/call',
+          params: { name: 'Bash', arguments: { command, run_in_background: kind === 'acp' } },
+        }),
+      });
+      await result.arrayBuffer();
+      expect(result.status).toBe(200);
+      expect(track.mock.calls.map(([, engine, id]) => [engine, id])).toEqual([
+        [kind === 'claude-code' ? 'claude' : kind, sessionId],
+      ]);
+      const pid = track.mock.calls[0]![0].pid!;
+      await expect.poll(() => registry.resolveAgentProcessRegistration(pid)).toBeNull();
+    } finally {
+      track.mockRestore();
+      await handle?.close();
+      await host.dispose();
+    }
+  });
 
   it('restores the image size rejection over the remote send and steer round trips', async () => {
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgaPgPAAIDAYAkYfWXAAAAAElFTkSuQmCC', 'base64');

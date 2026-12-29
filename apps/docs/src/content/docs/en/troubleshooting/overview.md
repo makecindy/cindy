@@ -25,6 +25,8 @@ sources:
   - "apps/desktop/src/renderer/components/new-chat/ModelSelector.tsx"
   - "apps/desktop/src/renderer/lib/catalogRecovery.ts"
   - "apps/desktop/src/renderer/components/chat/ErrorBanner.tsx"
+  - "apps/desktop/src/main/maker-ipc/companionRequestTooLargeRecovery.ts"
+  - "packages/maker-shared/src/contextOverflowError.ts"
   - "apps/desktop/src/renderer/components/chat/errorReasonI18n.ts"
   - "apps/desktop/src/renderer/components/settings/AboutSection.tsx"
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
@@ -48,6 +50,7 @@ Copy the code from the message and search this site, or open the [error code ref
 - **Pi or a plugin engine reports that the selected model is unavailable at startup.** If **Choose another model** appears on desktop, select an available model for this task, then click **Retry** to send the original queued message. Opening the picker leaves the message in the queue.
 - If Codex shows “This request exceeds the available budget.”, try again after the budget is adjusted or resets, or manually select a model connection with available budget.
 - **Codex says your account does not have access to this model.** Check which account the task uses. Verify model access with the provider or switch to a model that account can use and retry. HTTP 403 alone cannot tell you whether the provider has removed a model.
+- **A Pi buddy hits the local request size limit after reading images.** On the computer running the buddy, open the original conversation and select **Compact and resume buddy**. Cindy compacts the context or rebuilds it from text if needed. You keep the same buddy and queued messages. If the request is still too large, shorten your message or remove large attachments before trying again.
 - **Model returned HTTP 400** — Note the model and provider used in the task. Check the endpoint, protocol and model ID in the connection settings. Try a short text-only message in a new task. The provider's response may identify an unsupported input or invalid parameter.
 - **Phone cannot find computer** — Check the account, edition, computer status and same-account control permission. [Connect a phone](/docs/en/devices/mobile/)
 - **SSH key agent unavailable** — Open the remote machine's key manager and check the agent holding the selected key. [Connect an SSH host](/docs/en/devices/ssh/)

@@ -884,7 +884,6 @@ async function startRebaseCandidate(
         'rebase.updateRefs=false',
         'rebase',
         '--no-autostash',
-        '--no-update-refs',
         '--signoff',
         '--onto',
         state.upstreamCommit,
