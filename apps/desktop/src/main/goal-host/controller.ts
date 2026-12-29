@@ -101,7 +101,7 @@ function nativeTurnTokens(event: AgentEvent): number | null {
     promptTokens?: number; completionTokens?: number; inputTokens?: number; outputTokens?: number;
   } } | null)?.usage;
   if (!usage) return null;
-  if (event.type === 'done' &&
+  if ((event.type === 'done' || event.type === 'error') &&
     (typeof usage.promptTokens === 'number' || typeof usage.completionTokens === 'number')) {
     return Math.max(0, (usage.promptTokens ?? 0) + (usage.completionTokens ?? 0));
   }
@@ -389,6 +389,7 @@ interface TurnAccumulator {
 interface GoalTurnSettlement {
   event: AgentEvent;
   errored: boolean;
+  fromPrecedingTurn: boolean;
   sleepInterrupted: boolean;
   editing: TurnAccumulator['editing'];
   accountLimit?: AccountLimitInfo | null;
@@ -1966,22 +1967,23 @@ export class GoalController {
     }
     const terminalError = isTerminalAgentErrorEvent(event);
     const preceding = turn.precedingTurn;
-    if (
+    const fromPrecedingTurn = Boolean(
       preceding && this.listenerSessions.get(sessionId) === preceding.session
-      && event.sessionTurnGeneration === preceding.generation
-      && !terminalError
-    ) {
-      if (event.type === 'done' && !isTurnContinuationBoundaryEvent(event)) {
+      && event.sessionTurnGeneration === preceding.generation,
+    );
+    if (fromPrecedingTurn && !terminalError) {
+      if (!turn.terminalSubmitted && !turn.finalized
+        && event.type === 'done' && !isTurnContinuationBoundaryEvent(event)) {
         this.scheduleContinuation(sessionId);
       }
       return;
     }
-    if (event.turnOrigin?.kind === 'goal' && (terminalError ||
+    if (!fromPrecedingTurn && event.turnOrigin?.kind === 'goal' && (terminalError ||
       (event.type === 'done' && phase !== 'segment' && !isTurnContinuationBoundaryEvent(event)))) {
       this.goalTurnsInFlight.delete(sessionId);
     }
     if (turn.terminalSubmitted || turn.finalized) {
-      countTailUsage(turn, event);
+      if (!fromPrecedingTurn) countTailUsage(turn, event);
       return;
     }
 
@@ -2021,26 +2023,34 @@ export class GoalController {
       }
       default: {
         if (terminalError) {
-          countNativeUsage(turn, event);
-          this.settleTerminal(sessionId, turn, event, true);
+          if (!fromPrecedingTurn) countNativeUsage(turn, event);
+          this.settleTerminal(sessionId, turn, event, true, fromPrecedingTurn);
         }
         return;
       }
     }
   }
 
-  private settleTerminal(sessionId: string, turn: TurnAccumulator, event: AgentEvent, errored: boolean): void {
+  private settleTerminal(
+    sessionId: string,
+    turn: TurnAccumulator,
+    event: AgentEvent,
+    errored: boolean,
+    fromPrecedingTurn = false,
+  ): void {
     const generation = turn.generation;
     const reservation = turn.reservation;
     const sleepInterrupted = errored && this.deps.sleepGate?.isHeld() === true;
     turn.terminalSubmitted = true;
-    turn.usageTail = {
-      turnGeneration: event.sessionTurnGeneration,
-      awaitsDone: errored && nativeTurnTokens(event) === null,
-    };
+    turn.usageTail = fromPrecedingTurn
+      ? undefined
+      : {
+          turnGeneration: event.sessionTurnGeneration,
+          awaitsDone: errored && nativeTurnTokens(event) === null,
+        };
     const settle = async (editing: TurnAccumulator['editing']) => {
       if (this.turns.get(sessionId) === turn && turn.generation === generation && turn.reservation === reservation) {
-        await this.finalizeTurn(sessionId, { event, errored, sleepInterrupted, editing });
+        await this.finalizeTurn(sessionId, { event, errored, fromPrecedingTurn, sleepInterrupted, editing });
       }
     };
     const submit = () => {
@@ -2074,16 +2084,18 @@ export class GoalController {
     const turn = this.turns.get(sessionId);
     if (!turn || turn.cancelled || turn.finalized) return;
     turn.finalized = true;
-    const acpUsage = pluginEngineTurnTokens(settlement.event.data);
-    if (acpUsage !== null) turn.tokensThisTurn = turn.continuationTokens + acpUsage;
+    if (!settlement.fromPrecedingTurn) {
+      const acpUsage = pluginEngineTurnTokens(settlement.event.data);
+      if (acpUsage !== null) turn.tokensThisTurn = turn.continuationTokens + acpUsage;
+    }
     await this.settleFinalizedTurn(sessionId, turn, settlement);
   }
 
   private async settleFinalizedTurn(
     sessionId: string, turn: TurnAccumulator, settlement: GoalTurnSettlement,
   ): Promise<void> {
-    const { event, errored, sleepInterrupted } = settlement;
-    const origin = event.turnOrigin?.kind === 'goal' ? 'goal' : 'other';
+    const { event, errored, fromPrecedingTurn, sleepInterrupted } = settlement;
+    const origin = !fromPrecedingTurn && event.turnOrigin?.kind === 'goal' ? 'goal' : 'other';
     const generation = turn.generation;
     const isCurrentTurn = (): boolean =>
       this.turns.get(sessionId) === turn && turn.generation === generation;
@@ -2187,7 +2199,7 @@ export class GoalController {
     const outcome: TurnOutcome = {
       origin,
       sawToolUse: objectiveReplaced ? true : (turn?.sawToolUse ?? false),
-      tokensThisTurn: turn?.tokensThisTurn ?? 0,
+      tokensThisTurn: fromPrecedingTurn ? 0 : (turn?.tokensThisTurn ?? 0),
       verdict: objectiveReplaced ? { status: 'continue', reason: '' } : parsedVerdict,
       errored,
       errorMessage,

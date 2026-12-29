@@ -6809,6 +6809,15 @@ describe('goal usage that arrives at the end of a turn', () => {
     ...goal, type: 'error', source: 'codex',
     data: { isTerminal: true, message: 'request failed' },
   } as AgentEvent;
+  const codexContextOverflowError = {
+    ...goal, type: 'error', source: 'codex',
+    data: {
+      isTerminal: true,
+      reason: 'context-overflow',
+      message: 'request (41007 tokens) exceeds the available context size (40960 tokens)',
+      usage: { promptTokens: 12, completionTokens: 5 },
+    },
+  } as AgentEvent;
 
   it('stops at the token budget when Pi reports usage after the done event', async () => {
     const h = makeController();
@@ -6824,6 +6833,31 @@ describe('goal usage that arrives at the end of a turn', () => {
     await h.controller.dispose();
   });
 
+  it('counts a Codex context-overflow turn when error, zero status, and done arrive asynchronously', async () => {
+    const h = makeController();
+    await startGoal(h);
+    await h.controller.updateGoal('s1', { budgetTokens: 17 });
+    const writes = vi.spyOn(h.storage, 'update');
+    const sequence: AgentEvent[] = [
+      codexContextOverflowError,
+      idle('codex', 0),
+      codexDone({ promptTokens: 12, completionTokens: 5 }),
+    ];
+    async function* stream() {
+      for (const ev of sequence) yield ev;
+    }
+    for await (const ev of stream()) h.session.emit(ev);
+    await vi.waitFor(async () => expect(await h.storage.get('s1')).toMatchObject({
+      status: 'blocked', turnsUsed: 1, tokensUsed: 17,
+    }));
+    await tick();
+    expect(h.session.sends).toHaveLength(1);
+    expect(writes.mock.calls.filter(([, patch]) => patch.turnsUsed !== undefined)).toEqual([
+      ['s1', expect.objectContaining({ turnsUsed: 1, tokensUsed: 17 })],
+    ]);
+    await h.controller.dispose();
+  });
+
   it.each([
     { name: 'a Pi done that has no status after it', events: [piDone(17, 'cancelled')] },
     { name: 'a Pi error that has no status after it', events: [piError(17)] },
@@ -6833,6 +6867,14 @@ describe('goal usage that arrives at the end of a turn', () => {
     {
       name: 'a failed Codex turn with a status before its done',
       events: [codexError, idle('codex', 900), codexDone({ promptTokens: 12, completionTokens: 5 })],
+    },
+    {
+      name: 'a Codex context-overflow error carrying usage followed by zero status and done',
+      events: [codexContextOverflowError, idle('codex', 0), codexDone({ promptTokens: 12, completionTokens: 5 })],
+    },
+    {
+      name: 'a Codex terminal error carrying usage without a following done',
+      events: [codexContextOverflowError],
     },
     {
       name: 'a Codex turn that reports done twice',
@@ -6895,6 +6937,151 @@ describe('goal usage that arrives at the end of a turn', () => {
       await h.controller.dispose();
     }
   });
+
+  it.each([
+    {
+      name: 'old goal context-overflow error with usage and late tail events',
+      events: [
+        {
+          ...codexContextOverflowError,
+          sessionTurnGeneration: 7,
+          turnOrigin: { kind: 'goal' },
+        } as AgentEvent,
+        idle('codex', 0, 7),
+        {
+          ...codexDone({ promptTokens: 12, completionTokens: 5 }),
+          sessionTurnGeneration: 7,
+          turnOrigin: { kind: 'goal' },
+        } as AgentEvent,
+      ],
+      interveneAfterFirst: true,
+      expectedStatus: 'blocked' as const,
+      expectedSends: 1,
+    },
+    {
+      name: 'old goal terminal error without usage followed by late status and done',
+      events: [
+        {
+          ...codexError,
+          sessionTurnGeneration: 7,
+          turnOrigin: { kind: 'goal' },
+        } as AgentEvent,
+        idle('codex', 900, 7),
+        {
+          ...codexDone({ promptTokens: 12, completionTokens: 5 }),
+          sessionTurnGeneration: 7,
+          turnOrigin: { kind: 'goal' },
+        } as AgentEvent,
+      ],
+      interveneAfterFirst: true,
+      expectedStatus: 'blocked' as const,
+      expectedSends: 1,
+    },
+    {
+      name: 'old goal abort error with usage followed by late done',
+      events: [
+        {
+          type: 'error',
+          source: 'codex',
+          sessionTurnGeneration: 7,
+          turnOrigin: { kind: 'goal' },
+          data: {
+            isTerminal: true,
+            message: 'AbortError: aborted',
+            usage: { promptTokens: 12, completionTokens: 5 },
+          },
+        } as AgentEvent,
+        {
+          ...codexDone({ promptTokens: 12, completionTokens: 5 }),
+          sessionTurnGeneration: 7,
+          turnOrigin: { kind: 'goal' },
+        } as AgentEvent,
+      ],
+      interveneAfterFirst: false,
+      expectedStatus: 'paused' as const,
+      expectedSends: 1,
+    },
+    {
+      name: 'old goal clean done with usage dispatches the new goal cleanly',
+      events: [
+        idle('codex', 17, 7),
+        {
+          ...codexDone({ promptTokens: 12, completionTokens: 5 }),
+          sessionTurnGeneration: 7,
+          turnOrigin: { kind: 'goal' },
+        } as AgentEvent,
+      ],
+      interveneAfterFirst: false,
+      expectedStatus: 'active' as const,
+      expectedSends: 2,
+    },
+    {
+      name: 'old user turn context-overflow error with usage',
+      events: [
+        {
+          ...codexContextOverflowError,
+          sessionTurnGeneration: 7,
+          turnOrigin: { kind: 'user' },
+        } as AgentEvent,
+        idle('codex', 0, 7),
+        {
+          ...codexDone({ promptTokens: 12, completionTokens: 5 }),
+          sessionTurnGeneration: 7,
+          turnOrigin: { kind: 'user' },
+        } as AgentEvent,
+      ],
+      interveneAfterFirst: false,
+      expectedStatus: 'blocked' as const,
+      expectedSends: 1,
+    },
+  ])(
+    'isolates a cleared goal preceding turn from a newly set goal ($name)',
+    async ({ events, interveneAfterFirst, expectedStatus, expectedSends }) => {
+      const codexSession = new FakeSession('s1', 'codex');
+      const h = makeController({
+        getSession: (id) => (id === 's1' ? codexSession : undefined),
+        ensureSession: async (id) => (id === 's1' ? codexSession : undefined),
+      });
+      codexSession.generation = 7;
+      await startGoal(h, 'old objective');
+      expect(codexSession.sends).toHaveLength(1);
+      codexSession.running = true;
+      await h.controller.clearGoal('s1');
+      await startGoal(h, 'new objective');
+      expect(codexSession.sends).toHaveLength(1);
+      expect(await h.storage.get('s1')).toMatchObject({
+        objective: 'new objective',
+        status: 'active',
+        turnsUsed: 0,
+        tokensUsed: 0,
+      });
+
+      codexSession.running = false;
+      for (let i = 0; i < events.length; i++) {
+        codexSession.emit(events[i]!);
+        if (i === 0 && interveneAfterFirst) publishUiSessionIntervention('s1');
+      }
+
+      await vi.waitFor(async () => {
+        expect(await h.storage.get('s1')).toMatchObject({
+          objective: 'new objective',
+          status: expectedStatus,
+          turnsUsed: 0,
+          tokensUsed: 0,
+        });
+        expect(codexSession.sends).toHaveLength(expectedSends);
+      });
+      await tick();
+      expect(await h.storage.get('s1')).toMatchObject({
+        objective: 'new objective',
+        status: expectedStatus,
+        turnsUsed: 0,
+        tokensUsed: 0,
+      });
+      expect(codexSession.sends).toHaveLength(expectedSends);
+      await h.controller.dispose();
+    },
+  );
 });
 
 describe('goal usage of a Host silent-stop segment', () => {

@@ -33008,6 +33008,73 @@ describe('CodexAgent turn lifecycle', () => {
     expect(await nextEvent(iterator)).toMatchObject({ type: 'done' });
     await handle.close();
   });
+
+  it('attaches unsettled turn usage to the terminal error when a Codex turn fails with context overflow', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-failed-context-overflow-usage',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    const subscribeCalls = host.subscribeThread.mock.calls as unknown as Array<[string, ThreadEventHandlers]>;
+    const handlers = subscribeCalls[0]?.[1];
+    expect(handlers).toBeDefined();
+    const iterator = handle.events()[Symbol.asyncIterator]();
+
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-overflow' } });
+    handlers.tokenUsageUpdated?.({
+      threadId: 'start-thread-id',
+      turnId: 'turn-overflow',
+      tokenUsage: {
+        total: { totalTokens: 17, inputTokens: 12, cachedInputTokens: 0, outputTokens: 5, reasoningOutputTokens: 0 },
+        last: { totalTokens: 17, inputTokens: 12, cachedInputTokens: 0, outputTokens: 5, reasoningOutputTokens: 0 },
+        modelContextWindow: 40960,
+      },
+    });
+    handlers.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: {
+        id: 'turn-overflow',
+        status: 'failed',
+        error: {
+          message: 'request (41007 tokens) exceeds the available context size (40960 tokens)',
+          codexErrorInfo: 'contextWindowExceeded',
+        },
+      },
+    });
+
+    const emitted: AgentEvent[] = [];
+    for (let i = 0; i < 6; i++) {
+      const ev = await nextEvent(iterator);
+      emitted.push(ev);
+      if (ev.type === 'done') break;
+    }
+    const errIdx = emitted.findIndex((e) => e.type === 'error');
+    const doneIdx = emitted.findIndex((e) => e.type === 'done');
+    const postErrStatus = emitted.slice(errIdx + 1, doneIdx).find((e) => e.type === 'status');
+    expect(errIdx).toBeGreaterThanOrEqual(0);
+    expect(postErrStatus).toMatchObject({
+      type: 'status',
+      data: { isRunning: false, contextTokens: 41007, contextWindow: 40960 },
+    });
+    expect(doneIdx).toBeGreaterThan(errIdx);
+
+    const errUsage = (emitted[errIdx]?.data as {
+      usage?: { promptTokens?: number; completionTokens?: number; segments?: Array<{ id?: string }> };
+    }).usage;
+    const doneUsage = (emitted[doneIdx]?.data as {
+      usage?: { promptTokens?: number; completionTokens?: number; segments?: Array<{ id?: string }> };
+    }).usage;
+    expect(errUsage).toMatchObject({ promptTokens: 12, completionTokens: 5 });
+    expect(doneUsage).toMatchObject({ promptTokens: 12, completionTokens: 5 });
+    const errSegmentIds = (errUsage?.segments ?? []).map((s) => s.id).filter(Boolean);
+    const doneSegmentIds = (doneUsage?.segments ?? []).map((s) => s.id).filter(Boolean);
+    expect(errSegmentIds.length).toBeGreaterThan(0);
+    expect(errSegmentIds).toEqual(doneSegmentIds);
+    await handle.close();
+  });
+
   it('does NOT emit a fallback error for an interrupted turn without error message', async () => {
     const agent = new CodexAgent(createDeps());
     const host = installFakeHost(agent);
