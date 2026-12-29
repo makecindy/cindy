@@ -12,7 +12,7 @@ import * as archiveScheduleWarning from '@/features/scheduler/lib/archiveSchedul
 import type { Session } from '@/lib/ccAgent.types';
 import type { RunSessionActionOptions } from '@/features/cc-agent/hooks/useSessionLifecycleActions';
 import * as sessionService from '@/lib/sessionService';
-import { botTaskLiveDetail, classifyBotWorkspaceTasks, collectGroupAssistantSessions, useBotNestedTasksMap } from '../useBotWorkspaceData';
+import { botTaskLiveDetail, classifyBotWorkspaceTasks, collectGroupAssistantSessions, useBotNestedTasksMap, useBotWorkspaceData } from '../useBotWorkspaceData';
 import { useTaskInboxClock } from '@/features/cc-agent/sidebar/useInboxUnread';
 import { usePartnerInboxTaskAction } from '@/features/cc-agent/hooks/usePartnerInboxTaskAction';
 import { projectIdentityKeyForSession } from '@/features/cc-agent/lib/projectGrouping';
@@ -314,6 +314,13 @@ afterEach(() => {
 });
 
 describe('classifyBotWorkspaceTasks', () => {
+  it('lists the automations and group work of a companion but not its private topics', () => {
+    const lane = (id: string, role: string) => makeSession({ id, title: id, source: 'bot', deviceLinkDeviceId: 'mac-2', companion: { id: 'bot-1', role } });
+    h.remoteSessions = [lane('topic', 'thread'), lane('automation', 'routine'), lane('group-work', 'group'),
+      makeSession({ id: 'task', title: 'task', deviceLinkDeviceId: 'mac-2' })];
+    const view = renderHook(() => useBotWorkspaceData({ id: 'bot-1', name: 'Cindy', sessionId: 'root-s1' }));
+    expect(view.result.current.allTasks.map(({ session }) => session.id).sort()).toEqual(['automation', 'group-work', 'task']);
+  });
   it('waits for delegated ownership before publishing the initial partner snapshot', async () => {
     let resolveScopes!: (scopes: Array<{ botId: string; delegatedSessionIds: string[] }>) => void;
     const followScopes = vi.fn(() => new Promise<Array<{ botId: string; delegatedSessionIds: string[] }>>(resolve => { resolveScopes = resolve; }));

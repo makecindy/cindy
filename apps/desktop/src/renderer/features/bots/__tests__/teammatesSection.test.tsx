@@ -149,6 +149,9 @@ import {
 } from '../teammatesSectionPrefs';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { sessionsStore } from '@/lib/sessionsStore';
+import { applyRemoteSessionActivity, clearRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { commitRemoteBotDmThreadSession } from '../remoteBotDmThreads';
 import { railPanelStore } from '@/features/cc-agent/sidebar/railPanelStore';
 
 interface BotFixture {
@@ -1896,6 +1899,32 @@ describe('topic replies in the teammate list', () => {
       writeTeammatesViewMode('fixture-owner', 'icons');
       await renderSidebar();
       expect(screen.getByRole('button', { name: 'Writer · bots.avatarStatus.unread' })).toBeTruthy();
+    });
+
+    it('does not count an opened topic as a task of the companion, only the tasks it started', async () => {
+      const session = (id: string, extra: Partial<Session>) => ({ id, title: id, status: 'active', agentKind: 'cc',
+        createdAt: '2026-12-06T09:00:00Z', updatedAt: '2026-12-06T10:00:00Z', workingDir: '/Users/alice/.config/Cindy/owners/owner-1/bots/writer/workspace', ...extra }) as Session;
+      const finish = (sessionId: string) => act(() => applyRemoteSessionActivity('dev-b',
+        { sessionId, phase: 'completed', completionToken: `${sessionId}-turn`, attention: true }));
+      const status = () => screen.getByTitle('Writer').closest('button')!.querySelector('[data-teammate-status]')?.getAttribute('data-teammate-status');
+      mocks.remoteBots = [remote('writer', 'Writer', { unreadCount: 0, topicUnreadCount: 0 })];
+      try {
+        const view = await renderSidebar();
+        const idle = status();
+        act(() => commitRemoteBotDmThreadSession('dev-b', 'Mini', session('opened-topic', { source: 'bot', companion: { id: 'writer', role: 'thread' } })));
+        finish('opened-topic');
+        expect(remoteProjectsStore.getDeviceSessions('dev-b').map(row => row.id)).toEqual(['opened-topic']);
+        expect(status()).toBe(idle);
+        expect(screen.queryByTestId('bot-nested-toggle')).toBeNull();
+        act(() => remoteProjectsStore.addSessionDetail('dev-b', session('real-task', { source: 'desktop' })));
+        finish('real-task');
+        expect(status()).toBe('done');
+        fireEvent.click(screen.getByTestId('bot-nested-toggle'));
+        expect(screen.getAllByTestId('bot-nested-task-row').map(row => row.textContent)).toEqual([expect.stringContaining('real-task')]);
+        view.unmount();
+      } finally {
+        act(() => { clearRemoteSessionActivity(); remoteProjectsStore.removeDevice('dev-b'); });
+      }
     });
 
     it('shows topic replies on the merged Cindy row of the opened computer', async () => {

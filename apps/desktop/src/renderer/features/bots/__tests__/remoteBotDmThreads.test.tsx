@@ -1589,10 +1589,13 @@ describe('remote companion topic list', () => {
     });
 
     it('keeps the rows being read in place when a topic above them is read or replied to', async () => {
-      vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function (this: HTMLElement) {
-        return [...(this.parentElement?.querySelectorAll('[data-topic-session]') ?? [])].indexOf(this) * 50;
+      const rect = Element.prototype.getBoundingClientRect;
+      vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+        if (!this.hasAttribute('data-topic-session')) return rect.call(this);
+        const scroller = this.closest('.overflow-y-auto')!;
+        const top = [...scroller.querySelectorAll('[data-topic-session]')].indexOf(this) * 50 - scroller.scrollTop;
+        return new DOMRect(0, top, 100, 50);
       });
-      vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(50);
       const ids = Array.from({ length: 12 }, (_, index) => `t${index}`);
       ids.forEach((id) => { sessions[id] = topicRow(id, { title: `Topic ${id}` }); });
       const day = (index: number) => String(28 - index).padStart(2, '0');
@@ -1603,11 +1606,11 @@ describe('remote companion topic list', () => {
       render(<RemoteBotSessionView />);
       await openList();
       await screen.findByText('Topic t11');
-      const list = document.querySelector('[data-topic-session]')!.parentElement!;
-      const placeOf = (id: string) => document.querySelector<HTMLElement>(`[data-topic-session="${id}"]`)!.offsetTop - list.scrollTop;
+      const list = document.querySelector('[data-topic-session]')!.closest<HTMLElement>('.overflow-y-auto')!;
+      vi.spyOn(list, 'clientHeight', 'get').mockReturnValue(200);
+      const placeOf = (id: string) => document.querySelector(`[data-topic-session="${id}"]`)!.getBoundingClientRect().top;
       expect(rowUnread()[0]).toEqual(['t11', '1']);
       list.scrollTop = 220;
-      fireEvent.scroll(list);
       const place = placeOf('t5');
       await withClock(async (settle) => {
         topicsWith(null);
@@ -1621,7 +1624,6 @@ describe('remote companion topic list', () => {
         expect(rowUnread()[0]).toEqual(['t4', '1']);
         expect(placeOf('t5')).toBe(place);
         list.scrollTop = 0;
-        fireEvent.scroll(list);
         topicsWith('t9', 't9');
         setRoster(writer(1, { topicTimestamp: 2 }));
         await settle();

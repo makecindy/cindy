@@ -131,6 +131,15 @@ describe('BotGlanceButton', () => {
     expect(h.pin).toHaveBeenCalledWith('mini', 'task-b');
   });
 
+  it('leaves private topics opened from another computer out of the recent tasks', async () => {
+    const row = { title: 'Remote task', status: 'active', updatedAt: '2026-10-28T10:00:00Z', deviceLinkDeviceId: 'mini', deviceLinkDeviceName: 'Mac mini' };
+    h.remoteSessions = [{ ...row, id: 'remote-task' }, { ...row, id: 'topic', title: 'Private topic', source: 'bot', companion: { id: 'bot-1', role: 'thread' } }];
+    h.scopes = [{ sessionId: 'remote-task', deviceId: 'mini' }, { sessionId: 'topic', deviceId: 'mini' }];
+    await openGlance();
+    expect(screen.getAllByTestId('bot-glance-task')).toHaveLength(1);
+    expect(screen.queryByText('Private topic')).toBeNull();
+  });
+
   it('lists Cindy on each computer: this one first, online ones selectable, offline ones folded', async () => {
     const cindy = { id: 'cindy-default', name: 'Cindy', templateId: 'cindy', status: 'active', sessionId: 's1', sessions: [] };
     h.local = [cindy];
