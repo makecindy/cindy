@@ -21520,6 +21520,10 @@
           "freeSpace": "Sisa tersedia"
         },
         "estimate": {
+          "acpNote": "Perkiraan teks yang dikirim Cindy dan terlihat. Tidak mencakup instruksi dan alat mesin, riwayat internal terkompresi, atau tokenisasi aktual. Ditampilkan terpisah dari total masukan dan konteks yang dilaporkan.",
+          "engineUsageUnavailable": "Penggunaan konteks mesin tidak tersedia",
+          "mcpTrimmed": "≈ {{tokens}} token (batas 12 KB diterapkan)",
+          "mcpUntrimmed": "≈ {{tokens}} token (deklarasi lengkap)",
           "title": "Estimasi teks",
           "delivery": "Pengiriman jawaban",
           "host": "Aturan Cindy",
@@ -23980,6 +23984,11 @@
     "persistent": "Persisten"
   },
   "scheduler": {
+    "piModelSelection": {
+      "smallerContextWindow": "Pemilihan model Pi perlu dikonfirmasi karena jendela konteksnya lebih kecil",
+      "highContextUsage": "Pemilihan model Pi diblokir karena tugas ini sudah memakai sebagian besar jendela konteksnya. Ringkas konteks, lalu coba lagi.",
+      "windowUnconfirmed": "Pemilihan model Pi perlu dikonfirmasi karena jendela konteks tidak dapat diverifikasi. Konfirmasi pergantian di tugas, lalu coba lagi."
+    },
     "feishuConfirm": "Konfirmasi pengiriman hasil berikutnya ke {{name}}",
     "feishuUnavailable": "Hasil tetap di komputer ini. Periksa koneksi Feishu dan percakapan yang ditautkan.",
     "feishuConfirmChanged": "Rencana atau tautannya berubah. Buka kembali detail untuk mengonfirmasi.",
@@ -26472,7 +26481,7 @@
       "ccBinaryMissingTitle": "Komponen Claude Code belum siap",
       "ccBinaryMissingDescription": "Komponen Claude Code belum terpasang, jadi fitur ini belum bisa dipakai. Sambungkan ke jaringan, lalu buka “Pengaturan → Tentang” untuk memulai pemasangan.",
       "codexBinaryMissingTitle": "Komponen Codex belum siap",
-      "codexBinaryMissingDescription": "Komponen Codex belum siap, jadi fitur ini belum bisa dipakai. Coba lagi nanti, atau buka “Penyedia model” untuk memeriksa status koneksi Codex.",
+      "codexBinaryMissingDescription": "Komponen Codex belum terpasang, jadi fitur ini belum bisa dipakai. Sambungkan ke jaringan, lalu buka “Pengaturan → Tentang” untuk memulai pemasangan.",
       "piBinaryMissingTitle": "Komponen Pi belum siap",
       "piBinaryMissingDescription": "Komponen Pi belum siap, jadi fitur ini belum bisa dipakai. Coba lagi nanti, atau buka “Pengaturan → Tentang” untuk mengelola atau memulihkan Pi.",
       "goToSettings": "Buka pengaturan",

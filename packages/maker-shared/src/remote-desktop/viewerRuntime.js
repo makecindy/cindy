@@ -74,6 +74,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
             : "video";
       const counter = (value, signed = false) =>
         Number.isSafeInteger(value) && (signed || value >= 0) ? value : null;
+      const MIN_LOSS_PACKETS = 20;
+      const receivedCounter = counter(video?.packetsReceived);
+      const lostCounter = counter(video?.packetsLost, true);
       let sample = video && Number.isFinite(video.timestamp)
         ? {
             id: video.id,
@@ -81,13 +84,14 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
             path: pair?.id,
             bytes: counter(video.bytesReceived),
             frames: counter(video.framesDecoded),
-            received: counter(video.packetsReceived),
-            lost: counter(video.packetsLost, true),
+            received: receivedCounter,
+            lost: lostCounter,
+            lossBase: { received: receivedCounter, lost: lostCounter, time: video.timestamp },
             time: video.timestamp,
             unambiguous: videos.length === 1 && !!transport?.selectedCandidatePairId && !!pair?.id,
           }
         : null;
-      let bytesPerSecond = null, decodedFps = null, packetLossPercent = null;
+      let bytesPerSecond = null, decodedFps = null, packetLossPercent = null, lossPending = false;
       if (
         sample && previous && sample.id === previous.id &&
         sample.ssrc === previous.ssrc && sample.path === previous.path
@@ -102,10 +106,39 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           const bytes = delta("bytes");
           if (bytes !== null) bytesPerSecond = bytes * 1000 / elapsed;
           if (elapsed <= 5000 && sample.unambiguous && previous.unambiguous) {
-            const frames = delta("frames"), received = delta("received"), lost = delta("lost");
+            const frames = delta("frames");
             if (frames !== null) decodedFps = frames * 1000 / elapsed;
-            if (received !== null && lost !== null && received + lost > 0)
-              packetLossPercent = lost * 100 / (received + lost);
+            const fallbackBase = {
+              received: previous.received,
+              lost: previous.lost,
+              time: previous.time,
+            };
+            const carriedBase = previous.lossBase;
+            const carriedElapsed = carriedBase ? sample.time - carriedBase.time : 0;
+            const base =
+              carriedBase && carriedElapsed > 0 && carriedElapsed <= 5000
+                ? carriedBase
+                : fallbackBase;
+            if (
+              sample.received !== null &&
+              sample.lost !== null &&
+              base.received !== null &&
+              base.lost !== null &&
+              sample.received >= base.received &&
+              sample.lost >= base.lost
+            ) {
+              const received = sample.received - base.received;
+              const lost = sample.lost - base.lost;
+              const total = received + lost;
+              if (total > 0) {
+                if (lost === 0) packetLossPercent = 0;
+                else if (total >= MIN_LOSS_PACKETS) packetLossPercent = lost * 100 / total;
+                else {
+                  sample.lossBase = base;
+                  lossPending = true;
+                }
+              }
+            }
           }
         }
       }
@@ -142,6 +175,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         latencyMs,
         decodedFps,
         packetLossPercent,
+        lossPending,
         sample: sample && [sample.bytes, sample.frames, sample.received, sample.lost].some((value) => value !== null) ? sample : null,
         route: path,
       };
@@ -2784,7 +2818,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         receiver.playoutDelayHint = targetMs === null ? null : targetMs / 1000;
     } catch {}
   }
-  function updateVideoJitterBuffer(latencyMs, packetLossPercent) {
+  function updateVideoJitterBuffer(latencyMs, packetLossPercent, lossPending = false) {
     if (!videoReceiver) return;
     const highRtt = typeof latencyMs === "number" && latencyMs >= 60;
     const hasLoss = typeof packetLossPercent === "number" && packetLossPercent > 0;
@@ -2800,6 +2834,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (
       videoJitterRelaxed &&
       lowRtt &&
+      !lossPending &&
       (typeof packetLossPercent !== "number" || packetLossPercent === 0)
     ) {
       videoJitterCleanStreak++;
@@ -3273,7 +3308,11 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           if (!canSample() || statsRevision !== revision) return;
           const result = networkStats(stats, statsSample);
           statsSample = result.sample;
-          updateVideoJitterBuffer(result.latencyMs, result.packetLossPercent);
+          updateVideoJitterBuffer(
+            result.latencyMs,
+            result.packetLossPercent,
+            result.lossPending === true,
+          );
           post({
             type: "network",
             attemptId,
