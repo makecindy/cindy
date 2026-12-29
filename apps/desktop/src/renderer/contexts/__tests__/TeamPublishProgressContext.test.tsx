@@ -47,15 +47,6 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('TeamPublishProgressProvider', () => {
-  it.each([
-    ['PUBLISH_AUDIENCE_CHANGED', 'audienceChanged'],
-    ['PUBLISH_AUDIENCE_CHANGED_VERSION_USED', 'audienceChangedVersionUsed'],
-  ])('explains the next step for a visibility conflict reported as %s', (code, key) => {
-    render(app('start'));
-    act(() => push?.({ transferId: 't1', stage: 'failed', errorCode: code }));
-    expect(toasts.error).toHaveBeenCalledWith(`${copy}.${key} Meeting Notes`);
-  });
-
   it('shows progress, then the refusal the user needs to act on', () => {
     render(app('start'));
     act(() => push?.({ transferId: 't1', stage: 'uploading', bytesSent: 5, totalBytes: 10 }));

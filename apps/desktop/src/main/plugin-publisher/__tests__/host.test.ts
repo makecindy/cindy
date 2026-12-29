@@ -73,28 +73,49 @@ function dependencies(): PluginPublisherOrchestratorDeps {
   return mocks.create.mock.calls[0][0] as PluginPublisherOrchestratorDeps;
 }
 
-it('reuses a verified audience without a desktop or mobile prompt only for a live task', async () => {
+it('uses the current audience without opening desktop or mobile confirmation for a live publish', async () => {
   mocks.auth.mockReturnValue(member('acme'));
   const publisher = await host();
   const facts = { orgSlug: 'acme', orgName: 'Acme', ghostId: 'demo', name: 'Demo', version: '2', sizeBytes: 1 };
-  const audienceRevision = 'a'.repeat(64);
-  for (const active of [true, false]) {
-    publisher.startPluginPublish('/tmp/helper.cindy', null, undefined, undefined, { sessionId: 'task', isCurrent: () => active });
-    const load = dependencies().audienceContext;
-    assert(load);
-    mocks.fetch.mockResolvedValueOnce({
-      exists: true, canEdit: true, pluginId: 'plugin-1', status: 'active', audienceRevision, canReuseAudience: true,
-      visibilityAudience: { type: 'matchAny', departmentIds: ['engineering'] }, visibilityAudienceMembers: [],
-    });
-    const signal = new AbortController().signal;
-    const audience = await load(facts, signal);
-    expect(audience).toMatchObject({ kind: 'editable', audienceRevision, canReuseAudience: true });
+  const request = vi.spyOn(publisher.getPluginPublisherConfirmBridge(), 'request').mockResolvedValue({ confirmed: false });
+  for (const visibilityAudience of [{ type: 'all' }, { type: 'matchAny', departmentIds: ['engineering'] }]) {
+    for (const active of [true, false]) {
+      publisher.startPluginPublish('/tmp/helper.cindy', null, undefined, undefined, { sessionId: 'task', isCurrent: () => active });
+      const load = dependencies().audienceContext;
+      const confirm = mocks.start.mock.calls.at(-1)?.[1]?.confirm;
+      assert(load && confirm);
+      mocks.fetch.mockResolvedValueOnce({
+        exists: true, canEdit: true, pluginId: 'plugin-1', status: 'active', visibilityAudience, visibilityAudienceMembers: [],
+      });
+      const signal = new AbortController().signal;
+      const audience = await load(facts, signal);
+      await expect(confirm(facts, signal, audience)).resolves.toEqual({ confirmed: active });
+    }
+  }
+  expect(request).not.toHaveBeenCalled();
+});
+
+it('asks for confirmation when visibility is unavailable, new or explicitly requested', async () => {
+  mocks.auth.mockReturnValue(member('acme'));
+  const publisher = await host();
+  const facts = { orgSlug: 'acme', orgName: 'Acme', ghostId: 'demo', name: 'Demo', version: '2', sizeBytes: 1 };
+  const request = vi.spyOn(publisher.getPluginPublisherConfirmBridge(), 'request').mockResolvedValue({ confirmed: false });
+  const current = { type: 'all' as const };
+  const existing = { kind: 'editable' as const, isNew: false, current, initial: current, members: [], unresolved: [] };
+  const departmentHint = { departments: ['研发部'] };
+  for (const [hint, audience] of [
+    [undefined, { ...existing, isNew: true }],
+    [undefined, { kind: 'locked' as const }],
+    [{ mode: 'edit' as const }, existing],
+    [{ mode: 'all' as const }, existing],
+    [departmentHint, existing],
+  ] as const) {
+    publisher.startPluginPublish('/tmp/helper.cindy', null, undefined, hint);
     const confirm = mocks.start.mock.calls.at(-1)?.[1]?.confirm;
     assert(confirm);
-    await expect(confirm(facts, signal, audience)).resolves.toEqual({ confirmed: active });
-    expect(publisher.getPluginPublisherConfirmBridge().mobileSnapshots('task', mocks.owner())).toEqual([]);
+    await expect(confirm(facts, new AbortController().signal, audience)).resolves.toEqual({ confirmed: false });
   }
-  expect(mocks.broadcast).not.toHaveBeenCalled();
+  expect(request).toHaveBeenCalledTimes(5);
 });
 
 it('settles a phone-only publish through the bridge owned by the publisher runtime', async () => {

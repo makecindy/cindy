@@ -37,7 +37,7 @@ export interface PluginPublisherProgress {
   version?: string | null;
   pluginName?: string | null;
   orgSlug?: string | null;
-  failure?: Pick<PluginMemberUploadFailure, 'code' | 'knownCode' | 'message'> | null;
+  failure?: PluginMemberUploadFailure | null;
   errorCode?: string | null;
   message?: string | null;
 }

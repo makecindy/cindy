@@ -148,7 +148,7 @@
 完整字节的一次性 `publishToken`。随后把该票据传给
 `ghost_forge_publish({ token: '<publishToken>' })`，工具会立即返回 `transferId`，发布在
 后台继续。用 `ghost_forge_publish_status` 查询传输与审核状态。用户未要求调整可见范围时省略
-`audience_hint`。本人已确认且未变的范围会直接沿用，首次发布、范围变动或无法核实时由主机提示确认。
+`audience_hint`。已有可见范围时直接沿用，包括全员可见。首次发布或无法读取范围时由主机提示确认。
 用户要求调整范围时务必传 `audience_hint`，不要额外询问。改为全员用 `{ mode: 'all' }`，
 只说要重选或再次确认用 `{ mode: 'edit' }`。指定范围（如“只给技术部和王一鸣”）时，把原话里的名字放进
 `audience_hint: { departments: ['技术部'], members: ['王一鸣'] }`（完整邮箱放 `emails`），

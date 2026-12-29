@@ -119,15 +119,13 @@ export const personalPluginDetailSchema = z.object({
 export type PersonalPluginDetail = z.infer<typeof personalPluginDetailSchema>['plugin'];
 
 export const publishContextSchema = z.union([
-  z.object({ exists: z.literal(false), audienceRevision: z.literal('new').optional() }),
+  z.object({ exists: z.literal(false) }),
   z.object({ exists: z.literal(true), pluginId: id, status: z.string(), canEdit: z.literal(false) }),
   z.object({
     exists: z.literal(true),
     pluginId: id,
     status: z.string(),
     canEdit: z.literal(true),
-    audienceRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
-    canReuseAudience: z.boolean().optional(),
     visibilityAudience: visibilityAudienceSchema,
     visibilityAudienceMembers: z.array(memberReferenceSchema),
   }),

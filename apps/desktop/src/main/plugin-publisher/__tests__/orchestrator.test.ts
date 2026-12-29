@@ -281,36 +281,6 @@ describe('PluginPublisherOrchestrator', () => {
     await vi.waitFor(() => expect(orch.snapshot(started.transferId)?.stage).toBe('failed'));
   });
 
-  it.each([
-    ['PUBLISH_NOT_AUTHORIZED', 'PUBLISH_AUDIENCE_CHANGED'],
-    ['PUBLISH_VERSION_EXISTS', 'PUBLISH_AUDIENCE_CHANGED_VERSION_USED'],
-  ])('keeps the %s audience conflict readable through the host status contract', async (code, errorCode) => {
-    const { checkedTransferStatus } = await import('../../../shared/pluginTransferStatusCore.js');
-    const snapshots: PluginPublisherProgress[] = [];
-    const orch = createPluginPublisherOrchestrator({
-      api: {
-        prepare: vi.fn(async () => prepared),
-        commit: vi.fn(async () => ({ uploadId: 'upload-1', status: 'publishing' })),
-        status: vi.fn(async () => ({
-          uploadId: 'upload-1', status: 'failed', pluginId: null, releaseId: null,
-          ghostId: null, version: null, reviewStatus: null,
-          failure: { code, knownCode: code, message: 'visibility changed', audienceChanged: true },
-        })),
-      } as unknown as PluginPublisherApi,
-      inspectPackage: async () => ({ ghostId: 'demo', name: 'Demo', version: '1.0.0' }),
-      confirm: async () => true,
-      identity: () => ({ membershipId: 'm1', orgSlug: 'acme', orgName: 'Acme' }),
-      putFile: async () => ({ bytesSent: 24 }),
-      sleep: async () => undefined,
-      onProgress: (progress) => snapshots.push({ ...progress }),
-    });
-    const { transferId } = orch.start(await packagePath());
-    const progress = await waitFor(snapshots, (item) => item.stage === 'failed');
-    expect(checkedTransferStatus('plugin.publisherStatus', transferId, { progress: orch.snapshot(transferId) }))
-      .toEqual({ progress });
-    expect(progress).toMatchObject({ errorCode, failure: { code, message: 'visibility changed' } });
-  });
-
   it('keeps polling after commit until a terminal status', async () => {
     const filePath = await packagePath();
     const statuses = ['validating', 'publishing', 'succeeded'] as const;
@@ -358,14 +328,11 @@ describe('PluginPublisherOrchestrator', () => {
     };
     const narrowed = { type: 'matchAny' as const, departmentIds: ['d1'], emails: ['a@example.com'] };
     const cases = [
-      { decision: { confirmed: true }, sent: undefined, revision: 'b'.repeat(64) },
-      { decision: { confirmed: true, visibilityAudience: narrowed }, sent: narrowed, revision: 'b'.repeat(64) },
       { decision: { confirmed: true, visibilityAudience: { type: 'matchAny' as const, departmentIds: ['d1'] } }, sent: undefined },
       { decision: { confirmed: true, visibilityAudience: narrowed }, sent: narrowed },
       { decision: { confirmed: true }, sent: undefined },
     ];
-    for (const { decision, sent, revision } of cases) {
-      const context = revision ? { ...editable, audienceRevision: revision } : editable;
+    for (const { decision, sent } of cases) {
       const filePath = await packagePath();
       const snapshots: PluginPublisherProgress[] = [];
       const prepare = vi.fn(async (_input: unknown) => prepared);
@@ -376,9 +343,9 @@ describe('PluginPublisherOrchestrator', () => {
           status: vi.fn(),
         } as unknown as PluginPublisherApi,
         inspectPackage: async () => ({ ghostId: 'demo', name: 'Demo', version: '1.0.0' }),
-        audienceContext: async () => context,
+        audienceContext: async () => editable,
         confirm: async (_facts, _signal, audience) => {
-          expect(audience).toEqual(context);
+          expect(audience).toEqual(editable);
           return decision;
         },
         identity: () => ({ membershipId: 'm1', orgSlug: 'acme', orgName: 'Acme' }),
@@ -390,7 +357,6 @@ describe('PluginPublisherOrchestrator', () => {
       expect(prepare).toHaveBeenCalledOnce();
       expect(prepare.mock.calls[0]?.[0]).toEqual({
         sizeBytes: 24, sha256: expect.any(String), ...(sent ? { visibilityAudience: sent } : {}),
-        ...(revision ? { expectedAudienceRevision: revision } : {}),
       });
     }
 

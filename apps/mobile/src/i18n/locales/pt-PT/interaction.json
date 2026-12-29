@@ -616,7 +616,6 @@
     "all": "Todos os membros",
     "specified": "Departamentos e membros específicos",
     "keepCurrent": "Manter a visibilidade atual",
-    "reuseNotice": "As próximas versões manterão esta visibilidade. Se mudar, voltaremos a pedir a sua confirmação.",
     "blockedLocked": "Não pode alterar a visibilidade deste plugin, ou não foi possível lê-la agora. Cancele e publique sem a definir, ou peça ao autor do plugin para a alterar.",
     "blockedLegacyRoles": "A visibilidade atual deste plugin inclui condições de função antigas e não pode ser alterada ao publicar. Cancele e publique sem a definir e, depois, altere-a nos detalhes do plugin.",
     "notFound": "Não encontrado",

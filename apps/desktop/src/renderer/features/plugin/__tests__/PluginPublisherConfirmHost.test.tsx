@@ -67,14 +67,6 @@ function deliver(payload: PluginPublisherConfirmPayload) {
 }
 
 describe('PluginPublisherConfirmHost', () => {
-  it('only promises reuse when the server can record this confirmation', () => {
-    render(<PluginPublisherConfirmHost />);
-    const current = { type: 'all' as const };
-    const audience = { kind: 'editable' as const, isNew: true, current, initial: current, members: [], unresolved: [] };
-    const dialog = deliver(request({ ...audience, audienceRevision: 'new' }));
-    expect(within(dialog).getByText('settings.ghosts.audience.reuseNotice')).toBeTruthy();
-  });
-
   describe('发布确认框弹出时不默认选中按钮', () => {
     const newPlugin: PluginPublisherConfirmPayload['audience'] = {
       kind: 'editable', isNew: true, current: { type: 'all' }, initial: { type: 'all' }, members: [], unresolved: [],

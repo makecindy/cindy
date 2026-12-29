@@ -46,25 +46,13 @@ const serverError = (statusCode: number, code: string) => async () => {
 };
 
 describe('loadPublisherAudienceContext', () => {
-  it('requires both a server-confirmed revision and no request to change visibility', async () => {
+  it('preselects everyone or the current audience when explicitly asked to change visibility', async () => {
     const current = { type: 'matchAny' as const, departmentIds: ['d-tech'] };
-    const audienceRevision = 'b'.repeat(64);
-    const saved: PublishContext = { exists: true, pluginId: 'p1', status: 'active', canEdit: true,
-      visibilityAudience: current, visibilityAudienceMembers: [], audienceRevision, canReuseAudience: true };
-    const api = deps({}, saved);
-    await expect(loadPublisherAudienceContext(api, input, signal)).resolves.toMatchObject({
-      kind: 'editable', current, initial: current, audienceRevision, canReuseAudience: true,
-    });
-    for (const hint of [{ mode: 'all' as const }, { mode: 'edit' as const }, { departments: ['技术部'] }, { members: ['李安'] }]) {
-      const result = await loadPublisherAudienceContext(api, { ...input, hint }, signal);
-      expect(result).toMatchObject({ kind: 'editable', audienceRevision });
-      expect(result).not.toHaveProperty('canReuseAudience', true);
-      if ('mode' in hint) expect(result).toMatchObject({ initial: hint.mode === 'all' ? { type: 'all' } : current });
-    }
-    const missingRevision = deps({}, { ...saved, audienceRevision: undefined });
-    expect(await loadPublisherAudienceContext(missingRevision, input, signal)).not.toHaveProperty('canReuseAudience', true);
-    await expect(loadPublisherAudienceContext(deps({}, { exists: false, audienceRevision: 'new' }), input, signal))
-      .resolves.toMatchObject({ isNew: true, audienceRevision: 'new' });
+    const api = deps({}, editable(current));
+    await expect(loadPublisherAudienceContext(api, { ...input, hint: { mode: 'all' } }, signal))
+      .resolves.toMatchObject({ kind: 'editable', current, initial: { type: 'all' } });
+    await expect(loadPublisherAudienceContext(api, { ...input, hint: { mode: 'edit' } }, signal))
+      .resolves.toMatchObject({ kind: 'editable', current, initial: current });
     await expect(loadPublisherAudienceContext(deps({}, async () => { throw new Error('offline'); }),
       { ...input, hint: { mode: 'all' } }, signal)).resolves.toEqual({ kind: 'blocked', reason: 'locked' });
   });

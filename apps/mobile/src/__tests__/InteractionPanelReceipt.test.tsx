@@ -2254,12 +2254,11 @@ it('restores the chosen publish scope when the phone panel remounts and clears i
   remoteSessionStore.setPendingInteractions('s1', [{ request: {
     requestId, kind: 'plugin_publish_confirm',
     facts: { orgSlug: 'acme', orgName: 'Acme', ghostId: 'p4pr', name: 'P4PR', version: '1.0.6', sizeBytes: 512 },
-    audience: { kind: 'editable', isNew: true, audienceRevision: 'new', current: { type: 'all' }, initial: { type: 'all' }, members: [], unresolved: [] },
+    audience: { kind: 'editable', isNew: true, current: { type: 'all' }, initial: { type: 'all' }, members: [], unresolved: [] },
   } }]);
   await import('@/session/PluginPublishConfirmCard');
   await act(async () => root.render(<Harness />));
   expect(host.querySelector('[data-keyboard-behavior="padding"]')).not.toBeNull();
-  expect(host.textContent).toContain('interaction.pluginPublish.reuseNotice');
   const specify = Array.from(host.querySelectorAll('button')).find(button => button.textContent === 'interaction.pluginPublish.specified');
   await act(async () => specify!.click());
   const confirm = host.querySelector<HTMLButtonElement>('[data-testid="interaction.publish.confirm"]')!;

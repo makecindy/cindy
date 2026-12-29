@@ -612,7 +612,6 @@
     "all": "全体之众",
     "specified": "择部与人",
     "keepCurrent": "仍旧域",
-    "reuseNotice": "后发仍用此域，有变再询。",
     "blockedLocked": "尔不可改此法器之可见之域，或暂不能读之。可罢而不指域发布，或请法器作者改之。",
     "blockedLegacyRoles": "此法器今之域含旧之角色条件，发布时不可改。可罢而不指域发布，既发布后至法器详情改其域。",
     "notFound": "未寻得",

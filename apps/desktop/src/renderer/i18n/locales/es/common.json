@@ -11876,8 +11876,6 @@
           "published": "{{name}} {{version}} se publicó",
           "failed": "No se pudo publicar {{name}}. Inténtalo más tarde.",
           "networkUnreachable": "No se pudo publicar {{name}}: sin conexión de red. Puedes intentarlo de nuevo.",
-          "audienceChanged": "Cambió la visibilidad de {{name}}. Vuelve a confirmarla antes de publicar.",
-          "audienceChangedVersionUsed": "Cambió la visibilidad de {{name}} y este número de versión ya está en uso. Aumenta el número de versión y vuelve a confirmar la visibilidad antes de publicar.",
           "versionExists": "{{name}} {{version}}: Esta versión ya se envió. Cambia el número de versión e instala el complemento actualizado antes de volver a enviarlo a revisión.",
           "notAllowed": "{{name}} no se publicó: este complemento no se puede publicar ahora",
           "expired": "La subida de {{name}} caducó. Vuelve a publicarlo."
@@ -12317,7 +12315,6 @@
         "choose": "Elegir departamentos o miembros",
         "add": "Añadir",
         "keepCurrent": "Mantener la visibilidad actual",
-        "reuseNotice": "Las próximas versiones mantendrán esta visibilidad. Si cambia, te pediremos que la confirmes de nuevo.",
         "requireOne": "Elige al menos un departamento o miembro",
         "tooMany": "{{kind}}: máximo {{max}}, {{count}} seleccionados. Quita algunos primero.",
         "notFound": "No encontrado",

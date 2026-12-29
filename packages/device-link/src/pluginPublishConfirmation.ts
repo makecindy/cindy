@@ -30,8 +30,6 @@ export type PublisherAudienceContext =
   | {
       kind: 'editable';
       isNew: boolean;
-      audienceRevision?: string;
-      canReuseAudience?: boolean;
       current: PublisherVisibilityAudience;
       initial: PublisherVisibilityAudience | { type: 'matchAny' };
       members: PublisherMember[];

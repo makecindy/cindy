@@ -37,15 +37,6 @@ function succeededStatus() {
 }
 
 describe('member upload contract', () => {
-  it('preserves the audience conflict on a failed publication', () => {
-    const status = parsePluginMemberUploadStatusResponse({
-      ...succeededStatus(), status: 'failed', pluginId: null, releaseId: null,
-      ghostId: null, version: null, reviewStatus: null,
-      failure: { code: 'PUBLISH_VERSION_EXISTS', message: 'change version', audienceChanged: true },
-    });
-    expect(status.failure).toMatchObject({ code: 'PUBLISH_VERSION_EXISTS', audienceChanged: true });
-  });
-
   it('exports the Forge package limits as the protocol authority', () => {
     expect(PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES).toBe(128 * 1024 * 1024);
     expect(PLUGIN_MEMBER_UPLOAD_MAX_UNCOMPRESSED_BYTES).toBe(256 * 1024 * 1024);
@@ -324,23 +315,11 @@ describe('member upload contract', () => {
     ).toThrow(/updatedAt/);
   });
 
-  it('round-trips only valid publish audience revisions', () => {
-    for (const expectedAudienceRevision of ['new', 'a'.repeat(64)]) {
-      const input = { sizeBytes: 1, sha256: SHA256, expectedAudienceRevision };
-      expect(parsePreparePluginMemberUploadRequest(input)).toEqual(input);
-    }
-    for (const expectedAudienceRevision of [null, true, '', 'a'.repeat(63), 'A'.repeat(64)]) {
-      expect(() => parsePreparePluginMemberUploadRequest({ sizeBytes: 1, sha256: SHA256, expectedAudienceRevision }))
-        .toThrow(/expectedAudienceRevision/);
-    }
-  });
-
   it('exports request types that cannot carry actor identity', () => {
     expectTypeOf<PreparePluginMemberUploadRequest>().toEqualTypeOf<{
       sizeBytes: number;
       sha256: string;
       visibilityAudience?: VisibilityAudience;
-      expectedAudienceRevision?: string;
     }>();
     expectTypeOf<CommitPluginMemberUploadRequest>().toEqualTypeOf<Record<string, never>>();
   });

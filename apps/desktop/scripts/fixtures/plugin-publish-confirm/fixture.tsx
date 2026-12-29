@@ -14,7 +14,7 @@ window.publishAnswers = [];
 
 mountPage({
   route: '/cc-agent/new',
-  host: (ctx) => ({
+  host: () => ({
     pluginPublisher: {
       onConfirm: (callback: (request: unknown) => void) => {
         window.deliverPublishConfirm = () => {
@@ -23,10 +23,7 @@ mountPage({
             requestId: 'example',
             ownerStamp: { dataOwnerId, ownerGeneration: generation },
             facts: { orgSlug: 'example', orgName: 'Example', ghostId: 'meeting-notes', name: 'Meeting Notes', version: '1.0.0', sizeBytes: 2048 },
-            audience: {
-              kind: 'editable', isNew: true, current: { type: 'all' }, initial: { type: 'all' }, members: [], unresolved: [],
-              ...(ctx.case === 'legacy-publish-server' ? {} : { audienceRevision: 'new' }),
-            },
+            audience: { kind: 'editable', isNew: true, current: { type: 'all' }, initial: { type: 'all' }, members: [], unresolved: [] },
           });
         };
         return () => {};

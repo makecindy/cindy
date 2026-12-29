@@ -11752,8 +11752,6 @@
           "published": "{{name}} {{version}} telah dipublikasikan",
           "failed": "Tidak dapat memublikasikan {{name}}. Coba lagi nanti.",
           "networkUnreachable": "Tidak dapat memublikasikan {{name}}: tidak ada koneksi jaringan. Kamu dapat mencoba lagi.",
-          "audienceChanged": "Visibilitas {{name}} berubah. Konfirmasi lagi sebelum menerbitkan.",
-          "audienceChangedVersionUsed": "Visibilitas {{name}} berubah dan nomor versi ini sudah digunakan. Naikkan nomor versi dan konfirmasi lagi visibilitas sebelum menerbitkan.",
           "versionExists": "{{name}} {{version}}: Versi ini sudah diajukan. Ubah nomor versi dan pasang Plugin yang telah diperbarui sebelum mengajukannya kembali untuk ditinjau.",
           "notAllowed": "{{name}} tidak dipublikasikan: Plugin ini tidak dapat dipublikasikan saat ini",
           "expired": "Unggahan {{name}} kedaluwarsa. Publikasikan lagi."
@@ -12191,7 +12189,6 @@
         "choose": "Pilih departemen atau anggota",
         "add": "Tambah",
         "keepCurrent": "Pertahankan visibilitas saat ini",
-        "reuseNotice": "Rilis berikutnya akan menggunakan visibilitas ini. Jika berubah, kami akan meminta konfirmasi lagi.",
         "requireOne": "Pilih setidaknya satu departemen atau anggota",
         "tooMany": "{{kind}}: maksimal {{max}}, {{count}} dipilih. Hapus beberapa terlebih dahulu.",
         "notFound": "Tidak ditemukan",

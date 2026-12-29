@@ -158,12 +158,9 @@ export async function loadPublisherAudienceContext(
     members = context.visibilityAudienceMembers;
   }
 
-  const revision = context.audienceRevision ? { audienceRevision: context.audienceRevision } : {};
   if (!hint) {
-    const reuse = !input.hint && context.exists && context.audienceRevision && context.canReuseAudience;
     return {
-      kind: 'editable', isNew, current, initial: input.hint?.mode === 'all' ? ALL : current,
-      members, unresolved: [], ...revision, ...(reuse ? { canReuseAudience: true } : {}),
+      kind: 'editable', isNew, current, initial: input.hint?.mode === 'all' ? ALL : current, members, unresolved: [],
     };
   }
   const resolved = await resolveAudienceHint(deps.api, hint, signal);
@@ -177,7 +174,6 @@ export async function loadPublisherAudienceContext(
   return {
     kind: 'editable',
     isNew,
-    ...revision,
     current,
     initial,
     members: [...known.values()],

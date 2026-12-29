@@ -11,7 +11,7 @@ import type { PreparedContributionStore } from '../plugin-contributions/prepared
 import type { PluginPublisherApiCore, PluginPublisherApiDeps } from './apiCore.js';
 import type { createPutLocalFile } from './putObjectCore.js';
 import { startInstalledPublish, installedPublishNetwork, captureInstalledPublisher } from './startInstalledPublishCore.js';
-import { loadPublisherAudienceContext } from './audienceContext.js';
+import { loadPublisherAudienceContext, normalizeAudienceHint } from './audienceContext.js';
 import { PluginPublisherConfirmBridge, type MobileConfirmTarget } from './confirmBridge.js';
 import {
   createPluginPublisherOrchestrator,
@@ -266,7 +266,9 @@ export function createPluginPublisherRuntime(ports: PluginPublisherRuntimePorts)
       ...(audienceHint ? { audienceHint } : {}),
       confirm: (facts, signal, audience) => {
         if (task && !task.isCurrent()) return Promise.resolve({ confirmed: false });
-        if (audience?.kind === 'editable' && !audience.isNew && audience.audienceRevision && audience.canReuseAudience) {
+        const hasAudience = (audience?.kind === 'editable' && !audience.isNew) ||
+          (audience?.kind === 'locked' && audience.reason === 'legacyRoles');
+        if (hasAudience && !audienceHint?.mode && !normalizeAudienceHint(audienceHint)) {
           sourceBinding?.assertCurrent?.();
           return Promise.resolve({ confirmed: !signal.aborted && (!requester || requester.isLive()) });
         }

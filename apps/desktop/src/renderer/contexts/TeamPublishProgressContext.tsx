@@ -112,8 +112,6 @@ export function TeamPublishProgressProvider({ children }: { children: ReactNode 
     }
     if (progress.stage === 'failed') {
       const code = progress.errorCode ?? progress.failure?.code ?? null;
-      if (code === 'PUBLISH_AUDIENCE_CHANGED') return settle('failed', 'audienceChanged');
-      if (code === 'PUBLISH_AUDIENCE_CHANGED_VERSION_USED') return settle('failed', 'audienceChangedVersionUsed');
       settle('failed', code === 'NETWORK_UNREACHABLE' ? 'networkUnreachable'
           : code === 'PUBLISH_VERSION_EXISTS' ? 'versionExists'
             : code && NOT_ALLOWED_CODES.has(code) ? 'notAllowed'

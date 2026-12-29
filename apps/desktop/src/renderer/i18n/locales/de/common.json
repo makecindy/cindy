@@ -11768,8 +11768,6 @@
           "published": "{{name}} {{version}} wurde veröffentlicht",
           "failed": "{{name}} konnte nicht veröffentlicht werden. Versuche es später erneut.",
           "networkUnreachable": "{{name}} konnte nicht veröffentlicht werden: keine Netzwerkverbindung. Du kannst es erneut versuchen.",
-          "audienceChanged": "Die Sichtbarkeit von {{name}} wurde geändert. Bestätige sie vor der Veröffentlichung erneut.",
-          "audienceChangedVersionUsed": "Die Sichtbarkeit von {{name}} wurde geändert und diese Versionsnummer ist vergeben. Erhöhe die Versionsnummer und bestätige die Sichtbarkeit vor der Veröffentlichung erneut.",
           "versionExists": "{{name}} {{version}}: Diese Version wurde bereits eingereicht. Ändere die Versionsnummer und installiere das aktualisierte Plugin, bevor du es erneut zur Prüfung einreichst.",
           "notAllowed": "{{name}} wurde nicht veröffentlicht: Dieses Plugin kann derzeit nicht veröffentlicht werden",
           "expired": "Der Upload von {{name}} ist abgelaufen. Veröffentliche es erneut."
@@ -12208,7 +12206,6 @@
         "choose": "Abteilungen oder Mitglieder wählen",
         "add": "Hinzufügen",
         "keepCurrent": "Aktuelle Sichtbarkeit beibehalten",
-        "reuseNotice": "Künftige Versionen behalten diese Sichtbarkeit. Bei Änderungen fragen wir erneut nach.",
         "requireOne": "Wähle mindestens eine Abteilung oder ein Mitglied",
         "tooMany": "{{kind}}: höchstens {{max}}, {{count}} ausgewählt. Entferne zuerst einige.",
         "notFound": "Nicht gefunden",

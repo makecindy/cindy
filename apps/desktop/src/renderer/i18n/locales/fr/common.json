@@ -11876,8 +11876,6 @@
           "published": "{{name}} {{version}} a été publié",
           "failed": "Impossible de publier {{name}}. Réessayez plus tard.",
           "networkUnreachable": "Impossible de publier {{name}} : pas de connexion réseau. Vous pouvez réessayer.",
-          "audienceChanged": "La visibilité de {{name}} a changé. Confirmez-la à nouveau avant la publication.",
-          "audienceChangedVersionUsed": "La visibilité de {{name}} a changé et ce numéro de version est déjà pris. Augmentez le numéro de version et confirmez à nouveau la visibilité avant la publication.",
           "versionExists": "{{name}} {{version}}: Cette version a déjà été soumise. Changez le numéro de version et installez le plugin mis à jour avant de le soumettre à nouveau pour revue.",
           "notAllowed": "{{name}} n'a pas été publié : ce plugin ne peut pas être publié pour le moment",
           "expired": "L'envoi de {{name}} a expiré. Publiez-le à nouveau."
@@ -12317,7 +12315,6 @@
         "choose": "Choisir des services ou des membres",
         "add": "Ajouter",
         "keepCurrent": "Conserver la visibilité actuelle",
-        "reuseNotice": "Les prochaines versions conserveront cette visibilité. Si elle change, nous vous demanderons de la confirmer.",
         "requireOne": "Choisissez au moins un service ou un membre",
         "tooMany": "{{kind}} : {{max}} au maximum, {{count}} sélectionnés. Retirez-en d’abord.",
         "notFound": "Introuvable",

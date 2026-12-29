@@ -188,9 +188,6 @@ function PublisherConfirmDialog({
                   unresolved={audience.unresolved}
                   api={window.electronAPI.pluginAuthor}
                 />
-                {audience.audienceRevision && (
-                  <p className="mt-2 text-12 leading-normal text-[var(--text-secondary)]">{t(`${audienceCopy}.reuseNotice`)}</p>
-                )}
               </section>
             ) : null}
           </div>

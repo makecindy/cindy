@@ -612,7 +612,6 @@
     "all": "All members",
     "specified": "Specific departments and members",
     "keepCurrent": "Keep current visibility",
-    "reuseNotice": "Future releases will use this visibility. We’ll ask again if it changes.",
     "blockedLocked": "You can't change this plugin's visibility, or it couldn't be read right now. Cancel and publish without setting one, or ask the plugin's author to change it.",
     "blockedLegacyRoles": "This plugin's current visibility includes legacy role conditions and can't be changed while publishing. Cancel and publish without setting one, then change it in the plugin details.",
     "notFound": "Not found",

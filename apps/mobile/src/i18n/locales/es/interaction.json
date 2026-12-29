@@ -616,7 +616,6 @@
     "all": "Todos los miembros",
     "specified": "Departamentos y miembros concretos",
     "keepCurrent": "Mantener la visibilidad actual",
-    "reuseNotice": "Las próximas versiones mantendrán esta visibilidad. Si cambia, te pediremos que la confirmes de nuevo.",
     "blockedLocked": "No puedes cambiar la visibilidad de este complemento, o no se pudo leer ahora. Cancela y publica sin indicarla, o pide al autor del complemento que la cambie.",
     "blockedLegacyRoles": "La visibilidad actual de este complemento incluye condiciones de rol antiguas y no se puede cambiar al publicar. Cancela y publica sin indicarla, y luego cámbiala en los detalles del complemento.",
     "notFound": "No encontrado",

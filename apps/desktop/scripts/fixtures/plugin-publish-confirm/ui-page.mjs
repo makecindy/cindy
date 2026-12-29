@@ -9,7 +9,6 @@ export default {
   cases: {
     default: { about: 'The publish confirmation arrives while the user is typing' },
     narrow: { about: 'The publish confirmation at 360px', viewport: { width: 360, height: 640 } },
-    'legacy-publish-server': { about: 'A server without audience revisions still asks on every publish' },
     'team-publish': { about: 'Selecting a team plugin exposes an explicit publish action' },
   },
   async ready(page) {
@@ -32,8 +31,6 @@ export default {
     await page.evaluate(() => window.deliverPublishConfirm());
     const dialog = page.getByRole('dialog', { name: await ui.t('settings.ghosts.publish.confirmTitle', { name: 'Meeting Notes' }) });
     await dialog.waitFor();
-    const notice = await ui.t('settings.ghosts.audience.reuseNotice');
-    assert.equal(await dialog.getByText(notice, { exact: true }).count(), ui.case === 'legacy-publish-server' ? 0 : 1);
     const dialogFocused = () => dialog.evaluate((el) => el === document.activeElement);
     assert.equal(await dialogFocused(), true);
     await ui.capture('confirm');
