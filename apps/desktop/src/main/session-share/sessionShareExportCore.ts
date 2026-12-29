@@ -8,7 +8,7 @@ import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import JSZip from 'jszip';
 import { findClaudeSessionJsonl } from '@cindy/maker-core';
 
-import { pinDirectory, replacePinnedSibling } from '../utils/pinnedDirectory.js';
+import { pinDirectory, publishPinnedSibling, replacePinnedSibling } from '../utils/pinnedDirectory.js';
 import { createLogger } from '../logger.js';
 
 import {
@@ -58,9 +58,23 @@ const log = createLogger('session-share-export');
 
 export const SHARE_EXPORT_SIZE_LIMIT_BYTES = 256 * 1024 * 1024;
 
+export interface SessionShareExportTarget {
+  targetPath: string;
+  targetIdentity: BigIntStats | null;
+}
+
+export function snapshotSessionShareExportTarget(targetPath: string): SessionShareExportTarget {
+  const targetIdentity = lstatSync(targetPath, { bigint: true, throwIfNoEntry: false });
+  if (targetIdentity && !targetIdentity.isFile()) {
+    throw codedError('PRECONDITION_FAILED', 'Export target is not a regular file');
+  }
+  return { targetPath, targetIdentity: targetIdentity ?? null };
+}
+
 export interface SessionShareExportOptions {
   sessionId: string;
   targetPath: string;
+  targetIdentity?: SessionShareExportTarget['targetIdentity'];
   password?: string | null;
   excludeMedia?: boolean;
   sizeLimitBytes?: number;
@@ -928,8 +942,25 @@ export function createSessionShareExporter(ports: SessionShareExportPorts) {
       external?.check();
       check();
       if (!kept || !staged || !sameEntry(tmpPath, staged)) throw codedError('PRECONDITION_FAILED', 'Export file changed');
-      if (pin) await replacePinnedSibling(tmpPath, target, staged.ino, true);
-      else await fsp.rename(tmpPath, target);
+      if (opts.targetIdentity === null) {
+        try {
+          await publishPinnedSibling(tmpPath, target, staged.ino);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+          throw codedError('PRECONDITION_FAILED', 'Export target already exists');
+        }
+      } else {
+        if (opts.targetIdentity) {
+          const before = opts.targetIdentity;
+          const current = lstatSync(target, { bigint: true, throwIfNoEntry: false });
+          if (!current?.isFile() || current.ino === 0n || current.dev !== before.dev || current.ino !== before.ino ||
+            current.size !== before.size || current.mtimeNs !== before.mtimeNs || current.ctimeNs !== before.ctimeNs) {
+            throw codedError('PRECONDITION_FAILED', 'Export target changed');
+          }
+        }
+        if (pin || opts.targetIdentity) await replacePinnedSibling(tmpPath, target, staged.ino, true);
+        else await fsp.rename(tmpPath, target);
+      }
     } finally {
       if (staged) removeCreatedFile(tmpPath, staged);
     }
