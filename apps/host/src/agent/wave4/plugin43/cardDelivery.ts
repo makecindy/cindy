@@ -51,7 +51,7 @@ interface Grant { id: string; session: string; generation: object; expires: numb
 export function createCardDelivery(host: Host) {
   const runs = new Map<string, Run>();
   const grants = new Map<string, Grant>();
-  const activities = new Map<string, { id: string; working: boolean; stop(): void }>();
+  const activities = new Map<string, { id: string; stop(): void }>();
   let closed = false;
   let receiver: CardReceiver | undefined;
   let unmount: (() => void) | undefined;
@@ -72,19 +72,19 @@ export function createCardDelivery(host: Host) {
     finally { for (const activity of activities.values()) if (activity.id === id) activity.stop(); }
   }
 
-  function own(key: string, id: string, working: boolean) {
+  function own(key: string, id: string) {
     const stop = () => {
       if (activities.get(key)?.stop !== stop) return;
       activities.delete(key);
       tracker.end(key);
     };
-    activities.set(key, { id, working, stop });
+    activities.set(key, { id, stop });
     return stop;
   }
 
   function noteCardUpdate({ callId, ghostId, sessionId, state }: CardActivity) {
     if (state === 'done') activities.get(callId)?.stop();
-    else if (state === 'working' && sessionId) own(callId, ghostId, true);
+    else if (state === 'working' && sessionId) own(callId, ghostId);
     tracker.noteCardUpdate(callId, sessionId, state, ghostId);
   }
 
@@ -184,13 +184,7 @@ export function createCardDelivery(host: Host) {
       },
       activity(key, session, id) {
         if (!generation(id)) throw new Error('PLUGIN_CARD_UNAVAILABLE');
-        const previous = activities.get(key);
-        if (previous?.working && tracker.isActive(key)) {
-          tracker.begin(key, session, id);
-          return () => {};
-        }
-        previous?.stop();
-        const stop = own(key, id, false);
+        const stop = own(key, id);
         tracker.begin(key, session, id);
         return stop;
       },

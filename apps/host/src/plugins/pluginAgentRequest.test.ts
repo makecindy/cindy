@@ -248,7 +248,7 @@ async function setup(t: TestContext, options: { showTaskPreferences?: false } = 
       getGhost: ports.getGhostReadOnly, pending,
       isRunning: key => !!ports.generation(key), wake: target => ports.wake(target, runtime.assertCurrent),
       issueUserActionToken: ports.issueUserActionToken,
-      onActivityStart: (...args) => { ports.activity(...args)(); },
+      onActivityStart: (key, sessionId, ghostId) => { ports.activity(key, sessionId, ghostId)(); },
       sendToGhost(key, event) { assert.ok(ports.send(key, ports.generation(key)!, event)); },
     });
     return {

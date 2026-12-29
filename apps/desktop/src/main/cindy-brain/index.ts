@@ -3628,19 +3628,21 @@ export function getGhostCardService(): GhostCardService {
         return !!g && g.enabled && g.manifest.card !== undefined;
       },
       sanitize: sanitizeGhostCardHtml,
-      persist: async (row) => {
+      persist: async (row, state) => {
         const tracker = getCardActionPendingTracker();
-        const settle = tracker.captureUpdate(row.callId);
+        const update = tracker.captureUpdate(row.callId, row.html);
+        const settleActivity = getGhostSessionActivityTracker().captureUpdate(row.callId, state, update.click);
         await persistGhostCardWithRemoteChange(row);
         if (cardActionPendingSingleton?.tracker === tracker && isSameGhostMutationOwner(cardActionPendingSingleton.owner)) {
-          settle(row.html);
+          update.settle();
+          settleActivity();
         }
       },
       broadcast: (payload) => {
         broadcastGhostWindowPush(GHOST_CARD_UPDATED_CHANNEL, payload);
       },
       onActivity: ({ callId, ghostId, sessionId, state }) =>
-        getGhostSessionActivityTracker().noteCardUpdate(callId, sessionId, state, ghostId, getCardActionPendingTracker().activityOf(callId)),
+        getGhostSessionActivityTracker().noteCardUpdate(callId, sessionId, state, ghostId),
       log,
     });
   }
@@ -3676,8 +3678,8 @@ export function getCardActionPendingTracker(): CardActionPendingTracker {
     newClickId: () => randomUUID().replaceAll('-', ''),
     setTimer: (fn, ms) => setTimeout(fn, ms),
     clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-    onChange: ({ callId, sessionId, pending }, endedActivity) => {
-      if (endedActivity) getGhostSessionActivityTracker().endClick(endedActivity, callId);
+    onChange: ({ callId, sessionId, pending }, settled) => {
+      if (settled) getGhostSessionActivityTracker().settleClick(settled);
       if (cardActionPendingSingleton?.tracker !== tracker || !isSameGhostMutationOwner(owner)) return;
       if (!pending) cardReplies.forget(callId);
       broadcastGhostWindowPush(GHOST_CARD_PENDING_CHANNEL, { callId, pending }, stamp);
@@ -3775,7 +3777,7 @@ export function getGhostCardActionDispatcher(): GhostCardActionDispatcher {
       prepareWorkspaceRestore: sessionId => prepareMissingWorkspaceRestore(sessionId),
       restoringWorkspaceLabel: () => t('chat.worktreeRestoreBanner.restoring'),
       isModelRouteAvailable: isPluginModelRouteAvailableNow,
-      onActivityStart: (key, sessionId, ghostId) => getGhostSessionActivityTracker().begin(key, sessionId, ghostId),
+      onActivityStart: (key, sessionId, ghostId, click) => getGhostSessionActivityTracker().begin(key, sessionId, ghostId, click),
       now: () => Date.now(),
       ownerScope: {
         ...ghostOwnerScope,

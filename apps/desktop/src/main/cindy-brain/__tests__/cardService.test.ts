@@ -85,7 +85,7 @@ describe('GhostCardService relocation', () => {
     expect(svc.handleCardUpdate('gh', update('old', 'moved', { supersededBy: 'tool' })).reason).toBe('bad-superseded-by');
     expect(svc.handleCardUpdate('gh', update('old', 'moved', { supersededBy: 'tool', sourceCallId: 'tool' })).accepted).toBe(true);
     const marked = '<div data-cindy-superseded-by="tool" hidden></div>S:moved';
-    expect(persist).toHaveBeenLastCalledWith(expect.objectContaining({ callId: 'old', html: marked }));
+    expect(persist).toHaveBeenLastCalledWith(expect.objectContaining({ callId: 'old', html: marked }), null);
     expect(broadcast).toHaveBeenLastCalledWith(expect.objectContaining({ callId: 'old', html: marked, animatedHtml: null }));
     expect(readGhostCardSupersededBy(marked)).toBe('tool');
   });
@@ -190,6 +190,7 @@ describe('GhostCardService', () => {
     await Promise.resolve();
     expect(persist).toHaveBeenCalledWith(
       expect.objectContaining({ callId: 'c1', ghostId: 'g1', sessionId: 's1', height: 300, v: 1 }),
+      null,
     );
     expect(svc.finalizeCall('c1')).toBe(true);
   });
@@ -227,7 +228,7 @@ describe('GhostCardService', () => {
     svc.registerCall('c1', { ghostId: 'g1', toolUseId: null, sessionId: null });
     expect(svc.handleCardUpdate('g1', update('c1', '<p>x</p>', { v: 2 })).accepted).toBe(true);
     await Promise.resolve();
-    expect(persist).toHaveBeenCalledWith(expect.objectContaining({ callId: 'c1', v: 2 }));
+    expect(persist).toHaveBeenCalledWith(expect.objectContaining({ callId: 'c1', v: 2 }), null);
   });
 
   it('限速:首版免罚,1s 内第二版拒,过窗后放行', () => {
@@ -298,6 +299,7 @@ describe('GhostCardService', () => {
     await Promise.resolve();
     expect(persist).toHaveBeenCalledWith(
       expect.objectContaining({ callId: 'gone', ghostId: 'g9', sessionId: 'sess-x' }),
+      null,
     );
   });
 
@@ -542,7 +544,7 @@ describe('GhostCardService tool update of a swept card', () => {
     await expect(accepted).resolves.toBe(true);
     expect(stored.read).toHaveBeenCalledWith('show');
     const marked = '<div data-cindy-superseded-by="move" hidden></div>S:moved-away';
-    expect(persist).toHaveBeenLastCalledWith(expect.objectContaining({ callId: 'show', ghostId: 'fx', sessionId: 's', html: marked }));
+    expect(persist).toHaveBeenLastCalledWith(expect.objectContaining({ callId: 'show', ghostId: 'fx', sessionId: 's', html: marked }), null);
     expect(broadcast).toHaveBeenLastCalledWith(expect.objectContaining({ callId: 'show', sessionId: 's', html: marked, animatedHtml: null }));
     expect(readGhostCardSupersededBy(marked)).toBe('move');
   });
@@ -605,7 +607,8 @@ describe('GhostCardService tool update of a swept card', () => {
     stored.resolve(storedRow());
     await expect(accepted).resolves.toBe(true);
     expect(svc.handleCardUpdate('fx', moveUpdate('show-2')).reason).toBe('unknown-call');
-    expect(persist).not.toHaveBeenCalledWith(expect.objectContaining({ callId: 'show-2' }));
+    expect(persist).not.toHaveBeenCalledWith(expect.objectContaining({ callId: 'show-2' }), expect.anything());
+    expect(persist).not.toHaveBeenCalledWith(expect.objectContaining({ callId: 'show-2' }), null);
   });
 
   it('does not reopen after the plugin or account changed during the read', async () => {

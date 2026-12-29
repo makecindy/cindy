@@ -111,27 +111,51 @@ describe('GhostSessionActivityTracker', () => {
 
   it('根卡 done 结束原地回应的点击;已给衍生卡供片的点击仍等自己的 done', () => {
     const { tracker, broadcast } = makeTracker();
-    tracker.begin('root::sp1', 's1');
-    tracker.noteCardUpdate('root', 's1', 'done');
+    const done = (callId: string) => {
+      const settle = tracker.captureUpdate(callId, 'done', null);
+      tracker.noteCardUpdate(callId, 's1', 'done');
+      settle();
+    };
+    tracker.begin('click1', 's1', 'plugin', { callId: 'root', spawnCallId: 'root::sp1' });
+    done('root');
     expect(tracker.isSessionBusy('s1')).toBe(false);
     expect(broadcast).toHaveBeenLastCalledWith('s1', false);
 
-    tracker.begin('root::sp2', 's1');
-    tracker.noteCardUpdate('root::sp2', 's1', 'working');
-    tracker.noteCardUpdate('root', 's1', 'done');
+    tracker.begin('click2', 's1', 'plugin', { callId: 'root', spawnCallId: 'root::sp2' });
+    tracker.noteCardUpdate('root::sp2', 's1', null);
+    done('root');
     expect(tracker.isSessionBusy('s1')).toBe(true);
-    tracker.noteCardUpdate('root::sp2', 's1', 'done');
+    done('root::sp2');
     expect(tracker.isSessionBusy('s1')).toBe(false);
   });
 
   it('同一张根卡上并发的两次点击:一次根卡 done 只结束最早的那次', () => {
     const { tracker } = makeTracker();
-    tracker.begin('root::sp1', 's1');
-    tracker.begin('root::sp2', 's1');
-    tracker.noteCardUpdate('root', 's1', 'done');
-    expect(tracker.isSessionBusy('s1')).toBe(true);
-    tracker.noteCardUpdate('root', 's1', 'done');
+    tracker.begin('click1', 's1', 'plugin', { callId: 'root', spawnCallId: 'root::sp1' });
+    tracker.begin('click2', 's1', 'plugin', { callId: 'root', spawnCallId: 'root::sp2' });
+    tracker.captureUpdate('root', 'done', null)();
+    expect(tracker.isActive('click1')).toBe(false);
+    expect(tracker.isActive('click2')).toBe(true);
+    tracker.captureUpdate('root', 'done', null)();
     expect(tracker.isSessionBusy('s1')).toBe(false);
+  });
+
+  it('超时未答复的点击不再算忙,但仍参与归属,到期后清除', () => {
+    const { tracker, broadcast, pendingTimerIds, fire } = makeTracker();
+    const first = { callId: 'root', spawnCallId: 'root::sp1' };
+    const retry = { callId: 'root', spawnCallId: 'root::sp2' };
+    tracker.begin('first', 's1', 'plugin', first);
+    tracker.settleClick({ clickId: 'first', ...first, answered: false });
+    expect([tracker.isActive('first'), tracker.activeCount(), tracker.hasActivityForRuntime('plugin')]).toEqual([false, 0, false]);
+    expect(broadcast).toHaveBeenLastCalledWith('s1', false);
+
+    tracker.begin('retry', 's1', 'plugin', retry);
+    tracker.captureUpdate('root', null, { clickId: 'retry', answered: true })();
+    expect(tracker.isSessionBusy('s1')).toBe(true);
+    fire(pendingTimerIds()[0]!);
+    tracker.captureUpdate('root', null, { clickId: 'retry', answered: true })();
+    expect(tracker.isSessionBusy('s1')).toBe(false);
+    expect(pendingTimerIds()).toEqual([]);
   });
 
   it('TTL 静默超时兜底熄呼吸', () => {

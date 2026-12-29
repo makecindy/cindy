@@ -1,8 +1,10 @@
+import type { CardClickUpdate, SettledCardClick } from './ghostSessionActivity.js';
 import {
   acknowledgeGhostCardPending,
   advanceGhostCardPending,
   beginGhostCardPending,
   ghostCardPendingDeadline,
+  ghostCardOffersAction,
   ghostCardPendingView,
   ghostCardUpdateAnswersPending,
   isGhostCardClickId,
@@ -23,7 +25,8 @@ interface Entry {
   spawnCallId: string;
   finishedAt?: number;
   timer?: unknown;
-  activityKey?: string;
+  delivered?: boolean;
+  acceptedByPlugin?: boolean;
 }
 
 export interface CardActionPendingChange {
@@ -37,7 +40,7 @@ export interface CardActionPendingTrackerDeps {
   newClickId(): string;
   setTimer(fn: () => void, ms: number): unknown;
   clearTimer(handle: unknown): void;
-  onChange(change: CardActionPendingChange, endedActivity?: string): void;
+  onChange(change: CardActionPendingChange, settled?: SettledCardClick): void;
   log?: { info(msg: string, meta?: Record<string, unknown>): void };
 }
 
@@ -63,11 +66,6 @@ export class CardActionPendingTracker {
     return entry ? ghostCardPendingView(entry.record) : null;
   }
 
-  activityOf(callId: string): string | undefined {
-    const entry = this.byCall.get(callId);
-    return entry && isGhostCardPendingLocking(entry.record) ? entry.activityKey : undefined;
-  }
-
   snapshot(): Record<string, GhostCardPendingView> {
     const out: Record<string, GhostCardPendingView> = {};
     for (const [callId, entry] of this.byCall) out[callId] = ghostCardPendingView(entry.record);
@@ -91,20 +89,20 @@ export class CardActionPendingTracker {
     return clickId;
   }
 
-  markDelivered(callId: string, clickId: string, activityKey: string): void {
+  markDelivered(callId: string, clickId: string): void {
     const entry = this.byCall.get(callId);
-    if (entry?.record.clickId === clickId) entry.activityKey = activityKey;
+    if (entry?.record.clickId === clickId) entry.delivered = true;
   }
 
   cancel(callId: string, clickId: string): void {
     const entry = this.byCall.get(callId);
     if (entry?.record.clickId !== clickId) return;
-    this.drop(callId, entry, true);
+    this.drop(callId, entry, true, true);
   }
 
   cancelGhost(ghostId: string): void {
     for (const [callId, entry] of [...this.byCall]) {
-      if (entry.ghostId === ghostId) this.drop(callId, entry, true);
+      if (entry.ghostId === ghostId) this.drop(callId, entry, true, true);
     }
   }
 
@@ -118,9 +116,10 @@ export class CardActionPendingTracker {
       if (status === 'done') {
         if (entry.record.phase === 'rejected') return true;
         this.deps.log?.info('card-action acknowledged', { callId, status });
-        this.drop(callId, entry, true);
+        this.drop(callId, entry, true, true);
         return true;
       }
+      if (status === 'accepted') entry.acceptedByPlugin = true;
       const next = acknowledgeGhostCardPending(entry.record, { status, note: normalizeGhostCardActionAckNote(note) }, this.deps.now());
       if (next === entry.record) {
         if (status === 'rejected') this.emit(callId, entry, true);
@@ -130,7 +129,7 @@ export class CardActionPendingTracker {
       this.deps.log?.info('card-action acknowledged', { callId, status });
       if (!isGhostCardPendingLocking(next)) entry.finishedAt = this.deps.now();
       this.schedule(callId, entry);
-      this.emit(callId, entry, !isGhostCardPendingLocking(next));
+      this.emit(callId, entry, status === 'rejected' ? true : undefined);
       return true;
     }
     return false;
@@ -166,24 +165,30 @@ export class CardActionPendingTracker {
     this.emit(callId, entry);
   }
 
-  captureUpdate(callId: string): (html: string) => void {
-    const waiting = [...this.byCall].filter(([ownerCallId, entry]) =>
-      (ownerCallId === callId || entry.spawnCallId === callId) &&
-      (entry.activityKey !== undefined || !isGhostCardPendingLocking(entry.record)));
-    return html => {
-      for (const [ownerCallId, entry] of waiting) {
-        if (isGhostCardPendingLocking(entry.record) && ownerCallId === callId && !ghostCardUpdateAnswersPending(entry.record, html)) continue;
-        this.drop(ownerCallId, entry, true);
-      }
+  captureUpdate(callId: string, html: string): { click: CardClickUpdate | null; settle(): void } {
+    const answered = [...this.byCall].filter(([ownerCallId, { record, delivered, spawnCallId }]) => {
+      if (ownerCallId !== callId && spawnCallId !== callId) return false;
+      if (!isGhostCardPendingLocking(record)) return true;
+      return delivered && (ownerCallId !== callId || ghostCardUpdateAnswersPending(record, html));
+    });
+    const current = this.byCall.get(callId);
+    const click = current?.delivered && isGhostCardPendingLocking(current.record) ? {
+      clickId: current.record.clickId,
+      answered: ghostCardUpdateAnswersPending(current.record, html) &&
+        (current.acceptedByPlugin || current.record.acceptedAt === undefined || !ghostCardOffersAction(html, current.record.actionId)),
+    } : null;
+    return {
+      click,
+      settle: () => { for (const [ownerCallId, entry] of answered) this.drop(ownerCallId, entry, true); },
     };
   }
 
   cardUpdated(callId: string, html: string): void {
-    this.captureUpdate(callId)(html);
+    this.captureUpdate(callId, html).settle();
   }
 
   clear(): void {
-    for (const [callId, entry] of [...this.byCall]) this.drop(callId, entry, true);
+    for (const [callId, entry] of [...this.byCall]) this.drop(callId, entry, true, true);
   }
 
   private schedule(callId: string, entry: Entry): void {
@@ -195,29 +200,33 @@ export class CardActionPendingTracker {
       entry.timer = undefined;
       if (this.byCall.get(callId) !== entry) return;
       const next = advanceGhostCardPending(entry.record, this.deps.now());
-      if (!next) { this.drop(callId, entry, true, false); return; }
+      if (!next) { this.drop(callId, entry, true); return; }
       if (next !== entry.record) {
         entry.record = next;
         if (!isGhostCardPendingLocking(next)) {
           entry.finishedAt = this.deps.now();
           this.deps.log?.info('card-action unconfirmed', { callId, actionId: next.actionId });
         }
-        this.emit(callId, entry, !isGhostCardPendingLocking(next));
+        this.emit(callId, entry, isGhostCardPendingLocking(next) ? undefined : false);
       }
       this.schedule(callId, entry);
     }, Math.max(0, deadline - this.deps.now()));
   }
 
-  private drop(callId: string, entry: Entry, notify: boolean, ended = true): void {
+  private drop(callId: string, entry: Entry, notify: boolean, answered?: boolean): void {
     if (entry.timer !== undefined) this.deps.clearTimer(entry.timer);
     entry.timer = undefined;
     if (this.byCall.get(callId) !== entry) return;
     this.byCall.delete(callId);
-    if (notify) this.deps.onChange({ callId, sessionId: entry.sessionId, pending: null }, ended ? entry.activityKey : undefined);
+    if (notify) this.deps.onChange({ callId, sessionId: entry.sessionId, pending: null }, this.settled(callId, entry, answered));
   }
 
-  private emit(callId: string, entry: Entry, ended = false): void {
-    this.deps.onChange({ callId, sessionId: entry.sessionId, pending: ghostCardPendingView(entry.record) }, ended ? entry.activityKey : undefined);
+  private emit(callId: string, entry: Entry, answered?: boolean): void {
+    this.deps.onChange({ callId, sessionId: entry.sessionId, pending: ghostCardPendingView(entry.record) }, this.settled(callId, entry, answered));
+  }
+
+  private settled(callId: string, entry: Entry, answered?: boolean): SettledCardClick | undefined {
+    return answered === undefined ? undefined : { clickId: entry.record.clickId, callId, spawnCallId: entry.spawnCallId, answered };
   }
 
   private prune(): void {

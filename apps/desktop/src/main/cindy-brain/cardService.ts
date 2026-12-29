@@ -77,7 +77,7 @@ export interface GhostCardPush {
 export interface GhostCardServiceDeps {
   hasCardSlot(ghostId: string): boolean;
   sanitize(html: string): SanitizeCardResult;
-  persist(row: GhostCardRow): Promise<void>;
+  persist(row: GhostCardRow, state: 'working' | 'done' | null): Promise<void>;
   broadcast(payload: GhostCardPush): void;
   onActivity?(info: {
     callId: string;
@@ -375,7 +375,7 @@ export class GhostCardService {
       v: cardVersion,
       updatedAt: now,
     };
-    const pending = this.deps.persist(row).catch((err) => {
+    const pending = this.deps.persist(row, activityState).catch((err) => {
       this.deps.log?.warn('ghost card persist failed', {
         callId: p.callId,
         error: err instanceof Error ? err.message : String(err),

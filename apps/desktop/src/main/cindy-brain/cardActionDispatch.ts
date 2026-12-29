@@ -13,6 +13,7 @@ import {
   type GhostPipeEventPush,
   type InstalledGhost,
 } from '../../shared/ghost.js';
+import type { CardClick } from './ghostSessionActivity.js';
 import { isGhostOwnerScopeUsable, type GhostOwnerScope } from './ghostOwnerScope.js';
 
 export interface CardActionDispatchDeps {
@@ -25,7 +26,7 @@ export interface CardActionDispatchDeps {
   sendToGhost(ghostId: string, payload: GhostPipeEventPush): void;
   onDelivered?(ghostId: string, sessionId: string | null): void;
   issueUserActionToken?(ghostId: string, sessionId: string | null): string | null;
-  onActivityStart?(key: string, sessionId: string, ghostId: string): void;
+  onActivityStart?(key: string, sessionId: string, ghostId: string, click: CardClick): void;
   ownerScope?: GhostOwnerScope;
   now?(): number;
   isModelRouteAvailable?(route: GhostCardModelSelection): Promise<boolean>;
@@ -34,7 +35,7 @@ export interface CardActionDispatchDeps {
   pending?: {
     isLocked(callId: string): boolean;
     begin(input: { callId: string; spawnCallId: string; ghostId: string; sessionId: string | null; actionId: string; label?: string }): string;
-    markDelivered(callId: string, clickId: string, activityKey: string): void;
+    markDelivered(callId: string, clickId: string): void;
     cancel(callId: string, clickId: string): void;
     acknowledge?(ghostId: string, reply: { clickId: string; status: 'accepted' | 'rejected' }): unknown;
     holdForRestore?(ghostId: string, clickId: string): unknown;
@@ -215,7 +216,6 @@ export class GhostCardActionDispatcher {
     }
 
     const clickId = pending?.begin({ callId, spawnCallId, ghostId, sessionId, actionId, ...(pendingLabel ? { label: pendingLabel } : {}) });
-    const activityKey = fields ? callId : spawnCallId;
     let delivered = false;
     try {
       try {
@@ -275,7 +275,7 @@ export class GhostCardActionDispatcher {
           ts: this.now(),
         });
         delivered = true;
-        if (clickId) pending?.markDelivered(callId, clickId, activityKey);
+        if (clickId) pending?.markDelivered(callId, clickId);
         try { staged?.accepted(); } catch { }
       } catch (err) {
         await staged?.discard();
@@ -289,7 +289,9 @@ export class GhostCardActionDispatcher {
 
       if (!change && ownerUsable()) this.deps.onDelivered?.(ghostId, sessionId);
 
-      if (sessionId && !change && ownerUsable()) this.deps.onActivityStart?.(activityKey, sessionId, ghostId);
+      if (sessionId && !change && ownerUsable()) {
+        this.deps.onActivityStart?.(clickId ?? (fields ? callId : spawnCallId), sessionId, ghostId, { callId, spawnCallId, form: !!fields });
+      }
 
       if (!change) this.deps.log?.info('card-action delivered', { ghostId, callId, actionId, spawnCallId });
       return { ok: true };

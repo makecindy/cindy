@@ -65,7 +65,7 @@ describe('cardActionDispatch owner boundary', () => {
     const { dispatcher, sendToGhost } = makeDispatcher({ resolveLiveInfo: () => ({ ghostId: 'cindy-mivo', sessionId: 'session' }), onActivityStart });
     expect(await dispatcher.dispatch('call', 'save', undefined, undefined, { body: '  exact\n' })).toEqual({ ok: true });
     expect(sendToGhost.mock.calls[0][1].formValues).toEqual({ body: '  exact\n' });
-    expect(onActivityStart).toHaveBeenCalledWith('call', 'session', 'cindy-mivo');
+    expect(onActivityStart).toHaveBeenCalledWith('call', 'session', 'cindy-mivo', expect.objectContaining({ callId: 'call', form: true }));
     expect(await dispatcher.dispatch('call', 'save', undefined, undefined, { body: 'x'.repeat(16001) })).toEqual({ ok: false, reason: 'bad-form-values' });
     expect(sendToGhost).toHaveBeenCalledTimes(1);
   });
@@ -291,7 +291,7 @@ describe('cardActionDispatch · 资格审 + 投递', () => {
       onActivityStart,
     });
     expect((await dispatcher.dispatch(CALL_ID, CUSTOM_ID)).ok).toBe(true);
-    expect(onActivityStart).toHaveBeenCalledWith(SPAWN_ID, 'sess-1', 'cindy-mivo');
+    expect(onActivityStart).toHaveBeenCalledWith(SPAWN_ID, 'sess-1', 'cindy-mivo', { callId: CALL_ID, spawnCallId: SPAWN_ID, form: false });
   });
 
   it('会话归属查无(sessionId null)→ 不上报活动起点;投递失败也不上报', async () => {

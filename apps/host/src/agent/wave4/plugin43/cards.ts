@@ -336,7 +336,7 @@ export function createPluginCards(ports: PluginCardPorts) {
           for (const key of notices.keys()) if (!tracker.view(key)) notices.delete(key);
           return click;
         },
-        markDelivered: (key, token, activityKey) => tracker.markDelivered(key, token, activityKey),
+        markDelivered: (key, token) => tracker.markDelivered(key, token),
         cancel: (key, token) => tracker.cancel(key, token),
       },
       issueUserActionToken(id, session) {

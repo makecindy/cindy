@@ -111,12 +111,13 @@ async function fixture(t: TestContext) {
 function connect(runtime: Awaited<ReturnType<typeof createHostPluginRuntime>>) {
   return runtime.mountCardDelivery((ports: CardDeliveryPorts) => {
     const retired: object[] = [];
-    let finish: (() => void) | undefined;
+    const finish = new Map<string, () => void>();
+    let clicked = call;
     const pending = new CardActionPendingTracker({
       now: Date.now, newClickId: () => randomUUID().replaceAll('-', ''),
       setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: timer => clearTimeout(timer as NodeJS.Timeout),
       onChange(change) {
-        if (!change.pending) finish?.();
+        if (!change.pending) finish.get(change.callId)?.();
         ports.publish(change);
       },
     });
@@ -127,11 +128,14 @@ function connect(runtime: Awaited<ReturnType<typeof createHostPluginRuntime>>) {
       getGhost: ports.getGhostReadOnly, pending,
       isRunning: key => !!ports.generation(key), wake: ghost => ports.wake(ghost, runtime.assertCurrent),
       issueUserActionToken: ports.issueUserActionToken,
-      onActivityStart: (...args) => { finish = ports.activity(...args); },
-      sendToGhost(key, event) { assert.ok(ports.send(key, ports.generation(key)!, event)); },
+      onActivityStart: (key, task, plugin) => { finish.set(clicked, ports.activity(key, task, plugin)); },
+      sendToGhost(key, event) {
+        assert.ok(ports.send(key, ports.generation(key)!, event) && 'callId' in event);
+        clicked = event.callId;
+      },
     });
     return {
-      ports, retired, pending, dispatch: (fields?: Record<string, string>) => dispatcher.dispatch(call, 'go', undefined, undefined, fields),
+      ports, retired, pending, dispatch: (fields?: Record<string, string>, target = call) => dispatcher.dispatch(target, 'go', undefined, undefined, fields),
       acknowledge(key: string, generation: object, payload: unknown) {
         assert.equal(generation, ports.generation(key));
         return pending.acknowledge(key, payload);
@@ -279,6 +283,29 @@ test('a click made on a working card is released by its next answer and leaves o
     assert.deepEqual(busy(), [false, false]);
     t.mock.timers.tick(1000);
   }
+});
+
+test('a click stays busy while another click on the same card or its child ends', { timeout: 30_000 }, async t => {
+  const { runtime, id, pages, sent } = await fixture(t);
+  const { receiver: { dispatch, pending } } = connect(runtime);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const busy = () => [runtime.anySessionBusy(), runtime.isPluginBusy(id)];
+  const offer = '<button data-ghost-action="go" data-ghost-pending-label="Working">Go</button>';
+  const child = `${call}::sp1`;
+  await upsertGhostCard({ callId: child, ghostId: id, sessionId: session, height: 100, v: 1, updatedAt: Date.now(), html: offer });
+  assert.ok((await dispatch()).ok);
+  assert.ok((await dispatch(undefined, child)).ok);
+  assert.equal(sent[0].spawnCallId, sent[1].spawnCallId);
+  assert.deepEqual(await pages[0].send(ack(sent[1].clickId)), { ok: true });
+  assert.deepEqual(busy(), [true, true]);
+
+  t.mock.timers.tick(1000);
+  assert.deepEqual(await pages[0].send({ ...update(call), html: offer, state: 'done' }), { ok: true });
+  assert.ok(pending.isLocked(call));
+  assert.deepEqual(busy(), [true, true]);
+  assert.deepEqual(await pages[0].send(ack(sent[0].clickId)), { ok: true });
+  assert.deepEqual(busy(), [false, false]);
+  await runtime.cards.flushWrites();
 });
 
 test('a plugin stop without a call origin never exempts a task whose card is busy', async t => {

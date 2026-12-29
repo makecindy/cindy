@@ -91,7 +91,7 @@ describe('card click lifecycle', () => {
       broadcastGhostWindowPush: pendingPush,
       notifyGhostCardRemoteChanged: remoteChange,
       findGhostForPhysicalStoragePart: ghost,
-      getGhostSessionActivityTracker: () => ({ noteCardUpdate: vi.fn() }),
+      getGhostSessionActivityTracker: () => new GhostSessionActivityTracker({ broadcast: vi.fn() }),
       persistGhostCardWithRemoteChange: () => persist.promise,
     });
     const click = { callId: 'call', spawnCallId: 'call', ghostId: 'github', sessionId: 'session', actionId: 'pr:publish', label: 'Publishing…' };
@@ -295,10 +295,13 @@ describe('card click lifecycle', () => {
       getGhostRuntime(): GhostRuntime;
       suspendCindyAccountGhosts(): void;
       getCardActionPendingTracker(): CardActionPendingTracker;
+      getGhostSessionActivityTracker(): GhostSessionActivityTracker;
+      getGhostCardActionDispatcher(): GhostCardActionDispatcher;
     }>({
       functions: ['getGhostRuntime', 'disposePluginRuntimeHostServices', 'cancelCardActionPendingForGhost',
-        'suspendCindyAccountGhosts', 'getCardActionPendingTracker', 'clearCardActionPending'],
-      initialize: 'let runtimeSingleton = null, managerSingleton = deps.manager, cardActionPendingSingleton = null;',
+        'suspendCindyAccountGhosts', 'getCardActionPendingTracker', 'clearCardActionPending',
+        'getGhostSessionActivityTracker', 'getGhostCardActionDispatcher'],
+      initialize: 'let runtimeSingleton = null, managerSingleton = deps.manager, cardActionPendingSingleton = null, sessionActivityTrackerSingleton = null, cardActionDispatcherSingleton = null;',
     });
     const account = ghost('github');
     account.manifest.network = {
@@ -306,12 +309,14 @@ describe('card click lifecycle', () => {
       secrets: [{ key: 'token', label: 'Token', source: 'oidc-token', inject: { header: 'Authorization', format: 'Bearer {value}' } }],
     };
     const other = ghost('linear');
+    const accountKey = installedGhostStoragePart(account);
+    const otherKey = installedGhostStoragePart(other);
     const handles = new Map<string, SandboxHandle>();
     const noop = () => {};
     const pendingPush = vi.fn();
     const remoteChange = vi.fn();
     const nodeStop = vi.fn();
-    const endClick = vi.fn();
+    let ids = 0;
     const owner = { mode: 'cloud' as const, dataOwnerId: 'owner', generation: 1 };
     const api = load({
       GhostRuntime,
@@ -331,7 +336,7 @@ describe('card click lifecycle', () => {
         },
       },
       pluginRetirement: { admit: () => null, retire: async () => {} },
-      log: { info: noop, warn: noop },
+      log: { info: noop, warn: noop, debug: noop },
       hostToolPollGuardSingleton: null,
       pluginDeviceSync: { invalidate: noop },
       pluginLiveScreenViews: { invalidate: noop },
@@ -356,21 +361,32 @@ describe('card click lifecycle', () => {
       getGhostOwnerPushStamp: () => ({ dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation }),
       GHOST_CARD_PENDING_CHANNEL: 'ghosts:card-pending',
       CardActionPendingTracker,
-      randomUUID: () => 'click-id-000000000001',
-      broadcastGhostWindowPush: pendingPush,
+      randomUUID: () => 'click-id-00000000000' + ++ids,
+      broadcastGhostWindowPush: (channel: string, ...args: unknown[]) => { if (channel === 'ghosts:card-pending') pendingPush(channel, ...args); },
       notifyGhostCardRemoteChanged: remoteChange,
-      cardReplies: { clear: noop, forget: noop },
-      getGhostSessionActivityTracker: () => ({ endClick }),
+      GHOST_SESSION_ACTIVITY_CHANNEL: 'ghosts:session-activity',
+      GhostSessionActivityTracker, GhostCardActionDispatcher,
+      ghostOwnerScope: { capture: () => 'owner', isCurrent: () => true, isStable: () => true },
+      getGhostCardService: () => ({
+        callInfoOf: (callId: string) => callId.startsWith('account') ? { ghostId: accountKey, sessionId: 's1' } : { ghostId: otherKey, sessionId: 's2' },
+        reopenForAction: noop,
+      }),
+      getGhostCard: async () => ({ html: PUBLISH }),
+      findGhostForPhysicalStoragePart: (id: string) => id === accountKey ? account : other,
+      sendToGhostLogic: () => true,
+      prepareMissingWorkspaceRestore: async () => null, t: (key: string) => key,
+      getGhostAgentSlot: () => ({ issueUserActionToken: () => null }), recordAcceptedPluginUsage: noop,
+      prepareMailAttachmentUpload: noop, isPluginModelRouteAvailableNow: noop,
     });
     const runtime = api.getGhostRuntime();
+    const activity = api.getGhostSessionActivityTracker();
     expect(await runtime.spawn(account)).toEqual({ ok: true, state: 'running' });
     expect(await runtime.spawn(other)).toEqual({ ok: true, state: 'running' });
     const tracker = api.getCardActionPendingTracker();
-    const accountKey = installedGhostStoragePart(account);
-    const otherKey = installedGhostStoragePart(other);
-    const clickId = tracker.begin({ callId: 'account-call', spawnCallId: 'account-call', ghostId: accountKey, sessionId: 's1', actionId: 'pr:publish', label: 'Publishing…' });
-    tracker.markDelivered('account-call', clickId, 'account-activity');
-    tracker.begin({ callId: 'other-call', spawnCallId: 'other-call', ghostId: otherKey, sessionId: 's2', actionId: 'issue:create', label: 'Creating…' });
+    for (const callId of ['account-call', 'other-call']) {
+      expect(await api.getGhostCardActionDispatcher().dispatch(callId, 'pr:publish')).toEqual({ ok: true });
+    }
+    expect([activity.isSessionBusy('s1'), activity.isSessionBusy('s2')]).toEqual([true, true]);
     expect(tracker.isLocked('account-call')).toBe(true);
     pendingPush.mockClear();
     remoteChange.mockClear();
@@ -381,9 +397,9 @@ describe('card click lifecycle', () => {
     await Promise.resolve();
 
     expect(tracker.view('account-call')).toBeNull();
-    expect(endClick).toHaveBeenCalledExactlyOnceWith('account-activity', 'account-call');
+    expect([activity.isSessionBusy('s1'), activity.isSessionBusy('s2')]).toEqual([false, true]);
     expect(tracker.isLocked('account-call')).toBe(false);
-    expect(tracker.view('other-call')).toMatchObject({ actionId: 'issue:create', phase: 'pending' });
+    expect(tracker.view('other-call')).toMatchObject({ actionId: 'pr:publish', phase: 'pending' });
     expect(tracker.isLocked('other-call')).toBe(true);
     expect(pendingPush).toHaveBeenCalledExactlyOnceWith('ghosts:card-pending',
       { callId: 'account-call', pending: null },
@@ -543,7 +559,7 @@ describe('task activity started by a card click', () => {
     const stored = new Map([['call', (sanitizeGhostCardHtml(html) as { html: string }).html]]);
     const owner = { dataOwnerId: 'owner', generation: 1 };
     const sent: Array<{ clickId: string; spawnCallId: string }> = [];
-    const state = { running: true, wake: async () => {}, save: async () => {} };
+    const state = { running: true, wake: async () => {}, save: async () => {}, restore: null as (() => Promise<boolean>) | null };
     let ids = 0;
     const api = loadCards({
       CardActionPendingTracker, GhostCardService, GhostSessionActivityTracker, GhostCardActionDispatcher, sanitizeGhostCardHtml,
@@ -557,7 +573,7 @@ describe('task activity started by a card click', () => {
       sendToGhostLogic: (_id: string, event: (typeof sent)[number]) => { sent.push(event); return true; },
       getGhostCard: async (callId: string) => stored.has(callId) ? { ghostId: 'github', sessionId: 's', html: stored.get(callId) } : null,
       persistGhostCardWithRemoteChange: async (row: { callId: string; html: string }) => { await state.save(); stored.set(row.callId, row.html); },
-      prepareMissingWorkspaceRestore: async () => null, t: (key: string) => key,
+      prepareMissingWorkspaceRestore: async () => state.restore, t: (key: string) => key,
       getGhostAgentSlot: () => ({ issueUserActionToken: () => null }), recordAcceptedPluginUsage: vi.fn(),
       prepareMailAttachmentUpload: vi.fn(), isPluginModelRouteAvailableNow: vi.fn(),
     });
@@ -566,8 +582,9 @@ describe('task activity started by a card click', () => {
     const cards = api.getGhostCardService();
     return {
       api, pending, activity, cards, sent, state,
-      click: (action = 'pr:publish', fields?: Record<string, string>) =>
-        api.getGhostCardActionDispatcher().dispatch('call', action, undefined, undefined, fields),
+      stored,
+      click: (action = 'pr:publish', fields?: Record<string, string>, callId = 'call') =>
+        api.getGhostCardActionDispatcher().dispatch(callId, action, undefined, undefined, fields),
       async update(callId: string, next: string, phase?: 'working' | 'done') {
         vi.advanceTimersByTime(1_000);
         expect(cards.handleCardUpdate('github', { type: 'card-update', callId, html: next, v: 2, ...(phase ? { state: phase } : {}) })).toEqual({ accepted: true });
@@ -625,12 +642,10 @@ describe('task activity started by a card click', () => {
     expect(card.pending.view('call')).toBeNull();
     expect(card.activity.activeCount()).toBe(1);
     await card.click();
-    const [older, newer] = card.sent;
     await card.update('call', PUBLISHING, 'done');
     expect(card.pending.view('call')).toBeNull();
-    expect(card.activity.isActive(newer!.spawnCallId)).toBe(false);
-    expect(card.activity.isActive(older!.spawnCallId)).toBe(true);
-    await card.update(older!.spawnCallId, PUBLISHING, 'done');
+    expect(card.activity.activeCount()).toBe(1);
+    await card.update(card.sent[0]!.spawnCallId, PUBLISHING, 'done');
     expect(card.activity.activeCount()).toBe(0);
   });
 
@@ -640,9 +655,9 @@ describe('task activity started by a card click', () => {
     await card.update(card.sent[0]!.spawnCallId, PUBLISHING, 'working');
     vi.advanceTimersByTime(1);
     await card.click();
+    expect(card.activity.activeCount()).toBe(2);
     card.reply(1, 'done');
-    expect(card.activity.isActive(card.sent[1]!.spawnCallId)).toBe(false);
-    expect(card.activity.isActive(card.sent[0]!.spawnCallId)).toBe(true);
+    expect(card.activity.activeCount()).toBe(1);
     await card.update(card.sent[0]!.spawnCallId, PUBLISHING, 'done');
     expect(card.activity.activeCount()).toBe(0);
   });
@@ -695,6 +710,175 @@ describe('task activity started by a card click', () => {
     expect(card.activity.activeCount()).toBe(1);
     expect(card.reply(0, 'rejected')).toBe(true);
     expect(card.activity.activeCount()).toBe(0);
+  });
+
+  it('keeps a locked click busy when an older one on the same card is done', async () => {
+    const card = production(OPEN + PUBLISH);
+    await card.click('open');
+    vi.advanceTimersByTime(170_000);
+    await card.click();
+    await card.update('call', PUBLISH, 'done');
+    expect(card.pending.isLocked('call')).toBe(true);
+    expect(card.activity.isSessionBusy('s')).toBe(true);
+    vi.advanceTimersByTime(9_000);
+    expect(card.pending.isLocked('call')).toBe(true);
+    expect(card.activity.isSessionBusy('s')).toBe(true);
+    card.reply(1, 'done');
+    expect(card.activity.isSessionBusy('s')).toBe(false);
+  });
+
+  it('keeps two form clicks on one card apart', async () => {
+    const card = production(OPEN + PUBLISH);
+    await card.click('open', { note: 'first' });
+    vi.advanceTimersByTime(8_000);
+    await card.click('pr:publish', { note: 'second' });
+    card.reply(1, 'done');
+    expect(card.pending.view('call')).toBeNull();
+    expect(card.activity.isSessionBusy('s')).toBe(true);
+    await card.update('call', OPEN, 'done');
+    expect(card.activity.isSessionBusy('s')).toBe(false);
+  });
+
+  it('keeps clicks on a card and its child apart when they share the next card', async () => {
+    const card = production();
+    card.stored.set('call::spchild', card.stored.get('call')!);
+    await card.click();
+    await card.click('pr:publish', undefined, 'call::spchild');
+    expect(card.sent[0]!.spawnCallId).toBe(card.sent[1]!.spawnCallId);
+    card.reply(0, 'done');
+    expect(card.pending.isLocked('call::spchild')).toBe(true);
+    expect(card.activity.isSessionBusy('s')).toBe(true);
+    card.reply(1, 'done');
+    expect(card.activity.isSessionBusy('s')).toBe(false);
+  });
+
+  it.each([undefined, 'done'] as const)('does not report idle when saving the answer fails (state: %s)', async phase => {
+    const card = production();
+    await card.click();
+    card.state.save = async () => { throw new Error('disk full'); };
+    await card.update('call', PUBLISHING, phase);
+    expect(card.pending.isLocked('call')).toBe(true);
+    expect(card.activity.isSessionBusy('s')).toBe(true);
+  });
+
+  it('does not report idle before the answer is saved', async () => {
+    const card = production();
+    await card.click();
+    const saved = Promise.withResolvers<void>();
+    card.state.save = () => saved.promise;
+    vi.advanceTimersByTime(1_000);
+    expect(card.cards.handleCardUpdate('github', { type: 'card-update', callId: 'call', html: PUBLISHING, v: 2, state: 'done' })).toEqual({ accepted: true });
+    expect(card.activity.isSessionBusy('s')).toBe(true);
+    saved.resolve();
+    await card.cards.flushWrites();
+    expect(card.activity.isSessionBusy('s')).toBe(false);
+  });
+
+  it.each([undefined, 'working', 'done'] as const)('unlocks an accepted retry on a late refresh but stays busy (state: %s)', async phase => {
+    const card = production();
+    await card.click();
+    vi.advanceTimersByTime(45_000);
+    expect(card.pending.view('call')?.phase).toBe('unconfirmed');
+    expect(card.activity.isSessionBusy('s')).toBe(false);
+    await card.click();
+    card.reply(1, 'accepted');
+    await card.update('call', PUBLISH, phase);
+    expect(card.pending.view('call')).toBeNull();
+    expect(card.activity.isSessionBusy('s')).toBe(true);
+    await card.update('call', PUBLISHING, 'done');
+    if (phase !== 'done') await card.update('call', PUBLISHING, 'done');
+    expect(card.activity.isSessionBusy('s')).toBe(false);
+  });
+
+  it('keeps a click without a next card busy while its own card reports progress', async () => {
+    const card = production(OPEN);
+    const long = 'c'.repeat(128);
+    card.stored.set(long, card.stored.get('call')!);
+    await card.click('open', undefined, long);
+    expect(card.sent[0]!.spawnCallId).toBe(long);
+    vi.advanceTimersByTime(170_000);
+    await card.update(long, OPEN);
+    vi.advanceTimersByTime(20_000);
+    expect(card.activity.isSessionBusy('s')).toBe(true);
+    await card.update(long, OPEN, 'done');
+    expect(card.activity.isSessionBusy('s')).toBe(false);
+  });
+
+  describe('while an update is being saved', () => {
+    async function saving(card: ReturnType<typeof production>, html: string, phase?: 'done') {
+      const saved = Promise.withResolvers<void>();
+      card.state.save = () => saved.promise;
+      vi.advanceTimersByTime(1_000);
+      expect(card.cards.handleCardUpdate('github', { type: 'card-update', callId: 'call', html, v: 2, ...(phase ? { state: phase } : {}) }).accepted).toBe(true);
+      return async () => { saved.resolve(); await card.cards.flushWrites(); };
+    }
+
+    it('does not settle an ambiguous update on the retry once the older click is forgotten', async () => {
+      const card = production();
+      await card.click();
+      vi.advanceTimersByTime(45_000);
+      vi.advanceTimersByTime(178_000);
+      await card.click();
+      card.reply(1, 'accepted');
+      const finish = await saving(card, PUBLISH);
+      vi.advanceTimersByTime(2_000);
+      await finish();
+      expect(card.pending.view('call')).toBeNull();
+      expect(card.activity.isSessionBusy('s')).toBe(true);
+    });
+
+    it('leaves a click busy when it starts its own card meanwhile', async () => {
+      const card = production();
+      await card.click();
+      const finish = await saving(card, PUBLISHING);
+      expect(card.cards.handleCardUpdate('github', { type: 'card-update', callId: card.sent[0]!.spawnCallId, html: PUBLISHING, v: 2 }).accepted).toBe(true);
+      await finish();
+      expect(card.activity.isSessionBusy('s')).toBe(true);
+      await card.update(card.sent[0]!.spawnCallId, PUBLISHING, 'done');
+      expect(card.activity.isSessionBusy('s')).toBe(false);
+    });
+
+    it('does not end an older click when the answered one also reports done', async () => {
+      const card = production(OPEN + PUBLISH);
+      await card.click('open');
+      vi.advanceTimersByTime(8_000);
+      await card.click();
+      const finish = await saving(card, PUBLISHING, 'done');
+      card.reply(1, 'done');
+      await finish();
+      expect(card.pending.view('call')).toBeNull();
+      expect(card.activity.isSessionBusy('s')).toBe(true);
+    });
+  });
+
+  it('stays busy when a refresh after restoring the workspace may predate the click', async () => {
+    const card = production(PLAY);
+    card.state.restore = async () => true;
+    await card.click('open_phone');
+    await vi.waitFor(() => expect(card.sent).toHaveLength(1));
+    await card.update('call', PLAY);
+    expect(card.pending.view('call')).toBeNull();
+    expect(card.activity.isSessionBusy('s')).toBe(true);
+    await card.update('call', PLAY, 'done');
+    expect(card.activity.isSessionBusy('s')).toBe(false);
+  });
+
+  it('does not take a refresh received before the click was accepted as its answer', async () => {
+    const card = production();
+    await card.click();
+    vi.advanceTimersByTime(45_000);
+    await card.click();
+    const saved = Promise.withResolvers<void>();
+    card.state.save = () => saved.promise;
+    vi.advanceTimersByTime(1_000);
+    expect(card.cards.handleCardUpdate('github', { type: 'card-update', callId: 'call', html: PUBLISH, v: 2 }).accepted).toBe(true);
+    card.reply(1, 'accepted');
+    saved.resolve();
+    await card.cards.flushWrites();
+    expect(card.pending.isLocked('call')).toBe(true);
+    expect(card.activity.isSessionBusy('s')).toBe(true);
+    card.reply(1, 'done');
+    expect(card.activity.isSessionBusy('s')).toBe(false);
   });
 
   it('leaves a click without processing text busy after its short lock, up to the activity limit', async () => {
