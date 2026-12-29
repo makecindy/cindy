@@ -338,6 +338,7 @@ export function RailNav({
           text={t(`ccAgent.sidebar.railNav.${key}`)}
           side="right"
           controlledOpen={panelState.openSection === key ? false : undefined}
+          resetHoverOnControlChange
         >
           <button
             data-rail-panel-trigger={key}

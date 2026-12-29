@@ -102,6 +102,7 @@ export function resolveMobileLiveActivityFilterScope(
       hideAutomations: rawFilters.hideAutomations === true,
       hideIm: rawFilters.hideIm === true,
       hideTaskCreated: rawFilters.hideTaskCreated === true,
+      hideGroupChat: rawFilters.hideGroupChat === true,
       teammateFilter: rawFilters.teammateFilter,
     },
   };
@@ -118,6 +119,7 @@ function toHomeContentFilters(filters: HomeFilterSelection): HomeContentFilters 
     hideAutomations: filters.hideAutomations,
     hideIm: filters.hideIm,
     hideTaskCreated: filters.hideTaskCreated,
+    hideGroupChat: filters.hideGroupChat,
     projects: filters.projectFilter,
     teammates: filters.teammateFilter,
     plugins: filters.pluginFilter,

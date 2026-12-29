@@ -28,6 +28,7 @@ import { renderProviderErrorExplanation } from './ProviderErrorExplanation';
 import { PluginEngineSignInAction, usePluginManagedSignIn } from './PluginEngineSignIn';
 import { AutoReviewRecoveryActions } from './AutoReviewRecoveryActions';
 import { isSharedTaskPeer } from '@cindy/device-link';
+import { readDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { isClaudeSubscriptionProvider, isCodexGatewayWireModel, isOpenAiSubscriptionProvider } from '@cindy/model-providers';
 import { useProviders } from '@/hooks/useProviders';
 
@@ -39,6 +40,7 @@ import {
   isWorkdirMissingProjectionError,
   readRemoteModelWindowRefusal,
   remoteModelWindowPair,
+  remoteModelVersionMismatch,
 } from '@cindy/maker-shared/agent-input-projection';
 import {
   codexCompactProxyLimit,
@@ -329,8 +331,9 @@ export function ErrorBanner({
     agentKind === 'codex' &&
     !isRemoteCompactEncryptedContentError(error, errorReason) &&
     !isAnyRemoteSession &&
-    !silentEncryptedRetryEnabled &&
+    !agentDeviceId &&
     isInvalidEncryptedContentError(error);
+  const hideRetryForEncryptedRecovery = showInvalidEncryptedContentRecovery && !silentEncryptedRetryEnabled && Boolean(onForkStripEncrypted);
   const showHistoryRecovery = Boolean(onForkStripEncrypted) && !isSharedTaskPeer(deviceLinkDeviceId) && canOfferCodexHistoryRecovery({
     message: error, agentKind, remoteHostId, agentDeviceId, running: isRecoverable,
   });
@@ -565,7 +568,7 @@ export function ErrorBanner({
     isClaudeGatewayOpusPlanMismatch ||
     isGatewayProxyTokenInvalid ||
     isCodexThreadStale ||
-    showInvalidEncryptedContentRecovery ||
+    hideRetryForEncryptedRecovery ||
     isOversizedHistoryError ||
     isCompanionRequestTooLarge ||
     (isCodexRemoteAuthMissing && !syncedSinceError) ||
@@ -722,7 +725,12 @@ export function ErrorBanner({
   } else if (companionModelRequired) {
     displayError = t('chat.errorBanner.companionModelRequired');
   } else if (remoteWindow) {
-    displayError = remoteModelWindowPair(remoteWindow, modelId, pendingModelId) + t(`chat.errorBanner.${remoteWindow.reason}`);
+    const pair = remoteModelWindowPair(remoteWindow, modelId, pendingModelId);
+    const versions = (pair || !remoteWindow.to) && agentDeviceId && !isProviderShareAgentDeviceId(agentDeviceId)
+      && !isSharedTaskPeer(deviceLinkDeviceId)
+      ? remoteModelVersionMismatch(readDeviceLinkDeviceList(), deviceLinkDeviceId, agentDeviceId) : null;
+    displayError = pair + t(`chat.errorBanner.${remoteWindow.reason}`)
+      + (versions ? '\n' + t('chat.errorBanner.remoteModelVersions', versions) : '');
     hasSpecialGuidance = false;
   } else if (windowRefused || usageUnknown) {
     displayError = modelSwitchErrorText(new Error(error), t);

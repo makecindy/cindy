@@ -13,6 +13,10 @@ import {
   registerNativePopupTab,
 } from '../../../lib/nativePopupTabs';
 import {
+  applyBrowserAutomationFeedback,
+  resetBrowserAutomationFeedback,
+} from '../../../lib/browserAutomationFeedback';
+import {
   clearAllBrowserTabNavigations,
   queueBrowserTabNavigation,
   settleBrowserTabNavigation,
@@ -1382,5 +1386,87 @@ describe('BrowserTabBody queued plugin preview navigation', () => {
 
     view.rerender(renderBrowserTab('http://localhost:8794/_studio/?view=wall', patchState, true));
     expect(browserNavigate).toHaveBeenCalledExactlyOnceWith('http://localhost:8794/_studio/?view=wall');
+  });
+});
+
+describe('BrowserTabBody automation visual feedback', () => {
+  beforeEach(() => {
+    resetBrowserAutomationFeedback();
+    nativePopupHook.mockReturnValue({
+      ...makeBrowserState({ wrapper: null, webview: null, url: 'about:blank' }),
+      closed: false,
+    });
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        platform: 'darwin',
+        onRsbBrowserFocusUrlBar: vi.fn(() => vi.fn()),
+        onRsbBrowserCommand: vi.fn(() => vi.fn()),
+        onWindowHiddenChange: vi.fn(() => vi.fn()),
+      },
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetBrowserAutomationFeedback();
+    vi.clearAllMocks();
+    browserState = makeBrowserState();
+  });
+
+  it('shows inner glow and enlarged cursor inside the browser slot while controlled, and hides on clear, bookmarks, crash, or inactive tab', () => {
+    browserState = makeBrowserState({ url: 'https://demo.example/app' });
+    const view = render(renderBrowserTab('https://demo.example/app', vi.fn(), true));
+
+    const slot = view.container.querySelector('[data-browser-tab-slot="tab-browser"]');
+    expect(slot?.getAttribute('data-agent-controlling')).toBeNull();
+    expect(screen.queryByTestId('browser-agent-control-glow')).toBeNull();
+
+    act(() => {
+      applyBrowserAutomationFeedback({
+        kind: 'control-state',
+        tabId: 'tab-browser',
+        active: true,
+      });
+      applyBrowserAutomationFeedback({
+        kind: 'cursor',
+        tabId: 'tab-browser',
+        cursor: { x: 210, y: 150, action: 'click', pressed: true, seq: 1 },
+      });
+    });
+
+    expect(slot?.getAttribute('data-agent-controlling')).toBe('true');
+    expect(screen.getByTestId('browser-agent-control-glow')).toBeTruthy();
+    expect(screen.getByTestId('browser-agent-cursor').getAttribute('data-cursor-x')).toBe('210');
+
+    view.rerender(renderBrowserTab('https://demo.example/app', vi.fn(), false));
+    expect(screen.queryByTestId('browser-agent-control-glow')).toBeNull();
+    expect(screen.queryByTestId('browser-agent-cursor')).toBeNull();
+
+    browserState = makeBrowserState({
+      url: 'https://demo.example/app',
+      crash: { reason: 'crashed' },
+    });
+    view.rerender(renderBrowserTab('https://demo.example/app', vi.fn(), true));
+    expect(screen.queryByTestId('browser-agent-control-glow')).toBeNull();
+
+    browserState = makeBrowserState({ url: 'about:blank' });
+    view.rerender(renderBrowserTab('about:blank', vi.fn(), true));
+    expect(screen.queryByTestId('browser-agent-control-glow')).toBeNull();
+
+    browserState = makeBrowserState({ url: 'https://demo.example/app' });
+    view.rerender(renderBrowserTab('https://demo.example/app', vi.fn(), true));
+    expect(screen.getByTestId('browser-agent-control-glow')).toBeTruthy();
+
+    act(() => {
+      applyBrowserAutomationFeedback({
+        kind: 'control-state',
+        tabId: 'tab-browser',
+        active: false,
+      });
+    });
+    expect(slot?.getAttribute('data-agent-controlling')).toBeNull();
+    expect(screen.queryByTestId('browser-agent-control-glow')).toBeNull();
+    expect(screen.queryByTestId('browser-agent-cursor')).toBeNull();
   });
 });
