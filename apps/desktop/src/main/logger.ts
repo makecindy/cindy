@@ -600,11 +600,16 @@ function retainFatalMainEntriesOnFailure(
       retained.push({ dateKey, line, isFatal: true });
     }
   }
+  const retainedEntries: PendingMainWrite[] = [];
   for (const entry of mainPendingQueue) {
     if (retained.length >= MAX_BACKOFF_FATAL_QUEUE) break;
     if (entry.isFatal && entry.dateKey === dateKey) {
       retained.push(entry);
+      retainedEntries.push(entry);
     }
+  }
+  for (const entry of mainPendingQueue) {
+    if (!retainedEntries.includes(entry)) releaseMainLogBytes(Buffer.byteLength(entry.line));
   }
   mainPendingQueue.length = 0;
   mainPendingQueue.push(...retained);
@@ -642,19 +647,25 @@ function flushQueuedLinesForOldStream(oldStream: fs.WriteStream, oldDateKey: str
   let count = 0;
   let payload = '';
   let hasSentinel = false;
+  let payloadBytes = 0;
+  let fatalBytes = 0;
   const fatalLines: string[] = [];
   while (count < mainPendingQueue.length && mainPendingQueue[count].dateKey === oldDateKey) {
     const entry = mainPendingQueue[count];
     payload += entry.line;
+    payloadBytes += Buffer.byteLength(entry.line);
     if (entry.isSentinel) hasSentinel = true;
-    if (entry.isFatal) fatalLines.push(entry.line);
+    if (entry.isFatal) { fatalLines.push(entry.line); fatalBytes += Buffer.byteLength(entry.line); }
     count++;
   }
   if (count === 0) return;
   mainPendingQueue.splice(0, count);
   if (!canPumpMainStream(oldStream)) {
-    if (!appendMainLinesSync(oldDateKey, payload, hasSentinel) && fatalLines.length > 0) {
-      retainFailedRetiredFatals([{ stream: oldStream, dateKey: oldDateKey, payload, hasSentinel, fatalLines }]);
+    if (!appendMainLinesSync(oldDateKey, payload, hasSentinel)) {
+      releaseMainLogBytes(payloadBytes - fatalBytes);
+      if (fatalLines.length > 0) {
+        retainFailedRetiredFatals([{ stream: oldStream, dateKey: oldDateKey, payload, hasSentinel, fatalLines }]);
+      }
     }
     return;
   }
@@ -670,14 +681,18 @@ function flushQueuedLinesForOldStream(oldStream: fs.WriteStream, oldDateKey: str
     oldStream.write(payload, (err?: Error | null) => {
       const wasTracked = removeMainInFlight(flight);
       if (err && wasTracked && !mainSyncMode) {
+        releaseMainLogBytes(payloadBytes - fatalBytes);
         const remaining = removeMainInFlightsForStream(oldStream);
         retainFailedRetiredFatals([flight, ...remaining]);
       }
     });
   } catch {
     removeMainInFlight(flight);
-    if (!appendMainLinesSync(oldDateKey, payload, hasSentinel) && fatalLines.length > 0) {
-      retainFailedRetiredFatals([flight]);
+    if (!appendMainLinesSync(oldDateKey, payload, hasSentinel)) {
+      releaseMainLogBytes(payloadBytes - fatalBytes);
+      if (fatalLines.length > 0) {
+        retainFailedRetiredFatals([flight]);
+      }
     }
   }
 }
@@ -690,6 +705,8 @@ function dropStaleMainQueueEntries(keepDateKey: string): void {
       mainPendingQueue[writeIdx++] = entry;
     } else if (entry.isFatal && mainFailedRetiredFatals.length < MAX_BACKOFF_FATAL_QUEUE) {
       mainFailedRetiredFatals.push(entry);
+    } else {
+      releaseMainLogBytes(Buffer.byteLength(entry.line));
     }
   }
   mainPendingQueue.length = writeIdx;
@@ -709,6 +726,7 @@ function pumpMainQueue(): void {
   const targetDateKey = mainSlot.dateKey;
   let staleCount = 0;
   while (staleCount < mainPendingQueue.length && mainPendingQueue[staleCount].dateKey !== targetDateKey) {
+    releaseMainLogBytes(Buffer.byteLength(mainPendingQueue[staleCount].line));
     staleCount++;
   }
   if (staleCount > 0) {
@@ -719,12 +737,15 @@ function pumpMainQueue(): void {
   let batchCount = 0;
   let hasSentinel = false;
   let payload = '';
+  let payloadBytes = 0;
+  let fatalBytes = 0;
   const fatalLines: string[] = [];
   while (batchCount < mainPendingQueue.length && mainPendingQueue[batchCount].dateKey === targetDateKey) {
     const entry = mainPendingQueue[batchCount];
     payload += entry.line;
+    payloadBytes += Buffer.byteLength(entry.line);
     if (entry.isSentinel) hasSentinel = true;
-    if (entry.isFatal) fatalLines.push(entry.line);
+    if (entry.isFatal) { fatalLines.push(entry.line); fatalBytes += Buffer.byteLength(entry.line); }
     batchCount++;
   }
   mainPendingQueue.splice(0, batchCount);
@@ -740,6 +761,7 @@ function pumpMainQueue(): void {
     stream.write(payload, (err?: Error | null) => {
       const wasTracked = removeMainInFlight(flight);
       if (err) {
+        releaseMainLogBytes(payloadBytes - fatalBytes);
         if (wasTracked && !mainSyncMode) {
           const remaining = removeMainInFlightsForStream(stream);
           const failed = [flight, ...remaining];
@@ -885,6 +907,7 @@ function writeRecordFormatSentinel(slot: DailySlot): void {
   const line = formatRecordSentinelLine();
   if (slot === mainSlot) {
     mainPendingQueue.unshift({ dateKey: slot.dateKey, line, isSentinel: true });
+    chargeMainLogBytes(Buffer.byteLength(line));
     scheduleMainPump();
     return;
   }
@@ -1059,13 +1082,12 @@ function syncMainLogDayBudget(dateKey: string): void {
   }
 }
 
-function mainLogBytesOnDisk(dateKey: string): number {
-  if (!mainSlot.dir || !dateKey) return 0;
-  try {
-    return fs.statSync(dailyLogPath(mainSlot, dateKey)).size;
-  } catch {
-    return 0;
-  }
+function chargeMainLogBytes(bytes: number): void {
+  mainLogBudgetBytes += bytes;
+}
+
+function releaseMainLogBytes(bytes: number): void {
+  mainLogBudgetBytes = Math.max(0, mainLogBudgetBytes - bytes);
 }
 
 function admitMainLogLine(line: string, now: Date, isFatal: boolean): boolean {
@@ -1073,25 +1095,20 @@ function admitMainLogLine(line: string, now: Date, isFatal: boolean): boolean {
   syncMainLogDayBudget(dateKey);
   const bytes = Buffer.byteLength(line);
   if (!isFatal && mainLogBudgetBytes + bytes > mainLogDayByteLimit) {
-    const onDisk = mainLogBytesOnDisk(dateKey);
-    if (onDisk + bytes > mainLogDayByteLimit) {
-      if (mainLogBudgetNoticeDateKey !== dateKey) {
-        mainLogBudgetNoticeDateKey = dateKey;
-        const notice = `[${localTimestamp(now)}] [${LEVEL_TAG.warn}] [logger] main log day size limit (${mainLogDayByteLimit} bytes) reached; dropping non-fatal records\n`;
-        writeMainLine(notice, now, true);
-      }
-      return false;
+    if (mainLogBudgetNoticeDateKey !== dateKey) {
+      mainLogBudgetNoticeDateKey = dateKey;
+      const notice = `[${localTimestamp(now)}] [${LEVEL_TAG.warn}] [logger] main log day size limit (${mainLogDayByteLimit} bytes) reached; dropping non-fatal records\n`;
+      writeMainLine(notice, now, true);
     }
-    mainLogBudgetBytes = onDisk;
-    return true;
+    return false;
   }
-  mainLogBudgetBytes += bytes;
   return true;
 }
 
 function writeMainLine(line: string, now: Date, isFatal = false): void {
   if (!mainSlot.dir) return;
   if (!admitMainLogLine(line, now, isFatal)) return;
+  const bytes = Buffer.byteLength(line);
   if (mainSyncMode) {
     const key = dateKeyLocal(now);
     if (key !== mainSlot.dateKey) {
@@ -1099,17 +1116,19 @@ function writeMainLine(line: string, now: Date, isFatal = false): void {
       mainSlot.sentinelWritten = false;
       updateCurrentMainLogPointers(dailyLogPath(mainSlot, key));
     }
-    appendMainLinesSync(key, line, false);
+    if (appendMainLinesSync(key, line, false)) chargeMainLogBytes(bytes);
     return;
   }
   ensureDailySlot(mainSlot, now);
   if (!mainSlot.stream) {
     if (isFatal && mainPendingQueue.length < MAX_BACKOFF_FATAL_QUEUE) {
       mainPendingQueue.push({ dateKey: mainSlot.dateKey || dateKeyLocal(now), line, isFatal: true });
+      chargeMainLogBytes(bytes);
     }
     return;
   }
   mainPendingQueue.push({ dateKey: mainSlot.dateKey, line, isFatal });
+  chargeMainLogBytes(bytes);
   scheduleMainPump();
 }
 
