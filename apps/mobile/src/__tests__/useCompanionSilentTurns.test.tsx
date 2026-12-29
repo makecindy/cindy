@@ -162,10 +162,59 @@ it('leaves a finished turn as it was first shown when the topics arrive later, a
   act(() => result.control!.release());
   expect(folded()).toEqual([]);
   render({ onScreen: false });
+  act(() => { result.control!.leave(); });
   expect(folded()).toEqual([['person']]);
   render({ onScreen: true });
   expect(folded()).toEqual([['person']]);
   expect(result.control!.gate.isEntering('person')).toBe(false);
+});
+
+it('leaves a finished turn as it was first shown across a trip to the background', () => {
+  render({ items: topicHandoff() });
+  act(() => result.noteTopics(TOPICS));
+  render({ onScreen: false });
+  expect(folded()).toEqual([]);
+  render({ onScreen: true });
+  act(() => result.control!.release());
+  expect(folded()).toEqual([]);
+});
+
+describe('leaving the conversation', () => {
+  const finishInFrontOfReader = () => {
+    const open = items(['one', false]);
+    render({ items: open });
+    render({ items: items(['one', true]) });
+    expect(folded()).toEqual([]);
+    return open;
+  };
+
+  it('folds a turn that finished in front of the reader without animating', () => {
+    finishInFrontOfReader();
+    act(() => { result.control!.leave(); });
+    expect(folded()).toEqual([['one']]);
+    expect(result.control!.gate.isEntering('one')).toBe(false);
+    expect(result.control!.held).toBe(false);
+  });
+
+  it('keeps a turn open when something inside it was opened by hand', () => {
+    const open = finishInFrontOfReader();
+    setFoldableBlocksExpanded([letterBlockId(open[0]!.key)], true);
+    act(() => { result.control!.leave(); });
+    expect(folded()).toEqual([]);
+  });
+
+  it('hands the rows the next page will show to the list that outlives this page', () => {
+    render({ items: topicHandoff() });
+    act(() => result.noteTopics(TOPICS));
+    expect(folded()).toEqual([]);
+    const { leave } = result.control!;
+    act(() => root.unmount());
+    const left = leave();
+    root = createRoot(document.createElement('div'));
+    render({});
+    expect(folded()).toEqual([['person']]);
+    expect(left).toEqual(result.items);
+  });
 });
 
 it('folds a turn at once when the topics arrive before the list is uncovered', () => {

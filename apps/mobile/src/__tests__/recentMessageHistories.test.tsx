@@ -537,6 +537,72 @@ describe('resident five-task message lists outside route lifetimes', () => {
     beforeEach(() => { drawnRows.length = 0; });
     afterEach(() => setActiveSelfHostedRelay(null));
 
+    it('is already folded by the time the reader comes back from the first visit', async () => {
+      await visit('a');
+      await answerQueries();
+      expect(topicEntry()).not.toBeNull();
+      expect(drawnRows.at(-1)).not.toContain('silent_turns');
+      await visit(null);
+      expect(drawnRows.at(-1)).toEqual(FOLDED);
+      drawnRows.length = 0;
+      await visit('a');
+      await answerQueries();
+      for (const rows of drawnRows) expect(rows).toEqual(FOLDED);
+    });
+    it('folds the list of a page that stays open underneath, once', async () => {
+      await visit('a');
+      await answerQueries();
+      state.focused = false;
+      drawnRows.length = 0;
+      await visit('a');
+      expect(drawnRows.at(-1)).toEqual(FOLDED);
+      expect(drawnRows.length).toBeLessThanOrEqual(2);
+      drawnRows.length = 0;
+      state.focused = true;
+      await visit('a');
+      for (const rows of drawnRows) expect(rows).toEqual(FOLDED);
+    });
+    it('does not change while the app is in the background', async () => {
+      await visit('a');
+      await answerQueries();
+      drawnRows.length = 0;
+      await changeState('background');
+      await changeState('active');
+      expect(drawnRows.flat()).not.toContain('silent_turns');
+    });
+    it('does not change while a side chat leaves the list in view', async () => {
+      await visit('a');
+      await answerQueries();
+      drawnRows.length = 0;
+      state.focused = false;
+      state.sheetParams = { sideChat: '1', sideChatParentId: 'a', deviceId: 'pc' };
+      await visit('a');
+      expect(drawnRows.flat()).not.toContain('silent_turns');
+    });
+    it('waits on iOS until the leaving transition is over, and drops it when the reader is back before that', async () => {
+      trim.platform = 'ios';
+      await visit('a');
+      await answerQueries();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        drawnRows.length = 0;
+        const wait = (ms: number) => act(async () => { vi.advanceTimersByTime(ms); });
+        state.focused = false;
+        await visit('a');
+        await wait(500);
+        expect(drawnRows.flat()).not.toContain('silent_turns');
+        state.focused = true;
+        await visit('a');
+        await wait(2000);
+        expect(drawnRows.flat()).not.toContain('silent_turns');
+        state.focused = false;
+        await visit('a');
+        await wait(600);
+        expect(drawnRows.at(-1)).toEqual(FOLDED);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
     it('stays folded when a new page takes over the list that is already on screen', async () => {
       await leaveAfterFirstVisit();
       await visit('a');

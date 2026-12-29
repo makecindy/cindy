@@ -24,6 +24,7 @@ export interface CompanionSilentTurnsControl {
   held: boolean;
   setRevealedAt(at: number): void;
   release(beforeFolding?: () => void): void;
+  leave(): readonly MobileMessageRenderItem[];
 }
 
 export function useCompanionSilentTurns({ items, hiddenTurnStarts, enabled, scope, onScreen, detached, accountGeneration, deviceId }: {
@@ -77,13 +78,27 @@ export function useCompanionSilentTurns({ items, hiddenTurnStarts, enabled, scop
 
   useEffect(() => {
     if (onScreen) return;
-    const held = new Set(heldRef.current.filter(turn => !leftAsOpened.has(turn.turnId)
-      || silentTurnWasOpened(turn, accountGeneration, deviceId)).map(turn => turn.turnId));
+    const held = new Set(heldRef.current.map(turn => turn.turnId));
     gate.release((projectionRef.current?.shownTurnIds ?? []).filter(turnId => !held.has(turnId)), false);
-    if (!leftAsOpened.size) return;
+  }, [onScreen, gate]);
+
+  const mountedRef = useRef(false);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  const sourceRef = useRef({ items, hiddenTurnStarts });
+  sourceRef.current = { items, hiddenTurnStarts };
+  const leave = useCallback(() => {
+    const kept = new Set(mountedRef.current
+      ? heldRef.current.filter(turn => silentTurnWasOpened(turn, accountGeneration, deviceId)).map(turn => turn.turnId) : []);
+    gate.release((projectionRef.current?.shownTurnIds ?? []).filter(turnId => !kept.has(turnId)), false);
     leftAsOpened.clear();
-    setReleases(count => count + 1);
-  }, [onScreen, gate, leftAsOpened, accountGeneration, deviceId]);
+    if (mountedRef.current) setReleases(count => count + 1);
+    const { items: rows, hiddenTurnStarts: starts } = sourceRef.current;
+    return reuseSilentTurns(committedRef.current,
+      projectCompanionSilentTurns(rows, gate, starts, recallCompanionChat(scope).topics).items);
+  }, [scope, gate, leftAsOpened, accountGeneration, deviceId]);
 
   const expiryTimers = useRef(new Set<ReturnType<typeof setTimeout>>());
   useEffect(() => {
@@ -109,7 +124,7 @@ export function useCompanionSilentTurns({ items, hiddenTurnStarts, enabled, scop
   }, [accountGeneration, deviceId, gate, leftAsOpened]);
 
   const waiting = projection?.heldTurns.flatMap(turn => leftAsOpened.has(turn.turnId) ? [] : [turn.turnId]).join() ?? '';
-  const control = useMemo(() => enabled ? { gate, held: waiting !== '', setRevealedAt, release } : undefined,
-    [enabled, gate, waiting, setRevealedAt, release]);
+  const control = useMemo(() => enabled ? { gate, held: waiting !== '', setRevealedAt, release, leave } : undefined,
+    [enabled, gate, waiting, setRevealedAt, release, leave]);
   return { items: projection?.items ?? items, control, noteTopics };
 }

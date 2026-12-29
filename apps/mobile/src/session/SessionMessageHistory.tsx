@@ -1,7 +1,10 @@
-import { useLayoutEffect, useRef, useSyncExternalStore, type ComponentProps } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react';
+import { Platform } from 'react-native';
 import { useCompanionThreads, type CompanionThreads } from './CompanionThreads';
 import { MessageRenderer } from './MessageRenderer';
-import { useMessageHistoryActive } from './messageHistoryActivity';
+import { useMessageHistoryActive, useMessageHistoryVisible } from './messageHistoryActivity';
+
+const IOS_LEAVING_TRANSITION_MS = 600;
 
 interface CompanionThreadsStore {
   getSnapshot(): CompanionThreads | undefined;
@@ -47,6 +50,24 @@ function CompanionThreadsObserver({
   return null;
 }
 
+type RendererProps = ComponentProps<typeof MessageRenderer>;
+
+function useItemsFoldedAway(items: RendererProps['items'], silentTurns: RendererProps['silentTurns']): RendererProps['items'] {
+  const visible = useMessageHistoryVisible();
+  const leave = silentTurns?.leave;
+  const [away, setAway] = useState<{ from: RendererProps['items']; items: RendererProps['items'] } | null>(null);
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  useEffect(() => {
+    if (visible || !leave) return;
+    const fold = () => setAway({ from: itemsRef.current, items: leave() });
+    if (Platform.OS !== 'ios') return fold();
+    const timer = setTimeout(fold, IOS_LEAVING_TRANSITION_MS);
+    return () => clearTimeout(timer);
+  }, [visible, leave]);
+  return away && away.from === items ? away.items : items;
+}
+
 export function SessionMessageHistory({ companionThreadOptions, onCompanionTopics, ...props }: Omit<ComponentProps<typeof MessageRenderer>, 'companionThreads'> & {
   companionThreadOptions: Parameters<typeof useCompanionThreads>[0];
   onCompanionTopics?: (topics: CompanionThreads['threads'] | undefined) => void;
@@ -56,6 +77,7 @@ export function SessionMessageHistory({ companionThreadOptions, onCompanionTopic
   if (!storeRef.current) storeRef.current = createCompanionThreadsStore();
   const store = storeRef.current;
   const companionThreads = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+  const items = useItemsFoldedAway(props.items, props.silentTurns);
   const topics = companionThreadOptions.enabled ? companionThreads?.threads : undefined;
   useLayoutEffect(() => { if (active) onCompanionTopics?.(topics); }, [active, topics, onCompanionTopics]);
   return (
@@ -63,7 +85,7 @@ export function SessionMessageHistory({ companionThreadOptions, onCompanionTopic
       {companionThreadOptions.enabled ? (
         <CompanionThreadsObserver active={active} options={companionThreadOptions} store={store} />
       ) : null}
-      <MessageRenderer {...props} companionThreads={companionThreadOptions.enabled ? companionThreads : undefined} />
+      <MessageRenderer {...props} items={items} companionThreads={companionThreadOptions.enabled ? companionThreads : undefined} />
     </>
   );
 }
