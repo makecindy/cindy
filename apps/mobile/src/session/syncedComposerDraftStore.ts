@@ -31,6 +31,7 @@ const MAX_MEMORY_ENTRIES = 128;
 const MAX_MUTATION_EPOCH_ENTRIES = 256;
 
 const memoryCache = new Map<string, SyncedComposerDraftCacheEntry>();
+const activeObserverCounts = new Map<string, number>();
 const observedRevisions = new Map<string, number>();
 const evictedKeys = new Set<string>();
 const pendingEvictedTextEdits = new Map<string, { text: string; updatedAt: number; observedRevision: number }>();
@@ -259,6 +260,7 @@ subscribeMobileAuthOwnerSafe(() => {
   for (const timer of persistTimers.values()) clearTimeout(timer);
   persistTimers.clear();
   memoryCache.clear();
+  activeObserverCounts.clear();
   observedRevisions.clear();
   evictedKeys.clear();
   pendingEvictedTextEdits.clear();
@@ -389,6 +391,32 @@ export function recordPendingRemoteDraftClear(
   );
 }
 
+export function retainSyncedComposerDraftObserver(
+  deviceId: string,
+  sessionKey: string,
+): () => void {
+  const accountKey = currentAccountKey();
+  if (!accountKey || !deviceId || !sessionKey) return () => undefined;
+  const cKey = makeCacheKey(accountKey, deviceId, sessionKey);
+  const resetEpochAtRetain = storeResetEpoch;
+  activeObserverCounts.set(cKey, (activeObserverCounts.get(cKey) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    if (storeResetEpoch !== resetEpochAtRetain) return;
+    const next = (activeObserverCounts.get(cKey) ?? 0) - 1;
+    if (next > 0) {
+      activeObserverCounts.set(cKey, next);
+      return;
+    }
+    activeObserverCounts.delete(cKey);
+    observedRevisions.delete(cKey);
+    evictedKeys.delete(cKey);
+    pendingEvictedTextEdits.delete(cKey);
+  };
+}
+
 export function markSyncedComposerDraftObserved(
   deviceId: string,
   sessionKey: string,
@@ -397,6 +425,7 @@ export function markSyncedComposerDraftObserved(
   const accountKey = currentAccountKey();
   if (!accountKey || !deviceId || !sessionKey) return;
   const cKey = makeCacheKey(accountKey, deviceId, sessionKey);
+  if ((activeObserverCounts.get(cKey) ?? 0) <= 0) return;
   const nextRevision = Number.isFinite(revision) && revision >= 0 ? revision : 0;
   const prevRevision = observedRevisions.get(cKey) ?? 0;
   observedRevisions.delete(cKey);
@@ -415,7 +444,8 @@ export function isSyncedComposerDraftObserved(
 ): boolean {
   const accountKey = currentAccountKey();
   if (!accountKey || !deviceId || !sessionKey) return false;
-  return observedRevisions.has(makeCacheKey(accountKey, deviceId, sessionKey));
+  const cKey = makeCacheKey(accountKey, deviceId, sessionKey);
+  return (activeObserverCounts.get(cKey) ?? 0) > 0 && observedRevisions.has(cKey);
 }
 
 export function forgetObservedSyncedComposerDraft(
@@ -439,6 +469,7 @@ export function recordPendingLocalDraftText(
   const accountKey = currentAccountKey();
   if (!accountKey) return;
   const cKey = makeCacheKey(accountKey, deviceId, sessionKey);
+  if ((activeObserverCounts.get(cKey) ?? 0) <= 0) return;
   const observedRevision = observedRevisions.get(cKey);
   if (observedRevision === undefined) return;
   const prev = readSyncedComposerDraftSync(deviceId, sessionKey);
@@ -645,6 +676,7 @@ export function resetSyncedComposerDraftStoreForTest(): void {
   for (const timer of persistTimers.values()) clearTimeout(timer);
   persistTimers.clear();
   memoryCache.clear();
+  activeObserverCounts.clear();
   observedRevisions.clear();
   evictedKeys.clear();
   pendingEvictedTextEdits.clear();

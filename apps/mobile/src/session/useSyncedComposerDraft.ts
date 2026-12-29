@@ -35,6 +35,7 @@ import {
   readSyncedComposerDraftSync,
   recordPendingRemoteDraftAttachmentRemoval,
   recordPendingRemoteDraftClear,
+  retainSyncedComposerDraftObserver,
   writeSyncedComposerDraft,
   type PendingRemoteDraftClear,
   type SyncedComposerDraftCacheEntry,
@@ -1569,6 +1570,7 @@ export function useSyncedComposerDraft(
 
     if (!deviceId || !sessionKey || paused) return undefined;
     const owner = authOwnerGeneration.getMobileAuthOwner();
+    const releaseObserver = retainSyncedComposerDraftObserver(deviceId, sessionKey);
     let cancelled = false;
     const onLocalComposerScopeNotice = (notice: LocalComposerScopeNotice) => {
       if (
@@ -1707,6 +1709,7 @@ export function useSyncedComposerDraft(
 
     return () => {
       cancelled = true;
+      releaseObserver();
       localComposerScopeListeners.delete(onLocalComposerScopeNotice);
       scopeEpochRef.current += 1;
       if (textTimerRef.current) {

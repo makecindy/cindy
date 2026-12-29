@@ -1089,13 +1089,11 @@ describe('session file send draft sync', () => {
     };
     host.seedDesktopDraft(sessionId, '帮我看看', [attachment]);
 
-    const visited = await mountSyncedSession(sessionId, host);
+    const visited = await mountSyncedSession(sessionId, host, {}, true, { keepExistingRoot: true });
     expect(visited.inputText()).toBe('帮我看看');
     expect(visited.current().attachments).toHaveLength(1);
     await flushComposerDraftWrites(sessionId);
     await settleAsync(300);
-    act(() => root?.unmount());
-    root = undefined;
 
     for (let i = 0; i < 129; i += 1) {
       writeSyncedComposerDraft(deviceId, `synced-evict-${i}`, {
@@ -1114,6 +1112,8 @@ describe('session file send draft sync', () => {
 
     const merged = mergePathIntoComposerDraft(sessionId, 'src/a.ts', 'file', deviceId);
     expect(merged).toBe('帮我看看 @src/a.ts ');
+    await settleAsync();
+    visited.unmount();
 
     const reopenedOffline = await mountSyncedSession(
       sessionId,
@@ -1468,12 +1468,12 @@ describe('session file send draft sync', () => {
     };
     host.seedDesktopDraft(sessionId, '帮我看看', [attachment]);
 
-    const visited = await mountSyncedSession(sessionId, host);
+    const visited = await mountSyncedSession(sessionId, host, {}, true, { keepExistingRoot: true });
     expect(visited.inputText()).toBe('帮我看看');
     expect(visited.current().attachments.map((item) => item.id)).toEqual(['att-offline-reopen-1']);
     await flushComposerDraftWrites(sessionId);
     await settleAsync(300);
-    visited.unmount();
+    await visited.disconnect();
 
     for (let i = 0; i < 65; i += 1) {
       const otherId = `both-evict-local-${i}`;
@@ -1528,8 +1528,46 @@ describe('session file send draft sync', () => {
       revision: 1,
     });
 
+    visited.unmount();
     await reopenedOffline.reconnect();
     expect(host.drafts.get(sessionId)?.text).toBe('帮我看看 @src/a.ts ');
     expect(host.drafts.get(sessionId)?.attachments).toEqual([attachment]);
+  });
+
+  it('does not overwrite a newer desktop draft when sending from artifact preview to a closed previously visited task', async () => {
+    const sessionId = 'closed-task-artifact-preview-send';
+    const deviceId = 'mac-host';
+    const host = createHostDraftBackend();
+    host.seedDesktopDraft(sessionId, 'old desktop draft');
+
+    const visited = await mountSyncedSession(sessionId, host);
+    expect(visited.inputText()).toBe('old desktop draft');
+    expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(true);
+    await flushComposerDraftWrites(sessionId);
+    await settleAsync(300);
+    visited.unmount();
+
+    expect(readComposerDraftSync(sessionId)).toBe('old desktop draft');
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)?.text).toBe('old desktop draft');
+
+    vi.advanceTimersByTime(1000);
+    host.seedDesktopDraft(sessionId, 'newer desktop draft edited while closed');
+    vi.advanceTimersByTime(1000);
+
+    host.calls.length = 0;
+    const merged = mergePathIntoComposerDraft(sessionId, 'src/a.ts', 'file', deviceId);
+    expect(merged).toBe('old desktop draft @src/a.ts ');
+    expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(false);
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)?.dirtyText).toBeUndefined();
+
+    const reopened = await mountSyncedSession(sessionId, host, {
+      draft: merged,
+      focusComposerRequestKey: 'reopen-closed-task-preview-send',
+    });
+    await settleAsync(500);
+
+    expect(host.calls.filter((call) => call.channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toEqual([]);
+    expect(host.drafts.get(sessionId)?.text).toBe('newer desktop draft edited while closed');
+    expect(reopened.inputText()).toBe('newer desktop draft edited while closed');
   });
 });
