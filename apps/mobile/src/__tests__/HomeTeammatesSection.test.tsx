@@ -476,6 +476,21 @@ it('lights the tapped companion or group at once, opens it once, and ignores lon
   expect(h.push).toHaveBeenCalledExactlyOnceWith('/group-chat');
 });
 
+it('keeps a name restored after a failed rename when the tapped topic opens on the next frame', async () => {
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal('requestAnimationFrame', (run: FrameRequestCallback) => frames.push(run));
+  const stored = new Map<string, { id: string; title?: string }>();
+  h.upsert.mockImplementation((_device: string, _name: string, session: { id: string }) => { stored.set(session.id, session); });
+  await render(0);
+  await act(async () => byId('topic.bot')!.click());
+  expect(h.push).not.toHaveBeenCalled();
+  stored.set('topic', { ...stored.get('topic')!, title: 'Original name' });
+  await act(async () => { for (const run of frames) run(0); });
+  expect(h.push).toHaveBeenCalledOnce();
+  expect(stored.get('topic')!.title).toBe('Original name');
+  h.upsert.mockReset();
+});
+
 it('lights a tapped topic at once and opens it once, only when the home page can leave', async () => {
   let swiped = true;
   await render(0, { viewMode: 'list', swipeRegistry: { onRowOpen: vi.fn(), onRowClose: vi.fn(), closeOpenRow: () => swiped } as any });

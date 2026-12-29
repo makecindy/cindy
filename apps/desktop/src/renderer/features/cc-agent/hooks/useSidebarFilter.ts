@@ -755,7 +755,7 @@ export function useSidebarFilter(
   });
 
   const isSessionContentFiltered =
-    status !== 'active' || projects !== 'all' || vendor !== 'all' || lastActivity !== 'all' || Array.isArray(creators) || hideAutomations || hideIm || hideTaskCreated || pluginSources !== 'all';
+    status !== 'active' || projects !== 'all' || vendor !== 'all' || lastActivity !== 'all' || creators !== 'all' || hideAutomations || hideIm || hideTaskCreated || pluginSources !== 'all';
 
   const isFilterActive = isSessionContentFiltered || (groupBy !== 'flat' && hideEmptyProjects) || groupBy !== 'project' || sortBy !== 'recency';
 
