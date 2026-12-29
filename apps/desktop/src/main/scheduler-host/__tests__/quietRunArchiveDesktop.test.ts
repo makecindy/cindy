@@ -517,6 +517,11 @@ it('keeps an active bound PR follow-up open when either quiet archive entry poin
     expect(h.patch).toHaveBeenCalledOnce();
     h.patch.mockClear();
 
+    db.prepare('UPDATE schedules SET pr_trigger = ? WHERE id = ?').run(JSON.stringify(null), 'sched-oneshot-1');
+    await archiveQuietScheduledTarget('pr-task', 1000, null);
+    expect(h.patch).toHaveBeenCalledOnce();
+    h.patch.mockClear();
+
     db.prepare("UPDATE schedules SET status = 'expired' WHERE id = 'sched-oneshot-1'").run();
     await archiveQuietSilentTask('pr-task', 1000, null);
     expect(h.patch).toHaveBeenCalledOnce();

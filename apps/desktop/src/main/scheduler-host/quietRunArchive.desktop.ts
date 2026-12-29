@@ -49,7 +49,7 @@ const quietArchivePorts: QuietRunArchivePorts = {
     if (!automation) return false;
     const activePrFollow = await getDbClient().queryOne(
       `SELECT 1 FROM schedules
-       WHERE target_session_id = ? AND status = 'active' AND pr_trigger IS NOT NULL
+       WHERE target_session_id = ? AND status = 'active' AND pr_trigger <> 'null'
        LIMIT 1`,
       [id],
     );
