@@ -339,14 +339,14 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       }
       if (current(record)) await finish();
     };
-    const settleAfterTimeout = async (onConfirmed?: () => void, allowRemoteRead = true) => {
+    const settleAfterTimeout = async (onConfirmed?: () => void) => {
       const observed = deps.observedHistory?.(record);
       if (observed) {
         onConfirmed?.();
         await finishHistory(false, isDurableHistoryAnchor(observed) ? observed : undefined);
         return true;
       }
-      if (!allowRemoteRead) return false;
+      if (retryDeadline !== undefined && retryDeadline > Date.now()) return false;
       const epoch = deps.connectionEpoch?.(record.deviceId);
       const history = await readHistoryForSettlement(record).catch((readError: unknown) => {
         if (current(record)) traceAnchorFailure(readError);
@@ -842,7 +842,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           }
         }
         if (deps.retryable(error) && (inspectSent(record) || cancellingSent(record))) {
-          if (await settleAfterTimeout(undefined, retryDeadline === undefined || retryDeadline <= Date.now())) return;
+          if (await settleAfterTimeout()) return;
         }
         throw error;
       }

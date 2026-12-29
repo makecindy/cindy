@@ -19,6 +19,7 @@ interface RuntimeRoute {
 interface BotModelGroupPick {
   route: RuntimeRoute;
   commit(): void;
+  bind?(sessionId: string): void;
   reportSwitch?(sessionId: string, from: RuntimeRoute): Promise<void>;
 }
 
@@ -303,6 +304,7 @@ export function createBotModelRouteReconciler(deps: {
         }
         if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
         if ((revisions.get(sessionId) ?? 0) !== revision) continue;
+        modelGroupPick?.bind?.(sessionId);
         modelGroupPick?.commit();
         configured.set(sessionId, persistKey);
         await deps.applied?.set(sessionId, persistKey).catch(() => {});
@@ -355,6 +357,7 @@ export function createBotModelRouteReconciler(deps: {
           }
           const updated = await clearOverride();
           assertCurrent();
+          modelGroupPick?.bind?.(sessionId);
           modelGroupPick?.commit();
           const key = configuredKey(state);
           configured.set(sessionId, key);
@@ -407,8 +410,8 @@ export function createBotModelRouteReconciler(deps: {
       if (state.scheduledModelBaseline !== expectedBaseline || !baseline || baseline.pendingBotProfileVersion) {
         throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before recovery');
       }
-      let commitPick: (() => void) | undefined;
-      const route = await withModelGroupPick(configuredRoute(state, ''), state.chain, state, (pick) => { commitPick = pick.commit; });
+      let recoveredPick: BotModelGroupPick | undefined;
+      const route = await withModelGroupPick(configuredRoute(state, ''), state.chain, state, (pick) => { recoveredPick = pick; });
       assertCurrent();
       if (!route || !deps.onSelectionAccepted || state.isReadOnlyCopy?.()) return false;
       if (state.readOnlyProjectLane && isReadOnlyGroupEngineUnsupported(route)) return false;
@@ -434,7 +437,8 @@ export function createBotModelRouteReconciler(deps: {
         throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before recovery cleanup');
       }
       assertCurrent();
-      commitPick?.();
+      recoveredPick?.bind?.(sessionId);
+      recoveredPick?.commit();
       configured.set(sessionId, key);
       return true;
     },
