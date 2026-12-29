@@ -117,6 +117,7 @@ vi.mock('../hooks/useProjectInfo', () => ({
 vi.mock('../sidebar/SessionProjectMenuButton', () => ({ SessionProjectMenuButton: () => null }));
 vi.mock('../sidebar/SessionTaskMenu', () => ({
   SessionTaskMenu: ({ move }: { move?: ReactNode }) => <div>{move}</div>,
+  isUnlandedCreationPreview: () => false,
 }));
 vi.mock('../sidebar/SessionProjectMoveSubmenu', () => ({
   SessionProjectMoveSubmenu: ({ onBrowseProject }: { onBrowseProject: () => void }) => (

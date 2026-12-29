@@ -251,6 +251,7 @@ import {
   useRemoteScheduleIndex,
   useRemoteUnreadScheduleRows,
 } from '@/features/device-link/remoteProjectsStore';
+import { isUnlandedCreationPreview } from './sidebar/SessionTaskMenu';
 import {
   getRemoteSessionActivity,
   useRemoteSessionActivityRevision,
@@ -2913,6 +2914,10 @@ function ExpandedView({
   const handleRename = useStableCallback(
     async (sessionId: string, editedTitle: string, sessionOverride?: Session) => {
       const session = sessionOverride ?? sessionsByIdRef.current.get(sessionId);
+      if (session?.deviceLinkDeviceId && isUnlandedCreationPreview(session)) {
+        toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
+        return false;
+      }
       if (isRemoteSessionWriteBlocked(session)) {
         toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
         return false;
@@ -2950,6 +2955,10 @@ function ExpandedView({
   const handleTogglePin = useStableCallback(
     async (sessionId: string, currentlyPinned: boolean, sessionOverride?: Session) => {
       const session = sessionOverride ?? sessionsByIdRef.current.get(sessionId);
+      if (session?.deviceLinkDeviceId && isUnlandedCreationPreview(session)) {
+        toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
+        return false;
+      }
       if (isRemoteSessionWriteBlocked(session)) {
         toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
         return false;
@@ -3158,6 +3167,10 @@ function ExpandedView({
       advanceInInbox = true,
     ) => {
       const session = sessionOverride ?? sessionsByIdRef.current.get(sessionId);
+      if (action !== 'delete' && session?.deviceLinkDeviceId && isUnlandedCreationPreview(session)) {
+        toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
+        return;
+      }
       const offlineDeviceId = session?.deviceLinkDeviceId;
       const statusWriteTarget: sessionService.SessionStatusWriteTarget | undefined = sessionOverride
         ? (offlineDeviceId ? { kind: 'device-link', deviceId: offlineDeviceId } : { kind: 'local' })
