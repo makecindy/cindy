@@ -15,6 +15,8 @@ export default {
     }`,
   },
   cases: {
+    'copy-single': { about: 'Select option text without answering', data: { question: '确认发送吗？', preview: true } },
+    'copy-multi': { about: 'Select option text without toggling', data: { question: '选择操作', preview: true, multi: true } },
     'input-free': { about: 'Free answer starts as one line beside voice and send, then wraps to full width', viewport: { width: 320, height: 620 }, data: { question: '请补充你看到的现象。', free: true } },
     'input-custom': { about: 'Custom choice starts as one line, then wraps to full width with inset controls', viewport: { width: 320, height: 620 }, data: { question: '你希望怎样处理？' } },
     'input-multi': { about: 'Multi-select custom answer uses one inset submit', viewport: { width: 320, height: 700 }, data: { question: '你希望保留哪些选项？', multi: true } },
@@ -50,6 +52,47 @@ export default {
     await page.locator('main').waitFor();
   },
   async check(page, ui) {
+    if (ui.case.startsWith('copy-')) {
+      const minimizeLabel = await ui.t('chat.askUserQuestion.minimizeAriaLabel');
+      const minimize = page.getByRole('button', { name: minimizeLabel });
+      await minimize.hover();
+      await page.getByRole('tooltip', { name: minimizeLabel }).waitFor();
+      await minimize.click();
+      await page.getByRole('button', { name: await ui.t('chat.askUserQuestion.restoreAriaLabel') }).click();
+      const title = page.getByText('发送', { exact: true });
+      const description = page.getByText('按预览原文发到群里。', { exact: true });
+      const from = await title.boundingBox();
+      const to = await description.boundingBox();
+      await page.mouse.move(from.x + 1, from.y + from.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(to.x + to.width - 2, to.y + to.height / 2, { steps: 12 });
+      await page.mouse.up();
+      const selection = await page.evaluate(() => window.getSelection().toString());
+      assert.match(selection, /发送[\s\S]*按预览原文发到群里。/);
+      assert.equal(await page.getByTestId('mcp-form-receipt').count(), 0);
+      if (ui.case === 'copy-multi') {
+        const checkbox = page.getByRole('checkbox', { name: /发送/ });
+        assert.equal(await checkbox.isChecked(), false);
+        const box = await checkbox.boundingBox();
+        const x = box.x + box.width / 2;
+        const y = box.y + box.height / 2;
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        await page.mouse.move(x + 1, y);
+        await page.mouse.up();
+        assert.equal(await checkbox.isChecked(), true);
+        await checkbox.click();
+        assert.equal(await checkbox.isChecked(), false);
+        await description.click();
+        assert.equal(await checkbox.isChecked(), true);
+        await checkbox.press('Space');
+        assert.equal(await checkbox.isChecked(), false);
+      } else {
+        await title.click();
+        await page.getByTestId('mcp-form-receipt').waitFor();
+      }
+      return;
+    }
     const checkSingleLine = async () => {
       const frame = page.getByTestId('interaction-answer-composer');
       const fieldBox = await frame.locator('textarea').boundingBox();

@@ -544,6 +544,7 @@ export interface AgentInputCoordinatorDeps {
   closeSessionForRebuild: (sessionId: string) => Promise<void>;
   retryCodexSharedAuthLink?: () => Promise<void>;
   reconcileTurnIdle?: (sessionId: string) => boolean;
+  onStoppedTurnRelease?: (sessionId: string) => void;
   hasPendingInteraction: (sessionId: string) => boolean;
   getAgentKind: (sessionId: string) => AgentInputCreateOpts['agentKind'] | null;
   getSdkSessionId: (sessionId: string) => Promise<string | undefined>;
@@ -796,6 +797,8 @@ interface ActiveTurn {
   schedulerAccepted?: boolean;
   stopped?: boolean;
   stoppedByUser?: boolean;
+  stopFailed?: boolean;
+  stopOutcome?: Promise<boolean>;
 }
 
 interface PendingCompactRequest {
@@ -939,6 +942,7 @@ interface SessionInputState {
   staleLiveIdleTurn: EngineTurnRef | null;
   staleLiveIdleDelayMs: number;
   fencedStaleTerminal: { instanceId: string; generation: number } | null;
+  settledStop: { instanceId: string; generation: number } | null;
   suppressedTerminalError: {
     instanceId: string;
     generation: number;
@@ -979,6 +983,7 @@ function createInitialInputState(
   generation = 0,
   clearBoundaryMs: number | null = null,
   fencedStaleTerminal: { instanceId: string; generation: number } | null = null,
+  settledStop: { instanceId: string; generation: number } | null = null,
 ): SessionInputState {
   return {
     lastUserActionAt: null,
@@ -1043,6 +1048,7 @@ function createInitialInputState(
     staleLiveIdleTurn: null,
     staleLiveIdleDelayMs: SESSION_RUNNING_RETRY_DELAY_MS,
     fencedStaleTerminal,
+    settledStop,
     suppressedTerminalError: null,
     credentialSwitchWait: null,
     credentialSwitchRetryTimer: null,
@@ -2352,7 +2358,7 @@ export class AgentInputCoordinator {
     }
     replacement?.check();
     const state = replacement
-      ? createInitialInputState(preGeneration + 1, preState.clearBoundaryMs, preState.fencedStaleTerminal)
+      ? createInitialInputState(preGeneration + 1, preState.clearBoundaryMs, preState.fencedStaleTerminal, preState.settledStop)
       : preState;
     if (this.getState(sessionId) !== preState || preState.generation !== preGeneration) {
       this.restoredQueueSessions.add(sessionId);
@@ -4973,11 +4979,16 @@ export class AgentInputCoordinator {
     state.queueExpanded = false;
     this.emit(sessionId);
 
-    abortSession(sessionId)
-      .catch((err) => {
-        log.warn('abortSession failed', { sessionId, error: errorMessage(err) });
-      })
-      .finally(() => {
+    const stoppedTurn = state.activeTurn;
+    if (stoppedTurn) stoppedTurn.stopFailed = false;
+    const earlierStop = stoppedTurn?.stopOutcome;
+    const stopOutcome = abortSession(sessionId).then(() => true, (err) => {
+      log.warn('abortSession failed', { sessionId, error: errorMessage(err) });
+      return earlierStop ?? false;
+    });
+    if (stoppedTurn) stoppedTurn.stopOutcome = stopOutcome;
+    void stopOutcome
+      .then((stopConfirmed) => {
         const current = this.states.get(sessionId);
         if (
           current !== state ||
@@ -5000,6 +5011,7 @@ export class AgentInputCoordinator {
           });
           return;
         }
+        if (stoppedTurn) stoppedTurn.stopFailed = !stopConfirmed;
         this.reconcileAbortBoundary(
           sessionId,
           state,
@@ -6823,7 +6835,7 @@ export class AgentInputCoordinator {
     this.restoredQueueSessions.add(sessionId);
     this.states.set(
       sessionId,
-      createInitialInputState(prev.generation + 1, clearBoundaryMs, prev.fencedStaleTerminal),
+      createInitialInputState(prev.generation + 1, clearBoundaryMs, prev.fencedStaleTerminal, prev.settledStop),
     );
     this.emit(sessionId);
     return this.getProjection(sessionId);
@@ -6834,6 +6846,13 @@ export class AgentInputCoordinator {
     meta?: { sessionTurnGeneration?: number; sessionInstanceId?: string },
   ): boolean {
     return isMatchingFencedStaleTerminal(this.inputBoundary(sessionId)?.fencedStaleTerminal ?? null, meta);
+  }
+
+  isSettledStoppedTurn(
+    sessionId: string,
+    meta: { sessionTurnGeneration?: number; sessionInstanceId?: string },
+  ): boolean {
+    return isMatchingFencedStaleTerminal(this.states.get(sessionId)?.settledStop, meta);
   }
 
   noteSuppressedTerminalError(
@@ -6870,6 +6889,7 @@ export class AgentInputCoordinator {
   }
 
   noteHostTurnContinuation(sessionId: string, vendorTurnGeneration: number): void {
+    this.yieldSettledStopGeneration(sessionId, vendorTurnGeneration);
     const active = this.getState(sessionId).activeTurn;
     if (!active || !isActiveTurnDispatched(active)) return;
     if (active.vendorTurnGeneration === vendorTurnGeneration) return;
@@ -8042,6 +8062,15 @@ export class AgentInputCoordinator {
   ): void {
     if (!this.isActiveTurnCurrent(sessionId, active)) return;
     active.vendorTurnGeneration = generation;
+    this.yieldSettledStopGeneration(sessionId, generation);
+  }
+
+  private yieldSettledStopGeneration(sessionId: string, reservedGeneration: number): void {
+    const state = this.getState(sessionId);
+    const stop = state.settledStop;
+    if (!stop || stop.generation < reservedGeneration) return;
+    if (stop.instanceId !== readSessionInstanceId(this.deps.getTurnSessionIdentity?.(sessionId))) return;
+    state.settledStop = { ...stop, generation: reservedGeneration - 1 };
   }
 
   private markActiveTurnDispatched(sessionId: string, active: ActiveTurn): void {
@@ -9559,6 +9588,23 @@ export class AgentInputCoordinator {
           } else {
             this.notifyRejectedUserTurn(sessionId, head);
           }
+        } else if (
+          !stopRequested &&
+          !latest.autoResumePending &&
+          !deliveryUncertain &&
+          !isTurnDispatchUnconfirmedError(err) &&
+          !head.orcaReportDelivery
+        ) {
+          const startupSignals = { reason: 'LAZY_CREATE_FAILED' };
+          const takeover = this.isResumableTurnErrorCandidate(sessionId, latest.error ?? undefined, startupSignals, head)
+            ? this.notifyResumableTurnError(sessionId, head, latest.error ?? undefined, startupSignals, false)
+            : null;
+          if (takeover) {
+            latest.autoResumePending = takeover;
+            latest.autoResumeAttemptToken = takeover.sessionTotal;
+          } else {
+            this.notifyRejectedUserTurn(sessionId, head);
+          }
         } else {
           this.notifyRejectedUserTurn(sessionId, head);
         }
@@ -9602,7 +9648,17 @@ export class AgentInputCoordinator {
         latest, sharedSessionReconnectUndispatched ? null : head, { persistedFailure: !rewound, undispatched: true },
       ) === 'dropped-scheduler';
       latest.activeTurn = null;
-      const recovering = !rewound && this.recoverPersistedSchedulerPreparation(sessionId, latest, active, head, errorMessage(err), err);
+      const recovering = !rewound && (
+        this.recoverPersistedSchedulerPreparation(sessionId, latest, active, head, errorMessage(err), err)
+        || this.recoverPersistedUndispatchedStartupFailure(
+          sessionId,
+          latest,
+          head,
+          errorMessage(err),
+          err,
+          stopRequested || deliveryUncertain,
+        )
+      );
       for (const item of items) {
         this.notifyRejectedUserTurn(sessionId, item);
         this.notifyUndispatchedUserTurn(sessionId, item, 'failed', errorMessage(err));
@@ -10057,7 +10113,16 @@ export class AgentInputCoordinator {
     }) === 'dropped-scheduler';
     const recovering = !rewoundScheduler && !cancelledByUserBoundary
       && !startupActionRequired
-      && this.recoverPersistedSchedulerPreparation(sessionId, latest, active, item, message, result);
+      && (this.recoverPersistedSchedulerPreparation(sessionId, latest, active, item, message, result)
+        || this.recoverPersistedUndispatchedStartupFailure(
+          sessionId,
+          latest,
+          item,
+          message,
+          result,
+          stopRequested || noAutomaticReplay || cancelledBeforeDispatch,
+          result.kind === 'host-send' ? result.code : undefined,
+        ));
     if (!cancelledByUserBoundary) this.notifyRejectedUserTurn(sessionId, item);
     this.notifyUndispatchedUserTurn(
       sessionId,
@@ -11452,6 +11517,15 @@ export class AgentInputCoordinator {
   ): void {
     const state = this.getState(sessionId);
     if (opts?.clearActiveTurn) {
+      const stopped = state.activeTurn;
+      if (stopped?.stoppedByUser && !stopped.stopFailed) {
+        this.deps.onStoppedTurnRelease?.(sessionId);
+        const instanceId = stopped.dispatchedInstanceId
+          ?? readSessionInstanceId(this.deps.getTurnSessionIdentity?.(sessionId));
+        if (stopped.vendorTurnGeneration !== null && instanceId) {
+          state.settledStop = { instanceId, generation: stopped.vendorTurnGeneration };
+        }
+      }
       state.activeTurn = null;
     }
     if (!state.queueAbortPending && !opts?.clearActiveTurn) return;
@@ -11838,6 +11912,43 @@ export class AgentInputCoordinator {
       this.setActiveTurnRecovery(state, item, { persistedFailure: true });
       return false;
     }
+    state.error = null;
+    state.autoResumePending = takeover;
+    state.autoResumeAttemptToken = takeover.sessionTotal;
+    return true;
+  }
+
+  private recoverPersistedUndispatchedStartupFailure(
+    sessionId: string,
+    state: SessionInputState,
+    item: AgentInputQueuedMessage,
+    message: string,
+    outcome: unknown,
+    blocked: boolean,
+    hostSendCode?: string,
+  ): boolean {
+    if (
+      blocked ||
+      state.queueAbortPending ||
+      state.autoResumePending ||
+      item.orcaReportDelivery ||
+      state.recovery?.kind !== 'active-turn' ||
+      isTurnDispatchUnconfirmedError(outcome)
+    ) {
+      return false;
+    }
+    const failure = outcome as { code?: unknown; reason?: unknown } | null;
+    if (
+      failure?.code === 'PRECONDITION_FAILED' ||
+      failure?.reason === 'cancelled-before-dispatch' ||
+      message.startsWith('[SEND_CANCELLED_BEFORE_DISPATCH]')
+    ) {
+      return false;
+    }
+    const signals = { reason: hostSendCode || 'LAZY_CREATE_FAILED' };
+    if (!this.isResumableTurnErrorCandidate(sessionId, message, signals, item)) return false;
+    const takeover = this.notifyResumableTurnError(sessionId, item, message, signals, false);
+    if (!takeover) return false;
     state.error = null;
     state.autoResumePending = takeover;
     state.autoResumeAttemptToken = takeover.sessionTotal;
