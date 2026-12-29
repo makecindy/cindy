@@ -8,7 +8,7 @@ import {
   type DurableOutboxRecord,
   type DurableOutboxStore,
 } from "./durableOutbox";
-import { durableOutboxUploadUri, removeOutboxFiles } from "./durableOutboxFiles";
+import { clearAllOutboxFiles, durableOutboxUploadUri, removeOutboxFiles } from "./durableOutboxFiles";
 import { cancelAdoptedInFlightUploads } from "./inFlightUploadAdoption";
 import { cancelNativeBackgroundUpload } from "./nativeBackgroundUpload";
 import { buildAttachmentOssRef } from './attachmentOssRef';
@@ -138,6 +138,19 @@ export async function cleanupOutboxResources(
   } finally {
     if (cancelled) discardOutboxUploads(record, owner, getToken);
   }
+}
+export async function clearAllMobileDurableOutbox(): Promise<void> {
+  const snapshot = mobileDurableOutbox.getSnapshot();
+  for (const record of snapshot) {
+    cancelAdoptedInFlightUploads(record);
+    for (const upload of record.uploads) {
+      if (upload.pendingTransfer) {
+        void cancelNativeBackgroundUpload(upload.pendingTransfer.transferId).catch(() => undefined);
+      }
+    }
+  }
+  await mobileDurableOutbox.clearAll();
+  await clearAllOutboxFiles().catch(() => undefined);
 }
 export function getCurrentMobileOutboxRecords(): readonly DurableOutboxRecord[] {
   const key = getMobileAuthOwner().accountKey;

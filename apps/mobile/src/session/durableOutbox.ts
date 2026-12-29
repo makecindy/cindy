@@ -742,6 +742,27 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
       return cancelled;
     },
     ready: (): Promise<void> => store.activate(accountId),
+    clearAll(): Promise<void> {
+      accountId = "";
+      const clearEpoch = ++generation;
+      activationFailed = false;
+      records = EMPTY;
+      localSaves = EMPTY_LOCAL_OUTBOX_SAVES;
+      lastSequence = 0;
+      emit();
+      ready = serialize(async () => {
+        if (generation !== clearEpoch) return;
+        const keys = (await storage.getAllKeys()).filter((key) =>
+          key.startsWith(PREFIX),
+        );
+        if (generation !== clearEpoch) return;
+        await Promise.all(keys.map((key) => storage.removeItem(key)));
+      }).catch((error: unknown) => {
+        if (generation === clearEpoch) activationFailed = true;
+        throw error;
+      });
+      return ready;
+    },
   };
   return store;
 }

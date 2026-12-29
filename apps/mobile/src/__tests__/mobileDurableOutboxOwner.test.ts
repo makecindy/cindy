@@ -2,7 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { getMobileAuthOwner, setMobileAuthOwner } from '../auth/authOwnerGeneration';
 import type { DurableOutboxRecord } from '../session/durableOutbox';
 
-const mocks = vi.hoisted(() => ({ discard: vi.fn(), removeFiles: vi.fn(async () => {}), data: new Map<string, string>() }));
+const mocks = vi.hoisted(() => ({ discard: vi.fn(), removeFiles: vi.fn(async () => {}), clearAllFiles: vi.fn(async () => {}), data: new Map<string, string>() }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   getAllKeys: async () => [...mocks.data.keys()],
   getItem: async (key: string) => mocks.data.get(key) ?? null,
@@ -13,9 +13,9 @@ vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
     for (const [key, value] of entries) mocks.data.set(key, value);
   },
 } }));
-vi.mock('../session/durableOutboxFiles', () => ({ durableOutboxUploadUri: vi.fn(), removeOutboxFiles: mocks.removeFiles }));
+vi.mock('../session/durableOutboxFiles', () => ({ durableOutboxUploadUri: vi.fn(), removeOutboxFiles: mocks.removeFiles, clearAllOutboxFiles: mocks.clearAllFiles }));
 vi.mock('../session/mobileAttachmentUpload', () => ({ discardMobileUploadedAttachment: mocks.discard }));
-import { cleanupOutboxResources, discardOutboxUploads, getCurrentMobileOutboxRecords, mobileDurableOutbox, persistCancelledCreationDraft, reconcileMobileOutboxDrafts, suspendCreationDraftForCleanup } from '../session/mobileDurableOutbox';
+import { cleanupOutboxResources, clearAllMobileDurableOutbox, discardOutboxUploads, getCurrentMobileOutboxRecords, mobileDurableOutbox, persistCancelledCreationDraft, reconcileMobileOutboxDrafts, suspendCreationDraftForCleanup } from '../session/mobileDurableOutbox';
 import { __testing, composerDraftEditedAt, flushComposerDraftWrites, persistDetachedComposerSend, readComposerDocumentDraft, saveComposerDocumentDraft } from '../session/composerDraftStore';
 import { emptyComposerDocument, textComposerDocument } from '../session/composerDocument';
 import { preserveRecoveredLocalDraft, readSyncedComposerDraftSync, writeSyncedComposerDraft } from '../session/syncedComposerDraftStore';
@@ -36,6 +36,7 @@ beforeEach(async () => {
   mocks.data.clear();
   mocks.discard.mockReset();
   mocks.removeFiles.mockReset();
+  mocks.clearAllFiles.mockReset();
   setMobileAuthOwner('alice', 'global');
   await mobileDurableOutbox.activate(getMobileAuthOwner().accountKey);
 });
@@ -208,4 +209,19 @@ it('uses the current owner token for confirmed cancellation and refuses a differ
   setMobileAuthOwner('alice', 'cn');
   discardOutboxUploads(own, getMobileAuthOwner(), async () => 'other-token');
   expect(mocks.discard).toHaveBeenCalledOnce();
+});
+
+it('clears all persisted outbox records and files on logout so re-login does not resurrect stuck sends', async () => {
+  const stuck = { ...record(), state: 'confirming' as const, enqueueStarted: true };
+  await mobileDurableOutbox.add(stuck);
+  expect(getCurrentMobileOutboxRecords()).toHaveLength(1);
+  expect(mocks.data.size).toBe(1);
+
+  await clearAllMobileDurableOutbox();
+  expect(mobileDurableOutbox.getSnapshot()).toEqual([]);
+  expect(mocks.data.size).toBe(0);
+  expect(mocks.clearAllFiles).toHaveBeenCalledOnce();
+
+  await mobileDurableOutbox.activate(getMobileAuthOwner().accountKey);
+  expect(getCurrentMobileOutboxRecords()).toEqual([]);
 });
