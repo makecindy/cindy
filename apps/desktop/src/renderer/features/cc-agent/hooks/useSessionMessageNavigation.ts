@@ -21,6 +21,7 @@ import {
   loadNewerSessionHistoryLocation,
   locateSessionHistoryHit,
   locateSessionNavTarget,
+  locateSessionSearchJump,
   type SessionHistoryLocation,
 } from '../lib/sessionHistoryLocation';
 
@@ -314,7 +315,7 @@ export function useSessionMessageNavigation(
     }
     if (tail?.getSnapshot().ready && !jump.messageClientId.startsWith('cloud-history:')) {
       const current = () => !cancelled && generation === searchGeneration.current;
-      void locateSessionHistoryHit(sessionId, jump.messageClientId, searchBoundary, isBotSearch, readingRef.current, current)
+      void locateSessionSearchJump(sessionId, jump.messageClientId, searchBoundary, readingRef.current, current)
         .then((result) => {
           if (current() && result) {
             changeReadingLocation(result.location);
@@ -342,7 +343,7 @@ export function useSessionMessageNavigation(
       },
     );
     return () => { cancelled = true; };
-  }, [sessionId, tail, searchBoundary, isBotSearch, changeReadingLocation, requestFocusMessage, t, locateCloudMessage]);
+  }, [sessionId, tail, searchBoundary, changeReadingLocation, requestFocusMessage, t, locateCloudMessage]);
 
   const locateFocusMessage = useCallback(
     (

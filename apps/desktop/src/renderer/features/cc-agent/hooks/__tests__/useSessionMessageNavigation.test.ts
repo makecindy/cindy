@@ -1,14 +1,16 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { HistoryViewController, projectHistoryView } from '@cindy/maker-shared/message-window';
+import { HistoryViewController, historyViewLeaves, historyWorkSummaries, projectHistoryView } from '@cindy/maker-shared/message-window';
 import { requestChatTaskFocus } from '@/features/right-sidebar/plugins/background-tasks/chatTaskFocusIntent';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import * as makerChatModule from '@/lib/makerChatStore';
 import { makerChatStore, type HistoryChatMessage } from '@/lib/makerChatStore';
 import * as transport from '@/lib/makerTransport';
 import { toast } from '@/lib/toast';
+import i18n from '@/i18n';
 import * as history from '../../lib/sessionHistoryLocation';
+import { storedHistoryFixture, storedSubagentHistory } from '../../lib/__tests__/storedHistoryFixture';
 import { useSessionMessageNavigation } from '../useSessionMessageNavigation';
 
 const sessionId = 'search-navigation';
@@ -47,6 +49,66 @@ it.each(['id', 'clientId'] as const)('switches to the loaded hit using its retur
   expect(result.current.focusedMessageTarget?.clientId).toBe('resolved');
   expect(result.current.readingLocation).toBeNull();
   expect(location.section.isActive()).toBe(false);
+  expect(consume).toHaveBeenCalledOnce();
+});
+
+it.each(['user', 'assistant'] as const)('opens and focuses a cold subagent %s from global search while retaining the in-session filter', async role => {
+  const session = `search-subagent-${role}`;
+  const stored = storedSubagentHistory(session);
+  const row = stored[role];
+  const { tail, page, pageAfter, around } = await storedHistoryFixture(session, stored.rows);
+  vi.spyOn(makerChatModule, 'getRemoteHistoryView').mockReturnValue(tail);
+  vi.spyOn(transport, 'aroundMessagesByClientIdFor').mockImplementation(around);
+  const error = vi.spyOn(toast, 'error').mockReturnValue('failed');
+  const raw = vi.spyOn(makerChatStore, 'loadAroundMessage');
+  const consume = vi.fn();
+  const { result } = renderHook(() => useSessionMessageNavigation(session, null, undefined, false));
+
+  await act(async () => { requestChatTaskFocus(session, row.clientId, 'history-search'); });
+  expect(result.current.focusedMessageTarget).toBeNull();
+  expect(result.current.readingLocation).toBeNull();
+  expect(error).toHaveBeenCalledExactlyOnceWith(i18n.t('ccAgent.search.jumpFailed'));
+  error.mockClear();
+  pageAfter.mockClear();
+
+  await act(async () => {
+    result.current.jumpToSearchHit({ ...jump, sessionId: session, messageId: row.id, messageClientId: row.clientId }, consume);
+  });
+  expect(result.current.focusedMessageTarget?.clientId).toBe(row.clientId);
+  const snapshot = result.current.readingLocation?.section.getSnapshot();
+  if (!snapshot) throw new Error('Missing search reading window');
+  const summary = historyWorkSummaries(snapshot.items).find(item => item.parentToolUseId === stored.root);
+  if (!summary) throw new Error('Missing deferred Agent');
+  expect(snapshot.expanded.has(summary.key)).toBe(true);
+  expect(snapshot.details.get(summary.key)?.messages).toContainEqual(expect.objectContaining({ id: row.id, role }));
+  expect(pageAfter).toHaveBeenCalledExactlyOnceWith({ anchorId: row.clientId, anchorKind: 'clientId', inclusive: true, lazyDetails: true });
+  expect(page).toHaveBeenCalledOnce();
+  expect(raw).not.toHaveBeenCalled();
+  expect(error).not.toHaveBeenCalled();
+  expect(consume).toHaveBeenCalledOnce();
+});
+
+it.each(['askUser', 'planReview', 'syntheticTrigger', 'privateReply'] as const)('opens the indexed %s hit by client ID in a bot session', async hit => {
+  const session = `search-indexed-${hit}`;
+  const stored = storedSubagentHistory(session);
+  const row = stored[hit];
+  const { tail, page, pageAfter } = await storedHistoryFixture(session, stored.rows);
+  vi.spyOn(makerChatModule, 'getRemoteHistoryView').mockReturnValue(tail);
+  const error = vi.spyOn(toast, 'error').mockReturnValue('failed');
+  const consume = vi.fn();
+  const { result } = renderHook(() => useSessionMessageNavigation(session, null, undefined, true));
+
+  await act(async () => {
+    result.current.jumpToSearchHit({ ...jump, sessionId: session, messageId: row.id, messageClientId: row.clientId }, consume);
+  });
+  expect(result.current.focusedMessageTarget?.clientId).toBe(row.clientId);
+  const snapshot = result.current.readingLocation?.section.getSnapshot();
+  if (!snapshot) throw new Error('Missing search reading window');
+  const visible = historyViewLeaves(snapshot.items).flatMap(item => item.type === 'messages' ? item.messages : []);
+  expect(visible).toContainEqual(expect.objectContaining({ id: row.id, clientId: row.clientId, role: row.role }));
+  expect(pageAfter).toHaveBeenCalledExactlyOnceWith({ anchorId: row.clientId, anchorKind: 'clientId', inclusive: true, lazyDetails: true });
+  expect(page).toHaveBeenCalledOnce();
+  expect(error).not.toHaveBeenCalled();
   expect(consume).toHaveBeenCalledOnce();
 });
 

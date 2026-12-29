@@ -26,6 +26,7 @@ import { ConfirmDialogProvider } from '../components/ui/confirm-dialog-provider'
 import { makerChatStore, type ChatMessage, type HistoryChatMessage } from '../lib/makerChatStore';
 import { useSessionMessageNavigation } from '../features/cc-agent/hooks/useSessionMessageNavigation';
 import * as history from '../features/cc-agent/lib/sessionHistoryLocation';
+import { storedHistoryFixture, storedSubagentHistory } from '../features/cc-agent/lib/__tests__/storedHistoryFixture';
 import { toast } from '../lib/toast';
 import { requestChatTaskFocus } from '../features/right-sidebar/plugins/background-tasks/chatTaskFocusIntent';
 import * as transport from '../lib/makerTransport';
@@ -840,6 +841,32 @@ describe('MessageStream follow-latest lifecycle', () => {
       mounted.dispose();
       history.mockRestore();
       focus.mockRestore();
+    }
+  });
+
+  it.each(['user', 'assistant'] as const)('scrolls to the focused subagent %s inside loaded reading-window details', async role => {
+    const sessionId = `viewport-subagent-${role}`;
+    const { rows, user, assistant } = storedSubagentHistory(sessionId);
+    const target = role === 'user' ? user : assistant;
+    const sibling = role === 'user' ? assistant : user;
+    const { tail } = await storedHistoryFixture(sessionId, rows);
+    const opened = await tail.openReadingWindowFrom({
+      anchorId: target.clientId, anchorKind: 'clientId', inclusive: true, lazyDetails: true,
+    }, row => row.clientId === target.clientId, () => true);
+    if (!opened) throw new Error('Missing subagent reading window');
+    const historyView = vi.spyOn(makerChatModule, 'getRemoteHistoryView').mockReturnValue(tail);
+    const focus = vi.spyOn(focusAnimation, 'animateFocusScroll').mockReturnValue(() => {});
+    const mounted = mountStream(sessionId, target.clientId, 'outline', [], { readingLocation: { tail, section: opened.section } });
+    try {
+      const exact = mounted.viewport.querySelector(`[data-message-client-id="${target.clientId}"]`);
+      expect(exact).not.toBeNull();
+      expect(exact?.textContent).toContain(target.content);
+      expect(focus.mock.calls.at(-1)?.[0].getTarget()).toBe(exact);
+      expect(mounted.viewport.querySelector(`[data-message-client-id="${sibling.clientId}"]`)).toBeNull();
+    } finally {
+      mounted.dispose();
+      focus.mockRestore();
+      historyView.mockRestore();
     }
   });
 

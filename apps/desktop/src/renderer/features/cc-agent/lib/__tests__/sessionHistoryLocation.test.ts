@@ -5,7 +5,8 @@ import { getRemoteHistoryView, makerChatStore, type HistoryChatMessage } from '@
 import type { Message, Session } from '@/lib/ccAgent.types';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { aroundMessagesByClientIdFor, aroundMessagesFor } from '@/lib/makerTransport';
-import { extendSessionHistoryLocation, joinSessionHistoryTail, locateSessionNavTarget, lastSectionAnchor, loadNewerSessionHistoryLocation, locateSessionHistoryHit } from '../sessionHistoryLocation';
+import { extendSessionHistoryLocation, joinSessionHistoryTail, locateSessionNavTarget, lastSectionAnchor, loadNewerSessionHistoryLocation, locateSessionHistoryHit, locateSessionSearchJump } from '../sessionHistoryLocation';
+import { storedHistoryFixture, storedSubagentHistory } from './storedHistoryFixture';
 
 vi.mock('@/lib/makerTransport', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/lib/makerTransport')>(), aroundMessagesByClientIdFor: vi.fn(), aroundMessagesFor: vi.fn(),
@@ -150,10 +151,10 @@ it.each(['ask_user', 'plan_review'] as const)('opens a cold global search hit fo
   const rows = Array.from({ length: 1200 }, (_, i) => storedMessage(i + 1));
   const target = storedMessage(34, role);
   rows[33] = target;
-  const { tail, page, pageAfter, locate } = await fixture(rows);
+  const { tail, page, pageAfter } = await fixture(rows);
   const snapshot = tail.getSnapshot();
   const tailLocate = vi.spyOn(tail, 'locate');
-  const reading = (await locate(34))?.location;
+  const reading = (await locateSessionSearchJump('s', target.clientId, Date.parse(target.createdAt), null, () => true))?.location;
   if (!reading) throw new Error('Missing search reading section');
   expect(historyViewLeaves(reading.section.getSnapshot().items).flatMap(item => item.type === 'messages' ? item.messages : []))
     .toContainEqual(expect.objectContaining({ id: target.id, clientId: target.clientId, role }));
@@ -162,6 +163,69 @@ it.each(['ask_user', 'plan_review'] as const)('opens a cold global search hit fo
   expect(tailLocate).not.toHaveBeenCalled();
   expect(tail.getSnapshot()).toBe(snapshot);
   expect(makerChatStore.loadAroundMessageClientId).not.toHaveBeenCalled();
+});
+
+it.each(['user', 'assistant'] as const)('opens a nested subagent %s after following all deferred detail cursors', async role => {
+  const sessionId = 's';
+  const stored = storedSubagentHistory(sessionId, true);
+  const target = stored[role];
+  const { tail, page, pageAfter, details, around } = await storedHistoryFixture(sessionId, stored.rows);
+  vi.mocked(getRemoteHistoryView).mockReturnValue(tail);
+  vi.mocked(aroundMessagesByClientIdFor).mockImplementation(around);
+  const located = await locateSessionSearchJump(sessionId, target.clientId, Date.parse(target.createdAt), null, () => true);
+  if (!located?.location) throw new Error('Missing subagent reading window');
+  const snapshot = located.location.section.getSnapshot();
+  const deferred = historyWorkSummaries(snapshot.items).find(summary => summary.parentToolUseId === stored.root);
+  if (!deferred) throw new Error('Missing root Agent ownership');
+  expect(deferred.startedAtMs).toBeLessThanOrEqual(Date.parse(target.createdAt));
+  expect(deferred.endedAtMs).toBeGreaterThanOrEqual(Date.parse(target.createdAt));
+  expect(snapshot.expanded.has(deferred.key)).toBe(true);
+  expect(snapshot.details.get(deferred.key)).toMatchObject({ complete: true, messages: expect.arrayContaining([
+    expect.objectContaining({ id: target.id, clientId: target.clientId, role, parentToolUseId: target.agentMeta?.parentUuid }),
+  ]) });
+  const reads = details.mock.calls.filter(([ref]) => ref.key === deferred.key);
+  expect(reads.map(([, cursor]) => cursor)).toEqual([undefined, stored.notes.id]);
+  const firstDetail: Awaited<ReturnType<typeof details>> = await details.mock.results[details.mock.calls.indexOf(reads[0])].value;
+  expect(firstDetail.messages.some(row => row.clientId === target.clientId)).toBe(false);
+  expect(pageAfter).toHaveBeenCalledExactlyOnceWith({ anchorId: target.clientId, anchorKind: 'clientId', inclusive: true, lazyDetails: true });
+  expect(page).toHaveBeenCalledOnce();
+});
+
+it.each(['user', 'assistant'] as const)('locates a folded subagent %s in the tail on a Host without a forward channel', async role => {
+  const sessionId = 's';
+  const stored = storedSubagentHistory(sessionId);
+  const target = stored[role];
+  const { tail, pageAfter, details, around } = await storedHistoryFixture(sessionId, stored.rows, missingForwardChannel);
+  remoteProjectsStore.setDeviceSessions('history-device', 'History Host', [{ id: sessionId } as Session]);
+  vi.mocked(getRemoteHistoryView).mockReturnValue(tail);
+  vi.mocked(aroundMessagesByClientIdFor).mockImplementation(around);
+  const tailLocate = vi.spyOn(tail, 'locate');
+  expect(await locateSessionSearchJump(sessionId, target.clientId, undefined, null, () => true)).toEqual({ location: null });
+  expect(pageAfter).toHaveBeenCalledOnce();
+  expect(tailLocate).toHaveBeenCalledExactlyOnceWith(target.clientId, target.createdAt, expect.any(Function));
+  expect(await tailLocate.mock.results[0].value).toMatchObject({ id: target.id, clientId: target.clientId, role });
+  const snapshot = tail.getSnapshot();
+  const deferred = historyWorkSummaries(snapshot.items).find(summary => summary.parentToolUseId === stored.root);
+  if (!deferred) throw new Error('Missing deferred Agent in tail');
+  expect(snapshot.details.get(deferred.key)).toMatchObject({ complete: true, messages: expect.arrayContaining([
+    expect.objectContaining({ id: target.id }),
+  ]) });
+  expect(details).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ parentToolUseId: stored.root }), undefined);
+});
+
+it('shares the client ID and date checks for global and rail jumps, preserving their backfill options', async () => {
+  const { rows } = await fixture();
+  const target = rows[33];
+  vi.mocked(getRemoteHistoryView).mockReturnValue(undefined);
+  const load = vi.mocked(makerChatStore.loadAroundMessageClientId).mockResolvedValue(toChatRow(target));
+  const time = Date.parse(target.createdAt);
+  expect(await locateSessionSearchJump('s', target.clientId, time, null, () => true)).toEqual({ location: null });
+  expect(await locateSessionNavTarget('s', target.clientId, time, null, () => true)).toEqual({ location: null });
+  expect(load.mock.calls.map(([, , options]) => options)).toEqual([{ radius: 60 }, { radius: 60, skipBackfill: true }]);
+  expect(await locateSessionSearchJump('s', target.clientId, time + 1, null, () => true)).toBeNull();
+  expect(await locateSessionNavTarget('s', target.clientId, time + 1, null, () => true)).toBeNull();
+  expect(await locateSessionSearchJump('s', 'unmatched', time, null, () => true)).toBeNull();
+  expect(await locateSessionNavTarget('s', 'unmatched', time, null, () => true)).toBeNull();
 });
 
 it.each(['result', 'session'])('discards an earlier pending projection after a %s switch', async kind => {

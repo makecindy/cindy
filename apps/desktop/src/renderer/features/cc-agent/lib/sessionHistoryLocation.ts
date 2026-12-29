@@ -180,9 +180,13 @@ export async function loadNewerSessionHistoryLocation(
 }
 
 async function locateHistoryTarget(
-  sessionId: string, clientId: string, visible: (row: ChatMessage) => boolean,
+  sessionId: string, clientId: string, fromMsInclusive: number | undefined,
   reading: SessionHistoryLocation | null, current: () => boolean, skipBackfill: boolean,
+  filter?: (row: ChatMessage) => boolean,
 ): Promise<{ location: SessionHistoryLocation | null } | null> {
+  const visible = (row: ChatMessage) => row.clientId === clientId
+    && (fromMsInclusive === undefined || Date.parse(row.createdAt ?? '') >= fromMsInclusive)
+    && (!filter || filter(row));
   const tail = getRemoteHistoryView(sessionId);
   const isCurrent = () => current() && getRemoteHistoryView(sessionId) === tail;
   const hasTarget = (view: View) => {
@@ -278,15 +282,20 @@ export function locateSessionHistoryHit(
   sessionId: string, clientId: string, fromMsInclusive: number | undefined, botConversation: boolean,
   reading: SessionHistoryLocation | null, current: () => boolean,
 ): Promise<{ location: SessionHistoryLocation | null } | null> {
-  return locateHistoryTarget(sessionId, clientId, (row) => row.clientId === clientId
-    && (isSessionHistorySearchMessage(row, botConversation) || ['ask_user', 'plan_review', 'system'].includes(row.role))
-    && (fromMsInclusive === undefined || Date.parse(row.createdAt ?? '') >= fromMsInclusive), reading, current, false);
+  return locateHistoryTarget(sessionId, clientId, fromMsInclusive, reading, current, false,
+    row => isSessionHistorySearchMessage(row, botConversation) || ['ask_user', 'plan_review', 'system'].includes(row.role));
+}
+
+export function locateSessionSearchJump(
+  sessionId: string, clientId: string, fromMsInclusive: number | undefined,
+  reading: SessionHistoryLocation | null, current: () => boolean,
+): Promise<{ location: SessionHistoryLocation | null } | null> {
+  return locateHistoryTarget(sessionId, clientId, fromMsInclusive, reading, current, false);
 }
 
 export function locateSessionNavTarget(
   sessionId: string, clientId: string, fromMsInclusive: number | undefined,
   reading: SessionHistoryLocation | null, current: () => boolean,
 ): Promise<{ location: SessionHistoryLocation | null } | null> {
-  return locateHistoryTarget(sessionId, clientId, (row) => row.clientId === clientId
-    && (fromMsInclusive === undefined || Date.parse(row.createdAt ?? '') >= fromMsInclusive), reading, current, true);
+  return locateHistoryTarget(sessionId, clientId, fromMsInclusive, reading, current, true);
 }

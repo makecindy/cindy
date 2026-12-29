@@ -1618,6 +1618,7 @@ export function buildRenderItems(
     cindyMakeCompletionInComposer?: boolean;
     subagentRunStatuses?: SubagentRunStatusIndex;
     pendingAskUserRequestIds?: ReadonlySet<string>;
+    focusedSubagentClientId?: string | null;
   },
 ): {
   items: RenderItem[];
@@ -1651,7 +1652,7 @@ export function buildRenderItems(
   const originalIndexByVisible: number[] = [];
   const messages = hasSubagentInternalMessages
     ? allMessages.filter((m, idx) => {
-        if (isSubagentInternalMessage(m)) return false;
+        if (isSubagentInternalMessage(m) && m.clientId !== opts?.focusedSubagentClientId) return false;
         originalIndexByVisible.push(idx);
         return true;
       })
@@ -2713,6 +2714,7 @@ export function buildMessageStreamRenderProjection({
         historyClearedAtMs,
         renderOptions?.activeVoiceCallId,
         renderOptions?.subagentRunStatuses,
+        renderOptions?.focusedSubagentClientId,
         renderOptions?.cindyMakeSessionId,
         renderOptions?.cindyMakeCompletionInComposer,
         renderOptions?.pendingAskUserRequestIds,
@@ -3683,6 +3685,7 @@ export function MessageStream({
       markdownImageTargetCache,
       cindyMakeSessionId, cindyMakeCompletionInComposer, subagentRunStatuses,
       pendingAskUserRequestIds,
+      focusedSubagentClientId: focusMessageClientId,
     },
     buildRaw: () => streamProjection(
       displayMessages,
@@ -3704,6 +3707,7 @@ export function MessageStream({
         cindyMakeCompletionInComposer,
         subagentRunStatuses,
         pendingAskUserRequestIds,
+        focusMessageClientId,
         historyView,
       ],
       () =>
@@ -3721,6 +3725,7 @@ export function MessageStream({
           cindyMakeCompletionInComposer,
           subagentRunStatuses,
           pendingAskUserRequestIds,
+          focusedSubagentClientId: focusMessageClientId,
         }),
       !simplifiedBotConversation && !historyView,
     ),
@@ -3739,6 +3744,7 @@ export function MessageStream({
     taskUpdates,
     subagentRunStatuses,
     pendingAskUserRequestIds,
+    focusMessageClientId,
     ghostCardSnapshot,
     historyLoaded,
     hasMoreMessages,
