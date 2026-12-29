@@ -17,6 +17,11 @@ export interface GitRootProbeResult {
   failed: boolean;
 }
 
+export interface CodexTurnDiffPathFs {
+  realpathSyncNative?: (targetPath: string) => string;
+  statSync?: (targetPath: string) => { isDirectory(): boolean; isFile(): boolean };
+}
+
 const log = createLogger('turn-change-set');
 const DIAGNOSTIC_THROTTLE_MS = 60_000;
 const MAX_THROTTLED_DIAGNOSTIC_KEYS = 128;
@@ -60,10 +65,14 @@ function recordUnexpectedPathDiagnostic(
   return true;
 }
 
-function resolveRealPathBestEffort(targetPath: string): { path: string; errorCode: string | null } {
+function resolveRealPathBestEffort(
+  targetPath: string,
+  fsOps?: CodexTurnDiffPathFs,
+): { path: string; errorCode: string | null } {
   const lexical = path.resolve(targetPath);
+  const resolveRealpath = fsOps?.realpathSyncNative ?? realpathSync.native;
   try {
-    return { path: realpathSync.native(lexical), errorCode: null };
+    return { path: resolveRealpath(lexical), errorCode: null };
   } catch (error) {
     const failed = recordUnexpectedPathDiagnostic(
       'codex_turn_diff.realpath',
@@ -75,15 +84,19 @@ function resolveRealPathBestEffort(targetPath: string): { path: string; errorCod
   }
 }
 
-export function probeCwdRelativeToGitRoot(cwd: string): GitRootProbeResult {
+export function probeCwdRelativeToGitRoot(
+  cwd: string,
+  fsOps?: CodexTurnDiffPathFs,
+): GitRootProbeResult {
   if (!cwd) return { relative: null, failed: false };
-  const resolved = resolveRealPathBestEffort(cwd);
+  const resolved = resolveRealPathBestEffort(cwd, fsOps);
+  const readStat = fsOps?.statSync ?? statSync;
   let current = resolved.path;
   let failed = resolved.errorCode !== null;
   for (;;) {
     const dotGit = path.join(current, '.git');
     try {
-      const stat = statSync(dotGit);
+      const stat = readStat(dotGit);
       if (stat.isDirectory() || stat.isFile()) {
         const relative = path.relative(current, resolved.path);
         if (!relative) return { relative: null, failed };
@@ -111,14 +124,20 @@ export function probeCwdRelativeToGitRoot(cwd: string): GitRootProbeResult {
   }
 }
 
-export function findCwdRelativeToGitRoot(cwd: string): string | null {
-  return probeCwdRelativeToGitRoot(cwd).relative;
+export function findCwdRelativeToGitRoot(
+  cwd: string,
+  fsOps?: CodexTurnDiffPathFs,
+): string | null {
+  return probeCwdRelativeToGitRoot(cwd, fsOps).relative;
 }
 
-export function gitApplyCeilingDirectories(cwd: string): string | undefined {
+export function gitApplyCeilingDirectories(
+  cwd: string,
+  fsOps?: CodexTurnDiffPathFs,
+): string | undefined {
   if (!cwd) return undefined;
   const lexical = path.resolve(cwd);
-  const physical = resolveRealPathBestEffort(cwd).path;
+  const physical = resolveRealPathBestEffort(cwd, fsOps).path;
   const ceilings: string[] = [];
   for (const dir of [physical, lexical]) {
     const parent = path.dirname(dir);

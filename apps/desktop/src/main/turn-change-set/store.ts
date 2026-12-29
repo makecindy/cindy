@@ -218,6 +218,12 @@ function summarizeDiffs(diffs: FileDiff[]): TurnChangeFileSummary[] {
   }));
 }
 
+function isSensitiveTurnDiffPath(relativePath: string, cwdRelativeToGitRoot: string | null): boolean {
+  if (detectSensitivePath(relativePath, { allowEnvTemplates: true })) return true;
+  return cwdRelativeToGitRoot !== null
+    && Boolean(detectSensitivePath(`${cwdRelativeToGitRoot}/${relativePath}`, { allowEnvTemplates: true }));
+}
+
 function filterSensitiveDiffBlocks(
   pending: PendingTurnChangeSet,
   unifiedDiff: string,
@@ -247,8 +253,8 @@ function filterSensitiveDiffBlocks(
       continue;
     }
     const isSensitive = files.some((file) =>
-      detectSensitivePath(file.path, { allowEnvTemplates: true })
-      || (file.oldPath && detectSensitivePath(file.oldPath, { allowEnvTemplates: true })),
+      isSensitiveTurnDiffPath(file.path, cwdRelativeToGitRoot)
+      || (file.oldPath !== null && isSensitiveTurnDiffPath(file.oldPath, cwdRelativeToGitRoot)),
     );
     if (isSensitive) {
       addIncompleteReason(pending, 'sensitive-file');

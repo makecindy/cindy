@@ -29,6 +29,12 @@ import {
   resetCodexTurnDiffRebaseDiagnosticsForTest,
 } from '../codexTurnDiffRebaseCore';
 
+function errnoError(code: string): NodeJS.ErrnoException {
+  const error = new Error(`simulated ${code}`) as NodeJS.ErrnoException;
+  error.code = code;
+  return error;
+}
+
 describe('codexTurnDiffRebaseCore diagnostics', () => {
   let root = '';
 
@@ -51,49 +57,69 @@ describe('codexTurnDiffRebaseCore diagnostics', () => {
     expect(mocks.warn).not.toHaveBeenCalled();
   });
 
-  it('logs a single throttled diagnostic with controlled code on unexpected realpath failure while falling back', async () => {
-    if (process.platform === 'win32') return;
-    const repo = path.join(root, 'repo');
-    await fs.mkdir(path.join(repo, '.git'), { recursive: true });
-    const loopA = path.join(repo, 'loop-a');
-    const loopB = path.join(repo, 'loop-b');
-    await fs.symlink(loopB, loopA);
-    await fs.symlink(loopA, loopB);
+  it.each(['EACCES', 'EIO', 'ELOOP'] as const)(
+    'logs a single throttled diagnostic with controlled code %s on unexpected realpath failure while falling back',
+    async (code) => {
+      const repo = path.join(root, `repo-${code}`);
+      const subdir = path.join(repo, 'packages', 'app');
+      await fs.mkdir(path.join(repo, '.git'), { recursive: true });
+      await fs.mkdir(subdir, { recursive: true });
+      const fsOps = {
+        realpathSyncNative: () => {
+          throw errnoError(code);
+        },
+        statSync: (targetPath: string) => {
+          if (targetPath === path.join(path.resolve(subdir), '.git')) {
+            throw errnoError(code);
+          }
+          if (targetPath === path.join(path.resolve(repo), '.git')) {
+            return { isDirectory: () => true, isFile: () => false };
+          }
+          throw errnoError('ENOENT');
+        },
+      };
 
-    expect(probeCwdRelativeToGitRoot(loopA)).toEqual({ relative: 'loop-a', failed: true });
-    expect(findCwdRelativeToGitRoot(loopA)).toBe('loop-a');
-    expect(gitApplyCeilingDirectories(loopA)).toBe(path.resolve(repo));
+      expect(probeCwdRelativeToGitRoot(subdir, fsOps)).toEqual({ relative: 'packages/app', failed: true });
+      expect(findCwdRelativeToGitRoot(subdir, fsOps)).toBe('packages/app');
+      expect(gitApplyCeilingDirectories(subdir, fsOps)).toBe(path.dirname(path.resolve(subdir)));
 
-    expect(mocks.warn).toHaveBeenCalledTimes(1);
-    expect(mocks.warn).toHaveBeenCalledWith(
-      'turn change-set path resolution degraded',
-      expect.objectContaining({
-        operation: 'codex_turn_diff.realpath',
-        code: 'ELOOP',
-        path: expect.any(String),
-      }),
-    );
-  });
+      expect(mocks.warn).toHaveBeenCalledTimes(1);
+      expect(mocks.warn).toHaveBeenCalledWith(
+        'turn change-set path resolution degraded',
+        expect.objectContaining({
+          operation: 'codex_turn_diff.realpath',
+          code,
+          path: expect.any(String),
+        }),
+      );
+    },
+  );
 
   it('logs a throttled diagnostic and marks probe failed when inspecting .git hits an unexpected error', async () => {
-    if (process.platform === 'win32') return;
     const repo = path.join(root, 'broken-git-marker');
     const subdir = path.join(repo, 'packages', 'app');
     await fs.mkdir(subdir, { recursive: true });
-    const dotGit = path.join(repo, '.git');
-    const dotGitLoop = path.join(repo, '.git-loop');
-    await fs.symlink(dotGitLoop, dotGit);
-    await fs.symlink(dotGit, dotGitLoop);
+    const resolvedRepo = path.resolve(repo);
+    const resolvedSubdir = path.resolve(subdir);
+    const fsOps = {
+      realpathSyncNative: () => resolvedSubdir,
+      statSync: (targetPath: string) => {
+        if (targetPath === path.join(resolvedRepo, '.git')) {
+          throw errnoError('EACCES');
+        }
+        throw errnoError('ENOENT');
+      },
+    };
 
-    expect(probeCwdRelativeToGitRoot(subdir)).toEqual({ relative: null, failed: true });
-    expect(probeCwdRelativeToGitRoot(subdir)).toEqual({ relative: null, failed: true });
+    expect(probeCwdRelativeToGitRoot(subdir, fsOps)).toEqual({ relative: null, failed: true });
+    expect(probeCwdRelativeToGitRoot(subdir, fsOps)).toEqual({ relative: null, failed: true });
 
     expect(mocks.warn).toHaveBeenCalledTimes(1);
     expect(mocks.warn).toHaveBeenCalledWith(
       'turn change-set path resolution degraded',
       expect.objectContaining({
         operation: 'codex_turn_diff.stat_git_marker',
-        code: 'ELOOP',
+        code: 'EACCES',
         path: expect.any(String),
       }),
     );

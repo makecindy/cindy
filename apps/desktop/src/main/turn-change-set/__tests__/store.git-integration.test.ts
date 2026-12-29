@@ -2632,4 +2632,50 @@ describe('turn change-set sidecar store', () => {
     await applyTurnChangeSetAction('session-1', legacyId, 'undo');
     expect(await fs.readFile(target, 'utf8')).toBe('old\n');
   });
+
+  it('preserves sensitive directory filtering when the task cwd itself is inside a sensitive Git subdirectory', async () => {
+    const repo = path.join(root, 'repo-sensitive-cwd');
+    const secretsDir = path.join(repo, 'secrets');
+    const tokenFile = path.join(secretsDir, 'token.txt');
+    const git = (...args: string[]) => runGit(args, { cwd: repo });
+    await fs.mkdir(secretsDir, { recursive: true });
+    await git('init', '-q');
+    await fs.writeFile(tokenFile, 'TOKEN=old\n', 'utf8');
+    await git('add', '-A');
+    await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base');
+
+    workdir = secretsDir;
+    await beginTurnChangeSet({
+      sessionId: 'session-1',
+      anchorClientId: 'user-1',
+      provider: 'codex',
+      cwd: secretsDir,
+    });
+    await fs.writeFile(tokenFile, 'TOKEN=leaked-plaintext\n', 'utf8');
+    const { stdout: diff } = await git('diff');
+    expect(diff).toContain('diff --git a/secrets/token.txt b/secrets/token.txt');
+
+    noteTurnDiffEvent('session-1', {
+      type: 'turn_diff',
+      source: 'codex',
+      data: { turnId: 'turn-sensitive-cwd', cwd: secretsDir, diff },
+    });
+    await finalizeTurnChangeSet('session-1', 'turn-sensitive-cwd', 'complete');
+
+    const [summary] = await listTurnChangeSets('session-1');
+    expect(summary).toMatchObject({
+      state: 'partial',
+      fileCount: 0,
+      isReversible: false,
+      incompleteReasons: ['sensitive-file'],
+    });
+    const [detail] = await getTurnChangeSets('session-1', [summary!.id]);
+    expect(detail?.diffs).toHaveLength(0);
+    const detailRaw = await fs.readFile(
+      path.join(mocks.userDataRoot, 'turn-change-sets', 'session-1', `${summary!.id}.json`),
+      'utf8',
+    );
+    expect(detailRaw).not.toContain('leaked-plaintext');
+    expect(detailRaw).not.toContain('TOKEN=');
+  });
 });
