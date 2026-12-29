@@ -771,12 +771,6 @@ export class MakerScheduleRunner implements ScheduleRunner {
       }
       return null;
     }
-    if (this.runtimeProfileFailures.delete(sessionId)) {
-      this.deps.logger.info?.('[runner] session runtime profile read recovered', {
-        scheduleId: schedule.id,
-        sessionId,
-      });
-    }
     if (profile?.baselineIncomplete) {
       const detail = 'baseline-incomplete';
       if (this.runtimeProfileFailures.get(sessionId) !== detail) {
@@ -788,6 +782,12 @@ export class MakerScheduleRunner implements ScheduleRunner {
         });
       }
       return null;
+    }
+    if (this.runtimeProfileFailures.delete(sessionId)) {
+      this.deps.logger.info?.('[runner] session runtime profile read recovered', {
+        scheduleId: schedule.id,
+        sessionId,
+      });
     }
     const effective = profile?.effective;
     if (!effective || !effective.model || effective.agentKind === 'acp') return null;

@@ -5839,10 +5839,8 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     const queue = createQueueHarness({ busy: true });
     const checkModelRoute = vi.fn<NonNullable<MakerScheduleRunnerDeps['checkModelRoute']>>(async (_agent, _model, providerId) =>
       providerId === 'custom-provider' ? { kind: 'pass' } : { kind: 'reject', reason: 'model-disabled' });
-    const { runner } = createRunnerHarness(harness.session, queue.deps, {
-      metaModel: 'custom-model',
-      checkModelRoute,
-      readSessionRuntimeProfile: async () => ({
+    const readSessionRuntimeProfile = vi.fn()
+      .mockResolvedValue({
         baselineIncomplete: true,
         effective: {
           agentKind: 'codex' as const,
@@ -5852,13 +5850,38 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
           effort: 'high',
           fastMode: false as const,
         },
-      }),
+      });
+    const { runner, logger } = createRunnerHarness(harness.session, queue.deps, {
+      metaModel: 'custom-model',
+      checkModelRoute,
+      readSessionRuntimeProfile,
     });
-    const fire = runner.fire(heartbeatSchedule({ agentKind: 'codex' }), createFireContext());
-    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    const schedule = heartbeatSchedule({ agentKind: 'codex' });
+    for (let round = 1; round <= 3; round++) {
+      const fire = runner.fire(schedule, createFireContext());
+      await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(round));
+      await queue.accept();
+      harness.emit({ type: 'done', data: {}, source: 'codex' });
+      await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+    }
+    expect(logger.warn.mock.calls.filter(([message]) => message.includes('runtime profile read failed'))).toHaveLength(1);
+    expect(logger.info.mock.calls.filter(([message]) => message.includes('runtime profile read recovered'))).toHaveLength(0);
+    readSessionRuntimeProfile.mockResolvedValue({
+      effective: {
+        agentKind: 'codex' as const,
+        agentDeviceId: null,
+        model: 'custom-model',
+        providerId: 'custom-provider',
+        effort: 'high',
+        fastMode: false as const,
+      },
+    });
+    const fire = runner.fire(schedule, createFireContext());
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(4));
     await queue.accept();
     harness.emit({ type: 'done', data: {}, source: 'codex' });
     await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+    expect(logger.info.mock.calls.filter(([message]) => message.includes('runtime profile read recovered'))).toHaveLength(1);
     expect(checkModelRoute.mock.calls.every(([, , providerId]) => providerId === 'custom-provider')).toBe(true);
   });
 
