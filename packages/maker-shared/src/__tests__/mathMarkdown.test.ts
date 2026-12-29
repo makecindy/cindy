@@ -504,6 +504,50 @@ describe('latexToUnicodeApproximation', () => {
     expect(latexToUnicodeApproximation('\\left( x \\right)')).toBe('( x )');
   });
 
+  it('strips environment boundaries and row breaks, renders matrix brackets, and avoids double parentheses with \\left/\\right', () => {
+    expect(latexToUnicodeApproximation('\\left(\\frac{a}{b}\\right)^n')).toBe('(a/b)ⁿ');
+    expect(latexToUnicodeApproximation('\\left[\\frac{a+b}{c}\\right]')).toBe('[(a+b)/c]');
+    expect(latexToUnicodeApproximation('\\begin{pmatrix}a & b\\\\ c & d\\end{pmatrix}')).toBe('(a b; c d)');
+    expect(latexToUnicodeApproximation('\\begin{bmatrix}1 & 0\\\\ 0 & 1\\end{bmatrix}')).toBe('[1 0; 0 1]');
+    expect(latexToUnicodeApproximation('\\begin{vmatrix}a & b\\end{vmatrix}')).toBe('|a b|');
+    expect(latexToUnicodeApproximation('\\begin{pmatrix}\\begin{bmatrix}1&2\\\\3&4\\end{bmatrix}\\end{pmatrix}')).toBe('([1 2; 3 4])');
+    expect(latexToUnicodeApproximation('\\begin{cases}x^2,&x\\ge 0\\\\-x,&x<0\\end{cases}')).toBe('{x², x≥ 0; -x, x<0}');
+    expect(latexToUnicodeApproximation('\\begin{pmatrix}\\frac{a}{b}\\end{pmatrix}')).toBe('(a/b)');
+    expect(latexToUnicodeApproximation('a \\& b')).toBe('a & b');
+  });
+
+  it('preserves control-word boundaries and fraction brackets around transparent commands', () => {
+    expect(latexToUnicodeApproximation('\\int\\nolimits f(x) dx')).toBe('∫f(x) dx');
+    expect(latexToUnicodeApproximation('\\alpha\\displaystyle x')).toBe('αx');
+    expect(latexToUnicodeApproximation('\\begin{matrix}\\alpha\\end{matrix}x')).toBe('αx');
+    expect(latexToUnicodeApproximation('\\frac{a}{b}\\left[x+y\\right]')).toBe('(a/b)[x+y]');
+    expect(latexToUnicodeApproximation('\\frac{a}{b}\\left|x\\right|')).toBe('(a/b)|x|');
+    expect(latexToUnicodeApproximation('\\frac{a}{b}\\displaystyle x')).toBe('(a/b)x');
+  });
+
+  it('keeps fraction parentheses when a delimiter-less environment is followed by an atom', () => {
+    expect(latexToUnicodeApproximation('\\begin{matrix}\\frac{a}{b}\\end{matrix}^2')).toBe('(a/b)²');
+    expect(latexToUnicodeApproximation('\\begin{matrix}\\frac{a}{b}\\end{matrix}x')).toBe('(a/b)x');
+    expect(latexToUnicodeApproximation('\\begin{pmatrix}\\frac{a}{b}\\end{pmatrix}^2')).toBe('(a/b)²');
+    expect(latexToUnicodeApproximation('\\begin{bmatrix}\\frac{a}{b}\\end{bmatrix}x')).toBe('[a/b]x');
+  });
+
+  it('keeps fraction grouping before sized bracket factors', () => {
+    expect(latexToUnicodeApproximation('\\frac{a}{b}\\bigl[x+y\\bigr]')).toBe('(a/b)[x+y]');
+    expect(latexToUnicodeApproximation('\\frac{a}{b}\\big|x\\big|')).toBe('(a/b)|x|');
+    expect(latexToUnicodeApproximation('\\frac{a}{b}\\Bigl[x\\Bigr]')).toBe('(a/b)[x]');
+    expect(latexToUnicodeApproximation('\\frac{a}{b}\\biggl(x\\biggr)')).toBe('(a/b)(x)');
+    expect(latexToUnicodeApproximation('\\big(\\frac{a}{b}\\big)')).toBe('(a/b)');
+  });
+
+  it('样式/上下限修饰命令被丢弃且不误伤同前缀命令', () => {
+    expect(latexToUnicodeApproximation('\\displaystyle\\lim_{x\\to+\\infty}x^{1/\\sqrt{x}}')).toBe('lim_(x→+∞)x^(1/√x)');
+    expect(latexToUnicodeApproximation('\\lim\\limits_{x\\to 0}\\frac{\\sin x}{x}=1')).toBe('lim_(x→ 0)(sin x)/x=1');
+    expect(latexToUnicodeApproximation('\\lim\\nolimits_{x\\to 0} x')).toBe('lim_(x→ 0) x');
+    expect(latexToUnicodeApproximation('\\textstyle\\frac{1}{2}+\\scriptstyle x+\\scriptscriptstyle y')).toBe('1/2+x+y');
+    expect(latexToUnicodeApproximation('\\rightarrow\\leftrightarrow')).toBe('→↔');
+  });
+
   it('积分/求和等大型运算符', () => {
     expect(latexToUnicodeApproximation('\\int_0^1 x dx')).toBe('∫₀¹ x dx');
     expect(latexToUnicodeApproximation('\\sum_{i=1}^n i')).toBe('∑ᵢ₌₁ⁿ i');
@@ -602,6 +646,56 @@ describe('tokenizeInlineMath', () => {
     expect(plain('\\sqrt{|x|+|y|}')).toBe('√(|x|+|y|)');
     expect(plain('\\sqrt{(a+b)}')).toBe('√(a+b)');
     expect(plain('\\sqrt{|x|}')).toBe('√|x|');
+  });
+
+  it('ignores TeX style and limit modifiers instead of leaking their names', () => {
+    const plain = (latex: string) => tokenizeInlineMath(latex).map((s) => s.text).join('');
+    expect(plain('\\displaystyle\\lim_{x\\to+\\infty}x^{1/\\sqrt{x}}')).toBe('limx→+∞x^(1/√x)');
+    expect(plain('\\displaystyle\\sum_{n=1}^{\\infty}\\frac{1}{n^2}')).toBe('∑n=1^∞1/(n²)');
+    expect(plain('\\lim\\limits_{x\\to 0}\\frac{\\sin x}{x}=1')).toBe('limx→ 0(sin x)/x=1');
+    expect(plain('\\lim\\nolimits_{x\\to 0} x')).toBe('limx→ 0 x');
+    expect(plain('\\textstyle\\frac{1}{2}+\\scriptstyle x+\\scriptscriptstyle y')).toBe('1/2+x+y');
+  });
+
+  it('strips environment boundaries and row breaks, renders matrix brackets, and avoids double parentheses with \\left/\\right', () => {
+    const plain = (latex: string) => tokenizeInlineMath(latex).map((s) => s.text).join('');
+    expect(plain('\\left(\\frac{a}{b}\\right)^n')).toBe('(a/b)ⁿ');
+    expect(plain('\\left[\\frac{a+b}{c}\\right]')).toBe('[(a+b)/c]');
+    expect(plain('\\frac{a}{b}x')).toBe('(a/b)x');
+    expect(plain('\\begin{pmatrix}a & b\\\\ c & d\\end{pmatrix}')).toBe('(a b; c d)');
+    expect(plain('\\begin{bmatrix}1 & 0\\\\ 0 & 1\\end{bmatrix}')).toBe('[1 0; 0 1]');
+    expect(plain('\\begin{vmatrix}a & b\\end{vmatrix}')).toBe('|a b|');
+    expect(plain('\\begin{pmatrix}\\begin{bmatrix}1&2\\\\3&4\\end{bmatrix}\\end{pmatrix}')).toBe('([1 2; 3 4])');
+    expect(plain('\\begin{cases}x^2,&x\\ge 0\\\\-x,&x<0\\end{cases}')).toBe('{x², x≥ 0; -x, x<0}');
+    expect(plain('\\begin{pmatrix}\\frac{a}{b}\\end{pmatrix}')).toBe('(a/b)');
+    expect(plain('a \\& b')).toBe('a & b');
+  });
+
+  it('preserves control-word boundaries and fraction brackets around transparent commands', () => {
+    const plain = (latex: string) => tokenizeInlineMath(latex).map((s) => s.text).join('');
+    expect(plain('\\int\\nolimits f(x) dx')).toBe('∫f(x) dx');
+    expect(plain('\\alpha\\displaystyle x')).toBe('αx');
+    expect(plain('\\begin{matrix}\\alpha\\end{matrix}x')).toBe('αx');
+    expect(plain('\\frac{a}{b}\\left[x+y\\right]')).toBe('(a/b)[x+y]');
+    expect(plain('\\frac{a}{b}\\left|x\\right|')).toBe('(a/b)|x|');
+    expect(plain('\\frac{a}{b}\\displaystyle x')).toBe('(a/b)x');
+  });
+
+  it('keeps fraction parentheses when a delimiter-less environment is followed by an atom', () => {
+    const plain = (latex: string) => tokenizeInlineMath(latex).map((s) => s.text).join('');
+    expect(plain('\\begin{matrix}\\frac{a}{b}\\end{matrix}^2')).toBe('(a/b)²');
+    expect(plain('\\begin{matrix}\\frac{a}{b}\\end{matrix}x')).toBe('(a/b)x');
+    expect(plain('\\begin{pmatrix}\\frac{a}{b}\\end{pmatrix}^2')).toBe('(a/b)²');
+    expect(plain('\\begin{bmatrix}\\frac{a}{b}\\end{bmatrix}x')).toBe('[a/b]x');
+  });
+
+  it('keeps fraction grouping before sized bracket factors', () => {
+    const plain = (latex: string) => tokenizeInlineMath(latex).map((s) => s.text).join('');
+    expect(plain('\\frac{a}{b}\\bigl[x+y\\bigr]')).toBe('(a/b)[x+y]');
+    expect(plain('\\frac{a}{b}\\big|x\\big|')).toBe('(a/b)|x|');
+    expect(plain('\\frac{a}{b}\\Bigl[x\\Bigr]')).toBe('(a/b)[x]');
+    expect(plain('\\frac{a}{b}\\biggl(x\\biggr)')).toBe('(a/b)(x)');
+    expect(plain('\\big(\\frac{a}{b}\\big)')).toBe('(a/b)');
   });
 
   it('preserves nested subscript boundaries inside superscripts', () => {
@@ -796,6 +890,31 @@ describe('命令参数不丢结构(#27779 review)', () => {
   ])('%s', (_label, source, expectedInline, expectedShare) => {
     expect(inline(source)).toBe(expectedInline);
     expect(latexToUnicodeApproximation(source)).toBe(expectedShare);
+  });
+
+  it.each([
+    ['符号命令后的 textcolor 渲染器保持词法边界', '\\alpha\\textcolor{red}{x}', 'αx'],
+    ['关系命令后的 textcolor 渲染器保持词法边界', 'a\\leq\\textcolor{red}{b}', 'a≤b'],
+    ['符号命令后的空 color 渲染器保持词法边界', '\\alpha\\color{red}x', 'αx'],
+  ])('%s', (_label, source, expected) => {
+    expect(inline(source)).toBe(expected);
+    expect(latexToUnicodeApproximation(source)).toBe(expected);
+  });
+
+  it.each([
+    ['boxed 参数里的非映射下标保留边界', '\\boxed{x_N}', '[x_N]'],
+    ['binom 参数里的非映射下标保留边界', '\\binom{x_N}{k}', 'C(x_N,k)'],
+    ['boxed 参数里的多字符下标保留边界', '\\boxed{x_{ab}}', '[x_(ab)]'],
+  ])('%s', (_label, source, expected) => {
+    expect(inline(source)).toBe(expected);
+    expect(latexToUnicodeApproximation(source)).toBe(expected);
+  });
+
+  it('未闭合的括号脚本参数转换不会退化为二次扫描', () => {
+    const malformed = 'x^('.repeat(16000);
+    const startedAt = Date.now();
+    expect(() => latexToUnicodeApproximation(malformed)).not.toThrow();
+    expect(Date.now() - startedAt).toBeLessThan(500);
   });
 
   it('畸形输入不会把分享预览卡住', () => {

@@ -801,7 +801,7 @@ function mapAllChars(text: string, map: Record<string, string>): string | null {
   return out;
 }
 
-function readScriptArg(source: string, from: number): [string, number] {
+function readScriptArg(source: string, from: number, parenEnds: ReadonlyMap<number, number>): [string, number] {
   if (source[from] === '{') {
     let depth = 0;
     for (let i = from; i < source.length; i++) {
@@ -814,15 +814,9 @@ function readScriptArg(source: string, from: number): [string, number] {
     return [source.slice(from + 1), source.length - from];
   }
   if (source[from] === '(') {
-    let depth = 0;
-    for (let i = from; i < source.length; i++) {
-      if (source[i] === '(') depth += 1;
-      else if (source[i] === ')') {
-        depth -= 1;
-        if (depth === 0) return [source.slice(from + 1, i), i - from + 1];
-      }
-    }
-    return ['', 0];
+    const close = parenEnds.get(from);
+    if (close == null) return ['', 0];
+    return [source.slice(from + 1, close), close - from + 1];
   }
   if (source[from] === '\\') {
     const cmd = source.slice(from).match(/^\\[a-zA-Z]+/);
@@ -870,6 +864,43 @@ function replaceLatexStructures(source: string, depth: number): string {
     return { text: token, end: start + token.length };
   };
   const operand = (text: string) => Array.from(flattenLatex(text)).length === 1 ? `{${text}}` : `(${text})`;
+  const peekAfterTransparent = (from: number): { char: string; index: number } => {
+    let pos = skipSpace(from);
+    while (source[pos] === '\\') {
+      let cmdEnd = pos + 1;
+      while (cmdEnd < source.length && /[a-zA-Z]/.test(source[cmdEnd])) cmdEnd += 1;
+      if (cmdEnd === pos + 1) break;
+      const cmdName = source.slice(pos + 1, cmdEnd);
+      if (cmdName === 'left' || cmdName === 'bigl' || cmdName === 'Bigl' || cmdName === 'biggl' || cmdName === 'Biggl') return { char: '\\', index: pos };
+      if (cmdName === 'right' || cmdName === 'bigr' || cmdName === 'Bigr' || cmdName === 'biggr' || cmdName === 'Biggr') return { char: ')', index: pos };
+      if (cmdName === 'big' || cmdName === 'Big' || cmdName === 'bigg' || cmdName === 'Bigg') {
+        const delimiterStart = skipSpace(cmdEnd);
+        let delimiter = source[delimiterStart] ?? '';
+        if (delimiter === '\\') {
+          let delimiterEnd = delimiterStart + 1;
+          while (delimiterEnd < source.length && /[a-zA-Z]/.test(source[delimiterEnd])) delimiterEnd += 1;
+          delimiter = source.slice(delimiterStart, delimiterEnd);
+        }
+        if (delimiter === ')' || delimiter === ']' || delimiter === '}' || delimiter === '\\}' || delimiter === '\\rangle' || delimiter === '\\rfloor' || delimiter === '\\rceil' || delimiter === '\\rvert' || delimiter === '\\rVert') return { char: ')', index: pos };
+        return { char: '\\', index: pos };
+      }
+      if (cmdName === 'begin') return { char: '\\', index: pos };
+      if (cmdName === 'end') {
+        const envStart = skipSpace(cmdEnd);
+        const envEnd = source[envStart] === '{' ? groupEnds.get(envStart) : undefined;
+        const envName = envEnd != null ? source.slice(envStart + 1, envEnd).trim() : '';
+        if (getOwnRecordValue(LATEX_ENV_DELIMITERS, envName)) return { char: ')', index: pos };
+        pos = skipSpace(envEnd != null ? envEnd + 1 : cmdEnd);
+        continue;
+      }
+      if (LATEX_IGNORE_MODIFIERS.has(cmdName) || LATEX_STYLE_MODIFIERS.has(cmdName)) {
+        pos = skipSpace(cmdEnd);
+        continue;
+      }
+      break;
+    }
+    return { char: source[pos] ?? '', index: pos };
+  };
   const readCommand = (start: number, nesting: number, scanOnly = false): Argument => {
     const rangeKey = `${start}:${nesting}`;
     const cached = scanOnly ? commandRanges.get(rangeKey) : undefined;
@@ -885,7 +916,7 @@ function replaceLatexStructures(source: string, depth: number): string {
     const raw = { text: source.slice(start, end), end };
     const name = source.slice(start + 1, end);
     if (LATEX_STYLE_MODIFIERS.has(name)) {
-      return remember(scanOnly ? raw : { text: '', end });
+      return remember(scanOnly ? raw : { text: '{}', end: skipSpace(end) });
     }
     if (name === '\\') {
       return remember(scanOnly ? raw : { text: '; ', end });
@@ -906,7 +937,7 @@ function replaceLatexStructures(source: string, depth: number): string {
       }
       if (scanOnly) return remember({ text: source.slice(start, cursor), end: cursor });
       const rendered = args.length > 0 || renderer.arity === 0 ? renderer.render(args.slice(renderer.skip)) : '';
-      return remember({ text: rendered, end: cursor });
+      return remember({ text: `{${rendered}}`, end: cursor });
     }
     if (name === 'begin' || name === 'end') {
       const envArg = readArg(end, nesting);
@@ -958,11 +989,10 @@ function replaceLatexStructures(source: string, depth: number): string {
       const symbol = flattenLatex(body);
       text = Array.from(symbol).length === 1 ? symbol + accent! : `${name}(${body})`;
     }
-    const nextAt = skipSpace(resultEnd);
-    const next = source[nextAt] ?? '';
+    const nextInfo = peekAfterTransparent(resultEnd);
     if (
-      (fraction && /[a-zA-Z0-9\\(^_]/.test(next) && !isLatexRelationFollower(source, nextAt)) ||
-      (name === 'sqrt' && /[\^_]/.test(next))
+      (fraction && /[a-zA-Z0-9\\(^_]/.test(nextInfo.char) && !isLatexRelationFollower(source, nextInfo.index)) ||
+      (name === 'sqrt' && /[\^_]/.test(nextInfo.char))
     ) text = `(${text})`;
     return { text, end: resultEnd };
   };
@@ -996,6 +1026,10 @@ const INLINE_SUPERSCRIPT_MAP: Record<string, string> = {
 
 const LOWERCASE_GREEK_RE = /^[\u03b1-\u03c9\u03d1\u03d5\u03f1\u03f5]+$/;
 const LATEX_IGNORE_MODIFIERS = new Set(['left', 'right', 'big', 'Big', 'bigg', 'Bigg', 'bigl', 'bigr', 'Bigl', 'Bigr', 'biggl', 'biggr', 'Biggl', 'Biggr']);
+const LATEX_IGNORE_MODIFIER_RE = new RegExp(
+  `\\\\(?:${[...LATEX_IGNORE_MODIFIERS, ...LATEX_STYLE_MODIFIERS].join('|')})(?![a-zA-Z])\\s*`,
+  'g',
+);
 const LATEX_UPRIGHT_WRAPPERS = new Set(['text', 'mathrm', 'mathbf', 'mathsf', 'mathtt', 'operatorname', 'textbf']);
 const LATEX_SPACE_COMMANDS = new Set([',', ';', ':', ' ', 'quad', 'qquad']);
 
@@ -1005,7 +1039,15 @@ function segmentsPlainText(segments: readonly InlineMathSegment[]): string {
 
 function flattenedArgText(segments: readonly InlineMathSegment[]): string {
   return segments
-    .map((seg) => (seg.kind === 'sub' ? mapAllChars(seg.text, SUBSCRIPT_MAP) ?? seg.text : seg.text))
+    .map((seg) => {
+      if (seg.kind !== 'sub') return seg.text;
+      const mapped = mapAllChars(seg.text, SUBSCRIPT_MAP);
+      if (mapped != null) return mapped;
+      if (/^[A-Za-z0-9]+$/.test(seg.text)) {
+        return seg.text.length === 1 ? `_${seg.text}` : `_(${seg.text})`;
+      }
+      return seg.text;
+    })
     .join('');
 }
 
@@ -1142,6 +1184,44 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
     return ch ? { text: ch, end: argStart + 1 } : null;
   };
 
+  const peekAfterTransparent = (from: number): { char: string; index: number } => {
+    let pos = skipSpace(from);
+    while (source[pos] === '\\') {
+      let cmdEnd = pos + 1;
+      while (cmdEnd < source.length && /[a-zA-Z]/.test(source[cmdEnd])) cmdEnd += 1;
+      if (cmdEnd === pos + 1) break;
+      const cmdName = source.slice(pos + 1, cmdEnd);
+      if (cmdName === 'left' || cmdName === 'bigl' || cmdName === 'Bigl' || cmdName === 'biggl' || cmdName === 'Biggl') return { char: '\\', index: pos };
+      if (cmdName === 'right' || cmdName === 'bigr' || cmdName === 'Bigr' || cmdName === 'biggr' || cmdName === 'Biggr') return { char: ')', index: pos };
+      if (cmdName === 'big' || cmdName === 'Big' || cmdName === 'bigg' || cmdName === 'Bigg') {
+        const delimiterStart = skipSpace(cmdEnd);
+        let delimiter = source[delimiterStart] ?? '';
+        if (delimiter === '\\') {
+          let delimiterEnd = delimiterStart + 1;
+          while (delimiterEnd < source.length && /[a-zA-Z]/.test(source[delimiterEnd])) delimiterEnd += 1;
+          delimiter = source.slice(delimiterStart, delimiterEnd);
+        }
+        if (delimiter === ')' || delimiter === ']' || delimiter === '}' || delimiter === '\\}' || delimiter === '\\rangle' || delimiter === '\\rfloor' || delimiter === '\\rceil' || delimiter === '\\rvert' || delimiter === '\\rVert') return { char: ')', index: pos };
+        return { char: '\\', index: pos };
+      }
+      if (cmdName === 'begin') return { char: '\\', index: pos };
+      if (cmdName === 'end') {
+        const envStart = skipSpace(cmdEnd);
+        const envEnd = source[envStart] === '{' ? groupEnds.get(envStart) : undefined;
+        const envName = envEnd != null ? source.slice(envStart + 1, envEnd).trim() : '';
+        if (getOwnRecordValue(LATEX_ENV_DELIMITERS, envName)) return { char: ')', index: pos };
+        pos = skipSpace(envEnd != null ? envEnd + 1 : cmdEnd);
+        continue;
+      }
+      if (LATEX_IGNORE_MODIFIERS.has(cmdName) || LATEX_STYLE_MODIFIERS.has(cmdName)) {
+        pos = skipSpace(cmdEnd);
+        continue;
+      }
+      break;
+    }
+    return { char: source[pos] ?? '', index: pos };
+  };
+
   const out: InlineMathSegment[] = [];
   const wrapBody = (segs: InlineMathSegment[], allowDelimitedAtom: boolean): InlineMathSegment[] => {
     const plain = segmentsPlainText(segs);
@@ -1268,9 +1348,8 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
             const num = wrapBody(tokenizeInlineMathRange(first.text, upright, depth + 1), true);
             const den = wrapBody(tokenizeInlineMathRange(second.text, upright, depth + 1), true);
             const combined: InlineMathSegment[] = [...num, { kind: 'text', text: '/' }, ...den];
-            const nextAt = skipSpace(resultEnd);
-            const nextChar = source[nextAt] ?? '';
-            const wrapped = /[a-zA-Z0-9\\(^_]/.test(nextChar) && !isLatexRelationFollower(source, nextAt)
+            const nextInfo = peekAfterTransparent(resultEnd);
+            const wrapped = /[a-zA-Z0-9\\(^_]/.test(nextInfo.char) && !isLatexRelationFollower(source, nextInfo.index)
               ? [{ kind: 'text' as const, text: '(' }, ...combined, { kind: 'text' as const, text: ')' }]
               : combined;
             for (const seg of wrapped) pushCoalesced(out, seg);
@@ -1427,7 +1506,7 @@ export function tokenizeInlineMath(latex: string): InlineMathSegment[] {
 function flattenLatex(latex: string, keepEscaped = false, trimEdges = true): string {
   let s = latex;
 
-  s = s.replace(/\\(?:left|right|[bB]igg?[lr]?(?![a-zA-Z])|displaystyle|textstyle|scriptstyle|scriptscriptstyle|limits|nolimits|nonumber|notag)\s*/g, '');
+  s = s.replace(LATEX_IGNORE_MODIFIER_RE, '{}');
 
   s = s.replace(/\\!/g, '').replace(/\\(?:[,;: ]|quad\b|qquad\b)/g, ' ');
 
@@ -1439,6 +1518,15 @@ function flattenLatex(latex: string, keepEscaped = false, trimEdges = true): str
   });
 
   const applyScripts = (input: string, marker: '^' | '_', map: Record<string, string>): string => {
+    const parenEnds = new Map<number, number>();
+    const parenStack: number[] = [];
+    for (let i = 0; i < input.length; i += 1) {
+      if (input[i] === '(') parenStack.push(i);
+      else if (input[i] === ')') {
+        const open = parenStack.pop();
+        if (open != null) parenEnds.set(open, i);
+      }
+    }
     let out = '';
     let i = 0;
     while (i < input.length) {
@@ -1453,7 +1541,7 @@ function flattenLatex(latex: string, keepEscaped = false, trimEdges = true): str
         i += 1;
         continue;
       }
-      const [arg, consumed] = readScriptArg(input, i + 1);
+      const [arg, consumed] = readScriptArg(input, i + 1, parenEnds);
       if (consumed === 0) {
         out += ch;
         i += 1;
