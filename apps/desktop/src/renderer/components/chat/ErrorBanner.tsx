@@ -461,7 +461,7 @@ export function ErrorBanner({
     !reasonKey
     && agentKind === 'pi'
     && isLocalAuthSession
-    && normalizedProviderId === MANAGED_OLLAMA_PROVIDER_ID
+    && (explicitErrorSourceProviderId ?? normalizedProviderId) === MANAGED_OLLAMA_PROVIDER_ID
     && /No user query found in messages\.?/i.test(error)
     && typeof contextTokens === 'number'
     && Number.isFinite(contextTokens)

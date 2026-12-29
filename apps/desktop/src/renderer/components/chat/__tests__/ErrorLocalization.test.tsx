@@ -246,6 +246,7 @@ it('suggests context recovery for a local Pi Ollama template error only when mea
     { contextTokens: undefined, contextWindow: 32_768 },
     { contextTokens: 32_042, contextWindow: undefined },
     { providerId: 'openai' },
+    { providerId: MANAGED_OLLAMA_PROVIDER_ID, errorSourceProviderId: 'custom-ollama' },
     { agentKind: 'codex' as const },
     { remoteHostId: 'host-1' },
   ]) {
@@ -253,6 +254,10 @@ it('suggests context recovery for a local Pi Ollama template error only when mea
     expect(screen.getByText(zhCN.chat.errorBanner.replyFailed)).toBeTruthy();
     expect(screen.queryByText(zhCN.chat.errorBanner.piOllamaContextNearLimit)).toBeNull();
   }
+  rerender(<I18nextProvider i18n={i18n}>
+    <ErrorBanner {...props} providerId="custom-ollama" errorSourceProviderId={MANAGED_OLLAMA_PROVIDER_ID} />
+  </I18nextProvider>);
+  expect(screen.getByText(zhCN.chat.errorBanner.piOllamaContextNearLimit)).toBeTruthy();
 });
 
 it.each(['context-overflow', 'context_length_exceeded', undefined])('guides a request overflow to a new task (%s)', async reason => {

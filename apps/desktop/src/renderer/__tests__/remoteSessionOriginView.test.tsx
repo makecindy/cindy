@@ -1037,6 +1037,76 @@ it.each([
   }
 });
 
+it.each([
+  {
+    scenario: 'an old Pi Ollama task saved with the nominal window reopens after the catalog refresh',
+    savedWindow: 262_144,
+    savedProviderId: MANAGED_OLLAMA_PROVIDER_ID,
+    expectGuidance: true,
+  },
+  {
+    scenario: 'a reopened Pi task keeps a custom Ollama template error after switching to built-in Ollama',
+    savedWindow: 32_768,
+    savedProviderId: 'custom-ollama',
+    expectGuidance: false,
+  },
+])('handles $scenario', async ({ savedWindow, savedProviderId, expectGuidance }) => {
+  const model = 'qwen3.6:35b-a3b-q4_K_M';
+  h.providers = [{
+    id: MANAGED_OLLAMA_PROVIDER_ID, name: 'Ollama', source: 'user', connected: true,
+    auth: { method: 'none' }, agents: ['pi'], routing: { pi: {} },
+    models: { pi: [{ id: model, name: model, contextWindow: 32_768, contextWindowVerified: true, efforts: [], defaultEffort: null }] },
+  } as unknown as ProviderView];
+  const row: Session = {
+    ...session('Reopened Ollama task'), id: 'reopened-ollama-task', agentKind: 'pi',
+    providerId: MANAGED_OLLAMA_PROVIDER_ID, model, source: 'desktop',
+    contextWindow: savedWindow, contextTokens: 32_042,
+  };
+  const prompt = { id: 'user', sessionId: row.id, clientId: 'user', role: 'user',
+    content: '继续检查日志', createdAt: row.createdAt };
+  const savedError = {
+    id: 'error', sessionId: row.id, clientId: 'error', role: 'error',
+    content: { message: `500 ${JSON.stringify({ error: { message: missingUserQuery } })}`, providerId: savedProviderId },
+    createdAt: new Date(Date.parse(row.createdAt) + 1_000).toISOString(),
+  };
+  installSessionViewApi({ platform: 'win32', row, detail: Promise.resolve(row), message: prompt });
+  window.electronAPI.localDb.messages.list = async () => [prompt, savedError] as never;
+  const unsubscribe = () => () => {};
+  Object.assign(window.electronAPI.localDb.messages, { onCreated: unsubscribe, onDeleted: unsubscribe, onErrorPersisted: unsubscribe });
+  Object.assign(window.electronAPI.localDb, { onMessagesDeleted: unsubscribe, onSessionErrorPersisted: unsubscribe });
+  makerChatStore.__teardownGlobalListeners();
+  makerChatStore.initGlobalListeners();
+  try {
+    await i18n.changeLanguage('zh-CN');
+    const view = render(<ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+      <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter initialEntries={['/cc-agent/reopened-ollama-task']}>
+        <CCAgentSessionView sessionIdProp={row.id} sessionSnapshotProp={row} navigationMode="route-owner" />
+      </MemoryRouter></FeatureSidebarSlotProvider>
+    </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
+    await view.findByText(prompt.content);
+    await waitFor(() => expect(makerChatStore.getSnapshot(row.id).messages.some(item => item.clientId === savedError.clientId)).toBe(true));
+    const tailNotice = await waitFor(() => {
+      const notice = [...view.container.querySelectorAll('[data-notice-tone]')]
+        .find(el => el.getAttribute('data-testid') !== 'error-message-card');
+      expect(notice).toBeTruthy();
+      return notice!;
+    });
+    const noticeText = tailNotice.textContent ?? '';
+    if (expectGuidance) {
+      expect(noticeText).toMatch(/上下文/);
+      expect(noticeText).toMatch(/压缩|新建任务|缩小|分段|精简/);
+    } else {
+      expect(view.getByText(i18n.t('chat.errorBanner.replyFailed'))).toBeTruthy();
+      expect(view.getByRole('button', { name: i18n.t('chat.errorBanner.networkShowRaw') })).toBeTruthy();
+      expect(noticeText).not.toMatch(/上下文/);
+    }
+  } finally {
+    cleanup();
+    makerChatStore.purgeSession(row.id);
+    makerChatStore.__teardownGlobalListeners();
+  }
+});
+
 it('requests a model group switch only after automatic retries end', async () => {
   const message = 'Individual quota reached.';
   const row: Session = { ...session('Limited task'), id: 'limited-task', source: 'desktop', workspaceKind: 'dialogue', workingDir: null };
