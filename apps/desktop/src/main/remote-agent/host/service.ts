@@ -1194,7 +1194,8 @@ export function installRemoteAgentHost(options: {
       },
       supportsLocalModel: (providerId, model) => listHostedUtilityModels({ isGuest: true, guestProviderId: providerId, isAllowed: () => true })
         .some(item => unprefixDecisionModelId(item.id) === unprefixDecisionModelId(model)),
-      run: (request, assertAllowed, signal, onUsage) => runHostedUtilityText({ request, assertAllowed, signal, onUsage }),
+      run: (request, assertAllowed, signal, onUsage, ownComputer) =>
+        runHostedUtilityText({ request, assertAllowed, signal, onUsage, ownComputer }),
     },
     decisionMemberAllowed: (providerId, member, reshareKey) => {
       const current = readProviderGroup(providerId)?.members.find(candidate => candidate.key === member.memberKey);
