@@ -179,7 +179,7 @@ export function safeArchiveSkipReason(
     return 'managed';
   if (row.shared) return 'shared';
   if (row.worktreePath) return 'worktree';
-  if (row.remoteHostId || row.agentDeviceId || row.attached) return 'managed';
+  if (row.remoteHostId || row.attached) return 'managed';
   if (!options.protection.ready || options.protection.remoteUnknown) return 'unknown';
   if (options.hasErrorTail) return 'error';
   if (options.userEngaged) return 'user_engaged';
