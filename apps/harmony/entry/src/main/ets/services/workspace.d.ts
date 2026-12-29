@@ -119,6 +119,7 @@ export interface HomeGuide {
 export interface ViewState {
   homeGuide?: HomeGuide;
   directoryStatus?: 'loading' | 'ready' | 'failed';
+  incomingLinkRevision?:number;
   savedAccounts?:Row[]; callPhase?:string;callMuted?:boolean;callError?:string;callText?:string;callTurns?:CallTurn[];callModelName?:string;callVoice?:string; invitationRevision?:number; guestLost?:number; guestRevision?:number; goalTitle?:string; goalStatus?:string; collabActive?:boolean; queue?:import('./taskActions').QueuedRow[]; taskError?: TaskError; taskItem?: Row; sideAvailable?: boolean; canMove?: boolean; canEditHistory?: boolean; planEnabled?: boolean; sideParent?: string; metrics?: RunMetrics; prompt?: string; promptEnabled?: boolean;
   taskDirectory?: string; extraDirs?: string[]; taskMark?: ProjectMark; dialogue?: boolean; taskTools?: boolean;
   relayInvitationRevision?: number;
@@ -136,6 +137,7 @@ export interface ViewState {
 export interface VoiceTerm { key: string; text: string; aliases: string[] }
 export interface DictionaryView { rows: VoiceTerm[]; available: boolean }
 export class Workspace {
+  incomingLinks:import('./incomingLinks').IncomingLinks;
   setNetworkUnavailable(value:boolean):void;
   beginCompanionCall():Promise<void>;
   endCompanionCall():Promise<void>;

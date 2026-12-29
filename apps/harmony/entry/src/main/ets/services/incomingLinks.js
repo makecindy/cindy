@@ -1,0 +1,135 @@
+import util from '@ohos.util';
+import { parseChatInvitationToken, parseGroupPublicAddress, parseAgentNetSharingInvitation, buildAgentNetSharingInvitation,
+  parseProviderShareInvitationIntent, buildProviderShareLink, PROVIDER_SHARE_LINK_TTL_MS, giftCardCodeFromInput } from './protocol.generated';
+import { chatId } from './groupChats';
+import { feedbackError } from './interfaceFeedback';
+
+function parseLink(uri) {
+  if (typeof uri !== 'string' || uri.length > 8192 || !uri.startsWith('cindycn://')) return;
+  if (/^cindycn:\/\/gift\/(?:[a-zA-Z0-9-]+|#[a-zA-Z0-9-]+)$/.test(uri)) {
+    const code = giftCardCodeFromInput(uri);
+    if (code) return { kind:'gift', code };
+  }
+  const token = parseChatInvitationToken(uri);
+  if (token) return { kind:'group', token };
+  const address = parseGroupPublicAddress(uri);
+  if (address && uri.startsWith('cindycn://public-group/')) return { kind:'group', address };
+  if (!uri.startsWith('cindycn://provider-share/join?')) return;
+  const net = parseAgentNetSharingInvitation(uri,'provider-share');
+  const parsed = parseProviderShareInvitationIntent(uri);
+  const link = net ? buildAgentNetSharingInvitation(net.receipt,net.server,'cindycn')
+    : parsed ? buildProviderShareLink(parsed.invitation,parsed.server,'cindycn') : '';
+  if (link) return { kind:'provider', link };
+}
+
+// Only the display revision goes through the observable state or account cache.
+export class IncomingLinks {
+  constructor(app) { this.app = app; }
+  receive(uri) {
+    if (this.intent) throw feedbackError('action_unavailable');
+    let input;
+    try { input = parseLink(uri); } catch {}
+    if (!input) throw feedbackError('guest_invalid');
+    this.intent = { ...input, created:Date.now(), owner:this.app.session?.id };
+    this.app.show({ incomingLinkRevision:(this.app.state.incomingLinkRevision || 0)+1 });
+  }
+  get kind() { return this.intent?.kind || ''; }
+  get gift() { return this.intent?.code || ''; }
+  clear() { this.intent = undefined; }
+  async run(action, value = '') {
+    const app = this.app, item = this.intent;
+    const owner = app.session?.id, epoch = app.authEpoch;
+    if (!owner || !item || item.busy || (item.owner && item.owner !== owner)) throw feedbackError('action_unavailable');
+    item.owner = owner;
+    const current = () => this.intent === item && owner === app.session?.id && epoch === app.authEpoch;
+    const guard = () => { if (!current()) throw feedbackError('action_unavailable'); };
+    item.busy = true;
+    try {
+      if (item.kind === 'group') return await this.group(item,action,value,current,guard);
+      if (item.kind === 'provider') return await this.provider(item,action,value,guard);
+      throw feedbackError('action_unavailable');
+    } finally { item.busy = false; }
+  }
+  async group(item,action,note,current,guard) {
+    const app=this.app, roster=app.companions;
+    const path=item.address ? '/public-addresses/' : '/invite-links/';
+    const body=item.address ? { address:item.address } : { token:item.token };
+    if (action === 'start') {
+      const data=await roster.api(path+'preview',body,'POST');
+      guard();
+      if (!chatId(data?.groupId) || !data.name || typeof data.name !== 'string' || typeof data.joined !== 'boolean' ||
+        (data.requiresApproval !== undefined && typeof data.requiresApproval !== 'boolean') ||
+        (data.expiresAt != null && !(Date.parse(data.expiresAt)>Date.now()))) return { phase:'invalid' };
+      item.preview=data;
+      return { phase:data.joined ? 'joined' : data.pendingRequest ? 'waiting' : data.requiresApproval ? 'request' : 'join',
+        name:data.name, inviter:data.inviterName || '' };
+    }
+    const data=item.preview;
+    if (action !== 'confirm' || !data || data.pendingRequest || item.submitted) throw feedbackError('action_unavailable');
+    if (!data.joined) {
+      if (data.expiresAt && Date.parse(data.expiresAt)<=Date.now()) return {phase:'invalid'};
+      item.operationId ??= util.generateRandomUUID(true);
+      const operation=data.requiresApproval ? 'request' : item.address ? 'join' : 'accept';
+      const reply=await roster.api(path+operation,{...body,operationId:item.operationId,
+        ...(data.requiresApproval && note.trim() ? {note:note.trim()} : {})},'POST');
+      guard();
+      if (reply?.groupId !== data.groupId || (reply.status && !['joined','pending'].includes(reply.status))) throw feedbackError('room_unavailable');
+      if (reply.status==='pending') { item.submitted=true; return { phase:'waiting', name:data.name }; }
+      data.joined=true;
+    }
+    await roster.refresh();
+    guard();
+    const lookup=()=>roster.rows().find(row=>row.group && !row.host && row.id===data.groupId);
+    const row=lookup();
+    if (!row) return {phase:'joined',name:data.name};
+    if (app.state.task) await app.leaveView(current);
+    guard();
+    if (roster!==app.companions || lookup()?.key!==row.key) throw feedbackError('room_unavailable');
+    await app.openCompanion(row.key);
+    return { phase:'opened' };
+  }
+  async provider(item,action,value,guard) {
+    const settings=this.app.settings;
+    const hosts=settings.onlineHosts();
+    if (action==='start' && item.submitted) return item.request ? {phase:'pending',code:item.code} : {phase:'uncertain'};
+    if (action==='start') return {phase:hosts.length ? 'choose' : 'offline',hosts};
+    if (!item.request && Date.now()-item.created >= PROVIDER_SHARE_LINK_TTL_MS) return {phase:'invalid'};
+    if (action==='preview' && !item.submitted) {
+      item.host=value;
+      item.preview=undefined;
+    } else if (action==='confirm' && item.preview && !item.submitted) {
+      item.submitted=true;
+    } else if (action!=='status' || !item.request) throw feedbackError('action_unavailable');
+    const host=hosts.find(row=>row.id===item.host);
+    if (!host) {
+      if (action==='confirm') item.submitted=false;
+      return {phase:'offline'};
+    }
+    const operation=action==='confirm' ? 'accept' : action;
+    const preSend=()=>{
+      guard();
+      if (!settings.onlineHosts().some(row=>row.id===host.id)) throw feedbackError('action_unavailable');
+    };
+    const cmd={action:'receive-share',operation,...(action==='status' ? {requestId:item.request} : {link:item.link})};
+    const result=await settings.invokePeerWithOptions(host.id,'provider-group:remote',[cmd],{preSend,noResultCache:true});
+    preSend();
+    const device=host.name;
+    if (operation==='preview' && result?.status==='preview' && typeof result.owner==='string' && result.owner.trim() &&
+      typeof result.provider==='string' && result.provider.trim()) {
+      item.preview=true;
+      return {phase:'share',owner:result.owner,provider:result.provider,device};
+    }
+    if (result?.status==='member' || result?.status==='approved') return {phase:'approved',device};
+    if (result?.status==='pending' && item.submitted) {
+      if (operation==='accept' && typeof result.requestId==='string' && result.requestId.length<=128 &&
+        typeof result.pairingCode==='string' && /^\d{4}$/.test(result.pairingCode) && Date.parse(result.expiresAt)>Date.now()) {
+        item.request=result.requestId;
+        item.code=result.pairingCode;
+        item.link=undefined;
+      }
+      if (item.request) return {phase:'pending',code:item.code,device};
+    }
+    if (result?.status==='self') return {phase:'self'};
+    return {phase:['expired','invalid','rejected','revoked'].includes(result?.status) ? 'invalid' : 'uncertain'};
+  }
+}

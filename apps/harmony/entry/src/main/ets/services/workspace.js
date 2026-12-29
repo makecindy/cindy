@@ -4,6 +4,7 @@ import { CONTROLLER_CAPABILITIES, getControllerAppVersion, openControllerLink, s
 import { MobileVoiceCallController, DL_VOICE_CALL_EVENT_CHANNEL } from './protocol.generated';
 import { resolveHomeAvatarConnection } from './protocol.generated';
 import { HomeManagement, managementText } from './homeManagement';
+import { IncomingLinks } from './incomingLinks';
 import { GuestTasks } from './guestTasks';
 import { SettingsService } from './settingsService';
 import { CompanionDetailsService } from './companionDetails';
@@ -76,6 +77,7 @@ export class Workspace {
     this.homeAccess = new HomeAccess();
     this.openWork = new Set();
     this.management=new HomeManagement(this);
+    this.incomingLinks = new IncomingLinks(this);
     this.guestTasks = new GuestTasks(this);
     this.settings = new SettingsService(this);
     this.companionDetails = new CompanionDetailsService(this);
@@ -3450,6 +3452,10 @@ export class Workspace {
 
   }
   external(event) {
+    if (typeof event.incomingLink==='string') {
+      try { this.incomingLinks.receive(event.incomingLink); } catch (error) { this.report(error); }
+      return;
+    }
     if (event.relayInvitation) {
       this.settings.relays.invitation = event.relayInvitation;
       this.show({ relayInvitationRevision: (this.state.relayInvitationRevision || 0) + 1 });
@@ -4188,6 +4194,7 @@ export class Workspace {
     this.native?.invalidateExternal?.();
     this.share = null;
     this.notification = null;
+    this.incomingLinks.clear();
     this.guestTasks.close(); this.invitation=undefined;
     this.authEpoch++;
     this.nameRevision++; this.renamingSelf = undefined;

@@ -1,5 +1,7 @@
 import { AppWallpaper } from './AppWallpaper';
 import { AfterEditorLayout } from './AfterEditorLayout';
+import { LinkInvitation } from './LinkInvitation';
+import { GiftCardSheet } from './SettingsSubpages';
 import { BuddyCreate } from './BuddyCreate';
 import { MessageActionGlyph } from './CompanionMessageActions';
 import { titleTypography } from './titleTypography';
@@ -408,6 +410,9 @@ struct Index {
       if (kept.length !== this.selectedRows.length) this.selectedRows = kept;
     }
     if (!state.linked || (this.paletteText && state.draft !== this.paletteText)) this.dismissPalette();
+    const openLink=!!state.account && !!this.workspace.incomingLinks.kind &&
+      (!this.view.account || this.view.incomingLinkRevision!==state.incomingLinkRevision);
+    if(openLink) { this.drawerOpen=false; this.panel='incoming-'+this.workspace.incomingLinks.kind; }
     const incoming=!!state.account && !!this.workspace.invitation && (!this.view.account || this.view.invitationRevision!==state.invitationRevision);
     const incomingRelay = !!state.account && !!this.workspace.settings.relays.invitation &&
       (!this.view.account || this.view.relayInvitationRevision !== state.relayInvitationRevision);
@@ -2014,6 +2019,7 @@ struct Index {
   }
 
   private closePanel(): void {
+    if(this.panel.startsWith('incoming-')) this.workspace.incomingLinks.clear();
     if (this.panel === 'manage-desktop') { this.managementDesktopId = ''; this.panel = 'manage-devices'; return; }
     if (this.panel === 'voice-call-settings') {
       const target = this.voiceSettingsReturn;
@@ -2190,6 +2196,9 @@ struct Index {
     switch (this.panel) {
       case 'hosts': case 'new-host': return $r('app.string.select_host');
       case 'accounts': return $r('app.string.manage_accounts');
+      case 'incoming-gift': return $r('app.string.gift_card_title');
+      case 'incoming-provider': return managementText(this.interfaceLocale,'providerShare.link.title');
+      case 'incoming-group': return managementText(this.interfaceLocale,'groupInvite.entry');
       case 'settings': return $r('app.string.settings');
       case 'companion-display': return $r('app.string.companions');
       case 'display': return $r('app.string.display_options');
@@ -2509,7 +2518,13 @@ struct Index {
 
   @Builder
   sheetOptions() {
-    if (this.panel === 'accounts') {
+    if (this.panel === 'incoming-gift') {
+      Scroll() {
+        GiftCardSheet({service:this.workspace.settings,initialCode:this.workspace.incomingLinks.gift,close:()=>this.closePanel()})
+      }.width('100%').layoutWeight(1).align(Alignment.Top)
+    } else if (this.panel === 'incoming-group' || this.panel === 'incoming-provider') {
+      LinkInvitation({links:this.workspace.incomingLinks,locale:this.interfaceLocale,close:()=>this.closePanel()})
+    } else if (this.panel === 'accounts') {
       AccountSwitcher({name:this.view.account,email:this.view.accountEmail,avatar:this.view.accountAvatar,saved:this.view.savedAccounts||[],
         busy:this.busy,select:(id?:string)=>this.confirmSwitchAccount(id)})
     } else if (this.panel === 'hosts' || this.panel === 'new-host') {

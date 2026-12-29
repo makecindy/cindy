@@ -47,6 +47,10 @@ export function launch(want, owner) {
     deliver({ relayInvitation: want.uri });
     return;
   }
+  if (typeof want.uri==='string' && /^cindycn:\/\/(?:gift|public-group|chat-invite|provider-share)(?:[/?#]|$)/.test(want.uri)) {
+    deliver({ incomingLink:want.uri.length<=8192 ? want.uri : '' });
+    return;
+  }
   const invitation = want.uri?.startsWith('cindycn:') && parseSharedTaskInvitationIntent(want.uri);
   if (invitation) { deliver({ invitation }); return; }
   if (want.uri?.startsWith('cindycn:') && parseAgentNetSharingInvitation(want.uri, 'shared-task')) {

@@ -65,6 +65,10 @@
                 "host": "auth"
               },
               { "scheme": "cindycn", "host": "relay", "path": "join" },
+              { "scheme": "cindycn", "host": "gift" },
+              { "scheme": "cindycn", "host": "chat-invite" },
+              { "scheme": "cindycn", "host": "public-group" },
+              { "scheme": "cindycn", "host": "provider-share", "path": "join" },
               { "scheme": "cindycn", "host": "shared-task", "path": "join" },
               { "scheme": "cindycn", "host": "shared-session" }
             ]

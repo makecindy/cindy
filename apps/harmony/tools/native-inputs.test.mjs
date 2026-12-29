@@ -235,6 +235,11 @@ test('register, rotate and unbind one device and import only granted share URIs'
     ws.settings.relays.route = undefined;
     launch({ uri: 'cindycn://relay/join?test' }, ability);
     assert.deepEqual(events.pop(), { relayInvitation: 'cindycn://relay/join?test' });
+    for (const host of ['gift','public-group','chat-invite','provider-share']) {
+      const uri='cindycn://'+host+'/example';
+      launch({uri},ability);
+      assert.deepEqual(events.pop(),{incomingLink:uri});
+    }
     failures.add(chat);
     assert.equal(await ws.native.enablePush(ws,'owner',true),'push_task_only');
     failures.clear();

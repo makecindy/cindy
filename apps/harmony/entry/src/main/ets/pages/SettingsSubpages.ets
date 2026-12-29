@@ -142,6 +142,8 @@ export struct GiftCardSheet {
   @StorageProp('uiTypeScale') private uiScale: number = 1;
   service?: SettingsService;
   close: () => void = () => {};
+  initialCode:string='';
+  aboutToAppear():void { this.code=this.initialCode; }
   @State private code: string = '';
   @State private busy: boolean = false;
   @State private preview?: GiftCardPreview = undefined;
@@ -187,10 +189,12 @@ export struct GiftCardSheet {
 
   build() {
     Column({ space: 12 }) {
-      Text($r('app.string.gift_card_title')).fontSize(18 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).width('100%')
+      if (!this.initialCode) {
+        Text($r('app.string.gift_card_title')).fontSize(18 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).width('100%')
+      }
       Text($r('app.string.gift_card_hint')).fontSize(14 * this.uiScale).fontColor($r('app.color.muted')).width('100%')
       TextInput({ text: this.code, placeholder: $r('app.string.gift_card_placeholder') })
-        .id('gift-card-input').fontSize(16 * this.uiScale).fontColor($r('app.color.ink')).backgroundColor($r('app.color.chip'))
+        .id('gift-card-input').enabled(!this.busy).fontSize(16 * this.uiScale).fontColor($r('app.color.ink')).backgroundColor($r('app.color.chip'))
         .onChange((v: string) => { this.code = v; this.preview = undefined; this.outcome = undefined; })
       if (this.failure) {
         Text(this.failure).fontSize(13 * this.uiScale).fontColor($r('app.color.danger')).width('100%')
@@ -216,7 +220,7 @@ export struct GiftCardSheet {
       }
       Row({ space: 8 }) {
         PillAction({ label: $r('app.string.gift_card_preview'), available: !this.busy && !!this.code.trim(), onTap: () => this.checkCode() })
-        PillAction({ label: $r('app.string.gift_card_redeem'), prominent: true, available: !this.busy && !!this.code.trim() && !this.outcome, onTap: () => this.redeem() }).id('gift-card-redeem')
+        PillAction({ label: $r('app.string.gift_card_redeem'), prominent: true, available: !this.busy && !!this.code.trim() && !this.outcome && (!this.initialCode || !!this.preview), onTap: () => this.redeem() }).id('gift-card-redeem')
       }.width('100%')
     }.width('100%').padding(16)
   }

@@ -238,8 +238,14 @@ export class SettingsService {
     const trimmed = String(code || '').trim();
     if (!trimmed) throw new Error('请输入兑换码');
     const normalized = giftCardCodeFromInput(trimmed) || trimmed;
+    const owner=this.app.session?.id, epoch=this.app.authEpoch;
+    const guard=()=>{
+      if (owner!==this.app.session?.id || epoch!==this.app.authEpoch) throw feedbackError('login_signed_out');
+    };
     const token = await this.app.token();
+    guard();
     const raw = await request(accountUrl + '/api/gift-cards/preview', { code: normalized }, token, 'POST');
+    guard();
     const { card } = projectGiftCardPreview(raw);
     const locale = this.app.locale || 'zh-CN';
     const faceTitle = card.face ? giftCardFaceName(card.face.names, locale) : null;
@@ -261,8 +267,14 @@ export class SettingsService {
     const trimmed = String(code || '').trim();
     if (!trimmed) throw new Error('请输入兑换码');
     const normalized = giftCardCodeFromInput(trimmed) || trimmed;
+    const owner=this.app.session?.id, epoch=this.app.authEpoch;
+    const guard=()=>{
+      if (owner!==this.app.session?.id || epoch!==this.app.authEpoch) throw feedbackError('login_signed_out');
+    };
     const token = await this.app.token();
+    guard();
     const raw = await request(accountUrl + '/api/gift-cards/redeem', { code: normalized }, token, 'POST');
+    guard();
     const { card, credit } = projectGiftCardRedemption(raw);
     const locale = this.app.locale || 'zh-CN';
     const amountLabel = formatGiftCardAmount(credit.amount, normalized);
