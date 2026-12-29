@@ -623,6 +623,7 @@ interface WechatChannelSettingsState {
   workingDirAvailable: boolean;
   companionBotId?: string;
   syncDesktopReplies?: boolean;
+  longTaskProcessingNotice?: boolean;
 }
 
 /** 服务器频道白名单：默认不开放；个人 bot 只认绑定用户，伙伴连接可显式允许成员。 */
@@ -3081,6 +3082,7 @@ interface ElectronAPI {
     getChannelSettings: () => Promise<WechatChannelSettingsState>;
     setCompanion: (botId: string | null, options?: { allowReassign?: boolean }) => Promise<WechatChannelSettingsState>;
     setSyncDesktopReplies?: (enabled: boolean) => Promise<WechatChannelSettingsState>;
+    setLongTaskProcessingNotice?: (enabled: boolean) => Promise<WechatChannelSettingsState>;
     onChannelSettingsChange: (callback: (state: WechatChannelSettingsState) => void) => () => void;
     chooseWorkingDirectory: () => Promise<
       | {
@@ -5426,6 +5428,8 @@ interface ElectronAPI {
   worktreeStorageOverview?: () => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse>;
   worktreeStorageOverviewV2?: (refreshSizes: boolean, cacheOnly?: boolean) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse>;
   worktreeStorageOverviewV3?: (refreshSizes: boolean, cacheOnly?: boolean, viewId?: string, baseRepo?: string, page?: import('../shared/worktreeWorkspaceClutter').WorktreeStoragePageRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse>;
+  worktreeDependencyStatus: (sessionId: string) => Promise<import('../shared/worktreeDependencies').WorktreeDependencyStatus>;
+  worktreeDependencyControl: (req: import('../shared/worktreeDependencies').WorktreeDependencyControl) => Promise<import('../shared/worktreeDependencies').WorktreeDependencyStatus>;
   worktreeListBranches: (req: {
     baseRepo: string;
   }) => Promise<import('@/lib/worktree.types').ListBranchesResp>;
@@ -5725,6 +5729,8 @@ interface ElectronAPI {
     discardFile: (params: {
       sessionId: string;
       targets: import('@/lib/gitReview.types').ReviewFileTarget[];
+      expectedRepoRoot?: string | null;
+      ignoreWhitespace?: boolean;
     }) => Promise<import('@/lib/gitReview.types').ReviewStageOperationResult>;
     stageHunk: (
       params: import('@/lib/gitReview.types').ReviewHunkOperationRequest,
@@ -5746,6 +5752,8 @@ interface ElectronAPI {
     discardAll: (params: {
       sessionId: string;
       targets: import('@/lib/gitReview.types').ReviewFileTarget[];
+      expectedRepoRoot?: string | null;
+      ignoreWhitespace?: boolean;
     }) => Promise<import('@/lib/gitReview.types').ReviewStageOperationResult>;
     commit: (
       params: import('@/lib/gitReview.types').ReviewCommitRequest,
@@ -6591,6 +6599,7 @@ interface ElectronAPI {
       dropped: string[];
       kept: number;
       pinnedTabIds: string[];
+      controlledTabIds?: string[];
     }>;
     /** 工具栏截图按钮:main 端 capturePage 后写入系统剪贴板。失败抛 IPC error。 */
     captureScreenshot: (input: { tabId: string }) => Promise<{ ok: true }>;
@@ -6622,6 +6631,9 @@ interface ElectronAPI {
     /** main → renderer:资源看门狗事件(evict-request / kill-notice / cpu-alert)。 */
     onResourceEvent: (
       cb: (event: import('../shared/rsbBrowserBridge').RsbBrowserBridgeResourceEvent) => void,
+    ) => () => void;
+    onAutomationFeedback: (
+      cb: (event: import('../shared/rsbBrowserBridge').RsbBrowserAutomationFeedbackEvent) => void,
     ) => () => void;
   };
 

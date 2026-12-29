@@ -1736,6 +1736,8 @@ body.resizing-pane [data-ghost-webview] {
 [data-app-hidden='true'] .motion-safe\:animate-spin,
 [data-app-hidden='true'] .animate-pulse,
 [data-app-hidden='true'] .motion-safe\:animate-pulse,
+[data-app-hidden='true'] .rsb-browser-control-glow,
+[data-app-hidden='true'] .rsb-browser-agent-cursor-ring,
 [data-mxgraph-hidden='true'],
 [data-mxgraph-hidden='true'] * {
   animation-play-state: paused !important;
@@ -3310,7 +3312,9 @@ html:is([data-wallpaper-active='true'], [data-desktop-background='true']) :is(.l
   }
 }
 .layout-divider-v:has(+ [data-pane-collapsed]),
-.hidden + .layout-divider-v {
+.layout-divider-v:has(+ [data-layout-root-child-id] > [data-pane-collapsed]),
+.hidden + .layout-divider-v,
+[data-layout-root-child-id]:has(> .hidden) + .layout-divider-v {
   display: none;
 }
 
@@ -3812,4 +3816,219 @@ html[data-gpu-fallback='true']:is([data-theme='cindy-light'], [data-theme='cindy
     border: 1px solid Highlight;
     forced-color-adjust: none;
   }
+}
+
+.rsb-browser-control-glow {
+  --rsb-control-accent: var(--focus-ring);
+  box-shadow:
+    inset 0 0 0 2px color-mix(in srgb, var(--rsb-control-accent) 72%, transparent),
+    inset 0 0 18px 2px color-mix(in srgb, var(--rsb-control-accent) 26%, transparent),
+    inset 0 0 40px 0 color-mix(in srgb, var(--rsb-control-accent) 12%, transparent);
+  opacity: 0.94;
+}
+
+.dark .rsb-browser-control-glow {
+  box-shadow:
+    inset 0 0 0 2px color-mix(in srgb, var(--rsb-control-accent) 84%, transparent),
+    inset 0 0 22px 2px color-mix(in srgb, var(--rsb-control-accent) 34%, transparent),
+    inset 0 0 46px 0 color-mix(in srgb, var(--rsb-control-accent) 16%, transparent);
+}
+
+.rsb-browser-tab-pill-controlling {
+  box-shadow:
+    inset 0 0 0 1.5px color-mix(in srgb, var(--focus-ring) 74%, transparent),
+    inset 0 0 10px 0 color-mix(in srgb, var(--focus-ring) 26%, transparent);
+}
+
+.dark .rsb-browser-tab-pill-controlling {
+  box-shadow:
+    inset 0 0 0 1.5px color-mix(in srgb, var(--focus-ring) 84%, transparent),
+    inset 0 0 12px 0 color-mix(in srgb, var(--focus-ring) 34%, transparent);
+}
+
+@keyframes rsb-browser-control-glow-breathe {
+  0%,
+  100% {
+    opacity: 0.78;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.rsb-browser-agent-cursor {
+  will-change: transform;
+}
+
+.rsb-browser-agent-cursor-pointer {
+  margin-left: -2.5px;
+  margin-top: -2.5px;
+  transform-origin: 2.5px 2.5px;
+}
+
+.rsb-browser-agent-cursor--pressed .rsb-browser-agent-cursor-pointer {
+  transform: scale(0.9);
+}
+
+.rsb-browser-agent-cursor-outline {
+  fill: none;
+  stroke: color-mix(in srgb, var(--text-primary) 28%, transparent);
+  stroke-width: 4.5;
+  stroke-linejoin: round;
+}
+
+.rsb-browser-agent-cursor-shape {
+  fill: var(--focus-ring);
+  stroke: var(--surface-on-card);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.rsb-browser-agent-cursor-ring {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 28px;
+  height: 28px;
+  margin-left: -14px;
+  margin-top: -14px;
+  border-radius: 9999px;
+  border: 2px solid var(--focus-ring);
+  background-color: color-mix(in srgb, var(--focus-ring) 16%, transparent);
+  opacity: 0;
+}
+
+@keyframes rsb-browser-cursor-ripple {
+  0% {
+    transform: scale(0.35);
+    opacity: 0.92;
+  }
+  100% {
+    transform: scale(1.45);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .rsb-browser-control-glow {
+    animation: rsb-browser-control-glow-breathe 2.8s ease-in-out infinite;
+  }
+
+  .rsb-browser-agent-cursor {
+    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .rsb-browser-agent-cursor-pointer {
+    transition: transform 120ms ease-out;
+  }
+
+  .rsb-browser-agent-cursor-ring {
+    animation: rsb-browser-cursor-ripple 480ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rsb-browser-control-glow {
+    animation: none;
+    opacity: 1;
+  }
+
+  .rsb-browser-agent-cursor,
+  .rsb-browser-agent-cursor-pointer {
+    transition: none;
+  }
+
+  .rsb-browser-agent-cursor-ring {
+    animation: none;
+    transform: scale(0.85);
+    opacity: 0.72;
+  }
+}
+
+@media (forced-colors: active) {
+  .rsb-browser-control-glow {
+    box-shadow: none;
+    border: 2px solid Highlight;
+    forced-color-adjust: none;
+  }
+
+  .rsb-browser-tab-pill-controlling {
+    box-shadow: none;
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+    forced-color-adjust: none;
+  }
+
+  .rsb-browser-agent-cursor-outline {
+    stroke: Canvas;
+    forced-color-adjust: none;
+  }
+
+  .rsb-browser-agent-cursor-shape {
+    fill: Highlight;
+    stroke: Canvas;
+    forced-color-adjust: none;
+  }
+
+  .rsb-browser-agent-cursor-ring {
+    border-color: Highlight;
+    background-color: transparent;
+    forced-color-adjust: none;
+  }
+}
+
+.teammate-unread-pill {
+  position: absolute;
+  right: -1.5px;
+  bottom: -1.5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 11px;
+  min-width: 11px;
+  padding: 0 3px;
+  border-radius: 9999px;
+  background-color: var(--bot-avatar-unread-pill-bg);
+  color: var(--bot-unread-fg);
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif;
+  font-size: 7.5px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  box-shadow: 0 0 0 1.5px hsl(var(--sidebar));
+  backdrop-filter: blur(8px) saturate(1.15);
+  -webkit-backdrop-filter: blur(8px) saturate(1.15);
+}
+
+.dark .teammate-unread-pill {
+  backdrop-filter: blur(4px) saturate(1.15);
+  -webkit-backdrop-filter: blur(4px) saturate(1.15);
+}
+
+.teammate-unread-pill-single {
+  width: 11px;
+  padding: 0;
+}
+
+.teammate-unread-pill-mention {
+  background-color: var(--bot-unread-bg);
+}
+
+.teammate-muted-unread-dot {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 9999px;
+  background-color: var(--bot-avatar-unread-pill-bg);
+  box-shadow: 0 0 0 1.5px hsl(var(--sidebar));
+  backdrop-filter: blur(8px) saturate(1.15);
+  -webkit-backdrop-filter: blur(8px) saturate(1.15);
+}
+
+.dark .teammate-muted-unread-dot {
+  backdrop-filter: blur(4px) saturate(1.15);
+  -webkit-backdrop-filter: blur(4px) saturate(1.15);
 }

@@ -13,8 +13,10 @@ const mocks = vi.hoisted(() => ({
   chooseWorkingDirectory: vi.fn(),
   resetWorkingDirectory: vi.fn(),
   setSyncDesktopReplies: vi.fn(),
+  setLongTaskProcessingNotice: vi.fn(),
   setCompanion: vi.fn(),
   syncDesktopReplies: false as boolean | undefined,
+  longTaskProcessingNotice: true as boolean | undefined,
   companionBotId: undefined as string | undefined,
   state: {
     phase: 'disconnected',
@@ -42,6 +44,7 @@ vi.mock('@/hooks/useWechatBot', () => ({
       workingDirAvailable: true,
       companionBotId: mocks.companionBotId,
       syncDesktopReplies: mocks.syncDesktopReplies,
+      longTaskProcessingNotice: mocks.longTaskProcessingNotice,
     },
     isAuthorizing: false,
     isUnbinding: false,
@@ -53,6 +56,8 @@ vi.mock('@/hooks/useWechatBot', () => ({
     resetWorkingDirectory: mocks.resetWorkingDirectory,
     setSyncDesktopReplies: mocks.setSyncDesktopReplies,
     isUpdatingSyncDesktopReplies: false,
+    setLongTaskProcessingNotice: mocks.setLongTaskProcessingNotice,
+    isUpdatingLongTaskProcessingNotice: false,
     setCompanion: mocks.setCompanion,
     isUpdatingCompanion: false,
   }),
@@ -91,8 +96,10 @@ describe('WechatBotSection', () => {
     mocks.unbind.mockResolvedValue(true);
     mocks.companionBotId = undefined;
     mocks.syncDesktopReplies = false;
+    mocks.longTaskProcessingNotice = true;
     mocks.setCompanion.mockResolvedValue(true);
     mocks.setSyncDesktopReplies.mockResolvedValue(true);
+    mocks.setLongTaskProcessingNotice.mockResolvedValue(true);
   });
 
   it('adopts an already connected WeChat account without reauthorizing it', async () => {
@@ -209,6 +216,32 @@ describe('WechatBotSection', () => {
     mocks.syncDesktopReplies = undefined;
     rerender(<WechatBotSection expanded onToggle={vi.fn()} />);
     expect(screen.queryByRole('switch', { name: 'settings.wechatBot.syncDesktopReplies.title' })).toBeNull();
+  });
+
+  it('defaults the personal long-task notice to on for older hosts and hides it in remote teammate settings', async () => {
+    mocks.state = { phase: 'connected', bound: true, queuedTasks: 0 };
+    const name = 'settings.wechatBot.longTaskProcessingNotice.title';
+    const { rerender } = render(<WechatBotSection expanded onToggle={vi.fn()} />);
+    const toggle = await screen.findByRole('switch', { name });
+    expect((toggle as HTMLButtonElement).getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(toggle);
+    await waitFor(() => expect(mocks.setLongTaskProcessingNotice).toHaveBeenCalledWith(false));
+
+    mocks.longTaskProcessingNotice = false;
+    rerender(<WechatBotSection expanded onToggle={vi.fn()} />);
+    expect((screen.getByRole('switch', { name }) as HTMLButtonElement).getAttribute('aria-checked')).toBe('false');
+
+    rerender(<WechatBotSection expanded onToggle={vi.fn()}
+      host={{ name: 'Studio', api: {} as never }} />);
+    expect(screen.queryByRole('switch', { name })).toBeNull();
+
+    mocks.longTaskProcessingNotice = undefined;
+    rerender(<WechatBotSection expanded onToggle={vi.fn()} />);
+    const legacy = screen.getByRole('switch', { name });
+    expect(legacy.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(legacy);
+    expect(mocks.setLongTaskProcessingNotice).toHaveBeenCalledTimes(2);
+    expect(legacy.getAttribute('aria-checked')).toBe('true');
   });
 
   it('confirms unbind while retaining existing Cindy history', async () => {

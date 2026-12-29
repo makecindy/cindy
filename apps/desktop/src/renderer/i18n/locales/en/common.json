@@ -989,13 +989,15 @@
       "visibilityTitle": "Shared Information",
       "visibilityNote": "Applies to everyone using this shared provider. Turning off viewing permissions does not affect model use.",
       "allowQuota": "Allow Viewing Remaining Allowance",
+      "allowQuotaDescription": "Invitees can see the remaining allowance for each anonymous account. If they share this provider as part of a group, others may see these allowances too.",
       "allowUsage": "Allow Viewing Usage Details",
       "saveFailed": "Could not save sharing permissions",
       "quotaTitle": "Remaining Allowance",
       "quotaNote": "This allowance is shared by the account, not reserved for you.",
-      "groupNote": "Accounts are shown separately; percentages are not added. Some accounts may be omitted. Accounts borrowed from others are excluded, and the same account on multiple computers may appear more than once.",
+      "groupNote": "Accounts are anonymous and percentages are shown separately. An account used on multiple computers may appear more than once.",
       "account": "Account {{number}}",
-      "noOwnAccounts": "This group has no owned accounts whose allowance can be shared",
+      "partialQuota": "Some allowances have not been shared or are temporarily unavailable.",
+      "noQuota": "No account allowances are available to view right now.",
       "usageNote": "Historical usage includes the owner and current users. Amounts are estimates.",
       "relayNote": "Relayed usage is grouped separately because the end users are unknown. It is not counted as the owner’s own usage.",
       "relay": "Relayed Usage",
@@ -1086,6 +1088,12 @@
           "computer": "Computer in the group",
           "parties": "People"
         }
+      },
+      "search": {
+        "party": "Search people",
+        "computer": "Search computers",
+        "model": "Search models",
+        "empty": "No matches"
       },
       "stack": {
         "aria": "Color the bars by",
@@ -6143,6 +6151,10 @@
         "title": "Sync desktop replies to WeChat",
         "hint": "When on, final replies to desktop-local turns in a bound personal WeChat conversation are also sent to its WeChat contact. Progress, tool calls, and errors are not synced."
       },
+      "longTaskProcessingNotice": {
+        "title": "Long-running request reminders",
+        "hint": "When on, personal WeChat periodically sends a “still working on it” notice while a long-running request is in progress. When off, typing status, normal replies, questions and approval requests, and completion or failure notices are unchanged."
+      },
       "unbind": {
         "title": "Unbind personal WeChat?",
         "description": "Unbinding stops messaging, removes local WeChat credentials, and clears unfinished tasks. Existing Cindy sessions, history, and saved attachments remain.",
@@ -6157,7 +6169,8 @@
         "workingDirSaved": "Working directory for new WeChat conversations updated",
         "workingDirReset": "New WeChat conversations now use the default directory",
         "workingDirFailed": "Could not update the working directory. Select it again.",
-        "syncDesktopRepliesFailed": "Could not update desktop reply sync. Try again."
+        "syncDesktopRepliesFailed": "Could not update desktop reply sync. Try again.",
+        "longTaskProcessingNoticeFailed": "Could not update long-running request reminders. Try again."
       },
       "companion": {
         "assigned": "Replies come from the linked buddy",
@@ -10857,7 +10870,7 @@
       "uninstall": "Uninstall",
       "uninstallConfirm": {
         "title": "Uninstall “{{name}}”?",
-        "description": "Its panel and capabilities will be removed. Its layout spot is kept and restored if you install it again.",
+        "description": "Its panel and capabilities will be removed, and this plugin’s settings, sign-in info, and saved files will be permanently deleted. This cannot be undone. Its Library and layout spot are kept; if you install it again, you will need to set it up and sign in again.",
         "cancel": "Cancel"
       },
       "setupGate": {
@@ -12091,6 +12104,7 @@
           "RELEASE_NOTES_REQUIRED": "Not submitted for review: Write one set of release notes in a single language in ghost.json.releaseNotes in the plugin source, install the updated plugin, then submit it for review. Enter translations separately in the marketplace platform.",
           "VERSION_ALREADY_SUBMITTED": "This version was already submitted. Change the version number and install the updated plugin before submitting for review again.",
           "PLUGIN_PENDING_RELEASE_EXISTS": "Another version is under review. View or cancel that review first.",
+          "PLUGIN_PENDING_DELIST_EXISTS": "A delist request is under review for this plugin. Wait until it finishes before submitting a new version.",
           "CONTRIBUTION_PACKAGE_CHANGED": "The installed plugin changed after the summary was shown. Refresh and check it again.",
           "PLUGIN_DISABLED_BY_ADMIN": "Unlisted by an admin. Only an admin can list it again.",
           "PLUGIN_REVIEW_REQUIRED": "No approved version yet, so it can't be listed.",
@@ -12141,6 +12155,23 @@
         "refreshSummary": "Check again",
         "versionConsumedHint": "Once a submission is accepted for review, its version number cannot be reused, even after cancellation or rejection.",
         "cancelReview": "Cancel this review",
+        "delist": {
+          "more": "More actions",
+          "action": "Request delisting",
+          "confirm": "Submit request",
+          "impact": "Once approved, new installs and updates from the marketplace will stop. Installed copies and data will remain.",
+          "reason": "Reason for delisting",
+          "selectReason": "Select a reason",
+          "maintenance": "Maintenance ended",
+          "replacement": "Replaced",
+          "mistake": "Published by mistake",
+          "security": "Security or privacy issue",
+          "other": "Other",
+          "placeholder": "Explain your reason. Leave out secrets and personal information.",
+          "reviewing": "Delisting under review",
+          "submitted": "Delisting request submitted",
+          "rejected": "Delisting request declined"
+        },
         "cancelReviewTitle": "Cancel review of {{name}} {{version}}?",
         "cancelReviewDescription": "The currently listed version stays available. Version {{version}} has been submitted and cannot be submitted again. Use a new version number.",
         "keepReview": "Keep review",
@@ -14343,6 +14374,7 @@
     "browser": {
       "newTab": "New tab",
       "audible": "Playing audio",
+      "agentControlling": "Agent is controlling this tab",
       "urlPlaceholder": "Enter URL or search",
       "goBack": "Back",
       "goForward": "Forward",
@@ -15257,7 +15289,6 @@
       "doneCount_one": "{{count}} done",
       "doneCount_other": "{{count}} done",
       "recentTasks": "Recent sessions",
-      "silentTasks": "Silent sessions",
       "channelSessions": "Channel sessions",
       "activeTasksHint": "Viewing results does not complete a session.",
       "unread": "Unread result",
@@ -15512,6 +15543,7 @@
       "actionFailed": "The action did not finish. Try again shortly.",
       "deleteFailed": "The buddy was not deleted.",
       "localCopyDeleted": "Only the buddy’s copy on this computer was deleted.",
+      "importedAutomationsNotRestored": "These automations in the original app were not restored: {{names}}.",
       "restart": "Restart buddy",
       "restartDescription": "Stop the current run and prepare a fresh start. Conversation history, memories, and files are kept.",
       "restarting": "Restarting…",
@@ -20985,6 +21017,37 @@
       "dismissTitle": "Dismiss past failure notice"
     },
     "worktreeCheckoutPending": "Workspace {{workspace}} is pending checkout. Git creates branch {{branch}} at checkout. The read-only snapshot limits plugin calls and web access and blocks desktop actions. Ask Cindy to check out the workspace and continue here. Missing tools alone say nothing about plugin installation, permissions or gateway status.",
+    "worktreeCheckoutRecovery": "For external queries over SSH or other tools, request an isolated copy in this session and confirm checkout. Your current permissions still apply.",
+    "worktreeCheckoutInsert": "Insert checkout request",
+    "worktreeCheckoutRequest": "Request an isolated copy so I can continue my external query with the tools I requested.",
+    "worktreeCheckoutInsertFailed": "Couldn’t insert the request. Try again when the input box is available.",
+    "worktreeDependencies": {
+      "label": "Dependency setup",
+      "approvalTitle": "Set up dependencies for this worktree?",
+      "changedTitle": "Dependencies or install scripts changed. Set up again?",
+      "approvalDescription": "Based on {{lockfile}}, this command will run in the background. Install scripts from the project and its packages may run too. Your session doesn’t wait for it.",
+      "checkLimit": "If you allow this, this computer remembers your choice for the project. You’ll be asked again when the command, lockfile, configuration, install scripts, or files those scripts call directly change. Other files that those files load aren’t checked.",
+      "approve": "Allow and set up",
+      "skip": "Not this time",
+      "showScripts": "Show project install scripts ({{count}})",
+      "hideScripts": "Hide install scripts",
+      "moreScripts": "{{count}} more not listed",
+      "queued": "Waiting to set up dependencies…",
+      "running": "Setting up dependencies…",
+      "cancel": "Cancel",
+      "done": "Dependencies are ready",
+      "cancelled": "Dependency setup canceled",
+      "canContinue": "Your session can continue as usual.",
+      "retry": "Retry",
+      "dismiss": "Dismiss",
+      "actionFailed": "That didn’t work. Try again.",
+      "failures": {
+        "missingManager": "{{manager}} wasn’t found, so dependencies couldn’t be set up. Install it, then retry.",
+        "timeout": "Dependency setup took more than 30 minutes and was stopped.",
+        "exit": "Dependencies aren’t ready: the install command failed.",
+        "start": "Dependencies aren’t ready: the install command couldn’t start."
+      }
+    },
     "worktreeRestoreBanner": {
       "text": "This session's worktree “{{name}}” has been cleaned up (directory missing).",
       "textAutoRestoreFailed": "Worktree “{{name}}” couldn't be restored automatically when your message was sent: {{message}}.",
@@ -30023,7 +30086,7 @@
     "title": "Smart routing",
     "description": "Combine sources you already have under Model providers into one choice. Pick it under Smart routing in the model picker and Cindy decides which source to use.",
     "routes": "Routes",
-    "routesDescription": "Combine several sources into one choice. A smart model puts several specific models together and picks one to use. A smart provider merges several accounts or computers of the same provider into one: pick a model as usual and the route decides which one runs it. Providers of the same brand are combined automatically.",
+    "routesDescription": "A smart model picks from the models you specify. A smart provider automatically combines accounts and computers from the same provider. You choose the model, and the route chooses the source. To switch models by time of day, create two smart model routes, then choose “A time of day” under “Exceptions” on the usual route.",
     "sourceCount_one": "{{count}} source",
     "sourceCount_other": "{{count}} sources",
     "strategy": {
