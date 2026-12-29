@@ -216,7 +216,7 @@ export async function openUrlInSidebarBrowser(
         if (!isCurrent()) return 'stale-context';
         continue;
       }
-      if (!isTabHostedHere(match.id) && (slotKey || pluginPreview.reload)) {
+      if (!isTabHostedHere(match.id)) {
         const routed = await window.electronAPI.sidebarTabWindow.focus(match.id, {
           userInitiated: false,
           statePatch: { pluginPreviewNavigation: { sessionId: hostSessionId, url, pluginPreview } },
@@ -226,7 +226,11 @@ export async function openUrlInSidebarBrowser(
           conflictingTabIds.add(match.id);
           continue;
         }
-        return routed === true ? 'routed' : 'stale-context';
+        if (routed !== true) return 'stale-context';
+        if (!slotKey && !pluginPreview.reload) {
+          requestRightSidebarVisibility('open', { sessionId: hostSessionId, userInitiated });
+        }
+        return 'routed';
       }
       await updatePluginPreviewBrowserTab(match.id, { sessionId: hostSessionId, url, pluginPreview }, isCurrent);
       if (!isCurrent()) return 'stale-context';

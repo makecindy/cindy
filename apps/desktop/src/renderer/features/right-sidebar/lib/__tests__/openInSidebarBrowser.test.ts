@@ -330,6 +330,33 @@ describe('openUrlInSidebarBrowser', () => {
     expect(getBucket('s1').tabs).toEqual([tab]);
   });
 
+  it('routes enabling and clearing background pause to a popped-out preview reused by URL', async () => {
+    const { pluginPreview } = previewOptions('_root__taptap-play');
+    const sessionId = 's1';
+    const url = 'https://example.com/play';
+    await openUrlInSidebarBrowser(sessionId, url, { pluginPreview });
+    const [tab] = getBucket(sessionId).tabs;
+    __setSidebarTabWindowsStateForTest({
+      [tab.id]: { windowId: 'popup', sessionId, open: true },
+    });
+    const focus = vi.fn(async () => true);
+    window.electronAPI.sidebarTabWindow = { focus } as unknown as Window['electronAPI']['sidebarTabWindow'];
+    vi.mocked(requestRightSidebarVisibility).mockClear();
+
+    const enablingPause = { ...pluginPreview, pauseWhenHidden: true as const };
+    for (const preview of [enablingPause, pluginPreview]) {
+      await expect(openUrlInSidebarBrowser(sessionId, url, { pluginPreview: preview })).resolves.toBe('routed');
+      expect(focus).toHaveBeenLastCalledWith(tab.id, {
+        userInitiated: false,
+        statePatch: { pluginPreviewNavigation: { sessionId, url, pluginPreview: preview } },
+      });
+    }
+    expect(focus).toHaveBeenCalledTimes(2);
+    expect(requestRightSidebarVisibility).toHaveBeenCalledTimes(2);
+    expect(peekBrowserTabNavigation(tab.id)).toBeUndefined();
+    expect(getBucket(sessionId).tabs).toEqual([tab]);
+  });
+
   it.each(['opened', 'failed'] as const)('routes a preview arriving during a popout after the window has %s', async (result) => {
     const { pluginPreview: preview } = previewOptions('_root__taptap-play');
     const pluginPreview = { ...preview, slot: 'studio', reload: true as const };
