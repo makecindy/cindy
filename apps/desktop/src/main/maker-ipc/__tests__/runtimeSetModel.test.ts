@@ -23,6 +23,7 @@ import {
   setSessionProvider,
 } from '../../maker-host/session-provider-store.js';
 import {
+  registerCodexScopedCustomProviderRoutes,
   setCodexAppliedCustomProviderRoutes,
   type CodexCustomProviderRoute,
 } from '../../maker-host/codex-custom-provider-route.js';
@@ -230,6 +231,45 @@ describe('applyRuntimeSetModelChange', () => {
 
     expect(result.closeSession).not.toHaveBeenCalled();
     expect(result.setModel).toHaveBeenCalledWith('a-alt-model', { providerId: 'provider-a' });
+  });
+
+  it('keeps one scoped-only dynamic identity across eligible Responses models without closing the session', async () => {
+    const routeA = imageGenerationRoutes[0]!;
+    const release = registerCodexScopedCustomProviderRoutes('scoped-proxy:1', imageGenerationRoutes);
+    try {
+      setCodexAppliedCustomProviderRoutes([]);
+      const sessionId = rememberSession('imagegen-scoped-same-provider');
+      setSessionProvider(sessionId, routeA.providerId);
+      const setModel = vi.fn(async () => {});
+      const closeSession = vi.fn(async () => {});
+      const maker: RuntimeSetModelMaker = {
+        getSession: () => ({
+          agentKind: 'codex',
+          remoteHostId: null,
+          codexProxyActive: true,
+          codexThreadModelProviderId: routeA.modelProviderId,
+          model: 'shared-model',
+          setModel,
+        }),
+        listActiveSessions: () => [
+          { id: sessionId, agentKind: 'codex', remoteHostId: null, isTurnRunning: () => false },
+        ],
+        closeSession,
+      };
+
+      const result = await applyRuntimeSetModelChange({
+        maker,
+        sessionId,
+        model: 'a-alt-model',
+        providerId: routeA.providerId,
+      });
+
+      expect(result).toMatchObject({ status: 'applied' });
+      expect(closeSession).not.toHaveBeenCalled();
+      expect(setModel).toHaveBeenCalledWith('a-alt-model', { providerId: routeA.providerId });
+    } finally {
+      release();
+    }
   });
 
   it('prioritizes a dynamic Provider identity rebuild over context-host preflight', async () => {

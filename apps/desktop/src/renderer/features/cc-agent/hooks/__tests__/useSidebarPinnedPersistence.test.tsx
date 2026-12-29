@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, renderHook, waitFor } from '@testing-library/react';
+import { act, render, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import Sortable from 'sortablejs';
 
@@ -8,6 +8,7 @@ import {
   setDataOwnerGeneration,
   __testing as dataOwnerTesting,
 } from '@/contexts/dataOwnerGeneration';
+import { SidebarFilterPopover } from '../../sidebar/SidebarFilterPopover';
 import { useTaskListMode } from '@/hooks/useTaskListMode';
 import type { RecentWorkdirRow } from '@/features/device-link/remoteRecentWorkdirs';
 import { __testing as sidebarOwnerTesting } from '@/lib/sidebarOwnerStorage';
@@ -123,6 +124,21 @@ beforeEach(() => {
 function renderFilter() {
   return renderHook(() => useSidebarFilter(new Set(), SNAPSHOT));
 }
+
+it('reports the task display button as pressed when only teammate tasks are hidden', () => {
+  const mode = renderHook(useTaskListMode);
+  act(() => mode.result.current.setMode('tasks'));
+  const view = renderFilter();
+  const button = () => <SidebarFilterPopover filter={view.result.current} allKnownProjects={[]} />;
+  const menu = render(button());
+  expect(menu.getByRole('button', { pressed: false })).toBeTruthy();
+  act(() => view.result.current.setCreatorsNone());
+  menu.rerender(button());
+  expect(menu.getByRole('button', { pressed: true })).toBeTruthy();
+  act(() => view.result.current.setCreatorsAll());
+  menu.rerender(button());
+  expect(menu.getByRole('button', { pressed: false })).toBeTruthy();
+});
 
 it('remembers hiding empty projects independently without changing pin order', () => {
   const mode = renderHook(useTaskListMode);
