@@ -2102,7 +2102,8 @@ export class AgentInputCoordinator {
       || item.retrySourceClientId === clientId || item.supersedesUserClientId === clientId;
     if (this.getActiveInputClientIds(sessionId).includes(clientId)
       || state.pendingQueue.some(matches)
-      || state.steeringQueueClientIds.includes(clientId)) return true;
+      || state.steeringQueueClientIds.includes(clientId)
+      || this.isInFlightPeerSteer(sessionId, clientId)) return true;
     const recovery = state.recovery;
     return recovery?.kind === 'active-turn' && matches(recovery.item)
       && (state.autoResumePending !== null || isProviderGroupSwitchHoldLive(state)
@@ -2117,7 +2118,7 @@ export class AgentInputCoordinator {
       if (state && recovery?.kind === 'queue-head') {
         const head = this.drainRowAtFront(sessionId, state, recovery.clientId);
         if (!head?.replayOf) return;
-        return accountReplayTarget(this.selectDrainBatch(state, head, item => this.isAutoBridgeDeferred(sessionId, item)), 'sending');
+        return accountReplayTarget(this.selectDrainBatch(sessionId, state, head, item => this.isAutoBridgeDeferred(sessionId, item)), 'sending');
       }
       if (recovery?.kind !== 'active-turn') return;
       const head = recovery.item;
@@ -2185,6 +2186,15 @@ export class AgentInputCoordinator {
         if (typeof id === 'string' && id) out.add(id);
       }
     }
+  }
+
+  isInFlightPeerSteer(sessionId: string, clientId: string): boolean {
+    return (this.inFlightPeerSteerClientIds.get(sessionId)?.get(clientId) ?? 0) > 0;
+  }
+
+  private hasInFlightPeerSteer(sessionId: string): boolean {
+    const counts = this.inFlightPeerSteerClientIds.get(sessionId);
+    return counts !== undefined && counts.size > 0;
   }
 
   private markInFlightPeerSteer(sessionId: string, item: AgentInputQueuedMessage): void {
@@ -3029,6 +3039,7 @@ export class AgentInputCoordinator {
       state.pendingQueue.some((item) => item.clientId === clientId) ||
       (state.activeTurn?.batchItems?.some(item => item.clientId === clientId) || state.activeTurn?.item?.clientId === clientId) ||
       state.steeringQueueClientIds.includes(clientId) ||
+      this.isInFlightPeerSteer(sessionId, clientId) ||
       state.recentEnqueuedClientIds.includes(clientId) ||
       (state.recovery?.kind === 'active-turn' && state.recovery.item.clientId === clientId)
     );
@@ -3209,13 +3220,19 @@ export class AgentInputCoordinator {
 
   private static readonly RECENT_ENQUEUED_CLIENT_IDS_LIMIT = 32;
 
-  private isDuplicateEnqueueClientId(state: SessionInputState, clientId: string): boolean {
+  private isDuplicateEnqueueClientId(
+    sessionId: string,
+    state: SessionInputState,
+    clientId: string,
+    opts?: { ignoreInFlightPeerSteer?: boolean },
+  ): boolean {
     if (!clientId) return false;
     return (
       state.unsentInputs.has(clientId) ||
       state.pendingQueue.some((q) => q.clientId === clientId) ||
       (state.activeTurn?.batchItems?.some(item => item.clientId === clientId) || state.activeTurn?.item?.clientId === clientId) ||
       state.steeringQueueClientIds.includes(clientId) ||
+      (!opts?.ignoreInFlightPeerSteer && this.isInFlightPeerSteer(sessionId, clientId)) ||
       state.recentEnqueuedClientIds.includes(clientId) ||
       state.settledUncertainPeerClientIds.has(clientId) ||
       state.isolatedUncertainPeerClientIds.has(clientId)
@@ -3322,7 +3339,7 @@ export class AgentInputCoordinator {
     item = captureOriginalSyntheticTrigger(stripHostOwnedQueueMarkers(item));
     stampHostWakeInput(sessionId, item);
     assertSharedTaskQueueMutation(getDeviceLinkInvokeContext()?.sharedTask, sessionId, 'input.send');
-    if (this.isDuplicateEnqueueClientId(state, item.clientId)) {
+    if (this.isDuplicateEnqueueClientId(sessionId, state, item.clientId)) {
       log.info('enqueue ignored: duplicate clientId (control-side resend)', {
         sessionId,
         clientId: item.clientId,
@@ -3515,7 +3532,7 @@ export class AgentInputCoordinator {
   ): { projection: AgentInputProjection; reserved: boolean } {
     const state = this.getState(sessionId);
     item = captureOriginalSyntheticTrigger(stripHostOwnedQueueMarkers(item));
-    if (this.isDuplicateEnqueueClientId(state, item.clientId)) {
+    if (this.isDuplicateEnqueueClientId(sessionId, state, item.clientId)) {
       log.info('priority enqueue ignored: duplicate clientId', {
         sessionId,
         clientId: item.clientId,
@@ -3986,6 +4003,18 @@ export class AgentInputCoordinator {
       };
     }
 
+    if (isPeer && this.isInFlightPeerSteer(sessionId, item.clientId)) {
+      return {
+        detail: { kind: 'fallback', reason: 'INPUT_BOUNDARY_BUSY' },
+        observedCalled: false,
+        fromQueue,
+        isPeer,
+        clientId: item.clientId,
+      };
+    }
+
+    const initialBoundaryGeneration = state.generation;
+    const initialBoundarySignal = this.getInputAbortSignal(sessionId, initialBoundaryGeneration);
     let effectiveItem = item;
     let observed: SteerObservation & { accepted: boolean };
     if (isPeer) {
@@ -4036,6 +4065,27 @@ export class AgentInputCoordinator {
             const idx = latestState.pendingQueue.findIndex((queued) => queued.clientId === effectiveItem.clientId);
             if (idx >= 0) latestState.pendingQueue[idx] = effectiveItem;
           }
+        }
+        const postValidateState = this.getState(sessionId);
+        if (
+          postValidateState !== state
+          || postValidateState.generation !== initialBoundaryGeneration
+          || initialBoundarySignal.aborted
+          || this.deps.getTurnSessionIdentity?.(sessionId) !== expectedTurn.session
+          || this.deps.getTurnGeneration?.(sessionId) !== expectedTurn.turnGeneration
+          || this.isControlSteerBlocked(sessionId, postValidateState, effectiveItem, { fromQueue, ownSteer: false })
+        ) {
+          void Promise.resolve(this.deps.onPeerDeliveryNotHandedOff?.(sessionId, effectiveItem)).catch(() => undefined);
+          return {
+            detail: {
+              kind: 'fallback',
+              reason: this.deps.isTurnRunning(sessionId) ? 'INPUT_BOUNDARY_BUSY' : 'NO_ACTIVE_TURN',
+            },
+            observedCalled: false,
+            fromQueue,
+            isPeer,
+            clientId: effectiveItem.clientId,
+          };
         }
       }
 
@@ -4183,7 +4233,7 @@ export class AgentInputCoordinator {
       return await steer();
     } finally {
       const state = this.states.get(sessionId);
-      if (state?.steerBlockedDrainContext && state.steeringQueueClientIds.length === 0) {
+      if (state?.steerBlockedDrainContext && state.steeringQueueClientIds.length === 0 && !this.hasInFlightPeerSteer(sessionId)) {
         if (recovery !== null) state.steerBlockedDrainContext = null;
         else setTimeout(() => this.resumeSteerBlockedDrain(sessionId, state, runtime), 0);
       }
@@ -4192,7 +4242,12 @@ export class AgentInputCoordinator {
 
   private resumeSteerBlockedDrain(sessionId: string, state: SessionInputState, runtime: object | null | undefined): void {
     const runInContext = state.steerBlockedDrainContext;
-    if (this.states.get(sessionId) !== state || !runInContext || state.steeringQueueClientIds.length > 0) return;
+    if (
+      this.states.get(sessionId) !== state
+      || !runInContext
+      || state.steeringQueueClientIds.length > 0
+      || this.hasInFlightPeerSteer(sessionId)
+    ) return;
     state.steerBlockedDrainContext = null;
     if (state.activeTurn !== null || state.recovery !== null
       || this.deps.getTurnSessionIdentity?.(sessionId) !== runtime) return;
@@ -4205,15 +4260,36 @@ export class AgentInputCoordinator {
     opts: SteerOptions | undefined,
   ): Promise<SteerObservation & { accepted: boolean }> {
     const observation: SteerObservation = { providerAccepted: null, policyBlocked: false, attempted: false };
+    const entryState = this.states.get(sessionId);
     const storedQueueItem = opts?.removeFromQueue
-      ? this.states.get(sessionId)?.pendingQueue.find((queued) => queued.clientId === item.clientId)
+      ? entryState?.pendingQueue.find((queued) => queued.clientId === item.clientId)
       : undefined;
+    if (opts?.removeFromQueue === true) {
+      if (!storedQueueItem && isOrcaPeerDeliveryItem(item)) {
+        return { ...observation, accepted: false };
+      }
+      if (
+        entryState
+        && storedQueueItem
+        && (this.isQueueItemEditLocked(entryState, storedQueueItem.clientId)
+          || this.isQueueRowProtectedFromSteer(entryState, storedQueueItem.clientId))
+      ) {
+        return { ...observation, accepted: false };
+      }
+    }
     const peerSteerGuardItem =
       storedQueueItem && isOrcaPeerDeliveryItem(storedQueueItem)
         ? storedQueueItem
         : isOrcaPeerDeliveryItem(item)
           ? item
           : null;
+    if (
+      !opts?.controlInput
+      && peerSteerGuardItem
+      && this.isInFlightPeerSteer(sessionId, peerSteerGuardItem.clientId)
+    ) {
+      return { ...observation, accepted: false };
+    }
     if (peerSteerGuardItem) {
       this.markInFlightPeerSteer(sessionId, peerSteerGuardItem);
     }
@@ -4268,7 +4344,9 @@ export class AgentInputCoordinator {
     const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
     assertSharedTaskQueueMutation(sharedTask, sessionId, 'input.send');
     const state = this.getState(sessionId);
-    if (opts?.removeFromQueue && state.pendingEdits.has(item.clientId)) return false;
+    const initialBoundaryGeneration = state.generation;
+    const initialBoundarySignal = this.getInputAbortSignal(sessionId, initialBoundaryGeneration);
+    if (opts?.removeFromQueue && this.isQueueItemEditLocked(state, item.clientId)) return false;
     if (opts?.removeFromQueue === true && this.isQueueRowProtectedFromSteer(state, item.clientId)) {
       log.info('steer refused: queued message is unavailable for steering', {
         sessionId,
@@ -4322,7 +4400,7 @@ export class AgentInputCoordinator {
       return true;
     }
     if (steersStoredQueueItem && this.expirePendingSessionInput(sessionId, item)) return false;
-    if (!steersStoredQueueItem && this.isDuplicateEnqueueClientId(state, item.clientId)) {
+    if (!steersStoredQueueItem && this.isDuplicateEnqueueClientId(sessionId, state, item.clientId, { ignoreInFlightPeerSteer: true })) {
       const existing = state.pendingQueue.find((queued) => queued.clientId === item.clientId);
       if (isUncertainIsolatedQueueItem(existing) || this.hasUncertainPeerDeliveryRecovery(sessionId, item.clientId)) {
         observation.failureReason = 'STEER_UNCERTAIN';
@@ -4423,6 +4501,26 @@ export class AgentInputCoordinator {
       }
     }
     if (!itemAlreadyOwnedByHost) item = stampHostAcceptedAt(item, steerClearBoundaryMs);
+    const notifyEarlyPeerSteerBailout = () => {
+      if (isOrcaPeerDeliveryItem(item)) {
+        void Promise.resolve(this.deps.onPeerDeliveryNotHandedOff?.(sessionId, item)).catch(() => undefined);
+      }
+    };
+    const latestBoundaryState = this.getState(sessionId);
+    if (
+      latestBoundaryState !== state
+      || latestBoundaryState.generation !== initialBoundaryGeneration
+      || initialBoundarySignal.aborted
+      || !matchesExpectedTurn()
+      || (opts?.removeFromQueue === true && (
+        this.isQueueItemEditLocked(latestBoundaryState, item.clientId)
+        || this.isQueueRowProtectedFromSteer(latestBoundaryState, item.clientId)
+        || (steersStoredQueueItem && !latestBoundaryState.pendingQueue.some((queued) => queued.clientId === item.clientId))
+      ))
+    ) {
+      notifyEarlyPeerSteerBailout();
+      return false;
+    }
     if (
       state.steeringQueueClientIds.length > 0 ||
       state.queueAbortPending ||
@@ -4435,6 +4533,7 @@ export class AgentInputCoordinator {
         queueAbortPending: state.queueAbortPending,
         interactionLockIds: [...state.queueInteractionLocks],
       });
+      notifyEarlyPeerSteerBailout();
       return false;
     }
 
@@ -4445,14 +4544,20 @@ export class AgentInputCoordinator {
     if (opts?.touchUserSend) state.orcaReportsStopped = false;
 
     if (!this.isTurnSteerable(sessionId, state)) {
-      if (opts?.fallbackToTurn === false) return false;
+      if (opts?.fallbackToTurn === false) {
+        notifyEarlyPeerSteerBailout();
+        return false;
+      }
       this.fallbackPreparedAsTurn(sessionId, item, opts?.removeFromQueue === true);
       if (opts?.touchUserSend) this.touchUserSend(sessionId);
       return true;
     }
 
     if (this.deps.supportsSameTurnSteer?.(sessionId) === false) {
-      if (opts?.fallbackToTurn === false) return false;
+      if (opts?.fallbackToTurn === false) {
+        notifyEarlyPeerSteerBailout();
+        return false;
+      }
       log.info('steer unsupported by engine; queued for after this turn', { sessionId, clientId: item.clientId });
       this.fallbackPreparedAsTurn(sessionId, item, opts?.removeFromQueue === true);
       if (opts?.touchUserSend) this.touchUserSend(sessionId);
@@ -4680,7 +4785,11 @@ export class AgentInputCoordinator {
         || (opts?.controlInput !== undefined && this.isControlSteerBlocked(
           sessionId, current, item, { fromQueue: opts.controlInput.fromQueue, ownSteer: true },
         ))
-        || (opts?.removeFromQueue === true && this.isQueueRowProtectedFromSteer(current, item.clientId))) {
+        || (opts?.removeFromQueue === true && (
+          this.isQueueRowProtectedFromSteer(current, item.clientId)
+          || this.isQueueItemEditLocked(current, item.clientId)
+          || (steersStoredQueueItem && !current.pendingQueue.some((queued) => queued.clientId === item.clientId))
+        ))) {
         const latest = current;
         const clearedHere = this.clearSteeringMarker(latest, item.clientId, {
           generation: steerGeneration,
@@ -6532,7 +6641,7 @@ export class AgentInputCoordinator {
 
   discardRejectedInput(sessionId: string, item: AgentInputQueuedMessage): boolean {
     const state = this.states.get(sessionId);
-    if (!state?.pendingQueue.includes(item) || state.steeringQueueClientIds.includes(item.clientId)) return false;
+    if (!state?.pendingQueue.includes(item) || state.steeringQueueClientIds.includes(item.clientId) || this.isInFlightPeerSteer(sessionId, item.clientId)) return false;
     this.removeQueuedInput(sessionId, item.clientId, true);
     return true;
   }
@@ -6540,7 +6649,7 @@ export class AgentInputCoordinator {
   private removeQueuedInput(sessionId: string, clientId: string, admissionFailed = false, expired = false): AgentInputProjection {
     const state = this.getState(sessionId);
     assertSharedTaskQueueMutation(getDeviceLinkInvokeContext()?.sharedTask, sessionId, 'input.withdraw', state.pendingQueue.find((item) => item.clientId === clientId));
-    if (state.steeringQueueClientIds.includes(clientId)) return this.getProjection(sessionId);
+    if (state.steeringQueueClientIds.includes(clientId) || this.isInFlightPeerSteer(sessionId, clientId)) return this.getProjection(sessionId);
     const before = state.pendingQueue.length;
     const removed = state.pendingQueue.find((q) => q.clientId === clientId);
     if (isUncertainIsolatedQueueItem(removed)) return this.getProjection(sessionId);
@@ -6620,7 +6729,7 @@ export class AgentInputCoordinator {
     if (!trimmed) return this.getProjection(sessionId);
     const state = this.getState(sessionId);
     assertSharedTaskQueueMutation(getDeviceLinkInvokeContext()?.sharedTask, sessionId, 'input.edit', state.pendingQueue.find((item) => item.clientId === clientId));
-    if (state.pendingEdits.has(clientId) || state.steeringQueueClientIds.includes(clientId)) return this.getProjection(sessionId);
+    if (state.pendingEdits.has(clientId) || state.steeringQueueClientIds.includes(clientId) || this.isInFlightPeerSteer(sessionId, clientId)) return this.getProjection(sessionId);
     const existing = state.pendingQueue.find((entry) => entry.clientId === clientId);
     if (isUncertainIsolatedQueueItem(existing)) return this.getProjection(sessionId);
     state.pendingQueue = state.pendingQueue.map((entry) => {
@@ -6679,7 +6788,7 @@ export class AgentInputCoordinator {
       return { projection: this.getProjection(sessionId), updated: false };
     }
     const state = this.getState(sessionId);
-    if (state.pendingEdits.has(clientId) || state.steeringQueueClientIds.includes(clientId)) {
+    if (state.pendingEdits.has(clientId) || state.steeringQueueClientIds.includes(clientId) || this.isInFlightPeerSteer(sessionId, clientId)) {
       return { projection: this.getProjection(sessionId), updated: false };
     }
     const index = state.pendingQueue.findIndex((entry) => entry.clientId === clientId);
@@ -6749,7 +6858,7 @@ export class AgentInputCoordinator {
   ): boolean {
     if (next.clientId !== clientId || next.chatMessage.clientId !== clientId) return false;
     const state = this.getState(sessionId);
-    if (state.steeringQueueClientIds.includes(clientId)) return false;
+    if (state.steeringQueueClientIds.includes(clientId) || this.isInFlightPeerSteer(sessionId, clientId)) return false;
     const index = state.pendingQueue.findIndex((q) => q.clientId === clientId);
     if (index < 0) return false;
     const current = state.pendingQueue[index];
@@ -6769,6 +6878,7 @@ export class AgentInputCoordinator {
     const state = this.getState(sessionId);
     if (state.queueAbortPending || state.executionPausedByOwner || state.queueInteractionLocks.some(lock => lock !== 'execution-pause' || !state.executionPauseWriteHolders) ||
         clientIds.some(id => state.queueEditLocks.has(id) || state.uncertainDeliveryClientId === id ||
+          this.isInFlightPeerSteer(sessionId, id) ||
           state.pendingQueue.some(item => item.clientId === id && isUncertainIsolatedQueueItem(item)) ||
           state.activeTurn?.item?.clientId === id || state.directSteeringItems.some(item => item.clientId === id))) {
       throw new Error('Queue items are busy');
@@ -6904,6 +7014,7 @@ export class AgentInputCoordinator {
           state.pendingEdits.has(id)
           || state.queueEditLocks.has(id)
           || state.steeringQueueClientIds.includes(id)
+          || this.isInFlightPeerSteer(sessionId, id)
           || activeItems.some((item) => item.clientId === id)
           || state.directSteeringItems.some((item) => item.clientId === id),
       )
@@ -7015,6 +7126,9 @@ export class AgentInputCoordinator {
     revision?: number,
   ): boolean {
     const state = this.getState(sessionId);
+    if (state.steeringQueueClientIds.includes(clientId) || this.isInFlightPeerSteer(sessionId, clientId)) {
+      return false;
+    }
     const idx = state.pendingQueue.findIndex((item) => item.clientId === clientId && isOrcaPeerDeliveryItem(item));
     if (idx < 0) return false;
     const current = state.pendingQueue[idx]!;
@@ -7033,7 +7147,7 @@ export class AgentInputCoordinator {
 
   move(sessionId: string, clientId: string, targetIndex: number, anchor?: QueueMoveAnchor): AgentInputProjection {
     const state = this.getState(sessionId);
-    if (state.steeringQueueClientIds.includes(clientId)) return this.getProjection(sessionId);
+    if (state.steeringQueueClientIds.includes(clientId) || this.isInFlightPeerSteer(sessionId, clientId)) return this.getProjection(sessionId);
     const fromIndex = state.pendingQueue.findIndex((q) => q.clientId === clientId);
     if (fromIndex < 0) return this.getProjection(sessionId);
     if (isUncertainIsolatedQueueItem(state.pendingQueue[fromIndex])) return this.getProjection(sessionId);
@@ -7308,6 +7422,7 @@ export class AgentInputCoordinator {
     const state = this.getState(sessionId);
     const item = state.pendingQueue.find(row => row.clientId === clientId);
     if (!item || !this.isQueueRestored(sessionId) || state.steeringQueueClientIds.includes(clientId)
+      || this.isInFlightPeerSteer(sessionId, clientId)
       || isSchedulerManagedInput(item) || isRemoteExecBackgroundWakeupClientId(clientId)) {
       throw new Error('Queue item is unavailable for editing');
     }
@@ -7347,7 +7462,7 @@ export class AgentInputCoordinator {
       || (savedText !== undefined && holder.revision !== edit.revision)) throw new Error('Queue edit is stale');
     const index = state.pendingQueue.findIndex(item => item.clientId === clientId);
     const before = state.pendingQueue[index];
-    if (!before || state.steeringQueueClientIds.includes(clientId)) throw new Error('Queue edit was superseded');
+    if (!before || state.steeringQueueClientIds.includes(clientId) || this.isInFlightPeerSteer(sessionId, clientId)) throw new Error('Queue edit was superseded');
     let replacement: AgentInputQueuedMessage | undefined;
     if (savedText !== undefined) {
       if (!savedText.trim()) throw new Error('Edited queue text is empty');
@@ -7408,8 +7523,14 @@ export class AgentInputCoordinator {
     const holder = editLockId ? JSON.stringify([caller?.controllerDeviceId, editLockId]) : '';
     const holders = state.queueEditLocks.get(clientId) ?? new Set<string>();
     if (locked) {
-      if (editLockId && (!item || state.steeringQueueClientIds.includes(clientId))) {
+      if (
+        editLockId
+        && (!item || state.steeringQueueClientIds.includes(clientId) || this.isInFlightPeerSteer(sessionId, clientId))
+      ) {
         throwIpcError('PRECONDITION_FAILED', 'Queued message is no longer editable');
+      }
+      if (!editLockId && (state.steeringQueueClientIds.includes(clientId) || this.isInFlightPeerSteer(sessionId, clientId))) {
+        return this.getProjection(sessionId);
       }
       holders.add(holder);
       state.queueEditLocks.set(clientId, holders);
@@ -9008,7 +9129,7 @@ export class AgentInputCoordinator {
     if (this.isAutoBridgeDeferred(sessionId, head)) return 'remote-auto-bridge-sleep-deferred';
     if (state.queueAbortPending) return 'abort-pending';
     if (state.queueInteractionLocks.length > 0) return 'interaction-lock';
-    if (state.steeringQueueClientIds.length > 0) return 'steering-in-flight';
+    if (state.steeringQueueClientIds.length > 0 || this.isInFlightPeerSteer(sessionId, head.clientId)) return 'steering-in-flight';
     if (state.recovery && state.recovery !== releasing) return 'recovery-pending';
     if (this.deps.hasPendingCredentialSwitch?.(sessionId)) return 'credential-switch-gate';
     if (this.isDispatchBoundaryBusy(sessionId, state)) return 'dispatch-boundary-busy';
@@ -9020,6 +9141,7 @@ export class AgentInputCoordinator {
   }
 
   private selectDrainBatch(
+    sessionId: string,
     state: SessionInputState,
     head: AgentInputQueuedMessage,
     isDeferred?: (item: AgentInputQueuedMessage) => boolean,
@@ -9033,6 +9155,7 @@ export class AgentInputCoordinator {
       for (const [index, item] of state.pendingQueue.slice(followerStart, followerStart + replay.followers.length).entries()) {
         if (item !== replay.followers[index] || this.blocksCombinedQueueDispatch(item) || isDeferred?.(item)
           || this.isQueueItemEditLocked(state, item.clientId)
+          || this.isInFlightPeerSteer(sessionId, item.clientId)
           || this.isPendingSessionInputExpired(item)) break;
         if (compact && !compact.waitForClientIds.includes(item.clientId)) break;
         if (state.queuePaused && state.queuePausedByRestore && !this.restoredOrcaReports.has(item)) break;
@@ -9050,6 +9173,7 @@ export class AgentInputCoordinator {
       if (item.held === true) continue;
       if (targets.length >= QUEUE_BATCH_MAX_ITEMS || this.blocksCombinedQueueDispatch(item) || isDeferred?.(item)
         || this.isQueueItemEditLocked(state, item.clientId)
+        || this.isInFlightPeerSteer(sessionId, item.clientId)
         || this.isPendingSessionInputExpired(item)) break;
       if (compact && !compact.waitForClientIds.includes(item.clientId)) break;
       if (individuallyDispatched(item)) break;
@@ -9409,7 +9533,10 @@ export class AgentInputCoordinator {
     }
     this.watchRemoteAutoBridgeWake(sessionId, state);
     if (state.activeTurn?.liveQuotaSendPending) return;
-    state.steerBlockedDrainContext = state.steeringQueueClientIds.length > 0 ? AsyncLocalStorage.snapshot() : null;
+    state.steerBlockedDrainContext =
+      state.steeringQueueClientIds.length > 0 || this.hasInFlightPeerSteer(sessionId)
+        ? AsyncLocalStorage.snapshot()
+        : null;
     const compact = this.getDrainableCompact(sessionId, state);
     if (compact) {
       state.staleLiveIdleSinceMs = null;
@@ -9484,7 +9611,7 @@ export class AgentInputCoordinator {
     if (this.expirePendingSessionInput(sessionId, drainHead)) return;
     this.botRouteIdleWaits.delete(drainHead);
     const refreshVersion = state.botCapabilityRefreshVersion;
-    const items = this.selectDrainBatch(state, drainHead, item => this.isAutoBridgeDeferred(sessionId, item));
+    const items = this.selectDrainBatch(sessionId, state, drainHead, item => this.isAutoBridgeDeferred(sessionId, item));
     const skippedDeferredReport = this.queueDispatchHead(state) !== drainHead;
     const queueOrderAtPickup = state.pendingQueue.map((item) => item.clientId);
     const replay = this.replayBatches.get(drainHead);

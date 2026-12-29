@@ -2588,6 +2588,7 @@ export function createInputQueue(deps) {
           assertExpectedClearBoundary(id, expectedClearBoundary);
           const before = api.projection(id);
           if (before.steeringQueueClientIds.includes(clientId)
+              || coordinator.isInFlightPeerSteer(id, clientId)
               || (!before.pendingQueue.some(item => item.clientId === clientId) && coordinator.hasKnownClientId(id, clientId))) {
             return { ...before, inputDeliveryCancelled: false };
           }

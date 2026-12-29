@@ -112,7 +112,7 @@ async function openHostBoardEnv(opts = {}) {
     readOwnerStamp: () => ownerStamp,
     statDirectory: async () => ({ isDirectory: () => true }),
     readSession: async (id) => {
-      const row = opened.db.prepare(`SELECT status, working_dir, orca_role FROM sessions WHERE id = ?`).get(id);
+      const row = opened.db.prepare(`SELECT status, working_dir, orca_role, orca_remote_lead FROM sessions WHERE id = ?`).get(id);
       return {
         id,
         status: row?.status ?? 'active',
@@ -123,6 +123,7 @@ async function openHostBoardEnv(opts = {}) {
         permissionMode: 'default',
         planModeEnabled: false,
         orcaRole: row?.orca_role ?? null,
+        ...(row?.orca_remote_lead ? { orcaRemoteLead: row.orca_remote_lead } : {}),
       };
     },
     readAuthorizationHistory: async () => [],
@@ -137,6 +138,15 @@ async function openHostBoardEnv(opts = {}) {
     persistQueueSnapshot: (id, items, stopped, paused) => saveAgentInputQueueSnapshot(id, items, stopped, paused),
     getPersistedClientIds: getPersistedInputClientIds,
     readPersistedInputReceipts: readPersistedInputReceiptStates,
+    saveCancelledInputDelivery: async (id, clientId) => {
+      opened.db
+        .prepare(
+          `INSERT OR IGNORE INTO messages (id, client_id, session_id, role, content, created_at, rewind_at)
+           VALUES (?, ?, ?, 'message_tombstone', 'null', ?, ?)`,
+        )
+        .run(`tomb-${id}-${clientId}`, clientId, id, Date.now(), Date.now());
+      return true;
+    },
   });
 
   const orca = createHostOrca({
@@ -1753,6 +1763,394 @@ test('PR 5 Host assembly enforces per-pair preconditions, exact disconnect previ
     hostCoord.deps.supportsSameTurnSteer = origSupportsSteer;
   } finally {
     releaseHostSteer?.();
+    for (const close of closers) await close().catch(() => {});
+    for (const dir of tempRoots) fs.rmSync(dir, { recursive: true, force: true });
+    if (prevEnv === undefined) delete process.env.CINDY_ORCA_PEER_COLLAB;
+    else process.env.CINDY_ORCA_PEER_COLLAB = prevEnv;
+  }
+});
+
+test('PR 5 Host real createInputQueue + OrcaPeerCollabHub enforces per-message steer/cancel/edit/merge/stop/durable-remove exclusion, reverse-order cleanup, restart safety, and unrelated-message isolation', async () => {
+  const CH = 'maker:orca-peer-collab:';
+  const prevEnv = process.env.CINDY_ORCA_PEER_COLLAB;
+  process.env.CINDY_ORCA_PEER_COLLAB = '1';
+  const tempRoots = [];
+  const closers = [];
+  let activeRelease = null;
+
+  const openHostSteerEnv = async (opts = {}) => {
+    const profileDir = opts.profileDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'orca-pr5-host-adj-'));
+    if (!opts.profileDir) tempRoots.push(profileDir);
+    const e = await openHostBoardEnv({ profileDir, ownerId: opts.ownerId ?? 'host-adj-owner' });
+    closers.push(() => e.close(true));
+    return { e, profileDir };
+  };
+
+  try {
+    const runHostSteerFirst = async (mode, op) => {
+      const { e, profileDir } = await openHostSteerEnv({ ownerId: `host-adj-${mode}-${op}` });
+      const teamId = `tm-hadj-${mode}-${op}`;
+      seedTeam(e.rawDb, teamId, `ld-${mode}-${op}`, [
+        { workerId: 'wa', sessionId: 'ha', label: 'A' },
+        { workerId: 'wb', sessionId: 'hb', label: 'B' },
+      ]);
+      const conn = await e.invoke(CH + 'set-team-links', [{
+        teamId,
+        actor: 'user',
+        changes: [{ memberASessionId: 'ha', memberBSessionId: 'hb', action: 'connect' }],
+      }]);
+      assert.equal(conn.ok, true);
+      await e.setBusy('hb', true);
+      const s1 = await e.orca.peerCollabHub.sendPeerMessage({
+        senderSessionId: 'ha',
+        recipientSessionId: 'hb',
+        requestId: `h-m1-${mode}-${op}`,
+        body: 'DO_REAL_WORK',
+      });
+      const s2 = await e.orca.peerCollabHub.sendPeerMessage({
+        senderSessionId: 'ha',
+        recipientSessionId: 'hb',
+        requestId: `h-m2-${mode}-${op}`,
+        body: 'UNRELATED_HOST_WORK',
+      });
+      assert.equal(s1.ok && s2.ok, true);
+      const m1 = s1.message.id;
+      const m2 = s2.message.id;
+      await awaitAgentInputQueueSnapshotPersistence('hb');
+
+      const hostCoord = e.inputQueue.orcaCoordinator();
+      hostCoord.setInteractionLock('hb', 'host-test-busy', false);
+      const liveB = e.maker.getSession('hb');
+      liveB.running = true;
+      liveB.emit({
+        type: 'status',
+        data: { isRunning: true },
+        source: 'claude-code',
+        sessionInstanceId: liveB.instanceId,
+        sessionTurnGeneration: liveB.generation,
+      });
+      const queued1 = hostCoord.getQueueControlSnapshot('hb').pendingQueue.find((q) => q.clientId === m1);
+      assert.ok(queued1);
+
+      let releaseGate = null;
+      const gate = new Promise((resolve) => { releaseGate = resolve; });
+      activeRelease = releaseGate;
+      let notifyEntered = null;
+      const entered = new Promise((resolve) => { notifyEntered = resolve; });
+      const origValidate = hostCoord.deps.validatePeerDequeue;
+      const origSteerToAgent = hostCoord.deps.steerToAgent;
+      const origSendToAgent = hostCoord.deps.sendToAgent;
+      const origIsTurnRunning = hostCoord.deps.isTurnRunning;
+      const origGetTurnId = hostCoord.deps.getTurnSessionIdentity;
+      const origGetTurnGen = hostCoord.deps.getTurnGeneration;
+      const origSupportsSteer = hostCoord.deps.supportsSameTurnSteer;
+      const origAbortSession = hostCoord.deps.abortSession;
+      const observedSteers = [];
+      const observedSends = [];
+      let validateCount = 0;
+
+      hostCoord.deps.isTurnRunning = (sid) => (sid === 'hb' ? liveB.running : origIsTurnRunning(sid));
+      hostCoord.deps.getTurnSessionIdentity = () => liveB;
+      hostCoord.deps.getTurnGeneration = () => 1;
+      hostCoord.deps.supportsSameTurnSteer = () => true;
+      hostCoord.deps.abortSession = async (sid) => {
+        if ((op === 'stopKeepTrueFast' || op === 'stopKeepFalseFast') && sid === 'hb') liveB.running = false;
+        return origAbortSession ? origAbortSession(sid) : undefined;
+      };
+      hostCoord.deps.steerToAgent = async (_sid, msg, opts) => {
+        if (opts?.beforeProviderStart) await opts.beforeProviderStart();
+        const text = typeof msg === 'string' ? msg : JSON.stringify(msg);
+        observedSteers.push({ text });
+      };
+      hostCoord.deps.sendToAgent = async (sid, msg, opts) => {
+        const text = typeof msg === 'string' ? msg : JSON.stringify(msg);
+        observedSends.push({ sid, text });
+        return origSendToAgent(sid, msg, opts);
+      };
+      hostCoord.deps.validatePeerDequeue = async (sid, item, m) => {
+        validateCount += 1;
+        if (validateCount === 1) {
+          notifyEntered();
+          await gate;
+        }
+        return origValidate(sid, item, m);
+      };
+
+      const firePromise =
+        mode === 'inputQueueSteer'
+          ? e.inputQueue.steer('hb', queued1, undefined, { removeFromQueue: true })
+          : hostCoord.steerControlInputWithOutcome(
+              'hb',
+              { queuedClientId: m1 },
+              { session: liveB, turnGeneration: 1 },
+            );
+
+      await Promise.race([
+        entered,
+        firePromise.then((res) => {
+          throw new Error(`steer settled before validatePeerDequeue (${mode}/${op}): ${JSON.stringify(res)}`);
+        }),
+      ]);
+      assert.equal(hostCoord.isInFlightPeerSteer('hb', m1), true);
+      assert.equal(hostCoord.isInFlightPeerSteer('hb', m2), false);
+
+      const unrelatedEdit = await e.orca.peerCollabHub.editPeerQueuedMessage({
+        callerSessionId: 'ha',
+        targetSessionId: 'hb',
+        messageId: m2,
+        body: 'UNRELATED_HOST_EDITED',
+      });
+      assert.equal(unrelatedEdit.ok, true);
+
+      let opRes = null;
+      let trailingPromise = null;
+      if (op === 'cancel') {
+        opRes = await e.orca.peerCollabHub.cancelPeerQueuedMessage({
+          callerSessionId: 'ha',
+          targetSessionId: 'hb',
+          messageId: m1,
+        });
+      } else if (op === 'edit') {
+        opRes = await e.orca.peerCollabHub.editPeerQueuedMessage({
+          callerSessionId: 'ha',
+          targetSessionId: 'hb',
+          messageId: m1,
+          body: 'UPDATE',
+        });
+      } else if (op === 'merge') {
+        opRes = await e.orca.peerCollabHub.mergePeerQueuedMessages({
+          callerSessionId: 'ha',
+          targetSessionId: 'hb',
+          messageIds: [m1, m2],
+          mergedBody: 'HOST_MERGED',
+        });
+      } else if (op === 'serializedRemove') {
+        trailingPromise = e.inputQueue.remove('hb', m1);
+      } else if (op === 'durableRemove') {
+        e.rawDb
+          .prepare(`UPDATE sessions SET orca_remote_lead = ? WHERE id = 'hb'`)
+          .run(JSON.stringify({ leadDeviceId: 'lead-dev-1', leadSessionId: `ld-${mode}-${op}`, workerLabel: 'B' }));
+        opRes = await e.inputQueue.remove('hb', m1, { durableDelivery: true });
+      } else if (op === 'hold') {
+        hostCoord.hold('hb', m1);
+      } else if (op === 'stopKeepTrueFast' || op === 'stopKeepTrueDelayed') {
+        if (op === 'stopKeepTrueFast') liveB.running = false;
+        trailingPromise = e.inputQueue.stop('hb', { keepQueue: true, pauseQueue: true });
+      } else if (op === 'stopKeepFalseFast' || op === 'stopKeepFalseDelayed') {
+        if (op === 'stopKeepFalseFast') liveB.running = false;
+        trailingPromise = e.inputQueue.stop('hb', { keepQueue: false });
+      }
+
+      releaseGate();
+      activeRelease = null;
+      const [firstRes, trailingRes] = await Promise.all([firePromise, trailingPromise]);
+      await new Promise((r) => setImmediate(r));
+      await awaitAgentInputQueueSnapshotPersistence('hb');
+
+      const row = e.rawDb
+        .prepare('SELECT delivery_status, revision, body FROM orca_team_messages WHERE id = ?')
+        .get(m1);
+
+      if (op === 'cancel' || op === 'edit' || op === 'merge') {
+        assert.equal(opRes.ok, false);
+        assert.equal(observedSteers.length, 1);
+        assert.equal(observedSends.length, 0);
+        assert.equal(observedSteers[0].text.includes('DO_REAL_WORK'), true);
+        assert.equal(observedSteers[0].text.includes('UPDATE'), false);
+        assert.equal(row.delivery_status, 'accepted');
+        assert.equal(row.revision, 1);
+        assert.equal(row.body, 'DO_REAL_WORK');
+      } else if (op === 'serializedRemove') {
+        assert.equal(firstRes, true);
+        assert.equal(observedSteers.length, 1);
+        assert.equal(observedSends.length, 0);
+        assert.equal(row.delivery_status, 'accepted');
+        assert.equal(trailingRes.pendingQueue.some((q) => q.clientId === m1), false);
+      } else if (op === 'durableRemove') {
+        assert.equal(opRes.inputDeliveryCancelled, false);
+        assert.equal(observedSteers.length, 1);
+        assert.equal(observedSends.length, 0);
+        assert.equal(row.delivery_status, 'accepted');
+      } else if (op === 'hold') {
+        assert.equal(observedSteers.length, 0);
+        assert.equal(observedSends.length, 0);
+        assert.equal(row.delivery_status, 'queued');
+        const held = hostCoord.getProjection('hb').pendingQueue.find((q) => q.clientId === m1);
+        assert.equal(held?.held, true);
+      } else if (op === 'stopKeepTrueFast' || op === 'stopKeepTrueDelayed') {
+        assert.equal(observedSteers.length, 0);
+        assert.equal(observedSends.length, 0);
+        assert.equal(row.delivery_status, 'queued');
+        const proj = hostCoord.getProjection('hb');
+        assert.equal(proj.queuePaused, true);
+        assert.equal(proj.pendingQueue.some((q) => q.clientId === m1), true);
+        if (mode === 'inputQueueSteer') assert.equal(firstRes, false);
+        else assert.equal(firstRes.kind, 'fallback');
+        liveB.running = false;
+        hostCoord.onExternalTurnSettled('hb');
+        await e.inputQueue.resume('hb');
+        for (let i = 0; i < 40 && observedSends.filter((s) => s.text.includes('DO_REAL_WORK')).length === 0; i += 1) {
+          await new Promise((r) => setImmediate(r));
+        }
+        assert.equal(observedSends.filter((s) => s.text.includes('DO_REAL_WORK')).length, 1);
+        assert.equal(observedSteers.length, 0);
+      } else if (op === 'stopKeepFalseFast' || op === 'stopKeepFalseDelayed') {
+        assert.equal(observedSteers.length, 0);
+        assert.equal(observedSends.length, 0);
+        assert.notEqual(row.delivery_status, 'accepted');
+        assert.equal(hostCoord.getProjection('hb').pendingQueue.length, 0);
+        if (mode === 'inputQueueSteer') assert.equal(firstRes, false);
+        else assert.equal(firstRes.kind, 'fallback');
+        hostCoord.deps.validatePeerDequeue = origValidate;
+        hostCoord.deps.steerToAgent = origSteerToAgent;
+        hostCoord.deps.sendToAgent = origSendToAgent;
+        hostCoord.deps.isTurnRunning = origIsTurnRunning;
+        hostCoord.deps.getTurnSessionIdentity = origGetTurnId;
+        hostCoord.deps.getTurnGeneration = origGetTurnGen;
+        hostCoord.deps.supportsSameTurnSteer = origSupportsSteer;
+        hostCoord.deps.abortSession = origAbortSession;
+        await e.close(true);
+
+        const { e: reopened } = await openHostSteerEnv({ profileDir, ownerId: `host-adj-${mode}-${op}` });
+        const reopenSends = [];
+        const reopenCoord = reopened.inputQueue.orcaCoordinator();
+        const origReopenSend = reopenCoord.deps.sendToAgent;
+        reopenCoord.deps.sendToAgent = async (sid, msg, opts) => {
+          reopenSends.push({ sid, text: typeof msg === 'string' ? msg : JSON.stringify(msg) });
+          return origReopenSend(sid, msg, opts);
+        };
+        await reopenCoord.ensureQueueRestored('hb');
+        await reopened.orca.peerCollabHub.recoverPeerCollabOnStartup();
+        reopenCoord.resumeRestoredQueueForStartup('hb');
+        await reopened.setBusy('hb', false);
+        await new Promise((r) => setImmediate(r));
+        assert.equal(reopenSends.filter((s) => s.text.includes('DO_REAL_WORK')).length, 0);
+        const reopenedRow = reopened.rawDb
+          .prepare('SELECT delivery_status FROM orca_team_messages WHERE id = ?')
+          .get(m1);
+        assert.notEqual(reopenedRow.delivery_status, 'accepted');
+        await reopened.close(true);
+        return;
+      }
+
+      hostCoord.deps.validatePeerDequeue = origValidate;
+      hostCoord.deps.steerToAgent = origSteerToAgent;
+      hostCoord.deps.sendToAgent = origSendToAgent;
+      hostCoord.deps.isTurnRunning = origIsTurnRunning;
+      hostCoord.deps.getTurnSessionIdentity = origGetTurnId;
+      hostCoord.deps.getTurnGeneration = origGetTurnGen;
+      hostCoord.deps.supportsSameTurnSteer = origSupportsSteer;
+      hostCoord.deps.abortSession = origAbortSession;
+      await e.close(true);
+    };
+
+    for (const op of ['cancel', 'edit', 'merge', 'hold', 'stopKeepTrueFast', 'stopKeepTrueDelayed', 'stopKeepFalseFast', 'stopKeepFalseDelayed']) {
+      await runHostSteerFirst('inputQueueSteer', op);
+      await runHostSteerFirst('controlInput', op);
+    }
+    await runHostSteerFirst('inputQueueSteer', 'serializedRemove');
+    await runHostSteerFirst('controlInput', 'durableRemove');
+
+    const { e: revEnv, profileDir: revProfile } = await openHostSteerEnv({ ownerId: 'host-rev-owner' });
+    seedTeam(revEnv.rawDb, 'tm-hrev', 'ld-hrev', [
+      { workerId: 'wa', sessionId: 'hra', label: 'A' },
+      { workerId: 'wb', sessionId: 'hrb', label: 'B' },
+    ]);
+    await revEnv.invoke(CH + 'set-team-links', [{
+      teamId: 'tm-hrev',
+      actor: 'user',
+      changes: [{ memberASessionId: 'hra', memberBSessionId: 'hrb', action: 'connect' }],
+    }]);
+    await revEnv.setBusy('hrb', true);
+    const revCancelMsg = await revEnv.orca.peerCollabHub.sendPeerMessage({
+      senderSessionId: 'hra',
+      recipientSessionId: 'hrb',
+      requestId: 'hrev-cancel',
+      body: 'CANCEL_ME',
+    });
+    const revEditMsg = await revEnv.orca.peerCollabHub.sendPeerMessage({
+      senderSessionId: 'hra',
+      recipientSessionId: 'hrb',
+      requestId: 'hrev-edit',
+      body: 'OLD_V1',
+    });
+    assert.equal(revCancelMsg.ok && revEditMsg.ok, true);
+    await awaitAgentInputQueueSnapshotPersistence('hrb');
+
+    const revCoord = revEnv.inputQueue.orcaCoordinator();
+    revCoord.setInteractionLock('hrb', 'host-test-busy', false);
+    const revLiveB = revEnv.maker.getSession('hrb');
+    revLiveB.running = true;
+    revLiveB.emit({
+      type: 'status',
+      data: { isRunning: true },
+      source: 'claude-code',
+      sessionInstanceId: revLiveB.instanceId,
+      sessionTurnGeneration: revLiveB.generation,
+    });
+    const revObserved = [];
+    revCoord.deps.isTurnRunning = (sid) => (sid === 'hrb' ? revLiveB.running : false);
+    revCoord.deps.getTurnSessionIdentity = () => revLiveB;
+    revCoord.deps.getTurnGeneration = () => 1;
+    revCoord.deps.supportsSameTurnSteer = () => true;
+    revCoord.deps.steerToAgent = async (_sid, msg, opts) => {
+      if (opts?.beforeProviderStart) await opts.beforeProviderStart();
+      revObserved.push({ text: typeof msg === 'string' ? msg : JSON.stringify(msg) });
+    };
+
+    const revEditLock = 'test-rev-cancel-lock';
+    revCoord.setEditLock('hrb', revCancelMsg.message.id, true, { editLockId: revEditLock });
+    const blockedCtrl = await revCoord.steerControlInputWithOutcome(
+      'hrb',
+      { queuedClientId: revCancelMsg.message.id },
+      { session: revLiveB, turnGeneration: 1 },
+    );
+    assert.equal(blockedCtrl.kind, 'fallback');
+    revCoord.setEditLock('hrb', revCancelMsg.message.id, false, { editLockId: revEditLock });
+
+    const cancelOk = await revEnv.orca.peerCollabHub.cancelPeerQueuedMessage({
+      callerSessionId: 'hra',
+      targetSessionId: 'hrb',
+      messageId: revCancelMsg.message.id,
+    });
+    assert.equal(cancelOk.ok, true);
+    assert.equal(
+      revCoord.getProjection('hrb').pendingQueue.some((q) => q.clientId === revCancelMsg.message.id),
+      false,
+    );
+
+    const editOk = await revEnv.orca.peerCollabHub.editPeerQueuedMessage({
+      callerSessionId: 'hra',
+      targetSessionId: 'hrb',
+      messageId: revEditMsg.message.id,
+      body: 'NEW_V2',
+    });
+    assert.equal(editOk.ok, true);
+    const updatedRow = revCoord.getQueueControlSnapshot('hrb').pendingQueue.find((q) => q.clientId === revEditMsg.message.id);
+    const steeredV2 = await revEnv.inputQueue.steer('hrb', updatedRow, undefined, { removeFromQueue: true });
+    assert.equal(steeredV2, true);
+    assert.equal(revObserved.length, 1);
+    assert.equal(revObserved[0].text.includes('NEW_V2'), true);
+    assert.equal(revObserved[0].text.includes('OLD_V1'), false);
+    await awaitAgentInputQueueSnapshotPersistence('hrb');
+    await revEnv.close(true);
+
+    const { e: reopenEnv } = await openHostSteerEnv({ profileDir: revProfile, ownerId: 'host-rev-owner' });
+    await reopenEnv.inputQueue.orcaCoordinator().ensureQueueRestored('hrb');
+    await reopenEnv.orca.peerCollabHub.recoverPeerCollabOnStartup();
+    reopenEnv.inputQueue.orcaCoordinator().resumeRestoredQueueForStartup('hrb');
+    await reopenEnv.setBusy('hrb', false);
+    await new Promise((r) => setImmediate(r));
+    const reopenedCancelRow = reopenEnv.rawDb
+      .prepare('SELECT delivery_status FROM orca_team_messages WHERE id = ?')
+      .get(revCancelMsg.message.id);
+    assert.equal(reopenedCancelRow.delivery_status, 'cancelled');
+    assert.equal(
+      reopenEnv.inputQueue.orcaCoordinator().getProjection('hrb').pendingQueue.some((q) => q.clientId === revCancelMsg.message.id),
+      false,
+    );
+  } finally {
+    activeRelease?.();
     for (const close of closers) await close().catch(() => {});
     for (const dir of tempRoots) fs.rmSync(dir, { recursive: true, force: true });
     if (prevEnv === undefined) delete process.env.CINDY_ORCA_PEER_COLLAB;

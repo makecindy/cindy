@@ -4164,4 +4164,512 @@ describe('PR 5 Desktop shared board IPC, monotonic change_seq sync, triggers, an
     await runRaceMode('controlInput');
     await runRaceMode('controlInputBeforeMutationThrow');
   });
+
+  it('enforces per-message mutual exclusion between queued peer steer (steer & controlInput, fallbackToTurn false & UI default) and cancel/edit/merge/remove/stop/editLock/updateText/move/drain with reverse-order, unrelated-message, restart, and failure-unlock controls', async () => {
+    type EntryMode = 'steerFallbackFalse' | 'steerUiDefault' | 'controlInput';
+    type SteerRaceOp =
+      | 'cancel'
+      | 'edit'
+      | 'merge'
+      | 'remove'
+      | 'uiMutations'
+      | 'hold'
+      | 'stopKeepTrueFast'
+      | 'stopKeepTrueDelayed'
+      | 'stopKeepFalseFast'
+      | 'stopKeepFalseDelayed'
+      | 'double'
+      | 'drainTurnEnd'
+      | 'validateThrow'
+      | 'validateDefer';
+
+    const runSteerFirst = async (mode: EntryMode, op: SteerRaceOp) => {
+      const sharedRoot =
+        op === 'stopKeepFalseFast' || op === 'stopKeepFalseDelayed'
+          ? fs.mkdtempSync(path.join(os.tmpdir(), `orca-stop-${mode}-${op}-`))
+          : null;
+      const dbPath = sharedRoot ? path.join(sharedRoot, 'stop.db') : undefined;
+      const settingsDir = sharedRoot ? path.join(sharedRoot, 'settings') : undefined;
+      const h = createDesktopBoardApiHarness(
+        sharedRoot ? { dbPath, settingsDir, accountScopeId: 'stop-acct' } : undefined,
+      );
+      let hReopen: ReturnType<typeof createDesktopBoardApiHarness> | null = null;
+      const tombstones: string[] = [];
+      const observedSteers: Array<{ text: string }> = [];
+      let releaseValidate!: () => void;
+      const validateGate = new Promise<void>((resolve) => {
+        releaseValidate = resolve;
+      });
+      let notifyValidateEntered!: () => void;
+      const validateEntered = new Promise<void>((resolve) => {
+        notifyValidateEntered = resolve;
+      });
+      let validateCount = 0;
+      const turnSession = { id: 's-b', sessionInstanceId: 'inst-b-adj' };
+      const origDeps = (h.coordinator as unknown as {
+        deps: {
+          validatePeerDequeue?: (
+            sid: string,
+            item: unknown,
+            m: 'turn' | 'steer',
+          ) => Promise<{ action: 'allow'; updatedText?: string } | { action: 'discard'; reason: string } | { action: 'defer'; reason: string }>;
+          steerToAgent?: (
+            sid: string,
+            msg: unknown,
+            opts?: { beforeProviderStart?: () => Promise<void> },
+          ) => Promise<void>;
+          onSteerAccepted?: (sid: string, item: unknown) => Promise<void>;
+          onDiscardedQueuedMessage?: (sid: string, item: { clientId: string; orcaPeerDelivery?: unknown }, opts?: { mergedInto?: string; admissionFailed?: boolean }) => void;
+          getTurnSessionIdentity?: (sid: string) => unknown;
+          getTurnGeneration?: (sid: string) => number;
+          supportsSameTurnSteer?: (sid: string) => boolean;
+          abortSession?: (sid: string) => Promise<void>;
+        };
+      }).deps;
+      const origValidate = origDeps.validatePeerDequeue!;
+      origDeps.getTurnSessionIdentity = () => turnSession;
+      origDeps.getTurnGeneration = () => 1;
+      origDeps.supportsSameTurnSteer = () => true;
+      origDeps.onSteerAccepted = async (sid, item) => {
+        const acceptedItem = item as { clientId: string };
+        h.rawDb
+          .prepare(
+            `INSERT OR IGNORE INTO messages (id, client_id, session_id, role, content, created_at)
+             VALUES (?, ?, ?, 'user', ?, ?)`,
+          )
+          .run(`usr-${acceptedItem.clientId}-${observedSteers.length}`, acceptedItem.clientId, sid, 'steered', Date.now());
+        await h.hub.confirmPeerMessageDelivered({ sessionId: sid, item: item as never, mode: 'steer' });
+      };
+      origDeps.onDiscardedQueuedMessage = (sid, item, opts) => {
+        if (item.orcaPeerDelivery && !opts?.mergedInto && !opts?.admissionFailed) {
+          tombstones.push(item.clientId);
+          h.rawDb
+            .prepare(
+              `INSERT OR IGNORE INTO messages (id, client_id, session_id, role, content, created_at, rewind_at)
+               VALUES (?, ?, ?, 'message_tombstone', 'null', ?, ?)`,
+            )
+            .run(`tomb-${item.clientId}-${tombstones.length}`, item.clientId, sid, Date.now(), Date.now());
+        }
+      };
+      origDeps.steerToAgent = async (_sid, msg, opts) => {
+        if (opts?.beforeProviderStart) await opts.beforeProviderStart();
+        const text = typeof msg === 'string' ? msg : JSON.stringify(msg);
+        observedSteers.push({ text });
+      };
+      origDeps.abortSession = async (sid) => {
+        if (op === 'stopKeepTrueFast' || op === 'stopKeepFalseFast') {
+          h.busySessions.delete(sid);
+        }
+      };
+
+      try {
+        seedTeam(h.rawDb, 'tm-adj', 'ld-adj', [
+          { workerId: 'wa', sessionId: 's-a', label: 'A' },
+          { workerId: 'wb', sessionId: 's-b', label: 'B' },
+        ]);
+        const conn = await h.ipc.setTeamLinks({
+          teamId: 'tm-adj',
+          actor: 'user',
+          changes: [{ memberASessionId: 's-a', memberBSessionId: 's-b', action: 'connect' }],
+        });
+        expect(conn.ok).toBe(true);
+        h.busySessions.add('s-b');
+        await h.coordinator.ensureQueueRestored('s-b');
+        const sent1 = await h.hub.sendPeerMessage({
+          senderSessionId: 's-a',
+          recipientSessionId: 's-b',
+          requestId: `adj-m1-${mode}-${op}`,
+          body: 'DO_REAL_WORK',
+        });
+        const sent2 = await h.hub.sendPeerMessage({
+          senderSessionId: 's-a',
+          recipientSessionId: 's-b',
+          requestId: `adj-m2-${mode}-${op}`,
+          body: 'UNRELATED_WORK',
+        });
+        expect(sent1.ok && sent2.ok).toBe(true);
+        if (!sent1.ok || !sent2.ok) return;
+        const m1 = sent1.message.id;
+        const m2 = sent2.message.id;
+        const queued1 = h.coordinator.getQueueControlSnapshot('s-b').pendingQueue.find((q) => q.clientId === m1)!;
+        expect(queued1).toBeTruthy();
+
+        origDeps.validatePeerDequeue = async (sid, item, m) => {
+          validateCount += 1;
+          if (validateCount === 1) {
+            notifyValidateEntered();
+            await validateGate;
+            if (op === 'validateThrow') throw new Error('simulated validate failure');
+            if (op === 'validateDefer') return { action: 'defer', reason: 'STORAGE_UNAVAILABLE' };
+          }
+          return origValidate(sid, item, m);
+        };
+
+        const fireSteer = () => {
+          if (mode === 'controlInput') {
+            return h.coordinator.steerControlInputWithOutcome(
+              's-b',
+              { queuedClientId: m1 },
+              { session: turnSession, turnGeneration: 1 },
+            );
+          }
+          return h.coordinator.steer(
+            's-b',
+            queued1,
+            mode === 'steerFallbackFalse'
+              ? { removeFromQueue: true, fallbackToTurn: false }
+              : { removeFromQueue: true },
+          );
+        };
+
+        const firstPromise = fireSteer();
+        await validateEntered;
+
+        expect(h.coordinator.isInFlightPeerSteer('s-b', m1)).toBe(true);
+        expect(h.coordinator.isInFlightPeerSteer('s-b', m2)).toBe(false);
+
+        const unrelatedEdit = await h.hub.editPeerQueuedMessage({
+          callerSessionId: 's-a',
+          targetSessionId: 's-b',
+          messageId: m2,
+          body: 'UNRELATED_UPDATED',
+        });
+        expect(unrelatedEdit.ok).toBe(true);
+
+        let opResult: unknown;
+        if (op === 'cancel') {
+          opResult = await h.hub.cancelPeerQueuedMessage({
+            callerSessionId: 's-a',
+            targetSessionId: 's-b',
+            messageId: m1,
+          });
+        } else if (op === 'edit') {
+          opResult = await h.hub.editPeerQueuedMessage({
+            callerSessionId: 's-a',
+            targetSessionId: 's-b',
+            messageId: m1,
+            body: 'UPDATE',
+          });
+        } else if (op === 'merge') {
+          opResult = await h.hub.mergePeerQueuedMessages({
+            callerSessionId: 's-a',
+            targetSessionId: 's-b',
+            messageIds: [m1, m2],
+            mergedBody: 'MERGED_BODY',
+          });
+        } else if (op === 'remove') {
+          h.coordinator.remove('s-b', m1);
+        } else if (op === 'uiMutations') {
+          h.coordinator.updateText('s-b', m1, 'UI_STALE_EDIT');
+          h.coordinator.move('s-b', m1, 1);
+          h.coordinator.setEditLock('s-b', m1, true);
+          expect(h.coordinator.getProjection('s-b').queueEditLocks).not.toContain(m1);
+          await expect(h.coordinator.acquirePendingEdit('s-b', m1, 'holder-1')).rejects.toThrow();
+        } else if (op === 'hold') {
+          h.coordinator.hold('s-b', m1);
+        } else if (op === 'stopKeepTrueFast' || op === 'stopKeepTrueDelayed') {
+          if (op === 'stopKeepTrueFast') h.busySessions.delete('s-b');
+          h.coordinator.stop('s-b', { keepQueue: true, pauseQueue: true });
+        } else if (op === 'stopKeepFalseFast' || op === 'stopKeepFalseDelayed') {
+          if (op === 'stopKeepFalseFast') h.busySessions.delete('s-b');
+          h.coordinator.stop('s-b', { keepQueue: false });
+        } else if (op === 'double') {
+          opResult = await fireSteer();
+        } else if (op === 'drainTurnEnd') {
+          h.busySessions.delete('s-b');
+          h.coordinator.onExternalTurnSettled('s-b');
+          expect(h.sentTurns.filter((t) => t.clientId === m1)).toHaveLength(0);
+        }
+
+        releaseValidate();
+        const firstRes = await firstPromise;
+        await new Promise((r) => setImmediate(r));
+
+        const row1 = h.rawDb
+          .prepare('SELECT delivery_status, revision, body FROM orca_team_messages WHERE id = ?')
+          .get(m1) as { delivery_status: string; revision: number; body: string };
+
+        if (op === 'cancel' || op === 'edit' || op === 'merge') {
+          expect((opResult as { ok: boolean }).ok).toBe(false);
+          expect(observedSteers).toHaveLength(1);
+          expect(observedSteers[0]!.text).toContain('DO_REAL_WORK');
+          expect(observedSteers[0]!.text).not.toContain('UPDATE');
+          expect(row1.delivery_status).toBe('accepted');
+          expect(row1.revision).toBe(1);
+          expect(row1.body).toBe('DO_REAL_WORK');
+          expect(tombstones).not.toContain(m1);
+          expect(h.coordinator.getProjection('s-b').pendingQueue.map((q) => q.clientId)).toEqual([m2]);
+        } else if (op === 'remove' || op === 'uiMutations') {
+          expect(observedSteers).toHaveLength(1);
+          expect(observedSteers[0]!.text).toContain('DO_REAL_WORK');
+          expect(observedSteers[0]!.text).not.toContain('UI_STALE_EDIT');
+          expect(row1.delivery_status).toBe('accepted');
+          expect(tombstones).not.toContain(m1);
+          expect(h.coordinator.getProjection('s-b').pendingQueue.map((q) => q.clientId)).toEqual([m2]);
+        } else if (op === 'hold') {
+          expect(observedSteers).toHaveLength(0);
+          expect(row1.delivery_status).toBe('queued');
+          expect(tombstones).not.toContain(m1);
+          const heldRow = h.coordinator.getProjection('s-b').pendingQueue.find((q) => q.clientId === m1);
+          expect(heldRow?.held).toBe(true);
+          expect(h.coordinator.isInFlightPeerSteer('s-b', m1)).toBe(false);
+        } else if (op === 'stopKeepTrueFast' || op === 'stopKeepTrueDelayed') {
+          expect(observedSteers).toHaveLength(0);
+          expect(h.sentTurns.filter((t) => t.clientId === m1)).toHaveLength(0);
+          expect(tombstones).not.toContain(m1);
+          expect(row1.delivery_status).toBe('queued');
+          const proj = h.coordinator.getProjection('s-b');
+          expect(proj.queuePaused).toBe(true);
+          expect(proj.pendingQueue.map((q) => q.clientId)).toContain(m1);
+          if (mode === 'controlInput') {
+            expect((firstRes as { kind: string }).kind).toBe('fallback');
+          } else {
+            expect(firstRes).toBe(false);
+          }
+          expect(h.coordinator.isInFlightPeerSteer('s-b', m1)).toBe(false);
+          h.busySessions.delete('s-b');
+          h.coordinator.onExternalTurnSettled('s-b');
+          h.coordinator.resume('s-b');
+          await vi.waitFor(() => {
+            expect(h.sentTurns.filter((t) => t.clientId === m1)).toHaveLength(1);
+          });
+          expect(observedSteers).toHaveLength(0);
+        } else if (op === 'stopKeepFalseFast' || op === 'stopKeepFalseDelayed') {
+          expect(observedSteers).toHaveLength(0);
+          expect(h.sentTurns.filter((t) => t.clientId === m1)).toHaveLength(0);
+          expect(tombstones).toContain(m1);
+          expect(row1.delivery_status).not.toBe('accepted');
+          expect(h.coordinator.getProjection('s-b').pendingQueue).toHaveLength(0);
+          if (mode === 'controlInput') {
+            expect((firstRes as { kind: string }).kind).toBe('fallback');
+          } else {
+            expect(firstRes).toBe(false);
+          }
+          expect(h.coordinator.isInFlightPeerSteer('s-b', m1)).toBe(false);
+          await h.coordinator.awaitLatestSnapshotPersistence('s-b');
+          await h.dispose(true);
+
+          hReopen = createDesktopBoardApiHarness({ dbPath, settingsDir, accountScopeId: 'stop-acct' });
+          await hReopen.coordinator.ensureQueueRestored('s-b');
+          await hReopen.hub.recoverPeerCollabOnStartup();
+          hReopen.coordinator.resumeRestoredQueueForStartup('s-b');
+          await hReopen.finishTurn('s-b');
+          expect(hReopen.sentTurns.filter((t) => t.clientId === m1)).toHaveLength(0);
+          const reopenedRow = hReopen.rawDb
+            .prepare('SELECT delivery_status FROM orca_team_messages WHERE id = ?')
+            .get(m1) as { delivery_status: string };
+          expect(reopenedRow.delivery_status).not.toBe('accepted');
+        } else if (op === 'double') {
+          expect(observedSteers).toHaveLength(1);
+          expect(row1.delivery_status).toBe('accepted');
+          if (mode === 'controlInput') {
+            expect((firstRes as { kind: string }).kind).toBe('steered');
+            expect((opResult as { kind: string }).kind).toBe('fallback');
+          } else {
+            expect(firstRes).toBe(true);
+            expect(opResult).toBe(false);
+          }
+        } else if (op === 'drainTurnEnd') {
+          expect(h.coordinator.isInFlightPeerSteer('s-b', m1)).toBe(false);
+          await vi.waitFor(() => {
+            expect(h.sentTurns.filter((t) => t.clientId === m1).length + observedSteers.length).toBe(1);
+          });
+        } else if (op === 'validateThrow' || op === 'validateDefer') {
+          expect(observedSteers).toHaveLength(0);
+          expect(h.coordinator.isInFlightPeerSteer('s-b', m1)).toBe(false);
+          const editAfterFailure = await h.hub.editPeerQueuedMessage({
+            callerSessionId: 's-a',
+            targetSessionId: 's-b',
+            messageId: m1,
+            body: 'UNLOCKED_AFTER_FAIL',
+          });
+          expect(editAfterFailure.ok).toBe(true);
+        }
+      } finally {
+        releaseValidate();
+        await hReopen?.dispose(true).catch(() => undefined);
+        await h.dispose(sharedRoot !== null).catch(() => undefined);
+        if (sharedRoot) fs.rmSync(sharedRoot, { recursive: true, force: true });
+      }
+    };
+
+    for (const mode of ['steerFallbackFalse', 'steerUiDefault', 'controlInput'] as const) {
+      for (const op of [
+        'cancel',
+        'edit',
+        'merge',
+        'remove',
+        'uiMutations',
+        'hold',
+        'stopKeepTrueFast',
+        'stopKeepTrueDelayed',
+        'stopKeepFalseFast',
+        'stopKeepFalseDelayed',
+        'double',
+        'drainTurnEnd',
+        'validateThrow',
+        'validateDefer',
+      ] as const) {
+        await runSteerFirst(mode, op);
+      }
+    }
+
+    const runReverseOrder = async (kind: 'cancelFirst' | 'editFirst' | 'removeFirst' | 'stopFirst') => {
+      const sharedRoot = fs.mkdtempSync(path.join(os.tmpdir(), `orca-rev-${kind}-`));
+      const dbPath = path.join(sharedRoot, 'rev.db');
+      const settingsDir = path.join(sharedRoot, 'settings');
+      const h = createDesktopBoardApiHarness({ dbPath, settingsDir, accountScopeId: 'rev-acct' });
+      let hReopen: ReturnType<typeof createDesktopBoardApiHarness> | null = null;
+      const observedSteers: Array<{ text: string }> = [];
+      const turnSession = { id: 's-b', sessionInstanceId: 'inst-rev' };
+      const origDeps = (h.coordinator as unknown as {
+        deps: {
+          steerToAgent?: (
+            sid: string,
+            msg: unknown,
+            opts?: { beforeProviderStart?: () => Promise<void> },
+          ) => Promise<void>;
+          onSteerAccepted?: (sid: string, item: unknown) => Promise<void>;
+          getTurnSessionIdentity?: (sid: string) => unknown;
+          getTurnGeneration?: (sid: string) => number;
+          supportsSameTurnSteer?: (sid: string) => boolean;
+        };
+      }).deps;
+      origDeps.getTurnSessionIdentity = () => turnSession;
+      origDeps.getTurnGeneration = () => 1;
+      origDeps.supportsSameTurnSteer = () => true;
+      origDeps.onSteerAccepted = async (sid, item) => {
+        const acceptedItem = item as { clientId: string };
+        h.rawDb
+          .prepare(
+            `INSERT OR IGNORE INTO messages (id, client_id, session_id, role, content, created_at)
+             VALUES (?, ?, ?, 'user', ?, ?)`,
+          )
+          .run(`rev-usr-${acceptedItem.clientId}-${observedSteers.length}`, acceptedItem.clientId, sid, 'steered', Date.now());
+        await h.hub.confirmPeerMessageDelivered({ sessionId: sid, item: item as never, mode: 'steer' });
+      };
+      origDeps.steerToAgent = async (_sid, msg, opts) => {
+        if (opts?.beforeProviderStart) await opts.beforeProviderStart();
+        const text = typeof msg === 'string' ? msg : JSON.stringify(msg);
+        observedSteers.push({ text });
+      };
+
+      try {
+        seedTeam(h.rawDb, 'tm-rev', 'ld-rev', [
+          { workerId: 'wa', sessionId: 's-a', label: 'A' },
+          { workerId: 'wb', sessionId: 's-b', label: 'B' },
+        ]);
+        await h.ipc.setTeamLinks({
+          teamId: 'tm-rev',
+          actor: 'user',
+          changes: [{ memberASessionId: 's-a', memberBSessionId: 's-b', action: 'connect' }],
+        });
+        h.busySessions.add('s-b');
+        await h.coordinator.ensureQueueRestored('s-b');
+        const sent = await h.hub.sendPeerMessage({
+          senderSessionId: 's-a',
+          recipientSessionId: 's-b',
+          requestId: `rev-req-${kind}`,
+          body: 'DO_REAL_WORK',
+        });
+        expect(sent.ok).toBe(true);
+        if (!sent.ok) return;
+        const mId = sent.message.id;
+        const queued = h.coordinator.getQueueControlSnapshot('s-b').pendingQueue.find((q) => q.clientId === mId)!;
+
+        if (kind === 'cancelFirst' || kind === 'editFirst') {
+          let releaseStore!: () => void;
+          const storeGate = new Promise<void>((resolve) => {
+            releaseStore = resolve;
+          });
+          let notifyStoreEntered!: () => void;
+          const storeEntered = new Promise<void>((resolve) => {
+            notifyStoreEntered = resolve;
+          });
+          const storeObj = h.store as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+          const methodName = kind === 'cancelFirst' ? 'cancelMessage' : 'editMessage';
+          const origMethod = storeObj[methodName]!.bind(h.store);
+          storeObj[methodName] = async (...args: unknown[]) => {
+            notifyStoreEntered();
+            await storeGate;
+            return origMethod(...args);
+          };
+
+          const opPromise =
+            kind === 'cancelFirst'
+              ? h.hub.cancelPeerQueuedMessage({ callerSessionId: 's-a', targetSessionId: 's-b', messageId: mId })
+              : h.hub.editPeerQueuedMessage({
+                  callerSessionId: 's-a',
+                  targetSessionId: 's-b',
+                  messageId: mId,
+                  body: 'UPDATE',
+                });
+          await storeEntered;
+
+          const steerDirect = await h.coordinator.steer('s-b', queued, { removeFromQueue: true });
+          const steerCtrl = await h.coordinator.steerControlInputWithOutcome(
+            's-b',
+            { queuedClientId: mId },
+            { session: turnSession, turnGeneration: 1 },
+          );
+          expect(steerDirect).toBe(false);
+          expect(steerCtrl.kind).toBe('fallback');
+          expect(h.coordinator.isInFlightPeerSteer('s-b', mId)).toBe(false);
+
+          releaseStore();
+          const opRes = await opPromise;
+          expect(opRes.ok).toBe(true);
+
+          if (kind === 'cancelFirst') {
+            expect(h.coordinator.getProjection('s-b').pendingQueue).toHaveLength(0);
+            expect(observedSteers).toHaveLength(0);
+            await h.coordinator.awaitLatestSnapshotPersistence('s-b');
+            await h.dispose(true);
+
+            hReopen = createDesktopBoardApiHarness({ dbPath, settingsDir, accountScopeId: 'rev-acct' });
+            await hReopen.coordinator.ensureQueueRestored('s-b');
+            await hReopen.hub.recoverPeerCollabOnStartup();
+            hReopen.coordinator.resumeRestoredQueueForStartup('s-b');
+            await hReopen.finishTurn('s-b');
+            expect(hReopen.sentTurns.filter((t) => t.clientId === mId)).toHaveLength(0);
+            const row = hReopen.rawDb
+              .prepare('SELECT delivery_status FROM orca_team_messages WHERE id = ?')
+              .get(mId) as { delivery_status: string };
+            expect(row.delivery_status).toBe('cancelled');
+            return;
+          }
+
+          const steerAfterEdit = await h.coordinator.steer('s-b', queued, { removeFromQueue: true });
+          expect(steerAfterEdit).toBe(true);
+          expect(observedSteers).toHaveLength(1);
+          expect(observedSteers[0]!.text).toContain('UPDATE');
+          expect(observedSteers[0]!.text).not.toContain('DO_REAL_WORK');
+          const row = h.rawDb
+            .prepare('SELECT delivery_status, revision, body FROM orca_team_messages WHERE id = ?')
+            .get(mId) as { delivery_status: string; revision: number; body: string };
+          expect(row).toEqual({ delivery_status: 'accepted', revision: 2, body: 'UPDATE' });
+        } else {
+          if (kind === 'removeFirst') {
+            h.coordinator.remove('s-b', mId);
+          } else {
+            h.busySessions.delete('s-b');
+            h.coordinator.stop('s-b', { keepQueue: false });
+          }
+          const resSteer = await h.coordinator.steer('s-b', queued, { removeFromQueue: true });
+          expect(resSteer).toBe(false);
+          expect(observedSteers).toHaveLength(0);
+          expect(h.sentTurns.filter((t) => t.clientId === mId)).toHaveLength(0);
+        }
+      } finally {
+        await hReopen?.dispose(true).catch(() => undefined);
+        await h.dispose(true).catch(() => undefined);
+        fs.rmSync(sharedRoot, { recursive: true, force: true });
+      }
+    };
+
+    await runReverseOrder('cancelFirst');
+    await runReverseOrder('editFirst');
+    await runReverseOrder('removeFirst');
+    await runReverseOrder('stopFirst');
+  });
 });
