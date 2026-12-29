@@ -4566,8 +4566,8 @@
         },
         "marker": {
           "from": "Conversa original em {{source}} · {{date}}",
-          "shown": "Tudo acima vem da conversa original. As novas mensagens são gravadas nela.",
-          "unavailable": "Conectado à conversa original, mas {{source}} não forneceu o histórico, por isso as mensagens anteriores não aparecem aqui. As novas mensagens são gravadas nela."
+          "shown": "Tudo acima vem da conversa original. Novas mensagens só são salvas nela enquanto esta tarefa estiver vinculada a essa conversa.",
+          "unavailable": "Ao abrir a conversa original, {{source}} não forneceu o histórico. Novas mensagens só são salvas nela enquanto esta tarefa estiver vinculada a essa conversa."
         }
       }
     },
@@ -6851,6 +6851,7 @@
       "autoReviewBillingHint": "A Revisão automática do app usa seus modelos de revisão integrados antes dos modelos auxiliares: primeiro o modelo pago de revisão da Cindy AI e, depois, os modelos integrados de revisão por assinatura do OpenAI disponíveis. Portanto, trocar apenas o modelo auxiliar não impede que as revisões usem o saldo da sua Cindy AI. Uma cadeia auxiliar personalizada só é tentada depois que esses candidatos integrados ficam indisponíveis. A revisão nativa própria de um mecanismo é separada desta Revisão automática do app.",
       "autoReviewDisableCindyHint": "Para não usar a Cindy AI de forma alguma, desative o provedor Cindy AI em Provedores de modelos e, em Personalizado, escolha modelos de outros provedores. Desativar um provedor é global: os modelos desse provedor ficam indisponíveis em todos os lugares, não apenas para revisão ou recursos auxiliares, e as recomendações automáticas não ficarão disponíveis. Mesmo assim, os modelos de revisão por assinatura do OpenAI disponíveis ainda são tentados antes do seu fallback personalizado.",
       "compatibilityHint": "Apenas modelos de texto compatíveis são listados. Fontes exclusivas de imagens e protocolos não compatíveis, incluindo o nativo do Google, são omitidos. Para texto do Gemini, adicione uma conexão Google Gemini API com OpenAI Chat.",
+      "remoteModelsHint": "Você também pode escolher modelos compartilhados com você e modelos dos seus outros computadores. O conteúdo das tarefas auxiliares é enviado ao computador que fornece o modelo, que precisa estar online e com uma versão do Cindy compatível. A Revisão automática e o refinamento de voz não usam esses modelos.",
       "claudeSubscriptionHint": "As assinaturas do Claude funcionam com o mecanismo Claude Code integrado. Para usar um modelo Claude aqui, escolha um provedor compatível configurado com uma chave de API. O uso da API é cobrado separadamente da assinatura.",
       "signInHint": "Entre na Cindy para usar as recomendações automáticas. Sem fazer login, escolha um modelo configurado de outro provedor em Personalizado.",
       "chooseAgent": "Escolher um Agent",
@@ -11178,7 +11179,7 @@
         "cindyEmbedText": "Pode enviar texto para ser convertido em vetores (para busca semântica)",
         "cindyModelsDecisions": "Pode usar modelos de decisão (consome sua cota de modelos)",
         "cindyModelsRerank": "Pode usar modelos de reordenação (consome sua cota de modelos)",
-        "cindyModelsMediaRequest": "Pode gerar imagens e vídeos, sintetizar voz e transcrever áudio com Cindy AI (consome sua cota de modelos)",
+        "cindyModelsMediaRequest": "Pode gerar e editar imagens, gerar vídeos, sintetizar voz e transcrever áudio com Cindy AI (consome sua cota de modelos)",
         "cindyEmbedTextDetail": "O texto é enviado ao modelo de embeddings do sistema e convertido em números, com até {{max}} itens por chamada. Pode haver cobrança pelo uso do modelo. Os vetores vão apenas para o plugin — nada é gravado na sua biblioteca.",
         "cindySearchWeb": "Pode pesquisar na web pública com Cindy AI",
         "cindySearchWebDetail": "As solicitações de pesquisa acessam a web pública e podem consumir a cota do Cindy AI.",
@@ -19636,6 +19637,7 @@
         "effortEndSmart": "Mais inteligente",
         "railSameEngine": "Somente {{agent}}",
         "crossEngineWarning": "O mecanismo muda na próxima mensagem e dá continuidade à conversa. As partes anteriores podem ser condensadas.",
+        "windowUnverified": "Janela de contexto não verificada",
         "favoritesSyncFailed": "Não foi possível sincronizar os favoritos. Abra o seletor novamente para tentar outra vez; o computador remoto pode precisar de uma atualização.",
         "favoritesSyncFailedUnreachable": "Os favoritos ainda não foram sincronizados: aquele computador está inacessível. Reabra o seletor quando a conexão voltar.",
         "railRemoteProviderGroup": "{{provider}} · {{device}} · {{group}}",
@@ -21009,6 +21011,7 @@
       "acpSpeedUnavailable": "O mecanismo do plugin não consegue executar este modelo na velocidade selecionada. Escolha outra velocidade e tente novamente.",
       "targetModelWindowUnverified": "Não foi possível verificar a janela de contexto do modelo de destino. Escolha o modelo anterior ou um com janela de contexto verificada e tente enviar novamente.",
       "remoteModelCatalogStale": "O catálogo remoto de modelos está desatualizado. Escolha o modelo anterior ou aguarde a atualização do catálogo e tente enviar novamente.",
+      "remoteModelVersions": "O computador da tarefa usa o Cindy {{host}} e o que fornece o modelo usa o Cindy {{supplier}}.",
       "remoteModelCatalogUnchecked": "Não foi possível consultar o catálogo remoto de modelos. Escolha o modelo anterior ou um com janela de contexto verificada e tente enviar novamente.",
       "piModelUnavailable": "O modelo selecionado não está no catálogo de modelos do Pi no momento. Escolha outro modelo e tente novamente.",
       "modelToolsUnsupported": "Este modelo não oferece suporte a chamadas de ferramentas. Mude para um modelo compatível e tente de novo.",
@@ -21867,6 +21870,7 @@
       },
       "contextRebuild": {
         "labelOverflow": "Contexto reorganizado, continuando",
+        "labelNewSession": "Contexto reorganizado. A conversa continua em uma nova sessão do mecanismo",
         "labelTimeout": "O último turno não teve resposta; contexto reorganizado para continuar",
         "labelStrip": "Imagens anteriores reorganizadas",
         "toggleHint": "Ver contexto de transferência",
@@ -23084,6 +23088,7 @@
         "automations": "Tarefas automatizadas",
         "taskCreated": "Tarefas criadas por outras tarefas",
         "teammates": "Tarefas de amigos",
+        "groupChat": "Tarefas de chats em grupo",
         "im": "Tarefas de IM",
         "emptyProjects": "Projetos vazios"
       },
