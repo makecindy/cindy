@@ -12,11 +12,13 @@ export type UpdateStatusValue = UpdateStatusPayload['status'];
 export function resolveLocalDbFatalView(
   status: UpdateStatusValue | undefined,
   code?: string,
+  hasPendingRecovery = false,
 ): LocalDbFatalView {
   if (code === 'DB_RUNTIME_CORRUPT') return 'runtime-corrupt';
   if (code === 'DB_SCHEMA_LOCKED') return 'retry-local-db';
   if (code === 'DB_CORRUPT_NO_BACKUP') return 'corrupt';
   if (code === 'DB_INIT_FAILED') return 'init-failed';
+  if (hasPendingRecovery) return 'runtime-corrupt';
   switch (status) {
     case 'ready':
       return 'install-update';

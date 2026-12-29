@@ -6,7 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { sniffMediaMime } from '../cindy-media/sniffMediaMime.js';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { botGroupAttachmentsPath } from './botGroupWorkDir.js';
-import { safeAttachmentFileName } from './chatAttachmentName.js';
+import { foregroundAttachmentName, safeAttachmentFileName } from './chatAttachmentName.js';
 import type { BotGroupAttachment } from '../../shared/botGroupChat.js';
 import type { ChatApi, ChatContentBlock } from './chatServerMigration.js';
 
@@ -14,12 +14,13 @@ export type ChatUploadAttachment = BotGroupAttachment & {
   sourceOffset?: number;
   sourcePaths?: string[];
   sourceUrl?: string;
+  inlineRefKeys?: string[];
   readBytes?: () => Promise<Buffer>;
   assertCurrent?: () => void;
   omitIfUnavailable?: boolean;
 };
 
-const MAX_SIZE = 100 * 1024 * 1024;
+export const CHAT_MEDIA_MAX_BYTES = 100 * 1024 * 1024;
 const UPLOAD_CONCURRENCY = 3;
 const COMPANION_BLOB_MAX_BYTES = 100 * 1024 * 1024;
 const MAX_PERMANENT_FAILURES = 500;
@@ -101,7 +102,7 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
         return Buffer.concat(chunks);
       },
     },
-    async upload(roomId: string, source: string, attachments: ChatUploadAttachment[], actorId: string, assertCurrent?: () => void | Promise<void>, onFileOmitted?: () => void): Promise<ChatContentBlock[]> {
+    async upload(roomId: string, source: string, attachments: ChatUploadAttachment[], actorId: string, assertCurrent?: () => void | Promise<void>, onFileOmitted?: () => void, onUploaded?: (attachment: ChatUploadAttachment, block: ChatContentBlock) => void): Promise<ChatContentBlock[]> {
       const assertCacheCurrent = ports.captureCacheValidity();
       const checkUpload = async () => { check(); await assertCurrent?.(); check(); };
       const results: Array<PromiseSettledResult<ChatContentBlock | null>> = new Array(attachments.length);
@@ -125,7 +126,15 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
         }
         throw failed.reason;
       }
-      return results.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value] : []);
+      const blocks: ChatContentBlock[] = [];
+      for (let index = 0; index < results.length; index += 1) {
+        const result = results[index]!;
+        if (result.status === 'fulfilled' && result.value) {
+          onUploaded?.(attachments[index]!, result.value);
+          blocks.push(result.value);
+        }
+      }
+      return blocks;
 
       async function uploadOne(attachment: ChatUploadAttachment): Promise<ChatContentBlock | null> {
         let stage = 'read';
@@ -133,15 +142,15 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
         const checkFile = async () => { await checkUpload(); attachment.assertCurrent?.(); };
         try {
           await checkFile();
-          if (attachment.size > MAX_SIZE) throw new Error('ATTACHMENT_TOO_LARGE');
+          if (attachment.size > CHAT_MEDIA_MAX_BYTES) throw new Error('ATTACHMENT_TOO_LARGE');
           if (attachment.path && !attachment.readBytes) {
             const stat = await fs.stat(attachment.path); await checkFile();
-            if (!stat.isFile() || stat.size > MAX_SIZE) throw new Error('ATTACHMENT_TOO_LARGE');
+            if (!stat.isFile() || stat.size > CHAT_MEDIA_MAX_BYTES) throw new Error('ATTACHMENT_TOO_LARGE');
           }
           const bytes = attachment.readBytes ? await attachment.readBytes() : attachment.url?.startsWith('cindy-media://') ? (await ports.readMedia(attachment.url)).buffer
             : attachment.path ? await fs.readFile(attachment.path) : null;
           await checkFile();
-          if (!bytes || !bytes.length || bytes.length > MAX_SIZE) throw new Error('ATTACHMENT_UNAVAILABLE');
+          if (!bytes || !bytes.length || bytes.length > CHAT_MEDIA_MAX_BYTES) throw new Error('ATTACHMENT_UNAVAILABLE');
           const key = createHash('sha256').update(source).update(attachment.id).update(bytes).digest('hex');
           const isReplyMp4 = attachment.sourceUrl && attachment.readBytes
             && path.extname(attachment.name).toLowerCase() === '.mp4' && sniffMediaMime(bytes) === 'video/mp4';
@@ -262,7 +271,7 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
       const load = async (): Promise<BotGroupAttachment> => {
         stage = 'size';
         const size = Number(media.size);
-        if (!Number.isSafeInteger(size) || size <= 0 || size > MAX_SIZE) {
+        if (!Number.isSafeInteger(size) || size <= 0 || size > CHAT_MEDIA_MAX_BYTES) {
           throw Object.assign(new Error('INVALID_MEDIA_SIZE'), { permanent: true });
         }
         if (foreground) {
@@ -313,7 +322,7 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
           const verified = isImage && sniffMediaMime(buffer, media.type);
           if (isImage && (typeof verified !== 'string' || !verified.startsWith('image/'))) throw new Error('INVALID_MEDIA_IMAGE');
           const mimeType = verified || mediaType || 'application/octet-stream';
-          const name = safeAttachmentFileName(media.name);
+          const name = foregroundAttachmentName(media.name);
           return ports.persistForegroundFile(roomId, mediaId, name, mimeType, buffer, checkDownload);
         }
         if (isImage) {

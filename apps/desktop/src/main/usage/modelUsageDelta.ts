@@ -26,6 +26,13 @@ function num(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0;
 }
 
+export function modelUsageTokenCount(delta: Pick<ModelUsageDeltaEntry,
+  'inputTokensDelta' | 'outputTokensDelta' | 'cacheReadTokensDelta' | 'cacheCreateTokensDelta'
+>): number {
+  return Math.round(num(delta.inputTokensDelta) + num(delta.outputTokensDelta) +
+    num(delta.cacheReadTokensDelta) + num(delta.cacheCreateTokensDelta));
+}
+
 function sanitize(raw: unknown): ModelUsageCumulative {
   const r = (raw ?? {}) as Record<string, unknown>;
   return {

@@ -8,12 +8,13 @@ import { isRestorableQueuedMessage } from '../localDb/agentInputQueueSnapshots.j
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { readSavedChildTaskFailureKind, type ChildTaskTerminalFailureKind } from './childTaskFailureReceiptCore.js';
 
-export const NETWORK_RECOVERY_WAITS_FILENAME = 'network-recovery-waits.json';
+export { NETWORK_RECOVERY_WAITS_FILENAME } from './recoveryWaitFiles.js';
 
 export interface NetworkRecoverySnapshot {
   kind: 'active-turn' | 'queue-head';
   item: AgentInputQueuedMessage;
   error: string;
+  undispatchedQueueHead?: true;
   childTaskFailureKind?: ChildTaskTerminalFailureKind | null;
   errorReason?: string;
   sleepHeld?: boolean;
@@ -120,7 +121,7 @@ export function createNetworkRecoveryStore(options: {
           ) {
             continue;
           }
-          const { batch: rawBatch, childTaskFailureKind: rawFailureKind, ...wait } = v;
+          const { batch: rawBatch, childTaskFailureKind: rawFailureKind, undispatchedQueueHead, ...wait } = v;
           const batch = v.kind === 'active-turn' ? readRecoveryBatch(rawBatch) : undefined;
           const childTaskFailureKind = readSavedChildTaskFailureKind(rawFailureKind);
           Object.defineProperty(waits, sid, {
@@ -129,6 +130,8 @@ export function createNetworkRecoveryStore(options: {
             writable: true,
             value: {
               ...wait,
+              ...(undispatchedQueueHead === true && v.kind === 'queue-head' && v.startupInterruptedAt === undefined
+                ? { undispatchedQueueHead: true } : {}),
               item: sanitizeQueuedMessageForPersistence(v.item),
               ...(batch ? { batch } : {}),
               ...(childTaskFailureKind !== undefined ? { childTaskFailureKind } : {}),
@@ -172,6 +175,31 @@ export function createNetworkRecoveryStore(options: {
         }),
       );
       return saved;
+    },
+    async saveUnless(
+      value: SavedNetworkRecoveryWait,
+      keepStored: (stored: SavedNetworkRecoveryWait) => boolean,
+      isCurrent = () => true,
+    ): Promise<'saved' | 'kept' | 'skipped'> {
+      let outcome: 'saved' | 'kept' | 'skipped' = 'skipped';
+      await track(
+        file.updateAtomic((current) => {
+          if (!isCurrent()) return null;
+          const stored = current.value.waits[value.sessionId];
+          if (stored && keepStored(stored)) {
+            outcome = 'kept';
+            return null;
+          }
+          outcome = 'saved';
+          return {
+            waits: {
+              ...current.value.waits,
+              [value.sessionId]: { ...value, item: sanitizeQueuedMessageForPersistence(value.item) },
+            },
+          };
+        }, { assertWritable: () => { if (!isCurrent()) throw new Error('network-recovery save is no longer current'); } }),
+      );
+      return outcome;
     },
     async take(sessionId: string, id: string, assertWritable?: () => void, stoppedAt?: number): Promise<boolean> {
       let taken = false;

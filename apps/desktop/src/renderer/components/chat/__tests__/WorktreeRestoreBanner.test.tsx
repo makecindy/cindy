@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { toast } from '@/lib/toast';
 import { worktreeRestoreRecheckKey } from '@cindy/maker-shared/agent-input-projection';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 
 const mocks = vi.hoisted(() => ({
   addSessionAttention: vi.fn(),
@@ -87,6 +88,18 @@ describe('WorktreeRestoreBanner', () => {
     expect(mocks.restoreStatus).not.toHaveBeenCalled();
   });
 
+  it('never checks a shared-task host or this computer for the guest\'s worktree', async () => {
+    const invoke = vi.fn().mockResolvedValue(RECYCLED);
+    Object.assign(window.electronAPI, { deviceLink: { invoke } });
+    const peer = sharedTaskHostPeer('shared-task', 'host-device');
+    const view = render(banner('s1', peer, false));
+    view.rerender(banner('s1', peer, true, 'workdir-failure'));
+    await act(async () => {});
+    expect(screen.queryByTestId('worktree-restore-banner')).toBeNull();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(mocks.restoreStatus).not.toHaveBeenCalled();
+  });
+
   it('delivers reversed restore replies to their original task banners', async () => {
     const first = Promise.withResolvers<{ ok: false; reason: string }>();
     const second = Promise.withResolvers<{ ok: true }>();
@@ -107,14 +120,18 @@ describe('WorktreeRestoreBanner', () => {
     expect(mocks.restoreForSession.mock.calls).toEqual([['first'], ['second']]);
   });
 
-  it('reports the Host reference check after Electron serializes the IPC error', async () => {
+  it.each([
+    ['WORKTREE_REFERENCES_UNVERIFIED', 'referencesUnverified'],
+    ['WORKTREE_IN_USE', 'inUse'],
+    ['WORKTREE_STATE_CHANGED', 'stateChanged'],
+  ])('reports the Host refusal %s after Electron serializes the IPC error', async (code, failureKey) => {
     mocks.restoreForSession.mockRejectedValueOnce(new Error(
-      "Error invoking remote method 'worktree:restore-for-session': Error: [WORKTREE_REFERENCES_UNVERIFIED] Could not verify worktree references",
+      `Error invoking remote method 'worktree:restore-for-session': Error: [${code}] Host refused the restore`,
     ));
     mountBanner();
     fireEvent.click(await screen.findByText('chat.worktreeRestoreBanner.restoreAction'));
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
-      'chat.worktreeRestoreBanner.failed|chat.worktreeRestoreBanner.failures.referencesUnverified',
+      `chat.worktreeRestoreBanner.failed|chat.worktreeRestoreBanner.failures.${failureKey}`,
     ));
     expect(screen.getByText('chat.worktreeRestoreBanner.restoreAction')).toBeTruthy();
   });
@@ -302,5 +319,31 @@ describe('WorktreeRestoreBanner', () => {
     view.unmount();
     mountBanner();
     expect(await screen.findByTestId('worktree-restore-banner')).toBeTruthy();
+  });
+
+  it('cancels deferred status check on rapid session switch and falls back when rAF is paused in background windows', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal('requestAnimationFrame', vi.fn(() => 99));
+      vi.stubGlobal('cancelAnimationFrame', vi.fn());
+
+      const view = render(banner('rapid-s1'));
+      expect(mocks.restoreStatus).not.toHaveBeenCalled();
+
+      view.rerender(banner('rapid-s2'));
+      expect(mocks.restoreStatus).not.toHaveBeenCalled();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(32);
+      });
+      expect(mocks.restoreStatus).toHaveBeenCalledTimes(1);
+      expect(mocks.restoreStatus).toHaveBeenCalledWith('rapid-s2');
+      expect(screen.getByTestId('worktree-restore-banner')).toBeTruthy();
+      expect(mocks.addSessionAttention).toHaveBeenCalledWith('rapid-s2', 'error');
+      view.unmount();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
   });
 });

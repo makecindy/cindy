@@ -78,23 +78,28 @@ export async function stopManagedBrowserForProfile(
   profile: string,
 ): Promise<void> {
   const status = await runtime.call({ action: 'status', profile });
-  const stop = status.ok && managedBrowserNeedsStop(status.data) === true
+  const stop = managedBrowserNeedsStopFromStatus(status)
     ? await runtime.call({ action: 'stop', profile })
     : null;
   assertManagedBrowserStopped({ status, stop });
+}
+
+export function managedBrowserNeedsStopFromStatus(status: BrowserControlResult): boolean {
+  const needsStop = managedBrowserNeedsStop(status.data);
+  if (!status.ok || needsStop === null) {
+    throw new RealProfileError(
+      'BROWSER_STATUS_UNAVAILABLE',
+      'Could not read the agent browser status.',
+    );
+  }
+  return needsStop;
 }
 
 export function assertManagedBrowserStopped(options: {
   status: BrowserControlResult;
   stop: BrowserControlResult | null;
 }): void {
-  const needsStop = managedBrowserNeedsStop(options.status.data);
-  if (!options.status.ok || needsStop === null) {
-    throw new RealProfileError(
-      'STOP_FAILED',
-      'Could not verify that the agent browser has stopped.',
-    );
-  }
+  const needsStop = managedBrowserNeedsStopFromStatus(options.status);
   if (!needsStop) return;
   if (!options.stop?.ok || !isStoppedFlag(options.stop.data)) {
     throw new RealProfileError(

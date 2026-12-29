@@ -13,11 +13,24 @@ import { useTranslation } from 'react-i18next';
 import { Plus, RefreshCw, Trash2 } from 'lucide-react-native';
 import { isSharedTaskPeer, type DeviceView } from '@cindy/device-link';
 import { useAuth } from '@/auth/AuthContext';
+import {
+  getMobileAuthOwner,
+  isMobileAuthOwnerCurrent,
+  subscribeMobileAuthOwner,
+  type MobileAuthOwnerGeneration,
+} from '@/auth/authOwnerGeneration';
 import { Text, TextInput } from '@/components/AppText';
 import { ErrorNotice } from '@/components/ErrorNotice';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { getCachedDeviceDirectory } from '@/device-link/deviceDirectoryCache';
 import { isMobilePlatform } from '@/device-link/devices';
+import {
+  getActiveSelfHostedRelay,
+  getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
+} from '@/device-link/selfHostedRelayRouting';
+import { coldStartRelayKey } from '@/session/mobileColdStartCache';
 import {
   inferMcpDefaultsFromUrl,
   isValidMcpHeaderName,
@@ -47,6 +60,112 @@ function isDesktopCandidate(device: DeviceView): boolean {
   if (device.deviceId.startsWith('cloud-device-')) return false;
   return !isMobilePlatform(device.platform);
 }
+
+const MAX_MCP_CACHE_DEVICES = 32;
+
+interface McpCacheScope {
+  owner: MobileAuthOwnerGeneration;
+  relayKey: string;
+  relayGeneration: number;
+}
+
+const mcpSnapshotCache = new Map<string, RemoteMcpDeviceSnapshot>();
+
+export function clearMcpSettingsCache(): void {
+  mcpSnapshotCache.clear();
+}
+
+function captureMcpCacheScope(): McpCacheScope | null {
+  const owner = getMobileAuthOwner();
+  if (owner.switching || !owner.accountKey.trim()) return null;
+  return {
+    owner,
+    relayKey: coldStartRelayKey(getActiveSelfHostedRelay()),
+    relayGeneration: getSelfHostedRelayRouteGeneration(),
+  };
+}
+
+function isMcpCacheScopeCurrent(scope: McpCacheScope | null): scope is McpCacheScope {
+  if (!scope) return false;
+  return (
+    isMobileAuthOwnerCurrent(scope.owner)
+    && coldStartRelayKey(getActiveSelfHostedRelay()) === scope.relayKey
+    && getSelfHostedRelayRouteGeneration() === scope.relayGeneration
+  );
+}
+
+function mcpCacheKey(scope: McpCacheScope, accountGeneration: number, deviceId: string): string {
+  return JSON.stringify([
+    scope.owner.accountKey,
+    scope.owner.generation,
+    scope.relayKey,
+    scope.relayGeneration,
+    accountGeneration,
+    deviceId,
+  ]);
+}
+
+function sanitizeMcpSnapshotForCache(snap: RemoteMcpDeviceSnapshot): RemoteMcpDeviceSnapshot {
+  return {
+    status: snap.status,
+    ...(snap.runtimeKind ? { runtimeKind: snap.runtimeKind } : {}),
+    ...(snap.errorCode ? { errorCode: snap.errorCode } : {}),
+    servers: snap.servers.map((server) => ({
+      itemId: server.itemId,
+      serverId: server.serverId,
+      name: server.name,
+      url: server.url,
+      transport: server.transport,
+      hasToken: server.hasToken,
+      headerNames: [...server.headerNames],
+      actions: {},
+    })),
+  };
+}
+
+function readCachedMcpSnapshots(
+  accountGeneration: number,
+  devices: readonly DeviceView[],
+): Record<string, RemoteMcpDeviceSnapshot> {
+  const scope = captureMcpCacheScope();
+  if (!scope) return {};
+  const out: Record<string, RemoteMcpDeviceSnapshot> = {};
+  for (const device of devices) {
+    const key = mcpCacheKey(scope, accountGeneration, device.deviceId);
+    const cached = mcpSnapshotCache.get(key);
+    if (cached) {
+      mcpSnapshotCache.delete(key);
+      mcpSnapshotCache.set(key, cached);
+      out[device.deviceId] = cached;
+    }
+  }
+  return out;
+}
+
+function writeCachedMcpSnapshot(
+  scope: McpCacheScope | null,
+  accountGeneration: number,
+  deviceId: string,
+  snap: RemoteMcpDeviceSnapshot,
+): void {
+  if (!isMcpCacheScopeCurrent(scope) || !deviceId) return;
+  const key = mcpCacheKey(scope, accountGeneration, deviceId);
+  mcpSnapshotCache.delete(key);
+  mcpSnapshotCache.set(key, sanitizeMcpSnapshotForCache(snap));
+  while (mcpSnapshotCache.size > MAX_MCP_CACHE_DEVICES) {
+    const oldest = mcpSnapshotCache.keys().next().value;
+    if (oldest === undefined) return;
+    mcpSnapshotCache.delete(oldest);
+  }
+}
+
+subscribeMobileAuthOwner(() => {
+  clearMcpSettingsCache();
+});
+
+subscribeSelfHostedRelayRoute(() => {
+  clearMcpSettingsCache();
+});
 
 function outcomeMessage(
   reason: RemoteMcpOperationFailureReason,
@@ -95,10 +214,20 @@ export default function McpSettingsScreen() {
   const auth = useAuth();
   const { invoke, readDeviceList, status: linkStatus, presenceVersion } = useDeviceLink();
 
-  const [devices, setDevices] = useState<DeviceView[]>([]);
-  const [devicesLoading, setDevicesLoading] = useState(true);
+  const initialCachedDevices = useMemo(() => {
+    const cached = getCachedDeviceDirectory();
+    if (!cached) return [] as DeviceView[];
+    return cached
+      .filter(isDesktopCandidate)
+      .filter((device) => !focusedDeviceId || device.deviceId === focusedDeviceId)
+      .sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
+  }, [focusedDeviceId]);
+  const [devices, setDevices] = useState<DeviceView[]>(() => initialCachedDevices);
+  const [devicesLoading, setDevicesLoading] = useState(() => initialCachedDevices.length === 0);
   const [devicesError, setDevicesError] = useState<string | null>(null);
-  const [snapshots, setSnapshots] = useState<Record<string, RemoteMcpDeviceSnapshot>>({});
+  const [snapshots, setSnapshots] = useState<Record<string, RemoteMcpDeviceSnapshot>>(() =>
+    readCachedMcpSnapshots(auth.accountGeneration, initialCachedDevices),
+  );
   const [loadingByDevice, setLoadingByDevice] = useState<Record<string, boolean>>({});
   const [editor, setEditor] = useState<RemoteMcpEditorTarget | null>(null);
   const [urlInput, setUrlInput] = useState('');
@@ -118,6 +247,8 @@ export default function McpSettingsScreen() {
   const accountGenerationRef = useRef(auth.accountGeneration);
   const editorRef = useRef<RemoteMcpEditorTarget | null>(null);
   editorRef.current = editor;
+  const devicesRef = useRef<DeviceView[]>(devices);
+  devicesRef.current = devices;
   const snapshotsRef = useRef<Record<string, RemoteMcpDeviceSnapshot>>({});
   snapshotsRef.current = snapshots;
   const editDraftRef = useRef<RemoteMcpEditDraft>({ name: '', url: '', transport: 'http' });
@@ -151,6 +282,8 @@ export default function McpSettingsScreen() {
     deviceId: string,
     gen: number,
   ): Promise<RemoteMcpDeviceSnapshot | null> => {
+    const cacheScope = captureMcpCacheScope();
+    const accountGenAtStart = auth.accountGeneration;
     const scopeGuard = () => {
       if (!mountedRef.current || generationRef.current !== gen) {
         throw new Error('CLOUD_SETTINGS_SCOPE_CHANGED');
@@ -160,6 +293,7 @@ export default function McpSettingsScreen() {
     try {
       const snap = await listRemoteMcpForDevice(invoke, deviceId, { preSend: scopeGuard });
       if (!mountedRef.current || generationRef.current !== gen) return null;
+      writeCachedMcpSnapshot(cacheScope, accountGenAtStart, deviceId, snap);
       setSnapshots((prev) => ({ ...prev, [deviceId]: snap }));
       return snap;
     } finally {
@@ -167,11 +301,11 @@ export default function McpSettingsScreen() {
         setLoadingByDevice((prev) => ({ ...prev, [deviceId]: false }));
       }
     }
-  }, [invoke]);
+  }, [auth.accountGeneration, invoke]);
 
   const loadAll = useCallback(async (fresh = false) => {
     const gen = ++generationRef.current;
-    setDevicesLoading(true);
+    if (devicesRef.current.length === 0) setDevicesLoading(true);
     setDevicesError(null);
     try {
       const res = await readDeviceList({ fresh });
@@ -181,6 +315,11 @@ export default function McpSettingsScreen() {
         .filter((device) => !focusedDeviceId || device.deviceId === focusedDeviceId)
         .sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
       setDevices(candidates);
+      setSnapshots((prev) => {
+        const cached = readCachedMcpSnapshots(auth.accountGeneration, candidates);
+        if (Object.keys(cached).length === 0) return prev;
+        return { ...cached, ...prev };
+      });
       setDevicesLoading(false);
       const online = candidates.filter((device) => device.online && device.remoteControlEnabled !== false);
       await Promise.all(online.map((device) => loadDeviceSnapshot(device.deviceId, gen)));
@@ -189,7 +328,7 @@ export default function McpSettingsScreen() {
       setDevicesError(t('settings.mcp.errors.loadDevicesFailed'));
       setDevicesLoading(false);
     }
-  }, [focusedDeviceId, loadDeviceSnapshot, readDeviceList, t]);
+  }, [auth.accountGeneration, focusedDeviceId, loadDeviceSnapshot, readDeviceList, t]);
 
   useEffect(() => {
     const accountChanged = accountGenerationRef.current !== auth.accountGeneration;
@@ -665,6 +804,7 @@ export default function McpSettingsScreen() {
             <Text style={styles.sheetSubtitle} numberOfLines={2}>
               {`${editor.server.transport.toUpperCase()}${editor.server.url ? ` · ${editor.server.url}` : ''}`}
             </Text>
+            {editor.server.description && <Text style={styles.sheetSubtitle}>{editor.server.description}</Text>}
             {editorError ? (
               <ErrorNotice accessibilityRole="alert" message={editorError} style={styles.sheetError} />
             ) : null}

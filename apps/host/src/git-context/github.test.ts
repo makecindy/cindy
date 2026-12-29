@@ -40,6 +40,7 @@ import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { createSkillhubHostIpcRoute } from '../skills/skillhub-ipc-route.js';
 import { createHostServerApi } from '../server-api.js';
 import { createHostServer } from '../server.mjs';
+import { HostIpcOwnerScopeChangedError } from '../typed-error.mjs';
 import { createHostGithubService, type GithubHostDeps } from './github.js';
 import { createHostPullRequestReader } from './github-pr-read.js';
 
@@ -862,6 +863,42 @@ test('PR reads and item identification stay available under hold', deadline, asy
   assert.deepEqual(paths, ['/graphql', '/repos/fixture/demo/issues/1']);
 });
 
+test('a followed pull request keeps its dates, reports each status it reads, and stops reporting under hold', deadline, async t => {
+  let fetched = 0, invalidated = 0;
+  const observed: Array<[number, string | undefined]> = [];
+  const host = await fixture(t, { github: {
+    pullRequestObserved: (query, result) => { observed.push([query.prNumber, result.ok ? String(result.metadata?.merged_at) : undefined]); },
+    pullRequestsInvalidated: () => { invalidated++; },
+    readGhToken: async () => ({ ok: true, token: 'fixture-gh-token' }),
+    outbound: {
+      ...emptyInstallations,
+      async outboundFetch() {
+        fetched++;
+        return Response.json({ data: { repository: { pullRequest: {
+          state: 'MERGED', title: 'Fixture PR', headRefName: 'feature', headRefOid: 'fixture-head', mergedAt: '2026-12-01T00:00:00Z',
+        } } } });
+      },
+    },
+  } });
+  const { pulls } = host.github, query = { owner: 'fixture', repo: 'demo', prNumber: 1 };
+  const ctx = (owner = ownerA) => ({ owner, signal: AbortSignal.timeout(5_000) });
+  assert.deepEqual(await pulls.followed(ctx(), [query], { cached: true }), [undefined]);
+  const [status] = await pulls.followed(ctx(), [query], { refresh: true });
+  assert.ok(status!.ok);
+  assert.equal(status.metadata?.merged_at, '2026-12-01T00:00:00Z');
+  assert.deepEqual(observed, [[1, '2026-12-01T00:00:00Z']]);
+  const [cached] = await pulls.followed(ctx(), [query], { cached: true });
+  assert.ok(cached?.ok);
+  assert.equal(fetched, 1);
+  await assert.rejects(pulls.followed(ctx(ownerB), [query], { refresh: true }));
+  host.enterHold();
+  pulls.invalidateStatuses();
+  assert.equal(invalidated, 1);
+  await pulls.followed(ctx(), [query], { refresh: true });
+  assert.equal(fetched, 2);
+  assert.equal(observed.length, 1);
+});
+
 test('MR status reads the configured GitLab host without forwarding GitHub credentials', deadline, async t => {
   const paths: string[] = [];
   const host = await fixture(t, { github: {
@@ -872,7 +909,8 @@ test('MR status reads the configured GitLab host without forwarding GitHub crede
         check?.();
         const url = new URL(String(input));
         assert.equal(url.origin, 'https://git.fixture.invalid');
-        assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer fixture-glab-token');
+        assert.equal(new Headers(init?.headers).get('Authorization'), null);
+        assert.equal(new Headers(init?.headers).get('PRIVATE-TOKEN'), 'fixture-glab-token');
         assert.equal(init?.redirect, 'manual');
         paths.push(url.pathname);
         if (url.pathname === '/api/graphql') return Response.json({ data: {} });
@@ -1358,7 +1396,7 @@ test('held MR reads preserve the plugin registry and reject a retired connection
       captureGitlabCredentialReader: runtime.captureGitlabCredentialReader,
       outbound: { ...emptyInstallations, async outboundFetch(url, init, gate) {
         gate?.();
-        tokens.push(new Headers(init?.headers).get('authorization')!);
+        tokens.push(new Headers(init?.headers).get('PRIVATE-TOKEN')!);
         const pathname = new URL(String(url)).pathname;
         return Response.json(pathname === '/api/graphql' ? { data: {} }
           : { iid: Number(pathname.split('/').at(-1)), title: 'Fixture MR', state: 'opened', source_branch: 'topic' });
@@ -1414,7 +1452,7 @@ test('held MR reads preserve the plugin registry and reject a retired connection
   assert.equal((await read()).status, 409);
   beforeReply = async () => {};
   assert.equal((await read()).result[0].ok, true);
-  assert.deepEqual(tokens.slice(-2), ['Bearer fixture-replaced', 'Bearer fixture-replaced']);
+  assert.deepEqual(tokens.slice(-2), ['fixture-replaced', 'fixture-replaced']);
   beforeReply = async () => { await fs.writeFile(path.join(ghost.dir, '.disabled'), ''); };
   assert.equal((await read()).status, 409);
 });
@@ -1448,6 +1486,7 @@ test('GitLab reads fall back to glab when the optional plugin credential source 
           readToken: async () => ({ ok: false, reason: 'gh-not-logged-in' }),
           fetchGithub: async () => assert.fail('unexpected GitHub fetch'),
           fetchGitlab: () => async (url, init) => {
+            assert.equal(new Headers(init?.headers).get('PRIVATE-TOKEN'), null);
             authHeaders.push(new Headers(init?.headers).get('authorization'));
             const pathname = new URL(String(url)).pathname;
             return Response.json(pathname === '/api/graphql' ? { data: {} }
@@ -1477,8 +1516,8 @@ test('GitLab 401 backs off unchanged plugin token and recovers immediately on ro
         async outboundFetch(url, init, gate) {
           gate?.();
           upstreamCalls++;
-          const auth = new Headers(init?.headers).get('authorization');
-          if (auth !== `Bearer ${acceptedToken}`) {
+          const auth = new Headers(init?.headers).get('PRIVATE-TOKEN');
+          if (auth !== acceptedToken) {
             return new Response('Unauthorized', { status: 401 });
           }
           const pathname = new URL(String(url)).pathname;
@@ -1626,4 +1665,95 @@ test('PR status changes emit deduplicated statusChanged pushes and stay silent w
   assert.equal(afterHold.result[0].status, 'merged');
   assert.equal(pushed.length, 2);
   assert.equal((pushed[1].status as { status: string }).status, 'merged');
+});
+
+test('readLocalToken allows anonymous and gh-only reads without account sign-in, enforces owner/abort/hold fences, never reads App or plugin credentials, and keeps other GitHub endpoints signed-in only', async t => {
+  let activeOwner: { dataOwnerId: string | null; ownerGeneration: number } = { dataOwnerId: null, ownerGeneration: 1 };
+  let held = false;
+  let holdGen = 0;
+  let credentialCalls = 0;
+  let readGhImpl: () => Promise<{ ok: true; token: string } | { ok: false; reason: 'gh-missing' }> =
+    async () => ({ ok: false, reason: 'gh-missing' });
+
+  const host = await fixture(t, {
+    github: {
+      owner: () => activeOwner,
+      held: () => held,
+      profileHoldGeneration: () => holdGen,
+      assertWritable: () => {
+        if (held) throw new Error('Profile held');
+      },
+      credentials: async () => {
+        credentialCalls++;
+        throw new Error('App and plugin credentials must not be read without cloud sign-in');
+      },
+      readGhToken: () => readGhImpl(),
+    },
+  });
+
+  for (const stamp of [
+    { dataOwnerId: null, ownerGeneration: 1 },
+    { dataOwnerId: LOCAL_DATA_OWNER_ID, ownerGeneration: 2 },
+  ]) {
+    activeOwner = stamp;
+    readGhImpl = async () => ({ ok: false, reason: 'gh-missing' });
+    assert.equal(await host.github.readLocalToken({ owner: stamp, signal: new AbortController().signal }), null);
+
+    readGhImpl = async () => ({ ok: true, token: 'gho_local_cli_fake_token' });
+    assert.equal(
+      await host.github.readLocalToken({ owner: stamp, signal: new AbortController().signal }),
+      'gho_local_cli_fake_token',
+    );
+    assert.equal(credentialCalls, 0);
+
+    const ghStarted = Promise.withResolvers<void>();
+    const ghGate = Promise.withResolvers<void>();
+    readGhImpl = async () => {
+      ghStarted.resolve();
+      await ghGate.promise;
+      return { ok: true, token: 'gho_stale_owner_token' };
+    };
+    const pendingSwitch = host.github.readLocalToken({ owner: stamp, signal: new AbortController().signal });
+    await ghStarted.promise;
+    activeOwner = { dataOwnerId: 'other-account', ownerGeneration: stamp.ownerGeneration + 1 };
+    ghGate.resolve();
+    await assert.rejects(pendingSwitch, HostIpcOwnerScopeChangedError);
+
+    activeOwner = stamp;
+    const abortCtrl = new AbortController();
+    const abortStarted = Promise.withResolvers<void>();
+    const abortGate = Promise.withResolvers<void>();
+    readGhImpl = async () => {
+      abortStarted.resolve();
+      await abortGate.promise;
+      return { ok: true, token: 'gho_aborted_token' };
+    };
+    const pendingAbort = host.github.readLocalToken({ owner: stamp, signal: abortCtrl.signal });
+    await abortStarted.promise;
+    abortCtrl.abort(new Error('cancelled'));
+    abortGate.resolve();
+    await assert.rejects(pendingAbort, /cancelled/);
+
+    const holdStarted = Promise.withResolvers<void>();
+    const holdGate = Promise.withResolvers<void>();
+    readGhImpl = async () => {
+      holdStarted.resolve();
+      await holdGate.promise;
+      return { ok: true, token: 'gho_held_token' };
+    };
+    const pendingHold = host.github.readLocalToken({ owner: stamp, signal: new AbortController().signal });
+    await holdStarted.promise;
+    held = true;
+    holdGen++;
+    holdGate.resolve();
+    await assert.rejects(pendingHold, /Profile held/);
+    held = false;
+  }
+
+  activeOwner = { dataOwnerId: null, ownerGeneration: 9 };
+  const anonCtx = { owner: activeOwner, signal: new AbortController().signal };
+  await assert.rejects(async () => host.github.connection(anonCtx), /Sign in to Cindy to use GitHub/);
+  await assert.rejects(async () => host.github.appStatus(anonCtx), /Sign in to Cindy to use GitHub/);
+  await assert.rejects(async () => host.github.starCheck(anonCtx), /Sign in to Cindy to use GitHub/);
+  assert.equal(credentialCalls, 0);
 });

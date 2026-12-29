@@ -5,16 +5,18 @@ import {
   preventMiddleClickAutoscroll,
   type SidebarClickModifiers,
 } from '@/lib/sidebarNewWindowActivation';
+import { COMPACT_TEAMMATE_ROW_CLASS } from './teammateRowStyle';
 import { SIDEBAR_LIST_ROW_ACTIVE_CLASS, SIDEBAR_LIST_ROW_HEIGHT_CLASS } from '@/features/cc-agent/sidebar/listRowStyle';
 import type { TeammateStatus } from '@cindy/maker-shared/teammate-status';
 import { TeammateRowStatus } from './TeammateStatusDot';
-import { groupTeammateStatus } from './teammateRosterStatus';
-import { useId, type KeyboardEventHandler, type MouseEventHandler, type ReactNode } from 'react';
+import { groupActivitySessionIds, groupTeammateStatus } from './teammateRosterStatus';
+import { memo, useCallback, useId, useMemo, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { Pin } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { RunningSparkle } from '@/components/icons/RunningSparkle';
 import { cn } from '@/lib/utils';
+import { useAgentIslandActivitiesFor } from '@/state/agentIslandActivity';
 import type { AgentIslandSessionActivity } from '../../../shared/agentIsland';
 import { canStopBotGroupWork, isOwnBotGroupSpeaker, type BotGroupSummary } from '../../../shared/botGroupChat';
 import { BotGroupSidebarAvatar } from './BotGroupAvatars';
@@ -28,9 +30,18 @@ import {
   type BotGroupSidebarPlanPreview,
 } from './botGroupPresentation';
 import { botGroupMemberDisplayName } from './BotGroupTimelineModel';
-import { botGroupUnreadCount } from './botReadState';
+import { botGroupUnreadCount, subscribeBotReadState } from './botReadState';
 import { BotRelativeTimestamp } from './BotRelativeTimestamp';
+import {
+  BotNestedExpandToggle,
+  BotSidebarNestedTasks,
+  type BotNestedTaskAction,
+  type CompletePartnerTask,
+} from './BotSidebarNestedTasks';
 import type { BotProfile } from './botStore';
+import type { BotWorkspaceTasksSummary } from './useBotWorkspaceData';
+
+const noopSubscribe = () => () => {};
 
 function waitingLaneActivity(
   bot: BotProfile | undefined,
@@ -44,35 +55,59 @@ function waitingLaneActivity(
     .find((activity) => activity?.phase === 'needs-interaction');
 }
 
-export function BotGroupSidebarRow({
+export const BotGroupSidebarRow = memo(function BotGroupSidebarRow({
   group,
   bots,
-  islandActivity,
   now,
   selected,
+  compact = false,
   pinned = false,
   statusOverride,
-  trailingAction,
+  nestedSummary,
+  nestedExpanded = false,
+  activeTaskId = null,
+  onToggleNested,
   onOpenGroup,
-  onContextMenu,
-  onKeyDown,
-  children,
+  onOpenMenu,
+  onTaskAction,
+  onCompleteTask,
 }: {
   group: BotGroupSummary;
   bots: readonly BotProfile[];
-  islandActivity: ReadonlyMap<string, AgentIslandSessionActivity>;
   now?: number;
   selected: boolean;
+  compact?: boolean;
   pinned?: boolean;
   statusOverride?: TeammateStatus;
-  trailingAction?: ReactNode;
+  nestedSummary?: BotWorkspaceTasksSummary;
+  nestedExpanded?: boolean;
+  activeTaskId?: string | null;
+  onToggleNested?: (groupId: string, expanded: boolean) => void;
   onOpenGroup: (groupId: string, event?: SidebarClickModifiers) => void;
-  onContextMenu?: MouseEventHandler<HTMLButtonElement>;
-  onKeyDown?: KeyboardEventHandler<HTMLButtonElement>;
-  children?: ReactNode;
+  onOpenMenu?: (groupId: string, origin: HTMLButtonElement, x: number, y: number) => void;
+  onTaskAction?: BotNestedTaskAction;
+  onCompleteTask?: CompletePartnerTask;
 }) {
   const { t } = useTranslation();
   const subtitleId = useId();
+  const activitySessionIds = useMemo(() => groupActivitySessionIds(group.id, bots), [group.id, bots]);
+  const islandActivity = useAgentIslandActivitiesFor(activitySessionIds);
+  const nestedTasks = nestedSummary && nestedSummary.sidebarTasks.length > 0 ? nestedSummary : null;
+  const openMenuFromPointer = onOpenMenu
+    ? (event: MouseEvent<HTMLButtonElement>) => {
+        event.preventDefault();
+        event.stopPropagation();
+        onOpenMenu(group.id, event.currentTarget, event.clientX, event.clientY);
+      }
+    : undefined;
+  const openMenuFromKeyboard = onOpenMenu
+    ? (event: KeyboardEvent<HTMLButtonElement>) => {
+        if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return;
+        event.preventDefault();
+        const rect = event.currentTarget.getBoundingClientRect();
+        onOpenMenu(group.id, event.currentTarget, rect.left + 10, rect.bottom);
+      }
+    : undefined;
 
   const previewText = (group: BotGroupSummary, plan: BotGroupSidebarPlanPreview | null): string => {
     if (plan?.kind === 'proposed') {
@@ -142,7 +177,12 @@ export function BotGroupSidebarRow({
   };
 
   const mutedClass = selected ? 'opacity-70' : 'text-[var(--sidebar-list-muted)]';
-  const unread = botGroupUnreadCount(group);
+  const getUnread = useCallback(() => botGroupUnreadCount(group), [group]);
+  const unread = useSyncExternalStore(
+    group.serverUnread ? noopSubscribe : subscribeBotReadState,
+    getUnread,
+    getUnread,
+  );
   const activityAt = botGroupActivityAt(group);
   const isExternalGroup = group.conversationKind !== 'direct' && group.external === true;
   const rowLabel = isExternalGroup ? `${group.name}, ${t('bots.groupChat.externalBadge')}` : group.name;
@@ -169,16 +209,16 @@ export function BotGroupSidebarRow({
       }}
       className={cn(
         'group relative flex w-full min-w-0 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors',
-        SIDEBAR_LIST_ROW_HEIGHT_CLASS,
+        compact ? COMPACT_TEAMMATE_ROW_CLASS : SIDEBAR_LIST_ROW_HEIGHT_CLASS,
         selected
           ? SIDEBAR_LIST_ROW_ACTIVE_CLASS
           : 'text-[var(--sidebar-nav-text)] hover:bg-sidebar-item-hover',
       )}
     >
-      <button type="button" {...companionDragProps(`/bots/groups/${encodeURIComponent(group.id)}`, group.name)} onContextMenu={onContextMenu} onKeyDown={onKeyDown} aria-label={rowLabel} aria-describedby={subtitleId} aria-current={selected ? 'page' : undefined}
-        aria-haspopup={onContextMenu ? 'menu' : undefined}
+      <button type="button" {...companionDragProps(`/bots/groups/${encodeURIComponent(group.id)}`, group.name)} onContextMenu={openMenuFromPointer} onKeyDown={openMenuFromKeyboard} aria-label={rowLabel} aria-describedby={subtitleId} aria-current={selected ? 'page' : undefined}
+        aria-haspopup={onOpenMenu ? 'menu' : undefined}
         className="absolute inset-0 w-full rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring" />
-      <span className="pointer-events-none relative flex shrink-0"><BotGroupSidebarAvatar members={group.members} group={group} />
+      <span className="pointer-events-none relative flex shrink-0"><BotGroupSidebarAvatar compact={compact} members={group.members} group={group} />
       </span>
       <span className="pointer-events-none relative flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="flex min-w-0 items-center gap-1.5">
@@ -204,21 +244,41 @@ export function BotGroupSidebarRow({
         </span>
         <span id={subtitleId} className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2">
           {renderSubtitle(group, mutedClass)}
-          <span className={cn('flex min-h-4 items-center justify-end gap-1', trailingAction && 'pr-5')}>
+          <span className={cn('flex min-h-4 items-center justify-end gap-1', nestedTasks && 'pr-5')}>
             <TeammateRowStatus
               status={statusOverride ?? groupTeammateStatus(group, bots, islandActivity, unread > 0)}
               groupUnread={unread}
               mentioned={unread > 0 && group.serverUnread?.mentioned === true}
+              notificationMode={group.notificationMode}
               inline
             />
           </span>
         </span>
       </span>
-      {trailingAction ? (
-        <span className="absolute right-2 bottom-2 z-10 flex items-center">{trailingAction}</span>
+      {nestedTasks ? (
+        <span className={cn('absolute right-2 z-10 flex items-center', compact ? 'bottom-1' : 'bottom-2')}>
+          <BotNestedExpandToggle
+            expanded={nestedExpanded}
+            count={nestedTasks.awaitingCount}
+            hasNestedTasks
+            onToggle={() => onToggleNested?.(group.id, nestedExpanded)}
+          />
+        </span>
       ) : null}
     </div>
-    {children}
+    {nestedTasks ? (
+      <BotSidebarNestedTasks
+        onCompleteTask={onCompleteTask}
+        bot={null}
+        partnerRoute={`/bots/groups/${encodeURIComponent(group.id)}`}
+        partnerSelected={selected}
+        cloudHome={false}
+        summary={nestedTasks}
+        expanded={nestedExpanded}
+        activeTaskId={activeTaskId}
+        onTaskAction={onTaskAction}
+      />
+    ) : null}
     </div>
   );
-}
+});

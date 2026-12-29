@@ -53,6 +53,15 @@ beforeEach(() => {
 afterEach(() => { clearCurrentDbClient(); vi.restoreAllMocks(); });
 
 describe('cardStoreDb', () => {
+  it('reads recent shortcut cards in task order and forgets the marker when a card is replaced', async () => {
+    const html = '<button data-ghost-action="preview" data-ghost-task-shortcut="globe">Preview</button>';
+    for (const [callId, sessionId, updatedAt] of [['old', 's', 10], ['new', 's', 20], ['foreign', 'other', 30]] as const)
+      await store.upsertGhostCard(row(callId, { sessionId, html, updatedAt }), db);
+    const ids = async () => (await store.listTaskShortcutCards('s', db)).map(card => card.callId);
+    expect(await ids()).toEqual(['new', 'old']);
+    await store.upsertGhostCard(row('new', { sessionId: 's', html: '<p>Stopped</p>' }), db);
+    expect(await ids()).toEqual(['old']);
+  });
   it('lists child IDs by literal root, session and plugin with keyset pagination', async () => {
     for (const [callId, sessionId, ghostId] of [
       ['root_%::sp1', 's', 'g1'], ['root_%::sp2', 's', 'g1'],
@@ -115,6 +124,56 @@ describe('cardStoreDb', () => {
     setCurrentDbClient({ drizzle: db } as DbClient, 'new-owner');
     await expect(store.reconcileRenamedBuiltinGhostCards('old-owner')).rejects.toThrow('owner is not ready');
     expect((await store.getGhostCard('old', db))?.ghostId).toBe('cindy-mivo');
+  });
+
+  it('skips redundant builtin card updates on subsequent ensure calls for the same ready client', async () => {
+    await store.upsertGhostCard(row('old', { ghostId: 'cindy-mivo' }), db);
+    const updateSpy = vi.spyOn(db, 'update');
+    const sharedClient = { drizzle: db } as DbClient;
+    const discard = vi.fn(() => clearCurrentDbClient(sharedClient));
+    const ensure = createOwnerEnsureCoordinator({
+      isOwnerCurrent: () => true,
+      ensureReady: async () => {
+        setCurrentDbClient(sharedClient, 'owner');
+        return { ready: true };
+      },
+      onReady: store.reconcileRenamedBuiltinGhostCards,
+      discardReadyOwner: discard,
+    });
+
+    await expect(ensure('owner')).resolves.toEqual({ ready: true });
+    expect(updateSpy).toHaveBeenCalledTimes(store.RENAMED_BUILTIN_GHOSTS.length);
+    expect((await store.getGhostCard('old', db))?.ghostId).toBe('xd-mivo');
+
+    updateSpy.mockImplementation(() => {
+      throw new Error('db worker RPC timeout: op="run" exceeded 30s');
+    });
+    await expect(ensure('owner')).resolves.toEqual({ ready: true });
+    expect(updateSpy).toHaveBeenCalledTimes(store.RENAMED_BUILTIN_GHOSTS.length);
+    expect(discard).not.toHaveBeenCalled();
+
+    updateSpy.mockRestore();
+    const nextClient = { drizzle: db } as DbClient;
+    setCurrentDbClient(nextClient, 'owner');
+    const nextUpdateSpy = vi.spyOn(db, 'update');
+    await store.reconcileRenamedBuiltinGhostCards('owner');
+    expect(nextUpdateSpy).toHaveBeenCalledTimes(store.RENAMED_BUILTIN_GHOSTS.length);
+  });
+
+  it('retries builtin card repair on the same client after an earlier failure', async () => {
+    await store.upsertGhostCard(row('old', { ghostId: 'cindy-mivo' }), db);
+    const sharedClient = { drizzle: db } as DbClient;
+    setCurrentDbClient(sharedClient, 'owner');
+    const updateSpy = vi.spyOn(db, 'update');
+    updateSpy.mockImplementationOnce(() => {
+      throw new Error('db worker RPC timeout: op="run" exceeded 30s');
+    });
+
+    await expect(store.reconcileRenamedBuiltinGhostCards('owner')).rejects.toThrow('timeout');
+    expect((await store.getGhostCard('old', db))?.ghostId).toBe('cindy-mivo');
+
+    await store.reconcileRenamedBuiltinGhostCards('owner');
+    expect((await store.getGhostCard('old', db))?.ghostId).toBe('xd-mivo');
   });
 
   it.each(['_ns__acme__helper', '_archive_helper'])('drains queued inserts before reassigning live and historical actions: %s', async (target) => {

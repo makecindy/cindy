@@ -5,12 +5,20 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { DbClient } from '../../client/DbClient';
+import type { ScanAggregateRow } from '../../dbSlimmingProcessProtocol';
 import { archiveCutoffForAge, createDbMaintenanceCommands } from '../maintenance';
 import {
+  dbSlimmingRequestPath,
   readDbSlimmingRequest,
   writeDbSlimmingRequest,
   writeDbSlimmingResult,
 } from '../../maintenanceStore';
+
+const { warn } = vi.hoisted(() => ({ warn: vi.fn() }));
+vi.mock('../../../logger.js', async (importOriginal) => {
+  const logger = await importOriginal<typeof import('../../../logger.js')>();
+  return { ...logger, createLogger: (scope: string) => ({ ...logger.createLogger(scope), warn }) };
+});
 
 let tmpDir: string;
 let dbFilePath: string;
@@ -32,7 +40,7 @@ function createHarness() {
   let owner = { ownerId: 'owner-1', scopeKey: 'scope-1' };
   let dbClientOwnerId: string | null = owner.ownerId;
   let canSchedule = true;
-  const queryOne = vi.fn(async () => ({
+  const scanDatabase = vi.fn(async (): Promise<ScanAggregateRow> => ({
     activeTaskCount: 0,
     deletedTaskCount: 1,
     archivedTaskCount: 2,
@@ -44,11 +52,16 @@ function createHarness() {
   const confirmWithoutBackup = vi.fn(async () => true);
   const revealFile = vi.fn(async () => true);
   const relaunch = vi.fn();
+  const client = {
+    withMaintenanceRead: (operation: (report: () => void) => Promise<unknown>) => operation(vi.fn()),
+    corruptionError: null as Error | null,
+  };
   const handlers = createDbMaintenanceCommands({
     captureOwner: () => ({ ...owner }),
     isOwnerCurrent: (snapshot) =>
       snapshot.ownerId === owner.ownerId && snapshot.scopeKey === owner.scopeKey,
-    getDbClient: () => ({ queryOne } as unknown as DbClient),
+    getDbClient: () => client as unknown as DbClient,
+    scanDatabase,
     getDbClientOwnerId: () => dbClientOwnerId,
     getCurrentDbPath: () => dbFilePath,
     getUserDataDir: () => tmpDir,
@@ -61,9 +74,10 @@ function createHarness() {
   });
   return {
     handlers,
+    client,
     confirmActiveTaskCleanup,
     confirmWithoutBackup,
-    queryOne,
+    scanDatabase,
     revealFile,
     relaunch,
     setOwner(next: { ownerId: string; scopeKey: string }) {
@@ -80,7 +94,7 @@ function createHarness() {
 
 describe('local database maintenance IPC', () => {
   it('accepts only the fixed 7 day, 1 month, 3 month, and 6 month archive thresholds', async () => {
-    const { handlers, queryOne } = createHarness();
+    const { handlers, scanDatabase } = createHarness();
 
     for (const archiveAgeMonths of ['7-days', 1, 3, 6] as const) {
       await expect(handlers.scan({ archiveAgeMonths })).resolves.toMatchObject({
@@ -92,33 +106,30 @@ describe('local database maintenance IPC', () => {
         handlers.scan({ archiveAgeMonths: archiveAgeMonths as never }),
       ).rejects.toThrow('[INVALID_PARAMS]');
     }
-    expect(queryOne).toHaveBeenCalledTimes(4);
+    expect(scanDatabase).toHaveBeenCalledTimes(4);
   });
 
   it('defaults active-task cleanup off for legacy callers and rejects non-boolean values', async () => {
-    const { handlers, queryOne } = createHarness();
+    const { handlers, scanDatabase } = createHarness();
 
     const scan = await handlers.scan({ archiveAgeMonths: 3 });
 
     expect(scan).toMatchObject({ includeActiveTasks: false, activeTaskCount: 0 });
-    expect(queryOne).toHaveBeenLastCalledWith(expect.stringContaining("status = 'active'"), [
-      scan.archivedBeforeMs,
-      scan.archivedBeforeMs,
-      0,
-      scan.archivedBeforeMs,
-    ]);
+    expect(scanDatabase).toHaveBeenLastCalledWith({
+      dbFilePath, archivedBeforeMs: scan.archivedBeforeMs, includeActiveTasks: false,
+    }, expect.any(Function));
 
     for (const includeActiveTasks of [null, 0, 'true', {}]) {
       await expect(
         handlers.scan({ archiveAgeMonths: 3, includeActiveTasks } as never),
       ).rejects.toThrow('[INVALID_PARAMS]');
     }
-    expect(queryOne).toHaveBeenCalledTimes(1);
+    expect(scanDatabase).toHaveBeenCalledTimes(1);
   });
 
   it('applies the selected age cutoff to every task status and carries its scope into the marker', async () => {
     const harness = createHarness();
-    harness.queryOne.mockResolvedValueOnce({
+    harness.scanDatabase.mockResolvedValueOnce({
       activeTaskCount: 4,
       deletedTaskCount: 1,
       archivedTaskCount: 2,
@@ -132,10 +143,9 @@ describe('local database maintenance IPC', () => {
     });
 
     expect(scan).toMatchObject({ includeActiveTasks: true, activeTaskCount: 4 });
-    expect(harness.queryOne).toHaveBeenLastCalledWith(
-      expect.stringContaining("status = 'active'"),
-      [scan.archivedBeforeMs, scan.archivedBeforeMs, 1, scan.archivedBeforeMs],
-    );
+    expect(harness.scanDatabase).toHaveBeenLastCalledWith({
+      dbFilePath, archivedBeforeMs: scan.archivedBeforeMs, includeActiveTasks: true,
+    }, expect.any(Function));
 
     await expect(
       harness.handlers.schedule({ scanId: scan.scanId, backupEnabled: true }),
@@ -165,6 +175,53 @@ describe('local database maintenance IPC', () => {
     expect(archiveCutoffForAge(Date.UTC(2024, 2, 31, 12, 30), 1)).toBe(
       Date.UTC(2024, 1, 29, 12, 30),
     );
+  });
+
+  it('refuses overlapping scans and drops results after a scope or database change', async () => {
+    const harness = createHarness();
+    const input = { archiveAgeMonths: 1 } as const;
+    const pending = harness.handlers.scan(input);
+    const second = harness.handlers.scan(input);
+    harness.setOwner({ ownerId: 'owner-1', scopeKey: 'new-scope' });
+    await expect(second).rejects.toThrow('already in progress');
+    await expect(pending).rejects.toThrow('owner changed');
+    expect(harness.scanDatabase).toHaveBeenCalledTimes(1);
+
+    const replaced = harness.handlers.scan(input);
+    fs.renameSync(dbFilePath, dbFilePath + '.old');
+    fs.writeFileSync(dbFilePath, 'different database');
+    await expect(replaced).rejects.toThrow('database changed');
+    const corrupt = harness.handlers.scan(input);
+    harness.client.corruptionError = new Error('corrupt');
+    await expect(corrupt).rejects.toThrow('database changed');
+  });
+
+  it('rechecks the scanned file after confirmation and never schedules its replacement', async () => {
+    const harness = createHarness();
+    const { scanId } = await harness.handlers.scan({ archiveAgeMonths: 1 });
+    harness.confirmWithoutBackup.mockImplementationOnce(async () => {
+      fs.renameSync(dbFilePath, dbFilePath + '.old');
+      fs.writeFileSync(dbFilePath, 'different database');
+      return true;
+    });
+    await expect(harness.handlers.schedule({ scanId, backupEnabled: false })).rejects.toThrow('database changed');
+    expect(readDbSlimmingRequest(tmpDir)).toBeNull();
+  });
+
+  it('logs an invalid request marker without copying its contents or replacing it', async () => {
+    warn.mockClear();
+    const harness = createHarness();
+    const { scanId } = await harness.handlers.scan({ archiveAgeMonths: 1 });
+    const marker = dbSlimmingRequestPath(tmpDir);
+    fs.writeFileSync(marker, 'private invalid marker');
+
+    await expect(harness.handlers.schedule({ scanId, backupEnabled: false }))
+      .rejects.toThrow('[PRECONDITION_FAILED] database maintenance request marker is unavailable');
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      'database maintenance request marker read failed: invalid database slimming request marker <- SyntaxError',
+    );
+    expect(fs.readFileSync(marker, 'utf8')).toBe('private invalid marker');
+    expect(harness.relaunch).not.toHaveBeenCalled();
   });
 
   it('invalidates a scan when the owner scope changes before scheduling', async () => {
@@ -294,7 +351,7 @@ describe('local database maintenance IPC', () => {
 
   it('does not restart or copy the database when the scan found nothing to clean', async () => {
     const harness = createHarness();
-    harness.queryOne.mockResolvedValueOnce({
+    harness.scanDatabase.mockResolvedValueOnce({
       activeTaskCount: 0,
       deletedTaskCount: 0,
       archivedTaskCount: 0,
@@ -378,6 +435,28 @@ describe('local database maintenance IPC', () => {
     await expect(harness.handlers.scan({ archiveAgeMonths: 3 })).rejects.toThrow(
       '[PRECONDITION_FAILED]',
     );
-    expect(harness.queryOne).not.toHaveBeenCalled();
+    expect(harness.scanDatabase).not.toHaveBeenCalled();
+  });
+
+  it('forwards auxReclaimable counts and allows scheduling when only auxiliary cleanup targets exist', async () => {
+    const harness = createHarness();
+    harness.scanDatabase.mockResolvedValueOnce({
+      activeTaskCount: 0,
+      deletedTaskCount: 0,
+      archivedTaskCount: 0,
+      messageCount: 0,
+      estimatedMessageBytes: 0,
+      auxReclaimableCount: 12,
+      auxReclaimableBytes: 40_960,
+    });
+
+    const scan = await harness.handlers.scan({ archiveAgeMonths: '7-days' });
+    expect(scan.auxReclaimableCount).toBe(12);
+    expect(scan.auxReclaimableBytes).toBe(40_960);
+
+    await expect(
+      harness.handlers.schedule({ scanId: scan.scanId, backupEnabled: true }),
+    ).resolves.toEqual({ scheduled: true });
+    expect(harness.relaunch).toHaveBeenCalledTimes(1);
   });
 });

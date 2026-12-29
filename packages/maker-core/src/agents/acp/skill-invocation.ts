@@ -62,6 +62,11 @@ export function findInvokedSkill(
     const skill = skills.find((item) => item.path && item.name.trim().toLowerCase() === wanted);
     if (skill) return { skill, args: text.slice(leading.end).trim() };
   }
+  for (const name of candidates) {
+    const wanted = name.toLowerCase();
+    const skill = skills.find((item) => item.path && item.aliases?.some((alias) => alias.trim().toLowerCase() === wanted));
+    if (skill) return { skill, args: text.slice(leading.end).trim() };
+  }
   return undefined;
 }
 

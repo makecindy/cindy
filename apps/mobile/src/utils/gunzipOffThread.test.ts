@@ -173,4 +173,21 @@ describe('createOffThreadGunzip', () => {
     await expect(withoutNative(medium, 100_000)).resolves.toBe('on-thread-ok');
     expect(createSchedule).not.toHaveBeenCalled();
   });
+
+  it('routes 1–4 KB host responses to native zlib and computes size hints for unpadded base64', async () => {
+    const smallJson = base64(JSON.stringify(Array.from({ length: 40 }, (_, i) => ({ id: `row-${i}`, status: 'idle' }))));
+    expect(smallJson.length).toBeLessThan(4 * 1024);
+    expect(gzipUncompressedSizeHint(smallJson)).toBeGreaterThanOrEqual(1024);
+    expect(gzipUncompressedSizeHint(smallJson.replace(/=+$/, ''))).toBe(gzipUncompressedSizeHint(smallJson));
+    const decodeNative = vi.fn(async () => 'native-small');
+    const decodeOnThread = vi.fn(() => 'on-thread-small');
+    const gunzip = createOffThreadGunzip({
+      loadNative: () => decodeNative,
+      createSchedule: () => null,
+      decodeOnThread,
+    });
+    await expect(gunzip(smallJson, 100_000)).resolves.toBe('native-small');
+    expect(decodeNative).toHaveBeenCalledTimes(1);
+    expect(decodeOnThread).not.toHaveBeenCalled();
+  });
 });

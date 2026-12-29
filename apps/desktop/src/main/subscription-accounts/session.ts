@@ -49,6 +49,12 @@ export function getSessionSubscriptionAccount(
   return readSessionSubscriptionAccountBinding(sessionId)?.account;
 }
 
+export function peekSessionSubscriptionPoolAccountId(
+  sessionId: string | null | undefined,
+): string | undefined {
+  return sessionId ? sessions.get(sessionId)?.poolAccountId : undefined;
+}
+
 interface PoolSessionExecution {
   providerId: string;
   connectionId: string;

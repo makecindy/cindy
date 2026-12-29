@@ -191,6 +191,9 @@ it('returns the appropriate next step for failed card operations', async () => {
     const textUpdate = '请用文字补充最新结果，不要重试这次卡片操作。';
     for (const [op, errorCode, message] of [
       ['create', 'CARD_OPERATION_REJECTED', textReply], ['create', 'CARD_CONNECTION_UNAVAILABLE', textReply],
+      ['create', 'CARD_GROUP_PERMISSION_MISSING_ORG_APP', '卡片没有发出。请用文字完成这次回复，并告诉用户：机器人缺少查询群成员的权限。开通候选权限中的一项即可，建议管理员在 Cindy 企业后台的飞书机器人配置中，按指引开通「获取群组信息」（im:chat:readonly），并按飞书提示发布应用版本。'],
+      ['create', 'CARD_GROUP_PERMISSION_MISSING_STORE_APP', '卡片没有发出。请用文字完成这次回复，并告诉用户：机器人缺少查询群成员的权限，请联系 Cindy。'],
+      ['create', 'CARD_FUTURE_SERVER_ERROR', textReply],
       ['create', 'FEISHU_300301', textReply], ['create', 'FEISHU_99991672', textReply], ['create', 'INVALID_CARD', textReply], ['create', 'CARD_UNSUPPORTED', textReply],
       ['create', 'CARD_DELIVERY_UNKNOWN', '卡片可能已经发出，请勿重发，用文字继续回复。'],
       ['create', 'OUTCOME_UNKNOWN', '卡片可能已经发出，请勿重发，用文字继续回复。'],

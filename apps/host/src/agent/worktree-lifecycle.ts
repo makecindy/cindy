@@ -22,6 +22,7 @@ import {
   suggestName,
 } from '../../../desktop/src/main/worktree/WorktreeManager.js';
 import { readBranchSyncStatus, readOriginDefaultBranch, type BranchSyncReadOptions } from '../../../desktop/src/main/worktree/branchSync.js';
+import { readWorktreeBaseStatusFromMeta, refreshWorktreeBaseForSession } from '../../../desktop/src/main/worktree/baseRefreshCore.js';
 import { createReadOnlyGitBudget, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
 import { detectCwdForHostRead } from '../../../desktop/src/main/worktree/detectCwd.js';
 import { readWorktreesForRead } from '../../../desktop/src/main/worktree/worktreeStore.js';
@@ -38,7 +39,11 @@ import {
 } from '../../../desktop/src/main/worktree/recycleRecordCore.js';
 import { physicalWorktreeKey } from '../../../desktop/src/main/worktree/resourceLock.js';
 import { getWorktreeRestoreMutation } from '../../../desktop/src/main/worktree/restoreLock.js';
-import { parseManagedWorktreePath } from '../../../desktop/src/main/worktree/restorePlanCore.js';
+import {
+  parseManagedWorktreePath,
+  resolveUnownedManagedWorktreeReadiness,
+  type UnownedWorktreeStatState,
+} from '../../../desktop/src/main/worktree/restorePlanCore.js';
 import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-probe-host/index.js';
 import type { AttachedWorktreeReadiness } from '../../../desktop/src/main/maker-ipc/workingDirectoryPreflight.js';
 import type { WorktreeMeta } from '../../../desktop/src/main/worktree/types.js';
@@ -161,6 +166,44 @@ export function createHostWorktreeLifecycle(profileDir: string) {
     ) => captureRecordRecycle(profileDir, { ...sources, withRuntimeGuard }, request, channel),
     restore: (id: string, owner: string, scope: Parameters<typeof restoreHostWorktree>[3], assertCurrent: () => void) =>
       restoreHostWorktree(profileDir, id, owner, scope, assertCurrent),
+    baseStatus: async (
+      sessionId: string,
+      owner: OwnerStampLike,
+      client?: CurrentDbClientSnapshot | null,
+    ) => {
+      const [entries, scope] = await Promise.all([
+        readWorktreesForRead(profileDir),
+        readOwnerWorktreeScope(client),
+      ]);
+      const owned = projectWorktreeRegistry(entries, scope, owner);
+      if (!owned.some((meta) => meta.sessionId === sessionId)) {
+        return readWorktreeBaseStatusFromMeta(null);
+      }
+      const raw = entries.find((meta) => meta.sessionId === sessionId) ?? null;
+      return readWorktreeBaseStatusFromMeta(raw);
+    },
+    refreshBase: (
+      sessionId: string,
+      ownerId: string,
+      assertCurrent: () => void,
+      opts: {
+        isTurnRunning: (id: string, worktreePath: string) => boolean | Promise<boolean>;
+        onWorktreeChanged?: (id: string) => void;
+        signal?: AbortSignal;
+      },
+    ) =>
+      withStableOwnerBoundaryMutation(ownerId, async () => {
+        assertCurrent();
+        ensureWriteEntry();
+        return withWorktreeGitAdmission(assertCurrent, () =>
+          refreshWorktreeBaseForSession(sessionId, {
+            assertWriteAllowed: assertCurrent,
+            isTurnRunning: opts.isTurnRunning,
+            onWorktreeChanged: opts.onWorktreeChanged,
+            signal: opts.signal,
+          }),
+        );
+      }),
     restoreStatus: (sessionId: string, input: Parameters<typeof readHostWorktreeRestoreStatus>[2]) =>
       readHostWorktreeRestoreStatus(profileDir, sessionId, input),
     hibernate: (
@@ -268,7 +311,8 @@ export function createHostWorktreeLifecycle(profileDir: string) {
           ownerSessionId = sessionId;
         } else {
           const registered = readWorktreesForRead(profileDir).find((meta) => pathKey(meta.path) === worktreeKey);
-          if (registered && scope.sessions.get(registered.sessionId)?.status !== 'deleted') {
+          const registeredRow = registered ? scope.sessions.get(registered.sessionId) : undefined;
+          if (registered && registeredRow && registeredRow.status !== 'deleted') {
             ownerSessionId = registered.sessionId;
           } else {
             const matching = [...scope.sessions.values()].filter(
@@ -277,7 +321,24 @@ export function createHostWorktreeLifecycle(profileDir: string) {
             ownerSessionId = matching.find((candidate) => candidate.status === 'active')?.id ?? matching[0]?.id ?? null;
           }
         }
-        if (!ownerSessionId) return dirExists ? 'ready' : 'retry';
+        if (!ownerSessionId) {
+          return resolveUnownedManagedWorktreeReadiness(worktreeRoot, workingDir, {
+            statPath: async (targetPath): Promise<UnownedWorktreeStatState> => {
+              try {
+                return await runBoundedWorkdirOperation(targetPath, Symbol('host-unowned-worktree-stat'), 5000, async () => {
+                  try {
+                    return (await fsPromises.stat(targetPath)).isDirectory() ? 'directory' : 'other';
+                  } catch (error) {
+                    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'enoent' : 'other';
+                  }
+                });
+              } catch {
+                return 'other';
+              }
+            },
+            isRecycleTransitioning: async () => currentTransitioning,
+          });
+        }
 
         const result = await restoreHostWorktree(
           profileDir,

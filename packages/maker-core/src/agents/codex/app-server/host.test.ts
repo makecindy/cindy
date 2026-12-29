@@ -2374,6 +2374,44 @@ describe('AppServerHost oversized notifications', () => {
     await host.shutdown();
   });
 
+  it('omits a timestamped oversized file change once and keeps both threads live', async () => {
+    const { transport, host, handlers, subscription } = await startWithSubscriber();
+    const other = { itemOmitted: vi.fn(), turnCompleted: vi.fn(), hostForcedRetire: vi.fn() };
+    const second = host.subscribeThread('other-thread', other);
+
+    transport.emit({
+      method: 'item/started',
+      params: {
+        item: { id: 'patch-1', type: 'fileChange', changes: [{ path: 'data.json', diff: bulk }] },
+        threadId: 'root-thread',
+        turnId: 'turn-1',
+        startedAtMs: 50,
+      },
+      emittedAtMs: 60,
+    });
+    for (const [threadId, id] of [['other-thread', 'turn-2'], ['root-thread', 'turn-1']]) {
+      transport.emit({ method: 'turn/completed', params: { threadId, turn: { id, status: 'completed' } } });
+    }
+
+    expect(handlers.itemOmitted).toHaveBeenCalledExactlyOnceWith({
+      threadId: 'root-thread',
+      turnId: 'turn-1',
+      phase: 'started',
+      item: { id: 'patch-1', type: 'fileChange' },
+    });
+    expect(other.itemOmitted).not.toHaveBeenCalled();
+    expect(other.turnCompleted).toHaveBeenCalledExactlyOnceWith({
+      threadId: 'other-thread', turn: { id: 'turn-2', status: 'completed' },
+    });
+    expect(handlers.turnCompleted).toHaveBeenCalledTimes(1);
+    expect(handlers.hostForcedRetire).not.toHaveBeenCalled();
+    expect(other.hostForcedRetire).not.toHaveBeenCalled();
+
+    await second.release();
+    await subscription.release();
+    await host.shutdown();
+  });
+
   it('still retires the host when an oversized item cannot be routed to its turn', async () => {
     const { transport, handlers } = await startWithSubscriber();
 
@@ -2559,5 +2597,115 @@ describe('AppServerHost bounded notification buffer and coalesced expiry timers'
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+class LateExitTransport extends NotificationTransport {
+  private readonly exitConfirmedHandlers = new Set<() => void>();
+  private exitConfirmed = false;
+  sqliteInitFailed = false;
+
+  override async writeLine(line: string): Promise<void> {
+    if (this.sqliteInitFailed) {
+      const msg = JSON.parse(line) as { id?: unknown; method?: string };
+      if (msg.id != null && msg.method === 'initialize') {
+        this.emit({ id: msg.id, error: { code: -32_000, message: 'sqlite init failed' } });
+        return;
+      }
+    }
+    await super.writeLine(line);
+  }
+
+  nativeSqliteInitializationFailed(): boolean {
+    return this.sqliteInitFailed;
+  }
+
+  onExitConfirmed(handler: () => void): () => void {
+    if (this.exitConfirmed) {
+      let active = true;
+      queueMicrotask(() => {
+        if (active) handler();
+      });
+      return () => { active = false; };
+    }
+    this.exitConfirmedHandlers.add(handler);
+    return () => this.exitConfirmedHandlers.delete(handler);
+  }
+
+  confirmExit(): void {
+    if (this.exitConfirmed) return;
+    this.exitConfirmed = true;
+    const handlers = [...this.exitConfirmedHandlers];
+    this.exitConfirmedHandlers.clear();
+    for (const handler of handlers) handler();
+  }
+}
+
+describe('AppServerHost late exit confirmation', () => {
+  it('ignores active-host exit and only notifies onProcessExitConfirmed for a retired current client', async () => {
+    const activeTransport = new LateExitTransport();
+    const activeExitCallback = vi.fn();
+    const activeHost = new AppServerHost({
+      createTransport: () => activeTransport,
+      logger,
+      clientInfo: { name: 'cindy-test', version: '0.0.0' },
+      onProcessExitConfirmed: activeExitCallback,
+    });
+    await activeHost.ensureStarted();
+    activeTransport.confirmExit();
+    expect(activeExitCallback).not.toHaveBeenCalled();
+    await activeHost.retire();
+
+    const retiredTransport = new LateExitTransport();
+    const closeSpy = vi.spyOn(retiredTransport, 'close').mockRejectedValue(new Error('exit not confirmed'));
+    const onRetired = vi.fn();
+    const onProcessExitConfirmed = vi.fn();
+    const retiredHost = new AppServerHost({
+      createTransport: () => retiredTransport,
+      logger,
+      clientInfo: { name: 'cindy-test', version: '0.0.0' },
+      onRetired,
+      onProcessExitConfirmed,
+    });
+    await retiredHost.ensureStarted();
+    await expect(retiredHost.retire('retire', { throwOnTransportError: true })).rejects.toThrow('exit not confirmed');
+    expect(onRetired).not.toHaveBeenCalled();
+    expect(onProcessExitConfirmed).not.toHaveBeenCalled();
+
+    closeSpy.mockResolvedValue(undefined);
+    retiredTransport.confirmExit();
+    expect(onProcessExitConfirmed).toHaveBeenCalledOnce();
+    await retiredHost.retire('late exit', { throwOnTransportError: true });
+    expect(onRetired).toHaveBeenCalledOnce();
+    retiredTransport.confirmExit();
+    expect(onProcessExitConfirmed).toHaveBeenCalledOnce();
+  });
+
+  it('does not forward late exit confirmation from a replaced client after native SQLite retry', async () => {
+    const firstTransport = new LateExitTransport();
+    firstTransport.sqliteInitFailed = true;
+    const secondTransport = new LateExitTransport();
+    const secondClose = vi.spyOn(secondTransport, 'close').mockRejectedValue(new Error('exit not confirmed'));
+    const onProcessExitConfirmed = vi.fn();
+    const createTransport = vi.fn()
+      .mockReturnValueOnce(firstTransport)
+      .mockReturnValueOnce(secondTransport);
+    const host = new AppServerHost({
+      createTransport,
+      logger,
+      clientInfo: { name: 'cindy-test', version: '0.0.0' },
+      onProcessExitConfirmed,
+    });
+
+    await host.ensureStarted();
+    expect(createTransport).toHaveBeenCalledTimes(2);
+    await expect(host.retire('retire', { throwOnTransportError: true })).rejects.toThrow('exit not confirmed');
+    firstTransport.confirmExit();
+    expect(onProcessExitConfirmed).not.toHaveBeenCalled();
+
+    secondClose.mockResolvedValue(undefined);
+    secondTransport.confirmExit();
+    expect(onProcessExitConfirmed).toHaveBeenCalledOnce();
+    await host.retire('late exit', { throwOnTransportError: true });
   });
 });

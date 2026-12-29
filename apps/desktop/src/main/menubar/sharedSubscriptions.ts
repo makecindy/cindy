@@ -1,13 +1,15 @@
 import type { ProviderShareReceived } from '@cindy/device-link';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { parsePluginQuotaWindowLabel } from '@cindy/maker-shared/plugin-engine-quota';
-import { labelHasModelScope } from '@cindy/maker-shared/mixed-balance';
-import { parseProviderShareInsights, type ProviderShareInsights, type ProviderShareQuotaAccount } from '../../shared/providerShareInsights.js';
+import { hasResolvedPluginWindowModels, labelHasModelScope } from '@cindy/maker-shared/mixed-balance';
+import { isClaudeQuotaShare, isOpenAiQuotaShare, parseProviderShareInsights, type ProviderShareInsights, type ProviderShareQuotaAccount } from '../../shared/providerShareInsights.js';
 import { providerLogo } from './logos.js';
 import type { MenubarSubscriptionInput, MenubarWindowInput, QuotaRoutingPoolSummary } from './snapshot.js';
 
 function sharedAccountWindows(account: ProviderShareQuotaAccount, nowMs: number, isAntigravity: boolean): MenubarWindowInput[] {
-  return account.windows.filter(window => window.resetsAt === null || window.resetsAt > nowMs).map(window => ({
+  const hasResolvedModelScopes = hasResolvedPluginWindowModels(account.windows);
+  return account.windows.filter(window => (!hasResolvedModelScopes || window.models?.length !== 0)
+    && (window.resetsAt === null || window.resetsAt > nowMs)).map(window => ({
     kind: window.kind, label: window.label,
     ...(isAntigravity && window.label ? { displayLabel: window.label } : {}),
     ...(window.models !== undefined ? { models: window.models } : {}),
@@ -25,8 +27,10 @@ function sharedQuotaProjection(share: ProviderShareReceived, view: ProviderShare
   const isAntigravity = isAntigravityProviderId(share.providerId, share.providerLabel);
   const candidates = view.quota.accounts.flatMap(account => {
     if (account.state !== 'ready' || account.balance) return [];
+    const hasResolvedModelScopes = hasResolvedPluginWindowModels(account.windows);
     const liveWeeks = account.windows.filter(
-      window => window.kind === 'week' && (window.resetsAt === null || window.resetsAt > nowMs),
+      window => (!hasResolvedModelScopes || window.models?.length !== 0)
+        && window.kind === 'week' && (window.resetsAt === null || window.resetsAt > nowMs),
     );
     const geminiWeek = isAntigravity
       ? liveWeeks.find(window =>
@@ -44,21 +48,43 @@ function sharedQuotaProjection(share: ProviderShareReceived, view: ProviderShare
     !best || candidate.remaining > best.remaining ? candidate : best, null);
   if (!best) return null;
   const { account } = best;
+  const nativePool = candidates.length > 1 && (isOpenAiQuotaShare(share.providerId) || isClaudeQuotaShare(share.providerId));
+  const nativeAccounts = nativePool ? candidates.map(({ account: entry }, index) => ({
+    id: `shared-${index}`, paused: false, status: 'ready' as const,
+    windows: sharedAccountWindows(entry, nowMs, false),
+    updatedAtMs: entry.updatedAt,
+    ...(entry.routing ? { coolingScopes: Object.fromEntries(Object.entries(entry.routing.coolingScopes).filter(([, until]) => until > nowMs)) } : {}),
+  })) : undefined;
   const source: MenubarSubscriptionInput = {
     kind: 'subscription', id: `share:${share.shareId}`, providerId: share.providerId,
     family: 'shared', brand: share.providerLabel, logoSvg: providerLogo(share.providerId, share.providerLabel),
     account: null, plan: null, credits: null, creditsUnlimited: false, prepaidUsd: null,
+    ...(account.capacityTier ? { capacityPlan: account.capacityTier } : {}),
     windows: sharedAccountWindows(account, nowMs, isAntigravity),
     updatedAtMs: account.updatedAt,
+    ...(nativeAccounts ? {
+      sharedAccounts: nativeAccounts.map(({ windows }, index) => {
+        const { capacityTier } = candidates[index]!.account;
+        return { windows, ...(capacityTier ? { capacityPlan: capacityTier } : {}) };
+      }),
+    } : {}),
     shared: { label: share.owner?.displayName?.trim() || share.providerLabel, note: '',
       ownerName: share.owner?.displayName?.trim() || undefined,
       highestWeekly: view.quota.group || view.quota.partial || view.quota.accounts.length > 1 },
   };
+  if (nativeAccounts) return {
+    source,
+    routingPool: { deviceId: source.id, providerId: share.providerId, accounts: nativeAccounts },
+  };
   if (!isAntigravity || view.quota.accounts.length < 2) return { source };
   const readyAccounts = view.quota.accounts.filter(entry => entry.state === 'ready' && !entry.balance);
-  if (readyAccounts.some(entry => !entry.routing || entry.windows.some(window =>
-    (window.resetsAt === null || window.resetsAt > nowMs)
-    && window.models === undefined && labelHasModelScope(window.label)))) return { source };
+  if (readyAccounts.some(entry => {
+    const hasResolvedModelScopes = hasResolvedPluginWindowModels(entry.windows);
+    return !entry.routing || entry.windows.some(window =>
+      (window.resetsAt === null || window.resetsAt > nowMs)
+      && (window.models === undefined || (!hasResolvedModelScopes && Array.isArray(window.models) && window.models.length === 0))
+      && labelHasModelScope(window.label));
+  })) return { source };
   const routingAccounts = view.quota.accounts.flatMap((entry, index) => {
     if (entry.state !== 'ready' || entry.balance || !entry.routing) return [];
     const windows = sharedAccountWindows(entry, nowMs, isAntigravity);
@@ -270,7 +296,10 @@ export class SharedQuotaReader {
     const sources = projections.map(projection => projection.source).sort((a, b) => a.id.localeCompare(b.id));
     const routingPools = projections.flatMap(projection => projection.routingPool ? [projection.routingPool] : []);
     this.deps.publish(sources, routingPools);
-    const windows = [...sources.flatMap(source => source.windows), ...routingPools.flatMap(pool => pool.accounts.flatMap(account => account.windows))];
+    const windows = [
+      ...sources.flatMap(source => source.sharedAccounts?.flatMap(account => account.windows) ?? source.windows),
+      ...routingPools.flatMap(pool => pool.accounts.flatMap(account => account.windows)),
+    ];
     const resets = [
       ...windows.flatMap(window => window.resetsAtMs !== null ? [window.resetsAtMs] : []),
       ...routingPools.flatMap(pool => pool.accounts.flatMap(account => Object.values(account.coolingScopes ?? {}))),

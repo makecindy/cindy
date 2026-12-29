@@ -10,6 +10,10 @@ const nodes = [
   { id: 'send', kind: 'button', props: { label: '请帮我安排', send: { op: 'concat', args: ['请安排周末去', { ref: 'where' }, '。', { ref: 'note' }] } } },
 ];
 function answerSource(scenario: string) {
+  if (scenario === 'range') return JSON.stringify({
+    version: 1, seq: 1, op: 'create', id: 'progress', kind: 'range',
+    props: { label: '进度', min: 0, max: 100, default: 9, suffix: '%' },
+  });
   if (scenario.startsWith('weighted-options')) return choiceSource(previewOptions, [1, 2], scenario.endsWith('expandable'));
   if (scenario.startsWith('side-by-side-options')) return sideBySideOptionsSource(scenario === 'side-by-side-options-fixed');
   if (scenario === 'long-options-preview') return choiceSource(previewOptions);

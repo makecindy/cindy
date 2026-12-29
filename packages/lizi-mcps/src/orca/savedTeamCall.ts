@@ -21,8 +21,13 @@ export interface SavedTeamRequestIdentity {
 }
 
 export function createSavedTeamCaller(deps: OrcaMcpDeps, lookup: SavedTeamLookup, getContext: () => LiziMcpSessionContext) {
-  const serverInstance = randomUUID();
-  return async (tool: 'start_team' | 'create_workers', args: Record<string, unknown>, request?: SavedTeamRequestIdentity) => {
+  const defaultServerInstance = randomUUID();
+  return async (
+    tool: 'start_team' | 'create_workers',
+    args: Record<string, unknown>,
+    request?: SavedTeamRequestIdentity,
+    serverInstance = defaultServerInstance,
+  ) => {
     const context = getContext();
     const lead = context.sessionId;
     if (!lead) return errorPayload('LEAD_NOT_SUPPORTED', '当前 MCP 调用没有绑定任务。');
@@ -102,7 +107,8 @@ export function createSavedTeamCaller(deps: OrcaMcpDeps, lookup: SavedTeamLookup
           if (worker.templateError) continue;
           const permissionMode = preflight.permissionByLabel.get(worker.label);
           if (!permissionMode) return errorPayload('INTERNAL', '无法确定本批成员的权限，未开启协同或创建成员。');
-          worker.savedTeam = { teamId: activeTeamId ?? '', workerDialogue: worker.workerDialogue, permissionMode, assertCurrent: template.assertCurrent };
+          worker.savedTeam = { teamId: activeTeamId ?? '', workerDialogue: worker.workerDialogue,
+            ...(worker.carriedFast ? { carriedFast: worker.carriedFast } : {}), permissionMode, assertCurrent: template.assertCurrent };
         }
         let teamId = activeTeamId;
         let teamReceipt: Record<string, unknown> | undefined;

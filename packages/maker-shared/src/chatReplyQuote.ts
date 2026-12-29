@@ -8,9 +8,11 @@ export const CHAT_REPLY_QUOTE_EXCERPT_MAX = 280;
 
 export function chatReplyQuoteExcerpt(text: string): string {
   const line = text.replace(/\s+/g, ' ').trim();
-  return line.length > CHAT_REPLY_QUOTE_EXCERPT_MAX
-    ? `${line.slice(0, CHAT_REPLY_QUOTE_EXCERPT_MAX - 1)}…`
-    : line;
+  if (line.length <= CHAT_REPLY_QUOTE_EXCERPT_MAX) return line;
+
+  const cutoff = CHAT_REPLY_QUOTE_EXCERPT_MAX - 1;
+  const splitsSurrogatePair = (line.codePointAt(cutoff - 1) ?? 0) > 0xffff;
+  return `${line.slice(0, splitsSurrogatePair ? cutoff - 1 : cutoff)}…`;
 }
 
 export function readChatReplyQuote(value: unknown): ChatReplyQuote | null {

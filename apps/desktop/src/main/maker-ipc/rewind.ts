@@ -31,6 +31,7 @@ import {
   withSessionInputStoppedForRewind,
   prepareSessionForHistoryAction,
   releaseSessionAfterHistoryAction,
+  markDeviceForReassertion,
 } from './register.js';
 import { agentHandoffPending } from './agentHandoffPendingSingleton.js';
 
@@ -65,6 +66,7 @@ async function commitAfterPersistBarrier(
       await assertTaskActionCurrent(sessionId, clientId);
       const result = await commitRewindAtMessage(sessionId, clientId, opts);
       committed = true;
+      markDeviceForReassertion(sessionId);
       advanceSessionRewindGeneration(sessionId);
       if (opts.ownerScope && isDataOwnerBroadcastScopeCurrent(opts.ownerScope)) {
         orcaTeamRosterNotes.forgetLeadContext(sessionId);

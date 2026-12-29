@@ -8,6 +8,7 @@ import enCommon from '@/i18n/locales/en/common.json';
 import type {
   SetupMigrationApplyRequest,
   SetupMigrationApplyResponse,
+  SetupMigrationChecklistItem,
   SetupMigrationFirstRunGuide,
   SetupMigrationPlan,
   SetupMigrationReloadResume,
@@ -411,6 +412,40 @@ it('opens only from the Settings action and can cancel without reading a source'
   expect(setupMigration.preview).not.toHaveBeenCalled();
 });
 
+it('shows this computer\'s live checklist completion after Settings marks another item done', async () => {
+  const { setupMigration } = installApi();
+  const computer = { id: 'computer-use:computer', kind: 'computer-use', label: 'Computer use', ref: 'computer' } as const;
+  const remote = { id: 'remote-desktop', kind: 'remote-desktop', label: 'Remote desktop' } as const;
+  const provider = { id: 'provider-key:or', kind: 'provider-key', label: 'OpenRouter', ref: 'or', done: true } as const;
+  const lastRun = (checklist: SetupMigrationChecklistItem[]) => ({ lastRun: { sourceName: 'Old Mac', finishedAt: 1, checklist } });
+  setupMigration.state
+    .mockResolvedValueOnce(lastRun([{ ...computer, done: true }, remote, provider]))
+    .mockResolvedValue(lastRun([{ ...computer, done: true }, { ...remote, done: true }, provider]));
+  setupMigration.dismiss.mockResolvedValue(lastRun([computer, { ...remote, done: true }, provider]));
+  render(<SetupMigrationSection />);
+  const [markDone, ...others] = await screen.findAllByRole('button', { name: 'setupMigration.checklist.markDone' });
+  expect(others).toHaveLength(0);
+  fireEvent.click(markDone);
+  await waitFor(() => expect(setupMigration.dismiss).toHaveBeenCalledWith({ kind: 'checklist-item', id: remote.id }));
+  await waitFor(() => expect(setupMigration.state).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(screen.queryAllByRole('button', { name: 'setupMigration.checklist.markDone' })).toHaveLength(0));
+});
+
+it('keeps the checklist hidden after Settings closes it and rereads this computer\'s state', async () => {
+  const { setupMigration } = installApi();
+  const remote = { id: 'remote-desktop', kind: 'remote-desktop', label: 'Remote desktop' } as const;
+  setupMigration.state
+    .mockResolvedValueOnce({ lastRun: { sourceName: 'Old Mac', finishedAt: 1, checklist: [remote] } })
+    .mockResolvedValue({ lastRun: null });
+  setupMigration.dismiss.mockResolvedValue({ lastRun: null });
+  render(<SetupMigrationSection />);
+  fireEvent.click(await screen.findByRole('button', { name: 'setupMigration.settings.closeChecklist' }));
+  await waitFor(() => expect(setupMigration.dismiss).toHaveBeenCalledWith({ kind: 'checklist' }));
+  await waitFor(() => expect(setupMigration.state).toHaveBeenCalledTimes(2));
+  expect(screen.queryByRole('button', { name: 'setupMigration.settings.closeChecklist' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'setupMigration.checklist.markDone' })).toBeNull();
+});
+
 it('requires explicit selection after recovering from a source-list failure', async () => {
   const { setupMigration, deviceLink } = installApi();
   setupMigration.sources.mockRejectedValueOnce(new Error('directory unavailable'));
@@ -460,6 +495,25 @@ it.each(['NOT_FOUND', 'SETUP_SOURCE_UNAVAILABLE'])(
     expect(setupMigration.preview).toHaveBeenCalledTimes(1);
     expect(setupMigration.preview).toHaveBeenCalledWith('d1');
     expect(setupMigration.apply).not.toHaveBeenCalled();
+  },
+);
+
+it.each(['SETUP_LOCAL_CONNECTION_UNAVAILABLE', 'SETUP_READ_FAILED'])(
+  'shows %s and leaves the chosen source available for retry', async (code) => {
+    const locale = createInstance();
+    await locale.init({ lng: 'en', fallbackLng: 'en', resources: { en: { translation: enCommon } } });
+    translation.t = (key, options) => locale.t(key, options);
+    const { setupMigration } = installApi();
+    render(<SetupMigrationDialog />);
+    act(() => openSetupMigration());
+    fireEvent.click((await screen.findAllByRole('radio'))[0]);
+    setupMigration.preview.mockRejectedValueOnce(Object.assign(new Error('read failed'), { code }));
+    const next = () => screen.getByRole('button', { name: locale.t('setupMigration.source.next') });
+    fireEvent.click(next());
+    await screen.findByText(code === 'SETUP_READ_FAILED' ? /Try again/ : /Check this computer/);
+    expect((screen.getAllByRole('radio')[0] as HTMLInputElement).checked).toBe(true);
+    expect((next() as HTMLButtonElement).disabled).toBe(false);
+    expect(setupMigration.sources).toHaveBeenCalledTimes(1);
   },
 );
 
@@ -521,7 +575,11 @@ it('uses thisComputer fallback before directory loads, supports Refresh, diffs r
   try {
     const richPlan: SetupMigrationPlan = {
       ...plan,
-      skills: [{ key: 'skill:my-notes', state: 'ready', name: 'my-notes', version: null, catalogScope: null, enabledOnSource: true, localTransfer: true }],
+      skills: [
+        { key: 'skill:my-notes', state: 'ready', name: 'my-notes', version: null, catalogScope: null, enabledOnSource: true, localTransfer: true },
+        { key: 'skill:conflict-notes', state: 'kept', name: 'conflict-notes', version: '1.0.0', catalogScope: 'market', enabledOnSource: true },
+        { key: 'skill:already-same', state: 'present', name: 'already-same', version: '1.0.0', catalogScope: 'market', enabledOnSource: true },
+      ],
       mcpServers: [{ key: 'mcp:blender', state: 'unavailable', reason: 'local-only', server: { id: 'blender', name: 'Blender MCP', transport: 'http', url: 'http://127.0.0.1:9877', headers: {}, hasToken: false } }],
       rendererPrefs: { key: 'renderer-prefs', state: 'ready', values: { theme: 'dark' } },
       unavailable: ['rendererPrefs', 'skills'],
@@ -542,6 +600,13 @@ it('uses thisComputer fallback before directory loads, supports Refresh, diffs r
     fireEvent.click(screen.getByRole('button', { name: locale.t('setupMigration.source.next') }));
     await screen.findByText('my-notes');
     expect(screen.getByText(locale.t('setupMigration.review.skillLocalTransfer', { name: 'Mac mini' }))).toBeTruthy();
+    expect(screen.getByText('conflict-notes')).toBeTruthy();
+    expect(screen.getByText(locale.t('setupMigration.failure.SKILL_CONFLICT_USER_OWNED'))).toBeTruthy();
+    expect((screen.getByRole('checkbox', { name: 'conflict-notes' }) as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByRole('checkbox', { name: 'conflict-notes' }) as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByRole('checkbox', { name: 'my-notes' }) as HTMLInputElement).checked).toBe(true);
+    expect(screen.queryByText('already-same')).toBeNull();
+    expect(screen.getByText(locale.t('setupMigration.review.present', { count: 1 }))).toBeTruthy();
     expect(screen.getByText('Blender MCP')).toBeTruthy();
     expect(screen.getByText(locale.t('setupMigration.review.reason.local-only'))).toBeTruthy();
     expect(screen.getByText(locale.t('setupMigration.review.kept'))).toBeTruthy();

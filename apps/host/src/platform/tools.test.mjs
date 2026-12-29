@@ -122,6 +122,27 @@ test('owner boundary drops an in-flight browser result and refuses later dispatc
   assert.equal(f.jobs.length, 1);
 });
 
+test('computer bridge forwards PNG bytes only for requested captures and accepts older replies', async t => {
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const requests = [];
+  const f = await fixture(t, 'user-browser', {
+    async call(op) {
+      requests.push(structuredClone(op));
+      return { capture_id: 'frame', screenshot_file_path: 'desktop.png', ...(requests.length === 1 ? { managedPng: png } : {}) };
+    },
+  });
+  const client = f.tools.providers.find(p => p.name === 'cindy_computer').toHostTools({ sessionId: 'task-a', agentKind: 'codex' });
+  t.after(() => client.close());
+  for (const include_screenshot of [true, true, false]) {
+    const result = await client.call('get_window_state', { pid: 42, window_id: 7, include_screenshot });
+    assert.equal(result.content.length, requests.length === 1 ? 2 : 1);
+    assert.equal(JSON.parse(result.content[0].text).data.capture_id, 'frame');
+    assert.ok(!result.content[0].text.includes(png));
+    if (requests.length === 1) assert.deepEqual(result.content[1], { type: 'image', mimeType: 'image/png', data: png });
+  }
+  assert.deepEqual(requests.map(op => op.includeManagedPng), [true, true, undefined]);
+});
+
 test('computer OS worker is lazy, shared across attachments and disposed only by Host', async t => {
   const f = await fixture(t);
   assert.equal(f.powerFacts().powerStarts, 0);
@@ -185,16 +206,17 @@ test('Host browser settings change the active task backend and reject stale owne
   const a = await f.client('settings-task');
   const before = await tabs(a);
   assert.match(JSON.stringify(before), /persistent embedded browser is not connected/);
-  const state = () => service('/api/browser-backend/get-state');
+  const native = { trustedNativeClient: true };
+  const state = () => service('/api/browser-backend/get-state', {}, native);
   assert.equal((await state()).body.active, 'rsb-webview');
-  await assert.rejects(service('/api/browser-backend/set-kind', { kind: 'invalid' }));
-  const changed = await service('/api/browser-backend/set-kind', { kind: 'user-browser' });
+  await assert.rejects(service('/api/browser-backend/set-kind', { kind: 'invalid' }, native));
+  const changed = await service('/api/browser-backend/set-kind', { kind: 'user-browser' }, native);
   assert.deepEqual(changed.body, { ok: true, active: 'user-browser' });
   assert.equal((await state()).body.active, 'user-browser');
   assert.equal((await tabs(a)).isError, false);
   assert.equal(f.jobs.length, 1);
   f.stale();
-  await assert.rejects(service('/api/browser-backend/set-kind', { kind: 'external' }), /OWNER_CHANGED/);
+  await assert.rejects(service('/api/browser-backend/set-kind', { kind: 'external' }, native), /OWNER_CHANGED/);
   assert.equal(createBrowserBackendSettingsStore(() => f.profileDir).readBrowserBackendSettings().kind, 'user-browser');
 });
 

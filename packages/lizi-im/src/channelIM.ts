@@ -86,7 +86,7 @@ export interface RichChannelIM extends TextChannelIM {
     },
   ): Promise<StreamingTextHandle>;
 
-  beginOutboundTurn?(userId: string): OutboundTurnToken;
+  beginOutboundTurn?(userId: string, sourceMessageId?: string): OutboundTurnToken;
   endOutboundTurn?(token: OutboundTurnToken): void;
 
   threadKeyForMessage?(messageId: string): string;
@@ -109,6 +109,7 @@ export interface ImFinalOutput {
   threadTs?: string;
   errorCode?: string;
   mediaAbsPaths?: string[];
+  unsentImagesReported?: boolean;
   allowedFileRoots?: string[];
 }
 
@@ -121,6 +122,7 @@ export type ImOutputDriver =
   | {
       kind: 'chunked-text';
       im: TextChannelIM;
+      maxReplyImages?: number;
       beginReply?(userId: string): Promise<void>;
       commitFinal(output: ImFinalOutput): Promise<void>;
     };

@@ -1,12 +1,14 @@
-import { copilotModelsUrl, providerPresetModelRecord, providerModelAdapterId, providerBaseUrlForApi } from '@cindy/model-providers';
+import { copilotModelsUrl, isMiniMaxPlanDeepSeekFlash, providerPresetModelRecord, providerModelAdapterId, providerBaseUrlForApi } from '@cindy/model-providers';
 import type { PiNativeApi, PiNativeModelSpec, PiNativeProviderSpec, PiNativeProvidersResult } from '@cindy/maker-core';
-import { PI_REASONING_EFFORTS, resolvePiModelRoute, runtimeCustomProviderId } from '@cindy/model-providers';
+import { PI_REASONING_EFFORTS, discoveredVideoModelMaxOutput, resolvePiModelRoute, runtimeCustomProviderId } from '@cindy/model-providers';
 import { providerCatalogForPi, providerModelRecord, providerModelGenerationRecord } from '@cindy/model-providers';
-import type { Catalog, ModelCost, PiModelApi, PiReasoningEffort, ProviderWireProtocol } from '@cindy/model-providers';
+import type { Catalog, ModelCost, PiModelApi, PiReasoningEffort, ProviderRuntimeModelConfig, ProviderWireProtocol } from '@cindy/model-providers';
 import { matchesManagedOllamaFingerprint } from '../../shared/localModelRuntime.js';
+import { reasoningCapability } from '../../shared/modelReasoningOverride.js';
 import { applyQwen38NativeOverlay, shouldApplyQwen38Overlay } from '../local-model-runtime/qwenProfile.js';
 import { hostCredentialEndpointAllowed } from './pi-provider-transport.js';
 import { withProviderAppAttribution } from './provider-app-attribution.js';
+import type { ModelCatalogOverrides } from './model-plane/localCatalogOverrides.js';
 
 export const PI_PROVIDER_HEADER = 'x-cindy-pi-provider-id';
 
@@ -87,6 +89,10 @@ export function catalogCostForPiNative(cost: ModelCost | undefined): PiNativeMod
   };
 }
 
+function isPiReasoningEffort(effort: string): effort is PiReasoningEffort {
+  return (PI_REASONING_EFFORTS as readonly string[]).includes(effort);
+}
+
 export function catalogThinkingLevelMap(
   efforts: readonly string[],
   bundled: PiNativeModelSpec['thinkingLevelMap'] | undefined,
@@ -139,6 +145,17 @@ function isOfficialOpenAIChatEndpoint(baseUrl: string): boolean {
     return url.origin === 'https://api.openai.com' && /^\/v1\/?$/.test(url.pathname)
       && !url.search && !url.hash;
   } catch { return false; }
+}
+
+function isOfficialCommandCodeEndpoint(baseUrl: string): boolean {
+  try {
+    const url = new URL(baseUrl);
+    return url.origin === 'https://api.commandcode.ai' &&
+      /^\/provider(?:\/v1)?\/?$/.test(url.pathname) &&
+      !url.search && !url.hash && !url.username && !url.password;
+  } catch {
+    return false;
+  }
 }
 
 const COPILOT_NATIVE_APIS = new Set<PiNativeApi>([
@@ -261,7 +278,7 @@ export function buildPiNativeProvidersFromConfigs(
           contextWindow?: number;
           supportsImageInput?: boolean;
           reasoning?: boolean;
-          reasoningEfforts?: PiReasoningEffort[];
+          reasoningEfforts?: ProviderRuntimeModelConfig['reasoningEfforts'];
           api?: PiModelApi;
           piApi?: PiModelApi;
           selectedInterface?: import('@cindy/model-providers').ModelInterfaceSnapshot;
@@ -279,6 +296,7 @@ export function buildPiNativeProvidersFromConfigs(
   bundledModelsByProvider?: PiBundledModelCatalog,
   resolvedCatalog?: Catalog,
   oauthProxyEndpoint?: string,
+  patches?: ModelCatalogOverrides['patches'],
 ): PiNativeProvidersResult {
   const providers: PiNativeProviderSpec[] = [];
   const env: Record<string, string> = {};
@@ -487,12 +505,14 @@ export function buildPiNativeProvidersFromConfigs(
           supportsImageInput: resolvedProvider?.source === 'user'
             ? resolved.supportsImageInput ?? configuredModel.supportsImageInput ?? catalogModel?.supportsImageInput
             : configuredModel.supportsImageInput ?? resolved.supportsImageInput,
-          reasoning: resolved.efforts.length > 0 ||
+          reasoning: resolved.reasoningOverride === 'omit' ? false : resolved.efforts.length > 0 ||
             (resolved.supportsReasoning !== undefined &&
               (configuredModel.reasoning ?? resolved.supportsReasoning)),
-          reasoningEfforts: resolved.efforts.filter((effort): effort is PiReasoningEffort =>
-            (PI_REASONING_EFFORTS as readonly string[]).includes(effort)),
-        } : configuredModel;
+          reasoningEfforts: resolved.efforts.filter(isPiReasoningEffort),
+        } : {
+          ...configuredModel,
+          reasoningEfforts: configuredModel.reasoningEfforts?.filter(isPiReasoningEffort),
+        };
         const supportedEfforts = new Set(m.reasoningEfforts ?? []);
         const modelApi = modelApis[index]!;
         const bundledModel = metadataModels[index];
@@ -526,6 +546,13 @@ export function buildPiNativeProvidersFromConfigs(
           (!bundledModel?.compat?.thinkingFormat || bundledModel.compat.thinkingFormat === 'openai') &&
           /^https:\/\/opencode\.ai\/(zen|inference)\/go\/v1\/?$/.test(modelBaseUrl ?? rt.baseUrl)
           ? resolved?.reasoningOffEffort : undefined;
+        const maxTokens =
+          resolved?.maxOutput ??
+          bundledModel?.maxTokens ??
+          discoveredVideoModelMaxOutput(m.id) ??
+          (m.selectedInterface?.wireModelId
+            ? discoveredVideoModelMaxOutput(m.selectedInterface.wireModelId)
+            : undefined);
         const spec: PiNativeModelSpec = {
           id: m.id,
           ...(m.selectedInterface ? { wireId: m.selectedInterface.wireModelId } : {}),
@@ -537,12 +564,13 @@ export function buildPiNativeProvidersFromConfigs(
             : modelBaseUrl && modelBaseUrl !== rt.baseUrl ? { baseUrl: modelBaseUrl } : {}),
           name: m.name ?? bundledModel?.name,
           contextWindow: m.contextWindow ?? bundledModel?.contextWindow,
-          ...(resolved?.maxOutput !== undefined || bundledModel?.maxTokens !== undefined
-            ? { maxTokens: resolved?.maxOutput ?? bundledModel?.maxTokens } : {}),
+          ...(maxTokens !== undefined ? { maxTokens } : {}),
           ...(m.supportsImageInput !== undefined
             ? { input: (m.supportsImageInput ? ['text', 'image'] : ['text']) as Array<'text' | 'image'> }
             : bundledModel?.input ? { input: [...bundledModel.input] } : {}),
-          ...(resolved?.thinkingToggle && resolved.efforts.length === 0 && bundledModel?.reasoning
+          ...(resolved?.thinkingToggle && resolved.reasoningOffEffort === 'none' && modelApi === 'openai-completions'
+            ? { reasoning: true, thinkingLevelMap: { ...catalogThinkingLevelMap([], undefined), xhigh: 'medium', off: 'none' } }
+            : resolved?.thinkingToggle && resolved.efforts.length === 0 && bundledModel?.reasoning
             ? {
                 reasoning: true,
                 ...(bundledModel.thinkingLevelMap
@@ -590,6 +618,14 @@ export function buildPiNativeProvidersFromConfigs(
             ? { samplingParams: structuredClone(bundledModel.samplingParams) }
             : {}),
         };
+        if (authMethod === 'oauth' && modelApi === 'anthropic-messages' && spec.reasoning &&
+            isMiniMaxPlanDeepSeekFlash(spec.wireId ?? spec.id, resolvedProvider?.auth.oauth, {
+              baseUrl: modelBaseUrl ?? rt.baseUrl,
+              wireProtocol: modelApi,
+              requestPath: explicitRoute?.requestPath ?? m.route?.requestPath ?? rt.requestPath,
+            })) {
+          spec.compat = { ...spec.compat, forceAdaptiveThinking: true };
+        }
         if ((spec.wireId ?? spec.id) === 'MiniMax-M4' && modelApi === 'anthropic-messages' &&
             !explicitRoute?.requestPath && !rt.requestPath) {
           const upstream = modelBaseUrl ?? rt.baseUrl;
@@ -631,7 +667,7 @@ export function buildPiNativeProvidersFromConfigs(
         if (modelApi === 'openai-completions' && resolved?.supportsStore !== undefined) {
           spec.compat = { ...spec.compat, supportsStore: resolved.supportsStore };
         }
-        if (modelApi === 'openai-completions' && resolved?.supportsLongCacheRetention === false) {
+        if ((modelApi === 'openai-completions' || modelApi === 'openai-responses') && resolved?.supportsLongCacheRetention === false) {
           spec.compat = { ...spec.compat, supportsLongCacheRetention: false };
         }
         if (modelApi === 'openai-completions') {
@@ -643,8 +679,35 @@ export function buildPiNativeProvidersFromConfigs(
             spec.compat = { ...spec.compat, maxToolCallIdLength: resolved.maxToolCallIdLength };
           }
         }
+        if (
+          (modelApi === 'openai-completions' || modelApi === 'anthropic-messages') &&
+          !explicitRoute?.requestPath &&
+          !rt.requestPath &&
+          isOfficialCommandCodeEndpoint(modelBaseUrl ?? rt.baseUrl)
+        ) {
+          spec.compat = { ...spec.compat, sendSessionAffinityHeaders: true };
+        }
+        if (resolvedProvider?.routing.pi?.usagePresetId === 'magpie' &&
+          (modelApi === 'openai-completions' || modelApi === 'anthropic-messages')) {
+          spec.compat = { ...spec.compat, sendSessionAffinityHeaders: true };
+        }
+        const budget = resolvedProvider?.source === 'user' && resolved?.userModelConfig
+          ? patches?.[encodeURIComponent(resolvedProvider.id) + ':' + m.id]?.perAgent?.pi?.thinkingTokenBudget
+          : undefined;
+        if (budget !== undefined && modelApi === 'openai-completions' && resolved &&
+            resolved.userModelConfig?.reasoning !== false && reasoningCapability(resolved) !== 'unsupported') {
+          spec.samplingParams = { ...spec.samplingParams, thinking_token_budget: budget };
+        } else if (
+          savedRuntime.catalogPresetId === 'vllm' &&
+          modelApi === 'openai-completions' &&
+          spec.reasoning &&
+          spec.compat?.thinkingTokenBudgetField === undefined &&
+          spec.compat?.supportsThinkingTokenBudget === undefined
+        ) {
+          spec.compat = { ...spec.compat, thinkingTokenBudgetField: 'thinking_token_budget' };
+        }
         return managedOllama && shouldApplyQwen38Overlay(m.id)
-          ? applyQwen38NativeOverlay(spec)
+          ? applyQwen38NativeOverlay(spec, resolved?.reasoningOverride)
           : spec;
       }),
     });

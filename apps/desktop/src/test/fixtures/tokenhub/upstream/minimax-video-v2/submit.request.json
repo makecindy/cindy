@@ -1,0 +1,12 @@
+{
+  "model": "minimax-video-h3-max",
+  "content": [
+    {
+      "type": "text",
+      "text": "电影感广角镜头：海边灯塔在暴风雨中闪烁，镜头缓慢向前推进"
+    }
+  ],
+  "resolution": "480P",
+  "duration": 4,
+  "ratio": "16:9"
+}

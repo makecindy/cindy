@@ -188,7 +188,7 @@ it.each([false, true])('manages any owned list item using its own session and de
 it('refuses to manage a reopened replacement of an expired list item', async () => {
   state.host.mockResolvedValue({ available: true, detail: { ...detail, sharedTaskId: 'replacement' } });
   await openWindow(); click('back'); await screen.findByRole('button', { name: 'sharedTask.manage' }); click('manage');
-  await screen.findByText('sharedTask.unavailable'); expect(screen.queryByRole('button', { name: 'sharedTask.invite' })).toBeNull();
+  await screen.findByText('sharedTask.statusUnconfirmed'); expect(screen.queryByRole('button', { name: 'sharedTask.invite' })).toBeNull();
 });
 it('does not invoke another computer after backing out of its pending connection', async () => {
   let finish!: () => void; state.openLink.mockReturnValue(new Promise<void>(resolve => { finish = resolve; }));
@@ -214,4 +214,50 @@ it('keeps an existing guest entry focused on leaving, without another enter butt
   expect(screen.queryByRole('button', { name: 'sharedTask.enterTask' })).toBeNull(); click('leaveShort'); click('leaveShort');
   await waitFor(() => expect(state.removeDevice).toHaveBeenCalledWith(peer));
   expect(state.resetFence).toHaveBeenCalledWith(peer); expect(state.closeLink).toHaveBeenCalledWith(peer);
+});
+
+it('explains a local standby host and refreshes the task after takeover', async () => {
+  state.host.mockRejectedValueOnce(new Error('[DEVICE_LINK_STANDBY] another instance owns the link'));
+  await openWindow();
+  await screen.findByText('settings.devices.standbyHint');
+  expect(screen.queryByText('sharedTask.statusUnconfirmed')).toBeNull();
+  expect(screen.queryByText('sharedTask.retry')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'sharedTask.open' })).toBeNull();
+  fireEvent(window, new Event('focus'));
+  await screen.findByRole('button', { name: 'sharedTask.invite' });
+  expect(screen.queryByText('settings.devices.standbyHint')).toBeNull();
+  expect(state.host.mock.calls.map(([command]) => command.action)).toEqual(['state', 'state']);
+});
+
+it('explains local standby in task dialog lists instead of offering a useless retry', async () => {
+  const original = state.account.getMockImplementation()!;
+  state.host.mockRejectedValue(new Error('[DEVICE_LINK_STANDBY] another instance owns the link'));
+  state.account.mockImplementation(async ({ action }) => {
+    if (action === 'settings') return { guestDelegation: false };
+    throw new Error('[DEVICE_LINK_STANDBY] another instance owns the link');
+  });
+  await openWindow();
+  await screen.findByText('settings.devices.standbyHint');
+  click('back');
+  await screen.findByText('settings.devices.standbyHint');
+  expect(screen.queryByText('sharedTask.ownedLoadFailed')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'sharedTask.retryAction' })).toBeNull();
+  fireEvent.click(screen.getByRole('tab', { name: /sharedTask\.joinedTab/ }));
+  await screen.findByText('settings.devices.standbyHint');
+  expect(screen.queryByText('sharedTask.joinedLoadFailed')).toBeNull();
+  state.account.mockImplementation(original);
+  state.host.mockResolvedValue({ available: true, detail });
+  fireEvent(window, new Event('focus'));
+  await screen.findByText('sharedTask.joinedEmptyTitle');
+  expect(screen.queryByText('settings.devices.standbyHint')).toBeNull();
+});
+
+it('explains local standby for a joined task detail instead of suggesting retry', async () => {
+  state.account.mockImplementation(async ({ action }) => {
+    if (action === 'get') throw new Error('[DEVICE_LINK_STANDBY] another instance owns the link');
+    return [];
+  });
+  await openWindow({ ...ownerSession, deviceLinkDeviceId: sharedTaskHostPeer('st1', 'device-a') });
+  await screen.findByText('settings.devices.standbyHint');
+  expect(screen.queryByText('sharedTask.retry')).toBeNull();
 });

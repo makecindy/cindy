@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "invalid_request_error",
+    "message": "content must be non-empty"
+  }
+}

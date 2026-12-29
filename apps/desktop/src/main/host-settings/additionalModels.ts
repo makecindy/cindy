@@ -108,7 +108,7 @@ export async function modelSettingsChoices(domain: ModelSettingsDomain): Promise
     const selectedAux = currentAux.status === 'ready' && Array.isArray(currentAux.value.models)
       ? currentAux.value.models.filter((item): item is string => typeof item === 'string')
       : [];
-    const routeOptions = buildAuxiliaryRouteOptions(usable, selectedAux);
+    const routeOptions = buildAuxiliaryRouteOptions(usable, selectedAux).filter(option => option.label.length > 0);
     choices = {
       models: [...routeOptions, ...pinOptions].map(option => ({ value: option.id, label: option.label })),
     };

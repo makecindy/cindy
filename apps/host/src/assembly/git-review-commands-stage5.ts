@@ -1,10 +1,21 @@
 import { execFileSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { GIT_REVIEW_REMOTE_OP_CHANNEL, isScopedPeer, parseSharedTaskPeer } from '@cindy/device-link';
+import {
+  canGuestReadReviewFileDiff,
+  captureReviewController,
+  filterGuestReviewDiffs,
+  filterGuestReviewFileDiff,
+  filterGuestReviewStatus,
+  guestReviewReply,
+  guestReviewResult,
+  openGuestReviewVisibility,
+  throwGuestReviewError,
+  type DeviceReviewAuthority,
+  type GuestReviewVisibility,
+} from '../agent/deviceGitReviewCore.js';
+import type { GitReviewSshPool } from '../agent/git-review-ssh.js';
 import { getDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
-import type { createInboundDispatch } from '../../../desktop/src/main/device-link/dispatch.js';
-import type { createRemoteControlAccess } from '../../../desktop/src/main/device-link/remoteControlAccessCore.js';
 import { remoteVisibleSessionSql } from '../../../desktop/src/main/localDb/ipc/botRemoteVisibility.js';
 import {
   createReviewWriteCommands,
@@ -23,15 +34,17 @@ import {
   runLocalGitBuffer,
   withGitExecutionBackend,
 } from '../../../desktop/src/main/git-review/gitRunner.js';
+import { hardenedRemoteGitArgs } from '../../../desktop/src/main/git-review/sshReviewBackendCore.js';
 import {
   hasRebaseReflogAction,
   interruptedRebaseState,
   matchesRebaseReflogAction,
+  signedRebasePick,
   REBASE_REFLOG_ARGS,
 } from '../../../desktop/src/main/git-review/pushOps.js';
 import { readStatus } from '../../../desktop/src/main/git-review/statusReader.js';
 import { readDiffs } from '../../../desktop/src/main/git-review/diffReader.js';
-import type { ReviewScope, ReviewStageAction } from '../../../desktop/src/main/git-review/types.js';
+import type { ReviewData, ReviewFileDiffData, ReviewScope, ReviewStageAction } from '../../../desktop/src/main/git-review/types.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import {
   getTurnChangeSets,
@@ -145,7 +158,7 @@ export function assembleGitReviewWrites(
     const identity = repositoryIdentity(repoRoot, gitDir, commonDir);
     const originalHead = metadata(gitDir, 'HEAD');
     if (branch && originalHead !== 'ref: refs/heads/' + branch) changed();
-    type RebaseProof = { stoppedFile: string; stopped: string } | { reflogAction: string };
+    type RebaseProof = { signedPick: string } | { stoppedFile: string; stopped: string } | { reflogAction: string };
     let rebase: { original: string; onto: string; state: string; dev: bigint; ino: bigint; proof: RebaseProof } | undefined;
     function ownsInterruptedRebase() {
       if (!rebase || !branch || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(metadata(gitDir, 'HEAD'))) return false;
@@ -157,6 +170,9 @@ export function assembleGitReviewWrites(
         && gitValue(repoRoot, 'rev-parse', 'refs/heads/' + branch) === rebase.original
         && ('reflogAction' in proof
           ? matchesRebaseReflogAction(gitValue(repoRoot, ...REBASE_REFLOG_ARGS), proof.reflogAction)
+          : 'signedPick' in proof
+          ? signedRebasePick(state, 'merge') === proof.signedPick
+            && gitValue(repoRoot, 'rev-parse', '--verify', 'REBASE_HEAD') === proof.signedPick
           : metadata(state, proof.stoppedFile) === proof.stopped);
     }
     const check = (cwd: string | undefined, args: readonly string[]) => {
@@ -215,7 +231,7 @@ export function assembleGitReviewWrites(
     function execute<T>(task: () => Promise<T>) {
       return withGitExecutionBackend(
         {
-          runBuffer: (args, opts) => runLocalGitBuffer(args, { ...opts, readOnly: true }),
+          runBuffer: (args, opts) => runLocalGitBuffer(hardenedRemoteGitArgs(args), { ...opts, readOnly: true }),
           async run(args, opts) {
             if (args[0] === 'rebase' && args[1] === '--no-autostash' && args.length === 3) {
               check(opts?.cwd, args);
@@ -231,6 +247,10 @@ export function assembleGitReviewWrites(
                   let proof: RebaseProof;
                   if (reflogAction && await hasRebaseReflogAction(repoRoot, reflogAction)) {
                     proof = { reflogAction };
+                  } else if (conflict.backend === 'merge' && !fs.existsSync(path.join(conflict.dir, 'stopped-sha'))) {
+                    const signedPick = signedRebasePick(conflict.dir, conflict.backend);
+                    if (!signedPick || signedPick !== gitValue(repoRoot, 'rev-parse', '--verify', 'REBASE_HEAD')) changed();
+                    proof = { signedPick };
                   } else {
                     const stoppedFile = conflict.backend === 'merge' ? 'stopped-sha' : 'original-commit';
                     const stopped = metadata(conflict.dir, stoppedFile);
@@ -253,7 +273,7 @@ export function assembleGitReviewWrites(
                 'config',
                 'remote',
               ].includes(args[0] ?? '');
-              return runLocalGit(args, { ...opts, readOnly });
+              return runLocalGit(hardenedRemoteGitArgs(args), { ...opts, readOnly });
             }
             if (!destination || !opts?.cwd) changed();
             const expected = gitValue(repoRoot, 'rev-parse', '--verify', 'HEAD');
@@ -288,12 +308,14 @@ export function assembleGitReviewWrites(
       check,
       execute,
       track(child: ChildProcess) {
-        const closed = Promise.withResolvers<void>();
-        children.add(closed.promise);
-        child.once('close', () => {
-          children.delete(closed.promise);
-          closed.resolve();
-        });
+        const ended = Promise.withResolvers<void>();
+        children.add(ended.promise);
+        const end = () => {
+          children.delete(ended.promise);
+          ended.resolve();
+        };
+        child.once('exit', end);
+        child.once('close', end);
       },
       async release() {
         await Promise.all([...children]);
@@ -329,8 +351,14 @@ export function assembleGitReviewWrites(
       const { sessionId, diff, hunkIndex, options } = parseHunkPayload(payload);
       return commands.runReviewHunkStageOperation(sessionId, action, diff, hunkIndex, options);
     }
-    const { sessionId, targets } = parseTargets(payload);
-    return commands.runReviewFileStageOperation(sessionId, action, match[2] === 'file' ? targets.slice(0, 1) : targets);
+    const { sessionId, targets, expectedRepoRoot, ignoreWhitespace } = parseTargets(payload);
+    return commands.runReviewFileStageOperation(
+      sessionId,
+      action,
+      match[2] === 'file' ? targets.slice(0, 1) : targets,
+      undefined,
+      action === 'discard' ? { expectedRepoRoot, ignoreWhitespace } : undefined,
+    );
   }
   return {
     write,
@@ -346,52 +374,6 @@ type DeviceReviewContext = HostIpcHandlerContext & {
   registerReplyCheck: NonNullable<HostIpcHandlerContext['registerReplyCheck']>;
 };
 
-type DeviceReviewAuthority = {
-  dispatch: Pick<ReturnType<typeof createInboundDispatch>, 'captureInboundController' | 'remoteInvokeEpoch'>;
-  access: Pick<ReturnType<typeof createRemoteControlAccess>,
-    'isControllerAccessAllowed' | 'deviceAccessGeneration' | 'remoteControlAccessGeneration'>;
-  readDeviceLinkSettings(): { remoteControlEnabled: boolean };
-  controllerAllowed(peer: string): boolean;
-};
-
-function denyDeviceRead(): never {
-  throwIpcError('PERMISSION_DENIED', 'Remote Git review is not authorized');
-}
-
-function captureDevice(ports: DeviceReviewAuthority, ctx: DeviceReviewContext, args: GitReviewRemoteOpArgs) {
-  const origin = getDeviceLinkInvokeContext();
-  const peer = origin?.controllerDeviceId;
-  if (!peer || peer !== ctx.controllerDeviceId || origin.channel !== GIT_REVIEW_REMOTE_OP_CHANNEL) denyDeviceRead();
-  const guest = parseSharedTaskPeer(peer);
-  const share = origin.sharedTask;
-  if (isScopedPeer(peer) || share) {
-    if (!share || guest?.role !== 'guest' || guest.sharedTaskId !== share.author.sharedTaskId
-      || guest.memberId !== share.author.memberId) denyDeviceRead();
-  }
-  const device = guest?.deviceId ?? peer;
-  const { dispatch, access } = ports;
-  const link = dispatch.captureInboundController(peer);
-  const epoch = dispatch.remoteInvokeEpoch(peer);
-  const globalGeneration = access.remoteControlAccessGeneration();
-  const deviceGeneration = access.deviceAccessGeneration(device);
-  const peerGeneration = access.deviceAccessGeneration(peer);
-  const check = () => {
-    ctx.signal.throwIfAborted();
-    if (!link() || dispatch.remoteInvokeEpoch(peer) !== epoch || !ports.readDeviceLinkSettings().remoteControlEnabled
-      || access.remoteControlAccessGeneration() !== globalGeneration
-      || access.deviceAccessGeneration(device) !== deviceGeneration || access.deviceAccessGeneration(peer) !== peerGeneration
-      || !access.isControllerAccessAllowed(device) || !access.isControllerAccessAllowed(peer)) denyDeviceRead();
-    if (share) {
-      if (!share.isCurrent() || !share.authorize('file.read')) denyDeviceRead();
-      const payload = args?.payload as { sessionId?: unknown; source?: unknown } | null;
-      if (payload?.sessionId !== share.author.sessionId) denyDeviceRead();
-      if (args.op !== 'get' && !(args.op === 'file-diff' && (payload.source === 'staged' || payload.source === 'unstaged'))) denyDeviceRead();
-    } else if (!ports.controllerAllowed(peer)) denyDeviceRead();
-  };
-  check();
-  return check;
-}
-
 const visibleSession = `SELECT remote_host_id AS ssh FROM sessions
   WHERE id = ? AND hidden_at IS NULL AND ${remoteVisibleSessionSql('sessions')}`;
 
@@ -400,12 +382,64 @@ function refuseDeviceSshReview(): never {
     { code: 'SSH_UNAVAILABLE' });
 }
 
-export function assembleDeviceGitReviewReads(deps: GitReviewReadDeps, authority: DeviceReviewAuthority) {
-  const bindings = gitReviewIpcBindings(deps, 'local-only');
+export function assembleDeviceGitReviewReads(
+  deps: GitReviewReadDeps & { profileDir?: string },
+  authority: DeviceReviewAuthority,
+  ssh?: { id: string; pool: GitReviewSshPool },
+) {
+  const visibilityByCtx = new WeakMap<HostIpcHandlerContext, Map<string, Promise<GuestReviewVisibility>>>();
+  const visibilityFor = (scope: ReviewScope, ctx: HostIpcHandlerContext) => {
+    const key = `${scope.source ?? ''}\0${scope.repoRoot ?? ''}\0${scope.workingDir ?? scope.workdir ?? ''}`;
+    let byScope = visibilityByCtx.get(ctx);
+    if (!byScope) {
+      byScope = new Map();
+      visibilityByCtx.set(ctx, byScope);
+    }
+    let pending = byScope.get(key);
+    if (!pending) {
+      pending = openGuestReviewVisibility(scope, {
+        profileDir: deps.profileDir,
+        ownerId: ctx.owner?.dataOwnerId,
+      });
+      byScope.set(key, pending);
+    }
+    return pending;
+  };
+  const isGuestInvocation = () => !!getDeviceLinkInvokeContext()?.sharedTask;
+  const scopedDeps: GitReviewReadDeps = {
+    ...deps,
+    async filterStatus(status, ctx) {
+      const next = deps.filterStatus ? await deps.filterStatus(status, ctx) : status;
+      if (!isGuestInvocation()) return next;
+      return filterGuestReviewStatus(next, await visibilityFor(next.scope, ctx));
+    },
+    async filterDiffs(_scope, status, diffs, ctx) {
+      const next = deps.filterDiffs ? await deps.filterDiffs(status.scope, status, diffs, ctx) : diffs;
+      if (!isGuestInvocation()) return next;
+      return filterGuestReviewDiffs(status, next, await visibilityFor(status.scope, ctx));
+    },
+    async canReadFileDiff(scope, request, ctx) {
+      if (deps.canReadFileDiff && !(await deps.canReadFileDiff(scope, request, ctx))) return false;
+      if (!isGuestInvocation()) return true;
+      return canGuestReadReviewFileDiff(request, await visibilityFor(scope, ctx));
+    },
+    async filterFileDiff(result, request, ctx) {
+      const next = deps.filterFileDiff ? await deps.filterFileDiff(result, request, ctx) : result;
+      if (!isGuestInvocation() || !next.diff) return next;
+      return filterGuestReviewFileDiff(next, request, await visibilityFor(next.scope, ctx));
+    },
+  };
+  const bindings = ssh
+    ? gitReviewIpcBindings({ ...scopedDeps, getSshPool: () => ssh.pool }, 'local-and-ssh')
+    : gitReviewIpcBindings(scopedDeps, 'local-only');
   const admit = createGitReadAdmission(deps);
   return async (args: GitReviewRemoteOpArgs, ctx: DeviceReviewContext) => {
-    const checkDevice = captureDevice(authority, ctx, args);
-    return admit(ctx, async admission => {
+    const requestCtx: DeviceReviewContext = { ...ctx };
+    const origin = getDeviceLinkInvokeContext();
+    const captured = captureReviewController(authority, ctx.controllerDeviceId, args, origin?.sharedTask ?? null);
+    captured.assertInvocation();
+    const checkDevice = captured.assertCurrent;
+    const reply = admit(ctx, async admission => {
       const assertAuthorized = () => {
         admission.assertCurrent();
         checkDevice();
@@ -429,7 +463,7 @@ export function assembleDeviceGitReviewReads(deps: GitReviewReadDeps, authority:
         return row;
       };
       const checkDelivery = () => {
-        if (session().ssh) refuseDeviceSshReview();
+        if (session().ssh !== (ssh?.id ?? null)) refuseDeviceSshReview();
       };
       checkDelivery();
       ctx.registerReplyCheck(() => {
@@ -449,7 +483,8 @@ export function assembleDeviceGitReviewReads(deps: GitReviewReadDeps, authority:
             throwIpcError('INVALID_PARAMS', 'Invalid turn change-set ids');
           return getTurnChangeSets(sessionId, ids, readDb, admission.client.userId);
         }
-        return bindings['git-review:' + op]!([payload], ctx);
+        const reviewed = await bindings['git-review:' + op]!([payload], requestCtx);
+        return origin?.sharedTask ? guestReviewResult(reviewed as ReviewData | ReviewFileDiffData) : reviewed;
       }).catch(error => {
         if (error instanceof LocalGitReviewRequiredError) {
           session();
@@ -460,5 +495,6 @@ export function assembleDeviceGitReviewReads(deps: GitReviewReadDeps, authority:
       checkDelivery();
       return result;
     });
+    return origin?.sharedTask ? reply.then(guestReviewReply, error => throwGuestReviewError(error, ctx.signal)) : reply;
   };
 }

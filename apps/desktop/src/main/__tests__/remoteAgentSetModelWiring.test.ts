@@ -43,7 +43,7 @@ describe('agent-device model selection wiring', () => {
     expect(branch).toMatch(/internalOptions\.source === 'user' && !internalOptions\.applyingUserSelectionOnSend/);
     expect(branch).toMatch(/await agentSwitchPending\.set\(sessionId, remoteChoice, \{\s*beforeMutation: internalOptions\.beforeMutation, assertSelectionCurrent: assertRuntimeOwnerCurrent,?\s*\}\);/);
     expect(branch).toContain('pendingUntilSend: true');
-    expect(branch).toContain('live.requiresModelSwitchRebuild?.(model, { providerId: targetProviderId })');
+    expect(branch).toContain('live.requiresModelSwitchRebuild?.(model, { providerId: targetProviderId, ...remoteModelSwitchPrefs })');
     expect(branch).toContain('await live.setModel?.(model');
     expect(branch).toContain('await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit');
     expect(branch).not.toContain('assertModelRouteUsable');
@@ -93,10 +93,11 @@ describe('agent-device model selection wiring', () => {
   it("lists the other computer's models for Orca leads whose agent runs there", () => {
     const start = source.indexOf('listAvailableModels: async (');
     expect(start).toBeGreaterThan(0);
-    const body = source.slice(start, source.indexOf('const providerRouting = await getProviderRoutingContext();', start));
+    const body = source.slice(start, source.indexOf('await waitForModelVisibilityMirror();', start));
     expect(body).toContain('readLeadProviderGroupEntry(callerSessionId, null).providerGroupEntry');
     expect(body).toMatch(/const leadAgentDeviceId = leadGroupEntry\s+\? leadGroupEntry\.agentDeviceId\s+: callerSessionId \? await readSessionAgentDeviceId\(callerSessionId\) : null;/);
     expect(body).toMatch(/requestedAgentDeviceId === undefined\s+\? leadAgentDeviceId/);
+    expect(body).toContain('readDeviceProviderViews(remoteBackgroundInvoke, agentDeviceId, { visibleOnly: true })');
     expect(body).toContain('deviceAvailableModels(views, a)');
     expect(body).toContain('return agentDeviceCatalogFailure(err);');
   });

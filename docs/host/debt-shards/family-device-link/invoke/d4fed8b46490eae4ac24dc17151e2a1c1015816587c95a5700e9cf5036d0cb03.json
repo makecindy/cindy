@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "device-link:settings-observation",
+  "row": "| `device-link:settings-observation` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": false
+}

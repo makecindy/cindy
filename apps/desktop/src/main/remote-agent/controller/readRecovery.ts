@@ -25,6 +25,8 @@ export interface RemoteRunReadCheckpoint extends RemoteRunReadPosition {
   assistant?: RecoveredAssistant;
 }
 
+export type RemoteRunEndedClaim = boolean | 'unclaimed';
+
 interface RecoveredAssistant {
   clientId: string;
   nativeId?: string;

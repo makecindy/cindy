@@ -39,11 +39,17 @@ vi.mock('../../appSessionState', () => ({ activeOwnerScopeKey: () => 'owner-a:1'
 vi.mock('../../i18n.desktop', () => ({ t: (key: string) => key }));
 vi.mock('../../app-shortcuts', () => ({
   getAppShortcutStore: () => ({
+    setVoiceShortcut: () => false,
+    setGlobalShortcutReservation: vi.fn(),
     subscribe: () => () => {},
-    getEffectiveCombos: () => ['screenshot'],
+    getEffectiveCombos: (id: string) => id === 'region-screenshot' ? ['screenshot'] : [],
   }),
+  isAppShortcutRecordingActive: () => false,
   setGlobalShortcutRegistrationFailures: vi.fn(),
   subscribeAppShortcutRecording: () => () => {},
+}));
+vi.mock('../../voice-input/VoiceInputDataStore.js', () => ({
+  voiceInputDataStore: { observeShortcut: (listener: (value: null) => void) => { listener(null); return () => {}; } },
 }));
 vi.mock('../../../shared/appShortcuts', () => ({ comboToElectronAccelerator: () => 'Ctrl+Alt+S' }));
 vi.mock('../../remote-desktop/captureSource', () => ({
@@ -81,9 +87,11 @@ vi.mock('../session', () => ({
     }
   },
 }));
-import { initRegionScreenshot, stopRegionScreenshot } from '../index';
+import { registerGlobalAppShortcuts } from '../../app-shortcuts/registerGlobalAppShortcuts';
+import { initRegionScreenshot, startRegionScreenshot, stopRegionScreenshot } from '../index';
 
 describe('screenshot startup cleanup', () => {
+  let stopShortcuts: () => void;
   const helper = {
     capture: mocks.nativeCapture,
     dispose: mocks.dispose,
@@ -100,8 +108,10 @@ describe('screenshot startup cleanup', () => {
     mocks.start.mockResolvedValue(helper);
     mocks.capture.mockResolvedValue([]);
     initRegionScreenshot();
+    stopShortcuts = registerGlobalAppShortcuts({ showMainWindow: vi.fn(), captureRegion: startRegionScreenshot });
   });
   afterEach(() => {
+    stopShortcuts();
     stopRegionScreenshot();
     vi.useRealTimers();
     vi.unstubAllGlobals();

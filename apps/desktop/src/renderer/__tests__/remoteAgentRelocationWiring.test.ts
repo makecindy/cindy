@@ -59,7 +59,12 @@ describe('ChatInput:换位置进切换事务', () => {
   });
 
   it('回声匹配把位置算进意图;登记时写入位置;换电脑后把模型选择写回任务所在电脑', () => {
-    expect(chatInputSource).toContain('registeredIntent.agentDeviceId === relocateTo;');
+    const match = chatInputSource.match(/const registeredIntentMatchesCurrent =[^;]+;/)?.[0];
+    expect(match?.replace(/\s+/g, ' ')).toContain(
+      '&& (registeredIntent.agentDeviceId === relocateTo || ' +
+      '(registeredIntentRev !== intentRevAtSend && registeredIntent.agentDeviceId === null && ' +
+      'relocateTo === undefined && agentDeviceId === null && !deviceLinkDeviceId && !remoteHostId));',
+    );
     expect(chatInputSource).toContain(
       '...(relocateTo !== undefined ? { agentDeviceId: relocateTo } : {}),',
     );
@@ -71,7 +76,10 @@ describe('ChatInput:换位置进切换事务', () => {
 
   it('意图期内目录跟随意图里的电脑', () => {
     expect(chatInputSource).toContain(
-      'const catalogDeviceId = modelCatalogKey(effectiveAgentDeviceId ?? deviceLinkDeviceId ?? undefined, catalogHostDeviceId);',
+      'const pluginEngineShareCatalogSkipped =\n    isProviderShareAgentDeviceId(effectiveAgentDeviceId)',
+    );
+    expect(chatInputSource).toContain(
+      'const catalogDeviceId = modelCatalogKey(\n    (pluginEngineShareCatalogSkipped ? undefined : effectiveAgentDeviceId) ?? deviceLinkDeviceId ?? undefined,\n    catalogHostDeviceId,\n  );',
     );
   });
 
@@ -185,7 +193,10 @@ describe('被控电脑上的任务:换 Agent 所在电脑', () => {
     expect(remoteBranch).toContain('selectControlledTaskAgentDevices({');
     expect(remoteBranch).toContain('shareDevices: providerShareDevices,');
     expect(sessionViewSource).toContain(
-      'controlledAgentDeviceId ?? remoteDeviceId ?? agentDeviceId, controlledModelRoute.catalogHostDeviceId,',
+      'const pluginEngineShareCatalogSkipped =\n    pluginEngineTask && !agentSwitchIntent && isProviderShareAgentDeviceId(controlledAgentDeviceId ?? agentDeviceId);',
+    );
+    expect(sessionViewSource).toContain(
+      'pluginEngineShareCatalogSkipped\n      ? remoteDeviceId\n      : (controlledAgentDeviceId ?? remoteDeviceId ?? agentDeviceId),\n    controlledModelRoute.catalogHostDeviceId,',
     );
     expect(sessionViewSource).toContain('deviceLinkDeviceName={controlledDeviceName}');
   });

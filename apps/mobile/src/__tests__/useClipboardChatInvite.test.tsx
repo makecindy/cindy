@@ -15,6 +15,8 @@ vi.mock('react-native', () => ({
 }));
 vi.mock('expo-clipboard', () => ({ getStringAsync: h.read, hasStringAsync: h.hasText }));
 vi.mock('../../modules/cindy-remote-presentation/src', () => ({ remotePresentation: { clipboardVersion: h.readVersion } }));
+vi.mock('@/config/env', () => ({ BUILD_AUTH_REGION: 'global', getActiveMobileSessionRealm: () => 'global',
+  getMobileEndpointForRealm: () => 'https://invite.example.test' }));
 import { useClipboardChatInvite } from '@/chat/useClipboardChatInvite';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { getChatInviteIntent, closeChatInvite, openManualChatInvite, receiveChatInviteLink, setManualChatInviteLink } from '@/chat/chatInviteIntent';
@@ -61,8 +63,14 @@ it.each(['ios', 'android'])('does not revive the previous clipboard after anothe
   await state('background'); h.version = '3'; h.read.mockResolvedValue(fresh); await state('active');
   expect(getChatInviteIntent()?.link).toBe(fresh);
 });
-it.each(['', 'hello', 'https://example.test', 'A'.repeat(43), 'cindy://chat-invite/bad', `/chat-invite/${'A'.repeat(43)}`])('ignores unrelated or malformed clipboard content %s', async text => {
+it.each(['', 'hello', 'https://example.test', 'A'.repeat(43), 'cindy://chat-invite/bad', `/chat-invite/${'A'.repeat(43)}`,
+  'https://play.taptap.com/g/9v4ngh-pond-hop', 'https://play.taptap.com/g/9v4ngh-pond-hop 来玩', `https://other.example.test/chat-invite/${'s'.repeat(32)}`,
+])('ignores unrelated or malformed clipboard content %s', async text => {
   h.read.mockResolvedValue(text); await render(); expect(getChatInviteIntent()).toBeNull();
+});
+it('opens a copied public group link from the Cindy share site', async () => {
+  h.read.mockResolvedValue('https://invite.example.test/g/cindy'); await render();
+  expect(getChatInviteIntent()?.link).toBe('cindy://public-group/cindy');
 });
 it('ignores images without reading the clipboard contents', async () => {
   h.hasText.mockResolvedValue(false); await render(); expect(h.read).not.toHaveBeenCalled();

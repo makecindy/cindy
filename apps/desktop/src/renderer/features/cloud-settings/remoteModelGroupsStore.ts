@@ -93,6 +93,7 @@ export function createRemoteModelGroupsStore(invoke: RemoteModelGroupsInvoke) {
     reading = (async () => {
       try {
         do {
+          await saving;
           readAgain = false;
           await readOnce();
         } while (readAgain);
@@ -137,7 +138,12 @@ export function createRemoteModelGroupsStore(invoke: RemoteModelGroupsInvoke) {
     },
     load,
     save(change: (latest: ModelGroupsConfig) => ModelGroupsConfig, rowEdit?: ModelGroupSourceRowEdit): Promise<ModelGroupsConfig> {
-      const run = saving.then(() => commit(change, rowEdit));
+      const ownerGeneration = snapshot.ownerGeneration;
+      const run = saving.then(() => {
+        if (snapshot.ownerGeneration !== ownerGeneration)
+          throw new Error('[OWNER_CHANGED] the instance account changed');
+        return commit(change, rowEdit);
+      });
       saving = run.catch(() => undefined);
       return run;
     },

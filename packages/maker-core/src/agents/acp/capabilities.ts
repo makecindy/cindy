@@ -1,5 +1,6 @@
 import type { Capabilities, CapabilityStatus, EffortDescriptor, ModelDescriptor, PermissionModeDescriptor } from '../../types/capabilities.js';
 import type { Effort, PermissionMode } from '../../types/common.js';
+import { fastModeOfSpeed, MODEL_SPEEDS, normalizeModelSpeeds, type FastMode, type ModelSpeed } from '@cindy/maker-shared/agent-capabilities';
 import type { AcpConfigOption, AcpInitializeResult } from './protocol.js';
 
 const SDK_MISSING: CapabilityStatus = { supported: false, reason: 'sdk-missing', upstreamRef: 'Agent Client Protocol v1' };
@@ -121,14 +122,47 @@ export function currentEffort(option: AcpConfigOption | undefined): Effort | nul
   return mapEffortValues(option).find((mapped) => mapped.value === value)?.effort ?? null;
 }
 
-export function describeAcpModels(options: readonly AcpConfigOption[]): ModelDescriptor[] {
+export function findSpeedOption(options: readonly AcpConfigOption[]): AcpConfigOption | undefined {
+  return options.find((option) => option.type === 'select' && option.category === 'speed')
+    ?? options.find((option) => option.type === 'select' && option.id === 'speed');
+}
+
+export function offeredSpeeds(option: AcpConfigOption | undefined): ModelSpeed[] {
+  return MODEL_SPEEDS.filter((speed) => option?.options.some((entry) => entry.value === speed));
+}
+
+export function currentFastMode(option: AcpConfigOption | undefined): FastMode {
+  const speed = MODEL_SPEEDS.find((candidate) => candidate === option?.currentValue);
+  return speed ? fastModeOfSpeed(speed) : false;
+}
+
+export function describeAcpModels(
+  options: readonly AcpConfigOption[],
+  observedDefaultEfforts?: ReadonlyMap<string, Effort | null>,
+): ModelDescriptor[] {
   const modelOption = findModelOption(options);
   if (!modelOption) return [];
-  const effortMappings = mapEffortValues(findEffortOption(options));
+  const effortOption = findEffortOption(options);
+  const effortMappings = mapEffortValues(effortOption);
+  const speeds = normalizeModelSpeeds(offeredSpeeds(findSpeedOption(options)));
   const selected = typeof modelOption.currentValue === 'string' ? modelOption.currentValue : undefined;
   return modelOption.options.map((entry) => {
     const isSelected = entry.value === selected;
     const efforts = isSelected ? effortMappings.map((mapped) => mapped.effort) : [];
+    let defaultEffort: Effort | null = null;
+    let defaultEffortUnknown = false;
+    if (isSelected && efforts.length > 0) {
+      if (observedDefaultEfforts) {
+        if (observedDefaultEfforts.has(entry.value)) {
+          const observed = observedDefaultEfforts.get(entry.value) ?? null;
+          defaultEffort = observed && efforts.includes(observed) ? observed : null;
+        } else {
+          defaultEffortUnknown = true;
+        }
+      } else {
+        defaultEffort = currentEffort(effortOption);
+      }
+    }
     return {
       id: entry.value,
       displayName: entry.name,
@@ -136,9 +170,12 @@ export function describeAcpModels(options: readonly AcpConfigOption[]): ModelDes
       ...(entry.group ? { group: entry.group } : {}),
       contextWindow: 0,
       efforts,
-      defaultEffort: isSelected ? currentEffort(findEffortOption(options)) : null,
+      defaultEffort,
       ...(isSelected ? {} : { effortsUnknown: true }),
-      supportsFastMode: false,
+      ...(defaultEffortUnknown ? { defaultEffortUnknown: true } : {}),
+      supportsFastMode: isSelected && speeds?.includes('fast') === true,
+      supportsUltrafastMode: isSelected && speeds?.includes('ultrafast') === true,
+      ...(isSelected ? speeds ? { speeds } : {} : { speedsUnknown: true }),
     };
   });
 }
@@ -149,6 +186,7 @@ export function buildAcpCapabilities(
   init: AcpInitializeResult,
   options: readonly AcpConfigOption[],
   agentCommands: ReadonlySet<string> = new Set(),
+  observedDefaultEfforts?: ReadonlyMap<string, Effort | null>,
 ): Capabilities {
   const modelOption = findModelOption(options);
   const effortLevels: EffortDescriptor[] = mapEffortValues(findEffortOption(options))
@@ -158,8 +196,9 @@ export function buildAcpCapabilities(
   const { promptCapabilities } = init.agentCapabilities;
   return {
     switchModel: modelOption && modelOption.options.length > 0 ? SUPPORTED : SDK_MISSING,
-    availableModels: describeAcpModels(options),
-    hasFastMode: false,
+    availableModels: describeAcpModels(options, observedDefaultEfforts),
+    ...(modelOption ? {} : { availableModelsOmitted: true as const }),
+    hasFastMode: normalizeModelSpeeds(offeredSpeeds(findSpeedOption(options))) !== undefined,
     effort: effortLevels.length > 0 ? SUPPORTED : SDK_MISSING,
     effortLevels,
     reasoningDisplay: ['full'],

@@ -3,6 +3,7 @@ import { basename, formatBytes } from '@/features/cc-agent/workdir-browse/lib/fi
 import type {
   WorktreeCleanupCandidate,
   WorktreeCleanupCandidatesResponse,
+  WorktreeCurrentSize,
 } from '../../../shared/worktreeWorkspaceClutter';
 
 export const WORKTREE_RECLAIM_HIGHLIGHT_BYTES = 512 * 1024 * 1024;
@@ -18,6 +19,7 @@ export type WorktreeStorageLockReason =
   | 'locked'
   | 'keep-sentinel'
   | 'unmanaged'
+  | 'unchecked'
   | 'check-unavailable';
 
 export interface WorktreeStorageInUseItem {
@@ -49,6 +51,8 @@ export interface WorktreeStorageViewModel {
   usesMultibox: boolean;
   isMacOs: boolean;
   hasApproximateSize: boolean;
+  inUseApproximate: boolean;
+  reclaimableApproximate: boolean;
   mainBranch: string | null;
   defaultBranch: string | null;
   isMainOnFeatureBranch: boolean;
@@ -86,6 +90,10 @@ export function formatWorktreeStorageBytes(bytes: number): string {
     : formatBytes(safe);
 }
 
+export function formatMeasuredWorktreeBytes(bytes: number, approximate: boolean, format = formatWorktreeStorageBytes): string {
+  return `${approximate ? '≥ ' : ''}${format(bytes)}`;
+}
+
 function sessionMatchesWorktree(session: Session, candidateKey: string): boolean {
   if (session.remoteHostId || session.deviceLinkDeviceId) return false;
   if (session.status === 'archived' || session.status === 'deleted') return false;
@@ -113,6 +121,7 @@ function resolveLockReason(
   isRunning: boolean,
 ): WorktreeStorageLockReason | null {
   if (isRunning || candidate.protectedReason === 'running-session') return 'running';
+  if (candidate.unchecked) return 'unchecked';
   if (!candidate.managed) return 'unmanaged';
   if (candidate.protectedReason === 'locked') return 'locked';
   if (candidate.protectedReason === 'keep-sentinel' || candidate.hasKeepSentinel) return 'keep-sentinel';
@@ -145,6 +154,7 @@ export function computeWorktreeStorageViewModel(params: {
   activeSessions: readonly Session[];
   runningSessionIds: ReadonlySet<string>;
   suppressCurrentArchive?: boolean;
+  currentSize?: WorktreeCurrentSize | null;
   nowMs?: number;
 }): WorktreeStorageViewModel {
   const {
@@ -161,15 +171,32 @@ export function computeWorktreeStorageViewModel(params: {
 
   const reclaimableItems: WorktreeStorageReclaimableItem[] = [];
   const inUseItems: WorktreeStorageInUseItem[] = [];
-  let hasApproximateSize = false;
 
-  for (const candidate of response.items) {
+  const currentCandidate: WorktreeCleanupCandidate | undefined = currentSessionId && isWorktreeSession && currentWorktreePath
+    && !response.items.some(item => normalizeWorktreePathKey(item.path) === currentKey)
+    ? { path: currentWorktreePath, name: basename(currentWorktreePath), managed: true,
+        category: 'protected', protectedReason: 'active-session', dirtyFiles: 0, unpushedCommits: 0,
+        merged: false, hasKeepSentinel: false, failedRecycle: false, idleDays: 0 }
+    : undefined;
+  for (const item of currentCandidate ? [currentCandidate, ...response.items] : response.items) {
+    const isCurrentCheckout = isWorktreeSession && currentKey === normalizeWorktreePathKey(item.path);
+    const protectedItem = isCurrentCheckout && item.category === 'safe'
+      ? { ...item, category: 'protected' as const, protectedReason: 'active-session' as const }
+      : item;
+    const currentSize = isCurrentCheckout ? params.currentSize : null;
+    const candidate = currentSize && (protectedItem.sizeMeasuredAt ?? -Infinity) < currentSize.measuredAt
+      ? {
+          ...protectedItem,
+          sizeBytes: currentSize.bytes,
+          sizeMeasuredAt: currentSize.measuredAt,
+          sizeApproximate: currentSize.approximate === true,
+        }
+      : protectedItem;
     const sizeBytes = candidate.sizeBytes ?? 0;
     const approximate = candidate.sizeApproximate === true;
-    if (approximate) hasApproximateSize = true;
     const shortName = basename(candidate.path) || candidate.name;
 
-    if (candidate.category === 'safe') {
+    if (candidate.category === 'safe' && !candidate.unchecked) {
       reclaimableItems.push({
         candidate,
         shortName,
@@ -188,6 +215,7 @@ export function computeWorktreeStorageViewModel(params: {
       (currentSessionId && matchedSession?.id === currentSessionId),
     );
     const isCleanManagedUnpushed = Boolean(
+      !candidate.unchecked &&
       !isCurrent &&
       !matchedSession &&
       candidate.managed &&
@@ -198,6 +226,7 @@ export function computeWorktreeStorageViewModel(params: {
       candidate.protectedReason === undefined,
     );
     const isFailedRecycleResidual = Boolean(
+      !candidate.unchecked &&
       !isCurrent &&
       !matchedSession &&
       candidate.managed &&
@@ -226,12 +255,12 @@ export function computeWorktreeStorageViewModel(params: {
     const canArchive = Boolean(
       matchedSession &&
       !isRunning &&
-      !(isCurrent && suppressCurrentArchive) &&
-      candidate.category === 'protected' &&
-      candidate.protectedReason === 'active-session' &&
-      lockReason === null,
+      (!isCurrent || (matchedSession.id === currentSessionId && !suppressCurrentArchive)) &&
+      ((candidate.category === 'protected' && candidate.protectedReason === 'active-session' && lockReason === null)
+        || (isCurrent && isWorktreeSession)),
     );
     const canForceDelete = Boolean(
+      !candidate.unchecked &&
       !isCurrent &&
       !canArchive &&
       lockReason !== null &&
@@ -265,6 +294,10 @@ export function computeWorktreeStorageViewModel(params: {
   const inUseBytes = inUseItems.reduce((sum, item) => sum + item.sizeBytes, 0);
   const reclaimableBytes = reclaimableItems.reduce((sum, item) => sum + item.sizeBytes, 0);
   const totalBytes = inUseBytes + reclaimableBytes;
+  const incomplete = (item: WorktreeStorageInUseItem | WorktreeStorageReclaimableItem) =>
+    item.approximate || item.candidate.sizeBytes === undefined;
+  const inUseApproximate = inUseItems.some(incomplete);
+  const reclaimableApproximate = reclaimableItems.some(incomplete);
 
   let inUsePercent = 0;
   let reclaimablePercent = 0;
@@ -313,7 +346,9 @@ export function computeWorktreeStorageViewModel(params: {
     baseRepo: response.baseRepo,
     usesMultibox: response.usesMultibox === true,
     isMacOs: response.isMacOs,
-    hasApproximateSize,
+    hasApproximateSize: inUseApproximate || reclaimableApproximate,
+    inUseApproximate,
+    reclaimableApproximate,
     mainBranch,
     defaultBranch,
     isMainOnFeatureBranch,

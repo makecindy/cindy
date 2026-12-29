@@ -35,6 +35,7 @@ export class BackendRouter implements BrowserBackend {
   async setBackend(next: BrowserBackend): Promise<void> {
     if (this.current === next) return;
     const previous = this.current;
+    next.activate?.();
     this.current = next;
     this.logger.info('browser backend switched', {
       from: previous.kind,

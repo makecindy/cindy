@@ -8,6 +8,8 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
+    "./media": "./src/media.ts",
+    "./outboundLimits": "./src/outboundLimits.ts",
     "./connection-retry": "./src/connectionRetry.ts"
   },
   "scripts": {

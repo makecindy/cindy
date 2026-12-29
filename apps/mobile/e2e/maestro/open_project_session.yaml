@@ -1,0 +1,23 @@
+appId: ${APP_ID}
+---
+- tapOn:
+    id: "deviceDetail.projectSearchInput"
+- eraseText: 100
+- inputText: "${SESSION_QUERY}"
+- hideKeyboard
+- extendedWaitUntil:
+    visible:
+      id: "deviceDetail.projectSessionRow.${SESSION_ID}"
+    timeout: 10000
+- tapOn:
+    id: "deviceDetail.projectSessionRow.${SESSION_ID}"
+- extendedWaitUntil:
+    visible:
+      id: "session.screen"
+    timeout: 15000
+- runFlow:
+    when:
+      visible: "同步失败"
+    commands:
+      - tapOn:
+          id: "connection.syncButton"

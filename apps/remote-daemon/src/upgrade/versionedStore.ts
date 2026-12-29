@@ -17,6 +17,7 @@ export interface PersistedUpgradeRecord {
   pendingCommitVersion: string | null;
   applyAttempts: number;
   lastRollbackAt: number | null;
+  rolledBackRelease: { version: string; sha256: string } | null;
 }
 
 const DEFAULT_UPGRADE_RECORD: PersistedUpgradeRecord = {
@@ -28,6 +29,7 @@ const DEFAULT_UPGRADE_RECORD: PersistedUpgradeRecord = {
   pendingCommitVersion: null,
   applyAttempts: 0,
   lastRollbackAt: null,
+  rolledBackRelease: null,
 };
 
 export function compareSemver(a: string, b: string): -1 | 0 | 1 {
@@ -202,6 +204,12 @@ export class VersionedDaemonStore {
       throw new Error(`NON_UPGRADE_VERSION: running=${runningVersion} candidate=${version}`);
     }
 
+    const record = await this.readUpgradeRecord();
+    const failed = record.rolledBackRelease;
+    if (failed?.version === version && failed.sha256 === expectedSha) {
+      throw new Error('RELEASE_PREVIOUSLY_ROLLED_BACK');
+    }
+
     await this.ensureLayout();
     const targetDir = versionDirectoryFor(this.paths, version);
 
@@ -246,7 +254,6 @@ export class VersionedDaemonStore {
       throw err;
     }
 
-    const record = await this.readUpgradeRecord();
     const next: PersistedUpgradeRecord = {
       ...record,
       activeVersion: record.activeVersion ?? runningVersion,
@@ -400,6 +407,9 @@ export class VersionedDaemonStore {
       pendingCommitVersion: null,
       applyAttempts: 0,
       lastRollbackAt: params.nowMs ?? Date.now(),
+      rolledBackRelease: record.stagedVersion === record.pendingCommitVersion && record.stagedSha256
+        ? { version: record.pendingCommitVersion, sha256: record.stagedSha256 }
+        : null,
     });
     return { rolledBack: true, restoredVersion: fallback };
   }

@@ -40,6 +40,7 @@ import {
 import {
   isVoiceCompanionBindingValid,
   isVoiceSessionBindingValid,
+  readVoiceCompanionCallBinding,
   readVoiceCompanionRoute,
   readVoiceSessionRoute,
 } from './semanticExit.js';
@@ -376,6 +377,14 @@ function formatMainChatTurnTime(
   }
 }
 
+export class CompanionSpeechUnsupportedError extends Error {
+  constructor(reason: 'remote' | 'acp' = 'acp') {
+    super(reason === 'remote'
+      ? 'The model is on another computer. Speech synthesis is not supported yet.'
+      : 'This companion does not support speech synthesis calls.');
+  }
+}
+
 export class CompanionCallDialogue {
   private context: VoiceCallContext | undefined;
   private readonly excludedFromNativeResume = new Set<string>();
@@ -632,7 +641,7 @@ export class CompanionCallDialogue {
               AND hidden_at IS NULL
               AND id != ?
               AND source IN ('desktop', 'scheduler', 'learn', 'plugin', 'shared')
-              AND (orca_role IS NULL OR orca_role != 'worker')
+              AND (orca_role IS NULL OR orca_role != 'worker') AND orca_remote_lead IS NULL
             ORDER BY COALESCE(last_activity_at, user_send_at, created_at) DESC
             LIMIT 20`,
           [this.input.sessionId],
@@ -679,10 +688,17 @@ export class CompanionCallDialogue {
   async start(): Promise<void> {
     this.assertActive();
     const isCompanion = Boolean(this.input.botId);
-    const bindingValid = isCompanion
-      ? (await this.readActiveRoute()) !== null || (this.input.mode === 'realtime' && (await this.hasValidTargetBinding()))
-      : await this.hasValidTargetBinding();
-    if (!bindingValid || !this.db) throw new Error('call_model_unavailable');
+    if (!this.db) throw new Error('call_model_unavailable');
+    if (this.input.botId) {
+      const binding = await readVoiceCompanionCallBinding(this.input.botId, this.input.sessionId);
+      this.assertActive();
+      if (!binding) throw new Error('call_model_unavailable');
+      if (typeof binding === 'string' && this.input.mode !== 'realtime') {
+        throw new CompanionSpeechUnsupportedError(binding);
+      }
+    } else if (!(await this.hasValidTargetBinding())) {
+      throw new Error('call_model_unavailable');
+    }
 
     let name = 'Cindy';
     let identity = '';
@@ -1218,7 +1234,7 @@ export class CompanionCallDialogue {
           workspace_kind AS workspaceKind, cleared_at AS clearedAt
          FROM sessions
          WHERE id = ? AND status != 'deleted' AND hidden_at IS NULL
-           AND (orca_role IS NULL OR orca_role != 'worker')
+           AND (orca_role IS NULL OR orca_role != 'worker') AND orca_remote_lead IS NULL
            AND ${remoteVisibleSessionSql('sessions')}`,
         [targetSessionId],
       );
@@ -1758,7 +1774,12 @@ export class CompanionCallDialogue {
       });
   }
 
-  async submit(id: string, text: string, forceHandoff: boolean): Promise<boolean> {
+  async submit(
+    id: string,
+    text: string,
+    forceHandoff: boolean,
+    reportUnsupportedSpeech = false,
+  ): Promise<boolean> {
     this.assertCurrent();
     if (this.ended || !this.context || !text.trim() || this.context.record.turns.length >= 2_000)
       return false;
@@ -1766,7 +1787,16 @@ export class CompanionCallDialogue {
     if (previous !== undefined && previous !== text) return false;
     this.knownInputs.set(id, text);
     const result = this.context.submit(id, text, forceHandoff);
-    return forceHandoff ? result : true;
+    if (forceHandoff) return result;
+    if (reportUnsupportedSpeech && this.input.botId && this.input.mode !== 'realtime') {
+      const binding = await withReadTimeout(
+        readVoiceCompanionCallBinding(this.input.botId, this.input.sessionId),
+        LIVE_CONTEXT_READ_TIMEOUT_MS,
+      ).catch(() => null);
+      if (typeof binding === 'string' && !this.ended && this.current())
+        throw new CompanionSpeechUnsupportedError(binding);
+    }
+    return true;
   }
 
   promote(id: string): Promise<boolean> {

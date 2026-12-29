@@ -15,16 +15,16 @@ export async function commitBotProfileDeletion(input: {
 }): Promise<BotsDeleteProfileResult> {
   const client = getDbClient();
   const owner = activeOwnerScopeKey();
+  const { assertCurrent } = input;
   if (isAppSessionBoundaryPending()) throw new Error('Account is changing');
   const ownerRoot = ownerScopedUserDataPath();
   const assertOwner = () => {
     if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner || getDbClient() !== client)
       throw new Error('Account changed');
-    input.assertCurrent?.();
+    assertCurrent?.call(input);
   };
   return withDefaultBotProvisioningLock(ownerRoot, assertOwner, async () => {
-    const preSend = input.assertCurrent ? assertOwner : undefined;
-    await markDefaultBotOffered(ownerRoot, preSend);
+    await markDefaultBotOffered(ownerRoot, assertOwner);
     assertOwner();
     return client.tx('bots.deleteProfile', {
       botId: input.botId,
@@ -35,6 +35,6 @@ export async function commitBotProfileDeletion(input: {
       ...(input.oldProjectDir ? { oldProjectDir: input.oldProjectDir } : {}),
       ...(input.retainedProjectDir ? { retainedProjectDir: input.retainedProjectDir } : {}),
       at: Date.now(),
-    }, undefined, preSend);
+    }, undefined, assertOwner);
   });
 }
