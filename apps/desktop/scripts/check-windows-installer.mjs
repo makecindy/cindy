@@ -301,7 +301,8 @@ async function main() {
     [normSubstring, path.join(normSubstring, 'CindyInstallerProbe')],
     [`${normAppsDir}\\`, path.join(normAppsDir, 'CindyInstallerProbe')],
     [`${normAppsDir}/`, path.join(normAppsDir, 'CindyInstallerProbe')],
-    [normNestedParent, path.join(normNestedChild, 'CindyInstallerProbe')],
+    [normNestedParent, normNestedChild],
+    [normNestedChild, path.join(normNestedChild, 'CindyInstallerProbe')],
     ['C:\\', 'C:\\CindyInstallerProbe'],
   ];
   for (const [inputDir, expectedDir] of normalizeAssertions) {

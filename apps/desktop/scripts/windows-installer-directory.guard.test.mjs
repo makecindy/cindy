@@ -25,27 +25,28 @@ describe('Windows NSIS installer directory normalization and removal guard', () 
     expect(directoryNsh).not.toContain('!include StrContains.nsh');
     expect(directoryNsh).not.toContain('${StrContains}');
 
+    const sidFn = sliceBetween(directoryNsh, 'Function CindyGetUserSid', 'FunctionEnd');
+    expect(sidFn).not.toContain('*$5(&w');
+    expect(sidFn).toContain('kernel32::lstrcpynW(w .r6, p r5, i ${NSIS_MAX_STRLEN})');
+
     const normalizeFn = sliceBetween(directoryNsh, 'Function CindyNormalizeDirectory', 'FunctionEnd');
     expect(normalizeFn).not.toContain('System::Call');
-    expect(normalizeFn).not.toContain('${DirState}');
-    expect(normalizeFn).not.toContain('${GetRoot}');
-    expect(normalizeFn).not.toContain('${GetFileName}');
     expect(normalizeFn).toContain('${If} $1 == "\\"');
     expect(normalizeFn).toContain('${OrIf} $1 == "/"');
-    expect(normalizeFn).toContain('${If} $1 == ":"');
-    expect(normalizeFn).toContain('${If} $1 == "\\\\"');
-    expect(normalizeFn).toContain('${If} $1 != "${APP_FILENAME}"');
+    expect(normalizeFn).toContain('${GetRoot} "$0" $1');
+    expect(normalizeFn).toContain('${If} $0 != $1');
+    expect(normalizeFn).toContain('${GetFileName} "$0" $1');
+    expect(normalizeFn).toContain('${If} $1 == "${APP_FILENAME}"');
     expect(normalizeFn).toContain('${IfNot} ${FileExists} "$0\\*.*"');
-    expect(normalizeFn).toContain('${If} ${FileExists} "$0"');
+    expect(normalizeFn).toContain('${IfNot} ${FileExists} "$0"');
     expect(normalizeFn).toContain('${If} ${FileExists} "$0\\${APP_EXECUTABLE_FILENAME}"');
     expect(normalizeFn).toContain('${OrIf} ${FileExists} "$0\\${UNINSTALL_FILENAME}"');
-    expect(normalizeFn).toContain('FindFirst $1 $2 "$0\\*.*"');
-    expect(normalizeFn).toContain('FindNext $1 $2');
-    expect(normalizeFn).toContain('FindClose $1');
-    expect(normalizeFn).toContain('StrCpy $0 "$0\\${APP_FILENAME}"');
+    expect(normalizeFn).toContain('${DirState} "$0" $2');
+    expect(normalizeFn).toContain('${If} $2 == 0');
+    expect(normalizeFn).toContain('StrCpy $INSTDIR "$0\\${APP_FILENAME}"');
     expect(normalizeFn).toContain('ClearErrors');
-    expect(normalizeFn.match(/^\s*Push \$[0-4]$/gm)).toHaveLength(5);
-    expect(normalizeFn.match(/^\s*Pop \$[0-4]$/gm)).toHaveLength(5);
+    expect(normalizeFn.match(/^\s*Push \$[0-2]$/gm)).toHaveLength(3);
+    expect(normalizeFn.match(/^\s*Pop \$[0-2]$/gm)).toHaveLength(3);
     expect(normalizeFn).not.toMatch(/StrCmp[^\n]+\+[0-9]+/);
     expect(normalizeFn).not.toMatch(/IfFileExists[^\n]+\+[0-9]+/);
 
