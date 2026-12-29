@@ -77,6 +77,24 @@ describe('host-owned forwarded request', () => {
     expect(result.autoReviewUserText.request).toEqual({ userText: null });
   });
 
+  it.each([
+    ['voice-task:call:asr:input', undefined, 'voice-task:call:asr:input'],
+    ['voice-task:call:asr:input:retry:previous-row', undefined, 'voice-task:call:asr:input:retry:previous-row'],
+    ['voice-task:call:asr:input', 'session', 'asr:input'],
+    ['voice-task:call:asr:other', undefined, 'asr:input'],
+  ])('binds a voice return to the matching accepted task message (%s, %s)', async (clientId, originKind, replyClientId) => {
+    const delegatedRequest = {
+      sessionId: 'voice', clientId: 'asr:input', plainBody: true as const, delegatedText: 'Check the status',
+    };
+    const handedOff = await captureAgentRequest('voice', 'Check the status',
+      { clientId, originKind, delegatedRequest }, async () => [], true, true, 'worker');
+    const reply = await captureAgentRequest('worker', 'Status is green',
+      { clientId: 'worker-input', originKind: 'session', delegatedRequest: handedOff.autoReviewUserText.request },
+      async () => [], true, false, 'voice');
+    expect(reply.autoReviewUserText.request).toEqual({ sessionId: 'voice', clientId: replyClientId, plainBody: true });
+    expect(verifiedOwnerRequestText(reply.autoReviewUserText)).toBeUndefined();
+  });
+
   it('carries the same source through persistence and another Agent without promoting it to consent', async () => {
     const first = await captureAgentRequest('owner-chat', 'check it', { clientId: 'u1', authoredText: '只检查' }, async () => [], true);
     const stored = JSON.parse(JSON.stringify({ clientId: 'handoff', role: 'user', content: first.message,
