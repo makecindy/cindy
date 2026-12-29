@@ -3163,7 +3163,7 @@ export async function stopLocalManagedCliRuntime(kind: 'claude-code' | 'codex'):
   if (maker) {
     const active = maker
       .listActiveSessions()
-      .filter((s) => s.agentKind === kind && !s.remoteHostId);
+      .filter((s) => s.agentKind === kind && !s.remoteHostId && !s.agentDeviceId);
     for (const session of active) {
       try {
         await withRehydrateCloseSuppressed(session.id, async () => {
@@ -3177,12 +3177,20 @@ export async function stopLocalManagedCliRuntime(kind: 'claude-code' | 'codex'):
         });
       }
     }
+    try {
+      await maker.closeLocalAgentSessionsForEngine(kind);
+    } catch (e) {
+      desktopMakerLogger.warn('stopLocalManagedCliRuntime: close local app sessions failed', {
+        kind,
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
   }
   if (kind === 'codex' && _codexAgent) {
     try {
-      await _codexAgent.disposeLocalHostForCredentialChange();
+      await _codexAgent.disposeAllLocalHosts('Managed Codex CLI uninstalled');
     } catch (e) {
-      desktopMakerLogger.warn('stopLocalManagedCliRuntime: dispose codex host failed', {
+      desktopMakerLogger.warn('stopLocalManagedCliRuntime: dispose codex hosts failed', {
         error: e instanceof Error ? e.message : String(e),
       });
     }

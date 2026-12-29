@@ -10,7 +10,12 @@ const SETTINGS_FILE_NAME = 'disabled-engines.json';
 
 const INSTALL_SUBDIRS: Record<ManagedCliKind, readonly string[]> = {
   'claude-code': ['claude-code'],
-  codex: ['codex-package', 'codex'],
+  codex: ['codex-package'],
+};
+
+const LEGACY_USER_DATA_SUBDIRS: Record<ManagedCliKind, readonly string[]> = {
+  'claude-code': [],
+  codex: ['codex'],
 };
 
 const DOWNLOAD_SUBDIR: Record<ManagedCliKind, string> = {
@@ -72,56 +77,148 @@ export function writeDisabledEnginesFile(
   return normalized;
 }
 
-export function managedCliCleanupTargets(
+export type ManagedCliCleanupTargetKind =
+  | 'install'
+  | 'legacy-install'
+  | 'downloads'
+  | 'linux-runtime'
+  | 'custom-root';
+
+export interface ManagedCliCleanupTarget {
+  path: string;
+  targetKind: Exclude<ManagedCliCleanupTargetKind, 'custom-root'>;
+}
+
+export interface ManagedCliCleanupFailure {
+  path: string;
+  targetKind: ManagedCliCleanupTargetKind;
+  stage: 'stat' | 'remove' | 'ownership';
+  code: string;
+}
+
+function errorCodeOf(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | null | undefined)?.code;
+  return typeof code === 'string' && code.length > 0 ? code : 'UNKNOWN';
+}
+
+export function managedCliCleanupTargetEntries(
   kind: ManagedCliKind,
   roots: readonly string[],
-): string[] {
+  legacyRoots: readonly string[] = [],
+): ManagedCliCleanupTarget[] {
   const seenRoots = new Set<string>();
-  const targets: string[] = [];
+  const legacyRootSet = new Set<string>();
+  for (const rawLegacyRoot of legacyRoots) {
+    if (!rawLegacyRoot || !path.isAbsolute(rawLegacyRoot)) continue;
+    legacyRootSet.add(path.resolve(rawLegacyRoot));
+  }
+  const targets: ManagedCliCleanupTarget[] = [];
   for (const rawRoot of roots) {
     if (!rawRoot || !path.isAbsolute(rawRoot)) continue;
     const resolved = path.resolve(rawRoot);
     if (seenRoots.has(resolved)) continue;
     seenRoots.add(resolved);
+    for (const subdir of INSTALL_SUBDIRS[kind]) {
+      targets.push({
+        path: path.join(resolved, subdir),
+        targetKind: 'install',
+      });
+    }
+    if (legacyRootSet.has(resolved)) {
+      for (const legacySubdir of LEGACY_USER_DATA_SUBDIRS[kind]) {
+        targets.push({
+          path: path.join(resolved, legacySubdir),
+          targetKind: 'legacy-install',
+        });
+      }
+    }
     targets.push(
-      ...INSTALL_SUBDIRS[kind].map((subdir) => path.join(resolved, subdir)),
-      path.join(resolved, 'agent-binary-downloads', DOWNLOAD_SUBDIR[kind]),
-      path.join(resolved, 'agent-runtime', kind),
+      {
+        path: path.join(resolved, 'agent-binary-downloads', DOWNLOAD_SUBDIR[kind]),
+        targetKind: 'downloads',
+      },
+      {
+        path: path.join(resolved, 'agent-runtime', kind),
+        targetKind: 'linux-runtime',
+      },
     );
   }
   return targets;
 }
 
+export function managedCliCleanupTargets(
+  kind: ManagedCliKind,
+  roots: readonly string[],
+  legacyRoots: readonly string[] = [],
+): string[] {
+  return managedCliCleanupTargetEntries(kind, roots, legacyRoots).map((entry) => entry.path);
+}
+
+export function hasManagedCliFilesOnDisk(
+  kind: ManagedCliKind,
+  roots: readonly string[],
+  legacyRoots: readonly string[] = [],
+): boolean {
+  for (const entry of managedCliCleanupTargetEntries(kind, roots, legacyRoots)) {
+    try {
+      fs.lstatSync(entry.path);
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
+      return true;
+    }
+  }
+  return false;
+}
+
 export async function removeManagedCliFiles(options: {
   kind: ManagedCliKind;
   roots: readonly string[];
+  legacyRoots?: readonly string[];
   maxRetries?: number;
   retryDelayMs?: number;
-}): Promise<{ removedPaths: string[]; failedPaths: string[] }> {
-  const targets = managedCliCleanupTargets(options.kind, options.roots);
+}): Promise<{
+  removedPaths: string[];
+  failedPaths: string[];
+  failures: ManagedCliCleanupFailure[];
+}> {
+  const targets = managedCliCleanupTargetEntries(options.kind, options.roots, options.legacyRoots);
   const maxRetries = options.maxRetries ?? 4;
   const retryDelay = options.retryDelayMs ?? 150;
   const removedPaths: string[] = [];
   const failedPaths: string[] = [];
+  const failures: ManagedCliCleanupFailure[] = [];
 
-  for (const target of targets) {
+  for (const entry of targets) {
     let exists = false;
     try {
-      fs.lstatSync(target);
+      fs.lstatSync(entry.path);
       exists = true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
-      failedPaths.push(target);
+      failedPaths.push(entry.path);
+      failures.push({
+        path: entry.path,
+        targetKind: entry.targetKind,
+        stage: 'stat',
+        code: errorCodeOf(error),
+      });
       continue;
     }
     if (!exists) continue;
     try {
-      await fs.promises.rm(target, { recursive: true, force: true, maxRetries, retryDelay });
-      removedPaths.push(target);
-    } catch {
-      failedPaths.push(target);
+      await fs.promises.rm(entry.path, { recursive: true, force: true, maxRetries, retryDelay });
+      removedPaths.push(entry.path);
+    } catch (error) {
+      failedPaths.push(entry.path);
+      failures.push({
+        path: entry.path,
+        targetKind: entry.targetKind,
+        stage: 'remove',
+        code: errorCodeOf(error),
+      });
     }
   }
 
-  return { removedPaths, failedPaths };
+  return { removedPaths, failedPaths, failures };
 }

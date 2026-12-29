@@ -302,6 +302,7 @@ function AgentVersionRow({
   const [preparing, setPreparing] = useState(false);
   const [managingAction, setManagingAction] = useState<'uninstalling' | 'installing' | null>(null);
   const [lockedByEnv, setLockedByEnv] = useState(false);
+  const [hasResidualFiles, setHasResidualFiles] = useState(false);
   const preparingRef = useRef(false);
   const active = useRef(true);
   useEffect(() => {
@@ -313,15 +314,22 @@ function AgentVersionRow({
   useEffect(() => {
     if (!managedCliApi || !isDisabled || kind === 'pi') {
       setLockedByEnv(false);
+      setHasResidualFiles(false);
       return;
     }
     let cancelled = false;
     void managedCliApi(kind, 'get').then(
       (res) => {
-        if (!cancelled) setLockedByEnv(res.lockedByEnv);
+        if (!cancelled) {
+          setLockedByEnv(res.lockedByEnv);
+          setHasResidualFiles(Boolean(res.hasResidualFiles));
+        }
       },
       () => {
-        if (!cancelled) setLockedByEnv(false);
+        if (!cancelled) {
+          setLockedByEnv(false);
+          setHasResidualFiles(false);
+        }
       },
     );
     return () => { cancelled = true; };
@@ -419,21 +427,14 @@ function AgentVersionRow({
     }
   };
 
-  const handleUninstall = async () => {
+  const runManagedCliUninstall = async () => {
     if (!managedCliApi || kind === 'pi' || busy) return;
-    const confirmed = await confirm({
-      title: t('settings.about.harnessUninstallTitle', { name }),
-      description: t('settings.about.harnessUninstallDescription', { name }),
-      confirmText: t('settings.about.harnessUninstallConfirm', { name }),
-      cancelText: t('settings.about.harnessUpdateCancel'),
-      confirmVariant: 'destructive',
-    });
-    if (!confirmed || !active.current) return;
     setManagingAction('uninstalling');
     try {
       const result = await managedCliApi(kind, 'uninstall');
       if (!active.current) return;
       setLockedByEnv(result.lockedByEnv);
+      setHasResidualFiles(Boolean(result.hasResidualFiles ?? result.cleanupIncomplete));
       await onRefresh(false);
       if (!active.current) return;
       if (result.cleanupIncomplete) {
@@ -448,6 +449,19 @@ function AgentVersionRow({
     }
   };
 
+  const handleUninstall = async () => {
+    if (!managedCliApi || kind === 'pi' || busy) return;
+    const confirmed = await confirm({
+      title: t('settings.about.harnessUninstallTitle', { name }),
+      description: t('settings.about.harnessUninstallDescription', { name }),
+      confirmText: t('settings.about.harnessUninstallConfirm', { name }),
+      cancelText: t('settings.about.harnessUpdateCancel'),
+      confirmVariant: 'destructive',
+    });
+    if (!confirmed || !active.current) return;
+    await runManagedCliUninstall();
+  };
+
   const handleInstall = async () => {
     if (!managedCliApi || kind === 'pi' || busy || lockedByEnv) return;
     setManagingAction('installing');
@@ -455,6 +469,7 @@ function AgentVersionRow({
       await managedCliApi(kind, 'install');
       if (!active.current) return;
       setLockedByEnv(false);
+      setHasResidualFiles(false);
       await onRefresh(true);
       if (active.current) toast.success(t('settings.about.harnessInstalledToast', { name }));
     } catch {
@@ -483,6 +498,21 @@ function AgentVersionRow({
               ? t('settings.about.harnessInstalling')
               : t('settings.about.harnessInstallButton', { name })}
           </DropdownMenuItem>
+          {hasResidualFiles && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                variant="danger"
+                className={HARNESS_MENU_ITEM_CLASS}
+                disabled={busy}
+                onSelect={() => void runManagedCliUninstall()}
+              >
+                {managingAction === 'uninstalling'
+                  ? t('settings.about.harnessUninstalling')
+                  : t('settings.about.harnessCleanupResidualButton')}
+              </DropdownMenuItem>
+            </>
+          )}
           <HarnessMenuFootnote>
             {t(lockedByEnv ? 'settings.about.harnessEnvDisabledFootnote' : 'settings.about.harnessUninstalledFootnote')}
           </HarnessMenuFootnote>

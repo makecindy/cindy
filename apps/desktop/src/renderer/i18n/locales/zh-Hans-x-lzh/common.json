@@ -3451,6 +3451,7 @@
       "harnessCheck": "察更新",
       "harnessCheckedAt": "前察：{{time}}",
       "harnessUninstallButton": "卸除 {{name}}",
+      "harnessCleanupResidualButton": "清扫余档",
       "harnessUninstallTitle": "卸除 {{name}}",
       "harnessUninstallDescription": "将删去 Cindy 于本机所托管之 {{name}} CLI 诸档，止现用 {{name}} 之本机诸务，并闭后台自下之能。日后可随时复装于此。",
       "harnessUninstallConfirm": "确认卸除",

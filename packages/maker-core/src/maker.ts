@@ -456,6 +456,7 @@ export class Maker {
   >();
   private readonly pendingSessionCreations = new Set<Promise<Session>>();
   private readonly localAgentSessions = new Set<Session>();
+  private readonly remoteLocalAgentSessions = new WeakSet<Session>();
   private shutdownStarted = false;
   private localPiPackageRuntimeGeneration = 0;
   private mcpHotMountGeneration = 0;
@@ -1699,6 +1700,7 @@ export class Maker {
         isHostShuttingDown: () => this.shutdownStarted,
       });
       this.localAgentSessions.add(session);
+      if (deviceId) this.remoteLocalAgentSessions.add(session);
       session.onStatusChange(status => {
         if (status === 'closed') this.localAgentSessions.delete(session);
       });
@@ -1709,6 +1711,26 @@ export class Maker {
       return await creation;
     } finally {
       this.pendingSessionCreations.delete(creation);
+    }
+  }
+
+  async closeLocalAgentSessionsForEngine(kind: AgentKind): Promise<void> {
+    const targets = [...this.localAgentSessions].filter(
+      (session) => session.agentKind === kind && !this.remoteLocalAgentSessions.has(session),
+    );
+    for (const session of targets) {
+      if (!this.closeFacts.has(session)) {
+        this.closeFacts.set(session, { reason: 'requested', transient: false });
+      }
+      try {
+        await session.close();
+      } catch (error) {
+        this.logger.warn('closeLocalAgentSessionsForEngine: close failed', {
+          kind,
+          sessionId: session.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
     }
   }
 

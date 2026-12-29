@@ -209,6 +209,46 @@ describe('AboutSection agent binary versions', () => {
     expect(screen.getByText('settings.about.harnessEnvDisabledFootnote')).toBeTruthy();
   });
 
+  it('offers retry cleanup in disabled state when residual files remain', async () => {
+    let hasResidualFiles = true;
+    const managedCli = vi.fn(async (kind: 'claude-code' | 'codex', action: 'get' | 'uninstall' | 'install') => {
+      if (kind === 'claude-code' && action === 'uninstall') {
+        hasResidualFiles = false;
+      }
+      return {
+        disabled: kind === 'claude-code',
+        lockedByEnv: false,
+        cleanupIncomplete: false,
+        hasResidualFiles: kind === 'claude-code' ? hasResidualFiles : false,
+      };
+    });
+    Object.assign(window.electronAPI, { engineRoot: { managedCli } });
+    getBinaryVersion.mockImplementation((kind: 'claude-code' | 'codex', options?: { checkLatest?: boolean }) => {
+      if (kind === 'claude-code') {
+        return Promise.resolve({
+          kind,
+          binaryPath: null,
+          version: null,
+          latestVersion: null,
+          updateAvailable: false,
+          latestCheckFailed: false,
+          error: 'engine_disabled',
+        });
+      }
+      return Promise.resolve(versionResult(kind, options, null));
+    });
+
+    renderRows();
+    await screen.findByText('settings.about.version.uninstalled');
+
+    await openMenu('Claude Code');
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'settings.about.harnessCleanupResidualButton' }));
+
+    await waitFor(() => expect(managedCli).toHaveBeenCalledWith('claude-code', 'uninstall'));
+    await openMenu('Claude Code');
+    expect(screen.queryByRole('menuitem', { name: 'settings.about.harnessCleanupResidualButton' })).toBeNull();
+  });
+
   it('shows the existing not-ready state when Pi is unavailable', async () => {
     getState.mockResolvedValue({ currentVersion: null, restartRequired: false, official: { release: null }, upstream: { release: null }, operation: null });
     mockOnline({});

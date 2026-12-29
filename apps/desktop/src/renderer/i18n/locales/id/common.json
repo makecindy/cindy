@@ -3486,6 +3486,7 @@
       "harnessCheck": "Periksa pembaruan",
       "harnessCheckedAt": "Terakhir diperiksa: {{time}}",
       "harnessUninstallButton": "Copot {{name}}",
+      "harnessCleanupResidualButton": "Bersihkan file tersisa",
       "harnessUninstallTitle": "Copot {{name}}",
       "harnessUninstallDescription": "Menghapus file CLI {{name}} lokal yang dikelola Cindy, menghentikan tugas lokal aktif yang memakai {{name}}, dan menonaktifkan unduhan otomatis di latar belakang. Anda dapat memasangnya lagi di sini kapan saja.",
       "harnessUninstallConfirm": "Copot {{name}}",

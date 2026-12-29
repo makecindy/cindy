@@ -513,6 +513,52 @@ describe('application-owned session lifecycle', () => {
     expect(await storage.list()).toEqual([]);
     await maker.shutdown();
   });
+
+  it('closes only local application sessions for the requested engine and leaves device-hosted ones running', async () => {
+    const storage = createStorage();
+    const localCodexHandle = createHandle({ id: 'local-codex' });
+    localCodexHandle.close = vi.fn(async () => {});
+    const localClaudeHandle = createHandle({ id: 'local-claude' });
+    localClaudeHandle.close = vi.fn(async () => {});
+    const remoteCodexHandle = createHandle({ id: 'remote-codex' });
+    remoteCodexHandle.close = vi.fn(async () => {});
+    const maker = new Maker({
+      agents: {
+        codex: createAgent(async () => localCodexHandle),
+        'claude-code': createAgent(async () => localClaudeHandle),
+      },
+      storage,
+      logger: createLogger(),
+      startDeviceAgentSession: async () => remoteCodexHandle,
+    });
+    try {
+      await maker.startLocalAgentSession('codex', {
+        sessionId: 'local-codex-app',
+        workingDir: '/repo',
+        model: 'm',
+        [LOCAL_AGENT_CLIENT]: { url: 'http://127.0.0.1:1', token: 'fixture', hostToolsOnly: false },
+      });
+      await maker.startLocalAgentSession('claude-code', {
+        sessionId: 'local-claude-app',
+        workingDir: '/repo',
+        model: 'm',
+        [LOCAL_AGENT_CLIENT]: { url: 'http://127.0.0.1:1', token: 'fixture', hostToolsOnly: false },
+      });
+      await maker.startLocalAgentSession('codex', {
+        sessionId: 'remote-codex-app',
+        workingDir: '/repo',
+        model: 'm',
+        [LOCAL_AGENT_CLIENT]: { agentDeviceId: 'share:peer', url: 'http://127.0.0.1:1', token: 'fixture', hostToolsOnly: true },
+      });
+
+      await maker.closeLocalAgentSessionsForEngine('codex');
+      expect(localCodexHandle.close).toHaveBeenCalledTimes(1);
+      expect(localClaudeHandle.close).not.toHaveBeenCalled();
+      expect(remoteCodexHandle.close).not.toHaveBeenCalled();
+    } finally {
+      await maker.shutdown();
+    }
+  });
   it('stores the ordinary recovery mode from the first write for a visible application task', async () => {
     const storage = createStorage();
     const create = vi.spyOn(storage, 'create');

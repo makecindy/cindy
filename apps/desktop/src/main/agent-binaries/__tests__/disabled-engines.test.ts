@@ -118,24 +118,54 @@ describe('disabledEnginesCore', () => {
 
     const removedCodex = await core.removeManagedCliFiles({
       kind: 'codex',
-      roots: [root],
+      roots: [root, customRoot],
+      legacyRoots: [root],
     });
     expect(removedCodex.failedPaths).toEqual([]);
     expect(fs.existsSync(path.join(root, 'codex-package'))).toBe(false);
     expect(fs.existsSync(path.join(root, 'codex'))).toBe(false);
+  });
+  it('captures controlled diagnostic reasons when removal fails', async () => {
+    const core = await import('../disabledEnginesCore.js');
+    const targetDir = path.join(root, 'claude-code', '1.0.0');
+    fs.mkdirSync(targetDir, { recursive: true });
+    fs.writeFileSync(path.join(targetDir, 'claude'), 'bin');
+
+    const rmSpy = vi.spyOn(fs.promises, 'rm').mockRejectedValueOnce(
+      Object.assign(new Error('permission denied'), { code: 'EACCES' }),
+    );
+    try {
+      const result = await core.removeManagedCliFiles({
+        kind: 'claude-code',
+        roots: [root],
+      });
+      expect(result.failedPaths).toEqual([path.join(root, 'claude-code')]);
+      expect(result.failures).toEqual([
+        {
+          path: path.join(root, 'claude-code'),
+          targetKind: 'install',
+          stage: 'remove',
+          code: 'EACCES',
+        },
+      ]);
+      expect(core.hasManagedCliFilesOnDisk('claude-code', [root])).toBe(true);
+    } finally {
+      rmSpy.mockRestore();
+    }
   });
 });
 
 describe('managed CLI uninstall and disable gates', () => {
   const originalEnv = process.env.CINDY_DISABLED_ENGINES;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     delete process.env.CINDY_DISABLED_ENGINES;
     state.userData = fs.mkdtempSync(path.join(os.tmpdir(), 'managed-cli-disable-'));
     state.isPackaged = true;
     state.failDownload = false;
     state.archive = gzipSync('2.1.358');
     state.manifestListeners.clear();
+    (await import('../managed-root.js')).selectInitialEngineRoot('');
   });
 
   afterEach(async () => {
@@ -143,6 +173,7 @@ describe('managed CLI uninstall and disable gates', () => {
     else process.env.CINDY_DISABLED_ENGINES = originalEnv;
     const bg = await import('../background-update.js');
     bg.stopBinaryBackgroundUpdates();
+    (await import('../managed-root.js')).selectInitialEngineRoot('');
     fs.rmSync(state.userData, { recursive: true, force: true });
   });
 
@@ -230,5 +261,120 @@ describe('managed CLI uninstall and disable gates', () => {
       error: 'engine_disabled_by_env',
     });
     expect(fs.existsSync(path.join(state.userData, 'claude-code'))).toBe(false);
+  });
+
+  it('refuses to delete an unowned custom engine root and reports incomplete cleanup', async () => {
+    const managedRoot = await import('../managed-root.js');
+    const binaries = await import('../index.js');
+
+    const replacedRoot = path.join(state.userData, 'replaced-drive');
+    fs.mkdirSync(replacedRoot, { recursive: true });
+    managedRoot.selectInitialEngineRoot(replacedRoot);
+    fs.rmSync(path.join(replacedRoot, '.cindy-managed-engines'), { force: true });
+    const unrelatedFile = path.join(replacedRoot, 'claude-code', 'important-user-data.txt');
+    fs.mkdirSync(path.dirname(unrelatedFile), { recursive: true });
+    fs.writeFileSync(unrelatedFile, 'do-not-delete');
+
+    const result = await binaries.uninstallManagedCli('claude-code');
+    expect(binaries.isManagedCliDisabled('claude-code')).toBe(true);
+    expect(fs.existsSync(unrelatedFile)).toBe(true);
+    expect(result.failures).toEqual([
+      {
+        path: path.resolve(replacedRoot),
+        targetKind: 'custom-root',
+        stage: 'ownership',
+        code: 'UNVERIFIED_ROOT',
+      },
+    ]);
+    expect(binaries.hasResidualManagedCliFiles('claude-code')).toBe(true);
+  });
+
+  it('cleans both the active runtime root and a newly saved custom root before restart', async () => {
+    const managedRoot = await import('../managed-root.js');
+    const binaries = await import('../index.js');
+
+    const oldRoot = path.join(state.userData, 'old-root');
+    const newRoot = path.join(state.userData, 'new-root');
+    fs.mkdirSync(oldRoot, { recursive: true });
+    fs.mkdirSync(newRoot, { recursive: true });
+
+    managedRoot.selectInitialEngineRoot(oldRoot);
+    fs.mkdirSync(path.join(oldRoot, 'claude-code', '1.0.0'), { recursive: true });
+    fs.writeFileSync(path.join(oldRoot, 'claude-code', '1.0.0', 'claude'), 'old-bin');
+    fs.mkdirSync(path.join(oldRoot, 'agent-binary-downloads', 'claude'), { recursive: true });
+
+    managedRoot.saveEngineRoot(newRoot);
+    fs.mkdirSync(path.join(newRoot, 'claude-code', '2.0.0'), { recursive: true });
+    fs.writeFileSync(path.join(newRoot, 'claude-code', '2.0.0', 'claude'), 'new-bin');
+
+    const result = await binaries.uninstallManagedCli('claude-code');
+    expect(result.failures).toEqual([]);
+    expect(fs.existsSync(path.join(oldRoot, 'claude-code'))).toBe(false);
+    expect(fs.existsSync(path.join(oldRoot, 'agent-binary-downloads', 'claude'))).toBe(false);
+    expect(fs.existsSync(path.join(newRoot, 'claude-code'))).toBe(false);
+    expect(binaries.hasResidualManagedCliFiles('claude-code')).toBe(false);
+  });
+
+  it('preserves unrelated codex directory inside an owned custom root while cleaning legacy userData/codex', async () => {
+    const managedRoot = await import('../managed-root.js');
+    const binaries = await import('../index.js');
+
+    const customRoot = path.join(state.userData, 'custom-codex-root');
+    const unrelatedNote = path.join(customRoot, 'codex', 'projects', 'notes.txt');
+    fs.mkdirSync(path.dirname(unrelatedNote), { recursive: true });
+    fs.writeFileSync(unrelatedNote, 'user-notes');
+    managedRoot.selectInitialEngineRoot(customRoot);
+
+    fs.mkdirSync(path.join(customRoot, 'codex-package', '0.180.0'), { recursive: true });
+    fs.mkdirSync(path.join(state.userData, 'codex', '0.9.0'), { recursive: true });
+
+    const result = await binaries.uninstallManagedCli('codex');
+    expect(result.failures).toEqual([]);
+    expect(fs.existsSync(unrelatedNote)).toBe(true);
+    expect(fs.existsSync(path.join(customRoot, 'codex-package'))).toBe(false);
+    expect(fs.existsSync(path.join(state.userData, 'codex'))).toBe(false);
+    expect(binaries.hasResidualManagedCliFiles('codex')).toBe(false);
+  });
+
+  it('aborts and awaits an in-flight foreground hotUpdate before deleting managed CLI files', async () => {
+    const binaries = await import('../index.js');
+    const probeModule = await import('../binary-version-probe.js');
+
+    const installed = await binaries.prepare('claude-code', {
+      checkForUpdates: true,
+      broadcastProgress: false,
+      broadcastFailure: false,
+    });
+    expect(installed.ready).toBe(true);
+
+    let releaseProbe!: () => void;
+    let probeStarted!: () => void;
+    const probeStartedPromise = new Promise<void>((resolve) => { probeStarted = resolve; });
+    const probeReleasePromise = new Promise<void>((resolve) => { releaseProbe = resolve; });
+    const probeSpy = vi.spyOn(probeModule, 'probeBinaryVersion').mockImplementationOnce(async () => {
+      probeStarted();
+      await probeReleasePromise;
+      return '2.1.358';
+    });
+
+    try {
+      state.version = '2.1.359';
+      state.archive = gzipSync('2.1.359');
+      const hotUpdatePromise = binaries.hotUpdate('claude-code');
+      await probeStartedPromise;
+
+      const uninstallPromise = binaries.uninstallManagedCli('claude-code');
+      releaseProbe();
+
+      const [hotResult, uninstallResult] = await Promise.all([hotUpdatePromise, uninstallPromise]);
+      expect(hotResult).toEqual({ ready: false, applied: false, changed: false });
+      expect(uninstallResult.failures).toEqual([]);
+      expect(fs.existsSync(path.join(state.userData, 'claude-code'))).toBe(false);
+      expect(binaries.hasResidualManagedCliFiles('claude-code')).toBe(false);
+    } finally {
+      probeSpy.mockRestore();
+      state.version = '2.1.358';
+      state.archive = gzipSync('2.1.358');
+    }
   });
 });

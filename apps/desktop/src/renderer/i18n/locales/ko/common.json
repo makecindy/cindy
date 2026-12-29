@@ -3451,6 +3451,7 @@
       "harnessCheck": "업데이트 확인",
       "harnessCheckedAt": "마지막 확인: {{time}}",
       "harnessUninstallButton": "{{name}} 제거",
+      "harnessCleanupResidualButton": "남은 파일 정리",
       "harnessUninstallTitle": "{{name}} 제거",
       "harnessUninstallDescription": "이 컴퓨터에서 Cindy가 관리하는 {{name}} CLI 파일을 삭제하고, {{name}}을 사용하는 로컬 작업을 중지하며, 자동 백그라운드 다운로드를 끕니다. 언제든 여기에서 다시 설치할 수 있습니다.",
       "harnessUninstallConfirm": "{{name}} 제거",

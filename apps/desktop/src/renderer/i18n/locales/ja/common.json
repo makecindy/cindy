@@ -3451,6 +3451,7 @@
       "harnessCheck": "更新を確認",
       "harnessCheckedAt": "最終確認：{{time}}",
       "harnessUninstallButton": "{{name}} をアンインストール",
+      "harnessCleanupResidualButton": "残存ファイルを削除",
       "harnessUninstallTitle": "{{name}} をアンインストール",
       "harnessUninstallDescription": "Cindy がこのコンピューターで管理している {{name}} CLI ファイルを削除し、{{name}} を使用中のローカルタスクを停止して、自動バックグラウンドダウンロードをオフにします。いつでもここから再インストールできます。",
       "harnessUninstallConfirm": "アンインストール",

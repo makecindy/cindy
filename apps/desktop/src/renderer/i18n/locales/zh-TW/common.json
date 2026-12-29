@@ -3451,6 +3451,7 @@
       "harnessCheck": "檢查更新",
       "harnessCheckedAt": "上次檢查：{{time}}",
       "harnessUninstallButton": "解除安裝 {{name}}",
+      "harnessCleanupResidualButton": "清理殘留檔案",
       "harnessUninstallTitle": "解除安裝 {{name}}",
       "harnessUninstallDescription": "將刪除 Cindy 在本機託管的 {{name}} CLI 檔案，停止正在使用 {{name}} 的本機任務，並關閉自動背景下載。之後隨時可以在這裡重新安裝。",
       "harnessUninstallConfirm": "確認解除安裝",

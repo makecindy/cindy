@@ -3537,6 +3537,7 @@
       "harnessCheck": "Buscar actualizaciones",
       "harnessCheckedAt": "Última comprobación: {{time}}",
       "harnessUninstallButton": "Desinstalar {{name}}",
+      "harnessCleanupResidualButton": "Limpiar archivos restantes",
       "harnessUninstallTitle": "Desinstalar {{name}}",
       "harnessUninstallDescription": "Elimina los archivos locales del CLI de {{name}} gestionados por Cindy, detiene las tareas locales activas que usan {{name}} y desactiva las descargas automáticas en segundo plano. Puedes volver a instalarlo aquí en cualquier momento.",
       "harnessUninstallConfirm": "Desinstalar {{name}}",

@@ -374,6 +374,7 @@ import {
 } from './updateRelaunchSafety';
 import {
   cleanupObsoleteVersions as cleanupObsoleteAgentBinaryVersions,
+  hasResidualManagedCliFiles,
   installManagedCli,
   isManagedCliDisabled,
   isManagedCliEnvDisabled,
@@ -9099,6 +9100,7 @@ const registerIpcHandlers = () => {
       disabled: boolean;
       lockedByEnv: boolean;
       cleanupIncomplete?: boolean;
+      hasResidualFiles?: boolean;
     }>>();
     ipcMain.handle('engine-root:managed-cli', async (event, kind: unknown, action: unknown) => {
       assertTrustedAppRendererEvent(event);
@@ -9106,9 +9108,11 @@ const registerIpcHandlers = () => {
         throwIpcError('INVALID_PARAMS', 'kind and action required');
       }
       if (action === 'get') {
+        const disabled = isManagedCliDisabled(kind);
         return {
-          disabled: isManagedCliDisabled(kind),
+          disabled,
           lockedByEnv: isManagedCliEnvDisabled(kind),
+          hasResidualFiles: disabled ? hasResidualManagedCliFiles(kind) : false,
         };
       }
       const existing = managedCliInFlight.get(kind);
@@ -9122,15 +9126,21 @@ const registerIpcHandlers = () => {
           await stopLocalManagedCliRuntime(kind);
           clearBinaryVersionCache();
           const result = await uninstallManagedCli(kind);
-          if (result.failedPaths.length > 0) {
-            console.warn('Managed CLI uninstall incomplete', { kind, failedCount: result.failedPaths.length });
+          const cleanupIncomplete = result.failures.length > 0;
+          if (cleanupIncomplete) {
+            console.warn('Managed CLI uninstall incomplete', {
+              kind,
+              failedCount: result.failures.length,
+              reasons: result.failures.map(({ targetKind, stage, code }) => ({ targetKind, stage, code })),
+            });
           }
           await (kind === 'claude-code' ? broadcastClaudeAuthStateChanged() : broadcastCodexAuthStateChanged());
           noteModelAccessAgentBinariesReady();
           return {
             disabled: true,
             lockedByEnv: isManagedCliEnvDisabled(kind),
-            cleanupIncomplete: result.failedPaths.length > 0,
+            cleanupIncomplete,
+            hasResidualFiles: cleanupIncomplete || hasResidualManagedCliFiles(kind),
           };
         }
         if (isManagedCliEnvDisabled(kind)) {
@@ -9148,6 +9158,7 @@ const registerIpcHandlers = () => {
           disabled: false,
           lockedByEnv: false,
           cleanupIncomplete: false,
+          hasResidualFiles: false,
         };
       })().finally(() => {
         if (managedCliInFlight.get(kind) === task) {
