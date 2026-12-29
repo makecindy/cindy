@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { openAcpSession } from '@cindy/maker-core';
 import * as diffParser from '../../git-review/diffParser.js';
+import * as codexTurnDiffRebaseCore from '../codexTurnDiffRebaseCore.js';
 import { runGit } from '../../git-review/gitRunner';
 import { getDbClient } from '../../localDb/client/current.js';
 
@@ -2677,5 +2678,91 @@ describe('turn change-set sidecar store', () => {
     );
     expect(detailRaw).not.toContain('leaked-plaintext');
     expect(detailRaw).not.toContain('TOKEN=');
+  });
+
+  it('rejects a Codex turn diff snapshot when git root probing fails so later undo cannot touch an unrelated nested file', async () => {
+    const repo = path.join(root, 'repo-probe-failed');
+    const subdir = path.join(repo, 'app');
+    const realTarget = path.join(subdir, 'a.txt');
+    const nestedDuplicate = path.join(subdir, 'app', 'a.txt');
+    const git = (...args: string[]) => runGit(args, { cwd: repo });
+    await fs.mkdir(path.dirname(nestedDuplicate), { recursive: true });
+    await git('init', '-q');
+    await fs.writeFile(realTarget, 'old\n', 'utf8');
+    await fs.writeFile(nestedDuplicate, 'new\n', 'utf8');
+    await git('add', '-A');
+    await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base');
+
+    workdir = subdir;
+    await beginTurnChangeSet({
+      sessionId: 'session-1',
+      anchorClientId: 'user-1',
+      provider: 'codex',
+      cwd: subdir,
+    });
+    await fs.writeFile(realTarget, 'new\n', 'utf8');
+    const { stdout: diff } = await git('diff');
+    expect(diff).toContain('diff --git a/app/a.txt b/app/a.txt');
+
+    const probeSpy = vi.spyOn(codexTurnDiffRebaseCore, 'probeCwdRelativeToGitRoot')
+      .mockReturnValueOnce({ relative: null, failed: true });
+    try {
+      noteTurnDiffEvent('session-1', {
+        type: 'turn_diff',
+        source: 'codex',
+        data: { turnId: 'turn-probe-failed', cwd: subdir, diff },
+      });
+    } finally {
+      probeSpy.mockRestore();
+    }
+    await finalizeTurnChangeSet('session-1', 'turn-probe-failed', 'complete');
+
+    const [summary] = await listTurnChangeSets('session-1');
+    expect(summary).toMatchObject({
+      state: 'partial',
+      fileCount: 0,
+      isReversible: false,
+      incompleteReasons: ['read-failed'],
+    });
+    await expect(applyTurnChangeSetAction('session-1', summary!.id, 'undo'))
+      .rejects.toMatchObject({ kind: 'unsupported' } satisfies Partial<TurnChangeSetActionError>);
+    expect(await fs.readFile(nestedDuplicate, 'utf8')).toBe('new\n');
+    expect(await fs.readFile(realTarget, 'utf8')).toBe('new\n');
+
+    await beginTurnChangeSet({
+      sessionId: 'session-1',
+      anchorClientId: 'user-2',
+      provider: 'codex',
+      cwd: subdir,
+    });
+    const transientSpy = vi.spyOn(codexTurnDiffRebaseCore, 'probeCwdRelativeToGitRoot')
+      .mockReturnValueOnce({ relative: 'app', failed: true });
+    try {
+      noteTurnDiffEvent('session-1', {
+        type: 'turn_diff',
+        source: 'codex',
+        data: { turnId: 'turn-probe-recovered', cwd: subdir, diff },
+      });
+    } finally {
+      transientSpy.mockRestore();
+    }
+    noteTurnDiffEvent('session-1', {
+      type: 'turn_diff',
+      source: 'codex',
+      data: { turnId: 'turn-probe-recovered', cwd: subdir, diff },
+    });
+    await finalizeTurnChangeSet('session-1', 'turn-probe-recovered', 'complete');
+
+    const summaries = await listTurnChangeSets('session-1');
+    const recovered = summaries.find((entry) => entry.providerTurnId === 'turn-probe-recovered');
+    expect(recovered).toMatchObject({
+      state: 'complete',
+      isReversible: true,
+      incompleteReasons: [],
+      files: [expect.objectContaining({ path: 'a.txt', status: 'modified' })],
+    });
+    await applyTurnChangeSetAction('session-1', recovered!.id, 'undo');
+    expect(await fs.readFile(realTarget, 'utf8')).toBe('old\n');
+    expect(await fs.readFile(nestedDuplicate, 'utf8')).toBe('new\n');
   });
 });

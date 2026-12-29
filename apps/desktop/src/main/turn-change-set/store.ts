@@ -1,7 +1,6 @@
 import { bindHistoryRoot, digestHistoryBytes } from './workspaceHistoryWriteCore.js';
 import { applyHistoryPatch, type HistoryPathChange } from './turnChangeApplyCore.js';
 import {
-  findCwdRelativeToGitRoot,
   gitApplyCeilingDirectories,
   probeCwdRelativeToGitRoot,
   rebaseGitDiffBlockToSubdirectory,
@@ -1068,12 +1067,28 @@ export function noteTurnDiffEvent(sessionId: string, event: AgentEvent, remote =
   pending.incompleteReasons.delete('sensitive-file');
   pending.incompleteReasons.delete('diff-too-large');
   pending.incompleteReasons.delete('outside-workspace');
+  pending.incompleteReasons.delete('read-failed');
+  if (data.omitted === 'oversized') {
+    pending.nativeDiff = null;
+    pending.nativeFiles = [];
+    addIncompleteReason(pending, 'diff-too-large');
+    return;
+  }
+  const gitRootProbe = data.diff.length > 0
+    ? probeCwdRelativeToGitRoot(pending.cwd)
+    : { relative: null, failed: false };
+  if (gitRootProbe.failed) {
+    pending.nativeDiff = null;
+    pending.nativeFiles = [];
+    addIncompleteReason(pending, 'read-failed');
+    return;
+  }
   const safeDiff = filterSensitiveDiffBlocks(
     pending,
     data.diff,
-    findCwdRelativeToGitRoot(pending.cwd),
+    gitRootProbe.relative,
   );
-  if (data.omitted === 'oversized' || byteLength(safeDiff) > TURN_CHANGE_SET_MAX_DIFF_BYTES) {
+  if (byteLength(safeDiff) > TURN_CHANGE_SET_MAX_DIFF_BYTES) {
     pending.nativeDiff = null;
     pending.nativeFiles = [];
     addIncompleteReason(pending, 'diff-too-large');
