@@ -45,6 +45,7 @@ export function createContributionSessionGatewayPorts(
         markReviewRead: async input => current().markReviewRead(session, input),
         replyToReview: (input, approve) => current().replyToReview(session, input, approve),
         myPluginReviewTarget: async (pluginId, releaseId) => current().reviewTarget(reader, pluginId, releaseId),
+        delistPlugin: async input => current().delist(session, input),
         cancelPluginReview: async (pluginId, release, confirmed) => current().cancelReview(session, pluginId, release, confirmed),
       };
     },

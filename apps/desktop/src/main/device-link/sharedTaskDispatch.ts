@@ -159,7 +159,7 @@ function assertSharedTaskInteractionResolve(
   if (interaction?.hostOwnedConfirmation) deny();
   if (interaction?.toolName && (
     OWNER_ONLY_HOST_CONFIRMATION_TOOL_NAMES.has(interaction.toolName)
-    || ['ghost_contribution_submit', 'ghost_cancel_plugin_review', 'ghost_reply_to_review', 'ghost_mark_review_read'].includes(interaction.toolName)
+    || ['ghost_contribution_submit', 'ghost_cancel_plugin_review', 'ghost_delist_plugin', 'ghost_reply_to_review', 'ghost_mark_review_read'].includes(interaction.toolName)
     || isCindyMemoryToolCall(interaction.toolName, undefined)
   )) deny();
   const decision = record(args[1]);

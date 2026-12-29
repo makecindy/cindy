@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { createContributionJournal, admitContributionSubmit, submissionView, executeContributionSubmit, type Submission } from './contributionSubmitCore.js';
 import { prepareContributionWithPorts, type ContributionRequestScope } from './contributionPrepareCore.js';
-import { createContributionQueryCore, type ContributionQueryPorts } from './contributionQueryCore.js';
+import { createContributionQueryCore, pluginView, releaseView, type ContributionQueryPorts } from './contributionQueryCore.js';
 import * as wire from '../../shared/pluginContributionContract.js';
 import type {
   ContributionInstallationBinding,
@@ -12,13 +12,8 @@ import type {
   MyPluginLocalInstallation,
   MyPluginPageView,
   MyPluginReleasePageView,
-  MyPluginView,
 } from '../../shared/pluginContributions.js';
-import {
-  ghostPermissionItems,
-  validateStoredGhostManifest,
-  type InstalledGhost,
-} from '../../shared/ghost.js';
+import type { InstalledGhost } from '../../shared/ghost.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import type { GhostManager } from '../cindy-brain/GhostManager.js';
 import type { createPutLocalFile } from '../plugin-publisher/putObjectCore.js';
@@ -262,37 +257,6 @@ export function createContributionsRuntime(ports: ContributionsRuntimePorts) {
     currentSubmission(id).controller.abort();
   }
 
-  function releaseView(
-    value: wire.SubmissionView,
-    content: wire.SubmissionContent | null,
-  ): ContributionReleaseView {
-    const parsed = content ? validateStoredGhostManifest(content.manifest) : null;
-    return {
-      submissionId: value.submissionId,
-      releaseId: value.releaseId,
-      version: value.version,
-      sha256: value.revision.sha256,
-      revision: value.revision.displayUpdatedAt,
-      revisionState: value.revisionState,
-      reviewStatus: value.reviewStatus,
-      submittedAt: value.submittedAt,
-      approvedAt: value.approvedAt,
-      cancelledAt: value.cancelledAt,
-      canCancelReview: value.actions?.canCancelReview ?? false,
-      reviewedAt: value.decidedAt,
-      reason: value.reason,
-      source: value.source ?? value.publishSource,
-      content: content
-        ? {
-            name: content.manifest.name,
-            description: content.manifest.description ?? '',
-            iconUrl: content.icon?.url ?? null,
-            permissions: parsed?.ok ? ghostPermissionItems(parsed.manifest) : [],
-            manifestView: content.manifestView,
-          }
-        : null,
-    };
-  }
   function localPluginInstallation(value: wire.MyPluginSummary): MyPluginLocalInstallation {
     try {
       const manager = ports.manager();
@@ -331,35 +295,6 @@ export function createContributionsRuntime(ports: ContributionsRuntimePorts) {
       ghost.publishingSource?.kind === 'public-market' && ghost.publishingSource.pluginId === value.pluginId &&
       record.installed && record.pluginId === value.pluginId &&
       record.version === ghost.manifest.version && evidence?.packageSha256 === record.sha256);
-  }
-
-  function pluginView(
-    value: wire.MyPluginSummary,
-    content: wire.SubmissionContent | null = null,
-  ): MyPluginView {
-    const local = localPluginInstallation(value);
-    return {
-      pluginId: value.pluginId,
-      name: value.name,
-      displayAuthor: value.displayAuthor ?? null,
-      authorSettings: value.authorSettings ?? null,
-      publisherKind: value.publisherKind ?? null,
-      iconUrl: value.icon?.url ?? null,
-      updatedAt: value.updatedAt,
-      market: {
-        state: value.market.available
-          ? 'available'
-          : (value.market.unavailableReason ?? 'release_unavailable'),
-        version: value.market.currentRelease?.version ?? null,
-        releaseId: value.market.currentRelease?.releaseId ?? null,
-        reason: value.market.reason ?? null,
-      },
-      latestSubmission: value.latestSubmission ? releaseView(value.latestSubmission, content) : null,
-      actions: { submitUpdate: value.publisherKind !== 'official' && value.actions.canSubmit, viewMarket: value.actions.canViewMarket },
-      localInstallation: local,
-      localInstanceId: local.state === 'installed' ? local.instanceId : null,
-      localVersion: local.state === 'installed' ? local.version : null,
-    };
   }
 
   function queries(scope?: ContributionRequestScope, assertCaller?: () => Promise<void>) {
@@ -403,7 +338,7 @@ export function createContributionsRuntime(ports: ContributionsRuntimePorts) {
   async function setPluginAnonymity(pluginId: string, anonymous: boolean, scope?: ContributionRequestScope): Promise<MyPluginDetailView> {
     assertWritableInstance();
     const result = await ports.api(undefined, { ...scope, assertCurrent() { scope?.assertCurrent(); assertWritableInstance(); } }).setAnonymity(pluginId, anonymous);
-    return { plugin: pluginView(result.plugin, result.latestSubmissionContent), queriedAt: result.queriedAt,
+    return { plugin: pluginView(result.plugin, localPluginInstallation(result.plugin), result.latestSubmissionContent), queriedAt: result.queriedAt,
       history: result.history.events, nextCursor: result.history.nextCursor };
   }
 
@@ -480,6 +415,9 @@ export function createContributionsRuntime(ports: ContributionsRuntimePorts) {
     readReviews,
     markReviewRead,
     replyToReview,
+    delistPlugin(input: wire.DelistRequest, assertCaller?: () => Promise<void>, scope?: ContributionRequestScope) {
+      return queries(scope, assertCaller).delistPlugin(input);
+    },
     cancelPluginReview,
     myPluginReviewTarget,
   };

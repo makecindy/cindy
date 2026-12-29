@@ -93,6 +93,7 @@ export const {
   readReviews,
   markReviewRead,
   replyToReview,
+  delistPlugin,
   cancelPluginReview,
   myPluginReviewTarget,
 } = runtime;

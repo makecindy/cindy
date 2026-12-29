@@ -1,3 +1,4 @@
+import { delistRequest } from '../../../../../desktop/src/shared/pluginContributionContract.js';
 import { z } from 'zod';
 import type { AuthorReply, AuthorReplyApproval, ReviewMarkReadInput, ReviewReadQuery } from '../../../../../desktop/src/main/plugin-contributions/apiCore.js';
 import { throwIpcError } from '../../../../../desktop/src/main/utils/ipcValidate.js';
@@ -60,6 +61,15 @@ export function createContributionSessionQueries(scoped: ContributionSessionScop
     reviewTarget(session: ContributionSessionCaller, pluginId: unknown, releaseId: unknown) {
       const input = parse(target, { pluginId, releaseId });
       return scoped(session, (runtime, scope) => runtime.contributions.myPluginReviewTarget(input.pluginId, input.releaseId, scope));
+    },
+    async delist(session: ContributionSessionCaller, raw: unknown) {
+      const input = parse(delistRequest, raw);
+      await session.assert();
+      return scoped(session, (runtime, scope) => runtime.contributions.delistPlugin(input, async () => {
+        scope.assertCurrent();
+        await session.assert();
+        scope.assertCurrent();
+      }, scope), true);
     },
     async cancelReview(session: ContributionSessionCaller, pluginId: unknown, release: unknown, confirmed: ContributionSessionConfirmation) {
       const input = parse(cancel, { pluginId, release });

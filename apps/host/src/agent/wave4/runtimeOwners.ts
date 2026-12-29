@@ -2208,7 +2208,7 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
       };
     }
     if (area === 'plugins') {
-      if (name === 'plugin-contributions:cancel-review' || name === 'plugin-contributions:mark-review-read' ||
+      if (name === 'plugin-contributions:delist' || name === 'plugin-contributions:cancel-review' || name === 'plugin-contributions:mark-review-read' ||
           name === 'plugin-contributions:review-updates' || name === 'plugin-author:review-updates') {
         const review = reviews ??= createPluginReviewSource({ ...pluginSource(), profileDir: profile, runtime: publisher,
           admission: () => { verify(); return reviewLease; }, isHeldForDesktop: () => !!ports.heldReason(),
