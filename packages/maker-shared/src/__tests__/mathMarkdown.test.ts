@@ -946,6 +946,33 @@ describe('命令参数不丢结构(#27779 review)', () => {
     expect(latexToUnicodeApproximation(source)).toBe(expected);
   });
 
+  it.each([
+    ["x=1\\tag *{2}", "x=1"],
+    ["x=1\\tag\t*{2}", "x=1"],
+    ["x=1\\tag\n*{2}", "x=1"],
+    ["x=1\\tag*{2}", "x=1"],
+    ["x=1\\boxed *{2}", "x=1[*]2"],
+    ["a \\not\\| b", "a ¬‖ b"],
+    ["a \\not\\!\\in B", "a ∉ B"],
+    ["a \\not\\,\\quad\\in B", "a ∉ B"],
+    ["a \\not\\_ b", "a ¬_ b"],
+    ["a \\not\\{ b", "a ¬{ b"],
+    ["a \\not", "a ¬"],
+    ["\\begin{pmatrix*}a+b\\end{pmatrix*}^2", "(a+b)²"],
+    ["\\begin{pmatrix*}[r]\\frac{a}{b}\\end{pmatrix*}^2", "(a/b)²"],
+    ["\\begin{bmatrix*}a+b\\end{bmatrix*}^2", "[a+b]²"],
+    ["\\begin{bmatrix*}[r]\\frac{a}{b}\\end{bmatrix*}^2", "[a/b]²"],
+    ["\\begin{Bmatrix*}a+b\\end{Bmatrix*}^2", "{a+b}²"],
+    ["\\begin{Bmatrix*}[r]\\frac{a}{b}\\end{Bmatrix*}^2", "{a/b}²"],
+    ["\\begin{vmatrix*}a+b\\end{vmatrix*}^2", "|a+b|²"],
+    ["\\begin{vmatrix*}[r]\\frac{a}{b}\\end{vmatrix*}^2", "|a/b|²"],
+    ["\\begin{Vmatrix*}a+b\\end{Vmatrix*}^2", "‖a+b‖²"],
+    ["\\begin{Vmatrix*}[r]\\frac{a}{b}\\end{Vmatrix*}^2", "‖a/b‖²"],
+  ])('preserves semantics across command variants: %s', (source, expected) => {
+    expect(inline(source)).toBe(expected);
+    expect(latexToUnicodeApproximation(source)).toBe(expected);
+  });
+
   it('行内根式也跨过无定界符环境判断整体幂分组', () => {
     expect(inline('\\begin{matrix}\\sqrt{x}\\end{matrix}^2')).toBe('(√x)²');
     expect(latexToUnicodeApproximation('\\begin{matrix}\\sqrt{x}\\end{matrix}^2')).toBe('(√x)²');

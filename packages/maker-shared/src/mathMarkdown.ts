@@ -810,24 +810,29 @@ function trimRendererArgText(text: string): string {
   return trimmed;
 }
 
-function escapeLatexBraces(text: string): string {
-  return text.replace(/[{}]/g, (ch) => `\\${ch}`);
+function escapeLatexLiteral(text: string): string {
+  return text.replace(/[{}$%&#_^]/g, '\\$&');
 }
 
 function readLatexNegatedSymbol(source: string, from: number): { text: string; end: number } {
   let start = from;
   while (start < source.length && /\s/.test(source[start])) start += 1;
-  if (start >= source.length) return { text: '', end: from };
-  if (source[start] === '\\') {
-    const match = source.slice(start).match(/^\\([a-zA-Z]+)/);
-    if (!match) return { text: '', end: start + 1 };
+  while (source[start] === '\\') {
+    const match = source.slice(start).match(/^\\([a-zA-Z]+|.)/s);
+    if (!match) return { text: '¬', end: start + 1 };
+    if (match[1] === '!' || LATEX_SPACE_COMMANDS.has(match[1])) {
+      start += match[0].length;
+      while (start < source.length && /\s/.test(source[start])) start += 1;
+      continue;
+    }
     const negated = getOwnRecordValue(LATEX_NEGATED_SYMBOLS, match[1]);
     if (negated != null) return { text: negated, end: start + match[0].length };
     const symbol = getOwnRecordValue(LATEX_SYMBOL_MAP, match[1]);
-    return { text: `¬${symbol ?? match[1]}`, end: start + match[0].length };
+    return { text: '¬' + (symbol ?? (match[1] === '|' ? '‖' : match[1])), end: start + match[0].length };
   }
-  const ch = source[start];
-  return { text: getOwnRecordValue(LATEX_NEGATED_SYMBOLS, ch) ?? `¬${ch}`, end: start + 1 };
+  if (start >= source.length) return { text: '¬', end: start };
+  const ch = String.fromCodePoint(source.codePointAt(start)!);
+  return { text: getOwnRecordValue(LATEX_NEGATED_SYMBOLS, ch) ?? ('¬' + ch), end: start + ch.length };
 }
 
 const SUPERSCRIPT_MAP: Record<string, string> = {
@@ -847,10 +852,16 @@ function getOwnRecordValue<T>(map: Record<string, T>, key: string): T | undefine
   return Object.hasOwn(map, key) ? map[key] : undefined;
 }
 
-function extendStarredCommandEnd(source: string, start: number, end: number): number {
-  if (source[end] !== '*') return end;
-  const starred = `${source.slice(start + 1, end)}*`;
-  return getOwnRecordValue(LATEX_COMMAND_RENDERERS, starred) == null ? end : end + 1;
+function readLatexCommandToken(source: string, start: number, end: number): { name: string; end: number } {
+  const name = source.slice(start + 1, end);
+  if (getOwnRecordValue(LATEX_COMMAND_RENDERERS, name + '*') == null) return { name, end };
+  let cursor = end;
+  while (cursor < source.length && /\s/.test(source[cursor])) cursor += 1;
+  return source[cursor] === '*' ? { name: name + '*', end: cursor + 1 } : { name, end };
+}
+
+function latexEnvironmentDelimiters(environment: string): [string, string] | undefined {
+  return getOwnRecordValue(LATEX_ENV_DELIMITERS, environment.replace(/^([pbBvV]?matrix)\*$/, '$1'));
 }
 
 function skipLatexRowBreakOptions(source: string, from: number, groupEnds: ReadonlyMap<number, number>): number {
@@ -861,10 +872,11 @@ function skipLatexRowBreakOptions(source: string, from: number, groupEnds: Reado
 }
 
 function skipLatexEnvironmentOptions(source: string, from: number, environment: string, groupEnds: ReadonlyMap<number, number>): number {
-  if (!/^(?:array|alignat|alignedat)\*?$/.test(environment)) return from;
+  const matrix = /^[pbBvV]?matrix\*$/.test(environment);
+  if (!matrix && !/^(?:array|alignat|alignedat)\*?$/.test(environment)) return from;
   let cursor = from;
   while (cursor < source.length && /\s/.test(source[cursor])) cursor += 1;
-  const end = source[cursor] === '{' ? groupEnds.get(cursor) : undefined;
+  const end = source[cursor] === (matrix ? '[' : '{') ? groupEnds.get(cursor) : undefined;
   return end == null ? from : end + 1;
 }
 
@@ -966,7 +978,7 @@ function replaceLatexStructures(source: string, depth: number): string {
         const envStart = skipSpace(cmdEnd);
         const envEnd = source[envStart] === '{' ? groupEnds.get(envStart) : undefined;
         const envName = envEnd != null ? source.slice(envStart + 1, envEnd).trim() : '';
-        if (getOwnRecordValue(LATEX_ENV_DELIMITERS, envName)) return { char: ')', index: pos };
+        if (latexEnvironmentDelimiters(envName)) return { char: ')', index: pos };
         pos = skipSpace(envEnd != null ? envEnd + 1 : cmdEnd);
         continue;
       }
@@ -989,9 +1001,10 @@ function replaceLatexStructures(source: string, depth: number): string {
     let end = start + 1;
     while (end < source.length && /[a-zA-Z]/.test(source[end])) end += 1;
     if (end === start + 1) end = Math.min(source.length, end + 1);
-    end = extendStarredCommandEnd(source, start, end);
+    const command = readLatexCommandToken(source, start, end);
+    end = command.end;
     const raw = { text: source.slice(start, end), end };
-    const name = source.slice(start + 1, end);
+    const name = command.name;
     if (LATEX_STYLE_MODIFIERS.has(name)) {
       return remember(scanOnly ? raw : { text: '{}', end: skipSpace(end) });
     }
@@ -1029,16 +1042,16 @@ function replaceLatexStructures(source: string, depth: number): string {
       let cursor = envArg ? envArg.end : end;
       if (name === 'begin') cursor = skipLatexEnvironmentOptions(source, cursor, env, groupEnds);
       if (scanOnly) return remember({ text: source.slice(start, cursor), end: cursor });
-      const delimiters = getOwnRecordValue(LATEX_ENV_DELIMITERS, env);
+      const delimiters = latexEnvironmentDelimiters(env);
       return remember({
-        text: delimiters ? escapeLatexBraces(name === 'begin' ? delimiters[0] : delimiters[1]) : '{}',
+        text: delimiters ? escapeLatexLiteral(name === 'begin' ? delimiters[0] : delimiters[1]) : '{}',
         end: cursor,
       });
     }
     if (name === 'not') {
       const symbol = readLatexNegatedSymbol(source, end);
       if (scanOnly) return remember({ text: source.slice(start, symbol.end), end: symbol.end });
-      return remember({ text: symbol.text, end: symbol.end });
+      return remember({ text: escapeLatexLiteral(symbol.text), end: symbol.end });
     }
     if (!fraction && !styleWrapper && name !== 'sqrt' && accent == null) return remember(raw);
     let rootIndexSource: string | undefined;
@@ -1196,9 +1209,10 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
     let end = start + 1;
     while (end < source.length && /[a-zA-Z]/.test(source[end])) end += 1;
     if (end === start + 1) end = Math.min(source.length, end + 1);
-    end = extendStarredCommandEnd(source, start, end);
+    const command = readLatexCommandToken(source, start, end);
+    end = command.end;
     const raw = { text: source.slice(start, end), end };
-    const name = source.slice(start + 1, end);
+    const name = command.name;
     if (name === '\\') {
       const cursor = skipLatexRowBreakOptions(source, end, groupEnds);
       return remember({ text: source.slice(start, cursor), end: cursor });
@@ -1301,7 +1315,7 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
         const envStart = skipSpace(cmdEnd);
         const envEnd = source[envStart] === '{' ? groupEnds.get(envStart) : undefined;
         const envName = envEnd != null ? source.slice(envStart + 1, envEnd).trim() : '';
-        if (getOwnRecordValue(LATEX_ENV_DELIMITERS, envName)) return { char: ')', index: pos };
+        if (latexEnvironmentDelimiters(envName)) return { char: ')', index: pos };
         pos = skipSpace(envEnd != null ? envEnd + 1 : cmdEnd);
         continue;
       }
@@ -1358,8 +1372,9 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
         i = Math.min(source.length, i + 2);
         continue;
       }
-      end = extendStarredCommandEnd(source, i, end);
-      const name = source.slice(i + 1, end);
+      const command = readLatexCommandToken(source, i, end);
+      end = command.end;
+      const name = command.name;
 
       if (LATEX_IGNORE_MODIFIERS.has(name) || LATEX_STYLE_MODIFIERS.has(name)) {
         i = skipSpace(end);
@@ -1400,7 +1415,7 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
         const env = arg ? arg.text.trim() : '';
         let cursor = arg ? arg.end : end;
         if (name === 'begin') cursor = skipLatexEnvironmentOptions(source, cursor, env, groupEnds);
-        const delimiters = getOwnRecordValue(LATEX_ENV_DELIMITERS, env);
+        const delimiters = latexEnvironmentDelimiters(env);
         if (delimiters) {
           pushCoalesced(out, { kind: 'text', text: name === 'begin' ? delimiters[0] : delimiters[1] });
         }
