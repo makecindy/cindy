@@ -369,6 +369,7 @@ interface QueuedSend {
   attachments: IMAttachment[];
   notified: boolean;
   queueMode: 'internal' | 'external';
+  externalAcceptedAt?: number;
   beforeProviderStart?: () => Promise<void>;
   onRouteResolved?: (sessionId: string) => void | Promise<void>;
   turnPermissionPolicy?: TurnPermissionPolicy;
@@ -538,6 +539,7 @@ export type ImTurnDispatch =
       kind: 'accepted';
       sessionId: string;
       acceptedAt: number;
+      queued?: true;
       terminal: Promise<ImTurnTerminal>;
     }
   | {
@@ -1849,6 +1851,9 @@ export function createTurnRunner(
     }
 
     const dispatch = await dispatchQueuedSend(state, userId, item, preWire.finish);
+    if (dispatch.kind === 'busy' && dispatch.reason === 'queued_internally' && item.externalAcceptedAt !== undefined) {
+      return { kind: 'accepted', sessionId: row.id, acceptedAt: item.externalAcceptedAt, queued: true, terminal: turn.terminalPromise };
+    }
     if (dispatch.kind !== 'accepted') return dispatch;
     return {
       kind: 'accepted',
@@ -1949,6 +1954,7 @@ export function createTurnRunner(
     const rowId = item.rowId;
     const prePersisted =
       item.prePersistedUserMessage?.sessionId === rowId ? item.prePersistedUserMessage : null;
+    if (item.externalAcceptedAt !== undefined && prePersisted) return prePersisted;
     const persisted = item.protectedContent
       ? null
       : await persistUserMessage({
@@ -2634,7 +2640,9 @@ export function createTurnRunner(
                         : 'interaction_route_released',
                     ),
                 });
+          checkExecutionActive(rowId);
           await item.beforeProviderStart?.();
+          if (item.queueMode === 'external' && channel === 'wechat') item.externalAcceptedAt ??= Date.now();
         },
         onDispatching: () => {
           if (item.claim) item.checkNew?.();
@@ -2650,6 +2658,7 @@ export function createTurnRunner(
           if (persisted) {
             getModelGroupStartBridge()?.dispatched(rowId, persisted.clientId);
             item.prePersistedUserMessage = { sessionId: rowId, clientId: persisted.clientId };
+            if (item.queueMode === 'external') item.externalAcceptedAt ??= Date.now();
             if (item.channelToolScope) item.channelToolScope.inputClientId = persisted.clientId;
             await beginTurnChangeSetAtDispatch(state.makerSession, persisted.clientId);
             turnChangeSetStarted = true;
@@ -2835,7 +2844,7 @@ export function createTurnRunner(
           finishDeferredDetachIfIdle(state);
           return { kind: 'busy', reason: 'session_detaching' };
         }
-        if (item.queueMode === 'external') {
+        if (item.queueMode === 'external' && item.externalAcceptedAt === undefined) {
           await completeTurnCallbackAfterAck(item.turn);
           return { kind: 'busy', reason: 'session_running' };
         }
@@ -2847,7 +2856,7 @@ export function createTurnRunner(
         log.info(
           `${reason} for session=${rowId.slice(-8)} — requeued at head (pendingSends=${state.sendQueue.length})`,
         );
-        await notifyQueuedPosition(userId, item, 1);
+        if (item.queueMode === 'internal') await notifyQueuedPosition(userId, item, 1);
         armDispatchRetry(state, userId);
         return { kind: 'busy', reason: 'queued_internally' };
       }
@@ -3292,9 +3301,19 @@ export function createTurnRunner(
       };
     }
     state.sendQueue.shift();
-    void dispatchQueuedSend(state, userId, next).catch((err) => {
+    const rejectExternal = (reason: string) => {
+      if (next.queueMode !== 'external' || !next.turn.resolveTerminal) return;
+      next.turn.terminalKind = 'error';
+      next.turn.terminalErrorCode = reason;
+      settleTurnTerminal(next.turn);
+    };
+    void dispatchQueuedSend(state, userId, next).then(result => {
+      if (result.kind !== 'accepted' && result.reason !== 'queued_internally') rejectExternal(result.reason);
+    }).catch((err) => {
       const msg = err instanceof Error ? err.message : String(err);
-      if (claimedInputs.has(next)) settleClaim(next, normalizeSendError(err, 'session.send').reason);
+      const reason = normalizeSendError(err, 'session.send').reason;
+      if (claimedInputs.has(next)) settleClaim(next, reason);
+      rejectExternal(reason);
       log.error(`dispatchQueuedSend threw (queued path): ${msg}`);
     });
   }
@@ -6597,6 +6616,12 @@ export function createTurnRunner(
     log.warn(`dropping ${dropped.length} queued message(s) on cleanup/detach`);
     for (const item of dropped) {
       if (retiring && item.queuedFor) { void rejectRetiredInput(item); continue; }
+      if (item.queueMode === 'external') {
+        item.turn.terminalKind = 'aborted';
+        settleTurnTerminal(item.turn);
+        void completeTurnCallbackAfterAck(item.turn);
+        continue;
+      }
       endOutboundTurnFor(item.turn);
       releaseAttachedImTurnHeadless(item.turn);
       void cancelAckReaction(item.turn);
@@ -6805,6 +6830,7 @@ export function createTurnRunner(
       state.sendQueue = state.sendQueue.filter((item) => !matches(item.turn));
       for (const item of removed) {
         item.turn.terminalKind = 'aborted';
+        settleTurnTerminal(item.turn);
         void completeTurnCallbackAfterAck(item.turn);
       }
       const active = state.queue[0];

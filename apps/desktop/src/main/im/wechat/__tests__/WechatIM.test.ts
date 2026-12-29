@@ -657,13 +657,14 @@ describe('WechatIM host boundary', () => {
     } finally { await im.dispose(); }
   });
 
-  it('limits processing notices while a personal WeChat turn stays pending', async () => {
+  it.each([false, true])('limits processing notices while a personal WeChat turn stays pending (queued: %s)', async queued => {
     vi.useFakeTimers();
     const { im, db, transport } = restoredConnection(() => 0, false, Date.now);
     let leased = false;
     let finish!: (result: { kind: 'done' }) => void;
     const terminal = new Promise<{ kind: 'done' }>(resolve => { finish = resolve; });
     vi.mocked(db.tx).mockImplementation((async (name: string) => {
+      if (name === 'wechatMarkAccepted') return true;
       if (name !== 'wechatLeaseNextTask' || leased) return null;
       leased = true;
       return {
@@ -677,12 +678,22 @@ describe('WechatIM host boundary', () => {
     transport.getTypingTicket = vi.fn(async () => 'ticket');
     transport.setTyping = vi.fn(async () => undefined);
     transport.sendMessage = vi.fn(async ({ clientId }) => ({ clientId }));
-    const dispatchAgentTurn = vi.fn(async () => ({ kind: 'accepted', terminal }));
+    const dispatchAgentTurn = vi.fn(async (input: { beforeProviderStart(): Promise<void> }) => {
+      await input.beforeProviderStart();
+      return { kind: 'accepted', queued, terminal };
+    });
     im.attachTurnRuntime({ runner: { companionBotIdFor: () => 'bot', dispatchAgentTurn, stopActiveTurn: vi.fn() } } as never);
     try {
       await im.init();
       await vi.advanceTimersByTimeAsync(65_000);
       expect(dispatchAgentTurn).toHaveBeenCalledOnce();
+      if (queued) {
+        expect(transport.sendMessage).not.toHaveBeenCalled();
+        expect(transport.setTyping).toHaveBeenLastCalledWith('owner', 'ticket', false, expect.anything());
+        await dispatchAgentTurn.mock.calls[0]![0].beforeProviderStart();
+        expect(vi.mocked(db.tx).mock.calls.filter(([name]) => name === 'wechatMarkAccepted')).toHaveLength(1);
+        return;
+      }
       expect(transport.sendMessage).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(8 * 60_000);
       expect(transport.sendMessage).toHaveBeenCalledTimes(4);

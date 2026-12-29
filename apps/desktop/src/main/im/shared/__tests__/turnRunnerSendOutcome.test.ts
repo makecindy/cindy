@@ -4585,6 +4585,73 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     });
   });
 
+  it.each(['resume', 'stop', 'failure', 'wechat'] as const)(
+    'keeps ownership of an externally acknowledged input paused before dispatch: %s', async outcome => {
+      vi.useFakeTimers();
+      const runtime = readImRuntimePorts();
+      const originalPause = runtime.isExecutionPaused;
+      const h = setupSession(async () => ({ accepted: true }));
+      let paused = false;
+      let acknowledged = false;
+      const provider = vi.fn();
+      const receipt = vi.fn();
+      const beforeProviderStart = vi.fn(async () => {
+        if (outcome === 'wechat' && !acknowledged) {
+          acknowledged = paused = true;
+          receipt();
+        }
+      });
+      runtime.isExecutionPaused = () => paused;
+      runner = createTurnRunner({
+        ...fakeAdapter, channel: outcome === 'wechat' ? 'wechat' : 'imessage',
+        onUserMessagePersisted: async () => {
+          if (outcome !== 'wechat') {
+            acknowledged = paused = true;
+            receipt();
+          }
+        },
+      }, fakeRepo, fakeCards);
+      mocks.persistUserMessage.mockResolvedValue({ clientId: 'durable-client' });
+      h.send.mockImplementation(async (message, options) => {
+        if (acknowledged && outcome === 'failure') throw new Error('disconnected');
+        await options?.beforeProviderStart?.();
+        await options?.onAccepted?.();
+        options?.onDispatching?.();
+        provider(message);
+        return { accepted: true };
+      });
+      try {
+        const dispatch = await runner.dispatchAgentTurn({
+          botContextId: 'cli_test_bot', userId: 'ou_user', userMessageId: 'external-guid',
+          text: 'external input', attachments: [], queueMode: 'external', beforeProviderStart,
+        });
+        expect(dispatch).toMatchObject({ kind: 'accepted', queued: true });
+        if (dispatch.kind !== 'accepted') throw new Error('receipt must not be deferred');
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(provider).not.toHaveBeenCalled();
+        if (outcome === 'stop') {
+          expect(await runner.stopActiveTurn({ botContextId: 'cli_test_bot', userId: 'ou_user' }))
+            .toMatchObject({ droppedQueued: 1 });
+        }
+        paused = false;
+        await vi.advanceTimersByTimeAsync(1_500);
+        const sent = outcome === 'resume' || outcome === 'wechat';
+        expect(provider).toHaveBeenCalledTimes(sent ? 1 : 0);
+        if (sent) h.emit({ type: 'done', data: {} });
+        await vi.advanceTimersByTimeAsync(1_000);
+        await expect(dispatch.terminal).resolves.toMatchObject({
+          kind: sent ? 'done' : outcome === 'stop' ? 'aborted' : 'error',
+        });
+        expect(receipt).toHaveBeenCalledOnce();
+        expect(mocks.persistUserMessage).toHaveBeenCalledOnce();
+      } finally {
+        runtime.isExecutionPaused = originalPause;
+        await runner.disposeAllSessions();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('reports the attached Desktop route only after provider startup is accepted', async () => {
     const h = setupAttachedSession(async () => ({ accepted: true }));
     const onRouteResolved = vi.fn();

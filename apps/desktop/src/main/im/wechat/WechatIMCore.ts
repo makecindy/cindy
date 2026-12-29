@@ -1542,6 +1542,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     const active: ActiveTask = { task, terminalCommitted: false };
     this.#activeTasks.set(task.peerId, active);
     const stopTyping = await this.#startTyping(task);
+    let accepted = false;
     let dispatch;
     try {
       if (!signal || signal.aborted) throw new Error('WECHAT_CONNECTION_STOPPED');
@@ -1599,7 +1600,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         isInputCurrent: () => !signal.aborted,
         beforeProviderStart: async () => {
           if (signal.aborted) throw new Error('WECHAT_CONNECTION_STOPPED');
-          const accepted = await this.#requireStore().markAccepted(task.bindingEpoch, task.id);
+          if (!accepted) accepted = await this.#requireStore().markAccepted(task.bindingEpoch, task.id);
           if (!accepted) throw new Error('WECHAT_ACCEPT_CAS_REJECTED');
           if (signal.aborted) throw new Error('WECHAT_CONNECTION_STOPPED');
         },
@@ -1648,6 +1649,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     }
     let terminal;
     try {
+      if (dispatch.queued) await stopTyping();
       terminal = await dispatch.terminal;
     } finally {
       await stopTyping();
