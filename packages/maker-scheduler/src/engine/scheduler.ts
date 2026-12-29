@@ -101,6 +101,10 @@ function replanKey(scheduleId: string): string {
 
 const SWEEP_REQUEST_KEY = 'sweep';
 
+function sameFireTiming(a: Schedule, b: Schedule): boolean {
+  return a.cronExpr === b.cronExpr && a.timezone === b.timezone && a.intervalMs === b.intervalMs;
+}
+
 function sameSingleWatchedPr(schedule: Schedule, trigger?: ScheduleRunTrigger): boolean {
   if (trigger?.kind !== 'watch' || trigger.source !== 'pr-status' || !trigger.detail) return false;
   if (schedule.webhookTrigger) return false;
@@ -2159,11 +2163,8 @@ export class Scheduler extends EventEmitter {
         (persistentBackoff.expectedUpdatedAt === undefined ||
           current.updatedAt === persistentBackoff.expectedUpdatedAt);
       const rescheduledOnce = current.status === 'active' && !current.recurring && !current.manual &&
-        current.nextFireAt !== undefined && (
-          (source === 'recovery' && schedule.nextFireAt !== undefined) ||
-          current.cronExpr !== schedule.cronExpr || current.timezone !== schedule.timezone ||
-          current.intervalMs !== schedule.intervalMs
-        );
+        current.nextFireAt !== undefined &&
+        (!sameFireTiming(schedule, current) || (source === 'recovery' && schedule.nextFireAt !== undefined));
       if (ownsSchedule && rescheduledOnce) {
         patch.lastFiredAt = undefined;
       } else if (ownsSchedule) {
@@ -2762,7 +2763,10 @@ export class Scheduler extends EventEmitter {
     let recomputeFromTo: { from: number | undefined; to: number | undefined } | null = null;
     if (needsRecompute) {
       const merged: Schedule = { ...existing, ...updates };
-      if (merged.manual) {
+      const keepOnceClaim = existing.status === 'active' && !existing.manual && !existing.recurring &&
+        !merged.recurring && !merged.manual && existing.nextFireAt === undefined && sameFireTiming(existing, merged) &&
+        (this.inflightByschedule.has(id) || await this.hasUnfinishedOnceClaim(existing));
+      if (merged.manual || keepOnceClaim) {
         updates.nextFireAt = undefined;
       } else if (
         patch.cronExpr !== undefined ||

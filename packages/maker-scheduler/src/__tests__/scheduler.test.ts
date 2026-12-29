@@ -4394,7 +4394,7 @@ describe('Scheduler', () => {
     }
   });
 
-  it('keeps a pending one-shot when an interrupted earlier run resumes after restart', async () => {
+  it.each(['rescheduled', 'unchanged', 'deadline'] as const)('recovers an interrupted one-shot after editing (%s)', async (edit) => {
     const { scheduler, clock, storage } = h;
     const sch = await scheduler.create({ ...baseInput, recurring: false, targetSessionId: 'bound-task' });
     clock.setTo(sch.nextFireAt!);
@@ -4403,17 +4403,25 @@ describe('Scheduler', () => {
       id: 'earlier', scheduleId: sch.id, sessionId: 'bound-task', firedAt: clock.now(), status: 'interrupted',
     });
     storage.claimInterruptedRun = async () => storage.updateRun(run.id, { status: 'running' });
-    const edited = await scheduler.update(sch.id, { cronExpr: '5 0 * * *' });
+    const nextFireAt = Date.UTC(2026, 0, 1, 0, 5);
+    const rescheduled = edit === 'rescheduled';
+    if (rescheduled) await scheduler.update(sch.id, { cronExpr: '5 0 * * *' });
+    const edited = await scheduler.update(sch.id, edit === 'deadline'
+      ? { expireAt: nextFireAt + 60_000 }
+      : { prompt: 'edited', cronExpr: rescheduled ? '5 0 * * *' : sch.cronExpr, timezone: sch.timezone });
+    expect(edited.nextFireAt).toBe(rescheduled ? nextFireAt : undefined);
     const restarted = makeHarness({ storage, clock });
     await restarted.scheduler.start();
     try {
       const resumed = await restarted.scheduler.resumeInterruptedRun('bound-task');
       await resumed!.completion;
       expect(storage.runs.get(run.id)?.status).toBe('success');
-      expect(await storage.get(sch.id)).toMatchObject({ status: 'active', nextFireAt: edited.nextFireAt });
-      clock.setTo(edited.nextFireAt!);
+      expect(await storage.get(sch.id)).toMatchObject({
+        status: rescheduled ? 'active' : 'expired', nextFireAt: edited.nextFireAt,
+      });
+      clock.setTo(nextFireAt);
       await restarted.scheduler.tick();
-      expect(restarted.fireCalls.map(call => call.ctx.firedAt)).toEqual([run.firedAt, edited.nextFireAt]);
+      expect(restarted.fireCalls.map(call => call.ctx.firedAt)).toEqual(rescheduled ? [run.firedAt, nextFireAt] : [run.firedAt]);
       expect((await storage.get(sch.id))?.status).toBe('expired');
     } finally {
       await restarted.scheduler.stop();
