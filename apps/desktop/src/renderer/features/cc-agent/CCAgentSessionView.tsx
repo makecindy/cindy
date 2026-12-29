@@ -6564,11 +6564,12 @@ function CCAgentSessionContent({
     const handoffOwner = getDataOwnerGeneration();
     void (async () => {
       let deferredUiAssignment: DeferredUiAssignment | undefined;
-      setRemoteHandoffPreparing(sessionId, true);
       const deviceId = getStickySessionDeviceId(sessionId);
       const goalSubscription = deviceId
         ? createRemoteSessionSubscription(deviceId, sessionId)
         : null;
+      setRemoteHandoffPreparing(sessionId, true);
+      const releaseGoalHandoff = worktreeCreationStore.holdFirstInputHandoff(sessionId);
       try {
         if (goalSubscription) {
           await goalSubscription.subscribe({ reuse: true });
@@ -6633,6 +6634,7 @@ function CCAgentSessionContent({
         }
       } finally {
         setRemoteHandoffPreparing(sessionId, false);
+        releaseGoalHandoff();
         goalSubscription?.release();
       }
     })();
