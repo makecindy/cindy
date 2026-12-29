@@ -82,6 +82,7 @@ import {
   isolatedBotProfile,
 } from '../base-agent.js';
 import { preparePinnedClaudeSkillInvocation } from './pinned-skill-invocation.js';
+import { markSessionSendTerminal } from '../../session-send-terminal.js';
 import { isBotMcpServerAllowed } from '../shared/bot-runtime-policy.js';
 import { ORCA_DISCOVERY_PROMPT, SYSTEM_PROMPT_APPEND as MAKER_SYSTEM_PROMPT_APPEND } from './system-prompt-append.js';
 import { loadMemoryContext } from '../../memory/context.js';
@@ -4826,10 +4827,12 @@ export class ClaudeCodeAgent extends BaseAgent {
       };
     }
 
+    let lastTurnBoundary: { generation: number; event: AgentEvent } | null = null;
     function emitTurnBoundary(
       reason: string,
       doneData?: Record<string, unknown>,
       trackContinuationTerminal = false,
+      ownerSendOpts?: SendOptions,
     ): boolean {
       const settledDoneData = attachUnsettledUsageToSyntheticDone(doneData);
       eventQueue.push({
@@ -4842,11 +4845,15 @@ export class ClaudeCodeAgent extends BaseAgent {
         data: { ...(settledDoneData ?? {}), reason },
         source: 'claude-code',
       };
+      markSessionSendTerminal(ownerSendOpts ?? activeRewindSendOpts, doneEvent);
       if (trackContinuationTerminal) {
         continuationTerminalBoundaryEvents.add(doneEvent);
         pendingContinuationTerminalBoundaries += 1;
       }
       const accepted = eventQueue.push(doneEvent);
+      if (accepted) {
+        lastTurnBoundary = { generation: turnState.generation, event: doneEvent };
+      }
       if (trackContinuationTerminal) {
         if (!accepted) {
           continuationTerminalBoundaryEvents.delete(doneEvent);
@@ -6449,6 +6456,7 @@ export class ClaudeCodeAgent extends BaseAgent {
 
     let acceptingRebuiltSend = false;
     let activeRewindReplay: AbortController | undefined;
+    let activeRewindSendOpts: SendOptions | undefined;
     let idleResumeRebuildGate: Promise<void> | null = null;
     let cancellationRebuildGate: Promise<void> | null = null;
     let rewindOperationsInFlight = 0;
@@ -6882,6 +6890,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           if (!rewindReplay || !signal) return replayRuntimeDrift(snapshot, label);
           if (signal.aborted) return;
           activeRewindReplay = rewindReplay;
+          activeRewindSendOpts = sendOpts;
           let resume!: () => void;
           const cancelled = new Promise<void>(resolve => { resume = resolve; });
           const onAbort = () => {
@@ -6894,6 +6903,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           } finally {
             signal.removeEventListener('abort', onAbort);
             if (activeRewindReplay === rewindReplay) activeRewindReplay = undefined;
+            if (activeRewindSendOpts === sendOpts) activeRewindSendOpts = undefined;
           }
         }
         function finishSendBeforeUserInput(reason: string, error?: unknown): void {
@@ -6932,6 +6942,8 @@ export class ClaudeCodeAgent extends BaseAgent {
             emitTurnBoundary(
               'bridge_send_abandoned',
               steerDoneData ? { ...(suppressedDoneData ?? {}), ...steerDoneData } : suppressedDoneData,
+              false,
+              sendOpts,
             );
             rollbackUnacceptedFork?.();
             return;
@@ -6954,7 +6966,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           acceptingRebuiltSend = false;
           clearUpstreamResponseIdle();
           if (stopTerminalEmittedGeneration !== turnState.generation) {
-            emitTurnBoundary(reason, steerDoneData);
+            emitTurnBoundary(reason, steerDoneData, false, sendOpts);
           } else {
             emitDiscardedSteersStatusIfNeeded(steerDoneData);
           }
@@ -7092,7 +7104,11 @@ export class ClaudeCodeAgent extends BaseAgent {
           }
           if (replaySignal?.aborted) {
             finishSendBeforeUserInput('send_cancelled_before_acceptance');
-            if (rewindReplay) throw new TurnDispatchCancelledError('Claude send cancelled before acceptance');
+            const terminalEvent =
+              lastTurnBoundary?.generation === turnState.generation ? lastTurnBoundary.event : undefined;
+            if (rewindReplay) {
+              throw new TurnDispatchCancelledError('Claude send cancelled before acceptance', { terminalEvent });
+            }
             throw new Error('Claude send cancelled before acceptance');
           }
         }

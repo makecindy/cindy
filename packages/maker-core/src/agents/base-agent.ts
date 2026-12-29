@@ -1260,7 +1260,22 @@ export class TurnDispatchRejectedError extends Error {
   }
 }
 
-export class TurnDispatchCancelledError extends TurnDispatchRejectedError {}
+export class TurnDispatchCancelledError extends TurnDispatchRejectedError {
+  readonly terminalEvent?: AgentEvent;
+
+  constructor(
+    msg: string,
+    options?: ErrorOptions & {
+      diagnostic?: TurnDispatchRejectedError['diagnostic'];
+      upstreamStatus?: number;
+      terminalEvent?: AgentEvent;
+    },
+  ) {
+    super(msg, options);
+    this.terminalEvent = options?.terminalEvent;
+    this.name = 'TurnDispatchCancelledError';
+  }
+}
 
 export interface DeviceHostedSession {
   acpSkillsAllowed?: true;

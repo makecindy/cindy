@@ -3347,10 +3347,10 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
           usage: { input_tokens: 210_000, output_tokens: 10 } });
         await new Promise<void>(resolve => setImmediate(resolve));
       }
+      const retryOrigin = { kind: 'user', surface: 'im' } as const;
       await session.abort();
-      await new Promise<void>(resolve => setImmediate(resolve));
-      await expect(session.send('retry')).resolves.toEqual({ accepted: true });
       await expect(sending).resolves.toEqual({ accepted: false, reason: 'cancelled-before-dispatch' });
+      await expect(session.send('retry', { origin: retryOrigin, turnAttemptToken: 42 })).resolves.toEqual({ accepted: true });
       expect(blocked.close).toHaveBeenCalledOnce();
       expect(blocked.interrupt).not.toHaveBeenCalled();
       expect(rebuilt.prompt.pending).toBe(0);
@@ -3375,7 +3375,28 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
         data: { reason: 'send_cancelled_before_acceptance' } });
       if (bridge) expect(terminals[0]).toMatchObject({ type: 'done',
         data: { reason: 'bridge_aborted', total_cost_usd: 0.42, usage: { output_tokens: 10 } } });
+      const retryGeneration = session.getTurnGeneration();
+      if (phase !== 'rebuild') {
+        expect(terminals[0]?.sessionTurnGeneration).toBeLessThan(retryGeneration);
+      }
       expect(session.isTurnRunning()).toBe(true);
+      expect(session.getObservedCurrentTurnTerminal()).toEqual({ kind: 'none' });
+      expect(session.getTurnControlSnapshot()).toMatchObject({ active: true, turnGeneration: retryGeneration });
+      expect(session.getCurrentTurnOrigin()).toEqual(retryOrigin);
+      retry.stream.emit({
+        type: 'stream_event',
+        event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'retried reply' } },
+      });
+      await vi.waitFor(() => {
+        expect(events.some(event => event.type === 'text'
+          && (event.data as { text?: string }).text === 'retried reply')).toBe(true);
+      });
+      expect(events.find(event => event.type === 'text'
+        && (event.data as { text?: string }).text === 'retried reply')).toMatchObject({
+        sessionTurnGeneration: retryGeneration,
+        turnOrigin: retryOrigin,
+        turnAttemptToken: 42,
+      });
     } finally {
       release();
       await sending;

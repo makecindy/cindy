@@ -506,6 +506,9 @@ export class Session {
   private sendReservation: SendReservation | null = null;
   private unacceptedSendGeneration: number | null = null;
   private eventLoopAwaiting = false;
+  private eventLoopEnded = false;
+  private readonly observedTerminalEvents = new WeakSet<AgentEvent>();
+  private readonly terminalEventWaiters = new Map<AgentEvent, () => void>();
   private holdableFanOutEvent: AgentEvent | null = null;
   private pendingEventStreamHold: {
     source: AgentEvent;
@@ -951,6 +954,8 @@ export class Session {
       throw this.createSessionRunningError();
     }
     const previousTurnGeneration = this.turnGeneration;
+    const previousProviderTerminalObservedGeneration = this.providerTerminalObservedGeneration;
+    const previousSawCurrentTurnRunningGeneration = this.sawCurrentTurnRunningGeneration;
     const previousTerminalObservation = {
       generation: this.terminalEventObservedGeneration,
       kind: this.terminalEventObservedKind,
@@ -978,6 +983,7 @@ export class Session {
     let originInstalled = false;
     let turnDispatched = false;
     let dispatchConfirmedUndispatched = false;
+    let observedCancelledTerminal = false;
     let dispatchUnconfirmed = false;
     let previousTurnOrigin: SendOrigin | null = null;
     let previousTurnAttemptToken: number | null = null;
@@ -1150,6 +1156,13 @@ export class Session {
           dispatchConfirmedUndispatched = true;
           onProviderDispatchRejected?.(e.message);
           if (e instanceof TurnDispatchCancelledError) {
+            if (e.terminalEvent) {
+              if (!this.sendReservation) this.sendReservation = reservation;
+              await this.waitForObservedTerminalEvent(e.terminalEvent);
+              observedCancelledTerminal =
+                this.observedTerminalEvents.has(e.terminalEvent) &&
+                this.terminalEventObservedGeneration === reservedTurnGeneration;
+            }
             return { accepted: false, reason: 'cancelled-before-dispatch' };
           }
           if (remotePolicyMode && !reservation.cancelled) {
@@ -1217,40 +1230,51 @@ export class Session {
             this.armTerminalErrorDrain(previousTurnGeneration);
           }
         }
-        this.turnGeneration = previousTurnGeneration;
         this.retireAbortRecoveryForGeneration(reservedTurnGeneration);
-        const reservationWindowTerminal = this.consumeReservationWindowPriorTerminal();
-        if (
-          !dispatchUnconfirmed &&
-          reservationWindowTerminal &&
-          previousTurnGeneration > 0
-        ) {
-          this.terminalEventObservedGeneration = previousTurnGeneration;
-          this.terminalEventObservedKind = reservationWindowTerminal.kind;
-          this.terminalEventObservedErrorMessage = reservationWindowTerminal.message;
-          this.terminalEventObservedErrorSignals = reservationWindowTerminal.signals;
-        } else {
-          this.terminalEventObservedGeneration = previousTerminalObservation.generation;
-          this.terminalEventObservedKind = previousTerminalObservation.kind;
-          this.terminalEventObservedErrorMessage = previousTerminalObservation.message;
-          this.terminalEventObservedErrorSignals = previousTerminalObservation.signals;
-        }
-        this.lastObservedTerminalGeneration = this.terminalEventObservedGeneration;
-        this.lastObservedTerminalKind = this.terminalEventObservedKind;
-        if (
-          this.terminalEventObservedKind === 'error' &&
-          typeof this.terminalEventObservedGeneration === 'number' &&
-          this.terminalEventObservedGeneration > 0
-        ) {
-          this.armTerminalErrorDrain(this.terminalEventObservedGeneration);
-        }
-        if (
-          previousTurnGeneration > 0 &&
-          this.terminalEventObservedGeneration !== previousTurnGeneration
-        ) {
-          this.pendingPriorGeneration = previousTurnGeneration;
-        } else {
+        if (observedCancelledTerminal) {
+          this.terminalObservedDuringReservation = null;
           this.pendingPriorGeneration = null;
+        } else {
+          this.turnGeneration = previousTurnGeneration;
+          if (this.providerTerminalObservedGeneration === reservedTurnGeneration) {
+            this.providerTerminalObservedGeneration = previousProviderTerminalObservedGeneration;
+          }
+          if (this.sawCurrentTurnRunningGeneration === reservedTurnGeneration) {
+            this.sawCurrentTurnRunningGeneration = previousSawCurrentTurnRunningGeneration;
+          }
+          const reservationWindowTerminal = this.consumeReservationWindowPriorTerminal();
+          if (
+            !dispatchUnconfirmed &&
+            reservationWindowTerminal &&
+            previousTurnGeneration > 0
+          ) {
+            this.terminalEventObservedGeneration = previousTurnGeneration;
+            this.terminalEventObservedKind = reservationWindowTerminal.kind;
+            this.terminalEventObservedErrorMessage = reservationWindowTerminal.message;
+            this.terminalEventObservedErrorSignals = reservationWindowTerminal.signals;
+          } else {
+            this.terminalEventObservedGeneration = previousTerminalObservation.generation;
+            this.terminalEventObservedKind = previousTerminalObservation.kind;
+            this.terminalEventObservedErrorMessage = previousTerminalObservation.message;
+            this.terminalEventObservedErrorSignals = previousTerminalObservation.signals;
+          }
+          this.lastObservedTerminalGeneration = this.terminalEventObservedGeneration;
+          this.lastObservedTerminalKind = this.terminalEventObservedKind;
+          if (
+            this.terminalEventObservedKind === 'error' &&
+            typeof this.terminalEventObservedGeneration === 'number' &&
+            this.terminalEventObservedGeneration > 0
+          ) {
+            this.armTerminalErrorDrain(this.terminalEventObservedGeneration);
+          }
+          if (
+            previousTurnGeneration > 0 &&
+            this.terminalEventObservedGeneration !== previousTurnGeneration
+          ) {
+            this.pendingPriorGeneration = previousTurnGeneration;
+          } else {
+            this.pendingPriorGeneration = null;
+          }
         }
       } else {
         this.terminalObservedDuringReservation = null;
@@ -1606,6 +1630,7 @@ export class Session {
     if (this.status === 'closed') return Promise.resolve();
 
     this.terminationStarted = true;
+    this.resolveTerminalEventWaiters();
     this.asyncUserQuestions.expire('session_closed');
     this.releaseEventStreamHold();
     this.turnControlState?.toolLoopMonitor?.dispose();
@@ -1862,6 +1887,7 @@ export class Session {
   prepareForHostShutdown(): void {
     if (this.terminationStarted || this.status === 'closed') return;
     this.terminationStarted = true;
+    this.resolveTerminalEventWaiters();
     this.turnControlState?.toolLoopMonitor?.dispose();
     this.clearTurnStallWatchdog();
     this.clearTerminalErrorDrain();
@@ -1874,6 +1900,7 @@ export class Session {
     if (this.status === 'closed') return;
     if (teardown.reason === 'app-quit') this.prepareForHostShutdown();
     this.terminationStarted = true;
+    this.resolveTerminalEventWaiters();
     this.clearTurnStallWatchdog();
     this.abortRecoveryEpoch += 1;
     this.clearAbortRecoveryTimer();
@@ -3699,6 +3726,37 @@ export class Session {
     }
   }
 
+  private resolveTerminalEventWaiters(event?: AgentEvent): void {
+    if (event) {
+      const resolve = this.terminalEventWaiters.get(event);
+      if (!resolve) return;
+      this.terminalEventWaiters.delete(event);
+      resolve();
+      return;
+    }
+    if (this.terminalEventWaiters.size === 0) return;
+    const waiters = [...this.terminalEventWaiters.values()];
+    this.terminalEventWaiters.clear();
+    for (const resolve of waiters) resolve();
+  }
+
+  private waitForObservedTerminalEvent(event: AgentEvent): Promise<void> {
+    if (
+      this.observedTerminalEvents.has(event) ||
+      !this.eventLoopStarted ||
+      this.eventLoopEnded ||
+      this.terminationStarted ||
+      this.status === 'closed' ||
+      this.status === 'error'
+    ) {
+      return Promise.resolve();
+    }
+    this.releaseEventStreamHold();
+    return new Promise<void>((resolve) => {
+      this.terminalEventWaiters.set(event, resolve);
+    });
+  }
+
   private async runEventLoop(): Promise<void> {
     try {
       const iterator = this.handle.events()[Symbol.asyncIterator]();
@@ -3737,7 +3795,10 @@ export class Session {
           event.sessionTurnGeneration = terminalOwner;
           observedGeneration = terminalOwner;
         }
-        if (this.terminationStarted) continue;
+        if (this.terminationStarted) {
+          this.resolveTerminalEventWaiters();
+          continue;
+        }
         if (
           this.isHostShuttingDown() &&
           isTerminalAgentErrorEvent(event) &&
@@ -3755,6 +3816,10 @@ export class Session {
           continue;
         }
         this.fanOutEvent(event, observedGeneration, awaitingGeneration, true);
+        if (event.type === 'done' || isTerminalAgentErrorEvent(event)) {
+          this.observedTerminalEvents.add(event);
+          this.resolveTerminalEventWaiters(event);
+        }
       }
     } catch (e) {
       if (this.terminationStarted || this.status === 'closed') return;
@@ -3769,6 +3834,9 @@ export class Session {
         this.logger.warn('event-loop crash handle close failed', { error: redactSensitiveText(String(closeError)) });
       }
       return;
+    } finally {
+      this.eventLoopEnded = true;
+      this.resolveTerminalEventWaiters();
     }
     if (this.terminationStarted || this.status === 'closed' || this.status === 'error') return;
     const unfinishedTurn =
