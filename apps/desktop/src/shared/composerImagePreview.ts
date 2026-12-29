@@ -1,3 +1,5 @@
+export const LONG_IMAGE_RATIO = 3;
+
 const PREVIEW_SUFFIX = '?composer-preview=1';
 const PREVIEWABLE_BLOB = /^cindy-media:\/\/blobs\/[0-9a-f]{64}\.(?:png|jpe?g|webp)$/;
 
