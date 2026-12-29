@@ -6616,6 +6616,69 @@ describe("remote desktop controls", () => {
     act(() => fixture.keyboardListeners.keyboardDidHide({}));
     expect(panel()).toBeNull();
   });
+  it.each(["active", "heartbeat"])("restores retained-media input after inactive recovery without signaling via %s", async (trigger) => {
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (...args) => {
+      const result = await original(...args);
+      return args[2][0].op === "capabilities"
+        ? { ...result, channelRequests: true, signalingContinuity: true }
+        : result;
+    });
+    await connect();
+    const media = (type: string, attemptId = "1") => viewerMessage({ type, attemptId, sdp: "offer" });
+    await media("iceConfig");
+    await media("offer");
+    await media("streaming");
+    act(() => button("keyboard").click());
+    act(() => fixture.keyboardListeners.keyboardDidShow({ endCoordinates: { screenY: 510, height: 334 } }));
+    fixture.status = "offline";
+    await act(async () => root.render(<RemoteDesktopScreen />));
+    const controlsBefore = requests().filter((request) => request.op === "control").length;
+    await media("reconnecting");
+    act(() => fixture.keyboardListeners.keyboardDidHide({}));
+    act(() => {
+      AppState.currentState = "inactive";
+      fixture.appState!("inactive");
+    });
+    const start = sent().length;
+    await media("streaming");
+    const enabled = () => sent().slice(start).filter((message) =>
+      message.enabled && (message.type === "control" || message.type === "keyboard"),
+    ).map((message) => message.type);
+    expect(enabled()).toEqual([]);
+    if (trigger === "active") {
+      await act(async () => {
+        AppState.currentState = "active";
+        fixture.appState!("active");
+      });
+    } else {
+      AppState.currentState = "active";
+      await act(async () => vi.advanceTimersByTimeAsync(3000));
+      const heartbeat = sent().findLast((message) =>
+        message.type === "channelRequest" && message.request.op === "heartbeat",
+      );
+      expect(heartbeat).toBeDefined();
+      await viewerMessage({
+        type: "channelReply",
+        id: heartbeat.id,
+        ok: true,
+        result: { controlling: true },
+      });
+    }
+    expect(enabled()).toEqual(["control", "keyboard"]);
+    expect(requests().filter((request) => request.op === "control")).toHaveLength(controlsBefore);
+    expect(requests().some((request) => request.op === "stop")).toBe(false);
+    await viewerMessage({
+      type: "input",
+      sequence: 1,
+      events: [{ kind: "text", text: "ok" }],
+    });
+    expect(requests()).toContainEqual(expect.objectContaining({
+      op: "input",
+      sequence: 1,
+      events: [{ kind: "text", text: "ok" }],
+    }));
+  });
   it.each(["streaming", "fallback"])("ignores late editable clicks until fresh media via %s", async (recovery) => {
     let finish!: (result: { editable: boolean }) => void;
     const delayed = new Promise<{ editable: boolean }>((resolve) => { finish = resolve; });

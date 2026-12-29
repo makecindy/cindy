@@ -1500,18 +1500,19 @@ export function RemoteDesktopSession({
   const restoreInlinePresentation = () => {
     const current = active.current;
     const canControl = capsRef.current?.value.canControl === true;
+    const online = linkRef.current.status === "online";
     if (
       !current ||
       presentation.current ||
       actualPresentation.current ||
       !focusedRef.current ||
-      linkRef.current.status !== "online" ||
+      (!online && !canRetainMedia()) ||
       getSceneAppState() !== "active"
     )
       return;
     const restoreHost = (!current.controlling && canControl) ||
       pipPrepared.current || foregroundRestorePending.current;
-    if (!restoreHost && !inlineInputPaused.current) return;
+    if ((!online || !restoreHost) && !inlineInputPaused.current) return;
     if (
       connecting.current ||
       controlInFlight.current ||
@@ -1531,7 +1532,7 @@ export function RemoteDesktopSession({
           setKeyboardFocusRequest((value) => value + 1);
       }
     }
-    if (!restoreHost) return;
+    if (!restoreHost || !online) return;
     send({
       type: "pipPolicy",
       enabled: pipEnabledRef.current && frameReady,
