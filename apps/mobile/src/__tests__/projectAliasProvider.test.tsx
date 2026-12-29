@@ -22,6 +22,7 @@ import {
 import { remoteProjectAliasesSnapshot, useRemoteProjectAliases } from '@/session/remoteProjectAliases';
 import { hasSettledPluginEngineCatalogue, setCachedPluginEngines } from '@/session/pluginEngines';
 import { buildMobileHomePresentation } from '@/session/mobileHome';
+import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 
 const auth = vi.hoisted(() => ({
   isAuthenticated: true,
@@ -213,6 +214,16 @@ it('asks the plugin-engine catalogue for a re-read after an iOS background → i
     appState.state = 'active'; appState.change('active');
   });
   expect(hasSettledPluginEngineCatalogue('resume-device')).toBe(false);
+});
+
+it('asks the plugin-engine catalogue for a re-read when the unresponsive breaker closes', async () => {
+  act(() => { setCachedPluginEngines('breaker-device', [], true); });
+  expect(hasSettledPluginEngineCatalogue('breaker-device')).toBe(true);
+  await act(async () => {
+    unresponsiveDevicesStore.markUnresponsive('breaker-device');
+    unresponsiveDevicesStore.clearUnresponsive('breaker-device');
+  });
+  expect(hasSettledPluginEngineCatalogue('breaker-device')).toBe(false);
 });
 
 it('does not reread settled aliases when 20 conversation owners reuse an acknowledged sessions stream', async () => {

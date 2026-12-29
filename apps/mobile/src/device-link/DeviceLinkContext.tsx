@@ -2706,14 +2706,22 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     const offUnresponsive = unresponsiveDevicesStore.subscribe(() => {
       const next = unresponsiveDevicesStore.getSnapshot();
       const changedDeviceIds = new Set<string>();
+      const recoveredDeviceIds = new Set<string>();
       for (const deviceId of next) {
         if (!lastUnresponsiveSnapshot.has(deviceId)) changedDeviceIds.add(deviceId);
       }
       for (const deviceId of lastUnresponsiveSnapshot) {
-        if (!next.has(deviceId)) changedDeviceIds.add(deviceId);
+        if (!next.has(deviceId)) {
+          changedDeviceIds.add(deviceId);
+          recoveredDeviceIds.add(deviceId);
+        }
       }
       lastUnresponsiveSnapshot = next;
       for (const deviceId of changedDeviceIds) {
+        if (recoveredDeviceIds.has(deviceId)) {
+          resetControlledPluginEnginesBackoff(deviceId);
+          invalidatePluginEnginesCache(deviceId);
+        }
         void rehydrate(deviceId);
       }
     });
