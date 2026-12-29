@@ -1248,6 +1248,18 @@ describe('local-db:sessions:update handler wiring', () => {
         .toEqual({ title: 'Travel budget', updatedAt: 1234 });
     });
 
+    it('preserves a user-chosen New Maker title across a fresh auto-title instance', async () => {
+      const updated = await invokeUpdate('codex-local', { title: 'New Maker' });
+      expect(updated).toMatchObject({ id: 'codex-local', title: 'New Maker', titleSource: 'user' });
+      const freshAutoTitle = autoTitle('Should not overwrite');
+      await expect(freshAutoTitle.runSessionAutoTitle({
+        sessionId: 'codex-local',
+        text: '请帮我整理周末计划',
+        agentKind: 'codex',
+      })).resolves.toEqual({ applied: false, done: true });
+      expect(storedTitle()).toBe('New Maker');
+    });
+
     it('withholds the formatted placeholder of a created task', async () => {
       await autoTitle('Release notes').refineCreatedTaskTitle('codex-local', long, {
         initialTitle: 'New Maker', format: topic => `Chat · ${topic}`,

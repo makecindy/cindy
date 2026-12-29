@@ -226,6 +226,7 @@ export interface Session {
   id: string;
   userId: string;
   title: string;
+  titleSource?: import('@cindy/maker-shared/session-title').SessionTitleSource | null;
   workingDir: string | null;
   projectDir?: string | null;
   workspaceKind: WorkspaceKind;

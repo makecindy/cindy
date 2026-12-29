@@ -562,12 +562,20 @@ describe('the topic list', () => {
 
   it('keeps a rename that arrives while the list is still loading', async () => {
     const read = Promise.withResolvers<unknown>();
+    const titleRead = Promise.withResolvers<unknown>();
+    h.profiles = [{ id: 'bot', sessions: [topic('b', 'Second', 2000), topic('a', 'First', 1000)] }];
     h.getProfile.mockReturnValue(read.promise);
+    h.get.mockImplementation((id: string) => (id === 'd' ? titleRead.promise : Promise.resolve({ id, title: 'Old name' })));
     render(list());
     fireEvent.click(screen.getByText('Topics'));
     patched('b', 'Changed on phone');
-    await act(async () => read.resolve({ id: 'bot', sessions: [topic('b', 'Second', 2000), topic('a', 'First', 1000)] }));
-    expect(rowTitles()).toEqual(['Changed on phone', 'First']);
+    await act(async () => read.resolve({
+      id: 'bot',
+      sessions: [topic('b', 'Second', 2000), topic('a', 'First', 1000), topic('d', 'New Maker', 500)],
+    }));
+    patched('a', 'Changed during title read');
+    await act(async () => titleRead.resolve({ id: 'd', title: 'New Maker', titleSource: 'default' }));
+    expect(rowTitles()).toEqual(['Changed on phone', 'Changed during title read', 'bots.groupChat.server.topic']);
   });
 
   it('drops topics that ended elsewhere, clears the list when reading fails, and reads again on retry', async () => {
@@ -603,5 +611,66 @@ describe('the topic list', () => {
     render(list());
     fireEvent.click(screen.getByText('Open from message'));
     expect(h.openTab).toHaveBeenCalledWith(expect.objectContaining({ title: '**Compare** the three hotels near the st' }));
+  });
+
+  it('keeps New Maker on the list and reopened tab after a manual rename while still treating an unrenamed default draft as unnamed', async () => {
+    h.rootMessage = '请帮我整理周末计划';
+    const renamedRow = { ...topic('a', '请帮我整理周末计划', 1000) };
+    const unnamedDraft = { ...topic('d', 'New Maker', 500) };
+    h.profiles = [{ id: 'bot', sessions: [renamedRow, unnamedDraft] }];
+    h.getProfile.mockResolvedValue({ id: 'bot', sessions: [renamedRow, unnamedDraft] });
+    h.get.mockImplementation(async (id: string) => (
+      id === 'a'
+        ? { id, title: '请帮我整理周末计划', titleSource: 'auto' }
+        : { id, title: 'New Maker', titleSource: 'default' }
+    ));
+    h.update.mockImplementation(async (id: string, patch: object) => ({ id, titleSource: 'user', ...patch }));
+    const view = render(list());
+    fireEvent.click(screen.getByText('Topics'));
+    await screen.findByText('请帮我整理周末计划');
+    expect(rowTitles()).toEqual(['请帮我整理周末计划', 'bots.groupChat.server.topic']);
+
+    fireEvent.change(await openRename('请帮我整理周末计划'), { target: { value: 'New Maker' } });
+    fireEvent.click(screen.getByRole('button', { name: 'bots.save' }));
+    await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull());
+    expect(rowTitles()).toEqual(['New Maker', 'bots.groupChat.server.topic']);
+
+    fireEvent.click(screen.getByText('New Maker'));
+    expect(h.openTab).toHaveBeenLastCalledWith(expect.objectContaining({ threadSessionId: 'a', title: 'New Maker' }));
+    view.unmount();
+
+    setDataOwnerGeneration(`cold-${++owner}`);
+    const persistedRenamed = { ...renamedRow, title: 'New Maker' };
+    h.profiles = [{ id: 'bot', sessions: [persistedRenamed] }];
+    h.getProfile.mockResolvedValue({ id: 'bot', sessions: [persistedRenamed] });
+    h.get.mockImplementation(async (id: string) => (
+      id === 'a'
+        ? { id, title: 'New Maker', titleSource: 'user' }
+        : { id, title: 'New Maker', titleSource: 'default' }
+    ));
+
+    const reopenedFromMessage = render(list());
+    await settle();
+    fireEvent.click(screen.getByText('Open from message'));
+    expect(h.openTab).toHaveBeenLastCalledWith(expect.objectContaining({ threadSessionId: 'a', title: 'New Maker' }));
+    reopenedFromMessage.unmount();
+
+    setDataOwnerGeneration(`cold-${++owner}`);
+    const reopenedList = render(list());
+    fireEvent.click(screen.getByText('Topics'));
+    fireEvent.click(await screen.findByText('New Maker'));
+    expect(h.openTab).toHaveBeenLastCalledWith(expect.objectContaining({ threadSessionId: 'a', title: 'New Maker' }));
+    reopenedList.unmount();
+
+    const reopenedTabState: DmThreadTabState = { ...localTab, threadSessionId: 'a', title: 'New Maker' };
+    const pill = render(<><Pill state={reopenedTabState} /><DmThreadTabBody state={{ ...reopenedTabState, title: '请帮我整理周末计划' }} ctx={tabCtx(h.patchState)} active={false} /></>);
+    await waitFor(() => expect(h.patchState).toHaveBeenCalledWith({ title: 'New Maker' }));
+    expect(pillTitle()).toBe('New Maker');
+    pill.unmount();
+
+    const unnamedPill = render(<Pill state={{ ...localTab, threadSessionId: 'd', title: undefined }} />);
+    await settle();
+    expect(pillTitle()).toBe('bots.groupChat.server.topic');
+    unnamedPill.unmount();
   });
 });

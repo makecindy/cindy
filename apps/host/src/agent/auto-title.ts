@@ -78,13 +78,14 @@ export function createHostAutoTitle(deps: HostAutoTitleDeps) {
     const [row] = await getDbClient()
       .drizzle.select({
         title: sessionTable.title,
+        titleSource: sessionTable.titleSource,
         agentKind: sessionTable.agentKind,
         parentSessionId: sessionTable.parentSessionId,
       })
       .from(sessionTable)
       .where(eq(sessionTable.id, sessionId))
       .limit(1);
-    if (!row) return null;
+    if (!row || row.titleSource === 'user') return null;
     const overwritable =
       row.title === DEFAULT_DRAFT_SESSION_TITLE ||
       (!!row.parentSessionId && row.title.startsWith(FORK_PLACEHOLDER_TITLE_PREFIX)) ||
@@ -114,7 +115,7 @@ export function createHostAutoTitle(deps: HostAutoTitleDeps) {
         .where(eq(sessionTable.id, sessionId)).limit(1).get();
       return stillCurrent() && current?.title === cleanTitle;
     }
-    const update = db.update(sessionTable).set({ title: cleanTitle })
+    const update = db.update(sessionTable).set({ title: cleanTitle, titleSource: 'auto' })
       .where(and(eq(sessionTable.id, sessionId), eq(sessionTable.title, expectedTitle)));
     if (!stillCurrent()) return false;
     if (update.run().changes !== 1) return false;

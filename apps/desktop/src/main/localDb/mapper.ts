@@ -263,6 +263,7 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
     ...(row.tags ? { tags: row.tags } : {}),
     userId: '',
     title: row.title,
+    ...(row.titleSource ? { titleSource: row.titleSource } : {}),
     workingDir: row.workingDir,
     projectDir: row.projectDir,
     workspaceKind: normalizeWorkspaceKind(row.workspaceKind),

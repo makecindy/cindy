@@ -8,7 +8,7 @@ import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { readSessionBatch } from '@/lib/sessionBatchRead';
 import { SESSION_READ_BATCH_LIMIT } from '../../../shared/sessionRead';
 import type { BotDmThreadIndexRow } from './BotDmThreadIndexPanel';
-import { applyReadDmTopicTitles, followDmTopicTitles } from './dmTopicTitle';
+import { applyReadDmTopicTitles, followDmTopicTitles, storedTopicTitle } from './dmTopicTitle';
 
 export interface RemoteBotDmThreadProjection {
   id: string;
@@ -140,7 +140,12 @@ async function readRemoteBotDmTopicIndex(
       const topic = topics.get(sessionId);
       if (topic && value?.status === 'active') {
         const updatedAt = Date.parse(value.updatedAt);
-        rows.push({ sessionId, ...topic, title: value.title, updatedAt: isDisplayableTime(updatedAt) ? updatedAt : -Infinity });
+        rows.push({
+          sessionId,
+          ...topic,
+          title: storedTopicTitle(value) ?? '',
+          updatedAt: isDisplayableTime(updatedAt) ? updatedAt : -Infinity,
+        });
       }
     }
   }

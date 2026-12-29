@@ -25,7 +25,8 @@ import { isBotDmThreadUnread, isDmThreadUnavailable, useBotDmThreadList } from '
 import { BotDmThreadsProvider, type BotDmThreadsValue } from './botDmThreadsContext';
 import { hydrateDmThreadTabState } from './botGroupSidebarSession';
 import { useBotProfiles, type BotProfile } from './botStore';
-import { followDmTopicTitles, getConfirmedDmTopicTitle, newTopicTitle, topicTabTitle } from './dmTopicTitle';
+import { isDefaultDraftSessionTitle, resolveNamedTopicTitle } from '@cindy/maker-shared/session-title';
+import { followDmTopicTitles, getConfirmedDmTopicTitle, newTopicTitle, topicTabTitle, warmDmTopicTitle } from './dmTopicTitle';
 import { useThreadPanelResize } from './useThreadPanelResize';
 import { BOT_DM_THREAD_PARAM } from './botDmThreadRoute';
 import { settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
@@ -107,7 +108,10 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
         (session) => session.role === 'thread' && session.status !== 'deleted' && session.threadRoot?.rootSessionId === origin
           && session.threadRoot.rootClientId === rootClientId && (!knownSessionId || session.id === knownSessionId),
       );
-      const threadSessionId = knownSessionId ?? existingProjection?.id ?? null;
+      const threadSessionId = knownSessionId
+        ?? (origin === rootSessionId ? threads.get(rootClientId)?.sessionId : undefined)
+        ?? existingProjection?.id
+        ?? null;
       void settleUserSidebarOpen(openDmThreadTab({
         botId: bot.id,
         sidebarSessionId: rootSessionId,
@@ -115,10 +119,14 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
         rootClientId,
         ...(focusMessageId ? { focusMessageId } : {}),
         threadSessionId,
-        title: topicTabTitle(getConfirmedDmTopicTitle(threadSessionId) ?? listedTitle ?? existingProjection?.title) ?? newTopicTitle(root?.content),
+        title: topicTabTitle(
+          getConfirmedDmTopicTitle(threadSessionId)
+            ?? listedTitle
+            ?? resolveNamedTopicTitle(existingProjection?.title),
+        ) ?? newTopicTitle(root?.content),
       }));
     },
-    [bot.id, profile?.sessions, rootSessionId],
+    [bot.id, profile?.sessions, rootSessionId, threads],
   );
   const attempt = useRef(0);
   const handledLink = useRef<string | null>(null);
@@ -207,12 +215,28 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
       reading = false;
       renamedWhileReading.clear();
     };
-    void window.electronAPI.localDb.bots.get(bot.id).then((value: unknown) => {
+    void window.electronAPI.localDb.bots.get(bot.id).then(async (value: unknown) => {
       const result = value as BotProfile | null;
-      finish(result?.id === bot.id && Array.isArray(result.sessions) ? {
+      if (result?.id !== bot.id || !Array.isArray(result.sessions)) {
+        finish(null);
+        return;
+      }
+      const sessions = await Promise.all(result.sessions.map(async (session) => {
+        if (renamedWhileReading.has(session.id)) {
+          return { ...session, title: renamedWhileReading.get(session.id)! };
+        }
+        if (session.role !== 'thread' || session.status !== 'active' || !isDefaultDraftSessionTitle(session.title)) {
+          return session;
+        }
+        const warmed = await warmDmTopicTitle(session.id);
+        return { ...session, title: warmed ?? '' };
+      }));
+      finish({
         ...result,
-        sessions: result.sessions.map((session) => ({ ...session, title: renamedWhileReading.get(session.id) ?? session.title })),
-      } : null);
+        sessions: sessions.map((session) => (renamedWhileReading.has(session.id)
+          ? { ...session, title: renamedWhileReading.get(session.id)! }
+          : session)),
+      });
     }).catch(() => finish(null));
     return () => { current = false; unfollow(); };
   }, [bot.id, detailAttempt, needsDetail, profile?.sessions, windowShown]);
@@ -223,6 +247,14 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
       && !session.threadLinkArchived && !ended.has(session.id));
   }, [detail, profile?.sessions]);
   const openSessionId = open?.state.kind === 'ready' ? open.state.sessionId : null;
+  useEffect(() => {
+    if (!enabled || !windowShown) return;
+    for (const session of topicProjections) {
+      if (session.status === 'active' && isDefaultDraftSessionTitle(session.title)) {
+        void warmDmTopicTitle(session.id);
+      }
+    }
+  }, [enabled, topicProjections, windowShown]);
   useEffect(() => {
     if (!linked) { handledLink.current = null; linkIntent.current = null; return; }
     if (!enabled || handledLink.current === linkKey) return;
@@ -244,7 +276,7 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
     }
     setIndexOpen(false);
     if (useNativeSidebar) {
-      openNativeThread(projection.threadRoot.rootClientId, linked, origin, focusMessageId, projection.title);
+      openNativeThread(projection.threadRoot.rootClientId, linked, origin, focusMessageId, resolveNamedTopicTitle(projection.title));
       clearLink();
       return;
     }

@@ -58,9 +58,17 @@ function TopicRow({ deviceId, thread, online, onSelect }: {
   const preview = useMemo(() => parseMobileMarkdownInlines(rawPreview)
     .map(inline => inline.type === 'image' ? inline.alt : inline.text).join('').replace(/\s+/g, ' ').trim(), [rawPreview]);
   return <TopicRenameMenu deviceId={deviceId} session={session} writable={online && available} testID={`companion.topic.menu.${thread.id}`}>
-    {({ title: topicTitle, onLongPress }) => {
+    {({ title: topicTitle, saving, onLongPress }) => {
       const title = topicTitle || t('groupChat.thread.title');
-      const select = () => { if (available) onSelect({ ...session, title: topicTitle ?? session.title }); };
+      const select = () => {
+        if (available) {
+          onSelect({
+            ...session,
+            title: topicTitle ?? session.title,
+            ...(saving ? { titleSource: 'user' as const } : {}),
+          });
+        }
+      };
       if (hasTopicState(thread)) {
         const unread = topicUnread(thread);
         const messageAt = topicMessageAt(thread);

@@ -2,6 +2,7 @@ import { useRef, useState, type ReactNode } from 'react';
 import { Alert } from 'react-native';
 import { Pencil } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
+import { resolveNamedTopicTitle } from '@cindy/maker-shared/session-title';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { humanizeRemoteError } from '@/device-link/remoteStatus';
@@ -17,7 +18,7 @@ export function TopicRenameMenu({ deviceId, session, writable, testID, children 
   session: RemoteSession | null;
   writable: boolean;
   testID?: string;
-  children: (bind: { title: string | undefined; onLongPress?: () => void }) => ReactNode;
+  children: (bind: { title: string | undefined; saving: boolean; onLongPress?: () => void }) => ReactNode;
 }) {
   const { t } = useTranslation();
   const { invoke } = useDeviceLinkActions();
@@ -25,7 +26,7 @@ export function TopicRenameMenu({ deviceId, session, writable, testID, children 
   const [editing, setEditing] = useState<RemoteSession | null>(null);
   const [saving, setSaving] = useState<{ title: string } | null>(null);
   const latestSave = useRef<{ title: string } | null>(null);
-  const title = saving?.title ?? session?.title?.trim();
+  const title = saving?.title ?? resolveNamedTopicTitle(session?.title?.trim(), session?.titleSource);
   const canRename = writable && session !== null
     && sessionMenuAllowsRename({ ...session, deviceLinkDeviceId: deviceId }, false);
   const confirm = (value?: string) => {
@@ -63,7 +64,7 @@ export function TopicRenameMenu({ deviceId, session, writable, testID, children 
         setEditing(target);
       },
     }}>
-      {({ onLongPress }) => children({ title, onLongPress })}
+      {({ onLongPress }) => children({ title, saving: saving !== null, onLongPress })}
     </RowActionContextMenu>
     <MountOnFirstOpen open={editing !== null}>{() => <RenameSessionModal
       title={t('groupChat.thread.renameTopicTitle')}

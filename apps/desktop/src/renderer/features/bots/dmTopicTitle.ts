@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
-import { isDefaultDraftSessionTitle, normalizeAutoTitle } from '@cindy/maker-shared/session-title';
+import {
+  normalizeAutoTitle,
+  resolveNamedTopicTitle,
+  type SessionTitleSource,
+} from '@cindy/maker-shared/session-title';
 
 import {
   getDataOwnerGeneration,
@@ -86,9 +90,10 @@ function tellFollowers(sessionId: string, title: string, deviceId?: string): voi
 function applyPatched(payload: unknown, deviceId?: string): void {
   const { sessionId, patch } = (payload ?? {}) as { sessionId?: unknown; patch?: Partial<Session> };
   if (typeof sessionId !== 'string' || typeof patch?.title !== 'string') return;
+  const nextTitle = storedTopicTitle({ title: patch.title, titleSource: patch.titleSource ?? 'user' }) ?? '';
   const entry = entries.get(entryKey(sessionId, deviceId));
-  if (entry) applyTitle(entry, patch.title);
-  tellFollowers(sessionId, patch.title, deviceId);
+  if (entry) applyTitle(entry, nextTitle);
+  tellFollowers(sessionId, nextTitle, deviceId);
 }
 
 function readTitle(entry: TopicTitleEntry, force = false): Promise<void> {
@@ -101,8 +106,9 @@ function readTitle(entry: TopicTitleEntry, force = false): Promise<void> {
       : await readLocalSessionInFlight(entry.sessionId)) as Session | null;
     if (entry.reading !== request || entry.revision !== revision || !isDataOwnerGenerationCurrent(owner)) return;
     if (row?.id !== entry.sessionId || typeof row.title !== 'string') return;
-    applyTitle(entry, row.title);
-    if (force) tellFollowers(entry.sessionId, row.title, entry.deviceId);
+    const nextTitle = storedTopicTitle(row) ?? '';
+    applyTitle(entry, nextTitle);
+    if (force) tellFollowers(entry.sessionId, nextTitle, entry.deviceId);
   };
   const request: Promise<void> = read().then(() => false, () => true).then((failed) => {
     if (entry.reading !== request) return;
@@ -184,8 +190,14 @@ export function followDmTopicTitles(follower: TopicTitleFollower): () => void {
   return () => { followers.delete(follower); };
 }
 
+export function storedTopicTitle(
+  session: { title?: string | null; titleSource?: SessionTitleSource | null } | null | undefined,
+): string | undefined {
+  return resolveNamedTopicTitle(session?.title, session?.titleSource);
+}
+
 export function namedTopicTitle(title: string | null | undefined): string | undefined {
-  return title && !isDefaultDraftSessionTitle(title) ? title : undefined;
+  return title || undefined;
 }
 
 export function topicTabTitle(title: string | null | undefined): string | undefined {
@@ -239,12 +251,16 @@ function useTitle(
   return title;
 }
 
-export function followDmTopicRead(sessionId: string, deviceId: string): (title: string) => void {
+export function followDmTopicRead(
+  sessionId: string,
+  deviceId: string,
+): (session: Pick<Session, 'title' | 'titleSource'>) => void {
   const entry = entries.get(entryKey(sessionId, deviceId));
   const revision = entry?.revision;
-  return (title) => {
+  return (session) => {
     if (!entry || entry.revision !== revision) return;
-    if (entry.title !== title) applyTitle(entry, title);
+    const nextTitle = storedTopicTitle(session) ?? '';
+    if (entry.title !== nextTitle) applyTitle(entry, nextTitle);
     entry.justRead = entry.readers === 0;
   };
 }
@@ -255,6 +271,16 @@ export function useDmTopicTitle(sessionId: string | null | undefined, deviceId?:
 
 export function useConfirmedDmTopicTitle(sessionId: string | null | undefined, deviceId?: string): string | undefined {
   return useTitle(getConfirmedDmTopicTitle, sessionId, deviceId);
+}
+
+export function warmDmTopicTitle(sessionId: string, deviceId?: string): Promise<string | undefined> {
+  startDmTopicTitleSync();
+  const entry = entryFor(sessionId, deviceId);
+  if (entry.title !== undefined && !entry.readAgain) return Promise.resolve(entry.title);
+  return readTitle(entry).then(() => {
+    releaseEntries([entry]);
+    return entry.title;
+  });
 }
 
 export function applyReadDmTopicTitles(topics: readonly { sessionId: string; title: string }[], deviceId: string): void {

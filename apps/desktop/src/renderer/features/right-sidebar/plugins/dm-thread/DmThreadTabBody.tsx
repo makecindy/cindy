@@ -175,7 +175,7 @@ function RemoteDmThreadTabBody({
         setPanelState({ kind: 'failed', message: tRef.current('bots.dmThread.openFailed') });
         return;
       }
-      if (resolved.session.id === knownSessionId) keepReadTitle?.(resolved.session.title);
+      if (resolved.session.id === knownSessionId) keepReadTitle?.(resolved.session);
       readySessionRef.current = resolved.session.id;
       setPanelState({ kind: 'ready', sessionId: resolved.session.id });
       if (resolved.session.id !== threadSessionIdRef.current) {

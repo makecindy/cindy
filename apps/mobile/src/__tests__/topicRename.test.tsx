@@ -395,4 +395,45 @@ describe('topic names on the phone', () => {
     await show(index(sharedTaskHostPeer('shared-task-1', 'mac')));
     expect(row('First')!.dataset.canLongPress).toBe('false');
   });
+
+  it('keeps New Maker when a user renames a topic to it while treating an unrenamed draft as unnamed', async () => {
+    const normal = h.invoke.getMockImplementation()!;
+    let sourceA: 'default' | 'user' = 'default';
+    titles.a = 'New Maker';
+    h.invoke.mockImplementation(async (device: string, channel: string, args: any[]) => {
+      if (channel === 'local-db:sessions:get-many') {
+        return args[0].map((id: string) => ({
+          id,
+          source: 'bot',
+          status: 'active',
+          title: titles[id],
+          titleSource: id === 'a' ? sourceA : 'auto',
+          updatedAt: '2026-12-01T00:00:00Z',
+        }));
+      }
+      if (channel === 'local-db:sessions:get') {
+        const id = args[0] as string;
+        return {
+          id,
+          source: 'bot',
+          status: 'active',
+          title: titles[id],
+          titleSource: id === 'a' ? sourceA : 'auto',
+          updatedAt: '2026-12-01T00:00:00Z',
+        };
+      }
+      if (channel === 'local-db:sessions:patch-meta') {
+        sourceA = 'user';
+        titles[args[0]] = args[1].title;
+        return { id: args[0], title: args[1].title, titleSource: 'user' };
+      }
+      return normal(device, channel, args);
+    });
+    await show(index());
+    expect(rowTitles()).toEqual(['groupChat.thread.title', 'Second']);
+    await rename('groupChat.thread.title', 'New Maker');
+    expect(rowTitles()).toEqual(['New Maker', 'Second']);
+    await act(async () => { row('New Maker')!.click(); });
+    expect(store.rows.get('a')).toMatchObject({ id: 'a', title: 'New Maker', titleSource: 'user' });
+  });
 });

@@ -287,7 +287,7 @@ const PageHost = new Function('React', 'useState', 'useHostManagedSession', 'Com
   ({ title }: { title: string }) => <h1>{title}</h1>, projectDraftSessionTitle);
 const pageBindings = () => ({ auth: h.auth, deviceId: 'pc', sessionId: 'session-a', shareSelectionActive: false, nativeHeader: false,
   companionEntry: { ready: true } as { ready: boolean; threadRootSessionId?: string },
-  currentSession: null as { title: string } | null,
+  currentSession: null as { title: string; titleSource?: 'default' | 'auto' | 'user' | null } | null,
   companionResource: { ref: { kind: 'bot', collectionId: 'bots', id: 'bot-a' }, display: { title: 'Cindy' } } as RemoteResource | null,
   setSearchOpen: vi.fn(), deferredGoBackToHome: vi.fn(), companionWorkingLabel: null as string | null });
 const showPage = (bindings: ReturnType<typeof pageBindings>) => act(async () => { root.render(<PageHost bindings={bindings} />); });
@@ -298,9 +298,12 @@ it('titles an opened topic with its current name', async () => {
   const title = () => host.querySelector('h1')?.textContent;
   await showPage(bindings);
   expect(title()).toBe('groupChat.thread.title');
-  bindings.currentSession = { title: 'New Maker' };
+  bindings.currentSession = { title: 'New Maker', titleSource: 'default' };
   await showPage({ ...bindings });
   expect(title()).toBe('groupChat.thread.title');
+  bindings.currentSession = { title: 'New Maker', titleSource: 'user' };
+  await showPage({ ...bindings });
+  expect(title()).toBe('New Maker');
   bindings.currentSession = { title: 'Travel budget' };
   await showPage({ ...bindings });
   expect(title()).toBe('Travel budget');
