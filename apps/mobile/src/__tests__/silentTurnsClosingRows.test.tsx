@@ -12,7 +12,7 @@ const HEADER = 24;
 const TITLE_BOTTOM = 22;
 const MESSAGE = 300;
 const ROW = 60;
-const LAYOUT_EVENT_DELAY = 40;
+const LAYOUT_EVENT_FRAMES = 3;
 
 type Style = Record<string, unknown>;
 type Laid = HTMLElement & { laidStyle?: Style; onLaid?: (event: unknown) => void; reported?: number; reporting?: boolean };
@@ -55,17 +55,21 @@ function heightOf(node: Laid): number {
   }, 0);
 }
 
+function afterFrames(frames: number, run: () => void) {
+  requestAnimationFrame(() => frames > 1 ? afterFrames(frames - 1, run) : run());
+}
+
 function reportLayouts(root: HTMLElement) {
   for (const node of root.querySelectorAll<Laid>('div')) {
     if (!node.onLaid) continue;
     if (node.reporting || node.reported === heightOf(node)) continue;
     node.reporting = true;
-    setTimeout(() => {
+    afterFrames(LAYOUT_EVENT_FRAMES, () => {
       node.reporting = false;
       const height = heightOf(node);
       node.reported = height;
       if (node.isConnected) act(() => node.onLaid?.({ nativeEvent: { layout: { x: 0, y: 0, width: 400, height } } }));
-    }, LAYOUT_EVENT_DELAY);
+    });
   }
 }
 
@@ -89,7 +93,7 @@ const Pressable = ({ onPress, children }: { onPress(): void; children: React.Rea
   } }, children);
 
 function timing(value: Value, { toValue, duration, useNativeDriver }: { toValue: number; duration: number; useNativeDriver: boolean }) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let frame = 0;
   return {
     start(done?: (result: { finished: boolean }) => void) {
       if (useNativeDriver) return done?.({ finished: true });
@@ -100,11 +104,11 @@ function timing(value: Value, { toValue, duration, useNativeDriver }: { toValue:
         value.setValue(from + progress * (toValue - from));
         if (progress === 1) return done?.({ finished: true });
         elapsed += FRAME;
-        timer = setTimeout(() => act(step), FRAME);
+        frame = requestAnimationFrame(() => act(step));
       };
       step();
     },
-    stop() { clearTimeout(timer); },
+    stop() { cancelAnimationFrame(frame); },
   };
 }
 
