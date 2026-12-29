@@ -48,6 +48,7 @@ export function UserAttachmentChip({
   const ctxMenu = useFileChipContextMenu({
     fileName: file.name,
     getAbsPath: getPath,
+    location: !resolvePath && file.path.trim() ? { absPath: file.path } : undefined,
     canOpenInBrowser: isBrowserOpenablePath(file.path),
   });
   const [saveMenuPos, setSaveMenuPos] = useState<{ x: number; y: number } | null>(null);

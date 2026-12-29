@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 
+import { CODEX_MODEL_ACCESS_DENIED_MESSAGE } from '@cindy/maker-shared/model-access-error';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useEffect, useReducer } from 'react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UnreadFailedScheduleBanner } from '@/components/chat/UnreadFailedScheduleBanner';
+import * as automationAiResolve from '@/features/scheduler/lib/automationAiResolve';
 import { useReadFailedScheduleRuns } from '@/features/scheduler/hooks/useReadFailedScheduleRuns';
 import { subscribeScheduleRunReadSync } from '@/features/scheduler/lib/scheduleRunReadSync';
 
@@ -195,6 +197,16 @@ describe('historical failed schedule notice', () => {
     );
     expect(screen.getByText('chat.unreadFailedScheduleBanner.pluginMissing')).toBeTruthy();
     expect(screen.queryByText('chat.unreadFailedScheduleBanner.installPlugin')).toBeNull();
+  });
+
+  it('shows Codex model access denial on a failed auto-resume', () => {
+    const resolve = vi.spyOn(automationAiResolve, 'openAutomationAiResolve').mockReturnValue(true);
+    render(<MemoryRouter><UnreadFailedScheduleBanner dataOwnerId="owner" sessionId="session" allowAiResolve
+      latestFailedRun={{ runId: 'failed', firedAt: 1, failureKind: 'execution',
+        errorMsg: 'scheduled task auto-resume failed: ' + CODEX_MODEL_ACCESS_DENIED_MESSAGE + ' (HTTP 403)' }} /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'ccAgent.sidebar.inbox.health.actions.resolveWithAi' }));
+    expect(resolve.mock.calls[0][0].failures[0].reasonCategory).toBe('model-access-denied');
+    expect(screen.getByText('chat.errorBanner.modelAccessDenied')).toBeTruthy();
   });
 
   it('surfaces localized subscription limit guidance and prefills /cc-agent/new on AI resolve click', () => {

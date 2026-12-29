@@ -41,7 +41,7 @@ export async function openDirInSidebarFileBrowser(
   requestRightSidebarVisibility('open', { sessionId });
 }
 
-function normalizeRelFilePath(path: string): string {
+export function normalizeRelFilePath(path: string): string {
   return path
     .replace(/\\/g, '/')
     .replace(/\/+/g, '/')

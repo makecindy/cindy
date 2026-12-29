@@ -8,10 +8,12 @@ function source(path: string): string {
 
 describe('inactive session list subscriptions', () => {
   it('keeps the home unread mirror active between panes but pauses covered routes', () => {
-    for (const path of ['src/session/HomeSurface.tsx', 'app/devices/[deviceId].tsx']) {
+    for (const [path, enabled] of [
+      ['src/session/HomeSurface.tsx', 'screenFocused && !yielding'], ['app/devices/[deviceId].tsx', 'screenFocused'],
+    ]) {
       const screen = source(path);
       expect(screen).toContain('const screenFocused = useIsFocused();');
-      expect(screen).toContain('<RemoteSessionStoreSubscriptionGate enabled={screenFocused}>');
+      expect(screen).toContain(`<RemoteSessionStoreSubscriptionGate enabled={${enabled}}>`);
     }
     expect(source('src/session/HomeSurface.tsx')).toContain('<ResidentHomeList focused={screenFocused && active}');
   });

@@ -2,7 +2,7 @@ import { normalizeProviderRequest } from '@cindy/model-compat';
 import { createHash } from 'node:crypto';
 import type { Effort, ProviderModelRecord } from '@cindy/model-providers';
 import { reconcileOutboundReasoningEffort } from './outbound-reasoning-effort.js';
-import { createPiProviderFetch, nativeBridgeApiKey, NATIVE_BRIDGE_SESSION_HEADER } from './pi-provider-transport.js';
+import { createPiProviderFetch, lunaChatToolPayload, nativeBridgeApiKey, NATIVE_BRIDGE_SESSION_HEADER } from './pi-provider-transport.js';
 import {
   createResponsesHandler,
   LocalUnsupportedFeatureError,
@@ -123,10 +123,11 @@ export function createClaudeProviderBridge(options: {
         : error.message;
       throw new LocalUnsupportedFeatureError(error.feature, message);
     }
-    const send = (request: typeof translated.request): Promise<Response> => options.fetchImpl(options.url, {
-      ...init,
-      body: JSON.stringify(normalizeProviderRequest(request, { harness: 'claude-code', protocol: 'openai-chat', upstreamBase: options.url, model: responses.model }, { reasoningEffortAlreadyMapped: true })),
-    });
+    const send = (request: typeof translated.request): Promise<Response> => {
+      const normalized = normalizeProviderRequest(request, { harness: 'claude-code', protocol: 'openai-chat', upstreamBase: options.url, model: responses.model }, { reasoningEffortAlreadyMapped: true });
+      const body = lunaChatToolPayload(normalized, { api: 'openai-completions', id: responses.model });
+      return options.fetchImpl(options.url, { ...init, body: JSON.stringify(body) });
+    };
     let upstream = await send(translated.request);
     if (!upstream.ok && options.capabilities?.systemMessagePolicy === undefined
       && options.capabilities?.developerRole !== 'developer') {

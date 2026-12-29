@@ -12,9 +12,10 @@ import { ensureManagedOllamaReadyForSession } from '../local-model-runtime/prefl
 import { getUtilityModelChainProfiles } from './UtilityModelSelection.js';
 import { getEffectiveAuxiliaryModelChain } from './resolveAuxiliaryModelChain.js';
 import { reportAuxiliaryChainOutcome } from './auxiliaryChainOutcomeSink.js';
+import { remoteUtilityText } from './remoteUtilityText.js';
 import { createOneShotCandidates } from './oneShotCandidatesCore.js';
 import { getDesktopSelectableCatalog } from '../maker-host/createDesktopProviderService.js';
-import { acquireSubscriptionAccount } from '../subscription-accounts/runtime.js';
+import { acquireSubscriptionAccount, readLegacySubscriptionBelowReserve } from '../subscription-accounts/runtime.js';
 import { accountProviderId } from '../subscription-accounts/placement.js';
 import {
   isAuxiliaryModelTemporarilyUnavailable,
@@ -44,6 +45,7 @@ const desktopOneShot = createOneShotCandidates({
         throw new Error('The selected subscription account changed providers');
     } };
   },
+  readLegacySubscriptionBelowReserve: (...args) => readLegacySubscriptionBelowReserve(...args),
   createUsageRecorder: createAuxiliaryUsageRecorder,
   readClaudeApiKey: (...args) => readClaudeApiKey(...args),
   getChatgptBridgeAuth: (...args) => getChatgptBridgeAuth(...args),
@@ -63,6 +65,8 @@ const desktopOneShot = createOneShotCandidates({
   isAuxiliaryModelTemporarilyUnavailable,
   captureAuxiliaryHealthObserver,
   reportAuxiliaryChainOutcome: (...args) => reportAuxiliaryChainOutcome(...args),
+  requestRemoteText: (...args) => remoteUtilityText.request(...args),
+  captureRemoteRoute: (route) => remoteUtilityText.captureRoute(route),
 });
 type Instance = typeof desktopOneShot;
 export const captureAuxiliaryRoutes = desktopOneShot.captureAuxiliaryRoutes;

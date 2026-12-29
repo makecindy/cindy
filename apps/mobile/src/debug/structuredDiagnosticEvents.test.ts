@@ -1,6 +1,7 @@
 import { classifySyncErrorCode } from './syncErrorCode';
 import { DeviceLinkError } from '@cindy/device-link';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS } from '@cindy/maker-shared/device-link-contract';
 import { MAX_META_KEYS, sanitizeStructuredDiagnosticEvent } from '@cindy/maker-shared/diagnostic-events';
 import {
   buildJsErrorDiagnostic,
@@ -82,6 +83,33 @@ describe('structured diagnostic events', () => {
       message: 'sync phase failed',
       meta: { source: 'recovery', phase: 'subscription', reason, elapsedMs: 3487 },
     });
+  });
+
+  it.each([
+    ['SYNC_PEER_APP_DISCONNECTED', new Error('CINDY_UPSTREAM_DISCONNECTED')],
+    ['SYNC_PEER_APP_UPGRADING', new Error('CINDY_APP_UPGRADING')],
+    ['SYNC_PEER_APP_UPGRADING', new Error('CINDY_DAEMON_UPGRADING')],
+    ['SYNC_PEER_APP_SWITCHING', new Error('CINDY_UPSTREAM_SUPERSEDED')],
+    ['SYNC_PEER_APP_SWITCHING', new Error('REMOTE_DAEMON_STOPPED')],
+    ['SYNC_PEER_APP_SWITCHING', new Error('DAEMON_OWNER_UNAVAILABLE')],
+    ['SYNC_PEER_APP_TIMEOUT', new Error('UPSTREAM_INVOKE_TIMEOUT')],
+    ['SYNC_BAD_REQUEST', new DeviceLinkError('BAD_REQUEST', 'private detail')],
+  ])('reports %s under the existing outer code without the original text: %s', (reason, error) => {
+    const event = queued(buildSyncFailureDiagnostic({ phase: 'subscription', errorCode: classifySyncErrorCode(error) })!);
+    expect(event).toMatchObject({ code: 'SYNC_FAILED', meta: { phase: 'subscription', reason } });
+    expect(JSON.stringify(event)).not.toContain(error.message);
+  });
+
+  it('gives every known unavailable-app marker a named reason', () => {
+    for (const marker of PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS) {
+      expect(classifySyncErrorCode(new Error(marker)), marker).toMatch(/^SYNC_PEER_APP_/);
+    }
+  });
+
+  it('does not name a computer app state from text that only mentions it', () => {
+    for (const message of ['CINDY_UPSTREAM_DISCONNECTED at private-host', 'private CINDY_APP_UPGRADING']) {
+      expect(classifySyncErrorCode(new Error(message))).toBe('SYNC_FAILED');
+    }
   });
 
   it('keeps the channel denial when reading the error message throws', () => {
@@ -572,4 +600,28 @@ it('builds schema-valid structured diagnostics for launch-window JS crashes', ()
       elapsedMs: 5_000,
     },
   });
+});
+
+it('queues only the largest additional phase for the same interval within both stall budgets', () => {
+  const sink = vi.fn();
+  setStructuredDiagnosticSink(sink);
+  const context = {
+    ...stallContext, foregroundElapsedMs: 9000, longTaskMs: 2040, frameHandleMs: 200, messageBuildMs: 400, cryptoMs: 20,
+    home_restore: 10, home_build: 400, store_notify: 100, code_lex: 220, history_fit: 330, history_json: 760.6,
+    history_fs: 20, phase: 'private', unrelatedMs: 9999,
+  };
+  const common = {
+    appState: 'active', foregroundElapsedMs: 9000, heapMiBTotal: 1572,
+    longTaskMs: 2040, frameHandleMs: 200, messageBuildMs: 400, cryptoMs: 20,
+    phase: 'history_json', phaseMs: 761,
+  };
+  recordMobileHealth({ ...context, code: 'JS_STALL_BURST', stallCount: 3, durationMs: 2200 }, 0);
+  expect(queued(sink.mock.calls[0]![0])?.meta).toEqual({ ...common, stallCount: 3, durationMs: 2200 });
+  expect(queued(buildJsStallDiagnostic(6000, context))?.meta).toEqual({
+    ...common, storeSubscriberCount: 24, durationMs: 6000,
+  });
+  const partial = queued(buildJsStallDiagnostic(6000, { ...context, history_fs: NaN, longTaskMs: undefined }));
+  expect(partial?.meta).not.toHaveProperty('phase');
+  expect(partial?.meta).not.toHaveProperty('phaseMs');
+  expect(partial?.meta).not.toHaveProperty('longTaskMs');
 });

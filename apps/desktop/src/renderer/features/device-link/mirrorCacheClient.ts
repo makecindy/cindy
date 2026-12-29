@@ -162,6 +162,7 @@ export function persistCachedMessages(
   expectedAccountCounter?: number | Promise<number | undefined>,
   historyView?: string,
   mergeListMessage?: boolean,
+  shouldPersist?: () => boolean,
 ): Promise<number | undefined> {
   const api = bridge();
   if (!api || !deviceId || !sessionId) return Promise.resolve(undefined);
@@ -174,7 +175,13 @@ export function persistCachedMessages(
     ownerToken: string | undefined,
     accountCounter: number | undefined,
   ): Promise<number | undefined> => {
-    if (!isDataOwnerGenerationCurrent(owner) || localToken !== sessionCacheInvalidationToken(sessionId)) return Promise.resolve(undefined);
+    if (
+      !isDataOwnerGenerationCurrent(owner)
+      || localToken !== sessionCacheInvalidationToken(sessionId)
+      || shouldPersist?.() === false
+    ) {
+      return Promise.resolve(undefined);
+    }
     return api
       .putMessages(
         deviceId,

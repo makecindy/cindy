@@ -85,7 +85,13 @@ vi.mock('@/lib/makerChatStore', () => ({
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, options?: { seconds?: number }) => options?.seconds === undefined ? key : key + ' ' + options.seconds,
+    t: (key: string, options?: { seconds?: number; tool?: string; code?: string; keys?: string }) => {
+      if (options?.seconds !== undefined) return key + ' ' + options.seconds;
+      if (key.startsWith('logic.errors.toolUseLoopDetectedDetail') && options) {
+        return key + ' ' + (options.tool ?? options.code ?? options.keys ?? '');
+      }
+      return key;
+    },
     i18n: { language: 'en', exists: (key: string) => [
       'chat.remoteError.REMOTE_AGENT_GROUP_USAGE_LIMIT',
       'chat.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE',
@@ -118,6 +124,36 @@ vi.mock('@/hooks/useCodexRuntimeRoute', () => ({
 vi.mock('@/lib/toast', () => ({
   toast: { success: mocks.toastSuccess, error: mocks.toastError },
 }));
+
+it.each(['live', 'tail', 'history'])('shows the ordered recovery stop alongside the original %s error', surface => {
+  const message = 'ACP session/prompt failed (-32603): Temporary upstream failure';
+  const modelGroupRecoveryStop = {
+    stop: 'candidates-exhausted',
+    candidates: [
+      { modelName: 'DeepSeek', reason: 'limited' },
+      { modelName: 'OpenCode', reason: 'retryLimit' },
+      { modelName: 'Go', reason: 'unavailable' },
+      { modelName: 'HY4', reason: 'limited' },
+    ],
+  } as const;
+  const retry = vi.fn();
+  const { rerender } = render(surface === 'live'
+    ? <ErrorBanner agentKind="acp" error={message} modelGroupRecoveryStop={modelGroupRecoveryStop} retryText="original" onRetry={retry} />
+    : surface === 'tail'
+      ? <ErrorTailErrorBanner errorText={message} modelGroupRecoveryStop={modelGroupRecoveryStop} onContinue={retry} onDismiss={vi.fn()} />
+      : <ErrorMessageCard message={message} modelGroupRecoveryStop={modelGroupRecoveryStop} />);
+  expect(screen.getByText('modelGroups.recovery.exhausted')).toBeTruthy();
+  expect(screen.getAllByRole('listitem').map(row => row.textContent)).toEqual([
+    '1. DeepSeek · modelGroups.why.limited', '2. OpenCode · modelGroups.recovery.retryLimit',
+    '3. Go · modelGroups.why.unavailable', '4. HY4 · modelGroups.why.limited',
+  ]);
+  fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+  expect(screen.getByText(message)).toBeTruthy();
+  rerender(<ErrorMessageCard message={message} modelGroupRecoveryStop={{ stop: 'recovery-budget-exhausted', budget: 'episode' }} />);
+  expect(screen.getByText('modelGroups.recovery.budget')).toBeTruthy();
+  expect(screen.queryByText('modelGroups.recovery.exhausted')).toBeNull();
+  expect(screen.queryByRole('listitem')).toBeNull();
+});
 
 describe('ErrorBanner OpenAI connection recovery', () => {
   it('offers model selection for an empty companion chain without leaking the refusal code', () => {
@@ -222,6 +258,60 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     expect(recover).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.readableHistoryRecovery' }));
     expect(recover).toHaveBeenCalledOnce();
+  });
+
+  it.each(['live', 'tail'] as const)('offers readable-history recovery beside retry for a text encrypted-content failure on the %s banner', surface => {
+    const recover = vi.fn();
+    const retry = vi.fn();
+    render(surface === 'live'
+      ? <ErrorBanner error="Encrypted content could not be decrypted or parsed." agentKind="codex" retryText="original"
+          silentEncryptedRetryEnabled onForkStripEncrypted={recover} onRetry={retry} />
+      : <ErrorTailErrorBanner errorText="Encrypted content could not be decrypted or parsed." agentKind="codex"
+          silentEncryptedRetryEnabled onForkStripEncrypted={recover} onContinue={retry} onDismiss={vi.fn()} />);
+    expect(screen.getByText('chat.errorBanner.invalidEncryptedContent')).toBeTruthy();
+    expect(screen.getByText('chat.errorBanner.readableHistoryRecoveryDescription')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' }));
+    expect(retry).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.forkStripEncrypted' }));
+    expect(recover).toHaveBeenCalledOnce();
+  });
+
+  it.each(['live', 'tail'] as const)('keeps manual encrypted-history recovery without retry on the %s banner', surface => {
+    const recover = vi.fn();
+    render(surface === 'live'
+      ? <ErrorBanner error="invalid_encrypted_content" agentKind="codex" retryText="original"
+          onForkStripEncrypted={recover} onRetry={vi.fn()} />
+      : <ErrorTailErrorBanner errorText="invalid_encrypted_content" agentKind="codex"
+          onForkStripEncrypted={recover} onContinue={vi.fn()} onDismiss={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: 'chat.errorBanner.retry' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.forkStripEncrypted' }));
+    expect(recover).toHaveBeenCalledOnce();
+  });
+
+  it.each(['live', 'tail'] as const)('keeps retry without local fork for remote agent encrypted-content failure on the %s banner', surface => {
+    const recover = vi.fn();
+    const retry = vi.fn();
+    render(surface === 'live'
+      ? <ErrorBanner error="Encrypted content could not be decrypted or parsed." agentKind="codex" agentDeviceId="remote-agent"
+          retryText="original" onForkStripEncrypted={recover} onRetry={retry} />
+      : <ErrorTailErrorBanner errorText="Encrypted content could not be decrypted or parsed." agentKind="codex" agentDeviceId="remote-agent"
+          onForkStripEncrypted={recover} onContinue={retry} onDismiss={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: 'chat.errorBanner.forkStripEncrypted' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'chat.errorBanner.readableHistoryRecovery' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' }));
+    expect(retry).toHaveBeenCalledOnce();
+    expect(recover).not.toHaveBeenCalled();
+  });
+
+  it.each(['live', 'tail'] as const)('keeps retry when no history recovery callback is available on the %s banner', surface => {
+    const retry = vi.fn();
+    render(surface === 'live'
+      ? <ErrorBanner error="Encrypted content could not be decrypted or parsed." agentKind="codex"
+          retryText="original" onRetry={retry} />
+      : <ErrorTailErrorBanner errorText="Encrypted content could not be decrypted or parsed." agentKind="codex"
+          onContinue={retry} onDismiss={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' }));
+    expect(retry).toHaveBeenCalledOnce();
   });
 
   it.each(['live', 'persisted'])('preserves a hidden %s error when Escape exits sidebar maximize', (kind) => {
@@ -587,6 +677,14 @@ describe('ErrorBanner OpenAI connection recovery', () => {
         expect(screen.getByText('/plugins?ghost=org%3Aexample&section=settings&device=local')).toBeTruthy();
       }
     });
+
+  it('renders acp-policy-refusal directly without retry or model-switch controls', () => {
+    render(<MemoryRouter><ErrorMessageCard message="Policy declined this guest turn." reason="acp-policy-refusal"
+      providerId={boundProvider} canOpenPluginSettings onRetry={vi.fn()} onReselectFailedModel={vi.fn()} /></MemoryRouter>);
+    expect(screen.getByText('Policy declined this guest turn.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'chat.errorBanner.retry' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'chat.errorBanner.chooseAnotherModel' })).toBeNull();
+  });
 
   it('localizes a recorded plugin login error without adding a generic retry', () => {
     render(<MemoryRouter><ErrorMessageCard message="Plugin diagnostic" reason="acp-auth-required"
@@ -1560,9 +1658,10 @@ describe('ErrorBanner OpenAI connection recovery', () => {
   });
 
   it('localizes tool-loop terminal errors and keeps guard details out of the copy', () => {
+    const raw = '上游模型 m 连续 3 次 Edit 调用因同类参数错误(missing_required_field)被拒';
     render(
       <ErrorBanner
-        error="tool_use_loop_detected: missing_required_field"
+        error={raw}
         errorReason="tool_use_loop_detected"
         toolLoop={{ kind: 'contract', count: 3 }}
         retryText="retry this turn"
@@ -1571,7 +1670,41 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     );
 
     expect(screen.getByText('logic.errors.toolUseLoopDetectedWithCount')).toBeTruthy();
-    expect(screen.queryByText('tool_use_loop_detected: missing_required_field')).toBeNull();
+    expect(screen.queryByText(raw)).toBeNull();
+    fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+    expect(document.querySelector('pre')?.textContent).toBe(raw);
+  });
+
+  it('shows failed tool and invalid-args reason in expandable tool-loop details', () => {
+    render(
+      <ErrorBanner
+        error="tool_use_loop_detected: missing_required_field PRIVATE_RAW"
+        errorReason="tool_use_loop_detected"
+        toolLoop={{
+          kind: 'consecutive',
+          count: 4,
+          invalidArgs: {
+            toolName: 'mcp:cindy_helper:call_tool',
+            errorCode: 'INVALID_ARGS',
+            missing: ['args'],
+            hint: 'PRIVATE_HINT',
+            sessionId: 'PRIVATE_SESSION',
+          },
+        } as never}
+        retryText="retry this turn"
+        onRetry={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('logic.errors.toolUseLoopDetectedConsecutiveWithCount')).toBeTruthy();
+    expect(screen.queryByText(/mcp:cindy_helper:call_tool/)).toBeNull();
+    fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+    const details = document.querySelector('pre')?.textContent ?? '';
+    expect(details).toContain('mcp:cindy_helper:call_tool');
+    expect(details).toContain('INVALID_ARGS');
+    expect(details).toContain('args');
+    expect(details).not.toContain('PRIVATE_');
+    expect(details).not.toContain('missing_required_field');
   });
 
   it('describes a detection-window loop count instead of calling it failures', () => {

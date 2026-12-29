@@ -45,13 +45,13 @@ it('hides absent metrics independently without inventing zero', () => {
       detail={{
         ...shared,
         downloadStatistics: undefined,
-        usageStatistics: { usageCountLast7Days: '5', asOf: '2026-10-13T00:00:00Z' },
+        usageStatistics: { usageCount: '5', asOf: '2026-10-13T00:00:00Z' },
       }}
     />,
   );
   expect(view.container.textContent).toBe('');
   view.rerender(<PluginSharedUsage detail={{ ...shared, downloadStatistics: undefined }} />);
-  expect(screen.getByText('10 settings.ghosts.usage.usesValue')).toBeTruthy();
+  expect(screen.getByText('settings.ghosts.detail.heroWeeklyUsage 5')).toBeTruthy();
   expect(view.container.textContent).not.toContain('downloadsValue');
   view.rerender(<PluginSharedUsage detail={{ ...shared, usageStatistics: undefined }} />);
   expect(screen.getByText('12 settings.ghosts.usage.downloadsValue')).toBeTruthy();
@@ -71,11 +71,11 @@ it.each([
 });
 
 it.each(['public', 'organization'] as const)(
-  'shows exact cumulative shared metrics in %s',
+  'shows the exact seven-day call count in %s',
   (scope) => {
     const view = render(<PluginSharedUsage detail={{ ...shared, scope }} />);
     expect(screen.getByText('12 settings.ghosts.usage.downloadsValue')).toBeTruthy();
-    expect(screen.getByText('10 settings.ghosts.usage.usesValue')).toBeTruthy();
+    expect(screen.getByText('settings.ghosts.detail.heroWeeklyUsage 5')).toBeTruthy();
     expect(view.container.textContent).not.toContain('last7Days');
     expect(view.container.textContent).not.toContain('installs');
     for (const count of ['0', '18446744073709551615']) {
@@ -85,13 +85,13 @@ it.each(['public', 'organization'] as const)(
             ...shared,
             scope,
             downloadStatistics: { requestCount: count },
-            usageStatistics: { ...shared.usageStatistics!, usageCount: count },
+            usageStatistics: { ...shared.usageStatistics!, usageCountLast7Days: count },
           }}
         />,
       );
       const formatted = BigInt(count).toLocaleString('en');
       expect(screen.getByText(`${formatted} settings.ghosts.usage.downloadsValue`)).toBeTruthy();
-      expect(screen.getByText(`${formatted} settings.ghosts.usage.usesValue`)).toBeTruthy();
+      expect(screen.getByText(`settings.ghosts.detail.heroWeeklyUsage ${formatted}`)).toBeTruthy();
     }
   },
 );

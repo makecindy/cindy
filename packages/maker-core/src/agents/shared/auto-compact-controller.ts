@@ -6,7 +6,8 @@ const MAX_THRESHOLD_PCT = 95;
 const EFFECTIVE_COMPACT_DROP_RATIO = 0.9;
 const MAX_CONSECUTIVE_INEFFECTIVE_COMPACTIONS = 2;
 
-const EMPTY_SUMMARY_RE = /summarization produced empty response/i;
+const EMPTY_SUMMARY_RE =
+  /summarization produced empty response|error during compaction:\s*no assistant message in summarization response\b/i;
 const COMPACTION_TURN_RE = /error during compaction|pi compact failed/i;
 const INVALID_REQUEST_RE = /invalid_request_error|invalid-argument|invalid_argument/i;
 

@@ -23,6 +23,9 @@ const state = vi.hoisted(() => ({
   unregisterAttempts: 0,
   pendingUnregister: false,
   foregroundListeners: new Set<(state: string) => void>(),
+  push: vi.fn(),
+  respond: null as null | ((response: unknown) => void),
+  lastResponse: null as unknown,
   auth: { initialized: true, isAuthenticated: true, accountGeneration: 1,
     user: { id: 'fixture-user' }, apiFetch: async () => ({}) },
 }));
@@ -33,7 +36,7 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
     removeItem: async (key: string) => { state.storage.delete(key); },
   },
 }));
-vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }),
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: state.push }),
   usePathname: () => '/', useGlobalSearchParams: () => ({}) }));
 vi.mock('react-native', () => ({ AppState: { addEventListener: (_: string, listener: (state: string) => void) => {
   state.foregroundListeners.add(listener); return { remove() { state.foregroundListeners.delete(listener); } };
@@ -46,8 +49,11 @@ vi.mock('@/notifications/nativeNotifications', () => ({ default: {
   addPushTokenListener: (listener: typeof state.listener) => {
     state.listener = listener; return { remove() { state.listener = null; } };
   },
-  addNotificationResponseReceivedListener: () => ({ remove() {} }),
-  getLastNotificationResponseAsync: async () => null,
+  addNotificationResponseReceivedListener: (listener: (response: unknown) => void) => {
+    state.respond = listener; return { remove() { state.respond = null; } };
+  },
+  getLastNotificationResponseAsync: async () => state.lastResponse,
+  clearLastNotificationResponseAsync: async () => { state.lastResponse = null; },
 } }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ i18n: { language: 'en' } }) }));
 vi.mock('@/notifications/notificationActionRunner', () => ({ handleNotificationActionResponse: () => false }));
@@ -102,6 +108,7 @@ afterEach(async () => {
   state.nativeToken = 'initial-token'; state.unregisterAttempts = 0; state.pendingUnregister = false;
   state.tokenRead = undefined; state.readRotationEnabled = undefined; state.failAfterNativeRead = false;
   state.finishNativeRead = undefined;
+  state.push.mockClear(); state.lastResponse = null;
   vi.unstubAllGlobals();
 });
 
@@ -336,4 +343,70 @@ it('reconciles push registration immediately when Home filter preferences change
     await saveHomeViewPreferences({ hideAutomations: true });
   });
   expect(state.syncAttempts.length).toBeGreaterThan(attemptsBefore);
+});
+
+const tap = (identifier: string, path: string, date?: number) => ({
+  actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',
+  notification: { date, request: { identifier, content: { data: { deepLink: `${path}?deviceId=computer-1` } } } },
+});
+const openedPaths = () => state.push.mock.calls.map(([route]) => String(route).split('?')[0]);
+const mountBridge = async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const root = createRoot(document.createElement('div')); roots.push(root);
+  await act(async () => { root.render(createElement(PushNotificationsBridge)); });
+};
+const receive = (response: unknown) => act(async () => { state.respond!(response); });
+const returnToForeground = () => act(async () => {
+  for (const listener of [...state.foregroundListeners]) listener('active');
+});
+
+it.each([
+  ['task', '/sessions/task-1'],
+  ['group chat', '/companions/groups/group-1'],
+])('opens the %s again for a later notification that reuses the identifier', async (name, path) => {
+  await mountBridge();
+  await receive(tap(`later ${name}`, path, 1_000));
+  await receive(tap(`later ${name}`, path, 2_000));
+  expect(openedPaths()).toEqual([path, path]);
+  expect(new Set(state.push.mock.calls.map(([route]) => route)).size).toBe(2);
+});
+
+it('navigates once for one response read at cold start, by the listener and on return to the foreground', async () => {
+  const response = tap('one response', '/sessions/task-2', 3_000);
+  state.lastResponse = structuredClone(response);
+  await mountBridge();
+  expect(openedPaths()).toEqual(['/sessions/task-2']);
+  await receive(structuredClone(response));
+  state.lastResponse = structuredClone(response);
+  await returnToForeground();
+  expect(openedPaths()).toEqual(['/sessions/task-2']);
+});
+
+it.each([undefined, 0])('keeps identifier-only deduplication when the delivery time is %s', async (date) => {
+  await mountBridge();
+  await receive(tap(`untimed ${date}`, '/sessions/task-3', date));
+  await receive(tap(`untimed ${date}`, '/sessions/task-3', date));
+  expect(openedPaths()).toEqual(['/sessions/task-3']);
+});
+
+it.each(['cold start', 'foreground', 'background'])('opens the topic itself when its notification is tapped (%s)', async entry => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  state.push.mockClear();
+  const query = new URLSearchParams({ deviceId: 'mac', resourceCollectionId: 'teammates', resourceId: 'bot', resourceKind: 'bot',
+    resourceThreadRootSessionId: 'chat', resourceThreadRootClientId: 'root' });
+  const response = { notification: { request: { identifier: `topic ${entry}`, content: { data: { deepLink: `/sessions/topic?${query}` } } } } };
+  state.lastResponse = entry === 'foreground' ? null : response;
+  const root = createRoot(document.createElement('div')); roots.push(root);
+  if (entry === 'background') state.lastResponse = null;
+  await act(async () => { root.render(createElement(PushNotificationsBridge)); });
+  if (entry === 'foreground') await act(async () => { state.respond?.(response); });
+  if (entry === 'background') {
+    state.lastResponse = response;
+    await act(async () => { state.foregroundListeners.forEach(listener => listener('active')); });
+  }
+  state.lastResponse = null;
+  expect(state.push).toHaveBeenCalledOnce();
+  const [pathname, search] = String(state.push.mock.calls[0][0]).split('?');
+  expect(pathname).toBe('/sessions/topic');
+  expect(Object.fromEntries(new URLSearchParams(search))).toEqual({ ...Object.fromEntries(query), notificationResponse: `id:topic ${entry}` });
 });

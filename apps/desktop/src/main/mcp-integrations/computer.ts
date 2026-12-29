@@ -2601,7 +2601,7 @@ function createCuaMcpSession(sessionId: string): CuaMcpSessionEntry {
             throw new ComputerDriverError('Driver tools/list pagination did not terminate.');
           if (cursor) seen.add(cursor);
         } while (cursor);
-        if ((process.platform === 'win32' || process.platform === 'darwin') && probeFailed
+        if (probeFailed
           && entry.toolSchemas.has('apps') && entry.toolSchemas.has('computer')
           && !Array.from(entry.toolSchemas.keys()).some((name) => getComputerTool(name))) {
           throw new ComputerContractError('Installed driver advertises only packed MCP tools after its help probe failed. Request the window list again to re-probe the driver; if the tools are still missing, check for an update or reinstall a compatible driver.');
@@ -4432,7 +4432,12 @@ async function callComputerDriverTool(
     return ports.prepareIdleSample?.(ifExpired ? { ifExpired: true } : undefined);
   };
   const prepared = prepareIdleSample(false);
-  if (prepared) await prepared;
+  if (prepared) {
+    await prepared;
+    if (sessionId && inputObservations.get(sessionId) !== observations) {
+      throw new ComputerDriverError('Computer Use session closed; no further action was dispatched.', 'REQUEST_CANCELLED');
+    }
+  }
   assertCurrent();
   return callComputerDriverToolImpl(name, args, context, assertCurrent, () => prepareIdleSample(true));
 }

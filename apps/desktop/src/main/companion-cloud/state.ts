@@ -64,6 +64,8 @@ const bot = z.object({
   skillFileGaps: z.record(z.string(), z.object({ omitted: z.array(z.string()), truncated: z.boolean().optional(), stale: z.record(z.string(), z.string()).optional() })).optional(),
   retirePending: z.boolean().optional(),
   retireDisposition: z.enum(['purge', 'keep_project']).optional(),
+  retireUnassigned: z.boolean().optional(),
+  retireMarkerPending: z.boolean().optional(),
   cloudClear: z.object({ stage: z.enum(['values', 'room']), before: z.string().optional(), disablePending: z.literal(true).optional() }).optional(),
   cloudCleared: z.boolean().optional(),
   localPrunedBefore: z.number().optional(),

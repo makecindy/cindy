@@ -1,7 +1,8 @@
 import { REMOTE_AGENT_PLUGIN_ENGINE_KIND } from '@cindy/device-link';
 import type { Maker, StartSessionOptions } from '@cindy/maker-core';
+import type { RemoteAgentHandler } from '../../../desktop/src/main/device-link/dispatch.js';
 import { getSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.js';
-import { hostedStartOptions } from '../../../desktop/src/main/remote-agent/host/hostedStartOptions.js';
+import { hostedStartOptions, startHostedAfterFastPolicy } from '../../../desktop/src/main/remote-agent/host/hostedStartOptions.js';
 import type { RemoteAgentHostDeps } from '../../../desktop/src/main/remote-agent/host/runHost.js';
 import type { HostBuiltinRemoteHosting } from '../agent/remote-agent-builtin-hosting.js';
 import {
@@ -43,8 +44,12 @@ export interface HostShareOwnerInboundDeps {
       providerId: () => string | null | undefined,
       requireGroupPolicy?: boolean,
     ): StartSessionOptions['fastModePolicy'] | undefined;
+    bindLocalGroupFastPolicy?(providerId: string, hostSessionId: string): Promise<void>;
   } | null;
   startGuestHosted?: RemoteAgentHostDeps['startHosted'];
+  groupRelay?: RemoteAgentHostDeps['groupRelay'];
+  sharedGroupStatus?: RemoteAgentHandler['sharedGroupStatus'];
+  canSwitchLocalAccount?: RemoteAgentHostDeps['canSwitchLocalAccount'];
   now?: () => number;
 }
 
@@ -55,24 +60,33 @@ function createDefaultGuestStartHosted(
     if (!input.guest) {
       throw new Error('[REMOTE_AGENT_UNSUPPORTED] Guest starter only handles shared-provider guest runs');
     }
-    if (input.groupProviderId) {
+    if (input.groupProviderId && !guestHosting.bindLocalGroupFastPolicy) {
       throw new Error('[REMOTE_AGENT_UNSUPPORTED] Provider groups are not available on this computer');
     }
-    const maker = guestHosting.getMaker();
-    if (!maker) throw new Error('[REMOTE_AGENT_UNAVAILABLE] Agent runtime is unavailable');
-    input.assertStartupCurrent?.();
-    const fastModePolicy = guestHosting.createFastModePolicy?.(
-      input.hostSessionId,
-      () => getSessionProvider(input.hostSessionId) ?? input.options.providerId,
-      input.requireGroupFastPolicy,
+    if (!guestHosting.getMaker()) throw new Error('[REMOTE_AGENT_UNAVAILABLE] Agent runtime is unavailable');
+    return startHostedAfterFastPolicy(
+      input,
+      async (providerId, hostSessionId) => {
+        input.assertStartupCurrent?.();
+        await guestHosting.bindLocalGroupFastPolicy!(providerId, hostSessionId);
+      },
+      () => {
+        const maker = guestHosting.getMaker();
+        if (!maker) throw new Error('[REMOTE_AGENT_UNAVAILABLE] Agent runtime is unavailable');
+        const fastModePolicy = guestHosting.createFastModePolicy?.(
+          input.hostSessionId,
+          () => getSessionProvider(input.hostSessionId) ?? input.options.providerId,
+          input.requireGroupFastPolicy,
+        );
+        return maker.startHostedAgentSession(input.kind, {
+          ...hostedStartOptions(input),
+          ...(input.options.contextWindowBudget !== undefined
+            ? { contextWindowBudget: input.options.contextWindowBudget }
+            : {}),
+          ...(fastModePolicy ? { fastModePolicy } : {}),
+        });
+      },
     );
-    return maker.startHostedAgentSession(input.kind, {
-      ...hostedStartOptions(input),
-      ...(input.options.contextWindowBudget !== undefined
-        ? { contextWindowBudget: input.options.contextWindowBudget }
-        : {}),
-      ...(fastModePolicy ? { fastModePolicy } : {}),
-    });
   };
 }
 
@@ -114,6 +128,9 @@ export function createHostProviderShareOwnerInbound(deps: HostShareOwnerInboundD
     pluginRemoteUse: deps.pluginRemoteUse,
     builtin: deps.builtin,
     startGuestHosted,
+    ...(deps.groupRelay ? { groupRelay: deps.groupRelay } : {}),
+    ...(deps.sharedGroupStatus ? { sharedGroupStatus: deps.sharedGroupStatus } : {}),
+    ...(deps.canSwitchLocalAccount ? { canSwitchLocalAccount: deps.canSwitchLocalAccount } : {}),
     managedSkills: deps.pluginEngines.managedSkills,
     now: deps.now,
   });
