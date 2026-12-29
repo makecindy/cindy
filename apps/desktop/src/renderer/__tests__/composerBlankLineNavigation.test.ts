@@ -38,12 +38,20 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function pressUp(options: KeyboardEventInit = {}) {
+function pressKey(key: 'ArrowUp' | 'ArrowDown', options: KeyboardEventInit = {}) {
   const event = new KeyboardEvent('keydown', {
-    key: 'ArrowUp', code: 'ArrowUp', bubbles: true, cancelable: true, ...options,
+    key, code: key, bubbles: true, cancelable: true, ...options,
   });
   editor.view.dom.dispatchEvent(event);
   return event.defaultPrevented;
+}
+
+function pressUp(options: KeyboardEventInit = {}) {
+  return pressKey('ArrowUp', options);
+}
+
+function pressDown(options: KeyboardEventInit = {}) {
+  return pressKey('ArrowDown', options);
 }
 
 describe('composer navigation into a blank line', () => {
@@ -113,5 +121,93 @@ describe('composer navigation into a blank line', () => {
     editor.commands.setContent('<p>文字<br>中文</p>');
     editor.commands.setTextSelection(4);
     expect(pressUp()).toBe(false);
+  });
+
+  it.each([
+    ['<p>abcde</p><p></p><p>vwxyz</p>', 14, 8, 5, 1, 6, 10, 15],
+    ['<p>abcde<br><br>vwxyz</p>', 12, 7, 5, 1, 6, 8, 13],
+  ] as const)(
+    'preserves the preferred horizontal column across a blank line in %s',
+    (content, startPos, blankPos, upperPos, upperStart, upperEnd, lowerStart, lowerEnd) => {
+      const view = mount(content, startPos);
+      const mockLayout = () => {
+        vi.spyOn(view, 'coordsAtPos').mockImplementation((pos) => {
+          if (pos >= upperStart && pos <= upperEnd) {
+            const left = (pos - upperStart) * 10;
+            return { top: 0, bottom: 20, left, right: left };
+          }
+          if (pos >= lowerStart && pos <= lowerEnd) {
+            const left = (pos - lowerStart) * 10;
+            return { top: 40, bottom: 60, left, right: left };
+          }
+          return { top: 20, bottom: 40, left: 0, right: 0 };
+        });
+        vi.spyOn(view, 'posAtCoords').mockImplementation(({ left, top }) => {
+          if (top < 20) {
+            return { pos: upperStart + Math.round(left / 10), inside: 0 };
+          }
+          if (top >= 40) {
+            return { pos: lowerStart + Math.round(left / 10), inside: 0 };
+          }
+          return { pos: blankPos, inside: 0 };
+        });
+      };
+      mockLayout();
+
+      // Up into blank line then Down returns to the original column.
+      expect(pressUp()).toBe(true);
+      expect(view.state.selection.head).toBe(blankPos);
+      expect(pressDown()).toBe(true);
+      expect(view.state.selection.head).toBe(startPos);
+
+      // Up twice preserves the original column into the upper line.
+      expect(pressUp()).toBe(true);
+      expect(view.state.selection.head).toBe(blankPos);
+      expect(pressUp()).toBe(true);
+      expect(view.state.selection.head).toBe(upperPos);
+    },
+  );
+
+  it('carries the preferred column across consecutive blank lines and clears on edits', () => {
+    const view = mount('<p>abcde<br><br><br>vwxyz</p>', 13);
+    vi.spyOn(view, 'coordsAtPos').mockImplementation((pos) => {
+      if (pos >= 1 && pos <= 6) {
+        const left = (pos - 1) * 10;
+        return { top: 0, bottom: 20, left, right: left };
+      }
+      if (pos >= 9 && pos <= 14) {
+        const left = (pos - 9) * 10;
+        return { top: 60, bottom: 80, left, right: left };
+      }
+      const top = pos === 7 ? 20 : 40;
+      return { top, bottom: top + 20, left: 0, right: 0 };
+    });
+    vi.spyOn(view, 'posAtCoords').mockImplementation(({ left, top }) => {
+      if (top < 20) return { pos: 1 + Math.round(left / 10), inside: 0 };
+      if (top >= 60) return { pos: 9 + Math.round(left / 10), inside: 0 };
+      return { pos: top < 40 ? 7 : 8, inside: 0 };
+    });
+
+    expect(pressUp()).toBe(true);
+    expect(view.state.selection.head).toBe(8);
+    expect(pressUp()).toBe(true);
+    expect(view.state.selection.head).toBe(7);
+    expect(pressDown()).toBe(true);
+    expect(view.state.selection.head).toBe(8);
+    expect(pressDown()).toBe(true);
+    expect(view.state.selection.head).toBe(13);
+
+    expect(pressUp()).toBe(true);
+    expect(pressUp()).toBe(true);
+    expect(pressUp()).toBe(true);
+    expect(view.state.selection.head).toBe(5);
+
+    // Moving away or pressing ArrowDown without an active blank-line goal stays native.
+    expect(pressDown()).toBe(false);
+    editor.commands.setTextSelection(13);
+    expect(pressUp()).toBe(true);
+    expect(view.state.selection.head).toBe(8);
+    editor.commands.setTextSelection(7);
+    expect(pressDown()).toBe(false);
   });
 });
