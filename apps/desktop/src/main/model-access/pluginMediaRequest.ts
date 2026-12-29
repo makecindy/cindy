@@ -22,6 +22,9 @@ import { videoSettlementBinding, videoSettlementTask, type VideoSettlementTask, 
 const DEFAULT_PAYLOAD_BYTES = 32 * 1024 * 1024;
 const MAX_GUIDE_REQUEST_BYTES = 128 * 1024 * 1024;
 const MAX_GUIDE_RESPONSE_BYTES = 64 * 1024 * 1024;
+const MAX_MULTIPART_BOUNDARY_BYTES = 70;
+const MULTIPART_BOUNDARY_LINE_BYTES = 2 + MAX_MULTIPART_BOUNDARY_BYTES + 2;
+const MULTIPART_CLOSING_BOUNDARY_BYTES = 2 + MAX_MULTIPART_BOUNDARY_BYTES + 4;
 const MAX_REQUEST_MS = 180_000;
 const MAX_VIDEO_REFERENCES = 128;
 const MANAGED_MEDIA_HASH_RE = /^[a-f0-9]{64}$/;
@@ -203,24 +206,46 @@ async function readBoundedFile(
   }
 }
 
+function escapeMultipartParam(value: string): string {
+  return value.replace(/\r/g, '%0D').replace(/\n/g, '%0A').replace(/"/g, '%22');
+}
+
+function multipartScalarBytes(name: string, value: string): number {
+  const normalizedValue = value.replace(/\r\n|\r|\n/g, '\r\n');
+  const header = `Content-Disposition: form-data; name="${escapeMultipartParam(name)}"\r\n\r\n`;
+  return MULTIPART_BOUNDARY_LINE_BYTES + Buffer.byteLength(header) + Buffer.byteLength(normalizedValue) + 2;
+}
+
+function multipartFileOverheadBytes(formField: string, filename: string, contentType: string): number {
+  const header = `Content-Disposition: form-data; name="${escapeMultipartParam(formField)}"; filename="${escapeMultipartParam(filename)}"\r\nContent-Type: ${contentType}\r\n\r\n`;
+  return MULTIPART_BOUNDARY_LINE_BYTES + Buffer.byteLength(header) + 2;
+}
+
 async function audioForm(body: Record<string, unknown>, hash: unknown, context: PluginMediaRequestContext): Promise<FormData | undefined> {
   if (typeof hash !== 'string' || !MANAGED_MEDIA_HASH_RE.test(hash) || Object.hasOwn(body, 'file')) return undefined;
   const fields = Object.entries(body);
   if (fields.some(([, value]) => typeof value !== 'string')) return undefined;
-  const remainingBytes = DEFAULT_PAYLOAD_BYTES - Buffer.byteLength(JSON.stringify(body));
-  if (remainingBytes <= 0) return undefined;
+  let remainingBytes = DEFAULT_PAYLOAD_BYTES - MULTIPART_CLOSING_BOUNDARY_BYTES;
+  for (const [name, value] of fields) {
+    remainingBytes -= multipartScalarBytes(name, value as string);
+  }
+  const minFileOverhead = multipartFileOverheadBytes('file', 'audio.', 'audio/');
+  const maxFileBytes = remainingBytes - minFileOverhead;
+  if (maxFileBytes <= 0) return undefined;
   const path = await context.resolveMedia(hash);
   if (!path || !context.isCurrent()) return undefined;
-  const readResult = await readBoundedFile(path, remainingBytes, context);
+  const readResult = await readBoundedFile(path, maxFileBytes, context);
   if (!readResult.ok || !context.isCurrent()) return undefined;
   const bytes = readResult.bytes;
   const sniffed = sniffMediaMime(bytes);
   const mime = sniffed === 'video/webm' && isAudioOnlyWebm(bytes) ? 'audio/webm' : sniffed;
   const extension = mime === 'audio/mpeg' ? 'mp3' : mime === 'audio/mp4' ? 'm4a' : mime?.startsWith('audio/') ? mime.slice(6) : undefined;
   if (!mime || !extension) return undefined;
+  const filename = `audio.${extension}`;
+  if (multipartFileOverheadBytes('file', filename, mime) + bytes.byteLength > remainingBytes) return undefined;
   const form = new FormData();
   for (const [name, value] of fields) form.append(name, value as string);
-  form.append('file', new Blob([bytes], { type: mime }), `audio.${extension}`);
+  form.append('file', new Blob([bytes], { type: mime }), filename);
   return form;
 }
 
@@ -283,7 +308,10 @@ async function imageEditForm(
     return failure('INVALID_INPUT', 'multipart 图像编辑至少需要提供一张受管图片');
   }
 
-  let remainingBytes = maxRequestBytes - Buffer.byteLength(JSON.stringify(scalarFields));
+  let remainingBytes = maxRequestBytes - MULTIPART_CLOSING_BOUNDARY_BYTES;
+  for (const [name, value] of scalarFields) {
+    remainingBytes -= multipartScalarBytes(name, value);
+  }
   if (remainingBytes <= 0) {
     return failure('INVALID_INPUT', '请求体超过媒体接口大小限制');
   }
@@ -294,12 +322,21 @@ async function imageEditForm(
   for (const { guide: fileGuide, hashes } of planned) {
     for (const [index, hash] of hashes.entries()) {
       if (!context.isCurrent()) return denied();
+      const minFileOverhead = multipartFileOverheadBytes(
+        fileGuide.formField,
+        `${fileGuide.bodyField}-${index + 1}.png`,
+        'image/png',
+      );
+      const maxFileBytes = remainingBytes - minFileOverhead;
+      if (maxFileBytes <= 0) {
+        return failure('INVALID_INPUT', '请求体超过媒体接口大小限制');
+      }
       const filePath = await context.resolveMedia(hash);
       if (!context.isCurrent()) return denied();
       if (!filePath) {
         return failure('INVALID_INPUT', '仅支持当前插件有权使用的受管图片文件');
       }
-      const readResult = await readBoundedFile(filePath, remainingBytes, context);
+      const readResult = await readBoundedFile(filePath, maxFileBytes, context);
       if (!context.isCurrent()) return denied();
       if (!readResult.ok) {
         return readResult.reason === 'too_large'
@@ -311,11 +348,16 @@ async function imageEditForm(
       if (!mime || !extension) {
         return failure('INVALID_INPUT', '仅支持 PNG、JPEG、WebP 或 GIF 图片文件');
       }
-      remainingBytes -= readResult.bytes.byteLength;
+      const filename = `${fileGuide.bodyField}-${index + 1}.${extension}`;
+      const partBytes = multipartFileOverheadBytes(fileGuide.formField, filename, mime) + readResult.bytes.byteLength;
+      remainingBytes -= partBytes;
+      if (remainingBytes < 0) {
+        return failure('INVALID_INPUT', '请求体超过媒体接口大小限制');
+      }
       form.append(
         fileGuide.formField,
         new Blob([readResult.bytes], { type: mime }),
-        `${fileGuide.bodyField}-${index + 1}.${extension}`,
+        filename,
       );
     }
   }

@@ -211,6 +211,11 @@ describe('plugin media gateway dispatch', () => {
     expect(await dispatch(request, context)).toMatchObject({ ok: false, errorCode: 'INVALID_INPUT' });
     expect(send).not.toHaveBeenCalled();
 
+    const nearLimitAudioBody = { language: 'a'.repeat(32 * 1024 * 1024 - 128) };
+    expect(await dispatch({ operation: 'audio.transcribe', model, audioHash, body: nearLimitAudioBody }, context))
+      .toMatchObject({ ok: false, errorCode: 'INVALID_INPUT' });
+    expect(send).not.toHaveBeenCalled();
+
     context.resolveMedia.mockResolvedValueOnce(audio);
     send.mockResolvedValueOnce(Response.json({ text: 'hello' }));
     expect(await dispatch(request, context)).toMatchObject({ ok: true, status: 200 });
@@ -390,27 +395,32 @@ describe('plugin media gateway dispatch', () => {
     onTestFinished(() => rm(folder, { recursive: true, force: true }));
     const validPng = join(folder, 'ok.png');
     const mediumPng = join(folder, 'medium.png');
+    const nearLimitPng = join(folder, 'near-limit.png');
     const mp3Path = join(folder, 'not-image.mp3');
     const symlinkPath = join(folder, 'link.png');
     await writeFile(validPng, PNG_BYTES);
     await writeFile(mediumPng, Buffer.concat([PNG_BYTES, Buffer.alloc(600, 1)]));
+    await writeFile(nearLimitPng, Buffer.concat([PNG_BYTES, Buffer.alloc(900 - PNG_BYTES.length, 2)]));
     await writeFile(mp3Path, Buffer.from([0xff, 0xfb, 0x90, 0x64]));
     const imageSymlink = fileSymlinkFixture(validPng, symlinkPath);
     onTestFinished(() => imageSymlink.restore());
 
     const hashValid = 'a'.repeat(64);
     const hashMedium = 'b'.repeat(64);
+    const hashNearLimit = '1'.repeat(64);
     const hashAudio = 'c'.repeat(64);
     const hashSymlink = 'd'.repeat(64);
     const hashOtherPlugin = 'e'.repeat(64);
     const filesMap = new Map([
       [hashValid, validPng],
       [hashMedium, mediumPng],
+      [hashNearLimit, nearLimitPng],
       [hashAudio, mp3Path],
       [hashSymlink, symlinkPath],
     ]);
     context.resolveMedia.mockImplementation(async hash => filesMap.get(hash));
 
+    const manyScalars = Object.fromEntries(Array.from({ length: 10 }, (_, idx) => [`f${idx}`, 'v']));
     const invalidCases = [
       { body: { prompt: 'x' } },
       { body: { prompt: 'x' }, files: {} },
@@ -432,6 +442,8 @@ describe('plugin media gateway dispatch', () => {
       { body: { prompt: 'x' }, files: { image: hashAudio } },
       { body: { prompt: 'x' }, files: { image: hashSymlink } },
       { body: { prompt: 'x' }, files: { image: [hashMedium, hashMedium] } },
+      { body: { prompt: 'edit' }, files: { image: hashNearLimit } },
+      { body: manyScalars, files: { image: hashValid } },
     ];
     for (const payload of invalidCases) {
       expect(await dispatch({ operation: 'image.edit', model, ...payload }, context)).toMatchObject({
