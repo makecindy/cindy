@@ -301,6 +301,13 @@ export async function readSyncedComposerDraft(
     if (currentAccountKey() !== accountKey || storeResetEpoch !== resetEpochAtRead) {
       return undefined;
     }
+    const latePendingMerge = pendingDiskMerges.get(cKey);
+    if (latePendingMerge) {
+      await latePendingMerge;
+      if (currentAccountKey() !== accountKey || storeResetEpoch !== resetEpochAtRead) {
+        return undefined;
+      }
+    }
     const current = memoryCache.get(cKey);
     if (current || readEntryMutationEpoch(cKey) !== entryEpochAtRead) {
       return current;

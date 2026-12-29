@@ -63,6 +63,9 @@ import type { ChatFileChipMenuActionKey } from '@/session/chatFileChipMenuModel'
 import type { ChatFilePathTarget } from '@/session/chatFilePathContext';
 
 const storageMap = vi.hoisted(() => new Map<string, string>());
+const storageGetGate = vi.hoisted(() => ({
+  current: null as null | { keyPrefix: string; promise: Promise<void>; release: () => void },
+}));
 const draftPushListeners = vi.hoisted(
   () => new Set<(deviceId: string, event: ComposerDraftChangedEvent) => void>(),
 );
@@ -70,7 +73,13 @@ const draftPushListeners = vi.hoisted(
 vi.mock('@/session/remoteMediaDiskCache', () => ({ imageMimeFromUrl: vi.fn() }));
 vi.mock('@react-native-async-storage/async-storage', () => ({
   default: {
-    getItem: vi.fn(async (key: string) => storageMap.get(key) ?? null),
+    getItem: vi.fn(async (key: string) => {
+      const gate = storageGetGate.current;
+      if (gate && key.startsWith(gate.keyPrefix)) {
+        await gate.promise;
+      }
+      return storageMap.get(key) ?? null;
+    }),
     setItem: vi.fn(async (key: string, value: string) => {
       storageMap.set(key, value);
     }),
@@ -498,6 +507,8 @@ describe('session file send draft sync', () => {
   beforeEach(async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-28T10:00:00.000Z'));
+    storageGetGate.current?.release();
+    storageGetGate.current = null;
     storageMap.clear();
     draftPushListeners.clear();
     setMobileAuthOwner('acct-1');
@@ -507,6 +518,8 @@ describe('session file send draft sync', () => {
   });
 
   afterEach(async () => {
+    storageGetGate.current?.release();
+    storageGetGate.current = null;
     act(() => {
       root?.unmount();
       while (extraRoots.length > 0) extraRoots.pop()?.unmount();
@@ -1437,5 +1450,86 @@ describe('session file send draft sync', () => {
     mergePathIntoComposerDraft(sessionId, 'src/b.ts', 'file', deviceId);
     expect(readSyncedComposerDraftSync(deviceId, sessionId)?.text).toBe('foreground complete draft');
     expect(readSyncedComposerDraftSync(deviceId, sessionId)?.dirtyText).toBeUndefined();
+  });
+
+  it('preserves evicted synchronized attachments when sending a chat file chip before offline synchronized hydration finishes', async () => {
+    const sessionId = 'offline-reopen-chip-send-before-synced-hydrate';
+    const deviceId = 'mac-host';
+    const host = createHostDraftBackend();
+    const attachment: ComposerDraftAttachment = {
+      id: 'att-offline-reopen-1',
+      name: 'diagram.png',
+      ext: '.png',
+      size: 4096,
+      category: 'image',
+      mimeType: 'image/png',
+      stagedPath: '/tmp/diagram.png',
+      addedAt: 1000,
+    };
+    host.seedDesktopDraft(sessionId, '帮我看看', [attachment]);
+
+    const visited = await mountSyncedSession(sessionId, host);
+    expect(visited.inputText()).toBe('帮我看看');
+    expect(visited.current().attachments.map((item) => item.id)).toEqual(['att-offline-reopen-1']);
+    await flushComposerDraftWrites(sessionId);
+    await settleAsync(300);
+    visited.unmount();
+
+    for (let i = 0; i < 65; i += 1) {
+      const otherId = `both-evict-local-${i}`;
+      saveComposerDocumentDraft(otherId, textComposerDocument(`local ${i}`));
+      saveComposerDraft(otherId, `local ${i}`);
+      await flushComposerDraftWrites(otherId);
+    }
+    for (let i = 0; i < 129; i += 1) {
+      writeSyncedComposerDraft(deviceId, `both-evict-synced-${i}`, {
+        deviceId,
+        sessionKey: `both-evict-synced-${i}`,
+        text: `dirty-${i}`,
+        attachments: [],
+        revision: 1,
+        updatedAt: 2000 + i,
+        dirtyText: true,
+      }, { immediate: true });
+    }
+    expect(isComposerDraftResidentSync(sessionId)).toBe(false);
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)).toBeUndefined();
+    expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(true);
+
+    let releaseSyncedRead!: () => void;
+    const syncedReadGate = new Promise<void>((resolve) => {
+      releaseSyncedRead = resolve;
+    });
+    storageGetGate.current = {
+      keyPrefix: '@cindy/synced-composer-drafts:v1:',
+      promise: syncedReadGate,
+      release: releaseSyncedRead,
+    };
+
+    const reopenedOffline = await mountSyncedSession(sessionId, host, {}, false);
+    expect(reopenedOffline.inputText()).toBe('帮我看看');
+    expect(isComposerDraftResidentSync(sessionId)).toBe(true);
+    expect(reopenedOffline.current().syncedComposerDraft.hydrated).toBe(false);
+
+    await reopenedOffline.longPressChatFile('src/a.ts');
+    expect(reopenedOffline.inputText()).toBe('帮我看看 @src/a.ts ');
+
+    storageGetGate.current = null;
+    releaseSyncedRead();
+    await settleAsync(300);
+
+    expect(reopenedOffline.current().syncedComposerDraft.hydrated).toBe(true);
+    expect(reopenedOffline.inputText()).toBe('帮我看看 @src/a.ts ');
+    expect(reopenedOffline.current().attachments.map((item) => item.id)).toEqual(['att-offline-reopen-1']);
+    expect(await readSyncedComposerDraft(deviceId, sessionId)).toMatchObject({
+      text: '帮我看看 @src/a.ts ',
+      dirtyText: true,
+      attachments: [attachment],
+      revision: 1,
+    });
+
+    await reopenedOffline.reconnect();
+    expect(host.drafts.get(sessionId)?.text).toBe('帮我看看 @src/a.ts ');
+    expect(host.drafts.get(sessionId)?.attachments).toEqual([attachment]);
   });
 });

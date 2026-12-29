@@ -13007,7 +13007,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         const canSyncDraft = !editingOtherMessage
           && isComposerDraftResidentSync(sessionId)
           && (readComposerDraftSync(sessionId) ?? '') === draftRef.current
-          && (!deviceId || isSyncedComposerDraftObserved(deviceId, sessionId));
+          && (!deviceId || (Boolean(syncedComposerDraftRef.current?.hydrated) && isSyncedComposerDraftObserved(deviceId, sessionId)));
         const persistOptions = canSyncDraft ? undefined : { persist: false };
         const merged = mergePathIntoComposerDraft(
           sessionId,
