@@ -24058,6 +24058,11 @@
     "persistent": "Persistent"
   },
   "scheduler": {
+    "piModelSelection": {
+      "smallerContextWindow": "Pi model selection needs confirmation for its smaller context window",
+      "highContextUsage": "Pi model selection was blocked because this session is already using most of its context window. Compact the session, then retry.",
+      "windowUnconfirmed": "Pi model selection needs confirmation because the context window could not be verified. Confirm the switch in the session, then retry."
+    },
     "feishuConfirm": "Confirm sending future results to {{name}}",
     "feishuUnavailable": "Results stay on this computer. Check the original Feishu connection and chat binding.",
     "feishuConfirmChanged": "The plan or its Feishu binding changed. Reopen the details to confirm.",

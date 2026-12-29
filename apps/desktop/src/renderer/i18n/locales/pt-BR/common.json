@@ -24364,6 +24364,11 @@
     "persistent": "Persistente"
   },
   "scheduler": {
+    "piModelSelection": {
+      "smallerContextWindow": "A seleção do modelo Pi precisa de confirmação por causa da janela de contexto menor",
+      "highContextUsage": "A seleção do modelo Pi foi bloqueada porque esta tarefa já está usando a maior parte da janela de contexto. Compacte o contexto e tente novamente.",
+      "windowUnconfirmed": "A seleção do modelo Pi precisa de confirmação porque não foi possível verificar a janela de contexto. Confirme a troca na tarefa e tente novamente."
+    },
     "feishuConfirm": "Confirmar o envio dos próximos resultados para {{name}}",
     "feishuUnavailable": "Os resultados ficam neste computador. Verifique a conexão do Feishu e a conversa vinculada.",
     "feishuConfirmChanged": "O plano ou o vínculo mudou. Reabra os detalhes para confirmar.",

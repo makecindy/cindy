@@ -23883,6 +23883,11 @@
     "persistent": "持続"
   },
   "scheduler": {
+    "piModelSelection": {
+      "smallerContextWindow": "Pi モデルの選択は、コンテキストウィンドウがより小さいため確認が必要です",
+      "highContextUsage": "Pi モデルの選択はブロックされました。このタスクはすでにコンテキストウィンドウの大部分を使用しています。コンテキストを圧縮してから再試行してください。",
+      "windowUnconfirmed": "Pi モデルの選択は、コンテキストウィンドウを確認できなかったため確認が必要です。タスクで切り替えを確認してから再試行してください。"
+    },
     "feishuConfirm": "今後の結果を「{{name}}」に送ることを確認",
     "feishuUnavailable": "結果はこの端末に保存されます。元の飛書接続とチャットの紐付けを確認してください。",
     "feishuConfirmChanged": "プランまたは紐付けが変わりました。詳細を開き直してください。",

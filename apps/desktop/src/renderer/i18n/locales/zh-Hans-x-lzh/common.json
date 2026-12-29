@@ -23883,6 +23883,11 @@
     "persistent": "恒久"
   },
   "scheduler": {
+    "piModelSelection": {
+      "smallerContextWindow": "Pi 模型之擇須確認，以其目標上下文窗更小",
+      "highContextUsage": "Pi 模型之擇受阻，因此務已用其上下文窗之大半。請壓縮上下文而後重試。",
+      "windowUnconfirmed": "Pi 模型之擇須確認，以未能核實上下文窗。請於務中確認所擇而後重試。"
+    },
     "feishuConfirm": "确认后，遣此计之果至「{{name}}」",
     "feishuUnavailable": "其果存于本机。请察飞书连线及所系对话。",
     "feishuConfirmChanged": "计划或所系对话已变，请重启详情确认。",
