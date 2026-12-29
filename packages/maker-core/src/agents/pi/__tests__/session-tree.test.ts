@@ -113,6 +113,8 @@ describe('pi session tree adapter', () => {
     { spelling: 'the post-recovery budget', errorMessage: 'Request text exceeds the local 32 MiB request budget after image recovery.', requestTooLarge: true },
     { spelling: 'an unrelated upload', errorMessage: 'upload failed: Payload Too Large', requestTooLarge: false },
     { spelling: 'a below-limit proxy message', errorMessage: 'request body too large: 10 bytes exceeds proxy limit of 100 bytes', requestTooLarge: false },
+    { spelling: 'an exact byte count at the proxy limit', errorMessage: 'request body too large: 100 bytes exceeds proxy limit of 100 bytes', requestTooLarge: false },
+    { spelling: 'a strict lower bound at the proxy limit', errorMessage: 'request body too large: >100 bytes exceeds proxy limit of 100 bytes', requestTooLarge: true },
     { spelling: 'the BadRequest.TooLarge error type', errorMessage: '400 {"error":{"message":"Bad Request","type":"BadRequest.TooLarge"}}', requestTooLarge: true },
     { spelling: 'the max-bytes request-body wording', errorMessage: '400 {"error":{"message":"Exceeded limit on max bytes to request body : 16777216"}}', requestTooLarge: true },
     { spelling: 'the decoded body exceeds bytes wording', errorMessage: '400 {"error":{"message":"[invalid_request_error] decoded body exceeds 50331648 bytes"}}', requestTooLarge: true },

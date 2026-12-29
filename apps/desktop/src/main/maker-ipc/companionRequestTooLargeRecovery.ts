@@ -6,6 +6,7 @@ import {
   isRequestBodyTooLargeErrorMessage,
 } from '@cindy/maker-shared/context-overflow-error';
 import { createIpcError } from '../../shared/ipc-errors.js';
+import { extractPlainText, isHostInternalAssistantMeta } from './agentHandoff.js';
 import { isSyntheticUser, type OverflowSourceMessage } from './contextOverflowRollover.js';
 
 export { COMPACT_RECOVERY_FAILED_MARKER, COMPACT_STILL_TOO_LARGE_MARKER };
@@ -54,13 +55,16 @@ function follows(
 }
 
 function isRecoveryProgress(message: OverflowSourceMessage): boolean {
-  if (message.historyOnly) return false;
+  const { agentMeta, content } = message;
+  if (message.historyOnly || content == null) return false;
   if (message.role === 'tool_result') return true;
   return message.role === 'assistant' &&
-    message.agentMeta?.stopReason !== 'error' &&
-    message.agentMeta?.stopReason !== 'aborted' &&
-    message.content != null &&
-    (typeof message.content !== 'string' || message.content.trim().length > 0);
+    agentMeta?.turnCompleted !== false &&
+    agentMeta?.stopReason !== 'error' &&
+    agentMeta?.stopReason !== 'aborted' &&
+    !isHostInternalAssistantMeta(agentMeta) &&
+    !message.clientId.startsWith('collab-entry:') &&
+    (typeof content === 'string' ? content : extractPlainText(content)).trim().length > 0;
 }
 
 async function isRebuildRejectionWithoutProgress({

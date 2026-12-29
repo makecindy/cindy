@@ -144,6 +144,7 @@ export function proxyRequestBodyLimit(detail: string): { observed: string; limit
   const bytes = Number(match[1].replace(/^>/, ''));
   const limit = Number(match[2]);
   if (!Number.isSafeInteger(bytes) || !Number.isSafeInteger(limit) || limit <= 0 || bytes < limit) return;
+  if (bytes === limit && !match[1].startsWith('>')) return;
   return { observed: match[1], limit: match[2] };
 }
 

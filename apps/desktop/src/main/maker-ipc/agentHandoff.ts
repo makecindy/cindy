@@ -1118,7 +1118,7 @@ export function findTrailingRefusedUserClientId(messages: HandoffSourceMessage[]
   return undefined;
 }
 
-function isHostInternalAssistantMeta(meta: Record<string, unknown> | undefined): boolean {
+export function isHostInternalAssistantMeta(meta: Record<string, unknown> | null | undefined): boolean {
   if (!meta) return false;
   return Boolean(
     meta.botCollaboration
