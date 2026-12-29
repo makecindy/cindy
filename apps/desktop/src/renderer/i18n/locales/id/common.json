@@ -10855,7 +10855,7 @@
       "uninstall": "Copot",
       "uninstallConfirm": {
         "title": "Copot pemasangan “{{name}}”?",
-        "description": "Panel dan kemampuannya ikut dihapus; posisi tata letaknya disimpan dan akan kembali di tempat semula bila dipasang ulang.",
+        "description": "Panel dan kemampuannya akan dihapus, dan pengaturan, info masuk, serta file tersimpan milik Plugin ini akan dihapus secara permanen. Tindakan ini tidak dapat dibatalkan. Pustaka dan posisi tata letaknya tetap disimpan; jika dipasang ulang, Anda perlu mengatur dan masuk lagi.",
         "cancel": "Batal"
       },
       "setupGate": {

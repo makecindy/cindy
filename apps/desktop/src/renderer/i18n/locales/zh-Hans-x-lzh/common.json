@@ -10808,7 +10808,7 @@
       "uninstall": "卸除",
       "uninstallConfirm": {
         "title": "卸除「{{name}}」乎？",
-        "description": "其面板与能力将一并移除；布局之位保留，重纳时原处复现。",
+        "description": "其面板与能力将一并移除，并永久删去此法器之设置、登录信息及所存文件，不可复原。作品库与布局之位保留；重纳后须重新设置并登录。",
         "cancel": "罢"
       },
       "setupGate": {

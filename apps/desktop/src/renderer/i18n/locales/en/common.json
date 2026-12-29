@@ -10870,7 +10870,7 @@
       "uninstall": "Uninstall",
       "uninstallConfirm": {
         "title": "Uninstall “{{name}}”?",
-        "description": "Its panel and capabilities will be removed. Its layout spot is kept and restored if you install it again.",
+        "description": "Its panel and capabilities will be removed, and this plugin’s settings, sign-in info, and saved files will be permanently deleted. This cannot be undone. Its Library and layout spot are kept; if you install it again, you will need to set it up and sign in again.",
         "cancel": "Cancel"
       },
       "setupGate": {

@@ -10978,7 +10978,7 @@
       "uninstall": "Désinstaller",
       "uninstallConfirm": {
         "title": "Désinstaller « {{name}} » ?",
-        "description": "Son panneau et ses capacités seront supprimés. Son emplacement dans la disposition est conservé et restauré si vous le réinstallez.",
+        "description": "Son panneau et ses capacités seront supprimés, et les paramètres, les informations de connexion et les fichiers enregistrés de ce plugin seront définitivement supprimés. Cette action est irréversible. Sa bibliothèque et son emplacement dans la disposition sont conservés ; si vous le réinstallez, vous devrez le configurer et vous reconnecter.",
         "cancel": "Annuler"
       },
       "setupGate": {
