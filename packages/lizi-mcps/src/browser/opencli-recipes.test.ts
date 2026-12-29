@@ -233,6 +233,201 @@ describe("bundled OpenCLI recipes", () => {
     })));
   });
 
+  function createFakeBilibiliPage(
+    searchResults: Array<{ mid: number | string; uname: string }>,
+    initialRelations: Record<string, number> = {},
+  ) {
+    const relations = new Map<string, number>(Object.entries(initialRelations));
+    const writes: Array<{ url: string; params: Record<string, string> }> = [];
+    let searchCalls = 0;
+    const fakeFetch = async (url: string, init?: { method?: string; body?: string }) => {
+      const parsed = new URL(url);
+      let payload: unknown;
+      if (parsed.pathname === '/x/web-interface/nav') {
+        payload = {
+          code: 0,
+          data: {
+            mid: 999,
+            wbi_img: {
+              img_url: 'https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png',
+              sub_url: 'https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png',
+            },
+          },
+        };
+      } else if (parsed.pathname === '/x/web-interface/wbi/search/type') {
+        searchCalls += 1;
+        payload = { code: 0, data: { result: searchResults } };
+      } else if (parsed.pathname === '/x/relation') {
+        const fid = parsed.searchParams.get('fid') ?? '';
+        payload = { code: 0, data: { attribute: relations.get(fid) ?? 0 } };
+      } else if (parsed.pathname === '/x/relation/modify' && init?.method === 'POST') {
+        const params = Object.fromEntries(new URLSearchParams(init.body ?? ''));
+        writes.push({ url: parsed.pathname, params });
+        relations.set(params.fid, params.act === '1' ? 2 : 0);
+        payload = { code: 0, data: {} };
+      } else if (parsed.pathname === '/x/web-interface/view') {
+        payload = { code: 0, data: { aid: 12345 } };
+      } else if (parsed.pathname === '/x/v2/reply/add' && init?.method === 'POST') {
+        const params = Object.fromEntries(new URLSearchParams(init.body ?? ''));
+        writes.push({ url: parsed.pathname, params });
+        payload = { code: 0, data: { rpid: 55555 } };
+      } else if (parsed.pathname === '/x/relation/followings') {
+        payload = { code: 0, data: { total: 0, list: [] } };
+      } else {
+        throw new Error(`Unexpected fake Bilibili URL: ${url}`);
+      }
+      const text = JSON.stringify(payload);
+      return { status: 200, json: async () => payload, text: async () => text };
+    };
+    const page = {
+      goto: async () => {},
+      wait: async () => {},
+      evaluate: async (js: string) => {
+        const fn = runInNewContext(`(${js})`, {
+          fetch: fakeFetch,
+          document: { cookie: 'bili_jct=testcsrf' },
+          URLSearchParams,
+        }) as () => Promise<unknown>;
+        return await fn();
+      },
+    } as unknown as IPage;
+    return { page, writes, getSearchCalls: () => searchCalls };
+  }
+
+  it('requires exact Bilibili username match for follow, unfollow, and comment mentions', async () => {
+    const fixture = createFakeBilibiliPage([
+      { mid: 666, uname: '<em class="keyword">小明</em>的搬运号' },
+      { mid: 100, uname: '<em class="keyword">小明</em>' },
+    ]);
+
+    const followed = await executeAdapter('bilibili/follow', { target: '小明' }, fixture.page);
+    expect(followed).toEqual([
+      { mid: '100', name: '小明', status: 'followed', url: 'https://space.bilibili.com/100' },
+    ]);
+    expect(fixture.writes).toEqual([
+      { url: '/x/relation/modify', params: { fid: '100', act: '1', re_src: '11', csrf: 'testcsrf' } },
+    ]);
+
+    const alreadyFollowing = await executeAdapter('bilibili/follow', { target: '小明' }, fixture.page);
+    expect(alreadyFollowing).toEqual([
+      { mid: '100', name: '小明', status: 'already-following', url: 'https://space.bilibili.com/100' },
+    ]);
+
+    const unfollowed = await executeAdapter('bilibili/unfollow', { target: '小明' }, fixture.page);
+    expect(unfollowed).toEqual([
+      { mid: '100', name: '小明', status: 'unfollowed', url: 'https://space.bilibili.com/100' },
+    ]);
+    expect(fixture.writes.at(-1)).toEqual({
+      url: '/x/relation/modify',
+      params: { fid: '100', act: '2', re_src: '11', csrf: 'testcsrf' },
+    });
+
+    const notFollowing = await executeAdapter('bilibili/unfollow', { target: '小明' }, fixture.page);
+    expect(notFollowing).toEqual([
+      { mid: '100', name: '小明', status: 'not-following', url: 'https://space.bilibili.com/100' },
+    ]);
+
+    const commented = await executeAdapter(
+      'bilibili/comment',
+      { bvid: 'BV1xx411c7mD', message: '你好 @小明', execute: true },
+      fixture.page,
+    );
+    expect(commented).toEqual([
+      {
+        rpid: '55555',
+        bvid: 'BV1xx411c7mD',
+        oid: '12345',
+        message: '你好 @小明',
+        mentions: '小明 (100)',
+        url: 'https://www.bilibili.com/video/BV1xx411c7mD#reply55555',
+      },
+    ]);
+    expect(fixture.writes.at(-1)).toEqual({
+      url: '/x/v2/reply/add',
+      params: {
+        oid: '12345',
+        type: '1',
+        message: '你好 @小明',
+        plat: '1',
+        at_name_to_mid: JSON.stringify({ 小明: 100 }),
+        csrf: 'testcsrf',
+      },
+    });
+  });
+
+  it('rejects non-exact Bilibili username search matches and lists candidates', async () => {
+    const fixture = createFakeBilibiliPage(
+      [
+        { mid: 666, uname: '<em class="keyword">小明</em>的搬运号' },
+        { mid: 777, uname: '<em class="keyword">小明</em>官方' },
+      ],
+      { '666': 2 },
+    );
+
+    await expect(executeAdapter('bilibili/follow', { target: '小明' }, fixture.page))
+      .rejects.toThrow(/小明的搬运号 \(666\).*小明官方 \(777\)/);
+    await expect(executeAdapter('bilibili/unfollow', { target: '小明' }, fixture.page))
+      .rejects.toThrow(/小明的搬运号 \(666\).*小明官方 \(777\)/);
+    await expect(
+      executeAdapter('bilibili/comment', { bvid: 'BV1xx411c7mD', message: '你好 @小明', execute: true }, fixture.page),
+    ).rejects.toThrow(/小明的搬运号 \(666\).*小明官方 \(777\)/);
+    await expect(executeAdapter('bilibili/following', { uid: '小明' }, fixture.page))
+      .rejects.toThrow(/小明的搬运号 \(666\).*小明官方 \(777\)/);
+    expect(fixture.writes).toEqual([]);
+  });
+
+  it('keeps numeric UID and space URL paths bypassing Bilibili user search', async () => {
+    const fixture = createFakeBilibiliPage([]);
+
+    const followed = await executeAdapter('bilibili/follow', { target: '100' }, fixture.page);
+    expect(followed).toEqual([
+      { mid: '100', name: '', status: 'followed', url: 'https://space.bilibili.com/100' },
+    ]);
+
+    const unfollowed = await executeAdapter(
+      'bilibili/unfollow',
+      { target: 'https://space.bilibili.com/100' },
+      fixture.page,
+    );
+    expect(unfollowed).toEqual([
+      { mid: '100', name: '', status: 'unfollowed', url: 'https://space.bilibili.com/100' },
+    ]);
+
+    const commented = await executeAdapter(
+      'bilibili/comment',
+      { bvid: 'BV1xx411c7mD', message: '你好 @100', execute: true },
+      fixture.page,
+    );
+    expect(commented).toEqual([
+      {
+        rpid: '55555',
+        bvid: 'BV1xx411c7mD',
+        oid: '12345',
+        message: '你好 @100',
+        mentions: '100',
+        url: 'https://www.bilibili.com/video/BV1xx411c7mD#reply55555',
+      },
+    ]);
+    expect(fixture.getSearchCalls()).toBe(0);
+
+    const plainComment = await executeAdapter(
+      'bilibili/comment',
+      { bvid: 'BV1xx411c7mD', message: '你好 @不存在的人', execute: true },
+      fixture.page,
+    );
+    expect(plainComment).toEqual([
+      {
+        rpid: '55555',
+        bvid: 'BV1xx411c7mD',
+        oid: '12345',
+        message: '你好 @不存在的人',
+        mentions: '',
+        url: 'https://www.bilibili.com/video/BV1xx411c7mD#reply55555',
+      },
+    ]);
+    expect(fixture.writes.at(-1)?.params.at_name_to_mid).toBeUndefined();
+  });
+
   it.each(['instagram', 'xiaohongshu', 'wechat-channels'])('reports %s publishing failures without temporary screenshot paths', async site => {
     const dir = await mkdtemp(path.join(tmpdir(), 'cindy-publish-error-'));
     const file = path.join(dir, site === 'wechat-channels' ? 'clip.mp4' : 'image.jpg');
