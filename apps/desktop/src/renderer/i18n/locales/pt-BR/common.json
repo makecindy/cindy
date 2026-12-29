@@ -31175,7 +31175,8 @@
   "schedulerNodeMissing": {
     "generate": "Instale o Node.js, adicione a pasta do executável ao PATH usado para iniciar o Cindy e reinicie o Cindy. Gere a verificação prévia novamente.",
     "title": "Estas automações precisam do Node.js",
-    "repair": "O Cindy não encontra node no PATH. Se necessário, instale o Node.js. Execute node -p process.execPath no terminal. Em cada automação, substitua apenas xdt-node pelo caminho absoluto entre aspas e mantenha os argumentos. Teste a verificação prévia e salve."
+    "repair": "O Cindy não encontra node no PATH. Se necessário, instale o Node.js. Execute node -p process.execPath no terminal. Em cada automação, substitua apenas xdt-node pelo caminho absoluto entre aspas e mantenha os argumentos. Teste a verificação prévia e salve.",
+    "required": "As verificações prévias precisam do Node.js 18 ou mais recente, mas o Cindy não encontra node no PATH. Instale o Node.js, adicione a pasta do executável ao PATH usado para iniciar o Cindy e reinicie o Cindy."
   },
   "deviceTerminal": {
     "title": "Terminal",

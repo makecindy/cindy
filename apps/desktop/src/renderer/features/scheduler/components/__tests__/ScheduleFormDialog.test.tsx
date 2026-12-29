@@ -431,6 +431,17 @@ it('translates the missing Node dependency when generating a hook', async () => 
   await waitFor(() => expect(state.error).toHaveBeenCalledWith('schedulerNodeMissing.generate'));
 });
 
+it('translates the missing Node dependency when saving a node-based pre-run check', async () => {
+  const h = mount(schedule({ preRunHook: { command: 'node check.mjs' } }));
+  h.onSubmit.mockRejectedValueOnce(
+    new Error("Error invoking remote method 'maker:schedule:create': Error: [INTERNAL] HOOK_NODE_REQUIRED"),
+  );
+  h.save();
+  await waitFor(() => expect(screen.getByText('schedulerNodeMissing.required')).toBeTruthy());
+  expect(state.error).toHaveBeenCalledExactlyOnceWith('schedulerNodeMissing.required');
+  expect(screen.queryByText(/HOOK_NODE_REQUIRED/)).toBeNull();
+});
+
 describe('pre-run hook generation that outlives its form', () => {
   const taskA = schedule({ id: 'task-a', name: 'Task A', preRunHook: { command: 'node a.mjs' } });
   const taskB = schedule({ id: 'task-b', name: 'Task B', preRunHook: { command: 'node b.mjs' } });

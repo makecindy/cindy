@@ -25,12 +25,10 @@ import { activeOwnerScopeKey, peekCommittedAppSession, isAppSessionBoundaryPendi
 import { createLogger } from '../logger.js';
 import type { DrizzleScheduleStorage } from '../scheduler-host/storage.desktop.js';
 import {
-  assertPreRunHookCommandSyntax,
   executePreRunHook,
+  isHookNodeRequiredError,
+  stabilizeScheduleHookCommand,
 } from '../scheduler-host/pre-run-hook.js';
-import {
-  stabilizeHookCommand,
-} from '../scheduler-host/hook-script-generator.js';
 import { authorizeSavedSchedule, confirmFeishuDelivery, feishuDeliveryPreview } from '../scheduler-host/feishuDelivery.js';
 import {
   authorizeSavedCindyGroupSchedule,
@@ -279,14 +277,12 @@ export function registerScheduleHandlers(
   const hookPathDeps = {
     resolveSessionWorkDir,
     stabilizeCommand: async (input: { command: string; workingDir?: string }) => {
-      await assertPreRunHookCommandSyntax(input.command);
-      return stabilizeHookCommand(
-        input.command,
-        input.workingDir,
-        undefined,
-        undefined,
-        getActiveOwnerPluginSkillProjection(),
-      );
+      try {
+        return await stabilizeScheduleHookCommand(input, getActiveOwnerPluginSkillProjection());
+      } catch (error) {
+        if (isHookNodeRequiredError(error)) throwIpcError('INTERNAL', 'HOOK_NODE_REQUIRED');
+        throw error;
+      }
     },
   };
 

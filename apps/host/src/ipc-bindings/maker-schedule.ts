@@ -3,6 +3,7 @@ import {
   resolveScriptCapabilityStatusesFromGhostStates, type GhostStateSnapshot,
 } from '../../../desktop/src/main/scheduler-host/script-capability-status.js';
 import { rewrapSchedulerError } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
+import { isHookNodeRequiredError } from '../../../desktop/src/main/scheduler-host/pre-run-hook.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { MAKER_SCHEDULE_PATCH_CLEAR_KEYS, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
@@ -189,6 +190,7 @@ function restorePatchClears(channel: string, args: readonly unknown[]): readonly
 
 function rethrowScheduleFailure(error: unknown): never {
   if (isIpcError(error)) throw error;
+  if (isHookNodeRequiredError(error)) throwIpcError('INTERNAL', 'HOOK_NODE_REQUIRED');
   const message = error instanceof Error ? error.message : String(error);
   if (message === OWNER_CHANGED) throwIpcError('PRECONDITION_FAILED', 'The Host account changed');
   if (message === NOT_READY) throwIpcError('PRECONDITION_FAILED', message);

@@ -339,6 +339,11 @@ export function ScheduleFormDialog({
   useEffect(() => { setSubmitError(null); }, [open, initial]);
   const showSubmitError = (error: unknown) => {
     const message = error instanceof Error ? error.message : String(error);
+    if (extractIpcError(error)?.message?.trim() === 'HOOK_NODE_REQUIRED') {
+      setSubmitError('HOOK_NODE_REQUIRED');
+      toast.error(t('schedulerNodeMissing.required'));
+      return;
+    }
     const code = parseAgentErrorCode(message)?.code;
     if (code && i18n.exists(`chat.remoteError.${code}`)) {
       setSubmitError(message);
@@ -1408,10 +1413,12 @@ export function ScheduleFormDialog({
                 )}
                 {maybeTeammateSchedule && teammateModelReadError && <ErrorNotice message={teammateModelReadFailedText} />}
                 {submitError && (
-                  <ErrorNotice
-                    message={t(`chat.remoteError.${parseAgentErrorCode(submitError)?.code}`)}
-                    details={submitError}
-                  />
+                  submitError === 'HOOK_NODE_REQUIRED'
+                    ? <ErrorNotice message={t('schedulerNodeMissing.required')} />
+                    : <ErrorNotice
+                        message={t(`chat.remoteError.${parseAgentErrorCode(submitError)?.code}`)}
+                        details={submitError}
+                      />
                 )}
                   <div data-schedule-form-fields className="flex flex-col gap-4">
                     {(selectableDevices.length > 0 || isRemoteHost) && (

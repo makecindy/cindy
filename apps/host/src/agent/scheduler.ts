@@ -20,8 +20,8 @@ import { BUILTIN_TEMPLATES, isGithubPrTriggerUrl, schedulePrTriggers, type Creat
 import { createSchedulerHost, type SchedulerHostStartDeps } from '../../../desktop/src/main/scheduler-host/index.js';
 import { MakerScheduleRunner, ScheduledFireDeferredError, type SchedulerRunnerRuntime } from '../../../desktop/src/main/scheduler-host/runner.js';
 import { ScriptScheduleRunner, type ScriptCapabilityBroker } from '../../../desktop/src/main/scheduler-host/script-runner.js';
-import { assertPreRunHookCommandSyntax } from '../../../desktop/src/main/scheduler-host/pre-run-hook.js';
-import { stabilizeHookCommand, type PluginSkillProjectionRemapTarget } from '../../../desktop/src/main/scheduler-host/hookCommandCore.js';
+import { stabilizeScheduleHookCommand } from '../../../desktop/src/main/scheduler-host/pre-run-hook.js';
+import type { PluginSkillProjectionRemapTarget } from '../../../desktop/src/main/scheduler-host/hookCommandCore.js';
 import { isManagedScheduledTarget, createScheduledTargetRestorer } from '../../../desktop/src/main/scheduler-host/restore-target.js';
 import { withQuietRunArchive } from '../../../desktop/src/main/scheduler-host/quietRunArchive.js';
 import type { PluginAutomationAccountFactory } from '../../../desktop/src/main/device-link/pluginAutomationHostCore.js';
@@ -692,16 +692,8 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
 
   const hookScript = {
     resolveSessionWorkDir: async (sessionId: string) => (await getSessionRowSnapshot(sessionId))?.workingDir ?? undefined,
-    stabilizeCommand: async ({ command, workingDir }: { command: string; workingDir?: string }) => {
-      await assertPreRunHookCommandSyntax(command);
-      return stabilizeHookCommand(
-        command,
-        workingDir,
-        undefined,
-        undefined,
-        ports.resolvePluginSkillProjection?.(),
-      );
-    },
+    stabilizeCommand: ({ command, workingDir }: { command: string; workingDir?: string }) =>
+      stabilizeScheduleHookCommand({ command, workingDir }, ports.resolvePluginSkillProjection?.()),
   };
   const createWithScheduler = (enforceHold: boolean) =>
     async <T>(operation: (services: ScheduleServices) => Promise<T>): Promise<T> => {

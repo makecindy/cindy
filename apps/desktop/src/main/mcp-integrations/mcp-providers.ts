@@ -182,8 +182,8 @@ import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../diagnostic
 import { createAgentAppUpdateCallbacks } from '../agent-app-update/index.js';
 import { getScheduler } from '../scheduler-host/index.desktop.js';
 import { getScheduleWebhookHost, scheduleWebhookReceiver } from '../scheduler-host/webhook/runtime.js';
-import { installHookScript, stabilizeHookCommand } from '../scheduler-host/hook-script-generator.js';
-import { assertPreRunHookCommandSyntax } from '../scheduler-host/pre-run-hook.js';
+import { installHookScript } from '../scheduler-host/hook-script-generator.js';
+import { stabilizeScheduleHookCommand } from '../scheduler-host/pre-run-hook.js';
 import { searchSessionsWithBotScope } from '../maker-host/session-search.js';
 import { readLspModeSettings } from '../maker-host/lsp-mode-store.js';
 import {
@@ -1134,16 +1134,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           return !!row?.agentDeviceId && !row.remoteHostId;
         },
         resolveSessionWorkDir: resolveHookSessionWorkDir,
-        stabilizeCommand: async ({ command, workingDir }) => {
-          await assertPreRunHookCommandSyntax(command);
-          return stabilizeHookCommand(
-            command,
-            workingDir,
-            undefined,
-            undefined,
-            getActiveOwnerPluginSkillProjection(),
-          );
-        },
+        stabilizeCommand: ({ command, workingDir }) =>
+          stabilizeScheduleHookCommand({ command, workingDir }, getActiveOwnerPluginSkillProjection()),
         install: async (input) => {
           const [{ getMaker }, { app }] = await Promise.all([
             import('../maker-host/index.js'),

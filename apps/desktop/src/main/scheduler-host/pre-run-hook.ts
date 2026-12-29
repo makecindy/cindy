@@ -5,7 +5,7 @@ import { access, readdir, stat } from 'node:fs/promises';
 import { MAX_NEXT_CHECK_AHEAD_MS, type PreRunHookRunResult, type ScheduleWebhookEvent } from '@cindy/maker-scheduler';
 import { capAppend as capAppendBase, killProcessTree } from './proc-util';
 import { parseCindyNodeScriptPath, PRE_RUN_HOOK_SKIP_EXIT_CODE } from './pre-run-hook-protocol.js';
-import { isCwdIndependentPrGateCommand } from './hookCommandCore.js';
+import { isCwdIndependentPrGateCommand, stabilizeHookCommand, type PluginSkillProjectionRemapTarget } from './hookCommandCore.js';
 import { readPrCheckDiagnosis } from '@cindy/maker-shared/schedule-model';
 import { deviceName } from '../device-link/deviceName.js';
 import { runBoundedWorkdirOperation } from '../workdir-probe-host/index.js';
@@ -208,6 +208,129 @@ export async function resolveHookNodeEnv(
   if (options?.legacy && executable) nextEnv.CINDY_HOOK_NODE = executable;
   if (options?.webhookHealthy) nextEnv.CINDY_PR_WEBHOOK_HEALTHY = '1';
   return { env: nextEnv, executable };
+}
+
+const HOOK_NODE_MIN_VERSION = 18;
+const HOOK_NODE_PROBE_TIMEOUT_MS = 3_000;
+const NODE_COMMAND_RE = /^(?:node|node\.exe)(?:\s|$)/i;
+const HOOK_NODE_MISSING_EXIT_CODE = 127;
+
+export const HOOK_NODE_MISSING_MESSAGE =
+  `node is not on PATH: this pre-run check needs Node.js ${HOOK_NODE_MIN_VERSION} or newer. `
+  + 'Install Node.js, add its executable directory to the PATH used to start Cindy, then restart Cindy.';
+
+export const HOOK_NODE_REQUIRED_CODE = 'HOOK_NODE_REQUIRED';
+
+export function isHookNodeRequiredError(error: unknown): boolean {
+  return error instanceof Error && (error as { code?: unknown }).code === HOOK_NODE_REQUIRED_CODE;
+}
+
+function hookNodeRequiredError(message: string): Error {
+  return Object.assign(new Error(message), { code: HOOK_NODE_REQUIRED_CODE });
+}
+
+export function hookCommandNeedsNode(command: string): boolean {
+  return NODE_COMMAND_RE.test(command.trim());
+}
+
+async function probeHookNodeVersion(
+  env: NodeJS.ProcessEnv,
+  options?: { cwd?: string; timeoutMs?: number },
+): Promise<string | undefined> {
+  const timeoutMs = options?.timeoutMs === undefined
+    ? HOOK_NODE_PROBE_TIMEOUT_MS
+    : Math.max(0, options.timeoutMs);
+  if (timeoutMs <= 0) return undefined;
+  return new Promise((resolve) => {
+    let settled = false;
+    let child: ReturnType<typeof spawn> | undefined;
+    const finish = (version: string | undefined): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(version);
+    };
+    const timer = setTimeout(() => {
+      try {
+        child?.kill('SIGKILL');
+      } catch {
+      }
+      finish(undefined);
+    }, timeoutMs);
+    timer.unref?.();
+    try {
+      child = spawn('node --version', {
+        shell: true,
+        cwd: options?.cwd,
+        env,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+    } catch {
+      finish(undefined);
+      return;
+    }
+    let out = '';
+    child.stdout?.on('data', (chunk: Buffer) => {
+      if (out.length > 64) return;
+      out += chunk.toString('utf8');
+    });
+    child.on('error', () => finish(undefined));
+    child.on('close', (code) => {
+      if (code !== 0) {
+        finish(undefined);
+        return;
+      }
+      const version = out.trim().split(/\s+/)[0];
+      finish(parseSemverTuple(version)[0] > 0 ? version : undefined);
+    });
+  });
+}
+
+async function resolveHookNodeAvailability(
+  env: NodeJS.ProcessEnv,
+  options?: { cwd?: string; timeoutMs?: number; prGate?: boolean; fallbackDirs?: readonly string[] },
+): Promise<{ found: boolean; version?: string }> {
+  const resolved = await resolveHookNodeEnv(env, {
+    prGate: options?.prGate,
+    fallbackDirs: options?.fallbackDirs,
+  });
+  const version = await probeHookNodeVersion(resolved.env, {
+    cwd: options?.cwd,
+    timeoutMs: options?.timeoutMs,
+  });
+  return { found: Boolean(version), version };
+}
+
+export async function assertPreRunHookNodeAvailable(
+  command: string,
+  env: NodeJS.ProcessEnv = process.env,
+  options?: { cwd?: string; fallbackDirs?: readonly string[] },
+): Promise<void> {
+  if (!hookCommandNeedsNode(command)) return;
+  const prGate = isCwdIndependentPrGateCommand(command, env);
+  const { found, version } = await resolveHookNodeAvailability(env, {
+    prGate,
+    cwd: options?.cwd,
+    fallbackDirs: options?.fallbackDirs,
+  });
+  if (!found) throw hookNodeRequiredError(HOOK_NODE_MISSING_MESSAGE);
+  const [major] = parseSemverTuple(version ?? '');
+  if (major < HOOK_NODE_MIN_VERSION) {
+    throw hookNodeRequiredError(
+      `node ${version} is too old: this pre-run check needs Node.js ${HOOK_NODE_MIN_VERSION} or newer. `
+      + 'Update Node.js, then restart Cindy.',
+    );
+  }
+}
+
+export async function stabilizeScheduleHookCommand(
+  input: { command: string; workingDir?: string },
+  pluginSkillProjection?: PluginSkillProjectionRemapTarget,
+): Promise<string> {
+  await assertPreRunHookCommandSyntax(input.command);
+  await assertPreRunHookNodeAvailable(input.command);
+  return stabilizeHookCommand(input.command, input.workingDir, undefined, undefined, pluginSkillProjection);
 }
 
 export type PreRunHookResult = PreRunHookRunResult;
@@ -437,6 +560,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
   const env = input.env ?? process.env;
   const legacy = usesLegacyNode(input.command);
   const nodeScript = parseCindyNodeScriptPath(input.command);
+  const prGate = isCwdIndependentPrGateCommand(input.command, env);
   const pins = input.executionPaths;
   if (pins && (!input.cwd || pins.cwd !== input.cwd || !input.assertCurrent))
     throw new Error('Hook execution scope is unavailable');
@@ -520,6 +644,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     let stdoutBytes = 0;
     let stdoutLine: string | undefined = '';
     let stderr = '';
+    let stderrOverride: string | undefined;
     let timedOut = false;
     let aborted = false;
     let stdoutTruncated = false;
@@ -577,7 +702,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         markerEnd = stdoutBytes;
       }
       const recheckPending = status === 'passed' && recheckMarkers === 1 && markerEnd <= OUTPUT_CAP;
-      const safeStderr = status === 'aborted' ? '' : stderr;
+      const safeStderr = status === 'aborted' ? '' : stderrOverride ?? stderr;
       const safeStdoutTruncated = status === 'aborted' ? false : stdoutTruncated;
       const safeStderrTruncated = status === 'aborted' ? false : stderrTruncated;
       const diagnosis = status === 'failed' && !safeStdoutTruncated ? parsePrCheckOutput(safeStdout) : undefined;
@@ -745,7 +870,22 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
           );
           return;
         }
-        settle({ exitCode: code });
+        cancelTimeout();
+        void (async () => {
+          let exitCode = code;
+          if (code !== null && code !== 0 && code !== PRE_RUN_HOOK_SKIP_EXIT_CODE
+            && hookCommandNeedsNode(input.command)) {
+            const version = await probeHookNodeVersion(resolvedEnv.env, {
+              cwd: effectiveCwd,
+              timeoutMs: currentRemainingMs(),
+            });
+            if (!version) {
+              stderrOverride = HOOK_NODE_MISSING_MESSAGE;
+              exitCode = HOOK_NODE_MISSING_EXIT_CODE;
+            }
+          }
+          settle({ exitCode });
+        })();
       });
 
       try {
@@ -793,7 +933,6 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     if (nodeScript) {
       start({ env });
     } else {
-      const prGate = isCwdIndependentPrGateCommand(input.command, env);
       void resolveHookNodeEnv(env, { legacy, webhookHealthy, prGate }).then(
         start,
         error => settle({ exitCode: null, spawnError: String(error) }),
