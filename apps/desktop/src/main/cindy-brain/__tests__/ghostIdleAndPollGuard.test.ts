@@ -4,7 +4,9 @@ import type { InstalledGhost } from '../../../shared/ghost.js';
 import { GhostIdleReaper } from '../ghostIdleReaper.js';
 import { PluginHostToolPollGuard } from '../hostToolPollGuard.js';
 import { handlePluginHostToolRequest } from '../hostToolSlot.js';
+import { MobilePluginPages } from '../mobilePageService.js';
 import type { GhostRuntimeState } from '../runtime/GhostRuntime.js';
+import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
 
 function makeGhost(
   id: string,
@@ -39,6 +41,7 @@ describe('GhostIdleReaper', () => {
       'resident-plugin': 'running',
       'resident-node-plugin': 'running',
       'panel-plugin': 'running',
+      'mobile-page-plugin': 'running',
       'busy-plugin': 'running',
       'event-plugin': 'running',
       'recent-plugin': 'running',
@@ -51,6 +54,7 @@ describe('GhostIdleReaper', () => {
       'resident-plugin': makeGhost('resident-plugin', { launch: 'resident' }),
       'resident-node-plugin': makeGhost('resident-node-plugin', { node: { entry: 'worker.js', protocol: 'json-rpc-stdio', lifecycle: 'resident' } }),
       'panel-plugin': makeGhost('panel-plugin'),
+      'mobile-page-plugin': makeGhost('mobile-page-plugin'),
       'busy-plugin': makeGhost('busy-plugin'),
       'event-plugin': makeGhost('event-plugin', {
         routineEvents: { events: [{ type: 'pr.opened', name: 'PR Opened', fields: [] }] },
@@ -62,6 +66,7 @@ describe('GhostIdleReaper', () => {
       'recent-plugin': now + 4 * 60_000,
     };
     const stopped: string[] = [];
+    let mobilePageActive = true;
 
     const reaper = new GhostIdleReaper({
       listRuntimeStates: () => ({ ...states }),
@@ -72,6 +77,7 @@ describe('GhostIdleReaper', () => {
       },
       isEventSubscribed: (id) => id === 'event-plugin',
       hasActivePanel: (id) => id === 'panel-plugin',
+      hasActiveMobilePage: (id) => id === 'mobile-page-plugin' && mobilePageActive,
       isBusy: (id) => id === 'busy-plugin',
       getLastActivityAt: (id) => lastActivity[id] ?? null,
       idleTimeoutMs: 5 * 60_000,
@@ -90,12 +96,18 @@ describe('GhostIdleReaper', () => {
     expect(states['resident-plugin']).toBe('running');
     expect(states['resident-node-plugin']).toBe('off');
     expect(states['panel-plugin']).toBe('running');
+    expect(states['mobile-page-plugin']).toBe('running');
     expect(states['busy-plugin']).toBe('running');
     expect(states['event-plugin']).toBe('running');
     expect(states['recent-plugin']).toBe('running');
 
     now += 4 * 60_000;
     expect(reaper.sweep()).toEqual(['recent-plugin']);
+    expect(states['mobile-page-plugin']).toBe('running');
+
+    mobilePageActive = false;
+    expect(reaper.sweep()).toEqual(['mobile-page-plugin']);
+    expect(states['mobile-page-plugin']).toBe('off');
 
     reaper.dispose();
   });
@@ -112,12 +124,128 @@ describe('GhostIdleReaper', () => {
       },
       isEventSubscribed: () => false,
       hasActivePanel: () => false,
+      hasActiveMobilePage: () => false,
       isBusy: () => false,
       getLastActivityAt: () => null,
     });
 
     expect(reaper.sweep()).toEqual(['removed-plugin']);
     expect(stopped).toEqual(['removed-plugin']);
+    reaper.dispose();
+  });
+
+  it('wires production getGhostIdleReaper to mobilePluginPages and reaps after page expiry or close', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+
+    const activeGhost = makeGhost('mobile-active', {
+      panel: { html: 'panel.html' },
+      mobile: { channels: ['ui'] },
+    });
+    const idleGhost = makeGhost('mobile-idle', {
+      panel: { html: 'panel.html' },
+      mobile: { channels: ['ui'] },
+    });
+    const ghosts: Record<string, InstalledGhost> = {
+      'mobile-active': activeGhost,
+      'mobile-idle': idleGhost,
+    };
+    const states: Record<string, GhostRuntimeState> = {
+      'mobile-active': 'running',
+      'mobile-idle': 'running',
+    };
+    const stopped: string[] = [];
+    const disconnect = vi.fn(async () => {});
+    const mobilePluginPages = new MobilePluginPages({
+      list: () => Object.values(ghosts),
+      revision: () => 'r1',
+      captureOwner: () => () => true,
+      captureController: () => () => true,
+      unread: () => null,
+      clearUnread: () => {},
+      setEnabled: async () => {},
+      bundle: async () => [{ path: 'panel.html', mime: 'text/html', size: 3 }],
+      asset: async () => ({ mime: 'text/html', base64: 'YWJj' }),
+      connect: async () => {},
+      post: async () => {},
+      poll: async () => [],
+      disconnect,
+      fetch: async () => ({ status: 200, mime: 'application/json', base64: 'e30=' }),
+    });
+    const provider = mobilePluginPages.provider();
+    const invoke = (id: string, actionId: string, input = {}) =>
+      provider.invoke!(
+        { controllerDeviceId: 'phone-a' },
+        {
+          collectionId: 'plugins',
+          resourceRef: { collectionId: 'plugins', kind: 'plugin', id },
+          actionId,
+          input,
+          client: { protocolVersion: 1, primitives: ['plugin-page'] },
+        },
+      );
+
+    const { getGhostIdleReaper } = createGhostProductionCallbacks<{
+      getGhostIdleReaper: () => GhostIdleReaper;
+    }>({
+      functions: ['getGhostIdleReaper'],
+      initialize: 'let ghostIdleReaperSingleton = null;',
+    })({
+      GhostIdleReaper,
+      runtimeSingleton: {
+        listStates: () => ({ ...states }),
+        stop: (id: string) => {
+          stopped.push(id);
+          states[id] = 'off';
+        },
+      },
+      findGhostForInstanceId: (id: string) => ghosts[id] ?? null,
+      subscribedEventPluginIds: () => new Set<string>(),
+      panelGuestRegistrySingleton: null,
+      mobilePluginPages,
+      hasPendingGhostCalls: () => false,
+      hasAdditionalGhostActivity: () => false,
+      hasRunningGhostErrand: () => false,
+      hasRunningGhostCindyWork: () => false,
+      getGhostLastActivityAt: () => null,
+      log: { info: () => {} },
+    });
+
+    const reaper = getGhostIdleReaper();
+    reaper.onRuntimeStateChanged('mobile-active', 'running');
+    reaper.onRuntimeStateChanged('mobile-idle', 'running');
+
+    const opened = (await invoke('mobile-active', 'open:panel')).result as { pageId: string };
+
+    for (let minute = 0; minute < 6; minute += 1) {
+      vi.advanceTimersByTime(60_000);
+      await invoke('mobile-active', 'poll', { pageId: opened.pageId, after: 0 });
+    }
+    expect(stopped).toEqual(['mobile-idle']);
+    expect(states['mobile-idle']).toBe('off');
+    expect(states['mobile-active']).toBe('running');
+
+    await invoke('mobile-active', 'suspend', { pageId: opened.pageId });
+    vi.advanceTimersByTime(60_000);
+    expect(states['mobile-active']).toBe('running');
+
+    vi.advanceTimersByTime(61_000);
+    expect(reaper.sweep()).toEqual(['mobile-active']);
+    expect(states['mobile-active']).toBe('off');
+    expect(disconnect).toHaveBeenCalledWith('mobile-active', opened.pageId);
+
+    states['mobile-active'] = 'running';
+    reaper.onRuntimeStateChanged('mobile-active', 'running');
+    const reopened = (await invoke('mobile-active', 'open:panel')).result as { pageId: string };
+    for (let minute = 0; minute < 6; minute += 1) {
+      vi.advanceTimersByTime(60_000);
+      await invoke('mobile-active', 'poll', { pageId: reopened.pageId, after: 0 });
+    }
+    expect(states['mobile-active']).toBe('running');
+    await invoke('mobile-active', 'close', { pageId: reopened.pageId });
+    expect(reaper.sweep()).toEqual(['mobile-active']);
+    expect(states['mobile-active']).toBe('off');
+
     reaper.dispose();
   });
 });
@@ -386,6 +514,7 @@ describe('PluginHostToolPollGuard', () => {
       },
       isEventSubscribed: () => false,
       hasActivePanel: () => false,
+      hasActiveMobilePage: () => false,
       isBusy: () => false,
       getLastActivityAt: () => lastActivityAt,
       idleTimeoutMs: 5 * 60_000,
