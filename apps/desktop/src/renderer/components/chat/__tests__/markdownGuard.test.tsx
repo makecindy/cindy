@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render } from '@testing-library/react';
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'test-user' } }) }));
@@ -17,6 +17,7 @@ import {
   splitPlainTextChunks,
 } from '../markdownGuard';
 import { MarkdownRenderer, readMessageBlocks } from '../MarkdownRenderer';
+import { SessionQuickSendProvider } from '../SessionQuickSendContext';
 
 afterEach(cleanup);
 
@@ -28,7 +29,99 @@ function makeList(count: number, prefix = '- '): string {
   return lines.join('\n');
 }
 
+const operation = JSON.stringify({
+  version: 1, seq: 1, op: 'create', id: 'next', kind: 'button', props: { label: 'Next', send: 'Continue' },
+});
+const button = ['~~~cindy-ui', operation, '~~~'].join('\n');
+const deepQuote = '>'.repeat(MAX_BLOCKQUOTE_NESTING_DEPTH + 1) + ' deep';
+
 describe('markdownGuard', () => {
+  it('keeps the same explicit send action across the list limit without parsing an oversized list', async () => {
+    const send = vi.fn().mockResolvedValue(true);
+    const reply = (count: number) => (
+      <SessionQuickSendProvider value={{ send }}>
+        <MarkdownRenderer workingDir="" content={makeList(count) + '\n\n' + button} renderRichAnswers />
+      </SessionQuickSendProvider>
+    );
+    const view = render(reply(2));
+    expect(view.container.querySelectorAll('li')).toHaveLength(2);
+    expect(view.getByRole('button', { name: 'Next' })).toBeTruthy();
+    view.rerender(reply(LIST_ITEM_DEGRADE_THRESHOLD + 1));
+    expect(view.container.querySelector('li')).toBeNull();
+    expect(view.container.querySelectorAll('[data-markdown-plain-fallback] > div')).toHaveLength(51);
+    expect(view.container.textContent).not.toContain('cindy-ui');
+    expect(view.container.textContent).not.toContain(operation);
+    const next = view.getByRole('button', { name: 'Next' });
+    expect(send).not.toHaveBeenCalled();
+    fireEvent.click(next);
+    fireEvent.click(next);
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(send).toHaveBeenCalledWith('Continue', { literalText: true, independent: true });
+  });
+
+  it('keeps the whole message budget and original line anchors across a rich block', () => {
+    const half = makeList(LIST_ITEM_DEGRADE_THRESHOLD / 2);
+    const content = [half, button, half, '- last'].join('\r\n');
+    const anchor = LIST_ITEM_DEGRADE_THRESHOLD + 3;
+    const { container } = render(
+      <MarkdownRenderer workingDir="" content={content} renderRichAnswers emitSourceLines sourceLineAnchor={anchor} />,
+    );
+    expect(container.querySelector('li')).toBeNull();
+    expect(container.querySelector('.rich-answer-button')?.textContent).toContain('Next');
+    expect(container.querySelector('[data-source-line="5004"]')?.textContent).toMatch(/^- item 1\n/);
+    expect(container.querySelector(`[data-source-line="${anchor}"]`)?.textContent).toBe('- item 5000');
+    expect(container.querySelector('[data-source-line="10004"]')?.textContent).toBe('- last');
+    expect(readMessageBlocks(content, true)).toEqual([]);
+  });
+
+  it('conceals incomplete operations and only mounts a closed independent block after a deep quote', () => {
+    const reply = (suffix: string, streaming: boolean) => (
+      <MarkdownRenderer workingDir="" content={deepQuote + '\n' + suffix} renderRichAnswers isStreaming={streaming} />
+    );
+    const view = render(reply(button.slice(0, -12), true));
+    expect(view.container.textContent).not.toContain('cindy-ui');
+    expect(view.container.textContent).not.toContain('"op"');
+    view.rerender(reply(button.slice(0, -3), false));
+    expect(view.queryByRole('button')).toBeNull();
+    expect(view.container.textContent).not.toContain(operation);
+    view.rerender(reply(button, true));
+    expect(view.container.querySelector('blockquote')).toBeNull();
+    expect(view.getByRole('button', { name: 'Next' })).toBeTruthy();
+    view.rerender(reply(button, false));
+    expect(view.getAllByRole('button')).toHaveLength(1);
+  });
+
+  it('keeps fenced examples and non-answer previews literal during fallback', () => {
+    const example = ['~~~~markdown', button, '~~~~'].join('\n');
+    const content = [deepQuote, example, button].join('\n');
+    const view = render(<MarkdownRenderer workingDir="" content={content} />);
+    expect(view.container.textContent).toBe(content);
+    expect(view.queryByRole('button')).toBeNull();
+    view.rerender(<MarkdownRenderer workingDir="" content={content} renderRichAnswers />);
+    expect(view.container.textContent).toContain(example);
+    expect(view.getAllByRole('button')).toHaveLength(1);
+  });
+
+  it('distinguishes an indented standalone action from a list-contained code example', () => {
+    const indented = button.replace(/^/gm, '  ');
+    const example = ['- ~~~~markdown', indented, '  ~~~~'].join('\n');
+    const content = [deepQuote, indented, example].join('\n');
+    const view = render(<MarkdownRenderer workingDir="" content={content} renderRichAnswers />);
+    expect(view.container.textContent).toContain(example);
+    expect(view.getAllByRole('button')).toHaveLength(1);
+  });
+
+  it('bounds active blocks and protocol size while preserving surrounding text', () => {
+    const large = button.replace('Continue', 'x'.repeat(33_000));
+    const content = [deepQuote, large, 'middle', (button + '\n').repeat(100), 'tail'].join('\n');
+    const view = render(<MarkdownRenderer workingDir="" content={content} renderRichAnswers />);
+    expect(view.getAllByRole('button')).toHaveLength(8);
+    expect(view.container.textContent).toContain('middle');
+    expect(view.container.textContent).toContain('tail');
+    expect(view.container.textContent).not.toMatch(/cindy-ui|"op"|x{100}/);
+    expect(view.container.querySelectorAll('[data-markdown-plain-fallback]')).toHaveLength(2);
+  });
+
   it('counts mixed Markdown line endings like the renderer without changing normal lists', () => {
     const content = '- a\r- b\r\n- c\n- d';
     const { container } = render(<MarkdownRenderer workingDir="" content={content} />);

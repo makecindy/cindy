@@ -1,6 +1,10 @@
+import type { RichPart } from '@cindy/maker-shared/rich-answer';
+
 export const LIST_ITEM_DEGRADE_THRESHOLD = 10_000;
 export const PLAIN_TEXT_FALLBACK_CHUNK_LINES = 200;
 export const MAX_BLOCKQUOTE_NESTING_DEPTH = 200;
+const MAX_FALLBACK_RICH_BLOCKS = 8;
+const MAX_FALLBACK_RICH_CHARS = 32_768;
 
 const UNICODE_LIST_MARKER_RE = /^\u2003*[•◦▪][\t ]+\S/;
 
@@ -224,6 +228,14 @@ export function shouldDegradeMarkdownToPlainText(
   ) {
     return false;
   }
+  return scanMarkdown(content, listItemThreshold);
+}
+
+function scanMarkdown(
+  content: string,
+  listItemThreshold: number,
+  onCodeLine?: (offset: number) => void,
+): boolean {
   let fence: OpenFence | null = null;
   const listStack: ListContainer[] = [];
   let listItems = 0;
@@ -269,12 +281,14 @@ export function shouldDegradeMarkdownToPlainText(
       }
     }
 
-    if (!consumedByFence) {
+    if (consumedByFence) {
+      onCodeLine?.(lineStart);
+    } else {
       if (line.length === 0) {
         popExitedListContainers(listStack, 0, 0, true);
       } else {
         const { depth, afterQuotes } = parseLeadingBlockquotes(line);
-        if (depth > MAX_BLOCKQUOTE_NESTING_DEPTH) return true;
+        if (!onCodeLine && depth > MAX_BLOCKQUOTE_NESTING_DEPTH) return true;
         const { pos, col } = advanceIndent(afterQuotes, 0, 0);
         const isBlank = pos === afterQuotes.length;
         popExitedListContainers(listStack, depth, col, isBlank);
@@ -343,6 +357,54 @@ export function shouldDegradeMarkdownToPlainText(
   return false;
 }
 
+type DegradedAnswerPart =
+  | { kind: 'plain'; key: number; source: string; startLine: number }
+  | { kind: 'rich'; key: number; source: string; complete: true };
+
+export function degradedAnswerParts(source: string, parts: RichPart[], emitSourceLines = false): DegradedAnswerPart[] {
+  const standaloneIndented = new Set<number>();
+  for (const part of parts) {
+    if (part.kind === 'rich' && source[part.key] === ' ') standaloneIndented.add(part.key);
+  }
+  if (standaloneIndented.size) scanMarkdown(source, Infinity, offset => standaloneIndented.delete(offset));
+  const result: DegradedAnswerPart[] = [];
+  let remaining = MAX_FALLBACK_RICH_CHARS;
+  let blocks = 0;
+  let start = 0;
+  let startLine = 1;
+  let cursor = 0;
+  const text: string[] = [];
+  const flush = (end: number) => {
+    text.push(source.slice(cursor, end));
+    const content = text.join('');
+    if (content) result.push({ kind: 'plain', key: start, source: content, startLine });
+    text.length = 0;
+  };
+  for (const [index, part] of parts.entries()) {
+    if (part.kind !== 'rich') continue;
+    if (source[part.key] === ' ' && !standaloneIndented.has(part.key)) continue;
+    const end = parts[index + 1]?.key ?? source.length;
+    if (!part.complete || blocks >= MAX_FALLBACK_RICH_BLOCKS || part.source.length > remaining) {
+      text.push(source.slice(cursor, part.key));
+      if (emitSourceLines) text.push(source.slice(part.key, end).replace(/[^\r\n]+/g, ''));
+    } else {
+      flush(part.key);
+      result.push({ kind: 'rich', key: part.key, source: part.source, complete: true });
+      blocks++;
+      remaining -= part.source.length;
+      if (emitSourceLines) {
+        const breaks = /\r\n?|\n/g;
+        breaks.lastIndex = start;
+        while (breaks.lastIndex < end && breaks.exec(source)) startLine++;
+      }
+      start = end;
+    }
+    cursor = end;
+  }
+  flush(source.length);
+  return result;
+}
+
 function splitChunkAtAnchorLine(chunk: PlainTextChunk, anchorLine: number): PlainTextChunk[] {
   if (anchorLine <= chunk.startLine) return [chunk];
   const linesBeforeAnchor = anchorLine - chunk.startLine;
@@ -363,6 +425,7 @@ export function splitPlainTextChunks(
   source: string,
   linesPerChunk = PLAIN_TEXT_FALLBACK_CHUNK_LINES,
   anchorLine?: number,
+  startLine = 1,
 ): PlainTextChunk[] {
   if (source.length === 0) return [];
   const content = source.includes('\r') ? source.replace(/\r\n?/g, '\n') : source;
@@ -374,7 +437,7 @@ export function splitPlainTextChunks(
   const chunks: PlainTextChunk[] = [];
   const len = content.length;
   let chunkStart = 0;
-  let chunkStartLine = 1;
+  let chunkStartLine = startLine;
   let lineCount = 0;
   let cursor = 0;
 

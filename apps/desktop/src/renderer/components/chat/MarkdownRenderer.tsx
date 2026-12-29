@@ -28,7 +28,7 @@ import { collectMessageBlocks, remarkMessageSlots } from './pluginMessageDocumen
 import type { PluginMessageBlock } from '../../../shared/pluginUi';
 import remarkGfm from 'remark-gfm';
 import remarkFastLabelEnd from './remarkFastLabelEnd';
-import { shouldDegradeMarkdownToPlainText, splitPlainTextChunks } from './markdownGuard';
+import { degradedAnswerParts, shouldDegradeMarkdownToPlainText, splitPlainTextChunks } from './markdownGuard';
 import { remarkGroupMessageLines } from './remarkGroupMessageLines';
 import { withMessageSnapshot } from './remarkMessageSnapshot';
 import { remarkUnicodeListMarkers } from './remarkUnicodeListMarkers';
@@ -1679,10 +1679,12 @@ const PlainTextMarkdownFallback = memo(function PlainTextMarkdownFallback({
   content,
   emitSourceLines,
   sourceLineAnchor,
+  startLine,
 }: {
   content: string;
   emitSourceLines?: boolean;
   sourceLineAnchor?: number;
+  startLine?: number;
 }) {
   const chunks = useMemo(
     () =>
@@ -1690,8 +1692,9 @@ const PlainTextMarkdownFallback = memo(function PlainTextMarkdownFallback({
         content,
         undefined,
         emitSourceLines ? sourceLineAnchor : undefined,
+        startLine,
       ),
-    [content, emitSourceLines, sourceLineAnchor],
+    [content, emitSourceLines, sourceLineAnchor, startLine],
   );
   return (
     <div data-markdown-plain-fallback="true" className="msg-markdown select-text">
@@ -2320,22 +2323,17 @@ function MessageMarkdown(incoming: MarkdownRendererProps) {
     return resolveMediaFor(raw, node.kind === 'audio' ? 'audio' : 'video', (src, remote) =>
       node.kind === 'audio' ? <InlineXdtAudioPlayer src={src} sessionId={props.currentSessionId} /> : <ChatVideoView src={src} filename={richString(node, 'alt', 'video')} variant="tool-output" sessionId={remote ? props.currentSessionId : undefined} />);
   };
-  const parts = useMemo(
-    () => (props.renderRichAnswers && !degradedPlainText ? splitRichAnswer(source) : []),
-    [source, props.renderRichAnswers, degradedPlainText],
-  );
-  if (degradedPlainText) {
-    return (
-      <PlainTextMarkdownFallback
-        content={source}
-        emitSourceLines={props.emitSourceLines}
-        sourceLineAnchor={props.sourceLineAnchor}
-      />
-    );
-  }
-  if (parts.every(part => part.kind === 'markdown')) return <MarkdownRendererBase {...props} content={source}
+  const parts = useMemo(() => {
+    const answer = props.renderRichAnswers ? splitRichAnswer(source) : [];
+    if (!degradedPlainText) return answer;
+    return degradedAnswerParts(source, answer, props.emitSourceLines);
+  }, [source, props.renderRichAnswers, props.emitSourceLines, degradedPlainText]);
+  if (!degradedPlainText && parts.every(part => part.kind === 'markdown')) return <MarkdownRendererBase {...props} content={source}
     messagePart={props.renderRichAnswers ? 0 : undefined} gallerySection={section(0)} />;
-  return <div className="rich-answer-body">{parts.map(part => part.kind === 'draft'
+  const children = parts.map(part => part.kind === 'plain'
+    ? <PlainTextMarkdownFallback key={part.key} content={part.source} startLine={part.startLine}
+        emitSourceLines={props.emitSourceLines} sourceLineAnchor={props.sourceLineAnchor} />
+    : part.kind === 'draft'
     ? <DraftFrameCard key={part.key} title={part.draft?.title} width={part.draft?.width} align={part.draft?.align} rawBody={part.source}>
         <MarkdownRendererBase {...props} content={part.source} isStreaming={!part.complete && props.isStreaming} mediaStreaming={props.isStreaming ?? false} streamFadeKey={`${props.streamFadeKey}:${part.key}`} gallerySection={section(part.key)} />
       </DraftFrameCard>
@@ -2343,5 +2341,7 @@ function MessageMarkdown(incoming: MarkdownRendererProps) {
     ? <RichAnswer renderMedia={renderMediaFor(part.key)} resolveImage={(raw, render) => resolveMediaFor(raw, 'image', render)} key={part.key} source={part.source} complete={part.complete || !props.isStreaming}
         stateKey={`${props.streamFadeKey ?? instanceKey}:${part.key}`}
         renderMarkdown={(content, id) => <MarkdownRendererBase {...props} svgPreview={false} content={content} streamFadeKey={`${props.streamFadeKey}:${part.key}:${id}`} gallerySection={section(part.key, id)} />} />
-    : <MarkdownRendererBase {...props} key={part.key} messagePart={part.key} content={part.source} isStreaming={!part.complete && props.isStreaming} mediaStreaming={props.isStreaming ?? false} streamFadeKey={`${props.streamFadeKey}:${part.key}`} gallerySection={section(part.key)} />)}</div>;
+    : <MarkdownRendererBase {...props} key={part.key} messagePart={part.key} content={part.source} isStreaming={!part.complete && props.isStreaming} mediaStreaming={props.isStreaming ?? false} streamFadeKey={`${props.streamFadeKey}:${part.key}`} gallerySection={section(part.key)} />);
+  if (parts.length === 1 && parts[0].kind === 'plain') return children[0];
+  return <div className="rich-answer-body">{children}</div>;
 }
