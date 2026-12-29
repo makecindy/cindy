@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 import { afterEach, expect, it, vi } from 'vitest';
+import { isOrcaTeamModeEnabled } from '../../../shared/orcaTeamMode';
 import { dataOwnerStorageKey } from '../../dataOwnerPath';
 import { markAppContentWindow } from '../../windowFocusClassifier';
 import { getDesktopOrcaSavedTeamsService, registerOrcaSavedTeamsIpc, supportsDesktopOrcaSavedTeamsTools } from '../orcaSavedTeamsIpc.desktop';
@@ -34,11 +35,14 @@ afterEach(() => {
   mocks.windows.clear();
   mocks.handlers.clear();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 it('allows trusted task windows to read and save but admits migration only from the development main window', async () => {
   const profileDir = await fs.mkdtemp(path.join(os.tmpdir(), 'orca-saved-teams-windows-'));
   try {
+    vi.stubEnv('DEV', false);
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', undefined);
     vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173/');
     vi.stubGlobal('MAIN_WINDOW_VITE_NAME', 'main_window');
     const main = windowEvent(true);
@@ -46,7 +50,7 @@ it('allows trusted task windows to read and save but admits migration only from 
     const unregistered = windowEvent(false);
     const subframe = { ...task.event, senderFrame: { ...task.event.senderFrame, parent: task.event.senderFrame } } as IpcMainInvokeEvent;
     const notify = vi.fn();
-    registerOrcaSavedTeamsIpc(ipcMain, { profileDir, canImport: true, enableTools: true, getMainWindow: () => main.win, notify });
+    registerOrcaSavedTeamsIpc(ipcMain, { profileDir, canImport: true, enableTools: isOrcaTeamModeEnabled(), getMainWindow: () => main.win, notify });
     expect(supportsDesktopOrcaSavedTeamsTools()).toBe(true);
     const toolService = getDesktopOrcaSavedTeamsService()!;
     const toolRead = vi.spyOn(toolService, 'get');
@@ -69,7 +73,8 @@ it('allows trusted task windows to read and save but admits migration only from 
     await expect(handle('apply', main.event, migration)).resolves.toMatchObject({ ok: true, snapshot: { legacyImport: { importedCount: 0 } } });
     await expect(toolService.apply({ ...add, name: 'Tool review' })).resolves.toMatchObject({ ok: true, snapshot: { revision: 3 } });
     expect(notify).toHaveBeenLastCalledWith('maker:orca-saved-teams:changed', 3, { dataOwnerId: 'fixture-owner', ownerGeneration: 3 });
-    registerOrcaSavedTeamsIpc(ipcMain, { profileDir, canImport: true, getMainWindow: () => main.win, notify });
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '0');
+    registerOrcaSavedTeamsIpc(ipcMain, { profileDir, canImport: true, enableTools: isOrcaTeamModeEnabled(), getMainWindow: () => main.win, notify });
     expect(supportsDesktopOrcaSavedTeamsTools()).toBe(false);
     expect(getDesktopOrcaSavedTeamsService()).toBeUndefined();
   } finally {

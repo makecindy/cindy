@@ -55,17 +55,20 @@ export function assertSshOwner(document: SshLocalDocument) {
 }
 
 export async function generateDocumentWorktreeName(document: SshLocalDocument, raw: unknown,
-  loadModel: () => Promise<ModelWorktreeNameRequestText>) {
+  loadModel: () => Promise<ModelWorktreeNameRequestText>, assertDeliveryCurrent?: () => void) {
   assertSshDocument(document);
   const input = (raw as { taskText?: unknown } | null)?.taskText;
   if (typeof input !== 'string' || !input.trim()) return { name: null };
   const model = await loadModel();
   assertSshDocument(document);
+  let dispatched = false;
   const name = await generateModelWorktreeName(input, args => {
     assertSshDocument(document);
+    dispatched = true;
     return model(args);
   });
-  assertSshDocument(document);
+  if (dispatched && assertDeliveryCurrent) assertDeliveryCurrent();
+  else assertSshDocument(document);
   return { name };
 }
 

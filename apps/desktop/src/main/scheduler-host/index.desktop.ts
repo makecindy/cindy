@@ -1,6 +1,7 @@
 import { projectForNewTask } from '../mcp-integrations/projectManagementCore.js';
 import {
   commitDesktopBoundScheduleModelGroupDecision,
+  findDesktopModelGroupLocationName,
   modelGroupSessionStart,
   resolveDesktopBoundScheduleModelGroup,
 } from '../model-groups/sessionStart.desktop.js';
@@ -28,6 +29,7 @@ import { getAgentIslandService } from '../agent-island/service.js';
 import { getDesktopNotificationsEnabled } from '../notificationService.js';
 import {
   applyPiImModelSelectionUnderLock,
+  applyScheduledModelSelectionUnderLock,
   acquirePendingAgentSwitchForDirectSend,
   readSessionPermanentModelGroupSelection,
   recoverScheduledBoundModelGroup,
@@ -58,7 +60,7 @@ import { withoutScheduleReplyOrigin } from './replyOrigin';
 import { scheduledReplyRequest, shouldSendScheduleOwnerNotification } from './replyOrigin.desktop';
 import { runOutsideDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { runOutsideTaskActionContext } from '../maker-ipc/taskActionAuthorization.js';
-import { listPluginEngineViews } from '../maker-ipc/pluginEnginesIpc.js';
+import { listPluginEngineViewsForAdmission, pluginEngineSettingsOf } from '../maker-ipc/pluginEnginesIpc.js';
 import { admitPluginEngineSwitchTarget } from '../maker-ipc/pluginEngineSessionAdmission.js';
 import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
 import { MakerScheduleRunner } from './runner.desktop';
@@ -88,7 +90,7 @@ import { companionHomes } from '../companion-cloud/homes.js';
 import { getScheduleWebhookHost, startScheduleWebhooks, stopScheduleWebhooks } from './webhook/runtime.js';
 
 import { createSchedulerHost, type SchedulerHostStartDeps } from './index.js';
-import { createSleepSchedulerGate } from '../sleepAware.js';
+import { createSleepSchedulerGate, didSystemSuspendSince } from '../sleepAware.js';
 import { forwardOrcaFollowUpEvent } from './orcaFollowUpEvent.desktop.js';
 import type { OnPreRunHookReport } from './pre-run-hook-report.js';
 
@@ -159,6 +161,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
         resolveDesktopBoundScheduleModelGroup(request, (sessionId, permanentTarget) =>
           readSessionPermanentModelGroupSelection(sessionId, permanentTarget)),
       commitBoundModelGroupDecision: (decisionId) => commitDesktopBoundScheduleModelGroupDecision(decisionId),
+      remoteSourceName: findDesktopModelGroupLocationName,
       recoverBoundModelGroup: (...args) => recoverScheduledBoundModelGroup(...args),
       maker: deps.maker,
       bootstrapSession: bootstrapScheduledSession,
@@ -186,6 +189,8 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
         acquirePendingAgentSwitchForDirectSend(
           sessionId, signal, selection, scheduledModelOverride, { scheduled: true, assertModelCurrent },
         ),
+      applyQueuedModelSelection: (sessionId, selection, signal, assertModelCurrent) =>
+        applyScheduledModelSelectionUnderLock(sessionId, selection, signal, assertModelCurrent),
       prepareModelPreferences: prepareScheduledModelPreferencesUnderLock,
       onModelDispatched: recordDispatchedModel,
       applyPiModelSelectionUnderLock: applyPiImModelSelectionUnderLock,
@@ -211,12 +216,13 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       resolveRouteCopyCapabilities,
       resolveDefaultModelRoute: resolveDefaultScheduleRoute,
       admitPluginEngine: async (route) => {
-        const target = { providerId: route.providerId, model: route.model, effort: route.effort };
+        const target = { providerId: route.providerId, model: route.model, effort: route.effort, carriedFastMode: route.carriedFastMode, permissionMode: route.permissionMode };
         const deviceId = route.agentDeviceId?.trim() || null;
         if (deviceId) {
-          return admitPluginEngineSwitchTarget(target, await readRemotePluginEngines(deviceId));
+          return admitPluginEngineSwitchTarget(target, await readRemotePluginEngines(deviceId, { forAdmission: true }));
         }
-        return admitPluginEngineSwitchTarget(target, listPluginEngineViews(), readModelDisableOverrides());
+        return admitPluginEngineSwitchTarget(target, await listPluginEngineViewsForAdmission(target.providerId, target.model), readModelDisableOverrides(),
+          pluginEngineSettingsOf);
       },
       schedulerQueue: {
         getLastUserActionAt: getSessionLastUserActionAt,
@@ -268,6 +274,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
     probeConnectivity: () => checkHostOutboundConnectivity(),
     log: (message, fields) => sleepAwareLog.info(message, fields),
   }),
+  didSystemSuspendSince: (sinceMs) => didSystemSuspendSince(sinceMs),
   isPassive: () => !app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1',
   dialogueWorkspaceRoots: () => dialogueWorkspaceRoots(),
   beforeAutomaticTimers: (active, deps) => warnMissingHookNode(active, deps.getMainWindow(), companionHomes.snapshot().demotedBotIds),

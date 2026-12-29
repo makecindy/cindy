@@ -31,5 +31,9 @@ export const PROVIDER_CUSTOM_IPC: readonly HostIpcEntry[] = [
   { channel: 'maker:provider:custom:create', ...write([CONFIG, KEYS, OPTIONS]) },
   { channel: 'maker:provider:custom:delete', ...write([PROVIDER_ID, OWNER_SCOPE, OPTIONS]) },
   { channel: 'maker:provider:custom:disconnect', ...write([PROVIDER_ID, OWNER_SCOPE, OPTIONS]) },
-  { channel: 'maker:provider:custom:update', ...write([CONFIG, KEYS, OPTIONS]) },
+  { channel: 'maker:provider:custom:update', ...write([CONFIG, KEYS, OPTIONS]), documentScope: 'connection',
+    documentScopeWhen: ([, , options]) => {
+      const receipts = (options as { listingReceipts?: unknown } | undefined)?.listingReceipts;
+      return receipts !== null && typeof receipts === 'object' && Object.keys(receipts).length > 0;
+    } },
 ];

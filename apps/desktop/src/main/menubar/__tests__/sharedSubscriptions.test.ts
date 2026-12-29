@@ -22,6 +22,24 @@ function quota(): ProviderShareInsights {
 }
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
 
+it.each([false, true])('preserves original scope exclusions in cached shared windows after expiry (resolved=%s)', resolved => {
+  const now = Date.now();
+  const value = quota();
+  value.quota!.accounts[0]!.windows = [
+    { kind: 'session', label: 'Gemini models · 5h', remainingPercent: 80, resetsAt: now - 1, windowMinutes: 300, models: resolved ? ['gemini-4-neon'] : [] },
+    { kind: 'week', label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: now + 86_400_000, windowMinutes: 10080, models: [] },
+    { kind: 'week', label: 'Account · weekly', remainingPercent: 70, resetsAt: now + 86_400_000, windowMinutes: 10080 },
+  ];
+  const source = sharedSubscription({ ...share, providerId: 'acp-plugin:antigravity:agy' }, value, now);
+  expect(source?.windows.map(window => window.label)).toEqual(resolved
+    ? ['Account · weekly']
+    : ['Claude and GPT models · weekly', 'Account · weekly']);
+  if (resolved) {
+    value.quota!.accounts[0]!.windows.pop();
+    expect(sharedSubscription({ ...share, providerId: 'acp-plugin:antigravity:agy' }, value, now)).toBeNull();
+  }
+});
+
 it('maps authorized weekly allowance without leaking identities, balances or reset controls', () => {
   expect(sharedSubscription(share, quota(), Date.now())).toMatchObject({
     id: 'share:one', brand: 'Claude', account: null, credits: null,
@@ -109,12 +127,12 @@ it('defaults shared Antigravity subscriptions to Gemini weekly quota while prese
   const source = sharedSubscription(agyShare, insights, now);
   expect(source).not.toBeNull();
   const raw = (key: string) => rawMainString(key, 'en');
-  const view = buildMenubarView({
+  const buildView = (sources: MenubarSubscriptionInput[]) => buildMenubarView({
     nowMs: now,
     updatedAtMs: now,
     locale: 'en',
     moneySymbol: '$',
-    sources: [source!],
+    sources,
     tasks: [],
     usage: {
       days: [],
@@ -128,6 +146,7 @@ it('defaults shared Antigravity subscriptions to Gemini weekly quota while prese
     uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
     t: createMenubarTranslate('en', raw),
   });
+  const view = buildView([source!]);
   expect(view.sources[0]).toMatchObject({ value: '95', fill: 0.95, resetsAtMs: now + 5 * day + 20 * hour });
   expect(view.routing?.nodes['a:' + source!.id]?.cell).toMatchObject({ value: '95', fill: 0.95, resetsAtMs: now + 5 * day + 20 * hour });
   expect(buildUsageWidgetSnapshot(view, now, () => null)?.sources[0]).toMatchObject({ value: '95', fill: 0.95, resetsAtMs: now + 5 * day + 20 * hour });
@@ -136,6 +155,37 @@ it('defaults shared Antigravity subscriptions to Gemini weekly quota while prese
     ['Gemini', '95%'],
     ['Claude & GPT', '20%'],
   ]);
+  expect(view.details[source!.id]).toMatchObject({
+    rings: [{ fraction: 0.98, color: 'fill' }, { fraction: 0.95, color: 'fill2' }],
+    legend: [{ label: '5-hour 98%', color: 'fill' }, { label: 'Weekly 95%', color: 'fill2' }],
+  });
+
+  const singlePoolSource = sharedSubscription(agyShare, {
+    ...insights,
+    quota: {
+      group: false,
+      partial: false,
+      accounts: [{
+        state: 'ready',
+        updatedAt: now - 60_000,
+        balance: null,
+        windows: [
+          { kind: 'week', remainingPercent: 95, resetsAt: now + 5 * day + 20 * hour, windowMinutes: 10_080, label: 'Gemini Models · weekly' },
+          { kind: 'session', remainingPercent: 98, resetsAt: now + 4 * hour, windowMinutes: 300, label: 'Gemini Models · 5h' },
+        ],
+      }],
+    },
+  }, now);
+  expect(singlePoolSource).not.toBeNull();
+  const singlePoolDetail = buildView([singlePoolSource!]).details[singlePoolSource!.id];
+  expect(singlePoolDetail?.groups).toBeUndefined();
+  expect(singlePoolDetail).toMatchObject({
+    rings: [{ fraction: 0.98, color: 'fill' }, { fraction: 0.95, color: 'fill2' }],
+    legend: [
+      { label: 'Gemini Models · 5h 98%', color: 'fill' },
+      { label: 'Gemini Models · weekly 95%', color: 'fill2' },
+    ],
+  });
 
   const routeRow = (id: string, name: string) => ({
     model: { id, name },
@@ -435,6 +485,28 @@ function harness() {
     },
   };
 }
+
+it.each(['openai', 'openai-sub-123456ab', 'openai-123456ab', 'anthropic', 'anthropic-sub-123456ab'])('republishes %s when a non-representative account expires without polling again', async providerId => {
+  const h = harness();
+  const value = quota();
+  const first = value.quota!.accounts[0]!;
+  value.quota!.accounts.push({ ...first, windows: [
+    { ...first.windows[0]!, remainingPercent: 12, resetsAt: Date.now() + 1000 },
+  ] });
+  h.changeShares([{ ...share, providerId, providerLabel: 'OpenAI' }]);
+  h.read.mockResolvedValue(value);
+  try {
+    h.reader.setOpen(true);
+    await h.reader.settled();
+    expect(h.sources[0]?.sharedAccounts).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(h.sources[0]?.sharedAccounts).toBeUndefined();
+    expect(h.sources[0]?.windows[0]?.usedPercent).toBe(54);
+    expect(h.read).toHaveBeenCalledTimes(1);
+  } finally {
+    h.reader.setOpen(false);
+  }
+});
 
 it('retains authorized shared balance and windows independently of weekly card eligibility', async () => {
   const h = harness();

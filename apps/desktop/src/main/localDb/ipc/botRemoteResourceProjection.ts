@@ -91,6 +91,10 @@ function sourceRevision(source: BotRemoteResourceSource): string {
     source.lastMessageAt ?? 0,
     source.lastReplyAt ?? 0,
     source.lastReadAt ?? 0,
+    source.unreadCount ?? '',
+    source.topicUnreadCount ?? '',
+    source.topicTimestamp ?? '',
+    source.topicPreview ? createHash('sha256').update(source.topicPreview).digest('hex').slice(0, 16) : '',
     source.hiddenAt ?? 0,
     source.pinnedAt ?? 0,
     source.activityAt,
@@ -124,7 +128,13 @@ export function botRemoteCollectionItemFromSource(
         : source.lastMessageRole === 'assistant' && source.lastMessageAt === source.lastReplyAt ? 'completed' : 'idle' },
       lastReplyAt: source.lastReplyAt ?? 0,
       ...(source.lastReadAt !== undefined ? { lastReadAt: source.lastReadAt } : {}),
+      ...(source.unreadCount !== undefined ? { unreadCount: source.unreadCount } : {}),
+      ...(source.topicUnreadCount !== undefined ? { topicUnreadCount: source.topicUnreadCount } : {}),
+      ...(source.topicPreview ? { topicPreview: source.topicPreview } : {}),
+      ...(source.topicTimestamp ? { topicTimestamp: source.topicTimestamp } : {}),
       ...(source.inboxSnooze ? { inboxSnooze: source.inboxSnooze } : {}),
+      pinned: Boolean(source.pinnedAt),
+      ...(source.pinnedAt ? { pinnedAt: source.pinnedAt } : {}),
       ...(source.description ? { subtitle: source.description } : {}),
       ...(source.lastMessagePreview ? { preview: source.lastMessagePreview } : {}),
       ...(source.activityAt ? { timestamp: source.activityAt } : {}),
@@ -167,7 +177,7 @@ export function visibleBotRemoteResourceSources(
     .filter(source => isBotVisibleRemotely(source) && !isCompanionShadowed(source.id))
     .sort((left, right) => {
       const pinned = Number(Boolean(right.pinnedAt)) - Number(Boolean(left.pinnedAt));
-      return pinned || right.activityAt - left.activityAt || left.id.localeCompare(right.id);
+      return pinned || (right.pinnedAt ?? 0) - (left.pinnedAt ?? 0) || right.activityAt - left.activityAt || left.id.localeCompare(right.id);
     });
 }
 

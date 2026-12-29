@@ -8,16 +8,27 @@ import { SystemCard } from '@/components/chat/SystemCard';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { i18n } from '@/i18n';
 import { makerChatStore } from '@/lib/makerChatStore';
+import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES } from '../../../../shared/orca-worker-project';
 import type { AgentInputProjection } from '../../../../shared/agentInputQueue';
-import { OrcaTeamProgressViewContext } from '../OrcaTeamEnableChatCard';
+import { OrcaTeamEnableChatCard, OrcaTeamCardActionsContext } from '../OrcaTeamEnableChatCard';
+import { revalidateWorkersProjection } from '../hooks/workerProjectionStore';
 import { useOrcaTeamEnableRun } from '../OrcaTeamEnableDialog';
+import { useOrcaTeamCanvasProgress } from '../OrcaTeamEnableProgress';
 import { dispatchDeferredUiAssignment } from '../deferredUiAssignment';
 import type { OrcaMemberCreationResult } from '../orcaMemberCreation';
 import { orcaTeamEnableRuns, type TeamEnableMember } from '../orcaTeamEnableRun';
+import { registerLeadWorkerCreationDialog } from '../orcaLeadTeamEditor';
 import type { WorkerTeamDraft } from '../workerTeamDraft';
 
 vi.mock('@/components/chat/MarkdownRenderer', () => ({ MarkdownRenderer: () => null }));
 vi.mock('@/features/learn/LearnStatusCard', () => ({ LearnStatusCard: () => null }));
+vi.mock('@/components/new-chat/ModelIconMark', () => ({
+  ModelIconMark: ({ providerId }: { providerId: string }) => <span data-model-icon={providerId} />,
+}));
+vi.mock('@/hooks/useDeviceProviders', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/hooks/useDeviceProviders')>(),
+  useDeviceProviders: () => ({ providers: [], loading: false, error: null, unsupported: false }),
+}));
 
 const draft: WorkerTeamDraft = { members: [], pinnedDevices: [], customRoles: [] };
 const viewId = 'lead-pane';
@@ -52,16 +63,16 @@ function LeadTimeline({ sessionId }: { sessionId: string }) {
     listener => makerChatStore.subscribe(sessionId, listener),
     () => makerChatStore.getSnapshot(sessionId),
   );
-  return <OrcaTeamProgressViewContext.Provider value={viewId}>
+  return <OrcaTeamCardActionsContext.Provider value={{ viewId }}>
     {snapshot.messages.map(row => row.systemCardType && (
       <SystemCard key={row.clientId} cardType={row.systemCardType} data={row.systemCardData} sessionId={sessionId} />
     ))}
-  </OrcaTeamProgressViewContext.Provider>;
+  </OrcaTeamCardActionsContext.Provider>;
 }
 
 beforeEach(async () => {
-  vi.stubEnv('DEV', true);
-  vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+  vi.stubEnv('DEV', false);
+  vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', undefined);
   vi.stubGlobal('electronAPI', { maker: { send }, localDb: { messages: { create: persist } } });
   send.mockClear();
   persist.mockClear();
@@ -77,6 +88,25 @@ afterEach(async () => {
   await i18n.changeLanguage('en');
 });
 
+it('hides the team status card and its progress actions in a production build with team mode disabled', async () => {
+  const lead = 'disabled-lead';
+  const run = orcaTeamEnableRuns.start({
+    translate: key => key,
+    leadSessionId: lead,
+    members: [members[0]!],
+    enableFirst: async () => created(lead, 1, false),
+    append: async () => created(lead, 2, false),
+    readActiveTeamState: async () => noTeam,
+    readRoster: async () => activeTeam,
+  }, draft, vi.fn(), { viewId })!;
+  expect(makerChatStore.getSnapshot(lead).messages[0]?.systemCardData).toEqual({ runId: run.id });
+
+  await run.queue.start();
+  vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '0');
+  const { container } = render(<LeadTimeline sessionId={lead} />);
+  expect(container.childElementCount).toBe(0);
+});
+
 it('updates the same local card in the background and retries only a definite failure', async () => {
   const lead = 'existing-lead';
   const first = Promise.withResolvers<OrcaMemberCreationResult>();
@@ -88,6 +118,7 @@ it('updates the same local card in the background and retries only a definite fa
     .mockReturnValueOnce(lost.promise)
     .mockResolvedValueOnce(created(lead, 2, false));
   const run = orcaTeamEnableRuns.start({
+    translate: key => key,
     leadSessionId: lead, members, enableFirst, append,
     readActiveTeamState: async () => enableFirst.mock.calls.length ? activeTeam : noTeam,
     readRoster: async () => activeTeam,
@@ -99,6 +130,7 @@ it('updates the same local card in the background and retries only a definite fa
   render(<LeadTimeline sessionId={lead} />);
   expect(screen.getByRole('heading', { name: '正在创建团队' })).toBeTruthy();
   expect(screen.getByText('已就绪 0 / 3 人')).toBeTruthy();
+  expect(screen.getByRole('button', { name: '查看团队' }).closest('header')).toBeTruthy();
   const developer = within(screen.getByText('开发 2').closest('li')!);
   expect(screen.queryByText('developer-2')).toBeNull();
   expect(developer.getByText('Windows 工作站')).toBeTruthy();
@@ -118,12 +150,14 @@ it('updates the same local card in the background and retries only a definite fa
   expect(screen.getByText('已就绪 · 首条任务已发送')).toBeTruthy();
   expect(screen.getByText(/^待核实/)).toBeTruthy();
 
-  fireEvent.click(screen.getByRole('button', { name: '查看进度' }));
+  fireEvent.click(screen.getByRole('button', { name: '查看团队' }));
   expect(orcaTeamEnableRuns.getSnapshot().viewing).toEqual({ run, viewId });
   await act(async () => orcaTeamEnableRuns.complete(run, viewId));
   expect(orcaTeamEnableRuns.getSnapshot().viewing).toBeNull();
   await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: '重试创建失败的成员' }));
+    const retry = screen.getByRole('button', { name: '重试创建失败的成员' });
+    expect(retry.closest('header')).toBeTruthy();
+    fireEvent.click(retry);
     await run.queue.start();
   });
   expect(append.mock.calls.slice(2)).toEqual([[expect.objectContaining({ leadSessionId: lead, label: 'developer-2' })]]);
@@ -135,15 +169,133 @@ it('updates the same local card in the background and retries only a definite fa
   expect(persist).not.toHaveBeenCalled();
 });
 
+it('retries without a team view only while the session allows card actions', async () => {
+  const lead = 'lead-without-team-view';
+  const enableFirst = vi.fn<() => Promise<OrcaMemberCreationResult>>()
+    .mockResolvedValueOnce({
+      status: 'not-created', leadSessionId: lead, error: { code: 'OTHER', cause: new Error('Prepare failed') },
+    })
+    .mockResolvedValueOnce(created(lead, 1, true));
+  const run = orcaTeamEnableRuns.start({
+    translate: key => key,
+    leadSessionId: lead, members: members.slice(0, 1), enableFirst,
+    append: vi.fn(), readActiveTeamState: async () => noTeam,
+  }, draft, undefined, {})!;
+  await run.queue.start();
+
+  const card = <OrcaTeamEnableChatCard sessionId={lead} runId={run.id} />;
+  const { rerender } = render(
+    <OrcaTeamCardActionsContext.Provider value={{ viewId: null }}>{card}</OrcaTeamCardActionsContext.Provider>,
+  );
+  expect(screen.getByRole('button', { name: '重试创建失败的成员' })).toBeTruthy();
+
+  rerender(<OrcaTeamCardActionsContext.Provider value={null}>{card}</OrcaTeamCardActionsContext.Provider>);
+  expect(screen.getByText('已就绪 0 / 1 人')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '重试创建失败的成员' })).toBeNull();
+  expect(enableFirst).toHaveBeenCalledTimes(1);
+
+  rerender(<OrcaTeamCardActionsContext.Provider value={{ viewId: null }}>{card}</OrcaTeamCardActionsContext.Provider>);
+  expect(screen.queryByRole('button', { name: '查看团队' })).toBeNull();
+  const retry = screen.getByRole('button', { name: '重试创建失败的成员' });
+  expect(retry.closest('header')).toBeTruthy();
+  await act(async () => {
+    fireEvent.click(retry);
+    await run.queue.start();
+  });
+  expect(enableFirst).toHaveBeenCalledTimes(2);
+  expect(screen.getByText('已就绪 1 / 1 人')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '重试创建失败的成员' })).toBeNull();
+});
+
+it('replaces an unresolved route with the actual model after the final member is created', async () => {
+  const lead = 'lead-with-route';
+  const receipt = Promise.withResolvers<OrcaMemberCreationResult>();
+  const member = {
+    ...members[0],
+    modelLabel: '专家',
+    form: { ...members[0].form, model: 'gpt-5.6-sol', modelGroup: '1dc0967d-1983-4cf4-af5b-580a6795b4bf', routeTaskEffort: 'low' },
+  };
+  const listWorkersByLead = vi.fn(async () => [{
+    id: 'worker-1', sessionId: 'worker-session-1',
+    session: { agentKind: 'codex', model: 'byok-openai-codex/gpt-6.2-sol', modelGroupRouteName: '专家', effort: 'medium' },
+  }]);
+  Object.assign(window.electronAPI.localDb, { orcaWorkflows: { listWorkersByLead } });
+  const run = orcaTeamEnableRuns.start({
+    translate: key => key,
+    leadSessionId: lead, members: [member], enableFirst: () => receipt.promise,
+    append: vi.fn(), readActiveTeamState: async () => noTeam,
+  }, draft, vi.fn(), { viewId })!;
+  const finishing = run.queue.start();
+  render(<LeadTimeline sessionId={lead} />);
+  expect(screen.getByText('专家')).toBeTruthy();
+  expect(screen.queryByText('GPT-5.6-Sol')).toBeNull();
+
+  await act(async () => {
+    receipt.resolve(created(lead, 1, true));
+    await finishing;
+    await revalidateWorkersProjection(lead);
+  });
+
+  const card = screen.getByRole('region', { name: '团队全部建好' });
+  expect(Array.from(card.children, ({ tagName }) => tagName)).toEqual(['HEADER', 'UL']);
+  expect(within(card).getByRole('listitem')).toBeTruthy();
+  expect(within(card).getByText('已就绪 1 / 1 人').closest('header')).toBeTruthy();
+  expect(within(card).getByRole('button', { name: '查看团队' }).closest('header')).toBeTruthy();
+  expect(screen.getByText('GPT-6.2 Sol · 中')).toBeTruthy();
+  expect(screen.queryByText('专家')).toBeNull();
+});
+
+it('shows the actual routed model instead of the raw plugin model id when an ACP source route picks another candidate', async () => {
+  const lead = 'lead-with-acp-source-route';
+  const receipt = Promise.withResolvers<OrcaMemberCreationResult>();
+  const member = {
+    ...members[0],
+    modelLabel: 'Plugin GPT',
+    pluginEngineName: 'Plugin Engine',
+    form: {
+      ...members[0].form,
+      agent: 'acp' as const,
+      providerId: 'plugin-engine-a',
+      model: 'plugin-a/gpt-6.2-sol',
+      modelGroup: 'src:shared-gpt-6.2-sol',
+      routeTaskEffort: 'low',
+    },
+  };
+  const listWorkersByLead = vi.fn(async () => [{
+    id: 'worker-1', sessionId: 'worker-session-1',
+    session: { agentKind: 'codex', model: 'byok-openai-codex/gpt-6.2-sol', modelGroupRouteName: 'GPT-6.2 Sol', effort: 'medium' },
+  }]);
+  Object.assign(window.electronAPI.localDb, { orcaWorkflows: { listWorkersByLead } });
+  const run = orcaTeamEnableRuns.start({
+    translate: key => key,
+    leadSessionId: lead, members: [member], enableFirst: () => receipt.promise,
+    append: vi.fn(), readActiveTeamState: async () => noTeam,
+  }, draft, vi.fn(), { viewId })!;
+  const finishing = run.queue.start();
+  render(<LeadTimeline sessionId={lead} />);
+  expect(screen.getByText('Plugin GPT')).toBeTruthy();
+
+  await act(async () => {
+    receipt.resolve(created(lead, 1, true));
+    await finishing;
+    await revalidateWorkersProjection(lead);
+  });
+
+  expect(screen.getByText('GPT-6.2 Sol · 中')).toBeTruthy();
+  expect(screen.queryByText(/plugin-a\/gpt-6\.2-sol/)).toBeNull();
+});
+
 it.each([
   { scenario: 'named remote', leadDeviceId: 'studio', computer: { name: 'Mac Studio', platform: 'darwin', isCurrent: false }, label: 'Mac Studio' },
   { scenario: 'unnamed remote', leadDeviceId: 'studio', computer: { name: 'Lead 所在电脑', platform: null, isCurrent: false, nameIsFallback: true }, label: '任务所在电脑' },
   { scenario: 'remote without a canvas', leadDeviceId: 'studio', computer: undefined, label: '任务所在电脑' },
   { scenario: 'local', leadDeviceId: undefined, computer: undefined, label: '本机' },
+  { scenario: 'named local', leadDeviceId: undefined, computer: { name: 'Local workstation with a long name', platform: 'darwin', isCurrent: true }, label: '本机' },
 ])('shows the default execution computer for $scenario and preserves explicitly named devices', async ({ scenario, leadDeviceId, computer, label }) => {
   const lead = `summary-device-${scenario}`;
   const receipt = Promise.withResolvers<OrcaMemberCreationResult>();
   const run = orcaTeamEnableRuns.start({
+    translate: key => key,
     leadSessionId: lead, leadDeviceId, members: members.slice(0, 2), enableFirst: () => receipt.promise,
     append: vi.fn(), readActiveTeamState: async () => noTeam,
   }, draft, vi.fn(), { viewId, canvas: computer ? { lead: { name: lead, computer }, devices: [], members: {} } : undefined })!;
@@ -172,6 +324,7 @@ it.each([
       : { status: 'not-created', leadSessionId: lead, error: { code: 'OTHER', cause: new Error('Prepare failed') } };
   });
   const run = orcaTeamEnableRuns.start({
+    translate: key => key,
     leadSessionId: lead, members: members.slice(0, 2), expectedTeamId: activeTeam.teamId, append,
     readActiveTeamState: async () => activeTeam, readRoster: async () => activeTeam,
   }, draft, undefined, { viewId, appendTeam: { id: activeTeam.teamId, existingMembers: [] } })!;
@@ -192,9 +345,11 @@ it.each([false, true])('shows the submitted companion model choice in progress a
   const member: TeamEnableMember = {
     ...members[1],
     displayName: '写作伙伴',
+    botName: '写作伙伴',
     form: { ...members[1].form, botId: 'writer', model: explicit ? members[1].form.model : '' },
   };
   const run = orcaTeamEnableRuns.start({
+    translate: key => key,
     leadSessionId: lead, members: [member], enableFirst: () => receipt.promise,
     append: vi.fn(), readActiveTeamState: async () => noTeam,
   }, draft, vi.fn(), { viewId })!;
@@ -235,6 +390,7 @@ it('rebuilds the Lead timeline with the original card after eviction and leaves 
     },
   });
   const run = orcaTeamEnableRuns.start({
+    translate: key => key,
     leadSessionId: lead, members: members.slice(0, 1), enableFirst: async () => created(lead, 1, true),
     append: vi.fn(), readActiveTeamState: async () => noTeam,
   }, draft, vi.fn(), { viewId })!;
@@ -279,6 +435,7 @@ it('distinguishes a queued first task, an unconfirmed delivery, and a member wit
   } as const;
   const enableFirst = vi.fn(async () => queued);
   const run = orcaTeamEnableRuns.start({
+    translate: key => key,
     leadSessionId: lead,
     members: [members[0], { ...members[1], form: { ...members[1].form, initialTask: 'Review the issue' } }, members[2]],
     enableFirst,
@@ -304,6 +461,7 @@ it.each([
   const dispatch = vi.fn(async () => ({ ok: true, wakeKind }));
   vi.stubGlobal('electronAPI', { maker: { send, dispatchOrcaUiAssignment: dispatch }, localDb: { messages: { create: persist } } });
   const run = orcaTeamEnableRuns.start({
+    translate: key => key,
     leadSessionId: lead, members: members.slice(0, 1), enableFirst: async () => created(lead, 1, false),
     append: vi.fn(), readActiveTeamState: async () => noTeam,
   }, draft, vi.fn(), {})!;
@@ -332,6 +490,7 @@ it.each([false, true])('binds the card to the confirmed companion Lead and ignor
   const receipt = Promise.withResolvers<OrcaMemberCreationResult>();
   const started = Promise.withResolvers<void>();
   const run = orcaTeamEnableRuns.start({
+    translate: key => key,
     leadSessionId: source, members: members.slice(0, 1),
     enableFirst: () => { started.resolve(); return receipt.promise; },
     append: vi.fn(), readActiveTeamState: async () => noTeam,
@@ -359,4 +518,221 @@ it.each([false, true])('binds the card to the confirmed companion Lead and ignor
     expect(within(timeline.container).queryByRole('region')).toBeNull();
     expect(makerChatStore.getSnapshot(lead).messages).toEqual([]);
   }
+});
+
+it('shows each member provider with its route or remote badge in the creation card', async () => {
+  const lead = 'provider-mark-lead';
+  const sourced: TeamEnableMember[] = [
+    { id: 'routed', displayName: '路由开发', modelLabel: 'Fast route', form: {
+      role: 'developer', model: 'claude-sonnet-4-6', agent: 'claude-code', providerId: 'anthropic', modelGroup: 'fast', initialTask: '',
+    } },
+    { id: 'remote', displayName: '远端审查', form: {
+      role: 'reviewer', model: 'gpt-6.2-sol', agent: 'codex', providerId: 'openai', initialTask: '',
+      executionDeviceId: 'office', executionDeviceName: 'Windows 工作站',
+    } },
+  ];
+  const run = orcaTeamEnableRuns.start({
+    translate: key => key,
+    leadSessionId: lead, members: sourced, enableFirst: () => new Promise(() => {}),
+    append: vi.fn(), readActiveTeamState: async () => noTeam,
+  }, draft, vi.fn(), { viewId })!;
+  void run.queue.start();
+  render(<LeadTimeline sessionId={lead} />);
+  const [routedRow, remoteRow] = screen.getAllByRole('listitem');
+  const routed = within(routedRow!).getByRole('img', { name: 'Claude Code' });
+  expect(routed.querySelector('[data-route-source-mark] [data-model-icon="anthropic"]')).toBeTruthy();
+  expect(routed.querySelector('[data-remote-source-mark]')).toBeNull();
+  const remote = within(remoteRow!).getByRole('img', { name: 'Codex' });
+  expect(remote.querySelector('[data-remote-source-mark] [data-model-icon="openai"]')).toBeTruthy();
+});
+
+it('opens the unified team editor from a settled card and falls back to progress when it cannot', async () => {
+  const lead = 'settled-card-lead';
+  const run = orcaTeamEnableRuns.start({
+    translate: key => key,
+    leadSessionId: lead, members: [members[2]!],
+    enableFirst: async () => created(lead, 1, true),
+    append: vi.fn(), readActiveTeamState: async () => noTeam,
+  }, draft, undefined, {})!;
+  await run.queue.start();
+  render(<LeadTimeline sessionId={lead} />);
+  const viewTeam = () => screen.getByRole('button', { name: '查看团队' });
+
+  fireEvent.click(viewTeam());
+  expect(orcaTeamEnableRuns.getSnapshot().viewing).toEqual({ run, viewId });
+  await act(async () => orcaTeamEnableRuns.complete(run, viewId));
+
+  const editTeam = vi.fn<() => Promise<boolean>>().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+  let unregister = () => {};
+  act(() => { unregister = registerLeadWorkerCreationDialog(lead, null, editTeam); });
+  await act(async () => fireEvent.click(viewTeam()));
+  expect(editTeam).toHaveBeenLastCalledWith('team', undefined, undefined, ['worker-1']);
+  expect(orcaTeamEnableRuns.getSnapshot().viewing).toBeNull();
+
+  await act(async () => fireEvent.click(viewTeam()));
+  expect(editTeam).toHaveBeenCalledTimes(2);
+  expect(orcaTeamEnableRuns.getSnapshot().viewing).toEqual({ run, viewId });
+  await act(async () => orcaTeamEnableRuns.complete(run, viewId));
+
+  act(() => unregister());
+  fireEvent.click(viewTeam());
+  expect(editTeam).toHaveBeenCalledTimes(2);
+  expect(orcaTeamEnableRuns.getSnapshot().viewing).toEqual({ run, viewId });
+  await act(async () => orcaTeamEnableRuns.complete(run, viewId));
+});
+
+it.each([
+  ['a failed member', { status: 'not-created', leadSessionId: 'unsettled-card-lead', error: { code: 'OTHER', cause: new Error('Prepare failed') } }],
+  ['an unconfirmed first task', created('unsettled-card-lead', 1, false)],
+] as const)('keeps the progress snapshot for %s even when the team editor is ready', async (_case, result) => {
+  const lead = 'unsettled-card-lead';
+  const run = orcaTeamEnableRuns.start({
+    translate: key => key,
+    leadSessionId: lead, members: [members[0]!],
+    enableFirst: async () => result,
+    append: vi.fn(), readActiveTeamState: async () => noTeam,
+  }, draft, undefined, {})!;
+  await run.queue.start();
+  const editTeam = vi.fn(async () => true);
+  const unregister = registerLeadWorkerCreationDialog(lead, null, editTeam);
+  render(<LeadTimeline sessionId={lead} />);
+
+  fireEvent.click(screen.getByRole('button', { name: '查看团队' }));
+  expect(editTeam).not.toHaveBeenCalled();
+  expect(orcaTeamEnableRuns.getSnapshot().viewing).toEqual({ run, viewId });
+  orcaTeamEnableRuns.background(viewId);
+  unregister();
+});
+
+it('badges only the member created through the merged source route it followed from the Lead', () => {
+  const lead = 'merged-route-mark-lead';
+  const sourced: TeamEnableMember[] = [
+    { id: 'merged', displayName: '合并路由开发', modelLabel: 'Anthropic', form: {
+      role: 'developer', model: 'claude-opus-5-5', agent: 'claude-code', providerId: 'anthropic', modelGroup: 'src:merged-anthropic', initialTask: '',
+    } },
+    { id: 'single', displayName: '单来源审查', form: {
+      role: 'reviewer', model: 'claude-opus-5-5', agent: 'claude-code', providerId: 'anthropic', initialTask: '',
+    } },
+  ];
+  const run = orcaTeamEnableRuns.start({
+    translate: key => key,
+    leadSessionId: lead, members: sourced, enableFirst: () => new Promise(() => {}),
+    append: vi.fn(), readActiveTeamState: async () => noTeam,
+  }, draft, vi.fn(), { viewId })!;
+  void run.queue.start();
+  render(<LeadTimeline sessionId={lead} />);
+  const [mergedRow, singleRow] = screen.getAllByRole('listitem');
+  const merged = within(mergedRow!).getByRole('img', { name: 'Claude Code' });
+  expect(merged.querySelector('[data-route-source-mark] [data-model-icon="anthropic"]')).toBeTruthy();
+  const single = within(singleRow!).getByRole('img', { name: 'Claude Code' });
+  expect(single.querySelector('[data-model-icon="anthropic"]')).toBeTruthy();
+  expect(single.querySelector('[data-route-source-mark]')).toBeNull();
+});
+
+it.each([
+  {
+    name: 'NO_PROVIDER_FOR_AGENT',
+    cause: new Error('[NO_PROVIDER_FOR_AGENT] no provider'),
+    formPatch: {},
+    expected: '远程设备没有为该 Agent 连接可用的模型供应商。请在远程设备上完成连接后重试。',
+    unexpected: '当前设备没有为该 Agent 连接可用的模型供应商',
+  },
+  {
+    name: 'DEVICE_LINK_CHANNEL_NOT_ALLOWED',
+    cause: new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel not allowed'),
+    formPatch: {},
+    expected: '远程设备的版本过旧，暂不支持协同',
+    unexpected: '开启协同失败',
+  },
+  {
+    name: 'rejected remote directory',
+    cause: new Error(`[INVALID_PARAMS] ${ORCA_WORKER_PROJECT_REJECTION_MESSAGES.workingDirUnavailable}`),
+    formPatch: { workingDir: '/missing/project', projectPath: '/missing/project' },
+    expected: '任务所在电脑 上找不到这个目录或不允许使用。Worker 没有创建。',
+    unexpected: '所选模型或协同配置已不可用',
+  },
+])('shows remote guidance on the status card and progress panel when adding a single Worker fails on a remote Lead ($name)', async ({ name, cause, formPatch, expected, unexpected }) => {
+  const lead = `remote-single-failure-${name}`;
+  const run = orcaTeamEnableRuns.start({
+    translate: key => key,
+    leadSessionId: lead,
+    leadDeviceId: 'host-b',
+    expectedTeamId: activeTeam.teamId,
+    single: true,
+    members: [{ ...members[0]!, form: { ...members[0]!.form, ...formPatch } }],
+    append: async () => ({ status: 'not-created', leadSessionId: lead, error: { code: 'OTHER', cause } }),
+    readActiveTeamState: async () => activeTeam,
+  }, draft, undefined, { appendTeam: { id: activeTeam.teamId, existingMembers: [] } })!;
+  await run.queue.start();
+
+  render(<LeadTimeline sessionId={lead} />);
+  const row = within(screen.getByRole('listitem'));
+  expect(row.getByText(text => text.includes(expected))).toBeTruthy();
+  expect(row.queryByText(text => text.includes(unexpected))).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: '查看团队' }));
+  expect(orcaTeamEnableRuns.getSnapshot().viewing?.run).toBe(run);
+  const { result } = renderHook(() => useOrcaTeamCanvasProgress(run, {
+    appending: Boolean(run.appendTeam),
+    onBackground: vi.fn(),
+    onClose: vi.fn(),
+    onEscape: vi.fn(),
+    onDone: () => true,
+    onSwitchToSingle: vi.fn(),
+  }));
+  const panel = render(<>{result.current?.details()}</>);
+  expect(within(panel.container).getByText(expected)).toBeTruthy();
+});
+
+it('shows the remote Lead computer name when a rejected directory fails with a named canvas', async () => {
+  const lead = 'remote-single-dir-named';
+  const cause = new Error(`[INVALID_PARAMS] ${ORCA_WORKER_PROJECT_REJECTION_MESSAGES.workingDirUnavailable}`);
+  const run = orcaTeamEnableRuns.start({
+    translate: key => key,
+    leadSessionId: lead,
+    leadDeviceId: 'host-b',
+    expectedTeamId: activeTeam.teamId,
+    members: [{ ...members[0]!, form: { ...members[0]!.form, workingDir: '/missing/project', projectPath: '/missing/project' } }],
+    append: async () => ({ status: 'not-created', leadSessionId: lead, error: { code: 'OTHER', cause } }),
+    readActiveTeamState: async () => activeTeam,
+  }, draft, undefined, {
+    viewId,
+    appendTeam: { id: activeTeam.teamId, existingMembers: [] },
+    canvas: { lead: { name: lead, computer: { name: 'Mac Studio', platform: 'darwin', isCurrent: false } }, devices: [], members: {} },
+  })!;
+  await run.queue.start();
+
+  render(<LeadTimeline sessionId={lead} />);
+  expect(within(screen.getByRole('listitem')).getByText(text =>
+    text.includes('Mac Studio 上找不到这个目录或不允许使用。Worker 没有创建。'))).toBeTruthy();
+});
+
+it('shows remote guidance in the progress panel when viewing a failed single Worker run on a remote Lead', async () => {
+  const lead = 'remote-single-progress-failure';
+  const run = orcaTeamEnableRuns.start({
+    translate: key => key,
+    leadSessionId: lead,
+    leadDeviceId: 'host-b',
+    expectedTeamId: activeTeam.teamId,
+    single: true,
+    members: [members[0]!],
+    append: async () => ({
+      status: 'not-created',
+      leadSessionId: lead,
+      error: { code: 'OTHER', cause: new Error('[NO_PROVIDER_FOR_AGENT] no provider') },
+    }),
+    readActiveTeamState: async () => activeTeam,
+  }, draft, undefined, { appendTeam: { id: activeTeam.teamId, existingMembers: [] } })!;
+  await run.queue.start();
+
+  const { result } = renderHook(() => useOrcaTeamCanvasProgress(run, {
+    appending: true,
+    onBackground: vi.fn(),
+    onClose: vi.fn(),
+    onEscape: vi.fn(),
+    onDone: () => true,
+    onSwitchToSingle: vi.fn(),
+  }));
+  render(<>{result.current?.details()}</>);
+  expect(screen.getByText('远程设备没有为该 Agent 连接可用的模型供应商。请在远程设备上完成连接后重试。')).toBeTruthy();
 });

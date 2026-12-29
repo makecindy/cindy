@@ -1,4 +1,5 @@
 import { mayRecordTurnUsage, turnUsageAdmission } from './usage/turnUsageAdmission.js';
+import { modelUsageTokenCount } from './usage/modelUsageDelta.js';
 import { createXaiRateLimitPublisher } from './usage/xaiRateLimits.js';
 export { USAGE_XAI_RATE_LIMIT_CHANGED, USAGE_XAI_PROVIDER_RATE_LIMIT_CHANGED } from './usage/xaiRateLimits.js';
 
@@ -154,16 +155,7 @@ export async function recordModelTurnUsage(
   }
   if (!sessionId || !mayRecordTurnUsage()) return;
   try {
-    await incrementDailySessionUsage(
-      sessionId,
-      [
-        modelDelta.inputTokensDelta,
-        modelDelta.outputTokensDelta,
-        modelDelta.cacheReadTokensDelta,
-        modelDelta.cacheCreateTokensDelta,
-      ].reduce((sum, value) => sum + (Number.isFinite(value) && value > 0 ? value : 0), 0),
-      ts,
-    );
+    await incrementDailySessionUsage(sessionId, modelUsageTokenCount(modelDelta), ts);
   } catch (err) {
     log.warn(
       'record session turn usage failed:',
@@ -436,11 +428,23 @@ function codexUsageStore(providerId = 'openai') {
   }
   return store;
 }
-export function recordCodexAccountUsageSnapshot(snapshot: unknown, providerId?: string): Promise<void> {
-  return codexUsageStore(providerId).record(snapshot);
+export interface CodexAccountUsageWriter {
+  fingerprint?: string;
+  isCurrent(): boolean;
 }
-export function clearCodexAccountUsageSnapshot(providerId?: string): Promise<void> {
-  return codexUsageStore(providerId).clear();
+export function recordCodexAccountUsageSnapshot(snapshot: unknown, providerId?: string, writer?: CodexAccountUsageWriter): Promise<void> {
+  return codexUsageStore(providerId).record(snapshot, writer);
+}
+export function clearCodexAccountUsageSnapshot(providerId?: string, isCurrent?: () => boolean): Promise<void> {
+  return codexUsageStore(providerId).clear(isCurrent);
+}
+export function forgetCodexAccountUsageSnapshots(): void {
+  codexUsageStores.clear();
+}
+export function readAttributedCodexAccountUsage(
+  providerId?: string,
+): Promise<{ snapshot: CodexAccountUsagePayload; fingerprint: string | null } | null> {
+  return codexUsageStore(providerId).readAttributed();
 }
 export function broadcastCodexAccountAuthReady(providerId: string): void {
   const payload = { providerId };
@@ -477,6 +481,14 @@ function createCodexUsageStore(providerId: string) {
   let codexAppServerBuckets: Record<string, RateLimitSnapshot> = {};
   let codexAppServerLatestBucketKey: string | null = null;
   let codexWebAccountUsageSnapshot: RateLimitSnapshot | null = null;
+  let codexAccountUsageFingerprint: string | null = null;
+
+  function forgetCodexAccountUsageSlots(): void {
+    codexAppServerBuckets = {};
+    codexAppServerLatestBucketKey = null;
+    codexWebAccountUsageSnapshot = null;
+    codexAccountUsageFingerprint = null;
+  }
 
   function pruneStaleCodexBuckets(nowMs: number): void {
     const next: Record<string, RateLimitSnapshot> = {};
@@ -502,9 +514,7 @@ function createCodexUsageStore(providerId: string) {
     generation += 1;
     codexAccountUsageLoadPromise = null;
     codexAccountUsageHydrated = false;
-    codexAppServerBuckets = {};
-    codexAppServerLatestBucketKey = null;
-    codexWebAccountUsageSnapshot = null;
+    forgetCodexAccountUsageSlots();
   }
 
   function buildCodexAccountUsagePayload(): CodexAccountUsagePayload | null {
@@ -538,7 +548,13 @@ function createCodexUsageStore(providerId: string) {
           codexAccountUsageHydrated = true;
           if (!parsed) return;
           if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            const slots = splitPersistedCodexAccountUsage(parsed as Record<string, unknown>);
+            const { accountFingerprint, ...persisted } = parsed as Record<string, unknown>;
+            const persistedFingerprint = typeof accountFingerprint === 'string' ? accountFingerprint : null;
+            if (codexAccountUsageFingerprint !== null && codexAccountUsageFingerprint !== persistedFingerprint) return;
+            if (Object.keys(codexAppServerBuckets).length === 0 && !codexWebAccountUsageSnapshot) {
+              codexAccountUsageFingerprint = persistedFingerprint;
+            }
+            const slots = splitPersistedCodexAccountUsage(persisted);
             const persistedBuckets = slots.appServerBuckets;
             const mergedBuckets: Record<string, RateLimitSnapshot> = { ...persistedBuckets };
             for (const [key, pending] of Object.entries(codexAppServerBuckets)) {
@@ -565,7 +581,7 @@ function createCodexUsageStore(providerId: string) {
     }
   }
 
-  async function recordCodexAccountUsageSnapshot(snapshot: unknown): Promise<void> {
+  async function recordCodexAccountUsageSnapshot(snapshot: unknown, writer?: CodexAccountUsageWriter): Promise<void> {
     if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return;
 
     resetCodexAccountUsageCacheIfOwnerChanged();
@@ -573,6 +589,9 @@ function createCodexUsageStore(providerId: string) {
     const owner = codexAccountUsageOwner;
     await ensureCodexAccountUsageLoaded();
     if (startedGeneration !== generation || owner !== currentAccountUsageOwner() || !accountPresent()) return;
+    if (writer && !writer.isCurrent()) return;
+    if (writer && (!writer.fingerprint || writer.fingerprint !== codexAccountUsageFingerprint)) forgetCodexAccountUsageSlots();
+    codexAccountUsageFingerprint = writer?.fingerprint ?? null;
     const incoming = snapshot as RateLimitSnapshot;
     if (incoming.source === 'openai-web') {
       codexWebAccountUsageSnapshot = mergeCodexAccountUsageSnapshot(
@@ -602,8 +621,8 @@ function createCodexUsageStore(providerId: string) {
     }
 
     try {
-      await writeStoredAccountUsage('openai', accountId, payload,
-        () => startedGeneration === generation && owner === currentAccountUsageOwner() && accountPresent());
+      await writeStoredAccountUsage('openai', accountId, payload && writer?.fingerprint ? { ...payload, accountFingerprint: writer.fingerprint } : payload,
+        () => startedGeneration === generation && owner === currentAccountUsageOwner() && accountPresent() && (!writer || writer.isCurrent()));
     } catch (err) {
       log.warn(
         'recordCodexAccountUsageSnapshot failed:',
@@ -612,18 +631,16 @@ function createCodexUsageStore(providerId: string) {
     }
   }
 
-  async function clearCodexAccountUsageSnapshot(): Promise<void> {
+  async function clearCodexAccountUsageSnapshot(isCurrent?: () => boolean): Promise<void> {
     resetCodexAccountUsageCacheIfOwnerChanged();
     generation += 1;
     codexAccountUsageLoadPromise = null;
     codexAccountUsageHydrated = true;
-    codexAppServerBuckets = {};
-    codexAppServerLatestBucketKey = null;
-    codexWebAccountUsageSnapshot = null;
+    forgetCodexAccountUsageSlots();
     broadcastCodexAccountUsage(null, providerId);
 
     try {
-      await writeStoredAccountUsage('openai', accountId, null);
+      await writeStoredAccountUsage('openai', accountId, null, isCurrent);
     } catch (err) {
       log.warn(
         'clearCodexAccountUsageSnapshot failed:',
@@ -632,13 +649,18 @@ function createCodexUsageStore(providerId: string) {
     }
   }
 
-  async function readCodexAccountUsageSnapshot(): Promise<CodexAccountUsagePayload | null> {
+  async function readAttributedCodexAccountUsage(): Promise<{ snapshot: CodexAccountUsagePayload; fingerprint: string | null } | null> {
     resetCodexAccountUsageCacheIfOwnerChanged();
     const owner = codexAccountUsageOwner;
     const startedGeneration = generation;
     await ensureCodexAccountUsageLoaded();
     if (owner !== currentAccountUsageOwner() || startedGeneration !== generation || !accountPresent()) return null;
-    return buildCodexAccountUsagePayload();
+    const snapshot = buildCodexAccountUsagePayload();
+    return snapshot && { snapshot, fingerprint: codexAccountUsageFingerprint };
+  }
+
+  async function readCodexAccountUsageSnapshot(): Promise<CodexAccountUsagePayload | null> {
+    return (await readAttributedCodexAccountUsage())?.snapshot ?? null;
   }
 
   function peekCodexAccountUsageSnapshot(): CodexAccountUsagePayload | null {
@@ -646,7 +668,8 @@ function createCodexUsageStore(providerId: string) {
     return buildCodexAccountUsagePayload();
   }
 
-  return { record: recordCodexAccountUsageSnapshot, clear: clearCodexAccountUsageSnapshot, read: readCodexAccountUsageSnapshot, peek: peekCodexAccountUsageSnapshot };
+  return { record: recordCodexAccountUsageSnapshot, clear: clearCodexAccountUsageSnapshot, read: readCodexAccountUsageSnapshot,
+    readAttributed: readAttributedCodexAccountUsage, peek: peekCodexAccountUsageSnapshot };
 }
 
 export type { XaiRateLimitSnapshot } from '../shared/xaiRateLimit';

@@ -1,8 +1,9 @@
-import { activeOwnerScopeKey, type getActiveDataOwnerPushStamp } from '../appSessionState.js';
+import { activeOwnerScopeKey, getDataOwnerLifetime, isAppSessionBoundaryPending, type getActiveDataOwnerPushStamp } from '../appSessionState.js';
 import {
   getNewMakerModelTuning, getRemoteNewMakerDefaults, getSelectedNewMakerPluginEngine, getSelectedNewMakerRoute,
 } from '../maker-host/newMakerDefaultsCache.js';
 import type { PluginEngineView } from '../../shared/pluginEngines.js';
+import { listImportPluginEngineViews } from './pluginEngineSelection.js';
 import type { ImportTargetHarness, NativeHarness, SourceAdapter, ImportJobView } from './types.js';
 
 type Agent = Parameters<typeof getRemoteNewMakerDefaults>[0];
@@ -11,7 +12,7 @@ type Stamp = ReturnType<typeof getActiveDataOwnerPushStamp>;
 type AppPath = 'userData' | 'appData';
 
 interface RuntimePorts<Codex, Media> {
-  listPluginEngineViews(): PluginEngineView[];
+  listPluginEngineViews: typeof import('../maker-ipc/pluginEnginesIpc.js').listPluginEngineViewsForAdmission;
   preferred(agent: Agent, providerId: string | null, model: string): Promise<Route>;
   fallback(agent: Agent): Promise<Route>;
   codex(): Codex;
@@ -21,6 +22,17 @@ interface RuntimePorts<Codex, Media> {
   sessionCreated(sessionId: string, options?: { includeArchived?: boolean; silentPendingArchive?: boolean }): void;
   appPath(name: AppPath): string | null;
   dialogues(): string[];
+  readsHostHistory?(): boolean;
+  allocateDialogueWorkspace(
+    sessionId: string,
+    nowMs: number,
+    onLeafCreated?: (dir: string, identity: { dev: bigint; ino: bigint }) => void,
+    assertAuthorized?: () => void,
+  ): Promise<string>;
+}
+
+export function readsHostImportHistory(env: Readonly<Record<string, string | undefined>>, packaged: boolean): boolean {
+  return packaged || env.XDT_ISOLATED !== '1' || env.XDT_ISOLATED_HOST_HISTORY === '1';
 }
 
 export function createSessionImportRuntimeCore<Codex, Media>(ports: RuntimePorts<Codex, Media>) {
@@ -38,13 +50,18 @@ export function createSessionImportRuntimeCore<Codex, Media>(ports: RuntimePorts
   }> {
     const owner = activeOwnerScopeKey();
     if (!native) {
+      const lifetime = getDataOwnerLifetime();
+      const selected = getSelectedNewMakerPluginEngine(owner);
       let views: PluginEngineView[] = [];
       try {
-        views = ports.listPluginEngineViews();
+        views = await listImportPluginEngineViews(ports.listPluginEngineViews, preferredPluginEngine, selected);
       } catch {
         views = [];
       }
-      const pluginRoute = pickPluginEngineRoute(preferredPluginEngine, getSelectedNewMakerPluginEngine(owner), views);
+      if (owner !== activeOwnerScopeKey() || lifetime !== getDataOwnerLifetime() || isAppSessionBoundaryPending()) {
+        throw new Error('Account changed during model lookup');
+      }
+      const pluginRoute = pickPluginEngineRoute(preferredPluginEngine, selected, views);
       if (pluginRoute) return pluginRoute;
     }
 
@@ -81,7 +98,11 @@ export function createSessionImportRuntimeCore<Codex, Media>(ports: RuntimePorts
     async modelProvider(providerId: string | null, model: string) { return ports.modelProvider(providerId, model); },
     async media() { return ports.media(); },
     scanPaths() {
-      return { userData: ports.appPath('userData'), appData: ports.appPath('appData'), dialogues: ports.dialogues() };
+      return {
+        userData: ports.appPath('userData'), appData: ports.appPath('appData'), dialogues: ports.dialogues(),
+        readsHostHistory: ports.readsHostHistory?.() ?? true,
+      };
     },
+    allocateDialogueWorkspace: ports.allocateDialogueWorkspace,
   };
 }

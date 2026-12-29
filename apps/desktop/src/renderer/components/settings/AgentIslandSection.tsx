@@ -17,7 +17,9 @@ import { Tip } from '@/components/ui/tooltip';
 
 import { SettingsBlock, SettingsCard, SettingsField, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { Select } from '@/components/ui/select';
+import { Slider } from '@/components/ui/slider';
 import { Switch } from '@/components/ui/switch';
+import { TrackbarRow } from '@/components/ui/trackbar-row';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { useAgentIslandSettings } from '@/hooks/useAgentIslandSettings';
@@ -175,6 +177,7 @@ export function AgentIslandSection() {
     displayTarget,
     displayOptions,
     setSoundEnabled,
+    setSoundVolume,
     setSound,
     resetSoundSettings,
     setMascotSkin,
@@ -448,6 +451,25 @@ export function AgentIslandSection() {
 
               {soundSettings.enabled && (
                 <SettingsBlock className="grid gap-2">
+                  <TrackbarRow
+                    label={t('settings.agentIsland.soundVolume')}
+                    value={t('settings.agentIsland.soundVolumeValue', {
+                      percent: Math.round(soundSettings.volume * 100),
+                    })}
+                  >
+                    <Slider
+                      data-setting-id={agentIslandSettings.soundLabel.id}
+                      aria-label={t('settings.agentIsland.soundVolume')}
+                      aria-valuetext={t('settings.agentIsland.soundVolumeValue', {
+                        percent: Math.round(soundSettings.volume * 100),
+                      })}
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      value={[soundSettings.volume]}
+                      onValueChange={([volume]) => setSoundVolume(volume)}
+                    />
+                  </TrackbarRow>
                   {AGENT_ISLAND_SOUND_EVENTS.map((event) => (
                     <AgentIslandSoundRow
                       key={event}

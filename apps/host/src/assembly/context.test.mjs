@@ -95,8 +95,26 @@ test('a valid lease for another directory grants no assembly write access', t =>
   fs.mkdirSync(other);
   const ctx = testAssemblyContext({ profileDir, admission: { profile: fs.realpathSync(other), assertCurrent() {} },
     assertWritable() {}, localDbAdmission: { assertWritable() {} } });
-  for (const access of [() => ctx.admission, ctx.assertWritable, ctx.localDbAdmission.assertWritable])
+  for (const access of [() => ctx.admission, () => ctx.currentAdmission(), ctx.assertWritable, ctx.localDbAdmission.assertWritable])
     assert.throws(access, { code: 'HANDOVER_UNVERIFIED' });
+});
+
+test('currentAdmission returns null without a handover lease and validates active leases strictly', t => {
+  const root = fs.mkdtempSync(path.join(tmpdir(), 'writer-admission-optional-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const noLease = testAssemblyContext({ profileDir: root, admission: null });
+  assert.equal(noLease.currentAdmission(), null);
+  assert.throws(() => noLease.admission, { code: 'HANDOVER_UNVERIFIED' });
+
+  let active = true;
+  const lease = {
+    profile: fs.realpathSync(root),
+    assertCurrent() { if (!active) throw new Error('revoked'); },
+  };
+  const withLease = testAssemblyContext({ profileDir: root, admission: lease });
+  assert.equal(withLease.currentAdmission(), lease);
+  active = false;
+  assert.throws(() => withLease.currentAdmission(), /revoked/);
 });
 
 function capturedServices() {

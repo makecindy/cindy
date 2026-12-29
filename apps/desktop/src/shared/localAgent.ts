@@ -7,6 +7,35 @@ export interface LocalAgentConnection {
   createVisibleSessions?: boolean;
 }
 
+export type LocalAgentAuthorizationDecision = {
+  decision: 'deny' | 'once' | 'always';
+};
+
+export type LocalAgentConfirmationAnswer = boolean | LocalAgentAuthorizationDecision;
+
+export function isLocalAgentAuthorizationDecision(
+  value: unknown,
+): value is LocalAgentAuthorizationDecision {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record);
+  return (
+    keys.length === 1 &&
+    keys[0] === 'decision' &&
+    (record.decision === 'deny' || record.decision === 'once' || record.decision === 'always')
+  );
+}
+
+export function isLocalAgentConfirmationAnswer(
+  value: unknown,
+): value is LocalAgentConfirmationAnswer {
+  return typeof value === 'boolean' || isLocalAgentAuthorizationDecision(value);
+}
+
+export function isLocalAgentConfirmationApproved(answer: LocalAgentConfirmationAnswer): boolean {
+  return answer === true || (typeof answer === 'object' && answer.decision !== 'deny');
+}
+
 export interface LocalAgentSettingsApi {
   developerConnection(): Promise<LocalAgentDeveloperConnection | null>;
   connections(): Promise<LocalAgentConnection[]>;
@@ -15,7 +44,8 @@ export interface LocalAgentSettingsApi {
   onConnectionsChanged(listener: () => void): () => void;
   onConfirmation(listener: (request: LocalAgentConfirmation) => void): () => void;
   onConfirmationDismissed(listener: (requestId: string) => void): () => void;
-  answerConfirmation(requestId: string, confirmed: boolean): Promise<boolean>;
+  answerConfirmation(requestId: string, answer: LocalAgentConfirmationAnswer): Promise<boolean>;
+  notifyConfirmationReady?(ready: boolean): void;
 }
 
 export interface LocalAgentConfirmation {
@@ -25,6 +55,7 @@ export interface LocalAgentConfirmation {
   detail: string;
   confirmText: string;
   cancelText: string;
+  tertiaryText?: string;
 }
 
 export interface LocalAgentInstanceInfo {

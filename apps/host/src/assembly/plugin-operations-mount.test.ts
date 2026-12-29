@@ -35,12 +35,14 @@ const log = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() 
 const manifest = (id: string) => ({ schemaVersion: 3, minCindyVersion: '0.1.61', id, name: 'Mount test',
   kind: 'chip', version: '1.0.0', entry: 'main.js', tools: [{ name: 'echo', description: 'Echo', parameters: { type: 'object' } }] });
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, options: { withHandoverLease?: boolean } = {}) {
   const cleanup = lifoCleanup(t);
   const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-plugin-operations-mount-')));
   cleanup.after(() => fs.rm(profile, { recursive: true, force: true }));
-  const occupancy = await acquireHostAdmission(profile, { async verifyRetirement(root) { assert.equal(root, profile); }, async fenceDatabases() {} }, true);
-  cleanup.after(occupancy.release);
+  const occupancy = options.withHandoverLease === false
+    ? null
+    : await acquireHostAdmission(profile, { async verifyRetirement(root) { assert.equal(root, profile); }, async fenceDatabases() {} }, true);
+  if (occupancy) cleanup.after(occupancy.release);
   configureHostOwner({ userDataDir: profile, ownerId: owner });
   commitVolatileAppSession('cloud', owner, true);
   configureAppDataDir(path.join(profile, 'app-data'));
@@ -60,7 +62,7 @@ async function fixture(t: TestContext) {
   const state = { hold: 0, boundary: false, runtime: runtime as typeof runtime | null };
   const admission = { readOwnerStamp: getActiveDataOwnerPushStamp, profileHoldGeneration: () => state.hold,
     isOwnerBoundaryPending: () => state.boundary, assertWritable() {} };
-  const ctx = testAssemblyContext({ profileDir: profile, admission: occupancy.admission, localDbAdmission: admission,
+  const ctx = testAssemblyContext({ profileDir: profile, admission: occupancy?.admission ?? null, localDbAdmission: admission,
     ...wirePluginOperations({ get plugins() { return state.runtime; } }),
     pluginAuthor: { pluginBaseUrl: () => 'https://fixture.invalid' },
   });
@@ -166,13 +168,21 @@ for (const loss of ['hold', 'lease', 'caller', 'boundary', 'owner', 'runtime'] a
     try {
       if (loss === 'hold') f.state.hold++;
       if (loss === 'boundary') f.state.boundary = true;
-      if (loss === 'lease') f.occupancy.release();
+      if (loss === 'lease') f.occupancy!.release();
       if (loss === 'caller') valid = false;
       if (loss === 'owner') { commitVolatileAppSession('cloud', 'second', true); commitVolatileAppSession('cloud', owner, true); }
       if (loss === 'runtime') f.state.runtime = null;
     } finally { gate.resolve(); await blocked; }
     const replies = await Promise.all(requests);
     assert.deepEqual(replies.map((r: { body: { ok: boolean } }) => r.body.ok), [false, false, false]);
+    if (loss === 'lease') {
+      assert.deepEqual(replies.map((r: { status: number }) => r.status), [409, 409, 409]);
+      const postRelease = await f.call(handoff, [f.id, f.ref]);
+      assert.equal(postRelease.status, 409);
+      assert.equal(postRelease.body.ok, false);
+      assert.equal(postRelease.body.error.code, 'PRECONDITION_FAILED');
+      assert.match(postRelease.body.error.message, /HANDOVER_UNVERIFIED/);
+    }
     assert.equal((await f.runtime.handoff.list(f.id))[0]?.ref, f.ref);
     assert.deepEqual(f.db.prepare('SELECT id FROM plugin_usage_subjects').all(), []);
     assert.deepEqual(Object.keys(readCompanionPayloadGrants('bot')), []);
@@ -257,4 +267,34 @@ test('a queued grant cannot follow a withdrawn installation', async t => {
   finally { gate.resolve(); await blocked; }
   assert.equal((await pending).body.ok, false);
   await assert.rejects(fs.stat(f.runtime.root('runtime-plugin-prefs.json')), { code: 'ENOENT' });
+});
+
+test('dev client mode without a handover lease serves plugin-operations routes while enforcing hold and owner guards', async t => {
+  const f = await fixture(t, { withHandoverLease: false });
+  const deleted = await f.call(handoff, [f.id, f.ref]);
+  assert.equal(deleted.status, 200, JSON.stringify(deleted.body));
+  assert.deepEqual(deleted.body, { ok: true, result: { existed: true } });
+  assert.equal(await f.runtime.handoff.read(f.id, f.ref), null);
+
+  const listed = await f.call(payload, ['bot']);
+  assert.equal(listed.status, 200, JSON.stringify(listed.body));
+  assert.deepEqual(listed.body, { ok: true, result: [] });
+  const saved = await f.call(payload, ['bot', f.id, true]);
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  assert.deepEqual(saved.body, { ok: true, result: [f.id] });
+
+  const usageReply = await f.call(usage, [f.id]);
+  assert.equal(usageReply.status, 200, JSON.stringify(usageReply.body));
+
+  const gate = Promise.withResolvers<void>();
+  const blocked = withGhostInstallLock('mount-chip', () => gate.promise);
+  const heldPending = f.call(payload, ['bot', f.id, false]);
+  f.state.hold++;
+  gate.resolve();
+  await blocked;
+  const heldReply = await heldPending;
+  assert.equal(heldReply.status, 409);
+  assert.equal(heldReply.body.ok, false);
+  assert.equal(heldReply.body.error.code, 'PRECONDITION_FAILED');
+  assert.deepEqual(Object.keys(readCompanionPayloadGrants('bot')), [f.id]);
 });

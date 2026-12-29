@@ -1295,6 +1295,73 @@ describe('UserBrowserBackend · 读取与动作', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('waits past 2s for automatic handshake grace in status/doctor and reports pairing-required instead of disconnected', async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = fakeControl();
+      const base = await fake.control.bridge.status();
+      if (!base.ok) throw new Error('fixture status failed');
+      const handshakeStartedAt = Date.now();
+      vi.spyOn(fake.control.bridge, 'status').mockImplementation(async () => ({
+        ...base,
+        clients: base.clients.map((c) => ({
+          ...c,
+          connected: false,
+          trusted: false,
+          authenticationPending: Date.now() - handshakeStartedAt < 5_000,
+        })),
+      }));
+      const b = new UserBrowserBackend({ getPageControl: () => fake.control, logger: { info: vi.fn(), warn: vi.fn() } });
+      const statusPending = call(b, { action: 'status' });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await statusPending).toMatchObject({
+        ok: true,
+        data: {
+          connected: false,
+          reason: 'pairing-required',
+          message: expect.stringContaining('还没完成配对或授权'),
+        },
+      });
+
+      const shortWait = new UserBrowserBackend({
+        getPageControl: () => fake.control,
+        reconnectWaitMs: 500,
+        logger: { info: vi.fn(), warn: vi.fn() },
+      });
+      vi.setSystemTime(handshakeStartedAt);
+      const shortPending = call(shortWait, { action: 'doctor' });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(await shortPending).toMatchObject({
+        ok: true,
+        data: {
+          connected: false,
+          message: expect.stringContaining('完成认证超时'),
+        },
+      });
+
+      const connectingAt = Date.now();
+      let handshaking = true;
+      vi.spyOn(fake.control.bridge, 'status').mockImplementation(async () => {
+        if (Date.now() - connectingAt >= 3_000) handshaking = false;
+        return {
+          ...base,
+          clients: base.clients.map((c) => ({
+            ...c,
+            connected: !handshaking,
+            trusted: !handshaking,
+            authenticationPending: handshaking,
+          })),
+        };
+      });
+      const slowReadyPending = call(b, { action: 'status' });
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(await slowReadyPending).toMatchObject({
+        ok: true,
+        data: { connected: true },
+      });
+    } finally { vi.useRealTimers(); }
+  });
+
   it('带文字条件的等待交给页面检查,不当作纯睡眠', async () => {
     const fake = fakeControl({ version: '0.4.46' });
     fake.responses.set('open', (payload) => ({ ok: true, tabId: 42, window: 500, url: payload.url, title: 'T' }));
@@ -1593,6 +1660,86 @@ describe('automatic browser startup', () => {
       expect(cooled.ok).toBe(false);
       expect(cooled.message).toContain('避免反复重试启动');
       expect(stuckStart).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('wakes a macOS browser with only offscreen or minimized windows after reconnect grace', async () => {
+    vi.useFakeTimers();
+    try {
+      const clients: string[] = [];
+      const fake = fakeControl({ clients, version: '0.4.77' });
+      fake.responses.set('open', (payload) => ({ ok: true, tabId: 12, url: payload.url }));
+      const startBrowser = vi.fn(async () => {
+        setTimeout(() => clients.push('client-aaaaaaaa'), 200);
+      });
+      const inspectBrowserState = vi.fn(async () => ({
+        running: true,
+        hasWindow: true,
+        hasVisibleWindow: false,
+      }));
+      const logger = { info: vi.fn(), warn: vi.fn() };
+      const b = new UserBrowserBackend({
+        getPageControl: () => fake.control,
+        startBrowser,
+        inspectBrowserState,
+        reconnectWaitMs: 1_000,
+        startupWaitMs: 2_000,
+        logger,
+      });
+
+      const pending = b.call({ action: 'open', url: 'https://example.test/' });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(startBrowser).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect((await pending).ok).toBe(true);
+      expect(startBrowser).toHaveBeenCalledTimes(1);
+      expect(logger.info).toHaveBeenCalledWith(
+        'user-browser running with no visible windows; waking browser in background',
+      );
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('reports the host device name and window probe details when skipping launch on a visible browser', async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = fakeControl({ clients: [] });
+      const startBrowser = vi.fn(async () => {});
+      const logger = { info: vi.fn(), warn: vi.fn() };
+      const b = new UserBrowserBackend({
+        getPageControl: () => fake.control,
+        getDeviceName: () => 'Dash的Mac Studio',
+        startBrowser,
+        inspectBrowserState: async () => ({
+          running: true,
+          hasWindow: true,
+          hasVisibleWindow: true,
+        }),
+        reconnectWaitMs: 500,
+        logger,
+      });
+
+      expect(await b.call({ action: 'status' })).toMatchObject({
+        ok: true,
+        data: {
+          connected: false,
+          deviceName: 'Dash的Mac Studio',
+          message: expect.stringContaining('当前任务电脑（Dash的Mac Studio）'),
+        },
+      });
+
+      const pending = b.call({ action: 'start' });
+      await vi.advanceTimersByTimeAsync(1_000);
+      const result = await pending;
+      expect(result).toMatchObject({
+        ok: false,
+        errorCode: 'BROWSER_RUNTIME_UNAVAILABLE',
+        message: expect.stringContaining('当前任务电脑（Dash的Mac Studio）：检测到用户浏览器已在运行'),
+      });
+      expect(startBrowser).not.toHaveBeenCalled();
+      expect(logger.info).toHaveBeenCalledWith(
+        'user-browser already running while extension disconnected; skipping launch',
+        { hasWindow: true, hasVisibleWindow: true, hadConnected: false },
+      );
     } finally { vi.useRealTimers(); }
   });
 

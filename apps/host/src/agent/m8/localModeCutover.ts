@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { createIpcError } from '../../../../desktop/src/shared/ipc-errors.js';
 import {
   verifyLocalTarget, type LocalAction, type LocalSource, type LocalWindow,
-} from '../../../../desktop/src/main/host-window-adapters/m8LocalModeRequest.js';
+} from '../../../../desktop/src/main/host-window-adapters/m8LocalModeTarget.js';
 import { captureDomainAdmission } from '../../assembly/domain-admission.ts';
 import { createHostLocalMode, LOCAL_PROFILE_DATA_OWNER_ID, readHostStartupMode } from '../../auth/local-mode.ts';
 import type { projectHostAuthState } from '../../auth-state.ts';
@@ -27,6 +27,8 @@ export function createLocalModeCutover(ports: Ports) {
   const instance = ports.instanceId;
   type Ticket = ReturnType<typeof bind>;
   const pending = new Map<string, Ticket>();
+  const pins = new Map<string, () => void>();
+  const settled = new Map<string, { ticket: Ticket; document: string; expires: number }>();
   const dispatch = new AsyncLocalStorage<{ ticket?: Ticket }>();
 
   function bind(window: LocalWindow, action: LocalAction, source: LocalSource) {
@@ -64,6 +66,7 @@ export function createLocalModeCutover(ports: Ports) {
     writable();
     return {
       expires,
+      document,
       current() { if (committed) target(); else checkWindow(); },
       async run(requested: LocalAction, check: () => void) {
         if (started || requested !== action || performance.now() >= expires) denied();
@@ -86,7 +89,7 @@ export function createLocalModeCutover(ports: Ports) {
 
   async function authorize(window: LocalWindow, expectedInstance: string, action: LocalAction, source: LocalSource) {
     if (!instance || expectedInstance !== instance || !window.id || (action !== 'enter-local' && action !== 'exit-local')) denied();
-    for (const [id, item] of pending) if (performance.now() >= item.expires) pending.delete(id);
+    for (const [id, item] of pending) if (performance.now() >= item.expires) { pending.delete(id); pins.delete(id); }
     if (pending.size >= 128) changed();
     const ticket = bind(window, action, source);
     const id = randomUUID();
@@ -94,17 +97,46 @@ export function createLocalModeCutover(ports: Ports) {
     return { id, instance, document: window.id, assertCommitted: ticket.assertCommitted };
   }
 
+  async function issue(document: LocalWindow | null, windowId: string, action: LocalAction, source: LocalSource) {
+    const now = ports.snapshot();
+    if (now.owner !== null ? !document || document.id !== windowId || document.signal.aborted
+      : document !== null || now.mode !== 'signed-out' || action !== 'enter-local') denied();
+    const life = new AbortController();
+    let pinned = false;
+    document?.signal.addEventListener('abort', () => { if (!pinned) life.abort(); }, { once: true });
+    const window: LocalWindow = {
+      id: windowId, signal: life.signal,
+      assertCurrent() { if (!pinned) document?.assertCurrent(); },
+    };
+    const ticket = await authorize(window, instance, action, source);
+    pins.set(ticket.id, () => { window.assertCurrent(); pinned = true; });
+    return ticket;
+  }
+
   function captureDocument(id: string) {
     const ticket = pending.get(id);
     if (!ticket) denied();
+    const pin = pins.get(id);
     pending.delete(id);
+    pins.delete(id);
+    for (const [key, item] of settled) if (performance.now() >= item.expires) settled.delete(key);
+    if (settled.size >= 128) settled.delete(settled.keys().next().value!);
+    settled.set(id, { ticket, document: ticket.document, expires: performance.now() + 120_000 });
     return {
       assertCurrent() {
         ticket.current();
         const call = dispatch.getStore();
         if (call) call.ticket = ticket;
       },
+      pin() { pin?.(); },
     };
+  }
+
+  async function confirm(id: string, windowId: string) {
+    const item = settled.get(id);
+    if (!item || item.document !== windowId || performance.now() >= item.expires) denied();
+    await item.ticket.assertCommitted();
+    return ports.state();
   }
 
   function perform(action: LocalAction, check: () => void) {
@@ -117,6 +149,8 @@ export function createLocalModeCutover(ports: Ports) {
   return {
     authorize, recover: core.recover,
     localMode: {
+      issue,
+      confirm,
       captureDocument,
       enterLocal: (check: () => void) => perform('enter-local', check),
       exitLocal: (check: () => void) => perform('exit-local', check),

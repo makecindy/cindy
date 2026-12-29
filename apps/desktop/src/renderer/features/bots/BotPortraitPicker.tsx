@@ -3,9 +3,12 @@ import * as Popover from '@radix-ui/react-popover';
 import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Camera, Check, ChevronDown, Plus } from 'lucide-react';
+import { BOT_AVATAR_MAX_BYTES } from '../../../shared/botAvatarValue';
+import { Switch } from '@/components/ui/switch';
 import { Tip } from '@/components/ui/tooltip';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
+import { prepareAnimatedUpload } from '@/lib/webpAnimation';
 import { AvatarCropEditor } from '@/components/settings/AvatarCropEditor';
 import { initialAvatarCrop, type AvatarCrop } from '@/components/settings/avatarCropGeometry';
 import {
@@ -28,6 +31,7 @@ export function BotPortraitPicker({
   token,
   disabled,
   allowLiveAvatar = false,
+  allowAnimatedUpload = false,
   onChange,
   onPreparingChange,
   trigger,
@@ -37,6 +41,7 @@ export function BotPortraitPicker({
   token?: string;
   disabled?: boolean;
   allowLiveAvatar?: boolean;
+  allowAnimatedUpload?: boolean;
   onChange: (value: string) => void;
   onPreparingChange?: (pending: boolean) => void;
   trigger?: ReactElement;
@@ -50,15 +55,28 @@ export function BotPortraitPicker({
   const [candidate, setCandidate] = useState<string>();
   const [error, setError] = useState(false);
   const popoverOpen = open && !disabled;
-  const [cropSession, setCropSession] = useState<{ source: AvatarSource; crop: AvatarCrop } | null>(
-    null,
-  );
+  const [cropSession, setCropSession] = useState<{
+    source: AvatarSource;
+    crop: AvatarCrop;
+    keepAnimation: boolean;
+  } | null>(null);
+  const animation = allowAnimatedUpload
+    ? cropSession?.source.animatedWebp ?? cropSession?.source.animatedGif
+    : undefined;
+  const animationTooLarge = !!animation && animation.byteLength > BOT_AVATAR_MAX_BYTES;
   const cropRef = useRef(cropSession);
   cropRef.current = cropSession;
   const exporting = useRef(false);
   const [exportBusy, setExportBusy] = useState(false);
   const choosing = useRef(false);
   const generation = useRef(0);
+  const upload = useRef<AbortController | null>(null);
+  const supersede = () => {
+    upload.current?.abort();
+    upload.current = null;
+    choosing.current = false;
+    return ++generation.current;
+  };
   const currentToken = useRef(token);
   const preparing = useRef(false);
   const preparingChange = useRef(onPreparingChange);
@@ -76,8 +94,7 @@ export function BotPortraitPicker({
   }, [popoverOpen]);
   useEffect(() => {
     currentToken.current = token;
-    choosing.current = false;
-    generation.current++;
+    supersede();
     cropRef.current?.source.bitmap.close();
     cropRef.current = null;
     setCropSession(null);
@@ -86,7 +103,7 @@ export function BotPortraitPicker({
   }, [token]);
   useEffect(
     () => () => {
-      generation.current++;
+      supersede();
       cropRef.current?.source.bitmap.close();
       cropRef.current = null;
       setPreparing(false);
@@ -102,6 +119,11 @@ export function BotPortraitPicker({
   const confirmCrop = async () => {
     const session = cropRef.current;
     if (!session || exporting.current) return;
+    if (session.keepAnimation && animation && !animationTooLarge) {
+      onChange(animation.dataUrl);
+      cancelCrop();
+      return;
+    }
     exporting.current = true;
     setExportBusy(true);
     try {
@@ -125,7 +147,9 @@ export function BotPortraitPicker({
   };
   const chooseUpload = async () => {
     if (disabled || choosing.current) return;
-    const request = ++generation.current;
+    const request = supersede();
+    const controller = new AbortController();
+    upload.current = controller;
     choosing.current = true;
     setPreparing(true);
     setError(false);
@@ -133,13 +157,21 @@ export function BotPortraitPicker({
     try {
       const result = await window.electronAPI.localDb.bots.chooseAvatarSource();
       if (request !== generation.current || result.canceled || !result.previewDataUrl) return;
-      const source = await loadAvatarSource(result.previewDataUrl);
+      const prepared = allowAnimatedUpload
+        ? await prepareAnimatedUpload(result.previewDataUrl, controller.signal)
+        : null;
+      if (request !== generation.current) return;
+      const source = prepared
+        ? await loadAvatarSource(prepared.dataUrl, prepared.animated ? { knownAnimated: true } : { detectAnimation: true })
+        : await loadAvatarSource(result.previewDataUrl);
       if (request !== generation.current) {
         source.bitmap.close();
         return;
       }
       cropRef.current?.source.bitmap.close();
-      const session = { source, crop: initialAvatarCrop(source.size) };
+      const animated = source.animatedWebp ?? source.animatedGif;
+      const keepAnimation = allowAnimatedUpload && !!animated && animated.byteLength <= BOT_AVATAR_MAX_BYTES;
+      const session = { source, crop: initialAvatarCrop(source.size), keepAnimation };
       cropRef.current = session;
       setCropSession(session);
     } catch {
@@ -154,7 +186,7 @@ export function BotPortraitPicker({
   };
   const select = async (index: number) => {
     if (disabled) return;
-    const current = ++generation.current;
+    const current = supersede();
     setPreparing(true);
     try {
       const portrait = await galleryPortrait(index);
@@ -236,7 +268,7 @@ export function BotPortraitPicker({
                   aria-checked={isLiveBlackCatAvatar(value)}
                   data-testid="live-avatar-blackcat"
                   onClick={() => {
-                    generation.current++;
+                    supersede();
                     setError(false);
                     onChange(LIVE_BLACK_CAT_AVATAR);
                     setOpen(false);
@@ -350,23 +382,46 @@ export function BotPortraitPicker({
               if (!next && !exporting.current) cancelCrop();
             }}
             title={t('settings.userProfile.edit.crop.title')}
-            description={t('settings.userProfile.edit.crop.description')}
-            confirmText={t('settings.userProfile.edit.crop.done')}
+            description={
+              !animation ? t('settings.userProfile.edit.crop.description')
+                : animationTooLarge ? t('bots.profile.avatarAnimationTooLarge')
+                  : cropSession.keepAnimation ? t('bots.profile.avatarOriginal') : t('bots.profile.avatarStaticCrop')
+            }
+            confirmText={cropSession.keepAnimation ? t('common.save') : t('settings.userProfile.edit.crop.done')}
             cancelText={t('settings.userProfile.edit.cancel')}
             loading={exportBusy}
             onConfirm={() => void confirmCrop()}
             content={
               <>
-                <AvatarCropEditor
-                  source={cropSession.source}
-                  crop={cropSession.crop}
-                  onCropChange={(crop) => {
-                    if (exporting.current || !cropRef.current) return;
-                    const next = { ...cropRef.current, crop };
-                    cropRef.current = next;
-                    setCropSession(next);
-                  }}
-                />
+                {animation && cropSession.keepAnimation ? (
+                  <div className="flex h-[288px] items-center justify-center rounded-xl bg-[var(--surface-chip)]">
+                    <img src={animation.dataUrl} alt="" draggable={false} className="size-56 rounded-full object-cover" />
+                  </div>
+                ) : (
+                  <AvatarCropEditor
+                    source={cropSession.source}
+                    crop={cropSession.crop}
+                    onCropChange={(crop) => {
+                      if (exporting.current || !cropRef.current) return;
+                      const next = { ...cropRef.current, crop };
+                      cropRef.current = next;
+                      setCropSession(next);
+                    }}
+                  />
+                )}
+                {animation && !animationTooLarge && (
+                  <label className="mt-3 flex items-center justify-between gap-3 text-14 text-[var(--text-primary)]">
+                    {t('bots.profile.keepAnimation')}
+                    <Switch
+                      aria-label={t('bots.profile.keepAnimation')}
+                      checked={cropSession.keepAnimation}
+                      disabled={exportBusy}
+                      onCheckedChange={(keepAnimation) => {
+                        setCropSession(current => current && { ...current, keepAnimation });
+                      }}
+                    />
+                  </label>
+                )}
                 {error && (
                   <p role="alert" className="mt-2 text-12 text-[var(--text-danger)]">
                     {t('settings.userProfile.edit.crop.exportFailed')}

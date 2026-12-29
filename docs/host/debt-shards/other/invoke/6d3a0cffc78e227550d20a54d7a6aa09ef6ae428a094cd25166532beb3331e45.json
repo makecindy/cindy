@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "update-beta-recovery",
+  "row": "| `update-beta-recovery` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 两次快照都未注册（按需注册或未走到） | 0 | `betaRecovery.ts` |",
+  "retiredDebt": false
+}

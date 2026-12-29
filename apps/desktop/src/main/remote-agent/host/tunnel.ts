@@ -50,6 +50,7 @@ export interface TunnelHttpResponse {
 export interface TunnelHandlers {
   trackStartupMcp?: boolean;
   allowWebSockets?: boolean;
+  now?: () => number;
   http(request: TunnelHttpRequest, signal: AbortSignal): Promise<TunnelHttpResponse>;
   wsOpen(connId: string, path: string): void;
   wsMessage(connId: string, data: string): void;
@@ -62,6 +63,7 @@ export interface RunTunnel {
   sendWs(connId: string, data: string): void;
   closeWs(connId: string): void;
   linkActivity(): DeviceHostedLinkActivity;
+  recordExecProgress?(): void;
   walkApproval?(approval: RemoteAgentWalkApproval): void;
   mcpHandshakes(): McpHandshakeSnapshot;
   close(): Promise<void>;
@@ -126,7 +128,7 @@ export async function createRunTunnel(handlers: TunnelHandlers): Promise<RunTunn
   const pendingExecCalls = new Map<string, () => void>();
   let nextConn = 0;
   let closed = false;
-  const activity = new TunnelLinkActivity();
+  const activity = new TunnelLinkActivity(handlers.now);
   let handshakes = handlers.trackStartupMcp ? createMcpHandshakeTracker() : undefined;
 
   const server: Server = createServer((req: IncomingMessage, res: ServerResponse) => {
@@ -299,6 +301,7 @@ export async function createRunTunnel(handlers: TunnelHandlers): Promise<RunTunn
       ws.close();
     },
     linkActivity: () => activity.snapshot(),
+    recordExecProgress: () => activity.execProgress(),
     walkApproval: approval => activity.walkApproval(approval),
     mcpHandshakes: () => {
       const snapshot = handshakes?.finish() ?? {};

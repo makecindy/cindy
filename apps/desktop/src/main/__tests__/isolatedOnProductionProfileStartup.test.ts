@@ -11,7 +11,15 @@ describe('isolated-on-production-profile startup refuse', () => {
   it('checks the version launch and resolved writer profile before Desktop starts its services', () => {
     const entry = indexSource.slice(indexSource.indexOf('function acquireStartupProfile('), indexSource.indexOf('  initLogger({'));
     expect(entry).toContain("if (desktopRuntimeKind(process.env) !== 'embedded' || occupied.has(directory)) return;");
-    expect(entry).toMatch(/enterLegacyWriter\(directory\)[\s\S]+?if \(!\(error instanceof AdmissionError\)\) throw error;[\s\S]+?dialog\.showErrorBox\('Cindy', error\.message\);\s+exit\(1\);/);
+    const acquire = entry.slice(0, entry.indexOf('prepareCindyVersionStartup(acquireStartupProfile)'));
+    expect(acquire).toMatch(/enterLegacyWriter\(directory, admission\.record\)[\s\S]+?if \(!\(error instanceof AdmissionError\)\) throw error;[\s\S]+?admission\.reject\(error\);[\s\S]+?const message = recoveryMessage\(error, t\);/);
+    expect(acquire.replace(/\s+/g, ' ')).toContain([
+      'const message = recoveryMessage(error, t);',
+      'stderr.write(`[cindy] ${message}\\n`);',
+      "dialog.showErrorBox('Cindy', message);",
+      'exit(1);',
+    ].join(' '));
+    expect(acquire).not.toContain('error.message');
     expect(entry).toMatch(/prepareCindyVersionStartup\(acquireStartupProfile\)[\s\S]+?acquireStartupProfile\(devFlags\.userDataDirOverride \?\? app\.getPath\('userData'\)\)/);
   });
 

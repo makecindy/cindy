@@ -39,12 +39,13 @@ type RemoteOrderFetchResult =
 
 interface CachedRemoteOrder {
   snapshot: SyncedProjectOrderSnapshot;
-  fetchedAt: number;
+  fetchedAt: number | null;
 }
 
 const remoteOrderCacheByLink = new WeakMap<object, Map<string, CachedRemoteOrder>>();
 const remoteOrderInFlightByLink = new WeakMap<object, Map<string, Promise<RemoteOrderFetchResult>>>();
 const remoteOrderEpochByLink = new WeakMap<object, Map<string, number>>();
+const remoteOrderSubscribersByLink = new WeakMap<object, Map<string, { count: number }>>();
 const remoteOrderGlobalEpochByLink = new WeakMap<object, number>();
 
 function remoteOrderCacheKey(deviceId: string): string {
@@ -139,12 +140,38 @@ function invalidateCachedRemoteOrders(deviceId: string | null): void {
   if (epochs) epochs.set(key, (epochs.get(key) ?? 0) + 1);
 }
 
+function retainRemoteOrders(ids: readonly string[]): () => void {
+  const link = window.electronAPI.deviceLink;
+  const subscriptions = remoteOrderSubscribersByLink.get(link) ?? new Map<string, { count: number }>();
+  remoteOrderSubscribersByLink.set(link, subscriptions);
+  const keys = ids.map(remoteOrderCacheKey);
+  for (const key of keys) {
+    const subscription = subscriptions.get(key);
+    if (subscription) subscription.count += 1;
+    else subscriptions.set(key, { count: 1 });
+  }
+  return () => {
+    for (const key of keys) {
+      const subscription = subscriptions.get(key);
+      if (!subscription) continue;
+      subscription.count -= 1;
+      if (subscription.count > 0) continue;
+      subscriptions.delete(key);
+      const cached = remoteOrderCacheByLink.get(link)?.get(key);
+      if (cached) cached.fetchedAt = null;
+      remoteOrderInFlightByLink.get(link)?.delete(key);
+      const epochs = remoteOrderEpochByLink.get(link);
+      if (epochs) epochs.set(key, (epochs.get(key) ?? 0) + 1);
+    }
+  };
+}
+
 function fetchRemoteOrderShared(deviceId: string, allowReuse: boolean): Promise<RemoteOrderFetchResult> {
   const key = remoteOrderCacheKey(deviceId);
   const cache = getRemoteOrderCache();
   if (allowReuse && cache) {
     const cached = cache.get(key);
-    if (cached && Date.now() - cached.fetchedAt < REMOTE_PROJECT_ORDER_REUSE_MS) {
+    if (cached && cached.fetchedAt !== null && Date.now() - cached.fetchedAt < REMOTE_PROJECT_ORDER_REUSE_MS) {
       return Promise.resolve({ kind: 'ok', snapshot: cached.snapshot });
     }
   }
@@ -305,10 +332,15 @@ export function useLocalHostProjectOrder(seed?: {
   return { apply, snapshot };
 }
 
+type RemoteProjectOrderRequest =
+  | { projectOrder: 'activity' }
+  | { projectOrder: 'custom'; initialManualProjectOrder: readonly string[] }
+  | { projectOrder: 'custom'; manualProjectOrder: readonly string[] };
+
 export function useRemoteHostProjectOrders(selectedMachineId: MachineSelection): {
   apply(
     deviceId: string,
-    request: { manualProjectOrder: readonly string[]; projectOrder: SyncedProjectOrderMode },
+    request: RemoteProjectOrderRequest,
   ): Promise<{ kind: 'ok'; snapshot: SyncedProjectOrderSnapshot } | { kind: 'unavailable' } | { kind: 'transient' }>;
   orders: ReadonlyMap<string, SyncedProjectOrderSnapshot>;
 } {
@@ -327,6 +359,7 @@ export function useRemoteHostProjectOrders(selectedMachineId: MachineSelection):
       setOrders(new Map());
       return undefined;
     }
+    const releaseOrders = retainRemoteOrders(ids);
     const seeded = readCachedRemoteOrders(ids);
     if (seeded.size > 0) {
       setOrders((current) => {
@@ -397,6 +430,7 @@ export function useRemoteHostProjectOrders(selectedMachineId: MachineSelection):
     return () => {
       cancelled = true;
       if (retryTimer) clearTimeout(retryTimer);
+      releaseOrders();
       offPush();
       offReset?.();
       offReopened?.();
@@ -406,26 +440,36 @@ export function useRemoteHostProjectOrders(selectedMachineId: MachineSelection):
 
   const apply = useCallback(async (
     deviceId: string,
-    request: { manualProjectOrder: readonly string[]; projectOrder: SyncedProjectOrderMode },
+    request: RemoteProjectOrderRequest,
   ): Promise<{ kind: 'ok'; snapshot: SyncedProjectOrderSnapshot } | { kind: 'unavailable' } | { kind: 'transient' }> => {
     const owner = getDataOwnerGeneration();
+    const link = window.electronAPI.deviceLink;
+    const subscriptions = remoteOrderSubscribersByLink.get(link);
+    const key = remoteOrderCacheKey(deviceId);
+    const subscription = subscriptions?.get(key);
+    const isCurrent = () => isDataOwnerGenerationCurrent(owner)
+      && window.electronAPI.deviceLink === link
+      && subscription !== undefined
+      && subscriptions?.get(key) === subscription;
     try {
-      const ownerStamp = orders.get(deviceId)?.ownerStamp;
-      if (!ownerStamp) return { kind: 'transient' };
-      const raw = await window.electronAPI.deviceLink.invoke(
+      const snapshot = orders.get(deviceId);
+      if (!snapshot?.ownerStamp) return { kind: 'transient' };
+      let manualProjectOrder = snapshot.authoritative ? snapshot.manualProjectOrder : [];
+      if ('manualProjectOrder' in request) {
+        manualProjectOrder = remapControllerOrderToHost(deviceId, request.manualProjectOrder, snapshot.manualProjectOrder);
+      } else if (request.projectOrder === 'custom' && manualProjectOrder.length === 0) {
+        manualProjectOrder = remapControllerOrderToHost(deviceId, request.initialManualProjectOrder);
+      }
+      const raw = await link.invoke(
         deviceId,
         SIDEBAR_APPLY_PROJECT_ORDER_CHANNEL,
         [{
-          ...ownerStamp,
-          manualProjectOrder: remapControllerOrderToHost(
-            deviceId,
-            request.manualProjectOrder,
-            orders.get(deviceId)?.manualProjectOrder ?? [],
-          ),
+          ...snapshot.ownerStamp,
+          manualProjectOrder,
           projectOrder: request.projectOrder,
         }],
       );
-      if (!isDataOwnerGenerationCurrent(owner)) return { kind: 'transient' };
+      if (!isCurrent()) return { kind: 'transient' };
       const next = parseSyncedProjectOrderSnapshot(raw);
       recordLiveRemoteOrder(deviceId, next);
       fetchFenceRef.current.noteLiveUpdate(deviceId);
@@ -436,7 +480,7 @@ export function useRemoteHostProjectOrders(selectedMachineId: MachineSelection):
       });
       return { kind: 'ok', snapshot: next };
     } catch (error) {
-      if (!isDataOwnerGenerationCurrent(owner)) return { kind: 'transient' };
+      if (!isCurrent()) return { kind: 'transient' };
       if (isHostProjectOrderChannelMissing(error)) {
         recordLiveRemoteOrder(deviceId, UNAVAILABLE_PROJECT_ORDER_SNAPSHOT);
         setOrders((current) => {

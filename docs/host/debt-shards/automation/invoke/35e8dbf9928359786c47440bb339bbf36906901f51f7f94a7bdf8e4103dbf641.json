@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:project-automation:remove-schedule",
+  "row": "| `maker:project-automation:remove-schedule` | invoke | contract | — | 0 | `maker-ipc/project-automation.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

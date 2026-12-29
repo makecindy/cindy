@@ -71,6 +71,7 @@ interface ScrubGesture {
   downY: number;
   lastX: number;
   active: boolean;
+  onScrubEnd?: UseEffortScrubGestureOptions['onScrubEnd'];
   moved: boolean;
   anchorX: number;
   startIndex: number;
@@ -212,10 +213,13 @@ export function useEffortScrubGesture({
 
   useEffect(() => {
     if (disabled || orderedEfforts.length < 2) {
-      const wasActive = endGesture();
-      if (wasActive) latestRef.current.onScrubEnd?.('cancelled');
+      const finish = gestureRef.current?.onScrubEnd;
+      if (endGesture()) {
+        armClickSuppression();
+        finish?.('cancelled');
+      }
     }
-  }, [disabled, endGesture, orderedEfforts.length]);
+  }, [armClickSuppression, disabled, endGesture, orderedEfforts.length]);
 
   useEffect(
     () => () => {
@@ -272,8 +276,10 @@ export function useEffortScrubGesture({
       };
       gestureRef.current = gesture;
 
+      let previewStops = stops;
       const stopAt = (pos: number): Effort | null => {
         const list = latestRef.current.orderedEfforts;
+        previewStops = list;
         if (list.length === 0) return null;
         const idx = Math.min(list.length - 1, Math.max(0, Math.round(pos)));
         return list[idx] ?? null;
@@ -292,6 +298,7 @@ export function useEffortScrubGesture({
           gesture.timer = null;
         }
         gesture.active = true;
+        gesture.onScrubEnd = latestRef.current.onScrubEnd;
         gesture.moved = moved;
         gesture.anchorX = anchorX;
         gesture.currentPos = gesture.startIndex;
@@ -325,6 +332,7 @@ export function useEffortScrubGesture({
             setPreviewEffort(stopAt(nextPos));
             latestRef.current.onScrubMove?.(nextPos);
           } else if (Math.abs(dy) >= EFFORT_DRAG_START_PX && Math.abs(dy) > Math.abs(dx)) {
+            armClickSuppression();
             endGesture();
           }
           return;
@@ -356,12 +364,15 @@ export function useEffortScrubGesture({
           shownEffort: liveShown,
           canCommitCurrent: allowSame,
         } = latestRef.current;
-        const targetEffort = currentStops[Math.min(currentStops.length - 1, Math.max(0, finalIndex))];
+        const targetEffort = currentStops[finalIndex];
 
         armClickSuppression();
         endGesture();
 
-        if (moved) {
+        const anchorChanged = currentStops[gesture.startIndex] !== stops[gesture.startIndex];
+        if (moved && (anchorChanged || targetEffort !== previewStops[finalIndex])) {
+          latestRef.current.onScrubEnd?.('cancelled');
+        } else if (moved) {
           if (targetEffort && (targetEffort !== liveShown || allowSame)) {
             commitEffort(targetEffort);
           }

@@ -3,7 +3,7 @@ vi.mock('../projectCreation.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../projectCreation.js')>();
   return {
     ...actual,
-    projectCreationRoot: async () => '/Projects',
+    projectCreationRoot: async () => '/Projects', projectCreationRootDetails: async () => ({ path: '/Projects', source: 'default' }),
     prepareNewProject: vi.fn(async () => ({ directory: '/Projects/Created', cleanup: vi.fn() })),
     reserveNewProject: vi.fn(async () => ({
       directory: '/Projects/Created',
@@ -25,6 +25,9 @@ const h = vi.hoisted(() => ({
   cleanup: vi.fn(),
   readImage: vi.fn(),
   setDirectories: vi.fn(),
+  hasStaleRoot: vi.fn(),
+  refreshRoot: vi.fn(),
+  forgetRootIdentity: vi.fn(),
   validateDirectories: vi.fn(),
   register: vi.fn(),
   hasWorkdir: vi.fn(),
@@ -51,6 +54,9 @@ vi.mock('../projectDirectoryStore.js', () => ({
   readProjectDirectories: () => h.directories,
   readProjectDirectoryIdentities: () => [],
   setProjectDirectories: h.setDirectories,
+  hasStaleProjectRoot: h.hasStaleRoot,
+  refreshProjectRoot: h.refreshRoot,
+  forgetProjectRootIdentity: h.forgetRootIdentity,
 }));
 vi.mock('../localDb/ipc/recentWorkdirsCore.js', () => ({
   upsertRecentWorkdir: h.register,
@@ -126,6 +132,9 @@ beforeEach(() => {
   h.unregister.mockResolvedValue({ deleted: true });
   h.validateRoot.mockImplementation(async (workingDir) => ({ ok: true, workingDir }));
   h.setDirectories.mockResolvedValue(undefined);
+  h.hasStaleRoot.mockResolvedValue(false);
+  h.refreshRoot.mockResolvedValue(null);
+  h.forgetRootIdentity.mockResolvedValue(undefined);
   h.validateDirectories.mockImplementation(async (_key, directories) => directories);
   h.rename.mockResolvedValue(undefined);
   h.importImage.mockResolvedValue(`cindy-media://blobs/${'a'.repeat(64)}.png`);
@@ -476,6 +485,42 @@ it('consumes only this window, form and account generation picker proof', async 
   await expect(updateProjectInfo(request, authorization)).rejects.toThrow('AUTHORIZATION_REQUIRED');
 });
 
+it('registers a symlinked task folder only by the real path its picker proof names, and not after an account switch', async () => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-add-folder-')));
+  try {
+    const real = path.join(root, 'real');
+    const linked = path.join(root, 'linked');
+    await fs.mkdir(real);
+    await fs.symlink(real, linked, process.platform === 'win32' ? 'junction' : 'dir');
+    const scopeId = projectDirectoryGrantScope(h.stamp, 'sidebar-folder');
+    const picked = await issueWritableDirectoryPickerGrant({
+      useCanonicalPath: true,
+      scopeId,
+      senderId: 7,
+      directory: linked,
+    });
+    expect(picked).toBe(real);
+    const create = (directory: string, stamp = h.stamp) => updateProjectInfo(
+      { ...stamp, create: true, projectKey: `local:${directory}`, field: 'profile', value: {}, projectGrantScope: 'sidebar-folder' },
+      projectRendererAuthorization(7, 'sidebar-folder', stamp, vi.fn(), () => {}),
+    );
+
+    await expect(create(linked)).rejects.toThrow('AUTHORIZATION_REQUIRED');
+    expect(h.register).not.toHaveBeenCalled();
+    await create(picked);
+    expect(h.register).toHaveBeenCalledTimes(1);
+    expect(h.register.mock.calls[0]![0]).toBe(real.split(path.sep).join('/'));
+
+    h.register.mockClear();
+    await issueWritableDirectoryPickerGrant({ useCanonicalPath: true, scopeId, senderId: 7, directory: linked });
+    h.stamp = { dataOwnerId: 'a', ownerGeneration: 2 };
+    await expect(create(picked)).rejects.toThrow('AUTHORIZATION_REQUIRED');
+    expect(h.register).not.toHaveBeenCalled();
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 it('retains/revokes existing access without a picker but requires proof for a read-to-write upgrade', async () => {
   const directory = path.resolve('project-reference');
   h.directories = { 'local:/repo': [{ path: directory, access: 'read' }] };
@@ -593,13 +638,15 @@ it('toggles notificationsMuted directly and rolls back profile mute changes if a
   ]);
 });
 
-it('reauthorizes failed local async import with explicit folder on retry without fresh picker grants', async () => {
+it.each(['explicit folder', 'one-time parent'])('reauthorizes the %s on retry without fresh picker grants', async (mode) => {
   const tmpRoot = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-info-retry-')));
   const chosenDir = path.join(tmpRoot, 'chosen');
   const extraDir = path.join(tmpRoot, 'extra');
   await fs.mkdir(chosenDir);
   await fs.mkdir(extraDir);
   try {
+    const oneTime = mode === 'one-time parent';
+    const projectKey = oneTime ? 'local:' : `local:${chosenDir}`;
     resetProjectImportsForTests();
     const confirm = vi.fn();
     const initialAuth = projectRendererAuthorization(7, 'create-form', h.stamp, confirm, () => {});
@@ -618,8 +665,9 @@ it('reauthorizes failed local async import with explicit folder on retry without
       directory: extraDir,
     });
 
-    vi.mocked(reserveNewProject).mockImplementation(async ({ directory, confirmImport, repositoryUrl }) => {
-      const target = directory || chosenDir;
+    vi.mocked(reserveNewProject).mockImplementation(async ({ directory, importParent, confirmImport, repositoryUrl }) => {
+      expect(importParent).toBe(oneTime ? chosenDir : undefined);
+      const target = directory || path.join(importParent || tmpRoot, 'Demo');
       await confirmImport?.('https://gitlab.com/team/demo.git', target);
       return {
         directory: target,
@@ -646,7 +694,8 @@ it('reauthorizes failed local async import with explicit folder on retry without
         ...h.stamp,
         create: true,
         asyncImport: true,
-        projectKey: `local:${chosenDir}`,
+        projectKey,
+        ...(oneTime ? { importParent: chosenDir } : {}),
         repositoryUrl: 'https://gitlab.com/team/demo',
         field: 'profile',
         value: {
@@ -657,29 +706,30 @@ it('reauthorizes failed local async import with explicit folder on retry without
       initialAuth,
     );
     expect(first.importJob?.id).toBeTruthy();
+    expect(first.importJob).not.toHaveProperty('importParent');
     await vi.waitFor(() => expect(listProjectImports()[0]?.status).toBe('failed'));
     expect(confirm).toHaveBeenCalledTimes(1);
 
-    const retried = await updateProjectInfo(
-      {
-        ...h.stamp,
-        create: true,
-        asyncImport: true,
-        replaceImportId: first.importJob!.id,
-        projectKey: `local:${chosenDir}`,
-        repositoryUrl: 'https://gitlab.com/team/demo.git',
-        field: 'profile',
-        value: {
-          name: 'Demo',
-          directories: [{ path: extraDir, access: 'write' }],
-        },
+    const retryRequest = {
+      ...h.stamp,
+      create: true,
+      asyncImport: true,
+      replaceImportId: first.importJob!.id,
+      projectKey,
+      repositoryUrl: 'https://gitlab.com/team/demo.git',
+      field: 'profile',
+      value: {
+        name: 'Demo',
+        directories: [{ path: extraDir, access: 'write' }],
       },
-      retryAuth,
-    );
+    };
+    const retried = await updateProjectInfo(retryRequest, retryAuth);
     expect(retried.importJob?.id).toBeTruthy();
     expect(retried.importJob?.id).not.toBe(first.importJob!.id);
     expect(confirm).toHaveBeenCalledTimes(2);
     await vi.waitFor(() => expect(listProjectImports()[0]?.status).toBe('completed'));
+    await expect(updateProjectInfo(retryRequest, retryAuth)).rejects.toThrow(/no longer available/);
+    expect(confirm).toHaveBeenCalledTimes(2);
   } finally {
     await abortAllProjectImports();
     resetProjectImportsForTests();
@@ -1057,4 +1107,80 @@ it('still rejects sync updateProjectInfo if the account changes during project r
     }),
   ).rejects.toThrow('PRECONDITION_FAILED');
   expect(h.restoreVisibility).not.toHaveBeenCalled();
+});
+
+it('requires picker proof to refresh a genuinely stale registered project root and rolls back on failure', async () => {
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-stale-reregister-')));
+  const normalizedDir = dir.replace(/\\/g, '/');
+  try {
+    h.hasWorkdir.mockResolvedValue(true);
+    h.hasStaleRoot.mockResolvedValue(true);
+    const previousIdentity = { path: normalizedDir, canonical: dir, ancestors: ['1:999999'] };
+    h.refreshRoot.mockResolvedValue(previousIdentity);
+    const authorization = projectRendererAuthorization(7, 'reregister', h.stamp, vi.fn(), () => {});
+    const request = {
+      ...h.stamp,
+      create: true,
+      projectKey: `local:${dir}`,
+      field: 'profile',
+      value: { name: 'Recovered' },
+    };
+
+    await expect(updateProjectInfo(request, authorization)).rejects.toThrow('AUTHORIZATION_REQUIRED');
+    expect(h.refreshRoot).not.toHaveBeenCalled();
+
+    await issueWritableDirectoryPickerGrant({
+      useCanonicalPath: true,
+      scopeId: projectDirectoryGrantScope(h.stamp, 'reregister'),
+      senderId: 7,
+      directory: dir,
+    });
+    await updateProjectInfo(request, authorization);
+    expect(h.refreshRoot).toHaveBeenCalledTimes(1);
+    expect(h.refreshRoot.mock.calls[0]![0]).toMatchObject({ path: normalizedDir, canonical: dir });
+
+    h.refreshRoot.mockClear();
+    h.restoreVisibility.mockRejectedValueOnce(new Error('visibility write failed'));
+    await issueWritableDirectoryPickerGrant({
+      useCanonicalPath: true,
+      scopeId: projectDirectoryGrantScope(h.stamp, 'reregister'),
+      senderId: 7,
+      directory: dir,
+    });
+    await expect(updateProjectInfo(request, authorization)).rejects.toThrow('visibility write failed');
+    expect(h.refreshRoot).toHaveBeenCalledTimes(2);
+    expect(h.refreshRoot.mock.calls[1]![0]).toEqual(previousIdentity);
+
+    h.refreshRoot.mockClear();
+    h.forgetRootIdentity.mockClear();
+    h.refreshRoot.mockResolvedValueOnce(null);
+    h.restoreVisibility.mockRejectedValueOnce(new Error('visibility write failed again'));
+    await issueWritableDirectoryPickerGrant({
+      useCanonicalPath: true,
+      scopeId: projectDirectoryGrantScope(h.stamp, 'reregister'),
+      senderId: 7,
+      directory: dir,
+    });
+    await expect(updateProjectInfo(request, authorization)).rejects.toThrow('visibility write failed again');
+    expect(h.forgetRootIdentity).toHaveBeenCalledWith(normalizedDir, expect.any(Function));
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+it('re-registers an already registered folder without rewriting its alias, icon or mute state', async () => {
+  h.hasWorkdir.mockResolvedValue(true);
+  h.read.mockResolvedValue([{ projectKey: 'local:/repo', alias: 'Alpha' }]);
+  const result = await updateProjectInfo(
+    { ...h.stamp, create: true, projectKey: 'local:/repo', field: 'profile', value: {} },
+    projectRendererAuthorization(7, 'form', h.stamp, vi.fn(), () => {}),
+  );
+  expect(result.createdProjectKey).toBe('local:/repo');
+  expect(h.register).toHaveBeenCalledTimes(1);
+  expect(h.restoreVisibility).toHaveBeenCalledTimes(1);
+  expect(h.rename).not.toHaveBeenCalled();
+  expect(h.set).not.toHaveBeenCalled();
+  expect(h.setMuted).not.toHaveBeenCalled();
+  expect(h.setDirectories).not.toHaveBeenCalled();
+  expect(h.unregister).not.toHaveBeenCalled();
 });

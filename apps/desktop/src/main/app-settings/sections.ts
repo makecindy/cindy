@@ -30,7 +30,7 @@ function withoutCloudOnlyPreferences<T extends { value?: Record<string, unknown>
 
 export const appSettingsSections: AppSettingsSection[] = [{
   id: 'task-management', title: '存储空间与自动归档',
-  description: '当前账号在本机的闲置任务自动归档；默认关闭，保留 1–365 天。读取含可归档与保留的任务数量；复用普通归档。', effective: 'immediate',
+  description: '当前账号在本机的闲置任务自动归档；默认开启（7 天），保留 1–365 天。读取含可归档与保留的任务数量；复用普通归档。', effective: 'immediate',
   schema: z.strictObject({ enabled: z.boolean().optional(), days: z.number().int().min(1).max(365).optional() }),
   read: async () => ({ value: taskManagementStore.read(), defaults: DEFAULT_TASK_ARCHIVE_SETTINGS, preview: await taskArchiveEngine.preview() }),
   update: async patch => { await updateTaskArchiveSettings(patch); },
@@ -39,8 +39,8 @@ export const appSettingsSections: AppSettingsSection[] = [{
   id: 'preferences', title: '语言、主题与使用偏好',
   get description() {
     return isManagedCloudInstance()
-      ? '界面语言、明暗主题、主题家族、通知与飞书提醒、发送快捷键、运行中发送方式、链接打开方式、流式动效、消息导航、文件显示、首页、侧栏显示样式、切回窗口防误触、网络诊断日志，以及新建 worktree 是否用模型按任务取名（worktreeModelNaming）。'
-      : '界面语言、明暗主题、主题家族、通知、发送快捷键、运行中发送方式、链接打开方式、流式动效、消息导航、文件显示、首页偏好，以及新建 worktree 是否用模型按任务取名（worktreeModelNaming）。';
+      ? '界面语言、明暗主题、主题家族、通知与飞书提醒、发送快捷键、运行中发送方式、链接打开方式、流式动效、消息导航、文件显示、首页、侧栏显示样式、切回窗口防误触、网络诊断日志，回到旧任务时是否显示上次进展回顾（sessionRecap），以及新建 worktree 是否用模型按任务取名（worktreeModelNaming）。'
+      : '界面语言、明暗主题、主题家族、通知、发送快捷键、运行中发送方式、链接打开方式、流式动效、消息导航、文件显示、首页偏好，回到旧任务时是否显示上次进展回顾（sessionRecap），以及新建 worktree 是否用模型按任务取名（worktreeModelNaming）。';
   },
   effective: 'immediate',
   get schema() { return isManagedCloudInstance() ? appPreferenceSchema : desktopPreferenceSchema; },
@@ -87,9 +87,10 @@ export const appSettingsSections: AppSettingsSection[] = [{
   update: async patch => writeGoalSettings(patch),
   reset: async () => resetGoalSettings(),
 }, {
-  id: 'agent-resources', title: '运行资源', description: '命令并发、进程优先级和工具链线程限制；并发 0 为不限。恢复 normal 仅作用于新进程。', effective: 'new-commands-and-processes',
+  id: 'agent-resources', title: '运行资源', description: '命令并发、进程优先级、工具链线程限制和嵌套派单深度上限；并发与派单深度 0 为不限。恢复 normal 仅作用于新进程。', effective: 'new-commands-and-processes',
   schema: z.strictObject({ maxConcurrentCommands: z.number().int().min(0).max(64).optional(),
-    processPriority: z.enum(['normal', 'low', 'lowest']).optional(), capToolchainThreads: z.boolean().optional() }),
+    processPriority: z.enum(['normal', 'low', 'lowest']).optional(), capToolchainThreads: z.boolean().optional(),
+    maxDelegationDepth: z.number().int().min(0).max(16).optional() }),
   read: async () => readAgentResourceSettingsState(),
   update: async (patch, guard) => {
     guard?.assertUnchanged();

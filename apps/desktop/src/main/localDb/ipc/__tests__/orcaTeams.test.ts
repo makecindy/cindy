@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  isDeviceLinkInvoke: vi.fn(() => false),
+  getTeamByLeadSession: vi.fn(),
+  getLocalTeamByLeadSession: vi.fn(),
   listWorkersByLeads: vi.fn(),
   getAllWindows: vi.fn(),
   ipcHandle: vi.fn(),
@@ -11,8 +14,11 @@ vi.mock('electron', () => ({
   ipcMain: { handle: mocks.ipcHandle },
 }));
 
+vi.mock('../../../device-link/invoke-context.js', () => ({ isDeviceLinkInvoke: mocks.isDeviceLinkInvoke }));
+
 vi.mock('../../orcaTeamStore.js', () => ({
-  getTeamByLeadSession: vi.fn(),
+  getTeamByLeadSession: mocks.getTeamByLeadSession,
+  getLocalTeamByLeadSession: mocks.getLocalTeamByLeadSession,
   getTeamByWorkerSession: vi.fn(),
   listWorkersByLeads: mocks.listWorkersByLeads,
   updateWorkerStatus: vi.fn(),
@@ -50,6 +56,19 @@ describe('orca workflow IPC helpers', () => {
     vi.clearAllMocks();
     __resetOrcaWorkflowIpcForTest();
     mocks.getAllWindows.mockReturnValue([]);
+  });
+
+  it('keeps cleanup evidence local to the desktop that owns the team', async () => {
+    registerOrcaWorkflowIpc();
+    const read = mocks.ipcHandle.mock.calls.find(([channel]) => channel === 'local-db:orca-workflows:get-by-lead')![1];
+    const team = { id: 'team-1', status: 'failed' };
+    mocks.getLocalTeamByLeadSession.mockResolvedValue({ ...team, localWorkerCleanupConfirmed: true });
+    mocks.getTeamByLeadSession.mockResolvedValue(team);
+    await expect(read({}, 'lead-1')).resolves.toHaveProperty('localWorkerCleanupConfirmed', true);
+    mocks.isDeviceLinkInvoke.mockReturnValueOnce(true);
+    await expect(read({}, 'lead-1')).resolves.toEqual(team);
+    expect(mocks.getLocalTeamByLeadSession).toHaveBeenCalledExactlyOnceWith('lead-1');
+    expect(mocks.getTeamByLeadSession).toHaveBeenCalledExactlyOnceWith('lead-1');
   });
 
   it('merges concurrent list-workers requests for the same lead', async () => {

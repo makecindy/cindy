@@ -36,12 +36,14 @@ const log = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() 
 const manifest = (id: string) => ({ schemaVersion: 3, minCindyVersion: '0.1.61', id, name: 'Mount test',
   kind: 'chip', version: '1.0.0', entry: 'main.js', tools: [{ name: 'echo', description: 'Echo', parameters: { type: 'object' } }] });
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, options: { withHandoverLease?: boolean } = {}) {
   const cleanup = lifoCleanup(t);
   const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-plugins-mount-')));
   cleanup.after(() => fs.rm(profile, { recursive: true, force: true }));
-  const occupancy = await acquireHostAdmission(profile, { async verifyRetirement(root) { assert.equal(root, profile); }, async fenceDatabases() {} }, true);
-  cleanup.after(occupancy.release);
+  const occupancy = options.withHandoverLease === false
+    ? null
+    : await acquireHostAdmission(profile, { async verifyRetirement(root) { assert.equal(root, profile); }, async fenceDatabases() {} }, true);
+  if (occupancy) cleanup.after(occupancy.release);
   configureHostOwner({ userDataDir: profile, ownerId: owner });
   commitVolatileAppSession('cloud', owner, true);
   configureAppDataDir(path.join(profile, 'app-data'));
@@ -61,7 +63,7 @@ async function fixture(t: TestContext) {
   const state = { hold: 0, runtime: runtime as typeof runtime | null };
   const admission = { readOwnerStamp: getActiveDataOwnerPushStamp, profileHoldGeneration: () => state.hold,
     isOwnerBoundaryPending: () => false, assertWritable() {} };
-  const ctx = testAssemblyContext({ profileDir: profile, admission: occupancy.admission, localDbAdmission: admission,
+  const ctx = testAssemblyContext({ profileDir: profile, admission: occupancy?.admission ?? null, localDbAdmission: admission,
     pluginLifecycleEnvironment: pluginLifecycleEnvironment({ get plugins() { return state.runtime; }, layout,
       hostLog: log, account: { authenticated: false, realm: null }, accountUser: null }),
   });
@@ -85,9 +87,9 @@ async function fixture(t: TestContext) {
   return { call, route, manager, runtime, state, layout, profile, file, store, seedSource, occupancy, cleanup };
 }
 
-test('the eight native routes resolve through the production family and preserve the recovery wire shape', async t => {
+test('the nine native routes resolve through the production family and preserve the recovery wire shape', async t => {
   const f = await fixture(t);
-  assert.equal(f.route.manifest().entries.length, 8);
+  assert.equal(f.route.manifest().entries.length, 9);
   assert.equal((await f.call('ghosts:legacy-recovery-status', [], { trustedNativeClient: false })).status, 403);
   for (const key of ['ghosts:legacy-recovery-status', 'ghosts:retry-legacy-recovery']) {
     assert.deepEqual((await f.call(key, [])).body, { ok: true, result: { state: 'none', legacyPluginCount: 0, canRetry: false } });
@@ -114,14 +116,25 @@ for (const loss of ['hold', 'lease', 'caller', 'owner', 'runtime'] as const) {
     let valid = true;
     const pending = f.call('plugin-market:remove-source', ['fixture'], { assertCallerAuthorized() { assert.ok(valid); } });
     if (loss === 'hold') f.state.hold++;
-    if (loss === 'lease') f.occupancy.release();
+    if (loss === 'lease') f.occupancy!.release();
     if (loss === 'caller') valid = false;
     if (loss === 'owner') { commitVolatileAppSession('cloud', 'second', true); commitVolatileAppSession('cloud', owner, true); }
     if (loss === 'runtime') f.state.runtime = null;
     gate.resolve();
     await held;
     assert.deepEqual(await fs.readFile(f.file), bytes);
-    assert.equal((await pending).body.ok, false);
+    const reply = await pending;
+    assert.equal(reply.body.ok, false);
+    if (loss === 'lease') {
+      assert.equal(reply.status, 409);
+      assert.equal(reply.body.error.code, 'PRECONDITION_FAILED');
+      assert.match(reply.body.error.message, /HANDOVER_UNVERIFIED/);
+      const postRelease = await f.call('ghosts:legacy-recovery-status', []);
+      assert.equal(postRelease.status, 409);
+      assert.equal(postRelease.body.ok, false);
+      assert.equal(postRelease.body.error.code, 'PRECONDITION_FAILED');
+      assert.match(postRelease.body.error.message, /HANDOVER_UNVERIFIED/);
+    }
     assert.deepEqual(await fs.readFile(f.file), bytes, 'original source must survive dequeue');
   });
 }
@@ -173,6 +186,27 @@ test('add and refresh return the checked out source and remove it under the same
   assert.equal(f.store.get(name), null);
 });
 
+test('a folder picked in the window becomes a local source, and a replaced or untrusted folder is refused', async t => {
+  const f = await fixture(t);
+  const folder = path.join(f.profile, 'picked');
+  await fs.mkdir(path.join(folder, '.claude-plugin'), { recursive: true });
+  await fs.writeFile(path.join(folder, '.claude-plugin', 'marketplace.json'), JSON.stringify({ name: 'picked-market', plugins: [] }));
+  const { dev, ino } = await fs.stat(folder, { bigint: true });
+  const picked = { path: folder, dev: String(dev), ino: String(ino) };
+  const channel = 'plugin-market:pick-local-source';
+  assert.equal((await f.call(channel, [picked], { trustedNativeClient: false })).status, 403);
+  await fs.rename(folder, folder + '-moved');
+  await fs.cp(folder + '-moved', folder, { recursive: true });
+  const replaced = await f.call(channel, [picked]);
+  assert.equal(replaced.body.error?.code, 'PRECONDITION_FAILED', JSON.stringify(replaced.body));
+  assert.equal(f.store.get('picked-market', { repair: false }), null);
+  await fs.rm(folder, { recursive: true });
+  await fs.rename(folder + '-moved', folder);
+  const added = await f.call(channel, [picked]);
+  assert.equal(added.body.ok, true, JSON.stringify(added.body));
+  assert.deepEqual([added.body.result.name, f.store.get('picked-market')?.source], ['picked-market', { type: 'local', path: folder }]);
+});
+
 for (const channel of ['ghosts:uninstall', 'plugin-market:uninstall']) {
   test(channel + ' binds the approved package and commits its market removal once', async t => {
     const f = await fixture(t);
@@ -209,3 +243,29 @@ for (const channel of ['ghosts:uninstall', 'plugin-market:uninstall']) {
     await assert.rejects(fs.stat(g.dir), { code: 'ENOENT' });
   });
 }
+
+test('dev client mode without a handover lease serves plugins-mount routes while enforcing hold guards', async t => {
+  const f = await fixture(t, { withHandoverLease: false });
+  const status = await f.call('ghosts:legacy-recovery-status', []);
+  assert.equal(status.status, 200, JSON.stringify(status.body));
+  assert.deepEqual(status.body, { ok: true, result: { state: 'none', legacyPluginCount: 0, canRetry: false } });
+
+  f.seedSource();
+  const removed = await f.call('plugin-market:remove-source', ['fixture']);
+  assert.equal(removed.status, 200, JSON.stringify(removed.body));
+  assert.equal(f.store.get('fixture', { repair: false }), null);
+
+  f.seedSource();
+  const bytes = await fs.readFile(f.file);
+  const gate = Promise.withResolvers<void>();
+  const held = withGhostInstallLock('plugin-market:sources:' + f.runtime.root('plugin-market'), () => gate.promise);
+  const pending = f.call('plugin-market:remove-source', ['fixture']);
+  f.state.hold++;
+  gate.resolve();
+  await held;
+  const reply = await pending;
+  assert.equal(reply.status, 409);
+  assert.equal(reply.body.ok, false);
+  assert.equal(reply.body.error.code, 'PRECONDITION_FAILED');
+  assert.deepEqual(await fs.readFile(f.file), bytes);
+});

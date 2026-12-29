@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 
-import { i18n } from '@/i18n';
+import { i18n, i18nReady } from '@/i18n';
+import { localizeOutputLimit } from '@/components/chat/outputLimitI18n';
 import { makerChatStore } from '@/lib/makerChatStore';
 import type { Message } from '@/lib/ccAgent.types';
 import { ERROR_REASON_I18N_KEYS, errorReasonI18nKey } from '@/components/chat/errorReasonI18n';
@@ -89,6 +90,24 @@ describe('mapServerMessages — persisted terminal error rows', () => {
 
   it('maps a session closed mid-turn to its own copy', () => {
     expect(ERROR_REASON_I18N_KEYS.session_closed_mid_turn).toBe('logic.errors.sessionClosedMidTurn');
+  });
+
+  it.each([
+    [undefined, 'in parts'],
+    [{ outputTokens: 100, reasoningTokens: 89 }, 'in parts'],
+    [{ outputTokens: 100, reasoningTokens: 90 }, 'first step'],
+    [{ outputTokens: 4096, reasoningTokens: 4096 }, 'first step'],
+  ] as const)('offers recovery without assuming an adjustable reasoning level for %j', async (usage, action) => {
+    await i18nReady;
+    const text = localizeOutputLimit(i18n.getFixedT('en'), usage);
+    expect(text).toContain(action);
+    expect(text).not.toMatch(/reasoning effort|compact/i);
+    if (usage) {
+      expect(text).toContain(`${usage.outputTokens} output tokens`);
+      expect(text).toContain(`${usage.reasoningTokens} reasoning tokens`);
+    } else {
+      expect(text).not.toContain('tokens');
+    }
   });
 
   it('restores a Pi output limit for localized history rendering', () => {

@@ -43,8 +43,12 @@
     "deny": "拒否",
     "denyAccessibility": "権限リクエストを拒否",
     "alwaysAllow": "このタスクで常に許可",
+    "sessionAllowScope": "常に許可する範囲：{{scope}}",
+    "sessionAllowScopeSeparator": "、",
     "alwaysAllowAccessibility": "このタスクで権限リクエストを常に許可",
     "alwaysAllowConfirm": "このタスクで許可を確認",
+    "alwaysAllowForgePlugin": "常に許可",
+    "alwaysAllowForgePluginAccessibility": "このローカル開発プラグインのインストールと更新を常に許可",
     "allowOnce": "1回だけ許可",
     "allowOnceAccessibility": "権限リクエストを1回だけ許可",
     "allowOnceConfirm": "1回だけ許可を確認",
@@ -168,7 +172,23 @@
     "jumpToSourceContext": "元の位置へ移動",
     "followedUpBelow": "下で補足回答済み",
     "followUpSending": "補足回答を送信中…",
-    "addFollowUp": "さらに補足"
+    "addFollowUp": "さらに補足",
+    "restoredTitle": "再起動前の質問 · {{count}}",
+    "restoredAskedAt": "{{time}} に質問",
+    "restoredStale": "この質問は処理済みか、利用できなくなりました",
+    "restoredVerifyFailed": "この質問を今は確認できませんでした。もう一度お試しください。",
+    "restoredSendFailed": "回答を送信できませんでした。もう一度お試しください。",
+    "restoredSendUnconfirmed": "確認を受け取れませんでした。もう一度お試しいただけます。",
+    "restoredExpand": "再起動前の質問を表示",
+    "restoredCollapse": "再起動前の質問を隠す",
+    "restoredDismiss": "今後通知しない",
+    "restoredDismissHint": "タスクにメッセージは送信されず、カードはチャット履歴に残ります",
+    "restoredFollowUpDisclaimer": "再起動前の質問です。送信後、まだ有効かはタスクが判断します。",
+    "restoredPage": "{{index}}/{{total}}",
+    "restoredPrevious": "前へ",
+    "restoredNext": "次へ",
+    "restoredLoadFailed": "この質問を今は読み込めません",
+    "restoredRetry": "再試行"
   },
   "kinds": {
     "permission": {
@@ -210,6 +230,10 @@
     "input_handoff": {
       "title": "代理入力が必要です",
       "label": "代理入力"
+    },
+    "plugin_publish_confirm": {
+      "title": "公開範囲を選択",
+      "label": "公開"
     }
   },
   "rewind": {
@@ -364,7 +388,7 @@
       "expired": "待ち時間が長すぎたため、代理入力は終了しました。"
     },
     "failure": {
-      "permission": "この Mac の画面を読み取れません。実行中の Cindy に操作の許可があるか確認してください。操作の許可は macOS 27.3 以降では「System & App Protection Override」、以前のバージョンでは「アクセシビリティ」で確認できます。Cindy に一部のアプリだけを許可している場合は、このアプリも追加してください。",
+      "permission": "この Mac の画面を読み取れません。実行中の Cindy に操作の許可があるか確認してください。操作の許可は macOS 27.3 以降では「システムとアプリの保護の上書き」、以前のバージョンでは「アクセシビリティ」で確認できます。Cindy に一部のアプリだけを許可している場合は、このアプリも追加してください。",
       "target_gone": "対象のウィンドウが閉じられました。",
       "unreadable": "この画面を読み取れません。ホストのコンピューターで直接完了してから Agent に戻してください。",
       "action_failed": "直前の操作が反映されませんでした。画面を確認してもう一度お試しください。",
@@ -475,11 +499,19 @@
       "submitting": "送信中"
     },
     "permission": {
+      "fileCount": "ファイル {{total}} 件：",
+      "fileAdd": "追加",
+      "fileUpdate": "変更",
+      "fileDelete": "削除",
+      "hiddenFiles": "ほか {{hidden}} 件のファイルは未表示",
+      "hiddenCharacters": "残り {{hidden}} 文字は未表示",
       "titleStdin": "端末への入力を許可しますか？",
       "titleMcpUrl": "{{server}} のリクエストを完了",
       "highRiskTitle": "高リスクの権限は再確認が必要です",
       "highRiskDetail": "コマンドを確認し、もう一度許可を確定してください。不明な場合は拒否してください。",
       "sessionAllowTitle": "今回だけ許可するか、このタスクで常に許可できます",
+      "scopeEditFolder": "「{{path}}」内のファイルの編集",
+      "scopeAccessFolder": "「{{path}}」内のファイルへのアクセス（編集は現在の権限に従う）",
       "allowTitle": "許可するとコンピューターで実行を続けます",
       "tool": "ツール：{{tool}}",
       "title": "{{tool}} の使用を許可しますか？",
@@ -565,5 +597,41 @@
     "attribution": "署名：{{name}}",
     "environment": "動作環境を添付",
     "identitySettings": "署名とアカウント"
+  },
+  "pluginPublish": {
+    "confirmTitle": "{{name}} を公開",
+    "cancel": "キャンセル",
+    "confirm": "公開",
+    "denied": {
+      "title": "このプラグインは公開できません",
+      "forbidden": "組織でメンバーによる公開がオフになっているか、公開する権限がありません。管理者に連絡してください。",
+      "archived": "このプラグインはアーカイブ済みのため、新しいバージョンを公開できません。",
+      "commonManaged": "このプラグインは管理者が一括管理しているため、ここでは公開や変更はできません。",
+      "repositoryManaged": "このプラグインはコードリポジトリから公開されています。新しいバージョンはリポジトリから公開してください。"
+    },
+    "all": "全メンバー",
+    "specified": "部門とメンバーを指定",
+    "keepCurrent": "現在の公開範囲を維持",
+    "blockedLocked": "このプラグインの公開範囲を変更できないか、現在読み込めません。キャンセルして範囲を指定せずに公開するか、プラグインの作成者に変更を依頼してください。",
+    "blockedLegacyRoles": "このプラグインの現在の公開範囲には以前のロール条件が含まれているため、公開時には変更できません。キャンセルして範囲を指定せずに公開し、その後プラグインの詳細で変更してください。",
+    "notFound": "見つかりません",
+    "ambiguous": "同名のメンバーが複数います。選択画面で選んでください",
+    "roleLabels": {
+      "owner": "オーナー",
+      "admin": "管理者",
+      "finance": "経理",
+      "department_manager": "部門管理者",
+      "member": "一般メンバー"
+    },
+    "tooMany": "{{kind}}は最大 {{max}} 件です（現在 {{count}} 件）。先に減らしてください。",
+    "search": "部門、メンバー名、メールアドレスを検索",
+    "remove": "{{name}} を削除",
+    "addEmail": "メールアドレスで追加 {{email}}",
+    "loadMore": "さらに表示",
+    "selected": "{{count}} 件を選択中",
+    "retry": "再試行",
+    "members": "メンバー",
+    "departments": "部門",
+    "loadFailed": "読み込めませんでした"
   }
 }

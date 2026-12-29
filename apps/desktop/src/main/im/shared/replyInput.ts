@@ -20,7 +20,9 @@ async function readReplyInputSource(sessionId: string, clientId: string): Promis
 
 export async function readChannelReplyInput(sessionId: string, clientId: string): Promise<ImMessageSource | null> {
   const source = await readReplyInputSource(sessionId, clientId);
-  return source?.im === 'wecom' || source?.im === 'feishu' || source?.im === 'lark' ? source : null;
+  return source?.im === 'wecom' || source?.im === 'telegram' || source?.im === 'imessage'
+    || source?.im === 'feishu' || source?.im === 'lark'
+    ? source : null;
 }
 
 export async function verifiedReplyInput(

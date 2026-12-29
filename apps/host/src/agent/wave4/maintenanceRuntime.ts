@@ -1,15 +1,24 @@
 import { realpathSync } from 'node:fs';
+import type { Maker } from '@cindy/maker-core';
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
+import type { CompanionHomeRegistry } from '../../../../desktop/src/main/companion-cloud/homes.js';
+import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
+import { readDefaultSubscriptionPoolModelAvailability } from '../../device-link-usage-plugins.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { getWorktreeAutoCleanupPolicy } from '../../../../desktop/src/main/worktree/autoCleanupPolicyCore.js';
+import { createWorkspaceMaintenance } from '../../assembly/maintenance-import-stage5.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import { bindSessionRestoreAuthority, type SessionRestoreSources } from '../m10/sessionRestoreAuthority.js';
+import { captureDbWorkspaceMaintenance, captureMaintenanceRequest } from '../maintenance/db-workspace-maintenance-sources.js';
 import { createHostMaintenanceLeafCommands } from '../maintenance/m3-electron-decoupled-sources.js';
+import { createWorktreeMaintenanceSources } from '../maintenance/worktree-maintenance-sources.js';
 import { worktreeMaintenancePolicyStore } from '../maintenance/worktreeMaintenanceCore.js';
+import { createWorktreeRecycleRuntime, type WorktreeRecycleRuntimePorts } from '../maintenance/worktreeRecycleRuntimeCore.js';
 import { holdError, type createHostWriteAdmission } from '../profile-hold.js';
+import type { HostTaskWriteAdmissionDeps } from '../provisional-session-commit.js';
 
 type Lease = AdmissionLease & { assertDeliveryCurrent?(): void };
 type Call = Pick<HostIpcHandlerContext, 'caller' | 'callerDocument' | 'owner' | 'signal' | 'assertCallerAuthorized'>;
@@ -27,7 +36,7 @@ export interface MaintenanceRuntimePorts {
   hasBackgroundActivity(sessionId: string): boolean;
   documentRole(documentId: string): string | null;
   idleMaintenance(): { rescan(): void } | null;
-  tidy: Omit<LeafPorts, 'policyChanged'>;
+  tidy: Omit<LeafPorts, 'policyChanged' | 'readSubscriptionPoolModelAvailability'>;
 }
 
 function unavailable(reason: string): never {
@@ -77,6 +86,8 @@ export function createWave4MaintenanceRuntime(ports: MaintenanceRuntimePorts) {
   const policyStore = worktreeMaintenancePolicyStore(userData);
   const leaf = createHostMaintenanceLeafCommands({
     ...ports.tidy,
+    readSubscriptionPoolModelAvailability: (providerId, model) =>
+      readDefaultSubscriptionPoolModelAvailability(providerId, model),
     policyChanged: () => ports.idleMaintenance()?.rescan(),
   });
   const restore = bindSessionRestoreAuthority(() => ({
@@ -123,6 +134,10 @@ export function createWave4MaintenanceRuntime(ports: MaintenanceRuntimePorts) {
           return leaf['worktree:set-auto-cleanup-policy'](grant, input);
         },
         tidyStatus: () => leaf['maker:memory:tidy-status'](grant),
+        async tidyRun() {
+          if (!tidyRunning) unavailable('Memory tidy scheduler unavailable');
+          return leaf['maker:memory:tidy-run'](grant);
+        },
         async tidyCadence(cadence: unknown) {
           if (!tidyRunning) unavailable('Memory tidy scheduler unavailable');
           return leaf['maker:memory:tidy-set-cadence'](grant, cadence);
@@ -138,6 +153,96 @@ export function createWave4MaintenanceRuntime(ports: MaintenanceRuntimePorts) {
       retired = true;
       tidyRunning = false;
       leaf.stopTidy();
+    },
+  };
+}
+
+export interface DbWorkspaceMaintenancePorts {
+  profileDir: string;
+  lease(): Lease | null;
+  taskWriteAdmission: HostTaskWriteAdmissionDeps;
+  getMaker(): Pick<Maker, 'listActiveSessions'> | null;
+  queueBusy(sessionId: string): boolean;
+  homes(): CompanionHomeRegistry | null;
+  documentRole(documentId: string): string | null;
+  recycleCredentials?: WorktreeRecycleRuntimePorts['credentials'];
+  recycleMaintenance?: WorktreeRecycleRuntimePorts['maintenance'];
+  publishWorktreeChanged?: WorktreeRecycleRuntimePorts['onRecycleChanged'];
+}
+
+export function createDbWorkspaceMaintenancePorts(ports: DbWorkspaceMaintenancePorts) {
+  const profileDir = realpathSync.native(ports.profileDir);
+  const lease = ports.lease() ?? unavailable('Profile writer unavailable');
+  function original(request: HostIpcHandlerContext) {
+    const id = request.callerDocument;
+    const role = id ? ports.documentRole(id) : null;
+    const authorize = request.assertCallerAuthorized;
+    if (!id || (role !== 'main' && role !== 'secondary') || !authorize)
+      throwIpcError('PERMISSION_DENIED', 'Original document required');
+    const current = () => {
+      if (ports.lease() !== lease || ports.documentRole(id) !== role) unavailable('Original document or writer retired');
+    };
+    current();
+    const view = {
+      profile: lease.profile,
+      assertCurrent() { current(); lease.assertCurrent(); },
+      assertDeliveryCurrent() {
+        current();
+        if (typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
+        else lease.assertCurrent();
+      },
+    };
+    const caller = { ...request, assertCallerAuthorized() { current(); authorize!.call(request); } };
+    return [profileDir, view, ports.taskWriteAdmission, caller] as const;
+  }
+  const refuse = (action: string) => throwIpcError('UNSUPPORTED_CAPABILITY', `${action} is not available on the Host`);
+  return {
+    async lastResult(request: HostIpcHandlerContext) {
+      return captureDbWorkspaceMaintenance(...original(request)).lastResult();
+    },
+    async status(request: HostIpcHandlerContext, botId: unknown) {
+      return captureDbWorkspaceMaintenance(...original(request)).status(botId, ports.homes);
+    },
+    async cleanupIdle(request: HostIpcHandlerContext, input: unknown) {
+      const capture = captureMaintenanceRequest(...original(request));
+      return createWorktreeMaintenanceSources(capture, ports.getMaker, ports.queueBusy).cleanupIdle(input);
+    },
+    async recycleList(request: HostIpcHandlerContext) {
+      const [dir, view, taskWriteAdmission, caller] = original(request);
+      return createWorktreeRecycleRuntime({
+        profileDir: dir,
+        lease: () => view,
+        taskWriteAdmission,
+        credentials: ports.recycleCredentials,
+        maintenance: ports.recycleMaintenance,
+      }).list(caller);
+    },
+    async recycleControl(request: HostIpcHandlerContext, input: unknown) {
+      const [dir, view, taskWriteAdmission, caller] = original(request);
+      return createWorktreeRecycleRuntime({
+        profileDir: dir,
+        lease: () => view,
+        taskWriteAdmission,
+        credentials: ports.recycleCredentials,
+        maintenance: ports.recycleMaintenance,
+        onRecycleChanged: ports.publishWorktreeChanged,
+      }).control(caller, input);
+    },
+    async cancel(request: HostIpcHandlerContext, botId: unknown) {
+      const capture = captureDbWorkspaceMaintenance(...original(request));
+      const registrar = ports.homes() ?? unavailable('Buddy directory unavailable');
+      const ownerId = request.owner.dataOwnerId ?? unavailable('Maintenance owner unavailable');
+      const owner = { ownerId, ownerRoot: ownerScopedPath(profileDir, ownerId), scopeKey: String(request.owner.ownerGeneration) };
+      const workspace = createWorkspaceMaintenance(capture.scope, {
+        captureOwner: () => owner,
+        isOwnerCurrent: captured => captured === owner && ports.homes() === registrar,
+        canSchedule: () => false,
+        async assertLocalBuddy(id) { await capture.status(id, () => registrar); },
+        selectTargetParentDirectory: async () => refuse('Choosing a folder'),
+        relaunch: () => refuse('Restarting Cindy'),
+        bindMaintenance: async () => refuse('Scheduling a workspace move'),
+      });
+      return workspace.cancel(botId);
     },
   };
 }

@@ -16,8 +16,21 @@ import {
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { monitorChromeStartup } from "../../../../shim/chrome-startup.js";
-import { assertManagedLaunchAllowed } from "../../../../shim/managed-launch-guard.js";
+import {
+  findChromeListenerBefore,
+  isWindowsChromeLauncherExit,
+  monitorChromeStartup,
+  type ManagedChromeListener,
+} from "../../../../shim/chrome-startup.js";
+import {
+  revokeWindowsChromeHandoff,
+  type WindowsChromeHandoff,
+} from "../../../../shim/managed-chrome-ownership.js";
+import {
+  assertManagedLaunchAllowed,
+  getWindowsChromeProcessControl,
+} from "../../../../shim/managed-launch-guard.js";
+import { getBrowserLaunchDisplayEnv } from "../../../../shim/chrome-launch-env.js";
 import { loadJsonFile } from "../../../../shim/json-store.js";
 import { prepareOomScoreAdjustedSpawn } from "../../../../shim/process-runtime.js";
 import { normalizeOptionalString } from "../../../../shim/string-coerce-runtime.js";
@@ -229,6 +242,104 @@ function readPsStartTime(pid: number): string | null {
   }
 }
 
+export const MANAGED_CHROME_OWNER_FILE = ".cindy-chrome-owner.json";
+
+export function parseLinuxProcCmdline(
+  cmdline: Buffer | string,
+): { argv: string[] | null; text: string } | null {
+  const raw = typeof cmdline === "string" ? cmdline : cmdline.toString("utf8");
+  const argv = raw.split("\0").filter((arg) => arg.length > 0);
+  if (argv.length === 0) {
+    return null;
+  }
+  // Real Linux Chrome (e.g. Chrome 157) rewrites /proc/<pid>/cmdline via
+  // SetProcessTitleFromCommandLine into a single space-joined string instead of
+  // NUL-delimited argv tokens. Preserve real multi-token NUL boundaries whenever
+  // argv.length > 1; only a single whitespace-containing entry is collapsed.
+  const collapsed = argv.length === 1 && /\s/.test(argv[0] ?? "");
+  return {
+    argv: collapsed ? null : argv,
+    text: argv.join(" "),
+  };
+}
+
+function readManagedProcessStartTime(pid: number): string | null {
+  if (process.platform === "linux") {
+    return readLinuxProcessStartTime(pid);
+  }
+  if (process.platform === "darwin") {
+    return readPsStartTime(pid);
+  }
+  return null;
+}
+
+function recordManagedChromeOwner(params: {
+  userDataDir: string;
+  pid: number;
+  cdpPort: number;
+}): void {
+  if (
+    (process.platform !== "linux" && process.platform !== "darwin") ||
+    !Number.isSafeInteger(params.pid) ||
+    params.pid <= 0
+  ) {
+    return;
+  }
+  const startTime = readManagedProcessStartTime(params.pid);
+  if (!startTime) {
+    return;
+  }
+  try {
+    fs.writeFileSync(
+      path.join(params.userDataDir, MANAGED_CHROME_OWNER_FILE),
+      JSON.stringify({
+        pid: params.pid,
+        startTime,
+        cdpPort: params.cdpPort,
+        userDataDir: params.userDataDir,
+        hostname: os.hostname(),
+      }),
+      { mode: 0o600 },
+    );
+  } catch {
+    // Best-effort; without a matching owner record, flat/collapsed cmdlines fail closed.
+  }
+}
+
+function matchesRecordedManagedChromeOwner(params: {
+  userDataDir: string;
+  pid: number;
+  cdpPort: number;
+  startTime: string | null;
+}): boolean {
+  if (!params.startTime) {
+    return false;
+  }
+  let raw: string;
+  try {
+    raw = fs.readFileSync(path.join(params.userDataDir, MANAGED_CHROME_OWNER_FILE), "utf8");
+  } catch {
+    return false;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return false;
+  }
+  if (!parsed || typeof parsed !== "object") {
+    return false;
+  }
+  const record = parsed as Record<string, unknown>;
+  return (
+    record.pid === params.pid &&
+    record.startTime === params.startTime &&
+    record.cdpPort === params.cdpPort &&
+    record.userDataDir === params.userDataDir &&
+    record.hostname === os.hostname()
+  );
+}
+
 function readManagedProcessCommandLine(pid: number): {
   argv: string[] | null;
   text: string;
@@ -243,9 +354,12 @@ function readManagedProcessCommandLine(pid: number): {
     if (!startTime) {
       return null;
     }
+    const parsed = parseLinuxProcCmdline(argv.join("\0"));
+    if (!parsed) {
+      return null;
+    }
     return {
-      argv,
-      text: argv.join(" "),
+      ...parsed,
       startTime,
     };
   }
@@ -289,10 +403,7 @@ function processCommandHasArg(
   command: { argv: string[] | null; text: string },
   expected: string,
 ): boolean {
-  if (command.argv) {
-    return command.argv.includes(expected);
-  }
-  return command.text.includes(expected);
+  return managedCommandHasExactArg(command, expected);
 }
 
 function commandLineMatchesManagedChrome(params: {
@@ -418,10 +529,11 @@ function readOwnedManagedChromeIdentity(params: {
   const command = readManagedProcessCommandLine(params.pid);
   if (
     !command ||
-    !commandLineMatchesManagedChrome({
+    !isChromeExecutableFamilyMatch(command.text, params.exe) ||
+    !commandMatchesManagedProfileIdentity({
       command,
-      exe: params.exe,
-      profile: params.profile,
+      pid: params.pid,
+      cdpPort: params.profile.cdpPort,
       userDataDir: params.userDataDir,
     })
   ) {
@@ -494,41 +606,94 @@ export function pidIsManagedChromeForProfile(params: {
   if (!processExists(params.pid)) return false;
   const command = readManagedProcessCommandLine(params.pid);
   if (!command) return false;
-  return (
-    managedCommandHasExactArg(command, `--remote-debugging-port=${params.cdpPort}`) &&
-    managedCommandHasExactArg(command, `--user-data-dir=${params.userDataDir}`)
-  );
+  return commandMatchesManagedProfileIdentity({
+    command,
+    pid: params.pid,
+    cdpPort: params.cdpPort,
+    userDataDir: params.userDataDir,
+  });
+}
+
+function commandMatchesManagedProfileIdentity(params: {
+  command: {
+    argv: string[] | null;
+    text: string;
+    startTime: string | null;
+  };
+  pid: number;
+  cdpPort: number;
+  userDataDir: string;
+}): boolean {
+  const { command, pid, cdpPort, userDataDir } = params;
+  if (
+    !managedCommandHasExactArg(command, `--remote-debugging-port=${cdpPort}`) ||
+    !managedCommandHasExactArg(command, `--user-data-dir=${userDataDir}`)
+  ) {
+    return false;
+  }
+  // Whenever original argv boundaries are absent — Darwin (`ps` yields a flat
+  // string) or Linux Chrome builds that collapse `/proc/<pid>/cmdline` into a
+  // single string — textual delimiters alone cannot distinguish "<dir> --v2"
+  // from "<dir>" followed by flag "--v2". Require independent launch-time
+  // ownership proof recorded in userDataDir matching (pid, startTime, cdpPort,
+  // userDataDir, hostname).
+  if (command.argv === null) {
+    return matchesRecordedManagedChromeOwner({
+      userDataDir,
+      pid,
+      cdpPort,
+      startTime: command.startTime,
+    });
+  }
+  return true;
 }
 
 /**
  * Exact-argument match for a process command line.
  *
  * NOT processCommandHasArg: that falls back to `text.includes` when argv is
- * unavailable, which it always is on Darwin (ps yields a flat string). A
- * substring test accepts `--user-data-dir=<dir>-backup` for `<dir>`, and this
- * result gates SIGTERM/SIGKILL — so an unrelated Chrome could be killed. Where
- * argv exists the element comparison is already exact; otherwise require a
- * whitespace or quote delimiter on both sides.
+ * unavailable, which is true on Darwin (ps yields a flat string) and on Linux
+ * Chrome builds that rewrite /proc/<pid>/cmdline into a single space-joined
+ * string. A substring test accepts `--user-data-dir=<dir>-backup` for `<dir>`,
+ * and this result gates SIGTERM/SIGKILL — so an unrelated Chrome could be killed.
+ * Where multi-token argv exists the element comparison is exact; otherwise
+ * require whitespace or quote delimiters on both sides and reject trailing
+ * non-flag path suffixes (e.g. `<dir> 2`).
  */
-function managedCommandHasExactArg(
+export function managedCommandHasExactArg(
   command: { argv: string[] | null; text: string },
   expected: string,
 ): boolean {
   if (command.argv) {
-    return command.argv.includes(expected);
+    const collapsed = command.argv.length === 1 && /\s/.test(command.argv[0] ?? "");
+    if (!collapsed) {
+      return command.argv.includes(expected);
+    }
   }
   let offset = command.text.indexOf(expected);
   while (offset >= 0) {
     const before = offset === 0 ? "" : command.text[offset - 1];
     const after = command.text[offset + expected.length] ?? "";
-    if ((!before || /[\s"']/.test(before)) && (!after || /[\s"']/.test(after))) return true;
+    if ((!before || /[\s"']/.test(before)) && (!after || /[\s"']/.test(after))) {
+      if (after && /\s/.test(after) && expected.startsWith("--")) {
+        const rest = command.text.slice(offset + expected.length).trimStart();
+        if (
+          rest.length > 0 &&
+          !/^(?:--[a-z0-9]|["']|about:|https?:|file:|chrome:|data:)/i.test(rest)
+        ) {
+          offset = command.text.indexOf(expected, offset + 1);
+          continue;
+        }
+      }
+      return true;
+    }
     offset = command.text.indexOf(expected, offset + 1);
   }
   return false;
 }
 
 function clearChromeSingletonArtifacts(userDataDir: string) {
-  for (const basename of CHROME_SINGLETON_LOCK_PATHS) {
+  for (const basename of [...CHROME_SINGLETON_LOCK_PATHS, MANAGED_CHROME_OWNER_FILE]) {
     try {
       fs.rmSync(path.join(userDataDir, basename), { force: true });
     } catch {
@@ -775,6 +940,8 @@ export type RunningChrome = {
   cdpPort: number;
   startedAt: number;
   proc: ChildProcess;
+  windowsHandoff?: WindowsChromeHandoff;
+  confirmWindowsLaunch?: () => Promise<void>;
   headless?: boolean;
   headlessSource?: ManagedBrowserHeadlessSource;
   /**
@@ -994,11 +1161,85 @@ export async function launchOpenClawChrome(
   if (!profile.cdpIsLoopback) {
     throw new Error(`Profile "${profile.name}" is remote; cannot launch local Chrome.`);
   }
-  const headlessMode = resolveManagedBrowserHeadlessMode(resolved, profile, launchOptions);
+  const pinArgsToManagedXvfbX11 = (rawArgs: string[], display: string): string[] => {
+    const filtered: string[] = [];
+    let tail: string[] = [];
+    for (let i = 0; i < rawArgs.length; i += 1) {
+      const arg = rawArgs[i]!;
+      if (arg === "--") {
+        tail = rawArgs.slice(i);
+        break;
+      }
+      if (
+        arg === "--ozone-platform" ||
+        arg === "--ozone-platform-hint" ||
+        arg === "--display"
+      ) {
+        if (i + 1 < rawArgs.length && !rawArgs[i + 1]!.startsWith("-")) {
+          i += 1;
+        }
+        continue;
+      }
+      if (
+        arg.startsWith("--ozone-platform=") ||
+        arg.startsWith("--ozone-platform-hint=") ||
+        arg.startsWith("--display=")
+      ) {
+        continue;
+      }
+      filtered.push(arg);
+    }
+    filtered.push("--ozone-platform=x11", "--ozone-platform-hint=x11", `--display=${display}`);
+    if (tail.length > 0) filtered.push(...tail);
+    return filtered;
+  };
+  const resolveCurrentLaunchDisplay = () => {
+    const usesCallerEnv = Boolean(launchOptions.env);
+    const displayEnv =
+      !usesCallerEnv && process.platform === "linux" ? getBrowserLaunchDisplayEnv() : null;
+    const baseEnv = usesCallerEnv
+      ? omitChromeProxyEnv(launchOptions.env!)
+      : omitChromeProxyEnv(process.env);
+    const env: NodeJS.ProcessEnv = {
+      ...baseEnv,
+      ...(displayEnv
+        ? {
+            DISPLAY: displayEnv.DISPLAY,
+            XAUTHORITY: displayEnv.XAUTHORITY,
+            XDG_SESSION_TYPE: "x11",
+          }
+        : {}),
+      // Reduce accidental sharing with the user's env.
+      HOME: usesCallerEnv ? (baseEnv.HOME ?? os.homedir()) : os.homedir(),
+    };
+    if (displayEnv) {
+      delete env.WAYLAND_DISPLAY;
+      delete env.WAYLAND_SOCKET;
+      delete env.OZONE_PLATFORM;
+      delete env.ELECTRON_OZONE_PLATFORM_HINT;
+    }
+    if (process.platform === "linux") {
+      const chromiumStateDir = path.join(resolvePreferredOpenClawTmpDir(), ".chromium");
+      env.XDG_CONFIG_HOME ??= chromiumStateDir;
+      env.XDG_CACHE_HOME ??= chromiumStateDir;
+    }
+    const effectiveOptions: ManagedBrowserHeadlessOptions = {
+      ...launchOptions,
+      env,
+    };
+    return { displayEnv, env, launchOptions: effectiveOptions };
+  };
+  let activeLaunchDisplay = resolveCurrentLaunchDisplay();
+  let requiredVirtualDisplay = Boolean(activeLaunchDisplay.displayEnv);
+  let headlessMode = resolveManagedBrowserHeadlessMode(
+    resolved,
+    profile,
+    activeLaunchDisplay.launchOptions,
+  );
   const missingDisplayError = getManagedBrowserMissingDisplayError(
     resolved,
     profile,
-    launchOptions,
+    activeLaunchDisplay.launchOptions,
   );
   if (missingDisplayError) {
     throw new BrowserProfileUnavailableError(missingDisplayError);
@@ -1055,7 +1296,12 @@ export async function launchOpenClawChrome(
     const stderrHint = redacted
       ? `\nChrome stderr:\n${redacted.slice(0, CHROME_STDERR_HINT_MAX_CHARS)}`
       : "";
-    const hints = chromeLaunchHints({ stderrOutput, resolved, profile, launchOptions });
+    const hints = chromeLaunchHints({
+      stderrOutput,
+      resolved,
+      profile,
+      launchOptions: activeLaunchDisplay.launchOptions,
+    });
     const metadata = err as NodeJS.ErrnoException & {
       path?: string; spawnargs?: string[]; exitCode?: number; signal?: NodeJS.Signals;
     };
@@ -1096,33 +1342,116 @@ export async function launchOpenClawChrome(
       }
       exe = replacement;
     }
-    const args = buildOpenClawChromeLaunchArgs({
-      resolved,
-      profile,
-      userDataDir,
-      ...launchOptions,
-    });
-    const env: NodeJS.ProcessEnv = {
-      ...omitChromeProxyEnv(process.env),
-      // Reduce accidental sharing with the user's env.
-      HOME: os.homedir(),
+    // Re-read and verify the live virtual display endpoint immediately before
+    // EVERY spawn attempt (including executable rediscovery retries) so a display
+    // exit or replacement never spawns against stale DISPLAY/XAUTHORITY or reports
+    // a mismatched headlessMode. Once any attempt in this launch selects a virtual
+    // display, requiredVirtualDisplay latches true so subsequent retries never spill
+    // onto the host physical desktop.
+    const prepareSpawnAttempt = async () => {
+      activeLaunchDisplay = resolveCurrentLaunchDisplay();
+      if (activeLaunchDisplay.displayEnv) {
+        requiredVirtualDisplay = true;
+      }
+      if (requiredVirtualDisplay && !activeLaunchDisplay.displayEnv) {
+        throw new BrowserProfileUnavailableError(
+          `Browser profile "${profile.name}" cannot launch: AI virtual display exited before Chrome started.`,
+        );
+      }
+      if (activeLaunchDisplay.displayEnv?.verify) {
+        let endpointValid = false;
+        try {
+          endpointValid = Boolean(await activeLaunchDisplay.displayEnv.verify());
+        } catch {
+          endpointValid = false;
+        }
+        if (!endpointValid) {
+          throw new BrowserProfileUnavailableError(
+            `Browser profile "${profile.name}" cannot launch: AI virtual display endpoint is no longer valid.`,
+          );
+        }
+        // Re-read synchronously after async verify so an exit during verification fails closed.
+        const postVerify = resolveCurrentLaunchDisplay();
+        if (
+          !postVerify.displayEnv ||
+          postVerify.displayEnv.DISPLAY !== activeLaunchDisplay.displayEnv.DISPLAY ||
+          postVerify.displayEnv.XAUTHORITY !== activeLaunchDisplay.displayEnv.XAUTHORITY
+        ) {
+          throw new BrowserProfileUnavailableError(
+            `Browser profile "${profile.name}" cannot launch: AI virtual display changed during verification.`,
+          );
+        }
+        activeLaunchDisplay = postVerify;
+      }
+      const spawnMissingDisplayError = getManagedBrowserMissingDisplayError(
+        resolved,
+        profile,
+        activeLaunchDisplay.launchOptions,
+      );
+      if (spawnMissingDisplayError) {
+        throw new BrowserProfileUnavailableError(spawnMissingDisplayError);
+      }
+      headlessMode = resolveManagedBrowserHeadlessMode(
+        resolved,
+        profile,
+        activeLaunchDisplay.launchOptions,
+      );
+      const rawArgs = buildOpenClawChromeLaunchArgs({
+        resolved,
+        profile,
+        userDataDir,
+        ...activeLaunchDisplay.launchOptions,
+      });
+      const args =
+        activeLaunchDisplay.displayEnv && !headlessMode.headless
+          ? pinArgsToManagedXvfbX11(rawArgs, activeLaunchDisplay.displayEnv.DISPLAY)
+          : rawArgs;
+      return {
+        args,
+        env: activeLaunchDisplay.env,
+        displayEnv: activeLaunchDisplay.displayEnv,
+      };
     };
-    if (process.platform === "linux") {
-      const chromiumStateDir = path.join(resolvePreferredOpenClawTmpDir(), ".chromium");
-      env.XDG_CONFIG_HOME ??= chromiumStateDir;
-      env.XDG_CACHE_HOME ??= chromiumStateDir;
-    }
     // stdio tuple: discard stdout to prevent buffer saturation in constrained
     // environments (e.g. Docker), while keeping stderr piped for diagnostics.
     // Cast to ChildProcessWithoutNullStreams so callers can use .stderr safely;
     // the tuple overload resolution varies across @types/node versions.
     while (true) {
+      const prepared = await prepareSpawnAttempt();
+      // Final synchronous endpoint re-read in the exact same turn as spawn() so no
+      // microtask gap between async preparation and spawn() can launch against a
+      // stale, replaced, or exited virtual display.
+      const finalDisplay = resolveCurrentLaunchDisplay();
+      if (requiredVirtualDisplay && !finalDisplay.displayEnv) {
+        throw new BrowserProfileUnavailableError(
+          `Browser profile "${profile.name}" cannot launch: AI virtual display exited before Chrome started.`,
+        );
+      }
+      if (
+        prepared.displayEnv &&
+        (!finalDisplay.displayEnv ||
+          finalDisplay.displayEnv.DISPLAY !== prepared.displayEnv.DISPLAY ||
+          finalDisplay.displayEnv.XAUTHORITY !== prepared.displayEnv.XAUTHORITY)
+      ) {
+        throw new BrowserProfileUnavailableError(
+          `Browser profile "${profile.name}" cannot launch: AI virtual display changed before Chrome started.`,
+        );
+      }
+      if (!prepared.displayEnv && finalDisplay.displayEnv) {
+        // A virtual display came online during the microtask turn; re-run preparation
+        // to verify and bind to it rather than launching onto the physical display.
+        requiredVirtualDisplay = true;
+        continue;
+      }
       // Bootstrap, the launch, and the one ENOENT rediscovery retry all
       // pass here: refuse every new process when the host guard was revoked.
       assertManagedLaunchAllowed();
-      const preparedSpawn = prepareOomScoreAdjustedSpawn(exe.path, args, { env });
+      const preparedSpawn = prepareOomScoreAdjustedSpawn(exe.path, prepared.args, {
+        env: prepared.env,
+      });
       let proc: ChildProcess | undefined;
       let stderrOutput = "";
+      const launchedAt = Date.now();
       try {
         proc = spawn(preparedSpawn.command, preparedSpawn.args, {
           stdio: ["ignore", "ignore", "pipe"],
@@ -1132,7 +1461,7 @@ export async function launchOpenClawChrome(
         try {
           // ENOENT is asynchronous; do not start polling before spawn succeeds.
           await startup.spawned();
-          return startup;
+          return { ...startup, launchedAt, executablePath: exe.path };
         } catch (err) {
           await startup.drainStderr();
           stderrOutput = startup.readStderr();
@@ -1149,6 +1478,38 @@ export async function launchOpenClawChrome(
   };
 
   const startedAt = Date.now();
+  const windowsProcessControl = getWindowsChromeProcessControl();
+  const verifyWindowsHandoff = async (
+    startup: Awaited<ReturnType<typeof spawnOnce>>,
+    deadline: number,
+    previous?: ManagedChromeListener,
+  ): Promise<NonNullable<RunningChrome["windowsHandoff"]>> => {
+    if (!windowsProcessControl) {
+      throw new Error("Windows Chrome launcher exited and listener ownership cannot be verified.");
+    }
+    assertManagedLaunchAllowed();
+    const launch = {
+      cdpUrl: profile.cdpUrl,
+      cdpPort: profile.cdpPort,
+      userDataDir,
+      executablePath: startup.executablePath,
+      launchedAt: startup.launchedAt,
+    };
+    const listener = await startup.wait(findChromeListenerBefore(windowsProcessControl, launch, deadline));
+    const sameListener = (current: ManagedChromeListener | null) =>
+      current?.pid === listener?.pid && current?.createdAt === listener?.createdAt;
+    if (!listener || (previous && !sameListener(previous))) {
+      throw new Error("Windows Chrome launcher exited and listener ownership could not be verified.");
+    }
+    assertManagedLaunchAllowed();
+    return {
+      listener,
+      verify: async () => sameListener(await findChromeListenerBefore(
+        windowsProcessControl, launch, Date.now() + 5_000,
+      )),
+      close: () => windowsProcessControl.close(launch, listener),
+    };
+  };
 
   const localStatePath = path.join(userDataDir, "Local State");
   const preferencesPath = path.join(userDataDir, "Default", "Preferences");
@@ -1167,6 +1528,22 @@ export async function launchOpenClawChrome(
             break;
           }
           await startup.delay(CHROME_BOOTSTRAP_PREFS_POLL_MS);
+        }
+        if (isWindowsChromeLauncherExit(bootstrap.exitCode, bootstrap.signalCode)) {
+          if (!exists(localStatePath) || !exists(preferencesPath)) {
+            throw new Error("Timed out waiting for the Windows Chrome profile after the launcher exited.");
+          }
+          while (Date.now() < deadline) {
+            if (await startup.wait(isChromeReachable(
+              profile.cdpUrl, Math.min(CHROME_REACHABILITY_TIMEOUT_MS, deadline - Date.now()),
+            ))) break;
+            await startup.delay(Math.max(0, Math.min(CHROME_BOOTSTRAP_PREFS_POLL_MS, deadline - Date.now())));
+          }
+          const handoff = await verifyWindowsHandoff(startup, deadline);
+          if (!(await handoff.close())) {
+            throw new Error("Windows Chrome profile bootstrap could not be torn down safely.");
+          }
+          await ensureManagedChromePortAvailable(resolved, profile, userDataDir, launchOptions);
         }
       } catch (err) {
         await startup.drainStderr();
@@ -1220,6 +1597,9 @@ export async function launchOpenClawChrome(
   const launchOnceAndWait = async (allowSingletonRecovery: boolean): Promise<RunningChrome> => {
     const startup = await spawnOnce();
     const proc = startup.proc;
+    if (proc.pid) {
+      recordManagedChromeOwner({ userDataDir, pid: proc.pid, cdpPort: profile.cdpPort });
+    }
 
     try {
       const readyDeadline =
@@ -1228,13 +1608,19 @@ export async function launchOpenClawChrome(
       // Full CDP WebSocket readiness is handled by the caller's
       // waitForCdpReadyAfterLaunch() budget; launch only owns process discovery.
       while (Date.now() < readyDeadline) {
-        if (await startup.wait(isChromeReachable(profile.cdpUrl))) {
+        const remainingMs = readyDeadline - Date.now();
+        if (await startup.wait(isChromeReachable(
+          profile.cdpUrl, Math.min(CHROME_REACHABILITY_TIMEOUT_MS, remainingMs),
+        ))) {
           launchHttpReachable = true;
           break;
         }
-        await startup.delay(CHROME_LAUNCH_READY_POLL_MS);
+        await startup.delay(Math.max(0, Math.min(CHROME_LAUNCH_READY_POLL_MS, readyDeadline - Date.now())));
       }
 
+      if (!launchHttpReachable && isWindowsChromeLauncherExit(proc.exitCode, proc.signalCode)) {
+        throw new Error("Timed out waiting for Chrome CDP after the Windows launcher exited.");
+      }
       if (!launchHttpReachable) {
         let finalDiagnostic: ChromeCdpDiagnostic | null = null;
         let diagnosticErrorText: string | null = null;
@@ -1260,21 +1646,37 @@ export async function launchOpenClawChrome(
         }
       }
 
-      const pid = proc.pid ?? -1;
-      log.info(
-        `🦞 openclaw browser started (${exe.kind}) profile "${profile.name}" on 127.0.0.1:${profile.cdpPort} (pid ${pid})`,
-      );
-
-      return {
-        pid,
+      const windowsHandoff = isWindowsChromeLauncherExit(proc.exitCode, proc.signalCode)
+        ? await verifyWindowsHandoff(startup, readyDeadline)
+        : undefined;
+      const running: RunningChrome = {
+        pid: windowsHandoff?.listener.pid ?? proc.pid ?? -1,
         exe,
         userDataDir,
         cdpPort: profile.cdpPort,
         startedAt,
         proc,
+        windowsHandoff,
         headless: headlessMode.headless,
         headlessSource: headlessMode.source,
       };
+      if (windowsProcessControl) {
+        running.confirmWindowsLaunch = async () => {
+          if (isWindowsChromeLauncherExit(proc.exitCode, proc.signalCode)) {
+            const handoff = await verifyWindowsHandoff(startup, readyDeadline, running.windowsHandoff?.listener);
+            running.pid = handoff.listener.pid;
+            running.windowsHandoff = handoff;
+          } else if (proc.exitCode !== null || proc.signalCode !== null) {
+            throw new Error(`Chrome exited before startup completed (code ${proc.exitCode}, signal ${proc.signalCode}).`);
+          }
+          assertManagedLaunchAllowed();
+          running.confirmWindowsLaunch = undefined;
+        };
+      }
+      log.info(
+        `🦞 openclaw browser discovered (${exe.kind}) profile "${profile.name}" on 127.0.0.1:${profile.cdpPort} (pid ${running.pid})`,
+      );
+      return running;
     } catch (err) {
       await startup.drainStderr();
       const stderrOutput = startup.readStderr();
@@ -1285,6 +1687,7 @@ export async function launchOpenClawChrome(
       }
       if (
         allowSingletonRecovery &&
+        !isWindowsChromeLauncherExit(proc.exitCode, proc.signalCode) &&
         CHROME_SINGLETON_IN_USE_PATTERN.test(stderrOutput) &&
         clearStaleChromeSingletonLocks(userDataDir)
       ) {
@@ -1320,6 +1723,13 @@ export async function stopOpenClawChrome(
 ) {
   const proc = running.proc;
   try {
+    if (running.windowsHandoff) {
+      revokeWindowsChromeHandoff(running.windowsHandoff);
+      if (!(await running.windowsHandoff.close())) {
+        throw new Error("Windows Chrome handoff could not be torn down safely.");
+      }
+      return;
+    }
     if (proc.exitCode != null || proc.signalCode != null) {
       return;
     }

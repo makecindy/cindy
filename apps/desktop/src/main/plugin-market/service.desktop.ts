@@ -3,7 +3,7 @@ import { getAccessToken, getAuthState } from '../authManager.js';
 import * as brain from '../cindy-brain/index.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { getResolvedMainLocale } from '../i18n.desktop.js';
-import { capturePluginUsageOperationReporter } from '../plugin-usage/current.js';
+import { capturePluginInstallationReporter } from '../plugin-usage/current.js';
 import { createDesktopPluginMarketApi } from './api.desktop.js';
 import { defaultInstallSubject } from './defaultInstallSubject.js';
 import { downloadVerifiedPlugin } from './download.js';
@@ -28,7 +28,7 @@ installDesktopMarketFactory({
       tempRoot: () => app.getPath('temp'),
       selectDirectory: options => dialog.showOpenDialog(options),
       downloadVerifiedPlugin, commitCustomMarketPlugin, packCustomMarketPlugin,
-      capturePluginUsageOperationReporter: () => capturePluginUsageOperationReporter(),
+      capturePluginInstallationReporter,
       confirmLegacyLibraryReattach: input => brain.confirmLegacyLibraryReattach(input),
       hasAdditionalGhostActivity: id => brain.hasAdditionalGhostActivity(id),
       hasPendingGhostCalls: id => brain.hasPendingGhostCalls(id),

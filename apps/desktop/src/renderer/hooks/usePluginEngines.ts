@@ -16,18 +16,23 @@ import {
   subscribeDataOwnerGeneration,
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import { isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
 import { createLogger } from '@/lib/logger';
 import { isWindowHidden } from '@/lib/hiddenAnimationGate';
+import { pluginEngineModelName } from '@/lib/pluginEngineSelection';
 import {
   canProbeModelCatalogTransport,
   invokeModelCatalog,
+  isModelCatalogAccessRevokedError,
   isModelCatalogNotConnectedError,
   isModelCatalogOfflineError,
   isModelCatalogTargetDisconnected,
+  isModelCatalogTargetRevoked,
   probeModelCatalogTransportReady,
 } from '@/lib/invokeModelCatalog';
 import { extractIpcError } from '@/utils/ipcError';
 import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
+import { providerShareIdOfAgentDeviceId } from '../../shared/providerShare';
 import {
   PLUGIN_ENGINES_INVOKE,
   pluginEngineKeyFromProviderId,
@@ -179,6 +184,7 @@ export function usePluginEngines(enabled = true): readonly PluginEngineView[] {
 }
 
 interface DeviceCatalogue {
+  revalidate(isCurrent?: () => boolean): Promise<PluginEngineRead>;
   read(): Promise<void>;
   ensureLoaded(): void;
   recoverTransport(): void;
@@ -187,7 +193,7 @@ interface DeviceCatalogue {
   prefetch(): Promise<void>;
   notifyChanged(): void;
   markStale(): void;
-  evict(): void;
+  evict(options?: { settle?: boolean }): void;
   isStale(): boolean;
   needsTransportRecovery(): boolean;
   hasPrefetchSubscribers(): boolean;
@@ -408,6 +414,15 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
   };
   const subscribers = new Map<() => void, { prefetchOnReconnect: boolean; activeDemand: boolean; observeOnly: boolean }>();
   const catalogue: DeviceCatalogue = {
+    async revalidate(isCurrent) {
+      const generation = deviceGeneration;
+      const superseded = () => !isDataOwnerGenerationCurrent(owner) || generation !== deviceGeneration || isCurrent?.() === false;
+      if (pending) await pending;
+      if (superseded()) return { kind: 'superseded' };
+      await catalogue.read();
+      if (superseded()) return { kind: 'superseded' };
+      return { kind: 'current', engines: catalogue.snapshot() };
+    },
     read() {
       if (!isDataOwnerGenerationCurrent(owner) || isSharedTaskPeer(deviceId)) return Promise.resolve();
       if (pending) return pending;
@@ -420,7 +435,7 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
           if (!isDataOwnerGenerationCurrent(owner) || readGeneration !== deviceGeneration || !link) {
             return { kind: 'skipped' as const };
           }
-          if (isModelCatalogTargetDisconnected(deviceId)) {
+          if (isModelCatalogTargetDisconnected(deviceId) || isModelCatalogTargetRevoked(deviceId)) {
             return { kind: 'transport-blocked' as const };
           }
           if (canProbeModelCatalogTransport(link, deviceId)) {
@@ -432,8 +447,18 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
               return { kind: 'transport-blocked' as const };
             }
           }
-          const reply = await invokeModelCatalog(link, deviceId, PLUGIN_ENGINES_INVOKE.LIST, []);
-          return { kind: 'reply' as const, reply };
+          try {
+            const reply = await invokeModelCatalog(link, deviceId, PLUGIN_ENGINES_INVOKE.LIST, []);
+            return { kind: 'reply' as const, reply };
+          } catch (error) {
+            const code = extractIpcError(error)?.code;
+            if ((code === 'REMOTE_AGENT_SHARE_PAUSED' || code === 'REMOTE_AGENT_SHARE_REMOVED'
+              || code === 'REMOTE_AGENT_SHARE_LEGACY_DISABLED')
+              && providerShareIdOfAgentDeviceId(parseModelCatalogKey(deviceId)?.agentDeviceId)) {
+              return { kind: 'reply' as const, reply: [] };
+            }
+            throw error;
+          }
         })
         .then((outcome) => {
           if (!isDataOwnerGenerationCurrent(owner) || readGeneration !== deviceGeneration) {
@@ -475,7 +500,12 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
         })
         .catch((error: unknown) => {
           if (!isDataOwnerGenerationCurrent(owner) || readGeneration !== deviceGeneration) return;
-          if (isModelCatalogNotConnectedError(error) || isModelCatalogOfflineError(error)) {
+          if (
+            isModelCatalogNotConnectedError(error)
+            || isModelCatalogOfflineError(error)
+            || isModelCatalogAccessRevokedError(error)
+            || isTemporaryCatalogFailure(error instanceof Error ? error.message : String(error))
+          ) {
             pendingTransportRecovery = true;
           }
           const wasSettled = current !== null || unsupported || lastFailedAt > 0;
@@ -550,7 +580,14 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
       };
     },
     refreshForPicker() {
-      if (!isDataOwnerGenerationCurrent(owner) || isSharedTaskPeer(deviceId) || unsupported || pickerUsers === 0) {
+      if (
+        !isDataOwnerGenerationCurrent(owner)
+        || isSharedTaskPeer(deviceId)
+        || unsupported
+        || pickerUsers === 0
+        || isModelCatalogTargetDisconnected(deviceId)
+        || isModelCatalogTargetRevoked(deviceId)
+      ) {
         return;
       }
       const refreshGeneration = deviceGeneration;
@@ -632,7 +669,7 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
       stale = true;
       if (pending) invalidatedWhilePending = true;
     },
-    evict() {
+    evict(options?: { settle?: boolean }) {
       let hasNonObserveConsumer = false;
       for (const meta of subscribers.values()) {
         if (!meta.observeOnly) {
@@ -640,6 +677,8 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
           break;
         }
       }
+      const wasSettled = current !== null || unsupported || lastFailedAt > 0;
+      const settle = options?.settle === true || isModelCatalogTargetRevoked(deviceId);
       const recoverAfterEviction = hasNonObserveConsumer
         && (pendingTransportRecovery || pending !== undefined || current !== null);
       deviceGeneration += 1;
@@ -654,12 +693,14 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
       pickerReadAt.delete(catalogue);
       refreshRereadDueAt = 0;
       lastReadAt = 0;
-      lastFailedAt = 0;
+      lastFailedAt = settle ? Date.now() : 0;
       lastRefreshAt = 0;
       unsupported = false;
       retainReportingPluginEngines(owner, deviceId, []);
       if (current !== null) {
         current = null;
+        for (const subscriber of subscribers.keys()) subscriber();
+      } else if (settle && !wasSettled) {
         for (const subscriber of subscribers.keys()) subscriber();
       }
     },
@@ -716,6 +757,14 @@ export function hasRemotePluginEngineInterest(deviceId: string): boolean {
   return existingDeviceCatalogue(getDataOwnerGeneration(), deviceId)?.hasLoadedConsumers() ?? false;
 }
 
+type PluginEngineRead =
+  | { kind: 'superseded' }
+  | { kind: 'current'; engines: readonly PluginEngineView[] | null };
+
+export function revalidateRemotePluginEngines(deviceId: string, isCurrent?: () => boolean): Promise<PluginEngineRead> {
+  return deviceCatalogue(getDataOwnerGeneration(), deviceId).revalidate(isCurrent);
+}
+
 export function prefetchRemotePluginEngines(deviceId: string): Promise<void> {
   if (!deviceId || isSharedTaskPeer(deviceId)) return Promise.resolve();
   return deviceCatalogue(getDataOwnerGeneration(), deviceId).prefetch();
@@ -747,14 +796,14 @@ export function notifyControlledPluginEnginesChanged(taskDeviceId: string, sourc
   }
 }
 
-export function evictRemotePluginEngines(deviceId: string): void {
-  existingDeviceCatalogue(getDataOwnerGeneration(), deviceId)?.evict();
+export function evictRemotePluginEngines(deviceId: string, options?: { settle?: boolean }): void {
+  existingDeviceCatalogue(getDataOwnerGeneration(), deviceId)?.evict(options);
 }
 
-export function evictControlledPluginEngines(taskDeviceId: string): void {
+export function evictControlledPluginEngines(taskDeviceId: string, options?: { settle?: boolean }): void {
   const catalogues = deviceCatalogues.get(getDataOwnerGeneration());
   for (const [key, catalogue] of catalogues ?? []) {
-    if (parseModelCatalogKey(key)?.taskDeviceId === taskDeviceId) catalogue.evict();
+    if (parseModelCatalogKey(key)?.taskDeviceId === taskDeviceId) catalogue.evict(options);
   }
 }
 
@@ -841,7 +890,11 @@ export function useDevicesPluginEngines(deviceIds: readonly string[], mode: bool
       const last = pickerReadAt.get(source.catalogue);
       if (last !== undefined && now - last < DEVICE_PLUGIN_ENGINES_REREAD_MS) continue;
       pickerReadAt.set(source.catalogue, now);
-      void source.catalogue.read();
+      void source.catalogue.read().then(() => {
+        if (source.catalogue.snapshot() === null && pickerReadAt.get(source.catalogue) === now) {
+          pickerReadAt.delete(source.catalogue);
+        }
+      });
     }
   }, [sources]);
   const subscribe = useCallback((listener: () => void) => {
@@ -885,6 +938,13 @@ export function useDevicesPluginEngines(deviceIds: readonly string[], mode: bool
   return { catalogues, settled, read };
 }
 
+export function useRememberedDevicePluginEngines(deviceId: string | undefined): void {
+  const { read } = useDevicesPluginEngines(deviceId ? [deviceId] : [], true);
+  useEffect(() => {
+    if (deviceId) read(deviceId);
+  }, [deviceId, read]);
+}
+
 export function findPluginEngine(
   list: readonly PluginEngineView[],
   providerId: string | null | undefined,
@@ -904,12 +964,14 @@ export function usePluginEngineIdentity(
   options?: {
     readRemote?: boolean;
     fallbackName?: boolean;
+    modelId?: string;
   },
 ): {
   name: string;
   iconDataUrl?: string;
   providerName: string;
   providerIconDataUrl?: string;
+  modelName?: string;
 } {
   const { t } = useTranslation();
   const remoteDeviceId = deviceId && !isSharedTaskPeer(deviceId) ? deviceId : undefined;
@@ -939,8 +1001,10 @@ export function usePluginEngineIdentity(
     return { name: fallback, providerName: fallback };
   }
   const harnessIconDataUrl = pluginEngineHarnessIconDataUrl(engine);
+  const modelName = pluginEngineModelName(engine, options?.modelId);
   return {
     name: pluginEngineHarnessName(engine),
+    ...(modelName ? { modelName } : {}),
     ...(harnessIconDataUrl ? { iconDataUrl: harnessIconDataUrl } : {}),
     providerName: engine.name,
     ...(engine.iconDataUrl ? { providerIconDataUrl: engine.iconDataUrl } : {}),

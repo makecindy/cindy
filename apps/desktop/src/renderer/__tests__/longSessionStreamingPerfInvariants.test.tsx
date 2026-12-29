@@ -100,7 +100,11 @@ vi.mock('@/lib/composerDraftStore', () => ({
 
 import { attachBotStartedTasks } from '@/components/chat/BotStartedTasks';
 import { selectVisibleMessages } from '@/components/chat/MessageStream';
-import { NAV_RAIL_EXCERPT_MAX_CHARS, normalizeExcerpt } from '@/components/chat/messageNavRailModel';
+import {
+  clipPreviewText,
+  NAV_RAIL_EXCERPT_MAX_CHARS,
+  normalizeExcerpt,
+} from '@/components/chat/messageNavRailModel';
 import type { RenderItem } from '@/components/chat/messageWorkGroups';
 import { appendPendingQueueItems } from '@/components/chat/pendingQueueItems';
 import {
@@ -399,18 +403,31 @@ describe('long-session streaming performance invariants', () => {
         if (next === stripped) break;
         stripped = next;
       }
-      return stripped
-        .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-        .replace(/^#{1,6}\s+/gm, '')
-        .replace(/^>\s?/gm, '')
-        .replace(/^[-+]\s+/gm, '')
-        .replace(/[*`]/g, '')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, NAV_RAIL_EXCERPT_MAX_CHARS);
+      return clipPreviewText(
+        stripped
+          .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+          .replace(/^#{1,6}\s+/gm, '')
+          .replace(/^>\s?/gm, '')
+          .replace(/^[-+]\s+/gm, '')
+          .replace(/[*`]/g, '')
+          .replace(/\s+/g, ' ')
+          .trim(),
+        NAV_RAIL_EXCERPT_MAX_CHARS,
+      );
     };
 
     const samples = [
+      '## Result  ' + '这是**单段**长文，包含 `code` 和空白。 '.repeat(200),
+      '*'.repeat(1100) + 'Visible text after a long run of markup',
+      '[long label ' + 'x'.repeat(1200) + '](https://example.com)',
+      '[link](https://example.com/' + 'y'.repeat(1200) + ') visible',
+      'Intro <!--' + 'z'.repeat(1200) + '--> visible',
+      'Unfinished [link](https://example.com/' + 'x'.repeat(1200),
+      'Text <!-- unfinished ' + 'y'.repeat(1200),
+      '表情🙂'.repeat(500) + '<!-- hidden -->',
+      ...['\r', '\u2028', '\u2029'].map((breakChar) =>
+        'a'.repeat(198) + ' '.repeat(824) + breakChar + '# Title',
+      ),
       '# Heading\n\n' + 'Streaming paragraph with **bold** and [a link](https://example.com).\n'.repeat(40),
       'Intro\n<!-- hidden comment spanning\nmultiple lines -->\n' + 'Body line.\n'.repeat(40),
       'Prefix [unclosed bracket\n' + 'More text '.repeat(120) + '](https://example.com)',
@@ -420,6 +437,9 @@ describe('long-session streaming performance invariants', () => {
       'a'.repeat(NAV_RAIL_EXCERPT_MAX_CHARS - 2) + '\n#\n' + 'b'.repeat(900),
       'a'.repeat(NAV_RAIL_EXCERPT_MAX_CHARS - 2) + '\n-\n' + 'b'.repeat(900),
       '   \n'.repeat(400) + 'Actual content after blank lines',
+      ' '.repeat(824) + '字'.repeat(NAV_RAIL_EXCERPT_MAX_CHARS - 1) + '😀' + 'x'.repeat(50),
+      'a'.repeat(NAV_RAIL_EXCERPT_MAX_CHARS - 2) + ' '.repeat(825) + '😀' + 'x'.repeat(50),
+      '*'.repeat(824) + '字'.repeat(NAV_RAIL_EXCERPT_MAX_CHARS - 1) + '😀' + 'x'.repeat(50),
     ];
     for (const sample of samples) {
       expect(normalizeExcerpt(sample)).toBe(reference(sample));

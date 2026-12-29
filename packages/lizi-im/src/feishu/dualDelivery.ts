@@ -48,7 +48,6 @@ const dual_SLOT = Symbol('feishu.dual');
 function createDualState() {
   return {
     pending: new Map<string, PendingLogicalSend>(),
-    topicLookups: new Map<string, Set<Promise<void>>>(),
     recentThreads: new Map<string, number>(),
     recentFlats: new Map<string, RecentFlatRecord>(),
     topicLeases: new Map<string, RecentFlatRecord>(),
@@ -57,9 +56,7 @@ function createDualState() {
 }
 const S = () => scopeSlot(dual_SLOT, createDualState);
 
-type LogicalSendIdentity = Omit<DualDeliveryInput, 'messageId' | 'threadId'>;
-
-function logicalSendKey(input: LogicalSendIdentity): string | null {
+function logicalSendKey(input: DualDeliveryInput): string | null {
   if (!input.createTime) return null;
   return createHash('sha256')
     .update(input.appId)
@@ -74,20 +71,6 @@ function logicalSendKey(input: LogicalSendIdentity): string | null {
     .update('\0')
     .update(input.rawContent)
     .digest('hex');
-}
-
-export function trackDualDeliveryTopicLookup(input: LogicalSendIdentity): (() => void) | undefined {
-  const key = logicalSendKey(input);
-  if (!key) return;
-  const lookups = S().topicLookups.get(key) ?? new Set<Promise<void>>();
-  S().topicLookups.set(key, lookups);
-  const { promise, resolve } = Promise.withResolvers<void>();
-  lookups.add(promise);
-  return () => {
-    lookups.delete(promise);
-    if (!lookups.size && S().topicLookups.get(key) === lookups) S().topicLookups.delete(key);
-    resolve();
-  };
 }
 
 function pruneTtlMap(map: Map<string, number>, now: number): void {
@@ -254,20 +237,15 @@ function createPending(key: string): PendingLogicalSend {
   const decision = new Promise<boolean>((resolve) => {
     resolveDecision = resolve;
   });
-  const settle = () => {
-    if (S().pending.get(key) !== entry) return;
-    S().pending.delete(key);
-    settleUnpairedPending(key, entry);
-  };
   const entry: PendingLogicalSend = {
     threadMessageId: null,
     flatMessageIds: new Set(),
     decision,
     resolveDecision,
     timer: setTimeout(() => {
-      const lookups = entry.threadMessageId ? undefined : S().topicLookups.get(key);
-      if (lookups?.size) void Promise.all(lookups).then(settle);
-      else settle();
+      if (S().pending.get(key) !== entry) return;
+      S().pending.delete(key);
+      settleUnpairedPending(key, entry);
     }, PAIR_WINDOW_MS),
   };
   S().pending.set(key, entry);
@@ -384,7 +362,6 @@ export function resetDualDeliveryForTest(): void {
     entry.resolveDecision(false);
   }
   S().pending.clear();
-  S().topicLookups.clear();
   S().recentThreads.clear();
   S().recentFlats.clear();
   S().topicLeases.clear();

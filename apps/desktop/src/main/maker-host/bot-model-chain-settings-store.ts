@@ -5,7 +5,7 @@ import { getMakerIfReady } from './index.js';
 import { getDesktopProviderService } from './createDesktopProviderService.js';
 import { getModelVisibilityOverride, waitForModelVisibilityMirror } from './model-visibility-mirror.js';
 import { readModelGroupsConfig, readModelGroupsConfigForSelected } from '../model-groups/store.js';
-import { modelGroupsConfigForRemote, type ModelGroupsConfig } from '../../shared/modelGroups.js';
+import { isExpandedModelGroupId, modelGroupsConfigForRemote, type ModelGroupsConfig } from '../../shared/modelGroups.js';
 import { createBotModelChainStore } from './bot-model-chain-settingsCore.js';
 
 export { inspectBotModelChainSettings, readExplicitBotModelChain, type BotModelChainSettings } from './bot-model-chain-settingsCore.js';
@@ -48,7 +48,8 @@ export async function fillBotModelGroupRoutes(chain: readonly BotModelRoute[]): 
       const { modelGroup: _missing, ...plain } = route;
       return plain;
     }
-    const picked = previewModelGroup ? await previewModelGroup(route.modelGroup).catch(() => null) : null;
+    const pick = route.effort && isExpandedModelGroupId(route.modelGroup) ? { savedEffort: route.effort } : undefined;
+    const picked = previewModelGroup ? await previewModelGroup(route.modelGroup, pick).catch(() => null) : null;
     return picked ? { ...picked, modelGroup: route.modelGroup } : route;
   }));
 }

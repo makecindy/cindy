@@ -123,6 +123,13 @@ async function workspaceMissing(cwd: string) {
   });
 }
 
+async function orphanReclaimed(cwd: string) {
+  return workspaceMissing(cwd).catch(error => {
+    if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') return false;
+    throw error;
+  });
+}
+
 test('admits one snapshot read and one waiter, then reuses the slot after abort and actual closure', async () => {
   const pool = createHostReviewPdf(pathToFileURL(supervisor));
   const first = new AbortController();
@@ -193,7 +200,7 @@ test('a blocked PDF worker is reaped when its Host is killed', async () => {
     const seen = await Promise.race([observation('orphan', limits.timeoutMs), exitedBeforeObservation]);
     parent.kill('SIGKILL');
     await closed;
-    await eventually(async () => (await workspaceMissing(seen.cwd)) && !processIdentity(seen.pid) && !processIdentity(seen.supervisor),
+    await eventually(async () => (await orphanReclaimed(seen.cwd)) && !processIdentity(seen.pid) && !processIdentity(seen.supervisor),
       'orphan PDF workspace and processes were not reclaimed');
     const attempts = (await readFile(journal, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     assert.deepEqual(attempts, ['EACCES', 'EBUSY', 'removed']);
@@ -223,6 +230,50 @@ test('failed initial RSS lookup returns no worker bytes and leaves the slot reus
       await assert.rejects(access(path.join(jobs, 'no-rss.json')), { code: 'ENOENT' });
       assert.deepEqual((await readdir(jobs)).filter(name => name.startsWith('job-') && !name.endsWith('-unknown')), []);
     }
+  } finally { await pool.dispose(); }
+});
+
+test('Linux RSS sampling rechecks a missing reading before reporting a live worker failure', { skip: process.platform !== 'linux' }, async () => {
+  const entry = path.join(sessionDir, 'linux-sample-supervisor.mjs');
+  const fixture = path.join(sessionDir, 'linux-sample');
+  await build({ entryPoints: [path.join(import.meta.dirname, 'pdf-supervisor.ts')], outfile: entry,
+    bundle: true, format: 'esm', platform: 'node', banner: { js: `
+      import { promises as sampleFs, readFileSync } from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const readSampleFile = sampleFs.readFile.bind(sampleFs);
+      let exitStat;
+      sampleFs.readFile = async (file, ...args) => {
+        if (file === exitStat?.file) return exitStat.stat;
+        if (typeof file !== 'string' || !file.startsWith('/proc/') || !file.endsWith('/status')) return readSampleFile(file, ...args);
+        const row = readFileSync(${JSON.stringify(fixture)}, 'utf8');
+        if (row === 'exiting' || row === 'zombie') {
+          const pid = Number(file.split('/')[2]);
+          const statFile = '/proc/' + pid + '/stat';
+          const stat = readFileSync(statFile, 'utf8');
+          const fields = stat.slice(stat.lastIndexOf(') ') + 2).split(' ');
+          if (Number(fields[1]) !== process.pid) throw new Error('Expected the fixture parser');
+          fields[0] = row === 'exiting' ? 'R' : 'Z';
+          fields[6] = row === 'exiting' ? '4' : '0';
+          exitStat = { file: statFile, stat: pid + ' (node) ' + fields.join(' ') };
+          setImmediate(() => process.kill(pid, 'SIGKILL'));
+        }
+        return 'State:\\tR (running)\\n' + (exitStat || row === 'missing' ? '' : 'VmRSS:\\t' + row + ' kB\\n');
+      };
+      syncBuiltinESMExports();
+    ` } });
+  const pool = createHostReviewPdf(pathToFileURL(entry));
+  const run = pool.extractor(new AbortController().signal);
+  try {
+    for (const row of ['exiting', 'zombie']) {
+      await writeFile(fixture, row);
+      await assert.rejects(run(async () => Buffer.from('ok'), 500, limits), /PDF worker exited/, row);
+    }
+    for (const row of ['missing', 'invalid', '0', '262145']) {
+      await writeFile(fixture, row);
+      await assert.rejects(run(async () => Buffer.from('ok'), 500, limits), /memory limit or invalid reading/, row);
+    }
+    await writeFile(fixture, '262144');
+    assert.deepEqual((await run(async () => Buffer.from('ok'), 500, limits)).sections, ['ok']);
   } finally { await pool.dispose(); }
 });
 

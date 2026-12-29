@@ -9,6 +9,8 @@ import { setImmediate } from 'node:timers/promises';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { createOwnerScopedImSecretStore } from '../../../../desktop/src/main/im/ownerScopedSecretStore.js';
 import { dataOwnerStorageKey, ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
+import { captureImAccountGeneration, deactivateImAccountBoundary, runInImAccountGeneration } from '../../../../desktop/src/main/im/accountBoundary.js';
+import { holdImAccountBoundary } from './imAccountBoundaryOwners.js';
 import { createRegionalOwnership } from '../../../../desktop/src/main/im/regionalOwnershipCore.js';
 import { readPersonalChannelChoice, writePersonalChannelChoice } from '../../../../desktop/src/main/im/shared/personalChannelStore.js';
 import { createHostConfirmations } from '../../host-confirmations.js';
@@ -266,3 +268,56 @@ for (const change of ['hold', 'release', 'document']) {
     assert.deepEqual(f.saved(), []);
   });
 }
+
+test('a standalone controller starts a generation and hands it back at lease retirement', async t => {
+  deactivateImAccountBoundary();
+  const f = await fixture(t);
+  const token = captureImAccountGeneration();
+  assert.notEqual(token, null);
+  const peer = holdImAccountBoundary(f.profile, f.state.owner);
+  peer.release();
+  assert.equal(captureImAccountGeneration(), token);
+  const pending = runInImAccountGeneration(token!, async () => 'old');
+  f.retire();
+  assert.equal(captureImAccountGeneration(), null);
+  await assert.rejects(pending, { code: 'IM_ACCOUNT_SCOPE_CLOSED' });
+});
+
+test('controller teardown cannot release another account or a replacement generation', async t => {
+  const f = await fixture(t);
+  const previous = captureImAccountGeneration();
+  const next = holdImAccountBoundary(f.profile, { ...f.state.owner, ownerGeneration: 8 });
+  t.after(() => { next.release(); });
+  assert.notEqual(captureImAccountGeneration(), previous);
+  await assert.rejects(f.a.invoke('wecomBot:get-status'));
+  await f.drain();
+  next.assertCurrent();
+});
+
+test('regional personal WeCom refuses writes and registration before network, socket or secrets when the original window cannot receive pushes', async t => {
+  const allowed = new Set<string>();
+  const asked: Array<{ document: string; channel: string }> = [];
+  const f = await fixture(t, ports => {
+    ports.canSendToDocument = (registration, channel) => {
+      asked.push({ document: registration.document, channel });
+      return allowed.has(channel);
+    };
+  });
+  for (const [key, arg] of [['wecomBot:set-config', config], ['wecomBot:reconnect', undefined],
+    [toggle, { enabled: false }], ['wecomBot:disconnect', undefined], [begin, undefined]] as const) {
+    await assert.rejects(f.a.invoke(key, arg), /Originating-window regional delivery unavailable/);
+  }
+  assert.deepEqual([f.calls.sockets, f.calls.polls, f.calls.writes], [0, 0, 0]);
+  assert.deepEqual(f.saved(), []);
+  assert.deepEqual(f.frames, []);
+  assert.ok(asked.length > 0 && asked.every(item => item.document === 'a'));
+  allowed.add('wecomBot:status-changed');
+  await f.a.invoke('wecomBot:set-config', config);
+  assert.equal(f.calls.sockets, 1);
+  await assert.rejects(f.a.invoke(begin), /Originating-window regional delivery unavailable/);
+  assert.equal(f.calls.polls, 0);
+  allowed.add('wecomBot:registration-status');
+  const started = await f.a.invoke(begin) as { ok: boolean; runId: number };
+  assert.equal(started.ok, true);
+  assert.deepEqual(await f.a.invoke(cancel, { runId: started.runId }), { ok: true });
+});

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, renderHook, waitFor } from '@testing-library/react';
+import { act, render, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import Sortable from 'sortablejs';
 
@@ -8,6 +8,7 @@ import {
   setDataOwnerGeneration,
   __testing as dataOwnerTesting,
 } from '@/contexts/dataOwnerGeneration';
+import { SidebarFilterPopover } from '../../sidebar/SidebarFilterPopover';
 import { useTaskListMode } from '@/hooks/useTaskListMode';
 import type { RecentWorkdirRow } from '@/features/device-link/remoteRecentWorkdirs';
 import { __testing as sidebarOwnerTesting } from '@/lib/sidebarOwnerStorage';
@@ -123,6 +124,46 @@ beforeEach(() => {
 function renderFilter() {
   return renderHook(() => useSidebarFilter(new Set(), SNAPSHOT));
 }
+
+it('reports the task display button as pressed when only teammate tasks are hidden', () => {
+  const mode = renderHook(useTaskListMode);
+  act(() => mode.result.current.setMode('tasks'));
+  const view = renderFilter();
+  const button = () => <SidebarFilterPopover filter={view.result.current} allKnownProjects={[]} />;
+  const menu = render(button());
+  expect(menu.getByRole('button', { pressed: false })).toBeTruthy();
+  act(() => view.result.current.setCreatorsNone());
+  menu.rerender(button());
+  expect(menu.getByRole('button', { pressed: true })).toBeTruthy();
+  act(() => view.result.current.setCreatorsAll());
+  menu.rerender(button());
+  expect(menu.getByRole('button', { pressed: false })).toBeTruthy();
+});
+
+it('remembers hiding empty projects independently without changing pin order', () => {
+  const mode = renderHook(useTaskListMode);
+  act(() => mode.result.current.setMode('tasks'));
+  localStorage.setItem('cc-agent.sidebar.filter.hideEmptyProjects', 'true');
+  const view = renderFilter();
+  expect(view.result.current.hideEmptyProjects).toBe(true);
+  act(() => mode.result.current.setMode('inbox'));
+  expect(view.result.current.hideEmptyProjects).toBe(false);
+  act(() => view.result.current.setHideEmptyProjects!(true));
+  act(() => mode.result.current.setMode('tasks'));
+  act(() => view.result.current.setHideEmptyProjects!(false));
+  view.unmount();
+
+  const reopened = renderFilter();
+  expect(reopened.result.current.hideEmptyProjects).toBe(false);
+  act(() => mode.result.current.setMode('inbox'));
+  expect(reopened.result.current.hideEmptyProjects).toBe(true);
+  act(() => reopened.result.current.resetContentFilters());
+  expect(reopened.result.current.hideEmptyProjects).toBe(true);
+  act(() => reopened.result.current.setHideEmptyProjects!(false));
+  expect(reopened.result.current.hideEmptyProjects).toBe(false);
+  expect(mutatePinnedOrder).not.toHaveBeenCalled();
+  act(() => mode.result.current.setMode('tasks'));
+});
 
 it('restores separate sidebar filters across mode switches, resets and remounts', () => {
   const mode = renderHook(useTaskListMode);

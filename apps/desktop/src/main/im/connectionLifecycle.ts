@@ -2,6 +2,7 @@ export interface SerializedConnectionLifecycle {
   start(): void;
   stop(reason?: string): Promise<void>;
   runWhileStarted<T>(operation: () => Promise<T>): Promise<T>;
+  exclusive<T>(operation: () => Promise<T>): Promise<T>;
   isStarted(): boolean;
 }
 
@@ -71,6 +72,10 @@ export function createSerializedConnectionLifecycle(
         }
         return operation();
       });
+    },
+
+    exclusive<T>(operation: () => Promise<T>): Promise<T> {
+      return enqueue(operation);
     },
 
     isStarted(): boolean {

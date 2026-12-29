@@ -7,7 +7,11 @@ import { parseGhostModelRoute, parseGhostContextBlocks, parseGhostMemoryEntries,
 import { GHOST_COMPOSER_STATE_EVENT, GHOST_COMPOSER_STATE_TOPIC, type GhostComposerState } from '@cindy/plugin-protocol';
 import { isRuntimePluginPoint } from '../../shared/pluginRuntime.js';
 import { parseToolLifecycleVerdict } from '../../shared/pluginToolLifecycle.js';
-import type { ToolLifecycleVerdict } from '@cindy/maker-core/tool-lifecycle';
+import {
+  MODEL_REQUEST_SOURCE, MODEL_REQUEST_USAGE, MODEL_SUBAGENT_USAGE,
+  type ModelRequestIdentity, type SubagentUsageOrigin, type ToolLifecycleVerdict,
+} from '@cindy/maker-core/tool-lifecycle';
+import { ModelRequestUsageTurn } from '../maker-host/model-request-usage.js';
 
 import {
   GHOST_ASSISTANT_HOOK_TIMEOUT_MS,
@@ -31,6 +35,7 @@ import {
   type GhostEventInteractionActivityData,
   type GhostEventThinkingData,
   type GhostEventTurnEndData,
+  type GhostEventSubagentUsageData,
   type GhostTurnUsageSegment,
   type GhostEventTurnStartData,
   type GhostMessageHookData,
@@ -42,9 +47,11 @@ import { isGhostOwnerScopeUsable, type GhostOwnerScope } from './ghostOwnerScope
 import { getDbClient } from '../localDb/client/current.js';
 import * as localDbSchema from '../localDb/schema.js';
 import { findInstalledGhostByInstanceId, installedGhostStoragePart } from '../../shared/pluginIdentity.js';
-import { RUNTIME_PLUGIN_RESULT_CURRENT, type RuntimePluginControlResult, type RuntimePluginDispatchTarget, type PayloadPluginScope, type NewTaskPluginScope } from './runtimeControl.js';
+import { markRuntimePluginResultLogged, RUNTIME_PLUGIN_SCOPE_CHANGED, RUNTIME_PLUGIN_RESULT_CURRENT, type RuntimePluginControlResult, type RuntimePluginDispatchTarget, type PayloadPluginScope, type NewTaskPluginScope } from './runtimeControl.js';
 
 const BLOCK_REASON_MAX_CHARS = 200;
+
+const scopeChangedVerdict = { action: 'allow' } as const;
 
 type HookVerdict = {
   action: 'allow' | 'block' | 'rewrite' | 'render' | 'skip' | 'route' | 'transform' | 'context' | 'memories' | 'tool';
@@ -53,6 +60,7 @@ type HookVerdict = {
   entries?: GhostMemoryEntry[];
   route?: GhostModelRoute;
   request?: Record<string, unknown>;
+  readbackTool?: string;
   reason?: string;
   text?: string;
   html?: string;
@@ -105,7 +113,15 @@ export type GhostScreenResult =
 export type GhostAssistantScreenResult =
   | { action: 'allow' }
   | { action: 'rewrite'; ghostId: string; ghostName: string; text: string }
-  | { action: 'render'; ghostId: string; ghostName: string; html: string; height?: number; text: string };
+  | {
+      action: 'render';
+      ghostId: string;
+      ghostName: string;
+      html: string;
+      height?: number;
+      text: string;
+      rewriteBy?: { ghostId: string; ghostName: string };
+    };
 
 export interface GhostSubscriptionGatewayDeps {
   listGhosts(): InstalledGhost[];
@@ -524,6 +540,10 @@ export class GhostSubscriptionGateway {
         this.deps.log?.info('ghost hook rendered assistant message', { ghostId, sessionId: input.sessionId });
       }
     }
+    const rewriteBy = lastRewriteGhost && {
+      ghostId: installedGhostStoragePart(lastRewriteGhost),
+      ghostName: lastRewriteGhost.manifest.name,
+    };
     if (renderGhost) {
       return {
         action: 'render',
@@ -532,15 +552,11 @@ export class GhostSubscriptionGateway {
         html: renderHtml,
         height: renderHeight,
         text: currentText,
+        ...(rewriteBy && currentText !== input.text ? { rewriteBy } : {}),
       };
     }
-    if (lastRewriteGhost) {
-      return {
-        action: 'rewrite',
-        ghostId: installedGhostStoragePart(lastRewriteGhost),
-        ghostName: lastRewriteGhost.manifest.name,
-        text: currentText,
-      };
+    if (rewriteBy) {
+      return { action: 'rewrite', ...rewriteBy, text: currentText };
     }
     return { action: 'allow' };
   }
@@ -560,10 +576,10 @@ export class GhostSubscriptionGateway {
       ? this.deps.findGhostForDelivery(target.pluginId)
       : findInstalledGhostByInstanceId(this.deps.listGhosts(), target.pluginId);
     const ghost = findTarget();
-    const failed = (ghostId: string, ghostName: string, why: string): GhostRuntimeControlPointResult => {
+    const failed = (ghostId: string, ghostName: string, why: string): RuntimePluginControlResult => {
       this.deps.onControlPointFailure?.('rejected');
       this.deps.log?.warn('control point unanswered', { ghostId, point, onFailure: target.onFailure, why });
-      if (target.onFailure === 'allow') return { action: 'allow' };
+      if (target.onFailure === 'allow') return markRuntimePluginResultLogged({ action: 'allow' });
       return { action: target.onFailure, ghostId, ghostName, reason: '', failure: true };
     };
     if (!ghost || !ghostControlPointActive(ghost, point)) {
@@ -621,7 +637,7 @@ export class GhostSubscriptionGateway {
     }
     if (point === 'will-model-request' && verdict.action === 'transform' && verdict.request
       && 'phase' in data && data.phase === 'payload') {
-      return checked({ action: 'transform', ghostId, ghostName: ghost.manifest.name, request: verdict.request });
+      return checked({ action: 'transform', ghostId, ghostName: ghost.manifest.name, request: verdict.request, ...(verdict.readbackTool ? { readbackTool: verdict.readbackTool } : {}) });
     }
     if (point === 'will-compose-context' && verdict.action === 'context' && verdict.blocks) {
       return checked({ action: 'context', ghostId, ghostName: ghost.manifest.name, blocks: verdict.blocks });
@@ -642,7 +658,9 @@ export class GhostSubscriptionGateway {
     }
     if (runtimePoint && verdict.action !== 'allow') return failed(ghostId, ghost.manifest.name, 'invalid-verdict');
     if (verdict.action !== 'allow') this.deps.onControlPointFailure?.('rejected');
-    return checked({ action: 'allow' });
+    const allow = checked({ action: 'allow' });
+    if (verdict === scopeChangedVerdict) Object.defineProperty(allow, RUNTIME_PLUGIN_SCOPE_CHANGED, { value: true });
+    return allow;
   }
 
   private watchHookDeliveryPause(
@@ -687,14 +705,14 @@ export class GhostSubscriptionGateway {
         }
         void payloadScope.isConversationCurrent().then(current => {
           if (!current || !payloadScope.isGrantCurrent() || pause?.aborted) {
-            resolveVerdict({ action: 'allow' });
+            resolveVerdict(scopeChangedVerdict);
             return;
           }
           resolveVerdict({
             ...verdict,
             request: verdict.request && delivery ? delivery.restoreRequest(verdict.request) : verdict.request,
           });
-        }).catch(() => resolveVerdict({ action: 'allow' }));
+        }).catch(() => resolveVerdict(scopeChangedVerdict));
       },
     });
     const stopWatchingPause = pause && this.watchHookDeliveryPause(pause, hookId, resolveVerdict);
@@ -723,7 +741,7 @@ export class GhostSubscriptionGateway {
       if (payloadScope) {
         if (!await payloadScope.isConversationCurrent() || !payloadScope.isGrantCurrent()
           || !payloadScope.installationCurrent()) {
-          if (this.pendingHooks.delete(hookId)) resolveVerdict({ action: 'allow' });
+          if (this.pendingHooks.delete(hookId)) resolveVerdict(scopeChangedVerdict);
           return;
         }
         if (!this.pendingHooks.has(hookId)) return;
@@ -916,10 +934,18 @@ export class GhostSubscriptionGateway {
       ...(typeof p.height === 'number' ? { height: p.height } : {}),
       ...(route ? { route } : {}),
       ...(request ? { request } : {}),
+      ...(p.action === 'transform' && typeof p.readbackTool === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(p.readbackTool) ? { readbackTool: p.readbackTool } : {}),
       ...(p.action === 'tool' ? { tool: parseToolLifecycleVerdict(p.tool) } : {}),
       ...(p.action === 'context' ? { blocks: parseGhostContextBlocks(p.blocks) } : {}),
       ...(p.action === 'memories' ? { entries: parseGhostMemoryEntries(p.entries) } : {}),
     });
+  }
+
+  hasPendingHook(ghostId: string): boolean {
+    for (const pending of this.pendingHooks.values()) {
+      if (pending.ghostId === ghostId) return true;
+    }
+    return false;
   }
 
   dropGhost(ghostId: string): void {
@@ -1088,6 +1114,7 @@ export interface MinimalAgentEvent {
 export interface TurnEventSink {
   turnStart(data: GhostEventTurnStartData): void;
   turnEnd(data: GhostEventTurnEndData): void;
+  subagentUsage?(data: GhostEventSubagentUsageData): void;
 }
 
 export function readStatusIsRunning(ev: MinimalAgentEvent): boolean | null {
@@ -1096,16 +1123,20 @@ export function readStatusIsRunning(ev: MinimalAgentEvent): boolean | null {
   return (ev.data as { isRunning?: unknown }).isRunning === true;
 }
 
-export type GhostTapPendingItem =
-  | { type: 'event'; event: MinimalAgentEvent }
-  | {
-      type: 'activity';
-      phase: 'start' | 'end';
-      request: { kind: GhostInteractionActivityKind; requestId: string };
-    };
+export function isIndependentChildUsageReceipt(data: unknown): boolean {
+  const receipt = data as {
+    type?: string;
+    isSubagent?: boolean;
+    usage?: { settlementId?: unknown };
+  } | undefined;
+  if (receipt?.type === 'codex/usage_receipt') return receipt.isSubagent === true;
+  return receipt?.type === 'pi/request_usage'
+    && typeof receipt.usage?.settlementId === 'string'
+    && receipt.usage.settlementId.startsWith('pi-subagent:');
+}
 
-export class GhostTapPendingQueue {
-  private readonly items: GhostTapPendingItem[] = [];
+export class GhostTapPendingQueue<T> {
+  private readonly items: T[] = [];
   private droppedCount = 0;
 
   constructor(
@@ -1121,7 +1152,7 @@ export class GhostTapPendingQueue {
     return this.droppedCount;
   }
 
-  push(item: GhostTapPendingItem): void {
+  push(item: T): void {
     if (this.items.length >= this.cap) {
       this.items.shift();
       this.noteDropped(1);
@@ -1129,7 +1160,7 @@ export class GhostTapPendingQueue {
     this.items.push(item);
   }
 
-  drain(): GhostTapPendingItem[] {
+  drain(): T[] {
     return this.items.splice(0, this.items.length);
   }
 
@@ -1303,7 +1334,27 @@ export class GhostActivityTracker {
 
 const USAGE_REQUEST_KEYS = ['segments', 'usageSegments', 'usageParts'] as const;
 
-function projectUsageSegmentRow(rec: Record<string, unknown>): GhostTurnUsageSegment {
+const usageSalt = randomUUID();
+
+function projectUsageOrigin(rec: Record<string, unknown>, base?: GhostEventTurnStartData) {
+  if (!base) return;
+  const child = (rec as { [MODEL_SUBAGENT_USAGE]?: SubagentUsageOrigin })[MODEL_SUBAGENT_USAGE];
+  if (child?.childId && typeof rec.id === 'string' && rec.id) {
+    const key = [usageSalt, base.sessionId, base.agent, child.childId];
+    const hash = (parts: string[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+    return {
+      agentRole: 'subagent' as const,
+      subagentId: hash(key),
+      usageId: hash([...key, rec.id]),
+      ...(child.includedInTurnTotal !== undefined ? { includedInTurnTotal: child.includedInTurnTotal } : {}),
+    };
+  }
+  if (MODEL_REQUEST_USAGE in rec || MODEL_REQUEST_SOURCE in rec) {
+    return { agentRole: 'main' as const, includedInTurnTotal: true };
+  }
+}
+
+function projectUsageSegmentRow(rec: Record<string, unknown>, base?: GhostEventTurnStartData): GhostTurnUsageSegment {
   const num = (...keys: string[]): number | undefined => {
     for (const key of keys) {
       const value = rec[key];
@@ -1362,7 +1413,12 @@ function projectUsageSegmentRow(rec: Record<string, unknown>): GhostTurnUsageSeg
   const modelConfirmed = bool('modelConfirmed');
   const complete = bool('complete');
   const requestBoundaryUnknown = bool('requestBoundaryUnknown');
+  const identity = (rec as { [MODEL_REQUEST_USAGE]?: ModelRequestIdentity })[MODEL_REQUEST_USAGE];
   return {
+    ...projectUsageOrigin(rec, base),
+    ...(identity && !requestBoundaryUnknown
+      ? { requestId: identity.requestId, requestStartedAt: identity.requestStartedAt }
+      : {}),
     ...(inputTokens !== undefined ? { inputTokens } : {}),
     ...(outputTokens !== undefined ? { outputTokens } : {}),
     ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
@@ -1376,7 +1432,7 @@ function projectUsageSegmentRow(rec: Record<string, unknown>): GhostTurnUsageSeg
   };
 }
 
-function normalizeUsageRequests(u: Record<string, unknown>): GhostTurnUsageSegment[] | undefined {
+function normalizeUsageRequests(u: Record<string, unknown>, turn?: ModelRequestUsageTurn, base?: GhostEventTurnStartData) {
   let rows: unknown[] | undefined;
   for (const key of USAGE_REQUEST_KEYS) {
     const candidate = u[key];
@@ -1410,12 +1466,14 @@ function normalizeUsageRequests(u: Record<string, unknown>): GhostTurnUsageSegme
     if (typeof row !== 'object' || row === null || Array.isArray(row)) continue;
     const rec = row as Record<string, unknown>;
     if (!hasInputSignal(rec)) continue;
-    cleaned.push(projectUsageSegmentRow(rec));
+    const projected = projectUsageSegmentRow(rec, base);
+    turn?.project(rec, projected);
+    cleaned.push(projected);
   }
-  return cleaned.length > 0 ? cleaned : undefined;
+  return { requests: cleaned.length ? cleaned : undefined, dropped: cleaned.length !== rows.length };
 }
 
-export function normalizeTurnUsage(raw: unknown): GhostEventTurnEndData['usage'] {
+export function normalizeTurnUsage(raw: unknown, turn?: ModelRequestUsageTurn, base?: GhostEventTurnStartData): GhostEventTurnEndData['usage'] {
   if (typeof raw !== 'object' || raw === null) return undefined;
   const data = raw as Record<string, unknown>;
   const usageObj =
@@ -1439,7 +1497,8 @@ export function normalizeTurnUsage(raw: unknown): GhostEventTurnEndData['usage']
     'cachedTokens',
   );
   const cacheCreationTokens = pick('cacheCreationTokens', 'cacheCreateTokens', 'cache_creation_input_tokens');
-  const requests = normalizeUsageRequests(u);
+  const segments = normalizeUsageRequests(u, turn, base);
+  const requests = segments?.requests;
   const usage = {
     ...(inputTokens !== undefined ? { inputTokens } : {}),
     ...(outputTokens !== undefined ? { outputTokens } : {}),
@@ -1447,7 +1506,10 @@ export function normalizeTurnUsage(raw: unknown): GhostEventTurnEndData['usage']
     ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),
     ...(requests !== undefined ? { requests } : {}),
   };
-  return Object.keys(usage).length > 0 ? usage : undefined;
+  if (!Object.keys(usage).length) return undefined;
+  return u.segmentsComplete === false || u.usageSegmentsComplete === false || segments?.dropped
+    ? { ...usage, segmentsComplete: false }
+    : usage;
 }
 
 function mergeTurnUsage(
@@ -1458,11 +1520,10 @@ function mergeTurnUsage(
     usage: GhostEventTurnEndData['usage'],
   ): GhostEventTurnEndData['usage'] => {
     if (!usage) return undefined;
-    const entries = Object.entries(usage).filter(([, value]) =>
-      Array.isArray(value)
-        ? value.length > 0
-        : typeof value === 'number' && value > 0,
-    );
+    const entries = Object.entries(usage).filter(([key, value]) => {
+      if (key === 'segmentsComplete') return value === false;
+      return Array.isArray(value) ? value.length > 0 : typeof value === 'number' && value > 0;
+    });
     return entries.length > 0
       ? (Object.fromEntries(entries) as NonNullable<GhostEventTurnEndData['usage']>)
       : undefined;
@@ -1485,6 +1546,10 @@ function mergeTurnUsage(
   const positive = Object.fromEntries(
     Object.entries(merged).filter(([, value]) => value > 0),
   ) as NonNullable<GhostEventTurnEndData['usage']>;
+  if (left.segmentsComplete === false || right.segmentsComplete === false
+    || (requests.length > 0 && (!left.requests?.length || !right.requests?.length))) {
+    positive.segmentsComplete = false;
+  }
   return requests.length > 0 ? { ...positive, requests } : positive;
 }
 
@@ -1499,6 +1564,9 @@ export class GhostTurnTranslator {
   private pendingEndReason: GhostEventTurnEndData['endReason'] | null = null;
   private pendingUsage: GhostEventTurnEndData['usage'];
   private startedAgent: string | null = null;
+  private modelRequests?: ModelRequestUsageTurn;
+  private readonly seenChildUsage = new Set<string>();
+  private readonly pendingChildUsage: GhostEventSubagentUsageData[] = [];
 
   constructor(
     private readonly opts: {
@@ -1508,6 +1576,7 @@ export class GhostTurnTranslator {
       now(): number;
       sink: TurnEventSink;
       graceMs?: number;
+      trackModelRequests?: boolean;
     },
   ) {}
 
@@ -1519,9 +1588,14 @@ export class GhostTurnTranslator {
       ...(model !== undefined ? { model } : {}),
     };
 
+    if (ev.type === 'account_usage') {
+      if (sink.subagentUsage) this.handleChildUsage(base, ev.data);
+      return;
+    }
+
     if (isTurnContinuationBoundaryEvent(ev)) {
       if (this.state !== 'idle' && ev.type === 'done') {
-        const usage = normalizeTurnUsage(ev.data);
+        const usage = normalizeTurnUsage(ev.data, this.modelRequests, base);
         this.continuationUsage = mergeTurnUsage(this.continuationUsage, usage);
       }
       return;
@@ -1540,6 +1614,9 @@ export class GhostTurnTranslator {
           this.state = 'running';
           this.startedAt = now();
           this.startedAgent = base.agent;
+          if (this.opts.trackModelRequests !== false && (base.agent === 'claude-code' || base.agent === 'codex')) {
+            this.modelRequests = new ModelRequestUsageTurn(sessionId);
+          }
           this.continuationUsage = undefined;
           sink.turnStart(base);
         }
@@ -1561,7 +1638,7 @@ export class GhostTurnTranslator {
           ? ev.data as { isTerminal?: unknown; usage?: unknown }
           : undefined;
       if (ev.type === 'error' && data?.isTerminal === false) return;
-      const usage = normalizeTurnUsage(data);
+      const usage = normalizeTurnUsage(data, this.modelRequests, base);
       if (ev.type === 'error') {
         this.startDeferredEnd(base, 'error', usage);
         return;
@@ -1591,6 +1668,36 @@ export class GhostTurnTranslator {
       this.pendingEndReason ?? 'interrupted',
       mergeTurnUsage(this.continuationUsage, this.pendingUsage),
     );
+  }
+
+  private handleChildUsage(base: GhostEventTurnStartData, data: unknown) {
+    const receipt = data as {
+      type?: string;
+      isSubagent?: boolean;
+      usage?: { settlementId?: unknown; segments?: unknown };
+    } | undefined;
+    const codex = base.agent === 'codex' && receipt?.type === 'codex/usage_receipt' && receipt.isSubagent === true;
+    const settlementId = receipt?.usage?.settlementId;
+    const pi = base.agent === 'pi' && receipt?.type === 'pi/request_usage'
+      && typeof settlementId === 'string' && settlementId.startsWith('pi-subagent:');
+    const segments = receipt?.usage?.segments;
+    if ((!codex && !pi) || !Array.isArray(segments)) return;
+    const requests: GhostTurnUsageSegment[] = [];
+    let pending = false;
+    for (const segment of segments) {
+      if (!segment || typeof segment !== 'object' || !segment[MODEL_SUBAGENT_USAGE]) continue;
+      const row = projectUsageSegmentRow(segment, base);
+      if (row.includedInTurnTotal !== false || !row.usageId || row.inputTokens === undefined) continue;
+      if (this.seenChildUsage.has(row.usageId)) continue;
+      this.seenChildUsage.add(row.usageId);
+      if (this.seenChildUsage.size > 4096) this.seenChildUsage.delete(this.seenChildUsage.values().next().value!);
+      if (codex && this.modelRequests?.project(segment, row)) pending = true;
+      requests.push(row);
+    }
+    if (!requests.length) return;
+    const event = { sessionId: base.sessionId, agent: base.agent, requests };
+    if (pending) this.pendingChildUsage.push(event);
+    else this.opts.sink.subagentUsage?.(event);
   }
 
   private clearGraceTimer(): void {
@@ -1630,11 +1737,15 @@ export class GhostTurnTranslator {
     const endAt = this.state === 'closing' ? this.endedAt : this.opts.now();
     this.state = 'idle';
     this.startedAgent = null;
+    this.modelRequests?.close();
+    this.modelRequests = undefined;
+    for (const event of this.pendingChildUsage.splice(0)) this.opts.sink.subagentUsage?.(event);
     this.continuationUsage = undefined;
     this.pendingUsage = undefined;
     this.pendingEndReason = null;
     this.opts.sink.turnEnd({
       ...base,
+      turnStartedAt: this.startedAt,
       durationMs: Math.max(0, endAt - this.startedAt),
       endReason,
       ...(usage !== undefined ? { usage } : {}),

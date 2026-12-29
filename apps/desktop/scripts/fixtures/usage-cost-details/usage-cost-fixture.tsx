@@ -38,7 +38,14 @@ const rows: UsageCostRow[] = [
     model: 'gpt-6.1',
     providerName: 'ChatGPT',
     billingSource: 'subscription',
-    money: money(1.11, true),
+    money: money(0.11, true),
+  },
+  {
+    category: 'conversation',
+    model: 'gpt-6.1[1m]',
+    providerName: 'ChatGPT',
+    billingSource: 'subscription',
+    money: money(1, true),
   },
   {
     category: 'conversation',
@@ -93,11 +100,10 @@ mountPage({
     </main>
   ) : (
     <main className="h-screen bg-content-area p-5 text-foreground">
-      <div className="mx-auto max-w-xl pt-16">
+      <div className="group/message mx-auto max-w-xl pt-16">
         <p className="mb-4 text-14">Mission Bay · 24 秒横屏样片</p>
         <MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
           align="left"
-          hovered
           copyText="Mission Bay"
           sessionId="fixture-cost-session"
           clientId="fixture-reply"

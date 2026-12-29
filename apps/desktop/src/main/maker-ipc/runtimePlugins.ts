@@ -2,7 +2,7 @@ import { MODEL_REQUEST_CONTROL, resolveAgentCredentialMode, type ModelRequestCon
 import type { GhostModelRoute, GhostRuntimePointData } from '../../shared/ghost.js';
 import type { RuntimePluginSettings } from '../../shared/pluginRuntime.js';
 import { createRuntimePluginControl, RuntimePluginControlError, type CompanionPayloadTarget } from '../cindy-brain/runtimeControl.js';
-import { createModelRequestPayloadRunner } from './runtimeModelRequestCore.js';
+import { createModelRequestPayloadRunner, type ModelRequestDiagnosticReason } from './runtimeModelRequestCore.js';
 import { prependNoteToWireUserMessage, type HandoffWireMessage } from './agentHandoff.js';
 import { pluginMessageText } from '../../shared/pluginMessage.js';
 
@@ -29,7 +29,9 @@ export function createTaskRuntimePlugins(deps: {
   managedAcpRequestSupported?(sessionId: string): Promise<boolean>;
   changed(sessionId: string, pluginId: string, phase: string): void;
   skipped?(sessionId: string, pluginId: string, reason: 'unsupported-engine'): void;
+  diagnose(stage: 'payload', reason: ModelRequestDiagnosticReason): void;
 }) {
+  let piPayloadRunner: ReturnType<typeof createModelRequestPayloadRunner> | undefined;
   return {
     prepare(sessionId: string, message: unknown, signal?: AbortSignal,
       onPreparation?: () => void): Promise<Partial<SendOptions>> | undefined {
@@ -112,10 +114,11 @@ export function createTaskRuntimePlugins(deps: {
           return {};
         }
         if (selected.agentKind !== 'pi') return {};
-        const payloadRunner = createModelRequestPayloadRunner({
+        const payloadRunner = piPayloadRunner ??= createModelRequestPayloadRunner({
           control: () => deps.control,
           readSettings: deps.readSettings,
           changed: deps.changed,
+          diagnose: deps.diagnose,
         });
         let requestBudget: ReturnType<typeof deps.control.requestBudget> | undefined;
         const control: ModelRequestControl = async input => {
@@ -125,6 +128,7 @@ export function createTaskRuntimePlugins(deps: {
           if (input.phase === 'payload') {
             const outcome = await payloadRunner.runPayload({
               sessionId,
+              requestIdentity: input.requestIdentity,
               route: { agentKind: 'pi', providerId: input.providerId, model: input.model },
               request: input.request,
               preRetained: input.retained,

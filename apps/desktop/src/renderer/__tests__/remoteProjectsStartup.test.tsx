@@ -38,6 +38,7 @@ vi.mock('@/features/device-link/mirrorCacheClient', () => ({
   clearCachedDevice: vi.fn(),
 }));
 vi.mock('@/hooks/useAgentCapabilities', () => ({
+  getDeviceCapabilitiesGeneration: () => 0,
   getInterestedDeviceCapabilityTargets: () => [],
   prefetchDeviceCapabilities: vi.fn(),
   evictDeviceCapabilities: vi.fn(),
@@ -45,13 +46,15 @@ vi.mock('@/hooks/useAgentCapabilities', () => ({
 vi.mock('@/hooks/useDeviceProviders', () => ({
   getInterestedDeviceProviderTargets: () => [],
   prefetchDeviceProviders: vi.fn(),
-  evictDeviceProviders: vi.fn(),
+  evictDeviceProviders: vi.fn(() => 1),
+  isDeviceProvidersGenerationCurrent: vi.fn(() => true),
 }));
 vi.mock('@/hooks/useGitSafetySettings', () => ({
   prefetchDeviceGitSafetySettings: vi.fn(),
   evictDeviceGitSafetySettings: vi.fn(),
 }));
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { useLocalControlEpoch } from '@/features/device-link/localDeviceControl';
 import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLinkRemoteProjects';
 import { useDeviceLinkSettings } from '@/hooks/useDeviceLinkSettings';
 import { clearCachedDevice } from '@/features/device-link/mirrorCacheClient';
@@ -558,7 +561,7 @@ it('refreshes project names on bootstrap, invalidation and reconnect and clears 
   expect(remoteProjectAliases.getSnapshot().has('peer')).toBe(false);
 });
 
-it.each(['connecting', 'unknown', 'late-subscribe', 'late-snapshot', 'circuit-subscribe', 'circuit-snapshot'])('handles initial %s state without redundant bootstrap', async (initialStatus) => {
+it.each(['connecting', 'unknown', 'late-settings', 'late-subscribe', 'late-snapshot', 'circuit-subscribe', 'circuit-snapshot'])('handles initial %s state without redundant bootstrap', async (initialStatus) => {
   vi.useFakeTimers();
   const listeners: Record<string, (...args: unknown[]) => void> = {};
   let release!: () => void;
@@ -571,11 +574,11 @@ it.each(['connecting', 'unknown', 'late-subscribe', 'late-snapshot', 'circuit-su
   let finishState!: (value: { linkStatus: string }) => void;
   const initialState = new Promise<{ linkStatus: string }>((resolve) => { finishState = resolve; });
   const api = {
-    getState: async () => {
+    getState: vi.fn(async () => {
       if (initialStatus.startsWith('late-')) return initialState;
       if (initialStatus === 'unknown') throw new Error('temporary IPC failure');
       return { linkStatus: initialStatus.startsWith('circuit-') ? 'online' : initialStatus };
-    },
+    }),
     listDevices: async () => ({
       devices: [
         { deviceId: 'peer', name: 'Peer', online: true, remoteControlEnabled: true, isSelf: false },
@@ -596,6 +599,13 @@ it.each(['connecting', 'unknown', 'late-subscribe', 'late-snapshot', 'circuit-su
     onRemotePush: () => () => {},
   };
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: { deviceLink: api } });
+  const controlAlreadyKnown = initialStatus === 'late-subscribe' || initialStatus === 'late-snapshot';
+  if (controlAlreadyKnown) {
+    api.getState.mockResolvedValueOnce({ linkStatus: 'online' });
+    const { result } = renderHook(() => useLocalControlEpoch('peer'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(result.current).not.toBeNull();
+  }
   const { unmount } = renderHook(() => useDeviceLinkRemoteProjects());
   await act(async () => {
     await vi.advanceTimersByTimeAsync(0);
@@ -623,6 +633,16 @@ it.each(['connecting', 'unknown', 'late-subscribe', 'late-snapshot', 'circuit-su
       listeners.Presence({ deviceId: 'peer', deviceName: 'Peer', online: true, remoteControlEnabled: true });
       await vi.advanceTimersByTimeAsync(0);
     });
+  }
+  if (initialStatus === 'late-settings') {
+    expect(api.getState).toHaveBeenCalledTimes(1);
+    expect(subscribe).not.toHaveBeenCalled();
+    expect(remoteProjectsStore.getBootstrapLoadingDeviceIds().has('peer')).toBe(false);
+    await act(async () => { finishState({ linkStatus: 'connecting' }); await vi.advanceTimersByTimeAsync(0); });
+    expect(state.refresh).not.toHaveBeenCalled();
+  }
+  if (controlAlreadyKnown) {
+    expect(subscribe).toHaveBeenCalledTimes(1);
     let finishRead: (() => void) | undefined;
     if (initialStatus === 'late-snapshot') {
       state.refresh.mockImplementationOnce(() => new Promise<string>((resolve) => { finishRead = () => resolve('ok'); }));

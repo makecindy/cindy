@@ -64,7 +64,7 @@ function selectionFromHostRoute(fields: {
         id: fields.pluginEngine.model,
         providerId: fields.pluginEngine.providerId,
         effort: fields.pluginEngine.effort ?? null,
-        fast: false,
+        fast: fields.pluginEngine.fast ?? false,
       },
       ...(fields.pluginEngine.modelGroup ? { modelGroup: fields.pluginEngine.modelGroup } : {}),
     };
@@ -174,6 +174,14 @@ export function orcaRoleRememberMutation(
   const rememberTask = task.trim() !== ''
     && task.length <= ORCA_WORKER_ROLE_TASK_MAX_LENGTH
     && task !== orcaRoleStarterTask(form.role);
+  if (form.model?.fromRemoteDefault) {
+    return {
+      kind: 'remember',
+      role: form.role,
+      ...(rememberTask ? { task } : {}),
+      ...(!form.followPermissionDefault ? { permission: form.permissionMode } : {}),
+    };
+  }
   if (form.agent === 'acp') {
     const pluginEngine: OrcaWorkerRolePluginEngine | undefined =
       form.model?.providerId && route.explicit && route.hostCatalog
@@ -182,6 +190,7 @@ export function orcaRoleRememberMutation(
             model: form.model.id,
             agentDeviceId: route.agentDeviceId,
             ...(form.model.effort ? { effort: form.model.effort } : {}),
+            ...(form.model.fast ? { fast: form.model.fast } : {}),
             ...(form.modelGroup ? { modelGroup: form.modelGroup.id } : {}),
           }
         : undefined;

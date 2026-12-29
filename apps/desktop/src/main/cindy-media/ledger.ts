@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import type Database from 'better-sqlite3';
 import { and, asc, desc, eq, exists, inArray, lt, ne, notInArray, or, sql } from 'drizzle-orm';
-import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
+import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 
 import { getDbClient } from '../localDb/client/current';
 import * as schema from '../localDb/schema';
-import { mediaBlobs, mediaRefs } from '../localDb/schema';
+import { mediaBlobs, mediaInvocations, mediaRefs } from '../localDb/schema';
 
 export type LedgerDb = BetterSQLite3Database<typeof schema>;
 
@@ -131,36 +132,34 @@ export async function pinBlob(hash: string, db: LedgerDb = defaultDb()): Promise
     .run();
 }
 
-function insertRefRow(params: AddRefParams, db: LedgerDb): string {
+function buildRefRow(params: AddRefParams) {
   if (params.refKind === 'message' && !params.originSessionId) {
     throw new Error('cindy-media: message ref requires originSessionId');
   }
-  const id = params.id ?? randomUUID();
-  db
-    .insert(mediaRefs)
-    .values({
-      id,
-      hash: params.hash,
-      refKind: params.refKind,
-      refId: params.refId,
-      originSessionId: params.originSessionId ?? null,
-      originKind: params.originKind ?? null,
-      originId: params.originId ?? null,
-      label: params.label ?? null,
-      createdAt: Date.now(),
-    })
-    .run();
-  return id;
+  return {
+    id: params.id ?? randomUUID(),
+    hash: params.hash,
+    refKind: params.refKind,
+    refId: params.refId,
+    originSessionId: params.originSessionId ?? null,
+    originKind: params.originKind ?? null,
+    originId: params.originId ?? null,
+    label: params.label ?? null,
+    createdAt: Date.now(),
+  };
 }
 
 export async function addRef(params: AddRefParams, db: LedgerDb = defaultDb()): Promise<string> {
-  return insertRefRow(params, db);
+  const row = buildRefRow(params);
+  await db.insert(mediaRefs).values(row).run();
+  return row.id;
 }
 
 export function commitSessionAttachmentBlobSync(
   params: { hash: string; ext: string; sessionId: string; originKind: MediaOriginKind },
-  db: LedgerDb,
+  handle: Database.Database,
 ): boolean {
+  const db = drizzle(handle, { schema });
   const key = and(eq(mediaBlobs.hash, params.hash), eq(mediaBlobs.ext, params.ext));
   if (!db.select({ hash: mediaBlobs.hash }).from(mediaBlobs).where(key).get()) return false;
   db.update(mediaBlobs).set({ isCache: false }).where(and(key, eq(mediaBlobs.isCache, true))).run();
@@ -178,16 +177,17 @@ export function commitSessionAttachmentBlobSync(
       .limit(1)
       .get()
   ) {
-    insertRefRow(
-      {
-        hash: params.hash,
-        refKind: 'session-attachment',
-        refId: params.sessionId,
-        originSessionId: params.sessionId,
-        originKind: params.originKind,
-      },
-      db,
-    );
+    db.insert(mediaRefs)
+      .values(
+        buildRefRow({
+          hash: params.hash,
+          refKind: 'session-attachment',
+          refId: params.sessionId,
+          originSessionId: params.sessionId,
+          originKind: params.originKind,
+        }),
+      )
+      .run();
   }
   return true;
 }
@@ -447,6 +447,63 @@ function noRefsExist() {
   return sql`NOT EXISTS (SELECT 1 FROM ${mediaRefs} WHERE ${mediaRefs.hash} = ${mediaBlobs.hash})`;
 }
 
+const PENDING_BLOB_RECEIPT_PREFIX = '{"xdt_image_urls":["cindy-media://blobs/';
+const PENDING_BLOB_HASH_RE = /\bcindy-media:\/\/blobs\/([0-9a-f]{64})\./g;
+
+const mediaInvocationsTablePresent = new WeakSet<LedgerDb>();
+
+async function hasMediaInvocationsTable(db: LedgerDb): Promise<boolean> {
+  if (mediaInvocationsTablePresent.has(db)) return true;
+  const rows = await db
+    .select({ name: sql<string>`name` })
+    .from(sql`sqlite_master`)
+    .where(sql`type = 'table' AND name = 'media_invocations'`)
+    .limit(1)
+    .all();
+  if (rows.length > 0) {
+    mediaInvocationsTablePresent.add(db);
+    return true;
+  }
+  return false;
+}
+
+async function pendingInvocationReceiptHashes(db: LedgerDb): Promise<Set<string>> {
+  if (!(await hasMediaInvocationsTable(db))) return new Set();
+  const rows = await db
+    .select({ responseJson: mediaInvocations.responseJson })
+    .from(mediaInvocations)
+    .where(
+      and(
+        eq(mediaInvocations.state, 'pending'),
+        sql`substr(${mediaInvocations.responseJson}, 1, ${PENDING_BLOB_RECEIPT_PREFIX.length}) = ${PENDING_BLOB_RECEIPT_PREFIX}`,
+      ),
+    )
+    .all();
+  const protectedHashes = new Set<string>();
+  for (const row of rows) {
+    if (!row.responseJson) continue;
+    for (const match of row.responseJson.matchAll(PENDING_BLOB_HASH_RE)) {
+      protectedHashes.add(match[1]);
+    }
+  }
+  return protectedHashes;
+}
+
+function noPendingInvocationReceipt() {
+  return sql`NOT EXISTS (
+    SELECT 1 FROM ${mediaInvocations}
+    WHERE ${mediaInvocations.state} = 'pending'
+      AND substr(${mediaInvocations.responseJson}, 1, ${PENDING_BLOB_RECEIPT_PREFIX.length}) = ${PENDING_BLOB_RECEIPT_PREFIX}
+      AND instr(${mediaInvocations.responseJson}, 'cindy-media://blobs/' || ${mediaBlobs.hash} || '.') > 0
+  )`;
+}
+
+async function unreferencedBlobCondition(db: LedgerDb) {
+  return (await hasMediaInvocationsTable(db))
+    ? and(noRefsExist(), noPendingInvocationReceipt())
+    : noRefsExist();
+}
+
 export interface ZeroRefBlobRow {
   hash: string;
   ext: string;
@@ -460,20 +517,24 @@ export async function listZeroRefBlobs(
   cutoffMs: number,
   db: LedgerDb = defaultDb(),
 ): Promise<ZeroRefBlobRow[]> {
-  return await db
-    .select({
-      hash: mediaBlobs.hash,
-      ext: mediaBlobs.ext,
-      bytes: mediaBlobs.bytes,
-      isCache: mediaBlobs.isCache,
-      createdAt: mediaBlobs.createdAt,
-      lastAccessAt: mediaBlobs.lastAccessAt,
-    })
-    .from(mediaBlobs)
-    .where(
-      and(lt(mediaBlobs.createdAt, cutoffMs), lt(mediaBlobs.lastAccessAt, cutoffMs), noRefsExist()),
-    )
-    .all();
+  const [rows, protectedHashes] = await Promise.all([
+    db
+      .select({
+        hash: mediaBlobs.hash,
+        ext: mediaBlobs.ext,
+        bytes: mediaBlobs.bytes,
+        isCache: mediaBlobs.isCache,
+        createdAt: mediaBlobs.createdAt,
+        lastAccessAt: mediaBlobs.lastAccessAt,
+      })
+      .from(mediaBlobs)
+      .where(
+        and(lt(mediaBlobs.createdAt, cutoffMs), lt(mediaBlobs.lastAccessAt, cutoffMs), noRefsExist()),
+      )
+      .all(),
+    pendingInvocationReceiptHashes(db),
+  ]);
+  return protectedHashes.size === 0 ? rows : rows.filter((row) => !protectedHashes.has(row.hash));
 }
 
 export interface MediaStorageStats {
@@ -559,6 +620,7 @@ export async function deleteZeroRefBlobRecord(
   cutoffMs: number,
   db: LedgerDb = defaultDb(),
 ): Promise<boolean> {
+  const unreferenced = await unreferencedBlobCondition(db);
   const result = await db
     .delete(mediaBlobs)
     .where(
@@ -566,7 +628,7 @@ export async function deleteZeroRefBlobRecord(
         eq(mediaBlobs.hash, hash),
         lt(mediaBlobs.createdAt, cutoffMs),
         lt(mediaBlobs.lastAccessAt, cutoffMs),
-        noRefsExist(),
+        unreferenced,
       ),
     )
     .run();

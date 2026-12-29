@@ -12,6 +12,7 @@ export function HomeHeaderGlassButton({
   onPress,
   testID,
   disabled = false,
+  expanded,
   prominent = false,
   floatingFallback = false,
   size = navigationChrome.target,
@@ -22,6 +23,7 @@ export function HomeHeaderGlassButton({
   onPress(): void;
   testID: string;
   disabled?: boolean;
+  expanded?: boolean;
   prominent?: boolean;
   floatingFallback?: boolean;
   size?: number;
@@ -37,7 +39,7 @@ export function HomeHeaderGlassButton({
       accessibilityValue={accessibilityValue ? { text: accessibilityValue } : undefined}
       accessibilityRole="button"
       disabled={disabled}
-      accessibilityState={{ disabled }}
+      accessibilityState={{ disabled, ...(expanded !== undefined ? { expanded } : null) }}
       onPress={onPress}
       style={({ pressed }) => [styles.hit, { width: size, height: size }, prominent && { backgroundColor: colors.cta, borderRadius: radius.pill }, pressed && styles.pressed, disabled && styles.disabled]}
       testID={testID}

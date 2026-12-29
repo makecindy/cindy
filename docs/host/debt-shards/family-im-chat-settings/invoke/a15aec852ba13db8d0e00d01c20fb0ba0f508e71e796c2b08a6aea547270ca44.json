@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:im-chat-settings:set:v2",
+  "row": "| `maker:im-chat-settings:set:v2` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": false
+}

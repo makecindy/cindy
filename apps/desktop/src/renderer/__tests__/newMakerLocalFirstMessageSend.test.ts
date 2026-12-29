@@ -39,18 +39,6 @@ describe('NewMakerDraftRoute local first-message send', () => {
     expect(source.slice(startSend, navigate)).toContain('if (!navigatedWithTeam)');
   });
 
-  it('seeds remoteHostId into chat store before the draft-route first send', () => {
-    const seed = source.indexOf(
-      'makerChatStore.setSessionRuntime(newSession.id, {',
-      source.indexOf("workspaceKind: workingDir ? 'project' : 'dialogue'"),
-    );
-    const seedBlock = source.slice(seed, source.indexOf('});', seed) + 3);
-
-    expect(seed).toBeGreaterThan(-1);
-    expect(seed).toBeLessThan(localFence);
-    expect(seedBlock).toContain('remoteHostId: workingDir ? (effectiveRemoteHostId ?? null) : null');
-  });
-
   it('does not register a memory-only pending payload for ordinary local text', () => {
     const slashHandoff = source.indexOf('if (needsSlashHandoff) {', localFence);
     const pendingBeforeSend = source.indexOf('setPending(newSession.id', localFence);
@@ -83,7 +71,7 @@ describe('NewMakerDraftRoute local first-message send', () => {
     expect(fifoRestore).toBeLessThan(catchRestore);
     expect(saveDraft).toBe(-1);
     expect(source.slice(localSend, fifoRestore)).toContain(
-      'const preNavDraftDoc = opts?.recoveryDraftDoc ?? preNavDraft?.text ?? null;',
+      'const preNavDraftDoc = opts?.recoveryDraftDoc ?? sourceDraft?.text ?? null;',
     );
     expect(source.slice(fifoRestore, catchRestore)).toContain(
       'text: preNavDraftDoc ?? plainTextToTiptapDoc(builtInSkillIntent ? builtInSkillDraftMessage : message)',

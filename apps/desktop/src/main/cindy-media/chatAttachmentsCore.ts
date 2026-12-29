@@ -1,5 +1,4 @@
 import type Database from 'better-sqlite3';
-import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { realpathSync } from 'node:fs';
 import { createMediaPublicationLock } from './mediaPublicationLock.js';
 import { openMaintenanceDirectory } from '../utils/maintenanceDirectory.js';
@@ -11,7 +10,6 @@ import type * as blobStore from './blobStore';
 import type { createBlobStore } from './blobStore';
 import * as ledger from './ledger';
 import type { LedgerDb } from './ledger';
-import * as schema from '../localDb/schema.js';
 import { getDbClient, getCurrentDbClientSnapshot } from '../localDb/client/current';
 import { createLogger } from '../logger';
 
@@ -123,7 +121,6 @@ export function createChatAttachments(ports: ChatAttachmentPorts) {
     params: { sessionId: string; role: string; content: unknown; assertStillValid?: () => void },
     handle: Database.Database,
   ): void {
-    const db = drizzle(handle, { schema });
     const originKind = messageMediaOriginKind(params.role);
     for (const url of collectCindyMediaUrls(params.content)) {
       params.assertStillValid?.();
@@ -139,7 +136,7 @@ export function createChatAttachments(ports: ChatAttachmentPorts) {
             sessionId: params.sessionId,
             originKind,
           },
-          db,
+          handle,
         )
       ) {
         throwIpcError('NOT_FOUND', 'Unknown attachment');

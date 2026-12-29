@@ -65,12 +65,17 @@ export default {
       await ui.capture('manual-before-id');
       await page.getByRole('textbox', { name: await ui.t('settings.feishuBot.appIdLabel') }).fill('cli_0123456789abcdef');
       await page.getByRole('button', { name: await ui.t('settings.feishuBot.cardSetup.permission') }).waitFor();
+      await page.getByText(await ui.t('settings.feishuBot.cardSetup.guide'), { exact: true }).click();
+      await page.getByRole('button', { name: await ui.t('settings.feishuBot.cardSetup.copyJson') }).waitFor();
       await ui.capture('manual-with-id');
       return;
     }
     if (ui.case === 'connected') {
       await page.getByRole('button', { name: await ui.t('settings.feishuBot.cardSetup.permission') }).waitFor();
+      await page.getByText(await ui.t('settings.feishuBot.cardSetup.guide'), { exact: true }).click();
+      await page.getByRole('button', { name: await ui.t('settings.feishuBot.cardSetup.copyJson') }).waitFor();
       await ui.capture('connected-card-setup');
+      return;
     }
     if (ui.case === 'unbound') {
       const card = page.locator('#personal-im-feishu');

@@ -6,7 +6,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 import { useSessionPaneDivider } from '../session/SessionPaneDivider';
 
 const state = vi.hoisted(() => ({ native: {} as Record<string, (...args: any[]) => any> }));
-vi.mock('react-native-reanimated', () => ({ runOnJS: (fn: unknown) => fn }));
+vi.mock('react-native-reanimated', () => ({ runOnJS: (fn: unknown) => fn, useSharedValue: (value: unknown) => ({ value }) }));
 vi.mock('expo-constants', () => ({ default: { executionEnvironment: 'standalone' }, ExecutionEnvironment: { StoreClient: 'storeClient' } }));
 vi.mock('@/platform/gestureHandler', () => ({
   Gesture: { Pan: () => {
@@ -54,7 +54,7 @@ it('clamps the stored width, reports the overshoot and rolls back only an interr
   expect(onResize).toHaveBeenLastCalledWith(300);
   expect(onStretch).toHaveBeenLastCalledWith(-60);
   expect(onSettle).not.toHaveBeenCalled();
-  act(() => state.native.onEnd({ translationX: 200 }));
+  act(() => state.native.onEnd({ translationX: 200 }, true));
   act(() => state.native.onFinalize({}, true));
   expect(onResize).toHaveBeenLastCalledWith(529);
   expect(onStretch).toHaveBeenLastCalledWith(71);
@@ -62,6 +62,7 @@ it('clamps the stored width, reports the overshoot and rolls back only an interr
 
   act(() => state.native.onStart());
   act(() => state.native.onUpdate({ translationX: -90 }));
+  act(() => state.native.onEnd({ translationX: -90 }, false));
   act(() => state.native.onFinalize({}, false));
   expect(onResize).toHaveBeenLastCalledWith(400);
   expect(onStretch).toHaveBeenLastCalledWith(0);

@@ -114,7 +114,7 @@ function harnessCallId(id: string, api: Api): string {
   return separator > 0 ? id.slice(0, separator) : id;
 }
 function visibleHistoryKey(content: AssistantMessage['content'], api: Api): string {
-  return JSON.stringify({ text: content.filter(block => block.type === 'text').map(block => block.text).join(''),
+  return JSON.stringify({ text: content.filter(block => block.type === 'text').map(block => block.text).join('').trim(),
     calls: content.filter(block => block.type === 'toolCall').map(block => [harnessCallId(block.id, api), block.name, block.arguments]) });
 }
 function validHistoryContent(value: unknown): value is AssistantMessage['content'] {
@@ -126,7 +126,10 @@ function validHistoryContent(value: unknown): value is AssistantMessage['content
 }
 
 export function sanitizePiAssistantContent(content: AssistantMessage['content']): AssistantMessage['content'] {
-  return content.filter(block => !(block.type === 'thinking' && block.thinkingSignature === ''));
+  return content.filter(block => (
+    !(block.type === 'thinking' && block.thinkingSignature === '')
+    && !(block.type === 'text' && block.text.trim().length === 0)
+  ));
 }
 
 function nativeHistory(request: ResponsesRequest, identity: string, api: Api): Map<string, AssistantMessage['content'][]> {
@@ -155,6 +158,7 @@ export interface PiProviderTransportOptions {
   apiKey: string;
   headers?: Record<string, string>;
   env?: Record<string, string>;
+  onPayload?: (payload: unknown) => unknown;
   fetchImpl: typeof fetch;
 }
 
@@ -267,6 +271,23 @@ export async function probePiProvider(options: PiProviderTransportOptions, signa
   }).result();
 }
 
+const LUNA_CHAT_MODEL_ID_RE = /(^|[/.])gpt-6-luna(?:\[1m\])?$/i;
+
+export function lunaChatToolPayload(payload: unknown, model: { api?: string; id?: string }): unknown {
+  if (model.api !== 'openai-completions' || !payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return payload;
+  }
+  const body = payload as Record<string, unknown>;
+  if (!Array.isArray(body.tools) || typeof body.reasoning_effort !== 'string'
+      || !body.reasoning_effort || body.reasoning_effort === 'none') return payload;
+  const id = typeof body.model === 'string' ? body.model : model.id;
+  if (typeof id !== 'string' || !LUNA_CHAT_MODEL_ID_RE.test(id)
+      || !body.tools.some(tool => tool && typeof tool === 'object' && (tool as { type?: unknown }).type === 'function')) {
+    return payload;
+  }
+  return { ...body, reasoning_effort: 'none' };
+}
+
 export function createPiProviderFetch(options: PiProviderTransportOptions): typeof fetch {
   return async (_url, init) => {
     const request = JSON.parse(String(init?.body)) as ResponsesRequest;
@@ -373,6 +394,18 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
     };
     const cloudflareGateway = model.provider === 'cloudflare-ai-gateway';
     const sessionId = nativeBridgeSessionId(init);
+    const addPriorityTier = options.row.supportsFastMode === true && request.service_tier === 'priority' &&
+      ['openai-responses', 'azure-openai-responses', 'openai-completions'].includes(model.api);
+    const lunaChatCandidate = model.api === 'openai-completions' && LUNA_CHAT_MODEL_ID_RE.test(model.id);
+    const onPayload = options.onPayload || addPriorityTier || lunaChatCandidate
+      ? (payload: unknown) => {
+        const transformed = options.onPayload ? options.onPayload(payload) : payload;
+        const withTier = addPriorityTier && transformed && typeof transformed === 'object' && !Array.isArray(transformed)
+          ? { ...transformed, service_tier: 'priority' }
+          : transformed;
+        return lunaChatToolPayload(withTier, model);
+      }
+      : undefined;
     const routeHeaders = withOpenCodeGoSessionHeader(withProviderAppAttribution(model.baseUrl, options.headers), {
       providerId: options.providerId, catalogPresetId: options.catalogPresetId, upstream: model.baseUrl, sessionId,
     });
@@ -383,10 +416,7 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
       ...(!['google-vertex', 'bedrock-converse-stream'].includes(model.api)
         ? { fetch: diagnosticFetch } : {}),
       signal, maxRetries: 0,
-      ...(options.row.supportsFastMode === true && request.service_tier === 'priority' &&
-        ['openai-responses', 'azure-openai-responses', 'openai-completions'].includes(model.api)
-        ? { onPayload: (payload: unknown) => payload && typeof payload === 'object' && !Array.isArray(payload)
-          ? { ...payload, service_tier: 'priority' } : payload } : {}),
+      ...(onPayload ? { onPayload } : {}),
       reasoning: nativeThinkingLevel(request.reasoning?.effort, options.row, model),
       maxTokens: typeof request.max_output_tokens === 'number' ? Math.min(request.max_output_tokens, model.maxTokens) : model.maxTokens,
     });

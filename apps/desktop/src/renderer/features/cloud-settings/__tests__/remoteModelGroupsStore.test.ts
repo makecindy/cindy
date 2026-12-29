@@ -76,6 +76,28 @@ describe('remote smart routing store', () => {
     expect(remote.config.routes.map((item) => item.id)).toEqual(['z']);
   });
 
+  it('rejects queued edits if the preceding conflict refresh switches owners', async () => {
+    let generation = 4;
+    const remote = instance({ routes: [route('a', 'Fast')] }, { ownerGeneration: () => generation });
+    const store = createRemoteModelGroupsStore(async (request) => {
+      try {
+        return await remote.invoke(request);
+      } catch (error) {
+        generation = 5;
+        remote.changeOnInstance({ routes: [route('z', 'Theirs')] });
+        throw error;
+      }
+    });
+    await store.load();
+    remote.changeOnInstance({ routes: [route('a', 'Local')] });
+    const first = store.save((latest) => ({ ...latest, autoName: { codex: 'Fast' } }));
+    const queued = store.save((latest) => ({ ...latest, routes: [...latest.routes, route('b', 'Mine')] }));
+    await expect(first).rejects.toThrow('REVISION_CONFLICT');
+    await expect(queued).rejects.toThrow('OWNER_CHANGED');
+    expect(remote.config.routes.map((item) => item.id)).toEqual(['z']);
+    expect(remote.invoke).toHaveBeenCalledTimes(3);
+  });
+
   it('does not replay a change whose save landed on the instance but whose reply timed out', async () => {
     const remote = instance({ routes: [route('a', 'Fast')] });
     let dropReply = false;
@@ -109,6 +131,32 @@ describe('remote smart routing store', () => {
     holdRead!(null);
     await pending;
     expect(store.snapshot()).toMatchObject({ revision: 'r3', config: { routes: [expect.objectContaining({ name: 'Renamed there' })] } });
+  });
+
+  it('coalesces invalidations during a save and keeps a newer local rename when the save reply is delayed', async () => {
+    const remote = instance({ routes: [route('a', 'Fast')] });
+    const committed = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<void>();
+    const store = createRemoteModelGroupsStore(async request => {
+      const state = await remote.invoke(request);
+      if (request.op === 'save') {
+        committed.resolve();
+        await reply.promise;
+      }
+      return state;
+    });
+    await store.load();
+    const saving = store.save(() => ({ routes: [route('a', 'Remote')] }));
+    await committed.promise;
+    remote.changeOnInstance({ routes: [route('a', 'Local')] });
+    const first = store.load();
+    const second = store.load();
+    const callsBeforeReply = remote.invoke.mock.calls.length;
+    reply.resolve();
+    await Promise.all([saving, first, second]);
+    expect(callsBeforeReply).toBe(2);
+    expect(store.snapshot()).toMatchObject({ revision: 'r3', config: { routes: [{ name: 'Local' }] } });
+    expect(remote.invoke).toHaveBeenCalledTimes(3);
   });
 
   it('marks an instance without the channel as unsupported and refuses to save', async () => {

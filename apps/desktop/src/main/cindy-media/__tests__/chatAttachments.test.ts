@@ -11,6 +11,7 @@ import { createBlobStore } from '../blobStore';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current';
 import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle';
 import type { LedgerDb } from '../ledger';
+import { captureUnhandledRejections, createAsyncProxyLedgerDb, drainAsyncTurn } from './asyncProxyDb';
 
 let tmpUserData = '';
 
@@ -331,6 +332,47 @@ it('commitMessageMediaRefsSync pins cache blobs, deduplicates refs and rolls bac
       }),
     ]);
   } finally {
+    localDb.$client.close();
+  }
+});
+
+it('commitChatImageUrls awaits worker proxy ref inserts and isolates async FK failures', async () => {
+  const localDb = freshDb();
+  const insertStarted = Promise.withResolvers<void>();
+  const releaseInsert = Promise.withResolvers<void>();
+  const proxyDb = createAsyncProxyLedgerDb(localDb.$client, async (op, sqlText, params, execute) => {
+    if (op === 'run' && sqlText.includes('insert into "media_refs"') && params.includes(PNG_HASH)) {
+      insertStarted.resolve();
+      await releaseInsert.promise;
+    }
+    return execute();
+  });
+  const foreignUrl = `cindy-media://blobs/${'f'.repeat(64)}.png`;
+  try {
+    const unhandled = await captureUnhandledRejections(async () => {
+      await chatAttachments.ingestChatImageBuffer({ buffer: PNG_BYTES, mimeType: 'image/png' }, proxyDb);
+      let settled = false;
+      const pending = chatAttachments.commitChatImageUrls(
+        { sessionId: 'sess-async-chat', urls: [foreignUrl, PNG_URL], originKind: 'user' },
+        proxyDb,
+      ).then((res) => {
+        settled = true;
+        return res;
+      });
+      await insertStarted.promise;
+      await drainAsyncTurn();
+      expect(settled).toBe(false);
+      expect(localDb.select().from(schema.mediaRefs).all()).toHaveLength(0);
+
+      releaseInsert.resolve();
+      await expect(pending).resolves.toEqual({ committed: 1, skipped: 0, failed: 1 });
+      expect(localDb.select().from(schema.mediaRefs).all()).toEqual([
+        expect.objectContaining({ hash: PNG_HASH, refKind: 'session-attachment', refId: 'sess-async-chat' }),
+      ]);
+    });
+    expect(unhandled).toEqual([]);
+  } finally {
+    releaseInsert.resolve();
     localDb.$client.close();
   }
 });

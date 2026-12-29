@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "desktop:remote-outbox:remove-session",
+  "row": "| `desktop:remote-outbox:remove-session` | invoke | contract | — | 0 | `maker-ipc/composerDraftSync.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

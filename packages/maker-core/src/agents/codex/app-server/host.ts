@@ -233,6 +233,7 @@ export interface AppServerHostOptions {
   codexOpenAiWebSocketsEnabled?: boolean;
   codexSubagentRoutingProfile?: CodexSubagentRoutingProfile;
   onRetired?: () => void | Promise<void>;
+  onProcessExitConfirmed?: () => void;
 }
 
 interface BufferedNotification {
@@ -566,6 +567,11 @@ export class AppServerHost {
       logger: this.opts.logger,
       onTransportError: (err) => {
         if (!client.nativeSqliteInitializationFailed()) this.handleTransportError(err);
+      },
+      onExitConfirmed: () => {
+        if (this.client === client && this.retired) {
+          this.opts.onProcessExitConfirmed?.();
+        }
       },
       onResponseTiming: (timing) => {
         if (this.client === client) this.routeNotification(RESPONSE_TIMING_METHOD, timing);

@@ -1,3 +1,4 @@
+import { hasAuthorizationHeader } from '../../shared/customMcp.js';
 import {
   canonicalMcpFingerprint,
   type CodexHttpMcpServerConfig,
@@ -28,19 +29,17 @@ function headerEnvVar(id: string, headerName: string): string {
   return `CUSTOM_MCP_${encodeEnvSegment(id)}_HDR_${encodeEnvSegment(headerName)}`;
 }
 
-function hasAuthorizationHeader(headers: Record<string, string>): boolean {
-  return Object.keys(headers).some((k) => k.toLowerCase() === 'authorization');
-}
-
 export class CustomMcpProvider implements McpProvider {
   readonly name: string;
   readonly displayName: string;
+  readonly remoteCustomMcp = true;
   private readonly config: CustomMcpConfig;
   private readonly tokenReader: (id: string) => string | null;
   readonly supportsApps: boolean;
   private readonly appProxy?: (read: () => AppServerConfig, context: McpProviderContext) => McpServer;
 
-  constructor(config: CustomMcpConfig, tokenReader: (id: string) => string | null, appProxy?: CustomMcpProvider['appProxy']) {
+  constructor(config: CustomMcpConfig, tokenReader: (id: string) => string | null, appProxy?: CustomMcpProvider['appProxy'],
+    private readonly oauth?: AppServerConfig['oauth']) {
     this.config = config;
     this.name = config.id;
     this.displayName = config.name.trim();
@@ -50,7 +49,7 @@ export class CustomMcpProvider implements McpProvider {
   }
 
   appServerConfig(): AppServerConfig {
-    return { id: this.config.id, name: this.displayName, url: this.config.url, transport: this.config.transport, headers: this.buildHeaders() };
+    return { id: this.config.id, name: this.displayName, url: this.config.url, transport: this.config.transport, headers: this.buildHeaders(), ...(this.oauth && { oauth: this.oauth }) };
   }
 
   getConfigFingerprint(_context: McpProviderContext): string {
@@ -61,13 +60,14 @@ export class CustomMcpProvider implements McpProvider {
       transport: this.config.transport,
       headers: this.buildHeaders() ?? null,
       supportsApps: this.supportsApps,
+      ...(this.oauth?.read() && { oauth: true }),
     });
   }
 
   private buildHeaders(): Record<string, string> | undefined {
     const headers: Record<string, string> = { ...this.config.headers };
     const token = this.tokenReader(this.config.id);
-    if (token && !headers.Authorization && !headers.authorization) {
+    if (token && !hasAuthorizationHeader(headers)) {
       headers.Authorization = `Bearer ${token}`;
     }
     return Object.keys(headers).length > 0 ? headers : undefined;

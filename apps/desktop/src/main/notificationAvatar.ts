@@ -29,17 +29,27 @@ export async function notificationAvatar(value: string): Promise<NotifySender['a
   }
 }
 
+const AGENT_NET_AVATAR_JPEG_TARGET_LENGTH = 960;
+
 export async function encodeNotificationAvatar(
   bytes: Buffer,
   sharp: typeof import('sharp').default,
   signal?: AbortSignal,
 ): Promise<NotifySender['avatar']> {
-  for (const [size, quality] of [[72, 65], [56, 50], [40, 35]]) {
+  let fallback: NotifySender['avatar'];
+  for (const [size, quality] of [[72, 65], [72, 48], [56, 50], [56, 38], [48, 40], [40, 35]]) {
     if (signal?.aborted) return undefined;
     const jpeg = await sharp(bytes, { limitInputPixels: 16_777_216 })
-      .rotate().resize(size, size, { fit: 'cover' }).jpeg({ quality }).toBuffer();
+      .rotate()
+      .resize(size, size, { fit: 'cover' })
+      .flatten({ background: '#e5e5e5' })
+      .jpeg({ quality })
+      .toBuffer();
     const value = jpeg.toString('base64');
-    if (value.length <= NOTIFY_AVATAR_JPEG_MAX_LENGTH) return { kind: 'jpeg', value };
+    if (value.length <= AGENT_NET_AVATAR_JPEG_TARGET_LENGTH) return { kind: 'jpeg', value };
+    if (value.length <= NOTIFY_AVATAR_JPEG_MAX_LENGTH && (!fallback || value.length < fallback.value.length)) {
+      fallback = { kind: 'jpeg', value };
+    }
   }
-  return undefined;
+  return fallback;
 }

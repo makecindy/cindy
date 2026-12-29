@@ -4,11 +4,12 @@ import { isLiveBlackCatAvatar } from './botAvatarIdentity';
 import { companionPresenceKey, useIsCompanionVisibleInSidebar } from './companionSidebarVisibility';
 import { LiveCompanionAvatar } from './LiveCompanionAvatar';
 import { useRemoteBots } from './useRemoteBots';
-import { Settings2 } from 'lucide-react';
+import { MessagesSquare, Settings2 } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
+import { CountBadge } from '@/components/ui/badge';
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
 import {
   useRightSidebarHost,
@@ -30,7 +31,10 @@ import { BotGlanceButton } from './BotGlancePopover';
 import { preloadBotSettingsDrawer } from './botRoutePreload';
 import { useBotProfiles } from './botStore';
 import { useCompanionCloud } from './companionCloudStore';
+import { botTopicUnreadCount } from './botTopicUnread';
+import { useBotDmThreads } from './botDmThreadsContext';
 import { localCompanionAvatarActivity } from './teammateRosterStatus';
+import { PartnerTaskDoneVisit } from './PartnerTaskDoneVisit';
 
 export interface BotChatIdentity {
   id: string;
@@ -56,20 +60,32 @@ function useOpenBotSettings() {
 
 function BotSessionActions({
   bot,
+  toggleIndex,
   rightSidebarHost,
 }: {
   bot: BotChatIdentity;
+  toggleIndex?: () => void;
   rightSidebarHost?: RightSidebarHostBridge | null;
 }) {
   const { t } = useTranslation();
   const openSettings = useOpenBotSettings();
   const cloud = useCompanionCloud();
+  const profile = useBotProfiles().find((candidate) => candidate.id === bot.id);
+  const topicUnread = toggleIndex && !bot.deviceId && profile ? botTopicUnreadCount(profile) : 0;
+  const topicsLabel = t('bots.groupChat.server.thread.openIndex');
   const homeKnown =
     cloud.enabled &&
     cloud.actors.some((actor) => actor.externalId === bot.id && !!actor.homeDeviceId);
   return (
     <div className="ml-auto flex shrink-0 items-center gap-1 text-[hsl(var(--titlebar-icon))]">
-      {bot.canonicalChat && !bot.deviceId ? <BotAddToGroupMenu botId={bot.id} /> : null}
+      {toggleIndex && <ChromeIconButton tooltip={topicsLabel}
+        aria-label={topicUnread > 0 ? `${topicsLabel} · ${t('sidebar.teammateUnreadMessageCount', { count: topicUnread })}` : topicsLabel}
+        className="relative" style={WINDOW_NO_DRAG_STYLE} onClick={toggleIndex}>
+        <MessagesSquare size={15} aria-hidden />
+        <CountBadge count={topicUnread} tone="unread"
+          className="pointer-events-none absolute -top-1.5 left-[11px] h-3.5 min-w-3.5 px-[3px]" />
+      </ChromeIconButton>}
+      {bot.canonicalChat ? <BotAddToGroupMenu botId={bot.id} deviceId={bot.deviceId} name={bot.name} /> : null}
       {bot.sessionId ? (
         <BotGlanceButton bot={bot} cloudHome={homeKnown} rightSidebarHost={rightSidebarHost} />
       ) : null}
@@ -109,10 +125,12 @@ function useHeaderCompanionActivity(bot: BotChatIdentity): CompanionAvatarActivi
 export function BotSessionContentHeader({
   bot,
   showActions = true,
+  toggleIndex,
   rightSidebarHost,
 }: {
   bot: BotChatIdentity;
   showActions?: boolean;
+  toggleIndex?: () => void;
   rightSidebarHost?: RightSidebarHostBridge | null;
 }) {
   const { t } = useTranslation();
@@ -215,13 +233,14 @@ export function BotSessionContentHeader({
         )}
         <span className="min-w-0 truncate">{effectiveBot.name}</span>
       </button>
-      {showActions && <BotSessionActions bot={effectiveBot} rightSidebarHost={rightSidebarHost} />}
+      {showActions && <BotSessionActions bot={effectiveBot} toggleIndex={toggleIndex} rightSidebarHost={rightSidebarHost} />}
     </div>
   );
 }
 
 export function BotSessionContentHeaderRegistration(props: { bot: BotChatIdentity }) {
   const { bot } = props;
+  const toggleIndex = useBotDmThreads()?.toggleIndex;
   const rightSidebarHost = useRightSidebarHost();
   const actionsInContent = window.electronAPI?.platform === 'win32';
   useRegisterContentHeader(useMemo(
@@ -229,14 +248,16 @@ export function BotSessionContentHeaderRegistration(props: { bot: BotChatIdentit
       <BotSessionContentHeader
         bot={bot}
         showActions={!actionsInContent}
+        toggleIndex={toggleIndex}
         rightSidebarHost={rightSidebarHost}
       />
     ),
-    [bot, actionsInContent, rightSidebarHost],
+    [bot, actionsInContent, rightSidebarHost, toggleIndex],
   ));
-  return actionsInContent ? (
-    <BotChatContentActions>
-      <BotSessionActions bot={bot} rightSidebarHost={rightSidebarHost} />
-    </BotChatContentActions>
-  ) : null;
+  return <>
+    <PartnerTaskDoneVisit bot={bot} />
+    {actionsInContent && <BotChatContentActions>
+      <BotSessionActions bot={bot} toggleIndex={toggleIndex} rightSidebarHost={rightSidebarHost} />
+    </BotChatContentActions>}
+  </>;
 }

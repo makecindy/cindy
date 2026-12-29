@@ -9,12 +9,14 @@ import {
   type RefObject,
 } from 'react';
 import { ChevronRight } from 'lucide-react';
+import type { ModelSpeed } from '@cindy/maker-shared/agent-capabilities';
 import { orderEffortsForDisplay } from '@cindy/model-providers/effort-resolution';
 import { useTranslation } from 'react-i18next';
 
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover';
 
 import { EffortSlider } from '@/components/ui/effort-slider';
+import { TrackbarRow } from '@/components/ui/trackbar-row';
 import { SegmentedControl, type SegmentedOption } from '@/components/ui/segmented-control';
 import type { Effort } from '@/lib/userPreferences.types';
 import { cn } from '@/lib/utils';
@@ -30,12 +32,13 @@ import {
 } from './useEffortScrubGesture';
 
 type SpeedValue = boolean | 'ultrafast';
-type SpeedKey = 'standard' | 'fast' | 'ultrafast';
+type SpeedKey = ModelSpeed;
 type WriteResult = EffortWriteResult;
 
 export interface EffortQuickMenuSpeed {
   value: SpeedValue;
   ultrafast: boolean;
+  options?: readonly ModelSpeed[] | undefined;
   onChange: (value: SpeedValue) => WriteResult;
 }
 
@@ -109,7 +112,7 @@ export function EffortQuickMenu({
   };
 
   const speedOptions: SegmentedOption<SpeedKey>[] = (
-    speed?.ultrafast ? (['standard', 'fast', 'ultrafast'] as const) : (['standard', 'fast'] as const)
+    speed?.options ?? (speed?.ultrafast ? (['standard', 'fast', 'ultrafast'] as const) : (['standard', 'fast'] as const))
   ).map((key) => ({
     value: key,
     label: (
@@ -124,12 +127,12 @@ export function EffortQuickMenu({
     <div data-effort-quick-menu className={cn('flex max-w-full flex-col', className ?? 'w-[244px]')}>
       {showSlider && (
         <div>
-          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-12 leading-[1.333]">
-            <span className="text-[var(--text-tertiary)]">{t('newChat.modelSelector.effortLabel')}</span>
-            {labelEffort ? (
+          <TrackbarRow
+            label={<span className="text-[var(--text-tertiary)]">{t('newChat.modelSelector.effortLabel')}</span>}
+            value={labelEffort ? (
               <span
                 data-effort-quick-value={labelEffort}
-                className="ml-auto flex min-w-0 max-w-full items-center gap-1.5 font-medium text-[var(--text-primary)]"
+                className="flex min-w-0 items-center justify-end gap-1.5 font-medium text-[var(--text-primary)]"
               >
                 <span
                   aria-hidden
@@ -146,7 +149,7 @@ export function EffortQuickMenu({
             ) : unselectedLabel ? (
               <span
                 data-effort-quick-value="custom"
-                className="ml-auto flex min-w-0 max-w-full items-center gap-1.5 font-medium text-[var(--text-secondary)]"
+                className="flex min-w-0 items-center justify-end gap-1.5 font-medium text-[var(--text-secondary)]"
               >
                 <span
                   aria-hidden
@@ -155,26 +158,27 @@ export function EffortQuickMenu({
                 <span className="truncate">{unselectedLabel}</span>
               </span>
             ) : null}
-          </div>
-          <EffortSlider
-            className="mt-0.5 pb-3"
-            stops={orderedEfforts}
-            value={shownEffort}
-            recommended={recommended}
-            unselectedLabel={unselectedLabel}
-            canCommitCurrent={canCommitCurrent}
-            labelOf={labelOf}
-            showBubble={false}
-            endLabels="always"
-            externalDragPos={resolvedExternalDragPos}
-            onPreviewChange={setPreview}
-            onChange={(next) => {
-              const pending = { base: effort, next };
-              if (next !== shownEffort) setPendingEffort(pending);
-              settle(onEffortChange(next), pending, setPendingEffort);
-            }}
-            disabled={disabled}
-          />
+          >
+            <EffortSlider
+              className="mt-0.5 pb-3"
+              stops={orderedEfforts}
+              value={shownEffort}
+              recommended={recommended}
+              unselectedLabel={unselectedLabel}
+              canCommitCurrent={canCommitCurrent}
+              labelOf={labelOf}
+              showBubble={false}
+              endLabels="always"
+              externalDragPos={resolvedExternalDragPos}
+              onPreviewChange={setPreview}
+              onChange={(next) => {
+                const pending = { base: effort, next };
+                if (next !== shownEffort) setPendingEffort(pending);
+                settle(onEffortChange(next), pending, setPendingEffort);
+              }}
+              disabled={disabled}
+            />
+          </TrackbarRow>
           {resetAction && (
             <div className="mt-1 flex items-center justify-end">
               <button
@@ -244,10 +248,10 @@ export function EffortQuickMenu({
               className={cn(
                 'inline-flex shrink-0 items-center gap-0.5 rounded font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]',
                 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
-                !hint && 'ml-auto',
+                !hint && 'w-full shrink justify-between text-left',
               )}
             >
-              <span>{action.label}</span>
+              <span className="min-w-0">{action.label}</span>
               <ChevronRight size={12} aria-hidden className="shrink-0 opacity-70" />
             </button>
           )}

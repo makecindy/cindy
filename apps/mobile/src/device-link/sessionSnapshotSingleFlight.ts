@@ -39,7 +39,7 @@ const snapshotReferenceIds = new WeakMap<object, number>();
 let nextSnapshotReferenceId = 0;
 
 export function sessionPendingInteractionsSnapshotVariant(
-  snapshot: readonly unknown[],
+  snapshot: object,
 ): string {
   let id = snapshotReferenceIds.get(snapshot);
   if (id === undefined) {
@@ -136,7 +136,7 @@ export function runSessionMessagesSnapshotSingleFlight<T>(
 
 export function runSessionPendingInteractionsSnapshotSingleFlight<T>(
   scope: SessionSnapshotScope,
-  snapshot: readonly unknown[],
+  snapshot: object,
   read: () => Promise<T>,
 ): Promise<T> {
   return runSessionSnapshotSingleFlight(

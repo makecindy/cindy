@@ -7,6 +7,7 @@ import {
 import { managedSshTransport } from './managed-transport.js';
 
 type ProxyPref = SshHostAgentProxyPref | undefined | null;
+export type CodexDaemonRestart = { ok: true; deferred?: true } | { ok: false; reason: 'pkill_failed' };
 
 export function createOwnedProxy(ports: {
   pref(id: string): ProxyPref;
@@ -24,6 +25,7 @@ export function createOwnedProxy(ports: {
   const resumable = new Map<string, { host: RemoteHost; key: string }>();
   const pending = new Map<string, { host: RemoteHost; restart: boolean }>();
   const liveTurnStarted = new Error('SSH proxy change deferred for a live turn');
+  const restarts = new Map<string, { host: RemoteHost; run: Promise<CodexDaemonRestart> }>();
   function serialize<T>(id: string, work: () => Promise<T>) {
     const next = (queued.get(id) ?? Promise.resolve()).then(work);
     const done = next.then(() => {}, () => {});
@@ -31,8 +33,8 @@ export function createOwnedProxy(ports: {
     void done.then(() => { if (queued.get(id) === done) queued.delete(id); });
     return next;
   }
-  async function clearForward(id: string) {
-    resumable.delete(id);
+  async function clearForward(id: string, preserveResume = false) {
+    if (!preserveResume) resumable.delete(id);
     const tunnel = tunnels.get(id);
     tunnels.delete(id);
     states.delete(id);
@@ -43,7 +45,7 @@ export function createOwnedProxy(ports: {
   }
   async function suspend(id: string) {
     const tunnel = tunnels.get(id);
-    await clearForward(id);
+    await clearForward(id, true);
     if (tunnel) resumable.set(id, { host: tunnel.host, key: tunnel.key });
   }
   function pendingFor(host: RemoteHost) {
@@ -173,11 +175,26 @@ export function createOwnedProxy(ports: {
     if (entry?.host === host) pending.delete(host.id);
     return { markerChanged, daemonRestarted: needsRestart };
   }
+  function restartCodex(host: RemoteHost, check: () => void, signal?: AbortSignal): Promise<CodexDaemonRestart> {
+    const queuedRestart = restarts.get(host.id);
+    if (queuedRestart?.host === host) return queuedRestart.run;
+    const run = serialize(host.id, async (): Promise<CodexDaemonRestart> => {
+      if (restarts.get(host.id)?.run === run) restarts.delete(host.id);
+      pendingFor(host).restart = true;
+      if (ports.live(host.id)) return { ok: true, deferred: true };
+      const result = await reconcile(host, check, signal);
+      if ('deferredForLiveTurn' in result && result.deferredForLiveTurn) return { ok: true, deferred: true };
+      return result.daemonRestarted ? { ok: true } : { ok: false, reason: 'pkill_failed' };
+    });
+    restarts.set(host.id, { host, run });
+    return run;
+  }
   return {
     state: (id: string) => states.get(id) ?? null,
-    invalidate: (id: string) => serialize(id, async () => {
+    restartCodex,
+    invalidate: (id: string, reason?: 'failed' | 'disconnected') => serialize(id, async () => {
       pending.delete(id);
-      await clearForward(id);
+      await clearForward(id, reason === 'failed');
     }),
     suspend: (id: string) => serialize(id, () => suspend(id)),
     async retryDeferred(): Promise<void> {
@@ -188,8 +205,9 @@ export function createOwnedProxy(ports: {
       })));
     },
     async close() {
+      restarts.clear();
       await Promise.allSettled([...queued.values()]);
-      await Promise.allSettled([...tunnels.keys()].map(clearForward));
+      await Promise.allSettled([...tunnels.keys()].map(id => clearForward(id)));
       states.clear();
       resumable.clear();
       pending.clear();

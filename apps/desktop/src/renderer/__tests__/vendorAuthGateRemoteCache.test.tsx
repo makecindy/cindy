@@ -7,6 +7,11 @@ import type { ProviderView } from '@cindy/model-providers';
 const confirm = vi.fn(async () => true);
 const navigate = vi.fn();
 const revalidate = vi.fn();
+const directory = vi.hoisted(() => vi.fn());
+vi.mock('@/features/device-link/useDeviceLinkDeviceList', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/features/device-link/useDeviceLinkDeviceList')>()),
+  getCachedDeviceLinkDeviceList: directory,
+}));
 const cachedProviders = vi.fn<(deviceId: string) => unknown>(() => null);
 
 vi.mock('react-router-dom', () => ({ useNavigate: () => navigate }));
@@ -71,6 +76,7 @@ beforeEach(() => {
 
 afterEach(() => {
   realReadiness = false;
+  directory.mockReset();
   providersSnapshotTesting.reset();
   vi.unstubAllGlobals();
   invoke.mockClear();
@@ -82,6 +88,27 @@ afterEach(() => {
 });
 
 describe('useVendorAuthGate device-link 来源快照复用', () => {
+  it('probes the confirmed replacement for an existing local task without skipping the auth gate', async () => {
+    const cloudComputerRestoredModel = vi.fn(async () => ({ deviceId: 'restored' }));
+    vi.stubGlobal('electronAPI', { deviceLink: { invoke, cloudComputerRestoredModel } });
+    const peer = { deviceId: 'restored', online: true, controlEnabled: true, remoteControlEnabled: true };
+    directory.mockReturnValue({ authoritative: true, devices: [peer] });
+    const { result } = renderHook(() => useVendorAuthGate());
+    const options = { existingSessionRoute: true, checkRestoredModel: true, deviceId: 'retired' };
+    expect(await result.current.checkAndConfirm('codex', options)).toEqual({ proceed: true });
+    expect(cloudComputerRestoredModel).toHaveBeenCalledWith('retired');
+    expect(invoke.mock.calls.map(([id]) => id)).toEqual(['restored', 'restored']);
+    invoke.mockClear();
+    directory.mockReturnValue({ authoritative: true, devices: [{ ...peer, controlEnabled: false }] });
+    await result.current.checkAndConfirm('codex', options);
+    expect(invoke.mock.calls.map(([id]) => id)).toEqual(['retired', 'retired']);
+    directory.mockReturnValue({ authoritative: true, devices: [peer, { ...peer, deviceId: 'retired' }] });
+    await result.current.checkAndConfirm('codex', options);
+    await result.current.checkAndConfirm('codex', { deviceId: 'another' });
+    await result.current.checkAndConfirm('codex', { existingSessionRoute: true, deviceId: 'unassigned' });
+    expect(cloudComputerRestoredModel).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     ['cc', 'claude-code', 'self-a'],
     ['codex', 'codex', 'self-a'],

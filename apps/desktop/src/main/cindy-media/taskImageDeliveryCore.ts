@@ -18,6 +18,7 @@ import {
   isPathWithin,
   materializeTaskImageMarkdown,
 } from './taskImageMarkdown';
+import { resolveRealpathWithPercentFallback } from '../percentEncodedPathCore.js';
 
 export const TASK_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
 const MAX_IMAGE_BYTES = TASK_IMAGE_MAX_BYTES;
@@ -85,7 +86,16 @@ export async function readTaskImage(
     roots === null || roots.some((root) => isPathWithin(root, target));
   if (/^[\\/]{2}|^[\\/]\?\?[\\/]/.test(source))
     throw new Error('task-image: network or device path');
-  const real = await fs.realpath(source);
+  const resolved = await resolveRealpathWithPercentFallback(source, {
+    validateFallback: (candidate) => !/^[\\/]{2}|^[\\/]\?\?[\\/]/.test(candidate),
+    realpathFn: fs.realpath,
+  });
+  if (!resolved.ok) {
+    if (resolved.reason === 'invalid') throw new Error('task-image: network or device path');
+    throw resolved.error;
+  }
+  const effectiveSource = resolved.absPath;
+  const real = resolved.realPath;
   if (!withinRoots(real)) throw new Error('task-image: outside task');
   const handle = await fs.open(
     real,
@@ -95,7 +105,7 @@ export async function readTaskImage(
     const before = await handle.stat();
     if (!before.isFile() || before.size <= 0 || before.size > MAX_IMAGE_BYTES)
       throw new Error('task-image: invalid file');
-    const checked = await fs.realpath(source);
+    const checked = await fs.realpath(effectiveSource);
     const named = await fs.stat(checked);
     if (
       checked !== real ||

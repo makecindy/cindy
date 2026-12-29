@@ -28,6 +28,7 @@ import {
 } from '@/session/newSession';
 import type { DeviceProvidersPayload } from '@/device-link/deviceProvidersCache';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { beginSessionStart, cancelSessionStart } from '@/session/sessionStarting';
 import { getCurrentMobileOutboxRecords, holdDurableOutboxCreation, isDurableOutboxCreationHeld, mobileDurableOutbox, persistCancelledCreationDraft, suspendCreationDraftForCleanup } from './mobileDurableOutbox';
 import { canDiscardUncreatedSession, hasUncreatedHostSession, isDurableCreationDraft, isDurableOutboxSettled, isDurableOutboxUnsent, isInterruptedCreationDraft, isUnclaimedFailedCreation, isPendingHostDialogueCreation, needsHostCreation, type DurableOutboxRecord } from './durableOutbox';
 import { isMissingRemoteSessionRow } from './newSessionWorktree';
@@ -111,8 +112,10 @@ export interface NewSessionCreationParams {
     confirmUnauthenticated?: NewSessionCreationParams['confirmUnauthenticated'];
     revalidateDraftAfterAuth?: NewSessionCreationParams['revalidateDraftAfterAuth'];
     authGateHint?: string;
+    beforeSessionCreate?: NewSessionCreationParams['beforeSessionCreate'];
     onSessionCreated?: NewSessionCreationParams['onSessionCreated'];
   } | null | 'cancelled'>;
+  beforeSessionCreate?: (sessionId: string) => void | Promise<void>;
   onSessionCreated?: (sessionId: string) => void | Promise<void>;
 }
 
@@ -380,7 +383,10 @@ export function dismissNewSessionCreation(
   if (!task) return;
   task.attachmentAbort?.abort();
   task.params.attachmentEntry?.releaseEditor();
-  if (!opts.keepBackgroundDelivery) task.params.endBackgroundDelivery?.();
+  if (!opts.keepBackgroundDelivery) {
+    task.params.endBackgroundDelivery?.();
+    cancelSessionStart(sessionId, task.firstMessageClientId);
+  }
   tasks.delete(sessionId);
   if (opts.removeSyntheticRow) {
     remoteSessionStore.applySessionPatch(task.deviceId, sessionId, { status: 'deleted' });
@@ -623,27 +629,73 @@ export async function withNewSessionCreationRemoval<T>(
   if (localFailure && !release) throw new Error(i18n.t('session.new.worktreeCleanupPending'));
   const retire = async (preserveUnsent = false) => {
     if (!isCurrent()) return;
-    const group = getCurrentMobileOutboxRecords().filter(r => r.deviceId === deviceId && r.item.sessionId === sessionId);
-    const preserveFollowUps = preserveUnsent && group.some(r => r.creation && (isCommittedCreationInput(r) || r.enqueueStarted));
-    let hasRecovery = localFailure || !!savedDraft;
-    for (const record of group) {
-      if (!isMobileAuthOwnerCurrent(owner)) throw new Error('STALE_AUTH_OWNER');
-      if (!isCurrent()) return;
-      if (preserveFollowUps && !record.creation) continue;
-      hasRecovery = true;
-      if (preserveUnsent && isCommittedCreationInput(record)) {
-        await mobileDurableOutbox.update(record, { state: 'failed', error: undefined });
-        continue;
+    const releaseRetire = holdDurableOutboxCreation(sessionId);
+    try {
+      const readAfterConflict = (error: unknown, previous: DurableOutboxRecord) => {
+        if (!isMobileAuthOwnerCurrent(owner)) throw new Error('STALE_AUTH_OWNER');
+        if (!isCurrent()) return null;
+        if (!(error instanceof Error) || error.message !== 'OUTBOX_STALE_WRITE') throw error;
+        const current = getCurrentMobileOutboxRecords().find(r => r.deviceId === deviceId
+          && r.item.sessionId === sessionId && r.item.clientId === previous.item.clientId);
+        if (!current || current.historyConfirmed || current.cancelRequested) return null;
+        if (current === previous || current.accountId !== previous.accountId
+          || current.localSeq !== previous.localSeq || current.createdAt !== previous.createdAt
+          || !!current.creation !== !!previous.creation
+          || (isDurableCreationDraft(current) && !isDurableCreationDraft(previous))) throw error;
+        return current;
+      };
+      const group = getCurrentMobileOutboxRecords().filter(r => r.deviceId === deviceId && r.item.sessionId === sessionId);
+      let preserveFollowUps = preserveUnsent && group.some(r => r.creation && (isCommittedCreationInput(r) || r.enqueueStarted));
+      let hasRecovery = localFailure || !!savedDraft;
+      const retireRecord = async (initial: DurableOutboxRecord) => {
+        let current = initial;
+        for (;;) {
+          if (!isMobileAuthOwnerCurrent(owner)) throw new Error('STALE_AUTH_OWNER');
+          if (!isCurrent()) return;
+          const preserveCommitted = preserveUnsent && isCommittedCreationInput(current);
+          if (preserveUnsent && current.creation && current.enqueueStarted) {
+            preserveFollowUps = true;
+            return;
+          }
+          if (preserveCommitted) preserveFollowUps = true;
+          try {
+            if (preserveCommitted) {
+              await mobileDurableOutbox.update(current, { state: 'failed', error: undefined });
+            } else {
+              await mobileDurableOutbox.update(current, {
+                suspended: true, state: 'host-owned', cleanupOutcome: 'cancelled', cancelRequested: true, error: undefined,
+              });
+            }
+            return;
+          } catch (error) {
+            const next = readAfterConflict(error, current);
+            if (!next) return;
+            if (preserveUnsent && next.creation && (isCommittedCreationInput(next) || next.enqueueStarted)) {
+              preserveFollowUps = true;
+              current = next;
+              continue;
+            }
+            if (hasUncreatedHostSession(next) && !canDiscardUncreatedSession(next)) throw error;
+            if (hasUncreatedHostSession(current) && !hasUncreatedHostSession(next)) throw error;
+            if (isDurableOutboxUnsent(current) && !isDurableOutboxUnsent(next)) throw error;
+            current = next;
+          }
+        }
+      };
+      for (const record of group) {
+        if (!isMobileAuthOwnerCurrent(owner)) throw new Error('STALE_AUTH_OWNER');
+        if (!isCurrent()) return;
+        if (preserveFollowUps && !record.creation) continue;
+        hasRecovery = true;
+        await retireRecord(record);
       }
-      if (preserveUnsent && record.creation && record.enqueueStarted) continue;
-      await mobileDurableOutbox.update(record, {
-        suspended: true, state: 'host-owned', cleanupOutcome: 'cancelled', cancelRequested: true, error: undefined,
-      });
+      if (!isMobileAuthOwnerCurrent(owner)) throw new Error('STALE_AUTH_OWNER');
+      if (!hasRecovery || !isCurrent()) return;
+      dismissNewSessionCreation(sessionId, { removeSyntheticRow: true });
+      dismissRecoveredPrecreatedSession({ sessionId, deviceId });
+    } finally {
+      releaseRetire();
     }
-    if (!isMobileAuthOwnerCurrent(owner)) throw new Error('STALE_AUTH_OWNER');
-    if (!hasRecovery || !isCurrent()) return;
-    dismissNewSessionCreation(sessionId, { removeSyntheticRow: true });
-    dismissRecoveredPrecreatedSession({ sessionId, deviceId });
   };
   try {
     const unresolvedCreation = getCurrentMobileOutboxRecords().some(record => record.deviceId === deviceId
@@ -913,6 +965,7 @@ export function completeNewSessionDurableEdit(sessionId: string, deviceId: strin
 
 function failTask(task: InternalTask, status: 'create-failed' | 'enqueue-failed', error: string): void {
   task.params.endBackgroundDelivery?.();
+  cancelSessionStart(task.sessionId, task.firstMessageClientId);
   if (!tasks.has(task.sessionId)) return;
   if (!isTaskOwnerCurrent(task)) {
     cancelStaleOwnerTask(task);
@@ -1193,6 +1246,7 @@ function cancelStaleOwnerTask(task: InternalTask): void {
   if (tasks.get(task.sessionId) !== task) return;
   task.attachmentAbort?.abort();
   task.params.attachmentEntry?.releaseEditor();
+  cancelSessionStart(task.sessionId, task.firstMessageClientId);
   tasks.delete(task.sessionId);
   const session = remoteSessionStore.getSessions().find(
     (item) => item.id === task.sessionId && item.pendingLocalCreation === true,
@@ -1327,6 +1381,9 @@ async function runPipelineSteps(task: InternalTask, timer: NewSessionCreationTim
         if (routed.authGateHint !== undefined) {
           params.authGateHint = routed.authGateHint;
         }
+        if (routed.beforeSessionCreate) {
+          params.beforeSessionCreate = routed.beforeSessionCreate;
+        }
         if (routed.onSessionCreated) {
           params.onSessionCreated = routed.onSessionCreated;
         }
@@ -1365,7 +1422,16 @@ async function runPipelineSteps(task: InternalTask, timer: NewSessionCreationTim
       : await resolveNewSessionSkillDraft(finalDraft, params.deviceId, maker);
     timer.lap('skill');
     assertTaskOwnerCurrent(task);
+    if (params.beforeSessionCreate) {
+      try {
+        await params.beforeSessionCreate(sessionId);
+      } catch {
+      }
+      assertTaskOwnerCurrent(task);
+      if (tasks.get(sessionId) !== task) return;
+    }
     const epochBeforeCreate = params.transport.getConnectionEpoch?.(params.deviceId);
+    beginSessionStart(sessionId, task.firstMessageClientId);
     const createOutcome = await createSessionIdempotent(task, creationDraft);
     const epochAfterCreate = params.transport.getConnectionEpoch?.(params.deviceId);
     task.modelRouteResolved = true;

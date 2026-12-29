@@ -15,7 +15,7 @@ import { buildDraftWorkerInitialTask } from './draftWorkerHandoff';
 import type { NewTaskTeamDraft } from './newTaskTeamDraft';
 import { createOrcaEnableRequest, requestCreateOrcaMember } from './orcaMemberCreation';
 import { orcaTeamEnableRuns } from './orcaTeamEnableRun';
-import { BUILTIN_WORKER_ROLES } from './workerTemplates';
+import { planWorkerTeamNames } from './workerLabel';
 
 const log = createLogger('startNewTaskTeam');
 
@@ -58,17 +58,18 @@ export async function startNewTaskTeam(
     if (!isDataOwnerGenerationCurrent(owner)) return;
     void dispatchDeferredUiAssignment(leadSessionId, assignment, { appended: true, waitForLeadHistory }).catch(onAssignmentFailure);
   };
+  const planned = team.members.map(({ id, form }) => ({
+    workerId: id, role: form.role, bot: team.canvas?.members[id]?.avatar,
+  }));
+  const { names } = planWorkerTeamNames(planned, [], [], i18n.t);
   const run = orcaTeamEnableRuns.start({
+    translate: i18n.t,
     leadSessionId,
     leadDeviceId: deviceId,
-    members: team.members.map(member => ({
+    members: team.members.map((member, index) => ({
       ...member,
-      displayName: team.canvas?.members[member.id]?.name
-        ?? ('displayName' in member && typeof member.displayName === 'string'
-          ? member.displayName
-          : BUILTIN_WORKER_ROLES.includes(member.form.role)
-            ? i18n.t(`orca.createWorker.templates.${member.form.role}.name`)
-            : member.form.role),
+      displayName: names[index],
+      botName: planned[index].bot?.name,
       modelLabel: team.canvas?.members[member.id]?.model,
       pluginEngineName: team.canvas?.members[member.id]?.engineName,
     })),

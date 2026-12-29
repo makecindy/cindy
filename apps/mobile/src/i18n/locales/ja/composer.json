@@ -15,6 +15,10 @@
     "removeFailed": "失敗した添付ファイル {{name}} を削除",
     "cancelUpload": "{{name}} のアップロードをキャンセル",
     "uploadFailed": "{{name}} · アップロード失敗",
+    "preparing": "準備中…",
+    "uploadingPercent": "アップロード中 {{percent}}%",
+    "uploadPercent": "{{percent}}%",
+    "processing": "処理中…",
     "collapsedBadge": "添付ファイル {{count}} 件、タップして展開",
     "imageNotAnnotatable": "この画像は注釈や転送に対応していません。",
     "downloadOriginalFailed": "元の画像をダウンロードできませんでした。しばらくしてからもう一度お試しください（HTTP {{status}}）。",
@@ -44,6 +48,9 @@
   },
   "upload": {
     "shareReceiveFailed": "共有内容の受信を完了できませんでした。この画面を開き直して再試行してください。",
+    "shareReceiveBusy": "共有内容は一時的に使用中です。少し待ってから、この画面を開き直して再試行してください。",
+    "shareReceiveDataLost": "共有内容が破損しているか、見つかりません。共有元のアプリからもう一度共有してください。",
+    "shareReceiveSystemCancelled": "システムが共有内容の受信をキャンセルしました。この画面を開き直して再試行してください。",
     "emptyFile": "このファイルは空のため、添付ファイルとして送信できません。",
     "fileTooLarge": "ファイルが {{limit}} を超えているため、コンピューターと直接接続しているときのみ送信できますが、現在は直接接続できません。コンピューターの Cindy を最新版に更新し、このアプリを前面に表示したまま再試行してください。",
     "cancelled": "添付ファイルのアップロードをキャンセルしました。",
@@ -71,7 +78,8 @@
     "simulatorNoCamera": "シミュレーターにはカメラがありません。「写真と動画」を使ってライブラリから選択してください。",
     "cameraPermission": "カメラのアクセスがオフです。システム設定で {{appName}} にカメラの使用を許可してください。",
     "photoPermission": "写真のアクセスがオフです。システム設定で {{appName}} に写真へのアクセスを許可してください。",
-    "noFileRead": "アップロードできるファイルを読み取れませんでした。"
+    "noFileRead": "アップロードできるファイルを読み取れませんでした。",
+    "copyFailed": "添付ファイルをコピーできませんでした。ファイルを選び直して再試行してください。"
   },
   "voice": {
     "cancelled": "音声入力をキャンセルしました。",
@@ -125,15 +133,18 @@
     "retry": "一部を読み込めませんでした。タップして再試行。",
     "noMatches": "一致する送信先がありません",
     "clearSearch": "検索をクリア",
-    "loadingDevices": "コンピューターを読み込み中…"
+    "loadingDevices": "コンピューターを読み込み中…",
+    "openFailedTitle": "共有内容を受け取れませんでした",
+    "openFailedMessage": "元のアプリからもう一度共有してください。"
   },
   "holdToTalk": {
     "releaseToSend": "指を離して送信",
     "releaseToCancel": "指を離してキャンセル",
     "releaseToEdit": "指を離して編集",
-    "secondsLeft": "残り {{seconds}} 秒",
     "tapToSend": "話し終えたら「送信」をタップ",
-    "tapLimitReached": "{{seconds}} 秒に達しました。「送信」をタップ",
+    "minimize": "折りたたむ",
+    "expand": "展開",
+    "listeningInComposer": "聞き取り中…",
     "cancel": "キャンセル",
     "edit": "編集",
     "send": "送信",
@@ -141,7 +152,6 @@
     "preparing": "音声認識を準備しています…",
     "accessibilityAction": "長押しで話す",
     "notice": {
-      "notHeard": "聞き取れませんでした。もう一度どうぞ",
       "micDenied": "先にマイクへのアクセスを許可してください",
       "unsupported": "この端末ではオンデバイス音声認識を使えません",
       "failed": "聞き取りを開始できませんでした。もう一度長押ししてください"

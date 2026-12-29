@@ -43,8 +43,12 @@
     "deny": "tolak",
     "denyAccessibility": "Tolak permintaan izin",
     "alwaysAllow": "Selalu izinkan untuk tugas ini",
+    "sessionAllowScope": "Cakupan “Selalu izinkan”: {{scope}}",
+    "sessionAllowScopeSeparator": ", ",
     "alwaysAllowAccessibility": "Selalu izinkan permintaan izin untuk tugas ini",
     "alwaysAllowConfirm": "Konfirmasi izinkan untuk tugas ini",
+    "alwaysAllowForgePlugin": "Selalu izinkan",
+    "alwaysAllowForgePluginAccessibility": "Selalu izinkan pemasangan dan pembaruan plugin pengembangan lokal ini",
     "allowOnce": "Izinkan sekali",
     "allowOnceAccessibility": "Izinkan permintaan izin sekali",
     "allowOnceConfirm": "Konfirmasi izinkan sekali",
@@ -168,7 +172,23 @@
     "jumpToSourceContext": "Lompat ke pertanyaan asli",
     "followedUpBelow": "Ditindaklanjuti di bawah",
     "followUpSending": "Mengirim tindak lanjut…",
-    "addFollowUp": "Tambahkan tindak lanjut"
+    "addFollowUp": "Tambahkan tindak lanjut",
+    "restoredTitle": "Pertanyaan sebelum mulai ulang · {{count}}",
+    "restoredAskedAt": "Ditanyakan {{time}}",
+    "restoredStale": "Pertanyaan ini sudah ditangani atau tidak tersedia lagi",
+    "restoredVerifyFailed": "Pertanyaan ini belum bisa diperiksa. Coba lagi.",
+    "restoredSendFailed": "Jawaban belum terkirim. Coba lagi.",
+    "restoredSendUnconfirmed": "Belum ada konfirmasi. Kamu bisa mencoba lagi.",
+    "restoredExpand": "Tampilkan pertanyaan sebelum mulai ulang",
+    "restoredCollapse": "Sembunyikan pertanyaan sebelum mulai ulang",
+    "restoredDismiss": "Jangan ingatkan lagi",
+    "restoredDismissHint": "Tidak ada pesan yang dikirim ke tugas; kartu tetap ada di riwayat obrolan",
+    "restoredFollowUpDisclaimer": "Pertanyaan sebelum mulai ulang. Tugas akan memeriksa apakah jawabanmu masih berlaku.",
+    "restoredPage": "{{index}}/{{total}}",
+    "restoredPrevious": "Sebelumnya",
+    "restoredNext": "Berikutnya",
+    "restoredLoadFailed": "Pertanyaan ini belum bisa dimuat",
+    "restoredRetry": "Coba lagi"
   },
   "kinds": {
     "permission": {
@@ -210,6 +230,10 @@
     "input_handoff": {
       "title": "Perlu serah terima input",
       "label": "Serah terima input"
+    },
+    "plugin_publish_confirm": {
+      "title": "Pilih visibilitas",
+      "label": "Publikasikan"
     }
   },
   "rewind": {
@@ -475,11 +499,19 @@
       "submitting": "Mengirim"
     },
     "permission": {
+      "fileCount": "File: {{total}}",
+      "fileAdd": "Tambah",
+      "fileUpdate": "Ubah",
+      "fileDelete": "Hapus",
+      "hiddenFiles": "File yang tidak tercantum: {{hidden}}",
+      "hiddenCharacters": "Karakter yang tidak ditampilkan: {{hidden}}",
       "titleStdin": "Izinkan input ke terminal ini?",
       "titleMcpUrl": "Selesaikan permintaan dari {{server}}",
       "highRiskTitle": "Izin berisiko tinggi perlu konfirmasi kedua",
       "highRiskDetail": "Periksa isi perintahnya, lalu ketuk konfirmasi lagi untuk mengizinkan; tolak jika ragu.",
       "sessionAllowTitle": "Bisa izinkan sekali, atau selalu izinkan untuk tugas ini",
+      "scopeEditFolder": "mengubah file di “{{path}}”",
+      "scopeAccessFolder": "mengakses file di “{{path}}” (perubahan mengikuti izin saat ini)",
       "allowTitle": "Setelah diizinkan, komputer akan melanjutkan",
       "tool": "Alat: {{tool}}",
       "title": "Izinkan {{tool}}?",
@@ -565,5 +597,41 @@
     "attribution": "Atribusi: {{name}}",
     "environment": "Lingkungan runtime disertakan",
     "identitySettings": "Atribusi dan akun"
+  },
+  "pluginPublish": {
+    "confirmTitle": "Publikasikan {{name}}",
+    "cancel": "Batal",
+    "confirm": "Publikasikan",
+    "denied": {
+      "title": "Plugin ini tidak dapat dipublikasikan",
+      "forbidden": "Publikasi oleh anggota dinonaktifkan untuk organisasi kamu, atau kamu tidak memiliki izin untuk memublikasikan. Hubungi admin.",
+      "archived": "Plugin ini diarsipkan dan tidak dapat menerima versi baru.",
+      "commonManaged": "Plugin ini dikelola oleh admin kamu dan tidak dapat dipublikasikan atau diubah di sini.",
+      "repositoryManaged": "Plugin ini dipublikasikan dari repositori kodenya. Publikasikan versi baru di sana."
+    },
+    "all": "Semua anggota",
+    "specified": "Departemen dan anggota tertentu",
+    "keepCurrent": "Pertahankan visibilitas saat ini",
+    "blockedLocked": "Kamu tidak dapat mengubah visibilitas Plugin ini, atau visibilitasnya tidak dapat dibaca saat ini. Batalkan dan terbitkan tanpa mengatur visibilitas, atau minta pembuat Plugin untuk mengubahnya.",
+    "blockedLegacyRoles": "Visibilitas Plugin ini saat ini mencakup kondisi peran lama dan tidak dapat diubah saat penerbitan. Batalkan dan terbitkan tanpa mengatur visibilitas, lalu ubah di detail Plugin.",
+    "notFound": "Tidak ditemukan",
+    "ambiguous": "Beberapa orang memiliki nama ini. Pilih di pemilih.",
+    "roleLabels": {
+      "owner": "Pemilik",
+      "admin": "Admin",
+      "finance": "Keuangan",
+      "department_manager": "Admin departemen",
+      "member": "Anggota"
+    },
+    "tooMany": "{{kind}}: maksimal {{max}}, {{count}} dipilih. Hapus beberapa terlebih dahulu.",
+    "search": "Cari departemen, nama anggota, atau email",
+    "remove": "Hapus {{name}}",
+    "addEmail": "Tambahkan melalui email {{email}}",
+    "loadMore": "Muat lebih banyak",
+    "selected": "{{count}} dipilih",
+    "retry": "Coba lagi",
+    "members": "Anggota",
+    "departments": "Departemen",
+    "loadFailed": "Gagal memuat"
   }
 }

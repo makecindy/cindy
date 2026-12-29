@@ -9,6 +9,7 @@ import { createHostScheduler } from '../src/agent/scheduler.ts';
 import { hostSchedulerWorkingDirectoryPorts } from '../src/agent/working-directory.ts';
 import { createHostScheduleAgentStarter } from '../src/agent/scheduler-agent-starter.ts';
 import { hostedAttachmentPreservation } from '../../desktop/src/main/maker-host/attachmentPreservation.ts';
+import { createHostTaskAgentLocation } from '../src/agent/agent-location.ts';
 import { createHostScheduleAgentLocation } from '../src/agent/scheduler-agent-location.ts';
 import { createRemoteAgentHost } from '../../desktop/src/main/remote-agent/host/runHost.ts';
 import { resolveSharedProviderId } from '../../desktop/src/main/remote-agent/host/providerAccess.ts';
@@ -147,8 +148,9 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   assert.equal((await secondHost.getScheduleStorage().listRuns(sharedPeriodic.id, 10)).length, 1);
   await secondHost.resetScheduler();
   secondHost = null;
-  const desktopOnly = await host.getScheduleStorage().insert({ ...schedule,
-    id: 'desktop-only-once', recurring: false, manual: false, intervalMs: 150, nextFireAt: Date.now() - 1_000,
+  const unsupportedOnce = await host.getScheduleStorage().insert({ ...schedule,
+    id: 'unsupported-once', recurring: false, manual: false, intervalMs: 150, status: 'paused', nextFireAt: undefined,
+    persistentSession: true, model: 'fixture-model', modelAgentKind: 'acp', providerId: 'acp-plugin:fixture:engine',
   });
   console.log('PASS shared scheduler: real script process, capability denial, SQLite run history, stop and restart without replay');
   await host.resetScheduler();
@@ -158,6 +160,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   let nativeCompletionBarrier;
   const bootstrapped = [];
   const nativeStarts = [];
+  const turns = [];
+  const groupMessages = [];
   const fixtureAgent = agentKind => ({
     capabilities: Object.fromEntries(['switchModel', 'effort', 'setPermissionModeMidSession', 'rewind', 'memory']
       .map(key => [key, (key === 'switchModel' || (key === 'effort' && agentKind === 'codex')) ? { supported: true } : { supported: false, reason: 'not-implemented' }]).concat([['permissionModes', []]])),
@@ -167,10 +171,15 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       const pending = [];
       let wake = null;
       let closed = false;
+      let { model } = opts;
       return {
-        id: 'fixture-native-' + opts.sessionId, agentKind, model: opts.model,
+        id: 'fixture-native-' + opts.sessionId, agentKind, get model() { return model; },
+        async setModel(next) { model = next; },
+        async setEffort() {},
+        async setFastMode() {},
         async send(prompt) {
           sent.push(prompt);
+          turns.push({ sessionId: opts.sessionId, agentKind, model, text: typeof prompt === 'string' ? prompt : JSON.stringify(prompt) });
           pending.push(true);
           wake?.resolve();
         },
@@ -196,10 +205,12 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         async close() { closed = true; close.resolve(); },
         async abort() { closed = true; close.resolve(); },
         setInteractionResolver() {},
-        getUsageSnapshot: () => undefined,
+        getUsageSnapshot: () => ({ contextTokens: 1000, contextWindow: 200_000 }),
+        ...(agentKind === 'pi' ? { previewModelSwitch: async () => ({ action: 'hot', windowVerified: false }) } : {}),
       };
     },
     async dispose() {},
+    requiresCodexThreadHostTransfer: () => false,
   });
   const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
   const remoteStarts = [];
@@ -253,6 +264,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     },
   }];
   scheduledAgentHost = createRemoteAgentHost({
+    checkHostedReserve: async () => 'ok',
     runtimeSelectionDeviceId: () => remotePeer,
     bindOwnerProviderRoute: bindHostedSessionProvider,
     runsRoot: path.join(profile, 'remote-agent-host'),
@@ -276,6 +288,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       let fastMode = !executorRejectsFast && (input.options.fastMode ?? false);
       return {
         ...handle,
+        id: input.options.resumeSessionId ?? handle.id,
         get model() { return model; },
         get appliedHostedStartupSelection() {
           return runtimeCase === 'native tier unconfirmed' ? undefined : { model, effort: effort ?? null, fastMode };
@@ -323,8 +336,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         const providers = catalogOverlap?.snapshot ?? executorProviders();
         if (catalogOverlap) {
           assert.equal(options?.noResultCache, true);
-          catalogOverlap.reads++;
-          await catalogOverlap.release.promise;
+          const { release } = catalogOverlap;
+          if (++catalogOverlap.reads > 1) await release.promise;
         }
         return { ok: true, result: { providers } };
       }
@@ -383,7 +396,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   queue = createInputQueue({
     applyPendingAgentSwitch: (id, options) => selectionTasks.has(id) ? runtimeQueueHooks.applyPendingAgentSwitch(id, options) : undefined,
     readDispatchRoute: session => selectionTasks.has(session.id) ? runtimeQueueHooks.readDispatchRoute(session) : undefined,
-    supportsScheduledDeviceAgent: true, getMaker: () => maker, getOwner: getCurrentDbClientSnapshot,
+    supportsDeviceAgent: true, getMaker: () => maker, getOwner: getCurrentDbClientSnapshot,
     usage: usageRecording,
     resumeInterruptedScheduleRun: (id, enqueue) => hostScheduler.resumeInterruptedScheduleRun(id, enqueue),
     getPersistedClientIds: getPersistedInputClientIds,
@@ -449,7 +462,11 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     log: logger,
   });
   const runtimeSelection = createHostRuntimeSelection({
-    agentLocation,
+    agentLocation: createHostTaskAgentLocation(agentLocation, {
+      captureAccess: () => assert.fail('no shared provider here'),
+      prepareAccess: async () => assert.fail('no shared provider here'),
+      readRuntimeCatalog: async () => assert.fail('no shared provider here'),
+    }),
     getMaker: () => maker, getMakerIfReady: () => maker, publish: event => hub.publish(event),
     createDbMessage: createMessage, userDataDir: profile, inputQueue: { ...queue, contextRecoveryRollover: () => windowProtection },
     pendingHandoff,
@@ -458,11 +475,14 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     readStoredSessionContextWindowBudget: async () => null,
     contextWindowBudgetChangesEffectiveWindow: () => false,
     codexProxyAuthInjectionState: () => null,
+    readProviderGroupBinding: () => null, readProviderGroup: () => null,
     log: logger,
   });
   hostScheduler = createHostScheduler({
     agentLocation,
     prepareBoundTaskForSend: (...args) => runtimeSelection.prepareBoundScheduleForSend(...args),
+    boundModel: () => runtimeSelection,
+    notifications: () => ({ feishu: () => null, async publishWecom(markdown) { groupMessages.push(markdown.split('\n')[0]); } }),
     readyWaitMs: 50,
     getManagedWorktreeReadinessForSession: async (_id, dir) =>
       fs.stat(dir).then((stat) => (stat.isDirectory() ? 'ready' : 'retry'), () => 'retry'),
@@ -525,6 +545,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       return hold ?? queue?.profileHoldReason() ?? null;
     }, listProviders: async () => { providerReads++; return providers; }, agents: () => ['claude-code', 'codex', 'pi'],
     quietArchive: {
+      getLiveSession: id => maker?.getSession(id),
       lastUserActionAt: id => queue.schedulerQueue().getLastUserActionAt(id),
       isBusy: id => queue.schedulerQueue().isSessionBusy(id),
       hasPendingInput: id => queue.schedulerQueue().hasPendingInput(id),
@@ -556,7 +577,30 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     onUndispatchedUserTurn: queue.cancelUndispatchedHostTurn,
   };
   await hostScheduler.start(startup);
-  const invoke = (method, ...args) => hostScheduler.operations['maker:schedule:' + method](...args);
+  const waitForRunSettled = (runId) => {
+    const scheduler = hostScheduler.mcp.getScheduler();
+    if (!scheduler) return Promise.resolve();
+    const isInflight = () => scheduler.getRuntimeSnapshot().inFlightRuns.some(run => run.runId === runId);
+    if (!isInflight()) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        scheduler.off('runtime-state', onState);
+        reject(new Error(`scheduled run ${runId} did not settle`));
+      }, 30_000);
+      const onState = () => {
+        if (isInflight()) return;
+        clearTimeout(timeout);
+        scheduler.off('runtime-state', onState);
+        resolve();
+      };
+      scheduler.on('runtime-state', onState);
+    });
+  };
+  const invoke = async (method, ...args) => {
+    const result = await hostScheduler.operations['maker:schedule:' + method](...args);
+    if (method === 'run-now' && result?.runId) await waitForRunSettled(result.runId);
+    return result;
+  };
   const input = {
     name: 'Headless Agent timer', prompt: 'fixture prompt', kind: 'cron',
     cronExpr: '0 9 * * *', timezone: 'UTC', recurring: false, manual: true, intervalMs: 150,
@@ -564,12 +608,31 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     useWorktree: false, notify: { desktop: false, feishu: false },
   };
   const hostBroker = createHostSchedulerScriptBroker({ plugins: () => null,
-    listProviders: async () => providers, restoreArchivedSessionForSend: async () => {} });
-  const advertised = await hostBroker.call({ method: 'host.capabilities', params: {} },
-    new Set(['sessions.dispatch', 'settings.read', 'usage.read']), { schedule: input });
-  for (const method of ['sessions.dispatch', 'settings.list_provider_share_members', 'usage.get_subscription_usage']) {
-    assert.equal(advertised.methods.find(entry => entry.method === method)?.available, false);
+    listProviders: async () => providers, restoreArchivedSessionForSend: async () => {},
+    usage: { deviceLink: () => null, held: () => false, holdGeneration: () => 0, selfDeviceId: () => null } });
+  const availability = async granted => {
+    const advertised = await hostBroker.call({ method: 'host.capabilities', params: {} },
+      new Set(granted), { schedule: input });
+    return new Map(advertised.methods.map(entry => [entry.method, entry.available]));
+  };
+  const withUsage = await availability(['sessions.dispatch', 'settings.read', 'usage.read']);
+  assert.equal(withUsage.get('usage.get_subscription_usage'), true);
+  for (const method of ['sessions.dispatch', 'settings.list_provider_share_members',
+    'usage.get_provider_usage_history', 'usage.get_provider_group']) {
+    assert.equal(withUsage.get(method), false, method);
   }
+  const withoutUsage = await availability(['sessions.dispatch', 'settings.read']);
+  for (const method of ['usage.get_subscription_usage', 'usage.get_provider_usage_history', 'usage.get_provider_group']) {
+    assert.equal(withoutUsage.get(method), false, method);
+  }
+  await assert.rejects(
+    hostBroker.call({ method: 'usage.get_provider_usage_history', params: { providerId: 'p' } },
+      new Set(['usage.read']), { schedule: input }),
+    error => error.code === 'UNSUPPORTED_CAPABILITY');
+  await assert.rejects(
+    hostBroker.call({ method: 'usage.get_subscription_usage', params: {} },
+      new Set(['settings.read']), { schedule: input }),
+    error => error.code === 'CAPABILITY_DENIED');
   const hookFile = path.join(profile, 'schedule-hook.mjs');
   await fs.writeFile(hookFile, `console.log(JSON.stringify({ hostToken: process.env.CINDY_HOST_OWNER_TOKEN ?? null,
     keyring: process.env.GNOME_KEYRING_CONTROL ?? null, path: process.env.PATH ? 'present' : 'missing',
@@ -766,14 +829,362 @@ setInterval(() => {}, 1000);
   } finally {
     providers[0].models['claude-code'] = originalModels;
   }
-  const scheduleCountBeforeUnsupportedOverride = (await invoke('list')).length;
-  for (const binding of [{ targetSessionId: boundTargetSessionId }, { persistentSession: true }]) {
-    await assert.rejects(invoke('create', { ...input, name: 'Unsupported bound model override',
-      ...binding, model: 'fixture-model', modelAgentKind: 'pi',
-    }), /SCHEDULE_UNSUPPORTED:bound-model-selection/);
+  const boundTask = async (id, agentKind = 'claude-code') => {
+    await storage.create({ id, title: id, agentKind, model: 'fixture-model', providerId: 'fixture-source', workDir: profile });
+    selectionTasks.add(id);
+    const own = { kind: agentKind === 'claude-code' ? 'cc' : agentKind, model: 'fixture-model', providerId: 'fixture-source', baseline: null };
+    const route = () => opened.db.prepare(`SELECT agent_kind AS kind, model, provider_id AS providerId,
+      scheduled_model_baseline AS baseline FROM sessions WHERE id = ?`).get(id);
+    const turnsOf = text => turns.filter(turn => turn.sessionId === id && turn.text.includes(text))
+      .map(turn => [turn.agentKind, turn.model]);
+    const settled = async (plan, runs = 1) => {
+      let list;
+      for (let remaining = 100; remaining > 0; remaining--) {
+        list = await invoke('list-runs', plan.id, 10);
+        if (list.length >= runs && list.every(run => run.status === 'success' || run.status === 'failed')) return list;
+        await delay(100);
+      }
+      return assert.fail(`${id}: ${JSON.stringify(list)}`);
+    };
+    const say = async text => {
+      await queue.enqueue(id, { clientId: `${id}-${text}`, text }, undefined, {});
+      for (let remaining = 100; remaining > 0 && (!turnsOf(text).length || queue.isTurnRunning(id)); remaining--) await delay(50);
+      assert.ok(!queue.projection(id).error, JSON.stringify(queue.projection(id)));
+      return turnsOf(text);
+    };
+    const plan = fields => invoke('create', { ...input, name: id, prompt: `automation ${id}`, targetSessionId: id,
+      manual: false, recurring: false, intervalMs: 150, modelAgentDeviceId: '', ...fields });
+    return { id, own, route, turnsOf, settled, say, plan };
+  };
+  const chosen = kind => ({ modelAgentKind: kind, model: 'chosen-model', providerId: 'chosen-source' });
+  for (const [own, other] of [['claude-code', 'claude-code'], ['claude-code', 'codex'], ['pi', 'claude-code'], ['codex', 'pi']]) {
+    const task = await boundTask(`own-model-${own}-${other}`, own);
+    const plan = await task.plan(chosen(other));
+    const [run, ...extra] = await task.settled(plan);
+    assert.equal(run.status, 'success', JSON.stringify(run));
+    assert.deepEqual([extra, run.sessionId, task.turnsOf('automation')], [[], task.id, [[other, 'chosen-model']]]);
+    const during = task.route();
+    assert.deepEqual([during.model, during.providerId], ['chosen-model', 'chosen-source']);
+    const { agentKind, model, providerId } = JSON.parse(during.baseline);
+    assert.deepEqual([agentKind, model, providerId], [own, 'fixture-model', 'fixture-source']);
+    await maker.closeSession(task.id);
+    assert.deepEqual(await task.say('own reply'), [[own, 'fixture-model']], `${own} to ${other}: the next message returns to the saved model`);
+    assert.deepEqual(task.route(), task.own);
+    assert.equal(task.turnsOf('automation').length, 1, 'one automation turn');
+    await invoke('delete', plan.id);
   }
-  assert.equal((await invoke('list')).length, scheduleCountBeforeUnsupportedOverride,
-    'an unsupported bound model override must fail before a schedule is stored');
+  {
+    const task = await boundTask('own-model-busy');
+    nativeCompletionBarrier = { sessionId: task.id, resume: Promise.withResolvers() };
+    await queue.enqueue(task.id, { clientId: 'own-model-busy-turn', text: 'long reply' }, undefined, {});
+    for (let remaining = 200; remaining > 0 && !task.turnsOf('long reply').length; remaining--) await delay(50);
+    assert.deepEqual([task.turnsOf('long reply').length, queue.isTurnRunning(task.id), !!maker.getSession(task.id)?.isTurnRunning()], [1, true, false],
+      'the reply was handed to an Agent that has not reported it yet');
+    const plan = await task.plan(chosen('codex'));
+    for (let remaining = 200; remaining > 0 && !queue.projection(task.id).pendingQueue.length && task.route().model === 'fixture-model'; remaining--) await delay(50);
+    assert.deepEqual([queue.projection(task.id).pendingQueue.length, task.turnsOf('automation'), task.route()], [1, [], task.own], 'a running reply keeps its model');
+    nativeCompletionBarrier.resume.resolve();
+    nativeCompletionBarrier = undefined;
+    const [run, ...extra] = await task.settled(plan);
+    assert.equal(run.status, 'success', JSON.stringify(run));
+    assert.deepEqual([extra, task.turnsOf('long reply'), task.turnsOf('automation')],
+      [[], [['claude-code', 'fixture-model']], [['codex', 'chosen-model']]]);
+    const follow = await task.plan({ modelAgentDeviceId: undefined, prompt: 'follows the task' });
+    await task.settled(follow);
+    assert.deepEqual(task.turnsOf('follows the task'), [['claude-code', 'fixture-model']], 'the next automation without a model uses the own model');
+    await invoke('delete', follow.id);
+    assert.deepEqual(await task.say('own reply'), [['claude-code', 'fixture-model']]);
+    assert.deepEqual(task.route(), task.own);
+    await invoke('delete', plan.id);
+  }
+  {
+    const task = await boundTask('own-model-running');
+    nativeCompletionBarrier = { sessionId: task.id, resume: Promise.withResolvers() };
+    const plan = await task.plan(chosen('codex'));
+    for (let remaining = 200; remaining > 0 && !task.turnsOf('automation').length; remaining--) await delay(50);
+    const during = task.route();
+    assert.deepEqual([task.turnsOf('automation'), during.model, queue.isTurnRunning(task.id)], [[['codex', 'chosen-model']], 'chosen-model', true]);
+    const follow = await task.plan({ modelAgentDeviceId: undefined, prompt: 'follows the task' });
+    for (let remaining = 200; remaining > 0 && !queue.projection(task.id).pendingQueue.length && task.route().baseline; remaining--) await delay(50);
+    assert.deepEqual([queue.projection(task.id).pendingQueue.length, task.turnsOf('follows the task'), task.route()], [1, [], during],
+      'another automation coming due does not take the model back mid-reply');
+    nativeCompletionBarrier.resume.resolve();
+    nativeCompletionBarrier = undefined;
+    for (const due of [plan, follow]) {
+      const [run, ...extra] = await task.settled(due);
+      assert.deepEqual([run.status, extra], ['success', []], JSON.stringify(run));
+      await invoke('delete', due.id);
+    }
+    assert.deepEqual([task.turnsOf('automation'), task.turnsOf('follows the task')], [[['codex', 'chosen-model']], [['claude-code', 'fixture-model']]]);
+    assert.deepEqual(task.route(), task.own);
+  }
+  const waiting = async (id, count) => {
+    let tail = sendToSessionLocks.get(id);
+    for (let seen = 0, remaining = 400; seen < count; remaining--) {
+      assert.ok(remaining, `${id}: ${seen} of ${count} sends wait for the task`);
+      await delay(25);
+      if (sendToSessionLocks.get(id) !== tail) { tail = sendToSessionLocks.get(id); seen++; }
+    }
+  };
+  const outcomes = id => events.filter(event => event.scheduleId === id && ['completed', 'failed', 'deferred', 'skipped'].includes(event.type))
+    .map(event => event.deferReason ?? event.type);
+  const settledOnce = async id => {
+    for (let remaining = 200; remaining > 0 && !outcomes(id).length; remaining--) await delay(50);
+    return outcomes(id);
+  };
+  for (const kind of ['one-off', 'manual', 'recurring']) for (const other of ['another model', 'no model']) {
+    const label = `own-model-pair-${kind}-${other.replace(' ', '-')}`;
+    const task = await boundTask(label);
+    const second = other === 'no model' ? { modelAgentDeviceId: undefined } : chosen('claude-code');
+    const secondRoute = ['claude-code', other === 'no model' ? 'fixture-model' : 'chosen-model'];
+    const timing = { 'one-off': {}, manual: { manual: true }, recurring: { recurring: true, intervalMs: 600 } }[kind];
+    const release = await acquireSendToSessionLock(task.id);
+    const plans = [];
+    for (const fields of [{ ...chosen('codex'), prompt: 'first plan' }, { ...second, prompt: 'second plan' }]) {
+      const reached = waiting(task.id, 1);
+      const plan = await task.plan({ ...fields, ...timing });
+      plans.push(plan);
+      if (kind === 'manual') void invoke('run-now', plan.id);
+      await reached;
+      if (kind === 'recurring') await hostScheduler.mcp.getScheduler().update(plan.id, { intervalMs: 3_600_000 });
+    }
+    release();
+    const [first, last] = [await settledOnce(plans[0].id), await settledOnce(plans[1].id)];
+    const defers = kind === 'recurring' && other === 'another model';
+    assert.deepEqual([first, last], [['completed'], [defers ? 'session-running' : 'completed']], `${label}: both due automations are kept`);
+    if (defers) await invoke('run-now', plans[1].id);
+    assert.deepEqual([task.turnsOf('first plan'), task.turnsOf('second plan')], [[['codex', 'chosen-model']], [secondRoute]],
+      `${label}: each automation runs once with its own model`);
+    assert.deepEqual(await task.say('own reply'), [['claude-code', 'fixture-model']]);
+    assert.deepEqual(task.route(), task.own);
+    for (const plan of plans) await invoke('delete', plan.id);
+  }
+  {
+    const task = await boundTask('own-model-overtaken');
+    const release = await acquireSendToSessionLock(task.id);
+    const due = waiting(task.id, 1);
+    const plan = await task.plan(chosen('codex'));
+    await due;
+    const sent = waiting(task.id, 1);
+    await queue.enqueue(task.id, { clientId: 'own-model-overtaken-message', text: 'message in between' }, undefined, {});
+    await sent;
+    release();
+    assert.deepEqual(await settledOnce(plan.id), ['completed'], 'a message that takes the model back does not lose the automation');
+    assert.deepEqual([task.turnsOf('message in between'), task.turnsOf('automation')], [[['claude-code', 'fixture-model']], [['codex', 'chosen-model']]]);
+    assert.deepEqual(await task.say('own reply'), [['claude-code', 'fixture-model']]);
+    assert.deepEqual(task.route(), task.own);
+    await invoke('delete', plan.id);
+  }
+  for (const other of ['no other', 'an ended', 'a waiting']) {
+    const label = `${other} automation`;
+    const task = await boundTask(`own-model-repicked-${other.replace(' ', '-')}`);
+    const catalog = providers[1].models['claude-code'];
+    providers[1].models['claude-code'] = [...catalog, { ...catalog[0], id: 'picked-model' }];
+    const release = await acquireSendToSessionLock(task.id);
+    const due = waiting(task.id, 1);
+    const plans = [await task.plan({ ...chosen('codex'), prompt: 'first plan' })];
+    await due;
+    nativeCompletionBarrier = { sessionId: task.id, resume: Promise.withResolvers() };
+    const sent = waiting(task.id, 1);
+    for (const text of ['running message', 'waiting message']) await queue.enqueue(task.id, { clientId: `${task.id}-${text}`, text }, undefined, {});
+    await sent;
+    release();
+    const inLine = async count => {
+      for (let remaining = 200; remaining > 0 && !(task.turnsOf('running message').length && queue.projection(task.id).pendingQueue.length === count); remaining--) await delay(50);
+      assert.deepEqual([task.turnsOf('running message').length, queue.projection(task.id).pendingQueue.length], [1, count], label);
+    };
+    await inLine(2);
+    if (other !== 'no other') plans.push(await task.plan({ ...chosen('claude-code'), prompt: 'second plan', ...(other === 'an ended' ? { recurring: true, intervalMs: 600 } : {}) }));
+    if (other === 'an ended') {
+      assert.deepEqual(await settledOnce(plans[1].id), ['session-running']);
+      await hostScheduler.mcp.getScheduler().update(plans[1].id, { intervalMs: 3_600_000 });
+    }
+    if (other === 'a waiting') await inLine(3);
+    await runtimeSelection.setModel(task.id, 'picked-model', 'chosen-source');
+    nativeCompletionBarrier.resume.resolve();
+    nativeCompletionBarrier = undefined;
+    assert.deepEqual(await settledOnce(plans[0].id), ['failed'], `${label}: a model the person picks stops the automation that already switched the task`);
+    assert.match((await invoke('list-runs', plans[0].id, 1))[0].errorMsg, /route changed before queued dispatch/);
+    if (other === 'a waiting') {
+      assert.deepEqual(await settledOnce(plans[1].id), ['routine-dispatch-invalidated'], 'the waiting automation comes back later');
+      await invoke('run-now', plans[1].id);
+    }
+    assert.deepEqual(turns.filter(turn => turn.sessionId === task.id).map(turn => [turn.agentKind, turn.model]), [
+      ['claude-code', 'fixture-model'], ['claude-code', 'picked-model'], ...(other === 'a waiting' ? [['claude-code', 'chosen-model']] : []),
+    ], label);
+    assert.deepEqual(await task.say('own reply'), [['claude-code', 'picked-model']]);
+    assert.deepEqual(task.route(), { ...task.own, model: 'picked-model', providerId: 'chosen-source' }, `${label}: the picked model stays`);
+    for (const plan of plans) await invoke('delete', plan.id);
+    providers[1].models['claude-code'] = catalog;
+  }
+  {
+    const task = await boundTask('own-model-line');
+    nativeCompletionBarrier = { sessionId: task.id, resume: Promise.withResolvers() };
+    await queue.enqueue(task.id, { clientId: 'own-model-line-1', text: 'running message' }, undefined, {});
+    for (let remaining = 200; remaining > 0 && !task.turnsOf('running message').length; remaining--) await delay(50);
+    await queue.enqueue(task.id, { clientId: 'own-model-line-2', text: 'waiting message' }, undefined, {});
+    const plans = [];
+    for (const fields of [{ ...chosen('codex'), prompt: 'first plan' }, { ...chosen('claude-code'), prompt: 'second plan' }, { modelAgentDeviceId: undefined, prompt: 'third plan' }]) {
+      plans.push(await task.plan(fields));
+      for (let remaining = 200; remaining > 0 && queue.projection(task.id).pendingQueue.length < plans.length + 1; remaining--) await delay(50);
+    }
+    assert.deepEqual([queue.projection(task.id).pendingQueue.length, task.route()], [4, task.own]);
+    nativeCompletionBarrier.resume.resolve();
+    nativeCompletionBarrier = undefined;
+    for (const plan of plans) assert.deepEqual(await settledOnce(plan.id), ['completed']);
+    assert.deepEqual(turns.filter(turn => turn.sessionId === task.id).map(turn => [turn.agentKind, turn.model]), [
+      ['claude-code', 'fixture-model'], ['claude-code', 'fixture-model'], ['codex', 'chosen-model'], ['claude-code', 'chosen-model'], ['claude-code', 'fixture-model'],
+    ], 'everything in line runs once, in order, with its own model');
+    assert.deepEqual(task.route(), task.own);
+    for (const plan of plans) await invoke('delete', plan.id);
+  }
+  {
+    const task = await boundTask('own-model-dropped');
+    const release = await acquireSendToSessionLock(task.id);
+    const due = waiting(task.id, 1);
+    const stopped = await task.plan({ ...chosen('codex'), prompt: 'stopped at the door' });
+    await due;
+    await invoke('delete', stopped.id);
+    release();
+    nativeCompletionBarrier = { sessionId: task.id, resume: Promise.withResolvers() };
+    await queue.enqueue(task.id, { clientId: 'own-model-dropped-1', text: 'running message' }, undefined, {});
+    for (let remaining = 200; remaining > 0 && !task.turnsOf('running message').length; remaining--) await delay(50);
+    const catalog = providers[1].models.codex;
+    providers[1].models.codex = [...catalog, { ...catalog[0], id: 'removed-model' }];
+    const plans = [];
+    for (const fields of [{ ...chosen('codex'), prompt: 'deleted in line' }, { ...chosen('codex'), model: 'removed-model', prompt: 'model removed' }, { ...chosen('codex'), prompt: 'last in line' }]) {
+      plans.push(await task.plan(fields));
+      for (let remaining = 200; remaining > 0 && queue.projection(task.id).pendingQueue.length < plans.length; remaining--) await delay(50);
+    }
+    assert.equal(queue.projection(task.id).pendingQueue.length, 3);
+    providers[1].models.codex = catalog;
+    await invoke('delete', plans[0].id);
+    nativeCompletionBarrier.resume.resolve();
+    nativeCompletionBarrier = undefined;
+    assert.deepEqual([await settledOnce(plans[1].id), await settledOnce(plans[2].id)], [['failed'], ['completed']]);
+    assert.deepEqual(turns.filter(turn => turn.sessionId === task.id).map(turn => [turn.agentKind, turn.model]),
+      [['claude-code', 'fixture-model'], ['codex', 'chosen-model']], 'a dropped automation runs nothing and holds nothing up');
+    assert.deepEqual(await task.say('own reply'), [['claude-code', 'fixture-model']]);
+    assert.deepEqual([task.route(), sendToSessionLocks.has(task.id)], [task.own, false]);
+    for (const plan of plans.slice(1)) await invoke('delete', plan.id);
+  }
+  {
+    const task = await boundTask('own-model-picked');
+    const plan = await task.plan(chosen('claude-code'));
+    await task.settled(plan);
+    await runtimeSelection.setModel(task.id, 'chosen-model', 'chosen-source');
+    assert.deepEqual(await task.say('own reply'), [['claude-code', 'chosen-model']]);
+    assert.deepEqual(task.route(), { ...task.own, model: 'chosen-model', providerId: 'chosen-source' }, 'a model the person picks stays');
+    const follow = await task.plan({ modelAgentDeviceId: undefined, prompt: 'follows the task' });
+    await task.settled(follow);
+    assert.deepEqual(task.turnsOf('follows the task'), [['claude-code', 'chosen-model']]);
+    await invoke('delete', follow.id);
+    await invoke('delete', plan.id);
+  }
+  {
+    const task = await boundTask('own-model-staged');
+    await runtimeSelection.setModel(task.id, 'chosen-model', 'chosen-source');
+    assert.deepEqual(task.route(), task.own, 'the pick waits for the next message');
+    const plan = await task.plan(chosen('codex'));
+    const [run, ...extra] = await task.settled(plan);
+    assert.deepEqual([run.status, extra, task.turnsOf('automation')], ['success', [], [['codex', 'chosen-model']]], JSON.stringify(run));
+    assert.deepEqual(await task.say('own reply'), [['claude-code', 'chosen-model']], 'a pick made before the run is what the task returns to');
+    assert.deepEqual(task.route(), { ...task.own, model: 'chosen-model', providerId: 'chosen-source' });
+    await invoke('delete', plan.id);
+  }
+  {
+    const task = await boundTask('own-model-held');
+    await task.say('warm up');
+    const switching = Promise.withResolvers(), release = Promise.withResolvers();
+    const closeSession = maker.closeSession;
+    maker.closeSession = async (id, ...rest) => {
+      if (id === task.id) { switching.resolve(true); await release.promise; }
+      return closeSession.call(maker, id, ...rest);
+    };
+    const plan = await task.plan(chosen('codex'));
+    assert.ok(await Promise.race([switching.promise, delay(10_000, false)]), 'the switch reaches the running Agent');
+    maker.closeSession = closeSession;
+    const { baseline } = task.route();
+    assert.equal(JSON.parse(baseline).model, 'fixture-model', 'the own model is saved before the switch');
+    hold = 'HOST_PROFILE_IN_USE_BY_DESKTOP: model switch';
+    const row = opened.db.prepare('SELECT * FROM sessions WHERE id = ?').get(task.id);
+    release.resolve();
+    const outcome = () => events.find(e => e.scheduleId === plan.id && ['deferred', 'failed', 'completed', 'skipped'].includes(e.type));
+    for (let remaining = 100; remaining > 0 && !outcome(); remaining--) await delay(50);
+    assert.deepEqual([outcome()?.type, outcome()?.deferReason], ['deferred', 'profile-held'], JSON.stringify(outcome()));
+    assert.deepEqual(opened.db.prepare('SELECT * FROM sessions WHERE id = ?').get(task.id), row, 'nothing is written while held');
+    assert.deepEqual([task.turnsOf('automation'), !!maker.getSession(task.id)], [[], false], 'the half-switched Agent is closed and nothing is sent');
+    hold = null;
+    await invoke('run-now', plan.id);
+    const [run, ...extra] = await task.settled(plan);
+    assert.deepEqual([run.status, extra, task.turnsOf('automation')], ['success', [], [['codex', 'chosen-model']]], JSON.stringify(run));
+    assert.deepEqual(await task.say('own reply'), [['claude-code', 'fixture-model']]);
+    assert.deepEqual(task.route(), task.own);
+    await invoke('delete', plan.id);
+  }
+  const eventScheduler = hostScheduler.mcp.getScheduler();
+  const pullRequest = 'https://github.com/fixture/repo/pull/7';
+  for (const [name, fields, event] of [
+    ['review', { prTrigger: { url: pullRequest, change: 'review' } }, saved => ({ kind: 'watch', expectedSchedule: saved,
+      trigger: { kind: 'watch', source: 'pr-status', detail: pullRequest } })],
+    ['webhook', { webhookTrigger: { events: ['issues'] } }, () => ({ kind: 'webhook',
+      webhook: { deliveryId: 'fixture-delivery', event: 'issues', repository: 'fixture/repo', receivedAt: Date.now() } })],
+  ]) {
+    const task = await boundTask(`own-model-${name}`);
+    await task.say('warm up');
+    const plan = await task.plan({ ...chosen('codex'), ...fields, manual: true, recurring: true, intervalMs: undefined,
+      notify: { ...input.notify, wecomGroup: true } });
+    const arrive = async () => eventScheduler.dispatchEvent(plan.id, event(await eventScheduler.get(plan.id)));
+    const told = () => groupMessages.filter(line => line.includes(plan.name));
+    const readRow = () => opened.db.prepare('SELECT * FROM sessions WHERE id = ?').get(task.id);
+    const untouched = readRow();
+    hold = 'HOST_PROFILE_IN_USE_BY_DESKTOP: before the event';
+    await assert.rejects(arrive(), /HOST_PROFILE_IN_USE_BY_DESKTOP/, `${name}: an event that arrives while held is refused`);
+    assert.deepEqual([readRow(), task.turnsOf('automation'), told()], [untouched, [], []], `${name}: no model is picked while held`);
+    hold = null;
+    const switching = Promise.withResolvers(), release = Promise.withResolvers();
+    const closeSession = maker.closeSession;
+    maker.closeSession = async (id, ...rest) => {
+      if (id === task.id) { switching.resolve(true); await release.promise; }
+      return closeSession.call(maker, id, ...rest);
+    };
+    const interrupted = arrive();
+    assert.ok(await Promise.race([switching.promise, delay(10_000, false)]), `${name}: the switch reaches the running Agent`);
+    maker.closeSession = closeSession;
+    hold = 'HOST_PROFILE_IN_USE_BY_DESKTOP: model switch';
+    const halfway = readRow();
+    release.resolve();
+    assert.equal((await interrupted).deferred, true, `${name}: the event stays with its sender`);
+    assert.deepEqual([readRow(), task.turnsOf('automation'), told()], [halfway, [], []], `${name}: nothing is picked or sent once held`);
+    hold = null;
+    await arrive();
+    const [run, ...extra] = await task.settled(plan);
+    assert.deepEqual([run.status, run.sessionId, extra, task.turnsOf('automation')],
+      ['success', task.id, [], [['codex', 'chosen-model']]], JSON.stringify(run));
+    for (let remaining = 100; remaining > 0 && !told().length; remaining--) await delay(50);
+    assert.equal(told().length, 1, `${name}: one message for one run`);
+    assert.deepEqual(await task.say('own reply'), [['claude-code', 'fixture-model']]);
+    assert.deepEqual(task.route(), task.own);
+    await invoke('delete', plan.id);
+  }
+  for (const [name, fields, reason] of [
+    ['gone', { ...chosen('claude-code'), model: 'removed-model' }, /removed-model/],
+    ['elsewhere', { ...chosen('claude-code'), model: 'fixture-model', providerId: 'remote-provider', modelAgentDeviceId: remotePeer },
+      new RegExp(createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]).t('logic.errors.scheduleBoundModelOtherDevice'))],
+  ]) {
+    const task = await boundTask(`own-model-${name}`);
+    const catalog = providers[1].models['claude-code'];
+    providers[1].models['claude-code'] = [...catalog, { ...catalog[0], id: 'removed-model' }];
+    const plan = await task.plan({ ...fields, intervalMs: 500 });
+    providers[1].models['claude-code'] = catalog;
+    const [run, ...extra] = await task.settled(plan);
+    assert.deepEqual([run.status, extra, task.turnsOf('automation')], ['failed', [], []]);
+    assert.match(run.errorMsg, reason);
+    assert.deepEqual(await task.say('own reply'), [['claude-code', 'fixture-model']]);
+    assert.deepEqual(task.route(), task.own);
+    await invoke('delete', plan.id);
+  }
+  console.log('PASS linked session automations: chosen model for the run, own model for the next message, busy, picked, held, pull request and webhook events, removed and other-device cases');
   for (const agentKind of ['pi', 'claude-code', 'codex']) {
     const targetId = `bound-${agentKind}-fixture`;
     const sentBefore = sent.length;
@@ -879,8 +1290,7 @@ setInterval(() => {}, 1000);
   hold = null;
   assert.equal((await invoke('resume', timer.id)).status, 'active');
   providerReads = 0;
-  assert.equal((await invoke('pause', desktopOnly.id)).status, 'paused');
-  assert.equal((await invoke('resume', desktopOnly.id)).status, 'active');
+  assert.equal((await invoke('resume', unsupportedOnce.id)).status, 'active');
 
   let run;
   for (let remaining = 150; remaining > 0; remaining -= 1) {
@@ -895,9 +1305,13 @@ setInterval(() => {}, 1000);
   assert.match(run.resultText, /scheduled result/);
   assert.equal(sent.length, 1);
   assert.deepEqual(bootstrapped, [{ model: 'chosen-model', providerId: 'chosen-source' }]);
-  assert.deepEqual(await invoke('list-runs', desktopOnly.id, 10), []);
-  const persistedDesktopOnly = await invoke('get', desktopOnly.id);
-  assert.equal(persistedDesktopOnly.status, 'active', 'unsupported saved plan can be resumed without execution');
+  let refused = await invoke('list-runs', unsupportedOnce.id, 10);
+  for (let remaining = 150; remaining > 0 && refused[0]?.status !== 'failed'; remaining--) {
+    await delay(100);
+    refused = await invoke('list-runs', unsupportedOnce.id, 10);
+  }
+  assert.deepEqual(refused.map(row => [row.status, row.sessionId || null]), [['failed', null]],
+    'an unsupported saved plan can be resumed, runs nothing and says so once');
   assert.deepEqual(opened.db.prepare('SELECT role, content FROM messages WHERE session_id = ? ORDER BY created_at, rowid')
     .all(run.sessionId), [
     { role: 'user', content: 'fixture prompt' },
@@ -934,6 +1348,8 @@ setInterval(() => {}, 1000);
     assert.ok(matches.includes(true), 'preservation writes to the task computer and the original task directory');
   }
   const remotePlan = await invoke('create', remoteInput);
+  const closeIdleTask = maker.closeSessionIfCurrent;
+  maker.closeSessionIfCurrent = async () => 'busy';
   const manualRemote = await invoke('run-now', remotePlan.id);
   let [remoteRun] = await invoke('list-runs', remotePlan.id, 1);
   assert.equal(remoteRun.id, manualRemote.runId);
@@ -943,6 +1359,7 @@ setInterval(() => {}, 1000);
   assert.equal((await storage.get(remoteRun.sessionId)).agentDeviceId, remotePeer);
   assert.equal(path.normalize((await storage.get(remoteRun.sessionId)).workDir), path.normalize(profile));
   await assertRecoveredAttachment(remoteRun.sessionId, 7);
+  maker.closeSessionIfCurrent = closeIdleTask;
   await maker.closeSession(remoteRun.sessionId);
 
   assert.deepEqual(remoteMemory, [{ enabled: true, index: 'fixture Host memory index' }]);
@@ -965,6 +1382,10 @@ setInterval(() => {}, 1000);
     intervalMs: 250, kind: 'interval' });
   for (let remaining = 125; remaining > 0; remaining--) {
     [remoteRun] = await invoke('list-runs', automaticRemote.id, 1);
+    if (remoteRun?.status === 'running') {
+      await waitForRunSettled(remoteRun.id);
+      [remoteRun] = await invoke('list-runs', automaticRemote.id, 1);
+    }
     if (remoteRun?.status === 'success') break;
     assert.notEqual(remoteRun?.status, 'failed', JSON.stringify(remoteRun));
     await delay(80);
@@ -995,6 +1416,29 @@ setInterval(() => {}, 1000);
   assert.equal(nativeStarts.length, localStartsBeforeRemote, 'no local SDK start is used for any remote plan');
   console.log('PASS Remote Agent schedules: timed and Run now, durable route, offline and revoked targets, one delivery after lost send receipt');
 
+  {
+    const ownPlan = await invoke('create', { ...remoteInput, name: 'Remote own model', agentKind: 'codex', effort: 'low' });
+    await invoke('run-now', ownPlan.id);
+    const [{ sessionId: id }] = await invoke('list-runs', ownPlan.id, 1);
+    selectionTasks.add(id);
+    const route = () => opened.db.prepare(`SELECT model, provider_id AS providerId, agent_device_id AS device,
+      scheduled_model_baseline IS NOT NULL AS saved FROM sessions WHERE id = ?`).get(id);
+    const own = route();
+    const plan = await invoke('create', { ...input, name: 'Remote chosen model', prompt: 'remote chosen model', targetSessionId: id,
+      modelAgentKind: 'codex', modelAgentDeviceId: remotePeer, model: 'fixture-next-model', providerId: 'remote-provider', effort: 'low' });
+    const sends = remoteSends.length;
+    await invoke('run-now', plan.id);
+    const [run] = await invoke('list-runs', plan.id, 1);
+    assert.equal(run.status, 'success', JSON.stringify(run));
+    assert.deepEqual([remoteSends.length, remoteSendSettings.at(-1).model, route()],
+      [sends + 1, 'fixture-next-model', { ...own, model: 'fixture-next-model', saved: 1 }]);
+    await queue.enqueue(id, { clientId: 'remote-own-reply', text: 'remote own reply' }, undefined, {});
+    for (let remaining = 100; remaining > 0 && (remoteSends.length < sends + 2 || queue.isTurnRunning(id)); remaining--) await delay(50);
+    assert.deepEqual([remoteSends.length, remoteSendSettings.at(-1).model, route()], [sends + 2, 'fixture-model', { ...own, saved: 0 }],
+      JSON.stringify(queue.projection(id)));
+    await invoke('delete', plan.id);
+    await invoke('delete', ownPlan.id);
+  }
 
   const selectionPlan = await invoke('create', { ...remoteInput, name: 'Remote model selection', agentKind: 'codex', effort: 'low' });
   await invoke('run-now', selectionPlan.id);
@@ -1004,6 +1448,8 @@ setInterval(() => {}, 1000);
   selectionTasks.add(selectionId);
   const readRoute = (id = selectionId) => opened.db.prepare('SELECT model, provider_id AS providerId, agent_device_id AS agentDeviceId FROM sessions WHERE id = ?').get(id);
   const readAxes = (id = selectionId) => opened.db.prepare('SELECT effort, fast_mode AS fastMode FROM sessions WHERE id = ?').get(id);
+  const readPendingChoice = () => opened.db.prepare('SELECT pending_model_choice IS NOT NULL AS saved FROM sessions WHERE id = ?').get(selectionId).saved;
+  const readNativeId = id => opened.db.prepare('SELECT sdk_session_id FROM sessions WHERE id = ?').get(id).sdk_session_id;
   const relay = await startClassicDeviceLinkRelay({ devices: ['host', 'ios'] });
   const createWebSocket = (address, headers) => new WebSocket(address, { headers });
   let selectionLink;
@@ -1066,6 +1512,7 @@ setInterval(() => {}, 1000);
     assert.equal(accepted.ok, true, JSON.stringify(accepted));
     assert.equal(accepted.result.pendingUntilSend, true);
     assert.deepEqual(readRoute(), before, 'the picker only stages the change');
+    assert.equal(readPendingChoice(), 0, 'Host must keep remote selections in memory');
     const axesBefore = readAxes();
     await call('maker:set-effort', selectionId, 'high');
     await call('maker:set-fast-mode', selectionId, true);
@@ -1076,6 +1523,7 @@ setInterval(() => {}, 1000);
     }
     assert.deepEqual(readRoute(), before);
     assert.deepEqual(readAxes(), axesBefore);
+    assert.equal(readPendingChoice(), 0, 'editing remote axes must not persist a local choice');
     const sendsBeforeSwitch = remoteSends.length;
     await queue.enqueue(selectionId, { clientId: 'remote-model-picked', text: 'Use the selected model' }, undefined, {});
     await waitFor(() => Boolean(queue.projection(selectionId).error) ||
@@ -1099,7 +1547,8 @@ setInterval(() => {}, 1000);
       assert.match(rejected.error.message, /does not support/);
       assert.deepEqual(await call('maker:schedule:get', selectionPlan.id), savedPlan);
     }
-    await call('maker:schedule:run-now', selectionPlan.id);
+    const firstSelectionRun = await call('maker:schedule:run-now', selectionPlan.id);
+    await waitForRunSettled(firstSelectionRun.runId);
     const [updatedRun] = await call('maker:schedule:list-runs', selectionPlan.id, 1);
     assert.equal(updatedRun.status, 'success', JSON.stringify(updatedRun));
     assert.deepEqual(remoteSendSettings.at(-1), { model: 'fixture-model', effort: 'high', fastMode: true });
@@ -1107,13 +1556,15 @@ setInterval(() => {}, 1000);
       ['live', 'model'], ['live', 'effort'], ['live', 'Fast at runtime'],
       ['cold', 'provider'], ['cold', 'Fast'], ['cold', 'Fast at runtime'], ['cold', null],
     ]) {
-      await call('maker:schedule:run-now', selectionPlan.id);
+      const boundaryRun = await call('maker:schedule:run-now', selectionPlan.id);
+      await waitForRunSettled(boundaryRun.runId);
       const [raceRun] = await call('maker:schedule:list-runs', selectionPlan.id, 1);
       assert.equal(raceRun.status, 'success', JSON.stringify(raceRun));
       const raceId = raceRun.sessionId;
       selectionTasks.add(raceId);
       const originalRoute = readRoute(raceId);
       const originalAxes = readAxes(raceId);
+      const originalNativeId = readNativeId(raceId);
       assert.ok(maker.getSession(raceId));
       if (boundary === 'cold') await maker.closeSession(raceId);
       const requested = { effort: removed === 'effort' ? 'high' : 'low', fastMode: removed?.startsWith('Fast') ?? false };
@@ -1127,7 +1578,7 @@ setInterval(() => {}, 1000);
       const beforeSend = remoteSends.length;
       const beforeStart = remoteStarts.length;
       const enqueued = queue.enqueue(raceId, { clientId: 'overlapped-catalog', text: 'Apply the selected runtime configuration' }, undefined, {});
-      try { await waitFor(() => overlap.reads > 0); }
+      try { await waitFor(() => overlap.reads > 1); }
       finally {
         catalogOverlap = undefined;
         overlap.release.resolve();
@@ -1153,6 +1604,10 @@ setInterval(() => {}, 1000);
         assert.deepEqual(remoteSendSettings.at(-1), { model: 'fixture-next-model', ...requested });
         assert.deepEqual(readRoute(raceId), { ...originalRoute, model: 'fixture-next-model' });
         assert.deepEqual(readAxes(raceId), { effort: requested.effort, fastMode: Number(requested.fastMode) });
+        assert.ok(originalNativeId);
+        assert.equal(hostedRuns.at(-1).options.requireNativeResume, true);
+        assert.equal(hostedRuns.at(-1).options.resumeSessionId, originalNativeId);
+        assert.equal(readNativeId(raceId), originalNativeId);
       }
       withdrawnProvider = withdrawnModel = withdrawnAxis = undefined;
       executorRejectsFast = false;
@@ -1167,7 +1622,8 @@ setInterval(() => {}, 1000);
       ['live', 'source revoked after apply'], ['cold', 'Fast withdrawn after apply'],
       ['live', 'wrong receipt device'], ['cold', 'wrong receipt device'],
     ]) {
-      await call('maker:schedule:run-now', selectionPlan.id);
+      const runtimeRun = await call('maker:schedule:run-now', selectionPlan.id);
+      await waitForRunSettled(runtimeRun.runId);
       const [run] = await call('maker:schedule:list-runs', selectionPlan.id, 1);
       assert.equal(run.status, 'success', JSON.stringify(run));
       const id = run.sessionId;
@@ -1429,7 +1885,7 @@ setInterval(() => {}, 1000);
   const priorArchivedAt = quietRun.firedAt - 1_000;
   let lastUserActionAt = null;
   const archive = createHostQuietRunArchive({
-    assertOwner() {}, lastUserActionAt: () => lastUserActionAt,
+    assertOwner() {}, getLiveSession: () => undefined, lastUserActionAt: () => lastUserActionAt,
     isBusy: () => false, hasPendingInput: () => false, hasInflightScheduledRun: () => false, publish() {},
   });
   const readOne = database.queryOne;
@@ -1644,9 +2100,9 @@ setInterval(() => {}, 1000);
     workingDir: buddyDir }), /INVALID_PARAMS/);
   await assert.rejects(invoke('update', project.id, { source: 'user' }), /INVALID_PARAMS/);
   assert.equal((await invoke('get', project.id)).source, 'project', 'generic RPC cannot remove the project guard');
-  await assert.rejects(invoke('update', project.id, { persistentSession: true }),
-    /SCHEDULE_UNSUPPORTED:bound-model-selection/, 'direct edits also validate the inherited model before saving');
-  assert.equal((await invoke('get', project.id)).persistentSession, false);
+  assert.equal((await invoke('update', project.id, { persistentSession: true })).persistentSession, true,
+    'an inherited companion model can use its own session');
+  assert.equal((await invoke('update', project.id, { persistentSession: false })).persistentSession, false);
   const projectEngine = hostScheduler.mcp.getScheduler();
   const projectNow = projectEngine.clock.now;
   assert.deepEqual(await restoreProject({ ...inheritedProject, agentDeviceId: 'other-device', model: 'fixture-model' }),
@@ -1739,7 +2195,6 @@ setInterval(() => {}, 1000);
   await desktopScheduler.delete(restored.id);
   await invoke('delete', project.id);
   for (const [id, config, message] of [
-    ['unsupported-persistent', { persistentSession: true }, /SCHEDULE_UNSUPPORTED:bound-model-selection/],
     ['unsupported-device', { agentDeviceId: 'other-device', model: 'fixture-model' }, /SCHEDULE_UNSUPPORTED:agent-location/],
   ]) {
     await assert.rejects(projectIo.upsertAutomation(buddyDir, { ...inheritedProject, ...config, id }), message);
@@ -1755,17 +2210,15 @@ setInterval(() => {}, 1000);
   const [manualProject] = (await invoke('list')).filter(row => row.projectConfigId === manualConfig.id);
   const beforeManual = sent.length;
   projectBootstrapBarrier = { entered: Promise.withResolvers(), release: Promise.withResolvers() };
-  const manualFire = invoke('run-now', manualProject.id);
+  const manualFire = await hostScheduler.operations['maker:schedule:run-now'](manualProject.id);
   try {
-    await Promise.race([projectBootstrapBarrier.entered.promise, manualFire.then(() => {
-      assert.fail('the manual fire did not reach session preparation');
-    })]);
+    await projectBootstrapBarrier.entered.promise;
     homeGeneration++;
     projectBootstrapBarrier.release.resolve();
-    const { runId } = await manualFire;
+    await waitForRunSettled(manualFire.runId);
     assert.equal((await invoke('get', manualProject.id)).nextFireAt, undefined);
     const [manualRun] = await invoke('list-runs', manualProject.id, 5);
-    assert.equal(manualRun?.id, runId);
+    assert.equal(manualRun?.id, manualFire.runId);
     assert.equal(manualRun?.status, 'skipped', 'manual interruption must be visible without a retry');
     projectEngine.clock.now = () => projectNow() + 600_000;
     await projectEngine.tick();
