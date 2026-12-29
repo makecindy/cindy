@@ -13,6 +13,7 @@ import type { XaiRateLimitSnapshot } from '../shared/xaiRateLimit';
 import { incrementDailyModelUsage, type DailyModelUsageDelta } from './localDb/dailyModelUsage';
 import { incrementDailySessionUsage } from './localDb/dailySessionUsage';
 import { getCurrentDbClientUserId, getDbClient } from './localDb/client/current';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending } from './appSessionState.js';
 import {
   readStoredLegacyAccountUsage as readStoredAccountUsage,
   writeStoredLegacyAccountUsage as writeStoredAccountUsage,
@@ -806,32 +807,44 @@ let xaiSubscriptionUsageLoadPromise: Promise<void> | null = null;
 let xaiSubscriptionUsageGeneration = 0;
 let xaiSubscriptionUsageServable = false;
 
-function resetXaiSubscriptionUsageCacheIfOwnerChanged(): void {
-  const owner = currentAccountUsageOwner();
-  if (xaiSubscriptionUsageOwnerInitialized && owner === xaiSubscriptionUsageOwner) return;
+function currentXaiUsageScopeKey(): string | null {
+  const dbOwner = currentAccountUsageOwner();
+  if (!dbOwner || isAppSessionBoundaryPending()) return null;
+  try {
+    return `${activeOwnerScopeKey()}|${dbOwner}`;
+  } catch {
+    return `unconfigured:${dbOwner}:${getTokenOwnerLifetime()}`;
+  }
+}
+
+function resetXaiSubscriptionUsageCacheIfOwnerChanged(): string | null {
+  const scope = currentXaiUsageScopeKey();
+  if (xaiSubscriptionUsageOwnerInitialized && scope === xaiSubscriptionUsageOwner) return scope;
   const isFirstInit = !xaiSubscriptionUsageOwnerInitialized;
   xaiSubscriptionUsageOwnerInitialized = true;
-  xaiSubscriptionUsageOwner = owner;
-  if (isFirstInit) return;
+  xaiSubscriptionUsageOwner = scope;
+  if (isFirstInit) return scope;
   xaiSubscriptionUsageHydrated = false;
   xaiSubscriptionUsageSnapshot = null;
   xaiSubscriptionUsageServable = false;
+  xaiSubscriptionUsageLoadPromise = null;
   xaiSubscriptionUsageGeneration += 1;
+  return scope;
 }
 
 async function ensureXaiSubscriptionUsageLoaded(): Promise<void> {
-  resetXaiSubscriptionUsageCacheIfOwnerChanged();
-  if (xaiSubscriptionUsageHydrated) return;
+  const scope = resetXaiSubscriptionUsageCacheIfOwnerChanged();
+  if (!scope || xaiSubscriptionUsageHydrated) return;
   if (!xaiSubscriptionUsageLoadPromise) {
     const generation = xaiSubscriptionUsageGeneration;
-    xaiSubscriptionUsageLoadPromise = (async () => {
+    const db = getDbClient();
+    const pending = (async () => {
       try {
-        if (!xaiSubscriptionUsageOwner) return;
-        const row = await getDbClient().queryOne<{ snapshot?: string | null }>(
+        const row = await db.queryOne<{ snapshot?: string | null }>(
           'SELECT snapshot FROM account_usage_snapshots WHERE agent_kind = ?',
           [XAI_SUBSCRIPTION_USAGE_KIND],
         );
-        if (generation !== xaiSubscriptionUsageGeneration) return;
+        if (generation !== xaiSubscriptionUsageGeneration || scope !== currentXaiUsageScopeKey()) return;
         xaiSubscriptionUsageHydrated = true;
         if (!row?.snapshot) return;
         const parsed = JSON.parse(row.snapshot);
@@ -852,20 +865,28 @@ async function ensureXaiSubscriptionUsageLoaded(): Promise<void> {
         );
       }
     })();
+    xaiSubscriptionUsageLoadPromise = pending;
+    try {
+      await pending;
+    } finally {
+      if (xaiSubscriptionUsageLoadPromise === pending) {
+        xaiSubscriptionUsageLoadPromise = null;
+      }
+    }
+    return;
   }
-  try {
-    await xaiSubscriptionUsageLoadPromise;
-  } finally {
-    xaiSubscriptionUsageLoadPromise = null;
-  }
+  await xaiSubscriptionUsageLoadPromise;
 }
 
 export async function recordXaiSubscriptionUsageSnapshot(snapshot: unknown): Promise<void> {
   if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return;
 
+  const scope = resetXaiSubscriptionUsageCacheIfOwnerChanged();
+  if (!scope) return;
   const generation = xaiSubscriptionUsageGeneration;
+  const db = getDbClient();
   await ensureXaiSubscriptionUsageLoaded();
-  if (generation !== xaiSubscriptionUsageGeneration) return;
+  if (generation !== xaiSubscriptionUsageGeneration || scope !== currentXaiUsageScopeKey()) return;
 
   const incoming = snapshot as XaiSubscriptionUsageSnapshot;
   const current = xaiSubscriptionUsageSnapshot;
@@ -899,7 +920,7 @@ export async function recordXaiSubscriptionUsageSnapshot(snapshot: unknown): Pro
   }
 
   try {
-    await getDbClient().exec(
+    await db.exec(
       `INSERT INTO account_usage_snapshots (agent_kind, snapshot, updated_at)
        VALUES (?, ?, ?)
        ON CONFLICT(agent_kind) DO UPDATE SET
@@ -907,8 +928,12 @@ export async function recordXaiSubscriptionUsageSnapshot(snapshot: unknown): Pro
          updated_at = excluded.updated_at`,
       [XAI_SUBSCRIPTION_USAGE_KIND, JSON.stringify(next), Date.now()],
     );
-    if (generation !== xaiSubscriptionUsageGeneration) {
-      await getDbClient().exec(
+    if (
+      scope === currentXaiUsageScopeKey()
+      && generation !== xaiSubscriptionUsageGeneration
+      && !xaiSubscriptionUsageServable
+    ) {
+      await db.exec(
         'DELETE FROM account_usage_snapshots WHERE agent_kind = ?',
         [XAI_SUBSCRIPTION_USAGE_KIND],
       );
@@ -922,15 +947,17 @@ export async function recordXaiSubscriptionUsageSnapshot(snapshot: unknown): Pro
 }
 
 export async function clearXaiSubscriptionUsageSnapshot(): Promise<void> {
-  resetXaiSubscriptionUsageCacheIfOwnerChanged();
-  xaiSubscriptionUsageHydrated = true;
+  const scope = resetXaiSubscriptionUsageCacheIfOwnerChanged();
+  xaiSubscriptionUsageHydrated = Boolean(scope);
   xaiSubscriptionUsageSnapshot = null;
   xaiSubscriptionUsageServable = false;
   xaiSubscriptionUsageGeneration += 1;
+  if (!scope) return;
+  const db = getDbClient();
   broadcastXaiSubscriptionUsage(null);
 
   try {
-    await getDbClient().exec(
+    await db.exec(
       'DELETE FROM account_usage_snapshots WHERE agent_kind = ?',
       [XAI_SUBSCRIPTION_USAGE_KIND],
     );
@@ -943,7 +970,11 @@ export async function clearXaiSubscriptionUsageSnapshot(): Promise<void> {
 }
 
 export async function readXaiSubscriptionUsageSnapshot(): Promise<XaiSubscriptionUsageSnapshot | null> {
+  const scope = resetXaiSubscriptionUsageCacheIfOwnerChanged();
+  if (!scope) return null;
+  const generation = xaiSubscriptionUsageGeneration;
   await ensureXaiSubscriptionUsageLoaded();
+  if (generation !== xaiSubscriptionUsageGeneration || scope !== currentXaiUsageScopeKey()) return null;
   return xaiSubscriptionUsageServable ? xaiSubscriptionUsageSnapshot : null;
 }
 

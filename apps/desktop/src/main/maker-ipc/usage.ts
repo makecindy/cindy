@@ -173,44 +173,68 @@ async function readXaiCredentialsInfo(): Promise<{ accessToken: string } | null>
   }
 }
 
-const xaiSubscriptionUsageReader = createXaiSubscriptionUsageReader({
-  captureBillingRecovery: () => captureScheduledBillingRecovery('xai'),
-  readCredentials: readXaiCredentialsInfo,
-  fetchSnapshot: (credentials) =>
-    fetchXaiSubscriptionUsageSnapshot({
-      accessToken: credentials.accessToken,
-      fetchFn: outboundFetch,
-    }),
-  recordSnapshot: async (snapshot) => {
-    observeXaiCapacityQuota('xai', snapshot, snapshot.updatedAt ?? Date.now());
-    await recordXaiSubscriptionUsageSnapshot(snapshot);
-  },
-  clearSnapshot: clearXaiSubscriptionUsageSnapshot,
-  readCachedSnapshot: readXaiSubscriptionUsageSnapshot,
-  now: () => Date.now(),
-  isUnauthorizedError: (err) => err instanceof XaiSubscriptionUsageUnauthorizedError,
-  isRateLimitedError: (err) => err instanceof XaiSubscriptionUsageRateLimitedError,
-  onRefreshError: (err) => {
-    log.warn(
-      'xAI subscription usage refresh failed:',
-      err instanceof Error ? err.message : String(err),
-    );
-  },
-});
+let xaiSubscriptionReaderOwner = '';
+let xaiSubscriptionUsageReader: ReturnType<typeof createXaiSubscriptionUsageReader> | null = null;
+
+function getXaiSubscriptionUsageReader() {
+  const scope = activeOwnerScopeKey();
+  if (xaiSubscriptionUsageReader && scope === xaiSubscriptionReaderOwner) {
+    return xaiSubscriptionUsageReader;
+  }
+  xaiSubscriptionReaderOwner = scope;
+  const current = () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === scope;
+  xaiSubscriptionUsageReader = createXaiSubscriptionUsageReader({
+    captureBillingRecovery: () => (current() ? captureScheduledBillingRecovery('xai') : undefined),
+    readCredentials: async () => {
+      if (!current()) return null;
+      const credentials = await readXaiCredentialsInfo();
+      return current() ? credentials : null;
+    },
+    fetchSnapshot: (credentials) =>
+      fetchXaiSubscriptionUsageSnapshot({
+        accessToken: credentials.accessToken,
+        fetchFn: outboundFetch,
+      }),
+    recordSnapshot: async (snapshot) => {
+      if (!current()) return;
+      observeXaiCapacityQuota('xai', snapshot, snapshot.updatedAt ?? Date.now());
+      await recordXaiSubscriptionUsageSnapshot(snapshot);
+    },
+    clearSnapshot: async () => {
+      if (!current()) return;
+      await clearXaiSubscriptionUsageSnapshot();
+    },
+    readCachedSnapshot: async () => (current() ? readXaiSubscriptionUsageSnapshot() : null),
+    now: () => Date.now(),
+    isUnauthorizedError: (err) => err instanceof XaiSubscriptionUsageUnauthorizedError,
+    isRateLimitedError: (err) => err instanceof XaiSubscriptionUsageRateLimitedError,
+    onRefreshError: (err) => {
+      log.warn(
+        'xAI subscription usage refresh failed:',
+        err instanceof Error ? err.message : String(err),
+      );
+    },
+  });
+  return xaiSubscriptionUsageReader;
+}
 
 export function triggerXaiSubscriptionUsageRefresh(
   providerId?: string,
   options?: { source?: 'turn' | 'poll' | 'manual' },
 ): void {
   if (providerId && providerId !== 'xai') { triggerSubscriptionAccountUsage(providerId, options); return; }
+  if (isAppSessionBoundaryPending()) return;
   const source = options?.source ?? 'turn';
-  xaiSubscriptionUsageReader.triggerRefresh(
+  getXaiSubscriptionUsageReader().triggerRefresh(
     source === 'manual' ? { manual: true } : { activity: source === 'turn' },
   );
 }
 
 export async function readXaiSubscriptionUsageSnapshotForDeviceLink(providerId?: string): Promise<XaiSubscriptionUsageSnapshot | null> {
-  if (!providerId || providerId === 'xai') return xaiSubscriptionUsageReader.read();
+  if (!providerId || providerId === 'xai') {
+    if (isAppSessionBoundaryPending()) return null;
+    return getXaiSubscriptionUsageReader().read();
+  }
   if (subscriptionAccountKind(providerId) !== 'xai') return null;
   return await readSubscriptionAccountUsage(providerId) as XaiSubscriptionUsageSnapshot | null;
 }
@@ -223,7 +247,8 @@ export async function readClaudeSubscriptionUsageSnapshotForDeviceLink(providerI
 
 export function syncXaiSubscriptionUsageForAuthChange(providerId?: string): Promise<void> {
   if (providerId && providerId !== 'xai') return syncSubscriptionAccountUsage(providerId);
-  return xaiSubscriptionUsageReader.syncForCredentialChange().catch(() => {
+  if (isAppSessionBoundaryPending()) return Promise.resolve();
+  return getXaiSubscriptionUsageReader().syncForCredentialChange().catch(() => {
   });
 }
 

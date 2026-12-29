@@ -1,4 +1,4 @@
-import { getDataOwnerLifetime } from './appSessionState.js';
+import { getDataOwnerLifetime, isAppSessionBoundaryPending } from './appSessionState.js';
 import { BrowserWindow } from 'electron';
 import { isTrustedAppRendererWindow } from './security/trustedAppRenderer.js';
 import { getGatewayModelPricing } from './usage/modelPricing';
@@ -16,6 +16,6 @@ bindUsageBroadcastPorts({
 export * from './usageBroadcasterCore.js';
 
 export function clearXaiSubscriptionUsageSnapshot(): Promise<void> {
-  clearXaiAccountCapacity('xai');
+  if (!isAppSessionBoundaryPending()) clearXaiAccountCapacity('xai');
   return clearXaiQuotaSnapshot();
 }
