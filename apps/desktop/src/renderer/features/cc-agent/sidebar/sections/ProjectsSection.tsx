@@ -1,4 +1,4 @@
-import { useVisibleTaskKinds } from '@/features/cc-agent/sidebar/localTaskMarks';
+import { notificationSource, useVisibleTaskKinds } from '@/features/cc-agent/sidebar/localTaskMarks';
 import { useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { isCindyMakeFamilySource } from '../../../../../shared/cindyMakeMerge';
@@ -41,6 +41,7 @@ import { useEffectiveSelectedMachineId } from '@/features/device-link/useMachine
 import { MACHINE_ALL, MACHINE_LOCAL } from '@/features/device-link/selectedMachineStore';
 import {
   useRemoteDevices,
+  useRemoteFailedScheduleRows,
   useRemoteUnreadScheduleRows,
 } from '@/features/device-link/remoteProjectsStore';
 import { toast } from '@/lib/toast';
@@ -486,6 +487,8 @@ export function ProjectsSection({
 
   const attentionKinds = useVisibleTaskKinds(useSessionAttentionKindsWithOrcaLeads());
   const urgentSet = useSessionAttentionUrgencySet();
+  const membership = notificationSource(notifications);
+  const remoteFailedScheduleRows = useRemoteFailedScheduleRows();
   const remoteUnreadScheduleRows = useRemoteUnreadScheduleRows();
   const remoteActivityRevision = useRemoteSessionActivityRevision('phase');
   const remoteWorkerLinks = useRemoteActiveWorkerLinks();
@@ -498,6 +501,7 @@ export function ProjectsSection({
         attentionKinds,
         urgentSessionIds: urgentSet,
         remoteUnreadScheduleRows,
+        remoteFailedScheduleRows,
         remotePhaseOf: (sessionId, deviceId) =>
           getRemoteSessionActivity(sessionId, deviceId)?.phase,
       }),
@@ -508,6 +512,7 @@ export function ProjectsSection({
       attentionKinds,
       urgentSet,
       remoteUnreadScheduleRows,
+      remoteFailedScheduleRows,
       remoteActivityRevision,
     ],
   );
@@ -524,7 +529,7 @@ export function ProjectsSection({
       {
         runningSessionIds,
         runningActivityAtByRow,
-        attentionSessionIds: notifications,
+        attentionSessionIds: membership,
         waitingSessionIds: waiting,
         remoteUnreadScheduleRows,
       },
@@ -539,7 +544,7 @@ export function ProjectsSection({
   }, [
     runningSessionIds,
     runningActivityAtByRow,
-    notifications,
+    membership,
     urgentSet,
     attentionKinds,
     remoteUnreadScheduleRows,
@@ -641,7 +646,7 @@ export function ProjectsSection({
     projectOrder: displayedProjectOrder.projectOrder,
     manualProjectOrder: displayedProjectOrder.manualProjectOrder,
     priorityContext,
-    notifications,
+    notifications: membership,
     scheduleSessionIndex,
   });
 

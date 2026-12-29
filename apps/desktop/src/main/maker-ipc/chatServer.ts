@@ -457,7 +457,7 @@ function createChatServer(
   });
   function withOptimisticReads<T extends Snapshot>(roomId: string, s: T): T {
     const reads = optimisticReads.overlayReads(roomId, s.reads);
-    return reads === s.reads ? s : { ...s, reads };
+    return reads === s.reads ? s : { ...s, confirmedReads: s.confirmedReads ?? s.reads ?? [], reads };
   }
   function cachedRoomSnapshot(roomId: string): Snapshot | undefined {
     const committed = history()?.committedSnapshot<Snapshot>(roomId);
@@ -2185,7 +2185,9 @@ function createChatServer(
     const overlaid = withOptimisticReads(s.room.id, s);
     return overlaid.reads ? new Map(overlaid.reads.map(read => [read.thread_key, BigInt(read.read_seq)])) : null;
   }
-  function threadUnread(rootId: string, messages: Message[], reads: Map<string, bigint>, mentionReadIds: string[] = []): BotGroupThreadUnread {
+  function threadUnread(rootId: string, messages: Message[], reads: Map<string, bigint>,
+    confirmed: ReadonlyMap<string, string>, mentionReadIds: string[] = []): BotGroupThreadUnread {
+    const readSequence = confirmed.get(rootId) ?? '0';
     const read = reads.get(rootId) ?? 0n;
     const events: NonNullable<BotGroupThreadUnread['events']> = [];
     let count = 0;
@@ -2197,9 +2199,9 @@ function createChatServer(
       latest = Math.max(latest, Number(m.seq));
       const mention = isUnreadGroupMentionForSelf(m, selfId, mentionReadIds);
       if (mention) mentioned = true;
-      if (count <= 99) events.push({ id: m.id, mentioned: mention });
+      if (count <= 99) events.push({ id: m.id, seq: m.seq, mentioned: mention });
     }
-    return count ? { count, mentioned, latest, ...(count <= 99 ? { events } : {}) } : { count, mentioned };
+    return count ? { count, mentioned, readSequence, latest, ...(count <= 99 ? { events } : {}) } : { count, mentioned, readSequence };
   }
   function dedupTake<T>(items: readonly T[], keyOf: (item: T) => string, limit: number): T[] {
     const seen = new Set<string>(), out: T[] = [];
@@ -2213,7 +2215,7 @@ function createChatServer(
   }
   function threadSummaries(
     roomId: string, s: Snapshot, page: Message[], rawSnapshotMessages: readonly Message[], rawPageMessages: readonly Message[],
-    reads: Map<string, bigint>, hydrateHistorical = false, cachedIndex: CachedRoomThreadIndex | null = null, persistable = false,
+    reads: Map<string, bigint>, confirmed: ReadonlyMap<string, string>, hydrateHistorical = false, cachedIndex: CachedRoomThreadIndex | null = null, persistable = false,
     historyRevision?: string,
   ): { summaries: BotGroupThreadSummary[]; ready: boolean } {
     const cachedEntries = cachedIndex?.entries ?? {};
@@ -2384,7 +2386,7 @@ function createChatServer(
       const replies = [...(repliesByRoot.get(rootId)?.values() ?? [])].sort(compareSeqDesc);
       if (root && (root.replyCount ?? 0) === 0 && replies.length === 0 && !(isTopicMode && isStandaloneTopicRoot(root))) continue;
       if (!root && cached && cached.summary.replyCount === 0 && replies.length === 0 && !isTopicMode) continue;
-      const unread = threadUnread(rootId, s.messages, reads, s.mentionReadIds);
+      const unread = threadUnread(rootId, s.messages, reads, confirmed, s.mentionReadIds);
       const canMerge = !!cached && !cached.dirty && !freshlyHydratedRoots.has(rootId);
       const ownerMembers = activeOwnerMembers(s.room, s.members);
       const rootView = root ? messageView(root, s.members, ownerMembers) : null;
@@ -3183,7 +3185,8 @@ function createChatServer(
     if (detailIsCurrent()) publishGroupAttention(s);
     const readSnapshot = withOptimisticReads(roomId, s);
     const reads = threadReads(s);
-    if (reads) for (const view of [...messages, ...(messageUpdates ?? [])]) if (!view.threadRootId && (view.replyCount ?? 0) > 0) view.threadUnread = threadUnread(view.id, s.messages, reads, s.mentionReadIds);
+    const confirmed = new Map((readSnapshot.confirmedReads ?? s.reads ?? []).map(r => [r.thread_key, r.read_seq]));
+    if (reads) for (const view of [...messages, ...(messageUpdates ?? [])]) if (!view.threadRootId && (view.replyCount ?? 0) > 0) view.threadUnread = threadUnread(view.id, s.messages, reads, confirmed, s.mentionReadIds);
     const threadWritable = loadThreadIndex && canWriteRoom(roomId) && (!deps.chatHistoryStore || !!cacheGeneration);
     const prevThreadRevision = threadIndexRevisions.get(roomId);
     const historyRevisionChanged = !!cacheGeneration && !!prevThreadRevision && prevThreadRevision !== cacheGeneration;
@@ -3196,7 +3199,7 @@ function createChatServer(
     const hydrateHistorical = !direct && !summaryOnly && !supportsGroupThreadIndex && o.includeHistoricalThreads === true;
     if (hydrateHistorical && latestPage && threadWritable) startThreadHistoryBackfill(roomId, s, rawSnapshot.messages, fullPage, cachedThreadIndex);
     const threadResult = reads && !direct
-      ? threadSummaries(roomId, s, page, rawSnapshot.messages, fullPage, reads, hydrateHistorical, cachedThreadIndex, !summaryOnly && latestPage && threadWritable, cacheGeneration)
+      ? threadSummaries(roomId, s, page, rawSnapshot.messages, fullPage, reads, confirmed, hydrateHistorical, cachedThreadIndex, !summaryOnly && latestPage && threadWritable, cacheGeneration)
       : undefined;
     const threadList = threadResult?.summaries;
     const threadsSyncing = hydrateHistorical && (threadBackfillState.get(roomId)?.status === 'running' || threads.hasPending(roomId));

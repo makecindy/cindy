@@ -414,7 +414,8 @@ export interface BotGroupMessageView {
 }
 
 export interface BotGroupThreadUnread {
-  events?: Array<{ id: string; mentioned: boolean }>;
+  readSequence?: string;
+  events?: Array<{ id: string; seq?: string; mentioned: boolean }>;
   count: number;
   mentioned: boolean;
   latest?: number;

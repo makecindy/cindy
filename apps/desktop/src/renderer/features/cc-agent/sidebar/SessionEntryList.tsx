@@ -1,3 +1,4 @@
+import { notificationSource } from './localTaskMarks';
 import { useMemo } from 'react';
 import { useStableTranslation as useTranslation } from '@/hooks/useStableTranslation';
 
@@ -201,9 +202,10 @@ export function SessionEntryList({
 }: SessionEntryListProps) {
   const { t } = useTranslation();
   const [showAll, setShowAll] = useCollapsibleShowAll(sectionCollapsed);
+  const membership = notificationSource(notifications);
   const entries = useMemo(
-    () => groupAutomationSidebarEntries(sessions, { notifications, scheduleSessionIndex }),
-    [notifications, scheduleSessionIndex, sessions],
+    () => groupAutomationSidebarEntries(sessions, { notifications: membership, scheduleSessionIndex }),
+    [membership, scheduleSessionIndex, sessions],
   );
 
   if (!collapsible) {
@@ -227,7 +229,7 @@ export function SessionEntryList({
     getActivityMs: getEntryActivityMs,
     isActiveEntry: (entry) => entryIsActive(entry, props.activeSessionId),
     hasAttentionEntry: (entry) =>
-      entryHasAttention(entry, notifications) ||
+      entryHasAttention(entry, membership) ||
       entryHasAttention(entry, props.runningSessionIds) ||
       (foldExemptSessionIds != null && entryHasAttention(entry, foldExemptSessionIds)),
   });

@@ -51,7 +51,12 @@ export function useLocalUnreadSource(
       return;
     }
     active.set(token, { items, evidence });
-    if (!evidence?.watermarks.size || !hidden.size) return;
+    if (!evidence || !hidden.size) return;
+    for (const [key, position] of evidence.positions) {
+      const mark = hidden.get(key);
+      if (mark && mark.version === items.get(key)) mark.position ??= position;
+    }
+    if (!evidence.watermarks.size) return;
     for (const mark of hidden.values()) {
       if (!mark.position || readMarks.has(mark)) continue;
       const { scope, through } = mark.position;

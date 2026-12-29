@@ -182,7 +182,7 @@ export function SessionStatusIcon({
   const attentionKind = mergeOrcaLeadAttentionKind(ownAttentionKind, orcaWorkerAttentionKind);
   const hasAttentionDot =
     hasAttentionNotification || ownAttentionKind !== undefined || orcaWorkerAttentionKind !== undefined;
-  const isUrgentFromContext = useSessionAttentionUrgency(session.id);
+  const isUrgentFromContext = useSessionAttentionUrgency(session.id, session.deviceLinkDeviceId);
   const attentionTone =
     attentionToneOverride ??
     (isUrgentFromContext || attentionKind === 'error'

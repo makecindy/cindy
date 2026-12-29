@@ -49,12 +49,22 @@ export function useTaskMarks(schedules: Index, remote: Index, plugins: readonly 
   useLocalUnreadSource(new Map(plugins.map(id => ['plugin:' + id, null])), 'plugins', unreadSnapshot(plugins));
 }
 
+class NotificationView extends Set<string> {
+  constructor(readonly source: ReadonlySet<string>) {
+    super(source);
+  }
+}
+
+export function notificationSource(view: ReadonlySet<string>) {
+  return view instanceof NotificationView ? view.source : view;
+}
+
 export function visibleNotifications(
   notifications: ReadonlySet<string>, kinds: ReadonlyMap<string, AttentionKind>, schedules: Index,
   remote: Index, plugins: readonly string[], leads: ReadonlyMap<string, unknown>, hidden: Hidden,
 ) {
   if (!hidden.size && !remote.size) return notifications;
-  const visible = new Set(notifications);
+  const visible = new NotificationView(notifications);
   for (const id of notifications) {
     if (plugins.includes(id) || leads.has(id)) continue;
     const info = schedules.get(id);

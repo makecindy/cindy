@@ -143,7 +143,7 @@ it('leaves unsupported sources visible without an undo action', () => {
 });
 
 function Topics({ main, ids }: { main: boolean; ids: string[] }) {
-  const events = ids.map(id => ({ id, mentioned: false }));
+  const events = ids.map(id => ({ id, seq: id === 'a' ? '1' : id === 'b' ? '2' : '3', mentioned: false }));
   const group = {
     id: 'g', serverUnread: { count: Number(main), mentioned: false },
     unreadEvents: [
@@ -292,4 +292,49 @@ it('never evicts another source’s retired read while 4097 IDs are still hidden
   act(() => batch.undo());
   expect(screen.getByText('empty')).toBeTruthy();
   expect(hide().cleared).toBe(4097);
+});
+
+it.each([true, false])('checks confirmed reads on replay after group truncation (confirmed=%s)', confirmed => {
+  function Standalone({ read = false, next = false }: { read?: boolean; next?: boolean }) {
+    const events = read ? [] : [{ id: 'A', seq: '5', mentioned: false }];
+    if (next) events.push({ id: 'B', seq: '6', mentioned: false });
+    const unread = { count: events.length, events, mentioned: false, readSequence: read && confirmed ? '5' : '0' };
+    const marks = useThreadMarks('group', 'root', unread);
+    return <><GroupList size={100} /><output>{marks.count}</output></>;
+  }
+  const view = render(<Standalone />);
+  const batch = hide();
+  expect(batch.cleared).toBe(1);
+  view.rerender(<Standalone read />);
+  view.rerender(<Standalone next />);
+  act(() => batch.undo());
+  expect(screen.getByRole('status').textContent).toBe(confirmed ? '1' : '2');
+});
+
+it('retains an independent thread without a sequence', () => {
+  function Partial() {
+    const unread = { count: 1, mentioned: false, events: [{ id: 'old', mentioned: false }] };
+    const { count } = useThreadMarks('g', 'root', unread);
+    return <output>{count}</output>;
+  }
+  render(<Partial />);
+  expect(hide()).toMatchObject({ cleared: 0, skipped: 1 });
+  expect(screen.getByRole('status').textContent).toBe('1');
+});
+
+it('attaches a later verified position before a partial read and replay', () => {
+  function Revision({ phase }: { phase: number }) {
+    const items = new Map([['A', 'A'], ['B', 'B']]);
+    if (phase === 2) items.delete('A');
+    const positions = new Map(phase === 1 ? [['A', { scope: 'g', through: 2n }]] as const : []);
+    const hidden = useLocalUnreadSource(items, 'revision', unreadSnapshot(items), {
+      positions, watermarks: new Map(phase === 2 ? [['g', 2n]] : []),
+    });
+    return <output>{[...items.keys()].filter(id => !hidden.has(id)).join(',')}</output>;
+  }
+  const view = render(<Revision phase={0} />);
+  const batch = hide();
+  for (const phase of [1, 2, 3]) view.rerender(<Revision phase={phase} />);
+  act(() => batch.undo());
+  expect(screen.getByRole('status').textContent).toBe('B');
 });

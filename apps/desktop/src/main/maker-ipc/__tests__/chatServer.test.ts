@@ -9744,10 +9744,12 @@ describe('Chat Server result delivery and refresh', () => {
       withReads([{ thread_key: rootId, read_seq: '2' }]);
       const read = await service.getGroup(roomId);
       if (!read.ok) throw new Error('Expected group');
-      expect(read.group.messages.find(m => m.id === rootId)!.threadUnread).toEqual({ count: 1, mentioned: true, latest: Number(mentioning.seq) });
+      const unread = { count: 1, mentioned: true, latest: Number(mentioning.seq), readSequence: '2',
+        events: [{ id: mentioning.id, seq: mentioning.seq, mentioned: true }] };
+      expect(read.group.messages.find(m => m.id === rootId)!.threadUnread).toEqual(unread);
       expect(read.group.threads).toEqual([expect.objectContaining({ rootId, rootText: '周末去哪？ @Bot', rootAuthorName: 'Alice',
         mentionedMe: true, lastMention: expect.objectContaining({ messageId: mentioning.id, authorName: 'Alice' }),
-        unread: { count: 1, mentioned: true, latest: Number(mentioning.seq) }, lastReply: expect.objectContaining({ authorName: 'Alice', text: `text of ${aliceReply}` }) })]);
+        unread, lastReply: expect.objectContaining({ authorName: 'Alice', text: `text of ${aliceReply}` }) })]);
       const selfReply = msg('70000000-0000-4000-8000-000000000009', 9, selfId, { threadRootId: rootId });
       fixture.handle.mockImplementation((route, method, body) =>
         route.endsWith('/snapshot') ? { body: { room: room(roomId), members, messages: [...shares, selfReply, mentioning, replies[1], replies[0], root].sort((a, b) => Number(b.seq) - Number(a.seq)), cursor: '9', reads: [{ thread_key: rootId, read_seq: '9' }] } }
@@ -9756,7 +9758,7 @@ describe('Chat Server result delivery and refresh', () => {
       if (!afterRead.ok) throw new Error('Expected group');
       expect(afterRead.group.threads).toEqual([expect.objectContaining({ rootId,
         participated: true, mentionedMe: true, lastMention: expect.objectContaining({ messageId: mentioning.id }),
-        unread: { count: 0, mentioned: false } })]);
+        unread: { count: 0, mentioned: false, readSequence: '9' } })]);
       withReads(undefined);
       const older = await service.getGroup(roomId);
       if (!older.ok) throw new Error('Expected group');

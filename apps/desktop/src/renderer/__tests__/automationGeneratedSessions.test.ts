@@ -960,7 +960,7 @@ describe('automation-generated sessions', () => {
     expect(source).toContain('const hasVisibleChildren = visibleSessions.length > 0');
     expect(source).toContain('{hasVisibleChildren && (');
     expect(source).toContain("onScheduleAction(group, 'run')");
-    expect(source).toContain('const canMarkRead = collapsedAttention.tone != null');
+    expect(source).toContain('const canMarkRead = actionAttention.tone != null');
     expect(source).toContain('{canMarkRead && (');
     expect(source).toContain("onScheduleAction(group, 'mark-read')");
     expect(source).toContain("onScheduleAction(group, 'edit')");

@@ -105,7 +105,9 @@ export interface Room {
   public_address?: string | null;
   avatar?: string | null;
 }
-export interface Snapshot { assistantComputers?: Array<{ id: string; name: string }>; room: Room; members: Member[]; messages: Message[]; cursor: string; mentionReadIds?: string[]; historicalMutationCursor?: string; historicalTailCursor?: string; deletedRootIds?: string[]; reads?: Array<{ thread_key: string; read_seq: string; following?: boolean; muted?: boolean; notification_scope?: 'all' | 'mentions' | null }>; othersRead?: Array<{ thread_key: string; read_seq: string }> }
+export interface Snapshot {
+  confirmedReads?: Array<{ thread_key: string; read_seq: string }>;
+  assistantComputers?: Array<{ id: string; name: string }>; room: Room; members: Member[]; messages: Message[]; cursor: string; mentionReadIds?: string[]; historicalMutationCursor?: string; historicalTailCursor?: string; deletedRootIds?: string[]; reads?: Array<{ thread_key: string; read_seq: string; following?: boolean; muted?: boolean; notification_scope?: 'all' | 'mentions' | null }>; othersRead?: Array<{ thread_key: string; read_seq: string }> }
 
 export type ChatRequest = <T>(route: string, method?: string, data?: unknown, actorId?: string) => Promise<T>;
 
@@ -491,6 +493,7 @@ export function createChatGroupProjection(ports: {
       ? s.room.org_policy_locks
       : undefined;
     const ownerMembers = direct ? [] : s.room.assistant === false ? s.members.filter(m => !isAssistant(m)) : s.members;
+    const confirmedReads = s.confirmedReads ?? s.reads;
     const readByKey = s.reads ? new Map(s.reads.map(read => [read.thread_key, read])) : null;
     const unreadEvents: NonNullable<import('../../shared/botGroupChat').BotGroupSummary['unreadEvents']> = [];
     const unread = readByKey
@@ -595,7 +598,7 @@ export function createChatGroupProjection(ports: {
         ? Math.max(latest, Date.parse(m.createdAt)) : latest, 0),
       incomingMessageTimes: incomingMessageTimes(s.messages, s.members),
       ...(unreadEvents.length >= 100 ? { unreadEventsTruncated: true } : {}),
-      ...(s.reads?.length ? { unreadReadPositions: s.reads.map(read => ({
+      ...(confirmedReads?.length ? { unreadReadPositions: confirmedReads.map(read => ({
         root: read.thread_key === 'main' ? '' : read.thread_key, seq: read.read_seq,
       })) } : {}),
       ...(unreadEvents.length > 0 && unreadEvents.length < 100 ? { unreadEvents } : {}),

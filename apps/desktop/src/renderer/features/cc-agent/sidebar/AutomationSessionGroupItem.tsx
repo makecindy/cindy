@@ -1,4 +1,4 @@
-import { useVisibleTaskKind, useVisibleTaskKinds } from '@/features/cc-agent/sidebar/localTaskMarks';
+import { notificationSource, useVisibleTaskKind, useVisibleTaskKinds } from '@/features/cc-agent/sidebar/localTaskMarks';
 import { MountedMenuContent } from './MountedMenuContent';
 import {
   useCallback,
@@ -71,7 +71,7 @@ import {
 import { AutomationTimerIcon } from './AutomationTimerIcon';
 import { openRemoteScheduleSettings } from './remoteScheduleNavigation';
 import { SessionCard } from './SessionCard';
-import { useRemoteUnreadScheduleRows } from '@/features/device-link/remoteProjectsStore';
+import { useRemoteFailedScheduleRows, useRemoteUnreadScheduleRows } from '@/features/device-link/remoteProjectsStore';
 import { sessionRowKey } from './sessionRowKey';
 import { useExpandLocatedGroup } from './useSidebarSessionLocator';
 import type { FolderPickerOption } from '@/components/new-chat/FolderPickerPopover';
@@ -234,46 +234,45 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
       () => group.sessions.map((session) => session.id),
       [group.sessions],
     );
-    const groupAttentionKinds = useVisibleTaskKinds(useSessionsAttentionKindMap(groupSessionIds));
+    const membership = notificationSource(notifications);
+    const groupAttentionKinds = useSessionsAttentionKindMap(groupSessionIds);
+    const visibleKinds = useVisibleTaskKinds(groupAttentionKinds);
     const groupUrgentSessionIds = useSessionsAttentionUrgencyIdSet(groupSessionIds);
     const remoteUnreadScheduleRows = useRemoteUnreadScheduleRows();
+    const remoteFailedScheduleRows = useRemoteFailedScheduleRows();
     const groupRemotePhases = useRemoteSessionsPhaseMap(group.sessions);
-    const collapsedAttention = useMemo(
-      () =>
-        resolveCollapsedAttention({
-          sessions: group.sessions,
-          remoteUnreadScheduleRows,
-          runningSessionIds,
-          notifications,
-          attentionKinds: groupAttentionKinds,
-          urgentSessionIds: groupUrgentSessionIds,
-          remotePhaseOf: (sessionId) => groupRemotePhases.get(sessionId),
-        }),
-      [
-        group.sessions,
+    const { collapsedAttention, actionAttention } = useMemo(() => {
+      const input = {
+        sessions: group.sessions,
         remoteUnreadScheduleRows,
-        groupAttentionKinds,
-        groupRemotePhases,
-        groupUrgentSessionIds,
-        notifications,
+        remoteFailedScheduleRows,
         runningSessionIds,
-      ],
-    );
+        notifications: membership,
+        attentionKinds: groupAttentionKinds,
+        urgentSessionIds: groupUrgentSessionIds,
+        remotePhaseOf: (sessionId: string) => groupRemotePhases.get(sessionId),
+      };
+      const actionAttention = resolveCollapsedAttention(input);
+      const collapsedAttention = membership === notifications ? actionAttention :
+        resolveCollapsedAttention({ ...input, notifications, attentionKinds: visibleKinds });
+      return { actionAttention, collapsedAttention };
+    }, [group.sessions, remoteUnreadScheduleRows, remoteFailedScheduleRows, runningSessionIds,
+      membership, groupAttentionKinds, groupUrgentSessionIds, groupRemotePhases, notifications, visibleKinds]);
     const collapsedAttentionSessionIds = useMemo(() => {
-      const ids = new Set(collapsedAttention.errorSessionIds);
+      const ids = new Set(actionAttention.errorSessionIds);
       for (const session of group.sessions) {
         const remotePhase = groupRemotePhases.get(session.id);
         if (
           remotePhase === 'needs-interaction' ||
           remotePhase === 'completed' ||
-          (!remotePhase && (session.deviceLinkDeviceId ? remoteUnreadScheduleRows.has(sessionRowKey(session)) : notifications.has(session.id)))
+          (!remotePhase && (session.deviceLinkDeviceId ? remoteUnreadScheduleRows.has(sessionRowKey(session)) : membership.has(session.id)))
         ) {
           ids.add(session.id);
         }
       }
       return ids;
-    }, [collapsedAttention, group.sessions, groupRemotePhases, notifications, remoteUnreadScheduleRows]);
-    const canMarkRead = collapsedAttention.tone != null;
+    }, [actionAttention, group.sessions, groupRemotePhases, membership, remoteUnreadScheduleRows]);
+    const canMarkRead = actionAttention.tone != null;
     const isRemoteGroup = !!group.deviceLinkDeviceId;
     const teammateRoutine = group.teammateRoutine;
     const hasMoreMenuItems = teammateRoutine
@@ -282,10 +281,10 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
     const headerSessionId = resolveCollapsedGroupHeaderSessionId({
       collapsed,
       latestSessionId,
-      attention: collapsedAttention,
+      attention: actionAttention,
     });
     const childView = getAutomationGroupChildView(group, {
-      notifications,
+      notifications: membership,
       runningSessionIds,
       showAll,
       activeSessionId,
@@ -297,8 +296,8 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
       foldExemptSessionIds,
     });
     const visibleSessions = childView.visibleSessions;
-    const latestUrgentFromSchedule = useSessionAttentionUrgency(latestSessionId ?? '');
-    const latestChatKind = useVisibleTaskKind(latestSessionId ?? '', useSessionAttentionKind(latestSessionId ?? ''));
+    const latestUrgentFromSchedule = useSessionAttentionUrgency(latestSessionId ?? '', latestSession?.deviceLinkDeviceId);
+    const latestChatKind = useVisibleTaskKind(latestSessionId ?? '', useSessionAttentionKind(latestSessionId ?? '', latestSession?.deviceLinkDeviceId));
     const latestLocalActivity = useAgentIslandActivity(latestSessionId ?? '');
     const latestRemoteActivity = useRemoteSessionActivity(
       latestSessionId ?? '',

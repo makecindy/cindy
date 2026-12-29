@@ -474,7 +474,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   const ownAttentionKind = useVisibleTaskKind(session.id, useSessionAttentionKind(session.id, session.deviceLinkDeviceId));
   const orcaWorkerAttentionKind = useOrcaLeadWorkerAttentionKind(session.id);
   const attentionKind = mergeOrcaLeadAttentionKind(ownAttentionKind, orcaWorkerAttentionKind);
-  const isUrgentFromContext = useSessionAttentionUrgency(session.id);
+  const isUrgentFromContext = useSessionAttentionUrgency(session.id, session.deviceLinkDeviceId);
   const islandActivity = useAgentIslandActivity(session.id);
   const remoteActivity = useRemoteSessionActivity(session.id, session.deviceLinkDeviceId);
   const remoteWorkerRunning = useRemoteLeadWorkerRunning(session.id, session.orcaRole === 'lead' ? session.deviceLinkDeviceId : undefined);

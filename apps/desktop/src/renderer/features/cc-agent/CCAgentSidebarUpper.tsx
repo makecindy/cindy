@@ -118,7 +118,7 @@ import {
 } from '@/lib/worktreeRemovalWarning';
 import { useSessionRunningStatus } from '@/hooks/useSessionRunningStatus';
 import { nextAttentionTarget } from './sidebar/nextAttentionTarget';
-import { useTaskMarks, useVisibleNotifications, useVisibleTaskKinds } from './sidebar/localTaskMarks';
+import { notificationSource, useTaskMarks, useVisibleNotifications, useVisibleTaskKinds } from './sidebar/localTaskMarks';
 import { useAttachedSessionIds } from '@/hooks/useAttachedSessionIds';
 import type { Session } from '@/lib/ccAgent.types';
 import {
@@ -251,6 +251,7 @@ import {
   remoteProjectsStore,
   useRemoteScheduleIndex,
   useUnreadSchedulesByDevice,
+  useRemoteFailedScheduleRows,
   useRemoteUnreadScheduleRows,
 } from '@/features/device-link/remoteProjectsStore';
 import {
@@ -1338,6 +1339,7 @@ function ExpandedView({
   const { runningSessionIds, notifications, clearNotification } = useSidebarSessionStatus(sessions);
   const remoteScheduleIndex = useRemoteScheduleIndex();
   const remoteUnreadScheduleRows = useRemoteUnreadScheduleRows();
+  const remoteFailedScheduleRows = useRemoteFailedScheduleRows();
   const remoteWaitingRows = useRemoteSidebarWaitingRows();
   const attentionKinds = useSessionAttentionKindsWithOrcaLeads();
   const orcaLeadWorkerAttention = useOrcaLeadWorkerAttention();
@@ -1385,30 +1387,7 @@ function ExpandedView({
     runningStateSessions,
     runningSessionIds,
   );
-  const collapsedAttentionToneFor = (targetSessions: readonly Session[]) =>
-    resolveCollapsedProjectAttentionTone({
-      sessions: targetSessions,
-      runningSessionIds: displayRunningSessionIds,
-      notifications: sidebarNotifications,
-      attentionKinds,
-      urgentSessionIds: urgentSet,
-      remoteUnreadScheduleRows,
-      remotePhaseOf: (sessionId, deviceId) =>
-        getRemoteSessionActivity(sessionId, deviceId)?.phase,
-    });
-
   const pinnedRemoteActivityRevision = remoteActivityRevision;
-  const pinnedProjectLamp = (list: readonly Session[]) =>
-    aggregateSessionLamps(
-      list,
-      {
-        runningSessionIds: displayRunningSessionIds,
-        notifications: sidebarNotifications,
-        attentionKinds,
-        urgentSessionIds: urgentSet,
-      },
-    );
-
   const remoteProjectSessionsRaw = useRemoteProjectSessions();
   const remoteProjectSessions = useMemo(
     () => CINDY_MAKE_ENABLED
@@ -2187,6 +2166,30 @@ function ExpandedView({
     scheduleSessionIndex, useUnreadSchedulesByDevice(), unreadPluginPageIds, orcaLeadWorkerAttention,
   );
   const visibleLampKinds = useVisibleTaskKinds(attentionKinds);
+  const collapsedAttentionToneFor = (targetSessions: readonly Session[]) =>
+    resolveCollapsedProjectAttentionTone({
+      sessions: targetSessions,
+      runningSessionIds: displayRunningSessionIds,
+      notifications: visibleSidebarNotifications,
+      attentionKinds: visibleLampKinds,
+      urgentSessionIds: urgentSet,
+      remoteUnreadScheduleRows,
+      remoteFailedScheduleRows,
+      remotePhaseOf: (sessionId, deviceId) =>
+        getRemoteSessionActivity(sessionId, deviceId)?.phase,
+    });
+
+  const pinnedProjectLamp = (list: readonly Session[]) =>
+    aggregateSessionLamps(
+      list,
+      {
+        runningSessionIds: displayRunningSessionIds,
+        notifications: visibleSidebarNotifications,
+        attentionKinds: visibleLampKinds,
+        urgentSessionIds: urgentSet,
+      },
+    );
+
   const deviceLamps = useMemo(
     () => aggregateDeviceLamps(taskListMode === 'inbox' ? inboxDeviceLampSessions : deviceLampSessions, {
       runningSessionIds: displayRunningSessionIds,
@@ -4579,7 +4582,7 @@ function RailPanels({
   const cindyMakeSessions = useMemo(() => {
     const running = new Set(runningSessionIds);
     const remoteRunningRows = new Set<string>();
-    const attention = new Set(notifications);
+    const attention = new Set(notificationSource(notifications));
     const waiting = new Set(urgentSet);
     for (const session of cindyMake) {
       const remote = remoteLampOf(session.id, session.deviceLinkDeviceId);
@@ -4616,8 +4619,9 @@ function RailPanels({
     collect(unclassified);
     collect(cindyMake);
     for (const p of projects) collect(p.sessions);
-    if (remoteIds.length === 0) return notifications;
-    return new Set([...notifications, ...remoteIds]);
+    const membership = notificationSource(notifications);
+    if (remoteIds.length === 0) return membership;
+    return new Set([...membership, ...remoteIds]);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- remoteActivityRevision 代表 remoteLampOf 读到的整表内容
   }, [notifications, dialogues, unclassified, projects, cindyMake, remoteActivityRevision]);
 
@@ -4641,7 +4645,7 @@ function RailPanels({
     navigationActiveSessionId: activeSessionId ?? null,
     runningSessionIds,
     attachedSessionIds,
-    notifications: panelNotifications,
+    notifications,
     scheduleSessionIndex,
     selectedSessionIds,
     onSessionClick: handlePanelSessionClick,

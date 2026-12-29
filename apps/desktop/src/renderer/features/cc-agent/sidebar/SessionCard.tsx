@@ -247,12 +247,12 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   const ownAttentionKind = useVisibleTaskKind(session.id, useSessionAttentionKind(session.id, session.deviceLinkDeviceId));
   const orcaWorkerAttentionKind = useOrcaLeadWorkerAttentionKind(session.id);
   const attentionKind = mergeOrcaLeadAttentionKind(ownAttentionKind, orcaWorkerAttentionKind);
-  const isUrgentFromContext = useSessionAttentionUrgency(session.id);
+  const isUrgentFromContext = useSessionAttentionUrgency(session.id, session.deviceLinkDeviceId);
   const remoteActivity = useRemoteSessionActivity(session.id, session.deviceLinkDeviceId);
   const remoteWorkerRunning = useRemoteLeadWorkerRunning(session.id, session.orcaRole === 'lead' ? session.deviceLinkDeviceId : undefined);
   const pluginPage = session.source === 'plugin-page';
   const liveActivity = resolvePluginPageListActivity(session, session.deviceLinkDeviceId ? remoteActivity : islandActivity);
-  const remoteSchedule = useRemoteSessionScheduleInfo(session.id, inboxMode ? session.deviceLinkDeviceId ?? null : undefined);
+  const remoteSchedule = useRemoteSessionScheduleInfo(session.id, session.deviceLinkDeviceId ?? null);
   const worktreeCreation = useWorktreeCreation(session.deviceLinkDeviceId ? undefined : session.id);
   const pendingIssueConfirm = useSidebarIssueConfirm(
     session.deviceLinkDeviceId || session.remoteHostId || navigationOnly ? undefined : session.id,

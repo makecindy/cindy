@@ -1,3 +1,5 @@
+import { useRemoteFailedScheduleRows } from '@/features/device-link/remoteProjectsStore';
+import { sessionRowKey } from '../sidebar/sessionRowKey';
 import {
   createContext,
   useContext,
@@ -70,13 +72,15 @@ export function SessionAttentionUrgencyProvider({
   );
 }
 
-export function useSessionAttentionUrgency(sessionId: string): boolean {
+export function useSessionAttentionUrgency(sessionId: string, deviceLinkDeviceId?: string | null): boolean {
   const store = useContext(SessionAttentionUrgencyContext);
-  return useSyncExternalStore(
+  const remote = useRemoteFailedScheduleRows(!!deviceLinkDeviceId);
+  const local = useSyncExternalStore(
     store.subscribe,
     () => store.getSet().has(sessionId),
     () => store.getSet().has(sessionId),
   );
+  return deviceLinkDeviceId ? remote.has(sessionRowKey({ id: sessionId, deviceLinkDeviceId })) : local;
 }
 
 export function useSessionAttentionUrgencySet(): ReadonlySet<string> {

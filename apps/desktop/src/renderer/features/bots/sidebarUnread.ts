@@ -10,6 +10,8 @@ type Hidden = ReadonlyMap<string, unknown>;
 type Items = Map<string, string | null>;
 const empty: Hidden = new Map();
 const groupKey = (group: string, root: string, id: string) => JSON.stringify(['group', group, root, id]);
+const groupScope = (group: string, root: string) => JSON.stringify(['group', group, root]);
+const validSeq = (value: unknown): value is string => typeof value === 'string' && /^\d{1,30}$/.test(value);
 const valid = (id: string) => typeof id === 'string' && !!id.trim();
 
 export function remainingMessages(
@@ -58,15 +60,26 @@ export function useThreadMarks(group: string | undefined, root: string, unread?:
   const items: Items = new Map();
   const count = unread?.count ?? 0;
   const events = unread?.events;
-  const scope = JSON.stringify(['thread', group, root]);
+  const scope = groupScope(group ?? '', root);
+  const evidence: ReadEvidence = { positions: new Map(), watermarks: new Map() };
+  if (group && root && validSeq(unread?.readSequence)) {
+    evidence.watermarks.set(scope, BigInt(unread.readSequence));
+  }
   const complete = !!group && !!root && !!events && events.length === count
     && events.every(event => valid(event.id)) && new Set(events.map(event => event.id)).size === count;
   if (complete) {
-    for (const event of events) items.set(groupKey(group, root, event.id), event.id);
+    for (const event of events) {
+      const key = groupKey(group, root, event.id);
+      if (validSeq(event.seq) && BigInt(event.seq) > 0n) {
+        items.set(key, event.id);
+        evidence.positions.set(key, { scope, through: BigInt(event.seq) });
+      } else items.set(key, null);
+    }
   } else if (count) items.set(scope, null);
-  const hidden = useLocalUnreadSource(items, scope, unreadSnapshot(unread ?? items));
+  const hidden = useLocalUnreadSource(items, scope, unreadSnapshot(unread ?? items), evidence);
   if (!complete) return { count, mentioned: !!unread?.mentioned };
-  const visible = events.filter(event => !hidden.has(groupKey(group, root, event.id)));
+  const visible = events.filter(event => !validSeq(event.seq) || BigInt(event.seq) === 0n ||
+    !hidden.has(groupKey(group, root, event.id)));
   return { count: visible.length, mentioned: visible.some(event => event.mentioned) };
 }
 
@@ -105,16 +118,16 @@ export function useTeammateMarks(
     for (const group of groups) {
       if (group.archived) continue;
       groupMarks(group, empty, chats);
-      const scope = (root: string) => JSON.stringify(['group', group.id, root]);
+      const scope = (root: string) => groupScope(group.id, root);
       if (group.serverUnread) {
         for (const event of group.unreadEvents ?? []) {
-          if (event.seq && /^\d+$/.test(event.seq)) {
+          if (validSeq(event.seq)) {
             groupEvidence.positions.set(groupKey(group.id, event.root, event.id),
               { scope: scope(event.root), through: BigInt(event.seq) });
           }
         }
         for (const read of group.unreadReadPositions ?? []) {
-          if (/^\d+$/.test(read.seq)) groupEvidence.watermarks.set(scope(read.root), BigInt(read.seq));
+          if (validSeq(read.seq)) groupEvidence.watermarks.set(scope(read.root), BigInt(read.seq));
         }
       } else {
         const read = getBotLastReadAt(botGroupReadKey(group.id));

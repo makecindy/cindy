@@ -1,3 +1,4 @@
+import { sessionRowKey } from './sessionRowKey';
 import type { AttentionKind } from '@/lib/sessionAttentionStore';
 import {
   hasPendingSessionInterruption,
@@ -18,6 +19,7 @@ interface CollapsedAttentionInput {
   notifications: ReadonlySet<string>;
   attentionKinds: ReadonlyMap<string, AttentionKind>;
   urgentSessionIds: ReadonlySet<string>;
+  remoteFailedScheduleRows?: ReadonlySet<string>;
   remoteUnreadScheduleRows?: ReadonlySet<string>;
   remotePhaseOf: (
     sessionId: string,
@@ -36,6 +38,7 @@ export function resolveCollapsedAttention({
   notifications,
   attentionKinds,
   urgentSessionIds,
+  remoteFailedScheduleRows,
   remoteUnreadScheduleRows,
   remotePhaseOf,
 }: CollapsedAttentionInput): CollapsedAttentionSummary {
@@ -47,7 +50,9 @@ export function resolveCollapsedAttention({
       errorSessionIds.push(session.id);
       continue;
     }
-    if (urgentSessionIds.has(session.id)) {
+    if (session.deviceLinkDeviceId
+      ? remoteFailedScheduleRows?.has(sessionRowKey({ id: session.id, deviceLinkDeviceId: session.deviceLinkDeviceId }))
+      : urgentSessionIds.has(session.id)) {
       errorSessionIds.push(session.id);
       continue;
     }
@@ -58,16 +63,12 @@ export function resolveCollapsedAttention({
       continue;
     }
     if (session.deviceLinkDeviceId) {
-      if (remoteUnreadScheduleRows?.has(`${session.deviceLinkDeviceId}:${session.id}`)) {
+      if (remoteUnreadScheduleRows?.has(sessionRowKey({ id: session.id, deviceLinkDeviceId: session.deviceLinkDeviceId }))) {
         hasDone = true;
       }
       continue;
     }
 
-    if (urgentSessionIds.has(session.id)) {
-      errorSessionIds.push(session.id);
-      continue;
-    }
     if (!notifications.has(session.id)) continue;
 
     const attentionKind = attentionKinds.get(session.id);
