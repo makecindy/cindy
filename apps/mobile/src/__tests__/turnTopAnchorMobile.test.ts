@@ -945,6 +945,8 @@ function productionHarness(options: {
     mobileDebugLog: vi.fn(),
     sampleScrollDebug: () => false,
     useCallback: (cb: any) => cb,
+    useStableCallback: (cb: any) => cb,
+    usePositionBoundHandler: (_position: unknown, run: any) => (event: unknown) => run(event, true),
     processViewport: {
       inspecting: ref(false),
       scroll: vi.fn(() => false),

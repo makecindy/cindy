@@ -12139,6 +12139,8 @@
           "PLUGIN_PENDING_RELEASE_EXISTS": "Eine andere Version wird gerade geprüft. Sieh dir diese Prüfung zuerst an oder brich sie ab.",
           "PLUGIN_PENDING_DELIST_EXISTS": "Für dieses Plugin wird derzeit ein Antrag auf Entfernung geprüft. Warte, bis er abgeschlossen ist, bevor du eine neue Version einreichst.",
           "CONTRIBUTION_PACKAGE_CHANGED": "Das installierte Plugin hat sich seit der Anzeige der Zusammenfassung geändert. Aktualisiere die Ansicht und prüfe es erneut.",
+          "CONTRIBUTION_RESULT_UNCONFIRMED": "Das Ergebnis dieser Einreichung wurde noch nicht bestätigt. Prüfe in deinen Einreichungen, ob sie bereits geprüft wird, oder versuche es später erneut.",
+          "CONTRIBUTION_PENDING_OTHER_PACKAGE": "Für eine andere Version dieses Plugins steht das Ergebnis einer früheren Einreichung noch aus. Warte ab, bis diese Einreichung abgeschlossen ist, oder prüfe ihren Status, bevor du eine neue Version einreichst.",
           "PLUGIN_DISABLED_BY_ADMIN": "Von einem Admin zurückgezogen. Nur ein Admin kann es wieder veröffentlichen.",
           "PLUGIN_REVIEW_REQUIRED": "Es gibt noch keine geprüfte Version, daher kann es nicht veröffentlicht werden.",
           "PLUGIN_REVIEW_FINAL": "Diese Version wurde bereits geprüft, die Prüfung kann nicht abgebrochen werden.",
@@ -20894,6 +20896,7 @@
       "inputItemLimit": "Die Anfrage enthält zu viele Eingabeelemente. Starte eine neue Aufgabe mit den Angaben, die du zum Fortfahren brauchst.",
       "contextOverflow": "Diese Anfrage überschreitet das Kontextlimit des Modells. Starte eine neue Aufgabe mit deinem Ziel und den Angaben, die du zum Fortfahren brauchst. Große Eingaben oder Anhänge kannst du aufteilen.",
       "piContextWindowEstimate": "Laut lokaler Schätzung könnte die Anfrage mit den Werkzeugergebnissen das Kontextlimit des Modells überschreiten. Sie wurde daher nicht an das Modell gesendet. Komprimiere den Kontext und versuche es erneut oder starte eine neue Aufgabe mit weniger Eingaben.",
+      "piContextWindowBudget": "Nach dem Kürzen der Werkzeugergebnisse schätzt die lokale Prüfung diese Anfrage auf {{estimatedInput, number}} Token. Für die Eingabe stehen {{availableInput, number}} Token zur Verfügung (insgesamt {{contextWindow, number}}, davon {{outputReserve, number}} für die Ausgabe reserviert). Die Anfrage wurde nicht an das Modell gesendet. Komprimiere den Kontext und versuche es erneut oder starte eine neue Aufgabe mit weniger Eingaben.",
       "attachmentAccessDeniedTitle": "Cindy kann den ursprünglichen Anhang nicht lesen. Die Nachricht wurde nicht gesendet.",
       "attachmentSourceUnavailableNamed": "Der Anhang „{{name}}“ ist nicht mehr verfügbar",
       "attachmentSourceUnavailable": "Ein Anhang ist nicht mehr verfügbar",
@@ -21535,6 +21538,10 @@
           "freeSpace": "Freier Platz"
         },
         "estimate": {
+          "acpNote": "Schätzung des von Cindy übermittelten und sichtbaren Textes. Engine-Anweisungen und -Werkzeuge, intern komprimierter Verlauf und tatsächliche Tokenisierung sind ausgenommen. Gemeldete Eingabe- und Kontextwerte werden getrennt angezeigt.",
+          "engineUsageUnavailable": "Kontextnutzung der Engine nicht verfügbar",
+          "mcpTrimmed": "≈ {{tokens}} Tokens (auf 12 KB gekürzt)",
+          "mcpUntrimmed": "≈ {{tokens}} Tokens (vollständige Deklarationen)",
           "title": "Textschätzungen",
           "delivery": "Antwortdarstellung",
           "host": "Cindy-Anweisungen",
@@ -24057,6 +24064,11 @@
     "persistent": "Dauerhaft"
   },
   "scheduler": {
+    "piModelSelection": {
+      "smallerContextWindow": "Die Pi-Modellauswahl muss wegen ihres kleineren Kontextfensters bestätigt werden",
+      "highContextUsage": "Die Pi-Modellauswahl wurde blockiert, weil diese Aufgabe bereits den Großteil ihres Kontextfensters belegt. Verdichte den Kontext und versuche es dann erneut.",
+      "windowUnconfirmed": "Die Pi-Modellauswahl muss bestätigt werden, weil das Kontextfenster nicht verifiziert werden konnte. Bestätige den Wechsel in der Aufgabe und versuche es dann erneut."
+    },
     "feishuConfirm": "Künftige Ergebnisse an {{name}} senden",
     "feishuUnavailable": "Ergebnisse bleiben auf diesem Computer. Prüfe die Feishu-Verbindung und den zugeordneten Chat.",
     "feishuConfirmChanged": "Plan oder Zuordnung geändert. Öffne die Details erneut.",
@@ -26550,7 +26562,7 @@
       "ccBinaryMissingTitle": "Claude Code-Komponente nicht bereit",
       "ccBinaryMissingDescription": "Die Claude Code-Komponente ist noch nicht installiert, daher ist diese Funktion nicht verfügbar. Verbinde dich mit dem Netzwerk und öffne dann Einstellungen → Info, um sie zu installieren.",
       "codexBinaryMissingTitle": "Codex-Komponente nicht bereit",
-      "codexBinaryMissingDescription": "Die Codex-Komponente ist noch nicht bereit, daher ist diese Funktion nicht verfügbar. Versuche es später erneut oder prüfe die Codex-Verbindung unter Einstellungen → Anbieter.",
+      "codexBinaryMissingDescription": "Die Codex-Komponente ist noch nicht installiert, daher ist diese Funktion nicht verfügbar. Verbinde dich mit dem Netzwerk und öffne dann Einstellungen → Info, um sie zu installieren.",
       "piBinaryMissingTitle": "Pi-Komponente nicht bereit",
       "piBinaryMissingDescription": "Die Pi-Komponente ist noch nicht bereit, daher ist diese Funktion nicht verfügbar. Versuche es später erneut oder öffne Einstellungen → Info, um Pi zu verwalten oder wiederherzustellen.",
       "goToSettings": "Einstellungen öffnen",
