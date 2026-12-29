@@ -212,6 +212,42 @@ describe('private topic read positions', () => {
     vi.spyOn(document, 'hasFocus').mockReturnValue(true);
   }
 
+  it.each(['token', 'done'])('acknowledges %s when the persisted reply predates its live timestamp', async source => {
+    setupMessageStream();
+    const thread = { rootSessionId: 'chat', rootClientId: 'c1', sessionId: 'thread-1', lastAssistantAt: 200, replyCount: 1 };
+    h.list.mockResolvedValue([thread]);
+    h.messages = [{ clientId: 'reply', role: 'assistant', content: 'Latest reply', createdAt: new Date(205).toISOString(), turnCompleted: true }];
+    h.snapshots.set(thread.sessionId, { messages: h.messages });
+    const view = render(sidebar(true));
+    await waitFor(() => expect(getBotLastReadAtMap()['thread:thread-1']).toBe(205));
+    h.messages = [{ ...h.messages[0], createdAt: new Date(200).toISOString() }];
+    h.snapshots.set(thread.sessionId, { messages: h.messages });
+    view.rerender(sidebar(true));
+    act(() => {
+      if (source === 'token') h.publishActivity?.([completion]);
+      else addSessionAttention(thread.sessionId);
+    });
+    await waitFor(() => expect(h.clearAttention).toHaveBeenCalledExactlyOnceWith(
+      thread.sessionId, 'passive', source === 'token' ? 'turn-1' : undefined, { dismissReadCompletions: true },
+    ));
+    expect(getSessionAttentionKind(thread.sessionId)).toBeUndefined();
+    expect(getBotLastReadAtMap()['thread:thread-1']).toBe(205);
+    view.unmount();
+  });
+
+  it('acknowledges a matching completion token without clearing a local error', async () => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    h.list.mockResolvedValue([{ rootClientId: 'c1', sessionId: 'thread-1', lastAssistantAt: 200, replyCount: 1 }]);
+    const view = render(sidebar(true));
+    await screen.findByText('bots.groupChat.server.replyCount');
+    addSessionAttention('thread-1', 'error');
+    act(() => h.publishActivity?.([completion]));
+    await act(async () => h.readThrough!(200));
+    expect(getSessionAttentionKind('thread-1')).toBe('error');
+    expect(h.clearAttention).toHaveBeenCalledExactlyOnceWith('thread-1', 'passive', 'turn-1', { dismissReadCompletions: true });
+    view.unmount();
+  });
+
   it('rechecks a read stream when another done invalidates the pending confirmation', async () => {
     setupMessageStream();
     const thread = { rootSessionId: 'chat', rootClientId: 'c1', sessionId: 'thread-1', lastAssistantAt: 200, replyCount: 1 };

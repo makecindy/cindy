@@ -27,7 +27,7 @@ import { ThreadPanel, ThreadPanelRoot } from './ThreadPanel';
 import type { ThreadPanelResize } from './useThreadPanelResize';
 import { BotGroupTimelineItem } from './BotGroupTimelineItem';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
-import { botDmThreadReadKey, getBotLastReadAt, markBotRead } from './botReadState';
+import { botDmThreadReadKey, markBotRead } from './botReadState';
 
 const log = createLogger('BotDmThreadPanel');
 
@@ -147,25 +147,25 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
       && isWindowShown() && document.hasFocus();
     if (!readableThreadId || !Number.isFinite(at) || !isCurrent()) return;
     const attempt = ++readAttempt.current;
-    const key = botDmThreadReadKey(readableThreadId);
-    markBotRead(key, at);
+    markBotRead(botDmThreadReadKey(readableThreadId), at);
+    // A persisted reply can predate the live timestamp already recorded as read.
     const covers = (latest: number | null | undefined) => typeof latest === 'number'
-      && Number.isFinite(latest) && latest > 0 && at >= latest && at >= (getBotLastReadAt(key) ?? 0);
+      && Number.isFinite(latest) && latest > 0 && at >= latest;
     if (isManualUnreadHeld(readableThreadId)) return;
     if (token && completion) {
       const restored = completion.startedAtMs === completion.lastActivityAtMs;
       if (at < Math.max(lastAssistantAt ?? 0, restored ? 0 : completion.startedAtMs ?? 0)) return;
     } else if (!covers(lastAssistantAt)) return;
     const kind = getSessionAttentionKind(readableThreadId);
-    const retry = kind === undefined && (token || (window.electronAPI.platform === 'win32' && !dismissedInForeground.current));
-    if (kind !== 'done' && !retry) return;
+    const retry = kind === undefined && window.electronAPI.platform === 'win32' && !dismissedInForeground.current;
+    if (kind === 'awaiting' || (kind !== 'done' && !token && !retry)) return;
 
     void window.electronAPI.localDb.bots.dmThread.list({ botId: bot.id, rootSessionId }).then(rows => {
       if (attempt !== readAttempt.current || !isCurrent() || getSessionAttentionKind(readableThreadId) !== kind) return;
       const thread = rows.find(row => row.rootClientId === rootClientId && row.sessionId === readableThreadId);
       if (!covers(thread?.lastAssistantAt) || isManualUnreadHeld(readableThreadId)) return;
       const options = { dismissReadCompletions: true, expectedCompletionToken: token };
-      if (retry) {
+      if (kind !== 'done') {
         clearSystemSessionAttention(readableThreadId, 'passive', undefined, options);
       } else if (!clearSessionAttention(readableThreadId, { intent: 'passive', ...options })) {
         return;
