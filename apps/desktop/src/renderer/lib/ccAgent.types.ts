@@ -285,6 +285,7 @@ export interface Session {
   forkedAtMessageId?: string | null;
   activeTurnStartedAt?: number | null;
   interruptedTurnStartedAt?: number | null;
+  interruptedAwaitingAnswer?: boolean;
   autoContinuePending?: boolean;
   taskMove?: SessionTaskMove | null;
   lastTurnEndedAt?: number | null;

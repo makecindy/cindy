@@ -44,6 +44,32 @@ describe('session activity projection', () => {
     expect(projectSessionActivity({ sessionId: 's' }).currentTurnActive).toBe(false);
   });
 
+  it('projects an interrupted unanswered question as waiting and keeps plain interruptions as errors', () => {
+    const interruption = {
+      status: 'active',
+      activeTurnStartedAt: 1000,
+      interruptedTurnStartedAt: 1000,
+      lastTurnEndedAt: 900,
+    };
+    expect(projectSessionActivity({ sessionId: 's', interruption })).toMatchObject({
+      phase: 'error',
+      attention: true,
+    });
+    expect(projectSessionActivity({
+      sessionId: 's',
+      interruption: { ...interruption, interruptedAwaitingAnswer: true },
+    })).toMatchObject({ phase: 'needs-interaction', attention: false });
+    expect(projectSessionActivity({
+      sessionId: 's',
+      interruption: { ...interruption, interruptedAwaitingAnswer: true, lastTurnEndedAt: 1000 },
+    })).toMatchObject({ phase: 'idle', attention: false });
+    expect(projectSessionActivity({
+      sessionId: 's',
+      interruption: { ...interruption, interruptedAwaitingAnswer: true },
+      running: true,
+    })).toMatchObject({ phase: 'needs-interaction' });
+  });
+
   it('lifts known and unknown title workflow states without rewriting the title', () => {
     expect(sessionWorkflowFromTitle('🔴#2804 会话控制面 · 等拍板')).toEqual({
       key: 'awaiting-user-decision',

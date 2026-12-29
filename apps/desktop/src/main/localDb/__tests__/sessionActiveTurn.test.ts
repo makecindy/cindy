@@ -1445,6 +1445,48 @@ describe('sessionActiveTurn', () => {
     expect(await listInterruptedPendingSessionIds()).toEqual(['s-desktop']);
   });
 
+  it('marks only pending interruptions that stopped on an unanswered blocking question', async () => {
+    const { markInterruptedAwaitingAnswerSessions } = await import('../interruptedResumeCandidates.js');
+    const client = createTestDbClient();
+    const startedAt = Date.now() - 10_000;
+    const insert = (id: string, sid: string, role: string, content: unknown, createdAt: number, resolvedAt?: number) =>
+      client.exec(
+        'INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        [
+          id, id, sid, role, JSON.stringify(content),
+          resolvedAt === undefined ? null : JSON.stringify({ autoReviewUserText: { acceptedAt: resolvedAt, text: '' } }),
+          createdAt, null,
+        ],
+      );
+    const ask = (status: string) => ({ requestId: 'r', questions: [{ question: 'a or b?' }], status, answers: null });
+    await insert('ask-1', 's-ask', 'ask_user', ask('pending'), startedAt + 100);
+    await insert('plain-1', 's-plain', 'tool_use', { toolName: 'Bash', input: {} }, startedAt + 100);
+    await insert('answered-1', 's-answered', 'ask_user', ask('answered'), startedAt + 100);
+    await insert('resolved-1', 's-resolved', 'ask_user', ask('cancelled'), startedAt + 100, startedAt + 200);
+    await insert('resolved-2', 's-resolved', 'assistant', 'continued after the question', startedAt + 300);
+    await insert('new-turn-1', 's-new-turn', 'ask_user', ask('pending'), startedAt + 200);
+    const pending = (id: string, started = startedAt) => ({
+      id,
+      status: 'active',
+      activeTurnStartedAt: started,
+      interruptedTurnStartedAt: started,
+      lastTurnEndedAt: started - 1,
+      clearedAt: null,
+    });
+    const sessions: Array<ReturnType<typeof pending> & { interruptedAwaitingAnswer?: boolean }> = [
+      pending('s-ask'),
+      pending('s-plain'),
+      pending('s-answered'),
+      pending('s-resolved'),
+      { ...pending('s-new-turn'), activeTurnStartedAt: startedAt + 100 },
+    ];
+    const marked = await markInterruptedAwaitingAnswerSessions(sessions);
+    expect(marked.find((session) => session.id === 's-ask')?.interruptedAwaitingAnswer).toBe(true);
+    for (const id of ['s-plain', 's-answered', 's-resolved', 's-new-turn']) {
+      expect(marked.find((session) => session.id === id)).not.toHaveProperty('interruptedAwaitingAnswer');
+    }
+  });
+
   it('excludes plugin background tasks from both red-dot legs', async () => {
     const { listInterruptedPendingSessionIds, listErrorTailPendingSessionIds } = await import('../sessionActiveTurn.js');
     const client = createTestDbClient();

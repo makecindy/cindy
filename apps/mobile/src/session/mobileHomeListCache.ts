@@ -911,6 +911,7 @@ function coerceCachedSession(item: unknown): RemoteSession | null {
   if (hasPendingSessionInterruption(item)) {
     session.activeTurnStartedAt = finiteNumber(item.activeTurnStartedAt);
     session.interruptedTurnStartedAt = finiteNumber(item.interruptedTurnStartedAt);
+    if (item.interruptedAwaitingAnswer === true) session.interruptedAwaitingAnswer = true;
   }
 
   const extras: Record<string, unknown> = {};

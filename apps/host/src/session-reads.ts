@@ -1,5 +1,6 @@
 import type { DbClient } from '../../desktop/src/main/localDb/client/DbClient.js';
 import { getCurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.js';
+import { markInterruptedAwaitingAnswerSessions } from '../../desktop/src/main/localDb/interruptedResumeCandidates.js';
 import { readRemoteTaskPage } from '../../desktop/src/main/localDb/ipc/remoteTaskPage.js';
 import {
   isSessionImAttachedInDb,
@@ -69,7 +70,7 @@ export async function readHostSessionList(db: DbClient['drizzle'], body?: Record
   }
   const rows = await read({ cap, statusFilter, includePinned, includePluginSession: true });
   assertCurrent();
-  return projectSessionListRows(rows);
+  return markInterruptedAwaitingAnswerSessions(projectSessionListRows(rows));
 }
 
 export async function readHostSession(db: DbClient['drizzle'], sessionId: string, ordinaryOnly = false) {
@@ -81,5 +82,9 @@ export async function readHostSession(db: DbClient['drizzle'], sessionId: string
     if (ordinaryOnly) return null;
     throw new Error('session not found');
   }
-  return { ...projectSessionDetail(row), imAttached };
+  const [detail] = await markInterruptedAwaitingAnswerSessions(
+    [{ ...projectSessionDetail(row), imAttached }],
+    { drizzle: db },
+  );
+  return detail;
 }

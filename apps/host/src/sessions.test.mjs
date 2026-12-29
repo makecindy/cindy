@@ -17,6 +17,7 @@ import { createInteractionBroker } from './agent/interactions.mjs';
 import { OwnerSessionStorage } from '../../desktop/src/main/localDb/sessionStorageAdapter.ts';
 import { setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
+import { getSessionInterruptionBootAt } from '../../desktop/src/main/localDb/sessionInterruptionBoot.ts';
 import { createDbTransportError, DB_TRANSPORT_NOT_SENT, DB_TRANSPORT_OUTCOME_UNKNOWN } from '../../desktop/src/main/localDb/client/DbTransport.ts';
 import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, mediaRefs, sessionPrRefs, migrationMeta, pluginTaskRequests, ghostCards } from '../../desktop/src/main/localDb/schema.ts';
 
@@ -435,6 +436,50 @@ test('Host task pages continue older tasks with a cursor for mobile pagination',
     readHostSessionList(db, { limit: 2, status: 'active', options: { taskPage: true, before: { id: '', updatedAt: 1 } } }),
     { code: 'INVALID_PARAMS' },
   );
+});
+
+test('Host list marks interrupted sessions that stopped on an unanswered blocking question', async (t) => {
+  const { sqlite, db } = sessionListDb(t);
+  const client = createDbClientForHandle({ db: sqlite, drizzle: db });
+  setCurrentDbClient(client, 'isolated');
+  t.after(() => clearCurrentDbClient(client));
+  const startedAt = getSessionInterruptionBootAt() - 10_000;
+  const insertSession = sqlite.prepare(`INSERT INTO sessions
+    (id, source, status, active_turn_started_at, last_turn_ended_at, created_at, updated_at)
+    VALUES (?, 'desktop', 'active', ?, ?, 1, ?)`);
+  for (const id of ['asking', 'plain']) insertSession.run(id, startedAt, startedAt - 100, startedAt);
+  const insertMessage = sqlite.prepare(`INSERT INTO messages
+    (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)`);
+  insertMessage.run('ask', 'ask', 'asking', 'ask_user', JSON.stringify({ status: 'pending', requestId: 'r' }), startedAt + 10);
+  insertMessage.run('plain-msg', 'plain-msg', 'plain', 'tool_use', JSON.stringify({ toolName: 'Bash', input: {} }), startedAt + 10);
+  const legacy = await readHostSessionList(db, { limit: 10, status: 'active' });
+  const page = await readHostSessionList(db, { limit: 10, status: 'active', options: { taskPage: true } });
+  for (const rows of [legacy, page.sessions]) {
+    const byId = new Map(rows.map(row => [row.id, row]));
+    assert.equal(byId.get('asking').interruptedTurnStartedAt, startedAt);
+    assert.equal(byId.get('asking').interruptedAwaitingAnswer, true);
+    assert.equal('interruptedAwaitingAnswer' in byId.get('plain'), false);
+  }
+});
+
+test('Host detail read marks interrupted sessions that stopped on an unanswered blocking question', async (t) => {
+  const { sqlite, db } = sessionListDb(t);
+  const client = createDbClientForHandle({ db: sqlite, drizzle: db });
+  setCurrentDbClient(client, 'isolated');
+  t.after(() => clearCurrentDbClient(client));
+  const startedAt = getSessionInterruptionBootAt() - 10_000;
+  const insertSession = sqlite.prepare(`INSERT INTO sessions
+    (id, source, status, active_turn_started_at, last_turn_ended_at, created_at, updated_at)
+    VALUES (?, 'desktop', 'active', ?, ?, 1, ?)`);
+  for (const id of ['asking', 'plain']) insertSession.run(id, startedAt, startedAt - 100, startedAt);
+  const insertMessage = sqlite.prepare(`INSERT INTO messages
+    (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)`);
+  insertMessage.run('ask', 'ask', 'asking', 'ask_user', JSON.stringify({ status: 'pending', requestId: 'r' }), startedAt + 10);
+  insertMessage.run('plain-msg', 'plain-msg', 'plain', 'tool_use', JSON.stringify({ toolName: 'Bash', input: {} }), startedAt + 10);
+  const asking = await readHostSession(db, 'asking');
+  assert.equal(asking.interruptedAwaitingAnswer, true);
+  const plain = await readHostSession(db, 'plain');
+  assert.equal('interruptedAwaitingAnswer' in plain, false);
 });
 
 test('Host list propagates a database failure instead of returning an empty list', async (t) => {

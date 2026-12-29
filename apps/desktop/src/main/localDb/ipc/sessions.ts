@@ -155,6 +155,7 @@ import {
 import {
   listInterruptedAwaitingAnswer,
   listInterruptedResumeCandidateRows,
+  markInterruptedAwaitingAnswerSessions,
 } from '../interruptedResumeCandidates';
 import { formatIslandToolDetail } from '../../agent-island/toolDetail';
 import { createLocalizedToolRowWording } from '../../agent-island/toolWording';
@@ -1222,7 +1223,7 @@ export function registerSessionIpc(
       } else {
         log.debug(fields);
       }
-      return result;
+      return settleSessionRead(ownerScope, markInterruptedAwaitingAnswerSessions(result));
     },
   );
 
@@ -1396,7 +1397,8 @@ export function registerSessionIpc(
           loadSession,
         )
       : loadSession());
-    return { ...result };
+    const [annotated] = await settleSessionRead(ownerScope, markInterruptedAwaitingAnswerSessions([result]));
+    return { ...annotated };
   });
 
   ipcMain.handle('local-db:sessions:resolve-references', async (_e, value: unknown) => {
