@@ -16,12 +16,14 @@ export type IncludeFileStatus =
   | 'skipped-tracked'
   | 'skipped-existing'
   | 'skipped-outside'
+  | 'skipped-symlink'
   | 'copied'
   | 'copied-symlink'
   | 'failed';
 
 export interface CopyWorktreeIncludeOptions {
   overwriteExisting?: boolean;
+  skipSymlinks?: boolean;
   assertWriteAllowed?: () => void;
 }
 
@@ -29,6 +31,7 @@ export interface IncludeFileResult {
   relpath: string;
   status: IncludeFileStatus;
   error?: string;
+  errorCode?: string;
 }
 
 export interface ChangedIncludeFile {
@@ -447,6 +450,20 @@ async function landsInsideAsync(realRoot: string | null, destAbs: string): Promi
   }
 }
 
+async function hasSymlinkSegment(root: string, rel: string): Promise<boolean> {
+  let current = root;
+  for (const segment of rel.split('/')) {
+    current = path.join(current, segment);
+    try {
+      if ((await fsPromises.lstat(current)).isSymbolicLink()) return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw error;
+    }
+  }
+  return false;
+}
+
 async function copyMatchedFiles(
   baseRepo: string,
   destRoot: string,
@@ -462,6 +479,7 @@ async function copyMatchedFiles(
     fsPromises.realpath(destRoot).catch(() => null),
   ]);
   const conflictsWithTracked = trackedPathConflict([...trackedInBase, ...trackedInDestHead]);
+  const baseRootResolved = path.resolve(baseRepo);
   const destRootResolved = path.resolve(destRoot);
   const results: IncludeFileResult[] = [];
 
@@ -470,7 +488,10 @@ async function copyMatchedFiles(
     const destAbs = path.join(destRoot, rel);
 
     const normalizedDest = path.resolve(destAbs);
-    if (!normalizedDest.startsWith(destRootResolved + path.sep)) {
+    if (
+      !normalizedDest.startsWith(destRootResolved + path.sep)
+      || !path.resolve(srcAbs).startsWith(baseRootResolved + path.sep)
+    ) {
       results.push({ relpath: rel, status: 'skipped-outside' });
       continue;
     }
@@ -488,13 +509,6 @@ async function copyMatchedFiles(
       continue;
     }
 
-    if (!(await landsInsideAsync(realDestRoot, destAbs))) {
-      results.push({ relpath: rel, status: 'skipped-outside' });
-      continue;
-    }
-
-    const assertWrite = options.assertWriteAllowed;
-    assertWrite?.();
     let failedError: unknown;
     let didFail = false;
     const runFsStep = async <T>(step: () => Promise<T>): Promise<T | undefined> => {
@@ -511,8 +525,32 @@ async function copyMatchedFiles(
         relpath: rel,
         status: 'failed',
         error: failedError instanceof Error ? failedError.message : String(failedError),
+        errorCode: (failedError as NodeJS.ErrnoException | undefined)?.code,
       });
     };
+
+    const crossesSymlink = async (): Promise<boolean> =>
+      (await hasSymlinkSegment(baseRepo, rel)) || (await hasSymlinkSegment(destRoot, rel));
+
+    if (options.skipSymlinks) {
+      const linked = await runFsStep(crossesSymlink);
+      if (didFail) {
+        pushFailed();
+        continue;
+      }
+      if (linked) {
+        results.push({ relpath: rel, status: 'skipped-symlink' });
+        continue;
+      }
+    }
+
+    if (!(await landsInsideAsync(realDestRoot, destAbs))) {
+      results.push({ relpath: rel, status: 'skipped-outside' });
+      continue;
+    }
+
+    const assertWrite = options.assertWriteAllowed;
+    assertWrite?.();
 
     const noOverwrite = options.overwriteExisting === false;
     if (noOverwrite) {
@@ -568,6 +606,17 @@ async function copyMatchedFiles(
       if (didFail) {
         pushFailed();
         continue;
+      }
+      if (options.skipSymlinks) {
+        const linked = await runFsStep(crossesSymlink);
+        if (didFail) {
+          pushFailed();
+          continue;
+        }
+        if (linked) {
+          results.push({ relpath: rel, status: 'skipped-symlink' });
+          continue;
+        }
       }
       assertWrite?.();
       await runFsStep(() =>

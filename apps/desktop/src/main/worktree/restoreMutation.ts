@@ -198,6 +198,32 @@ function restoredWorktreeMeta(
   };
 }
 
+async function fillMissingIncludeFiles(
+  baseRepo: string,
+  worktreePath: string,
+  assertWritable: () => void,
+): Promise<void> {
+  try {
+    const results = await applyWorktreeIncludeFile(baseRepo, worktreePath, {
+      overwriteExisting: false,
+      skipSymlinks: true,
+      assertWriteAllowed: assertWritable,
+    });
+    const failed = results.filter((result) => result.status === 'failed');
+    if (failed.length > 0) {
+      log.warn(
+        `[restore] ${failed.length} include files failed to copy for ${maskPath(worktreePath)}:`,
+        failed.slice(0, 5).map((result) => `${result.relpath}: ${result.errorCode ?? 'unknown'}`),
+      );
+    }
+  } catch (error) {
+    log.warn(
+      `[restore] apply worktree include files failed for ${maskPath(worktreePath)}:`,
+      describeErrorChain(error),
+    );
+  }
+}
+
 async function finishRestoredWorktree(
   sessionId: string,
   parsed: ParsedManagedPath,
@@ -216,14 +242,7 @@ async function finishRestoredWorktree(
     );
   });
   assertWritable();
-  await applyWorktreeIncludeFile(parsed.baseRepo, worktreePath, {
-    overwriteExisting: false,
-  }).catch((err) => {
-    log.warn(
-      `[restore] apply worktree include files failed for ${worktreePath}:`,
-      err instanceof Error ? err.message : String(err),
-    );
-  });
+  await fillMissingIncludeFiles(parsed.baseRepo, worktreePath, assertWritable);
   assertWritable();
   await store.set(sessionId, restoredWorktreeMeta(sessionId, parsed, worktreePath, branch, extras), assertWritable);
 }
@@ -247,6 +266,8 @@ export async function restoreWorktreeFromPlan(
         return { ok: false, snapshotApplied: false, reason: 'state-changed' };
       }
       if (restored === true) {
+        const parsed = plan.parsed ?? parseManagedWorktreePath(status.worktreePath);
+        if (parsed) await fillMissingIncludeFiles(parsed.baseRepo, status.worktreePath, assertWritable);
         return { ok: true, snapshotApplied: true, ...(status.state === 'restorable' ? { rebuilt: true } : {}) };
       }
     } catch (error) {

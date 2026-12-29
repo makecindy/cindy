@@ -560,6 +560,8 @@ describe('worktree restore', () => {
     });
     expect(applyIncludeMock).toHaveBeenCalledWith(baseRepo, wtPath, {
       overwriteExisting: false,
+      skipSymlinks: true,
+      assertWriteAllowed: expect.any(Function),
     });
     expect(calls.some((a) => a[0] === 'stash' && a[1] === 'apply' && a[2] === SHA)).toBe(true);
     const snapshotApplyOrder =
@@ -1421,6 +1423,8 @@ describe('worktree restore', () => {
     expect(result).toEqual({ ok: true, snapshotApplied: true });
     expect(applyIncludeMock).toHaveBeenCalledWith(baseRepo, wtPath, {
       overwriteExisting: false,
+      skipSymlinks: true,
+      assertWriteAllowed: expect.any(Function),
     });
     expect(storeSetMock).toHaveBeenCalled();
   });
