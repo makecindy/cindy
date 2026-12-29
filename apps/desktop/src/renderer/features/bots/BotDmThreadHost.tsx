@@ -229,9 +229,14 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
           return session;
         }
         const warmed = await warmDmTopicTitle(session.id);
-        return { ...session, title: renamedWhileReading.get(session.id) ?? warmed ?? '' };
+        return { ...session, title: warmed ?? '' };
       }));
-      finish({ ...result, sessions });
+      finish({
+        ...result,
+        sessions: sessions.map((session) => (renamedWhileReading.has(session.id)
+          ? { ...session, title: renamedWhileReading.get(session.id)! }
+          : session)),
+      });
     }).catch(() => finish(null));
     return () => { current = false; unfollow(); };
   }, [bot.id, detailAttempt, needsDetail, profile?.sessions, windowShown]);

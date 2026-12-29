@@ -562,12 +562,20 @@ describe('the topic list', () => {
 
   it('keeps a rename that arrives while the list is still loading', async () => {
     const read = Promise.withResolvers<unknown>();
+    const titleRead = Promise.withResolvers<unknown>();
+    h.profiles = [{ id: 'bot', sessions: [topic('b', 'Second', 2000), topic('a', 'First', 1000)] }];
     h.getProfile.mockReturnValue(read.promise);
+    h.get.mockImplementation((id: string) => (id === 'd' ? titleRead.promise : Promise.resolve({ id, title: 'Old name' })));
     render(list());
     fireEvent.click(screen.getByText('Topics'));
     patched('b', 'Changed on phone');
-    await act(async () => read.resolve({ id: 'bot', sessions: [topic('b', 'Second', 2000), topic('a', 'First', 1000)] }));
-    expect(rowTitles()).toEqual(['Changed on phone', 'First']);
+    await act(async () => read.resolve({
+      id: 'bot',
+      sessions: [topic('b', 'Second', 2000), topic('a', 'First', 1000), topic('d', 'New Maker', 500)],
+    }));
+    patched('a', 'Changed during title read');
+    await act(async () => titleRead.resolve({ id: 'd', title: 'New Maker', titleSource: 'default' }));
+    expect(rowTitles()).toEqual(['Changed on phone', 'Changed during title read', 'bots.groupChat.server.topic']);
   });
 
   it('drops topics that ended elsewhere, clears the list when reading fails, and reads again on retry', async () => {
