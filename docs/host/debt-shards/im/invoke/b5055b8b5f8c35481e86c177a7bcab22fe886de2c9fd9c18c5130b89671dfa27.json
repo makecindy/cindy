@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "botImConnection:set-discord-channel-access",
+  "row": "| `botImConnection:set-discord-channel-access` | invoke | contract | — | 0 | `im/shared/botImConnectionRuntime.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

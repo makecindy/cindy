@@ -43,8 +43,12 @@
     "deny": "Negar",
     "denyAccessibility": "Negar solicitação de permissão",
     "alwaysAllow": "Sempre permitir nesta tarefa",
+    "sessionAllowScope": "“Sempre permitir” abrange: {{scope}}",
+    "sessionAllowScopeSeparator": ", ",
     "alwaysAllowAccessibility": "Sempre permitir solicitações de permissão nesta tarefa",
     "alwaysAllowConfirm": "Confirmar permissão para esta tarefa",
+    "alwaysAllowForgePlugin": "Sempre permitir",
+    "alwaysAllowForgePluginAccessibility": "Sempre permitir instalar e atualizar este plugin desenvolvido localmente",
     "allowOnce": "Permitir uma vez",
     "allowOnceAccessibility": "Permitir solicitação de permissão uma vez",
     "allowOnceConfirm": "Confirmar permissão única",
@@ -168,7 +172,23 @@
     "jumpToSourceContext": "Ir para a pergunta original",
     "followedUpBelow": "Respondido abaixo",
     "followUpSending": "Enviando resposta…",
-    "addFollowUp": "Complementar"
+    "addFollowUp": "Complementar",
+    "restoredTitle": "Perguntas de antes de reiniciar · {{count}}",
+    "restoredAskedAt": "Perguntado {{time}}",
+    "restoredStale": "Esta pergunta já foi tratada ou não está mais disponível",
+    "restoredVerifyFailed": "Não foi possível verificar esta pergunta agora. Tente novamente.",
+    "restoredSendFailed": "A resposta não foi enviada. Tente novamente.",
+    "restoredSendUnconfirmed": "Nenhuma confirmação recebida. Você pode tentar novamente.",
+    "restoredExpand": "Mostrar perguntas de antes de reiniciar",
+    "restoredCollapse": "Ocultar perguntas de antes de reiniciar",
+    "restoredDismiss": "Parar de lembrar",
+    "restoredDismissHint": "Nenhuma mensagem é enviada à tarefa; os cartões continuam no histórico do chat",
+    "restoredFollowUpDisclaimer": "Pergunta de antes de reiniciar. A tarefa vai verificar se sua resposta ainda vale.",
+    "restoredPage": "{{index}}/{{total}}",
+    "restoredPrevious": "Anterior",
+    "restoredNext": "Próxima",
+    "restoredLoadFailed": "Não foi possível carregar esta pergunta agora",
+    "restoredRetry": "Tentar novamente"
   },
   "kinds": {
     "permission": {
@@ -210,6 +230,10 @@
     "input_handoff": {
       "title": "Entrada manual necessária",
       "label": "Entrada manual"
+    },
+    "plugin_publish_confirm": {
+      "title": "Escolher a visibilidade",
+      "label": "Publicar"
     }
   },
   "rewind": {
@@ -364,7 +388,7 @@
       "expired": "Entrada manual encerrada por tempo de espera excedido."
     },
     "failure": {
-      "permission": "O Cindy não consegue ler a interface deste Mac. Verifique a permissão de controle da cópia do Cindy em execução. No macOS 27.3 ou posterior, a permissão de controle fica em “System & App Protection Override”. Nas versões anteriores, abra Acessibilidade. Se o Cindy só puder controlar alguns apps, adicione este também.",
+      "permission": "O Cindy não consegue ler a interface deste Mac. Verifique a permissão de controle da cópia do Cindy em execução. No macOS 27.3 ou posterior, a permissão de controle fica em “Ignorar Proteção do Sistema e dos Apps”. Nas versões anteriores, abra Acessibilidade. Se o Cindy só puder controlar alguns apps, adicione este também.",
       "target_gone": "A janela de destino foi fechada.",
       "unreadable": "Não é possível ler esta tela. Você pode concluir esta etapa no computador host e devolver o controle ao Agent.",
       "action_failed": "Essa ação não teve efeito. Verifique a tela e tente novamente.",
@@ -479,11 +503,19 @@
       "submitting": "Enviando"
     },
     "permission": {
+      "fileCount": "Arquivos: {{total}}",
+      "fileAdd": "Adicionar",
+      "fileUpdate": "Modificar",
+      "fileDelete": "Excluir",
+      "hiddenFiles": "Arquivos não listados: {{hidden}}",
+      "hiddenCharacters": "Caracteres não exibidos: {{hidden}}",
       "titleStdin": "Permitir entrada neste terminal?",
       "titleMcpUrl": "Concluir a solicitação de {{server}}",
       "highRiskTitle": "Permissão de alto risco exige confirmação",
       "highRiskDetail": "Revise o comando e confirme novamente para permiti-lo. Negue se não tiver certeza.",
       "sessionAllowTitle": "Permitir uma vez ou sempre permitir nesta tarefa",
+      "scopeEditFolder": "editar arquivos em “{{path}}”",
+      "scopeAccessFolder": "acessar arquivos em “{{path}}” (as alterações seguem as permissões atuais)",
       "allowTitle": "O computador continuará após sua permissão",
       "tool": "Ferramenta: {{tool}}",
       "title": "Permitir {{tool}}?",
@@ -569,5 +601,41 @@
     "attribution": "Por {{name}}",
     "environment": "Ambiente incluído",
     "identitySettings": "Nome e conta"
+  },
+  "pluginPublish": {
+    "confirmTitle": "Publicar {{name}}",
+    "cancel": "Cancelar",
+    "confirm": "Publicar",
+    "denied": {
+      "title": "Não é possível publicar este plugin",
+      "forbidden": "A publicação por membros está desativada na sua organização ou você não tem permissão para publicar. Fale com um administrador.",
+      "archived": "Este plugin está arquivado e não pode receber novas versões.",
+      "commonManaged": "Este plugin é gerenciado pelos administradores e não pode ser publicado nem alterado aqui.",
+      "repositoryManaged": "Este plugin é publicado pelo repositório de código. Publique novas versões por lá."
+    },
+    "all": "Todos os membros",
+    "specified": "Departamentos e membros específicos",
+    "keepCurrent": "Manter a visibilidade atual",
+    "blockedLocked": "Você não pode alterar a visibilidade deste plugin, ou ela não pôde ser lida agora. Cancele e publique sem defini-la, ou peça ao autor do plugin para alterá-la.",
+    "blockedLegacyRoles": "A visibilidade atual deste plugin inclui condições de função antigas e não pode ser alterada ao publicar. Cancele e publique sem defini-la, depois altere-a nos detalhes do plugin.",
+    "notFound": "Não encontrado",
+    "ambiguous": "Várias pessoas têm esse nome. Escolha no seletor.",
+    "roleLabels": {
+      "owner": "Proprietário",
+      "admin": "Administrador",
+      "finance": "Financeiro",
+      "department_manager": "Administrador de departamento",
+      "member": "Membro"
+    },
+    "tooMany": "{{kind}}: no máximo {{max}}, {{count}} selecionados. Remova alguns primeiro.",
+    "search": "Pesquise departamentos, nomes de membros ou e-mails",
+    "remove": "Remover {{name}}",
+    "addEmail": "Adicionar por e-mail {{email}}",
+    "loadMore": "Carregar mais",
+    "selected": "{{count}} selecionados",
+    "retry": "Tentar novamente",
+    "members": "Membros",
+    "departments": "Departamentos",
+    "loadFailed": "Não foi possível carregar"
   }
 }

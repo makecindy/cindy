@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FAILED_VOICE_AUDIO_TTL_MS,
   isRetainedFailedVoiceAudioExpired,
@@ -43,11 +43,16 @@ export function useMobileFailedVoiceRetry(scopeKey?: string) {
     return current;
   }, [clear]);
 
+  const hasRetainedAudio = useCallback(() => retainedRef.current !== null, []);
+
   useEffect(() => {
     clear();
   }, [clear, scopeKey]);
 
   useEffect(() => clear, [clear]);
 
-  return { canRetry, retain, peek, clear, hasRetainedAudio: () => retainedRef.current !== null };
+  return useMemo(
+    () => ({ canRetry, retain, peek, clear, hasRetainedAudio }),
+    [canRetry, retain, peek, clear, hasRetainedAudio],
+  );
 }

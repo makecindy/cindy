@@ -1,0 +1,319 @@
+[
+ {
+  "raw": ""
+ },
+ {
+  "raw": "unknown"
+ },
+ {
+  "raw": "other"
+ },
+ {
+  "raw": "byok"
+ },
+ {
+  "raw": "auto"
+ },
+ {
+  "raw": "xd/auto"
+ },
+ {
+  "raw": "openrouter/auto"
+ },
+ {
+  "raw": "cindy/auto-review"
+ },
+ {
+  "raw": "byok-acme/claude-opus-5-5"
+ },
+ {
+  "raw": "byok-acme/my-private-model"
+ },
+ {
+  "raw": "claude-opus-5.5"
+ },
+ {
+  "raw": "claude-opus-5-5[1m]"
+ },
+ {
+  "raw": "anthropic/claude-opus-5-5"
+ },
+ {
+  "raw": "us.anthropic.claude-opus-5-5-20260101-v1:0"
+ },
+ {
+  "raw": "claude-sonnet-5-high"
+ },
+ {
+  "raw": "claude-fable-5-2"
+ },
+ {
+  "raw": "gpt-6.2-sol"
+ },
+ {
+  "raw": "openai/gpt-6.2-sol-xhigh"
+ },
+ {
+  "raw": "codex/gpt-6.2-sol"
+ },
+ {
+  "raw": "chatgpt/gpt-6.2-sol"
+ },
+ {
+  "raw": "codex-auto-review"
+ },
+ {
+  "raw": "o3-mini"
+ },
+ {
+  "raw": "gemini-4-neon-xhigh"
+ },
+ {
+  "raw": "google/gemini-4-neon"
+ },
+ {
+  "raw": "gemma-4-27b"
+ },
+ {
+  "raw": "deepseek-v4.1-flash"
+ },
+ {
+  "raw": "deepseek-ai/DeepSeek-V4.1-Flash"
+ },
+ {
+  "raw": "deepseek-v4-1-flash-1017"
+ },
+ {
+  "raw": "accounts/fireworks/models/deepseek-v4p1-flash"
+ },
+ {
+  "raw": "aliyun-bailian-token-plan/deepseek-v4.1-flash"
+ },
+ {
+  "raw": "qwen3.8-max"
+ },
+ {
+  "raw": "qwen/qwen3.8-max-thinking"
+ },
+ {
+  "raw": "qwen3p8-max"
+ },
+ {
+  "raw": "Qwen3.8 Omni Flash"
+ },
+ {
+  "raw": "qwen3.8-omni-flash"
+ },
+ {
+  "raw": "glm-5.3"
+ },
+ {
+  "raw": "zai-org/GLM-5.3"
+ },
+ {
+  "raw": "glm-5-3-flash-260828"
+ },
+ {
+  "raw": "iflytek-maas/xopglm53"
+ },
+ {
+  "raw": "xopglm53"
+ },
+ {
+  "raw": "kimi-k3.1-pro"
+ },
+ {
+  "raw": "k3.1-pro"
+ },
+ {
+  "raw": "moonshotai/kimi-k3.1-pro"
+ },
+ {
+  "raw": "iflytek-maas/xopkimik26"
+ },
+ {
+  "raw": "minimax-m3.1-flash"
+ },
+ {
+  "raw": "MiniMax-M3.1-Flash"
+ },
+ {
+  "raw": "grok-4.7-fast"
+ },
+ {
+  "raw": "x-ai/grok-4.7"
+ },
+ {
+  "raw": "xai/grok-4.7-fast-free"
+ },
+ {
+  "raw": "meta.llama4-maverick-17b-instruct-v1:0"
+ },
+ {
+  "raw": "meta-llama/llama-4-maverick"
+ },
+ {
+  "raw": "muse-spark-open"
+ },
+ {
+  "raw": "amazon.nova-pro-v1:0"
+ },
+ {
+  "raw": "nova-2-lite"
+ },
+ {
+  "raw": "nemotron-3.5-super-vl"
+ },
+ {
+  "raw": "nvidia/nemotron-3.5-lightning-30b-a3b"
+ },
+ {
+  "raw": "gpt-oss:20b"
+ },
+ {
+  "raw": "gpt-oss-20b"
+ },
+ {
+  "raw": "ant-ling/Ling-3.1-flash"
+ },
+ {
+  "raw": "inclusionai/ling-3.0-flash-fin-free"
+ },
+ {
+  "raw": "ring-1t"
+ },
+ {
+  "raw": "longcat-flash-chat"
+ },
+ {
+  "raw": "meituan/longcat-flash-thinking"
+ },
+ {
+  "raw": "iflytek-maas/spark-x2.6-4b"
+ },
+ {
+  "raw": "iflytek-maas/xoppaddleocrv16"
+ },
+ {
+  "raw": "iflytek-maas/xophunyuanocr"
+ },
+ {
+  "raw": "hunyuan-t2"
+ },
+ {
+  "raw": "hy4-turbo"
+ },
+ {
+  "raw": "doubao-seed-2-pro"
+ },
+ {
+  "raw": "seed-2.5-pro"
+ },
+ {
+  "raw": "mistral-large-3"
+ },
+ {
+  "raw": "devstral-2"
+ },
+ {
+  "raw": "command-a-03-2025"
+ },
+ {
+  "raw": "step-3"
+ },
+ {
+  "raw": "phi-5"
+ },
+ {
+  "raw": "granite-4-micro"
+ },
+ {
+  "raw": "sonar-pro"
+ },
+ {
+  "raw": "yi-lightning"
+ },
+ {
+  "raw": "baichuan-5"
+ },
+ {
+  "raw": "workers-ai/@cf/meta/llama-4-scout"
+ },
+ {
+  "raw": "siliconflow-cn/deepseek-v4.1-flash"
+ },
+ {
+  "raw": "vllm/my-finetune"
+ },
+ {
+  "raw": "my-custom-model"
+ },
+ {
+  "raw": "MY-CUSTOM-MODEL"
+ },
+ {
+  "raw": "text-embedding-3-small"
+ },
+ {
+  "raw": "voyage/voyage-4"
+ },
+ {
+  "raw": "gemini-embedding-2-preview"
+ },
+ {
+  "raw": "deepseek-v4.1-flash",
+  "options": {
+   "source": "preset:magpie",
+   "familyHint": "qwen"
+  }
+ },
+ {
+  "raw": "my-gateway-alias",
+  "options": {
+   "source": "preset:magpie",
+   "familyHint": "qwen"
+  }
+ },
+ {
+  "raw": "claude-opus-5-5",
+  "options": {
+   "familyHint": "mixed"
+  }
+ },
+ {
+  "raw": "auto",
+  "options": {
+   "familyHint": "mixed"
+  }
+ },
+ {
+  "raw": "other",
+  "options": {
+   "source": "preset:longcat"
+  }
+ },
+ {
+  "raw": "other",
+  "options": {
+   "familyHint": "anthropic"
+  }
+ },
+ {
+  "raw": "byok",
+  "options": {
+   "familyHint": "openai"
+  }
+ },
+ {
+  "raw": "my-longcat-alias",
+  "options": {
+   "source": "preset:longcat"
+  }
+ },
+ {
+  "raw": "my-custom-model",
+  "options": {
+   "familyHint": "not-a-family"
+  }
+ }
+]

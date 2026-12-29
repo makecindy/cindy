@@ -7,6 +7,7 @@ import {
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
+import { localDeviceControl, useLocalControlEpoch } from '@/features/device-link/localDeviceControl';
 import { extractIpcError } from '@/utils/ipcError';
 
 export type RemoteClaudeSessionRoute = 'gateway' | 'subscription';
@@ -110,6 +111,9 @@ export function resetRemoteClaudeSessionRouteCacheForTest(): void {
 function fetchRoute(deviceId: string, sessionId: string, owner: DataOwnerGeneration): void {
   ensureCacheOwnerCurrent();
   if (!isDataOwnerGenerationCurrent(owner)) return;
+  const control = localDeviceControl();
+  const epoch = control.epoch(deviceId);
+  if (epoch === null) return;
   const until = unsupportedUntilByDevice.get(deviceId);
   if (until !== undefined && Date.now() < until) return;
   const key = cacheKey(owner, deviceId, sessionId);
@@ -123,6 +127,7 @@ function fetchRoute(deviceId: string, sessionId: string, owner: DataOwnerGenerat
       if (!isDataOwnerGenerationCurrent(owner)) return;
       ensureCacheOwnerCurrent();
       if (activeSeqByKey.get(key) !== reqSeq) return;
+      if (control.epoch(deviceId) !== epoch) return;
       const disconnected = disconnectEpoch !== requestDisconnectEpoch;
       const hasListeners = (listenersByKey.get(key)?.size ?? 0) > 0;
       if (disconnected && !hasListeners) return;
@@ -133,6 +138,7 @@ function fetchRoute(deviceId: string, sessionId: string, owner: DataOwnerGenerat
       ensureCacheOwnerCurrent();
       if (activeSeqByKey.get(key) !== reqSeq) return;
       if (disconnectEpoch !== requestDisconnectEpoch) return;
+      if (control.denied(deviceId, epoch, err)) return;
       const unsupported =
         extractIpcError(err)?.code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED'
         || (err instanceof Error && /\[(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED\]/.test(err.message));
@@ -161,7 +167,7 @@ function retainLinkListeners(api: DeviceLinkApi): () => void {
   let state = linkListeners.get(api);
   if (!state) {
     const offPush = api.onRemotePush((push, localOwnerStamp) => {
-      if (push.channel !== ROUTE_CHANGED_CHANNEL) return;
+      if (push.channel !== ROUTE_CHANGED_CHANNEL || localDeviceControl().epoch(push.deviceId) === null) return;
       if (!isDeviceLinkRemotePushCurrent(push, localOwnerStamp)) return;
       const payload = push.payload as { sessionId?: unknown; route?: unknown } | null;
       if (!payload || typeof payload.sessionId !== 'string') return;
@@ -228,7 +234,8 @@ export function useRemoteClaudeSessionRoute(
 
   const currentOwner = getDataOwnerGeneration();
   const effectiveOwner = isDataOwnerGenerationCurrent(owner) ? owner : currentOwner;
-  const key = deviceId && sessionId ? cacheKey(effectiveOwner, deviceId, sessionId) : null;
+  const controlEpoch = useLocalControlEpoch(deviceId);
+  const key = controlEpoch !== null && deviceId && sessionId ? cacheKey(effectiveOwner, deviceId, sessionId) : null;
   const [state, setState] = useState<{ key: string | null; route: RemoteClaudeSessionRoute | null }>(() => {
     if (!key) return { key: null, route: null };
     ensureCacheOwnerCurrent();
@@ -262,7 +269,7 @@ export function useRemoteClaudeSessionRoute(
       }
       releaseLink();
     };
-  }, [key, deviceId, sessionId, effectiveOwner]);
+  }, [key, deviceId, sessionId, effectiveOwner, controlEpoch]);
 
   if (!key) return null;
   ensureCacheOwnerCurrent();

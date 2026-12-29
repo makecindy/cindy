@@ -1,4 +1,5 @@
 import { ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
+import { SHARED_TASK_REPLAY_AUTHOR } from './sharedTaskReplay.js';
 import { handoffPreviewText } from './agentHandoff.js';
 import type { ClaimedOversizedInput, ContextOverflowRolloverDeps } from './contextOverflowRollover.js';
 import type { MakerSessionCreateOpts as CreateOpts } from './sessionRequest.js';
@@ -259,7 +260,7 @@ export async function replayContextRecoveryWithPorts(ports: ReplayContextRecover
         model: row.model ?? undefined,
         providerId: row.providerId,
         effort: (row.effort ?? undefined) as CreateOpts['effort'],
-        fastMode: pluginEngine ? false : (row.fastMode ?? false),
+        fastMode: row.fastMode ?? false,
         permissionMode: (row.permissionMode ?? 'ask') as CreateOpts['permissionMode'],
         planMode: !!row.planModeEnabled,
         title: row.title ?? undefined,
@@ -300,6 +301,9 @@ export async function replayContextRecoveryWithPorts(ports: ReplayContextRecover
         {
           signal: recovery?.signal,
           [ACCEPTED_ATTACHMENT_REPLAY]: true,
+          ...(recovery?.sharedTaskAuthor
+            ? { [SHARED_TASK_REPLAY_AUTHOR]: recovery.sharedTaskAuthor }
+            : {}),
           ...(recovery?.continueFromHistory && {
             [ports.PI_CACHE_RECOVERY_EXPECTATION]: recovery.piCacheCompatibility,
             ...(recovery.piCacheCompatibility ? { retryUserClientId: recovery.sourceUserClientId } : {}),
@@ -322,18 +326,19 @@ export interface RecoveryCallbackPorts {
     getInputAbortSignal(sessionId: string): AbortSignal;
     skippedOversizedInputClientId?(sessionId: string, claim: ClaimedOversizedInput): string | undefined;
   } | null;
-  resetWireNotes(sessionId: string): void;
+  resetWireNotes(sessionId: string, replayedDeviceNote?: string): void;
   persistSkippedOversizedInput?(sessionId: string, clientId: string): void;
 }
 
 export function contextRecoveryRebuilt(
-  ports: RecoveryCallbackPorts, sessionId: string,
+  ports: RecoveryCallbackPorts, ...[sessionId, source]: Parameters<NonNullable<ContextOverflowRolloverDeps['onRebuilt']>>
 ): void {
   const coordinator = ports.getCoordinator();
-  if (!coordinator?.hasInFlightPreSendAutoResume?.(sessionId)) {
+  if (source !== 'account-selection' && !coordinator?.hasInFlightPreSendAutoResume?.(sessionId)) {
     coordinator?.clearError(sessionId);
   }
-  ports.resetWireNotes(sessionId);
+  if (typeof source === 'object') ports.resetWireNotes(sessionId, source.replayedDeviceNote);
+  else ports.resetWireNotes(sessionId);
 }
 
 export function contextRecoveryAbortSignal(

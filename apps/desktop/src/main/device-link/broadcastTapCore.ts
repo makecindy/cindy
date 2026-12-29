@@ -24,7 +24,7 @@ export type BroadcastTapListener = (
   channel: string,
   payload: unknown,
   ownerStamp?: DataOwnerPushStamp,
-) => void;
+) => void | boolean;
 export interface BroadcastTapPorts {
 activeOwnerScopeKey: typeof activeOwnerScopeKey;
 getActiveDataOwnerPushStamp: typeof getActiveDataOwnerPushStamp;
@@ -77,16 +77,15 @@ function tapWindowBroadcast(
   channel: string,
   payload: unknown,
   ownerStamp?: DataOwnerPushStamp,
-): void {
-  if (listener === null) return;
-  if (!PUSH_FORWARD_ALLOWLIST.has(channel)) return;
+): boolean {
+  if (listener === null) return false;
+  if (!PUSH_FORWARD_ALLOWLIST.has(channel)) return false;
   const hasCapturedStamp = arguments.length >= 3;
   let stamp = ownerStamp;
   if (!hasCapturedStamp) {
     stamp = getSafeDataOwnerPushStamp();
   }
-  if (stamp === undefined) listener(channel, payload);
-  else listener(channel, payload, stamp);
+  return (stamp === undefined ? listener(channel, payload) : listener(channel, payload, stamp)) === true;
 }
 
 function setBroadcastTapListener(next: BroadcastTapListener | null): void {

@@ -147,6 +147,25 @@ export type PrStatusResult =
       authExpired?: boolean;
     };
 
+export function orderSessionPrs<T>(
+  items: readonly T[],
+  refOf: (item: T) => Pick<SessionPrRef, 'pinned' | 'priority' | 'lastSeenAt'>,
+  statusOf: (item: T) => { ok: true; status: PrStatusKind } | { ok: false } | null | undefined,
+): T[] {
+  const isSettled = (item: T) => {
+    const status = statusOf(item);
+    return status?.ok === true && (status.status === 'merged' || status.status === 'closed');
+  };
+  return [...items].sort((a, b) => {
+    const left = refOf(a);
+    const right = refOf(b);
+    return Number(!!right.pinned) - Number(!!left.pinned)
+      || (right.priority ?? 0) - (left.priority ?? 0)
+      || Number(isSettled(a)) - Number(isSettled(b))
+      || (right.lastSeenAt ?? 0) - (left.lastSeenAt ?? 0);
+  });
+}
+
 export type PrStatusFailureReason =
   | 'gh-missing'
   | 'gh-not-logged-in'

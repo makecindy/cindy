@@ -154,8 +154,8 @@ describe('统一 composer 建议入口', () => {
     const plan = screen.getByRole('menuitemcheckbox', { name: 'planMode.menuItem' });
     expect(plan.getAttribute('aria-checked')).toBe('true');
     expect(plan.className).toContain('rounded-lg');
-    expect(plan.className).toContain('px-3');
-    expect(plan.className).toContain('py-2');
+    expect(plan.className).toContain('px-2.5');
+    expect(plan.className).toContain('h-[36px]');
     expect(plan.className).not.toContain('hover:bg-');
     expect(plan.hasAttribute('data-menu-row')).toBe(true);
     expect(plan.getAttribute('data-state')).toBe('checked');
@@ -388,6 +388,45 @@ describe('PlanActionCard 取消(Esc)与 ⏎ 去重', () => {
     expect(send.disabled).toBe(false);
     fireEvent.click(send);
     expect(onRespond).toHaveBeenCalledWith('pr-4', false, '再加一步测试');
+  });
+
+  it.each(['expanded', 'half', 'minimized', 'edit'] as const)('计划卡在 %s 状态不提示未实现的行内评论', (viewerState) => {
+    render(createElement(PlanViewerCard, {
+      pending: { requestId: 'review', plan: '# Plan', planFilePath: '/repo/plan.md' },
+      viewerState,
+      workingDir: '/repo',
+      lastExpandedState: 'expanded',
+      onStateChange: vi.fn(),
+    }));
+    expect(screen.getByText('newChat.planReview.title')).toBeTruthy();
+    expect(screen.queryByText('newChat.planReview.hintSelect')).toBeNull();
+    expect(screen.queryByText('newChat.planReview.hintEditMode')).toBeNull();
+  });
+
+  it('编辑计划时将 @ 和后面的文字原样作为正文传递', () => {
+    const pending = { requestId: 'review', plan: '# Plan', planFilePath: '/repo/plan.md' };
+    const onPlanContentChange = vi.fn();
+    render(
+      createElement(PlanViewerCard, {
+        pending,
+        viewerState: 'edit',
+        workingDir: '/repo',
+        lastExpandedState: 'expanded',
+        onStateChange: vi.fn(),
+        onPlanContentChange,
+      }),
+    );
+
+    const content = '# Plan @note';
+    fireEvent.change(screen.getByLabelText('newChat.planReview.toolbar.edit'), {
+      target: { value: content },
+    });
+    expect(onPlanContentChange).toHaveBeenCalledWith(
+      pending.requestId,
+      pending.planFilePath,
+      content,
+      expect.any(Function),
+    );
   });
 
   it('工具条取消按钮聚焦时 Enter 触发取消, 不触发全局批准', () => {

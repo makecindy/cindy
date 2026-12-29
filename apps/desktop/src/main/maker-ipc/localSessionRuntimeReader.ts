@@ -1,36 +1,39 @@
 import type { EngineKind, Session, SessionMeta } from '@cindy/maker-core';
 import type { SessionRuntimeSnapshot } from '@cindy/mcps';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
-import { isPluginEngineProviderIdShape } from '../../shared/subscriptionAccounts.js';
+import { parsePluginEngineProviderId } from '../../shared/pluginEngineProviderId.js';
 import { isPluginEngineEffort } from '../../shared/pluginEngines.js';
 import type { SessionRuntimeResult } from './sessionControlService.js';
 
 type LocalProfileRow = Pick<SessionMeta, 'model' | 'providerId' | 'effort' | 'permissionMode'> & {
+  fastMode?: boolean | 'ultrafast' | null;
   agentDeviceId?: string | null;
 };
 
 export function projectAcpRuntimeProfiles(
   row: Omit<LocalProfileRow, 'permissionMode' | 'effort'> & { effort?: unknown },
-  live?: Pick<Session, 'agentKind' | 'model'> | null,
+  live?: Pick<Session, 'agentKind' | 'model'> & Partial<Pick<Session, 'getFastMode'>> | null,
 ) {
   const baseline = {
     agentKind: 'acp' as const, model: row.model,
-    providerId: isPluginEngineProviderIdShape(row.providerId) ? row.providerId : null,
+    providerId: parsePluginEngineProviderId(row.providerId)?.providerId ?? null,
     agentDeviceId: row.agentDeviceId?.trim() || null,
-    effort: isPluginEngineEffort(row.effort) ? row.effort : null, fastMode: false,
+    effort: isPluginEngineEffort(row.effort) ? row.effort : null, fastMode: row.fastMode ?? false,
   };
-  return { baseline, effective: live?.agentKind === 'acp' ? { ...baseline, model: live.model } : baseline };
+  return { baseline, effective: live?.agentKind === 'acp' ? {
+    ...baseline, model: live.model, fastMode: live.getFastMode?.() ?? baseline.fastMode,
+  } : baseline };
 }
 
 export function createLocalSessionRuntimeReader(deps: {
   readQueueBlock(id: string): Promise<SessionRuntimeSnapshot['queueBlock']>;
   readAcpTask(id: string): Promise<LocalProfileRow | null>;
   readActivity(id: string): Promise<SessionActivitySnapshot>;
-  live(id: string): Pick<Session, 'agentKind' | 'model' | 'getTurnControlSnapshot'> | undefined;
+  live(id: string): Pick<Session, 'agentKind' | 'model' | 'getTurnControlSnapshot'> & Partial<Pick<Session, 'getFastMode'>> | undefined;
   readControl(
     id: string,
     agentDeviceId: string | null,
-  ): Promise<Pick<SessionRuntimeSnapshot,
+  ): Promise<Pick<SessionRuntimeSnapshot<EngineKind>,
     'runtimeGeneration' | 'fallbackEnabled' | 'lastRouteChange' | 'pendingMutation' | 'routeSource' | 'contextTokens'>>;
   ownerGuard(): () => boolean;
   readOther(params: { targetSessionId: string }): Promise<SessionRuntimeResult>;

@@ -1,3 +1,4 @@
+import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
 import { app, BrowserWindow, contentTracing, type WebContents } from 'electron';
 import { Session } from 'node:inspector';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
@@ -5,7 +6,7 @@ import { writeFile, copyFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import type { PerformanceTraceEvent } from '../../shared/performanceTrace';
 import type { TraceCapture } from './controller';
-import { projectCpuProfile, type CpuProfile, type TraceReport, type TraceSample } from './report';
+import { projectCpuProfile, type CpuProfile, type TraceReport, type TraceSample, type TraceStartupStage } from './report';
 
 const TRACE_BUFFER_KB = 32 * 1024;
 const PROCESS_TYPES = new Set([
@@ -20,12 +21,15 @@ const PROCESS_TYPES = new Set([
 ]);
 let traceBusy = false;
 
+class ProfilerTimeout extends Error {}
+class ProfilerBusy extends Error {}
+
 function bounded<T>(work: Promise<T>, ms = 10_000): Promise<T> {
   let timer: ReturnType<typeof setTimeout>;
   return Promise.race([
     work,
     new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error('Profiler timed out')), ms);
+      timer = setTimeout(() => reject(new ProfilerTimeout('Profiler timed out')), ms);
     }),
   ]).finally(() => clearTimeout(timer));
 }
@@ -72,69 +76,6 @@ export async function beginNativeTrace({
     rendererOffset = 0;
   let partial = false;
   const profiles: TraceReport['profiles'] = [];
-  try {
-    inspector.connect();
-    await post(inspector, 'Profiler.enable');
-    assertCurrent();
-    await post(inspector, 'Profiler.setSamplingInterval', { interval: 4000 });
-    assertCurrent();
-    mainOffset = Date.now() - startedAt;
-    await post(inspector, 'Profiler.start');
-    mainStarted = true;
-  } catch {
-    partial = true;
-    inspector.disconnect();
-  }
-  try {
-    assertCurrent();
-    if (sender.debugger.isAttached()) throw new Error('Debugger already attached');
-    sender.debugger.attach('1.3');
-    attached = true;
-    await bounded(sender.debugger.sendCommand('Profiler.enable'));
-    assertCurrent();
-    await bounded(sender.debugger.sendCommand('Profiler.setSamplingInterval', { interval: 4000 }));
-    assertCurrent();
-    rendererOffset = Date.now() - startedAt;
-    await bounded(sender.debugger.sendCommand('Profiler.start'));
-    rendererStarted = true;
-  } catch {
-    partial = true;
-  }
-  const previousTraceBusy = traceBusy;
-  let startPending = false;
-  try {
-    assertCurrent();
-    if (previousTraceBusy) throw new Error('Previous Chromium trace is still saving');
-    traceBusy = true;
-    const starting = contentTracing.startRecording({
-      recording_mode: 'record-until-full',
-      trace_buffer_size_in_kb: TRACE_BUFFER_KB,
-      included_categories: [
-        'devtools.timeline',
-        'v8',
-        'latencyInfo',
-        'blink.user_timing',
-        'disabled-by-default-v8.cpu_profiler',
-      ],
-    });
-    startPending = true;
-    try {
-      await bounded(starting);
-    } catch (error) {
-      void starting
-        .then(() => contentTracing.stopRecording())
-        .then((file) => rm(file, { force: true }))
-        .catch(() => {})
-        .finally(() => {
-          traceBusy = false;
-        });
-      throw error;
-    }
-    traceStarted = true;
-  } catch {
-    partial = true;
-    if (!previousTraceBusy && !startPending) traceBusy = false;
-  }
   const loopDelay = monitorEventLoopDelay({ resolution: 20 });
   loopDelay.enable();
   let capacityPending = false;
@@ -177,10 +118,87 @@ export async function beginNativeTrace({
     }
   }, 1000);
   interval.unref();
+  const startup: TraceStartupStage[] = [];
+  let stageStart = performance.now();
+  const finishStage = (stage: TraceStartupStage['stage'], started: boolean, error?: unknown) => {
+    const now = performance.now();
+    const outcome = started ? 'ready' : error instanceof ProfilerBusy ? 'busy'
+      : error instanceof ProfilerTimeout ? 'timeout' : 'failed';
+    startup.push({ stage, durationMs: Math.round(now - stageStart), outcome });
+    stageStart = now;
+  };
+  try {
+    inspector.connect();
+    await post(inspector, 'Profiler.enable');
+    assertCurrent();
+    await post(inspector, 'Profiler.setSamplingInterval', { interval: 4000 });
+    assertCurrent();
+    mainOffset = Date.now() - startedAt;
+    await post(inspector, 'Profiler.start');
+    mainStarted = true;
+    finishStage('main', true);
+  } catch (error) {
+    finishStage('main', false, error);
+    partial = true;
+    inspector.disconnect();
+  }
+  try {
+    assertCurrent();
+    if (sender.debugger.isAttached()) throw new ProfilerBusy('Debugger already attached');
+    sender.debugger.attach('1.3');
+    attached = true;
+    await bounded(sender.debugger.sendCommand('Profiler.enable'));
+    assertCurrent();
+    await bounded(sender.debugger.sendCommand('Profiler.setSamplingInterval', { interval: 4000 }));
+    assertCurrent();
+    rendererOffset = Date.now() - startedAt;
+    await bounded(sender.debugger.sendCommand('Profiler.start'));
+    rendererStarted = true;
+    finishStage('renderer', true);
+  } catch (error) {
+    finishStage('renderer', false, error);
+    partial = true;
+  }
+  const previousTraceBusy = traceBusy;
+  let startPending = false;
+  try {
+    assertCurrent();
+    if (previousTraceBusy) throw new ProfilerBusy('Previous Chromium trace is still saving');
+    traceBusy = true;
+    const starting = contentTracing.startRecording({
+      recording_mode: 'record-until-full',
+      trace_buffer_size_in_kb: TRACE_BUFFER_KB,
+      included_categories: [
+        'devtools.timeline',
+        'v8',
+        'latencyInfo',
+        'blink.user_timing',
+      ],
+    });
+    startPending = true;
+    try {
+      await bounded(starting);
+    } catch (error) {
+      void starting
+        .then(() => contentTracing.stopRecording())
+        .then((file) => rm(file, { force: true }))
+        .catch(() => {})
+        .finally(() => {
+          traceBusy = false;
+        });
+      throw error;
+    }
+    traceStarted = true;
+    finishStage('chromium', true);
+  } catch (error) {
+    finishStage('chromium', false, error);
+    partial = true;
+    if (!previousTraceBusy && !startPending) traceBusy = false;
+  }
   const onDestroyed = () => {
     void onStop();
   };
-  sender.once('destroyed', onDestroyed);
+  const offDestroyed = onceWebContentsEvent(sender, 'destroyed', onDestroyed);
   const onMinimize = () =>
     onEvent([{ at: Date.now(), kind: 'visibility', label: 'minimized', durationMs: 0 }]);
   const onRestore = () =>
@@ -189,12 +207,13 @@ export async function beginNativeTrace({
   window?.on('restore', onRestore);
   let stopped = false;
   return {
+    startup,
     stop: async ({ discard } = { discard: false }) => {
       if (stopped) return { profiles, partial };
       stopped = true;
       clearInterval(interval);
       loopDelay.disable();
-      sender.removeListener('destroyed', onDestroyed);
+      offDestroyed();
       window?.removeListener('minimize', onMinimize);
       window?.removeListener('restore', onRestore);
       const collect = async (

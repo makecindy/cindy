@@ -76,4 +76,52 @@ describe('video settlement owner-bound persistence and restart recovery', () => 
     expect(state.warn).toHaveBeenCalledWith('Video settlement identity conflict', { reason: 'owner' });
     expect(db.prepare('SELECT owner, state FROM video_settlements').get()).toEqual({ owner: 'owner-a', state: 'complete' });
   });
+
+  it('recovers tasks that share one query route separately, each through its own task parameter', async ({ onTestFinished }) => {
+    vi.useFakeTimers(); vi.setSystemTime(1_000_000);
+    state.owner = 'owner-a'; state.generation = 1;
+    const db = new Database(':memory:');
+    onTestFinished(() => { stopVideoSettlementRecovery(); db.close(); });
+    db.exec(readFileSync(new URL('../../../../drizzle/0178_video_settlements.sql', import.meta.url), 'utf8'));
+    attach(db, 1);
+    state.send.mockImplementation(async (url: string) => new Response(null, { status: 200, headers: {
+      'X-Xindong-Billing-Mode': 'final', 'X-Xindong-Settlement-Ref': `ref-${url.split('=')[1]}`, 'X-Xindong-Settlement-State': 'complete',
+      'X-Xindong-Currency': 'CNY', 'X-Xindong-Charged-Amount': '0', 'X-Xindong-Settlement-Id': `id-${url.split('=')[1]}`, 'X-Xindong-Settlement-Outcome': 'succeeded',
+    } }));
+    for (const taskId of ['one', 'two']) {
+      await expect(gatewayVideoSettlementObserver.register({ owner: 'owner-a', taskId, gatewayOrigin: 'https://gateway.example',
+        pollPath: `/tasks?task_ids=${taskId}`, model: 'video', createdAt: Date.now() },
+      { mode: 'final', settlement: { ref: `ref-${taskId}`, state: 'pending', currency: 'CNY' } })).resolves.toBe(true);
+    }
+    await vi.advanceTimersByTimeAsync(35_000);
+    expect(state.send.mock.calls.map(([url]) => url).sort()).toEqual([
+      'https://gateway.example/tasks?task_ids=one', 'https://gateway.example/tasks?task_ids=two',
+    ]);
+    expect(db.prepare('SELECT poll_path, state FROM video_settlements ORDER BY poll_path').all()).toEqual([
+      { poll_path: '/tasks?task_ids=one', state: 'complete' }, { poll_path: '/tasks?task_ids=two', state: 'complete' },
+    ]);
+  });
+
+  it('a settlement registered while recovery is idle is checked once it falls due, without another start', async ({ onTestFinished }) => {
+    vi.useFakeTimers(); vi.setSystemTime(1_000_000);
+    state.owner = 'owner-a'; state.generation = 1;
+    const dir = mkdtempSync(join(tmpdir(), 'video-settlement-fixture-'));
+    const db = new Database(join(dir, 'fixture.sqlite'));
+    onTestFinished(() => { stopVideoSettlementRecovery(); if (db.open) db.close(); rmSync(dir, { recursive: true, force: true }); });
+    db.exec(readFileSync(new URL('../../../../drizzle/0178_video_settlements.sql', import.meta.url), 'utf8'));
+    attach(db, 1);
+    startVideoSettlementRecovery();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(state.send).not.toHaveBeenCalled();
+    const binding = { owner: 'owner-a', taskId: 'task', gatewayOrigin: 'https://gateway.example', pollPath: '/native/tasks/task', model: 'video', createdAt: Date.now() };
+    state.send.mockResolvedValueOnce(new Response(null, { status: 410, headers: {
+      'X-Xindong-Billing-Mode': 'final', 'X-Xindong-Settlement-Ref': 'ref', 'X-Xindong-Settlement-State': 'complete',
+      'X-Xindong-Currency': 'CNY', 'X-Xindong-Charged-Amount': '0', 'X-Xindong-Settlement-Id': 'id', 'X-Xindong-Settlement-Outcome': 'timeout',
+    } }));
+    await expect(gatewayVideoSettlementObserver.register(binding, { mode: 'final', settlement: { ref: 'ref', state: 'pending', currency: 'CNY' } }))
+      .resolves.toBe(true);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(state.send).toHaveBeenCalledExactlyOnceWith('https://gateway.example/native/tasks/task', expect.objectContaining({ method: 'GET' }));
+    expect(db.prepare('SELECT state, next_check_at FROM video_settlements').get()).toEqual({ state: 'complete', next_check_at: null });
+  });
 });

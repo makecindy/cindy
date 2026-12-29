@@ -25,7 +25,7 @@ import { fillBotModelGroupRoutes } from '../../../maker-host/bot-model-chain-set
 import { botRemoteManagement } from '../botRemoteManagement.js';
 import { createBotRemoteEditors } from '../botRemoteEditors.js';
 import { getBotRemoteSettingsSource, readBotSettingsProfile, updateBotProfile } from '../bots.js';
-import { setBotSkillEnabledForBot } from '../../../maker-ipc/botSkillService.js';
+import { listBotSkillsForBot, setBotSkillEnabledForBot } from '../../../maker-ipc/botSkillService.js';
 import { requestBotRuntimeEpochRefresh } from '../../../maker-ipc/botRuntimeEpochRefreshSignal.js';
 
 function callProfile(op: string, args?: Record<string, unknown>) {
@@ -62,6 +62,16 @@ it.each(['profile.update', 'profile.acceptModelSelection'])('stores and returns 
   expect((await callProfile('profile.get')).result).toMatchObject({ ok: true, value: { profile: { capabilities: modelCapabilities(original) } } });
   expect(vi.mocked(fillBotModelGroupRoutes).mock.calls).toEqual([[[selected]]]);
   vi.mocked(fillBotModelGroupRoutes).mockClear();
+});
+
+it('forwards strict catalog enumeration to the skill service while keeping display reads unchanged', async () => {
+  vi.mocked(getBotRemoteSettingsSource).mockResolvedValue({ source: { canonicalSessionId: 'main-1' } } as never);
+  vi.mocked(listBotSkillsForBot).mockResolvedValueOnce([{ slug: 'blocked', name: 'Blocked', description: '', updatedAt: '', unreadable: true }]);
+  expect((await callProfile('capabilities.catalog', { forConfigSync: true })).result).toMatchObject({ ok: true, value: { personalComplete: false } });
+  expect(listBotSkillsForBot).toHaveBeenLastCalledWith('bot-1', { forConfigSync: true });
+  vi.mocked(listBotSkillsForBot).mockResolvedValueOnce([]);
+  expect((await callProfile('capabilities.catalog')).result).toMatchObject({ ok: true, value: { personal: [] } });
+  expect(listBotSkillsForBot).toHaveBeenLastCalledWith('bot-1');
 });
 
 it('moves a learned skill to the disabled store and refreshes the teammate through the phone composition', async () => {

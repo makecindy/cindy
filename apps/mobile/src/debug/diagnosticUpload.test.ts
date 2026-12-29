@@ -123,3 +123,26 @@ describe("manual mobile diagnostic upload", () => {
     }
   });
 });
+
+it("reprojects Android exit evidence before encoding the manual client-log body", async () => {
+  const d = deps();
+  d.platform = "android";
+  d.snapshot = async () => [{
+    at: 1_750_000_000_000,
+    event: "native crash",
+    fields: {
+      source: "exit_info", reason: "anr", anr: "trace=available|timeout=unknown|wait=unknown|owner=unknown", exitId: "exit:1750000000000:37",
+      scene: "active>background|session|heap=mid|age=3s",
+      trace: "private conversation\nat app.cindy.Screen.show(Screen.kt:12)\n/data/local/private",
+      thread: "private-name",
+    },
+  }];
+  expect((await uploadDiagnosticSnapshot(d)).kind).toBe("uploaded");
+  const body = JSON.parse(String(vi.mocked(d.fetch).mock.calls[0]![1].body));
+  expect(body.__topic__).toBe("cindy-client-log");
+  expect(JSON.parse(body.__logs__[0].msg)).toMatchObject({
+    trace: "at app.cindy.Screen.show(SourceFile:12)", exitId: "exit:1750000000000:37",
+    scene: "active>background|session|heap=mid|age=3s",
+  });
+  expect(JSON.stringify(body)).not.toMatch(/private|Screen\.kt/);
+});

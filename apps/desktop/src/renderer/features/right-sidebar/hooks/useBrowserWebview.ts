@@ -10,6 +10,7 @@ import {
   parseInvalidGuestInstanceId,
 } from '@/lib/webviewCall';
 import { browserWebviewPool } from '../lib/browserWebviewPool';
+import { cancelBrowserTabNavigation } from '../lib/browserTabNavigation';
 import {
   consumePendingKillCause,
   reportRsbBrowserTab,
@@ -19,7 +20,7 @@ import {
 export const BROWSER_NAVIGATION_FUSE_LIMIT = 12;
 export const BROWSER_NAVIGATION_FUSE_WINDOW_MS = 2_000;
 
-type PendingNavigation = { kind: 'load' | 'reload' };
+type PendingNavigation = { kind: 'load'; url: string } | { kind: 'reload' };
 
 function normalizeNavigationUrl(url: string): string {
   try {
@@ -68,6 +69,7 @@ export interface UseBrowserWebviewResult {
 
   navigate: (url: string) => void;
   reload: () => void;
+  reuseNavigation: (url: string, reloadIfSame: boolean) => boolean;
   goBack: () => void;
   goForward: () => void;
   stop: () => void;
@@ -106,8 +108,7 @@ export function useBrowserWebview(
   const visibleRef = useRef(visible === true);
   visibleRef.current = visible === true;
 
-  const beginNavigation = useCallback((kind: PendingNavigation['kind']) => {
-    const operation = { kind };
+  const beginNavigation = useCallback((operation: PendingNavigation) => {
     pendingNavigation.current = operation;
     setIsLoading(true);
     return operation;
@@ -224,6 +225,9 @@ export function useBrowserWebview(
     const onFavicon = (e: Electron.PageFaviconUpdatedEvent) => {
       setFavicon(selectPersistableFavicon(e.favicons));
     };
+    const onGuestNavigate = () => {
+      if (visibleRef.current && isWebviewLive(entry.webview)) cancelBrowserTabNavigation(tabId);
+    };
     const observeGuestCommit = (reportedUrl: string) => {
       const matchesCommitted = isSameNavigationUrl(reportedUrl, committedUrlRef.current);
       if (matchesCommitted && (
@@ -244,7 +248,12 @@ export function useBrowserWebview(
       refreshNav();
     };
     const onDidNavigateInPage = (e: Electron.DidNavigateInPageEvent) => {
-      if (e.isMainFrame) observeGuestCommit(e.url);
+      if (e.isMainFrame && observeGuestCommit(e.url)) {
+        const operation = pendingNavigation.current;
+        if (!operation || (operation.kind === 'load' && !isSameNavigationUrl(operation.url, e.url))) {
+          onGuestNavigate();
+        }
+      }
       refreshNav();
     };
     const onStartLoading = () => {
@@ -296,6 +305,7 @@ export function useBrowserWebview(
 
     entry.webview.addEventListener('page-title-updated', onTitle);
     entry.webview.addEventListener('page-favicon-updated', onFavicon);
+    entry.webview.addEventListener('will-navigate', onGuestNavigate);
     entry.webview.addEventListener('did-navigate', onDidNavigate);
     entry.webview.addEventListener('did-navigate-in-page', onDidNavigateInPage);
     entry.webview.addEventListener('did-start-loading', onStartLoading);
@@ -325,6 +335,7 @@ export function useBrowserWebview(
     return () => {
       entry.webview.removeEventListener('page-title-updated', onTitle);
       entry.webview.removeEventListener('page-favicon-updated', onFavicon);
+      entry.webview.removeEventListener('will-navigate', onGuestNavigate);
       entry.webview.removeEventListener('did-navigate', onDidNavigate);
       entry.webview.removeEventListener('did-navigate-in-page', onDidNavigateInPage);
       entry.webview.removeEventListener('did-start-loading', onStartLoading);
@@ -364,7 +375,7 @@ export function useBrowserWebview(
       finishNavigation();
       return;
     }
-    const operation = beginNavigation('load');
+    const operation = beginNavigation({ kind: 'load', url: nextUrl });
     const finishLoad = () => finishNavigation(operation) && isWebviewLive(liveWebview);
     const onLoadRejected = (reason: unknown, synchronous = false) => {
       if (!finishLoad()) return;
@@ -397,9 +408,21 @@ export function useBrowserWebview(
     setResourceAlert(null);
     const wv = interruptNavigation();
     if (!wv) return;
-    const operation = beginNavigation('reload');
+    const operation = beginNavigation({ kind: 'reload' });
     callWebviewSafely(() => wv.reload(), () => finishNavigation(operation));
   }, [beginNavigation, finishNavigation, interruptNavigation]);
+  const reuseNavigation = useCallback((targetUrl: string, reloadIfSame: boolean): boolean => {
+    const webview = webviewRef.current;
+    if (!webview || !isWebviewLive(webview)) return false;
+    const pending = pendingNavigation.current;
+    const committed = readGuestUrl(webview);
+    if (committed && isSameNavigationUrl(committed, targetUrl) &&
+        isSameNavigationUrl(displayedUrlRef.current, targetUrl)) {
+      if (reloadIfSame) reload();
+      return true;
+    }
+    return pending?.kind === 'load' && isSameNavigationUrl(pending.url, targetUrl);
+  }, [isWebviewLive, reload]);
   const goBack = useCallback(() => { interruptNavigation('goBack'); }, [interruptNavigation]);
   const goForward = useCallback(() => { interruptNavigation('goForward'); }, [interruptNavigation]);
   const stop = useCallback(() => { interruptNavigation('stop'); }, [interruptNavigation]);
@@ -421,6 +444,7 @@ export function useBrowserWebview(
     resourceAlert,
     navigate,
     reload,
+    reuseNavigation,
     goBack,
     goForward,
     stop,

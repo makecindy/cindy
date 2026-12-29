@@ -86,7 +86,8 @@ it('tracks direct media route preference, slow primary promotion, TTL expiry and
   expect(route.shouldProbeFirstChunk()).toBe(true);
   expect(directUploadPrimaryCutoffMs(100 * 1024)).toBe(6_000);
   expect(directUploadPrimaryCutoffMs(1024 * 1024)).toBe(8_000);
-  expect(directUploadPrimaryCutoffMs(8 * 1024 * 1024)).toBe(15_000);
+  expect(directUploadPrimaryCutoffMs(2 * 1024 * 1024)).toBe(16_000);
+  expect(directUploadPrimaryCutoffMs(8 * 1024 * 1024)).toBe(30_000);
   expect(isSlowDirectUpload(200 * 1024, 1_000)).toBe(false);
   expect(isSlowDirectUpload(200 * 1024, 10_000)).toBe(true);
   expect(isSlowDirectUpload(1024 * 1024, 3_000)).toBe(false);

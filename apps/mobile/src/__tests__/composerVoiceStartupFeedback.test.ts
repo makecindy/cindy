@@ -54,9 +54,12 @@ function readCallbacks(page: string) {
         const composerFocused = false, firstMessageInputFocused = false;
         const modelSheetOpen = false, permissionSheetOpen = false, composerVoiceHoldActive = false;
         const composerImageHoldActive = false;
+        const voiceBubbleShown = false;
         // 收起胶囊点开的过渡期(useComposerPillOpen)不在本用例范围:语音按下前后都未点胶囊。
         const composerPillOpen = { opening: false };
         const composerDragOpen = false;
+        const holdToTalk = { minimized: null, keepCardOpen: false };
+        const draft = '', firstMessage = '';
         return ${cardActive};
       } };`,
       { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
@@ -103,6 +106,8 @@ function testShortcutRecording(callbacks: ReturnType<typeof readCallbacks>) {
       voiceStopInFlightRef: { current: false },
       voiceRecordingActiveRef: { current: false },
       voiceStartedOnPressInRef: { current: false },
+      voiceOverlayAvailableRef: { current: false },
+      openVoiceOverlayRef: { current: null },
       setShortcutAutoVoiceTick: tick,
     });
     return { runEffect: shortcutAutoVoice!, startup, pressIn, tick, startupInFlight };
@@ -229,6 +234,7 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s voice startup feedback', (page
       warmMobileSpeakerFilter: vi.fn(),
       auth: { apiFetch: vi.fn() },
       voiceStartedOnPressInRef: { current: false },
+      voiceOverlayAvailableRef: { current: false },
       voiceRecordingActiveRef: recording,
       voiceStartupInFlightRef: { current: false }, voiceStopInFlightRef: { current: false },
       voiceStartPendingSeqRef: pendingSeq,

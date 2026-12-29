@@ -10,7 +10,8 @@ export type WechatIlinkErrorCode =
   | "PROTOCOL_ERROR"
   | "SEND_REJECTED"
   | "TIMEOUT"
-  | "UNSUPPORTED";
+  | "UNSUPPORTED"
+  | "WECHAT_FILE_TOO_LARGE";
 
 export class WechatIlinkError extends Error {
   constructor(
@@ -25,6 +26,10 @@ export class WechatIlinkError extends Error {
   }
 
   readonly ret?: number;
+}
+
+export function isRetryableHttpStatus(status: number): boolean {
+  return status === 408 || status === 429 || status >= 500;
 }
 
 export function asWechatIlinkError(error: unknown): WechatIlinkError {

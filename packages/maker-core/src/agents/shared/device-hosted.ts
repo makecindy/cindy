@@ -170,6 +170,13 @@ export function deviceHostedClaudeNote(hosted: DeviceHostedSession, localWorking
     deviceHostedEnvironmentNote(hosted, localWorkingDir),
     `File and shell tools are provided as ${tools}. Use them wherever these instructions mention Bash, Read, Write, Edit or NotebookEdit.`,
     DEVICE_HOSTED_SEARCH_NOTE,
+    '',
+    'Claude Code runs on the model computer. The project is on the task computer, where the forwarded `cindy_exec` file and shell tools run.',
+    'Claude Code reports its shadow working directory, platform, Git status and scratchpad in its native `Environment` on the model computer.',
+    "Use `# Workspace` for the project path and Git status and for the task computer's platform, OS version and shell.",
+    "Use the forwarded `cindy_exec` tools from the current workspace and prefer relative paths to find and read project files. Use the task computer's platform and shell syntax for commands, and follow the actual tool results.",
+    "Write temporary files needed by task tools through `cindy_exec` in the task workspace or the task computer's temporary directory, following `# Workspace` path rules. The native scratchpad is visible only on the model computer.",
+    'Give the user workspace-relative paths or delivered links for project files and artifacts.',
   ].join('\n');
 }
 
@@ -188,6 +195,7 @@ export function deviceHostedPluginEngineMcpServers(hosted: DeviceHostedSession):
 export interface DeviceHostedAgentToolRule {
   tools?: string[];
   disallowedTools?: string[];
+  unreadable?: Array<'tools' | 'disallowedTools'>;
 }
 
 export interface DeviceHostedToolCall {
@@ -199,32 +207,6 @@ const READ_ONLY_BUILTIN_AGENTS: Record<string, DeviceHostedAgentToolRule> = {
   Plan: { disallowedTools: ['Write', 'Edit', 'NotebookEdit'] },
 };
 
-export function parseClaudeAgentToolRule(markdown: string): { name: string; rule: DeviceHostedAgentToolRule } | null {
-  const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(markdown);
-  if (!match) return null;
-  const fields = new Map<string, string>();
-  for (const line of match[1].split(/\r?\n/)) {
-    const field = /^([A-Za-z][\w-]*)\s*:\s*(.*)$/.exec(line);
-    if (field) fields.set(field[1], field[2].trim());
-  }
-  const name = fields.get('name')?.replace(/^["']|["']$/g, '');
-  if (!name) return null;
-  const list = (value: string | undefined) => value
-    ?.replace(/^\[|\]$/g, '')
-    .split(',')
-    .map((item) => item.trim().replace(/^["']|["']$/g, ''))
-    .filter(Boolean);
-  const tools = list(fields.get('tools'));
-  const disallowedTools = list(fields.get('disallowedTools') ?? fields.get('disallowed-tools'));
-  return {
-    name,
-    rule: {
-      ...(tools && tools.length ? { tools } : {}),
-      ...(disallowedTools && disallowedTools.length ? { disallowedTools } : {}),
-    },
-  };
-}
-
 export function deviceHostedSubagentAllows(
   agentType: string,
   builtin: string,
@@ -233,6 +215,7 @@ export function deviceHostedSubagentAllows(
 ): boolean {
   const rule = customRules.get(agentType) ?? READ_ONLY_BUILTIN_AGENTS[agentType];
   if (!rule) return true;
+  if (rule.unreadable?.includes('disallowedTools')) return false;
   const name = builtin === 'BashOutput' || builtin === 'KillShell' ? 'Bash' : builtin;
   const coversTool = (tool: string) => tool === name || tool === builtin || tool === deviceHostedExecToolName(builtin);
   const entryCovers = (entry: string, side: 'allow' | 'deny'): boolean => {
@@ -246,6 +229,19 @@ export function deviceHostedSubagentAllows(
   if (rule.disallowedTools?.some((entry) => entryCovers(entry, 'deny'))) return false;
   if (rule.tools && !rule.tools.some((entry) => entry === '*' || entryCovers(entry, 'allow'))) return false;
   return true;
+}
+
+export function deviceHostedSubagentDenial(
+  agentType: string,
+  builtin: string,
+  customRules: ReadonlyMap<string, DeviceHostedAgentToolRule>,
+  call?: DeviceHostedToolCall,
+): string | null {
+  if (deviceHostedSubagentAllows(agentType, builtin, customRules, call)) return null;
+  const denial = `The ${agentType} agent cannot use ${builtin}.`;
+  const unreadable = customRules.get(agentType)?.unreadable;
+  if (!unreadable) return denial;
+  return `${denial} Part of ${unreadable.join(' and ')} in its agent definition could not be read. Write tool names as a comma-separated string or a YAML list. Give an entry whose command scope has quotes or symbols its own list item, or use a simpler scope such as Bash(git push:*).`;
 }
 
 function splitToolEntry(entry: string): { tool: string; scope: string | null } {

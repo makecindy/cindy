@@ -1,5 +1,5 @@
 import type { Session } from '@cindy/maker-core';
-import { dingTalkTemporaryAutoGeneration } from '../im/shared/temporaryTurnPermission.js';
+import { temporaryImPermissionForDispatch } from '../im/shared/temporaryTurnPermission.js';
 import { effectiveBotLanePermissionMode } from '../../shared/botGroupChat.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
@@ -191,10 +191,10 @@ export async function prepareBotPermissionDispatch(session: Session): Promise<()
       }
       const expectedMode = effectiveBotLanePermissionMode(row.mode, row.role, row.routeKey);
       const live = session.stablePermissionModeState;
-      const temporaryAutoGeneration = row.role === 'channel' && row.routeKey?.startsWith('im:dingtalk:')
-        ? dingTalkTemporaryAutoGeneration(session) : undefined;
-      const permissionMatches = temporaryAutoGeneration !== undefined && expectedMode === 'bypassPermissions'
-        ? live?.mode === 'auto' && live.generation === temporaryAutoGeneration
+      const temporary = row.role === 'channel' ? temporaryImPermissionForDispatch(session) : undefined;
+      const permissionMatches = temporary
+        ? expectedMode === temporary.previous &&
+          temporary.isCurrent?.() !== false && live?.mode === temporary.mode && live.generation === temporary.generation
         : live?.mode === expectedMode;
       if (state.pending || state.revision !== revision || !permissionMatches) {
         rejectChangingPermission(receipt, 'Bot permissions changed before dispatch');

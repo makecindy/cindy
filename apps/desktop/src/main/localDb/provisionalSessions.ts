@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { and, count, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, notExists } from 'drizzle-orm';
 
 import { createLogger } from '../logger.js';
 import { getCurrentDbClientSnapshot, getDbClient } from './client/current.js';
@@ -145,7 +145,9 @@ export function forgetProvisionalSession(sessionId: string): boolean {
 export async function deleteUnsentSessionRow(
   sessionId: string,
   db = getDbClient().drizzle,
+  assertCurrent?: () => void,
 ): Promise<{ workspaceKind: string | null; workingDir: string | null } | null> {
+  assertCurrent?.();
   const [row] = await db
     .select({
       workspaceKind: sessions.workspaceKind,
@@ -156,12 +158,13 @@ export async function deleteUnsentSessionRow(
     .where(eq(sessions.id, sessionId))
     .limit(1);
   if (!row || row.userSendAt != null) return null;
-  const [messageCount] = await db
-    .select({ n: count() })
-    .from(messages)
-    .where(eq(messages.sessionId, sessionId));
-  if ((messageCount?.n ?? 0) > 0) return null;
-  await db.delete(sessions).where(and(eq(sessions.id, sessionId), isNull(sessions.userSendAt)));
+  assertCurrent?.();
+  const deleted = await db.delete(sessions).where(and(
+    eq(sessions.id, sessionId),
+    isNull(sessions.userSendAt),
+    notExists(db.select({ id: messages.id }).from(messages).where(eq(messages.sessionId, sessionId))),
+  )).run();
+  if (deleted.changes === 0) return null;
   return { workspaceKind: row.workspaceKind ?? null, workingDir: row.workingDir ?? null };
 }
 

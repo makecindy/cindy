@@ -112,26 +112,45 @@ function safeRepositoryHost(url: string): string {
   }
 }
 
-export async function projectCreationRoot(): Promise<string> {
+export async function projectCreationRootDetails(): Promise<{ path: string; source: 'setting' | 'inferred' | 'default' }> {
   const configured = readProjectsRootDirectory();
-  if (configured) return configured;
+  if (configured) return { path: configured, source: 'setting' };
   const hidden = new Set(
     loadSidebarSettingsSnapshot().hiddenProjectKeys.map((key) =>
       projectKeyComparisonKey(key, process.platform),
     ),
   );
   const catalog = await listRegisteredProjectPaths(getDbClient());
-  return (
-    inferProjectsRoot(
-      catalog.filter(
-        (row) => !hidden.has(projectKeyComparisonKey(`local:${row}`, process.platform)),
-      ),
-    ) ?? path.join(homedir(), 'Projects')
+  const inferred = inferProjectsRoot(
+    catalog.filter((row) => !hidden.has(projectKeyComparisonKey(`local:${row}`, process.platform))),
   );
+  return inferred ? { path: inferred, source: 'inferred' } : { path: path.join(homedir(), 'Projects'), source: 'default' };
+}
+
+export async function projectCreationRoot(): Promise<string> {
+  return (await projectCreationRootDetails()).path;
 }
 
 function numberedFolder(name: string, suffix: number) {
   return suffix === 1 ? name : `${name}-${suffix}`;
+}
+
+async function resolveMissingProjectRoot(target: string): Promise<string> {
+  const missing: string[] = [];
+  let current = target;
+  while (path.dirname(current) !== current) {
+    missing.unshift(path.basename(current));
+    current = path.dirname(current);
+    try {
+      const real = await fs.realpath(current);
+      if (!(await fs.stat(real, { bigint: true })).isDirectory()) return target;
+      const normalized = validateLocalProjectDirectory(path.join(real, ...missing));
+      return normalized.ok ? normalized.workingDir : target;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  }
+  return target;
 }
 
 export async function inspectProjectFolder(
@@ -150,6 +169,7 @@ export async function inspectProjectFolder(
     base = valid.workingDir;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    base = await resolveMissingProjectRoot(base);
   }
   const requestedPath = path.join(base, name);
   let existingKind: ProjectFolderAvailability['existingKind'] = null;
@@ -190,6 +210,8 @@ export type ProjectCreationDeps = {
 export async function reserveNewProject(
   input: {
     directory?: string;
+    importParent?: string;
+    previewPath?: string;
     name?: string;
     repositoryUrl?: string;
     directories?: readonly ProjectDirectory[];
@@ -204,25 +226,28 @@ export async function reserveNewProject(
   let owned = false;
   assertCurrent();
   if (!directory) {
-    const root = await deps.root();
+    const root = input.importParent ?? await deps.root();
     assertCurrent();
     const lexical = validateLocalProjectDirectory(root);
     if (!lexical.ok) throwIpcError('INVALID_PARAMS', lexical.message);
-    if (path.dirname(lexical.workingDir) !== lexical.workingDir) {
+    if (!input.importParent && path.dirname(lexical.workingDir) !== lexical.workingDir) {
       await fs.mkdir(root, { recursive: true });
     }
     const valid = await validateExistingLocalProjectDirectory(root);
     if (!valid.ok) throwIpcError('INVALID_PARAMS', valid.message);
+    if (input.importParent) requireCanonicalProjectDirectory(root, valid.workingDir);
     const name = projectCreationFolderName(input.name || repository?.name || 'Project');
     for (let suffix = 1; suffix <= 1000; suffix++) {
       assertCurrent();
       directory = path.join(valid.workingDir, numberedFolder(name, suffix));
+      if (input.previewPath && directory !== input.previewPath) continue;
       try {
         await fs.mkdir(directory);
         owned = true;
         break;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        if (input.previewPath) throwIpcError('PRECONDITION_FAILED', 'Project directory preview changed');
       }
     }
     if (!owned) throwIpcError('ALREADY_EXISTS', 'Could not allocate a project directory');
@@ -371,6 +396,8 @@ export async function runReservedRepositoryClone(
 export async function prepareNewProject(
   input: {
     directory?: string;
+    importParent?: string;
+    previewPath?: string;
     name?: string;
     repositoryUrl?: string;
     shallow?: boolean;

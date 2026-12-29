@@ -183,6 +183,56 @@ describe("bundled OpenCLI recipes", () => {
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 
+  it.each([
+    ['apostrophe', "O'Brien"],
+    ['double quote', 'Ann "Annie" Lee'],
+    ['backslash', 'back\\slash\\'],
+    ['backtick', 'tick`name`'],
+    ['template marker', '${name}'],
+    ['closing tag', '</script>'],
+    ['line separators', 'a\u2028b\u2029c'],
+  ])('messages every X conversation and keeps names as plain text (%s)', async (_kind, name) => {
+    const names = ['First', name, 'Last'];
+    const text = 'Fixture message';
+    const delivered: string[] = [];
+    let current: string | undefined;
+    let draft = '';
+    const rows = names.map((user, index) => ({
+      innerText: `${user}\nLatest message`,
+      getAttribute: () => `dm-conversation-item-${index + 1}`,
+      querySelector: () => null,
+      closest: () => null,
+      scrollIntoView: () => {},
+    }));
+    const elements: Record<string, unknown> = {
+      '[data-testid="DmScrollerContainer"]': { innerText: '' },
+      '[data-testid="dmComposerTextInput"]': { focus: () => {} },
+      '[data-testid="dmComposerSendButton"]': { click: () => {
+        expect(draft).toBe(text);
+        delivered.push(current!);
+      } },
+    };
+    const document = {
+      querySelectorAll: () => current === undefined ? rows : [],
+      querySelector: (selector: string) => current === undefined ? null : elements[selector] ?? null,
+      execCommand: (_command: string, _ui: boolean, value: string) => { draft = value; },
+    };
+    const page = {
+      goto: async (url: string) => {
+        const id = url.match(/\/messages\/(\d+)$/)?.[1];
+        current = id && names[Number(id) - 1];
+        draft = '';
+      },
+      wait: async () => {},
+      evaluate: async (js: string) => runInNewContext(js, { document, setTimeout: (run: () => void) => run() }),
+    } as unknown as IPage;
+    const result = await executeAdapter('twitter/reply-dm', { text, max: 5 }, page);
+    expect(delivered).toEqual(names);
+    expect(result).toEqual(names.map((user, index) => ({
+      index: index + 1, status: 'sent', user, message: `Message sent: ${text}`,
+    })));
+  });
+
   it.each(['instagram', 'xiaohongshu', 'wechat-channels'])('reports %s publishing failures without temporary screenshot paths', async site => {
     const dir = await mkdtemp(path.join(tmpdir(), 'cindy-publish-error-'));
     const file = path.join(dir, site === 'wechat-channels' ? 'clip.mp4' : 'image.jpg');

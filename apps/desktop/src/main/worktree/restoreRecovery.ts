@@ -12,5 +12,5 @@ export function restoreRecordedWorktreeOutcome(sessionId: string, worktreePath: 
 
 export async function restoreRecordedWorktree(sessionId: string, worktreePath: string): Promise<boolean | null> {
   const result = await restoreRecordedWorktreeOutcome(sessionId, worktreePath);
-  return result === 'references-unverified' ? false : result;
+  return typeof result === 'string' ? false : result;
 }

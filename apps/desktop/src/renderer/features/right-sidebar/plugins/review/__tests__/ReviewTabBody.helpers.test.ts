@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { createElement, useState } from 'react';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { FileDiff, ReviewBranchDiffData, ReviewSource } from '@/lib/gitReview.types';
@@ -34,6 +34,8 @@ import {
   getReviewCommitDropdownCompletionEffect,
   getReviewCommitActionDisabledReason,
   getReviewToolbarLayout,
+  getTurnReviewPartialNotice,
+  LastTurnEmptyState,
   lastTurnDiscardableDiffs,
   lastTurnStageableTargets,
   partialAllowed,
@@ -496,6 +498,30 @@ describe('ReviewTabBody branch base dropdown', () => {
     expect(screen.getAllByRole('option')).toHaveLength(3);
   });
 
+  it('moves the highlight away from a stationary pointer when using the search field after each open', async () => {
+    const onSelectBase = vi.fn();
+    render(createElement(BranchBaseDropdown, { candidates, selectedBaseRef: 'origin/main', onSelectBase }));
+    for (let round = 0; round < 2; round++) {
+      fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.review.branch.baseTooltip' }));
+      const search = screen.getByRole('combobox');
+      const list = screen.getByRole('listbox');
+      const rows = screen.getAllByRole('option');
+      vi.spyOn(list, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 200, 90));
+      rows.forEach((row, index) => {
+        vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, index * 30, 200, 30));
+      });
+      fireEvent(list, new MouseEvent('pointermove', { bubbles: true, clientX: 40, clientY: 75 }));
+      await waitFor(() => expect(rows[2].hasAttribute('data-menu-active')).toBe(true));
+      fireEvent.keyDown(search, { key: 'ArrowDown' });
+      expect(search.getAttribute('aria-activedescendant')).toBe(rows[1].id);
+      await waitFor(() => expect(rows[1].hasAttribute('data-menu-active')).toBe(true));
+      expect(rows[2].hasAttribute('data-menu-active')).toBe(false);
+      fireEvent.keyDown(search, { key: 'Enter' });
+      expect(onSelectBase).toHaveBeenLastCalledWith(candidates[1].refName);
+    }
+    expect(onSelectBase).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps empty results and IME confirmation from selecting a branch', () => {
     const onSelectBase = vi.fn();
     render(
@@ -560,6 +586,49 @@ describe('ReviewTabBody branch base dropdown', () => {
 });
 
 describe('ReviewTabBody refresh control', () => {
+  it('retries an incomplete empty turn and offers the branch only after a confirmed empty read', () => {
+    const actions = { onRefresh: vi.fn(), onBranch: vi.fn(), error: null };
+    const view = render(createElement(LastTurnEmptyState, { ...actions, partial: true }));
+    expect(screen.getByText('rightSidebar.review.errorTitle')).toBeTruthy();
+    expect(screen.queryByText('rightSidebar.review.lastTurnEmpty.title')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.review.refresh' }));
+    expect(actions.onRefresh).toHaveBeenCalledTimes(1);
+    expect(actions.onBranch).not.toHaveBeenCalled();
+    view.rerender(createElement(LastTurnEmptyState, { ...actions, partial: false }));
+    fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.review.lastTurnEmpty.action' }));
+    expect(actions.onBranch).toHaveBeenCalledTimes(1);
+    view.rerender(createElement(LastTurnEmptyState, { ...actions, partial: false, outsideWorkspace: true }));
+    expect(screen.getByText('chat.turnChanges.outsideWorkingDirectory')).toBeTruthy();
+    expect(screen.queryByText('rightSidebar.review.lastTurnEmpty.desc')).toBeNull();
+  });
+
+  it('classifies turn review partial notices by actual reason and failure severity', () => {
+    expect(getTurnReviewPartialNotice('last-turn', [])).toEqual({
+      key: 'chat.turnChanges.partial',
+      isWarning: true,
+    });
+    expect(getTurnReviewPartialNotice('turn', ['opaque-tool'])).toEqual({
+      key: 'rightSidebar.review.turn.partialNotice',
+      isWarning: false,
+    });
+    expect(getTurnReviewPartialNotice('turn', ['outside-workspace'])).toEqual({
+      key: 'chat.turnChanges.outsideWorkingDirectory',
+      isWarning: false,
+    });
+    expect(getTurnReviewPartialNotice('turn', ['concurrent-workspace'])).toEqual({
+      key: 'chat.turnChanges.partial',
+      isWarning: false,
+    });
+    expect(getTurnReviewPartialNotice('turn', ['outside-workspace', 'turn-failed'])).toEqual({
+      key: 'chat.turnChanges.partial',
+      isWarning: true,
+    });
+    expect(getTurnReviewPartialNotice('turn', ['opaque-tool', 'read-failed'])).toEqual({
+      key: 'rightSidebar.review.turn.partialNotice',
+      isWarning: true,
+    });
+  });
+
   it('uses a descriptive aria label and shows pending state', () => {
     const onRefresh = vi.fn();
     render(

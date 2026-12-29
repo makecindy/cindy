@@ -424,3 +424,23 @@ it('restores the group bot reply position independently of topic mode', async ()
   expect(writes().at(-1)?.[2]).toMatchObject({ botReplyInThread: false });
   expect(writes().at(-1)?.[2]).not.toHaveProperty('chatMode');
 });
+
+it('forwards slowmodeSeconds and topicPostSlowmodeSeconds updates when server advertises groupSlowmode', async () => {
+  request.mockImplementation(async (route: string, method = 'GET') => {
+    if (route === '/me') return { actor: { id: id(2), kind: 'human' }, capabilities: { groupTopicMode: 1, groupSlowmode: 1 } };
+    if (route.endsWith('/snapshot')) return snapshot;
+    if (method === 'PATCH') return {};
+    return {};
+  });
+  await render();
+  expect(result.group?.supportsSlowmode).toBe(true);
+  await act(async () => {
+    await result.act('update', { slowmodeSeconds: 60, topicPostSlowmodeSeconds: 300 });
+  });
+  expect(writes().at(-1)).toEqual([
+    `/conversations/${id(1)}`,
+    'PATCH',
+    expect.objectContaining({ slowmodeSeconds: 60, topicPostSlowmodeSeconds: 300 }),
+    id(2),
+  ]);
+});

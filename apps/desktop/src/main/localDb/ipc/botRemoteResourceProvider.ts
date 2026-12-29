@@ -10,12 +10,15 @@ import { WORKING_PHASES } from '../../../shared/workingStatus.js';
 import { resolveSystemLocale } from '../../../shared/locale.js';
 import type { botRemoteManagement } from './botRemoteManagement.js';
 import { editorCopy } from './botRemoteEditors.js';
+import { COMPANION_IMPORT_OPEN_ACTION, openCompanionImport } from '../../bot-import/remoteResourceCore.js';
 import { createTeammatesCollection } from './botRemoteManagementCore.js';
 import { BOT_SETTINGS_ACTION_ID } from '../../../shared/botRemoteSettings.js';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from '../../device-link/broadcast-tap.js';
 import {
   getBotRemoteResourceSource,
   listBotRemoteResourceSources,
+  resolveBotTopicReadAt,
+  updateBotProfile,
 } from './bots.js';
 import { RemoteResourceRegistryError, remoteResourceRegistry } from '../../device-link/remoteResourceRegistry.js';
 import { markBotReadPositions, readBotReadPosition } from '../../maker-ipc/botReadStateStore.js';
@@ -111,7 +114,7 @@ export function registerBotRemoteResourceProvider(management?: typeof botRemoteM
 
       if (management && (request.ref.id === 'create' || request.ref.id.startsWith('settings:'))) {
         const resource = await management.getEditor(context, request.ref.id, request.client.locale, { query: request.query, primitives: request.client.primitives });
-        if (request.ref.id === 'create') resource.actions = [...(resource.actions ?? []), { id: 'open-agent-import', label: { fallback: 'Import an Agent', translations: { 'zh-CN': '从其他 Agent 导入', 'zh-TW': '從其他 Agent 匯入', ja: 'Agent からインポート', ko: 'Agent에서 가져오기' , "es":"Importar un Agent","fr":"Importer un Agent","de":"Agent importieren","pt-PT":"Importar um Agent","pt-BR":"Importar um Agent","id":"Impor Agent","zh-Hant-x-lzh":"自他 Agent 納入","zh-Hans-x-lzh":"自他 Agent 纳入"} } }];
+        if (request.ref.id === 'create') resource.actions = [...(resource.actions ?? []), COMPANION_IMPORT_OPEN_ACTION];
         return resource;
       }
       if (request.ref.id.startsWith('working:')) {
@@ -169,17 +172,35 @@ export function registerBotRemoteResourceProvider(management?: typeof botRemoteM
           )).limit(1);
           if (!link || !isDataOwnerBroadcastScopeCurrent(scope)) throw new RemoteResourceRegistryError('NOT_FOUND', 'Topic unavailable');
           const key = `thread:${threadSessionId}`;
-          markBotReadPositions({ [key]: Math.min(Math.floor(at), Date.now()) });
+          const readAt = await resolveBotTopicReadAt(threadSessionId, at);
+          if (!isDataOwnerBroadcastScopeCurrent(scope)) throw new RemoteResourceRegistryError('NOT_FOUND', 'Account changed');
+          if (readAt > 0) markBotReadPositions({ [key]: readAt });
           return { effects: [], lastReadAt: readBotReadPosition(key) ?? 0 };
         }
         const latest = Math.max(source.lastMessageAt ?? 0, source.lastReplyAt ?? 0);
         if (latest > 0) markBotReadPositions({ [botId]: Math.min(Math.floor(at), latest) });
         return { effects: [], lastReadAt: readBotReadPosition(botId) ?? 0 };
       }
+      if (request.actionId === 'pin') {
+        const scope = captureDataOwnerBroadcastScope();
+        const botId = request.resourceRef?.id;
+        const pinned = request.input?.pinned;
+        if (request.resourceRef?.collectionId !== TEAMMATES_REMOTE_COLLECTION_ID || request.resourceRef.kind !== BOT_REMOTE_RESOURCE_KIND
+          || typeof botId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(botId) || typeof pinned !== 'boolean') {
+          throw new RemoteResourceRegistryError('INVALID_PARAMS', 'Invalid pin request');
+        }
+        const source = await readVisibleBotSource(botId);
+        if (!source || !isDataOwnerBroadcastScopeCurrent(scope)) throw new RemoteResourceRegistryError('NOT_FOUND', 'Buddy unavailable');
+        let pinnedAt: number | null = source.pinnedAt ?? null;
+        if (Boolean(source.pinnedAt) !== pinned) {
+          const updated = await updateBotProfile({ id: botId, pinned });
+          if (!isDataOwnerBroadcastScopeCurrent(scope)) throw new RemoteResourceRegistryError('NOT_FOUND', 'Account changed');
+          pinnedAt = updated.pinnedAt ?? null;
+        }
+        return { effects: [{ kind: 'refresh-collection', collectionId: TEAMMATES_REMOTE_COLLECTION_ID }], pinned, pinnedAt };
+      }
       if (management && request.actionId === BOT_SETTINGS_ACTION_ID) return management.settingsHost.invoke(context, request);
-      if (management && request.actionId === 'open-agent-import' && request.resourceRef?.id === 'create') return {
-        effects: [{ kind: 'navigate', target: { kind: 'resource', ref: { collectionId: 'companion-import', kind: 'import', id: 'sources' } } }],
-      };
+      if (management && request.actionId === COMPANION_IMPORT_OPEN_ACTION.id && request.resourceRef?.id === 'create') return openCompanionImport();
       if (management) return management.invoke(context, request);
       throw new RemoteResourceRegistryError('UNSUPPORTED_CAPABILITY', 'Unknown buddy action');
     },

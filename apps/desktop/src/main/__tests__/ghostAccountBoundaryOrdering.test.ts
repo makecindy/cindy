@@ -9,7 +9,7 @@ describe('Ghost account-boundary teardown ordering', () => {
   afterEach(() => vi.useRealTimers());
   it.each(['success', 'revoke', 'timeout', 'both'] as const)('reports actual retirement outcome after production account cleanup: %s', async mode => {
     vi.useFakeTimers();
-    const gate = new PluginRetirement({ identity: () => ({ owner: 'old', revision: 'r1' }), invalidate() {},
+    const gate = new PluginRetirement({ log: { warn() {} }, identity: () => ({ owner: 'old', revision: 'r1' }), invalidate() {},
       timeoutMs: 5, revoke: async () => { if (mode === 'revoke' || mode === 'both') throw Error('exit unconfirmed'); } });
     const old = gate.begin('plugin');
     if (mode !== 'timeout') old.release();
@@ -24,7 +24,9 @@ describe('Ghost account-boundary teardown ordering', () => {
       getGhostConfirmDialogBridge: () => null, getGhostFormDialogBridge: () => null, modelPickerSingleton: null,
       getForgeOidcInstallConfirmBridge: () => null, installConsentWindowBridge: { cancelAll() {} },
       abortAllGhostInstallConsentPrompts() {}, runtimeSingleton: null, fsSlotSingleton: null, networkSlotSingleton: null,
-      resetNodeRuntimeBrokerForAccountBoundary() { events.push('broker'); }, pluginDeviceSync: { reset() {} },
+      resetNodeRuntimeBrokerForAccountBoundary() { events.push('broker'); },
+      liveScreenHostSingleton: { clearAll() { events.push('liveScreens'); } },
+      pluginDeviceSync: { reset() {} },
       pluginLiveScreenViews: { endAll() {} }, getGhostLibrarySlot: () => ({ disposeAll: async () => {} }),
       panelGuestRegistrySingleton: null, libraryExtraDirSync: null, getGhostSetupCoordinator: () => ({
         waitForActionsIdle: async () => { events.push('cleanup'); if (mode === 'both') throw Error('cleanup failed'); },
@@ -40,7 +42,7 @@ describe('Ghost account-boundary teardown ordering', () => {
     const result = teardownGhostProjectionBoundary('switch').then(() => null, error => error as Error);
     await vi.advanceTimersByTimeAsync(5);
     const error = await result;
-    expect(events).toEqual(['servers', 'broker', 'cleanup', 'leases', 'suspend']);
+    expect(events).toEqual(['servers', 'broker', 'liveScreens', 'cleanup', 'leases', 'suspend']);
     if (mode === 'success') expect(error).toBeNull();
     else {
       const messages = (value: unknown): string[] => value instanceof AggregateError
@@ -55,7 +57,7 @@ describe('Ghost account-boundary teardown ordering', () => {
   it.each([11_000, 14_500])('allows a %s ms plugin drain plus cleanup before handing over', async drainMs => {
     vi.useFakeTimers();
     let finish!: () => void;
-    const gate = new PluginRetirement({ identity: () => ({ owner: 'old', revision: 'r1' }), invalidate() {}, revoke: async () => {} });
+    const gate = new PluginRetirement({ log: { warn() {} }, identity: () => ({ owner: 'old', revision: 'r1' }), invalidate() {}, revoke: async () => {} });
     const operation = gate.begin('plugin');
     const events: string[] = [];
     const { teardownGhostProjectionBoundary } = createGhostProductionCallbacks<{

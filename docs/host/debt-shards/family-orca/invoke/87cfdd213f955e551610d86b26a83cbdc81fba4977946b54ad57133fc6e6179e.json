@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:orca:remote-worker:worktree:v1",
+  "row": "| `maker:orca:remote-worker:worktree:v1` | invoke | C-设备互联（两半已接通）（仅同账号设备互联。桌面执行端处理自有 worktree，Node Host 明确拒绝且不声明该能力。 见 apps/desktop/src/main/maker-ipc/orcaRemoteWorkerHost.ts、apps/host/src/device-link.ts。） | — | 0 | `maker-ipc/orcaRemoteWorkerHost.ts` |",
+  "retiredDebt": false
+}

@@ -27,12 +27,14 @@ export interface ImSharedProjectResolution {
   effort?: string | null;
   providerId: string | null;
   agentDeviceId?: string | null;
+  permissionMode?: string;
   fingerprint: string;
   modelGroupStart?: string;
 }
 
 export interface ImProjectPorts {
   projectWorkspaces(): Readonly<Record<string, string>>;
+  removedProjects?(): Readonly<Record<string, string>>;
   syncProjectWorkspaces(): Promise<void>;
   projectPermissionMode(alias: string): string | null;
   projectFingerprint(alias: string): string;

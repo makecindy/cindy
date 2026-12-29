@@ -1,4 +1,5 @@
-import * as Lark from '@larksuiteoapi/node-sdk';
+import type * as Lark from '@larksuiteoapi/node-sdk';
+import { getFeishuSdk, loadFeishuSdk } from './sdk.js';
 import { ConnectionRetry } from '../connectionRetry.js';
 
 import { ConflictDetector } from './conflictDetector.js';
@@ -18,6 +19,8 @@ import { messages as transportMessages } from './messages.js';
 import type { BotCredentials, FeishuConnectionStatus } from './internal-types.js';
 
 const ws_SLOT = Symbol('feishu.ws');
+class DirectTopicUnavailableError extends Error {}
+
 function createWsState() {
   return {
     client: null as Lark.WSClient | null,
@@ -100,7 +103,79 @@ export function resetInboundDedupeForTest(): void {
 const DEFAULT_OFFLINE_ANNOUNCE_TIMEOUT_MS = 1500;
 export const QUIT_OFFLINE_ANNOUNCE_TIMEOUT_MS = 4500;
 
-const FEISHU_WS_PING_TIMEOUT_SECONDS = 30;
+const FEISHU_WS_PING_TIMEOUT_SECONDS = 15;
+const FEISHU_WS_MIN_PING_INTERVAL_MS = 20_000;
+const FEISHU_WS_MAX_PING_INTERVAL_MS = 30_000;
+const FEISHU_WS_MIN_RECONNECT_INTERVAL_MS = 5_000;
+const FEISHU_WS_MAX_RECONNECT_INTERVAL_MS = 15_000;
+const FEISHU_WS_MAX_RECONNECT_NONCE_MS = 5_000;
+
+interface SdkWsTimingPatch {
+  pingInterval?: number;
+  reconnectInterval?: number;
+  reconnectNonce?: number;
+  [key: string]: unknown;
+}
+
+interface SdkWsConfigHandle {
+  getWS?: () => SdkWsTimingPatch | undefined;
+  updateWs?: (patch: SdkWsTimingPatch) => void;
+}
+
+function clampPositiveMs(value: unknown, minMs: number, maxMs: number, fallbackMs: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return fallbackMs;
+  return Math.min(maxMs, Math.max(minMs, Math.round(value)));
+}
+
+function clampNonNegativeMs(value: unknown, maxMs: number, fallbackMs: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return fallbackMs;
+  return Math.min(maxMs, Math.round(value));
+}
+
+export function clampFeishuWsConfigPatch(patch: SdkWsTimingPatch): SdkWsTimingPatch {
+  const next: SdkWsTimingPatch = { ...patch };
+  if ('pingInterval' in next) {
+    next.pingInterval = clampPositiveMs(
+      next.pingInterval,
+      FEISHU_WS_MIN_PING_INTERVAL_MS,
+      FEISHU_WS_MAX_PING_INTERVAL_MS,
+      FEISHU_WS_MAX_PING_INTERVAL_MS,
+    );
+  }
+  if ('reconnectInterval' in next) {
+    next.reconnectInterval = clampPositiveMs(
+      next.reconnectInterval,
+      FEISHU_WS_MIN_RECONNECT_INTERVAL_MS,
+      FEISHU_WS_MAX_RECONNECT_INTERVAL_MS,
+      FEISHU_WS_MAX_RECONNECT_INTERVAL_MS,
+    );
+  }
+  if ('reconnectNonce' in next) {
+    next.reconnectNonce = clampNonNegativeMs(
+      next.reconnectNonce,
+      FEISHU_WS_MAX_RECONNECT_NONCE_MS,
+      FEISHU_WS_MAX_RECONNECT_NONCE_MS,
+    );
+  }
+  return next;
+}
+
+function bindBoundedWsTimings(client: Lark.WSClient): void {
+  const wsConfig = (client as unknown as { wsConfig?: SdkWsConfigHandle }).wsConfig;
+  if (!wsConfig || typeof wsConfig.updateWs !== 'function') return;
+  const rawUpdateWs = wsConfig.updateWs.bind(wsConfig);
+  wsConfig.updateWs = (patch: SdkWsTimingPatch) => {
+    rawUpdateWs(clampFeishuWsConfigPatch(patch));
+  };
+  const current = typeof wsConfig.getWS === 'function' ? wsConfig.getWS() : undefined;
+  rawUpdateWs(
+    clampFeishuWsConfigPatch({
+      pingInterval: current?.pingInterval,
+      reconnectInterval: current?.reconnectInterval,
+      reconnectNonce: current?.reconnectNonce,
+    }),
+  );
+}
 
 export function emitRendererStatus(): void {
   feishuEvents.emit('status', {
@@ -346,21 +421,37 @@ export async function start(
   opts: StartOptions = {},
 ): Promise<'connected' | 'conflict' | 'error'> {
   const scope = getScope();
-  scope.requestGuard?.assertCurrent();
+  const checkCurrent = () => {
+    scope.requestGuard?.assertCurrent();
+    opts.assertWritable?.();
+  };
+  checkCurrent();
   const log = getLog();
   log.info(
     `[feishu/wsClient] start requested reason=${opts.reason ?? 'unspecified'} announceLifecycle=${opts.announceLifecycle === false ? 'no' : 'yes'}`,
   );
   const pendingAccount = { appId: creds.appId, service: creds.service };
   S().pendingStartAccount = pendingAccount;
+  let sdk = getFeishuSdk();
   try {
+    if (!sdk) {
+      const generation = S().lifecycleGeneration;
+      sdk = await loadFeishuSdk();
+      if (S().pendingStartAccount !== pendingAccount) return 'error';
+      if (S().lifecycleGeneration !== generation) {
+        S().pendingStartAccount = null;
+        return 'error';
+      }
+      checkCurrent();
+    }
     if (S().client) {
       await stop({
         announceOffline: opts.announceLifecycle !== false,
         reason: `${opts.reason ?? 'start'}:replace-existing-client`,
       });
+      if (S().pendingStartAccount !== pendingAccount) return 'error';
     }
-    scope.requestGuard?.assertCurrent();
+    checkCurrent();
   } catch (err) {
     if (S().pendingStartAccount === pendingAccount) S().pendingStartAccount = null;
     throw err;
@@ -383,16 +474,16 @@ export async function start(
   const sdkLogger = makeCapturingLogger(startDetector, startedGeneration, creds.appId);
   const httpInstance = scope.redactRestErrors || scope.requestGuard
     ? createFeishuRestHttp(
-        Lark.defaultHttpInstance as unknown as Lark.HttpInstance,
+        sdk.defaultHttpInstance as unknown as Lark.HttpInstance,
         { redactRestErrors: scope.redactRestErrors, requestGuard: scope.requestGuard },
       )
     : undefined;
-  const client = new Lark.WSClient({
+  const client = new sdk.WSClient({
     appId: creds.appId,
     appSecret: creds.appSecret,
-    domain: creds.service === 'lark' ? Lark.Domain.Lark : Lark.Domain.Feishu,
+    domain: creds.service === 'lark' ? sdk.Domain.Lark : sdk.Domain.Feishu,
     ...(httpInstance && { httpInstance }),
-    loggerLevel: Lark.LoggerLevel.info,
+    loggerLevel: sdk.LoggerLevel.info,
     autoReconnect: true,
     wsConfig: {
       pingTimeout: FEISHU_WS_PING_TIMEOUT_SECONDS,
@@ -417,11 +508,12 @@ export async function start(
       handleReconnectedSignal(startDetector, startedGeneration, creds.appId);
     }),
   });
+  bindBoundedWsTimings(client);
   S().client = client;
 
   outbound.bindClient(creds);
 
-  const eventDispatcher = new Lark.EventDispatcher({}).register({
+  const eventDispatcher = new sdk.EventDispatcher({}).register({
     'im.message.receive_v1': async (data: unknown) => {
       await runInScope(scope, async () => {
         try {
@@ -432,6 +524,7 @@ export async function start(
             data as RawMessageEvent,
           );
         } catch (err) {
+          if (err instanceof DirectTopicUnavailableError) throw err;
           const msg = err instanceof Error ? err.message : String(err);
           log.error('[feishu/wsClient] handleIncomingMessage threw:', msg);
         }
@@ -495,22 +588,63 @@ export async function start(
 interface StartOptions {
   announceLifecycle?: boolean;
   reason?: string;
+  assertWritable?: () => void;
 }
 
-const strictCloses = new WeakMap<Lark.WSClient, Promise<void>>();
+type ClosingSocket = { readyState: number };
+interface StrictClose {
+  original?: ClosingSocket;
+  uncertain?: boolean;
+  attempt?: Promise<() => void>;
+}
+const strictCloses = new WeakMap<Lark.WSClient, StrictClose>();
 
-async function closeAndConfirm(client: Lark.WSClient) {
-  const sdk = client as unknown as { isConnecting?: boolean; wsConfig?: { getWSInstance?(): { readyState: number } } };
-  const socket = sdk.wsConfig?.getWSInstance?.();
+function unconfirmed(): never { throw new Error('IM_TRANSPORT_CLOSE_UNCONFIRMED'); }
+
+async function closeAndConfirm(client: Lark.WSClient, state: StrictClose) {
+  const sdk = client as unknown as {
+    isConnecting?: boolean;
+    wsConfig?: { getWSInstance?(): ClosingSocket | null | undefined };
+  };
+  const observe = () => {
+    if (typeof sdk.wsConfig?.getWSInstance !== 'function') unconfirmed();
+    return sdk.wsConfig.getWSInstance();
+  };
+  if (state.uncertain) unconfirmed();
+  state.uncertain = true;
+  const before = observe();
+  if (before && state.original && before !== state.original) unconfirmed();
+  state.original ??= before ?? undefined;
   const stable = sdk.isConnecting === false;
-  client.close({ force: true });
-  if (!stable || !socket) throw new Error('IM_TRANSPORT_CLOSE_UNCONFIRMED');
-  const deadline = performance.now() + 15_000;
-  while (socket.readyState !== 3) {
-    if (socket.readyState !== 2 || performance.now() >= deadline) throw new Error('IM_TRANSPORT_CLOSE_UNCONFIRMED');
-    await new Promise(resolve => setTimeout(resolve, 10));
+  const verify = () => {
+    state.uncertain = true;
+    if (!stable || sdk.isConnecting !== false || observe() != null) unconfirmed();
+    state.uncertain = false;
+  };
+  try { client.close({ force: true }); }
+  catch (error) {
+    const remaining = observe();
+    if (stable && sdk.isConnecting === false && (remaining == null || remaining === before)) state.uncertain = false;
+    throw error;
   }
-  if (sdk.wsConfig?.getWSInstance?.() || sdk.isConnecting) throw new Error('IM_TRANSPORT_CLOSE_UNCONFIRMED');
+  verify();
+  const socket = state.original;
+  if (socket) {
+    const deadline = performance.now() + 15_000;
+    while (socket.readyState !== 3) {
+      if (socket.readyState !== 2 || performance.now() >= deadline) unconfirmed();
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  }
+  return verify;
+}
+
+async function strictClose(client: Lark.WSClient) {
+  const state: StrictClose = strictCloses.get(client) ?? {};
+  strictCloses.set(client, state);
+  const attempt = state.attempt ??= closeAndConfirm(client, state);
+  try { return await attempt; }
+  finally { if (state.attempt === attempt) state.attempt = undefined; }
 }
 
 interface StopOptions {
@@ -574,9 +708,8 @@ async function stopCurrentClient(opts: StopOptions): Promise<void> {
     try {
       log.info('[feishu/wsClient] closing WS client');
       if (opts.requireClosed) {
-        const closed = strictCloses.get(closingClient) ?? closeAndConfirm(closingClient);
-        strictCloses.set(closingClient, closed);
-        await closed;
+        const verify = await strictClose(closingClient);
+        verify();
         if (S().client !== closingClient) throw new Error('IM_TRANSPORT_CLOSE_UNCONFIRMED');
       } else closingClient.close({ force: true });
     } catch (err) {
@@ -952,6 +1085,27 @@ async function processClaimedMessage(
     }
   }
 
+  const { root_id: root, thread_id: thread } = data.message ?? {};
+  let directScope: string | undefined;
+  const directTopics = getScope().directTopics;
+  if (!isGroup && senderIsOwner && directTopics && /^oc_[A-Za-z0-9_-]+$/.test(chatId)) {
+    const initial = !root && !thread && !parentMessageId;
+    const rootId = initial ? messageId : isFeishuTopicId(thread) ? root : undefined;
+    if (isFeishuMessageId(rootId) && (!initial || directTopics())) {
+      const key = 'feishu-root:' + rootId + ':' + chatId;
+      const lane = [botAppId, senderOpenId, key].join(':');
+      const route = storage.resolveDirectTopic(lane, rootId, initial);
+      if (route === 'unavailable') {
+        if (initial || directTopics() || storage.hasKnownDirectTopic(lane, rootId)) {
+          abandonInboundTurn(botAppId, messageId);
+          throw new DirectTopicUnavailableError('FEISHU_DIRECT_TOPIC_UNAVAILABLE');
+        }
+      } else if (route === 'root') {
+        directScope = key;
+      }
+    }
+  }
+
   feishuEvents.emit('message', {
     channelName: 'feishu',
     invoked: isGroup,
@@ -961,6 +1115,7 @@ async function processClaimedMessage(
           replyThread: { rootMessageId: data.message.root_id, threadId: data.message.thread_id,
           ...(data.message.parent_id ? { parentMessageId: data.message.parent_id } : {}) } }
       : {}),
+    ...(directScope ? { scopeKey: directScope } : {}),
     chatId,
     contextId: botAppId,
     messageId,
@@ -969,7 +1124,9 @@ async function processClaimedMessage(
       ? {
           speaker: { id: senderOpenId, name: '', isOwner: senderIsOwner },
         }
-      : {}),
+      : { verifiedOwnerRespondentId: senderOpenId }),
+    ...(incomingThreadId && isFeishuMessageId(parentMessageId) && parentMessageId !== messageId
+      ? { feishuTopicParentId: parentMessageId } : {}),
     ...(resolvedReply ? {
       replyContext: resolvedReply.replyContext,
       ...(resolvedReply.attachments?.length ? { feishuReplyAttachments: resolvedReply.attachments } : {}),
@@ -999,13 +1156,17 @@ async function handleCardAction(data: unknown, generation: number, appId: string
     const event = parseCardAction({ raw: data });
     if (event) {
       const lane = outbound.resolveCardLane(event.messageId, event.chatId);
-      if (lane) {
+      if (lane?.startsWith('feishu-root:')) {
+        if (!event.actorIsOwner || !isActiveConnection(generation, appId)) return {};
+        event.scopeKey = lane;
+      } else if (lane) {
         event.senderId = lane;
         log.info(
           `[feishu/wsClient] card action sender normalized to lane ...${lane.slice(-8)}`,
         );
       }
       setImmediate(() => {
+        if (event.scopeKey && (!isActiveConnection(generation, appId) || !ownerGuard.check(event.senderId))) return;
         feishuEvents.emit('cardAction', event);
       });
       parsedOk = true;

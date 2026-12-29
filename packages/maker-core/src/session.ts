@@ -1,4 +1,11 @@
-import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
+import { isOrcaWorkerVendorOptions, ORCA_WORKER_USER_QUESTION_DENIAL } from '@cindy/maker-shared/session-identity';
+import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import {
+  REMOTE_RUN_ENDED_REASON,
+  REMOTE_RUN_MANUAL_RECOVERY_REASON,
+  buildToolLoopRecoveryNote,
+  type ToolLoopRecoverySummary,
+} from '@cindy/maker-shared/synthetic-trigger';
 import {
   matchSupportedPermissionMode,
   parseOutputLimitDetails,
@@ -24,6 +31,7 @@ import {
   redactSensitiveText,
 } from '@cindy/maker-shared/error-redaction';
 import type { SessionGracefulStopState } from '@cindy/maker-shared/session-activity';
+import type { CodexAccountReadRetryIdentity } from './interfaces/auth-adapter.js';
 export type { SessionGracefulStopState } from '@cindy/maker-shared/session-activity';
 import type {
   Effort,
@@ -34,6 +42,7 @@ import type {
 } from './types/common.js';
 import type {
   Capabilities,
+  ManualCompactReading,
   ManualCompactResult,
   NavigateSessionTreeOptions,
   NavigateSessionTreeResult,
@@ -142,6 +151,7 @@ export type SessionStartupPreferences = Readonly<Pick<StartSessionOptions,
   'userPrompt' | 'makerMemoryEnabled' | 'displayReasoning'>>;
 
 export interface SessionOptions {
+  vendorOptions?: Readonly<Record<string, unknown>>;
   beforeTurn?: (session: Session, signal?: AbortSignal) => Promise<void>;
   onMcpRequiresRecycle?: (session: Session) => void;
   assertUserInputSupported?: (session: Session, message: UserMessage) => void;
@@ -260,6 +270,8 @@ export interface SessionSendOptions extends SendOptions {
   onAccepted?: (signal?: AbortSignal) => void | Promise<void>;
   onTurnReserved?: (turnGeneration: number) => void;
   onDispatching?: () => void;
+  onProviderDispatch?: () => void;
+  onProviderDispatchRejected?: (message?: string) => void;
 }
 
 export interface SessionTurnLifecycleObserver {
@@ -326,6 +338,7 @@ function safeActiveToolLabel(agentKind: EngineKind, data: Record<string, unknown
 
 type TurnControlState = {
   generation: number;
+  piPlanTurn: boolean;
   acpPlanTurnId?: string;
   toolLoopMonitor: ToolLoopMonitor | null;
   pendingToolLoop: { toolUseId: string; verdict: HardToolLoopVerdict } | null;
@@ -440,10 +453,12 @@ export class Session {
   private readonly logger: Logger;
   private readonly toolLoopReviewer: ToolLoopReviewer | undefined;
   private toolLoopUserIntent: AutoReviewUserIntent | undefined;
+  private pendingToolLoopRecovery: ToolLoopRecoverySummary | null = null;
   private permissionModeStateValue: PermissionModeState;
   private permissionModeChangeChain: Promise<void> = Promise.resolve();
   private permissionModeChangesInFlight = 0;
   private planModeGeneration = 0;
+  private completedPiPlanTurnGeneration: number | null = null;
   private planModeChangesInFlight = 0;
   private externalPermissionModeChangeChain: Promise<void> = Promise.resolve();
   private externalPermissionModeChangesInFlight = 0;
@@ -471,6 +486,7 @@ export class Session {
     errorStatus?: number;
     toolLoop?: import('./types/events.js').ToolLoopErrorDetails;
     outputLimit?: OutputLimitDetails;
+    actionRequired?: AcpActionRequiredDetails;
     codexErrorInfo?: string;
   } | null = null;
   private lastObservedTerminalGeneration: number | null = null;
@@ -536,7 +552,14 @@ export class Session {
   private mcpSyncChain: Promise<void> = Promise.resolve();
   private lastMcpSyncResult: AgentMcpSyncResult = { status: 'unchanged' };
 
+  private orcaQuestionReleaseNoticePending = false;
+  private readonly questionVendorOptions: { orcaRole: unknown; orcaRemoteWorker: unknown };
+
   constructor(opts: SessionOptions) {
+    this.questionVendorOptions = {
+      orcaRole: opts.vendorOptions?.orcaRole,
+      orcaRemoteWorker: opts.vendorOptions?.orcaRemoteWorker,
+    };
     this.beforeTurn = opts.beforeTurn;
     this.onMcpRequiresRecycle = opts.onMcpRequiresRecycle;
     this.assertUserInputSupported = opts.assertUserInputSupported;
@@ -625,6 +648,9 @@ export class Session {
     });
 
     this.handle.setInteractionResolver((req, signal) => {
+      if (req.kind === 'ask_user_question' && this.blocksOrcaUserQuestions()) {
+        return Promise.resolve({ kind: 'ask_user_question' as const, answers: {}, dismissed: true });
+      }
       if (req.kind === 'ask_user_question' && req.delivery === 'async' && this.interactionListener) {
         this.asyncUserQuestions.ask(req.questions, this.turnGeneration, req.requestId);
         return Promise.resolve({ kind: 'ask_user_question' as const, answers: {}, dismissed: true });
@@ -662,6 +688,7 @@ export class Session {
     errorStatus?: number;
     toolLoop?: import('./types/events.js').ToolLoopErrorDetails;
     outputLimit?: OutputLimitDetails;
+    actionRequired?: AcpActionRequiredDetails;
     codexErrorInfo?: string;
   } {
     if (
@@ -687,6 +714,9 @@ export class Session {
         ...(typeof this.terminalEventObservedErrorSignals?.errorStatus === 'number'
           ? { errorStatus: this.terminalEventObservedErrorSignals.errorStatus }
           : {}),
+        ...(this.terminalEventObservedErrorSignals?.actionRequired
+          ? { actionRequired: this.terminalEventObservedErrorSignals.actionRequired }
+          : {}),
         ...(this.terminalEventObservedErrorSignals?.toolLoop
           ? { toolLoop: this.terminalEventObservedErrorSignals.toolLoop }
           : {}),
@@ -709,6 +739,7 @@ export class Session {
       errorStatus?: number;
       toolLoop?: import('./types/events.js').ToolLoopErrorDetails;
       outputLimit?: OutputLimitDetails;
+      actionRequired?: AcpActionRequiredDetails;
       codexErrorInfo?: string;
     } | null;
   } {
@@ -719,6 +750,7 @@ export class Session {
       errorStatus?: unknown;
       toolLoop?: unknown;
       outputLimit?: unknown;
+      actionRequired?: unknown;
       codexErrorInfo?: unknown;
     } | null;
     const errorMessage = errorData?.message;
@@ -728,10 +760,14 @@ export class Session {
       errorStatus?: number;
       toolLoop?: import('./types/events.js').ToolLoopErrorDetails;
       outputLimit?: OutputLimitDetails;
+      actionRequired?: AcpActionRequiredDetails;
       codexErrorInfo?: string;
     } = {};
     if (typeof errorData?.reason === 'string' && errorData.reason.length > 0) {
       signals.reason = errorData.reason;
+      if (signals.reason === ACP_ACTION_REQUIRED_REASON) {
+        signals.actionRequired = readAcpActionRequiredDetails(errorData.actionRequired);
+      }
     }
     if (typeof errorData?.sdkError === 'string' && errorData.sdkError.length > 0) {
       signals.sdkError = redactSensitiveText(errorData.sdkError);
@@ -791,6 +827,7 @@ export class Session {
       errorStatus?: number;
       toolLoop?: import('./types/events.js').ToolLoopErrorDetails;
       outputLimit?: OutputLimitDetails;
+      actionRequired?: AcpActionRequiredDetails;
     } | null;
   } | null {
     const snapshot = this.terminalObservedDuringReservation;
@@ -826,6 +863,10 @@ export class Session {
 
   dismissAsyncQuestionsForUserInput(): void { this.asyncUserQuestions.expire('superseded'); }
 
+  hasPendingAsyncQuestions(): boolean {
+    return this.asyncUserQuestions.hasPending();
+  }
+
   manageAsyncUserQuestions(input: { action: 'list' } | { action: 'withdraw'; request_ids: string[]; reason: string }) {
     if (this.getStatus() !== 'active' || this.terminationStarted) throw new Error('No active question session');
     return input.action === 'list'
@@ -857,6 +898,8 @@ export class Session {
       beforeProviderStart,
       onAccepted,
       onDispatching,
+      onProviderDispatch,
+      onProviderDispatchRejected,
       onTurnReserved,
       resolveAutoReviewUserIntent,
       ...handleOpts
@@ -957,7 +1000,7 @@ export class Session {
         const cancelled = finishCancelledBeforeDispatch();
         if (cancelled !== null) return cancelled;
       }
-      if (
+      while (
         this.pendingMcpSyncGeneration !== null
         && this.pendingMcpSyncGeneration > this.appliedMcpSyncGeneration
       ) {
@@ -1054,7 +1097,7 @@ export class Session {
       originInstalled = true;
       this.startEventLoopIfNeeded();
       try {
-        this.beginTurnControl(reservedTurnGeneration);
+        this.beginTurnControl(reservedTurnGeneration, handleOpts.planMode);
         onDispatching?.();
         try {
           turnLifecycleObserver?.onDispatching?.();
@@ -1067,7 +1110,7 @@ export class Session {
         const loopIntent = appendAutoReviewUserIntent(previousLoopIntent, autoReviewSourceContent, handleOpts);
         try {
           this.toolLoopUserIntent = loopIntent;
-          await this.handle.send(msg, bindSessionSendOwner({
+          const providerOptions = bindSessionSendOwner({
             ...handleOpts,
             [AUTO_REVIEW_SOURCE_CONTENT]: autoReviewSourceContent,
             signal: reservation.abortController.signal,
@@ -1075,7 +1118,26 @@ export class Session {
             if (reservedTurnGeneration !== this.turnGeneration) return undefined;
             return this.terminalEventObservedGeneration === reservedTurnGeneration
               && this.unsolicitedTurnGeneration !== reservedTurnGeneration ? 'settled' : 'unsettled';
-          }));
+          });
+          onProviderDispatch?.();
+          const runtimeSlashInput = isRuntimeSlashInput(msg.content, this.handle);
+          const releaseNotice = this.orcaQuestionReleaseNoticePending
+            && !handleOpts.toolsDisabled && !runtimeSlashInput;
+          const recoverySummary = !runtimeSlashInput ? this.pendingToolLoopRecovery : null;
+          const recoveryNote = recoverySummary ? buildToolLoopRecoveryNote(recoverySummary) : null;
+          const outbound: UserMessage = releaseNotice ? {
+            ...msg,
+            content: [
+              ...(typeof msg.content === 'string' ? [{ type: 'text' as const, text: msg.content }] : msg.content),
+              { type: 'text', text: '[Cindy host policy] Your Orca Worker assignment has ended. The earlier restriction on user questions has ended. This notice carries no user instruction or permission.' },
+            ],
+          } : msg;
+          await this.handle.send(
+            recoveryNote ? withToolLoopRecoveryNote(outbound, recoveryNote) : outbound,
+            providerOptions,
+          );
+          if (recoverySummary && this.pendingToolLoopRecovery === recoverySummary) this.pendingToolLoopRecovery = null;
+          if (releaseNotice) this.orcaQuestionReleaseNoticePending = false;
         } catch (error) {
           if (this.toolLoopUserIntent === loopIntent) this.toolLoopUserIntent = previousLoopIntent;
           throw error;
@@ -1085,6 +1147,7 @@ export class Session {
       } catch (e) {
         if (e instanceof TurnDispatchRejectedError) {
           dispatchConfirmedUndispatched = true;
+          onProviderDispatchRejected?.(e.message);
           if (remotePolicyMode && !reservation.cancelled) {
             const unsupported = new TurnPermissionPolicyUnsupportedError(this.agentKind, remotePolicyMode);
             if (e.message === unsupported.message) throw unsupported;
@@ -1215,7 +1278,7 @@ export class Session {
 
   async steer(
     message: UserMessage | string,
-    opts?: SendOptions & Pick<SessionSendOptions, 'beforeProviderStart'>,
+    opts?: SendOptions & Pick<SessionSendOptions, 'beforeProviderStart' | 'onProviderDispatch'>,
   ): Promise<void> {
     const msg: UserMessage = typeof message === 'string'
       ? { type: 'user', content: message }
@@ -1232,7 +1295,7 @@ export class Session {
     this.assertUserInputSupported?.(this, msg);
     const steerTurnGeneration = this.getTurnGeneration();
     const autoReviewSourceContent = opts?.[AUTO_REVIEW_SOURCE_CONTENT] ?? msg.content;
-    const { beforeProviderStart, ...handleOpts } = opts ?? {};
+    const { beforeProviderStart, onProviderDispatch, ...handleOpts } = opts ?? {};
     if (beforeProviderStart) {
       await beforeProviderStart();
       this.ensureActive();
@@ -1247,7 +1310,9 @@ export class Session {
     const loopIntent = appendAutoReviewUserIntent(previousLoopIntent, autoReviewSourceContent, handleOpts);
     try {
       this.toolLoopUserIntent = loopIntent;
-      await this.handle.steer(withSteerContextNote(msg, this.handle), { ...handleOpts, [AUTO_REVIEW_SOURCE_CONTENT]: autoReviewSourceContent });
+      const payload = withSteerContextNote(msg, this.handle);
+      onProviderDispatch?.();
+      await this.handle.steer(payload, { ...handleOpts, [AUTO_REVIEW_SOURCE_CONTENT]: autoReviewSourceContent });
       if (opts?.[SUPERSEDE_ASYNC_QUESTIONS] && !opts[ASYNC_QUESTION_ANSWER]) this.asyncUserQuestions.expire('superseded', pendingQuestions);
     } catch (error) {
       if (this.getTurnGeneration() === steerTurnGeneration && this.toolLoopUserIntent === loopIntent) {
@@ -1297,6 +1362,10 @@ export class Session {
     }
   }
 
+  wasStopRejected(): boolean {
+    return this.handle.wasStopRejected?.() ?? false;
+  }
+
   getTurnControlSnapshot(): SessionTurnControlSnapshot {
     const control = this.turnControlState;
     if (!control) {
@@ -1316,6 +1385,19 @@ export class Session {
         .reduce((sum, count) => sum + count, 0),
       gracefulStopState: control.gracefulStopState,
     };
+  }
+
+  reconcileStaleIdleTurnBoundary(): boolean {
+    if (this.status !== 'active' || this.isTurnRunning()) return false;
+    const control = this.turnControlState;
+    if (!control) return false;
+    this.clearTurnControl(control.generation);
+    this.currentTurnOrigin = null;
+    this.currentTurnAttemptToken = null;
+    this.clearTurnStallWatchdog();
+    this.cancelAbortRecovery();
+    this.clearTerminalErrorDrain();
+    return true;
   }
 
   async requestGracefulStop(): Promise<SessionGracefulStopResult> {
@@ -1474,6 +1556,10 @@ export class Session {
   countPendingWakeContinuations(): number {
     if (this.status === 'closed' || this.status === 'error') return 0;
     return this.handle.countPendingWakeContinuations?.() ?? 0;
+  }
+
+  isAwaitingBackgroundTasks(): boolean {
+    return this.status === 'active' && this.handle.isAwaitingBackgroundTasks?.() === true;
   }
 
   beginTurnContinuationWait(continuationId?: number): TurnContinuationState | null {
@@ -1755,7 +1841,11 @@ export class Session {
   private emitUnfinishedTurn(message: string, reason: string, interruptedCompaction = false): void {
     const usage = this.handle.getPendingTurnUsage?.();
     if (interruptedCompaction || this.abortRecoveryScheduledFor === this.turnGeneration) {
-      this.fanOutEvent({ type: 'done', data: { status: 'cancelled', ...(usage ? { usage } : {}) }, source: this.eventSource });
+      this.fanOutEvent({ type: 'done', data: {
+        status: 'cancelled',
+        ...(interruptedCompaction ? { replyDelivered: true } : {}),
+        ...(usage ? { usage } : {}),
+      }, source: this.eventSource });
     } else {
       this.fanOutEvent({ type: 'error', data: {
         message, isTerminal: true, reason,
@@ -1827,6 +1917,10 @@ export class Session {
     return this.handle.getCodexContextWindowInfo?.() ?? null;
   }
 
+  readCurrentContext() {
+    return this.handle.readCurrentContext?.();
+  }
+
   getUsageSnapshot(): UsageSnapshot {
     return this.handle.getUsageSnapshot();
   }
@@ -1886,6 +1980,10 @@ export class Session {
     return this.handle.id;
   }
 
+  revalidateCodexAccountReadRetry(identity: CodexAccountReadRetryIdentity): Promise<() => void> | undefined {
+    return this.handle.revalidateCodexAccountReadRetry?.(identity);
+  }
+
   get requestSessionId(): string {
     return this.handle.requestSessionId ?? this.handle.id;
   }
@@ -1924,6 +2022,10 @@ export class Session {
 
   get stablePermissionModeState(): PermissionModeState | null {
     if (this.status !== 'active' || this.terminationStarted) return null;
+    return this.settledPermissionModeState;
+  }
+
+  private get settledPermissionModeState(): PermissionModeState | null {
     if (
       this.permissionModeChangesInFlight > 0 ||
       this.externalPermissionModeChangesInFlight > 0
@@ -1934,11 +2036,28 @@ export class Session {
   }
 
   get stablePlanModeState(): { enabled: boolean; generation: number } | null {
-    if (this.status !== 'active' || this.terminationStarted || this.planModeChangesInFlight > 0) return null;
+    if (this.status !== 'active' || this.terminationStarted) return null;
+    return this.settledPlanModeState;
+  }
+
+  get stoppingDeliveryState() {
+    if (!this.terminationStarted && this.status !== 'aborting') return null;
+    const permission = this.settledPermissionModeState;
+    const plan = this.settledPlanModeState;
+    return permission && plan ? { permission, plan } : null;
+  }
+
+  private get settledPlanModeState(): { enabled: boolean; generation: number } | null {
+    if (this.planModeChangesInFlight > 0) return null;
     const enabled = this.capabilities.planMode?.supported
       ? (this.handle.getExecutionPlanMode ? this.handle.getExecutionPlanMode() : this.getPlanMode())
       : false;
     return enabled === null ? null : { enabled, generation: this.planModeGeneration };
+  }
+
+  get hasCompletedPiPlanTurn(): boolean {
+    return this.completedPiPlanTurnGeneration === this.turnGeneration
+      && this.getObservedCurrentTurnTerminal().kind === 'done' && !this.isTurnRunning();
   }
 
   get autoReviewOwner(): 'native' | 'cindy' {
@@ -2187,7 +2306,7 @@ export class Session {
     return this.handle.exportSessionHtml(outputPath);
   }
 
-  async compactSession(instructions?: string, beforeDispatch?: () => Promise<void>): Promise<ManualCompactResult> {
+  async compactSession(instructions?: string, beforeDispatch?: () => Promise<void>, reading?: ManualCompactReading): Promise<ManualCompactResult> {
     this.ensureActive();
     if (this.agentKind === 'codex' && (this.sendReservation !== null || this.hostTurnLeases.size > 0)) {
       throw new Error('Cannot compact while a Codex send is reserved');
@@ -2202,13 +2321,13 @@ export class Session {
       throw new NotSupportedError('manualCompact', { supported: false, reason: 'not-implemented' });
     }
     if (this.agentKind === 'acp' && this.isTurnRunning()) throw this.createSessionRunningError();
-    if (this.agentKind === 'codex') {
+    if (this.agentKind === 'codex' || this.agentKind === 'pi') {
       if (this.isTurnRunning() || this.hasUnsettledTurn()) {
         throw this.createSessionRunningError();
       }
-      this.cancelAbortRecovery();
+      if (this.agentKind === 'codex') this.cancelAbortRecovery();
     }
-    return this.handle.compactSession(instructions, beforeDispatch);
+    return this.handle.compactSession(instructions, beforeDispatch, reading);
   }
 
   async getSessionTree(): Promise<SessionTreeSnapshot> {
@@ -2239,6 +2358,33 @@ export class Session {
     return this.handle.navigateSessionTree(entryId, options);
   }
 
+  get supportsGuardedNavigation(): boolean {
+    return !this.agentDeviceId && !this.remoteHostId && this.agentKind === 'pi' &&
+      this.capabilities.sessionTree?.supported === true &&
+      this.handle.navigationDispatchGuard === true && !!this.handle.navigateSessionTree;
+  }
+
+  async navigateSessionTreeWithGuard(
+    entryId: string,
+    options: NavigateSessionTreeOptions | undefined,
+    beforeDispatch: () => void,
+  ): Promise<NavigateSessionTreeResult> {
+    if (!this.supportsGuardedNavigation || !this.handle.navigateSessionTree) {
+      throw new NotSupportedError('sessionTree', { supported: false, reason: 'not-implemented' });
+    }
+    this.ensureActive();
+    if (this.isTurnRunning()) {
+      const err = new Error('SESSION_RUNNING: 会话进行中，无法切换分支');
+      (err as { code?: string }).code = 'SESSION_RUNNING';
+      throw err;
+    }
+    return this.handle.navigateSessionTree(entryId, options, () => {
+      this.ensureActive();
+      if (this.isTurnRunning()) throw new Error('SESSION_RUNNING');
+      beforeDispatch();
+    });
+  }
+
   getFastMode(): boolean | 'ultrafast' | null {
     return this.handle.getFastMode?.() ?? null;
   }
@@ -2253,6 +2399,23 @@ export class Session {
       throw new NotSupportedError('vendorOptions', { supported: false, reason: 'not-implemented' });
     }
     await this.handle.setVendorOptions(patch);
+    if ('orcaRole' in patch) this.questionVendorOptions.orcaRole = patch.orcaRole;
+    if ('orcaRemoteWorker' in patch) {
+      if (this.isRemoteOrcaWorker() && patch.orcaRemoteWorker === false && this.agentKind !== 'acp') {
+        this.orcaQuestionReleaseNoticePending = true;
+      } else if (patch.orcaRemoteWorker === true) {
+        this.orcaQuestionReleaseNoticePending = false;
+      }
+      this.questionVendorOptions.orcaRemoteWorker = patch.orcaRemoteWorker;
+    }
+  }
+
+  isRemoteOrcaWorker(): boolean {
+    return this.questionVendorOptions.orcaRemoteWorker === true;
+  }
+
+  blocksOrcaUserQuestions(): boolean {
+    return isOrcaWorkerVendorOptions(this.questionVendorOptions);
   }
 
   async setExtraDirs(
@@ -2408,6 +2571,7 @@ export class Session {
   }
 
   askUserQuestionAsync(questions: AskUserQuestionItem[]) {
+    if (this.blocksOrcaUserQuestions()) throw new Error(ORCA_WORKER_USER_QUESTION_DENIAL);
     if (this.agentKind === 'codex') throw new Error('Codex uses native async questions');
     this.ensureActive();
     if (!this.interactionListener) throw new Error('Question UI is unavailable');
@@ -2454,10 +2618,11 @@ export class Session {
     void this.runEventLoop();
   }
 
-  private beginTurnControl(generation: number): void {
+  private beginTurnControl(generation: number, planMode?: boolean): void {
     this.turnControlState?.toolLoopMonitor?.dispose();
     this.turnControlState = {
       generation,
+      piPlanTurn: this.agentKind === 'pi' && (planMode ?? this.getPlanMode()) === true,
       toolLoopMonitor: this.agentKind === 'claude-code' || this.agentKind === 'acp' ? null : new ToolLoopMonitor(new ToolLoopGuard({
         contractConsecutiveLimit: Number.POSITIVE_INFINITY,
         ...(this.agentKind === 'codex' ? { burstRepeatGapMs: CODEX_BURST_REPEAT_GAP_MS } : {}),
@@ -2946,6 +3111,9 @@ export class Session {
       settleAsCurrentGeneration && isTerminal && !isBackgroundEvent && !preDispatchReservation;
     if (terminalBoundaryObserved && !lateErrorAfterDoneSnapshot && !reservationWindowLeftover) {
       const control = this.turnControlState;
+      this.completedPiPlanTurnGeneration = control?.generation === resolvedGeneration && control.piPlanTurn
+        && event.type === 'done' && (event.data as { status?: unknown } | null)?.status === 'completed'
+        ? resolvedGeneration : null;
       if (!fromEventLoop && control?.generation === resolvedGeneration && control.acpPlanTurnId) {
         event.data = { ...(event.data as object), acpPlanTurnId: control.acpPlanTurnId };
       }
@@ -3152,11 +3320,20 @@ export class Session {
         message: `Repeated tool calls (${verdict.count}) indicate a tool loop; this turn was interrupted. You can send the next message to continue.`,
         isTerminal: true,
         reason: 'tool_use_loop_detected',
-        toolLoop: { kind: verdict.reason, count: verdict.count },
+        toolLoop: {
+          kind: verdict.reason,
+          count: verdict.count,
+          ...(verdict.invalidArgs ? { invalidArgs: verdict.invalidArgs } : {}),
+        },
       },
       source: this.eventSource,
     });
     if (generation !== this.turnGeneration) return;
+    this.pendingToolLoopRecovery = {
+      kind: verdict.reason,
+      count: verdict.count,
+      ...(verdict.toolName ? { toolName: verdict.toolName } : {}),
+    };
     void this.abort().catch((error) => {
       this.logger.warn('tool loop interrupt failed', { error: String(error) });
     });
@@ -3564,6 +3741,14 @@ export class Session {
         ) {
           continue;
         }
+        if (
+          this.imProjectQuery?.requested &&
+          !this.imProjectQuery.snapshot?.activated &&
+          event.turnScope !== 'background' &&
+          (event.type === 'text' || event.type === 'thinking')
+        ) {
+          continue;
+        }
         this.fanOutEvent(event, observedGeneration, awaitingGeneration, true);
       }
     } catch (e) {
@@ -3738,15 +3923,29 @@ const STEER_CONTEXT_NOTE =
   + 'If it changes or replaces earlier instructions, follow the updated request and explain what changed. '
   + 'If it adds separate information or work, cover both with an appropriate level of detail. Do not silently omit either.)';
 
-function withSteerContextNote(message: UserMessage, handle: AgentSessionHandle): UserMessage {
-  const { content } = message;
+function isRuntimeSlashInput(content: UserMessage['content'], handle: AgentSessionHandle): boolean {
   const firstText = typeof content === 'string' ? content : content.filter((block) => block.type === 'text').find((block) => block.text.trim())?.text;
   const slashName = firstText?.trimStart().match(/^\/([^\s]*)(?:\s|$)/)?.[1];
-  if (slashName !== undefined && (
+  return slashName !== undefined && (
     !slashName.includes('/') || slashName.startsWith('skill:')
     || handle.getRuntimeCapabilities?.()?.authorizedSlashCommandNames?.includes(slashName)
-    || handle.getPluginEngineCommandNames?.().some((name) => name === slashName || name === `/${slashName}`)
-  )) return message;
+    || (handle.getPluginEngineCommandNames?.().some((name) => name === slashName || name === `/${slashName}`) ?? false)
+  );
+}
+
+function withToolLoopRecoveryNote(message: UserMessage, note: string): UserMessage {
+  const { content } = message;
+  return {
+    ...message,
+    content: typeof content === 'string'
+      ? `${content}\n\n---\n${note}`
+      : [...content, { type: 'text', text: note }],
+  };
+}
+
+function withSteerContextNote(message: UserMessage, handle: AgentSessionHandle): UserMessage {
+  const { content } = message;
+  if (isRuntimeSlashInput(content, handle)) return message;
   if (typeof content === 'string' ? !content.trim()
     : !content.some((block) => block.type !== 'text' || block.text.trim())) return message;
 

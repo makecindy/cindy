@@ -92,6 +92,14 @@ export function parsePluginConfigurationSummary(
   }
   return { items, alternatives };
 }
+export type PluginAccountReconnect = "here" | "source";
+
+export function parsePluginAccountReconnect(
+  value: unknown,
+): PluginAccountReconnect | undefined {
+  return value === "here" || value === "source" ? value : undefined;
+}
+
 export interface PluginUsageSummary {
   taskUsable: boolean;
   hasSettings: boolean;
@@ -99,6 +107,7 @@ export interface PluginUsageSummary {
   builtin: boolean;
   retired: boolean;
   runtimeIssue?: "crashed" | "fused";
+  accountReconnect?: PluginAccountReconnect;
   configuration?: PluginConfigurationSummary;
   setup: {
     state: "ready" | "required" | "unknown";
@@ -157,6 +166,7 @@ export function parsePluginUsageSummary(
     !["crashed", "fused"].includes(v.runtimeIssue as string)
   )
     return null;
+  const accountReconnect = parsePluginAccountReconnect(v.accountReconnect);
   return {
     taskUsable: v.taskUsable as boolean,
     hasSettings: v.hasSettings as boolean,
@@ -167,6 +177,7 @@ export function parsePluginUsageSummary(
     ...(v.runtimeIssue
       ? { runtimeIssue: v.runtimeIssue as "crashed" | "fused" }
       : {}),
+    ...(accountReconnect ? { accountReconnect } : {}),
     setup: {
       state: setup.state as PluginUsageSummary["setup"]["state"],
       missing: [...setup.missing],
@@ -222,10 +233,20 @@ export interface PluginPageAsset {
   mime: string;
   base64: string;
 }
+export interface PluginPreviewReadOptions {
+  revalidate?: boolean;
+  acceptGzip?: boolean;
+  ifSha256?: string;
+}
 export interface PluginPageFetchResult extends PluginPageAsset {
+  encoding?: "gzip";
+  sha256?: string;
+  notModified?: boolean;
+  transferSize?: number;
   status: number;
   nextOffset?: number;
   revision?: string;
+  redirectedUrl?: string;
 }
 export interface PluginPageFile {
   path: string;

@@ -45,12 +45,16 @@ fi
 # app 的 open-file 管线落成工作目录。`--` 结束选项解析,避免以 - 开头的路径被 open
 # 当成自身选项。
 arg="$1"
+case "$arg" in
+  ''|/*) ;;
+  *) arg="./$arg" ;;
+esac
 if [ -d "$arg" ]; then
   abs=$(cd "$arg" >/dev/null 2>&1 && pwd)
 elif [ -e "$arg" ]; then
   dir=$(cd "$(dirname "$arg")" >/dev/null 2>&1 && pwd) && abs="$dir/$(basename "$arg")"
 else
-  abs="$arg"
+  abs="$1"
 fi
 
 exec open -a "$APP" -- "$abs"

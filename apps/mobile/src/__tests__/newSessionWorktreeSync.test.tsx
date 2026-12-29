@@ -103,6 +103,33 @@ function mount(remembered?: boolean, allowDeferred = false) {
   };
 }
 
+it('defaults to on-demand when enabling a supported project and honors an explicit immediate choice', () => {
+  const h = mount(false);
+  const input: NewSessionWorktreeSyncInput = h.bindings;
+  const modes: Record<string, import('@cindy/maker-shared/worktree-paths').WorktreeMode> = {};
+  input.worktreeModeByProject = modes;
+  input.saveProjectWorktreeMode = (key, mode) => { modes[key] = mode; };
+  input.canDeferWorktree = true;
+  h.render();
+  act(() => h.state.toggleWorktree());
+  expect(h.state.create()).toMatchObject({ enabled: true, onDemand: true, sourceBranch: 'main' });
+  h.render();
+  expect(h.state.worktreeOnDemand).toBe(true);
+  act(() => h.state.selectWorktreeMode(false));
+  h.render();
+  expect(h.state.worktreeEnabled).toBe(true);
+  expect(h.state.create()).not.toHaveProperty('onDemand');
+  act(() => h.state.toggleWorktree());
+  input.canDeferWorktree = false;
+  h.render();
+  expect(h.state.worktreeEnabled).toBe(false);
+  act(() => h.state.toggleWorktree());
+  h.render();
+  expect(h.state.worktreeEnabled).toBe(true);
+  expect(h.state.create()).not.toHaveProperty('onDemand');
+  expect(h.bindings.maker.applyNewMakerWorktreePref).not.toHaveBeenCalled();
+});
+
 it('captures deferred worktree creation over an online link without using the temporary branch', () => {
   const harness = mount(true, true);
   harness.bindings.worktreeBranchPreferenceReady = false;

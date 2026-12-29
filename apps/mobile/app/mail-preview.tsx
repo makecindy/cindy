@@ -1,7 +1,7 @@
 import type { ScrollViewInstance } from 'react-native';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Linking, Platform, Pressable, ScrollView, StyleSheet, View, type LayoutChangeEvent } from 'react-native';
-import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
+import { Stack, useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { ExternalLink, Forward, Reply, ReplyAll } from 'lucide-react-native';
@@ -38,7 +38,7 @@ export default function MailPreviewScreen() {
   const { t, i18n } = useTranslation(), styles = useThemedStyles(makeStyles), router = useRouter();
   const { mode, colors } = useTheme(), insets = useSafeAreaInsets();
   const scroll = useRef<ScrollViewInstance>(null), offset = useRef(0), userScrolled = useRef(false);
-  const keyboard = useMobileKeyboardState();
+  const keyboard = useMobileKeyboardState(useIsFocused());
   const revealRect = useCallback((rect: { top: number; bottom: number }) => {
     const view = scroll.current;
     if (!view) return;

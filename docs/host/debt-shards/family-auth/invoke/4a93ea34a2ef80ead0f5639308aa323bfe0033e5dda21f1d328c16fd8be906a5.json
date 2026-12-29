@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "auth:account-deletion:get-status",
+  "row": "| `auth:account-deletion:get-status` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": true
+}

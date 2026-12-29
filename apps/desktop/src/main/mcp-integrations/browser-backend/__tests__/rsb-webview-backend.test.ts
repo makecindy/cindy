@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import { writeFileSync, realpathSync } from 'node:fs';
 import os from 'node:os';
@@ -1303,20 +1304,14 @@ describe('RsbWebviewBackend — direct WebContents actions', () => {
   });
 
   it('screenshot and pdf abort immediately on webContents destroyed or backend dispose and unpin the tab', async () => {
-    const listeners = new Map<string, Array<() => void>>();
+    const events = new EventEmitter();
     const wc = fakeWc();
     wc.capturePageMock.mockImplementation(() => new Promise(() => {}));
     wc.printToPDFMock.mockImplementation(() => new Promise(() => {}));
     Object.assign(wc, {
-      once: (event: string, fn: () => void) => {
-        const list = listeners.get(event) ?? [];
-        list.push(fn);
-        listeners.set(event, list);
-      },
-      removeListener: (event: string, fn: () => void) => {
-        const list = listeners.get(event);
-        if (list) listeners.set(event, list.filter((f) => f !== fn));
-      },
+      on: events.on.bind(events),
+      once: events.once.bind(events),
+      removeListener: events.removeListener.bind(events),
     });
     const registry = fakeRegistry(
       [{ sessionId: 's1', tabId: 't1', webContentsId: 101 }],
@@ -1333,10 +1328,12 @@ describe('RsbWebviewBackend — direct WebContents actions', () => {
 
     const screenshotPending = backend.call({ action: 'screenshot', targetId: 't1' } as never);
     await vi.waitFor(() => expect(registry.isPinned('t1')).toBe(true));
-    for (const fn of listeners.get('destroyed') ?? []) fn();
+    expect(events.emit('destroyed')).toBe(true);
     const screenshotRes = await screenshotPending;
     expect(screenshotRes.ok).toBe(false);
     expect(screenshotRes.message).toContain('destroyed');
+    expect(events.listenerCount('destroyed')).toBe(0);
+    expect(events.listenerCount('render-process-gone')).toBe(0);
     expect(registry.isPinned('t1')).toBe(false);
 
     const pdfPending = backend.call({ action: 'pdf', targetId: 't1' } as never);
@@ -2653,6 +2650,46 @@ describe('RsbWebviewBackend — uploads and page dialogs', () => {
       await fs.rm(root, { recursive: true, force: true });
     }
   });
+
+  it('captures downloads triggered by evaluated page scripts', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-browser-evaluate-download-'));
+    try {
+      const env = buildPageEnv({ uploadRoot: root });
+      const automation = (env.backend as unknown as {
+        automation: {
+          evaluate: (
+            tabId: string,
+            wc: WebContents,
+            request: Record<string, unknown>,
+          ) => Promise<unknown>;
+        };
+      }).automation;
+      vi.spyOn(automation, 'evaluate').mockImplementation(async () => {
+        env.downloadURL('https://example.test/evaluate-download');
+        return { started: true };
+      });
+
+      const result = await env.backend.call({
+        action: 'act',
+        targetId: 't1',
+        request: {
+          kind: 'evaluate',
+          targetId: 't1',
+          fn: 'startDownload()',
+        },
+      } as never);
+
+      expect(result.ok).toBe(true);
+      expect(result.data).toMatchObject({
+        kind: 'evaluate',
+        result: { started: true },
+        downloads: [{ state: 'completed' }],
+      });
+      await env.backend.dispose();
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('RsbWebviewBackend — network actions', () => {
@@ -3063,5 +3100,147 @@ describe('RsbWebviewBackend — detached-window ensure/wait for direct actions',
     } as never);
     expect(res.ok).toBe(false);
     expect(Date.now() - started).toBeLessThan(1000);
+  });
+});
+
+describe('RsbWebviewBackend — early console capture', () => {
+  it('captures page load console errors triggered during navigate before the first console call', async () => {
+    const wc = fakeWc();
+    wc.loadURLMock.mockImplementationOnce(async () => {
+      for (const listener of wc.consoleListeners) {
+        listener({}, 3, 'ReferenceError: boot failed', 12, 'https://app.test/main.js');
+        listener({}, {
+          level: 2,
+          source: 'javascript',
+          message: 'deprecated api warning',
+          lineNumber: 44,
+          sourceId: 'https://app.test/vendor.js',
+        });
+      }
+    });
+    const registry = fakeRegistry(
+      [{ sessionId: 's1', tabId: 't1', webContentsId: 101 }],
+      new Map([['t1', wc]]),
+    );
+    const backend = new RsbWebviewBackend({
+      registry,
+      getActiveSessionId: () => 's1',
+      bridge: { getHostWebContents: () => null, logger: logger() },
+      logger: logger(),
+    });
+
+    const nav = await backend.call({
+      action: 'navigate',
+      targetId: 't1',
+      url: 'https://app.test',
+    } as never);
+    expect(nav.ok).toBe(true);
+    expect(wc.consoleListeners).toHaveLength(1);
+
+    const con = await backend.call({ action: 'console', targetId: 't1' } as never);
+    expect(con.ok).toBe(true);
+    const messages = (con.data as { messages: Array<{ level: number; message: string; line: number; sourceId: string }> }).messages;
+    expect(messages).toHaveLength(2);
+    expect(messages[0]).toMatchObject({
+      level: 3,
+      message: 'ReferenceError: boot failed',
+      line: 12,
+      sourceId: 'https://app.test/main.js',
+    });
+    expect(messages[1]).toMatchObject({
+      level: 2,
+      message: 'deprecated api warning',
+      line: 44,
+      sourceId: 'https://app.test/vendor.js',
+    });
+  });
+
+  it('arms console capture after open so the first console call returns messages emitted right after open', async () => {
+    const wc = fakeWc({ url: 'https://opened.test' });
+    const registry = fakeRegistry(
+      [{ sessionId: 's1', tabId: 't-open', webContentsId: 202 }],
+      new Map([['t-open', wc]]),
+    );
+    dispatchTabOpSpy.mockResolvedValueOnce({ reqId: 'open-1', ok: true, tabId: 't-open' });
+    const backend = new RsbWebviewBackend({
+      registry,
+      getActiveSessionId: () => 's1',
+      bridge: { getHostWebContents: () => null, logger: logger() },
+      logger: logger(),
+    });
+
+    const opened = await backend.call({
+      action: 'open',
+      url: 'https://opened.test',
+    } as never);
+    expect(opened.ok).toBe(true);
+    await vi.waitFor(() => expect(wc.consoleListeners).toHaveLength(1));
+
+    for (const listener of wc.consoleListeners) {
+      listener({}, 3, 'Uncaught TypeError on open', 7, 'https://opened.test/app.js');
+    }
+
+    const con = await backend.call({ action: 'console', targetId: 't-open' } as never);
+    expect(con.ok).toBe(true);
+    const messages = (con.data as { messages: Array<{ level: number; message: string }> }).messages;
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({
+      level: 3,
+      message: 'Uncaught TypeError on open',
+    });
+  });
+
+  it('does not attach duplicate console-message listeners across repeated actions and preserves drain semantics', async () => {
+    const wc = fakeWc();
+    const registry = fakeRegistry(
+      [{ sessionId: 's1', tabId: 't1', webContentsId: 101 }],
+      new Map([['t1', wc]]),
+    );
+    const backend = new RsbWebviewBackend({
+      registry,
+      getActiveSessionId: () => 's1',
+      bridge: { getHostWebContents: () => null, logger: logger() },
+      logger: logger(),
+    });
+
+    await backend.call({ action: 'navigate', targetId: 't1', url: 'https://one.test' } as never);
+    await backend.call({ action: 'navigate', targetId: 't1', url: 'https://two.test' } as never);
+    await backend.call({ action: 'console', targetId: 't1' } as never);
+    await backend.call({ action: 'navigate', targetId: 't1', url: 'https://three.test' } as never);
+    expect(wc.consoleListeners).toHaveLength(1);
+
+    wc.consoleListeners[0]({}, 3, 'first error', 1, 'https://three.test/a.js');
+    const firstRead = await backend.call({ action: 'console', targetId: 't1' } as never);
+    expect((firstRead.data as { messages: unknown[] }).messages).toHaveLength(1);
+
+    const secondRead = await backend.call({ action: 'console', targetId: 't1' } as never);
+    expect((secondRead.data as { messages: unknown[] }).messages).toEqual([]);
+
+    wc.consoleListeners[0]({}, 2, 'later warning', 2, 'https://three.test/b.js');
+    const thirdRead = await backend.call({ action: 'console', targetId: 't1' } as never);
+    const thirdMessages = (thirdRead.data as { messages: Array<{ message: string }> }).messages;
+    expect(thirdMessages).toHaveLength(1);
+    expect(thirdMessages[0].message).toBe('later warning');
+  });
+
+  it('skips attaching console-message listener cleanly when a minimal WebContents mock has no on method', async () => {
+    const wc = fakeWc();
+    (wc as unknown as { on?: unknown }).on = undefined;
+    const registry = fakeRegistry(
+      [{ sessionId: 's1', tabId: 't1', webContentsId: 101 }],
+      new Map([['t1', wc]]),
+    );
+    const backend = new RsbWebviewBackend({
+      registry,
+      getActiveSessionId: () => 's1',
+      bridge: { getHostWebContents: () => null, logger: logger() },
+      logger: logger(),
+    });
+
+    const nav = await backend.call({ action: 'navigate', targetId: 't1', url: 'https://minimal.test' } as never);
+    expect(nav.ok).toBe(true);
+    const con = await backend.call({ action: 'console', targetId: 't1' } as never);
+    expect(con.ok).toBe(true);
+    expect((con.data as { messages: unknown[] }).messages).toEqual([]);
   });
 });

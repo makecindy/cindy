@@ -149,7 +149,7 @@ export const COMPANION_CLOUD_RESULT_FIELDS = {
       demotedBotIds: 'required' } satisfies ResultFields<Omit<CompanionCloudSnapshot, 'localOnly'>>,
     'result.actors[]': { id: 'required', externalId: 'required', name: 'required', avatar: 'required',
       homeDeviceId: 'required', homeDevice: 'optional', arrivalNotices: 'optional',
-      profileFailure: 'optional', needsModelSetup: 'optional' } satisfies ResultFields<CompanionCloudActor>,
+      profileFailure: 'optional', needsModelSetup: 'optional' } satisfies ResultFields<Omit<CompanionCloudActor, 'localPrunedBefore'>>,
     'result.actors[].homeDevice': { deviceId: 'required', name: 'required', online: 'required',
       remoteControlEnabled: 'optional', isSelf: 'required' } satisfies ResultFields<CompanionCloudHomeDevice>,
   },
@@ -158,6 +158,16 @@ export const COMPANION_CLOUD_RESULT_FIELDS = {
       targets: 'required', thisComputer: 'optional' } satisfies ResultFields<CompanionHomeChoices>,
     'result.targets[]': { deviceId: 'required', name: 'required', online: 'required', isSelf: 'optional',
       outdated: 'optional', projectAutomationNotice: 'optional' } satisfies ResultFields<CompanionTransferTarget>,
+  },
+  'maker:companion-cloud:profile-snapshot': {
+    result: { ok: 'required', code: 'optional', snapshot: 'optional' },
+    'result.snapshot': {
+      name: 'required', description: 'required', identitySource: 'required', userContextSource: 'required',
+      avatar: 'optional', avatarImageBase64: 'optional', skills: 'required', capabilities: 'required',
+    },
+    'result.snapshot.skills[]': {
+      slug: 'required', name: 'required', description: 'required', body: 'required', enabled: 'required',
+    },
   },
   'maker:companion-cloud:cindy-copies': {
     'result[]': { botId: 'required', name: 'required', homeDeviceId: 'required' } satisfies ResultFields<CompanionCindyCopy>,
@@ -190,6 +200,8 @@ export function companionCloudBindings(getReads: () => CompanionCloudReadPort | 
     'maker:companion-cloud:state': (_args, ctx) => reads().read(ctx, active => active.readCloudState()),
     'maker:companion-cloud:home-choices': ([id], ctx) => reads().read(ctx,
       (active, access) => active.readCloud(access, runtime => runtime.homeChoices(id as string)), id as string),
+    'maker:companion-cloud:profile-snapshot': ([id], ctx) => reads().read(ctx,
+      (active, access) => active.readCloud(access, runtime => runtime.profileConfigSnapshot(id as string)), id as string),
     'maker:companion-cloud:cindy-copies': (_args, ctx) => reads().read(ctx,
       (active, access) => active.readCloud(access, runtime => runtime.cindyCopies())),
     'maker:companion-cloud:transcript': ([id, cursor], ctx) => {

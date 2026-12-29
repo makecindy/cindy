@@ -11,7 +11,7 @@ import { createHostCodexRuntime } from './codex-runtime.ts';
 import { createHostMcpRuntime } from './mcp-runtime.ts';
 import { createCredentialStore } from '../credentials/store.mjs';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
-import { createAvailabilityPolicy } from '../../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.ts';
+import { createHostGroupStorage } from '../assembly/provider-group-storage.ts';
 import { withParentReasoningEffort } from '../../../desktop/src/main/maker-host/codex-smart-subagent-routing.ts';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
@@ -57,7 +57,7 @@ test('the Host registers smart subagent routes with the parent reasoning effort,
   const mcp = createHostMcpRuntime({ appServerIds: () => [], getRemoteMcpBridgeToken: config.remoteBridgeToken });
   t.after(() => mcp.close());
   const runtime = createHostCodexRuntime({ profileDir: profile, binaryPath: path.join(root, 'no-codex-binary'), config, modelAccess, mcp,
-    availabilityPolicy: createAvailabilityPolicy(async () => { throw new Error('Unexpected share mutation'); }), publish: () => {} });
+    groupStorage: createHostGroupStorage(() => null), publish: () => {} });
   t.after(() => runtime.close());
 
   const registered = [];

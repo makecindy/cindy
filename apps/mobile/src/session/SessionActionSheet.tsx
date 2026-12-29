@@ -2,7 +2,7 @@ import { TaskTagsPanel } from "./TaskTags";
 import { SessionContextHeader } from "./SessionContextHeader";
 import { SessionActionSheetFrame } from "./SessionActionSheetFrame";
 import type { RemoteSession } from "./types";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { Platform, Pressable, StyleSheet, View } from "react-native";
 import {
   Archive,
@@ -11,6 +11,7 @@ import {
   Folder,
   GitFork,
   Link2,
+  Mail,
   Pencil,
   Sparkles,
   Pin,
@@ -45,6 +46,7 @@ const ACTION_ICONS: Record<SessionSwipeAction, LucideIcon> = {
   snooze: Clock,
   wake: Clock,
   delete: Trash2,
+  markUnread: Mail,
   pin: Pin,
   rename: Pencil,
   aiRename: Sparkles,
@@ -58,6 +60,8 @@ export function SessionActionSheet({
   inboxMode = false,
   allowAiRename,
   allowFork,
+  allowMarkUnread,
+  copyLink,
   onAction,
   onMove,
   onOpenSharing,
@@ -72,6 +76,8 @@ export function SessionActionSheet({
   inboxMode?: boolean;
   allowAiRename?: boolean;
   allowFork?: boolean;
+  allowMarkUnread?: boolean;
+  copyLink?: { label: string; onPress(): void };
   onAction(action: SessionSwipeAction): void;
   onMove?(): void;
   onOpenSharing?(): void;
@@ -90,7 +96,7 @@ export function SessionActionSheet({
   const { colors } = useTheme();
   const { t } = useTranslation();
   const nativeSheet = Platform.OS === "android";
-  const menu = sharingOnly ? [] : buildSessionActionMenu(pinnedAt, status, inboxMode ? session ?? undefined : undefined, allowAiRename, allowFork);
+  const menu = sharingOnly ? [] : buildSessionActionMenu(pinnedAt, status, inboxMode ? session ?? undefined : undefined, allowAiRename, allowFork, allowMarkUnread);
 
   return (
     <SessionActionSheetFrame
@@ -120,32 +126,41 @@ export function SessionActionSheet({
                 ? colors.destructive
                 : colors.textPrimary;
               return (
-                <Pressable
-                  accessibilityLabel={item.label}
-                  accessibilityRole="button"
-                  key={item.action}
-                  onPress={() => onAction(item.action)}
-                  style={({ pressed }) => [
-                    styles.actionRow,
-                    pressed && styles.pressed,
-                  ]}
-                  testID={`home.sessionActions.${item.action}`}
-                >
-                  <IconComponent
-                    color={color}
-                    size={iconSize.lg}
-                    strokeWidth={iconStroke.regular}
-                  />
-                  <Text
-                    numberOfLines={1}
-                    style={[
-                      styles.actionLabel,
-                      item.destructive && styles.actionLabelDanger,
+                <Fragment key={item.action}>
+                  {copyLink && (item.action === "pin" || item.action === "unpin") ? (
+                    <Pressable accessibilityRole="button" accessibilityLabel={copyLink.label}
+                      onPress={copyLink.onPress} style={({ pressed }) => [styles.actionRow, pressed && styles.pressed]}
+                      testID="home.sessionActions.copyLink">
+                      <Link2 color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />
+                      <Text style={styles.actionLabel}>{copyLink.label}</Text>
+                    </Pressable>
+                  ) : null}
+                  <Pressable
+                    accessibilityLabel={item.label}
+                    accessibilityRole="button"
+                    onPress={() => onAction(item.action)}
+                    style={({ pressed }) => [
+                      styles.actionRow,
+                      pressed && styles.pressed,
                     ]}
+                    testID={`home.sessionActions.${item.action}`}
                   >
-                    {item.label}
-                  </Text>
-                </Pressable>
+                    <IconComponent
+                      color={color}
+                      size={iconSize.lg}
+                      strokeWidth={iconStroke.regular}
+                    />
+                    <Text
+                      numberOfLines={1}
+                      style={[
+                        styles.actionLabel,
+                        item.destructive && styles.actionLabelDanger,
+                      ]}
+                    >
+                      {item.label}
+                    </Text>
+                  </Pressable>
+                </Fragment>
               );
             })}
         {!tagsExpanded && onMove ? (

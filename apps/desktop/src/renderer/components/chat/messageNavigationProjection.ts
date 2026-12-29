@@ -3,7 +3,7 @@ import { placeAnsweredAskUserMessages } from './askUserMessagePlacement';
 import { deriveNavRailEntries, type NavRailEntry } from './messageNavRailModel';
 import { isStreamingTextOnlyUpdate } from './streamingMessageProjection';
 
-const SENDER_FIELDS = ['sourceDevice', 'sourcePlugin', 'automationOrigin', 'hookSource', 'sharedAuthorName', 'createdAt'] as const;
+const SENDER_FIELDS = ['sourceDevice', 'sourcePlugin', 'automationOrigin', 'hookSource', 'sharedAuthorName', 'sharedAuthorAccountId', 'createdAt'] as const;
 
 function sameSender(before: NavRailEntry, after: NavRailEntry): boolean {
   return before.isOwn === after.isOwn

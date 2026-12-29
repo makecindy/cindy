@@ -5,7 +5,7 @@ import {
   usesAutomaticImModel,
 } from '../../shared/imAutomaticModel.js';
 import {
-  isUnconditionalTurnPolicyChannel,
+  channelEnforcesTurnPolicyForMode,
   type ImDefaultBuiltinAgentKind,
   type ImDefaultSettings,
   type ImDefaultSettingsChannel,
@@ -31,7 +31,7 @@ export async function resolveImAutomaticDefaultsWithPorts<T extends ImDefaultSet
     ...(agentKind ? { agentKind } : {}),
     isModelEnabled: (agent, providerId, model) => isModelVisible(
       visibilityOverride?.(agent, providerId, model.id), model.defaultEnabled),
-    ...(channel && isUnconditionalTurnPolicyChannel(channel)
+    ...(channel && channelEnforcesTurnPolicyForMode(channel, raw.permissionMode)
       ? { allowAgent: (agent: ImDefaultBuiltinAgentKind) => ports.capabilitySupported?.(agent) === true }
       : {}),
   });

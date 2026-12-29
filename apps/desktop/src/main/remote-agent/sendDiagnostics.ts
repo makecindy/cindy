@@ -105,6 +105,7 @@ export function createSendDiagnosticPowerContext() {
 export const sendDiagnosticPowerContext = createSendDiagnosticPowerContext();
 
 let log: ReturnType<typeof createLogger> | undefined;
+const MAX_DIAGNOSTIC_RATE_KEYS = 1_024;
 const lastLogAt = new Map<string, number>();
 const failures = new WeakMap<Error, RemoteSendFailure>();
 
@@ -113,14 +114,20 @@ export function recordSendDiagnostic(
     'send not dispatched after persistence' | 'failed queue head removed' | 'network recovery armed' | 'network recovery check',
   category: string,
   fields: () => Record<string, string | number | boolean | undefined>,
+  waitRef?: string,
 ): void {
   observeSendDiagnostic(() => {
-    const key = `${event}:${category}`;
+    const key = waitRef ? `${event}:${category}:${waitRef}` : `${event}:${category}`;
     const now = performance.now();
     if (now - (lastLogAt.get(key) ?? -Infinity) < 1_000) return;
+    lastLogAt.delete(key);
+    if (lastLogAt.size >= MAX_DIAGNOSTIC_RATE_KEYS) {
+      const oldest = lastLogAt.keys().next().value;
+      if (oldest !== undefined) lastLogAt.delete(oldest);
+    }
     lastLogAt.set(key, now);
     log ??= createLogger('provider-share-send-diagnostics');
-    log.info(event, { ...fields(), ...sendDiagnosticPowerContext.snapshot() });
+    log.info(event, { ...fields(), ...(waitRef ? { waitRef } : {}), ...sendDiagnosticPowerContext.snapshot() });
   });
 }
 

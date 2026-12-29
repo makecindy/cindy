@@ -132,10 +132,11 @@ export function IssueConfirmCard({
       accessibilityState={{ disabled }}
       disabled={disabled}
       onPress={action}
-      style={[
+      style={({ pressed }) => [
         styles.button,
         primary && styles.primary,
         disabled && styles.disabled,
+        pressed && styles.pressed,
       ]}
     >
       <Text style={[styles.buttonText, primary && styles.primaryText]}>
@@ -156,7 +157,7 @@ export function IssueConfirmCard({
       accessibilityState={{ expanded, disabled: busy }}
       disabled={busy}
       onPress={action}
-      style={styles.disclosure}
+      style={({ pressed }) => [styles.disclosure, pressed && styles.pressed]}
     >
       <View style={styles.disclosureText}>
         <Text style={detail ? styles.label : styles.hint}>{label}</Text>
@@ -204,7 +205,7 @@ export function IssueConfirmCard({
                 accessibilityRole="button"
                 disabled={busy}
                 onPress={() => setEditing(!editing)}
-                style={styles.edit}
+                style={({ pressed }) => [styles.edit, pressed && styles.pressed]}
               >
                 {!editing && <Pencil size={iconSize.sm} color={colors.textPrimary} />}
                 <Text style={styles.buttonText}>
@@ -222,7 +223,7 @@ export function IssueConfirmCard({
                 accessibilityRole="button"
                 accessibilityLabel={t("interaction.panel.collapsePendingCard")}
                 onPress={onCollapse}
-                style={styles.edit}
+                style={({ pressed }) => [styles.edit, pressed && styles.pressed]}
               >
                 <Text style={styles.hint}>
                   {t("interaction.panel.collapse")}
@@ -245,10 +246,11 @@ export function IssueConfirmCard({
                   }}
                   disabled={busy}
                   onPress={() => update({ type })}
-                  style={[
+                  style={({ pressed }) => [
                     styles.button,
                     styles.option,
                     draft.type === type && styles.optionSelected,
+                    pressed && styles.pressed,
                   ]}
                 >
                   <Text style={styles.buttonText}>
@@ -338,10 +340,11 @@ export function IssueConfirmCard({
                   }}
                   disabled={busy}
                   onPress={() => update({ identityKind: option.kind })}
-                  style={[
+                  style={({ pressed }) => [
                     styles.button,
                     styles.option,
                     identity.kind === option.kind && styles.optionSelected,
+                    pressed && styles.pressed,
                   ]}
                 >
                   <Text style={styles.buttonText}>
@@ -571,6 +574,7 @@ const createStyles = (colors: ThemeColors) =>
       borderColor: colors.textPrimary,
     },
     disabled: { opacity: 0.5 },
+    pressed: { opacity: 0.75 },
     details: {
       borderTopWidth: StyleSheet.hairlineWidth,
       borderTopColor: colors.border,

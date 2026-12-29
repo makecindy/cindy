@@ -9,6 +9,8 @@ export default {
   cases: { default: { about: 'Select and paste part of a quote without following it' } },
   async check(page, ui) {
     const quote = page.getByTestId('bot-group-quote');
+    const quoteBox = await quote.boundingBox();
+    assert.ok(quoteBox && quoteBox.height >= 24, `quote jump button keeps a >=24px hit area (${quoteBox?.height}px)`);
     const text = quote.getByText('周六早上 Android 发版');
     const paste = page.getByRole('textbox', { name: 'Paste' });
     const jumps = page.locator('output');
@@ -36,7 +38,7 @@ export default {
     }
     await page.clock.install();
     for (const [from, to, expected] of [
-      [start, end, '早上'], [end, start, '早上'], [author, end, 'da\n周六早上'],
+      [start, end, '早上'], [end, start, '早上'], [author, end, 'da: 周六早上'],
     ]) {
       await page.mouse.move(...from);
       await page.mouse.down();

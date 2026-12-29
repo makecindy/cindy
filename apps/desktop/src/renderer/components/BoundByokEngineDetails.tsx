@@ -35,12 +35,17 @@ export function boundByokEngineMessage(engine: PluginEngineChoice): string | und
   return engine.availability.message?.trim().slice(0, 200);
 }
 
+export function pluginLoginSettingsPath(instanceId: string, hasSettingsPage: boolean): string {
+  const detailPath = `/plugins?ghost=${encodeURIComponent(instanceId)}`;
+  return hasSettingsPage ? `${detailPath}&section=settings&device=local` : detailPath;
+}
+
 function OpenBoundByokSettingsButton({ instanceId }: { instanceId: string }) {
   const navigate = useNavigate();
   const { t } = useTranslation();
   return (
     <Button size="lg" compact variant="secondary" className="ml-auto"
-      onClick={() => navigate(`/plugins?ghost=${encodeURIComponent(instanceId)}&section=settings&device=local`)}>
+      onClick={() => navigate(pluginLoginSettingsPath(instanceId, true))}>
       {t('pluginUi.settings')}
     </Button>
   );

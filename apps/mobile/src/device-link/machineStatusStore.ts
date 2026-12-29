@@ -11,6 +11,10 @@ import {
   type MobileAuthOwnerGeneration,
 } from '@/auth/authOwnerGeneration';
 import type { DeviceLinkInvokeOptions } from './DeviceLinkContext';
+import {
+  getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
+} from './selfHostedRelayRouting';
 
 export type MachineStatusEntry =
   | { kind: 'loading' }
@@ -60,6 +64,10 @@ subscribeMobileAuthOwner(() => {
   clearAllState();
 });
 
+subscribeSelfHostedRelayRoute(() => {
+  clearAllState();
+});
+
 export const machineStatusStore = {
   subscribe(listener: () => void): () => void {
     listeners.add(listener);
@@ -99,6 +107,9 @@ export async function probeMachineStatus(
   if (running) return running;
 
   const owner: MobileAuthOwnerGeneration = getMobileAuthOwner();
+  const relayGeneration = getSelfHostedRelayRouteGeneration();
+  const isScopeCurrent = () =>
+    isMobileAuthOwnerCurrent(owner) && getSelfHostedRelayRouteGeneration() === relayGeneration;
   if (!existing) {
     setEntry(deviceId, { kind: 'loading' });
   }
@@ -109,7 +120,7 @@ export async function probeMachineStatus(
         background: true,
         noResultCache: true,
       });
-      if (!isMobileAuthOwnerCurrent(owner)) {
+      if (!isScopeCurrent()) {
         return { kind: 'unavailable', fetchedAt: now() };
       }
       const parsed = parseMachineStatus(raw);
@@ -120,7 +131,7 @@ export async function probeMachineStatus(
       setEntry(deviceId, next);
       return next;
     } catch (error) {
-      if (!isMobileAuthOwnerCurrent(owner)) {
+      if (!isScopeCurrent()) {
         return { kind: 'unavailable', fetchedAt: now() };
       }
       const fetchedAt = now();
@@ -159,7 +170,11 @@ export async function probeMachineStatuses(
   const unique = [...new Set(deviceIds.filter(Boolean))];
   if (unique.length === 0) return;
   const owner = getMobileAuthOwner();
-  const canContinue = () => isMobileAuthOwnerCurrent(owner) && (options.shouldContinue?.() ?? true);
+  const relayGeneration = getSelfHostedRelayRouteGeneration();
+  const canContinue = () =>
+    isMobileAuthOwnerCurrent(owner)
+    && getSelfHostedRelayRouteGeneration() === relayGeneration
+    && (options.shouldContinue?.() ?? true);
   let cursor = 0;
   const workerCount = Math.min(MAX_CONCURRENT_PROBES, unique.length);
   const workers = Array.from({ length: workerCount }, async () => {

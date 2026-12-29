@@ -43,14 +43,14 @@ const SCAN_MAX_DEPTH = 4;
 const SCAN_SKIP_DIRS = new Set(['node_modules', 'dist', 'build', 'out', '.git', '.next', '.cache']);
 
 export function discoverModules(repoRoot: string, config: ConfigFile): DiscoveredModule[] {
-  const roots = resolveModuleRoots(repoRoot, config);
+  const { roots, exclusions = [] } = resolveModuleRoots(repoRoot, config);
   const moduleIgnore = new Set(
     (config.module_ignore ?? []).map((p) => p.replace(/\\/g, '/').replace(/\/+$/, '')),
   );
   const modules: DiscoveredModule[] = [];
   for (const root of roots) {
     for (const dir of expandGlobToDirs(repoRoot, root)) {
-      if (moduleIgnore.has(dir)) continue;
+      if (moduleIgnore.has(dir) || exclusions.some((pattern) => micromatch.isMatch(dir, pattern))) continue;
       if (!hasSourceFiles(path.join(repoRoot, dir))) continue;
       modules.push({
         id: kebabIdFromPath(dir),
@@ -88,9 +88,9 @@ function hasSourceFiles(absDir: string, depth = 0): boolean {
   return false;
 }
 
-function resolveModuleRoots(repoRoot: string, config: ConfigFile): string[] {
+function resolveModuleRoots(repoRoot: string, config: ConfigFile): { roots: string[]; exclusions?: string[] } {
   if (config.module_roots && config.module_roots.length > 0) {
-    return config.module_roots;
+    return { roots: config.module_roots };
   }
 
   const pnpmWorkspacePath = path.join(repoRoot, 'pnpm-workspace.yaml');
@@ -99,7 +99,16 @@ function resolveModuleRoots(repoRoot: string, config: ConfigFile): string[] {
       | { packages?: string[] }
       | undefined;
     if (parsed?.packages && parsed.packages.length > 0) {
-      return parsed.packages;
+      const roots: string[] = [];
+      const exclusions: string[] = [];
+      for (const pattern of parsed.packages) {
+        if (pattern.startsWith('!')) {
+          exclusions.push(pattern.slice(1).replace(/\\/g, '/').replace(/\/+$/, ''));
+        } else {
+          roots.push(pattern);
+        }
+      }
+      return { roots, exclusions };
     }
   }
 
@@ -110,10 +119,10 @@ function resolveModuleRoots(repoRoot: string, config: ConfigFile): string[] {
     };
     const ws = parsed.workspaces;
     if (Array.isArray(ws)) {
-      if (ws.length > 0) return ws;
+      if (ws.length > 0) return { roots: ws };
     } else if (ws && typeof ws === 'object') {
       if (Array.isArray(ws.packages) && ws.packages.length > 0) {
-        return ws.packages;
+        return { roots: ws.packages };
       }
     }
   }
@@ -133,6 +142,8 @@ function resolveModuleRoots(repoRoot: string, config: ConfigFile): string[] {
   );
 }
 
+const MAX_NESTED_MATCHES = 4096;
+
 function expandGlobToDirs(repoRoot: string, pattern: string): string[] {
   const normalized = pattern.replace(/\\/g, '/').replace(/\/+$/, '');
   if (!normalized.includes('*')) {
@@ -142,6 +153,7 @@ function expandGlobToDirs(repoRoot: string, pattern: string): string[] {
 
   const slashIdx = normalized.lastIndexOf('/');
   const base = slashIdx >= 0 ? normalized.slice(0, slashIdx) : '.';
+  if (base.includes('*')) return expandNestedGlob(repoRoot, normalized);
   const leaf = slashIdx >= 0 ? normalized.slice(slashIdx + 1) : normalized;
   const baseAbs = path.join(repoRoot, base);
   if (!fs.existsSync(baseAbs)) return [];
@@ -153,6 +165,41 @@ function expandGlobToDirs(repoRoot: string, pattern: string): string[] {
     matches.push(path.posix.join(base, entry.name));
   }
   return matches.sort();
+}
+
+function expandNestedGlob(repoRoot: string, normalized: string): string[] {
+  const parts = normalized.split('/').filter((part) => part && part !== '.');
+  if (!normalized || path.isAbsolute(normalized) || parts.includes('..')) return [];
+  if (parts.slice(0, -1).includes('**')) return [];
+  let remaining = MAX_NESTED_MATCHES;
+  let dirs = ['.'];
+  for (const part of parts) {
+    const next: string[] = [];
+    const match = part.includes('*') ? micromatch.matcher(part, { dot: false }) : null;
+    for (const dir of dirs) {
+      if (!match) {
+        if (part.toLowerCase() === 'node_modules') continue;
+        const child = path.posix.join(dir, part);
+        if (fs.lstatSync(path.join(repoRoot, child), { throwIfNoEntry: false })?.isDirectory()) {
+          next.push(child);
+        }
+        continue;
+      }
+      for (const entry of fs.readdirSync(path.join(repoRoot, dir), { withFileTypes: true })) {
+        if (!entry.isDirectory() || entry.name.toLowerCase() === 'node_modules') continue;
+        if (!match(entry.name)) continue;
+        if (--remaining < 0) {
+          throw new Error(
+            'Workspace pattern exceeds ' + MAX_NESTED_MATCHES + ' directory matches: ' + normalized,
+          );
+        }
+        next.push(path.posix.join(dir, entry.name));
+      }
+    }
+    dirs = next;
+    if (!dirs.length) break;
+  }
+  return dirs.sort();
 }
 
 export function kebabIdFromPath(relPath: string): string {

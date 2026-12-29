@@ -27,6 +27,7 @@ export interface CompanionEnvironment {
 }
 
 export interface CompanionSecretIo {
+  isAvailable?(): boolean;
   has?(key: string): boolean;
   read(key: string, assertOwner?: () => void): string | null | Promise<string | null>;
   write(key: string, value: string, assertOwner?: () => void): boolean | Promise<boolean>;
@@ -71,6 +72,7 @@ export function createCompanionEnvironmentStore(io: CompanionSecretIo) {
     assertOwner();
   };
   const store = {
+    isAvailable: () => io.isAvailable?.() ?? true,
     async writeResource(botId: string, id: string, chunks: AsyncIterable<string>, assertOwner: () => void) {
       if (!io.writeResource) throw new CompanionImportError('CREDENTIAL_STORAGE_UNAVAILABLE');
       const key = companionEnvironmentKey(botId);
@@ -106,7 +108,7 @@ export function createCompanionEnvironmentStore(io: CompanionSecretIo) {
     async readDiscovery(userData: string, botId: string, assertOwner: () => void): Promise<CompanionDiscoveryEnvironment | undefined> {
       return serializeDiscovery(`${userData}:${botId}`, async () => {
         assertOwner();
-        const binding = readAtomicFileSync(bindingPath(userData, botId));
+        const binding = readAtomicFileSync(bindingPath(userData, botId), { repair: false });
         if (binding === null) return undefined;
         const revision: unknown = JSON.parse(binding).revision ?? null;
         let cached: string | null = null;

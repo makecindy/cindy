@@ -55,6 +55,24 @@ describe('bot remote resource projection', () => {
     });
   });
 
+  it('carries main and topic counts separately without touching the main chat fields', () => {
+    const main = { ...source, lastReplyAt: 1_725_000_000_000, lastReadAt: 1_724_000_000_000, unreadCount: 2 };
+    const before = botRemoteCollectionItemFromSource({ ...main, topicUnreadCount: 0, topicPreview: null, topicTimestamp: null });
+    const after = botRemoteCollectionItemFromSource({ ...main, topicUnreadCount: 3, topicPreview: 'Topic reply', topicTimestamp: 1_726_000_000_000 });
+    expect(before.display).toMatchObject({ unreadCount: 2, topicUnreadCount: 0 });
+    expect(before.display).not.toHaveProperty('topicPreview');
+    expect(before.display).not.toHaveProperty('topicTimestamp');
+    expect(after.display).toEqual({ ...before.display, topicUnreadCount: 3, topicPreview: 'Topic reply', topicTimestamp: 1_726_000_000_000 });
+    expect(after.display).toMatchObject({ preview: 'The mobile flow is ready.', timestamp: 1_725_000_000_100,
+      lastReplyAt: 1_725_000_000_000, lastReadAt: 1_724_000_000_000 });
+    const revisions = [before, after,
+      botRemoteCollectionItemFromSource({ ...main, topicUnreadCount: 3, topicPreview: 'Edited', topicTimestamp: 1_726_000_000_000 }),
+      botRemoteCollectionItemFromSource({ ...main, topicUnreadCount: 3, topicPreview: 'Topic reply', topicTimestamp: 1_726_000_000_001 }),
+      botRemoteCollectionItemFromSource({ ...main, unreadCount: 1, topicUnreadCount: 0 })].map(item => item.revision);
+    expect(new Set(revisions).size).toBe(5);
+    expect(botRemoteCollectionItemFromSource(source).display).not.toHaveProperty('topicUnreadCount');
+  });
+
   it('links the open tasks a teammate looks after and revises the row when they change', () => {
     const before = botRemoteCollectionItemFromSource(source);
     const after = botRemoteCollectionItemFromSource({ ...source, followingSessionIds: ['task-a', 'task-b'] });
@@ -114,15 +132,26 @@ describe('bot remote resource projection', () => {
     });
   });
 
-  it('hides desktop-hidden rows and keeps pinned/provider activity order', () => {
+  it('hides desktop-hidden rows and keeps pinned order by pinnedAt then activity order', () => {
     const ordered = visibleBotRemoteResourceSources([
       { ...source, id: 'recent', activityAt: 90 },
       { ...source, id: 'hidden', hiddenAt: 1, activityAt: 100 },
-      { ...source, id: 'pinned-old', pinnedAt: 1, activityAt: 10 },
+      { ...source, id: 'pinned-first', pinnedAt: 500, activityAt: 200 },
+      { ...source, id: 'pinned-latest', pinnedAt: 900, activityAt: 10 },
       { ...source, id: 'old', activityAt: 20 },
     ]);
 
-    expect(ordered.map((item) => item.id)).toEqual(['pinned-old', 'recent', 'old']);
+    expect(ordered.map((item) => item.id)).toEqual(['pinned-latest', 'pinned-first', 'recent', 'old']);
+  });
+
+  it('projects pinned capability and pinnedAt timestamp and revises the row when pin changes', () => {
+    const unpinned = botRemoteCollectionItemFromSource(source);
+    const pinned = botRemoteCollectionItemFromSource({ ...source, pinnedAt: 1_725_000_005_000 });
+    expect(unpinned.display.pinned).toBe(false);
+    expect(unpinned.display).not.toHaveProperty('pinnedAt');
+    expect(pinned.display.pinned).toBe(true);
+    expect(pinned.display.pinnedAt).toBe(1_725_000_005_000);
+    expect(pinned.revision).not.toBe(unpinned.revision);
   });
 
   it('does not list a demoted copy whose main computer is another device', () => {

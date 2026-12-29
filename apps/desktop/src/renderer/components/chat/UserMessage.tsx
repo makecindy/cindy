@@ -13,6 +13,7 @@ import { messageDispatchRouteLabel, messageDispatchRouteMismatch, type MessageDi
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { hasEmbeddedImPrompt } from './userMessageDisplayText';
 
+import { isDesktopOwnUserBubble } from '@/appearance/userBubblePreference';
 import { ChatBubble, CHAT_BUBBLE_COLUMN_CLASS } from './ChatBubble';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
@@ -34,13 +35,19 @@ import {
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { cn } from '@/lib/utils';
-import { resolveLocalPath, resolveLocalPathSmart, toLocalFileUrl } from '@/lib/localPathResolver';
+import {
+  resolveLocalPath,
+  resolveLocalPathSmart,
+  resolveLocalPathSmartCached,
+  toLocalFileUrl,
+} from '@/lib/localPathResolver';
 import { isBrowserOpenablePath } from '../../../shared/browserOpenableExts';
 import { toast } from '@/lib/toast';
 import { shouldOpenTextLightboxForOrigin } from '@/lib/filePreview';
 import { clearComposerVoiceDictation, saveDraft as saveComposerDraft } from '@/lib/composerDraftStore';
 import { emitPatch as emitSessionPatch } from '@/lib/sessionsBus';
 import { makerChatStore } from '@/lib/makerChatStore';
+import { readUserMessageEditDraft } from '@/lib/userMessageEditDrafts';
 import type {
   Session,
   AgentKind as RendererAgentKind,
@@ -70,7 +77,7 @@ import { isPluginEngineKind } from '../../../shared/pluginEngines';
 import { ImageLightbox } from './ImageLightbox';
 import {
   joinChatQuoteTextSegments,
-  formatQuoteForSend,
+  locateChatQuoteTextSegmentStarts,
   parseChatQuoteSegments,
   stripChatQuoteMarkerLines,
   type ChatQuoteSegment,
@@ -94,7 +101,7 @@ import {
 } from '@/features/cc-agent/embeddedSessionNavigation';
 import { RewindPreviewDialog } from './RewindPreviewDialog';
 import { UserMessageEditBox } from './UserMessageEditBox';
-import HookTaskCard from './HookTaskCard';
+import HookTaskCard, { usePluginRelayPlatform } from './HookTaskCard';
 import { useFileChipContextMenu } from './useFileChipContextMenu';
 import { UserAttachmentChip } from './UserAttachmentChip';
 import { UserMessageImageLink } from './UserMessageImageLink';
@@ -126,6 +133,7 @@ import { UserAgentMessage } from './UserAgentMessage';
 import { UserMessageUrlLink } from './UserMessageUrlLink';
 import { InlineReferenceChip } from './InlineReferenceChip';
 import { QuoteChip } from './QuoteChip';
+import type { AnnotationMark } from '@cindy/maker-shared/image-annotation-marks';
 import { SentAgentReferenceChip, sentAgentReferenceDisplayLabel } from './SentAgentReferenceChip';
 import {
   parseOrcaCommunicationContent,
@@ -139,7 +147,7 @@ type UserImageItem =
       mimeType: string;
       originalName: string;
       annotationSourceUrl?: string;
-      annotationStrokes?: Array<{ points: Array<{ x: number; y: number }> }>;
+      annotationStrokes?: AnnotationMark[];
     }
   | { base64: string; mimeType: string; originalName?: string };
 
@@ -149,8 +157,14 @@ interface UserMessageProps {
   pendingActions?: ReactNode;
   pendingEditing?: boolean;
   pendingIndicator?: ReactNode;
+  pendingAttachmentNames?: readonly string[];
   sharedAuthorName?: string;
   sharedAuthorMemberId?: string;
+  sharedAuthorAccountId?: string;
+  viewerAccountId?: string | null;
+  ownBubble?: boolean;
+  isSyntheticTrigger?: boolean;
+  isLocalPending?: boolean;
   workingDir: string;
   allowPrivilegedLinks?: boolean;
   content: string;
@@ -172,6 +186,7 @@ interface UserMessageProps {
   isFirstUserMessage?: boolean;
   isLastUserMessage?: boolean;
   isPendingPersist?: boolean;
+  cloudOnly?: boolean;
   simplifiedBotConversation?: boolean;
   replyQuote?: ChatReplyQuote;
   automationOrigin?: MessageAutomationOrigin;
@@ -202,6 +217,41 @@ function UserFileChip({
   onClick: (e: React.MouseEvent<HTMLElement>) => void | Promise<void>;
 }) {
   const chipRemote = isRemoteFileOrigin(useChatSessionFile().origin);
+  const [resolvedPath, setResolvedPath] = useState<string | null>(null);
+  const resolutionVersionRef = useRef(0);
+  useEffect(() => {
+    let cancelled = false;
+    const version = ++resolutionVersionRef.current;
+    setResolvedPath(null);
+    if (chipRemote) return () => {
+      cancelled = true;
+    };
+    void resolveLocalPathSmartCached(refText, workingDir).then((result) => {
+      if (
+        cancelled ||
+        resolutionVersionRef.current !== version ||
+        result.status !== 'unique' ||
+        result.kind === 'directory'
+      ) return;
+      setResolvedPath(result.absPath);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [chipRemote, refText, workingDir]);
+  const refreshResolvedPath = () => {
+    if (chipRemote) return;
+    const version = ++resolutionVersionRef.current;
+    setResolvedPath(null);
+    void resolveLocalPathSmart(refText, workingDir, { refresh: true }).then((result) => {
+      if (resolutionVersionRef.current !== version) return;
+      if (result.status === 'unique' && result.kind !== 'directory') {
+        setResolvedPath(result.absPath);
+        return;
+      }
+      setResolvedPath(null);
+    });
+  };
   const ctxMenu = useFileChipContextMenu({
     fileName: refText,
     getAbsPath: async () => {
@@ -211,6 +261,7 @@ function UserFileChip({
       if (r.status === 'multiple') return r.candidates[0] ?? refText;
       return r.fallbackAbsPath;
     },
+    location: resolvedPath ? { absPath: resolvedPath } : undefined,
     canOpenInBrowser: isBrowserOpenablePath(refText),
   });
   return (
@@ -225,7 +276,10 @@ function UserFileChip({
         onAuxClick={(event) => {
           if (event.button === 1) ctxMenu.onActivate(event, () => onClick(event));
         }}
-        onContextMenu={ctxMenu.onContextMenu}
+        onContextMenu={(event) => {
+          ctxMenu.onContextMenu(event);
+          refreshResolvedPath();
+        }}
         className="relative top-[-1px] -my-px max-w-[min(240px,55vw)] align-middle"
       />
       {ctxMenu.menu}
@@ -555,24 +609,7 @@ export function projectSentInlinePlainText(
     .join('');
 }
 
-export function locateChatQuoteTextSegmentStarts(
-  content: string,
-  segments: readonly ChatQuoteSegment[],
-): Array<number | null> {
-  let cursor = 0;
-  return segments.map((segment) => {
-    if (segment.kind === 'quote') {
-      const encoded = formatQuoteForSend(segment.quote);
-      const start = content.indexOf(encoded, cursor);
-      if (start >= 0) cursor = start + encoded.length;
-      return null;
-    }
-    const start = content.indexOf(segment.text, cursor);
-    if (start < 0) return null;
-    cursor = start + segment.text.length;
-    return start;
-  });
-}
+export { locateChatQuoteTextSegmentStarts };
 
 export function projectSentRanges<T extends { start: number; end: number }>(
   ranges: readonly T[],
@@ -675,8 +712,14 @@ export function UserMessage({
   pendingActions,
   pendingEditing,
   pendingIndicator,
+  pendingAttachmentNames,
   sharedAuthorName,
   sharedAuthorMemberId,
+  sharedAuthorAccountId,
+  viewerAccountId,
+  ownBubble: ownBubbleProp,
+  isSyntheticTrigger,
+  isLocalPending,
   workingDir,
   allowPrivilegedLinks = true,
   content,
@@ -698,6 +741,7 @@ export function UserMessage({
   isFirstUserMessage,
   isLastUserMessage,
   isPendingPersist,
+  cloudOnly = false,
   simplifiedBotConversation = false,
   replyQuote,
   automationOrigin,
@@ -710,12 +754,25 @@ export function UserMessage({
   inputNotice,
 }: UserMessageProps) {
   const { t } = useTranslation();
+  const relayPlatform = usePluginRelayPlatform(hookSource?.im, sourcePlugin, sessionId);
   const makerKind: MakerAgentKind =
     agentKind === 'codex' || agentKind === 'pi' ? agentKind : 'claude-code';
   const pluginEngineTask = isPluginEngineKind(agentKind);
   const sessionFileCtx = useChatSessionFile();
   const remoteDeviceId = originDeviceId(sessionFileCtx.origin);
   const sharedGuest = isSharedTaskPeer(remoteDeviceId ?? '');
+  const ownBubble = ownBubbleProp ?? isDesktopOwnUserBubble(
+    {
+      sharedAuthorName,
+      sharedAuthorAccountId,
+      sourcePlugin,
+      automationOrigin,
+      hookSource,
+      isSyntheticTrigger,
+      isLocalPending: Boolean(isLocalPending || isPendingPersist),
+    },
+    { accountId: viewerAccountId ?? null, remoteDeviceId: remoteDeviceId ?? undefined },
+  );
   const remoteMediaOrigin = useMemo(
     () => toRemoteMediaOrigin(sessionFileCtx.origin, sessionFileCtx.workingDir),
     [sessionFileCtx],
@@ -730,6 +787,7 @@ export function UserMessage({
 
   const hasImages = images && images.length > 0;
   const hasFiles = files && files.length > 0;
+  const hasFileChips = hasFiles || Boolean(pendingAttachmentNames?.length);
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
   const [textLightboxFile, setTextLightboxFile] = useState<{
     path: string;
@@ -853,8 +911,6 @@ export function UserMessage({
     useUserMessageAutoCollapse(collapseMeasureBody, collapseMeasureEnabled, collapseThreshold);
   const longMessageCollapsed = shouldCollapseLongMessage && !longMessageExpanded;
 
-  const [hovered, setHovered] = useState(false);
-
   const projectedSource = projectSlashCommandsInText(ghostBody, slashCommandRanges);
   const copyBody = quotesEncoded ? stripChatQuoteMarkerLines(projectedSource) : projectedSource;
   const visibleSource = quotesEncoded ? stripChatQuoteMarkerLines(ghostBody) : ghostBody;
@@ -885,8 +941,12 @@ export function UserMessage({
       return;
     }
     if (!sessionId || !messageDeepLink) return;
-    insertSessionLinkIntoComposer({ targetSessionId: sessionId, href: messageDeepLink });
-  }, [botQuote, content, files, images, automationOrigin, hookSource, messageClientId, messageDeepLink, sessionId]);
+    insertSessionLinkIntoComposer({
+      targetSessionId: sessionId,
+      href: messageDeepLink,
+      ...(cloudOnly ? { messageText: content } : {}),
+    });
+  }, [botQuote, cloudOnly, content, files, images, automationOrigin, hookSource, messageClientId, messageDeepLink, sessionId]);
 
   const handleShareAsImage = useMemo(
     () =>
@@ -913,6 +973,7 @@ export function UserMessage({
   const canFork =
     !sharedGuest &&
     !isPendingPersist &&
+    !cloudOnly &&
     isInteractiveSessionNavigationMode(navigationMode) &&
     Boolean(sessionId && messageClientId) &&
     !isFirstUserMessage &&
@@ -957,6 +1018,7 @@ export function UserMessage({
   );
 
   const canRewindTarget =
+    !cloudOnly &&
     !sharedGuest &&
     Boolean(sessionId && messageClientId) &&
     rewindSupported &&
@@ -964,7 +1026,12 @@ export function UserMessage({
     !hasEmbeddedImPrompt(hookSource);
   const canRewind = canRewindTarget && !isPendingPersist;
 
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState(() =>
+    !sharedGuest &&
+    Boolean(sessionId && messageClientId) &&
+    readUserMessageEditDraft(sessionId ?? '', messageClientId ?? '') !== undefined,
+  );
+  const [focusEditOnMount, setFocusEditOnMount] = useState(false);
   const isBlocked = Boolean(blockedByGhost);
   const batchFollower = !!queuedBatchHeadClientId && queuedBatchHeadClientId !== messageClientId;
   const batchEditDisabledReason = batchFollower && canRewindTarget && isLastUserMessage
@@ -972,6 +1039,11 @@ export function UserMessage({
   const canEdit = !batchFollower && !sharedGuest && (isBlocked
     ? Boolean(sessionId && messageClientId)
     : canRewindTarget && Boolean(isLastUserMessage));
+  const editSendBlockedReason = batchFollower
+    ? t('chat.userMessage.editQueuedBatchFollower')
+    : !isBlocked && !isLastUserMessage
+      ? t('chat.userMessage.editNotLast')
+      : undefined;
 
   const stopForEdit = useCallback(() => {
     if (!sessionId) return;
@@ -988,6 +1060,7 @@ export function UserMessage({
       toast.error(t('chat.userMessage.editQueueNotEmpty'));
       return;
     }
+    setFocusEditOnMount(true);
     setEditing(true);
   }, [sessionId, t]);
 
@@ -1003,8 +1076,9 @@ export function UserMessage({
   }, [editing, exitEditing, sessionId]);
 
   useEffect(() => {
-    if (editing && (!isLastUserMessage || batchFollower)) setEditing(false);
-  }, [editing, isLastUserMessage, batchFollower]);
+    if (!editing || !editSendBlockedReason || !sessionId || !messageClientId) return;
+    if (readUserMessageEditDraft(sessionId, messageClientId) === undefined) setEditing(false);
+  }, [editing, editSendBlockedReason, sessionId, messageClientId]);
 
   const botLetter =
     simplifiedBotConversation && !editing && !orcaCommunication && !hookSource
@@ -1026,7 +1100,7 @@ export function UserMessage({
   const showAutomationPluginBody = collapsedAutomationRequest && automationExpanded && !!pluginBodyOptions;
   const automationBodyClass = 'chat-content-text w-full select-text whitespace-pre-wrap text-12 leading-[1.55] text-[var(--text-secondary)] [overflow-wrap:anywhere]';
   const attachmentsInBubble =
-    simplifiedBotConversation && !editing && !orcaCommunication && !hookSource && !botLetter && !collapsedAutomationRequest && (hasImages || hasFiles);
+    simplifiedBotConversation && !editing && !orcaCommunication && !hookSource && !botLetter && !collapsedAutomationRequest && (hasImages || hasFileChips);
   const bubbleActions = simplifiedBotConversation && !editing && !orcaCommunication && !hookSource && !botLetter && !collapsedAutomationRequest
     && Boolean(inlineQuoteCount > 0 || displayBubbleBody.trim() || ghostChipDisplay || attachmentsInBubble);
   const dmThread = useBotDmThreadForMessage(
@@ -1042,10 +1116,10 @@ export function UserMessage({
       copyLinkText={messageDeepLink}
       align={hookSource || botLetter || collapsedAutomationRequest ? 'left' : 'right'}
       messageRole={collapsedAutomationRequest ? 'user' : undefined}
-      hovered={hovered}
       simplifiedBotConversation={simplifiedBotConversation}
       companionFooter={bubbleActions}
       replyAction={dmThread && bubbleActions ? {
+        inline: true,
         onClick: dmThread.open,
         label: dmThread.thread
           ? t('bots.groupChat.server.openTopic', { count: dmThread.thread.replyCount })
@@ -1054,7 +1128,7 @@ export function UserMessage({
       onFork={!isBlocked && canFork ? handleFork : undefined}
       onAddToChat={!isBlocked && messageDeepLink ? handleAddToChat : undefined}
       onShareAsImage={handleShareAsImage}
-      onDelete={!sharedGuest && !isBlocked && !isPendingPersist && sessionId && messageClientId ? handleDelete : undefined}
+      onDelete={!cloudOnly && !sharedGuest && !isBlocked && !isPendingPersist && sessionId && messageClientId ? handleDelete : undefined}
       onEdit={canEdit ? handleEdit : undefined}
       editDisabledReason={batchEditDisabledReason}
       editInMenu={sessionRunning === true && !batchEditDisabledReason}
@@ -1070,7 +1144,6 @@ export function UserMessage({
       copyText={copyText}
       copyLinkText={messageDeepLink}
       align="left"
-      hovered={hovered}
       onAddToChat={!isBlocked && messageDeepLink ? handleAddToChat : undefined}
     />
   )) : null;
@@ -1110,14 +1183,19 @@ export function UserMessage({
       : null;
 
   const fileAttachmentNodes =
-    !orcaCommunication && hasFiles ? (
+    !orcaCommunication && hasFileChips ? (
       <div
         className={cn(
           'flex flex-wrap items-end gap-1.5',
           hookSource || botLetter || collapsedAutomationRequest || attachmentsInBubble ? 'justify-start' : 'justify-end',
         )}
       >
-        {files.map((f, idx) => (
+        {pendingAttachmentNames?.map((name, idx) => (
+          <Badge key={idx} size="md" className="max-w-[min(280px,100%)]" icon={<FileTypeIcon name={name} size={14} />}>
+            <span className="truncate" title={name}>{name}</span>
+          </Badge>
+        ))}
+        {files?.map((f, idx) => (
           <UserAttachmentChip
             key={`file-${idx}-${f.path}`}
             file={f}
@@ -1146,14 +1224,12 @@ export function UserMessage({
       className={cn(
         'flex w-full',
         orcaCommunication || hookSource || botLetter || collapsedAutomationRequest ? 'justify-start' : 'justify-end',
-        bubbleActions && 'group/message',
+        'group/message',
         simplifiedBotConversation && 'chat-bubble-layout',
         (botLetter || collapsedAutomationRequest) && 'group/letter',
         (botLetter || (collapsedAutomationRequest && simplifiedBotConversation)) && 'pl-[38px]',
         collapsedAutomationRequest && !automationExpanded && simplifiedBotConversation && '-mb-1.5',
       )}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
     >
       {pendingIndicator && <span className="mr-2 flex h-12 shrink-0 items-center text-[var(--text-secondary)]">{pendingIndicator}</span>}
       <div
@@ -1267,14 +1343,17 @@ export function UserMessage({
           </>
         ) : botLetter ? (
           <>
-            <BotTaskLetterPill
-              senderSessionId={automationOrigin?.kind === 'session' ? automationOrigin.senderSessionId : undefined}
-              senderTitle={automationOrigin?.kind === 'session' ? automationOrigin.senderSessionTitle ?? null : null}
-              hostSessionId={sessionId}
-              preview={letterPreview}
-              expanded={letterExpanded}
-              onToggle={() => setLetterExpanded((value) => !value)}
-            />
+            <div className="flex w-full items-center gap-2">
+              <BotTaskLetterPill
+                senderSessionId={automationOrigin?.kind === 'session' ? automationOrigin.senderSessionId : undefined}
+                senderTitle={automationOrigin?.kind === 'session' ? automationOrigin.senderSessionTitle ?? null : null}
+                hostSessionId={sessionId}
+                preview={letterPreview}
+                expanded={letterExpanded}
+                onToggle={() => setLetterExpanded((value) => !value)}
+              />
+              {pendingActions && <div className="shrink-0">{pendingActions}</div>}
+            </div>
             {letterExpanded && (
               <div className="flex w-full flex-col items-start gap-1.5 border-l-2 border-[var(--border-default)] pl-3">
                 <div className="chat-content-text w-full select-text whitespace-pre-wrap text-13 leading-5 text-[var(--text-secondary)] [overflow-wrap:anywhere]">
@@ -1290,7 +1369,7 @@ export function UserMessage({
             {imageAttachmentNodes}
             {fileAttachmentNodes}
             {historyNotice}
-            {letterExpanded && (
+            {letterExpanded && !pendingActions && (
               <div className="opacity-0 transition-opacity group-hover/letter:opacity-100 focus-within:opacity-100 motion-reduce:transition-none">
                 {messageActions}
               </div>
@@ -1352,6 +1431,8 @@ export function UserMessage({
             {fileAttachmentNodes}
             <HookTaskCard
               im={hookSource.im}
+              platformName={relayPlatform.name}
+              platformIcon={relayPlatform.icon}
               origin={hookSource.origin}
               userText={displayContent}
               collapseUserText={hookSource.contentFormat === 'user-text'}
@@ -1397,6 +1478,9 @@ export function UserMessage({
                 slashCommandRanges={slashCommandRanges}
                 sessionRunning={sessionRunning}
                 isPendingPersist={isPendingPersist}
+                ownBubble={ownBubble}
+                focusOnMount={focusEditOnMount}
+                sendBlockedReason={editSendBlockedReason}
                 onRequestStop={stopForEdit}
                 onCancel={exitEditing}
                 onSent={exitEditing}
@@ -1430,6 +1514,7 @@ export function UserMessage({
                     data-plugin-appearance-region
                     data-plugin-appearance-speaker="user"
                     speaker="user"
+                    own={ownBubble}
                     {...(inlineQuoteCount === 0 && !displayBubbleBody.trim() && !attachmentsInBubble
                       ? { [SHARE_SOURCE_ATTR]: '' }
                       : {})}

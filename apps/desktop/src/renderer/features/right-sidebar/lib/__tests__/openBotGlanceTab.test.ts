@@ -123,6 +123,43 @@ describe('openBotGlanceTab', () => {
     expect(getOrCreateBucket('partner-b').tabs[0]?.state).toMatchObject({ botId: 'bot-2', selectedTaskId: 'task-b' });
   });
 
+  it('opens an existing glance tab in the right group when View All is clicked', async () => {
+    mocks.buckets.set('partner-moved', {
+      hydrated: true,
+      activeTabId: 'bot-glance-moved',
+      tabs: [
+        { id: 'bot-glance-moved', kind: 'bot-glance', state: { botId: bot.id, selectedTaskId: 'old-task' } },
+        { id: 'terminal-right', kind: 'terminal', state: {} },
+      ],
+    });
+    setTabGroup('bot-glance-moved', 'left');
+
+    await openBotGlanceTab({ sessionId: 'partner-moved', bot, selectedTaskId: null });
+
+    expect(getTabGroup('bot-glance-moved')).toBe(DEFAULT_TAB_GROUP);
+    expect(getGroupActiveTabId(DEFAULT_TAB_GROUP, 'partner-moved')).toBe('bot-glance-moved');
+    expect(mocks.buckets.get('partner-moved')?.tabs[0]?.state).toMatchObject({ selectedTaskId: null });
+    expect(rightSidebarStore.addOrFocusSingletonTab).not.toHaveBeenCalled();
+  });
+
+  it('replaces a popped-out glance tab in the right sidebar when View All is clicked', async () => {
+    mocks.buckets.set('partner-popped-click', {
+      hydrated: true,
+      activeTabId: 'bot-glance-popped',
+      tabs: [{ id: 'bot-glance-popped', kind: 'bot-glance', state: { botId: bot.id } }],
+    });
+    __setSidebarTabWindowsStateForTest({
+      'bot-glance-popped': { open: true, windowId: 'win-popped', sessionId: 'partner-popped-click' },
+    });
+
+    const tabId = await openBotGlanceTab({ sessionId: 'partner-popped-click', bot, selectedTaskId: null });
+
+    expect(rightSidebarStore.closeTab).toHaveBeenCalledWith('partner-popped-click', 'bot-glance-popped');
+    expect(tabId).toBe('bot-glance-partner-popped-click');
+    expect(getTabGroup(tabId)).toBe(DEFAULT_TAB_GROUP);
+    expect(mocks.buckets.get('partner-popped-click')?.tabs).toHaveLength(1);
+  });
+
   it('resets selectedTaskId to overview without opening a collapsed sidebar', async () => {
     mocks.buckets.set('partner-1', {
       hydrated: true,
@@ -186,6 +223,43 @@ describe('openBotGlanceTab', () => {
       vi.mocked(rightSidebarStore.patchTabState).mockClear();
       await resetBotGlanceToOverview('partner-subtab');
       expect(rightSidebarStore.patchTabState).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['partner', 'toggle', 'another task'] as const)(
+    'keeps the latest selection when clicking %s during explicit tab creation',
+    async (action) => {
+      const sessionId = 'partner-creating';
+      const createIpc = Promise.withResolvers<void>();
+      vi.mocked(rightSidebarStore.addOrFocusSingletonTab).mockImplementationOnce(
+        async (id, kind, state) => {
+          const bucket = getOrCreateBucket(id);
+          const tab = { id: 'glance', kind, state };
+          bucket.tabs.push(tab);
+          bucket.activeTabId = tab.id;
+          await createIpc.promise;
+          return tab;
+        },
+      );
+
+      const opening = openBotGlanceTab({
+        sessionId, bot, selectedTaskId: 'first', selectedTaskDeviceId: 'remote',
+      });
+      if (action === 'partner') {
+        await resetBotGlanceToOverview(sessionId);
+      } else if (action === 'toggle') {
+        await toggleBotGlanceTab({ sessionId, bot, rightSidebarCollapsed: false });
+      } else {
+        await openBotGlanceTab({ sessionId, bot, selectedTaskId: 'second' });
+      }
+      createIpc.resolve();
+      await opening;
+
+      expect(getOrCreateBucket(sessionId).tabs[0]?.state).toMatchObject({
+        activeSubTab: 'overview',
+        selectedTaskId: action === 'another task' ? 'second' : null,
+        selectedTaskDeviceId: null,
+      });
     },
   );
 

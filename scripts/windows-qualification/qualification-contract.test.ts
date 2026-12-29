@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { readdirSync, renameSync, writeFileSync } from 'node:fs';
-import { auditPackages, digest, verifySignatures } from './package-checks.ts';
+import { auditPackages, digest, isInstalledSignTool, verifySignatures } from './package-checks.ts';
 import { lockCases, pathRejection, verifyHelper, volume } from './ntfs-helper.ts';
 import { checkCredentialCopy, codecReply } from './credential-fixture.ts';
 import { startRefreshFixture } from './refresh-fixture.ts';
@@ -233,4 +233,15 @@ test('WinTrust 检索吊销证据，离线与明确不受信分别回报', async
   assert.deepEqual(decodeTrust({ status: 0, stdout: JSON.stringify([primary]) }), [primary]);
   assert.throws(() => decodeTrust({ status: 3, stdout: '' }), e => e instanceof Error && e.constructor.name === 'TrustUnavailable');
   assert.throws(() => decodeTrust({ status: 1, stdout: '' }), /embedded-trust-failed/);
+});
+test('已安装 Windows SDK 校验同时接受 x64 与 arm64 signtool.exe 并拒绝其余路径', () => {
+  const kits = 'C:\\Program Files (x86)';
+  assert.equal(isInstalledSignTool('C:\\Program Files (x86)\\Windows Kits\\10\\bin\\10.0.26100.0\\arm64\\signtool.exe', kits), true);
+  assert.equal(isInstalledSignTool('C:\\Program Files (x86)\\Windows Kits\\10\\bin\\10.0.26100.0\\x64\\signtool.exe', kits), true);
+  assert.equal(isInstalledSignTool('C:\\Program Files (x86)\\Windows Kits\\10\\bin\\10.0.26100.0\\x86\\signtool.exe', kits), false);
+  assert.equal(isInstalledSignTool('C:\\Program Files (x86)\\Windows Kits\\10\\bin\\10.0.26100.0\\..\\arm64\\signtool.exe', kits), false);
+  assert.equal(isInstalledSignTool('C:\\Temp\\signtool.exe', kits), false);
+  assert.equal(isInstalledSignTool('10.0.26100.0\\arm64\\signtool.exe', kits), false);
+  assert.equal(isInstalledSignTool('C:\\Program Files (x86)\\Windows Kits\\10\\bin\\10.0.26100.0\\arm64\\signtool.exe', null), false);
+  assert.equal(isInstalledSignTool('C:\\Program Files (x86)\\Windows Kits\\10\\bin\\10.0.26100.0\\arm64\\signtool.exe', ''), false);
 });
