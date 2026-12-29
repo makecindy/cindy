@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { issueAttachmentRef, resolveAttachmentRefs } from '../teammateAttachmentRefs.js';
+import { attachmentSummary, issueAttachmentRef, resolveAttachmentRefs } from '../teammateAttachmentRefs.js';
 
 const target = { sessionId: 'task', teammateId: 'bot', groupId: 'group', threadRootId: 'thread' };
 const pdf = Buffer.from('%PDF-1.4');
@@ -20,6 +20,36 @@ describe('teammate PDF attachments', () => {
   afterAll(async () => { await fs.rm(root, { recursive: true, force: true }); });
 
   const issue = (file: string) => issueAttachmentRef({ ...target, source: { kind: 'workspace', workingDir, path: file } });
+
+  it.each([false, true])('checks the resolved group for a named destination (thread: %s)', async thread => {
+    const bound = { ...target, groupId: '00000000-0000-4000-8000-000000000001', threadRootId: thread ? 'root' : undefined };
+    const issued = await issueAttachmentRef({
+      ...bound, source: { kind: 'private', name: 'report.pdf', read: async () => pdf },
+      lookup: async (sessionId, selector, message) => ({
+        ...bound, sessionId, groupId: selector === 'Reports' ? bound.groupId : 'other',
+        groupName: selector, isExternal: false, threadTitle: message ? 'Review' : undefined,
+      }),
+    });
+    if (!issued.ok) throw new Error(issued.errorCode);
+    const summarize = (group: string) => attachmentSummary(bound.sessionId, thread, {
+      attachment_refs: [issued.ref], group_id: group, target_message_id: thread ? 'message' : undefined,
+    });
+    expect(await summarize('Reports')).toMatchObject({ ok: true, summary: { groupName: 'Reports' } });
+    expect(await summarize('Elsewhere')).toEqual({ ok: false, errorCode: 'TARGET_MISMATCH' });
+  });
+
+  it('uses platform path rules for absolute workspace paths and rejects sibling prefixes', async () => {
+    await fs.writeFile(path.join(workingDir, 'case.pdf'), pdf);
+    const alternate = path.join(root, 'WORK', 'case.pdf');
+    if (process.platform === 'win32') {
+      const issued = await issue(alternate.replace(/^[A-Z]:/, drive => drive.toLowerCase()));
+      if (!issued.ok) throw new Error(issued.errorCode);
+      expect(await resolveAttachmentRefs({ ...target, refs: [issued.ref] })).toMatchObject({ ok: true, files: [{ bytes: pdf }] });
+    } else {
+      expect(await issue(alternate)).toEqual({ ok: false, errorCode: 'OUTSIDE_WORKSPACE' });
+    }
+    expect(await issue(path.join(root, 'work-other', 'case.pdf'))).toEqual({ ok: false, errorCode: 'OUTSIDE_WORKSPACE' });
+  });
 
   it('pins a workspace PDF to the original bytes for ten minutes', async () => {
     const file = path.join(workingDir, 'report.pdf');
