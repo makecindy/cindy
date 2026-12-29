@@ -385,6 +385,9 @@ describe('formatToolInput cindy_orca saved team batch unwrapping', () => {
     for (const toolName of ['mcp__cindy_orca__call_tool', 'mcp:cindy_orca:call_tool']) {
       for (const inner of ['start_team', 'create_workers']) {
         expect(formatToolInput(toolName, { name: inner, args: longBatch })).toBe(expectedJson);
+        const envelope = { name: inner, args: JSON.stringify(longBatch) };
+        expect(formatToolInput(toolName, envelope)).toBe(expectedJson);
+        expect(formatToolInput('mcp:cindy_orca', { toolName: 'call_tool', toolParams: envelope })).toBe(expectedJson);
       }
     }
     expect(formatToolInput('mcp:cindy_orca', {
@@ -401,6 +404,8 @@ describe('formatToolInput cindy_orca saved team batch unwrapping', () => {
   it('falls back to bounded preview for malformed or non-matching call_tool payloads', () => {
     for (const [toolName, payload] of [
       ['mcp__cindy_orca__call_tool', { name: ' start_team', args: longBatch }],
+      ['mcp__cindy_orca__call_tool', { name: 'start_team', args: JSON.stringify(JSON.stringify(longBatch)) }],
+      ['mcp__cindy_orca__call_tool', { name: 'create_workers', args: JSON.stringify([longBatch]) }],
       ['mcp__cindy_orca__call_tool', { name: 'start_team', args: longBatch, extra: true }],
       ['mcp__cindy_orca__call_tool', { name: 'send_to_worker', args: longBatch }],
       ['mcp__other__call_tool', { name: 'start_team', args: longBatch }],

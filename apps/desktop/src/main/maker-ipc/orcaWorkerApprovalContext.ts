@@ -1,3 +1,4 @@
+import { unwrapOrcaCallToolEnvelope } from '@cindy/maker-shared/cindy-call-tool';
 import { isScopedPeer } from '@cindy/device-link';
 import { MAX_AUTO_REVIEW_ACTION_TEXT_CHARS, type AutoReviewDelegate, type AutoReviewRequest, type Session } from '@cindy/maker-core';
 import type { OrcaMcpDeps } from '@cindy/mcps';
@@ -95,10 +96,8 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 function unwrapCreateWorkerCallToolArgs(envelope: unknown): Record<string, unknown> | null {
-  if (!isPlainObject(envelope)) return null;
-  if (!Object.keys(envelope).every((key) => key === 'name' || key === 'args')) return null;
-  if (envelope.name !== 'create_worker') return null;
-  return isPlainObject(envelope.args) ? envelope.args : null;
+  const call = unwrapOrcaCallToolEnvelope(envelope);
+  return call?.name === 'create_worker' ? call.args : null;
 }
 
 function extractCreateWorkerArgs(toolName: unknown, input: unknown): Record<string, unknown> | null {

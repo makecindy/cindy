@@ -1,3 +1,4 @@
+import { unwrapOrcaCallToolEnvelope } from '@cindy/maker-shared/cindy-call-tool';
 import type { McpToolApprovalContext, McpToolApprovalPolicy } from '@cindy/maker-core';
 import { STARTUP_GHOST_TOOL_PREFIX } from '../../shared/ghost.js';
 import { isTeammateManagementWriteAction } from '@cindy/mcps/teammate-management';
@@ -429,23 +430,12 @@ export function getDesktopMcpToolApprovalPolicy(
     if (toolName === '') return 'prompt-each-time';
     if (toolName === 'call_tool' || !toolName) {
       const params = readPlainJsonObject(toolParams);
-      const progressiveShape = toolName === 'call_tool'
-        || (!!params && Object.prototype.hasOwnProperty.call(params, 'name'));
-      if (progressiveShape) {
-        const innerName = typeof params?.name === 'string' && params.name.length > 0 && params.name === params.name.trim()
-          ? params.name
-          : '';
-        const keysValid = !!params && Object.keys(params).every((key) => key === 'name' || key === 'args');
-        const argsValid = !!params && (params.args === undefined || isPlainObject(params.args));
-        if (!params || !innerName || innerName === 'call_tool' || innerName === 'list_tools' || !keysValid || !argsValid) {
-          return 'prompt-each-time';
-        }
-        if (ORCA_TASK_ACTION_TOOLS.has(innerName) || !ORCA_READ_ONLY_TOOLS.has(innerName)) {
-          return 'prompt-each-time';
-        }
-        return 'auto-approve';
+      if (!toolName && (params?.args === null || typeof params?.args === 'string')) return 'prompt-each-time';
+      const call = unwrapOrcaCallToolEnvelope(params);
+      if (!call || ORCA_TASK_ACTION_TOOLS.has(call.name) || !ORCA_READ_ONLY_TOOLS.has(call.name)) {
+        return 'prompt-each-time';
       }
-      return 'prompt-each-time';
+      return 'auto-approve';
     }
     if (ORCA_TASK_ACTION_TOOLS.has(toolName)) return 'prompt-each-time';
   }

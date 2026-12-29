@@ -1,3 +1,4 @@
+import { unwrapOrcaCallToolEnvelope } from '@cindy/maker-shared/cindy-call-tool';
 import { isPiPlan, PiPlan } from './plan.js';
 import { markPiResponsesCompletion, type PiResponsesCompletion } from './responses-completion.js';
 import { piToolMarkupProjection } from './tool-markup-projection.js';
@@ -1060,21 +1061,11 @@ function confirmsWorkerDispatch(text: string): boolean {
   }
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
 function isWorkerDispatchCall(toolArgs: Record<string, unknown>): boolean {
   if (toolArgs.server !== 'cindy_orca') return false;
   if (toolArgs.tool === 'send_to_worker') return true;
   if (toolArgs.tool !== 'call_tool') return false;
-  const envelope = toolArgs.args;
-  if (!isPlainObject(envelope)) return false;
-  if (!Object.keys(envelope).every((key) => key === 'name' || key === 'args')) return false;
-  if (envelope.name !== 'send_to_worker') return false;
-  return envelope.args === undefined || isPlainObject(envelope.args);
+  return unwrapOrcaCallToolEnvelope(toolArgs.args)?.name === 'send_to_worker';
 }
 
 function isRedactedThinkingDelta(delta: Record<string, unknown>, contentIndex: number): boolean {

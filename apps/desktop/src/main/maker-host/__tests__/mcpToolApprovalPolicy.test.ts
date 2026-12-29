@@ -1,3 +1,4 @@
+import { unwrapOrcaCallToolEnvelope } from '@cindy/maker-shared/cindy-call-tool';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ORCA_TASK_ACTION_TOOLS } from '../../maker-ipc/taskActionAuthorization.js';
 
@@ -883,6 +884,59 @@ describe('Orca Worker directory authorization', () => {
   const policy = (toolName: string | undefined, toolParams?: unknown) =>
     getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_orca', toolName, toolParams });
 
+  it.each(['list_workers', 'end_team', 'update_worker', 'create_worker', 'unknown_tool'])('only trusts valid read-only Orca envelopes for %s', (name) => {
+    for (const [args, decoded] of [[undefined, {}], [null, {}], [{}, {}], ['{}', {}], ['{"a":1}', { a: 1 }]] as const) {
+      const input = { name, args };
+      expect(unwrapOrcaCallToolEnvelope(input)).toEqual({ name, args: decoded });
+      const expected = name === 'list_workers' ? 'auto-approve' : 'prompt-each-time';
+      for (const params of [input, JSON.stringify(input)]) {
+        expect(policy('call_tool', params)).toBe(expected);
+        const unnamed = args === undefined || (args !== null && typeof args === 'object') ? expected : 'prompt-each-time';
+        expect(policy(undefined, params)).toBe(unnamed);
+      }
+    }
+    for (const args of ['null', '[]', '123', '', '{bad', '"{}"', [], 123]) {
+      expect(unwrapOrcaCallToolEnvelope({ name, args })).toBeNull();
+      expect(policy('call_tool', { name, args })).toBe('prompt-each-time');
+      expect(policy(undefined, { name, args })).toBe('prompt-each-time');
+    }
+  });
+
+  it.each([null, '{}', '{"a":1}'])('requires an explicit call_tool for read-only Orca args %j', args => {
+    const input = { name: 'list_workers', args };
+    for (const params of [input, JSON.stringify(input)]) {
+      expect(policy(undefined, params)).toBe('prompt-each-time');
+      expect(policy('', params)).toBe('prompt-each-time');
+      expect(policy('call_tool', params)).toBe('auto-approve');
+    }
+  });
+
+  it('keeps direct Orca names separate from wrapped tool approval', () => {
+    for (const name of ['update_worker', 'unknown_tool']) {
+      expect(policy(name, {})).toBe('auto-approve');
+      expect(policy('call_tool', { name, args: '{}' })).toBe('prompt-each-time');
+    }
+    for (const name of ['create_worker', 'end_team']) {
+      expect(policy(name, {})).toBe('prompt-each-time');
+    }
+  });
+
+  it('requires review for encoded Orca actions and malformed envelopes even without toolName', () => {
+    for (const input of [
+      { name: 'create_worker', args: '{"role":"x"}' },
+      { name: 'update_worker', args: '{"worker_id":"w1"}' },
+      { name: 'start_team', args: '{"saved_team_id":"t1"}' },
+      { name: 'create_workers', args: '{"workers":[]}' },
+      { name: 'list_workers', args: null, extra: 1 },
+      { name: 'call_tool', args: '{"name":"list_workers"}' },
+      { name: 'list_tools', args: '{}' },
+      { name: ' list_workers ', args: null },
+    ]) {
+      expect(policy('call_tool', input)).toBe('prompt-each-time');
+      expect(policy(undefined, input)).toBe('prompt-each-time');
+    }
+  });
+
   it('reviews every explicit root, including batch entries and JSON payloads', () => {
     for (const working_dir of ['/private/project', '/remote/project ', '', null]) {
       for (const [name, params] of [
@@ -984,9 +1038,7 @@ describe('Orca Worker directory authorization', () => {
       { name: 'list_workers ', args: {} },
       { name: 'call_tool', args: { name: 'list_workers', args: {} } },
       { name: 'list_tools', args: {} },
-      { name: 'list_workers', args: null },
       { name: 'list_workers', args: [] },
-      { name: 'list_workers', args: '{}' },
       { name: 'list_workers', args: new Date() },
       { name: 'list_workers', args: {}, extra: true },
       { name: 'list_workers', extra: true },

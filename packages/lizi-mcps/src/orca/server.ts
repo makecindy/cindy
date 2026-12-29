@@ -1,3 +1,4 @@
+import { jsonObjectArg } from '../json-object-arg.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { withToolCallAuthority, type ToolCallAuthorizer } from '../tool-call-authority.js';
@@ -806,7 +807,7 @@ export function createOrcaMcpServer(
     });
     const callInput = z.strictObject({
       name: z.string().min(1),
-      args: z.record(z.string(), z.unknown()).optional(),
+      args: jsonObjectArg('Arguments for the selected Orca tool'),
     });
     const findEntry = (name: string) => progressiveEntries.find((entry) => entry.name === name);
     const batchMaxBytes = options?.batchDiscoveryMaxBytes && options.batchDiscoveryMaxBytes > 0

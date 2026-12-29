@@ -1,3 +1,4 @@
+import { protectedOrcaCallToolName } from './cindyCallTool.js';
 import { groupWorkRuns } from './workRunGrouping.js';
 import { isContinuationMessage } from './syntheticTrigger.js';
 import { describeToolUse, parseToolName } from './toolUseDescriptor.js';
@@ -47,32 +48,11 @@ function historyRowsHash(
   return hash >>> 0;
 }
 
-const PROTECTED_ORCA_CALL_TOOLS: ReadonlySet<string> = new Set([
-  'create_worker',
-  'create_workers',
-  'send_to_worker',
-]);
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
-function isProtectedOrcaCallTool(
-  toolName: string,
-  input: unknown,
-): input is { name: string; args?: Record<string, unknown> } {
-  const parsed = parseToolName(toolName);
-  if (parsed.kind !== 'mcp' || parsed.server !== 'cindy_orca' || parsed.tool !== 'call_tool') return false;
-  if (!isPlainObject(input)) return false;
-  if (!Object.keys(input).every((key) => key === 'name' || key === 'args')) return false;
-  if (typeof input.name !== 'string' || !PROTECTED_ORCA_CALL_TOOLS.has(input.name)) return false;
-  return input.args === undefined || isPlainObject(input.args);
-}
-
 export function resolveHistoryToolName(toolName: string, input?: unknown): string {
-  return isProtectedOrcaCallTool(toolName, input) ? `mcp:cindy_orca:${input.name}` : toolName;
+  const parsed = parseToolName(toolName);
+  if (parsed.kind !== 'mcp') return toolName;
+  const name = protectedOrcaCallToolName(parsed.server, parsed.tool, input);
+  return name ? `mcp:cindy_orca:${name}` : toolName;
 }
 
 export function isHistoryDetailTool(name: string, input?: unknown): boolean {

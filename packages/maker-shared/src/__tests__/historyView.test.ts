@@ -1772,6 +1772,10 @@ describe('history projection properties from fix history', () => {
   it('exempts strict cindy_orca call_tool create_worker, create_workers, and send_to_worker from detail-only folding while folding malformed payloads', () => {
     for (const toolName of ['mcp__cindy_orca__call_tool', 'mcp:cindy_orca:call_tool']) {
       for (const inner of ['create_worker', 'create_workers', 'send_to_worker']) {
+        for (const args of [null, '{"label":"w1"}']) {
+          expect(resolveHistoryToolName(toolName, { name: inner, args })).toBe('mcp:cindy_orca:' + inner);
+          expect(isHistoryDetailTool(toolName, { name: inner, args })).toBe(false);
+        }
         expect(resolveHistoryToolName(toolName, { name: inner, args: { label: 'w1' } })).toBe(`mcp:cindy_orca:${inner}`);
         expect(resolveHistoryToolName(toolName, { name: inner })).toBe(`mcp:cindy_orca:${inner}`);
         expect(isHistoryDetailTool(toolName, { name: inner, args: { label: 'w1' } })).toBe(false);
@@ -1792,7 +1796,7 @@ describe('history projection properties from fix history', () => {
       ['mcp__cindy_orca__call_tool', undefined],
       ['mcp__cindy_orca__call_tool', { name: ' create_worker', args: {} }],
       ['mcp__cindy_orca__call_tool', { name: 'create_worker', args: {}, extra: 1 }],
-      ['mcp__cindy_orca__call_tool', { name: 'create_worker', args: null }],
+      ['mcp__cindy_orca__call_tool', { name: 'create_worker', args: 'null' }],
       ['mcp__cindy_orca__call_tool', { name: 'create_worker', args: [] }],
       ['mcp__cindy_orca__call_tool', { name: 'list_workers', args: {} }],
       ['mcp__other__call_tool', { name: 'create_worker', args: {} }],

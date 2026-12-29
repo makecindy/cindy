@@ -104,10 +104,12 @@ describe('mobile tool projection', () => {
     const largeArgs = { initial_task: 'x'.repeat(20_000), message: 'x'.repeat(20_000) };
     for (const toolName of ['mcp__cindy_orca__call_tool', 'mcp:cindy_orca:call_tool']) {
       for (const inner of ['create_worker', 'create_workers', 'send_to_worker']) {
-        const row = tool(toolName, { name: inner, args: largeArgs });
-        expect(projectMobileToolMessage(row)).toBe(row);
-        const push = { sessionId: 's', event: { type: 'tool_use', data: row.content } };
-        expect(projectMobileToolPush('maker:event', push)).toBe(push);
+        for (const args of [largeArgs, JSON.stringify(largeArgs), null]) {
+          const row = tool(toolName, { name: inner, args });
+          expect(projectMobileToolMessage(row)).toBe(row);
+          const push = { sessionId: 's', event: { type: 'tool_use', data: row.content } };
+          expect(projectMobileToolPush('maker:event', push)).toBe(push);
+        }
       }
     }
 

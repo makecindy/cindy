@@ -4087,7 +4087,7 @@ describe('codexHttpBridge', () => {
           async () => ({ content: [{ type: 'text', text: '{"ok":true}' }] }));
         server.registerTool(
           'call_tool',
-          { description: 'Call', inputSchema: { name: z.string(), args: z.record(z.string(), z.unknown()).optional() } },
+          { description: 'Call', inputSchema: { name: z.string(), args: z.union([z.record(z.string(), z.unknown()), z.string(), z.null()]).optional() } },
           async () => ({ content: [{ type: 'text', text: cardPayload }] }),
         );
         server.registerTool(
@@ -4151,6 +4151,15 @@ describe('codexHttpBridge', () => {
         fullText: cardPayload,
         isError: false,
       });
+      for (const [args, input] of [[null, {}], ['{"message":"hello"}', { message: 'hello' }]] as const) {
+        await codexClient.callTool({
+          name: 'call_tool',
+          arguments: { name: 'send_to_worker', args },
+          _meta: { threadId: 'codex-orca-thread' },
+        } as Parameters<Client['callTool']>[0]);
+        expect(bucket.take({ serverName: 'cindy_orca', toolName: 'send_to_worker', input }))
+          .toEqual({ fullText: cardPayload, isError: false });
+      }
       await codexClient.callTool({
         name: 'call_tool',
         arguments: { name: ' send_to_worker', args: { target_session_id: 'w-1', message: 'hi' } },

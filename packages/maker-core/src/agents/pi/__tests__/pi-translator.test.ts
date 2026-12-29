@@ -2766,6 +2766,8 @@ describe('pi translator', () => {
 
   it.each([
     ['with plain args', { name: 'send_to_worker', args: { target_session_id: 'worker', message: 'work' } }, 'resumed', true, undefined],
+    ['with null args', { name: 'send_to_worker', args: null }, 'resumed', true, undefined],
+    ['with JSON args', { name: 'send_to_worker', args: '{"target_session_id":"worker"}' }, 'queued', true, undefined],
     ['with omitted args', { name: 'send_to_worker' }, 'already-active', true, undefined],
     ['with null-proto envelope and args', Object.assign(Object.create(null), { name: 'send_to_worker', args: Object.assign(Object.create(null), { target_session_id: 'worker' }) }), 'queued', true, undefined],
     ['when receipt is not ok', { name: 'send_to_worker', args: { target_session_id: 'worker' } }, 'queued', false, true],
@@ -2792,7 +2794,8 @@ describe('pi translator', () => {
     ['array envelope', { server: 'cindy_orca', tool: 'call_tool', args: [] }],
     ['non-plain envelope instance', { server: 'cindy_orca', tool: 'call_tool', args: Object.assign(new (class Envelope {})(), { name: 'send_to_worker', args: {} }) }],
     ['extra envelope key', { server: 'cindy_orca', tool: 'call_tool', args: { name: 'send_to_worker', args: {}, extra: 1 } }],
-    ['null inner args', { server: 'cindy_orca', tool: 'call_tool', args: { name: 'send_to_worker', args: null } }],
+    ['encoded null', { server: 'cindy_orca', tool: 'call_tool', args: { name: 'send_to_worker', args: 'null' } }],
+    ['double encoded args', { server: 'cindy_orca', tool: 'call_tool', args: { name: 'send_to_worker', args: '"{}"' } }],
     ['array inner args', { server: 'cindy_orca', tool: 'call_tool', args: { name: 'send_to_worker', args: [] } }],
     ['non-plain inner args', { server: 'cindy_orca', tool: 'call_tool', args: { name: 'send_to_worker', args: new Date() } }],
     ['padded inner tool name', { server: 'cindy_orca', tool: 'call_tool', args: { name: ' send_to_worker', args: {} } }],
