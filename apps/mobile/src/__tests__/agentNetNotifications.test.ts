@@ -133,7 +133,7 @@ it('does not abort an in-flight registration on a routine identical directory re
   await vi.waitFor(() => expect(command).toHaveBeenCalledOnce());
   updateMobileAgentNetNotificationTrust(identity, [remote, self], guard);
   release(key);
-  await expect(registration).resolves.toBeUndefined();
+  await expect(registration).resolves.toEqual({});
   expect(request).toHaveBeenCalledOnce();
 });
 
@@ -242,6 +242,6 @@ it('keeps rejecting registration with the cached 401 auth failure instead of res
   expect(request).toHaveBeenCalledTimes(3);
   clearMobileAgentNetNotificationDelivery();
   request.mockResolvedValueOnce({ deliveryConfigured: true, notificationKeys: true });
-  await expect(mutateMobileAgentNetNotificationRegistration('PUT', body)).resolves.toBeUndefined();
+  await expect(mutateMobileAgentNetNotificationRegistration('PUT', body)).resolves.toEqual({});
   expect(request).toHaveBeenCalledTimes(4);
 });

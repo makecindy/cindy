@@ -18,6 +18,7 @@ import {
   type DevServerEnvironment,
 } from '@/config/devServerEnvironment';
 import { getActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
+import { mobileAgentNetAllowsDeviceLinkPush } from '@/device-link/agentNetPreferences';
 import { mobileAgentNetPushScope, mobileAgentNetPushSelected, mutateMobileAgentNetPush, clearMobileAgentNetPush, refreshMobileAgentNetPushPreferences } from '@/device-link/agentNetPushRegistry';
 import Notifications from './nativeNotifications';
 import { readIosPushEnvironment } from './nativePushEnvironment';
@@ -100,7 +101,7 @@ let pushTaskBadgePreferenceOwner = '';
 let eventRegistration: {
   generation: number;
   owner: MobileAuthOwnerGeneration;
-  agentNetScope: string | null;
+  channel: string | null;
   token: string;
   taskBadgeVersion: 0 | 1;
 } | null = null;
@@ -193,10 +194,15 @@ export function isPushRegistrationInFlight(): boolean {
   return activePushRegistrations > 0;
 }
 
+function pushChannel(): string | null {
+  const scope = mobileAgentNetPushScope();
+  return scope === null ? null : `${scope}:${mobileAgentNetAllowsDeviceLinkPush()}`;
+}
+
 export function hasConfirmedPushRegistration(expectedTaskBadgeVersion?: 0 | 1): boolean {
   return eventRegistration?.generation === pushLifecycleGeneration
     && isMobileAuthOwnerCurrent(eventRegistration.owner)
-    && eventRegistration.agentNetScope === mobileAgentNetPushScope()
+    && eventRegistration.channel === pushChannel()
     && (expectedTaskBadgeVersion === undefined || eventRegistration.taskBadgeVersion === expectedTaskBadgeVersion);
 }
 
@@ -313,39 +319,65 @@ function deviceLinkBaseForRealm(realm: ClientEndpointRegion): string {
   return getMobileEndpointForRealm(realm, 'deviceLinkApiBaseUrl');
 }
 
-function pushTargets(realm: ClientEndpointRegion, method: 'PUT' | 'DELETE' = 'DELETE') {
-  const skipDeviceLink = method === 'PUT' && (getActiveSelfHostedRelay() !== null || mobileAgentNetPushSelected());
-  const targets = skipDeviceLink
+function deviceLinkPushMethod(method: 'PUT' | 'DELETE', agentNetCannotNotify: boolean): 'PUT' | 'DELETE' | null {
+  if (method === 'DELETE') return 'DELETE';
+  if (getActiveSelfHostedRelay() !== null) return null;
+  if (!mobileAgentNetPushSelected()) return 'PUT';
+  if (!agentNetCannotNotify) return null;
+  return mobileAgentNetAllowsDeviceLinkPush() ? 'PUT' : 'DELETE';
+}
+
+function pushTargets(realm: ClientEndpointRegion, method: 'PUT' | 'DELETE' = 'DELETE', agentNetCannotNotify = false) {
+  const deviceLinkMethod = deviceLinkPushMethod(method, agentNetCannotNotify);
+  const targets = deviceLinkMethod === null
     ? []
-    : [{ baseUrl: deviceLinkBaseForRealm(realm), path: PUSH_TOKEN_PATH, optional: false, service: 'task' }];
+    : [{ baseUrl: deviceLinkBaseForRealm(realm), path: PUSH_TOKEN_PATH, optional: false, service: 'task', method: deviceLinkMethod }];
   try {
     const baseUrl = getMobileEndpointForRealm(realm, 'chatApiBaseUrl');
-    if (baseUrl) targets.push({ baseUrl, path: '/v1/push-token', optional: true, service: 'chat' });
+    if (baseUrl) targets.push({ baseUrl, path: '/v1/push-token', optional: true, service: 'chat', method });
   } catch { }
   return targets;
 }
+const AGENT_NET_PUSH_SUPERSEDED_CODES = new Set(['AGENT_NET_OWNER_CHANGED', 'AGENT_NET_PUSH_STATE_CHANGED']);
+let settledChatRegistration: string | null = null;
+
 async function mutatePushTokens(
   apiFetch: AuthedApiFetch,
   realm: ClientEndpointRegion,
   method: 'PUT' | 'DELETE',
-  body?: unknown,
+  body?: { token: string; [field: string]: unknown },
   registration?: PushRegistrationStatus,
   taskBadgeVersion: 0 | 1 = 0,
 ) {
-  await mutateMobileAgentNetPush(method, body);
-  const targets = pushTargets(realm, method);
+  const generation = pushLifecycleGeneration, owner = getMobileAuthOwner();
+  const agentNetSelected = mobileAgentNetPushSelected();
+  let agentNetCannotNotify = false;
+  let agentNetFailure: { error: unknown } | null = null;
+  try {
+    agentNetCannotNotify = (await mutateMobileAgentNetPush(method, body)).providerConfigured === false;
+  } catch (error) {
+    if (generation !== pushLifecycleGeneration || !isMobileAuthOwnerCurrent(owner)
+      || (error instanceof Error && AGENT_NET_PUSH_SUPERSEDED_CODES.has(error.message))) throw error;
+    agentNetFailure = { error };
+    agentNetCannotNotify = (error as { providerConfigured?: unknown } | null)?.providerConfigured === false;
+  }
+  const chatRegistration = JSON.stringify([generation, owner.accountKey, owner.generation, realm, body]);
+  if (method === 'DELETE') settledChatRegistration = null;
+  const targets = pushTargets(realm, method, agentNetCannotNotify).filter(target => !(agentNetFailure && method === 'PUT'
+    && target.service === 'chat' && settledChatRegistration === chatRegistration));
   const outcomes: NonNullable<PushRegistrationStatus['endpoints']> = [];
   const results = await Promise.allSettled(targets.map(async target => {
     const service = target.optional ? 'chat' as const : 'device-link' as const;
     try {
-      let requestBody = body;
-      if (method === 'PUT' && target.path === PUSH_TOKEN_PATH && body) {
+      const withdrawn = method === 'PUT' && target.method === 'DELETE';
+      let requestBody = withdrawn ? pushDeleteBody(body?.token ?? null) : body;
+      if (target.method === 'PUT' && target.path === PUSH_TOKEN_PATH && body) {
         requestBody = { ...body, ...(taskBadgeVersion === 1 ? { taskBadgeVersion: 1 } : {}) };
       }
-      const response = await apiFetch<{ deliveryConfigured?: unknown } | null>(target.path, { baseUrl: target.baseUrl, method, headers: { 'Accept-Language': i18n.language || 'en' }, ...(requestBody ? { body: requestBody } : {}) });
+      const response = await apiFetch<{ deliveryConfigured?: unknown } | null>(target.path, { baseUrl: target.baseUrl, method: target.method, headers: { 'Accept-Language': i18n.language || 'en' }, ...(requestBody ? { body: requestBody } : {}) });
       const deliveryConfigured = method === 'PUT' && typeof response?.deliveryConfigured === 'boolean'
         ? response.deliveryConfigured : undefined;
-      outcomes.push({ service, outcome: 'accepted', ...(deliveryConfigured === undefined ? {} : { deliveryConfigured }) });
+      if (!withdrawn) outcomes.push({ service, outcome: 'accepted', ...(deliveryConfigured === undefined ? {} : { deliveryConfigured }) });
       return { service: target.service, deliveryConfigured: deliveryConfigured === true };
     }
     catch (error) {
@@ -359,10 +391,14 @@ async function mutatePushTokens(
     }
   }));
   if (registration) registration.endpoints = outcomes;
+  if (method === 'PUT' && outcomes.some(({ service, outcome }) => service === 'chat' && outcome !== 'failed')) {
+    settledChatRegistration = chatRegistration;
+  }
+  if (agentNetFailure) throw agentNetFailure.error;
   for (const result of results) if (result.status === 'rejected') throw result.reason;
   const configured = (service: string) => results.some(result => result.status === 'fulfilled'
     && result.value.service === service && result.value.deliveryConfigured);
-  return { task: configured('task'), chat: configured('chat') };
+  return { task: !agentNetSelected && configured('task'), chat: configured('chat') };
 }
 
 function pushDeleteBody(token: string | null): { token: string } | undefined {
@@ -597,7 +633,7 @@ async function syncPushRegistrationInternal(
     return 'skipped';
   }
   let delivery: { task: boolean; chat: boolean };
-  let agentNetScope: string | null;
+  let channel: string | null;
   let taskBadgeVersion: 0 | 1;
   try {
     const preview = await readPushPreviewEnabled();
@@ -606,10 +642,11 @@ async function syncPushRegistrationInternal(
       owner.accountKey,
     );
     if (!registrationCurrent()) return 'skipped';
-    agentNetScope = mobileAgentNetPushScope();
+    channel = pushChannel();
     delivery = await mutatePushTokens(opts.apiFetch, realm, 'PUT', { ...body, preview }, registration, taskBadgeVersion);
   } catch (error) {
     if (registrationCurrent() && Platform.OS === 'android') {
+      rememberPersistentPushConfigFailure(error, lifecycleGeneration, owner);
       setAndroidPushAvailability('unavailable');
       return 'local-only';
     }
@@ -633,7 +670,7 @@ async function syncPushRegistrationInternal(
     return 'skipped';
   }
   await removePushRealm(PUSH_PENDING_UNREGISTER_KEY, realm, stateScope);
-  eventRegistration = { generation: lifecycleGeneration, owner, agentNetScope, token: body.token, taskBadgeVersion };
+  eventRegistration = { generation: lifecycleGeneration, owner, channel, token: body.token, taskBadgeVersion };
   persistentConfigFailure = null;
   if (Platform.OS === 'android') setAndroidPushAvailability(delivery.task && delivery.chat ? 'available' : 'unavailable');
   mobileDebugLog('info', 'network', 'push registration', { stage: 'registered', realm,

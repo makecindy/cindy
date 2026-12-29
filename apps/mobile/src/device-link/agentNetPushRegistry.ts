@@ -1,6 +1,7 @@
+export interface MobileAgentNetPushRegistration { providerConfigured?: boolean }
 interface Backend {
   selected(): boolean;
-  mutate(method: 'PUT' | 'DELETE', body?: unknown): Promise<void>;
+  mutate(method: 'PUT' | 'DELETE', body?: unknown): Promise<MobileAgentNetPushRegistration | void>;
   clear(): void;
   scope(): string | null;
   refreshPreferences(): Promise<void>;
@@ -29,7 +30,7 @@ export function subscribeMobileAgentNetPushScope(
     reconcilers.delete(listener);
   };
 }
-export async function mutateMobileAgentNetPush(method: 'PUT' | 'DELETE', body?: unknown): Promise<boolean> {
-  if (!backend?.selected()) return false;
-  await backend.mutate(method, body); return true;
+export async function mutateMobileAgentNetPush(method: 'PUT' | 'DELETE', body?: unknown): Promise<MobileAgentNetPushRegistration> {
+  if (!backend?.selected()) return {};
+  return await backend.mutate(method, body) ?? {};
 }

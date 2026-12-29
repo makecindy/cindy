@@ -334,6 +334,13 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 - `seq` 按发送计数：Claude Code 未经发送自行唤醒的轮次沿用上一次发送的 `seq`，客户端对它按原规则识别轮次开始。
 - 旧宿主不发送该字段，事件按原规则处理；旧客户端忽略未知字段。手机端已接入；桌面端作为远程控制端暂未使用该字段。不新增通道、往返或中转帧。
 
+## Agent-Net 推送登记的送达判断
+
+- `PUT /api/agent-net/push-token` 的回执可带可选布尔字段 `providerConfigured`，表示服务端能否向这台手机推送；`deliveryConfigured` 仍只表示中转配置了任一种推送。只有明确为 `false` 时，手机才同时登记官方 Device Link；字段缺失（旧服务端）、类型不符或为 `true` 时只用 Agent-Net。
+- 自建中转的手机不因此登记官方 Device Link。开启「仅使用加密连接」时也不登记；若服务端仍回答 `false`，会在 Agent-Net 重新连上后撤回此前的登记。Device Link 通知沿用用户的预览设置，内容对该通道的服务端可见。
+- 每台手机走哪条通道由发送端按目录里的 `notificationKey` 决定，目录稳定时收件人互斥，留有旧登记不会重复通知；仅在目录恰好恢复密钥时，已排队的通知可能两边各发一次。目录恢复手机自己的密钥后，手机不再刷新 Device Link；旧登记在关闭通知或退出登录时删除，不在恢复时主动删除，因为未启用 Agent-Net 的电脑仍靠它通知。
+- Agent-Net 登记失败不影响聊天推送登记；同一份聊天登记已被接受后，后续重试不再重复提交。
+
 ## Agent-Net 媒体直传加速备选路线
 
 - `media-direct-v1` 的直传签发响应（创建 `POST /api/agent-net/media` 返回 `{ id, chunkBytes, transfer?, preferAccelerate? }`、上传 `POST /api/agent-net/media/:id/upload` 返回 `{ request, accelerate?, preferAccelerate? }`，下载 `GET /api/agent-net/media/:id` 带 `x-agent-net-media-transfer: direct-v1` 返回 `{ transfer, size, request, accelerate?, preferAccelerate? }`）追加可选 append-only 字段 `accelerate?: DirectMediaRequest`（结构与 `request` 同源，由服务端用 OSS 传输加速域名独立签名）与 `preferAccelerate?: true`（服务端按客户端出口 IP 国家与 OSS 桶区域是否跨区给出的初始路由提示，仅在具备加速通道且跨区时返回，不参与鉴权、限流或计费）。

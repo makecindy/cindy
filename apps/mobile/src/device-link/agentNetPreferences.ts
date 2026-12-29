@@ -19,6 +19,9 @@ export function mobileAgentNetRequiresEncryption(): boolean {
   return !current.ready || (current.enabled && current.onlyEncrypted) || isAgentNetOnlyRoute(getActiveSelfHostedRelay());
 }
 export function mobileAgentNetAllowsLegacy(): boolean { return current.ready && !mobileAgentNetRequiresEncryption(); }
+export function mobileAgentNetAllowsDeviceLinkPush(): boolean {
+  return getActiveSelfHostedRelay() === null && mobileAgentNetAllowsLegacy();
+}
 export function waitForMobileAgentNetPreferences(): Promise<void> {
   if (current.ready) return Promise.resolve();
   if (!loading) loading = (async () => {
