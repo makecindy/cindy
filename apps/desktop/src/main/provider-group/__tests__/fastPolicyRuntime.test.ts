@@ -361,9 +361,9 @@ afterEach(() => vi.useRealTimers());
 const guestPeer = providerShareGuestPeer('share', 'member', 'laptop');
 const directTask = (sessionId: string) => hostSessionIdFor(guestPeer, sessionId);
 const usageFile = () => path.join(temporary, state.owner, 'usage.json');
-async function installDirectHost() {
+async function installDirectHost(now?: () => number) {
   state.direct = true;
-  state.usage = createProviderShareUsageStore(usageFile());
+  state.usage = createProviderShareUsageStore(usageFile(), { now });
   await state.usage.reconcileMemberGenerations(state.owner, 'self', ownedShareSnapshot()!);
   installRemoteAgentHost({ settleContextWindowBudget: () => null, userDataDir: path.join(temporary, state.owner),
     getMaker: () => { throw Error('Allocation must not start an agent on O'); } });
@@ -538,7 +538,9 @@ describe('durable direct task routing', () => {
     expect(await allocate('history')).not.toBeNull();
     state.planDevice = 'two';
     const direct = state.hostDeps!.directGuestExecution!;
+    const protect = vi.spyOn(state.usage!, 'protectDirectTaskSwitch');
     const { token } = await direct.switch(guestPeer, { op: 'direct-switch', sessionId: 'history' });
+    expect(protect).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'history' }), expect.any(String));
     expect(token).toBeTruthy();
     await expect(direct.switched!(guestPeer, 'history', 'wrong-token')).resolves.toBe(false);
     expect(await locate('history')).toEqual({ deviceId: 'one' });
@@ -670,6 +672,77 @@ describe('durable direct task routing', () => {
       }
     },
   );
+
+  it.each(['offer', 'error'] as const)('protects released history during switch planning until %s', async outcome => {
+    let ledgerTime = Date.now() - 120 * 86_400_000;
+    await installDirectHost(() => ledgerTime);
+    const first = await allocate('history');
+    if (!first?.generation) throw new Error('Expected a direct task grant');
+    const direct = state.hostDeps!.directGuestExecution!;
+    await direct.release(guestPeer, { op: 'direct-release', sessionId: 'history', generation: first.generation });
+    let during: Awaited<ReturnType<typeof locate>> | undefined;
+    state.plan.mockImplementationOnce(async () => {
+      ledgerTime = Date.now();
+      await state.usage!.flush();
+      during = await locate('history');
+      if (outcome === 'error') throw new Error('planning failed');
+      return { kind: 'member', agentDeviceId: 'two', providerId: 'openai', memberKey: 'device:two:openai' };
+    });
+    const result = await direct.switch(guestPeer, { op: 'direct-switch', sessionId: 'history' });
+    expect(during).toEqual({ deviceId: 'one' });
+    if (outcome === 'offer') {
+      expect(result.token).toBeTruthy();
+      expect(result.generation).toBe(first.generation);
+    } else {
+      expect(result).toEqual({});
+    }
+    ledgerTime += 86_400_000;
+    await state.usage!.flush();
+    expect(await locate('history')).toBeNull();
+  });
+
+  it('protects a released location when daily pruning runs during the capability check', async () => {
+    let ledgerTime = Date.now() - 120 * 86_400_000;
+    await installDirectHost(() => ledgerTime);
+    const first = await allocate('history');
+    if (!first?.generation) throw new Error('Expected a direct task grant');
+    await state.hostDeps!.directGuestExecution!.release(guestPeer,
+      { op: 'direct-release', sessionId: 'history', generation: first.generation });
+    const { RemoteAgentRunClient } = await import('../../remote-agent/controller/runClient.js');
+    const readCaps = RemoteAgentRunClient.caps;
+    vi.spyOn(RemoteAgentRunClient, 'caps').mockImplementationOnce(async (...args) => {
+      ledgerTime = Date.now();
+      await state.usage!.flush();
+      return readCaps(...args);
+    });
+    state.planDevice = 'two';
+    expect(await allocate('history')).toMatchObject({ deviceId: 'one' });
+    expect(await locate('history')).toEqual({ deviceId: 'one' });
+  });
+
+  it('ordinary relay retains a released location while another task holds the delegation grant', async () => {
+    let ledgerTime = Date.now() - 120 * 86_400_000;
+    await installDirectHost(() => ledgerTime);
+    const first = await allocate('history');
+    if (!first?.generation) throw new Error('Expected a direct task grant');
+    const direct = state.hostDeps!.directGuestExecution!;
+    await direct.release(guestPeer, { op: 'direct-release', sessionId: 'history', generation: first.generation });
+    const usage = state.usage!;
+    const register = usage.registerDirectReceiptRoute.bind(usage);
+    let relayed: Promise<void> | undefined;
+    vi.spyOn(usage, 'registerDirectReceiptRoute').mockImplementationOnce(async route => {
+      relayed = direct.acceptRelay!(guestPeer, 'history', false);
+      ledgerTime = Date.now();
+      await usage.flush();
+      return register(route);
+    });
+    const sibling = await allocate('sibling');
+    expect(relayed).toBeDefined();
+    await expect(relayed).resolves.toBeUndefined();
+    expect(sibling?.generation).toBeTruthy();
+    expect(await locate('history')).toBeNull();
+    expect(await locate('sibling')).toEqual({ deviceId: 'one' });
+  });
 
   it('retains historical affinity on release but clears it on accepted fresh O fallback', async () => {
     await installDirectHost();

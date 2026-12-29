@@ -7976,6 +7976,7 @@ function CCAgentSessionContent({
                   </div>
                 ) : pendingPlanReview ? (
                   <PlanReviewCards
+                    key={sessionId}
                     pending={pendingPlanReview}
                     onAnnotationsChange={setPlanReviewAnnotations}
                     viewerState={planViewerState}
