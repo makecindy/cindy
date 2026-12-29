@@ -33,6 +33,14 @@ function botDmThreadFromSql(profileStatusSql: string): string {
 const botDmThreadAuthorityFromSql = botDmThreadFromSql(` AND profile.status = 'active'`);
 const botDmThreadVisibleFromSql = botDmThreadFromSql('');
 
+export const isBotDmThreadSql = `(sessions.source = 'bot' AND EXISTS (
+  SELECT 1 FROM bot_session_links topic WHERE topic.session_id = sessions.id AND topic.role = 'thread'
+))`;
+
+export const canPinBotDmThreadSql = `EXISTS (
+  SELECT 1 ${botDmThreadAuthorityFromSql} AND caller.id = sessions.id AND link.role = 'thread'
+)`;
+
 export const botDmThreadAuthoritySql = `
   SELECT profile.id AS botId, root.id AS rootSessionId, root.cleared_at AS clearedAt
   ${botDmThreadAuthorityFromSql} AND caller.id = ? LIMIT 1`;

@@ -27,6 +27,7 @@ vi.mock('@/theme', async () => {
   return { ...tokens, useTheme: () => ({ colors: tokens.lightColors }), useThemedStyles: (make: (colors: unknown) => unknown) => make(tokens.lightColors) };
 });
 vi.mock('lucide-react-native', () => ({ ChevronLeft: () => null, Settings2: () => null, LayoutGrid: () => null, MessagesSquare: () => null }));
+vi.mock('react-native-svg', () => ({ default: () => null, Defs: () => null, LinearGradient: () => null, Rect: () => null, Stop: () => null }));
 vi.mock('@/session/SessionSidebarToggle', () => ({ SessionSidebarToggle: () => null }));
 vi.mock('@/session/HomeHeaderGlassButton', () => ({ HomeHeaderGlassButton: ({ onPress, testID, children }: { onPress?: () => void; testID?: string; children?: ReactNode }) =>
   createElement('button', { onClick: onPress, 'data-testid': testID }, children) }));

@@ -12,6 +12,7 @@ import { assertGenericSessionLifecycleAllowed } from '../../../desktop/src/main/
 import { assertTaskNotBusyForArchive } from '../../../desktop/src/main/localDb/archiveBusyGuard.ts';
 import { assertSessionContextWindowBudgetPatch } from '../../../desktop/src/main/localDb/sessionContextWindowBudgetPatch.js';
 import { isSessionSettingsOnlyPatch } from '../../../desktop/src/main/localDb/sessionSettingsOnlyPatch.ts';
+import { assertSessionPinAvailable, writeSessionPin, type SessionPinWrite } from '../../../desktop/src/main/localDb/ipc/sessionPinCore.ts';
 import { touchRecentWorkdir } from '../../../desktop/src/main/localDb/ipc/recentWorkdirsCore.ts';
 import { cleanupSessionRuntimeForTerminalStatus } from '../../../desktop/src/main/localDb/sessionRuntimeCleanup.ts';
 import {
@@ -164,8 +165,9 @@ export function createHostSessionUpdate(deps: {
       update.title = patch.title;
       update.titleSource = 'user';
     }
+    const pinTime = typeof patch.pinnedAt === 'string' ? Date.parse(patch.pinnedAt) : undefined;
     if (patch.pinnedAt === null) { update.pinnedAt = null; update.summary = null; }
-    else if (typeof patch.pinnedAt === 'string') update.pinnedAt = Date.parse(patch.pinnedAt) || null;
+    else if (pinTime !== undefined) update.pinnedAt = pinTime || null;
     if (typeof patch.notificationsMuted === 'boolean') update.notificationsMuted = patch.notificationsMuted;
     let deletedSideChats: Array<{ sessionId: string }> = [];
     if (terminal) {
@@ -180,7 +182,11 @@ export function createHostSessionUpdate(deps: {
       if (patch.status === 'deleted') deletedIds.push(sessionId, ...deletedSideChats.map(child => child.sessionId));
     }
     assertOwnerCurrent();
-    if (patch.inboxHandled !== undefined) {
+    let pinWrite: SessionPinWrite | undefined;
+    if (fields.length === 1 && fields[0] === 'pinnedAt' && (patch.pinnedAt === null || Number.isFinite(pinTime))) {
+      assertWriteAllowed();
+      pinWrite = await writeSessionPin(db, sessionId, pinTime || null, 'update', patch.pinnedAt !== null);
+    } else if (patch.inboxHandled !== undefined) {
       assertWriteAllowed();
       const statement = db.update(sessionTable).set(update)
         .where(inboxHandledWhere(sessionId, patch.inboxHandled as string | null | { reopen: string }));
@@ -198,6 +204,15 @@ export function createHostSessionUpdate(deps: {
     const row = rows[0];
     if (!row) throwIpcError('NOT_FOUND', 'Session 不存在');
     assertOwnerCurrent();
+    if (pinWrite === 'unchanged') {
+      assertSessionPinAvailable(row, patch.pinnedAt !== null);
+      return sessionToCamel({ ...row, messageCount: 0 });
+    }
+    if (pinWrite === 'topic') {
+      const topic = sessionToCamel({ ...row, messageCount: 0 });
+      deps.publish({ type: 'session_changed', action: 'update', sessionId, patch: { pinnedAt: topic.pinnedAt }, status: row.status });
+      return topic;
+    }
     if (patch.status === 'deleted') {
       for (const id of deletedIds) {
         try { cleanupSessionRuntimeForTerminalStatus(id, 'deleted'); }

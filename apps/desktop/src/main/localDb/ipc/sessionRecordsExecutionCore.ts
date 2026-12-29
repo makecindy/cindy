@@ -1,10 +1,11 @@
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { assertMemberFence, memberWriter } from '../../device-link/memberWriteFence.js';
 import { tx as executeTransaction } from '../worker/opHandlers/tx.js';
-import { and, eq, isNull, ne, sql } from 'drizzle-orm';
+import { and, eq, ne, sql } from 'drizzle-orm';
 import type { SessionDeleteTarget } from '@cindy/maker-shared/device-link-contract';
 import { DEFAULT_DRAFT_SESSION_TITLE, titleRepeatsInput } from '@cindy/maker-shared/session-title';
 import { firstUserMessageWithClearedAt } from '../latestMessageText.js';
+import { assertSessionPinAvailable, writeSessionPin, type SessionPinWrite } from './sessionPinCore.js';
 import { INDEFINITE_SNOOZE_UNTIL } from '@cindy/maker-shared/live-task-priority';
 import type { DbClient } from '../client/DbClient.js';
 import type { SessionsSetTerminalStatusArgs, SessionsSetTerminalStatusResult } from '../client/tx/types.js';
@@ -531,7 +532,7 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
       const pinOnly = patch.pinnedAt !== undefined && Object.keys(rawPatch).length === 1;
       if (options.delivery && !pinOnly && patch.pinnedAt !== undefined && setObj.pinnedAt == null)
         Object.assign(setObj, { summary: null });
-      let pinChanged = false;
+      let pinWrite: SessionPinWrite | undefined;
       let suppressPluginTitle = options.remoteTitle?.repeatsInput === true;
       const assertPatchCurrent = () => {
         if (!isOwnerScopeCurrent(ownerScope) || options.signal?.aborted) throwIpcError('PRECONDITION_FAILED', 'Session send aborted');
@@ -590,13 +591,7 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
           }
         } else if (pinOnly) {
           assertPatchCurrent();
-          const pinning = setObj.pinnedAt != null;
-          const result = await db.update(sessions)
-            .set(pinning ? setObj : { ...setObj, summary: null })
-            .where(and(eq(sessions.id, sessionId), ne(sessions.status, 'deleted'),
-              pinning ? isNull(sessions.pinnedAt) : sql`(${sessions.pinnedAt} IS NOT NULL OR ${sessions.summary} IS NOT NULL)`))
-            .run();
-          pinChanged = result.changes > 0;
+          pinWrite = await writeSessionPin(db, sessionId, setObj.pinnedAt ?? null, 'patch-meta');
         } else if (patch.status === 'active' && typeof dbClient.tx === 'function') {
           const assertRestoreCurrent = () => {
             if (!isOwnerScopeCurrent(ownerScope) || options.signal?.aborted)
@@ -618,7 +613,7 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
         const row = await selectSessionWithCount(options.delivery ? dbClient.drizzle : db, sessionId);
         options.delivery?.();
         if (!row) throwIpcError('NOT_FOUND', 'Session 不存在');
-        if (pinOnly && row.status === 'deleted') throwIpcError('PRECONDITION_FAILED', '已删除的任务不能置顶或取消置顶');
+        if (pinOnly) assertSessionPinAvailable(row, setObj.pinnedAt != null && pinWrite === 'unchanged');
         if (!options.delivery && !pinOnly && patch.pinnedAt !== undefined && row.pinnedAt == null) {
           await db.update(sessions).set({ summary: null }).where(eq(sessions.id, sessionId));
           row.summary = null;
@@ -636,7 +631,8 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
         return sessionToCamel(row);
       }, options.routeLockHeld, beforeWrite, options.idleArchiveCutoff !== undefined, options.unusedOnly, discardWorktreeChanges, options.preserveFiles, deleteTarget, Boolean(options.linkedArchive), options.delivery);
       options.delivery?.();
-      if (pinOnly && !pinChanged) return updated;
+      if (pinWrite === 'unchanged') return updated;
+      const topicPin = pinWrite === 'topic';
       const linkedClosed = options.linkedArchive && await options.linkedArchive.finish() !== false;
       options.delivery?.();
       effects.terminalEffects(updated, patch.status, ownerScope, dbClient, !!options.preserveFiles, options.beforeCleanup ?? options.beforeWrite);
@@ -655,12 +651,12 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
         : {};
       const broadcastPatch =
         fieldPatch.pinnedAt === undefined ? fieldPatch : {
-          ...fieldPatch, pinnedAt: updated.pinnedAt, ...(updated.pinnedAt == null && { summary: null }),
+          ...fieldPatch, pinnedAt: updated.pinnedAt, ...(!topicPin && updated.pinnedAt == null && { summary: null }),
         };
       if (isOwnerScopeCurrent(ownerScope)) {
         effects.publish(sessionId, { ...broadcastPatch, ...snoozePatch, ...archivePatch, ...handledPatch, ...(linkedClosed && { orcaRole: null }) }, ownerScope, suppressPluginTitle || undefined);
       }
-      await effects.finish(sessionId, patch.status, ownerScope, dbClient, updated.source !== 'side-chat', patch.pinnedAt !== undefined && updated.pinnedAt != null,
+      await effects.finish(sessionId, patch.status, ownerScope, dbClient, updated.source !== 'side-chat', !topicPin && patch.pinnedAt !== undefined && updated.pinnedAt != null,
         deletedSideChats, options.beforeWrite);
       options.delivery?.();
       return linkedClosed ? { ...updated, orcaRole: null } : updated;

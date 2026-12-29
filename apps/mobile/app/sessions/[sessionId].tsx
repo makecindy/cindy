@@ -105,6 +105,7 @@ import { CloudHomeUnreachableNotice, isMessageWaitingForCloudHome, useSustained 
 import { PendingCloudHomeNotice } from '@/session/PendingCloudHomeNotice';
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
 import { CHAT_HEADER_BLUR_FADE_INSIDE, ChatIdentityHeader } from '@/session/ChatIdentityHeader';
+import { CompanionThreadPin } from '@/session/CompanionThreadPin';
 import { useHiddenHistoryChase } from '@/session/hiddenHistoryChase';
 import { collectCompanionPluginInvocations, companionPluginSourceMessages } from '@/session/pluginInvocations';
 import { COMPANION_STATUS_AVATAR_SIZE, CompanionWorkingStatus, useCompanionDisplayResource, useCompanionWorkingLabel } from '@/session/CompanionWorkingStatus';
@@ -14307,7 +14308,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             <ChatIdentityHeader routeOwnsBackdrop nativeHeader={horizontalSystemHeader} sidebarToggle={sidebarToggle}
         testIDPrefix="companion.thread" mark={companionPortrait(32)}
         title={projectDraftSessionTitle(currentSession?.title, t('groupChat.thread.title')) || t('groupChat.thread.title')}
-        subtitle={companionName} identityLabel={[t('groupChat.thread.title'), currentSession?.title].filter(Boolean).join(', ')} onBack={deferredGoBackToHome} />
+        subtitle={companionName} identityLabel={[t('groupChat.thread.title'), currentSession?.title].filter(Boolean).join(', ')} onBack={deferredGoBackToHome}
+        accessory={currentSession?.source === 'bot' && currentSession.status === 'active' && !companionEntry.readOnly && !isSharedTaskPeer(deviceId)
+          ? <CompanionThreadPin deviceId={deviceId} session={currentSession} online={companionOnline} /> : undefined} />
           ) : (
             <CompanionHeader key={`${auth.accountGeneration}:${deviceId}:${companionResource.ref.id}`}
         nativeHeader={horizontalSystemHeader}

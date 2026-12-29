@@ -19,9 +19,10 @@ import { makerChatStore } from '@/lib/makerChatStore';
 import { useWindowShown } from '@/hooks/useWindowVisible';
 import type { ComposerBotMention } from '@/lib/fileTypes';
 import type { BotChatIdentity } from './BotSessionContentHeader';
-import { BotDmThreadIndexPanel } from './BotDmThreadIndexPanel';
+import { BotDmThreadIndexPanel, type BotDmThreadIndexRow } from './BotDmThreadIndexPanel';
 import { BotDmThreadPanel, type BotDmThreadPanelState } from './BotDmThreadViews';
 import { isBotDmThreadUnread, isDmThreadUnavailable, useBotDmThreadList } from './botDmThreads';
+import { useLocalPinnedDmTopics, type BotDmPinnedTopic, type BotDmPinnedTopicsValue } from './pinnedDmTopicSource';
 import { BotDmThreadsProvider, type BotDmThreadsValue } from './botDmThreadsContext';
 import { hydrateDmThreadTabState } from './botGroupSidebarSession';
 import { useBotProfiles, type BotProfile } from './botStore';
@@ -39,6 +40,7 @@ function topicTitle(text: string | undefined): string {
 }
 
 const NO_THREAD_OPEN_ANIMATION = () => {};
+const NO_SESSIONS: BotProfile['sessions'] = [];
 
 export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, children }: {
   enabled: boolean;
@@ -263,11 +265,34 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
     }
   }, [address, clearLink, enabled, historyAvailable, ensure, linked, linkKey, location.key, focusMessageId, openNativeThread, openSessionId, detailTopics, rootSessionId, showExisting, topicProjections, useNativeSidebar]);
 
+  const openListed = useCallback((topic: Pick<BotDmThreadIndexRow, 'sessionId' | 'rootSessionId' | 'rootClientId' | 'title'>) => {
+    setIndexOpen(false);
+    if (useNativeSidebar) {
+      openNativeThread(topic.rootClientId, topic.sessionId, topic.rootSessionId, undefined, topic.title);
+      return;
+    }
+    attempt.current += 1;
+    showExisting(topic.rootSessionId, topic.rootClientId, topic.sessionId);
+  }, [openNativeThread, showExisting, useNativeSidebar]);
+  const pinnedTopics = useLocalPinnedDmTopics({
+    sessions: profile?.sessions ?? NO_SESSIONS,
+    indexed: detailTopics,
+    rootSessionId,
+    enabled: historyAvailable,
+    visible: windowShown,
+  });
+  const openPinned = useCallback((topic: BotDmPinnedTopic) => {
+    supersedeDmThreadOpen();
+    openListed(topic);
+  }, [openListed]);
+  const pinned = useMemo<BotDmPinnedTopicsValue>(() => ({ topics: pinnedTopics, open: openPinned }), [openPinned, pinnedTopics]);
+
   const inlineOpenRootClientId = open?.rootSessionId === rootSessionId ? open.rootClientId : null;
   const value = useMemo<BotDmThreadsValue | null>(() => enabled ? {
     botId: bot.id,
     botName: bot.name,
     toggleIndex: historyAvailable ? toggleIndex : undefined,
+    pinned,
     bot,
     rootSessionId,
     threads,
@@ -282,7 +307,7 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
       if (open?.rootSessionId !== rootSessionId || open.rootClientId !== rootClientId || open.state.kind === 'failed') ensure(rootClientId);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- readVersion re-renders the unread dots
-  } : null, [bot, historyAvailable, toggleIndex, enabled, ensure, inlineOpenRootClientId, nativeOpenRootClientId, open, openNativeThread, rootSessionId, threads, readVersion, useNativeSidebar]);
+  } : null, [bot, historyAvailable, toggleIndex, enabled, ensure, inlineOpenRootClientId, nativeOpenRootClientId, open, openNativeThread, pinned, rootSessionId, threads, readVersion, useNativeSidebar]);
 
   const indexRows = useMemo(() => {
     if (!indexOpen) return [];
@@ -310,15 +335,7 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
             resize={threadResize}
             onRetry={() => setDetailAttempt((attempt) => attempt + 1)}
             onClose={() => setIndexOpen(false)}
-            onOpen={thread => {
-              setIndexOpen(false);
-              if (useNativeSidebar) {
-                openNativeThread(thread.rootClientId, thread.sessionId, thread.rootSessionId, undefined, thread.title);
-              } else {
-                attempt.current += 1;
-                showExisting(thread.rootSessionId, thread.rootClientId, thread.sessionId);
-              }
-            }}
+            onOpen={openListed}
           />
         ) : !useNativeSidebar && enabled && open ? (
           <BotDmThreadPanel

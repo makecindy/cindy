@@ -2,6 +2,7 @@ import { and, count, eq, gt, isNotNull, isNull, lt, or, sql } from 'drizzle-orm'
 import type { AgentKind } from '@cindy/maker-core';
 
 import type { DbClient } from './localDb/client/DbClient.js';
+import { isBotDmThreadSql } from './localDb/botDmThreadAuthorityCore.js';
 import { latestMessageText, latestVisiblePreview } from './localDb/latestMessageText.js';
 import { messages, sessions } from './localDb/schema.js';
 import { createLogger } from './logger.js';
@@ -17,6 +18,7 @@ import {
   shouldGeneratePinnedCardSummary,
   shouldVoidSummaryAfterGenerationAttempt,
   nonCardTurnDisplayPatch,
+  sessionListPreviewPatch,
   shouldForceGenerateOnClear,
   shouldScheduleForceGenerateAfterInFlight,
 } from './sessionTaskSummary.logic.js';
@@ -25,6 +27,7 @@ const log = createLogger('sessionTaskSummary');
 
 const THROTTLE_MS = 20_000;
 const BACKFILL_MAX = 20;
+const taskSummarySession = sql`NOT ${sql.raw(isBotDmThreadSql)}`;
 const SUMMARY_MAX_TOKENS = 120;
 const UTILITY_TIMEOUT_MS = 30_000;
 
@@ -133,10 +136,14 @@ export function createSessionTaskSummaryCore(ports: SessionTaskSummaryPorts): Se
       if (!isScopeCurrent(scope)) return;
       const db = scope.client.drizzle;
       const [row] = await db
-        .select({ summary: sessions.summary })
+        .select({ summary: sessions.summary, topic: sql<number>`${sql.raw(isBotDmThreadSql)}` })
         .from(sessions)
         .where(eq(sessions.id, sessionId))
         .limit(1);
+      if (row?.topic) {
+        publish(scope, sessionId, sessionListPreviewPatch(preview));
+        return;
+      }
       if (row?.summary) {
         if (await stopClearBecauseCard(sessionId)) return;
         if (!isScopeCurrent(scope)) return;
@@ -209,7 +216,7 @@ export function createSessionTaskSummaryCore(ports: SessionTaskSummaryPorts): Se
           clearedAt: sessions.clearedAt,
         })
         .from(sessions)
-        .where(eq(sessions.id, sessionId))
+        .where(and(eq(sessions.id, sessionId), taskSummarySession))
         .limit(1);
       if (!session || !shouldGeneratePinnedCardSummary({
         status: session.status,
@@ -292,6 +299,7 @@ export function createSessionTaskSummaryCore(ports: SessionTaskSummaryPorts): Se
         .where(and(
           eq(sessions.status, 'active'),
           isNotNull(sessions.pinnedAt),
+          taskSummarySession,
           or(
             isNull(sessions.summary),
             and(

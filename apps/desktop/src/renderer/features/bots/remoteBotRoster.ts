@@ -40,6 +40,10 @@ function text(value: unknown): string {
       : '';
 }
 
+export function remoteMessageCount(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
 export function remoteBotTaskIds(links: unknown, rel: string): string[] {
   if (!Array.isArray(links)) return [];
   return [...new Set(links.flatMap((value: unknown) => {

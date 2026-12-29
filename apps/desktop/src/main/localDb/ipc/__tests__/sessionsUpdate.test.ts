@@ -3,6 +3,7 @@ import { notifyGhostSessionEvent } from '../../../cindy-brain/index.js';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { createSessionAutoTitleCore } from '../../../maker-ipc/sessionAutoTitleCore.js';
 import { maybeGenerateSessionTaskSummary, requestSessionRecap, setPinnedSectionCardMode } from '../../../sessionTaskSummary.js';
+import { createSessionTaskSummaryCore } from '../../../sessionTaskSummaryCore.js';
 import { configureUserDataDir } from '../../../userDataPath.js';
 import { configureOwnerContext } from '../../../ownerContext.js';
 import { _setStoreForTests, set as setWorktree } from '../../../worktree/worktreeStore.js';
@@ -299,7 +300,7 @@ function createDb(): void {
   const sqlite = new Database(':memory:');
   sqlite.exec(`
     CREATE TABLE bot_session_links(session_id TEXT, bot_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER);
-    CREATE TABLE bot_profiles(id TEXT, status TEXT, hidden_at INTEGER);
+    CREATE TABLE bot_profiles(id TEXT, status TEXT, hidden_at INTEGER, canonical_session_id TEXT);
     CREATE TABLE plugin_task_requests(id TEXT PRIMARY KEY, plugin_id TEXT, operation TEXT, payload TEXT);
     CREATE TABLE task_tags (
       id TEXT PRIMARY KEY NOT NULL,
@@ -798,6 +799,121 @@ it('archives only still-eligible project members from a complete project preview
   expect(await invoke({}, removal)).toBe('updated');
   expect(h.requestRecycle).toHaveBeenCalledWith('keep-files', expect.any(Array), 'keep');
   expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id=?').get('keep-files')).toEqual({ status: 'archived' });
+});
+
+describe('private topic pins', () => {
+  beforeEach(() => {
+    h.sqlite!.exec(`
+      INSERT INTO bot_profiles(id, status, canonical_session_id) VALUES ('bot', 'active', 'bot-local');
+      INSERT INTO bot_session_links(session_id, bot_id, role) VALUES ('bot-local', 'bot', 'canonical');
+      INSERT INTO messages(id, client_id, session_id, role, content, created_at)
+        VALUES ('root', 'anchor', 'bot-local', 'user', '"原消息"', 10);
+      INSERT INTO sessions(id, source, created_at, updated_at, summary) VALUES ('topic', 'bot', 11, 12, '已有摘要');
+      INSERT INTO bot_session_links(session_id, bot_id, role, route_key)
+        VALUES ('topic', 'bot', 'thread', 'dm-thread:bot-local:anchor');
+    `);
+  });
+
+  it.each(['local', 'device-link'])('uses the owner clock and preserves topic summaries and message order through %s', async route => {
+    const update = route === 'local' ? invokeUpdate : (id: string, patch: Record<string, unknown>) => runDeviceLinkInvokeContext(
+      { controllerDeviceId: 'peer', channel: 'local-db:sessions:patch-meta' },
+      () => invokePatchMeta(id, patch),
+    );
+    const start = Date.now();
+    const result = await update('topic', { pinnedAt: '2099-01-01T00:00:00.000Z' }) as { pinnedAt: string };
+    expect(Date.parse(result.pinnedAt)).toBeGreaterThanOrEqual(start);
+    expect(Date.parse(result.pinnedAt)).toBeLessThanOrEqual(Date.now());
+    expect(result).toMatchObject({ summary: '已有摘要' });
+    expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
+      sessionId: 'topic', patch: { pinnedAt: result.pinnedAt },
+    });
+    h.tapWindowBroadcast.mockClear();
+    await expect(update('topic', { pinnedAt: '2000-01-01T00:00:00.000Z' }))
+      .resolves.toMatchObject({ pinnedAt: result.pinnedAt });
+    expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
+    await expect(update('topic', { pinnedAt: null })).resolves.toMatchObject({ pinnedAt: null, summary: '已有摘要' });
+    expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
+      sessionId: 'topic', patch: { pinnedAt: null },
+    });
+    h.tapWindowBroadcast.mockClear();
+    await update('topic', { pinnedAt: null });
+    await vi.dynamicImportSettled();
+    expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
+    expect(summarizeSession).not.toHaveBeenCalled();
+    expect(h.sqlite!.prepare("SELECT updated_at, summary FROM sessions WHERE id = 'topic'").get())
+      .toEqual({ updated_at: 12, summary: '已有摘要' });
+  });
+
+  it.each([
+    "UPDATE sessions SET status = 'archived' WHERE id = 'topic'",
+    "UPDATE sessions SET status = 'deleted' WHERE id = 'topic'",
+    "UPDATE sessions SET status = 'archived' WHERE id = 'bot-local'",
+    "UPDATE bot_profiles SET status = 'deleting'",
+    "UPDATE bot_session_links SET archived_at = 20 WHERE session_id = 'topic'",
+    "UPDATE sessions SET cleared_at = 10 WHERE id = 'bot-local'",
+    "UPDATE messages SET rewind_at = 11 WHERE id = 'root'",
+  ])('refuses to pin an unavailable topic after %s', async change => {
+    h.sqlite!.exec(change);
+    for (const update of [invokePatchMeta, invokeUpdate]) {
+      await expect(update('topic', { pinnedAt: new Date().toISOString() })).rejects.toThrow('PRECONDITION_FAILED');
+    }
+    expect(h.sqlite!.prepare("SELECT pinned_at FROM sessions WHERE id = 'topic'").get()).toEqual({ pinned_at: null });
+    expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
+  });
+
+  it('leaves all 20 backfill slots for tasks on startup and when switching back to cards', async () => {
+    const sqlite = h.sqlite!;
+    const insert = sqlite.prepare('INSERT INTO sessions(id, source, created_at, updated_at, pinned_at) VALUES (?, ?, 1, 2, 3)');
+    const link = sqlite.prepare("INSERT INTO bot_session_links(session_id, bot_id, role) VALUES (?, 'bot', ?)");
+    for (let index = 0; index < 20; index++) {
+      insert.run(`topic-${index}`, 'bot');
+      link.run(`topic-${index}`, 'thread');
+    }
+    const tasks = Array.from({ length: 20 }, (_, index) => `task-${index}`);
+    for (const id of tasks) insert.run(id, 'desktop');
+    sqlite.exec(`
+      UPDATE sessions SET pinned_at = 3 WHERE id = 'topic';
+      INSERT INTO messages(id, client_id, session_id, role, content, created_at)
+        SELECT id, id, id, 'user', '"检查任务"', 2 FROM sessions WHERE pinned_at IS NOT NULL;
+    `);
+    const requests: string[] = [];
+    const publish = vi.fn();
+    const summaries = createSessionTaskSummaryCore({
+      captureScope: () => ({ client: getDbClient(), isCurrent: () => true, publish }),
+      readAuxiliaryChain: () => ({ source: 'custom', snapshot: 'test' }),
+      requestUtilityText: async (_prompt, request) => {
+        requests.push(request.sessionId);
+        return { ok: true, text: '任务摘要' };
+      },
+      agentSupportsOneShot: () => false,
+      isAgentOneShotRouteDisabled: async () => false,
+      oneShot: async () => { throw new Error('unexpected fallback'); },
+    });
+    const expectFullBackfill = async () => {
+      requests.length = 0;
+      publish.mockClear();
+      summaries.setPinnedSectionCardMode(true);
+      await vi.waitFor(() => expect(publish).toHaveBeenCalledTimes(20));
+      expect([...requests].sort()).toEqual([...tasks].sort());
+    };
+    await expectFullBackfill();
+    await summaries.maybeGenerate('topic', { force: true });
+    expect(requests).toHaveLength(20);
+    summaries.setPinnedSectionCardMode(false);
+    await summaries.maybeGenerate('topic', { force: true });
+    expect(sqlite.prepare("SELECT summary FROM sessions WHERE id = 'topic'").get()).toEqual({ summary: '已有摘要' });
+    for (const id of tasks) await summaries.maybeGenerate(id, { force: true });
+    await expectFullBackfill();
+    summaries.setPinnedSectionCardMode(false);
+    sqlite.exec("UPDATE sessions SET pinned_at = NULL WHERE id LIKE 'topic%'");
+    for (const id of tasks) await summaries.maybeGenerate(id, { force: true });
+    await expectFullBackfill();
+    sqlite.exec("UPDATE sessions SET source = 'bot' WHERE id = 'task-0'");
+    link.run('task-0', 'routine');
+    await summaries.maybeGenerate('task-0', { force: true });
+    expect(requests).toHaveLength(21);
+    expect(requests.at(-1)).toBe('task-0');
+  });
 });
 
 describe('local-db:sessions:update handler wiring', () => {

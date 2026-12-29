@@ -6,7 +6,9 @@ type Read = {
   resolve(value: unknown): void;
   reject(error: unknown): void;
 };
-const queues = new Map<string, Read[]>();
+type ReadQueue = Map<string, Read[]>;
+const MAX_TASKS_PER_READ = 8;
+const queues = new Map<string, ReadQueue>();
 const refreshes = new Map<string, { listeners: Set<() => void>; timer: ReturnType<typeof setInterval> }>();
 
 function permitsSingleRead(error: unknown): boolean {
@@ -22,6 +24,24 @@ function isTask(value: unknown): value is { id: string; title: string } {
   return !!value && typeof value === 'object' && !Array.isArray(value)
     && typeof (value as { id?: unknown }).id === 'string'
     && typeof (value as { title?: unknown }).title === 'string';
+}
+
+function takeChunk(queue: ReadQueue): Read[] {
+  const chunk: Read[] = [];
+  let tasks = 0;
+  for (const [id, reads] of queue) {
+    if (tasks === MAX_TASKS_PER_READ) break;
+    queue.delete(id);
+    const wanted = reads.filter((read) => {
+      const current = read.current();
+      if (!current) read.resolve(null);
+      return current;
+    });
+    if (wanted.length === 0) continue;
+    chunk.push(...wanted);
+    tasks += 1;
+  }
+  return chunk;
 }
 
 async function readChunk(reads: Read[], deviceId: string, invoke: RemoteInvoke): Promise<void> {
@@ -63,17 +83,13 @@ export function readCompanionTask(
   return new Promise((resolve, reject) => {
     let queue = queues.get(scope);
     if (!queue) {
-      queue = [];
+      queue = new Map();
       queues.set(scope, queue);
       const captured = queue;
       void Promise.resolve().then(async () => {
         try {
-          while (captured.length) {
-            const reads = captured.splice(0, 8).filter((read) => {
-              if (read.current()) return true;
-              read.resolve(null);
-              return false;
-            });
+          while (captured.size) {
+            const reads = takeChunk(captured);
             if (reads.length) await readChunk(reads, deviceId, invoke);
           }
         } finally {
@@ -81,7 +97,10 @@ export function readCompanionTask(
         }
       });
     }
-    queue.push({ id, current, resolve, reject });
+    const read = { id, current, resolve, reject };
+    const waiting = queue.get(id);
+    if (waiting) waiting.push(read);
+    else queue.set(id, [read]);
   });
 }
 

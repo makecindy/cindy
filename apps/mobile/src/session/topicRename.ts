@@ -8,7 +8,7 @@ import {
 } from './remoteSessionStore';
 import { retryPatchWhileLatest } from './swipeRowRegistry';
 import type { RemoteSession } from './types';
-import { applyCompanionTaskTitle } from './useRemoteCompanionQuery';
+import { applyCompanionTaskPatch } from './useRemoteCompanionQuery';
 
 const FIELDS = ['title'];
 const confirmedTitles = new Map<string, { title: string; writes: number }>();
@@ -38,7 +38,7 @@ export async function renameTopic(
     ));
     if (!updated || !isMobileAuthOwnerCurrent(owner)) return;
     confirmed.title = updated.title || title;
-    applyCompanionTaskTitle(deviceId, session.id, confirmed.title);
+    applyCompanionTaskPatch(deviceId, session.id, { title: confirmed.title });
     if (!write.isLatest()) return;
     remoteSessionStore.applySessionPatch(deviceId, session.id, { title: confirmed.title });
     if (sessionPendingWrites.consumeMaskedPush(session.id, FIELDS)) remoteSessionStore.requestReseed(deviceId);

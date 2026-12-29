@@ -7,6 +7,7 @@ import {
   createSessionExecutors, createSessionPatcher, createStatusWriteLock, writeSessionPatch,
   setTerminalSessionStatus, cancelValidatedCreation, validateDeleteTarget, validateDiscardWorktreeChanges, validateSnoozeTime,
 } from './sessionRecordsExecutionCore.js';
+import { assertSessionPinAvailable, writeSessionPin, type SessionPinWrite } from './sessionPinCore.js';
 import { PROJECT_ARCHIVE_CHANNEL } from '../../../shared/projectArchive.js';
 import type { ModelGroupSessionBindingView } from '../../../shared/modelGroups.js';
 import { WORKTREE_PROVISIONING_CHANNELS, type WorktreeProvisioningProgress } from '../../../shared/worktreeProvisioning.js';
@@ -1654,6 +1655,7 @@ export async function updateSessionInDb(
       if (!isOwnerScopeCurrent(ownerScope)) throwIpcError('PRECONDITION_FAILED', 'Session owner changed');
       assertNotBusyForArchive();
     }, deleteTarget);
+    let pinWrite: SessionPinWrite | undefined;
     let deletedSideChats: SessionsSetTerminalStatusResult['deletedSideChats'] | undefined;
     await withStatusWriteLock(
       db,
@@ -1683,6 +1685,9 @@ export async function updateSessionInDb(
             }
             await finalizeSharedTaskClosure(dbClient, prepared);
           }
+        } else if (p.pinnedAt !== undefined && Object.keys(p).length === 1) {
+          if (!isOwnerScopeCurrent(ownerScope)) throwIpcError('PRECONDITION_FAILED', 'Session owner changed');
+          pinWrite = await writeSessionPin(drizzleForWrite(dbClient, moveGuard?.preSend), sid, setObj.pinnedAt ?? null, 'update');
         } else {
           await writeSessionPatch(
             drizzleForWrite(dbClient, moveGuard?.preSend), sid, setObj, p.status,
@@ -1724,7 +1729,19 @@ export async function updateSessionInDb(
     const row = await selectSessionWithCount(db, sid);
     moveGuard?.assertCurrent();
     if (!row) throwIpcError('NOT_FOUND', 'Session 不存在');
-    if (p.pinnedAt !== undefined && row.pinnedAt == null) {
+    if (pinWrite === 'unchanged') {
+      assertSessionPinAvailable(row, setObj.pinnedAt != null);
+      return sessionToCamel(row);
+    }
+    if (pinWrite === 'topic') {
+      const topic = sessionToCamel(row);
+      if (isOwnerScopeCurrent(ownerScope)) {
+        moveGuard?.preSend?.();
+        broadcastSessionPatched(sid, { pinnedAt: topic.pinnedAt }, ownerScope);
+      }
+      return topic;
+    }
+    if (!pinWrite && p.pinnedAt !== undefined && row.pinnedAt == null) {
       await db.update(sessions).set({ summary: null }).where(eq(sessions.id, sid));
       row.summary = null;
     }

@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useDisclosurePrepare } from './listDisclosureTransition';
 import { RowActionContextMenu, type RowActionContextMenuProps } from './RowActionContextMenu';
 
-export interface CompanionPinContextMenuProps extends Omit<RowActionContextMenuProps, 'action'> {
+export interface CompanionPinContextMenuProps extends Omit<RowActionContextMenuProps, 'actions'> {
   pinned: boolean;
   enabled: boolean;
   onTogglePin?(): void;
@@ -22,7 +22,7 @@ export function CompanionPinContextMenu({
     <RowActionContextMenu
       {...props}
       onBeforeOpen={onBeforeOpen}
-      action={enabled && onTogglePin ? {
+      actions={enabled && onTogglePin ? [{
         id: pinned ? 'unpin' : 'pin',
         label: t(pinned ? 'devices.companions.unpin' : 'devices.companions.pin'),
         image: pinned ? 'pin.slash' : 'pin',
@@ -32,7 +32,7 @@ export function CompanionPinContextMenu({
           prepareDisclosure();
           onTogglePin();
         },
-      } : null}
+      }] : []}
     />
   );
 }
