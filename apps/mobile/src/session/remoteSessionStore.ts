@@ -6522,9 +6522,12 @@ export const remoteSessionStore = {
         if (!localRow || sessionPatchAffectsListMembership(patch)) {
           bumpDeviceSessionListMembershipEpoch(deviceId);
         }
-        const expandedPatch = Object.prototype.hasOwnProperty.call(patch, 'agentSwitchIntent')
+        const withAgentSwitch = Object.prototype.hasOwnProperty.call(patch, 'agentSwitchIntent')
           ? { ...patch, ...sessionAgentSwitchIntentPatch(patch.agentSwitchIntent) }
           : patch;
+        const expandedPatch = typeof withAgentSwitch.title === 'string' && withAgentSwitch.titleSource === undefined
+          ? { ...withAgentSwitch, titleSource: localRow?.titleSource === 'auto' ? 'auto' : 'user' }
+          : withAgentSwitch;
         const filtered = sessionPendingWrites.filterPatch(
           sessionId,
           expandedPatch,

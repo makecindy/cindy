@@ -100,7 +100,14 @@ export function applyCompanionTaskTitle(deviceId: string, taskId: string, title:
     return keyDevice === deviceId && channel === TASK_CHANNEL && keyArgs === argsKey;
   };
   for (const [key, value] of swrQueryMemory) {
-    if (readsTask(key)) swrQueryMemory.set(key, { ...(value as object), title });
+    if (readsTask(key)) {
+      const existing = value as { titleSource?: string | null };
+      swrQueryMemory.set(key, {
+        ...(value as object),
+        title,
+        titleSource: existing?.titleSource === 'auto' ? 'auto' : 'user',
+      });
+    }
   }
   for (const [key, entry] of pending) {
     if (readsTask(key)) entry.invalidated = true;
@@ -298,8 +305,18 @@ export function useRemoteCompanionQuery<T>(
     if (channel !== TASK_CHANNEL || options.enabled === false) return;
     return subscribeTaskTitle((source, taskId, title) => {
       if (source !== deviceId || taskId !== JSON.parse(argsKey)[0]) return;
-      setState((current) => current.identity === identity && current.value !== null
-        ? { ...current, value: { ...current.value, title } } : current);
+      setState((current) => {
+        if (current.identity !== identity || current.value === null) return current;
+        const existing = current.value as { titleSource?: string | null };
+        return {
+          ...current,
+          value: {
+            ...current.value,
+            title,
+            titleSource: existing.titleSource === 'auto' ? 'auto' : 'user',
+          },
+        };
+      });
     });
   }, [argsKey, channel, deviceId, identity, options.enabled]);
 

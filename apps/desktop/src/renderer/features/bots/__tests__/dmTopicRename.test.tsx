@@ -604,4 +604,55 @@ describe('the topic list', () => {
     fireEvent.click(screen.getByText('Open from message'));
     expect(h.openTab).toHaveBeenCalledWith(expect.objectContaining({ title: '**Compare** the three hotels near the st' }));
   });
+
+  it('keeps New Maker on the list and reopened tab after a manual rename while still treating an unrenamed default draft as unnamed', async () => {
+    h.rootMessage = '请帮我整理周末计划';
+    const renamedRow = { ...topic('a', '请帮我整理周末计划', 1000) };
+    const unnamedDraft = { ...topic('d', 'New Maker', 500), titleSource: 'default' as const };
+    h.profiles = [{ id: 'bot', sessions: [renamedRow, unnamedDraft] }];
+    h.getProfile.mockResolvedValue({ id: 'bot', sessions: [renamedRow, unnamedDraft] });
+    h.update.mockImplementation(async (id: string, patch: object) => ({ id, titleSource: 'user', ...patch }));
+    const view = render(list());
+    fireEvent.click(screen.getByText('Topics'));
+    await screen.findByText('请帮我整理周末计划');
+    expect(rowTitles()).toEqual(['请帮我整理周末计划', 'bots.groupChat.server.topic']);
+
+    fireEvent.change(await openRename('请帮我整理周末计划'), { target: { value: 'New Maker' } });
+    fireEvent.click(screen.getByRole('button', { name: 'bots.save' }));
+    await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull());
+    expect(rowTitles()).toEqual(['New Maker', 'bots.groupChat.server.topic']);
+
+    fireEvent.click(screen.getByText('New Maker'));
+    expect(h.openTab).toHaveBeenLastCalledWith(expect.objectContaining({ threadSessionId: 'a', title: 'New Maker' }));
+    view.unmount();
+
+    setDataOwnerGeneration(`cold-${++owner}`);
+    const persistedRenamed = { ...renamedRow, title: 'New Maker', titleSource: 'user' as const };
+    h.profiles = [{ id: 'bot', sessions: [persistedRenamed] }];
+    h.getProfile.mockResolvedValue({ id: 'bot', sessions: [persistedRenamed] });
+    h.get.mockImplementation(async (id: string) => (
+      id === 'a'
+        ? { id, title: 'New Maker', titleSource: 'user' }
+        : { id, title: 'New Maker', titleSource: 'default' }
+    ));
+
+    const reopenedList = render(list());
+    fireEvent.click(screen.getByText('Topics'));
+    fireEvent.click(await screen.findByText('New Maker'));
+    expect(h.openTab).toHaveBeenLastCalledWith(expect.objectContaining({ threadSessionId: 'a', title: 'New Maker' }));
+    fireEvent.click(screen.getByText('Open from message'));
+    expect(h.openTab).toHaveBeenLastCalledWith(expect.objectContaining({ threadSessionId: 'a', title: 'New Maker' }));
+    reopenedList.unmount();
+
+    const reopenedTabState: DmThreadTabState = { ...localTab, threadSessionId: 'a', title: 'New Maker' };
+    const pill = render(<><Pill state={reopenedTabState} /><DmThreadTabBody state={{ ...reopenedTabState, title: '请帮我整理周末计划' }} ctx={tabCtx(h.patchState)} active={false} /></>);
+    await waitFor(() => expect(h.patchState).toHaveBeenCalledWith({ title: 'New Maker' }));
+    expect(pillTitle()).toBe('New Maker');
+    pill.unmount();
+
+    const unnamedPill = render(<Pill state={{ ...localTab, threadSessionId: 'd', title: undefined }} />);
+    await settle();
+    expect(pillTitle()).toBe('bots.groupChat.server.topic');
+    unnamedPill.unmount();
+  });
 });

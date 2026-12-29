@@ -29,7 +29,7 @@ import {
   useRemoteBotDmThreadProfile,
   useRemoteBotDmTopicIndex,
 } from './remoteBotDmThreads';
-import { followDmTopicRead, getConfirmedDmTopicTitle, newTopicTitle, topicTabTitle } from './dmTopicTitle';
+import { followDmTopicRead, getConfirmedDmTopicTitle, newTopicTitle, storedTopicTitle, topicTabTitle } from './dmTopicTitle';
 import { useThreadPanelResize } from './useThreadPanelResize';
 
 const BotDmThreadPanel = lazy(() => import('./BotDmThreadViews').then((module) => ({ default: module.BotDmThreadPanel })));
@@ -145,15 +145,18 @@ export function RemoteBotDmThreadHost({
       const existingProjection = projectionsRef.current.find((session) =>
         session.threadRoot?.rootSessionId === rootSessionId && session.threadRoot.rootClientId === rootClientId);
       const knownSessionId = topic?.sessionId ?? threadsRef.current.get(rootClientId)?.sessionId ?? existingProjection?.id ?? null;
+      const remoteSession = remoteProjectsStore.getDeviceSessions(deviceId).find((session) => session.id === knownSessionId);
       await settleUserSidebarOpen(openDmThreadTab({
         botId: bot.id,
         sidebarSessionId: rootSessionId,
         rootSessionId,
         rootClientId,
         threadSessionId: knownSessionId,
-        title: topicTabTitle(getConfirmedDmTopicTitle(knownSessionId, deviceId) ?? topic?.title
-          ?? remoteProjectsStore.getDeviceSessions(deviceId).find((session) => session.id === knownSessionId)?.title)
-          ?? newTopicTitle(root?.content),
+        title: topicTabTitle(
+          getConfirmedDmTopicTitle(knownSessionId, deviceId)
+            ?? topic?.title
+            ?? storedTopicTitle(remoteSession),
+        ) ?? newTopicTitle(root?.content),
         deviceId,
         ...(deviceName ? { deviceName } : {}),
         botName: bot.name,
@@ -201,7 +204,7 @@ export function RemoteBotDmThreadHost({
         setOpen({ rootClientId, state: { kind: 'failed', message: t('bots.dmThread.openFailed') } });
         return;
       }
-      if (resolved.session.id === knownSessionId) keepReadTitle?.(resolved.session.title);
+      if (resolved.session.id === knownSessionId) keepReadTitle?.(resolved.session);
       setOpen({ rootClientId, state: { kind: 'ready', sessionId: resolved.session.id } });
       reload();
     })();
@@ -250,10 +253,10 @@ export function RemoteBotDmThreadHost({
       }
       if (useNativeSidebar) {
         openNativeThread(topic.rootClientId, topic);
-        keepReadTitle(session.title);
+        keepReadTitle(session);
       } else {
         commitRemoteBotDmThreadSession(deviceId, deviceName, session);
-        keepReadTitle(session.title);
+        keepReadTitle(session);
         attempt.current += 1;
         setOpen({ rootClientId: topic.rootClientId, state: { kind: 'ready', sessionId: session.id } });
       }

@@ -48,15 +48,35 @@ export function formatTaskTopicTitle(topic: string, channel: string, detail?: { 
   return [source, subject, context].filter(Boolean).join(' · ');
 }
 
+export type SessionTitleSource = 'default' | 'auto' | 'user';
+
 export function isDefaultDraftSessionTitle(title: string | null | undefined): boolean {
   return title === DEFAULT_DRAFT_SESSION_TITLE;
+}
+
+export function isUnnamedDraftSessionTitle(
+  title: string | null | undefined,
+  titleSource?: SessionTitleSource | null,
+): boolean {
+  if (!title) return true;
+  return isDefaultDraftSessionTitle(title) && titleSource !== 'user' && titleSource !== 'auto';
+}
+
+export function resolveNamedTopicTitle(
+  title: string | null | undefined,
+  titleSource?: SessionTitleSource | null,
+): string | undefined {
+  return title && !isUnnamedDraftSessionTitle(title, titleSource) ? title : undefined;
 }
 
 export function projectDraftSessionTitle(
   title: string | null | undefined,
   unnamedLabel: string | null | undefined,
+  titleSource?: SessionTitleSource | null,
 ): string {
-  if (isDefaultDraftSessionTitle(title) && unnamedLabel) return unnamedLabel;
+  if (isDefaultDraftSessionTitle(title) && isUnnamedDraftSessionTitle(title, titleSource) && unnamedLabel) {
+    return unnamedLabel;
+  }
   return title ?? '';
 }
 

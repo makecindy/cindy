@@ -34,6 +34,7 @@ export interface RemoteSession {
   id: string;
   userId: string;
   title: string;
+  titleSource?: import('@cindy/maker-shared/session-title').SessionTitleSource | null;
   workingDir: string | null;
   worktreePath?: string | null;
   workspaceKind: 'project' | 'dialogue';

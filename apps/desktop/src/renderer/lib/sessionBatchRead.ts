@@ -41,6 +41,11 @@ export function isSessionListRow(
     typeof session.id === 'string' &&
     session.id.length > 0 &&
     typeof session.title === 'string' &&
+    (session.titleSource === undefined ||
+      session.titleSource === null ||
+      session.titleSource === 'default' ||
+      session.titleSource === 'auto' ||
+      session.titleSource === 'user') &&
     isNullableString(session.workingDir) &&
     typeof session.model === 'string' &&
     session.status === expectedStatus &&

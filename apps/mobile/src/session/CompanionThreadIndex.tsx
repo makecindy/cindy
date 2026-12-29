@@ -60,7 +60,15 @@ function TopicRow({ deviceId, thread, online, onSelect }: {
   return <TopicRenameMenu deviceId={deviceId} session={session} writable={online && available} testID={`companion.topic.menu.${thread.id}`}>
     {({ title: topicTitle, onLongPress }) => {
       const title = topicTitle || t('groupChat.thread.title');
-      const select = () => { if (available) onSelect({ ...session, title: topicTitle ?? session.title }); };
+      const select = () => {
+        if (available) {
+          onSelect({
+            ...session,
+            title: topicTitle ?? session.title,
+            ...(topicTitle ? { titleSource: session.titleSource === 'auto' ? 'auto' : 'user' } : {}),
+          });
+        }
+      };
       if (hasTopicState(thread)) {
         const unread = topicUnread(thread);
         const messageAt = topicMessageAt(thread);

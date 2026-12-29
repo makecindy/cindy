@@ -6,6 +6,7 @@ import {
   isDefaultDraftSessionTitle,
   normalizeAutoTitle,
   projectDraftSessionTitle,
+  resolveNamedTopicTitle,
 } from '../sessionTitle.js';
 
 describe('normalizeAutoTitle', () => {
@@ -78,6 +79,17 @@ describe('projectDraftSessionTitle', () => {
   it('幂等:对投影结果再投影一次不变', () => {
     const once = projectDraftSessionTitle(DEFAULT_DRAFT_SESSION_TITLE, '未命名任务');
     expect(projectDraftSessionTitle(once, '未命名任务')).toBe(once);
+  });
+
+  it('区分初始默认占位与用户手动命名为 New Maker', () => {
+    expect(projectDraftSessionTitle(DEFAULT_DRAFT_SESSION_TITLE, '话题', 'default')).toBe('话题');
+    expect(projectDraftSessionTitle(DEFAULT_DRAFT_SESSION_TITLE, '话题', null)).toBe('话题');
+    expect(projectDraftSessionTitle(DEFAULT_DRAFT_SESSION_TITLE, '话题', 'user')).toBe('New Maker');
+    expect(projectDraftSessionTitle(DEFAULT_DRAFT_SESSION_TITLE, '话题', 'auto')).toBe('New Maker');
+    expect(resolveNamedTopicTitle(DEFAULT_DRAFT_SESSION_TITLE, 'default')).toBeUndefined();
+    expect(resolveNamedTopicTitle(DEFAULT_DRAFT_SESSION_TITLE, undefined)).toBeUndefined();
+    expect(resolveNamedTopicTitle(DEFAULT_DRAFT_SESSION_TITLE, 'user')).toBe('New Maker');
+    expect(resolveNamedTopicTitle(DEFAULT_DRAFT_SESSION_TITLE, 'auto')).toBe('New Maker');
   });
 });
 

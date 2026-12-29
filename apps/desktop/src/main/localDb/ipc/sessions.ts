@@ -926,7 +926,7 @@ export async function getOverwritableAutoTitle(
 ): Promise<OverwritableAutoTitleTarget | null> {
   const db = getDbClient().drizzle;
   const row = await selectSessionWithCount(db, id);
-  if (!row) return null;
+  if (!row || row.titleSource === 'user') return null;
   const agentKind =
     row.agentKind === 'acp' ? null
       : row.agentKind === 'codex' || row.agentKind === 'pi' ? row.agentKind : 'claude-code';
