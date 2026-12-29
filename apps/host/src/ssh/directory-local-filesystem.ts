@@ -145,7 +145,8 @@ function linuxDirectoriesAreLocal(directories: readonly LocalDirectoryIdentity[]
     const closest = coveringMounts.reduce((length, { mount }) => Math.max(length, mount.length), 0);
     const candidates = coveringMounts.filter(({ mount }) => mount.length === closest);
     const chosen = candidates[0];
-    if (candidates.length !== 1 || !chosen || chosen.root !== '/' || chosen.device !== linuxDeviceKey(directory.dev)) return false;
+    if (candidates.length !== 1 || !chosen) return false;
+    if (chosen.type !== 'btrfs' && (chosen.root !== '/' || chosen.device !== linuxDeviceKey(directory.dev))) return false;
     const magic = LINUX_LOCAL_FILESYSTEMS.get(chosen.type);
     return magic !== undefined && fs.statfsSync(directory.path, { bigint: true }).type === magic;
   });

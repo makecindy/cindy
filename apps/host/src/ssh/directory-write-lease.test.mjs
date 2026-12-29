@@ -274,6 +274,98 @@ test('SSH directory: Linux mount evidence distinguishes filesystem names and sub
   assert.equal(directoryChainsAreLocal(directories, 'linux'), false);
 });
 
+test('SSH directory: Linux btrfs accepts subvolume mounts and anonymous device numbers when statfs confirms btrfs', async t => {
+  let mountinfo = '';
+  let magic = 0x9123683en;
+  t.mock.method(fs, 'readFileSync', (file) => {
+    assert.equal(file, '/proc/self/mountinfo');
+    return mountinfo;
+  });
+  t.mock.method(fs, 'statfsSync', () => ({ type: magic }));
+
+  const btrfsChain = [[
+    { path: '/home/user/.ssh', dev: 40n, ino: 258n },
+    { path: '/home/user', dev: 40n, ino: 257n },
+    { path: '/home', dev: 40n, ino: 256n },
+    { path: '/', dev: 38n, ino: 256n },
+  ]];
+
+  mountinfo = [
+    '1 0 0:32 /root / rw,relatime shared:1 - btrfs /dev/nvme0n1p3 rw,subvol=/root',
+    '2 1 0:33 /home /home rw,relatime shared:2 - btrfs /dev/nvme0n1p3 rw,subvol=/home',
+    '',
+  ].join('\n');
+  assert.equal(directoryChainsAreLocal(btrfsChain, 'linux'), true);
+
+  magic = 0xef53n;
+  assert.equal(directoryChainsAreLocal(btrfsChain, 'linux'), false);
+
+  magic = 0x6969n;
+  assert.equal(directoryChainsAreLocal(btrfsChain, 'linux'), false);
+
+  magic = 0x9123683en;
+  mountinfo = '1 0 0:32 / / rw,relatime shared:1 - btrfs /dev/nvme0n1p3 rw\n';
+  assert.equal(directoryChainsAreLocal(btrfsChain, 'linux'), true);
+
+  magic = 0xef53n;
+  assert.equal(directoryChainsAreLocal(btrfsChain, 'linux'), false);
+
+  magic = 0x9123683en;
+  mountinfo = [
+    '1 0 0:32 /root / rw,relatime shared:1 - btrfs /dev/nvme0n1p3 rw,subvol=/root',
+    '2 1 0:33 /home /home rw,relatime shared:2 - btrfs /dev/nvme0n1p3 rw,subvol=/home',
+    '3 2 0:34 /alt-home /home rw,relatime shared:3 - btrfs /dev/nvme0n1p3 rw,subvol=/alt-home',
+    '',
+  ].join('\n');
+  assert.equal(directoryChainsAreLocal(btrfsChain, 'linux'), false);
+
+  const ext4Chain = [[{ path: '/home/user', dev: 2049n, ino: 12n }, { path: '/home', dev: 2049n, ino: 6n }, { path: '/', dev: 2049n, ino: 2n }]];
+  magic = 0xef53n;
+  mountinfo = '1 0 8:1 / / rw - ext4 /dev/nvme0n1p3 rw\n';
+  assert.equal(directoryChainsAreLocal(ext4Chain, 'linux'), true);
+
+  mountinfo = '1 0 8:2 / / rw - ext4 /dev/nvme0n1p3 rw\n';
+  assert.equal(directoryChainsAreLocal(ext4Chain, 'linux'), false);
+
+  mountinfo = [
+    '1 0 8:1 / / rw - ext4 /dev/nvme0n1p3 rw',
+    '2 1 8:1 /sub/home /home rw - ext4 /dev/nvme0n1p3 rw',
+    '',
+  ].join('\n');
+  assert.equal(directoryChainsAreLocal(ext4Chain, 'linux'), false);
+
+  const f = fixture(t);
+  const physical = new Map([
+    [path.dirname(f.files.userConfig), '/home/user/.ssh'],
+    [f.profileDir, '/home/user/.config/Cindy'],
+    [f.stateDir, '/home/user/.cindy/.locks'],
+  ]);
+  const inodes = new Map([
+    ['/', 256n],
+    ['/home', 256n],
+    ['/home/user', 257n],
+    ['/home/user/.ssh', 258n],
+    ['/home/user/.config', 259n],
+    ['/home/user/.config/Cindy', 260n],
+    ['/home/user/.cindy', 261n],
+    ['/home/user/.cindy/.locks', 262n],
+  ]);
+  t.mock.method(fs, 'realpathSync', file => physical.get(file) ?? file);
+  t.mock.method(fs, 'statSync', file => ({
+    dev: file === '/' ? 38n : 40n,
+    ino: inodes.get(file),
+    isDirectory: () => true,
+  }));
+  magic = 0x9123683en;
+  mountinfo = [
+    '1 0 0:32 /root / rw,relatime shared:1 - btrfs /dev/nvme0n1p3 rw,subvol=/root',
+    '2 1 0:33 /home /home rw,relatime shared:2 - btrfs /dev/nvme0n1p3 rw,subvol=/home',
+    '',
+  ].join('\n');
+  const location = await checkSshDirectoryLocation(f.options, 'linux');
+  location.assertCurrent();
+});
+
 test('SSH directory: one asynchronous Windows volume query per operation and none during rechecks', async t => {
   const root = { path: 'C:\\', dev: 0xfedcba98n, ino: 2n };
   const state = { path: 'C:\\state', dev: root.dev, ino: 3n };
