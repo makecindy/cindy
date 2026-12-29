@@ -5645,7 +5645,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           runMember: (invoke, model, route, signal, onUsage) =>
             runRemoteHostedUtilityText(invoke, { ...request, ...route, model: model.id, agentKind: model.agentKind }, signal, onUsage),
         });
-
         return { accepted: true };
       }
       case 'images': {
