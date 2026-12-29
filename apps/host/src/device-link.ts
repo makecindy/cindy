@@ -373,6 +373,7 @@ import { assertCreateRemoteTargetSupported } from './agent/remoteTargetCore.js';
 type ServiceResult = { status: number; body: any };
 const TRANSPORT_STATEMENT_WAIT_MS = 2_000;
 export interface HostDeviceLinkPorts {
+  unattended?: boolean;
   sharePeerPush?: () => SharePeerPushSource | null | undefined;
   providerDirectory?: {
     services: ProviderDirectoryServices;
@@ -548,6 +549,9 @@ const REMOTE_EDITABLE_META = new Set(['status', 'title', 'pinnedAt', 'snoozedUnt
 
 export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const log = createLogger('host-device-link');
+  const rejoinCommand = deps.unattended ? 'cindy-host unattended remote rejoin' : 'cindy-host remote rejoin';
+  const serviceLoginHint = 'Disable the boot service before signing in again. Run cindy-host help unattended for instructions.';
+  const loginHint = deps.unattended ? serviceLoginHint : 'Sign in with cindy-host login to register an independent Host device.';
   const policy = deps.availabilityPolicy ?? createAvailabilityPolicy(deps.disableShareAvailability);
   const desktopOwnsSettings = deps.settingsAuthority === 'desktop';
   const settingsStore = createDeviceLinkSettingsStore({ getUserDataDir: () => deps.profileDir, ...policy, preserveUnreadable: desktopOwnsSettings,
@@ -2701,14 +2705,40 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     readSessionMeta: readSessionMetaForActivity,
     hasPendingQueuedWork: deps.hasPendingQueuedWork,
   });
-  const attachActivityToRows = (rows: unknown[]) => {
+  const attachActivityToRows = (rows: unknown[], includeMissingPublishable = false) => {
     const activityMap = activityTracker.getSessionActivityMap();
-    return rows.map((row) => {
+    const publishableMap = includeMissingPublishable ? activityTracker.getPublishableActivityMap() : null;
+    const seenIds = new Set<string>();
+    const enriched = rows.map((row) => {
       if (!row || typeof row !== 'object' || Array.isArray(row)) return row;
       const item = row as Record<string, unknown>;
       if (typeof item.sessionId !== 'string') return row;
-      if (typeof item.activityPhase === 'string' && typeof item.activityAttention === 'boolean') return row;
-      const activity = activityMap.get(item.sessionId);
+      seenIds.add(item.sessionId);
+      const held = publishableMap?.get(item.sessionId);
+      if (typeof item.activityPhase === 'string' && typeof item.activityAttention === 'boolean') {
+        if (held?.phase === 'running'
+          && item.activityPhase !== 'running'
+          && item.activityPhase !== 'needs-interaction'
+          && item.activityAttention !== true) {
+          const { activityCompletionToken: _completionToken, ...existing } = item;
+          return {
+            ...existing,
+            activityPhase: 'running',
+            activityAttention: false,
+            ...(typeof held.currentActionSummary === 'string' && held.currentActionSummary.trim()
+              ? { activityCurrentActionSummary: held.currentActionSummary.trim() } : {}),
+          };
+        }
+        return row;
+      }
+      const baseActivity = activityMap.get(item.sessionId);
+      const useHeldRunning = Boolean(
+        held?.phase === 'running'
+        && baseActivity?.phase !== 'running'
+        && baseActivity?.phase !== 'needs-interaction'
+        && baseActivity?.attention !== true,
+      );
+      const activity = useHeldRunning ? held : baseActivity;
       return {
         ...item,
         activityPhase: activity?.phase ?? 'idle',
@@ -2719,6 +2749,26 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           ? { activityCurrentActionSummary: activity.currentActionSummary.trim() } : {}),
       };
     });
+    if (publishableMap) {
+      for (const [sessionId, activity] of publishableMap) {
+        if (!sessionId || seenIds.has(sessionId)) continue;
+        seenIds.add(sessionId);
+        enriched.push({
+          sessionId,
+          ...(typeof activity.agentKind === 'string' && activity.agentKind ? { agentKind: activity.agentKind } : {}),
+          workDir: '',
+          capabilities: undefined,
+          isTurnRunning: false,
+          activityPhase: activity.phase,
+          activityAttention: activity.attention,
+          ...(activity.completionToken ? { activityCompletionToken: activity.completionToken } : {}),
+          ...(activity.lastActivityAtMs !== undefined ? { activityLastActivityAtMs: activity.lastActivityAtMs } : {}),
+          ...(typeof activity.currentActionSummary === 'string' && activity.currentActionSummary.trim()
+            ? { activityCurrentActionSummary: activity.currentActionSummary.trim() } : {}),
+        });
+      }
+    }
+    return enriched;
   };
   registry.register('maker:list-active', async ([options]) => {
     const raw = await call('/api/runtime/sessions', { options });
@@ -2728,7 +2778,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       const caller = readDeviceLinkModelSelectionOrigin() === 'owner' ? getDeviceLinkInvokeContext()?.controllerDeviceId : undefined;
       const sessions = await attachRemoteWorkerModelIdentities(snapshot.sessions, options, caller);
       assertCurrent();
-      return { ...snapshot, sessions: attachActivityToRows(sessions) };
+      return { ...snapshot, sessions: attachActivityToRows(sessions, snapshot.format === 'active-sessions-v2') };
     }
     return raw;
   });
@@ -2989,6 +3039,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     assertSameAccountHistoryAccess();
     return historyQuery.query(request);
   });
+  if (deps.dispatchHistoryQuery) for (const channel of ['maker:rewind:preview', 'maker:rewind:commit']) {
+    registry.register(channel, args => {
+      assertSameAccountHistoryAccess();
+      return historyQuery.query(args);
+    });
+  }
   const reviewTransport = registerDeviceGitReview({
     registry, transport: historyQuery.transport, deps, dispatch, access, controllerAllowed,
     readDeviceLinkSettings: settings.readDeviceLinkSettings,
@@ -4372,6 +4428,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       await host.abortReshare(controller => isProviderSharePeer(controller) && match(controller), reshareKey);
     },
     getSessionActivityMap: () => (current() ? activityTracker.getSessionActivityMap() : new Map()),
+    getPublishableActivityMap: () => (current() ? activityTracker.getPublishableActivityMap() : new Map()),
     getSessionActivitySnapshot: (sessionId: string) => {
       if (!current()) return null;
       const snapshot = activityTracker.getSessionActivitySnapshots().find(item => item.sessionId === sessionId);
@@ -4454,7 +4511,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         ? (deps.canRegister() ? (daemonEdgeStatus?.issue ?? null) : 'host-login-required')
         : (deps.canRegister() ? issue : 'host-login-required'),
       ...(deps.canRegister() && (delegatedToDaemon ? daemonEdgeStatus?.issue : issue) === 'device-removed' && deps.officialDeviceLinkFetch
-        ? { hint: 'This Host was removed from the account. Run cindy-host remote rejoin to bring it back.' } : {}),
+        ? { hint: `This Host was removed from the account. Run ${rejoinCommand} to bring it back.` } : {}),
       controllers: dispatch.getActiveControllers(),
       ...(agentNet ? { agentNet: { enabled: settings.readDeviceLinkSettings().agentNetEnabled === true, active: agentNet.active(),
         ...(agentNet.active() && compatibilityIssue ? { compatibilityIssue } : {}) } } : {}) }),
@@ -4605,7 +4662,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       deps.maintenance?.assertAccepting();
       refuseHostSettingWrite();
       if (enabled) refuseControlWhileHeld();
-      if (enabled && !deps.canRegister()) throw new Error('Sign in with cindy-host login to register an independent Host device.');
+      if (enabled && !deps.canRegister()) throw new Error(loginHint);
       const confirmation = await settlePublishedMemberPolicy(
         settings.updateDeviceLinkSetting('remoteControlEnabled', () => {
           assertCurrent();
@@ -4638,7 +4695,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         assertCurrent();
         deps.maintenance?.assertAccepting();
         refuseControlWhileHeld();
-        if (!deps.canRegister()) throw new Error('Sign in with cindy-host login to register an independent Host device.');
+        if (!deps.canRegister()) throw new Error(loginHint);
         const officialFetch = deps.officialDeviceLinkFetch;
         if (!officialFetch) throw new Error('This Host has no official Device Link service to rejoin.');
         const { agentNet: agentNetOutcome } = await rejoinRemovedDevice({
@@ -4651,16 +4708,17 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           warn: (message, error) => log.warn(`${message}: ${error instanceof Error ? error.message : String(error)}`),
         });
         const hint = agentNetOutcome === 'requires-approval'
-          ? 'Rejoined on Device Link. Agent-Net needs approval. Remove this Host from My Devices on another signed-in device, then run cindy-host remote rejoin again.'
+          ? `Rejoined on Device Link. Agent-Net needs approval. Remove this Host from My Devices on another signed-in device, then run ${rejoinCommand} again.`
           : agentNetOutcome === 'failed'
-            ? 'Rejoined on Device Link. Agent-Net could not be restored yet; run cindy-host remote rejoin again later.'
+            ? `Rejoined on Device Link. Agent-Net could not be restored yet; run ${rejoinCommand} again later.`
             : undefined;
         return { ...this.state(), rejoin: { result: 'rejoined' as const, agentNet: agentNetOutcome, ...(hint ? { hint } : {}) } };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         if (message === 'DEVICE_REJOIN_UNSUPPORTED') {
           return { ...this.state(), rejoin: { result: 'unsupported' as const,
-            hint: 'The Cindy service does not support rejoining yet. Sign in again with cindy-host login.' } };
+            hint: 'The Cindy service does not support rejoining yet. ' +
+              (deps.unattended ? serviceLoginHint : 'Sign in again with cindy-host login.') } };
         }
         log.warn(`rejoin failed: ${message}`);
         return { ...this.state(), rejoin: { result: 'failed' as const, hint: `Could not rejoin: ${message}` } };

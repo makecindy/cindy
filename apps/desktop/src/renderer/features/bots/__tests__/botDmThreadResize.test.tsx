@@ -709,3 +709,18 @@ it.each([true, false])('retargets replies without creating a new thread (native 
   }
   expect(h.ensure).not.toHaveBeenCalled();
 });
+
+it('keeps an inline topic the user opened while an older topic link was still loading', async () => {
+  const detail = Promise.withResolvers<unknown>();
+  h.getProfile.mockReturnValue(detail.promise);
+  h.params.set('thread', 'history');
+  const view = render(<BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' }} rootSessionId="chat" mentions={[]}>
+    <OpenThreadButton rootClientId="c1" />
+  </BotDmThreadHost>);
+  fireEvent.click(screen.getByRole('button', { name: 'open topic' }));
+  const shown = () => view.container.querySelector('[data-thread-session]')?.getAttribute('data-thread-session');
+  await waitFor(() => expect(shown()).toBe('thread-1'));
+  await act(async () => detail.resolve({ id: 'bot', sessions: [{ id: 'history', role: 'thread', status: 'active',
+    threadRoot: { rootSessionId: 'previous', rootClientId: 'old' } }] }));
+  expect(shown()).toBe('thread-1');
+});

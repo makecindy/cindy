@@ -171,3 +171,28 @@ it.each([
   expect(read).toHaveBeenCalledOnce();
   service.dispose();
 });
+
+it('keeps an unread mention ahead of a newer individually read mention on the island', () => {
+  const unread = message('unread', { mentions: ['me'] });
+  const read = message('read', { seq: '9007199254740994', mentions: ['me'] });
+  const snapshot = { room: { name: 'Team' }, messages: [read, unread], mentionReadIds: [read.id], reads: [] };
+  expect(selectChatAttentionMessage(snapshot, 'me')).toBe(unread);
+  expect(selectChatAttentionMessage({ ...snapshot, messages: [read] }, 'me')).toBe(read);
+});
+
+it('drops an individually read mention in an unfollowed thread from the island', () => {
+  const reply = message('reply', { threadRootId: 'topic', mentions: ['me'] });
+  const snapshot = { room: { name: 'Team' }, messages: [reply], mentionReadIds: [reply.id], reads: [] };
+  expect(selectChatAttentionMessage(snapshot, 'me')).toBeNull();
+});
+
+it('checks individual mention receipts before delivering queued mentions-only alerts', async () => {
+  vi.useFakeTimers();
+  const mention = message('mention', { mentions: ['me'] });
+  const f = fixture([mention]);
+  f.service.enqueue('room', mention.id);
+  Object.assign(f.snapshot, { room: { name: 'Team', default_notification_scope: 'mentions' }, mentionReadIds: [mention.id] });
+  await vi.advanceTimersByTimeAsync(1200);
+  expect(f.notify).not.toHaveBeenCalled();
+  f.service.dispose();
+});

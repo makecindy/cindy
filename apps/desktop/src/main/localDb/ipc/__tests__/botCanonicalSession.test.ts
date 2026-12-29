@@ -12,6 +12,7 @@ import { setModelVisibilityMirror } from '../../../maker-host/model-visibility-m
 import { setMainLocale } from '../../../i18n.desktop';
 import Database from 'better-sqlite3';
 import { createMessage } from '../messages';
+import { projectStoredMessageContent, serializeMessageContent } from '../../mapper';
 import { setSessionRestoreObserver } from '../../sessionRestoreRetention';
 import { restoreArchivedTaskForSend } from '../../archivedTaskRestore';
 import type { ProviderView } from '@cindy/model-providers';
@@ -6859,11 +6860,48 @@ describe('Teammate task delivery and group lane messages', () => {
       const first = await service.sendToUser(input);
       expect(first).toMatchObject({ ok: true, delivered: true });
       if (!first.ok) throw new Error(first.message);
-      expect(h.sqlite!.prepare('SELECT content FROM messages WHERE id=?').pluck().get(first.messageId)).toBe(message);
+      const storedContent = h.sqlite!.prepare('SELECT content FROM messages WHERE id=?').pluck().get(first.messageId) as string;
+      expect(storedContent).toBe(serializeMessageContent('assistant', message));
+      expect(projectStoredMessageContent('assistant', storedContent)).toBe(message);
       expect(await service.sendToUser(input)).toEqual(first);
       expect(await service.sendToUser({ ...input, message: message + ' changed' }))
         .toMatchObject({ ok: false, errorCode: 'IDEMPOTENCY_CONFLICT' });
+      if (message === '123') {
+        expect(await service.sendToUser({ ...input, message: '"123"' }))
+          .toMatchObject({ ok: false, errorCode: 'IDEMPOTENCY_CONFLICT' });
+      }
+      if (message === '"Private reply"') {
+        expect(await service.sendToUser({ ...input, message: 'Private reply' }))
+          .toMatchObject({ ok: false, errorCode: 'IDEMPOTENCY_CONFLICT' });
+      }
       expect(h.sqlite!.prepare("SELECT count(*) FROM messages WHERE client_id LIKE 'bot-group-private:%'").pluck().get()).toBe(1);
+    } finally { release(); }
+  });
+
+  it.each([
+    { message: '"hello"', conflicting: 'hello' },
+    { message: '"123"', conflicting: '123' },
+    { message: '[{"type":"text","text":"hi"}]', conflicting: 'hi' },
+    { message: '123', conflicting: '"123"' },
+  ])('preserves raw equality when retrying legacy persisted private text: $message', async ({ message, conflicting }) => {
+    await seedPair(); seedGroupLane();
+    const release = registerGroupToolAuthority('group-lane', { botId: 'bot-a', mode: 'owner',
+      sourceGroup: { groupId: 'fixture' }, isCurrent: () => true, validate: async () => {} });
+    const idempotencyKey = 'legacy-exact-text-fixture';
+    const clientId = `bot-group-private:group-lane:${idempotencyKey}`;
+    h.sqlite!.prepare(
+      'INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    ).run('legacy-msg-1', clientId, 'session-1', 'assistant', message, 100);
+    const service = createBotDirectMessageService({});
+    try {
+      expect(await service.sendToUser({ callerSessionId: 'group-lane', message, idempotencyKey })).toEqual({
+        ok: true,
+        messageId: 'legacy-msg-1',
+        targetSessionId: 'session-1',
+        delivered: true,
+      });
+      expect(await service.sendToUser({ callerSessionId: 'group-lane', message: conflicting, idempotencyKey }))
+        .toMatchObject({ ok: false, errorCode: 'IDEMPOTENCY_CONFLICT' });
     } finally { release(); }
   });
 

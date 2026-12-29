@@ -8,7 +8,9 @@ import {
   type AcpAgentDeps,
   type AgentDeps,
   type AgentSessionHandle,
+  type AttachNativeSessionInput,
   type AuthAdapter,
+  type ListNativeSessionsInput,
   type Logger,
   type StartSessionOptions,
 } from '@cindy/maker-core';
@@ -272,9 +274,28 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
   return opts.onActivity ? withPluginHarnessActivityTracking(tracked, opts.onActivity) : tracked;
 }
 
+async function whileEngineBusy<T>(providerId: string, work: () => Promise<T>): Promise<T> {
+  const ref = parsePluginEngineProviderId(providerId);
+  if (!ref) return work();
+  const untrack = trackPluginEngineSession(ref.ghostId, { isTurnRunning: () => true });
+  notifyPluginEngineTurnActivity(ref.ghostId);
+  try {
+    return await work();
+  } finally {
+    untrack();
+    notifyPluginEngineTurnActivity(ref.ghostId);
+  }
+}
+
 function withPluginEngineTurnTracking(agent: AcpAgent): AcpAgent {
   return new Proxy(agent, {
     get(target, property) {
+      if (property === 'listNativeSessions') {
+        return (input: ListNativeSessionsInput) => whileEngineBusy(input.providerId, () => target.listNativeSessions(input));
+      }
+      if (property === 'attachNativeSession') {
+        return (input: AttachNativeSessionInput) => whileEngineBusy(input.providerId, () => target.attachNativeSession(input));
+      }
       if (property === 'startSession') {
         return async (options: StartSessionOptions) => {
           const ref = parsePluginEngineProviderId(options.providerId);

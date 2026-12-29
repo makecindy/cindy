@@ -419,4 +419,85 @@ describe('inlineDbWorkerCode lazy loading', () => {
     expect(policy.effectiveBotLanePermissionMode('bypassPermissions', 'channel', `im:plugin:0123456789ab:owner:${pluginHash}:auto`)).toBe('auto');
     expect(policy.effectiveBotLanePermissionMode('bypassPermissions', 'channel', `im:plugin:0123456789ab:owner:${pluginHash}`)).toBe('bypassPermissions');
   });
+
+  it('scopes message.rewindUserAfterClear onlySteerUuid identically across bundle and inline workers', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-rewind-steer-uuid-'));
+    let bundleTransport: WorkerThreadTransport | undefined;
+    let inlineTransport: WorkerThreadTransport | undefined;
+    try {
+      const drizzleDir = path.join(dir, 'drizzle');
+      writeSmokeDrizzleDir(drizzleDir);
+      const workerScriptPath = await buildDbWorkerBundle(path.join(dir, 'build'));
+      const runMode = async (mode: 'bundle' | 'inline') => {
+        const dbPath = path.join(dir, `rewind-${mode}.db`);
+        createMigratedSmokeDb(dbPath, { smokeName: `rewind-${mode}` });
+        const transport = new WorkerThreadTransport({
+          userId: `test-${mode}`,
+          dbPath,
+          drizzleDir,
+          betterSqliteModulePath: require.resolve('better-sqlite3'),
+          ...(mode === 'inline' ? { useInlineWorker: true } : { workerScriptPath }),
+        });
+        if (mode === 'bundle') bundleTransport = transport;
+        else inlineTransport = transport;
+        await transport.send('exec', {
+          sql: `CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, list_preview TEXT, list_preview_role TEXT, list_message_count INTEGER)`,
+        });
+        await transport.send('exec', {
+          sql: `CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, client_id TEXT, role TEXT NOT NULL, content TEXT NOT NULL, agent_meta TEXT, rewind_at INTEGER)`,
+        });
+        await transport.send('exec', {
+          sql: `INSERT INTO sessions (id, list_preview, list_preview_role, list_message_count) VALUES ('s1', 'p', 'user', 4)`,
+        });
+        await transport.send('exec', {
+          sql: `INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, rewind_at) VALUES
+                ('m-u1', 's1', 'cid-steer', 'user', 's1', '{"delivery":"steer","uuid":"u1"}', NULL),
+                ('m-u2', 's1', 'cid-other-steer', 'user', 's2', '{"delivery":"steer","uuid":"u2"}', NULL),
+                ('m-turn', 's1', 'cid-turn', 'user', 'turn', NULL, NULL),
+                ('m-tomb', 's1', 'cid-tomb', 'message_tombstone', 'null', NULL, 100)`,
+        });
+        const wrongUuid = await transport.send('tx', {
+          name: 'message.rewindUserAfterClear',
+          args: { sessionId: 's1', clientId: 'cid-other-steer', rewoundAt: 200, discard: true, onlySteerUuid: 'u1' },
+        });
+        const turnAttempt = await transport.send('tx', {
+          name: 'message.rewindUserAfterClear',
+          args: { sessionId: 's1', clientId: 'cid-turn', rewoundAt: 201, discard: true, onlySteerUuid: 'u1' },
+        });
+        const tombAttempt = await transport.send('tx', {
+          name: 'message.rewindUserAfterClear',
+          args: { sessionId: 's1', clientId: 'cid-tomb', rewoundAt: 202, discard: true, onlySteerUuid: 'u1' },
+        });
+        const matched = await transport.send('tx', {
+          name: 'message.rewindUserAfterClear',
+          args: { sessionId: 's1', clientId: 'cid-steer', rewoundAt: 203, discard: true, onlySteerUuid: 'u1' },
+        });
+        const remaining = await transport.send('query', {
+          sql: `SELECT id, role FROM messages WHERE session_id = 's1' ORDER BY id ASC`,
+        });
+        await transport.close();
+        if (mode === 'bundle') bundleTransport = undefined;
+        else inlineTransport = undefined;
+        return { wrongUuid, turnAttempt, tombAttempt, matched, remaining };
+      };
+
+      const bundleRes = await runMode('bundle');
+      const inlineRes = await runMode('inline');
+      for (const res of [bundleRes, inlineRes]) {
+        expect(res.wrongUuid).toEqual({ changes: 0 });
+        expect(res.turnAttempt).toEqual({ changes: 0 });
+        expect(res.tombAttempt).toEqual({ changes: 0 });
+        expect(res.matched).toEqual({ changes: 1 });
+        expect(res.remaining).toEqual([
+          { id: 'm-tomb', role: 'message_tombstone' },
+          { id: 'm-turn', role: 'user' },
+          { id: 'm-u2', role: 'user' },
+        ]);
+      }
+    } finally {
+      if (bundleTransport) await bundleTransport.close();
+      if (inlineTransport) await inlineTransport.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
