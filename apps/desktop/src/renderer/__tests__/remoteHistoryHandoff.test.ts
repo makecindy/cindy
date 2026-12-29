@@ -138,10 +138,10 @@ describe('desktop remote history uses the shared live-to-history handoff', () =>
     const newer = divider('new-compact', '2026-09-08T00:00:06Z');
     const question = row('user');
     const work: HistoryChatMessage = {
-      ...row('read'), role: 'tool_use', toolName: 'Read', toolUseId: 'read', toolInput: {},
+      ...row('thinking'), role: 'thinking', content: 'Reviewing the request',
       createdAt: '2026-09-08T00:00:03Z',
     };
-    const answer = { ...row('answer'), turnCompleted: true, createdAt: '2026-09-08T00:00:04Z' };
+    const answer = { ...row('answer'), agentMeta: { turnCompleted: true }, createdAt: '2026-09-08T00:00:05Z' };
     const project = (historyLiveMessages: HistoryChatMessage[]) => buildMessageStreamRenderProjection({
       historyView: view, historySnapshot: view.getSnapshot(), historyLiveMessages,
       isSessionStreaming: false, generatedFilesItemCache: new Map(),
@@ -152,6 +152,7 @@ describe('desktop remote history uses the shared live-to-history handoff', () =>
       expect(project([older])).toEqual(['user', 'old-compact']);
       setSource([question, work, answer]);
       await view.refresh();
+      expect(historyViewLeaves(view.getSnapshot().items).map(item => item.type)).toEqual(['messages', 'work', 'messages']);
       expect(project([older, newer])).toEqual(['user', 'old-compact', 'work_group', 'answer', 'new-compact']);
     } finally {
       view.setActive(false);
