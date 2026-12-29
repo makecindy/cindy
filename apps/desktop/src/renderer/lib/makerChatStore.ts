@@ -2491,6 +2491,7 @@ export interface SessionChatState {
   autoTitleDisabled?: boolean;
   error: string | null;
   errorSdkError?: string | null;
+  errorSdkErrorInstanceId?: string;
   sharedTaskRecoveryAcknowledged?: string;
   usageLimitRecovery?: UsageLimitRecoveryHint | null;
   errorSourceProviderId?: string;
@@ -4876,6 +4877,7 @@ function transientBannerErrorPatch(message: string): Partial<SessionChatState> {
   return {
     error: message,
     errorSdkError: null,
+    errorSdkErrorInstanceId: undefined,
     usageLimitRecovery: null,
     errorSourceProviderId: undefined,
     errorReason: null,
@@ -4919,6 +4921,7 @@ function setState(
       next.hostErrorTailRecoveryId !== undefined ||
       next.errorSourceProviderId !== undefined ||
       next.errorSdkError != null ||
+      next.errorSdkErrorInstanceId !== undefined ||
       next.actionRequired !== undefined ||
       next.reconnectHandoff !== undefined ||
       next.toolLoop !== null ||
@@ -4931,6 +4934,7 @@ function setState(
         hostErrorTailRecoveryId: undefined,
         errorSourceProviderId: undefined,
         errorSdkError: null,
+        errorSdkErrorInstanceId: undefined,
         actionRequired: undefined,
         reconnectHandoff: undefined,
         toolLoop: null,
@@ -5642,14 +5646,24 @@ function applyInputProjection(
       projection.error && typeof projection.errorReason === 'string' && projection.errorReason.length > 0
         ? projection.errorReason
         : null;
-    const sameErrorInstance = tracksHostErrorReceipt && !!projection.error && !!projection.errorInstanceId
-      && projection.errorInstanceId === s.errorInstanceId;
+    const projectedErrorInstanceId = typeof projection.errorInstanceId === 'string' && projection.errorInstanceId
+      ? projection.errorInstanceId : undefined;
+    const projectedErrorPersistId = typeof projection.errorPersistId === 'string' && projection.errorPersistId.length > 0
+      ? projection.errorPersistId : null;
+    const sameErrorInstance = tracksHostErrorReceipt && !!projection.error && !!projectedErrorInstanceId
+      && projectedErrorInstanceId === s.errorInstanceId;
     const sameAcpQuotaReceipt = sameErrorInstance && s.errorReason === 'acp-usage-limit';
     const sameProjectedError = sameAcpQuotaReceipt || (projection.error === s.error
       && projectionErrorReason === s.errorReason
-      && (!tracksHostErrorReceipt || !projection.errorInstanceId || sameErrorInstance));
-    const sameErrorReceipt = sameErrorInstance || (sameProjectedError &&
-      (!projection.errorPersistId || !s.errorPersistId || projection.errorPersistId === s.errorPersistId));
+      && (!tracksHostErrorReceipt || !projectedErrorInstanceId || sameErrorInstance));
+    const sameSdkInstance = s.errorSdkErrorInstanceId || projectedErrorInstanceId
+      ? !!s.errorSdkErrorInstanceId && s.errorSdkErrorInstanceId === projectedErrorInstanceId
+      : true;
+    const samePersistReceipt = projection.errorPersistId === undefined
+      || !s.errorPersistId
+      || projectedErrorPersistId === s.errorPersistId;
+    const sameErrorReceipt = !!s.errorSdkError && !!projection.error && sameSdkInstance && samePersistReceipt
+      && (sameErrorInstance || sameProjectedError);
     const usageLimitRecovery = projection.error
       ? sameProjectedError
         ? s.usageLimitRecovery
@@ -5678,6 +5692,7 @@ function applyInputProjection(
       queueAbortPending: projection.queueAbortPending,
       error: projection.error,
       errorSdkError: sameErrorReceipt ? s.errorSdkError : null,
+      errorSdkErrorInstanceId: sameErrorReceipt ? s.errorSdkErrorInstanceId : undefined,
       usageLimitRecovery,
       errorSourceProviderId: sameProjectedError ? s.errorSourceProviderId : undefined,
       errorReason: recoverableError || (sameAcpQuotaReceipt && !projectionErrorReason)
@@ -7392,6 +7407,7 @@ export function handleStreamEvent(
             messages: upsertCodexReconnectPendingCard(state.messages, { ...nativeRetryCard }),
             error: null,
             errorSdkError: null,
+            errorSdkErrorInstanceId: undefined,
             usageLimitRecovery: null,
             errorReason: null,
             reconnectHandoff: undefined,
@@ -7416,6 +7432,7 @@ export function handleStreamEvent(
           ...state,
           error: null,
           errorSdkError: null,
+          errorSdkErrorInstanceId: undefined,
           usageLimitRecovery,
           errorReason: omission ? 'claude-image-omitted'
             : reason ?? (marker === 'rate-limit-retry' && counts ? TERMINAL_RATE_LIMIT_RETRY_REASON : null),
@@ -7452,6 +7469,9 @@ export function handleStreamEvent(
       const terminalErrorMessages = rawTerminalErrorMessages.some((m) => m.isStreaming)
         ? rawTerminalErrorMessages.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m))
         : rawTerminalErrorMessages;
+      const incomingErrorInstanceId = typeof errorData?.errorInstanceId === 'string' && errorData.errorInstanceId
+        ? errorData.errorInstanceId : undefined;
+      const nextSdkError = isPlannedUpgradeClose || suppressAutoResumeBroadcastError ? null : safeSdkError ?? null;
       return {
         ...finalized,
         messages: suppressAutoResumeBroadcastError
@@ -7460,7 +7480,8 @@ export function handleStreamEvent(
               (message) => message.clientId !== AUTO_RESUME_PENDING_CLIENT_ID,
             ),
         error: isPlannedUpgradeClose || suppressAutoResumeBroadcastError ? null : errMsg,
-        errorSdkError: isPlannedUpgradeClose || suppressAutoResumeBroadcastError ? null : safeSdkError ?? null,
+        errorSdkError: nextSdkError,
+        errorSdkErrorInstanceId: nextSdkError ? incomingErrorInstanceId : undefined,
         usageLimitRecovery:
           isPlannedUpgradeClose || suppressAutoResumeBroadcastError
             ? null
@@ -7494,6 +7515,7 @@ export function handleStreamEvent(
             : typeof event.persistId === 'string' && event.persistId
                 ? event.persistId
                 : state.error && liveErrorTextMatchesRow(state.error, errMsg, reason)
+                  && (!incomingErrorInstanceId || !state.errorSdkErrorInstanceId || incomingErrorInstanceId === state.errorSdkErrorInstanceId)
                   ? state.errorPersistId
                   : null,
         isStreaming: false,
@@ -8335,6 +8357,7 @@ function handleStatusUpdate(
     continuationTurnClientId: update.isRunning ? state.continuationTurnClientId : null,
     error: isTurnStart ? null : state.error,
     errorSdkError: isTurnStart ? null : state.errorSdkError,
+    errorSdkErrorInstanceId: isTurnStart ? undefined : state.errorSdkErrorInstanceId,
     usageLimitRecovery: isTurnStart ? null : state.usageLimitRecovery,
     errorReason: isTurnStart ? null : state.errorReason,
     actionRequired: isTurnStart ? undefined : state.actionRequired,

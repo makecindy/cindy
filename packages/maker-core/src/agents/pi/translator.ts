@@ -897,8 +897,11 @@ function hasPiRecoverySignal(body: Record<string, unknown>, depth = 0): boolean 
   ];
   const fields = [
     ...statusFields,
-    body.type, error?.type, (error ?? body).error,
+    body.type, error?.type, body.name, error?.name, body.errno, error?.errno, body.reason, error?.reason,
+    (error ?? body).error,
     body.cause, error?.cause,
+    ...(Array.isArray(body.errors) ? body.errors.slice(0, 8) : []),
+    ...(Array.isArray(error?.errors) ? error.errors.slice(0, 8) : []),
     ...details,
   ];
   return fields.some((value, index) => {

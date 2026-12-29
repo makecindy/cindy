@@ -842,6 +842,11 @@ describe('pi translator', () => {
     { type: 'invalid_request_error', statusCode: 502, message: 'Upstream request failed' },
     { type: 'invalid_request_error', httpStatusCode: 529, message: 'Upstream request failed' },
     { type: 'invalid_request_error', httpStatusCode: 408, message: 'Upstream request failed' },
+    { type: 'invalid_request_error', name: 'ConnectTimeoutError', message: 'Connection timeout' },
+    { type: 'invalid_request_error', message: 'Provider request failed', cause: { name: 'ConnectTimeoutError', message: 'Connection timeout' } },
+    { type: 'invalid_request_error', message: 'Provider request failed', cause: { name: 'AggregateError', message: 'All attempts failed' } },
+    { type: 'invalid_request_error', message: 'Provider request failed', cause: { errno: 'ECONNREFUSED' } },
+    { type: 'invalid_request_error', message: 'Provider request failed', errors: [{ name: 'ConnectTimeoutError', message: 'Connection timeout' }] },
   ])(
     'keeps non-request Pi 400 responses intact for recovery: %j', error => {
       const ctx = createPiTranslateContext(noopLogger);
