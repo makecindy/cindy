@@ -17,6 +17,7 @@ const log = createLogger('QueueComposerEditStore');
 
 interface QueueComposerEditRecord {
   edit: QueueComposerEditState;
+  deviceId: string | null;
   releaseLock: () => void;
   saving: boolean;
 }
@@ -24,6 +25,7 @@ interface QueueComposerEditRecord {
 interface OwnerEditBucket {
   owner: DataOwnerGeneration;
   edits: Map<string, QueueComposerEditRecord>;
+  pendingReleases: Array<() => void>;
 }
 
 const editsBySession = new Map<string, QueueComposerEditRecord>();
@@ -45,6 +47,31 @@ function sameQueueComposerEdit(
     left.clientId === right.clientId &&
     left.draftKey === right.draftKey
   );
+}
+
+function matchesDeviceId(
+  record: QueueComposerEditRecord,
+  expectedDeviceId?: string | null,
+): boolean {
+  return expectedDeviceId === undefined || record.deviceId === expectedDeviceId;
+}
+
+function findRecordTarget(edit: QueueComposerEditState): {
+  map: Map<string, QueueComposerEditRecord>;
+  record: QueueComposerEditRecord;
+  parked: boolean;
+} | null {
+  const active = editsBySession.get(edit.sessionId);
+  if (active && sameQueueComposerEdit(active.edit, edit)) {
+    return { map: editsBySession, record: active, parked: false };
+  }
+  if (activeOwner.dataOwnerId === null && parkedOwnerBucket) {
+    const parked = parkedOwnerBucket.edits.get(edit.sessionId);
+    if (parked && sameQueueComposerEdit(parked.edit, edit)) {
+      return { map: parkedOwnerBucket.edits, record: parked, parked: true };
+    }
+  }
+  return null;
 }
 
 function cleanupAddedCachedImages(files: readonly AttachedFile[]): void {
@@ -119,6 +146,7 @@ function syncOwnerScope(): void {
       parkedOwnerBucket = {
         owner: previousOwner,
         edits: new Map(editsBySession),
+        pendingReleases: [],
       };
       const hiddenIds = [...editsBySession.keys()];
       editsBySession.clear();
@@ -140,11 +168,13 @@ function syncOwnerScope(): void {
     const staleSignedOut = [...editsBySession.values()];
     editsBySession.clear();
     const restored = parkedOwnerBucket.edits;
+    const pendingReleases = parkedOwnerBucket.pendingReleases;
     parkedOwnerBucket = null;
     for (const [sessionId, record] of restored) {
       editsBySession.set(sessionId, record);
     }
     if (staleSignedOut.length > 0) discardRecordsWithoutUnlock(staleSignedOut);
+    for (const release of pendingReleases) release();
     for (const sessionId of restored.keys()) notifySession(sessionId);
     return;
   }
@@ -188,10 +218,23 @@ subscribeDataOwnerGeneration(() => {
 
 export function getQueueComposerEdit(
   sessionId: string | undefined,
+  expectedDeviceId?: string | null,
 ): QueueComposerEditState | null {
   syncOwnerScope();
   if (!sessionId) return null;
-  return editsBySession.get(sessionId)?.edit ?? null;
+  const record = editsBySession.get(sessionId);
+  if (!record || !matchesDeviceId(record, expectedDeviceId)) return null;
+  return record.edit;
+}
+
+export function getQueueComposerEditSaving(
+  sessionId: string | undefined,
+  expectedDeviceId?: string | null,
+): boolean {
+  syncOwnerScope();
+  if (!sessionId) return false;
+  const record = editsBySession.get(sessionId);
+  return Boolean(record && matchesDeviceId(record, expectedDeviceId) && record.saving);
 }
 
 export function subscribeQueueComposerEdit(
@@ -217,6 +260,7 @@ export function beginQueueComposerEditSession(
   edit: QueueComposerEditState,
   acquireLock: () => void,
   releaseLock: () => void,
+  deviceId: string | null = null,
 ): boolean {
   syncOwnerScope();
   ensurePageHideBound();
@@ -233,6 +277,7 @@ export function beginQueueComposerEditSession(
   };
   editsBySession.set(edit.sessionId, {
     edit,
+    deviceId,
     releaseLock: releaseOnce,
     saving: false,
   });
@@ -243,8 +288,8 @@ export function beginQueueComposerEditSession(
 
 export function isQueueComposerEditSaving(edit: QueueComposerEditState): boolean {
   syncOwnerScope();
-  const record = editsBySession.get(edit.sessionId);
-  return Boolean(record && sameQueueComposerEdit(record.edit, edit) && record.saving);
+  const target = findRecordTarget(edit);
+  return Boolean(target?.record.saving);
 }
 
 export function setQueueComposerEditSaving(
@@ -252,19 +297,25 @@ export function setQueueComposerEditSaving(
   saving: boolean,
 ): boolean {
   syncOwnerScope();
-  const record = editsBySession.get(edit.sessionId);
-  if (!record || !sameQueueComposerEdit(record.edit, edit)) return false;
-  if (saving && record.saving) return false;
-  record.saving = saving;
+  const target = findRecordTarget(edit);
+  if (!target) return false;
+  if (saving && target.record.saving) return false;
+  const changed = target.record.saving !== saving;
+  target.record.saving = saving;
+  if (changed && !target.parked) notifySession(edit.sessionId);
   return true;
 }
 
 export function completeQueueComposerEditSession(edit: QueueComposerEditState): void {
   syncOwnerScope();
-  const record = editsBySession.get(edit.sessionId);
-  if (!record || !sameQueueComposerEdit(record.edit, edit)) return;
-  editsBySession.delete(edit.sessionId);
-  record.releaseLock();
+  const target = findRecordTarget(edit);
+  if (!target) return;
+  target.map.delete(edit.sessionId);
+  if (target.parked && parkedOwnerBucket) {
+    parkedOwnerBucket.pendingReleases.push(target.record.releaseLock);
+    return;
+  }
+  target.record.releaseLock();
   notifySession(edit.sessionId);
 }
 
@@ -272,19 +323,31 @@ export function discardQueueComposerEditSession(
   sessionId: string,
   opts?: {
     expectedEdit?: QueueComposerEditState;
+    expectedDeviceId?: string | null;
     extraFiles?: readonly AttachedFile[];
     releaseLock?: boolean;
     ignoreSaving?: boolean;
   },
 ): boolean {
   syncOwnerScope();
-  const record = editsBySession.get(sessionId);
-  if (!record) return false;
-  if (opts?.expectedEdit && !sameQueueComposerEdit(record.edit, opts.expectedEdit)) return false;
-  if (!opts?.ignoreSaving && record.saving) return false;
-  editsBySession.delete(sessionId);
-  discardQueueComposerEditDraft(record.edit, opts?.extraFiles);
-  if (opts?.releaseLock !== false) record.releaseLock();
+  const target = opts?.expectedEdit
+    ? findRecordTarget(opts.expectedEdit)
+    : (() => {
+        const record = editsBySession.get(sessionId);
+        return record ? { map: editsBySession, record, parked: false } : null;
+      })();
+  if (!target || target.record.edit.sessionId !== sessionId) return false;
+  if (!matchesDeviceId(target.record, opts?.expectedDeviceId)) return false;
+  if (!opts?.ignoreSaving && target.record.saving) return false;
+  target.map.delete(sessionId);
+  discardQueueComposerEditDraft(target.record.edit, opts?.extraFiles);
+  if (target.parked && parkedOwnerBucket) {
+    if (opts?.releaseLock !== false) {
+      parkedOwnerBucket.pendingReleases.push(target.record.releaseLock);
+    }
+    return true;
+  }
+  if (opts?.releaseLock !== false) target.record.releaseLock();
   notifySession(sessionId);
   return true;
 }

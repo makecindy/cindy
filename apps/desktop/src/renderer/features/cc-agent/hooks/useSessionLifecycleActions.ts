@@ -306,7 +306,11 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
       const isOtherDeviceChat = action === 'archive' && rowTarget?.kind === 'local' &&
         getStickySessionDeviceId(sessionId) !== undefined;
       if ((!rowTarget || !isDeviceLinkSession) && !isOtherDeviceChat) makerChatStore.purgeSession(sessionId);
-      discardQueueComposerEditSession(sessionId, { ignoreSaving: true, releaseLock: true });
+      discardQueueComposerEditSession(sessionId, {
+        expectedDeviceId: statusWriteTarget.kind === 'device-link' ? statusWriteTarget.deviceId : null,
+        ignoreSaving: true,
+        releaseLock: true,
+      });
       if (action === 'archive') {
         invalidateSessionScrollBookmark(sessionId, deviceId);
       } else {

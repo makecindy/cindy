@@ -5,6 +5,8 @@ import { createHashRouter, RouterProvider } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '@cindy/maker-shared/device-link-contract';
 import { clearSessionScroll, readSessionScroll, saveSessionScroll, sessionScrollKey } from '@/lib/sessionScrollStore';
+import { beginQueueComposerEditSession, discardQueueComposerEditSession, getQueueComposerEdit } from '@/lib/queueComposerEditStore';
+import { queueComposerEditDraftKey } from '@/lib/queueComposerEdit';
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -1317,4 +1319,45 @@ it('resets saved scroll bookmark on archive and clears it on delete', async () =
     });
   });
   expect(readSessionScroll(sessionId)).toBeUndefined();
+});
+
+it('keeps a linked-device paused queue edit when archiving a local row sharing the same session id', async () => {
+  const sessionId = 'shared-origin-session';
+  const releaseRemoteLock = vi.fn();
+  const edit = {
+    sessionId,
+    clientId: 'q-remote',
+    draftKey: queueComposerEditDraftKey(sessionId, 'q-remote'),
+    originalAttachmentIds: [],
+  };
+  beginQueueComposerEditSession(edit, vi.fn(), releaseRemoteLock, 'remote-device-1');
+  mocks.getStickySessionDeviceId.mockReturnValue('remote-device-1');
+  mocks.resolveStatusWriteTarget.mockResolvedValue({ kind: 'local' });
+  mocks.setStatus.mockResolvedValue({ id: sessionId, status: 'archived' });
+
+  try {
+    const { result } = renderHook(() => useSessionLifecycleActions());
+    await act(async () => {
+      await result.current.runSessionAction(sessionId, 'archive', {
+        activeSessionId: null,
+        rowTarget: { kind: 'local' },
+      });
+    });
+
+    expect(getQueueComposerEdit(sessionId)).toEqual(edit);
+    expect(releaseRemoteLock).not.toHaveBeenCalled();
+
+    mocks.resolveStatusWriteTarget.mockResolvedValue({ kind: 'device-link', deviceId: 'remote-device-1' });
+    await act(async () => {
+      await result.current.runSessionAction(sessionId, 'archive', {
+        activeSessionId: null,
+        rowTarget: { kind: 'device-link', deviceId: 'remote-device-1' },
+      });
+    });
+
+    expect(getQueueComposerEdit(sessionId)).toBeNull();
+    expect(releaseRemoteLock).toHaveBeenCalledTimes(1);
+  } finally {
+    discardQueueComposerEditSession(sessionId, { ignoreSaving: true, releaseLock: false });
+  }
 });

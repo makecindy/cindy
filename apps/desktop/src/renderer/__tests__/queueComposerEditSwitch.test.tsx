@@ -639,4 +639,60 @@ describe('queued message edit persistence across task switches', () => {
       makerChatStore.purgeSession(`session-lru-filler-${i}`);
     }
   });
+
+  it('keeps the resumed composer locked while an edit save is still pending after switching away and returning', async () => {
+    renderApp();
+    const editDraftKey = await openQueuedEditAndModifyDraft();
+
+    let resolveSave!: (value: AgentInputProjection) => void;
+    updateContentMock.mockImplementationOnce(
+      (sessionId: string, clientId: string, replacement: QueuedMessage) =>
+        new Promise<AgentInputProjection>((resolve) => {
+          resolveSave = (next) => resolve(next);
+          const prev = projections.get(sessionId) ?? makeProjection(sessionId, []);
+          const nextQueue = prev.pendingQueue.map((item) =>
+            item.clientId === clientId ? replacement : item,
+          );
+          const next = { ...prev, pendingQueue: nextQueue };
+          projections.set(sessionId, next);
+        }),
+    );
+
+    const saveButton = await screen.findByRole('button', { name: /Save/i });
+    fireEvent.click(saveButton);
+
+    await waitFor(() => {
+      expect(updateContentMock).toHaveBeenCalledTimes(1);
+    });
+
+    act(() => {
+      navigateTo('/settings');
+    });
+    await screen.findByTestId('settings-page');
+
+    act(() => {
+      navigateTo(`/cc-agent/${SESSION_A}`);
+    });
+    await waitFor(() => {
+      expect(document.querySelector(`[data-plugin-ui-task="${SESSION_A}"]`)).toBeTruthy();
+      expect(screen.getByText(/Editing in the input box below/i)).toBeTruthy();
+    });
+
+    const lockedEditor = document.querySelector('[contenteditable]');
+    expect(lockedEditor?.getAttribute('contenteditable')).toBe('false');
+    expect((await screen.findByRole('button', { name: /Cancel/i })).hasAttribute('disabled')).toBe(true);
+    expect((await screen.findByRole('button', { name: /Save/i })).hasAttribute('disabled')).toBe(true);
+
+    act(() => {
+      const next = projections.get(SESSION_A)!;
+      emitProjection(next);
+      resolveSave(next);
+    });
+
+    await waitFor(() => {
+      expect(setEditLockMock).toHaveBeenCalledWith(SESSION_A, QUEUE_CLIENT_ID, false);
+      expect(screen.queryByText(/Editing in the input box below/i)).toBeNull();
+    });
+    expect(getDraftPresence(editDraftKey)).toBe(false);
+  });
 });

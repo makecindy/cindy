@@ -218,4 +218,45 @@ describe('queueComposerEditStore', () => {
     expect(cleanupCachedImages).not.toHaveBeenCalled();
     expect(cleanupStagedChatAttachments).not.toHaveBeenCalled();
   });
+
+  it('applies save failure and save completion settled during a rolled-back null owner transition', () => {
+    const failedEdit = makeEdit('sess-parked-fail', 'q-fail');
+    const failedRelease = vi.fn();
+    beginQueueComposerEditSession(failedEdit, vi.fn(), failedRelease);
+    expect(setQueueComposerEditSaving(failedEdit, true)).toBe(true);
+
+    setDataOwnerGeneration(null, 2);
+    expect(setQueueComposerEditSaving(failedEdit, false)).toBe(true);
+
+    setDataOwnerGeneration('owner-a', 1);
+    expect(getQueueComposerEdit('sess-parked-fail')).toEqual(failedEdit);
+    expect(isQueueComposerEditSaving(failedEdit)).toBe(false);
+    expect(discardQueueComposerEditSession('sess-parked-fail', { expectedEdit: failedEdit })).toBe(true);
+    expect(failedRelease).toHaveBeenCalledTimes(1);
+
+    const completedEdit = makeEdit('sess-parked-complete', 'q-complete');
+    const completedRelease = vi.fn();
+    beginQueueComposerEditSession(completedEdit, vi.fn(), completedRelease);
+    expect(setQueueComposerEditSaving(completedEdit, true)).toBe(true);
+
+    setDataOwnerGeneration(null, 3);
+    completeQueueComposerEditSession(completedEdit);
+    setQueueComposerEditSaving(completedEdit, false);
+    expect(completedRelease).not.toHaveBeenCalled();
+
+    setDataOwnerGeneration('owner-a', 1);
+    expect(getQueueComposerEdit('sess-parked-complete')).toBeNull();
+    expect(completedRelease).toHaveBeenCalledTimes(1);
+
+    const committedOwnerEdit = makeEdit('sess-parked-new-owner', 'q-new-owner');
+    const committedRelease = vi.fn();
+    beginQueueComposerEditSession(committedOwnerEdit, vi.fn(), committedRelease);
+    expect(setQueueComposerEditSaving(committedOwnerEdit, true)).toBe(true);
+
+    setDataOwnerGeneration(null, 4);
+    completeQueueComposerEditSession(committedOwnerEdit);
+    setDataOwnerGeneration('owner-b', 5);
+    expect(getQueueComposerEdit('sess-parked-new-owner')).toBeNull();
+    expect(committedRelease).not.toHaveBeenCalled();
+  });
 });

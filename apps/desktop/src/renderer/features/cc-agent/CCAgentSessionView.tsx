@@ -480,6 +480,7 @@ import {
   completeQueueComposerEditSession,
   discardQueueComposerEditSession,
   getQueueComposerEdit,
+  getQueueComposerEditSaving,
   isQueueComposerEditSaving,
   setQueueComposerEditSaving,
   subscribeQueueComposerEdit,
@@ -1689,18 +1690,28 @@ function CCAgentSessionContent({
   const projectInfo = useProjectInfo(session?.deviceLinkDeviceId ?? null);
   const [projectSettingsOpen, setProjectSettingsOpen] = useState(false);
 
+  const queueComposerEditDeviceId = remoteDeviceId ?? null;
   const subscribeCurrentQueueComposerEdit = useCallback(
     (listener: () => void) => subscribeQueueComposerEdit(sessionId, listener),
     [sessionId],
   );
   const getCurrentQueueComposerEdit = useCallback(
-    () => getQueueComposerEdit(sessionId),
-    [sessionId],
+    () => getQueueComposerEdit(sessionId, queueComposerEditDeviceId),
+    [queueComposerEditDeviceId, sessionId],
   );
   const activeQueueComposerEdit = useSyncExternalStore(
     subscribeCurrentQueueComposerEdit,
     getCurrentQueueComposerEdit,
     getCurrentQueueComposerEdit,
+  );
+  const getCurrentQueueComposerEditSaving = useCallback(
+    () => getQueueComposerEditSaving(sessionId, queueComposerEditDeviceId),
+    [queueComposerEditDeviceId, sessionId],
+  );
+  const queueComposerEditSaving = useSyncExternalStore(
+    subscribeCurrentQueueComposerEdit,
+    getCurrentQueueComposerEditSaving,
+    getCurrentQueueComposerEditSaving,
   );
   const queueComposerEditRef = useRef(activeQueueComposerEdit);
   queueComposerEditRef.current = activeQueueComposerEdit;
@@ -2105,13 +2116,14 @@ function CCAgentSessionContent({
           nextEdit,
           () => setQueueEditLock(entry.clientId, true),
           () => setQueueEditLock(entry.clientId, false),
+          queueComposerEditDeviceId,
         )
       ) {
         return;
       }
       queueComposerEditRef.current = nextEdit;
     },
-    [activeQueueComposerEdit, sessionId, setQueueEditLock],
+    [activeQueueComposerEdit, queueComposerEditDeviceId, sessionId, setQueueEditLock],
   );
 
   const cancelQueueComposerEdit = useCallback(() => {
@@ -8177,12 +8189,13 @@ function CCAgentSessionContent({
                   pendingQueue={pendingQueue}
                   queuePaused={queuePaused}
                   queueHoldPerMessage={queueHoldPerMessage}
-                  sendBlocked={sessionHandoffPreparing || creationFailed || Boolean(deferredCreationSend)}
-                  disabled={readOnly || remoteHandoffPreparing || session?.source === 'review'}
+                  sendBlocked={sessionHandoffPreparing || creationFailed || Boolean(deferredCreationSend) || queueComposerEditSaving}
+                  disabled={readOnly || remoteHandoffPreparing || session?.source === 'review' || queueComposerEditSaving}
                   settingsLocked={
                     readOnly || sessionHandoffPreparing || awaitingSessionCreation || creationFailed || session?.source === 'review' || Boolean(activeQueueComposerEdit)
                   }
                   queueEditingClientId={activeQueueComposerEdit?.clientId ?? null}
+                  queueEditSaving={queueComposerEditSaving}
                   onQueueEditSubmit={submitQueueComposerEdit}
                   onQueueEditCancel={cancelQueueComposerEdit}
                   onQueueSteer={steerUnsupported || executionPaused ? undefined : steerQueuedMessage}
