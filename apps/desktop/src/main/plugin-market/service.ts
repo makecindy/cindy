@@ -1,4 +1,4 @@
-import { feedbackId, parseDiscussionPage, parseFeedbackWrite } from '@cindy/plugin-protocol';
+import { feedbackId, parseDiscussionPage, parseFeedbackWrite, PluginProtocolError } from '@cindy/plugin-protocol';
 import { pendingUpdateFields, registerPendingUpdateReader } from './pendingUpdateCore.js';
 import { marketOperation } from './stage5MarketCatalogCore.js';
 import { marketPackageReads } from './stage5MarketShareCore.js';
@@ -2721,23 +2721,40 @@ export class PluginMarketService {
 
   async feedback(target: PluginReviewTarget | null, ids: string[], page?: import('@cindy/plugin-protocol').FeedbackOptions) {
     this.checkReadScope();
+    if (page !== undefined && (typeof page !== 'object' || page === null || Array.isArray(page))) {
+      throwIpcError('INVALID_PARAMS', 'Invalid discussion query');
+    }
     return this.runForOwner(async owner => {
       const context = this.reviewContext(owner, target ?? undefined);
       if (!Array.isArray(ids) || ids.length > 50 || (target ? !ids.length || !isValidPluginResourceId(target.pluginId) : ids.length)) {
         throwIpcError('INVALID_PARAMS', 'Invalid feedback query');
       }
       if (!target && !context.token) return [];
-      if (page && ('watch' in page ? target || !/^(?:[a-f0-9]{64}|-)$/.test(page.watch) : !target || ids.length !== 1)) {
+      if (page && ('watch' in page ? target || typeof page.watch !== 'string' || !/^(?:[a-f0-9]{64}|-)$/.test(page.watch) : !target || ids.length !== 1)) {
         throwIpcError('INVALID_PARAMS', 'Invalid discussion query');
       }
-      return this.api.feedback(target?.pluginId ?? null, ids.map(feedbackId), context,
-        page && !('watch' in page) ? parseDiscussionPage(page) : page);
+      let checkedIds: string[];
+      let checkedPage: import('@cindy/plugin-protocol').FeedbackOptions | undefined;
+      try {
+        checkedIds = ids.map(feedbackId);
+        checkedPage = page && !('watch' in page) ? parseDiscussionPage(page) : page;
+      } catch (error) {
+        if (error instanceof PluginProtocolError) throwIpcError('INVALID_PARAMS', error.message);
+        throw error;
+      }
+      return this.api.feedback(target?.pluginId ?? null, checkedIds, context, checkedPage);
     });
   }
 
   async writeFeedback(target: PluginReviewTarget | null, value: unknown) {
     this.checkReadScope();
-    const input = parseFeedbackWrite(value);
+    let input: import('@cindy/plugin-protocol').FeedbackWrite;
+    try {
+      input = parseFeedbackWrite(value);
+    } catch (error) {
+      if (error instanceof PluginProtocolError) throwIpcError('INVALID_PARAMS', error.message);
+      throw error;
+    }
     if (target ? input.pluginId !== target.pluginId : input.action !== 'read') {
       throwIpcError('INVALID_PARAMS', target ? 'Mismatched feedback target' : 'Missing feedback target');
     }

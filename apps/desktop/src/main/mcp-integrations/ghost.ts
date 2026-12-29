@@ -2455,13 +2455,16 @@ function getCindyGhostsMcpDeps(
               : role === 'reviewer'
                 ? 'settings.ghosts.reviews.reviewerFollowUp'
                 : 'settings.ghosts.reviews.reply';
+            const identityNote = role === 'user'
+              ? (anonymous === false ? t('issueAgent.confirm.publicNameLabel') : t('settings.ghosts.reviews.anonymousAuthor'))
+              : undefined;
             const decision = await hostDeps.requestHostPermission(sessionId!, sessionInstanceId!, {
               kind: 'permission', requestId: randomUUID(), toolName, input: facts,
               title: [t(titleKey), pluginName].filter(Boolean).join(' · '),
               description: [
                 `${t('settings.ghosts.reviews.tab')} · ${review}`,
                 `${t('settings.ghosts.reviews.reply')} · ${reply.text}`,
-                t('settings.ghosts.reviews.replyReview'),
+                [identityNote, t('settings.ghosts.reviews.replyReview')].filter(Boolean).join(' · '),
               ].join('\n\n'),
               metadata: { hostOwnedConfirmation: 'plugin_contribution' },
             }, AbortSignal.timeout(HOST_CONFIRM_TIMEOUT_MS));

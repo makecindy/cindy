@@ -83,7 +83,7 @@ function AskButton(props: PluginQuestion) {
     const messages = fresh?.thread?.items.filter(item => item.status === 'approved') ?? [];
     const discussion = messages.map(item => {
       const speaker = item.role === 'user'
-        ? (item.author || t('settings.ghosts.reviews.anonymous'))
+        ? (item.anonymous === false && item.author ? item.author : t('settings.ghosts.reviews.anonymousAuthor'))
         : t('settings.ghosts.reviews.' + (item.role === 'author' ? 'authorLabel' : item.role === 'cindy' ? 'cindySays' : 'reviewerLabel'));
       return [speaker, item.text].filter(Boolean).join(' · ');
     }).join('\n');

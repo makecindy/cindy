@@ -133,9 +133,11 @@ export class ContributionApiCore {
 
   private replyMeta(entry?: ReviewFeedback) {
     if (!entry || (!entry.canReply && entry.kind !== 'review' && entry.kind !== 'reply')) return {};
+    const can_reply_as = entry.kind === 'review' ? 'author' : entry.kind === 'reply' ? 'reviewer' : 'user';
+    if (entry.thread?.after) return { can_reply_as };
     const head = entry.thread?.items.filter(item => item.status === 'approved').at(-1)?.id ?? entry.revision;
     return {
-      can_reply_as: entry.kind === 'review' ? 'author' : entry.kind === 'reply' ? 'reviewer' : 'user',
+      can_reply_as,
       reply_ref: `${entry.pluginId}.${entry.id}.${head}`,
     };
   }
