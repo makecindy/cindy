@@ -745,7 +745,7 @@ function latexScriptBelow(base: string, script: string): string {
 function isLatexRelationFollower(source: string, at: number): boolean {
   if (source[at] !== '\\') return false;
   const match = source.slice(at).match(/^\\([a-zA-Z]+)/);
-  return match != null && LATEX_RELATION_COMMANDS.has(match[1]);
+  return match != null && LATEX_RELATION_COMMANDS.has(match[1]) && getOwnRecordValue(LATEX_SYMBOL_MAP, match[1]) != null;
 }
 
 function isSingleFractionOrSqrtLatex(source: string): boolean {
@@ -814,15 +814,15 @@ function escapeLatexLiteral(text: string): string {
   return text.replace(/[{}$%&#_^]/g, '\\$&');
 }
 
-function readLatexNegatedSymbol(source: string, from: number): { text: string; end: number } {
+function readLatexNegatedSymbol(source: string, from: number, groupEnds: ReadonlyMap<number, number>, depth: number, limit = source.length): { text: string; end: number } {
   let start = from;
-  while (start < source.length && /\s/.test(source[start])) start += 1;
-  while (source[start] === '\\') {
-    const match = source.slice(start).match(/^\\([a-zA-Z]+|.)/s);
+  while (start < limit && /\s/.test(source[start])) start += 1;
+  while (start < limit && source[start] === '\\') {
+    const match = source.slice(start, limit).match(/^\\([a-zA-Z]+|.)/s);
     if (!match) return { text: '¬', end: start + 1 };
     if (match[1] === '!' || LATEX_SPACE_COMMANDS.has(match[1])) {
       start += match[0].length;
-      while (start < source.length && /\s/.test(source[start])) start += 1;
+      while (start < limit && /\s/.test(source[start])) start += 1;
       continue;
     }
     const negated = getOwnRecordValue(LATEX_NEGATED_SYMBOLS, match[1]);
@@ -830,7 +830,18 @@ function readLatexNegatedSymbol(source: string, from: number): { text: string; e
     const symbol = getOwnRecordValue(LATEX_SYMBOL_MAP, match[1]);
     return { text: '¬' + (symbol ?? (match[1] === '|' ? '‖' : match[1])), end: start + match[0].length };
   }
-  if (start >= source.length) return { text: '¬', end: start };
+  if (start >= limit) return { text: '¬', end: start };
+  if (source[start] === '{') {
+    const close = groupEnds.get(start);
+    if (close == null || close >= limit) return { text: '¬', end: start + 1 };
+    if (depth >= 32) return { text: '¬', end: start };
+    const operand = readLatexNegatedSymbol(source, start + 1, groupEnds, depth + 1, close);
+    let rest = operand.end;
+    while (rest < close && /\s/.test(source[rest])) rest += 1;
+    if (rest === close) return { text: operand.text, end: close + 1 };
+    const body = flattenedArgText(tokenizeInlineMathRange(source.slice(start + 1, close), false, depth + 1));
+    return { text: '¬(' + body + ')', end: close + 1 };
+  }
   const ch = String.fromCodePoint(source.codePointAt(start)!);
   return { text: getOwnRecordValue(LATEX_NEGATED_SYMBOLS, ch) ?? ('¬' + ch), end: start + ch.length };
 }
@@ -1049,7 +1060,7 @@ function replaceLatexStructures(source: string, depth: number): string {
       });
     }
     if (name === 'not') {
-      const symbol = readLatexNegatedSymbol(source, end);
+      const symbol = readLatexNegatedSymbol(source, end, groupEnds, nesting);
       if (scanOnly) return remember({ text: source.slice(start, symbol.end), end: symbol.end });
       return remember({ text: escapeLatexLiteral(symbol.text), end: symbol.end });
     }
@@ -1424,7 +1435,7 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
       }
 
       if (name === 'not') {
-        const symbol = readLatexNegatedSymbol(source, end);
+        const symbol = readLatexNegatedSymbol(source, end, groupEnds, depth);
         if (symbol.text) pushCoalesced(out, { kind: 'text', text: symbol.text });
         i = symbol.end;
         continue;

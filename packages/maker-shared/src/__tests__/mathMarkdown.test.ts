@@ -973,6 +973,25 @@ describe('命令参数不丢结构(#27779 review)', () => {
     expect(latexToUnicodeApproximation(source)).toBe(expected);
   });
 
+  it.each([
+    ["\\frac{a}{b}\\ni x", "(a/b)ni x"],
+    ["\\textcolor{red}{\\frac{a}{b}}\\ni x", "(a/b)ni x"],
+    ["\\frac{a}{b}\\preceq x", "(a/b)preceq x"],
+    ["\\textcolor{red}{\\frac{a}{b}}\\preceq x", "(a/b)preceq x"],
+    ["\\frac{a}{b}\\succeq x", "(a/b)succeq x"],
+    ["\\textcolor{red}{\\frac{a}{b}}\\succeq x", "(a/b)succeq x"],
+    ["a \\not{=} b", "a ≠ b"],
+    ["a \\not{\\in} b", "a ∉ b"],
+    ["a \\not{{=}} b", "a ≠ b"],
+    ["a \\not{ \\!\\in } b", "a ∉ b"],
+    ["a \\not{x+y} b", "a ¬(x+y) b"],
+    ["a \\not{} b", "a ¬ b"],
+    ["a \\not{= b", "a ¬= b"],
+  ])('keeps relation and negation operand boundaries: %s', (source, expected) => {
+    expect(inline(source)).toBe(expected);
+    expect(latexToUnicodeApproximation(source)).toBe(expected);
+  });
+
   it('行内根式也跨过无定界符环境判断整体幂分组', () => {
     expect(inline('\\begin{matrix}\\sqrt{x}\\end{matrix}^2')).toBe('(√x)²');
     expect(latexToUnicodeApproximation('\\begin{matrix}\\sqrt{x}\\end{matrix}^2')).toBe('(√x)²');
