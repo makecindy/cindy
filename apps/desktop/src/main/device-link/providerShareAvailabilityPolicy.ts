@@ -1,4 +1,5 @@
 import { disableShareAvailability } from './providerShareAvailabilityTransport.js';
 import { createAvailabilityPolicy } from './providerShareAvailabilityPolicyCore.js';
-export const { withAvailabilityPolicyLock, rememberAvailabilityShare, withAvailabilityPolicyMutation, hasAgentNetPoolRegistration, setAgentNetPoolDisabler } =
-  createAvailabilityPolicy(disableShareAvailability);
+import { disableAgentNetPoolShare } from './agentNetPoolDisabler.js';
+export const { withAvailabilityPolicyLock, rememberAvailabilityShare, withAvailabilityPolicyMutation, hasAgentNetPoolRegistration } =
+  createAvailabilityPolicy(disableShareAvailability, { disableAgentNetPool: disableAgentNetPoolShare });
