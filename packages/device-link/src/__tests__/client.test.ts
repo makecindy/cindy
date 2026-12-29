@@ -9009,35 +9009,38 @@ describe('DeviceLinkClient', () => {
   });
 
   it('waitUntilOnline:connectAllowed 返回 false 且未上线时立即 NOT_CONNECTED，已上线断连后离开 online 且恢复后可立即 connectNow', async () => {
+    vi.useFakeTimers();
     let allowed = false;
     const h = makeHarness({ connectAllowed: () => allowed, transportAllowed: () => allowed });
-    h.client.start();
-    const startedAt = Date.now();
-    await expect(h.client.waitUntilOnline(5_000)).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
-    expect(Date.now() - startedAt).toBeLessThan(1_000);
-    expect(h.sockets.length).toBe(0);
+    try {
+      h.client.start();
+      await expect(h.client.waitUntilOnline(5_000)).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+      expect(h.sockets.length).toBe(0);
 
-    allowed = true;
-    h.client.connectNow('host-online', { keepInFlightAttempt: true });
-    await tick();
-    h.current().ack();
-    expect(h.client.getStatus()).toBe('online');
+      allowed = true;
+      h.client.connectNow('host-online', { keepInFlightAttempt: true });
+      await vi.advanceTimersByTimeAsync(0);
+      h.current().ack();
+      expect(h.client.getStatus()).toBe('online');
 
-    allowed = false;
-    await expect(h.client.waitUntilOnline(50)).resolves.toBeUndefined();
-    h.current().emit('close', 1006);
-    expect(h.client.getStatus()).toBe('connecting');
-    await tick(80);
-    expect(h.sockets.length).toBe(1);
-    await expect(h.client.waitUntilOnline(5_000)).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+      allowed = false;
+      await expect(h.client.waitUntilOnline(50)).resolves.toBeUndefined();
+      h.current().emit('close', 1006);
+      expect(h.client.getStatus()).toBe('connecting');
+      await vi.advanceTimersByTimeAsync(500);
+      expect(h.sockets.length).toBe(1);
+      await expect(h.client.waitUntilOnline(5_000)).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
 
-    allowed = true;
-    h.client.connectNow('host-online', { keepInFlightAttempt: true });
-    await tick();
-    expect(h.sockets.length).toBe(2);
-    h.current().ack();
-    expect(h.client.getStatus()).toBe('online');
-    h.client.stop();
+      allowed = true;
+      h.client.connectNow('host-online', { keepInFlightAttempt: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.sockets.length).toBe(2);
+      h.current().ack();
+      expect(h.client.getStatus()).toBe('online');
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
   });
 
   it('transportAllowed 初始为 false 且仅在 createWebSocket 内置为 true 时仍可达 socket 工厂并上线', async () => {
