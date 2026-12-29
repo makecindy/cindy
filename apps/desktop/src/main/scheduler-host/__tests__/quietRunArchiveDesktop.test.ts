@@ -431,13 +431,34 @@ it('skips quiet archival and unused cleanup when another scheduled run is in-fli
   expect(wrote).toBe(false);
 });
 
-it('waits for pending turn-end PR publish fallback before archiving and keeps tasks with an active PR follow-up schedule open', async () => {
+it('waits for pending turn-end PR publish fallback before archiving and keeps tasks with active bound schedules open', async () => {
   const fallback = Promise.withResolvers<void>();
   trackPendingPrPublishFallback('pr-task', fallback.promise);
 
   const db = new Database(':memory:');
   try {
     db.exec(`
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY,
+        status TEXT NOT NULL,
+        updated_at INTEGER,
+        last_activity_at INTEGER,
+        user_send_at INTEGER,
+        created_at INTEGER,
+        pinned_at INTEGER,
+        snoozed_until INTEGER,
+        snoozed_at INTEGER,
+        hidden_at INTEGER,
+        source TEXT,
+        worktree_path TEXT,
+        remote_host_id TEXT,
+        agent_device_id TEXT,
+        orca_role TEXT,
+        orca_remote_lead TEXT,
+        active_turn_started_at INTEGER,
+        last_turn_ended_at INTEGER,
+        im_channel TEXT
+      );
       CREATE TABLE schedules (
         id TEXT PRIMARY KEY,
         target_session_id TEXT,
@@ -445,23 +466,27 @@ it('waits for pending turn-end PR publish fallback before archiving and keeps ta
         pr_trigger TEXT
       );
       CREATE INDEX idx_schedules_target_session ON schedules(target_session_id);
+      CREATE TABLE session_goals (session_id TEXT, status TEXT);
+      CREATE TABLE shared_task_events (
+        shared_task_id TEXT, session_id TEXT, revision INTEGER,
+        kind TEXT, terminal INTEGER, snapshot TEXT, recorded_at INTEGER
+      );
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT, payload TEXT);
+      CREATE TABLE im_bindings (target_session_id TEXT);
+      CREATE TABLE messages (session_id TEXT, role TEXT, created_at INTEGER, rewind_at INTEGER, agent_meta TEXT);
       CREATE TABLE orca_teams (id TEXT, lead_session_id TEXT, status TEXT, completed_at INTEGER);
       CREATE TABLE orca_workers (team_id TEXT, session_id TEXT, created_at INTEGER);
-      CREATE TABLE sessions (id TEXT, status TEXT);
+      INSERT INTO sessions (id, status, created_at, source, worktree_path)
+      VALUES ('pr-task', 'active', 500, 'desktop', '/repo/.cindy-worktrees/upbeat-euclid');
     `);
-    const plan = db.prepare(
-      `EXPLAIN QUERY PLAN SELECT 1 AS hit FROM schedules
-       WHERE target_session_id = ? AND status = 'active'
-         AND pr_trigger IS NOT NULL AND trim(pr_trigger) != ''
-       LIMIT 1`,
-    ).all('pr-task') as Array<{ detail: string }>;
-    expect(plan.some((row) => row.detail.includes('idx_schedules_target_session'))).toBe(true);
 
-    const queryCandidate = h.query.getMockImplementation()!;
-    h.query.mockImplementation(async (sql: string, params: string[]) =>
-      sql.includes('AND pr_trigger IS NOT NULL') || sql.includes('SELECT 1 FROM orca_teams')
-        ? db.prepare(sql).get(...params) ?? null
-        : queryCandidate(sql, params));
+    const candidatePlan = db.prepare(
+      `EXPLAIN QUERY PLAN SELECT EXISTS(SELECT 1 FROM schedules a WHERE a.target_session_id = s.id AND a.status = 'active') AS automation
+       FROM sessions s WHERE s.id = ?`,
+    ).all('pr-task') as Array<{ detail: string }>;
+    expect(candidatePlan.some((row) => row.detail.includes('idx_schedules_target_session'))).toBe(true);
+
+    h.query.mockImplementation(async (sql: string, params: unknown[]) => db.prepare(sql).get(...params) ?? null);
 
     const archiving = archiveQuietSilentTask('pr-task', 1000, null);
     await settleTurnEndWork();
@@ -478,6 +503,16 @@ it('waits for pending turn-end PR publish fallback before archiving and keeps ta
     expect(h.patch).not.toHaveBeenCalled();
 
     db.prepare("UPDATE schedules SET status = 'paused' WHERE id = 'sched-pr-1'").run();
+    db.prepare('INSERT INTO schedules VALUES (?, ?, ?, ?)').run(
+      'sched-oneshot-1',
+      'pr-task',
+      'active',
+      null,
+    );
+    await archiveQuietSilentTask('pr-task', 1000, null);
+    expect(h.patch).not.toHaveBeenCalled();
+
+    db.prepare("UPDATE schedules SET status = 'expired' WHERE id = 'sched-oneshot-1'").run();
     await archiveQuietSilentTask('pr-task', 1000, null);
     expect(h.patch).toHaveBeenCalledOnce();
   } finally {

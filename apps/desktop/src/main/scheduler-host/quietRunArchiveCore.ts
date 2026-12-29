@@ -41,11 +41,6 @@ const USED_SESSION_SQL = `SELECT 1 AS hit FROM sessions s
   )
   LIMIT 1`;
 
-const ACTIVE_PR_FOLLOW_SCHEDULE_SQL = `SELECT 1 AS hit FROM schedules
-  WHERE target_session_id = ? AND status = 'active'
-    AND pr_trigger IS NOT NULL AND trim(pr_trigger) != ''
-  LIMIT 1`;
-
 const ACTIVE_ORCA_COLLABORATION_SQL = `SELECT 1 AS hit
   WHERE EXISTS (
     SELECT 1 FROM orca_teams WHERE lead_session_id = ? AND status = 'active'
@@ -66,10 +61,10 @@ export interface QuietArchiveAttempt {
 }
 
 export async function shouldKeepSilentDispatchOpen(row: ArchiveCandidateRow): Promise<QuietArchiveVeto> {
+  if (row.automation) return true;
   const db = getDbClient();
   if (row.worktreePath && await isWorktreeDirty(row.worktreePath).catch(() => true)) return true;
   try {
-    if (await db.queryOne(ACTIVE_PR_FOLLOW_SCHEDULE_SQL, [row.id])) return true;
     return await db.queryOne(ACTIVE_ORCA_COLLABORATION_SQL, [row.id, row.id]) ? 'collaboration' : false;
   } catch {
     return true;
