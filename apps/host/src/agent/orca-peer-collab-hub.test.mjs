@@ -3175,3 +3175,158 @@ test('host codex review r4: extends already-merged queued message with adjacent 
     else process.env.CINDY_ORCA_PEER_COLLAB = prevFlag;
   }
 });
+
+test('3.08-N Host audit vp6r46 & r5082225862: chained merges B+C->A+(B+C), (A+B)+(C+D), rollback, restart recovery, negative guards, and withdrawn queued retry', async () => {
+  const prevFlag = process.env.CINDY_ORCA_PEER_COLLAB;
+  process.env.CINDY_ORCA_PEER_COLLAB = '1';
+  try {
+    let failDbMerge = false;
+    const h1 = await openHostHubEnv({
+      onWrapTx: (txArgs) => {
+        if (failDbMerge && txArgs.action === 'mergeMessages') {
+          failDbMerge = false;
+          throw new Error('HOST_SIMULATED_CHAINED_MERGE_DB_FAIL');
+        }
+      },
+    });
+    seedTeam(h1.rawDb, 'team-hchain', 'lead-hchain', [
+      { workerId: 'wh-a', sessionId: 'sh-a', label: 'Alice' },
+      { workerId: 'wh-b', sessionId: 'sh-b', label: 'Bob' },
+      { workerId: 'wh-c', sessionId: 'sh-c', label: 'Carol' },
+    ]);
+    await h1.hub.setTeamLinks({
+      teamId: 'team-hchain',
+      actor: 'lead',
+      changes: [
+        { memberASessionId: 'sh-a', memberBSessionId: 'sh-b', action: 'connect' },
+        { memberASessionId: 'sh-c', memberBSessionId: 'sh-b', action: 'connect' },
+      ],
+    });
+    await h1.setBusy('sh-b', true);
+
+    const mA = await h1.hub.sendPeerMessage({ senderSessionId: 'sh-a', recipientSessionId: 'sh-b', requestId: 'hch-a', body: 'HOST_A' });
+    const mB = await h1.hub.sendPeerMessage({ senderSessionId: 'sh-a', recipientSessionId: 'sh-b', requestId: 'hch-b', body: 'HOST_B' });
+    const mC = await h1.hub.sendPeerMessage({ senderSessionId: 'sh-a', recipientSessionId: 'sh-b', requestId: 'hch-c', body: 'HOST_C' });
+    assert.equal(mA.ok && mB.ok && mC.ok, true);
+
+    const mergeBC = await h1.hub.mergePeerQueuedMessages({
+      callerSessionId: 'sh-a',
+      targetSessionId: 'sh-b',
+      messageIds: [mB.message.id, mC.message.id],
+      mergedBody: 'HOST_BC',
+    });
+    assert.equal(mergeBC.ok, true);
+
+    const stealC = await h1.store.mergeMessages({
+      teamId: 'team-hchain',
+      survivorMessageId: mA.message.id,
+      absorbedMessageIds: [mC.message.id],
+      callerSessionId: 'sh-a',
+      mergedBody: 'HOST_STEAL_C',
+    });
+    assert.equal(stealC.ok, false);
+    assert.equal(stealC.errorCode, 'NOT_QUEUED');
+
+    const mergeABC = await h1.hub.mergePeerQueuedMessages({
+      callerSessionId: 'sh-a',
+      targetSessionId: 'sh-b',
+      messageIds: [mA.message.id, mB.message.id],
+      mergedBody: 'HOST_A_PLUS_BC',
+    });
+    assert.equal(mergeABC.ok, true);
+    const editA = await h1.hub.editPeerQueuedMessage({
+      callerSessionId: 'sh-a',
+      targetSessionId: 'sh-b',
+      messageId: mA.message.id,
+      body: 'HOST_FINAL_EDITED_ABC',
+    });
+    assert.equal(editA.ok, true);
+
+    const p1 = await h1.hub.sendPeerMessage({ senderSessionId: 'sh-a', recipientSessionId: 'sh-b', requestId: 'hp-1', body: 'HP1' });
+    const p2 = await h1.hub.sendPeerMessage({ senderSessionId: 'sh-a', recipientSessionId: 'sh-b', requestId: 'hp-2', body: 'HP2' });
+    const p3 = await h1.hub.sendPeerMessage({ senderSessionId: 'sh-a', recipientSessionId: 'sh-b', requestId: 'hp-3', body: 'HP3' });
+    const p4 = await h1.hub.sendPeerMessage({ senderSessionId: 'sh-a', recipientSessionId: 'sh-b', requestId: 'hp-4', body: 'HP4' });
+    assert.equal((await h1.hub.mergePeerQueuedMessages({ callerSessionId: 'sh-a', targetSessionId: 'sh-b', messageIds: [p1.message.id, p2.message.id], mergedBody: 'HP12' })).ok, true);
+    assert.equal((await h1.hub.mergePeerQueuedMessages({ callerSessionId: 'sh-a', targetSessionId: 'sh-b', messageIds: [p3.message.id, p4.message.id], mergedBody: 'HP34' })).ok, true);
+    assert.equal((await h1.hub.mergePeerQueuedMessages({ callerSessionId: 'sh-a', targetSessionId: 'sh-b', messageIds: [p1.message.id, p3.message.id], mergedBody: 'HOST_P1234' })).ok, true);
+
+    const r1 = await h1.hub.sendPeerMessage({ senderSessionId: 'sh-a', recipientSessionId: 'sh-b', requestId: 'hr-1', body: 'HR1' });
+    const r2 = await h1.hub.sendPeerMessage({ senderSessionId: 'sh-a', recipientSessionId: 'sh-b', requestId: 'hr-2', body: 'HR2' });
+    const r3 = await h1.hub.sendPeerMessage({ senderSessionId: 'sh-a', recipientSessionId: 'sh-b', requestId: 'hr-3', body: 'HR3' });
+    assert.equal((await h1.hub.mergePeerQueuedMessages({ callerSessionId: 'sh-a', targetSessionId: 'sh-b', messageIds: [r2.message.id, r3.message.id], mergedBody: 'HR23' })).ok, true);
+    failDbMerge = true;
+    const crashed = await h1.hub.mergePeerQueuedMessages({
+      callerSessionId: 'sh-a',
+      targetSessionId: 'sh-b',
+      messageIds: [r1.message.id, r2.message.id],
+      mergedBody: 'HOST_R123_RECOVERED',
+    });
+    assert.equal(crashed.ok, false);
+    assert.equal(crashed.errorCode, 'MERGE_PERSIST_FAILED');
+
+    const d1 = await h1.hub.sendPeerMessage({ senderSessionId: 'sh-a', recipientSessionId: 'sh-b', requestId: 'hd-1', body: 'HD1' });
+    const d2 = await h1.hub.sendPeerMessage({ senderSessionId: 'sh-a', recipientSessionId: 'sh-b', requestId: 'hd-2', body: 'HD2' });
+    const d3 = await h1.hub.sendPeerMessage({ senderSessionId: 'sh-a', recipientSessionId: 'sh-b', requestId: 'hd-3', body: 'HD3' });
+    assert.equal((await h1.hub.mergePeerQueuedMessages({ callerSessionId: 'sh-a', targetSessionId: 'sh-b', messageIds: [d2.message.id, d3.message.id], mergedBody: 'HD23' })).ok, true);
+    const directClaim = await h1.store.claimForDequeue({
+      teamId: 'team-hchain',
+      messageId: d1.message.id,
+      mergedMessageIds: [d3.message.id, d2.message.id],
+      mergedBody: 'HOST_DIRECT_CLAIM_D123',
+      markAccepted: true,
+    });
+    assert.equal(directClaim.ok, true);
+    assert.equal(directClaim.message?.body, 'HOST_DIRECT_CLAIM_D123');
+    h1.coordinator.remove('sh-b', d1.message.id);
+    h1.coordinator.remove('sh-b', d2.message.id);
+
+    const mWd = await h1.hub.sendPeerMessage({ senderSessionId: 'sh-a', recipientSessionId: 'sh-b', requestId: 'h-wd-1', body: 'HOST_WITHDRAW' });
+    assert.equal(mWd.ok, true);
+    h1.coordinator.remove('sh-b', mWd.message.id);
+    h1.rawDb
+      .prepare(`INSERT INTO messages (id, session_id, client_id, role, content, created_at) VALUES (?, ?, ?, 'message_tombstone', '', ?)`)
+      .run('htomb-wd-1', 'sh-b', mWd.message.id, Date.now());
+    const retryWd = await h1.hub.sendPeerMessage({ senderSessionId: 'sh-a', recipientSessionId: 'sh-b', requestId: 'h-wd-1', body: 'HOST_WITHDRAW' });
+    assert.equal(retryWd.ok, false);
+    assert.equal(retryWd.errorCode, 'DELIVERY_REMOVED');
+
+    await awaitAgentInputQueueSnapshotPersistence('sh-b');
+    const { profileDir, ownerId } = h1;
+    await h1.closeWithoutDelete();
+
+    const h2 = await openHostHubEnv({ profileDir, ownerId });
+    await h2.coordinator.ensureQueueRestored('sh-b');
+    for (const [reqId, body, expectedSurvivor] of [
+      ['hch-a', 'HOST_A', mA.message.id],
+      ['hch-b', 'HOST_B', mA.message.id],
+      ['hch-c', 'HOST_C', mA.message.id],
+      ['hp-4', 'HP4', p1.message.id],
+      ['hr-3', 'HR3', r1.message.id],
+    ]) {
+      const retryRes = await h2.hub.sendPeerMessage({ senderSessionId: 'sh-a', recipientSessionId: 'sh-b', requestId: reqId, body });
+      assert.equal(retryRes.ok, true);
+      assert.equal(retryRes.deduplicated, true);
+      assert.equal(retryRes.effectiveMessage.id, expectedSurvivor);
+    }
+
+    h2.coordinator.resume('sh-b');
+    await settleUntil(() => (h2.deliveredTurns.get('sh-b')?.length ?? 0) >= 1, 'host chained merge 1 delivered');
+    await h2.setBusy('sh-b', false);
+    await settleUntil(() => (h2.deliveredTurns.get('sh-b')?.length ?? 0) >= 2, 'host chained merge 2 delivered');
+    await h2.setBusy('sh-b', false);
+    await settleUntil(() => (h2.deliveredTurns.get('sh-b')?.length ?? 0) >= 3, 'host chained merge 3 delivered');
+    await h2.setBusy('sh-b', false);
+    await settleUntil(
+      () => h2.coordinator.getQueueControlSnapshot('sh-b').pendingQueue.length === 0,
+      'host chained merges queue drained',
+    );
+    const joined = (h2.deliveredTurns.get('sh-b') ?? []).map((t) => t.text).join('\n');
+    const countMatches = (needle) => joined.split(needle).length - 1;
+    assert.equal(countMatches('HOST_FINAL_EDITED_ABC'), 1);
+    assert.equal(countMatches('HOST_P1234'), 1);
+    assert.equal(countMatches('HOST_R123_RECOVERED'), 1);
+  } finally {
+    if (prevFlag === undefined) delete process.env.CINDY_ORCA_PEER_COLLAB;
+    else process.env.CINDY_ORCA_PEER_COLLAB = prevFlag;
+  }
+});

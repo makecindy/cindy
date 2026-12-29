@@ -4104,4 +4104,323 @@ describe('Orca peer collab hub & storage (PR 3)', () => {
     expect(lookupWrongReporter.report).toBeNull();
     expect(lookupWrongReporter.adoptedMessages).toEqual([]);
   });
+
+  it('3.08-N audit vp6r46: chained merges B+C then A+(B+C), (A+B)+(C+D), replay, dequeue, rollback preserving old mapping, and negative guards', async () => {
+    let failSnapshotPersist = false;
+    let failDbMerge = false;
+    const h1 = createDesktopHubHarness({
+      onWrapTx: (txArgs) => {
+        if (failDbMerge && txArgs.action === 'mergeMessages') {
+          failDbMerge = false;
+          throw new Error('SIMULATED_CHAINED_MERGE_DB_FAIL');
+        }
+      },
+      onBeforeSaveSnapshot: () => {
+        if (failSnapshotPersist) {
+          failSnapshotPersist = false;
+          throw new Error('SIMULATED_SNAPSHOT_PERSIST_FAIL');
+        }
+      },
+    });
+    const tempDir = h1.tempDir;
+    const dbPath = h1.dbPath;
+    let disposedH1 = false;
+    activeDisposers.push(async () => {
+      if (!disposedH1) await h1.dispose(true);
+      else fs.rmSync(tempDir, { recursive: true, force: true });
+    });
+
+    seedTeam(h1.rawDb, 'team-chain', 'lead-chain', [
+      { workerId: 'w-a', sessionId: 'sess-a', label: 'Alice' },
+      { workerId: 'w-b', sessionId: 'sess-b', label: 'Bob' },
+      { workerId: 'w-c', sessionId: 'sess-c', label: 'Carol' },
+    ]);
+    await h1.hub.setTeamLinks({
+      teamId: 'team-chain',
+      actor: 'lead',
+      changes: [
+        { memberASessionId: 'sess-a', memberBSessionId: 'sess-b', action: 'connect' },
+        { memberASessionId: 'sess-c', memberBSessionId: 'sess-b', action: 'connect' },
+      ],
+    });
+    h1.setBusy('sess-b', true);
+
+    const mA = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'ch-a', body: 'PART_A' });
+    const mB = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'ch-b', body: 'PART_B' });
+    const mC = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'ch-c', body: 'PART_C' });
+    expect(mA.ok && mB.ok && mC.ok).toBe(true);
+    if (!mA.ok || !mB.ok || !mC.ok) throw new Error('expected sends ok');
+
+    const mergeBC = await h1.hub.mergePeerQueuedMessages({
+      callerSessionId: 'sess-a',
+      targetSessionId: 'sess-b',
+      messageIds: [mB.message.id, mC.message.id],
+      mergedBody: 'MERGED_BC',
+    });
+    expect(mergeBC.ok).toBe(true);
+    expect(h1.coordinator.getMergedPeerSurvivorClientId('sess-b', mC.message.id)).toBe(mB.message.id);
+
+    const crossBatchSteal = await h1.store.mergeMessages({
+      teamId: 'team-chain',
+      survivorMessageId: mA.message.id,
+      absorbedMessageIds: [mC.message.id],
+      callerSessionId: 'sess-a',
+      mergedBody: 'STEAL_C_WITHOUT_B',
+    });
+    expect(crossBatchSteal.ok).toBe(false);
+    if (!crossBatchSteal.ok) expect(crossBatchSteal.errorCode).toBe('NOT_QUEUED');
+
+    const crossBatchDequeue = await h1.store.claimForDequeue({
+      teamId: 'team-chain',
+      messageId: mA.message.id,
+      mergedMessageIds: [mC.message.id],
+      markAccepted: false,
+    });
+    expect(crossBatchDequeue.ok).toBe(false);
+    if (!crossBatchDequeue.ok) expect(crossBatchDequeue.errorCode).toBe('MERGE_STATE_CONFLICT');
+
+    failSnapshotPersist = true;
+    const rollbackSnap = await h1.hub.mergePeerQueuedMessages({
+      callerSessionId: 'sess-a',
+      targetSessionId: 'sess-b',
+      messageIds: [mA.message.id, mB.message.id],
+      mergedBody: 'SHOULD_ROLLBACK_SNAP',
+    });
+    expect(rollbackSnap.ok).toBe(false);
+    if (!rollbackSnap.ok) expect(rollbackSnap.errorCode).toBe('SNAPSHOT_PERSIST_FAILED');
+    expect(h1.coordinator.getMergedPeerSurvivorClientId('sess-b', mC.message.id)).toBe(mB.message.id);
+    const cAfterSnapRollback = await readMessageRecord(h1.store, {
+      teamId: 'team-chain',
+      messageId: mC.message.id,
+      callerSessionId: 'sess-a',
+      callerRole: 'worker',
+    });
+    expect(cAfterSnapRollback.message?.mergedIntoMessageId).toBe(mB.message.id);
+
+    const mergeABC = await h1.hub.mergePeerQueuedMessages({
+      callerSessionId: 'sess-a',
+      targetSessionId: 'sess-b',
+      messageIds: [mA.message.id, mB.message.id],
+      mergedBody: 'MERGED_A_PLUS_BC',
+    });
+    expect(mergeABC.ok).toBe(true);
+
+    const rowBAfter = await readMessageRecord(h1.store, { teamId: 'team-chain', messageId: mB.message.id, callerSessionId: 'sess-a', callerRole: 'worker' });
+    const rowCAfter = await readMessageRecord(h1.store, { teamId: 'team-chain', messageId: mC.message.id, callerSessionId: 'sess-a', callerRole: 'worker' });
+    expect(rowBAfter.message?.deliveryStatus).toBe('merged');
+    expect(rowBAfter.message?.mergedIntoMessageId).toBe(mA.message.id);
+    expect(rowCAfter.message?.deliveryStatus).toBe('merged');
+    expect(rowCAfter.message?.mergedIntoMessageId).toBe(mA.message.id);
+
+    const edited = await h1.hub.editPeerQueuedMessage({
+      callerSessionId: 'sess-a',
+      targetSessionId: 'sess-b',
+      messageId: mA.message.id,
+      body: 'FINAL_EDITED_A_BC',
+    });
+    expect(edited.ok).toBe(true);
+
+    const mP1 = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'ch-p1', body: 'P1' });
+    const mP2 = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'ch-p2', body: 'P2' });
+    const mP3 = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'ch-p3', body: 'P3' });
+    const mP4 = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'ch-p4', body: 'P4' });
+    expect(mP1.ok && mP2.ok && mP3.ok && mP4.ok).toBe(true);
+    if (!mP1.ok || !mP2.ok || !mP3.ok || !mP4.ok) throw new Error('expected P1-P4 ok');
+
+    expect((await h1.hub.mergePeerQueuedMessages({ callerSessionId: 'sess-a', targetSessionId: 'sess-b', messageIds: [mP1.message.id, mP2.message.id], mergedBody: 'P12' })).ok).toBe(true);
+    expect((await h1.hub.mergePeerQueuedMessages({ callerSessionId: 'sess-a', targetSessionId: 'sess-b', messageIds: [mP3.message.id, mP4.message.id], mergedBody: 'P34' })).ok).toBe(true);
+    expect((await h1.hub.mergePeerQueuedMessages({ callerSessionId: 'sess-a', targetSessionId: 'sess-b', messageIds: [mP1.message.id, mP3.message.id], mergedBody: 'P1234_MERGED' })).ok).toBe(true);
+
+    const mR1 = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'ch-r1', body: 'R1' });
+    const mR2 = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'ch-r2', body: 'R2' });
+    const mR3 = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'ch-r3', body: 'R3' });
+    expect(mR1.ok && mR2.ok && mR3.ok).toBe(true);
+    if (!mR1.ok || !mR2.ok || !mR3.ok) throw new Error('expected R1-R3 ok');
+    expect((await h1.hub.mergePeerQueuedMessages({ callerSessionId: 'sess-a', targetSessionId: 'sess-b', messageIds: [mR2.message.id, mR3.message.id], mergedBody: 'R23' })).ok).toBe(true);
+    failDbMerge = true;
+    const crashChained = await h1.hub.mergePeerQueuedMessages({
+      callerSessionId: 'sess-a',
+      targetSessionId: 'sess-b',
+      messageIds: [mR1.message.id, mR2.message.id],
+      mergedBody: 'R123_RECOVERED_AFTER_CRASH',
+    });
+    expect(crashChained.ok).toBe(false);
+    if (!crashChained.ok) expect(crashChained.errorCode).toBe('MERGE_PERSIST_FAILED');
+
+    const mDirect1 = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'ch-d1', body: 'D1' });
+    const mDirect2 = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'ch-d2', body: 'D2' });
+    const mDirect3 = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'ch-d3', body: 'D3' });
+    expect(mDirect1.ok && mDirect2.ok && mDirect3.ok).toBe(true);
+    if (!mDirect1.ok || !mDirect2.ok || !mDirect3.ok) throw new Error('expected D1-D3 ok');
+    expect((await h1.hub.mergePeerQueuedMessages({ callerSessionId: 'sess-a', targetSessionId: 'sess-b', messageIds: [mDirect2.message.id, mDirect3.message.id], mergedBody: 'D23' })).ok).toBe(true);
+    const directClaim = await h1.store.claimForDequeue({
+      teamId: 'team-chain',
+      messageId: mDirect1.message.id,
+      mergedMessageIds: [mDirect3.message.id, mDirect2.message.id],
+      mergedBody: 'DIRECT_CLAIM_D123',
+      markAccepted: true,
+    });
+    expect(directClaim.ok).toBe(true);
+    if (directClaim.ok) {
+      expect(directClaim.message?.body).toBe('DIRECT_CLAIM_D123');
+      expect(directClaim.message?.deliveryStatus).toBe('accepted');
+    }
+    const d3Row = await readMessageRecord(h1.store, { teamId: 'team-chain', messageId: mDirect3.message.id, callerSessionId: 'sess-a', callerRole: 'worker' });
+    expect(d3Row.message?.mergedIntoMessageId).toBe(mDirect1.message.id);
+    h1.coordinator.remove('sess-b', mDirect1.message.id);
+    h1.coordinator.remove('sess-b', mDirect2.message.id);
+
+    const acceptedBatchReject = await h1.store.mergeMessages({
+      teamId: 'team-chain',
+      survivorMessageId: mA.message.id,
+      absorbedMessageIds: [mDirect1.message.id, mDirect3.message.id],
+      callerSessionId: 'sess-a',
+      mergedBody: 'BAD_ACCEPTED_BATCH',
+    });
+    expect(acceptedBatchReject.ok).toBe(false);
+    if (!acceptedBatchReject.ok) expect(acceptedBatchReject.errorCode).toBe('NOT_QUEUED');
+
+    const mCancel = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'ch-cancel', body: 'CANCEL_ME' });
+    const mCarol = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-c', recipientSessionId: 'sess-b', requestId: 'ch-carol', body: 'FROM_CAROL' });
+    const mAssign = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'ch-assign', body: 'ASSIGNED', assignmentId: 'asg-1' });
+    expect(mCancel.ok && mCarol.ok && mAssign.ok).toBe(true);
+    if (!mCancel.ok || !mCarol.ok || !mAssign.ok) throw new Error('expected guard rows ok');
+    expect((await h1.hub.cancelPeerQueuedMessage({ callerSessionId: 'sess-a', targetSessionId: 'sess-b', messageId: mCancel.message.id })).ok).toBe(true);
+
+    expect((await h1.store.mergeMessages({ teamId: 'team-chain', survivorMessageId: mA.message.id, absorbedMessageIds: [mCancel.message.id], callerSessionId: 'sess-a', mergedBody: 'BAD_CANCEL' })).ok).toBe(false);
+    expect((await h1.store.mergeMessages({ teamId: 'team-chain', survivorMessageId: mA.message.id, absorbedMessageIds: [mCarol.message.id], callerSessionId: 'sess-a', mergedBody: 'BAD_SENDER' })).ok).toBe(false);
+    expect((await h1.store.mergeMessages({ teamId: 'team-chain', survivorMessageId: mA.message.id, absorbedMessageIds: [mAssign.message.id], callerSessionId: 'sess-a', mergedBody: 'BAD_ASSIGN' })).ok).toBe(false);
+
+    await awaitAgentInputQueueSnapshotPersistence('sess-b');
+    await h1.dispose(false);
+    disposedH1 = true;
+
+    const h2 = createDesktopHubHarness({ dbPath });
+    activeDisposers.push(async () => {
+      await h2.dispose(false);
+    });
+    await h2.coordinator.ensureQueueRestored('sess-b');
+
+    for (const [reqId, expectedSurvivor] of [
+      ['ch-a', mA.message.id],
+      ['ch-b', mA.message.id],
+      ['ch-c', mA.message.id],
+      ['ch-p1', mP1.message.id],
+      ['ch-p2', mP1.message.id],
+      ['ch-p3', mP1.message.id],
+      ['ch-p4', mP1.message.id],
+      ['ch-r1', mR1.message.id],
+      ['ch-r2', mR1.message.id],
+      ['ch-r3', mR1.message.id],
+    ] as const) {
+      const retryRes = await h2.hub.sendPeerMessage({
+        senderSessionId: 'sess-a',
+        recipientSessionId: 'sess-b',
+        requestId: reqId,
+        body: 'PART_A',
+      });
+      if (retryRes.ok) {
+        expect(retryRes.deduplicated).toBe(true);
+        expect(retryRes.effectiveMessage.id).toBe(expectedSurvivor);
+      } else {
+        expect(retryRes.errorCode).toBe('REQUEST_ID_CONFLICT');
+      }
+    }
+
+    const r3AfterReplay = await readMessageRecord(h2.store, { teamId: 'team-chain', messageId: mR3.message.id, callerSessionId: 'sess-a', callerRole: 'worker' });
+    expect(r3AfterReplay.message?.deliveryStatus).toBe('merged');
+    expect(r3AfterReplay.message?.mergedIntoMessageId).toBe(mR1.message.id);
+
+    h2.coordinator.resume('sess-b');
+    await settleUntil(() => (h2.deliveredTurns.get('sess-b')?.length ?? 0) >= 5, 'chained merges delivered after restart');
+    const deliveredTexts = (h2.deliveredTurns.get('sess-b') ?? []).map((t) => t.text);
+    expect(deliveredTexts.filter((t) => t.includes('FINAL_EDITED_A_BC'))).toHaveLength(1);
+    expect(deliveredTexts.filter((t) => t.includes('P1234_MERGED'))).toHaveLength(1);
+    expect(deliveredTexts.filter((t) => t.includes('R123_RECOVERED_AFTER_CRASH'))).toHaveLength(1);
+
+    const retryCAfterDelivery = await h2.hub.sendPeerMessage({
+      senderSessionId: 'sess-a',
+      recipientSessionId: 'sess-b',
+      requestId: 'ch-c',
+      body: 'PART_C',
+    });
+    expect(retryCAfterDelivery.ok).toBe(true);
+    if (retryCAfterDelivery.ok) {
+      expect(retryCAfterDelivery.deduplicated).toBe(true);
+      expect(retryCAfterDelivery.effectiveMessage.id).toBe(mA.message.id);
+      expect(retryCAfterDelivery.effectiveMessage.deliveryStatus).toBe('accepted');
+    }
+    expect((h2.deliveredTurns.get('sess-b') ?? []).filter((t) => t.text.includes('FINAL_EDITED_A_BC'))).toHaveLength(1);
+  });
+
+  it('3.08-N codex review r5082225862: reconciles withdrawn queued peer message before acknowledging duplicate retry', async () => {
+    const h = createDesktopHubHarness();
+    activeDisposers.push(() => h.dispose(true));
+
+    seedTeam(h.rawDb, 'team-withdraw', 'lead-withdraw', [
+      { workerId: 'w-a', sessionId: 'sess-a', label: 'Alice' },
+      { workerId: 'w-b', sessionId: 'sess-b', label: 'Bob' },
+    ]);
+    await h.hub.setTeamLinks({
+      teamId: 'team-withdraw',
+      actor: 'lead',
+      changes: [{ memberASessionId: 'sess-a', memberBSessionId: 'sess-b', action: 'connect' }],
+    });
+    h.setBusy('sess-b', true);
+
+    const withdrawn = await h.hub.sendPeerMessage({
+      senderSessionId: 'sess-a',
+      recipientSessionId: 'sess-b',
+      requestId: 'wd-1',
+      body: 'WITHDRAW_VIA_UI',
+    });
+    const kept = await h.hub.sendPeerMessage({
+      senderSessionId: 'sess-a',
+      recipientSessionId: 'sess-b',
+      requestId: 'wd-2',
+      body: 'KEEP_QUEUED',
+    });
+    expect(withdrawn.ok && kept.ok).toBe(true);
+    if (!withdrawn.ok || !kept.ok) throw new Error('expected queued ok');
+
+    h.coordinator.remove('sess-b', withdrawn.message.id);
+    h.rawDb
+      .prepare(
+        `INSERT INTO messages (id, session_id, client_id, role, content, created_at)
+         VALUES (?, ?, ?, 'message_tombstone', '', ?)`,
+      )
+      .run('tomb-wd-1', 'sess-b', withdrawn.message.id, Date.now());
+
+    const retryWithdrawn = await h.hub.sendPeerMessage({
+      senderSessionId: 'sess-a',
+      recipientSessionId: 'sess-b',
+      requestId: 'wd-1',
+      body: 'WITHDRAW_VIA_UI',
+    });
+    expect(retryWithdrawn.ok).toBe(false);
+    if (!retryWithdrawn.ok) {
+      expect(retryWithdrawn.deduplicated).toBe(true);
+      expect(retryWithdrawn.errorCode).toBe('DELIVERY_REMOVED');
+    }
+    const rowWithdrawn = await readMessageRecord(h.store, {
+      teamId: 'team-withdraw',
+      messageId: withdrawn.message.id,
+      callerSessionId: 'sess-a',
+      callerRole: 'worker',
+    });
+    expect(rowWithdrawn.message?.deliveryStatus).toBe('rejected');
+    expect(rowWithdrawn.message?.errorCode).toBe('DELIVERY_REMOVED');
+
+    const retryKept = await h.hub.sendPeerMessage({
+      senderSessionId: 'sess-a',
+      recipientSessionId: 'sess-b',
+      requestId: 'wd-2',
+      body: 'KEEP_QUEUED',
+    });
+    expect(retryKept.ok).toBe(true);
+    if (retryKept.ok) {
+      expect(retryKept.deduplicated).toBe(true);
+      expect(retryKept.effectiveMessage.deliveryStatus).toBe('queued');
+    }
+  });
 });

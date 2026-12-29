@@ -1066,6 +1066,25 @@ export function runOrcaPeerCollabTransaction(
         && (didUpdate || cur === 'accepted' || cur === 'delivered')
           ? normalizeIdList(args.mergedMessageIds).filter((id) => id !== args.id)
           : [];
+      const repointMergedDescendants = (targetSurvivorId: string, absorbedRootId: string, updatedAt: number): void => {
+        const frontier: string[] = [absorbedRootId];
+        const visited = new Set<string>([targetSurvivorId, absorbedRootId]);
+        while (frontier.length > 0) {
+          const parentId = frontier.shift()!;
+          const children = db
+            .prepare(`SELECT id FROM orca_team_messages WHERE merged_into_message_id = ?`)
+            .all(parentId) as Array<{ id?: unknown }>;
+          for (const child of children) {
+            const childId = String(child.id);
+            if (visited.has(childId)) continue;
+            visited.add(childId);
+            db.prepare(
+              `UPDATE orca_team_messages SET merged_into_message_id = ?, updated_at = ? WHERE id = ? AND delivery_status = 'merged'`,
+            ).run(targetSurvivorId, updatedAt, childId);
+            frontier.push(childId);
+          }
+        }
+      };
       for (const absorbedId of syncMergedIds) {
         const res = db
           .prepare(
@@ -1085,9 +1104,7 @@ export function runOrcaPeerCollabTransaction(
             String(existing.recipient_session_id),
           );
         if (res.changes > 0) {
-          db.prepare(
-            `UPDATE orca_team_messages SET merged_into_message_id = ?, updated_at = ? WHERE merged_into_message_id = ?`,
-          ).run(args.id, args.now, absorbedId);
+          repointMergedDescendants(args.id, absorbedId, args.now);
           didUpdate = true;
         }
       }
@@ -1193,6 +1210,8 @@ export function runOrcaPeerCollabTransaction(
       for (const extraId of normalizeIdList(args.mergedMessageIds)) {
         if (extraId !== args.messageId) constituentIds.add(extraId);
       }
+      const constituentRows: Record<string, unknown>[] = [];
+      const liveRootIds = new Set<string>([args.messageId]);
       const unmergedRows: Record<string, unknown>[] = [];
       for (const constituentId of constituentIds) {
         const cRow = selectMessageById.get(constituentId) as Record<string, unknown> | undefined;
@@ -1212,24 +1231,109 @@ export function runOrcaPeerCollabTransaction(
             record: toMessageRecord(row),
           };
         }
-        const alreadyMergedIntoSurvivor =
-          cRow.delivery_status === 'merged' && cRow.merged_into_message_id === args.messageId;
-        if (!alreadyMergedIntoSurvivor) {
-          if (cRow.delivery_status !== 'queued' && cRow.delivery_status !== 'pending') {
+        constituentRows.push(cRow);
+        if (cRow.delivery_status === 'queued' || cRow.delivery_status === 'pending') {
+          liveRootIds.add(constituentId);
+          unmergedRows.push(cRow);
+        }
+      }
+      const reparentRowsById = new Map<string, Record<string, unknown>>();
+      for (const cRow of constituentRows) {
+        const cId = String(cRow.id);
+        if (liveRootIds.has(cId)) continue;
+        if (cRow.delivery_status !== 'merged') {
+          return {
+            ok: false,
+            errorCode: 'MERGE_STATE_CONFLICT',
+            action: 'discard',
+            message: `Constituent peer message ${cId} is in status ${String(cRow.delivery_status)}`,
+            record: toMessageRecord(row),
+          };
+        }
+        let cursor: Record<string, unknown> = cRow;
+        const seen = new Set<string>([cId]);
+        let verifiedOwnerId: string | null = null;
+        for (let hop = 0; hop < 16; hop += 1) {
+          const nextId = typeof cursor.merged_into_message_id === 'string' ? cursor.merged_into_message_id : '';
+          if (!nextId || seen.has(nextId)) break;
+          seen.add(nextId);
+          if (nextId === args.messageId) {
+            verifiedOwnerId = nextId;
+            break;
+          }
+          const nextRow = selectMessageById.get(nextId) as Record<string, unknown> | undefined;
+          if (
+            !nextRow
+            || nextRow.team_id !== row.team_id
+            || nextRow.channel_kind !== 'peer'
+            || nextRow.sender_session_id !== row.sender_session_id
+            || nextRow.recipient_session_id !== row.recipient_session_id
+            || Number(nextRow.link_epoch) !== activeEpoch
+          ) {
+            break;
+          }
+          if (liveRootIds.has(nextId)) {
+            verifiedOwnerId = nextId;
+            break;
+          }
+          if (nextRow.delivery_status !== 'merged') break;
+          cursor = nextRow;
+        }
+        if (!verifiedOwnerId) {
+          return {
+            ok: false,
+            errorCode: 'MERGE_STATE_CONFLICT',
+            action: 'discard',
+            message: `Constituent peer message ${cId} belongs to an unrelated merge batch`,
+            record: toMessageRecord(row),
+          };
+        }
+        if (cRow.merged_into_message_id !== args.messageId) {
+          reparentRowsById.set(cId, cRow);
+        }
+      }
+      const childFrontier: string[] = unmergedRows.map((r) => String(r.id));
+      const visitedChildren = new Set<string>([args.messageId, ...childFrontier]);
+      while (childFrontier.length > 0) {
+        const parentId = childFrontier.shift()!;
+        const dbChildren = db
+          .prepare(`SELECT * FROM orca_team_messages WHERE merged_into_message_id = ?`)
+          .all(parentId) as Record<string, unknown>[];
+        for (const childRow of dbChildren) {
+          const childId = String(childRow.id);
+          if (visitedChildren.has(childId)) continue;
+          visitedChildren.add(childId);
+          if (
+            childRow.team_id !== row.team_id
+            || childRow.channel_kind !== 'peer'
+            || childRow.sender_session_id !== row.sender_session_id
+            || childRow.recipient_session_id !== row.recipient_session_id
+            || Number(childRow.link_epoch) !== activeEpoch
+          ) {
+            return {
+              ok: false,
+              errorCode: 'LINK_EPOCH_MISMATCH',
+              action: 'discard',
+              message: `Constituent peer message ${childId} failed link epoch check`,
+              record: toMessageRecord(row),
+            };
+          }
+          if (childRow.delivery_status !== 'merged') {
             return {
               ok: false,
               errorCode: 'MERGE_STATE_CONFLICT',
               action: 'discard',
-              message: `Constituent peer message ${constituentId} is in status ${String(cRow.delivery_status)}`,
+              message: `Constituent peer message ${childId} is in status ${String(childRow.delivery_status)}`,
               record: toMessageRecord(row),
             };
           }
-          unmergedRows.push(cRow);
+          reparentRowsById.set(childId, childRow);
+          childFrontier.push(childId);
         }
       }
-      if (unmergedRows.length > 0) {
+      if (unmergedRows.length > 0 || reparentRowsById.size > 0) {
         const baselineExpectsReply = Number(row.expects_reply);
-        const rowsToCheck = [row, ...unmergedRows];
+        const rowsToCheck = [row, ...unmergedRows, ...reparentRowsById.values()];
         for (const r of rowsToCheck) {
           const refs = parseReferences(r.references_json);
           if (
@@ -1266,7 +1370,7 @@ export function runOrcaPeerCollabTransaction(
           }
         }
         const trimmedMergedBody = typeof args.mergedBody === 'string' ? args.mergedBody.trim() : '';
-        if (trimmedMergedBody.length > 0) {
+        if (unmergedRows.length > 0 && trimmedMergedBody.length > 0) {
           db.prepare(
             `UPDATE orca_team_messages SET body = ?, revision = revision + 1, updated_at = ? WHERE id = ?`,
           ).run(trimmedMergedBody, args.now, args.messageId);
@@ -1278,9 +1382,11 @@ export function runOrcaPeerCollabTransaction(
              SET delivery_status = 'merged', merged_into_message_id = ?, revision = revision + 1, updated_at = ?
              WHERE id = ? AND delivery_status IN ('pending', 'queued')`,
           ).run(args.messageId, args.now, constituentId);
+        }
+        for (const reparentId of reparentRowsById.keys()) {
           db.prepare(
-            `UPDATE orca_team_messages SET merged_into_message_id = ?, updated_at = ? WHERE merged_into_message_id = ?`,
-          ).run(args.messageId, args.now, constituentId);
+            `UPDATE orca_team_messages SET merged_into_message_id = ?, updated_at = ? WHERE id = ? AND delivery_status = 'merged'`,
+          ).run(args.messageId, args.now, reparentId);
         }
       }
 
@@ -1520,9 +1626,9 @@ export function runOrcaPeerCollabTransaction(
       }
 
       const baselineExpectsReply = Number(survivor.expects_reply);
-      const unmergedAbsorbedIds: string[] = [];
-      for (let i = 0; i < allRows.length; i += 1) {
-        const r = allRows[i]!;
+      const validateMergeCandidateRow = (
+        r: Record<string, unknown>,
+      ): { ok: true } | { ok: false; errorCode: string; message: string } => {
         if (r.sender_session_id !== args.callerSessionId || r.recipient_session_id !== survivor.recipient_session_id) {
           return { ok: false, errorCode: 'SENDER_MISMATCH', message: 'All merged messages must share sender and recipient' };
         }
@@ -1544,19 +1650,85 @@ export function runOrcaPeerCollabTransaction(
         if (Number(r.expects_reply) !== baselineExpectsReply) {
           return { ok: false, errorCode: 'EXPECTS_REPLY_MISMATCH', message: 'Merged messages must agree on expectsReply' };
         }
+        return { ok: true };
+      };
+
+      const liveRootIds = new Set<string>([args.survivorMessageId]);
+      const unmergedAbsorbedIds: string[] = [];
+      for (let i = 0; i < allRows.length; i += 1) {
+        const r = allRows[i]!;
+        const check = validateMergeCandidateRow(r);
+        if (!check.ok) return check;
         if (i > 0) {
-          const alreadyMergedIntoSurvivor =
-            r.delivery_status === 'merged' && r.merged_into_message_id === args.survivorMessageId;
-          const okAbsorbed =
+          const isLiveRoot =
             r.delivery_status === 'queued'
-            || alreadyMergedIntoSurvivor
-            || (args.allowAlreadyMerged && r.delivery_status === 'pending');
-          if (!okAbsorbed) {
-            return { ok: false, errorCode: 'NOT_QUEUED', message: `Absorbed message ${String(r.id)} is not queued` };
+            || (args.allowAlreadyMerged === true && r.delivery_status === 'pending');
+          if (isLiveRoot) {
+            const id = String(r.id);
+            liveRootIds.add(id);
+            unmergedAbsorbedIds.push(id);
           }
-          if (!alreadyMergedIntoSurvivor) {
-            unmergedAbsorbedIds.push(String(r.id));
+        }
+      }
+
+      const reparentIds = new Set<string>();
+      for (let i = 1; i < allRows.length; i += 1) {
+        const r = allRows[i]!;
+        const rId = String(r.id);
+        if (liveRootIds.has(rId)) continue;
+        if (r.delivery_status !== 'merged') {
+          return { ok: false, errorCode: 'NOT_QUEUED', message: `Absorbed message ${rId} is not queued` };
+        }
+        let cursor: Record<string, unknown> = r;
+        const seen = new Set<string>([rId]);
+        let verifiedOwnerId: string | null = null;
+        for (let hop = 0; hop < 16; hop += 1) {
+          const nextId = typeof cursor.merged_into_message_id === 'string' ? cursor.merged_into_message_id : '';
+          if (!nextId || seen.has(nextId)) break;
+          seen.add(nextId);
+          if (nextId === args.survivorMessageId) {
+            verifiedOwnerId = nextId;
+            break;
           }
+          const nextRow = selectMessageById.get(nextId) as Record<string, unknown> | undefined;
+          if (!nextRow || nextRow.team_id !== args.teamId || nextRow.channel_kind !== 'peer') break;
+          if (!validateMergeCandidateRow(nextRow).ok) break;
+          if (liveRootIds.has(nextId)) {
+            verifiedOwnerId = nextId;
+            break;
+          }
+          if (nextRow.delivery_status !== 'merged') break;
+          cursor = nextRow;
+        }
+        if (!verifiedOwnerId) {
+          return { ok: false, errorCode: 'NOT_QUEUED', message: `Absorbed message ${rId} is not queued` };
+        }
+        if (r.merged_into_message_id !== args.survivorMessageId) {
+          reparentIds.add(rId);
+        }
+      }
+
+      const childFrontier: string[] = [...unmergedAbsorbedIds];
+      const visitedChildren = new Set<string>([args.survivorMessageId, ...unmergedAbsorbedIds]);
+      while (childFrontier.length > 0) {
+        const parentId = childFrontier.shift()!;
+        const dbChildren = db
+          .prepare(`SELECT * FROM orca_team_messages WHERE merged_into_message_id = ?`)
+          .all(parentId) as Record<string, unknown>[];
+        for (const childRow of dbChildren) {
+          const childId = String(childRow.id);
+          if (visitedChildren.has(childId)) continue;
+          visitedChildren.add(childId);
+          if (childRow.team_id !== args.teamId || childRow.channel_kind !== 'peer') {
+            return { ok: false, errorCode: 'NOT_FOUND', message: `Message ${childId} not found` };
+          }
+          const check = validateMergeCandidateRow(childRow);
+          if (!check.ok) return check;
+          if (childRow.delivery_status !== 'merged') {
+            return { ok: false, errorCode: 'NOT_QUEUED', message: `Absorbed message ${childId} is not queued` };
+          }
+          reparentIds.add(childId);
+          childFrontier.push(childId);
         }
       }
 
@@ -1564,10 +1736,18 @@ export function runOrcaPeerCollabTransaction(
         if (!args.allowAlreadyMerged) {
           return { ok: false, errorCode: 'NOT_QUEUED', message: 'No unmerged queued messages to merge' };
         }
+        for (const reparentId of reparentIds) {
+          db.prepare(
+            `UPDATE orca_team_messages SET merged_into_message_id = ?, updated_at = ? WHERE id = ? AND delivery_status = 'merged'`,
+          ).run(args.survivorMessageId, args.now, reparentId);
+        }
+        const refreshedAbsorbed: OrcaTeamMessageRecord[] = absorbedIds.map((absorbedId) =>
+          toMessageRecord(selectMessageById.get(absorbedId) as Record<string, unknown>),
+        );
         return {
           ok: true,
           survivor: toMessageRecord(survivor),
-          absorbed: allRows.slice(1).map((r) => toMessageRecord(r)),
+          absorbed: refreshedAbsorbed,
         };
       }
 
@@ -1581,9 +1761,11 @@ export function runOrcaPeerCollabTransaction(
            SET delivery_status = 'merged', merged_into_message_id = ?, revision = revision + 1, updated_at = ?
            WHERE id = ?`,
         ).run(args.survivorMessageId, args.now, absorbedId);
+      }
+      for (const reparentId of reparentIds) {
         db.prepare(
-          `UPDATE orca_team_messages SET merged_into_message_id = ?, updated_at = ? WHERE merged_into_message_id = ?`,
-        ).run(args.survivorMessageId, args.now, absorbedId);
+          `UPDATE orca_team_messages SET merged_into_message_id = ?, updated_at = ? WHERE id = ? AND delivery_status = 'merged'`,
+        ).run(args.survivorMessageId, args.now, reparentId);
       }
       const updatedAbsorbed: OrcaTeamMessageRecord[] = absorbedIds.map((absorbedId) =>
         toMessageRecord(selectMessageById.get(absorbedId) as Record<string, unknown>),
@@ -1821,7 +2003,8 @@ export function runOrcaPeerCollabTransaction(
         };
       }
       const effectiveId = String(effective.id);
-      if (String(effective.delivery_status) !== 'pending') {
+      const initialStatus = String(effective.delivery_status);
+      if (initialStatus !== 'pending' && initialStatus !== 'queued') {
         return {
           ok: true,
           pendingResolution: 'already_settled',
@@ -1846,7 +2029,7 @@ export function runOrcaPeerCollabTransaction(
           `UPDATE orca_team_messages
            SET delivery_status = 'uncertain', error_code = 'DELIVERY_UNKNOWN',
                error_message = 'Peer message delivery outcome unconfirmed on retry', updated_at = ?
-           WHERE id = ? AND delivery_status = 'pending'`,
+           WHERE id = ? AND delivery_status IN ('pending', 'queued')`,
         ).run(args.now, effectiveId);
         const updated = selectMessageById.get(effectiveId) as Record<string, unknown>;
         return {
@@ -1927,7 +2110,7 @@ export function runOrcaPeerCollabTransaction(
               `UPDATE orca_team_messages
                SET delivery_status = 'voided_disconnected', error_code = ?,
                    error_message = ?, updated_at = ?
-               WHERE id = ? AND delivery_status = 'pending'`,
+               WHERE id = ? AND delivery_status IN ('pending', 'queued')`,
             ).run(voidCode, voidMsg, args.now, effectiveId);
             const updated = selectMessageById.get(effectiveId) as Record<string, unknown>;
             return {
@@ -1936,11 +2119,13 @@ export function runOrcaPeerCollabTransaction(
               message: toMessageRecord(updated),
             };
           }
-          db.prepare(
-            `UPDATE orca_team_messages
-             SET delivery_status = 'queued', error_code = NULL, error_message = NULL, updated_at = ?
-             WHERE id = ? AND delivery_status = 'pending'`,
-          ).run(args.now, effectiveId);
+          if (initialStatus === 'pending') {
+            db.prepare(
+              `UPDATE orca_team_messages
+               SET delivery_status = 'queued', error_code = NULL, error_message = NULL, updated_at = ?
+               WHERE id = ? AND delivery_status = 'pending'`,
+            ).run(args.now, effectiveId);
+          }
           const updated = selectMessageById.get(effectiveId) as Record<string, unknown>;
           return {
             ok: true,
@@ -1956,7 +2141,7 @@ export function runOrcaPeerCollabTransaction(
           `UPDATE orca_team_messages
            SET delivery_status = 'rejected', error_code = 'DELIVERY_REMOVED',
                error_message = 'Peer message was removed before delivery confirmation', updated_at = ?
-           WHERE id = ? AND delivery_status = 'pending'`,
+           WHERE id = ? AND delivery_status IN ('pending', 'queued')`,
         ).run(args.now, effectiveId);
         const updated = selectMessageById.get(effectiveId) as Record<string, unknown>;
         return {
@@ -1976,7 +2161,7 @@ export function runOrcaPeerCollabTransaction(
             `UPDATE orca_team_messages
              SET delivery_status = 'voided_disconnected', error_code = ?,
                  error_message = ?, updated_at = ?
-             WHERE id = ? AND delivery_status = 'pending'`,
+             WHERE id = ? AND delivery_status IN ('pending', 'queued')`,
           ).run(voidCode, voidMsg, args.now, effectiveId);
           const updated = selectMessageById.get(effectiveId) as Record<string, unknown>;
           return {
@@ -1985,11 +2170,13 @@ export function runOrcaPeerCollabTransaction(
             message: toMessageRecord(updated),
           };
         }
-        db.prepare(
-          `UPDATE orca_team_messages
-           SET delivery_status = 'queued', error_code = NULL, error_message = NULL, updated_at = ?
-           WHERE id = ? AND delivery_status = 'pending'`,
-        ).run(args.now, effectiveId);
+        if (initialStatus === 'pending') {
+          db.prepare(
+            `UPDATE orca_team_messages
+             SET delivery_status = 'queued', error_code = NULL, error_message = NULL, updated_at = ?
+             WHERE id = ? AND delivery_status = 'pending'`,
+          ).run(args.now, effectiveId);
+        }
         const updated = selectMessageById.get(effectiveId) as Record<string, unknown>;
         return {
           ok: true,
@@ -2002,13 +2189,20 @@ export function runOrcaPeerCollabTransaction(
           `UPDATE orca_team_messages
            SET delivery_status = 'uncertain', error_code = 'DELIVERY_UNKNOWN',
                error_message = 'Peer message delivery outcome unconfirmed on retry', updated_at = ?
-           WHERE id = ? AND delivery_status = 'pending'`,
+           WHERE id = ? AND delivery_status IN ('pending', 'queued')`,
         ).run(args.now, effectiveId);
         const updated = selectMessageById.get(effectiveId) as Record<string, unknown>;
         return {
           ok: true,
           pendingResolution: 'uncertain',
           message: toMessageRecord(updated),
+        };
+      }
+      if (initialStatus === 'queued') {
+        return {
+          ok: true,
+          pendingResolution: 'already_settled',
+          message: toMessageRecord(effective),
         };
       }
       if (!memberCheck.ok || !linkMatches) {

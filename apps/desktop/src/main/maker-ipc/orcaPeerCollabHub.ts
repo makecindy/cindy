@@ -860,7 +860,7 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
     if (reserved.deduplicated) {
       const nonSuccess = terminalNonSuccessResult(effectiveMsg, true);
       if (nonSuccess) return nonSuccess;
-      if (effectiveMsg.deliveryStatus !== 'pending') {
+      if (effectiveMsg.deliveryStatus !== 'pending' && effectiveMsg.deliveryStatus !== 'queued') {
         return {
           ok: true as const,
           deduplicated: true,
@@ -908,6 +908,14 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
             };
           }
           if (coordinator.getInFlightPeerDeliveryClientIds(effectiveMsg.recipientSessionId).includes(effectiveMsg.id)) {
+            if (effectiveMsg.deliveryStatus === 'queued') {
+              return {
+                ok: true as const,
+                deduplicated: true,
+                message: reservedMsg,
+                effectiveMessage: effectiveMsg,
+              };
+            }
             return {
               ok: false as const,
               deduplicated: true,

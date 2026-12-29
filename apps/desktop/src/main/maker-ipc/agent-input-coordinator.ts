@@ -6618,6 +6618,10 @@ export class AgentInputCoordinator {
       return { ok: false, reason: verdict.reason, projection: this.getProjection(sessionId) };
     }
     const originalTargets = targets.slice();
+    const previousMergedPeerTargets = new Map<string, string | undefined>();
+    for (const absorbedId of verdict.mergedClientIds) {
+      previousMergedPeerTargets.set(absorbedId, state.mergedPeerTargets.get(absorbedId));
+    }
     const lockId = params.lockSurvivorEditLockId;
     const lockHolder = lockId ? JSON.stringify([getDeviceLinkInvokeContext()?.controllerDeviceId, lockId]) : null;
     const merged = this.mergeQueuedMessagesAtomically(
@@ -6667,8 +6671,12 @@ export class AgentInputCoordinator {
               ...latest.pendingQueue.slice(idx + 1),
             ];
           }
-          for (const absorbedId of verdict.mergedClientIds) {
-            latest.mergedPeerTargets.delete(absorbedId);
+          for (const [absorbedId, previousTarget] of previousMergedPeerTargets.entries()) {
+            if (previousTarget === undefined) {
+              latest.mergedPeerTargets.delete(absorbedId);
+            } else {
+              latest.mergedPeerTargets.set(absorbedId, previousTarget);
+            }
           }
           const holders = latest.queueEditLocks.get(survivorId);
           holders?.delete(lockHolder);
