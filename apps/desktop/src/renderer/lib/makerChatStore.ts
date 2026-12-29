@@ -1223,7 +1223,7 @@ function abandonExpiredRemoteClearFence(
       const pendingQueue =
         restoredQueue.length > 0 ? [...restoredQueue, ...s.pendingQueue] : s.pendingQueue;
       const taskUpdates =
-        s.taskUpdates.size === 0 && snapshot.taskUpdates.size > 0
+        (s.taskUpdates?.size ?? 0) === 0 && (snapshot.taskUpdates?.size ?? 0) > 0
           ? new Map(snapshot.taskUpdates)
           : s.taskUpdates;
       const historyWindowIslands =

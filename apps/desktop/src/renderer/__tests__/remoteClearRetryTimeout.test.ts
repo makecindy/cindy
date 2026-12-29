@@ -114,6 +114,8 @@ function makeMessage(id: string, role: 'user' | 'assistant', content: string, of
     clientId: id,
     role,
     content,
+    toolUseId: null,
+    agentMeta: null,
     createdAt: new Date(BASE_TIME_MS + offsetMs).toISOString(),
   };
 }
@@ -122,7 +124,6 @@ function makeQueuedMessage(clientId: string, text: string, offsetMs: number): Ag
   return {
     clientId,
     text,
-    content: text,
     createdAt: new Date(BASE_TIME_MS + offsetMs).toISOString(),
     model: 'claude-sonnet-4-6',
     effort: 'medium',
