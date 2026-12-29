@@ -5174,6 +5174,8 @@ async function createCodexProxyHandle(
         resolveUserSessionId: headers => guardianParentThreadIdFromHeaders(headers) || isCollabSpawnRequest(headers)
           ? null : sessionIdFromHeaders(headers) ?? null,
         resolveUserProviderId: (requestHeaders) => {
+          const subagentRoute = subagentRouteFromHeaders(requestHeaders);
+          if (subagentRoute) return subagentRoute.providerId;
           const sessionId = sessionIdFromHeaders(requestHeaders);
           return readPoolExecutionRoute(sessionId)?.connectionId ?? (sessionId ? getUserProviderIdForSession(sessionId) : null);
         },

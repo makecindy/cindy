@@ -12114,6 +12114,64 @@ describe('Codex gateway rejection observer', () => {
   });
 });
 
+describe('Codex upstream identity diagnostic', () => {
+  it('records the subagent route provider instead of the parent session provider', async () => {
+    const { BUNDLED_CATALOG, buildUserProvider } = await import('@cindy/model-providers');
+    const { setActiveCatalog } = await import('../active-catalog.js');
+    const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
+    const { __resetCodexUpstreamIdentityLogThrottleForTests } = await import('../codex-upstream-identity-diagnostic.js');
+    const parent = buildUserProvider({
+      id: 'cprov-identity-parent', name: 'Parent',
+      runtimes: { codex: { baseUrl: 'https://parent.example/v1', wireProtocol: 'openai-responses',
+        models: [{ id: 'parent-model', name: 'parent' }] } },
+    });
+    const child = buildUserProvider({
+      id: 'cprov-identity-child', name: 'Child',
+      runtimes: { codex: { baseUrl: 'https://child.example/v1', wireProtocol: 'openai-responses',
+        models: [{ id: 'child-model', name: 'child' }] } },
+    });
+    setActiveCatalog({ ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, parent, child] });
+    const host = await freshCodexProxyHost();
+    mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43211', dispose: vi.fn(async () => undefined),
+    });
+    setSessionProvider('identity-session', parent.id);
+    host.registerComposed('identity-session', 'identity-parent-thread', 'fixture', {
+      subagentRoute: { providerId: child.id, catalogModel: 'child-model', reasoningEffort: null },
+    });
+    expect(host.registerChildThread('identity-parent-thread', 'identity-child-thread')).toBe(true);
+    try {
+      await host.ensureCodexProxyReady();
+      __resetCodexUpstreamIdentityLogThrottleForTests();
+      mockState.logger.warn.mockClear();
+      const observer = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0]?.responseObserver;
+      const sink = observer({
+        reqId: 41, method: 'POST', url: '/responses', upstreamBase: 'https://child.example/v1', status: 422,
+        requestHeaders: {
+          'thread-id': 'identity-child-thread',
+          'x-openai-subagent': 'collab_spawn',
+          'x-codex-parent-thread-id': 'identity-parent-thread',
+        },
+        responseHeaders: {},
+        requestBody: Buffer.from(JSON.stringify({ model: 'child-model', input: 'hi' })),
+      });
+      sink?.onData?.(Buffer.from('{"error":{"message":"This account only allows Codex official clients"}}'));
+      sink?.onEnd?.();
+      const line = mockState.logger.warn.mock.calls
+        .map(([entry]) => String(entry))
+        .find((entry) => entry.includes('codex upstream rejected request')) ?? '';
+      expect(line).toMatch(/providerId\s*:\s*cprov-identity-child/);
+      expect(line).toMatch(/providerSource\s*:\s*user/);
+      expect(line).toMatch(/code\s*:\s*PROVIDER_CLIENT_ADMISSION_REJECTED/);
+      expect(line).not.toContain('cprov-identity-parent');
+    } finally {
+      host.unregister('identity-session');
+      clearSessionProvider('identity-session');
+      setActiveCatalog(BUNDLED_CATALOG);
+    }
+  });
+});
+
 it('omits unaddressable function outputs only on the XD Kimi Flash Responses route', async () => {
   const host = await freshCodexProxyHost(true);
   const { buildUserProvider } = await import('@cindy/model-providers');
