@@ -270,7 +270,7 @@ async function createRuntimeFixture(
   let providerId: string | null = null;
   if (opts.changeChecks) {
     db.exec(`CREATE TABLE messages (
-      id TEXT PRIMARY KEY, session_id TEXT, role TEXT, created_at INTEGER, rewind_at INTEGER, agent_meta TEXT
+      id TEXT PRIMARY KEY, session_id TEXT, role TEXT, content TEXT DEFAULT '""', created_at INTEGER, rewind_at INTEGER, agent_meta TEXT
     )`);
     const provider = await manager.install(await writeTestCindyPackage(path.join(profile, 'check-provider.cindy'), {
       schemaVersion: 3, minCindyVersion: '0.1.61', id: 'check-provider', name: 'Check Provider', kind: 'chip',
@@ -1615,11 +1615,11 @@ test('the Cindy history change check never reads another account database', asyn
   const other = new Database(':memory:');
   other.exec(`
     CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, source TEXT, orca_role TEXT);
-    CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, role TEXT, created_at INTEGER, rewind_at INTEGER, agent_meta TEXT);
+    CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, role TEXT, content TEXT DEFAULT '""', created_at INTEGER, rewind_at INTEGER, agent_meta TEXT);
     INSERT INTO sessions VALUES ('other-session', 'active', 'desktop', NULL);
   `);
   const at = Date.now() - 600_000;
-  other.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, NULL, ?)').run('o1', 'other-session', 'user', at, '{}');
+  other.prepare('INSERT INTO messages (id, session_id, role, created_at, rewind_at, agent_meta) VALUES (?, ?, ?, ?, NULL, ?)').run('o1', 'other-session', 'user', at, '{}');
   const otherClient = createDbClientForHandle({ db: other, drizzle: drizzle(other, { schema }) });
   setCurrentDbClient(otherClient, 'someone-else');
   try {
