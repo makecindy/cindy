@@ -5127,6 +5127,7 @@
         "errors": {
           "nameRequired": "O nome a apresentar é obrigatório",
           "runtimeRequired": "Configure pelo menos um ambiente de execução (o respetivo URL base e modelos)",
+          "noAuthLoopbackOnly": "Sem autenticação, só são permitidos endereços de loopback. Para um serviço na rede local, configure o reencaminhamento de porta local e introduza o endereço local (por exemplo, http://127.0.0.1:11434).",
           "baseUrlInvalid": "O URL base tem de ser um endereço http(s) válido",
           "contextWindowInvalid": "A janela de contexto tem de ser um número inteiro positivo válido (são permitidos separadores entre grupos de algarismos)",
           "requestPathInvalid": "Comece o caminho exato do pedido com uma única /. Não use fragmentos nem segmentos de caminho . e ..; codifique espaços e caracteres não seguros com codificação percentual.",
@@ -5190,7 +5191,7 @@
           "apiKey": "Chave de API",
           "oauth": "Conta de subscrição",
           "none": "Sem autenticação",
-          "noneHelp": "Para proxies locais ou autoalojados de confiança. Cindy remove as credenciais de subscrição e os cabeçalhos de conta da CLI antes de reencaminhar os pedidos.",
+          "noneHelp": "Sem autenticação, só são permitidos endereços de loopback. Cindy remove as credenciais de subscrição e os cabeçalhos de conta da CLI antes de reencaminhar os pedidos.",
           "oauthHelp": "Para fornecedores que suportam iniciar sessão com OAuth. Escolha um fluxo por navegador ou código de dispositivo e inicie sessão na lista de fornecedores após guardar. As credenciais permanecem neste dispositivo.",
           "flowLabel": "Fluxo OAuth",
           "flow": {

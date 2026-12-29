@@ -4997,6 +4997,7 @@
         "errors": {
           "nameRequired": "請填寫顯示名稱",
           "runtimeRequired": "請至少設定一個 Runtime（填寫它的基礎 URL 和模型）",
+          "noAuthLoopbackOnly": "無驗證僅支援本機回送位址。存取區域網路服務時，請先設定本機連接埠轉送，再填入轉送位址（如 http://127.0.0.1:11434）。",
           "baseUrlInvalid": "基礎 URL 必須是有效的 http(s) 網址",
           "baseUrlRequired": "請填寫該 Runtime 的基礎 URL，或把協定改回預設",
           "contextWindowInvalid": "上下文視窗必須是合法的正整數（數字組之間可用分隔符）",
@@ -5060,7 +5061,7 @@
           "apiKey": "API 金鑰",
           "oauth": "訂閱帳號",
           "none": "無需驗證",
-          "noneHelp": "適用於本機或受信任的自託管 Proxy。Cindy 會移除 CLI 自帶的訂閱憑證和帳號標頭，再把請求發往該端點。",
+          "noneHelp": "無驗證僅支援本機回送位址。Cindy 會移除 CLI 自帶的訂閱憑證和帳號標頭，再把請求發往該端點。",
           "oauthHelp": "適用於支援 OAuth 登入的供應商。可選擇瀏覽器或裝置碼登入，儲存後從供應商清單登入。憑證保存在本機。",
           "flowLabel": "OAuth 流程",
           "flow": {

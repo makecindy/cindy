@@ -4997,6 +4997,7 @@
         "errors": {
           "nameRequired": "표시 이름을 입력하세요",
           "runtimeRequired": "Runtime을 하나 이상 구성하세요(기본 URL과 모델)",
+          "noAuthLoopbackOnly": "인증 없이는 루프백 주소만 사용할 수 있습니다. LAN 서비스에 연결하려면 로컬 포트 전달을 설정한 후 로컬 주소(예: http://127.0.0.1:11434)를 입력하세요.",
           "baseUrlInvalid": "기본 URL은 유효한 http(s) 주소여야 합니다",
           "baseUrlRequired": "이 Runtime의 기본 URL을 입력하거나 프로토콜을 기본값으로 되돌리세요",
           "contextWindowInvalid": "컨텍스트 윈도우는 유효한 양의 정수여야 합니다(숫자 그룹 사이에 구분 기호 사용 가능)",
@@ -5060,7 +5061,7 @@
           "apiKey": "API 키",
           "oauth": "구독 계정",
           "none": "인증 없음",
-          "noneHelp": "로컬 또는 신뢰할 수 있는 자체 호스팅 프록시용입니다. Cindy는 전달 전에 CLI의 구독 자격 증명과 계정 헤더를 제거합니다.",
+          "noneHelp": "인증 없이는 루프백 주소만 사용할 수 있습니다. Cindy는 전달 전에 CLI의 구독 자격 증명과 계정 헤더를 제거합니다.",
           "oauthHelp": "OAuth 로그인을 지원하는 제공자용입니다. 브라우저 또는 기기 코드 방식을 선택한 후 저장하고 제공자 목록에서 로그인하세요. 자격 증명은 이 기기에 저장됩니다.",
           "flowLabel": "OAuth 흐름",
           "flow": {

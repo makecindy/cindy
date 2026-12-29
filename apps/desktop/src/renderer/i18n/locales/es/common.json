@@ -5127,6 +5127,7 @@
         "errors": {
           "nameRequired": "El nombre para mostrar es obligatorio",
           "runtimeRequired": "Configura al menos un runtime (su URL base y sus modelos)",
+          "noAuthLoopbackOnly": "Sin autenticación solo se admiten direcciones de bucle local. Para un servicio de la LAN, configura el reenvío de puertos local e introduce la dirección local (p. ej., http://127.0.0.1:11434).",
           "baseUrlInvalid": "La URL base debe ser una dirección http(s) válida",
           "contextWindowInvalid": "La ventana de contexto debe ser un número entero positivo válido (se permiten separadores entre grupos de dígitos)",
           "requestPathInvalid": "Empieza la ruta de solicitud exacta con una sola /. No uses fragmentos ni segmentos de ruta . y ..; codifica con porcentajes los espacios y los caracteres no seguros.",
@@ -5190,7 +5191,7 @@
           "apiKey": "Clave API",
           "oauth": "Cuenta de suscripción",
           "none": "Sin autenticación",
-          "noneHelp": "Para servidores proxy locales o autohospedados de confianza. Cindy elimina las credenciales de suscripción y los encabezados de cuenta de CLI antes de reenviar solicitudes.",
+          "noneHelp": "Sin autenticación solo se admiten direcciones de bucle local. Cindy elimina las credenciales de suscripción y los encabezados de cuenta de CLI antes de reenviar solicitudes.",
           "oauthHelp": "Para proveedores que admiten el inicio de sesión con OAuth. Elige el flujo de navegador o de código de dispositivo y, después de guardar, inicia sesión desde la lista de proveedores. Las credenciales permanecen en este dispositivo.",
           "flowLabel": "Flujo OAuth",
           "flow": {

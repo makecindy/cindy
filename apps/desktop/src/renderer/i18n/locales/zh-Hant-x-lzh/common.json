@@ -4995,6 +4995,7 @@
         "errors": {
           "nameRequired": "請填顯示名稱",
           "runtimeRequired": "請至少設一 Runtime（填其基礎 URL 與模型）",
+          "noAuthLoopbackOnly": "無鑑權僅許本機回環位址。欲連區域網路服務，須先設本機連接埠轉送，再填其址（如 http://127.0.0.1:11434）。",
           "baseUrlInvalid": "基礎 URL 須為合法之 http(s) 地址",
           "baseUrlRequired": "請填此 Runtime 之基礎 URL，或將協議復為預設",
           "contextWindowInvalid": "上下文視窗須為合法正整數（數字組間可用分隔符）",
@@ -5058,7 +5059,7 @@
           "apiKey": "API 金鑰",
           "oauth": "訂閱名籍",
           "none": "無須鑑權",
-          "noneHelp": "適於此機或可信之自託管 Proxy。Cindy 將除去 CLI 自帶之訂閱憑證與帳號頭，再將請求遣往該端點。",
+          "noneHelp": "無鑑權僅許本機回環位址。Cindy 將除去 CLI 自帶之訂閱憑證與帳號頭，再將請求遣往該端點。",
           "oauthHelp": "適於支援 OAuth 登入之供方。可擇瀏覽器或裝置碼登入，存後自供方清單登門。憑證存於此機。",
           "flowLabel": "OAuth 流程",
           "flow": {

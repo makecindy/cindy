@@ -5127,6 +5127,7 @@
         "errors": {
           "nameRequired": "Le nom affiché est obligatoire",
           "runtimeRequired": "Configurez au moins un environnement d'exécution (son URL de base et ses modèles)",
+          "noAuthLoopbackOnly": "Sans authentification, seules les adresses de bouclage sont autorisées. Pour un service du réseau local, configurez une redirection de port locale et saisissez son adresse (par exemple http://127.0.0.1:11434).",
           "baseUrlInvalid": "L'URL de base doit être une adresse http(s) valide",
           "contextWindowInvalid": "La fenêtre de contexte doit être un entier positif valide (séparateurs autorisés entre les groupes de chiffres)",
           "requestPathInvalid": "Commencez le chemin de requête exact par un seul /. N'utilisez pas de fragments ni de segments de chemin . et .. ; encodez en pourcentage les espaces et les caractères non sûrs.",
@@ -5190,7 +5191,7 @@
           "apiKey": "Clé API",
           "oauth": "Compte d'abonnement",
           "none": "Aucune authentification",
-          "noneHelp": "Pour les proxys locaux ou auto-hébergés de confiance. Cindy retire les identifiants d'abonnement et les en-têtes de compte de la CLI avant de transmettre les requêtes.",
+          "noneHelp": "Sans authentification, seules les adresses de bouclage sont autorisées. Cindy retire les identifiants d'abonnement et les en-têtes de compte de la CLI avant de transmettre les requêtes.",
           "oauthHelp": "Pour les fournisseurs prenant en charge la connexion OAuth. Choisissez un flux par navigateur ou par code d'appareil, puis connectez-vous depuis la liste des fournisseurs après l'enregistrement. Les identifiants restent sur cet appareil.",
           "flowLabel": "Flux OAuth",
           "flow": {

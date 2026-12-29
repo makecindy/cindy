@@ -5043,6 +5043,7 @@
         "errors": {
           "nameRequired": "Nama tampilan wajib diisi",
           "runtimeRequired": "Konfigurasikan setidaknya satu runtime (isi base URL dan model-nya)",
+          "noAuthLoopbackOnly": "Tanpa autentikasi, hanya alamat loopback yang diizinkan. Untuk layanan LAN, atur penerusan port lokal lalu masukkan alamat lokalnya (misalnya http://127.0.0.1:11434).",
           "baseUrlInvalid": "Base URL harus berupa alamat http(s) yang valid",
           "baseUrlRequired": "Isi Base URL runtime ini, atau kembalikan protokolnya ke default",
           "contextWindowInvalid": "Jendela konteks harus bilangan bulat positif yang valid (pemisah boleh dipakai antar kelompok angka)",
@@ -5106,7 +5107,7 @@
           "apiKey": "API key",
           "oauth": "Akun langganan",
           "none": "Tanpa autentikasi",
-          "noneHelp": "Untuk Proxy lokal atau self-hosted yang tepercaya. Cindy menghapus kredensial langganan dan header akun bawaan CLI, lalu meneruskan permintaan ke endpoint tersebut.",
+          "noneHelp": "Tanpa autentikasi, hanya alamat loopback yang diizinkan. Cindy menghapus kredensial langganan dan header akun bawaan CLI, lalu meneruskan permintaan ke endpoint tersebut.",
           "oauthHelp": "Untuk penyedia yang mendukung login OAuth. Pilih alur browser atau kode perangkat, lalu mulai login dari daftar penyedia setelah disimpan. Kredensial disimpan di perangkat ini.",
           "flowLabel": "Alur OAuth",
           "flow": {

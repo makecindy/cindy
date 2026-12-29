@@ -5057,6 +5057,7 @@
         "errors": {
           "nameRequired": "Anzeigename ist erforderlich",
           "runtimeRequired": "Mindestens eine Laufzeit konfigurieren (Basis-URL und Modelle)",
+          "noAuthLoopbackOnly": "Ohne Authentifizierung sind nur Loopback-Adressen zulässig. Für einen LAN-Dienst richte eine lokale Portweiterleitung ein und gib die lokale Adresse ein (z. B. http://127.0.0.1:11434).",
           "baseUrlInvalid": "Die Basis-URL muss eine gültige http(s)-Adresse sein",
           "contextWindowInvalid": "Das Kontextfenster muss eine gültige positive Ganzzahl sein (Trennzeichen zwischen Zifferngruppen sind zulässig).",
           "requestPathInvalid": "Den exakten Anfragepfad mit einem einzelnen / beginnen. Keine Fragmente oder Pfadsegmente mit . und .. verwenden; Leerzeichen und unsichere Zeichen prozentkodieren.",
@@ -5120,7 +5121,7 @@
           "apiKey": "API-Schlüssel",
           "oauth": "Abonnementkonto",
           "none": "Keine Authentifizierung",
-          "noneHelp": "Für lokale oder vertrauenswürdige selbst gehostete Proxys. Cindy entfernt die Abonnement-Zugangsdaten und Konto-Header der CLI, bevor Anfragen weitergeleitet werden.",
+          "noneHelp": "Ohne Authentifizierung sind nur Loopback-Adressen zulässig. Cindy entfernt die Abonnement-Zugangsdaten und Konto-Header der CLI, bevor Anfragen weitergeleitet werden.",
           "oauthHelp": "Für Anbieter, die eine OAuth-Anmeldung unterstützen. Wähle einen Browser- oder Gerätecode-Ablauf und melde dich nach dem Speichern über die Anbieterliste an. Die Zugangsdaten bleiben auf diesem Gerät.",
           "flowLabel": "OAuth-Ablauf",
           "flow": {

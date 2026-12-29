@@ -5057,6 +5057,7 @@
         "errors": {
           "nameRequired": "Display name is required",
           "runtimeRequired": "Configure at least one runtime (its base URL and models)",
+          "noAuthLoopbackOnly": "Without authentication, only loopback addresses are allowed. For a LAN service, set up local port forwarding and enter the forwarded address (e.g. http://127.0.0.1:11434).",
           "baseUrlInvalid": "Base URL must be a valid http(s) address",
           "baseUrlRequired": "Enter this runtime's Base URL, or switch its protocol back to the default",
           "contextWindowInvalid": "Context window must be a valid positive integer (separators allowed between digit groups)",
@@ -5120,7 +5121,7 @@
           "apiKey": "API key",
           "oauth": "Subscription account",
           "none": "No authentication",
-          "noneHelp": "For local or trusted self-hosted proxies. Cindy removes the CLI's subscription credentials and account headers before forwarding requests.",
+          "noneHelp": "Without authentication, only loopback addresses are allowed. Cindy removes the CLI's subscription credentials and account headers before forwarding requests.",
           "oauthHelp": "For providers that support OAuth sign-in. Choose a browser or device-code flow, then sign in from the provider list after saving. Credentials stay on this device.",
           "flowLabel": "OAuth flow",
           "flow": {
