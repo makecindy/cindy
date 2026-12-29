@@ -10,7 +10,7 @@ export interface GhostBridgeOptions {
 export function bridgeRejection(message: string, fields: Record<string, unknown>, transport: GhostBridgeErrorTransport): unknown {
   const error = Object.assign(new Error(message), fields);
   if (transport === 'error') return error;
-  return { name: error.name, message: error.message, stack: error.stack, ...fields };
+  return { name: error.name, message: error.message, stack: error.stack, ...fields, __cindyBridgeError: true };
 }
 export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; id: string; nativeUiConsumers?: PluginUiInterest[] }>; send: (payload: unknown) => Promise<any>; supportsDownloadConfirm?: true }, options: GhostBridgeOptions = {}) {
   const transport = options.errorTransport ?? 'error';

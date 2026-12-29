@@ -5793,6 +5793,7 @@ describe('ghost · 插件拒绝错误的跨隔离边界形态', () => {
       retryable: false,
       reason: 'PERMISSION_MODE_EXCEEDS_PLUGIN_POLICY',
       requiredPermissionMode: 'bypassPermissions',
+      __cindyBridgeError: true,
     });
   });
 

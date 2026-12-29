@@ -1,16 +1,23 @@
 (function () {
   "use strict";
-  var api = typeof window !== "undefined" ? window.cindy : undefined;
+  if (typeof window === "undefined") return;
+  var api = window.__cindyBridge__ !== undefined ? window.__cindyBridge__ : window.cindy;
   if (!api || typeof api !== "object") return;
+
+  function isSkippedKey(key) {
+    return key === "message" || key === "stack" || key === "__cindyBridgeError" ||
+      key === "__proto__" || key === "constructor" || key === "prototype";
+  }
 
   function rebuild(error) {
     if (!error || typeof error !== "object" || error instanceof Error) return error;
+    if (error.__cindyBridgeError !== true) return error;
     var message = typeof error.message === "string" ? error.message : String(error.message == null ? "" : error.message);
     var rebuilt = new Error(message);
     var keys = Object.keys(error);
     for (var index = 0; index < keys.length; index += 1) {
       var key = keys[index];
-      if (key === "message" || key === "stack") continue;
+      if (isSkippedKey(key)) continue;
       rebuilt[key] = error[key];
     }
     return rebuilt;
@@ -55,24 +62,11 @@
     return "{" + parts.join(",") + "}";
   }
 
-  if (Object.keys(api).length === 0) return;
   var wrappedApi = wrap(api);
-  if (shape(wrappedApi) !== shape(api)) return;
-
-  try {
-    window.cindy = wrappedApi;
-    if (window.cindy !== api) return;
-  } catch (error) {
-    void error;
-  }
-  try {
-    delete window.cindy;
-  } catch (error) {
-    void error;
-  }
+  var exposedApi = shape(wrappedApi) === shape(api) ? wrappedApi : api;
   try {
     Object.defineProperty(window, "cindy", {
-      value: wrappedApi, configurable: true, writable: true, enumerable: true,
+      value: exposedApi, writable: false, configurable: false, enumerable: true,
     });
   } catch (error) {
     void error;

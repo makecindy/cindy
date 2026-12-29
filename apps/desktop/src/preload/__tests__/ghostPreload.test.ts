@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { createContext, runInContext } from 'node:vm';
 import { beforeEach, expect, it, vi } from 'vitest';
 
 type GhostPageApi = {
@@ -6,16 +8,19 @@ type GhostPageApi = {
 };
 
 const boundary = vi.hoisted(() => ({
+  name: '',
   api: null as GhostPageApi | null,
   invoke: vi.fn(),
 }));
 
 vi.mock('electron', () => ({
-  contextBridge: { exposeInMainWorld: (_name: string, api: GhostPageApi) => { boundary.api = api; } },
+  contextBridge: { exposeInMainWorld: (name: string, api: GhostPageApi) => { boundary.name = name; boundary.api = api; } },
   ipcRenderer: { invoke: boundary.invoke, on: () => undefined },
 }));
 
 import '../ghostPreload';
+
+const runtimeSource = readFileSync(new URL('../../main/cindy-brain/runtime/ghostBridgeErrorRuntime.js', import.meta.url), 'utf8');
 
 const copyThroughContextIsolation = (value: unknown): unknown => {
   if (value instanceof Error) return { name: value.name, message: value.message, stack: value.stack };
@@ -56,6 +61,27 @@ it('桌面内嵌插件页面读到项目目标拒绝的机器可读字段', asyn
   const crossed = copyThroughContextIsolation(failure) as Record<string, unknown>;
   expect(crossed).toMatchObject({
     code: 'PERMISSION_DENIED',
+    reason: 'PERMISSION_MODE_EXCEEDS_PLUGIN_POLICY',
+    requiredPermissionMode: 'bypassPermissions',
+  });
+});
+
+it('preload 暴露 __cindyBridge__，插件页面包装后 window.cindy 只读且拒绝是带字段的 Error', async () => {
+  expect(boundary.name).toBe('__cindyBridge__');
+  const window: Record<string, unknown> = {};
+  Object.defineProperty(window, '__cindyBridge__', { value: boundary.api, writable: false, configurable: false });
+  const context = createContext({ window });
+  runInContext(runtimeSource, context);
+  const descriptor = Object.getOwnPropertyDescriptor(window, 'cindy')!;
+  expect(descriptor.writable).toBe(false);
+  expect(descriptor.configurable).toBe(false);
+  const PageError = runInContext('Error', context);
+  const failure = await (window.cindy as GhostPageApi).tasks.create({}).catch((error: unknown) => error);
+  expect(failure instanceof PageError).toBe(true);
+  expect(failure).toMatchObject({
+    message: 'permission mode exceeds plugin policy',
+    code: 'PERMISSION_DENIED',
+    retryable: false,
     reason: 'PERMISSION_MODE_EXCEEDS_PLUGIN_POLICY',
     requiredPermissionMode: 'bypassPermissions',
   });

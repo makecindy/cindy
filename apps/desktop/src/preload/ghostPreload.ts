@@ -7,4 +7,4 @@ const bridge = createGhostPageBridge({
   send: payload => ipcRenderer.invoke('ghost-pipe:send', payload),
 }, { errorTransport: 'plain-data' });
 ipcRenderer.on('ghost-pipe:message', (_event, payload: unknown) => bridge.deliver(payload));
-contextBridge.exposeInMainWorld('cindy', bridge.api);
+contextBridge.exposeInMainWorld('__cindyBridge__', bridge.api);
