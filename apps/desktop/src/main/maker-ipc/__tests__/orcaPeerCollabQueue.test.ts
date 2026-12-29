@@ -114,8 +114,7 @@ function createSnapshotDb() {
       content TEXT NOT NULL,
       agent_meta TEXT,
       created_at INTEGER NOT NULL,
-      rewind_at INTEGER,
-      agent_meta TEXT
+      rewind_at INTEGER
     );
     CREATE TABLE agent_input_queue_snapshots (
       session_id TEXT PRIMARY KEY,
