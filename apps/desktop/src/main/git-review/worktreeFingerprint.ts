@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { constants, promises as fs, type BigIntStats } from 'node:fs';
+import { constants, promises as fs, type BigIntStats, type Dirent } from 'node:fs';
 import path from 'node:path';
 
 import { isPathInside, repoRelativeFsPath } from './fsPathGuard.js';
@@ -53,6 +53,56 @@ export async function worktreePathExists(repoRoot: string, gitPath: string): Pro
   } catch (err) {
     return !isMissingEntryError(err);
   }
+}
+
+export async function computeEmptyWorktreeDirOid(repoRoot: string, gitPath: string): Promise<string | null> {
+  const parts = gitPath.split('/');
+  if (parts.some((part) => !part || part === '.' || part === '..')) return null;
+  const leafName = parts[parts.length - 1];
+  if (!leafName) return null;
+  let repoRootReal: string;
+  try {
+    repoRootReal = await fs.realpath(repoRoot);
+  } catch {
+    return null;
+  }
+  const candidate = repoRelativeFsPath(repoRootReal, gitPath);
+  if (!isPathInside(repoRootReal, candidate)) return null;
+  let parentReal: string;
+  try {
+    parentReal = await fs.realpath(path.dirname(candidate));
+  } catch {
+    return null;
+  }
+  if (!isPathInside(repoRootReal, parentReal)) return null;
+  const leafPath = path.join(parentReal, leafName);
+  let stat: BigIntStats;
+  try {
+    stat = await fs.lstat(leafPath, { bigint: true });
+  } catch {
+    return null;
+  }
+  if (!stat.isDirectory()) return null;
+  let entries: Dirent[];
+  try {
+    entries = await fs.readdir(leafPath, { recursive: true, withFileTypes: true });
+  } catch {
+    return null;
+  }
+  const subdirs: string[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) return null;
+    const parent = entry.parentPath ?? leafPath;
+    const rel = path.relative(leafPath, path.join(parent, entry.name)).replaceAll('\\', '/');
+    if (!rel || rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) return null;
+    subdirs.push(rel);
+  }
+  subdirs.sort();
+  const hash = createHash('sha256').update('empty-dir\0');
+  for (const dir of subdirs) {
+    hash.update(dir).update('\0');
+  }
+  return hash.digest('hex');
 }
 
 export async function computeWorktreeContentOid(repoRoot: string, gitPath: string): Promise<string | null> {

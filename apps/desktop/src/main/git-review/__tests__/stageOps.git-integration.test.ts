@@ -2073,6 +2073,99 @@ exit 1
       expect(await fs.readFile(path.join(repoPath, '..notes.txt'), 'utf8')).toBe('note-base\n');
       expect(Buffer.compare(await fs.readFile(path.join(repoPath, '..dir', '..blob.bin')), originalBin)).toBe(0);
     });
+
+    it('restores a tracked file already replaced by an empty directory before preview while still blocking non-empty or changed directories', async () => {
+      await fs.mkdir(path.join(repoPath, 'config'), { recursive: true });
+      await fs.writeFile(path.join(repoPath, 'config', 'default.json'), 'committed-config\n');
+      await fs.writeFile(path.join(repoPath, 'occupied.txt'), 'committed-occupied\n');
+      await runGit(['add', 'config/default.json', 'occupied.txt'], { cwd: repoPath });
+      await runGit(['commit', '--no-gpg-sign', '-m', 'seed empty dir replacement'], { cwd: repoPath });
+
+      const emptyDirPath = path.join(repoPath, 'config', 'default.json');
+      await fs.rm(emptyDirPath);
+      await fs.mkdir(emptyDirPath);
+
+      const nonEmptyDirPath = path.join(repoPath, 'occupied.txt');
+      await fs.rm(nonEmptyDirPath);
+      await fs.mkdir(nonEmptyDirPath);
+      await fs.writeFile(path.join(nonEmptyDirPath, 'keep.txt'), 'do not delete\n');
+
+      const preview = (await diffs()).unstaged;
+      const emptyDirDiff = preview.find((item) => item.path === 'config/default.json')!;
+      const nonEmptyDirDiff = preview.find((item) => item.path === 'occupied.txt')!;
+      expect(emptyDirDiff.status).toBe('deleted');
+      expect(nonEmptyDirDiff.status).toBe('deleted');
+
+      const blockedNonEmpty = await applyFileBatch(scope(), await status(), 'discard', [
+        discardTargetFromDiff(nonEmptyDirDiff),
+      ]);
+      expect(blockedNonEmpty.succeeded).toEqual([]);
+      expect(blockedNonEmpty.failed).toMatchObject([
+        { path: 'occupied.txt', error: expect.stringContaining('diff is stale') },
+      ]);
+      expect(await fs.readFile(path.join(nonEmptyDirPath, 'keep.txt'), 'utf8')).toBe('do not delete\n');
+
+      await fs.writeFile(path.join(emptyDirPath, 'late.txt'), 'late arrival\n');
+      const blockedLateFile = await applyFileBatch(scope(), await status(), 'discard', [
+        discardTargetFromDiff(emptyDirDiff),
+      ]);
+      expect(blockedLateFile.succeeded).toEqual([]);
+      expect(blockedLateFile.failed).toMatchObject([
+        { path: 'config/default.json', error: expect.stringContaining('diff is stale') },
+      ]);
+      expect(await fs.readFile(path.join(emptyDirPath, 'late.txt'), 'utf8')).toBe('late arrival\n');
+      await fs.rm(path.join(emptyDirPath, 'late.txt'));
+
+      await fs.mkdir(path.join(emptyDirPath, 'nested-new'));
+      const blockedNewSubdir = await applyFileBatch(scope(), await status(), 'discard', [
+        discardTargetFromDiff(emptyDirDiff),
+      ]);
+      expect(blockedNewSubdir.succeeded).toEqual([]);
+      expect(blockedNewSubdir.failed).toMatchObject([
+        { path: 'config/default.json', error: expect.stringContaining('diff is stale') },
+      ]);
+      await fs.rmdir(path.join(emptyDirPath, 'nested-new'));
+
+      const okSummary = await applyFileBatch(scope(), await status(), 'discard', [
+        discardTargetFromDiff(emptyDirDiff),
+      ]);
+      expect(okSummary.failed).toEqual([]);
+      expect(okSummary.succeeded).toEqual(['config/default.json']);
+      expect(await fs.readFile(emptyDirPath, 'utf8')).toBe('committed-config\n');
+    });
+
+    it('restores a capped too-large deleted file already replaced by an empty directory before preview', async () => {
+      const largeContent = 'line\n'.repeat(16_000);
+      const largePath = path.join(repoPath, 'huge-empty-dir.txt');
+      await fs.writeFile(largePath, largeContent);
+      await runGit(['add', 'huge-empty-dir.txt'], { cwd: repoPath });
+      await runGit(['commit', '--no-gpg-sign', '-m', 'seed huge empty dir'], { cwd: repoPath });
+
+      await fs.rm(largePath);
+      await fs.mkdir(largePath);
+
+      const current = await status();
+      const cappedDiff = await readCappedFileDiff(scope(), current, 'unstaged', {
+        path: 'huge-empty-dir.txt',
+        oldPath: null,
+      });
+      expect(cappedDiff?.status).toBe('deleted');
+      expect(cappedDiff?.kind).toBe('too-large');
+
+      await fs.writeFile(path.join(largePath, 'inside.txt'), 'keep\n');
+      const blocked = await applyFileBatch(scope(), await status(), 'discard', [discardTargetFromDiff(cappedDiff!)]);
+      expect(blocked.succeeded).toEqual([]);
+      expect(blocked.failed).toMatchObject([
+        { path: 'huge-empty-dir.txt', error: expect.stringContaining('diff is stale') },
+      ]);
+      expect(await fs.readFile(path.join(largePath, 'inside.txt'), 'utf8')).toBe('keep\n');
+      await fs.rm(path.join(largePath, 'inside.txt'));
+
+      const okSummary = await applyFileBatch(scope(), await status(), 'discard', [discardTargetFromDiff(cappedDiff!)]);
+      expect(okSummary.failed).toEqual([]);
+      expect(okSummary.succeeded).toEqual(['huge-empty-dir.txt']);
+      expect(await fs.readFile(largePath, 'utf8')).toBe(largeContent);
+    });
   });
 });
 

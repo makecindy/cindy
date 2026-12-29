@@ -10,7 +10,7 @@ import { LARGE_TEXT_THRESHOLD_BYTES, readFileDiff } from './diffReader.js';
 import { formatPatchForSelection, PatchFormatError } from './patchFormatter.js';
 import { lstatReviewWorktreePath } from './reviewFileRunner.js';
 import { getPorcelainObjectOids, readStatus } from './statusReader.js';
-import { computeWorktreeContentOid, sameRepoRoot, worktreePathExists } from './worktreeFingerprint.js';
+import { computeEmptyWorktreeDirOid, computeWorktreeContentOid, sameRepoRoot, worktreePathExists } from './worktreeFingerprint.js';
 import { sha256Hex } from '../../shared/gitReviewDiscardSnapshot.js';
 import type {
   DiffChangeKind,
@@ -452,6 +452,24 @@ async function readWorktreeStatSize(repoRoot: string, gitPath: string): Promise<
   }
 }
 
+async function assertDeletedWorktreeOccupantMatches(
+  repoRoot: string,
+  gitPath: string,
+  expectedNewOid: string | null | undefined,
+): Promise<void> {
+  const expectedDirOid = normalizeOid(expectedNewOid);
+  if (expectedDirOid) {
+    const currentDirOid = await computeEmptyWorktreeDirOid(repoRoot, gitPath);
+    if (!currentDirOid || currentDirOid !== expectedDirOid) {
+      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+    }
+    return;
+  }
+  if (await worktreePathExists(repoRoot, gitPath)) {
+    throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+  }
+}
+
 async function assertFreshDiscardTarget(
   scope: ReviewScope,
   status: ReviewStatus,
@@ -480,9 +498,7 @@ async function assertFreshDiscardTarget(
       throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
     }
     if (expected.status === 'deleted') {
-      if (await worktreePathExists(repoRoot, file.path)) {
-        throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
-      }
+      await assertDeletedWorktreeOccupantMatches(repoRoot, file.path, expected.newOid);
       return;
     }
     const currentSize = await readWorktreeStatSize(repoRoot, file.path);
@@ -497,9 +513,7 @@ async function assertFreshDiscardTarget(
     return;
   }
   if (expected.status === 'deleted') {
-    if (await worktreePathExists(repoRoot, file.path)) {
-      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
-    }
+    await assertDeletedWorktreeOccupantMatches(repoRoot, file.path, expected.newOid);
   } else if (!file.isSubmodule) {
     const currentSize = await readWorktreeStatSize(repoRoot, file.path);
     if (expected.size !== currentSize) {
@@ -536,9 +550,7 @@ async function assertFreshDiscardTarget(
     } else if (expected.kind !== currentDiff.kind) {
       throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
     }
-    if (await worktreePathExists(repoRoot, file.path)) {
-      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
-    }
+    await assertDeletedWorktreeOccupantMatches(repoRoot, file.path, expected.newOid);
     return;
   }
   if (expected.size !== currentDiff.size) {

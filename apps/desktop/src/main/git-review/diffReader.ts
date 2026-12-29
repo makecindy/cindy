@@ -6,7 +6,7 @@ import {
   readReviewWorktreeFile,
   readReviewWorktreePrefix,
 } from './reviewFileRunner.js';
-import { computeWorktreeContentOid } from './worktreeFingerprint.js';
+import { computeEmptyWorktreeDirOid, computeWorktreeContentOid } from './worktreeFingerprint.js';
 import {
   buildCappedDiffData,
   createDiffSummaryEntry,
@@ -64,6 +64,10 @@ async function populateUnstagedDiscardIdentity(
   if (diff.status !== 'deleted' && isEmptyOid(newOid)) {
     const worktreeOid = await computeWorktreeContentOid(repoRoot, file.path);
     if (worktreeOid) newOid = worktreeOid;
+  }
+  if (diff.status === 'deleted' && isEmptyOid(newOid)) {
+    const emptyDirOid = await computeEmptyWorktreeDirOid(repoRoot, file.path);
+    if (emptyDirOid) newOid = emptyDirOid;
   }
   if (oldOid === diff.index.oldOid && newOid === diff.index.newOid) return diff;
   return {
