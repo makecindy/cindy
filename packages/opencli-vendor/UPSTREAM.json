@@ -303,6 +303,12 @@
     },
     "clis/twitter/reply-dm.js": {
       "upstreamSha256": "05b84cbb7c32c5ef0abd6011e14ae87f4e555befce37e646a45d101d1fa75302"
+    },
+    "clis/endoflife/product.js": {
+      "upstreamSha256": "d0f8134d52397db2d5ed6a4462f37947bc1f4910dac0beb0e40ffd12b0e055e2"
+    },
+    "clis/endoflife/utils.js": {
+      "upstreamSha256": "1c246357f4f957e75b20bb6855fd2f277199f63bde4833070fb5544c9a26b9f9"
     }
   },
   "files": {
@@ -650,8 +656,8 @@
     "clis/eastmoney/quote.js": "cb741ce7ea7439852e1c44fccebc443699afd1f47abc32085c68c0baef7c3211",
     "clis/eastmoney/rank.js": "e5443e43b698176a7ef6e3eaec85f4af2966708a8ab8e47c8d7d24d1a73adce3",
     "clis/eastmoney/sectors.js": "7268a77cbcfaec1f29a453b6047ce4765de7623f68305abd1326c4412360868e",
-    "clis/endoflife/product.js": "d0f8134d52397db2d5ed6a4462f37947bc1f4910dac0beb0e40ffd12b0e055e2",
-    "clis/endoflife/utils.js": "1c246357f4f957e75b20bb6855fd2f277199f63bde4833070fb5544c9a26b9f9",
+    "clis/endoflife/product.js": "057631530231619a241574276b444c54b735aa8af729e59fc162b82286689fce",
+    "clis/endoflife/utils.js": "1cf0c0c75f91e662df1d519caa79d9fca7e96e41f4f30f80726ab804fcb77700",
     "clis/facebook/add-friend.js": "f2a09c98cb12541c212f5c433528ecd69ecdc2783586e83be35d58853e28c0cc",
     "clis/facebook/auth.js": "dbe13bf3da1982026ee00520f216ae4fa13ae4c0cf662ab8bb55e05fd786e758",
     "clis/facebook/events.js": "21e0d2fc288bccfc18d9741c50bf84906b8a0eaa1471fc13edb0b32e5d8e11a4",

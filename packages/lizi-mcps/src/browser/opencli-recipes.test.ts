@@ -233,6 +233,161 @@ describe("bundled OpenCLI recipes", () => {
     })));
   });
 
+  it('interprets endoflife boolean eol flags without inverting lts or support fields', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-06-15T00:00:00.000Z'));
+    const cycles = [
+      {
+        cycle: '4.0',
+        releaseDate: '2026-01-10',
+        latest: '4.0.2',
+        latestReleaseDate: '2026-06-01',
+        lts: true,
+        support: true,
+        eol: false,
+        extendedSupport: false,
+      },
+      {
+        cycle: '3.0',
+        releaseDate: '2025-01-10',
+        latest: '3.0.5',
+        latestReleaseDate: '2026-05-01',
+        lts: '2025-10-01',
+        support: '2026-10-01',
+        eol: '2027-04-30',
+        extendedSupport: true,
+      },
+      {
+        cycle: '2.5',
+        releaseDate: '2024-06-15',
+        latest: '2.5.1',
+        latestReleaseDate: '2025-12-01',
+        lts: false,
+        support: false,
+        eol: '2026-06-15',
+        extendedSupport: false,
+      },
+      {
+        cycle: '2.0',
+        releaseDate: '2023-01-10',
+        latest: '2.0.9',
+        latestReleaseDate: '2025-04-01',
+        lts: false,
+        support: false,
+        eol: '2025-04-30',
+        extendedSupport: '2028-04-30',
+      },
+      {
+        cycle: '1.0',
+        releaseDate: '2021-01-10',
+        latest: '1.0.4',
+        latestReleaseDate: '2022-01-10',
+        lts: false,
+        support: false,
+        eol: true,
+        extendedSupport: false,
+      },
+      {
+        cycle: '0.9',
+        releaseDate: '2020-01-10',
+        latest: '0.9.1',
+        latestReleaseDate: '2020-06-01',
+        lts: false,
+        support: false,
+        eol: null,
+        extendedSupport: false,
+      },
+    ];
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify(cycles), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await executeAdapter('endoflife/product', { product: 'fixture-app' }, {} as IPage);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe('https://endoflife.date/api/fixture-app.json');
+    expect(result).toEqual([
+      {
+        product: 'fixture-app',
+        cycle: '4.0',
+        releaseDate: '2026-01-10',
+        latest: '4.0.2',
+        latestReleaseDate: '2026-06-01',
+        lts: 'ongoing',
+        support: 'ongoing',
+        eol: null,
+        extendedSupport: null,
+        eolStatus: 'ongoing',
+        url: 'https://endoflife.date/fixture-app',
+      },
+      {
+        product: 'fixture-app',
+        cycle: '3.0',
+        releaseDate: '2025-01-10',
+        latest: '3.0.5',
+        latestReleaseDate: '2026-05-01',
+        lts: '2025-10-01',
+        support: '2026-10-01',
+        eol: '2027-04-30',
+        extendedSupport: 'ongoing',
+        eolStatus: 'active',
+        url: 'https://endoflife.date/fixture-app',
+      },
+      {
+        product: 'fixture-app',
+        cycle: '2.5',
+        releaseDate: '2024-06-15',
+        latest: '2.5.1',
+        latestReleaseDate: '2025-12-01',
+        lts: null,
+        support: null,
+        eol: '2026-06-15',
+        extendedSupport: null,
+        eolStatus: 'active',
+        url: 'https://endoflife.date/fixture-app',
+      },
+      {
+        product: 'fixture-app',
+        cycle: '2.0',
+        releaseDate: '2023-01-10',
+        latest: '2.0.9',
+        latestReleaseDate: '2025-04-01',
+        lts: null,
+        support: null,
+        eol: '2025-04-30',
+        extendedSupport: '2028-04-30',
+        eolStatus: 'eol',
+        url: 'https://endoflife.date/fixture-app',
+      },
+      {
+        product: 'fixture-app',
+        cycle: '1.0',
+        releaseDate: '2021-01-10',
+        latest: '1.0.4',
+        latestReleaseDate: '2022-01-10',
+        lts: null,
+        support: null,
+        eol: 'ended',
+        extendedSupport: null,
+        eolStatus: 'eol',
+        url: 'https://endoflife.date/fixture-app',
+      },
+      {
+        product: 'fixture-app',
+        cycle: '0.9',
+        releaseDate: '2020-01-10',
+        latest: '0.9.1',
+        latestReleaseDate: '2020-06-01',
+        lts: null,
+        support: null,
+        eol: null,
+        extendedSupport: null,
+        eolStatus: null,
+        url: 'https://endoflife.date/fixture-app',
+      },
+    ]);
+  });
+
   it.each(['instagram', 'xiaohongshu', 'wechat-channels'])('reports %s publishing failures without temporary screenshot paths', async site => {
     const dir = await mkdtemp(path.join(tmpdir(), 'cindy-publish-error-'));
     const file = path.join(dir, site === 'wechat-channels' ? 'clip.mp4' : 'image.jpg');

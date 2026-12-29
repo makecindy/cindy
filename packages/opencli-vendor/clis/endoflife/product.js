@@ -31,12 +31,22 @@ cli({
         }
         const today = new Date().toISOString().slice(0, 10);
         return cycles.map((c) => {
-            const eol = normaliseDateOrFlag(c?.eol);
-            // eolStatus projection — best-effort, derived from eol vs today (not from a remote field).
+            // eol uses inverted boolean semantics vs lts/support: true = reached EOL, false = still supported.
+            const rawEol = c?.eol;
+            let eol = null;
             let eolStatus = null;
-            if (eol === 'ongoing') eolStatus = 'ongoing';
-            else if (typeof eol === 'string' && eol >= today) eolStatus = 'active';
-            else if (typeof eol === 'string') eolStatus = 'eol';
+            if (rawEol === true) {
+                eol = 'ended';
+                eolStatus = 'eol';
+            } else if (rawEol === false) {
+                eolStatus = 'ongoing';
+            } else if (typeof rawEol === 'string') {
+                const trimmed = rawEol.trim();
+                if (trimmed) {
+                    eol = trimmed;
+                    eolStatus = trimmed >= today ? 'active' : 'eol';
+                }
+            }
             return {
                 product,
                 cycle: String(c?.cycle ?? '').trim(),

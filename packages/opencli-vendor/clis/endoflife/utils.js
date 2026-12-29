@@ -72,8 +72,11 @@ export async function eolFetch(url, label) {
     return body;
 }
 
-// endoflife.date returns scalar fields that are either an ISO date "YYYY-MM-DD",
-// a boolean (true = supported / ongoing, false = not LTS), or null. Normalise:
+// endoflife.date returns scalar fields such as `lts`, `support`, and
+// `extendedSupport` as either an ISO date "YYYY-MM-DD", a boolean (true = active
+// / ongoing, false = none), or null. Note that `eol` has inverted boolean
+// semantics (true = reached EOL, false = still supported) and must be handled
+// separately. Normalise:
 // - boolean true -> the literal string "ongoing"
 // - boolean false -> null (matches "no LTS phase" / "not in extended support")
 // - date string -> as-is
