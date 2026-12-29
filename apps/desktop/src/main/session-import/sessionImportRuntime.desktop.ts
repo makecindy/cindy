@@ -1,8 +1,9 @@
 import { app, BrowserWindow, utilityProcess } from 'electron';
 import path from 'node:path';
 import { dialogueWorkspaceRoots } from '../dialogue-workspace-settings.js';
+import { ensureDialogueWorkspaceDirAsync } from '../localDb/dialogueWorkspace.js';
 import { resolveDefaultScheduleRoute, resolveNewTaskDefaultModelRoute } from '../maker-host/model-route-guard-live.js';
-import { listPluginEngineViews } from '../maker-ipc/pluginEnginesIpc.js';
+import { listPluginEngineViewsForAdmission } from '../maker-ipc/pluginEnginesIpc.js';
 import * as codexSessions from '../maker-host/codex-local-sessions.js';
 import { codexImportedThreadModelProviderId } from '../maker-host/codex-credential-switch.js';
 import { getCodexProxyAuthInjectionState } from '../maker-host/codex-proxy-host.desktop.js';
@@ -11,11 +12,11 @@ import { commitMessageMediaRefs } from '../cindy-media/chatAttachments.js';
 import { captureMediaRefCompensationScope } from '../cindy-media/refCompensationJournal.desktop.js';
 import { SESSION_IMPORT_PROGRESS_CHANNEL } from '../../shared/sessionImport.js';
 import { emitSessionCreated } from '../localDb/ipc/sessionCreatedBroadcast.js';
-import { createSessionImportRuntimeCore } from './sessionImportRuntimeCore.js';
+import { createSessionImportRuntimeCore, readsHostImportHistory } from './sessionImportRuntimeCore.js';
 
-export const { resolveRoute, sendProgress, sessionCreated, codex, modelProvider, media, scanPaths } =
+export const { resolveRoute, sendProgress, sessionCreated, codex, modelProvider, media, scanPaths, allocateDialogueWorkspace } =
   createSessionImportRuntimeCore({
-    listPluginEngineViews,
+    listPluginEngineViews: listPluginEngineViewsForAdmission,
     preferred: resolveDefaultScheduleRoute,
     fallback: resolveNewTaskDefaultModelRoute,
     codex: () => codexSessions,
@@ -37,6 +38,9 @@ export const { resolveRoute, sendProgress, sessionCreated, codex, modelProvider,
       try { return app.getPath(name); } catch { return null; }
     },
     dialogues: dialogueWorkspaceRoots,
+    readsHostHistory: () => readsHostImportHistory(process.env, app.isPackaged),
+    allocateDialogueWorkspace: (sessionId, nowMs, onLeafCreated, assertAuthorized) =>
+      ensureDialogueWorkspaceDirAsync(sessionId, nowMs, onLeafCreated, assertAuthorized),
   });
 
 export function startProbe() {

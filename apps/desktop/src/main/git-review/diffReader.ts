@@ -1,4 +1,4 @@
-import { runGit, GitRunError } from './gitRunner.js';
+import { runGit, runGitBuffer, GitRunError } from './gitRunner.js';
 import { findGitPatchStart, IGNORE_WHITESPACE_PATCH_ARGS, parseGitDiff, parseGitDiffs } from './diffParser.js';
 import {
   lstatReviewWorktreePath,
@@ -22,7 +22,7 @@ import {
 import { getPorcelainObjectOids, type PorcelainObjectOids } from './statusReader.js';
 import type { FileDiff, FileStatus, ReviewCappedDiffData, ReviewDiffReadOptions, ReviewDiffSummaryEntry, ReviewScope, ReviewStatus } from './types.js';
 
-const LARGE_TEXT_THRESHOLD_BYTES = Math.floor(4.4 * 1024 * 1024);
+export const LARGE_TEXT_THRESHOLD_BYTES = Math.floor(4.4 * 1024 * 1024);
 const TOO_LARGE_THRESHOLD_BYTES = 70 * 1024 * 1024;
 const BULK_DIFF_MAX_STDOUT_BYTES = 128 * 1024 * 1024;
 const REVIEW_DIFF_IO_CONCURRENCY = 8;
@@ -148,7 +148,7 @@ async function readNumstatMap(
     if (scopedFiles && pathspecs.length <= MAX_SCOPED_NUMSTAT_PATHSPECS) {
       args.push('--', ...pathspecs);
     }
-    const { stdout } = await runGit(args, { cwd: repoRoot, maxStdoutBytes: 32 * 1024 * 1024 });
+    const { stdout } = await runGit(args, { cwd: repoRoot, maxStdoutBytes: 32 * 1024 * 1024, settleAfterExit: true, keepStdoutLimitAfterExit: true });
     return parseNumstat(stdout);
   } catch {
     return new Map();
@@ -619,23 +619,29 @@ async function readRawDiff(
   file: FileStatus,
   options: ReviewDiffReadOptions = {},
   includeNumstat = false,
+  capture?: (raw: Buffer) => void,
 ): Promise<string> {
+  const read = async (args: string[], allowedExitCodes?: number[]): Promise<string> => {
+    const opts = { cwd: repoRoot, allowedExitCodes, maxStdoutBytes: BULK_DIFF_MAX_STDOUT_BYTES };
+    if (!capture) return (await runGit(args, opts)).stdout;
+    const { stdout } = await runGitBuffer(args, opts);
+    capture(stdout);
+    return stdout.toString();
+  };
   const whitespaceArgs = options.ignoreWhitespace ? IGNORE_WHITESPACE_PATCH_ARGS : [];
   if (file.isUntracked) {
-    const { stdout } = await runGit(
+    return read(
       ['diff', ...whitespaceArgs, '--no-ext-diff', '--patch-with-raw', '-z', '--no-color', '--no-index', '--', '/dev/null', file.path],
-      { cwd: repoRoot, allowedExitCodes: [0, 1], maxStdoutBytes: BULK_DIFF_MAX_STDOUT_BYTES },
+      [0, 1],
     );
-    return stdout;
   }
 
-  const args = ['diff', ...whitespaceArgs, '--no-ext-diff', '--patch-with-raw'];
+  const args = ['diff', ...whitespaceArgs, '--no-ext-diff', '--patch-with-raw', '--submodule=short'];
   if (includeNumstat) args.push('--numstat');
   args.push('-z', '--no-color', '-M');
   if (source === 'staged') args.push('--cached');
   args.push('--', ...uniquePathspecsForFiles([file]));
-  const { stdout } = await runGit(args, { cwd: repoRoot, maxStdoutBytes: BULK_DIFF_MAX_STDOUT_BYTES });
-  return stdout;
+  return read(args);
 }
 
 async function readRawDiffs(
@@ -740,6 +746,7 @@ async function readFileDiffWithHints(
   file: FileStatus,
   options: ReviewDiffReadOptions = {},
   hints?: ClassificationHints,
+  capture?: (raw: Buffer) => void,
 ): Promise<FileDiff> {
   if (!scope.repoRoot) return emptyDiff(source, file, { kind: 'unrenderable', error: 'No git repository' });
   const classification = await classify(scope.repoRoot, source, file, hints);
@@ -747,7 +754,7 @@ async function readFileDiffWithHints(
     return emptyDiff(source, file, classification);
   }
   try {
-    const raw = await readRawDiff(scope.repoRoot, source, file, options);
+    const raw = await readRawDiff(scope.repoRoot, source, file, options, false, capture);
     if (!raw.trim() || !raw.includes('diff --git')) {
       return emptyDiff(source, file, { kind: 'text', size: classification.size });
     }
@@ -774,8 +781,9 @@ export async function readFileDiff(
   source: 'staged' | 'unstaged',
   file: FileStatus,
   options: ReviewDiffReadOptions = {},
+  capture?: (raw: Buffer) => void,
 ): Promise<FileDiff> {
-  return readFileDiffWithHints(scope, source, file, options);
+  return readFileDiffWithHints(scope, source, file, options, undefined, capture);
 }
 
 function tooLargeDiff(source: 'staged' | 'unstaged', file: FileStatus, size: number | null, reason: string): FileDiff {

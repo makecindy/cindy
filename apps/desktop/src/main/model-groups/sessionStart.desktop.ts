@@ -12,17 +12,20 @@ import { createLogger } from '../logger.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { createMessage } from '../localDb/ipc/messages.js';
 import { messages } from '../localDb/schema.js';
-import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
+import { pluginEngineHostProviderIdFromProviderId, pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
+import type { SupportedLocale } from '../../shared/locale.js';
 import { isSubscriptionProvider } from '../../shared/subscriptionAccounts.js';
+import { listPluginEngineViews } from '../maker-ipc/pluginEnginesIpc.js';
 import { bindSessionPluginEngineAccount } from '../plugin-engine-accounts/runtime.js';
 import { markProviderGroupReleased, readProviderGroupBinding } from '../provider-group/bindings.desktop.js';
 import { readProviderGroup } from '../provider-group/store.js';
 import { bindSessionSubscriptionAccount, readSubscriptionSessionAccount } from '../subscription-accounts/runtime.js';
 import { localProviderView, refreshAutoModelGroupRoutes, resolveDesktopBoundScheduleModelGroup, resolver } from './desktopResolver.js';
-import { bindModelGroupSession, peekModelGroupSessionBinding } from './sessionBindings.js';
+import { resolveModelGroupWithRemoteRecheck } from './remoteRecheckCore.js';
+import { bindModelGroupSession, isModelGroupSessionBound, readModelGroupSessionBindingRevision } from './sessionBindings.js';
 import { createModelGroupSessionStart } from './sessionStart.js';
-import { recordRouteSourceFailure } from './sourceCooldown.js';
 import { registerModelGroupStartBridge } from './startBridge.js';
+import { recordModelGroupStartFailure } from './startRetry.js';
 
 const log = createLogger('model-groups:session-start');
 const LOCATION_NAME_WARNING_INTERVAL_MS = 60_000;
@@ -37,15 +40,18 @@ async function userMessageAt(sessionId: string, clientId: string): Promise<numbe
   return Number.isFinite(at) ? at : null;
 }
 
-export function resolveDesktopModelGroupLocationName(agentDeviceId: string): string {
+export function findDesktopModelGroupLocationName(
+  agentDeviceId: string,
+  locale: SupportedLocale = getResolvedMainLocale(),
+): string | null {
   const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
   if (shareId) {
     const share = findReceivedShare(shareId, { retainUnavailable: true });
     const ownerName = share?.owner?.displayName?.trim();
     if (ownerName) {
-      return t('providerShare.received.fromOwner').replaceAll('{{name}}', () => ownerName);
+      return t('providerShare.received.fromOwner', locale).replaceAll('{{name}}', () => ownerName);
     }
-    return t('bots.cloud.unknownDevice' as never) as string;
+    return null;
   }
   try {
     const raw = readLastKnownDeviceNames()[agentDeviceId];
@@ -54,7 +60,7 @@ export function resolveDesktopModelGroupLocationName(agentDeviceId: string): str
       return trimmed;
     }
     if (agentDeviceId === getSelfDeviceId()) {
-      return t('bots.cloud.thisComputer' as never) as string;
+      return t('bots.cloud.thisComputer', locale);
     }
   } catch (error) {
     const now = performance.now();
@@ -65,11 +71,19 @@ export function resolveDesktopModelGroupLocationName(agentDeviceId: string): str
       });
     }
   }
-  return t('bots.cloud.unknownDevice' as never) as string;
+  return null;
+}
+
+export function resolveDesktopModelGroupLocationName(
+  agentDeviceId: string,
+  locale: SupportedLocale = getResolvedMainLocale(),
+): string {
+  return findDesktopModelGroupLocationName(agentDeviceId, locale) ?? t('bots.cloud.unknownDevice', locale);
 }
 
 export const modelGroupSessionStart = createModelGroupSessionStart({
   resolve: (request, limits) => resolver.resolve(request, limits),
+  resolveForStart: (request, limits) => resolveModelGroupWithRemoteRecheck({ resolver, refreshAutoModelGroupRoutes }, request, limits),
   discardDecision: id => resolver.discard(id),
   commit: (decisionId) => {
     try {
@@ -79,32 +93,21 @@ export const modelGroupSessionStart = createModelGroupSessionStart({
     }
   },
   bind: (sessionId, selection, pickedKey, options) => bindModelGroupSession(sessionId, selection, pickedKey, Date.now(), options),
-  isBound: (sessionId, groupId) => {
-    const binding = peekModelGroupSessionBinding(sessionId);
-    return Boolean(binding && (!groupId || (binding.selection.type === 'route' && binding.selection.id === groupId)));
-  },
-  recordFailure: (target, options) => {
-    const scope = activeOwnerScopeKey();
-    if (options?.unavailableDeviceId) {
-      recordRouteSourceFailure(scope, { agentDeviceId: options.unavailableDeviceId }, 'device');
-    } else if (options?.connectionUnreachable) {
-      recordRouteSourceFailure(scope, target, 'connection', { providerWide: true });
-    } else if (options?.accountUnavailable) {
-      recordRouteSourceFailure(scope, target, 'connection');
-    } else {
-      recordRouteSourceFailure(scope, target, 'model');
-    }
-  },
+  isBound: (...args) => isModelGroupSessionBound(...args),
+  bindingRevision: sessionId => readModelGroupSessionBindingRevision(sessionId),
+  recordFailure: (target, options) => recordModelGroupStartFailure(activeOwnerScopeKey(), target, options),
   pinLocalSource: async (sessionId, { providerId, accountId }) => {
+    const hostProviderId = pluginEngineHostProviderIdFromProviderId(providerId);
+    const effectiveProviderId = hostProviderId ?? providerId;
     if (accountId) {
-      if (pluginEngineKeyFromProviderId(providerId)) {
+      if (!hostProviderId && pluginEngineKeyFromProviderId(providerId)) {
         await bindSessionPluginEngineAccount(sessionId, providerId, accountId).catch(() => undefined);
       } else {
-        await bindSessionSubscriptionAccount(sessionId, providerId, accountId).catch(() => undefined);
+        await bindSessionSubscriptionAccount(sessionId, effectiveProviderId, accountId).catch(() => undefined);
       }
     }
-    if (readProviderGroup(providerId)) {
-      await markProviderGroupReleased(sessionId, { providerId }).catch(() => undefined);
+    if (readProviderGroup(effectiveProviderId)) {
+      await markProviderGroupReleased(sessionId, { providerId: effectiveProviderId }).catch(() => undefined);
     }
   },
   writeNote: (sessionId, note, { clientId, anchorClientId }) => {
@@ -122,17 +125,23 @@ export const modelGroupSessionStart = createModelGroupSessionStart({
   t: (key, values) => t(key).replace(/\{\{(\w+)\}\}/g, (match, name: string) => String(values?.[name] ?? match)),
   locale: () => getResolvedMainLocale(),
   locationName: resolveDesktopModelGroupLocationName,
+  harnessName: (route) => {
+    if (route.agentKind !== 'acp' || !pluginEngineHostProviderIdFromProviderId(route.providerId)) return undefined;
+    const key = pluginEngineKeyFromProviderId(route.providerId);
+    return key ? listPluginEngineViews().find((engine) => engine.key === key)?.name : undefined;
+  },
   now: () => Date.now(),
   createToken: () => randomUUID(),
   innerChoice: async (sessionId, route) => {
-    const binding = readProviderGroup(route.providerId) ? readProviderGroupBinding(sessionId) : null;
-    const member = binding ? readProviderGroup(route.providerId)?.members.find((item) => item.key === binding.memberKey) : undefined;
+    const effectiveProviderId = pluginEngineHostProviderIdFromProviderId(route.providerId) ?? route.providerId;
+    const binding = readProviderGroup(effectiveProviderId) ? readProviderGroupBinding(sessionId) : null;
+    const member = binding ? readProviderGroup(effectiveProviderId)?.members.find((item) => item.key === binding.memberKey) : undefined;
     if (member && member.kind !== 'local') return member.label || null;
-    const view = localProviderView(route.providerId);
+    const view = localProviderView(effectiveProviderId);
     if ((view?.subscriptionAccountKeys?.length ?? 0) < 2) return null;
-    const pool = isSubscriptionProvider(route.providerId) ? route.providerId : view?.subscriptionAccountPool ?? view?.subscriptionPool;
+    const pool = isSubscriptionProvider(effectiveProviderId) ? effectiveProviderId : view?.subscriptionAccountPool ?? view?.subscriptionPool;
     if (!isSubscriptionProvider(pool)) return null;
-    const account = await readSubscriptionSessionAccount(pool, { sessionId, model: route.model, routeProviderId: route.providerId });
+    const account = await readSubscriptionSessionAccount(pool, { sessionId, model: route.model, routeProviderId: effectiveProviderId });
     if (account.state !== 'bound') return null;
     return account.account.identity || (t('providerGroup.member.accountFallback' as never, { index: account.account.number } as never) as string);
   },

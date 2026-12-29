@@ -467,6 +467,56 @@ it('omits the recommended effort suffix in iOS model and plugin-engine quick men
   expect(pluginEffortMenu.textContent).not.toContain('models.unified.recommended');
 });
 
+it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as const)(
+  'offers the favorite right above more settings in every row menu on %s', async (platform, Component) => {
+    nativeMenus.byId.clear();
+    const savedOf = (row: any) => ({ saved: true, unsaved: false } as Record<string, boolean>)[row.key] ?? null;
+    const favorite = { savedOf, onToggle: vi.fn() };
+    const pluginFavorite = { savedOf, onToggle: vi.fn() };
+    const other = vi.fn();
+    const keys = ['saved', 'unsaved', 'unsupported'];
+    await act(async () => root.render(createElement(Component, {
+      visible: true, testID: 'picker', title: 'Models', query: '', filter: 'all', filters: [{ id: 'all', label: 'All' }], busy: false,
+      groups: [{
+        key: 'provider', title: 'Provider',
+        rows: keys.map((key) => ({
+          key, entry: { displayName: key, capabilities: {} }, effortLabel: 'High', subtitle: '', providerMark: {},
+          config: { agent: 'codex', providerId: 'p', modelId: key, effort: 'high', fast: false },
+        })),
+      }],
+      pluginEngines: {
+        groups: [{
+          key: 'plugin', title: 'Plugin',
+          rows: keys.map((key) => ({ key, title: key, efforts: ['low', 'high'], effort: 'high', effortLabel: 'High' })),
+        }],
+        onSelect: other, onOptions: other, onQuickEffort: other, favorite: pluginFavorite,
+      },
+      rowQuick: { optionsOf: () => ({ efforts: ['low', 'high'], speeds: [] }), onChange: other, favorite },
+      onClose: other, onSelect: other, onOptions: other,
+    } as any)));
+    const commands = (row: string) => {
+      if (platform === 'iOS') {
+        return [...host.querySelectorAll<HTMLElement>(`[data-testid="picker.${row}.quick"] button`)]
+          .map((button) => ({ title: button.textContent, tap: () => button.click() }));
+      }
+      const { actions, onAction } = nativeMenus.byId.get(`picker.${row}.quickMenu`)!;
+      return actions.filter((action) => !action.subactions).map(({ id, title }) => ({ title, tap: () => onAction(id) }));
+    };
+    for (const kind of ['model', 'pluginEngine']) {
+      expect(keys.map((key) => commands(`${kind}.${key}`).map(({ title }) => title))).toEqual([
+        ['models.unified.removeFavorite', 'models.unified.moreSettings'],
+        ['models.unified.addFavorite', 'models.unified.moreSettings'],
+        ['models.unified.moreSettings'],
+      ]);
+    }
+    await act(async () => commands('model.unsaved')[0]!.tap());
+    await act(async () => commands('pluginEngine.saved')[0]!.tap());
+    expect(favorite.onToggle.mock.calls.map(([row]) => row.key)).toEqual(['unsaved']);
+    expect(pluginFavorite.onToggle.mock.calls.map(([row]) => row.key)).toEqual(['saved']);
+    expect(other).not.toHaveBeenCalled();
+  },
+);
+
 it.each([
   ['Android', UnifiedModelPickerView],
   ['iOS', IosModelPickerView],
@@ -1259,7 +1309,7 @@ it('does not exhaust Android initial scroll retries on premature content-size ch
   }
 });
 
-it('traverses otherModels in iOS initialScrollTargetId, dismisses keyboard on detail, and binds sourceRail scrollPosition', async () => {
+it('traverses otherModels in iOS initialScrollTargetId, dismisses the keyboard on open, detail and close, and binds sourceRail scrollPosition', async () => {
   const { Keyboard } = await import('react-native');
   (Keyboard.dismiss as any).mockClear();
   const makeRow = (i: number, selected = false) => ({
@@ -1290,6 +1340,7 @@ it('traverses otherModels in iOS initialScrollTargetId, dismisses keyboard on de
   expect(host.querySelector('[data-testid="picker.list"]')?.getAttribute('data-initial-scroll')).toBe('other:m-4');
   expect(host.innerHTML).toContain('scrollPosition');
   expect(host.innerHTML).toContain('scrollTargetLayout');
+  expect(Keyboard.dismiss).toHaveBeenCalledTimes(1);
 
   await act(async () => root.render(createElement(IosModelPickerView, {
     ...baseProps,
@@ -1299,13 +1350,36 @@ it('traverses otherModels in iOS initialScrollTargetId, dismisses keyboard on de
     },
     onBack: vi.fn(),
   } as any)));
-  expect(Keyboard.dismiss).toHaveBeenCalledTimes(1);
+  expect(Keyboard.dismiss).toHaveBeenCalledTimes(2);
 
   await act(async () => root.render(createElement(IosModelPickerView, {
     ...baseProps,
     visible: false,
   } as any)));
-  expect(Keyboard.dismiss).toHaveBeenCalledTimes(2);
+  expect(Keyboard.dismiss).toHaveBeenCalledTimes(3);
+});
+
+it('puts the keyboard away when the iOS picker opens, so it cannot cover a row menu, and keeps it while searching', async () => {
+  const { Keyboard } = await import('react-native');
+  (Keyboard.dismiss as any).mockClear();
+  const show = (patch: { visible: boolean; query?: string }) => act(async () => root.render(createElement(IosModelPickerView, {
+    testID: 'picker',
+    title: 'Models',
+    query: '',
+    filter: 'all',
+    filters: [{ id: 'all', label: 'All' }],
+    groups: [],
+    onClose: vi.fn(),
+    onQuery: vi.fn(),
+    onFilter: vi.fn(),
+    ...patch,
+  } as any)));
+  await show({ visible: false });
+  expect(Keyboard.dismiss).not.toHaveBeenCalled();
+  await show({ visible: true });
+  expect(Keyboard.dismiss).toHaveBeenCalledTimes(1);
+  await show({ visible: true, query: 'gpt' });
+  expect(Keyboard.dismiss).toHaveBeenCalledTimes(1);
 });
 
 it('does not dismiss the keyboard when iOS picker mounts hidden', async () => {

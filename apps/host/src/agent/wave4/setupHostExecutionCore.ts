@@ -5,8 +5,8 @@ import { claimSetupApplyWriter, type SetupWriterBinding } from '../../../../desk
 import type { SetupMigrationService } from '../../../../desktop/src/main/setup-migration/service.js';
 export { SETUP_HOST_EXECUTION_CHANNEL } from '../../../../desktop/src/main/setup-migration/setupWindowHandoffCore.js';
 import {
-  isSetupHostExecutionKey, isSetupHostSettingsKey, isSetupHostSkill, isSetupHostTransferItemKey, SETUP_HOST_EXECUTION_SELECTION,
-  SETUP_HOST_EXECUTION_VERSION,
+  isSetupHostExecutionKey, isSetupHostSettingsKey, isSetupHostSkill, isSetupHostTransferItemKey, isSetupHostV8SettingsKey,
+  SETUP_HOST_EXECUTION_SELECTION, SETUP_HOST_EXECUTION_VERSION,
 } from '../../../../desktop/src/main/setup-migration/setupWindowHandoffCore.js';
 import type { GhostInstallConsentPrompt } from '../../../../desktop/src/main/cindy-brain/ghostInstallConsent.js';
 import {
@@ -73,7 +73,8 @@ export async function runSetupHostExecution(
   const { offer, token, deviceId, name, keys, continues = false, approvedPlugins = [] } = offered ?? {};
   if (typeof offer !== 'string' || typeof token !== 'string' || typeof deviceId !== 'string' || !deviceId ||
       typeof name !== 'string' || !Array.isArray(keys) || !keys.length || new Set(keys).size !== keys.length ||
-      keys.some(key => !isSetupHostExecutionKey(key) || (version < 7 && isSetupHostTransferItemKey(key))) ||
+      keys.some(key => !isSetupHostExecutionKey(key) || (version < 7 && isSetupHostTransferItemKey(key)) ||
+        (version < 8 && isSetupHostV8SettingsKey(key))) ||
       typeof continues !== 'boolean' || (continues && version === 1) ||
       (ports.source !== undefined && deviceId !== ports.source) || !approvals(approvedPlugins, keys)) expired();
   const snapshot = setupProfileSnapshot(parseSetupSnapshot(offered!.snapshot));
@@ -132,7 +133,7 @@ export async function runSetupHostExecution(
       if (version < 3 || skill.state !== 'present' || !skill.catalogScope || !skill.version ||
           (origin !== 'installed' && origin !== 'published')) expired();
       current();
-      const installed = await ports.findSkill(skill.name).catch(() => null);
+      const installed = await ports.findSkill(skill.name, snapshot.skills.find(item => item.name === skill.name)).catch(() => null);
       current();
       if (!installed || installed.catalogScope !== skill.catalogScope || installed.version !== skill.version ||
           installed.enabled !== skill.enabledOnSource) expired();

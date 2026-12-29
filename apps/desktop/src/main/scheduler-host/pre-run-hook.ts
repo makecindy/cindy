@@ -12,6 +12,7 @@ import { runBoundedWorkdirOperation } from '../workdir-probe-host/index.js';
 import { awakeNow, createSleepTimeoutGate, getPowerSleepTime } from '../sleepAware.js';
 import os from 'node:os';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 
 let spawnNodeScript = (script: string, cwd: string, env?: NodeJS.ProcessEnv): ReturnType<typeof spawn> => {
   if (process.versions.electron) throw new Error('Node script hook runtime is not configured');
@@ -512,14 +513,32 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
 
   return new Promise<PreRunHookResult>((resolve, reject) => {
     let stdout = '';
+    const recheckMarker = `CINDY_RECHECK_PENDING=${input.stdinPayload.runId}`;
+    const byteMarker = Buffer.from(recheckMarker).toString('latin1');
+    let recheckMarkers = 0;
+    let markerEnd = 0;
+    let stdoutBytes = 0;
+    let stdoutLine: string | undefined = '';
     let stderr = '';
     let timedOut = false;
     let aborted = false;
     let stdoutTruncated = false;
     let stderrTruncated = false;
+    const stdoutDecoder = new StringDecoder('utf8');
+    const stderrDecoder = new StringDecoder('utf8');
+    const appendStdout = (text: string) => {
+      if (stdout.length + text.length > OUTPUT_CAP) stdoutTruncated = true;
+      stdout = capAppendBase(stdout, text, OUTPUT_CAP);
+    };
+    const appendStderr = (text: string) => {
+      if (stderr.length + text.length > OUTPUT_CAP) stderrTruncated = true;
+      stderr = capAppendBase(stderr, text, OUTPUT_CAP);
+    };
     let settled = false;
     let child: ReturnType<typeof spawn>;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let forceSettleTimer: ReturnType<typeof setTimeout> | undefined;
+    let killInitiated = false;
     let unsubscribeAwake: (() => void) | undefined;
     const cancelTimeout = (): void => {
       if (timer) clearTimeout(timer);
@@ -532,7 +551,13 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
       if (settled) return;
       settled = true;
       cancelTimeout();
+      if (forceSettleTimer) {
+        clearTimeout(forceSettleTimer);
+        forceSettleTimer = undefined;
+      }
       input.signal?.removeEventListener('abort', onAbort);
+      appendStdout(stdoutDecoder.end());
+      appendStderr(stderrDecoder.end());
       const exitCode = partial.exitCode;
       const status = aborted
         ? 'aborted'
@@ -547,6 +572,11 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
                 : 'failed';
       const now = Date.now();
       const safeStdout = status === 'aborted' ? '' : stdout;
+      if (stdoutLine === byteMarker) {
+        recheckMarkers++;
+        markerEnd = stdoutBytes;
+      }
+      const recheckPending = status === 'passed' && recheckMarkers === 1 && markerEnd <= OUTPUT_CAP;
       const safeStderr = status === 'aborted' ? '' : stderr;
       const safeStdoutTruncated = status === 'aborted' ? false : stdoutTruncated;
       const safeStderrTruncated = status === 'aborted' ? false : stderrTruncated;
@@ -555,13 +585,18 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
       resolve({
         status,
         ...(diagnosis && { prCheckDiagnosis: diagnosis }),
+        ...(recheckPending && { recheckPending: true as const }),
         ...(nextCheckAt !== undefined && { nextCheckAt }),
         ...(status === 'passed' || (status === 'skipped' && !safeStdoutTruncated
           && safeStdout.split(/\r?\n/).includes('CINDY_PRECHECK_OK')) ? { checkSucceeded: true as const } : {}),
         decision: status === 'passed' ? 'run' : status === 'skipped' ? 'skip' : 'block',
         exitCode,
         durationMs: now - startedAt,
-        stdout: safeStdout,
+        stdout: status === 'passed' && recheckMarkers > 0
+          ? safeStdout.split('\n').filter((line, index, lines) => index === lines.length - 1
+              ? safeStdoutTruncated || line !== recheckMarker
+              : line !== recheckMarker && line !== `${recheckMarker}\r`).join('\n')
+          : safeStdout,
         stderr: safeStderr,
         stdoutTruncated: safeStdoutTruncated,
         stderrTruncated: safeStderrTruncated,
@@ -579,7 +614,22 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     };
 
     const armForceSettle = (): void => {
-      setTimeout(() => settle({ exitCode: null }), 1_000).unref?.();
+      if (settled || forceSettleTimer) return;
+      forceSettleTimer = setTimeout(() => {
+        forceSettleTimer = undefined;
+        settle({ exitCode: null });
+      }, 1_000);
+      forceSettleTimer.unref?.();
+    };
+
+    const killHookChild = (): void => {
+      if (!child) {
+        settle({ exitCode: null });
+        return;
+      }
+      if (killInitiated) return;
+      killInitiated = true;
+      killProcessTree(child.pid, child, armForceSettle);
     };
 
     const armTimeout = (delayMs: number): void => {
@@ -600,16 +650,14 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         return;
       }
       timedOut = true;
-      if (child) killProcessTree(child.pid, child, armForceSettle);
-      else settle({ exitCode: null });
+      killHookChild();
     };
     if (remainingTimeoutMs !== undefined) armTimeout(remainingTimeoutMs);
 
     const onAbort = (): void => {
       aborted = true;
       cancelTimeout();
-      if (child) killProcessTree(child.pid, child, armForceSettle);
-      else settle({ exitCode: null });
+      killHookChild();
     };
     input.signal?.addEventListener('abort', onAbort, { once: true });
 
@@ -655,14 +703,24 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
       }
 
       child.stdout?.on('data', (chunk: Buffer) => {
-        const text = chunk.toString('utf8');
-        if (stdout.length + text.length > OUTPUT_CAP) stdoutTruncated = true;
-        stdout = capAppendBase(stdout, text, OUTPUT_CAP);
+        appendStdout(stdoutDecoder.write(chunk));
+
+        const lines = chunk.toString('latin1').split('\n');
+        for (const [index, part] of lines.entries()) {
+          stdoutBytes += part.length;
+          stdoutLine = stdoutLine !== undefined && stdoutLine.length + part.length <= byteMarker.length + 1
+            ? stdoutLine + part : undefined;
+          if (index === lines.length - 1) break;
+          stdoutBytes++;
+          if (stdoutLine === byteMarker || stdoutLine === `${byteMarker}\r`) {
+            recheckMarkers++;
+            markerEnd = stdoutBytes;
+          }
+          stdoutLine = '';
+        }
       });
       child.stderr?.on('data', (chunk: Buffer) => {
-        const text = chunk.toString('utf8');
-        if (stderr.length + text.length > OUTPUT_CAP) stderrTruncated = true;
-        stderr = capAppendBase(stderr, text, OUTPUT_CAP);
+        appendStderr(stderrDecoder.write(chunk));
       });
       child.on('error', (err) => {
         spawnErrorPending = true;
@@ -692,7 +750,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
 
       try {
         child.stdin?.on('error', () => undefined);
-        child.stdin?.write(JSON.stringify(input.stdinPayload));
+        child.stdin?.write(JSON.stringify({ ...input.stdinPayload, recheckPendingSupported: true }));
         child.stdin?.end();
       } catch {
       }

@@ -30,7 +30,11 @@ import { createSilentEncryptedRetryStore } from '../../../desktop/src/main/maker
 import { subagentModelPortableSettings } from '../../../desktop/src/main/maker-host/subagent-model-settings-store.js';
 import { modelPriceOverridePortableSettings } from '../../../desktop/src/main/usage/modelPriceOverrideStore.js';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
-import { setupHostSettingsGroups } from '../agent/wave4/setupSettingsGroupsCore.js';
+import { setupHostSettingsGroups, setupHostV8SettingsGroups } from '../agent/wave4/setupSettingsGroupsCore.js';
+import { createHostGoalSettingsFile } from '../agent/goal-runtime.js';
+import { pluginConcurrencyPortableSettings } from '../../../desktop/src/main/cindy-brain/cindyPrefsStore.js';
+import { providerFastPolicyPortableSettings } from '../../../desktop/src/main/maker-host/provider-fast-policy-store.js';
+import { sharedGlobalSkillsPortableSettings } from '../../../desktop/src/main/maker-host/shared-global-skills-settings.js';
 
 export type SetupProfileServices = Parameters<typeof writeHostLspMode>[0] & Pick<SharedWiringServices, 'eventHub' | 'setupBrowser'>;
 
@@ -72,6 +76,27 @@ export function hostSetupSettingsGroups(s: SetupProfileServices, ports: Paramete
     sessionRuntimeFallback: portableOverrideSettings(createSessionRuntimeFallbackSettingsFile(getUserDataDir)),
     silentEncryptedRetry: createSilentEncryptedRetryStore({ getUserDataDir }).silentEncryptedRetryPortableSettings,
     subagentModels: subagentModelPortableSettings,
+  });
+}
+
+export function hostSetupV8SettingsGroups(s: Pick<SetupProfileServices, 'profileDir'>,
+  log: Parameters<typeof createHostGoalSettingsFile>[1], ports: Pick<Parameters<SetupHostExecutor>[0], 'root' | 'admission'>,
+  writer: () => void): readonly SetupSettingsGroup[] {
+  const dataDir = s.profileDir;
+  return setupHostV8SettingsGroups({
+    goal: portableOverrideSettings(createHostGoalSettingsFile(dataDir, log)),
+    pluginConcurrency: pluginConcurrencyPortableSettings,
+    providerFastPolicy: providerFastPolicyPortableSettings,
+    sharedGlobalSkills: sharedGlobalSkillsPortableSettings,
+  }, () => {
+    ports.admission();
+    writer();
+    if (dataDir !== s.profileDir || path.resolve(getUserDataDir()) !== path.resolve(dataDir)) {
+      throwIpcError('PRECONDITION_FAILED', 'Setup profile unavailable');
+    }
+    if (path.resolve(ownerScopedUserDataPath()) !== path.resolve(ports.root)) {
+      throwIpcError('OWNER_CHANGED', 'Active setup settings account changed');
+    }
   });
 }
 

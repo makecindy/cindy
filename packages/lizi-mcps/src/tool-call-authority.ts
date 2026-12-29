@@ -10,8 +10,9 @@ export type HostToolCaller =
 
 export type ToolCallAuthorizer = (input: {
   sessionId: string | undefined;
+  sessionInstanceId?: string;
   caller?: HostToolCaller;
-  server: 'cindy_helper' | 'cindy_scheduler' | 'cindy_orca';
+  server: 'cindy_helper' | 'cindy_scheduler' | 'cindy_orca' | 'cindy_docs' | 'cindy_ssh';
   tool: string;
   args: unknown;
 }) => Promise<ToolCallAuthorization>;

@@ -1,3 +1,4 @@
+import { isExpandedModelGroupId } from '../../../shared/modelGroups';
 import { deviceLinkBrowseAdapter } from '@/components/new-chat/remoteBrowseAdapters';
 import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
 import { orcaWorkflowsForDevice } from '@/lib/makerTransport';
@@ -14,11 +15,13 @@ export interface WorkerTeamFavoritesContext {
   leadSessionId?: string;
   leadIsOnCurrentComputer: boolean;
   leadHostDeviceId?: string;
+  sshRemote?: boolean;
   capabilities: Pick<AgentCapabilities, 'supportsOrcaWorkerProject' | 'supportsOrcaWorkerDialogue'> | null;
 }
 
 export function canUseWorkerTeamFavorites(context: WorkerTeamFavoritesContext | undefined): boolean {
-  return context?.leadIsOnCurrentComputer === true && context.capabilities?.supportsOrcaWorkerProject === true;
+  return context?.leadIsOnCurrentComputer === true
+    && (context.sshRemote === true || context.capabilities?.supportsOrcaWorkerProject === true);
 }
 
 type ProjectField = WorkerFavoriteProjectIssue['field'];
@@ -58,6 +61,8 @@ export function snapshotWorkerTeamMember(values: WorkerDraftValues, companion?: 
   const providerId = pluginEngine?.providerId ?? values.providerSource;
   const companionDefaults = !!botId && !values.modelSelectionChosen && !values.modelGroup && !pluginEngine;
   const effort = values.modelGroup ? values.routeTaskEffort : pluginEngine ? pluginEngine.effort : values.effort;
+  const customGroup = !!values.modelGroup && !isExpandedModelGroupId(values.modelGroup);
+  const fast = pluginEngine ? !customGroup && pluginEngine.fastMode : values.fast;
   const localDirectory = project.target && 'directory' in project.target ? project.target.directory : undefined;
   const workingDir = executionDeviceId
     ? values.remoteDirMode === 'path' ? values.remoteDir.trim() || undefined : undefined
@@ -69,7 +74,7 @@ export function snapshotWorkerTeamMember(values: WorkerDraftValues, companion?: 
     model: companionDefaults ? '' : pluginEngine?.modelId ?? values.model,
     ...(values.modelGroup ? { modelGroup: values.modelGroup } : {}),
     ...(!companionDefaults && effort ? { effort } : {}),
-    ...(!companionDefaults && !pluginEngine && values.fast ? { fast: values.fast } : {}),
+    ...(!companionDefaults && fast ? { fast } : {}),
     providerId: companionDefaults || (botId && providerId === '') ? null : providerId,
     ...(values.permissionChosen
       ? { workerPermissionMode: values.selectedWorkerPermissionMode }
@@ -91,6 +96,7 @@ export function restoreWorkerTeamFavoriteMember(snapshot: OrcaTeamFavoriteMember
     providerId: snapshot.providerId ?? '',
     modelId: snapshot.model,
     ...(snapshot.effort ? { effort: snapshot.effort as PluginEngineEffort } : {}),
+    ...(snapshot.fast ? { fastMode: snapshot.fast } : {}),
     ...(snapshot.agentDeviceId ? { deviceId: snapshot.agentDeviceId } : {}),
   } : null;
   return {
@@ -101,7 +107,7 @@ export function restoreWorkerTeamFavoriteMember(snapshot: OrcaTeamFavoriteMember
     agent: snapshot.agent === 'acp' ? defaults.agent : snapshot.agent,
     model: snapshot.model,
     effort: (snapshot.effort ?? '') as WorkerDraftValues['effort'],
-    fast: snapshot.fast ?? false,
+    fast: snapshot.agent === 'acp' ? false : snapshot.fast ?? false,
     providerSource: snapshot.providerId,
     agentDeviceId: snapshot.agentDeviceId ?? null,
     modelGroup: snapshot.modelGroup ?? null,
@@ -127,12 +133,14 @@ export function unavailableFavoriteMemberFields(
   values: WorkerDraftValues,
   devices: readonly WorkerTeamDevice[],
   companions: readonly SelectableCompanion[],
+  options?: { sshRemote?: boolean },
 ): FavoriteMemberField[] {
   const device = devices.find(({ deviceId }) => values.executionDeviceId === deviceId);
   const companion = companions.find(({ key }) => values.selectedBotKey === key);
   const fields: FavoriteMemberField[] = [];
-  if (values.executionDeviceId && (!device?.online || !device.supported)) fields.push('executionDevice');
-  if (values.selectedBotKey && (!companion?.supported || companion.deviceId !== values.executionDeviceId
+  if (values.executionDeviceId && (options?.sshRemote === true || !device?.online || !device.supported)) fields.push('executionDevice');
+  if (options?.sshRemote === true && values.agentDeviceId && !fields.includes('executionDevice')) fields.push('executionDevice');
+  if (values.selectedBotKey && (options?.sshRemote === true || !companion?.supported || companion.deviceId !== values.executionDeviceId
     || (companion.kind !== 'local' && !device?.supportsCompanionWorker))) fields.push('companion');
   return fields;
 }
@@ -206,6 +214,11 @@ export function createFavoriteProjectCheck(context: WorkerTeamFavoritesContext) 
   }> => {
     const fields: ProjectField[] = [];
     const { executionDeviceId, workerDialogue, workingDir, projectPath, worktree } = snapshot;
+    if (context.sshRemote === true) {
+      if (worktree) fields.push('worktree');
+      if (workerDialogue || workingDir || projectPath) fields.push('project');
+      return { snapshot, fields };
+    }
     if (executionDeviceId) {
       if (worktree) fields.push('worktree');
       if (workerDialogue || projectPath || (workingDir && !isAbsoluteRemoteDir(workingDir))) fields.push('project');

@@ -14,18 +14,20 @@ export function LocalDbFatalScreen({
   message,
   onBackToLogin,
   onRetry,
+  retryInPlace = false,
 }: {
   code?: string;
   message?: string;
   onBackToLogin?: () => void;
   onRetry?: () => void;
+  retryInPlace?: boolean;
 }) {
   const { t } = useTranslation();
   const { status, progress, download } = useUpdateStatus();
   const [installing, setInstalling] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
 
-  const view = resolveLocalDbFatalView(status, code);
+  const view = resolveLocalDbFatalView(status, code, retryInPlace);
   const rollback = useBetaRollback(installing);
 
   const handleConfirm = () => {
@@ -34,6 +36,10 @@ export function LocalDbFatalScreen({
       return;
     }
     if (view === 'init-failed' || view === 'corrupt') {
+      if (retryInPlace && onRetry) {
+        onRetry();
+        return;
+      }
       window.location.reload();
       return;
     }

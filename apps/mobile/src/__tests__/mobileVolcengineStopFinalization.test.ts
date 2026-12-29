@@ -359,7 +359,7 @@ describe('mobile Volcengine SAUC recovery prefix', () => {
       for (let i = 0; i < 19; i++) provider.appendAudio(pcm(1000, 3000));
 
       const recovering = provider.recover();
-      await Promise.resolve();
+      for (let i = 0; i < 10 && FakeSocket.instances.length < 2; i++) await Promise.resolve();
       const retrySocket = FakeSocket.instances[1];
       retrySocket.open();
       await recovering;
@@ -381,7 +381,7 @@ describe('mobile Volcengine SAUC recovery prefix', () => {
       const longRun = await startedProvider();
       for (let i = 0; i < 60; i++) longRun.provider.appendAudio(pcm(1000, 3000));
       const longRecover = longRun.provider.recover();
-      await Promise.resolve();
+      for (let i = 0; i < 10 && FakeSocket.instances.length < 2; i++) await Promise.resolve();
       FakeSocket.instances[1].open();
       await longRecover;
 
@@ -398,7 +398,7 @@ describe('mobile Volcengine SAUC recovery prefix', () => {
       const explicitRun = await startedProvider(100);
       for (let i = 0; i < 19; i++) explicitRun.provider.appendAudio(pcm(1000, 3000));
       const explicitRecover = explicitRun.provider.recover();
-      await Promise.resolve();
+      for (let i = 0; i < 10 && FakeSocket.instances.length < 2; i++) await Promise.resolve();
       FakeSocket.instances[1].open();
       await explicitRecover;
 
@@ -420,7 +420,7 @@ describe('mobile Volcengine SAUC recovery prefix', () => {
       const { provider } = await startedProvider();
       for (let i = 0; i < 19; i++) provider.appendAudio(pcm(1000, 3000));
       const recovering = provider.recover();
-      await Promise.resolve();
+      for (let i = 0; i < 10 && FakeSocket.instances.length < 2; i++) await Promise.resolve();
       const retrySocket = FakeSocket.instances[1];
       retrySocket.open();
       await recovering;

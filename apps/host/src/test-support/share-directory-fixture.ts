@@ -4,7 +4,7 @@ import { setImmediate as nextTurn } from 'node:timers/promises';
 import type { TestContext } from 'node:test';
 
 import {
-  DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DeviceLinkClient, PROTOCOL_VERSION, PROVIDER_SHARE_RELAY_CAPABILITY,
+  DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DeviceLinkClient, PROTOCOL_VERSION, PROVIDER_SHARE_RELAY_CAPABILITY, REMOTE_AGENT_CHANNEL,
   parseProviderSharePeer, providerShareHostPeer, type Envelope, type InvokePayload, type InvokeResultPayload,
 } from '@cindy/device-link';
 import { DEVICE_LINK_REVOCATION_COUNTS_V1, deviceLinkRevocationKey } from '@cindy/maker-shared/device-link-revocation';
@@ -91,6 +91,7 @@ async function startRelay(t: TestContext) {
     url: `ws://127.0.0.1:${(wss.address() as AddressInfo).port}`,
     frames: (kind: Envelope['kind'], dst?: string) => sent.filter(entry => entry.src === 'host' && entry.frame.kind === kind
       && (dst === undefined || entry.frame.dst === dst)).length,
+    dropGuest: () => sockets.get('host')?.terminate(),
     inject: (src: string, kind: Envelope['kind'], payload: unknown) => sockets.get('host')!.send(JSON.stringify(parseProviderSharePeer(src)
       ? scopedFrame(src, { v: PROTOCOL_VERSION, kind, payload, dst: 'host' } as Envelope) : { v: PROTOCOL_VERSION, kind, payload, src })),
   };
@@ -105,6 +106,12 @@ async function startShareHost(t: TestContext, url: string, shareId: string, host
   const held: Envelope[] = [];
   let linkOpens = 0;
   const state = { acceptLinks: true, behaviour: 'catalog' as ShareHostBehaviour, refusal: { ok: false, error: { code: 'ACCESS_REVOKED', message: 'share revoked' } } as InvokeResultPayload };
+  const remote = {
+    handle: null as null | ((src: string, request: unknown) => Promise<unknown>),
+    frames: [] as Array<{ op?: string; method?: string; runId?: string; callId?: string }>,
+    holdNext: 0,
+    held: [] as Array<() => Promise<void>>,
+  };
   const peer = new DeviceLinkClient({
     getWsUrl: () => url, getToken: async () => 'synthetic-' + peerId,
     getHello: () => ({ deviceName: hostDeviceId, platform: 'darwin', appVersion: 'fixture', remoteControlEnabled: true, busy: false }),
@@ -116,6 +123,25 @@ async function startShareHost(t: TestContext, url: string, shareId: string, host
     if (frame.kind === 'link-open' && state.acceptLinks) peer.sendLinkAccept('host', frame.id!, { appVersion: 'fixture', allowlistHash: 'fixture',
       capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1] });
     if (frame.kind !== 'invoke') return;
+    const payload = frame.payload as InvokePayload;
+    if (payload.channel === REMOTE_AGENT_CHANNEL && remote.handle) {
+      const request = (payload.args?.[0] ?? {}) as (typeof remote.frames)[number];
+      remote.frames.push(request);
+      const respond = async () => {
+        let result: InvokeResultPayload;
+        try {
+          result = { ok: true, result: await remote.handle!(frame.src ?? 'host', request) };
+        } catch (error) {
+          result = { ok: false, error: { code: 'IPC_ERROR', message: (error as Error).message } };
+        }
+        try { answer(frame, result); } catch { }
+      };
+      if (remote.holdNext > 0) {
+        remote.holdNext--;
+        remote.held.push(respond);
+      } else void respond();
+      return;
+    }
     invoked.push(`${shareId}@${hostDeviceId} ${(frame.payload as InvokePayload).channel}`);
     if (state.behaviour === 'hold') held.push(frame);
     else answer(frame, state.behaviour === 'refuse' ? state.refusal : { ok: true, result: SHARE_CATALOG });
@@ -125,6 +151,7 @@ async function startShareHost(t: TestContext, url: string, shareId: string, host
   await peer.waitUntilOnline(4_000);
   return {
     state,
+    remote,
     held: () => held.length,
     linkOpens: () => linkOpens,
     finish(result: InvokeResultPayload = { ok: true, result: SHARE_CATALOG }) { answer(held.shift()!, result); },

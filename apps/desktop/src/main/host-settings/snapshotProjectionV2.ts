@@ -65,7 +65,7 @@ function projectCollection(id: SettingsSnapshotCollectionId, input: ReadonlySett
   let failureStatus: ReadonlySettingUnavailableStatus = 'unreadable';
   try {
     const schema = SETTINGS_READ_COLLECTION_CATALOG[id].entrySchema;
-    const entries = state.entries.map((entry, index) => {
+    const entries = state.entries.flatMap((entry, index) => {
       const next: Record<string, unknown> = { ordinal: index + 1 };
       const sources: ReadonlySettingSource[] = [];
       for (const key of Object.keys(schema.shape)) {
@@ -78,10 +78,15 @@ function projectCollection(id: SettingsSnapshotCollectionId, input: ReadonlySett
           ? reference(field.value, ids.models) : field.value;
       }
       next.source = collectionSource(sources);
-      return z.parse(schema, next);
+      const parsed = z.safeParse(schema, next);
+      return parsed.success ? [parsed.data] : [];
     });
-    if (state.total !== null && (!Number.isSafeInteger(state.total) || state.total < entries.length)) throw new Error('INVALID_COLLECTION_TOTAL');
-    if (state.complete && state.total !== entries.length) throw new Error('INVALID_COLLECTION_COMPLETENESS');
+    if (state.total !== null && (!Number.isSafeInteger(state.total) || state.total < state.entries.length)) throw new Error('INVALID_COLLECTION_TOTAL');
+    if (state.complete && state.total !== state.entries.length) throw new Error('INVALID_COLLECTION_COMPLETENESS');
+    if (entries.length < state.entries.length) {
+      return { status: 'partial' as const, total: state.total,
+        omitted: state.total === null ? null : state.total - entries.length, entries };
+    }
     const total = !state.complete && state.total === entries.length ? null : state.total;
     return { status: state.complete ? 'complete' as const : 'partial' as const,
       total, omitted: total === null ? null : total - entries.length, entries };

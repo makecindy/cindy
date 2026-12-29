@@ -29,9 +29,15 @@ export interface TeamEnableMember extends OrcaQueuedMember {
 export function getTeamEnableDisplay(run: TeamEnableRun, snapshot: OrcaMemberCreationQueueSnapshot, t: TFunction, workers: readonly WorkerInfo[]) {
   const workersById = new Map(workers.map(worker => [worker.workerId, worker]));
   const createdWorkers = new Set<string>();
+  const reconciledWorkers = new Map(snapshot.reconciliation?.map(({ memberId, worker }) => [memberId, worker.workerId]));
   const planned = run.members.map(({ id, form, botName }, index) => {
     const { label, progress } = snapshot.members[index];
     if (progress.status === 'created') createdWorkers.add(progress.workerId);
+    else if (progress.status === 'uncertain') {
+      const workerId = reconciledWorkers.get(id)
+        ?? (label ? snapshot.roster?.find(worker => worker.label === label)?.workerId : undefined);
+      if (workerId) createdWorkers.add(workerId);
+    }
     return {
       workerId: id,
       role: form.role,
@@ -60,7 +66,7 @@ export function getTeamEnableDisplay(run: TeamEnableRun, snapshot: OrcaMemberCre
         model: formatWorkerModelName({
           modelId,
           modelName: modelId === selectedModelId && selectedModelId ? modelLabel : undefined,
-          pluginModelName: form.agent === 'acp' ? form.model : undefined,
+          pluginModelName: form.agent === 'acp' && modelId === selectedModelId && selectedModelId ? form.model : undefined,
           routeName: worker?.modelGroupRouteName ?? modelLabel,
         }),
         effort: form.modelGroup ? worker?.effort : selectedModelId ? form.effort : undefined,
@@ -144,6 +150,10 @@ export function isTeamEnableRunBlocking(run: TeamEnableRun) {
   const current = run.queue.getSnapshot();
   return current.status !== 'finished' || (!runState.get(run)?.released
     && current.members.some(({ progress }) => progress.status === 'uncertain'));
+}
+
+export function createdTeamWorkerIds(run: TeamEnableRun): string[] {
+  return run.queue.getSnapshot().members.flatMap(({ progress }) => progress.status === 'created' ? [progress.workerId] : []);
 }
 
 export function isTeamEnableRunForSession(run: TeamEnableRun, sessionId: string, deviceId: string | null | undefined = getStickySessionDeviceId(sessionId)) {
@@ -458,6 +468,18 @@ export const orcaTeamEnableRuns = {
   },
   getAppendedAssignmentReceipts(run: TeamEnableRun): AppendedAssignmentReceipts {
     return runState.get(run)?.appendedAssignmentReceipts ?? emptyAssignmentReceipts;
+  },
+  isCleanlyFinished(run: TeamEnableRun): boolean {
+    const state = runState.get(run);
+    const current = run.queue.getSnapshot();
+    if (!state || state.teamEnded || current.status !== 'finished' || !current.leadSessionId || current.members.length === 0) return false;
+    return current.members.every(({ progress }, index) => {
+      if (progress.status !== 'created' || progress.leadSessionId !== current.leadSessionId) return false;
+      if (!run.members[index]?.form.initialTask?.trim()) return true;
+      const receipt = index === 0 ? state.firstAssignmentReceipt : state.appendedAssignmentReceipts.get(progress.workerSessionId);
+      const outcome = progress.dispatchOutcome;
+      return progress.dispatched === true || receipt !== undefined || (outcome?.kind === 'session-dispatch' && outcome.dispatched);
+    });
   },
   view(run: TeamEnableRun, viewId: string) {
     if (isOrcaTeamModeEnabled() && snapshot.runs.includes(run)) publish({ ...snapshot, viewing: { run, viewId } });

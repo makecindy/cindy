@@ -64,7 +64,9 @@ describe('getVisibleSidebarSessionIds', () => {
       expect(spy.mock.calls.filter(([node]) => node === group)).toHaveLength(1);
       expect(spy.mock.calls.filter(([node]) => node === root)).toHaveLength(1);
       group.style.opacity = '0';
+      spy.mockClear();
       expect(getVisibleSidebarSessionIds(root)).toEqual([]);
+      expect(spy.mock.calls.filter(([node]) => node !== group && node !== root && node !== document.body && node !== document.documentElement)).toHaveLength(0);
       group.style.opacity = '1';
       expect(getVisibleSidebarSessionIds(root)).toHaveLength(1000);
     } finally {
