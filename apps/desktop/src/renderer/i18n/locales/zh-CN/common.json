@@ -5153,6 +5153,7 @@
         "refreshNoNew": "模型列表已是最新，无新增",
         "refreshFailed": "模型列表刷新失败，请稍后再试",
         "refreshReconnect": "模型列表刷新失败。重新连接此供应商后再试。",
+        "vertexCatalogUnavailable": "当前 API Key 无法获取 Vertex AI 模型列表。请检查密钥和权限，或手动添加模型 ID。",
         "refreshFetchDisabled": "模型目录远程拉取未启用，已跳过刷新",
         "withdrawn": {
           "rowStatus": "上次刷新未列出",

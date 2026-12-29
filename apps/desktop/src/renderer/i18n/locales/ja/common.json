@@ -5153,6 +5153,7 @@
         "refreshNoNew": "モデル一覧は最新です。新規はありません",
         "refreshFailed": "モデル一覧を更新できませんでした。しばらくしてから再試行してください",
         "refreshReconnect": "モデル一覧を更新できませんでした。このプロバイダーに再接続してから、もう一度お試しください。",
+        "vertexCatalogUnavailable": "この API キーでは Vertex AI のモデル一覧を取得できません。キーと権限を確認するか、モデル ID を手動で追加してください。",
         "refreshFetchDisabled": "モデルカタログのリモート取得が無効のため、更新をスキップしました",
         "withdrawn": {
           "rowStatus": "前回の更新で未掲載",

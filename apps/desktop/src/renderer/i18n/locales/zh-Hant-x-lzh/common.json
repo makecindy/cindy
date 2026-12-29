@@ -5153,6 +5153,7 @@
         "refreshNoNew": "模型清單已是最新，無所增",
         "refreshFailed": "模型清單重整未成，請稍後再試",
         "refreshReconnect": "模型清單重整未成。請重連此供方，再試。",
+        "vertexCatalogUnavailable": "此 API Key 未能取 Vertex AI 模型清單。請核密鑰及權限，或手添模型 ID。",
         "refreshFetchDisabled": "模型目錄遠端擷取未啟，已略重整",
         "withdrawn": {
           "rowStatus": "上次重整未列",

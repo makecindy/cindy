@@ -5153,6 +5153,7 @@
         "refreshNoNew": "모델 목록이 최신 상태입니다. 새 항목이 없습니다",
         "refreshFailed": "모델 목록을 새로고침하지 못했습니다. 잠시 후 다시 시도해 주세요",
         "refreshReconnect": "모델 목록을 새로고침하지 못했습니다. 이 제공자에 다시 연결한 후 다시 시도하세요.",
+        "vertexCatalogUnavailable": "이 API 키로 Vertex AI 모델 목록을 가져올 수 없습니다. 키와 권한을 확인하거나 모델 ID를 직접 추가하세요.",
         "refreshFetchDisabled": "모델 카탈로그 원격 가져오기가 비활성화되어 새로고침을 건너뛰었습니다",
         "withdrawn": {
           "rowStatus": "마지막 새로고침 목록에 없음",

@@ -46,6 +46,7 @@ import {
 } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
+import { vertexCatalogUnavailable } from '@/lib/providerModelFetch';
 import { withSubscriptionDisplayModels } from '@/lib/localCatalogSnapshot';
 import { LocalModelCatalogNotice } from '@/components/new-chat/LocalModelCatalogNotice';
 import { isChatGptConnectionConnected } from '@/hooks/useCodexAuth';
@@ -3237,6 +3238,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         const config = providerViewToCustomProviderConfig(p);
         let added = 0;
         let failureCode: ProviderErrorCode | undefined;
+        let vertexUnavailable = false;
         let flashAccessRevoked = false;
         const refreshedAgents = new Set<AgentKind>();
         const loopbackNoAuth = p.auth.method === 'none' && p.agents.length > 0 && p.agents.every((agent) => {
@@ -3278,7 +3280,10 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
             flashAccessRevoked = true;
           }
           if (!r.ok || !r.models) {
-            if (!failureCode || failureCode === 'UNKNOWN' || r.code === 'AUTH_INVALID') failureCode = r.code;
+            if (!failureCode || failureCode === 'UNKNOWN' || r.code === 'AUTH_INVALID') {
+              failureCode = r.code;
+              vertexUnavailable = vertexCatalogUnavailable(rt, authMethod, r.code);
+            }
             catalogsComplete = false;
             continue;
           }
@@ -3316,7 +3321,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
             if (!saved) return;
             refetch();
           }
-          toast.error(t(failureCode === 'AUTH_INVALID' && p.auth.method === 'oauth'
+          toast.error(t(vertexUnavailable ? 'settings.providers.models.vertexCatalogUnavailable'
+            : failureCode === 'AUTH_INVALID' && p.auth.method === 'oauth'
             ? 'settings.providers.models.refreshReconnect'
             : failureCode && failureCode !== 'UNKNOWN'
               ? `providerError.${failureCode}`

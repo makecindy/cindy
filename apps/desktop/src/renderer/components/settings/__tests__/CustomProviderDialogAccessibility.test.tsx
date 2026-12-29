@@ -3,12 +3,13 @@ import { useRef, useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BUNDLED_CATALOG, buildUserProvider, unifiedModelEntries, type CustomProviderConfig, type ProviderPreset, type ModelRegistry } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, buildUserProvider, resolvePiModelRoute, unifiedModelEntries, type CustomProviderConfig, type ProviderPreset, type ModelRegistry } from '@cindy/model-providers';
 import { customProviderModelConfigFromCatalogModel, providerViewToCustomProviderConfig } from '@/lib/customProviders';
 import { toast } from '@/lib/toast';
 
 import codexPackage from '../../../../../../../tools/codex-package/latest.json';
 import { ProviderConnectionDialog } from '../ProviderConnectionDialog';
+import { AddProviderWizard } from '../AddProviderWizard';
 import { fetchProviderModels as fetchModelsThroughMain } from '../../../../main/maker-host/provider-model-fetch';
 
 const customProviderMocks = vi.hoisted(() => ({
@@ -109,6 +110,27 @@ it.each([false, true])('preserves the saved Messages opt-in only on the original
   expect(saved.name).toBe('Renamed');
   expect(saved.runtimes['claude-code'].baseUrl).toBe(replaceEndpoint ? 'http://127.0.0.1:4001' : 'http://127.0.0.1:4000');
   expect(buildUserProvider(saved).routing['claude-code']?.supportsDeferredTools).toBe(replaceEndpoint ? undefined : true);
+});
+
+it('offers manual entry when the Vertex publisher list rejects the saved key', async () => {
+  const baseUrl = 'https://aiplatform.eu.rep.googleapis.com';
+  const modelsUrl = baseUrl + '/v1beta1/publishers/google/models';
+  const initial: CustomProviderConfig = { id: 'vertex', name: 'Vertex', runtimes: {
+    pi: { baseUrl, modelsUrl, wireProtocol: 'google-generative-ai', models: [{ id: 'gemini-pro', name: 'Gemini' }] },
+  } };
+  customProviderMocks.readCustomProviderKey.mockResolvedValue('test-key');
+  const transport = vi.fn<typeof fetch>(async () => new Response('Unauthorized', { status: 401 }));
+  window.electronAPI.maker.fetchProviderModels = vi.fn(input => fetchModelsThroughMain(input, transport));
+  const shown = vi.spyOn(toast, 'error');
+  try {
+    render(<ProviderConnectionDialog initial={initial} focusAgent="pi" onClose={vi.fn()} onSaved={vi.fn()} />);
+    await waitForInitialDialogFocus();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fetch.button' })); });
+    expect(transport.mock.calls[0][0]).toBe(modelsUrl);
+    expect(shown).toHaveBeenCalledWith('settings.providers.models.vertexCatalogUnavailable');
+  } finally {
+    shown.mockRestore();
+  }
 });
 
 it('refreshes only the selected Token Rhythm runtime using that runtime stored key', async () => {
@@ -2599,6 +2621,150 @@ describe('new-connection identification', () => {
     if (selectModels) await selectDiscoveredModels();
     return { onDetected, fetchProviderModels };
   }
+  async function enterVertex(status: number) {
+    const vertex = BUNDLED_CATALOG.presets!.find(p => p.id === 'google-vertex')!;
+    const baseUrl = 'https://aiplatform.eu.rep.googleapis.com';
+    await openIdentification(vertex, '', '', false);
+    const transport = vi.fn<typeof fetch>(async () => new Response('Denied', { status }));
+    window.electronAPI.maker.fetchProviderModels = vi.fn(input => fetchModelsThroughMain(input, transport));
+    fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.baseUrlPlaceholder'), { target: { value: baseUrl } });
+    const key = screen.getByPlaceholderText('settings.providers.custom.fields.apiKeyPlaceholder');
+    fireEvent.change(key, { target: { value: 'test-key' } });
+    return { transport, modelsUrl: baseUrl + '/v1beta1/publishers/google/models', key };
+  }
+  async function identifyVertex(status: number) {
+    const { transport, modelsUrl, key } = await enterVertex(status);
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    expect(screen.getByText('settings.providers.detection.matched')).toBeTruthy();
+    expect(transport.mock.calls.map(([url]) => url)).toEqual([modelsUrl]);
+    return { transport, modelsUrl, key };
+  }
+  it.each(['direct', 'cached', 'retry'])('saves the Vertex Pi protocol after a %s catalog fetch without a connection test', async timing => {
+    const { transport, modelsUrl } = await enterVertex(403);
+    if (timing === 'retry') await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    transport.mockResolvedValueOnce(Response.json({ publisherModels: [{ name: 'publishers/google/models/gemini-new' }] }));
+    if (timing === 'cached') await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    await selectDiscoveredModels();
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    expect(transport.mock.calls.map(([url]) => url)).toEqual(timing === 'retry' ? [modelsUrl, modelsUrl] : [modelsUrl]);
+    fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.namePlaceholder'), { target: { value: 'Vertex' } });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.connection.saveProvider' }));
+    await act(async () => {});
+    expect(customProviderMocks.createCustomProvider).toHaveBeenCalledOnce();
+    const saved = customProviderMocks.createCustomProvider.mock.calls[0][0] as CustomProviderConfig;
+    expect(saved.runtimes.pi?.wireProtocol).toBe('google-generative-ai');
+    expect(buildUserProvider(saved).models.pi?.[0]).toMatchObject({ id: 'gemini-new', api: 'google-generative-ai' });
+  });
+  it.each([
+    { target: 'relay', wireProtocol: 'openai-chat', id: 'relay-model' },
+    { target: 'native', wireProtocol: 'google-generative-ai', id: 'gemini-2.5-flash' },
+    { target: 'vertex-direct', wireProtocol: 'google-generative-ai', id: 'gemini-new' },
+    { target: 'vertex-cached', wireProtocol: 'google-generative-ai', id: 'gemini-new' },
+  ])('saves Pi as $wireProtocol after returning from configuration and changing the Vertex endpoint ($target)', async ({ target, wireProtocol, id }) => {
+    const fromVertex = target === 'relay' || target === 'native';
+    const vertex = BUNDLED_CATALOG.presets!.find(p => p.id === 'google-vertex')!;
+    const vertexUrl = 'https://aiplatform.eu.rep.googleapis.com';
+    const { onDetected } = await openIdentification(fromVertex ? vertex : preset,
+      fromVertex ? vertexUrl : preset.runtimes.pi.baseUrl, 'fake-key', false);
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.detection.configure' }));
+    await act(async () => {});
+    cleanup();
+    const onReturnCustom = vi.fn();
+    Object.assign(window.electronAPI.maker, {
+      listProviderPresets: vi.fn(async () => ({ presets: [preset, vertex] })),
+      localModelList: vi.fn(async () => ({ status: { appInstalled: false }, models: [] })),
+      scanLocalCli: vi.fn(async () => ({ detections: [] })),
+    });
+    render(<AddProviderWizard providers={[]} detected={onDetected.mock.calls[0][0]} onReturnCustom={onReturnCustom}
+      onClose={vi.fn()} onDone={vi.fn()} onOpenCustomForm={vi.fn()} />);
+    await act(async () => {});
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.back' }));
+    cleanup();
+    render(<ProviderConnectionDialog draft={onReturnCustom.mock.calls[0][0]} onDetected={vi.fn()} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await act(async () => {});
+    const baseUrl = target === 'native' ? 'https://generativelanguage.googleapis.com/v1beta'
+      : target === 'relay' ? 'https://relay.example/v1' : vertexUrl;
+    fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.baseUrlPlaceholder'), { target: { value: baseUrl } });
+    fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.apiKeyPlaceholder'), { target: { value: 'new-key' } });
+    const transport = vi.fn<typeof fetch>(async () => Response.json(target === 'native'
+      ? { models: [{ name: `models/${id}`, supportedGenerationMethods: ['generateContent'] }] }
+      : target === 'relay'
+      ? { data: [{ id }] } : { publisherModels: [{ name: `publishers/google/models/${id}` }] }));
+    window.electronAPI.maker.fetchProviderModels = vi.fn(input => fetchModelsThroughMain(input, transport));
+    if (target === 'vertex-cached') await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    await selectDiscoveredModels();
+    fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.namePlaceholder'), { target: { value: 'Updated' } });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.connection.saveProvider' }));
+    await act(async () => {});
+    expect(customProviderMocks.createCustomProvider).toHaveBeenCalledOnce();
+    const saved = customProviderMocks.createCustomProvider.mock.calls[0][0] as CustomProviderConfig;
+    expect(saved.runtimes.pi).toMatchObject({ baseUrl, wireProtocol });
+    expect(transport.mock.calls.map(([url]) => url)).toEqual([baseUrl + (fromVertex ? '/models' : '/v1beta1/publishers/google/models')]);
+    const model = buildUserProvider(saved).models.pi?.[0];
+    expect(model?.id).toBe(id);
+    expect(resolvePiModelRoute(model, { baseUrl, wireProtocol: saved.runtimes.pi?.wireProtocol }))
+      .toEqual(target === 'relay' ? { baseUrl, wireProtocol } : null);
+    if (target !== 'relay') expect(model?.api).toBe('google-generative-ai');
+    if (!fromVertex) expect(transport.mock.calls[0][1]?.redirect).toBe('error');
+  });
+  it('retries Vertex identification after leaving and returning to a rejected endpoint', async () => {
+    const { transport, modelsUrl } = await identifyVertex(403);
+    const input = screen.getByPlaceholderText('settings.providers.custom.fields.baseUrlPlaceholder');
+    fireEvent.change(input, { target: { value: 'https://unknown.example/v1' } });
+    fireEvent.change(input, { target: { value: new URL(modelsUrl).origin } });
+    transport.mockResolvedValueOnce(Response.json({ publisherModels: [{ name: 'publishers/google/models/gemini-new' }] }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    expect(transport.mock.calls.map(([url]) => url)).toEqual([modelsUrl, modelsUrl]);
+    expect(screen.queryByText('settings.providers.models.vertexCatalogUnavailable')).toBeNull();
+  });
+  it.each(['before', 'during'])('uses the Vertex catalog when fetching %s identification', async timing => {
+    const { transport, modelsUrl } = await enterVertex(403);
+    const pending = Promise.withResolvers<Response>();
+    if (timing === 'during') {
+      transport.mockReturnValueOnce(pending.promise);
+      await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+      expect(screen.getByText('settings.providers.detection.pending')).toBeTruthy();
+    }
+    const shown = vi.spyOn(toast, 'error');
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fetch.button' }));
+      await act(async () => { pending.resolve(new Response('Denied', { status: 403 })); });
+      expect(transport.mock.calls.map(([url]) => url)).toEqual(timing === 'during' ? [modelsUrl, modelsUrl] : [modelsUrl]);
+      expect(shown).toHaveBeenCalledWith('settings.providers.models.vertexCatalogUnavailable');
+    } finally {
+      shown.mockRestore();
+    }
+  });
+  it.each([401, 403, 404])('offers manual entry when Vertex identification gets HTTP %i', async status => {
+    const { key } = await identifyVertex(status);
+    expect(screen.queryByText('settings.providers.models.vertexCatalogUnavailable')).toBeTruthy();
+    expect(screen.queryByText('settings.providers.detection.authRejected')).toBeNull();
+    expect(screen.queryByText(/^providerError\./)).toBeNull();
+    expect(key.getAttribute('aria-invalid')).not.toBe('true');
+    fireEvent.change(key, { target: { value: '' } });
+    expect(screen.queryByText('settings.providers.models.vertexCatalogUnavailable')).toBeNull();
+    if (status === 401) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+      expect(screen.getByText('settings.providers.detection.keyRequired')).toBeTruthy();
+    }
+  });
+  it('retries the identified Vertex catalog from the add dialog and clears the warning on success', async () => {
+    const { transport, modelsUrl } = await identifyVertex(404);
+    const retry = screen.getByRole('button', { name: 'settings.providers.custom.fetch.button' });
+    const shown = vi.spyOn(toast, 'error');
+    try {
+      await act(async () => { fireEvent.click(retry); });
+      expect(transport.mock.calls.map(([url]) => url)).toEqual([modelsUrl, modelsUrl]);
+      expect(new Headers(transport.mock.calls[1][1]?.headers).get('x-goog-api-key')).toBe('test-key');
+      expect(shown).toHaveBeenCalledWith('settings.providers.models.vertexCatalogUnavailable');
+      transport.mockResolvedValueOnce(Response.json({ publisherModels: [{ name: 'publishers/google/models/gemini-new' }] }));
+      await act(async () => { fireEvent.click(retry); });
+      expect(screen.getAllByText('gemini-new').length).toBeGreaterThan(0);
+      expect(screen.queryByText('settings.providers.models.vertexCatalogUnavailable')).toBeNull();
+    } finally {
+      shown.mockRestore();
+    }
+  });
   it('keeps identified model catalogs unselected until the user chooses them', async () => {
     const { fetchProviderModels } = await openIdentification(preset, 'https://api.deepseek.com', 'fake-key', false);
     expect(screen.getByText('settings.providers.custom.fetch.selectedCount:0')).toBeTruthy();

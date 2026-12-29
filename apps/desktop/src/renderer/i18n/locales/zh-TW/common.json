@@ -5153,6 +5153,7 @@
         "refreshNoNew": "模型列表已是最新，無新增",
         "refreshFailed": "模型列表重新整理失敗，請稍後再試",
         "refreshReconnect": "模型列表重新整理失敗。重新連線此供應商後再試。",
+        "vertexCatalogUnavailable": "目前的 API Key 無法取得 Vertex AI 模型清單。請檢查金鑰和權限，或手動新增模型 ID。",
         "refreshFetchDisabled": "模型目錄遠端擷取未啟用，已跳過重新整理",
         "withdrawn": {
           "rowStatus": "上次重新整理未列出",

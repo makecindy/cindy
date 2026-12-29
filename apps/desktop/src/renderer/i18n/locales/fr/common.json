@@ -5289,6 +5289,7 @@
         "refreshNoNew": "La liste des modèles est à jour : rien de nouveau",
         "refreshFailed": "Impossible d'actualiser la liste des modèles : réessayez plus tard",
         "refreshReconnect": "La liste des modèles n’a pas pu être actualisée. Reconnectez ce fournisseur, puis réessayez.",
+        "vertexCatalogUnavailable": "Impossible de lister les modèles Vertex AI avec cette clé API. Vérifiez la clé et ses autorisations ou ajoutez un ID de modèle manuellement.",
         "refreshFetchDisabled": "La récupération du catalogue de modèles distant est désactivée : actualisation ignorée",
         "withdrawn": {
           "rowStatus": "Absent lors de la dernière actualisation",

@@ -5214,6 +5214,7 @@
         "refreshNoNew": "Model list is up to date — nothing new",
         "refreshFailed": "Model list couldn’t be refreshed — try again later",
         "refreshReconnect": "Model list couldn’t be refreshed. Reconnect this provider, then try again.",
+        "vertexCatalogUnavailable": "Couldn’t list Vertex AI models with this API key. Check the key and its permissions or add a model ID manually.",
         "refreshFetchDisabled": "Remote model catalog fetching is disabled — refresh skipped",
         "withdrawn": {
           "rowStatus": "Not listed at last refresh",

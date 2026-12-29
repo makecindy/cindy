@@ -5214,6 +5214,7 @@
         "refreshNoNew": "Modellliste ist aktuell – nichts Neues",
         "refreshFailed": "Modellliste konnte nicht aktualisiert werden – versuche es später erneut",
         "refreshReconnect": "Die Modellliste konnte nicht aktualisiert werden. Verbinde diesen Anbieter erneut und versuche es noch einmal.",
+        "vertexCatalogUnavailable": "Mit diesem API-Schlüssel lässt sich die Vertex AI-Modellliste nicht abrufen. Prüfe den Schlüssel und seine Berechtigungen oder füge eine Modell-ID manuell hinzu.",
         "refreshFetchDisabled": "Abruf des Remote-Modellkatalogs ist deaktiviert – Aktualisierung übersprungen",
         "withdrawn": {
           "rowStatus": "Beim letzten Abruf nicht gelistet",

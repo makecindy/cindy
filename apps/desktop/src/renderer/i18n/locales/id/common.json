@@ -5200,6 +5200,7 @@
         "refreshNoNew": "Daftar model sudah terbaru, tidak ada tambahan",
         "refreshFailed": "Gagal menyegarkan daftar model, coba lagi nanti",
         "refreshReconnect": "Gagal memuat daftar model. Sambungkan ulang penyedia ini lalu coba lagi.",
+        "vertexCatalogUnavailable": "Daftar model Vertex AI tidak dapat diambil dengan kunci API ini. Periksa kunci dan izinnya atau tambahkan ID model secara manual.",
         "refreshFetchDisabled": "Pengambilan katalog model jarak jauh tidak aktif, penyegaran dilewati",
         "withdrawn": {
           "rowStatus": "Tidak terdaftar saat penyegaran terakhir",
