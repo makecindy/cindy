@@ -1,13 +1,15 @@
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { app } from 'electron';
 import { expect, it } from 'vitest';
 import type WebSocket from 'ws';
 import { encodeReliableFrames, MAX_TRANSPORT_CHUNK_BYTES, PROTOCOL_VERSION, type DeviceLinkTiming } from '@cindy/device-link';
 import { buildFixture, buildWeakNetFixture, LARGE_SIDEBAR_SESSIONS, type WeakNetFixtureBundle } from './fixture';
 import { startBaselineHost } from './hostHarness';
+import { configureUserDataDir, getUserDataDir } from '../../main/userDataPath';
 import { LinkShaper, type StageNetworkSummary } from './linkShaper';
 import { INFLIGHT_WEAK_NETWORK, PROFILES, resolveNetworkProfile, type ControllerProfile, type NetworkProfile } from './profiles';
 import { buildReport, renderMarkdown, type BaselineReport, type ProfileResult, type SelfCheck } from './report';
@@ -78,8 +80,16 @@ async function withEnvironment(
         requestTimeoutMs: Math.max(45_000, Math.ceil(240_000 * shaper.timeScale)),
       }
     : undefined;
-  const relay = await startBaselineRelay(HOST_ID, PROFILES.map((p) => ({ deviceId: p.deviceId, deviceName: p.deviceName, platform: p.platform })));
+  const userDataRoot = await mkdtemp(path.join(os.tmpdir(), 'cindy-transfer-baseline-user-data-'));
+  const userDataDir = path.join(userDataRoot, 'userData');
+  const originalAppUserDataDir = app.getPath('userData');
+  const originalConfiguredUserDataDir = getUserDataDir();
+  let relay: Awaited<ReturnType<typeof startBaselineRelay>> | undefined;
   try {
+    relay = await startBaselineRelay(HOST_ID, PROFILES.map((p) => ({ deviceId: p.deviceId, deviceName: p.deviceName, platform: p.platform })));
+    app.setPath('userData', userDataDir);
+    configureUserDataDir(userDataDir);
+    await mkdir(userDataDir, { recursive: true });
     const host = await startBaselineHost({
       wsUrl: relay.wsUrl,
       deviceId: HOST_ID,
@@ -104,7 +114,13 @@ async function withEnvironment(
       await host.close();
     }
   } finally {
-    await relay.close();
+    try {
+      await relay?.close();
+    } finally {
+      app.setPath('userData', originalAppUserDataDir);
+      configureUserDataDir(originalConfiguredUserDataDir);
+      await rm(userDataRoot, { recursive: true, force: true });
+    }
   }
   return shaper ? shaper.finish() : [];
 }

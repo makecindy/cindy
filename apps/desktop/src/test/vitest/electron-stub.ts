@@ -5,6 +5,7 @@ import * as path from 'node:path';
 const noop = () => undefined;
 const asyncNoop = async () => undefined;
 let memoizedTempRoot: string | null = null;
+const configuredPaths = new Map<string, string>();
 
 function getTempRoot(): string {
   if (memoizedTempRoot) {
@@ -68,8 +69,8 @@ export const app = createEmitter({
   },
   isReady: () => true,
   whenReady: asyncNoop,
-  getPath: (name: string) => tempPath(name),
-  setPath: noop,
+  getPath: (name: string) => configuredPaths.get(name) ?? tempPath(name),
+  setPath: (name: string, value: string) => { configuredPaths.set(name, value); },
   getAppPath: () => process.cwd(),
   getName: () => 'XDMaker Test',
   setName: noop,

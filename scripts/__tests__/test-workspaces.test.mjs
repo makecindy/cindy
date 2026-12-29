@@ -229,6 +229,9 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 	assert.equal(desktopDeviceLink.perf_transfer_baseline, true);
 	assert.equal(desktopDeviceLink.perf_renderer_bundle, false);
 
+	const sharedTransferPayload = classifyCiChanges(["apps/desktop/src/shared/toolResultPersistCap.ts"]);
+	assert.equal(sharedTransferPayload.perf_transfer_baseline, true);
+
 	const rendererToHost = classifyCiChanges(["apps/desktop/src/renderer/lib/userPreferences.types.ts"]);
 	assert.equal(rendererToHost.desktop_unit_mode, "scoped");
 	assert.equal(rendererToHost.host, true);
