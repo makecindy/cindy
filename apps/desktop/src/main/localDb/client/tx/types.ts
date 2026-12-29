@@ -446,6 +446,7 @@ export interface MessageRewindUserAfterClearArgs {
   clientId: string;
   rewoundAt: number;
   discard?: boolean;
+  onlySteerUuid?: string;
 }
 
 export interface MessagePurgeRewoundSchedulerPromptsArgs {

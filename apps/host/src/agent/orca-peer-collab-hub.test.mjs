@@ -29,6 +29,7 @@ import {
   saveAgentInputQueueSnapshot,
   saveCancelledInputDelivery,
 } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { createMessageClearRecovery } from '../../../desktop/src/main/localDb/messageClearRecovery.ts';
 import { createOrcaPeerCollabStore } from '../../../desktop/src/main/localDb/orcaPeerCollabStore.ts';
 import { createOrcaInterAgentDispatcher } from '../../../desktop/src/main/maker-ipc/orcaInterAgentDispatcher.ts';
 import {
@@ -155,17 +156,26 @@ async function openHostHubEnv(opts = {}) {
     },
     getPersistedClientIds: getPersistedInputClientIds,
     readPersistedInputReceipts: readPersistedInputReceiptStates,
-    rewindPersistedUserMessageAfterClear: async (sessionId, clientId, rewindOpts) => {
-      if (rewindOpts?.discard) {
-        opened.db
-          .prepare(`DELETE FROM messages WHERE session_id = ? AND client_id = ? AND role = 'user'`)
-          .run(sessionId, clientId);
-      } else {
-        opened.db
-          .prepare(`UPDATE messages SET rewind_at = ? WHERE session_id = ? AND client_id = ?`)
-          .run(Date.now(), sessionId, clientId);
-      }
-    },
+    rewindPersistedUserMessageAfterClear: (() => {
+      const realRewind = createMessageClearRecovery({
+        captureOwnerBroadcastScope: () => ownerId,
+        isOwnerBroadcastScopeCurrent: () => true,
+        getDbClient: () => dbClient,
+        removeMediaRefs: async () => undefined,
+        collectCindyMediaHashes: () => [],
+        removeSessionAttachmentRefIfUnreferencedByLiveMessage: async () => undefined,
+        broadcastMessageDeleted: () => undefined,
+        recomputePrRefsForSession: async () => undefined,
+        log: { warn: () => undefined },
+      });
+      return async (sessionId, clientId, rewindOpts) => {
+        if (opts.onRewindPersistedUserMessage) {
+          const handled = await opts.onRewindPersistedUserMessage(sessionId, clientId, rewindOpts);
+          if (handled === true) return;
+        }
+        await realRewind(sessionId, clientId, rewindOpts);
+      };
+    })(),
   });
   cleanupQueues.push(inputQueue);
 
@@ -3792,6 +3802,145 @@ test('3.05-C & 3.09-C Host dual-retry audit kkt2k9: real turn-executor pre-hando
       hReclaim.rawDb.prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`).get(steerSent.message.id)?.delivery_status,
       'accepted',
     );
+
+    const hIso = await openHostHubEnv();
+    seedTeam(hIso.rawDb, 'team-hiso', 'lead-hiso', [
+      { workerId: 'w-a', sessionId: 'sh-a', label: 'Alice' },
+      { workerId: 'w-b', sessionId: 'sh-b', label: 'Bob' },
+    ]);
+    await hIso.hub.setTeamLinks({
+      teamId: 'team-hiso',
+      actor: 'lead',
+      changes: [{ memberASessionId: 'sh-a', memberBSessionId: 'sh-b', action: 'connect' }],
+    });
+    const busyIsoSess = await hIso.startBusyTurn('sh-b');
+    const sentIso = await hIso.hub.sendPeerMessage({
+      senderSessionId: 'sh-a',
+      recipientSessionId: 'sh-b',
+      requestId: 'hiso-a',
+      body: 'HOST_ISO_A',
+    });
+    assert.equal(sentIso.ok, true);
+    hIso.coordinator.enqueue('sh-b', {
+      clientId: 'host-normal-b',
+      text: 'HOST_NORMAL_B',
+      persistedContent: 'HOST_NORMAL_B',
+      model: 'claude-sonnet-4-6',
+      effort: 'medium',
+      permissionMode: 'default',
+      workingDir: '/tmp/orca-pr3-host',
+      chatMessage: {
+        id: 'm-host-normal-b',
+        clientId: 'host-normal-b',
+        role: 'user',
+        content: 'HOST_NORMAL_B',
+        createdAt: new Date().toISOString(),
+      },
+      createOpts: {
+        id: 'sh-b',
+        agentKind: 'claude-code',
+        workingDir: '/tmp/orca-pr3-host',
+        model: 'claude-sonnet-4-6',
+        permissionMode: 'default',
+      },
+    });
+    let aAttempted = 0;
+    let keepLiveRunning = false;
+    const origSend = busyIsoSess.send.bind(busyIsoSess);
+    busyIsoSess.send = async (msg, sendOpts) => {
+      const text = typeof msg === 'string' ? msg : JSON.stringify(msg);
+      if (text.includes('HOST_ISO_A')) {
+        aAttempted += 1;
+        keepLiveRunning = true;
+        await sendOpts?.onAccepted?.();
+        throw Object.assign(new Error('TURN_DISPATCH_UNCONFIRMED'), {
+          name: 'TurnDispatchUnconfirmedError',
+          code: 'TURN_DISPATCH_UNCONFIRMED',
+        });
+      }
+      return origSend(msg, sendOpts);
+    };
+    const origIsRunning = busyIsoSess.isTurnRunning.bind(busyIsoSess);
+    busyIsoSess.isTurnRunning = () => keepLiveRunning || origIsRunning();
+    await hIso.setBusy('sh-b', false);
+    await settleUntil(() => aAttempted === 1 && hIso.coordinator.getProjection('sh-b').error !== null, 'host A uncertain');
+    assert.equal((hIso.deliveredTurns.get('sh-b') ?? []).filter((t) => t.text.includes('HOST_NORMAL_B')).length, 0);
+    keepLiveRunning = false;
+    busyIsoSess.close?.();
+    hIso.coordinator.onExternalTurnSettled('sh-b');
+    await settleUntil(
+      () => (hIso.deliveredTurns.get('sh-b') ?? []).some((t) => t.text.includes('HOST_NORMAL_B')),
+      'host B drains once live session settles',
+    );
+    assert.equal((hIso.deliveredTurns.get('sh-b') ?? []).filter((t) => t.text.includes('HOST_NORMAL_B')).length, 1);
+    assert.equal(aAttempted, 1);
+    assert.equal(await hIso.coordinator.checkPeerDeliveryReceipt('sh-b', sentIso.message.id), 'uncertain');
+
+    let hostRewindCalls = 0;
+    let hostFailRewind = true;
+    const hFail = await openHostHubEnv({
+      onRewindPersistedUserMessage: async () => {
+        hostRewindCalls += 1;
+        if (hostFailRewind) throw new Error('Message persistence is paused');
+        return false;
+      },
+    });
+    seedTeam(hFail.rawDb, 'team-hfail', 'lead-hfail', [
+      { workerId: 'w-a', sessionId: 'sh-a', label: 'Alice' },
+      { workerId: 'w-b', sessionId: 'sh-b', label: 'Bob' },
+    ]);
+    await hFail.hub.setTeamLinks({
+      teamId: 'team-hfail',
+      actor: 'lead',
+      changes: [{ memberASessionId: 'sh-a', memberBSessionId: 'sh-b', action: 'connect' }],
+    });
+    const busyFailSess = await hFail.startBusyTurn('sh-b');
+    const failUuids = [];
+    const origFailSteer = busyFailSess.steer.bind(busyFailSess);
+    busyFailSess.steer = async (msg, opts) => {
+      if (opts?.messageUuid) failUuids.push(opts.messageUuid);
+      return origFailSteer(msg, opts);
+    };
+    const failSteer = await hFail.hub.sendPeerMessage({
+      senderSessionId: 'sh-a',
+      recipientSessionId: 'sh-b',
+      requestId: 'hfail-1',
+      delivery: 'steer',
+      body: 'HOST_FAIL_RETRACT',
+    });
+    assert.equal(failSteer.ok, true);
+    await hFail.coordinator.stop('sh-b', { keepQueue: true, pauseQueue: true });
+    hFail.coordinator.reclaimDiscardedSteers('sh-b', failUuids);
+    await awaitAgentInputQueueSnapshotPersistence('sh-b');
+    await hFail.setBusy('sh-b', false);
+    hFail.coordinator.resume('sh-b');
+    await settleUntil(() => hFail.coordinator.getProjection('sh-b').error !== null, 'host failed delete keeps item');
+    assert.equal(
+      hFail.coordinator.getQueueControlSnapshot('sh-b').pendingQueue.some((q) => q.clientId === failSteer.message.id),
+      true,
+    );
+    const callsBeforeRead = hostRewindCalls;
+    assert.equal(await hFail.coordinator.checkPeerDeliveryReceipt('sh-b', failSteer.message.id), 'absent');
+    assert.equal(hostRewindCalls, callsBeforeRead);
+    const reopenProfile = hFail.profileDir;
+    const reopenOwner = hFail.ownerId;
+    await hFail.closeWithoutDelete();
+    const hFail2 = await openHostHubEnv({ profileDir: reopenProfile, ownerId: reopenOwner });
+    await hFail2.coordinator.ensureQueueRestored('sh-b');
+    assert.equal(
+      hFail2.coordinator.getQueueControlSnapshot('sh-b').pendingQueue.some((q) => q.clientId === failSteer.message.id),
+      true,
+    );
+    hFail2.coordinator.resume('sh-b');
+    await settleUntil(
+      () => (hFail2.deliveredTurns.get('sh-b') ?? []).some((t) => t.text.includes('HOST_FAIL_RETRACT')),
+      'host reopen delivers reclaimed steer once',
+    );
+    assert.equal(
+      (hFail2.deliveredTurns.get('sh-b') ?? []).filter((t) => t.text.includes('HOST_FAIL_RETRACT')).length,
+      1,
+    );
+    await hFail2.closeWithoutDelete();
   } finally {
     if (prevFlag === undefined) delete process.env.CINDY_ORCA_PEER_COLLAB;
     else process.env.CINDY_ORCA_PEER_COLLAB = prevFlag;

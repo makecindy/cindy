@@ -21,6 +21,7 @@ import {
   saveAgentInputQueueSnapshot,
   saveCancelledInputDelivery,
 } from '../../localDb/agentInputQueueSnapshots.js';
+import { createMessageClearRecovery } from '../../localDb/messageClearRecovery.js';
 import { createOrcaPeerCollabStore } from '../../localDb/orcaPeerCollabStore.js';
 import { archiveSingleWorkerSession, bindOrcaTeamStoreOutput } from '../../localDb/orcaTeamStore.js';
 import * as schema from '../../localDb/schema.js';
@@ -149,6 +150,12 @@ interface HarnessOptions {
     persistPrepRow: () => Promise<void>,
   ) => Promise<{ kind: 'host-send'; code: string; message: string; ok: false } | null>;
   onSteerToAgent?: (sessionId: string, text: string, sendOpts: Record<string, unknown>) => void | Promise<void>;
+  isLiveTurnRunning?: (sessionId: string) => boolean | undefined;
+  onRewindPersistedUserMessage?: (
+    sessionId: string,
+    clientId: string,
+    options?: { discard?: boolean; keepSessionMediaRefs?: boolean; onlySteerUuid?: string },
+  ) => Promise<boolean | void>;
   omitPeerDeliveryUncertainCallback?: boolean;
   omitVoidNoticeCallback?: boolean;
   notifyVoidedMessages?: (notices: OrcaPeerVoidNotice[]) => void | Promise<void>;
@@ -209,6 +216,7 @@ function createDesktopHubHarness(opts: HarnessOptions = {}) {
   const coordinator = new AgentInputCoordinator({
     isOrcaPeerCollabEnabled: () => enabled,
     isTurnRunning: (sessionId) => runningSessions.has(sessionId),
+    ...(opts.isLiveTurnRunning ? { isLiveTurnRunning: opts.isLiveTurnRunning } : {}),
     hasPendingInteraction: () => false,
     getSdkSessionId: async (sessionId) => (await opts.onGetSdkSessionId?.(sessionId), `sdk-${sessionId}`),
     getAgentKind: () => 'claude-code',
@@ -272,12 +280,6 @@ function createDesktopHubHarness(opts: HarnessOptions = {}) {
         steeredUuids.set(sessionId, uuids);
       }
       const steerCid = sendOpts.persistUserMessage?.clientId ?? (msgUuid || 'unknown');
-      rawDb
-        .prepare(
-          `INSERT OR IGNORE INTO messages (id, client_id, session_id, role, content, agent_meta, created_at)
-           VALUES (?, ?, ?, 'user', ?, ?, ?)`,
-        )
-        .run(randomUUID(), steerCid, sessionId, text, JSON.stringify({ delivery: 'steer' }), Date.now());
       await sendOpts.persistUserMessage?.onPersisted?.();
       const list = steeredTurns.get(sessionId) ?? [];
       list.push({ clientId: steerCid, text });
@@ -324,13 +326,26 @@ function createDesktopHubHarness(opts: HarnessOptions = {}) {
     onSteerAccepted: async (sessionId, item) => {
       if (hubRef) await hubRef.confirmPeerMessageDelivered({ sessionId, item, mode: 'steer' });
     },
-    rewindPersistedUserMessageAfterClear: async (sessionId, clientId, rewindOpts) => {
-      if (rewindOpts?.discard) {
-        rawDb.prepare(`DELETE FROM messages WHERE session_id = ? AND client_id = ? AND role = 'user'`).run(sessionId, clientId);
-      } else {
-        rawDb.prepare(`UPDATE messages SET rewind_at = ? WHERE session_id = ? AND client_id = ?`).run(Date.now(), sessionId, clientId);
-      }
-    },
+    rewindPersistedUserMessageAfterClear: (() => {
+      const realRewind = createMessageClearRecovery({
+        captureOwnerBroadcastScope: () => 'orca-pr3-desktop',
+        isOwnerBroadcastScopeCurrent: () => true,
+        getDbClient: () => client,
+        removeMediaRefs: async () => undefined,
+        collectCindyMediaHashes: () => [],
+        removeSessionAttachmentRefIfUnreferencedByLiveMessage: async () => undefined,
+        broadcastMessageDeleted: () => undefined,
+        recomputePrRefsForSession: async () => undefined,
+        log: { warn: () => undefined },
+      });
+      return async (sessionId, clientId, rewindOpts) => {
+        if (opts.onRewindPersistedUserMessage) {
+          const handled = await opts.onRewindPersistedUserMessage(sessionId, clientId, rewindOpts);
+          if (handled === true) return;
+        }
+        await realRewind(sessionId, clientId, rewindOpts);
+      };
+    })(),
     onPeerSteerUncertain: async (sessionId, item) => {
       if (hubRef) await hubRef.markPeerMessageUncertain({ sessionId, item });
     },
@@ -5164,6 +5179,255 @@ describe('Orca peer collab hub & storage (PR 3)', () => {
               .get(steerSent.message.id) as { delivery_status?: string } | undefined
           )?.delivery_status,
         ).toBe('accepted');
+      }
+    }
+  });
+
+  it('isolates uncertain peer turn failures so queued normal input drains once when idle without lifting pause, hold, live-busy, or definite-fail FIFO', async () => {
+    const makeNormalInput = (clientId: string, text: string): AgentInputQueuedMessage => ({
+      clientId,
+      text,
+      persistedContent: text,
+      model: 'claude-sonnet-4-6',
+      effort: 'medium',
+      permissionMode: 'default',
+      workingDir: '/tmp/orca-pr3-desktop',
+      chatMessage: {
+        clientId,
+        role: 'user',
+        content: text,
+        createdAt: new Date().toISOString(),
+      },
+      createOpts: {
+        agentKind: 'claude-code',
+        workingDir: '/tmp/orca-pr3-desktop',
+        model: 'claude-sonnet-4-6',
+        permissionMode: 'default',
+      },
+    });
+
+    for (const persisted of [false, true]) {
+      let aAttempts = 0;
+      let liveStillRunning = false;
+      const h = createDesktopHubHarness({
+        isLiveTurnRunning: (sid) => (sid === 'sess-b' ? liveStillRunning : false),
+        onSendToAgentOverride: async (sessionId, clientId, _text, persistPrepRow) => {
+          if (sessionId === 'sess-b' && clientId.startsWith('otm_')) {
+            aAttempts += 1;
+            liveStillRunning = true;
+            if (persisted) await persistPrepRow();
+            throw Object.assign(new Error('TURN_DISPATCH_UNCONFIRMED'), {
+              name: 'TurnDispatchUnconfirmedError',
+              code: 'TURN_DISPATCH_UNCONFIRMED',
+            });
+          }
+          return null;
+        },
+      });
+      activeDisposers.push(() => h.dispose(true));
+      seedTeam(h.rawDb, 'team-iso', 'lead-iso', [
+        { workerId: 'w-a', sessionId: 'sess-a', label: 'Alice' },
+        { workerId: 'w-b', sessionId: 'sess-b', label: 'Bob' },
+      ]);
+      await h.hub.setTeamLinks({
+        teamId: 'team-iso',
+        actor: 'lead',
+        changes: [{ memberASessionId: 'sess-a', memberBSessionId: 'sess-b', action: 'connect' }],
+      });
+      h.setBusy('sess-b', true);
+      const sentA = await h.hub.sendPeerMessage({
+        senderSessionId: 'sess-a',
+        recipientSessionId: 'sess-b',
+        requestId: `iso-a-${persisted}`,
+        body: 'ISO_A',
+      });
+      expect(sentA.ok).toBe(true);
+      if (!sentA.ok) throw new Error('expected queued peer A');
+      h.coordinator.enqueue('sess-b', makeNormalInput('user-b', 'USER_B'));
+      h.setBusy('sess-b', false);
+      await settleUntil(() => aAttempts === 1 && h.coordinator.getProjection('sess-b').error !== null, 'A uncertain fail');
+      expect((h.deliveredTurns.get('sess-b') ?? []).filter((t) => t.clientId === 'user-b')).toHaveLength(0);
+      h.coordinator.resume('sess-b');
+      await awaitAgentInputQueueSnapshotPersistence('sess-b');
+      expect((h.deliveredTurns.get('sess-b') ?? []).filter((t) => t.clientId === 'user-b')).toHaveLength(0);
+
+      liveStillRunning = false;
+      h.coordinator.onExternalTurnSettled('sess-b');
+      await settleUntil(
+        () => (h.deliveredTurns.get('sess-b') ?? []).some((t) => t.clientId === 'user-b'),
+        `B drains once when live session settles (${persisted})`,
+      );
+      expect((h.deliveredTurns.get('sess-b') ?? []).filter((t) => t.clientId === 'user-b')).toHaveLength(1);
+      expect(aAttempts).toBe(1);
+      expect(await h.coordinator.checkPeerDeliveryReceipt('sess-b', sentA.message.id)).toBe('uncertain');
+      const retrySender = await h.hub.sendPeerMessage({
+        senderSessionId: 'sess-a',
+        recipientSessionId: 'sess-b',
+        requestId: `iso-a-${persisted}`,
+        body: 'ISO_A',
+      });
+      expect(retrySender.ok).toBe(false);
+      if (!retrySender.ok) expect(retrySender.errorCode).toBe('DELIVERY_UNKNOWN');
+
+      h.coordinator.enqueue('sess-b', makeNormalInput('user-c', 'USER_C'));
+      await settleUntil(
+        () => (h.deliveredTurns.get('sess-b') ?? []).some((t) => t.clientId === 'user-c'),
+        `C enqueued after A also drains (${persisted})`,
+      );
+      expect(await h.coordinator.checkPeerDeliveryReceipt('sess-b', sentA.message.id)).toBe('uncertain');
+      expect(aAttempts).toBe(1);
+    }
+
+    let negAttempts = 0;
+    const hNeg = createDesktopHubHarness({
+      onSendToAgentOverride: async (sessionId, clientId) => {
+        if (sessionId === 'sess-b' && clientId.startsWith('otm_') && negAttempts === 0) {
+          negAttempts += 1;
+          throw Object.assign(new Error('TURN_DISPATCH_UNCONFIRMED'), {
+            name: 'TurnDispatchUnconfirmedError',
+            code: 'TURN_DISPATCH_UNCONFIRMED',
+          });
+        }
+        return null;
+      },
+    });
+    activeDisposers.push(() => hNeg.dispose(true));
+    seedTeam(hNeg.rawDb, 'team-neg', 'lead-neg', [
+      { workerId: 'w-a', sessionId: 'sess-a', label: 'Alice' },
+      { workerId: 'w-b', sessionId: 'sess-b', label: 'Bob' },
+    ]);
+    await hNeg.hub.setTeamLinks({
+      teamId: 'team-neg',
+      actor: 'lead',
+      changes: [{ memberASessionId: 'sess-a', memberBSessionId: 'sess-b', action: 'connect' }],
+    });
+    hNeg.setBusy('sess-b', true);
+    await hNeg.hub.sendPeerMessage({
+      senderSessionId: 'sess-a',
+      recipientSessionId: 'sess-b',
+      requestId: 'neg-a',
+      body: 'NEG_A',
+    });
+    hNeg.coordinator.enqueue('sess-b', makeNormalInput('held-b', 'HELD_B'));
+    hNeg.coordinator.hold('sess-b', 'held-b');
+    hNeg.setBusy('sess-b', false);
+    await settleUntil(() => negAttempts === 1 && hNeg.coordinator.getProjection('sess-b').error !== null, 'neg A fail');
+    await awaitAgentInputQueueSnapshotPersistence('sess-b');
+    expect((hNeg.deliveredTurns.get('sess-b') ?? []).filter((t) => t.clientId === 'held-b')).toHaveLength(0);
+    hNeg.coordinator.releaseHold('sess-b', 'held-b');
+    await settleUntil(
+      () => (hNeg.deliveredTurns.get('sess-b') ?? []).some((t) => t.clientId === 'held-b'),
+      'held B drains after explicit release',
+    );
+    expect(negAttempts).toBe(1);
+  });
+
+  it('recovers unconsumed steer across goal-stop, slow/failed delete, and crash-before-delete without touching later turns, later steers, or read-only checks', async () => {
+    for (const mode of ['goal-stop', 'failed-delete-reopen', 'resteer-stale-and-readonly'] as const) {
+      let rewindCalls = 0;
+      let failRewind = mode === 'failed-delete-reopen';
+      let freezeSnapshot = false;
+      const h = createDesktopHubHarness({
+        onBeforeSaveSnapshot: async () => {
+          if (freezeSnapshot) throw new Error('frozen snapshot for crash test');
+        },
+        onRewindPersistedUserMessage: async () => {
+          rewindCalls += 1;
+          if (failRewind) throw new Error('Message persistence is paused');
+          return false;
+        },
+      });
+      activeDisposers.push(() => h.dispose(true));
+      seedTeam(h.rawDb, `team-ce-${mode}`, `lead-ce-${mode}`, [
+        { workerId: 'w-a', sessionId: 'sess-a', label: 'Alice' },
+        { workerId: 'w-b', sessionId: 'sess-b', label: 'Bob' },
+      ]);
+      await h.hub.setTeamLinks({
+        teamId: `team-ce-${mode}`,
+        actor: 'lead',
+        changes: [{ memberASessionId: 'sess-a', memberBSessionId: 'sess-b', action: 'connect' }],
+      });
+      h.setBusy('sess-b', true);
+      const sent = await h.hub.sendPeerMessage({
+        senderSessionId: 'sess-a',
+        recipientSessionId: 'sess-b',
+        requestId: `ce-${mode}`,
+        delivery: 'steer',
+        body: `STEER_${mode}`,
+      });
+      expect(sent.ok).toBe(true);
+      if (!sent.ok) throw new Error('expected steer');
+      const u1 = h.steeredUuids.get('sess-b')!.at(-1)!;
+      await h.coordinator.stop('sess-b', { keepQueue: true, pauseQueue: mode !== 'goal-stop' });
+      h.coordinator.reclaimDiscardedSteers('sess-b', [u1]);
+
+      if (mode === 'goal-stop') {
+        h.setBusy('sess-b', false);
+        await settleUntil(
+          () => (h.deliveredTurns.get('sess-b') ?? []).some((t) => t.clientId === sent.message.id),
+          'goal-stop waits for retraction and delivers once',
+        );
+        expect((h.deliveredTurns.get('sess-b') ?? []).filter((t) => t.clientId === sent.message.id)).toHaveLength(1);
+        const tomb = h.rawDb
+          .prepare(`SELECT role FROM messages WHERE session_id = 'sess-b' AND client_id = ? AND role = 'message_tombstone'`)
+          .all(sent.message.id);
+        expect(tomb).toHaveLength(0);
+      } else if (mode === 'failed-delete-reopen') {
+        await awaitAgentInputQueueSnapshotPersistence('sess-b');
+        h.setBusy('sess-b', false);
+        h.coordinator.resume('sess-b');
+        await settleUntil(() => h.coordinator.getProjection('sess-b').error !== null, 'failed delete preserves item');
+        expect(h.coordinator.getQueueControlSnapshot('sess-b').pendingQueue.some((q) => q.clientId === sent.message.id)).toBe(true);
+
+        const rewindCallsBeforeRead = rewindCalls;
+        expect(await h.coordinator.checkPeerDeliveryReceipt('sess-b', sent.message.id)).toBe('absent');
+        const listed = await h.hub.listTeamMessages({ teamId: `team-ce-${mode}`, callerSessionId: 'sess-a' });
+        expect(listed.ok).toBe(true);
+        expect(rewindCalls).toBe(rewindCallsBeforeRead);
+
+        const dbPath = h.dbPath;
+        await h.dispose(false);
+        const h2 = createDesktopHubHarness({ dbPath });
+        activeDisposers.push(() => h2.dispose(true));
+        await h2.coordinator.ensureQueueRestored('sess-b');
+        expect(h2.coordinator.getQueueControlSnapshot('sess-b').pendingQueue.some((q) => q.clientId === sent.message.id)).toBe(true);
+        h2.coordinator.resume('sess-b');
+        await settleUntil(
+          () => (h2.deliveredTurns.get('sess-b') ?? []).some((t) => t.clientId === sent.message.id),
+          'reopen finishes retraction and delivers once',
+        );
+        expect((h2.deliveredTurns.get('sess-b') ?? []).filter((t) => t.clientId === sent.message.id)).toHaveLength(1);
+      } else {
+        await settleUntil(
+          () =>
+            (
+              h.rawDb
+                .prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`)
+                .get(sent.message.id) as { delivery_status?: string } | undefined
+            )?.delivery_status === 'queued',
+          'reclaimed steer settled before resteer',
+        );
+        await awaitAgentInputQueueSnapshotPersistence('sess-b');
+        freezeSnapshot = true;
+        h.setBusy('sess-b', true);
+        const queuedItem = h.coordinator.getQueueControlSnapshot('sess-b').pendingQueue[0]!;
+        const resteered = await h.coordinator.steer('sess-b', queuedItem, { removeFromQueue: true });
+        expect(resteered).toBe(true);
+        const u2 = h.steeredUuids.get('sess-b')!.at(-1)!;
+        expect(u2).not.toBe(u1);
+        const dbPath = h.dbPath;
+        await h.dispose(false);
+        const h2 = createDesktopHubHarness({ dbPath });
+        activeDisposers.push(() => h2.dispose(true));
+        await h2.coordinator.ensureQueueRestored('sess-b');
+        expect(h2.coordinator.getQueueControlSnapshot('sess-b').pendingQueue).toHaveLength(0);
+        h2.coordinator.resume('sess-b');
+        await awaitAgentInputQueueSnapshotPersistence('sess-b');
+        expect(h2.deliveredTurns.get('sess-b') ?? []).toHaveLength(0);
+        const steerRow = h2.rawDb
+          .prepare(`SELECT json_extract(agent_meta, '$.uuid') AS uuid FROM messages WHERE session_id = 'sess-b' AND client_id = ? AND role = 'user'`)
+          .get(sent.message.id) as { uuid?: string } | undefined;
+        expect(steerRow?.uuid).toBe(u2);
       }
     }
   });

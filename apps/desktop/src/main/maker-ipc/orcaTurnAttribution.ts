@@ -1,7 +1,7 @@
 import { formatOrcaCommunicationMessage } from '@cindy/orca-workflow';
 import {
   isOrcaPeerDeliveryItem,
-  isUncertainPeerSteerItem,
+  isUncertainIsolatedQueueItem,
   type AgentInputQueuedMessage,
   type OrcaPeerDelivery,
   type OrcaPeerMessageKind,
@@ -212,7 +212,7 @@ export function validatePeerQueueMerge(
       return { ok: false, reason: 'NON_PEER_ITEM' };
     }
     if (item.held === true) return { ok: false, reason: 'HELD_ITEM' };
-    if (isUncertainPeerSteerItem(item)) return { ok: false, reason: 'UNCERTAIN_ITEM' };
+    if (isUncertainIsolatedQueueItem(item)) return { ok: false, reason: 'UNCERTAIN_ITEM' };
     if (item.origin.senderSessionId !== caller) {
       return { ok: false, reason: 'SENDER_MISMATCH' };
     }

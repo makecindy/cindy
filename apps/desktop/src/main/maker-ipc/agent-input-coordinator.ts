@@ -199,6 +199,7 @@ import {
   getAgentFacingText,
   isAutomaticInputOriginKind,
   isOrcaPeerDeliveryItem,
+  isUncertainIsolatedQueueItem,
   isUncertainPeerDeliveryItem,
   isUncertainPeerSteerItem,
   normalizeAgentInputClearBoundaryMs,
@@ -560,7 +561,7 @@ export interface AgentInputCoordinatorDeps {
   rewindPersistedUserMessageAfterClear?: (
     sessionId: string,
     clientId: string,
-    options?: { discard?: boolean; keepSessionMediaRefs?: boolean },
+    options?: { discard?: boolean; keepSessionMediaRefs?: boolean; onlySteerUuid?: string },
   ) => Promise<void>;
   hasAssistantProgressAfter?: (sessionId: string, userClientId: string) => Promise<boolean>;
   supersedeRetriedUserTurn?: (
@@ -875,6 +876,7 @@ interface SessionInputState {
   startupDispatch?: { clientId: string; phase: 'writing' | 'released' | 'interrupted' };
   uncertainDeliveryClientId: string | null;
   settledUncertainPeerClientIds: Set<string>;
+  isolatedUncertainPeerClientIds: Set<string>;
   mergedPeerTargets: Map<string, string>;
   reconcilingPeerClientIds: Map<string, Promise<ReconcileUncertainPeerSteerResult>>;
   queueExpanded: boolean;
@@ -1014,6 +1016,7 @@ function createInitialInputState(
     queuePausedByRestore: false,
     uncertainDeliveryClientId: null,
     settledUncertainPeerClientIds: new Set(),
+    isolatedUncertainPeerClientIds: new Set(),
     mergedPeerTargets: new Map(),
     reconcilingPeerClientIds: new Map(),
     queueExpanded: false,
@@ -1163,8 +1166,17 @@ export function isMatchingFencedStaleTerminal(
 }
 function stripHostOwnedQueueMarkers(item: AgentInputQueuedMessage): AgentInputQueuedMessage {
   const cleaned = stripUncertainPeerSteerState(item);
-  if (cleaned.held === undefined && cleaned.pendingBatchDispatch === undefined) return cleaned;
-  const { held: _held, pendingBatchDispatch: _pending, ...rest } = cleaned;
+  if (
+    cleaned.held === undefined
+    && cleaned.pendingBatchDispatch === undefined
+    && cleaned.deliveryUncertain === undefined
+  ) return cleaned;
+  const {
+    held: _held,
+    pendingBatchDispatch: _pending,
+    deliveryUncertain: _deliveryUncertain,
+    ...rest
+  } = cleaned;
   return rest;
 }
 
@@ -2189,22 +2201,44 @@ export class AgentInputCoordinator {
     return this.getRetryablePeerDeliverySurvivorId(sessionId, messageId) !== null;
   }
 
+  private isIsolatableUncertainItem(item: AgentInputQueuedMessage | null | undefined): boolean {
+    return isOrcaPeerDeliveryItem(item);
+  }
+
+  private collectIsolatableUncertainClientIds(
+    item: AgentInputQueuedMessage | null | undefined,
+    out: Set<string>,
+  ): void {
+    this.collectPeerItemClientIds(item, out);
+  }
+
+  private async finishSteerRetraction(sessionId: string, item: AgentInputQueuedMessage): Promise<void> {
+    const onlySteerUuid = item.orcaPeerDelivery?.reclaimedSteerUuid;
+    if (!item.orcaPeerDelivery?.reclaimedUnconsumedSteer || !onlySteerUuid) return;
+    await this.deps.rewindPersistedUserMessageAfterClear?.(sessionId, item.clientId, {
+      discard: true,
+      keepSessionMediaRefs: true,
+      onlySteerUuid,
+    });
+  }
+
   private isUncertainPeerDeliveryRecovery(state: SessionInputState, recovery: NonNullable<AgentInputRecovery>): boolean {
     if (recovery.kind === 'active-turn') {
       if (!this.deliveryUncertainRecoveries.has(recovery)) return false;
       const batch = this.persistedBatchFollowers.get(recovery.item);
       const items = batch?.followers.length ? [recovery.item, ...batch.followers] : [recovery.item];
-      return items.some((item) => isOrcaPeerDeliveryItem(item));
+      return items.some((item) => this.isIsolatableUncertainItem(item));
     }
     const head = state.pendingQueue.find((queued) => queued.clientId === recovery.clientId);
     if (!head) return false;
-    if (isUncertainPeerDeliveryItem(head)) return true;
-    return this.deliveryUncertainRecoveries.has(recovery) && isOrcaPeerDeliveryItem(head);
+    if (isUncertainIsolatedQueueItem(head)) return true;
+    return this.deliveryUncertainRecoveries.has(recovery) && this.isIsolatableUncertainItem(head);
   }
 
   hasUncertainPeerDeliveryRecovery(sessionId: string, messageId: string): boolean {
     if (!messageId) return false;
     const state = this.states.get(sessionId);
+    if (state?.isolatedUncertainPeerClientIds.has(messageId)) return true;
     const recovery = state?.recovery;
     if (!recovery || !this.deliveryUncertainRecoveries.has(recovery)) return false;
     if (recovery.kind === 'active-turn') {
@@ -2212,7 +2246,7 @@ export class AgentInputCoordinator {
       const items = batch?.followers.length ? [recovery.item, ...batch.followers] : [recovery.item];
       for (const item of items) {
         const ids = new Set<string>();
-        this.collectPeerItemClientIds(item, ids);
+        this.collectIsolatableUncertainClientIds(item, ids);
         if (ids.has(messageId)) return true;
       }
       return false;
@@ -2220,7 +2254,7 @@ export class AgentInputCoordinator {
     const head = state.pendingQueue.find((queued) => queued.clientId === recovery.clientId);
     if (!head) return false;
     const ids = new Set<string>();
-    this.collectPeerItemClientIds(head, ids);
+    this.collectIsolatableUncertainClientIds(head, ids);
     return ids.has(messageId);
   }
 
@@ -2232,6 +2266,7 @@ export class AgentInputCoordinator {
       for (const id of steerCounts.keys()) ids.add(id);
     }
     if (state) {
+      for (const id of state.isolatedUncertainPeerClientIds) ids.add(id);
       if (state.activeTurn?.sendStarted) {
         for (const member of state.activeTurn.batchItems ?? (state.activeTurn.item ? [state.activeTurn.item] : [])) {
           this.collectPeerItemClientIds(member, ids);
@@ -2241,8 +2276,8 @@ export class AgentInputCoordinator {
         this.collectPeerItemClientIds(item, ids);
       }
       for (const item of state.pendingQueue) {
-        if (isUncertainPeerDeliveryItem(item) || state.steeringQueueClientIds.includes(item.clientId)) {
-          this.collectPeerItemClientIds(item, ids);
+        if (isUncertainIsolatedQueueItem(item) || state.steeringQueueClientIds.includes(item.clientId)) {
+          this.collectIsolatableUncertainClientIds(item, ids);
         }
       }
     }
@@ -2539,6 +2574,9 @@ export class AgentInputCoordinator {
     for (const item of state.activeTurn?.batchItems ?? (state.activeTurn?.item ? [state.activeTurn.item] : [])) existingIds.add(item.clientId);
     if (this.deps.getPersistedClientIds && items.length > 0) {
       try {
+        for (const item of items) {
+          await this.finishSteerRetraction(sessionId, item);
+        }
         const persisted = await this.deps.getPersistedClientIds(
           sessionId,
           items.map((i) => i.clientId),
@@ -2800,7 +2838,7 @@ export class AgentInputCoordinator {
       ? [quotaHead, ...restoredQueue, ...state.pendingQueue.filter(item => item !== quotaHead)]
       : [...restoredQueue, ...state.pendingQueue];
     const unconfirmedReport = restoredQueue.find(item => item.orcaReportDelivery?.steerUnconfirmed || this.restoredUnconfirmedBatch.has(item));
-    const hasNonUncertainRestoredItem = restoredQueue.some(item => !isUncertainPeerDeliveryItem(item));
+    const hasNonUncertainRestoredItem = restoredQueue.some(item => !isUncertainIsolatedQueueItem(item));
     if (unconfirmedReport) {
       state.queuePaused = true;
       state.queuePausedByRestore = false;
@@ -2855,7 +2893,7 @@ export class AgentInputCoordinator {
   hasPendingQueuedWork(sessionId: string, priorHeld?: ReadonlySet<string>): boolean {
     const state = this.getState(sessionId);
     return state.pendingCompacts.length > 0 || state.pendingQueue.some((item) =>
-      !isUncertainPeerDeliveryItem(item) && (!priorHeld || !isPriorHeldInput(item, priorHeld)),
+      !isUncertainIsolatedQueueItem(item) && (!priorHeld || !isPriorHeldInput(item, priorHeld)),
     );
   }
 
@@ -3124,7 +3162,8 @@ export class AgentInputCoordinator {
       (state.activeTurn?.batchItems?.some(item => item.clientId === clientId) || state.activeTurn?.item?.clientId === clientId) ||
       state.steeringQueueClientIds.includes(clientId) ||
       state.recentEnqueuedClientIds.includes(clientId) ||
-      state.settledUncertainPeerClientIds.has(clientId)
+      state.settledUncertainPeerClientIds.has(clientId) ||
+      state.isolatedUncertainPeerClientIds.has(clientId)
     );
   }
 
@@ -3158,7 +3197,10 @@ export class AgentInputCoordinator {
     if (!current() || state.generation !== generation || !this.deps.awaitQueuePersistence
       || options?.inputIsCurrent?.() === false) throw new Error('Durable input is unavailable');
     if (isOrcaPeerDeliveryItem(item)) {
-      if (this.hasUncertainPeerSteerItem(sessionId, item.clientId)) {
+      if (
+        this.hasUncertainPeerDeliveryItem(sessionId, item.clientId)
+        || this.hasUncertainPeerDeliveryRecovery(sessionId, item.clientId)
+      ) {
         throw new Error('Peer steer delivery outcome is unknown; parked for reconciliation.');
       }
       const receiptState = await this.probePeerDeliveryReceipt(sessionId, item.clientId);
@@ -3651,7 +3693,17 @@ export class AgentInputCoordinator {
     }
     const mergedSurvivor = this.findMergedPeerSurvivor(sessionId, clientId);
     if (mergedSurvivor) {
-      return isUncertainPeerDeliveryItem(mergedSurvivor) ? 'uncertain' : 'merged';
+      return isUncertainIsolatedQueueItem(mergedSurvivor) ? 'uncertain' : 'merged';
+    }
+    const currentState = this.states.get(sessionId);
+    if (
+      currentState?.pendingQueue.some(
+        (queued) =>
+          queued.clientId === clientId
+          && queued.orcaPeerDelivery?.reclaimedUnconsumedSteer === true,
+      )
+    ) {
+      return 'absent';
     }
     return this.probePeerDeliveryReceipt(sessionId, clientId);
   }
@@ -3760,12 +3812,15 @@ export class AgentInputCoordinator {
     const existingQueued = fromQueue
       ? item
       : state.pendingQueue.find((queued) => queued.clientId === item.clientId);
-    if (isUncertainPeerDeliveryItem(existingQueued)) {
+    if (
+      isUncertainIsolatedQueueItem(existingQueued)
+      || (!fromQueue && this.hasUncertainPeerDeliveryRecovery(sessionId, item.clientId))
+    ) {
       return {
         detail: { kind: 'uncertain', reason: 'STEER_UNCERTAIN', isolated: true },
         observedCalled: false,
         fromQueue,
-        isPeer: true,
+        isPeer: isPeer || isUncertainIsolatedQueueItem(existingQueued),
         clientId: item.clientId,
       };
     }
@@ -4175,7 +4230,7 @@ export class AgentInputCoordinator {
     if (steersStoredQueueItem && this.expirePendingSessionInput(sessionId, item)) return false;
     if (!steersStoredQueueItem && this.isDuplicateEnqueueClientId(state, item.clientId)) {
       const existing = state.pendingQueue.find((queued) => queued.clientId === item.clientId);
-      if (isUncertainPeerDeliveryItem(existing)) {
+      if (isUncertainIsolatedQueueItem(existing) || this.hasUncertainPeerDeliveryRecovery(sessionId, item.clientId)) {
         observation.failureReason = 'STEER_UNCERTAIN';
         observation.uncertainIsolated = true;
         return false;
@@ -4185,6 +4240,33 @@ export class AgentInputCoordinator {
         clientId: item.clientId,
       });
       return true;
+    }
+    if (
+      steersStoredQueueItem
+      && item.orcaPeerDelivery?.reclaimedUnconsumedSteer
+      && item.orcaPeerDelivery.reclaimedSteerUuid
+    ) {
+      const initialSteerGeneration = state.generation;
+      if (state.pendingSteerRetractions.length > 0) {
+        await Promise.allSettled([...state.pendingSteerRetractions]);
+      }
+      try {
+        await this.finishSteerRetraction(sessionId, item);
+      } catch (err) {
+        log.warn('steer deferred: pending steer retraction failed', {
+          sessionId,
+          clientId: item.clientId,
+          error: errorMessage(err),
+        });
+        return false;
+      }
+      const afterRetract = this.getState(sessionId);
+      if (
+        afterRetract.generation !== initialSteerGeneration
+        || !afterRetract.pendingQueue.some((queued) => queued.clientId === item.clientId)
+      ) {
+        return false;
+      }
     }
     if (!steersStoredQueueItem && isOrcaPeerDeliveryItem(item)) {
       const receiptState = await this.probePeerDeliveryReceipt(sessionId, item.clientId);
@@ -4940,6 +5022,10 @@ export class AgentInputCoordinator {
 
       this.clearDirectSteeringItem(accepted, item.clientId);
       this.rememberEnqueuedClientId(accepted, item.clientId);
+      if (item.orcaPeerDelivery?.reclaimedUnconsumedSteer) {
+        delete item.orcaPeerDelivery.reclaimedUnconsumedSteer;
+        delete item.orcaPeerDelivery.reclaimedSteerUuid;
+      }
       this.recordAcceptedSteer(
         accepted,
         messageUuid,
@@ -5020,6 +5106,10 @@ export class AgentInputCoordinator {
     this.clearDirectSteeringItem(accepted, item.clientId);
     this.clearSteerAbortController(sessionId, item.clientId, steerAbort);
     this.rememberEnqueuedClientId(accepted, item.clientId);
+    if (item.orcaPeerDelivery?.reclaimedUnconsumedSteer) {
+      delete item.orcaPeerDelivery.reclaimedUnconsumedSteer;
+      delete item.orcaPeerDelivery.reclaimedSteerUuid;
+    }
     this.recordAcceptedSteer(
       accepted,
       messageUuid,
@@ -5230,8 +5320,8 @@ export class AgentInputCoordinator {
     );
     if (!preserveQueue) {
       this.clearSessionRunningRetry(state);
-      const preservedUncertainPeers = state.pendingQueue.filter((item) => isUncertainPeerDeliveryItem(item));
-      const droppedQueue = state.pendingQueue.filter((item) => !isUncertainPeerDeliveryItem(item));
+      const preservedUncertainPeers = state.pendingQueue.filter((item) => isUncertainIsolatedQueueItem(item));
+      const droppedQueue = state.pendingQueue.filter((item) => !isUncertainIsolatedQueueItem(item));
       state.pendingQueue = preservedUncertainPeers;
       for (const item of droppedQueue) {
         if (item.origin?.kind === 'orca') {
@@ -5282,7 +5372,7 @@ export class AgentInputCoordinator {
     const wasUserPaused = state.queuePaused && !state.queuePausedByRestore;
     const isServiceShutdown = lifecycle === 'service-shutdown';
     const shouldPause = Boolean(preserveQueue && opts?.pauseQueue && (
-      state.pendingQueue.some((item) => !isUncertainPeerDeliveryItem(item))
+      state.pendingQueue.some((item) => !isUncertainIsolatedQueueItem(item))
       || (this.deps.loadQueueSnapshot && !this.restoredQueueSessions.has(sessionId))
     ));
     state.queuePaused = shouldPause;
@@ -5448,7 +5538,7 @@ export class AgentInputCoordinator {
   }
 
   private queueDispatchHeadIndex(state: SessionInputState): number {
-    return state.pendingQueue.findIndex((item) => item.held !== true && !isUncertainPeerDeliveryItem(item));
+    return state.pendingQueue.findIndex((item) => item.held !== true && !isUncertainIsolatedQueueItem(item));
   }
 
   private queueDispatchHead(state: SessionInputState): AgentInputQueuedMessage | undefined {
@@ -5459,14 +5549,14 @@ export class AgentInputCoordinator {
     if (compact.waitForClientIds.length === 0) return true;
     const heldIds = new Set(
       state.pendingQueue
-        .filter((item) => item.held === true || isUncertainPeerDeliveryItem(item))
+        .filter((item) => item.held === true || isUncertainIsolatedQueueItem(item))
         .map((item) => item.clientId),
     );
     return compact.waitForClientIds.every((id) => heldIds.has(id));
   }
 
   private blocksCombinedQueueDispatch(item: AgentInputQueuedMessage): boolean {
-    return item.held === true || isUncertainPeerDeliveryItem(item) || this.codexAccountReadRetries.has(item);
+    return item.held === true || isUncertainIsolatedQueueItem(item) || this.codexAccountReadRetries.has(item);
   }
 
   private isQueueRowProtectedFromSteer(state: SessionInputState, clientId: string): boolean {
@@ -5479,7 +5569,7 @@ export class AgentInputCoordinator {
     if (state.steeringQueueClientIds.includes(clientId)) return false;
     if (state.directSteeringItems.some((item) => item.clientId === clientId)) return false;
     const target = state.pendingQueue.find((item) => item.clientId === clientId);
-    if (isUncertainPeerDeliveryItem(target)) return false;
+    if (isUncertainIsolatedQueueItem(target)) return false;
     return !(
       state.activeTurn?.item?.clientId === clientId && !isActiveTurnDispatched(state.activeTurn)
     );
@@ -5591,7 +5681,18 @@ export class AgentInputCoordinator {
   ): Promise<{ projection: AgentInputProjection; outcome: AutoRetryOutcome }> {
     const state = this.getState(sessionId);
     const recovery = state.recovery;
-    if (!recovery) return { projection: this.getProjection(sessionId), outcome: 'superseded' };
+    if (!recovery) {
+      if (
+        state.error !== null
+        && (
+          state.isolatedUncertainPeerClientIds.size > 0
+          || state.pendingQueue.some((item) => isUncertainIsolatedQueueItem(item))
+        )
+      ) {
+        return { projection: this.getProjection(sessionId), outcome: 'no-progress' };
+      }
+      return { projection: this.getProjection(sessionId), outcome: 'superseded' };
+    }
     const expectedHead = opts?.expectedQueueHeadClientId;
     if (expectedHead !== undefined && (recovery.kind !== 'queue-head'
       || recovery.clientId !== expectedHead || !this.drainRowAtFront(sessionId, state, expectedHead))) {
@@ -6318,7 +6419,7 @@ export class AgentInputCoordinator {
     if (state.steeringQueueClientIds.includes(clientId)) return this.getProjection(sessionId);
     const before = state.pendingQueue.length;
     const removed = state.pendingQueue.find((q) => q.clientId === clientId);
-    if (isUncertainPeerDeliveryItem(removed)) return this.getProjection(sessionId);
+    if (isUncertainIsolatedQueueItem(removed)) return this.getProjection(sessionId);
     state.pendingQueue = state.pendingQueue.filter((q) => q.clientId !== clientId);
     if (removed) {
       if (admissionFailed) this.discardQueuedMessage(sessionId, removed, { admissionFailed: true });
@@ -6397,7 +6498,7 @@ export class AgentInputCoordinator {
     assertSharedTaskQueueMutation(getDeviceLinkInvokeContext()?.sharedTask, sessionId, 'input.edit', state.pendingQueue.find((item) => item.clientId === clientId));
     if (state.pendingEdits.has(clientId) || state.steeringQueueClientIds.includes(clientId)) return this.getProjection(sessionId);
     const existing = state.pendingQueue.find((entry) => entry.clientId === clientId);
-    if (isUncertainPeerDeliveryItem(existing)) return this.getProjection(sessionId);
+    if (isUncertainIsolatedQueueItem(existing)) return this.getProjection(sessionId);
     state.pendingQueue = state.pendingQueue.map((entry) => {
       if (entry.clientId !== clientId) return entry;
       const replacement = editQueueText(entry, newText, sessionRefs, sessionRefDevices,
@@ -6460,7 +6561,7 @@ export class AgentInputCoordinator {
     const index = state.pendingQueue.findIndex((entry) => entry.clientId === clientId);
     if (index < 0) return { projection: this.getProjection(sessionId), updated: false };
     const current = state.pendingQueue[index];
-    if (isUncertainPeerDeliveryItem(current)) return { projection: this.getProjection(sessionId), updated: false };
+    if (isUncertainIsolatedQueueItem(current)) return { projection: this.getProjection(sessionId), updated: false };
     const updated = updateQueuedMessageContent(current, next, attachmentEditApproval);
     assertSharedTaskQueueMutation(getDeviceLinkInvokeContext()?.sharedTask, sessionId, 'input.edit', current);
     const nextQueue = [...state.pendingQueue];
@@ -6528,7 +6629,7 @@ export class AgentInputCoordinator {
     const index = state.pendingQueue.findIndex((q) => q.clientId === clientId);
     if (index < 0) return false;
     const current = state.pendingQueue[index];
-    if (!current || isUncertainPeerDeliveryItem(current)) return false;
+    if (!current || isUncertainIsolatedQueueItem(current)) return false;
     const replacement = { ...stripHostOwnedQueueMarkers(next) };
     if (current.hostAcceptedAtMs === undefined) delete replacement.hostAcceptedAtMs;
     else replacement.hostAcceptedAtMs = current.hostAcceptedAtMs;
@@ -6544,7 +6645,7 @@ export class AgentInputCoordinator {
     const state = this.getState(sessionId);
     if (state.queueAbortPending || state.executionPausedByOwner || state.queueInteractionLocks.some(lock => lock !== 'execution-pause' || !state.executionPauseWriteHolders) ||
         clientIds.some(id => state.queueEditLocks.has(id) || state.uncertainDeliveryClientId === id ||
-          state.pendingQueue.some(item => item.clientId === id && isUncertainPeerDeliveryItem(item)) ||
+          state.pendingQueue.some(item => item.clientId === id && isUncertainIsolatedQueueItem(item)) ||
           state.activeTurn?.item?.clientId === id || state.directSteeringItems.some(item => item.clientId === id))) {
       throw new Error('Queue items are busy');
     }
@@ -6810,7 +6911,7 @@ export class AgentInputCoordinator {
     if (state.steeringQueueClientIds.includes(clientId)) return this.getProjection(sessionId);
     const fromIndex = state.pendingQueue.findIndex((q) => q.clientId === clientId);
     if (fromIndex < 0) return this.getProjection(sessionId);
-    if (isUncertainPeerDeliveryItem(state.pendingQueue[fromIndex])) return this.getProjection(sessionId);
+    if (isUncertainIsolatedQueueItem(state.pendingQueue[fromIndex])) return this.getProjection(sessionId);
     if (anchor) {
       const before = 'beforeClientId' in anchor;
       const anchorId = before ? anchor.beforeClientId : anchor.afterClientId;
@@ -6875,12 +6976,12 @@ export class AgentInputCoordinator {
     const state = this.states.get(sessionId);
     if (!state) return false;
     if (clientId === undefined) {
-      return state.pendingQueue.some((item) => isUncertainPeerDeliveryItem(item));
+      return state.pendingQueue.some((item) => isUncertainIsolatedQueueItem(item));
     }
     for (const item of state.pendingQueue) {
-      if (!isUncertainPeerDeliveryItem(item)) continue;
+      if (!isUncertainIsolatedQueueItem(item)) continue;
       const ids = new Set<string>();
-      this.collectPeerItemClientIds(item, ids);
+      this.collectIsolatableUncertainClientIds(item, ids);
       if (ids.has(clientId)) return true;
     }
     return false;
@@ -7342,8 +7443,7 @@ export class AgentInputCoordinator {
     if (messageUuids.length === 0) return;
     const state = this.states.get(sessionId);
     if (!state) return;
-    const requeued: AgentInputQueuedMessage[] = [];
-    const retractions: Promise<void>[] = [];
+    const requeued: Array<{ item: AgentInputQueuedMessage; uuid: string }> = [];
     for (const uuid of messageUuids) {
       const entry = state.acceptedSteersByUuid.get(uuid);
       if (!entry) continue;
@@ -7364,31 +7464,20 @@ export class AgentInputCoordinator {
           ...(entry.item.orcaPeerDelivery ?? {}),
           peerRole: 'peer',
           reclaimedUnconsumedSteer: true,
+          reclaimedSteerUuid: uuid,
         };
       }
-      requeued.push(entry.item);
-      if (this.deps.rewindPersistedUserMessageAfterClear) {
-        retractions.push(this.deps
-          .rewindPersistedUserMessageAfterClear(sessionId, entry.item.clientId, {
-            discard: true,
-            keepSessionMediaRefs: true,
-          })
-          .catch((err) => {
-            log.warn('reclaimDiscardedSteers: rewind persisted user message failed', {
-              sessionId,
-              clientId: entry.item.clientId,
-              error: errorMessage(err),
-            });
-          }));
-      }
+      requeued.push({ item: entry.item, uuid });
     }
     if (requeued.length === 0) return;
     const existingIds = new Set(state.pendingQueue.map((q) => q.clientId));
-    const toPrepend = requeued.filter((item) => {
-      if (existingIds.has(item.clientId)) return false;
-      existingIds.add(item.clientId);
-      return true;
-    });
+    const toPrepend = requeued
+      .map((entry) => entry.item)
+      .filter((item) => {
+        if (existingIds.has(item.clientId)) return false;
+        existingIds.add(item.clientId);
+        return true;
+      });
     if (toPrepend.length > 0) {
       state.pendingQueue = [...toPrepend, ...state.pendingQueue];
     }
@@ -7399,14 +7488,45 @@ export class AgentInputCoordinator {
     log.info('reclaimed unconsumed steer(s) into paused queue after stop', {
       sessionId,
       reclaimedCount: requeued.length,
-      clientIds: requeued.map((item) => item.clientId),
+      clientIds: requeued.map((entry) => entry.item.clientId),
       queuePaused: state.queuePaused,
     });
     this.emit(sessionId);
-    const reclaimedPeers = requeued.filter((item) => isOrcaPeerDeliveryItem(item));
-    if (retractions.length > 0 || reclaimedPeers.length > 0) {
+    const reclaimedPeers = requeued.map((entry) => entry.item).filter((item) => isOrcaPeerDeliveryItem(item));
+    const shouldRewind = Boolean(this.deps.rewindPersistedUserMessageAfterClear);
+    if (shouldRewind || reclaimedPeers.length > 0) {
       const done = (async () => {
-        if (retractions.length > 0) await Promise.all(retractions);
+        let snapshotPersisted = true;
+        if (this.deps.persistQueueSnapshot || this.deps.awaitQueuePersistence) {
+          try {
+            await this.awaitLatestSnapshotPersistence(sessionId);
+          } catch (err) {
+            snapshotPersisted = false;
+            log.warn('reclaimDiscardedSteers: queue snapshot persistence failed before steer retraction', {
+              sessionId,
+              error: errorMessage(err),
+            });
+          }
+        }
+        if (shouldRewind && snapshotPersisted) {
+          await Promise.all(
+            requeued.map(({ item, uuid }) =>
+              this.deps
+                .rewindPersistedUserMessageAfterClear!(sessionId, item.clientId, {
+                  discard: true,
+                  keepSessionMediaRefs: true,
+                  onlySteerUuid: uuid,
+                })
+                .catch((err) => {
+                  log.warn('reclaimDiscardedSteers: rewind persisted user message failed', {
+                    sessionId,
+                    clientId: item.clientId,
+                    error: errorMessage(err),
+                  });
+                }),
+            ),
+          );
+        }
         for (const item of reclaimedPeers) {
           await Promise.resolve(this.deps.onPeerSteerReclaimed?.(sessionId, item)).catch(() => undefined);
         }
@@ -7906,6 +8026,7 @@ export class AgentInputCoordinator {
       state.pendingCompacts.length === 0 &&
       state.directSteeringItems.length === 0 &&
       state.acceptedSteersByUuid.size === 0 &&
+      state.isolatedUncertainPeerClientIds.size === 0 &&
       state.pendingEdits.size === 0 &&
       state.queueEditLocks.size === 0 &&
       state.queueInteractionLocks.length === 0 &&
@@ -8434,6 +8555,7 @@ export class AgentInputCoordinator {
       state.activeTurn !== null ||
       state.pendingExternalTerminalDone ||
       this.deps.isTurnRunning(sessionId) ||
+      this.deps.isLiveTurnRunning?.(sessionId) === true ||
       this.deps.hasPendingInteraction(sessionId) ||
       state.queueAbortPending ||
       state.steeringQueueClientIds.length > 0
@@ -8740,7 +8862,7 @@ export class AgentInputCoordinator {
     )
       return state.queuePausedByRestore ? 'queue-paused-by-restore' : 'queue-paused';
     if (head.held === true) return 'queue-head-held';
-    if (isUncertainPeerDeliveryItem(head)) return 'queue-head-uncertain';
+    if (isUncertainIsolatedQueueItem(head)) return 'queue-head-uncertain';
     if (this.isAutoBridgeDeferred(sessionId, head)) return 'remote-auto-bridge-sleep-deferred';
     if (state.queueAbortPending) return 'abort-pending';
     if (state.queueInteractionLocks.length > 0) return 'interaction-lock';
@@ -8938,7 +9060,7 @@ export class AgentInputCoordinator {
     state: SessionInputState,
   ): AgentInputQueuedMessage | undefined {
     return state.pendingQueue.find(
-      item => item.held !== true && !isUncertainPeerDeliveryItem(item) && !this.isAutoBridgeDeferred(sessionId, item),
+      item => item.held !== true && !isUncertainIsolatedQueueItem(item) && !this.isAutoBridgeDeferred(sessionId, item),
     );
   }
 
@@ -9288,6 +9410,15 @@ export class AgentInputCoordinator {
     active.reconnectRecovery = liveQuotaController;
     active.liveQuotaSendPending = !!liveQuotaRecovery;
     try {
+      if (state.pendingSteerRetractions.length > 0 && items.some((item) => isOrcaPeerDeliveryItem(item))) {
+        await Promise.allSettled([...state.pendingSteerRetractions]);
+        if (!this.isActiveTurnCurrent(sessionId, active)) return;
+      }
+      for (const item of items) {
+        if (!item.orcaPeerDelivery?.reclaimedUnconsumedSteer || !item.orcaPeerDelivery.reclaimedSteerUuid) continue;
+        await this.finishSteerRetraction(sessionId, item);
+        if (!this.isActiveTurnCurrent(sessionId, active)) return;
+      }
       const peerReceiptStates = new Map<AgentInputQueuedMessage, Exclude<PeerDeliveryReceiptState, 'uncertain'>>();
       for (const item of items) {
         if (!isOrcaPeerDeliveryItem(item)) continue;
@@ -9317,10 +9448,6 @@ export class AgentInputCoordinator {
         }
         head = items[0]!;
         this.emit(sessionId);
-      }
-      if (state.pendingSteerRetractions.length > 0 && items.some((item) => isOrcaPeerDeliveryItem(item))) {
-        await Promise.allSettled([...state.pendingSteerRetractions]);
-        if (!this.isActiveTurnCurrent(sessionId, active)) return;
       }
       for (const item of [...items]) {
         if (!isOrcaPeerDeliveryItem(item) || !this.deps.validatePeerDequeue) continue;
@@ -9832,6 +9959,15 @@ export class AgentInputCoordinator {
       }
       active.persisting = false;
       if (!isSendDispatched(result)) {
+        if (
+          !appMessageGuardRejected
+          && queuedBatchDeliveryUncertain(batchAttempt, result)
+          && items.some((member) => this.isIsolatableUncertainItem(member))
+        ) {
+          this.discardDeferredResumableCandidate(sessionId, active);
+          await this.isolateUncertainPeerTurnFailure(sessionId, this.getState(sessionId), active, items, head, result);
+          return;
+        }
         if (items.length > 1 && !appMessageGuardRejected) {
           if (!state.orcaReportsStopped && (isSessionRunningSendFailure(result) || isCredentialSwitchBusySendFailure(result))) {
             for (const item of items) if (item.orcaReportDelivery) delete item.orcaReportDelivery.recoveryBlocked;
@@ -9853,7 +9989,10 @@ export class AgentInputCoordinator {
       }
       for (const item of items) {
         if (item.replayOf) delete item.replayOf.pendingDispatch;
-        if (item.orcaPeerDelivery?.reclaimedUnconsumedSteer) delete item.orcaPeerDelivery.reclaimedUnconsumedSteer;
+        if (item.orcaPeerDelivery?.reclaimedUnconsumedSteer) {
+          delete item.orcaPeerDelivery.reclaimedUnconsumedSteer;
+          delete item.orcaPeerDelivery.reclaimedSteerUuid;
+        }
         this.failedQueueHeads.delete(item);
         this.orcaBatchDispatch.delete(item);
         this.safetyRefusalRetryMeta.delete(item);
@@ -9922,33 +10061,8 @@ export class AgentInputCoordinator {
       if (this.requeuePreservedAutoResumeIfAttemptCurrent(sessionId, latest, active, err)) {
         return;
       }
-      if (items.length > 1 && deliveryUncertain && !active.persisted) {
-        this.recordPreAcceptFailure(head, active, err);
-        const uncertainPeers: AgentInputQueuedMessage[] = [];
-        for (const item of items) {
-          this.notifyRejectedUserTurn(sessionId, item);
-          if (isOrcaPeerDeliveryItem(item)) {
-            item.orcaPeerDelivery = {
-              ...(item.orcaPeerDelivery ?? {}),
-              peerRole: 'peer',
-              deliveryState: 'uncertain',
-            };
-            uncertainPeers.push(item);
-          } else {
-            this.noteFailedQueueHeadRemoval(item, 'discarded');
-          }
-        }
-        if (uncertainPeers.length > 0) {
-          this.restoreBatchRows(latest, uncertainPeers, active.queueOrderAtPickup);
-        }
-        latest.activeTurn = null;
-        latest.error = errorMessage(err);
-        clearErrorProjectionSignals(latest);
-        latest.recovery = null;
-        this.emit(sessionId);
-        for (const member of uncertainPeers) {
-          await Promise.resolve(this.deps.onPeerDeliveryUncertain?.(sessionId, member)).catch(() => undefined);
-        }
+      if (deliveryUncertain && items.some((member) => this.isIsolatableUncertainItem(member))) {
+        await this.isolateUncertainPeerTurnFailure(sessionId, latest, active, items, head, err);
         return;
       }
       if (!active.persisted) {
@@ -10306,6 +10420,84 @@ export class AgentInputCoordinator {
       delete item.orcaReportDelivery.recoveryBlocked;
       state.autoResumePending = takeover;
       state.autoResumeAttemptToken = takeover.sessionTotal;
+    }
+  }
+
+  private async isolateUncertainPeerTurnFailure(
+    sessionId: string,
+    latest: SessionInputState,
+    active: ActiveTurn,
+    items: readonly AgentInputQueuedMessage[],
+    head: AgentInputQueuedMessage,
+    errOrResult: unknown,
+  ): Promise<void> {
+    const errMsg = errOrResult instanceof Error
+      ? errorMessage(errOrResult)
+      : (errOrResult && typeof errOrResult === 'object' && 'kind' in errOrResult
+          ? sendFailureMessage(errOrResult as AgentInputSendFailure)
+          : errorMessage(errOrResult));
+    const stopRequested = latest.queueAbortPending || active.stoppedByUser === true;
+    const isolatedItems: AgentInputQueuedMessage[] = [];
+    if (!active.persisted) {
+      this.recordPreAcceptFailure(head, active, errOrResult);
+      for (const member of items) {
+        this.notifyRejectedUserTurn(sessionId, member);
+        if (isOrcaPeerDeliveryItem(member)) {
+          member.orcaPeerDelivery = {
+            ...(member.orcaPeerDelivery ?? {}),
+            peerRole: 'peer',
+            deliveryState: 'uncertain',
+          };
+          this.collectIsolatableUncertainClientIds(member, latest.isolatedUncertainPeerClientIds);
+          isolatedItems.push(member);
+        } else if (this.isIsolatableUncertainItem(member)) {
+          member.deliveryUncertain = true;
+          this.collectIsolatableUncertainClientIds(member, latest.isolatedUncertainPeerClientIds);
+          isolatedItems.push(member);
+        } else {
+          this.noteFailedQueueHeadRemoval(member, 'discarded');
+        }
+      }
+      if (isolatedItems.length > 0) {
+        this.restoreBatchRows(latest, isolatedItems, active.queueOrderAtPickup);
+      }
+      this.clearCredentialSwitchWait(latest);
+      latest.activeTurn = null;
+      latest.error = errMsg;
+      clearErrorProjectionSignals(latest);
+      latest.stickyError = null;
+      latest.recovery = null;
+    } else {
+      for (const member of items) {
+        if (this.isIsolatableUncertainItem(member)) {
+          this.collectIsolatableUncertainClientIds(member, latest.isolatedUncertainPeerClientIds);
+          isolatedItems.push(member);
+        }
+        this.notifyRejectedUserTurn(sessionId, member);
+        this.notifyUndispatchedUserTurn(sessionId, member, 'failed', errMsg);
+      }
+      this.clearCredentialSwitchWait(latest);
+      latest.activeTurn = null;
+      latest.error = errMsg;
+      clearErrorProjectionSignals(latest);
+      latest.stickyError = null;
+      latest.recovery = null;
+      this.persistTerminalSendError(sessionId, errMsg);
+      this.notifyPersistedSendRejected(sessionId, errMsg, head, false);
+    }
+    this.emit(sessionId);
+    for (const member of isolatedItems) {
+      await Promise.resolve(this.deps.onPeerDeliveryUncertain?.(sessionId, member)).catch(() => undefined);
+    }
+    const afterNotify = this.states.get(sessionId);
+    if (
+      afterNotify === latest
+      && afterNotify.generation === active.generation
+      && !stopRequested
+      && !afterNotify.queueAbortPending
+    ) {
+      this.scheduleDrain(sessionId, 'peer-delivery-uncertain-isolated');
+      this.scheduleExternalTurnRetryIfNeeded(sessionId, afterNotify, 'peer-delivery-uncertain-isolated');
     }
   }
 
@@ -10774,6 +10966,18 @@ export class AgentInputCoordinator {
 
   onExternalTurnSettled(settledSessionId: string): void {
     this.refreshTailRecovery(settledSessionId);
+    const settledState = this.states.get(settledSessionId);
+    if (
+      settledState
+      && !this.isDispatchBoundaryBusy(settledSessionId, settledState)
+      && (
+        this.drainQueueHead(settledSessionId, settledState) !== undefined
+        || this.getDrainableCompact(settledSessionId, settledState) !== null
+      )
+    ) {
+      this.clearSessionRunningRetry(settledState);
+      this.scheduleDrain(settledSessionId, 'external-turn-settled');
+    }
     for (const [sessionId, state] of this.states) {
       if (sessionId === settledSessionId) continue;
       const wait = state.credentialSwitchWait;
@@ -11564,7 +11768,7 @@ export class AgentInputCoordinator {
     if (state.recovery !== null) return;
     if (state.queuePaused || state.queueAbortPending) return;
     if (state.queueInteractionLocks.length > 0 || state.steeringQueueClientIds.length > 0) return;
-    if (!this.deps.isTurnRunning(sessionId)) return;
+    if (!this.deps.isTurnRunning(sessionId) && this.deps.isLiveTurnRunning?.(sessionId) !== true) return;
     this.scheduleSessionRunningRetry(sessionId, reason);
   }
 

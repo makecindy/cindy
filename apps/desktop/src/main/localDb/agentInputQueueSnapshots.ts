@@ -7,7 +7,7 @@ import { agentInputQueueSnapshots, messages, sessions } from './schema';
 import { nonTerminalBoundaryMessageSql } from './sessionTerminal.js';
 import { createLogger } from '../logger';
 import {
-  isUncertainPeerSteerItem,
+  isUncertainIsolatedQueueItem,
   sanitizeQueuedMessageForPersistence,
   type AgentInputQueuedMessage,
 } from '../../shared/agentInputQueue.js';
@@ -285,7 +285,7 @@ export async function readInputDeliveryReceipts(
   const provisional = new Set<string>();
   for (const value of raw) {
     const item = readDeliveryReceiptPendingItem(value);
-    if (!item || isUncertainPeerSteerItem(item)) continue;
+    if (!item || isUncertainIsolatedQueueItem(item)) continue;
     const ids = item.unsentGeneration ? unsent : pending;
     ids.add(item.clientId);
     if (item.origin?.kind === 'orca' && (item.orcaBatchDispatch === 'preparing' || item.orcaBatchDispatch === 'unconfirmed')) {

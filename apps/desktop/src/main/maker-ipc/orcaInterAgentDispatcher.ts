@@ -96,6 +96,7 @@ export interface DispatchOrcaInterAgentMessageParams {
     | 'steerState'
     | 'deliveryState'
     | 'reclaimedUnconsumedSteer'
+    | 'reclaimedSteerUuid'
     | 'steerMessageUuid'
     | 'steerSessionInstanceId'
     | 'steerTurnGeneration'
