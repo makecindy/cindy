@@ -65,6 +65,18 @@ describe('shared session usage summaries', () => {
     });
   });
 
+  it('shows the ACP host estimate independently even without engine usage', () => {
+    const textEstimate = { method: 'text-heuristic', scope: 'acp-host', mcpCatalogTrimmed: true,
+      items: [{ source: 'tools', tokens: 300 }, { source: 'messages', tokens: 50 }] };
+    const unavailable = summarizeContextUsage({ totalTokens: 0, maxTokens: 0, percentage: 0, textEstimate });
+    expect(unavailable.detail).toBe('Engine context usage unavailable');
+    expect(unavailable.rows).toContainEqual({ label: 'Tool definitions', value: '≈ 300 tokens (12 KB projection applied)' });
+    expect(unavailable.rows[0]?.value).toContain('internal compressed history');
+    const reported = summarizeContextUsage({ totalTokens: 100, maxTokens: 1000, textEstimate });
+    expect(reported.detail).toBe('100 / 1,000 tokens · 10%');
+    expect(reported.rows).toEqual(unavailable.rows);
+  });
+
   it('labels estimated sources independently and ignores unknown estimate methods', () => {
     const base = { totalTokens: 100, maxTokens: 1000 };
     const textEstimate = { method: 'text-heuristic', items: [{ source: 'tools', tokens: 300 }] };

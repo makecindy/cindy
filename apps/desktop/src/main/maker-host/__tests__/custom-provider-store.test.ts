@@ -17,6 +17,7 @@ import {
   getCustomProvider,
   listCustomProviders,
   mergeDiscoveredModelsIntoConfig,
+  renameCustomProvider,
   revokeCodexAccountUltrafast,
   updateCustomProvider,
   updateCustomProviderIfUnchanged,
@@ -2082,5 +2083,146 @@ describe('Magpie source snapshot persistence and endpoint invalidation', () => {
       } })),
     } } });
     expect((await getCustomProvider(config.id))!.runtimes.pi!.models[0].discoveredSource).toBeUndefined();
+  });
+});
+
+describe('custom provider zero-row deletion guard', () => {
+  it('returns null from updateCustomProvider when a non-native provider is deleted before UPDATE', async () => {
+    mountDb();
+    const config: CustomProviderConfig = {
+      id: 'deleted-non-native',
+      name: 'Original',
+      runtimes: {
+        codex: {
+          baseUrl: 'https://u1.example/v1',
+          models: [{ id: 'm1', name: 'M1' }],
+        },
+      },
+    };
+    await createCustomProvider(config);
+    let ready!: () => void;
+    let resume!: () => void;
+    const paused = new Promise<void>((resolve) => { ready = resolve; });
+    const release = new Promise<void>((resolve) => { resume = resolve; });
+    const update = client!.drizzle.update.bind(client!.drizzle);
+    const spy = vi.spyOn(client!.drizzle, 'update').mockImplementationOnce((...args: Parameters<typeof update>) => {
+      const builder = update(...args);
+      const set = builder.set.bind(builder);
+      builder.set = (...values: Parameters<typeof set>) => {
+        const query = set(...values);
+        const where = query.where.bind(query);
+        query.where = (...whereArgs: Parameters<typeof where>) => {
+          const filtered = where(...whereArgs);
+          const run = filtered.run.bind(filtered);
+          filtered.run = (async () => {
+            ready();
+            await release;
+            return run();
+          }) as unknown as typeof filtered.run;
+          return filtered;
+        };
+        return query;
+      };
+      return builder;
+    });
+    try {
+      const saving = updateCustomProvider(config.id, { ...config, name: 'After Delete' });
+      await paused;
+      await deleteCustomProvider(config.id);
+      resume();
+      expect(await saving).toBeNull();
+      expect(await getCustomProvider(config.id)).toBeNull();
+    } finally {
+      resume();
+      spy.mockRestore();
+    }
+  });
+
+  it('renames only name and advances updated_at while keeping concurrent runtime and model edits', async () => {
+    mountDb();
+    const config: CustomProviderConfig = {
+      id: 'atomic-rename',
+      name: 'A',
+      runtimes: {
+        codex: {
+          baseUrl: 'https://u1.example/v1',
+          catalogPresetId: 'openrouter',
+          models: [{ id: 'm1', name: 'M1' }],
+        },
+      },
+    };
+    await createCustomProvider(config, 1_000);
+    await updateCustomProvider(
+      config.id,
+      {
+        ...config,
+        runtimes: {
+          codex: {
+            baseUrl: 'https://u2.example/v1',
+            catalogPresetId: 'openrouter',
+            models: [
+              { id: 'm2', name: 'M2' },
+              { id: 'm3', name: 'M3' },
+            ],
+          },
+        },
+      },
+      5_000,
+    );
+    expect(await renameCustomProvider(config.id, '  B  ', 2_000)).toBe(true);
+    const stored = await getCustomProvider(config.id);
+    expect(stored).toMatchObject({
+      id: 'atomic-rename',
+      name: 'B',
+      runtimes: {
+        codex: {
+          baseUrl: 'https://u2.example/v1',
+          catalogPresetId: 'openrouter',
+          models: [
+            { id: 'm2', name: 'M2' },
+            { id: 'm3', name: 'M3' },
+          ],
+        },
+      },
+    });
+    const row = raw!.prepare('SELECT updated_at FROM custom_providers WHERE id = ?').get(config.id) as {
+      updated_at: number;
+    };
+    expect(row.updated_at).toBe(5_001);
+    expect(await renameCustomProvider(config.id, '   ', 6_000)).toBe(false);
+    expect(await renameCustomProvider('missing-provider', 'B', 6_000)).toBe(false);
+  });
+
+  it('recovers non-numeric updated_at and enforces assertWritable through the runtime database proxy', async () => {
+    const worker = await createDbClient({ useInlineWorker: true });
+    try {
+      for (const statement of CREATE_SQL.split(';').map((part) => part.trim()).filter(Boolean)) {
+        await worker.exec(statement);
+      }
+      setCurrentDbClient(worker, 'test-user');
+      await worker.exec(
+        `INSERT INTO custom_providers (id, name, runtimes, auth, sort_order, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        ['proxy-rename', 'Old', JSON.stringify(valid.runtimes), null, 0, 1, '2026-08-19T01:45:07Z'],
+      );
+      await expect(
+        renameCustomProvider('proxy-rename', 'Blocked', 4_000, {
+          assertWritable: () => {
+            throw new Error('owner changed');
+          },
+        }),
+      ).rejects.toThrow('owner changed');
+      expect((await getCustomProvider('proxy-rename'))?.name).toBe('Old');
+      expect(await renameCustomProvider('proxy-rename', 'Allowed', 4_000, { assertWritable: () => {} })).toBe(true);
+      expect((await getCustomProvider('proxy-rename'))?.name).toBe('Allowed');
+      const row = await worker.queryOne<{ updated_at: number }>(
+        'SELECT updated_at FROM custom_providers WHERE id = ?',
+        ['proxy-rename'],
+      );
+      expect(row?.updated_at).toBe(4_000);
+    } finally {
+      clearCurrentDbClient(worker);
+      await worker.dispose();
+    }
   });
 });

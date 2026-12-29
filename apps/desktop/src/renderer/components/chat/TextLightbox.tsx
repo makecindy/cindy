@@ -43,7 +43,7 @@ import { Button } from '@/components/ui/button';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import { isRemoteFileOpenBlocked } from '../../../shared/remoteFileOpenSafety';
 import { toWorkdirRel } from '../../../shared/workdirPath';
-import type { DocumentGitTarget } from './DocumentGitChanges';
+import type { DocumentGitOutcome, DocumentGitTarget } from './DocumentGitChanges';
 import {
   lazy,
   Suspense,
@@ -90,7 +90,7 @@ interface TextLightboxProps {
   onClose: () => void;
   changedBadge?: ReactNode;
   refreshToken?: number;
-  onRefreshed?: (fresh: boolean) => void;
+  onRefreshed?: (fresh: boolean, token?: number) => void;
   forceModal?: boolean;
 }
 
@@ -216,7 +216,13 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   }, [filePath, sessionId, workingDir, localConfirmed, remoteOrigin]);
   const showingChanges = review !== null && review.sessionId === sessionId
     && review.workingDir === workingDir && review.relPath === currentRelPath;
-  const changesTarget = showingChanges ? review : null;
+  const [refreshRead, setRefreshRead] = useState<{ token: number; fresh: boolean } | null>(null);
+  const [diffOutcome, setDiffOutcome] = useState<DocumentGitOutcome | null>(null);
+  const completedReadToken = refreshRead?.token;
+  const changesTarget = useMemo(() => {
+    if (!showingChanges || !review) return null;
+    return completedReadToken ? { ...review } : review;
+  }, [showingChanges, review, completedReadToken]);
   const previewRemoteMediaOrigin = useMemo(
     () => (remoteOrigin ? toRemoteMediaOrigin(sessionFileCtx.origin, sessionFileCtx.workingDir) : undefined),
     [remoteOrigin, sessionFileCtx.origin, sessionFileCtx.workingDir],
@@ -240,10 +246,16 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   }, [filePath]);
 
   const [showSpinner, setShowSpinner] = useState(false);
-  const onRefreshedRef = useRef(onRefreshed);
-  onRefreshedRef.current = onRefreshed;
-  const seenRefreshTokenRef = useRef(refreshToken);
-  const pendingRefreshTokenRef = useRef<number | null>(null);
+  const reportedRefresh = useRef<typeof refreshRead>(null);
+  useEffect(() => {
+    if (!refreshRead || refreshRead.token !== refreshToken) return;
+    if (changesTarget && diffOutcome?.target !== changesTarget) return;
+    const fresh = refreshRead.fresh && (!changesTarget || diffOutcome?.fresh === true);
+    const reported = reportedRefresh.current;
+    if (reported?.token === refreshToken && (reported.fresh || !fresh)) return;
+    reportedRefresh.current = { token: refreshToken, fresh };
+    onRefreshed?.(fresh, refreshToken);
+  }, [refreshRead, refreshToken, changesTarget, diffOutcome, onRefreshed]);
 
   const targetLine = initialLine != null && Number.isFinite(initialLine) && initialLine >= 1
     ? Math.floor(initialLine)
@@ -419,12 +431,10 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
 
   useEffect(() => {
     let cancelled = false;
-    if (refreshToken > 0 && refreshToken !== seenRefreshTokenRef.current) {
-      pendingRefreshTokenRef.current = refreshToken;
-    } else if (refreshToken <= 0) {
-      pendingRefreshTokenRef.current = null;
+    if (refreshToken <= 0) {
+      setRefreshRead(null);
+      reportedRefresh.current = null;
     }
-    seenRefreshTokenRef.current = refreshToken;
     setLoadState({ phase: 'loading' });
     setFetchProgress(initialDownloadProgress());
     const track = createDownloadProgressTracker();
@@ -432,11 +442,8 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
     let fetching = remoteOrigin !== null;
     const reportRefresh = (fresh: boolean) => {
       if (refreshToken <= 0) return;
-      if (pendingRefreshTokenRef.current === refreshToken) {
-        pendingRefreshTokenRef.current = null;
-        setReview((current) => (current ? { ...current } : current));
-      }
-      onRefreshedRef.current?.(fresh);
+      setRefreshRead((current) =>
+        current?.token === refreshToken && current.fresh === fresh ? current : { token: refreshToken, fresh });
     };
     (async () => {
       try {
@@ -676,7 +683,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
               }
             />
             <Suspense fallback={null}>
-              <DocumentGitChanges target={changesTarget} />
+              <DocumentGitChanges target={changesTarget} onSettled={setDiffOutcome} />
             </Suspense>
           </>
         ) : <>

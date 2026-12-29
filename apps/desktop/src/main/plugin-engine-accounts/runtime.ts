@@ -121,6 +121,7 @@ const log = desktopMakerLogger.child('plugin-engine-accounts');
 export const PLUGIN_ENGINE_ACCOUNTS_FULL_ERROR =
   '[SUBSCRIPTION_ACCOUNTS_FULL] every available subscription account has reached its concurrency limit';
 const STATUS_FRESH_MS = 60_000;
+const PASSIVE_STATUS_FRESH_MS = 10 * 60_000;
 const STATUS_FAILURE_FRESH_MS = 5_000;
 const USAGE_FRESH_MS = 60_000;
 const SELECTION_READ_BUDGET_MS = 2_000;
@@ -358,10 +359,15 @@ function isStatusFresh(snapshot: StatusSnapshot | undefined, now: number): boole
   return !!snapshot && now - snapshot.at < (snapshot.failed ? STATUS_FAILURE_FRESH_MS : STATUS_FRESH_MS);
 }
 
+function canReusePassiveStatus(snapshot: StatusSnapshot | undefined, account: PluginEngineAccountConfig, now: number) {
+  return !!snapshot && !snapshot.failed && signedInFor(snapshot, account) && !needsVerification(snapshot)
+    && now - snapshot.at < PASSIVE_STATUS_FRESH_MS;
+}
+
 export function readPluginEnginePoolModels(
   providerId: string,
   pending?: Promise<unknown>[],
-  options?: { allowStale?: boolean },
+  options?: { allowStale?: boolean; passive?: boolean },
 ): CachedPluginEngineModel[] {
   const ref = resolvePluginEngineProvider(providerId);
   if (!ref || ref.hostProviderId || isAppSessionBoundaryPending()) return [];
@@ -376,7 +382,8 @@ export function readPluginEnginePoolModels(
     const key = accountKey(ref.engineKey, account.id);
     const snapshot = state.status.get(key);
     const catalog = state.modelCatalogs.get(key);
-    if (!snapshot || !isStatusFresh(snapshot, now)) {
+    const reuseStatus = options?.passive && !state.statusFlights.has(key) && canReusePassiveStatus(snapshot, account, now);
+    if (!snapshot || (!reuseStatus && !isStatusFresh(snapshot, now))) {
       if ((legacy.length || catalog?.pending || hasCachedPluginAccountModels(key)) && liveEngine(ref.engineKey)?.availability.state === 'available') {
         const refresh = state.statusFlights.get(key) ?? readStatus(state, ref, account.id);
         if (pending) pending.push(refresh);
@@ -2200,7 +2207,7 @@ function displayedPluginEngineAccounts(
 export async function readPluginEnginePoolView(
   providerId: string,
   taskId?: string,
-  refresh: boolean | { retryStatus?: true | string; refreshUsageAccountId?: string; forceRefresh?: boolean; staleWhileRevalidate?: boolean } = false,
+  refresh: boolean | 'background' | { retryStatus?: true | string; refreshUsageAccountId?: string; forceRefresh?: boolean; staleWhileRevalidate?: boolean } = false,
 ): Promise<SubscriptionPoolView> {
   const ref = resolvePluginEngineProvider(providerId);
   const engine = ref && liveEngine(ref.engineKey);
@@ -2224,13 +2231,15 @@ export async function readPluginEnginePoolView(
       const key = accountKey(ref.engineKey, account.id);
       const cachedStatus = state.status.get(key);
       const cachedUsage = state.usage.get(key);
-      const statusPromise = staleWhileRevalidate && cachedStatus && !cachedStatus.failed
-        ? (isStatusFresh(cachedStatus, now) ? Promise.resolve() : (void readStatus(state, ref, account.id, false).catch(() => undefined), Promise.resolve()))
-        : readStatus(state, ref, account.id, retry ? 'retry' : forceAll);
+      const reuseStatus = (refresh === 'background' || (staleWhileRevalidate && !taskId))
+        && !hasActiveLogin(state, ref.engineKey, account.id) && canReusePassiveStatus(cachedStatus, account, now);
+      const statusPromise = reuseStatus ? undefined : readStatus(state, ref, account.id, retry ? 'retry' : forceAll);
+      const returnCached = staleWhileRevalidate && cachedStatus && !cachedStatus.failed;
+      if (returnCached) void statusPromise?.catch(() => undefined);
       const usagePromise = staleWhileRevalidate && cachedUsage && !cachedUsage.timedOut
         ? (isUsageFresh(cachedUsage, now) ? Promise.resolve() : (void readUsage(state, ref, account.id, false, displayRead).catch(() => undefined), Promise.resolve()))
         : readUsage(state, ref, account.id, forceAll, displayRead);
-      return Promise.all([statusPromise, usagePromise]).catch(() => {});
+      return Promise.all([returnCached ? undefined : statusPromise, usagePromise]).catch(() => {});
     }));
   }
   assertOwner(state);

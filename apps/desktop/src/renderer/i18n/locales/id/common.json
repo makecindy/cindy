@@ -12176,6 +12176,8 @@
           "PLUGIN_PENDING_RELEASE_EXISTS": "Ada versi lain yang sedang ditinjau. Lihat atau batalkan pengajuan itu dulu.",
           "PLUGIN_PENDING_DELIST_EXISTS": "Permintaan penghapusan dari pasar sedang ditinjau untuk plugin ini. Tunggu hingga selesai sebelum mengajukan versi baru.",
           "CONTRIBUTION_PACKAGE_CHANGED": "Plugin lokal berubah setelah ringkasan ditampilkan. Muat ulang ringkasan lalu periksa lagi.",
+          "CONTRIBUTION_RESULT_UNCONFIRMED": "Hasil pengajuan ini belum terkonfirmasi. Periksa daftar publikasi untuk melihat apakah sudah masuk peninjauan, atau coba lagi nanti.",
+          "CONTRIBUTION_PENDING_OTHER_PACKAGE": "Versi lain dari plugin ini masih memiliki pengajuan yang belum terkonfirmasi. Tunggu hingga pengajuan itu selesai atau periksa statusnya sebelum mengirim versi baru.",
           "PLUGIN_DISABLED_BY_ADMIN": "Dihapus dari daftar oleh admin. Hanya admin yang dapat menampilkannya kembali di daftar.",
           "PLUGIN_REVIEW_REQUIRED": "Belum ada versi yang disetujui, jadi Plugin ini tidak dapat ditampilkan di daftar.",
           "PLUGIN_REVIEW_FINAL": "Versi ini sudah ditinjau, jadi peninjauannya tidak dapat dibatalkan.",
@@ -20930,6 +20932,7 @@
       "inputItemLimit": "Permintaan ini berisi terlalu banyak item masukan. Buat tugas baru dengan hanya menyertakan informasi yang diperlukan untuk melanjutkan.",
       "contextOverflow": "Permintaan ini melebihi batas konteks model. Mulai tugas baru dengan tujuan dan informasi yang diperlukan untuk melanjutkan. Jika teks atau lampiran terlalu besar, kirim dalam beberapa bagian.",
       "piContextWindowEstimate": "Menurut perkiraan lokal, menyertakan hasil alat dapat melampaui batas konteks model. Karena itu, permintaan ini tidak dikirim ke model. Ringkas konteks lalu coba lagi, atau mulai tugas baru dengan masukan yang lebih singkat.",
+      "piContextWindowBudget": "Setelah hasil alat dipersingkat, pemeriksaan lokal memperkirakan permintaan ini memerlukan {{estimatedInput, number}} token. Masukan hanya dapat memakai {{availableInput, number}} token (total {{contextWindow, number}}, dengan {{outputReserve, number}} dicadangkan untuk keluaran). Permintaan ini tidak dikirim ke model. Ringkas konteks lalu coba lagi, atau mulai tugas baru dengan masukan yang lebih singkat.",
       "attachmentAccessDeniedTitle": "Cindy tidak bisa membaca lampiran sumber, pesan tidak terkirim.",
       "attachmentSourceUnavailableNamed": "“{{name}}” tidak lagi tersedia",
       "attachmentSourceUnavailable": "Ada lampiran yang tidak lagi tersedia",
@@ -21571,6 +21574,10 @@
           "freeSpace": "Sisa tersedia"
         },
         "estimate": {
+          "acpNote": "Perkiraan teks yang dikirim Cindy dan terlihat. Tidak mencakup instruksi dan alat mesin, riwayat internal terkompresi, atau tokenisasi aktual. Ditampilkan terpisah dari total masukan dan konteks yang dilaporkan.",
+          "engineUsageUnavailable": "Penggunaan konteks mesin tidak tersedia",
+          "mcpTrimmed": "≈ {{tokens}} token (batas 12 KB diterapkan)",
+          "mcpUntrimmed": "≈ {{tokens}} token (deklarasi lengkap)",
           "title": "Estimasi teks",
           "delivery": "Pengiriman jawaban",
           "host": "Aturan Cindy",
@@ -24031,6 +24038,11 @@
     "persistent": "Persisten"
   },
   "scheduler": {
+    "piModelSelection": {
+      "smallerContextWindow": "Pemilihan model Pi perlu dikonfirmasi karena jendela konteksnya lebih kecil",
+      "highContextUsage": "Pemilihan model Pi diblokir karena tugas ini sudah memakai sebagian besar jendela konteksnya. Ringkas konteks, lalu coba lagi.",
+      "windowUnconfirmed": "Pemilihan model Pi perlu dikonfirmasi karena jendela konteks tidak dapat diverifikasi. Konfirmasi pergantian di tugas, lalu coba lagi."
+    },
     "feishuConfirm": "Konfirmasi pengiriman hasil berikutnya ke {{name}}",
     "feishuUnavailable": "Hasil tetap di komputer ini. Periksa koneksi Feishu dan percakapan yang ditautkan.",
     "feishuConfirmChanged": "Rencana atau tautannya berubah. Buka kembali detail untuk mengonfirmasi.",
@@ -26523,7 +26535,7 @@
       "ccBinaryMissingTitle": "Komponen Claude Code belum siap",
       "ccBinaryMissingDescription": "Komponen Claude Code belum terpasang, jadi fitur ini belum bisa dipakai. Sambungkan ke jaringan, lalu buka “Pengaturan → Tentang” untuk memulai pemasangan.",
       "codexBinaryMissingTitle": "Komponen Codex belum siap",
-      "codexBinaryMissingDescription": "Komponen Codex belum siap, jadi fitur ini belum bisa dipakai. Coba lagi nanti, atau buka “Penyedia model” untuk memeriksa status koneksi Codex.",
+      "codexBinaryMissingDescription": "Komponen Codex belum terpasang, jadi fitur ini belum bisa dipakai. Sambungkan ke jaringan, lalu buka “Pengaturan → Tentang” untuk memulai pemasangan.",
       "piBinaryMissingTitle": "Komponen Pi belum siap",
       "piBinaryMissingDescription": "Komponen Pi belum siap, jadi fitur ini belum bisa dipakai. Coba lagi nanti, atau buka “Pengaturan → Tentang” untuk mengelola atau memulihkan Pi.",
       "goToSettings": "Buka pengaturan",

@@ -12129,6 +12129,8 @@
           "PLUGIN_PENDING_RELEASE_EXISTS": "別のバージョンが審査中です。その審査を確認するか取り消してください。",
           "PLUGIN_PENDING_DELIST_EXISTS": "このプラグインは掲載停止申請の審査中です。処理が完了してから新しいバージョンを提出してください。",
           "CONTRIBUTION_PACKAGE_CHANGED": "概要の表示後にインストール済みプラグインが変わりました。再読み込みして確認してください。",
+          "CONTRIBUTION_RESULT_UNCONFIRMED": "この提出の結果はまだ確認されていません。公開一覧で審査に入ったか確認するか、しばらくしてからもう一度お試しください。",
+          "CONTRIBUTION_PENDING_OTHER_PACKAGE": "このプラグインの別バージョンに結果未確認の提出があります。その提出が完了するのを待つか状態を確認してから、新しいバージョンを提出してください。",
           "PLUGIN_DISABLED_BY_ADMIN": "管理者が公開を停止しました。再公開は管理者のみが行えます",
           "PLUGIN_REVIEW_REQUIRED": "審査を通過したバージョンがまだないため、公開できません。",
           "PLUGIN_REVIEW_FINAL": "このバージョンは審査が完了しているため、審査を取り消せません。",
@@ -20844,6 +20846,7 @@
       "inputItemLimit": "リクエストの入力項目が多すぎます。新しいタスクを作成し、続行に必要な情報だけを引き継いでください。",
       "contextOverflow": "今回のリクエストはモデルのコンテキスト上限を超えています。新しいタスクを作成し、目的と続行に必要な情報を入力してください。入力や添付ファイルが大きい場合は、分割して送信してください。",
       "piContextWindowEstimate": "ローカルでの見積もりでは、ツールの結果を含めるとモデルのコンテキスト上限を超える可能性があるため、今回のリクエストはモデルに送信されませんでした。コンテキストを圧縮して再試行するか、入力を短くして新しいタスクを開始してください。",
+      "piContextWindowBudget": "ツールの結果を短くした後の入力は、ローカルでの見積もりで約 {{estimatedInput, number}} トークンです。入力の上限は {{availableInput, number}} トークンです（全体で {{contextWindow, number}} トークン、うち {{outputReserve, number}} トークンは出力用）。今回のリクエストはモデルに送信されませんでした。コンテキストを圧縮して再試行するか、入力を短くして新しいタスクを開始してください。",
       "attachmentAccessDeniedTitle": "Cindy が元の添付ファイルを読み取れないため、メッセージは送信されていません。",
       "attachmentSourceUnavailableNamed": "添付ファイル「{{name}}」は利用できなくなりました",
       "attachmentSourceUnavailable": "利用できなくなった添付ファイルがあります",
@@ -21485,6 +21488,10 @@
           "freeSpace": "空き容量"
         },
         "estimate": {
+          "acpNote": "Cindy が送信したテキストと表示されるテキストの推定値です。エンジン内蔵の指示やツール、内部で圧縮された履歴、実際のトークン化は含みません。報告された入力とコンテキストの合計とは分けて表示します。",
+          "engineUsageUnavailable": "エンジンのコンテキスト使用量は未報告です",
+          "mcpTrimmed": "約 {{tokens}} トークン（12 KB の制限を適用）",
+          "mcpUntrimmed": "約 {{tokens}} トークン（完全な宣言）",
           "title": "テキストの推定値",
           "delivery": "回答の表示",
           "host": "Cindy の指示",
@@ -23930,6 +23937,11 @@
     "persistent": "持続"
   },
   "scheduler": {
+    "piModelSelection": {
+      "smallerContextWindow": "Pi モデルの選択は、コンテキストウィンドウがより小さいため確認が必要です",
+      "highContextUsage": "Pi モデルの選択はブロックされました。このタスクはすでにコンテキストウィンドウの大部分を使用しています。コンテキストを圧縮してから再試行してください。",
+      "windowUnconfirmed": "Pi モデルの選択は、コンテキストウィンドウを確認できなかったため確認が必要です。タスクで切り替えを確認してから再試行してください。"
+    },
     "feishuConfirm": "今後の結果を「{{name}}」に送ることを確認",
     "feishuUnavailable": "結果はこの端末に保存されます。元の飛書接続とチャットの紐付けを確認してください。",
     "feishuConfirmChanged": "プランまたは紐付けが変わりました。詳細を開き直してください。",
@@ -26421,7 +26433,7 @@
       "ccBinaryMissingTitle": "Claude Code コンポーネントの準備ができていません",
       "ccBinaryMissingDescription": "Claude Code コンポーネントがまだインストールされていないため、この機能は使用できません。ネットワークに接続してから「設定 → 情報」を開くと、インストールが始まります。",
       "codexBinaryMissingTitle": "Codex コンポーネントの準備ができていません",
-      "codexBinaryMissingDescription": "Codex コンポーネントの準備がまだできていないため、この機能は使用できません。しばらくしてから再試行するか、「設定 → プロバイダー」で Codex の接続状態を確認してください。",
+      "codexBinaryMissingDescription": "Codex コンポーネントがまだインストールされていないため、この機能は使用できません。ネットワークに接続してから「設定 → 情報」を開くと、インストールが始まります。",
       "piBinaryMissingTitle": "Pi コンポーネントの準備ができていません",
       "piBinaryMissingDescription": "Pi コンポーネントの準備がまだできていないため、この機能は使用できません。しばらくしてから再試行するか、「設定 → 情報」で Pi を管理または復元してください。",
       "goToSettings": "設定を開く",
