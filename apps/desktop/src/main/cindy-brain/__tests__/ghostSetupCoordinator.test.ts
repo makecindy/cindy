@@ -22,6 +22,7 @@ import {
   type GhostSetupInteractionSnapshot,
 } from '../ghostSetupInteractionBridge';
 import { classifyGhostVisibility } from '../ghostVisibility.desktop';
+import { ghostSetupInteractionSessionId } from '../../mcp-integrations/ghostSetupInteractionSurface';
 
 function required(revision = 0): GhostSetupAssessment {
   return {
@@ -998,6 +999,42 @@ describe('GhostSetupCoordinator', () => {
       h.coordinator.ensureReady({ sessionId: null, ghostId: 'gmail', tool: 'search' }),
     ).resolves.toMatchObject({ ok: false, errorCode: 'SETUP_REQUIRED' });
   });
+
+  it.each(['wechat', 'dingtalk', 'x'] as const)(
+    '%s source returns SETUP_REQUIRED immediately without opening a setup card or waiting for timeout',
+    async (source) => {
+      vi.useFakeTimers();
+      const h = harness(required());
+      const abort = new AbortController();
+      let settled: Awaited<ReturnType<GhostSetupCoordinator['ensureReady']>> | undefined;
+      const waiting = h.coordinator
+        .ensureReady({
+          sessionId: ghostSetupInteractionSessionId({
+            agentKind: 'codex',
+            workingDir: '/repo',
+            sessionId: `${source}-session`,
+            vendorOptions: { source },
+          }),
+          ghostId: 'gmail',
+          tool: 'search',
+          signal: abort.signal,
+        })
+        .then((result) => {
+          settled = result;
+          return result;
+        });
+      try {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(settled).toMatchObject({ ok: false, errorCode: 'SETUP_REQUIRED' });
+        expect(h.bridge.pendingSnapshots()).toHaveLength(0);
+        expect(h.broadcast).not.toHaveBeenCalled();
+      } finally {
+        abort.abort();
+        await waiting;
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('rejects an agent plan that merges requirements from different groups', async () => {
     const assessment = requiredTwoGroups();

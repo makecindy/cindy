@@ -495,3 +495,23 @@ it('offers Hide empty projects in grouped tasks, flat tasks with pinned projects
   fireEvent.click(inboxItem);
   expect(setHideEmptyProjects).toHaveBeenLastCalledWith(false);
 });
+
+it('toggles Hide group chat tasks independently from Hide buddy tasks without marking filters active', async () => {
+  const setHideGroupChat = vi.fn();
+  const filter = makeFilter({ hideGroupChat: false, setHideGroupChat });
+  const { rerender } = render(<Preview filter={filter} />);
+  const hidden = await openSubmenu(/^隐藏/);
+  const item = within(hidden).getByRole('menuitemcheckbox', { name: '群聊产生的任务' });
+  expect(item.getAttribute('aria-checked')).toBe('false');
+  fireEvent.click(item);
+  expect(setHideGroupChat).toHaveBeenCalledWith(true);
+
+  rerender(<Preview filter={{ ...filter, hideGroupChat: true }} />);
+  expect(screen.getByRole('menuitem', { name: /^筛选/ }).textContent).toContain('无');
+  expect(screen.getByRole('menuitem', { name: /^隐藏/ }).querySelector('[aria-label="群聊产生的任务"]')).toBeTruthy();
+  const updatedHidden = await openSubmenu(/^隐藏/);
+  const checkedItem = within(updatedHidden).getByRole('menuitemcheckbox', { name: '群聊产生的任务' });
+  expect(checkedItem.getAttribute('aria-checked')).toBe('true');
+  fireEvent.click(checkedItem);
+  expect(setHideGroupChat).toHaveBeenLastCalledWith(false);
+});

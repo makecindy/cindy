@@ -527,6 +527,68 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     });
   });
 
+  it('projects https member avatar_url in get_group with groupAvatar priority and filters non-https or assistant avatars', async () => {
+    const GROUP_AVATAR_ID = '10000000-0000-4000-8000-000000000011';
+    const DIRECT_AVATAR_ID = '10000000-0000-4000-8000-000000000012';
+    const DEFAULT_FALLBACK_ID = '10000000-0000-4000-8000-000000000013';
+    const NON_HTTPS_ID = '10000000-0000-4000-8000-000000000014';
+    const EXTRA_ASSISTANT_ID = '10000000-0000-4000-8000-000000000015';
+    const extraMembers: Member[] = [
+      {
+        ...MEMBERS[1]!,
+        id: GROUP_AVATAR_ID,
+        name: 'MemberGroup',
+        displayName: 'MemberGroup',
+        avatar: 'https://cdn.example.com/member-avatar.png',
+        groupAvatar: 'https://cdn.example.com/member-group-avatar.png',
+        defaultAvatarUrl: 'https://cdn.example.com/member-default.png',
+      },
+      {
+        ...MEMBERS[1]!,
+        id: DIRECT_AVATAR_ID,
+        name: 'MemberDirect',
+        displayName: 'MemberDirect',
+        avatar: 'https://cdn.example.com/direct-avatar.png',
+        groupAvatar: null,
+        defaultAvatarUrl: 'https://cdn.example.com/direct-default.png',
+      },
+      {
+        ...MEMBERS[1]!,
+        id: DEFAULT_FALLBACK_ID,
+        name: 'MemberFallback',
+        displayName: 'MemberFallback',
+        avatar: '🙂',
+        groupAvatar: null,
+        defaultAvatarUrl: 'https://cdn.example.com/fallback-default.png',
+      },
+      {
+        ...MEMBERS[1]!,
+        id: NON_HTTPS_ID,
+        name: 'MemberInsecure',
+        displayName: 'MemberInsecure',
+        avatar: 'http://insecure.example.com/bot.png',
+        groupAvatar: 'cindy://avatar/preset/cindy',
+        defaultAvatarUrl: null,
+      },
+      {
+        ...MEMBERS[3]!,
+        id: EXTRA_ASSISTANT_ID,
+        avatar: 'https://cdn.example.com/assistant.png',
+        assistant: true,
+      },
+    ];
+    const h = createHarness({ extraMembers });
+    const res = await h.callbacks.getGroup({ callerSessionId: 'cindy-group-session' });
+    expect(res).toMatchObject({ ok: true });
+    if (!res.ok) throw new Error('expected ok');
+    const byId = new Map((res.members as Array<Record<string, unknown>>).map(m => [m.actor_id, m]));
+    expect(byId.get(GROUP_AVATAR_ID)?.avatar_url).toBe('https://cdn.example.com/member-group-avatar.png');
+    expect(byId.get(DIRECT_AVATAR_ID)?.avatar_url).toBe('https://cdn.example.com/direct-avatar.png');
+    expect(byId.get(DEFAULT_FALLBACK_ID)?.avatar_url).toBe('https://cdn.example.com/fallback-default.png');
+    expect(byId.get(NON_HTTPS_ID)).not.toHaveProperty('avatar_url');
+    expect(byId.get(EXTRA_ASSISTANT_ID)).not.toHaveProperty('avatar_url');
+  });
+
   it('searches messages via authoritative server endpoint (with author name & mentions_me) and falls back cleanly on legacy servers', async () => {
     const h = createHarness({ supportsMessageSearch: true });
     const hitRes = await h.callbacks.searchMessages({

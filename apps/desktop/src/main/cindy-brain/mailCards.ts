@@ -171,8 +171,9 @@ export class MailCardService {
         const old = readMailCard(row.html);
         if (!old || old.accountId !== mail.accountId || old.draftId !== mail.draftId) continue;
         const oldHtml = renderMailCard({ ...old, supersededBy: p.callId });
-        await this.deps.persist({ ...row, html: oldHtml, updatedAt: Date.now() });
-        if (current()) this.deps.broadcast({ ...row, html: oldHtml, toolUseId: null, animatedHtml: null, state: 'done' });
+        const superseded = { ...row, html: oldHtml, updatedAt: Date.now() };
+        await this.deps.persist(superseded);
+        if (current()) this.deps.broadcast({ ...superseded, toolUseId: null, animatedHtml: null, state: 'done' });
       }
     }
     if (!current()) return reject('stale-owner', { callId: p.callId });
