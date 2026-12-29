@@ -3536,6 +3536,22 @@
       "harnessUpdateAvailable": "Actualización disponible",
       "harnessCheck": "Buscar actualizaciones",
       "harnessCheckedAt": "Última comprobación: {{time}}",
+      "harnessUninstallButton": "Desinstalar {{name}}",
+      "harnessCleanupResidualButton": "Limpiar archivos restantes",
+      "harnessUninstallTitle": "Desinstalar {{name}}",
+      "harnessUninstallDescription": "Elimina los archivos locales del CLI de {{name}} gestionados por Cindy, detiene las tareas locales activas que usan {{name}} y desactiva las descargas automáticas en segundo plano. Puedes volver a instalarlo aquí en cualquier momento.",
+      "harnessUninstallConfirm": "Desinstalar {{name}}",
+      "harnessUninstalling": "Desinstalando…",
+      "harnessUninstalledToast": "{{name}} desinstalado y descargas automáticas desactivadas",
+      "harnessUninstallPartialToast": "Las descargas automáticas de {{name}} están desactivadas, pero algunos archivos siguen en uso. Reinicia Cindy y vuelve a desinstalar para completar la limpieza.",
+      "harnessUninstallFailed": "No se pudo desinstalar {{name}}. Inténtalo de nuevo más tarde.",
+      "harnessUninstalledFootnote": "Desinstalado de este equipo. Las descargas automáticas están desactivadas.",
+      "harnessEnvDisabledFootnote": "Desactivado por variable de entorno. Las descargas automáticas están desactivadas.",
+      "harnessInstallButton": "Instalar {{name}}",
+      "harnessInstalling": "Instalando…",
+      "harnessInstalledToast": "{{name}} instalado",
+      "harnessInstallFailed": "No se pudo instalar {{name}}. Comprueba tu red e inténtalo de nuevo.",
+      "harnessUninstalledError": "Desinstalado de este equipo. Vuelve a instalarlo en Ajustes → Acerca de para usarlo.",
       "logsDirLabel": "Directorio de registros",
       "openLogsDir": "Abrir",
       "openLogsDirTooltip": "Abrir el directorio de registros en el administrador de archivos del sistema",
@@ -3651,7 +3667,8 @@
       "version": {
         "loading": "Detectando…",
         "notReady": "Aún no está listo",
-        "unknown": "Desconocido"
+        "unknown": "Desconocido",
+        "uninstalled": "Desinstalado"
       },
       "storage": {
         "dialogueDirectoryTitle": "Espacio de conversación",

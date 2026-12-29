@@ -3450,6 +3450,22 @@
       "harnessUpdateAvailable": "有新版",
       "harnessCheck": "察更新",
       "harnessCheckedAt": "前察：{{time}}",
+      "harnessUninstallButton": "卸除 {{name}}",
+      "harnessCleanupResidualButton": "清扫余档",
+      "harnessUninstallTitle": "卸除 {{name}}",
+      "harnessUninstallDescription": "将删去 Cindy 于本机所托管之 {{name}} CLI 诸档，止现用 {{name}} 之本机诸务，并闭后台自下之能。日后可随时复装于此。",
+      "harnessUninstallConfirm": "确认卸除",
+      "harnessUninstalling": "卸除中…",
+      "harnessUninstalledToast": "已卸除 {{name}} 并闭自动下载",
+      "harnessUninstallPartialToast": "已闭 {{name}} 自动下载，然尚有残档见占，重启 Cindy 后可再行卸除。",
+      "harnessUninstallFailed": "卸除 {{name}} 未遂，请稍后再试。",
+      "harnessUninstalledFootnote": "已自本机卸除，不复自动预下或更新。",
+      "harnessEnvDisabledFootnote": "已由环境变量禁用，不复自动下载。",
+      "harnessInstallButton": "装设 {{name}}",
+      "harnessInstalling": "装设中…",
+      "harnessInstalledToast": "已装设 {{name}}",
+      "harnessInstallFailed": "装设 {{name}} 未遂，请察网络后再试。",
+      "harnessUninstalledError": "已自本机卸除。欲用之，请往「设置 → 关于」复装。",
       "logsDirLabel": "日志目录",
       "openLogsDir": "启",
       "openLogsDirTooltip": "于系统文件管理器中启日志目录",
@@ -3565,7 +3581,8 @@
       "version": {
         "loading": "方测…",
         "notReady": "尚未就绪",
-        "unknown": "未详"
+        "unknown": "未详",
+        "uninstalled": "已卸除"
       },
       "storage": {
         "dialogueDirectoryTitle": "言谈工作区",
