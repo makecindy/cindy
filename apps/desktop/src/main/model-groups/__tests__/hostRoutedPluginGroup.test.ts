@@ -2,7 +2,15 @@ import type { ProviderView } from '@cindy/model-providers';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { buildModelGroupRouteNote } from '../../../shared/modelGroupRouteNoteText.js';
-import type { ModelGroupRoute, ModelGroupsConfig } from '../../../shared/modelGroups.js';
+import {
+  clearSessionRuntimeControlState,
+  sessionRuntimeInheritedRouteExclusions,
+  startSessionRuntimeFallbackTurn,
+} from '../../maker-ipc/sessionRuntimeControl.js';
+import { modelGroupSourceStatus } from '../sourceStatus.js';
+import { computeModelGroupSwitchOffer } from '../switchOffer.js';
+import { evaluateModelGroupBeforeSend } from '../turnRouting.js';
+import { modelGroupCandidateKey, type ModelGroupCandidate, type ModelGroupRoute, type ModelGroupsConfig } from '../../../shared/modelGroups.js';
 import {
   pluginEngineHostRoutedProviderId,
   resolveHostRoutedPluginProviderModel,
@@ -248,6 +256,148 @@ describe('createModelGroupResolver with host-routed ACP candidates', () => {
       ...(options.runningSourceCounts ? { runningSourceCounts: options.runningSourceCounts } : {}),
     });
   }
+
+  const model = 'deepseek-v4.1-flash';
+  const native = { agentKind: 'cc', providerId: OPENCODE_ID, model } as const;
+  const hosted = { agentKind: 'acp', providerId: DSH_OPENCODE, model } as const;
+  const backup = { ...hosted, providerId: DSH_COMMAND };
+
+  function boundRoute(candidates: ModelGroupCandidate[], host = makeOpenCodeProvider(), autoSwitch = true) {
+    const route: ModelGroupRoute = {
+      id: 'host-fallback', name: 'Local', strategy: 'order', candidates, ...(autoSwitch ? {} : { autoSwitch: false as const }),
+    };
+    const views = [host, makeCommandCodeProvider()];
+    const engines = [makeDshEngine()];
+    const resolver = makeResolver({ route, views, engines, quotas: new Map() });
+    const current = { ...candidates[0], source: 'desktop' };
+    const binding = { selection: { type: 'route' as const, id: route.id }, pickedKey: modelGroupCandidateKey(current), at: NOW };
+    return {
+      current,
+      deps: {
+        readBinding: () => binding,
+        readSession: async () => current,
+        config: () => ({ routes: [route] }),
+        isShared: () => false,
+        hasGoal: async () => false,
+        now: () => NOW,
+        candidateFacts: resolver.candidateFacts,
+        pickWithRouteState: resolver.pickWithRouteState,
+        sourceStatus: (source: Parameters<typeof modelGroupSourceStatus>[0]) => modelGroupSourceStatus(source, views, engines, {}),
+      },
+    };
+  }
+
+  it('leaves a suspended host before sending even with automatic switching off', async () => {
+    const { current, deps } = boundRoute([hosted, backup], makeOpenCodeProvider({ suspended: true }), false);
+    await expect(evaluateModelGroupBeforeSend(deps, 'bound', current, { hardDisabledOnly: true }))
+      .resolves.toMatchObject({ action: 'switch', cause: 'source-disabled', target: backup });
+  });
+
+  it('requires a confirmed local stop and distinguishes engine, host and model controls', () => {
+    const host = makeOpenCodeProvider();
+    const engine = makeDshEngine();
+    const deleted = new Map([[OPENCODE_ID, { name: host.name, agents: host.agents }]]);
+    expect(modelGroupSourceStatus(hosted, [], [engine], {})).toEqual({ kind: 'unknown' });
+    expect(modelGroupSourceStatus(hosted, [host], [engine], {}, deleted)).toEqual({ kind: 'normal' });
+    expect(modelGroupSourceStatus(hosted, [], [], {}, deleted)).toMatchObject({ reason: 'removed' });
+    expect(modelGroupSourceStatus(hosted, [{ ...host, removed: true }], [], {})).toMatchObject({ reason: 'removed' });
+    expect(modelGroupSourceStatus(hosted, [host], [{ ...engine, suspended: true }], {}))
+      .toMatchObject({ reason: 'suspended', sourceName: engine.name });
+    expect(modelGroupSourceStatus(hosted, [host], [engine], { disabledProviders: { [host.id]: true } }))
+      .toMatchObject({ reason: 'suspended', sourceName: host.name });
+    expect(modelGroupSourceStatus(hosted, [host], [engine], { disabledModels: { [host.id + ':' + model]: true } }))
+      .toMatchObject({ reason: 'model-disabled' });
+    expect(modelGroupSourceStatus({ ...hosted, agentDeviceId: 'peer' }, [], [], {}, deleted)).toEqual({ kind: 'unknown' });
+  });
+
+  it('recognizes disabled subscription aliases and bound enterprise models', () => {
+    const disabled = { contextWindow: 128_000, disabled: true, efforts: [], defaultEffort: null };
+    const provider = makeOpenCodeProvider({
+      id: 'xai', agents: ['codex'], auth: { method: 'oauth', native: 'xai' },
+      models: { codex: [{ ...disabled, id: 'xai/grok-4', name: 'Grok 4' }], pi: [], 'claude-code': [] },
+    });
+    const grok = { ...hosted, providerId: pluginEngineHostRoutedProviderId(DSH_KEY, provider.id), model: 'grok-4' };
+    expect(modelGroupSourceStatus(grok, [provider], [makeDshEngine()], {}))
+      .toMatchObject({ reason: 'model-disabled', modelName: 'Grok 4' });
+    const org = makeOpenCodeProvider({
+      id: 'byok-org', source: 'organization', byokPluginModels: [{ ...disabled, id: model, name: model }],
+    });
+    const engine = makeDshEngine({ byokModelRelay: true, boundByokModels: { [org.id]: [model] } });
+    const bound = { ...hosted, providerId: pluginEngineHostRoutedProviderId(DSH_KEY, org.id) };
+    expect(modelGroupSourceStatus(bound, [org], [engine], {})).toMatchObject({ reason: 'model-disabled' });
+  });
+
+  it('keeps a native host eligible after a plugin failure', async () => {
+    const { deps } = boundRoute([hosted, native, backup]);
+    await expect(computeModelGroupSwitchOffer(deps, 'bound')).resolves.toMatchObject(native);
+  });
+
+  it('respects account, device and group scope when filtering dependent routes', async () => {
+    const first = { ...native, accountId: 'one' };
+    const other = { ...hosted, accountId: 'two' };
+    const { deps } = boundRoute([first, other, backup]);
+    await expect(computeModelGroupSwitchOffer(deps, 'bound')).resolves.toMatchObject(other);
+    await expect(computeModelGroupSwitchOffer(deps, 'bound', undefined, { providerGroupExhausted: true }))
+      .resolves.toMatchObject(backup);
+    const remote = boundRoute([{ ...native, agentDeviceId: 'peer' }, hosted, backup]);
+    await expect(computeModelGroupSwitchOffer(remote.deps, 'bound')).resolves.toMatchObject(hosted);
+  });
+
+  it('discards tentative exclusions when recovery defers to another fallback', async () => {
+    const { deps } = boundRoute([native, hosted]);
+    const recordUnavailable = vi.fn();
+    const inheritedRouteExclusions = new Set<string>();
+    await expect(computeModelGroupSwitchOffer(deps, 'bound', {
+      current: native, visited: new Set(), accountUnavailable: true, inheritedRouteExclusions,
+      discardUnavailableOnNull: true, recordUnavailable,
+    })).resolves.toBeNull();
+    expect(recordUnavailable).not.toHaveBeenCalled();
+    expect(inheritedRouteExclusions.size).toBe(0);
+  });
+
+  it('keeps inherited exclusions local to one turn and out of model-wide refusals', async () => {
+    const session = 'host-inheritance';
+    const alternate = { ...hosted, model: 'other' };
+    const healthy = { ...backup, model: alternate.model };
+    const { deps } = boundRoute([native, alternate, backup, healthy]);
+    const facts = { ...deps, candidateFacts: async (route: ModelGroupRoute) => route.candidates.map(candidate => ({
+      available: !candidate.off, modelName: candidate.model, sourceName: candidate.providerId, windows: null,
+    })) };
+    const visited = new Set<string>();
+    const recordUnavailable = (candidate: ModelGroupCandidate) => { visited.add(modelGroupCandidateKey(candidate)); };
+    try {
+      const inheritedRouteExclusions = sessionRuntimeInheritedRouteExclusions(session);
+      const recovery = { visited, inheritedRouteExclusions, recordUnavailable };
+      await expect(computeModelGroupSwitchOffer(facts, session, {
+        ...recovery, current: native, accountUnavailable: true,
+      })).resolves.toMatchObject(backup);
+      expect(visited).toEqual(new Set([modelGroupCandidateKey(native)]));
+      expect(inheritedRouteExclusions).toEqual(new Set([modelGroupCandidateKey(alternate)]));
+      await expect(computeModelGroupSwitchOffer(facts, session, {
+        ...recovery, current: backup, accountUnavailable: false, excludeCurrentModel: true,
+      })).resolves.toMatchObject(healthy);
+      startSessionRuntimeFallbackTurn(session);
+      expect(sessionRuntimeInheritedRouteExclusions(session).size).toBe(0);
+    } finally {
+      clearSessionRuntimeControlState(session);
+    }
+  });
+
+  it('offers a different host for a manual switch after a native failure', async () => {
+    const { deps } = boundRoute([native, hosted, backup]);
+    await expect(computeModelGroupSwitchOffer(deps, 'bound')).resolves.toMatchObject(backup);
+  });
+
+  it('skips the failed host in automatic recovery without cooling the untried plugin', async () => {
+    const { deps } = boundRoute([native, hosted, backup]);
+    const recordUnavailable = vi.fn();
+    const offer = await computeModelGroupSwitchOffer(deps, 'bound', {
+      current: native, visited: new Set(), accountUnavailable: false, connectionUnreachable: true,
+      discardUnavailableOnNull: true, recordUnavailable,
+    });
+    expect(offer).toMatchObject(backup);
+    expect(recordUnavailable.mock.calls).toEqual([[native]]);
+  });
 
   it('inherits host provider quota windows for host-routed ACP candidates and skips plugin-own probes', async () => {
     const route: ModelGroupRoute = {

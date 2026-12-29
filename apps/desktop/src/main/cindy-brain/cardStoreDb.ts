@@ -70,6 +70,7 @@ export interface GhostCardRecord {
   html: string;
   height: number;
   v: number;
+  updatedAt?: number;
 }
 
 export async function getGhostCard(
@@ -84,6 +85,7 @@ export async function getGhostCard(
       html: ghostCards.html,
       height: ghostCards.height,
       v: ghostCards.v,
+      updatedAt: ghostCards.updatedAt,
     })
     .from(ghostCards)
     .where(eq(ghostCards.callId, callId))
@@ -103,6 +105,7 @@ export async function listGhostCardsBySession(
       html: ghostCards.html,
       height: ghostCards.height,
       v: ghostCards.v,
+      updatedAt: ghostCards.updatedAt,
     })
     .from(ghostCards)
     .where(eq(ghostCards.sessionId, sessionId));

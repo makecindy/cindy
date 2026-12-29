@@ -397,7 +397,7 @@ export function PluginPublishDialog({
             ) : null}
             {target === 'team' ? (
               <Button variant="primary" palette="confirmation" size="lg" loading={teamStarting}
-                disabled={!open || !teamItem || teamStarting || !navigator.onLine} onClick={startTeam}>{t(`${copy}.next`)}</Button>
+                disabled={!open || !teamItem || teamStarting || !navigator.onLine} onClick={startTeam}>{t('settings.ghosts.publish.confirm')}</Button>
             ) : null}
             {publicTarget && publicReady && pickerItem && currentPickerDraft?.prepared ? (
               <Button variant="primary" palette="confirmation" size="lg" loading={submitBusy} disabled={!open || submitBusy || !navigator.onLine}
