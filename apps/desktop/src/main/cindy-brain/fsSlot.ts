@@ -194,6 +194,8 @@ function hasControlChar(value: string): boolean {
   return false;
 }
 
+const USER_DIR_IGNORABLE_OR_FORMAT_CHAR_RE = /[\p{Default_Ignorable_Code_Point}\p{Cf}]/u;
+
 const USER_DIR_WINDOWS_RESERVED_DEVICE_RE =
   /^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])$/i;
 
@@ -226,11 +228,17 @@ export function validateUserDirRelPath(p: unknown): string | null {
   }
   for (const seg of segments) {
     if (seg.length === 0) return 'path 不能包含空段或尾随斜杠';
-    if (seg === '.' || seg === '..') return 'path 不允许包含 "." 或 ".."';
-    if (seg.startsWith('.')) return 'path 不允许访问以 "." 开头的隐藏路径';
+    if (USER_DIR_IGNORABLE_OR_FORMAT_CHAR_RE.test(seg)) {
+      return `path 段不允许包含可忽略或格式控制字符:${seg}`;
+    }
     if (seg.includes(':')) return `path 段不允许包含冒号:${seg}`;
-    if (isUserDirWindowsReservedSegment(seg)) {
-      return `path 含 Windows 保留设备名段:${seg}`;
+    const forms = [seg, seg.normalize('NFC'), seg.normalize('NFD')];
+    for (const form of forms) {
+      if (form === '.' || form === '..') return 'path 不允许包含 "." 或 ".."';
+      if (form.startsWith('.')) return 'path 不允许访问以 "." 开头的隐藏路径';
+      if (isUserDirWindowsReservedSegment(form)) {
+        return `path 含 Windows 保留设备名段:${seg}`;
+      }
     }
     if (isWindowsShortNameSegment(seg)) {
       return `path 含 Windows 8.3 短文件名段:${seg}`;

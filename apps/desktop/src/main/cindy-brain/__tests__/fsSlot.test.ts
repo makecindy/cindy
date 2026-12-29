@@ -162,6 +162,7 @@ describe('validateUserDirRelPath(用户目录路径规则)', () => {
     expect(validateUserDirRelPath('My File.pdf')).toBeNull();
     expect(validateUserDirRelPath('file(1).txt')).toBeNull();
     expect(validateUserDirRelPath('résumé.md')).toBeNull();
+    expect(validateUserDirRelPath('re\u0301sume\u0301.md')).toBeNull();
     expect(validateUserDirRelPath('2025~2026年度报告.docx')).toBeNull();
     expect(validateUserDirRelPath('1~3月账单.xlsx')).toBeNull();
     expect(validateUserDirRelPath('季度报告：终版.docx')).toBeNull();
@@ -192,6 +193,12 @@ describe('validateUserDirRelPath(用户目录路径规则)', () => {
     expect(validateUserDirRelPath('a\u0085b.txt')).not.toBeNull();
     expect(validateUserDirRelPath('.git/hooks/pre-commit')).not.toBeNull();
     expect(validateUserDirRelPath('dir/.env')).not.toBeNull();
+    for (const prefix of ['\u200b', '\u200c', '\u200d', '\u2060', '\ufeff', '\u00ad']) {
+      expect(validateUserDirRelPath(`${prefix}.git/config`)).not.toBeNull();
+      expect(validateUserDirRelPath(`${prefix}.env`)).not.toBeNull();
+      expect(validateUserDirRelPath(`dir/${prefix}.env`)).not.toBeNull();
+    }
+    expect(validateUserDirRelPath('a\u202eb.txt')).not.toBeNull();
     expect(validateUserDirRelPath('GIT~1/config')).not.toBeNull();
     expect(validateUserDirRelPath('git~1/HEAD')).not.toBeNull();
     expect(validateUserDirRelPath('ENV~1')).not.toBeNull();
@@ -1642,6 +1649,14 @@ describe('GhostFsSlot', () => {
       ok: false,
       message: expect.stringContaining('冒号'),
     });
+    expect(await call('read', { path: '\u200c.git/config' })).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('格式控制字符'),
+    });
+    expect(await call('write', { path: '\ufeff.env', content: 'no' })).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('格式控制字符'),
+    });
     expect(fs.existsSync(path.join(outside, '写入.txt'))).toBe(false);
     slot.disposeAll();
   });
@@ -1741,6 +1756,14 @@ describe('GhostFsSlot', () => {
     expect(await call('write', { path: 'LPT³.txt', content: 'no' })).toMatchObject({
       ok: false,
       message: expect.stringContaining('保留设备名'),
+    });
+    expect(await call('read', { path: '\u200c.git/config' })).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('格式控制字符'),
+    });
+    expect(await call('write', { path: '\u200b.env', content: 'no' })).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('格式控制字符'),
     });
     expect(fs.existsSync(path.join(outside, '写入.txt'))).toBe(false);
 
