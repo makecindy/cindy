@@ -21,6 +21,17 @@ function isoTime(occurredAt: number): string | undefined {
     : undefined;
 }
 
+function isMultilineJson(content: string): boolean {
+  const text = content.trim();
+  if ((!text.startsWith('{') && !text.startsWith('[')) || !/[\r\n]/.test(text)) return false;
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function ConversationStream({
   items,
   agentKind = 'pi',
@@ -74,6 +85,7 @@ export function ConversationStream({
             workingDir={workdir}
             allowPrivilegedLinks={allowPrivilegedLinks}
             content={item.content}
+            preformatted={agentKind === 'cc' && item.kind === 'subagent' && isMultilineJson(item.content)}
             createdAt={isoTime(item.occurredAt)}
             agentKind={agentKind}
             showActionBar={item.id === actionBarItemId}

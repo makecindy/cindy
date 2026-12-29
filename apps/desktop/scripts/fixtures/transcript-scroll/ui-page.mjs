@@ -11,6 +11,10 @@ export default {
   cases: {
     default: { about: '300 historical main-thread messages' },
     subagent: { about: '300 historical subagent replies' },
+    'subagent-json': {
+      about: 'Claude history preserves indentation, original numeric tokens and literal Markdown in JSON',
+      viewport: { width: 380, height: 360 },
+    },
     tools: { about: 'Expanded 300-step work group' },
     header: { about: 'Reading position after the preceding thread header shrinks' },
     'companion-navigation': {
@@ -21,6 +25,18 @@ export default {
   async check(page, ui) {
     const scroll = page.locator('[data-scroll-container]').first();
     await scroll.waitFor();
+    if (ui.case === 'subagent-json') {
+      await scroll.locator('strong').filter({ hasText: '检查结果' }).waitFor();
+      const reply = scroll.locator('[data-selection-quote-body]').last();
+      await reply.getByText(/9007199254740993/).first().waitFor();
+      await ui.capture('json');
+      if (ui.role === 'after') {
+        const code = reply.locator('pre');
+        assert.equal(await code.innerText(), '{\n  "id": 9007199254740993,\n  "ratio": 1.2300,\n  "items": [\n    "**literal**"\n  ]\n}');
+        assert.equal(await code.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+      }
+      return;
+    }
     if (ui.case === 'companion-navigation') {
       const ticks = page.locator('[data-message-nav-index]');
       const tick = ticks.nth(1);

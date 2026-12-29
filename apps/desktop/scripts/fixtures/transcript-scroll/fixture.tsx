@@ -52,6 +52,19 @@ function SnapshotProbe() {
     <output data-testid="saved-position" className="sr-only">{snapshot}</output>
   </div>;
 }
+function ClaudeJsonReply() {
+  return <div className="h-screen overflow-y-auto bg-[var(--surface)] p-4" data-ui-page-subject data-scroll-container>
+    <div className="flex flex-col gap-5">
+      <ConversationStream agentKind="cc" workdir="" allowPrivilegedLinks={false} actionBarItemId="json"
+        items={[
+          { kind: 'subagent', id: 'note', content: '**检查结果**', occurredAt: 0 },
+          { kind: 'subagent', id: 'json', occurredAt: 0,
+            content: '{\n  "id": 9007199254740993,\n  "ratio": 1.2300,\n  "items": [\n    "**literal**"\n  ]\n}' },
+        ]} />
+    </div>
+  </div>;
+}
+
 function Subject({ subagent, tools, header }: { subagent: boolean; tools: boolean; header: boolean }) {
   return <div className="flex h-screen flex-col bg-[var(--surface)]" data-ui-page-subject>
     {header && <SnapshotProbe />}
@@ -68,5 +81,9 @@ function Subject({ subagent, tools, header }: { subagent: boolean; tools: boolea
 void mountPage({ route: '/fixture',
   host: () => ({ agentIsland: { onSessionActivity: subscription('activity') }, maker: { polishWorkingStatus: async () => null },
     onSelectionContextMenuAddToChat: subscription('selection-context-menu') }),
-  render: ctx => ctx.case === 'companion-navigation' ? <CompanionNavigation /> : <Subject subagent={ctx.case === 'subagent'} tools={ctx.case === 'tools'} header={ctx.case === 'header'} />,
+  render: ctx => {
+    if (ctx.case === 'subagent-json') return <ClaudeJsonReply />;
+    if (ctx.case === 'companion-navigation') return <CompanionNavigation />;
+    return <Subject subagent={ctx.case === 'subagent'} tools={ctx.case === 'tools'} header={ctx.case === 'header'} />;
+  },
 });

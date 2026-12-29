@@ -118,6 +118,7 @@ interface AssistantMessageProps {
   currentSessionId?: string;
   currentSessionTitle?: string | null;
   content: string;
+  preformatted?: boolean;
   isStreaming?: boolean;
   createdAt?: string;
   messageClientId?: string;
@@ -159,6 +160,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   currentSessionId,
   currentSessionTitle,
   content,
+  preformatted = false,
   failedSamplingAttempt,
   isStreaming,
   createdAt,
@@ -321,7 +323,9 @@ export const AssistantMessage = memo(function AssistantMessage({
     !displayContent.includes('![') && !/<img\b/i.test(displayContent) && isDeliveryProseText(displayContent)
     ? `collapsed-prose:${currentSessionId}\u0000${messageClientId}`
     : undefined;
-  const markdown = (
+  const markdown = preformatted ? (
+    <pre className="msg-markdown max-w-full select-text whitespace-pre-wrap [overflow-wrap:anywhere]"><code>{content}</code></pre>
+  ) : (
     <MarkdownRenderer
       messageSnapshot={syntaxSnapshot}
       renderRichAnswers
