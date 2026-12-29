@@ -40,6 +40,19 @@ function fixture(channel: keyof typeof legacy, offered: Map<string, string>, cat
 }
 
 for (const channel of Object.keys(legacy) as (keyof typeof legacy)[]) {
+  it('preserves inferred Copilot protocol provenance on ' + channel, async () => {
+    const extended = findHostIpcEntry(channel + ':v3')!;
+    const model = { id: 'chat', name: 'Chat', nativeApiInferred: true, discoveredMetadata: { nativeApi: 'openai-completions' } };
+    const v2 = findHostIpcEntry(channel + ':v2')!;
+    const f = fixture(channel, new Map([[channel, legacy[channel]], [v2.channel, hostIpcFingerprint(v2)],
+      [extended.channel, hostIpcFingerprint(extended)]]),
+      { ok: true, complete: true, models: [model] });
+    try {
+      await expect(f.invoke('https://api.githubcopilot.com')).resolves.toEqual(f.result);
+      expect(f.calls).toEqual([extended.channel]);
+    } finally { f.close(); }
+  });
+
   it.each(['https://ordinary.test/v1', 'https://openrouter.ai/api/v1'])('%s forwards ' + channel + ' to a legacy Host', async url => {
     const catalog = { ok: true, ...(channel.endsWith(':models-fetch') && { complete: true }), models: [{ id: 'chat', name: 'Chat' }] };
     const f = fixture(channel, new Map([[channel, legacy[channel]]]), catalog);
@@ -75,6 +88,7 @@ for (const channel of Object.keys(legacy) as (keyof typeof legacy)[]) {
     { reason: 'no catalog channel', offered: new Map<string, string>() },
     { reason: 'unknown legacy fingerprint', offered: new Map([[channel, 'unknown']]) },
     { reason: 'unknown extended fingerprint', offered: new Map([[channel, legacy[channel]], [channel + ':v2', 'unknown']]) },
+    { reason: 'unknown protocol marker fingerprint', offered: new Map([[channel, legacy[channel]], [channel + ':v3', 'unknown']]) },
   ])('refuses $reason before forwarding ' + channel, async ({ offered }) => {
     const f = fixture(channel, offered, { ok: true });
     try {

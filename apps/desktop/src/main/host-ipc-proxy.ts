@@ -861,8 +861,8 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       }
     }
     if (entry.channel === 'maker:provider:detect' || entry.channel === 'maker:provider:models-fetch') {
-      const extended = findHostIpcEntry(`${entry.channel}:v2`)!;
-      if (offered.has(extended.channel)) entry = extended;
+      const channel = [`${entry.channel}:v3`, `${entry.channel}:v2`].find(name => offered.has(name));
+      if (channel) entry = findHostIpcEntry(channel)!;
     }
     if (args[0] === 'feishu' && FEISHU_CHAT_SETTINGS.includes(entry.channel)) {
       const supportsVideo = FEISHU_CHAT_SETTINGS.every(channel => {

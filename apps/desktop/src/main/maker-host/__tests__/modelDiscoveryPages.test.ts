@@ -3,6 +3,15 @@ import { collectModelDiscoveryPages, collectModelDiscoveryPagesWithStatus } from
 
 const endpoint = 'https://models.example/v1/models';
 describe('model list pagination', () => {
+  it.each([true, false])('prefers declared Copilot endpoints across pages (declared first: %s)', async first => {
+    const sparse = { id: 'future-chat', vendor: 'Azure OpenAI', capabilities: { type: 'chat' } };
+    const declared = { ...sparse, supported_endpoints: ['/responses'] };
+    const models = await collectModelDiscoveryPages({ data: [first ? declared : sparse], next: '?page=2' },
+      'https://api.githubcopilot.com/models', async () => ({ data: [first ? sparse : declared] }));
+    expect(models?.[0].discoveredMetadata?.nativeApi).toBe('openai-responses');
+    expect(models?.[0]).not.toHaveProperty('nativeApiInferred');
+  });
+
   it('merges later metadata for repeated IDs without dropping earlier fields', async () => {
     const models = await collectModelDiscoveryPages({ data: [{ id: 'one', name: 'Named model',
       supports_fast_mode: true, max_output_tokens: 4000 }], next: '?page=2' }, endpoint,

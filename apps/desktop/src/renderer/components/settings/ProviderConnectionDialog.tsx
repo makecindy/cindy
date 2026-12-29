@@ -1168,7 +1168,10 @@ export function ProviderConnectionDialog({
             ...prev[agent].models.filter(m => m.id.trim()).map(model => {
               const fresh = catalog.models!.find(m => m.id === model.id);
               return fresh ? { ...model,
-                discoveredMetadata: fresh.discoveredMetadata ?? { contextWindow: fresh.contextWindow },
+                discoveredMetadata: fresh.nativeApiInferred
+                  ? mergeDiscoveredModelMetadata({ nativeApi: model.discoveredMetadata?.nativeApi },
+                    fresh.discoveredMetadata ?? {}, { openRouterCatalog: false, nativeApiInferred: true })
+                  : fresh.discoveredMetadata ?? { contextWindow: fresh.contextWindow },
                 discoveredCost: fresh.discoveredCost,
                 discoveredSource: fresh.discoveredSource,
                 discoverySnapshotId: fresh.discoverySnapshotId,
@@ -1796,7 +1799,8 @@ export function ProviderConnectionDialog({
               name: cur?.name || m.name,
               discoveredMetadata: mergeDiscoveredModelMetadata(cur?.discoveredMetadata,
                 m.discoveredMetadata ?? { contextWindow: m.contextWindow },
-                { openRouterCatalog: sameCatalog, openRouterTextOnly: openRouterCatalog ? m.openRouterTextOnly : undefined }),
+                { openRouterCatalog: sameCatalog, openRouterTextOnly: openRouterCatalog ? m.openRouterTextOnly : undefined,
+                  nativeApiInferred: m.nativeApiInferred }),
               discoveredCost: m.discoveredCost,
               discoveredSource: m.discoveredSource,
               discoverySnapshotId: m.discoverySnapshotId,

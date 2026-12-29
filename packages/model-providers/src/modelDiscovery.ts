@@ -38,11 +38,7 @@ export function copilotModelsUrl(value: string): URL | undefined {
   return url;
 }
 
-function copilotEndpointApi(record: Record<string, unknown>, capabilityType: unknown) {
-  const endpoints = record.supported_endpoints;
-  if (endpoints === undefined && record.vendor === 'Azure OpenAI' && capabilityType === 'chat') {
-    return 'openai-completions';
-  }
+function copilotEndpointApi(endpoints: unknown) {
   if (!Array.isArray(endpoints)) return undefined;
   if (endpoints.includes('/responses')) return 'openai-responses';
   if (endpoints.length === 1) {
@@ -417,7 +413,11 @@ export function parseModelsListResponse(
     const openRouterSpeech = outputs.includes('speech');
     const openRouterImage = discoverOpenRouterImages && outputs.includes('image');
     const openRouterMode = openRouterSpeech ? 'audio_speech' : openRouterImage ? 'image_generation' : undefined;
-    const copilotApi = copilot ? copilotEndpointApi(record, capabilities.type) : undefined;
+    const nativeApi = record.nativeApi !== undefined ? record.nativeApi
+      : record.native_api !== undefined ? record.native_api
+      : copilot ? copilotEndpointApi(record.supported_endpoints) : undefined;
+    const inferCopilotChat = copilot && nativeApi === undefined && record.supported_endpoints === undefined
+      && record.vendor === 'Azure OpenAI' && capabilities.type === 'chat';
     const glmRealtime = glmModels && id === 'glm-realtime-flash';
     const liveRealtime = glmRealtime || googleLive;
     const openCodeGroup = openCode && typeof record.type === 'string'
@@ -469,8 +469,7 @@ export function parseModelsListResponse(
       }
     }
     const discoveredMetadata = { ...nestedLimits, ...pickModelMetadata(record), ...pickModelMetadata({
-      nativeApi: record.nativeApi !== undefined ? record.nativeApi
-        : record.native_api !== undefined ? record.native_api : copilotApi,
+      nativeApi: inferCopilotChat ? 'openai-completions' : nativeApi,
       ...([rec?.display_name, rec?.name, google?.displayName].some(
         (value) => typeof value === "string" && value.trim().length > 0,
       )
@@ -561,6 +560,7 @@ export function parseModelsListResponse(
     const discoveredSource = discoveredMagpieSource(record);
     out.push({
       id,
+      ...(inferCopilotChat ? { nativeApiInferred: true as const } : {}),
       ...(discoverOpenRouterImages && isOpenRouter && !discoveredMetadata.mode && outputs.length === 1 && outputs[0] === 'text'
         ? { openRouterTextOnly: true as const } : {}),
       ...(discoveredSource ? { discoveredSource } : {}),
