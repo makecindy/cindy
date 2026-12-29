@@ -13062,6 +13062,8 @@ function settleRemoteOptimisticFailure(sessionId: string, clientId: string, erro
               sessionId,
               record.queued.text,
               record.recoveryFiles ?? record.queued.chatMessage.retryFiles,
+              undefined,
+              { literalText: record.queued.literalText },
             )
           : undefined);
       onFailure?.(clientId, error);
@@ -13170,6 +13172,7 @@ export function createRecoveredRemoteOptimisticFailureHandler(
   files: readonly AttachedFile[] | undefined,
   onAfterRestore?: () => void,
   options?: {
+    literalText?: boolean;
     builtInSkillIntent?: composerDraftStore.RemoteOptimisticDraftFragment['builtInSkillIntent'];
   },
 ): (clientId: string, error?: unknown) => void {
@@ -13190,21 +13193,17 @@ export function createRecoveredRemoteOptimisticFailureHandler(
       if (typeof composerDraftStore.flushDraft === 'function') {
         composerDraftStore.flushDraft(sessionId);
       }
+      const draft = {
+        text,
+        ...(options?.literalText === true ? { literalText: true } : {}),
+        ...(builtInSkillIntent ? { builtInSkillIntent } : {}),
+        attachments,
+        browserComments: [],
+      };
       if (typeof composerDraftStore.restoreRemoteOptimisticDraft === 'function') {
-        composerDraftStore.restoreRemoteOptimisticDraft(sessionId, {
-          clientId,
-          text,
-          ...(builtInSkillIntent ? { builtInSkillIntent } : {}),
-          attachments,
-          browserComments: [],
-        });
+        composerDraftStore.restoreRemoteOptimisticDraft(sessionId, { clientId, ...draft });
       } else {
-        composerDraftStore.saveDraft(sessionId, {
-          text,
-          ...(builtInSkillIntent ? { builtInSkillIntent } : {}),
-          attachments,
-          browserComments: [],
-        });
+        composerDraftStore.saveDraft(sessionId, draft);
       }
     }
     onAfterRestore?.();
@@ -13257,6 +13256,8 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
     sessionId,
     record.queued.content,
     files,
+    undefined,
+    { literalText: queued.literalText },
   );
   const knownBoundary = observedRemoteInputClearBoundary(sessionId);
   if (

@@ -15079,7 +15079,8 @@ describe('AgentInputCoordinator steer transaction', () => {
     h.setAgentKind('codex');
     const sid = 'steer-accepted';
     const first = makeItem('q-1', 'first');
-    const second = makeItem('q-2', 'second');
+    const text = '/compact explain this command';
+    const second = makeItem('q-2', text, { literalText: true });
 
     h.coordinator.enqueue(sid, first);
     await flush();
@@ -15092,8 +15093,8 @@ describe('AgentInputCoordinator steer transaction', () => {
     expect(ok).toBe(true);
     expect(h.steerToAgent).toHaveBeenCalledWith(
       sid,
-      { type: 'user', content: 'second' },
-      expect.objectContaining({ messageUuid: expect.any(String) }),
+      { type: 'user', content: text },
+      expect.objectContaining({ messageUuid: expect.any(String), literalText: true }),
     );
     expect(latestProjection(h.projections).pendingQueue).toHaveLength(0);
     expect(mocks.createMessage).toHaveBeenNthCalledWith(
@@ -15101,8 +15102,8 @@ describe('AgentInputCoordinator steer transaction', () => {
       sid,
       expect.objectContaining({
         clientId: second.clientId,
-        content: 'second',
-        agentMeta: expect.objectContaining({ delivery: 'steer' }),
+        content: text,
+        agentMeta: expect.objectContaining({ delivery: 'steer', literalText: true }),
       }),
       expect.objectContaining({ shouldBroadcast: expect.any(Function) }),
     );

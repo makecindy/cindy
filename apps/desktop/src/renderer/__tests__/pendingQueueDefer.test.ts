@@ -2165,7 +2165,8 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
       state: 'queued',
       queued: {
         clientId: 'dispatch-fail-1',
-        content: 'recover me after dispatch failure',
+        literalText: true,
+        content: '/compact explain this command',
         createdAt: '2026-12-09T00:00:00.000Z',
         model: MODEL,
         effort: EFFORT,
@@ -2180,9 +2181,10 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
         dispatchFailSid,
         expect.objectContaining({
           clientId: 'dispatch-fail-1',
+          literalText: true,
           text: {
             type: 'doc',
-            content: [{ type: 'paragraph', content: [{ type: 'text', text: 'recover me after dispatch failure' }] }],
+            content: [{ type: 'paragraph', content: [{ type: 'text', text: '/compact explain this command' }] }],
           },
           attachments: [],
           browserComments: [],
@@ -2931,6 +2933,8 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
       PERM,
       WD,
       [croppedFile],
+      undefined,
+      { literalText: true },
     );
     expect(accepted).toBe(true);
 
@@ -2938,6 +2942,7 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
       expect(composerDraftMocks.restoreRemoteOptimisticDraft).toHaveBeenCalledWith(
         sid,
         expect.objectContaining({
+          literalText: true,
           attachments: [croppedFile],
         }),
       );
@@ -3280,7 +3285,7 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
       content: '/compact explain this command',
       createdAt: '2026-12-28T18:00:00.000Z',
       toolUseId: null,
-      agentMeta: { literalText: true },
+      agentMeta: { delivery: 'steer', literalText: true },
     }]);
 
     makerChatStore.reloadMessages(sid);

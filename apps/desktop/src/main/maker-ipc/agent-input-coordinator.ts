@@ -13446,6 +13446,7 @@ export class AgentInputCoordinator {
           content: item.persistedContent,
           agentMeta: {
             uuid: active.messageUuid,
+            ...(item.literalText === true ? { literalText: true } : {}),
             ...(item.sharedTaskAuthor ? { sharedTaskAuthor: item.sharedTaskAuthor } : {}),
             ...(item.feishuGuestScope ? { feishuGuestScope: item.feishuGuestScope } : {}),
             ...(item.peerInbox ? { peerInbox: item.peerInbox } : {}),
