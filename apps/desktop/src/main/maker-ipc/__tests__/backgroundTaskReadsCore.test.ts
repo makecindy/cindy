@@ -175,9 +175,12 @@ describe('workflow progress stored under the bound Claude account', () => {
     commitActiveAppSession('local', null, true);
   });
   afterEach(() => {
-    vi.unstubAllEnvs();
-    configureUserDataDir(originalUserData);
-    commitActiveAppSession('local', null, true);
+    try {
+      commitActiveAppSession('local', null, true);
+    } finally {
+      vi.unstubAllEnvs();
+      configureUserDataDir(originalUserData);
+    }
   });
 
   const writeRecord = (configDir: string, sdkSessionId: string, runId: string) => {

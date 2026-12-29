@@ -3895,6 +3895,15 @@ export class AgentInputCoordinator {
         clientId: item.clientId,
       };
     }
+    if (!fromQueue && this.isPendingSessionInputExpired(item)) {
+      return {
+        detail: { kind: 'fallback', reason: 'STEER_NOT_INSERTED' },
+        observedCalled: false,
+        fromQueue,
+        isPeer,
+        clientId: item.clientId,
+      };
+    }
     const generation = state.generation;
     if (!this.deps.isTurnRunning(sessionId)) {
       return {
@@ -4629,6 +4638,20 @@ export class AgentInputCoordinator {
           this.emit(sessionId);
         }
         this.clearSteerAbortController(sessionId, item.clientId, steerAbort);
+        return finishSteerRequest(false);
+      }
+      if (this.isPendingSessionInputExpired(item)) {
+        this.clearSteeringMarker(current, item.clientId, {
+          generation: steerGeneration,
+          token: steerRequestToken,
+        });
+        this.clearSteerAbortController(sessionId, item.clientId, steerAbort);
+        if (steersStoredQueueItem) {
+          this.removeQueuedInput(sessionId, item.clientId, false, true);
+        } else {
+          this.clearDirectSteeringItem(current, item.clientId);
+          this.emit(sessionId);
+        }
         return finishSteerRequest(false);
       }
       item.persistedContent = attachSessionReferenceMetadata(
