@@ -3283,6 +3283,7 @@ describe('cindy-bridge extension source', () => {
       'echo safe && pi install npm:context-mode',
       "echo $'\\''; pi install npm:context-mode #'",
       "echo $'\\'; pi install npm:context-mode #'",
+      "pi $'install' npm:context-mode",
     ];
     for (const command of commands) {
       expect(mutatesPiPackages({ command }), command).toBe(true);
