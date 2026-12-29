@@ -179,7 +179,7 @@ const onlyThisTeammate = (deps: BotSettingsOpsDeps, payload: BotImConnectionList
     && (connection.channel !== 'imessage' || (Array.isArray(call.args.supportedChannels) && call.args.supportedChannels.includes('imessage')))) });
 
 const wechatSettings = (settings: unknown) => {
-  const { syncDesktopReplies: _syncDesktopReplies, ...rest } = record(settings, 'settings');
+  const { syncDesktopReplies: _syncDesktopReplies, longTaskProcessingNotice: _longTaskProcessingNotice, ...rest } = record(settings, 'settings');
   return { ...rest, workingDir: null };
 };
 async function wechatOf(deps: BotSettingsOpsDeps) {
