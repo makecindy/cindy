@@ -263,16 +263,19 @@ describe('the effort and speed control beside the input box', () => {
     )(deviceId, sessionId) as (deviceId: string, sessionId: string) => boolean;
     for (const [showing, applies] of [[isShowing('mac', 'next-task'), false], [isShowing('studio', 'task'), false], [isShowing('mac', 'task'), true]] as const) {
       const apply = vi.fn(async () => true);
+      const follow = vi.fn();
       const { control } = effortControl({
         stableRunControlAction: apply, stableWriteSessionAgentSwitchIntent: apply,
         stableSelectComposerPluginEngine: apply, stableUpdatePendingRouteDeferredEffort: apply,
         ...state, isCurrentComposerTask: showing,
         ...('activeManagedRouteQuickEffort' in state
-          ? { activeManagedRouteQuickEffort: { ...state.activeManagedRouteQuickEffort, onChange: apply } } : {}),
+          ? { activeManagedRouteQuickEffort: { ...state.activeManagedRouteQuickEffort, onChange: apply, customOption: { label: 'Follow the route', onSelect: follow } } } : {}),
       });
       expect(await control.onEffortChange('high')).toBe(applies);
       expect(await control.speed?.onChange(true) ?? applies).toBe(applies);
       expect(apply.mock.calls.length > 0).toBe(applies);
+      control.followOption?.onSelect();
+      expect(follow.mock.calls.length > 0).toBe(applies && Boolean(control.followOption));
     }
   });
 

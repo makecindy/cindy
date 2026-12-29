@@ -12140,7 +12140,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             }
           : null,
         hint: activeManagedRouteQuickEffort.hint ?? null,
-        followOption: activeManagedRouteQuickEffort.customOption ?? null,
+        followOption: activeManagedRouteQuickEffort.customOption
+          ? { ...activeManagedRouteQuickEffort.customOption, onSelect: forThisTask(activeManagedRouteQuickEffort.customOption.onSelect) }
+          : null,
       };
     }
     if (pendingMergedSourceInfo) {
