@@ -30,6 +30,7 @@ import {
   type OrcaPeerCollabTxArgs,
 } from '../../localDb/worker/opHandlers/orcaPeerCollabTx.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
+import { QUEUED_TURN_BATCH_ATTEMPT } from '../queuedTurnBatch.js';
 import { createOrcaInterAgentDispatcher } from '../orcaInterAgentDispatcher.js';
 import {
   createDbOrcaTeamResolvers,
@@ -5429,6 +5430,122 @@ describe('Orca peer collab hub & storage (PR 3)', () => {
           .get(sent.message.id) as { uuid?: string } | undefined;
         expect(steerRow?.uuid).toBe(u2);
       }
+    }
+  });
+
+  it('preserves fail-closed handling for uncertain non-peer batches without exposing unsafe queue-head retry', async () => {
+    for (const mode of ['thrown-unconfirmed', 'not-dispatched-unconfirmed'] as const) {
+      let sendCalls = 0;
+      let lastSentText = '';
+      let busy = true;
+      const rejectedClientIds: string[] = [];
+      const coordinator = new AgentInputCoordinator({
+        isTurnRunning: () => busy,
+        hasPendingInteraction: () => false,
+        getSdkSessionId: async () => 'sdk-nonpeer-batch',
+        getAgentKind: () => 'claude-code',
+        closeSessionForRebuild: async () => undefined,
+        getTurnSessionIdentity: () => ({ id: 'sess-nonpeer-batch' }),
+        getTurnGeneration: () => 1,
+        supportsSameTurnSteer: () => false,
+        emitProjection: () => undefined,
+        sendToAgent: async (_sid, msg, _createOpts, sendOpts) => {
+          sendCalls += 1;
+          lastSentText = typeof msg === 'string' ? msg : JSON.stringify(msg);
+          if (mode === 'thrown-unconfirmed') {
+            throw Object.assign(new Error('transport dropped mid-batch'), {
+              name: 'TurnDispatchUnconfirmedError',
+              code: 'TURN_DISPATCH_UNCONFIRMED',
+            });
+          }
+          const attempt = (sendOpts as Record<symbol, { handedToVendor: boolean; accepted: boolean }>)[QUEUED_TURN_BATCH_ATTEMPT];
+          if (attempt) attempt.handedToVendor = true;
+          return {
+            kind: 'send-failed',
+            dispatched: false,
+            error: 'provider stream dropped after handoff',
+            reason: 'TURN_DISPATCH_UNCONFIRMED',
+          } as never;
+        },
+        steerToAgent: async () => undefined,
+        createUserMessage: async () => ({ id: randomUUID() }) as never,
+        touchUserSend: async () => undefined,
+        abortSession: async () => undefined,
+        onRejectedUserTurn: (_sid, item) => {
+          rejectedClientIds.push(item.clientId);
+        },
+      });
+      const baseOpts = {
+        id: 'sess-nonpeer-batch',
+        agentKind: 'claude-code' as const,
+        workingDir: '/tmp/orca-pr3',
+        model: 'claude-sonnet-4-6',
+        permissionMode: 'default' as const,
+      };
+      await coordinator.ensureQueueRestored('sess-nonpeer-batch');
+      const sessionOrigin = {
+        kind: 'session' as const,
+        senderSessionId: 'caller-sess',
+        senderSessionTitle: 'Caller',
+        displayText: 'Ordinary session batch item',
+      };
+      coordinator.enqueue('sess-nonpeer-batch', {
+        clientId: 'np-batch-1',
+        text: 'First ordinary session batch item',
+        persistedContent: JSON.stringify({ text: 'First ordinary session batch item' }),
+        chatMessage: {
+          clientId: 'np-batch-1',
+          role: 'user',
+          content: 'First ordinary session batch item',
+          createdAt: new Date(1_700_000_001_000).toISOString(),
+        },
+        model: 'claude-sonnet-4-6',
+        effort: 'medium',
+        permissionMode: 'default',
+        workingDir: '/tmp/orca-pr3',
+        createOpts: baseOpts,
+        origin: sessionOrigin,
+      });
+      coordinator.enqueue('sess-nonpeer-batch', {
+        clientId: 'np-batch-2',
+        text: 'Second ordinary session batch item',
+        persistedContent: JSON.stringify({ text: 'Second ordinary session batch item' }),
+        chatMessage: {
+          clientId: 'np-batch-2',
+          role: 'user',
+          content: 'Second ordinary session batch item',
+          createdAt: new Date(1_700_000_001_001).toISOString(),
+        },
+        model: 'claude-sonnet-4-6',
+        effort: 'medium',
+        permissionMode: 'default',
+        workingDir: '/tmp/orca-pr3',
+        createOpts: baseOpts,
+        origin: sessionOrigin,
+      });
+
+      busy = false;
+      coordinator.onTurnEvent('sess-nonpeer-batch', 'done');
+      await settleUntil(
+        () => sendCalls === 1 && !coordinator.getProjection('sess-nonpeer-batch').turnInProgress,
+        () => `batch ${mode} settled (sendCalls=${sendCalls}, proj=${JSON.stringify(coordinator.getProjection('sess-nonpeer-batch'))})`,
+      );
+
+      expect(lastSentText).toContain('First ordinary session batch item');
+      expect(lastSentText).toContain('Second ordinary session batch item');
+      const snap = coordinator.getQueueControlSnapshot('sess-nonpeer-batch');
+      const proj = coordinator.getProjection('sess-nonpeer-batch');
+      expect(snap.pendingQueue).toHaveLength(0);
+      expect(proj.recovery).toBeNull();
+      expect(proj.error).toBeTruthy();
+      expect(rejectedClientIds).toEqual(['np-batch-1', 'np-batch-2']);
+
+      const retryRes = await coordinator.retryLastErrorWithOutcome('sess-nonpeer-batch');
+      expect(retryRes.outcome).toBe('superseded');
+      expect(retryRes.projection.recovery).toBeNull();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(sendCalls).toBe(1);
+      coordinator.clearSession('sess-nonpeer-batch');
     }
   });
 });

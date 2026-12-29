@@ -9959,14 +9959,17 @@ export class AgentInputCoordinator {
       }
       active.persisting = false;
       if (!isSendDispatched(result)) {
-        if (
-          !appMessageGuardRejected
-          && queuedBatchDeliveryUncertain(batchAttempt, result)
-          && items.some((member) => this.isIsolatableUncertainItem(member))
-        ) {
-          this.discardDeferredResumableCandidate(sessionId, active);
-          await this.isolateUncertainPeerTurnFailure(sessionId, this.getState(sessionId), active, items, head, result);
-          return;
+        if (!appMessageGuardRejected && queuedBatchDeliveryUncertain(batchAttempt, result)) {
+          if (items.some((member) => this.isIsolatableUncertainItem(member))) {
+            this.discardDeferredResumableCandidate(sessionId, active);
+            await this.isolateUncertainPeerTurnFailure(sessionId, this.getState(sessionId), active, items, head, result);
+            return;
+          }
+          if (items.length > 1 && !active.persisted) {
+            this.discardDeferredResumableCandidate(sessionId, active);
+            this.failClosedUncertainNonPeerBatch(sessionId, this.getState(sessionId), active, items, head, result);
+            return;
+          }
         }
         if (items.length > 1 && !appMessageGuardRejected) {
           if (!state.orcaReportsStopped && (isSessionRunningSendFailure(result) || isCredentialSwitchBusySendFailure(result))) {
@@ -10061,9 +10064,15 @@ export class AgentInputCoordinator {
       if (this.requeuePreservedAutoResumeIfAttemptCurrent(sessionId, latest, active, err)) {
         return;
       }
-      if (deliveryUncertain && items.some((member) => this.isIsolatableUncertainItem(member))) {
-        await this.isolateUncertainPeerTurnFailure(sessionId, latest, active, items, head, err);
-        return;
+      if (deliveryUncertain) {
+        if (items.some((member) => this.isIsolatableUncertainItem(member))) {
+          await this.isolateUncertainPeerTurnFailure(sessionId, latest, active, items, head, err);
+          return;
+        }
+        if (items.length > 1 && !active.persisted) {
+          this.failClosedUncertainNonPeerBatch(sessionId, latest, active, items, head, err);
+          return;
+        }
       }
       if (!active.persisted) {
         const moveBlock = !deliveryUncertain && !head.autoResume && taskMoveBlockFromRejection(errorMessage(err));
@@ -10421,6 +10430,33 @@ export class AgentInputCoordinator {
       state.autoResumePending = takeover;
       state.autoResumeAttemptToken = takeover.sessionTotal;
     }
+  }
+
+  private failClosedUncertainNonPeerBatch(
+    sessionId: string,
+    latest: SessionInputState,
+    active: ActiveTurn,
+    items: readonly AgentInputQueuedMessage[],
+    head: AgentInputQueuedMessage,
+    errOrResult: unknown,
+  ): void {
+    const errMsg = errOrResult instanceof Error
+      ? errorMessage(errOrResult)
+      : (errOrResult && typeof errOrResult === 'object' && 'kind' in errOrResult
+          ? sendFailureMessage(errOrResult as AgentInputSendFailure)
+          : errorMessage(errOrResult));
+    this.recordPreAcceptFailure(head, active, errOrResult);
+    for (const member of items) {
+      this.notifyRejectedUserTurn(sessionId, member);
+      this.noteFailedQueueHeadRemoval(member, 'discarded');
+    }
+    this.clearCredentialSwitchWait(latest);
+    latest.activeTurn = null;
+    latest.error = errMsg;
+    clearErrorProjectionSignals(latest);
+    latest.stickyError = null;
+    latest.recovery = null;
+    this.emit(sessionId);
   }
 
   private async isolateUncertainPeerTurnFailure(
