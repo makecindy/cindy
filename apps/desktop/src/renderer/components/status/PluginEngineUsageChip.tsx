@@ -21,7 +21,7 @@ import { useSessionUsageMoney } from '@/hooks/useSessionUsageMoney';
 import { useSessionTokens } from '@/hooks/useSessionTokens';
 import { useUsageCostDetails } from '@/hooks/useUsageCostDetails';
 import { formatCompactTokens, formatTurnCostMoney } from '@/lib/usageFormat';
-import { handOffTabFromCard } from '@/lib/focusTraversal';
+import { handOffTabFromCard, handOffTabIntoCard } from '@/lib/focusTraversal';
 import { isClassicalLocale, modernLocaleOf } from '../../../shared/locale';
 import type { RegionalMoney } from '../../../shared/regionalMoney';
 import { pluginEngineProviderId } from '../../../shared/pluginEngines';
@@ -323,7 +323,6 @@ export function PluginEngineUsageChip({
   const rollupC = useQuotaResetRollup(windowSlotC);
 
   const [popoverOpen, setPopoverOpen] = useState(false);
-  const [popoverPortalHost, setPopoverPortalHost] = useState<HTMLDivElement | null>(null);
   const openTimerRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
   const pointerInsideRef = useRef(false);
@@ -705,9 +704,15 @@ export function PluginEngineUsageChip({
               scheduleClose();
             }}
             onKeyDown={(event) => {
-              if (event.key !== 'Escape') return;
-              event.preventDefault();
-              closeImmediately();
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                closeImmediately();
+                return;
+              }
+              if (event.key === 'Tab' && handOffTabIntoCard(contentRef.current, event)) {
+                event.preventDefault();
+                event.stopPropagation();
+              }
             }}
             className={buttonClass}
             aria-label={t('quotaCard.usageTitle')}
@@ -716,15 +721,13 @@ export function PluginEngineUsageChip({
             {renderSegmentedLabel(chipSegments)}
           </button>
         </PopoverTrigger>
-        <div ref={setPopoverPortalHost} className="contents" />
         <PopoverContent
           ref={contentRef}
-          portalContainer={popoverPortalHost}
           onKeyDownCapture={(event) => {
             if (event.key !== 'Tab') return;
             const cardRoot = event.currentTarget;
             if (!(cardRoot instanceof HTMLElement)) return;
-            if (handOffTabFromCard(cardRoot, event)) {
+            if (handOffTabFromCard(cardRoot, event, triggerRef.current)) {
               event.preventDefault();
               event.stopPropagation();
             }

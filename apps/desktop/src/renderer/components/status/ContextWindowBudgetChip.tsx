@@ -18,7 +18,7 @@ import {
 } from '@/lib/statusBarCards';
 
 import { cn } from '@/lib/utils';
-import { handOffTabFromCard } from '@/lib/focusTraversal';
+import { handOffTabFromCard, handOffTabIntoCard } from '@/lib/focusTraversal';
 import { extractIpcError } from '@/utils/ipcError';
 import { useGatewayModelPricing, useReferenceModelPricing } from '@/hooks/useModelPricing';
 import { useModelContextLimit } from '@/hooks/useModelContextLimit';
@@ -94,7 +94,8 @@ export function ContextWindowBudgetChip({
     setRemoteUnsupported(false);
   }, [deviceId]);
   const [cardOpen, setCardOpen] = useState(false);
-  const [cardPortalHost, setCardPortalHost] = useState<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const cardOpenTimerRef = useRef<number | null>(null);
   const cardCloseTimerRef = useRef<number | null>(null);
   const openedByPointerRef = useRef(false);
@@ -366,11 +367,18 @@ export function ContextWindowBudgetChip({
     >
       <PopoverTrigger asChild>
         <button
+          ref={triggerRef}
           type="button"
           aria-disabled={isDisabled || undefined}
           data-context-window-budget-chip
           onPointerDown={() => { openedByPointerRef.current = true; }}
-          onKeyDown={() => { openedByPointerRef.current = false; }}
+          onKeyDown={(event) => {
+            openedByPointerRef.current = false;
+            if (event.key === 'Tab' && handOffTabIntoCard(contentRef.current, event)) {
+              event.preventDefault();
+              event.stopPropagation();
+            }
+          }}
           onClick={(event) => {
             event.preventDefault();
             openCard(openedByPointerRef.current ? 'hover' : 'focus');
@@ -396,18 +404,17 @@ export function ContextWindowBudgetChip({
           {ringContent}
         </button>
       </PopoverTrigger>
-      <div ref={setCardPortalHost} className="contents" />
       <PopoverContent
+        ref={contentRef}
         align="end"
         side="top"
         sideOffset={8}
-        portalContainer={cardPortalHost}
         className="max-h-[var(--radix-popover-content-available-height)] w-[340px] max-w-[calc(100vw-24px)] overflow-y-auto p-4"
         onKeyDownCapture={(event) => {
           if (event.key !== 'Tab') return;
           const cardRoot = event.currentTarget;
           if (!(cardRoot instanceof HTMLElement)) return;
-          if (handOffTabFromCard(cardRoot, event)) {
+          if (handOffTabFromCard(cardRoot, event, triggerRef.current)) {
             event.preventDefault();
             event.stopPropagation();
           }

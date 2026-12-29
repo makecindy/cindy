@@ -287,6 +287,52 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     expect(estimatedSessionValue).toHaveBeenCalledTimes(2);
   });
 
+  it('portals the usage card to document.body while keeping Tab traversal anchored to the trigger', async () => {
+    const now = Date.now();
+    setDataOwnerGeneration('plugin-usage-portal-tab');
+    vi.stubGlobal('electronAPI', {
+      maker: { getPluginEngineUsage: vi.fn(async () => ({
+        updatedAt: now,
+        windows: [{ label: '5h', windowMinutes: 300, remainingPercent: 80, resetsAt: now + 3_600_000 }],
+      })) },
+      localDb: { messages: { estimatedSessionValue: vi.fn(async () => ({ entries: [], costBreakdown: [] })) }, sessions: { get: async () => null } },
+      onUsageSessionSpendChanged: () => () => {},
+    });
+    const i18n = await makeI18n('en');
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <div className="wallpaper-composer-zone">
+          <PluginEngineUsageChip engineKey="portal-tab:agy" name="Antigravity" deviceId={null}
+            modelId="gemini-4-neon" running={false} />
+          <button type="button">Next status control</button>
+        </div>
+      </I18nextProvider>,
+    );
+    await act(async () => {});
+
+    const trigger = screen.getByTestId('task-usage-trigger');
+    const nextControl = screen.getByRole('button', { name: 'Next status control' });
+    await act(async () => { trigger.focus(); });
+
+    const card = screen.getByTestId('quota-hover-card');
+    const wrapper = card.closest('[data-radix-popper-content-wrapper]');
+    expect(wrapper?.parentElement).toBe(document.body);
+    expect(trigger.closest('.wallpaper-composer-zone')?.contains(wrapper)).toBe(false);
+
+    const region = within(card).getByRole('region');
+    expect(document.activeElement).toBe(region);
+
+    fireEvent.keyDown(region, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(trigger);
+
+    fireEvent.keyDown(trigger, { key: 'Tab' });
+    expect(document.activeElement).toBe(region);
+
+    fireEvent.keyDown(region, { key: 'Tab' });
+    expect(document.activeElement).toBe(nextControl);
+  });
+
   it.each([
     {
       label: 'subscription estimate',

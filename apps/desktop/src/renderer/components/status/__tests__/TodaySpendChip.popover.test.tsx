@@ -1429,7 +1429,7 @@ describe('TodaySpendChip Claude subscription popover', () => {
 
   it('Tab 离开卡片后自然保留下一控件的焦点', () => {
     render(
-      <>
+      <div className="wallpaper-composer-zone">
         <TodaySpendChip
           vendorKey="cc"
           providerId="anthropic"
@@ -1437,18 +1437,38 @@ describe('TodaySpendChip Claude subscription popover', () => {
           sessionId="session-1"
         />
         <button type="button">下一控件</button>
-      </>,
+      </div>,
     );
     const trigger = screen.getByTestId('task-usage-trigger');
 
     act(() => trigger.focus());
-    const dashboardButton = within(screen.getByTestId('quota-hover-card')).getByRole('button', {
+    const card = screen.getByTestId('quota-hover-card');
+    const wrapper = card.closest('[data-radix-popper-content-wrapper]');
+    expect(wrapper?.parentElement).toBe(document.body);
+    expect(trigger.closest('.wallpaper-composer-zone')?.contains(wrapper)).toBe(false);
+
+    const dashboardButton = within(card).getByRole('button', {
       name: '打开 Claude 用量页面',
     });
     const nextButton = screen.getByRole('button', { name: '下一控件' });
     expect(document.activeElement).toBe(dashboardButton);
 
-    act(() => nextButton.focus());
+    const cardRegion = within(card).getByRole('region');
+    act(() => cardRegion.focus());
+    fireEvent.keyDown(cardRegion, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(trigger);
+
+    fireEvent.keyDown(trigger, { key: 'Tab' });
+    expect(document.activeElement).toBe(cardRegion);
+
+    const focusableInCard = Array.from(
+      card.querySelectorAll<HTMLElement>('button:not([disabled]), [tabindex="0"]'),
+    );
+    const lastFocusable = focusableInCard[focusableInCard.length - 1]!;
+    act(() => lastFocusable.focus());
+    fireEvent.keyDown(lastFocusable, { key: 'Tab' });
+    expect(document.activeElement).toBe(nextButton);
+
     act(() => vi.advanceTimersByTime(200));
 
     expect(screen.queryByTestId('quota-hover-card')).toBeNull();

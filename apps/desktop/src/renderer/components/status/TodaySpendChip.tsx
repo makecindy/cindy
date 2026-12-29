@@ -28,7 +28,7 @@ import type { TFunction } from 'i18next';
 import { summarizeCodexRateLimitReset } from '@cindy/maker-shared/session-controls';
 
 import { cn } from '@/lib/utils';
-import { handOffTabFromCard } from '@/lib/focusTraversal';
+import { handOffTabFromCard, handOffTabIntoCard } from '@/lib/focusTraversal';
 import { TASK_USAGE_ACCOUNT, type UsageAccountLocation } from '@/lib/usageAccountLocation';
 import {
   DAILY_SOFT_LIMIT_FACTOR,
@@ -1157,9 +1157,6 @@ export function TodaySpendChip({
         usesOpenCodeGoForm ||
         usesZhipuCodingPlanForm),
   });
-  const [quotaPopoverPortalHost, setQuotaPopoverPortalHost] = React.useState<HTMLDivElement | null>(
-    null,
-  );
   const [resetListOpen, setResetListOpen] = React.useState(false);
   const quotaPopoverOpenTimerRef = React.useRef<number | null>(null);
   const quotaPopoverCloseTimerRef = React.useRef<number | null>(null);
@@ -2101,9 +2098,15 @@ export function TodaySpendChip({
               scheduleQuotaPopoverClose();
             }}
             onKeyDown={(event) => {
-              if (event.key !== 'Escape') return;
-              event.preventDefault();
-              closeQuotaPopoverImmediately();
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                closeQuotaPopoverImmediately();
+                return;
+              }
+              if (event.key === 'Tab' && handOffTabIntoCard(quotaPopoverContentRef.current, event)) {
+                event.preventDefault();
+                event.stopPropagation();
+              }
             }}
             className={buttonClass}
             aria-label={t('quotaCard.usageTitle')}
@@ -2112,15 +2115,13 @@ export function TodaySpendChip({
             {labelNode}
           </button>
         </PopoverTrigger>
-        <div ref={setQuotaPopoverPortalHost} className="contents" />
         <PopoverContent
           ref={quotaPopoverContentRef}
-          portalContainer={quotaPopoverPortalHost}
           onKeyDownCapture={(event) => {
             if (event.key !== 'Tab') return;
             const cardRoot = event.currentTarget;
             if (!(cardRoot instanceof HTMLElement)) return;
-            if (handOffTabFromCard(cardRoot, event)) {
+            if (handOffTabFromCard(cardRoot, event, quotaPopoverTriggerRef.current)) {
               event.preventDefault();
               event.stopPropagation();
             }

@@ -605,18 +605,47 @@ describe('ContextWindowBudgetChip', () => {
     expect(screen.getByText('ccAgent.contextWindowBudget.readOnlyHint')).toBeTruthy();
   });
 
-  it('keeps the card right after its trigger so the bottom bar stays walkable', async () => {
-    renderChip();
-    const trigger = document.querySelector('[data-context-window-budget-chip]')!;
+  it('portals the card to document.body while keeping the bottom bar Tab-walkable', async () => {
+    render(
+      <div className="wallpaper-composer-zone">
+        <ContextWindowBudgetChip
+          sessionId={SESSION_ID}
+          contextTokens={0}
+          model="grok-4.6"
+          providerId="xd"
+          agentKind="cc"
+          providers={routeCatalog}
+        >
+          <span>12%</span>
+        </ContextWindowBudgetChip>
+        <button type="button" id="after-ctx-chip">next</button>
+      </div>,
+    );
+    const trigger = document.querySelector('[data-context-window-budget-chip]') as HTMLButtonElement;
+    const afterChip = document.getElementById('after-ctx-chip') as HTMLButtonElement;
     await openTierCard();
     const wrapper = document.querySelector('[data-radix-popper-content-wrapper]');
     expect(wrapper).not.toBeNull();
-    const host = wrapper!.parentElement!;
-    expect(host).not.toBe(document.body);
-    expect(host.className).toContain('contents');
-    expect(
-      trigger.compareDocumentPosition(host) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+    expect(wrapper!.parentElement).toBe(document.body);
+    expect(trigger.closest('.wallpaper-composer-zone')!.contains(wrapper)).toBe(false);
+
+    const card = wrapper!.querySelector('[role="dialog"]') as HTMLElement;
+    const tabbables = Array.from(
+      card.querySelectorAll<HTMLElement>('summary, button:not([disabled]), [tabindex]:not([tabindex="-1"])'),
+    );
+    expect(tabbables.length).toBeGreaterThan(0);
+
+    tabbables[0]!.focus();
+    fireEvent.keyDown(tabbables[0]!, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(trigger);
+
+    fireEvent.keyDown(trigger, { key: 'Tab' });
+    expect(document.activeElement).toBe(tabbables[0]);
+
+    const last = tabbables[tabbables.length - 1]!;
+    last.focus();
+    fireEvent.keyDown(last, { key: 'Tab' });
+    expect(document.activeElement).toBe(afterChip);
   });
 
   it('shows the saved tier percentage inside the ring details', async () => {
@@ -1331,7 +1360,8 @@ describe('ContextWindowBudgetChip — Greptile 2026-10-17 三条 P2', () => {
     fireEvent.click(triggerB);
     expandWindowOptions();
     await waitFor(() => {
-      const tokens = [...shellB.container.querySelectorAll('[role=radio]')]
+      const popoverB = document.getElementById(triggerB.getAttribute('aria-controls')!);
+      const tokens = [...(popoverB?.querySelectorAll('[role=radio]') ?? [])]
         .map((el) => el.getAttribute('data-token'));
       expect(tokens).toContain('500000');
     });
@@ -1344,9 +1374,12 @@ describe('ContextWindowBudgetChip — Greptile 2026-10-17 三条 P2', () => {
     fireEvent.click(triggerC);
     expandWindowOptions();
     await waitFor(() => {
-      expect(checkedOf(shellC.container, '500000')).toBe(true);
+      const popoverC = document.getElementById(triggerC.getAttribute('aria-controls')!);
+      expect(popoverC).not.toBeNull();
+      expect(checkedOf(popoverC!, '500000')).toBe(true);
     });
-    expect(checkedOf(shellC.container, '1000000')).not.toBe(true);
+    const popoverC = document.getElementById(triggerC.getAttribute('aria-controls')!)!;
+    expect(checkedOf(popoverC, '1000000')).not.toBe(true);
   });
 
   it('a budget commit in one instance syncs the other instance for the same session', async () => {
@@ -1361,11 +1394,13 @@ describe('ContextWindowBudgetChip — Greptile 2026-10-17 三条 P2', () => {
     fireEvent.click(triggerA);
     expandWindowOptions();
     await waitFor(() => {
-      expect(shellA.container.querySelectorAll('[role=radio]').length).toBeGreaterThan(0);
+      const popoverA = document.getElementById(triggerA.getAttribute('aria-controls')!);
+      expect(popoverA?.querySelectorAll('[role=radio]').length ?? 0).toBeGreaterThan(0);
     });
 
     answer = boundsView({ budget: 500_000, budgetCustomized: true, defaultEffectiveWindow: 1_000_000 });
-    const fiveHundred = shellA.container.querySelector('[role="radio"][data-token="500000"]');
+    const popoverA = document.getElementById(triggerA.getAttribute('aria-controls')!)!;
+    const fiveHundred = popoverA.querySelector('[role="radio"][data-token="500000"]');
     expect(fiveHundred).not.toBeNull();
     fireEvent.click(fiveHundred!);
     await waitFor(() => {
@@ -1376,9 +1411,12 @@ describe('ContextWindowBudgetChip — Greptile 2026-10-17 三条 P2', () => {
     fireEvent.click(triggerB);
     expandWindowOptions();
     await waitFor(() => {
-      expect(checkedOf(shellB.container, '500000')).toBe(true);
+      const popoverB = document.getElementById(triggerB.getAttribute('aria-controls')!);
+      expect(popoverB).not.toBeNull();
+      expect(checkedOf(popoverB!, '500000')).toBe(true);
     });
-    expect(checkedOf(shellB.container, '1000000')).not.toBe(true);
+    const popoverB = document.getElementById(triggerB.getAttribute('aria-controls')!)!;
+    expect(checkedOf(popoverB, '1000000')).not.toBe(true);
   });
 });
 

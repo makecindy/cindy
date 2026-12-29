@@ -42,9 +42,21 @@ function isHiddenForFocus(node: HTMLElement, hiddenCache: Map<Element, boolean>)
   return hidden;
 }
 
+export function handOffTabIntoCard(
+  cardRoot: HTMLElement | null,
+  event: { shiftKey: boolean },
+): boolean {
+  if (event.shiftKey || !cardRoot) return false;
+  const first = collectTabbables(cardRoot)[0];
+  if (!first) return false;
+  first.focus();
+  return true;
+}
+
 export function handOffTabFromCard(
   cardRoot: HTMLElement,
   event: { shiftKey: boolean },
+  anchor?: HTMLElement | null,
 ): boolean {
   const active = cardRoot.ownerDocument.activeElement;
   if (!(active instanceof HTMLElement) || !cardRoot.contains(active)) return false;
@@ -54,6 +66,29 @@ export function handOffTabFromCard(
   const atLastEdge = !event.shiftKey && active === inside[inside.length - 1];
   const atFirstEdge = event.shiftKey && active === inside[0]!;
   if (!atLastEdge && !atFirstEdge) return false;
+
+  if (anchor && anchor.isConnected && !cardRoot.contains(anchor)) {
+    const outside = collectTabbables(
+      cardRoot.ownerDocument,
+      (element) => element === anchor,
+    ).filter((element) => !cardRoot.contains(element));
+    const anchorIndex = outside.indexOf(anchor);
+    if (anchorIndex === -1) return false;
+    if (!event.shiftKey) {
+      const next = outside[anchorIndex + 1];
+      if (!next) return false;
+      next.focus();
+      return true;
+    }
+    const previous = anchor.tabIndex >= 0
+      ? anchor
+      : anchorIndex > 0
+        ? outside[anchorIndex - 1]!
+        : null;
+    if (!previous) return false;
+    previous.focus();
+    return true;
+  }
 
   const tabbables = collectTabbables(cardRoot.ownerDocument);
   if (tabbables.length === 0) return false;
