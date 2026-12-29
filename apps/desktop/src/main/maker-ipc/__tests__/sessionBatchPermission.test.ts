@@ -29,6 +29,7 @@ describe('idle-only batch permission commit', () => {
         orca_role TEXT, source TEXT, updated_at INTEGER, pending_model_choice TEXT);
       INSERT INTO sessions VALUES ('task','codex','demo',NULL,'ask','high',0,'active',10,11,NULL,NULL,NULL,NULL,'desktop',0,NULL);
       CREATE TABLE messages (session_id TEXT, client_id TEXT);
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
       CREATE TABLE bot_session_links (session_id TEXT, bot_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER);
     `);
     const limit = async () => db.prepare('SELECT agent_kind AS agentKind, permission_mode AS permissionMode FROM sessions').all();
@@ -47,6 +48,14 @@ describe('idle-only batch permission commit', () => {
     clearCurrentDbClient(client);
     db.close();
   });
+
+  function savePausedQueue() {
+    db.prepare('INSERT INTO agent_input_queue_snapshots VALUES (?, ?)').run('task', JSON.stringify([
+      { clientId: 'queued', text: 'pending', persistedContent: 'pending', chatMessage: { role: 'user', content: 'pending' },
+        createOpts: { agentKind: 'codex' } },
+      { type: 'queue-user-paused', version: 1 },
+    ]));
+  }
 
   function fixture(session?: Session) {
     const busy = vi.fn(() => session?.isTurnRunning() ?? false);
@@ -128,6 +137,45 @@ describe('idle-only batch permission commit', () => {
     expect(task.stored()).toBe('ask');
   });
 
+  it('rejects a paused queue before runtime mutation even when no queue is loaded', async () => {
+    const task = fixture();
+    savePausedQueue();
+    await expect(task.commit()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(task.setPermissionMode).not.toHaveBeenCalled();
+    expect(task.stored()).toBe('ask');
+    expect(task.patched).not.toHaveBeenCalled();
+  });
+
+  it('rolls back the runtime permission when queued input arrives before persistence', async () => {
+    const task = fixture();
+    task.setPermissionMode.mockImplementationOnce(async (_mode, check) => {
+      check?.();
+      savePausedQueue();
+    });
+    await expect(task.commit()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(task.setPermissionMode).toHaveBeenLastCalledWith('ask');
+    expect(task.stored()).toBe('ask');
+    expect(task.patched).not.toHaveBeenCalled();
+  });
+
+  it.each(['invalid', '{}', '[{"clientId":"queued"}]', '[{"type":"orca-report-stop","version":1,"text":"queued"}]'])(
+    'refuses a nonempty or unreadable stored queue %s', async payload => {
+      const task = fixture();
+      db.prepare('INSERT INTO agent_input_queue_snapshots VALUES (?, ?)').run('task', payload);
+      await expect(task.commit()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(task.setPermissionMode).not.toHaveBeenCalled();
+      expect(task.stored()).toBe('ask');
+    },
+  );
+
+  it.each(['[]', '[{"type":"orca-report-stop","version":1}]'])('allows an empty queue snapshot %s', async payload => {
+    const task = fixture();
+    db.prepare('INSERT INTO agent_input_queue_snapshots VALUES (?, ?)').run('task', payload);
+    db.prepare('INSERT INTO agent_input_queue_snapshots VALUES (?, ?)').run('other', '[{"clientId":"pending"}]');
+    await expect(task.commit()).resolves.toBe(true);
+    expect(task.stored()).toBe('bypassPermissions');
+  });
+
   it('checks persisted turn leases again in the transaction', async () => {
     const task = fixture();
     task.setPermissionMode.mockImplementationOnce(async (_mode, check) => {
@@ -200,7 +248,7 @@ describe('idle-only batch permission commit', () => {
     expect(writePendingSwitch).not.toHaveBeenCalled();
   });
 
-  it.each(['running', 'changed', 'stale', 'idle'] as const)('guards desktop batch switches through IPC when the task is %s', async state => {
+  it.each(['running', 'changed', 'stale', 'paused', 'idle'] as const)('guards desktop batch switches through IPC when the task is %s', async state => {
     const ipc = new IpcHarness();
     const store = testModelChoiceStore(() => 'owner');
     const pendingSwitches = createPendingAgentSwitchRegistry(store);
@@ -222,6 +270,7 @@ describe('idle-only batch permission commit', () => {
     };
     const takeover = vi.fn();
     registerMakerSessionAgentSwitchHandler(ipc, deps as MakerSessionAgentSwitchHandlerDeps, takeover);
+    if (state === 'paused') savePausedQueue();
     const batchExpected = state === 'stale' ? { ...expected, model: 'stale' } : expected;
     const result = ipc.invoke(MAKER_INVOKE.SWITCH_SESSION_AGENT, 'task', 'pi', 'next', 'local', undefined, undefined,
       { batchExpected });
@@ -231,7 +280,7 @@ describe('idle-only batch permission commit', () => {
       expect((await store.read('task'))?.choice.kind).toBe('manual');
     } else {
       await expect(result).rejects.toMatchObject({ code: state === 'running' ? 'SESSION_RUNNING' : 'PRECONDITION_FAILED' });
-      if (state === 'stale') expect(takeover).not.toHaveBeenCalled();
+      if (state === 'stale' || state === 'paused') expect(takeover).not.toHaveBeenCalled();
       expect(pendingSwitches.get('task')).toBeUndefined();
       expect(await store.read('task')).toBeNull();
     }

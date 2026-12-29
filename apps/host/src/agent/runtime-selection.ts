@@ -260,10 +260,10 @@ export interface HostRuntimeSelectionDeps {
     sessionDbAgentKind(sessionId: string): 'cc' | 'codex' | 'pi' | null;
     recordRuntimeControlError(sessionId: string, data: { message: string; reason: string }): void;
     isTurnRunning(sessionId: string): boolean;
-    hasPendingQueuedWork?(sessionId: string): boolean;
-    hasQueuedItems?(sessionId: string): boolean;
-    isTurnSettling?(sessionId: string): boolean;
-    isTurnContinuationPending?(sessionId: string): boolean;
+    hasPendingQueuedWork(sessionId: string): boolean;
+    hasQueuedItems(sessionId: string): boolean;
+    isTurnSettling(sessionId: string): boolean;
+    isTurnContinuationPending(sessionId: string): boolean;
     canSettleTurnControls(): boolean;
     isHeldForDesktop(): boolean;
     profileRouteStartupSignal(): AbortSignal;
@@ -300,6 +300,7 @@ export const HOST_RUNTIME_SELECTION_QUEUE_MEMBERS = [
   'contextRecoveryRollover', 'sessionDbAgentKind', 'isTurnRunning', 'wakeSession', 'refreshQueuedRoute',
   'cancelUsageLimitWait', 'cancelDeferredQuietArchive', 'discardWorkingDirectoryRecovery', 'onSessionArchived', 'startPorts', 'recordRuntimeControlError', 'canSettleTurnControls', 'retryTurnSettlement', 'isHeldForDesktop',
   'profileRouteStartupSignal', 'accountSelectionReplay', 'scheduledQuotaOrigin',
+  'hasPendingQueuedWork', 'hasQueuedItems', 'isTurnSettling', 'isTurnContinuationPending',
 ] as const satisfies readonly (keyof HostRuntimeSelectionDeps['inputQueue'])[];
 type UnlistedQueueMembers = Exclude<keyof HostRuntimeSelectionDeps['inputQueue'], typeof HOST_RUNTIME_SELECTION_QUEUE_MEMBERS[number]>;
 const everyQueueMemberListed: [UnlistedQueueMembers] extends [never] ? true : never = true;
@@ -559,6 +560,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     log: deps.log,
   };
   const agentSwitchDeps: MakerSessionAgentSwitchHandlerDeps = explicitPorts<MakerSessionAgentSwitchHandlerDeps>({
+    createBatchGuard: undefined,
     enableFailedSwitchWithdrawal: false,
     resolveProviderGroupTarget: undefined,
     clearProviderGroupBinding: undefined,
@@ -1691,15 +1693,16 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
           ? batchPermissionGuard(params.sessionId, params.batchExpected, {
               owner: getActiveDataOwnerPushStamp,
               busy: id => isAppSessionBoundaryPending() || deps.inputQueue.isTurnRunning(id)
-                || deps.inputQueue.isTurnSettling?.(id) === true
-                || deps.inputQueue.isTurnContinuationPending?.(id) === true
-                || deps.inputQueue.hasPendingQueuedWork?.(id) === true
-                || deps.inputQueue.hasQueuedItems?.(id) === true
+                || deps.inputQueue.isTurnSettling(id)
+                || deps.inputQueue.isTurnContinuationPending(id)
+                || deps.inputQueue.hasPendingQueuedWork(id)
+                || deps.inputQueue.hasQueuedItems(id)
                 || maker().getSession(id)?.isTurnRunning() === true
                 || (maker().getSession(id)?.listBackgroundTasks().length ?? 0) > 0
                 || !!pendingSwitches.get(id),
             })
           : undefined;
+        if (batchGuard) await batchGuard.assertCurrent();
         return performSessionAgentSwitch(agentSwitchDeps, {
           ...params,
           assertSelectionCurrent,
