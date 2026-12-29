@@ -304,9 +304,9 @@ export class Workspace {
         return true;
       }
       const pending = { ...input, independent:true, attachments:[], retrySafe:this.deliverySupported };
-      this.pending = pending;
       await this.cache.write(this.key('outbox'),pending);
       this.guard(version);
+      this.pending = pending;
       await this.enqueuePending(task,version,row,pending);
       return true;
     })();
@@ -2004,12 +2004,14 @@ export class Workspace {
     if (this.state.editSubmitting || text === this.state.draft) return;
     if (this.editing) this.editing.metadata = updateEditRanges(this.editing.metadata, this.state.draft, text);
     this.show({ draft: text });
+    if (this.newDraft) this.newDraft.edited = (this.newDraft.edited || 0) + 1;
     if (this.newDraft || this.editing) return;
     this.dirtyDraft = { key: this.key('draft'), text };
     clearTimeout(this.draftTimer);
     this.draftTimer = setTimeout(() => this.flushDraft().catch(e => this.report(e)), 150);
   }
   async flushDraft() {
+    if (this.newDraft) await this.saveNewDraft();
     const draft = this.dirtyDraft;
     this.cancelDraftTimer();
     if (draft) {
@@ -2031,16 +2033,39 @@ export class Workspace {
   }
   snapshotNew() {
     if (!this.newDraft) return;
-    return { owner: this.session.id, text: this.state.draft, attachments: this.state.attachments.slice(), media: new Map(this.localMedia) };
+    return { owner: this.session.id, device: this.state.device, text: this.state.draft, attachments: this.state.attachments.slice(), media: new Map(this.localMedia) };
   }
   beginNew(snapshot) {
     if (this.state.task || !this.session) return;
     this.navigationEpoch++;
     this.resetTask();
-    this.newDraft = {};
-    const restored = snapshot && snapshot.owner === this.session.id ? snapshot : null;
+    const restored = snapshot && snapshot.owner === this.session.id && snapshot.device === this.state.device ? snapshot : null;
+    this.newDraft = { hydrated: !!restored };
     if (restored) this.localMedia = new Map(restored.media);
     this.show({ ...taskView, draft: restored?.text || '', attachments: restored?.attachments || [] });
+  }
+  async restoreNewDraft() {
+    const draft = this.newDraft;
+    if (!draft || draft.hydrated || !this.state.device || !this.session) return;
+    const key = this.key('new-draft', this.state.device, '');
+    const saved = await this.cache.read(key);
+    if (this.newDraft !== draft || this.session?.id !== key[0] || this.state.device !== key[1] || draft.hydrated) return;
+    draft.hydrated = true;
+    if (saved && !draft.edited && !this.state.draft && !this.state.attachments.length && !this.transfer) {
+      this.show({ draft: saved.text || '', attachments: saved.attachments || [] });
+    }
+  }
+  async saveNewDraft(discard = false) {
+    const draft = this.newDraft;
+    if (!draft || !this.state.device || !this.session || (!discard && !draft.edited)) return;
+    const key = this.key('new-draft', this.state.device, '');
+    do {
+      const { draft: text, attachments } = this.state;
+      const revision = draft.edited;
+      await this.cache.write(key, discard || (!text && !attachments.length) ? null : { text, attachments });
+      if (this.newDraft !== draft || this.session?.id !== key[0] || this.state.device !== key[1]) return;
+      if (discard || draft.edited === revision) { draft.edited = 0; return; }
+    } while (this.newDraft === draft);
   }
   cancelNew() {
     if (!this.newDraft) return;
@@ -2052,6 +2077,9 @@ export class Workspace {
     const wait = this.createWait;
     if (!wait) {
       if (this.creating) return false;
+      const draft = this.newDraft;
+      await this.saveNewDraft();
+      if (draft !== this.newDraft || this.creating) return false;
       this.cancelNew();
       return true;
     }
@@ -2059,6 +2087,9 @@ export class Workspace {
     wait.decision = new Promise(resolve => { wait.resolve = resolve; });
     try {
       if (!await confirmDiscard() || this.createWait !== wait) return false;
+      this.cancelTransfer();
+      await this.saveNewDraft(true);
+      if (this.createWait !== wait) return false;
       this.cancelNew();
       return true;
     } catch {
@@ -2074,6 +2105,8 @@ export class Workspace {
     const request = {};
     this.newDefaultsRequest = request;
     const current = () => this.newDraft === draft && this.newDefaultsRequest === request && this.version === version;
+    if (!draft.hydrated) await this.restoreNewDraft();
+    if (!current()) return;
     const defaults = await this.invoke('maker:get-new-maker-defaults', [engine || 'codex'], version);
     if (!current()) return;
     const agent = engine || defaults.selectedAgentKind || 'codex';
@@ -3193,6 +3226,8 @@ export class Workspace {
       await this.flushDraft();
       this.guard(opened);
     }
+    if (sameInput) await this.cache.write([key[0], key[1], '', 'new-draft'], null);
+    this.guard(opened);
     await this.cache.write(key, null);
     this.guard(opened);
     if (!sameInput) {
@@ -3337,19 +3372,26 @@ export class Workspace {
     const version = this.version;
     const task = this.state.task;
     if (this.pending) {
+      const previous = this.pending;
+      const files = this.state.attachments.map(f => f.id);
+      const same = previous.text === text && JSON.stringify((previous.attachments || []).map(f => f.id)) === JSON.stringify(files);
       const retry = await this.reconcile(version);
       this.guard(version);
-      if (!this.pending) return;
-      if (!retry || (!original && (this.pending.text !== text || JSON.stringify((this.pending.attachments || []).map(f => f.id)) !== JSON.stringify(this.state.attachments.map(f => f.id))))) throw new Error('上次发送结果待确认，请先核对原消息');
+      if (!this.pending) {
+        if (original || same || this.state.draft !== text || (!text.trim() && !this.state.attachments.length)) return;
+      } else if (previous !== this.pending || !retry || (!original && !same)) {
+        throw new Error('上次发送结果待确认，请先核对原消息');
+      }
     }
     const row = await this.sendSession(task, version);
     this.guard(version);
     const references = this.draftReferences(text);
     const pending = this.pending || { id: util.generateRandomUUID(true), text, restorePlan:this.legacyPlan?.previous, ...(references.length ? { metadata:{ agentReferences:references } } : {}), ...(this.state.companionQuote && this.state.taskCompanion ? { metadata: { replyQuote: this.state.companionQuote } } : {}), attachments: this.state.attachments.slice(), retrySafe: this.deliverySupported };
-    this.pending = pending;
     await this.flushDraft();
     this.guard(version);
     await this.cache.write(this.key('outbox'), pending);
+    this.guard(version);
+    this.pending = pending;
     if (this.version === version && pending.metadata?.replyQuote) this.show({ companionQuote: undefined });
     return this.enqueuePending(task, version, row, pending);
   }
@@ -3734,6 +3776,7 @@ export class Workspace {
   }
   async setAttachments(attachments, patch = {}) {
     const key = this.key('attachments');
+    if (this.newDraft) this.newDraft.edited = (this.newDraft.edited || 0) + 1;
     this.show({ ...patch, attachments });
     if (!this.newDraft && !this.editing) {
       await this.cache.write(key, attachments.length ? attachments : null);
@@ -4163,7 +4206,9 @@ export class Workspace {
     return this.leaveView();
   }
   async leaveView(current) {
+    const before = this.version;
     await this.flushDraft();
+    if (before !== this.version) return;
     if (current && !current()) return;
     const { task, device, linked } = this.state;
     const version = ++this.version;

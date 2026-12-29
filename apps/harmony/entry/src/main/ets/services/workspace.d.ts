@@ -86,7 +86,7 @@ export interface MediaInfo { annotation?:DraftAnnotation; annotated?:boolean; im
 export interface PendingUpload { id: string; previewUri?: string; title: string; failed: boolean; uploading: boolean }
 export interface Attachment extends MediaInfo { id: string }
 export interface FolderList { path: string; parent: string; rows: Row[] }
-export interface NewTaskDraft { owner: string; text: string; attachments: Attachment[]; media: Map<string, string> }
+export interface NewTaskDraft { owner: string; device: string; text: string; attachments: Attachment[]; media: Map<string, string> }
 export interface TaskFileEntry { type: string; relPath: string; name: string; meta?: string; line?: number; excerpt?: string }
 export interface TaskFileDisplay { view: string; sort: string }
 export interface TaskFiles { entries?: TaskFileEntry[]; text?: string; truncated?: boolean }

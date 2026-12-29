@@ -3351,6 +3351,98 @@ async function roomFixture(tag, request, ports) {
   app.companions = new Companions(app);
   return app;
 }
+test('new drafts survive returning, follow the selected host and ignore stale hydration', async () => {
+  const app = await roomFixture('draft-host');
+  app.show({ device: 'one', linked: true });
+  app.beginNew();
+  app.editDraft('first');
+  await app.setAttachments([{ id: 'file-one', name: 'one.txt' }]);
+  const first = app.snapshotNew();
+  assert.equal(await app.leaveNew(() => assert.fail()), true);
+  app.show({ device: 'two' });
+  app.beginNew(first);
+  await app.restoreNewDraft();
+  assert.equal(app.state.draft, '');
+  assert.deepEqual(app.state.attachments, []);
+  app.editDraft('second');
+  await app.leaveNew(() => assert.fail());
+  app.show({ device: 'one' });
+  app.beginNew();
+  await app.restoreNewDraft();
+  assert.equal(app.state.draft, 'first');
+  assert.equal(app.state.attachments[0].id, 'file-one');
+  app.beginNew();
+  const restoring = app.restoreNewDraft();
+  app.editDraft('newer');
+  await restoring;
+  assert.equal(app.state.draft, 'newer');
+  app.session = { id: 'other' };
+  app.beginNew(first);
+  await app.restoreNewDraft();
+  assert.equal(app.state.draft, '');
+  app.editDraft('unsaved');
+  app.cache.write = async () => { throw Error('write failed'); };
+  await assert.rejects(app.leaveNew(() => assert.fail()), /write failed/);
+  assert.equal(app.state.draft, 'unsaved');
+});
+
+test('a rejected retry restores an editable group draft with its mention ranges', async () => {
+  const app = await roomFixture('rejected-retry');
+  const roster = app.companions;
+  const room = roster.open = { group: true, host: '', id: 'g', key: 'g', messages: new Map() };
+  const tracked = [{ id: 'a', start: 0, end: 2 }];
+  room.draft = { text: '@A hello', tracked, files: [], quoteId: '' };
+  roster.groupProfile = () => ({ writable: true, members: [{ id: 'a' }] });
+  const ids = [];
+  roster.api = async (_, data) => {
+    ids.push(data.operationId);
+    if (ids.length === 1) throw Error('timeout');
+    throw Object.assign(Error('rejected'), { httpStatus: 422 });
+  };
+  const send = () => roster.actions.send(room, '@A hello', ['a'], [], '');
+  await assert.rejects(send(), /timeout/);
+  assert.ok(app.state.cloudPending.signature);
+  await assert.rejects(send(), /rejected/);
+  assert.equal(ids[0], ids[1]);
+  assert.equal(app.state.cloudPending.signature, undefined);
+  assert.equal(app.state.cloudPending.text, '@A hello');
+  assert.deepEqual(app.state.cloudPending.tracked, tracked);
+  assert.equal(room.draft, app.state.cloudPending);
+});
+
+test('outbox write and cleanup failures distinguish unsent drafts, accepted inputs and follow-ups', async () => {
+  for (const failure of ['save', 'clear']) {
+    const app = await roomFixture('outbox-' + failure);
+    app.show({ device: 'one', linked: true, task: 'task', draft: 'first', agent: 'codex' });
+    app.ready = true;
+    app.deliverySupported = failure === 'clear';
+    const sent = [];
+    let fault = true;
+    app.cache.write = async (key, value) => {
+      if (fault && key[3] === 'outbox' && Boolean(value) === (failure === 'save')) throw Error('local write failed');
+    };
+    app.invoke = async (channel, args) => {
+      if (channel === 'local-db:sessions:get') return { id: 'task', workingDir: '/sample', agentKind: 'codex' };
+      if (channel === 'maker:input:get-projection') return { pendingQueue: [], deliveryReceipts: sent.map(item => ({ clientId: item.clientId, state: 'accepted' })) };
+      if (channel === 'maker:input:enqueue') { sent.push(args[1]); return {}; }
+      assert.fail(channel);
+    };
+    await assert.rejects(app.send('first'), /local write failed/);
+    fault = false;
+    if (failure === 'save') {
+      assert.equal(sent.length, 0);
+      assert.ok(!app.pending);
+      await app.send('first');
+    } else {
+      app.editDraft('next');
+      await app.send('next');
+    }
+    assert.deepEqual(sent.map(s => s.text), failure === 'save' ? ['first'] : ['first', 'next']);
+    assert.equal(app.state.draft, '');
+    assert.ok(!app.pending);
+  }
+});
+
 const roomUuid = n => 'aa000000-0000-4000-8000-' + String(n).padStart(12, '0');
 function roomMessage(n, authorId, minutes, content) {
   return { id: roomUuid(n), seq: String(n), createdAt: new Date(Date.UTC(2026, 0, 1, 0, minutes)).toISOString(),

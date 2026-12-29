@@ -590,7 +590,7 @@ struct Index {
     if (this.view.editingMessage) { this.workspace.cancelMessageEdit(); return true; }
     if (this.sharePicker()) { this.workspace.dismissShare(); return true; }
     if (this.creating) {
-      this.leaveNewTask();
+      this.leaveNewTask().catch((error: Error) => { this.notice = error.message; });
       return true;
     }
     if (this.view.shareLabel) { this.pickingShareTarget = true; return true; }
