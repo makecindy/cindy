@@ -6,7 +6,7 @@ import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Headers } from 'undici';
-import { clearManagedRequestDeltas, createAnthropicCompatProxy } from './index.js';
+import { clearManagedRequestDeltaGateway, clearManagedRequestDeltas, createAnthropicCompatProxy, discardManagedRequestDeltaBases } from './index.js';
 import { closeTestConnections, fetchOverTestConnections as fetch, listenOnAvailableLoopbackPort } from './test-loopback-server.js';
 import { requestDeltas } from './delta-request.js';
 import type { ProxyOptions } from './types.js';
@@ -49,7 +49,7 @@ interface Result {
   omitVersion?: boolean;
   drop?: 'socket' | 'headers' | 'stream';
   text?: string;
-  beforeReply?: () => void;
+  beforeReply?: () => void | Promise<void>;
 }
 
 async function setup(plan: Result[] = [], options: (upstream: string) => Partial<ProxyOptions> = () => ({})) {
@@ -60,12 +60,12 @@ async function setup(plan: Result[] = [], options: (upstream: string) => Partial
   const violations: string[] = [];
   let gatewayCredential = 'fixture-key';
   let identity: string | null = 'thread';
-  const reply = (call: Call, res: ServerResponse) => {
+  const reply = async (call: Call, res: ServerResponse) => {
     const { headers, wire } = call;
     const session = headers['x-delta-session'] as string;
     const delta = headers['x-delta-base'];
     const rule = plan.shift() ?? {};
-    rule.beforeReply?.();
+    if (rule.beforeReply) await rule.beforeReply();
     let current = wire;
     if (Number(headers['content-length']) !== wire.length) throw new Error('wrong content-length');
     if (headers['x-delta-accept'] === '1' && !/^[A-Za-z0-9_-]{22}$/.test(session)) throw new Error('invalid session');
@@ -124,11 +124,11 @@ async function setup(plan: Result[] = [], options: (upstream: string) => Partial
   const server = createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on('data', chunk => chunks.push(chunk));
-    req.on('end', () => {
+    req.on('end', async () => {
       try {
         const call = { wire: Buffer.concat(chunks), headers: req.headers, path: req.url ?? '/' };
         calls.push(call);
-        reply(call, res);
+        await reply(call, res);
       } catch (error) {
         violations.push(String(error));
         res.writeHead(500);
@@ -150,6 +150,7 @@ async function setup(plan: Result[] = [], options: (upstream: string) => Partial
     upstream,
     transformRequest: [],
     resolveWebSocketUpstream: () => upstream,
+    isRequestDeltaEnabled: () => true,
     resolveDeltaContext: () => identity ? { endpoint: upstream, gateway: upstream, identity, credential: gatewayCredential } : null,
     ...options(upstream),
   });
@@ -173,6 +174,68 @@ function deltaHeaders(headers: IncomingHttpHeaders | Headers): string[] {
 }
 
 describe('managed delta HTTP forwarding', () => {
+  it('sends full requests without protocol headers if the rollout callback is absent', async () => {
+    const { post, calls } = await setup([], () => ({ isRequestDeltaEnabled: undefined }));
+    for (const marker of ['initial', 'followup']) await (await post(body(marker))).text();
+    expect(calls).toHaveLength(2);
+    expect(calls.map(call => deltaHeaders(call.headers))).toEqual([[], []]);
+    expect(calls.map(call => call.wire.toString())).toEqual([body('initial'), body('followup')]);
+  });
+
+
+  it.each(['applied', 'miss', 'busy'] as const)('keeps business dispatch correct when rolling off an in-flight %s', async result => {
+    let enabled = false;
+    const disable = () => { enabled = false; discardManagedRequestDeltaBases(); };
+    const { post, calls, executed } = await setup([
+      {}, {}, { beforeReply: disable, ...(result === 'applied' ? {} : { rejectDelta: result }) },
+    ], () => ({ isRequestDeltaEnabled: () => enabled }));
+    await (await post(body('disabled'))).text();
+    expect(deltaHeaders(calls[0].headers)).toEqual([]);
+    expect(calls[0].wire.toString()).toBe(body('disabled'));
+    enabled = true;
+    await (await post(body('seed'))).text();
+    expect(calls[1].headers['x-delta-accept']).toBe('1');
+    const during = await post(body('during'));
+    expect(during.status).toBe(200);
+    await during.text();
+    expect(calls[2].headers['x-delta-base']).toBeDefined();
+    if (result !== 'applied') {
+      expect(deltaHeaders(calls[3].headers)).toEqual([]);
+      expect(calls[3].wire.toString()).toBe(body('during'));
+    }
+    expect(executed).toEqual(['disabled', 'seed', 'during'].map(marker => body(marker)));
+    await (await post(body('after'))).text();
+    expect(deltaHeaders(calls.at(-1)!.headers)).toEqual([]);
+    enabled = true;
+    await (await post(body('after reactivation'))).text();
+    expect(calls.at(-1)!.headers['x-delta-accept']).toBe('1');
+    expect(calls.at(-1)!.headers['x-delta-session']).not.toBe(calls[1].headers['x-delta-session']);
+    expect(calls.at(-1)!.headers['x-delta-base']).toBeUndefined();
+  });
+
+  it('sends a full body once if rollout closes during delta preparation', async () => {
+    let enabled = true;
+    const { post, calls, executed } = await setup([], () => ({ isRequestDeltaEnabled: () => enabled }));
+    await (await post(body('seed'))).text();
+    const prepare = requestDeltas.prepare.bind(requestDeltas);
+    const spy = vi.spyOn(requestDeltas, 'prepare').mockImplementation(async (...args) => {
+      const result = await prepare(...args);
+      enabled = false;
+      discardManagedRequestDeltaBases();
+      return result;
+    });
+    try {
+      const response = await post(body('during preparation'));
+      expect(response.status).toBe(200);
+      await response.text();
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(executed).toEqual([body('seed'), body('during preparation')]);
+      expect(deltaHeaders(calls[1].headers)).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('negotiates and retries the real beta Messages path without mixing baselines', async () => {
     const { post, calls, executed } = await setup([{}, {}, { rejectDelta: 'miss' }]);
     const beta = '/v1/messages?beta=true';
@@ -193,6 +256,7 @@ describe('managed delta HTTP forwarding', () => {
       let gateway: string | undefined;
       const { post, calls } = await setup([], upstream => ({
         routingTransform: () => ({ dispatchGenerationValid: () => allowed }),
+        isRequestDeltaEnabled: () => true,
         resolveDeltaContext: () => ({ gateway: gateway ?? upstream, endpoint: upstream, credential, identity }),
       }));
       await post(body('seed'));
@@ -307,6 +371,64 @@ describe('managed delta HTTP forwarding', () => {
       expect(calls[3].headers['x-delta-accept']).toBe(cooling ? undefined : '1');
     },
   );
+
+  it.each(['busy', 'unavailable', 'disabled'])('cools the group after %s even if its session was evicted', async result => {
+    let upstream: string;
+    const { post, calls, executed } = await setup([{}, {
+      rejectDelta: result,
+      beforeReply: async () => {
+        const group = requestDeltas.retainGateway(upstream, 'fixture-key');
+        try {
+          const replacement = Buffer.from('{}');
+          const version = `1.${Math.floor(Date.now() / 1000) + 600}.${randomBytes(16).toString('base64url')}.${randomBytes(32).toString('base64url')}`;
+          for (let index = 0; index < 64; index++) {
+            const session = (await requestDeltas.prepare({
+              upstream, identity: 'competing-' + index, path: '/v1/responses', model: 'fixture-model', body: replacement,
+            }, group))!;
+            expect(requestDeltas.markSent(session)).toBe(true);
+            requestDeltas.settle(session, replacement, 200, version);
+          }
+        } finally { requestDeltas.releaseGateway(group); }
+      },
+    }], endpoint => { upstream = endpoint; return {}; });
+    for (const marker of ['seed', 'turn', 'next']) {
+      const response = await post(body(marker));
+      expect(response.status).toBe(200);
+      await response.text();
+    }
+    expect(calls).toHaveLength(4);
+    expect(calls[1].headers['x-delta-base']).toBeDefined();
+    expect(deltaHeaders(calls[2].headers)).toEqual([]);
+    expect(executed).toEqual(['seed', 'turn', 'next'].map(marker => body(marker)));
+    expect(deltaHeaders(calls[3].headers)).toEqual([]);
+  });
+
+  it('does not cool a replacement group when an old request receives busy', async () => {
+    let upstream: string;
+    let replacement: ReturnType<typeof requestDeltas.retainGateway> | undefined;
+    const { post, calls, executed } = await setup([{}, {
+      rejectDelta: 'busy',
+      beforeReply: () => {
+        clearManagedRequestDeltaGateway(upstream, 'fixture-key');
+        replacement = requestDeltas.retainGateway(upstream, 'fixture-key');
+      },
+    }], endpoint => { upstream = endpoint; return {}; });
+    try {
+      await (await post(body('seed'))).text();
+      const stale = await post(body('old'));
+      expect(stale.status).toBe(503);
+      await stale.text();
+      const next = await post(body('new'));
+      expect(next.status).toBe(200);
+      await next.text();
+      expect(calls).toHaveLength(3);
+      expect(calls[1].headers['x-delta-base']).toBeDefined();
+      expect(deltaHeaders(calls[2].headers)).toEqual(['x-delta-accept', 'x-delta-session']);
+      expect(executed).toEqual(['seed', 'new'].map(marker => body(marker)));
+    } finally {
+      if (replacement) requestDeltas.releaseGateway(replacement);
+    }
+  });
 
   it('reports invalid outbound headers on the one permitted miss fallback', async () => {
     let outgoing: Record<string, string> | undefined;
@@ -475,6 +597,7 @@ describe('managed delta HTTP forwarding', () => {
           if (change === 'Pi registration') registration = 'replacement';
         },
       }], upstream => ({
+        isRequestDeltaEnabled: () => true,
         resolveDeltaContext: () => ({ gateway: gateway ?? upstream, endpoint: gateway ?? upstream, credential: key, identity: registration }),
         oversizedRequestRecovery: () => async () => recovered(),
         requestSizeRetry: async () => recovered(),
@@ -529,6 +652,120 @@ describe('managed delta HTTP forwarding', () => {
     await post(body('turn'));
     expect(calls.map(call => !!call.headers['x-delta-base'])).toEqual([false, false]);
   });
+
+  it.each(['rotation', 'revocation', 'provider change'])('fences enterprise recovery after %s without affecting the platform gateway session', async change => {
+    const platform = 'fixture-key';
+    const enterprise = 'enterprise-fixture-key';
+    let enterpriseKey: string | null = enterprise;
+    let enterpriseRoute = 1;
+    const businessRecovery = change === 'revocation';
+    let upstream: string;
+    const { post, executed, calls } = await setup([{}, {}, {}, {
+      ...(businessRecovery ? { status: 422, result: 'applied' } : { rejectDelta: 'miss' }),
+      beforeReply: () => {
+        clearManagedRequestDeltaGateway(upstream, enterprise);
+        enterpriseRoute++;
+        if (change === 'rotation') enterpriseKey = 'replacement-enterprise-fixture-key';
+        if (change === 'revocation') enterpriseKey = null;
+      },
+    }], base => {
+      upstream = base;
+      return {
+        recoveryRules: [{ id: 'fixture', statusCodes: [422], enabled: () => true, matches: () => true,
+          strip: () => Buffer.from(body('recovered enterprise')) }],
+        resolveDeltaContext: ({ request }) => {
+          const isEnterprise = request.headers['x-fixture-provider'] === 'enterprise';
+          const credential = isEnterprise ? enterpriseKey : platform;
+          return credential ? { gateway: base, endpoint: base, credential, identity: isEnterprise ? String(enterpriseRoute) : 'platform' } : null;
+        },
+      };
+    });
+    const platformTurn = (stage: string) => post(body(stage));
+    const enterpriseTurn = (stage: string) => post(body(stage), {
+      authorization: `Bearer ${enterpriseKey ?? enterprise}`, 'x-fixture-provider': 'enterprise',
+    });
+    await (await platformTurn('platform seed')).text();
+    await (await enterpriseTurn('enterprise seed')).text();
+    await (await platformTurn('platform continuation')).text();
+    expect((await enterpriseTurn('enterprise continuation')).status).toBe(503);
+    expect(calls).toHaveLength(4);
+    expect(calls.map(call => Boolean(call.headers['x-delta-base']))).toEqual([false, false, true, true]);
+    await (await platformTurn('platform after change')).text();
+    expect(calls[4].headers['x-delta-base']).toBeDefined();
+    expect(executed).toEqual(['platform seed', 'enterprise seed', 'platform continuation',
+      ...(businessRecovery ? ['enterprise continuation'] : []), 'platform after change'].map(marker => body(marker)));
+    if (enterpriseKey) {
+      await (await enterpriseTurn('enterprise rebound')).text();
+      expect(calls[5].headers['x-delta-accept']).toBe('1');
+      expect(calls[5].headers['x-delta-base']).toBeUndefined();
+    }
+  });
+
+  it.each(['revision', 'revocation'].flatMap(change => ['comparison', 'miss recovery'].map(phase => [change, phase] as const)))(
+    'keeps a sibling with the same key active during %s and %s', async (change, phase) => {
+      const enterprise = 'fixture-shared-organization-key';
+      const primary = 'byok-first';
+      const sibling = 'byok-second';
+      let revision = 1;
+      let revoked = false;
+      let endpoint: string;
+      const updateFirst = () => {
+        clearManagedRequestDeltaGateway(endpoint, enterprise, primary);
+        if (change === 'revision') revision++;
+        else revoked = true;
+      };
+      const { post, calls, executed } = await setup([{}, {}, {}, ...(phase === 'miss recovery' ? [
+        { rejectDelta: 'miss', beforeReply: updateFirst },
+      ] : [])], base => {
+        endpoint = base;
+        return { resolveDeltaContext: ({ request }) => {
+          const providerId = request.headers['x-fixture-provider'];
+          if (providerId === primary && revoked) return null;
+          const credential = providerId ? enterprise : 'fixture-key';
+          return { gateway: base, endpoint: base, credential, providerId,
+            identity: providerId === primary ? 'primary-' + revision : providerId ?? 'platform' };
+        } };
+      });
+      const turn = (marker: string, providerId?: string) => post(body(marker), providerId
+        ? { authorization: `Bearer ${enterprise}`, 'x-fixture-provider': providerId } : {});
+      await Promise.all([turn('platform seed'), turn('first seed', primary), turn('second seed', sibling)]
+        .map(async pending => { const res = await pending; expect(res.status).toBe(200); await res.text(); }));
+
+      const prepare = requestDeltas.prepare.bind(requestDeltas);
+      const delay = vi.spyOn(requestDeltas, 'prepare').mockImplementation(async (...args) => {
+        const result = await prepare(...args);
+        if (phase === 'comparison' && args[0].identity === sibling) {
+          expect(result?.sentDelta).toBe(true);
+          updateFirst();
+        }
+        return result;
+      });
+      try {
+        const response = await turn('sibling continuation', sibling);
+        expect(response.status).toBe(200);
+        await response.text();
+      } finally {
+        delay.mockRestore();
+      }
+      const continuation = calls.slice(3);
+      expect(continuation.map(call => Boolean(call.headers['x-delta-base']))).toEqual(
+        phase === 'comparison' ? [true] : [true, false]);
+      expect(executed.filter(value => value === body('sibling continuation'))).toHaveLength(1);
+      await (await turn('platform continuation')).text();
+      expect(calls.at(-1)?.headers['x-delta-base']).toBeDefined();
+
+      if (revoked) {
+        await (await turn('first revoked', primary)).text();
+        expect(deltaHeaders(calls.at(-1)!.headers)).toEqual([]);
+        revoked = false;
+      }
+      await (await turn('first after change', primary)).text();
+      expect(calls.at(-1)?.headers['x-delta-accept']).toBe('1');
+      expect(calls.at(-1)?.headers['x-delta-base']).toBeUndefined();
+      expect((await turn('sibling again', sibling)).status).toBe(200);
+      expect(calls.at(-1)?.headers['x-delta-base']).toBeDefined();
+    },
+  );
 
   it('preserves model and credential boundaries when history is trimmed', async () => {
     const { post, calls, rotate } = await setup();

@@ -12,7 +12,10 @@ import { claudeUpstreamEndpoint } from './runtime-configs.js';
 import { readSilentEncryptedRetrySettings } from './silent-encrypted-retry-store.js';
 import { createAnthropicCompatProxyHost } from './anthropicCompatProxyHostCore.js';
 
+import { desktopRequestDeltaStatus } from '../model-access/requestDeltaStatus.desktop.js';
+
 const desktopProxy = createAnthropicCompatProxyHost({
+  isRequestDeltaEnabled: () => desktopRequestDeltaStatus.isEnabled(),
   createAttachmentRecovery: (...args) => createAttachmentRecovery(...args),
   createRequestSizeController: (...args) => createRequestSizeController(...args),
   outboundFetch: (...args) => outboundFetch(...args),

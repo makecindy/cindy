@@ -10,6 +10,8 @@ import type { PiNativeApi, PiNativeModelSpec, PiNativeProviderSpec, PiNativeProv
 
 import { buildPiNativeProvidersFromConfigs, officialPiModels, PI_NATIVE_APIS, piSubscriptionHeaders, PI_PROVIDER_HEADER, catalogThinkingLevelMap, catalogCostForPiNative, type PiBundledModelCatalog, type PiBundledModelInfo } from './pi-native-catalog.js';
 import { sessionModelInterface } from './session-model-interface.js';
+import { matchManagedByokDeltaEndpoint, readManagedByokDeltaCredential } from './byokRequestDeltaCore.js';
+import { guestProviderRouteForSession } from './guest-provider-route-store.js';
 import { mergeByokNativeConfigs } from '../model-access/byokProvider.js';
 import { isXaiSubscriptionProviderId } from './subscription-account-kind.js';
 import { MANAGED_OLLAMA_PROVIDER_ID } from '../../shared/localModelRuntime.js';
@@ -964,10 +966,41 @@ function isLoopbackUrl(baseUrl: string): boolean {
   }
 }
 
+function routePiByokThroughProxy(result: PiNativeProvidersResult, proxyEndpoint: string): PiNativeProvidersResult {
+  if (!isLoopbackUrl(proxyEndpoint)) return result;
+  const base = proxyEndpoint.replace(/\/+$/, '');
+  const localBase = (api?: PiNativeApi) => {
+    if (api === 'anthropic-messages') return base;
+    if (api === 'openai-responses' || api === 'openai-completions') return `${base}/v1`;
+  };
+  const env = { ...result.env };
+  const providers = result.providers.map(provider => {
+    const id = provider.sourceProviderId ?? provider.id;
+    const managed = readManagedByokDeltaCredential(id, 'pi');
+    const keyVar = provider.apiKeyEnvVar;
+    if (!managed || !keyVar || env[keyVar] !== managed.credential) return provider;
+    const auth = { authorization: `Bearer ${managed.credential}` };
+    const providerBase = localBase(provider.api);
+    if (!providerBase || !matchManagedByokDeltaEndpoint(provider.baseUrl, auth, managed)) return provider;
+    if (provider.models.some(model =>
+      !localBase(model.api ?? provider.api) || !matchManagedByokDeltaEndpoint(model.baseUrl ?? provider.baseUrl, auth, managed))) return provider;
+    env[keyVar] = PI_PROVIDER_AUTH_PLACEHOLDER_KEY;
+    return {
+      ...provider, baseUrl: providerBase, headers: { ...provider.headers, ...piSubscriptionHeaders(id) },
+      models: provider.models.map(model => ({
+        ...model, baseUrl: localBase(model.api ?? provider.api),
+        cacheIdentityBaseUrl: model.cacheIdentityBaseUrl ?? model.baseUrl ?? provider.baseUrl,
+      })),
+    };
+  });
+  return { providers, env };
+}
+
 export interface PiNativeProviderPorts {
   getCatalog(): Catalog;
   getClaudeEndpoint(): string;
   isAnthropicCompatProxyHandleReady(): boolean;
+  isRequestDeltaEnabled(): boolean;
   ensureAnthropicCompatProxyReady?(): Promise<void>;
   resolvePiBinaryPath(): string | null;
   isOpenAiSubscriptionProviderId(providerId?: string | null): boolean;
@@ -1091,6 +1124,16 @@ async function resolvePiNativeProviders(ctx: {
     });
     throw new PiNativeProviderProxyNotReadyError();
   }
+  const useByokProxy = () => !ctx.remoteHostId && !!ctx.sessionId
+    && !guestProviderRouteForSession(ctx.sessionId) && ports.isRequestDeltaEnabled();
+  if (!compatProxyReady && ctx.purpose !== 'preview' && useByokProxy()
+    && getCatalog().providers.some(provider => (ctx.providerId ? provider.id === ctx.providerId
+      : ctx.providerId === undefined && provider.models.pi?.some(model => model.id === ctx.model))
+      && readManagedByokDeltaCredential(provider.id, 'pi'))) {
+    try { await ports.ensureAnthropicCompatProxyReady?.(); }
+    catch { log.warn('resolvePiNativeProviders: BYOK compat proxy could not start'); }
+    compatProxyReady = isAnthropicCompatProxyHandleReady();
+  }
   const piBinaryPath = ctx.runtimeBinaryPath ?? resolvePiBinaryPath();
   const bundledModels = !ctx.remoteHostId && piBinaryPath
     ? await readBundledModels(piBinaryPath, { cachedOnly: ctx.purpose === 'preview' })
@@ -1144,15 +1187,18 @@ async function resolvePiNativeProviders(ctx: {
       }) },
     }),
   } : sessionCatalog;
-  const buildCustom = () => buildPiNativeProvidersFromConfigs(
-    mergeByokNativeConfigs(configs, sessionCatalog.providers),
-    readCustomProviderKey,
-    (id, reason) => log.warn('resolvePiNativeProviders: skipped custom provider', { id, reason }),
-    bundledModels ?? undefined,
-    pinnedCatalog,
-    !isRemote && compatProxyReady ? getClaudeEndpoint() : undefined,
-    getLocalCatalogOverridesSnapshot().patches,
-  );
+  const buildCustom = () => {
+    const result = buildPiNativeProvidersFromConfigs(
+      mergeByokNativeConfigs(configs, sessionCatalog.providers),
+      readCustomProviderKey,
+      (id, reason) => log.warn('resolvePiNativeProviders: skipped custom provider', { id, reason }),
+      bundledModels ?? undefined,
+      pinnedCatalog,
+      !isRemote && compatProxyReady ? getClaudeEndpoint() : undefined,
+      getLocalCatalogOverridesSnapshot().patches,
+    );
+    return compatProxyReady && useByokProxy() ? routePiByokThroughProxy(result, getClaudeEndpoint()) : result;
+  };
   let custom = buildCustom();
   const hasSelectedNativeProvider = (providers: PiNativeProviderSpec[]) => providers.some(provider => {
     if (ctx.providerId === null) return false;

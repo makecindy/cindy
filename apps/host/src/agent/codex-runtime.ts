@@ -211,6 +211,7 @@ export function createHostCodexRuntime(options: {
   void systemLogin.reconcile().catch(() => undefined);
   const inbound = createCodexProxyInbound(current);
   const proxy = createCodexProxyHost({
+    isRequestDeltaEnabled: () => options.modelAccess.gateway.requestDeltaEnabled,
     authorizeInbound: ctx => inbound.authorizeInbound(ctx),
     bearerKeyFromHeaders, reportCindyGatewayKeyRejected: options.modelAccess.reportRejectedKey,
     ...createAttachmentRecoveryService({ getUserDataDir, media: { ...hostBlobStore, ...hostMediaIngest, ...hostMediaJournal } }), ...requestPolicy,

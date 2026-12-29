@@ -1,3 +1,4 @@
+import { requestDeltas } from '../../../../../../packages/anthropic-compat-proxy/src/delta-request.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ByokProvidersResponse, ByokProvider } from '@cindy/model-providers';
 const state = vi.hoisted(() => ({
@@ -80,6 +81,73 @@ beforeEach(() => {
   state.gate.mockImplementation(() => Object.assign(vi.fn(), { commit: vi.fn() }));
 });
 describe('BYOK Main runtime', () => {
+  it.each(['key rotation', 'connection revision', 'provider disabled', 'member revoked'])('clears only the affected request delta gateway after %s', async change => {
+    const runtime = createByokRuntime();
+    runtime.setOwner({ scope: 'a:cn:1', organizationId: 'org-a' });
+    const clear = vi.spyOn(requestDeltas, 'clearGateway');
+    const endpoint = credentials.credentials[0]!.endpoint;
+    const key = credentials.credentials[0]!.apiKey;
+    try {
+      state.fetch.mockResolvedValueOnce(directory).mockResolvedValueOnce(credentials);
+      await runtime.sync();
+      const enterprise = requestDeltas.retainGateway(endpoint, key, provider.id);
+      const sibling = requestDeltas.retainGateway(endpoint, key, 'byok-b');
+      const platform = requestDeltas.retainGateway(endpoint, key);
+      const connectionRevision = change === 'connection revision' ? 2 : 1;
+      const updated = { ...credentials.credentials[0]!, connectionRevision, apiKey: change === 'key rotation' ? 'replacement-fake-key' : key };
+      state.fetch.mockResolvedValueOnce({ ...directory, revision: '2', providers: change === 'provider disabled' ? [] : [{ ...provider, connectionRevision }] });
+      if (change !== 'provider disabled') {
+        state.fetch.mockResolvedValueOnce({ ...credentials, credentials: change === 'member revoked'
+          ? [{ providerId: provider.id, connectionRevision, status: 'error', code: 'REVOKED' }]
+          : [updated],
+        });
+      }
+      await runtime.sync();
+      expect(clear).toHaveBeenCalledWith(endpoint.replace(/\/v1$/, ''), key, provider.id);
+      expect(requestDeltas.isCurrentGateway(enterprise)).toBe(false);
+      expect(requestDeltas.isCurrentGateway(sibling)).toBe(true);
+      expect(requestDeltas.isCurrentGateway(platform)).toBe(true);
+    } finally {
+      clear.mockRestore();
+      runtime.setOwner(null);
+      requestDeltas.clear();
+    }
+  });
+
+  it('ignores cached credentials for rollout readiness and clears live authority after revocation', async () => {
+    const readiness = vi.fn();
+    const cachedCatalog = directory as ByokProvidersResponse;
+    const cached = { provider: cachedCatalog.providers[0]!, credential: { ...credentials.credentials[0]!, status: 'ready' as const } };
+    const runtime = createByokRuntime(undefined, {
+      load: () => ({ catalog: cachedCatalog, connections: [cached] }),
+      save: vi.fn(),
+      clearGuideCopy: vi.fn(),
+    }, undefined, undefined, undefined, undefined, readiness);
+    runtime.setOwner({ scope: 'a:cn:1', organizationId: 'org-a' });
+    try {
+      expect(state.reader?.(provider.id, 'pi')).toBe(cached.credential.apiKey);
+      let confirm!: (value: typeof credentials) => void;
+      state.fetch.mockResolvedValueOnce(directory).mockReturnValueOnce(new Promise(resolve => { confirm = resolve; }));
+      const syncing = runtime.sync();
+      await vi.waitFor(() => expect(state.fetch).toHaveBeenCalledTimes(2));
+      expect(runtime.hasReadyCredentials()).toBe(false);
+      expect(readiness).not.toHaveBeenCalled();
+      confirm(credentials);
+      await syncing;
+      expect(runtime.hasReadyCredentials()).toBe(true);
+      expect(readiness).toHaveBeenCalledTimes(1);
+      state.fetch.mockResolvedValueOnce(directory).mockResolvedValueOnce(credentials);
+      await runtime.sync();
+      expect(readiness).toHaveBeenCalledTimes(1);
+      state.fetch.mockResolvedValueOnce(directory).mockResolvedValueOnce({ ...credentials, credentials: [
+        { providerId: provider.id, connectionRevision: 1, status: 'error', code: 'REVOKED' },
+      ] });
+      await runtime.sync();
+      expect(runtime.hasReadyCredentials()).toBe(false);
+      expect(readiness).toHaveBeenCalledTimes(2);
+    } finally { runtime.setOwner(null); }
+  });
+
   it('exposes ready organization authority only with a matching installed credential', async () => {
     const runtime = createByokRuntime();
     runtime.setOwner({ scope: 'a:cn:1', organizationId: 'org-a' });

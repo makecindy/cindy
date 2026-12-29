@@ -120,7 +120,7 @@ import {
 
 type HostProviderConfig = ReturnType<typeof createHostProviderConfig>;
 
-export interface HostGateway { readonly endpoint?: string; readonly credential?: string | null }
+export interface HostGateway { readonly endpoint?: string; readonly credential?: string | null; readonly requestDeltaEnabled?: boolean }
 
 export interface HostProviderRoute { anthropicBaseUrl: string; apiKey?: string | null }
 export type HostProviderRouteResolver = (providerId: string, agent: AgentKind) => Promise<HostProviderRoute | null>;
@@ -917,6 +917,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     getCatalog: () => modelContext.getRoutingCatalog(),
     userDataDir: options.userDataDir, piBinaryPath: options.piBinaryPath ?? null, endpoint: engineEndpoint,
     claudeProxy, providerConfig: config,
+    isRequestDeltaEnabled: () => options.gateway?.requestDeltaEnabled === true,
     ensureSharedGlobalSkills: () => options.sharedGlobalSkills?.ensureSharedGlobalSkills() ?? Promise.resolve(),
   });
   const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);

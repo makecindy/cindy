@@ -1,3 +1,4 @@
+import { resolveByokRequestDelta } from './byokRequestDeltaCore.js';
 import { randomUUID } from 'node:crypto';
 import { createInlineImagePreprocessor } from './inlineImagePreprocessor.js';
 import { bindHttpModelRequest, observeClaudeModelResponse } from './model-request-usage.js';
@@ -136,6 +137,7 @@ import { createXdToolResultImageNoticeTransform } from './xd-tool-result-image-n
 import { createPiResponsesVerbosityTransform } from './pi-responses-verbosity.js';
 
 export interface AnthropicCompatProxyHostPorts {
+  isRequestDeltaEnabled(): boolean;
   createAttachmentRecovery: typeof import('./oversized-attachment-recovery.js').createAttachmentRecovery;
   createRequestSizeController: typeof import('./oversized-attachment-recovery.js').createRequestSizeController;
   outboundFetch: typeof import('./outbound-fetch.desktop.js').outboundFetch;
@@ -1174,33 +1176,44 @@ async function startAnthropicCompatProxy(generation: number): Promise<void> {
     };
     const handle = await createAnthropicCompatProxy({
       upstream: () => claudeUpstreamEndpoint(),
-      resolveDeltaContext: ({ request, route }) => {
-        if (route?.upstreamOverride || ownerBoundDispatchUnsafe(request)) return null;
-        const credential = _readGatewayKey();
-        const gateway = claudeUpstreamEndpoint();
-        if (!credential || !gateway) return null;
+      isRequestDeltaEnabled: () => ports.isRequestDeltaEnabled(),
+      resolveDeltaContext: outbound => {
+        const { request, route } = outbound;
+        if (ownerBoundDispatchUnsafe(request) || headerValue(request.headers, GUEST_ROUTE_HEADER)) return null;
+        const defaultContext = (identity: string[]) => {
+          if (route?.upstreamOverride) return null;
+          const credential = _readGatewayKey();
+          const gateway = claudeUpstreamEndpoint();
+          return credential && gateway ? { gateway, endpoint: gateway, credential, identity: JSON.stringify(identity) } : null;
+        };
         const piSession = headerValue(request.headers, 'x-cindy-pi-session-id');
         if (piSession) {
           const token = headerValue(request.headers, 'x-cindy-pi-session-token');
           const registration = getPiProxySessionSignal(piSession, token);
-          if (!registration || registration.aborted || guestProviderRouteForSession(piSession)
-            || readPoolExecutionRoute(piSession)) return null;
+          if (!registration || registration.aborted || guestProviderRouteForSession(piSession)) return null;
           const provider = getPiProxySessionProvider(piSession, token);
           const selected = isPiProxySubagentRoute(piSession, token) ? provider : getSessionProvider(piSession);
-          if ((provider && provider !== 'xd') || (selected && selected !== 'xd')) return null;
+          const pool = readPoolExecutionRoute(piSession);
+          if (provider && provider !== 'xd' && selected && provider !== selected
+            && (!pool || poolAuthorizationProvider(piSession, provider) !== selected)) return null;
           let registrationId = piDeltaRegistrations.get(registration);
           if (registrationId === undefined) {
             registrationId = randomUUID();
             piDeltaRegistrations.set(registration, registrationId);
           }
-          return { gateway, endpoint: gateway, credential, identity: JSON.stringify(['pi', piSession, registrationId]) };
+          const identity = ['pi', piSession, registrationId];
+          if (provider && provider !== 'xd') return resolveByokRequestDelta(outbound, provider, 'pi', identity);
+          return pool || (selected && selected !== 'xd') ? null : defaultContext(identity);
         }
         const sdkSession = headerValue(request.headers, 'x-claude-code-session-id');
         const session = sdkSession && observeCcSessionId(sdkSession);
-        if (!session || guestProviderRouteForSession(session) || readPoolExecutionRoute(session)) return null;
+        if (!session || guestProviderRouteForSession(session)) return null;
+        const identity = ['claude', session, sdkSession];
         const provider = getSessionProvider(session);
-        if (provider && provider !== 'xd') return null;
-        return { gateway, endpoint: gateway, credential, identity: JSON.stringify(['claude', session, sdkSession]) };
+        const pool = readPoolExecutionRoute(session);
+        if (pool && pool.connectionId !== provider) return null;
+        if (provider && provider !== 'xd') return resolveByokRequestDelta(outbound, provider, 'claude-code', identity);
+        return pool ? null : defaultContext(identity);
       },
       ...(ports.authorizeInbound ? { authorizeInbound: ports.authorizeInbound } : {}),
       resolveWebSocketUpstream: resolvePiWebSocketUpstream,

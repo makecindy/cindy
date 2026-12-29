@@ -282,6 +282,7 @@ test('native Ollama operations share the managed runtime and isolate document pr
     userDataDir: f.profileDir, piBinaryPath: null,
     getCatalog: () => ({ providers: [] } as unknown as ReturnType<Parameters<typeof createHostPiNativeProviders>[0]['getCatalog']>),
     endpoint: () => 'http://127.0.0.1:1', claudeProxy: { isReady: () => true },
+    isRequestDeltaEnabled: () => false,
     providerConfig: {
       list: async () => [await readManagedOllamaProvider()].filter(value => value !== null),
       readKey: () => null, grok: { hasGrokOAuthLogin: () => false },

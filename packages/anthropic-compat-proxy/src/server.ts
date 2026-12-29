@@ -915,10 +915,11 @@ function decodeBodyForLog(buf: Buffer, contentEncoding: string | undefined, maxO
 
 interface DeltaForward {
   resolve: NonNullable<ProxyOptions['resolveDeltaContext']>;
+  isEnabled(): boolean;
   route: RoutingDecision | null;
   retried: boolean;
   fence?: {
-    generation: number;
+    gateway: ReturnType<typeof requestDeltas.retainGateway>;
     validate: (ctx: Parameters<NonNullable<ProxyOptions['resolveDeltaContext']>>[0]) => boolean;
   };
 }
@@ -978,7 +979,7 @@ async function sendForward(
   deltaRetryMode?: 'refresh' | 'cooldown',
 ): Promise<void> {
   const { clientRes, logger, reqId, forwardLifecycle } = client;
-  if (!body) return;
+  if (!body || clientRes.destroyed || clientRes.writableEnded) return;
   const notifyForwardLifecycle = (notify: () => void): void => {
     try {
       notify();
@@ -1060,10 +1061,10 @@ async function sendForward(
   }
   if (context && deltaForward && deltaRetryMode !== 'cooldown' &&
     !hasDuplicateDeltaCredentials(Object.keys(headerOverride ?? {})) &&
-    canSendDelta(method, upstreamPath, actualHeaders, body)) {
+    canSendDelta(method, upstreamPath, actualHeaders, body) && deltaForward.isEnabled()) {
     const resolve = deltaForward.resolve;
     const readDeltaContext = (ctx: typeof context) => {
-      try { return resolve(ctx); }
+      try { return ctx.route?.dispatchGenerationValid?.() === false ? null : resolve(ctx); }
       catch { return null; }
     };
     const managed = readDeltaContext(context);
@@ -1071,22 +1072,24 @@ async function sendForward(
       const model = (requestMeta ??= readRequestMeta()).model;
       if (model) {
         if (!deltaForward.fence) {
-          const generation = requestDeltas.selectGateway(managed.gateway, managed.credential);
+          const gateway = requestDeltas.retainGateway(managed.gateway, managed.credential, managed.providerId);
+          clientRes.once('close', () => requestDeltas.releaseGateway(gateway));
           deltaForward.fence = {
-            generation,
+            gateway,
             validate: ctx => {
               const current = readDeltaContext(ctx);
-              return requestDeltas.isCurrentGeneration(generation) && !!current &&
+              return requestDeltas.isCurrentGateway(gateway) && !!current &&
                 current.gateway === managed.gateway && current.credential === managed.credential &&
                 current.endpoint === managed.endpoint && current.identity === managed.identity &&
+                current.providerId === managed.providerId &&
                 managedDeltaRoute(ctx.upstreamBase, managed.endpoint, ctx.headers, managed.credential);
             },
           };
         }
         delta = await requestDeltas.prepare({
-          ...managed, upstream: context.upstreamBase, path: upstreamPathname, query: upstreamQuery, model, body,
+          identity: managed.identity, upstream: context.upstreamBase, path: upstreamPathname, query: upstreamQuery, model, body,
           forceFull: deltaForward.retried,
-        }, deltaForward.fence.generation);
+        }, deltaForward.fence.gateway);
         try {
           if (beforeRetry && !(await beforeRetry())) {
             notifyForwardLifecycle(() => forwardLifecycle?.onFailure?.('retry-rejected'));
@@ -1106,7 +1109,7 @@ async function sendForward(
     return;
   }
 
-  if (delta && !requestDeltas.markSent(delta)) delta = undefined;
+  if (delta && (!deltaForward?.isEnabled() || !requestDeltas.markSent(delta))) delta = undefined;
   const bodyBytes = body.length;
   let wireBody: Buffer | undefined = delta?.wireBody ?? body;
   if (delta) delta.wireBody = undefined;
@@ -1252,14 +1255,15 @@ async function sendForward(
     const deltaResult = upstreamRes.headers['x-delta-result'];
     const rejection = status === 409 && delta?.sentDelta ? deltaRejection(deltaResult) : undefined;
     if (!skipRecovery && delta) {
-      if (!validateDeltaContext?.() || (delta.sentDelta && deltaResult !== 'applied')) {
+      const currentDeltaContext = deltaForward?.isEnabled() && validateDeltaContext?.();
+      if (!currentDeltaContext || (delta.sentDelta && deltaResult !== 'applied')) {
         requestDeltas.invalidate(delta);
       } else if (pendingBody && (!delta.sentDelta || (status >= 200 && status < 300))) {
         requestDeltas.settle(delta, pendingBody, status, upstreamRes.headers['x-delta-version']);
       }
       if (rejection && deltaForward && !deltaForward.retried && pendingBody) {
         deltaForward.retried = true;
-        if (rejection === 'cooldown') requestDeltas.cooldown(delta);
+        if (rejection === 'cooldown' && currentDeltaContext) requestDeltas.cooldown(delta);
         const fullBody = pendingBody;
         const validate = activeBeforeRetry;
         const recoverOversized = activeRecoverOversized;
@@ -3871,7 +3875,12 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       requestSizeController && !sizeControlEnabled ? undefined : requestSizeController
         ? recoverSize : opts.requestSizeRetry,
       requestCtx,
-      opts.resolveDeltaContext && !hasDuplicateCredentials ? { resolve: opts.resolveDeltaContext, route: decision, retried: false } : undefined,
+      opts.resolveDeltaContext && !hasDuplicateCredentials ? {
+        resolve: opts.resolveDeltaContext,
+        isEnabled: () => opts.isRequestDeltaEnabled?.() === true,
+        route: decision,
+        retried: false,
+      } : undefined,
     );
   };
 

@@ -14,6 +14,11 @@ import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { CLAUDE_PROVIDER_AUTH_PLACEHOLDER_KEY } from '../../../desktop/src/main/maker-host/claude-gateway-config.ts';
 import { readClaudeSessionRoute } from '../../../desktop/src/main/maker-host/claude-session-route-registry.ts';
 import { authenticatePiProxySession } from '../../../desktop/src/main/maker-host/pi-proxy-session-auth.ts';
+import { setManagedProviders } from '../../../desktop/src/main/maker-host/active-catalog.ts';
+import { buildByokProvider } from '../../../desktop/src/main/model-access/byokProvider.ts';
+import { setByokCredentialReader, setByokEndpointReader, setByokManagedProviderReader } from '../../../desktop/src/main/model-access/byokCredentials.ts';
+import { setCustomProviderKeyReader } from '../../../desktop/src/main/maker-host/provider-route.ts';
+import { clearSessionProvider, setSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.ts';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 
 const TEST_TIMEOUT_MS = 120_000;
@@ -67,9 +72,10 @@ async function fixture(t, owner, negotiate = false) {
   const gatewayEndpoint = `http://127.0.0.1:${upstream.address().port}`;
   const tasks = new Map();
   let gatewayKey = GATEWAY_KEY;
+  let requestDeltaEnabled = true;
   const start = async (extra = {}) => {
     const runtime = createHostClaudeProxyRuntime({ ...extra, profileDir: profile,
-      gateway: () => ({ credential: gatewayKey, endpoint: gatewayEndpoint }),
+      gateway: () => ({ credential: gatewayKey, endpoint: gatewayEndpoint, requestDeltaEnabled }),
       fastRequestPolicy: { subscriptionRequestAllowsFast: () => false, withSubscriptionFastRequestPolicy: decision => decision },
       isOpenAiSubscriptionProviderId: id => id === 'openai',
       resolveTaskId: sdk => tasks.get(sdk) ?? null,
@@ -79,7 +85,7 @@ async function fixture(t, owner, negotiate = false) {
     return runtime;
   };
   return { requests, upgrades: () => upgrades, gatewayEndpoint, tasks, start, profile,
-    setGatewayKey: key => { gatewayKey = key; } };
+    setGatewayKey: key => { gatewayKey = key; }, setRequestDeltaEnabled: enabled => { requestDeltaEnabled = enabled; } };
 }
 
 const post = (runtime, headers, body = { model: 'claude-sonnet-4-5', max_tokens: 8, messages: [{ role: 'user', content: 'hi' }] }, url = '/v1/messages') =>
@@ -137,7 +143,7 @@ test('the Host loopback proxy listens on 127.0.0.1 and admits only the credentia
 
 test('real Claude and Pi host routes negotiate delta only for authenticated managed sessions', { timeout: TEST_TIMEOUT_MS }, async t => {
   t = lifoCleanup(t);
-  const env = await fixture(t, 'claude-pi-delta-host');
+  const env = await fixture(t, 'claude-pi-delta-host', true);
   const runtime = await env.start();
   const input = { model: 'claude-sonnet-4-5', max_tokens: 8, messages: [{ role: 'user', content: randomBytes(800_000).toString('base64') }] };
   const claude = { 'x-api-key': GATEWAY_KEY, authorization: `Bearer ${GATEWAY_KEY}`, 'x-claude-code-session-id': 'sdk-delta' };
@@ -217,9 +223,78 @@ for (const change of ['key', 'account', 'Pi re-registration']) {
   });
 }
 
+test('platform and two hosted BYOK providers keep independent deltas while sharing a gateway and key', { timeout: TEST_TIMEOUT_MS }, async t => {
+  t = lifoCleanup(t);
+  const env = await fixture(t, 'hosted-byok-request-delta', true);
+  const first = 'byok-first';
+  const second = 'byok-second';
+  const model = id => 'fixture-enterprise/' + id;
+  const key = 'fake-enterprise-key';
+  const { gatewayEndpoint } = env;
+  const runtime = await env.start();
+  const agentModels = { 'claude-code': { wireProtocol: 'anthropic-messages' }, pi: { wireProtocol: 'openai-completions' } };
+  const managed = id => id === first || id === second;
+  setManagedProviders([first, second].map(id => buildByokProvider({
+    provider: { id, name: id, connectionRevision: 1, models: [
+      { id: model(id), mode: 'chat', agents: ['claude-code', 'pi'], currency: 'USD', perAgent: agentModels },
+    ] },
+    credential: { providerId: id, status: 'ready', apiKey: key, endpoint: gatewayEndpoint, connectionRevision: 1 },
+  })));
+  setByokCredentialReader(provider => managed(provider) ? key : null);
+  setByokEndpointReader(provider => managed(provider) ? gatewayEndpoint + '/v1' : null);
+  setByokManagedProviderReader(managed);
+  setCustomProviderKeyReader(provider => managed(provider) ? key : null);
+  setSessionProvider('enterprise-claude', first);
+  env.tasks.set('enterprise-sdk', 'enterprise-claude');
+  env.tasks.set('platform-sdk', 'platform-claude');
+  t.after(runtime.registerPiProxySession('enterprise-pi', 'pi-fixture-token', () => second));
+  t.after(() => {
+    setByokManagedProviderReader(() => false);
+    setByokCredentialReader(() => null);
+    setByokEndpointReader(() => null);
+    setCustomProviderKeyReader(() => null);
+    setManagedProviders([]);
+    clearSessionProvider('enterprise-claude');
+    requestDeltas.clear();
+  });
+  const corpus = randomBytes(780_000).toString('base64');
+  const headers = { 'x-api-key': runtime.gatewayInboundSecret() };
+  const send = async (lane, marker) => {
+    const messages = [{ role: 'user', content: corpus + '/' + marker }];
+    const input = { model: lane === 'platform' ? 'claude-sonnet-4-5' : model(lane === 'pi' ? second : first), max_tokens: 8, messages };
+    const response = lane === 'pi'
+      ? await post(runtime, { ...headers, 'x-cindy-pi-session-id': 'enterprise-pi', 'x-cindy-pi-session-token': 'pi-fixture-token',
+        'x-cindy-pi-provider-id': second }, input, '/v1/chat/completions')
+      : await post(runtime, { ...headers, 'x-claude-code-session-id': lane === 'platform' ? 'platform-sdk' : 'enterprise-sdk' }, input, '/v1/messages?beta=true');
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('x-delta-version'), null);
+    await response.text();
+  };
+  for (const lane of ['platform', 'enterprise', 'pi']) await send(lane, 'seed-' + lane);
+  assert.equal(env.requests.length, 3);
+  const initial = env.requests.map(request => request.headers['x-delta-session']);
+  assert.ok(initial.every(Boolean));
+  assert.equal(new Set(initial).size, 3);
+  assert.ok(env.requests.every(request => request.headers['x-delta-base'] === undefined));
+  await Promise.all(['platform', 'enterprise', 'pi'].map(lane => send(lane, 'next-' + lane)));
+  const concurrent = env.requests.slice(3);
+  assert.equal(concurrent.length, 3);
+  assert.deepEqual(new Set(concurrent.map(request => request.headers['x-delta-session'])), new Set(initial));
+  assert.ok(concurrent.every(request => request.headers['x-delta-base'] && request.wireBytes < 100));
+  assert.deepEqual(concurrent.map(request => request.url).sort(), ['/v1/chat/completions', '/v1/messages?beta=true', '/v1/messages?beta=true']);
+  assert.equal(concurrent.filter(request => request.headers.authorization === 'Bearer ' + key).length, 2);
+  assert.ok(concurrent.every(request => request.headers['x-cindy-pi-session-token'] === undefined));
+  env.setRequestDeltaEnabled(false);
+  await send('enterprise', 'next-enterprise');
+  const full = env.requests.at(-1);
+  assert.equal(full.body, concurrent.find(request => request.body.includes('/next-enterprise')).body);
+  assert.ok(full.wireBytes >= 1_000_000);
+  assert.ok(!Object.keys(full.headers).some(name => name.startsWith('x-delta-')));
+});
+
 test('closing one host proxy preserves another proxy’s managed delta session', { timeout: TEST_TIMEOUT_MS }, async t => {
   t = lifoCleanup(t);
-  const env = await fixture(t, 'delta-dispose-isolation');
+  const env = await fixture(t, 'delta-dispose-isolation', true);
   const other = await env.start();
   const active = await env.start();
   const input = { model: 'claude-sonnet-4-5', max_tokens: 8, messages: [{ role: 'user', content: randomBytes(800_000).toString('base64') }] };
@@ -235,6 +310,7 @@ test('closing one host proxy preserves another proxy’s managed delta session',
   assert.equal(resumed.status, 200);
   await resumed.text();
   assert.equal(env.requests.at(-1).headers['x-delta-session'], session);
+  assert.ok(env.requests.at(-1).headers['x-delta-base']);
 });
 
 test('Pi host rebuild starts with a full body while a surviving host still sends a delta', { timeout: TEST_TIMEOUT_MS }, async t => {
@@ -275,9 +351,9 @@ test('the last managed host close drops the process-wide delta cache', { timeout
   assert.equal(response.status, 200);
   await response.text();
   assert.equal(env.requests.at(-1).headers['x-delta-accept'], '1');
-  const generation = requestDeltas.selectGateway(env.gatewayEndpoint, GATEWAY_KEY);
+  const gateway = requestDeltas.retainGateway(env.gatewayEndpoint, GATEWAY_KEY);
   await runtime.close();
-  assert.equal(requestDeltas.isCurrentGeneration(generation), false);
+  assert.equal(requestDeltas.isCurrentGateway(gateway), false);
 });
 
 test('the public provider placeholder is not an inbound credential on the Host', { timeout: TEST_TIMEOUT_MS }, async t => {

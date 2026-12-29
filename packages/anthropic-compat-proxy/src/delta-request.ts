@@ -130,7 +130,14 @@ interface DeltaBase {
   sequence: number;
 }
 
+interface DeltaGateway {
+  readonly key: string;
+  cooldownUntil: number;
+  requests: number;
+}
+
 interface DeltaScope {
+  gateway: DeltaGateway;
   session: string;
   confirmedSequence: number;
   expiresAt: number;
@@ -140,7 +147,7 @@ interface DeltaScope {
 export interface DeltaDispatch {
   scope: string;
   session: string;
-  generation: number;
+  gateway: DeltaGateway;
   sequence: number;
   baseSequence?: number;
   sentDelta: boolean;
@@ -152,10 +159,8 @@ export interface DeltaDispatch {
 export class RequestDeltaStore {
   private readonly scopes = new Map<string, DeltaScope>();
   private bytes = 0;
-  private generation = 0;
+  private readonly gateways = new Map<string, DeltaGateway>();
   private sequence = 0;
-  private credentialScope = '';
-  private cooldownUntil = 0;
   private comparing = false;
   private readonly comparisonQueue: Array<{ deadline: number; finish: (acquired: boolean) => void }> = [];
   private expiryTimer?: NodeJS.Timeout;
@@ -164,26 +169,46 @@ export class RequestDeltaStore {
     private readonly now = Date.now) {}
 
   clear(): void {
-    this.generation++;
+    this.discardBases();
+    this.gateways.clear();
+  }
+
+  discardBases(): void {
     for (const scope of this.scopes.values()) this.dropBase(scope);
     this.scopes.clear();
-    this.credentialScope = '';
-    this.cooldownUntil = 0;
+    for (const gateway of this.gateways.values()) gateway.cooldownUntil = 0;
     this.scheduleExpiry();
   }
 
-  selectGateway(gateway: string, credential: string): number {
-    const credentialScope = createHash('sha256').update(JSON.stringify([gateway, credential])).digest('hex');
-    if (this.credentialScope !== credentialScope) {
-      this.clear();
-      this.credentialScope = credentialScope;
+  private gatewayKey(gateway: string, credential: string, providerId?: string): string {
+    return createHash('sha256').update(JSON.stringify([
+      gateway.replace(/\/+$/, '').replace(/\/v1$/, ''), credential, providerId ?? null,
+    ])).digest('hex');
+  }
+
+  retainGateway(gateway: string, credential: string, providerId?: string): DeltaGateway {
+    const key = this.gatewayKey(gateway, credential, providerId);
+    const selected = this.gateways.get(key) ?? { key, cooldownUntil: 0, requests: 0 };
+    this.gateways.set(key, selected);
+    selected.requests++;
+    return selected;
+  }
+
+  releaseGateway(gateway: DeltaGateway): void {
+    gateway.requests--;
+    if (this.isCurrentGateway(gateway)) this.scheduleExpiry();
+  }
+
+  clearGateway(gateway: string, credential: string, providerId?: string): void {
+    const key = this.gatewayKey(gateway, credential, providerId);
+    if (!this.gateways.delete(key)) return;
+    for (const [scope, state] of this.scopes) {
+      if (state.gateway.key === key) this.remove(scope);
     }
-    return this.generation;
+    this.scheduleExpiry();
   }
 
   async prepare(input: {
-    gateway: string;
-    credential: string;
     identity: string;
     upstream: string;
     path: string;
@@ -191,29 +216,29 @@ export class RequestDeltaStore {
     model: string;
     body: Buffer;
     forceFull?: boolean;
-  }, generation = this.selectGateway(input.gateway, input.credential)): Promise<DeltaDispatch | undefined> {
-    if (!this.isCurrentGeneration(generation)) return;
+  }, gateway: DeltaGateway): Promise<DeltaDispatch | undefined> {
+    if (!this.isCurrentGateway(gateway)) return;
     const now = this.now();
-    if (now < this.cooldownUntil) return;
-    const scope = JSON.stringify([input.upstream, this.credentialScope, input.identity, input.path, input.query ?? '', input.model]);
+    if (now < gateway.cooldownUntil) return;
+    const scope = JSON.stringify([input.upstream, gateway.key, input.identity, input.path, input.query ?? '', input.model]);
     this.evictExpired(now);
     const state = this.scopes.get(scope) ?? {
-      session: randomBytes(16).toString('base64url'), confirmedSequence: 0, expiresAt: now + TTL_MS,
+      gateway, session: randomBytes(16).toString('base64url'), confirmedSequence: 0, expiresAt: now + TTL_MS,
     };
     this.touch(scope, state);
     const headers: Record<string, string> = { 'x-delta-accept': '1', 'x-delta-session': state.session };
-    const dispatch: DeltaDispatch = { scope, session: state.session, generation, sequence: 0, baseSequence: state.base?.sequence, sentDelta: false, headers };
+    const dispatch: DeltaDispatch = { scope, session: state.session, gateway, sequence: 0, baseSequence: state.base?.sequence, sentDelta: false, headers };
     if (input.forceFull || !state.base) return dispatch;
     const lease = this.acquireComparison();
     if (!(typeof lease === 'boolean' ? lease : await lease)) return dispatch;
     try {
       const current = this.current(dispatch);
-      if (!current || this.now() < this.cooldownUntil) return;
+      if (!current || this.now() < gateway.cooldownUntil) return;
       const base = current.base;
       dispatch.baseSequence = base?.sequence;
       if (!base || base.expiresAt <= this.now()) return dispatch;
       const delta = await encodeRequestDelta(base.body, input.body, base.version);
-      if (!this.current(dispatch) || this.now() < this.cooldownUntil) return;
+      if (!this.current(dispatch) || this.now() < gateway.cooldownUntil) return;
       if (delta && current.base === base && base.expiresAt > this.now()) {
         dispatch.headers['x-delta-base'] = delta.metadata;
         dispatch.wireBody = delta.body;
@@ -261,7 +286,7 @@ export class RequestDeltaStore {
   markSent(dispatch: DeltaDispatch): boolean {
     const now = this.now();
     const state = this.current(dispatch);
-    if (!state || this.cooldownUntil > now || state.expiresAt <= now) return false;
+    if (!state || dispatch.gateway.cooldownUntil > now || state.expiresAt <= now) return false;
     const base = state.base;
     if (dispatch.sentDelta && (!base || base.expiresAt <= now || base.sequence !== dispatch.baseSequence)) {
       delete dispatch.headers['x-delta-base'];
@@ -302,19 +327,22 @@ export class RequestDeltaStore {
     const state = this.current(dispatch);
     if (!state) return;
     const { baseSequence, confirmed, sequence } = dispatch;
-    if (state.base && (state.base.sequence === baseSequence || (confirmed && state.base.sequence === sequence))) this.dropBase(state);
+    if (state.base && (state.base.sequence === baseSequence || (confirmed && state.base.sequence === sequence))) {
+      this.dropBase(state);
+      this.scheduleExpiry();
+    }
   }
 
   cooldown(dispatch: DeltaDispatch): void {
-    if (this.current(dispatch)) this.cooldownUntil = this.now() + randomInt(55_000, 65_001);
+    if (this.isCurrentGateway(dispatch.gateway)) dispatch.gateway.cooldownUntil = this.now() + randomInt(55_000, 65_001);
   }
 
-  isCurrentGeneration(generation: number): boolean {
-    return this.generation === generation;
+  isCurrentGateway(gateway: DeltaGateway): boolean {
+    return this.gateways.get(gateway.key) === gateway;
   }
 
   private current(dispatch: DeltaDispatch): DeltaScope | undefined {
-    if (!this.isCurrentGeneration(dispatch.generation)) return;
+    if (!this.isCurrentGateway(dispatch.gateway)) return;
     const state = this.scopes.get(dispatch.scope);
     return state?.session === dispatch.session ? state : undefined;
   }
@@ -349,15 +377,34 @@ export class RequestDeltaStore {
   private scheduleExpiry(): void {
     clearTimeout(this.expiryTimer);
     this.expiryTimer = undefined;
-    if (this.scopes.size === 0) return;
-    const expiresAt = Math.min(...Array.from(this.scopes.values(), scope => scope.expiresAt));
+    const now = this.now();
+    const cached = new Set<DeltaGateway>();
+    for (const scope of this.scopes.values()) {
+      if (scope.base) cached.add(scope.gateway);
+    }
+    let expiresAt = Infinity;
+    for (const [key, gateway] of this.gateways) {
+      if (gateway.requests || cached.has(gateway)) continue;
+      if (gateway.cooldownUntil <= now) this.gateways.delete(key);
+      else expiresAt = Math.min(expiresAt, gateway.cooldownUntil);
+    }
+    for (const [key, scope] of this.scopes) {
+      if (this.isCurrentGateway(scope.gateway)) expiresAt = Math.min(expiresAt, scope.expiresAt);
+      else this.remove(key);
+    }
+    if (!Number.isFinite(expiresAt)) return;
     this.expiryTimer = setTimeout(() => {
       this.evictExpired(this.now());
       this.scheduleExpiry();
-    }, Math.max(1, expiresAt - this.now()));
+    }, Math.max(1, expiresAt - now));
     this.expiryTimer.unref();
   }
 }
 
 export const requestDeltas = new RequestDeltaStore();
 export const clearManagedRequestDeltas = (): void => requestDeltas.clear();
+
+export const clearManagedRequestDeltaGateway = (gateway: string, credential: string, providerId?: string): void =>
+  requestDeltas.clearGateway(gateway, credential, providerId);
+
+export const discardManagedRequestDeltaBases = (): void => requestDeltas.discardBases();

@@ -35,6 +35,7 @@ export interface ByokSyncDependencies {
   cache?: ByokCache;
   onDirectoryAccepted?(): void;
   onStatusChange?(status: ByokSyncStatus): void;
+  onReadyCredentialsChanged?(): void;
   captureOperationFence?(): ByokOperationFence;
   fetch(
     path: string,
@@ -148,6 +149,7 @@ export function createByokSync(deps: ByokSyncDependencies) {
   let flightEpoch = 0;
   let catalog: ByokProvidersResponse | null = null;
   let connections: ByokConnection[] = [];
+  let verifiedCredentials = new Set<ReadyCredential>();
   let status: ByokSyncStatus = { state: 'idle', providers: [] };
   let queue = Promise.resolve();
   let inflight: InflightRun | null = null;
@@ -190,20 +192,29 @@ export function createByokSync(deps: ByokSyncDependencies) {
       }),
     };
   }
+  function setVerifiedCredentials(next: Set<ReadyCredential>): void {
+    const changed = (verifiedCredentials.size === 0) !== (next.size === 0);
+    verifiedCredentials = next;
+    if (changed) deps.onReadyCredentialsChanged?.();
+  }
   function publish(
     next: ByokConnection[],
     directory = catalog?.providers ?? [],
     persist = true,
     guard?: () => boolean,
+    newlyVerified?: ReadonlySet<ReadyCredential>,
   ): boolean {
     if (guard && !guard()) return false;
     try {
       deps.replace(owner, next, directory, liveDirectory, authoritativeDirectory, new Set(pausedPluginProviderIds));
     } catch (error) {
       connections = [];
+      setVerifiedCredentials(new Set());
       throw error;
     }
     connections = next;
+    setVerifiedCredentials(new Set(next.flatMap(({ credential }) =>
+      verifiedCredentials.has(credential) || newlyVerified?.has(credential) ? [credential] : [])));
     if (persist && owner && catalog && (authoritativeDirectory || retainedBindings.length === 0)) {
       if (guard && !guard()) return false;
       deps.cache?.save(owner, { ...catalog, providers: [...directory] }, next, directoryCapabilities);
@@ -426,6 +437,7 @@ export function createByokSync(deps: ByokSyncDependencies) {
     if (!parsed.ok || parsed.value.organizationId !== owner!.organizationId)
       throw new Error('BYOK_INVALID_CREDENTIALS');
     const next: ByokConnection[] = [];
+    const newlyVerified = new Set<ReadyCredential>();
     for (const provider of catalog!.providers) {
       const credential = parsed.value.credentials.find((entry) => entry.providerId === provider.id);
       if (!credential && !authoritativeDirectory && liveDirectory && retainedBindings.some(p => p.id === provider.id)) {
@@ -433,9 +445,12 @@ export function createByokSync(deps: ByokSyncDependencies) {
         if (existing) next.push({ provider, credential: existing.credential });
       }
       if (credential?.connectionRevision !== provider.connectionRevision) continue;
-      if (credential.status === 'ready') next.push({ provider, credential });
+      if (credential.status === 'ready') {
+        next.push({ provider, credential });
+        newlyVerified.add(credential);
+      }
     }
-    if (!publish(next, catalog?.providers ?? [], true, guard)) return;
+    if (!publish(next, catalog?.providers ?? [], true, guard, newlyVerified)) return;
     if (guard && !guard()) return;
     const pendingIds = new Set(
       parsed.value.credentials.filter((entry) => entry.status === 'pending').map((entry) => entry.providerId),
@@ -490,6 +505,7 @@ export function createByokSync(deps: ByokSyncDependencies) {
       inflight = null;
       if (priorRun && !priorRun.controller.signal.aborted) priorRun.controller.abort();
       clearPendingRetry();
+      setVerifiedCredentials(new Set());
       deps.replace(owner, []);
       owner = next;
       catalog = null;
@@ -581,6 +597,7 @@ export function createByokSync(deps: ByokSyncDependencies) {
     cancel(notify = true) {
       abortActiveFlight(notify);
     },
+    hasReadyCredentials: () => verifiedCredentials.size > 0,
     getStatus(): ByokSyncStatus {
       return structuredClone(status);
     },

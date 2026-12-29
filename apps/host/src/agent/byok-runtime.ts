@@ -6,7 +6,7 @@ import { beginProviderRouteMutation } from '../../../desktop/src/main/maker-host
 import { byokCacheKey, createByokCache, parseByokCache, type ByokCache } from '../../../desktop/src/main/model-access/byokCache.js';
 import { setByokCredentialReader, setByokEndpointReader, setByokManagedProviderReader } from '../../../desktop/src/main/model-access/byokCredentials.js';
 import { buildByokPricing, setByokPricing } from '../../../desktop/src/main/model-access/byokPricing.js';
-import { BYOK_ERROR_CODES, byokCodexHostState, byokCredentialRevisionState, byokDispatchState, projectByokProviders } from '../../../desktop/src/main/model-access/byokProvider.js';
+import { BYOK_ERROR_CODES, byokCodexHostState, byokCredentialRevisionState, byokDispatchState, invalidateByokRequestDeltaGateways, projectByokProviders } from '../../../desktop/src/main/model-access/byokProvider.js';
 import type { ByokConnection, ByokDirectoryProvider, ByokOwner } from '../../../desktop/src/main/model-access/byokSync.js';
 import { cindyAutoModelIdsChanged } from '../../../desktop/src/main/model-access/modelsSyncRefresh.js';
 import { ownerStoragePrefix } from '../../../desktop/src/main/secrets/providerSecretOwnerKey.js';
@@ -52,6 +52,7 @@ export interface HostByokRuntimeOptions {
   assertWritable?: () => void;
   beforeDispatch?: () => (() => void) | undefined;
   onStatusChange?: (status: ByokStatus) => void;
+  onReadyCredentialsChanged?: () => void;
   onCatalogChanged?: () => void;
   onPricingChanged?: () => void;
   onCodexRoutesChanged?: () => void;
@@ -191,6 +192,7 @@ export function createHostByokRuntime(options: HostByokRuntimeOptions) {
       (id) => !isDeepStrictEqual(previousDispatchById.get(id), nextDispatchById.get(id)),
     );
     const gates = changedIds.map(beginProviderRouteMutation);
+    if (activeBinder === binder) invalidateByokRequestDeltaGateways(previousDispatchById, changedIds);
     const previous = installed;
 
     try {
@@ -353,6 +355,10 @@ export function createHostByokRuntime(options: HostByokRuntimeOptions) {
     profileHoldReason: options.profileHoldReason,
     profileHoldGeneration: options.profileHoldGeneration,
     onStatusChange: options.onStatusChange,
+    onReadyCredentialsChanged: () => {
+      try { options.onReadyCredentialsChanged?.(); }
+      catch { log.warn('enterprise credential readiness notification failed'); }
+    },
     now,
     executor: isExclusive
       ? {
@@ -449,6 +455,7 @@ export function createHostByokRuntime(options: HostByokRuntimeOptions) {
   return {
     get identity() { return isExclusive ? ownerIdentity : coordinator.identity; },
     get profileMode() { return options.profileMode; },
+    hasReadyCredentials: () => isExclusive && !closed && !isCacheExpired() && coordinator.hasReadyCredentials(),
     setOwner(userId: string | null, realm: string | null, orgId: string | null, generation: number): boolean {
       if (closed) return false;
       const cacheScope = userId && realm && orgId ? JSON.stringify([userId, realm, orgId]) : null;

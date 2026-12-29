@@ -24,6 +24,7 @@ import {
   byokCodexHostState,
   byokCredentialRevisionState,
   byokDispatchState,
+  invalidateByokRequestDeltaGateways,
   projectByokProviders,
 } from './byokProvider.js';
 import { buildByokPricing, setByokPricing } from './byokPricing.js';
@@ -40,6 +41,7 @@ export function createByokRuntime(
   onCindyAutoModelsChanged?: () => void,
   onDirectoryAccepted?: () => void,
   onBindingProjectionChanged?: () => void,
+  onReadyCredentialsChanged?: () => void,
 ) {
   let installed: readonly ByokConnection[] = [];
   const relayAuthorities = new Map<string, object>();
@@ -118,6 +120,10 @@ export function createByokRuntime(
     }
   });
   const sync = createByokSync({
+    onReadyCredentialsChanged: () => {
+      try { onReadyCredentialsChanged?.(); }
+      catch { log.warn('BYOK credential readiness notification failed'); }
+    },
     capabilities: [BYOK_PLUGIN_ENGINES_CAPABILITY, BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY, BYOK_MEDIA_PASSTHROUGH_CAPABILITY],
     cache,
     onDirectoryAccepted,
@@ -178,6 +184,7 @@ export function createByokRuntime(
         (id) => !isDeepStrictEqual(previousDispatchById.get(id), nextDispatchById.get(id)),
       );
       const gates = changedIds.map(beginProviderRouteMutation);
+      invalidateByokRequestDeltaGateways(previousDispatchById, changedIds);
       const previous = installed;
 
       try {

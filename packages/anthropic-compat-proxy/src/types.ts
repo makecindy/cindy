@@ -148,6 +148,7 @@ export interface OutboundDeltaContext {
 }
 
 export interface ManagedDeltaContext {
+  readonly providerId?: string;
   readonly gateway: string;
   readonly endpoint: string;
   readonly credential: string;
@@ -155,6 +156,7 @@ export interface ManagedDeltaContext {
 }
 
 export interface ProxyOptions {
+  isRequestDeltaEnabled?: () => boolean;
   resolveDeltaContext?: (ctx: OutboundDeltaContext) => ManagedDeltaContext | null;
   upstream: string | null | undefined | (() => string | null | undefined);
   transformRequest?: RequestTransform[];

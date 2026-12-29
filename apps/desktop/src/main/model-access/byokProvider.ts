@@ -1,3 +1,4 @@
+import { clearManagedRequestDeltaGateway } from '@cindy/anthropic-compat-proxy';
 import { effectiveGatewayModelCost } from '../../shared/modelPriceQuote.js';
 import {
   isByokImageMode,
@@ -61,6 +62,7 @@ export function byokDispatchState(
         .sort();
       return {
         providerId: provider.id,
+        access: provider.upstreamAccess?.state ?? null,
         credential: connection
           ? {
               connectionRevision: connection.credential.connectionRevision,
@@ -80,6 +82,16 @@ export function byokDispatchState(
       };
     })
     .sort((left, right) => left.providerId.localeCompare(right.providerId));
+}
+
+export function invalidateByokRequestDeltaGateways(
+  previous: ReadonlyMap<string, ReturnType<typeof byokDispatchState>[number]>,
+  changedProviders: readonly string[],
+): void {
+  for (const id of changedProviders) {
+    const credential = previous.get(id)?.credential;
+    if (credential) clearManagedRequestDeltaGateway(credential.endpoint, credential.apiKey, id);
+  }
 }
 
 export function byokCredentialRevisionState(state: ReturnType<typeof byokDispatchState>[number] | undefined) {

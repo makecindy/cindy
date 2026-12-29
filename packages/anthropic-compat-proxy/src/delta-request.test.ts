@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { isUtf8 } from 'node:buffer';
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { canSendDelta, deltaBoundaries, encodeDelta, encodeRequestDelta, managedDeltaRoute, RequestDeltaStore } from './delta-request.js';
 
 function reassemble(previous: Buffer, delta: { body: Buffer; metadata: string }): Buffer {
@@ -79,13 +79,65 @@ const gateway = 'https://example.invalid';
 const payload = Buffer.alloc(2048, 'x');
 const context = { gateway, credential: 'fake-key', identity: 'thread-a', upstream: gateway, path: '/v1/responses', model: 'model-a', body: payload };
 
-async function dispatch(store: RequestDeltaStore, input: Parameters<RequestDeltaStore['prepare']>[0]) {
-  const next = await store.prepare(input);
+type TestRequest = Parameters<RequestDeltaStore['prepare']>[0] & { gateway: string; credential: string };
+
+function prepare(store: RequestDeltaStore, input: TestRequest) {
+  return store.prepare(input, store.retainGateway(input.gateway, input.credential));
+}
+
+async function dispatch(store: RequestDeltaStore, input: TestRequest) {
+  const next = await prepare(store, input);
   if (next) expect(store.markSent(next)).toBe(true);
   return next;
 }
 
 describe('delta request scope', () => {
+  it('releases groups without a cached body when the last request finishes', async () => {
+    const store = new RequestDeltaStore();
+    for (let index = 0; index < 100; index++) {
+      const group = store.retainGateway(gateway, 'key-' + index, 'byok-a');
+      expect(store.retainGateway(gateway, 'key-' + index, 'byok-a')).toBe(group);
+      const first = (await store.prepare(context, group))!;
+      expect(store.markSent(first)).toBe(true);
+      store.settle(first, payload, 200, undefined);
+      store.releaseGateway(group);
+      expect(store.isCurrentGateway(group)).toBe(true);
+      store.releaseGateway(group);
+      expect(store.isCurrentGateway(group)).toBe(false);
+    }
+  });
+
+  it('keeps cached and cooling groups, and never expires a group with a live request', async () => {
+    vi.useFakeTimers();
+    const store = new RequestDeltaStore();
+    try {
+      const cached = store.retainGateway(gateway, 'cached-key', 'byok-a');
+      const seed = (await store.prepare(context, cached))!;
+      expect(store.markSent(seed)).toBe(true);
+      store.settle(seed, payload, 200, version(Date.now() + 2000));
+      store.releaseGateway(cached);
+      expect(store.isCurrentGateway(cached)).toBe(true);
+      expect(store.retainGateway(gateway, 'cached-key', 'byok-a')).toBe(cached);
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(store.isCurrentGateway(cached)).toBe(true);
+      expect((await store.prepare(context, cached))?.sentDelta).toBe(false);
+      store.releaseGateway(cached);
+      expect(store.isCurrentGateway(cached)).toBe(false);
+
+      const cooling = store.retainGateway(gateway, 'cooling-key', 'byok-b');
+      const missed = (await store.prepare(context, cooling))!;
+      store.cooldown(missed);
+      store.releaseGateway(cooling);
+      await vi.advanceTimersByTimeAsync(54_000);
+      expect(store.isCurrentGateway(cooling)).toBe(true);
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(store.isCurrentGateway(cooling)).toBe(false);
+    } finally {
+      store.clear();
+      vi.useRealTimers();
+    }
+  });
+
   it('queues comparisons from six concurrent sessions instead of sending five full bodies', async () => {
     const store = new RequestDeltaStore();
     const large = Buffer.from(JSON.stringify({ input: 'x'.repeat(18_000_000) }));
@@ -116,7 +168,7 @@ describe('delta request scope', () => {
     }
   });
 
-  it('isolates models, paths and parent and child threads, and resets on credential or gateway change', async () => {
+  it('isolates models, paths, parent and child threads, credentials and gateways', async () => {
     const store = new RequestDeltaStore();
     const first = (await dispatch(store, context))!;
     expect(first.headers['x-delta-session']).toMatch(/^[A-Za-z0-9_-]{22}$/);
@@ -127,13 +179,42 @@ describe('delta request scope', () => {
       expect(other.sentDelta).toBe(false);
     }
     expect((await dispatch(store, context))?.sentDelta).toBe(true);
-    expect((await dispatch(store, { ...context, credential: 'rotated' }))?.sentDelta).toBe(false);
-    expect((await dispatch(store, context))?.sentDelta).toBe(false);
-    const active = (await dispatch(store, context))!;
-    store.settle(active, payload, 200, version());
-    expect((await dispatch(store, { ...context, gateway: 'https://other.invalid' }))?.sentDelta).toBe(false);
-    expect((await dispatch(store, context))?.sentDelta).toBe(false);
+    const differentKey = { ...context, credential: 'other-test-key' };
+    const differentGateway = { ...context, gateway: 'https://other.invalid' };
+    for (const input of [differentKey, differentGateway]) {
+      const other = (await dispatch(store, input))!;
+      expect(other.sentDelta).toBe(false);
+      expect(other.session).not.toBe(first.session);
+      store.settle(other, payload, 200, version());
+    }
+    const alternating = await Promise.all([context, differentKey, differentGateway].map(input => prepare(store, input)));
+    for (const request of alternating) {
+      expect(request?.sentDelta).toBe(true);
+      expect(store.markSent(request!)).toBe(true);
+    }
     store.clear();
+  });
+
+  it('isolates cooldown, invalidation and retained bodies by gateway credential', async () => {
+    const store = new RequestDeltaStore();
+    const byok = { ...context, credential: 'enterprise-fixture-key' };
+    for (const input of [context, byok]) {
+      const initial = (await dispatch(store, input))!;
+      store.settle(initial, payload, 200, version());
+    }
+    const delayed = (await dispatch(store, byok))!;
+    store.cooldown(delayed);
+    expect(await prepare(store, byok)).toBeUndefined();
+    expect((await dispatch(store, context))?.sentDelta).toBe(true);
+    store.clearGateway(gateway + '/v1', byok.credential);
+    store.settle(delayed, payload, 200, version());
+    expect(store.markSent(delayed)).toBe(false);
+    expect((await dispatch(store, context))?.sentDelta).toBe(true);
+    const resumed = (await dispatch(store, byok))!;
+    expect(resumed.sentDelta).toBe(false);
+    expect(resumed.session).not.toBe(delayed.session);
+    store.clear();
+    expect(store.markSent(resumed)).toBe(false);
   });
 
   it('does not let late confirmations or misses replace a newer base', async () => {
