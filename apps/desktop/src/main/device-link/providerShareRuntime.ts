@@ -152,7 +152,7 @@ import {
 } from './providerShareGuest.js';
 import { startAgentNetPoolSync } from './agentNetPoolSync.js';
 import { configureAgentNetPoolGuests, isAgentNetPoolGuest, poolModelAllowed, revokeAgentNetPoolGuests } from './agentNetPoolGuest.js';
-import { agentNetPoolGuestProof, agentNetSharingRoute, newProviderShareSource, ownedProviderShareSource, providerShareSourceConfirmed,
+import { agentNetPoolGuestProof, agentNetSharingRoute, newProviderShareSource, onAgentNetProviderShareRecovered, ownedProviderShareSource, providerShareSourceConfirmed,
   reachableProviderShareSources } from './agentNetSharing.js';
 import { handleProviderShareAgentNetLink, linkReceivedProviderShares, reconcileLinkedProviderShares,
   revokeLinkedProviderShareGuests } from './agentNetLinkedShares.js';
@@ -526,6 +526,11 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
     }
     if (key === 'agentNetOnlyEncrypted' || key === 'agentNetEnabled') void withdrawDeletedProviderShares();
   });
+  const stopShareRecovered = onAgentNetProviderShareRecovered((shareId) => {
+    if (!running) return;
+    notifyReceivedShareCatalogChanged(`share:${shareId}`);
+    notifyControlledModelCatalogChanged();
+  });
   const timer = setInterval(() => {
     markMainLoopOperation('timer:provider-share-availability');
     queueAvailabilitySync({ publish: true, guests: true, usage: true });
@@ -547,7 +552,7 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
     availabilityShareSnapshots = new Map();
     pluginCatalogSnapshots.clear();
     receivedStandbyOnline.clear();
-    clearInterval(timer); stopGroup(); stopModels(); stopAccess(); stopPluginRegistry(); stopPluginModels(); stopPluginSettings(); stopSettings();
+    clearInterval(timer); stopShareRecovered(); stopGroup(); stopModels(); stopAccess(); stopPluginRegistry(); stopPluginModels(); stopPluginSettings(); stopSettings();
   };
 
   configureProviderShareApprovalWindows({
