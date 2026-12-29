@@ -3296,6 +3296,10 @@
       "value": "停止共享"
     },
     {
+      "name": "guest_switch_discard",
+      "value": "開啟另一個任務會捨棄目前的草稿和附件。"
+    },
+    {
       "name": "guest_leave_confirm",
       "value": "退出後將無法繼續查看或參與此共享任務，確定退出嗎？"
     },

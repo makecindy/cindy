@@ -2514,6 +2514,25 @@ test('mobile message links check shared identities before same-id home tasks and
   await app.back();
 });
 
+test('a validated link to a different shared task reaches the open guest page before closing the old task', async t => {
+  const { app } = await workerNavigationFixture(t);
+  const group = {sharedTaskId:'share-b', sessionId:'task-b', ownerAccountId:'other', hostDeviceId:'foreign'};
+  const active = {id:'share-a', task:'task-a', host:'first'};
+  const peer = JSON.stringify([group.sharedTaskId,'host',null,group.hostDeviceId]).padEnd(129,'~');
+  app.guestTasks.api.list = async () => [group];
+  app.guestTasks.active = active;
+  t.after(() => { app.guestTasks.active = undefined; });
+  const revision = app.state.invitationRevision || 0;
+  const link = {fromLink:true, host:peer, task:'task-b', message:'target'};
+  await assert.rejects(app.routeNotification({...link,task:'wrong-task'}), {feedbackKey:'guest_closed'});
+  assert.equal(app.guestTarget, undefined);
+  assert.equal(app.guestTasks.active, active);
+  await app.routeNotification(link);
+  assert.deepEqual(app.guestTarget, {id:'share-b',task:'task-b',host:'foreign',message:'target'});
+  assert.equal(app.state.invitationRevision, revision+1);
+  assert.equal(app.guestTasks.active, active);
+});
+
 test('Harmony Worker links resolve archived tasks across devices and focus the requested message', async t => {
   const { app } = await workerNavigationFixture(t);
   await assert.rejects(app.routeNotification({ fromLink: true, task: 'unknown-id' }), { feedbackKey: 'guest_closed' });

@@ -3561,7 +3561,6 @@ export class Workspace {
     const current = this.notificationGuard(), version = this.version;
     const openShared = guest => {
       if (!current() || version !== this.version) return;
-      if (this.guestTasks.active && this.guestTasks.active.id !== guest.id) throw feedbackError('action_unavailable');
       this.guestTarget = guest;
       this.show({ invitationRevision: (this.state.invitationRevision || 0) + 1 });
     };

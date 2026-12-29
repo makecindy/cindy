@@ -2985,6 +2985,10 @@
       "value": "Stop sharing"
     },
     {
+      "name": "guest_switch_discard",
+      "value": "Opening another task will discard your draft and attachments. Continue?"
+    },
+    {
       "name": "guest_leave_confirm",
       "value": "You will no longer have access to this shared task. Leave now?"
     },

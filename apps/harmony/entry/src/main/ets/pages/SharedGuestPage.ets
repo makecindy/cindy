@@ -82,8 +82,22 @@ export struct SharedGuestPage {
         this.followLink();
         return;
       }
-      if (this.busy || this.taskId) this.resetTask();
-      this.openTask(target.id, target);
+      const generation = this.generation;
+      const revision = this.linkRevision;
+      const open = (): void => {
+        if (generation !== this.generation || revision !== this.linkRevision) return;
+        if (this.busy || this.taskId) this.resetTask();
+        this.openTask(target.id, target);
+      };
+      if (this.taskId && (this.draft.length || this.attachments.length)) {
+        this.getUIContext().showAlertDialog({
+          message: $r('app.string.guest_switch_discard'),
+          primaryButton: { value: $r('app.string.cancel'), action: () => {} },
+          secondaryButton: { value: $r('app.string.guest_open'), action: open }
+        });
+      } else {
+        open();
+      }
       return;
     }
     if (!this.workspace?.invitation) return;

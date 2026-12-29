@@ -3296,6 +3296,10 @@
       "value": "Dejar de compartir"
     },
     {
+      "name": "guest_switch_discard",
+      "value": "Si abres otra tarea, perderás el borrador y los archivos adjuntos. ¿Quieres continuar?"
+    },
+    {
       "name": "guest_leave_confirm",
       "value": "Ya no tendrás acceso a esta tarea compartida. ¿Salir ahora?"
     },
