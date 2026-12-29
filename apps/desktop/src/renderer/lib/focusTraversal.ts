@@ -1,3 +1,18 @@
+function firstDirectSummary(details: HTMLElement): HTMLElement | null {
+  for (let child = details.firstElementChild; child; child = child.nextElementSibling) {
+    if (child.tagName === 'SUMMARY') return child as HTMLElement;
+  }
+  return null;
+}
+
+function isFocusableDetailsSummary(element: HTMLElement): boolean {
+  if (element.tagName !== 'SUMMARY') return false;
+  const parent = element.parentElement;
+  if (!parent || parent.tagName !== 'DETAILS') return false;
+  if (element.getAttribute('tabindex') === '-1') return false;
+  return firstDirectSummary(parent) === element;
+}
+
 export function collectTabbables(
   scope: Document | HTMLElement,
   additionalCandidate?: (element: HTMLElement) => boolean,
@@ -13,7 +28,9 @@ export function collectTabbables(
       if (element.hasAttribute('disabled') || element.hidden || isHiddenInput || element.closest('[inert]')) {
         return NodeFilter.FILTER_SKIP;
       }
-      return element.tabIndex >= 0 || additionalCandidate?.(element) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+      return element.tabIndex >= 0 || isFocusableDetailsSummary(element) || additionalCandidate?.(element)
+        ? NodeFilter.FILTER_ACCEPT
+        : NodeFilter.FILTER_SKIP;
     },
   });
   while (walker.nextNode()) nodes.push(walker.currentNode as HTMLElement);
@@ -30,9 +47,15 @@ function isHiddenForFocus(node: HTMLElement, hiddenCache: Map<Element, boolean>)
   let cursor: HTMLElement | null = node;
   while (!hidden && cursor) {
     path.push(cursor);
-    hidden = view?.getComputedStyle(cursor).display === 'none';
     const parent: HTMLElement | null = cursor.parentElement;
-    if (!hidden && parent) {
+    if (
+      view?.getComputedStyle(cursor).display === 'none' ||
+      (parent?.tagName === 'DETAILS' && !parent.hasAttribute('open') && cursor !== firstDirectSummary(parent))
+    ) {
+      hidden = true;
+      break;
+    }
+    if (parent) {
       const parentCached = hiddenCache.get(parent);
       if (parentCached !== undefined) { hidden = parentCached; break; }
     }

@@ -648,6 +648,41 @@ describe('ContextWindowBudgetChip', () => {
     expect(document.activeElement).toBe(afterChip);
   });
 
+  it('hands off Tab from the collapsed options summary to the control after the trigger', async () => {
+    render(
+      <div className="wallpaper-composer-zone">
+        <ContextWindowBudgetChip
+          sessionId={SESSION_ID}
+          contextTokens={0}
+          model="grok-4.6"
+          providerId="xd"
+          agentKind="cc"
+          providers={routeCatalog}
+        >
+          <span>12%</span>
+        </ContextWindowBudgetChip>
+        <button type="button" id="after-collapsed-ctx-chip">next</button>
+      </div>,
+    );
+    const trigger = document.querySelector('[data-context-window-budget-chip]') as HTMLButtonElement;
+    const afterChip = document.getElementById('after-collapsed-ctx-chip') as HTMLButtonElement;
+
+    fireEvent.click(trigger);
+    await waitFor(() => {
+      expect(document.querySelector('[data-context-window-options]')).not.toBeNull();
+    });
+    const details = document.querySelector('[data-context-window-options]') as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+
+    const summary = details.querySelector('summary') as HTMLElement;
+    summary.tabIndex = 0;
+    summary.focus();
+    expect(document.activeElement).toBe(summary);
+
+    fireEvent.keyDown(summary, { key: 'Tab' });
+    expect(document.activeElement).toBe(afterChip);
+  });
+
   it('closes the body-portaled card when ContextCapacityRing visible flips to false and stays closed on return', async () => {
     const ring = (visible: boolean) => (
       <ContextCapacityRing

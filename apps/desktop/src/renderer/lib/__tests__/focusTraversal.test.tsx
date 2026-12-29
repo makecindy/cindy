@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render } from '@testing-library/react';
 import { useState } from 'react';
 
 import { createPortal } from 'react-dom';
-import { handOffTabFromCard, handOffTabIntoCard } from '../focusTraversal';
+import { collectTabbables, handOffTabFromCard, handOffTabIntoCard } from '../focusTraversal';
 
 function CardHarness({ extraInsideMiddle }: { extraInsideMiddle?: boolean }) {
   const [host, setHost] = useState<HTMLDivElement | null>(null);
@@ -165,5 +165,55 @@ describe('handOffTabFromCard', () => {
 
     expect(handOffTabFromCard(cardRoot, { shiftKey: true }, anchor)).toBe(true);
     expect(document.activeElement).toBe(document.getElementById('prev-chip'));
+  });
+
+  it('折叠的 details 内部按钮不计入卡片边缘，在 summary 上按 Tab 直接交出卡外', () => {
+    render(
+      <>
+        <button type="button" id="usage-chip">触发器</button>
+        <button type="button" id="after-chip">下一控件</button>
+        {createPortal(
+          <div id="portaled-card-root">
+            <button type="button" id="compact-btn">压缩上下文</button>
+            <details id="options-details">
+              <summary id="options-summary">调整窗口</summary>
+              <div>
+                <button type="button" id="hidden-tier">500K</button>
+                <details id="nested-details" open>
+                  <summary id="nested-summary">嵌套项</summary>
+                  <button type="button" id="nested-btn">嵌套按钮</button>
+                </details>
+              </div>
+            </details>
+          </div>,
+          document.body,
+        )}
+      </>,
+    );
+    const trigger = document.getElementById('usage-chip')!;
+    const afterChip = document.getElementById('after-chip')!;
+    const cardRoot = document.getElementById('portaled-card-root')!;
+    const compactBtn = document.getElementById('compact-btn')!;
+    const summary = document.getElementById('options-summary')!;
+    const details = document.getElementById('options-details') as HTMLDetailsElement;
+
+    expect(collectTabbables(cardRoot)).toEqual([compactBtn, summary]);
+
+    summary.tabIndex = 0;
+    summary.focus();
+    expect(handOffTabFromCard(cardRoot, { shiftKey: false }, trigger)).toBe(true);
+    expect(document.activeElement).toBe(afterChip);
+
+    details.open = true;
+    expect(collectTabbables(cardRoot)).toEqual([
+      compactBtn,
+      summary,
+      document.getElementById('hidden-tier')!,
+      document.getElementById('nested-summary')!,
+      document.getElementById('nested-btn')!,
+    ]);
+    summary.focus();
+    expect(handOffTabFromCard(cardRoot, { shiftKey: false }, trigger)).toBe(false);
+    expect(document.activeElement).toBe(summary);
   });
 });
