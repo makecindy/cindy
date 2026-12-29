@@ -22,7 +22,6 @@ const SetupMigrationWalkthroughBar = lazy(() =>
 import {
   clearSetupMigrationOfferBanner,
   getSetupMigrationState,
-  openSetupMigration,
   showSetupMigrationOfferBanner,
   startSetupMigrationWalkthrough,
   useSetupMigrationDialog,
@@ -65,7 +64,7 @@ function SetupMigrationOfferBanner() {
   const migrationOpen = useSetupMigrationDialog().open;
   const guideOpen = useFirstRunGuide().open;
   const walkthroughActive = useSetupMigrationWalkthrough() !== null;
-  if (!banner || migrationOpen || guideOpen || walkthroughActive) {
+  if (!banner || banner.kind === 'home-migration' || migrationOpen || guideOpen || walkthroughActive) {
     return null;
   }
 
@@ -105,32 +104,9 @@ function SetupMigrationOfferBanner() {
     );
   }
 
-  const { guide, persistent } = banner;
-  const source = guide.recommendedSource ?? null;
-  const dismissOffer = () => {
+  const startGuide = () => {
     clearSetupMigrationOfferBanner();
-    if (persistent) {
-      void window.electronAPI?.setupMigration?.dismiss({ kind: 'pending-offer' }).catch(() => {});
-    }
-  };
-  const startMigration = () => {
-    clearSetupMigrationOfferBanner();
-    if (source) {
-      openSetupMigration({
-        initialDeviceId: source.deviceId,
-        initialSourceName: source.name,
-        autoPreview: true,
-      });
-    } else {
-      openFirstRunGuide({
-        manual: false,
-        migration: guide.migration,
-        legacyMigrated: guide.legacyMigrated,
-        hasOtherDesktops: guide.hasOtherDesktops,
-        recommendedSource: guide.recommendedSource,
-        otherDesktops: guide.otherDesktops,
-      });
-    }
+    openFirstRunGuide({ manual: false, migration: false, legacyMigrated: banner.legacyMigrated });
   };
 
   return (
@@ -141,16 +117,14 @@ function SetupMigrationOfferBanner() {
       >
         <Laptop size={16} strokeWidth={1.8} aria-hidden="true" className="shrink-0 text-[var(--text-secondary)]" />
         <span className="min-w-0 flex-1 truncate text-13">
-          {source
-            ? t('firstRunGuide.offerBanner.ready', { name: source.name })
-            : t('firstRunGuide.offerBanner.generic')}
+          {t('firstRunGuide.offerBanner.generic')}
         </span>
-        <Button variant="cta" size="sm" compact onClick={startMigration}>
-          {source ? t('firstRunGuide.offerBanner.migrate') : t('firstRunGuide.offerBanner.open')}
+        <Button variant="cta" size="sm" compact onClick={startGuide}>
+          {t('firstRunGuide.offerBanner.open')}
         </Button>
         <button
           type="button"
-          onClick={dismissOffer}
+          onClick={clearSetupMigrationOfferBanner}
           aria-label={t('firstRunGuide.close')}
           title={t('firstRunGuide.close')}
           className="flex size-7 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
@@ -190,9 +164,8 @@ export function SetupMigrationHost() {
   useEffect(() => {
     signedInOwnerRef.current = signedInOwner;
   }, [signedInOwner]);
-  const startupSeen = useRef(false);
+  const startupOwner = useRef<string | null | undefined>(undefined);
   const askedOwners = useRef(new Set<string>());
-  const checkedPendingOwners = useRef(new Set<string>());
   const resumeRead = useRef<{ generation: number; result: Promise<SetupMigrationReloadResume | null> } | null>(null);
 
   useEffect(() => {
@@ -256,60 +229,55 @@ export function SetupMigrationHost() {
 
   useEffect(() => {
     if (isInitializing) return;
-    if (!startupSeen.current) {
-      startupSeen.current = true;
-      if (signedInOwner) {
-        askedOwners.current.add(signedInOwner);
-        if (!checkedPendingOwners.current.has(signedInOwner)) {
-          checkedPendingOwners.current.add(signedInOwner);
-          const owner = signedInOwner;
-          const timer = window.setTimeout(() => {
-            void (async () => {
-              try {
-                const state = await window.electronAPI?.setupMigration?.state?.();
-                if (!state?.pendingMigrationOffer || signedInOwnerRef.current !== owner) return;
-                const guide = await window.electronAPI?.setupMigration?.firstRunGuide?.({ pendingOnly: true });
-                if (!guide?.show || !guide.migration || signedInOwnerRef.current !== owner) return;
-                if (getSetupMigrationState().open || getFirstRunGuideState().open) return;
-                showSetupMigrationOfferBanner({ kind: 'returning-offer', persistent: true, guide });
-              } catch {
-              }
-            })();
-          }, SIGN_IN_SETTLE_MS);
-          return () => window.clearTimeout(timer);
-        }
-      }
-      return;
-    }
+    if (startupOwner.current === undefined) startupOwner.current = signedInOwner;
     if (!signedInOwner || askedOwners.current.has(signedInOwner)) return;
-    void window.electronAPI?.localDb?.sessionImport?.scan?.().catch(() => undefined);
+    const pendingOnly = startupOwner.current === signedInOwner;
+    if (pendingOnly && mode !== 'cloud') return;
+    let cancelled = false;
+    const isCurrent = () => !cancelled && signedInOwnerRef.current === signedInOwner;
+    const migrationSession = getSetupMigrationState().session;
+    const guideSession = getFirstRunGuideState().session;
+    if (!pendingOnly) void window.electronAPI?.localDb?.sessionImport?.scan?.().catch(() => undefined);
     const timer = window.setTimeout(() => {
+      if (askedOwners.current.has(signedInOwner)) return;
       askedOwners.current.add(signedInOwner);
       void (async () => {
         try {
-          await legacyMigrationSettled(() => signedInOwnerRef.current === signedInOwner);
-          const guide = await window.electronAPI?.setupMigration?.firstRunGuide?.();
-          if (!guide?.show || signedInOwnerRef.current !== signedInOwner) return;
-          if (getSetupMigrationState().open || getFirstRunGuideState().open) return;
+          const api = window.electronAPI?.setupMigration;
+          if (pendingOnly) {
+            const state = await api?.state?.();
+            if (!state?.pendingMigrationOffer || state.lastRun) return;
+          } else {
+            await legacyMigrationSettled(isCurrent);
+          }
+          if (!isCurrent()) return;
+          const guide = pendingOnly ? await api?.firstRunGuide?.({ pendingOnly: true }) : await api?.firstRunGuide?.();
+          if (!guide?.show || !isCurrent()) return;
+          if (pendingOnly && !guide.migration) return;
+          const migration = getSetupMigrationState();
+          const welcome = getFirstRunGuideState();
+          if (migration.open || welcome.open || migration.session !== migrationSession || welcome.session !== guideSession) return;
+          if (mode === 'cloud' && (guide.migration || guide.hasOtherDesktops)) {
+            showSetupMigrationOfferBanner({
+              kind: 'home-migration', ownerId: signedInOwner, pending: pendingOnly || !guide.migration,
+            });
+            if (!guide.legacyMigrated) return;
+          }
           if (isUserBusyInWindow()) {
-            showSetupMigrationOfferBanner({ kind: 'returning-offer', persistent: false, guide });
+            showSetupMigrationOfferBanner({ kind: 'guide', legacyMigrated: guide.legacyMigrated });
             return;
           }
-          openFirstRunGuide({
-            manual: false,
-            migration: guide.migration,
-            legacyMigrated: guide.legacyMigrated,
-            hasOtherDesktops: guide.hasOtherDesktops,
-            recommendedSource: guide.recommendedSource,
-            otherDesktops: guide.otherDesktops,
-          });
+          openFirstRunGuide({ manual: false, migration: false, legacyMigrated: guide.legacyMigrated });
         } catch (error) {
           log.warn('get-started guide check unavailable', error);
         }
       })();
     }, SIGN_IN_SETTLE_MS);
-    return () => window.clearTimeout(timer);
-  }, [isInitializing, signedInOwner]);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [isInitializing, mode, signedInOwner]);
 
   return (
     <>

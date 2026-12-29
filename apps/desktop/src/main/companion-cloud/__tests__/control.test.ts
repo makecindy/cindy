@@ -496,6 +496,53 @@ describe('take over', () => {
     } finally { runtime?.dispose(); vi.useRealTimers(); }
   });
 
+  it('resumes only the missing model of the confirmed local actor, without claiming a home again', async () => {
+    vi.useFakeTimers();
+    const t = setup({ home: 'desk' });
+    try {
+      const bot = 'bot_mia';
+      const actorId = 'actor-1';
+      vi.mocked(t.local.host.ensureCanonicalSession)
+        .mockRejectedValueOnce(missingBotModelError())
+        .mockResolvedValueOnce({ sessionId: 'session-1', missingModel: true });
+      await t.runtime.reconcile([]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.runtime.needsModelSetup(bot)).toBe(true);
+      const patches = () => t.calls.filter(call => call.method === 'PATCH');
+      const before = patches();
+      expect(await t.runtime.switchHome(bot, 'desk')).toEqual({ ok: true });
+      expect(t.runtime.needsModelSetup(bot)).toBe(true);
+      expect(await t.runtime.resumeLocalRestore(bot, 'desk', 'other')).toEqual({ ok: false, code: 'HOME_CONFLICT' });
+      expect(await t.runtime.resumeLocalRestore(bot, 'laptop', actorId)).toEqual({ ok: false, code: 'HOME_CONFLICT' });
+      expect(await t.runtime.resumeLocalRestore(bot, 'desk', actorId)).toEqual({ ok: true });
+      expect(t.runtime.needsModelSetup(bot)).toBe(false);
+      expect(t.state.isDemoted(bot)).toBe(false);
+      expect(t.state.bot(bot)?.restoreReport).toMatchObject({ profile: true, incomplete: false, missingModelAtArrival: true });
+      expect(t.state.bot(bot)?.arrivalNotices).toContain('model_setup');
+      expect(await t.runtime.resumeLocalRestore(bot, 'desk', actorId)).toEqual({ ok: false, code: 'HOME_CONFLICT' });
+      expect(t.local.host.ensureCanonicalSession).toHaveBeenCalledTimes(2);
+      expect(patches()).toEqual(before);
+    } finally { t.runtime.dispose(); vi.useRealTimers(); }
+  });
+
+  it('rechecks the cloud owner before restoring a pending actor on this computer', async () => {
+    vi.useFakeTimers();
+    let here = true;
+    const t = setup({ home: 'desk', readActors: async () => [{
+      id: 'actor-1', kind: 'bot', externalId: 'bot_mia', name: 'Mia', avatar: null, homeDeviceId: here ? 'desk' : 'laptop',
+    }] });
+    try {
+      vi.mocked(t.local.host.ensureCanonicalSession).mockRejectedValueOnce(missingBotModelError());
+      await t.runtime.reconcile([]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.runtime.needsModelSetup('bot_mia')).toBe(true);
+      here = false;
+      expect(await t.runtime.resumeLocalRestore('bot_mia', 'desk', 'actor-1')).toMatchObject({ ok: false });
+      expect(t.local.host.ensureCanonicalSession).toHaveBeenCalledTimes(1);
+      expect(t.state.isDemoted('bot_mia')).toBe(true);
+    } finally { t.runtime.dispose(); vi.useRealTimers(); }
+  });
+
   it('identifies a missing model on automatic take-over and clears it after recovery', async () => {
     vi.useFakeTimers();
     try {

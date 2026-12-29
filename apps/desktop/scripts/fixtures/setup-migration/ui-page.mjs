@@ -31,6 +31,7 @@ const plugin = (ghostId, name, extra = {}) => ({
 
 const plan = {
   planId: 'fixture-plan',
+  userMemory: { key: 'user-memory', state: 'ready' },
   source: { deviceId: 'mbp', name: 'MacBook Pro', platform: 'darwin' },
   createdAt: 0,
   plugins: [
@@ -175,6 +176,21 @@ export default {
   real: 'SetupMigrationDialog (computer picker, review groups, batch plugin permissions with GhostInstallConsentContent, result and one-time checklist), SetupMigrationSection, translations and themes',
   notCovered: 'Main-side snapshot, plan, plugin/skill installers, settings writes, key copy and SSH authorization (unit-tested in src/main/setup-migration and src/main/remote-ssh), the confirmation dialog on the other computer (native), device-link transport, login behavior and two real computers',
   cases: {
+    'after-update': {
+      about: 'Release notes take priority, followed by an optional migration entry on the empty home page',
+      data: { surface: 'after-update', sources, plan, applyResponse, tools },
+    },
+    'project-buddy': {
+      about: 'Linked projects, incremental transfer, model history and explicit home confirmation',
+      data: { surface: 'dialog', sources, plan, applyResponse, tools, buddy: true },
+    },
+    'project-move':{about:'Opt-in move with a source computer receipt',data:{surface:'dialog',sources,plan,applyResponse,tools,move:true}},
+    projects:{about:'Project comparison, conflict choices and follow-up checks',data:{surface:'dialog',sources,plan,applyResponse,tools}},
+    'projects-only': { about: 'Open projects without reading settings and return to the same source', data: { surface: 'dialog', sources, plan, applyResponse, tools } },
+    'project-partial': {
+      about: 'Keep an identical session and report a remote session left on its original computer',
+      data: { surface: 'dialog', sources, plan, applyResponse, tools, partial: true },
+    },
     'settings-entry': {
       about: 'Opening Settings stays quiet; the explicit migration action opens with the single available source preselected',
       data: { surface: 'settings', sources, plan, applyResponse, tools, state: { lastRun: null } },
@@ -218,6 +234,23 @@ export default {
     },
   },
   async check(page, ui) {
+    if (ui.case === 'after-update') {
+      const notice = page.getByRole('alertdialog');
+      const hint = page.getByRole('button', { name: await ui.t('firstRunGuide.steps.migration'), exact: true });
+      await notice.waitFor();
+      assert.equal(await page.getByRole('dialog', { includeHidden: true }).count(), 0);
+      assert.equal(await page.getByText(await ui.t('firstRunGuide.steps.migration'), { exact: true }).count(), 0);
+      await notice.getByRole('button', { name: await ui.t('update.notice.gotIt') }).click();
+      await notice.waitFor({ state: 'hidden' });
+      await hint.waitFor();
+      assert.equal(await page.getByRole('dialog').count(), 0);
+      assert.equal(await hint.evaluate((element) => element === document.activeElement), false);
+      await ui.capture('home-hint');
+      await hint.click();
+      await page.getByRole('radio').first().waitFor();
+      assert.equal(await page.getByRole('dialog').count(), 1);
+      return;
+    }
     if (ui.case === 'settings-entry') {
       assert.equal(await page.getByRole('dialog').count(), 0);
       await page.getByRole('button', { name: await ui.t('setupMigration.settings.start'), exact: true }).click();
@@ -248,13 +281,103 @@ export default {
       return;
     }
     await page.getByText('MacBook Pro', { exact: true }).waitFor();
+    if (ui.case === 'project-partial') {
+      const label = (key, args) => ui.t('setupMigration.projects.' + key, args);
+      const action = async (key, args) => page.getByRole('button', { name: await label(key, args), exact: true }).click();
+      await action('choose');
+      for (const name of ['/Work/Atlas', '/Work/Beacon']) await page.getByRole('checkbox', { name }).check();
+      await action('preview');
+      await page.getByText(await label('previewReady', { count: 2, total: 2 })).waitFor();
+      const remote = page.getByText(await label('reasons.remote'));
+      await remote.scrollIntoViewIfNeeded();
+      assert.equal(await page.getByRole('checkbox', { name: await label('moveFiles') }).count(), 0);
+      await ui.capture('remote-session', {});
+      await action('apply', { count: 2 });
+      const report = page.getByText(await label('report', { count: 1, total: 2 }));
+      await report.scrollIntoViewIfNeeded();
+      await page.getByText(await label('applied', { restored: 0, unchanged: 1, count: 0, skip: 0 })).waitFor();
+      await page.getByText(await label('files', { added: 11, identical: 0, localOnly: 0 })).waitFor();
+      await page.getByText(await label('incomplete'), { exact: true }).waitFor();
+      assert.equal(await page.getByText(await label('used', { path: await label('unconfirmedPath') })).count(), 2);
+      await ui.capture('partial-report', {});
+      await action('retry');
+      await page.getByText(await label('previewReady', { count: 1, total: 2 })).waitFor();
+      await remote.scrollIntoViewIfNeeded();
+      await page.getByRole('button', { name: await label('apply', { count: 1 }), exact: true }).waitFor();
+      return;
+    }
+    if (ui.case === 'projects-only') {
+      await page.getByRole('button', { name: await ui.t('setupMigration.projects.choose'), exact: true }).click();
+      await page.getByRole('checkbox', { name: '/Work/Atlas' }).waitFor();
+      assert.equal(await page.getByRole('radio').count(), 0);
+      assert.equal(await page.getByRole('button', { name: await ui.t('setupMigration.source.next'), exact: true }).count(), 0);
+      await ui.capture('project-picker', {});
+      await page.getByRole('button', { name: await ui.t('setupMigration.back'), exact: true }).click();
+      assert.equal(await page.getByRole('radio').first().isChecked(), true);
+      return;
+    }
     if (ui.case === 'source') {
       assert.equal(await page.getByRole('radio').first().isChecked(), true);
       assert.equal(await page.getByRole('button', { name: await ui.t('setupMigration.source.next'), exact: true }).isDisabled(), false);
       return;
     }
     await next(page, ui);
+    if (ui.case === 'project-buddy') {
+      const t = (key, options) => ui.t('setupMigration.projects.' + key, options);
+      const button = async (key, options) => page.getByRole('button', { name: await t(key, options), exact: true });
+      await (await button('choose')).click();
+      await page.getByRole('checkbox', { name: 'Ada', exact: true }).check();
+      const transfer = await button('buddy.switch', { total: 1 });
+      await transfer.waitFor();
+      assert.equal(await transfer.isDisabled(), true);
+      assert.equal(await page.getByRole('checkbox', { name: '/Work/Atlas', exact: true }).isChecked(), true);
+      await ui.capture('linked-projects', {});
+      await (await button('preview')).click();
+      await page.getByText(await t('audit.manifest')).scrollIntoViewIfNeeded();
+      await ui.capture('manifest', {});
+      await (await button('apply', { count: 1 })).click();
+      await page.getByText(await t('integrity.verified'), { exact: true }).scrollIntoViewIfNeeded();
+      await ui.capture('project-audit', {});
+      await page.getByText(await t('audit.install'), { exact: true }).scrollIntoViewIfNeeded();
+      await ui.capture('dependencies', {});
+      await transfer.click();
+      await page.getByRole('alertdialog').waitFor();
+      await ui.capture('confirm-home', {});
+      return;
+    }
+    if (ui.case === 'projects' || ui.case === 'project-move') {
+      const action = async key => page.getByRole('button',{name:await ui.t('setupMigration.projects.'+key),exact:true}).click();
+      await action('choose');
+      await page.getByRole('checkbox',{name:'/Work/Atlas'}).check();
+      await action('preview');
+      await page.getByText('→ /Local/Atlas').waitFor();
+      if (ui.case === 'project-move') {
+        const move = page.getByRole('checkbox',{name:await ui.t('setupMigration.projects.moveFiles')});
+        assert.equal(await move.isChecked(),false);
+        await move.check();
+        await ui.capture('move-choice',{});
+        await page.getByRole('button',{name:await ui.t('setupMigration.projects.applyMove',{count:1}),exact:true}).click();
+        const result = page.getByText(await ui.t('setupMigration.projects.sourceFiles.trashed'));
+        await result.scrollIntoViewIfNeeded();
+        await page.getByText(await ui.t('setupMigration.projects.report', { count: 1, total: 1 }), { exact: true }).waitFor();
+        await page.getByText(await ui.t('setupMigration.projects.integrity.verified'), { exact: true }).waitFor();
+        await ui.capture('source-receipt',{});
+        return;
+      }
+      await ui.capture('differences',{});
+      await page.getByRole('button',{name:await ui.t('setupMigration.projects.apply',{count:1}),exact:true}).click();
+      await page.getByText(await ui.t('setupMigration.projects.checks')).waitFor();
+      await page.getByText(await ui.t('setupMigration.projects.keys')).scrollIntoViewIfNeeded();
+      await ui.capture('follow-up',{});
+      return;
+    }
     if (ui.case === 'default') {
+      const memory = page.getByRole('checkbox', { name: await ui.t('setupMigration.review.userMemory'), exact: true });
+      assert.equal(await memory.isChecked(), false);
+      await memory.check();
+      assert.equal(await memory.isChecked(), true);
+      await ui.capture('account-memory', {});
+      await memory.uncheck();
       assert.equal(await page.getByText('GitHub', { exact: true }).count(), 0);
       await page.getByText('conflict-notes', { exact: true }).waitFor();
       const conflictMeta = page.getByText(await ui.t('setupMigration.failure.SKILL_CONFLICT_USER_OWNED'), { exact: true });

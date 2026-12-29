@@ -94,12 +94,12 @@ export function createHostCompanionAuthority() {
 }
 export type CompanionReadAuthority = ReturnType<typeof createHostCompanionAuthority>;
 
-type CompanionActions = Pick<CompanionCloudRuntime, 'deleteCompanion' | 'dismissArrivalNotices' | 'takeOver' | 'repairProfile' | 'switchHome'>;
+type CompanionActions = Pick<CompanionCloudRuntime, 'deleteCompanion' | 'dismissArrivalNotices' | 'takeOver' | 'repairProfile' | 'switchHome' | 'resumeLocalRestore'>;
 
 export interface HostCompanionReadSource {
   runCloudAction?<T>(access: () => void, signal: AbortSignal, trackReply: (check: () => void) => void, run: (active: CompanionActions & CompanionSyncAction) => T | Promise<T>): Promise<T>;
   readCloud<T>(admission: CompanionReadAdmission, read: (active: CompanionReads, assertWritable: () => void) => Promise<T>): Promise<T>;
-  readCloudState(): ReturnType<typeof companionCloudView>;
+  readCloudState(withReport?: boolean): ReturnType<typeof companionCloudView>;
 }
 
 type CompanionSyncAction = Pick<CompanionCloudRuntime, 'setCloudSync'>;
@@ -1046,10 +1046,14 @@ export function startHostCompanionRuntime(ports: {
       assertCurrent();
       return result;
     },
-    async readCloudState() {
+    async readCloudState(withReport = false) {
       const snapshot = ports.host.homes.snapshot();
+      const active = runtime;
       return companionCloudView(snapshot, ports.host.listDevices ?? (async () => []),
-        botId => runtime?.arrivalNotices(botId) ?? []);
+        botId => active?.arrivalNotices(botId) ?? [], withReport ? (botId, actorId) => {
+          const entry = active?.state.bot(botId);
+          return active === runtime && entry?.actorId === actorId && !entry.demoted ? entry.restoreReport : undefined;
+        } : undefined);
     },
     async deleteHere(
       botId: string,
@@ -1105,14 +1109,18 @@ export function startHostCompanionRuntime(ports: {
       const unavailable = () => throwIpcError('PRECONDITION_FAILED', 'Cloud companion data is not available while the profile is held');
       const check = () => { if (!isHeldScopeCurrent()) unavailable(); };
       return {
-        readCloudState() {
+        readCloudState(withReport = false) {
           check();
           const disk = ports.host.openState(ports.endpoint, authority.humanActorId, isHeldScopeCurrent);
           const actorIds = new Map(snapshot.actors.map(actor => [actor.externalId, actor.id]));
           return companionCloudView(snapshot, ports.host.listDevices ?? (async () => []), id => {
             const entry = disk.bot(id);
             return entry?.actorId === actorIds.get(id) ? entry?.arrivalNotices ?? [] : [];
-          });
+          }, withReport ? (botId, actorId) => {
+            check();
+            const entry = disk.bot(botId);
+            return entry?.actorId === actorId && !entry.demoted ? entry.restoreReport : undefined;
+          } : undefined);
         },
         async readCloud(admission, read) {
           const assertCurrent = () => { admission.assertCurrent(); check(); };

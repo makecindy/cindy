@@ -576,6 +576,7 @@ class CatalogReadHandoff {
 
 interface PendingRequest {
   reliableTiming?: ReliableRequestTiming;
+  responsePaths?: Set<DeviceLinkPeerPath>;
   canHandoffCatalogRead?: boolean;
   expireIfOverdue(): boolean;
   noteFirstWrite?: () => void;
@@ -2140,6 +2141,7 @@ export class DeviceLinkClient {
     options?: { canRerouteBeforeWrite?: () => boolean; preSend?: () => void; preSendAsync?: () => Promise<void>; beforeDispatch?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' | 'mobile';
       onRequestWritten?: () => void;
       onRequestTiming?: (timing: InvokeRequestTiming) => void;
+      onResponsePath?: (path: DeviceLinkPeerPath) => void;
       cancelBeforeWrite?: AbortSignal;
       cancelWhileQueued?: AbortSignal;
       playbackDemand?: () => boolean;
@@ -2230,6 +2232,7 @@ export class DeviceLinkClient {
             transfer: { ...outboundPayload.transfer, retired },
           };
         }
+        const responsePaths = options?.onResponsePath ? new Set<DeviceLinkPeerPath>() : undefined;
         const env = await this.request(
           { v: PROTOCOL_VERSION, kind: 'invoke', dst, payload: outboundPayload },
           'invoke-result',
@@ -2242,6 +2245,7 @@ export class DeviceLinkClient {
               noteRequestWritten();
             } : undefined,
             onCreatedControls: hooks.setUnderlyingControls,
+            responsePaths,
             canHandoffCatalogRead: id === requestId && !!hooks.checkCatalogHandoff,
             cancelBeforeWrite: options?.cancelBeforeWrite,
             ...(options?.preSend || packageBlock ? { preSend: hooks.checkBeforeSend } : {}),
@@ -2250,6 +2254,11 @@ export class DeviceLinkClient {
             allowClosedTargetTransport: options?.allowClosedTargetTransport === true,
           },
         );
+        if (responsePaths) {
+          for (const path of responsePaths) {
+            try { options?.onResponsePath?.(path); } catch { this.log.debug('device-link response path observer failed'); }
+          }
+        }
         this.reportInvokeMetric(wirePayload, env.payload as InvokeResultPayload, this.receivedPayloadBytes.get(env));
         decodeStarted = this.monotonicNow();
         const result = transfer
@@ -2779,6 +2788,7 @@ export class DeviceLinkClient {
     diagnostic?: { id: string; admissionMs: number; source: string; operation: string; onRequestTiming?: (timing: InvokeRequestTiming) => void },
     canRerouteBeforeWrite?: () => boolean,
     lifecycle?: {
+      responsePaths?: Set<DeviceLinkPeerPath>;
       cancelBeforeWrite?: AbortSignal;
       beforeFirstWrite?: () => void;
       onFirstWrite?: () => void;
@@ -2929,6 +2939,7 @@ export class DeviceLinkClient {
 
       const pendingRequest: PendingRequest = {
         reliableTiming,
+        responsePaths: lifecycle?.responsePaths,
         expireIfOverdue: () => {
           if (firstWriteAt === undefined && lifecycle?.beforeFirstWrite) {
             try { lifecycle.beforeFirstWrite(); } catch (error) {
@@ -4015,7 +4026,10 @@ export class DeviceLinkClient {
       return;
     }
 
-    if (env.kind === 'invoke-result') this.receivedDiagnosticBytes.set(env, byteLength(raw));
+    if (env.kind === 'invoke-result') {
+      this.noteResponsePath(env, 'relay');
+      this.receivedDiagnosticBytes.set(env, byteLength(raw));
+    }
     if (isLegacyBusinessFrame(env.kind)) {
       this.enqueueLegacyEnvelope(env);
       return;
@@ -4515,6 +4529,14 @@ export class DeviceLinkClient {
     }
   }
 
+  private noteResponsePath(env: Envelope, path: DeviceLinkPeerPath): void {
+    if (!env.id || !env.src) return;
+    const pending = this.pending.get(env.id);
+    if (!pending?.responsePaths || pending.dst !== env.src || pending.expectKind !== 'invoke-result') return;
+    const observed = path === 'relay' && this.ws?.pathTo ? this.socketPathTo(env.src) : path;
+    if (observed) pending.responsePaths.add(observed);
+  }
+
   private ingestTransportEnvelope(
     env: Envelope,
     path: DeviceLinkPeerPath = 'relay',
@@ -4631,6 +4653,7 @@ export class DeviceLinkClient {
         return { handled: true };
       }
       const decodedPayload = decoded.value;
+      if (env.kind === 'invoke-result') this.noteResponsePath(env, path);
       const resolvedIsSkip = isSkip || isTransportSkipPayload(decodedPayload);
       const receivedAt = this.monotonicNow();
       const readyDeadlineAt = resolvedIsSkip
@@ -4701,6 +4724,7 @@ export class DeviceLinkClient {
           this.removeReceiveEntry(stream, meta.seq);
           return { handled: true };
         }
+        if (env.kind === 'invoke-result') this.noteResponsePath(env, path);
         assembly.chunks.set(segment.index, parsed.data);
         if (bytes > 0) assembly.lastProgressAt = frameReceivedAt;
         relayProgress = path === 'relay' && bytes > 0;

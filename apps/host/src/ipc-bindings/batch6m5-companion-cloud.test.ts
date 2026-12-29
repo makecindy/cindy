@@ -14,7 +14,7 @@ import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient
 import { createCompanionHomeRegistry } from '../../../desktop/src/main/companion-cloud/homes.js';
 import { createCompanionCloudState } from '../../../desktop/src/main/companion-cloud/state.js';
 import { ChatResponseError } from '../../../desktop/src/main/maker-ipc/chatServerErrors.js';
-import type { CompanionTranscriptPage } from '../../../desktop/src/shared/companionCloud.js';
+import type { CompanionCloudSnapshot, CompanionRestoreReport, CompanionTranscriptPage } from '../../../desktop/src/shared/companionCloud.js';
 import type { DeviceLinkDeviceView } from '../../../desktop/src/shared/deviceLinkIpc.js';
 import { readHostCompanionDirectory } from '../agent/companion-directory.js';
 import { createHostServerApi } from '../server-api.js';
@@ -51,7 +51,9 @@ function latch(t: TestContext) {
   return { entered: entered.promise, release: release.resolve, async wait() { entered.resolve(); await release.promise; } };
 }
 
-async function fixture(context: TestContext, options: { empty?: boolean; directory?: boolean; extraRooms?: number; messageCount?: number; laterMessage?: boolean } = {}, writes?: 'take-over' | 'repair' | 'remote') {
+async function fixture(context: TestContext, options: { empty?: boolean; directory?: boolean; extraRooms?: number; messageCount?: number; laterMessage?: boolean;
+  lastRestore?: { home: 'local' | 'remote-home'; report: CompanionRestoreReport };
+} = {}, writes?: 'take-over' | 'repair' | 'remote') {
   const t = lifoCleanup(context);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-companion-read-test-'));
   const stateFile = path.join(profile, 'state.json');
@@ -62,10 +64,11 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
   let peerAllowed = true;
   let pauseLocalWrite: (() => Promise<void>) | undefined;
   let dropRemoteReply = false;
-  const remoteActor = { ...known, homeDeviceId: writes === 'repair' ? 'local' : known.homeDeviceId };
+  const remoteActor = { ...known, homeDeviceId: options.lastRestore?.home ?? (writes === 'repair' ? 'local' : known.homeDeviceId) };
   state.update(known.externalId, known.id, entry => {
     entry.roomId = knownRoom;
     entry.arrivalNotices = ['permissions'];
+    if (options.lastRestore) entry.restoreReport = options.lastRestore.report;
   });
   const extra = Array.from({ length: options.extraRooms ?? 0 }, (_, index) => ({
     ...cold, id: 'extra-actor-' + index, externalId: 'extra-bot-' + index,
@@ -379,6 +382,24 @@ test('state and home choices read Host actors, notices and the actual remote hom
   assert.equal(f.bytes(), bytes);
   assert.equal(f.roomCount(), 0);
 });
+
+for (const home of ['local', 'remote-home'] as const) {
+  test(`state exposes the last local restore only on its active home, including held reads (${home})`, async t => {
+    const report: CompanionRestoreReport = {
+      completedAt: 1234, profile: true, memories: 1, restoredMemories: 1, skills: 3, restoredSkills: 3,
+      inserted: 0, hasMoreOlder: false, missingAttachments: 0, missingModelAtArrival: true, incomplete: false,
+    };
+    const f = await fixture(t, { lastRestore: { home, report } });
+    const read = async (channel = 'migration-state') => (await f.request(channel) as CompanionCloudSnapshot)
+      .actors.find(a => a.externalId === known.externalId)?.restoreReport;
+    assert.equal(await read('state'), undefined);
+    const bytes = f.bytes();
+    assert.deepEqual(await read(), home === 'local' ? report : undefined);
+    f.holdAndDispose();
+    assert.deepEqual(await read(), home === 'local' ? report : undefined);
+    assert.equal(f.bytes(), bytes);
+  });
+}
 
 test('known transcript is GET-only during hold, while a cold transcript refuses instead of returning empty', async t => {
   const f = await fixture(t);
@@ -1116,6 +1137,13 @@ test('repair draft can read old profile source while a held save cannot apply it
   pause.release();
   await denied;
   assert.equal(f.localRepairWrites(), 0);
+});
+
+test('resuming a pending local restore never hands a remote buddy over', async t => {
+  const f = await fixture(t, {}, 'remote');
+  const result = await f.request('resume-local', 'known', 'local', known.id);
+  assert.deepEqual(result, { ok: false, code: 'HOME_CONFLICT' });
+  assert.equal(f.remoteWrites(), 0);
 });
 
 test('switch-home returns the peer receipt across hold but discards it after peer access revocation', async t => {

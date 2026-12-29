@@ -20,6 +20,7 @@ function setup(transfer: Partial<SetupTransferApplyDeps> = {}, sourceSnapshot = 
   const plan = buildSetupPlan(
     planInputs({
       snapshot: sourceSnapshot,
+      canImportUserMemory: true,
       ghosts: [{ ghostId: 'gmail', namespace: null, instanceKey: '_root__gmail', enabled: true, builtin: false }],
       builtinKeys: new Set(['tavily']),
     }),
@@ -504,5 +505,38 @@ describe('least-privilege plugin secrets, URL-credential providers, unverified S
         { key: 'ssh:db', outcome: 'done' },
       ]),
     );
+  });
+});
+
+describe('account memory selection', () => {
+  const available = snapshot({ transfer: 2, hints: { ...source.hints, userMemory: true } });
+  it('requests memory without copying keys and reports conflicts without leaking any contents', async () => {
+    const importUserMemory = vi.fn<NonNullable<SetupTransferApplyDeps['importUserMemory']>>(async () => 'conflict');
+    const entry = { type: 'user' as const, name: 'tea', title: 'Tea', description: 'Drink', body: 'oolong' };
+    const transfer = vi.fn<SetupTransferApplyDeps['transfer']>(async () => ({
+      ssh: null, secrets: { providers: [], builtinKeys: [], mcpServers: [], plugins: [], userMemory: [entry] },
+    }));
+    const { plan, applyDeps, writes } = setup({ transfer, importUserMemory }, available);
+    expect(plan.userMemory?.state).toBe('ready');
+    const input = { plan, snapshot: available, approvedPluginKeys: new Set<string>(), emit: vi.fn() };
+    await applySetupPlan({ ...input, keys: new Set() }, applyDeps);
+    expect(transfer).not.toHaveBeenCalled();
+    const result = await applySetupPlan({ ...input, keys: new Set(['user-memory']) }, applyDeps);
+    expect(transfer.mock.calls[0][0].secrets).toEqual({
+      providers: [], mcpServers: [], builtinKeys: [], plugins: [], userMemory: true,
+    });
+    expect(importUserMemory).toHaveBeenCalledTimes(1);
+    expect(result.results).toEqual([{ key: 'user-memory', outcome: 'failed', code: 'SETUP_MEMORY_CONFLICT' }]);
+    expect(writes).toEqual([]);
+    expect(JSON.stringify(input.emit.mock.calls)).not.toContain(entry.body);
+  });
+
+  it('requires support at both ends and fails closed on missing encrypted data', async () => {
+    expect(setup().plan.userMemory).toBeUndefined();
+    expect(buildSetupPlan(planInputs({ snapshot: available })).userMemory).toBeUndefined();
+    const { plan, applyDeps } = setup({}, available);
+    const result = await applySetupPlan({ plan, snapshot: available, keys: new Set(['user-memory']),
+      approvedPluginKeys: new Set(), emit: vi.fn() }, applyDeps);
+    expect(result.results).toEqual([{ key: 'user-memory', outcome: 'failed', code: 'SETUP_MEMORY_FAILED' }]);
   });
 });

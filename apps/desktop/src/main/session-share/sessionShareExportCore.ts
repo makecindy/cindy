@@ -10,6 +10,7 @@ import { findClaudeSessionJsonl } from '@cindy/maker-core';
 
 import { pinDirectory, replacePinnedSibling } from '../utils/pinnedDirectory.js';
 import { createLogger } from '../logger.js';
+import { historyModelLabel, portableHistoryMetadata } from './projectReplay.pure.js';
 
 import {
   XDTSHARE_ACP_MIN_READER_VERSION,
@@ -65,6 +66,7 @@ export interface SessionShareExportOptions {
   excludeMedia?: boolean;
   sizeLimitBytes?: number;
   migration?: boolean;
+  projectReplayIds?: ReadonlySet<string>;
   externalTranscripts?: { dir: string; minBytes: number };
   pinTarget?: boolean;
 }
@@ -109,6 +111,7 @@ export interface MediaMapEntry {
 }
 
 interface SessionRow {
+  projectReplay?: true;
   id: string;
   title: string;
   workingDir: string | null;
@@ -332,7 +335,14 @@ async function readSessionPhaseB(
       }
     }
   }
-  if (session.agentKind === 'pi' || session.agentKind === 'acp' || session.agentDeviceId) {
+  if (session.projectReplay) {
+    bundleMessages = a.messages.map(message => ({
+      ...message,
+      content: message.role === 'agent_switch' || message.role === 'context_rebuild'
+        ? portableHistoryMetadata(message.content, message.role) ?? message.content : message.content,
+      agentMeta: portableHistoryMetadata(message.agentMeta),
+    }));
+  } else if (session.agentKind === 'pi' || session.agentKind === 'acp' || session.agentDeviceId) {
     activeSdkSessionId =
       session.agentKind === 'pi' && session.sdkSessionId
         ? (piPortableIds.get(session.sdkSessionId) ?? null)
@@ -400,7 +410,7 @@ export function createSessionShareExporter(ports: SessionShareExportPorts) {
     const refs: XdtshareTranscriptRef[] = [];
     let codexState: CodexThreadStateDump | null = null;
 
-    if (session.agentDeviceId || session.agentKind === 'acp') {
+    if (session.projectReplay || session.agentDeviceId || session.agentKind === 'acp') {
       return {
         session, messages, zipPrefix, sdkSessionIds, activeSdkSessionId, candidates, refs, codexState,
       };
@@ -615,7 +625,7 @@ export function createSessionShareExporter(ports: SessionShareExportPorts) {
     if (session.remoteHostId) {
       throw codedError('PRECONDITION_FAILED', 'remote sessions cannot be exported');
     }
-    if (session.agentDeviceId && opts.migration) {
+    if (session.agentDeviceId && opts.migration && !opts.projectReplayIds?.has(session.id)) {
       throw codedError('PRECONDITION_FAILED', 'tasks whose agent runs on another computer cannot be exported');
     }
     if (session.orcaRole === 'worker') {
@@ -642,6 +652,24 @@ export function createSessionShareExporter(ports: SessionShareExportPorts) {
       session.orcaRole === 'lead' ? await collectOrcaWorkerSources(session.id, opts.migration) : null;
     const workerSources = orcaSources?.workers ?? [];
 
+    if (opts.migration && opts.projectReplayIds) {
+      const seen = new Set<string>();
+      for (const member of [session, ...workerSources.map(worker => worker.session)]) {
+        const replay = opts.projectReplayIds.has(member.id);
+        if (member.remoteHostId || member.workspaceKind !== 'project' ||
+            (!replay && (member.agentDeviceId || member.agentKind === 'acp')) ||
+            (replay && !member.agentDeviceId && member.agentKind !== 'acp' && member.sdkSessionId))
+          throw codedError('PRECONDITION_FAILED', 'MIGRATION_SESSION_CHANGED');
+        if (!replay) continue;
+        seen.add(member.id);
+        member.projectReplay = true;
+        member.sdkSessionId = null;
+        member.providerId = null;
+        member.model = historyModelLabel(member.model) ?? '';
+      }
+      if (seen.size !== opts.projectReplayIds.size)
+        throw codedError('PRECONDITION_FAILED', 'MIGRATION_TEAM_CHANGED');
+    }
     const leadA = await collectSessionPhaseA(session, messages, '');
     const workersA: SessionPhaseA[] = [];
     for (let i = 0; i < workerSources.length; i += 1) {
@@ -783,7 +811,7 @@ export function createSessionShareExporter(ports: SessionShareExportPorts) {
     const allRefs = allB.flatMap((b) => b.refs);
     const foundCount = allRefs.filter((t) => t.path !== null).length;
     let fidelity: XdtshareFidelity;
-    const hasDbOnlyMember = allA.some((a) => a.session.agentDeviceId || a.session.agentKind === 'acp');
+    const hasDbOnlyMember = allA.some((a) => a.session.projectReplay || a.session.agentDeviceId || a.session.agentKind === 'acp');
     if (allRefs.length === 0 || foundCount === 0) fidelity = 'db-only';
     else if (foundCount === allRefs.length && !hasDbOnlyMember) fidelity = 'full';
     else fidelity = 'partial';
@@ -812,6 +840,7 @@ export function createSessionShareExporter(ports: SessionShareExportPorts) {
         JSON.stringify(
           {
             ...buildSessionSnapshot(a.session, b.activeSdkSessionId),
+            ...(a.session.projectReplay ? { projectReplay: true } : {}),
             ...(opts.migration ? { migrationSourceId: a.session.id, status: a.session.status } : {}),
           },
           null,

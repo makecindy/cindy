@@ -4,6 +4,11 @@ import path from 'node:path';
 
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import Database from 'better-sqlite3';
+import { MakerMemoryManager, USER_MEMORY_SCOPE_KEY, type MakerMemoryManagerDeps } from '@cindy/maker-core';
+import { collectSetupUserMemory, importSetupUserMemory } from '../setupUserMemoryCore.js';
+import { createSetupTransferSource } from '../transfer.js';
+import { setupTransferClient } from '../setupLocalSkillPortsCore.js';
 import type { SetupSnapshotRequest } from '@cindy/device-link';
 import type { IpcMainInvokeEvent } from 'electron';
 
@@ -117,6 +122,7 @@ function harness(overrides: Partial<SetupMigrationServiceDeps> = {}, apply: Part
     ...overrides,
   };
   return {
+    deps,
     service: createSetupMigrationService(deps),
     remote,
     setOwner: (next: string | null) => {
@@ -683,6 +689,20 @@ describe('setup migration service', () => {
     expect(remote).toHaveBeenCalledTimes(6);
   });
 
+  it('recognizes a computer whose only portable data is account memory', async () => {
+    const { service } = harness({
+      listDevices: async () => [device()],
+      invokeRemote: async (_deviceId, request) =>
+        request.action === 'caps'
+          ? { setupSnapshot: 1 }
+          : snapshot({ hints: { ...snapshot().hints, userMemory: true } }),
+    });
+    expect(await service.firstRunGuide()).toMatchObject({
+      migration: true,
+      recommendedSource: { deviceId: 'dev-old' },
+    });
+  });
+
   it('does not treat online-but-empty desktops as unreachable or set pendingMigrationOffer', async () => {
     const { service, state } = harness({
       listDevices: async () => [device(), device({ deviceId: 'self', isSelf: true })],
@@ -938,3 +958,69 @@ for (const group of HOST_OWNED_GROUPS) {
     });
   }
 }
+
+it('copies account memory between isolated profiles through preview, approval, encrypted transfer and repeated apply', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'setup-account-copy-'));
+  const logger: MakerMemoryManagerDeps['logger'] = {
+    trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger,
+  };
+  const profile = (basePath: string) => new MakerMemoryManager({
+    basePath, agents: {}, logger, initialEnabled: true, sqliteFactory: file => new Database(file),
+  });
+  const from = path.join(root, 'source');
+  const to = path.join(root, 'destination');
+  const old = profile(from);
+  const current = profile(to);
+  onTestFinished(() => {
+    old.dispose();
+    current.dispose();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const store = await old.getStore(USER_MEMORY_SCOPE_KEY);
+  const note = { type: 'feedback' as const, name: 'testing', title: 'Testing', description: 'Test policy', body: 'isolatedfixture' };
+  await store.write(note);
+  const original = harness();
+  original.deps.source.readHints = async () => ({ builtinKeys: [], imChannels: [], sshHostCount: 0, userMemory: true });
+  const approved = vi.fn(async () => true);
+  const handle = createSetupTransferSource({
+    ownerKey: () => 'owner-a', requesterName: async () => 'Target', confirm: approved,
+    collectUserMemory: () => collectSetupUserMemory(from, () => {}),
+    describeSecrets: async () => [], describeSshHosts: async () => [], sshKeyFingerprint: () => null,
+    collectSecrets: async () => ({ providers: [], plugins: [], mcpServers: [], builtinKeys: [] }),
+    authorizeSsh: async () => [],
+  });
+  const state = createOverrideSettingsFile<PersistedSetupMigrationState>({
+    filePath: () => path.join(to, 'setup-migration-state.json'),
+    defaults: { lastRun: null, suggestionDismissed: false }, normalize: raw => raw as PersistedSetupMigrationState,
+    log: { info: vi.fn(), warn: vi.fn() }, label: 'setup-migration',
+  });
+  const migrate = async () => {
+    const { service } = harness({
+      executionRoot: () => to, readState: () => state.read(),
+      updateState: (edit, assertWritable, publishLocked) => state.updateAtomic(
+        ({ value }) => edit(value), { preserveDefaults: true, assertWritable, publishLocked }),
+      invokeRemote: (_, request) => original.service.handleRemote(request),
+      transfer: deviceId => ({
+        ...original.deps.transfer(deviceId),
+        transfer: setupTransferClient(deviceId, async (_, request) => ({ ok: true, result: await handle(request, 'target') })),
+        importUserMemory: (entries, check) => importSetupUserMemory(current, to, entries, check),
+      }),
+    });
+    const plan = await service.preview('dev-old', 7);
+    expect(plan.userMemory?.state).toBe('ready');
+    expect(JSON.stringify(plan)).not.toContain(note.body);
+    const response = await service.applyWindowRequest({ planId: plan.planId, keys: ['user-memory'], approvedPluginKeys: [] },
+      7, async () => true, () => {});
+    return response.results;
+  };
+  expect(await migrate()).toEqual([{ key: 'user-memory', outcome: 'done' }]);
+  expect(await migrate()).toEqual([{ key: 'user-memory', outcome: 'skipped' }]);
+  await store.write({ ...note, name: 'another' });
+  expect(await migrate()).toEqual([{ key: 'user-memory', outcome: 'done' }]);
+  expect(approved).toHaveBeenCalledTimes(3);
+  const target = await current.getStore(USER_MEMORY_SCOPE_KEY);
+  expect(await target.search(note.body)).toHaveLength(2);
+  for (const file of ['setup-migration-state.json', 'setup-migration-apply.json']) {
+    expect(fs.readFileSync(path.join(to, file), 'utf8')).not.toContain(note.body);
+  }
+});

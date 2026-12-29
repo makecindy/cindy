@@ -61,26 +61,46 @@ export function peerAttachmentFinishTimeoutMs(size: number): number {
 
 export const PEER_ATTACHMENT_STREAM_WINDOW = 3;
 
+export interface PeerUploadCheckpoint {
+  ticket?: string;
+  resumedBytes?: number;
+  paths?: Set<"direct" | "relay">;
+}
+
 export async function uploadPeerAttachment(
   metadata: Omit<PeerAttachment, "ticket">,
   read: (offset: number, length: number) => Promise<string>,
-  invoke: (
-    request: Record<string, unknown>,
-    timeoutMs?: number,
-    body?: string,
-  ) => Promise<unknown>,
+  invoke: (request: Record<string, unknown>, timeoutMs?: number, body?: string) => Promise<unknown>,
   check: () => void,
   onProgress?: (bytes: number) => void,
   stream = false,
   assertDeliveryCurrent?: () => void,
+  checkpoint?: PeerUploadCheckpoint,
 ): Promise<string> {
   let committed = false;
   check();
-  const { ticket } = (await invoke({ op: "begin", ...metadata })) as {
-    ticket: string;
-  };
-  if (typeof ticket !== "string" || !/^[a-f0-9-]{36}$/.test(ticket))
+  const previous = checkpoint?.ticket;
+  const reply = (await invoke(
+    previous
+      ? { op: "resume", ticket: previous, size: metadata.size, sha256: metadata.sha256 }
+      : { op: "begin", ...metadata },
+  )) as { ticket: string; offset?: number };
+  const ticket = reply.ticket;
+  const start = previous ? reply.offset : 0;
+  if (
+    typeof ticket !== "string" ||
+    !/^[a-f0-9-]{36}$/.test(ticket) ||
+    (previous && previous !== ticket) ||
+    typeof start !== "number" ||
+    !Number.isSafeInteger(start) ||
+    start < 0 ||
+    start > metadata.size
+  )
     throw new Error("INVALID_PEER_ATTACHMENT");
+  if (checkpoint) {
+    checkpoint.ticket = ticket;
+    checkpoint.resumedBytes = start;
+  }
   const window = stream ? PEER_ATTACHMENT_STREAM_WINDOW : 1;
   const writeTimeoutMs = stream ? 15_000 * window : undefined;
   const inFlight: Promise<number>[] = [];
@@ -90,13 +110,16 @@ export async function uploadPeerAttachment(
     onProgress?.(end);
   };
   try {
-    for (let offset = 0; offset < metadata.size; offset += 1024 * 1024) {
+    if (start) {
+      check();
+      onProgress?.(start);
+    }
+    for (let offset = start; offset < metadata.size; offset += 1024 * 1024) {
       check();
       const end = Math.min(offset + 1024 * 1024, metadata.size);
       const data = await read(offset, end - offset);
       check();
-      while (inFlight.length >= window || (failed && inFlight.length))
-        await settleOldest();
+      while (inFlight.length >= window || (failed && inFlight.length)) await settleOldest();
       if (assertDeliveryCurrent) check();
       const write = (
         stream
@@ -110,15 +133,12 @@ export async function uploadPeerAttachment(
     }
     while (inFlight.length) await settleOldest();
     check();
-    await invoke(
-      { op: "finish", ticket },
-      peerAttachmentFinishTimeoutMs(metadata.size),
-    );
+    await invoke({ op: "finish", ticket }, peerAttachmentFinishTimeoutMs(metadata.size));
     committed = true;
     (assertDeliveryCurrent ?? check)();
     return buildPeerAttachmentRef({ ...metadata, ticket });
   } catch (error) {
-    if (!committed || !assertDeliveryCurrent)
+    if (!checkpoint && (!committed || !assertDeliveryCurrent))
       void invoke({ op: "cancel", ticket }).catch(() => {});
     throw error;
   }

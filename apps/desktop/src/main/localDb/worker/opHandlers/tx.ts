@@ -4313,6 +4313,45 @@ function sanitizeForkedMessageContent(
   }
 }
 
+function advanceProjectTranscript(
+  db: Database.Database, session: Record<string, unknown>, messages: unknown[], expected: unknown,
+): number {
+  const base = asRecord(expected, 'projectTail');
+  const id = expectString(session.id, 'session.id');
+  const sdk = expectString(base.sdk, 'projectTail.sdk');
+  const next = expectString(session.sdkSessionId, 'session.sdkSessionId');
+  const changed = (): never => { throw Object.assign(new Error('MIGRATION_SESSION_CHANGED'), { code: 'SHARE_CONFLICT' }); };
+  if (session.agentKind !== 'pi' || sdk === next || session.source !== 'shared' ||
+      session.workspaceKind !== 'project' || session.worktreePath || session.clearedAt != null) changed();
+  const current = db.prepare(`SELECT id FROM sessions WHERE id = ? AND source = 'shared' AND agent_kind = 'pi'
+    AND sdk_session_id = ? AND title = ? AND status = ? AND working_dir = ? AND workspace_kind = 'project'
+    AND worktree_path IS NULL AND cleared_at IS NULL AND orca_role IS NULL AND remote_host_id IS NULL
+    AND agent_device_id IS NULL AND NOT EXISTS (SELECT 1 FROM bot_session_links WHERE session_id = sessions.id)`)
+    .get(id, sdk, session.title, session.status, session.workingDir);
+  if (!current) changed();
+  const rows = db.prepare(`SELECT id, client_id AS clientId, role, content, tool_use_id AS toolUseId,
+    agent_meta AS agentMeta, agent_kind AS agentKind, created_at AS createdAt, rewind_at AS rewindAt
+    FROM messages WHERE session_id = ? ORDER BY created_at, rowid`).all(id) as Record<string, unknown>[];
+  if (!rows.length || rows.length !== base.count || rows.length >= messages.length) changed();
+  const updateMeta = db.prepare('UPDATE messages SET agent_meta = ? WHERE session_id = ? AND id = ?');
+  for (const [i, row] of rows.entries()) {
+    const incoming = asRecord(messages[i], 'messages[]');
+    for (const key of ['clientId', 'role', 'content', 'toolUseId', 'agentKind', 'createdAt', 'rewindAt']) {
+      if (row[key] !== (incoming[key] ?? null)) changed();
+    }
+    if (row.agentMeta !== incoming.agentMeta) {
+      const meta = JSON.parse(expectString(row.agentMeta, 'agentMeta'));
+      if (meta?.sdkSessionId !== sdk || JSON.stringify({ ...meta, sdkSessionId: next }) !== incoming.agentMeta) changed();
+      updateMeta.run(incoming.agentMeta, id, row.id);
+    }
+  }
+  db.prepare(`UPDATE sessions SET sdk_session_id = ?, total_token_usage = ?, total_cost_usd = ?,
+    context_tokens = ?, context_window = ?, updated_at = ?, user_send_at = ? WHERE id = ?`)
+    .run(next, session.totalTokenUsage, session.totalCostUsd, session.contextTokens, session.contextWindow,
+      session.updatedAt, session.userSendAt, id);
+  return rows.length;
+}
+
 function sessionImportShare(db: Database.Database, args: unknown): { messageCount: number } {
   const payload = asRecord(args, 'session.importShare args');
   const session = asRecord(payload.session, 'session');
@@ -4331,6 +4370,9 @@ function sessionImportShare(db: Database.Database, args: unknown): { messageCoun
         };
       });
   const orca = payload.orca == null ? null : asRecord(payload.orca, 'orca');
+  if (payload.projectTail && (orca || replaceSessions.length || payload.taskImages || session.shareOriginId)) {
+    throw new Error('MIGRATION_SESSION_CHANGED');
+  }
   const insertSession = db.prepare(
     `INSERT INTO sessions (
       id, title, working_dir, workspace_kind, worktree_path, model, effort, permission_mode, provider_id, status,
@@ -4345,12 +4387,13 @@ function sessionImportShare(db: Database.Database, args: unknown): { messageCoun
   ): number => {
     const sessionId = expectString(rawSession.id, 'session.id');
     const existing = db.prepare('SELECT id FROM sessions WHERE id = ? LIMIT 1').get(sessionId);
-    if (existing) {
+    if (payload.projectTail) {
+      rawMessages = rawMessages.slice(advanceProjectTranscript(db, rawSession, rawMessages, payload.projectTail));
+    } else if (existing) {
       throw Object.assign(new Error(`session already exists: ${sessionId}`), {
         code: 'ALREADY_EXISTS',
       });
-    }
-    insertSession.run(
+    } else insertSession.run(
       sessionId,
       expectString(rawSession.title, 'session.title'),
       nullableString(rawSession.workingDir),
@@ -4382,6 +4425,10 @@ function sessionImportShare(db: Database.Database, args: unknown): { messageCoun
       expectNumber(rawSession.createdAt, 'session.createdAt'),
       expectNumber(rawSession.updatedAt, 'session.updatedAt'),
     );
+    if (!payload.projectTail && rawSession.projectDir != null) {
+      db.prepare('UPDATE sessions SET project_dir = ? WHERE id = ?')
+        .run(expectString(rawSession.projectDir, 'session.projectDir'), sessionId);
+    }
     if (rawSession.shareOriginId != null) {
       runSessionImportTransaction(db, {
         action: 'shareHandoff', sessionId, shareOriginId: rawSession.shareOriginId, now: rawSession.updatedAt,

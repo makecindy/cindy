@@ -117,6 +117,11 @@ it('rejects receiver-only task requests at the originating document', async () =
   const remote = vi.fn(async () => 2);
   const route = (action: string) => routeTaskCopy({action}, 'peer', () => 'self', () => false, local, remote, operation().check);
   await expect(route('receive')).rejects.toThrow('MIGRATION_ACCESS_REVOKED');
+  for (const action of ['project-read', 'project-delta', 'project-release', 'project-confirm', 'project-finish']) {
+    await expect(route(action)).rejects.toThrow('MIGRATION_ACCESS_REVOKED');
+    await expect(routeTaskCopy({ action }, null, () => 'self', () => false, local, remote, operation().check))
+      .rejects.toThrow('MIGRATION_ACCESS_REVOKED');
+  }
   expect(remote).not.toHaveBeenCalled();
   expect(await route('status')).toBe(2);
   expect(remote).toHaveBeenCalledExactlyOnceWith('peer', {action:'status'});

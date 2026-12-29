@@ -214,3 +214,52 @@ describe("peer acceleration policy", () => {
     }
   });
 });
+
+it("resumes from the receiver's byte count and never replays an already completed upload", async () => {
+  const ticket = "12345678-1234-1234-1234-123456789012";
+  const meta = { size: 8, sha256: "a".repeat(64) };
+  const checkpoint = { ticket, resumedBytes: 0 };
+  for (const offset of [3, 8]) {
+    const read = vi.fn(async () => "aGVsbG8=");
+    const calls: unknown[] = [];
+    const result = await uploadPeerAttachment(
+      meta,
+      read,
+      async (request) => {
+        calls.push(request.op);
+        return request.op === "resume" ? { ticket, offset } : { ok: true };
+      },
+      () => {},
+      undefined,
+      true,
+      undefined,
+      checkpoint,
+    );
+    expect(parsePeerAttachmentRef(result)).toMatchObject({ ticket, ...meta });
+    expect(checkpoint.resumedBytes).toBe(offset);
+    expect(calls).toEqual(offset === 8 ? ["resume", "finish"] : ["resume", "write", "finish"]);
+    if (offset === 8) expect(read).not.toHaveBeenCalled();
+    else expect(read).toHaveBeenCalledExactlyOnceWith(3, 5);
+  }
+  for (const reply of [
+    { ticket, offset: 9 },
+    { ticket, offset: -1 },
+    { ticket, offset: 0.5 },
+    { ticket: "00000000-0000-0000-0000-000000000000", offset: 2 },
+  ]) {
+    const read = vi.fn(async () => "");
+    await expect(
+      uploadPeerAttachment(
+        meta,
+        read,
+        async () => reply,
+        () => {},
+        undefined,
+        true,
+        undefined,
+        checkpoint,
+      ),
+    ).rejects.toThrow("INVALID_PEER_ATTACHMENT");
+    expect(read).not.toHaveBeenCalled();
+  }
+});

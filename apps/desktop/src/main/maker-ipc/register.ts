@@ -5482,6 +5482,10 @@ let botGroupChatServiceHolder: BotGroupChatService | null = null;
 function settleCompanionOwner(): void { void botGroupChatServiceHolder?.chatServer; }
 let unsubscribeCompanionCloudBroadcast: (() => void) | null = null;
 const companionArrivalNotices = (botId: string) => activeCompanionCloud()?.arrivalNotices(botId) ?? [];
+const companionRestoreReport = (botId: string, actorId: string) => {
+  const entry = activeCompanionCloud()?.state.bot(botId);
+  return entry?.actorId === actorId && !entry.demoted ? entry.restoreReport : undefined;
+};
 const listCompanionDevices = async () => (await handleListDevices(deviceDirectoryDeps())).devices;
 async function companionCloudPeerVersion(deviceId: string, receive = false): Promise<number> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -19005,6 +19009,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (mock) return mock.snapshot();
     return companionCloudView(currentCompanionHomes().snapshot(), listCompanionDevices, companionArrivalNotices);
   });
+  ipcMain.handle(MAKER_INVOKE.COMPANION_CLOUD_MIGRATION_STATE, async (event) => {
+    assertTrustedAppRendererEvent(event);
+    const mock = companionProfileUiMock();
+    if (mock) return mock.snapshot();
+    return companionCloudView(currentCompanionHomes().snapshot(), listCompanionDevices, companionArrivalNotices, companionRestoreReport);
+  });
   ipcMain.handle(MAKER_INVOKE.COMPANION_CLOUD_DISMISS_NOTICES, async (event, botId: unknown) => {
     assertTrustedAppRendererEvent(event);
     const id = companionBotId(botId);
@@ -19047,6 +19057,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (typeof targetDeviceId !== 'string' || !targetDeviceId || targetDeviceId.length > 200) throwIpcError('INVALID_PARAMS', 'targetDeviceId required');
     currentCompanionHomes();
     return activeCompanionCloud()?.switchHome(id, targetDeviceId, companionSwitchOptions(options)) ?? companionNotEnabled;
+  });
+  ipcMain.handle(MAKER_INVOKE.COMPANION_CLOUD_RESUME_LOCAL, async (event, botId: unknown, target: unknown, actor: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const id = companionBotId(botId);
+    if (typeof target !== 'string' || !target || target.length > 200) throwIpcError('INVALID_PARAMS', 'targetDeviceId required');
+    currentCompanionHomes();
+    if (typeof actor !== 'string' || !actor || actor.length > 200 || actor.trim() !== actor) throwIpcError('INVALID_PARAMS', 'actorId required');
+    return activeCompanionCloud()?.resumeLocalRestore(id, target, actor) ?? companionNotEnabled;
   });
   ipcMain.handle(MAKER_INVOKE.COMPANION_CLOUD_TRANSCRIPT, async (event, botId: unknown, before: unknown) => {
     assertTrustedAppRendererEvent(event);

@@ -10,6 +10,7 @@ import {
   canUsePeerInvoke,
   type InvokeResultPayload,
   uploadPeerAttachment,
+  type PeerUploadCheckpoint,
   parsePeerAttachmentRef,
   FILE_PEER_CHUNK_BYTES,
   FILE_PEER_MAX_BYTES,
@@ -1758,7 +1759,9 @@ async function tryUploadPeerAttachment(
   onProgress?: (bytes: number) => void,
   signal?: AbortSignal,
   purpose?: 'plugin-package' | 'task-copy',
+  checkpoint?: PeerUploadCheckpoint,
 ): Promise<string | null> {
+  if (checkpoint && purpose !== 'task-copy') throw new Error('FILE_PEER_DENIED');
   refreshCooldownOwner();
   const isCurrent = captureFilePeerScope(peer);
   const check = () => {
@@ -1777,6 +1780,7 @@ async function tryUploadPeerAttachment(
       && canSendPeerAttachment(caps, size));
   const upload = async () => {
     checkActive();
+    if (checkpoint?.ticket) cooldown.success(coolKey);
     if (cooldown.remaining(coolKey)) return null;
     let handle: FileHandle | undefined;
     let active: Outgoing | undefined;
@@ -1849,9 +1853,16 @@ async function tryUploadPeerAttachment(
           return response.result;
         },
         checkActive,
-        onProgress,
+        (bytes) => {
+          if (checkpoint && bytes > (checkpoint.resumedBytes ?? 0)) {
+            const route = out.stream ? streamPath(peer) : out.path;
+            if (route === 'direct' || route === 'relay') (checkpoint.paths ??= new Set()).add(route);
+          }
+          onProgress?.(bytes);
+        },
         out.streamAttachments === true,
         access && (() => { check(); access.deliver(); }),
+        checkpoint,
       );
       const ms = Date.now() - transferStartedAt;
       log.debug(

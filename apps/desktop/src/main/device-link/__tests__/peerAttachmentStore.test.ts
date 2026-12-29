@@ -168,3 +168,20 @@ it('accepts raw-byte blocks and lands writes dispatched back to back in order', 
     }),
   ).rejects.toThrow('BLOCK');
 });
+
+it('resumes only the same peer and content, using the stored byte count even after a lost finish reply', async () => {
+  const { ticket } = (await handlePeerAttachment('a', { op: 'begin', ...metadata })) as { ticket: string };
+  await handlePeerAttachment('a', { op: 'write', ticket, offset: 0, data: Buffer.from('hel') });
+  const resume = { op: 'resume', ticket, ...metadata };
+  await expect(handlePeerAttachment('b', resume)).rejects.toThrow('FILE_PEER_DENIED');
+  await expect(handlePeerAttachment('a', { ...resume, size: 6 })).rejects.toThrow('FILE_PEER_DENIED');
+  await expect(handlePeerAttachment('a', { ...resume, sha256: 'b'.repeat(64) })).rejects.toThrow(
+    'FILE_PEER_DENIED',
+  );
+  await expect(handlePeerAttachment('a', resume)).resolves.toEqual({ ticket, offset: 3 });
+  await handlePeerAttachment('a', { op: 'write', ticket, offset: 3, data: Buffer.from('lo') });
+  await handlePeerAttachment('a', { op: 'finish', ticket });
+  await expect(handlePeerAttachment('a', resume)).resolves.toEqual({ ticket, offset: 5 });
+  state.current = false;
+  await expect(handlePeerAttachment('a', resume)).rejects.toThrow();
+});

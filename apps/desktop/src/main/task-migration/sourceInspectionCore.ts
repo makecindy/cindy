@@ -3,9 +3,17 @@ import { hasRestorableQueueSnapshotItem, isOrcaReportStopSnapshotMarker } from '
 import type { DbClient } from '../localDb/client/DbClient';
 import type { XdtshareAgentKind } from '../session-share/xdtshareFormat.pure';
 import { physicalWorktreeKey } from '../worktree/resourceLock';
+import { isProjectHistorySource } from './projectInventoryCore';
 import { estimateWorkspace } from './workspace';
 
 type Scope = { db: DbClient; assertCurrent(): void };
+
+type InspectionOptions = {
+  allowRunning?: boolean;
+  allowQueued?: boolean;
+  projectHistory?: boolean;
+  projectReplay?: boolean;
+};
 
 export interface SourceSession {
   id: string;
@@ -51,9 +59,8 @@ export function createTaskSourceInspection(
   async function assertSource(
     scope: Scope,
     sessionId: string,
-    worker = false,
-    allowRunning = false,
-    allowQueued = false,
+    worker: boolean,
+    { allowRunning = false, allowQueued, projectHistory, projectReplay }: InspectionOptions,
   ): Promise<SourceSession> {
     const row = await scope.db.queryOne<SourceSession>(
       'SELECT id, working_dir AS workingDir, project_dir AS projectDir, workspace_kind AS workspaceKind, remote_host_id AS remoteHostId, agent_device_id AS agentDeviceId, orca_remote_lead AS orcaRemoteLead, status, source, orca_role AS orcaRole, agent_kind AS agentKind, provider_id AS providerId, updated_at AS updatedAt FROM sessions WHERE id = ?',
@@ -62,16 +69,18 @@ export function createTaskSourceInspection(
     scope.assertCurrent();
     if (
       !row ||
-      !(row.status === 'active' || (worker && row.status === 'archived')) ||
+      !(row.status === 'active' || ((worker || projectHistory) && row.status === 'archived')) ||
       !row.workingDir ||
       row.remoteHostId ||
       row.orcaRemoteLead ||
       (worker ? row.orcaRole !== 'worker' : row.orcaRole === 'worker') ||
-      !['desktop', 'shared', 'feishu'].includes(row.source)
+      (projectHistory
+        ? row.workspaceKind !== 'project' || !isProjectHistorySource(row.source)
+        : !['desktop', 'shared', 'feishu'].includes(row.source))
     )
       throw new Error('MIGRATION_TASK_UNSUPPORTED');
-    if (row.agentDeviceId) throw new Error('MIGRATION_REMOTE_AGENT_UNSUPPORTED');
-    if (!allowQueued && await persistedQueuedInputState(scope, sessionId) !== 'none')
+    if (row.agentDeviceId && !(projectHistory && projectReplay)) throw new Error('MIGRATION_REMOTE_AGENT_UNSUPPORTED');
+    if ((projectHistory || !allowQueued) && await persistedQueuedInputState(scope, sessionId) !== 'none')
       throw new Error('MIGRATION_TASK_QUEUED');
     checkBusy(sessionId, allowRunning);
     return row;
@@ -80,10 +89,9 @@ export function createTaskSourceInspection(
   async function sourceGroup(
     scope: Scope,
     sessionId: string,
-    allowRunning = false,
-    allowQueued = false,
+    options: InspectionOptions = {},
   ): Promise<SourceSession[]> {
-    const lead = await assertSource(scope, sessionId, false, allowRunning, allowQueued);
+    const lead = await assertSource(scope, sessionId, false, options);
     if (lead.orcaRole !== 'lead') return [lead];
     scope.assertCurrent();
     const team = await activeTeam(sessionId, scope.assertCurrent);
@@ -102,7 +110,7 @@ export function createTaskSourceInspection(
     scope.assertCurrent();
     const members = [lead];
     for (const row of rows)
-      members.push(await assertSource(scope, row.sessionId, true, allowRunning, allowQueued));
+      members.push(await assertSource(scope, row.sessionId, true, options));
     scope.assertCurrent();
     return members;
   }

@@ -7108,6 +7108,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ): Promise<import('../shared/botGroupChat').BotGroupMutationResult> =>
       ipcRenderer.invoke('maker:bot-group:plan-edit', input),
     onBotGroupChanged: fanOutBotGroupChanged,
+    getCompanionMigrationState: (): Promise<import('../shared/companionCloud').CompanionCloudSnapshot> =>
+      ipcRenderer.invoke('maker:companion-cloud:migration-state'),
+    resumeCompanionMigration: (botId: string, targetDeviceId: string, actorId: string): Promise<import('../shared/companionCloud').CompanionCloudActionResult> =>
+      ipcRenderer.invoke('maker:companion-cloud:resume-local', botId, targetDeviceId, actorId),
     getCompanionCloudState: (): Promise<import('../shared/companionCloud').CompanionCloudSnapshot> =>
       ipcRenderer.invoke('maker:companion-cloud:state'),
     onCompanionCloudChanged: fanOutCompanionCloudChanged,

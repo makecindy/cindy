@@ -1,4 +1,4 @@
-import type { CompanionCloudActor, CompanionCloudHomeDevice, CompanionCloudSnapshot, CompanionCindyCopy,
+import type { CompanionCloudActor, CompanionCloudHomeDevice, CompanionCloudSnapshot, CompanionCindyCopy, CompanionRestoreReport,
   CompanionCloudActionResult, CompanionDeleteOptions, CompanionProfileRepairRequest, CompanionProfileRepairResult,
   CompanionSwitchOptions, CompanionTakeOverOptions, CompanionHomeChoices, CompanionTransferTarget, CompanionTranscriptMessage, CompanionTranscriptPage } from '../../../desktop/src/shared/companionCloud.js';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
@@ -134,6 +134,16 @@ const ACTION_OBJECTS = {
   'result.profileFailure': { field: 'required', maxLength: 'required' },
 } as const;
 
+const STATE_FIELDS = {
+  result: { enabled: 'required', selfDeviceId: 'required', humanActorId: 'required', actors: 'required',
+    demotedBotIds: 'required' } satisfies ResultFields<Omit<CompanionCloudSnapshot, 'localOnly'>>,
+  'result.actors[]': { id: 'required', externalId: 'required', name: 'required', avatar: 'required',
+    homeDeviceId: 'required', homeDevice: 'optional', arrivalNotices: 'optional',
+    profileFailure: 'optional', needsModelSetup: 'optional' } satisfies ResultFields<Omit<CompanionCloudActor, 'localPrunedBefore' | 'restoreReport'>>,
+  'result.actors[].homeDevice': { deviceId: 'required', name: 'required', online: 'required',
+    remoteControlEnabled: 'optional', isSelf: 'required' } satisfies ResultFields<CompanionCloudHomeDevice>,
+} as const;
+
 export const COMPANION_CLOUD_RESULT_FIELDS = {
   'maker:companion-cloud:repair-profile': {
     ...ACTION_OBJECTS,
@@ -144,14 +154,16 @@ export const COMPANION_CLOUD_RESULT_FIELDS = {
   'maker:companion-cloud:delete': ACTION_OBJECTS,
   'maker:companion-cloud:switch-home': ACTION_OBJECTS,
   'maker:companion-cloud:take-over': ACTION_OBJECTS,
-  'maker:companion-cloud:state': {
-    result: { enabled: 'required', selfDeviceId: 'required', humanActorId: 'required', actors: 'required',
-      demotedBotIds: 'required' } satisfies ResultFields<Omit<CompanionCloudSnapshot, 'localOnly'>>,
-    'result.actors[]': { id: 'required', externalId: 'required', name: 'required', avatar: 'required',
-      homeDeviceId: 'required', homeDevice: 'optional', arrivalNotices: 'optional',
-      profileFailure: 'optional', needsModelSetup: 'optional' } satisfies ResultFields<Omit<CompanionCloudActor, 'localPrunedBefore'>>,
-    'result.actors[].homeDevice': { deviceId: 'required', name: 'required', online: 'required',
-      remoteControlEnabled: 'optional', isSelf: 'required' } satisfies ResultFields<CompanionCloudHomeDevice>,
+  'maker:companion-cloud:state': STATE_FIELDS,
+  'maker:companion-cloud:resume-local': ACTION_OBJECTS,
+  'maker:companion-cloud:migration-state': {
+    ...STATE_FIELDS,
+    'result.actors[]': { ...STATE_FIELDS['result.actors[]'], restoreReport: 'optional' } satisfies ResultFields<Omit<CompanionCloudActor, 'localPrunedBefore'>>,
+    'result.actors[].restoreReport': {
+      completedAt: 'required', profile: 'required', memories: 'required', restoredMemories: 'required',
+      skills: 'required', restoredSkills: 'required', inserted: 'required', hasMoreOlder: 'required',
+      missingAttachments: 'required', missingModelAtArrival: 'optional', incomplete: 'required',
+    } satisfies ResultFields<CompanionRestoreReport>,
   },
   'maker:companion-cloud:home-choices': {
     result: { homeDeviceId: 'required', homeName: 'optional', mode: 'required', reason: 'optional',
@@ -197,6 +209,9 @@ export function companionCloudBindings(getReads: () => CompanionCloudReadPort | 
       active => active.switchHome(id as string, target as string, options as CompanionSwitchOptions | undefined)),
     'maker:companion-cloud:take-over': ([id, options], ctx) => reads().write(ctx,
       active => active.takeOver(id as string, options as CompanionTakeOverOptions | undefined)),
+    'maker:companion-cloud:migration-state': (_args, ctx) => reads().read(ctx, active => active.readCloudState(true)),
+    'maker:companion-cloud:resume-local': ([id, target, actor], ctx) => reads().write(ctx,
+      active => active.resumeLocalRestore(id as string, target as string, actor as string)),
     'maker:companion-cloud:state': (_args, ctx) => reads().read(ctx, active => active.readCloudState()),
     'maker:companion-cloud:home-choices': ([id], ctx) => reads().read(ctx,
       (active, access) => active.readCloud(access, runtime => runtime.homeChoices(id as string)), id as string),

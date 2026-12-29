@@ -139,3 +139,38 @@ describe('setup transfer error-code mapping across real device-link dispatch', (
     });
   });
 });
+
+describe('account memory over device link', () => {
+  const entry = { type: 'user' as const, name: 'drink', title: 'Drink', description: 'Favorite', body: 'oolong' };
+  const input = { deviceId: 'dev-old', ssh: null, onCode: vi.fn(),
+    secrets: { userMemory: true as const, providers: [], builtinKeys: [], mcpServers: [], plugins: [] } };
+  it('advertises support, confirms explicitly and sends the contents only inside the sealed reply', async () => {
+    const confirm = vi.fn(async () => true);
+    const describeSecrets = vi.fn(async () => []);
+    const collectSecrets = vi.fn(async () => ({ providers: [], plugins: [], mcpServers: [], builtinKeys: [] }));
+    const { invoke } = createWiredPair({ confirm, describeSecrets, collectSecrets, collectUserMemory: async () => [entry] });
+    const result = await requestSetupTransfer({
+      randomId: () => 'memory-request',
+      invoke: async (device, request) => {
+        const reply = await invoke(device, request);
+        expect(JSON.stringify([request, reply])).not.toContain(entry.body);
+        return reply;
+      },
+    }, input);
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ userMemory: true, secrets: [] }), expect.any(Number));
+    expect(result.secrets?.userMemory).toEqual([entry]);
+    expect(describeSecrets).not.toHaveBeenCalled();
+    expect(collectSecrets).not.toHaveBeenCalled();
+  });
+  it('does not read memory on refusal or send a request to older versions', async () => {
+    const collectUserMemory = vi.fn(async () => [entry]);
+    const denied = createWiredPair({ confirm: async () => false, collectUserMemory });
+    await expect(requestSetupTransfer({ invoke: denied.invoke, randomId: () => 'memory-request' }, input))
+      .rejects.toThrow('SETUP_TRANSFER_DECLINED');
+    expect(collectUserMemory).not.toHaveBeenCalled();
+    const invoke = vi.fn(createWiredPair({}).invoke);
+    await expect(requestSetupTransfer({ invoke, randomId: () => 'memory-request' }, input))
+      .rejects.toThrow('SETUP_SOURCE_OUTDATED');
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+});

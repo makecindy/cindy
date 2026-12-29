@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen } from '@testing-library/react';
-import { createMemoryRouter, RouterProvider } from 'react-router-dom';
+import { createMemoryRouter, MemoryRouter, Outlet, Route, RouterProvider, Routes } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { Tooltip } from '@/components/ui/tooltip';
 import { WorktreeProvider } from '@/contexts/WorktreeContext';
 import { PrRefsProvider } from '@/contexts/PrRefsContext';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { renameDeviceLinkDevice } from '@/features/device-link/useDeviceLinkDeviceList';
+import { renameDeviceLinkDevice, retryDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
+import { clearSetupMigrationOfferBanner, showSetupMigrationOfferBanner } from '@/features/setup-migration/setupMigrationStore';
+import * as sessionHooks from '@/hooks/useCCSessions';
 import i18n from '@/i18n';
 import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { applyAgentDeviceModelChoice, getDraft, patchDraft, setNewMakerDraftOwner } from '@/state/newMakerDraft';
@@ -23,6 +25,8 @@ vi.mock('@/components/new-chat/ChatInput', () => ({ ChatInput: () => null }));
 
 afterEach(() => {
   cleanup();
+  clearSetupMigrationOfferBanner();
+  vi.restoreAllMocks();
   setCurrentAuthDeviceId(null);
   setNewMakerDraftOwner(null);
   setDataOwnerGeneration(null);
@@ -30,7 +34,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('refreshes the selected model source on the new task page without changing the draft choice', async () => {
+async function prepareDraftDevices() {
   const agent = { deviceId: 'agent', name: 'Studio', platform: 'win32', appVersion: '1',
     online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false, lastSeenAt: null };
   const host = { ...agent, deviceId: 'host', name: 'Office' };
@@ -58,7 +62,7 @@ it('refreshes the selected model source on the new task page without changing th
       crossAgent: { onStep: subscribe, detect: async () => ({ items: [] }) },
       onDesktopCommandTriggered: subscribe, onPiPackagesChanged: subscribe,
     },
-    ghosts: { listSync: () => ({ ghosts: [] }), uiPrompts: async () => [], onChanged: subscribe },
+    ghosts: { listSync: () => ({ ghosts: [] }), listPickerModels: async () => [], uiPrompts: async () => [], onChanged: subscribe },
     localDb: {
       projectAliases: { list: async () => [], onChanged: subscribe },
       recentWorkdirs: { list: async () => [], onChanged: subscribe },
@@ -73,7 +77,49 @@ it('refreshes the selected model source on the new task page without changing th
   setDataOwnerGeneration(owner);
   setCurrentAuthDeviceId(self.deviceId);
   setNewMakerDraftOwner(owner);
+  retryDeviceLinkDeviceList();
   await i18n.changeLanguage('zh-CN');
+  return { agent, host, self, directory };
+}
+
+it.each(['center', 'bottom'])('shows one migration hint on an empty local home after release notes close with %s input', async position => {
+  localStorage.setItem('chat.draftInputPosition', position);
+  const { host, self, directory } = await prepareDraftDevices();
+  directory.resolve({ devices: [host, self] });
+  const empty = { isLoading: false, hasSessions: false, error: null, createSession: vi.fn() };
+  const sessions = vi.spyOn(sessionHooks, 'useCCSessionsSummary').mockReturnValue(empty);
+  showSetupMigrationOfferBanner({ kind: 'home-migration', ownerId: owner, pending: false });
+  const home = (onboardingSuspended = false) => (
+    <ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+      <FeatureSidebarSlotProvider isCollapsed={false}>
+        <MemoryRouter initialEntries={['/cc-agent/new']}>
+          <Routes>
+            <Route element={<Outlet context={{ onboardingSuspended }} />}>
+              <Route path="/cc-agent/new" element={<NewMakerDraftRoute />} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </FeatureSidebarSlotProvider>
+    </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>
+  );
+  const hint = i18n.t('firstRunGuide.steps.migration');
+  const view = render(home(true));
+  expect(screen.queryByText(hint)).toBeNull();
+  view.rerender(home());
+  expect(await screen.findByText(hint)).toBeTruthy();
+  act(() => patchDraft({ deviceLinkDeviceId: host.deviceId, deviceLinkDeviceName: host.name }));
+  expect(screen.queryByText(hint)).toBeNull();
+  act(() => patchDraft({ deviceLinkDeviceId: null, deviceLinkDeviceName: null }));
+  expect(await screen.findByText(hint)).toBeTruthy();
+  for (const state of [{ isLoading: true }, { error: new Error('unavailable') }, { hasSessions: true }]) {
+    sessions.mockReturnValue({ ...empty, ...state });
+    view.rerender(home());
+    expect(screen.queryByText(hint)).toBeNull();
+  }
+});
+
+it('refreshes the selected model source on the new task page without changing the draft choice', async () => {
+  const { agent, host, self, directory } = await prepareDraftDevices();
   expect(applyAgentDeviceModelChoice({
     agentDeviceId: agent.deviceId, agentDeviceName: 'Before', agent: 'codex',
     model: 'gpt-5.5', providerId: 'fixture-provider', effort: 'medium', fastMode: false,

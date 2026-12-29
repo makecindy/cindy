@@ -24,6 +24,13 @@ const DEVICE_ONLY_ACTIONS = new Set<TaskMigrationRequest['action']>([
   'receive',
   'receipt',
   'cancel-receive',
+  'project-offer',
+  'project-offers',
+  'project-confirm',
+  'project-finish',
+  'project-read',
+  'project-delta',
+  'project-release',
 ]);
 const MUTATING_ACTIONS = new Set<TaskMigrationRequest['action']>([
   'receive',
@@ -32,6 +39,16 @@ const MUTATING_ACTIONS = new Set<TaskMigrationRequest['action']>([
   'retry',
   'cancel',
   'move-project',
+  'project-offer',
+  'project-offers',
+  'project-confirm',
+  'project-finish',
+  'project-delta',
+  'project-release',
+  'project-batch',
+  'project-preview',
+  'project-apply',
+  'project-discard',
 ]);
 
 export interface TaskMigrationInboundAdmission {

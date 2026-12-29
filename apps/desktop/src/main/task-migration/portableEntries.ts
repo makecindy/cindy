@@ -13,7 +13,7 @@ export interface SkippedEntry {
 
 const MAX_LINK_HOPS = 40;
 
-function nonportable(name: string): boolean {
+export function nonportable(name: string): boolean {
   const parts = name.split('/');
   return (
     !name ||

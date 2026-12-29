@@ -8,6 +8,7 @@ import { parseCompanionCapabilities, type CompanionArrivalNotice, type Companion
 import { directRoomSourceId } from './directRoom.js';
 import { isCindyCompanion } from './merge.js';
 import { readAllRoomMessages, readRecentRoomMessages } from './room.js';
+import { isRemovableSkillName, isRestorableSkillName, type SkillRestorePlan } from '../maker-ipc/botSkillStore.js';
 import type { BotSkillFile } from '../maker-ipc/botSkillFiles.js';
 import { companionSkillFileFetch, parseCompanionSkillFiles } from './skillFiles.js';
 import type { CompanionBotState, CompanionCloudState } from './state.js';
@@ -53,8 +54,15 @@ export interface CompanionMaterializeHost {
   readMemory: (botId: string, filename: string) => Promise<string | null>;
   restoreMemory: (botId: string, filename: string, raw: string, fence: CompanionWriteFence) => Promise<void>;
   removeMemory: (botId: string, filename: string, fence: CompanionWriteFence) => Promise<void>;
+  checkSkillRestore?: (
+    botId: string,
+    liveNames: readonly string[],
+    tombstoneNames: readonly string[],
+    skillFileTombstoneNames?: readonly string[],
+  ) => Promise<SkillRestorePlan>;
+  checkSkillSeparate?: (botId: string, deleted: string, live: string) => Promise<boolean>;
   readSkill: (botId: string, slug: string) => Promise<string | null>;
-  saveSkill: (botId: string, slug: string, content: string, enabled: boolean, fence: CompanionWriteFence) => Promise<void>;
+  saveSkill: (botId: string, slug: string, content: string, enabled: boolean, fence: CompanionWriteFence, restore?: boolean) => Promise<void>;
   removeSkill: (botId: string, slug: string, fence: CompanionWriteFence) => Promise<void>;
   readSkillFiles?: (botId: string, slug: string) => Promise<BotSkillFile[]>;
   applySkillFiles?: (botId: string, slug: string, files: BotSkillFile[], fetch: (file: BotSkillFile) => Promise<string | null>,
@@ -133,6 +141,7 @@ export async function materializeCompanion(input: {
   correction?: ProfileCorrection;
   allowMissingProfile?: boolean;
   resilient?: boolean;
+  allowMissingModel?: boolean;
   download?: CompanionRoomDownload;
 }): Promise<CompanionMaterializeResult> {
   const { api, state, host, actor, log } = input;
@@ -166,7 +175,10 @@ export async function materializeCompanion(input: {
   const local = await step(() => host.readProfile(botId));
   if (local?.status === 'deleting') throw new Error('PROFILE_DELETING');
   fence.assertCurrent();
-  state.update(botId, actor.id, entry => { entry.demoted = true; });
+  state.update(botId, actor.id, entry => {
+    entry.demoted = true;
+    delete entry.restoreReport;
+  });
   input.onDemoted?.();
   const missingProfileFallback = !profile && input.allowMissingProfile === true;
   if (!profile && !missingProfileFallback) throw new Error('PROFILE_SNAPSHOT_MISSING');
@@ -191,6 +203,7 @@ export async function materializeCompanion(input: {
   }
   const name = text(profile?.name)?.trim() || actor.name || local?.displayName || '伙伴';
   const fallbackOnTransient = input.resilient === true;
+  const allowMissingModel = input.resilient === true || input.allowMissingModel === true;
   const restoredAvatar = actor.avatar ?? (isCindyCompanion(botId, profile) ? BOT_TEMPLATE_PRESET_AVATARS.cindy : null);
   if (!local) {
     await step(() => host.createProfile({ id: botId, name, description: text(profile?.description) ?? '',
@@ -229,6 +242,40 @@ export async function materializeCompanion(input: {
       log?.warn('Companion content could not be restored', { actorId: actor.id, kind, code: errorCode(error) });
     }
   };
+  const liveSkillNames = new Set<string>();
+  const tombstoneSkillNames = new Set<string>();
+  const tombstoneSkillFileNames = new Set<string>();
+  for (const [key, row] of prefs) {
+    if (key.startsWith(COMPANION_SKILL_PREFIX)) {
+      const slug = key.slice(COMPANION_SKILL_PREFIX.length);
+      if (row.value === null) tombstoneSkillNames.add(slug);
+      else if (text(record(row.value)?.content) !== undefined) liveSkillNames.add(slug);
+    } else if (key.startsWith(COMPANION_SKILL_FILES_PREFIX)) {
+      const slug = key.slice(COMPANION_SKILL_FILES_PREFIX.length);
+      if (row.value === null) tombstoneSkillFileNames.add(slug);
+      else if (parseCompanionSkillFiles(row.value)) liveSkillNames.add(slug);
+    }
+  }
+  let skillRestorePlanFailed = false;
+  const isOwnerChange = (error: unknown) => ['OWNER_CHANGED', 'MIGRATION_OWNER_CHANGED'].includes(errorCode(error))
+    || (error as { errorCode?: unknown } | null)?.errorCode === 'OWNER_SCOPE_CHANGED';
+  const logSkillCheckFailure = (error: unknown) =>
+    log?.warn('Companion skill directories could not be checked', { actorId: actor.id, code: structuredErrorCode(error) ?? 'READ_FAILED' });
+  const skillRestorePlan: SkillRestorePlan = host.checkSkillRestore
+    && (liveSkillNames.size || tombstoneSkillNames.size || tombstoneSkillFileNames.size)
+    ? await step(() => host.checkSkillRestore!(
+      botId,
+      [...liveSkillNames],
+      [...tombstoneSkillNames],
+      [...tombstoneSkillFileNames],
+    )).catch(error => {
+      if (isOwnerChange(error)) throw error;
+      skillRestorePlanFailed = true;
+      logSkillCheckFailure(error);
+      return { conflicts: new Set<string>(), skipTombstones: new Set<string>(), skipSkillFileTombstones: new Set<string>() };
+    })
+    : { conflicts: new Set<string>(), skipTombstones: new Set<string>(), skipSkillFileTombstones: new Set<string>() };
+  const skillEntries: Array<[string, { value: unknown; revision: number }]> = [];
   for (const [key, row] of prefs) {
     const value = row.value;
     if (key.startsWith(COMPANION_MEMORY_PREFIX)) {
@@ -246,20 +293,56 @@ export async function materializeCompanion(input: {
         applied.set(key, { hash: valueHash(value), revision: row.revision });
       });
     } else if (key.startsWith(COMPANION_SKILL_PREFIX)) {
-      const slug = key.slice(COMPANION_SKILL_PREFIX.length);
-      const content = text(record(value)?.content);
-      await apply('skill', [key], async () => {
-        const current = await host.readSkill(botId, slug);
-        if (value === null) {
-          if (current !== null) await step(() => host.removeSkill(botId, slug, fence));
-          applied.set(key, { hash: TOMBSTONE_HASH, revision: row.revision });
-          return;
-        }
-        if (content === undefined) return;
-        await step(() => host.saveSkill(botId, slug, content, record(value)?.enabled !== false, fence));
-        applied.set(key, { hash: valueHash(value), revision: row.revision });
-      });
+      skillEntries.push([key, row]);
     }
+  }
+  const failedSkillTombstones: string[] = [];
+  let separationCheckFailed = false;
+  const blockedByFailedDeletion = async (slug: string) => {
+    for (const deleted of failedSkillTombstones) {
+      if (deleted.toLowerCase() !== slug.toLowerCase()) continue;
+      try {
+        if (!host.checkSkillSeparate || !await step(() => host.checkSkillSeparate!(botId, deleted, slug))) return true;
+      } catch (error) {
+        if (isOwnerChange(error)) throw error;
+        if (!separationCheckFailed) logSkillCheckFailure(error);
+        separationCheckFailed = true;
+        return true;
+      }
+    }
+    return false;
+  };
+  for (const [key, row] of skillEntries) {
+    if (row.value !== null) continue;
+    const slug = key.slice(COMPANION_SKILL_PREFIX.length);
+    const failedBefore = failedKeys.has(key);
+    await apply('skill', [key], async () => {
+      if (!isRemovableSkillName(slug)) throw new Error('INVALID_SKILL_DIRECTORY');
+      if (skillRestorePlanFailed) { failedKeys.add(key); return; }
+      if (skillRestorePlan.skipTombstones.has(slug)) {
+        applied.set(key, { hash: TOMBSTONE_HASH, revision: row.revision });
+        return;
+      }
+      const current = await host.readSkill(botId, slug);
+      if (current !== null) await step(() => host.removeSkill(botId, slug, fence));
+      applied.set(key, { hash: TOMBSTONE_HASH, revision: row.revision });
+    });
+    if (!failedBefore && failedKeys.has(key)) failedSkillTombstones.push(slug);
+  }
+  for (const [key, row] of skillEntries) {
+    if (row.value === null) continue;
+    const slug = key.slice(COMPANION_SKILL_PREFIX.length);
+    const content = text(record(row.value)?.content);
+    await apply('skill', [key], async () => {
+      if (!isRestorableSkillName(slug)) throw new Error('INVALID_SKILL_DIRECTORY');
+      if (content === undefined) return;
+      if (skillRestorePlanFailed) { failedKeys.add(key); return; }
+      if (skillRestorePlan.conflicts.has(slug) || await blockedByFailedDeletion(slug)) throw new Error('SKILL_DIRECTORY_CASE_CONFLICT');
+      await host.readSkill(botId, slug);
+      if (await blockedByFailedDeletion(slug)) throw new Error('SKILL_DIRECTORY_CASE_CONFLICT');
+      await step(() => host.saveSkill(botId, slug, content, record(row.value)?.enabled !== false, fence, true));
+      applied.set(key, { hash: valueHash(row.value), revision: row.revision });
+    });
   }
 
   if (host.applySkillFiles && input.download) {
@@ -269,7 +352,16 @@ export async function materializeCompanion(input: {
       const list = row.value === null ? { files: [], omitted: [], truncated: false } : parseCompanionSkillFiles(row.value);
       if (!list) continue;
       await apply('skill-files', [key], async () => {
+        if (row.value === null ? !isRemovableSkillName(slug) : !isRestorableSkillName(slug)) throw new Error('INVALID_SKILL_DIRECTORY');
+        if (skillRestorePlanFailed) { failedKeys.add(key); return; }
+        if (row.value === null && skillRestorePlan.skipSkillFileTombstones.has(slug)) {
+          applied.set(key, { hash: TOMBSTONE_HASH, revision: row.revision });
+          return;
+        }
+        if (row.value !== null && (skillRestorePlan.conflicts.has(slug) ||
+            failedKeys.has(COMPANION_SKILL_PREFIX + slug))) throw new Error('SKILL_DIRECTORY_CASE_CONFLICT');
         const fetch = companionSkillFileFetch(await step(() => input.roomId()), list.files, input.download!, log);
+        if (row.value !== null && await blockedByFailedDeletion(slug)) throw new Error('SKILL_DIRECTORY_CASE_CONFLICT');
         const missing = await step(() => host.applySkillFiles!(botId, slug, list.files, fetch, { removeOthers: !list.truncated, keep: list.omitted }, fence));
         const held = missing.length && host.readSkillFiles ? await step(() => host.readSkillFiles!(botId, slug)) : [];
         const stale = Object.fromEntries(held.filter(file => missing.includes(file.path)).map(file => [file.path, file.sha256]));
@@ -292,7 +384,7 @@ export async function materializeCompanion(input: {
   if (capabilitiesRow && capabilities && host.applyCapabilities) {
     await apply('capabilities', [COMPANION_CAPABILITIES_KEY], async () => {
       for (const notice of await step(() => host.applyCapabilities!(botId, capabilities, fence))) {
-        if (notice === 'model_setup' && !input.resilient) {
+        if (notice === 'model_setup' && !allowMissingModel) {
           waitingForDefaultModel = true;
           continue;
         }
@@ -407,7 +499,7 @@ export async function materializeCompanion(input: {
     throw missingBotModelError();
   }
   const ensured = await step(() => host.ensureCanonicalSession(botId, fence,
-    input.resilient ? { allowMissingModel: true } : undefined));
+    allowMissingModel ? { allowMissingModel: true } : undefined));
   const sessionId = typeof ensured === 'string' ? ensured : ensured.sessionId;
   if (typeof ensured === 'object' && ensured.missingModel && !notices.includes('model_setup')) {
     notices.push('model_setup');
@@ -456,8 +548,26 @@ export async function materializeCompanion(input: {
   });
   const rebuild = needsRebuild ? await rebuildPending({ state, host, botId, actorId: actor.id, sessionId, fence }) : 'skipped';
   if (rebuild === 'busy') throw new Error('CONTEXT_REBUILD_PENDING');
+  const liveKeys = [...prefs].filter(([, row]) => row.value !== null).map(([key]) => key);
+  const memories = liveKeys.filter(key => key.startsWith(COMPANION_MEMORY_PREFIX));
+  const skills = liveKeys.filter(key => key.startsWith(COMPANION_SKILL_PREFIX));
+  const restoredMemories = memories.filter(key => applied.has(key)).length;
+  const missingAttachments = imported.missingAttachments ?? 0;
   fence.assertCurrent();
   state.update(botId, actor.id, entry => {
+    const restoredSkills = skills.filter(key => {
+      const slug = key.slice(COMPANION_SKILL_PREFIX.length);
+      const fileKey = COMPANION_SKILL_FILES_PREFIX + slug;
+      return applied.has(key) && !entry.skillFileGaps?.[slug] &&
+        (prefs.get(fileKey)?.value == null || applied.has(fileKey));
+    }).length;
+    const incomplete = !profile || restoredMemories !== memories.length || restoredSkills !== skills.length ||
+      missingAttachments > 0 || !!entry.restoreBlockedKeys?.length || !!Object.keys(entry.skillFileGaps ?? {}).length;
+    entry.restoreReport = {
+      completedAt: Date.now(), profile: !!profile, memories: memories.length, restoredMemories,
+      skills: skills.length, restoredSkills, inserted, hasMoreOlder: imported.hasMoreOlder, missingAttachments, incomplete,
+      ...(typeof ensured === 'object' && ensured.missingModel && { missingModelAtArrival: true as const }),
+    };
     delete entry.demoted;
     delete entry.backedUp;
 
@@ -497,6 +607,7 @@ export interface CloudHistoryImportInput {
 
 export interface CloudHistoryImportOutcome {
   inserted: number;
+  missingAttachments?: number;
   hasMoreOlder: boolean;
   maxInsertedCreatedAt: number | null;
   seenIds?: ReadonlySet<string>;
@@ -579,7 +690,7 @@ async function writeCloudHistoryMessages(input: {
   fence: CompanionWriteFence;
   download?: CompanionRoomDownload;
   log?: CompanionLog;
-}): Promise<{ inserted: number; maxInsertedCreatedAt: number | null }> {
+}): Promise<{ inserted: number; missingAttachments?: number; maxInsertedCreatedAt: number | null }> {
   const readClearBoundary = () => input.host.sessionClearedAt?.(input.sessionId) ?? Promise.resolve(null);
   let dbClearedAt = input.initialClearBoundary;
   let clearedAt = mergeClearBoundary(dbClearedAt, input.clearFloor);
@@ -589,6 +700,7 @@ async function writeCloudHistoryMessages(input: {
   const explicitRemoved = new Set(input.local.flatMap(row => row.removed ? (historyRoomId(row.clientId) ?? []) : []));
   const removed = removedCloudHistoryIds(input.local, input.messages, input.incompleteTimes);
   let inserted = 0;
+  let missingAttachments = 0;
   let maxInsertedCreatedAt: number | null = null;
   for (const message of input.messages) {
     const exact = input.exactIds?.has(message.id) === true;
@@ -639,13 +751,14 @@ async function writeCloudHistoryMessages(input: {
       }
     }
     if (skipCleared) continue;
+    missingAttachments += missing.length;
     inserted += 1;
     maxInsertedCreatedAt = maxInsertedCreatedAt === null
       ? message.createdAt
       : Math.max(maxInsertedCreatedAt, message.createdAt);
   }
   input.fence.assertCurrent();
-  return { inserted, maxInsertedCreatedAt };
+  return { inserted, maxInsertedCreatedAt, ...(missingAttachments && { missingAttachments }) };
 }
 
 export async function importCloudHistoryMessages(input: {
@@ -755,7 +868,7 @@ export async function importCloudHistoryDetailed(input: CloudHistoryImportInput)
       entry.localPrunedBefore = Math.max(entry.localPrunedBefore ?? boundary, boundary);
     }, { required: true });
   }
-  const { inserted, maxInsertedCreatedAt } = await writeCloudHistoryMessages({
+  const { inserted, maxInsertedCreatedAt, missingAttachments } = await writeCloudHistoryMessages({
     host: input.host,
     sessionId: input.sessionId,
     roomId: input.roomId,
@@ -773,6 +886,7 @@ export async function importCloudHistoryDetailed(input: CloudHistoryImportInput)
     inserted,
     hasMoreOlder,
     maxInsertedCreatedAt,
+    ...(missingAttachments && { missingAttachments }),
     ...(input.collectSeenIds ? { seenIds: new Set(messages.map(message => message.id)) } : {}),
   };
 }

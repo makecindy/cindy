@@ -223,12 +223,12 @@ export function createTaskCopySource(input: {
         check();
         if (!allowRunning && source.busy(member)) throw new Error('MIGRATION_TASK_RUNNING');
       }, async () => unsupported());
-      const members = await group(scope, id, polling, allowQueued);
+      const members = await group(scope, id, { allowRunning: polling, allowQueued });
       check();
       if (members.length !== 1 || !path.isAbsolute(members[0].workingDir)) unsupported();
       const recheck = async (allowRunning = polling) => {
         check();
-        if (!isDeepStrictEqual(members, await group(scope, id, allowRunning))) throw new Error('MIGRATION_TEAM_CHANGED');
+        if (!isDeepStrictEqual(members, await group(scope, id, { allowRunning }))) throw new Error('MIGRATION_TEAM_CHANGED');
         check();
       };
       if (action.action === 'estimate') {

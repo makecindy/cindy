@@ -12,8 +12,11 @@ import { and, eq, or } from 'drizzle-orm';
 import { migrateBotSkillsIntoProfileFolder } from './botProfileFolder.js';
 import { BotSkillMigrationAdmissionError } from './botSkillMigrationAdmission.js';
 import { readTeammateProjectMode } from './botWorkspaceRuntime.js';
+import { isSeparateSkillDirectory } from './botSkillDirectoryIdentity.js';
 import {
   BotSkillStoreError,
+  inspectSkillRestoreNames,
+  type SkillRestorePlan,
   botSkillRootDir,
   botSkillsDir,
   setBotProjectSkillsDir,
@@ -292,8 +295,36 @@ export async function listBotSkillSourcesForBot(botId: string, deps: BotSkillSer
   return sources;
 }
 
+export async function checkSkillRestoreForBot(
+  botId: string,
+  liveNames: readonly string[],
+  tombstoneNames: readonly string[] = [],
+  skillFileTombstoneNames: readonly string[] = tombstoneNames,
+  deps: BotSkillServiceDeps = {},
+): Promise<SkillRestorePlan> {
+  const boundary = captureOwnerBoundary(deps);
+  const plan = await inspectSkillRestoreNames(
+    await skillHomeOf(deps, botId, boundary),
+    botId,
+    liveNames,
+    tombstoneNames,
+    process.platform,
+    skillFileTombstoneNames,
+  );
+  assertOwnerBoundary(deps, boundary);
+  return plan;
+}
+
+export async function checkSkillSeparateForBot(botId: string, deleted: string, live: string,
+  deps: BotSkillServiceDeps = {}): Promise<boolean> {
+  const boundary = captureOwnerBoundary(deps);
+  const separate = await isSeparateSkillDirectory(await skillHomeOf(deps, botId, boundary), botId, deleted, live);
+  assertOwnerBoundary(deps, boundary);
+  return separate;
+}
+
 export async function saveBotSkillSourceForBot(botId: string, slug: string, source: string,
-  options: { enabled?: boolean; expectedUpdatedAt?: string } = {}, deps: BotSkillServiceDeps = {}): Promise<void> {
+  options: { enabled?: boolean; expectedUpdatedAt?: string; restore?: boolean } = {}, deps: BotSkillServiceDeps = {}): Promise<void> {
   const boundary = captureOwnerBoundary(deps);
   await saveBotSkillSource(await skillHomeOf(deps, botId, boundary), botId, slug, source, options);
   assertOwnerBoundary(deps, boundary);

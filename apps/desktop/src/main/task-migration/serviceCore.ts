@@ -1,3 +1,16 @@
+import { canUseProjectGit, missingProjectTools, projectCliAvailable, projectEnvironment } from './projectEnvironmentCore.js';
+import { createProjectMoves } from './projectMoveCore.js';
+import { listProjectTasks } from './projectInventoryCore.js';
+import { createProjectResumes, type ProjectFileCheckpoint } from './projectResumeCore.js';
+import { createProjectPullReceiver } from './projectPullReceiverCore.js';
+import { receiveChangedProject, type DeferredProject } from './projectDeltaReceiverCore.js';
+import {
+  offerProject, projectRoots, readProjectOffer, reconcileProject, verifyRestoredProject, type ProjectReceiver,
+} from './projectTransferCore.js';
+import {
+  automaticTarget, checkDistinctTargets, projectPaths, sendProjectBatch,
+  receiveProjectFile, releaseProjectFiles, releaseProjectPayloads, type ProjectInbox, type ProjectPullPorts, type ProjectSelection,
+} from './projectBatchCore.js';
 import { continuationPrompt } from './continuationPromptCore.js';
 import { migrationErrorCode } from './windowCore.js';
 import { createTaskReceiver, type IncomingRequest } from './receiverCore';
@@ -12,11 +25,18 @@ import path from 'node:path';
 import {
   TASK_MIGRATION_CHANNEL,
   TASK_MIGRATION_MAX_TRANSCRIPTS,
+  PROJECT_BATCH_LIMIT,
+  type ProjectCopyRequest,
+  type ProjectComparisonResult,
+  type ProjectOffer,
+  type PeerUploadCheckpoint,
+  type ProjectTransferStats,
   DeviceLinkError,
   parseTaskMigrationRequest,
   buildAttachmentOssRef,
   parsePeerAttachmentRef,
   isSharedTaskPeer,
+  isScopedPeer,
   FILE_PEER_MAX_BYTES,
   type MigrationFile,
   type MigrationResources,
@@ -138,6 +158,20 @@ export interface TaskMoveHost {
 type MediaTransfer = ReturnType<typeof import('../device-link/mediaTransfer').createMediaTransfer>;
 
 export interface TaskMigrationPorts {
+  projectCopy?: ProjectInbox & {
+    pull?: ProjectPullPorts;
+    companion?(botId: string, check: () => void): Promise<{
+      links: Array<{ path: string; deviceId?: string }>;
+      connectionCount: number;
+      models?: string[];
+      mcp: string[];
+      workspace: boolean;
+    }>;
+    approve(peer: string, selection: ProjectSelection[]): Promise<boolean>;
+    confirmMove?(peer: string, root: string): Promise<boolean>;
+    trashProject?(root: string): Promise<void>;
+    destination(name: string): Promise<string | null>;
+  };
   fs: typeof import('node:fs/promises');
   getPath(name: 'temp' | 'home'): string;
   upsertRecentWorkdir: typeof import('../localDb/ipc/recentWorkdirs').upsertRecentWorkdir;
@@ -281,19 +315,25 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
     device: string,
     request: TaskMigrationRequest,
     scope: Scope,
+    onResponsePath?: (path: 'direct' | 'relay') => void,
   ): Promise<TaskMigrationView> {
     scope.assertCurrent();
     let response: Awaited<ReturnType<typeof remoteInvoke>>;
     try {
       response = await remoteInvoke(device, TASK_MIGRATION_CHANNEL, [request], {
         preSend: scope.assertCurrent,
+        ...(request.action === 'project-read' && { noResultCache: true, onResponsePath }),
       });
     } catch (error) {
+      if (error instanceof DeviceLinkError && (error.code === 'REMOTE_DISABLED' || error.code === 'ACCESS_REVOKED'))
+        throw new Error('MIGRATION_ACCESS_REVOKED');
       if (error instanceof DeviceLinkError && error.code === 'INVOKE_TIMEOUT')
         throw new Error('MIGRATION_TIMEOUT');
       throw error;
     }
     scope.assertCurrent();
+    if (!response.ok && (response.error.code === 'REMOTE_DISABLED' || response.error.code === 'ACCESS_REVOKED'))
+      throw new Error('MIGRATION_ACCESS_REVOKED');
     if (!response.ok)
       throw new Error(
         response.error.code === 'CHANNEL_NOT_ALLOWED'
@@ -747,14 +787,18 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
     artifacts = path.dirname(file),
     onProgress?: (bytes: number) => void,
     signal?: AbortSignal,
+    peerOnly = false,
+    checkpoint?: ProjectFileCheckpoint,
   ): Promise<MigrationFile> {
     const space = await fs.statfs(path.dirname(file));
     const peerLimit = await ports.taskCopyPeerPartLimit?.(device, (deviceId, channel, args) =>
       remoteInvoke(deviceId, channel, args, { preSend: scope.assertCurrent }), signal);
     scope.assertCurrent();
-    const partBytes = Math.floor(
+    const partBytes = checkpoint?.partBytes ?? Math.floor(
       Math.min(FILE_PEER_MAX_BYTES, ports.maxMediaBytes, (space.bavail * space.bsize) / 4, peerLimit ?? Infinity),
     );
+    if (checkpoint) checkpoint.partBytes = partBytes;
+    let partIndex = 0;
     let completed = 0;
     return sendParts(
       file,
@@ -767,6 +811,8 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
           artifacts,
           (bytes) => onProgress?.(completed + bytes),
           signal,
+          peerOnly,
+          checkpoint ? (checkpoint.parts[partIndex++] ??= {}) : undefined,
         );
         completed += result.size;
         onProgress?.(completed);
@@ -782,6 +828,8 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
     artifacts: string,
     onProgress?: (bytes: number) => void,
     signal?: AbortSignal,
+    peerOnly = false,
+    checkpoint?: PeerUploadCheckpoint,
   ): Promise<MigrationFileRef> {
     scope.assertCurrent();
     const peer = await tryUploadPeerAttachment(
@@ -793,6 +841,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
       onProgress,
       signal,
       'task-copy',
+      checkpoint,
     );
     scope.assertCurrent();
     if (peer) {
@@ -800,6 +849,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
       if (!result) throw new Error('MIGRATION_TRANSFER_FAILED');
       return { ref: peer, size: result.size, sha256: result.sha256 };
     }
+    if (peerOnly) throw new Error('MIGRATION_DIRECT_UNAVAILABLE');
     onProgress?.(0);
     const result = await withAgentNetMediaTarget(device, async () => uploadLocalFile(file, {
       maxBytes: (await fs.stat(file)).size,
@@ -1935,7 +1985,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
     let blocked: string | undefined;
     let members: SourceSession[] = [];
     try {
-      members = await sourceGroup(scope, sessionId, true);
+      members = await sourceGroup(scope, sessionId, { allowRunning: true });
     } catch (error) {
       blocked = migrationErrorCode(error);
     }
@@ -1975,7 +2025,479 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
     return result;
   }
 
+  const resumeProject = createProjectResumes();
+  const pullProject = createProjectPullReceiver();
+  const moves = createProjectMoves();
+  const previews = new Map<
+    string,
+    {
+      db: Scope['db'];
+      pins: Map<string, string>;
+      sourceDevice: string;
+      deferred?: DeferredProject;
+      moveToken?: string;
+      transfer?: ProjectTransferStats;
+      target: string;
+      bundle: Awaited<ReturnType<typeof readProjectOffer>>;
+      expires: ReturnType<typeof setTimeout>;
+    }
+  >();
+
+  async function projectCopy(request: ProjectCopyRequest, scope: Scope): Promise<TaskMigrationView> {
+    const ui = ports.projectCopy;
+    const peer = getDeviceLinkInvokeContext()?.controllerDeviceId;
+    const check = scope.assertCurrent;
+    if (request.action === 'project-read' || request.action === 'project-delta' || request.action === 'project-release') {
+      if (!peer || peer === selfId() || isScopedPeer(peer) || !ui?.pull)
+        throw new Error('MIGRATION_ACCESS_REVOKED');
+      const pull = ui.pull;
+      const block = await resumeProject.serve(request, scope.db, peer, () => pull.access(peer), check);
+      check();
+      return { ...view(scope, null), ...(block && ('projectDeltaArchive' in block ? block : { projectBlock: block })) };
+    }
+    if (!!peer !== (request.action === 'project-offer' || request.action === 'project-offers' ||
+        request.action === 'project-confirm' || request.action === 'project-finish'))
+      throw new Error('MIGRATION_ACCESS_REVOKED');
+    const memory = getMakerIfReady()?.makerMemory;
+    if (!ui || !memory) throw new Error('MIGRATION_UNSUPPORTED');
+    const base = view(scope, null);
+    const db = scope.db;
+    check();
+    await fs.mkdir(scope.root, { recursive: true, mode: 0o700 });
+    const scratch = await fs.mkdtemp(path.join(scope.root, 'project-'));
+    const cleanup = new Map<Awaited<ReturnType<typeof readProjectOffer>>, string>();
+    const remoteCleanup = new Map<string, string>();
+    const current = () => tryGetDbClient() === db;
+    let downloaded: Set<MigrationFile> | undefined;
+    const releaseDeferred = async (token: string, device: string) => {
+      await pullProject.discard(token, db, device);
+      if (current()) await invoke(device, { action: 'project-release', token }, scope).catch(() => undefined);
+    };
+    try {
+      if (request.action === 'project-confirm' || request.action === 'project-finish') {
+        const boundary = sourceBoundary;
+        if (!peer || peer === selfId() || isScopedPeer(peer) || !boundary || !ui.confirmMove || !ui.trashProject)
+          throw new Error('MIGRATION_ACCESS_REVOKED');
+        const access = ui.pull?.access(peer);
+        const local: Parameters<typeof moves.confirm>[3] = {
+          access,
+          check() {
+            check();
+            if (access !== ui.pull?.access(peer)) throw new Error('MIGRATION_ACCESS_REVOKED');
+          },
+          confirm: (root) => ui.confirmMove!(moveHost?.deviceName(peer) || peer, root),
+          trash: ui.trashProject,
+          async idle(root, ids) {
+            await boundary.drain();
+            check();
+            const known = await projects(scope);
+            if (!known.includes(root) || known.some(dir => dir.startsWith(root + path.sep))) return false;
+            const tasks = await listProjectTasks(db, [root]);
+            if (JSON.stringify(tasks.map(t => t.id).sort()) !== JSON.stringify(ids)) return false;
+            for (const task of tasks) {
+              if (task.orcaRole !== 'worker') await sourceGroup(scope, task.id, { projectHistory: true });
+            }
+            check();
+            return ids.every(id => !isRunning(id) && !isMemberBusy(id));
+          },
+        };
+        if (request.action === 'project-confirm') {
+          const projectCommitToken = await moves.confirm(request.token, peer, db, local);
+          local.check();
+          return { ...base, ...(projectCommitToken ? { projectCommitToken } : { sourceFiles: 'kept' as const }) };
+        }
+        const sourceFiles = await moves.finish(request.token, peer, db, local);
+        check();
+        return { ...base, sourceFiles };
+      }
+      if (request.action === 'project-offer' || request.action === 'project-offers') {
+        const boundary = sourceBoundary;
+        if (!peer || isScopedPeer(peer) || peer === selfId()) throw new Error('MIGRATION_ACCESS_REVOKED');
+        if (!boundary) throw new Error('MIGRATION_HOST_NOT_READY');
+        const pull = request.action === 'project-offers' && request.pull;
+        if (pull && !ui.pull) throw new Error('MIGRATION_UNSUPPORTED');
+        const access = pull ? ui.pull!.access(peer) : undefined;
+        const assertSource = () => {
+          check();
+          if (pull && access !== ui.pull!.access(peer)) throw new Error('MIGRATION_ACCESS_REVOKED');
+        };
+        const pullTokens = new Map<string, string>();
+        const transfers = new Map<string, ProjectTransferStats>();
+        const moveTokens = new Map<string, string>();
+        let sourceGit: Promise<boolean> | undefined;
+        const projectOffers = await sendProjectBatch(
+          request.action === 'project-offer' ? [request.source] : request.sources,
+          {
+            known: await projects(scope),
+            home: getPath('home'),
+            check: assertSource,
+            roots: root => projectRoots(root, async () => {
+              if (request.receiverGit === false) throw new Error('MIGRATION_GIT_REQUIRED');
+              sourceGit ??= canUseProjectGit(scratch, check);
+              if (!await sourceGit) throw new Error('MIGRATION_SOURCE_GIT_REQUIRED');
+            }),
+            approve: (selection) => ui.approve(moveHost?.deviceName(peer) || peer, selection),
+            send: async (roots) => {
+              await boundary.drain();
+              check();
+              const projectHistory = request.action === 'project-offers' && request.projectHistory === true;
+              const projectReplay = projectHistory && request.action === 'project-offers' && request.projectReplay === true;
+              const source = {
+                projectHistory,
+                projectReplay,
+                projectDelta: !!pull && request.action === 'project-offers' && request.projectDelta === true,
+                db,
+                memory,
+                check: assertSource,
+                group: (id: string) => sourceGroup(scope, id, { projectHistory, projectReplay }),
+                exportShare: exportSessionShare,
+              };
+              const id =
+                request.action === 'project-offers'
+                  ? request.transferIds?.[request.sources.indexOf(roots[0])]
+                  : undefined;
+              if (id) {
+                const receipt = await resumeProject({
+                  id,
+                  peer,
+                  roots,
+                  owner: db,
+                  access,
+                  root: scope.root,
+                  current,
+                  source,
+                  issueMove: projectHistory && request.action === 'project-offers' && request.confirmMove && ui.confirmMove && ui.trashProject
+                    ? (snapshot) => moves.issue(snapshot, peer, db, getPath('home'), scope.root, ui.pull?.access(peer)).catch(() => undefined)
+                    : undefined,
+                  upload: (file, checkpoint) =>
+                    sendFile(scope, peer, file, scratch, undefined, undefined, true, checkpoint),
+                });
+                if (receipt.pullToken) pullTokens.set(roots[0], receipt.pullToken);
+                if (receipt.moveToken) moveTokens.set(roots[0], receipt.moveToken);
+                transfers.set(roots[0], receipt.transfer);
+                return receipt.file;
+              }
+              const part = await fs.mkdtemp(path.join(scratch, 'offer-'));
+              return offerProject(roots, part, {
+                ...source,
+                send: (file) => sendFile(scope, peer, file, part, undefined, undefined, true),
+              });
+            },
+          },
+        );
+        check();
+        if (request.action === 'project-offers') {
+          for (const offer of projectOffers) {
+            const pullToken = pullTokens.get(offer.source);
+            if (pullToken) offer.pullToken = pullToken;
+            const transfer = transfers.get(offer.source);
+            if (transfer) offer.transfer = transfer;
+            const moveToken = moveTokens.get(offer.source);
+            if (moveToken) offer.moveToken = moveToken;
+          }
+          return { ...base, projectOffers };
+        }
+        if (!projectOffers[0]?.file) throw new Error(projectOffers[0]?.error ?? 'MIGRATION_FAILED');
+        return { ...base, projectOffer: projectOffers[0].file };
+      }
+      const plan = 'token' in request ? previews.get(request.token) : undefined;
+      const sender = 'deviceId' in request ? request.deviceId : plan?.sourceDevice;
+      if (!sender || (plan && plan.db !== db)) throw new Error('MIGRATION_ACCESS_REVOKED');
+      const receiver: ProjectReceiver = {
+        exportShare: exportSessionShare,
+        async models() {
+          const providers = await getProviderService().listProviders({ allowSideEffects: true });
+          check();
+          const routes: Partial<Record<XdtshareAgentKind, ShareImportDraftPrefs>> = {};
+          for (const agent of ['cc', 'pi', 'codex'] as const) {
+            const selected = pickEnabledFallbackModel(providers, agent === 'cc' ? 'claude-code' : agent);
+            if (selected)
+              routes[agent] = {
+                ...selected,
+                permissionMode: agent === 'cc' ? 'default' : 'ask',
+                planMode: false,
+                fastMode: false,
+              };
+          }
+          return routes;
+        },
+        db,
+        memory,
+        check,
+        busy: isMemberBusy,
+        receive: receiveProjectFile(ui, sender, check),
+        importer: { inspectShareFile, commitShareImport, cancelShareDraft },
+        scope: {
+          dbClient: db,
+          assertStillValid: check,
+          refCompensationScope: captureMediaRefCompensationScope(),
+        },
+        register: async (dir) => {
+          check();
+          await upsertRecentWorkdir(dir, Date.now(), undefined, db);
+        },
+        notify: (id) => emitSessionCreated(id, { includeArchived: true }),
+      };
+      if (request.action === 'project-preview' || request.action === 'project-batch') {
+        const { deviceId } = request;
+        const batch = request.action === 'project-batch';
+        const choices = batch ? request.choices : [request];
+        if (
+          isScopedPeer(deviceId) ||
+          deviceId === selfId() ||
+          previews.size + choices.length > PROJECT_BATCH_LIMIT
+        )
+          throw new Error('MIGRATION_TARGET_INVALID');
+        const caps = await invoke(deviceId, { action: 'caps', projectTools: true }, scope);
+        if (!caps.projectCopy || (batch && !caps.projectBatch)) throw new Error('MIGRATION_UNSUPPORTED');
+        const local = await projects(scope);
+        const home = getPath('home');
+        const destinations = new Map<string, string>();
+        for (const { source, target } of choices) {
+          check();
+          if (!caps.projects?.includes(source)) throw new Error('MIGRATION_UNSUPPORTED');
+          const name = source.split(/[\\/]/).pop();
+          if (!folderName(name)) throw new Error('MIGRATION_INVALID_DIRECTORY');
+          const auto = batch && target === 'auto';
+          if (!auto && target && !local.includes(target)) throw new Error('MIGRATION_TARGET_INVALID');
+          const suggested = auto
+            ? automaticTarget(home, source, caps.projectPaths?.find((p) => p.source === source)?.relative)
+            : target;
+          const dir = suggested ?? (await ui.destination(name));
+          if (
+            !dir ||
+            !path.isAbsolute(dir) ||
+            path.resolve(dir) !== dir ||
+            path.dirname(dir) === dir ||
+            dir === home
+          )
+            throw new Error('MIGRATION_TARGET_INVALID');
+          destinations.set(source, dir);
+        }
+        checkDistinctTargets([scope.root, ...destinations.values()]);
+        check();
+        const sources = [...destinations.keys()];
+        const pull = batch && caps.projectPull && caps.projectResume ? ui.pull : undefined;
+        const transferIds = batch && caps.projectResume
+          ? request.transferIds ?? (pull ? sources.map(() => randomUUID()) : undefined)
+          : undefined;
+        const gitRequirement = await canUseProjectGit(scratch, check) ? {} : { receiverGit: false as const };
+        check();
+        const response = await invoke(
+          deviceId,
+          batch
+            ? {
+                action: 'project-offers',
+                ...gitRequirement,
+                ...(caps.projectHistory && { projectHistory: true as const }),
+                ...(caps.projectHistory && caps.projectReplay && { projectReplay: true as const }),
+                ...(caps.projectMoveConfirm && transferIds && { confirmMove: true as const }),
+                sources,
+                ...(transferIds && { transferIds }),
+                ...(pull && { pull: true as const }),
+                ...(pull && caps.projectDelta && { projectDelta: true as const }),
+              }
+            : { action: 'project-offer', source: sources[0], ...gitRequirement },
+          scope,
+        );
+        const offers: ProjectOffer[] | undefined = batch
+          ? response.projectOffers
+          : [{ source: sources[0], file: response.projectOffer }];
+        if (
+          !Array.isArray(offers) ||
+          offers.length !== sources.length ||
+          sources.some((source) => offers.filter((item) => item?.source === source).length !== 1)
+        )
+          throw new Error('MIGRATION_INVALID_MANIFEST');
+        const comparisons: ProjectComparisonResult[] = [];
+        const pendingPlans = [];
+        for (const [source, target] of destinations) {
+          check();
+          try {
+            const offer = offers.find((item) => item.source === source);
+            if (!offer?.file) throw new Error(offer?.error || 'MIGRATION_FAILED');
+            const part = await fs.mkdtemp(path.join(scratch, 'preview-'));
+            const tokenToRead = offer.pullToken;
+            if (pull ? !tokenToRead : tokenToRead !== undefined) throw new Error('MIGRATION_INVALID_MANIFEST');
+            const deferred = pull && tokenToRead && caps.projectDelta &&
+              await fs.lstat(target).then(stat => stat.isDirectory(), (error: NodeJS.ErrnoException) => {
+                if (error.code !== 'ENOENT') throw error;
+                return false;
+              }) ? { token: tokenToRead, file: offer.file } : undefined;
+            const pulled = pull && tokenToRead ? await pullProject({
+              manifestOnly: !!deferred,
+              owner: db, device: deviceId, source, file: offer.file, token: tokenToRead,
+              directory: part, inbox: ui, pull, take: receiver.receive, check, current,
+              read: async (ticket, offset, onResponsePath) => (await invoke(deviceId, {
+                action: 'project-read', token: tokenToRead, ticket, offset,
+              }, scope, onResponsePath)).projectBlock,
+            }) : undefined;
+            const bundle = pulled?.bundle ?? await readProjectOffer(source, offer.file, part, receiver.receive);
+            if (deferred) remoteCleanup.set(deferred.token, deviceId);
+            else cleanup.set(bundle, deviceId);
+            if (pulled && tokenToRead && !deferred) {
+              await invoke(deviceId, { action: 'project-release', token: tokenToRead }, scope)
+                .catch(() => undefined);
+              check();
+            }
+            if (bundle.trees.some(tree => tree.snapshot.git || tree.snapshot.unbornHeadRef) &&
+                !await canUseProjectGit(scratch, check)) throw new Error('MIGRATION_GIT_REQUIRED');
+            const missing = await missingProjectTools(bundle.trees);
+            check();
+            const pins = new Map<string, string>();
+            const report = await reconcileProject(bundle, target, receiver, undefined, pins);
+            const token = randomUUID();
+            report.environment = await projectEnvironment(bundle.trees, caps.projectCli, undefined, missing);
+            check();
+            if (missing.length) report.missingTools = missing;
+            const moveToken = !missing.length && batch && caps.projectHistory && caps.projectMoveConfirm &&
+              !report.sessionContext?.replay && typeof offer.moveToken === 'string' &&
+              /^[a-f0-9-]{36}$/.test(offer.moveToken) && bundle.trees.length === 1 && !report.repositoryConflict &&
+              !report.conflicts.length && !report.skipped.length && !report.inventoryUnknown &&
+              !!request.transferIds && !Object.keys(report.omitted ?? {}).length ? offer.moveToken : undefined;
+            if (moveToken) report.canMove = true;
+            const data = pulled?.transfer ?? offer.transfer;
+            if (
+              data &&
+              Number.isSafeInteger(data.resumedBytes) &&
+              data.resumedBytes >= 0 &&
+              Array.isArray(data.paths) &&
+              data.paths.length <= 2 &&
+              data.paths.every((route) => route === 'direct' || route === 'relay')
+            )
+              report.transfer = pulled?.transfer ?? { resumedBytes: data.resumedBytes, paths: data.paths };
+            pendingPlans.push({ token, target, bundle, pins, moveToken, transfer: report.transfer, deferred });
+            comparisons.push({ source, report: { ...report, token } });
+          } catch (error) {
+            check();
+            if (!batch) throw error;
+            comparisons.push({ source, error: migrationErrorCode(error) });
+          }
+        }
+        check();
+        if (previews.size + pendingPlans.length > PROJECT_BATCH_LIMIT)
+          throw new Error('MIGRATION_TARGET_INVALID');
+        for (const { token, target, bundle, pins, moveToken, transfer, deferred } of pendingPlans) {
+          const expires = setTimeout(() => {
+            if (!previews.delete(token)) return;
+            if (deferred) void releaseDeferred(deferred.token, deviceId);
+            else void releaseProjectFiles(ui, deviceId, bundle, current);
+          }, (deferred ? 30 : 10) * 60_000);
+          cleanup.delete(bundle);
+          if (deferred) remoteCleanup.delete(deferred.token);
+          expires.unref();
+          previews.set(token, { db, target, bundle, pins, expires, sourceDevice: deviceId, moveToken, transfer, deferred });
+        }
+        return batch ? { ...base, comparisons } : { ...base, projectReport: comparisons[0].report };
+      }
+      if (!plan) throw new Error('MIGRATION_ACCESS_REVOKED');
+      previews.delete(request.token);
+      clearTimeout(plan.expires);
+      if (plan.deferred) remoteCleanup.set(plan.deferred.token, sender);
+      else cleanup.set(plan.bundle, sender);
+      if (request.action === 'project-discard') return base;
+      if (isScopedPeer(sender)) throw new Error('MIGRATION_ACCESS_REVOKED');
+      let sourceCaps: TaskMigrationView;
+      let local = receiver;
+      try {
+        sourceCaps = await invoke(sender, { action: 'caps', projectTools: true }, scope);
+        if (!sourceCaps.projectCopy) throw new Error('MIGRATION_ACCESS_REVOKED');
+        const requiresGit = plan.bundle.trees.some(tree => tree.snapshot.git || tree.snapshot.unbornHeadRef);
+        if (requiresGit && !await canUseProjectGit(scratch, check)) throw new Error('MIGRATION_GIT_REQUIRED');
+        if (plan.deferred) {
+          if (!ui.pull || !sourceCaps.projectDelta) throw new Error('MIGRATION_UNSUPPORTED');
+          const result = await receiveChangedProject({
+            ...plan, transfer: plan.deferred, directory: scratch, receiver, keep: request.resolution === 'keep',
+            inbox: ui, pull: ui.pull, receive: pullProject, current,
+            request: (req, route) => invoke(sender, req, scope, route),
+          });
+          downloaded = result.downloaded;
+          local = result.receiver;
+          plan.bundle = result.bundle;
+          plan.transfer = {
+            ...result.transfer,
+            paths: result.transfer.paths.length ? result.transfer.paths : plan.transfer?.paths ?? [],
+          };
+        }
+      } catch (error) {
+        check();
+        if (plan.deferred && !downloaded && previews.size < PROJECT_BATCH_LIMIT &&
+            ['MIGRATION_DIRECT_UNAVAILABLE','MIGRATION_TIMEOUT','DEVICE_OFFLINE','DEVICE_LINK_DEVICE_OFFLINE']
+              .includes(migrationErrorCode(error))) {
+          const deferred = plan.deferred;
+          remoteCleanup.delete(deferred.token);
+          plan.expires = setTimeout(() => {
+            if (previews.delete(request.token)) void releaseDeferred(deferred.token, sender);
+          }, 30 * 60_000);
+          plan.expires.unref();
+          previews.set(request.token, plan);
+          throw new Error('MIGRATION_TRANSFER_INTERRUPTED');
+        }
+        throw error;
+      }
+      const projectReport = await reconcileProject(
+        plan.bundle,
+        plan.target,
+        local,
+        { scratch, resolution: request.resolution },
+        plan.pins,
+      );
+      check();
+      const missing = await missingProjectTools(plan.bundle.trees);
+      check();
+      projectReport.environment = await projectEnvironment(plan.bundle.trees, sourceCaps.projectCli, undefined, missing);
+      check();
+      if (plan.transfer) projectReport.transfer = plan.transfer;
+      if (missing.length) projectReport.missingTools = missing;
+      const verifyTarget = () => verifyRestoredProject(plan.bundle, projectReport, receiver, plan.pins, scratch);
+      if (!projectReport.complete) projectReport.verification = 'incomplete';
+      else if (request.resolution === 'merge') projectReport.verification = 'merged';
+      else await verifyTarget();
+      if (request.moveFiles) {
+        projectReport.sourceFiles = 'kept';
+        if (!sourceCaps.projectMoveConfirm) projectReport.moveProblem = 'upgrade';
+        else if (!missing.length && projectReport.complete && plan.moveToken && request.resolution === 'keep') {
+          let committing = false;
+          try {
+            const consent = await invoke(plan.sourceDevice, { action: 'project-confirm', token: plan.moveToken }, scope);
+            const token = consent.projectCommitToken;
+            if (typeof token === 'string' && /^[a-f0-9-]{36}$/.test(token) && token !== plan.moveToken) {
+              const unavailable = await missingProjectTools(plan.bundle.trees);
+              check();
+              if (unavailable.length) projectReport.missingTools = unavailable;
+              if (!(await verifyTarget())) {
+                projectReport.moveProblem = projectReport.verification === 'changed' ? 'targetChanged' : 'checkFailed';
+              } else if (!unavailable.length) {
+                check();
+                committing = true;
+                const receipt = await invoke(plan.sourceDevice, { action: 'project-finish', token }, scope);
+                projectReport.sourceFiles = receipt.sourceFiles === 'trashed' || receipt.sourceFiles === 'kept'
+                  ? receipt.sourceFiles : 'unknown';
+              }
+            } else if (consent.sourceFiles !== 'kept') projectReport.moveProblem = 'unconfirmed';
+          } catch {
+            check();
+            if (committing) projectReport.sourceFiles = 'unknown';
+            else projectReport.moveProblem = 'unconfirmed';
+          }
+        }
+      }
+      return { ...base, projectReport };
+    } finally {
+      for (const [bundle, device] of cleanup) await releaseProjectFiles(ui, device, bundle, current);
+      for (const [token, device] of remoteCleanup) {
+        if (downloaded) await releaseProjectPayloads(ui, device, downloaded, current);
+        await releaseDeferred(token, device);
+      }
+      await fs.rm(scratch, { recursive: true, force: true });
+    }
+  }
+
   async function execute(request: TaskMigrationRequest, scope: ReturnType<typeof captureScope>): Promise<TaskMigrationView> {
+    if (request.action === 'project-read' || request.action === 'project-delta' || request.action === 'project-release' || request.action === 'project-confirm' ||
+        request.action === 'project-finish' || request.action === 'project-batch' || request.action === 'project-offers' ||
+        request.action === 'project-offer' || request.action === 'project-preview' ||
+        request.action === 'project-apply' || request.action === 'project-discard') return projectCopy(request,scope);
     if (request.action === 'move-project') {
       if (!moveProjectOnHost) throw new Error('MIGRATION_HOST_NOT_READY');
       const result = await moveProjectOnHost(
@@ -2011,12 +2533,49 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
       return view(scope, null);
     }
     if (request.action === 'caps') {
+      const peer = getDeviceLinkInvokeContext()?.controllerDeviceId;
+      if ((request.projectCompanion || request.projectTools) && peer && isScopedPeer(peer))
+        throw new Error('MIGRATION_ACCESS_REVOKED');
+      if (request.projectCompanion) {
+        if (!ports.projectCopy?.companion) throw new Error('MIGRATION_UNSUPPORTED');
+        const botId = request.projectCompanion;
+        const known = new Set(await projects(scope));
+        scope.assertCurrent();
+        const info = await ports.projectCopy.companion(botId, () => scope.assertCurrent());
+        scope.assertCurrent();
+        const linked = [...new Set(info.links.filter(link =>
+          !link.deviceId && known.has(link.path)).map(link => link.path))];
+        return {
+          ...view(scope, null),
+          projectCompanion: {
+            botId, projects: linked, unavailable: info.links.length - linked.length,
+            connectionCount: info.connectionCount, mcp: info.mcp, workspace: info.workspace,
+            ...(info.models?.length && { models: info.models }),
+          },
+        };
+      }
+      const projectCli = request.projectTools && ports.projectCopy ? await projectCliAvailable() : undefined;
+      scope.assertCurrent();
       const providers = await getProviderService().listProviders({ allowSideEffects: true });
       scope.assertCurrent();
       const acpProviders = listAvailableAcpProviders();
+      const availableProjects = await projects(scope);
+      scope.assertCurrent();
       return {
         ...view(scope, null),
-        projects: await projects(scope),
+        projects: availableProjects,
+        ...(ports.projectCopy ? {
+          projectCopy: true as const,
+          ...(ports.projectCopy.companion && { projectCompanions: true as const }),
+          ...(projectCli !== undefined && { projectCli }),
+          projectBatch: true as const,
+          projectResume: true as const,
+          ...(ports.projectCopy.pull && { projectPull: true as const, projectDelta: true as const }),
+          projectHistory: true as const,
+          projectReplay: true as const,
+          ...(ports.projectCopy.confirmMove && ports.projectCopy.trashProject && { projectMoveConfirm: true as const }),
+          projectPaths: projectPaths(getPath('home'), availableProjects),
+        } : {}),
         teamMigration: true,
         externalTranscripts: true,
         gitMove: true,
@@ -2092,7 +2651,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
         throw new Error('MIGRATION_TASK_MOVED');
     }
     const initialMembers =
-      request.action === 'start' ? await sourceGroup(scope, request.sessionId, !!move) : [];
+      request.action === 'start' ? await sourceGroup(scope, request.sessionId, { allowRunning: !!move }) : [];
     let nextCopy: (MigrationHandoff & { kind: 'outgoing' }) | undefined;
     let waiting: (MigrationHandoff & { kind: 'outgoing' }) | undefined;
     let finishedMove: (MigrationHandoff & { kind: 'outgoing' }) | undefined;
@@ -2181,7 +2740,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
               if (request.targetProject && !target.projects?.includes(request.targetProject))
                 throw new Error('MIGRATION_TARGET_UNKNOWN');
               if (move && target.taskMove !== true) throw new Error('MIGRATION_UNSUPPORTED');
-              const members = await sourceGroup(scope, request.sessionId, !!move);
+              const members = await sourceGroup(scope, request.sessionId, { allowRunning: !!move });
               if (
                 members.length !== initialMembers.length ||
                 members.some((member, index) => member.id !== initialMembers[index].id)

@@ -102,6 +102,27 @@ describe('host IPC registry', () => {
     expect(hostIpcFingerprint(runNow)).toBe(LOCKED_FINGERPRINTS['maker:schedule:run-now']);
   });
 
+  it('isolates local migration reports and pending model recovery from ordinary buddy actions', () => {
+    const state = findHostIpcEntry('maker:companion-cloud:state')!;
+    const migration = findHostIpcEntry('maker:companion-cloud:migration-state')!;
+    const resume = findHostIpcEntry('maker:companion-cloud:resume-local')!;
+    const report = { completedAt: 1, profile: true, memories: 2, restoredMemories: 1, skills: 3, restoredSkills: 3,
+      inserted: 2, hasMoreOlder: false, missingAttachments: 0, incomplete: true, missingModelAtArrival: true };
+    const snapshot = (restoreReport: unknown) => ({
+      enabled: true, selfDeviceId: 'local', humanActorId: null, demotedBotIds: [],
+      actors: [{ id: 'actor', externalId: 'buddy', name: 'QA', avatar: null, homeDeviceId: 'local', restoreReport }],
+    });
+    expect(checkHostIpcValue(state.result, snapshot(report))).not.toBeNull();
+    expect(checkHostIpcValue(migration.result, snapshot(report))).toBeNull();
+    expect(checkHostIpcValue(migration.result, snapshot({ ...report, content: 'private' }))).not.toBeNull();
+    expect(checkHostIpcValue(migration.result, snapshot({ ...report, restoredSkills: '3' }))).not.toBeNull();
+    expect(resume.access).toBe('write');
+    expect(resume.audience).toEqual(['local']);
+    expect(checkHostIpcArgs(resume, ['buddy', 'local', 'actor'])).toBeNull();
+    for (const args of [['buddy', 'local'], ['buddy', 'local', ' '], ['buddy', 'local', 'actor', { force: true }]])
+      expect(checkHostIpcArgs(resume, args)).not.toBeNull();
+  });
+
   it('keeps every registration point sorted and every channel registered once', () => {
     expect(Object.keys(HOST_IPC_FAMILIES)).toEqual(sorted(Object.keys(HOST_IPC_FAMILIES)));
     for (const [family, entries] of Object.entries(HOST_IPC_FAMILIES)) {

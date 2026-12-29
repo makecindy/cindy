@@ -162,6 +162,7 @@ import { useProviderOnboarding } from '@/hooks/useProviderOnboarding';
 import { YearRecapGift } from './YearRecapGift';
 import { HomeZeroModelAction } from './HomeZeroModelAction';
 import { HomeEmptyImportCard, dismissHomeEmptyImport } from '@/components/onboarding/HomeEmptyImportCard';
+import { HomeMigrationHint } from '@/features/setup-migration/HomeMigrationHint';
 import { resolveDeviceLinkSubmission } from './deviceLinkCreateArgs';
 import { consumePendingRemoteCollab } from './remoteCollabHandoff';
 import { createRemoteSessionSubscription, ensureActiveRemoteSessionSubscription } from '@/lib/remoteSessionSubscription';
@@ -1035,6 +1036,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const [addRemoteProjectOpen, setAddRemoteProjectOpen] = useState(false);
   const [addRemoteProjectDeviceId, setAddRemoteProjectDeviceId] = useState<string | null>(null);
   const outletContext = useOutletContext<{
+    onboardingSuspended?: boolean;
     rightSidebarCollapsed?: boolean;
     onToggleRightSidebar?: () => void;
     rightSidebarSide?: 'left' | 'right';
@@ -10671,6 +10673,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             composerTextFor={suggestionDescriptionText}
           />
         )}
+        {dataOwnerId && localSessionsLoading === false && !localSessionsError && !hasLocalTasks &&
+          !effectiveWorkingDir && !effectiveRemoteHostId && !isDeviceLinkDraft && !isAgentDeviceDraft &&
+          !rememberedPluginEngineDeviceId && (
+            <HomeMigrationHint ownerId={dataOwnerId} suspended={outletContext?.onboardingSuspended} />
+          )}
         <HomeEmptyImportCard
           key={dataOwnerId ?? 'local'}
           ownerId={dataOwnerId}

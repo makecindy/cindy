@@ -97,10 +97,10 @@ export class MakerMemoryStore {
     this.initialized = true;
   }
 
-  async list(): Promise<MemoryRecord[]> {
+  async list(options?: { strict?: boolean }): Promise<MemoryRecord[]> {
     this.assertScopeOk();
     await this.init();
-    const records = await this.storage.list();
+    const records = await this.storage.list(options);
     this.assertScopeOk();
     return records;
   }
@@ -151,6 +151,12 @@ export class MakerMemoryStore {
     this.assertScopeOk();
     await this.init();
     return this.syncWrite(await this.mutateShard(() => this.storage.write(opts)));
+  }
+
+  async createMissing(opts: WriteOptions, check: () => void): Promise<WriteResult> {
+    this.assertScopeOk();
+    await this.init();
+    return this.syncWrite(await this.mutateShard(() => this.storage.createMissing(opts, check)));
   }
 
   async writeRaw(filename: string, raw: string): Promise<void> {

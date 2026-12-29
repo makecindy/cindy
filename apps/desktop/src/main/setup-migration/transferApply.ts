@@ -2,6 +2,7 @@ import {
   SETUP_TRANSFER_CONFIRM_MS,
   type SetupSecretBundle,
   type SetupSnapshot,
+  type SetupMemoryEntry,
   type SetupSnapshotSshHost,
   type SetupTransferSecretsRequest,
   type SetupTransferSkillResult,
@@ -12,6 +13,7 @@ import type { SetupMcpCreateReceipt } from '../maker-ipc/mcpHandlers.js';
 import type { CustomMcpConfig } from '../../shared/customMcp.js';
 import {
   SETUP_MIGRATION_SECRETS_KEY,
+  SETUP_USER_MEMORY_KEY,
   type SetupMigrationChecklistItem,
   type SetupMigrationPlan,
 } from '../../shared/setupMigration.js';
@@ -25,6 +27,7 @@ export interface SetupTransferApplyDeps {
     skills?: string[] | null;
     onCode(code: string): void;
   }): Promise<SetupTransferOutcome>;
+  importUserMemory?(entries: SetupMemoryEntry[], check: () => Promise<void>): Promise<'done' | 'skipped' | 'conflict'>;
   createProvider(config: Record<string, unknown>, keys: Record<string, string>): Promise<'done' | 'skipped'>;
   createMcpServer(config: CustomMcpConfig, token: string | null): Promise<SetupMcpCreateReceipt>;
   hasBuiltinKey(id: string): boolean;
@@ -77,6 +80,7 @@ function codeOf(error: unknown, fallback: string): string {
 
 export function setupTransferKeys(plan: SetupMigrationPlan, keys: ReadonlySet<string>): string[] {
   return [
+    ...(plan.userMemory && keys.has(SETUP_USER_MEMORY_KEY) ? [SETUP_USER_MEMORY_KEY] : []),
     ...(plan.secrets?.state === 'ready' && keys.has(SETUP_MIGRATION_SECRETS_KEY) ? [SETUP_MIGRATION_SECRETS_KEY] : []),
     ...plan.sshHosts.filter((item) => item.state === 'ready' && keys.has(item.key)).map((item) => item.key),
     ...plan.skills
@@ -150,12 +154,13 @@ export async function prepareSetupTransferStep(
   run: Run,
 ): Promise<PreparedSetupTransferStep | null> {
   const { plan, keys } = input;
+  const wantMemory = plan.userMemory && keys.has(SETUP_USER_MEMORY_KEY);
   const wantSecrets = plan.secrets?.state === 'ready' && keys.has(SETUP_MIGRATION_SECRETS_KEY);
   const hosts = plan.sshHosts.filter((item) => item.state === 'ready' && keys.has(item.key));
   const localSkills = plan.skills.filter(
     (item) => item.state === 'ready' && item.localTransfer === true && keys.has(item.key),
   );
-  if (!wantSecrets && hosts.length === 0 && localSkills.length === 0) {
+  if (!wantMemory && !wantSecrets && hosts.length === 0 && localSkills.length === 0) {
     return null;
   }
 
@@ -177,8 +182,9 @@ export async function prepareSetupTransferStep(
           }),
       }
     : null;
-  const secretsRequest =
-    candidateSecrets &&
+  const secretsRequest: SetupTransferSecretsRequest | null = wantMemory
+    ? { ...(candidateSecrets ?? { providers: [], mcpServers: [], builtinKeys: [], plugins: [] }), userMemory: true }
+    : candidateSecrets &&
     (candidateSecrets.providers.length > 0 ||
       candidateSecrets.mcpServers.length > 0 ||
       candidateSecrets.builtinKeys.length > 0 ||
@@ -197,7 +203,8 @@ export async function prepareSetupTransferStep(
     }
   }
 
-  const codeKey = localSkills[0]?.key ?? (secretsRequest ? SETUP_MIGRATION_SECRETS_KEY : hosts[0]?.key);
+  const codeKey = wantMemory ? SETUP_USER_MEMORY_KEY
+    : localSkills[0]?.key ?? (secretsRequest ? SETUP_MIGRATION_SECRETS_KEY : hosts[0]?.key);
   const resource: { value: SetupTransferOutcome | null } = { value: null };
   let transferError: string | null = null;
   if (secretsRequest || sshKey || localSkills.length > 0) {
@@ -214,7 +221,8 @@ export async function prepareSetupTransferStep(
       const requested = [
         ...localSkills.map(item => item.key),
         ...(sshKey ? hosts.map(item => item.key) : []),
-        ...(secretsRequest ? [SETUP_MIGRATION_SECRETS_KEY, ...providers.map(item => item.key), ...mcpServers.map(item => item.key)] : []),
+        ...(wantMemory ? [SETUP_USER_MEMORY_KEY] : []),
+        ...(wantSecrets && secretsRequest ? [SETUP_MIGRATION_SECRETS_KEY, ...providers.map(item => item.key), ...mcpServers.map(item => item.key)] : []),
       ];
       let declined: Error | null = null;
       await guardedStep(deps, 'transfer', requested, async () => {
@@ -295,6 +303,21 @@ export async function finalizeSetupTransferStep(
   const checklist: SetupMigrationChecklistItem[] = [...prepared.checklist];
   const { wantSecrets, secretsRequest, providers, mcpServers, hosts, sshKey, sshKeyError, outcome, transferError } = prepared;
   const { snapshot } = input;
+
+  if (secretsRequest?.userMemory) {
+    await run(SETUP_USER_MEMORY_KEY, async () => {
+      if (transferError) throw new StepError(transferError);
+      const entries = outcome?.secrets?.userMemory;
+      if (!entries?.length || !deps.importUserMemory) throw new StepError('SETUP_MEMORY_FAILED');
+      const status = await guarded(deps, SETUP_USER_MEMORY_KEY, async (...writer) =>
+        deps.importUserMemory!(entries, async () => {
+          await writer[0]?.check();
+          deps.assertCurrent();
+        }));
+      if (status === 'conflict') throw new StepError('SETUP_MEMORY_CONFLICT');
+      return status;
+    });
+  }
 
   if (wantSecrets) {
     const connectionFailures = new Map<string, string>();

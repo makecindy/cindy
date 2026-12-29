@@ -19,7 +19,7 @@ import { resolveBotCanonicalSession } from '../maker-ipc/botCanonicalSessionRegi
 import { botProfileDir, readBotProfileFolder, writeBotProfileFolder } from '../maker-ipc/botProfileFolder.js';
 import { readBotProjectMode } from '../../shared/botProjectMode.js';
 import { readCompanionCloudSync, type CompanionCloudSyncSetting } from '../../shared/companionCloudSync.js';
-import { applyBotSkillFilesForBot, deleteBotSkillForBot, listBotSkillFilesForBot, listBotSkillSourcesForBot, readBotSkillFilesForBot, readBotSkillSourceForBot, saveBotSkillSourceForBot } from '../maker-ipc/botSkillService.js';
+import { applyBotSkillFilesForBot, checkSkillRestoreForBot, checkSkillSeparateForBot, deleteBotSkillForBot, listBotSkillFilesForBot, listBotSkillSourcesForBot, readBotSkillFilesForBot, readBotSkillSourceForBot, saveBotSkillSourceForBot } from '../maker-ipc/botSkillService.js';
 import { mergeCompanionWorkbench, readCompanionWorkbench } from '../maker-ipc/botLinkedProjectStoreCore.js';
 import { assertCompanionIdentity, type CompanionMaterializeHost } from './materialize.js';
 import { applyProjectAutomations, applyProjectCarryover, applyProjectRules, mergeProjectRules, readProjectValues } from './project.js';
@@ -328,8 +328,11 @@ function createMaterializer(input: CompanionCloudHostPorts): MaterializeLocal {
     },
     restoreMemory: input.restoreMemory,
     removeMemory: input.removeMemory,
+    checkSkillRestore: checkSkillRestoreForBot,
+    checkSkillSeparate: checkSkillSeparateForBot,
     readSkill: readSkillContent,
-    saveSkill: async (botId, slug, content, enabled) => { await saveBotSkillSourceForBot(botId, slug, content, { enabled }); },
+    saveSkill: (botId, slug, content, enabled, _fence, restore = false) =>
+      saveBotSkillSourceForBot(botId, slug, content, { enabled, restore }),
     removeSkill: async (botId, slug) => { await deleteBotSkillForBot(botId, slug); },
     readSkillFiles: (botId, slug) => readBotSkillFilesForBot(botId, slug),
     applySkillFiles: (botId, slug, files, fetch, options) => applyBotSkillFilesForBot(botId, slug, files, fetch, options),

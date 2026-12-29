@@ -125,6 +125,7 @@ export interface CompanionCloudRuntime {
   transfer: (botId: string, targetDeviceId: string, options?: CompanionSwitchOptions) => Promise<CompanionCloudActionResult>;
   transferTargets: (botId?: string) => Promise<CompanionTransferTarget[]>;
   homeChoices: (botId: string, includeProjectNotice?: boolean) => Promise<CompanionHomeChoices>;
+  resumeLocalRestore: (botId: string, targetDeviceId: string, actorId: string) => Promise<CompanionCloudActionResult>;
   switchHome: (botId: string, targetDeviceId: string, options?: CompanionSwitchOptions) => Promise<CompanionCloudActionResult>;
   transcript: (botId: string, before?: string, assertWritable?: () => void) => Promise<CompanionTranscriptPage>;
   profileConfigSnapshot: (botId: string) => Promise<CompanionProfileConfigResult>;
@@ -748,7 +749,7 @@ export function startCompanionCloud(input: {
   function materialize(
     actor: CompanionRuntimeActor,
     correction?: ProfileCorrection,
-    options?: { allowMissingProfile?: boolean; resilient?: boolean },
+    options?: { allowMissingProfile?: boolean; resilient?: boolean; allowMissingModel?: boolean },
   ): Promise<CompanionMaterializeResult> {
     const materializer = input.host.materializer;
     if (!materializer) return Promise.reject(new Error('MATERIALIZE_UNAVAILABLE'));
@@ -770,6 +771,7 @@ export function startCompanionCloud(input: {
       const restore = () => materializeCompanion({ api: input.api, store, state, log: input.log, fence, correction,
         ...(options?.allowMissingProfile ? { allowMissingProfile: true } : {}),
         ...(options?.resilient ? { resilient: true } : {}),
+        ...(options?.allowMissingModel ? { allowMissingModel: true } : {}),
         onDemoted: publish, host: {
         ...materializer, latestRows: input.host.latestRows,
         ...(correction && materializer.backupProfileSource ? { backupProfileSource: async (id: string, value: unknown, writeFence: CompanionWriteFence) => {
@@ -789,6 +791,7 @@ export function startCompanionCloud(input: {
         if (current?.id !== actorId || current.disabled || current.homeDeviceId !== input.selfDeviceId) {
           throw new Error('COMPANION_CHANGED');
         }
+        if (options?.allowMissingModel && !canResumeLocal(actor)) throw new Error('COMPANION_CHANGED');
         return restore();
       });
     })()
@@ -1006,6 +1009,15 @@ export function startCompanionCloud(input: {
     if (state.isDemoted(actor.externalId)) return;
     state.update(actor.externalId, actor.id, entry => { entry.demoted = true; });
     publish();
+  }
+
+  function canResumeLocal(actor: CompanionRuntimeActor) {
+    const botId = actor.externalId;
+    const correction = state.bot(botId)?.profileCorrection;
+    return actorOf(botId)?.id === actor.id && runtime.needsModelSetup(botId) &&
+      (!installId || settledInstallOwner(botId, actor.id) === 'mine') &&
+      !profileFailures.has(botId) && !repairing.has(botId) && !identityConflicts.has(botId) &&
+      !oversizedMemoryBlocks.has(botId) && (!correction || !!correction.restored);
   }
 
   function scheduleAuto(actor: CompanionRuntimeActor) {
@@ -2165,6 +2177,31 @@ export function startCompanionCloud(input: {
           ? { ...target, name: target.name || here.name, isSelf: true } : { ...target, isSelf: false }),
         ...(selfDevice?.remoteControlEnabled === false && !targets.some(target => target.deviceId === self)
           ? { thisComputer: 'REMOTE_CONTROL_OFF' as const } : {}) };
+    },
+
+    async resumeLocalRestore(botId, targetDeviceId, actorId) {
+      const self = input.selfDeviceId;
+      if (!self || !live() || localOnly(botId)) return { ok: false, code: 'NOT_ENABLED' };
+      const actor = actorOf(botId);
+      if (targetDeviceId !== self || !actor || actor.id !== actorId ||
+          !canResumeLocal(actor)) return { ok: false, code: 'HOME_CONFLICT' };
+      if (autoPending.has(botId) || materializing.has(botId)) return { ok: false, code: 'BUSY' };
+      try {
+        await materialize(actor, undefined, { allowMissingModel: true });
+        fence.assertCurrent();
+        const current = actorOf(botId);
+        if (current?.id !== actor.id || current.homeDeviceId !== self || current.disabled ||
+          installOwner(botId) !== 'mine' || state.isDemoted(botId)) return { ok: false, code: 'HOME_CONFLICT' };
+        missingModelActors.delete(botId);
+        autoRetryAt.delete(botId);
+        publish();
+        mirrors.kick(botId);
+        uploads.kick(botId);
+        return { ok: true };
+      } catch (error) {
+        recordProfileFailure(actor, actor.id, error);
+        return homeActionFailure('switchHome', botId, error);
+      }
     },
 
     async switchHome(botId, targetDeviceId, options) {

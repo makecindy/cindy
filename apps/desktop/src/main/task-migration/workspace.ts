@@ -78,7 +78,7 @@ export function validateWorkspaceEntries(files: Record<string, FileEvidence>): v
   if (first) throw new MigrationPathError(first.code, first.path);
 }
 
-async function unbornHeadRef(root: string): Promise<string | undefined> {
+export async function unbornHeadRef(root: string): Promise<string | undefined> {
   const { stdout } = await gitExec(['status', '--porcelain=v2', '--branch', '--untracked-files=no'], root, {
     extraEnv: { GIT_OPTIONAL_LOCKS: '0' },
   });

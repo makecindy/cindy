@@ -1,9 +1,6 @@
 import { useSyncExternalStore } from 'react';
 
-import type {
-  SetupMigrationChecklistItem,
-  SetupMigrationFirstRunGuide,
-} from '../../../shared/setupMigration';
+import type { SetupMigrationChecklistItem } from '../../../shared/setupMigration';
 
 export interface SetupMigrationOpenOptions {
   initialDeviceId?: string;
@@ -28,6 +25,7 @@ function emit(next: SetupMigrationDialogState): void {
 }
 
 export function openSetupMigration(options?: SetupMigrationOpenOptions): void {
+  if (offerBanner?.kind === 'home-migration') clearSetupMigrationOfferBanner();
   emit({
     open: true,
     session: state.session + 1,
@@ -115,9 +113,13 @@ export function useSetupMigrationWalkthrough(): SetupMigrationWalkthroughState |
 
 export type SetupMigrationOfferBannerState =
   | {
-      kind: 'returning-offer';
-      persistent: boolean;
-      guide: SetupMigrationFirstRunGuide;
+      kind: 'home-migration';
+      ownerId: string;
+      pending: boolean;
+    }
+  | {
+      kind: 'guide';
+      legacyMigrated: boolean;
     }
   | {
       kind: 'post-reload-checklist';

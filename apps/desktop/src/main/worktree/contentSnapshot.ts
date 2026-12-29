@@ -163,7 +163,7 @@ async function addWorktreeContent(worktreePath: string, mode: '--all' | '--updat
   await unmarkHiddenEdits(worktreePath, extraEnv);
   const nested = mode === '--all' ? await untrackedNestedRepositories(worktreePath, extraEnv) : [];
   if (nested.length === 0) {
-    await runGitAdd(worktreePath, [mode, '--', '.'], extraEnv);
+    await runGitAdd(worktreePath, mode === '--update' ? [mode] : [mode, '--', '.'], extraEnv);
     return;
   }
   const pathspec = path.join(path.dirname(extraEnv.GIT_INDEX_FILE), 'pathspec');

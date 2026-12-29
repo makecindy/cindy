@@ -13,7 +13,7 @@ import { installedGhostStoragePart, resolvePluginInstanceQuery } from '../../../
 import { pluginEngineSettingsPath } from '../../../shared/pluginEngines';
 import { drainPendingDeepLinks } from '@/lib/pendingDeepLinks';
 import { ChatInviteHost, reportMalformedChatInvite, requestChatInvite, requestPublicGroup } from '@/features/bots/ChatInviteHost';
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Activity, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useStableCallback } from '@/hooks/useStableCallback';
 import { buildSharedTaskInvitationLink, isSharedTaskPeer } from '@cindy/device-link';
 import { matchPath, Outlet, useLocation, useNavigate } from 'react-router-dom';
@@ -700,6 +700,7 @@ function MainLayoutContent() {
     onOpenVersion: openVersionNotice,
   } = useUpdateNotice({ disableAutoFetch: isSecondaryWindow() });
   const legalTermsGateBlocking = useLegalTermsGateBlocking();
+  const onboardingSuspended = Boolean(releaseNotes) || legalTermsGateBlocking;
   const navigate = useNavigate();
   const location = useLocation();
   const { t } = useTranslation();
@@ -2234,6 +2235,7 @@ function MainLayoutContent() {
   const outletContext = useMemo(() => ({
     sidebarWidth,
     pluginSettings,
+    onboardingSuspended,
     rightSidebarCollapsed: rsbDetached || isRightSidebarCollapsed,
     onToggleRightSidebar: handleOpenRightSidebar,
     rightSidebarSide,
@@ -2241,7 +2243,7 @@ function MainLayoutContent() {
     setRightSidebarSessionId: declareRightSidebarSessionId,
     setRightSidebarWorkdir,
   }), [
-    sidebarWidth, pluginSettings, rsbDetached, isRightSidebarCollapsed, handleOpenRightSidebar,
+    sidebarWidth, pluginSettings, onboardingSuspended, rsbDetached, isRightSidebarCollapsed, handleOpenRightSidebar,
     rightSidebarSide, declareRightSidebarSessionId, setRightSidebarWorkdir,
   ]);
 
@@ -2250,7 +2252,9 @@ function MainLayoutContent() {
       isCollapsed={sidebarPeek.isPeekVisible ? false : isSidebarCollapsed || isRailMode}
     >
       <CompanionShortcutBindings />
-      <FirstRunGuideHost />
+      <Activity mode={onboardingSuspended ? 'hidden' : 'visible'}>
+        <FirstRunGuideHost />
+      </Activity>
       {!isSecondaryWindow() && <PrimaryWindowAgentIslandRemoteSync />}
       {!isSecondaryWindow() && <PrimaryWindowStartupToasts />}
       {!isSecondaryWindow() && (

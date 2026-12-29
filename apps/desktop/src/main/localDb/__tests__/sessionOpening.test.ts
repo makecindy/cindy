@@ -84,6 +84,19 @@ it('rejects an unavailable route before directory preparation and persistence', 
   await expect(openSession({ body: { ...body, providerId: 'disconnected' } })).rejects.toThrow('供应商');
   expect(h.bootstrap).not.toHaveBeenCalled(); expect(h.values).not.toHaveBeenCalled();
 });
+it('keeps model checks for ordinary tasks, runtime starts and direct inserts during companion recovery', async () => {
+  const missing = { ...body, providerId: 'disconnected' };
+  const commit = vi.fn();
+  const start = vi.fn();
+  await expect(openSession({ body: missing, pendingCompanionModel: true }, commit)).rejects.toThrow('供应商');
+  await expect(openSession({ body: missing, source: 'bot', pendingCompanionModel: true })).rejects.toThrow('供应商');
+  await expect(openSession({ body: missing, source: 'bot', pendingCompanionModel: true, admitRuntime: start }, commit))
+    .rejects.toThrow('供应商');
+  await expect(openSession({ body: missing, source: 'bot' }, commit)).rejects.toThrow('供应商');
+  expect(commit).not.toHaveBeenCalled();
+  expect(start).not.toHaveBeenCalled();
+  expect(h.values).not.toHaveBeenCalled();
+});
 it('commits a companion receipt with the admitted Session while sampling current permission after preparation', async () => {
   let permission = 'bypassPermissions';
   h.bootstrap.mockImplementationOnce(async () => { permission = 'plan'; });

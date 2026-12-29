@@ -23,6 +23,8 @@ import {
   parseSetupTransferSkillChunkPayload,
   parseSetupTransferSkillChunkReply,
   setupTransferCapsVersion,
+  parseSetupMemoryEntries,
+  type SetupMemoryEntry,
   type SetupSecretBundle,
   type SetupTransferCaps,
   type SetupTransferReply,
@@ -147,6 +149,7 @@ export class SetupTransferBox {
 export interface SetupTransferPrompt {
   requester: string;
   code: string;
+  userMemory?: true;
   secrets: string[];
   ssh: { hosts: string[]; fingerprint: string | null } | null;
   skills?: string[];
@@ -155,6 +158,7 @@ export interface SetupTransferPrompt {
 export interface SetupTransferSourceDeps {
   ownerKey(): string | null;
   requesterName(controllerDeviceId: string): Promise<string | null>;
+  collectUserMemory?(): Promise<SetupMemoryEntry[]>;
   describeSecrets(request: SetupTransferSecretsRequest): Promise<string[]>;
   describeSshHosts(hosts: readonly string[]): Promise<string[]>;
   describeSkills?(names: readonly string[]): Promise<string[]>;
@@ -208,7 +212,7 @@ export function createSetupTransferSource(deps: SetupTransferSourceDeps) {
   ): Promise<SetupTransferCaps | SetupTransferReply | SetupTransferSkillChunkReply | { ok: true }> {
     const request = parseSetupTransferRequest(raw);
     if (request.action === 'caps') {
-      return { setupTransfer: supportsSkills ? SETUP_TRANSFER_SKILLS_VERSION : SETUP_TRANSFER_VERSION };
+      return { ...(deps.collectUserMemory ? { userMemory: true as const } : {}), setupTransfer: supportsSkills ? SETUP_TRANSFER_SKILLS_VERSION : SETUP_TRANSFER_VERSION };
     }
     const owner = deps.ownerKey();
     if (!owner || !controllerDeviceId) {
@@ -314,13 +318,15 @@ export function createSetupTransferSource(deps: SetupTransferSourceDeps) {
     try {
       const requester = await deps.requesterName(controllerDeviceId);
       if (!requester) throw transferError('SETUP_TRANSFER_DECLINED');
-      const secrets = request.secrets ? await deps.describeSecrets(request.secrets) : [];
+      const userMemory = request.secrets?.userMemory;
+      if (userMemory && !deps.collectUserMemory) throw transferError('SETUP_SOURCE_OUTDATED');
+      const secrets = request.secrets && !memoryOnly(request.secrets) ? await deps.describeSecrets(request.secrets) : [];
       const sshHosts = request.ssh ? await deps.describeSshHosts(request.ssh.hosts) : [];
       const skills =
         request.skills && request.skills.length > 0 && supportsSkills && deps.describeSkills
           ? await deps.describeSkills(request.skills)
           : [];
-      if (secrets.length === 0 && sshHosts.length === 0 && skills.length === 0) {
+      if (!userMemory && secrets.length === 0 && sshHosts.length === 0 && skills.length === 0) {
         return {
           publicKey: null,
           sealed: null,
@@ -339,6 +345,7 @@ export function createSetupTransferSource(deps: SetupTransferSourceDeps) {
       const allowed = await deps.confirm(
         {
           requester,
+          ...(userMemory ? { userMemory } : {}),
           code: setupTransferConfirmCode(request.publicKey),
           secrets,
           ssh: sshHosts.length > 0 && request.ssh
@@ -359,7 +366,7 @@ export function createSetupTransferSource(deps: SetupTransferSourceDeps) {
                 : { name, outcome: 'failed', code: 'SKILL_NOT_FOUND' },
           )
         : undefined;
-      const transferReply = await reply(request, deps, skillResults);
+      const transferReply = await reply(request, deps, owner, skillResults);
       if (deps.ownerKey() !== owner) throw transferError('SETUP_SOURCE_UNAVAILABLE');
       if (skills.length > 0) {
         activeGrant = {
@@ -379,9 +386,15 @@ export function createSetupTransferSource(deps: SetupTransferSourceDeps) {
   };
 }
 
+function memoryOnly(request: SetupTransferSecretsRequest): boolean {
+  return request.userMemory === true && !request.providers.length && !request.mcpServers.length &&
+    !request.builtinKeys.length && !request.plugins.length;
+}
+
 async function reply(
   request: Extract<SetupTransferRequest, { action: 'transfer' }>,
   deps: SetupTransferSourceDeps,
+  owner: string,
   skills?: SetupTransferSkillResult[],
 ): Promise<SetupTransferReply> {
   let publicKey: string | null = null;
@@ -389,8 +402,15 @@ async function reply(
   if (request.secrets) {
     const box = new SetupTransferBox();
     publicKey = box.publicKey;
-    sealed = box.seal(request.publicKey, request.requestId, await deps.collectSecrets(request.secrets));
+    const bundle = memoryOnly(request.secrets)
+      ? { providers: [], mcpServers: [], builtinKeys: [], plugins: [] }
+      : await deps.collectSecrets(request.secrets);
+    if (deps.ownerKey() !== owner) throw transferError('SETUP_SOURCE_UNAVAILABLE');
+    const userMemory = request.secrets.userMemory && deps.collectUserMemory
+      ? parseSetupMemoryEntries(await deps.collectUserMemory()) : undefined;
+    sealed = box.seal(request.publicKey, request.requestId, { ...bundle, userMemory });
   }
+  if (deps.ownerKey() !== owner) throw transferError('SETUP_SOURCE_UNAVAILABLE');
   const ssh = request.ssh ? await deps.authorizeSsh(request.ssh) : null;
   return { publicKey, sealed, ssh, ...(skills !== undefined ? { skills } : {}) };
 }
@@ -433,6 +453,9 @@ export async function requestSetupTransfer(
   }
   const capsVersion = setupTransferCapsVersion(caps);
   if (capsVersion < SETUP_TRANSFER_VERSION) throw transferError('SETUP_SOURCE_OUTDATED');
+  if (input.secrets?.userMemory && (caps as SetupTransferCaps).userMemory !== true) {
+    throw transferError('SETUP_SOURCE_OUTDATED');
+  }
   const wantedSkills = input.skills && input.skills.length > 0 ? input.skills : null;
   const sendSkills = wantedSkills && capsVersion >= SETUP_TRANSFER_SKILLS_VERSION ? wantedSkills : null;
   if (!input.secrets && !input.ssh && !sendSkills) {

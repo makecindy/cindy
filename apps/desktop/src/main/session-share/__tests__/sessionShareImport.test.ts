@@ -850,14 +850,14 @@ describe('sessionShareImport', () => {
 
     it.each(['cc', 'codex', 'pi'] as const)('restores a %s transcript from the delivered file', async agentKind => {
       const header = agentKind === 'cc' ? { sessionId: SID } : agentKind === 'codex'
-        ? { type: 'session_meta', payload: { id: SID } } : { type: 'session' };
+        ? { type: 'session_meta', payload: { id: SID } } : { type: 'session', id: SID, cwd: '/old/project' };
       const content = `${JSON.stringify(header)}\n${'{"type":"event"}\n'.repeat(3)}`;
       const { draftId, file } = await external(agentKind, content);
       codexMock.importResult.rolloutPath = path.join(tmpRoot, 'external-rollout.jsonl');
       const result = await commit(draftId, new Map([[transcriptPathOf(agentKind), file]]));
       expect(result.fidelity).toBe('full');
       const nativeId = migrationNativeContext(migrationId, [SID]).id(SID);
-      const rewritten = agentKind === 'pi' ? content
+      const rewritten = agentKind === 'pi' ? content.replace(JSON.stringify(header),JSON.stringify({...header,cwd:newWorkdir}))
         : content.replace(JSON.stringify(header), JSON.stringify(
           agentKind === 'cc' ? { sessionId: nativeId } : { type: 'session_meta', payload: { id: nativeId } }));
       let restored: string;

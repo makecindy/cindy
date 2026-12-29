@@ -44,7 +44,9 @@ export async function routeTaskCopy<Request extends { action: string }, Result>(
   shared: (id: string) => boolean, local: (request: Request) => Promise<Result>,
   remote: (id: string, request: Request) => Promise<Result>, check: OperationCheck,
 ) {
-  if (['receive', 'receipt', 'cancel-receive'].includes(request.action))
+  if (['receive', 'receipt', 'cancel-receive', 'project-offer', 'project-offers', 'project-confirm', 'project-finish',
+       'project-read', 'project-delta', 'project-release'].includes(request.action) ||
+      (request.action.startsWith('project-') && device != null && device !== self()))
     throwIpcError('PERMISSION_DENIED', 'MIGRATION_ACCESS_REVOKED');
   check();
   if (device == null || device === self()) return local(request);

@@ -715,6 +715,72 @@ describe('outbound invoke admission', () => {
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
 
+  it('observes the matching reply path without requiring a persistent peer link', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness();
+    const paths: string[] = [];
+    const onResponsePath = (path: string) => { paths.push(path); };
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      const socket = h.current();
+      socket.ack();
+      const receive = async (n: number) => {
+        const result = h.client.invoke('dev-b', { channel: 'maker:task-copy', args: [n] }, 3000, { onResponsePath });
+        await vi.advanceTimersByTimeAsync(0);
+        const sent = socket.sent.filter(frame => frame.kind === 'invoke').at(-1)!;
+        expect(sent.payload).not.toHaveProperty('onResponsePath');
+        const reply = { v: PROTOCOL_VERSION, kind: 'invoke-result', id: sent.id, payload: { ok: true, result: n } } as const;
+        socket.push({ ...reply, src: 'other' });
+        socket.push({ ...reply, src: 'dev-b' });
+        await expect(result).resolves.toEqual({ ok: true, result: n });
+      };
+      await receive(1);
+      expect(h.client.getPeerLinkSnapshots()).toEqual([]);
+      expect(paths).toEqual(['relay']);
+      Object.assign(socket, { pathTo: (peer: string) => peer === 'dev-b' ? 'direct' : 'relay' });
+      await receive(2);
+      expect(paths).toEqual(['relay', 'direct']);
+      Object.assign(socket, { pathTo: () => null });
+      await receive(3);
+      expect(paths).toEqual(['relay', 'direct']);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  it('records both paths when a large reply switches from direct to relay during reassembly', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness();
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      const socket = h.current();
+      socket.ack();
+      const linked = establishInboundReliableLink(h, 'project-stream');
+      await vi.advanceTimersByTimeAsync(0);
+      await linked;
+      let route = 'direct';
+      Object.assign(socket, { pathTo: () => route });
+      const paths: string[] = [];
+      const result = h.client.invoke('dev-b', { channel: 'maker:task-copy', args: [] }, 3000, {
+        noResultCache: true,
+        onResponsePath: path => { paths.push(path); },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      const request = socket.sent.find(frame => frame.kind === 'invoke')!;
+      const payload = { ok: true, result: 'x'.repeat(200 * 1024) };
+      const frames = encodeReliableFrames({
+        v: PROTOCOL_VERSION, kind: 'invoke-result', src: 'dev-b', dst: 'dev-self', id: request.id, payload,
+      }, 'project-stream', 1);
+      expect(frames.length).toBeGreaterThan(1);
+      socket.push(frames[0]!);
+      expect(paths).toEqual([]);
+      route = 'relay';
+      for (const frame of frames.slice(1)) socket.push(frame);
+      await expect(result).resolves.toEqual(payload);
+      expect(paths).toEqual(['direct', 'relay']);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
   it('reports admission even when the push completes below the request sampling threshold', async () => {
     vi.useFakeTimers();
     const info = vi.fn();
@@ -16201,9 +16267,12 @@ describe('直连优先、中继兜底(Device Link direct path)', () => {
       const directB = connectDirect({ id: 'viewer-b', client: b }, { id: 'desktop', client: host });
       const relayInvokesBefore = reliableKinds(relay.deliveredTo.get('desktop'), 'invoke');
 
-      const first = a.invoke('desktop', { channel: 'local-db:sessions:get', args: ['s1'] });
+      const replies: string[] = [];
+      const onResponsePath = (path: string) => { replies.push(path); };
+      const first = a.invoke('desktop', { channel: 'local-db:sessions:get', args: ['s1'] }, undefined, { onResponsePath });
       await pump();
       await expect(first).resolves.toMatchObject({ ok: true });
+      expect(replies).toEqual(['direct']);
       expect(reliableKinds(directA.frames.toRight, 'invoke')).toBe(1);
       expect(reliableKinds(directA.frames.toLeft, 'invoke-result')).toBe(1);
       expect(reliableKinds(relay.deliveredTo.get('desktop'), 'invoke')).toBe(relayInvokesBefore);
@@ -16211,7 +16280,7 @@ describe('直连优先、中继兜底(Device Link direct path)', () => {
 
       directA.drop.toLeft = true;
       let second: unknown;
-      void a.invoke('desktop', { channel: 'local-db:sessions:get', args: ['s2'] }).then(v => { second = v; });
+      void a.invoke('desktop', { channel: 'local-db:sessions:get', args: ['s2'] }, undefined, { onResponsePath }).then(v => { second = v; });
       await pump();
       expect(executed).toHaveLength(2);
       expect(second).toBeUndefined();
@@ -16219,6 +16288,7 @@ describe('直连优先、中继兜底(Device Link direct path)', () => {
       await pump();
 
       expect(second).toMatchObject({ ok: true, result: 'done-2' });
+      expect(replies).toEqual(['direct', 'relay']);
       expect(reliableKinds(relay.deliveredTo.get('desktop'), 'invoke', 'viewer-a')).toBe(1);
       expect(executed.filter(entry => entry.startsWith('viewer-a:'))).toHaveLength(2);
       expect(pathChanges.at(-1)).toMatchObject({ deviceId: 'desktop', path: 'relay', reason: 'ack-timeout', resent: 1 });

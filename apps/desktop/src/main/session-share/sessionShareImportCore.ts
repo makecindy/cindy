@@ -9,6 +9,7 @@ import { isDeepStrictEqual } from 'node:util';
 
 import JSZip from 'jszip';
 import { migrationNativeContext } from './migrationNativeContext';
+import { clearImportedAuthorization, historyModelLabel, portableHistoryMetadata, projectFidelity, projectHandoffId, projectReplayValid } from './projectReplay.pure.js';
 import { TranscriptLines, type TranscriptRewrite, writeMigratedTranscript } from './migrationTranscriptWriter';
 import {
   acpHarnessKeyFromProviderId,
@@ -202,6 +203,8 @@ export interface CommitShareImportRuntimeScope {
   dbClient: DbClient;
   onSubmitting?: (submission: CommitShareImportSubmission) => void;
   migration?: {
+    preserveProjectStatus?: true;
+    projectTail?: { sdk: string; count: number };
     sessionId: string;
     workingDir: string;
     worktreePath?: string;
@@ -210,6 +213,10 @@ export interface CommitShareImportRuntimeScope {
     memberPrefs?: ReadonlyMap<string, ShareImportDraftPrefs>;
     availableAcpProviders?: ReadonlySet<string>;
     beforeCommit?: () => void;
+    projectSourceId?: string;
+    projectReplayIds?: ReadonlySet<string>;
+    projectRoots?: ReadonlyMap<string, string>;
+    verifyProjectPi?: (restored: string) => Promise<void>;
     peerCopy?: {
       dividerId?: string;
       sourceSessionId: string;
@@ -349,7 +356,7 @@ function stripImportedAuthorization(value: unknown): string | null {
   try {
     const meta = JSON.parse(value) as unknown;
     if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return value;
-    delete (meta as Record<string, unknown>).autoReviewUserText;
+    clearImportedAuthorization(meta as Record<string, unknown>);
     return JSON.stringify(meta);
   } catch {
     return value;
@@ -479,9 +486,19 @@ function parseStoredMessageContent(raw: string): unknown {
   }
 }
 
+function clearProjectRoute(row: SessionImportShareSessionRow) {
+  row.model = '';
+  row.providerId = null;
+  row.sdkSessionId = null;
+  row.permissionMode = row.agentKind === 'cc' ? 'default' : 'ask';
+  row.fastMode = false;
+  row.planModeEnabled = false;
+}
+
 function appendSharedHandoffMarker(
   dbMessages: SessionImportShareMessageRow[],
   opts: {
+    projectReplay?: boolean;
     agentKind: XdtshareAgentKind;
     sessionId: string;
     model: string;
@@ -497,7 +514,10 @@ function appendSharedHandoffMarker(
       m.role !== 'context_rebuild' &&
       m.role !== 'agent_switch',
   );
-  if (visibleRows.length === 0) return dbMessages;
+  if (visibleRows.length === 0) {
+    if (opts.projectReplay) throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_INCOMPLETE_CONTEXT');
+    return dbMessages;
+  }
   const handoffMessages: HandoffSourceMessage[] = visibleRows.map((m) => ({
     clientId: m.clientId,
     role: m.role,
@@ -516,7 +536,10 @@ function appendSharedHandoffMarker(
     reason: 'native-session-recovery',
     targetContextWindow: null,
   });
-  if (!handoff) return dbMessages;
+  if (!handoff) {
+    if (opts.projectReplay) throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_INCOMPLETE_CONTEXT');
+    return dbMessages;
+  }
   const lastUser = [...visibleRows].reverse().find((m) => m.role === 'user');
   const maxCreatedAt = dbMessages.reduce((max, m) => Math.max(max, m.createdAt), 0);
   const markerCreatedAt = Math.max(opts.now, maxCreatedAt + 1, (opts.clearedAt ?? 0) + 1);
@@ -524,7 +547,7 @@ function appendSharedHandoffMarker(
     ...dbMessages,
     {
       id: randomUUID(),
-      clientId: `context-rebuild:${randomUUID()}`,
+      clientId: opts.projectReplay ? projectHandoffId(opts.sessionId) : `context-rebuild:${randomUUID()}`,
       role: 'context_rebuild',
       content: JSON.stringify({
         handoff,
@@ -990,6 +1013,8 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
     if (messages.length === 0) throw codedError('SHARE_FILE_INVALID', 'bundle has no messages');
     const mediaMap = await guarded(() => readMediaMap(zip));
     const peerCopy = runtimeScope.migration?.peerCopy;
+    if (runtimeScope.migration?.projectSourceId && sessionSnapshot.migrationSourceId !== runtimeScope.migration.projectSourceId)
+      throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_INCOMPLETE_CONTEXT');
     if (peerCopy && (sessionSnapshot.migrationSourceId !== peerCopy.sourceSessionId ||
         manifest.orca || manifest.agentKind !== 'acp' || manifest.exportFidelity !== 'db-only' ||
         manifest.transcripts.length || manifest.activeSdkSessionId || manifest.sdkSessionIds.length))
@@ -1010,9 +1035,22 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
       }
     }
 
+    const replayIds = runtimeScope.migration?.projectReplayIds;
+    const replay = (snapshot: Record<string, unknown>) =>
+      !!replayIds && typeof snapshot.migrationSourceId === 'string' && replayIds.has(snapshot.migrationSourceId);
+    const replayLead = replay(sessionSnapshot);
+    if (replayIds) {
+      const all = [{ snapshot: sessionSnapshot, manifest }, ...workerPlans];
+      if (!runtimeScope.migration?.projectSourceId || runtimeScope.migration.peerCopy ||
+          runtimeScope.migration.projectTail && replayLead ||
+          new Set(all.map(item => item.snapshot.migrationSourceId)).size !== all.length ||
+          all.filter(item => replay(item.snapshot)).length !== replayIds.size ||
+          !all.every(item => projectReplayValid(replayIds, item.snapshot, item.manifest)))
+        throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_INCOMPLETE_CONTEXT');
+    }
     if (runtimeScope.migration) {
       const availableAcpProviders = runtimeScope.migration.availableAcpProviders;
-      if (manifest.agentKind === 'acp') {
+      if (manifest.agentKind === 'acp' && !replayLead) {
         const requiredProvider = resolveCanonicalAcpProviderId(sessionSnapshot, manifest.providerId);
         if (!requiredProvider || !availableAcpProviders?.has(requiredProvider)) {
           throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_TARGET_MODEL_UNAVAILABLE');
@@ -1023,9 +1061,9 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
         throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_TEAM_CHANGED');
       const matched = new Set<string>();
       for (const plan of workerPlans) {
-        if (!runtimeScope.migration.agentPrefs?.[plan.manifest.agentKind])
+        if (!replay(plan.snapshot) && !runtimeScope.migration.agentPrefs?.[plan.manifest.agentKind])
           throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_TARGET_MODEL_UNAVAILABLE');
-        if (plan.manifest.agentKind === 'acp') {
+        if (plan.manifest.agentKind === 'acp' && !replay(plan.snapshot)) {
           const requiredProvider = resolveCanonicalAcpProviderId(plan.snapshot, plan.manifest.providerId);
           if (!requiredProvider || !availableAcpProviders?.has(requiredProvider)) {
             throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_TARGET_MODEL_UNAVAILABLE');
@@ -1178,6 +1216,13 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
       manifest.agentKind,
       portableActiveSdkSessionId,
     );
+    const projectTail = runtimeScope.migration?.projectTail;
+    if (projectTail && (
+      !runtimeScope.migration?.preserveProjectStatus || manifest.agentKind !== 'pi' ||
+      manifest.workspaceKind !== 'project' || manifest.orca || manifest.counts.media || mediaMap.length ||
+      originalBundledTranscripts.length !== 1 || !activeSdkSessionId || activeSdkSessionId === projectTail.sdk ||
+      opts.overwrite || runtimeScope.migration.peerCopy || projectTail.count >= messages.length
+    )) throw codedError('SHARE_CONFLICT', 'MIGRATION_SESSION_CHANGED');
     for (const plan of workerPlans) {
       plan.activeSdkSessionId = resolveActiveSdkSessionId(
         plan.manifest.agentKind,
@@ -1338,6 +1383,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
           if (!entry) throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_INCOMPLETE_CONTEXT');
           return entry.async('nodebuffer');
         }), peerCopy.stageImage) : [];
+      let restoredMedia = 0;
       const mediaOwners = [{ id: newId, messages }, ...workerPlans.map((plan) => ({ id: plan.newId, messages: plan.messages }))]
         .map(({ id, messages: rows }) => ({ id, urls: new Set(rows.flatMap((row) => collectMediaUrls(row.content).map(({ url }) => url))) }));
       for (const entry of peerCopy ? [] : mediaMap) {
@@ -1359,6 +1405,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
         });
         assertStillValid();
         if (!restored) continue;
+        restoredMedia++;
         if (restored.kind === 'session-image') {
           if (restored.viaBlob) blobRefsWritten = true;
           else sessionImagesWritten = true;
@@ -1380,6 +1427,8 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
           for (const { id } of mediaOwners) await ports.removeSessionMediaRefs(id, mediaDb).catch(() => undefined);
         });
       }
+      if (runtimeScope.migration?.projectSourceId && (restoredMedia !== mediaMap.length || restoredMedia !== manifest.counts.media))
+        throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_INCOMPLETE_CONTEXT');
 
       const restorePlans: Array<{
         agentKind: XdtshareAgentKind;
@@ -1448,8 +1497,11 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
           if (!target || !source || piTargetsWritten.has(target)) continue;
           piTargetsWritten.add(target);
           if (runtimeScope.migration) {
-            await writeMigratedTranscript(source(), target, null, assertStillValid);
+            await writeMigratedTranscript(source(), target, { agent: 'pi', cwd: restore.workingDir }, assertStillValid);
             rememberTranscript(target);
+            if (transcript.sdkSessionId === manifest.activeSdkSessionId) {
+              await runtimeScope.migration.verifyProjectPi?.(target);
+            }
             assertStillValid();
           } else {
             await writeIfMissing(target, {
@@ -1535,15 +1587,18 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
       const toDbMessages = (
         rows: BundleMessageRow[],
         agentKind: XdtshareAgentKind,
+        replayOnly: boolean,
       ): SessionImportShareMessageRow[] =>
         rows.map((m) => ({
           id: randomUUID(),
           clientId: m.clientId,
           role: m.role,
-          content: rewriteMediaUrls(m.role === 'agent_switch'
+          content: rewriteMediaUrls(replayOnly && (m.role === 'agent_switch' || m.role === 'context_rebuild')
+            ? portableHistoryMetadata(m.content, m.role) ?? m.content
+            : m.role === 'agent_switch'
             ? nativeContext.metadata(m.content) ?? m.content : m.content, rewriteRules),
           toolUseId: m.toolUseId,
-          agentMeta:
+          agentMeta: replayOnly ? portableHistoryMetadata(m.agentMeta) :
             agentKind === 'pi'
               ? rewritePiAgentMetaForImport(m.agentMeta, piTranscriptTargets)
               : agentKind === 'acp'
@@ -1563,15 +1618,15 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
           shareOriginId: shareOriginId(kind, origin),
         };
       };
-      const rawLeadDbMessages = toDbMessages(messages, manifest.agentKind);
+      const rawLeadDbMessages = toDbMessages(messages, manifest.agentKind, replayLead);
       const draftPrefs = opts.draftPrefs ?? null;
       const hasDraftModel = (prefs: ShareImportDraftPrefs | null | undefined, apply: boolean) =>
         apply && typeof prefs?.model === 'string' && prefs.model.length > 0;
       const fallbackRoutes = await resolveImportFallbackRoutes([
-        ...(manifest.agentKind === 'acp' || hasDraftModel(draftPrefs, true) ? [] : [manifest.agentKind]),
+        ...(replayLead || manifest.agentKind === 'acp' || hasDraftModel(draftPrefs, true) ? [] : [manifest.agentKind]),
         ...workerPlans
           .filter((plan) =>
-            plan.manifest.agentKind !== 'acp' &&
+            !replay(plan.snapshot) && plan.manifest.agentKind !== 'acp' &&
             !hasDraftModel(
               runtimeScope.migration?.memberPrefs?.get(plan.newId) ??
                 runtimeScope.migration?.agentPrefs?.[plan.manifest.agentKind] ??
@@ -1582,6 +1637,8 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
           .map((plan) => plan.manifest.agentKind),
       ]);
       const leadSessionRow = buildSessionRow({
+        status: runtimeScope.migration?.preserveProjectStatus && sessionSnapshot.status === 'archived'
+          ? 'archived' : 'active',
         newId,
         agentKind: manifest.agentKind,
         manifestProviderId: manifest.providerId ?? null,
@@ -1598,12 +1655,16 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
         ...restoredIdentity(manifest, '', activeSdkSessionId),
         now,
       });
+      if (replayLead) clearProjectRoute(leadSessionRow);
+      const leadRoot = runtimeScope.migration?.projectRoots?.get(newId);
+      if (leadRoot) leadSessionRow.projectDir = leadRoot;
       const dbMessages =
-        manifest.agentKind === 'acp' || (manifest.activeSdkSessionId && !leadSessionRow.sdkSessionId)
+        replayLead || manifest.agentKind === 'acp' || (manifest.activeSdkSessionId && !leadSessionRow.sdkSessionId)
           ? appendSharedHandoffMarker(rawLeadDbMessages, {
               agentKind: manifest.agentKind,
               sessionId: newId,
-              model: leadSessionRow.model,
+              projectReplay: replayLead,
+              model: replayLead ? historyModelLabel(sessionSnapshot.model) ?? '' : leadSessionRow.model,
               providerId: leadSessionRow.providerId,
               clearedAt: leadSessionRow.clearedAt,
               now,
@@ -1659,13 +1720,18 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
                 ...restoredIdentity(plan.manifest, plan.prefix, plan.activeSdkSessionId),
                 now,
               });
-              const rawWorkerMessages = toDbMessages(plan.messages, plan.manifest.agentKind);
+              const workerRoot = runtimeScope.migration?.projectRoots?.get(plan.newId);
+              if (workerRoot) workerSessionRow.projectDir = workerRoot;
+              const replayWorker = replay(plan.snapshot);
+              if (replayWorker) clearProjectRoute(workerSessionRow);
+              const rawWorkerMessages = toDbMessages(plan.messages, plan.manifest.agentKind, replayWorker);
               const workerMessages =
-                plan.manifest.agentKind === 'acp' || (plan.manifest.activeSdkSessionId && !workerSessionRow.sdkSessionId)
+                replayWorker || plan.manifest.agentKind === 'acp' || (plan.manifest.activeSdkSessionId && !workerSessionRow.sdkSessionId)
                   ? appendSharedHandoffMarker(rawWorkerMessages, {
                       agentKind: plan.manifest.agentKind,
                       sessionId: plan.newId,
-                      model: workerSessionRow.model,
+                      projectReplay: replayWorker,
+                      model: replayWorker ? historyModelLabel(plan.snapshot.model) ?? '' : workerSessionRow.model,
                       providerId: workerSessionRow.providerId,
                       clearedAt: workerSessionRow.clearedAt,
                       now,
@@ -1691,7 +1757,8 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
         : undefined;
       const hasAcpMember = members.some((member) => member.agentKind === 'acp');
       const hasBuiltinMember = members.some((member) => member.agentKind !== 'acp');
-      const expectedMigrationFidelity: XdtshareFidelity = !hasAcpMember
+      const expectedMigrationFidelity: XdtshareFidelity = replayIds
+        ? projectFidelity(members.length, replayIds.size) : !hasAcpMember
         ? 'full'
         : hasBuiltinMember
           ? 'partial'
@@ -1713,7 +1780,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
       });
       if (!transcriptsPlaceable) notes.push('workdirKeyInexact');
       await withSessionRouteLocks(
-        conflictExisting.map((session) => session.id),
+        projectTail ? [newId] : conflictExisting.map((session) => session.id),
         async () => {
           assertStillValid();
           if (
@@ -1757,6 +1824,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
           const input = {
             session: leadSessionRow,
             messages: dbMessages,
+            ...(projectTail ? { projectTail } : {}),
             ...(taskImages.length && { taskImages }),
             ...(conflictExisting.length > 0 ? { replaceSessions: conflictExisting } : {}),
             ...(orcaTxArgs ? { orca: orcaTxArgs } : {}),

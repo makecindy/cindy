@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import Database from 'better-sqlite3';
 import { captureExistingProject } from '../existingProjectCore';
+import { compareProjectFiles } from '../projectComparisonCore';
 import type { DbClient } from '../../localDb/client/DbClient';
 import path from 'node:path';
 import os from 'node:os';
@@ -108,6 +109,62 @@ describe('cross-machine project snapshots', () => {
     } finally {
       db.close();
     }
+  });
+
+  it('previews repeated copies against a partially migrated repository without changing either project', async () => {
+    await git(source, 'init', '-b', 'main');
+    await fs.writeFile(path.join(source, '.gitignore'), '.env\n');
+    await fs.writeFile(path.join(source, 'app'), 'base');
+    await git(source, 'add', '.');
+    await git(source, '-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-m', 'fixture');
+    await fs.writeFile(path.join(source, '.env'), 'EXAMPLE=sample');
+    await fs.writeFile(path.join(source, 'app'), 'draft');
+    const before = await inventoryWorktree(source);
+    const snapshot = await snapshotWorkspace(source, artifacts, randomUUID());
+    const compare = async () => compareProjectFiles(snapshot, await inventoryWorktree(target));
+    const names = ['.env', '.gitignore', 'app'];
+    expect(await compare()).toEqual({ missing: names, identical: [], conflicts: [], targetOnly: [], skipped: [] });
+    await restoreWorkspace(snapshot, artifacts, target);
+    expect(await compare()).toEqual({ missing: [], identical: names, conflicts: [], targetOnly: [], skipped: [] });
+    await fs.unlink(path.join(target, '.env'));
+    await fs.writeFile(path.join(target, 'app'), 'other');
+    await fs.writeFile(path.join(target, 'notes'), 'keep');
+    const local = await inventoryWorktree(target);
+    expect(await compare()).toEqual({
+      missing: ['.env'], identical: ['.gitignore'], conflicts: ['app'], targetOnly: ['notes'], skipped: [],
+    });
+    expect(await inventoryWorktree(target)).toEqual(local);
+    expect(await inventoryWorktree(source)).toEqual(before);
+  }, 30_000);
+
+  it('blocks aliases and a linked parent on a partially copied project', async () => {
+    await fs.mkdir(path.join(source, 'src'));
+    await fs.writeFile(path.join(source, 'src', 'app'), 'source');
+    await fs.writeFile(path.join(source, 'readme'), 'source');
+    const outside = path.join(state.root, 'outside');
+    await fs.mkdir(outside);
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    const linkTarget = linkType === 'junction' ? outside : '../outside';
+    await fs.symlink(linkTarget, path.join(source, 'external'), linkType);
+    await fs.symlink(linkTarget, path.join(target, 'src'), linkType);
+    await fs.writeFile(path.join(target, 'README'), 'target');
+    const snapshot = await snapshotWorkspace(source, artifacts, randomUUID());
+    const diff = compareProjectFiles(snapshot, await inventoryWorktree(target));
+    expect(diff.missing).toEqual([]);
+    expect(diff.conflicts).toEqual(['readme', 'src', 'src/app']);
+    expect(diff.skipped).toEqual([{ path: 'external', code: 'MIGRATION_EXTERNAL_LINK' }]);
+    expect(await fs.readdir(outside)).toEqual([]);
+  });
+
+  it('restores a branch with only an empty initial commit', async () => {
+    await git(source, 'init', '-b', 'main');
+    await git(source, '-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '--allow-empty', '-m', 'first');
+    const snapshot = await snapshotWorkspace(source, artifacts, randomUUID());
+    await restoreWorkspace(snapshot, artifacts, target);
+    expect(await git(target, 'rev-parse', 'HEAD')).toBe(await git(source, 'rev-parse', 'HEAD'));
+    expect(await git(target, 'symbolic-ref', 'HEAD')).toBe('refs/heads/main\n');
+    expect(await git(target, 'status', '--porcelain')).toBe('');
+    expect(await git(source, 'for-each-ref', 'refs/cindy/migration')).toBe('');
   });
 
   it.each(['empty', 'untracked', 'committed'])('copies a newly initialized repository (%s)', async kind => {
