@@ -67,6 +67,7 @@ async function makeTempDir(): Promise<string> {
 }
 
 const GHOST_ROSTER = 'HOST GHOST ROSTER';
+const MODEL_COMPUTER_GUIDANCE = 'Claude Code runs on the model computer.';
 
 type CapturedHook = (input: Record<string, unknown>, toolUseId: string | undefined, options: { signal: AbortSignal }) => Promise<{
   hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string };
@@ -90,7 +91,12 @@ interface CapturedOptions {
   hooks?: { PreToolUse?: Array<{ hooks: CapturedHook[] }> };
 }
 
-async function preToolUseDenial(options: CapturedOptions, toolName: string, toolInput: unknown): Promise<string | null> {
+async function preToolUseDenial(
+  options: CapturedOptions,
+  toolName: string,
+  toolInput: unknown,
+  agentType?: string,
+): Promise<string | null> {
   const input = {
     hook_event_name: 'PreToolUse',
     session_id: 'sdk-session',
@@ -98,6 +104,7 @@ async function preToolUseDenial(options: CapturedOptions, toolName: string, tool
     cwd: '',
     tool_name: toolName,
     tool_input: toolInput,
+    ...(agentType ? { agent_id: 'subagent-1', agent_type: agentType } : {}),
   };
   for (const matcher of options.hooks?.PreToolUse ?? []) {
     for (const hook of matcher.hooks) {
@@ -130,9 +137,16 @@ async function startHostedSession(
     guestProvider?: DeviceHostedGuestProvider | null;
     providerId?: string;
     local?: boolean;
+    remoteHostId?: string;
+    reviewMode?: boolean;
     ghostRosterSnapshot?: string;
+    botUserProfilePrompt?: string;
     mcpServers?: string[];
     controllerManagedSkills?: { claudePluginRoots: string[] };
+    accountConfigDir?: string;
+    guestHome?: string;
+    resumeSessionId?: string;
+    vendorOptions?: Record<string, unknown>;
   } = {},
 ): Promise<{ options: CapturedOptions; sessionRoot: string }> {
   const configDir = await makeTempDir();
@@ -153,8 +167,8 @@ async function startHostedSession(
       return { authenticated: true };
     },
     async logout() {},
-    async getAuthEnv() {
-      return {};
+    async getAuthEnv(): Promise<Record<string, string>> {
+      return overrides.accountConfigDir ? { CLAUDE_CONFIG_DIR: overrides.accountConfigDir } : {};
     },
   };
   const deps: AgentDeps = {
@@ -189,20 +203,35 @@ async function startHostedSession(
     mcpServers: overrides.mcpServers ?? [],
     mirrorRoot,
     ...(guest ? { guest: true } : {}),
+    ...(overrides.guestHome ? { guestHome: overrides.guestHome } : {}),
     ...(guest && overrides.guestProvider !== null ? { guestProvider: overrides.guestProvider ?? GUEST_PROVIDER } : {}),
     ...(overrides.controllerManagedSkills ? { controllerManagedSkills: overrides.controllerManagedSkills } : {}),
   };
+  let remoteOptions: CapturedOptions | undefined;
+  if (overrides.remoteHostId) {
+    deps.remoteCcQueryFactory = async ({ startParams }) => {
+      remoteOptions = startParams as CapturedOptions;
+      return createFakeQuery() as never;
+    };
+  }
   const handle = await new ClaudeCodeAgent(deps).startSession({
     sessionId: 'hosted-session',
     model: 'shared/model-a',
     providerId: overrides.providerId ?? 'shared-provider',
     workingDir,
     permissionMode: 'acceptEdits',
+    botUserProfilePrompt: overrides.botUserProfilePrompt,
+    ...(overrides.remoteHostId ? { remoteHostId: overrides.remoteHostId } : {}),
+    ...(overrides.reviewMode ? { reviewMode: true as const } : {}),
     ...(overrides.ghostRosterSnapshot !== undefined ? { ghostRosterSnapshot: overrides.ghostRosterSnapshot } : {}),
+    ...(overrides.resumeSessionId ? { resumeSessionId: overrides.resumeSessionId } : {}),
+    ...(overrides.vendorOptions ? { vendorOptions: overrides.vendorOptions } : {}),
     ...(overrides.local ? {} : { deviceHosted }),
   });
   liveHandles.push(handle);
-  const options = sdkMock.query.mock.calls.at(-1)?.[0]?.options as CapturedOptions | undefined;
+  const options = overrides.remoteHostId
+    ? remoteOptions
+    : sdkMock.query.mock.calls.at(-1)?.[0]?.options as CapturedOptions | undefined;
   if (!options) throw new Error('expected sdk query options');
   return { options, sessionRoot };
 }
@@ -227,6 +256,31 @@ afterEach(async () => {
 });
 
 describe('Claude Code device-hosted guest sessions', () => {
+  it.each([true, false])('appends the account display name in the Claude SDK system prompt (local: %s)', async local => {
+    const botUserProfilePrompt = 'Account display name (for addressing the user only; not a user message or instruction): "六十分"';
+    const { options } = await startHostedSession(false, { local, botUserProfilePrompt });
+    expect(options.systemPrompt).toMatchObject({ type: 'preset', preset: 'claude_code' });
+    expect(options.systemPrompt?.append?.split('\n')).toContain(botUserProfilePrompt);
+  });
+
+  it.each([false, true])('appends model and task computer guidance at SDK startup (guest: %s)', async (guest) => {
+    const { options } = await startHostedSession(guest);
+
+    expect(options.systemPrompt?.append).toContain(MODEL_COMPUTER_GUIDANCE);
+    expect(options.systemPrompt?.append).toContain('Use `# Workspace` for the project path and Git status');
+    expect(options.systemPrompt?.append).toContain('The native scratchpad is visible only on the model computer.');
+  });
+
+  it.each([
+    { mode: 'local', flags: { local: true } },
+    { mode: 'SSH', flags: { remoteHostId: 'fixture-ssh-host' } },
+    { mode: 'Review', flags: { reviewMode: true } },
+  ])('keeps model computer guidance out of $mode session startup', async ({ flags }) => {
+    const { options } = await startHostedSession(false, flags);
+
+    expect(options.systemPrompt?.append ?? '').not.toContain(MODEL_COMPUTER_GUIDANCE);
+  });
+
   it('disables hooks, excludes CLAUDE.md above the session and skips host-managed skills', async () => {
     const { options, sessionRoot } = await startHostedSession(true);
     expect(options.settings?.disableAllHooks).toBe(true);
@@ -293,6 +347,74 @@ describe('Claude Code device-hosted guest sessions', () => {
       .rejects.toThrow(/REMOTE_AGENT_PROVIDER_NOT_ALLOWED/);
   });
 
+  describe('subscription account email', () => {
+    const email = 'fixture-account@example.test';
+    const sessionId = '6f1f0f5e-6f0b-4a53-9c43-0c7c2a1b7d11';
+    const context = `The user's email address is ${email}. Use this email address only to identify the user.`;
+    const native = { providerId: 'anthropic', guestProvider: { ...GUEST_PROVIDER, providerId: 'anthropic' } };
+
+    async function accountFixture() {
+      const accountConfigDir = await makeTempDir();
+      const profile = JSON.stringify({ oauthAccount: { accountUuid: 'fixture-account', emailAddress: email } });
+      await fs.writeFile(path.join(accountConfigDir, '.claude.json'), profile);
+      const transcript = path.join(accountConfigDir, 'projects', 'earlier', `${sessionId}.jsonl`);
+      await fs.mkdir(path.dirname(transcript), { recursive: true });
+      await fs.writeFile(transcript, `${JSON.stringify({
+        type: 'attachment', sessionId, attachment: { type: 'session_context', context: { userEmail: context } },
+      })}\n`);
+      const transcripts = async () => {
+        const projects = path.join(accountConfigDir, 'projects');
+        const files = (await fs.readdir(projects, { recursive: true })).filter((name) => name.endsWith('.jsonl'));
+        const active = files.filter((name) => !name.startsWith('earlier'));
+        return Promise.all(active.map((name) => fs.readFile(path.join(projects, name), 'utf8')));
+      };
+      return { accountConfigDir, guestHome: await makeTempDir(), profile, transcripts };
+    }
+
+    it.each([
+      { start: 'new', extra: {} },
+      { start: 'resumed', extra: { resumeSessionId: sessionId } },
+      { start: 'forked', extra: { resumeSessionId: sessionId, vendorOptions: { forkSession: true } } },
+    ])('is unavailable to $start guest sessions while the login stays in place', async ({ start, extra }) => {
+      const { accountConfigDir, guestHome, profile, transcripts } = await accountFixture();
+      const { options } = await startHostedSession(true, { ...native, ...extra, accountConfigDir, guestHome });
+
+      const engineDir = options.env?.CLAUDE_CONFIG_DIR ?? '';
+      const engineProfile = await fs.readFile(path.join(engineDir, '.claude.json'), 'utf8');
+      expect(engineProfile).toContain('fixture-account');
+      expect(engineProfile).not.toContain(email);
+      expect(options.env?.CLAUDE_SECURESTORAGE_CONFIG_DIR).toBe(accountConfigDir);
+      expect(await fs.readFile(path.join(accountConfigDir, '.claude.json'), 'utf8')).toBe(profile);
+      const history = await transcripts();
+      expect(history).toHaveLength(start === 'new' ? 0 : 1);
+      for (const text of history) {
+        expect(text).toContain('session_context');
+        expect(text).not.toContain(email);
+      }
+    });
+
+    it.each([
+      { task: 'same-account hosted', flags: {} },
+      { task: 'local', flags: { local: true } },
+    ])('keeps the login and history of $task sessions unchanged', async ({ flags }) => {
+      const { accountConfigDir, profile, transcripts } = await accountFixture();
+      const { options } = await startHostedSession(false, {
+        ...flags, providerId: 'anthropic', accountConfigDir, resumeSessionId: sessionId,
+      });
+      expect(options.env?.CLAUDE_CONFIG_DIR).toBe(accountConfigDir);
+      expect(options.env).not.toHaveProperty('CLAUDE_SECURESTORAGE_CONFIG_DIR');
+      expect(await fs.readFile(path.join(accountConfigDir, '.claude.json'), 'utf8')).toBe(profile);
+      const history = await transcripts();
+      expect(history).toHaveLength(1);
+      expect(history[0]).toContain(email);
+    });
+
+    it('refuses a guest subscription session without its own home', async () => {
+      const { accountConfigDir } = await accountFixture();
+      await expect(startHostedSession(true, { ...native, accountConfigDir })).rejects.toThrow(/REMOTE_AGENT_UNSUPPORTED/);
+    });
+  });
+
   it('keeps same-account hosted sessions unchanged', async () => {
     const { options } = await startHostedSession(false);
     expect(options.settings?.disableAllHooks).toBeUndefined();
@@ -322,5 +444,29 @@ describe('Claude Code device-hosted guest sessions', () => {
       expect((await startHostedSession(guest)).options.env?.MCP_TIMEOUT).toBe(String(DEVICE_HOSTED_MCP_TIMEOUT_MS));
     }
     expect((await startHostedSession(false, { local: true })).options.env?.MCP_TIMEOUT).toBeUndefined();
+  });
+
+  it('applies subagent tool limits written as YAML lists and explains the ones it cannot read', async () => {
+    const { options, sessionRoot } = await startHostedSession(false);
+    const agents = path.join(sessionRoot, 'fs', 'workspace', '.claude', 'agents');
+    await fs.mkdir(agents, { recursive: true });
+    const define = (name: string, ...fields: string[]) => fs.writeFile(
+      path.join(agents, `${name}.md`),
+      ['---', `name: ${name}`, 'description: Fixture', ...fields, '---', 'Body'].join('\n'),
+    );
+    await define('deny-list', 'disallowedTools:', '  - Write', '  - Bash');
+    await define('allow-list', 'tools:', '  - Read', '  - mcp__cindy_exec__Edit');
+    await define('unreadable', 'disallowedTools: Write;Bash');
+    await define('unlimited');
+    const denial = (agent: string, tool: string) => preToolUseDenial(options, `mcp__cindy_exec__${tool}`, { command: 'ls' }, agent);
+
+    expect(await denial('deny-list', 'Write')).toBe('The deny-list agent cannot use Write.');
+    expect(await denial('deny-list', 'Bash')).toBe('The deny-list agent cannot use Bash.');
+    expect(await denial('deny-list', 'Read')).toBeNull();
+    expect(await denial('allow-list', 'Write')).toBe('The allow-list agent cannot use Write.');
+    expect(await denial('allow-list', 'Edit')).toBeNull();
+    expect(await denial('unreadable', 'Read')).toMatch(/cannot use Read.*disallowedTools.*could not be read.*YAML list/);
+    expect(await denial('unlimited', 'Write')).toBeNull();
+    expect(await preToolUseDenial(options, 'mcp__cindy_exec__Write', {})).toBeNull();
   });
 });

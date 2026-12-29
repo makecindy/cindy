@@ -11,7 +11,7 @@ import { clearStickySessionOrigin } from '@/features/device-link/stickySessionOr
 import type { Session } from '@/lib/ccAgent.types';
 import { toast } from '@/lib/toast';
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { exists: () => true } }) }));
 
 function goal(sessionId: string, objective: string): GoalStatusPayload {
   return { sessionId, objective, status: 'active' } as unknown as GoalStatusPayload;
@@ -26,7 +26,7 @@ afterEach(() => {
 describe('waiting goal controls', () => {
   const waiting = { ...goal('A', 'Goal A'), waitingSince: 100, startedAt: 10, turnsUsed: 1 };
 
-  function mount(hostClientMode: boolean, resumeGoal = vi.fn()) {
+  function mount(hostClientMode: boolean, resumeGoal = vi.fn(), hasResume = true) {
     let push!: (event: { sessionId: string; goal: GoalStatusPayload }) => void;
     const maker = {
       getGoalStatus: async (sessionId: string) => ({ ...waiting, sessionId }),
@@ -34,7 +34,7 @@ describe('waiting goal controls', () => {
         push = listener;
         return () => {};
       },
-      resumeGoal,
+      ...(hasResume ? { resumeGoal } : {}),
     };
     vi.stubGlobal('window', { electronAPI: { hostClientMode, maker } });
     const view = render(createElement(GoalIndicator, { sessionId: 'A' }));
@@ -45,6 +45,16 @@ describe('waiting goal controls', () => {
     };
   }
 
+  it('restricts Host goal resume to trusted local native renderers', () => {
+    expect(findHostIpcEntry('maker:goal:resume')).toMatchObject({
+      audience: ['local'],
+      nativeOnly: true,
+      sender: 'trusted-app-renderer',
+      access: 'write',
+      params: [{ type: 'string', nonBlank: true }],
+    });
+  });
+
   it('offers the goal controls in the local client because the Host serves them', async () => {
     for (const channel of ['maker:goal:resume', 'maker:goal:pause', 'maker:goal:clear', 'maker:goal:update']) {
       expect(findHostIpcEntry(channel), channel).toBeDefined();
@@ -53,12 +63,48 @@ describe('waiting goal controls', () => {
     await act(async () => {});
     expect(screen.getByText('goal.status.waiting')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'goal.clear' })).toBeTruthy();
+    expect(resumeGoal).not.toHaveBeenCalled();
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'goal.wake' })));
-    expect(resumeGoal).toHaveBeenCalledWith('A');
+    expect(resumeGoal).toHaveBeenCalledExactlyOnceWith('A');
+    expect(screen.getByText('goal.status.waiting')).toBeTruthy();
     update({ ...waiting, waitingSince: null });
     expect(screen.queryByRole('button', { name: 'goal.wake' })).toBeNull();
     expect(screen.getByRole('button', { name: 'goal.pause' })).toBeTruthy();
     expect(screen.getByText('goal.status.active')).toBeTruthy();
+  });
+
+  it('offers a message instead of unavailable controls only while the local client is waiting', async () => {
+    const { resumeGoal, update } = mount(true, vi.fn(), false);
+    await act(async () => {});
+    expect(screen.getByRole('status').textContent).toBe('goal.wakeByMessage');
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(resumeGoal).not.toHaveBeenCalled();
+    update({ ...waiting, waitingSince: null });
+    expect(screen.queryByText('goal.wakeByMessage')).toBeNull();
+    expect(screen.getByRole('button', { name: 'goal.pause' })).toBeTruthy();
+  });
+
+  it('falls back only for the local wait rejected by an older Host', async () => {
+    const { resumeGoal, update } = mount(true, vi.fn().mockRejectedValue(new Error('[UNSUPPORTED_CAPABILITY] unavailable')));
+    await act(async () => {});
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'goal.wake' })));
+    expect(resumeGoal).toHaveBeenCalledExactlyOnceWith('A');
+    expect(screen.getByRole('status').textContent).toBe('goal.wakeByMessage');
+    expect(screen.queryByRole('button')).toBeNull();
+    update({ ...waiting, waitingSince: 200 });
+    expect(screen.getByRole('button', { name: 'goal.wake' })).toBeTruthy();
+    expect(screen.queryByText('goal.wakeByMessage')).toBeNull();
+  });
+
+  it('keeps local wake available after a temporary Host failure', async () => {
+    const error = vi.spyOn(toast, 'error').mockReturnValue('error');
+    const { resumeGoal } = mount(true, vi.fn().mockRejectedValueOnce(new Error('temporary')).mockResolvedValue({ ok: true }));
+    await act(async () => {});
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'goal.wake' })));
+    expect(error).toHaveBeenCalledWith('ipcError.INTERNAL');
+    expect(screen.queryByText('goal.wakeByMessage')).toBeNull();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'goal.wake' })));
+    expect(resumeGoal).toHaveBeenCalledTimes(2);
   });
 
   it('keeps a remote client wake on the device tunnel', async () => {

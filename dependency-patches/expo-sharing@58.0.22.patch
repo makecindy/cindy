@@ -1,0 +1,84 @@
+diff --git a/ios/SharingModule.swift b/ios/SharingModule.swift
+index fafe4dacf400561510f8b84b7070bce76486e9c3..4c37952424b71f55bd4cd44c26cd4cd7a5cd5024 100644
+--- a/ios/SharingModule.swift
++++ b/ios/SharingModule.swift
+@@ -48,13 +48,13 @@ public final class SharingModule: Module {
+         promise.resolve(nil)
+       }
+ 
+-      guard let currentViewcontroller = appContext?.utilities?.currentViewController() else {
++      guard let presenter = resolvePresenterViewController(from: appContext?.utilities?.currentViewController()) else {
+         removeStagedItems([stagedDirectory].compactMap { $0 })
+         throw MissingCurrentViewControllerException()
+       }
+ 
+-      configurePopoverIfNeeded(activityController, from: currentViewcontroller, anchor: options.anchor)
+-      currentViewcontroller.present(activityController, animated: true)
++      configurePopoverIfNeeded(activityController, from: presenter, anchor: options.anchor)
++      presenter.present(activityController, animated: true)
+     }
+     .runOnQueue(.main)
+ 
+@@ -94,25 +94,54 @@ public final class SharingModule: Module {
+     }
+   }
+ 
++  private func resolvePresenterViewController(from candidate: UIViewController?) -> UIViewController? {
++    if let candidate, candidate.viewIfLoaded?.window != nil, !candidate.isBeingDismissed {
++      return candidate
++    }
++    guard var controller = SceneGeometry.keyWindow()?.rootViewController else {
++      return candidate
++    }
++    while let presented = controller.presentedViewController,
++      !presented.isBeingDismissed,
++      presented.viewIfLoaded?.window != nil
++    {
++      controller = presented
++    }
++    return controller.viewIfLoaded?.window != nil ? controller : candidate
++  }
++
+   private func configurePopoverIfNeeded(
+     _ activityController: UIActivityViewController,
+     from viewController: UIViewController,
+     anchor: SharingOptions.Rect?
+   ) {
+-    // Popovers are a regular-width behavior, not an iPad one.
+-    guard viewController.traitCollection.horizontalSizeClass == .regular else {
++    guard UIDevice.current.userInterfaceIdiom == .pad
++      || viewController.traitCollection.horizontalSizeClass == .regular
++    else {
+       return
+     }
+ 
+-    let viewFrame = viewController.view.frame
++    let attachedView = viewController.viewIfLoaded?.window != nil ? viewController.viewIfLoaded : nil
++    let sourceView: UIView?
++    if let attachedView {
++      sourceView = attachedView
++    } else {
++      let fallbackWindow = SceneGeometry.keyWindow()
++      let rootView = fallbackWindow?.rootViewController?.viewIfLoaded
++      sourceView = (rootView?.window != nil ? rootView : nil)
++        ?? fallbackWindow
++        ?? viewController.view
++    }
++    let sourceBounds = sourceView?.bounds ?? .zero
++    let effectiveAnchor = sourceView === attachedView ? anchor : nil
+     SceneGeometry.anchorPopover(
+       of: activityController,
+-      to: viewController.view,
++      to: sourceView,
+       rect: CGRect(
+-        x: anchor?.x ?? viewFrame.midX,
+-        y: anchor?.y ?? viewFrame.maxY,
+-        width: anchor?.width ?? 0,
+-        height: anchor?.height ?? 0
++        x: effectiveAnchor?.x ?? sourceBounds.midX,
++        y: effectiveAnchor?.y ?? sourceBounds.maxY,
++        width: effectiveAnchor?.width ?? 0,
++        height: effectiveAnchor?.height ?? 0
+       )
+     )
+     activityController.modalPresentationStyle = .pageSheet

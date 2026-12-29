@@ -1,6 +1,6 @@
 import type { ViewInstance } from 'react-native';
 import { Building2, LogOut, Monitor, Plug, Search, Settings, Timer, UsersRound } from 'lucide-react-native';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AccessibilityInfo,
   ActivityIndicator,
@@ -37,7 +37,8 @@ import {
   GestureHandlerRootView,
 } from "@/platform/gestureHandler";
 import { useReduceMotionEnabled } from "@/hooks/useReduceMotion";
-import { useTheme, useThemedStyles, type ThemeColors } from "@/theme";
+import { useTheme, type ThemeColors } from "@/theme";
+import { useReadingThemedStyles } from "@/theme/useReadingStyles";
 import {
   fontWeight,
   iconSize,
@@ -60,6 +61,7 @@ import {
 import { TestFlightSettingsUpdateDot } from '@/update/TestFlightUpdateIndicators';
 import { TestFlightUpdateDrawerCard } from '@/update/TestFlightUpdateDrawerCard';
 import { confirmLogout } from './confirmLogout';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
 
 const DRAWER_CLOSE_DISTANCE_RATIO = 1 / 3;
 const DRAWER_CLOSE_VELOCITY = -800;
@@ -110,7 +112,7 @@ export function HomeChromeDrawer({
     orgName: string | null;
   } | null;
 }) {
-  const styles = useThemedStyles(makeStyles);
+  const styles = useReadingThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
@@ -123,7 +125,8 @@ export function HomeChromeDrawer({
   );
 
   const [mounted, setMounted] = useState(open);
-  const [panelReady, setPanelReady] = useState(false);
+  if (open && !mounted) setMounted(true);
+  const panelReady = useRef(false);
   const openRef = useRef(open);
   openRef.current = open;
   const progress = useSharedValue(0);
@@ -135,7 +138,6 @@ export function HomeChromeDrawer({
   const finishClose = useCallback(() => {
     if (openRef.current) return;
     setMounted(false);
-    setPanelReady(false);
   }, []);
   const onClosedRef = useRef(onClosed);
   onClosedRef.current = onClosed;
@@ -147,6 +149,10 @@ export function HomeChromeDrawer({
     onClosedRef.current?.();
   }, [mounted]);
 
+  useEffect(() => {
+    mobileDebugLog('info', 'lifecycle', 'home chrome menu', { event: open ? 'open' : mounted ? 'close' : 'closed' });
+  }, [mounted, open]);
+
   const settingsButtonRef = useRef<ViewInstance>(null);
   useEffect(() => {
     if (!open) return;
@@ -157,13 +163,7 @@ export function HomeChromeDrawer({
     return () => clearTimeout(timer);
   }, [open]);
 
-  useEffect(() => {
-    if (open && !mounted) {
-      setMounted(true);
-      return;
-    }
-    if (!mounted) return;
-    if (open && !panelReady) return;
+  const animatePanel = useCallback(() => {
     runOnUI((opening: boolean, animate: boolean, instant: boolean) => {
       "worklet";
       targetOpen.value = opening;
@@ -190,7 +190,21 @@ export function HomeChromeDrawer({
           },
         );
     })(open, reduceMotion === false, closeInstant);
-  }, [closeInstant, finishClose, gestureClosing, mounted, open, panelReady, progress, reduceMotion, targetOpen]);
+  }, [closeInstant, finishClose, gestureClosing, open, progress, reduceMotion, targetOpen]);
+
+  useLayoutEffect(() => {
+    if (!mounted) {
+      panelReady.current = false;
+      return;
+    }
+    if (!open || panelReady.current) animatePanel();
+  }, [animatePanel, mounted, open]);
+
+  const handlePanelLayout = useCallback(() => {
+    if (panelReady.current) return;
+    panelReady.current = true;
+    if (openRef.current) animatePanel();
+  }, [animatePanel]);
 
   const requestClose = useCallback(() => {
     if (openRef.current) {
@@ -317,7 +331,7 @@ export function HomeChromeDrawer({
             panelStyle,
           ]}
           testID="home.chromeMenu.panel"
-          onLayout={() => setPanelReady(true)}
+          onLayout={handlePanelLayout}
         >
           <View style={[styles.panelContent, {
             paddingBottom: insets.bottom,

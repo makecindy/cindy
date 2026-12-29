@@ -85,7 +85,7 @@ export interface HandoffProvisioningPorts {
 
 export type BeginProvisioningOutcome =
   | { state: 'ready'; meta: WorktreeMeta; staleBaseReason?: string }
-  | { state: 'failed'; message: string }
+  | { state: 'failed'; message: string; cancelled?: true }
   | { state: 'provisioning'; snapshot: WorktreeProvisioningSnapshot };
 
 export type RetryProvisioningResult =
@@ -97,6 +97,7 @@ interface ActiveAttempt {
   ownerToken: object | null;
   handedOffToBackground: boolean;
   cancelled: boolean;
+  orphanDiscarded?: boolean;
   yieldedToOtherOwner?: boolean;
   bound?: boolean;
   assertCurrent?: () => void;
@@ -515,6 +516,16 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
 
       if (!attempt.handedOffToBackground) {
         attempt.fastOutcome = result;
+        if (attempt.cancelled && result.ok && !attempt.yieldedToOtherOwner && !attempt.orphanDiscarded) {
+          attempt.orphanDiscarded = true;
+          await ports
+            .discardOrphanWorktree(
+              entry.sessionId,
+              result.meta.path,
+              ...optionalAdmission(attempt.assertCurrent),
+            )
+            .catch(() => undefined);
+        }
         return;
       }
       try {
@@ -578,12 +589,19 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
       fastWaitMs?: number;
       assertCurrent?: () => void;
       shouldAbortBeforeLock?: () => boolean;
+      callerSignal?: AbortSignal;
       reconcileExistingRegistration?: boolean;
     }): Promise<BeginProvisioningOutcome> {
       ensureLoadedFromDisk();
       input.assertCurrent?.();
+      if (input.callerSignal?.aborted) {
+        return { state: 'failed', cancelled: true, message: 'Worktree provisioning aborted by caller' };
+      }
       const queueBusy = await ports.isQueueBusy(input.baseRepo).catch(() => false);
       input.assertCurrent?.();
+      if (input.callerSignal?.aborted) {
+        return { state: 'failed', cancelled: true, message: 'Worktree provisioning aborted by caller' };
+      }
       if (input.shouldAbortBeforeLock?.()) {
         return { state: 'failed', message: 'Worktree provisioning aborted before lock' };
       }
@@ -685,20 +703,62 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
       ports.setProvisioningLock(input.sessionId, true);
 
       const attempt = launchAttempt(entry, false, input.assertCurrent, true);
+      const callerSignal = input.callerSignal;
 
       if (waitMs > 0) {
         let timer: ReturnType<typeof setTimeout> | undefined;
+        let onCallerAbort: (() => void) | undefined;
         try {
-          await Promise.race([
+          const racers: Array<Promise<void>> = [
             attempt.promise,
             new Promise<void>((resolve) => {
               timer = setTimeout(resolve, waitMs);
               timer.unref?.();
             }),
-          ]);
+          ];
+          if (callerSignal) {
+            racers.push(
+              new Promise<void>((resolve) => {
+                if (callerSignal.aborted) {
+                  resolve();
+                  return;
+                }
+                onCallerAbort = () => resolve();
+                callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+              }),
+            );
+          }
+          await Promise.race(racers);
         } finally {
           if (timer !== undefined) clearTimeout(timer);
+          if (callerSignal && onCallerAbort) {
+            callerSignal.removeEventListener('abort', onCallerAbort);
+          }
         }
+      }
+
+      if (callerSignal?.aborted) {
+        attempt.cancelled = true;
+        if (activeAttempts.get(input.sessionId) === attempt) {
+          activeAttempts.delete(input.sessionId);
+        }
+        attempt.controller.abort(new Error('Worktree provisioning aborted by caller'));
+        entries.delete(input.sessionId);
+        foreignEntries.delete(input.sessionId);
+        persistToDisk();
+        ports.setProvisioningLock(input.sessionId, false);
+        emitChange(input.sessionId, null);
+        if (attempt.fastOutcome?.ok && !attempt.orphanDiscarded) {
+          attempt.orphanDiscarded = true;
+          await ports
+            .discardOrphanWorktree(
+              input.sessionId,
+              attempt.fastOutcome.meta.path,
+              ...optionalAdmission(input.assertCurrent),
+            )
+            .catch(() => undefined);
+        }
+        return { state: 'failed', cancelled: true, message: 'Worktree provisioning aborted by caller' };
       }
 
       if (attempt.fastOutcome) {
@@ -991,20 +1051,18 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
           if (assertCurrent) persistToDisk();
           else dirty = true;
         };
-        const check = () => {
-          assertCurrent?.();
-          if (!ports.isOwnerTokenCurrent(ownerToken)) throw new Error('Worktree provisioning owner changed');
-        };
         const currentTime = now();
         for (const entry of candidates) {
           if (!isCurrent()) break;
-          if (activeAttempts.has(entry.sessionId) || (!assertCurrent && needsAdmission.has(entry))) continue;
+          const stillPending = () => foreignEntries.get(entry.sessionId) === entry;
+          if (!stillPending() || activeAttempts.has(entry.sessionId) || (!assertCurrent && needsAdmission.has(entry))) continue;
 
           let lifecycle: Awaited<ReturnType<HandoffProvisioningPorts['readSessionLifecycle']>>;
           try {
             lifecycle = await ports.readSessionLifecycle(entry.sessionId);
           } catch (error) {
             if (!isCurrent()) break;
+            if (!stillPending()) continue;
             entry.status = 'failed';
             delete entry.stage;
             entry.interruptedOnRestart = true;
@@ -1018,6 +1076,7 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
             continue;
           }
           if (!isCurrent()) break;
+          if (!stillPending()) continue;
 
           if (lifecycle.state === 'missing') {
             if (!entry.ownerScopeKey || currentTime - entry.startedAt >= FOREIGN_ENTRY_TTL_MS) {
@@ -1069,9 +1128,15 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
             });
           }
           if (registered) {
+            const check = () => {
+              assertCurrent?.();
+              if (!ports.isOwnerTokenCurrent(ownerToken)) throw new Error('Worktree provisioning owner changed');
+              if (!stillPending()) throw new Error('Worktree provisioning cancelled');
+            };
             try {
               await ports.bindWorktreeToSession(entry.sessionId, registered, ...optionalAdmission(assertCurrent ? check : undefined));
               if (!isCurrent()) break;
+              if (!stillPending()) continue;
               ports.updateQueuedWorkingDir?.(entry.sessionId, registered.path);
               foreignEntries.delete(entry.sessionId);
               entries.delete(entry.sessionId);
@@ -1082,6 +1147,7 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
               continue;
             } catch (err) {
               if (!isCurrent()) break;
+              if (!stillPending()) continue;
               log.warn('reconcile worktree backfill failed', {
                 sessionId: entry.sessionId,
                 error: err instanceof Error ? err.message : String(err),
@@ -1128,6 +1194,16 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
       if (!entry) return null;
       const attempt = activeAttempts.get(sessionId);
       return toSnapshot(entry, Boolean(attempt), attempt?.progress);
+    },
+
+    listRunningAndProvisioningSessionIds(runningSessionIds: readonly string[]): Set<string> {
+      const activeSessionIds = new Set(runningSessionIds);
+      for (const [sessionId, attempt] of activeAttempts) {
+        if (attempt.handedOffToBackground && !attempt.cancelled && ports.isOwnerTokenCurrent(attempt.ownerToken)) {
+          activeSessionIds.add(sessionId);
+        }
+      }
+      return activeSessionIds;
     },
 
     listSnapshots(): WorktreeProvisioningSnapshot[] {

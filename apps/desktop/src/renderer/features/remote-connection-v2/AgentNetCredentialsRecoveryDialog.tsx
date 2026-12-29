@@ -4,16 +4,19 @@ import { useTranslation } from 'react-i18next';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
+import type { RejoinGuidance } from './useRejoinGuidance';
 import type { AgentNetCredentialResetOutcome } from '../../../shared/selfHostedRelay';
 
 export function AgentNetCredentialsRecoveryDialog({
   open,
   onOpenChange,
+  guidance,
   onlyEncrypted = false,
   onConfirmReset,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  guidance?: RejoinGuidance;
   onlyEncrypted?: boolean;
   onConfirmReset: () => Promise<AgentNetCredentialResetOutcome | void>;
 }) {
@@ -48,7 +51,8 @@ export function AgentNetCredentialsRecoveryDialog({
       const outcome = await onConfirmReset();
       onOpenChange(false);
       if (outcome === 'requires-approval') {
-        toast.warning(t('settings.remoteControl.v2.refusedRejoinRequiresRemoval'));
+        if (guidance) guidance.notify('warning');
+        else toast.warning(t('settings.remoteControl.v2.refusedRejoinRequiresRemoval'));
       } else {
         toast.success(t('settings.remoteControl.v2.unreadableCredentials.resetDone'));
       }

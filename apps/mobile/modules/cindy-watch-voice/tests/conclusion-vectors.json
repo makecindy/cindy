@@ -1,0 +1,66 @@
+[
+  {
+    "raw": "",
+    "short": ""
+  },
+  {
+    "raw": "## 结论\n\n周报已经写好。还有两处要你确认。",
+    "short": "周报已经写好。"
+  },
+  {
+    "raw": "处理结果：\n- **已修复** 登录失败，测试全部通过",
+    "short": "已修复 登录失败，测试全部通过"
+  },
+  {
+    "raw": "```ts\nconst a = 1\n```\nBuild passed. Ready to merge.",
+    "short": "Build passed."
+  },
+  {
+    "raw": "| 列 | 值 |\n| --- | --- |\n| a | 1 |\n共 1 行",
+    "short": "共 1 行"
+  },
+  {
+    "raw": "See [the report](https://example.com/a) for details",
+    "short": "See the report for details"
+  },
+  {
+    "raw": "1. Upgrade to v2.3.1 finished\n2. Next",
+    "short": "Upgrade to v2.3.1 finished"
+  },
+  {
+    "raw": "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十，一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十",
+    "short": "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十…"
+  },
+  {
+    "raw": "结果如下：\n1. 版本 1.2.3 已发布",
+    "short": "版本 1.2.3 已发布"
+  },
+  {
+    "raw": "```\nunclosed",
+    "short": ""
+  },
+  {
+    "raw": "很长的结论很长的结论很长的结论很长的结论很长的结论很长的结论很长的结论很长的结论很长的结论很长的结论很长的结论很长的结论很长的结论很长的结论很长的结论很长的结论很长的结论很长的结论很长的结论很长的结论很长的结论很长的结论很长的结论很长的结论很长的结论很长的结论很长的结论很长的结论很长的结论很长的结论",
+    "short": "很长的结论很长的结论很长的结论很长的结论很长的结论很长的结论很长的结论很长的结论很长的结论很长的结…"
+  },
+  {
+    "raw": "姓名 | 数量\n--- | ---\n样本 | 3\n整理完毕。",
+    "short": "整理完毕。"
+  },
+  {
+    "raw": "~~~sh\nls -l\n~~~\n已查看文件。",
+    "short": "已查看文件。"
+  },
+  {
+    "raw": "    npm install\n结果已保存。",
+    "short": "结果已保存。"
+  },
+  {
+    "raw": "const amount = 42\nBuild complete.",
+    "short": "Build complete."
+  },
+  {
+    "raw": "`npm test`",
+    "short": ""
+  }
+]

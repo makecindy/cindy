@@ -33,7 +33,7 @@ export function createTeammateDefaultModelSettingsSection(deps: TeammateDefaultM
     title: '伙伴默认模型',
     description: '没有单独设置模型的伙伴使用的默认模型（全局，影响所有跟随默认的伙伴，下一轮生效）。' +
       'modelChain 只传一项 {id, effort?, fastMode?}，id 取自 get_app_default_model；reset 恢复为跟随新任务默认模型。' +
-      '只改某一个伙伴自己的模型请在那个伙伴的任务里用 update_teammate_profile。',
+      '只改某一个伙伴自己的模型请用 manage_teammate_profile（或在那个伙伴的任务里用 update_teammate_profile）。',
     effective: 'next-turn',
     schema: z.strictObject({ modelChain: z.array(routeSchema).length(1).optional() }),
     read: async () => project(await deps.readState()),

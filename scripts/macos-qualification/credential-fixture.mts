@@ -35,7 +35,7 @@ function declarations(file: string, names: string[]) {
 
 function loadMainAuth(file: string) {
   const main = '../../apps/host/src/main.ts';
-  const body = declarations(main, ['authClosed', 'authRefreshFlight', 'authRefreshEpoch', 'refreshTimer', 'invalidation',
+  const body = declarations(main, ['authClosed', 'authRefreshFlight', 'authRefreshEpoch', 'refreshTimer', 'invalidation', 'deletionFlight',
     'MAX_TIMER_DELAY_MS', 'DUE_ACCESS_TOKEN_RENEWAL_DELAY_MS', 'refreshAuthSession', 'clearAuthRefreshTimer', 'scheduleAuthRefresh',
     'deferAuthRefresh', 'armAuthRefreshTimer', 'performAuthRefresh', 'invalidateHostSession', 'endAuthRefreshes', 'projectAuthState']);
   const boundary = declarations('../../apps/host/src/agent/owner-boundary.ts', ['recoveryRequired', 'activeOwnerBoundaries', 'localTransitions', 'runOwnerBoundary']);
@@ -70,7 +70,7 @@ export async function bundleCredentialFixture(outfile: string, omit?: Binding) {
           admit(); return fetch(url, init);
         } };` }));
       builder.onLoad({ filter: /.*/, namespace: 'no-exec' }, () => ({
-        contents: 'export function execFile(){throw new Error("Child process forbidden")}',
+        contents: 'export function execFile(){throw new Error("Child process forbidden")}\nexport function spawnSync(){throw new Error("Child process forbidden")}',
       }));
       builder.onLoad({ filter: /.*/, namespace: 'synthetic-probe' }, args => ({
         contents: bindings[args.path as Binding].map(key =>

@@ -8,6 +8,7 @@ import {
   AUTO_REVIEW_USER_INTENT,
   INHERITED_CAPABILITY_SELECTION,
   MAIN_OWNED_SEND_CONTEXT,
+  type ModelCompactionPolicy,
   type SendOptions,
   type StartSessionOptions,
   type TurnPermissionOrigin,
@@ -19,6 +20,7 @@ import {
   projectAutoReviewUserReferences,
   type AutoReviewUserIntent,
 } from '@cindy/maker-shared/auto-review-intent';
+import type { ExecutionActor, ExecutionActorKind } from '@cindy/maker-shared/execution-policy';
 import { REMOTE_AGENT_PLUGIN_ENGINE_KIND, REMOTE_AGENT_RELAY_KEY_PATTERN, type RemoteAgentEngineKind, type RemoteAgentKind } from '@cindy/device-link';
 
 import {
@@ -112,10 +114,12 @@ export interface RemoteAgentWireStartOptions {
   planMode?: boolean;
   displayReasoning?: string;
   resumeSessionId?: string;
+  requireNativeResume?: true;
   codexHistoryHasProductPrompt?: boolean;
   vendorOptions?: Record<string, unknown>;
   invalidResumeCallback?: boolean;
   contextWindowBudget?: number;
+  compactionPolicy?: ModelCompactionPolicy;
   subscriptionReservePercent?: number;
 }
 
@@ -209,6 +213,7 @@ export interface RemoteAgentOpenPayload {
   imageDeliveryEpoch?: number;
   sessionId: string;
   virtualWorkspace?: boolean;
+  acceptsWorkspaceNames?: boolean;
   groupAssigned?: boolean;
   relay?: string;
   relayModelAccess?: boolean;
@@ -277,6 +282,7 @@ export function encodeStartOptions(opts: StartSessionOptions, kind?: RemoteAgent
     const value = record[key];
     if (typeof value === 'boolean') (wire as unknown as Record<string, unknown>)[key] = value;
   }
+  if (kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND && opts.fastMode === 'ultrafast') wire.fastMode = 'ultrafast';
   if (opts.vendorOptions) {
     const vendor: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(opts.vendorOptions)) {
@@ -284,12 +290,32 @@ export function encodeStartOptions(opts: StartSessionOptions, kind?: RemoteAgent
     }
     if (Object.keys(vendor).length) wire.vendorOptions = vendor;
   }
+  if (wire.resumeSessionId && kind !== REMOTE_AGENT_PLUGIN_ENGINE_KIND && opts.vendorOptions?._cindyRequireNativeResume === true) {
+    wire.requireNativeResume = true;
+  }
   if (opts.onInvalidResumeSession) wire.invalidResumeCallback = true;
   const reservePercent = sanitizeModelGroupReservePercent(opts.subscriptionReservePercent);
   if (reservePercent !== undefined) wire.subscriptionReservePercent = reservePercent;
   const contextWindowBudget = normalizeContextWindowBudget(opts.contextWindowBudget);
   if (contextWindowBudget !== null) wire.contextWindowBudget = contextWindowBudget;
+  const compactionPolicy = normalizeWireCompactionPolicy(opts.compactionPolicy);
+  if (compactionPolicy !== undefined) wire.compactionPolicy = compactionPolicy;
   return wire;
+}
+
+export function normalizeWireCompactionPolicy(value: unknown): ModelCompactionPolicy | undefined {
+  if (!isRecord(value)) return undefined;
+  if (value.mode === 'native') return { mode: 'native' };
+  if (
+    value.mode === 'pct'
+    && typeof value.pct === 'number'
+    && Number.isInteger(value.pct)
+    && value.pct >= 50
+    && value.pct <= 95
+  ) {
+    return { mode: 'pct', pct: value.pct };
+  }
+  return undefined;
 }
 
 export function decodeStartOptions(value: unknown): RemoteAgentWireStartOptions {
@@ -314,6 +340,7 @@ export function decodeStartOptions(value: unknown): RemoteAgentWireStartOptions 
     const item = optBool(value[key]);
     if (item !== undefined) (wire as unknown as Record<string, unknown>)[key] = item;
   }
+  if (value.fastMode === 'ultrafast') wire.fastMode = 'ultrafast';
   if (isRecord(value.vendorOptions)) {
     const vendor: Record<string, unknown> = {};
     for (const [key, item] of Object.entries(value.vendorOptions)) {
@@ -321,11 +348,14 @@ export function decodeStartOptions(value: unknown): RemoteAgentWireStartOptions 
     }
     if (Object.keys(vendor).length) wire.vendorOptions = vendor;
   }
+  if (wire.resumeSessionId && value.requireNativeResume === true) wire.requireNativeResume = true;
   if (value.invalidResumeCallback === true) wire.invalidResumeCallback = true;
   const reservePercent = sanitizeModelGroupReservePercent(value.subscriptionReservePercent);
   if (reservePercent !== undefined) wire.subscriptionReservePercent = reservePercent;
   const contextWindowBudget = normalizeContextWindowBudget(value.contextWindowBudget);
   if (contextWindowBudget !== null) wire.contextWindowBudget = contextWindowBudget;
+  const compactionPolicy = normalizeWireCompactionPolicy(value.compactionPolicy);
+  if (compactionPolicy !== undefined) wire.compactionPolicy = compactionPolicy;
   return wire;
 }
 
@@ -383,6 +413,7 @@ export function decodeOpenPayload(value: unknown): RemoteAgentOpenPayload {
     ...(typeof value.imageDeliveryEpoch === 'number' && Number.isSafeInteger(value.imageDeliveryEpoch) && value.imageDeliveryEpoch >= 0
       ? { imageDeliveryEpoch: value.imageDeliveryEpoch } : {}),
     ...(value.virtualWorkspace === true ? { virtualWorkspace: true } : {}),
+    ...(value.acceptsWorkspaceNames === true ? { acceptsWorkspaceNames: true } : {}),
     ...(value.groupAssigned === true ? { groupAssigned: true } : {}),
     ...(typeof value.relay === 'string' && REMOTE_AGENT_RELAY_KEY_PATTERN.test(value.relay) ? { relay: value.relay } : {}),
     ...(value.relayModelAccess === true ? { relayModelAccess: true } : {}),
@@ -638,6 +669,7 @@ export interface RemoteAgentWireSendOptions {
     delegatedContinuation?: true;
     inheritedCapabilitySelection?: string;
     asyncQuestionAnswer?: true;
+    executionActor?: ExecutionActor;
   };
 }
 
@@ -715,6 +747,10 @@ export async function encodeSendOptions(
   if (opts[AUTO_REVIEW_DELEGATED_CONTINUATION]) cindy.delegatedContinuation = true;
   if (typeof opts[INHERITED_CAPABILITY_SELECTION] === 'string') cindy.inheritedCapabilitySelection = opts[INHERITED_CAPABILITY_SELECTION];
   if (opts[ASYNC_QUESTION_ANSWER]) cindy.asyncQuestionAnswer = true;
+  if (opts.executionActor) {
+    const actor = normalizeWireExecutionActor(opts.executionActor);
+    if (actor) cindy.executionActor = actor;
+  }
   if (Object.keys(cindy).length) wire.cindy = cindy;
   return {
     wire,
@@ -745,6 +781,20 @@ function sanitizeWireAutoReviewUserIntent(value: unknown): AutoReviewUserIntent 
   });
 }
 
+type TurnPermissionImChannel = Extract<TurnPermissionOrigin, { kind: 'im' }>['channel'];
+
+const TURN_PERMISSION_IM_CHANNELS: Record<TurnPermissionImChannel, true> = {
+  feishu: true,
+  discord: true,
+  slack: true,
+  wechat: true,
+  telegram: true,
+  dingtalk: true,
+  wecom: true,
+  imessage: true,
+  cindy: true,
+};
+
 function decodeOrigin(value: unknown): TurnPermissionOrigin | undefined {
   if (!isRecord(value) || typeof value.kind !== 'string') return undefined;
   switch (value.kind) {
@@ -754,8 +804,9 @@ function decodeOrigin(value: unknown): TurnPermissionOrigin | undefined {
     case 'hook':
       return typeof value.source === 'string' ? { kind: 'hook', source: value.source } : undefined;
     case 'im': {
-      const channels = ['feishu', 'discord', 'slack', 'wechat', 'telegram', 'dingtalk', 'wecom', 'imessage'] as const;
-      const channel = channels.find((item) => item === value.channel);
+      const channel = typeof value.channel === 'string' && Object.hasOwn(TURN_PERMISSION_IM_CHANNELS, value.channel)
+        ? (value.channel as TurnPermissionImChannel)
+        : undefined;
       return channel ? prune({ kind: 'im' as const, channel, taskId: optString(value.taskId, 256) }) : undefined;
     }
     default:
@@ -833,6 +884,26 @@ export async function decodeSendOptions(value: unknown, callbacks: DecodeSendCal
     const inherited = optString(cindy.inheritedCapabilitySelection);
     if (inherited !== undefined) opts[INHERITED_CAPABILITY_SELECTION] = inherited;
     if (cindy.asyncQuestionAnswer === true) opts[ASYNC_QUESTION_ANSWER] = true;
+    const actor = normalizeWireExecutionActor(cindy.executionActor);
+    if (actor) opts.executionActor = actor;
   }
   return opts as SendOptions;
+}
+
+const EXECUTION_ACTOR_KINDS: ReadonlySet<ExecutionActorKind> = new Set([
+  'owner',
+  'automation',
+  'guest',
+  'unknown',
+]);
+
+function normalizeWireExecutionActor(value: unknown): ExecutionActor | undefined {
+  if (!isRecord(value) || value.version !== 1 || typeof value.kind !== 'string') return undefined;
+  if (!EXECUTION_ACTOR_KINDS.has(value.kind as ExecutionActorKind)) return undefined;
+  const surface = optString(value.surface, 64);
+  return {
+    version: 1,
+    kind: value.kind as ExecutionActorKind,
+    ...(surface ? { surface } : {}),
+  };
 }

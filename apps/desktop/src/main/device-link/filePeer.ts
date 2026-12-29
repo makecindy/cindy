@@ -2,7 +2,7 @@ import { app, ipcMain } from 'electron';
 import { registerRtcTraffic } from './linkTraffic.desktop';
 import { DesktopCaptureWindow } from '../remote-desktop/captureWindow';
 import { loadDesktopIceServers } from '../remote-desktop/iceConfig';
-import { resolveAuthorizedMedia } from './mediaFetch';
+import { resolveAuthorizedMedia } from './mediaFetch.desktop';
 import { readDeviceLinkSettings } from './settings-store.desktop';
 import { handlePeerAttachment } from './peerAttachmentStore';
 import { remoteFileVersionCache } from './remoteFileVersionCache';
@@ -35,12 +35,14 @@ export const {
   copyReceivedFile,
   tryPeerFileRange,
   tryUploadPeerAttachment,
+  releaseUploadedPeerAttachment,
+  taskCopyPeerPartLimit,
   tryPeerInvoke,
   __filePeerTesting
 } = core;
 const { serveRpc, stopConnection, reply, readSource, writeSink, transcodeWebmViaFilePeerHost } = core.ipc;
 
-export function registerFilePeerIpc() {
+export function registerFilePeerIpc(): () => void {
   setDesktopWebmTranscoder(transcodeWebmViaFilePeerHost);
   ipcMain.handle(FILE_PEER_LOCAL.INVOKE, async (e, id: unknown, text: unknown, body: unknown) => {
     host.assertSender(e);
@@ -73,5 +75,5 @@ export function registerFilePeerIpc() {
       return writeSink(id, offset, base64, () => host.assertSender(e));
     },
   );
-  app.on('before-quit', () => stopFilePeers());
+  return () => stopFilePeers();
 }

@@ -54,7 +54,7 @@ export async function compactHostAcpSession(id: string, instructions: string | u
       const source = (await listMessagesForAgentHandoff(id, null, undefined, 'replay')).filter(m => m.role !== 'error');
       check();
       if (!source.length) return { noop: true };
-      const built = buildHandoff(source, { sessionId: id, fromLabel: 'the plugin engine', toLabel: 'the plugin engine',
+      const built = buildHandoff(source, { sessionId: id, fromAgentKind: 'acp', fromLabel: 'the plugin engine', toLabel: 'the plugin engine',
         targetContextWindow: usage?.contextWindow || original.contextWindow, reason: 'native-session-recovery' });
       const text = focus?.trim() ? built.handoff + '\n\n[Compaction Focus]\n' + focus.trim() : built.handoff;
       await close();

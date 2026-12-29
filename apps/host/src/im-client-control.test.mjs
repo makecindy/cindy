@@ -41,7 +41,7 @@ test('client personal transport actions use the Host once, and embedded or deskt
   const calls = [];
   const telegram = { status: { kind: 'connected', appId: '123' }, botUsername: 'fixtureBot' };
   const feishu = { status: { kind: 'connected' }, appId: 'cli_fixture', verdict: 'pending' };
-  const discord = { status: { kind: 'connected' }, appId: '456' };
+  const discord = { status: { kind: 'connected' }, appId: '456', lifecycleAnnouncement: true };
   const record = (provider, result) => body => {
     calls.push([provider, body.action]);
     return result;
@@ -65,6 +65,7 @@ test('client personal transport actions use the Host once, and embedded or deskt
     const { status } = await call(channel);
     assert.equal(typeof status === 'string' ? status : status.kind, 'connected');
   }
+  assert.equal((await call('discordBot:get-status')).lifecycleAnnouncement, true);
   assert.equal((await call('telegramBot:set-config', credentials)).status.kind, 'connected');
   await call('telegramBot:set-online', { online: false });
   await call('telegramBot:set-online', { online: true });
@@ -84,7 +85,7 @@ test('client personal transport actions use the Host once, and embedded or deskt
   }
   assert.deepEqual(localCalls, [...statusChannels, 'telegramBot:set-config', 'wecomBot:set-config', 'dingtalkBot:save', 'wechatBot:authorize']);
   assert.deepEqual(calls, [
-    ['telegram', 'list'], ['feishu', 'list'], ['discord', 'list'],
+    ['telegram', 'list'], ['feishu', 'list'], ['discord', 'list'], ['discord', 'list'],
     ['telegram', 'connect'], ['telegram', 'offline'], ['telegram', 'online'], ['telegram', 'remove'],
     ['feishu', 'connect'], ['feishu', 'reconnect'], ['feishu', 'remove'],
     ['discord', 'connect'], ['discord', 'reconnect'], ['discord', 'set-channel-access'], ['discord', 'remove'],

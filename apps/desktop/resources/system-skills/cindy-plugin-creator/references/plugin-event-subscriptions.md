@@ -47,6 +47,20 @@
 新建空白页和远程任务不提供此快照。切任务、停用或切账户后丢弃旧待投递快照。
 快照不会写入历史或参与发送裁决。处理异步结果时按 `sessionId` 和 `draftRevision` 核对是否仍适用。
 
+### 查询当前工具调用的上下文用量（Desktop）
+
+已批准并启用、声明了 `subscribe.topics: ["turn"]` 的插件，可以在处理 `tool-call` 时调用
+`await cindy.contextUsage({ callId: msg.callId })`。旧版请先检查 `typeof cindy.contextUsage === "function"`。
+宿主只查本实例当前调用绑定的会话，不接受会话 ID。无需 `control`、`history` 或请求正文权限。
+
+- `status: "available"` 时，`source: "codex-last-input"` 表示当前回合最近一次由 Codex 上报的输入 token 数（含缓存），
+  `usedTokens` 不含之后产生的输出。`sampledAt` 是宿主收到样本时的 Unix 毫秒时间。
+  只在 `windowTrusted: true` 时展示同次上报的 `contextWindow` 和 `percentage`（0–100）。不要用模型目录或累计用量补算。
+- `status: "waiting"` 表示当前线路还没有有效样本。两种成功结果都带不透明的 `routeGeneration`，只用于相等比较。
+  切换线路、代次变化、等待或失败时清除旧读数。调用结束后不能复用该调用号。
+- `ok: false` 时，`PERMISSION_DENIED` 表示绑定或授权无效，`UNAVAILABLE` 表示会话不可用，
+  `UNSUPPORTED` 表示当前引擎或远端没有提供可核实的样本。用量不代表支持压缩。
+
 ### 查询会话状态（Desktop）
 
 重启、错过归档事件或收到 `dropped` 后，电子脑可用 `cindy.sessionStates({ sessionIds })`
@@ -192,6 +206,13 @@ cindy.onHostMessage(function (msg) {
     // 典型用法:面板按"用户正在看的会话"聚焦展示该会话的数据。
     return;
   }
+  if (msg.name === 'did-session-updated') {
+    // 任务标题在本机落库后变化(用户重命名、首轮自动起名、AI 改名都算)。
+    // 自动起名若直接取自首条消息或附件名,不会投递。
+    // msg.data = { sessionId, workdir?, changes: { title } }。改名成同名也会投递。
+    // 典型用法:刷新统计面板里的任务名缓存,不必等下一轮对话再重查。
+    return;
+  }
 
   // ── will-user-message 钩子:3 秒内必须回裁决,否则主机按放行处理 ──
   // 语义 = "主机停下来交给你做,做完继续":你可以在这窗口里做任何事(记账、
@@ -228,8 +249,9 @@ cindy.onHostMessage(function (msg) {
 硬规则(主机代码强制):
 
 - **旁听 topic**:`turn`(回合开始、结束及独立子代理用量)、
-  `session`(会话创建 / 归档 / 切换——切换 = 用户把哪个会话切到台前,连续停留
-  同一会话不重发)、`activity`(思考 / 审批 / 等待用户输入的开始结束边界)。
+  `session`(会话创建 / 归档 / 切换 / 更新——切换 = 用户把哪个会话切到台前,连续停留
+  同一会话不重发;更新 = 任务标题变化,`data.changes.title` 给新标题)、
+  `activity`(思考 / 审批 / 等待用户输入的开始结束边界)。
   activity 只带 `sessionId` + `blockId` 或 `requestId`;**不会给 reasoning、工具
   input、命令、文件内容、计划正文、问题内容或答案**。旧插件不声明 activity 时行为
   完全不变;没声明的 topic 主机不投;

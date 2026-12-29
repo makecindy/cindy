@@ -112,7 +112,8 @@ function topFolderPrefix(names: string[]): string {
   return top ? `${top}/` : '';
 }
 
-export async function inspectCindyFile(filePath: string, selection?: SelectedLocalFile, check?: () => void): Promise<InspectedCindyFile> {
+export async function inspectCindyFile(filePath: string, selection?: SelectedLocalFile, check?: () => void,
+  onPluginDigest?: (digest: string) => void): Promise<InspectedCindyFile> {
   if (!isPathAllowedAgainst(filePath, SYSTEM_PATH_BLOCKLIST)) throw new CindyFileError('invalid');
   const source = await fs.realpath(filePath);
   if (!isPathAllowedAgainst(source, SYSTEM_PATH_BLOCKLIST)) throw new CindyFileError('invalid');
@@ -130,7 +131,10 @@ export async function inspectCindyFile(filePath: string, selection?: SelectedLoc
   const entries = Object.values(zip.files).filter(entry => !entry.name.startsWith('__MACOSX/'));
   const prefix = topFolderPrefix(entries.map(entry => entry.name));
 
-  if (zip.file(`${prefix}ghost.json`)) return { type: 'plugin' };
+  if (zip.file(`${prefix}ghost.json`)) {
+    onPluginDigest?.(createHash('sha256').update(bytes).digest('hex'));
+    return { type: 'plugin' };
+  }
 
   if (!entries.length || entries.length > PLUGIN_MEMBER_UPLOAD_MAX_ZIP_ENTRIES) throw new CindyFileError('invalid');
   const paths = new Set<string>();

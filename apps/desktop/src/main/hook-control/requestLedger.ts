@@ -8,6 +8,7 @@ import {
 } from '@cindy/slack-hook-protocol';
 
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
+import { companionUnavailableSessionId } from './companionDispatchFailure.js';
 
 const FILE_VERSION = 1;
 const DEFAULT_MAX_ENTRIES = 2_000;
@@ -81,6 +82,13 @@ function isTurnEnd(value: unknown): value is TurnEndPayload {
   return parsed.ok && parsed.message.type === 'turn.end';
 }
 
+function isCompanionUnavailableTerminal(requestId: string, ack: TaskAckPayload, turnEnd: TurnEndPayload): boolean {
+  return ack.result === 'accepted'
+    && ack.sessionId === companionUnavailableSessionId(requestId)
+    && turnEnd.status === 'error'
+    && turnEnd.sessionId === null;
+}
+
 function isTerminalRecord(value: unknown): value is HookTerminalRecord {
   if (!isRecord(value)) return false;
   if (
@@ -110,7 +118,8 @@ function isTerminalRecord(value: unknown): value is HookTerminalRecord {
   return (
     value.turnEnd !== undefined &&
     value.turnEnd.requestId === value.requestId &&
-    value.turnEnd.sessionId === value.ack.sessionId
+    (value.turnEnd.sessionId === value.ack.sessionId
+      || isCompanionUnavailableTerminal(value.requestId, value.ack, value.turnEnd))
   );
 }
 

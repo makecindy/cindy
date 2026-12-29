@@ -132,6 +132,23 @@ it('bounds diagnostic records and preserves calls/arguments even when logging fa
   owner.dispose();
 });
 
+it('retries a failed direct session setup before creating a window', async () => {
+  vi.stubGlobal('DESKTOP_CAPTURE_VITE_DEV_SERVER_URL', undefined);
+  const owner = new DesktopCaptureWindow(vi.fn(), 'direct');
+  const ses = session.fromPartition('cindy-direct-peer');
+  vi.mocked(session.fromPartition).mockReturnValueOnce(ses).mockReturnValueOnce(ses);
+  vi.mocked(ses.setPermissionCheckHandler).mockImplementationOnce(() => { throw new Error('setup failed'); });
+  await expect(owner.start()).rejects.toThrow('setup failed');
+  expect(fake.windows).toHaveLength(0);
+  const ready = owner.start();
+  owner.registered(event(fake.windows[0]));
+  await ready;
+  expect(ses.setPermissionCheckHandler).toHaveBeenCalledTimes(2);
+  expect(ses.setPermissionRequestHandler).toHaveBeenCalledOnce();
+  expect(ses.protocol.handle).toHaveBeenCalledOnce();
+  owner.dispose();
+});
+
 it('only admits the registered top frame and kills the whole process on stop', async () => {
   const failed = vi.fn(),
     owner = new DesktopCaptureWindow(failed);

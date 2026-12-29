@@ -1,4 +1,5 @@
 import type { HistoryWorkLine } from './historyWorkLines.js';
+import type { ProcessMediaRef } from './toolProcessMedia.js';
 
 export const HISTORY_VIEW_VERSION = 1 as const;
 export const HISTORY_VIEW_PAGE_ITEMS = 20;
@@ -23,6 +24,18 @@ export function historyCacheReceiptFollows(receipt: unknown, read: unknown, rest
 
 export function isHistoryViewUnavailable(error: unknown): boolean {
   return /CHANNEL_NOT_ALLOWED|UNSUPPORTED_CAPABILITY|not registered|No handler/i.test(String(error));
+}
+
+export const HISTORY_VIEW_LIMIT_MESSAGES = {
+  'scan-budget': 'History view scan budget exceeded',
+  'split-context': 'History page would split tool context',
+} as const;
+export type HistoryViewLimit = keyof typeof HISTORY_VIEW_LIMIT_MESSAGES;
+
+export function historyViewLimit(error: unknown): HistoryViewLimit | undefined {
+  const message = String(error);
+  return (Object.keys(HISTORY_VIEW_LIMIT_MESSAGES) as HistoryViewLimit[])
+    .find((limit) => message.includes(HISTORY_VIEW_LIMIT_MESSAGES[limit]));
 }
 
 export interface HistoryFileArtifact {
@@ -72,6 +85,7 @@ export interface HistoryWorkSummary extends HistoryWorkReference {
   anchorClientId?: string;
   artifacts?: HistoryFileArtifact[];
   pluginCalls?: HistoryPluginCall[];
+  images?: ProcessMediaRef[];
   model?: string;
   preview?: HistoryWorkSummary;
   lines?: HistoryWorkLine[];
@@ -82,6 +96,11 @@ export interface HistoryWorkSummary extends HistoryWorkReference {
   messageCount: number;
   toolCount: number;
   revision: string;
+  contentRevision?: string;
+}
+
+export function historyDetailRevision(summary: Pick<HistoryWorkSummary, 'revision' | 'contentRevision'>): string {
+  return summary.contentRevision ?? summary.revision;
 }
 
 export interface DeferredHistoryWork {
@@ -94,12 +113,18 @@ export interface DeferredHistoryWork {
   hasRunningTools?: boolean;
   previewComplete?: boolean;
   lines?: readonly HistoryWorkLine[];
+  images?: readonly ProcessMediaRef[];
+  imageCallIds?: ReadonlySet<string>;
   awaitingDetails?: boolean;
   expanded: boolean;
   loading: boolean;
   failed: boolean;
   toggle(): void;
   retry(): void;
+}
+
+export function isFirstHistoryDetailLoad(deferred: Pick<DeferredHistoryWork, 'loading' | 'awaitingDetails'> | undefined): boolean {
+  return deferred?.loading === true && deferred.awaitingDetails === true;
 }
 
 export type HistoryViewItem<TMessage extends HistoryMessageSource> =
@@ -120,6 +145,34 @@ export function mapHistoryViewMessages<T extends HistoryMessageSource, U extends
 ): HistoryViewItem<U>[] {
   return items.map((item) => item.type === 'messages' ? { ...item, messages: map(item.messages) }
     : { ...item, children: item.children ? mapHistoryViewMessages(item.children, map) : undefined });
+}
+
+function settleHistoryWorkSummary(summary: HistoryWorkSummary): HistoryWorkSummary {
+  const { hasRunningTools: _dropRunning, ...rest } = summary;
+  return {
+    ...rest,
+    isStreaming: false,
+    ...(summary.preview ? { preview: settleHistoryWorkSummary(summary.preview) } : {}),
+  };
+}
+
+export function settleHistoryMessages<T extends HistoryMessageSource>(rows: readonly T[]): T[] {
+  return rows.map((row) => {
+    const meta = row.agentMeta as { isStreaming?: unknown; streaming?: unknown } | null | undefined;
+    if (meta?.isStreaming !== true && meta?.streaming !== true) return row;
+    return { ...row, agentMeta: { ...meta,
+      ...(meta.isStreaming === true ? { isStreaming: false } : {}),
+      ...(meta.streaming === true ? { streaming: false } : {}),
+    } };
+  });
+}
+
+export function settleHistoryViewItems<T extends HistoryMessageSource>(items: readonly HistoryViewItem<T>[]): HistoryViewItem<T>[] {
+  return items.map((item) => item.type === 'messages'
+    ? { ...item, messages: settleHistoryMessages(item.messages),
+      ...(item.deferred ? { deferred: settleHistoryWorkSummary(item.deferred) } : {}) }
+    : { ...item, summary: settleHistoryWorkSummary(item.summary),
+      ...(item.children ? { children: settleHistoryViewItems(item.children) } : {}) });
 }
 
 export interface HistoryViewPage<TMessage extends HistoryMessageSource> {
@@ -175,6 +228,26 @@ export function historyNeedsGapFill<T extends HistoryMessageSource>(
   const startedAt = (item: HistoryViewItem<T> | undefined) => item?.type === 'work'
     ? item.summary.startedAtMs : Date.parse(item?.messages[0]?.createdAt ?? '');
   return startedAt(page.items[0]) >= startedAt(previous.items[0]);
+}
+
+export const HISTORY_EARLIER_WINDOW_LIMIT = 4;
+
+export interface HistoryEarlierWindow<T extends HistoryMessageSource> {
+  items: readonly HistoryViewItem<T>[];
+  hasMore: boolean;
+  nextCursor: string | null;
+}
+
+export function stitchHistoryWindows<T extends HistoryMessageSource>(
+  page: HistoryViewPage<T>,
+  windows: readonly HistoryEarlierWindow<T>[],
+): { page: HistoryViewPage<T>; windows: readonly HistoryEarlierWindow<T>[] } {
+  let stitched = page;
+  for (let index = windows.length - 1; index >= 0; index--) {
+    if (historyNeedsGapFill(stitched, windows[index])) return { page: stitched, windows: windows.slice(0, index + 1) };
+    stitched = retainHistoryViewPrefix(stitched, windows[index]);
+  }
+  return { page: stitched, windows: [] };
 }
 
 export async function readContinuousHistoryPage<T extends HistoryMessageSource>(

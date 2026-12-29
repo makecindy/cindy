@@ -1,3 +1,4 @@
+import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { isDefaultDraftSessionTitle } from '@cindy/maker-shared/session-title';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { recentWorkdirsStore } from '@/lib/recentWorkdirsStore';
@@ -24,7 +25,7 @@ export function readCachedBotWelcomeContext(now = Date.now()): BotWelcomeContext
       ...(sessionsStore.getByFilter('active') ?? []),
     ].map(row => [row.id, row]));
     const sessions = [...rows.values()].filter(row =>
-      row.status !== 'deleted' && row.source !== 'bot' && !row.parentSessionId && row.orcaRole !== 'worker'
+      row.status !== 'deleted' && row.source !== 'bot' && !row.parentSessionId && isTaskListSession(row)
       && !row.remoteHostId && !row.deviceLinkDeviceId && recent(row.userSendAt)
       && row.title.trim() && !isDefaultDraftSessionTitle(row.title),
     ).sort((a, b) => Date.parse(b.userSendAt!) - Date.parse(a.userSendAt!));

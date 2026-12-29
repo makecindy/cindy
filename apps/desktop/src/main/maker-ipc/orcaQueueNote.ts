@@ -1,6 +1,9 @@
 import { buildOrcaQueueNote } from '@cindy/maker-shared/orca-queue';
 
-import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
+import {
+  isUncertainPeerSteerItem,
+  type AgentInputQueuedMessage,
+} from '../../shared/agentInputQueue.js';
 
 type OrcaCollaborationMessage = AgentInputQueuedMessage & {
   origin: Extract<NonNullable<AgentInputQueuedMessage['origin']>, { kind: 'orca' }>;
@@ -25,11 +28,9 @@ export function buildOrcaQueueDispatchNote(
 ): string | null {
   if (!isOrcaCollaborationMessage(item)) return null;
   const headSenderSessionId = item.origin.senderSessionId;
-  const holdIndex = pendingQueue.findIndex((queued) => queued.held === true);
-  const untilHold = holdIndex === -1 ? pendingQueue : pendingQueue.slice(0, holdIndex);
   return buildOrcaQueueNote(
-    untilHold.flatMap((queued) =>
-      isOrcaCollaborationMessage(queued)
+    pendingQueue.flatMap((queued) =>
+      queued.held !== true && !isUncertainPeerSteerItem(queued) && isOrcaCollaborationMessage(queued)
         ? [
             {
               queuedMessageId: queued.clientId,

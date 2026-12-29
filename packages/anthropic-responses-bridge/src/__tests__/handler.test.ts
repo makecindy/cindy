@@ -623,6 +623,30 @@ describe('createResponsesHandler', () => {
     expect(result.text).not.toContain('message_stop');
   });
 
+  it.each([
+    [false, '\n', '', false], [false, '\n', '\n', false], [false, '\n', '\r', false],
+    [undefined, '\r\n', '\r\n', false], [false, '\n', '\n\n', true],
+    [false, '\n', '\r\r', true], [false, '\n', '\n\r', true],
+    [undefined, '\r\n', '\r\n\r', true], [false, '\n', '\r\r\n', true],
+    [undefined, '\r\n', '\r\n\r\n', true], [false, '\r', '\r\r', true],
+  ] as const)('requires a true SSE blank line before returning a buffered message (%j, %j, %j)', async (stream, eol, ending, complete) => {
+    const prefix = OK_SSE.slice(0, -1).map(event => `data: ${event}${eol}${eol}`).join('');
+    const terminal = `data: ${OK_SSE.at(-1)}`;
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(rawStream(prefix + terminal + ending), {
+      headers: { 'content-type': 'text/event-stream' },
+    })));
+    const result = await invoke(createResponsesHandler({ providers: [providerConfig()] }), {
+      model: 'chatgpt/gpt-5.5', messages: [], stream,
+    });
+    if (complete) {
+      expect(result.status).toBe(200);
+      expect(JSON.parse(result.text)).toMatchObject({ content: [{ type: 'text', text: 'hi' }], stop_reason: 'end_turn' });
+    } else {
+      expect(result.status).toBe(502);
+      expect(result.text).toContain('stream_truncated');
+    }
+  });
+
   it('translates multiline tool arguments without joining adjacent events', async () => {
     const events = [
       JSON.parse(OK_SSE[0]),

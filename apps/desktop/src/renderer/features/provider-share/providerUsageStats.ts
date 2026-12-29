@@ -1,4 +1,4 @@
-import { isUsageDayInRange, modelTokenTotal, type UsageHistoryRange } from '@/components/settings/usage/usageHistoryStats';
+import { createUsageDayRangeMatcher, isUsageDayInRange, modelTokenTotal, type UsageHistoryRange } from '@/components/settings/usage/usageHistoryStats';
 import { usageModelKey } from '@/components/new-chat/usagePalette';
 
 import type {
@@ -81,10 +81,11 @@ export function filterUsageRows(
   filter: ProviderUsageFilter,
   skip: { party?: boolean; computer?: boolean; range?: boolean } = {},
 ): ProviderUsageRow[] {
+  const matchesDay = skip.range ? null : createUsageDayRangeMatcher(filter.todayKey, filter.range);
   return rows.filter((row) =>
     (skip.party || filter.party === 'all' || row.party === filter.party)
     && (skip.computer || filter.computer === 'all' || row.computer === filter.computer)
-    && (skip.range || inRange(row, filter)));
+    && (!matchesDay || (row.day === null ? filter.range === 'all' : matchesDay(row.day))));
 }
 
 export function summarizeUsageRows(rows: readonly ProviderUsageRow[]): ProviderUsageTotals {

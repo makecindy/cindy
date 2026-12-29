@@ -67,6 +67,17 @@ describe('classifyChildTaskTerminalFailure', () => {
     expect(classifyChildTaskTerminalFailure(error)).toBeNull();
   });
 
+  it.each(['Check your usage limit', '[SUBSCRIPTION_ACCOUNT_LIMITED] Check settings', '[MODEL_UNAVAILABLE] Check settings'])(
+    'does not report action-required or policy-refusal text to the parent task, even through diagnostic fallback: %s',
+    (message) => {
+      for (const reason of ['acp-action-required', 'acp-policy-refusal'] as const) {
+        const data = { isTerminal: true, reason, message };
+        expect(classifyChildTaskTerminalFailure(data)).toBeNull();
+        expect(classifyChildTaskTerminalEventFailure({ type: 'error', data })).toBeNull();
+      }
+    },
+  );
+
   it('classifies terminal error and unsuccessful done events without false-triggering on successful replies', () => {
     const successfulDone = {
       type: 'done',

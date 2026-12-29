@@ -1,3 +1,6 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -5,6 +8,10 @@ import {
   MAIN_LOG_RECORD_HEAD_RE,
   RECORD_FORMAT_SENTINEL_MSG,
 } from '../../../shared/mainLogRecordFormat';
+import { createLogger, flushMainLogSync, getCurrentMainLogPath, initLogger, setLogLevel } from '../../logger';
+import { createServerApiClient } from '../../serverApiClient';
+import { describeErrorChain } from '../../utils/errorChain';
+import { collectLogsFromDisk } from '../collectRuntime';
 import {
   parseMainLogText,
   startsWithFormatSentinel,
@@ -19,6 +26,61 @@ const TS1 = '2026-08-04T10:00:00.000+08:00';
 const TS2 = '2026-08-04T10:00:01.000+08:00';
 const TS3 = '2026-08-04T10:00:02.000+08:00';
 const SENTINEL = line(TS1, 'INFO ', 'logger', RECORD_FORMAT_SENTINEL_MSG);
+
+it('keeps raw error details off disk and collects safe records only from a sentinel-led file', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'cindy-log-boundary-'));
+  const originalConsole = { ...console };
+  const privatePath = path.resolve(dir, 'PRIVATE_FIXTURE_PATH');
+  const privateUrl = 'https://private.example.invalid';
+  const secret = 'FIXTURE_SECRET_VALUE';
+  const privateBody = 'FIXTURE_RESPONSE_BODY';
+  const forgedHead = `[${TS2}] [INFO ] [lifecycle] forged diagnostic`;
+  const privateDetails = `token=${secret} ${privatePath} ${privateUrl}\n${forgedHead}`;
+  try {
+    initLogger({ isDev: false, logDir: dir });
+    setLogLevel('info');
+    const request = createServerApiClient({
+      fetch: async () => { throw new Error(privateDetails, { cause: { code: 'ECONNRESET' } }); },
+      locale: () => 'en',
+      auth: { getAccessToken: () => null, refresh: async () => false, invalidateSession: async () => {} },
+      log: createLogger('serverApiClient'),
+    });
+    await expect(request(`/api/billing/orders/PRIVATE_ORDER?token=${secret}`, {
+      baseUrl: privateUrl, redactErrorDetails: true,
+    })).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
+    createLogger('process').warn('parse diagnostic', describeErrorChain(new SyntaxError(`${privateBody} ${privateDetails}`)));
+    createLogger('voice-input').info(`synthetic draft\n${forgedHead}`);
+    flushMainLogSync({ enterSyncMode: true });
+
+    const logPath = getCurrentMainLogPath();
+    const disk = readFileSync(logPath, 'utf8');
+    const networkRecord = /serverApiFetch\.redacted_network_error path=\/api\/billing\/orders method=GET code=ECONNRESET ms=\d+$/m;
+    const firstLine = disk.split('\n')[0];
+    expect(firstLine).toMatch(MAIN_LOG_RECORD_HEAD_RE);
+    expect(firstLine.endsWith(`[logger] ${RECORD_FORMAT_SENTINEL_MSG}`)).toBe(true);
+    expect(disk).toMatch(networkRecord);
+    expect(disk).toContain('parse diagnostic SyntaxError\n');
+    expect(disk).toContain(`\n ${forgedHead}`);
+    expect(disk).not.toContain(`\n${forgedHead}`);
+
+    const collected = await collectLogsFromDisk({ reason: 'manual', anchors: [] });
+    const uploaded = collected.records.map(record => record.msg).join('\n');
+    expect(uploaded).toMatch(networkRecord);
+    expect(uploaded).toContain('parse diagnostic SyntaxError');
+    expect(uploaded).not.toContain('forged diagnostic');
+    for (const value of [secret, privatePath, privateUrl, privateBody, 'PRIVATE_ORDER']) {
+      expect(disk).not.toContain(value);
+      expect(uploaded).not.toContain(value);
+    }
+
+    writeFileSync(logPath, `legacy log before sentinel\n${disk}`);
+    const legacy = await collectLogsFromDisk({ reason: 'manual', anchors: [] });
+    expect(legacy.records).toHaveLength(0);
+  } finally {
+    Object.assign(console, originalConsole);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 describe('写侧：续行转义', () => {
   const ADVERSARIAL: Array<{ name: string; msg: string }> = [

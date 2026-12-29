@@ -7,6 +7,7 @@ import {
   isPopupSpawnedTab,
   markPopupSpawnedTab,
 } from '../lib/popupTabs';
+import { consumeBrowserTabNavigation, queueBrowserTabNavigation, settleBrowserTabNavigation } from '../lib/browserTabNavigation';
 import { browserWebviewPool } from '../lib/browserWebviewPool';
 import type { TabKindPlugin } from '../types';
 
@@ -272,6 +273,34 @@ describe('RSB store', () => {
         activeTabId: 'tab-after-transition',
       });
       expect(ipc.list).toHaveBeenCalledTimes(2);
+    });
+
+    it('clears the persisted audio indicator when rehydrating a browser tab', async () => {
+      ipc.list.mockResolvedValueOnce({
+        tabs: [{ id: 'tab-audio', kind: 'web-browser', state: { url: 'https://example.com/', isAudible: true } }],
+        activeTabId: 'tab-audio',
+      });
+      await store.ensureHydrated('reopened-audio');
+      expect(store.getBucket('reopened-audio').tabs[0].state).toMatchObject({ isAudible: false });
+    });
+
+    it('discards requests from the old host before rehydrating the newer preview address', async () => {
+      const sessionId = 'host-transition-preview';
+      const tab = await store.addTab(sessionId, 'web-browser', { url: 'http://localhost/old' });
+      queueBrowserTabNavigation(tab.id, 'http://localhost/old');
+      const deferred = queueBrowserTabNavigation('other-tab', 'http://localhost/deferred', { deferred: true });
+      store.resetCachesForHostTransition();
+
+      ipc.list.mockResolvedValueOnce({
+        tabs: [{ id: tab.id, kind: tab.kind, state: { url: 'http://localhost/new' } }],
+        activeTabId: tab.id,
+      });
+      await store.ensureHydrated(sessionId);
+
+      settleBrowserTabNavigation('other-tab', deferred, true);
+      expect(consumeBrowserTabNavigation(tab.id)).toBeUndefined();
+      expect(consumeBrowserTabNavigation('other-tab')).toBeUndefined();
+      expect(store.getBucket(sessionId).tabs[0].state).toEqual({ url: 'http://localhost/new' });
     });
 
     it('does not export a persistable local-DB bucket as a renderer handoff', async () => {
@@ -1014,6 +1043,78 @@ describe('RSB store', () => {
       expect(store.getBucket('s1').activeTabId).toBeNull();
       expect(store.getBucket('s1').tabs.map((t) => t.id)).toEqual([a.id, b.id]);
     });
+  });
+
+  it.each(['select', 'create'] as const)('persists the restored tab when a concurrent %s fails after its insert', async (action) => {
+    const other = await store.addTab('s1', 'file-browser');
+    const original = await store.addTab('s1', 'file-browser');
+    const insert = Promise.withResolvers<void>();
+    const failure = Promise.withResolvers<never>();
+    ipc.setActive.mockClear();
+    ipc.upsert.mockImplementationOnce(() => insert.promise);
+    const creating = store.addTab('s1', 'dm-thread');
+    const call = action === 'select' ? ipc.setActive : ipc.upsert;
+    call.mockImplementationOnce(() => failure.promise);
+    const pending = action === 'select' ? store.setActiveTab('s1', other.id) : store.addTab('s1', 'dm-thread');
+    insert.resolve();
+    const restored = await creating;
+    expect(ipc.setActive).not.toHaveBeenCalledWith({ sessionId: 's1', id: restored.id });
+    failure.reject(new Error('boom'));
+    await expect(pending).rejects.toThrow('boom');
+    expect(store.getBucket('s1').activeTabId).toBe(restored.id);
+    expect(store.getBucket('s1').tabs.map(tab => tab.id)).toEqual([other.id, original.id, restored.id]);
+    expect(ipc.setActive).toHaveBeenLastCalledWith({ sessionId: 's1', id: restored.id });
+  });
+
+  it.each(['restore before insert', 'user picks another tab'] as const)('avoids an extra activation on rollback: %s', async (action) => {
+    const original = await store.addTab('s1', 'file-browser');
+    const insert = Promise.withResolvers<void>();
+    const failure = Promise.withResolvers<never>();
+    ipc.setActive.mockClear();
+    ipc.upsert.mockImplementationOnce(() => insert.promise).mockImplementationOnce(() => failure.promise);
+    const first = store.addTab('s1', 'dm-thread');
+    const second = store.addTab('s1', 'dm-thread');
+    if (action === 'user picks another tab') {
+      insert.resolve();
+      await first;
+      await store.setActiveTab('s1', original.id);
+    }
+    failure.reject(new Error('boom'));
+    await expect(second).rejects.toThrow('boom');
+    if (action === 'restore before insert') insert.resolve();
+    const tab = await first;
+    const expected = action === 'restore before insert' ? tab.id : original.id;
+    expect(store.getBucket('s1').activeTabId).toBe(expected);
+    expect(ipc.setActive).toHaveBeenCalledExactlyOnceWith({ sessionId: 's1', id: expected });
+  });
+
+  it.each(['select', 'create'] as const)('keeps a newer selection when an earlier %s fails late', async (action) => {
+    const a = await store.addTab('s1', 'file-browser', null);
+    const b = await store.addTab('s1', 'file-browser', null);
+    const c = await store.addTab('s1', 'file-browser', null);
+    const failure = Promise.withResolvers<never>();
+    const call = action === 'select' ? ipc.setActive : ipc.upsert;
+    call.mockImplementationOnce(() => failure.promise);
+    const pending = action === 'select' ? store.setActiveTab('s1', a.id) : store.addTab('s1', 'file-browser', null);
+    await store.setActiveTab('s1', b.id);
+    failure.reject(new Error('boom'));
+    await expect(pending).rejects.toThrow('boom');
+    expect(store.getBucket('s1').activeTabId).toBe(b.id);
+    expect(store.getBucket('s1').tabs.map((tab) => tab.id)).toEqual([a.id, b.id, c.id]);
+  });
+
+  it.each(['select', 'create'] as const)('does not return to a tab closed while a failing %s was pending', async (action) => {
+    const a = await store.addTab('s1', 'file-browser', null);
+    const b = await store.addTab('s1', 'file-browser', null);
+    const failure = Promise.withResolvers<never>();
+    const call = action === 'select' ? ipc.setActive : ipc.upsert;
+    call.mockImplementationOnce(() => failure.promise);
+    const pending = action === 'select' ? store.setActiveTab('s1', a.id) : store.addTab('s1', 'file-browser', null);
+    await store.closeTab('s1', b.id);
+    failure.reject(new Error('boom'));
+    await expect(pending).rejects.toThrow('boom');
+    expect(store.getBucket('s1').tabs.map((tab) => tab.id)).toEqual([a.id]);
+    expect(store.getBucket('s1').activeTabId).toBeNull();
   });
 
   describe('patchTabState', () => {

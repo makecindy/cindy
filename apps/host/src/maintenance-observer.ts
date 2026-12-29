@@ -159,22 +159,31 @@ export interface IndependentRecoveryEvidence {
   } | null>;
 }
 
+export async function independentMaintenanceExit(
+  stamp: MaintenanceGeneration, machine: MaintenanceMachine, evidence: IndependentRecoveryEvidence,
+): Promise<'sealed-group' | 'full-boot'> {
+  const group = await evidence.group(stamp);
+  if (group) {
+    if (!isOriginalBoot(stamp, machine) || group.generation !== stamp.generation || !group.constrainedFromBirth || !group.sealedToNewMembers
+      || group.members !== 0) throw new Error('Waiting for the verified process group');
+    return 'sealed-group';
+  }
+  const boot = await evidence.boot(stamp);
+  if (isOriginalBoot(stamp, machine) || !boot || boot.generation !== stamp.generation || !boot.bothForceQuit || !boot.observationIrrecoverable
+    || !boot.confirmedFullBoot) throw new Error('Maintenance exit still unknown');
+  return 'full-boot';
+}
+
+export function proveColdStartExit(machine: MaintenanceMachine, evidence: IndependentRecoveryEvidence) {
+  return (stamp: MaintenanceGeneration) => independentMaintenanceExit(stamp, machine, evidence).catch(() => null);
+}
+
 export async function reconcileMaintenanceExit(
   store: Store, target: MaintenanceTarget, machine: MaintenanceMachine, evidence: IndependentRecoveryEvidence,
 ) {
   const record = await store.load(target, machine);
   if (record.exit !== 'pending') return record.stamp;
   const stamp = record.stamp;
-  const group = await evidence.group(stamp);
-  if (group) {
-    if (!isOriginalBoot(stamp, machine) || group.generation !== stamp.generation || !group.constrainedFromBirth || !group.sealedToNewMembers
-      || group.members !== 0) throw new Error('Waiting for the verified process group');
-    await store.seal(stamp, 'sealed-group');
-  } else {
-    const boot = await evidence.boot(stamp);
-    if (isOriginalBoot(stamp, machine) || !boot || boot.generation !== stamp.generation || !boot.bothForceQuit || !boot.observationIrrecoverable
-      || !boot.confirmedFullBoot) throw new Error('Maintenance exit still unknown');
-    await store.seal(stamp, 'full-boot');
-  }
+  await store.seal(stamp, await independentMaintenanceExit(stamp, machine, evidence));
   return stamp;
 }

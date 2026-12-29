@@ -1,9 +1,21 @@
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { getSystemErrorMap } from 'node:util';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { MAX_OFFLINE_INBOX_INTENTS } from '@cindy/maker-shared/offline-inbox-intent';
+import * as atomicFile from '../../utils/atomicWriteFile';
 import { createOfflineInboxIntentStore } from '../offlineInboxIntentStore';
+
+const { info, warn } = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn() }));
+vi.mock('../../logger.js', async (importOriginal) => {
+  const logger = await importOriginal<typeof import('../../logger.js')>();
+  return {
+    ...logger, createLogger: (scope: string) => scope === 'device-link:offline-inbox'
+      ? { ...logger.createLogger(scope), info, warn }
+      : logger.createLogger(scope),
+  };
+});
 
 describe('createOfflineInboxIntentStore', () => {
   let tmpDir: string;
@@ -92,6 +104,36 @@ describe('createOfflineInboxIntentStore', () => {
     const updated = await store.upsert({ ...archive, kind: 'complete' });
     expect(updated).toHaveLength(MAX_OFFLINE_INBOX_INTENTS);
     expect(updated.find((intent) => intent.sessionId === archive.sessionId)?.kind).toBe('complete');
+  });
+
+  it('logs write failure and recovery once each and keeps a missing queue quiet', async () => {
+    const filePath = path.join(tmpDir, 'offline-inbox', 'intents.json');
+    const store = createOfflineInboxIntentStore(() => filePath);
+    warn.mockClear();
+    info.mockClear();
+    expect(await store.list()).toEqual([]);
+    expect(warn).not.toHaveBeenCalled();
+
+    const queued = {
+      deviceId: 'dev-1', sessionId: 'sess-1', kind: 'complete', createdAt: '2026-11-26T10:00:00.000Z',
+    };
+    const errno = [...getSystemErrorMap()].find(([, [code]]) => code === 'ENOSPC')?.[0];
+    const writer = vi.spyOn(atomicFile, 'atomicWriteFileSync').mockImplementation(() => {
+      throw Object.assign(new Error(`no space left at ${filePath}\nprivate write details`), { errno });
+    });
+    try {
+      await expect(store.upsert(queued)).rejects.toThrow('[INTERNAL] Failed to persist offline inbox intents');
+      await expect(store.upsert(queued)).rejects.toThrow('[INTERNAL] Failed to persist offline inbox intents');
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        `offline inbox intent write failed code=ENOSPC path=...${path.sep}offline-inbox${path.sep}intents.json`,
+      );
+      expect(info).not.toHaveBeenCalled();
+    } finally {
+      writer.mockRestore();
+    }
+    await store.upsert(queued);
+    await store.upsert(queued);
+    expect(info).toHaveBeenCalledExactlyOnceWith('offline inbox intent write recovered');
   });
 
   it('rejects malformed payloads with INVALID_PARAMS', async () => {

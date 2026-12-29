@@ -5,8 +5,9 @@ import remarkGfm from 'remark-gfm';
 import { visit } from 'unist-util-visit';
 import type { Definition } from 'mdast';
 import { recoverBareSpaceLocalImages } from '../../shared/bareSpaceLocalImages.js';
+import { disableGfmAutolinkLiterals } from '../../shared/markdownPreviewText.js';
 
-const parser = unified().use(remarkParse).use(remarkGfm);
+const parser = unified().use(remarkParse).use(remarkGfm).use(disableGfmAutolinkLiterals);
 
 export interface TaskImageReference {
   raw: string;

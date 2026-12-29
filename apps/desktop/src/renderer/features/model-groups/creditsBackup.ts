@@ -23,12 +23,13 @@ export function singleRemoteCreditsAccount(
     ? pool.accounts[0] : undefined;
 }
 
-export function creditsBalanceText(backup: CreditsBackup, left: number | null, t: TFunction, locale: string | undefined): string {
-  if (left !== null) return creditsBackupText(backup, left, t, locale);
-  if (backup.unlimited) return t('todaySpend.codex.balanceUnlimited');
-  return t('todaySpend.codex.creditsLine', {
-    credits: new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 }).format(backup.balance),
-  });
+export function sourceCreditsAmountText(
+  backup: CreditsBackup, t: TFunction, locale: string | undefined, disabled: boolean,
+): string {
+  if (backup.unlimited && !disabled) return t('modelGroups.overview.balance.creditsAmountUnlimited');
+  const credits = backup.unlimited ? '∞'
+    : new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 }).format(backup.balance);
+  return t(disabled ? 'modelGroups.overview.balance.creditsAmountDisabled' : 'modelGroups.overview.balance.creditsAmount', { credits });
 }
 
 export function mergeCreditsBackups(items: Iterable<CreditsBackup>): CreditsBackup | null {

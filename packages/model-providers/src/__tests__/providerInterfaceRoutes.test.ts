@@ -1,10 +1,47 @@
 import { describe, expect, it } from 'vitest';
 import { buildUserProvider } from '../user-provider.js';
-import { alignModelApiRoute, providerInterfaceModelRoute } from '../providerInterfaceRoutes.js';
+import { alignModelApiRoute, modelWithInterface, providerBaseUrlForApi, providerInterfaceModelRoute } from '../providerInterfaceRoutes.js';
 import { bindDetectedProvider } from '../providerDetection.js';
 import { BUNDLED_CATALOG, parseCatalog } from '../catalog.js';
+import type { CatalogModel, ModelInterfaceSnapshot } from '../types.js';
 
 describe('documented supplier interfaces', () => {
+  it('keeps local reasoning settings separate from pinned defaults and interface restrictions', () => {
+    const model = buildUserProvider({ id: 'local', name: 'Local', runtimes: { pi: {
+      baseUrl: 'https://example.com/v1', wireProtocol: 'openai-chat', models: [{ id: 'unknown', name: 'Unknown' }],
+    } } }).models.pi![0];
+    const selected: ModelInterfaceSnapshot = {
+      profileId: 'chat', providerId: 'local', revision: '1', api: 'openai-completions',
+      wireModelId: model.id, preferred: true, compatibility: [],
+      route: { baseUrl: 'https://example.com/v1', wireProtocol: 'openai-chat' },
+      defaults: { efforts: [], defaultEffort: null, contextWindow: 8192, reasoningRequired: true },
+    };
+    const manual: CatalogModel = {
+      ...model, reasoningOverride: 'low-high', efforts: ['low', 'high'], defaultEffort: 'low', supportsReasoning: true,
+    };
+    expect(modelWithInterface(manual, selected)).toMatchObject({
+      efforts: ['low', 'high'], defaultEffort: 'low', supportsReasoning: true, reasoningRequired: true,
+      contextWindow: 8192, route: selected.route,
+    });
+    const threeLevels: CatalogModel = {
+      ...manual, reasoningOverride: 'low-medium-high', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium',
+    };
+    expect(modelWithInterface(threeLevels, selected)).toMatchObject({
+      efforts: threeLevels.efforts, displayEfforts: threeLevels.efforts, defaultEffort: 'medium', supportsReasoning: true,
+    });
+    expect(modelWithInterface(manual, { ...selected, defaults: { supportsReasoning: false } })).toMatchObject({
+      efforts: [], displayEfforts: [], defaultEffort: null, supportsReasoning: false,
+    });
+    const known: ModelInterfaceSnapshot = {
+      ...selected, defaults: { efforts: ['high'], defaultEffort: 'high', supportsReasoning: true },
+    };
+    expect(modelWithInterface({ ...model, reasoningOverride: 'omit', supportsReasoning: false }, known)).toMatchObject({
+      efforts: [], defaultEffort: null, supportsReasoning: false,
+    });
+    expect(modelWithInterface(model, known)).toMatchObject({ efforts: ['high'], defaultEffort: 'high', supportsReasoning: true });
+    expect(selected.defaults.efforts).toEqual([]);
+  });
+
   it('retains the public Magpie preset only while its actual runtime endpoint matches or Magpie protocol discovery verified it', () => {
     const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'magpie')!;
     const runtime = { ...preset.runtimes.pi!, catalogPresetId: preset.id, models: [] };
@@ -368,4 +405,33 @@ describe('V6 remote interface bindings', () => {
     const custom = connection({ route: { baseUrl: 'https://api.kimi.com/coding/v1', wireProtocol: 'openai-chat', requestPath: '/private/chat' } });
     expect(buildUserProvider(custom).models.codex![0].route?.requestPath).toBe('/private/chat');
   });
+});
+
+it('checks declarations once per call and sees in-place route changes', () => {
+  const profile = BUNDLED_CATALOG.modelRegistry!.interfaceProfiles![0];
+  const model = { id: 'local', name: 'Local' };
+  const route = { providerId: profile.providerId, modelId: model.id, agents: [], interfaces: [] };
+  let reads = 0;
+  const routes = [route];
+  const entry = { id: 'entry', name: 'Entry', get routes() { reads += 1; return routes; } };
+  const registry = { ...BUNDLED_CATALOG.modelRegistry!, models: [entry], interfaceProfiles: [{ ...profile, retired: true }] };
+  const resolve = () => providerInterfaceModelRoute(model, 'pi', profile.providerId, profile.baseUrl, false, registry);
+  expect(resolve()).toMatchObject({ interfaceUnavailable: true });
+  expect(reads).toBe(1);
+  routes.pop();
+  expect(resolve()).toBe(model);
+  routes.length = 1;
+  expect(resolve()).toBe(model);
+  routes.push(route);
+  expect(resolve()).toMatchObject({ interfaceUnavailable: true });
+});
+
+it('normalizes Google origins with case, whitespace and percent escapes only after URL parsing', () => {
+  const target = 'https://generativelanguage.googleapis.com/v1/openai?q=1';
+  for (const input of [' HTTPS://GENERATIVELANGUAGE.GOOGLEAPIS.COM/v1/?q=1', 'https://generativelanguage.%67oogleapis.com/v1?q=1']) {
+    expect(providerBaseUrlForApi(input, 'openai-completions')).toBe(target);
+  }
+  for (const input of ['invalid', 'https://example.org/v1/', 'https://generativelanguage.googleapis.com.invalid/v1']) {
+    expect(providerBaseUrlForApi(input, 'openai-completions')).toBe(input);
+  }
 });

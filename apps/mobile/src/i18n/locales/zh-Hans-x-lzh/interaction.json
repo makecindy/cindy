@@ -43,8 +43,12 @@
     "deny": "拒",
     "denyAccessibility": "拒此权柄之请",
     "alwaysAllow": "本差事常许",
+    "sessionAllowScope": "本差事常许之范围：{{scope}}",
+    "sessionAllowScopeSeparator": "、",
     "alwaysAllowAccessibility": "本差事常许权柄之请",
     "alwaysAllowConfirm": "确许本差事",
+    "alwaysAllowForgePlugin": "恒许",
+    "alwaysAllowForgePluginAccessibility": "恒许此机自造之法器装设与续更",
     "allowOnce": "许一次",
     "allowOnceAccessibility": "许权柄之请一次",
     "allowOnceConfirm": "确许一次",
@@ -168,7 +172,23 @@
     "jumpToSourceContext": "寻原处",
     "followedUpBelow": "下方已补答",
     "followUpSending": "方遣补答…",
-    "addFollowUp": "续补"
+    "addFollowUp": "续补",
+    "restoredTitle": "重启前之问 · {{count}}",
+    "restoredAskedAt": "问于 {{time}}",
+    "restoredStale": "此问已处置或已失效",
+    "restoredVerifyFailed": "暂未核得，请再试",
+    "restoredSendFailed": "补答未发，请再试",
+    "restoredSendUnconfirmed": "未得回音，可再试",
+    "restoredExpand": "展重启前之问",
+    "restoredCollapse": "收重启前之问",
+    "restoredDismiss": "勿复提醒",
+    "restoredDismissHint": "不致书于任务，卡仍存于言录",
+    "restoredFollowUpDisclaimer": "重启前之问，既呈则由任务自断其可否。",
+    "restoredPage": "{{index}}/{{total}}",
+    "restoredPrevious": "前一",
+    "restoredNext": "后一",
+    "restoredLoadFailed": "此问暂不可读",
+    "restoredRetry": "再试"
   },
   "kinds": {
     "permission": {
@@ -210,6 +230,10 @@
     "input_handoff": {
       "title": "待君代书",
       "label": "代书"
+    },
+    "plugin_publish_confirm": {
+      "title": "择可见之域",
+      "label": "发布"
     }
   },
   "rewind": {
@@ -364,7 +388,7 @@
       "expired": "候之过久，代书已终。"
     },
     "failure": {
-      "permission": "Cindy 无法读取这台 Mac 的界面。请检查正在运行的这份 Cindy 的控制权限。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「System & App Protection Override」，旧版选「辅助功能」。若只允许 Cindy 控制部分 App，请把这个 App 也加进去。",
+      "permission": "Cindy 无法读取这台 Mac 的界面。请检查正在运行的这份 Cindy 的控制权限。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「系统与App保护覆盖」，旧版选「辅助功能」。若只允许 Cindy 控制部分 App，请把这个 App 也加进去。",
       "target_gone": "目标之窗已阖。",
       "unreadable": "此界面不可读。可于主机之上径自竟之，再交还 Agent。",
       "action_failed": "方才之举未生效，请察界面后再试。",
@@ -475,11 +499,19 @@
       "submitting": "方呈"
     },
     "permission": {
+      "fileCount": "凡 {{total}} 文件：",
+      "fileAdd": "增",
+      "fileUpdate": "改",
+      "fileDelete": "删",
+      "hiddenFiles": "尚有 {{hidden}} 文件未列",
+      "hiddenCharacters": "尚有 {{hidden}} 字未示",
       "titleStdin": "可向终端输入乎？",
       "titleMcpUrl": "应 {{server}} 之请",
       "highRiskTitle": "高险之授权须再确认",
       "highRiskDetail": "先核指令内容，再点一次以确认许之；未有把握则拒之。",
       "sessionAllowTitle": "可唯许一次，亦可本差事常许",
+      "scopeEditFolder": "改「{{path}}」内之文件",
+      "scopeAccessFolder": "取用「{{path}}」内之文件（改动循现行权限）",
       "allowTitle": "许之，则机上续行",
       "tool": "工具：{{tool}}",
       "title": "许用 {{tool}} 乎？",
@@ -565,5 +597,41 @@
     "attribution": "署名：{{name}}",
     "environment": "附执行环境",
     "identitySettings": "署名与账号"
+  },
+  "pluginPublish": {
+    "confirmTitle": "发布 {{name}}",
+    "cancel": "罢",
+    "confirm": "发布",
+    "denied": {
+      "title": "此法器不可发布",
+      "forbidden": "本企业未开成员发布，或尔无发布之权。可询于管理者。",
+      "archived": "此法器已归档，不可再发新版。",
+      "commonManaged": "此法器由管理统理，不可于此发版或改之。",
+      "repositoryManaged": "此法器由代码仓库管其发布，请由仓库发新版。"
+    },
+    "all": "全体之众",
+    "specified": "择部与人",
+    "keepCurrent": "仍旧域",
+    "blockedLocked": "尔不可改此法器之可见之域，或暂不能读之。可罢而不指域发布，或请法器作者改之。",
+    "blockedLegacyRoles": "此法器今之域含旧之角色条件，发布时不可改。可罢而不指域发布，既发布后至法器详情改其域。",
+    "notFound": "未寻得",
+    "ambiguous": "同名者众，请于择器中择之",
+    "roleLabels": {
+      "owner": "总管",
+      "admin": "管理",
+      "finance": "司财",
+      "department_manager": "部之管理",
+      "member": "寻常之众"
+    },
+    "tooMany": "{{kind}}至多 {{max}} 项，今有 {{count}} 项，请先删之。",
+    "search": "寻部、人名或邮址",
+    "remove": "除 {{name}}",
+    "addEmail": "以邮址添 {{email}}",
+    "loadMore": "载更多",
+    "selected": "已择 {{count}} 项",
+    "retry": "再试",
+    "members": "人",
+    "departments": "部",
+    "loadFailed": "载入未成"
   }
 }

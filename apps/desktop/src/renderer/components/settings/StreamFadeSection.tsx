@@ -7,6 +7,7 @@ import { Pipette } from 'lucide-react';
 import { Switch } from '@/components/ui/switch';
 import { Select } from '@/components/ui/select';
 import { Slider } from '@/components/ui/slider';
+import { TrackbarRow } from '@/components/ui/trackbar-row';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { SettingsCard, SettingsField, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
@@ -94,18 +95,22 @@ function ColorPickerPanel({ value, choice, onPick }: { value: string; choice: st
   const [draft, setDraft] = useState(value.toUpperCase());
   useEffect(() => setDraft(value.toUpperCase()), [value]);
   const hueDrag = useHueDrag(choice, onPick, hueToHex);
+  const hue = hexHue(value);
+  const hueLabel = t('settings.streamFade.colorPicker.hue');
   return (
     <div className="flex flex-col gap-2">
-      <Slider
-        className="running-hue-slider"
-        data-settings-search-action="pick-indicator-color-hue"
-        aria-label={t('settings.streamFade.colorPicker.hue')}
-        min={0}
-        max={359}
-        step={1}
-        value={[hexHue(value)]}
-        {...hueDrag}
-      />
+      <TrackbarRow label={hueLabel} value={hue}>
+        <Slider
+          className="running-hue-slider"
+          data-settings-search-action="pick-indicator-color-hue"
+          aria-label={hueLabel}
+          min={0}
+          max={359}
+          step={1}
+          value={[hue]}
+          {...hueDrag}
+        />
+      </TrackbarRow>
       <div className="flex items-center gap-2">
         <span className={cn(SWATCH_DOT, 'h-6 w-6 shrink-0')} style={{ background: value }} />
         <Input

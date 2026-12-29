@@ -1,3 +1,4 @@
+import { providerCatalogLinkOpen } from '../providerShareGuestCore';
 import { createProviderShareInsightsReader } from '../providerShareInsights';
 import {
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
@@ -185,6 +186,20 @@ describe('provider share link admission', () => {
     expect(String(refusals[0][0])).toContain('provider-not-remote');
   });
 
+  it('admits the catalog reader handshake only for the current share member', () => {
+    const client = fakeClient();
+    const open = providerCatalogLinkOpen('fixture');
+    __testing.handleLinkOpen(client, GUEST, 'unknown', open, 0, true);
+    expect(client.closeLink).toHaveBeenCalledWith(GUEST, 'user', 'inbound');
+    expect(client.sendLinkAccept).not.toHaveBeenCalled();
+    state.access = ACCESS;
+    __testing.handleLinkOpen(client, GUEST, 'approved', open, 0, true);
+    expect(client.sendLinkAccept).toHaveBeenCalledTimes(1);
+    expect(client.sendLinkAccept).toHaveBeenCalledWith(GUEST, 'approved', expect.objectContaining({
+      capabilities: expect.arrayContaining([PROVIDER_SHARE_RELAY_CAPABILITY]),
+    }));
+  });
+
   it('refuses guests without access with user close and without capability with revoked close', () => {
     const client = fakeClient();
     __testing.handleLinkOpen(client, GUEST, 'req-1', { capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY] } as never, 0, true);
@@ -311,6 +326,14 @@ describe('provider share invoke', () => {
     expect(__testing.remoteInvokeResultOutboxSize()).toBe(0);
   });
 
+  it.each([
+    ['maker:remote-resources:get', { ref: { collectionId: 'plugins', kind: 'plugin', id: 'jira' } }],
+    ['maker:remote-resources:invoke', { collectionId: 'plugins', actionId: 'management:snapshot' }],
+  ])('refuses plugin details to a share guest: %s', async (channel, request) => {
+    state.access = ACCESS;
+    await expect(runInvoke(GUEST, { channel, args: [request] }))
+      .resolves.toMatchObject({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED' } });
+  });
   it('allows only the remote agent and the filtered provider list', async () => {
     state.access = ACCESS;
     await expect(runInvoke(GUEST, { channel: 'maker:model-catalog:read', args: [{ op: 'locations' }] }))
@@ -425,7 +448,7 @@ describe('provider share invoke', () => {
       providerOrder: ['xd', 'openai', 'anthropic'],
     }, 'anthropic') as { providers: Array<{ id: string }>; modelVisibilityOverrides: Record<string, boolean>; providerOrder: string[] };
     expect(projected.providers.map((provider) => provider.id)).toEqual(['anthropic']);
-    expect(projected.modelVisibilityOverrides).toEqual({ 'claude-code:anthropic:opus': false });
+    expect(projected.modelVisibilityOverrides).toEqual({});
     expect(projected.providerOrder).toEqual(['anthropic']);
     expect(Object.keys(projected).sort()).toEqual(['modelVisibilityOverrides', 'providerOrder', 'providers']);
     expect((__testing.projectProviderListForShare({
@@ -456,6 +479,162 @@ describe('provider share invoke', () => {
     } finally { registry.reset(); }
   });
 
+  it('keeps shared provider catalogs independent of host local model visibility while preserving same-account filtering', async () => {
+    setProviderShareAccess({
+      guestAccess: (src) => (src === GUEST ? ACCESS : null),
+      ensureKnown: async () => undefined,
+      hasShares: () => true,
+      modelAllowed: () => true,
+      hasExplicitModelSelection: () => false,
+    });
+    const { __testing: registry } = await import('../invoke-registry');
+    registry.reset();
+    registry.register('maker:provider:list', async () => ({
+      providers: [{
+        id: 'anthropic',
+        agents: ['claude-code'],
+        remoteInvocationEnabled: true,
+        models: {
+          'claude-code': [
+            { id: 'claude-sonnet-4-6', defaultEnabled: true },
+            { id: 'claude-opus-4-6' },
+            { id: 'claude-legacy', defaultEnabled: false },
+            { id: 'claude-disabled', disabled: true },
+            { id: 'claude-paid', availability: 'requires_payment' },
+          ],
+        },
+        imageModels: [
+          { id: 'img-default' },
+          { id: 'img-legacy', defaultEnabled: false },
+          { id: 'img-disabled', disabled: true },
+        ],
+      }],
+      modelVisibilityOverrides: {
+        'claude-code:anthropic:claude-sonnet-4-6': false,
+        'claude-code:anthropic:claude-legacy': true,
+        'claude-code:anthropic:img-default': false,
+      },
+    }));
+    registry.register('maker:get-capabilities', async () => ({
+      availableModels: [
+        { id: 'claude-sonnet-4-6' },
+        { id: 'claude-opus-4-6' },
+        { id: 'claude-legacy' },
+        { id: 'claude-disabled' },
+      ],
+    }));
+    try {
+      const guestList = await runInvoke(GUEST, { channel: 'maker:provider:list', args: [] }) as {
+        ok: true;
+        result: {
+          providers: Array<{ models: Record<string, Array<{ id: string }>>; imageModels: Array<{ id: string }> }>;
+          modelVisibilityOverrides: Record<string, boolean>;
+        };
+      };
+      expect(guestList.ok).toBe(true);
+      expect(guestList.result.providers[0].models['claude-code'].map((m) => m.id)).toEqual([
+        'claude-sonnet-4-6',
+        'claude-opus-4-6',
+      ]);
+      expect(guestList.result.providers[0].imageModels.map((m) => m.id)).toEqual(['img-default']);
+      expect(guestList.result.modelVisibilityOverrides).toEqual({});
+
+      const guestCaps = await runInvoke(GUEST, { channel: 'maker:get-capabilities', args: ['claude-code'] }) as {
+        ok: true;
+        result: { availableModels: Array<{ id: string }> };
+      };
+      expect(guestCaps.ok).toBe(true);
+      expect(guestCaps.result.availableModels.map((m) => m.id)).toEqual([
+        'claude-sonnet-4-6',
+        'claude-opus-4-6',
+      ]);
+
+      const ownList = await runInvoke('same-account-mac', { channel: 'maker:provider:list', args: [] }) as {
+        ok: true;
+        result: {
+          providers: Array<{ models: Record<string, Array<{ id: string }>>; imageModels: Array<{ id: string }> }>;
+          modelVisibilityOverrides: Record<string, boolean>;
+        };
+      };
+      expect(ownList.ok).toBe(true);
+      expect(ownList.result.providers[0].models['claude-code'].map((m) => m.id)).toEqual([
+        'claude-opus-4-6',
+        'claude-legacy',
+        'claude-disabled',
+      ]);
+      expect(ownList.result.providers[0].imageModels.map((m) => m.id)).toEqual(['img-disabled']);
+      expect(ownList.result.modelVisibilityOverrides).toMatchObject({
+        'claude-code:anthropic:claude-sonnet-4-6': false,
+        'claude-code:anthropic:claude-legacy': true,
+        'claude-code:anthropic:img-default': false,
+      });
+    } finally { registry.reset(); }
+  });
+
+  it('includes defaultEnabled false models and marks them visible when explicitly selected for the share', async () => {
+    const allowedIds = new Set(['claude-legacy', 'claude-disabled', 'claude-paid', 'img-legacy']);
+    setProviderShareAccess({
+      guestAccess: (src) => (src === GUEST ? ACCESS : null),
+      ensureKnown: async () => undefined,
+      hasShares: () => true,
+      modelAllowed: (_src, _provider, model) => allowedIds.has(model),
+      hasExplicitModelSelection: () => true,
+    });
+    const { __testing: registry } = await import('../invoke-registry');
+    registry.reset();
+    registry.register('maker:provider:list', async () => ({
+      providers: [{
+        id: 'anthropic',
+        agents: ['claude-code'],
+        remoteInvocationEnabled: true,
+        models: {
+          'claude-code': [
+            { id: 'claude-sonnet-4-6', defaultEnabled: true },
+            { id: 'claude-legacy', defaultEnabled: false },
+            { id: 'claude-disabled', disabled: true, defaultEnabled: false },
+            { id: 'claude-paid', availability: 'requires_payment', defaultEnabled: false },
+          ],
+        },
+        imageModels: [
+          { id: 'img-legacy', defaultEnabled: false },
+        ],
+      }],
+      modelVisibilityOverrides: {
+        'claude-code:anthropic:claude-legacy': false,
+      },
+    }));
+    registry.register('maker:get-capabilities', async () => ({
+      availableModels: [
+        { id: 'claude-sonnet-4-6' },
+        { id: 'claude-legacy' },
+        { id: 'claude-disabled' },
+      ],
+    }));
+    try {
+      const guestList = await runInvoke(GUEST, { channel: 'maker:provider:list', args: [] }) as {
+        ok: true;
+        result: {
+          providers: Array<{ models: Record<string, Array<{ id: string }>>; imageModels: Array<{ id: string }> }>;
+          modelVisibilityOverrides: Record<string, boolean>;
+        };
+      };
+      expect(guestList.ok).toBe(true);
+      expect(guestList.result.providers[0].models['claude-code'].map((m) => m.id)).toEqual(['claude-legacy']);
+      expect(guestList.result.providers[0].imageModels.map((m) => m.id)).toEqual(['img-legacy']);
+      expect(guestList.result.modelVisibilityOverrides).toEqual({
+        'claude-code:anthropic:claude-legacy': true,
+        'claude-code:anthropic:img-legacy': true,
+      });
+
+      const guestCaps = await runInvoke(GUEST, { channel: 'maker:get-capabilities', args: ['claude-code'] }) as {
+        ok: true;
+        result: { availableModels: Array<{ id: string }> };
+      };
+      expect(guestCaps.ok).toBe(true);
+      expect(guestCaps.result.availableModels.map((m) => m.id)).toEqual(['claude-legacy']);
+    } finally { registry.reset(); }
+  });
+
   it('projects plugin engine reads down to the shared shareSupported engine, strips reportsUsage, and filters models', async () => {
     const engineId = 'acp-plugin:dsh-acp:dsh';
     const { __testing: registry } = await import('../invoke-registry');
@@ -472,7 +651,7 @@ describe('provider share invoke', () => {
         remoteUse: { supported: true, shareSupported: true, enabled: true },
         models: [
           { id: 'deepseek-v4', displayName: 'DeepSeek V4' },
-          { id: 'deepseek-v4-lite', displayName: 'DeepSeek V4 Lite' },
+          { id: 'deepseek-v4-lite', displayName: 'DeepSeek V4 Lite', speeds: ['standard', 'fast'] },
         ],
         permissionModes: [{ id: 'default', displayName: 'Default' }],
         defaultPermissionMode: 'default',
@@ -524,6 +703,7 @@ describe('provider share invoke', () => {
         }],
       });
       expect((res as { result: Array<Record<string, unknown>> }).result[0]).not.toHaveProperty('reportsUsage');
+      expect((res as { result: Array<Record<string, unknown>> }).result[0]).not.toHaveProperty('models.0.speeds');
 
       allowedModel = null;
       const emptyRes = await runInvoke(GUEST, { channel: 'maker:list-plugin-engines', args: [] });

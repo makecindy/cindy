@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { purgeCancelledOllamaPull } from '../ollamaPurge.js';
+import { blobBaseName, purgeCancelledOllamaPull } from '../ollamaPurge.js';
 
 const tempDirs: string[] = [];
 async function makeTempRoot(prefix: string): Promise<string> {
@@ -174,5 +174,48 @@ describe('purgeCancelledOllamaPull', () => {
     expect(result.deleted).toContain('sha256-ours');
     expect(result.deleted).not.toContain('sha256-shared');
     await expect(readFile(path.join(blobs, 'sha256-shared'), 'utf8')).resolves.toBe('layer');
+  });
+});
+
+describe('ollama partial chunks', () => {
+  it('maps chunked partial names to the owning digest', () => {
+    expect(blobBaseName('sha256-aaa-partial')).toBe('sha256-aaa');
+    expect(blobBaseName('sha256-aaa-partial-0')).toBe('sha256-aaa');
+    expect(blobBaseName('sha256-aaa-partial-12.tmp')).toBe('sha256-aaa');
+  });
+
+  it('deletes every chunk with its main partial and leaves unrelated chunks', async () => {
+    const root = await makeTempRoot('ollama-purge-chunks-');
+    const blobs = path.join(root, 'blobs');
+    await mkdir(blobs, { recursive: true });
+    for (const name of ['sha256-aaa-partial', 'sha256-aaa-partial-0', 'sha256-aaa-partial-1', 'sha256-aaa-partial-2', 'sha256-other-partial-0']) {
+      await writeFile(path.join(blobs, name), name);
+    }
+    const result = await purgeCancelledOllamaPull({
+      modelsDir: root,
+      name: 'smollm2:135m',
+      digests: ['sha256:aaa'],
+    });
+    expect(result.deleted.sort()).toEqual([
+      'sha256-aaa-partial', 'sha256-aaa-partial-0', 'sha256-aaa-partial-1', 'sha256-aaa-partial-2',
+    ]);
+    await expect(readFile(path.join(blobs, 'sha256-aaa-partial-0'), 'utf8')).rejects.toThrow();
+    await expect(readFile(path.join(blobs, 'sha256-aaa-partial'), 'utf8')).rejects.toThrow();
+    await expect(readFile(path.join(blobs, 'sha256-other-partial-0'), 'utf8')).resolves.toBe('sha256-other-partial-0');
+  });
+
+  it('keeps the main partial when an associated chunk cannot be deleted', async () => {
+    const root = await makeTempRoot('ollama-purge-chunk-fail-');
+    const blobs = path.join(root, 'blobs');
+    await mkdir(blobs, { recursive: true });
+    await writeFile(path.join(blobs, 'sha256-aaa-partial'), 'main');
+    await mkdir(path.join(blobs, 'sha256-aaa-partial-0'));
+    const result = await purgeCancelledOllamaPull({
+      modelsDir: root,
+      name: 'smollm2:135m',
+      digests: ['sha256:aaa'],
+    });
+    expect(result.deleted).not.toContain('sha256-aaa-partial');
+    await expect(readFile(path.join(blobs, 'sha256-aaa-partial'), 'utf8')).resolves.toBe('main');
   });
 });

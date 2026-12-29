@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import test from 'node:test';
 
 const read = (rel: string) => fs.readFileSync(new URL(`../../${rel}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+const posixPath = (file: string) => file.replaceAll('\\', '/');
 
 function block(source: string, opens: string[], closes: (line: string, previous: string) => boolean, problems: string[], after = ''): string[] {
   const lines = source.split('\n');
@@ -276,4 +277,81 @@ test('the scan reports reordering, split lines, stray uses and single-family log
     const pick = (source: string, own: string) => (file === own ? mutate(source) : source);
     assert.match(scan(pick(REGISTRY, 'registry'), pick(MANIFEST, 'manifest'), pick(INDEX, 'index')), expected);
   }
+});
+
+test('the plugin delivery chain binds from the plugin domain, never through main.ts, and the runtime owns its slot and target review', () => {
+  const host = 'apps/host/src/';
+  const main = read(host + 'main.ts');
+  assert.doesNotMatch(main, /plugin-invocations|PluginInvocation|pluginInvocations|pluginTargetReview|bindPluginInvocations|provideHostPluginTargetReview/);
+  assert.match(main, /\n {4}agentGraph\.autoReview\.setContextResolver\(createHostReviewContextResolver\(\{\n {6}acceptedInput: \(id: string\) => inputQueue\.acceptedInputProvenance\(id\),\n {6}orcaWorkerApproval,\n/);
+  assert.equal(main.match(/^const taskWriteAdmission = \{$/gm)?.length, 1);
+  const services = main.slice(main.indexOf('const hostWiringServices'));
+  assert.match(services, /\btaskWriteAdmission,\n/);
+  assert.match(services, /\n {2}get account\(\) \{ return account; \},\n/);
+  assert.match(services, /\n {2}get plugins\(\) \{ return plugins; \},\n/);
+  assert.match(main, /\nconst pluginMarketRealm = \(\) => account\.realm === 'cn' \|\| account\.realm === 'global' \? account\.realm : resolveHostRegion\(\);\nconst pluginMarketBaseUrl = \(\) => \{\n {2}try \{\n {4}const realm = pluginMarketRealm\(\);\n {4}return readAuthEndpoints\(realm\)\.pluginApiBaseUrl \?\? '';\n {2}\} catch \{ return ''; \}\n\};\n/);
+
+  const wiring = read(host + 'assembly/wave4-wiring.ts');
+  assert.match(wiring, /\n {4}bindPluginTaskCreation\(services, input\);\n {4}bindPluginInvocations\(services, \{ plugins: input\.plugins, market: input\.market \}\);\n/);
+  assert.deepEqual(['assembly\\wave4-wiring.ts', 'plugins/runtime.ts'].map(posixPath), ['assembly/wave4-wiring.ts', 'plugins/runtime.ts']);
+  const sources = fs.readdirSync(new URL(`../../${host}`, import.meta.url), { recursive: true }).map(file => posixPath(String(file)))
+    .filter(file => /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support'));
+  const importers = (module: string) => sources.filter(file => read(host + file).includes(module)).sort();
+  assert.deepEqual(importers('assembly/plugin-invocations.js'), []);
+  assert.deepEqual(importers("from './plugin-invocations.js'"), ['assembly/wave4-wiring.ts']);
+  assert.deepEqual(sources.filter(file => /\bprovideHostPluginTargetReview\(/.test(read(host + file))).sort(),
+    ['agent/review-context.ts', 'plugins/runtime.ts']);
+  assert.deepEqual(sources.filter(file => /\bcreateHostPluginInvocationSlot\(/.test(read(host + file))).sort(),
+    ['plugins/pluginInvocationLedgerCore.ts', 'plugins/runtime.ts']);
+
+  const assembly = read(host + 'assembly/plugin-invocations.ts');
+  assert.doesNotMatch(assembly, /hostIpcEntries\.js|registerHost\w*\(|setInterval\(|setTimeout\(/);
+  assert.match(assembly, /\n {4}return readAuthEndpoints\(account\.realm === 'cn' \|\| account\.realm === 'global' \? account\.realm : resolveHostRegion\(\)\)\n {6}\.pluginApiBaseUrl \?\? '';\n {2}\} catch \{\n {4}return '';\n {2}\}\n/);
+  assert.match(assembly, /plugins: \(\) => input\.plugins\(\), writeAdmission: services\.taskWriteAdmission,\n {4}pluginBaseUrl: \(\) => hostPluginMarketBaseUrl\(services\.account\),/);
+
+  const runtime = read(host + 'plugins/runtime.ts');
+  assert.doesNotMatch(runtime, /options\.pluginInvocations|pluginInvocations\?:/);
+  assert.equal(runtime.match(/createHostPluginInvocationSlot\(\)/g)?.length, 1);
+  assert.match(runtime, /\n {4}invocations,\n {4}confirmCompanionAllow:/);
+  assert.match(runtime, /\n {6}invocations\.runtimeState\(id, state\);\n/);
+  assert.match(runtime, /\n {4}prepareUsage: invocations\.prepareTool,\n/);
+  assert.match(runtime, /closed = true;\n {4}options\.cindyVideos\?\.settlement\.stop\(\);\n {4}releaseTargetReview\?\.\(\);\n(?: {4}const (?:errors|finish)\b.+\n){2} {4}const invocationsClosed = finish\(\(\) => invocations\.close\(\)\);\n/);
+  assert.match(runtime, /await finish\(\(\) => retiring\);\n {4}await invocationsClosed;\n/);
+  assert.match(runtime, /\n {2}const targetReview = \{ attach: \(\) => pipeQueries\.targetReview\.attach\(\) \};\n {2}releaseTargetReview = provideHostPluginTargetReview\(targetReview\);\n {2}options\.cindyVideos\?\.settlement\.start\(\);\n {2}return \{\n/);
+  assert.match(runtime, /\n {4}targetReview,\n {4}bindInvocations: \(carrier: HostPluginInvocationRuntimeCarrier\) => current\(\) && invocations\.bind\(carrier\),\n/);
+  assert.match(read(host + 'plugins/pluginPipeQueryAssembly.ts'),
+    /invocationsCarried: \(\) => deps\.invocations !== undefined && deps\.invocations\.carried\?\.\(\) !== false,/);
+});
+
+test('Host plugin usage reporting rides the plugin domain invocation assembly on the signed-in account without main.ts, a desktop hold or session boundary cuts it first, consent file rewrites reset it, and only plugin43 writes feed it', () => {
+  const host = 'apps/host/src/';
+  const main = read(host + 'main.ts');
+  assert.doesNotMatch(main, /usageReporting|UsageReporting|reportRecordedUsage|createHostAnalyticsConsent/);
+  const startup = main.slice(main.indexOf('...wave4Wiring.startupSources({'));
+  assert.match(startup.slice(0, startup.indexOf('\n    }),\n')), /\n {6}market: pluginMarketApi, /);
+  const services = main.slice(main.indexOf('const hostWiringServices'));
+  assert.match(services, /\n {2}get accountUser\(\) \{ return accountUser; \},\n/);
+  assert.match(services, /\n {2}get currentSessionToken\(\) \{ return currentSessionToken; \},\n/);
+  const runtime = read(host + 'plugins/runtime.ts');
+  assert.match(runtime, /\n {4}desktopPause = pause;\n {4}options\.cindyVideos\?\.settlement\.stop\(\);\n {4}invocations\.invalidateReporting\(\);\n {4}taskOrigins\.reset\(false\);\n/);
+  assert.match(runtime, /\n {4}reportRecordedUsage\(usage: HostPluginRecordedUsage\) \{\n {6}if \(current\(\) && !pausedReason\(\)\) invocations\.reportRecorded\(usage\);\n {4}\},\n/);
+  const callers = fs.readdirSync(new URL(`../../${host}`, import.meta.url), { recursive: true }).map(file => posixPath(String(file)))
+    .filter(file => /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support')
+      && /\.reportRecordedUsage\?\.\(/.test(read(host + file)))
+    .sort();
+  assert.deepEqual(callers, ['agent/wave4/plugin43/taskRoute.ts', 'agent/wave4/plugin43/usage.ts']);
+  assert.match(read(host + 'agent/wave4/plugin43/usage.ts'),
+    /\n {6}\}\)\.immediate\(\)\);\n {6}if \(recorded\) runtime\.reportRecordedUsage\?\.\(\{ pluginId: instanceId, identity: usage, subjectId: recorded, kind, source: event\.source \}\);\n {6}verify\(\);\n/);
+  assert.match(read(host + 'agent/wave4/plugin43/taskRoute.ts'),
+    /\n {6}\}\)\.immediate\(\)\);\n {6}runtime\.reportRecordedUsage\?\.\(\{ pluginId: instanceId, identity: usage, subjectId, kind: 'control-point', source: 'user' \}\);\n {6}current\(\);\n/);
+  const assembly = read(host + 'assembly/plugin-invocations.ts');
+  assert.match(assembly, /\n {6}return createHostPluginUsageReporting\(plugins\.ownerId, \{\n {8}api: source\.api,\n {8}account: source\.account,\n {8}serverRoot: deps\.pluginBaseUrl,\n {8}consent: createHostAnalyticsConsent\(plugins\.profileDir,\n {10}\(\) => isAnalyticsReportingBuild\(hostRuntimeLayout\(\)\.packaged, process\.env\)\),\n {6}\}\);\n/);
+  assert.equal(assembly.match(/createHostPluginUsageReporting\(/g)?.length, 1);
+  assert.match(assembly, /\n {4}\.\.\.\(input\.market \? \{ usageReporting: \{ api: input\.market, account: \(\) => \(\{\n {6}authenticated: services\.account\.authenticated, userId: services\.accountUser\?\.id \?\? null, realm: services\.account\.realm,\n {6}organizationId: services\.accountUser\?\.orgId \?\? null, token: services\.currentSessionToken,\n {4}\}\) \} \} : \{\}\),\n/);
+  assert.match(assembly, /\n {6}\}\);\n {4}\},\n {4}sessionInvalidated: onAppSessionInvalidated,\n {4}deviceName: hostname\(\),\n/);
+  assert.equal(assembly.match(/sessionInvalidated: /g)?.length, 1);
+  const reporting = read(host + 'plugins/pluginUsageReportingCore.ts');
+  assert.match(reporting, /\n {2}const file = join\(profileDir, 'analytics-settings\.json'\);\n {2}const store = createAnalyticsPreferenceStore\(\(\) => file, silent\);\n/);
+  assert.match(reporting, /\n {6}return scope === null \|\| consent === null \? null : JSON\.stringify\(\[scope, consent\]\);\n/);
+  assert.doesNotMatch(reporting, /setInterval\(|setTimeout\(|readFileSync|keytar|safeStorage/);
 });

@@ -62,7 +62,9 @@ export function AppShellCoverProvider({ children }: { children: ReactNode }) {
         ? 'login'
         : localDbGateStatus === 'fatal'
           ? 'database-error'
-          : localDbGateStatus === 'ready' ? 'app' : 'splash';
+          : localDbGateStatus === 'decision'
+            ? 'database-decision'
+            : localDbGateStatus === 'ready' ? 'app' : 'splash';
 
   useEffect(() => {
     log.info('startup target changed', { target: startupTarget, generation: dataOwnerGeneration });

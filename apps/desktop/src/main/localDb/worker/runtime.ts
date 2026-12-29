@@ -4,6 +4,7 @@ import type Database from 'better-sqlite3';
 import { isSqliteCorruption } from '../client/sqliteCorruption.js';
 import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors.js';
 import { installHistorySessionWriteCounters } from '../historySessionWrites.js';
+import { installScheduleIndexWriteCounters } from '../scheduleIndexWrites.js';
 import type {
   LogEvent,
   VecStatusEvent,
@@ -27,6 +28,7 @@ export const WORKER_OPTIMIZE_INITIAL_DELAY_MS = 5_000;
 export const WORKER_OPTIMIZE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export const WORKER_WAL_AUTOCHECKPOINT_PAGES = 4000;
 export const WORKER_WAL_CHECKPOINT_IDLE_DELAY_MS = 5_000;
+export const WORKER_SQLITE_ANALYSIS_LIMIT = 1000;
 
 export interface DbWorkerRuntimeOptions {
   userId?: string;
@@ -219,6 +221,7 @@ export function createWorkerDatabase(
     assertCjkSegRegistered(db);
     ensureCjkFtsTempTriggersInstalled(db);
     installHistorySessionWriteCounters(db);
+    installScheduleIndexWriteCounters(db);
 
     if (dbPath !== ':memory:') {
       const vec = loadSqliteVecAtPath(db, opts.sqliteVecExtPath);
@@ -258,6 +261,7 @@ export function applyPragmas(db: Database.Database): void {
   db.pragma('mmap_size = 268435456');
   db.pragma('cache_size = -65536');
   db.pragma('busy_timeout = 5000');
+  db.pragma(`analysis_limit = ${WORKER_SQLITE_ANALYSIS_LIMIT}`);
 }
 
 export function loadSqliteVecAtPath(

@@ -44,6 +44,7 @@ import { useSessionNavigationMode } from '@/features/cc-agent/embeddedSessionNav
 import { revalidateWorkersProjection, useWorkerProjection } from '@/features/cc-agent/hooks/workerProjectionStore';
 import { switchOrcaWorkerFocus } from '@/features/cc-agent/lib/workerSelectionActions';
 import type { RenderItem } from './messageWorkGroups';
+import { settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
 
 export interface BotStartedTask {
   sessionId: string;
@@ -257,13 +258,13 @@ export function useOpenLinkedTask(
     if (canPeekInAttachedPanel && hostSessionId && hostPartner) {
       const targetDeviceId =
         deviceId && deviceId !== 'local' && deviceId !== selfDeviceId ? deviceId : null;
-      void openBotGlanceTab({
+      void settleUserSidebarOpen(openBotGlanceTab({
         sessionId: hostSessionId,
         bot: hostPartner,
         selectedTaskId: target.sessionId,
         selectedTaskDeviceId: targetDeviceId,
         userInitiated: true,
-      });
+      }));
       return;
     }
     void openTarget(false).catch(() => toast.error(t('chat.markdownRenderer.openLinkFailed')));
@@ -435,6 +436,7 @@ function OrcaDispatchLine({ tasks, hostSessionId, messageClientId }: {
               const owner = getDataOwnerGeneration();
               const isCurrent = () => clickVersion.current === version && isDataOwnerGenerationCurrent(owner);
               void switchOrcaWorkerFocus(hostSessionId, worker.workerId, {
+                isCurrent,
                 isDone: worker.status === 'done',
                 refresh: async () => {
                   const result = await revalidateWorkersProjection(hostSessionId);
@@ -442,8 +444,8 @@ function OrcaDispatchLine({ tasks, hostSessionId, messageClientId }: {
                     throw new Error(t('chat.markdownRenderer.openLinkFailed'));
                   }
                 },
-              }).then(() => {
-                if (isCurrent()) {
+              }).then((result) => {
+                if (result === 'applied' && isCurrent()) {
                   navigate(standardSessionRoute(hostSessionId, deviceId), {
                     state: { orcaWorkersReveal: { leadSessionId: hostSessionId, focusWorkerSessionId: null } },
                   });

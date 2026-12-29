@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "local-db:bots:memory:delete",
+  "row": "| `local-db:bots:memory:delete` | invoke | contract | — | 0 | `localDb/ipc/bots.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

@@ -1,3 +1,4 @@
+import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { agentKindForSession, leadingSlashInvocation, slashCommandDisplayLabel } from './composerPalette';
 import { lookupMobileSkillInvocation } from './newSession';
@@ -96,8 +97,9 @@ export function confirmedQueueClientIds(projection: InputProjection, deviceId: s
     ? new Set(receipt.clientIds) : undefined;
 }
 
-export function normalizeInputProjection(value: unknown, fallbackSessionId = ''): InputProjection {
+export function normalizeInputProjection(value: unknown, fallbackSessionId = '', deviceId?: string): InputProjection {
   const record = readRecord(value);
+  const boundary = record?.clearBoundaryMs;
   const pendingQueue = readQueuedMessages(record?.pendingQueue);
   const withdrawnQueueClientIds = readStringArray(record?.withdrawnQueueClientIds);
   const unsentInputs = Array.isArray(record?.unsentInputs) ? record.unsentInputs.flatMap(value => {
@@ -114,18 +116,26 @@ export function normalizeInputProjection(value: unknown, fallbackSessionId = '')
       : 'legacy';
   return {
     sessionId: readString(record?.sessionId) ?? fallbackSessionId,
+    ...(deviceId && (boundary === null || (typeof boundary === 'number' && Number.isFinite(boundary) && boundary >= 0))
+      ? { clearBoundary: { deviceId, value: boundary === null ? null : Math.floor(boundary) } } : {}),
     pendingQueue,
     ...(withdrawnQueueClientIds.length ? { withdrawnQueueClientIds } : {}),
+    ...(Array.isArray(record?.restoredQuestionClientIds)
+      ? { restoredQuestionClientIds: readStringArray(record.restoredQuestionClientIds).slice(0, 50) } : {}),
+    ...(readString(record?.restoredQuestionBatch) ? { restoredQuestionBatch: readString(record?.restoredQuestionBatch) ?? undefined } : {}),
     ...(unsentInputs?.length ? { unsentInputs } : {}),
     steerUnsupported: record?.steerUnsupported === true,
     steeringQueueClientIds: readStringArray(record?.steeringQueueClientIds),
     queuePaused: record?.queuePaused === true,
+    ...(record?.queueHoldPerMessage === true ? { queueHoldPerMessage: true } : {}),
     queueExpanded: record?.queueExpanded === true,
     queueInteractionLocks: readStringArray(record?.queueInteractionLocks),
     queueEditLocks: readStringArray(record?.queueEditLocks),
     queueAbortPending: record?.queueAbortPending === true,
     error: readString(record?.error),
     errorReason: readString(record?.errorReason),
+    ...(record?.errorReason === ACP_ACTION_REQUIRED_REASON
+      ? { actionRequired: readAcpActionRequiredDetails(record.actionRequired) } : {}),
     ...(readString(record?.errorInstanceId) ? { errorInstanceId: readString(record?.errorInstanceId) } : {}),
     ...(readString(record?.errorPersistId) ? { errorPersistId: readString(record?.errorPersistId) } : {}),
     ...(record?.reconnectHandoff === 'disabled' || record?.reconnectHandoff === 'exhausted'
@@ -340,6 +350,32 @@ export function queuedMessageHasEncodedQuotes(
   } catch {
     return false;
   }
+}
+
+function queuedFileIds(item: QueuedRemoteMessage | undefined): string[] {
+  return Array.isArray(item?.files)
+    ? item.files.flatMap((file) => typeof file?.id === 'string' ? [file.id] : [])
+    : [];
+}
+
+export function queueEditMessageFileIds(
+  editing: { messageFileIds: ReadonlySet<string> },
+  projection: Pick<InputProjection, 'pendingQueue'>,
+): Set<string> {
+  return new Set([...editing.messageFileIds, ...projection.pendingQueue.flatMap(queuedFileIds)]);
+}
+
+export function queueEditConfirmedRemovals<T extends { id: string }>(
+  editing: { clientId: string; removedMessageFiles: readonly T[] },
+  saved: Pick<InputProjection, 'pendingQueue'>,
+  latest: Pick<InputProjection, 'pendingQueue'>,
+  savedFiles: readonly { id: string }[],
+): T[] {
+  const row = saved.pendingQueue.find((item) => item.clientId === editing.clientId);
+  const rowFileIds = new Set(queuedFileIds(row));
+  if (!row || rowFileIds.size !== savedFiles.length || savedFiles.some((file) => !rowFileIds.has(file.id))) return [];
+  const referencedIds = new Set([...saved.pendingQueue, ...latest.pendingQueue].flatMap(queuedFileIds));
+  return editing.removedMessageFiles.filter((file) => !referencedIds.has(file.id));
 }
 
 export interface QueueEditTextState {

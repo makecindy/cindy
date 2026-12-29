@@ -1,8 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { DEFAULT_ORCA_COLLABORATION_SETTINGS, type OrcaCollaborationSettings } from '@cindy/maker-shared/orca-team';
+import { DEFAULT_ORCA_COLLABORATION_SETTINGS, parseRemoteWorkerDefault, type OrcaCollaborationSettings } from '@cindy/maker-shared/orca-team';
+import { defaultBotRotation, isBotRotationSettings, type BotRotationSettings } from '../../shared/botRotationSettings.js';
 
-export type CollaborationSettings = OrcaCollaborationSettings;
+export type CollaborationSettings = OrcaCollaborationSettings & { botRotation?: BotRotationSettings };
 export const collaborationSettingsDefaults = DEFAULT_ORCA_COLLABORATION_SETTINGS;
 
 export function normalizeCollaborationSettings(raw: unknown): CollaborationSettings {
@@ -11,7 +12,10 @@ export function normalizeCollaborationSettings(raw: unknown): CollaborationSetti
   const soft = typeof r.workerSoftLimit === 'number' ? r.workerSoftLimit : collaborationSettingsDefaults.workerSoftLimit;
   const hard = typeof r.workerHardLimit === 'number' ? r.workerHardLimit : collaborationSettingsDefaults.workerHardLimit;
   const clampedSoft = clamp(soft, 1, 20);
+  const remoteWorkerModel = parseRemoteWorkerDefault(r.remoteWorkerModel);
   return {
+    ...(isBotRotationSettings(r.botRotation) ? { botRotation: r.botRotation } : {}),
+    ...(remoteWorkerModel ? { remoteWorkerModel } : {}),
     workerSoftLimit: clampedSoft,
     workerHardLimit: clamp(hard, clampedSoft, 20),
     workerIdleReleaseMinutes:
@@ -41,4 +45,16 @@ export async function readHostCollaborationSettings(profileDir: string) {
     customizedKeys,
     defaults: { ...collaborationSettingsDefaults },
   };
+}
+
+const intervalListeners = new Set<(minutes: number) => void>();
+
+export function onBotRotationIntervalChanged(listener: (minutes: number) => void) {
+  intervalListeners.add(listener);
+  return () => { intervalListeners.delete(listener); };
+}
+
+export function notifyBotRotationIntervalChanged(settings: CollaborationSettings) {
+  const minutes = settings.botRotation?.intervalMinutes ?? defaultBotRotation.intervalMinutes;
+  for (const listener of intervalListeners) listener(minutes);
 }

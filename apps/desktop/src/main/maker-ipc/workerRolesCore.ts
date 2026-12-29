@@ -72,7 +72,7 @@ export function changeWorkerRoles(current: OrcaWorkerRoles, mutation: OrcaWorker
   const previous = current.roles.find(item => item.role === entry.role);
   const route = entry.model || entry.modelGroup || entry.pluginEngine ? entry : previous;
   roles.unshift({ ...entry, permission: entry.permission ?? previous?.permission,
-    model: route?.model, pluginEngine: route?.pluginEngine, modelGroup: route?.modelGroup });
+    model: route?.model, pluginEngine: route?.pluginEngine, modelGroup: route?.modelGroup, routeTaskEffort: route?.routeTaskEffort });
   const builtin: readonly string[] = ORCA_PREDEFINED_WORKER_ROLES;
   let custom = 0;
   const retained = roles.filter(item => builtin.includes(item.role) || ++custom <= 12);
@@ -83,6 +83,7 @@ export function changeWorkerRoles(current: OrcaWorkerRoles, mutation: OrcaWorker
       selected.model = choice.route ?? undefined;
       selected.pluginEngine = choice.pluginEngine ?? undefined;
       selected.modelGroup = choice.modelGroup ?? undefined;
+      selected.routeTaskEffort = choice.routeTaskEffort;
     }
     if (!choice.pluginEngine && !choice.modelGroup) {
       selected.agent = choice.agent;

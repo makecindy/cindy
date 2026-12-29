@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "plugin-market:my-review",
+  "row": "| `plugin-market:my-review` | invoke | contract | — | 0 | `plugin-market/registerIpc.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

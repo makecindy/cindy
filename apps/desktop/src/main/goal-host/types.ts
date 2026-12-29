@@ -1,4 +1,5 @@
 import type { SleepWorkGate } from '../sleepAware.js';
+import type { ExecutionActor } from '@cindy/maker-shared/execution-policy';
 import type {
   AgentEvent,
   EngineKind,
@@ -94,6 +95,7 @@ export interface SessionLike {
     message: UserMessage | string,
     opts?: {
       origin?: SendOrigin;
+      executionActor?: ExecutionActor;
       planMode?: boolean;
       onAccepted?: () => void | Promise<void>;
       onTurnReserved?: (generation: number) => void;
@@ -112,6 +114,7 @@ export interface GoalStorageLike {
   get(sessionId: string): Promise<GoalState | null>;
   upsert(state: GoalState): Promise<void>;
   update(sessionId: string, patch: Partial<GoalState>): Promise<GoalState | null>;
+  updateIf?(expected: GoalState, patch: Partial<GoalState>): Promise<GoalState | null>;
   clear(sessionId: string): Promise<void>;
   listActive(): Promise<GoalState[]>;
   listUsageLimited(): Promise<GoalState[]>;

@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { remoteAgentErrorInfo } from '../remoteError.js';
 
 import { parseProviderSharePeer, REMOTE_AGENT_GROUP_SWITCH_STATE_KEY, type RemoteAgentErrorInfo } from '@cindy/device-link';
 import { isTerminalAgentErrorEvent, type AgentEvent } from '@cindy/maker-core';
@@ -40,18 +41,25 @@ export const RELAY_UNAVAILABLE_ERROR: RemoteAgentErrorInfo = {
   message: '[REMOTE_AGENT_UNAVAILABLE] The computer running this task is not available right now.',
 };
 
+export const RELAY_RESERVE_ERROR: RemoteAgentErrorInfo = {
+  code: 'REMOTE_AGENT_UNAVAILABLE',
+  message: '[REMOTE_AGENT_UNAVAILABLE] Request blocked: the shared provider has reached its owner quota reserve.',
+};
+
+export function redactGuestReserveError(info: RemoteAgentErrorInfo): RemoteAgentErrorInfo {
+  const code = /^\[([A-Z][A-Z0-9_]+)\]/.exec(info.message)?.[1] ?? info.code;
+  return code === 'MODEL_SELECTION_UNAVAILABLE' ? { ...RELAY_RESERVE_ERROR } : info;
+}
+
 export function relayErrorForGuest(info: RemoteAgentErrorInfo | undefined): RemoteAgentErrorInfo | undefined {
   if (!info) return undefined;
   const code = /^\[([A-Z][A-Z0-9_]+)\]/.exec(info.message)?.[1] ?? info.code;
+  if (code === 'MODEL_SELECTION_UNAVAILABLE') return { ...RELAY_RESERVE_ERROR };
   return LOCATION_CODES.test(code) ? { ...RELAY_UNAVAILABLE_ERROR } : info;
 }
 
 export function relayErrorInfoFrom(error: unknown): RemoteAgentErrorInfo {
-  const err = error instanceof Error ? error : new Error(String(error));
-  const rawCode = (err as unknown as { code?: unknown }).code;
-  const code = /^\[([A-Z][A-Z0-9_]+)\]/.exec(err.message)?.[1]
-    ?? (typeof rawCode === 'string' && rawCode ? rawCode : 'AGENT_ERROR');
-  const info: RemoteAgentErrorInfo = { code: code.slice(0, 128), message: err.message.slice(0, 2048), name: err.name };
+  const info = remoteAgentErrorInfo(error);
   return relayErrorForGuest(info) ?? info;
 }
 

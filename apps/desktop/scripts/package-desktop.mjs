@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 
-import { execFileSync, execSync } from 'node:child_process';
+import { execFileSync, execSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { desktopDaemonTarget } from '../../remote-daemon/scripts/desktop-target.mjs';
 import { ensureBinary } from '../../../scripts/ensure-agent-binaries.mjs';
 import { openPinPullRequest, updateVendors, verifyPinnedVendors } from '../../../scripts/vendor-update.mjs';
 import { installPinnedPlatform as installPinnedRipgrep } from '../../../tools/ripgrep/update.mjs';
@@ -46,9 +47,11 @@ import {
   assertPageManualCommitted,
   buildWindowsAuthenticodeAuditCommand,
   createWindowsHotfixZip,
+  MANAGED_HOST_UNVERIFIED,
 } from './ci/package-lib.mjs';
 import { PLUGIN_PAGE_MANUAL_SKILL_PATH } from '../src/shared/pluginPageManual.mjs';
 import { applyMacSigningConfigToEnv, applyReleaseCdnBaseUrlToEnv } from './ci/release-regions.mjs';
+import { startupSupport } from './ci/startup-host.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -133,6 +136,7 @@ function cleanOutDir() {
 }
 
 function runForgeMake({
+  managedHost,
   platform,
   arch,
   region,
@@ -151,12 +155,13 @@ function runForgeMake({
   let release = process.env.CINDY_REMOTE_DAEMON_RELEASE_DIR?.trim();
   if (!release) {
     const daemonVersion = versionless ? '0.0.1' : version;
-    if (arch !== process.arch) throw new Error('Cross builds require a matching CINDY_REMOTE_DAEMON_RELEASE_DIR');
+    const bundleId = region === 'cn' ? 'com.xd.cindycn.remote-daemon' : 'com.xd.cindy.remote-daemon';
+    const target = desktopDaemonTarget(daemonRoot, platform, arch, bundleId);
     execFileSync(process.execPath, ['scripts/package-release.mjs', '--version', daemonVersion,
-      '--bundle-id', region === 'cn' ? 'com.xd.cindycn.remote-daemon' : 'com.xd.cindy.remote-daemon'], {
+      '--bundle-id', bundleId, ...target.args], {
       cwd: daemonRoot, stdio: 'inherit',
     });
-    release = path.join(daemonRoot, 'dist', 'release', daemonVersion);
+    release = path.join(target.releaseBase, daemonVersion);
   }
   const forgeEnv = {
     ...process.env,
@@ -172,8 +177,9 @@ function runForgeMake({
     CINDY_FORGE_CI_ARTIFACT: ciArtifact ? '1' : '',
   };
   for (const key of Object.keys(forgeEnv)) {
-    if (key.toLowerCase() === 'nodefaultcurrentdirectoryinexepath') delete forgeEnv[key];
+    if (['nodefaultcurrentdirectoryinexepath', 'cindy_forge_handover'].includes(key.toLowerCase())) delete forgeEnv[key];
   }
+  if (managedHost) forgeEnv.CINDY_FORGE_HANDOVER = managedHost;
   if (noSign) delete forgeEnv.CINDY_WIN_SIGN_CMD;
   execFileSync(process.execPath, [
     path.join(__dirname, 'forge-cli.mjs'), 'make', '--platform', platform, '--arch', arch,
@@ -357,6 +363,28 @@ async function finishDarwinBuildStage({ artifactDir, baseName, appName, arch, we
   };
 }
 
+function assertStartupPossible(platform, archs) {
+  for (const arch of archs) {
+    const support = startupSupport({ platform, arch });
+    if (support.ok) continue;
+    console.error(`ERROR: 打包前检查没通过:${platform}-${arch} 打好后无法在本机做启动检查。`);
+    console.error(`       ${support.reason}`);
+    if (platform === 'darwin') {
+      console.error('       也可以加 --stage build 分步打包,签名后在能启动它的 Mac 上执行 release:verify-startup。');
+    }
+    process.exit(1);
+  }
+}
+
+function verifyStartup(buildInfoPath) {
+  const result = spawnSync(process.execPath, ['--import', 'tsx', 'scripts/verify-startup.mts', '--build-info', buildInfoPath], {
+    cwd: DESKTOP_ROOT,
+    stdio: 'inherit',
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error('最终包没有通过启动检查,已删除本次产物。');
+}
+
 async function finishLinux({ artifactDir, baseName, arch }) {
   const makeBaseDir = path.join(DESKTOP_ROOT, 'out', 'make');
   const debPath = findInstallerArtifact(makeBaseDir, 'deb');
@@ -384,6 +412,8 @@ async function main() {
     loadDotenv(undefined, { refreshReleaseConfig: false });
   }
   const buildStage = args.stage === 'build';
+  const mustStart = versionSpec !== null && !ciArtifact && !buildStage;
+  const startsHere = mustStart && !args.managedHost;
   process.env.CINDY_AUTH_REGION = region;
   if (platform === 'darwin' && !noSign && !buildStage) applyMacSigningConfigToEnv(region);
 
@@ -391,6 +421,8 @@ async function main() {
     console.error(`ERROR: 不支持交叉打包(当前 ${process.platform},目标 ${platform});请在目标平台机器上执行。`);
     process.exit(1);
   }
+
+  if (startsHere) assertStartupPossible(platform, archs);
 
   const { version, versionless } = await resolvePackageVersion(versionSpec, () =>
     fetchCdnBaselineVersion(platform === 'darwin' ? 'darwin-arm64' : `${platform}-${archs[0]}`, region),
@@ -487,6 +519,9 @@ async function main() {
 
     cleanOutDir();
     runForgeMake({
+      managedHost: args.managedHost && JSON.stringify({
+        root: args.managedHost, publicKey: args.managedHostKey, commit: meta.commitSha,
+      }),
       platform,
       arch,
       region,
@@ -495,7 +530,7 @@ async function main() {
       ciArtifact,
       noSign,
       webAuthnAppleTeamId,
-      deferMacSigning: skipSmoke && Boolean(macSigningIdentity),
+      deferMacSigning: Boolean(macSigningIdentity) || buildStage || arch === 'x64',
     });
 
     verifyPackagedSourceMetadata({
@@ -516,6 +551,11 @@ async function main() {
 
     if (skipSmoke) {
       console.log('==> Skipping packaged smoke test (--skip-smoke)');
+    } else if (!versionless) {
+      if (args.managedHost) console.warn(`WARN: ${MANAGED_HOST_UNVERIFIED}`);
+      else console.log(buildStage
+        ? '==> 启动检查在签名后进行:release:sign 完成后执行 release:verify-startup'
+        : '==> 启动检查将在签名和生成安装包之后,用最终包进行');
     } else if (platform === 'darwin' && arch === 'arm64' && !isPhysicalArm64Mac()) {
       verifyMacBinaryArch(appName, arch);
       console.log('==> Skipping smoke: arm64 artifact not runnable on Intel host (binary arch verified)');
@@ -552,10 +592,12 @@ async function main() {
         signing,
         mcpAppsManual,
         vendors,
+        awaitingStartup: mustStart,
       });
       if (ciArtifact) buildInfo.purpose = 'ci-functional';
       const buildInfoPath = path.join(artifactDir, 'build-info.json');
       fs.writeFileSync(buildInfoPath, JSON.stringify(buildInfo, null, 2) + '\n');
+      if (startsHere) verifyStartup(buildInfoPath);
       return { files, buildInfoPath };
     });
 
@@ -571,6 +613,7 @@ async function main() {
     }
     console.log(`Build info: ${r.buildInfoPath}`);
   }
+  if (args.managedHost) console.warn(`WARN: ${MANAGED_HOST_UNVERIFIED}`);
   if (versionless) {
     console.log('注意: 版本无关包(0.0.0)不参与热更新,仅供本地/社区使用,不能作为发布产物。');
   }

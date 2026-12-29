@@ -38,7 +38,7 @@ export function projectSubscriptionUsageError(error?: unknown): { code: string; 
 export function registerSubscriptionUsageTools(registry: XdtHelperToolRegistry, callbacks: SubscriptionUsageCallbacks,
   current: () => LiziMcpSessionContext): void {
   registry.register({ name: 'get_subscription_usage', category: 'usage',
-    description: '只读查询本机或同账号已授权电脑上当前 Cindy 账号已连接的 Claude/Codex 订阅用量。返回每个账号的本地标识、供应商、套餐、额度窗口、更新时间和数据状态；省略 providerId 读取全部订阅账号，省略 device 或传 local 查询本机，传其他电脑的 deviceId（来自 list_machines / list_history_devices）查询那台电脑的已脱敏订阅投影。与界面共用缓存，不强制刷新。没有数据不是零用量；不含邮箱、凭证、目录、内部身份指纹或他人分享供应商的账号。插件需声明 agent.hostTools:["usage"]。',
+    description: '只读查询本机或同账号已授权电脑上当前 Cindy 账号已连接的 Claude/Codex 订阅用量。返回每个账号的本地标识、供应商、套餐、额度窗口、更新时间和数据状态；省略 providerId 读取全部订阅账号，省略 device 或传 local 查询本机，传其他电脑的 deviceId（来自 host_devices / list_machines / list_history_devices）查询那台电脑的已脱敏订阅投影。与界面共用缓存，不强制刷新。没有数据不是零用量；不含邮箱、凭证、目录、内部身份指纹或他人分享供应商的账号。插件需声明 agent.hostTools:["usage"]。',
     inputShape: subscriptionUsageInputSchema.shape,
     handler: async ({ providerId, device }) => {
       const context = current();

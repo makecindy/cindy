@@ -19,13 +19,51 @@ export default {
       export const hasLoadedBotProfiles = () => true;
       export const useBotProfilesLoadState = () => 'ready';` },
     'src/renderer/state/agentIslandActivity': { partial: `const active = new Map(['task-A', 'task-B'].map(sessionId => [sessionId, {sessionId, phase: 'needs-interaction'}]));
-      export const useAgentIslandActivityMap = () => active;` },
+      export const useAgentIslandActivityMap = () => active;
+      const picked = new Map();
+      export const useAgentIslandActivitiesFor = (ids) => {
+        const key = ids.join('|');
+        if (!picked.has(key)) picked.set(key, new Map(ids.filter((id) => active.has(id)).map((id) => [id, active.get(id)])));
+        return picked.get(key);
+      };` },
   },
   cases: {
     default: { about: '#17597: right-click inside the sidebar and choose a menu item over the workspace in both teammate views' },
+    'collapse-hides-tasks': { about: 'Collapsing the teammates section hides partner tasks across list, collapsed-avatars and icons modes' },
   },
   async check(page, ui) {
     const section = page.locator('[data-sidebar-section="teammates"]');
+    if (ui.case === 'collapse-hides-tasks') {
+      const header = section.getByRole('button', { name: await ui.t('bots.title'), exact: true });
+      const openViewMenu = async () => {
+        await header.hover();
+        await section.getByRole('button', { name: await ui.t('ccAgent.sidebar.viewStyle'), exact: true }).click();
+      };
+      await section.getByTestId('bot-nested-toggle').click();
+      await section.getByTestId('bot-nested-task-row').first().waitFor();
+      await ui.capture('list-expanded');
+      await header.click();
+      await section.getByTestId('bot-nested-task-row').first().waitFor({ state: 'hidden' });
+      assert.equal(await section.getByTestId('bot-icons-active-toggle').count(), 0);
+      await ui.capture('list-collapsed');
+      await openViewMenu();
+      await page.getByRole('menuitemcheckbox', { name: await ui.t('bots.list.showCollapsedTeammateAvatars'), exact: true }).click();
+      await section.getByRole('button', { name: /^Writer\b/ }).waitFor();
+      assert.equal(await section.getByTestId('bot-icons-active-toggle').count(), 0);
+      await ui.capture('list-collapsed-avatars');
+      await openViewMenu();
+      await page.getByRole('menuitem', { name: await ui.t('bots.list.viewIcons') }).click();
+      assert.equal(await section.getByTestId('bot-icons-active-toggle').count(), 0);
+      await header.click();
+      await section.getByTestId('bot-icons-active-toggle').click();
+      await section.getByTestId('bot-icons-task-row').first().waitFor();
+      await ui.capture('icons-expanded');
+      await header.click();
+      assert.equal(await section.getByTestId('bot-icons-active-toggle').count(), 0);
+      assert.equal(await section.getByTestId('bot-icons-task-row').count(), 0);
+      await ui.capture('icons-collapsed');
+      return;
+    }
     const menu = page.getByTestId('bot-nested-task-context-menu');
     const previews = () => page.evaluate(() => globalThis.__uiPage.ctx.data.previews);
     const expected = [];

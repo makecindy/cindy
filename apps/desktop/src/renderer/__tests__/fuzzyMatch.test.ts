@@ -25,6 +25,11 @@ describe('fuzzyMatch — base behavior', () => {
     expect(r!.indices).toEqual([0, 3, 6]);
   });
 
+  it('preserves whole supplementary characters in a noncontiguous query', () => {
+    expect(fuzzyMatch('𠮷野🚀計画', '𠮷🚀画')?.indices).toEqual([0, 1, 3, 4, 6]);
+    expect(fuzzyMatch('🚀', '🚀'.slice(0, 1))).toBeNull();
+  });
+
   it('produces strictly ascending indices', () => {
     const r = fuzzyMatch('refactor session header', 'rsh');
     expect(r).not.toBeNull();
@@ -188,5 +193,11 @@ describe('fuzzyMatch — multi-script word boundary', () => {
     const withSep = fuzzyMatch('프로-젝트', '젝')!;
     const withoutSep = fuzzyMatch('프로젝트', '젝')!;
     expect(withSep.score).toBeGreaterThan(withoutSep.score);
+  });
+
+  it('Greek final sigma folds identically across Σ, σ, and ς with exact offsets', () => {
+    expect(fuzzyMatch('ΟΣΑ', 'ΟΣ')?.indices).toEqual([0, 1]);
+    expect(fuzzyMatch('οδος', 'ΟΔΟΣ')?.indices).toEqual([0, 1, 2, 3]);
+    expect(fuzzyMatch('ΟΔΟΣ', 'οδοσ')?.indices).toEqual([0, 1, 2, 3]);
   });
 });

@@ -3,9 +3,27 @@ import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { forkSession } from "@anthropic-ai/claude-agent-sdk";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { claudeProfileSessionStore } from "../profile-session-store.js";
 import { sanitizeClaudeProjectKey } from "../claude-projects-fs.js";
+
+vi.mock("node:readline", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:readline")>();
+  const createInterface = (
+    options: Parameters<typeof actual.createInterface>[0],
+  ) => {
+    const inner = actual.createInterface(options);
+    return {
+      close: () => inner.close(),
+      async *[Symbol.asyncIterator]() {
+        for await (const line of inner) {
+          for (const part of String(line).split(/[\u2028\u2029]/)) yield part;
+        }
+      },
+    };
+  };
+  return { ...actual, createInterface, default: { ...actual, createInterface } };
+});
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -77,6 +95,51 @@ describe("official SDK fork in a custom Claude profile", () => {
     expect(
       await fs.readFile(path.join(otherProject, id + ".jsonl"), "utf8"),
     ).toBe("other account\n");
+  });
+  it("forks a transcript whose messages contain Unicode line separators", async () => {
+    const root = await fs.mkdtemp(
+      path.join(os.tmpdir(), "cindy-profile-fork-"),
+    );
+    roots.push(root);
+    const cwd = path.join(root, "work");
+    const id = randomUUID();
+    const uuid = randomUUID();
+    const content = "pasted\u2028from\u2029a web page";
+    const project = path.join(root, "projects", sanitizeClaudeProjectKey(cwd));
+    await fs.mkdir(project, { recursive: true });
+    await fs.writeFile(
+      path.join(project, id + ".jsonl"),
+      `${JSON.stringify({
+        type: "user",
+        uuid,
+        parentUuid: null,
+        sessionId: id,
+        cwd,
+        message: { role: "user", content },
+        timestamp: new Date().toISOString(),
+      })}\r\n\n`,
+    );
+    const store = await claudeProfileSessionStore(
+      path.dirname(project),
+      id,
+      cwd,
+    );
+    const fork = await forkSession(id, {
+      dir: cwd,
+      sessionStore: store,
+      upToMessageId: uuid,
+    });
+    const child = await store.load({
+      projectKey: "unused",
+      sessionId: fork.sessionId,
+    });
+    expect(child?.[0]).toMatchObject({
+      sessionId: fork.sessionId,
+      message: { role: "user", content },
+    });
+    expect(
+      await store.load({ projectKey: "unused", sessionId: randomUUID() }),
+    ).toBeNull();
   });
   it("rejects a path masquerading as a source session id", async () => {
     await expect(

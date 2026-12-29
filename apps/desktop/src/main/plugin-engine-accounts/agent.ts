@@ -7,18 +7,22 @@ import {
   type AgentEvent,
   type AgentSessionHandle,
   type BaseAgent,
+  type ManualCompactReading,
   type NativeSubscriptionAccount,
   type StartSessionOptions,
 } from '@cindy/maker-core';
 
-import { PluginEngineAccountModelUnavailableError } from './accountSelectionFailure.js';
+import { PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE, PluginEngineAccountModelUnavailableError } from './accountSelectionFailure.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
-import { readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
+import { resolveDesktopHostedReservePercent } from '../device-link/providerShareReserveRuntime.js';
+import { readModelGroupReserveForDispatch, readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
 import { parsePluginEngineProviderId } from './ids.js';
 import {
   acquirePluginEngineAccount,
   concretePluginQuotaModel,
   pluginEngineHasAccountPool,
+  pluginEnginePublishesModel,
+  readBoundPluginEngineBelowReserve,
   type PluginEngineAccountLease,
 } from './runtime.js';
 
@@ -54,17 +58,36 @@ function quotaReceiptModels(event: AgentEvent): string[] | undefined {
   return models.size ? [...models] : undefined;
 }
 
+function startedWithoutRequestedModel(engineKey: string, options: StartSessionOptions, handle: AgentSessionHandle): boolean {
+  const model = options.model;
+  if (options.resumeSessionId || !model || handle.model === model || !pluginEnginePublishesModel(engineKey, model)) return false;
+  const offered = handle.negotiatedCapabilities?.availableModels;
+  return !!offered?.length && !offered.some(entry => entry.id === model);
+}
+
 function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease, model: string | undefined): AgentSessionHandle {
   let closing = false;
   let currentModel = model;
-  const stopModelUpdates = handle.onCapabilitiesChange?.(() => {
-    if (!closing) lease.updateRunningModel(handle.model ?? '');
+  if (handle.negotiatedCapabilities && handle.negotiatedCapabilities.availableModelsOmitted !== true) {
+    lease.observeModels(handle.negotiatedCapabilities.availableModels);
+  }
+  const stopModelUpdates = handle.onCapabilitiesChange?.(capabilities => {
+    if (closing) return;
+    if (capabilities && capabilities.availableModelsOmitted !== true) lease.observeModels(capabilities.availableModels);
+    lease.updateRunningModel(handle.model ?? '');
   });
   return new Proxy(handle, {
     get(target, property) {
       if (property === 'send')
         return async (...args: Parameters<AgentSessionHandle['send']>) => {
           if (closing) throw new Error('Subscription account runtime is closing');
+          const recheck = lease.recheckIdentity();
+          if (recheck) {
+            const settled = await recheck.then(() => undefined, (error: unknown) => ({ error }));
+            args[1]?.signal?.throwIfAborted();
+            if (closing) throw new Error('Subscription account runtime is closing');
+            if (settled) throw settled.error;
+          }
           lease.assertDispatchable();
           lease.prepareQuotaDispatch();
           lease.running(true, target.model ?? '');
@@ -77,11 +100,11 @@ function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease,
           }
         };
       if (property === 'compactSession' && target.compactSession)
-        return (instructions?: string, beforeDispatch?: () => Promise<void>) =>
+        return (instructions?: string, beforeDispatch?: () => Promise<void>, reading?: ManualCompactReading) =>
           target.compactSession!(instructions, async () => {
             await beforeDispatch?.();
             if (!closing) lease.prepareQuotaDispatch();
-          });
+          }, reading);
       if (property === 'setModel' && target.setModel)
         return async (...args: Parameters<NonNullable<AgentSessionHandle['setModel']>>) => {
           const result = await target.setModel!(...args);
@@ -136,7 +159,32 @@ export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
             ? await readModelGroupRoutedAccount(options.sessionId, ref.providerId) : undefined;
           if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending())
             throw new AgentStartupStoppedError(new Error('Subscription account owner changed'));
-          if (!pooled && !routedAccountId) return target.startSession(options);
+          const reservePercent = options.deviceHosted
+            ? resolveDesktopHostedReservePercent({
+                providerId: ref.providerId,
+                controllerReserve: options.subscriptionReservePercent,
+                guest: Boolean(options.deviceHosted.guest),
+              })
+            : options.sessionId && options.model
+              ? await readModelGroupReserveForDispatch(options.sessionId, ref.providerId, options.model)
+              : undefined;
+          if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending())
+            throw new AgentStartupStoppedError(new Error('Subscription account owner changed'));
+          if (!pooled && !routedAccountId) {
+            if (reservePercent && reservePercent > 0) {
+              const below = await readBoundPluginEngineBelowReserve(
+                ref.providerId, options.sessionId ?? '', options.model, reservePercent, options.resumeSessionId,
+              ).catch(() => undefined);
+              if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending())
+                throw new AgentStartupStoppedError(new Error('Subscription account owner changed'));
+              if (below === true) {
+                throw new AgentStartupStoppedError(
+                  new Error('[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":["belowReserve"]}'),
+                );
+              }
+            }
+            return target.startSession(options);
+          }
           const keys = [
             options.sessionId ? `task:${options.sessionId}` : '',
             options.resumeSessionId ? `native:${options.resumeSessionId}` : '',
@@ -149,6 +197,7 @@ export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
               lease = await acquirePluginEngineAccount(ref.providerId, options.model, keys, {
                 resuming: !!options.resumeSessionId,
                 ...(options.deviceHosted?.guest ? { stayOnProvider: true } : {}),
+                ...(reservePercent ? { reservePercent } : {}),
                 routedAccountId,
                 ...(tried.size ? { exclude: tried } : {}),
               });
@@ -168,17 +217,20 @@ export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
             let handle: AgentSessionHandle | undefined;
             try {
               handle = await target.startSession({ ...options, [NATIVE_SUBSCRIPTION_ACCOUNT]: accountCapability(current) });
+              if (startedWithoutRequestedModel(ref.engineKey, options, handle)) throw new PluginEngineAccountModelUnavailableError();
               await current.bind([...keys, `native:${handle.id}`]);
               return wrapHandle(handle, current, options.model);
             } catch (error) {
               let failure: unknown = error;
-              const switchable = current.observeFailure(error, options.model, 'start');
+              const modelMissing = error instanceof PluginEngineAccountModelUnavailableError;
+              const switchable = modelMissing || current.observeFailure(error, options.model, 'start');
               let stopped = false;
               if (handle) {
                 await handle.close();
                 current.release();
                 stopped = true;
-                failure = new AgentStartupStoppedError(error);
+                const stoppedError = new AgentStartupStoppedError(error);
+                failure = modelMissing ? Object.assign(stoppedError, { code: PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE }) : stoppedError;
               } else if (error instanceof AgentStartupStoppedError || error instanceof AgentNotAuthenticatedError) {
                 current.release();
                 stopped = true;

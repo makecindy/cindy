@@ -11,6 +11,7 @@ export interface RemoteBot {
   preview: string;
   activityAt: number;
   sessionId: string | null;
+  status?: 'active' | 'paused' | 'archived' | 'deleting' | 'error';
   online: boolean;
   connectionKnown?: boolean;
   teammateActivity?: { phase: string };
@@ -20,6 +21,8 @@ export interface RemoteBot {
   lastReplyAt?: number;
   readAt?: number;
   hostReadAt?: number;
+  pinned?: boolean;
+  pinnedAt?: number | null;
   followingSessionIds?: string[];
   delegatedSessionIds?: string[];
 }
@@ -58,6 +61,24 @@ export function remoteBotCreatedTaskIds(value: unknown, botId: string): string[]
   }))];
 }
 
+const REMOTE_BOT_STATUS_BY_LABEL: Readonly<Record<string, NonNullable<RemoteBot['status']>>> = {
+  Available: 'active',
+  active: 'active',
+  Paused: 'paused',
+  paused: 'paused',
+  Archived: 'archived',
+  archived: 'archived',
+  Deleting: 'deleting',
+  deleting: 'deleting',
+  'Needs attention': 'error',
+  error: 'error',
+};
+
+function parseRemoteBotStatus(status: Record<string, unknown>): RemoteBot['status'] {
+  const label = text(status.label);
+  return label ? REMOTE_BOT_STATUS_BY_LABEL[label] : undefined;
+}
+
 export function parseRemoteBots(value: unknown, deviceId: string, deviceName: string): RemoteBot[] {
   const response = record(value);
   if (response.collectionId !== 'teammates' || !Array.isArray(response.items)) {
@@ -84,6 +105,7 @@ export function parseRemoteBots(value: unknown, deviceId: string, deviceName: st
         })
       : undefined;
     const sessionId = record(record(link).target).sessionId;
+    const status = parseRemoteBotStatus(record(display.status));
     return {
       id: ref.id,
       deviceId,
@@ -95,8 +117,12 @@ export function parseRemoteBots(value: unknown, deviceId: string, deviceName: st
       preview: text(display.preview),
       activityAt: typeof display.timestamp === 'number' ? display.timestamp : 0,
       sessionId: typeof sessionId === 'string' && sessionId ? sessionId : null,
+      ...(status ? { status } : {}),
       lastReplyAt: typeof display.lastReplyAt === 'number' && Number.isFinite(display.lastReplyAt) && display.lastReplyAt >= 0 ? display.lastReplyAt : undefined,
       hostReadAt: typeof display.lastReadAt === 'number' && Number.isFinite(display.lastReadAt) && display.lastReadAt >= 0 ? display.lastReadAt : undefined,
+      ...(typeof display.pinned === 'boolean' ? { pinned: display.pinned } : {}),
+      ...(display.pinned === true && typeof display.pinnedAt === 'number' && Number.isFinite(display.pinnedAt) && display.pinnedAt > 0
+        ? { pinnedAt: display.pinnedAt } : {}),
       followingSessionIds: remoteBotTaskIds(item.links, 'following'),
       hasPendingChoice: record(display.teammateActivity).hasPendingChoice === true,
       teammateActivity: typeof record(display.teammateActivity).phase === 'string'

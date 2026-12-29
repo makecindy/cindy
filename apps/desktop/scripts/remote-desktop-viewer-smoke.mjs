@@ -65,6 +65,8 @@ try {
           clipboardText: true,
           automaticReconnect: true,
           videoSettings: true,
+          extendedKeys: true,
+          switchInputSource: true,
           platform: 'win32',
           displays: [
             {
@@ -87,6 +89,8 @@ try {
         return { controlling: request.enabled };
       case 'heartbeat':
         return { controlling };
+      case 'switchInputSource':
+        return { switched: true };
       case 'input':
         await host.evaluate((events) => {
           window.inputs.push(...events);
@@ -171,6 +175,16 @@ try {
     };
     window.clipboardActions = [];
     window.confirmedCloses = [];
+    window.viewerPreferences = {
+      audio: true,
+      idleTimeoutMinutes: 5,
+      privacyScreen: false,
+      hostMute: false,
+      clipboardSync: false,
+      lockOnExit: false,
+      connectionRoute: 'auto',
+      localIme: false,
+    };
     window.electronAPI = {
       platform: controllerPlatform,
       preferredSystemLocale: 'en',
@@ -214,6 +228,12 @@ try {
           return noop;
         },
         fullscreen: async () => {},
+        preferences: async (_generation, patch) => {
+          if (patch && typeof patch === 'object') {
+            window.viewerPreferences = { ...window.viewerPreferences, ...patch };
+          }
+          return { ...window.viewerPreferences };
+        },
         clipboard: async (_generation, action) => {
           window.clipboardActions.push(action);
         },
@@ -234,6 +254,8 @@ try {
       disconnect: catalog.t('remoteDesktop.disconnect'),
       displayPanel: catalog.t('remoteDesktop.viewer.displayPanel'),
       showInfo: catalog.t('remoteDesktop.viewer.showConnectionInfo'),
+      switchInputSource: catalog.t('remoteDesktop.viewer.switchInputSource'),
+      localIme: catalog.t('remoteDesktop.viewer.localIme'),
       direct: catalog.t('remoteDesktop.directConnection'),
       relay: catalog.t('remoteDesktop.screenshotRelay'),
     };
@@ -296,9 +318,39 @@ try {
     !mouseEvents.slice(down + 1, up).some((event) => event.kind === 'release'),
     'focus does not cancel a held mouse button',
   );
+  assert.equal(
+    await viewer.evaluate(() => document.activeElement?.id),
+    'stage',
+    'default remote IME focuses stage instead of local textarea',
+  );
   await viewer.keyboard.type('desktop');
   await host.waitForFunction(() =>
-    window.inputs.some((event) => event.kind === 'text' && event.text.includes('d')),
+    window.inputs.some((event) => event.kind === 'key' && event.code === 'KeyP' && !event.down),
+  );
+  assert(
+    await host.evaluate(
+      () =>
+        window.inputs.some((event) => event.kind === 'key' && event.code === 'KeyD' && event.down) &&
+        !window.inputs.some((event) => event.kind === 'text'),
+    ),
+    'remote IME forwards printable letters as physical keys',
+  );
+  await viewer.keyboard.press('ShiftRight');
+  await viewer.keyboard.press('CapsLock');
+  await host.waitForFunction(
+    () =>
+      window.inputs.some((event) => event.kind === 'key' && event.code === 'ShiftRight' && !event.down) &&
+      window.inputs.some((event) => event.kind === 'key' && event.code === 'CapsLock' && !event.down),
+  );
+  const switchImeButton = toolbar.getByRole('button', {
+    name: labels.switchInputSource,
+    exact: true,
+  });
+  await switchImeButton.click();
+  await viewer.waitForFunction(() => document.activeElement?.id === 'stage');
+  assert(
+    requests.includes('switchInputSource'),
+    'toolbar switcher calls host switchInputSource and restores stage focus',
   );
   await viewer.waitForFunction(() => window.viewerPeers.at(-1).inputChannel.readyState === 'open');
   await viewer.keyboard.press('ArrowRight');
@@ -319,13 +371,65 @@ try {
     const events = window.inputRoutes.bridge.slice(before);
     return (
       events.some((event) => event.kind === 'move') &&
-      events.some((event) => event.kind === 'text' && event.text.includes('b'))
+      events.some((event) => event.kind === 'key' && event.code === 'KeyB' && event.down)
     );
   }, bridgedInputs);
   assert(
     requests.filter((op) => op === 'input').length > bridgedRequests,
     'mouse and keyboard input fall back to the preload bridge when the data channel closes',
   );
+  const imeMedia = await openMediaPanel(labels.displayPanel);
+  const localImeSwitch = imeMedia.getByRole('switch', { name: labels.localIme, exact: true });
+  assert.equal(await localImeSwitch.getAttribute('aria-checked'), 'false');
+  await localImeSwitch.click();
+  assert.equal(await localImeSwitch.getAttribute('aria-checked'), 'true');
+  assert(await switchImeButton.isDisabled(), 'remote IME switcher disables while local IME is on');
+  await viewer.keyboard.press('Escape');
+  await imeMedia.waitFor({ state: 'hidden' });
+  await viewer.locator('#stage').click({ position: { x: 200, y: 150 } });
+  await viewer.waitForFunction(() => document.activeElement?.id === 'keyboard-input');
+  await viewer.evaluate(() => {
+    const input = document.getElementById('keyboard-input');
+    input.dispatchEvent(new window.CompositionEvent('compositionstart', { data: 'f', bubbles: true }));
+    input.value = '\u200bfang dong';
+    input.dispatchEvent(
+      new window.CompositionEvent('compositionupdate', { data: 'fang dong', bubbles: true }),
+    );
+  });
+  const imeBar = viewer.locator('.remote-viewer-ime-bar[data-composing="true"]');
+  await imeBar.waitFor();
+  assert.equal((await imeBar.innerText()).trim(), 'fang dong');
+  const imeBarBounds = await imeBar.boundingBox();
+  const imeViewport = viewer.viewportSize();
+  assert(
+    imeBarBounds &&
+      imeViewport &&
+      Math.abs(imeBarBounds.x + imeBarBounds.width / 2 - imeViewport.width / 2) < 8,
+    'local IME preedit bar stays centered above the bottom edge',
+  );
+  await viewer.screenshot({
+    animations: 'disabled',
+    path: path.join(artifacts, 'local-ime-preedit.png'),
+  });
+  const textBefore = await host.evaluate(
+    () => window.inputs.filter((event) => event.kind === 'text').length,
+  );
+  await viewer.evaluate(() => {
+    const input = document.getElementById('keyboard-input');
+    input.value = '\u200b房东';
+    input.dispatchEvent(new window.CompositionEvent('compositionend', { bubbles: true }));
+  });
+  await host.waitForFunction(
+    (before) =>
+      window.inputs.filter((event) => event.kind === 'text').slice(before).some((e) => e.text === '房东'),
+    textBefore,
+  );
+  assert.equal(await imeBar.count(), 0, 'preedit bar hides after composition commits');
+  const imeMediaOff = await openMediaPanel(labels.displayPanel);
+  await imeMediaOff.getByRole('switch', { name: labels.localIme, exact: true }).click();
+  assert(await switchImeButton.isEnabled(), 'remote IME switcher re-enables after local IME turns off');
+  await viewer.keyboard.press('Escape');
+  await imeMediaOff.waitFor({ state: 'hidden' });
   const checkSelect = async (trigger, screenshot) => {
     await trigger.hover({ trial: true });
     const control = await trigger.boundingBox();

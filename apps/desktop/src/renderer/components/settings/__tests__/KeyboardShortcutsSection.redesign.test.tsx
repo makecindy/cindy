@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import {
   getEffectiveAppShortcuts,
+  voiceInputShortcutToAppShortcutCombo,
   type AppShortcutCombo,
   type AppShortcutId,
   type AppShortcutOverrides,
@@ -52,9 +53,18 @@ vi.mock('@/lib/appShortcutStore', () => ({
   getAppShortcutCombos: (id: AppShortcutId) =>
     getEffectiveAppShortcuts(storeState.overrides, storeState.platform).get(id) ?? [],
   getAppShortcutGlobalFailures: () => storeState.globalFailures,
+  getVoiceShortcutCombos: () => {
+    const combo = storeState.voiceShortcut && voiceInputShortcutToAppShortcutCombo(storeState.voiceShortcut);
+    return combo ? [combo] : [];
+  },
   getAppShortcutOverrides: () => storeState.overrides,
   getAppShortcutPlatform: () => storeState.platform,
   getAppShortcutLinuxX11: () => false,
+  getWaylandGlobalShortcutsStatus: () => ({
+    isWayland: false,
+    portalAvailable: false,
+    triggers: {},
+  }),
   subscribeAppShortcuts: (cb: () => void) => {
     storeState.listeners.add(cb);
     return () => storeState.listeners.delete(cb);
@@ -380,7 +390,7 @@ describe('KeyboardShortcutsSection redesign', () => {
   });
 
   describe('privacy screen shortcut', () => {
-    const awayGuardState = { available: true, enabled: false, delaySeconds: null, permission: 'granted' };
+    const awayGuardState = { available: true, enabled: false, delaySeconds: null, appearance: 'default', permission: 'granted' };
 
     function installAwayGuard(state: Partial<typeof awayGuardState>) {
       Object.assign(window.electronAPI, {

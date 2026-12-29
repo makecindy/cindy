@@ -44,7 +44,7 @@ interface TaskAccount {
 function taskAccount(sessionId: string, row: PluginEngineFailoverSession | null): TaskAccount | null {
   if (!row || row.status === 'deleted' || row.remoteHostId || row.agentDeviceId || row.agentKind !== 'acp') return null;
   const ref = parsePluginEngineProviderId(row.providerId);
-  if (!ref || !pluginEngineHasAccountPool(ref.engineKey)) return null;
+  if (!ref || ref.hostProviderId || !pluginEngineHasAccountPool(ref.engineKey)) return null;
   const binding = readPluginEngineTaskAccount(ref.engineKey, sessionId, row.sdkSessionId ?? undefined)
     ?? (row.sdkSessionId ? { accountId: 'default' } : undefined);
   if (!binding) return null;

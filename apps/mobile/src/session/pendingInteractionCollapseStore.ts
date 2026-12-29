@@ -36,6 +36,32 @@ export function togglePendingInteractionCollapse(sessionId: string, requestId: s
   write(sessionId, togglePendingInteractionCollapsed(getCollapsedPendingRequestIds(sessionId), requestId));
 }
 
+export function setPendingInteractionCollapsed(
+  sessionId: string,
+  requestId: string,
+  collapsed: boolean,
+): void {
+  if (!sessionId || !requestId) return;
+  setPendingInteractionsCollapsed(sessionId, [requestId], collapsed);
+}
+
+export function setPendingInteractionsCollapsed(
+  sessionId: string,
+  requestIds: readonly string[],
+  collapsed: boolean,
+): void {
+  if (!sessionId || requestIds.length === 0) return;
+  let next = getCollapsedPendingRequestIds(sessionId);
+  for (const requestId of requestIds) {
+    if (!requestId) continue;
+    const alreadyCollapsed = next.includes(requestId);
+    if (alreadyCollapsed !== collapsed) {
+      next = togglePendingInteractionCollapsed(next, requestId);
+    }
+  }
+  write(sessionId, next);
+}
+
 export function prunePendingInteractionCollapse<T extends PendingInteractionLike>(
   sessionId: string,
   pending: readonly T[],

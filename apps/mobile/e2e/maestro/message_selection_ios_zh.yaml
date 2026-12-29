@@ -1,0 +1,19 @@
+appId: ${APP_ID}
+---
+- runFlow: login_mock.yaml
+- runFlow: open_session_no_launch.yaml
+- extendedWaitUntil:
+    visible:
+      id: "message.markdownBody"
+    timeout: 10000
+- longPressOn:
+    id: "message.markdownBody"
+    index: 0
+- extendedWaitUntil:
+    visible:
+      text: "^拷贝$"
+    timeout: 5000
+- tapOn:
+    text: "^拷贝$"
+- assertVisible:
+    id: "session.screen"

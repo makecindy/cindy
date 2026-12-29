@@ -29,6 +29,8 @@ async function makeI18n(lng: 'en' | 'zh-CN' = 'zh-CN') {
         translation: {
           'todaySpend.claude.windowSegment': '{{label}} 剩余 {{remaining}}',
           'todaySpend.resetPendingSegment': '{{label}} 重置中',
+          'todaySpend.codex.sessionValueLabel': '本任务价值 {{cost}}',
+          'todaySpend.sessionEstimateLabel': '本任务估算费用 {{cost}}',
           'quotaCard.usageTitle': '用量',
           'quotaCard.resetPending': '重置中',
           'quotaCard.fiveHourLabel': '5 小时限额',
@@ -49,8 +51,11 @@ async function makeI18n(lng: 'en' | 'zh-CN' = 'zh-CN') {
       },
       en: {
         translation: {
+          'usageHistory.byModel.col.hitRate': 'Cache hit rate',
           'todaySpend.claude.windowSegment': '{{label}} {{remaining}} left',
           'todaySpend.tooltip.sessionUsed': 'Task cost {{cost}}',
+          'todaySpend.codex.sessionValueLabel': 'Session value {{cost}}',
+          'todaySpend.sessionEstimateLabel': 'Estimated session cost {{cost}}',
           'todaySpend.codex.sessionTokensLine': '{{tokens}} tokens',
           'todaySpend.resetPendingSegment': '{{label}} resetting',
           'quotaCard.usageTitle': 'Usage',
@@ -98,6 +103,30 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     expect(screen.getByRole('button').textContent).toContain('73%');
     await act(async () => { await vi.advanceTimersByTimeAsync(PLUGIN_USAGE_READ_INTERVAL_MS * 2); });
     expect(invoke.mock.calls).toEqual(Array(2).fill(['computer-a', 'maker:get-plugin-engine-usage', ['agy:agy', { sessionId: 'project-task' }]]));
+  });
+
+  it('drops the previous owner\'s usage and reads again when the data owner changes without remounting', async () => {
+    const i18n = await makeI18n();
+    vi.useFakeTimers();
+    setDataOwnerGeneration('owner-switch-a');
+    const getPluginEngineUsage = vi.fn()
+      .mockResolvedValueOnce({ updatedAt: Date.now(), windows: [{ label: 'Gemini', remainingPercent: 73 }] })
+      .mockResolvedValue({ updatedAt: Date.now(), windows: [{ label: 'Gemini', remainingPercent: 41 }] });
+    vi.stubGlobal('electronAPI', { maker: { getPluginEngineUsage } });
+    const view = render(<I18nextProvider i18n={i18n}>
+      <PluginEngineUsageChip engineKey="owner-switch:agy" deviceId={null} running={false} />
+    </I18nextProvider>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByRole('button').textContent).toContain('73%');
+
+    setDataOwnerGeneration('owner-switch-b');
+    view.rerender(<I18nextProvider i18n={i18n}>
+      <PluginEngineUsageChip engineKey="owner-switch:agy" deviceId={null} running={false} />
+    </I18nextProvider>);
+    expect(screen.queryByRole('button')?.textContent ?? '').not.toContain('73%');
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(getPluginEngineUsage).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('button').textContent).toContain('41%');
   });
 
   it('filters multi-group usage to the active model, orders 5h before weekly with compact countdown, and colors only the alert percentage', async () => {
@@ -258,6 +287,221 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     expect(estimatedSessionValue).toHaveBeenCalledTimes(2);
   });
 
+  it('portals the usage card to document.body while keeping Tab traversal anchored to the trigger', async () => {
+    const now = Date.now();
+    setDataOwnerGeneration('plugin-usage-portal-tab');
+    vi.stubGlobal('electronAPI', {
+      maker: { getPluginEngineUsage: vi.fn(async () => ({
+        updatedAt: now,
+        windows: [{ label: '5h', windowMinutes: 300, remainingPercent: 80, resetsAt: now + 3_600_000 }],
+      })) },
+      localDb: { messages: { estimatedSessionValue: vi.fn(async () => ({ entries: [], costBreakdown: [] })) }, sessions: { get: async () => null } },
+      onUsageSessionSpendChanged: () => () => {},
+    });
+    const i18n = await makeI18n('en');
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <div className="wallpaper-composer-zone">
+          <PluginEngineUsageChip engineKey="portal-tab:agy" name="Antigravity" deviceId={null}
+            modelId="gemini-4-neon" running={false} />
+          <button type="button">Next status control</button>
+        </div>
+      </I18nextProvider>,
+    );
+    await act(async () => {});
+
+    const trigger = screen.getByTestId('task-usage-trigger');
+    const nextControl = screen.getByRole('button', { name: 'Next status control' });
+    await act(async () => { trigger.focus(); });
+
+    const card = screen.getByTestId('quota-hover-card');
+    const wrapper = card.closest('[data-radix-popper-content-wrapper]');
+    expect(wrapper?.parentElement).toBe(document.body);
+    expect(trigger.closest('.wallpaper-composer-zone')?.contains(wrapper)).toBe(false);
+
+    const region = within(card).getByRole('region');
+    expect(document.activeElement).toBe(region);
+
+    fireEvent.keyDown(region, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(trigger);
+
+    fireEvent.keyDown(trigger, { key: 'Tab' });
+    expect(document.activeElement).toBe(region);
+
+    fireEvent.keyDown(region, { key: 'Tab' });
+    expect(document.activeElement).toBe(nextControl);
+  });
+
+  it('closes the body-portaled usage card when visible becomes false', async () => {
+    const now = Date.now();
+    setDataOwnerGeneration('plugin-usage-hide-close');
+    vi.stubGlobal('electronAPI', {
+      maker: { getPluginEngineUsage: vi.fn(async () => ({
+        updatedAt: now,
+        windows: [{ label: '5h', windowMinutes: 300, remainingPercent: 80, resetsAt: now + 3_600_000 }],
+      })) },
+      localDb: { messages: { estimatedSessionValue: vi.fn(async () => ({ entries: [], costBreakdown: [] })) }, sessions: { get: async () => null } },
+      onUsageSessionSpendChanged: () => () => {},
+    });
+    const i18n = await makeI18n('en');
+
+    const view = render(
+      <I18nextProvider i18n={i18n}>
+        <PluginEngineUsageChip visible engineKey="hide-close:agy" name="Antigravity" deviceId={null}
+          modelId="gemini-4-neon" running={false} />
+      </I18nextProvider>,
+    );
+    await act(async () => {});
+
+    await act(async () => { screen.getByTestId('task-usage-trigger').focus(); });
+    expect(screen.getByTestId('quota-hover-card')).toBeTruthy();
+
+    view.rerender(
+      <I18nextProvider i18n={i18n}>
+        <PluginEngineUsageChip visible={false} engineKey="hide-close:agy" name="Antigravity" deviceId={null}
+          modelId="gemini-4-neon" running={false} />
+      </I18nextProvider>,
+    );
+    expect(screen.queryByTestId('quota-hover-card')).toBeNull();
+
+    view.rerender(
+      <I18nextProvider i18n={i18n}>
+        <PluginEngineUsageChip visible engineKey="hide-close:agy" name="Antigravity" deviceId={null}
+          modelId="gemini-4-neon" running={false} />
+      </I18nextProvider>,
+    );
+    expect(screen.queryByTestId('quota-hover-card')).toBeNull();
+  });
+
+  it('preserves data-rsb-territory on the body-portaled card only when hosted in the right sidebar', async () => {
+    const now = Date.now();
+    setDataOwnerGeneration('plugin-usage-rsb-territory');
+    vi.stubGlobal('electronAPI', {
+      maker: { getPluginEngineUsage: vi.fn(async () => ({
+        updatedAt: now,
+        windows: [{ label: '5h', windowMinutes: 300, remainingPercent: 80, resetsAt: now + 3_600_000 }],
+      })) },
+      localDb: { messages: { estimatedSessionValue: vi.fn(async () => ({ entries: [], costBreakdown: [] })) }, sessions: { get: async () => null } },
+      onUsageSessionSpendChanged: () => () => {},
+    });
+    const i18n = await makeI18n('en');
+
+    const mainView = render(
+      <I18nextProvider i18n={i18n}>
+        <main data-panel-drag-root="chat-main">
+          <PluginEngineUsageChip engineKey="rsb-territory:agy" name="Antigravity" deviceId={null}
+            modelId="gemini-4-neon" running={false} />
+        </main>
+      </I18nextProvider>,
+    );
+    await act(async () => {});
+    await act(async () => { screen.getByTestId('task-usage-trigger').focus(); });
+    expect(screen.getByTestId('quota-hover-card').closest('[data-rsb-territory]')).toBeNull();
+    mainView.unmount();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <aside data-panel-drag-root="right-tabs">
+          <PluginEngineUsageChip engineKey="rsb-territory:agy" name="Antigravity" deviceId={null}
+            modelId="gemini-4-neon" running={false} />
+        </aside>
+      </I18nextProvider>,
+    );
+    await act(async () => {});
+    await act(async () => { screen.getByTestId('task-usage-trigger').focus(); });
+    expect(screen.getByTestId('quota-hover-card').closest('[data-rsb-territory]')).not.toBeNull();
+  });
+
+  it.each([
+    {
+      label: 'subscription estimate',
+      entries: [
+        {
+          clientId: 'turn-sub',
+          money: usdMoney(1.25, 'value-estimate'),
+          turnUsageDetails: { inputTokens: 100, outputTokens: 50, billingSource: 'subscription' as const },
+        },
+      ],
+      expected: '本任务价值 $1.25',
+      unexpected: '本任务估算费用',
+    },
+    {
+      label: 'non-subscription estimate',
+      entries: [
+        {
+          clientId: 'turn-provider',
+          money: usdMoney(1.25, 'value-estimate'),
+          turnUsageDetails: { inputTokens: 100, outputTokens: 50, billingSource: 'provider' as const },
+        },
+      ],
+      expected: '本任务估算费用 $1.25',
+      unexpected: '本任务价值',
+    },
+    {
+      label: 'mixed subscription and non-subscription estimates',
+      entries: [
+        {
+          clientId: 'turn-sub',
+          money: usdMoney(1.25, 'value-estimate'),
+          turnUsageDetails: { inputTokens: 100, outputTokens: 50, billingSource: 'subscription' as const },
+        },
+        {
+          clientId: 'turn-provider',
+          money: usdMoney(1, 'value-estimate'),
+          turnUsageDetails: { inputTokens: 100, outputTokens: 50, billingSource: 'provider' as const },
+        },
+      ],
+      expected: '本任务估算费用 $2.25',
+      unexpected: '本任务价值',
+    },
+  ])('labels session estimates by billing source when consumptionSummary is absent ($label)', async ({
+    label,
+    entries,
+    expected,
+    unexpected,
+  }) => {
+    const now = Date.now();
+    const taskSessionId = `task-estimate-label-${label.replace(/\s+/g, '-')}`;
+    setDataOwnerGeneration(taskSessionId);
+    vi.stubGlobal('electronAPI', {
+      maker: {
+        getPluginEngineUsage: vi.fn(async () => ({
+          updatedAt: now,
+          windows: [{ label: '5h', windowMinutes: 300, remainingPercent: 80, resetsAt: now + 3_600_000 }],
+        })),
+      },
+      localDb: {
+        messages: {
+          estimatedSessionValue: vi.fn(async () => ({ entries, costBreakdown: [] })),
+        },
+        sessions: { get: async () => null },
+      },
+      onUsageSessionSpendChanged: () => () => {},
+    });
+    const i18n = await makeI18n('zh-CN');
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PluginEngineUsageChip
+          engineKey="estimate-label:agy"
+          name="Antigravity"
+          deviceId={null}
+          modelId="gemini-4-neon"
+          taskSessionId={taskSessionId}
+          running={false}
+        />
+      </I18nextProvider>,
+    );
+    await act(async () => {});
+    await act(async () => { screen.getByTestId('task-usage-trigger').focus(); });
+
+    expect(screen.queryByTestId('quota-provider-breakdown')).toBeNull();
+    const usage = screen.getByTestId('quota-session-usage');
+    expect(usage.textContent).toContain(expected);
+    expect(usage.textContent).not.toContain(unexpected);
+  });
+
   it.each([
     { history: [1_000, 9_000], recordedTaskTokens: undefined, expected: '10.0k' },
     { history: [1_000, 9_000], recordedTaskTokens: 100_000, expected: '100.0k' },
@@ -312,6 +556,11 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
       expect(usage).toBeNull();
     } else {
       expect(usage && within(usage).queryByText(`${expected} tokens`)).not.toBeNull();
+      if (recordedTaskTokens === undefined) {
+        expect(usage?.textContent).toContain('Cache hit rate 0%');
+      } else {
+        expect(usage?.textContent).not.toContain('Cache hit rate');
+      }
     }
   });
 
@@ -450,5 +699,77 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     );
     await act(async () => { await Promise.resolve(); });
     expect(screen.getByTestId('task-usage-trigger').textContent).toContain('0%');
+  });
+
+  it('still renders Gemini quota in the status chip when Antigravity returns unresolved empty models[] arrays', async () => {
+    const now = Date.UTC(2026, 11, 14, 7, 30, 0);
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    setDataOwnerGeneration('agy-unresolved-empty-models');
+    const unresolvedSnapshot = {
+      updatedAt: now,
+      windows: [
+        { label: 'Gemini models · 5h', windowMinutes: 300, remainingPercent: 45, resetsAt: now + 4 * 3_600_000 + 20 * 60_000, models: [] },
+        { label: 'Gemini models · weekly', windowMinutes: 10080, remainingPercent: 82, resetsAt: now + 6 * 86_400_000, models: [] },
+        { label: 'Claude and GPT models · weekly', windowMinutes: 10080, remainingPercent: 0, resetsAt: now + 6 * 86_400_000, models: [] },
+      ],
+    };
+    vi.stubGlobal('electronAPI', { maker: { getPluginEngineUsage: vi.fn(async () => unresolvedSnapshot) } });
+    const i18n = await makeI18n('zh-CN');
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PluginEngineUsageChip
+          engineKey="_root__cindy-antigravity-acp:agy"
+          providerId="acp-plugin:_root__cindy-antigravity-acp:agy"
+          name="Antigravity"
+          deviceId={null}
+          modelId="gemini-4-neon"
+          modelName="Gemini 4 Neon"
+          running={false}
+        />
+      </I18nextProvider>,
+    );
+    await act(async () => { await Promise.resolve(); });
+    const trigger = screen.getByTestId('task-usage-trigger');
+    expect(trigger.textContent).toContain('45%');
+    expect(trigger.textContent).toContain('82%');
+    expect(trigger.textContent).not.toContain('0%');
+  });
+
+  it('keeps resolved quota and hides excluded empty models[] windows on the default model', async () => {
+    const now = Date.UTC(2026, 11, 14, 7, 30, 0);
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    setDataOwnerGeneration('agy-default-mixed-resolved');
+    vi.stubGlobal('electronAPI', {
+      maker: {
+        getPluginEngineUsage: vi.fn(async () => ({
+          updatedAt: now,
+          windows: [
+            { label: '5h', windowMinutes: 300, remainingPercent: 82, resetsAt: now + 3_600_000, models: ['gemini-4-neon'] },
+            { label: 'Claude and GPT models · weekly', windowMinutes: 10080, remainingPercent: 0, resetsAt: now + 6 * 86_400_000, models: [] },
+          ],
+        })),
+      },
+    });
+    const i18n = await makeI18n('zh-CN');
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PluginEngineUsageChip
+          engineKey="_root__cindy-antigravity-acp:agy"
+          providerId="acp-plugin:_root__cindy-antigravity-acp:agy"
+          name="Antigravity"
+          deviceId={null}
+          modelId={PLUGIN_ENGINE_DEFAULT_MODEL}
+          running={false}
+        />
+      </I18nextProvider>,
+    );
+    await act(async () => { await Promise.resolve(); });
+    const trigger = screen.getByTestId('task-usage-trigger');
+    expect(trigger.textContent).toContain('82%');
+    expect(trigger.textContent).not.toContain('0%');
   });
 });

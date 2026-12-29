@@ -11,8 +11,15 @@ import type { Readable, Writable } from 'node:stream';
 import {
   createDefaultAgentIslandDisplayConfig,
   createEmptyAgentIslandPillSnapshot,
+  parseAgentIslandRemoteSessions,
   type AgentIslandDisplayState,
 } from '../../../shared/agentIsland.js';
+import {
+  applyAgentIslandEvent,
+  applyAgentIslandUserPrompt,
+  buildAgentIslandDisplayState,
+  createAgentIslandState,
+} from '../state.js';
 import type { AgentIslandNativeFrame } from '../MacAgentIslandNativeHost.js';
 
 const h = vi.hoisted(() => ({
@@ -116,6 +123,113 @@ describe('MacAgentIslandNativeHost', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(h.spawn).toHaveBeenCalledTimes(2);
     expect(host.failed).toBe(false);
+  });
+
+  it('keeps a single replacement helper when the old one exits during a quick re-enable', async () => {
+    const { children, host, enable } = await createLifecycleHarness();
+    await enable();
+    host.suspend();
+    expect(children[0].kill).toHaveBeenCalledTimes(1);
+    await enable();
+    expect(children).toHaveLength(2);
+
+    await exitChild(children[0], 'SIGTERM');
+    await enable();
+    expect(children).toHaveLength(2);
+
+    await reportReady(children[1]);
+    expect(host.available).toBe(true);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(children[1].kill).not.toHaveBeenCalled();
+    expect(children).toHaveLength(2);
+
+    host.suspend();
+    expect(children[1].kill).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts only one helper when toggled before the first spawn', async () => {
+    const { children, host, enable } = await createLifecycleHarness();
+    host.publish(createDisplayState(), createFrame());
+    host.suspend();
+    await enable();
+    await enable();
+    expect(children).toHaveLength(1);
+
+    await reportReady(children[0]);
+    expect(host.available).toBe(true);
+    expect(children[0].kill).not.toHaveBeenCalled();
+    host.stop();
+  });
+
+  it('force-kills only the old helper when it ignores the first signal', async () => {
+    const { children, host, enable } = await createLifecycleHarness();
+    await enable();
+    await reportReady(children[0]);
+    host.suspend();
+    await enable();
+    await reportReady(children[1]);
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(children[0].kill).toHaveBeenLastCalledWith('SIGKILL');
+    await exitChild(children[0], 'SIGKILL');
+    expect(host.available).toBe(true);
+    expect(children[1].kill).not.toHaveBeenCalled();
+    host.stop();
+  });
+
+  it('cancels forced termination once the old helper exits', async () => {
+    const { children, host, enable } = await createLifecycleHarness();
+    await enable();
+    host.suspend();
+    await exitChild(children[0], 'SIGTERM');
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(children[0].kill).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not let partial output from the old helper corrupt the new ready message', async () => {
+    const { children, host, enable } = await createLifecycleHarness();
+    await enable();
+    host.suspend();
+    await enable();
+    (children[0].stdout as PassThrough).write('{"type":');
+    await reportReady(children[1]);
+    expect(host.available).toBe(true);
+    host.stop();
+  });
+
+  it('does not restart a helper after being disabled during restart backoff', async () => {
+    const { children, host, enable } = await createLifecycleHarness();
+    await enable();
+    await exitChild(children[0], 'SIGTERM');
+    host.suspend();
+    await enable();
+    expect(children).toHaveLength(2);
+    await reportReady(children[1]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(children).toHaveLength(2);
+    expect(host.available).toBe(true);
+    host.stop();
+  });
+
+  it('forwards the playback volume to the helper for built-in and local sounds', async () => {
+    const child = createFakeChild();
+    h.spawn.mockReturnValue(child);
+    const written: string[] = [];
+    child.stdin.on('data', (chunk) => written.push(String(chunk)));
+    const { MacAgentIslandNativeHost } = await import('../MacAgentIslandNativeHost.js');
+    const host = new MacAgentIslandNativeHost(createOptions());
+
+    host.playSound({ type: 'builtin', id: 'startup-chime' }, 0.25);
+    host.playSound({ type: 'custom', path: '/tmp/custom.wav', name: 'custom.wav' }, 1);
+    await vi.advanceTimersByTimeAsync(0);
+    (child.stdout as PassThrough).write(`${JSON.stringify({ type: 'ready' })}\n`);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(written.join('').trim().split('\n').map((line) => JSON.parse(line))).toEqual([
+      { type: 'play-sound', soundId: 'startup-chime', volume: 0.25 },
+      { type: 'play-sound', soundPath: '/tmp/custom.wav', volume: 1 },
+    ]);
+    host.stop();
   });
 
   it('keeps later publishes from bypassing the scheduled restart backoff', async () => {
@@ -579,7 +693,132 @@ describe('MacAgentIslandNativeHost', () => {
     expect(writesByChild[1]).toHaveLength(1);
     host.stop();
   });
+
+  it('keeps emoji intact at truncation boundaries and writes well-formed JSON lines for updates and sounds', async () => {
+    const child = createFakeChild();
+    h.spawn.mockReturnValue(child);
+    const writtenLines: string[] = [];
+    child.stdin.on('data', (chunk) => writtenLines.push(String(chunk)));
+    const { MacAgentIslandNativeHost } = await import('../MacAgentIslandNativeHost.js');
+    const host = new MacAgentIslandNativeHost(createOptions());
+
+    const islandState = createAgentIslandState();
+    const userPrompt = `${'a'.repeat(71)}🚀 extra user prompt`;
+    const assistantText = `${'b'.repeat(279)}🚀 extra assistant text`;
+    applyAgentIslandUserPrompt(islandState, { sessionId: 's-emoji', title: null, agentKind: 'codex' }, userPrompt, 1_000);
+    applyAgentIslandEvent(
+      islandState,
+      { sessionId: 's-emoji', title: null, agentKind: 'codex' },
+      { type: 'text', data: { text: assistantText } },
+      1_100,
+    );
+    const remoteTitle = `${'c'.repeat(1023)}🚀 remote tail`;
+    const parsedRemote = parseAgentIslandRemoteSessions([{
+      sessionId: 'remote-1',
+      deviceId: 'dev-1',
+      deviceName: 'Mac Studio',
+      title: remoteTitle,
+      workingDir: '/tmp/work',
+      workspaceKind: 'project',
+      agentKind: 'codex',
+      phase: 'running',
+      detail: remoteTitle,
+    }]);
+    expect(parsedRemote?.[0]?.title).toBe(`${'c'.repeat(1023)}🚀`);
+    expect(parsedRemote?.[0]?.detail).toBe(`${'c'.repeat(1023)}🚀`);
+
+    const displayState = buildAgentIslandDisplayState(islandState, 1_200);
+    const pollutedState: AgentIslandDisplayState = {
+      ...displayState,
+      sessions: [
+        ...displayState.sessions,
+        {
+          ...displayState.sessions[0]!,
+          sessionId: 's-raw-lone',
+          title: 'Broken \ud83d title',
+          detail: 'Broken \ude00 detail',
+        },
+      ],
+    };
+
+    host.publish(pollutedState, createFrame());
+    host.playSound({ type: 'custom', path: '/tmp/sound-\ud83d.wav', name: 'sound.wav' });
+    await vi.advanceTimersByTimeAsync(0);
+    (child.stdout as PassThrough).write(`${JSON.stringify({ type: 'ready' })}\n`);
+    await vi.advanceTimersByTimeAsync(0);
+
+    const lines = writtenLines.join('').trim().split('\n');
+    expect(lines.length).toBeGreaterThanOrEqual(2);
+    const loneSurrogateEscape = /\\ud[89ab][0-9a-f]{2}(?!\\ud[c-f][0-9a-f]{2})|(?<!\\ud[89ab][0-9a-f]{2})\\ud[c-f][0-9a-f]{2}/i;
+    for (const line of lines) {
+      expect(line).not.toMatch(loneSurrogateEscape);
+      expectAllIslandStringsWellFormed(JSON.parse(line));
+    }
+    const updateMessage = JSON.parse(lines[0]!) as {
+      type: string;
+      state: {
+        pillSnapshot: { priorityCompactTitle: string };
+        sessions: Array<{ sessionId: string; title: string; activityLines: Array<{ kind: string; text: string }>; detail: string }>;
+      };
+    };
+    expect(updateMessage.type).toBe('update');
+    expect(updateMessage.state.pillSnapshot.priorityCompactTitle).toBe(`${'a'.repeat(25)}...`);
+    const emojiSession = updateMessage.state.sessions.find((session) => session.sessionId === 's-emoji');
+    expect(emojiSession?.activityLines.some((line) => line.kind === 'user' && line.text === userPrompt)).toBe(true);
+    expect(emojiSession?.activityLines.some((line) => line.kind === 'assistant' && line.text === `${'b'.repeat(279)}🚀`)).toBe(true);
+    const rawLoneSession = updateMessage.state.sessions.find((session) => session.sessionId === 's-raw-lone');
+    expect(rawLoneSession?.title).toBe('Broken \ufffd title');
+    expect(rawLoneSession?.detail).toBe('Broken \ufffd detail');
+
+    const soundMessage = JSON.parse(lines[1]!) as { type: string; soundPath: string };
+    expect(soundMessage).toEqual({ type: 'play-sound', soundPath: '/tmp/sound-\ufffd.wav', volume: 0.58 });
+    host.stop();
+  });
 });
+
+function expectAllIslandStringsWellFormed(value: unknown): void {
+  if (typeof value === 'string') {
+    expect(value.isWellFormed()).toBe(true);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) expectAllIslandStringsWellFormed(item);
+    return;
+  }
+  if (value && typeof value === 'object') {
+    for (const [key, nested] of Object.entries(value)) {
+      expect(key.isWellFormed()).toBe(true);
+      expectAllIslandStringsWellFormed(nested);
+    }
+  }
+}
+
+async function createLifecycleHarness() {
+  const children: FakeNativeProcess[] = [];
+  h.spawn.mockImplementation(() => {
+    const child = createFakeChild();
+    children.push(child);
+    return child;
+  });
+  const { MacAgentIslandNativeHost } = await import('../MacAgentIslandNativeHost.js');
+  const host = new MacAgentIslandNativeHost(createOptions());
+  const enable = async (): Promise<void> => {
+    host.publish(createDisplayState(), createFrame());
+    await vi.advanceTimersByTimeAsync(0);
+  };
+  return { children, host, enable };
+}
+
+async function reportReady(child: FakeNativeProcess): Promise<void> {
+  (child.stdout as PassThrough).write(`${JSON.stringify({ type: 'ready' })}\n`);
+  await vi.advanceTimersByTimeAsync(0);
+}
+
+async function exitChild(child: FakeNativeProcess, signal: NodeJS.Signals): Promise<void> {
+  Object.assign(child, { signalCode: signal });
+  child.emit('exit', null, signal);
+  await vi.advanceTimersByTimeAsync(0);
+}
 
 function createFakeChild(): FakeNativeProcess {
   const child = new EventEmitter() as FakeNativeProcess & {
@@ -589,6 +828,7 @@ function createFakeChild(): FakeNativeProcess {
   child.stdin = new PassThrough();
   child.stdout = new PassThrough();
   child.stderr = new PassThrough();
+  Object.assign(child, { exitCode: null, signalCode: null });
   child.killed = false;
   child.kill = vi.fn(() => {
     child.killed = true;
@@ -654,3 +894,31 @@ function createFrame(): AgentIslandNativeFrame {
 function sha256(value: string): string {
   return createHash('sha256').update(value).digest('hex');
 }
+
+it('delivers the latest island state when the previous helper exits while re-enabling', async () => {
+  const children: FakeNativeProcess[] = [];
+  h.spawn.mockImplementation(() => {
+    const child = createFakeChild();
+    children.push(child);
+    return child;
+  });
+  const { MacAgentIslandNativeHost } = await import('../MacAgentIslandNativeHost.js');
+  const host = new MacAgentIslandNativeHost(createOptions());
+  host.publish(createDisplayState(), createFrame());
+  await vi.advanceTimersByTimeAsync(0);
+  host.suspend();
+  host.publish(createDisplayState(), createFrame());
+  await vi.advanceTimersByTimeAsync(0);
+  expect(children).toHaveLength(2);
+  children[0]!.emit('exit', null, 'SIGTERM');
+  await vi.advanceTimersByTimeAsync(0);
+  host.publish({ ...createDisplayState(), updatedAt: 42 }, createFrame());
+  await vi.advanceTimersByTimeAsync(0);
+  (children[1]!.stdout as PassThrough).write('{"type":"ready"}\n');
+  await vi.advanceTimersByTimeAsync(0);
+  expect.soft(host.available).toBe(true);
+  expect.soft(String((children[1]!.stdin as PassThrough).read())).toContain('"updatedAt":42');
+  expect.soft(h.spawn).toHaveBeenCalledTimes(2);
+  host.stop();
+  expect(children[1]!.killed).toBe(true);
+});

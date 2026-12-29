@@ -13,9 +13,13 @@ export interface SharedTaskDispatchPolicy {
   guestsMayDelegate(): boolean;
 }
 
+export function sharedTaskGuestsMayDelegate(): boolean {
+  return readDeviceLinkSettings().sharedTaskGuestDelegation === true;
+}
+
 const defaultPolicy: SharedTaskDispatchPolicy = {
   isGuestTurn: isSharedGuestTurnActive,
-  guestsMayDelegate: () => readDeviceLinkSettings().sharedTaskGuestDelegation === true,
+  guestsMayDelegate: sharedTaskGuestsMayDelegate,
 };
 
 export function runAgentDispatchAsOwner<P, R>(

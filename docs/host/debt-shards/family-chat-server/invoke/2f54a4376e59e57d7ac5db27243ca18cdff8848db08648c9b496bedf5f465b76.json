@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:chat-server:reply",
+  "row": "| `maker:chat-server:reply` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

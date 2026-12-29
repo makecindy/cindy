@@ -368,11 +368,9 @@ function findBestLatinOrMixedMatch(
   return best;
 }
 
-function dictationAlreadyContainsExactTerm(normalizedDictation: string, termKey: string): boolean {
-  if (!termKey) return false;
-  if (HAS_CJK_PATTERN.test(termKey)) {
-    return normalizedDictation.includes(termKey);
-  }
+function dictationContainsExactTerm(normalizedDictation: string, termKey: string): boolean {
+  if (!termKey || !normalizedDictation.includes(termKey)) return false;
+  if (HAS_CJK_PATTERN.test(termKey)) return true;
   const escaped = termKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return new RegExp(`(^|[^a-z0-9])${escaped}(?=$|[^a-z0-9])`, 'i').test(normalizedDictation);
 }
@@ -448,7 +446,7 @@ export function buildFuzzyUserDictionaryMatches(
 
   const matches: MatchCandidate[] = [];
   for (const candidate of candidates) {
-    const exactAlias = candidate.aliases.find((alias) => normalizedDictation.includes(alias.matchText));
+    const exactAlias = candidate.aliases.find((alias) => dictationContainsExactTerm(normalizedDictation, alias.matchText));
     if (exactAlias) {
       matches.push({
         surface: exactAlias.text,
@@ -462,7 +460,7 @@ export function buildFuzzyUserDictionaryMatches(
       continue;
     }
 
-    if (dictationAlreadyContainsExactTerm(normalizedDictation, candidate.termKey)) {
+    if (dictationContainsExactTerm(normalizedDictation, candidate.termKey)) {
       continue;
     }
 

@@ -202,6 +202,29 @@ describe('BotSessionContentHeader', () => {
     expect(navigate).toHaveBeenCalledWith('/bots/bot-1/session/sess-1?settings=1');
   });
 
+  it.each([
+    [[2, 1], '3', 'bots.groupChat.server.thread.openIndex · sidebar.teammateUnreadMessageCount'],
+    [[100, 60], '99+', 'bots.groupChat.server.thread.openIndex · sidebar.teammateUnreadMessageCount'],
+    [[0, undefined], null, 'bots.groupChat.server.thread.openIndex'],
+  ] as const)('adds up unread topic replies %j on the topic button only', (counts, badge, label) => {
+    deviceData.local = [{ ...localCindy, id: bot.id, sessions: counts.map((unreadCount, index) => (
+      { id: `topic-${index}`, role: 'thread', status: 'active', unreadCount })) } as unknown as import('../botStore').BotProfile];
+    const view = render(<BotSessionContentHeader bot={bot} toggleIndex={vi.fn()} />);
+    const button = screen.getByRole('button', { name: label });
+    expect(button.textContent).toBe(badge ?? '');
+    view.rerender(<BotSessionContentHeader bot={bot} />);
+    expect(screen.queryByRole('button', { name: label })).toBeNull();
+    view.rerender(<BotSessionContentHeader bot={{ ...bot, deviceId: 'desk' }} toggleIndex={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'bots.groupChat.server.thread.openIndex' }).textContent).toBe('');
+  });
+
+  it('shows no topic count where topics cannot be opened', () => {
+    vi.stubGlobal('electronAPI', { ...window.electronAPI, hostClientMode: true });
+    deviceData.local = [{ ...localCindy, id: bot.id, sessions: [{ id: 'topic', role: 'thread', status: 'active', unreadCount: 2 }] } as unknown as import('../botStore').BotProfile];
+    render(<BotSessionContentHeader bot={bot} toggleIndex={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'bots.groupChat.server.thread.openIndex' }).textContent).toBe('');
+  });
+
   it('keeps voice startup in the composer and configuration behind settings', () => {
     render(<BotSessionContentHeader bot={bot} />);
     expect(screen.queryByRole('button', { name: 'bots.voiceMode.title' })).toBeNull();
@@ -219,14 +242,26 @@ describe('BotSessionContentHeader', () => {
     expect(screen.getAllByRole('button')).toHaveLength(2);
   });
 
-  it('offers add-to-group only in an active local teammate’s canonical private chat', () => {
+  it('offers add-to-group in canonical private chats for active local and cloud-backed remote teammates', () => {
     deviceData.local = [localCindy];
+    resetCompanionCloudStoreForTests();
     const view = render(<BotSessionContentHeader bot={{ ...localCindy, canonicalChat: true }} />);
     expect(screen.getByRole('button', { name: 'bots.groupChat.addFromChat.triggerFor' })).toBeTruthy();
     view.rerender(<BotSessionContentHeader bot={localCindy} />);
     expect(screen.queryByRole('button', { name: 'bots.groupChat.addFromChat.triggerFor' })).toBeNull();
     view.rerender(<BotSessionContentHeader bot={{ ...localCindy, canonicalChat: true, deviceId: 'cloud', deviceName: 'Cloud' }} />);
     expect(screen.queryByRole('button', { name: 'bots.groupChat.addFromChat.triggerFor' })).toBeNull();
+    act(() => {
+      resetCompanionCloudStoreForTests({
+        enabled: true,
+        selfDeviceId: 'desk-a',
+        humanActorId: 'human-1',
+        actors: [{ id: 'actor-remote', externalId: localCindy.id, name: localCindy.name, avatar: null, homeDeviceId: 'cloud' }],
+        demotedBotIds: [],
+      });
+    });
+    expect(screen.getByRole('button', { name: 'bots.groupChat.addFromChat.triggerFor' })).toBeTruthy();
+    resetCompanionCloudStoreForTests();
   });
 
   it('opens settings and offers 近况 for a remote teammate with a live main task', () => {

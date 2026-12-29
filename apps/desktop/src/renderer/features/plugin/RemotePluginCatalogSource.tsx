@@ -34,6 +34,7 @@ import { consentPluginIdentitySource } from '../../../shared/ghostPermissionDeta
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 
 import type {
+  RemoteInstalledGhost,
   PluginManagementReceipt,
   PluginManagementProject,
   PluginManagementProjectState,
@@ -54,6 +55,7 @@ import { RemotePluginConfiguration } from './RemotePluginConfiguration';
 import { CatalogManagementNotice } from './PluginManagementLayout';
 import { PluginProjectMenu } from './PluginScopePicker';
 import { toGhostPluginDetail, toGhostPluginListItem } from './lib/ghostPluginViewModel';
+import { remoteAccountReconnectText } from './lib/oauthReconnectSuggestion';
 import {
   marketItemMatchesInstalledGhost,
   publicPublisherFilter,
@@ -151,6 +153,7 @@ export function RemotePluginCatalogSource({
   const readRevision = useRef(0),
     detailRevision = useRef(0);
   const operation = useRef<string | null>(null),
+    begunOperation = useRef<string | null>(null),
     preparing = useRef(false);
   const [preparingUi, setPreparingUi] = useState(false);
   const dialog = useRef<AbortController | null>(null);
@@ -377,6 +380,7 @@ export function RemotePluginCatalogSource({
         }
         installingRecommendation.current = null;
         operation.current = null;
+        begunOperation.current = null;
         setStatus(null);
         const recovery = next.phase === 'failed' ? ghostReinstallCleanupErrorKey(next.errorCode) : undefined;
         const message = t(recovery ?? 'settings.ghosts.remote.' + (
@@ -434,7 +438,7 @@ export function RemotePluginCatalogSource({
             });
           }
         } catch {
-          if (writable()) setStatus('unknown');
+          if (writable() && operation.current === next.operationId) setStatus('unknown');
         } finally {
           if (dialog.current === abort) dialog.current = null;
         }
@@ -445,14 +449,27 @@ export function RemotePluginCatalogSource({
   const poll = useCallback(async () => {
     const id = operation.current;
     if (!id || !writable()) return;
+    const begun = begunOperation.current === id;
     try {
       await acceptReceipt(
         parsePluginManagementReceipt(await invoke('operation', { operationId: id }), id),
       );
-    } catch {
-      if (writable() && id === operation.current) setStatus('unknown');
+    } catch (error) {
+      if (!writable() || id !== operation.current) return;
+      if (!begun || extractIpcError(error)?.code !== 'NOT_FOUND') {
+        setStatus('unknown');
+        return;
+      }
+      operation.current = null;
+      begunOperation.current = null;
+      installingRecommendation.current = null;
+      dialog.current?.abort();
+      setReceipt(null);
+      setStatus(null);
+      toast.warning(t('settings.ghosts.remote.receiptLost'));
+      await refresh();
     }
-  }, [acceptReceipt, invoke, writable]);
+  }, [acceptReceipt, invoke, refresh, t, writable]);
   useEffect(() => {
     if (!online || !receipt || !operation.current) return;
     let alive = true,
@@ -505,7 +522,9 @@ export function RemotePluginCatalogSource({
         const input = {
           operationId: id,
           kind,
-          ...(snapshot?.uiCapabilityApproval === true ? { uiConsentVersion: 1 } : {}),
+          ...(snapshot?.uiCapabilityApproval === true ? {
+            uiConsentVersion: snapshot.composerPetConsent === true && ['install', 'install-file', 'install-share'].includes(kind) ? 2 : 1,
+          } : {}),
           ...(ghost
             ? { expectedInstalledApproval: remoteInstalledApprovalToken(ghost, kind) }
             : {}),
@@ -522,12 +541,9 @@ export function RemotePluginCatalogSource({
             ? { projectId: project.id, expectedProjectRevision: projectState!.revision }
             : {}),
         };
-        await acceptReceipt(
-          parsePluginManagementReceipt(
-            await invoke('begin', input, ghost ? installedGhostStoragePart(ghost) : undefined),
-            id,
-          ),
-        );
+        const response = await invoke('begin', input, ghost ? installedGhostStoragePart(ghost) : undefined);
+        if (id === operation.current) begunOperation.current = id;
+        await acceptReceipt(parsePluginManagementReceipt(response, id));
       } catch (error) {
         if (current() && id === operation.current) {
           const code = extractIpcError(error)?.code;
@@ -541,6 +557,7 @@ export function RemotePluginCatalogSource({
             ].includes(code ?? '')
           ) {
             operation.current = null;
+            begunOperation.current = null;
             setReceipt({ operationId: id, phase: 'failed', errorCode: code });
             setStatus('actionFailed');
           } else setStatus('unknown');
@@ -557,6 +574,7 @@ export function RemotePluginCatalogSource({
       projectState,
       projectReadStatus,
       snapshot?.uiCapabilityApproval,
+      snapshot?.composerPetConsent,
       snapshot?.installSource,
     ],
   );
@@ -642,7 +660,7 @@ export function RemotePluginCatalogSource({
     }
   };
   const busy = !online || unsupported || preparingUi || !!operation.current;
-  const effectiveGhost = (item: InstalledGhost): InstalledGhost =>
+  const effectiveGhost = (item: RemoteInstalledGhost): RemoteInstalledGhost =>
     project
       ? {
           ...item,
@@ -952,6 +970,7 @@ export function RemotePluginCatalogSource({
       <PluginCatalogView overlay={overlay} notice={detailNotice} detail={{ installed: {
         remote: true,
         remoteConfiguration: configuration,
+        remoteAccountNotice: online ? remoteAccountReconnectText(t, installed, device.name) : undefined,
         ghost: installed,
         marketItem: snapshot?.market.items.find(item => marketItemMatchesInstalledGhost(item, ghost)),
         detail: toGhostPluginDetail(installed),
@@ -1064,7 +1083,8 @@ export function RemotePluginCatalogSource({
             }
             const installed = filteredGhosts![index]!;
             const id = installedGhostStoragePart(installed);
-            const item = { ...toGhostPluginListItem(effectiveGhost(installed)), canUse: false, tabPanel: false };
+            const effective = effectiveGhost(installed);
+            const item = { ...toGhostPluginListItem(effective), canUse: false, tabPanel: false };
             const marketItem = snapshot?.market.items.find(entry => marketItemMatchesInstalledGhost(entry, installed));
             const update = snapshot?.market.items.find(entry =>
               entry.installState === 'update-available' && marketItemMatchesInstalledGhost(entry, installed),
@@ -1075,6 +1095,7 @@ export function RemotePluginCatalogSource({
               author={installed.manifest.author}
               marketItem={marketItem}
               showLocalUnread={false}
+              accountNotice={online ? remoteAccountReconnectText(t, effective, device.name) : undefined}
               sourceLabel={installed.namespace ?? t('settings.ghosts.remote.personalInstall')}
               onManage={() => {
                 captureCatalogScroll();

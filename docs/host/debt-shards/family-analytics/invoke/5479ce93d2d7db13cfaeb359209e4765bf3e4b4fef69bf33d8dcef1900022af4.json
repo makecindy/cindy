@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "analytics:settings-set-enabled",
+  "row": "| `analytics:settings-set-enabled` | invoke | contract | — | 0 | `analyticsSettingsService.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}
