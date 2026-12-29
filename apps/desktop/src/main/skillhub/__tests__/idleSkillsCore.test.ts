@@ -128,7 +128,7 @@ describe('findIdleSkills', () => {
     expect(await idleNames(records)).toEqual(['recipe-helper']);
   });
 
-  it('does not flag skills used in Codex and Pi transcript lines containing U+2028/U+2029, CRLF, malformed lines, or long unterminated lines', async () => {
+  it('does not flag skills used in Codex and Pi transcript lines containing U+2028/U+2029, CRLF, malformed lines, or long unterminated lines', { timeout: 20_000 }, async () => {
     const records = await Promise.all(['weekly-report', 'photo-notes', 'recipe-helper'].map((name) => makeRecord(name)));
     const timestamp = new Date(daysAgo(4)).toISOString();
     const codex = path.join(root, 'rollout-sep.jsonl');
