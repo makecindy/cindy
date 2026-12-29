@@ -323,6 +323,67 @@ describe('saveAs', () => {
       ).saveAs({ url: 'xdt-image://s/i.png' }),
     ).rejects.toThrow(/\[INTERNAL\] disk full/);
   });
+
+  it('copies from the opened handle after verifying dev/ino identity and rejects swapped or symlinked sources', async () => {
+    const file = path.resolve('/tmp/report.html');
+    const copyTo = vi.fn(async () => {});
+    const close = vi.fn(async () => {});
+    const matchingDeps = makeDeps({
+      statSource: vi.fn(async () => ({ dev: 7n, ino: 42n, isFile: () => true })),
+      openSource: vi.fn(async () => ({
+        readStat: vi.fn(async () => ({ dev: 7n, ino: 42n, isFile: () => true })),
+        copyTo,
+        close,
+      })),
+    });
+    await expect(
+      createLightboxMediaHandlers(matchingDeps).saveAs({ url: localFileUrl(file), exactPath: true }),
+    ).resolves.toEqual({ canceled: false, savedPath: '/downloads/out.png' });
+    expect(copyTo).toHaveBeenCalledWith('/downloads/out.png');
+    expect(close).toHaveBeenCalledOnce();
+    expect(matchingDeps.copyFile).not.toHaveBeenCalled();
+
+    const swappedCopy = vi.fn(async () => {});
+    const swappedClose = vi.fn(async () => {});
+    const swappedDeps = makeDeps({
+      statSource: vi.fn(async () => ({ dev: 7n, ino: 42n, isFile: () => true })),
+      openSource: vi.fn(async () => ({
+        readStat: vi.fn(async () => ({ dev: 7n, ino: 99n, isFile: () => true })),
+        copyTo: swappedCopy,
+        close: swappedClose,
+      })),
+    });
+    await expect(
+      createLightboxMediaHandlers(swappedDeps).saveAs({ url: localFileUrl(file), exactPath: true }),
+    ).rejects.toThrow(/\[PERMISSION_DENIED\]/);
+    expect(swappedCopy).not.toHaveBeenCalled();
+    expect(swappedClose).toHaveBeenCalledOnce();
+
+    const eloopDeps = makeDeps({
+      statSource: vi.fn(async () => ({ dev: 7n, ino: 42n, isFile: () => true })),
+      openSource: vi.fn(async () => {
+        const err = new Error('symlink loop') as NodeJS.ErrnoException;
+        err.code = 'ELOOP';
+        throw err;
+      }),
+    });
+    await expect(
+      createLightboxMediaHandlers(eloopDeps).saveAs({ url: localFileUrl(file), exactPath: true }),
+    ).rejects.toThrow(/\[PERMISSION_DENIED\]/);
+  });
+
+  it('disables percent-decoding fallback when exactPath is set', async () => {
+    const encodedNamePath = path.resolve('/tmp/report%20final.pdf');
+    const decodedSiblingPath = path.resolve('/tmp/report final.pdf');
+    const deps = makeDeps({
+      fileExists: (candidate) => path.resolve(candidate) === decodedSiblingPath,
+    });
+    await expect(
+      createLightboxMediaHandlers(deps).saveAs({ url: localFileUrl(encodedNamePath), exactPath: true }),
+    ).rejects.toThrow(/\[NOT_FOUND\]/);
+    expect(deps.showSaveDialog).not.toHaveBeenCalled();
+    expect(deps.copyFile).not.toHaveBeenCalled();
+  });
 });
 
 describe('collectStreamWithLimit', () => {

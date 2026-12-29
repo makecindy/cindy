@@ -265,7 +265,10 @@ describe('saveChatAttachmentWithToasts', () => {
       { name: 'summary-2026.html', path: filePath },
       deps,
     );
-    expect(deps.saveLocalFile).toHaveBeenCalledWith({ url: toLocalFileUrl(filePath) });
+    expect(deps.saveLocalFile).toHaveBeenCalledWith({
+      url: toLocalFileUrl(filePath),
+      exactPath: true,
+    });
     expect(deps.saveAs).not.toHaveBeenCalled();
     expect(deps.stageDangerous).not.toHaveBeenCalled();
     expect(deps.fetchRemoteFile).not.toHaveBeenCalled();

@@ -31,7 +31,7 @@ export interface ChatAttachmentSaveDeps {
     observer?: FileTransferObserver,
   ): Promise<string | null>;
   saveAs(params: { sourcePath: string; suggestedName: string }): Promise<SaveResult>;
-  saveLocalFile(params: { url: string }): ReturnType<typeof window.electronAPI.saveMediaAs>;
+  saveLocalFile(params: { url: string; exactPath?: boolean }): ReturnType<typeof window.electronAPI.saveMediaAs>;
   success(message: string): void;
   warning(message: string): void;
   error(message: string): void;
@@ -104,7 +104,7 @@ export async function saveChatAttachmentWithToasts(
     !isSafetyDowngradedAttachment({ name: file.name, path: sourcePath })
   ) {
     try {
-      const saved = await deps.saveLocalFile({ url: toLocalFileUrl(sourcePath) });
+      const saved = await deps.saveLocalFile({ url: toLocalFileUrl(sourcePath), exactPath: true });
       if (saved.canceled) return 'canceled';
       deps.success(i18n.t('chat.userMessage.attachmentSaved', { name: file.name }));
       return 'saved';

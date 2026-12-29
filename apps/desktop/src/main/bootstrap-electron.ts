@@ -10952,6 +10952,21 @@ const registerIpcHandlers = () => {
       },
       fileExists: (absPath) => fs.existsSync(absPath),
       statSize: async (absPath) => (await fs.promises.stat(absPath)).size,
+      statSource: (absPath) => fs.promises.stat(absPath, { bigint: true }),
+      openSource: async (absPath) => {
+        const noFollow = typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
+        const handle = await fs.promises.open(absPath, fs.constants.O_RDONLY | noFollow);
+        return {
+          readStat: () => handle.stat({ bigint: true }),
+          copyTo: async (targetPath) => {
+            await pipeline(
+              handle.createReadStream({ autoClose: false, start: 0 }),
+              fs.createWriteStream(targetPath),
+            );
+          },
+          close: () => handle.close(),
+        };
+      },
       copyFile: (src, dest) => fs.promises.copyFile(src, dest),
       writeFile: (dest, data) => fs.promises.writeFile(dest, data),
       readFile: (absPath) => fs.promises.readFile(absPath),

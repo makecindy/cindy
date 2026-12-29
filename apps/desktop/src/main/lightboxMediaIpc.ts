@@ -12,7 +12,9 @@ export function registerLightboxMediaIpc(deps: Omit<LightboxMediaDeps, 'cacheIma
   ipcMain.handle('media:open-with-default-app', (_event, params: { url: string }) =>
     lightboxMedia.openWithDefaultApp(params),
   );
-  ipcMain.handle('media:save-as', (_event, params: { url: string }) => lightboxMedia.saveAs(params));
+  ipcMain.handle('media:save-as', (_event, params: { url: string; exactPath?: boolean }) =>
+    lightboxMedia.saveAs(params),
+  );
   ipcMain.handle('media:cache-for-session', (event, params: { url: string; sessionId: string }) => {
     assertTrustedAppRendererEvent(event);
     return lightboxMedia.cacheForSession(params);
