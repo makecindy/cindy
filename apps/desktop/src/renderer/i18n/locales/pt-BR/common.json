@@ -28241,7 +28241,7 @@
     },
     "requirements": {
       "platform": "Windows x64, macOS x64/arm64 e Linux x64/arm64 são compatíveis. Compile no sistema operacional correspondente.",
-      "git": "Requer Git 2.x ou mais recente funcionando. Não é necessária uma conta no GitHub.",
+      "git": "Requer Git 2.36 ou mais recente funcionando (atualize o Git se for anterior). Não é necessária uma conta no GitHub.",
       "gitLfs": "Requer Git LFS para obter arquivos grandes do código-fonte.",
       "node": "Requer Node.js ≥ 22.12.",
       "pnpm": "Requer pnpm ≥ 10.7 e < 11; a versão 10.33.2 é recomendada. Downloads automáticos estão desativados nesta verificação.",

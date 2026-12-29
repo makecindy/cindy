@@ -27817,7 +27817,7 @@
     },
     "requirements": {
       "platform": "Mendukung Windows x64, macOS x64/arm64, dan Linux x64/arm64; build di OS yang sesuai.",
-      "git": "Perlu Git 2.x atau lebih baru yang bisa dijalankan; akun GitHub tidak diperlukan.",
+      "git": "Perlu Git 2.36 atau lebih baru yang bisa dijalankan (perbarui Git jika lebih lama); akun GitHub tidak diperlukan.",
       "gitLfs": "Perlu Git LFS untuk mengambil berkas besar di kode sumber.",
       "node": "Perlu Node.js ≥ 22.12.",
       "pnpm": "Perlu pnpm ≥ 10.7 dan < 11; 10.33.2 direkomendasikan. Unduhan otomatis dimatikan saat pemeriksaan.",
