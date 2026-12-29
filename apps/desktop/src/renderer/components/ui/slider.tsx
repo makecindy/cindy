@@ -108,10 +108,10 @@ const Slider = React.forwardRef<
             current.returnedToStart &&
             !props.disabled &&
             !event.defaultPrevented &&
-            current.target.hasPointerCapture(current.id)
+            current.target.hasPointerCapture(current.id) &&
+            values.length === current.before.length &&
+            values.every((value, index) => value === current.before[index])
           ) {
-            event.preventDefault();
-            current.target.releasePointerCapture(current.id);
             onValueCommit?.(current.before);
           }
         }}
