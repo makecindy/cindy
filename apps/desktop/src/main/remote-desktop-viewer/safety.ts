@@ -88,15 +88,22 @@ export class ViewerSafety {
     this.baseline = { local: '', remote: '' };
     this.localReadCache = {};
   }
-  recordMacPaste(json: string): void {
-    const { local, remote } = this.baseline;
-    this.baseline = { local, remote, ...clipboardWriteDigests(json, clipboardDigest, 'darwin') };
+  recordMacPaste(pasted: { json: string; local: string } | undefined): void {
+    if (!pasted) {
+      this.resetClipboardBaseline();
+      for (const peer of this.clipboardPeers()) peer.resetClipboardBaseline();
+      return;
+    }
+    this.baseline = {
+      local: pasted.local, remote: this.baseline.remote,
+      ...clipboardWriteDigests(pasted.json, clipboardDigest, 'darwin'),
+    };
     this.shareClipboardBaseline('manual');
   }
   private shareClipboardBaseline(source: 'manual' | 'sync'): void {
     for (const peer of this.clipboardPeers()) {
-      const { local, remote } = source === 'sync' ? this.baseline : peer.baseline;
-      peer.baseline = { ...this.baseline, local, remote };
+      const remote = source === 'sync' ? this.baseline.remote : peer.baseline.remote;
+      peer.baseline = { ...this.baseline, remote };
     }
   }
   private inheritClipboardDigests(): void {
@@ -108,9 +115,11 @@ export class ViewerSafety {
     );
     const local = match ?? peers.find(peer => peer.local === baseline.local && peer.localDigest);
     const remote = match ?? peers.find(peer => peer.remote === baseline.remote && peer.remoteDigest);
-    if (local) baseline.localDigest = local.localDigest;
+    if (local) {
+      baseline.localDigest = local.localDigest;
+      baseline.remoteEchoDigest = local.remoteEchoDigest;
+    }
     if (remote) baseline.remoteDigest = remote.remoteDigest;
-    baseline.remoteEchoDigest = local?.remoteEchoDigest;
     if (match) baseline.initial = false;
     else if (local || remote) baseline.initial = 'partial';
   }
@@ -303,7 +312,7 @@ export class ViewerSafety {
     try {
       await engine.tick(options.intent);
       if (current()) {
-        if (!previousLocal && !options.intent && baseline.initial) this.inheritClipboardDigests();
+        if (!previousRemote && !options.intent && baseline.initial) this.inheritClipboardDigests();
         this.clearClipboardErrorNotice();
         this.failures = 0;
       }

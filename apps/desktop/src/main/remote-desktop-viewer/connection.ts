@@ -688,8 +688,7 @@ export class RemoteViewerConnection {
         if (!transfer.macTransfer) await this.safetyState.pause();
         check();
         this.clipboardProgress = 0;
-        let pasted: string | undefined;
-        await transferClipboardContent(
+        const pasted = await transferClipboardContent(
           action,
           lease,
           async (message) => {
@@ -700,10 +699,8 @@ export class RemoteViewerConnection {
           },
           check,
           {
-            read: async () => {
-              pasted = await this.deps.clipboard!.read(current, true);
-              return pasted;
-            },
+            version: transfer.macTransfer ? () => this.deps.clipboard!.version(current) : undefined,
+            read: () => this.deps.clipboard!.read(current, true),
             write: async (json) => {
               await this.deps.clipboard!.write(json, undefined, current);
             },
@@ -713,7 +710,7 @@ export class RemoteViewerConnection {
           },
         );
         check();
-        if (pasted && transfer.macTransfer) this.safetyState.recordMacPaste(pasted);
+        if (transfer.macTransfer && action === 'paste') this.safetyState.recordMacPaste(pasted);
       } else if (action === 'copy') {
         const result = (await this.deps.request(
           this.target!.deviceId,

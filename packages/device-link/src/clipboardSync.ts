@@ -392,24 +392,29 @@ export class ClipboardSync {
       local = await this.deps.localVersion();
       this.check();
       remote = await this.remoteVersion();
-      if (!this.baseline.local && !intent) {
+      const initialized = !!this.baseline.remote;
+      if (!initialized && (!intent || this.baseline.local)) {
         const cache = this.deps.localReadCache;
+        const pasted = this.baseline.local === local ? this.baseline.localDigest : undefined;
         Object.assign(this.baseline, {
-          local,
-          remote,
-          localDigest: this.baseline.localDigest ?? (cache?.version === local ? cache.digest : undefined),
+          localDigest: pasted ?? (cache?.version === local ? cache.digest : undefined),
+          remoteDigest: undefined,
+          remoteEchoDigest: pasted ? this.baseline.remoteEchoDigest : undefined,
           localConcealed: false,
           syncedCopy: undefined,
-          initial: !this.baseline.remoteDigest,
+          initial: pasted ? "partial" : true,
         });
-        return;
+        if (!intent) {
+          Object.assign(this.baseline, { local, remote });
+          return;
+        }
       }
-      let remoteChanged = this.baseline.local
+      let remoteChanged = initialized
         ? remote !== this.baseline.remote
         : intent === "copy";
       const initialPaste =
         intent === "paste" &&
-        (!this.baseline.local ||
+        (!initialized ||
           (!!this.baseline.initial && !remoteChanged));
       const retryDeniedPaste =
         intent === "paste" && this.baseline.localDenied === true;
@@ -421,7 +426,7 @@ export class ClipboardSync {
         initialPaste ||
         retryDeniedPaste ||
         concealedPaste ||
-        (this.baseline.local ? local !== this.baseline.local : false);
+        (initialized && local !== this.baseline.local);
       if (!localChanged && !remoteChanged) return;
       const skipped =
         (side: "local" | "remote") =>

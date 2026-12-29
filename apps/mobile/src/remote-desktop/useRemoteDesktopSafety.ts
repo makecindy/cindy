@@ -2,13 +2,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Platform } from "react-native";
 import {
   supportsRemoteDesktopPrivacyStart,
-  type clipboardWriteDigests,
   type ClipboardSyncIntent,
   type RemoteDesktopCapabilities,
   type RemoteDesktopLease,
   type RemoteDesktopRequest,
 } from "@cindy/device-link";
 import { remotePresentation } from "../../modules/cindy-remote-presentation/src";
+import type { transferClipboardContent } from "./clipboardTransfer";
 import { useRemoteDesktopPreference } from "./useLockOnExitPreference";
 import {
   ClipboardSync,
@@ -370,7 +370,7 @@ export function useRemoteDesktopSafety(
     await triggerSync.current?.(intent);
   }, []);
   const withClipboardSyncPaused = useCallback(
-    async (work: () => Promise<ReturnType<typeof clipboardWriteDigests> | void>) => {
+    async (work: () => Promise<Awaited<ReturnType<typeof transferClipboardContent>> | void>) => {
       const baseline = syncBaseline.current;
       manualDepth.current++;
       cancelPollTimer.current?.();
@@ -383,7 +383,7 @@ export function useRemoteDesktopSafety(
           value === "clipboardSyncPermission" ? null : value,
         );
         Object.assign(baseline.value, {
-          local: digests ? baseline.value.local : "",
+          local: digests?.local ?? "",
           remote: digests ? baseline.value.remote : "",
           localDigest: digests?.localDigest,
           remoteDigest: digests?.remoteDigest,

@@ -16,14 +16,11 @@ export async function transferClipboardContent(
   const native = remotePresentation;
   if (!native?.readClipboard || !native.writeClipboard)
     throw new Error("CLIPBOARD_UPGRADE");
-  let pasted: string | undefined;
-  await transfer(action, lease, request, check, {
-    read: async () => {
-      pasted = await native.readClipboard!();
-      return pasted;
-    },
+  const pasted = await transfer(action, lease, request, check, {
+    version: syncPlatform === "darwin" ? native.clipboardVersion?.bind(native) : undefined,
+    read: native.readClipboard.bind(native),
     write: native.writeClipboard.bind(native),
   });
-  if (pasted && syncPlatform === "darwin")
-    return clipboardWriteDigests(pasted, clipboardDigest, syncPlatform);
+  if (pasted)
+    return { local: pasted.local, ...clipboardWriteDigests(pasted.json, clipboardDigest, syncPlatform) };
 }

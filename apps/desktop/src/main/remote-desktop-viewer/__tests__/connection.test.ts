@@ -129,7 +129,11 @@ describe('standalone remote viewer authority', () => {
     }
   });
   const pasteScenarios = ['echo', 'large', 'rich echo', 'new local', 'new remote', 'failed'];
-  const firstPollScenarios = ['first poll', 'before both polls', 'late window'];
+  const recopyScenarios = [
+    'recopy local', 'recopy remote', 'recopy on both', 'recopy before both polls',
+    'version unavailable', 'early copy shortcut', 'early paste shortcut',
+  ];
+  const firstPollScenarios = ['first poll', 'before both polls', 'late window', ...recopyScenarios];
   it.each([
     ...pasteScenarios.map(scenario => ({ scenario, switchWindow: false })),
     ...[...pasteScenarios, 'during commit', 'in-flight sync', ...firstPollScenarios, 'other device']
@@ -169,7 +173,7 @@ describe('standalone remote viewer authority', () => {
         return original(target, message, check);
       });
       const generation = await control();
-      if (scenario !== 'before both polls') await connection.safety(generation);
+      if (!scenario.endsWith('before both polls')) await connection.safety(generation);
       if (switchWindow) {
         Object.assign(sibling.clipboard, clipboard);
         sibling.request.mockImplementation(request.getMockImplementation()!);
@@ -180,6 +184,8 @@ describe('standalone remote viewer authority', () => {
         }
       }
       if (scenario === 'new remote') localVersion = '2';
+      if (scenario === 'version unavailable')
+        vi.spyOn(clipboard, 'version').mockRejectedValueOnce(new Error('DESKTOP_CLIPBOARD_UNAVAILABLE'));
       const paste = vi.fn(() => connection.clipboard(generation, 'paste'));
       if (scenario === 'in-flight sync') {
         vi.spyOn(sibling.clipboard, 'version').mockImplementationOnce(async () => {
@@ -190,6 +196,42 @@ describe('standalone remote viewer authority', () => {
       } else await paste();
       expect(paste).toHaveBeenCalledOnce();
       expect(await paste.mock.results[0].value).toMatchObject({ ok: scenario !== 'failed' });
+      if (recopyScenarios.includes(scenario)) {
+        const originalLocal = local;
+        const next = JSON.stringify({ text: 'B' });
+        const fromRemote = scenario === 'recopy remote' || scenario === 'early copy shortcut';
+        if (!fromRemote) {
+          remote = next;
+          remoteVersion = '3';
+        }
+        if (fromRemote || scenario === 'recopy on both') {
+          local = next;
+          localVersion = '2';
+        }
+        if (scenario.endsWith('shortcut')) {
+          await sibling.connection.syncClipboard(sibling.connection.generation, fromRemote ? 'copy' : 'paste');
+        } else {
+          await sibling.connection.focusChanged();
+          expect(write).not.toHaveBeenCalled();
+          if (fromRemote) remoteVersion = '4';
+          else {
+            local = originalLocal;
+            localVersion = '3';
+          }
+          await sibling.connection.focusChanged();
+        }
+        const sends = sibling.request.mock.calls.map(([, m]) => m).filter(m => m.action === 'paste');
+        if (fromRemote) {
+          expect(write.mock.calls).toEqual([[remote, '2', expect.any(Function)]]);
+          expect(sends).toEqual([]);
+        } else {
+          expect(sends).toMatchObject([{ sync: true, version: '3', data: originalLocal }]);
+          expect(write).not.toHaveBeenCalled();
+        }
+        sibling.connection.deactivate();
+        connection.deactivate();
+        return;
+      }
       if (scenario === 'new remote') remote = JSON.stringify({ text: 'new on Mac' });
       if (scenario === 'new remote' || scenario === 'failed') remoteVersion = '3';
       if (scenario === 'new local' || scenario === 'rich echo') {
