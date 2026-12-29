@@ -1687,5 +1687,40 @@ process.stdin.on('end', () => process.exit(0));
     expect(await restoreRecordedWorktreeOutcome(detached.sessionId, detached.path)).toBe(false);
     expect((await readRecycleRecord(detached.path, detached.sessionId))?.phase).toBe('removed');
     expect(await git(repo, 'rev-parse', detachedRecord.snapshot!.ref)).toBe(detachedHead);
+
+    const aliased = await createFixture('manual-recreate-aliased');
+    await fs.rm(path.join(aliased.path, 'draft.txt'));
+    await fs.writeFile(path.join(aliased.path, 'tracked.txt'), 'aliased clean state\n');
+    await git(aliased.path, 'commit', '-am', 'aliased clean commit');
+    expect(await recycleManagedWorktree(aliased, { canRemove: async () => true })).toBe(true);
+    const otherLive = await createFixture('manual-recreate-other-live');
+    await fs.mkdir(aliased.path, { recursive: true });
+    await fs.copyFile(path.join(otherLive.path, '.git'), path.join(aliased.path, '.git'));
+    await fs.copyFile(path.join(otherLive.path, 'tracked.txt'), path.join(aliased.path, 'tracked.txt'));
+    expect(await restoreRecordedWorktreeOutcome(aliased.sessionId, aliased.path)).toBe(false);
+    expect((await readRecycleRecord(aliased.path, aliased.sessionId))?.phase).toBe('removed');
+    expect(state.registry.has(aliased.sessionId)).toBe(false);
+
+    const interrupted = await createFixture('manual-recreate-interrupted');
+    await fs.rm(path.join(interrupted.path, 'draft.txt'));
+    await fs.writeFile(path.join(interrupted.path, 'tracked.txt'), 'interrupted clean state\n');
+    await git(interrupted.path, 'commit', '-am', 'interrupted clean commit');
+    expect(await recycleManagedWorktree(interrupted, { canRemove: async () => true })).toBe(true);
+    const interruptedSnapshot = (await readRecycleRecord(interrupted.path, interrupted.sessionId))!.snapshot!;
+    await git(repo, 'worktree', 'add', interrupted.path, interrupted.branch);
+    await fs.writeFile(path.join(interrupted.path, 'tracked.txt'), 'manual edit during interrupted adoption\n');
+    const interruptedResult = await restoreRecordedWorktreeWith(interrupted.sessionId, interrupted.path, {
+      ...recoveryArchive,
+      withRuntimeGuard: task => task(() => !state.registry.has(interrupted.sessionId)),
+    });
+    expect(interruptedResult).toBe(false);
+    const midRecord = await readRecycleRecord(interrupted.path, interrupted.sessionId);
+    expect(midRecord?.phase).toBe('removed');
+    expect(midRecord?.restoredGeneration).toBe(state.registry.get(interrupted.sessionId)?.generation);
+    expect(await git(repo, 'rev-parse', interruptedSnapshot.ref)).toBe(interruptedSnapshot.commit);
+    expect(await restoreRecordedWorktreeOutcome(interrupted.sessionId, interrupted.path)).toBe(true);
+    expect((await readRecycleRecord(interrupted.path, interrupted.sessionId))?.phase).toBe('restored');
+    expect(await fs.readFile(path.join(interrupted.path, 'tracked.txt'), 'utf8')).toBe('manual edit during interrupted adoption\n');
+    expect(await git(repo, 'for-each-ref', interruptedSnapshot.ref)).toBe('');
   }, 30_000);
 });

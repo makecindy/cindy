@@ -266,6 +266,30 @@ async function isRecordedHeadReachableWithoutRecoveryRef(
   }
 }
 
+async function assertWorktreeMetadataBacklink(worktreePath: string): Promise<void> {
+  const { stdout } = await gitExec(['rev-parse', '--path-format=absolute', '--git-dir'], worktreePath);
+  const gitDir = stdout.trim();
+  if (!gitDir) throw new Error('missing worktree Git metadata');
+  const backlinkFile = path.join(gitDir, 'gitdir');
+  const backlinkStat = await fs.lstat(backlinkFile);
+  if (!backlinkStat.isFile() || backlinkStat.isSymbolicLink()) {
+    throw new Error('invalid worktree Git backlink');
+  }
+  const rawBacklink = (await fs.readFile(backlinkFile, 'utf8')).replace(/[\r\n]+$/, '');
+  if (!rawBacklink) throw new Error('missing worktree Git backlink');
+  const resolvedBacklink = path.resolve(gitDir, rawBacklink);
+  const targetStat = await fs.lstat(resolvedBacklink);
+  if (!targetStat.isFile() || targetStat.isSymbolicLink()) {
+    throw new Error('redirected worktree Git backlink');
+  }
+  if (
+    await physicalWorktreeKey(path.dirname(resolvedBacklink)) !== await physicalWorktreeKey(worktreePath)
+    || await physicalWorktreeKey(resolvedBacklink) !== await physicalWorktreeKey(path.join(worktreePath, '.git'))
+  ) {
+    throw new Error('worktree Git backlink mismatch');
+  }
+}
+
 async function tryAdoptManuallyRecreatedWorktree(
   record: RecycleRecord,
   sessionId: string,
@@ -277,6 +301,7 @@ async function tryAdoptManuallyRecreatedWorktree(
   try {
     await assertManagedResourcePath(record.meta, [worktreePath]);
     await assertWorktreeGitIdentity(record.meta);
+    await assertWorktreeMetadataBacklink(worktreePath);
   } catch {
     return false;
   }
@@ -301,8 +326,9 @@ async function tryAdoptManuallyRecreatedWorktree(
     return false;
   }
   if (!legacyGuardHeld()) return false;
-  record.directoryIdentity = identity;
   record.restoredGeneration ??= randomUUID();
+  await writeRecycleRecord(record);
+  if (!legacyGuardHeld()) return false;
   await store.set(sessionId, {
     ...record.meta,
     sessionId,
@@ -312,6 +338,7 @@ async function tryAdoptManuallyRecreatedWorktree(
   }, () => {
     if (!legacyGuardHeld()) throw new Error('Worktree recovery lost write admission');
   });
+  record.directoryIdentity = identity;
   return finishRestore(record, legacyGuardHeld);
 }
 
@@ -344,6 +371,12 @@ export async function restoreRecordedWorktreeWith(
     if (await physicalWorktreeKey(record.meta.path) !== await physicalWorktreeKey(worktreePath)) return false;
     const registered = store.get(sessionId);
     if (registered && worktreeGeneration(registered) === record.restoredGeneration) {
+      if (record.phase === 'removed') {
+        const stat = await fs.lstat(worktreePath, { bigint: true }).catch(() => null);
+        if (stat?.isDirectory() && !stat.isSymbolicLink()) {
+          record.directoryIdentity = formatDirectoryIdentity(stat);
+        }
+      }
       return finishRestore(record, legacyGuardHeld);
     }
     if (registered && worktreeGeneration(registered) !== record.generation) return false;
