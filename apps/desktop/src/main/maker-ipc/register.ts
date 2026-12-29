@@ -29861,7 +29861,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
     if (result.superseded) throw new Error('Pi model selection was superseded');
     if (result.contextWindowConfirmationRequired) {
-      throw new Error('Pi model selection needs confirmation for its smaller context window');
+      const targetWindow = result.contextWindowConfirmationRequired;
+      const currentWindow = result.currentContextWindowForConfirmation;
+      throw new Error(
+        typeof currentWindow === 'number' && currentWindow > 0
+          ? targetWindow < currentWindow
+            ? t('scheduler.piModelSelection.smallerContextWindow')
+            : t('scheduler.piModelSelection.highContextUsage')
+          : t('scheduler.piModelSelection.windowUnconfirmed'),
+      );
     }
     return {
       status: result.deferred ? 'deferred' : 'applied',

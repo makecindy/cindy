@@ -141,6 +141,7 @@ export type ApplySessionRuntimeSelection = (
   effectiveModelId?: string;
   contextWindowConfirmationRequired?: number;
   contextTokensForConfirmation?: number;
+  currentContextWindowForConfirmation?: number;
   deferForAccountHandoff?: true;
   commitSubscriptionHandoff?: () => boolean;
 }>;
@@ -1731,6 +1732,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               superseded: false,
               contextWindowConfirmationRequired: targetContextWindow,
               contextTokensForConfirmation: confirmationContextTokens,
+              currentContextWindowForConfirmation: verifiedCurrentWindow,
             };
           }
           if (preparation === 'not-needed' && recoveredPiUsageRequiresRebuild) {
@@ -2164,6 +2166,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
                 ...response,
                 contextWindowConfirmationRequired: finalPiWindow,
                 contextTokensForConfirmation: finalPressureContextTokens,
+                currentContextWindowForConfirmation: verifiedCurrentWindow,
               };
             }
             if (finalPreparation === 'rebuilt') {

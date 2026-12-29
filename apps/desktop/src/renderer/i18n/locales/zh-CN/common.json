@@ -23876,6 +23876,11 @@
     "persistent": "持久"
   },
   "scheduler": {
+    "piModelSelection": {
+      "smallerContextWindow": "Pi 模型选择需要确认，因为目标上下文窗口更小",
+      "highContextUsage": "Pi 模型选择被拦下，因为当前任务已使用大部分上下文窗口。请压缩上下文后重试。",
+      "windowUnconfirmed": "Pi 模型选择需要确认，因为无法核实上下文窗口。请在任务中确认切换后重试。"
+    },
     "feishuConfirm": "确认后，将此计划的结果发到「{{name}}」",
     "feishuUnavailable": "结果保留在这台电脑。请检查原飞书连接和对话绑定。",
     "feishuConfirmChanged": "计划或飞书绑定已变化，请重新打开详情确认。",

@@ -23977,6 +23977,11 @@
     "persistent": "Persisten"
   },
   "scheduler": {
+    "piModelSelection": {
+      "smallerContextWindow": "Pemilihan model Pi perlu dikonfirmasi karena jendela konteksnya lebih kecil",
+      "highContextUsage": "Pemilihan model Pi diblokir karena tugas ini sudah memakai sebagian besar jendela konteksnya. Ringkas konteks, lalu coba lagi.",
+      "windowUnconfirmed": "Pemilihan model Pi perlu dikonfirmasi karena jendela konteks tidak dapat diverifikasi. Konfirmasi pergantian di tugas, lalu coba lagi."
+    },
     "feishuConfirm": "Konfirmasi pengiriman hasil berikutnya ke {{name}}",
     "feishuUnavailable": "Hasil tetap di komputer ini. Periksa koneksi Feishu dan percakapan yang ditautkan.",
     "feishuConfirmChanged": "Rencana atau tautannya berubah. Buka kembali detail untuk mengonfirmasi.",

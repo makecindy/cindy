@@ -23876,6 +23876,11 @@
     "persistent": "지속"
   },
   "scheduler": {
+    "piModelSelection": {
+      "smallerContextWindow": "Pi 모델 선택은 더 작은 컨텍스트 창 때문에 확인이 필요합니다",
+      "highContextUsage": "Pi 모델 선택이 차단되었습니다. 이 작업이 이미 컨텍스트 창의 대부분을 사용하고 있습니다. 컨텍스트를 압축한 후 다시 시도하세요.",
+      "windowUnconfirmed": "Pi 모델 선택은 컨텍스트 창을 확인할 수 없어 확인이 필요합니다. 작업에서 전환을 확인한 후 다시 시도하세요."
+    },
     "feishuConfirm": "이후 결과를 {{name}}에 보내도록 확인",
     "feishuUnavailable": "결과는 이 컴퓨터에 보관됩니다. 기존 Feishu 연결과 대화 연결을 확인하세요.",
     "feishuConfirmChanged": "계획이나 연결이 변경되었습니다. 세부 정보를 다시 열어 확인하세요.",

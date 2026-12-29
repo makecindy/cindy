@@ -4,7 +4,10 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ScriptTarget, transpileModule } from 'typescript';
+import {
+  createSourceFile, forEachChild, isBinaryExpression, isIdentifier, ScriptTarget, SyntaxKind, transpileModule,
+  type Expression, type Node,
+} from 'typescript';
 import { createResolvePendingRuntimeAxisPatch } from '../pendingRuntimeAxisPatch';
 import { recordUserSessionRuntimeAxisMutation } from '../sessionRuntimeControl';
 import { ACP_SPEED_NOT_OFFERED_MESSAGE } from '@cindy/maker-shared/error-redaction';
@@ -15,6 +18,7 @@ import { createXdtHelperMcpServer } from '@cindy/mcps';
 import { BUNDLED_CATALOG, type Catalog, type CatalogModel, type ProviderView } from '@cindy/model-providers';
 import { customProviders } from '../../localDb/schema.js';
 import * as databaseSchema from '../../localDb/schema.js';
+import { createMainI18n } from '../../i18n.js';
 import { createSessionModelChoiceStore } from '../../localDb/sessionModelChoice.js';
 import * as ownerContext from '../../ownerContext.js';
 import { bindModelGroupSession, markModelGroupSessionTaskEffort, peekModelGroupSessionBinding } from '../../model-groups/sessionBindings.js';
@@ -63,8 +67,9 @@ import { MAKER_INVOKE } from '../channels.js';
 import {
   createHandleSetModel, piModelSelectionUnderLockOptions, type InternalRuntimeSelectionOptions, type SessionRuntimeSelectionPorts,
 } from '../sessionRuntimeSelectionApply.js';
-import { MakerScheduleRunner, type SchedulerRunnerRuntime } from '../../scheduler-host/runner.js';
+import { MakerScheduleRunner, type MakerScheduleRunnerDeps, type SchedulerRunnerRuntime } from '../../scheduler-host/runner.js';
 import { ScheduledModelSelectionApplyError } from '../scheduledModelSelection.js';
+import { runtimeSelectionRequiresModelWindowConfirmation } from '../scheduledRuntimeModelSelection.js';
 import type { ModelWindowSwitchPreparationResult } from '../contextOverflowRollover.js';
 import { testModelChoiceStore } from './helpers/modelChoiceStore.js';
 import { createInputEnqueueHarness } from './inputEnqueueHarness.js';
@@ -119,7 +124,7 @@ function pooledCatalog(): Catalog {
 }
 
 async function selectPoolModel(
-  action: 'hot' | 'rebuild',
+  action: 'hot' | 'refresh' | 'rebuild',
   origin: 'owner' | 'local' = 'owner',
   options: { cold?: boolean; busy?: boolean; choices?: ReturnType<typeof testModelChoiceStore>;
     finalWindow?: number; switchBoundary?: object; sessionBudget?: number } = {},
@@ -318,6 +323,39 @@ describe('local Codex subscription changes before send', () => {
 });
 
 describe('Pi model changes under the session lock', () => {
+  type ApplyScheduledPiSelection = NonNullable<MakerScheduleRunnerDeps['applyPiModelSelectionUnderLock']>;
+
+  function loadDesktopPiSelection() {
+    const file = fs.readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
+    const source = createSourceFile('register.ts', file, ScriptTarget.Latest, true);
+    function findSelection(node: Node): Expression | undefined {
+      if (isBinaryExpression(node) && node.operatorToken.kind === SyntaxKind.EqualsToken &&
+          isIdentifier(node.left) && node.left.text === 'applyPiImModelSelectionHolder') {
+        return node.right;
+      }
+      return forEachChild(node, findSelection);
+    }
+    const selection = findSelection(source);
+    if (!selection) throw new Error('Desktop Pi model selection callback is missing');
+    const compiled = transpileModule(`return (${selection.getText(source)});`, {
+      compilerOptions: { target: ScriptTarget.ES2022 },
+    }).outputText;
+    const i18n = createMainI18n(() => ['en']);
+    const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() };
+    return (handleSetModel: ReturnType<typeof createHandleSetModel>): ApplyScheduledPiSelection => {
+      const ports = {
+        handleSetModel, piModelSelectionUnderLockOptions, runtimeSelectionRequiresModelWindowConfirmation,
+        ScheduledModelSelectionApplyError, log,
+        t: i18n.t, tCount: i18n.tCount, getMainClassicalStyle: i18n.getMainClassicalStyle,
+        getResolvedMainLocale: i18n.getResolvedMainLocale, rawMainString: i18n.rawMainString,
+        lookupWithFallbackForTest: i18n.lookupWithFallbackForTest,
+      };
+      return new Function(...Object.keys(ports), compiled)(...Object.values(ports)) as ApplyScheduledPiSelection;
+    };
+  }
+
+  const createDesktopPiSelection = loadDesktopPiSelection();
+
   async function scheduledPiSession(providerId = 'openai', orcaRole: 'lead' | 'worker' | null = null) {
     const f = await selectPoolModel('hot', 'local');
     const { id, model, contextWindow } = f.row;
@@ -344,15 +382,12 @@ describe('Pi model changes under the session lock', () => {
     return { ...f, refresh };
   }
 
-  it.each([
-    { entry: 'direct', cold: false }, { entry: 'queued', cold: false },
-    { entry: 'direct', cold: true }, { entry: 'queued', cold: true },
-    { entry: 'direct', cold: false, orcaRole: 'lead' as const },
-    { entry: 'queued', cold: true, orcaRole: 'lead' as const },
-    { entry: 'direct', cold: false, orcaRole: 'worker' as const },
-  ])('dispatches repeated $entry runs following the Pi route across 90% usage (cold: $cold, orca: $orcaRole)', async ({ entry, cold, orcaRole }) => {
-    const f = await scheduledPiSession('openai', orcaRole ?? null);
-    const { id, model, providerId, contextWindow } = f.row;
+  function createScheduledPiDispatch(
+    f: Awaited<ReturnType<typeof scheduledPiSession>>,
+    entry: 'direct' | 'queued' = 'direct',
+    cold = false,
+  ) {
+    const { id } = f.row;
     const listeners = new Set<(event: AgentEvent) => void>();
     const send = vi.fn<Session['send']>(async (_message, options) => {
       await options?.onAccepted?.();
@@ -378,15 +413,7 @@ describe('Pi model changes under the session lock', () => {
       } as unknown as Maker,
       getDb: () => ({ update: () => ({ set: () => ({ where: vi.fn() }) }) }) as never,
       notifier: { notify: vi.fn() }, logger: { ...f.log, error: vi.fn() },
-      applyPiModelSelectionUnderLock: async (sid, nextModel, nextProvider, previous, options) => {
-        const result = await f.select(sid, nextModel, nextProvider, undefined, undefined,
-          piModelSelectionUnderLockOptions(previous, options));
-        if (result.contextWindowConfirmationRequired || result.superseded) {
-          throw new ScheduledModelSelectionApplyError({ model: nextModel, providerId: nextProvider },
-            result.superseded ? 'superseded' : 'context-window-confirmation');
-        }
-        return { status: result.deferred ? 'deferred' : 'applied' };
-      },
+      applyPiModelSelectionUnderLock: createDesktopPiSelection(f.select),
       schedulerQueue: entry === 'queued' ? {
         isSessionBusy: () => true, hasQueuedPrompt: () => false, isPromptTracked: () => true, removeQueuedPrompt: vi.fn(),
         enqueuePrompt: async request => {
@@ -408,12 +435,28 @@ describe('Pi model changes under the session lock', () => {
       recurring: true, manual: false, workspaceKind: 'project', workingDir: '', useWorktree: false,
       notify: { desktop: false, feishu: false }, status: 'active', createdAt: 1, updatedAt: 1,
     };
+    const fire = (index: number) => {
+      if (cold && entry === 'direct') f.releaseRuntime();
+      return runner.fire(schedule, {
+        runId: `run-${index}`, firedAt: Date.now(), signal: new AbortController().signal,
+      });
+    };
+    return { fire, send };
+  }
+
+  it.each([
+    { entry: 'direct', cold: false, orcaRole: null }, { entry: 'queued', cold: false, orcaRole: null },
+    { entry: 'direct', cold: true, orcaRole: null }, { entry: 'queued', cold: true, orcaRole: null },
+    { entry: 'direct', cold: false, orcaRole: 'lead' },
+    { entry: 'queued', cold: true, orcaRole: 'lead' },
+    { entry: 'direct', cold: false, orcaRole: 'worker' },
+  ] as const)('dispatches repeated $entry runs following the Pi route across 90% usage (cold: $cold, orca: $orcaRole)', async ({ entry, cold, orcaRole }) => {
+    const f = await scheduledPiSession('openai', orcaRole);
+    const { id, model, providerId, contextWindow } = f.row;
+    const { fire, send } = createScheduledPiDispatch(f, entry, cold);
     for (const [index, tokens] of [224_999, 225_000, 237_500, 237_500].entries()) {
       f.row.contextTokens = tokens;
-      if (cold && entry === 'direct') f.releaseRuntime();
-      await expect(runner.fire(schedule, {
-        runId: `run-${index}`, firedAt: Date.now(), signal: new AbortController().signal,
-      }), `dispatch at ${tokens}/${contextWindow}`).resolves.toMatchObject({ sessionId: id });
+      await expect(fire(index), `dispatch at ${tokens}/${contextWindow}`).resolves.toMatchObject({ sessionId: id });
       expect(f.live.setModel).toHaveBeenCalledTimes(index + 1);
       expect(f.live.setModel).toHaveBeenLastCalledWith(model, expect.objectContaining({ providerId }));
       expect(send).toHaveBeenCalledTimes(index + 1);
@@ -423,6 +466,74 @@ describe('Pi model changes under the session lock', () => {
     expect(f.rehydrate).toHaveBeenCalledTimes(cold ? 4 : 0);
     expect(f.prepareModelWindowSwitch).not.toHaveBeenCalled();
     expect(f.closeSession).not.toHaveBeenCalled();
+  });
+
+  async function scheduledPiCustomModel(targetContextWindow?: number) {
+    const providerId = 'local-scheduled000000000000000001';
+    const model = 'custom-local/deepseek-v4.1-flash';
+    const contextWindow = 1_048_576;
+    const f = await scheduledPiSession(providerId);
+    const provider: ProviderView = {
+      id: providerId, name: 'Local Pi Connection', source: 'user', connected: true,
+      auth: { method: 'apiKey' }, agents: ['pi'],
+      routing: { pi: { upstream: 'https://pi-model.example', authStrategy: 'api-key-header' } },
+      models: { pi: [{
+        id: model, name: 'DeepSeek', contextWindow: targetContextWindow ?? contextWindow, contextWindowVerified: true,
+        efforts: [], defaultEffort: null, piApi: 'openai-completions',
+      }] },
+    };
+    f.catalog.providers.push(provider);
+    Object.assign(f.row, { model, contextWindow, contextTokens: 944_821 });
+    f.live.model = model;
+    f.live.getUsageSnapshot = () => ({ contextTokens: f.row.contextTokens, contextWindow });
+    return f;
+  }
+
+  it('dispatches successive runs following a verified third-party Pi route on both sides of 90%', async () => {
+    const f = await scheduledPiCustomModel();
+    f.live.previewModelSwitch.mockResolvedValue({
+      action: 'hot', targetContextWindow: f.row.contextWindow, windowVerified: true, reason: '',
+    });
+    const { fire, send } = createScheduledPiDispatch(f);
+
+    for (const [index, tokens] of [943_718, 943_719, 944_821, 944_821].entries()) {
+      f.row.contextTokens = tokens;
+      await expect(fire(index), `dispatch at ${tokens}/${f.row.contextWindow}`).resolves.toMatchObject({ sessionId: f.row.id });
+      expect(send).toHaveBeenCalledTimes(index + 1);
+      expect(f.row.sdkSessionId).toBe('native-history');
+    }
+  });
+
+  it('explains how to recover a scheduled Pi run blocked by high usage in the same context window', async () => {
+    const f = await scheduledPiCustomModel();
+    f.live.previewModelSwitch.mockResolvedValue({
+      action: 'refresh', targetContextWindow: f.row.contextWindow, windowVerified: false, reason: '',
+    });
+    const { fire, send } = createScheduledPiDispatch(f);
+
+    const error = await fire(0).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message).toMatch(/schedule Pi route sync failed before dispatch/);
+    expect(message).not.toMatch(/smaller context window/i);
+    expect(message).toMatch(/compact|compress/i);
+    expect(send).not.toHaveBeenCalled();
+    expect(f.row.sdkSessionId).toBe('native-history');
+  });
+
+  it('keeps a scheduled Pi message unsent when the target window really shrinks', async () => {
+    const targetContextWindow = 800_000;
+    const f = await scheduledPiCustomModel(targetContextWindow);
+    f.live.previewModelSwitch.mockResolvedValue({
+      action: 'rebuild', targetContextWindow, windowVerified: false, reason: '',
+    });
+    const { fire, send } = createScheduledPiDispatch(f);
+
+    const error = await fire(0).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/smaller|shrink|reduce|less than/i);
+    expect(send).not.toHaveBeenCalled();
+    expect(f.row.sdkSessionId).toBe('native-history');
   });
 
   it.each(['smaller', 'unverified', 'rebuild', 'provider', 'non-scheduler'] as const)(
