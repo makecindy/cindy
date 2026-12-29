@@ -6,6 +6,7 @@ import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, MemoryRouter, Outlet, RouterProvider } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL } from '@cindy/device-link';
+import { HISTORY_VIEW_VERSION, projectHistoryView } from '@cindy/maker-shared/message-window';
 import * as focusScroll from '@/components/chat/animateFocusScroll';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { Tooltip } from '@/components/ui/tooltip';
@@ -840,13 +841,15 @@ describe('a companion topic of another computer that loses the connection', () =
   const question = row('ask', 'user', 'Question', 1);
   const reply = (content: string, turnCompleted?: boolean) => row('reply', 'assistant', content, 2, turnCompleted);
   const listeners = new Set<(state: { status: string; dataPathChangedDeviceId?: string }) => void>();
+  const pushes = new Set<Parameters<typeof window.electronAPI.deviceLink.onRemotePush>[0]>();
   const reopened = new Set<(peer: { deviceId: string }) => void>();
   let messages: Array<ReturnType<typeof row>>;
   let unread: number;
   let linked: boolean;
   let holdHistory: Promise<void> | null;
   let holdRoster: Promise<void> | null;
-  let historyFails: boolean;
+  let historyFails: boolean | Error;
+  let historyPages: boolean;
   let readFails: boolean;
   let invoke: Mock<(device: string, channel: string, ...rest: unknown[]) => Promise<unknown>>;
   const reports = () => invoke.mock.calls.filter(([, channel]) => channel === REMOTE_RESOURCE_INVOKE_CHANNEL)
@@ -887,6 +890,8 @@ describe('a companion topic of another computer that loses the connection', () =
     holdHistory = null;
     holdRoster = null;
     historyFails = false;
+    historyPages = false;
+    pushes.clear();
     readFails = false;
     vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     const topic = { ...session('Topic'), id: topicId };
@@ -908,10 +913,16 @@ describe('a companion topic of another computer that loses the connection', () =
         unread = 0;
         return { effects: [], lastReadAt: input.at };
       }
+      if (channel === 'local-db:messages:view' && historyPages) {
+        const items = projectHistoryView(messages.map((message) => ({ ...message })), false);
+        await holdHistory;
+        if (historyFails) throw historyFails === true ? new Error('timeout') : historyFails;
+        return { version: HISTORY_VIEW_VERSION, items, nextCursor: null, hasMore: false };
+      }
       if (channel === 'local-db:messages:list') {
         const topicRead = (rest[0] as unknown[])[0] === topicId;
         await holdHistory;
-        if (historyFails && topicRead) throw new Error('timeout');
+        if (historyFails && topicRead) throw historyFails === true ? new Error('timeout') : historyFails;
         return (rest[0] as unknown[])[0] === topicId ? messages : [];
       }
       return base(device, channel);
@@ -920,6 +931,10 @@ describe('a companion topic of another computer that loses the connection', () =
       onStatusChanged: (listener: (state: { status: string }) => void) => {
         listeners.add(listener);
         return () => listeners.delete(listener);
+      },
+      onRemotePush: (listener: Parameters<typeof window.electronAPI.deviceLink.onRemotePush>[0]) => {
+        pushes.add(listener);
+        return () => pushes.delete(listener);
       },
       onAccessRevoked: () => () => {}, onOwnershipChanged: () => () => {}, onPeerLinkReopened: (listener: (peer: { deviceId: string }) => void) => {
         reopened.add(listener);
@@ -932,6 +947,7 @@ describe('a companion topic of another computer that loses the connection', () =
   afterEach(() => {
     cleanup();
     makerChatStore.purgeSession(topicId);
+    makerChatStore.__teardownGlobalListeners();
     window.history.replaceState(null, '', '/');
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -1019,7 +1035,7 @@ describe('a companion topic of another computer that loses the connection', () =
     await settle();
   };
   const contentReads = () => invoke.mock.calls.filter(([, channel, args]) =>
-    channel === 'local-db:messages:list' && (args as unknown[])[0] === topicId).length;
+    channel === (historyPages ? 'local-db:messages:view' : 'local-db:messages:list') && (args as unknown[])[0] === topicId).length;
   const hold = () => {
     let release!: () => void;
     const held = new Promise<void>(resolve => { release = resolve; });
@@ -1081,7 +1097,8 @@ describe('a companion topic of another computer that loses the connection', () =
       await waitFor(() => expect(reports()).toHaveLength(sent + 1));
     });
 
-    it('drops the check when the line changes again before it ends', async () => {
+    it.each(['message lists', 'history pages'])('drops the check of %s when the line changes again before it ends', async (source) => {
+      historyPages = source === 'history pages';
       const { sent } = await openHalfReply();
       const early = hold();
       holdHistory = early.held;
@@ -1089,26 +1106,87 @@ describe('a companion topic of another computer that loses the connection', () =
       const late = hold();
       holdHistory = late.held;
       await switchLine(how);
+      whole();
       await early.release();
       await settle();
       expect(reports()).toHaveLength(sent);
-      whole();
       await late.release();
       await screen.findByText('Half of the whole reply');
       await waitFor(() => expect(reports()).toHaveLength(sent + 1));
     });
 
-    it('keeps the reply unread while the check fails and reports it once a retry succeeds', async () => {
+    it.each(['message lists', 'history pages'])('stops after one failed check of %s and reports the reply after the window is looked at again', async (source) => {
+      historyPages = source === 'history pages';
       const { sent } = await openHalfReply();
+      const reads = contentReads();
+      const subscribe = vi.spyOn(window.electronAPI.deviceLink, 'subscribe');
       historyFails = true;
       await switchLine(how);
+      await act(async () => { await vi.advanceTimersByTimeAsync(300_000); });
+      expect(contentReads()).toBe(reads + 1);
+      expect(subscribe).not.toHaveBeenCalled();
       expect(reports()).toHaveLength(sent);
       expect(unread).toBe(1);
       historyFails = false;
       whole();
-      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      await lookBack();
+      await settle();
       await screen.findByText('Half of the whole reply');
+      expect(contentReads()).toBe(reads + 2);
       expect(reports()).toHaveLength(sent + 1);
+    });
+
+    it('reads at most once for each line change or look while the check keeps failing', async () => {
+      const { sent } = await openHalfReply();
+      const reads = contentReads();
+      historyFails = true;
+      for (let turn = 1; turn <= 3; turn++) {
+        await switchLine(how);
+        await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+        expect(contentReads()).toBe(reads + turn * 2 - 1);
+        await lookBack();
+        await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+        expect(contentReads()).toBe(reads + turn * 2);
+      }
+      expect(reports()).toHaveLength(sent);
+    });
+
+    it('stops reading when the check says this computer has no access any more', async () => {
+      const { sent } = await openHalfReply();
+      historyFails = new Error('[PERMISSION_DENIED] revoked');
+      await switchLine(how);
+      expect(reports()).toHaveLength(sent);
+      await screen.findByText(i18n.t('ccAgent.remoteSession.syncHalted'));
+    });
+
+    it.each(['message lists', 'history pages'])('has the ending on screen when a push completes the reply during the check of %s', async (source) => {
+      historyPages = source === 'history pages';
+      makerChatStore.initGlobalListeners();
+      const { sent } = await openHalfReply();
+      const shown: boolean[] = [];
+      const answer = invoke.getMockImplementation()!;
+      invoke.mockImplementation(async (device, channel, ...rest) => {
+        if (channel === REMOTE_RESOURCE_INVOKE_CHANNEL) shown.push(!!screen.queryByText('Half of the whole reply'));
+        return answer(device, channel, ...rest);
+      });
+      const late = hold();
+      holdHistory = late.held;
+      const reads = contentReads();
+      await switchLine(how);
+      expect(contentReads()).toBe(reads + 1);
+      whole();
+      const { dataOwnerId, generation } = getDataOwnerGeneration();
+      const stamp = { dataOwnerId: dataOwnerId!, ownerGeneration: generation };
+      act(() => { for (const notify of [...pushes]) notify({ deviceId: 'new-home', channel: 'local-db:messages:created',
+        payload: { sessionId: topicId, message: messages[1] }, ownerStamp: stamp }, stamp); });
+      await settle();
+      expect(reports()).toHaveLength(sent);
+      await late.release();
+      if (!historyPages) expect(contentReads()).toBe(reads + 1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+      expect(screen.queryByText('Half of the whole reply')).not.toBeNull();
+      expect(shown[0]).toBe(true);
+      expect(unread).toBe(0);
     });
 
     it('still clears a normally stopped reply, reading it once and without a syncing notice', async () => {
