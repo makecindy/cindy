@@ -42,6 +42,18 @@ describe('mobile chatErrorExplain & provider attribution', () => {
     }
   });
 
+  it('keeps acp-policy-refusal message direct without heuristic error explanations', () => {
+    const t = i18n.t.bind(i18n);
+    expect(localizeAgentError('acp-policy-refusal', null, 'Shared guest turn declined.')).toBe('Shared guest turn declined.');
+    expect(localizeAgentError('acp-policy-refusal', null, '')).toBe('引擎根据其访问策略拒绝了本轮请求。');
+    expect(resolveMobileErrorExplain({
+      message: 'HTTP 529 overloaded_error. Policy blocked.',
+      reason: 'acp-policy-refusal',
+      providerId: 'acp-plugin:example:droid',
+      hasUsageLimitWait: true,
+    }, t)).toBeNull();
+  });
+
   it('resolves external provider names while keeping Cindy AI (xd) generic', () => {
     expect(resolveMobileExternalProviderName({ providerId: 'anthropic' })).toBe('Anthropic');
     expect(resolveMobileExternalProviderName({ providerId: 'openai' })).toBe('OpenAI');

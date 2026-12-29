@@ -5,7 +5,7 @@ import { omittedImageName } from './omittedImageName';
 import { isCompactingWorkingStatus } from '../../shared/workingStatus';
 import { hostRemoteTargetErrorI18nKey } from '../../shared/hostRemoteTargets';
 import { readSucceededBackgroundCommandIds } from './backgroundCommandWakeup';
-import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { isBotGroupInTaskClientId } from '../../shared/botGroupChat';
 import { recordSingleIndexReplacement } from './streamingArrayLineage';
 import { recordGithubStarPromptSend, recordGithubStarPromptCompletion } from './githubStarPrompt';
@@ -504,7 +504,7 @@ export function remoteErrorMessageForBanner(error: unknown): string {
 }
 
 function liveErrorBannerText(message: string, reason: string | undefined): string {
-  if (reason === ACP_ACTION_REQUIRED_REASON || hasProviderErrorDetails(message)) return message;
+  if (reason === ACP_ACTION_REQUIRED_REASON || reason === ACP_POLICY_REFUSAL_REASON || hasProviderErrorDetails(message)) return message;
   if (reason === PROVIDER_SAFETY_REFUSAL_REASON || isProviderSafetyRefusalError(message, reason)) {
     return message;
   }
@@ -5363,8 +5363,8 @@ function restoreHiddenFailure(state: SessionChatState): SessionChatState {
     reconnectHandoff: parseReconnectHandoff(reason, failure.reconnectHandoff),
     toolLoop: parseToolLoopErrorDetails(failure.toolLoop) ?? null,
     outputLimit: parseOutputLimitDetails(failure.outputLimit) ?? null,
-    errorRetryText: failure.errorRetryText,
-    errorCanContinue: failure.errorCanContinue === true,
+    errorRetryText: reason === ACP_POLICY_REFUSAL_REASON ? null : failure.errorRetryText,
+    errorCanContinue: reason === ACP_POLICY_REFUSAL_REASON ? false : failure.errorCanContinue === true,
     errorPersistId: failure.errorPersistId || null,
   };
 }
@@ -5682,8 +5682,8 @@ function applyInputProjection(
       recoverableError,
       projectedFailureId,
       hiddenFailure,
-      errorRetryText: projection.errorRetryText,
-      errorCanContinue: projection.errorCanContinue === true,
+      errorRetryText: projectionErrorReason === ACP_POLICY_REFUSAL_REASON ? null : projection.errorRetryText,
+      errorCanContinue: projectionErrorReason === ACP_POLICY_REFUSAL_REASON ? false : projection.errorCanContinue === true,
       ...(tracksHostErrorReceipt ? {
         errorInstanceId: projection.errorInstanceId,
         hostProjectionVersion: projection.hostProjectionVersion,
@@ -7462,7 +7462,7 @@ export function handleStreamEvent(
           isPlannedUpgradeClose || suppressAutoResumeBroadcastError ? null : (outputLimit ?? null),
         recoverableError: null,
         hiddenFailure: undefined,
-        errorRetryText: derivedRetryText ?? preservedRetryText,
+        errorRetryText: reason === ACP_POLICY_REFUSAL_REASON ? null : (derivedRetryText ?? preservedRetryText),
         ...(eventVersion ? { hostProjectionVersion: previousVersion?.host === eventVersion.host && previousVersion.sequence > eventVersion.sequence
           ? previousVersion : eventVersion } : {}),
         ...(hostErrorReceiptRequired(event.sessionId) ? {
@@ -13010,9 +13010,6 @@ async function dispatchRemoteOptimisticSend(
       if (freshHasQueue || freshHasSteeringMarker) {
         markRemoteOptimisticSendAccepted(sessionId, record.queued.clientId);
         reconciled = true;
-      } else {
-        const current = remoteOptimisticSendRecords(sessionId)?.get(record.queued.clientId);
-        if (current) current.currentlyQueued = false;
       }
       applyInputProjectionOperationResponse(sessionId, operation, fresh);
     } catch (projectionError) {
