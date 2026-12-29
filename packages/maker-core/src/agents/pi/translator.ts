@@ -923,6 +923,8 @@ function canShortenPiError(body: Record<string, unknown>, detail: string, modelU
 const PI_ERROR_STATUS_KEYS = new Set(['code', 'status', 'statuscode', 'statustext', 'httpstatus', 'httpstatuscode', 'errorcode']);
 const PI_ERROR_IGNORED_KEYS = new Set(['param', 'params', 'parameter', 'requestid', 'id', 'traceid', 'correlationid', 'object']);
 const PI_RECOVERABLE_STATUS_TEXT = /^(?:401|402|408|429|5\d{2})(?:$|[\s:])/;
+const PI_EXPLICIT_RECOVERABLE_HTTP_STATUS_TEXT =
+  /(?:^(?:401|402|408|429|5\d{2})\s*:|\b(?:http(?:\/\d(?:\.\d)?)?(?:[\s_-]?(?:status(?:[\s_-]?code)?|code|error))?|status(?:[\s_-]?code)?)["']?(?:[:=(]\s*|\s+(?:[:=(]\s*)?)["']?(?:401|402|408|429|5\d{2})\b(?!\.\d)|\b(?:error|request\s+rejected)\s*\(\s*(?:401|402|408|429|5\d{2})\s*\)|\bapi\s+error\s*:\s*(?:401|402|408|429|5\d{2})\b(?!\.\d)|\b(?:401|402|408|429|5\d{2})\s+status\s+code\b)/i;
 const PI_SERVER_ERROR_TEXT = /\b(?:internal[\s_-]?server[\s_-]?error|upstream[\s_-]?server[\s_-]?error|server[\s_-]?error|request[\s_-]?timeout)\b/i;
 const PI_RECOVERY_MAX_DEPTH = 12;
 const PI_RECOVERY_MAX_NODES = 128;
@@ -943,6 +945,7 @@ function parsePiRecoveryContainer(text: string): Record<string, unknown> | unkno
 
 function hasPiRecoveryText(text: string, isStatusKey: boolean): boolean {
   return (isStatusKey && PI_RECOVERABLE_STATUS_TEXT.test(text))
+    || PI_EXPLICIT_RECOVERABLE_HTTP_STATUS_TEXT.test(text)
     || PI_SERVER_ERROR_TEXT.test(text)
     || matchesProviderRecoveryText(text)
     || isPiTransportError(text)

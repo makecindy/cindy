@@ -866,6 +866,14 @@ describe('pi translator', () => {
     { type: 'invalid_request_error', statusCode: '500', message: 'Upstream request failed' },
     { type: 'invalid_request_error', code: 500, message: 'Upstream request failed' },
     { type: 'invalid_request_error', statusText: 'Internal Server Error', message: 'Upstream request failed' },
+    { type: 'invalid_request_error', message: 'HTTP 500: Request failed' },
+    { type: 'invalid_request_error', message: 'Request failed with status code 500' },
+    { type: 'invalid_request_error', message: 'Upstream API error (500): Request failed' },
+    { type: 'invalid_request_error', message: 'HTTP/1.1 500' },
+    { type: 'invalid_request_error', message: '500 status code (no body)' },
+    { type: 'invalid_request_error', message: '500: Request failed' },
+    { type: 'invalid_request_error', message: 'HTTP 408: Request failed' },
+    { type: 'invalid_request_error', cause: { message: 'Request failed with status code 500' }, message: 'Upstream request failed' },
     { type: 'invalid_request_error', status: 503, message: 'Upstream request failed' },
     { type: 'invalid_request_error', statusCode: 502, message: 'Upstream request failed' },
     { type: 'invalid_request_error', httpStatusCode: 529, message: 'Upstream request failed' },
@@ -966,6 +974,10 @@ describe('pi translator', () => {
       [{ error: { type: 'invalid_request_error', code: null, param: 'input', message: 'Invalid input' }, request_id: 'req_fixture' }, '400: Invalid input'],
       [{ type: 'invalid_request_error', message: 'Invalid input', detail: 'Invalid input' }, '400: Invalid input'],
       [{ error: { type: 'invalid_request_error', message: JSON.stringify({ error: { type: 'invalid_request_error', message: 'Invalid input' } }) } }, '400: Invalid input'],
+      [{ error: { type: 'invalid_request_error', message: 'Validation error: 500 is outside the allowed range' } }, '400: Validation error: 500 is outside the allowed range'],
+      [{ error: { type: 'invalid_request_error', message: 'status must be <= 500' } }, '400: status must be <= 500'],
+      [{ error: { type: 'invalid_request_error', message: 'HTTP status 5000 is invalid' } }, '400: HTTP status 5000 is invalid'],
+      [{ error: { type: 'invalid_request_error', message: 'Request failed with status code 400' } }, '400: Request failed with status code 400'],
     ] as const)('only shortens envelopes without additional diagnostic signals: %j', (body, summary) => {
       const ctx = createPiTranslateContext(noopLogger);
       const { queue, events } = makeQueue();

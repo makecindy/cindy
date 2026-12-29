@@ -156,6 +156,8 @@ describe('Bot candidate recovery', () => {
         { error: { type: 'invalid_request_error', status: 500, message: 'Upstream request failed' } },
         { error: { type: 'invalid_request_error', statusText: 'Internal Server Error', message: 'Upstream request failed' } },
         { error: { type: 'invalid_request_error', cause: { status: 500 }, message: 'Upstream request failed' } },
+        { error: { type: 'invalid_request_error', message: 'HTTP 500: Request failed' } },
+        { error: { type: 'invalid_request_error', message: 'Request failed with status code 500' } },
       ].map(body => [undefined, { raw: '400 ' + JSON.stringify(body), interrupted: false }, false, null, null] as const),
       [400, { raw: '400 {"error":{"type":"invalid_request_error","status":400,"statusText":"Bad Request","message":"Invalid field"}}', interrupted: false }, false, null, null],
       [400, { raw: '400: {"error":{"type":"invalid_request_error","status":503,"message":"Upstream request failed"}}', interrupted: false }, false, null, null],
