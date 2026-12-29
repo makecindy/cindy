@@ -40,7 +40,7 @@ import {
 } from './PreviewChrome';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { Button } from '@/components/ui/button';
-import { shouldShowOpenPathError } from '../../../shared/openPathResult';
+import { canOpenCodeOriginal, shouldShowOpenPathError } from '../../../shared/openPathResult';
 import { isRemoteFileOpenBlocked } from '../../../shared/remoteFileOpenSafety';
 import { toWorkdirRel } from '../../../shared/workdirPath';
 import type { DocumentGitTarget } from './DocumentGitChanges';
@@ -568,6 +568,15 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
     }
   }
 
+  const canOpenOriginal = loadState.phase === 'ready' && renderable.kind === 'code'
+    && localConfirmed && !remoteOrigin && !window.electronAPI.hostClientMode && canOpenCodeOriginal(filePath);
+
+  async function openOriginal() {
+    if (!canOpenOriginal) return;
+    const res = await window.electronAPI.openPath(filePath, 'preview-original');
+    if (shouldShowOpenPathError(res)) toast.error(t('chat.textLightbox.openSystemFailed'));
+  }
+
   async function openInSystem() {
     const target = remoteOrigin ? remoteCopy?.cachePath : filePath;
     if (!target) return;
@@ -760,8 +769,13 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
                 {lineNumbers ? ' ✓' : ''}
               </DropdownMenuItem>
               <DropdownMenuItem onClick={copyPath}>
-              {t('chat.lightbox.clickToCopyPath')}
-            </DropdownMenuItem>
+                {t('chat.lightbox.clickToCopyPath')}
+              </DropdownMenuItem>
+              {canOpenOriginal && (
+                <DropdownMenuItem onClick={openOriginal}>
+                  {t('chat.media.openWithApp')}
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem onClick={showInFolder}
                   disabled={!localActionsReady}>
                 {remoteOrigin ? t('chat.remoteFile.downloadToLocal') : t('chat.lightbox.openInExplorer')}

@@ -9,12 +9,51 @@ vi.mock('electron', () => ({
 
 const {
   isLocalOriginalFile,
+  openCodeOriginal,
   openTaskDirectoryInEditor,
   resolveChatFileForReveal,
   resolveLocalCindyPackageForOpen,
   resolveLocalOriginalForPluginOpen,
   resolveShellOpenPathTarget,
 } = await import('../shellOpenPath.js');
+
+it('opens only an allowed non-executable local code original in the current session', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'code-preview-'));
+  try {
+    const file = path.join(dir, 'query 1.SQL');
+    const cache = path.join(dir, 'cache');
+    await fs.writeFile(file, 'SELECT 1');
+    const openPath = vi.fn(async (_target: string) => '');
+    const deps = { managedCopyRoots: [cache], isPathAllowed: () => true, requestIsCurrent: () => true, openPath };
+    const target = await fs.realpath(file);
+    expect(await openCodeOriginal(file, deps)).toEqual({ success: true });
+    expect(openPath).toHaveBeenCalledExactlyOnceWith(target);
+    openPath.mockResolvedValueOnce('No association');
+    expect(await openCodeOriginal(file, deps)).toEqual({ success: false });
+    openPath.mockClear();
+    await fs.mkdir(cache);
+    const copy = path.join(cache, 'copy.sql');
+    await fs.copyFile(file, copy);
+    for (const input of [copy, 'relative.sql', 'cindy-media://copy.sql', '//server/share/query.sql']) {
+      expect(await openCodeOriginal(input, deps)).toEqual({ success: false });
+    }
+    expect(await openCodeOriginal(file, { ...deps, isPathAllowed: () => false })).toEqual({ success: false });
+    const requestIsCurrent = vi.fn(() => false).mockReturnValueOnce(true);
+    expect(await openCodeOriginal(file, { ...deps, requestIsCurrent })).toEqual({ success: false });
+    if (process.platform !== 'win32') {
+      const script = path.join(dir, 'script.sh');
+      const alias = path.join(dir, 'alias.sql');
+      await fs.writeFile(script, '');
+      await fs.symlink(script, alias);
+      expect(await openCodeOriginal(alias, deps)).toEqual({ success: false });
+      await fs.chmod(file, 0o755);
+      expect(await openCodeOriginal(file, deps)).toEqual({ success: false });
+    }
+    expect(openPath).not.toHaveBeenCalled();
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
 
 describe('openTaskDirectoryInEditor', () => {
   function setup() {

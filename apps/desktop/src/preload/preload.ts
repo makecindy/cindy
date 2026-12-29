@@ -4496,8 +4496,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   listFileOpeners: (filePath: string) => ipcRenderer.invoke('shell:list-file-openers', filePath),
   openWithPlugin: (filePath: string, instanceId: string) =>
     ipcRenderer.invoke('shell:open-with-plugin', filePath, instanceId),
-  openPath: (filePathOrUrl: string, editor?: import('../shared/openPathResult').TaskEditor) =>
-    invokeOpenPath(ipcRenderer.invoke.bind(ipcRenderer), filePathOrUrl, editor),
+  openPath: (filePathOrUrl: string, mode?: import('../shared/openPathResult').OpenPathMode) =>
+    invokeOpenPath(ipcRenderer.invoke.bind(ipcRenderer), filePathOrUrl, mode),
 
   listOpenWithApps: (params: {
     filePath: string;

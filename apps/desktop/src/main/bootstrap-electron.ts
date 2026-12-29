@@ -560,6 +560,7 @@ import { resolveExistingLocalPathWithPercentFallback } from './percentEncodedPat
 import { readFileThumbnail } from './fileThumbnail';
 import { createOpenWithHandlers, decodeRegOutput, parseChcpCodepage } from './openWithApps';
 import {
+  openCodeOriginal,
   openTaskDirectoryInEditor,
   resolveChatFileForReveal,
   resolveLocalCindyPackageForOpen,
@@ -10114,7 +10115,7 @@ const registerIpcHandlers = () => {
     async (
       event: Electron.IpcMainInvokeEvent,
       filePathOrUrl: string,
-      editor?: unknown,
+      mode?: unknown,
     ): Promise<{ success: boolean; error?: string }> => {
       try {
         assertTrustedAppRendererEvent(event);
@@ -10122,9 +10123,16 @@ const registerIpcHandlers = () => {
         const requestIsCurrent = () =>
           !isAppSessionBoundaryPending() && getActiveAppSession().generation === generation;
         if (!requestIsCurrent()) return { success: false, error: 'App session changed' };
-        if (editor !== undefined) {
+        if (mode !== undefined) {
           if (hostClientMode) return { success: false };
-          return openTaskDirectoryInEditor(filePathOrUrl, editor, { isPathAllowed, requestIsCurrent });
+          if (mode === 'preview-original') {
+            return openCodeOriginal(filePathOrUrl, {
+              isPathAllowed, requestIsCurrent,
+              managedCopyRoots: [getRemoteFileCacheRoot(), getChatAttachmentCacheRoot()],
+              openPath: target => shell.openPath(target),
+            });
+          }
+          return openTaskDirectoryInEditor(filePathOrUrl, mode, { isPathAllowed, requestIsCurrent });
         }
         const filePath = resolveShellOpenPathTarget(filePathOrUrl);
         if (filePath === null) {

@@ -9,6 +9,12 @@ describe('openPath IPC result boundary', () => {
     expect(invoke).toHaveBeenCalledExactlyOnceWith('shell:open-path', '/project', 'vscode');
   });
 
+  it('preserves the explicit preview mode across the shell boundary', async () => {
+    const invoke = vi.fn().mockResolvedValue({ success: true });
+    await invokeOpenPath(invoke, '/query.sql', 'preview-original');
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('shell:open-path', '/query.sql', 'preview-original');
+  });
+
   it.each([
     { success: true },
     { success: false, error: 'Path must be absolute' },

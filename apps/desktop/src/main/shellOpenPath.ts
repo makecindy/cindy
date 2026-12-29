@@ -9,7 +9,7 @@ import type { CindyPackageOpenResolution } from './cindy-brain/openFileInstallCo
 import * as cindyMediaBlobStore from './cindy-media/blobStore.desktop.js';
 import { isCindyPackageFilePath } from '../shared/cindyFile';
 import { stripWindowsDriveUriSlash } from '../shared/pathText';
-import { isTaskEditor, type OpenPathResult, type TaskEditor } from '../shared/openPathResult';
+import { canOpenCodeOriginal, isTaskEditor, type OpenPathResult, type TaskEditor } from '../shared/openPathResult';
 
 const EDITOR_BUNDLES: Record<TaskEditor, string> = {
   vscode: 'com.microsoft.VSCode',
@@ -80,7 +80,7 @@ export function isLocalOriginalFile(
 
 interface OriginalFileSystem {
   realpath(path: string): Promise<string>;
-  stat(path: string): Promise<{ isFile(): boolean }>;
+  stat(path: string): Promise<{ isFile(): boolean; mode?: number }>;
 }
 
 async function resolveLocalOriginalFile(
@@ -112,10 +112,32 @@ async function resolveLocalOriginalFile(
     const allRoots = [...managedCopyRoots, ...roots];
     if (!isLocalOriginalFile(input, resolved.absPath, allRoots)
       || !isLocalOriginalFile(input, resolved.realPath, allRoots)) return null;
-    return (await files.stat(resolved.realPath)).isFile() ? resolved : null;
+    const stat = await files.stat(resolved.realPath);
+    return stat.isFile() ? { ...resolved, mode: stat.mode } : null;
   } catch {
     return null;
   }
+}
+
+export async function openCodeOriginal(
+  input: string,
+  deps: {
+    managedCopyRoots: readonly string[];
+    isPathAllowed(path: string): boolean;
+    requestIsCurrent(): boolean;
+    openPath(path: string): Promise<string>;
+  },
+): Promise<OpenPathResult> {
+  if (typeof input !== 'string' || !path.isAbsolute(input) || !canOpenCodeOriginal(input)
+    || !deps.requestIsCurrent()) return { success: false };
+  const original = await resolveLocalOriginalFile(
+    input, path.normalize(input), deps.managedCopyRoots, deps.isPathAllowed, fs, true,
+  );
+  if (!original || !canOpenCodeOriginal(original.realPath)
+    || (process.platform !== 'win32' && ((original.mode ?? 0) & 0o111) !== 0)
+    || !deps.requestIsCurrent()) return { success: false };
+  const error = await deps.openPath(original.realPath);
+  return { success: !error };
 }
 
 export async function resolveLocalOriginalForPluginOpen(
