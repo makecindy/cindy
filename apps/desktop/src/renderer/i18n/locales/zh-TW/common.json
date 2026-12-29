@@ -1082,6 +1082,12 @@
           "parties": "使用方"
         }
       },
+      "search": {
+        "party": "搜尋成員",
+        "computer": "搜尋電腦",
+        "model": "搜尋模型",
+        "empty": "沒有符合的結果"
+      },
       "stack": {
         "aria": "柱子按什麼分色",
         "party": "按人",

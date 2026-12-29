@@ -1082,6 +1082,12 @@
           "parties": "사용자"
         }
       },
+      "search": {
+        "party": "사용자 검색",
+        "computer": "컴퓨터 검색",
+        "model": "모델 검색",
+        "empty": "일치하는 결과가 없습니다"
+      },
       "stack": {
         "aria": "막대 색 기준",
         "party": "사람",

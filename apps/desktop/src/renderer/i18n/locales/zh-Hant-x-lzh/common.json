@@ -1082,6 +1082,12 @@
           "parties": "用者"
         }
       },
+      "search": {
+        "party": "尋成員",
+        "computer": "尋電腦",
+        "model": "尋模型",
+        "empty": "無相合者"
+      },
       "stack": {
         "aria": "柱以何分色",
         "party": "以人",
