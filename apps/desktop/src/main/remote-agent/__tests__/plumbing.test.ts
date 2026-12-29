@@ -498,6 +498,36 @@ describe('remote AgentSessionHandle close', () => {
     expect(callWithId).toHaveBeenCalledTimes(2);
   });
 
+  it('requires current executor support before sending Cindy message context', async () => {
+    const callWithId = vi.fn(async () => undefined);
+    const started = { id: 'remote', model: 'm', shadowDir: '', imessageSendContext: true, methods: [], state: {} };
+    const controller = createRemoteAgentHandle({
+      client: { callWithId } as unknown as RemoteAgentRunClient,
+      started: parseStartedInfo(started, 'pi'),
+      workspace: new ExecutorWorkspace({ workingDir: root }),
+      recordApproval() {}, newId: () => 'req', dispose: async () => undefined,
+    });
+    const origin = { kind: 'im', channel: 'cindy', taskId: 'peer-msg-1' } as const;
+    const policy = { origin, confirmationSurface: 'desktop' as const, forceConfirmToolCall: channelGuestForceConfirmToolCall };
+    const message = { type: 'user' as const, content: 'work' };
+    await expect(controller.handle.send(message, { turnPermissionPolicy: policy })).rejects.toThrow('REMOTE_AGENT_PEER_TOO_OLD');
+    await expect(controller.handle.steer!(message, { [MAIN_OWNED_SEND_CONTEXT]: { origin } })).rejects.toThrow('REMOTE_AGENT_PEER_TOO_OLD');
+    expect(callWithId).not.toHaveBeenCalled();
+    await controller.handle.send(message, {
+      turnPermissionPolicy: {
+        origin: { kind: 'im', channel: 'feishu', taskId: 'feishu-1' },
+        confirmationSurface: 'channel',
+        forceConfirmToolCall: channelForceConfirmToolCall,
+      },
+    });
+    controller.onReconnected(parseStartedInfo({ ...started, cindySendContext: true }, 'pi'));
+    await controller.handle.send(message, { turnPermissionPolicy: policy, [MAIN_OWNED_SEND_CONTEXT]: { origin } });
+    expect(callWithId).toHaveBeenCalledTimes(2);
+    controller.onReconnected(parseStartedInfo(started, 'pi'));
+    await expect(controller.handle.send(message, { turnPermissionPolicy: policy })).rejects.toThrow('REMOTE_AGENT_PEER_TOO_OLD');
+    expect(callWithId).toHaveBeenCalledTimes(2);
+  });
+
   it('refreshes optional handle methods when reconnect changes peer methods', async () => {
     const call = vi.fn(async () => undefined);
     const onWritableDirs = vi.fn();
@@ -1173,6 +1203,61 @@ describe('wire payloads', () => {
       { turnPolicy: { origin: { kind: 'im', channel: 'future-channel' } } },
       { cindy: { mainOwned: { origin: { kind: 'im', channel: 'future-channel' } } } },
     ]) await expect(decodeSendOptions(value, callbacks)).rejects.toThrow('REMOTE_AGENT_INVALID');
+  });
+
+  it('preserves Cindy message permission origin alongside Feishu while rejecting unknown channels', async () => {
+    const callbacks = { onTranscriptUserEntry: async () => {}, onInteractionStateChange() {}, writeAttachment: async () => '' };
+    const cindyOrigin = { kind: 'im', channel: 'cindy', taskId: 'peer-msg-1' } as const;
+    const encodedCindy = await encodeSendOptions({
+      turnPermissionPolicy: {
+        origin: cindyOrigin,
+        confirmationSurface: 'desktop',
+        forceConfirmToolCall: channelGuestForceConfirmToolCall,
+      },
+      [MAIN_OWNED_SEND_CONTEXT]: { origin: cindyOrigin, rawChannelText: 'hello from peer' },
+    }, async () => Buffer.alloc(0));
+    const decodedCindy = await decodeSendOptions(JSON.parse(JSON.stringify(encodedCindy.wire)), callbacks);
+    expect(decodedCindy.turnPermissionPolicy?.origin).toEqual(cindyOrigin);
+    expect(decodedCindy.turnPermissionPolicy?.forceConfirmToolCall).toBe(channelGuestForceConfirmToolCall);
+    expect(decodedCindy[MAIN_OWNED_SEND_CONTEXT]).toEqual({ origin: cindyOrigin, rawChannelText: 'hello from peer' });
+
+    const feishuOrigin = { kind: 'im', channel: 'feishu', taskId: 'feishu-1' } as const;
+    const encodedFeishu = await encodeSendOptions({
+      turnPermissionPolicy: {
+        origin: feishuOrigin,
+        confirmationSurface: 'channel',
+        forceConfirmToolCall: channelForceConfirmToolCall,
+      },
+      [MAIN_OWNED_SEND_CONTEXT]: { origin: feishuOrigin, rawChannelText: 'hello from feishu' },
+    }, async () => Buffer.alloc(0));
+    const decodedFeishu = await decodeSendOptions(JSON.parse(JSON.stringify(encodedFeishu.wire)), callbacks);
+    expect(decodedFeishu.turnPermissionPolicy?.origin).toEqual(feishuOrigin);
+    expect(decodedFeishu[MAIN_OWNED_SEND_CONTEXT]).toEqual({ origin: feishuOrigin, rawChannelText: 'hello from feishu' });
+
+    for (const value of [
+      { turnPolicy: { origin: { kind: 'im', channel: 'unknown-channel' } } },
+      { turnPolicy: { origin: { kind: 'im', channel: 'toString' } } },
+      { cindy: { mainOwned: { origin: { kind: 'im', channel: 'unknown-channel' } } } },
+      { cindy: { mainOwned: { origin: { kind: 'im', channel: 'constructor' } } } },
+    ]) await expect(decodeSendOptions(value, callbacks)).rejects.toThrow('REMOTE_AGENT_INVALID');
+  });
+
+  it('roundtrips append-only executionActor and ignores malformed values from older or foreign peers', async () => {
+    const callbacks = { onTranscriptUserEntry: async () => {}, onInteractionStateChange() {}, writeAttachment: async () => '' };
+    const actor = { version: 1 as const, kind: 'guest' as const, surface: 'shared-task' };
+    const encoded = await encodeSendOptions({ executionActor: actor }, async () => Buffer.alloc(0));
+    expect(encoded.wire.cindy?.executionActor).toEqual(actor);
+    const decoded = await decodeSendOptions(JSON.parse(JSON.stringify(encoded.wire)), callbacks);
+    expect(decoded.executionActor).toEqual(actor);
+
+    for (const malformed of [
+      { cindy: { executionActor: { version: 2, kind: 'guest' } } },
+      { cindy: { executionActor: { version: 1, kind: 'bogus' } } },
+      { cindy: { executionActor: 'owner' } },
+    ]) {
+      const legacyDecoded = await decodeSendOptions(malformed, callbacks);
+      expect(legacyDecoded.executionActor).toBeUndefined();
+    }
   });
 
   it('carries Auto-review references in Main context and re-projects them on decode', async () => {

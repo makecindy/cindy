@@ -985,13 +985,15 @@
       "visibilityTitle": "分享可見內容",
       "visibilityNote": "對目前供應商的所有受邀者生效。關閉查看權限不影響模型使用。",
       "allowQuota": "允許查看剩餘額度",
+      "allowQuotaDescription": "開啟後，受邀者可以查看各帳號的匿名額度。若受邀者將供應商加入群組並再次分享，其他使用者也可能看到這些額度。",
       "allowUsage": "允許查看用量明細",
       "saveFailed": "無法儲存分享查看權限",
       "quotaTitle": "剩餘額度",
       "quotaNote": "這是帳號共用額度，不是分配給你的專屬額度。",
-      "groupNote": "按帳號分別顯示，不合計百分比。可能只顯示部分帳號，不包含從他人分享借來的帳號；同一帳號在多台電腦登入時也可能分列。",
+      "groupNote": "按帳號匿名顯示額度，百分比不相加。同一帳號在多台電腦登入時可能分列。",
       "account": "帳號 {{number}}",
-      "noOwnAccounts": "此組沒有可公開額度的自有帳號",
+      "partialQuota": "部分帳號的額度未開放或暫時無法讀取。",
+      "noQuota": "目前沒有可查看的帳號額度。",
       "usageNote": "可查看分享者與目前使用者的歷史用量，金額為估算值。",
       "relayNote": "轉來的用量無法識別最終使用者，單獨彙總，不計入分享者本人。",
       "relay": "轉來的用量",
@@ -1081,6 +1083,12 @@
           "computer": "組內電腦",
           "parties": "使用方"
         }
+      },
+      "search": {
+        "party": "搜尋成員",
+        "computer": "搜尋電腦",
+        "model": "搜尋模型",
+        "empty": "沒有符合的結果"
       },
       "stack": {
         "aria": "柱子按什麼分色",
@@ -3450,6 +3458,22 @@
       "harnessUpdateAvailable": "有更新",
       "harnessCheck": "檢查更新",
       "harnessCheckedAt": "上次檢查：{{time}}",
+      "harnessUninstallButton": "解除安裝 {{name}}",
+      "harnessCleanupResidualButton": "清理殘留檔案",
+      "harnessUninstallTitle": "解除安裝 {{name}}",
+      "harnessUninstallDescription": "將刪除 Cindy 在本機託管的 {{name}} CLI 檔案，停止正在使用 {{name}} 的本機任務，並關閉自動背景下載。之後隨時可以在這裡重新安裝。",
+      "harnessUninstallConfirm": "確認解除安裝",
+      "harnessUninstalling": "解除安裝中…",
+      "harnessUninstalledToast": "已解除安裝 {{name}} 並關閉自動下載",
+      "harnessUninstallPartialToast": "已關閉 {{name}} 自動下載，但部分檔案仍被佔用，重啟 Cindy 後可再次解除安裝清理。",
+      "harnessUninstallFailed": "解除安裝 {{name}} 失敗，請稍後重試。",
+      "harnessUninstalledFootnote": "已從本機解除安裝，不會自動預下載或更新。",
+      "harnessEnvDisabledFootnote": "已透過環境變數停用，不會自動下載。",
+      "harnessInstallButton": "安裝 {{name}}",
+      "harnessInstalling": "安裝中…",
+      "harnessInstalledToast": "已安裝 {{name}}",
+      "harnessInstallFailed": "安裝 {{name}} 失敗，請檢查網路後重試。",
+      "harnessUninstalledError": "已從本機解除安裝。如需使用，請在「設定 → 關於」重新安裝。",
       "logsDirLabel": "日誌目錄",
       "openLogsDir": "開啟",
       "openLogsDirTooltip": "在系統檔案管理器中開啟日誌目錄",
@@ -3565,7 +3589,8 @@
       "version": {
         "loading": "檢測中…",
         "notReady": "尚未就緒",
-        "unknown": "未知"
+        "unknown": "未知",
+        "uninstalled": "已解除安裝"
       },
       "storage": {
         "dialogueDirectoryTitle": "對話工作區",
@@ -4402,7 +4427,41 @@
       "timeRange7d": "最近 7 天",
       "timeRange30d": "最近 30 天",
       "quickSelect7d": "勾選最近 7 天（{{count}}）",
-      "quickSelectExistingDir": "僅選資料夾仍在的"
+      "quickSelectExistingDir": "僅選資料夾仍在的",
+      "original": {
+        "title": "開啟引擎裡的原會話",
+        "description": "插件引擎自己儲存的會話，展開時才會讀取。與匯入不同，在 Cindy 中繼續對話會寫回原引擎會話。",
+        "refresh": "重新整理列表",
+        "loading": "正在讀取會話…",
+        "empty": "沒有可以顯示的會話",
+        "notListable": "這個引擎沒有提供會話列表。",
+        "cannotContinue": "這個引擎只提供會話列表，沒有提供續接能力，所以不能在 Cindy 中開啟。",
+        "truncated": "列表沒有讀完整，只顯示已經讀到的會話。",
+        "copied": "已匯入過副本",
+        "open": "開啟原會話",
+        "openTask": "開啟任務",
+        "more": "顯示更多",
+        "confirm": {
+          "title": "開啟原會話？",
+          "body": "在 Cindy 中繼續對話會寫回原引擎會話（{{engine}}）。如果它正在別處執行，請先等它結束。"
+        },
+        "issue": {
+          "engine-unavailable": "這個引擎現在不能用。請在「設定 → 模型供應商」裡檢查後重試。",
+          "signed-out": "這個引擎需要重新登入。登入後再試。",
+          "timeout": "引擎沒有及時回應，請重試。",
+          "not-listed": "列表裡找不到這個會話了，請重新整理列表。",
+          "missing-dir": "原資料夾已不存在，不能開啟這個會話。",
+          "directory-unconfirmed": "暫時無法確認原資料夾是否存在，請重試。",
+          "cannot-continue": "這個引擎沒有提供續接能力，不能開啟原會話。",
+          "other-account": "它已經在用這個引擎的另一個帳號，無法用預設帳號開啟。",
+          "failed": "沒能接上原引擎，原會話沒有改動。請重試。"
+        },
+        "marker": {
+          "from": "{{source}} 的原會話 · {{date}}",
+          "shown": "以上是原會話的歷史記錄。繼續對話會寫回原引擎會話。",
+          "unavailable": "已接上原會話，但 {{source}} 沒有提供歷史記錄，之前的訊息在這裡看不到。繼續對話會寫回原引擎會話。"
+        }
+      }
     },
     "connections": {
       "codex": {
@@ -11977,6 +12036,7 @@
           "RELEASE_NOTES_REQUIRED": "尚未送審：請在插件原始碼的 ghost.json.releaseNotes 中填寫一份單一語言的更新說明，安裝更新後重新提交審核。譯文在市場平台依語言分別輸入。",
           "VERSION_ALREADY_SUBMITTED": "此版本已經送審，請更改版本號並安裝更新後重新提交審核。",
           "PLUGIN_PENDING_RELEASE_EXISTS": "此插件已有版本正在審核，請先查看或取消該次審核。",
+          "PLUGIN_PENDING_DELIST_EXISTS": "此插件有正在處理中的下架申請，請等待處理完成後再提審。",
           "CONTRIBUTION_PACKAGE_CHANGED": "本機插件在摘要顯示後發生變更，請重新整理摘要後核對。",
           "PLUGIN_DISABLED_BY_ADMIN": "管理員已下架，需由管理員重新上架",
           "PLUGIN_REVIEW_REQUIRED": "還沒有審核通過的版本，暫時不能上架。",
@@ -12027,6 +12087,23 @@
         "refreshSummary": "重新檢查",
         "versionConsumedHint": "送審成功受理後，此版本號無法再次使用；取消或退回後也需要更改版本號。",
         "cancelReview": "取消本次審核",
+        "delist": {
+          "more": "更多操作",
+          "action": "申請下架",
+          "confirm": "提交申請",
+          "impact": "審核通過後，使用者將無法從市場安裝或更新插件。已安裝的插件和資料會保留。",
+          "reason": "下架原因",
+          "selectReason": "選擇下架原因",
+          "maintenance": "停止維護",
+          "replacement": "已有替代",
+          "mistake": "誤發佈",
+          "security": "安全或隱私問題",
+          "other": "其他",
+          "placeholder": "請說明下架原因，勿填寫金鑰或個人資訊",
+          "reviewing": "下架審核中",
+          "submitted": "已提交下架申請",
+          "rejected": "下架申請未通過"
+        },
         "cancelReviewTitle": "取消 {{name}} {{version}} 的審核？",
         "cancelReviewDescription": "取消不影響目前上架版本。{{version}} 已經提交審核，之後必須使用新版本號再提交。",
         "keepReview": "繼續審核",
@@ -14197,6 +14274,7 @@
     "browser": {
       "newTab": "新標籤",
       "audible": "正在播放音訊",
+      "agentControlling": "Agent 正在操控此分頁",
       "urlPlaceholder": "輸入網址或搜尋關鍵詞",
       "goBack": "後退",
       "goForward": "前進",
@@ -15104,7 +15182,6 @@
       "showLess": "收起",
       "doneCount_other": "已完成 {{count}}",
       "recentTasks": "近期任務",
-      "silentTasks": "靜默任務",
       "channelSessions": "訊息平台任務",
       "activeTasksHint": "查看結果不會完成任務",
       "unread": "未讀結果",
@@ -15359,6 +15436,7 @@
       "actionFailed": "操作未完成，請稍後重試。",
       "deleteFailed": "刪除沒有完成。",
       "localCopyDeleted": "僅刪除了這台電腦上的夥伴副本。",
+      "importedAutomationsNotRestored": "原程式中的以下自動化任務未恢復：{{names}}。",
       "restart": "重新啟動夥伴",
       "restartDescription": "停止目前執行並重新準備，保留對話記錄、記憶和檔案。",
       "restarting": "正在重新啟動…",
@@ -17450,7 +17528,8 @@
       "you": "你",
       "rootNotLoaded": "原訊息不在已載入的紀錄裡",
       "rootUnavailable": "原訊息已不在私聊裡，無法開話題",
-      "openFailed": "話題沒有開啟，請重試"
+      "openFailed": "話題沒有開啟，請重試",
+      "empty": "還沒有話題"
     },
     "projects": {
       "title": "關聯專案",
@@ -17557,7 +17636,7 @@
         "remoteOffline": "「{{device}}」已離線，請上線後重試。",
         "remoteControlOff": "「{{device}}」未開放遠端控制。",
         "remoteMainTaskUnavailable": "目標夥伴的主任務暫時無法使用。請在「{{device}}」上開啟「{{target}}」後再試。",
-        "remoteModelUnavailable": "請先在「{{device}}」設定可用的夥伴預設模型，再重試。",
+        "remoteModelUnavailable": "請在「{{device}}」開啟「模型供應商 → 智慧路由 → 夥伴的模型」，選擇可用的預設模型，再重試複製。",
         "cindyBlocked": "不能跨裝置複製預設 Cindy 身分。",
         "failed": "未能將「{{name}}」的設定複製到「{{device}}」，請重試。",
         "partialRemoteCreate": "已在「{{device}}」建立「{{createdName}}」，但寫入設定失敗。確認下方選項後可繼續更新該夥伴。"
@@ -20694,7 +20773,8 @@
       "usageLimitReachedWithProvider": "{{provider}} 帳號已達到用量上限",
       "usageLimitReachedWithResetWithProvider": "{{provider}} 帳號已達到用量上限，預計於 {{resetAt}} 恢復。",
       "usageLimitReachedNoResetWithProvider": "{{provider}} 帳號已達到用量上限。請等待用量上限重設，或切換其他模型後再重試。",
-      "invalidEncryptedContentWithProvider": "{{provider}} 無法讀取部分歷史內容。可切回原供應商，或在新任務中繼續。"
+      "invalidEncryptedContentWithProvider": "{{provider}} 無法讀取部分歷史內容。可切回原供應商，或在新任務中繼續。",
+      "acpPolicyRefusal": "引擎根據其存取策略拒絕了本輪請求。"
     },
     "backgroundActivity": {
       "status": "背景子任務執行中，模型用量仍在消耗…",
@@ -20792,6 +20872,10 @@
       "dismissTitle": "關閉歷史失敗提示"
     },
     "worktreeCheckoutPending": "工作區 {{workspace}} 等待簽出。簽出時才會建立分支 {{branch}}。唯讀快照限制插件呼叫和外部存取，暫不支援桌面操作。可在本任務中請 Cindy 簽出後繼續。僅憑工具缺失無法判斷插件是否已安裝、已授權或閘道是否正常。",
+    "worktreeCheckoutRecovery": "如需使用 SSH 等工具查詢外部資訊，請在此任務中申請建立隔離副本並確認簽出。工具和網路存取仍受任務權限限制。",
+    "worktreeCheckoutInsert": "填入簽出請求",
+    "worktreeCheckoutRequest": "請申請建立隔離副本，用我指定的工具繼續查詢外部資訊。",
+    "worktreeCheckoutInsertFailed": "無法填入請求，請在輸入框可用後重試。",
     "worktreeRestoreBanner": {
       "text": "該任務的 worktree「{{name}}」已被回收（目錄不存在）。",
       "textAutoRestoreFailed": "傳送訊息時未能自動恢復 worktree「{{name}}」：{{message}}。",
@@ -24823,6 +24907,7 @@
       "singlePrompt": "請幫我排查下面這條執行受阻的自動化，查明完整原因與目前可用的解決選項：\n\n自動化：{{name}}\n{{details}}\n\n請先用可用的自動化、訂閱用量、模型供應商和日誌工具核查現狀以及目前有餘量的替代方案；先給出清晰結論和建議，再用簡短選項讓我一步確認後再修改自動化設定、切換模型來源或重新執行。",
       "multiPrompt_other": "請幫我排查下面這 {{count}} 項執行受阻的自動化，彙整共同原因與各自狀態，並查明目前可用的解決選項：\n\n{{details}}\n\n請先用可用的自動化、訂閱用量、模型供應商和日誌工具核查現狀以及目前有餘量的替代方案；先給出清晰結論和建議，再用簡短選項讓我一步確認後再修改自動化設定、切換模型來源或重新執行。"
     },
+    "permissionAutoPaused": "連續 {{runs}} 次執行時無人核准工具權限{{tools}}，工作已自動暫停。請切換至「自動審核」或核准工具權限，再恢復工作。",
     "groupRunPending": "計畫已執行成功，群組傳送待確認。請在執行電腦的自動化詳情中查看。",
     "groupRunHistory": "有一次執行的結果因等待群組傳送確認而保留在紀錄中。確認僅適用於之後的執行。",
     "groupConfirmOnDevice": "請在「{{device}}」上開啟此計畫的自動化詳情，核對群組和傳送身分。",
@@ -27670,7 +27755,7 @@
     },
     "requirements": {
       "platform": "支援 Windows x64、macOS x64/arm64、Linux x64/arm64，在對應系統上建置。",
-      "git": "需要可執行的 Git 2.x 或更新版本，不需要 GitHub 帳號。",
+      "git": "需要可執行的 Git 2.36 或更新版本，版本過低時請先升級 Git；不需要 GitHub 帳號。",
       "gitLfs": "需要 Git LFS，以取得原始碼中的大型檔案。",
       "node": "需要 Node.js ≥ 22.12。",
       "pnpm": "需要 pnpm ≥ 10.7 且 < 11；建議 10.33.2。檢查時禁止自動下載。",
@@ -29621,6 +29706,7 @@
   "crashDiagnosis": {
     "title": "Cindy 上次意外結束了",
     "description": "要診斷原因嗎？我們會把結束資訊和去識別化日誌整理成任務草稿，供你檢查後傳送。強制結束或斷電也可能造成意外結束。",
+    "windowsHangHint": "如果 Windows 事件檢視器中有與這次結束時間相符的 Cindy AppHang 記錄，表示應用程式當時沒有回應。",
     "windowProcessKilled": {
       "title": "Cindy 上次的視窗處理程序被外部終止了",
       "description": "視窗處理程序被其他程式或系統強制結束，導致 Cindy 結束。要診斷原因嗎？我們會把結束資訊和去識別化日誌整理成任務草稿，供你檢查後傳送。"
@@ -29762,7 +29848,7 @@
     "title": "智慧路由",
     "description": "把模型供應商裡已有的幾個來源合成一個可選項。選模型時在「智慧路由」裡選它，由 Cindy 決定這次用哪個來源。",
     "routes": "路由",
-    "routesDescription": "把幾個來源合成一個選項。智慧模型把幾個指定的模型放在一起，由路由挑一個用；智慧供應商把同一家的幾個帳號、幾台電腦合成一個，模型照常自己選，由路由決定用哪個。同一家的會自動合好。",
+    "routesDescription": "智慧模型從你指定的模型裡挑一個。智慧供應商自動合併同一家的帳號和電腦，你選模型，路由選來源。要按時段換模型，先建兩個智慧模型路由，再在常用路由的「例外」裡選「某個時段」。",
     "sourceCount_other": "{{count}} 個來源",
     "strategy": {
       "expiring": {

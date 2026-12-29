@@ -42,7 +42,10 @@ const readBetaReleaseSchema = vi.fn();
 vi.mock('../downloader/http', () => ({ requestResponse }));
 vi.mock('../betaReleaseMetadata', () => ({ readBetaReleaseSchema }));
 const hotUpdateAgentBinary = vi.fn(async () => ({ ready: true, applied: true, changed: true }));
-vi.mock('../agent-binaries/index.js', () => ({ hotUpdate: hotUpdateAgentBinary }));
+vi.mock('../agent-binaries/index.js', () => ({
+  hotUpdate: hotUpdateAgentBinary,
+  isManagedCliDisabled: () => false,
+}));
 type TestAutoUpdateSettings = {
   autoRelaunchOnIdle: boolean;
   autoUpdateWindow?: { startHour: number; durationHours: number } | null;

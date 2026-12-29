@@ -282,6 +282,7 @@ interface ProviderGroupShareQuotaAccount {
 
 export interface ProviderGroupShareQuotaSnapshot extends ProviderGroupShareQuotaAccount {
   otherAccounts?: ProviderGroupShareQuotaAccount[];
+  completeSingleAccount?: true;
   providerKind?: 'claude' | 'openai' | 'other';
 }
 
@@ -327,6 +328,8 @@ export function providerGroupShareQuotaFromInsights(
   const [best, ...rest] = candidates;
   return best ? {
     ...best.account,
+    ...(options?.providerKind === 'claude' && !view.quota.group && !view.quota.partial && view.quota.accounts.length === 1
+      ? { completeSingleAccount: true } : {}),
     ...(options?.providerKind !== 'openai' && rest.length > 0 ? { otherAccounts: rest.map(candidate => candidate.account) } : {}),
     ...(options?.providerKind ? { providerKind: options.providerKind } : {}),
   } : null;
@@ -341,7 +344,12 @@ export function providerGroupShareQuotaSnapshot(raw: unknown, now: number): Prov
   if (!best) return null;
   const providerKind = value.providerKind === 'claude' || value.providerKind === 'openai' || value.providerKind === 'other'
     ? value.providerKind : undefined;
-  return { ...best, ...(rest.length > 0 ? { otherAccounts: rest } : {}), ...(providerKind ? { providerKind } : {}) };
+  return {
+    ...best,
+    ...(rest.length > 0 ? { otherAccounts: rest } : {}),
+    ...(providerKind ? { providerKind } : {}),
+    ...(value.completeSingleAccount === true && !value.otherAccounts ? { completeSingleAccount: true } : {}),
+  };
 }
 
 function shareQuotaAccountSnapshot(raw: unknown, now: number): ProviderGroupShareQuotaAccount | null {
@@ -385,11 +393,29 @@ function sharedClaudeAccountState(account: ProviderGroupShareQuotaAccount, model
   return { state: { ...state, ...(minWindowLeft !== null ? { minWindowLeft } : {}), ...limit }, scopedLeft };
 }
 
+function singleClaudeQuotaCycleChanged(
+  account: ProviderGroupShareQuotaAccount, model: string, now: number, resetAtMs: number, reportedAt: number,
+): boolean {
+  if (account.updatedAt < reportedAt + PROVIDER_GROUP_FAILURE_COOLDOWN_MS || account.updatedAt > now
+    || !claudeModelFamily(model) || account.windows.length !== 2) return false;
+  const session = account.windows.find(w => w.windowMs === FIVE_HOURS_MS);
+  const week = account.windows.find(w => w.windowMs === WEEK_MS);
+  if (!session?.resetAtMs || !week?.resetAtMs || session.usedPercent >= 100 || week.usedPercent >= 100
+    || session.resetAtMs <= now || session.resetAtMs > account.updatedAt + FIVE_HOURS_MS
+    || week.resetAtMs > account.updatedAt + WEEK_MS) return false;
+  const scoped = matchScopedWindowForModel(account.scoped, model);
+  if (scoped && (scoped.utilization >= 100 || !scoped.resetsAt || scoped.resetsAt * 1000 <= now)) return false;
+  return session.resetAtMs + FIVE_HOURS_MS < resetAtMs && resetAtMs + FIVE_HOURS_MS < week.resetAtMs;
+}
+
 export function sharedClaudeQuotaConfirmsReplacement(
   raw: ProviderGroupShareQuotaSnapshot | null | undefined, model: string, now: number, resetAtMs: number, reportedAt: number,
 ): boolean {
   const snapshot = providerGroupShareQuotaSnapshot(raw, now);
-  if (snapshot?.providerKind !== 'claude' || !snapshot.otherAccounts?.length) return false;
+  if (snapshot?.providerKind !== 'claude') return false;
+  if (!snapshot.otherAccounts?.length) {
+    return snapshot.completeSingleAccount === true && singleClaudeQuotaCycleChanged(snapshot, model, now, resetAtMs, reportedAt);
+  }
   let matched = false;
   let replacement = false;
   const longCooldown = resetAtMs - reportedAt > PROVIDER_GROUP_FAILURE_COOLDOWN_MS;

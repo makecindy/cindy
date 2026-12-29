@@ -248,6 +248,7 @@ import {
   patchSessionMetaInDb,
   promoteSideChatLeadInDb,
   renameSessionTitlesInDb,
+  setOnUserSessionTitleWritten,
   setSideChatArchiveCleanup,
   restoreArchivedSessionForSend,
   persistSessionFields,
@@ -1207,6 +1208,45 @@ describe('local-db:sessions:update handler wiring', () => {
       expect(storedTitle()).toBe(generated);
       expect(windowTitles()).toEqual([text, generated]);
       expect(pluginTitles()).toEqual([generated]);
+    });
+
+    it.each([
+      ['local-db:sessions:update', (title: string) => invokeUpdate('codex-local', { title })],
+      ['local-db:sessions:patch-meta', (title: string) => patchSessionMetaInDb('codex-local', { title })],
+    ])('keeps a user name that repeats the placeholder when the generated title arrives late via %s', async (_path, rename) => {
+      const generated = Promise.withResolvers<string>();
+      const generating = Promise.withResolvers<void>();
+      const core = createSessionAutoTitleCore({
+        getDefaultDeps: () => ({
+          resolveOverwritableTitle: getOverwritableAutoTitle,
+          generateTitle: () => { generating.resolve(); return generated.promise; },
+          persistTitle: persistSessionTitleIfStillDraft,
+        }),
+        isUntitledSessionAwaitingAutoTitle,
+      });
+      setOnUserSessionTitleWritten((id, owner) => core.markSessionManuallyRenamed(id, owner));
+      try {
+        const running = core.runSessionAutoTitle({ sessionId: 'codex-local', text: long, agentKind: 'codex' });
+        await generating.promise;
+        const placeholder = storedTitle();
+        expect(placeholder).toBe(long.slice(0, 40));
+        await rename(placeholder);
+        generated.resolve('Release notes');
+        await running;
+        expect(storedTitle()).toBe(placeholder);
+      } finally {
+        setOnUserSessionTitleWritten(null);
+      }
+    });
+
+    it.each([
+      ['local-db:sessions:update', (patch: Record<string, unknown>) => invokeUpdate('codex-local', patch)],
+      ['local-db:sessions:patch-meta', (patch: Record<string, unknown>) => invokePatchMeta('codex-local', patch)],
+    ])('renames without moving the task in time via %s', async (_path, rename) => {
+      h.sqlite!.prepare("UPDATE sessions SET updated_at = 1234 WHERE id = 'codex-local'").run();
+      await rename({ title: 'Travel budget' });
+      expect(h.sqlite!.prepare("SELECT title, updated_at AS updatedAt FROM sessions WHERE id = 'codex-local'").get())
+        .toEqual({ title: 'Travel budget', updatedAt: 1234 });
     });
 
     it('withholds the formatted placeholder of a created task', async () => {

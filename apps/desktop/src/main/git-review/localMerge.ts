@@ -122,7 +122,7 @@ export async function localMerge(
         ], { cwd: checkout, settleAfterExit: true });
         if (await oid(ref) !== sourceOid) return { kind: 'blocked' };
       } else {
-        await runLocalGit(['update-ref', '--no-deref', ref, sourceOid, targetOid], { cwd: dir });
+        await runLocalGit(['update-ref', '--no-deref', ref, sourceOid, targetOid], { cwd: dir, settleAfterExit: true });
       }
       return { kind: 'merged', pushed: false, removedWorktree: false };
     }

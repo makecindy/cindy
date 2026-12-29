@@ -91,11 +91,13 @@ sources:
   - "apps/desktop/src/renderer/components/chat/errorReasonI18n.ts"
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
   - "apps/desktop/src/main/worktree/sessionUnmergedCore.ts"
+  - "apps/desktop/src/renderer/components/chat/WorktreeCheckoutNotice.tsx"
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "apps/desktop/help-knowledge/voice-input.md"
   - "docs/faq.md"
   - "packages/maker-core/src/agents/claude-code/index.ts"
+  - "packages/maker-core/src/agents/codex/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
@@ -134,7 +136,9 @@ verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 
 本机 Claude Code、Codex 和 Pi 可以在原任务里申请检出。例如，直接说“用插件查询本机请求历史”或“点击已打开的计算器里的数字 7”。外部只读查询会优先使用获准的项目查询。如果快照无法完成请求，可以直接说“请检出独立副本并继续刚才的请求”，无需修改文件或提交代码。切换到自动模式不会检出副本。
 
-本机 Claude Code 和 Codex 会先请你确认检出。确认只允许准备副本，拒绝或取消会保留只读快照。检出后，Cindy 在同一提交上继续原请求。命令、联网、插件调用和桌面操作仍须遵守工具和操作系统的权限设置。
+本机 Claude Code 或 Codex 任务需要用 SSH 等工具查询外部信息时，如果待检出提示中显示 **填入检出请求**，点击它。检查草稿，按需补充查询内容后发送。
+
+本机 Claude Code 和 Codex 会先请你确认检出。确认只允许准备副本，拒绝或取消会保留只读快照。检出后，Cindy 在同一提交上继续原任务，保留项目绑定和聊天记录。命令、联网、插件调用和桌面操作仍须遵守工具和操作系统的权限设置。
 
 如果 Claude Code、Codex 或 Pi 提示 GitHub 查询不可用，请检查查询参数，并确认 cindy-github 插件已安装、启用并获得授权。
 
@@ -309,6 +313,8 @@ Cindy 只比较本机已有的 Git 记录，不会联网。改动在 GitHub 等�
 ## 从一条消息开始话题
 
 在桌面端的伙伴私聊中，把鼠标移到自己或伙伴的消息上，点击 **创建话题**。已有回复时，点击 **查看话题** 回到原来的讨论。要并行讨论另一件事，在另一条消息上创建话题。
+
+想换个好认的名字，在话题列表里右键点话题，选择 **重命名**；在手机上长按话题，选择 **重命名话题**。电脑和手机会显示同一个名字，消息和排序不变。
 
 点击正文里的话题回复链接，会打开对应的话题并定位到那条回复。在话题面板里发送消息，可以接着原来的讨论聊。在私聊话题面板里点击另一条私聊或群聊回复链接时，目标回复会在新窗口打开，原来的聊天保持不变。
 
