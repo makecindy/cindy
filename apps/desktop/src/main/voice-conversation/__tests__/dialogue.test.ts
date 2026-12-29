@@ -1971,3 +1971,119 @@ it('handles untagged fallback progress and in-place turnCompleted updates beyond
   await vi.advanceTimersByTimeAsync(700);
   expect(delivered).toEqual([[taskId, '构建完成，全部检查通过。']]);
 });
+
+it('ignores malformed agent_meta rows when querying progress and delivering final replies', async () => {
+  h.sqlite!.exec(`
+    CREATE INDEX idx_messages_session_visible
+      ON messages (session_id, created_at)
+      WHERE role IN ('user', 'assistant') AND rewind_at IS NULL;
+  `);
+
+  let clock = 10_000;
+  const progressEvents: Array<{ taskId: string; elapsedSec: number; summary: string }> = [];
+  const delivered: Array<[string, string]> = [];
+  const call = new CompanionCallDialogue({
+    callId: 'call-malformed-meta',
+    botId: 'bot',
+    sessionId: 'main',
+    mode: 'realtime',
+    emit: h.emit,
+    getLocale: () => 'zh-CN',
+    now: () => clock,
+    nativeProgress: (taskId, progress) => {
+      progressEvents.push({ taskId, ...progress });
+      return true;
+    },
+    nativeResult: (taskId, text) => delivered.push([taskId, text]),
+  });
+  calls.push(call);
+  await call.start();
+
+  call.nativeTurn('u-linked', 'user', '运行测试并汇报', true);
+  expect(await call.nativeHandoff('u-linked', '运行测试')).toBe(true);
+  const linkedTaskId = h.dispatch.mock.calls[0][0].clientId;
+  await messageStore.createMessage('main', {
+    clientId: linkedTaskId,
+    role: 'user',
+    content: '运行测试并汇报',
+  });
+
+  h.sqlite!
+    .prepare(
+      'INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)',
+    )
+    .run(
+      'malformed-assistant-1',
+      'malformed-assistant-1',
+      'main',
+      'assistant',
+      '损坏元数据消息',
+      '{malformed-json',
+      Date.now(),
+    );
+  await messageStore.createMessage('main', {
+    clientId: 'linked-tu-after-malformed',
+    role: 'tool_use',
+    content: JSON.stringify({ toolName: 'Bash', input: { command: 'pnpm vitest run' } }),
+    agentMeta: { replyToClientId: linkedTaskId },
+  });
+
+  clock = 35_000;
+  await vi.advanceTimersByTimeAsync(700);
+  expect(progressEvents).toEqual([
+    { taskId: linkedTaskId, elapsedSec: 25, summary: '正在运行测试验证改动' },
+  ]);
+  expect(h.warn).not.toHaveBeenCalledWith(
+    'call result observation failed',
+    expect.anything(),
+  );
+
+  await messageStore.createMessage('main', {
+    clientId: 'linked-final-after-malformed',
+    role: 'assistant',
+    content: '测试已全部通过。',
+    agentMeta: {
+      replyToClientId: linkedTaskId,
+      assistantPhase: 'final_answer',
+      turnCompleted: true,
+    },
+  });
+  await vi.advanceTimersByTimeAsync(200);
+  expect(delivered).toEqual([[linkedTaskId, '测试已全部通过。']]);
+
+  clock = 100_000;
+  call.nativeTurn('u-fallback', 'user', '构建项目并回报', true);
+  expect(await call.nativeHandoff('u-fallback', '构建项目')).toBe(true);
+  const fallbackTaskId = h.dispatch.mock.calls[1][0].clientId;
+  await messageStore.createMessage('main', {
+    clientId: fallbackTaskId,
+    role: 'user',
+    content: '构建项目并回报',
+  });
+  h.sqlite!
+    .prepare(
+      'INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)',
+    )
+    .run(
+      'malformed-assistant-2',
+      'malformed-assistant-2',
+      'main',
+      'assistant',
+      '正在准备构建',
+      '{broken-json',
+      Date.now(),
+    );
+  await messageStore.createMessage('main', {
+    clientId: 'fallback-tu-after-malformed',
+    role: 'tool_use',
+    content: JSON.stringify({ toolName: 'Bash', input: { command: 'pnpm build' } }),
+  });
+
+  clock = 125_000;
+  await vi.advanceTimersByTimeAsync(700);
+  expect(progressEvents.at(-1)).toEqual({
+    taskId: fallbackTaskId,
+    elapsedSec: 25,
+    summary: '正在准备构建（正在执行类型检查和构建）',
+  });
+});

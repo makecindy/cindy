@@ -2139,19 +2139,20 @@ export class CompanionCallDialogue {
           WHERE m.session_id = ?
             AND m.rewind_at IS NULL
             AND m.rowid > ?
-            AND (
-              m.role = 'tool_use'
-              OR (
-                m.role = 'assistant'
-                AND COALESCE(json_extract(m.agent_meta, '$.turnCompleted'), 0) != 1
+            AND m.role IN ('tool_use', 'assistant')
+            AND CASE WHEN json_valid(m.agent_meta)
+              THEN json_extract(m.agent_meta, '$.replyToClientId') IN (${placeholders})
                 AND (
-                  json_extract(m.agent_meta, '$.voiceCall') IS NULL
-                  OR json_extract(m.agent_meta, '$.voiceCall') IN (0, '')
+                  m.role = 'tool_use'
+                  OR (
+                    COALESCE(json_extract(m.agent_meta, '$.turnCompleted'), 0) != 1
+                    AND (
+                      json_extract(m.agent_meta, '$.voiceCall') IS NULL
+                      OR json_extract(m.agent_meta, '$.voiceCall') IN (0, '')
+                    )
+                  )
                 )
-              )
-            )
-            AND json_valid(m.agent_meta)
-            AND json_extract(m.agent_meta, '$.replyToClientId') IN (${placeholders})
+              END
           ORDER BY m.rowid DESC
           LIMIT ?`,
         [this.input.sessionId, anchorRowId, ...linkedIds, POLL_PROGRESS_LIMIT],
@@ -2169,13 +2170,11 @@ export class CompanionCallDialogue {
           AND m.rewind_at IS NULL
           AND m.rowid > ?
           AND (? IS NULL OR m.rowid < ?)
-          AND (
-            m.role = 'tool_use'
-            OR (
-              m.role = 'assistant'
+          AND m.role IN ('tool_use', 'assistant')
+          AND CASE WHEN json_valid(m.agent_meta)
+            THEN json_type(m.agent_meta, '$.replyToClientId') IS NOT 'text'
               AND (
-                m.agent_meta IS NULL
-                OR NOT json_valid(m.agent_meta)
+                m.role = 'tool_use'
                 OR (
                   COALESCE(json_extract(m.agent_meta, '$.turnCompleted'), 0) != 1
                   AND (
@@ -2184,13 +2183,8 @@ export class CompanionCallDialogue {
                   )
                 )
               )
-            )
-          )
-          AND (
-            m.agent_meta IS NULL
-            OR NOT json_valid(m.agent_meta)
-            OR json_type(m.agent_meta, '$.replyToClientId') IS NOT 'text'
-          )
+            ELSE 1
+            END
         ORDER BY m.rowid DESC
         LIMIT ?`,
       [
