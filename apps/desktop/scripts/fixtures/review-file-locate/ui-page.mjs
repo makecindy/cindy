@@ -142,7 +142,19 @@ export default {
       const editor = page.locator('.cm-content:visible');
       await editor.getByText('return 10', { exact: true }).waitFor();
       if (ui.case === 'search-line') {
-        await page.getByRole('button', { name: await ui.t('ccAgent.workdirBrowse.projectTree'), exact: true }).click();
+        const tree = page.getByRole('button', { name: await ui.t('ccAgent.workdirBrowse.projectTree'), exact: true });
+        const entry = page.getByRole('button', { name: await ui.t('ccAgent.workdirBrowse.searchPanel.placeholderSearch') });
+        assert.equal(await tree.getAttribute('aria-expanded'), 'false');
+        await ui.capture('collapsed-search-entry');
+        await entry.click();
+        const focused = page.locator('[data-workdir-search-input]:visible:focus');
+        await focused.waitFor();
+        await tree.click();
+        await page.keyboard.press(ui.platform === 'darwin' ? 'Meta+Shift+f' : 'Control+Shift+f');
+        await focused.waitFor();
+        await ui.capture('focused-search');
+        await tree.click();
+        await tree.click();
         const search = page.getByRole('button', { name: await ui.t('ccAgent.workdirBrowse.searchPanel.searchFiles'), exact: true });
         for (const [index, line] of [140, 3, 2, 140].entries()) {
           await search.click();

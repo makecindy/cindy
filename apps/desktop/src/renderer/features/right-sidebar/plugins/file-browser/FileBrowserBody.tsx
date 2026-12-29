@@ -1,3 +1,4 @@
+import { useAppShortcut, useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { Tip } from '@/components/ui/tooltip';
 import { useDocumentVisible } from '@/hooks/useWindowVisible';
 import { isWindowHidden } from '@/lib/hiddenAnimationGate';
@@ -7,7 +8,7 @@ import { isHtmlFilePath, openHtmlFileByPreference } from '@/components/chat/mess
 import { resolveSessionFileOrigin } from '@/lib/sessionFileOrigin';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowLeft, FolderTree, FolderX } from 'lucide-react';
+import { ArrowLeft, FolderTree, FolderX, Search } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { isGlobalDropIntercepted } from '@/lib/globalDropIntercept';
 import { useFileBrowserPreference } from '@/hooks/useFileBrowserPreference';
@@ -527,9 +528,19 @@ function FileBrowserBodyWithWorkdir({
     return () => window.removeEventListener('focus', onFocus);
   }, [visible, isRemote, tree, fileContent]);
 
-  const handleToggleSearch = useCallback(() => {
-    setMode((m) => (m === 'search' ? 'tree' : 'search'));
-  }, []);
+  const searchShortcut = useAppShortcutDisplay('search-in-project');
+  const [focusRequest, setFocusRequest] = useState(0);
+  const openProjectSearch = useCallback(() => {
+    if (!visible) return false;
+    setTreeOpen(true);
+    setMode('search');
+    setFocusRequest(value => value + 1);
+    return true;
+  }, [visible]);
+  useAppShortcut('search-in-project', openProjectSearch, {
+    enabled: visible && (!activeRelPath || (renderingHtml && !externalFile)),
+    stopImmediate: true,
+  });
 
   const projectName = basename(workdir.replace(/[\\/]+$/, '')) || workdir;
   const directoryLabel = directory || projectName;
@@ -562,15 +573,26 @@ function FileBrowserBodyWithWorkdir({
       onDragEnd={handleFileDragEnd}
       onDrop={handleDrop}
     >
-      <div className="flex shrink-0 items-center gap-2 border-b border-[var(--border-default)] px-3 py-1.5">
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[var(--border-default)] px-3 py-1.5">
         <Button type="button" size="sm" compact variant={treeOpen ? 'primary' : 'secondary'}
           aria-expanded={treeOpen} onClick={() => {
             setTreeOpen(!treeOpen);
-            if (!treeOpen) void revealFileInTree((externalFile ? null : activeRelPath) ?? directory);
+            if (!treeOpen) {
+              setMode('tree');
+              void revealFileInTree((externalFile ? null : activeRelPath) ?? directory);
+            }
           }}>
           <FolderTree size={15} />
           {t('ccAgent.workdirBrowse.projectTree')}
         </Button>
+        <Tip text={t('ccAgent.workdirBrowse.searchPanel.searchFiles')}>
+          <Button type="button" size="sm" compact variant={treeOpen && mode === 'search' ? 'primary' : 'secondary'}
+            onClick={openProjectSearch}>
+            <Search size={15} />
+            {t('ccAgent.workdirBrowse.searchPanel.placeholderSearch')}
+            {searchShortcut && <kbd className="text-xs">{searchShortcut}</kbd>}
+          </Button>
+        </Tip>
         {(directory || activeRelPath) && (
           <Button type="button" size="xs" variant="secondary" tone="quiet" compact className="min-w-0 shrink"
             title={parentPath || projectName} onClick={() => void browseDirectory(parentPath)}>
@@ -628,6 +650,7 @@ function FileBrowserBodyWithWorkdir({
                 content={activeContent}
                 jumpQuery={pendingJump?.query}
                 jumpLine={pendingJump?.line}
+                onOpenProjectSearch={openProjectSearch}
                 onSearchJumpConsumed={() => setSearchJump(null)}
                 allowEdit={!externalFile}
                 onSaved={externalFile ? undefined : fileContent.setLocal}
@@ -663,7 +686,7 @@ function FileBrowserBodyWithWorkdir({
             workdir={workdir}
             onOpenRoot={() => void browseDirectory('')}
             mode={mode}
-            onToggleSearch={handleToggleSearch}
+            onToggleSearch={mode === 'search' ? () => setMode('tree') : openProjectSearch}
             onCollapseAll={tree.collapseAll}
             onRefresh={handleRefresh}
             ignoredDirsUnsupported={tree.showIgnoredDirsSupported === false}
@@ -708,6 +731,7 @@ function FileBrowserBodyWithWorkdir({
           </div>
           <div className={cn('min-h-0 flex-1', mode === 'search' ? 'block' : 'hidden')}>
             <SearchPanel
+              focusRequest={focusRequest}
               query={searchQuery}
               onQueryChange={setSearchQuery}
               caseSensitive={searchCaseSensitive}

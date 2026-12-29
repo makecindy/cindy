@@ -14344,7 +14344,7 @@
     },
     "fileBrowser": {
       "noWorkdir": "Tugas ini tidak terhubung ke direktori kerja lokal, penjelajah berkas tidak tersedia",
-      "filterPlaceholder": "Filter berkas…",
+      "filterPlaceholder": "Filter nama file proyek…",
       "filterIndexing": "Mengindeks berkas proyek…",
       "filterNoMatch": "Tidak ada berkas yang cocok",
       "filterRgUnavailable": "ripgrep tidak terpasang di komputer remote, filter nama berkas tidak tersedia",

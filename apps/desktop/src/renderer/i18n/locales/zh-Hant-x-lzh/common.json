@@ -14297,7 +14297,7 @@
     },
     "fileBrowser": {
       "noWorkdir": "此差事未繫此機工作目錄，覽卷不可用",
-      "filterPlaceholder": "篩卷…",
+      "filterPlaceholder": "篩專案檔名…",
       "filterIndexing": "方為案中諸卷立索引…",
       "filterNoMatch": "無相符之卷",
       "filterRgUnavailable": "遠方之機未裝 ripgrep，不能篩檔名",

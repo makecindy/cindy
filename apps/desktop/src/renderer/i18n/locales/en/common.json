@@ -14392,7 +14392,7 @@
     },
     "fileBrowser": {
       "noWorkdir": "This session has no local working directory; file browser unavailable",
-      "filterPlaceholder": "Filter files…",
+      "filterPlaceholder": "Filter project filenames…",
       "filterIndexing": "Indexing project files…",
       "filterNoMatch": "No matching files",
       "filterRgUnavailable": "ripgrep is not installed on the remote machine; file name filtering is unavailable",

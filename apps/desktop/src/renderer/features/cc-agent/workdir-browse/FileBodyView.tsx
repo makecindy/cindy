@@ -136,6 +136,7 @@ export interface FileBodyViewProps {
   onPdfRenderStateChange?: (failed: boolean, target: { relPath: string; cachePath?: string }) => void;
   jumpQuery?: string | null;
   jumpLine?: number | null;
+  onOpenProjectSearch?: () => void;
   onSearchJumpConsumed?: () => void;
 }
 
@@ -159,6 +160,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     autosaveReady = true,
     jumpQuery,
     jumpLine,
+    onOpenProjectSearch,
     onSearchJumpConsumed,
   },
   ref,
@@ -711,7 +713,8 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     'search-in-project',
     () => {
       if (mermaidModalOpen()) return false;
-      window.dispatchEvent(new CustomEvent('workdir-open-project-search'));
+      if (onOpenProjectSearch) onOpenProjectSearch();
+      else window.dispatchEvent(new CustomEvent('workdir-open-project-search'));
       return true;
     },
     { enabled: visible, stopImmediate: true },

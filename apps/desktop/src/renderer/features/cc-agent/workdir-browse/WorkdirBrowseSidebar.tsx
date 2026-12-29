@@ -118,16 +118,11 @@ export function WorkdirBrowseSidebar({
     setFilterQuery('');
   }, [workdir]);
 
+  const [focusRequest, setFocusRequest] = useState(0);
   useEffect(() => {
     const onOpen = () => {
       setMode('search');
-      setTimeout(() => {
-        const input = document.querySelector<HTMLInputElement>(
-          'input[data-workdir-search-input]',
-        );
-        input?.focus();
-        input?.select();
-      }, 0);
+      setFocusRequest(value => value + 1);
     };
     window.addEventListener('workdir-open-project-search', onOpen);
     return () => window.removeEventListener('workdir-open-project-search', onOpen);
@@ -647,6 +642,7 @@ export function WorkdirBrowseSidebar({
         </div>
         <div className={cn('h-full', mode === 'search' ? 'block' : 'hidden')}>
           <SearchPanel
+            focusRequest={focusRequest}
             query={searchQuery}
             onQueryChange={setSearchQuery}
             caseSensitive={searchCaseSensitive}

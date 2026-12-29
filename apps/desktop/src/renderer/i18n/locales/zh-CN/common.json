@@ -14297,7 +14297,7 @@
     },
     "fileBrowser": {
       "noWorkdir": "当前任务未关联本地工作目录，文件浏览器不可用",
-      "filterPlaceholder": "筛选文件…",
+      "filterPlaceholder": "筛选项目文件名…",
       "filterIndexing": "正在索引项目文件…",
       "filterNoMatch": "未匹配到文件",
       "filterRgUnavailable": "远端机器未安装 ripgrep，文件名筛选不可用",

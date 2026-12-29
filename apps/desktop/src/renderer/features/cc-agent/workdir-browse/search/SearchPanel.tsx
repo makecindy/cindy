@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from 'react';
 import { cn } from '@/lib/utils';
 import { ListTree } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -9,6 +10,7 @@ import { isProjectSearchEscape } from './projectSearchEscape';
 import type { FileResult, SearchStatus } from './hooks/useProjectSearch';
 
 export interface SearchPanelProps {
+  focusRequest?: number;
   query: string;
   onQueryChange: (next: string) => void;
   caseSensitive: boolean;
@@ -25,6 +27,7 @@ export interface SearchPanelProps {
 }
 
 export function SearchPanel({
+  focusRequest,
   query,
   onQueryChange,
   caseSensitive,
@@ -38,12 +41,19 @@ export function SearchPanel({
   onOpenMatch,
 }: SearchPanelProps) {
   const { t } = useTranslation();
+  const inputRef = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    if (!focusRequest) return;
+    inputRef.current?.focus();
+    inputRef.current?.select();
+  }, [focusRequest]);
   const hasQuery = query.trim().length > 0;
   const placeholder = t('ccAgent.workdirBrowse.searchPanel.placeholderSearch');
   return (
     <div className="flex h-full min-h-0 w-full flex-col">
       <div className="pt-1 pr-3 pb-2 pl-3">
         <SearchInput
+          inputRef={inputRef}
           surface="panel"
           value={query}
           onChange={onQueryChange}

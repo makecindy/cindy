@@ -110,7 +110,7 @@ void mountPage({
       readFile: fileOperation('readFile'), writeFile: fileOperation('writeFile'), stat: fileOperation('stat'),
       startWatch: async () => ({ ok: true }), stopWatch: async () => ({ ok: true }), onEvent: subscription('file'),
     },
-    appShortcuts: { getState: async () => ({ platform: ctx.platform, overrides: {}, globalFailures: [] }), onChanged: subscription('shortcuts') },
+    appShortcuts: { getState: () => ({ platform: ctx.platform, overrides: {}, globalFailures: [] }), onChanged: subscription('shortcuts') },
   },
   render: () => <Fixture />,
 });

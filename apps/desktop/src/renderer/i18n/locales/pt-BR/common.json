@@ -14535,7 +14535,7 @@
     },
     "fileBrowser": {
       "noWorkdir": "Esta tarefa não tem diretório de trabalho local; explorador de arquivos indisponível",
-      "filterPlaceholder": "Filtrar arquivos…",
+      "filterPlaceholder": "Filtrar nomes de arquivos do projeto…",
       "filterIndexing": "Indexando arquivos do projeto…",
       "filterNoMatch": "Nenhum arquivo correspondente",
       "filterRgUnavailable": "O ripgrep não está instalado na máquina remota; a filtragem por nome de arquivo está indisponível",

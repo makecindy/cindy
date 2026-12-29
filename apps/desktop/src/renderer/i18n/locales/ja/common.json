@@ -14297,7 +14297,7 @@
     },
     "fileBrowser": {
       "noWorkdir": "このタスクにローカル作業ディレクトリが関連付けられていないため、ファイルブラウザは利用できません",
-      "filterPlaceholder": "ファイルを絞り込み…",
+      "filterPlaceholder": "プロジェクトのファイル名を絞り込む…",
       "filterIndexing": "プロジェクトファイルをインデックス中…",
       "filterNoMatch": "一致するファイルがありません",
       "filterRgUnavailable": "リモートマシンに ripgrep がインストールされていないため、ファイル名フィルタは利用できません",

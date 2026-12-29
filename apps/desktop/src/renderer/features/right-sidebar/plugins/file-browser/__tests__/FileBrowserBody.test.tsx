@@ -42,6 +42,60 @@ function mountBrowser(workdir: string, initial: FileBrowserState, save = (_state
   return render(<Tab />);
 }
 
+it('opens project search only in the visible browser and keeps document focus local', async () => {
+  vi.stubGlobal('electronAPI', {
+    fileBrowser: {
+      listDir: async () => [], startWatch: async () => ({ ok: true }), stopWatch: vi.fn(), onEvent: () => () => {},
+      readFile: async () => ({ ok: true, data: { relPath: 'a.txt', content: 'abc', size: 3, mtimeMs: 1, truncated: false } }),
+      cachePut: vi.fn(),
+    },
+    search: { onEvent: () => () => {} },
+    onSelectionContextMenuAddToChat: () => () => {},
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const panels = (active: number, shellVisible = true) => <>
+    {[null, 'a.txt'].map((selectedFilePath, index) => (
+      <FileBrowserBody key={index} state={{ selectedFilePath }} active={active === index} shellVisible={shellVisible}
+        ctx={{ sessionId: 'search', tabId: String(index), remoteHostId: null, deviceLinkDeviceId: null, workdir: '/search-keys',
+          patchState: vi.fn(), onVisibilityChange: vi.fn(), setCloseInterceptor: () => () => {} }} />
+    ))}
+    <ConfirmDialogProvider><MemoryRouter>
+      <WorkdirBrowseSidebar sessionId="doc" workdir="/docs" remoteHostId={null} displayName="Docs"
+        projectKey={null} switchProjects={[]} />
+    </MemoryRouter></ConfirmDialogProvider>
+  </>;
+  const view = render(panels(0));
+  try {
+    const inputs = view.container.querySelectorAll<HTMLInputElement>('[data-workdir-search-input]');
+    const trees = view.getAllByRole('button', { name: i18n.t('ccAgent.workdirBrowse.projectTree') });
+    const buttons = view.getAllByText(i18n.t('ccAgent.workdirBrowse.searchPanel.placeholderSearch'));
+    const metaKey = getAppShortcutPlatform() === 'darwin';
+    for (const index of [0, 1]) {
+      await act(async () => { view.rerender(panels(index)); });
+      expect(trees[index].getAttribute('aria-expanded')).toBe('false');
+      expect(buttons[index].querySelector('kbd')?.textContent).toMatch(/F/i);
+      fireEvent.click(buttons[index]);
+      expect(document.activeElement).toBe(inputs[index]);
+      fireEvent.click(trees[index]);
+      fireEvent.keyDown(window, { key: 'F', code: 'KeyF', shiftKey: true, metaKey, ctrlKey: !metaKey });
+      expect(trees[index].getAttribute('aria-expanded')).toBe('true');
+      expect(trees[1 - index].getAttribute('aria-expanded')).toBe('false');
+      expect(document.activeElement).toBe(inputs[index]);
+      inputs[index].blur();
+      act(() => { expect(dispatchForwardedAppShortcut('search-in-project')).toBe(true); });
+      expect(document.activeElement).toBe(inputs[index]);
+      fireEvent.click(trees[index]);
+    }
+    view.rerender(panels(0, false));
+    expect(dispatchForwardedAppShortcut('search-in-project')).toBe(false);
+    fireEvent(window, new CustomEvent('workdir-open-project-search'));
+    expect(document.activeElement).toBe(inputs[2]);
+    expect(trees.map(tree => tree.getAttribute('aria-expanded'))).toEqual(['false', 'false']);
+  } finally {
+    view.unmount();
+  }
+});
+
 it('locates project search hits in the same editor and across cached files', async () => {
   const relPath = 'notes.txt';
   const content = 'key one\nmiddle\nkey two';
