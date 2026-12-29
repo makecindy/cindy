@@ -4566,8 +4566,8 @@
         },
         "marker": {
           "from": "Conversation d’origine de {{source}} · {{date}}",
-          "shown": "Tout ce qui précède vient de la conversation d’origine. Les nouveaux messages y sont écrits.",
-          "unavailable": "Connecté à la conversation d’origine, mais {{source}} n’a pas fourni son historique : les messages précédents ne sont pas visibles ici. Les nouveaux messages y sont écrits."
+          "shown": "Tout ce qui précède vient de la conversation d’origine. Les nouveaux messages n’y sont enregistrés que tant que cette tâche y reste liée.",
+          "unavailable": "À l’ouverture, {{source}} n’a pas fourni l’historique de la conversation d’origine. Les nouveaux messages n’y sont enregistrés que tant que cette tâche y reste liée."
         }
       }
     },
@@ -6851,6 +6851,7 @@
       "autoReviewBillingHint": "La revue automatique de l’application utilise ses modèles de revue intégrés avant les modèles auxiliaires : d’abord le modèle de revue payant Cindy AI, puis les modèles de revue par abonnement OpenAI intégrés disponibles. Changer uniquement le modèle auxiliaire n’empêche donc pas les revues d’utiliser votre solde Cindy AI. Une chaîne auxiliaire personnalisée n’est essayée qu’une fois ces candidats intégrés indisponibles. La revue native propre à un moteur est distincte de cette revue automatique de l’application.",
       "autoReviewDisableCindyHint": "Pour ne pas utiliser Cindy AI du tout, désactivez le fournisseur Cindy AI dans Fournisseurs de modèles et, sous Personnalisé, choisissez des modèles d’autres fournisseurs. La désactivation d’un fournisseur est globale : les modèles de ce fournisseur sont indisponibles partout, pas seulement pour la revue ou les fonctions auxiliaires, et les recommandations automatiques ne seront pas disponibles. Même dans ce cas, les modèles de revue par abonnement OpenAI disponibles sont toujours essayés avant votre secours personnalisé.",
       "compatibilityHint": "Seuls les modèles de texte compatibles sont affichés. Les sources réservées aux images et les protocoles non pris en charge, dont le protocole natif Google, sont omis. Pour le texte Gemini, ajoutez une connexion Google Gemini API avec OpenAI Chat.",
+      "remoteModelsHint": "Vous pouvez aussi choisir des modèles partagés avec vous et ceux de vos autres ordinateurs. Le contenu des tâches auxiliaires est envoyé à l'ordinateur qui fournit le modèle ; il doit être en ligne et disposer d'une version de Cindy compatible. La revue automatique et l'affinage vocal n'utilisent pas ces modèles.",
       "claudeSubscriptionHint": "Les abonnements Claude fonctionnent avec le moteur Claude Code intégré. Pour utiliser un modèle Claude ici, choisissez un fournisseur compatible configuré avec une clé API. L’utilisation de l’API est facturée séparément de votre abonnement.",
       "signInHint": "Connectez-vous à Cindy pour utiliser les recommandations automatiques. Sans connexion, choisissez un modèle configuré d'un autre fournisseur sous Personnalisé.",
       "chooseAgent": "Choisir un Agent",
@@ -11178,7 +11179,7 @@
         "cindyEmbedText": "Peut envoyer du texte à convertir en vecteurs (pour la recherche sémantique)",
         "cindyModelsDecisions": "Peut utiliser les modèles de décision (consomme votre quota de modèles)",
         "cindyModelsRerank": "Peut utiliser les modèles de reclassement (consomme votre quota de modèles)",
-        "cindyModelsMediaRequest": "Peut générer des images et des vidéos, synthétiser la voix et transcrire avec Cindy AI (consomme votre quota de modèles)",
+        "cindyModelsMediaRequest": "Peut générer et retoucher des images, générer des vidéos, synthétiser la voix et transcrire avec Cindy AI (consomme votre quota de modèles)",
         "cindyEmbedTextDetail": "Le texte est envoyé au modèle d'embedding du système et converti en nombres, jusqu'à {{max}} éléments par appel. Des frais de modèle peuvent s'appliquer. Les vecteurs sont transmis uniquement au plugin : rien n'est écrit dans votre propre bibliothèque.",
         "cindySearchWeb": "Peut effectuer des recherches sur le Web public avec Cindy AI",
         "cindySearchWebDetail": "Les requêtes de recherche accèdent au Web public et peuvent consommer du quota Cindy AI.",
@@ -19636,6 +19637,7 @@
         "effortEndSmart": "Plus intelligent",
         "railSameEngine": "{{agent}} uniquement",
         "crossEngineWarning": "Le moteur changera au prochain message et reprendra la conversation. Les parties précédentes pourront être condensées.",
+        "windowUnverified": "Fenêtre de contexte non vérifiée",
         "favoritesSyncFailed": "Impossible de synchroniser les favoris. Rouvrez le sélecteur pour réessayer ; l'ordinateur distant a peut-être besoin d'une mise à jour.",
         "favoritesSyncFailedUnreachable": "Les favoris ne sont pas encore synchronisés : cet ordinateur est injoignable. Rouvrez le sélecteur une fois la connexion rétablie.",
         "railRemoteProviderGroup": "{{provider}} · {{device}} · {{group}}",
@@ -21009,6 +21011,7 @@
       "acpSpeedUnavailable": "Le moteur du plugin ne peut pas exécuter ce modèle à la vitesse sélectionnée. Choisissez une autre vitesse et réessayez.",
       "targetModelWindowUnverified": "Impossible de vérifier la fenêtre de contexte du modèle cible. Choisissez le modèle précédent ou un modèle dont la fenêtre a été vérifiée, puis réessayez l’envoi.",
       "remoteModelCatalogStale": "Le catalogue de modèles distant est obsolète. Choisissez le modèle précédent ou attendez la mise à jour du catalogue, puis réessayez l’envoi.",
+      "remoteModelVersions": "Les versions de Cindy diffèrent. L’ordinateur de la tâche utilise la version {{host}} et celui qui fournit le modèle utilise la version {{supplier}}.",
       "remoteModelCatalogUnchecked": "Impossible de consulter le catalogue de modèles distant. Choisissez le modèle précédent ou un modèle dont la fenêtre de contexte a été vérifiée, puis réessayez l’envoi.",
       "piModelUnavailable": "Le modèle sélectionné ne figure pas actuellement dans le catalogue de modèles de Pi. Choisissez un autre modèle, puis réessayez.",
       "modelToolsUnsupported": "Ce modèle ne peut pas appeler d’outils. Choisissez un modèle qui prend en charge les appels d’outils, puis réessayez.",
@@ -21123,6 +21126,7 @@
       "inputItemLimit": "Cette requête contient trop d’éléments en entrée. Créez une nouvelle tâche avec uniquement les informations nécessaires pour continuer.",
       "contextOverflow": "Cette requête dépasse la limite de contexte du modèle. Créez une tâche en précisant votre objectif et les informations nécessaires pour continuer. Si votre texte ou vos pièces jointes sont volumineux, envoyez-les en plusieurs parties.",
       "piContextWindowEstimate": "D’après une estimation locale, les résultats des outils risquent de faire dépasser la limite de contexte du modèle. Cette requête n’a donc pas été envoyée au modèle. Compactez le contexte et réessayez, ou créez une tâche avec moins de contenu.",
+      "piContextWindowBudget": "Après avoir raccourci les résultats des outils, la vérification locale estime cette requête à {{estimatedInput, number}} tokens. L’entrée dispose de {{availableInput, number}} tokens ({{contextWindow, number}} au total, dont {{outputReserve, number}} réservés à la sortie). La requête n’a pas été envoyée au modèle. Compactez le contexte et réessayez, ou créez une tâche avec moins de contenu.",
       "attachmentAccessDeniedTitle": "Cindy ne peut pas lire la pièce jointe source ; le message n'a pas été envoyé.",
       "attachmentSourceUnavailableNamed": "La pièce jointe « {{name}} » est indisponible",
       "attachmentSourceUnavailable": "Une pièce jointe est indisponible",
@@ -21867,6 +21871,7 @@
       },
       "contextRebuild": {
         "labelOverflow": "Contexte réorganisé, poursuite en cours",
+        "labelNewSession": "Contexte réorganisé. La conversation continue dans une nouvelle session du moteur",
         "labelTimeout": "Le dernier tour n'a pas répondu ; contexte réorganisé pour continuer",
         "labelStrip": "Images de l'historique réorganisées",
         "toggleHint": "Voir le contexte de transfert",
@@ -23084,6 +23089,7 @@
         "automations": "Tâches automatisées",
         "taskCreated": "Tâches créées par d’autres tâches",
         "teammates": "Tâches des amis",
+        "groupChat": "Tâches des discussions de groupe",
         "im": "Tâches IM",
         "emptyProjects": "Projets vides"
       },

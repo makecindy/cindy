@@ -4458,8 +4458,8 @@
         },
         "marker": {
           "from": "{{source}} 的原會話 · {{date}}",
-          "shown": "以上是原會話的歷史記錄。繼續對話會寫回原引擎會話。",
-          "unavailable": "已接上原會話，但 {{source}} 沒有提供歷史記錄，之前的訊息在這裡看不到。繼續對話會寫回原引擎會話。"
+          "shown": "以上是原會話的歷史記錄。僅在連接原會話期間，新訊息才會寫回該會話。",
+          "unavailable": "開啟時，{{source}} 未提供原會話的歷史記錄。僅在連接原會話期間，新訊息才會寫回該會話。"
         }
       }
     },
@@ -6710,6 +6710,7 @@
       "autoReviewBillingHint": "Cindy 應用程式的自動審核會先使用內建審核模型，再使用輔助模型：先是付費的 Cindy AI 審核模型，其次是可用的內建 OpenAI 訂閱審核模型。因此，只更換輔助模型並不能避免審核使用你的 Cindy AI 餘額。自訂輔助鏈只會在這些內建候選都無法使用後才會被嘗試。引擎自身的原生審核與此處的應用程式自動審核不同。",
       "autoReviewDisableCindyHint": "如果完全不用 Cindy AI，請在模型供應商中停用 Cindy AI 供應商，並在自訂中選擇其他供應商的模型。停用供應商是全域的：該供應商的模型在所有地方都無法使用，不只是自動審核和輔助功能，自動推薦也無法使用。即便如此，可用的 OpenAI 訂閱審核模型仍會先於你的自訂備援被嘗試。",
       "compatibilityHint": "這裡只列出相容的文字模型。僅生圖來源和暫不支援的協定（包括 Google 原生協定）不會出現。使用 Gemini 文字模型時，新增採用 OpenAI Chat 的 Google Gemini API 連線。",
+      "remoteModelsHint": "也可以選擇別人分享給你的模型，以及你其他電腦上的模型。輔助任務的內容會傳給提供模型的電腦處理；對方電腦需在線並更新到支援此功能的 Cindy。自動審核和語音潤飾不使用這些模型。",
       "claudeSubscriptionHint": "Claude 訂閱適用於內建 Claude Code 引擎。若要在此使用 Claude 模型，請選擇已設定 API 金鑰的相容供應商。API 用量與訂閱分開計費。",
       "signInHint": "登入 Cindy 後可使用自動推薦；未登入時請在自訂中選擇已設定的其他供應商模型。",
       "chooseAgent": "選擇 Agent",
@@ -11008,7 +11009,7 @@
         "cindyEmbedText": "可把文字送去算成向量（用於語義檢索）",
         "cindyModelsDecisions": "可呼叫決策模型（使用你的模型配額）",
         "cindyModelsRerank": "可呼叫重排模型（使用你的模型配額）",
-        "cindyModelsMediaRequest": "可直接呼叫 Cindy AI 生成圖片、影片、合成語音及轉錄（使用你的模型配額）",
+        "cindyModelsMediaRequest": "可直接呼叫 Cindy AI 生成圖片、影像編輯、生成影片、合成語音及轉錄（使用你的模型配額）",
         "cindyEmbedTextDetail": "文字會送到系統的向量模型算成一串數字，單次最多 {{max}} 條，可能產生模型費用。算出的向量只交給插件自己保管，不寫入你的資料庫。",
         "cindySearchWeb": "可使用 Cindy AI 搜尋公網",
         "cindySearchWebDetail": "查詢會存取公開網路，並可能消耗 Cindy AI 配額。",
@@ -19302,6 +19303,7 @@
         "effortEndSmart": "更聰明",
         "railSameEngine": "僅 {{agent}}",
         "crossEngineWarning": "下一則訊息將切換引擎並接續對話，較早的部分可能會壓縮",
+        "windowUnverified": "上下文視窗尚未確認",
         "favoritesSyncFailed": "收藏未能同步。請重新開啟重試；被控電腦可能需要更新。",
         "favoritesSyncFailedUnreachable": "收藏暫時沒有同步：那台電腦目前連不上。恢復連線後重新開啟即可。",
         "railRemoteProviderGroup": "{{provider}} · {{device}} · {{group}}",
@@ -20672,6 +20674,7 @@
       "acpSpeedUnavailable": "插件引擎無法以所選速度執行此模型。請選擇其他速度後重試。",
       "targetModelWindowUnverified": "無法確認目標型號的視窗大小。請選回原型號，或選擇視窗大小已確認的型號，再重試傳送。",
       "remoteModelCatalogStale": "遠端模型目錄已過期。請選回原型號，或等目錄更新後再重試傳送。",
+      "remoteModelVersions": "Cindy 版本不同。任務電腦 {{host}}，提供模型的電腦 {{supplier}}。",
       "remoteModelCatalogUnchecked": "無法檢查遠端模型目錄。請選回原型號，或選擇視窗大小已確認的型號，再重試傳送。",
       "piModelUnavailable": "所選模型目前不在 Pi 的模型目錄中。請換個模型後重試。",
       "modelToolsUnsupported": "目前的模型不支援工具呼叫。請切換到支援工具呼叫的模型後再試一次。",
@@ -20786,6 +20789,7 @@
       "inputItemLimit": "這次請求的輸入項目過多。你可以建立新任務，只保留繼續所需的資訊。",
       "contextOverflow": "這次請求超過了模型的上下文上限。可以建立新任務，寫明目標和繼續所需的資訊。如果輸入或附件較大，可以分段傳送。",
       "piContextWindowEstimate": "本機預估，加入工具結果後可能超過模型的上下文上限，因此未向模型傳送這次請求。可以先壓縮上下文再試，或建立新任務並精簡輸入內容。",
+      "piContextWindowBudget": "本機預估，縮短工具結果後，本次輸入仍需約 {{estimatedInput, number}} tokens，可用輸入上限為 {{availableInput, number}} tokens（總視窗 {{contextWindow, number}}，為輸出保留 {{outputReserve, number}}）。這次請求未向模型傳送。可以先壓縮上下文再試，或建立新任務並精簡輸入。",
       "attachmentAccessDeniedTitle": "Cindy 無法讀取來源附件，訊息未傳送。",
       "attachmentSourceUnavailableNamed": "附件「{{name}}」已無法使用",
       "attachmentSourceUnavailable": "有附件已無法使用",
@@ -21514,6 +21518,7 @@
       },
       "contextRebuild": {
         "labelOverflow": "已整理上下文並繼續",
+        "labelNewSession": "已整理上下文，改用新的引擎會話繼續",
         "labelTimeout": "上一輪沒有回應，已整理後繼續",
         "labelStrip": "已整理歷史圖片",
         "toggleHint": "檢視交接內容",
@@ -22670,6 +22675,7 @@
         "automations": "自動化任務",
         "taskCreated": "由其他任務建立的任務",
         "teammates": "夥伴的任務",
+        "groupChat": "群聊產生的任務",
         "im": "IM 任務",
         "emptyProjects": "空專案"
       },

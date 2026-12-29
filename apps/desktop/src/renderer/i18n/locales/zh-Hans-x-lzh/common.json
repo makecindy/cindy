@@ -4458,8 +4458,8 @@
         },
         "marker": {
           "from": "{{source}} 之原谈 · {{date}}",
-          "shown": "以上为原谈旧录。续谈则书归原谈。",
-          "unavailable": "已接原谈，然 {{source}} 未供旧录，前言不见于此。续谈则书归原谈。"
+          "shown": "以上为原谈旧录。惟与原谈相接时，新言方录于彼。",
+          "unavailable": "初启时，{{source}} 未供原谈旧录。惟与原谈相接时，新言方录于彼。"
         }
       }
     },
@@ -6710,6 +6710,7 @@
       "autoReviewBillingHint": "Cindy 应用之自动复核，先用内置审核之模型，后用辅佐模型：先付费之 Cindy AI 审核模型，次可用之内置 OpenAI 订阅审核模型。故仅易辅佐模型，不能免审核耗君之 Cindy AI 余额。自拟辅佐之链，须待此等内置候选皆不可用，方一试。引擎自有之原生复核，与此应用自动复核非一事。",
       "autoReviewDisableCindyHint": "若全不用 Cindy AI，可于模型供方停用 Cindy AI 供方，并于自拟中择他方之模型。停用供方为全局之举：其模型无处可用，不独审核与辅佐功能，自动之荐亦不可用。纵如此，可用之 OpenAI 订阅审核模型，仍先于君自拟之备而试。",
       "compatibilityHint": "此列兼容之文字模型。唯生图之来源及未支持之协议（含 Google 原生协议）不列。欲用 Gemini 文字模型，可添采用 OpenAI Chat 之 Google Gemini API 连接。",
+      "remoteModelsHint": "他人分享予君之模型，及君他机之模型，亦可择。辅佐之文，送供模型之机处之；其机须在线，且 Cindy 已更新至支持此能之版。自动审核、语音润色，不用此等模型。",
       "claudeSubscriptionHint": "Claude 订阅供内建 Claude Code 引擎之用。欲于此用 Claude 模型，请择已设 API 金钥之相容供方。API 用量与订阅分计。",
       "signInHint": "登门 Cindy 后方可用自荐；未登门时，请于自拟中择已设之他供方模型。",
       "chooseAgent": "择 Agent",
@@ -10994,7 +10995,7 @@
         "cindyEmbedText": "可将文字送算为矢量（用于语义检索）",
         "cindyModelsDecisions": "可用决策模型（耗模型额度）",
         "cindyModelsRerank": "可用重排模型（耗模型额度）",
-        "cindyModelsMediaRequest": "可直用 Cindy AI 生图、影片、语音合成及转写（耗模型额度）",
+        "cindyModelsMediaRequest": "可直用 Cindy AI 生图、修图、影片、语音合成及转写（耗模型额度）",
         "cindyEmbedTextDetail": "文字将送至系统之矢量模型算为一串数字，每次至多 {{max}} 条，或生模型费用。所得矢量仅交法器自存，不写入君之数据库。",
         "cindySearchWeb": "可用 Cindy AI 搜索公网",
         "cindySearchWebDetail": "查找将访问公网，或耗 Cindy AI 限额。",
@@ -19302,6 +19303,7 @@
         "effortEndSmart": "更慧",
         "railSameEngine": "仅 {{agent}}",
         "crossEngineWarning": "下一讯将易引擎而续言谈，较早之言或经压缩",
+        "windowUnverified": "上下文窗口未验",
         "favoritesSyncFailed": "珍藏未能同步。请重开再试；被控之机或须更新。",
         "favoritesSyncFailedUnreachable": "珍藏暂未同步：彼机今连不上。连接复后重开即可。",
         "railRemoteProviderGroup": "{{provider}} · {{device}} · {{group}}",
@@ -20664,6 +20666,7 @@
       "acpSpeedUnavailable": "法器引擎不能以所选之速行此模型。另择其速，再试。",
       "targetModelWindowUnverified": "所易型号之窗口未能验。请复择原型号，或择窗口已验之型号，再试遣之。",
       "remoteModelCatalogStale": "远端模型目录已旧。请复择原型号，或俟目录更新，再试遣之。",
+      "remoteModelVersions": "Cindy 版本有异。任事之机 {{host}}，供模型之机 {{supplier}}。",
       "remoteModelCatalogUnchecked": "远端模型目录未能查验。请复择原型号，或择窗口已验之型号，再试遣之。",
       "piModelUnavailable": "所选模型今不在 Pi 之模型目录中。请另择模型后再试。",
       "modelToolsUnsupported": "此模型不能调用工具。请改用能调用工具之模型再试。",
@@ -20778,6 +20781,7 @@
       "inputItemLimit": "所传条目过多。可另起一事，惟录所需。",
       "contextOverflow": "此请已逾模型上下文之限。可另立任务，述其所求，附所需之要。若输入或附件过大，可分次发送。",
       "piContextWindowEstimate": "本机估之，附工具所得，恐逾模型上下文之限，故此请未发。可先压缩上下文再试，或另立任务，略述其要。",
+      "piContextWindowBudget": "本机估之，虽节工具所得，此请尚需约 {{estimatedInput, number}} tokens，可纳输入至多 {{availableInput, number}} tokens（上下文容 {{contextWindow, number}}，留 {{outputReserve, number}} 以供输出）。故此请未发。可先压缩上下文再试，或另立任务，略述其要。",
       "attachmentAccessDeniedTitle": "Cindy 不能读来源附件，讯未遣出。",
       "attachmentSourceUnavailableNamed": "附件「{{name}}」已不可用",
       "attachmentSourceUnavailable": "有附件已不可用",
@@ -21506,6 +21510,7 @@
       },
       "contextRebuild": {
         "labelOverflow": "已理上下文而续",
+        "labelNewSession": "已理上下文，另启引擎新谈以续",
         "labelTimeout": "上轮无应，已理而续",
         "labelStrip": "已理旧图",
         "toggleHint": "观交接之文",
@@ -22670,6 +22675,7 @@
         "automations": "自动之务",
         "taskCreated": "他差事所立之务",
         "teammates": "同伴之务",
+        "groupChat": "群议所立之务",
         "im": "即时通讯之务",
         "emptyProjects": "空案"
       },
