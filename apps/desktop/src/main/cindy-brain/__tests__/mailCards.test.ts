@@ -457,3 +457,24 @@ it('gives Send and Send now the sending text the card shows while the click is h
   expect(readMailCard(older)?.sendingLabel).toBeUndefined();
   expect(older).not.toContain('data-ghost-pending-label');
 });
+
+it('removes staged attachment snapshots once a pending handoff is settled', async () => {
+  const f = fixture();
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mail-cards-test-'));
+  onTestFinished(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
+  const dir = path.join(tempRoot, 'cindy-card-mail-attachments');
+  fs.mkdirSync(dir);
+  const file = path.join(dir, 'staged.txt');
+  fs.writeFileSync(file, 'bytes');
+  const record = {
+    account: 'account', draftId: 'draft', callId: 'call-1', state: 'draft' as const,
+    pendingAttachments: [{ path: file, filename: 'staged.txt', bytes: 5 }],
+  };
+  expect(await f.service.handleRecords('gmail', { op: 'mutate', upsert: { key: record } }, () => true)).toEqual({ ok: true });
+  expect(fs.existsSync(file)).toBe(true);
+  expect(await f.service.handleRecords('gmail', {
+    op: 'mutate',
+    upsert: { key: { ...record, pendingAttachments: undefined } },
+  }, () => true)).toEqual({ ok: true });
+  expect(fs.existsSync(file)).toBe(false);
+});

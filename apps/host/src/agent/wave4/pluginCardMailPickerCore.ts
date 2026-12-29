@@ -69,6 +69,7 @@ export interface PluginCardMailPickerPorts {
   plugins(): HostPluginRuntime | null;
   pluginBaseUrl(): string;
   tempDir?(): string;
+  hasPendingAttachmentPath?(runtime: HostPluginRuntime, path: string): boolean;
   now?(): number;
   onCardActionAccepted?(event: {
     pluginId: string;
@@ -166,6 +167,7 @@ export function createPluginCardMailPickerCore(ports: PluginCardMailPickerPorts)
   const tempNonce = randomUUID();
   const tickets = new Map<string, MailPickTicket>();
   const createdTempDirs = new Set<string>();
+  const stagedFiles = new Set<string>();
 
   function tempLayout() {
     const base = ports.tempDir?.() ?? os.tmpdir();
@@ -528,6 +530,7 @@ export function createPluginCardMailPickerCore(ports: PluginCardMailPickerPorts)
     createdTempDirs.add(root);
     const filePath = path.join(sessionDir, `${randomUUID()}${safeExt}`);
     await fs.writeFile(filePath, bytes, { flag: 'wx', mode: 0o600 });
+    stagedFiles.add(filePath);
     return filePath;
   }
 
@@ -587,6 +590,19 @@ export function createPluginCardMailPickerCore(ports: PluginCardMailPickerPorts)
     for (const entry of [...tickets.values()]) {
       if (entry.runtime === runtime) entry.dispose();
     }
+    if (ports.plugins() === runtime || !ports.plugins()?.current()) {
+      const isPending = (file: string) => ports.hasPendingAttachmentPath?.(runtime, file) === true;
+      for (const file of [...stagedFiles]) {
+        if (isPending(file)) continue;
+        stagedFiles.delete(file);
+        void fs.rm(file, { force: true }).catch(() => undefined);
+      }
+      for (const dir of [...createdTempDirs]) {
+        if ([...stagedFiles].some(file => file.startsWith(dir + path.sep))) continue;
+        createdTempDirs.delete(dir);
+        void fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      }
+    }
   }
 
   function dispose(): void {
@@ -594,6 +610,7 @@ export function createPluginCardMailPickerCore(ports: PluginCardMailPickerPorts)
       entry.dispose();
     }
     tickets.clear();
+    stagedFiles.clear();
     for (const dir of [...createdTempDirs]) {
       createdTempDirs.delete(dir);
       void fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);

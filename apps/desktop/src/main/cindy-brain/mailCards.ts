@@ -1,3 +1,4 @@
+import fs from 'node:fs/promises';
 import { GHOST_CARD_PENDING_LABEL_ATTR, normalizeGhostCardPendingLabel } from '@cindy/maker-shared/ghost-card-action';
 import { parseMailCard, readMailCard, mailCardStatus, mailSendRemainingFraction, MAIL_CARD_MAX_BYTES, type MailCardData } from '@cindy/maker-shared/ghost-card-form';
 import type { GhostCardRecord } from './cardStoreDb.js';
@@ -19,6 +20,23 @@ import {
 
 const MAX_MUTATE_UPSERT = 64;
 const MAX_MUTATE_REMOVE = 256;
+
+function managedPendingDirectory(file: string): boolean {
+  return file.replace(/\\/g, '/').split('/').some(part => /^cindy-card-mail-attachments(?:-\d+)?$/.test(part));
+}
+
+function pendingAttachmentPaths(records: Record<string, MailDraftRecord>): Set<string> {
+  const paths = new Set<string>();
+  for (const record of Object.values(records)) {
+    if (!Array.isArray(record.pendingAttachments)) continue;
+    for (const attachment of record.pendingAttachments) {
+      if (!attachment || typeof attachment !== 'object' || Array.isArray(attachment)) continue;
+      const file = (attachment as { path?: unknown }).path;
+      if (typeof file === 'string' && file && managedPendingDirectory(file)) paths.add(file);
+    }
+  }
+  return paths;
+}
 
 const escape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
@@ -380,6 +398,7 @@ export class MailCardService {
       return { ok: true, records: cloneMailDraftRecords(records) };
     }
 
+    const priorPendingPaths = pendingAttachmentPaths(records);
     for (const id of removeKeys) {
       const prior = records[id];
       if (prior && prior.state !== 'draft') {
@@ -427,6 +446,10 @@ export class MailCardService {
       return reject('store-write-failed');
     }
     if (!current()) return reject('stale-owner');
+    const nextPendingPaths = pendingAttachmentPaths(nextDoc.records);
+    await Promise.all([...priorPendingPaths]
+      .filter(file => !nextPendingPaths.has(file))
+      .map(file => fs.rm(file, { force: true }).catch(() => undefined)));
     return { ok: true };
   }
 }

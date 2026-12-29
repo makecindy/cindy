@@ -2423,6 +2423,13 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       return mutation.acquire();
     },
     runtimeStates: () => ({ states: runtime.listStates() }),
+    hasPendingMailAttachment(path: string): boolean {
+      try {
+        return mailRecords.listPendingAttachmentPaths?.().has(path) === true;
+      } catch {
+        return true;
+      }
+    },
     callTool(request: Parameters<GhostPipeDispatcher['callGhostTool']>[0]) {
       assertCurrent();
       return track(dispatcher.callGhostTool(request));

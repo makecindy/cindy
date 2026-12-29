@@ -5,30 +5,45 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { createPluginCardMailPickerCore } from './pluginCardMailPickerCore.js';
 
-test('staged mail attachments survive plugin runtime disposal', async (t) => {
+test('runtime disposal keeps pending snapshots and reclaims unreferenced ones', async (t) => {
   const base = await mkdtemp(path.join(tmpdir(), 'cindy-mail-picker-'));
   t.after(() => rm(base, { recursive: true, force: true }));
   const runtime = { current: () => true } as never;
+  const pending = new Set<string>();
   const picker = createPluginCardMailPickerCore({
     admission: {} as never,
     lease: () => null,
     plugins: () => runtime,
     pluginBaseUrl: () => 'http://localhost',
     tempDir: () => base,
+    hasPendingAttachmentPath: (_runtime, file) => pending.has(file),
   });
-  const file = await picker.stage('session-1', Buffer.from('bytes'), '.txt');
+  const kept = await picker.stage('session-1', Buffer.from('kept'), '.txt');
+  const orphan = await picker.stage('session-1', Buffer.from('orphan'), '.txt');
+  pending.add(kept);
   picker.disposeForRuntime(runtime);
-  let removed = false;
+  let orphanExists = true;
   for (let i = 0; i < 50; i++) {
     await new Promise<void>((resolve) => setImmediate(resolve));
     try {
-      await readFile(file);
+      await readFile(orphan);
     } catch {
-      removed = true;
+      orphanExists = false;
       break;
     }
   }
-  assert.equal(removed, false);
-  assert.equal(await readFile(file, 'utf8'), 'bytes');
+  assert.equal(orphanExists, false);
+  assert.equal(await readFile(kept, 'utf8'), 'kept');
   picker.dispose();
+  let keptExists = true;
+  for (let i = 0; i < 50; i++) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    try {
+      await readFile(kept);
+    } catch {
+      keptExists = false;
+      break;
+    }
+  }
+  assert.equal(keptExists, false);
 });

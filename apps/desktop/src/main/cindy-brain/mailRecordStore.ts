@@ -50,6 +50,7 @@ export interface MailDraftRecordStore {
   readStrict(instanceKey: string): MailDraftRecordDocument | null;
   write(instanceKey: string, doc: MailDraftRecordDocument): void;
   remove(instanceKey: string): void;
+  listPendingAttachmentPaths?(): Set<string>;
 }
 
 interface MailDraftRecordLogger {
@@ -245,6 +246,36 @@ export function createMailDraftRecordStore(options: {
       }
       fs.rmSync(file, { force: true });
       fs.rmSync(`${file}.bak`, { force: true });
+    },
+
+    listPendingAttachmentPaths() {
+      const paths = new Set<string>();
+      let entries: string[];
+      try {
+        entries = fs.readdirSync(options.getRootDir());
+      } catch {
+        return paths;
+      }
+      for (const name of entries) {
+        if (!name.endsWith('.json')) continue;
+        let doc: MailDraftRecordDocument | null = null;
+        try {
+          doc = this.readStrict(name.slice(0, -5));
+        } catch {
+          continue;
+        }
+        if (!doc) continue;
+        for (const record of Object.values(doc.records)) {
+          if (!Array.isArray(record.pendingAttachments)) continue;
+          for (const attachment of record.pendingAttachments) {
+            if (attachment && typeof attachment === 'object' && !Array.isArray(attachment)) {
+              const file = (attachment as { path?: unknown }).path;
+              if (typeof file === 'string' && file) paths.add(file);
+            }
+          }
+        }
+      }
+      return paths;
     },
   };
 }
