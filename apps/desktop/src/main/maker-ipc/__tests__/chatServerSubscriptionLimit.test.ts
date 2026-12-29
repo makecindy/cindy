@@ -141,6 +141,7 @@ interface RoomFixture {
   id: string;
   name: string;
   cursor: number;
+  revision: number;
   updatedAt: string;
   messages: Array<{
     id: string;
@@ -164,6 +165,7 @@ function createRooms(count: number): Map<string, RoomFixture> {
       id,
       name: `Room ${i}`,
       cursor: 1,
+      revision: 1,
       updatedAt: ts,
       messages: [
         {
@@ -261,11 +263,16 @@ describe('Chat Server room subscription limits, pacing, error rollback, and fall
   let notify: ReturnType<typeof vi.fn>;
   let attention: ReturnType<typeof vi.fn>;
   let onChanged: ReturnType<typeof vi.fn>;
+  let onGroupMessagesCreated: ReturnType<typeof vi.fn>;
   let warn: ReturnType<typeof vi.fn>;
+  let omitListHead = false;
+  let failSnapshotFor: Set<string>;
 
-  function setupRooms(count: number) {
+  function setupRooms(count: number, options: { omitListHead?: boolean } = {}) {
     roomsMap = createRooms(count);
     snapshotHits = new Map();
+    omitListHead = options.omitListHead ?? false;
+    failSnapshotFor = new Set();
     const members = [
       { id: SELF_ID, kind: 'human', name: 'Me', state: 'joined', role: 'owner', ownerActorId: SELF_ID, avatar: null },
       { id: PEER_ID, kind: 'human', name: 'Chris', state: 'joined', role: 'member', ownerActorId: PEER_ID, avatar: null },
@@ -287,10 +294,10 @@ describe('Chat Server room subscription limits, pacing, error rollback, and fall
             speaking_mode: 'auto',
             created_at: room.updatedAt,
             updated_at: room.updatedAt,
-            revision: 1,
+            revision: room.revision,
             archived: false,
             state: 'joined',
-            head: String(room.cursor),
+            ...(omitListHead ? {} : { head: String(room.cursor) }),
           })),
         };
       }
@@ -299,6 +306,7 @@ describe('Chat Server room subscription limits, pacing, error rollback, and fall
         const id = snapMatch[1]!;
         const room = roomsMap.get(id);
         if (!room) return { status: 404, body: { error: { code: 'CONVERSATION_NOT_FOUND' } } };
+        if (failSnapshotFor.has(id)) return { status: 503, body: { error: { code: 'SERVICE_UNAVAILABLE' } } };
         snapshotHits.set(id, (snapshotHits.get(id) ?? 0) + 1);
         return {
           body: {
@@ -312,10 +320,10 @@ describe('Chat Server room subscription limits, pacing, error rollback, and fall
               speaking_mode: 'auto',
               created_at: room.updatedAt,
               updated_at: room.updatedAt,
-              revision: 1,
+              revision: room.revision,
               archived: false,
               state: 'joined',
-              head: String(room.cursor),
+              ...(omitListHead ? {} : { head: String(room.cursor) }),
             },
             members,
             messages: room.messages,
@@ -343,6 +351,7 @@ describe('Chat Server room subscription limits, pacing, error rollback, and fall
 
   function appendIncomingMessage(room: RoomFixture, text: string, nowIso = new Date().toISOString()) {
     room.cursor += 1;
+    room.revision += 1;
     room.updatedAt = nowIso;
     room.messages.unshift({
       id: makeMessageId(room.index, room.cursor),
@@ -366,9 +375,11 @@ describe('Chat Server room subscription limits, pacing, error rollback, and fall
     notify = vi.fn();
     attention = vi.fn();
     onChanged = vi.fn();
+    onGroupMessagesCreated = vi.fn();
     warn = vi.fn();
     deps = {
       onChanged,
+      onGroupMessagesCreated,
       onChatGroupAttention: attention,
       onChatMessageNotification: notify,
       log: { warn },
@@ -583,6 +594,83 @@ describe('Chat Server room subscription limits, pacing, error rollback, and fall
       random.mockRestore();
     }
   });
+
+  it('still delivers notifications and onGroupMessagesCreated when listGroups or getGroup refreshes an overflow room before the poll runs', async () => {
+    setupRooms(20);
+    service = withChatServer({ dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+
+    expect((await service.listGroups()).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const socket = fixture.sockets[0]!;
+    const server = attachStrictServer(socket, { maxSubscriptions: 16, maxBurstQueue: 32 });
+    await vi.advanceTimersByTimeAsync(1_500);
+
+    const overflowA = roomsMap.get(makeRoomId(1))!;
+    const overflowB = roomsMap.get(makeRoomId(2))!;
+    expect(server.activeScopes.has(`conversation:${overflowA.id}`)).toBe(false);
+    expect(server.activeScopes.has(`conversation:${overflowB.id}`)).toBe(false);
+
+    notify.mockClear();
+    onGroupMessagesCreated.mockClear();
+
+    appendIncomingMessage(overflowA, 'Arrived before listGroups refresh');
+    expect((await service.listGroups()).ok).toBe(true);
+
+    appendIncomingMessage(overflowB, 'Arrived before getGroup promotion');
+    expect((await service.getGroup(overflowB.id)).ok).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(6_000);
+
+    const notifiedGroupIds = new Set(notify.mock.calls.map(([event]) => (event as { groupId: string }).groupId));
+    expect(notifiedGroupIds.has(overflowA.id)).toBe(true);
+    expect(notifiedGroupIds.has(overflowB.id)).toBe(true);
+    expect(onGroupMessagesCreated).toHaveBeenCalledWith(
+      overflowA.id,
+      expect.arrayContaining([expect.objectContaining({ threadRootId: null })]),
+      expect.any(Function),
+    );
+    expect(onGroupMessagesCreated).toHaveBeenCalledWith(
+      overflowB.id,
+      expect.arrayContaining([expect.objectContaining({ threadRootId: null })]),
+      expect.any(Function),
+    );
+  });
+
+  it('retries fallback-metadata non-live room sync after a transient snapshot failure without losing the dirty change', async () => {
+    setupRooms(20, { omitListHead: true });
+    service = withChatServer({ dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+
+    expect((await service.listGroups()).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const socket = fixture.sockets[0]!;
+    const server = attachStrictServer(socket, { maxSubscriptions: 16, maxBurstQueue: 32 });
+    await vi.advanceTimersByTimeAsync(1_500);
+
+    const overflowRoom = roomsMap.get(makeRoomId(1))!;
+    expect(server.activeScopes.has(`conversation:${overflowRoom.id}`)).toBe(false);
+
+    notify.mockClear();
+    onChanged.mockClear();
+    attention.mockClear();
+
+    appendIncomingMessage(overflowRoom, 'Missed during 503 snapshot outage');
+    failSnapshotFor.add(overflowRoom.id);
+
+    await vi.advanceTimersByTimeAsync(4_500);
+    expect(notify).not.toHaveBeenCalled();
+
+    failSnapshotFor.delete(overflowRoom.id);
+    await vi.advanceTimersByTimeAsync(6_000);
+
+    const notifiedGroupIds = new Set(notify.mock.calls.map(([event]) => (event as { groupId: string }).groupId));
+    expect(notifiedGroupIds.has(overflowRoom.id)).toBe(true);
+    expect(onChanged).toHaveBeenCalledWith(expect.objectContaining({ groupId: overflowRoom.id, change: 'messages' }), undefined);
+    expect(attention).toHaveBeenCalledWith(
+      overflowRoom.id,
+      expect.objectContaining({ messageId: makeMessageId(1, 2) }),
+      expect.any(Function),
+    );
+  });
 });
 
 describe('createChatRoomSubscriptions core priority and ordering', () => {
@@ -650,6 +738,12 @@ describe('createChatRoomSubscriptions core priority and ordering', () => {
     const fallbackRoom = makeRoomId(3);
     expect(subs.detectListChange({ id: fallbackRoom, revision: 1, updated_at: '2026-10-10T00:00:00Z' }, '1')).toBe(false);
     expect(subs.detectListChange({ id: fallbackRoom, revision: 2, updated_at: '2026-10-10T00:01:00Z' }, '1')).toBe(true);
+    expect(subs.detectListChange({ id: fallbackRoom, revision: 2, updated_at: '2026-10-10T00:01:00Z' }, '1')).toBe(true);
+    subs.noteSnapshot(fallbackRoom, {
+      room: { revision: 2, updated_at: '2026-10-10T00:01:00Z' },
+      messages: [],
+    });
+    expect(subs.detectListChange({ id: fallbackRoom, revision: 2, updated_at: '2026-10-10T00:01:00Z' }, '1')).toBe(false);
     expect(subs.detectListChange({ id: fallbackRoom, head: '5', revision: 2, updated_at: '2026-10-10T00:01:00Z' }, '5')).toBe(false);
     expect(subs.detectListChange({ id: fallbackRoom, head: '6', revision: 2, updated_at: '2026-10-10T00:01:00Z' }, '5')).toBe(true);
 

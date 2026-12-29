@@ -1741,6 +1741,7 @@ function createChatServer(
           changed(roomId);
           return;
         }
+        deliverNonLiveSnapshotMessages(roomId, value, { syncBaselineOnly: !notificationBaselines.has(roomId) });
         advanceRoom(roomId, value.cursor);
         roomSubscriptions.noteSnapshot(roomId, value);
         threads.reset();
@@ -1816,7 +1817,7 @@ function createChatServer(
             let roomDissolved = false;
             let roomArchived: boolean | undefined;
             for (const change of roomChanges) {
-              if (typeof change.data?.message?.seq === 'string') roomSubscriptions.noteMessageSeq(roomId, change.data.message.seq);
+              if (typeof change.data?.message?.seq === 'string') roomSubscriptions.advanceDeliveredMessageSeq(roomId, change.data.message.seq);
               if (change.type !== 'conversation.updated') continue;
               if (change.data?.dissolvedAt) roomDissolved = true;
               if (typeof change.data?.archived === 'boolean') roomArchived = change.data.archived;
@@ -1870,6 +1871,7 @@ function createChatServer(
                 (change.type === 'message.created' || change.type === 'message.system.created') && change.entityId ? [change.entityId] : []));
               const committed = history()?.committedSnapshot<Snapshot>(roomId);
               if (committed) {
+                roomSubscriptions.seedDeliveredMessageSeq(roomId, committed, true);
                 roomSubscriptions.noteSnapshot(roomId, committed);
                 void publishMessages(roomId, committed.messages.filter(message => createdIds.has(message.id)))
                   .catch(error => deps.log?.warn('Chat message presentation failed', chatErrorDiagnostic(error)));
@@ -2060,7 +2062,39 @@ function createChatServer(
     }
     socketLiveness?.probe();
   }
-  async function readSnapshot(roomId: string) {
+  function deliverNonLiveSnapshotMessages(roomId: string, value: Snapshot, options?: { syncBaselineOnly?: boolean }): void {
+    if (!current() || !canWriteRoom(roomId) || isInactiveRoom(value.room)) return;
+    if (!connected || !rooms.has(roomId) || options?.syncBaselineOnly || hasLiveSubscription(roomId)) {
+      roomSubscriptions.seedDeliveredMessageSeq(roomId, value, Boolean(options?.syncBaselineOnly || hasLiveSubscription(roomId)));
+      return;
+    }
+    if (personalList.hidden(roomId)) return;
+    const prevDelivered = roomSubscriptions.deliveredMessageSeq(roomId);
+    if (prevDelivered === undefined) {
+      roomSubscriptions.seedDeliveredMessageSeq(roomId, value);
+      return;
+    }
+    if (!notificationBaselines.has(roomId)) {
+      notificationBaselines.set(roomId, prevDelivered);
+    }
+    const newMessages = value.messages
+      .filter(message => !message.deleted && /^\d+$/.test(message.seq) && BigInt(message.seq) > prevDelivered)
+      .sort((a, b) => (BigInt(a.seq) < BigInt(b.seq) ? -1 : BigInt(a.seq) > BigInt(b.seq) ? 1 : 0));
+    roomSubscriptions.seedDeliveredMessageSeq(roomId, value, true);
+    const createdMessages = newMessages
+      .filter(message => message.origin !== 'system')
+      .map(message => ({
+        threadRootId: message.threadRootId ?? null,
+        quotedMessageId: readBotGroupQuote(message.content)?.messageId ?? null,
+      }));
+    if (createdMessages.length) deps.onGroupMessagesCreated?.(roomId, createdMessages, current);
+    for (const message of newMessages) {
+      if (message.origin !== 'system' && id.safeParse(message.id).success) {
+        chatNotifications?.enqueue(roomId, message.id);
+      }
+    }
+  }
+  async function readSnapshot(roomId: string, options?: { syncBaselineOnly?: boolean }) {
     id.parse(roomId); await ensureRegistered();
     const read = generation(roomId);
     const connection = snapshotConnection;
@@ -2068,6 +2102,7 @@ function createChatServer(
     checkRoomAccess(false, roomId);
     if (canWriteRoom(roomId)) {
       optimisticReads.reconcileReads(roomId, value.reads);
+      deliverNonLiveSnapshotMessages(roomId, value, options);
       roomSubscriptions.noteSnapshot(roomId, value);
       if (value.room.dissolved_at) retirePlanning(roomId);
       if (current() && snapshotConnection === connection && generation(roomId) === read) {
@@ -2109,10 +2144,15 @@ function createChatServer(
   async function refreshGroupAttention(roomId: string): Promise<void> {
     const version = generation(roomId);
     const connection = snapshotConnection;
+    const baselinePending = !notificationBaselines.has(roomId);
     try {
       backgroundGate.check();
-      const value = await (history()?.snapshot<Snapshot>(roomId) ?? recentSnapshot(roomId));
+      const roomCache = history();
+      const value = roomCache
+        ? await roomCache.snapshot<Snapshot>(roomId)
+        : (reusableSnapshot(roomId) ?? await readSnapshot(roomId, { syncBaselineOnly: baselinePending }));
       optimisticReads.reconcileReads(roomId, value.reads);
+      if (roomCache) deliverNonLiveSnapshotMessages(roomId, value, { syncBaselineOnly: baselinePending });
       roomSubscriptions.noteSnapshot(roomId, value);
       if (current() && generation(roomId) === version && snapshotConnection === connection) {
         if (isInactiveRoom(value.room)) stopFollowingInactiveRoom(roomId, Boolean(value.room.dissolved_at));
@@ -2128,10 +2168,9 @@ function createChatServer(
         && error instanceof ChatResponseError && [403, 404].includes(error.status)) clearGroupAttention(roomId);
     }
   }
-  async function syncPolledRoom(roomId: string): Promise<void> {
+  async function syncPolledRoom(roomId: string, observedListMeta: string): Promise<void> {
     const version = generation(roomId);
     const connection = snapshotConnection;
-    const prevMessageSeq = roomSubscriptions.previousMessageSeq(roomId) ?? notificationBaselines.get(roomId);
     try {
       backgroundGate.check();
       const roomCache = history();
@@ -2150,30 +2189,12 @@ function createChatServer(
         return;
       }
       optimisticReads.reconcileReads(roomId, value.reads);
-      if (prevMessageSeq !== undefined && !notificationBaselines.has(roomId)) {
-        notificationBaselines.set(roomId, prevMessageSeq);
-      }
-      const newMessages = prevMessageSeq === undefined
-        ? []
-        : value.messages
-          .filter(message => !message.deleted && /^\d+$/.test(message.seq) && BigInt(message.seq) > prevMessageSeq)
-          .sort((a, b) => (BigInt(a.seq) < BigInt(b.seq) ? -1 : BigInt(a.seq) > BigInt(b.seq) ? 1 : 0));
+      deliverNonLiveSnapshotMessages(roomId, value);
       roomSubscriptions.noteSnapshot(roomId, value);
+      roomSubscriptions.commitSyncedListMeta(roomId, observedListMeta);
       advanceRoom(roomId, value.cursor);
       snapshots.set(roomId, { value, generation: version, at: Date.now() });
       publishGroupAttention(value);
-      const createdMessages = newMessages
-        .filter(message => message.origin !== 'system')
-        .map(message => ({
-          threadRootId: message.threadRootId ?? null,
-          quotedMessageId: readBotGroupQuote(message.content)?.messageId ?? null,
-        }));
-      if (createdMessages.length) deps.onGroupMessagesCreated?.(roomId, createdMessages, current);
-      for (const message of newMessages) {
-        if (message.origin !== 'system' && id.safeParse(message.id).success) {
-          chatNotifications?.enqueue(roomId, message.id);
-        }
-      }
       changed(roomId, Boolean(roomCache), false);
       executionCore.checkRoomLeases(roomId);
       if (rooms.has(roomId)) autoContinuePlans(roomId);
@@ -2195,9 +2216,9 @@ function createChatServer(
         },
       );
       if (!changedRooms.length || !current() || !connected) return;
-      await settleBounded(changedRooms, ATTENTION_CONCURRENCY, async roomId => {
+      await settleBounded(changedRooms, ATTENTION_CONCURRENCY, async ({ roomId, listMeta }) => {
         if (!current() || !connected || !rooms.has(roomId) || personalList.hidden(roomId) || hasLiveSubscription(roomId)) return;
-        await syncPolledRoom(roomId);
+        await syncPolledRoom(roomId, listMeta);
       });
     } catch (error) {
       if (!(error instanceof WorkRequestDeferred)) backgroundGate.observe(error);
@@ -2974,6 +2995,7 @@ function createChatServer(
         fenceReceipts(snapshot);
         if (!isGroupRoom(snapshot.room)) throw new Error('NOT_A_GROUP');
         if (canWriteRoom(i.groupId)) verifiedGroups.add(i.groupId);
+        deliverNonLiveSnapshotMessages(i.groupId, snapshot);
         roomSubscriptions.noteSnapshot(i.groupId, snapshot);
         if (!isInactiveRoom(snapshot.room)) subscribe(i.groupId, snapshot.cursor, { opened: true });
         else stopFollowingInactiveRoom(i.groupId, Boolean(snapshot.room.dissolved_at));
@@ -3126,6 +3148,7 @@ function createChatServer(
       if (direct ? value.room.kind !== 'direct' : !isGroupRoom(value.room)) throw new Error('NOT_A_GROUP');
       if (!direct && canWriteRoom(roomId)) verifiedGroups.add(roomId);
       fenceReceipts(value);
+      deliverNonLiveSnapshotMessages(roomId, value);
       roomSubscriptions.noteSnapshot(roomId, value);
       if (!isInactiveRoom(value.room)) subscribe(roomId, value.cursor, !summaryOnly ? { opened: true } : undefined);
       else stopFollowingInactiveRoom(roomId, Boolean(value.room.dissolved_at));

@@ -50,7 +50,12 @@ interface RoomPriorityMetadata {
   openedAt: number;
   openedOrder: number;
   listMeta?: string;
-  maxMessageSeq?: bigint;
+  deliveredMessageSeq?: bigint;
+}
+
+export interface ChangedNonLiveRoom {
+  roomId: string;
+  listMeta: string;
 }
 
 export function parseRoomHead(value: unknown): string | null {
@@ -237,54 +242,75 @@ export function createChatRoomSubscriptions(ports: ChatRoomSubscriptionsPorts) {
     }
   }
 
-  function noteMessageSeq(roomId: string, seq: string): void {
+  function advanceDeliveredMessageSeq(roomId: string, seq: string): void {
     if (!/^\d+$/.test(seq)) return;
     const meta = ensureMeta(roomId);
     const parsed = BigInt(seq);
-    if (meta.maxMessageSeq === undefined || parsed > meta.maxMessageSeq) {
-      meta.maxMessageSeq = parsed;
+    if (meta.deliveredMessageSeq === undefined || parsed > meta.deliveredMessageSeq) {
+      meta.deliveredMessageSeq = parsed;
+    }
+  }
+
+  function snapshotMaxMessageSeq(snapshot: RoomSnapshotSummaryInput): bigint {
+    let maxSeq = 0n;
+    for (const message of snapshot.messages) {
+      if (/^\d+$/.test(message.seq)) {
+        const parsed = BigInt(message.seq);
+        if (parsed > maxSeq) maxSeq = parsed;
+      }
+    }
+    return maxSeq;
+  }
+
+  function seedDeliveredMessageSeq(roomId: string, snapshot: RoomSnapshotSummaryInput, force = false): void {
+    const meta = ensureMeta(roomId);
+    const maxSeq = snapshotMaxMessageSeq(snapshot);
+    if (meta.deliveredMessageSeq === undefined) {
+      meta.deliveredMessageSeq = maxSeq;
+      return;
+    }
+    if (force && maxSeq > meta.deliveredMessageSeq) {
+      meta.deliveredMessageSeq = maxSeq;
     }
   }
 
   function noteSnapshot(roomId: string, snapshot: RoomSnapshotSummaryInput): void {
     let activityAt = Math.max(parseTimestamp(snapshot.room.updated_at), parseTimestamp(snapshot.room.created_at));
-    let maxSeq: bigint | undefined;
     for (const message of snapshot.messages) {
       if (!message.deleted) {
         const ts = parseTimestamp(message.createdAt);
         if (ts > activityAt) activityAt = ts;
       }
-      if (/^\d+$/.test(message.seq)) {
-        const parsed = BigInt(message.seq);
-        if (maxSeq === undefined || parsed > maxSeq) maxSeq = parsed;
-      }
     }
     noteRoom(roomId, { activityAt, listMeta: formatListMeta(snapshot.room) });
-    if (maxSeq !== undefined) {
-      const meta = ensureMeta(roomId);
-      if (meta.maxMessageSeq === undefined || maxSeq > meta.maxMessageSeq) {
-        meta.maxMessageSeq = maxSeq;
-      }
-    }
   }
 
   function noteListRoom(room: RoomListItemInput): void {
     const activityAt = Math.max(parseTimestamp(room.updated_at), parseTimestamp(room.created_at));
-    noteRoom(room.id, { activityAt, listMeta: formatListMeta(room) });
+    const meta = ensureMeta(room.id);
+    noteRoom(room.id, {
+      activityAt,
+      ...(meta.listMeta === undefined ? { listMeta: formatListMeta(room) } : {}),
+    });
+  }
+
+  function commitSyncedListMeta(roomId: string, listMeta: string): void {
+    const meta = metadata.get(roomId);
+    if (meta) meta.listMeta = listMeta;
   }
 
   function detectListChange(room: RoomListItemInput, knownCursor: string): boolean {
     const head = parseRoomHead(room.head);
     const meta = ensureMeta(room.id);
     const nextMeta = formatListMeta(room);
-    const prevMeta = meta.listMeta;
-    meta.listMeta = nextMeta;
-    const activityAt = Math.max(parseTimestamp(room.updated_at), parseTimestamp(room.created_at));
-    if (activityAt > meta.activityAt) meta.activityAt = activityAt;
     if (head !== null) {
       return /^\d+$/.test(knownCursor) ? BigInt(head) > BigInt(knownCursor) : true;
     }
-    return prevMeta !== undefined && prevMeta !== nextMeta;
+    if (meta.listMeta === undefined) {
+      meta.listMeta = nextMeta;
+      return false;
+    }
+    return meta.listMeta !== nextMeta;
   }
 
   function isLive(roomId: string): boolean {
@@ -293,12 +319,14 @@ export function createChatRoomSubscriptions(ports: ChatRoomSubscriptionsPorts) {
 
   return {
     noteRoom,
-    noteMessageSeq,
+    advanceDeliveredMessageSeq,
+    seedDeliveredMessageSeq,
     noteSnapshot,
     noteListRoom,
+    commitSyncedListMeta,
     detectListChange,
-    previousMessageSeq(roomId: string): bigint | undefined {
-      return metadata.get(roomId)?.maxMessageSeq;
+    deliveredMessageSeq(roomId: string): bigint | undefined {
+      return metadata.get(roomId)?.deliveredMessageSeq;
     },
     isLive,
     reconcile,
@@ -385,11 +413,11 @@ export function createChatRoomSubscriptions(ports: ChatRoomSubscriptionsPorts) {
     },
     nonLivePollingCandidates(): string[] {
       if (!ports.isSocketOpen()) return [];
-      const desiredSet = new Set(desiredRoomIds());
+      const desiredSet = flushTimer !== undefined ? new Set(desiredRoomIds()) : undefined;
       const out: string[] = [];
       for (const roomId of ports.allRooms().keys()) {
         if (ports.isHidden(roomId) || isLive(roomId)) continue;
-        if (desiredSet.has(roomId) && !resetting.has(roomId) && !rejected.has(roomId)) continue;
+        if (desiredSet?.has(roomId) && !resetting.has(roomId) && !rejected.has(roomId)) continue;
         out.push(roomId);
       }
       return out;
@@ -398,10 +426,10 @@ export function createChatRoomSubscriptions(ports: ChatRoomSubscriptionsPorts) {
       candidates: readonly string[],
       readPage: (after?: string) => Promise<readonly RoomListItemInput[]>,
       onInactive: (roomId: string, dissolved: boolean) => void,
-    ): Promise<string[]> {
+    ): Promise<ChangedNonLiveRoom[]> {
       if (!candidates.length || !ports.isCurrent() || !ports.isSocketOpen()) return [];
       const candidateSet = new Set(candidates);
-      const changed: string[] = [];
+      const changed: ChangedNonLiveRoom[] = [];
       const seenCursors = new Set<string>();
       let after: string | undefined;
       do {
@@ -420,7 +448,9 @@ export function createChatRoomSubscriptions(ports: ChatRoomSubscriptionsPorts) {
           }
           if (room.state && room.state !== 'joined') continue;
           const knownCursor = ports.allRooms().get(room.id) ?? '0';
-          if (detectListChange(room, knownCursor)) changed.push(room.id);
+          if (detectListChange(room, knownCursor)) {
+            changed.push({ roomId: room.id, listMeta: formatListMeta(room) });
+          }
         }
         after = next;
       } while (after);
