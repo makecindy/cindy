@@ -23,6 +23,8 @@ export default {
     const search = page.getByRole('searchbox', { name: await ui.t('providerGroup.usage.search.party') });
     await search.fill('alex');
     assert.equal(await page.getByTestId('provider-usage-row').count(), 1);
+    const name = page.getByTestId('provider-usage-row').getByRole('button', { name: 'Alex', exact: true });
+    assert.ok(await name.evaluate((button) => button.clientWidth >= button.scrollWidth));
     assert.equal(await page.getByTestId('provider-usage-summary').textContent(), summary);
     await ui.capture('member-search');
     const more = await ui.t('providerShare.manage.members.moreAria', { name: 'Alex' });

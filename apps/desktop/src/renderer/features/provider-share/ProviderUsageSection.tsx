@@ -702,7 +702,7 @@ function PartyTable({
         <table className="w-full min-w-[760px] border-collapse">
           <thead>
             <tr>
-              <th className={cn(TH_CLASS, FIRST_COL_CLASS, 'text-left')}>{t('providerGroup.usage.byParty.col.party')}</th>
+              <th className={cn(TH_CLASS, FIRST_COL_CLASS, 'min-w-64 text-left')}>{t('providerGroup.usage.byParty.col.party')}</th>
               <th className={TH_CLASS}>{t('usageHistory.byAgent.col.totalInRange', { range: rangeLabel })}</th>
               <th className={TH_CLASS}>{t('usageHistory.byAgent.col.share')}</th>
               {showToday && <th className={TH_CLASS}>{t('usageHistory.byAgent.col.today')}</th>}
@@ -762,7 +762,7 @@ function PartyTable({
                           </span>
                         )}
                         <div className={cn('flex min-w-0 flex-col gap-0.5', paused && 'opacity-70')}>
-                          <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                          <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 whitespace-normal">
                             <Tip text={toggleLabel}>
                               <button
                                 type="button"
@@ -898,7 +898,7 @@ function ComputerTable({
         <table className="w-full min-w-[720px] border-collapse">
           <thead>
             <tr>
-              <th className={cn(TH_CLASS, FIRST_COL_CLASS, 'text-left')}>{t('providerGroup.usage.byComputer.col.computer')}</th>
+              <th className={cn(TH_CLASS, FIRST_COL_CLASS, 'min-w-60 text-left')}>{t('providerGroup.usage.byComputer.col.computer')}</th>
               <th className={TH_CLASS}>{t('usageHistory.byAgent.col.totalInRange', { range: rangeLabel })}</th>
               <th className={TH_CLASS}>{t('usageHistory.byAgent.col.share')}</th>
               {showToday && <th className={TH_CLASS}>{t('usageHistory.byAgent.col.today')}</th>}
@@ -951,7 +951,7 @@ function ComputerTable({
                           </button>
                         </Tip>
                       )}
-                      {label.source && <span className="shrink-0 text-12 text-[var(--text-secondary)]">{label.source}</span>}
+                      {label.source && <span className="max-w-[50%] truncate text-12 text-[var(--text-secondary)]" title={label.source}>{label.source}</span>}
                     </span>
                   </td>
                   <td className={cn(TD_CLASS, used && 'text-[var(--text-primary)]')}>{used ? formatShareTokens(totals.tokens) : NONE}</td>
@@ -1000,7 +1000,7 @@ function ModelTable({
       <table className="w-full min-w-[820px] border-collapse">
         <thead>
           <tr>
-            <th className={cn(TH_CLASS, FIRST_COL_CLASS, 'text-left')}>{t('usageHistory.byModel.col.model')}</th>
+            <th className={cn(TH_CLASS, FIRST_COL_CLASS, 'min-w-60 text-left')}>{t('usageHistory.byModel.col.model')}</th>
             <th className={TH_CLASS}>{t('usageHistory.byModel.col.totalInRange', { range: rangeLabel })}</th>
             <th className={TH_CLASS}>{t('usageHistory.byModel.col.share')}</th>
             <th className={TH_CLASS}>{t('usageHistory.byModel.col.input')}</th>
