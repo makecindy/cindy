@@ -13,6 +13,7 @@ const input = vi.hoisted(() => ({
 }));
 const modal = vi.hoisted(() => ({
   onRequestClose: undefined as undefined | (() => void),
+  fadesOut: false,
 }));
 
 vi.mock('react-native', async () => {
@@ -23,7 +24,7 @@ vi.mock('react-native', async () => {
     Platform: { OS: 'android' },
     Modal: ({ children, visible, onRequestClose }: { children?: ReactNode; visible?: boolean; onRequestClose?: () => void }) => {
       modal.onRequestClose = onRequestClose;
-      return visible ? createElement('div', null, children) : null;
+      return visible || modal.fadesOut ? createElement('div', null, children) : null;
     },
     View: view,
     Text: view,
@@ -148,6 +149,7 @@ beforeEach(() => {
   input.value = undefined;
   input.autoFocus = undefined;
   modal.onRequestClose = undefined;
+  modal.fadesOut = false;
 });
 
 it.each([
@@ -213,7 +215,9 @@ it('does not save the stale draft when native Done sends an empty final name', a
 });
 
 it('does not reopen the keyboard while the dialog closes after saving', async () => {
-  const { root, save } = await renderModal(vi.fn());
+  modal.fadesOut = true;
+  const control = {} as ModalControl;
+  const { root, save } = await renderModal(() => control.close(), { control });
   try {
     expect(input.autoFocus).toBe(true);
     await act(async () => save().click());
