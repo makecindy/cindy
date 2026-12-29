@@ -5483,7 +5483,7 @@ export function createTurnRunner(
               ? patchedCardHandle(turn.outputCardMessageId)
               : await output.im.startStreamingText(turn.userId, undefined, {
                   threadTs: turn.scopeKey,
-                  ...(turn.groupTrigger ? { turn: turn.groupTrigger } : turn.outboundTurnToken !== null ? { turn: turn.outboundTurnToken } : {}),
+                  ...(turn.outboundTurnToken !== null ? { turn: turn.outboundTurnToken } : turn.groupTrigger ? { turn: turn.groupTrigger } : {}),
                 });
         if (turn.streamingOutputInvalidated) {
           handle.close();

@@ -9952,6 +9952,10 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
 
     it.each(['allow', 'deny', 'timeout', 'cancel'])('lets another member finish while group permission is pending (%s)', async outcome => {
       const { primary, member, send, permission, decisions, scope, groupIm, forMember, local } = groupQueueHarness();
+      if (outcome === 'deny') {
+        const begin = vi.fn().mockReturnValueOnce('round-a').mockReturnValueOnce('round-b');
+        Object.assign(groupIm, { beginOutboundTurn: begin, endOutboundTurn: vi.fn() });
+      }
       await send('ou_a', 'om_a');
       await send('ou_a', 'om_follow');
       if (outcome === 'allow') await send('ou_b', 'om_b');
@@ -9976,7 +9980,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       await waitForAssertion(() => expect(member.releaseTurnLease).toHaveBeenCalledOnce());
       expect(scope(member)).toBeNull();
       expect(scope(primary)).toMatchObject({ respondent: 'ou_a' });
-      expect(groupIm.startStreamingText).toHaveBeenCalledWith('g/oc_group', undefined, expect.objectContaining({ turn: 'om_b' }));
+      expect(groupIm.startStreamingText).toHaveBeenCalledWith('g/oc_group', undefined, expect.objectContaining({ turn: outcome === 'deny' ? 'round-b' : 'om_b' }));
       const decide = decisions.get('request-a')!;
       if (outcome === 'cancel') {
         await local.disposeAllSessions();
