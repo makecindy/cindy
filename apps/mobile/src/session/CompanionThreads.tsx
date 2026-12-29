@@ -8,6 +8,7 @@ import { useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore'
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { Text } from '@/components/AppText';
 import { fontWeight, lineHeight, spacing, typeScale, useThemedStyles, type ThemeColors } from '@/theme';
+import { companionChatScope, recallCompanionChat, rememberCompanionChat } from './companionChatMemory';
 import { useRemoteCompanionQuery } from './useRemoteCompanionQuery';
 import { ChatThreadSummary } from './ChatThreadSummary';
 import { BotGroupMarkdownText } from './BotGroupMessageText';
@@ -30,7 +31,7 @@ function isCachedTopicList(value: unknown): value is BotDmThreadSummary[] {
     && typeof topic.sessionId === 'string' && typeof topic.rootClientId === 'string' && typeof topic.replyCount === 'number');
 }
 
-export function useCompanionThreads({ deviceId, deviceName, botId, sessionId, enabled, avatar, controlsReady = true, active = true }: {
+export function useCompanionThreads({ deviceId, deviceName, botId: loadedBotId, sessionId, enabled, avatar: loadedAvatar, controlsReady = true, active = true }: {
   deviceId: string; deviceName: string; botId: string; sessionId: string; enabled: boolean; avatar: ReactNode; controlsReady?: boolean; active?: boolean;
 }): CompanionThreads | undefined {
   const { accountGeneration } = useAuth();
@@ -39,9 +40,19 @@ export function useCompanionThreads({ deviceId, deviceName, botId, sessionId, en
   const focused = useIsFocused();
   const router = useRouter();
   const { t } = useTranslation();
+  const chatScope = companionChatScope(accountGeneration, deviceId, sessionId);
+  const botId = loadedBotId || (enabled ? recallCompanionChat(chatScope).botId ?? '' : '');
+  const lastLoaded = useRef({ botId: loadedBotId, avatar: loadedAvatar });
+  if (loadedBotId) lastLoaded.current = { botId: loadedBotId, avatar: loadedAvatar };
+  const avatar = !loadedBotId && lastLoaded.current.botId === botId ? lastLoaded.current.avatar : loadedAvatar;
   const profile = useRemoteCompanionQuery<{ dmThreadsSupported?: boolean; canonicalSessionId?: string }>(
     deviceId, 'local-db:bots:get', [botId], { enabled: enabled && !!botId, active });
   const supported = enabled && profile.value?.dmThreadsSupported === true && profile.value.canonicalSessionId === sessionId;
+  useEffect(() => {
+    const rememberedBotId = recallCompanionChat(chatScope).botId;
+    if (supported) rememberCompanionChat(chatScope, { botId });
+    else if (loadedBotId && rememberedBotId && rememberedBotId !== loadedBotId) rememberCompanionChat(chatScope, { botId: undefined });
+  }, [supported, chatScope, botId, loadedBotId]);
   const query = useRemoteCompanionQuery<BotDmThreadSummary[]>(deviceId, 'local-db:bots:dm-thread:list', [{ botId, rootSessionId: sessionId }],
     { enabled: enabled && !!botId && !!sessionId && (supported || profile.value === null), active: active && supported, refreshIntervalMs: 10_000,
       persist: { key: `dm-topics:${sessionId}:${botId}`, validate: isCachedTopicList } });

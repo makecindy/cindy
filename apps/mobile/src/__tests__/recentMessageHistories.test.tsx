@@ -6,6 +6,7 @@ import { act, createContext, createElement, useEffect, useImperativeHandle, useL
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { setActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
 import { setStructuredDiagnosticSink } from '@/debug/structuredDiagnosticEvents';
 const state = vi.hoisted(() => ({ focused: true, onTask: true, width: 390, height: 844, native: false, upgrade: false,
   measurements: null as Array<() => void> | null,
@@ -51,7 +52,8 @@ vi.mock('expo-modules-core', () => ({
     consumeTrim: trim.consumeTrim,
   } : null,
 }));
-const companionQueries = vi.hoisted(() => ({ pending: [] as Array<() => void>, push: vi.fn(), invoke: vi.fn() }));
+const companionQueries = vi.hoisted(() => ({ pending: [] as Array<() => void>,
+  topics: [] as Array<{ rootClientId: string; sessionId: string; replyCount: number }>, push: vi.fn(), invoke: vi.fn() }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ connectionEpoch: 1, invoke: companionQueries.invoke }) }));
 vi.mock('@/session/BotGroupMessageText', () => ({ BotGroupMarkdownText: () => null }));
@@ -66,21 +68,25 @@ vi.mock('@/session/MessageRenderer', () => ({ MessageRenderer: ({ companionThrea
   return <div data-companion-summary={companionThreads?.threads.get('root')?.replyCount ?? 'missing'} data-thread-busy={companionThreads?.busy}
     onClick={() => companionThreads?.open({ source: { id: 'root' }, body: 'Synthetic message' })} />;
 } }));
-vi.mock('@/session/useRemoteCompanionQuery', () => ({ useRemoteCompanionQuery: (_device: string, channel: string, args: any[], options: any) => {
-  const [value, setValue] = useState<unknown>(null);
-  const identity = JSON.stringify([channel, args]);
-  useEffect(() => {
-    if (!options.enabled) return;
-    let current = true;
-    companionQueries.pending.push(() => {
-      if (current) setValue(channel === 'local-db:bots:get'
-        ? { dmThreadsSupported: true, canonicalSessionId: args[0] }
-        : [{ rootClientId: 'root', sessionId: 'topic', replyCount: 3 }]);
-    });
-    return () => { current = false; };
-  }, [identity, options.enabled]);
-  return { value, online: true };
-} }));
+vi.mock('@/session/useRemoteCompanionQuery', async importOriginal => ({
+  ...await importOriginal<typeof import('@/session/useRemoteCompanionQuery')>(),
+  useRemoteCompanionQuery: (_device: string, channel: string, args: any[], options: any) => {
+    const identity = JSON.stringify([channel, args]);
+    const [held, setHeld] = useState<{ identity: string; value: unknown }>({ identity: '', value: null });
+    useEffect(() => {
+      if (!options.enabled || options.active === false) return;
+      let current = true;
+      companionQueries.pending.push(() => {
+        if (current) setHeld({ identity, value: channel === 'local-db:bots:get'
+          ? { dmThreadsSupported: true, canonicalSessionId: args[0] }
+          : companionQueries.topics });
+      });
+      return () => { current = false; };
+    }, [identity, options.enabled, options.active]);
+    const value = options.enabled && held.identity === identity ? held.value : null;
+    return { value, online: true };
+  },
+}));
 vi.mock('@/session/NativeResidentHistory', () => {
   const Host = ({ children, surfaceId }: { children: ReactNode; surfaceId: string }) => <div data-host={surfaceId}>{children}</div>;
   const Slot = ({ surfaceId, selected }: { surfaceId: string; selected: boolean }) => <div data-slot={surfaceId} data-selected={selected} />;
@@ -160,6 +166,7 @@ import { MessageRenderer } from '@/session/MessageRenderer';
 import { SessionMessageHistory } from '@/session/SessionMessageHistory';
 import { companionProcessItems } from '@/session/companionConversationPresentation';
 import { buildMobileMessageRenderItems } from '@/session/messageRenderModel';
+import { companionChatScope } from '@/session/companionChatMemory';
 import { useCompanionSilentTurns } from '@/session/useCompanionSilentTurns';
 const key = (id: string) => recentTaskKey({ deviceId: 'pc', sessionId: id });
 const remember = (id: string) => rememberRecentTask({ pathname: '/sessions/[sessionId]', params: { deviceId: 'pc', deviceName: 'PC', sessionId: id } });
@@ -194,11 +201,11 @@ const topicTurn = companionProcessItems(buildMobileMessageRenderItems([
     content: { ok: true, target_session_id: 'topic', target_title: 'Notes', wake_kind: 'resumed' } },
 ].map((row, index) => ({ ...row, clientId: row.id, sessionId: 'a', createdAt: new Date(Date.UTC(2026, 11, 1) + index * 1000).toISOString() }))), false);
 const NO_HIDDEN_STARTS = new Set<string>();
-function SilentTurnRoute({ id }: { id: string }) {
+function SilentTurnRoute({ id, botId = id }: { id: string; botId?: string }) {
   const { items, control, noteTopics } = useCompanionSilentTurns({ items: topicTurn, hiddenTurnStarts: NO_HIDDEN_STARTS, enabled: true,
-    scope: id, onScreen: true, detached: false, accountGeneration: 1, deviceId: 'pc' });
+    scope: companionChatScope(1, 'pc', id), onScreen: true, detached: false, accountGeneration: 1, deviceId: 'pc' });
   const props = { items, silentTurns: control, onCompanionTopics: noteTopics,
-    companionThreadOptions: { deviceId: 'pc', deviceName: 'PC', sessionId: id, botId: id, enabled: true, avatar: null } };
+    companionThreadOptions: { deviceId: 'pc', deviceName: 'PC', sessionId: id, botId, enabled: true, avatar: null } };
   return <RecentMessageHistories activeKey={key(id)}>
     <SessionMessageHistory {...props as unknown as Parameters<typeof SessionMessageHistory>[0]} />
   </RecentMessageHistories>;
@@ -251,7 +258,8 @@ describe('resident five-task message lists outside route lifetimes', () => {
     trim.clearWebViewRuntimeCache.mockClear();
     state.sheetParams = {};
     mounts.clear(); unmounts.length = 0;
-    companionQueries.pending = []; companionQueries.invoke.mockReset();
+    companionQueries.pending = []; companionQueries.topics = [{ rootClientId: 'root', sessionId: 'topic', replyCount: 3 }];
+    companionQueries.invoke.mockReset();
     container = document.createElement('div'); root = createRoot(container);
   });
   afterEach(async () => { await act(async () => root.unmount()); clearRemoteHistoryViews(); });
@@ -498,23 +506,75 @@ describe('resident five-task message lists outside route lifetimes', () => {
     expect(original.dataset.companionSummary).toBe('3');
     expect(original.dataset.threadBusy).toBe('false');
   });
-  it('keeps a turn that lives on in a topic folded when a new page takes over the list that is already on screen', async () => {
-    drawnRows.length = 0;
-    const visit = (id: string | null) => {
+  describe('a companion chat whose turn lives on in a topic', () => {
+    const FOLDED = ['message', 'silent_turns'];
+    const visit = (id: string | null, botId = id ?? '') => {
       state.onTask = id !== null;
       return act(async () => {
         if (id) remember(id);
-        root.render(<RecentMessageHistoriesProvider>{id ? <SilentTurnRoute key={id} id={id} /> : <p>Home</p>}</RecentMessageHistoriesProvider>);
+        root.render(<RecentMessageHistoriesProvider>{id ? <SilentTurnRoute key={id} id={id} botId={botId} /> : <p>Home</p>}</RecentMessageHistoriesProvider>);
       });
     };
-    await visit('a');
-    while (companionQueries.pending.length) await act(async () => { companionQueries.pending.splice(0).forEach(resolve => resolve()); });
-    expect(drawnRows.at(-1)).toEqual(['message', 'silent_turns']);
-    await visit(null);
-    drawnRows.length = 0;
-    await visit('a');
-    expect(container.querySelector('[data-companion-summary="3"]')).not.toBeNull();
-    expect(drawnRows).toEqual([['message', 'silent_turns']]);
+    const answerQueries = async () => {
+      while (companionQueries.pending.length) await act(async () => { companionQueries.pending.splice(0).forEach(resolve => resolve()); });
+    };
+    const topicEntry = () => container.querySelector('[data-companion-summary="3"]');
+    const leaveAfterFirstVisit = async () => {
+      await visit('a');
+      await answerQueries();
+      expect(topicEntry()).not.toBeNull();
+      await visit(null);
+      drawnRows.length = 0;
+    };
+    beforeEach(() => { drawnRows.length = 0; });
+    afterEach(() => setActiveSelfHostedRelay(null));
+
+    it('stays folded when a new page takes over the list that is already on screen', async () => {
+      await leaveAfterFirstVisit();
+      await visit('a');
+      expect(topicEntry()).not.toBeNull();
+      expect(drawnRows).toEqual([FOLDED]);
+    });
+    it('stays folded with its topic entry while the companion details are still on their way', async () => {
+      await leaveAfterFirstVisit();
+      await visit('a', '');
+      expect(topicEntry()).not.toBeNull();
+      await visit('a');
+      expect(topicEntry()).not.toBeNull();
+      await answerQueries();
+      expect(topicEntry()).not.toBeNull();
+      expect(drawnRows.length).toBeGreaterThan(0);
+      for (const rows of drawnRows) expect(rows).toEqual(FOLDED);
+    });
+    it('opens as soon as the computer confirms there are no topics left', async () => {
+      await leaveAfterFirstVisit();
+      companionQueries.topics = [];
+      await visit('a', '');
+      expect(drawnRows.at(-1)).toEqual(FOLDED);
+      await answerQueries();
+      expect(topicEntry()).toBeNull();
+      expect(drawnRows.at(-1)).not.toContain('silent_turns');
+    });
+    it('drops the remembered companion as soon as a different one arrives', async () => {
+      await leaveAfterFirstVisit();
+      await visit('a', '');
+      expect(topicEntry()).not.toBeNull();
+      await visit('a', 'other');
+      expect(topicEntry()).toBeNull();
+      await visit(null);
+      await visit('a', '');
+      expect(topicEntry()).toBeNull();
+    });
+    it.each([
+      ['the account changes', () => setMobileAuthOwner('two')],
+      ['the relay changes', () => setActiveSelfHostedRelay({ relayId: 'r', name: 'Relay', baseUrl: 'https://relay.example', credential: null, signing: null })],
+    ])('carries nothing over when %s', async (_name, change) => {
+      await leaveAfterFirstVisit();
+      await act(async () => change());
+      await visit('a', '');
+      expect(topicEntry()).toBeNull();
+      expect(drawnRows.flat()).not.toContain('silent_turns');
+    });
   });
   it('keeps the exact list instance after its route is destroyed, then publishes fresh props', async () => {
     await show('a');

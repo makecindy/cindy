@@ -58,6 +58,7 @@ import { MountOnFirstOpen } from '@/session/MountOnFirstOpen';
 import { RunningTokenRatePopover } from '@/session/RunningTokenRatePopover';
 import { attachCompanionStartedTasks, companionProcessItems } from '@/session/companionConversationPresentation';
 import { foldsCompanionSilentTurns } from '@/session/companionSilentTurns';
+import { companionChatScope } from '@/session/companionChatMemory';
 import { useCompanionSilentTurns } from '@/session/useCompanionSilentTurns';
 import { SessionOriginBanner } from '@/session/CompanionTaskLinks';
 import { useRunningTokenRateHistory } from '@/session/useRunningTokenRateHistory';
@@ -7527,7 +7528,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       companionChat, shareSelectionActive, deviceId,
       thread: !!(companionEntry.threadRootSessionId || companionEntry.threadRootClientId),
     }),
-    scope: JSON.stringify([auth.accountGeneration, deviceId, sessionId]),
+    scope: companionChatScope(auth.accountGeneration, deviceId, sessionId),
     onScreen: appStateActive && pluginScreenFocused,
     detached: detachedReading,
     accountGeneration: auth.accountGeneration,

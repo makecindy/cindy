@@ -16,6 +16,7 @@ import {
   getSelfHostedRelayRouteGeneration,
   subscribeSelfHostedRelayRoute,
 } from '@/device-link/selfHostedRelayRouting';
+import { clearCompanionChatMemory } from './companionChatMemory';
 import { readCompanionTask, subscribeCompanionTaskRefresh } from './companionTaskReads';
 import { coldStartRelayKey } from './mobileColdStartCache';
 import {
@@ -47,6 +48,7 @@ export function clearRemoteCompanionQueryCache(): void {
   persistedMemory.clear();
   persistedMemoryVersions.clear();
   swrQueryMemory.clear();
+  clearCompanionChatMemory();
 }
 
 function syncPersistedMemoryOwner() {

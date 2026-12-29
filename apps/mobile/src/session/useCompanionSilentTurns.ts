@@ -6,6 +6,7 @@ import {
   type SilentTurnGate,
   type SilentTurnTopics,
 } from '@cindy/maker-shared/silent-turn-fold';
+import { recallCompanionChat, rememberCompanionChat } from './companionChatMemory';
 import {
   projectCompanionSilentTurns,
   reuseSilentTurns,
@@ -17,18 +18,6 @@ import type { MobileMessageRenderItem, MobileSilentTurn } from './messageRenderM
 const NO_ITEMS: readonly MobileMessageRenderItem[] = [];
 const NO_TURNS: MobileSilentTurn[] = [];
 const ENTERING_EXPIRES_MS = 1000;
-const REMEMBERED_CHATS = 4;
-const topicsByScope = new Map<string, SilentTurnTopics>();
-
-function rememberTopics(scope: string, topics: SilentTurnTopics) {
-  topicsByScope.delete(scope);
-  if (!topics.size) return;
-  topicsByScope.set(scope, topics);
-  for (const oldest of topicsByScope.keys()) {
-    if (topicsByScope.size <= REMEMBERED_CHATS) break;
-    topicsByScope.delete(oldest);
-  }
-}
 
 export interface CompanionSilentTurnsControl {
   gate: SilentTurnGate;
@@ -49,7 +38,7 @@ export function useCompanionSilentTurns({ items, hiddenTurnStarts, enabled, scop
 }): { items: readonly MobileMessageRenderItem[]; control: CompanionSilentTurnsControl | undefined;
   noteTopics(topics: SilentTurnTopics | undefined): void } {
   const [noted, setNoted] = useState<{ scope: string; topics: SilentTurnTopics } | null>(null);
-  const remembered = useMemo(() => topicsByScope.get(scope) ?? NO_SILENT_TURN_TOPICS, [scope]);
+  const remembered = useMemo(() => recallCompanionChat(scope).topics ?? NO_SILENT_TURN_TOPICS, [scope]);
   const topics = noted?.scope === scope ? noted.topics : remembered;
   const gate = useMemo(createSilentTurnGate, [scope]);
   const leftAsOpened = useMemo(() => new Set<string>(), [scope]);
@@ -81,8 +70,8 @@ export function useCompanionSilentTurns({ items, hiddenTurnStarts, enabled, scop
   }, [noteShown, reveal]);
   const noteTopics = useCallback((next: SilentTurnTopics | undefined) => {
     noteShown();
-    const reused = reuseSilentTurnTopics(topicsByScope.get(scope) ?? NO_SILENT_TURN_TOPICS, next);
-    rememberTopics(scope, reused);
+    const reused = reuseSilentTurnTopics(recallCompanionChat(scope).topics ?? NO_SILENT_TURN_TOPICS, next);
+    rememberCompanionChat(scope, { topics: reused });
     setNoted(previous => previous?.scope === scope && reused === previous.topics ? previous : { scope, topics: reused });
   }, [scope, noteShown]);
 
