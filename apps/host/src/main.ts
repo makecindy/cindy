@@ -261,6 +261,7 @@ import { parseOrcaRemoteLead } from '../../desktop/src/shared/orcaRemoteWorker.j
 import { StartupQueuedInputResumeRunner } from '../../desktop/src/main/maker-ipc/startupQueuedInputResume.js';
 import { createStartupResumeCore, hostStartupResumePorts } from './agent/startupResumeCore.js';
 import { createStartupResumeDispatcher, startupResumeQueuePorts, type StartupResumeInputQueue } from './agent/startupResumeDispatcher.js';
+import { createHostPeerCollabRecovery } from './agent/orcaPeerCollabRecovery.js';
 import { readCompanionFailoverSnapshot } from '../../desktop/src/main/localDb/companionFailoverSnapshot.js';
 import { isSessionSharedTaskActive } from '../../desktop/src/main/device-link/sharedTaskDispatch.js';
 import { createUsageLimitRecoveryStore, USAGE_LIMIT_WAITS_FILENAME } from '../../desktop/src/main/maker-ipc/usageLimitRecoveryStore.js';
@@ -964,6 +965,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       if (!telegram) flushScheduleNotifications();
       void orca?.restoreReportQueues();
       startupResume.resumeAfterHold();
+      void peerCollabRecovery.runIfReady('release');
       hostLog.info('the desktop left this profile; sends are accepted again');
     },
   });
@@ -2783,7 +2785,11 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         log: (message, fields) => hostLog.info(message, fields),
       });
       startupQueuedResumeRunner = runner;
-      void runner.run().catch((error: unknown) => {
+      void runner.run().then(async () => {
+        if (isCurrent()) {
+          await peerCollabRecovery.runIfReady('startup');
+        }
+      }).catch((error: unknown) => {
         hostLog.warn('startup queued input auto-resume failed', {
           error: error instanceof Error ? error.message : String(error),
         });
@@ -3822,6 +3828,26 @@ const declareStartupResume = (): void => {
   startupResumeDeclared = true;
   startupResume.start();
 };
+const peerCollabRecovery = createHostPeerCollabRecovery({
+  isCurrent: () =>
+    getCurrentDbClientSnapshot() !== null
+    && agentGraph !== null
+    && !isAppSessionBoundaryPending()
+    && isHostRuntimeLivenessOpen({
+      localOwner: activeOwner === LOCAL_PROFILE_DATA_OWNER_ID,
+      authClosed,
+      shuttingDown,
+    })
+    && orca !== null,
+  scopeKey: activeOwnerScopeKey,
+  holdGeneration: () => inputQueue.profileHoldGeneration(),
+  isHeld: () => inputQueue.isHeldForDesktop(),
+  isEnabled: () => orca?.peerCollabHub.isEnabled() === true,
+  recover: async () => {
+    await orca?.peerCollabHub.recoverPeerCollabOnStartup();
+  },
+  logWarn: (message, fields) => hostLog.warn(message, fields),
+});
 
 const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {
   liveRuntime.retire(); stopWave4Ingress();
@@ -3834,6 +3860,7 @@ const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {
   startupQueuedResumeRunner?.cancel();
   startupQueuedResumeRunner = null;
   startupResume.cancel();
+  peerCollabRecovery.reset();
   stopCompanionRuntime();
   hostScheduler.beginStop();
   telegram?.stopIngress();
@@ -5554,6 +5581,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     startupQueuedResumeRunner?.cancel();
     startupQueuedResumeRunner = null;
     startupResume.cancel();
+    peerCollabRecovery.reset();
     receiverPorts = null;
     await attempt(wiredMaintenance.retire);
     await attempt(() => hostRegionalIm.closeOwner());

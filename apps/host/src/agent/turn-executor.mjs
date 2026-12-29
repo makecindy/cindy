@@ -804,6 +804,24 @@ export function createTurnExecutor(deps) {
         errorReceipts.clear(session);
       }
       if (prepared) noteAutoResumeEventBeforeTerminal(session, event);
+      let preTerminalDeliveredTurn;
+      if (
+        prepared
+        && deps.productTurn
+        && deps.captureDeliveredTurn
+        && (event.type === 'done' || isTerminalTurnErrorEvent(event))
+        && event.turnScope !== 'background'
+        && !isTurnContinuationBoundaryEvent(event)
+      ) {
+        try {
+          preTerminalDeliveredTurn = deps.captureDeliveredTurn(sessionId, {
+            vendorTurnGeneration: event.sessionTurnGeneration ?? session.getTurnGeneration?.(),
+            sessionInstanceId: event.sessionInstanceId ?? session.instanceId,
+          });
+        } catch {
+          preTerminalDeliveredTurn = undefined;
+        }
+      }
       const handedOver = prepared && handTerminalToCoordinator(sessionId, event, session);
       if (prepared) {
         if (handleInteractionDismissedEvent(dismissedPorts, session, event)) return;
@@ -837,8 +855,12 @@ export function createTurnExecutor(deps) {
         noteBackgroundActivity(session, event);
         noteUsageTurnState(session, event);
         if (deps.productTurn && event.type === 'status' && event.data && isForegroundRunningStatus(event.data, event)) {
-          if (!listActivityInTurn.has(sessionId) || event.sessionTurnGeneration !== undefined) {
+          const isNewForegroundTurn = !listActivityInTurn.has(sessionId);
+          if (isNewForegroundTurn || event.sessionTurnGeneration !== undefined) {
             deps.productTurn.listActivity.start(sessionId, activityIdentity(session, event));
+          }
+          if (isNewForegroundTurn) {
+            deps.productTurn.noteWorkerTurnStarted?.(sessionId);
           }
           listActivityInTurn.add(sessionId);
         }
@@ -904,7 +926,7 @@ export function createTurnExecutor(deps) {
       }
       const productOwner = deps.productTurn && (event.type === 'done' || isTerminalTurnErrorEvent(event))
         && event.turnScope !== 'background' && !isTurnContinuationBoundaryEvent(event)
-        ? guardProductTurn(sessionId, () => deps.productTurn.capture(session, event)) : null;
+        ? guardProductTurn(sessionId, () => deps.productTurn.capture(session, event, preTerminalDeliveredTurn)) : null;
       const recoveryTerminal = recovery && !turn.assertMarkerCurrent && event.type === 'error' && isTerminalTurnErrorEvent(event)
         && event.turnScope !== 'background'
         ? { session, event, history, fields, isStopping: deps.isStoppingRuntime(), isGatewayProxyTokenRecovery: gatewayKeyRejected,

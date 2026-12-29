@@ -13,7 +13,7 @@ import type { CatalogModel, ModelInterfaceSnapshot } from '@cindy/model-provider
 import { createModelImageInputUnsupportedError } from '../../../shared/inputError.js';
 import { isTextOnlyCodexRoute } from '../../maker-host/sessionImageInputCore.js';
 import { configureSessionModelInterfaceStorage, sessionModelInterface } from '../../maker-host/session-model-interface.js';
-import { getAgentInputAttachmentBlockType, isAutomaticInputOriginKind, isOrcaPeerDeliveryItem, shouldTouchInputActivity, type AgentInputCreateOpts, type AgentInputProjection, type AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
+import { getAgentInputAttachmentBlockType, isAutomaticInputOriginKind, isOrcaPeerDeliveryItem, resolveOrcaReviewNoticeClientId, shouldTouchInputActivity, type AgentInputCreateOpts, type AgentInputProjection, type AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import type { SchedulerQueuedPreparation } from '../schedulerQueuedPreparation.js';
 import type { SavedUsageLimitWait } from '../usageLimitRecoveryStore.js';
 import type { UsageLimitAutoResume } from '../usageLimitAutoResume.js';
@@ -88,7 +88,7 @@ export function createSchedulerDispatchRecoveryHarness(touchSessionActivityInDb?
   const pending = new Map<string, { runId: string; attemptToken: number; retryClientId?: string; usageLimitToken?: number; networkRecoveryToken?: number }>();
   const bindings = {
     pendingSchedulerAutoResumeRunBySession: pending,
-    touchSessionActivityInDb, shouldTouchInputActivity, isOrcaPeerDeliveryItem,
+    touchSessionActivityInDb, shouldTouchInputActivity, isOrcaPeerDeliveryItem, resolveOrcaReviewNoticeClientId,
     orcaPeerCollabHubForEvents: null,
     orcaInterAgentDispatcher: { discardQueuedOrcaInterAgentAcceptedCallback() {} },
     schedulerFailureDetail: (message: string) => message,

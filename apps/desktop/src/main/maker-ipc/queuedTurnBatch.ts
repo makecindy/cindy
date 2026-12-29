@@ -49,6 +49,7 @@ export function queuedTurnBatchSource(item: AgentInputQueuedMessage): string | n
     } else if (receipt.kind !== 'delegated-continuation' || receipt.request) return null;
   }
   if (item.origin.kind === 'orca') {
+    if (item.origin.followUpEvent === true) return null;
     if (!isOrcaCollaborationMessage(item) || item.origin.autoBridgeBatchCount !== undefined && item.origin.autoBridgeBatchCount !== 1) return null;
     if (isOrcaPeerDeliveryItem(item)) {
       if (!item.origin.senderSessionId) return null;

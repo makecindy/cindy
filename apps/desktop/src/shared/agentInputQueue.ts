@@ -279,6 +279,52 @@ export function isUncertainIsolatedQueueItem(
   return isUncertainPeerDeliveryItem(item) || item?.deliveryUncertain === true;
 }
 
+export function isOrcaReviewNoticeClientId(clientId: string | null | undefined): clientId is string {
+  if (typeof clientId !== 'string' || !clientId.startsWith('orca-peer-review:')) return false;
+  const parts = clientId.split(':');
+  if (parts.length !== 4) return false;
+  const reportMessageId = parts[1]?.trim();
+  const correctionId = parts[2]?.trim();
+  const recipient = parts[3];
+  return Boolean(reportMessageId && correctionId && (recipient === 'lead' || recipient === 'reporter'));
+}
+
+export function resolveOrcaReviewNoticeClientId(
+  item:
+    | Pick<
+        AgentInputQueuedMessage,
+        | 'clientId'
+        | 'origin'
+        | 'orcaPeerDelivery'
+        | 'orcaReportDelivery'
+        | 'originalSyntheticTrigger'
+        | 'retrySourceClientId'
+        | 'supersedesUserClientId'
+        | 'replayOf'
+      >
+    | null
+    | undefined,
+): string | null {
+  if (!item || isOrcaPeerDeliveryItem(item) || item.orcaReportDelivery) return null;
+  if (item.originalSyntheticTrigger === 'continue') return null;
+  if (isOrcaReviewNoticeClientId(item.clientId)) {
+    return item.clientId;
+  }
+  if (item.origin?.kind !== 'orca') return null;
+  const candidates = [
+    item.supersedesUserClientId,
+    item.replayOf?.visibleClientId,
+    item.replayOf?.clientId,
+    item.retrySourceClientId,
+  ];
+  for (const candidate of candidates) {
+    if (isOrcaReviewNoticeClientId(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
 export function stripUncertainPeerSteerState(item: AgentInputQueuedMessage): AgentInputQueuedMessage {
   const peer = item.orcaPeerDelivery;
   if (!peer) return item;

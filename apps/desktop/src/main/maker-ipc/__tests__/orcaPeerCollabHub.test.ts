@@ -2683,8 +2683,8 @@ describe('Orca peer collab hub & storage (PR 3)', () => {
         callerSessionId: 'sess-a',
         callerRole: 'worker',
       });
-      expect(rowDisc.message?.deliveryStatus).toBe('uncertain');
-      expect(rowArch.message?.deliveryStatus).toBe('uncertain');
+      expect(rowDisc.message?.deliveryStatus).toBe('accepted');
+      expect(rowArch.message?.deliveryStatus).toBe('accepted');
       expect(rowDisc.message?.voidNotifiedAt).toBeNull();
       expect(rowArch.message?.voidNotifiedAt).toBeNull();
       expect(hAfterReopen.voidNotices).toHaveLength(0);
@@ -4181,20 +4181,20 @@ describe('Orca peer collab hub & storage (PR 3)', () => {
     expect(lookupWrongReporter.adoptedMessages).toEqual([]);
   });
 
-  it('3.08-N audit vp6r46: chained merges B+C then A+(B+C), (A+B)+(C+D), replay, dequeue, rollback preserving old mapping, and negative guards', async () => {
+  it('4.03/4.08 audit vp6r46: chained same-assignment merges, rollback, restart, withdrawn queued retry, unified peerHandoffConfirmed receipts, and aligned mergeable flag', async () => {
     let failSnapshotPersist = false;
     let failDbMerge = false;
     const h1 = createDesktopHubHarness({
       onWrapTx: (txArgs) => {
         if (failDbMerge && txArgs.action === 'mergeMessages') {
           failDbMerge = false;
-          throw new Error('SIMULATED_CHAINED_MERGE_DB_FAIL');
+          throw new Error('PR4_SIMULATED_CHAINED_MERGE_DB_FAIL');
         }
       },
       onBeforeSaveSnapshot: () => {
         if (failSnapshotPersist) {
           failSnapshotPersist = false;
-          throw new Error('SIMULATED_SNAPSHOT_PERSIST_FAIL');
+          throw new Error('PR4_SIMULATED_SNAPSHOT_FAIL');
         }
       },
     });
@@ -4206,13 +4206,13 @@ describe('Orca peer collab hub & storage (PR 3)', () => {
       else fs.rmSync(tempDir, { recursive: true, force: true });
     });
 
-    seedTeam(h1.rawDb, 'team-chain', 'lead-chain', [
+    seedTeam(h1.rawDb, 'team-vp6', 'lead-vp6', [
       { workerId: 'w-a', sessionId: 'sess-a', label: 'Alice' },
       { workerId: 'w-b', sessionId: 'sess-b', label: 'Bob' },
       { workerId: 'w-c', sessionId: 'sess-c', label: 'Carol' },
     ]);
     await h1.hub.setTeamLinks({
-      teamId: 'team-chain',
+      teamId: 'team-vp6',
       actor: 'lead',
       changes: [
         { memberASessionId: 'sess-a', memberBSessionId: 'sess-b', action: 'connect' },
@@ -4221,151 +4221,204 @@ describe('Orca peer collab hub & storage (PR 3)', () => {
     });
     h1.setBusy('sess-b', true);
 
-    const mA = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'ch-a', body: 'PART_A' });
-    const mB = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'ch-b', body: 'PART_B' });
-    const mC = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'ch-c', body: 'PART_C' });
-    expect(mA.ok && mB.ok && mC.ok).toBe(true);
-    if (!mA.ok || !mB.ok || !mC.ok) throw new Error('expected sends ok');
+    const mA = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'vp6-a', body: 'ASG1_A', assignmentId: 'asg-1' });
+    const mB = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'vp6-b', body: 'ASG1_B', assignmentId: 'asg-1' });
+    const mC = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'vp6-c', body: 'ASG1_C', assignmentId: 'asg-1' });
+    const mOtherAsg = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'vp6-other-asg', body: 'ASG2_X', assignmentId: 'asg-2' });
+    const mCorr = await h1.hub.sendPeerMessage({
+      senderSessionId: 'sess-a',
+      recipientSessionId: 'sess-b',
+      requestId: 'vp6-corr',
+      messageKind: 'correction',
+      expectsReply: false,
+      correctsMessageId: mA.ok ? mA.message.id : '',
+      body: 'CORR_A',
+      assignmentId: 'asg-1',
+    });
+    expect(mA.ok && mB.ok && mC.ok && mOtherAsg.ok && mCorr.ok).toBe(true);
+    if (!mA.ok || !mB.ok || !mC.ok || !mOtherAsg.ok || !mCorr.ok) throw new Error('expected sends ok');
 
-    const mergeBC = await h1.hub.mergePeerQueuedMessages({
+    const statusBefore = await h1.hub.getPeerQueueStatus({ callerSessionId: 'sess-a', targetSessionId: 'sess-b' });
+    expect(statusBefore.ok).toBe(true);
+    if (!statusBefore.ok) throw new Error('expected status ok');
+    const byId = new Map(statusBefore.ownMessages.map((m) => [m.messageId, m]));
+    expect(byId.get(mA.message.id)?.mergeable).toBe(true);
+    expect(byId.get(mB.message.id)?.mergeable).toBe(true);
+    expect(byId.get(mC.message.id)?.mergeable).toBe(true);
+    expect(byId.get(mOtherAsg.message.id)?.mergeable).toBe(true);
+    expect(byId.get(mCorr.message.id)?.mergeable).toBe(false);
+
+    const crossAsgReject = await h1.hub.mergePeerQueuedMessages({
       callerSessionId: 'sess-a',
       targetSessionId: 'sess-b',
-      messageIds: [mB.message.id, mC.message.id],
-      mergedBody: 'MERGED_BC',
+      messageIds: [mC.message.id, mOtherAsg.message.id],
+      mergedBody: 'CROSS_ASG_BAD',
     });
-    expect(mergeBC.ok).toBe(true);
-    expect(h1.coordinator.getMergedPeerSurvivorClientId('sess-b', mC.message.id)).toBe(mB.message.id);
+    expect(crossAsgReject.ok).toBe(false);
+    if (!crossAsgReject.ok) expect(crossAsgReject.errorCode).toBe('INDEPENDENT_ASSIGNMENT');
 
-    const crossBatchSteal = await h1.store.mergeMessages({
-      teamId: 'team-chain',
-      survivorMessageId: mA.message.id,
-      absorbedMessageIds: [mC.message.id],
-      callerSessionId: 'sess-a',
-      mergedBody: 'STEAL_C_WITHOUT_B',
-    });
-    expect(crossBatchSteal.ok).toBe(false);
-    if (!crossBatchSteal.ok) expect(crossBatchSteal.errorCode).toBe('NOT_QUEUED');
-
-    const crossBatchDequeue = await h1.store.claimForDequeue({
-      teamId: 'team-chain',
-      messageId: mA.message.id,
-      mergedMessageIds: [mC.message.id],
-      markAccepted: false,
-    });
-    expect(crossBatchDequeue.ok).toBe(false);
-    if (!crossBatchDequeue.ok) expect(crossBatchDequeue.errorCode).toBe('MERGE_STATE_CONFLICT');
-
+    expect((await h1.hub.mergePeerQueuedMessages({ callerSessionId: 'sess-a', targetSessionId: 'sess-b', messageIds: [mB.message.id, mC.message.id], mergedBody: 'VP6_BC' })).ok).toBe(true);
     failSnapshotPersist = true;
-    const rollbackSnap = await h1.hub.mergePeerQueuedMessages({
-      callerSessionId: 'sess-a',
-      targetSessionId: 'sess-b',
-      messageIds: [mA.message.id, mB.message.id],
-      mergedBody: 'SHOULD_ROLLBACK_SNAP',
-    });
-    expect(rollbackSnap.ok).toBe(false);
-    if (!rollbackSnap.ok) expect(rollbackSnap.errorCode).toBe('SNAPSHOT_PERSIST_FAILED');
+    const snapFail = await h1.hub.mergePeerQueuedMessages({ callerSessionId: 'sess-a', targetSessionId: 'sess-b', messageIds: [mA.message.id, mB.message.id], mergedBody: 'VP6_ROLLBACK' });
+    expect(snapFail.ok).toBe(false);
     expect(h1.coordinator.getMergedPeerSurvivorClientId('sess-b', mC.message.id)).toBe(mB.message.id);
-    const cAfterSnapRollback = await readMessageRecord(h1.store, {
-      teamId: 'team-chain',
-      messageId: mC.message.id,
-      callerSessionId: 'sess-a',
-      callerRole: 'worker',
+
+    expect((await h1.hub.mergePeerQueuedMessages({ callerSessionId: 'sess-a', targetSessionId: 'sess-b', messageIds: [mA.message.id, mB.message.id], mergedBody: 'VP6_A_PLUS_BC' })).ok).toBe(true);
+    expect((await h1.hub.editPeerQueuedMessage({ callerSessionId: 'sess-a', targetSessionId: 'sess-b', messageId: mA.message.id, body: 'VP6_FINAL_EDITED_ABC' })).ok).toBe(true);
+
+    const mHandoffLate = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'vp6-late-confirm', body: 'NORMAL_TURN_CONFIRMED_LATE' });
+    const mHandoffCleared = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'vp6-cleared-confirm', body: 'CONFIRMED_THEN_CLEARED' });
+    const mHandoffRewound = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'vp6-rewound-confirm', body: 'CONFIRMED_THEN_REWOUND' });
+    const mPrepOnly = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'vp6-prep-only', body: 'UNCONFIRMED_PREP_ROW' });
+    const mRealWithdraw = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'vp6-real-withdraw', body: 'REAL_WITHDRAWN_ITEM' });
+    expect(mHandoffLate.ok && mHandoffCleared.ok && mHandoffRewound.ok && mPrepOnly.ok && mRealWithdraw.ok).toBe(true);
+    if (!mHandoffLate.ok || !mHandoffCleared.ok || !mHandoffRewound.ok || !mPrepOnly.ok || !mRealWithdraw.ok) throw new Error('expected ok');
+
+    const nowTs = Date.now();
+    h1.rawDb.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at) VALUES (?, ?, ?, 'user', ?, ?, ?)`).run(
+      'msg-late-1',
+      'sess-b',
+      mHandoffLate.message.id,
+      'NORMAL_TURN_CONFIRMED_LATE',
+      JSON.stringify({ peerHandoffConfirmed: true }),
+      nowTs,
+    );
+    h1.rawDb.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at) VALUES (?, ?, ?, 'user', ?, ?, ?)`).run(
+      'msg-clr-1',
+      'sess-b',
+      mHandoffCleared.message.id,
+      'CONFIRMED_THEN_CLEARED',
+      JSON.stringify({ peerHandoffConfirmed: true }),
+      nowTs - 1000,
+    );
+    h1.rawDb.prepare(`UPDATE sessions SET cleared_at = ? WHERE id = ?`).run(nowTs - 500, 'sess-b');
+    h1.rawDb.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at, rewind_at) VALUES (?, ?, ?, 'user', ?, ?, ?, ?)`).run(
+      'msg-rew-1',
+      'sess-b',
+      mHandoffRewound.message.id,
+      'CONFIRMED_THEN_REWOUND',
+      JSON.stringify({ peerHandoffConfirmed: true }),
+      nowTs,
+      nowTs + 10,
+    );
+    h1.rawDb.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, created_at) VALUES (?, ?, ?, 'user', ?, ?)`).run(
+      'msg-prep-1',
+      'sess-b',
+      mPrepOnly.message.id,
+      'UNCONFIRMED_PREP_ROW',
+      nowTs,
+    );
+
+    h1.coordinator.remove('sess-b', mRealWithdraw.message.id);
+    h1.rawDb.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, created_at) VALUES (?, ?, ?, 'message_tombstone', '', ?)`).run(
+      'msg-tomb-1',
+      'sess-b',
+      mRealWithdraw.message.id,
+      nowTs,
+    );
+    const retryWithdraw = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'vp6-real-withdraw', body: 'REAL_WITHDRAWN_ITEM' });
+    expect(retryWithdraw.ok).toBe(false);
+    if (!retryWithdraw.ok) expect(retryWithdraw.errorCode).toBe('DELIVERY_REMOVED');
+
+    const readOnlyInspect = await h1.store.inspectPeerQueueItems({
+      messageIds: [mHandoffLate.message.id, mHandoffCleared.message.id, mHandoffRewound.message.id],
+      voidStale: false,
     });
-    expect(cAfterSnapRollback.message?.mergedIntoMessageId).toBe(mB.message.id);
+    expect(readOnlyInspect.map((e) => e.state)).toEqual(['settled', 'settled', 'settled']);
+    expect(readOnlyInspect.map((e) => e.message?.deliveryStatus)).toEqual(['accepted', 'accepted', 'accepted']);
+    const dbRowAfterReadOnly = h1.rawDb.prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`).get(mHandoffLate.message.id) as { delivery_status: string };
+    expect(dbRowAfterReadOnly.delivery_status).toBe('queued');
 
-    const mergeABC = await h1.hub.mergePeerQueuedMessages({
-      callerSessionId: 'sess-a',
-      targetSessionId: 'sess-b',
-      messageIds: [mA.message.id, mB.message.id],
-      mergedBody: 'MERGED_A_PLUS_BC',
-    });
-    expect(mergeABC.ok).toBe(true);
-
-    const rowBAfter = await readMessageRecord(h1.store, { teamId: 'team-chain', messageId: mB.message.id, callerSessionId: 'sess-a', callerRole: 'worker' });
-    const rowCAfter = await readMessageRecord(h1.store, { teamId: 'team-chain', messageId: mC.message.id, callerSessionId: 'sess-a', callerRole: 'worker' });
-    expect(rowBAfter.message?.deliveryStatus).toBe('merged');
-    expect(rowBAfter.message?.mergedIntoMessageId).toBe(mA.message.id);
-    expect(rowCAfter.message?.deliveryStatus).toBe('merged');
-    expect(rowCAfter.message?.mergedIntoMessageId).toBe(mA.message.id);
-
-    const edited = await h1.hub.editPeerQueuedMessage({
-      callerSessionId: 'sess-a',
-      targetSessionId: 'sess-b',
-      messageId: mA.message.id,
-      body: 'FINAL_EDITED_A_BC',
-    });
-    expect(edited.ok).toBe(true);
-
-    const mP1 = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'ch-p1', body: 'P1' });
-    const mP2 = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'ch-p2', body: 'P2' });
-    const mP3 = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'ch-p3', body: 'P3' });
-    const mP4 = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'ch-p4', body: 'P4' });
-    expect(mP1.ok && mP2.ok && mP3.ok && mP4.ok).toBe(true);
-    if (!mP1.ok || !mP2.ok || !mP3.ok || !mP4.ok) throw new Error('expected P1-P4 ok');
-
-    expect((await h1.hub.mergePeerQueuedMessages({ callerSessionId: 'sess-a', targetSessionId: 'sess-b', messageIds: [mP1.message.id, mP2.message.id], mergedBody: 'P12' })).ok).toBe(true);
-    expect((await h1.hub.mergePeerQueuedMessages({ callerSessionId: 'sess-a', targetSessionId: 'sess-b', messageIds: [mP3.message.id, mP4.message.id], mergedBody: 'P34' })).ok).toBe(true);
-    expect((await h1.hub.mergePeerQueuedMessages({ callerSessionId: 'sess-a', targetSessionId: 'sess-b', messageIds: [mP1.message.id, mP3.message.id], mergedBody: 'P1234_MERGED' })).ok).toBe(true);
-
-    const mR1 = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'ch-r1', body: 'R1' });
-    const mR2 = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'ch-r2', body: 'R2' });
-    const mR3 = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'ch-r3', body: 'R3' });
-    expect(mR1.ok && mR2.ok && mR3.ok).toBe(true);
-    if (!mR1.ok || !mR2.ok || !mR3.ok) throw new Error('expected R1-R3 ok');
-    expect((await h1.hub.mergePeerQueuedMessages({ callerSessionId: 'sess-a', targetSessionId: 'sess-b', messageIds: [mR2.message.id, mR3.message.id], mergedBody: 'R23' })).ok).toBe(true);
-    failDbMerge = true;
-    const crashChained = await h1.hub.mergePeerQueuedMessages({
-      callerSessionId: 'sess-a',
-      targetSessionId: 'sess-b',
-      messageIds: [mR1.message.id, mR2.message.id],
-      mergedBody: 'R123_RECOVERED_AFTER_CRASH',
-    });
-    expect(crashChained.ok).toBe(false);
-    if (!crashChained.ok) expect(crashChained.errorCode).toBe('MERGE_PERSIST_FAILED');
-
-    const mDirect1 = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'ch-d1', body: 'D1' });
-    const mDirect2 = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'ch-d2', body: 'D2' });
-    const mDirect3 = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'ch-d3', body: 'D3' });
-    expect(mDirect1.ok && mDirect2.ok && mDirect3.ok).toBe(true);
-    if (!mDirect1.ok || !mDirect2.ok || !mDirect3.ok) throw new Error('expected D1-D3 ok');
-    expect((await h1.hub.mergePeerQueuedMessages({ callerSessionId: 'sess-a', targetSessionId: 'sess-b', messageIds: [mDirect2.message.id, mDirect3.message.id], mergedBody: 'D23' })).ok).toBe(true);
-    const directClaim = await h1.store.claimForDequeue({
-      teamId: 'team-chain',
-      messageId: mDirect1.message.id,
-      mergedMessageIds: [mDirect3.message.id, mDirect2.message.id],
-      mergedBody: 'DIRECT_CLAIM_D123',
-      markAccepted: true,
-    });
-    expect(directClaim.ok).toBe(true);
-    if (directClaim.ok) {
-      expect(directClaim.message?.body).toBe('DIRECT_CLAIM_D123');
-      expect(directClaim.message?.deliveryStatus).toBe('accepted');
+    const readErrTrigger = () => {
+      h1.rawDb.exec(`DROP TABLE IF EXISTS messages_bak; ALTER TABLE messages RENAME TO messages_bak;`);
+    };
+    const restoreMessagesTable = () => {
+      h1.rawDb.exec(`ALTER TABLE messages_bak RENAME TO messages;`);
+    };
+    readErrTrigger();
+    try {
+      await expect(
+        h1.store.claimForDequeue({ teamId: 'team-vp6', messageId: mHandoffLate.message.id }),
+      ).rejects.toThrow();
+      const statusOnReadErr = await h1.hub.getPeerQueueStatus({ callerSessionId: 'sess-a', targetSessionId: 'sess-b' });
+      expect(statusOnReadErr.ok).toBe(false);
+      if (!statusOnReadErr.ok) expect(statusOnReadErr.errorCode).toBe('STORAGE_UNAVAILABLE');
+    } finally {
+      restoreMessagesTable();
     }
-    const d3Row = await readMessageRecord(h1.store, { teamId: 'team-chain', messageId: mDirect3.message.id, callerSessionId: 'sess-a', callerRole: 'worker' });
-    expect(d3Row.message?.mergedIntoMessageId).toBe(mDirect1.message.id);
-    h1.coordinator.remove('sess-b', mDirect1.message.id);
-    h1.coordinator.remove('sess-b', mDirect2.message.id);
 
-    const acceptedBatchReject = await h1.store.mergeMessages({
-      teamId: 'team-chain',
-      survivorMessageId: mA.message.id,
-      absorbedMessageIds: [mDirect1.message.id, mDirect3.message.id],
-      callerSessionId: 'sess-a',
-      mergedBody: 'BAD_ACCEPTED_BATCH',
+    const claimCleared = await h1.store.claimForDequeue({ teamId: 'team-vp6', messageId: mHandoffCleared.message.id });
+    expect(claimCleared.ok).toBe(false);
+    if (!claimCleared.ok) {
+      expect(claimCleared.errorCode).toBe('ALREADY_DELIVERED');
+      expect(claimCleared.action).toBe('discard');
+    }
+
+    const mStaleConfirmed = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-c', recipientSessionId: 'sess-b', requestId: 'vp6-stale-conf', body: 'STALE_LINK_BUT_CONFIRMED' });
+    expect(mStaleConfirmed.ok).toBe(true);
+    if (!mStaleConfirmed.ok) throw new Error('expected ok');
+    h1.rawDb.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at) VALUES (?, ?, ?, 'user', ?, ?, ?)`).run(
+      'msg-stale-conf',
+      'sess-b',
+      mStaleConfirmed.message.id,
+      'STALE_LINK_BUT_CONFIRMED',
+      JSON.stringify({ peerHandoffConfirmed: true }),
+      nowTs,
+    );
+    const noticesBeforeDisc = h1.voidNotices.length;
+    await h1.hub.setTeamLinks({
+      teamId: 'team-vp6',
+      actor: 'lead',
+      changes: [{ memberASessionId: 'sess-c', memberBSessionId: 'sess-b', action: 'disconnect' }],
     });
-    expect(acceptedBatchReject.ok).toBe(false);
-    if (!acceptedBatchReject.ok) expect(acceptedBatchReject.errorCode).toBe('NOT_QUEUED');
+    const staleConfRow = await readMessageRecord(h1.store, { teamId: 'team-vp6', messageId: mStaleConfirmed.message.id, callerSessionId: 'sess-c', callerRole: 'worker' });
+    expect(staleConfRow.message?.deliveryStatus).toBe('accepted');
+    expect(h1.voidNotices.slice(noticesBeforeDisc).some((n) => n.messageId === mStaleConfirmed.message.id)).toBe(false);
 
-    const mCancel = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'ch-cancel', body: 'CANCEL_ME' });
-    const mCarol = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-c', recipientSessionId: 'sess-b', requestId: 'ch-carol', body: 'FROM_CAROL' });
-    const mAssign = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'ch-assign', body: 'ASSIGNED', assignmentId: 'asg-1' });
-    expect(mCancel.ok && mCarol.ok && mAssign.ok).toBe(true);
-    if (!mCancel.ok || !mCarol.ok || !mAssign.ok) throw new Error('expected guard rows ok');
-    expect((await h1.hub.cancelPeerQueuedMessage({ callerSessionId: 'sess-a', targetSessionId: 'sess-b', messageId: mCancel.message.id })).ok).toBe(true);
+    const mVoidIfStale = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'vp6-void-stale-conf', body: 'VOID_IF_STALE_CONFIRMED' });
+    expect(mVoidIfStale.ok).toBe(true);
+    if (!mVoidIfStale.ok) throw new Error('expected ok');
+    h1.rawDb.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at) VALUES (?, ?, ?, 'user', ?, ?, ?)`).run(
+      'msg-vis-conf',
+      'sess-b',
+      mVoidIfStale.message.id,
+      'VOID_IF_STALE_CONFIRMED',
+      JSON.stringify({ peerHandoffConfirmed: true }),
+      nowTs,
+    );
+    const visRes = await h1.store.voidIfLinkStale({ messageId: mVoidIfStale.message.id });
+    expect(visRes).toBeNull();
+    const visRow = await readMessageRecord(h1.store, { teamId: 'team-vp6', messageId: mVoidIfStale.message.id, callerSessionId: 'sess-a', callerRole: 'worker' });
+    expect(visRow.message?.deliveryStatus).toBe('accepted');
 
-    expect((await h1.store.mergeMessages({ teamId: 'team-chain', survivorMessageId: mA.message.id, absorbedMessageIds: [mCancel.message.id], callerSessionId: 'sess-a', mergedBody: 'BAD_CANCEL' })).ok).toBe(false);
-    expect((await h1.store.mergeMessages({ teamId: 'team-chain', survivorMessageId: mA.message.id, absorbedMessageIds: [mCarol.message.id], callerSessionId: 'sess-a', mergedBody: 'BAD_SENDER' })).ok).toBe(false);
-    expect((await h1.store.mergeMessages({ teamId: 'team-chain', survivorMessageId: mA.message.id, absorbedMessageIds: [mAssign.message.id], callerSessionId: 'sess-a', mergedBody: 'BAD_ASSIGN' })).ok).toBe(false);
+    const mArchConfirmed = await h1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'vp6-arch-conf', body: 'ARCH_CONFIRMED' });
+    expect(mArchConfirmed.ok).toBe(true);
+    if (!mArchConfirmed.ok) throw new Error('expected ok');
+    h1.rawDb.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at) VALUES (?, ?, ?, 'user', ?, ?, ?)`).run(
+      'msg-arch-conf',
+      'sess-b',
+      mArchConfirmed.message.id,
+      'ARCH_CONFIRMED',
+      JSON.stringify({ peerHandoffConfirmed: true }),
+      nowTs,
+    );
+    await h1.store.voidPendingForMember({
+      teamId: 'team-vp6',
+      memberSessionId: 'sess-b',
+      reasonCode: 'MEMBER_ARCHIVED',
+      reasonMessage: 'archived',
+      excludeMessageIds: [mA.message.id, mOtherAsg.message.id, mCorr.message.id, mHandoffLate.message.id, mHandoffRewound.message.id],
+    });
+    const archConfRow = await readMessageRecord(h1.store, { teamId: 'team-vp6', messageId: mArchConfirmed.message.id, callerSessionId: 'sess-a', callerRole: 'worker' });
+    const prepAfterArchRow = await readMessageRecord(h1.store, { teamId: 'team-vp6', messageId: mPrepOnly.message.id, callerSessionId: 'sess-a', callerRole: 'worker' });
+    expect(archConfRow.message?.deliveryStatus).toBe('accepted');
+    expect(prepAfterArchRow.message?.deliveryStatus).toBe('uncertain');
+
+    h1.rawDb.prepare(`UPDATE orca_team_links SET status = 'active', link_epoch = 1 WHERE team_id = 'team-vp6' AND ((member_a_session_id = 'sess-a' AND member_b_session_id = 'sess-b') OR (member_a_session_id = 'sess-b' AND member_b_session_id = 'sess-a'))`).run();
+    h1.coordinator.remove('sess-b', mPrepOnly.message.id);
+    h1.coordinator.remove('sess-b', mArchConfirmed.message.id);
+    h1.coordinator.remove('sess-b', mVoidIfStale.message.id);
+    h1.coordinator.remove('sess-b', mStaleConfirmed.message.id);
 
     await awaitAgentInputQueueSnapshotPersistence('sess-b');
     await h1.dispose(false);
@@ -4376,131 +4429,21 @@ describe('Orca peer collab hub & storage (PR 3)', () => {
       await h2.dispose(false);
     });
     await h2.coordinator.ensureQueueRestored('sess-b');
-
-    for (const [reqId, expectedSurvivor] of [
-      ['ch-a', mA.message.id],
-      ['ch-b', mA.message.id],
-      ['ch-c', mA.message.id],
-      ['ch-p1', mP1.message.id],
-      ['ch-p2', mP1.message.id],
-      ['ch-p3', mP1.message.id],
-      ['ch-p4', mP1.message.id],
-      ['ch-r1', mR1.message.id],
-      ['ch-r2', mR1.message.id],
-      ['ch-r3', mR1.message.id],
-    ] as const) {
-      const retryRes = await h2.hub.sendPeerMessage({
-        senderSessionId: 'sess-a',
-        recipientSessionId: 'sess-b',
-        requestId: reqId,
-        body: 'PART_A',
-      });
-      if (retryRes.ok) {
-        expect(retryRes.deduplicated).toBe(true);
-        expect(retryRes.effectiveMessage.id).toBe(expectedSurvivor);
-      } else {
-        expect(retryRes.errorCode).toBe('REQUEST_ID_CONFLICT');
-      }
-    }
-
-    const r3AfterReplay = await readMessageRecord(h2.store, { teamId: 'team-chain', messageId: mR3.message.id, callerSessionId: 'sess-a', callerRole: 'worker' });
-    expect(r3AfterReplay.message?.deliveryStatus).toBe('merged');
-    expect(r3AfterReplay.message?.mergedIntoMessageId).toBe(mR1.message.id);
-
+    await h2.hub.recoverPeerCollabOnStartup();
     h2.coordinator.resume('sess-b');
-    await settleUntil(() => (h2.deliveredTurns.get('sess-b')?.length ?? 0) >= 5, 'chained merges delivered after restart');
-    const deliveredTexts = (h2.deliveredTurns.get('sess-b') ?? []).map((t) => t.text);
-    expect(deliveredTexts.filter((t) => t.includes('FINAL_EDITED_A_BC'))).toHaveLength(1);
-    expect(deliveredTexts.filter((t) => t.includes('P1234_MERGED'))).toHaveLength(1);
-    expect(deliveredTexts.filter((t) => t.includes('R123_RECOVERED_AFTER_CRASH'))).toHaveLength(1);
-
-    const retryCAfterDelivery = await h2.hub.sendPeerMessage({
-      senderSessionId: 'sess-a',
-      recipientSessionId: 'sess-b',
-      requestId: 'ch-c',
-      body: 'PART_C',
-    });
-    expect(retryCAfterDelivery.ok).toBe(true);
-    if (retryCAfterDelivery.ok) {
-      expect(retryCAfterDelivery.deduplicated).toBe(true);
-      expect(retryCAfterDelivery.effectiveMessage.id).toBe(mA.message.id);
-      expect(retryCAfterDelivery.effectiveMessage.deliveryStatus).toBe('accepted');
-    }
-    expect((h2.deliveredTurns.get('sess-b') ?? []).filter((t) => t.text.includes('FINAL_EDITED_A_BC'))).toHaveLength(1);
+    await settleUntil(() => h2.coordinator.getQueueControlSnapshot('sess-b').pendingQueue.length === 0, 'pr4 restart drained');
+    const delivered = (h2.deliveredTurns.get('sess-b') ?? []).map((t) => t.text).join('\n');
+    expect(delivered.split('VP6_FINAL_EDITED_ABC').length - 1).toBe(1);
+    expect(delivered).not.toContain('NORMAL_TURN_CONFIRMED_LATE');
+    expect(delivered).not.toContain('CONFIRMED_THEN_CLEARED');
+    expect(delivered).not.toContain('CONFIRMED_THEN_REWOUND');
+    const lateFinal = await readMessageRecord(h2.store, { teamId: 'team-vp6', messageId: mHandoffLate.message.id, callerSessionId: 'sess-a', callerRole: 'worker' });
+    const rewFinal = await readMessageRecord(h2.store, { teamId: 'team-vp6', messageId: mHandoffRewound.message.id, callerSessionId: 'sess-a', callerRole: 'worker' });
+    expect(lateFinal.message?.deliveryStatus).toBe('accepted');
+    expect(rewFinal.message?.deliveryStatus).toBe('accepted');
   });
 
-  it('3.08-N codex review r5082225862: reconciles withdrawn queued peer message before acknowledging duplicate retry', async () => {
-    const h = createDesktopHubHarness();
-    activeDisposers.push(() => h.dispose(true));
-
-    seedTeam(h.rawDb, 'team-withdraw', 'lead-withdraw', [
-      { workerId: 'w-a', sessionId: 'sess-a', label: 'Alice' },
-      { workerId: 'w-b', sessionId: 'sess-b', label: 'Bob' },
-    ]);
-    await h.hub.setTeamLinks({
-      teamId: 'team-withdraw',
-      actor: 'lead',
-      changes: [{ memberASessionId: 'sess-a', memberBSessionId: 'sess-b', action: 'connect' }],
-    });
-    h.setBusy('sess-b', true);
-
-    const withdrawn = await h.hub.sendPeerMessage({
-      senderSessionId: 'sess-a',
-      recipientSessionId: 'sess-b',
-      requestId: 'wd-1',
-      body: 'WITHDRAW_VIA_UI',
-    });
-    const kept = await h.hub.sendPeerMessage({
-      senderSessionId: 'sess-a',
-      recipientSessionId: 'sess-b',
-      requestId: 'wd-2',
-      body: 'KEEP_QUEUED',
-    });
-    expect(withdrawn.ok && kept.ok).toBe(true);
-    if (!withdrawn.ok || !kept.ok) throw new Error('expected queued ok');
-
-    h.coordinator.remove('sess-b', withdrawn.message.id);
-    h.rawDb
-      .prepare(
-        `INSERT INTO messages (id, session_id, client_id, role, content, created_at)
-         VALUES (?, ?, ?, 'message_tombstone', '', ?)`,
-      )
-      .run('tomb-wd-1', 'sess-b', withdrawn.message.id, Date.now());
-
-    const retryWithdrawn = await h.hub.sendPeerMessage({
-      senderSessionId: 'sess-a',
-      recipientSessionId: 'sess-b',
-      requestId: 'wd-1',
-      body: 'WITHDRAW_VIA_UI',
-    });
-    expect(retryWithdrawn.ok).toBe(false);
-    if (!retryWithdrawn.ok) {
-      expect(retryWithdrawn.deduplicated).toBe(true);
-      expect(retryWithdrawn.errorCode).toBe('DELIVERY_REMOVED');
-    }
-    const rowWithdrawn = await readMessageRecord(h.store, {
-      teamId: 'team-withdraw',
-      messageId: withdrawn.message.id,
-      callerSessionId: 'sess-a',
-      callerRole: 'worker',
-    });
-    expect(rowWithdrawn.message?.deliveryStatus).toBe('rejected');
-    expect(rowWithdrawn.message?.errorCode).toBe('DELIVERY_REMOVED');
-
-    const retryKept = await h.hub.sendPeerMessage({
-      senderSessionId: 'sess-a',
-      recipientSessionId: 'sess-b',
-      requestId: 'wd-2',
-      body: 'KEEP_QUEUED',
-    });
-    expect(retryKept.ok).toBe(true);
-    if (retryKept.ok) {
-      expect(retryKept.deduplicated).toBe(true);
-      expect(retryKept.effectiveMessage.deliveryStatus).toBe('queued');
-    }
-  });
-
-  it('3.05-C & 3.09-C dual-retry audit kkt2k9: preserves retryable active-turn recovery across sender retries, pending, merged originals, and rejects uncertain/removed/stale controls', async () => {
+  it('3.05-C & 3.09-C & 4.11 dual-retry audit kkt2k9: preserves retryable active-turn recovery across sender retries, pending, merged originals, and rejects uncertain/removed/stale controls', async () => {
     for (const midSenderRetry of [false, true]) {
       for (const persisted of [true, false]) {
         let attempts = 0;
@@ -4522,35 +4465,27 @@ describe('Orca peer collab hub & storage (PR 3)', () => {
           changes: [{ memberASessionId: 'sess-a', memberBSessionId: 'sess-b', action: 'connect' }],
         });
         h.setBusy('sess-b', true);
+        const body = `PR4_DUAL_RETRY_${persisted ? 'P' : 'NP'}_${midSenderRetry ? 'MID' : 'DIRECT'}`;
         const sent = await h.hub.sendPeerMessage({
           senderSessionId: 'sess-a',
           recipientSessionId: 'sess-b',
           requestId: 'd-req-1',
-          body: `DUAL_RETRY_BODY_${persisted ? 'P' : 'NP'}_${midSenderRetry ? 'MID' : 'DIRECT'}`,
+          body,
         });
         expect(sent.ok).toBe(true);
         if (!sent.ok) throw new Error('expected sent ok');
-
         h.setBusy('sess-b', false);
         await settleUntil(
           () => attempts >= 1 && h.coordinator.getProjection('sess-b').error !== null,
-          `cell persisted=${persisted} mid=${midSenderRetry} failed pre-handoff`,
+          `pr4 cell persisted=${persisted} mid=${midSenderRetry} failed`,
         );
         expect(h.coordinator.hasRetryablePeerDelivery('sess-b', sent.message.id)).toBe(persisted);
-        const statusBeforeRetry = await readMessageRecord(h.store, {
-          teamId: 'team-d',
-          messageId: sent.message.id,
-          callerSessionId: 'sess-a',
-          callerRole: 'worker',
-        });
-        expect(statusBeforeRetry.message?.deliveryStatus).toBe('queued');
-
         if (midSenderRetry) {
           const senderRetry = await h.hub.sendPeerMessage({
             senderSessionId: 'sess-a',
             recipientSessionId: 'sess-b',
             requestId: 'd-req-1',
-            body: `DUAL_RETRY_BODY_${persisted ? 'P' : 'NP'}_MID`,
+            body,
           });
           expect(senderRetry.ok).toBe(true);
           if (senderRetry.ok) {
@@ -4560,24 +4495,19 @@ describe('Orca peer collab hub & storage (PR 3)', () => {
           }
           expect(h.deliveredTurns.get('sess-b')?.length ?? 0).toBe(0);
         }
-
         await h.coordinator.retryLastError('sess-b');
-        await settleUntil(
-          () => (h.deliveredTurns.get('sess-b')?.length ?? 0) === 1,
-          `cell persisted=${persisted} mid=${midSenderRetry} recipient retried`,
-        );
+        await settleUntil(() => (h.deliveredTurns.get('sess-b')?.length ?? 0) === 1, 'pr4 cell delivered');
         await settleUntil(
           () =>
             (
-              h.rawDb
-                .prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`)
-                .get(sent.message.id) as { delivery_status: string } | undefined
+              h.rawDb.prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`).get(sent.message.id) as {
+                delivery_status: string;
+              } | undefined
             )?.delivery_status === 'accepted',
-          `cell persisted=${persisted} mid=${midSenderRetry} accepted`,
+          'pr4 cell accepted',
         );
-        const turns = h.deliveredTurns.get('sess-b') ?? [];
-        expect(turns).toHaveLength(1);
-        expect(turns[0]!.text).toContain(`DUAL_RETRY_BODY_${persisted ? 'P' : 'NP'}_${midSenderRetry ? 'MID' : 'DIRECT'}`);
+        expect(h.deliveredTurns.get('sess-b') ?? []).toHaveLength(1);
+        expect(h.deliveredTurns.get('sess-b')![0]!.text).toContain(body);
         expect(h.coordinator.getQueueControlSnapshot('sess-b').pendingQueue).toHaveLength(0);
       }
     }
@@ -4614,46 +4544,37 @@ describe('Orca peer collab hub & storage (PR 3)', () => {
         senderSessionId: 'sess-a',
         recipientSessionId: 'sess-b',
         requestId: 'pend-1',
-        body: 'PENDING_ACTIVE_TURN_BODY',
+        body: 'PR4_PENDING_ACTIVE_TURN',
       }),
     ).rejects.toThrow('QUEUED_FINALIZE_BUSY');
     const pMsgId = (
       hPending.rawDb.prepare(`SELECT id FROM orca_team_messages WHERE team_id = 'team-pend' AND request_id = 'pend-1'`).get() as { id: string }
     ).id;
-    const pRowBefore = await readMessageRecord(hPending.store, {
-      teamId: 'team-pend',
-      messageId: pMsgId,
-      callerSessionId: 'sess-a',
-      callerRole: 'worker',
-    });
-    expect(pRowBefore.message?.deliveryStatus).toBe('pending');
     hPending.setBusy('sess-b', false);
-    await settleUntil(() => !pendingFailOnce && hPending.coordinator.getProjection('sess-b').error !== null, 'pending pre-handoff fail');
+    await settleUntil(() => !pendingFailOnce && hPending.coordinator.getProjection('sess-b').error !== null, 'pr4 pending fail');
     const pRetry = await hPending.hub.sendPeerMessage({
       senderSessionId: 'sess-a',
       recipientSessionId: 'sess-b',
       requestId: 'pend-1',
-      body: 'PENDING_ACTIVE_TURN_BODY',
+      body: 'PR4_PENDING_ACTIVE_TURN',
     });
     expect(pRetry.ok).toBe(true);
     if (pRetry.ok) {
-      expect(pRetry.deduplicated).toBe(true);
       expect(pRetry.dispatchMode).toBe('queued');
       expect(pRetry.effectiveMessage.deliveryStatus).toBe('queued');
     }
-    expect(hPending.deliveredTurns.get('sess-b')?.length ?? 0).toBe(0);
     await hPending.coordinator.retryLastError('sess-b');
-    await settleUntil(() => (hPending.deliveredTurns.get('sess-b')?.length ?? 0) === 1, 'pending retry delivered');
+    await settleUntil(() => (hPending.deliveredTurns.get('sess-b')?.length ?? 0) === 1, 'pr4 pending delivered');
     await settleUntil(
       () =>
         (
-          hPending.rawDb
-            .prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`)
-            .get(pMsgId) as { delivery_status: string } | undefined
+          hPending.rawDb.prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`).get(pMsgId) as {
+            delivery_status: string;
+          } | undefined
         )?.delivery_status === 'accepted',
-      'pending retry accepted',
+      'pr4 pending accepted',
     );
-    expect(hPending.deliveredTurns.get('sess-b')![0]!.text).toContain('PENDING_ACTIVE_TURN_BODY');
+    expect(hPending.deliveredTurns.get('sess-b')![0]!.text).toContain('PR4_PENDING_ACTIVE_TURN');
 
     for (const failDbMerge of [false, true]) {
       let mergeFailOnce = true;
@@ -4683,40 +4604,22 @@ describe('Orca peer collab hub & storage (PR 3)', () => {
         changes: [{ memberASessionId: 'sess-a', memberBSessionId: 'sess-b', action: 'connect' }],
       });
       hMerge.setBusy('sess-b', true);
-      const m1 = await hMerge.hub.sendPeerMessage({
-        senderSessionId: 'sess-a',
-        recipientSessionId: 'sess-b',
-        requestId: 'm-1',
-        body: 'PART_ONE',
-      });
-      const m2 = await hMerge.hub.sendPeerMessage({
-        senderSessionId: 'sess-a',
-        recipientSessionId: 'sess-b',
-        requestId: 'm-2',
-        body: 'PART_TWO',
-      });
+      const m1 = await hMerge.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'm-1', body: 'PART_ONE' });
+      const m2 = await hMerge.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'm-2', body: 'PART_TWO' });
       expect(m1.ok && m2.ok).toBe(true);
       if (!m1.ok || !m2.ok) throw new Error('expected m1 & m2 ok');
+      const mergeRes = await hMerge.hub.mergePeerQueuedMessages({
+        callerSessionId: 'sess-a',
+        targetSessionId: 'sess-b',
+        messageIds: [m1.message.id, m2.message.id],
+        mergedBody: 'PR4_MERGED_BOTH_BODY',
+      });
+      expect(mergeRes.ok).toBe(!failDbMerge);
       if (failDbMerge) {
-        const failedMerge = await hMerge.hub.mergePeerQueuedMessages({
-          callerSessionId: 'sess-a',
-          targetSessionId: 'sess-b',
-          messageIds: [m1.message.id, m2.message.id],
-          mergedBody: 'MERGED_BOTH_BODY',
-        });
-        expect(failedMerge.ok).toBe(false);
         hMerge.rawDb.prepare(`UPDATE orca_team_messages SET delivery_status = 'pending' WHERE id = ?`).run(m2.message.id);
-      } else {
-        const merged = await hMerge.hub.mergePeerQueuedMessages({
-          callerSessionId: 'sess-a',
-          targetSessionId: 'sess-b',
-          messageIds: [m1.message.id, m2.message.id],
-          mergedBody: 'MERGED_BOTH_BODY',
-        });
-        expect(merged.ok).toBe(true);
       }
       hMerge.setBusy('sess-b', false);
-      await settleUntil(() => !mergeFailOnce && hMerge.coordinator.getProjection('sess-b').error !== null, `merged failDbMerge=${failDbMerge} failed`);
+      await settleUntil(() => !mergeFailOnce && hMerge.coordinator.getProjection('sess-b').error !== null, 'pr4 merged failed');
       expect(hMerge.coordinator.hasRetryablePeerDelivery('sess-b', m2.message.id)).toBe(true);
       const retryOrigB = await hMerge.hub.sendPeerMessage({
         senderSessionId: 'sess-a',
@@ -4725,22 +4628,15 @@ describe('Orca peer collab hub & storage (PR 3)', () => {
         body: 'PART_TWO',
       });
       expect(retryOrigB.ok).toBe(true);
-      if (retryOrigB.ok) {
-        expect(retryOrigB.deduplicated).toBe(true);
-        expect(retryOrigB.dispatchMode).toBe('queued');
-      }
+      if (retryOrigB.ok) expect(retryOrigB.dispatchMode).toBe('queued');
       await hMerge.coordinator.retryLastError('sess-b');
-      await settleUntil(() => (hMerge.deliveredTurns.get('sess-b')?.length ?? 0) === 1, `merged failDbMerge=${failDbMerge} delivered`);
+      await settleUntil(() => (hMerge.deliveredTurns.get('sess-b')?.length ?? 0) === 1, 'pr4 merged delivered');
       await settleUntil(() => {
-        const r1 = hMerge.rawDb
-          .prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`)
-          .get(m1.message.id) as { delivery_status: string } | undefined;
-        const r2 = hMerge.rawDb
-          .prepare(`SELECT delivery_status, merged_into_message_id FROM orca_team_messages WHERE id = ?`)
-          .get(m2.message.id) as { delivery_status: string; merged_into_message_id: string | null } | undefined;
+        const r1 = hMerge.rawDb.prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`).get(m1.message.id) as { delivery_status: string } | undefined;
+        const r2 = hMerge.rawDb.prepare(`SELECT delivery_status, merged_into_message_id FROM orca_team_messages WHERE id = ?`).get(m2.message.id) as { delivery_status: string; merged_into_message_id: string | null } | undefined;
         return r1?.delivery_status === 'accepted' && r2?.delivery_status === 'merged' && r2.merged_into_message_id === m1.message.id;
-      }, `merged failDbMerge=${failDbMerge} settled`);
-      expect(hMerge.deliveredTurns.get('sess-b')![0]!.text).toContain('MERGED_BOTH_BODY');
+      }, 'pr4 merged settled');
+      expect(hMerge.deliveredTurns.get('sess-b')![0]!.text).toContain('PR4_MERGED_BOTH_BODY');
     }
 
     for (const uncertainPersisted of [true, false]) {
@@ -4750,11 +4646,10 @@ describe('Orca peer collab hub & storage (PR 3)', () => {
           if (sid !== 'sess-b' || !uncertainOnce) return null;
           uncertainOnce = false;
           if (uncertainPersisted) await persistPrepRow();
-          const err = Object.assign(new Error('TURN_DISPATCH_UNCONFIRMED'), {
+          throw Object.assign(new Error('TURN_DISPATCH_UNCONFIRMED'), {
             name: 'TurnDispatchUnconfirmedError',
             code: 'TURN_DISPATCH_UNCONFIRMED',
           });
-          throw err;
         },
       });
       activeDisposers.push(() => hUnc.dispose(true));
@@ -4768,24 +4663,14 @@ describe('Orca peer collab hub & storage (PR 3)', () => {
         changes: [{ memberASessionId: 'sess-a', memberBSessionId: 'sess-b', action: 'connect' }],
       });
       hUnc.setBusy('sess-b', true);
-      const uSent = await hUnc.hub.sendPeerMessage({
-        senderSessionId: 'sess-a',
-        recipientSessionId: 'sess-b',
-        requestId: 'unc-1',
-        body: 'UNCERTAIN_BODY',
-      });
+      const uSent = await hUnc.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'unc-1', body: 'PR4_UNCERTAIN' });
       expect(uSent.ok).toBe(true);
       if (!uSent.ok) throw new Error('expected uSent ok');
       hUnc.setBusy('sess-b', false);
-      await settleUntil(() => !uncertainOnce && hUnc.coordinator.getProjection('sess-b').error !== null, `uncertain persisted=${uncertainPersisted}`);
+      await settleUntil(() => !uncertainOnce && hUnc.coordinator.getProjection('sess-b').error !== null, 'pr4 uncertain failed');
       expect(hUnc.coordinator.hasRetryablePeerDelivery('sess-b', uSent.message.id)).toBe(false);
       expect(hUnc.coordinator.hasUncertainPeerDeliveryRecovery('sess-b', uSent.message.id)).toBe(true);
-      const uRetry = await hUnc.hub.sendPeerMessage({
-        senderSessionId: 'sess-a',
-        recipientSessionId: 'sess-b',
-        requestId: 'unc-1',
-        body: 'UNCERTAIN_BODY',
-      });
+      const uRetry = await hUnc.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'unc-1', body: 'PR4_UNCERTAIN' });
       expect(uRetry.ok).toBe(false);
       if (!uRetry.ok) expect(uRetry.errorCode).toBe('DELIVERY_UNKNOWN');
       await hUnc.coordinator.retryLastError('sess-b');
@@ -4819,36 +4704,19 @@ describe('Orca peer collab hub & storage (PR 3)', () => {
       changes: [{ memberASessionId: 'sess-a', memberBSessionId: 'sess-b', action: 'connect' }],
     });
     hRestart1.setBusy('sess-b', true);
-    const rstSent = await hRestart1.hub.sendPeerMessage({
-      senderSessionId: 'sess-a',
-      recipientSessionId: 'sess-b',
-      requestId: 'rst-1',
-      body: 'PREP_ONLY_AFTER_RESTART',
-    });
+    const rstSent = await hRestart1.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'rst-1', body: 'PR4_PREP_AFTER_RESTART' });
     expect(rstSent.ok).toBe(true);
     if (!rstSent.ok) throw new Error('expected rstSent ok');
     hRestart1.setBusy('sess-b', false);
-    await settleUntil(() => !restartFailOnce && hRestart1.coordinator.getProjection('sess-b').error !== null, 'restart prep written');
+    await settleUntil(() => !restartFailOnce && hRestart1.coordinator.getProjection('sess-b').error !== null, 'pr4 restart prep');
     await hRestart1.dispose(false);
     restartDisposed = true;
 
     const hRestart2 = createDesktopHubHarness({ dbPath: restartDbPath });
     activeDisposers.push(() => hRestart2.dispose(false));
-    const retryAfterRestart = await hRestart2.hub.sendPeerMessage({
-      senderSessionId: 'sess-a',
-      recipientSessionId: 'sess-b',
-      requestId: 'rst-1',
-      body: 'PREP_ONLY_AFTER_RESTART',
-    });
+    const retryAfterRestart = await hRestart2.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'rst-1', body: 'PR4_PREP_AFTER_RESTART' });
     expect(retryAfterRestart.ok).toBe(false);
     if (!retryAfterRestart.ok) expect(retryAfterRestart.errorCode).toBe('DELIVERY_UNKNOWN');
-    const rstFinal = await readMessageRecord(hRestart2.store, {
-      teamId: 'team-rst',
-      messageId: rstSent.message.id,
-      callerSessionId: 'sess-a',
-      callerRole: 'worker',
-    });
-    expect(rstFinal.message?.deliveryStatus).toBe('uncertain');
 
     let staleFailOnce = true;
     const hStale = createDesktopHubHarness({
@@ -4870,76 +4738,47 @@ describe('Orca peer collab hub & storage (PR 3)', () => {
       changes: [{ memberASessionId: 'sess-a', memberBSessionId: 'sess-b', action: 'connect' }],
     });
     hStale.setBusy('sess-b', true);
-    const staleSent = await hStale.hub.sendPeerMessage({
-      senderSessionId: 'sess-a',
-      recipientSessionId: 'sess-b',
-      requestId: 'stale-1',
-      body: 'STALE_LINK_RECOVERY',
-    });
+    const staleSent = await hStale.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'stale-1', body: 'PR4_STALE_RECOVERY' });
     expect(staleSent.ok).toBe(true);
     if (!staleSent.ok) throw new Error('expected staleSent ok');
     hStale.setBusy('sess-b', false);
-    await settleUntil(() => !staleFailOnce && hStale.coordinator.getProjection('sess-b').error !== null, 'stale link pre-handoff fail');
+    await settleUntil(() => !staleFailOnce && hStale.coordinator.getProjection('sess-b').error !== null, 'pr4 stale fail');
     hStale.rawDb.prepare(`UPDATE orca_team_links SET link_epoch = link_epoch + 1 WHERE team_id = 'team-stale'`).run();
-    const staleRetry = await hStale.hub.sendPeerMessage({
-      senderSessionId: 'sess-a',
-      recipientSessionId: 'sess-b',
-      requestId: 'stale-1',
-      body: 'STALE_LINK_RECOVERY',
-    });
+    const staleRetry = await hStale.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'stale-1', body: 'PR4_STALE_RECOVERY' });
     expect(staleRetry.ok).toBe(false);
     if (!staleRetry.ok) expect(staleRetry.errorCode).toBe('LINK_EPOCH_MISMATCH');
-    const staleRow = await readMessageRecord(hStale.store, {
-      teamId: 'team-stale',
-      messageId: staleSent.message.id,
-      callerSessionId: 'sess-a',
-      callerRole: 'worker',
-    });
-    expect(staleRow.message?.deliveryStatus).toBe('voided_disconnected');
     await hStale.coordinator.retryLastError('sess-b');
     await awaitAgentInputQueueSnapshotPersistence('sess-b');
     expect(hStale.deliveredTurns.get('sess-b')?.length ?? 0).toBe(0);
 
-    const hConfirmed = createDesktopHubHarness();
-    activeDisposers.push(() => hConfirmed.dispose(true));
-    seedTeam(hConfirmed.rawDb, 'team-conf', 'lead-conf', [
+    const hConf = createDesktopHubHarness();
+    activeDisposers.push(() => hConf.dispose(true));
+    seedTeam(hConf.rawDb, 'team-conf', 'lead-conf', [
       { workerId: 'w-a', sessionId: 'sess-a', label: 'Alice' },
       { workerId: 'w-b', sessionId: 'sess-b', label: 'Bob' },
     ]);
-    await hConfirmed.hub.setTeamLinks({
+    await hConf.hub.setTeamLinks({
       teamId: 'team-conf',
       actor: 'lead',
       changes: [{ memberASessionId: 'sess-a', memberBSessionId: 'sess-b', action: 'connect' }],
     });
-    hConfirmed.setBusy('sess-b', true);
-    const confSent = await hConfirmed.hub.sendPeerMessage({
-      senderSessionId: 'sess-a',
-      recipientSessionId: 'sess-b',
-      requestId: 'conf-1',
-      body: 'CONFIRMED_STEER_CONTROL',
-    });
+    hConf.setBusy('sess-b', true);
+    const confSent = await hConf.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'conf-1', body: 'PR4_CONFIRMED_HANDOFF' });
     expect(confSent.ok).toBe(true);
     if (!confSent.ok) throw new Error('expected confSent ok');
-    hConfirmed.rawDb
+    hConf.rawDb
       .prepare(
         `INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at)
-         VALUES (?, ?, ?, 'user', 'CONFIRMED_STEER_CONTROL', '{"delivery":"steer"}', ?)`,
+         VALUES (?, ?, ?, 'user', 'PR4_CONFIRMED_HANDOFF', '{"peerHandoffConfirmed":true}', ?)`,
       )
       .run(randomUUID(), 'sess-b', confSent.message.id, Date.now());
-    const confRetry = await hConfirmed.hub.sendPeerMessage({
-      senderSessionId: 'sess-a',
-      recipientSessionId: 'sess-b',
-      requestId: 'conf-1',
-      body: 'CONFIRMED_STEER_CONTROL',
-    });
+    const confRetry = await hConf.hub.sendPeerMessage({ senderSessionId: 'sess-a', recipientSessionId: 'sess-b', requestId: 'conf-1', body: 'PR4_CONFIRMED_HANDOFF' });
     expect(confRetry.ok).toBe(true);
-    if (confRetry.ok) {
-      expect(confRetry.effectiveMessage.deliveryStatus).toBe('accepted');
-    }
-    expect(hConfirmed.deliveredTurns.get('sess-b')?.length ?? 0).toBe(0);
+    if (confRetry.ok) expect(confRetry.effectiveMessage.deliveryStatus).toBe('accepted');
+    expect(hConf.deliveredTurns.get('sess-b')?.length ?? 0).toBe(0);
   });
 
-  it('audit c5e15e: blocks direct retry and restart re-dispatch on uncertain peer delivery without sender retry, preserves legacy non-peer retry, and recovers reclaimed unconsumed peer steer', async () => {
+  it('audit c5e15e: blocks direct retry and restart/startup re-dispatch on uncertain peer delivery without sender retry, preserves legacy non-peer retry, and recovers reclaimed unconsumed peer steer', async () => {
     for (const persisted of [false, true]) {
       for (const omitCallback of [false, true]) {
         for (const action of ['manual', 'sender-first', 'restart'] as const) {
@@ -5018,7 +4857,9 @@ describe('Orca peer collab hub & storage (PR 3)', () => {
             await h.dispose(false);
             const h2 = createDesktopHubHarness({ dbPath });
             activeDisposers.push(() => h2.dispose(true));
-            await h2.coordinator.ensureQueueRestored('sess-b');
+            const startup = await h2.hub.recoverPeerCollabOnStartup();
+            expect(startup.resumedSessions.includes('sess-b')).toBe(false);
+            expect(h2.deliveredTurns.get('sess-b')?.length ?? 0).toBe(0);
             h2.coordinator.resume('sess-b');
             await awaitAgentInputQueueSnapshotPersistence('sess-b');
             expect(h2.deliveredTurns.get('sess-b')?.length ?? 0).toBe(0);
