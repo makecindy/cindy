@@ -219,7 +219,9 @@ export class TaskInputActions {
         const saved = {...body(row),...meta,text:content};
         const chatMessage = {...row.chatMessage,...meta,content};
         if (edit.changed) {
-          const media = messageMedia(edit.files);
+          const media = messageMedia(edit.files.map(file =>
+            file.category === 'image' && file.url ? { ...file, path: file.url } : file
+          ));
           Object.assign(saved,media);
           Object.assign(chatMessage,media);
         }

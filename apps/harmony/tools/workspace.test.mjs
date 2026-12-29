@@ -4925,7 +4925,7 @@ test('preserve queued attachments and the composer draft while respecting host l
   const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#queue-controls');
   const ws=new Workspace(()=>{});ws.session={id:'account'};ws.taskRow={id:'t',workingDir:'/project'};
   ws.show({account:'account',device:'h',task:'t',taskTools:true,linked:true,draft:'keep',agent:'codex'});
-  const file={id:'image',name:'x.png'},item={clientId:'q',text:'before',files:[file],
+  const file={id:'image',name:'x.png',category:'image',path:'/host/local/x.png',url:'cindy-media://blobs/x.png'},item={clientId:'q',text:'before',files:[file],
     persistedContent:JSON.stringify({text:'before',images:[file]}),chatMessage:{content:'before',images:[file]}};
   let queue=[item], locked=[], update, resolveRead;
   const projection=()=>({pendingQueue:queue,queueEditLocks:locked});
@@ -4954,8 +4954,13 @@ test('preserve queued attachments and the composer draft while respecting host l
   assert.deepEqual(queue[0].files,[file]);
   assert.deepEqual(locked,[]);
   await actions.editQueue('q');
-  actions.changeQueueFile(0);
   await actions.addQueueFiles('file');
+  await actions.saveQueue('q','after');
+  assert.equal(update.chatMessage.images[0].url,file.url);
+  assert.equal(JSON.parse(update.persistedContent).images[0].url,file.url);
+  assert.equal(update.files[0].path,file.path);
+  await actions.editQueue('q');
+  actions.changeQueueFile(0);
   await actions.saveQueue('q','');
   assert.deepEqual(update.files,[added]);
   assert.deepEqual(update.chatMessage.images,[]);
