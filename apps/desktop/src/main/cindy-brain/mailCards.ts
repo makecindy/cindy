@@ -26,27 +26,38 @@ const UUID_PATTERN = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 const STAGED_ROOT_PATTERN = new RegExp(`^v1-\\d+-${UUID_PATTERN}$`, 'i');
 const STAGED_FILE_PATTERN = new RegExp(`^${UUID_PATTERN}(?:\\.[a-z0-9]{1,12})?$`, 'i');
 
-function stagedAttachmentPath(value: unknown): string | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const file = (value as { path?: unknown }).path;
-  if (typeof file !== 'string' || !file || file.length > 4096 || file.includes('\0')) return null;
-  const normalized = file.replace(/\\/g, '/');
-  if (!normalized.startsWith('/') && !/^[A-Za-z]:\//.test(normalized)) return null;
-  const parts = normalized.split('/').filter(Boolean);
+function stagedAttachmentParts(file: string): string[] | null {
+  if (!file || file.length > 4096 || file.includes('\0')) return null;
+  if (path.sep === '/' ? file.includes('\\') : file.includes('/')) return null;
+  if (!path.isAbsolute(file)) return null;
+  const parts = file.split(path.sep).filter(Boolean);
   if (parts.some(part => part === '.' || part === '..')) return null;
   const bucketIndex = parts.findIndex(part => /^cindy-card-mail-attachments(?:-\d+)?$/.test(part));
   if (bucketIndex < 0 || parts.length !== bucketIndex + 4) return null;
   if (!STAGED_ROOT_PATTERN.test(parts[bucketIndex + 1] ?? '')) return null;
   if (!parts[bucketIndex + 2] || /[\x00-\x1f]/.test(parts[bucketIndex + 2]!)) return null;
   if (!STAGED_FILE_PATTERN.test(parts[bucketIndex + 3] ?? '')) return null;
-  return file;
+  return parts;
+}
+
+function stagedAttachmentPath(value: unknown): string | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const file = (value as { path?: unknown }).path;
+  if (typeof file !== 'string') return null;
+  return stagedAttachmentParts(file) ? file : null;
 }
 
 async function removeStagedAttachment(file: string): Promise<void> {
-  const root = path.dirname(path.dirname(path.dirname(file)));
+  const parts = stagedAttachmentParts(file);
+  if (!parts) return;
+  const bucketIndex = parts.findIndex(part => /^cindy-card-mail-attachments(?:-\d+)?$/.test(part));
+  const root = path.join(path.parse(file).root, ...parts.slice(0, bucketIndex + 1));
+  const expectedRelative = path.join(parts[bucketIndex + 1]!, parts[bucketIndex + 2]!, parts[bucketIndex + 3]!);
+  const originalStat = await fs.lstat(file).catch(() => null);
+  if (!originalStat?.isFile()) return;
   const [realRoot, realFile] = await Promise.all([fs.realpath(root), fs.realpath(file)]);
-  const realRootForFile = path.dirname(path.dirname(path.dirname(realFile)));
-  if (realRootForFile !== realRoot) return;
+  const relative = path.relative(realRoot, realFile);
+  if (relative !== expectedRelative) return;
   const stat = await fs.lstat(realFile);
   if (!stat.isFile()) return;
   await fs.rm(realFile, { force: true });

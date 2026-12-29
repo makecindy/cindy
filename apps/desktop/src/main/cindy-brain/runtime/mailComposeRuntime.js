@@ -494,6 +494,18 @@ var cindyMail = (function () {
             return false;
           }
           const pendingAttachments = Array.isArray(record.pendingAttachments) ? record.pendingAttachments : [];
+          if (pendingAttachments.length) {
+            let restoredHtml = typeof merged.fields.bodyHtml === 'string' ? merged.fields.bodyHtml : '';
+            for (const attachment of pendingAttachments) {
+              const contentId = attachment?.contentId;
+              if (typeof contentId !== 'string' || !contentId) continue;
+              const escapedCid = contentId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+              if (new RegExp('<img\\b[^>]*\\bsrc="cid:' + escapedCid + '"').test(restoredHtml)) continue;
+              const alt = String(attachment.filename || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+              restoredHtml += '<p><img src="cid:' + contentId + '" alt="' + alt + '" style="max-width:100%"></p>';
+            }
+            if (restoredHtml !== merged.fields.bodyHtml) merged.fields.bodyHtml = restoredHtml;
+          }
           mailEdits.set(key, { fields: merged.fields, revision: sameFields(merged.fields, remote) && !pendingAttachments.length ? 0 : 1,
             savedRevision: 0, savedAttachments: new Set(), callId, readBack, error: await conflictError(merged.conflicts),
             ...(pendingAttachments.length ? { additions: [...pendingAttachments] } : {}),

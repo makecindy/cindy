@@ -46,6 +46,7 @@ function fixture({
     flow;
   let hostMessageHandler;
   let loseNextMutateResponse = false;
+  let failNextCardPersist = false;
   let failNextRecordRead = false;
   let failReadAfterLostResponse = false;
   const cards = [],
@@ -82,7 +83,12 @@ function fixture({
     cards: new GhostCardService({
       hasCardSlot: () => false,
       sanitize: sanitizeGhostCardHtml,
-      persist: async () => {},
+      persist: async () => {
+        if (failNextCardPersist) {
+          failNextCardPersist = false;
+          throw new Error('card persist failed');
+        }
+      },
       broadcast: () => {},
     }),
     read: async callId => readRenderedCard(callId),
@@ -335,6 +341,7 @@ function fixture({
     records: () => copy(hostRecordDoc?.records ?? {}),
     loseNextRecordMutateResponse: () => { loseNextMutateResponse = true; },
     failReadAfterLostResponse: () => { failReadAfterLostResponse = true; },
+    failNextCardPersist: () => { failNextCardPersist = true; },
     relocate: () => {
       current.locator = { ...current.locator, uid: current.locator.uid + 10 };
     },
@@ -4089,4 +4096,27 @@ test('deleting a draft clears its pending attachment references', async () => {
   assert.equal(result?.ok, true);
   assert.equal(f.records()[key]?.state, 'deleted');
   assert.equal(f.records()[key]?.pendingAttachments, undefined);
+});
+
+test('a lost waiting-card write still restores pending inline image markup after restart', async () => {
+  const f = fixture({ richText: true });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  f.failNextCardPersist();
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:image:' + key,
+    callId: 'card-call',
+    clickId: 'attach-lost-card-persist',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'pic.png', bytes: 7, contentId: 'cid-lost-card' },
+  });
+  assert.equal(f.receipts.find((item) => item.clickId === 'attach-lost-card-persist')?.status, 'accepted');
+  f.restart();
+  const read = await f.tool('get');
+  assert.equal(read?.ok, true);
+  await f.advance(2000);
+  assert.equal(f.current().editor.bodyHtml.includes('cid-lost-card'), true);
+  assert.equal(f.current().attachments.some((file) => file.filename === 'pic.png'), true);
 });

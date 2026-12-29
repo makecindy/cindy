@@ -524,3 +524,25 @@ it('includes backup-only pending attachment documents in scans and deduplicates 
   const store = createMailDraftRecordStore({ getRootDir: () => dir });
   expect([...store.listPendingAttachmentPaths!()]).toEqual(['/tmp/x']);
 });
+
+it('rejects symlinked and mixed-separator staged attachment paths', async () => {
+  if (path.sep !== '/') return;
+  const f = fixture();
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mail-cards-test-'));
+  onTestFinished(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
+  const victim = path.join(tempRoot, 'victim.txt');
+  fs.writeFileSync(victim, 'keep');
+  const holder = path.join(tempRoot, 'holder');
+  fs.mkdirSync(holder);
+  const weird = path.join(holder, 'cindy-card-mail-attachments\\v1-1-11111111-1111-4111-8111-111111111111\\s\\22222222-2222-4222-8222-222222222222.txt');
+  fs.symlinkSync(victim, weird);
+  const record = {
+    account: 'account', draftId: 'draft', callId: 'call-1', state: 'draft' as const,
+    pendingAttachments: [{ path: weird }],
+  };
+  expect(await f.service.handleRecords('gmail', { op: 'mutate', upsert: { key: record } }, () => true)).toEqual({ ok: true });
+  expect(await f.service.handleRecords('gmail', {
+    op: 'mutate', upsert: { key: { ...record, pendingAttachments: undefined } },
+  }, () => true)).toEqual({ ok: true });
+  expect(fs.readFileSync(victim, 'utf8')).toBe('keep');
+});
