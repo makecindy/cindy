@@ -1279,11 +1279,13 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     if (delegatedToDaemon && isHistoryRead(channel)) {
       const bridge = activeDaemonInboundBridge;
       const epoch = bridge?.getConnectionEpoch();
+      const controlGeneration = access.remoteControlAccessGeneration();
       const check = () => {
         guard.signal.throwIfAborted();
         assertCurrent();
         if (!delegatedToDaemon || bridge !== activeDaemonInboundBridge || !bridge?.openOutboundLink ||
             !bridge.invokeOutbound || !bridge.isOnline() || bridge.getConnectionEpoch() !== epoch ||
+            access.remoteControlAccessGeneration() !== controlGeneration ||
             !readControlForGuardedRequest().remoteControlEnabled)
           throw new DeviceLinkError('NOT_CONNECTED', 'History connection is unavailable');
       };

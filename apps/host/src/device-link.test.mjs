@@ -390,6 +390,7 @@ test('Node Host task history discovers and queries an authorized online computer
       listAccountDeviceViews: async () => {
         afterDirectory();
         return { devices: [
+          { deviceId: 'host', name: 'Host', platform: 'linux', online: true, remoteControlEnabled: true },
           { deviceId: 'peer', name: 'Peer', platform: 'linux', online: true, remoteControlEnabled: enabled },
         ] };
       },
@@ -420,6 +421,35 @@ test('Node Host task history discovers and queries an authorized online computer
     sqlite.close();
     commitVolatileAppSession('signed-out', null, true);
     fs.rmSync(profile, { recursive: true, force: true });
+  });
+  await t.test('delegation before the first hello lists and queries this Host only locally', async () => {
+    const targets = [];
+    host.setDaemonEdgeStatus({ connected: true, issue: null });
+    host.setDelegatedToDaemon(true, null, {
+      isOnline: () => true,
+      getConnectionEpoch: () => 1,
+      getPeerLinkGeneration: () => 1,
+      sendPush() {},
+      async openOutboundLink(target) {
+        targets.push(target);
+        return { deviceName: target, platform: 'linux', appVersion: 'test', capabilities: ['background-link-v1'] };
+      },
+      async invokeOutbound() {
+        return { ok: true, result: { ok: true, sessions: [], hasMore: false } };
+      },
+    });
+    try {
+      await host.setEnabled(true);
+      assert.equal(host.getSelfDeviceId(), null);
+      const directory = await call('list_history_devices', {});
+      const all = await call('list_sessions', { device: 'all' });
+      assert.deepEqual(targets, ['peer']);
+      assert.deepEqual(directory.devices.map(d => [d.deviceId, d.deviceName]), [['local', 'Host'], ['peer', 'Peer']]);
+      assert.deepEqual(all.groups.map(g => g.deviceId), ['local', 'peer']);
+      assert.equal(all.groups[0].sessions[0].id, 'task');
+    } finally {
+      host.setDelegatedToDaemon(false);
+    }
   });
   await host.setEnabled(true);
   await peer.setEnabled(true);
@@ -511,7 +541,7 @@ test('Node Host task history discovers and queries an authorized online computer
         return { deviceName: 'Peer', platform: 'linux', appVersion: 'test', capabilities: ['background-link-v1'] };
       },
       async invokeOutbound(target, payload, _timeout, options) {
-        beforeSend();
+        await beforeSend();
         options.preSend();
         sent.push([target, payload.channel]);
         const result = payload.channel === DL_HISTORY_QUERY_CHANNEL
@@ -520,7 +550,7 @@ test('Node Host task history discovers and queries an authorized online computer
             id: 'm', sessionId: payload.args[0].sessionId, sessionWorkingDir: null, sessionAgentKind: 'codex',
             sessionTitle: 'Remote', role: 'user', content: 'remote', createdAt: 2, rewindAt: null, toolUseId: null,
           }], nextCursor: null, hasMore: false };
-        beforeReply();
+        await beforeReply();
         return { ok: true, result };
       },
     });
@@ -538,9 +568,23 @@ test('Node Host task history discovers and queries an authorized online computer
     const stale = await query();
     assert.equal(stale.groups[0].errorCode, 'DEVICE_LINK_NOT_READY', JSON.stringify(stale));
     assert.equal(stale.groups[0].sessions, undefined);
+    const toggleControl = async () => {
+      await host.setEnabled(false);
+      await host.setEnabled(true);
+    };
+    beforeReply = toggleControl;
+    const revoked = await query();
+    assert.equal(revoked.groups[0].errorCode, 'DEVICE_LINK_NOT_READY', JSON.stringify(revoked));
+    assert.equal(revoked.groups[0].sessions, undefined);
+    beforeReply = () => {};
+    beforeSend = toggleControl;
+    assert.equal((await query()).groups[0].errorCode, 'DEVICE_LINK_NOT_READY');
+    assert.equal(sent.length, 4);
+    beforeSend = () => {};
+    assert.equal((await query()).groups[0].sessions[0].id, 'peer::remote-task');
     await host.setEnabled(false);
     assert.equal((await query()).groups[0].errorCode, 'DEVICE_LINK_NOT_READY');
-    assert.equal(sent.length, 3);
+    assert.equal(sent.length, 5);
   });
   host.setDelegatedToDaemon(false);
   await host.setEnabled(true);

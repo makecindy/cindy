@@ -255,7 +255,13 @@ export function createHostToolService(options: Options) {
     ...createHistoryRemoteDeps({
       captureAccess: captureHistoryAccess,
       getLocalDeviceId: options.deviceId,
-      listDevices: () => historyLink().listAccountDevices(historyGuard()),
+      async listDevices() {
+        const { devices } = await historyLink().listAccountDevices(historyGuard());
+        // Delegation can stop the local client before its first hello-ack.
+        const selfId = options.deviceId?.();
+        if (!selfId || selfId === 'local') return { devices };
+        return { devices: devices.map(device => ({ ...device, isSelf: device.deviceId === selfId })) };
+      },
       invoke: invokeHistory,
     }),
     available: () => {
