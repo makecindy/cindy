@@ -78,6 +78,22 @@ describe('looksLikeBareFileReference', () => {
 });
 
 describe('classifyMarkdownLinkTarget', () => {
+  it('offers a document fallback only for an explicit Markdown fragment', () => {
+    expect(classifyMarkdownLinkTarget('file:///work/guide%23v2.MD#标题')).toMatchObject({
+      kind: 'local-candidate',
+      href: 'file:///work/guide%23v2.MD#标题',
+      documentHref: 'file:///work/guide%23v2.MD',
+    });
+    for (const href of [
+      '#标题', 'https://example.org/guide.md#intro', 'docs/guide.pdf#intro', 'docs/guide#v2.md',
+      'docs/guide.md%23draft', 'xdt-file:///work/guide.md%23draft', 'docs/guide.md#L12C3',
+    ]) {
+      expect(classifyMarkdownLinkTarget(href), href).not.toHaveProperty('documentHref');
+    }
+    expect(classifyMarkdownLinkTarget('docs/guide.md#intro', [], false)).not.toHaveProperty('documentHref');
+    expect(classifyInlineCodeTarget('docs/guide.md#intro')).not.toHaveProperty('documentHref');
+  });
+
   it('opens explicit links with #L anchors at the start line, but not decoded xdt-file names', () => {
     expect(classifyMarkdownLinkTarget('/repo/SKILL.md#L25-L36')).toMatchObject({
       kind: 'local-candidate',
