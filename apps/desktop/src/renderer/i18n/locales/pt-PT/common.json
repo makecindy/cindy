@@ -3536,6 +3536,22 @@
       "harnessUpdateAvailable": "Atualização disponível",
       "harnessCheck": "Procurar atualizações",
       "harnessCheckedAt": "Última verificação: {{time}}",
+      "harnessUninstallButton": "Desinstalar {{name}}",
+      "harnessCleanupResidualButton": "Limpar ficheiros restantes",
+      "harnessUninstallTitle": "Desinstalar {{name}}",
+      "harnessUninstallDescription": "Remove os ficheiros locais da CLI do {{name}} geridos pelo Cindy, interrompe tarefas locais ativas que usam {{name}} e desativa transferências automáticas em segundo plano. Pode reinstalá-lo aqui a qualquer momento.",
+      "harnessUninstallConfirm": "Desinstalar {{name}}",
+      "harnessUninstalling": "A desinstalar…",
+      "harnessUninstalledToast": "{{name}} desinstalado e transferências automáticas desativadas",
+      "harnessUninstallPartialToast": "As transferências automáticas do {{name}} foram desativadas, mas alguns ficheiros ainda estão em utilização. Reinicie o Cindy e volte a desinstalar para concluir a limpeza.",
+      "harnessUninstallFailed": "Não foi possível desinstalar {{name}}. Tente novamente mais tarde.",
+      "harnessUninstalledFootnote": "Desinstalado deste computador. Transferências automáticas desativadas.",
+      "harnessEnvDisabledFootnote": "Desativado por variável de ambiente. Transferências automáticas desativadas.",
+      "harnessInstallButton": "Instalar {{name}}",
+      "harnessInstalling": "A instalar…",
+      "harnessInstalledToast": "{{name}} instalado",
+      "harnessInstallFailed": "Não foi possível instalar {{name}}. Verifique a sua rede e tente novamente.",
+      "harnessUninstalledError": "Desinstalado deste computador. Reinstale em Definições → Sobre para utilizar.",
       "logsDirLabel": "Diretório de registos",
       "openLogsDir": "Abrir",
       "openLogsDirTooltip": "Abrir o diretório de registos no gestor de ficheiros do sistema",
@@ -3651,7 +3667,8 @@
       "version": {
         "loading": "A detetar…",
         "notReady": "Ainda não está pronto",
-        "unknown": "Desconhecido"
+        "unknown": "Desconhecido",
+        "uninstalled": "Desinstalado"
       },
       "storage": {
         "dialogueDirectoryTitle": "Espaço de trabalho da conversa",

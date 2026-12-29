@@ -3485,6 +3485,22 @@
       "harnessUpdateAvailable": "Ada pembaruan",
       "harnessCheck": "Periksa pembaruan",
       "harnessCheckedAt": "Terakhir diperiksa: {{time}}",
+      "harnessUninstallButton": "Copot {{name}}",
+      "harnessCleanupResidualButton": "Bersihkan file tersisa",
+      "harnessUninstallTitle": "Copot {{name}}",
+      "harnessUninstallDescription": "Menghapus file CLI {{name}} lokal yang dikelola Cindy, menghentikan tugas lokal aktif yang memakai {{name}}, dan menonaktifkan unduhan otomatis di latar belakang. Anda dapat memasangnya lagi di sini kapan saja.",
+      "harnessUninstallConfirm": "Copot {{name}}",
+      "harnessUninstalling": "Mencopot…",
+      "harnessUninstalledToast": "{{name}} dicopot dan unduhan otomatis dinonaktifkan",
+      "harnessUninstallPartialToast": "Unduhan otomatis untuk {{name}} telah dinonaktifkan, tetapi beberapa file masih dipakai. Mulai ulang Cindy lalu copot lagi untuk menyelesaikan pembersihan.",
+      "harnessUninstallFailed": "Tidak dapat mencopot {{name}}. Coba lagi nanti.",
+      "harnessUninstalledFootnote": "Dicopot dari komputer ini. Unduhan otomatis dinonaktifkan.",
+      "harnessEnvDisabledFootnote": "Dinonaktifkan oleh variabel lingkungan. Unduhan otomatis dinonaktifkan.",
+      "harnessInstallButton": "Pasang {{name}}",
+      "harnessInstalling": "Memasang…",
+      "harnessInstalledToast": "{{name}} terpasang",
+      "harnessInstallFailed": "Tidak dapat memasang {{name}}. Periksa jaringan Anda lalu coba lagi.",
+      "harnessUninstalledError": "Dicopot dari komputer ini. Pasang kembali di Pengaturan → Tentang untuk menggunakannya.",
       "logsDirLabel": "Direktori log",
       "openLogsDir": "Buka",
       "openLogsDirTooltip": "Buka direktori log di pengelola berkas sistem",
@@ -3600,7 +3616,8 @@
       "version": {
         "loading": "Mendeteksi…",
         "notReady": "Belum siap",
-        "unknown": "Tidak diketahui"
+        "unknown": "Tidak diketahui",
+        "uninstalled": "Dicopot"
       },
       "storage": {
         "dialogueDirectoryTitle": "Ruang kerja obrolan",

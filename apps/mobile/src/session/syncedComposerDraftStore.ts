@@ -384,11 +384,12 @@ export function preserveRecoveredLocalDraft(
   }, { immediate: true });
 }
 
-export function clearPendingRemoteDraftClear(deviceId: string, sessionKey: string): void {
+export function clearPendingRemoteDraftClear(deviceId: string, sessionKey: string, confirmedRevision = 0): void {
   const prev = readSyncedComposerDraftSync(deviceId, sessionKey);
   if (!prev?.pendingClear) return;
   const next: SyncedComposerDraftCacheEntry = {
     ...prev,
+    revision: Math.max(prev.revision, confirmedRevision),
     pendingClear: undefined,
   };
   writeSyncedComposerDraft(
