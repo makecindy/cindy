@@ -542,3 +542,57 @@ it('lets a waiting concurrent caller abort independently without cancelling the 
   expect(state.registry.get(sessionId)).not.toHaveProperty('backgroundCheckoutPending');
   expect(state.registry.get(sessionId)).not.toHaveProperty('checkoutTimeoutRecovery');
 });
+
+it('propagates a failing post-checkout hook error to waiting concurrent callers before cached timeout failure and recovers once fixed', async () => {
+  const tree = await cleanPendingTree();
+  const head = (await git(tree, 'rev-parse', 'HEAD')).stdout.trim();
+  const hookPath = path.join(repo, '.git', 'hooks', 'post-checkout');
+  await fs.writeFile(hookPath, '#!/bin/sh\necho "post-checkout-failed" >&2\nexit 1\n', { mode: 0o755 });
+  state.registry.set(sessionId, { ...state.registry.get(sessionId)!, checkoutTimeoutRecovery: { generation: 'first', head, checkoutFlag: '1' } });
+  recordBackgroundCheckoutFailure(sessionId, new commands.GitExecError({ args: ['checkout'], exitCode: null, stdout: '', stderr: '', timedOut: true }));
+  const run = commands.gitExec;
+  let hookCalls = 0;
+  let enteredHook!: () => void;
+  const hookEntered = new Promise<void>(resolve => { enteredHook = resolve; });
+  let releaseHook!: () => void;
+  const hookGate = new Promise<void>(resolve => { releaseHook = resolve; });
+  vi.spyOn(commands, 'gitExec').mockImplementation(async (args, cwd, options) => {
+    if (args[0] === 'hook') {
+      hookCalls += 1;
+      if (hookCalls === 1) {
+        enteredHook();
+        await hookGate;
+      }
+    }
+    return run(args, cwd, options);
+  });
+
+  const first = ensureBackgroundCheckoutReady(sessionId);
+  await hookEntered;
+  expect(state.registry.get(sessionId)?.checkoutTimeoutRecovery?.retryBlocked).toBe(true);
+
+  const second = ensureBackgroundCheckoutReady(sessionId);
+  const settled = Promise.allSettled([first, second]);
+  releaseHook();
+  const [firstResult, secondResult] = await settled;
+
+  expect(firstResult.status).toBe('rejected');
+  expect(secondResult.status).toBe('rejected');
+  if (firstResult.status === 'rejected' && secondResult.status === 'rejected') {
+    expect(firstResult.reason).toBeInstanceOf(commands.GitExecError);
+    expect(secondResult.reason).toBeInstanceOf(commands.GitExecError);
+    expect(firstResult.reason).toMatchObject({ timedOut: false, exitCode: 1 });
+    expect(secondResult.reason).toMatchObject({ timedOut: false, exitCode: 1 });
+    expect((firstResult.reason as commands.GitExecError).stderr).toContain('post-checkout-failed');
+    expect((secondResult.reason as commands.GitExecError).stderr).toContain('post-checkout-failed');
+  }
+  expect(hookCalls).toBe(1);
+  expect(state.registry.get(sessionId)?.backgroundCheckoutPending).toBe(true);
+  expect(state.registry.get(sessionId)?.checkoutTimeoutRecovery?.retryBlocked).toBeUndefined();
+
+  await fs.writeFile(hookPath, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  await ensureBackgroundCheckoutReady(sessionId);
+  expect(hookCalls).toBe(2);
+  expect(state.registry.get(sessionId)).not.toHaveProperty('backgroundCheckoutPending');
+  expect(state.registry.get(sessionId)).not.toHaveProperty('checkoutTimeoutRecovery');
+});

@@ -1600,9 +1600,9 @@ export async function ensureBackgroundCheckoutReady(
       await awaitWithAbortSignal(inFlightRetry.done, signal);
       if (inFlightRetry.outcome === 'failed') {
         const latestMeta = readAfterWait(sessionId, readOptions);
+        if (inFlightRetry.error instanceof GitExecError) throw inFlightRetry.error;
         const latestFailure = getBackgroundCheckoutFailure(sessionId);
         if (latestFailure) throw latestFailure;
-        if (inFlightRetry.error instanceof GitExecError) throw inFlightRetry.error;
         if (latestMeta?.backgroundCheckoutPending) {
           throw new Error(
             `Worktree background checkout for session ${sessionId} did not complete; refusing to run against an incomplete tree`,
