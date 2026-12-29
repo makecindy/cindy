@@ -185,7 +185,9 @@ import { useDevicesProviders } from '@/hooks/useDevicesProviders';
 import { modelCatalogKey, parseModelCatalogKey, type ControlledModelFavoriteSource } from '../../../shared/controlledModelCatalog';
 import { RemoteSourceMark } from '@/components/icons/RemoteSourceMark';
 import { RouteSourceMark } from '@/components/icons/RouteSourceMark';
-import { buildUnifiedRail, remoteAgentProviders } from './unifiedModelSelection';
+import { buildUnifiedRail, remoteAgentProviders, type UnifiedRowConfig } from './unifiedModelSelection';
+import { readDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
+import { remoteModelVersionMismatch } from '@cindy/maker-shared/agent-input-projection';
 import {
   collectRemoteProviderGroups,
   providerGroupMemberOfRoute,
@@ -243,6 +245,7 @@ import {
   visibleModelUnion,
   withEffectiveModelContextWindows,
   type ProviderView,
+  type UnifiedModelEntry,
 } from '@cindy/model-providers';
 import { compactEnglishEffortLabel } from '@cindy/maker-shared/agent-capabilities';
 import type { ModelAccessAccountTier } from '../../../shared/modelAccess';
@@ -2046,6 +2049,38 @@ function ModelSelectorContentView({
     });
   }, [agentKind, cc.capabilities, codex.capabilities, pi.capabilities, currentModel, providers]);
 
+  const remoteClaudeSession = !!remoteAgent && actualRoute
+    && (sessionEngineFilter?.currentAgent ?? currentAgentKind) === 'claude-code';
+  const remoteClaudeDeviceId = remoteClaudeSession && deviceId && deviceId !== homeDeviceId
+    && !isProviderShareAgentDeviceId(deviceId) && !isScopedPeer(deviceId) ? deviceId : null;
+  const devices = remoteClaudeSession && pickerOpen ? readDeviceLinkDeviceList() : null;
+  const remoteModelVersions = remoteModelVersionMismatch(devices, homeDeviceId, remoteClaudeDeviceId);
+  const remoteWindowNoticeOf = remoteClaudeSession
+    ? (entry: UnifiedModelEntry, config: UnifiedRowConfig, rowDeviceId: string | null): ReactNode => {
+        if (config.agent !== 'claude-code') return undefined;
+        const capability = entry.capabilities['claude-code'];
+        if (!capability) return undefined;
+        const merged = sourceRoutes.hit(entry.providerId, capability.wireModelId);
+        const supplier = merged ? merged.candidate.agentDeviceId : rowDeviceId;
+        if (!supplier || supplier === homeDeviceId
+          || isProviderShareAgentDeviceId(supplier) || isScopedPeer(supplier)) return undefined;
+        const catalog = merged
+          ? smartRouting.sourceRouteRemoteCatalogs.get(modelCatalogKey(supplier, routingMode.sourceRouteCatalogHostId)!)
+          : supplier === deviceId ? remoteProviders : remoteDeviceCatalogs.get(supplier);
+        const verified = !catalog?.providerContinuity?.stale && capability.contextWindowVerified
+          && Number.isFinite(capability.contextWindow) && capability.contextWindow > 0;
+        const versions = supplier === remoteClaudeDeviceId ? null : remoteModelVersionMismatch(devices, homeDeviceId, supplier);
+        if (verified && !versions) return undefined;
+        return (
+          <>
+            {!verified && <span>{t('newChat.modelSelector.unified.windowUnverified')}</span>}
+            {!verified && versions && ' · '}
+            {versions && <span>{t('chat.errorBanner.remoteModelVersions', versions)}</span>}
+          </>
+        );
+      }
+    : undefined;
+
   const effortMeta = useMemo(() => {
     const levels =
       currentAgentKind === 'claude-code'
@@ -3587,6 +3622,8 @@ function ModelSelectorContentView({
                 }
               : {})}
             deviceId={deviceId}
+            {...(remoteModelVersions ? { warningNotice: t('chat.errorBanner.remoteModelVersions', remoteModelVersions) } : {})}
+            {...(remoteWindowNoticeOf ? { rowNoticeOf: remoteWindowNoticeOf } : {})}
             providerUsage={providerUsageScope}
             providerGroupUsage={providerGroupUsage}
             routeUsageMember={remoteAgent ? homeSourceRoutes.usageMember : sourceRoutes.usageMember}
