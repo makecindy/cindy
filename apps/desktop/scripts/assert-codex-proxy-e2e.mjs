@@ -98,7 +98,7 @@ Options:
   --thread <id[,id...]>       Restrict assertions to these thread ids.
   --expect <id:sentinel>      Assert a transformed body for this thread contains only its sentinel.
                               Can be repeated for multi-session no-cross-contamination checks.
-  --plain-thread <id[,id...]> Assert this ordinary codex thread has no orca worker contract in instructions.
+  --plain-thread <id[,id...]> Assert this ordinary codex thread has no orca worker contract in instructions or developer input.
   --min-threads <n>           Require at least n distinct selectedThreadId values. Default: 1
   --min-hits-per-thread <n>   Require at least n injection hits per selected thread. Default: 1
   --sentinel <text>           Back-compat single-sentinel assertion for selected transformed body dumps.
@@ -347,6 +347,13 @@ function developerMessages(input) {
   return input.filter((item) => item && typeof item === 'object' && item.role === 'developer');
 }
 
+function instructionSurfaceText(body) {
+  return [
+    body.instructions,
+    ...developerMessages(body.input).map((message) => textContent(message)),
+  ].join('\n');
+}
+
 function bodyLabel(body) {
   return `${body.file ?? '<memory>'}#${body.index} thread=${body.threadId || '<unknown>'}`;
 }
@@ -376,10 +383,7 @@ function assertSentinelBodies(opts) {
     }
   }
 
-  const expectedSentinels = hasExpectations
-    ? opts.expectations.map((expectation) => expectation.sentinel)
-    : opts.sentinel ? [opts.sentinel] : [];
-  const developerForbidden = [...new Set([...expectedSentinels, ...opts.forbidDeveloper])].filter(Boolean);
+  const developerForbidden = [...new Set(opts.forbidDeveloper)].filter(Boolean);
 
   for (const body of selected) {
     for (const message of developerMessages(body.input)) {
@@ -399,13 +403,14 @@ function assertSentinelBodies(opts) {
         fail(`No transformed body dump records matched expected thread ${expectation.threadId}`);
       }
       for (const body of matching) {
-        const ownCount = countOccurrences(body.instructions, expectation.sentinel);
+        const promptText = instructionSurfaceText(body);
+        const ownCount = countOccurrences(promptText, expectation.sentinel);
         if (ownCount !== 1) {
           fail(`Sentinel occurrence count for ${bodyLabel(body)}: ${ownCount}, expected 1`);
         }
         for (const other of opts.expectations) {
           if (other.threadId === expectation.threadId) continue;
-          const otherCount = countOccurrences(body.instructions, other.sentinel);
+          const otherCount = countOccurrences(promptText, other.sentinel);
           if (otherCount !== 0) {
             fail(`Cross-thread sentinel "${other.sentinel}" appeared ${otherCount} time(s) in ${bodyLabel(body)}`);
           }
@@ -414,7 +419,7 @@ function assertSentinelBodies(opts) {
     }
   } else if (opts.sentinel) {
     for (const body of selected) {
-      const count = countOccurrences(body.instructions, opts.sentinel);
+      const count = countOccurrences(instructionSurfaceText(body), opts.sentinel);
       if (count !== 1) {
         fail(`Sentinel occurrence count for ${bodyLabel(body)}: ${count}, expected 1`);
       }
@@ -426,9 +431,10 @@ function assertSentinelBodies(opts) {
     const matching = selected.filter((body) => body.threadId === threadId);
     if (matching.length === 0) fail(`No transformed body dump records matched plain thread ${threadId}`);
     for (const body of matching) {
+      const promptText = instructionSurfaceText(body);
       for (const marker of plainMarkers) {
-        if (body.instructions.includes(marker)) {
-          fail(`Plain codex thread ${threadId} instructions contain orca marker "${marker}" in ${bodyLabel(body)}`);
+        if (promptText.includes(marker)) {
+          fail(`Plain codex thread ${threadId} instructions or developer input contain orca marker "${marker}" in ${bodyLabel(body)}`);
         }
       }
     }
