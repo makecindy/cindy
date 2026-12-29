@@ -67,6 +67,19 @@ describe('buildSetupPlan', () => {
     expect(plan.plugins[0]).toMatchObject({ key: 'plugin:xd:mivo', state: 'ready', consent: null, enabledOnSource: false });
   });
 
+  it('shows the custom market release being approved even when the source installed an older version', () => {
+    const pluginId = 'custom:acme/tool';
+    const consent = { ...installFacts('tool'), version: '2.0.0' };
+    const plan = buildSetupPlan(planInputs({
+      snapshot: snapshot({
+        plugins: [plugin({ ghostId: 'tool', source: 'custom-market', marketName: 'acme', pluginId, version: '1.0.0' })],
+      }),
+      marketNames: new Set(['acme']),
+      catalog: new Map([[pluginId, { pluginId, releaseId: 'custom:acme:tool:2.0.0', version: '2.0.0', consent }]]),
+    }));
+    expect(plan.plugins[0]).toMatchObject({ state: 'ready', version: '2.0.0', consent });
+  });
+
   it('installs custom-market plugins only when their marketplace is portable or already here', () => {
     const plan = buildSetupPlan(
       planInputs({

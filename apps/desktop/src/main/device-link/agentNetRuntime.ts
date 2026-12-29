@@ -18,7 +18,7 @@ import { readRelaySecrets, writeRelaySecrets, relayDataPath, readRelayConfig } f
 import * as authManager from '../authManager.js';
 import { currentOfficialAgentNetClient, ensureOfficialAgentNetClient, officialAgentNetBase, officialAgentNetSlot, officialAgentNetStatementIdentity, outgoingOfficialAgentNetClient } from './agentNetOfficial.js';
 import { AgentNetDialFailures, type AgentNetDialEvidence } from './agentNetDialEvidence.js';
-import { agentNetMediaPeerUnavailable } from './agentNetMediaFailure.js';
+import { agentNetMediaPeerUnavailable, type MediaSlotFailure } from './agentNetMediaFailure.js';
 import { desktopAgentNetMediaRoute, resetDesktopAgentNetMediaRoutes } from './agentNetMediaRouteStore.js';
 import { evaluateTransportStatement, type TransportStatementRejectReason } from './agentNetTransportStatement.js';
 import { deviceName } from './deviceName.js';
@@ -631,19 +631,23 @@ export function agentNetMediaTarget(peer: string) {
   }
   return { api, recipient: peer, transportKey: certificate.transportKey, slot: activeSelfHostedRelay()?.relayId ?? officialAgentNetSlot() };
 }
-function hasMediaIdentity(slot: string, recheck: boolean): boolean {
-  return !!readRelaySecrets(slot, { retryMissingAgentNet: recheck })?.agentNet;
-}
-export function agentNetClientForMediaSlot(slot: string, networkId: string, recheck = false): AgentNetClient | null {
-  if (isAppSessionBoundaryPending()) return null;
+export function agentNetClientForMediaSlot(slot: string, networkId: string, recheck = false): AgentNetClient | MediaSlotFailure | null {
+  if (isAppSessionBoundaryPending()) return 'session_boundary';
   let api: AgentNetClient | null = null;
   if (officialAgentNetBase() && slot === officialAgentNetSlot()) {
-    if (activeSelfHostedRelay() || !authManager.getCurrentUserId() || !hasMediaIdentity(slot, recheck)) return null;
+    if (activeSelfHostedRelay()) return 'slot_or_relay_mismatch';
+    if (!authManager.getCurrentUserId()) return null;
+    const stored = readRelaySecrets(slot, { retryMissingAgentNet: recheck })?.agentNet;
+    if (!stored) return 'identity_unavailable';
     api = currentOfficialAgentNetClient();
+    if (!api && stored.certificate.expiresAt <= Date.now() && !authManager.getRetiredDeviceIds().includes(stored.certificate.deviceId)) {
+      return 'cert_expired';
+    }
   } else {
     const config = readRelayConfig();
     const route = [config.active, ...config.deployments].find((entry) => entry?.relayId === slot);
-    if ((!route && config.host.relayId !== slot) || !hasMediaIdentity(slot, recheck)) return null;
+    if (!route && config.host.relayId !== slot) return 'slot_or_relay_mismatch';
+    if (!readRelaySecrets(slot, { retryMissingAgentNet: recheck })?.agentNet) return 'identity_unavailable';
     if (route) {
       api = agentNetClientForRelay(slot, route.baseUrl);
       if (api.rootPublicKey !== route.ownerPublicKey) throw new Error('AGENT_NET_IDENTITY_MISMATCH');
@@ -651,7 +655,7 @@ export function agentNetClientForMediaSlot(slot: string, networkId: string, rech
       api = agentNetClientForRelay(slot, `http://127.0.0.1:${config.host.port}`);
     }
   }
-  return api?.certificate.networkId === networkId ? api : null;
+  return api && api.certificate.networkId !== networkId ? 'network_mismatch' : api;
 }
 export function agentNetTransportCapabilities(): readonly string[] {
   return current && isAgentNetActive() && currentSocketScope === agentNetSessionScope() ? ['agent-net-node-v2'] : [];

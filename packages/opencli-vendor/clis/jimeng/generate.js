@@ -1,4 +1,5 @@
 import { cli, Strategy } from '@jackwener/opencli/registry';
+import { ArgumentError } from '@jackwener/opencli/errors';
 cli({
     site: 'jimeng',
     name: 'generate',
@@ -12,12 +13,16 @@ cli({
         {
             name: 'model',
             type: 'string',
-            default: 'high_aes_general_v50',
-            help: '模型: high_aes_general_v50 (5.0 Lite), high_aes_general_v42 (4.6), high_aes_general_v40 (4.0)',
+            help: '暂不支持指定模型（将使用网页当前选中的模型）；传入非空值会报错，请勿传此参数',
         },
         { name: 'wait', type: 'int', default: 40, help: '等待生成完成的秒数' },
     ],
     columns: ['status', 'prompt', 'image_count', 'image_urls'],
+    validateArgs: (kwargs) => {
+        if (kwargs.model !== undefined && kwargs.model !== null && String(kwargs.model).trim() !== '') {
+            throw new ArgumentError('即梦配方暂不支持指定模型，会使用网页当前选中的模型；请去掉 model 参数');
+        }
+    },
     pipeline: [
         { navigate: 'https://jimeng.jianying.com/ai-tool/generate?type=image&workspace=0' },
         { wait: 3 },

@@ -36,6 +36,7 @@ const READ_ONLY_MCP_TOOLS: ReadonlySet<string> = new Set([
   'cindy_group_history::get_files',
   'cindy::list_tools',
   'cindy_orca::list_tools',
+  'cindy::ghost_plugin_reviews',
 ]);
 
 const ORCA_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
