@@ -1,4 +1,8 @@
 // @vitest-environment jsdom
+import { EventEmitter } from 'node:events';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { resolveInvokePriority } from '../../../../../../../packages/device-link/src/invokePolicy';
 import { InvokeScheduler } from '../../../../../../../packages/device-link/src/invokeScheduler';
 
@@ -21,8 +25,10 @@ import { FeatureSidebarSlotProvider, useFeatureContentHeader } from '../../featu
 import { markBotRead, getBotLastReadAt, botGroupReadKey, resetBotReadStateForTests } from '../botReadState';
 import { botGroupAttachmentScope, botGroupDraftDoc, botGroupThreadDraftKey } from '../botGroupAttachments';
 import { getBotGroupListSnapshot, refreshBotGroups, resetBotGroupStoreForTests } from '../botGroupStore';
-import { botGroupSendSignature, discardFailedBotGroupSend, enqueueBotGroupSend, getBotGroupOutbox, getBotGroupOutboxPreviews, resetBotGroupOutboxForTests } from '../botGroupOutbox';
-import type { BotGroupOutboxCommandRequest, BotGroupOutboxCommandResult, BotGroupOutboxStoredEntry } from '../../../../shared/botGroupOutboxStorage';
+import { botGroupSendSignature, discardFailedBotGroupSend, enqueueBotGroupSend, getBotGroupOutbox, getBotGroupOutboxPreviews, resetBotGroupOutboxForTests, startBotGroupOutbox } from '../botGroupOutbox';
+import { createBotGroupOutboxStorage } from '../../../../main/maker-ipc/botGroupOutboxCore';
+import * as atomic from '../../../../main/utils/atomicWriteFile';
+import type { BotGroupOutboxChanged, BotGroupOutboxCommandRequest, BotGroupOutboxCommandResult, BotGroupOutboxStoredEntry } from '../../../../shared/botGroupOutboxStorage';
 import { resetCompanionCloudStoreForTests } from '../companionCloudStore';
 import { botGroupWorkPreview, BotGroupProcessNotes } from '../BotGroupLivePreview';
 import { addSessionAttention, clearSessionAttention, getSessionAttentionKind } from '@/lib/sessionAttentionStore';
@@ -45,6 +51,8 @@ import type {
   BotGroupDetail,
   BotGroupMessageView,
   BotGroupPlanView,
+  BotGroupSendInput,
+  BotGroupSendResult,
 } from '../../../../shared/botGroupChat';
 import { BOT_GROUP_MESSAGE_MAX_CHARS, formatBotGroupSelectionQuotes } from '../../../../shared/botGroupChat';
 import { GHOST_MEDIA_HANDOVER_MIME } from '../../../../shared/ghost';
@@ -56,6 +64,7 @@ vi.mock('@/components/chat/FileLightbox', () => ({
 }));
 
 const mocks = vi.hoisted(() => ({
+  confirmOutboxDelete: null as null | (() => Promise<boolean>),
   renderGroupMentions: false,
   voiceBusy: false,
   startVoice: vi.fn(() => false),
@@ -134,7 +143,7 @@ vi.mock('@/contexts/dataOwnerGeneration', async (importOriginal) => ({
 vi.mock('@/lib/toast', () => ({ toast: { error: mocks.toastError, warning: mocks.toastWarning, info: mocks.toastInfo } }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: vi.fn(async () => false) }),
-  useOptionalConfirmDialog: () => null,
+  useOptionalConfirmDialog: () => mocks.confirmOutboxDelete ? { confirm: mocks.confirmOutboxDelete } : null,
 }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'account-a' } }) }));
 vi.mock('@/components/chat/MarkdownRenderer', async () => {
@@ -420,6 +429,7 @@ it('refreshes the open group header when only the group photo changes', async ()
 });
 
 beforeEach(() => {
+  mocks.confirmOutboxDelete = null;
   mocks.renderGroupMentions = false;
   clearBotGroupDetails();
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
@@ -528,6 +538,314 @@ beforeEach(() => {
 });
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+describe('desktop group outbox storage failure', () => {
+  const head = '@咪咪 第一条';
+  const follower = '第二条 @咪咪';
+  const afterRestart = '@咪咪 重启后';
+  const windowsText = '另一设备 @咪咪';
+  const afterWindows = '对照后 @咪咪';
+  const afterRecovery = '@咪咪 恢复后';
+  const rowFor = (text: string) => screen.queryAllByTestId('bot-group-outbox')
+    .find(row => row.textContent?.includes(text));
+  const actionsFor = (row: HTMLElement) => within(row).queryAllByRole('button', {
+    name: /^(bots\.retry|newChat\.remoteOutbox\.delete)$/,
+  }).filter(button => !(button as HTMLButtonElement).disabled);
+
+  function openOutbox({ hostOwned = false, rateLimitHead = false, sendWriteOnly = false, failAllHeadWrites = false } = {}) {
+    const root = mkdtempSync(path.join(tmpdir(), 'cindy-group-outbox-view-'));
+    const owner = mocks.ownerGeneration;
+    const listeners = new Set<(event: BotGroupOutboxChanged) => void>();
+    const newSender = () => Object.assign(new EventEmitter(), { isDestroyed: () => false });
+    const openMain = () => createBotGroupOutboxStorage({
+      currentOwner: () => owner,
+      boundaryPending: () => false,
+      ownerRoot: () => root,
+      legacyPolicy: hostOwned ? 'preserve' : undefined,
+      retain: async () => async () => {},
+      release: async () => {},
+      publish: event => { for (const listener of listeners) listener(event); },
+    });
+    let main = openMain();
+    let sender = newSender();
+    let stop = () => {};
+    let faultEnabled = !rateLimitHead;
+    let rejectHeadOnce = rateLimitHead;
+    let sendingThroughMain = false;
+    let writeFailures = 0;
+    const realWrite = atomic.atomicWriteFileSync;
+    const write = vi.spyOn(atomic, 'atomicWriteFileSync').mockImplementation((filename, raw, options) => {
+      if (faultEnabled && (!sendWriteOnly || sendingThroughMain) && path.dirname(filename) === root && existsSync(filename)) {
+        const entry = JSON.parse(raw) as BotGroupOutboxStoredEntry | null;
+        if (entry?.input.groupId === 'g1' && entry.input.text === head && (failAllHeadWrites || entry.status === 'sending')) {
+          writeFailures += 1;
+          throw Object.assign(new Error('outbox write failed'), { code: 'EIO' });
+        }
+      }
+      realWrite(filename, raw, options);
+    });
+    onTestFinished(() => {
+      stop();
+      write.mockRestore();
+      rmSync(root, { recursive: true, force: true });
+    });
+    mocks.confirmOutboxDelete = async () => true;
+    Object.defineProperty(window.electronAPI, 'platform', { value: 'darwin' });
+    mocks.renderGroupMentions = true;
+    window.electronAPI.maker.botGroupOutbox = request => main.access(request);
+    window.electronAPI.maker.botGroupOutboxCommand = request => main.command(sender, request);
+    window.electronAPI.maker.onBotGroupOutboxChanged = listener => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    };
+    const groups = new Map(['g1', 'g2'].map(id => [id, detail({
+      id, name: id, messages: [], serverBacked: true, external: false, replyMode: 'mentioned',
+    })]));
+    const history = (id = 'g1') => groups.get(id)!.messages;
+    const service = async (input: BotGroupSendInput): Promise<BotGroupSendResult> => {
+      if (input.text === head && rejectHeadOnce) {
+        rejectHeadOnce = false;
+        return { ok: false, errorCode: 'SERVICE_ERROR', retryAt: Date.now() + 60_000, message: '' };
+      }
+      const group = groups.get(input.groupId)!;
+      const sequence = group.messages.length + 1;
+      const messageId = `cloud-${sequence}`;
+      const messages = [...group.messages, msg({
+        id: messageId, sequence, content: input.text, isSelf: true, mentions: input.mentions,
+      })];
+      if (input.mentions.botIds.includes('mimi')) {
+        messages.push(msg({
+          id: `reply-${sequence}`, sequence: sequence + 1, authorKind: 'bot',
+          authorBotId: 'mimi', authorName: '咪咪', content: `收到了：${input.text}`,
+        }));
+      }
+      groups.set(group.id, { ...group, messages });
+      for (const push of mocks.pushes) push({ groupId: group.id, change: 'messages' });
+      return { ok: true, messageId };
+    };
+    mocks.getBotGroup.mockImplementation(async (id: string) => ({ ok: true, group: groups.get(id)! }));
+    window.electronAPI.maker.sendBotGroupMessage = async (input, execution) => {
+      sendingThroughMain = true;
+      try { return await main.send(sender, input, execution, service); }
+      finally { sendingThroughMain = false; }
+    };
+    const mount = () => {
+      stop = startBotGroupOutbox();
+      return renderView();
+    };
+    let view = mount();
+    return {
+      history,
+      failures: () => writeFailures,
+      failWrites: () => { faultEnabled = true; },
+      restoreWrites: () => { faultEnabled = false; },
+      async flush() {
+        return (await main.command(sender, { action: 'snapshot', owner })).entries;
+      },
+      async showGroup(groupId: string) {
+        view.unmount();
+        mocks.groupId = groupId;
+        view = renderView();
+        await screen.findByRole('textbox');
+      },
+      async restart() {
+        await act(async () => { await main.command(sender, { action: 'snapshot', owner }); });
+        view.unmount();
+        stop();
+        resetBotGroupOutboxForTests();
+        clearBotGroupDetails();
+        main = openMain();
+        sender = newSender();
+        view = mount();
+        await screen.findByRole('textbox');
+      },
+      sendViaWindows: () => main.send(newSender(), {
+        groupId: 'g1', clientId: 'windows-message', text: windowsText, mentions: { all: false, botIds: ['mimi'] },
+      }, undefined, service),
+    };
+  }
+
+  async function sendFromComposer(text: string, file?: File) {
+    const input = await screen.findByRole('textbox');
+    if (file) {
+      pickFiles([file]);
+      await screen.findByAltText(file.name);
+    }
+    fireEvent.change(input, { target: { value: text, selectionStart: text.length } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+  }
+
+  async function expectDelivered(text: string, history: () => BotGroupMessageView[]) {
+    await waitFor(() => {
+      const delivered = history().filter(message => message.content === text);
+      expect(delivered, `server history for ${text}`).toHaveLength(1);
+      expect(delivered[0]!.mentions.botIds).toEqual(['mimi']);
+      expect(history()).toContainEqual(expect.objectContaining({
+        authorBotId: 'mimi', sequence: delivered[0]!.sequence + 1, content: `收到了：${text}`,
+      }));
+      expect(rowFor(text)).toBeUndefined();
+      expect(document.querySelector(`[data-bot-group-message-id="${delivered[0]!.id}"]`)).toBeTruthy();
+    }, { onTimeout: error => error });
+  }
+
+  it('offers failure and a recovery action when a local group message cannot be written for delivery', async () => {
+    const outbox = openOutbox();
+    await sendFromComposer(head);
+    await waitFor(() => expect(outbox.failures()).toBeGreaterThan(0));
+    await sendFromComposer(follower);
+    await waitFor(() => {
+      const row = rowFor(head)!;
+      expect(row).toBeTruthy();
+      expect(row.querySelector('[data-bot-group-mention]')?.textContent).toBe('@咪咪');
+      expect(outbox.history().some(message => message.content === head)).toBe(false);
+      const status = within(row).queryByRole('status')?.textContent;
+      expect({
+        failure: within(row).queryByRole('alert')?.textContent,
+        actions: actionsFor(row).map(button => button.textContent),
+      }, `message status: ${status}`).toEqual({
+        failure: expect.stringMatching(/\S/),
+        actions: expect.arrayContaining([expect.any(String)]),
+      });
+    }, { onTimeout: error => error });
+  });
+
+  it('delivers queued and new mentions after reopening a group with a local storage failure', async () => {
+    const outbox = openOutbox();
+    await sendFromComposer(head);
+    await waitFor(() => expect(outbox.failures()).toBeGreaterThan(0));
+    await sendFromComposer(follower);
+    await waitFor(() => expect(rowFor(follower)).toBeTruthy());
+    await outbox.restart();
+    await sendFromComposer(afterRestart);
+    await act(async () => { expect(await outbox.sendViaWindows()).toMatchObject({ ok: true }); });
+    await expectDelivered(windowsText, outbox.history);
+    await sendFromComposer(afterWindows);
+    await waitFor(() => expect(rowFor(afterWindows) ?? outbox.history().find(message => message.content === afterWindows)).toBeTruthy());
+    const row = rowFor(head);
+    const actions = row ? actionsFor(row) : [];
+    const clear = actions.find(button => button.textContent === 'newChat.remoteOutbox.delete');
+    if (clear) fireEvent.click(clear);
+    else if (actions[0]) {
+      outbox.restoreWrites();
+      fireEvent.click(actions[0]);
+      await expectDelivered(head, outbox.history);
+    }
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    const queued = [follower, afterRestart, afterWindows];
+    const deliveredTexts = () => outbox.history()
+      .filter(message => message.authorKind === 'user' && message.content !== head && message.content !== windowsText)
+      .map(message => message.content);
+    await waitFor(() => expect(deliveredTexts(), 'local messages delivered after restart').toEqual(queued),
+      { onTimeout: error => error });
+    for (const text of queued) await expectDelivered(text, outbox.history);
+    await sendFromComposer(afterRecovery);
+    await expectDelivered(afterRecovery, outbox.history);
+    expect(deliveredTexts()).toEqual([...queued, afterRecovery]);
+  });
+
+  it('still delivers mentions at either end of the composer text in another group on the same desktop', async () => {
+    const outbox = openOutbox();
+    await sendFromComposer(head);
+    await waitFor(() => expect(outbox.failures()).toBeGreaterThan(0));
+    await outbox.showGroup('g2');
+    for (const text of ['@咪咪 另一群开头', '另一群结尾 @咪咪']) {
+      await sendFromComposer(text);
+      await expectDelivered(text, () => outbox.history('g2'));
+    }
+    expect(outbox.history()).toEqual([]);
+  });
+
+  it('still delivers and triggers the same partner via the other device while the local message is unsent', async () => {
+    const outbox = openOutbox();
+    await sendFromComposer(head);
+    await waitFor(() => expect(outbox.failures()).toBeGreaterThan(0));
+    expect(outbox.history()).toEqual([]);
+    await act(async () => { expect(await outbox.sendViaWindows()).toMatchObject({ ok: true }); });
+    await expectDelivered(windowsText, outbox.history);
+    expect(outbox.history().map(message => message.sequence)).toEqual([1, 2]);
+    expect(rowFor(head)).toBeTruthy();
+  });
+
+  it.each([false, true])('retries the queue head automatically after a transient write failure (Host-owned: %s)', async (hostOwned) => {
+    const outbox = openOutbox({ hostOwned });
+    await sendFromComposer(head);
+    await waitFor(() => expect(within(rowFor(head)!).queryByRole('alert')).toBeTruthy());
+    await outbox.flush();
+    expect(outbox.failures()).toBe(1);
+    outbox.restoreWrites();
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    await sendFromComposer(follower);
+    for (const text of [head, follower]) await expectDelivered(text, outbox.history);
+    expect(outbox.history().filter(message => message.isSelf).map(message => message.content)).toEqual([head, follower]);
+  });
+
+  it.each(['image', 'rate limit'] as const)('resumes the %s queue head in order after repeated write failures and restart', async (scenario) => {
+    const rateLimitHead = scenario === 'rate limit';
+    const outbox = openOutbox({ rateLimitHead });
+    const realNow = Date.now;
+    const now = vi.spyOn(Date, 'now');
+    onTestFinished(() => { now.mockRestore(); });
+    await sendFromComposer(head, rateLimitHead ? undefined : diskFile('photo.png', 'image/png'));
+    if (rateLimitHead) {
+      await waitFor(() => expect(getBotGroupOutbox('g1')[0]?.retryAt).toBeGreaterThan(realNow()));
+      const retryAt = getBotGroupOutbox('g1')[0]!.retryAt!;
+      outbox.failWrites();
+      now.mockImplementation(() => Math.max(realNow(), retryAt + 1));
+      await act(async () => { window.dispatchEvent(new Event('online')); });
+    }
+    await waitFor(() => expect(outbox.failures()).toBeGreaterThan(0));
+    await outbox.flush();
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    await waitFor(() => expect(outbox.failures()).toBeGreaterThanOrEqual(2));
+    await waitFor(() => expect(within(rowFor(head)!).queryByRole('alert')).toBeTruthy());
+    if (!rateLimitHead) expect(within(rowFor(head)!).getByAltText('photo.png')).toBeTruthy();
+    expect(outbox.history()).toEqual([]);
+    outbox.restoreWrites();
+    await outbox.restart();
+    await sendFromComposer(follower);
+    for (const text of [head, follower]) await expectDelivered(text, outbox.history);
+    expect(outbox.history().filter(message => message.isSelf).map(message => message.content)).toEqual([head, follower]);
+  });
+
+  it('retries the original message from the failure bubble after writes recover', async () => {
+    const outbox = openOutbox();
+    await sendFromComposer(head);
+    const retry = await waitFor(() => within(rowFor(head)!).getByRole('button', { name: 'bots.retry' }));
+    await outbox.flush();
+    outbox.restoreWrites();
+    fireEvent.click(retry);
+    await expectDelivered(head, outbox.history);
+  });
+
+  it('keeps the message recoverable when every update to the queue head fails', async () => {
+    const outbox = openOutbox({ failAllHeadWrites: true });
+    await sendFromComposer(head);
+    await waitFor(() => expect(within(rowFor(head)!).queryByRole('alert')).toBeTruthy());
+    await sendFromComposer(follower);
+    await screen.findByText('bots.groupChat.outbox.waitingForFailed');
+    const entries = await outbox.flush();
+    expect(entries).toContainEqual(expect.objectContaining({ status: 'sending', input: expect.objectContaining({ text: head }) }));
+    expect(outbox.history()).toEqual([]);
+    outbox.restoreWrites();
+    await outbox.restart();
+    for (const text of [head, follower]) await expectDelivered(text, outbox.history);
+    expect(outbox.history().filter(message => message.isSelf).map(message => message.content)).toEqual([head, follower]);
+  });
+
+  it('keeps the existing recovery for a storage failure during send admission', async () => {
+    const outbox = openOutbox({ sendWriteOnly: true });
+    await sendFromComposer(head);
+    await waitFor(() => expect(outbox.failures()).toBeGreaterThan(0));
+    await outbox.flush();
+    expect(within(rowFor(head)!).queryByRole('alert')).toBeNull();
+    expect(outbox.history()).toEqual([]);
+    outbox.restoreWrites();
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    await sendFromComposer(follower);
+    for (const text of [head, follower]) await expectDelivered(text, outbox.history);
+    expect(outbox.history().filter(message => message.isSelf).map(message => message.content)).toEqual([head, follower]);
+  });
+});
 
 describe('BotGroupChatView', () => {
   it.each(['hidden', 'owner', 'generation', 'revision'] as const)('rejects a late sidebar preview after %s', async boundary => {

@@ -325,6 +325,8 @@ On desktop, you can choose a different shortcut in **Settings > Voice Input**. O
 
 If a gray message in a desktop group chat says delivery hasn’t been confirmed yet, keep the message and avoid resending it. You can check the same group or topic on your phone to see whether the message has appeared. Its absence alone doesn’t mean delivery failed. If the message says an earlier message couldn’t be sent, check the earlier message for details.
 
+If the earlier message says “Not sent,” select **Retry**, or select **Delete** if you no longer want to send it. If Cindy couldn’t save the message locally before sending it, Cindy automatically resumes sending in order once it can write to local storage again.
+
 ## Start a thread from a message
 
 In a desktop chat with a buddy, hover over your message or your buddy’s reply and click **Start a thread**. If it already has replies, click **View thread** to continue the discussion. Start a thread on another message for a separate discussion.
