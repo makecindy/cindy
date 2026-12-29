@@ -99,8 +99,8 @@ sources:
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
-verified: 2026-12-27
-verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
+verified: 2026-12-29
+verifiedRevision: 17006babea663abfd66985e8e5c1c86dc7d8bc48
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.

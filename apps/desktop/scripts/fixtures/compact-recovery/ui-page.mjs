@@ -15,11 +15,39 @@ export default {
     'legacy-split': { about: 'Older host live error with discarded ciphertext details' },
     'history-split': { about: 'Persisted legacy error with discarded ciphertext details' },
     overflow: { about: 'Concrete context overflow retains its own guidance' },
+    'pi-preflight': {
+      about: 'Pi preflight explains that the message was held and exposes the input estimate',
+      viewport: { width: 320, height: 440 },
+    },
+    'pi-preflight-history': {
+      about: 'A saved Pi preflight error retains the localized explanation',
+      viewport: { width: 320, height: 440 },
+    },
     'input-item-limit': { about: 'Input count limit on a reopened task without pending text', viewport: { width: 320, height: 440 } },
     'overflow-tail': { about: 'Reopened request overflow without a queued input', viewport: { width: 320, height: 440 } },
     narrow: { about: 'Recovery guidance at 320 px', viewport: { width: 320, height: 440 } },
   },
   async check(page, ui) {
+    if (ui.case === 'pi-preflight' || ui.case === 'pi-preflight-history') {
+      const guidance = await ui.t('chat.errorBanner.piContextPreflight');
+      assert.ok(await page.getByText(guidance, { exact: true }).isVisible());
+      if (ui.case === 'pi-preflight') {
+        assert.equal(
+          await page.getByTitle(await ui.t('chat.errorBanner.retryTitle'), { exact: true }).count(),
+          0,
+        );
+        const details = await ui.t('chat.errorBanner.networkShowRaw');
+        await page.getByRole('button', { name: details, exact: true }).click();
+        const rawDetails = page.locator('pre');
+        const text = await rawDetails.innerText();
+        assert.match(text, /Estimated input: 275010 tokens/);
+        assert.match(text, /Available input budget: 267904 tokens/);
+        await rawDetails.evaluate((element) => {
+          element.scrollTop = element.scrollHeight;
+        });
+      }
+      return;
+    }
     if (ui.case.startsWith('media-')) {
       assert.ok(await page.getByText(await ui.t('chat.errorBanner.acpInlineMediaLimit'), { exact: true }).isVisible());
       await page.getByTitle(await ui.t('chat.errorBanner.continueWithText'), { exact: true }).click();
