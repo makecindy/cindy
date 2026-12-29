@@ -87,3 +87,67 @@ it('普通告警的折叠窗口用单调时钟,系统时钟回拨不会长期压
     perfNow.mockRestore();
   }
 });
+
+it('跨日后旧一天的失败写入不返还新一天的预算', async () => {
+  // reset-modules: initLogger 每进程只初始化一次,当日预算与日志槽位需从全新模块状态开始
+  vi.resetModules();
+  vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+  const chunksByFile = new Map<string, string[]>();
+  let mainStreams = 0;
+  let dayOneDone: ((err?: Error | null) => void) | null = null;
+  const open = vi.spyOn(fs, 'createWriteStream').mockImplementation((file) => {
+    const name = String(file);
+    const isMain = path.basename(name).startsWith('main-');
+    const holdFirstWrite = isMain && ++mainStreams === 1;
+    const stream = new Writable({
+      write(chunk, _encoding, done) {
+        if (holdFirstWrite) {
+          dayOneDone = done;
+          return;
+        }
+        if (isMain) {
+          const list = chunksByFile.get(name) ?? [];
+          list.push(String(chunk));
+          chunksByFile.set(name, list);
+        }
+        done();
+      },
+    });
+    process.nextTick(() => stream.emit('open'));
+    return stream as fs.WriteStream;
+  });
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(new Date(2026, 11, 30, 23, 59, 59));
+    const { createLogger, initLogger, __testing, flushMainLogSync } = await import('../logger.js');
+    initLogger({ isDev: false, level: 'trace', logDir: path.join(root, 'midnight') });
+    __testing.setMainLogDayByteLimit(4096);
+    const logger = createLogger('midnight');
+    logger.info(`day one line ${'x'.repeat(1600)}`);
+    await tick();
+    expect(dayOneDone).not.toBeNull();
+
+    vi.setSystemTime(new Date(2026, 11, 31, 0, 0, 1));
+    for (let i = 0; i < 20; i += 1) logger.info(`day two fill ${i} ${'y'.repeat(60)}`);
+    await tick();
+    dayOneDone!(Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }));
+    await tick();
+    for (let i = 0; i < 80; i += 1) {
+      logger.info(`day two more ${i} ${'z'.repeat(60)}`);
+      await tick();
+    }
+    flushMainLogSync();
+    const dayTwo = [...chunksByFile.entries()]
+      .filter(([name]) => name.includes('2026-12-31'))
+      .map(([, list]) => list.join(''))
+      .join('');
+    const notice = dayTwo.match(/\[[^\]]+\] \[WARN\s*\] \[logger\] main log day size limit \(4096 bytes\) reached; dropping non-fatal records\n/);
+    expect(notice).not.toBeNull();
+    expect(Buffer.byteLength(dayTwo) - Buffer.byteLength(notice![0])).toBeLessThanOrEqual(4096);
+  } finally {
+    vi.useRealTimers();
+    open.mockRestore();
+    vi.restoreAllMocks();
+  }
+});

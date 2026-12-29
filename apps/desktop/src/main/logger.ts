@@ -609,7 +609,7 @@ function retainFatalMainEntriesOnFailure(
     }
   }
   for (const entry of mainPendingQueue) {
-    if (!retainedEntries.includes(entry)) releaseMainLogBytes(Buffer.byteLength(entry.line));
+    if (!retainedEntries.includes(entry)) releaseMainLogBytes(entry.dateKey, Buffer.byteLength(entry.line));
   }
   mainPendingQueue.length = 0;
   mainPendingQueue.push(...retained);
@@ -662,7 +662,7 @@ function flushQueuedLinesForOldStream(oldStream: fs.WriteStream, oldDateKey: str
   mainPendingQueue.splice(0, count);
   if (!canPumpMainStream(oldStream)) {
     if (!appendMainLinesSync(oldDateKey, payload, hasSentinel)) {
-      releaseMainLogBytes(payloadBytes - fatalBytes);
+      releaseMainLogBytes(oldDateKey, payloadBytes - fatalBytes);
       if (fatalLines.length > 0) {
         retainFailedRetiredFatals([{ stream: oldStream, dateKey: oldDateKey, payload, hasSentinel, fatalLines }]);
       }
@@ -681,7 +681,7 @@ function flushQueuedLinesForOldStream(oldStream: fs.WriteStream, oldDateKey: str
     oldStream.write(payload, (err?: Error | null) => {
       const wasTracked = removeMainInFlight(flight);
       if (err && wasTracked && !mainSyncMode) {
-        releaseMainLogBytes(payloadBytes - fatalBytes);
+        releaseMainLogBytes(oldDateKey, payloadBytes - fatalBytes);
         const remaining = removeMainInFlightsForStream(oldStream);
         retainFailedRetiredFatals([flight, ...remaining]);
       }
@@ -689,7 +689,7 @@ function flushQueuedLinesForOldStream(oldStream: fs.WriteStream, oldDateKey: str
   } catch {
     removeMainInFlight(flight);
     if (!appendMainLinesSync(oldDateKey, payload, hasSentinel)) {
-      releaseMainLogBytes(payloadBytes - fatalBytes);
+      releaseMainLogBytes(oldDateKey, payloadBytes - fatalBytes);
       if (fatalLines.length > 0) {
         retainFailedRetiredFatals([flight]);
       }
@@ -706,7 +706,7 @@ function dropStaleMainQueueEntries(keepDateKey: string): void {
     } else if (entry.isFatal && mainFailedRetiredFatals.length < MAX_BACKOFF_FATAL_QUEUE) {
       mainFailedRetiredFatals.push(entry);
     } else {
-      releaseMainLogBytes(Buffer.byteLength(entry.line));
+      releaseMainLogBytes(entry.dateKey, Buffer.byteLength(entry.line));
     }
   }
   mainPendingQueue.length = writeIdx;
@@ -726,7 +726,7 @@ function pumpMainQueue(): void {
   const targetDateKey = mainSlot.dateKey;
   let staleCount = 0;
   while (staleCount < mainPendingQueue.length && mainPendingQueue[staleCount].dateKey !== targetDateKey) {
-    releaseMainLogBytes(Buffer.byteLength(mainPendingQueue[staleCount].line));
+    releaseMainLogBytes(mainPendingQueue[staleCount].dateKey, Buffer.byteLength(mainPendingQueue[staleCount].line));
     staleCount++;
   }
   if (staleCount > 0) {
@@ -761,7 +761,7 @@ function pumpMainQueue(): void {
     stream.write(payload, (err?: Error | null) => {
       const wasTracked = removeMainInFlight(flight);
       if (err) {
-        releaseMainLogBytes(payloadBytes - fatalBytes);
+        releaseMainLogBytes(flight.dateKey, payloadBytes - fatalBytes);
         if (wasTracked && !mainSyncMode) {
           const remaining = removeMainInFlightsForStream(stream);
           const failed = [flight, ...remaining];
@@ -1086,7 +1086,8 @@ function chargeMainLogBytes(bytes: number): void {
   mainLogBudgetBytes += bytes;
 }
 
-function releaseMainLogBytes(bytes: number): void {
+function releaseMainLogBytes(dateKey: string, bytes: number): void {
+  if (dateKey !== mainLogBudgetDateKey) return;
   mainLogBudgetBytes = Math.max(0, mainLogBudgetBytes - bytes);
 }
 
