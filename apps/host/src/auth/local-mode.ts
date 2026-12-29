@@ -9,7 +9,9 @@ import { LOCAL_PROFILE_DATA_OWNER_ID } from '../../../desktop/src/main/profile/p
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { ownerDatabasePath } from '../../../desktop/src/main/localDb/modelDefaultsProfile.js';
+import { resolveApprovedUserDataRoot } from '../../../desktop/src/main/utils/approvedUserDataRoot.js';
 import { openMaintenanceDirectory } from '../../../desktop/src/main/utils/maintenanceDirectory.js';
+import { toUint64StatId } from '../../../desktop/src/main/utils/pinnedDirectory.js';
 import { readBoundedFileNoFollowSyncWithStat } from '../../../desktop/src/main/utils/readBoundedFile.js';
 import { serializeLocalTransition, setOwnerRecoveryRequired, type OwnerBoundaryStop } from '../agent/owner-boundary.ts';
 
@@ -38,11 +40,33 @@ function validOwner(value: unknown): value is Owner {
 function openProfile(directory: string, lease: Lease, writable = false) {
   lease.assertCurrent();
   if (fs.realpathSync.native(directory) !== lease.profile) unavailable();
+  const initialResolution = resolveApprovedUserDataRoot(directory);
+  if (initialResolution.status === 'invalidated' || initialResolution.status === 'missing') unavailable();
   const pin = openMaintenanceDirectory(directory, writable ? { createTail: 0 } : {});
+  function statIdentity(stat: fs.BigIntStats) {
+    return stat.dev + ':' + toUint64StatId(stat.ino);
+  }
   function check() {
     lease.assertCurrent();
+    if (initialResolution.status === 'approved') {
+      const live = resolveApprovedUserDataRoot(directory);
+      if (live.status !== 'approved'
+        || live.configuredPath !== initialResolution.configuredPath
+        || live.configuredPhysicalPath !== initialResolution.configuredPhysicalPath
+        || live.configuredPhysicalStat.dev !== initialResolution.configuredPhysicalStat.dev
+        || toUint64StatId(live.configuredPhysicalStat.ino) !== toUint64StatId(initialResolution.configuredPhysicalStat.ino)
+        || live.physicalPath !== initialResolution.physicalPath
+        || live.physicalStat.dev !== initialResolution.physicalStat.dev
+        || toUint64StatId(live.physicalStat.ino) !== toUint64StatId(initialResolution.physicalStat.ino)
+        || live.logicalStat.dev !== initialResolution.logicalStat.dev
+        || toUint64StatId(live.logicalStat.ino) !== toUint64StatId(initialResolution.logicalStat.ino)
+        || statIdentity(live.physicalStat) !== pin.identity
+        || (process.getuid && BigInt(process.getuid()) !== live.physicalStat.uid)
+        || fs.realpathSync.native(directory) !== lease.profile) unavailable();
+      return;
+    }
     const logical = fs.lstatSync(directory, { bigint: true });
-    if (!logical.isDirectory() || logical.dev + ':' + logical.ino !== pin.identity ||
+    if (!logical.isDirectory() || statIdentity(logical) !== pin.identity ||
         (process.getuid && BigInt(process.getuid()) !== logical.uid) ||
         fs.realpathSync.native(directory) !== lease.profile) unavailable();
   }

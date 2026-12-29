@@ -4,12 +4,15 @@ import type { AppModelsRequest } from '@cindy/mcps';
 import type { registerProviderHandlers } from '../maker-ipc/providerHandlers.js';
 import { manageProviderConnection, type RequestProviderSecret } from './connections.js';
 import { parseMediaInvocationGuide } from '../../shared/mediaInvocation.js';
-import { getMediaGuide, fetchMediaInvocationGuide, localMediaGuides, resetExecutableMediaModelCache, supportsMediaCapability } from '../model-access/mediaModels.js';
+import { getMediaGuide, fetchMediaInvocationGuide, localMediaGuides, MediaGuideCompatibilityError, resetExecutableMediaModelCache, supportsMediaCapability } from '../model-access/mediaModels.js';
 import { providerMediaGuideOfficialOnly, providerMediaGuideScope, providerMediaGuideTarget } from '../cindy-media/providerMediaRuntime.js';
 import { mediaGuideModel } from '../cindy-brain/customMediaConnection.js';
-import { manageCustomRoutes, type CustomRouteSources } from './customRoutes.js';
+import { createLogger } from '../logger.js';
+import { ServerApiError } from '../serverApiClient.desktop.js';
+import { customRoutePluginEngineSelection, manageCustomRoutes, type CustomRouteSources } from './customRoutes.js';
 import { fullModelCatalog, projectModelCatalog } from './modelCatalogProjection.js';
 
+const log = createLogger('appSettings.models');
 type Actions = ReturnType<typeof registerProviderHandlers>;
 let actions: Actions | undefined;
 type CatalogProviders = Awaited<ReturnType<Actions['list']>>['providers'];
@@ -57,11 +60,17 @@ export async function manageAppModels(input: AppModelsRequest, assertCurrent: ()
         return { ok: false, errorCode: 'ROUTE_CATALOG_UNAVAILABLE', message: '未能刷新路由目录，未保存任何改动。' };
       }
     }
-    const catalog = await api.list(false);
+    const selection = customRoutePluginEngineSelection(input.change);
+    const [catalog, pluginEngines] = await Promise.all([
+      api.list(false),
+      selection === false || !routeSources?.pluginEngines
+        ? null
+        : routeSources.pluginEngines(selection),
+    ]);
     await guard();
     return manageCustomRoutes(input.change, {
       providers: catalog.providers,
-      pluginEngines: routeSources?.pluginEngines ? routeSources.pluginEngines() : null,
+      pluginEngines,
       broadcastChanged: () => api.broadcastChanged?.(),
     });
   }
@@ -78,8 +87,17 @@ export async function manageAppModels(input: AppModelsRequest, assertCurrent: ()
     if (providerMediaGuideOfficialOnly(target)) {
       if (change.action !== 'get') return { ok: false, errorCode: 'GUIDE_OVERRIDE_NOT_SUPPORTED',
         message: '企业下发的媒体模型只使用官方 Guide，不支持自定义覆盖；如需调整请联系企业管理员。' };
-      const result = await getMediaGuide(target, 'official');
-      await guard();
+      let result: Awaited<ReturnType<typeof getMediaGuide>>;
+      try {
+        result = await getMediaGuide(target, 'official');
+      } catch (error) {
+        if (!(error instanceof ServerApiError) || error.code === 'EMPTY_RESPONSE') {
+          log.warn('Enterprise official Guide lookup failed', error instanceof MediaGuideCompatibilityError ? error.code : 'GUIDE_ACCESS_FAILED');
+        }
+        return { ok: false, errorCode: 'GUIDE_ACCESS_FAILED', message: '该企业媒体模型的官方 Guide 查询失败，请稍后重试或联系企业管理员。' };
+      } finally {
+        await guard();
+      }
       return { scope: 'local', target, customRevision: null,
         ...(result ? { status: 'available', source: 'official', guide: result.value }
           : { status: 'missing', errorCode: 'GUIDE_NOT_AVAILABLE', message: '该企业媒体模型的官方 Guide 暂不可用，请稍后重试或联系企业管理员。' }) };

@@ -6,6 +6,12 @@ import { clearTimeout as clearNodeTimeout, setTimeout as setNodeTimeout } from '
 import { filterDisabledSkillEntries } from './agents/shared/skill-activation.js';
 import type { PluginEngineBriefingSkill } from './agents/acp/briefing.js';
 import { formatPluginEngineAgentSkills } from './agents/acp/skill-invocation.js';
+import type {
+  AcpAttachedNativeSession,
+  AcpNativeSessionList,
+  AttachNativeSessionInput,
+  ListNativeSessionsInput,
+} from './agents/acp/native-sessions.js';
 
 import type { AgentKind, EngineKind, UserMessage } from './types/common.js';
 import type { Capabilities } from './types/capabilities.js';
@@ -72,7 +78,7 @@ export interface SessionStartFailureContext {
 }
 
 export interface SessionLifecycleHooks {
-  beforeTurn?: (session: Session, signal?: AbortSignal) => Promise<void>;
+  beforeTurn?: (session: Session, signal?: AbortSignal, start?: Readonly<CreateSessionOptions>) => Promise<void>;
   assertUserInputSupported?: (session: Session, message: UserMessage) => void;
   prepareStartOptions?: (sessionId: string, options: CreateSessionOptions) => void | Promise<void>;
   onBeforeStart?: (context: SessionBeforeStartContext) => void | Promise<void>;
@@ -711,6 +717,7 @@ export class Maker {
         throw error;
       }
     }
+    const beforeTurn = this.lifecycleHooks.beforeTurn;
     const runBeforeStartHook = async (workingDir: string, remoteHostId: string | undefined, signal?: AbortSignal) => {
       if (!this.lifecycleHooks.onBeforeStart) return;
       try {
@@ -817,6 +824,7 @@ export class Maker {
             ...startOpts,
             sessionId: id,
             sessionInstanceId,
+            ...(signal ? { startupSignal: signal } : {}),
             onInvalidResumeSession,
           },
         });
@@ -863,9 +871,9 @@ export class Maker {
               resumeSessionId: previous.id && !previous.id.startsWith('<') ? previous.id : undefined,
               isNewMakerTask: undefined,
             });
-          }, this.lifecycleHooks.beforeTurn
+          }, beforeTurn
             ? async (continuationSignal) => {
-                if (sessionForCheckout) await this.lifecycleHooks.beforeTurn!(sessionForCheckout, continuationSignal);
+                if (sessionForCheckout) await beforeTurn(sessionForCheckout, continuationSignal, startOpts);
               }
             : undefined, startReadOnly);
         } else {
@@ -1154,13 +1162,13 @@ export class Maker {
       workspaceKind: meta.workspaceKind,
       handle,
       hostStartupPreferences: opts.hostStartupPreferences,
-      beforeTurn: verifyRemoteWorkerOnFirstTurn ? async (current, turnSignal) => {
+      beforeTurn: verifyRemoteWorkerOnFirstTurn || beforeTurn ? async (current, turnSignal) => {
         if (verifyRemoteWorkerOnFirstTurn && this.lifecycleHooks.beforeSessionPublish) {
           if (current.isRemoteOrcaWorker()) await this.lifecycleHooks.beforeSessionPublish(current, startOpts);
           verifyRemoteWorkerOnFirstTurn = false;
         }
-        await this.lifecycleHooks.beforeTurn?.(current, turnSignal);
-      } : this.lifecycleHooks.beforeTurn,
+        await beforeTurn?.(current, turnSignal, startOpts);
+      } : undefined,
       onMcpRequiresRecycle: (targetSession) => {
         if (!targetSession.canResumeAfterClose()) return;
         void this.closeSessionIfCurrent(targetSession, 'runtime-refresh', { afterCurrentTurn: true }).catch((error) => {
@@ -1702,6 +1710,18 @@ export class Maker {
     } finally {
       this.pendingSessionCreations.delete(creation);
     }
+  }
+
+  async listPluginEngineSessions(input: ListNativeSessionsInput): Promise<AcpNativeSessionList> {
+    const agent = this.requireAgent('acp');
+    if (!agent.listNativeSessions) throw new Error('Plugin engine sessions are unavailable');
+    return agent.listNativeSessions(input);
+  }
+
+  async attachPluginEngineSession(input: AttachNativeSessionInput): Promise<AcpAttachedNativeSession> {
+    const agent = this.requireAgent('acp');
+    if (!agent.attachNativeSession) throw new Error('Plugin engine sessions are unavailable');
+    return agent.attachNativeSession(input);
   }
 
   listAgentCommands(agentKind: AgentKind): AgentBuiltinCommand[] {

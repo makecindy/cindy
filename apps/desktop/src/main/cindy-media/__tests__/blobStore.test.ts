@@ -491,6 +491,26 @@ describe('writeBlob(串行与原子发布)', () => {
   });
 });
 
+describe('SVG originals', () => {
+  const SVG = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>');
+
+  it('are stored only when the writer asks for a vector file', async () => {
+    await expect(blobStore.writeBlob({ buffer: SVG, mimeType: 'image/svg+xml' })).rejects.toThrow('unsupported mime');
+    const stored = await blobStore.writeBlob({ buffer: SVG, mimeType: 'image/svg+xml', vector: true });
+    expect(stored).toMatchObject({ ext: '.svg', mimeType: 'image/svg+xml', bytes: SVG.byteLength });
+    expect(blobStore.parseBlobUrl(stored.url)).toMatchObject({ ext: '.svg' });
+    expect(await blobStore.readFile(stored.url)).toMatchObject({ mimeType: 'image/svg+xml' });
+    expect(blobStore.supportedMime('image/svg+xml')).toBe(false);
+    expect(blobStore.extForMime('image/svg+xml')).toBeNull();
+    expect(blobStore.mimeForExt('.svg')).toBeNull();
+  });
+
+  it('do not turn other types into vector files', async () => {
+    const stored = await blobStore.writeBlob({ buffer: PNG_BYTES, mimeType: 'image/png', vector: true });
+    expect(stored.ext).toBe('.png');
+  });
+});
+
 describe('parseBlobUrl / resolveSafe(取件形状校验)', () => {
   it('合法地址往返解析', () => {
     const parsed = blobStore.parseBlobUrl(`cindy-media://blobs/${PNG_HASH}.png`);

@@ -196,8 +196,8 @@ function normalizedStatus(diff: FileDiff): FileDiff['status'] {
   return diff.hunks.length > 0 || diff.isBinary ? 'modified' : 'unknown';
 }
 
-function parseDiffs(idPrefix: string, unifiedDiff: string): FileDiff[] {
-  return parseGitDiffs(unifiedDiff, { source: 'turn', idPrefix })
+function parseDiffs(idPrefix: string, unifiedDiff: string, storedTurnFiles?: readonly TurnChangeFileSummary[]): FileDiff[] {
+  return parseGitDiffs(unifiedDiff, { source: 'turn', idPrefix, storedTurnFiles })
     .map((diff) => ({ ...diff, status: normalizedStatus(diff) }));
 }
 
@@ -1308,6 +1308,7 @@ async function canApplyRecordedPatch(
       cwd: value.cwd,
       stdin: directed.patch,
       timeoutMs: 30_000,
+      settleAfterExit: true,
     });
     return true;
   } catch (error) {
@@ -1337,6 +1338,7 @@ async function applyRecordedPatch(
       cwd: value.cwd,
       stdin: directed.patch,
       timeoutMs: 30_000,
+      settleAfterExit: true,
     });
   } catch (error) {
     if (isGitMissingError(error)) {
@@ -1428,12 +1430,13 @@ export function applyTurnChangeSetAction(
           }
           const canApply = await canApplyRecordedPatch(value, revert);
           const reverseOnly = !canApply && await canApplyRecordedPatch(value, !revert);
-          if (!canApply && !reverseOnly && !records.read(record))
-            throw new TurnChangeSetActionError('conflict', 'The workspace no longer matches the recorded patch.');
           await assertCanApply?.();
           const changed = await applyHistoryPatch({
             records, workspace, record, detailDigest: digestHistoryBytes(raw!), direction: action, assertCurrent: check,
             prepare() {
+              if (!canApply && !reverseOnly) {
+                throw new TurnChangeSetActionError('conflict', 'The workspace no longer matches the recorded patch.');
+              }
               const changes: HistoryPathChange[] = [];
               const backwards = reverseOnly ? !revert : revert;
               for (const diff of parseDiffs(value.id, value.unifiedDiff)) {
@@ -1571,7 +1574,7 @@ export async function getTurnChangeSets(
       details.push({
         ...summary,
         isReversible: isReversiblePatch(value),
-        diffs: parseDiffs(value.id, value.unifiedDiff),
+        diffs: parseDiffs(value.id, value.unifiedDiff, value.files),
       });
     } catch (error) {
       log.warn('turn change-set detail read failed', { sessionId, id, error });

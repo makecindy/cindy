@@ -170,8 +170,12 @@ test('a declared plugin event fires its routine once on the Host and a repeat de
   const routine = await f.createRoutine();
   assert.equal(pluginEventSinkReady(), false);
   assert.deepEqual(await f.publish('evt-before'), { ok: false, message: HOST_ROUTINE_EVENTS_NOT_READY });
+  assert.equal(f.maintenance.capture()!.webhookStatus(routine), null);
 
   await f.startScheduler();
+  const webhookStatus = f.maintenance.capture()!.webhookStatus(routine);
+  assert.equal(webhookStatus?.hasSecret, true);
+  assert.deepEqual(webhookStatus?.plugins?.map(item => item.plugin), [f.plugin]);
   assert.deepEqual(await f.publish('evt-1'), { ok: true, accepted: 1, duplicate: false });
   await settle(() => f.fires.length === 1, 'routine run');
   assert.equal(f.fires[0]!.scheduleId, routine.id);

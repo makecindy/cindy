@@ -1,3 +1,5 @@
+import { LocalMerge } from './LocalMerge';
+import { ReviewComments, useAddReviewComment } from './ReviewComments';
 import { Badge } from '@/components/ui/badge';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { SearchInput } from '@/components/ui/search-input';
@@ -1473,6 +1475,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--panel-bg)]">
+      <ReviewComments sessionId={crossSession ? '' : sessionId} deviceId={deviceLinkDeviceId}>
       <header
         ref={setHeaderEl}
         className={cn(
@@ -1604,6 +1607,21 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
             />}
           </div>
         </div>
+        {source === 'branch' && sessionId && !svn && !deviceLinkDeviceId &&
+          !window.electronAPI.hostClientMode && data?.scope.worktreePath && data.scope.branch &&
+          data.scope.source !== 'remote' && window.electronAPI.gitReview.previewLocalMerge &&
+          window.electronAPI.gitReview.localMerge && (
+            <LocalMerge
+              key={JSON.stringify([sessionId, data.scope.repoRoot, data.scope.branch])}
+              sessionId={sessionId}
+              sourceBranch={data.scope.branch}
+              candidates={branchCandidates}
+              disabled={!canWrite}
+              preview={window.electronAPI.gitReview.previewLocalMerge}
+              merge={window.electronAPI.gitReview.localMerge}
+              refresh={sourceState.refresh}
+            />
+          )}
         {!svn && effectiveWriteDisabledReasons.length > 0 && (
           <div className="mt-2 flex items-start gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--warning-bg-soft)] px-2.5 py-2 text-11 leading-relaxed text-[var(--text-secondary)]">
             <AlertTriangle size={13} className="mt-0.5 shrink-0 text-[var(--warning-fg)]" />
@@ -1926,6 +1944,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
           }
         />
       )}
+      </ReviewComments>
     </div>
   );
 }
@@ -3092,7 +3111,11 @@ function OperationNotice({
       details={
         [
           errorDetails,
-          failed.length > 0 ? `${failed[0].path}: ${failed[0].stderr || failed[0].error}` : '',
+          ...failed.map(({ path, error, stderr }) => {
+            const diagnostic = stderr?.trim();
+            const reason = diagnostic && !error.includes(diagnostic) ? `${error} (${diagnostic})` : error;
+            return `${path}: ${reason}`.replace(/\r?\n/g, ' ');
+          }),
         ]
           .filter(Boolean)
           .join('\n') || undefined
@@ -4391,7 +4414,7 @@ export function BranchBaseDropdown({
     options: {
       current: (rows) => rows.find((row) => row.hasAttribute('data-menu-current')),
       currentAttributes: ['data-menu-current'],
-      keyboardSource: inputRef.current ?? undefined,
+      keyboardSource: () => inputRef.current,
     },
   });
   const normalizedQuery = query.trim().toLowerCase();
@@ -4908,8 +4931,10 @@ function FileRow({
         ]
       : []),
   ];
+  const onComment = useAddReviewComment();
   const plainDiffBody = (
     <PlainUnifiedDiff
+      onComment={onComment}
       diff={diff}
       viewMode={viewMode}
       wordWrap={wordWrap}

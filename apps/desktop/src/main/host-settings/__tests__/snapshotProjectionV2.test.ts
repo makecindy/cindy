@@ -116,3 +116,91 @@ describe('全字段公开投影', () => {
     expect(JSON.stringify(out)).not.toContain('PRIVATE'); expect(out.fields).not.toHaveProperty('private.unsupported');
   });
 });
+
+describe('集合含旧协议不认识的取值', () => {
+  type CollectionState = NonNullable<ReadonlySettingsInspection['collections']>[string];
+  const errandFields = (overrides: Record<string, unknown> = {}) => ({
+    harness: 'codex', modelConfigured: true, providerConfigured: true, effort: 'high', fastMode: false,
+    permissionMode: 'auto', workingDirConfigured: false, ...overrides,
+  });
+  const errand = (overrides: Record<string, unknown> = {}) => ({
+    key: 'PRIVATE-plugin',
+    fields: Object.fromEntries(Object.entries(errandFields(overrides)).map(([key, item]) => [key, value(item)])),
+  });
+  const published = (ordinal: number, overrides: Record<string, unknown> = {}) =>
+    ({ ordinal, source: 'override', ...errandFields(overrides) });
+  const tool = (name: string) => ({ key: name, fields: { scope: value('user'), tool: value(name), enabled: value(true) } });
+  const project = (id: 'pluginErrandPrefs' | 'builtinToolOverrides', state: CollectionState) => {
+    const raw = input();
+    raw.collections![id] = state;
+    const out = projectSettingsSnapshotV2(raw, ids);
+    settingsSnapshotReportV2Schema.parse({ ...SETTINGS_SNAPSHOT_V2_COMPATIBILITY_FIXTURE, ...out });
+    return out.collections[id];
+  };
+  const unknownValues = [
+    ['permissionMode', 'ask'], ['permissionMode', 'bypassPermissions'], ['harness', 'acp'],
+  ] as const;
+
+  it.each(unknownValues)('%s=%s只略去所在条目，同组其他条目和原序号保留', (field, unknown) => {
+    const result = project('pluginErrandPrefs', {
+      status: 'value', total: 3, complete: true,
+      entries: [errand(), errand({ [field]: unknown }), errand({ harness: 'pi', permissionMode: 'plan' })],
+    });
+    expect(result).toEqual({
+      status: 'partial', total: 3, omitted: 1,
+      entries: [published(1), published(3, { harness: 'pi', permissionMode: 'plan' })],
+    });
+    expect(JSON.stringify(result)).not.toContain(unknown);
+  });
+  it('整组都不认识时保留总数并全部计入略去数', () => {
+    expect(project('pluginErrandPrefs', {
+      status: 'value', total: 3, complete: true,
+      entries: unknownValues.map(([field, unknown]) => errand({ [field]: unknown })),
+    })).toEqual({ status: 'partial', total: 3, omitted: 3, entries: [] });
+  });
+  it('总量未知时略去数也保持未知', () => {
+    const state = (names: string[]): CollectionState =>
+      ({ status: 'value', total: null, complete: false, entries: names.map(tool) });
+    expect(project('builtinToolOverrides', state(['future-tool']))).toEqual({ status: 'partial', total: null, omitted: null, entries: [] });
+    expect(project('builtinToolOverrides', state(['future-tool', 'browser']))).toEqual({
+      status: 'partial', total: null, omitted: null,
+      entries: [{ ordinal: 2, source: 'override', scope: 'user', tool: 'browser', enabled: true }],
+    });
+  });
+  it.each([2, 5])('读取器已知不完整、总数为%s时合并计算略去数', total => {
+    expect(project('pluginErrandPrefs', {
+      status: 'value', total, complete: false, entries: [errand({ harness: 'acp' }), errand()],
+    })).toEqual({ status: 'partial', total, omitted: total - 1, entries: [published(2)] });
+  });
+  it('略去后仍超出条数上限时，预算裁剪继续累计略去数', () => {
+    const result = project('pluginErrandPrefs', {
+      status: 'value', total: 40, complete: true,
+      entries: Array.from({ length: 40 }, (_, index) => errand(index === 0 ? { permissionMode: 'ask' } : {})),
+    });
+    expect(result.entries.length).toBeGreaterThan(0);
+    expect(result.entries[0].ordinal).toBe(2);
+    expect(result).toMatchObject({ status: 'partial', total: 40, omitted: 40 - result.entries.length });
+  });
+  it('全部取值都认识时输出逐字不变', () => {
+    expect(JSON.stringify(project('pluginErrandPrefs', {
+      status: 'value', total: 2, complete: true, entries: [errand(), errand({ harness: null, permissionMode: null })],
+    }))).toBe('{"status":"complete","total":2,"omitted":0,"entries":['
+      + '{"ordinal":1,"source":"override","harness":"codex","modelConfigured":true,"providerConfigured":true,"effort":"high","fastMode":false,"permissionMode":"auto","workingDirConfigured":false},'
+      + '{"ordinal":2,"source":"override","harness":null,"modelConfigured":true,"providerConfigured":true,"effort":"high","fastMode":false,"permissionMode":null,"workingDirConfigured":false}]}');
+  });
+  it.each(['unreadable', 'private'] as const)('同组有字段为%s时仍整组失败关闭', status => {
+    const blocked = errand();
+    expect(project('pluginErrandPrefs', {
+      status: 'value', total: 2, complete: true,
+      entries: [errand({ permissionMode: 'ask' }), { ...blocked, fields: { ...blocked.fields, effort: { status } } }],
+    })).toEqual({ status, total: null, omitted: null, entries: [] });
+  });
+  it.each([
+    { total: 1, complete: false }, { total: 1, complete: true }, { total: 3, complete: true },
+    { total: null, complete: true }, { total: 2.5, complete: false }, { total: -1, complete: false },
+  ])('总数按略去前的条目校验，拒绝$total/$complete', ({ total, complete }) => {
+    expect(project('pluginErrandPrefs', {
+      status: 'value', total, complete, entries: [errand(), errand({ permissionMode: 'ask' })],
+    })).toEqual({ status: 'unreadable', total: null, omitted: null, entries: [] });
+  });
+});

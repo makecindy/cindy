@@ -36,6 +36,8 @@ class FakeBackend:
         self.write_pipes = {}
         self.write_done = []
         self.on_set_selection = None
+        self.on_unset_selection = None
+        self.unset_count = 0
         self.on_pump = None
 
     def screensaver_active(self):
@@ -49,6 +51,12 @@ class FakeBackend:
         self.offered = list(mime_types)
         if self.on_set_selection:
             return self.on_set_selection(mime_types)
+        return True
+
+    def unset_selection(self):
+        self.unset_count += 1
+        if self.on_unset_selection:
+            self.on_unset_selection()
         return True
 
     def selection_read(self, mime_type):
@@ -246,6 +254,42 @@ class GnomeClipboardTests(unittest.TestCase):
 
         session.shutdown()
         self.assertTrue(backend.stopped)
+
+    def owned_session(self):
+        backend = FakeBackend()
+        session = module.GnomeClipboardSession(backend)
+        backend.on_set_selection = lambda _mimes: session.on_owner_changed(
+            {"session-is-owner": True}
+        ) or True
+        written = session.handle_request({"id": 1, "op": "write", "content": {"text": "synced"}})
+        return backend, session, written["version"]
+
+    def test_clears_only_its_own_current_content(self):
+        backend, session, version = self.owned_session()
+        backend.on_unset_selection = lambda: session.on_owner_changed({})
+        reply = session.handle_request({"id": 2, "op": "clear", "version": version})
+        self.assertEqual(reply, {"id": 2, "version": session.version_token()})
+        self.assertNotEqual(reply["version"], version)
+        self.assertEqual(
+            session.handle_request({"id": 3, "op": "read"}),
+            {"id": 3, "formats": [], "content": {}},
+        )
+
+    def test_reports_no_clear_when_newer_content_wins_the_race(self):
+        newer = {"session-is-owner": False, "mime-types": ["text/html"]}
+        for stage in ("before", "during"):
+            with self.subTest(stage=stage):
+                backend, session, version = self.owned_session()
+                if stage == "before":
+                    session.on_owner_changed(newer)
+                else:
+                    backend.on_unset_selection = lambda: session.on_owner_changed(newer)
+                self.assertEqual(
+                    session.handle_request({"id": 2, "op": "clear", "version": version}),
+                    {"id": 2, "error": "DESKTOP_CLIPBOARD_CHANGED"},
+                )
+                self.assertEqual(backend.unset_count, 0 if stage == "before" else 1)
+                self.assertEqual(session.owner_types, ["text/html"])
 
 
 if __name__ == "__main__":

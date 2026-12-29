@@ -59,7 +59,7 @@
   "tabOwned": "Partagées par moi",
   "startIntro": "Invitez un coéquipier à consulter tout le contenu de cette tâche et à travailler avec le même Agent.",
   "runsOnThisDevice": "S'exécute sur cet appareil",
-  "inviteNotice": "Toute personne disposant de l'invitation peut rejoindre la tâche après s'être connectée, avec le même accès à l'Agent que l'hôte.",
+  "inviteNotice": "Toute personne disposant de l'invitation peut rejoindre la tâche après s'être connectée. Les messages des invités utilisent le niveau d’autorisation choisi par l’hôte pour cette tâche, y compris l’accès complet. Les messages des invités ne peuvent pas déclencher l’attribution de tâches aux Workers. Demandez à l’hôte d’envoyer la demande.",
   "offlineAutoClose": "Le partage se ferme automatiquement lorsque l'hôte passe hors ligne.",
   "inviteBoxHint": "Envoyez le lien à votre coéquipier. Il peut l'ouvrir pour rejoindre la tâche, ou le coller dans « Rejoindre la tâche » dans Cindy.",
   "invitationMessage": "Vous êtes invité à rejoindre « {{title}} »\n{{link}}\nOuvrez le lien pour rejoindre la tâche. Si Cindy ne s'ouvre pas, choisissez « Rejoindre la tâche » dans Cindy et collez ce lien.",

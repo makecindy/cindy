@@ -35,6 +35,7 @@ import { deviceName } from '../device-link/deviceName.js';
 import { getResolvedMainLocale, mainStringKeysUnder, rawMainString } from '../i18n.desktop.js';
 import { getSessionRowSnapshot } from '../localDb/ipc/sessions.js';
 import { createLogger } from '../logger.js';
+import { markMainLoopOperation } from '../diagnostics/eventLoopLagMonitorCore.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
 import { onActiveCatalogChanged } from '../maker-host/active-catalog.js';
 import { onProviderDisableChange } from '../maker-host/model-disable-store.js';
@@ -277,7 +278,10 @@ export class QuotaOverviewService {
   private syncInteractiveTimer(): void {
     if (this.started && this.interactive) {
       if (!this.interactiveTimer) {
-        this.interactiveTimer = setInterval(() => this.refresh(false), INTERACTIVE_REFRESH_MS);
+        this.interactiveTimer = setInterval(() => {
+          markMainLoopOperation('timer:quota-refresh');
+          this.refresh(false);
+        }, INTERACTIVE_REFRESH_MS);
       }
     } else if (this.interactiveTimer) {
       clearInterval(this.interactiveTimer);
@@ -366,10 +370,13 @@ export class QuotaOverviewService {
     this.scheduleRebuild(0, force);
   }
 
+  private isBackgroundRead(): boolean {
+    return !this.interactive && !this.attendedNext;
+  }
+
   private refreshLegacySubscriptions(force: boolean, providersToRefresh?: ReadonlySet<string>): void {
     if (providersToRefresh?.size === 0) return;
-    void getDesktopProviderService()
-      .listProviders({ allowSideEffects: false })
+    void listQuotaProviders(!force && this.isBackgroundRead(), providersToRefresh)
       .then((providers) => {
         for (const provider of providers) {
           if (!provider.connected || provider.suspended || provider.removed) continue;
@@ -407,7 +414,9 @@ export class QuotaOverviewService {
       onActiveCatalogChanged(() => this.scheduleRebuild()),
       onMenubarRouteConfigChanged(() => this.scheduleRebuild()),
       onAppSessionStable(() => {
-        if (this.readyPeers.size) this.scheduleRebuild(0);
+        const ownerRestored = getActiveAppSession().dataOwnerId === this.usageOwnerId;
+        if (ownerRestored) this.sharedReader?.refresh();
+        if (ownerRestored || this.readyPeers.size) this.scheduleRebuild(0);
       }),
       onDeviceLinkConnectivitySignal(signal => {
         if (signal.kind === 'network-changed') return;
@@ -468,7 +477,10 @@ export class QuotaOverviewService {
         }),
       );
     }
-    this.periodicTimer = setInterval(() => this.scheduleRebuild(), PERIODIC_REBUILD_MS);
+    this.periodicTimer = setInterval(() => {
+      markMainLoopOperation('timer:quota-rebuild');
+      this.scheduleRebuild();
+    }, PERIODIC_REBUILD_MS);
     this.syncInteractiveTimer();
     this.sharedReader ??= new SharedQuotaReader({
       scope: sharedQuotaScope,
@@ -589,7 +601,7 @@ export class QuotaOverviewService {
     this.building = true;
     const force = this.forceNext;
     this.forceNext = false;
-    const background = !this.interactive && !this.attendedNext;
+    const background = this.isBackgroundRead();
     this.attendedNext = false;
     const resetReads = this.resetReadsNext;
     this.resetReadsNext = null;
@@ -652,7 +664,7 @@ export class QuotaOverviewService {
     const collected = await collectMenubarInputs({
       nowMs,
       now: Date.now,
-      listProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
+      listProviders: () => listQuotaProviders(background && !force, resetReads?.providers),
       listPluginEngines: () => listPluginEngineViews(),
       readPluginEnginePool: (providerId) => readPluginEnginePoolView(providerId, undefined, forceProvider(providerId)),
       readLocalPluginAccountQuotaModels,
@@ -1163,6 +1175,13 @@ function sharedQuotaScope(): string | null {
 
 function isSharedSource(source: MenubarSourceInput): boolean {
   return source.kind === 'subscription' && !!source.shared;
+}
+
+function listQuotaProviders(background: boolean, resetProviders?: ReadonlySet<string>) {
+  return getDesktopProviderService().listProviders({
+    allowSideEffects: false,
+    ...(background ? { backgroundQuota: { resetProviders } } : {}),
+  });
 }
 
 function hasDataOwner(): boolean {

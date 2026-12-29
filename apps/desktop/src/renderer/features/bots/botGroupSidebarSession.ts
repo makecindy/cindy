@@ -12,6 +12,8 @@ import {
 } from '@cindy/maker-shared/botGroupPresentation';
 import {
   botGroupOwnWords,
+  groupPluginSummary,
+  stripBotGroupAttachmentLinks,
   type BotGroupMemberView,
   type BotGroupMessageView,
   type BotGroupThreadRootKind,
@@ -184,7 +186,7 @@ function clipAuthorName(raw: string, maxWeight = AUTHOR_WEIGHT_LIMIT): string {
 
 function cleanTopicTitleText(text: string | undefined): string {
   if (!text) return '';
-  return text
+  return stripBotGroupAttachmentLinks(text)
     .replace(MARKDOWN_LINK_RE, '$1')
     .replace(INLINE_BOLD_RE, '$1')
     .replace(/\s+/g, ' ')
@@ -346,6 +348,7 @@ export function formatGroupThreadTabTitle({
 
   if (!body) return undefined;
 
+  body = groupPluginSummary(body, translatedOrEmpty(t, 'settings.tabs.ghosts') || 'Plugin');
   const author = resolveGroupThreadAuthorName(root, summary, members, t);
   if (!author) return clipText(body, TITLE_LIMIT);
 

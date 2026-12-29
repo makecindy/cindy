@@ -470,6 +470,30 @@ describe('requestRemoteProviderModelsAutoRefresh', () => {
     mod.clearAllDeviceProviders();
   });
 
+  it('ignores a late refusal from before peer recovery', async () => {
+    let refuse!: (error: Error) => void;
+    const pending = new Promise<void>((_, reject) => { refuse = reject; });
+    const first = mod.requestRemoteProviderModelsAutoRefresh('host', 1, () => pending);
+    await Promise.resolve();
+    mod.clearRemoteProviderAutoRefreshUnsupported('host');
+    refuse(new Error('[CHANNEL_NOT_ALLOWED] unsupported'));
+    await first;
+    const refresh = vi.fn(async () => undefined);
+    expect(await mod.requestRemoteProviderModelsAutoRefresh('host', 1, refresh)).toBe(true);
+    expect(refresh).toHaveBeenCalledOnce();
+  });
+
+  it('keeps successful refresh cooldowns and other computers’ refusals on peer recovery', async () => {
+    const refresh = vi.fn(async () => undefined);
+    const unsupported = vi.fn(async () => { throw new Error('[CHANNEL_NOT_ALLOWED] unsupported'); });
+    await mod.requestRemoteProviderModelsAutoRefresh('other', 1, unsupported);
+    await mod.requestRemoteProviderModelsAutoRefresh('host', 1, refresh);
+    mod.clearRemoteProviderAutoRefreshUnsupported('host');
+    await mod.requestRemoteProviderModelsAutoRefresh('host', 1, refresh);
+    await mod.requestRemoteProviderModelsAutoRefresh('other', 1, refresh);
+    expect(refresh).toHaveBeenCalledOnce();
+  });
+
   it('throttles repeated opens, skips scoped peers, caches unsupported per epoch, and resets on clearAll', async () => {
     let now = 1_000;
     const trigger = vi.fn(async () => undefined);
