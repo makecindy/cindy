@@ -394,12 +394,22 @@ function AgentVersionRow({
     }
     let cancelled = false;
     void managedCliApi(kind, 'get').then(
-      (res) => {
-        if (!cancelled) {
-          setLockedByEnv(res.lockedByEnv);
-          setHasResidualFiles(Boolean(res.hasResidualFiles));
-          onManagedCliStatusChange?.(kind, { disabled: true, lockedByEnv: res.lockedByEnv }, false);
+      async (res) => {
+        if (cancelled) return;
+        if (!res.disabled) {
+          const versionRes = await window.electronAPI.maker?.agent?.getBinaryVersion(kind).catch(() => null);
+          if (cancelled) return;
+          if (versionRes && versionRes.error !== 'engine_disabled' && versionRes.error !== 'binary_not_ready') {
+            setLockedByEnv(false);
+            setHasResidualFiles(false);
+            onManagedCliStatusChange?.(kind, { disabled: false, lockedByEnv: false }, true);
+            void onRefresh(!hostClient);
+            return;
+          }
         }
+        setLockedByEnv(res.lockedByEnv);
+        setHasResidualFiles(Boolean(res.hasResidualFiles));
+        onManagedCliStatusChange?.(kind, { disabled: true, lockedByEnv: res.lockedByEnv }, false);
       },
       () => {
         if (!cancelled) {
@@ -410,7 +420,7 @@ function AgentVersionRow({
       },
     );
     return () => { cancelled = true; };
-  }, [hostClient, isDisabled, kind, managedCliApi, onManagedCliStatusChange, state.loading]);
+  }, [hostClient, isDisabled, kind, managedCliApi, onManagedCliStatusChange, onRefresh, state.loading]);
   const stateRef = useRef(state);
   stateRef.current = state;
   const currentVersion = state.version ? extractSemver(state.version) : null;

@@ -486,4 +486,56 @@ describe('AboutSection managed CLI and Windows local engine synchronization', ()
       expect(screen.queryByText('settings.about.harnessUninstalledError')).toBeNull();
     });
   });
+
+  it('reconciles to enabled when another window completes reinstall before the initial managedCli probe resolves', async () => {
+    disabledByKind.codex = true;
+    localSourceByKind.codex = { path: '', invalid: false };
+    const initialManagedCliGet = Promise.withResolvers<{
+      disabled: boolean;
+      lockedByEnv: boolean;
+      cleanupIncomplete: boolean;
+      hasResidualFiles: boolean;
+    }>();
+    let interceptedFirstCodexGet = false;
+    const baseManagedCli = managedCli.getMockImplementation()!;
+    managedCli.mockImplementation((kind: ManagedKind, action: 'get' | 'uninstall' | 'install') => {
+      if (kind === 'codex' && action === 'get' && !interceptedFirstCodexGet) {
+        interceptedFirstCodexGet = true;
+        return initialManagedCliGet.promise;
+      }
+      return baseManagedCli(kind, action);
+    });
+
+    renderAbout();
+
+    const chooseCodexBtn = (await screen.findByRole('button', {
+      name: 'Codex — settings.about.storage.localEngine',
+    })) as HTMLButtonElement;
+    await waitFor(() => {
+      expect(interceptedFirstCodexGet).toBe(true);
+      expect(chooseCodexBtn.disabled).toBe(true);
+    });
+
+    disabledByKind.codex = false;
+    await act(async () => {
+      for (const listener of authStateListeners) {
+        listener({ agentKind: 'codex' });
+      }
+    });
+
+    await act(async () => {
+      initialManagedCliGet.resolve({
+        disabled: false,
+        lockedByEnv: false,
+        cleanupIncomplete: false,
+        hasResidualFiles: false,
+      });
+    });
+
+    await waitFor(() => {
+      expect(chooseCodexBtn.disabled).toBe(false);
+      expect(screen.queryByText('settings.about.harnessUninstalledError')).toBeNull();
+      expect(screen.queryByText('settings.about.version.uninstalled')).toBeNull();
+    });
+  });
 });
