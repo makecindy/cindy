@@ -6,6 +6,7 @@ import {
   type BrowserElementQuery,
 } from '@cindy/browser-control-runtime';
 import type { WebContents } from 'electron';
+import { runWebContentsOpWithGuard, type RunWebContentsOpGuardOptions } from '../../rsb-browser-bridge/webContentsGuard.js';
 
 interface AutomationLogger {
   warn(message: string, ...args: unknown[]): void;
@@ -169,10 +170,39 @@ interface LayoutMetricsViewport {
 }
 
 interface LayoutMetricsResult {
-  cssVisualViewport?: LayoutMetricsViewport;
+  cssContentSize?: { width: number; height: number };
+  contentSize?: { width: number; height: number };
+  cssVisualViewport?: LayoutMetricsViewport & { zoom?: number };
   cssLayoutViewport?: LayoutMetricsViewport;
   visualViewport?: LayoutMetricsViewport;
   layoutViewport?: LayoutMetricsViewport;
+}
+
+const SCREENSHOT_ISOLATED_WORLD = 1005;
+const MAX_FULL_PAGE_DIMENSION = 16_000;
+const MAX_FULL_PAGE_PIXELS = 32_000_000;
+
+function fullPageClip(metrics: LayoutMetricsResult, devicePixelRatio: unknown) {
+  const size = metrics?.cssContentSize ?? metrics?.contentSize;
+  if (!size || !Number.isFinite(size.width) || !Number.isFinite(size.height) || size.width <= 0 || size.height <= 0) {
+    throw new Error('fullPage screenshot requires valid page dimensions');
+  }
+  const pageZoom = metrics.cssVisualViewport?.zoom ?? 1;
+  if (typeof devicePixelRatio !== 'number' || !Number.isFinite(devicePixelRatio) || devicePixelRatio <= 0 ||
+      !Number.isFinite(pageZoom) || pageZoom <= 0) {
+    throw new Error('fullPage screenshot requires a valid device pixel ratio and page zoom');
+  }
+  const deviceScaleFactor = devicePixelRatio / pageZoom;
+  const width = Math.ceil(size.width);
+  const height = Math.ceil(size.height);
+  const pixelWidth = Math.ceil(Math.max(width, width * deviceScaleFactor, metrics.contentSize?.width ?? 0));
+  const pixelHeight = Math.ceil(Math.max(height, height * deviceScaleFactor, metrics.contentSize?.height ?? 0));
+  const pixelCount = pixelWidth * pixelHeight;
+  if (pixelWidth > MAX_FULL_PAGE_DIMENSION || pixelHeight > MAX_FULL_PAGE_DIMENSION ||
+      !Number.isFinite(pixelCount) || pixelCount > MAX_FULL_PAGE_PIXELS) {
+    throw new Error('Page exceeds the fullPage screenshot size limit. Capture the visible viewport instead.');
+  }
+  return { x: 0, y: 0, width, height, scale: 1 };
 }
 
 export async function assertNonZeroGuestViewport(
@@ -2081,6 +2111,40 @@ export class RsbWebviewAutomation {
   getHumanVerificationBarrier(tabId: string): HumanVerificationBarrier | undefined {
     const barrier = this.barriersByTab.get(tabId);
     return barrier ? { kind: barrier.kind, evidence: [...barrier.evidence] } : undefined;
+  }
+
+  async captureFullPage(
+    wc: WebContents,
+    format: 'png' | 'jpeg',
+    guard: RunWebContentsOpGuardOptions,
+  ): Promise<string> {
+    return this.withDebugger(wc, async (send) => {
+      const deadline = Date.now() + guard.timeoutMs;
+      const [metrics, devicePixelRatio] = await runWebContentsOpWithGuard(
+        wc,
+        () => Promise.all([
+          send('Page.getLayoutMetrics') as Promise<LayoutMetricsResult>,
+          wc.executeJavaScriptInIsolatedWorld(SCREENSHOT_ISOLATED_WORLD, [{ code: 'window.devicePixelRatio' }]),
+        ]),
+        guard,
+      );
+      const clip = fullPageClip(metrics, devicePixelRatio);
+      const captured = await runWebContentsOpWithGuard(
+        wc,
+        () => send('Page.captureScreenshot', {
+          format,
+          ...(format === 'jpeg' ? { quality: 85 } : {}),
+          fromSurface: true,
+          captureBeyondViewport: true,
+          clip,
+        }),
+        { ...guard, timeoutMs: Math.max(1, deadline - Date.now()) },
+      ) as { data?: string };
+      if (typeof captured?.data !== 'string' || !captured.data) {
+        throw new Error('fullPage screenshot returned no image data');
+      }
+      return captured.data;
+    });
   }
 
   async snapshot(
