@@ -78,6 +78,19 @@ export interface SwitchOfferAdmission {
 
 type PerformSessionAgentSwitch = typeof import('./sessionAgentSwitchHandler.js').performSessionAgentSwitch;
 
+async function sessionAllowsFallbackHandoff(
+  sessionId: string,
+  runtimeSession: { remoteHostId?: string | null } | null,
+): Promise<boolean> {
+  if (runtimeSession) return !runtimeSession.remoteHostId;
+  const [row] = await getDbClient()
+    .drizzle.select({ remoteHostId: sessions.remoteHostId })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId))
+    .limit(1);
+  return row !== undefined && !row.remoteHostId;
+}
+
 export interface SessionRuntimeFallbackPorts<RuntimeSession extends { agentKind: string; remoteHostId?: string | null }> {
   maker: { getSession(sessionId: string): RuntimeSession | undefined; closeSession(sessionId: string): Promise<void> };
   readSessionRuntimeProfiles(sessionId: string): Promise<{
@@ -432,11 +445,13 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
         const isWindowGateCode = (code: string | undefined): boolean =>
           Boolean(code && (code === 'MODEL_CONTEXT_USAGE_UNKNOWN' || code.startsWith('MODEL_WINDOW_')));
         const errorCodeOf = (error: unknown, message: string): string | undefined => (
-          parseCode?.(message)?.code
-          ?? /\[?(MODEL_CONTEXT_USAGE_UNKNOWN|MODEL_WINDOW_[A-Z0-9_]+)\]?/.exec(message)?.[1]
-          ?? (error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
-            ? (error as { code: string }).code
-            : undefined)
+          isContextUsageUnknownError(error)
+            ? 'MODEL_CONTEXT_USAGE_UNKNOWN'
+            : (parseCode?.(message)?.code
+              ?? /\[?(MODEL_CONTEXT_USAGE_UNKNOWN|MODEL_WINDOW_[A-Z0-9_]+)\]?/.exec(message)?.[1]
+              ?? (error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+                ? (error as { code: string }).code
+                : undefined))
         );
         const runAgentSwitchFallback = async (
           fallbackHandoffRebuild: boolean,
@@ -550,7 +565,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
               return stopped('exhausted');
             }
           } catch (error) {
-            if (isContextUsageUnknownError(error)) throw error;
+            if (currentForFallback.agentKind === 'pi' && isContextUsageUnknownError(error)) throw error;
             const errMessage = error instanceof Error ? error.message : String(error);
             const errCode = errorCodeOf(error, errMessage);
             if (offerIsCurrent() && !isWindowGateCode(errCode)) {
@@ -611,11 +626,13 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
         try {
           result = await applyCandidate();
         } catch (error) {
-          if (isContextUsageUnknownError(error)) throw error;
+          if (currentForFallback.agentKind === 'pi' && isContextUsageUnknownError(error)) throw error;
           const errMessage = error instanceof Error ? error.message : String(error);
           const errCode = errorCodeOf(error, errMessage);
           if (isWindowGateCode(errCode)) {
-            if (usingGroup && !runtimeSession?.remoteHostId && selected.agentKind !== 'acp') {
+            const allowsHandoff = await sessionAllowsFallbackHandoff(sessionId, runtimeSession);
+            if (isContextUsageUnknownError(error) && !allowsHandoff) throw error;
+            if (usingGroup && allowsHandoff && selected.agentKind !== 'acp') {
               log.info('automatic session runtime fallback switching via handoff after window gate refusal', {
                 sessionId,
                 episodeAttempt,

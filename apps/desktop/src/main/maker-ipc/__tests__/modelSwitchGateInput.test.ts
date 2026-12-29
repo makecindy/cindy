@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import type { Catalog, Provider } from '@cindy/model-providers';
+import { MANAGED_LLAMACPP_PROVIDER_ID } from '../../../shared/llamaCpp';
+import { resolveConfiguredContextWindowValue } from '../../../shared/sessionContextWindow';
 import {
   describeModelWindowGateFailure,
   resolveFinalPiSwitchWindow,
@@ -27,6 +30,88 @@ describe('model switch gate input', () => {
     expect(resolveModelSwitchWindows({ ...base, runtimeAgentKind: 'pi', targetRouteProviderId: 'other',
       piPreview: { windowVerified: true, targetContextWindow: 64_000 } }))
       .toEqual({ verifiedTargetWindow: 64_000, verifiedCurrentWindow: undefined });
+  });
+
+  it('keeps a custom user provider modelLimit override in Pi model switch windows while tightening by session budget and capping non-custom providers', () => {
+    const modelId = 'Qwen3.8-FN-NVFP4-DQ6_K';
+    const row = {
+      id: modelId,
+      name: modelId,
+      contextWindow: 262_144,
+      contextWindowVerified: true,
+      efforts: [],
+      defaultEffort: null,
+    };
+    const makeProvider = (overrides: Partial<Provider>): Provider => ({
+      id: overrides.id ?? 'basalt',
+      name: overrides.id ?? 'basalt',
+      source: 'user',
+      agents: ['pi'],
+      auth: { method: 'apiKey' },
+      routing: { pi: { upstream: 'http://127.0.0.1:8080/v1', authStrategy: 'api-key-header' } },
+      models: { pi: [row] },
+      ...overrides,
+    });
+    const catalog: Pick<Catalog, 'providers'> = {
+      providers: [
+        makeProvider({ id: 'basalt', source: 'user' }),
+        makeProvider({ id: 'xd', source: 'builtin' }),
+        makeProvider({ id: 'org-gateway', source: 'organization' }),
+        makeProvider({ id: MANAGED_LLAMACPP_PROVIDER_ID, source: 'user', auth: { method: 'none' } }),
+        makeProvider({ id: 'codex-extra', source: 'user', auth: { method: 'oauth', native: 'codex' } }),
+      ],
+    };
+    const resolveFor = (sessionBudget: number | null) =>
+      (_agentKind: string, id: string, pid: string | null) =>
+        resolveConfiguredContextWindowValue({
+          catalog,
+          agent: 'pi',
+          sourceProviderId: pid,
+          modelId: id,
+          sessionBudget,
+          modelLimit: 524_288,
+        });
+
+    expect(
+      resolveModelSwitchWindows({
+        runtimeAgentKind: 'pi',
+        resolveRouteWindow: resolveFor(null),
+        model: modelId,
+        targetRouteProviderId: 'basalt',
+        currentRuntimeModel: modelId,
+        currentProviderId: 'basalt',
+        piPreview: { windowVerified: true, targetContextWindow: 524_288 },
+        liveCurrentWindow: 524_288,
+      }),
+    ).toEqual({ verifiedTargetWindow: 524_288, verifiedCurrentWindow: 524_288 });
+
+    expect(
+      resolveModelSwitchWindows({
+        runtimeAgentKind: 'pi',
+        resolveRouteWindow: resolveFor(300_000),
+        model: modelId,
+        targetRouteProviderId: 'basalt',
+        currentRuntimeModel: modelId,
+        currentProviderId: 'basalt',
+        piPreview: { windowVerified: true, targetContextWindow: 524_288 },
+        liveCurrentWindow: 524_288,
+      }),
+    ).toEqual({ verifiedTargetWindow: 300_000, verifiedCurrentWindow: 524_288 });
+
+    for (const pid of ['xd', 'org-gateway', MANAGED_LLAMACPP_PROVIDER_ID, 'codex-extra']) {
+      expect(
+        resolveModelSwitchWindows({
+          runtimeAgentKind: 'pi',
+          resolveRouteWindow: resolveFor(null),
+          model: modelId,
+          targetRouteProviderId: pid,
+          currentRuntimeModel: modelId,
+          currentProviderId: pid,
+          piPreview: { windowVerified: true, targetContextWindow: 524_288 },
+          liveCurrentWindow: 262_144,
+        }),
+      ).toEqual({ verifiedTargetWindow: 262_144, verifiedCurrentWindow: 262_144 });
+    }
   });
 
   it('uses the final native Pi window when owner-local metadata is missing, including a smaller window', () => {
