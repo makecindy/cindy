@@ -3343,11 +3343,35 @@ export class DeviceLinkClient {
     try { await this.openConnection(reason); } finally { done(); }
   }
 
+  private discardLiveSocket(reason: string, closeReason = 'reconnecting'): void {
+    const prev = this.ws;
+    this.ws = null;
+    if (!prev) return;
+    this.log.info(
+      `discarding live socket for reconnect (reason=${reason}, pending=${this.pending.size}, onlineForMs=${
+        this.onlineSinceAt === null ? 'never-online' : Math.max(0, Date.now() - this.onlineSinceAt)
+      })`,
+    );
+    this.onlineSinceAt = null;
+    try {
+      prev.close(1000, closeReason);
+    } catch {
+      closeOrTerminate(prev);
+    }
+    this.failNonReliablePending(
+      new DeviceLinkError('NOT_CONNECTED', `connection restarted (${reason})`),
+    );
+  }
+
   private async openConnection(reason: string): Promise<void> {
     if (this.stopped) return;
     if (this.opts.connectAllowed?.() === false) {
+      this.clearTimers();
+      this.resetLegacyInboundQueue();
       this.connectAttemptDeadlineWallAt = 0;
-      if (this.status === 'online') this.setStatus('connecting');
+      ++this.connEpoch;
+      this.discardLiveSocket(reason, 'connect disabled');
+      this.setStatus('connecting');
       return;
     }
     if (this.deferUntilServerRetry(reason)) return;
@@ -3361,24 +3385,7 @@ export class DeviceLinkClient {
     this.lastSocketErrorMessage = null;
     this.log.debug(`connecting (reason=${reason})`);
 
-    const prev = this.ws;
-    this.ws = null;
-    if (prev) {
-      this.log.info(
-        `discarding live socket for reconnect (reason=${reason}, pending=${this.pending.size}, onlineForMs=${
-          this.onlineSinceAt === null ? 'never-online' : Math.max(0, Date.now() - this.onlineSinceAt)
-        })`,
-      );
-      this.onlineSinceAt = null;
-      try {
-        prev.close(1000, 'reconnecting');
-      } catch {
-        closeOrTerminate(prev);
-      }
-      this.failNonReliablePending(
-        new DeviceLinkError('NOT_CONNECTED', `connection restarted (${reason})`),
-      );
-    }
+    this.discardLiveSocket(reason);
 
     let token: string | null = null;
     try {

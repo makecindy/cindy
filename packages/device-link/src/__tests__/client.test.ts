@@ -9037,6 +9037,21 @@ describe('DeviceLinkClient', () => {
       expect(h.sockets.length).toBe(2);
       h.current().ack();
       expect(h.client.getStatus()).toBe('online');
+
+      const liveBeforeSuppress = h.current();
+      allowed = false;
+      h.client.restartConnection('network-probe-timeout');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(liveBeforeSuppress.closed).toEqual({ code: 1000, reason: 'connect disabled' });
+      expect(h.client.getStatus()).toBe('connecting');
+      expect(h.sockets.length).toBe(2);
+
+      allowed = true;
+      h.client.connectNow('host-online', { keepInFlightAttempt: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.sockets.length).toBe(3);
+      h.current().ack();
+      expect(h.client.getStatus()).toBe('online');
     } finally {
       h.client.stop();
       vi.useRealTimers();
