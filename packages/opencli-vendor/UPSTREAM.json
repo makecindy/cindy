@@ -303,6 +303,9 @@
     },
     "clis/twitter/reply-dm.js": {
       "upstreamSha256": "05b84cbb7c32c5ef0abd6011e14ae87f4e555befce37e646a45d101d1fa75302"
+    },
+    "clis/gemini/utils.js": {
+      "upstreamSha256": "619a5bda3a8260208a82b9a25cee4b158b3bb70e2c4ecf199020040ffbb6b608"
     }
   },
   "files": {
@@ -681,7 +684,7 @@
     "clis/gemini/new.js": "fb98471158fe0babae0310818b2878042142745061402a2eff103ed02a24e59d",
     "clis/gemini/read.js": "0b22dcb9b0f36537bf0fbab10a04b60fd460962fc04e94449e87b2464d7c881c",
     "clis/gemini/status.js": "cac8154a9f2cf867b529828e07f0784442c957d87363108eab52f7233d3cacdf",
-    "clis/gemini/utils.js": "619a5bda3a8260208a82b9a25cee4b158b3bb70e2c4ecf199020040ffbb6b608",
+    "clis/gemini/utils.js": "32d242e2dcbb25de8dcd2b72ac2a74b81b6f95d971b5d53299b2cded7854bc6d",
     "clis/geogebra/add-circle.js": "bf8e1c50bc7feb7faa16ffcae45b0f47a79d747bea6d1bf25d3627c0a525b608",
     "clis/geogebra/add-line.js": "a30687a61752920ced0c52c3f44a5193adec07243025f4ab20b7a472f2a9ffcd",
     "clis/geogebra/add-point.js": "761a10516c31f899026e98afa659ecb348d29e44cf0b85cfd8235af8314bc877",

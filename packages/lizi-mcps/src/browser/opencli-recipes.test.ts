@@ -423,6 +423,142 @@ describe("bundled OpenCLI recipes", () => {
     expect(page.getActivePage()).toBe('gemini-target');
   });
 
+  describe('gemini deep research export tab matching', () => {
+    const geminiUrl = 'https://gemini.google.com/app/research-1';
+    const userDocUrl = 'https://docs.google.com/document/d/user-private-doc/edit';
+    const reportDocUrl = 'https://docs.google.com/document/d/new-research-report/edit';
+
+    const createGeminiExportPage = (options: {
+      tabsBefore: Array<Record<string, unknown>> | Error;
+      tabsAfter: Array<Record<string, unknown>> | Error;
+      exportResult?: Record<string, unknown> | null;
+    }) => {
+      let exported = false;
+      return {
+        tabs: async () => {
+          const snapshot = exported ? options.tabsAfter : options.tabsBefore;
+          if (snapshot instanceof Error) throw snapshot;
+          return snapshot;
+        },
+        evaluate: async (js: string) => {
+          if (js === 'window.location.href') return geminiUrl;
+          exported = true;
+          return options.exportResult ?? { ok: false, step: 'export-docs', currentUrl: geminiUrl, urls: [] };
+        },
+      } as unknown as IPage;
+    };
+
+    it('ignores pre-existing Google Docs tabs when export opens no new tab', async () => {
+      const existingTabs = [
+        { page: 'gemini-1', url: geminiUrl, active: true },
+        { page: 'user-doc', url: userDocUrl, active: false },
+      ];
+      const page = createGeminiExportPage({
+        tabsBefore: existingTabs,
+        tabsAfter: existingTabs,
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(page, 1)).resolves.toEqual({
+        url: '',
+        source: 'none',
+      });
+    });
+
+    it('falls through to currentUrl and captured urls instead of returning a pre-existing Docs tab', async () => {
+      const existingTabs = [
+        { page: 'user-doc', url: userDocUrl, active: false },
+        { page: 'gemini-1', url: geminiUrl, active: true },
+      ];
+      const currentUrlPage = createGeminiExportPage({
+        tabsBefore: existingTabs,
+        tabsAfter: existingTabs,
+        exportResult: {
+          ok: true,
+          step: 'same-tab-docs',
+          currentUrl: reportDocUrl,
+          urls: [],
+        },
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(currentUrlPage, 1)).resolves.toEqual({
+        url: reportDocUrl,
+        source: 'window-open',
+      });
+
+      const networkUrlPage = createGeminiExportPage({
+        tabsBefore: existingTabs,
+        tabsAfter: existingTabs,
+        exportResult: {
+          ok: true,
+          step: 'done',
+          currentUrl: geminiUrl,
+          urls: [`fetch-body-docs-id::${reportDocUrl}`],
+        },
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(networkUrlPage, 1)).resolves.toEqual({
+        url: reportDocUrl,
+        source: 'network',
+      });
+    });
+
+    it('returns the newly opened report tab rather than an earlier user Docs tab', async () => {
+      const tabsBefore = [
+        { page: 'user-doc', url: userDocUrl, active: false },
+        { page: 'gemini-1', url: geminiUrl, active: true },
+      ];
+      const tabsAfter = [
+        ...tabsBefore,
+        { page: 'report-doc', url: reportDocUrl, active: true },
+      ];
+      const page = createGeminiExportPage({ tabsBefore, tabsAfter });
+      await expect(gemini.exportGeminiDeepResearchReport(page, 1)).resolves.toEqual({
+        url: reportDocUrl,
+        source: 'tab',
+      });
+    });
+
+    it('returns the newly opened report tab when no Docs tab existed before export', async () => {
+      const page = createGeminiExportPage({
+        tabsBefore: [{ page: 'gemini-1', url: geminiUrl, active: true }],
+        tabsAfter: [
+          { page: 'gemini-1', url: geminiUrl, active: false },
+          { page: 'report-doc', url: reportDocUrl, active: true },
+        ],
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(page, 1)).resolves.toEqual({
+        url: reportDocUrl,
+        source: 'tab',
+      });
+    });
+
+    it('ignores a pre-existing Docs tab whose fragment changed or when baseline tabs cannot be read', async () => {
+      const fragmentChangedPage = createGeminiExportPage({
+        tabsBefore: [{ page: 'user-doc', url: userDocUrl, active: false }],
+        tabsAfter: [{ page: 'user-doc', url: `${userDocUrl}#heading=h.1`, active: false }],
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(fragmentChangedPage, 1)).resolves.toEqual({
+        url: '',
+        source: 'none',
+      });
+
+      const failedBaselinePage = createGeminiExportPage({
+        tabsBefore: new Error('tabs unavailable'),
+        tabsAfter: [{ page: 'user-doc', url: userDocUrl, active: false }],
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(failedBaselinePage, 1)).resolves.toEqual({
+        url: '',
+        source: 'none',
+      });
+
+      const idlessTabsPage = createGeminiExportPage({
+        tabsBefore: [{ url: userDocUrl }],
+        tabsAfter: [{ url: userDocUrl }, { url: reportDocUrl }],
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(idlessTabsPage, 1)).resolves.toEqual({
+        url: reportDocUrl,
+        source: 'tab',
+      });
+    });
+  });
+
   it.each(['target-id', 1])('preserves tab binding if explicit selection %s cannot focus', async target => {
     const page = new OpenCliPage({ targetId: 'original', call: async request => {
       if (request.action === 'focus') return { ok: false, action: request.action, message: 'fixture focus failed' };
