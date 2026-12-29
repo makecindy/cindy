@@ -150,6 +150,9 @@ vi.mock('@/lib/makerChatStore', () => {
       ensureInitialMessages: vi.fn(),
       getRunningSnapshot: () => running,
       subscribeAll: () => () => {},
+      subscribePendingInteractions: () => () => {},
+      peekPendingInteractions: () => null,
+      refreshPendingInteractions: async () => true,
     },
   };
 });
@@ -173,6 +176,7 @@ vi.mock('@/lib/silencedSessionDoneStore', () => {
     getInflightSilencedSessionIdsSnapshot: () => empty,
   };
 });
+vi.mock('../companionWorkerWaits', () => ({ isLocalSessionWaiting: () => false, listAttentionWorkers: () => [], subscribeAttentionWorkers: () => () => {} }));
 vi.mock('../BotDeleteDialog', () => ({ BotDeleteDialog: () => null }));
 vi.mock('../BotGroupCreateDialog', () => ({ BotGroupCreateDialog: () => null }));
 vi.mock('../BotRosterView', () => ({ BotRosterView: () => null }));

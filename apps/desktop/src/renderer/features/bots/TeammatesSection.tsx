@@ -37,6 +37,10 @@ import {
 import { useTeammateMenuPointerGuard } from './useTeammateMenuPointerGuard';
 import type { SidebarPartnerDescriptor } from './useBotWorkspaceData';
 import { useCompanionNestedTasks } from './useCompanionNestedTasks';
+import { useCompanionDecisions } from './useCompanionDecisions';
+import { companionStatusWithDecisions, withOwnProblems, type CompanionProblem } from './companionDecisions';
+import { ownCompanionProblem } from './teammateRosterStatus';
+import { CompanionDecisionStrip } from './CompanionDecisionPanel';
 import { acknowledgePartnerTaskDone, usePartnerTaskDoneAckMap } from './partnerTaskDoneAckStore';
 import { resetBotGlanceToOverview, useActiveBotGlanceTaskId } from '@/features/right-sidebar/lib/openBotGlanceTab';
 import {
@@ -707,6 +711,8 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
   const statusForBot = (bot: BotProfile | (typeof remoteBots)[number]) => 'deviceId' in bot
     ? remoteTeammateStatus(bot, isRemoteBotUnread(bot), isCloudCompanionRemote(cloud, bot))
     : localTeammateStatus(bot, islandActivity, (unreadByBotId[bot.id] ?? 0) > 0);
+  const decisionsForRow = (rowKey: string, rowBots: readonly (BotProfile | (typeof remoteBots)[number])[]) =>
+    withOwnProblems(decisionsByPartner.get(rowKey), rowBots.flatMap(bot => statusForBot(bot) === 'error' ? [ownCompanionProblem(bot)] : []));
   const avatarActivityForBot = (bot: BotProfile | (typeof remoteBots)[number]): CompanionAvatarActivity | null =>
     'deviceId' in bot ? null : localCompanionAvatarProps(bot, islandActivity);
   const avatarPropsForBot = (bot: BotProfile | (typeof remoteBots)[number], cat: TeammateCatProps = {}) => ({
@@ -887,6 +893,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
     return list;
   }, [currentCindy, visibleChats]);
   const { nestedTasksByGroup, nestedTasksByPartner } = useCompanionNestedTasks(nestedPartners, groups, inboxNow);
+  const decisionsByPartner = useCompanionDecisions(nestedPartners, nestedTasksByPartner);
   const cindyIds = useRemoteCindyIds();
   const taskDoneAckByKey = usePartnerTaskDoneAckMap(dataOwnerId);
   const ackKeyForBot = (bot: { id: string; deviceId?: string; templateId?: string } | undefined) => {
@@ -1137,6 +1144,13 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
     if (!sessionId) return;
     void resetBotGlanceToOverview(sessionId);
   };
+  const renderDecisions = (
+    state: ReturnType<typeof decisionsForRow>,
+    name: string,
+    onOpenOwn: (problem: CompanionProblem) => void,
+  ): ReactNode => (
+    <CompanionDecisionStrip name={name} decisions={state?.decisions} problems={state?.problems} onOpenOwn={onOpenOwn} compact={compact} />
+  );
   const renderNestedWorkingBadge = (_rowKey: string, fallback: ReactNode): ReactNode => fallback;
   const renderNestedToggle = (rowKey: string): ReactNode => {
     const summary = nestedTasksByPartner.get(rowKey);
@@ -1671,12 +1685,14 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
     const taskStatusOptions = entry.kind === 'group'
       ? undefined
       : { taskDoneAck: taskDoneAckForBot(entry.kind === 'cindy' ? currentCindy?.bot : entry.bot) };
-    const mergedStatus = mergeTeammateTaskStatus(
+    const decisionState = nestedKey && entry.kind !== 'group'
+      ? decisionsForRow(nestedKey, entry.kind === 'cindy' ? cindyOptions.map(option => option.bot) : [entry.bot]) : undefined;
+    const mergedStatus = companionStatusWithDecisions(mergeTeammateTaskStatus(
       baseStatus,
       nestedSummary,
       entry.kind === 'group' ? 'group' : 'bot',
       taskStatusOptions,
-    );
+    ), decisionState);
 
     const activeGroupUnread = entry.kind === 'group' && !entry.group.archived && unread;
     const rawGroupUnreadCount = activeGroupUnread ? Math.max(1, botGroupUnreadCount(entry.group)) : 0;
@@ -1710,9 +1726,9 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
     const ordinaryUnreadCount = ordinaryWatchedGroupUnread ? groupUnreadCount : 0;
 
     const taskHints: string[] = [];
-    const awaitingCount = nestedSummary?.awaitingCount ?? 0;
-    if (awaitingCount > 0) {
-      taskHints.push(t('bots.workspace.needsResponse', { count: awaitingCount }));
+    const decisionCount = decisionState?.decisions.length ?? 0;
+    if (decisionCount > 0) {
+      taskHints.push(t('bots.decisions.waiting', { count: decisionCount }));
     }
     const label = [
       name,
@@ -1794,7 +1810,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
           working={Boolean(local && activity)}
         />
       );
-      const subtitleText = cindyStatus === 'awaiting' ? t('bots.avatarStatus.awaiting') : activity ? <BotGenerationLabel sessionId={activity.sessionId} phase={activity.workingPhase} startedAt={activity.startedAtMs} />
+      const subtitleText = activity ? <BotGenerationLabel sessionId={activity.sessionId} phase={activity.workingPhase} startedAt={activity.startedAtMs} />
         : 'deviceId' in bot && remoteRunning ? <BotGenerationLabel sessionId={bot.sessionId ?? undefined} {...(bot.generation ?? { phase: 'processing', startedAt: null })} remote={{ deviceId: bot.deviceId, botId: bot.id }} />
         : otherRunning && otherBot ? <>{otherRunning.label}{' · '}<BotGenerationLabel
             sessionId={otherActivity?.sessionId ?? ('deviceId' in otherBot ? otherBot.sessionId ?? undefined : undefined)}
@@ -1805,7 +1821,11 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
         : botListSubtitleText(local ? withLatestTopicMessage(local) : bot, t('bots.list.startChat'));
       const cindyOwnStatus = cindyStatus === 'done' || cindyStatus === 'unread' ? statusForBot(bot) : cindyStatus;
       const taskStatusOptions = { taskDoneAck: taskDoneAckForBot(bot) };
-      const cindyRowStatus = mergeTeammateTaskStatus(cindyOwnStatus, cindyNestedSummary, 'bot', taskStatusOptions);
+      const cindyDecisions = decisionsForRow('cindy-devices', cindyOptions.map(option => option.bot));
+      const cindyRowStatus = companionStatusWithDecisions(
+        mergeTeammateTaskStatus(cindyOwnStatus, cindyNestedSummary, 'bot', taskStatusOptions),
+        cindyDecisions,
+      );
       const cindySessionId = local ? canonicalBotSessionId(local) : ('deviceId' in bot ? bot.sessionId : null);
       const cindyCatState = resolveCompanionCatState({
         status: companionCatTaskStatus(cindyOwnStatus, cindyNestedSummary, taskStatusOptions),
@@ -1830,6 +1850,14 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
         sessionId: 'deviceId' in bot ? bot.sessionId : canonicalBotSessionId(bot) ?? null,
         avatar: bot.avatar,
         avatarColor: bot.avatarColor,
+      };
+      const openCindyOption = (option: (typeof cindyOptions)[number]) => {
+        if ('deviceId' in option.bot) {
+          resetPartnerGlanceToOverview(option.bot.sessionId ?? null);
+          navigate(acknowledgedPartnerRoute(option.route, option.bot, 'cindy-devices'));
+        } else {
+          openLocalBot(option.bot);
+        }
       };
       const cindyDirect = local ? botOpenRoute(local) : { to: currentCindy.route };
       return (
@@ -1860,14 +1888,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
                 navigate(acknowledgedPartnerRoute(currentCindy.route, bot, 'cindy-devices'));
               }
             }}
-            onSelect={(option) => {
-              if ('deviceId' in option.bot) {
-                resetPartnerGlanceToOverview(option.bot.sessionId ?? null);
-                navigate(acknowledgedPartnerRoute(option.route, option.bot, 'cindy-devices'));
-              } else {
-                openLocalBot(option.bot);
-              }
-            }}
+            onSelect={openCindyOption}
             onContextMenu={local ? event => {
               event.preventDefault(); event.stopPropagation();
               openContextMenu('bot', local.id, event.currentTarget, event.clientX, event.clientY);
@@ -1879,6 +1900,8 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
               openContextMenu('bot', local.id, event.currentTarget, rect.left + 10, rect.bottom);
             } : 'deviceId' in bot ? remoteBotMenuProps(bot).onKeyDown : undefined}
           />
+          {renderDecisions(cindyDecisions, bot.name, problem => openCindyOption(cindyOptions.find(option =>
+            ('deviceId' in option.bot ? option.bot.deviceId : null) === problem.deviceId) ?? currentCindy))}
           {renderNestedTasks(
             'cindy-devices',
             cindyIdentity,
@@ -1899,13 +1922,15 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
         && Boolean(bot.generation || bot.teammateActivity?.phase === 'running');
       const remoteKey = remoteBotKey(bot);
       const remoteNestedSummary = nestedTasksByPartner.get(remoteKey);
-      const remoteRowStatus = mergeTeammateTaskStatus(status, remoteNestedSummary, 'bot', taskStatusOptions);
+      const remoteDecisions = decisionsForRow(remoteKey, [bot]);
+      const remoteRowStatus = companionStatusWithDecisions(
+        mergeTeammateTaskStatus(status, remoteNestedSummary, 'bot', taskStatusOptions),
+        remoteDecisions,
+      );
       const remoteRowActive = selected && !hasActiveNestedTask(remoteKey, selected);
       const remoteMutedClass = remoteRowActive ? 'opacity-70' : 'text-[var(--sidebar-list-muted)]';
       const remoteTimestampNode = <BotRelativeTimestamp timestampAt={bot.activityAt} />;
-      const remoteSubtitleText = status === 'awaiting'
-        ? t('bots.avatarStatus.awaiting')
-        : showRunning
+      const remoteSubtitleText = showRunning
           ? <TeammateRunningPreview><BotGenerationLabel sessionId={bot.sessionId ?? undefined} {...(bot.generation ?? { phase: 'processing', startedAt: null })} remote={{ deviceId: bot.deviceId, botId: bot.id }} /></TeammateRunningPreview>
           : botListSubtitleText(bot, t('bots.list.startChat'));
       const remoteIdentity = {
@@ -1992,6 +2017,12 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
               <span className={cn('absolute right-2 z-10 flex items-center', compact ? 'bottom-1' : 'bottom-2')}>{renderNestedToggle(remoteKey)}</span>
             ) : null}
           </div>
+          {renderDecisions(remoteDecisions, bot.name, () => {
+            const route = chatRoute(entry);
+            if (!route) return;
+            resetPartnerGlanceToOverview(remoteIdentity.sessionId);
+            navigate(acknowledgedPartnerRoute(route, bot, remoteKey));
+          })}
           {renderNestedTasks(
             remoteKey,
             remoteIdentity,
@@ -2010,9 +2041,13 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
     const showRunning = typing && status !== 'awaiting';
     const localRowKey = `local:${bot.id}`;
     const localNestedSummary = nestedTasksByPartner.get(localRowKey);
-    const localRowStatus = mergeTeammateTaskStatus(status, localNestedSummary, 'bot', taskStatusOptions);
+    const localDecisions = decisionsForRow(localRowKey, [bot]);
+    const localRowStatus = companionStatusWithDecisions(
+      mergeTeammateTaskStatus(status, localNestedSummary, 'bot', taskStatusOptions),
+      localDecisions,
+    );
     const localRowActive = selected && !hasActiveNestedTask(localRowKey, selected);
-    const subtitleText = status === 'awaiting' ? t('bots.avatarStatus.awaiting') : typing
+    const subtitleText = showRunning
       ? <BotGenerationLabel sessionId={activity?.sessionId} phase={activity?.workingPhase} startedAt={activity?.startedAtMs} />
       : botListSubtitleText(latestChat, t('bots.list.startChat'));
     const timestamp = (
@@ -2136,6 +2171,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
           <span className={cn('absolute right-2 z-10 flex items-center', compact ? 'bottom-1' : 'bottom-2')}>{renderNestedToggle(localRowKey)}</span>
         ) : null}
       </div>
+      {renderDecisions(localDecisions, localName, () => openLocalBot(bot))}
       {renderNestedTasks(
         localRowKey,
         localIdentity,

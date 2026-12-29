@@ -70,6 +70,7 @@ import { PluginSessionContent } from './PluginSessionContent';
 import { SessionRouteOriginGate } from './SessionRouteOriginGate';
 import { usePluginSkillSetup } from './pluginSkillSetup';
 import { useBotIslandVisibleSession } from '@/features/bots/useBotIslandVisibleSession';
+import { MainChatDecisionReminder } from '@/features/bots/MainChatDecisionReminder';
 import { dbToMakerAgentKind, normalizeDbAgentKind } from '../../../shared/agentKindConversion';
 import { isPluginEngineEffort, isPluginEngineKind, isPluginEngineSwitchSourceAllowed, pluginEngineHostProviderIdFromProviderId, pluginEngineKeyFromProviderId, type PluginEngineEffort } from '../../../shared/pluginEngines';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
@@ -7942,6 +7943,9 @@ function CCAgentSessionContent({
               style={{ width: inputWidth }}
               data-chat-composer-stack
             >
+              {viewVisible && !readOnly && sessionId && botChatIdentity?.canonicalChat === true ? (
+                <MainChatDecisionReminder key={sessionId} bot={botChatIdentity} sessionId={sessionId} />
+              ) : null}
               {!readOnly && sessionId && <McpAppPermissionPrompt sessionId={sessionId} floating />}
               {!hideRuntimeControls && !readOnly && !session?.remoteHostId && (
                 <PluginUiEnablePrompt key={`${sessionId}:${remoteDeviceId ?? agentDeviceId ?? 'local'}`} deviceId={remoteDeviceId ?? agentDeviceId ?? undefined} />

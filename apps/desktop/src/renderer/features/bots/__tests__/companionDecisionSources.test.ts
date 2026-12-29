@@ -1,0 +1,196 @@
+import { mergeTeammateTaskStatus } from '@cindy/maker-shared/teammate-status';
+import { describe, expect, it } from 'vitest';
+import type { Session } from '@/lib/ccAgent.types';
+import type { ChatMessage, PendingAskUser } from '@/lib/makerChatStore';
+import type { AgentIslandSessionActivity } from '../../../../shared/agentIsland';
+import type { BotProfile } from '../botStore';
+import { companionStatusWithDecisions, projectCompanionDecisions, withOwnProblems, type DecisionContentState } from '../companionDecisions';
+import type { RemoteBot } from '../remoteBotRoster';
+import { localTeammateStatus, ownCompanionProblem, remoteTeammateStatus } from '../teammateRosterStatus';
+import { classifyBotWorkspaceTasks } from '../useBotWorkspaceData';
+import type { AttentionWorker } from '../companionWorkerWaits';
+import { collectDecisionSources, groupWorkersByLead, questionContext, type DecisionSourceInput } from '../useCompanionDecisions';
+
+const waiting = { phase: 'needs-interaction' } as AgentIslandSessionActivity;
+const profile = {
+  id: 'mate', name: 'Mate', status: 'active',
+  sessions: [
+    { id: 'main', title: 'Mate', kind: 'chat', role: 'canonical', status: 'active', updatedAt: 1 },
+    { id: 'thread', title: 'Topic', kind: 'thread', role: 'thread', status: 'active', updatedAt: 1 },
+    { id: 'delegated', title: 'Delegated', kind: 'worker', role: 'delegation', status: 'active', updatedAt: 1 },
+    { id: 'old', title: 'Old', kind: 'worker', role: 'delegation', status: 'archived', updatedAt: 1 },
+    { id: 'group', title: 'Group', kind: 'group', role: 'group', status: 'active', updatedAt: 1 },
+  ],
+} as unknown as BotProfile;
+const remoteBot = {
+  id: 'mate', deviceId: 'pc', deviceName: 'PC', name: 'Mate', sessionId: 'remote-main', online: true,
+} as RemoteBot;
+const session = (id: string, extra: Partial<Session> = {}) => ({
+  id, title: id, status: 'active', workingDir: '/tmp/app', agentKind: 'cc',
+  createdAt: '2026-12-06T09:00:00Z', updatedAt: '2026-12-06T10:00:00Z', ...extra,
+}) as Session;
+
+type EvaluateInput = Partial<Omit<DecisionSourceInput, 'activities'>> & {
+  activities?: ReadonlyMap<string, AgentIslandSessionActivity>;
+};
+
+function evaluate(input: EvaluateInput, tasks: Session[] = [], awaiting: string[] = [],
+  contents: Readonly<Record<string, DecisionContentState>> = {}) {
+  const activities = input.activities ?? new Map<string, AgentIslandSessionActivity>();
+  const summary = classifyBotWorkspaceTasks(
+    tasks, new Set(), new Map(awaiting.map((id) => [id, 'awaiting' as const])), new Map(), () => null);
+  const { waiting: sources, failed } = collectDecisionSources({
+    bots: [], remoteBots: [], summary, workersByLead: new Map(), waitingSessionIds: new Set(), ...input, activities,
+  });
+  const projected = projectCompanionDecisions(sources, (source) => contents[source.contentSessionId] ?? null, () => false, failed);
+  const base = input.bots?.length ? localTeammateStatus(input.bots[0]!, activities, false)
+    : input.remoteBots?.length ? remoteTeammateStatus(input.remoteBots[0]!, false) : 'idle';
+  const before = mergeTeammateTaskStatus(base, summary);
+  const owner = input.bots?.[0] ?? input.remoteBots?.[0];
+  const state = withOwnProblems(projected, owner && base === 'error' ? [ownCompanionProblem(owner)] : [])!;
+  return { sources, count: state.decisions.length, requests: state.decisions.map((item) => item.requestId), problems: state.problems, before, after: companionStatusWithDecisions(before, state) };
+}
+
+describe('waiting dot and decision list cover the same sessions', () => {
+  it.each([
+    ['nothing', {}, [], [], 0],
+    ['main chat', { bots: [profile], activities: new Map([['main', waiting]]) }, [], [], 1],
+    ['topic', { bots: [profile], activities: new Map([['thread', waiting]]) }, [], [], 1],
+    ['delegated task', { bots: [profile], activities: new Map([['delegated', waiting]]) }, [], [], 1],
+    ['group and archived sessions', { bots: [profile], activities: new Map([['group', waiting], ['old', waiting]]) }, [], [], 0],
+    ['dispatched task', { bots: [profile] }, [session('task')], ['task'], 1],
+    ['remote dispatched task', { bots: [profile] }, [session('far', { deviceLinkDeviceId: 'pc' })], ['far'], 1],
+    ['remote companion', { remoteBots: [{ ...remoteBot, teammateActivity: { phase: 'needs-interaction' } }] }, [], [], 1],
+    ['every place at once', {
+      bots: [profile], activities: new Map([['main', waiting], ['thread', waiting], ['delegated', waiting]]),
+    }, [session('task'), session('delegated')], ['task', 'delegated'], 4],
+  ] as const)('%s', (_name, input, tasks, awaiting, count) => {
+    const result = evaluate(input as EvaluateInput, [...tasks], [...awaiting]);
+    expect(result.count).toBe(count);
+    expect(result.after === 'awaiting').toBe(count > 0);
+    if (result.before === 'awaiting') expect(result.count).toBeGreaterThan(0);
+  });
+
+  const worker = (id: string, extra: Partial<AttentionWorker> = {}): AttentionWorker => ({
+    leadSessionId: 'lead', leadDeviceId: null, workerSessionId: id, contentSessionId: id,
+    deviceId: null, deviceName: null, hostUncertain: false, failed: false, ...extra,
+  });
+
+  it('lists every waiting worker instead of its lead', () => {
+    const { sources, count, after } = evaluate({
+      workersByLead: groupWorkersByLead([worker('one'), worker('two'), worker('other', { leadSessionId: 'elsewhere' })]),
+    }, [session('lead')], ['lead']);
+    expect(sources.filter((source) => !source.fallback)).toEqual([
+      expect.objectContaining({ sessionId: 'one', title: 'lead', lead: { sessionId: 'lead', deviceId: null } }),
+      expect.objectContaining({ sessionId: 'two', title: 'lead', lead: { sessionId: 'lead', deviceId: null } }),
+    ]);
+    expect(count).toBe(2);
+    expect(after).toBe('awaiting');
+  });
+
+  it('keeps the lead computer for navigation and the worker computer for the answer', () => {
+    const { sources } = evaluate({
+      bots: [profile],
+      workersByLead: groupWorkersByLead([
+        worker('proxy', { leadSessionId: 'main', contentSessionId: 'far-chat', deviceId: 'pc', deviceName: 'PC' }),
+      ]),
+    });
+    expect(sources).toEqual([expect.objectContaining({
+      sessionId: 'proxy', contentSessionId: 'far-chat', deviceId: 'pc', deviceName: 'PC',
+      lead: { sessionId: 'main', deviceId: null },
+    })]);
+  });
+
+  it('does not mix up leads that share an id on two computers', () => {
+    const { sources } = evaluate({
+      bots: [profile], workersByLead: groupWorkersByLead([worker('w', { leadSessionId: 'main', leadDeviceId: 'pc' })]),
+    });
+    expect(sources).toEqual([]);
+  });
+
+  it('lists a main chat or topic that holds a question before any activity signal arrives', () => {
+    const { sources, after } = evaluate({ bots: [profile], waitingSessionIds: new Set(['main', 'thread', 'group', 'old']) });
+    expect(sources.map((source) => source.sessionId)).toEqual(['main', 'thread']);
+    expect(after).toBe('awaiting');
+  });
+
+  it('counts requests rather than tasks and drops only the one that was answered', () => {
+    const content = (questions: string[], permissions: string[]) => ({
+      historyLoaded: true, startedAnswerIds: '',
+      pendingAskUserQueue: questions.map((requestId) => ({ requestId, questions: [{ question: 'Which?', options: [{ label: 'A' }] }] })),
+      pendingPermissionQueue: permissions.map((requestId) => ({ requestId, toolName: 'Read', input: { file_path: `/tmp/${requestId}` } })),
+    }) as unknown as DecisionContentState;
+    const seen = (questions: string[], permissions: string[]) => evaluate(
+      { bots: [profile], waitingSessionIds: new Set(questions.length ? ['thread'] : []) },
+      [session('task')], permissions.length ? ['task'] : [],
+      { thread: content(questions, []), task: content([], permissions) },
+    );
+    expect(seen(['q'], ['first', 'second']).requests).toEqual(['q', 'first', 'second']);
+    expect(seen([], ['first', 'second']).requests).toEqual(['first', 'second']);
+    expect(seen([], ['second']).requests).toEqual(['second']);
+    const done = seen([], []);
+    expect(done.requests).toEqual([]);
+    expect(done.after).not.toBe('awaiting');
+  });
+
+  it('marks work on an ssh host as uncertain', () => {
+    expect(evaluate({}, [session('ssh', { remoteHostId: 'host' })], ['ssh']).sources[0]?.hostUncertain).toBe(true);
+  });
+});
+
+it('does not call a question plain while the start of its turn is on an earlier page', () => {
+  const message = (role: string, content: string) => ({ clientId: content, role, content, text: content }) as unknown as ChatMessage;
+  const ask = { requestId: 'q', questions: [{ question: 'Which?' }] } as unknown as PendingAskUser;
+  const reply = message('assistant', 'here they are');
+  expect(questionContext([reply], ask, true)).toBe('unseen');
+  expect(questionContext([message('user', 'draw'), reply], ask, true)).toBe('plain');
+  expect(questionContext([reply], ask, false)).toBe('plain');
+});
+
+describe('failed dot and problem list cover the same places', () => {
+  const failed = { phase: 'error' } as AgentIslandSessionActivity;
+  const interrupted = { interruptedTurnStartedAt: 1 };
+  const far = { deviceLinkDeviceId: 'pc', deviceLinkDeviceName: 'PC' };
+  const farWorker: AttentionWorker = {
+    leadSessionId: 'lead', leadDeviceId: 'pc', workerSessionId: 'w', contentSessionId: 'w',
+    deviceId: 'pc', deviceName: 'PC', hostUncertain: false, failed: true,
+  };
+  it.each([
+    ['main chat', { bots: [profile], activities: new Map([['main', failed]]) }, [], ['main', null, null]],
+    ['topic', { bots: [profile], activities: new Map([['thread', failed]]) }, [], ['thread', null, null]],
+    ['delegated task', { bots: [profile], activities: new Map([['delegated', failed]]) }, [], ['delegated', null, null]],
+    ['dispatched task', { bots: [profile] }, [session('task', interrupted)], ['task', null, null]],
+    ['task on another computer', { bots: [profile] }, [session('far', { ...interrupted, ...far })], ['far', 'pc', null]],
+    ['worker', { workersByLead: groupWorkersByLead([farWorker]) }, [session('lead', far)], ['w', 'pc', null]],
+    ['companion without a task', { bots: [{ ...profile, needsAttention: true, failureReason: 'provider_quota_limit' }] }, [], ['main', null, 'quota']],
+    ['remote main chat', { remoteBots: [{ ...remoteBot, teammateActivity: { phase: 'error' } }] }, [], ['remote-main', 'pc', null]],
+    ['remote main chat with an unknown connection', { remoteBots: [{ ...remoteBot, online: false, connectionKnown: false, teammateActivity: { phase: 'error' } }] }, [], ['remote-main', 'pc', null]],
+    ['remote companion without a task', { remoteBots: [{ ...remoteBot, needsAttention: true }] }, [], ['remote-main', 'pc', 'attention']],
+    ['companion on an offline computer', { remoteBots: [{ ...remoteBot, online: false }] }, [], ['remote-main', 'pc', 'offline']],
+  ] as const)('%s', (_name, input, tasks, [sessionId, deviceId, cause]) => {
+    const { problems, count, after } = evaluate(input as unknown as EvaluateInput, [...tasks]);
+    expect(problems).toEqual([expect.objectContaining({ sessionId, deviceId, cause })]);
+    expect(count).toBe(0);
+    expect(after).toBe('error');
+  });
+
+  it('has an entry whenever the merged status is an error, and none once the task runs again', () => {
+    const broken = session('task', interrupted);
+    const first = evaluate({ bots: [profile] }, [broken]);
+    expect(first.before).toBe('error');
+    expect(first.problems).toHaveLength(1);
+    const resumed = evaluate({ bots: [profile] }, [{ ...broken, autoContinuePending: true }]);
+    expect(resumed.problems).toEqual([]);
+    expect(resumed.after).not.toBe('error');
+  });
+
+  it('lists the main chat of a remote companion next to a failed task of its own', () => {
+    const both = evaluate({ remoteBots: [{ ...remoteBot, teammateActivity: { phase: 'error' } }] }, [session('far', { ...interrupted, ...far })]);
+    expect(both.problems.map((problem) => problem.sessionId).sort()).toEqual(['far', 'remote-main']);
+  });
+
+  it('keeps failures out of the count of things to decide', () => {
+    const both = evaluate({ bots: [profile] }, [session('ask'), session('broken', interrupted)], ['ask']);
+    expect([both.count, both.problems.length, both.after]).toEqual([1, 1, 'awaiting']);
+  });
+});

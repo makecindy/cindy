@@ -1,0 +1,321 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { InteractionOutcome, PendingAskUser, PendingPermission } from '@/lib/makerChatStore';
+
+const mocks = vi.hoisted(() => ({
+  answerUserQuestion: vi.fn(),
+  respondToPermission: vi.fn(),
+  setAskUserDraft: vi.fn(),
+  navigate: vi.fn(),
+  sessionDevice: undefined as string | undefined,
+  draft: undefined as Record<string, unknown> | undefined,
+}));
+
+vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.navigate }));
+vi.mock('react-i18next', () => {
+  const t = (key: string, options?: Record<string, unknown>) =>
+    [key, options?.count, options?.answer, options?.device].filter((part) => part !== undefined).join(':');
+  return { useTranslation: () => ({ t }) };
+});
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: {
+    answerUserQuestion: mocks.answerUserQuestion,
+    respondToPermission: mocks.respondToPermission,
+    setAskUserDraft: mocks.setAskUserDraft,
+    peekPendingInteractions: () => ({ pendingAskUser: { requestId: 'one' } }),
+    peekQuestionDraft: () => mocks.draft,
+    refreshPendingInteractions: async () => true,
+  },
+}));
+vi.mock('@/lib/orcaSessionIdentity', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/lib/orcaSessionIdentity')>(),
+  resolveSessionRoute: async (id: string) => `/cc-agent/${id}`,
+}));
+vi.mock('@/hooks/useReducedMotion', () => ({ useReducedMotion: () => true }));
+vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({ useDeviceLinkDeviceList: () => null }));
+vi.mock('@/features/device-link/remoteProjectsStore', () => ({
+  useRemoteDevices: () => [],
+  remoteProjectsStore: { getDeviceList: () => [], getSessionDeviceId: () => mocks.sessionDevice, pinSessionOrigin: vi.fn() },
+}));
+vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => [] }));
+
+import { CompanionDecisionReminder, CompanionDecisionStrip } from '../CompanionDecisionPanel';
+import { finishDecisionSubmission, resetCompanionDecisionStoreForTests } from '../companionDecisionStore';
+import type { CompanionDecision, CompanionProblem } from '../companionDecisions';
+
+const base = (id: string, sessionId = 'task') => ({
+  key: `:${sessionId}:${id}`, sessionId, contentSessionId: sessionId, deviceId: null, deviceName: null,
+  title: `Topic ${id}`, requestId: id,
+});
+const question = (id: string, sessionId?: string): CompanionDecision => {
+  const item = { question: `Question ${id}?`, options: [{ label: 'Yes' }, { label: 'No' }] };
+  return { ...base(id, sessionId), kind: 'question', question: item, ask: { requestId: id, questions: [item] } as unknown as PendingAskUser };
+};
+const permission = (id: string): CompanionDecision => ({
+  ...base(id), kind: 'permission', preview: 'git push origin main',
+  permission: { requestId: id, toolName: 'Bash', input: { command: 'git push origin main' } } as PendingPermission,
+});
+const visual = (id: string): CompanionDecision => ({ ...base(id), kind: 'visual', text: 'Which look?' });
+const strip = (decisions: readonly CompanionDecision[]) => <CompanionDecisionStrip name="Asuka" decisions={decisions} />;
+const openPanel = () => {
+  fireEvent.click(screen.getByRole('button', { name: /^Asuka/ }));
+  act(() => { vi.advanceTimersByTime(500); });
+};
+const settle = (id: string, outcome: InteractionOutcome) => act(() => finishDecisionSubmission(`:task:${id}`, outcome));
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.clearAllMocks();
+  mocks.sessionDevice = undefined;
+  mocks.draft = undefined;
+  resetCompanionDecisionStoreForTests();
+});
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+describe('companion decision panel', () => {
+  it('uses the same panel for one and for many items', () => {
+    const view = render(strip([question('one')]));
+    openPanel();
+    expect(screen.getByRole('dialog').querySelectorAll('[data-decision-card]')).toHaveLength(1);
+    view.rerender(strip([question('one'), permission('two'), visual('three')]));
+    expect(screen.getByRole('dialog').querySelectorAll('[data-decision-card]')).toHaveLength(3);
+    expect(screen.getByRole('button', { name: 'bots.decisions.openToChoose' })).toBeTruthy();
+    expect(screen.queryByText(/always/i)).toBeNull();
+  });
+
+  it('sends one answer for a double click, with the condition attached', () => {
+    render(strip([question('one'), question('two')]));
+    openPanel();
+    fireEvent.change(screen.getAllByRole('textbox')[0]!, { target: { value: 'after lunch' } });
+    const yes = screen.getAllByRole('button', { name: 'Yes' })[0]!;
+    fireEvent.click(yes);
+    fireEvent.click(yes);
+    expect(mocks.answerUserQuestion).toHaveBeenCalledTimes(1);
+    expect(mocks.answerUserQuestion.mock.calls[0]!.slice(0, 3)).toEqual([
+      'task', 'one', { 'Question one?': JSON.stringify(['Yes', 'after lunch']) },
+    ]);
+    expect(mocks.setAskUserDraft).toHaveBeenCalledWith('task', expect.objectContaining({ customInput: 'after lunch' }));
+  });
+
+  it('shows the exact command and offers only this one approval', () => {
+    render(strip([permission('one')]));
+    openPanel();
+    expect(screen.getByText('git push origin main')).toBeTruthy();
+    expect(screen.getByText('bots.decisions.runsOn:bots.decisions.thisComputer')).toBeTruthy();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.decisions.allowOnce' }));
+    expect(mocks.respondToPermission).toHaveBeenCalledWith('task', { behavior: 'allow' }, expect.objectContaining({ requestId: 'one' }));
+  });
+
+  it('answers either of two approvals of one task, not only the first', () => {
+    render(strip([permission('one'), permission('two')]));
+    openPanel();
+    fireEvent.click(screen.getAllByRole('button', { name: 'bots.decisions.deny' })[1]!);
+    fireEvent.click(screen.getAllByRole('button', { name: 'bots.decisions.allowOnce' })[0]!);
+    expect(mocks.respondToPermission.mock.calls.map(([, result, target]) => [result.behavior, target.requestId, target.queued]))
+      .toEqual([['deny', 'two', true], ['allow', 'one', true]]);
+  });
+
+  it('gives the buttons back only after the item is confirmed to be waiting', () => {
+    render(strip([permission('one')]));
+    openPanel();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.decisions.allowOnce' }));
+    settle('one', 'unconfirmed');
+    expect(screen.getByText('bots.decisions.unconfirmed')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'bots.decisions.allowOnce' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'bots.decisions.openTopic' })).toBeTruthy();
+    settle('one', 'retry');
+    expect(screen.getByRole('button', { name: 'bots.decisions.allowOnce' })).toBeTruthy();
+  });
+
+  it('keeps answered items in place and closes after the last one', () => {
+    const view = render(strip([question('one'), question('two')]));
+    openPanel();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Yes' })[0]!);
+    settle('one', 'accepted');
+    view.rerender(strip([question('two')]));
+    expect(screen.getByText('bots.decisions.answered:Yes')).toBeTruthy();
+    act(() => { vi.advanceTimersByTime(2_000); });
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    view.rerender(strip([]));
+    expect(screen.getByText('bots.decisions.elsewhere')).toBeTruthy();
+    act(() => { vi.advanceTimersByTime(1_000); });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Asuka/ })).toBeNull();
+  });
+
+  it('measures the page again only when its own content changed, not on every sidebar refresh', () => {
+    const measure = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(100);
+    const decisions = [question('one'), question('two')];
+    const view = render(strip(decisions));
+    openPanel();
+    measure.mockClear();
+    view.rerender(strip([...decisions]));
+    expect(measure).not.toHaveBeenCalled();
+    view.rerender(strip([...decisions, question('three')]));
+    expect(measure).toHaveBeenCalled();
+  });
+
+  it('ignores clicks for a moment when an arrival displaced the buttons, and only then', () => {
+    let shifted = 0;
+    vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function offsetTop(this: HTMLElement) {
+      return this.dataset.decisionCard === ':task:one' ? shifted : 500;
+    });
+    const view = render(strip([question('one')]));
+    openPanel();
+    view.rerender(strip([question('one'), question('two')]));
+    shifted = 80;
+    view.rerender(strip([question('one'), question('two'), question('three')]));
+    fireEvent.click(screen.getAllByRole('button', { name: 'Yes' })[0]!);
+    expect(mocks.answerUserQuestion).not.toHaveBeenCalled();
+    act(() => { vi.advanceTimersByTime(450); });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Yes' })[0]!);
+    expect(mocks.answerUserQuestion).toHaveBeenCalledTimes(1);
+
+    view.rerender(strip([question('one'), question('two'), question('three'), question('four')]));
+    fireEvent.click(screen.getAllByRole('button', { name: 'Yes' })[1]!);
+    expect(mocks.answerUserQuestion).toHaveBeenCalledTimes(2);
+  });
+
+  it('opens the original topic', async () => {
+    render(strip([visual('one')]));
+    openPanel();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'bots.decisions.openToChoose' })); });
+    expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/task');
+  });
+
+  it('opens a worker through its lead even when it runs on another computer', async () => {
+    mocks.sessionDevice = 'mini';
+    render(strip([{
+      ...visual('one'), sessionId: 'proxy', contentSessionId: 'far-chat', deviceId: 'pc',
+      lead: { sessionId: 'lead', deviceId: 'mini' },
+    }]));
+    openPanel();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'bots.decisions.openToChoose' })); });
+    expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/lead?device=mini&worker=proxy');
+  });
+
+  it('still opens the topic on the named computer when another one holds the same session id', async () => {
+    mocks.sessionDevice = 'other';
+    render(strip([{ ...visual('one'), deviceId: 'pc', deviceName: 'PC' }]));
+    openPanel();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'bots.decisions.openToChoose' })); });
+    expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/task?device=pc');
+  });
+
+  it('sends nothing when the session no longer belongs to the computer on the card', () => {
+    render(strip([{ ...permission('one'), deviceId: 'pc', deviceName: 'PC' }, { ...question('two'), deviceId: 'pc', deviceName: 'PC' }]));
+    openPanel();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.decisions.allowOnce' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Yes' }));
+    expect(mocks.respondToPermission).not.toHaveBeenCalled();
+    expect(mocks.answerUserQuestion).not.toHaveBeenCalled();
+  });
+
+  it('adds a condition without dropping the rest of the draft', () => {
+    mocks.draft = { requestId: 'one', attachments: ['kept'], customInput: 'old' };
+    render(strip([question('one')]));
+    openPanel();
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'new' } });
+    expect(mocks.setAskUserDraft).toHaveBeenCalledWith('task', expect.objectContaining({ attachments: ['kept'], customInput: 'new' }));
+  });
+});
+
+describe('failed tasks', () => {
+  const problem = (id: string, extra: Partial<CompanionProblem> = {}): CompanionProblem => ({
+    ...base(id, id), kind: 'problem', requestId: 'problem', error: null, errorReason: null, cause: null, onThisComputer: true, ...extra,
+  });
+  const failed = (problems: readonly CompanionProblem[], decisions: readonly CompanionDecision[] = [], onOpenOwn?: () => void) =>
+    <CompanionDecisionStrip name="Asuka" decisions={decisions} problems={problems} onOpenOwn={onOpenOwn} />;
+
+  it('shares one line with waiting items but counts separately', () => {
+    render(failed([problem('broken')], [question('one')]));
+    expect(screen.getByRole('button').textContent).toBe('bots.decisions.waiting:1bots.decisions.failed:1');
+  });
+
+  it('names the task, the computer and the reason, and only offers to open it', async () => {
+    mocks.sessionDevice = 'pc';
+    render(failed([problem('broken', { deviceId: 'pc', deviceName: 'PC', onThisComputer: false })]));
+    openPanel();
+    const card = document.querySelector('[data-decision-card]')!;
+    expect(card.textContent).toContain('Topic broken · PC');
+    expect(card.textContent).toContain('bots.decisions.problem.interrupted');
+    expect(card.querySelectorAll('button')).toHaveLength(1);
+    act(() => { vi.advanceTimersByTime(500); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'bots.decisions.openTask' })); });
+    expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/broken?device=pc');
+  });
+
+  it('shows the real reason when there is one', () => {
+    render(failed([problem('broken', { error: 'fetch failed' })]));
+    openPanel();
+    expect(document.querySelector('[data-decision-card]')?.textContent).toContain('fetch failed');
+  });
+
+  it('opens the main chat when the companion itself needs attention', () => {
+    const onOpenOwn = vi.fn();
+    render(failed([problem('main', { title: '', cause: 'quota', own: true })], [], onOpenOwn));
+    openPanel();
+    act(() => { vi.advanceTimersByTime(500); });
+    fireEvent.click(screen.getByRole('button', { name: 'bots.decisions.openMain' }));
+    expect(onOpenOwn).toHaveBeenCalledTimes(1);
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+});
+
+describe('main chat reminder', () => {
+  const placeAtTheBottom = () => vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
+    { x: 300, y: 700, left: 300, top: 700, right: 420, bottom: 730, width: 120, height: 30, toJSON: () => ({}) });
+  const reminder = (decisions: readonly CompanionDecision[]) =>
+    render(<CompanionDecisionReminder name="Asuka" decisions={decisions} mainSessionId="main" />);
+
+  it('stays out of the way while the only waiting item is the card already above the composer', () => {
+    reminder([question('one', 'main')]);
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('starts at the first item when the list does not fit, and adds arrivals after the last one', () => {
+    placeAtTheBottom();
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(900);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(300);
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(900);
+    const panel = (decisions: readonly CompanionDecision[]) =>
+      <CompanionDecisionReminder name="Asuka" decisions={decisions} mainSessionId="main" />;
+    const view = render(panel([question('one'), question('two')]));
+    fireEvent.click(screen.getByRole('button'));
+    act(() => { vi.advanceTimersByTime(500); });
+    view.rerender(panel([question('three'), question('one'), question('two')]));
+    const dialog = screen.getByRole('dialog');
+    expect([...dialog.querySelectorAll<HTMLElement>('[data-decision-card]')].map((card) => card.dataset.decisionCard))
+      .toEqual([':task:one', ':task:two', ':task:three']);
+    expect(dialog.querySelector('[data-decision-scroller]')?.scrollTop).toBe(0);
+  });
+
+  it('switches to adding after the last item once a growing list no longer fits', () => {
+    placeAtTheBottom();
+    let full = 200;
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(() => full);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(300);
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(() => full);
+    const panel = (ids: string[]) =>
+      <CompanionDecisionReminder name="Asuka" decisions={ids.map((id) => question(id))} mainSessionId="main" />;
+    const view = render(panel(['one']));
+    fireEvent.click(screen.getByRole('button'));
+    full = 400;
+    view.rerender(panel(['two', 'one']));
+    view.rerender(panel(['three', 'two', 'one']));
+    expect([...screen.getByRole('dialog').querySelectorAll<HTMLElement>('[data-decision-card]')].map((card) => card.dataset.decisionCard))
+      .toEqual([':task:two', ':task:one', ':task:three']);
+  });
+
+  it('counts everything, including that card, once something else waits', () => {
+    reminder([question('one', 'main'), question('two')]);
+    expect(screen.getByRole('button').textContent).toBe('bots.decisions.waiting:2');
+  });
+});

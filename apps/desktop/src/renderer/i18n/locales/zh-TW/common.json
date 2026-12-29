@@ -15132,6 +15132,48 @@
   "bots": {
     "rosterLoadFailed": "未能讀取夥伴列表",
     "rosterReload": "重新讀取夥伴",
+    "decisions": {
+      "waiting_other": "{{count}} 件等你定",
+      "allDone": "都定好了",
+      "mainChat": "主對話",
+      "thisComputer": "這台電腦",
+      "runsOn": "在{{device}}上執行",
+      "recommended": "推薦",
+      "condition": "可以補一個條件",
+      "reply": "寫下你的回答",
+      "send": "傳送",
+      "deny": "不允許",
+      "allowOnce": "允許這一次",
+      "visual": "需要看圖才能選。",
+      "failed_other": "{{count}} 件出錯了",
+      "openTask": "開啟任務",
+      "openMain": "開啟主對話",
+      "recovered": "已經恢復或處理過了",
+      "problem": {
+        "interrupted": "中途斷了。",
+        "offline": "那台電腦離線了。",
+        "attention": "有事需要你處理，到主對話裡看。",
+        "blocked": "卡住了，需要你處理。",
+        "config": "還缺設定，暫時無法工作。",
+        "signIn": "模型帳號登入失效，或沒有使用權限。",
+        "quota": "模型配額用完了。"
+      },
+      "openTopic": "看原話題",
+      "openToChoose": "看圖再選",
+      "offline": "那台電腦離線了，連上後再處理。",
+      "elsewhere": "已在別處處理",
+      "ended": "這件已經結束，沒有用上這次回答",
+      "allowed": "已允許這一次",
+      "denied": "已拒絕",
+      "answered": "已回答：{{answer}}",
+      "unconfirmed": "還沒確認是否送到，到原話題裡看結果。",
+      "retry": "沒有送到，可以再點一次。",
+      "open": {
+        "complex": "這件要到原話題裡處理。",
+        "long": "內容較長，到原話題看完整再定。",
+        "unavailable": "暫時讀不到內容，到原話題裡看。"
+      }
+    },
     "avatarStatus": {
       "awaiting": "待你確認",
       "error": "需要注意",

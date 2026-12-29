@@ -5,11 +5,13 @@ import {
   type RemoteSessionActivity,
 } from '@/features/device-link/remoteSessionActivityStore';
 import type { AgentIslandSessionActivity } from '../../../shared/agentIsland';
+import type { BotFailureReason } from '../../../shared/botFailureReason';
 import { readWorkingPhase } from '../../../shared/workingStatus';
 import type { BotGroupSummary } from '../../../shared/botGroupChat';
 import { liveCompanionActivity, type CompanionAvatarActivity } from './animated-avatar/companionAvatarState';
 import { isBotGroupLaneSession, withoutBotHiddenLanes } from './botGroupLane';
 import { canonicalBotSessionId, type BotProfile } from './botStore';
+import type { DecisionProblemCause, OwnCompanionProblem } from './companionDecisions';
 import type { RemoteBot } from './remoteBotRoster';
 
 export function localBotActivitySessionIds(bots: readonly BotProfile[]): string[] {
@@ -112,6 +114,30 @@ export function localTeammateStatus(bot: BotProfile, activities: ReadonlyMap<str
 export function remoteTeammateStatus(bot: RemoteBot, unread: boolean, quietOffline = false) {
   return resolveTeammateStatus({ unread, quietOffline, online: bot.connectionKnown === false ? null : bot.online,
     working: !!bot.generation, failed: bot.needsAttention, activities: [bot.teammateActivity] });
+}
+
+const FAILURE_CAUSES: Partial<Record<BotFailureReason, DecisionProblemCause>> = {
+  agent_blocked: 'blocked',
+  missing_config: 'config',
+  provider_auth_or_access: 'signIn',
+  provider_quota_limit: 'quota',
+};
+
+export function ownCompanionProblem(bot: BotProfile | RemoteBot): OwnCompanionProblem {
+  if ('deviceId' in bot) {
+    return {
+      sessionId: bot.sessionId ?? bot.id,
+      deviceId: bot.deviceId,
+      deviceName: bot.deviceName || null,
+      cause: !bot.online && bot.connectionKnown !== false ? 'offline' : bot.needsAttention ? 'attention' : null,
+    };
+  }
+  return {
+    sessionId: canonicalBotSessionId(bot) ?? bot.id,
+    deviceId: null,
+    deviceName: null,
+    cause: bot.needsAttention ? (bot.failureReason && FAILURE_CAUSES[bot.failureReason]) ?? 'attention' : null,
+  };
 }
 
 export function groupTeammateStatus(group: BotGroupSummary, _bots: readonly BotProfile[],

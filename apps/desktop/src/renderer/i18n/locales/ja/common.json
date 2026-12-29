@@ -15132,6 +15132,48 @@
   "bots": {
     "rosterLoadFailed": "仲間一覧を読み込めませんでした",
     "rosterReload": "仲間を再読み込み",
+    "decisions": {
+      "waiting_other": "{{count}} 件があなたの判断待ち",
+      "allDone": "すべて決まりました",
+      "mainChat": "メインチャット",
+      "thisComputer": "このコンピューター",
+      "runsOn": "{{device}}で実行",
+      "recommended": "おすすめ",
+      "condition": "条件を追加できます",
+      "reply": "回答を入力",
+      "send": "送信",
+      "deny": "許可しない",
+      "allowOnce": "今回だけ許可",
+      "visual": "画像を見て選ぶ必要があります。",
+      "failed_other": "{{count}} 件でエラー",
+      "openTask": "タスクを開く",
+      "openMain": "メインチャットを開く",
+      "recovered": "復旧済み、または対応済み",
+      "problem": {
+        "interrupted": "途中で止まりました。",
+        "offline": "そのコンピューターはオフラインです。",
+        "attention": "対応が必要です。メインチャットを確認してください。",
+        "blocked": "行き詰まっていて、対応が必要です。",
+        "config": "設定が足りず、まだ作業できません。",
+        "signIn": "モデルのアカウントがサインアウトしているか、権限がありません。",
+        "quota": "モデルの利用枠を使い切りました。"
+      },
+      "openTopic": "元のトピックを見る",
+      "openToChoose": "画像を見て選ぶ",
+      "offline": "そのコンピューターはオフラインです。再接続後に対応してください。",
+      "elsewhere": "別の場所で対応済み",
+      "ended": "すでに終了したため、この回答は使われませんでした",
+      "allowed": "今回だけ許可しました",
+      "denied": "許可しませんでした",
+      "answered": "回答済み：{{answer}}",
+      "unconfirmed": "届いたかまだ確認できていません。元のトピックで結果を確認してください。",
+      "retry": "届きませんでした。もう一度押せます。",
+      "open": {
+        "complex": "元のトピックで対応してください。",
+        "long": "内容が長いため、元のトピックで全文を確認してから決めてください。",
+        "unavailable": "内容を読み込めません。元のトピックで確認してください。"
+      }
+    },
     "avatarStatus": {
       "awaiting": "確認待ち",
       "error": "要確認",

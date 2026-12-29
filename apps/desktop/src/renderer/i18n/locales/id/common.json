@@ -15183,6 +15183,48 @@
   "bots": {
     "rosterLoadFailed": "Tidak dapat membaca daftar rekan",
     "rosterReload": "Baca ulang rekan",
+    "decisions": {
+      "waiting_other": "{{count}} menunggu keputusan Anda",
+      "allDone": "Semua sudah diputuskan",
+      "mainChat": "Obrolan utama",
+      "thisComputer": "komputer ini",
+      "runsOn": "Berjalan di {{device}}",
+      "recommended": "Disarankan",
+      "condition": "Tambahkan syarat (opsional)",
+      "reply": "Tulis jawaban Anda",
+      "send": "Kirim",
+      "deny": "Jangan izinkan",
+      "allowOnce": "Izinkan sekali",
+      "visual": "Anda perlu melihat gambar untuk memilih.",
+      "failed_other": "{{count}} gagal",
+      "openTask": "Buka tugas",
+      "openMain": "Buka obrolan utama",
+      "recovered": "Sudah pulih atau ditangani",
+      "problem": {
+        "interrupted": "Terhenti di tengah jalan.",
+        "offline": "Komputer itu sedang offline.",
+        "attention": "Ada yang perlu Anda tangani. Lihat obrolan utama.",
+        "blocked": "Tersendat dan perlu bantuan Anda.",
+        "config": "Pengaturan belum lengkap.",
+        "signIn": "Akun model keluar atau tidak punya akses.",
+        "quota": "Kuota model habis."
+      },
+      "openTopic": "Buka topik",
+      "openToChoose": "Lihat gambar lalu pilih",
+      "offline": "Komputer itu sedang offline. Tangani setelah tersambung lagi.",
+      "elsewhere": "Sudah ditangani di tempat lain",
+      "ended": "Ini sudah berakhir, jawaban Anda tidak digunakan",
+      "allowed": "Diizinkan sekali",
+      "denied": "Tidak diizinkan",
+      "answered": "Dijawab: {{answer}}",
+      "unconfirmed": "Belum dipastikan terkirim. Lihat hasilnya di topik.",
+      "retry": "Tidak terkirim. Anda bisa mencoba lagi.",
+      "open": {
+        "complex": "Ini harus ditangani di topik aslinya.",
+        "long": "Isinya panjang. Baca lengkap di topik sebelum memutuskan.",
+        "unavailable": "Isi belum dapat dimuat. Lihat di topik."
+      }
+    },
     "avatarStatus": {
       "awaiting": "Menunggu konfirmasimu",
       "error": "Perlu perhatian",

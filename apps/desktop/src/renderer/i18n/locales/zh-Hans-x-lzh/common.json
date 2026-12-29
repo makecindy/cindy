@@ -15132,6 +15132,48 @@
   "bots": {
     "rosterLoadFailed": "未能读取同伴名册",
     "rosterReload": "重读同伴名册",
+    "decisions": {
+      "waiting_other": "{{count}} 事待君决",
+      "allDone": "诸事已决",
+      "mainChat": "正谈",
+      "thisComputer": "此机",
+      "runsOn": "行于{{device}}",
+      "recommended": "荐",
+      "condition": "可附一约",
+      "reply": "书君之答",
+      "send": "发",
+      "deny": "不许",
+      "allowOnce": "许此一次",
+      "visual": "须观图而后择。",
+      "failed_other": "{{count}} 事有误",
+      "openTask": "启其任务",
+      "openMain": "启主对话",
+      "recovered": "已复原，或已处之",
+      "problem": {
+        "interrupted": "中道而断。",
+        "offline": "彼机已离线。",
+        "attention": "有事待君处之，请观主对话。",
+        "blocked": "事有所阻，待君处之。",
+        "config": "配置未全，暂不能行。",
+        "signIn": "模型之账登录已失，或无其权。",
+        "quota": "模型之额已尽。"
+      },
+      "openTopic": "观原题",
+      "openToChoose": "观图而择",
+      "offline": "彼机已离线，复连而后处之。",
+      "elsewhere": "已决于他处",
+      "ended": "此事已毕，此答未用",
+      "allowed": "已许此一次",
+      "denied": "已拒",
+      "answered": "已答：{{answer}}",
+      "unconfirmed": "未知达否，往原题观之。",
+      "retry": "未达，可再点。",
+      "open": {
+        "complex": "此事须往原题处之。",
+        "long": "文长，往原题尽览而后决。",
+        "unavailable": "其文暂不可得，往原题观之。"
+      }
+    },
     "avatarStatus": {
       "awaiting": "待君确认",
       "error": "须留意",

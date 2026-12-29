@@ -15132,6 +15132,48 @@
   "bots": {
     "rosterLoadFailed": "未能读取伙伴列表",
     "rosterReload": "重新读取伙伴",
+    "decisions": {
+      "waiting_other": "{{count}} 件等你定",
+      "allDone": "都定好了",
+      "mainChat": "主对话",
+      "thisComputer": "这台电脑",
+      "runsOn": "在{{device}}上执行",
+      "recommended": "推荐",
+      "condition": "可以补一个条件",
+      "reply": "写下你的回答",
+      "send": "发送",
+      "deny": "不允许",
+      "allowOnce": "允许这一次",
+      "visual": "需要看图才能选。",
+      "failed_other": "{{count}} 件出错了",
+      "openTask": "打开任务",
+      "openMain": "打开主对话",
+      "recovered": "已经恢复或处理过了",
+      "problem": {
+        "interrupted": "中途断了。",
+        "offline": "那台电脑离线了。",
+        "attention": "有事需要你处理，到主对话里看。",
+        "blocked": "卡住了，需要你处理。",
+        "config": "还缺配置，暂时没法工作。",
+        "signIn": "模型账号登录失效，或没有使用权限。",
+        "quota": "模型配额用完了。"
+      },
+      "openTopic": "看原话题",
+      "openToChoose": "看图再选",
+      "offline": "那台电脑离线了，连上后再处理。",
+      "elsewhere": "已在别处处理",
+      "ended": "这件已经结束，没有用上这次回答",
+      "allowed": "已允许这一次",
+      "denied": "已拒绝",
+      "answered": "已回答：{{answer}}",
+      "unconfirmed": "还没确认是否送到，到原话题里看结果。",
+      "retry": "没有送到，可以再点一次。",
+      "open": {
+        "complex": "这件要到原话题里处理。",
+        "long": "内容较长，到原话题看完整再定。",
+        "unavailable": "暂时读不到内容，到原话题里看。"
+      }
+    },
     "avatarStatus": {
       "awaiting": "待你确认",
       "error": "需要关注",
