@@ -67,7 +67,7 @@ function CompanionHeaderContent({ nativeHeader, sidebarToggle, topicsEnabled = f
     topicsRead.current = { resource, summary, count: topicsRead.current.count + Number(changed) };
   }
   const profileQuery = useRemoteCompanionQuery<{ dmThreadsSupported?: boolean; canonicalSessionId?: string; sessions?: ProfileSession[] }>(
-    deviceId, 'local-db:bots:get', [resource.ref.id], { enabled: topicsEnabled, refreshKey: `${topicsRevision}:${topicsRead.current.count}` });
+    deviceId, 'local-db:bots:get', [resource.ref.id], { enabled: topicsEnabled, clearedWith: sessionId, refreshKey: `${topicsRevision}:${topicsRead.current.count}` });
   const canBrowse = topicsEnabled && profileQuery.value?.dmThreadsSupported === true && profileQuery.value.canonicalSessionId === sessionId;
   const sessions = profileQuery.value?.sessions;
   const unreadTopics = useMemo(() => companionTopicUnreadCount(sessions ?? []), [sessions]);
@@ -124,7 +124,7 @@ function CompanionHeaderContent({ nativeHeader, sidebarToggle, topicsEnabled = f
     {canBrowse && <CompanionPinnedTopics deviceId={deviceId} deviceName={deviceName} botId={resource.ref.id}
       topics={topicPins.pinned} online={online && profileQuery.online} />}
     {canBrowse && <CompanionThreadIndex key={JSON.stringify([deviceId, resource.ref.id, sessionId])} deviceId={deviceId} deviceName={deviceName}
-      botId={resource.ref.id} sessions={profileQuery.value?.sessions ?? []} pinnedAt={topicPins.pinnedAt} online={online && profileQuery.online && !profileQuery.error} visible={topics} onClose={() => setTopics(false)} onCoverChange={onTopicsCoverChange} />}
+      botId={resource.ref.id} sessions={profileQuery.value?.sessions ?? []} pinnedAt={topicPins.pinnedAt} titleOf={topicPins.titleOf} online={online && profileQuery.online && !profileQuery.error} visible={topics} onClose={() => setTopics(false)} onCoverChange={onTopicsCoverChange} />}
     <CompanionGlanceSheet visible={glance} onClose={() => setGlance(false)} name={name} avatar={resource.display.avatar} botId={resource.ref.id}
       deviceId={deviceId} deviceName={displayDeviceName} sessionId={sessionId} online={online} cloudHome={homed}
       onOpenTask={(taskId, taskDeviceId) => router.push({ pathname: '/sessions/[sessionId]', params: { sessionId: taskId, deviceId: taskDeviceId ?? deviceId } })}

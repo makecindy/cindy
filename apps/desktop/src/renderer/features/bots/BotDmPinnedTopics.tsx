@@ -16,33 +16,52 @@ import type { BotDmPinnedTopic, BotDmPinnedTopicsValue } from './pinnedDmTopicSo
 import { useDmTopicPinWriter, useTopicWriteBlocked } from './dmTopicActions';
 import { isPrimaryClick, useTeammateMenuPointerGuard } from './useTeammateMenuPointerGuard';
 
-const MIN_PILL_WIDTH = 72;
-const PILL_GAP = 4;
+const GAP = 4;
+const DIVIDER_SPACE = 9;
+const NARROWEST_PILL = 48;
+const FIRST_LIMIT = 8;
 
-function useFittingCount(total: number) {
-  const rowRef = useRef<HTMLDivElement>(null);
-  const moreRef = useRef<HTMLButtonElement>(null);
-  const [fitting, setFitting] = useState(total);
+function countFittingPills({ available, pills, total, more, readable }: {
+  available: number; pills: readonly number[]; total: number; more: number; readable: number;
+}): number {
+  const needed = pills.reduce((width, pill) => width + pill + GAP, -GAP);
+  if (pills.length === total && needed <= available) return total;
+  if (total === 1) return available >= readable ? 1 : 0;
+  const room = available - more - GAP;
+  let used = 0;
+  let count = 0;
+  for (const pill of pills) {
+    if (used + pill > room) break;
+    used += pill + GAP;
+    count += 1;
+  }
+  return count || (room >= readable ? 1 : 0);
+}
+
+function useFittingPills(total: number) {
+  const stripRef = useRef<HTMLDivElement>(null);
+  const rulerRef = useRef<HTMLDivElement>(null);
+  const [fit, setFit] = useState({ limit: FIRST_LIMIT, fitting: FIRST_LIMIT });
   const measure = useCallback(() => {
-    const row = rowRef.current;
-    if (!row) return;
-    const items = [...row.children] as HTMLElement[];
-    const wrapped = items.findIndex((item) => item.offsetTop > 0);
-    const needed = items.reduce((width, item) => width + item.offsetWidth + PILL_GAP + 1, 0);
-    const available = row.clientWidth + (moreRef.current ? moreRef.current.offsetWidth + PILL_GAP : 0);
-    const name = items[0]?.querySelector<HTMLElement>('[data-pinned-topic-name]');
-    const squeezed = name && items[0]!.offsetWidth < MIN_PILL_WIDTH && name.scrollWidth > name.clientWidth;
-    setFitting(squeezed ? 0 : wrapped < 0 || needed <= available ? items.length : wrapped);
-  }, []);
-  useLayoutEffect(measure);
+    const strip = stripRef.current;
+    const ruler = rulerRef.current;
+    if (!strip || !ruler || strip.clientWidth === 0) return;
+    const available = strip.clientWidth - DIVIDER_SPACE;
+    const [readable = 0, more = 0, ...pills] = ([...ruler.children] as HTMLElement[]).map((item) => item.offsetWidth + 1);
+    const limit = Math.max(1, Math.ceil(available / NARROWEST_PILL));
+    const fitting = countFittingPills({ available, pills, total, more, readable });
+    setFit((current) => current.limit === limit && current.fitting === fitting ? current : { limit, fitting });
+  }, [total]);
   useLayoutEffect(() => {
-    const row = rowRef.current;
-    if (!row || typeof ResizeObserver === 'undefined') return;
+    const strip = stripRef.current;
+    const ruler = rulerRef.current;
+    if (!strip || !ruler || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(measure);
-    observer.observe(row);
+    observer.observe(strip);
+    observer.observe(ruler);
     return () => observer.disconnect();
   }, [measure]);
-  return { rowRef, moreRef, fitting: Math.min(fitting, total) };
+  return { stripRef, rulerRef, measure, limit: fit.limit, fitting: Math.min(fit.fitting, fit.limit, total) };
 }
 
 const primaryButtonOnly = {
@@ -66,6 +85,21 @@ function UnreadDot({ label }: { label?: string }) {
   );
 }
 
+const pillClass = (active: boolean) => cn(
+  'flex h-7 min-w-0 max-w-[180px] items-center gap-1.5 rounded-full border px-2.5 text-13',
+  active ? 'border-[var(--border-default)] font-medium' : 'border-transparent',
+);
+const MORE_CLASS = 'flex h-7 shrink-0 items-center gap-1 rounded-full px-2 text-12 tabular-nums';
+const BUTTON_CLASS = 'transition-colors duration-[var(--motion-fast)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] motion-reduce:transition-none';
+
+function PillContent({ name, unread, unreadLabel }: { name: string; unread: boolean; unreadLabel?: string }) {
+  return <>
+    <Pin size={12} aria-hidden fill="currentColor" className="shrink-0" />
+    <span className="min-w-0 truncate">{name}</span>
+    {unread && <UnreadDot label={unreadLabel} />}
+  </>;
+}
+
 export function BotDmPinnedTopics({ pinned, openRootClientId }: {
   pinned: BotDmPinnedTopicsValue;
   openRootClientId?: string | null;
@@ -74,7 +108,8 @@ export function BotDmPinnedTopics({ pinned, openRootClientId }: {
   const { deviceId, topics, openingSessionId, open } = pinned;
   const writeBlocked = useTopicWriteBlocked(deviceId);
   const writePin = useDmTopicPinWriter(deviceId);
-  const { rowRef, moreRef, fitting } = useFittingCount(topics.length);
+  const { stripRef, rulerRef, measure, limit, fitting } = useFittingPills(topics.length);
+  const moreRef = useRef<HTMLButtonElement>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; open: boolean; sessionId: string } | null>(null);
   const returnRef = useRef<HTMLElement | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -83,6 +118,11 @@ export function BotDmPinnedTopics({ pinned, openRootClientId }: {
   const collapsed = topics.slice(fitting);
   if (moreOpen && collapsed.length === 0) setMoreOpen(false);
   const nameOf = (topic: BotDmPinnedTopic) => topic.title || t('bots.groupChat.server.topic');
+  const candidates = topics.slice(0, limit);
+  const anyUnread = topics.some((topic) => topic.unread);
+  const measured = JSON.stringify([topics.length, anyUnread, candidates.map((topic) =>
+    [nameOf(topic), topic.unread, openRootClientId === topic.rootClientId])]);
+  useLayoutEffect(measure, [measure, measured]);
   const openMenu = (event: MouseEvent<HTMLElement>, sessionId: string, returnTo: HTMLElement | null = event.currentTarget) => {
     event.preventDefault();
     event.stopPropagation();
@@ -95,39 +135,55 @@ export function BotDmPinnedTopics({ pinned, openRootClientId }: {
       role="group"
       aria-label={t('ccAgent.sidebar.pinned')}
       data-testid="bot-pinned-topics"
-      className="flex min-w-11 shrink-[9999] items-center gap-1"
-      style={WINDOW_NO_DRAG_STYLE}
+      ref={stripRef}
+      className="relative flex min-w-14 flex-1 items-center gap-1"
     >
-      <span aria-hidden className="mr-1 h-4 w-px shrink-0 bg-[var(--border-default)]" />
-      <div ref={rowRef} className="relative flex h-7 min-w-0 flex-wrap content-start gap-x-1 overflow-hidden">
-        {topics.map((topic, index) => {
-          const active = openRootClientId === topic.rootClientId;
-          return (
-            <button
-              key={topic.sessionId}
-              type="button"
-              data-testid="bot-pinned-topic"
-              data-pinned-topic={topic.sessionId}
-              aria-current={active || undefined}
-              aria-busy={topic.sessionId === openingSessionId || undefined}
-              title={nameOf(topic)}
-              onClick={() => open(topic)}
-              onContextMenu={(event) => openMenu(event, topic.sessionId)}
-              className={cn(
-                'flex h-7 max-w-[min(180px,100%)] items-center gap-1.5 rounded-full border px-2.5 text-13 transition-colors duration-[var(--motion-fast)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] motion-reduce:transition-none',
-                active
-                  ? 'border-[var(--border-default)] bg-[var(--surface-elevated)] font-medium text-[var(--text-primary)]'
-                  : 'border-transparent text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] aria-busy:bg-[var(--surface-hover)]',
-                index >= fitting && 'invisible',
-              )}
-            >
-              <Pin size={12} aria-hidden fill="currentColor" className="shrink-0" />
-              <span data-pinned-topic-name className="min-w-0 truncate">{nameOf(topic)}</span>
-              {topic.unread && <UnreadDot label={t('bots.dmThread.newReply')} />}
-            </button>
-          );
-        })}
+      <div aria-hidden className="pointer-events-none invisible absolute inset-x-0 top-0 h-0 overflow-hidden">
+        <div ref={rulerRef} data-testid="bot-pinned-topics-ruler" className="flex w-max">
+          <span className={cn(pillClass(false), 'shrink-0')}>
+            <Pin size={12} className="shrink-0" />
+            <span className="w-[4em] shrink-0" />
+            {topics[0]?.unread && <UnreadDot />}
+          </span>
+          <span className={MORE_CLASS}>+{topics.length}{anyUnread && <UnreadDot />}</span>
+          {candidates.map((topic) => (
+            <span key={topic.sessionId} className={cn(pillClass(openRootClientId === topic.rootClientId), 'shrink-0')}>
+              <PillContent name={nameOf(topic)} unread={topic.unread} />
+            </span>
+          ))}
+        </div>
       </div>
+      <span aria-hidden className="mr-1 h-4 w-px shrink-0 bg-[var(--border-default)]" />
+      {fitting > 0 && (
+        <div className="flex min-w-0 gap-1 overflow-hidden">
+          {topics.slice(0, fitting).map((topic) => {
+            const active = openRootClientId === topic.rootClientId;
+            return (
+              <button
+                key={topic.sessionId}
+                type="button"
+                data-testid="bot-pinned-topic"
+                data-pinned-topic={topic.sessionId}
+                aria-current={active || undefined}
+                aria-busy={topic.sessionId === openingSessionId || undefined}
+                title={nameOf(topic)}
+                onClick={() => open(topic)}
+                onContextMenu={(event) => openMenu(event, topic.sessionId)}
+                style={WINDOW_NO_DRAG_STYLE}
+                className={cn(
+                  pillClass(active),
+                  BUTTON_CLASS,
+                  active
+                    ? 'bg-[var(--surface-elevated)] text-[var(--text-primary)]'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] aria-busy:bg-[var(--surface-hover)]',
+                )}
+              >
+                <PillContent name={nameOf(topic)} unread={topic.unread} unreadLabel={t('bots.dmThread.newReply')} />
+              </button>
+            );
+          })}
+        </div>
+      )}
       {collapsed.length > 0 && (
         <DropdownMenu open={moreOpen} onOpenChange={setMoreOpen}>
           <DropdownMenuTrigger asChild>
@@ -136,7 +192,8 @@ export function BotDmPinnedTopics({ pinned, openRootClientId }: {
               type="button"
               data-testid="bot-pinned-topics-more"
               aria-label={`${t('ccAgent.sidebar.pinned')} · ${collapsed.length}`}
-              className="flex h-7 shrink-0 items-center gap-1 rounded-full px-2 text-12 tabular-nums text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] data-[state=open]:bg-[var(--surface-hover)]"
+              style={WINDOW_NO_DRAG_STYLE}
+              className={cn(MORE_CLASS, BUTTON_CLASS, 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] data-[state=open]:bg-[var(--surface-hover)]')}
             >
               <span aria-hidden>+{collapsed.length}</span>
               {collapsed.some((topic) => topic.unread) && <UnreadDot />}

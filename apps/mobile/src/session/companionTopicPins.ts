@@ -1,10 +1,10 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { compareDmTopics } from '@cindy/maker-shared';
 import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { isTopic, topicUnread, type ProfileSession } from './CompanionThreadIndex';
 import { useShownPinnedAt } from './topicPinState';
 import type { RemoteSession } from './types';
-import { useRemoteCompanionQuery } from './useRemoteCompanionQuery';
+import { subscribeCompanionTaskPatch, useRemoteCompanionQuery } from './useRemoteCompanionQuery';
 
 export interface CompanionPinnedTopic {
   task: RemoteSession;
@@ -13,7 +13,17 @@ export interface CompanionPinnedTopic {
   unread: number;
 }
 
-type Tasks = readonly (RemoteSession | null)[];
+type Tasks = readonly (RemoteSession | null | undefined)[];
+type KnownTasks = ReadonlyMap<string, RemoteSession>;
+const NO_TASKS: KnownTasks = new Map();
+
+function mergeTasks(known: KnownTasks, ids: readonly string[], latest: Tasks | null): KnownTasks {
+  if (!latest) return known;
+  return new Map(ids.flatMap((id, index) => {
+    const task = latest[index] === undefined ? known.get(id) : latest[index];
+    return task ? [[id, task] as const] : [];
+  }));
+}
 
 export function useCompanionTopicPins(
   deviceId: string,
@@ -26,11 +36,22 @@ export function useCompanionTopicPins(
   const latest = Array.isArray(query.value) ? query.value as Tasks : null;
   const owner = getMobileAuthOwner();
   const scope = JSON.stringify([owner.accountKey, owner.generation, deviceId]);
-  const [held, setHeld] = useState({ scope, tasks: latest });
-  if (held.scope !== scope || (latest && latest !== held.tasks)) setHeld({ scope, tasks: latest });
-  const tasks = latest ?? (held.scope === scope ? held.tasks : null);
-  const taskById = useMemo(() => new Map((tasks ?? []).flatMap((task) =>
-    task?.source === 'bot' && task.status === 'active' ? [[task.id, task] as const] : [])), [tasks]);
+  const [held, setHeld] = useState(() => ({ scope, latest, tasks: mergeTasks(NO_TASKS, ids, latest) }));
+  let current = held;
+  if (held.scope !== scope || (latest && latest !== held.latest)) {
+    current = { scope, latest, tasks: mergeTasks(held.scope === scope ? held.tasks : NO_TASKS, ids, latest) };
+    setHeld(current);
+  }
+  const { tasks } = current;
+  useEffect(() => enabled ? subscribeCompanionTaskPatch((source, id, patch) => {
+    if (source !== deviceId) return;
+    setHeld((previous) => {
+      const task = previous.tasks.get(id);
+      return task ? { ...previous, tasks: new Map(previous.tasks).set(id, { ...task, ...patch }) } : previous;
+    });
+  }) : undefined, [deviceId, enabled]);
+  const taskById = useMemo(() => new Map([...tasks].filter(([, task]) =>
+    task.source === 'bot' && task.status === 'active')), [tasks]);
   const shownPinnedAt = useShownPinnedAt(deviceId);
   const pinnedAt = useCallback((sessionId: string) => shownPinnedAt(sessionId, taskById.get(sessionId)?.pinnedAt),
     [shownPinnedAt, taskById]);
@@ -43,5 +64,6 @@ export function useCompanionTopicPins(
     { pinnedAt: pinnedAt(left.task.id), unread: false, at: 0 },
     { pinnedAt: pinnedAt(right.task.id), unread: false, at: 0 },
   )), [pinnedAt, sessions, taskById]);
-  return { pinned, pinnedAt };
+  const titleOf = useCallback((sessionId: string) => taskById.get(sessionId)?.title, [taskById]);
+  return { pinned, pinnedAt, titleOf };
 }

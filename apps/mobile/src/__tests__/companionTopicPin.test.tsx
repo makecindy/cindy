@@ -15,6 +15,10 @@ interface TopicTask {
 const h = vi.hoisted(() => ({
   invoke: vi.fn(), alert: vi.fn(), push: vi.fn(), reseed: vi.fn(), upsert: vi.fn(),
   epoch: 1, online: true, focused: true, account: 0,
+  platform: 'android', reduceMotion: true, sheetClosed: () => {},
+  strip: {} as Record<string, (...args: any[]) => void>,
+  frames: [] as Array<() => void>,
+  motions: [] as Array<{ to: number; duration: number; stopped: boolean; finish(): void }>,
   pushes: new Set<(device: string, channel: string, payload: unknown) => void>(),
   storeRows: new Map<string, object>(),
 }));
@@ -31,12 +35,37 @@ vi.mock('react-native', () => {
   }) => el('button', { onClick: onPress, onContextMenu: onLongPress, disabled, 'data-testid': testID, 'aria-label': accessibilityLabel },
     typeof children === 'function' ? children({ pressed: false }) : children);
   const View = ({ children, testID }: { children?: ReactNode; testID?: string }) => el('div', { 'data-testid': testID }, children);
+  const ScrollView = ({ children, testID, onLayout, onContentSizeChange, onScroll }: any) => {
+    Object.assign(h.strip, { onLayout, onContentSizeChange, onScroll });
+    return el('div', { 'data-testid': testID }, children);
+  };
+  const Animated = {
+    Value: class {
+      constructor(public shown: number) {}
+      setValue(next: number) { this.shown = next; }
+    },
+    View: ({ children, testID, onLayout, style }: any) => {
+      h.strip.onPlaced = onLayout;
+      return el('div', { 'data-testid': testID, 'data-opacity': String(style.opacity.shown) }, children);
+    },
+    timing: (value: { shown: number }, { toValue, duration }: { toValue: number; duration: number }) => {
+      const motion = { to: toValue, duration, stopped: false, finish: () => {} };
+      return {
+        start: (done: (result: { finished: boolean }) => void) => {
+          motion.finish = () => { value.shown = toValue; done({ finished: true }); };
+          h.motions.push(motion);
+        },
+        stop: () => { motion.stopped = true; },
+      };
+    },
+  };
   return {
+    Animated,
     Alert: { alert: h.alert },
     AppState: { currentState: 'active', addEventListener: () => ({ remove: () => undefined }) },
     Keyboard: { dismiss: () => undefined },
-    Platform: { OS: 'android' },
-    Pressable, ScrollView: View, View,
+    Platform: { get OS() { return h.platform; } },
+    Pressable, ScrollView, View,
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
     useWindowDimensions: () => ({ width: 390, height: 844 }),
   };
@@ -63,7 +92,11 @@ vi.mock('@/session/HomeHeaderGlassButton', () => ({ HomeHeaderGlassButton: ({ on
 }) => el('button', { onClick: onPress, disabled, 'data-testid': testID, 'aria-label': accessibilityLabel }, children) }));
 vi.mock('@/session/CompanionListRow', () => ({ CompanionTime: () => null }));
 vi.mock('@/session/CompanionPresenceRing', () => ({ CompanionPresenceRing: () => null }));
-vi.mock('@/session/CompanionSheet', () => ({ CompanionSheet: ({ children, visible }: { children?: ReactNode; visible: boolean }) => visible ? children : null }));
+vi.mock('@/session/CompanionSheet', () => ({ CompanionSheet: ({ children, visible, onClosed }: { children?: ReactNode; visible: boolean; onClosed(): void }) => {
+  h.sheetClosed = onClosed;
+  return el('section', { 'data-testid': visible ? 'sheet.open' : 'sheet.closing' }, children);
+} }));
+vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => h.reduceMotion, getCachedReduceMotionEnabled: () => h.reduceMotion }));
 vi.mock('@/session/CompanionGlanceSheet', () => ({ CompanionGlanceSheet: () => null }));
 vi.mock('@/session/CompanionProfileSheet', () => ({ CompanionProfileSheet: () => null }));
 vi.mock('@/session/CloudHomeSwitchSheet', () => ({ CloudHomeSwitchSheet: () => null }));
@@ -166,6 +199,7 @@ beforeEach(() => {
   clearRemoteCompanionQueryCache();
   vi.clearAllMocks();
   h.epoch = 1; h.online = true; h.focused = true;
+  h.platform = 'android'; h.reduceMotion = true; h.strip = {}; h.frames = []; h.motions = [];
   h.storeRows.clear();
   tasks = new Map(); profile = []; summaryAt = 1;
   ownerPin = async (id, pinnedAt) => {
@@ -311,6 +345,247 @@ describe('pinned topics under the companion name', () => {
   });
 });
 
+describe('the pinned topics appearing and leaving', () => {
+  const measure = (width: number, content: number, offset = 0) => act(async () => {
+    h.strip.onLayout!({ nativeEvent: { layout: { width } } });
+    h.strip.onContentSizeChange!(content);
+    h.strip.onScroll!({ nativeEvent: { contentOffset: { x: offset } } });
+  });
+  const strip = () => find('companion.pinnedTopics');
+  const placed = () => act(async () => { h.strip.onPlaced!(); h.frames.splice(0).forEach((frame) => frame()); });
+  const finish = () => act(async () => h.motions.at(-1)!.finish());
+
+  beforeEach(() => {
+    vi.stubGlobal('requestAnimationFrame', (frame: () => void) => h.frames.push(frame));
+    vi.stubGlobal('cancelAnimationFrame', () => undefined);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('hints at more topics on a solid bar and starts over when topics are pinned again', async () => {
+    topic('a', 1, 0, day(1));
+    await show();
+    await measure(100, 300);
+    expect(find('companion.pinnedTopics.fade')).not.toBeNull();
+    await measure(100, 300, 200);
+    expect(find('companion.pinnedTopics.fade')).toBeNull();
+    await measure(100, 300, 50);
+    await push('a', { pinnedAt: null });
+    expect(strip()).toBeNull();
+    await push('a', { pinnedAt: day(2) });
+    expect(strip()).not.toBeNull();
+    expect(find('companion.pinnedTopics.fade')).toBeNull();
+    await act(async () => {
+      h.strip.onLayout!({ nativeEvent: { layout: { width: 100 } } });
+      h.strip.onContentSizeChange!(120);
+    });
+    expect(find('companion.pinnedTopics.fade')).not.toBeNull();
+  });
+
+  it('lays nothing solid over the see-through bar on iOS', async () => {
+    h.platform = 'ios';
+    topic('a', 1, 0, day(1));
+    await show();
+    await measure(100, 300);
+    expect(find('companion.pinnedTopics.fade')).toBeNull();
+  });
+
+  it('shows topics that are already known together with the chat', async () => {
+    h.reduceMotion = false;
+    topic('a', 1, 0, day(1));
+    await show();
+    await act(async () => root.render(null));
+    await show();
+    expect(strip()!.getAttribute('data-opacity')).toBe('1');
+  });
+
+  it('appears once the bar has made room and leaves before the bar closes up', async () => {
+    h.reduceMotion = false;
+    topic('a', 1);
+    await show();
+    await push('a', { pinnedAt: day(1) });
+    expect(strip()!.getAttribute('data-opacity')).toBe('0');
+    expect(h.motions).toEqual([]);
+    await placed();
+    expect(h.motions.map(({ to }) => to)).toEqual([1]);
+    await finish();
+    await push('a', { pinnedAt: null });
+    expect(h.motions.map(({ to }) => to)).toEqual([1, 0]);
+    expect(pills()).toEqual(['a']);
+    await press('companion.pinnedTopic.a');
+    expect(h.push).not.toHaveBeenCalled();
+    await finish();
+    expect(strip()).toBeNull();
+  });
+
+  it('turns around when a topic is pinned again while the row is leaving', async () => {
+    h.reduceMotion = false;
+    topic('a', 1);
+    await show();
+    await push('a', { pinnedAt: day(1) });
+    await placed();
+    await finish();
+    await push('a', { pinnedAt: null });
+    const leaving = h.motions.at(-1)!;
+    await push('a', { pinnedAt: day(2) });
+    expect(leaving.stopped).toBe(true);
+    expect(h.motions.at(-1)!.to).toBe(1);
+    await finish();
+    expect(pills()).toEqual(['a']);
+    await press('companion.pinnedTopic.a');
+    expect(h.push).toHaveBeenCalledOnce();
+  });
+
+  it('switches directly when motion is reduced, still after the bar has made room', async () => {
+    topic('a', 1);
+    await show();
+    await push('a', { pinnedAt: day(1) });
+    expect(strip()!.getAttribute('data-opacity')).toBe('0');
+    await placed();
+    await show();
+    expect(strip()!.getAttribute('data-opacity')).toBe('1');
+    await push('a', { pinnedAt: null });
+    expect(strip()).toBeNull();
+    expect(h.motions).toEqual([]);
+  });
+});
+
+describe('many topics and partial failures', () => {
+  const name = (index: number) => `t${String(index).padStart(2, '0')}`;
+  const manyTopics = (count: number, pinnedAt: string | null = null) => {
+    for (let index = 0; index < count; index += 1) topic(name(index), index, 0, pinnedAt);
+  };
+  const failReadsOf = (id: string) => {
+    const answer = h.invoke.getMockImplementation()!;
+    h.invoke.mockImplementation(async (device: string, channel: string, args: any[]) => {
+      if (channel === 'local-db:sessions:get-many' && args[0].includes(id)) throw new Error('[DEVICE_LINK_TIMEOUT] slow');
+      return answer(device, channel, args);
+    });
+    return () => h.invoke.mockImplementation(answer);
+  };
+
+  it('keeps the topics of every batch that was read when the last one fails', async () => {
+    manyTopics(72, day(1));
+    const recover = failReadsOf(name(71));
+    await show();
+    expect(taskReads()).toHaveLength(9);
+    expect(pills()).toHaveLength(64);
+    recover();
+    h.epoch += 1;
+    await show();
+    expect(pills()).toHaveLength(72);
+  });
+
+  it('keeps what was known about a topic whose batch fails and still drops one the computer no longer has', async () => {
+    manyTopics(20, day(1));
+    await show();
+    failReadsOf(name(0));
+    tasks.delete(name(19));
+    h.epoch += 1;
+    await show();
+    expect(pills()).toHaveLength(19);
+    expect(pills()).toContain(name(0));
+    expect(pills()).not.toContain(name(19));
+  });
+
+  it('keeps known topics when a new one arrives and its batch fails', async () => {
+    manyTopics(10, day(1));
+    await show();
+    failReadsOf(name(0));
+    topic('t99', 99, 0, day(2));
+    summaryAt = 99;
+    await show();
+    expect(pills()).toHaveLength(11);
+    expect(pills()[0]).toBe('t99');
+  });
+
+  it('reads only the topic whose pin could not be saved', async () => {
+    manyTopics(20);
+    ownerPin = async () => { throw new Error('read only'); };
+    await show();
+    await press('companion.threadsButton');
+    const reads = taskReads().length;
+    await choose(name(3), 'pin');
+    expect(taskReads().slice(reads)).toEqual([[name(3)]]);
+    expect(h.reseed).not.toHaveBeenCalled();
+    expect(pills()).toEqual([]);
+  });
+
+  it('keeps a change announced while that topic is being read again', async () => {
+    topic('a', 1);
+    h.storeRows.set('a', { id: 'a', pinnedAt: null });
+    ownerPin = async () => { throw new Error('read only'); };
+    await show();
+    await press('companion.threadsButton');
+    const answer = h.invoke.getMockImplementation()!;
+    const early = Promise.withResolvers<void>();
+    h.invoke.mockImplementation(async (device: string, channel: string, args: any[]) => {
+      const value = structuredClone(await answer(device, channel, args));
+      if (channel === 'local-db:sessions:get-many') await early.promise;
+      return value;
+    });
+    await choose('a', 'pin');
+    tasks.set('a', { ...tasks.get('a')!, pinnedAt: day(3) });
+    await push('a', { pinnedAt: day(3) });
+    expect(pills()).toEqual(['a']);
+    await act(async () => early.resolve());
+    expect(pills()).toEqual(['a']);
+    expect(h.storeRows.get('a')).toMatchObject({ pinnedAt: day(3) });
+  });
+});
+
+describe('the main chat cleared on the owning computer', () => {
+  const profileReads = () => h.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:bots:get').length;
+  const wait = () => act(async () => { await vi.advanceTimersByTimeAsync(300); });
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); });
+
+  it('lets go of its topics, brings them back once restored and ignores other chats and computers', async () => {
+    topic('a', 1, 0, day(1));
+    await show();
+    const kept = profile;
+    const before = profileReads();
+    profile = [];
+    await push('main', { clearedAt: day(9) }, 'other-mac');
+    await push('another-chat', { clearedAt: day(9) });
+    await wait();
+    expect(profileReads()).toBe(before);
+    expect(pills()).toEqual(['a']);
+    await push('main', { clearedAt: day(9) });
+    await wait();
+    expect(profileReads()).toBe(before + 1);
+    expect(pills()).toEqual([]);
+    profile = kept;
+    await push('main', { clearedAt: null });
+    await wait();
+    expect(pills()).toEqual(['a']);
+  });
+
+  it('does not take an answer from before it was cleared', async () => {
+    topic('a', 1, 0, day(1));
+    await show();
+    const answer = h.invoke.getMockImplementation()!;
+    const early = Promise.withResolvers<void>();
+    let held = false;
+    h.invoke.mockImplementation(async (device: string, channel: string, args: any[]) => {
+      const value = await answer(device, channel, args);
+      if (channel === 'local-db:bots:get' && !held) {
+        held = true;
+        await early.promise;
+      }
+      return value;
+    });
+    profile[0]!.unreadCount = 4;
+    summaryAt = 5;
+    await show();
+    expect(held).toBe(true);
+    profile = [];
+    await push('main', { clearedAt: day(9) });
+    await act(async () => early.resolve());
+    expect(find('companion.threadsUnread')).toBeNull();
+    await wait();
+    expect(pills()).toEqual([]);
+  });
+});
+
 describe('late answers', () => {
   it('ignores an earlier read that answers after a newer change was announced', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -390,6 +665,39 @@ describe('pinning from the topic list', () => {
     expect(Math.max(...taskReads().map((chunk) => chunk.length))).toBeLessThanOrEqual(8);
   });
 
+  it('shows the names it already knows while each row is still being read, without letting it be used', async () => {
+    topic('a', 1);
+    await show();
+    const answer = h.invoke.getMockImplementation()!;
+    const next = Promise.withResolvers<void>();
+    h.invoke.mockImplementation(async (device: string, channel: string, args: any[]) => {
+      if (channel === 'local-db:sessions:get-many') await next.promise;
+      return answer(device, channel, args);
+    });
+    tasks.set('a', { ...tasks.get('a')!, title: 'Renamed meanwhile' });
+    await press('companion.threadsButton');
+    expect(find('companion.topic.a')!.textContent).toContain('Topic a');
+    expect(find('companion.topic.a')!.disabled).toBe(true);
+    await act(async () => next.resolve());
+    expect(find('companion.topic.a')!.textContent).toContain('Renamed meanwhile');
+    expect(find('companion.topic.a')!.disabled).toBe(false);
+  });
+
+  it('keeps the rows until the list has closed, but lets none of them be used', async () => {
+    topic('a', 1);
+    topic('b', 2);
+    await show();
+    await press('companion.threadsButton');
+    await press('companion.topic.a');
+    expect(find('sheet.closing')).not.toBeNull();
+    expect(rows()).toEqual(['b', 'a']);
+    expect(rows().every((id) => find(`companion.topic.${id}`)!.disabled)).toBe(true);
+    expect(h.push).not.toHaveBeenCalled();
+    await act(async () => h.sheetClosed());
+    expect(h.push).toHaveBeenCalledOnce();
+    expect(rows()).toEqual([]);
+  });
+
   it('moves the row at once, saves only the pin on the owning computer and orders by its time', async () => {
     topic('a', 1, 0, day(5));
     topic('b', 2);
@@ -453,19 +761,20 @@ describe('pinning from the topic list', () => {
     await push('a', { pinnedAt: null });
     expect(pills()).toEqual(['a']);
     const answer = h.invoke.getMockImplementation()!;
-    let askedAgain = 0;
+    const askedAgain: string[][] = [];
     h.invoke.mockImplementation((device: string, channel: string, args: any[]) => {
       if (channel !== 'local-db:sessions:get-many') return answer(device, channel, args);
-      askedAgain += 1;
+      askedAgain.push(args[0]);
       return Promise.reject(new Error('read only'));
     });
     await act(async () => held.resolve({ ...tasks.get('a')!, pinnedAt: day(2) }));
     expect(pills()).toEqual([]);
+    expect(askedAgain).toEqual([['a']]);
     await act(async () => { await vi.advanceTimersByTimeAsync(300); });
-    expect(askedAgain).toBeGreaterThan(0);
+    expect(askedAgain).toEqual([['a'], ['a']]);
     expect(pills()).toEqual([]);
     expect(h.storeRows.get('a')).toMatchObject({ pinnedAt: null });
-    expect(h.reseed).toHaveBeenCalledWith('mac');
+    expect(h.reseed).not.toHaveBeenCalled();
     expect(h.alert).not.toHaveBeenCalled();
   });
 

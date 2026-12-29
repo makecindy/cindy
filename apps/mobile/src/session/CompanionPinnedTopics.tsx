@@ -1,12 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
-import { Keyboard, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Animated, Keyboard, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { useIsFocused, useRouter } from 'expo-router';
 import { Pin } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import { Text } from '@/components/AppText';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
-import { iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
+import { iconSize, iconStroke, lineHeight, motionDuration, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { isWallpaperActive, useWallpaper } from '@/theme/wallpaper';
 import type { CompanionPinnedTopic } from './companionTopicPins';
 import { companionThreadRoute } from './companionThreadRoute';
@@ -18,12 +19,32 @@ const UNREAD_DOT = 6;
 const FADE_WIDTH = 32;
 const TOUCH_PADDING = { top: 6, bottom: 6 };
 
-export function CompanionPinnedTopics({ deviceId, deviceName, botId, topics, online }: {
+interface PinnedTopicsProps {
   deviceId: string;
   deviceName: string;
   botId: string;
   topics: readonly CompanionPinnedTopic[];
   online: boolean;
+}
+
+export function CompanionPinnedTopics({ topics, ...props }: PinnedTopicsProps) {
+  const animated = useReduceMotionEnabled() === false;
+  const [shown, setShown] = useState(topics);
+  const chatShown = useRef(false);
+  useEffect(() => { chatShown.current = true; }, []);
+  const leaving = topics.length === 0;
+  if (leaving ? !animated && shown.length > 0 : shown !== topics) setShown(topics);
+  const onLeft = useCallback(() => setShown([]), []);
+  if (leaving && (!animated || shown.length === 0)) return null;
+  return <PinnedTopicsRow {...props} topics={leaving ? shown : topics} leaving={leaving} animated={animated}
+    appearing={chatShown.current} onLeft={onLeft} />;
+}
+
+function PinnedTopicsRow({ deviceId, deviceName, botId, topics, online, leaving, animated, appearing, onLeft }: PinnedTopicsProps & {
+  leaving: boolean;
+  animated: boolean;
+  appearing: boolean;
+  onLeft(): void;
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -34,15 +55,28 @@ export function CompanionPinnedTopics({ deviceId, deviceName, botId, topics, onl
   const opening = useRef(false);
   const edge = useRef({ viewport: 0, content: 0, offset: 0 });
   const [moreAhead, setMoreAhead] = useState(false);
+  const [opacity] = useState(() => new Animated.Value(appearing ? 0 : 1));
+  const [placed, setPlaced] = useState(!appearing);
+  const placing = useRef<number | null>(null);
   useEffect(() => { if (focused) opening.current = false; }, [focused]);
-  if (topics.length === 0) return null;
+  useEffect(() => () => { if (placing.current !== null) cancelAnimationFrame(placing.current); }, []);
+  useEffect(() => {
+    if (!placed && !leaving) return;
+    if (!animated) {
+      opacity.setValue(1);
+      return;
+    }
+    const motion = Animated.timing(opacity, { toValue: leaving ? 0 : 1, duration: motionDuration.fast, useNativeDriver: true });
+    motion.start(({ finished }) => { if (finished && leaving) onLeft(); });
+    return () => motion.stop();
+  }, [animated, leaving, onLeft, opacity, placed]);
   const measure = (change: Partial<typeof edge.current>) => {
     Object.assign(edge.current, change);
     const { viewport, content, offset } = edge.current;
     setMoreAhead(viewport > 0 && content - viewport - offset > 1);
   };
   const open = ({ task, rootSessionId, rootClientId }: CompanionPinnedTopic) => {
-    if (opening.current || !focused || !online) return;
+    if (opening.current || !focused || !online || leaving) return;
     opening.current = true;
     Keyboard.dismiss();
     if (!remoteSessionStore.getDeviceSessions(deviceId).some(({ id }) => id === task.id)) {
@@ -51,7 +85,8 @@ export function CompanionPinnedTopics({ deviceId, deviceName, botId, topics, onl
     router.push(companionThreadRoute(deviceId, deviceName, botId, task.id, rootSessionId, rootClientId));
   };
   return (
-    <View testID="companion.pinnedTopics">
+    <Animated.View testID="companion.pinnedTopics" pointerEvents={leaving ? 'none' : 'auto'} style={{ opacity }}
+      onLayout={() => { if (!placed) placing.current ??= requestAnimationFrame(() => setPlaced(true)); }}>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled"
         contentContainerStyle={styles.content} scrollEventThrottle={32} testID="companion.pinnedTopics.scroll"
         onLayout={(event) => measure({ viewport: event.nativeEvent.layout.width })}
@@ -73,7 +108,7 @@ export function CompanionPinnedTopics({ deviceId, deviceName, botId, topics, onl
           );
         })}
       </ScrollView>
-      {moreAhead && !isWallpaperActive(wallpaper.selected, wallpaper.appearance) ? (
+      {moreAhead && Platform.OS !== 'ios' && !isWallpaperActive(wallpaper.selected, wallpaper.appearance) ? (
         <View pointerEvents="none" style={styles.fade} testID="companion.pinnedTopics.fade">
           <Svg width="100%" height="100%">
             <Defs>
@@ -86,7 +121,7 @@ export function CompanionPinnedTopics({ deviceId, deviceName, botId, topics, onl
           </Svg>
         </View>
       ) : null}
-    </View>
+    </Animated.View>
   );
 }
 

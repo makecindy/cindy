@@ -31,8 +31,9 @@ export async function setTopicPinned(
     if (change?.taskId === sessionId && change.patch.pinnedAt !== undefined) pushed = change.patch.pinnedAt;
   });
   const reread = () => {
-    rereadCompanionTask(deviceId, sessionId);
-    remoteSessionStore.requestReseed(deviceId);
+    void rereadCompanionTask(invoke, deviceId, sessionId).then((saved) => {
+      if (saved !== undefined) remoteSessionStore.applySessionPatch(deviceId, sessionId, { pinnedAt: saved });
+    }, () => undefined);
   };
   try {
     const updated = await sessionMetaWriteQueue.enqueue(sessionId, FIELDS, () => retryPatchWhileLatest(

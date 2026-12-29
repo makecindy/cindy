@@ -9,7 +9,7 @@ import type { BotDmThreadIndexRow } from './BotDmThreadIndexPanel';
 import type { BotSessionProjection } from './botStore';
 import { followDmTopicPins, isDmTopicPinKnown, readDmTopicPins, useDmTopicPins } from './dmTopicPin';
 import { applyReadDmTopicTitles, followDmTopicTitles, onDmTopicDeviceRecovered, useListedDmTopics } from './dmTopicTitle';
-import { changesTopicCounts, parseRemoteBotDmThreadProfile, type RemoteBotDmThreadProfile } from './remoteBotDmThreads';
+import { changesTopicCounts, clearsMainChat, parseRemoteBotDmThreadProfile, type RemoteBotDmThreadProfile } from './remoteBotDmThreads';
 
 export interface BotDmPinnedTopic {
   sessionId: string;
@@ -27,7 +27,7 @@ export interface BotDmPinnedTopicsValue {
 }
 
 const RECOVERY_SETTLE_MS = 200;
-const COUNTS_SETTLE_MS = 120;
+const TOPICS_SETTLE_MS = 120;
 
 function usePinnedTopics(candidates: readonly BotDmPinnedTopic[], deviceId?: string): readonly BotDmPinnedTopic[] {
   const pins = useDmTopicPins(useMemo(() => candidates.map((topic) => topic.sessionId), [candidates]), deviceId);
@@ -98,15 +98,22 @@ export function useRemotePinnedDmTopics({ deviceId, botId, rootSessionId, profil
   const pinned = usePinnedTopics(topics, deviceId);
   const anyPinned = useRef(false);
   anyPinned.current = pinned.length > 0;
-  const staleCounts = useRef(false);
+  const stale = useRef<'counts' | 'topics' | null>(null);
   const readScope = useRef<string | null>(null);
   const seededBy = useRef<RemoteBotDmThreadProfile | null>(null);
+  const clearedRoot = useRef<string | null>(null);
   const appliedRows = useRef<readonly BotDmThreadIndexRow[] | null>(null);
   const readAgain = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     if (!enabled || !visible) readScope.current = null;
   }, [enabled, visible]);
+
+  useEffect(() => window.electronAPI.deviceLink?.onRemotePush?.((push, stamp) => {
+    if (push.deviceId === deviceId && isDeviceLinkRemotePushCurrent(push, stamp) && clearsMainChat(push, rootSessionId)) {
+      clearedRoot.current = scope;
+    }
+  }), [deviceId, rootSessionId, scope]);
 
   useEffect(() => {
     if (!enabled || !visible || !indexRows || appliedRows.current === indexRows) return;
@@ -118,56 +125,62 @@ export function useRemotePinnedDmTopics({ deviceId, botId, rootSessionId, profil
 
   useEffect(() => {
     if (!enabled || !visible || !profile) return;
+    const isListed = (sessionId?: string) => topicsRef.current.some((topic) => topic.sessionId === sessionId);
     const changesCounts = (push: { channel: string; payload: unknown }) =>
       push.channel === REMOTE_RESOURCE_CHANGED_CHANNEL && changesTopicCounts(push.payload, botId);
-    if (indexOpen) return window.electronAPI.deviceLink.onRemotePush((push, stamp) => {
-      if (push.deviceId === deviceId && isDeviceLinkRemotePushCurrent(push, stamp) && changesCounts(push)) staleCounts.current = true;
-    });
+    if (indexOpen) {
+      const offPins = followDmTopicPins((sessionId, pinnedAt, sourceDeviceId) => {
+        if (sourceDeviceId === deviceId && pinnedAt && !isListed(sessionId)) stale.current = 'topics';
+      });
+      const offPush = window.electronAPI.deviceLink.onRemotePush((push, stamp) => {
+        if (push.deviceId !== deviceId || !isDeviceLinkRemotePushCurrent(push, stamp)) return;
+        if (clearsMainChat(push, rootSessionId)) stale.current = 'topics';
+        else if (changesCounts(push)) stale.current ??= 'counts';
+      });
+      return () => { offPins(); offPush(); };
+    }
     let cancelled = false;
     let reading = false;
-    let pending: 'counts' | 'all' | null = null;
+    let outdated = false;
+    let pending: 'topics' | 'all' | null = null;
+    let goneWhileReading: Array<(topic: BotDmPinnedTopic) => boolean> = [];
     let timer: ReturnType<typeof setTimeout> | undefined;
     const isCurrent = () => !cancelled && isDataOwnerGenerationCurrent(owner);
-    const readTopics = async (seed?: RemoteBotDmThreadProfile) => {
+    const isReadCurrent = () => isCurrent() && !outdated;
+    const read = async (need: 'topics' | 'all', seed?: RemoteBotDmThreadProfile) => {
       const next = seed ?? parseRemoteBotDmThreadProfile(
         await window.electronAPI.deviceLink.invoke(deviceId, 'local-db:bots:get', [botId]),
       );
-      return isCurrent() && next?.id === botId && next.dmThreadsSupported && next.canonicalSessionId === rootSessionId
-        ? activeTopics(next, rootSessionId) : null;
-    };
-    const readCounts = async () => {
-      const current = new Map((await readTopics())?.map((topic) => [topic.sessionId, topic] as const));
-      if (current.size === 0) return;
-      setListed((previous) => previous?.scope === scope
-        && previous.topics.some(({ sessionId, unread }) => (current.get(sessionId)?.unread ?? unread) !== unread)
-        ? { scope, topics: previous.topics.map((topic) => ({ ...topic, ...current.get(topic.sessionId) })) } : previous);
-    };
-    const read = async (seed?: RemoteBotDmThreadProfile) => {
-      const candidates = await readTopics(seed);
-      if (!candidates) return;
+      if (!isReadCurrent() || next?.id !== botId || !next.dmThreadsSupported || next.canonicalSessionId !== rootSessionId) return;
+      const candidates = activeTopics(next, rootSessionId);
+      const unread = candidates.map((topic) => topic.sessionId)
+        .filter((sessionId) => need === 'all' || !isListed(sessionId) || !isDmTopicPinKnown(sessionId, deviceId));
       const renamedWhileReading = new Map<string, string>();
       const unfollow = followDmTopicTitles((sessionId, title, sourceDeviceId) => {
         if (sourceDeviceId === deviceId) renamedWhileReading.set(sessionId, title);
       });
-      const results = await readDmTopicPins(candidates.map((topic) => topic.sessionId), deviceId, isCurrent).finally(unfollow);
-      if (!isCurrent()) return;
+      const results = await readDmTopicPins(unread, deviceId, isReadCurrent).finally(unfollow);
+      if (!isReadCurrent()) return;
       const readTitles = new Map(results.flatMap(({ sessionId, value }) =>
         value ? [[sessionId, renamedWhileReading.get(sessionId) ?? value.title] as const] : []));
       applyReadDmTopicTitles([...readTitles].map(([sessionId, title]) => ({ sessionId, title })), deviceId);
       const sessions = new Map(results.map((result) => [result.sessionId, result]));
       const known = new Map(topicsRef.current.map((topic) => [topic.sessionId, topic.title]));
-      const complete = candidates.every(({ sessionId }) => {
+      const complete = unread.every((sessionId) => {
         const result = sessions.get(sessionId);
         return result?.value || result?.errorCode === 'NOT_FOUND';
       });
-      readScope.current = complete ? scope : null;
-      setListed({ scope, topics: candidates.flatMap((topic) => {
+      if (need === 'all') readScope.current = complete ? scope : null;
+      else if (!complete) stale.current = 'topics';
+      const listedNow = candidates.flatMap((topic) => {
         const result = sessions.get(topic.sessionId);
         if (result?.value && result.value.status !== 'active') return [];
         const title = readTitles.get(topic.sessionId)
           ?? (result?.errorCode === 'NOT_FOUND' ? undefined : known.get(topic.sessionId));
         return title === undefined ? [] : [{ ...topic, title }];
-      }) });
+      }).filter((topic) => !goneWhileReading.some((gone) => gone(topic)));
+      setListed((previous) => previous?.scope === scope && JSON.stringify(previous.topics) === JSON.stringify(listedNow)
+        ? previous : { scope, topics: listedNow });
     };
     const start = (seed?: RemoteBotDmThreadProfile) => {
       clearTimeout(timer);
@@ -176,9 +189,12 @@ export function useRemotePinnedDmTopics({ deviceId, botId, rootSessionId, profil
       const need = pending;
       pending = null;
       reading = true;
-      staleCounts.current = false;
-      void (need === 'all' ? read(seed) : readCounts()).catch(() => { staleCounts.current = true; }).then(() => {
+      outdated = false;
+      goneWhileReading = [];
+      stale.current = null;
+      void read(need, seed).catch(() => { stale.current = 'topics'; }).then(() => {
         reading = false;
+        if (outdated) pending = pending === 'all' ? 'all' : need;
         start();
       });
     };
@@ -186,27 +202,28 @@ export function useRemotePinnedDmTopics({ deviceId, botId, rootSessionId, profil
       pending = 'all';
       start(seed);
     };
+    const request = () => {
+      pending ??= 'topics';
+      if (!reading) timer ??= setTimeout(() => start(), TOPICS_SETTLE_MS);
+    };
     const refreshCounts = () => {
-      staleCounts.current = true;
-      if (!anyPinned.current && !reading) return;
-      pending ??= 'counts';
-      if (!reading) timer ??= setTimeout(() => start(), COUNTS_SETTLE_MS);
+      if (anyPinned.current || reading) request();
+      else stale.current ??= 'counts';
     };
     readAgain.current = () => run();
     if (readScope.current !== scope) {
-      const seed = seededBy.current === profile ? undefined : profile;
+      const seed = seededBy.current === profile || clearedRoot.current === scope ? undefined : profile;
       seededBy.current = profile;
       run(seed);
-    } else if (staleCounts.current) refreshCounts();
-    const drop = (gone: (topic: BotDmPinnedTopic) => boolean) => setListed((previous) =>
-      previous?.topics.some(gone) ? { ...previous, topics: previous.topics.filter((topic) => !gone(topic)) } : previous);
+    } else if (stale.current === 'topics') request();
+    else if (stale.current) refreshCounts();
+    const drop = (gone: (topic: BotDmPinnedTopic) => boolean) => {
+      if (reading) goneWhileReading.push(gone);
+      setListed((previous) =>
+        previous?.topics.some(gone) ? { ...previous, topics: previous.topics.filter((topic) => !gone(topic)) } : previous);
+    };
     const offPins = followDmTopicPins((sessionId, pinnedAt, sourceDeviceId) => {
-      if (sourceDeviceId !== deviceId || !pinnedAt) return;
-      if (!topicsRef.current.some((topic) => topic.sessionId === sessionId)) run();
-      else if (staleCounts.current) {
-        anyPinned.current = true;
-        refreshCounts();
-      }
+      if (sourceDeviceId === deviceId && pinnedAt && (!isListed(sessionId) || stale.current)) request();
     });
     const offPush = window.electronAPI.deviceLink.onRemotePush((push, stamp) => {
       if (push.deviceId !== deviceId || !isDeviceLinkRemotePushCurrent(push, stamp)) return;
@@ -214,11 +231,16 @@ export function useRemotePinnedDmTopics({ deviceId, botId, rootSessionId, profil
         refreshCounts();
         return;
       }
+      if (clearsMainChat(push, rootSessionId)) {
+        outdated = reading;
+        request();
+        return;
+      }
       const payload = push.payload as { sessionId?: string; patch?: Partial<Session>; clientIds?: unknown } | null;
       if (push.channel === 'local-db:sessions:patched' && payload?.patch?.status) {
         const { sessionId, patch: { status } } = payload;
         if (status !== 'active') drop((topic) => topic.sessionId === sessionId);
-        else if (!topicsRef.current.some((topic) => topic.sessionId === sessionId)) run();
+        else if (!isListed(sessionId)) request();
       } else if (push.channel === 'local-db:messages:deleted' && payload?.sessionId === rootSessionId && Array.isArray(payload.clientIds)) {
         const withdrawn = new Set(payload.clientIds);
         drop((topic) => withdrawn.has(topic.rootClientId));
@@ -226,7 +248,7 @@ export function useRemotePinnedDmTopics({ deviceId, botId, rootSessionId, profil
     });
     return () => {
       cancelled = true;
-      if (pending || reading) staleCounts.current = true;
+      if (pending || reading) stale.current = 'topics';
       clearTimeout(timer);
       readAgain.current = null;
       offPins();

@@ -45,7 +45,7 @@ vi.mock('@/session/HomeHeaderGlassButton', () => ({ HomeHeaderGlassButton: ({ on
   createElement('button', { onClick: onPress, disabled, 'data-testid': testID }, children) }));
 vi.mock('@/session/CompanionListRow', () => ({ CompanionTime: ({ iso }: { iso: string }) => createElement('time', null, iso) }));
 vi.mock('@/session/CompanionPresenceRing', () => ({ CompanionPresenceRing: ({ active }: any) => active ? createElement('i', { 'data-testid': 'ring' }) : null }));
-vi.mock('@/session/useRemoteCompanionQuery', () => ({ useRemoteCompanionQuery: (_device: string, channel: string, args: string[], options?: { refreshKey?: number | string }) => {
+vi.mock('@/session/useRemoteCompanionQuery', () => ({ subscribeCompanionTaskPatch: () => () => undefined, useRemoteCompanionQuery: (_device: string, channel: string, args: string[], options?: { refreshKey?: number | string }) => {
   const topic = (id: string, rootSessionId: string) => ({ id, role: 'thread', status: 'active',
     threadRoot: { rootSessionId, rootClientId: 'same-message' }, ...h.topicState[id] });
   const sessions = useMemo(() => args[0] === 'bot' ? [topic('trip', 'previous'), topic('current', 's1'), ...h.desktopTopics.map(id => topic(id, 's1')),

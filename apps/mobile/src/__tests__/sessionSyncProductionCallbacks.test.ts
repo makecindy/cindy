@@ -1481,7 +1481,9 @@ describe('destructive remote history pushes', () => {
       ? { clearedAt: '2026-09-08T01:00:00Z' } : { status: 'archived' } } };
     const compiled = ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
     const route = new Function('push', 'env', 'findRemoteHistoryView', 'remoteSessionStore', 'remoteBotChangedListeners', 'SESSION_SYNC_CHANNEL', compiled);
-    route(push, { src: 'device-a' }, (device: string, session: string) => device === 'device-a' && session === 's' ? view : undefined, store, [], SESSION_SYNC_CHANNEL);
+    const changed = vi.fn();
+    route(push, { src: 'device-a' }, (device: string, session: string) => device === 'device-a' && session === 's' ? view : undefined, store, [changed], SESSION_SYNC_CHANNEL);
+    expect(changed).toHaveBeenCalledExactlyOnceWith('device-a', push.channel, push.payload);
     expect(raw).toEqual([]);
     expect(view.getSnapshot().items).toEqual([]);
     expect(view.getSnapshot().details.size).toBe(0);

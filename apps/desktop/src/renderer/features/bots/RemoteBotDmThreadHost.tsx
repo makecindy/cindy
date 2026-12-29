@@ -14,7 +14,6 @@ import { requestRightSidebarVisibility } from '@/features/right-sidebar/lib/side
 import { openDmThreadTab } from '@/features/right-sidebar/lib/openTopicTab';
 import { getBucket as getSidebarTabBucket, subscribe as subscribeSidebarTabs } from '@/features/right-sidebar/store';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
-import { settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
 import { useWindowShown } from '@/hooks/useWindowVisible';
 import { toast } from '@/lib/toast';
 import type { BotChatIdentity } from './BotSessionContentHeader';
@@ -32,6 +31,7 @@ import {
   useRemoteBotDmTopicIndex,
 } from './remoteBotDmThreads';
 import { followDmTopicRead, getConfirmedDmTopicTitle, newTopicTitle, topicTabTitle } from './dmTopicTitle';
+import { useDmTopicListHandover } from './useDmTopicListHandover';
 import { useThreadPanelResize } from './useThreadPanelResize';
 
 const BotDmThreadPanel = lazy(() => import('./BotDmThreadViews').then((module) => ({ default: module.BotDmThreadPanel })));
@@ -112,7 +112,7 @@ export function RemoteBotDmThreadHost({
     ? nativeThread.rootClientId || null : null;
 
   const historyAvailable = active && !unavailable;
-  const [indexOpen, setIndexOpen] = useState(false);
+  const { indexOpen, setIndexOpen, handOver } = useDmTopicListHandover(rightSidebarCollapsed);
   const showIndex = historyAvailable && indexOpen;
   const index = useRemoteBotDmTopicIndex(deviceId, bot.id, rootSessionId, showIndex, windowShown);
   const { refresh: refreshIndex } = index;
@@ -132,7 +132,7 @@ export function RemoteBotDmThreadHost({
       requestRightSidebarVisibility('close', { sessionId: rootSessionId, userInitiated: true });
     }
     setIndexOpen(previous => !previous);
-  }, [rightSidebarHost, rootSessionId, useNativeSidebar]);
+  }, [rightSidebarHost, rootSessionId, setIndexOpen, useNativeSidebar]);
   const [open, setOpen] = useState<{ rootClientId: string; state: BotDmThreadPanelState } | null>(null);
   const threadLayoutRef = useRef<HTMLDivElement>(null);
   const threadResize = useThreadPanelResize(
@@ -153,14 +153,14 @@ export function RemoteBotDmThreadHost({
 
   const openNativeThread = useCallback((rootClientId: string, topic?: ListedTopic) => {
     const isCurrent = beginDmThreadOpen(rootSessionId);
-    void (async () => {
+    return handOver(async (replacesList) => {
       const listedTitle = getConfirmedDmTopicTitle(topic?.sessionId, deviceId, topic?.title);
       const root = listedTitle ? undefined : await readRootMessage(rootSessionId, rootClientId).catch(() => undefined);
-      if (!isCurrent()) return;
+      if (!isCurrent()) return null;
       const existingProjection = projectionsRef.current.find((session) =>
         session.threadRoot?.rootSessionId === rootSessionId && session.threadRoot.rootClientId === rootClientId);
       const knownSessionId = topic?.sessionId ?? threadsRef.current.get(rootClientId)?.sessionId ?? existingProjection?.id ?? null;
-      await settleUserSidebarOpen(openDmThreadTab({
+      return openDmThreadTab({
         botId: bot.id,
         sidebarSessionId: rootSessionId,
         rootSessionId,
@@ -172,9 +172,10 @@ export function RemoteBotDmThreadHost({
         deviceId,
         ...(deviceName ? { deviceName } : {}),
         botName: bot.name,
-      }));
-    })();
-  }, [bot.id, bot.name, deviceId, deviceName, rootSessionId]);
+        ...(replacesList ? { animate: false } : {}),
+      });
+    });
+  }, [bot.id, bot.name, deviceId, deviceName, handOver, rootSessionId]);
 
   const ensure = useCallback((rootClientId: string) => {
     supersedeDmThreadOpen();
@@ -251,17 +252,17 @@ export function RemoteBotDmThreadHost({
     if (!isCurrent()) return 'superseded';
     if (!session) return 'missing';
     if (useNativeSidebar) {
-      openNativeThread(topic.rootClientId, topic);
+      const opening = openNativeThread(topic.rootClientId, topic);
       keepReadTitle(session.title);
-    } else {
-      commitRemoteBotDmThreadSession(deviceId, deviceName, session);
-      keepReadTitle(session.title);
-      attempt.current += 1;
-      setOpen({ rootClientId: topic.rootClientId, state: { kind: 'ready', sessionId: session.id } });
+      return await opening ? 'opened' : 'superseded';
     }
+    commitRemoteBotDmThreadSession(deviceId, deviceName, session);
+    keepReadTitle(session.title);
+    attempt.current += 1;
+    setOpen({ rootClientId: topic.rootClientId, state: { kind: 'ready', sessionId: session.id } });
     setIndexOpen(false);
     return 'opened';
-  }, [deviceId, deviceName, openNativeThread, useNativeSidebar]);
+  }, [deviceId, deviceName, openNativeThread, setIndexOpen, useNativeSidebar]);
 
   const openIndexed = useCallback((topic: BotDmThreadIndexRow) => {
     if (selection && !selection.failed && selection.topic.sessionId === topic.sessionId && isSelecting.current()) return;
@@ -314,16 +315,16 @@ export function RemoteBotDmThreadHost({
     openRootClientId: useNativeSidebar ? nativeOpenRootClientId : (open?.rootClientId ?? null),
     isUnread: () => false,
     openThread: (rootClientId) => {
-      setIndexOpen(false);
       if (useNativeSidebar) {
-        openNativeThread(rootClientId);
+        void openNativeThread(rootClientId);
         return;
       }
+      setIndexOpen(false);
       if (open?.rootClientId === rootClientId && open.state.kind !== 'failed') return;
       ensure(rootClientId);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- readVersion re-renders the unread dots
-  } : null, [active, bot.id, bot.name, ensure, historyAvailable, nativeOpenRootClientId, open, openNativeThread, pinned, readVersion, rootSessionId, threads, threadBot, toggleIndex, useNativeSidebar]);
+  } : null, [active, bot.id, bot.name, ensure, historyAvailable, nativeOpenRootClientId, open, openNativeThread, pinned, readVersion, rootSessionId, setIndexOpen, threads, threadBot, toggleIndex, useNativeSidebar]);
   const openThread = open ? threads.get(open.rootClientId) : undefined;
 
   return (

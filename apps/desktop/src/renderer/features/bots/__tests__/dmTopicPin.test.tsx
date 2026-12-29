@@ -72,8 +72,21 @@ function Chat() {
       ? <BotDmPinnedTopics pinned={threads.pinned} openRootClientId={threads.openRootClientId} /> : null}
   </>;
 }
+const sidebar = { collapsed: true, listeners: new Set<() => void>() };
+const sidebarHost = {
+  isCollapsed: () => sidebar.collapsed,
+  subscribeCollapsed: (listener: () => void) => {
+    sidebar.listeners.add(listener);
+    return () => { sidebar.listeners.delete(listener); };
+  },
+  setAvailable: vi.fn(), setSessionId: vi.fn(), setWorkdir: vi.fn(),
+};
+const showSidebar = () => act(() => {
+  sidebar.collapsed = false;
+  sidebar.listeners.forEach((listener) => listener());
+});
 const view = () => (
-  <RightSidebarHostProvider value={{ isCollapsed: () => true, setAvailable: vi.fn(), setSessionId: vi.fn(), setWorkdir: vi.fn() }}>
+  <RightSidebarHostProvider value={sidebarHost}>
     <BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' }} rootSessionId="chat" mentions={[]}><Chat /></BotDmThreadHost>
   </RightSidebarHostProvider>
 );
@@ -93,6 +106,7 @@ beforeEach(() => {
   for (const mock of [h.toastError, h.openTab, h.getProfile]) mock.mockReset();
   h.patched.clear();
   h.hidden.clear();
+  sidebar.collapsed = true;
   publish([topic('a', 'First', 1000), topic('b', 'Second', 2000), topic('c', 'Third', 3000, { unreadCount: 2 })]);
   h.getMany.mockReset().mockImplementation(async (ids: string[]) => ids.map(row));
   h.update.mockReset().mockImplementation(async (id: string, patch: { pinnedAt: string | null }) => {
@@ -174,20 +188,102 @@ describe('pinned topics beside the companion name', () => {
     expect(h.getMany).toHaveBeenCalledTimes(2);
   });
 
+  const layOut = (width: number, pillWidths: Record<string, number> = {}) => {
+    const resized = new Set<() => void>();
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private callback: () => void) { resized.add(callback); }
+      observe() {}
+      unobserve() {}
+      disconnect() { resized.delete(this.callback); }
+    });
+    let stripWidth = width;
+    vi.spyOn(Element.prototype, 'clientWidth', 'get').mockImplementation(function (this: Element) {
+      return (this as HTMLElement).dataset?.testid === 'bot-pinned-topics' ? stripWidth : 0;
+    });
+    const widths = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      const text = this.textContent ?? '';
+      return text === '' ? 92 : text.startsWith('+') ? 40 : pillWidths[text] ?? 100;
+    });
+    return {
+      widths,
+      resize: (next: number) => act(() => {
+        stripWidth = next;
+        resized.forEach((callback) => callback());
+      }),
+    };
+  };
+  const collapsedCount = () => screen.queryByTestId('bot-pinned-topics-more')?.textContent ?? null;
   const showCollapsed = async () => {
     pins = { a: at('04'), b: at('05'), c: at('06') };
-    vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function (this: HTMLElement) {
-      return this.dataset.pinnedTopic && this.dataset.pinnedTopic !== 'c' ? 28 : 0;
-    });
-    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(100);
-    vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(60);
+    layOut(160);
     render(view());
     return screen.findByRole('button', { name: 'ccAgent.sidebar.pinned · 2' });
   };
 
+  it('gives up a single long title and takes it back at the same width', async () => {
+    pins = { a: at('05') };
+    const { resize } = layOut(400, { First: 180 });
+    render(view());
+    await screen.findByTestId('bot-pinned-topic');
+    const seen = (width: number) => { resize(width); return [pills().length, collapsedCount()]; };
+    const widths = [200, 120, 102, 101, 72, 56];
+    const narrowing = widths.map(seen);
+    expect(narrowing).toEqual([[1, null], [1, null], [1, null], [0, '+1'], [0, '+1'], [0, '+1']]);
+    expect([...widths].reverse().map(seen)).toEqual([...narrowing].reverse());
+  });
+
+  it('shows as many as fit and folds all of several away once the first would keep only a few letters', async () => {
+    pins = { a: at('04'), b: at('05'), c: at('06') };
+    const { resize } = layOut(320, { Third: 180 });
+    render(view());
+    await waitFor(() => expect(pills()).toHaveLength(1));
+    resize(420);
+    expect([pills(), collapsedCount()]).toEqual([['Third', 'Second', 'First'], null]);
+    resize(395);
+    expect([pills(), collapsedCount()]).toEqual([['Third', 'Second'], '+1']);
+    resize(150);
+    expect([pills(), collapsedCount()]).toEqual([['Third'], '+2']);
+    resize(140);
+    expect([pills(), collapsedCount()]).toEqual([[], '+3']);
+    resize(420);
+    expect(pills()).toEqual(['Third', 'Second', 'First']);
+  });
+
+  it('mounts and measures only what could be shown among many pinned topics', async () => {
+    const many = Array.from({ length: 75 }, (_, index) => topic(`t${index}`, `Topic ${index}`, index));
+    pins = Object.fromEntries(many.map(({ id }) => [id, at('05')]));
+    publish(many);
+    const { widths } = layOut(300);
+    const chat = render(view());
+    await waitFor(() => expect(collapsedCount()).toBe('+73'));
+    expect(pills()).toHaveLength(2);
+    expect(screen.getByTestId('bot-pinned-topics-ruler').childElementCount).toBeLessThan(12);
+    expect(screen.queryAllByRole('menuitem')).toHaveLength(0);
+    await settle();
+    widths.mockClear();
+    publish(many.map((entry) => ({ ...entry, updatedAt: 9000 })));
+    chat.rerender(view());
+    await settle();
+    expect(widths).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByTestId('bot-pinned-topics-more'), { key: 'Enter' });
+    expect(await screen.findAllByRole('menuitem')).toHaveLength(73);
+  });
+
+  it('makes room again when a topic is renamed', async () => {
+    pins = { a: at('04'), b: at('05') };
+    const pillWidths: Record<string, number> = { First: 100, Second: 100, Renamed: 180 };
+    layOut(215, pillWidths);
+    render(view());
+    await waitFor(() => expect(pills()).toEqual(['Second', 'First']));
+    push('a', { title: 'Renamed' });
+    expect([pills(), collapsedCount()]).toEqual([['Second'], '+1']);
+    push('a', { title: 'First' });
+    expect(pills()).toEqual(['Second', 'First']);
+  });
+
   it('collapses topics that do not fit and still opens them', async () => {
     const more = await showCollapsed();
-    expect(screen.getAllByTestId('bot-pinned-topic').map((pill) => pill.classList.contains('invisible'))).toEqual([false, true, true]);
+    expect(pills()).toEqual(['Third']);
     fireEvent.keyDown(more, { key: 'Enter' });
     fireEvent.click(await screen.findByRole('menuitem', { name: 'First' }));
     expect(h.openTab).toHaveBeenCalledWith(expect.objectContaining({ threadSessionId: 'a' }));
@@ -206,7 +302,7 @@ describe('pinned topics beside the companion name', () => {
     fireEvent.click(unpin);
     await settle();
     expect(h.update).toHaveBeenCalledExactlyOnceWith('a', { pinnedAt: null });
-    expect(pills()).toEqual(['Third', 'Second']);
+    expect([pills(), collapsedCount()]).toEqual([['Third'], '+1']);
     expect(h.openTab).not.toHaveBeenCalled();
     fireEvent.keyDown(screen.getByTestId('bot-pinned-topics-more'), { key: 'Enter' });
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Second' }));
@@ -220,6 +316,73 @@ describe('pinned topics beside the companion name', () => {
     fireEvent.pointerUp(screen.getByRole('menuitem', { name: 'Second' }), { button: 2 });
     fireEvent.click(first, { ctrlKey: true });
     expect(h.openTab).not.toHaveBeenCalled();
+  });
+});
+
+describe('opening a pinned topic while the topic list is shown', () => {
+  const pressPinned = async () => {
+    pins = { a: at('05'), b: at('06') };
+    render(view());
+    await openList();
+    await waitFor(() => expect(pills()).toHaveLength(2));
+    const opening = { First: Promise.withResolvers<string | null>(), Second: Promise.withResolvers<string | null>() };
+    h.openTab.mockImplementation(({ title }: { title: 'First' | 'Second' }) => opening[title].promise);
+    const press = (title: 'First' | 'Second') => fireEvent.click(document.querySelector(`[data-pinned-topic="${title === 'First' ? 'a' : 'b'}"]`)!);
+    press('First');
+    return { opening, press };
+  };
+
+  it('keeps the list in place until the sidebar takes over, without growing the sidebar beside it', async () => {
+    const { opening } = await pressPinned();
+    await settle();
+    expect(rows()).toHaveLength(3);
+    expect(h.openTab).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ threadSessionId: 'a', animate: false }));
+    showSidebar();
+    expect(rows()).toEqual([]);
+    await act(async () => opening.First.resolve('tab'));
+    expect(rows()).toEqual([]);
+  });
+
+  it('closes the list when the topic is shown in its own window instead', async () => {
+    const { opening } = await pressPinned();
+    await act(async () => opening.First.resolve('popped-out'));
+    expect(sidebar.collapsed).toBe(true);
+    expect(rows()).toEqual([]);
+  });
+
+  it('keeps the list and says so when opening fails', async () => {
+    const { opening, press } = await pressPinned();
+    await act(async () => opening.First.reject(new Error('refused')));
+    expect(rows()).toHaveLength(3);
+    expect(h.toastError).toHaveBeenCalledExactlyOnceWith('bots.dmThread.openFailed');
+    press('Second');
+    await act(async () => opening.Second.resolve('tab'));
+    expect(rows()).toEqual([]);
+  });
+
+  it('follows the topic pressed last', async () => {
+    const { opening, press } = await pressPinned();
+    press('Second');
+    await act(async () => opening.First.resolve(null));
+    expect(rows()).toHaveLength(3);
+    await act(async () => opening.Second.resolve('tab'));
+    expect(rows()).toEqual([]);
+  });
+
+  it('leaves a list that was opened again alone when the topic arrives late', async () => {
+    const { opening } = await pressPinned();
+    fireEvent.click(screen.getByText('Topics'));
+    expect(rows()).toEqual([]);
+    await openList();
+    await act(async () => opening.First.resolve('tab'));
+    expect(rows()).toHaveLength(3);
+  });
+
+  it('lets the sidebar slide in as usual when no list is shown', async () => {
+    pins = { a: at('05') };
+    render(view());
+    fireEvent.click(await screen.findByRole('button', { name: 'First' }));
+    expect(h.openTab.mock.calls[0]![0]).not.toHaveProperty('animate');
   });
 });
 

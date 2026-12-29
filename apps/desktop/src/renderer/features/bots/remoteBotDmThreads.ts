@@ -163,6 +163,12 @@ export function changesTopicCounts(payload: unknown, botId: string): boolean {
     && !!changed.resourceRefs?.some(ref => ref.kind === 'bot' && ref.id === botId);
 }
 
+export function clearsMainChat(push: { channel: string; payload: unknown }, rootSessionId: string): boolean {
+  if (push.channel !== 'local-db:sessions:patched') return false;
+  const { sessionId, patch } = (push.payload ?? {}) as { sessionId?: unknown; patch?: Partial<Session> | null };
+  return sessionId === rootSessionId && patch?.clearedAt !== undefined;
+}
+
 export function useRemoteBotDmTopicIndex(
   deviceId: string, botId: string, rootSessionId: string, open: boolean, visible: boolean,
 ) {
@@ -178,6 +184,7 @@ export function useRemoteBotDmTopicIndex(
     if (!open || !visible) return;
     let cancelled = false;
     let reading = false;
+    let outdated = false;
     let pending: 'topics' | 'all' | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const changedWhileReading = new Set<string>();
@@ -187,14 +194,16 @@ export function useRemoteBotDmTopicIndex(
       clearTimeout(timer);
       timer = undefined;
       if (reading || !pending || !isCurrent()) return;
-      const knownIds = pending === 'topics' ? listedIds.current : null;
+      const need = pending;
       pending = null;
       reading = true;
+      outdated = false;
       changedWhileReading.clear();
       renamedWhileReading.clear();
       try {
-        const result = await readRemoteBotDmTopicIndex(deviceId, botId, rootSessionId, knownIds, isCurrent);
-        if (result && isCurrent()) {
+        const result = await readRemoteBotDmTopicIndex(deviceId, botId, rootSessionId,
+          need === 'topics' ? listedIds.current : null, () => isCurrent() && !outdated);
+        if (result && isCurrent() && !outdated) {
           listedIds.current = result.topicIds;
           if (result.rows) {
             const rows = result.rows.map(row => ({ ...row, title: renamedWhileReading.get(row.sessionId) ?? row.title }));
@@ -207,9 +216,10 @@ export function useRemoteBotDmTopicIndex(
           if ([...changedWhileReading].some(id => result.topicIds.has(id))) pending = 'all';
         }
       } catch {
-        if (isCurrent()) setIndex(previous => previous.status === 'ready' ? previous : { status: 'failed', rows: [] });
+        if (isCurrent() && !outdated) setIndex(previous => previous.status === 'ready' ? previous : { status: 'failed', rows: [] });
       } finally {
         reading = false;
+        if (outdated) pending = pending === 'all' ? 'all' : need;
       }
       void run();
     };
@@ -224,6 +234,11 @@ export function useRemoteBotDmTopicIndex(
       if (push.deviceId !== deviceId || !isDeviceLinkRemotePushCurrent(push, stamp)) return;
       if (push.channel === REMOTE_RESOURCE_CHANGED_CHANNEL) {
         if (changesTopicCounts(push.payload, botId)) request('topics');
+        return;
+      }
+      if (clearsMainChat(push, rootSessionId)) {
+        outdated = reading;
+        request('topics');
         return;
       }
       const payload = push.payload as {

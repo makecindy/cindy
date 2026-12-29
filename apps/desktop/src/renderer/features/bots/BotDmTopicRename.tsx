@@ -20,6 +20,7 @@ const log = createLogger('BotDmTopicRename');
 
 export interface DmTopicPinControls {
   pins: ReadonlyMap<string, string>;
+  pinDisabled: boolean;
   onTogglePin: (sessionId: string, pinned: boolean) => void;
 }
 
@@ -65,7 +66,7 @@ export function BotDmTopicRename<T extends { sessionId: string; title: string }>
   };
   return (
     <>
-      <div className="contents" onContextMenu={openMenu}>{children(topics, { pins, onTogglePin: writePin })}</div>
+      <div className="contents" onContextMenu={openMenu}>{children(topics, { pins, pinDisabled: writeBlocked, onTogglePin: writePin })}</div>
       {menu && (
         <DropdownMenu open={menuOpen} onOpenChange={(open) => { if (!open) setMenu({ ...menu, open: false }); }}>
           <DropdownMenuFixedAnchor x={menu.x} y={menu.y} />

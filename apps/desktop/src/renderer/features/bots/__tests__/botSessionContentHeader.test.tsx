@@ -235,7 +235,8 @@ describe('BotSessionContentHeader', () => {
       Boolean(before.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING);
     expect(follows(screen.getByText(chatBot.name), pill)).toBe(true);
     if (showActions) expect(follows(pill, screen.getByText('bots.glance.open'))).toBe(true);
-    expect(appRegionOf(screen.getByTestId('bot-pinned-topics'))).toBe('no-drag');
+    expect(appRegionOf(pill)).toBe('no-drag');
+    expect(appRegionOf(screen.getByTestId('bot-pinned-topics'))).toBe('');
     fireEvent.click(pill);
     expect(open).toHaveBeenCalledExactlyOnceWith(topic);
     expect(navigate).not.toHaveBeenCalled();

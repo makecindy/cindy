@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { useIsFocused, useRouter } from 'expo-router';
 import { Pin } from 'lucide-react-native';
@@ -49,23 +49,23 @@ export function companionTopicUnreadCount(sessions: readonly ProfileSession[]): 
   return sessions.reduce((total, row) => isTopic(row) ? total + topicUnread(row) : total, 0);
 }
 
-function TopicRow({ deviceId, thread, pinned, online, onSelect }: {
-  deviceId: string; thread: ProfileSession; pinned: boolean; online: boolean; onSelect(task: RemoteSession): void;
+function TopicRow({ deviceId, thread, pinned, knownTitle, online, onSelect }: {
+  deviceId: string; thread: ProfileSession; pinned: boolean; knownTitle?: string; online: boolean; onSelect(task: RemoteSession): void;
 }) {
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
   const styles = useReadingThemedStyles(makeStyles);
   const task = useRemoteCompanionQuery<RemoteSession>(deviceId, 'local-db:sessions:get', [thread.id]);
   const session = task.value;
-  const available = task.online && !task.error && session?.id === thread.id && session.source === 'bot' && session.status === 'active';
+  const available = online && task.online && !task.error && session?.id === thread.id && session.source === 'bot' && session.status === 'active';
   const rawPreview = typeof thread.lastMessagePreview === 'string' ? thread.lastMessagePreview : '';
   const preview = useMemo(() => parseMobileMarkdownInlines(rawPreview)
     .map(inline => inline.type === 'image' ? inline.alt : inline.text).join('').replace(/\s+/g, ' ').trim(), [rawPreview]);
   const pin = pinned ? <Pin size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.textTertiary} fill={colors.textTertiary} /> : null;
   const pinnedLabel = pinned ? t('session.menu.chipPinned') : '';
-  return <TopicRenameMenu deviceId={deviceId} session={session} writable={online && available} pinned={pinned} testID={`companion.topic.menu.${thread.id}`}>
+  return <TopicRenameMenu deviceId={deviceId} session={session} writable={available} pinned={pinned} testID={`companion.topic.menu.${thread.id}`}>
     {({ title: topicTitle, onLongPress }) => {
-      const title = topicTitle || t('groupChat.thread.title');
+      const title = (topicTitle ?? knownTitle?.trim()) || t('groupChat.thread.title');
       const select = () => { if (available) onSelect({ ...session, title: topicTitle ?? session.title }); };
       if (hasTopicState(thread)) {
         const unread = topicUnread(thread);
@@ -99,15 +99,18 @@ function TopicRow({ deviceId, thread, pinned, online, onSelect }: {
   </TopicRenameMenu>;
 }
 
-export function CompanionThreadIndex({ deviceId, deviceName, botId, sessions, pinnedAt = neverPinned, online, visible, onClose, onCoverChange }: {
-  deviceId: string; deviceName: string; botId: string; sessions: readonly ProfileSession[]; pinnedAt?: PinnedAt; online: boolean; visible: boolean; onClose(): void;
+export function CompanionThreadIndex({ deviceId, deviceName, botId, sessions, pinnedAt = neverPinned, titleOf, online, visible, onClose, onCoverChange }: {
+  deviceId: string; deviceName: string; botId: string; sessions: readonly ProfileSession[]; pinnedAt?: PinnedAt; titleOf?: (sessionId: string) => string | undefined; online: boolean; visible: boolean; onClose(): void;
   onCoverChange?(covering: boolean): void;
 }) {
   const { t } = useTranslation();
   const styles = useReadingThemedStyles(makeStyles);
   const router = useRouter();
   const focused = useIsFocused();
-  const rows = useMemo(() => visible ? companionTopics(sessions, pinnedAt) : [], [visible, sessions, pinnedAt]);
+  const listed = useMemo(() => visible ? companionTopics(sessions, pinnedAt)
+    .map(thread => ({ thread, pinned: pinnedAt(thread.id) !== null, title: titleOf?.(thread.id) })) : null, [visible, sessions, pinnedAt, titleOf]);
+  const [rows, setRows] = useState(listed);
+  if (listed && rows !== listed) setRows(listed);
   const selection = useRef<{ thread: ProfileSession; owner: ReturnType<typeof getMobileAuthOwner> } | null>(null);
   useLayoutEffect(() => () => { selection.current = null; }, [deviceId, botId, focused, online]);
   const leaving = useRef(false);
@@ -124,6 +127,7 @@ export function CompanionThreadIndex({ deviceId, deviceName, botId, sessions, pi
   }, [focused, onCoverChange]);
   return <CompanionSheet visible={visible} onClose={onClose} initialSnap="full" title={t('groupChat.thread.indexTitle')}
     onClosed={() => {
+      setRows(null);
       const selected = selection.current;
       selection.current = null;
       if (!selected || !focused || !online || !isMobileAuthOwnerCurrent(selected.owner)
@@ -132,12 +136,12 @@ export function CompanionThreadIndex({ deviceId, deviceName, botId, sessions, pi
       router.push(companionThreadRoute(deviceId, deviceName, botId, selected.thread.id,
         selected.thread.threadRoot.rootSessionId, selected.thread.threadRoot.rootClientId));
     }}>
-    {visible && rows.map(thread => <TopicRow key={thread.id} deviceId={deviceId} thread={thread} pinned={pinnedAt(thread.id) !== null} online={online} onSelect={task => {
+    {rows?.map(({ thread, pinned, title }) => <TopicRow key={thread.id} deviceId={deviceId} thread={thread} pinned={pinned} knownTitle={title} online={online && visible} onSelect={task => {
       selection.current = { thread, owner: getMobileAuthOwner() };
       if (focused && online) remoteSessionStore.upsertDeviceSession(deviceId, deviceName, task);
       onClose();
     }} />)}
-    {visible && rows.length === 0 && <View style={styles.row}><Text style={styles.meta}>
+    {rows?.length === 0 && <View style={styles.row}><Text style={styles.meta}>
       {t('groupChat.thread.indexEmptySearch')}
     </Text></View>}
   </CompanionSheet>;

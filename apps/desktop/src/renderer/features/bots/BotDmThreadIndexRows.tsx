@@ -14,7 +14,7 @@ export type IndexedTopic = Pick<BotSessionProjection, 'title' | 'updatedAt' | 'u
 
 const topicTime = (topic: IndexedTopic) => topic.lastMessageAt ?? topic.updatedAt;
 
-export function BotDmThreadIndexRows<T extends IndexedTopic>({ topics, pins, openingSessionId, onOpen, onTogglePin }: {
+export function BotDmThreadIndexRows<T extends IndexedTopic>({ topics, pins, pinDisabled, openingSessionId, onOpen, onTogglePin }: {
   topics: readonly T[];
   openingSessionId?: string | null;
   onOpen: (topic: T) => void;
@@ -26,7 +26,7 @@ export function BotDmThreadIndexRows<T extends IndexedTopic>({ topics, pins, ope
     const button = toggled.current;
     toggled.current = null;
     if (button && document.activeElement === document.body) button.focus({ preventScroll: true });
-  }, [pins]);
+  }, [pins, pinDisabled]);
   const ordered = topics
     .map((topic) => ({ topic, pinnedAt: pins?.get(topic.sessionId), unread: (topic.unreadCount ?? 0) > 0, at: topicTime(topic) }))
     .sort(compareDmTopics);
@@ -66,12 +66,13 @@ export function BotDmThreadIndexRows<T extends IndexedTopic>({ topics, pins, ope
             data-topic-pin={topic.sessionId}
             aria-label={t(pinned ? 'ccAgent.sidebar.sessionMenu.unpin' : 'ccAgent.sidebar.sessionMenu.pin')}
             aria-describedby={titleId}
+            disabled={pinDisabled}
             onClick={(event) => {
               toggled.current = event.currentTarget;
               onTogglePin(topic.sessionId, !pinned);
             }}
             className={cn(
-              'absolute bottom-1 right-[5px] flex size-6 items-center justify-center rounded-full transition-opacity duration-[var(--motion-fast)] hover:bg-[var(--surface-chip)] hover:text-[var(--text-primary)] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] motion-reduce:transition-none',
+              'absolute bottom-1 right-[5px] flex size-6 items-center justify-center rounded-full transition-opacity duration-[var(--motion-fast)] enabled:hover:bg-[var(--surface-chip)] enabled:hover:text-[var(--text-primary)] disabled:cursor-default disabled:text-[var(--text-disabled)] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] motion-reduce:transition-none',
               pinned
                 ? 'text-[var(--text-tertiary)]'
                 : 'text-[var(--text-secondary)] opacity-0 group-focus-within/topic:opacity-100 group-hover/topic:opacity-100',

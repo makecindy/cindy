@@ -16,13 +16,21 @@ import {
   getSelfHostedRelayRouteGeneration,
   subscribeSelfHostedRelayRoute,
 } from '@/device-link/selfHostedRelayRouting';
-import { readCompanionTask, subscribeCompanionTaskRefresh } from './companionTaskReads';
+import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
+import { isMissingTask, readCompanionTask, subscribeCompanionTaskRefresh } from './companionTaskReads';
 import { coldStartRelayKey } from './mobileColdStartCache';
 import { clearHistoryDisk, historyDiskAuthority, readConversationDisk, writeConversationDisk } from './remoteHistoryDiskCache';
 import { reuseJsonSnapshot } from '@/utils/reuseJsonSnapshot';
 import type { RemoteSession } from './types';
 
-const pending = new Map<string, { promise: Promise<unknown>; invalidated: boolean; consumers: Set<() => boolean> }>();
+interface PendingQuery {
+  promise: Promise<unknown>;
+  invalidated: boolean;
+  consumers: Set<() => boolean>;
+  patches: Map<string, CompanionTaskPatch>;
+}
+type TaskRead = { id: string; task: RemoteSession | null } | { id: string; cause: unknown };
+const pending = new Map<string, PendingQuery>();
 const MAX_PERSISTED_QUERY_MEMORY = 16;
 const MAX_PERSISTED_QUERY_VERSIONS = 256;
 const MAX_SWR_QUERY_MEMORY = 128;
@@ -91,7 +99,7 @@ function readSwrQuery<T>(key: string): { hit: true; value: T } | { hit: false } 
 }
 
 export type CompanionTaskPatch = Partial<Pick<RemoteSession, 'title' | 'pinnedAt' | 'status'>>;
-type TaskPatchListener = (deviceId: string, taskId: string, patch: CompanionTaskPatch | null) => void;
+type TaskPatchListener = (deviceId: string, taskId: string, patch: CompanionTaskPatch) => void;
 const taskPatchListeners = new Set<TaskPatchListener>();
 let taskPatchPushBound = false;
 
@@ -106,29 +114,71 @@ function patchTaskValue<T>(value: T, taskId: string, patch: CompanionTaskPatch):
   return value.map((row: RemoteSession | null) => row?.id === taskId ? { ...row, ...patch } : row) as T;
 }
 
-function publishTaskPatch(deviceId: string, taskId: string, patch: CompanionTaskPatch | null): void {
+async function readTaskList(ids: readonly string[], read: (id: string) => Promise<unknown>): Promise<TaskRead[]> {
+  const reads = await Promise.all(ids.map((id): Promise<TaskRead> => read(id).then(
+    (task) => ({ id, task: task as RemoteSession | null }),
+    (cause: unknown) => isMissingTask(cause) ? { id, task: null } : { id, cause },
+  )));
+  const [first] = reads;
+  if (first && 'cause' in first && !reads.some((entry) => 'task' in entry)) throw first.cause;
+  return reads;
+}
+
+function mergeTaskList(reads: readonly TaskRead[], patches: PendingQuery['patches'], prior: unknown): (RemoteSession | null | undefined)[] {
+  const known = new Map((Array.isArray(prior) ? prior as (RemoteSession | null | undefined)[] : [])
+    .flatMap((task) => task ? [[task.id, task] as const] : []));
+  return reads.map((entry) => {
+    const task = 'cause' in entry ? known.get(entry.id) : entry.task;
+    const patch = patches.get(entry.id);
+    return task && patch ? { ...task, ...patch } : task;
+  });
+}
+
+export function applyCompanionTaskPatch(deviceId: string, taskId: string, patch: CompanionTaskPatch): void {
   syncPersistedMemoryOwner();
-  const readsTask = (key: string) => {
+  const channelReading = (key: string) => {
     const [keyDevice, channel, keyArgs] = (JSON.parse(key) as unknown[]).slice(-3);
-    return keyDevice === deviceId && queryReadsTask(channel, keyArgs, taskId);
+    return keyDevice === deviceId && queryReadsTask(channel, keyArgs, taskId) ? channel : null;
   };
-  if (patch) {
-    for (const [key, value] of swrQueryMemory) {
-      if (readsTask(key)) swrQueryMemory.set(key, patchTaskValue(value, taskId, patch));
-    }
+  for (const [key, value] of swrQueryMemory) {
+    if (channelReading(key)) swrQueryMemory.set(key, patchTaskValue(value, taskId, patch));
   }
   for (const [key, entry] of pending) {
-    if (readsTask(key)) entry.invalidated = true;
+    const channel = channelReading(key);
+    if (channel === TASKS_CHANNEL) entry.patches.set(taskId, { ...entry.patches.get(taskId), ...patch });
+    else if (channel) entry.invalidated = true;
   }
   for (const listener of taskPatchListeners) listener(deviceId, taskId, patch);
 }
 
-export function applyCompanionTaskPatch(deviceId: string, taskId: string, patch: CompanionTaskPatch): void {
-  publishTaskPatch(deviceId, taskId, patch);
-}
+const taskRereads = new Map<string, object>();
 
-export function rereadCompanionTask(deviceId: string, taskId: string): void {
-  publishTaskPatch(deviceId, taskId, null);
+export async function rereadCompanionTask(invoke: RemoteInvoke, deviceId: string, taskId: string): Promise<string | null | undefined> {
+  const owner = getMobileAuthOwner();
+  const key = JSON.stringify([deviceId, taskId]);
+  const request = {};
+  taskRereads.set(key, request);
+  const isCurrent = () => taskRereads.get(key) === request && isMobileAuthOwnerCurrent(owner);
+  let changed: CompanionTaskPatch = {};
+  const unsubscribe = subscribeCompanionTaskPatch((source, id, patch) => {
+    if (source === deviceId && id === taskId) changed = { ...changed, ...patch };
+  });
+  try {
+    const scope = JSON.stringify(['reread', owner.accountKey, owner.generation, deviceId]);
+    const task = await readCompanionTask(scope, deviceId, taskId, invoke, isCurrent)
+      .catch((error: unknown) => {
+        if (isMissingTask(error)) return null;
+        throw error;
+      }) as RemoteSession | null;
+    if (!isCurrent()) return undefined;
+    const saved: CompanionTaskPatch = task ? { pinnedAt: task.pinnedAt ?? null, status: task.status } : { status: 'deleted' };
+    const next = { ...saved, ...changed };
+    applyCompanionTaskPatch(deviceId, taskId, next);
+    return next.pinnedAt;
+  } finally {
+    unsubscribe();
+    if (taskRereads.get(key) === request) taskRereads.delete(key);
+  }
 }
 
 export function pushedTaskPatch(channel: string, payload: unknown): { taskId: string; patch: CompanionTaskPatch } | null {
@@ -144,7 +194,7 @@ export function pushedTaskPatch(channel: string, payload: unknown): { taskId: st
   return Object.keys(known).length > 0 ? { taskId: sessionId, patch: known } : null;
 }
 
-function subscribeTaskPatch(listener: TaskPatchListener): () => void {
+export function subscribeCompanionTaskPatch(listener: TaskPatchListener): () => void {
   if (!taskPatchPushBound) {
     taskPatchPushBound = true;
     subscribeRemoteBotChanges((source, channel, payload) => {
@@ -193,6 +243,7 @@ export function useRemoteCompanionQuery<T>(
     active?: boolean;
     refreshIntervalMs?: number;
     refreshKey?: number | string;
+    clearedWith?: string;
     persist?: {
       key: string;
       validate?: (value: unknown) => value is T;
@@ -329,8 +380,8 @@ export function useRemoteCompanionQuery<T>(
 
   useEffect(() => {
     if ((channel !== TASK_CHANNEL && channel !== TASKS_CHANNEL) || options.enabled === false) return;
-    return subscribeTaskPatch((source, taskId, patch) => {
-      if (!patch || source !== deviceId || !queryReadsTask(channel, argsKey, taskId)) return;
+    return subscribeCompanionTaskPatch((source, taskId, patch) => {
+      if (source !== deviceId || !queryReadsTask(channel, argsKey, taskId)) return;
       setState((current) => current.identity === identity && current.value !== null
         ? { ...current, value: patchTaskValue(current.value, taskId, patch) } : current);
     });
@@ -378,13 +429,14 @@ export function useRemoteCompanionQuery<T>(
                     () => [...consumers].some((current) => current()),
                   )
                 : channel === TASKS_CHANNEL
-                  ? Promise.all((JSON.parse(argsKey) as [string[]])[0].map((id) => readCompanionTask(
+                  ? readTaskList((JSON.parse(argsKey) as [string[]])[0], (id) => readCompanionTask(
                       taskReadScope,
                       deviceId,
                       id,
                       link.invoke,
                       () => [...consumers].some((current) => current()),
-                    )))
+                      'topic-list',
+                    ))
                 : channel === 'git-context:pr-status'
                   ? remotePrStatuses(
                       JSON.parse(argsKey)[0].queries,
@@ -394,6 +446,7 @@ export function useRemoteCompanionQuery<T>(
                   : link.invoke(deviceId, channel, JSON.parse(argsKey)),
             invalidated: false,
             consumers,
+            patches: new Map(),
           };
           pending.set(binding, entry);
           const captured = entry;
@@ -404,9 +457,14 @@ export function useRemoteCompanionQuery<T>(
             .catch(() => undefined);
         }
         entry.consumers.add(() => !disposed && currentBinding.current === binding && getEffectiveAppState() === 'active');
+        const { patches } = entry;
         void entry.promise
-          .then((value) => {
+          .then((answer) => {
             if (!disposed && generation === expected && currentBinding.current === binding) {
+              const taskReads = channel === TASKS_CHANNEL ? answer as TaskRead[] : null;
+              const prior = taskReads ? readSwrQuery(swrKey) : null;
+              const value = taskReads ? mergeTaskList(taskReads, patches, prior?.hit ? prior.value : null) : answer;
+              const partial = taskReads?.some((entry) => 'cause' in entry) === true;
               const missing = channel === 'local-db:sessions:get' && value === null;
               const failed = missing ||
                 value && typeof value === 'object' && 'ok' in value && value.ok === false;
@@ -457,7 +515,7 @@ export function useRemoteCompanionQuery<T>(
                     ) as T, statuses.some((status) => !status.ok));
                 }
                 if (missing) return publish(null, false);
-                return publish(failed ? prior : (value as T), Boolean(failed));
+                return publish(failed ? prior : (value as T), Boolean(failed) || partial);
               });
               setSettledRevision((n) => n + 1);
             }
@@ -497,7 +555,14 @@ export function useRemoteCompanionQuery<T>(
           parentSessionId?: string;
           threadId?: string;
           sessionId?: string;
+          patch?: { clearedAt?: unknown } | null;
         };
+        if (options.clearedWith !== undefined && changedChannel === 'local-db:sessions:patched'
+          && row.sessionId === options.clearedWith && row.patch?.clearedAt !== undefined) {
+          generation += 1;
+          reload();
+          return;
+        }
         const relevant =
           channel === 'maker:bot-delegations:list'
             ? changedChannel === 'maker:bot-delegation:changed' &&
@@ -510,10 +575,8 @@ export function useRemoteCompanionQuery<T>(
               row.threadId === JSON.parse(argsKey)[0];
         if (relevant) reload();
       });
-      const readsTasks = channel === TASK_CHANNEL || channel === TASKS_CHANNEL;
-      const unsubscribeTaskPatch = readsTasks ? subscribeTaskPatch((source, taskId, patch) => {
+      const unsubscribeTaskPatch = channel === TASK_CHANNEL ? subscribeCompanionTaskPatch((source, taskId) => {
         if (source !== deviceId || !queryReadsTask(channel, argsKey, taskId)) return;
-        if (channel === TASKS_CHANNEL && patch && !pending.has(binding)) return;
         generation += 1;
         reload();
       }) : undefined;
@@ -547,6 +610,7 @@ export function useRemoteCompanionQuery<T>(
       options.active,
       options.refreshIntervalMs,
       options.refreshKey,
+      options.clearedWith,
     ]),
   );
   const swrFallback = options.enabled !== false && state.identity !== identity

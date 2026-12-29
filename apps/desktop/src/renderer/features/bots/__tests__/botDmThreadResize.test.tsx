@@ -367,7 +367,7 @@ describe('private topic panel resize', () => {
     expect(h.list).toHaveBeenCalledWith({ botId: 'bot', rootSessionId: 'chat' });
     if (native) {
       expect(h.openTab).toHaveBeenCalledWith({ botId: 'bot', sidebarSessionId: 'chat', rootSessionId: 'previous', rootClientId: 'old-message',
-        threadSessionId: 'Trip budget', title: 'Trip budget' });
+        threadSessionId: 'Trip budget', title: 'Trip budget', animate: false });
     } else {
       await waitFor(() => expect(view.container.querySelector('[data-thread-session]')).not.toBeNull());
       expect(h.around).toHaveBeenCalledWith('previous', 'old-message', { radius: 0 });
