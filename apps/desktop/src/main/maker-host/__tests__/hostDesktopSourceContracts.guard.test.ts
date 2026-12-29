@@ -143,12 +143,13 @@ it('gates every legacy-only provider share registration on the one cutover flag 
     "if (process.platform === 'darwin' && !providerShare.legacyRetired) wakeReceivedShareRefresh(() => !getPowerSleepTime().suspended && net.isOnline());",
     "if (!providerShare.legacyRetired) onQuit('provider-share-usage', flushProviderShareUsageStore, 'post-async');",
   ]);
-  for (const call of ['configureSharedImageAccess({', 'configureRemoteDecisionsAccess({', "onQuit('provider-share-usage'", 'wakeReceivedShareRefresh(() =>']) {
+  for (const call of ['configureSharedImageAccess({', 'configureRemoteDecisionsAccess(', 'configureRemoteUtilityTextAccess(', "onQuit('provider-share-usage'", 'wakeReceivedShareRefresh(() =>']) {
     expect(entry.split(call).length - 1, call).toBe(1);
   }
   const block = between(entry, '  if (!providerShare.legacyRetired) {\n', '\n  }\n');
   expect(block).toContain('configureSharedImageAccess({');
-  expect(block).toContain('configureRemoteDecisionsAccess({');
+  expect(block).toContain('configureRemoteDecisionsAccess(');
+  expect(block).toContain('configureRemoteUtilityTextAccess(');
 });
 
 it('gates every legacy-only provider group registration on the one cutover flag and uses the cutover nowhere else', () => {
@@ -327,6 +328,20 @@ describe('Host main.ts wiring', () => {
     const httpLogout = server.slice(server.indexOf('  const logout = () => {'), server.indexOf('  const server = createServer('));
     assert.ok(httpLogout.indexOf('deps.beginOwnerBoundaryStop?.()') > 0);
     assert.ok(httpLogout.indexOf('deps.beginOwnerBoundaryStop?.()') < httpLogout.indexOf('deps.platformClient?.()?.close()'));
+  });
+
+  it('gives shared places back before the account boundary begins and before the device link is taken away', () => {
+    const main = read(path.join(hostSrc, 'main.ts'));
+    const handoff = main.slice(main.indexOf('async function beginHostOwnerHandoff('), main.indexOf('const reportSkillRecoveryError'));
+    const handoffAfterReturn = call(handoff, 'withPlacesReturned(');
+    assert.ok(handoffAfterReturn.startsWith("withPlacesReturned(agentGraph?.sharedModelTasks,'handoff',async()=>{"));
+    assert.ok(handoffAfterReturn.includes('beginAppSessionBoundary();'));
+    assert.equal(handoff.split('beginAppSessionBoundary(').length - 1, 1);
+    const teardown = main.slice(main.indexOf('async function disposeOwnerRuntimeWithMaintenance('));
+    const linkAfterReturn = call(teardown, 'withPlacesReturned(');
+    assert.ok(linkAfterReturn.startsWith("withPlacesReturned(agentGraph?.sharedModelTasks,'close',()=>{"));
+    assert.ok(linkAfterReturn.includes('deviceLink=null;'));
+    assert.ok(teardown.indexOf('withPlacesReturned(') < teardown.indexOf('deviceLink = null;'));
   });
 
   it('loads boot-env first and boot-settings right after it', () => {

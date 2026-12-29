@@ -109,11 +109,14 @@ function companionModelRoute(companion: SelectableCompanion): WorkerSavedModelRo
   const effort = primary?.effort ?? capabilities?.effort ?? '';
   const modelGroup = primary?.modelGroup ?? undefined;
   const routeEffort = modelGroup ? { routeTaskEffort: null } : {};
-  if (agent === 'acp' && providerId) return { agent, providerId, model, effort, agentDeviceId, modelGroup, ...routeEffort };
+  const fast = primary?.fastMode ?? capabilities?.fastMode ?? false;
+  if (agent === 'acp' && providerId) {
+    return { agent, providerId, model, effort, agentDeviceId, modelGroup, ...routeEffort, ...(fast ? { fast } : {}) };
+  }
   if (agent === 'claude-code' || agent === 'codex' || agent === 'pi') {
     return {
       agent, providerId, model, effort: effort as WorkerDraftValues['effort'], agentDeviceId, modelGroup, ...routeEffort,
-      fast: primary?.fastMode ?? capabilities?.fastMode ?? false,
+      fast,
     };
   }
 }
@@ -169,7 +172,7 @@ export function readLegacyTeamMember(collab: CollabDraft): WorkerTeamDraft | und
     ...(config.modelGroup ? { modelGroup: config.modelGroup, routeTaskEffort: config.routeTaskEffort } : {}),
   };
   const model = agent === 'acp'
-    ? workerDraftFromSavedModel({ ...route, agent, providerId: providerId! })
+    ? workerDraftFromSavedModel({ ...route, agent, providerId: providerId!, ...(config.fast ? { fast: config.fast } : {}) })
     : workerDraftFromSavedModel({ ...route, agent, providerId, fast: config.fast ?? false });
   const values = createWorkerDraft(false);
   return {

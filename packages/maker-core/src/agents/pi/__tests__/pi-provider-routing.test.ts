@@ -245,8 +245,8 @@ import { PiAgent, pickSupportedEffort } from "../index.js";
 import { PiRpcRequestTimeoutError } from "../rpc-client.js";
 import {
   PiNativeProviderProxyNotReadyError,
-  PiByomModelAbsentError,
   PiByomRouteAbsentError,
+  PiByomModelAbsentError,
   MAIN_OWNED_SEND_CONTEXT,
   type AgentDeps,
   type PiNativeProvidersResult,
@@ -6878,6 +6878,16 @@ describe("Pi provider-aware model routing", () => {
       message: expect.stringMatching(/BYOM provider 'my-local' cannot serve model 'local-model'/),
       cause: expect.not.objectContaining({ name: "PiByomRouteAbsentError" }),
     });
+    await expect(
+      agent.startSession({
+        sessionId: "byom-resolve-fail-not-model-absent",
+        workingDir: cwd,
+        model: "local-model",
+        providerId: "my-local",
+      }),
+    ).rejects.toMatchObject({
+      cause: expect.not.objectContaining({ name: "PiByomModelAbsentError" }),
+    });
     expect(captured.args).toEqual([]);
   });
 
@@ -6907,6 +6917,21 @@ describe("Pi provider-aware model routing", () => {
       message: expect.stringMatching(/cannot serve model 'local-model'.*refusing to fall back/s),
       cause: expect.any(PiByomModelAbsentError),
     });
+    await expect(
+      agent.startSession({
+        sessionId: "byom-model-removed-not-route-absent",
+        workingDir: cwd,
+        model: "local-model",
+        providerId: "my-local",
+      }),
+    ).rejects.toMatchObject({
+      cause: expect.objectContaining({
+        name: "PiByomModelAbsentError",
+        providerId: "my-local",
+        modelId: "local-model",
+      }),
+    });
+    expect(new PiByomModelAbsentError("my-local", "local-model", "absent")).not.toBeInstanceOf(PiByomRouteAbsentError);
     expect(captured.args).toEqual([]);
   });
 
@@ -8262,7 +8287,7 @@ describe("Pi provider-aware model routing", () => {
     await handle.close();
   });
 
-  it.each(['413', 'gateway-400', 'item-limit-json', 'item-limit-text', 'item-limit-responses', 'item-limit-azure', 'item-limit-cindy', 'item-limit-cindy-output', 'item-limit-cindy-mismatch', 'item-limit-responses-output', 'item-limit-output', 'item-limit-other-400', 'item-limit-nothing-to-compact', 'settings-changed', 'other-error', 'compaction-413', 'compaction-timeout', 'compaction-error', 'compaction-cancelled', 'cancelled-after-compaction', 'nothing-to-compact', 'cancelled-navigation', 'new-window', 'output', 'oversized-after-tree'])(
+  it.each(['413', 'proxy-limit', 'gateway-400', 'item-limit-json', 'item-limit-text', 'item-limit-responses', 'item-limit-azure', 'item-limit-cindy', 'item-limit-cindy-output', 'item-limit-cindy-mismatch', 'item-limit-responses-output', 'item-limit-output', 'item-limit-other-400', 'item-limit-nothing-to-compact', 'settings-changed', 'other-error', 'compaction-413', 'compaction-timeout', 'compaction-error', 'compaction-cancelled', 'cancelled-after-compaction', 'nothing-to-compact', 'cancelled-navigation', 'new-window', 'output', 'oversized-after-tree'])(
     'prepares an identity-bound Pi retry without duplicating accepted input: %s', async mode => {
       let navigated = false;
       const controller = new AbortController();
@@ -8288,6 +8313,7 @@ describe("Pi provider-aware model routing", () => {
                 : mode === 'item-limit-responses' || mode === 'item-limit-responses-output' ? 'OpenAI API error (400): {"message":"Invalid input: Maximum of 1000 items allowed in input."}'
                 : mode === 'item-limit-azure' ? 'Azure OpenAI API error (400): {"message":"Invalid input: Maximum of 1000 items allowed in input."}'
                 : mode === 'item-limit-other-400' ? '400: {"code":"InvalidParameter","message":"The parameter `input` specified in the request are not valid: Invalid input: expected string","type":"BadRequest"}'
+                : mode === 'proxy-limit' ? 'request body too large: 73166403 bytes exceeds proxy limit of 33554432 bytes'
                 : mode === 'gateway-400' ? '400 {"error":{"message":"Exceeded limit on max bytes to request body : 16777216","type":"BadRequest.TooLarge"}}'
                 : '413 length limit exceeded',
               } }, children: mode === 'settings-changed' ? [{
@@ -8338,7 +8364,7 @@ describe("Pi provider-aware model routing", () => {
       else await promise;
       expect(captured.requests.filter(r => r.type === 'prompt' && r.message === 'same input')).toHaveLength(blocked ? 0 : 1);
       expect(captured.requests.filter(r => r.type === 'compact')).toHaveLength(
-        needsRollover || cancelled || ['413', 'gateway-400', 'item-limit-json', 'item-limit-text', 'item-limit-responses', 'item-limit-azure', 'item-limit-cindy', 'settings-changed'].includes(mode) ? 1 : 0,
+        needsRollover || cancelled || ['413', 'proxy-limit', 'gateway-400', 'item-limit-json', 'item-limit-text', 'item-limit-responses', 'item-limit-azure', 'item-limit-cindy', 'settings-changed'].includes(mode) ? 1 : 0,
       );
       expect(handle.getUsageSnapshot?.().needsRollover === true).toBe(
         needsRollover,

@@ -133,7 +133,7 @@ export class AnswerCard {
       return item;
     };
     const roots = this.document.roots.flatMap(id => nodeOf(id,this.values));
-    return { issue:this.document.issues>0, roots, items };
+    return { issue:this.document.issues>0 || this.document.rejectedCount>0, roots, items };
   }
   set(id,value) {
     const control = this.controls?.get(id);

@@ -118,7 +118,7 @@ cli({
           const dmHeader = document.querySelector('[data-testid="DmActivityContainer"] [dir="ltr"] span') ||
                            document.querySelector('[data-testid="conversation-header"]') ||
                            document.querySelector('[data-testid="DmActivityContainer"] h2');
-          const username = dmHeader ? dmHeader.innerText.trim().split('\\\\n')[0] : '${conv.user}';
+          const username = dmHeader ? dmHeader.innerText.trim().split('\\\\n')[0] : ${JSON.stringify(conv.user)};
 
           // Check if we already sent this message
           if (skipReplied) {

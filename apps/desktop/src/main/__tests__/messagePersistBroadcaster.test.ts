@@ -27,9 +27,11 @@ import { beginScheduledGroupOutput, projectScheduledGroupOutput } from '../sched
 import type { AgentEvent } from '@cindy/maker-core';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { AutoResumeBookkeeping } from '../maker-ipc/autoResumeBookkeeping.js';
+import { readTerminalTurnErrorSignals, recordRecoveryStop } from '../maker-ipc/terminalTurnErrorSignals.js';
 import { listSessionTasks } from '../../renderer/features/right-sidebar/plugins/background-tasks/listSessionTasks';
 import { findUnconfirmedCommands } from '../../renderer/features/right-sidebar/plugins/background-tasks/unconfirmedCommands';
-import { mapServerMessages } from '../../renderer/lib/makerChatStore';
+import { EMPTY_SESSION_STATE, handleStreamEvent, mapServerMessages } from '../../renderer/lib/makerChatStore';
+import { isSubagentInternalMessage } from '@cindy/maker-shared/message-render';
 import { createSessionBindingLifecycle } from '../maker-ipc/sessionBindingLifecycle.js';
 
 it.each([false, true])('retires old native items on same-kind instance replacement (buffered=%s)', async buffered => {
@@ -3942,6 +3944,100 @@ describe('assistant isFinal burst DUP-SKIP(P1:main 对称去重,防重复 isFina
   });
 });
 
+describe('interleaved assistant streams', () => {
+  it.each(['main', 'child', 'completed-main'])('keeps each parent independent from ingress through reload, first=%s', async first => {
+    const { persistSessionStreamEventCore } = await import('../maker-ipc/sessionEventStreamCore.js');
+    const persistence = await import('../messagePersistBroadcaster.desktop.js');
+    const deps = { persistence, orcaTeamServiceForEvents: null, log: { warn: vi.fn() }, broadcastSubagentRunsChanged: vi.fn() };
+    const session = { id: SESSION, agentKind: 'claude-code' } as Parameters<typeof persistSessionStreamEventCore>[1];
+    let state = EMPTY_SESSION_STATE;
+    const visible = () => state.messages.filter(row => !isSubagentInternalMessage(row)).map(row => row.content);
+    const emit = (text: string, parentUuid?: string, isFinal = false) => {
+      const agentMeta = parentUuid ? { parentUuid } : null;
+      if (agentMeta) noteAgentMeta(SESSION, agentMeta);
+      const event = { type: 'text', source: 'claude-code', data: { text, isFinal }, agentMeta: agentMeta ?? undefined } as const;
+      const { persistId } = persistSessionStreamEventCore(deps, session, { event, eventAgentMeta: agentMeta });
+      state = handleStreamEvent(state, { ...event, sessionId: SESSION, persistId });
+      return persistId;
+    };
+    const child = 'toolu_child';
+    const other = 'Task_2';
+    const early = first === 'child' ? emit('B', child) : undefined;
+    expect(visible()).toEqual([]);
+    const main = emit('A');
+    if (first === 'completed-main') expect(emit('A', undefined, true)).toBe(main);
+    const b = early ?? emit('B', child);
+    expect(visible()).toEqual(['A']);
+    const c = emit('C', other);
+    expect(new Set([main, b, c]).size).toBe(3);
+    expect(emit('2', child)).toBe(b);
+    expect(emit('C', other, true)).toBe(c);
+    expect(visible()).toEqual(['A']);
+    const answer = first === 'completed-main' ? 'A' : 'A1';
+    if (first !== 'completed-main') expect(emit('1')).toBe(main);
+    expect(visible()).toEqual([answer]);
+    expect(emit('B2', child, true)).toBe(b);
+    expect(visible()).toEqual([answer]);
+    if (first !== 'completed-main') expect(emit(answer, undefined, true)).toBe(main);
+    expect(getSessionTextSnapshot(SESSION)?.event.data.text).toBe(answer);
+    flushAssistantBlock(SESSION);
+    expect(consumeLastAssistantPersistId(SESSION)).toBe(main);
+    expect(consumeLastTopLevelAssistantPersistId(SESSION)).toBe(main);
+    await drainPersistQueue();
+    const rows = vi.mocked(createMessage).mock.calls.map(([, body]) => ({
+      ...body, sessionId: SESSION, id: body.clientId, createdAt: new Date(body.createdAt!).toISOString(),
+    } as Message));
+    const reloaded = mapServerMessages(rows);
+    for (const messages of [state.messages, reloaded]) {
+      expect(messages).toHaveLength(3);
+      expect(messages.filter(row => !isSubagentInternalMessage(row)).map(row => row.content)).toEqual([answer]);
+      expect(messages.find(row => row.clientId === b)).toMatchObject({ content: 'B2', parentToolUseId: child });
+      expect(messages.find(row => row.clientId === c)).toMatchObject({ content: 'C', parentToolUseId: other });
+    }
+  });
+
+  it('isolates identical finals, native corrections and sealed late finals by parent', async () => {
+    const child = { parentUuid: 'toolu_child', requestId: 'same' };
+    const main = { requestId: 'same' };
+    const final = { text: 'same', isFinal: true };
+    const a = onAssistantTextEvent(SESSION, final, main);
+    const b = onAssistantTextEvent(SESSION, final, child);
+    expect(b).not.toBe(a);
+    expect(onAssistantTextEvent(SESSION, final, child)).toBe(b);
+    const item = { text: 'draft', agentMessageId: 'item' };
+    const mainItem = onAssistantTextEvent(SESSION, item, main);
+    const childItem = onAssistantTextEvent(SESSION, item, child);
+    expect(childItem).not.toBe(mainItem);
+    sealAssistantBlockForLateFinal(SESSION);
+    expect(consumeLastAssistantPersistId(SESSION)).toBe(mainItem);
+    const correction = { ...item, text: 'corrected', isFullText: true, isFinal: true };
+    expect(onAssistantTextEvent(SESSION, correction, main)).toBe(mainItem);
+    resetTurnPersistState(SESSION);
+    expect(onAssistantTextEvent(SESSION, { ...correction, text: 'child' }, child)).toBe(childItem);
+    await drainPersistQueue();
+    expect(vi.mocked(updateMessageContent).mock.calls.map(([, id, text]) => [id, text]))
+      .toEqual([[mainItem, 'corrected'], [childItem, 'child']]);
+  });
+
+  it('keeps the interaction correction on the main row across child output and legacy transcript metadata', async () => {
+    const main = onAssistantTextEvent(SESSION, { text: 'draft' }, null);
+    expect(onAssistantTextEvent(SESSION, { text: 'draft', isFinal: true }, { parentUuid: 'preceding-user-uuid' })).toBe(main);
+    flushAssistantBlock(SESSION);
+    onInteractionMessage(SESSION, {
+      kind: 'ask_user_question', requestId: 'question', questions: [{ question: 'Continue?' }],
+    });
+    const final = { text: 'answer', isFinal: true, isFullText: true };
+    const child = onAssistantTextEvent(SESSION, final, { parentUuid: 'call_child' });
+    expect(child).not.toBe(main);
+    expect(onAssistantTextEvent(SESSION, final, null)).toBe(main);
+    await drainPersistQueue();
+    expect(vi.mocked(updateMessageContent).mock.calls.map(([, id, text]) => [id, text])).toEqual([[main, 'answer']]);
+    clearSessionPersistState(SESSION);
+    expect(onAssistantTextEvent(SESSION, final, { parentUuid: 'call_child' })).not.toBe(child);
+    await drainPersistQueue();
+  });
+});
+
 describe('stale-idle assistant late final identity', () => {
   it('reuses the sealed row for the same SDK request after per-turn reset', async () => {
     const meta = { requestId: 'req-stale-idle', uuid: 'assistant-stale-idle' };
@@ -4642,6 +4738,83 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
     expect(body.content).toEqual({ ...expected, occurredAtMs: expect.any(Number) });
   });
 
+  function historyError(row: { clientId: string; content: unknown }): Message {
+    return {
+      id: row.clientId, sessionId: SESSION, clientId: row.clientId, role: 'error', content: row.content,
+      toolUseId: null, agentMeta: null, createdAt: '2026-12-21T08:00:00.000Z',
+    };
+  }
+
+  it.each([false, true])('persists a recovery budget stop on the original ACP error (deferred %s)', async deferred => {
+    const data = { message: 'ACP session/prompt failed (-32603): Internal error', reason: 'acp-request-failed' };
+    const event = { type: 'error' as const, data };
+    const { signals } = readTerminalTurnErrorSignals(event, event);
+    const book = new AutoResumeBookkeeping({
+      persistSuppressedError: onTurnErrorEvent, markOutcome: vi.fn(),
+      rollbackGuardPendingResume: vi.fn(), abandonTakeover: vi.fn(),
+    });
+    const owner = { clientId: 'u', generation: 1 };
+    if (deferred) book.stashSuppressedError(SESSION, data, null, owner);
+    recordRecoveryStop(signals, { stop: 'recovery-budget-exhausted', budget: 'episode' });
+    if (deferred) book.surfaceSuppressedError(SESSION, { deferredOwner: owner });
+    else onTurnErrorEvent(SESSION, data);
+    await flushWrites();
+    expect(createMessage).toHaveBeenCalledOnce();
+    const [, row] = vi.mocked(createMessage).mock.calls[0];
+    const modelGroupRecoveryStop = { stop: 'recovery-budget-exhausted', budget: 'episode' };
+    expect(row).toMatchObject({ role: 'error', content: { message: data.message, reason: data.reason, modelGroupRecoveryStop } });
+    expect(mapServerMessages([historyError(row)])[0]).toMatchObject({ content: data.message, modelGroupRecoveryStop });
+  });
+
+  it('keeps a recovery budget stop when the same terminal event is read again before persistence', async () => {
+    const event = { type: 'error' as const, data: { message: 'Temporary upstream failure' } };
+    const { signals } = readTerminalTurnErrorSignals(event, event);
+    const stop = { stop: 'recovery-budget-exhausted', budget: 'consecutive' } as const;
+    recordRecoveryStop(signals, stop);
+    readTerminalTurnErrorSignals(event, event);
+    onTurnErrorEvent(SESSION, event.data);
+    await flushWrites();
+    expect(vi.mocked(createMessage).mock.calls[0][1].content).toMatchObject({ modelGroupRecoveryStop: stop });
+  });
+
+  it('keeps model-group stop details bounded and ignores unrecognized history data', async () => {
+    const book = new AutoResumeBookkeeping({
+      persistSuppressedError: onTurnErrorEvent, markOutcome: vi.fn(),
+      rollbackGuardPendingResume: vi.fn(), abandonTakeover: vi.fn(),
+    });
+    const data = { message: 'limit', reason: 'acp-usage-limit', providerId: 'acp-plugin:one:one', usageResetAt: 12345 };
+    book.beginAttempt(SESSION, 2);
+    book.stashSuppressedError(SESSION, data, 2);
+    const modelGroupRecoveryStop = { stop: 'candidates-exhausted', candidates: [
+      { modelName: '/private/user/file', reason: 'limited', sourceName: 'private account' },
+      { modelName: 'Model 2', reason: 'retryLimit', raw: 'private message' },
+      { modelName: 'qwen3:32b', reason: 'failed' },
+      { modelName: 'google/gemini-2.5-flash:free', reason: 'unavailable' },
+      { modelName: 'https://example.com/private', reason: 'off' },
+      { modelName: 'C:/private/file', reason: 'off' },
+    ] } as const;
+    expect(book.finalizeSuppressedError(SESSION, 1, { surfaceBanner: true, modelGroupRecoveryStop })).toBe(false);
+    expect(book.finalizeSuppressedError(SESSION, 2, { surfaceBanner: true, modelGroupRecoveryStop })).toBe(true);
+    await flushWrites();
+    expect(createMessage).toHaveBeenCalledOnce();
+    const [, row] = vi.mocked(createMessage).mock.calls[0];
+    expect(row.content).toEqual({ ...data, occurredAtMs: expect.any(Number), modelGroupRecoveryStop: {
+      stop: 'candidates-exhausted', candidates: [
+        { modelName: '', reason: 'limited' }, { modelName: 'Model 2', reason: 'retryLimit' },
+        { modelName: 'qwen3:32b', reason: 'failed' }, { modelName: 'google/gemini-2.5-flash:free', reason: 'unavailable' },
+        { modelName: '', reason: 'off' }, { modelName: '', reason: 'off' },
+      ],
+    } });
+    const history = [row, { ...row, content: 'legacy' }, { ...row, content: {
+      message: 'legacy', modelGroupRecoveryStop: { stop: 'candidates-exhausted', candidates: [{ reason: 'unknown' }] },
+    } }];
+    const mapped = mapServerMessages(history.map(historyError));
+    expect(mapped[0].modelGroupRecoveryStop).toEqual(expect.objectContaining({
+      stop: 'candidates-exhausted', candidates: expect.arrayContaining(modelGroupRecoveryStop.candidates.slice(2, 4)),
+    }));
+    expect(mapped.slice(1).map(item => item.modelGroupRecoveryStop)).toEqual([undefined, undefined]);
+  });
+
   it('persists only bounded output-limit usage for later history rendering', async () => {
     onTurnErrorEvent(SESSION, { message: 'limit', reason: 'output-limit',
       outputLimit: { outputTokens: 131072, reasoningTokens: 131064, raw: 'discard' } });
@@ -4956,6 +5129,51 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
     it('没有错误文案时不取行', () => {
       expect(captureDeferredTurnError(SESSION, { reason: 'turn-failed' })).toBeNull();
       expect(captureDeferredTurnError(SESSION, null)).toBeNull();
+    });
+
+    it('whenTurnErrorPersisted waits for persistDeferredTurnError write to finish before resolving', async () => {
+      let releaseWrite: (() => void) | undefined;
+      vi.mocked(createMessage).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            releaseWrite = () =>
+              resolve({
+                id: 'deferred-err-db-id',
+                sessionId: SESSION,
+                clientId: 'deferred-err',
+                role: 'error',
+                content: { message: 'provider switch failed' },
+                createdAt: new Date().toISOString(),
+              } as never);
+          }),
+      );
+
+      const row = captureDeferredTurnError(
+        SESSION,
+        { message: 'provider switch failed', reason: 'usage_limit' },
+        null,
+      )!;
+      const persistId = persistDeferredTurnError(SESSION, row);
+      let resolved = false;
+      const waitPromise = whenTurnErrorPersisted(SESSION, persistId).then(() => {
+        resolved = true;
+      });
+
+      try {
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(resolved).toBe(false);
+      } finally {
+        releaseWrite?.();
+        await flushWrites();
+      }
+      await waitPromise;
+      expect(resolved).toBe(true);
+      expect(createMessage).toHaveBeenCalledWith(
+        SESSION,
+        expect.objectContaining({ clientId: persistId, role: 'error' }),
+        expect.anything(),
+      );
     });
   });
 

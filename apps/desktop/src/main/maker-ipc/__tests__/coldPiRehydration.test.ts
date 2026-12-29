@@ -9,6 +9,7 @@ import {
 import {
   ColdPiRehydrationError,
   describeMissingColdPiConnection,
+  describeMissingColdPiModel,
   isMissingSavedCustomModel,
   isMissingSavedCustomProvider,
   reportColdPiRehydrationFailure,
@@ -136,72 +137,165 @@ describe('cold Pi rehydration for window verification (#5508)', () => {
     })).resolves.toBe(false);
   });
 
-  it('verifies missing saved custom provider models and classifies PiByomModelAbsentError strictly', async () => {
-    const providerId = 'custom-relay';
+  it('distinguishes a missing saved BYOM model on an active custom provider and fails closed on catalog/DB presence or errors', async () => {
+    const providerId = 'custom-gateway';
     const oldModel = 'deepseek-v4.1-flash-1214';
     const newModel = '百炼-deepseek-v4.1-flash-1214';
-    const providers = [{ id: providerId, models: { pi: [{ id: newModel }] } }];
-    const readCustomProvider = async () => ({ runtimes: { pi: { models: [{ id: newModel }] } } });
-
-    await expect(isMissingSavedCustomModel({
-      providerId, modelId: oldModel, agentKind: 'pi', providers, readCustomProvider,
-    })).resolves.toBe(true);
-    await expect(isMissingSavedCustomModel({
-      providerId, modelId: newModel, agentKind: 'pi', providers, readCustomProvider,
-    })).resolves.toBe(false);
-    await expect(isMissingSavedCustomModel({
-      providerId, modelId: oldModel, agentKind: 'pi', providers: [], readCustomProvider,
-    })).resolves.toBe(false);
-    await expect(isMissingSavedCustomModel({
-      providerId, modelId: oldModel, agentKind: 'pi', providers,
-      readCustomProvider: async () => ({ runtimes: {} }),
-    })).resolves.toBe(false);
-    await expect(isMissingSavedCustomModel({
-      providerId, modelId: oldModel, agentKind: 'pi', providers,
-      readCustomProvider: async () => ({ runtimes: { pi: { models: [{ id: oldModel }] } } }),
-    })).resolves.toBe(false);
-    await expect(isMissingSavedCustomModel({
-      providerId, modelId: oldModel, agentKind: 'pi', providers,
-      readCustomProvider: async () => { throw new Error('sqlite busy'); },
-    })).resolves.toBe(false);
-    await expect(isMissingSavedCustomModel({
-      providerId: 'openai', modelId: oldModel, agentKind: 'pi',
-      providers: [{ id: 'openai', models: { pi: [{ id: newModel }] } }], readCustomProvider,
-    })).resolves.toBe(false);
-    const readLegacyXai = vi.fn(async (id: string) => (
-      id === 'xai' ? { runtimes: { pi: { models: [{ id: newModel }] } } } : null
-    ));
-    await expect(isMissingSavedCustomModel({
-      providerId: 'custom:xai', modelId: oldModel, agentKind: 'pi',
-      providers: [{ id: 'custom:xai', models: { pi: [{ id: newModel }] } }],
-      readCustomProvider: readLegacyXai,
-    })).resolves.toBe(true);
-    expect(readLegacyXai).toHaveBeenCalledWith('xai');
-
+    const activeProvider = {
+      id: providerId,
+      source: 'user',
+      connected: true,
+      models: { pi: [{ id: newModel }] },
+    };
+    const storedWithNewOnly = {
+      id: providerId,
+      name: 'Custom Gateway',
+      runtimes: { pi: { baseUrl: 'https://gw.example.invalid/v1', models: [{ id: newModel, name: newModel }] } },
+    };
     const { rehydrate } = harness({ bootstrapSession: async () => {
       throw new PiByomModelAbsentError(providerId, oldModel, 'model absent');
     } });
-    const rehydrateErr = await failure(rehydrate('s-1'));
-    await expect(describeMissingColdPiConnection({
-      error: rehydrateErr,
+    const baseInput = {
+      error: await failure(rehydrate('s-1')),
       currentProviderId: providerId,
-      currentModel: oldModel,
-      providers,
-      providerExists: async () => true,
-      readCustomProvider,
+      currentModelId: oldModel,
+      providers: [activeProvider],
+      getCustomProvider: async () => storedWithNewOnly,
       applyingOnSend: true,
-    })).resolves.toEqual({
+    };
+    await expect(describeMissingColdPiModel(baseInput)).resolves.toEqual({
       category: 'current-model-missing',
-      detail: `the previous model '${oldModel}' is no longer offered by connection '${providerId}'; the message was not sent`,
+      detail: `the previous model '${oldModel}' is no longer available on connection '${providerId}'; the message was not sent`,
     });
-    await expect(describeMissingColdPiConnection({
-      error: rehydrateErr,
-      currentProviderId: providerId,
-      currentModel: 'other-model',
-      providers,
-      providerExists: async () => true,
-      readCustomProvider,
-    })).resolves.toBeNull();
+    await expect(describeMissingColdPiModel({ ...baseInput, currentModelId: 'other-model' })).resolves.toBeNull();
+    await expect(describeMissingColdPiModel({ ...baseInput, currentProviderId: 'other-provider' })).resolves.toBeNull();
+    await expect(describeMissingColdPiModel({ ...baseInput, error: new Error('timeout') })).resolves.toBeNull();
+
+    await expect(isMissingSavedCustomModel({
+      providerId,
+      modelId: oldModel,
+      agentKind: 'pi',
+      providers: [activeProvider],
+      getCustomProvider: async () => storedWithNewOnly,
+    })).resolves.toBe(true);
+    await expect(isMissingSavedCustomModel({
+      providerId,
+      modelId: newModel,
+      agentKind: 'pi',
+      providers: [activeProvider],
+      getCustomProvider: async () => storedWithNewOnly,
+    })).resolves.toBe(false);
+    await expect(isMissingSavedCustomModel({
+      providerId,
+      modelId: oldModel,
+      agentKind: 'pi',
+      providers: [activeProvider],
+      getCustomProvider: async () => ({
+        ...storedWithNewOnly,
+        runtimes: { pi: { baseUrl: 'https://gw.example.invalid/v1', models: [{ id: oldModel, name: oldModel }] } },
+      }),
+    })).resolves.toBe(false);
+    await expect(isMissingSavedCustomModel({
+      providerId,
+      modelId: oldModel,
+      agentKind: 'pi',
+      providers: [{ ...activeProvider, connected: false }],
+      getCustomProvider: async () => storedWithNewOnly,
+    })).resolves.toBe(false);
+    await expect(isMissingSavedCustomModel({
+      providerId,
+      modelId: oldModel,
+      agentKind: 'pi',
+      providers: [{ ...activeProvider, suspended: true }],
+      getCustomProvider: async () => storedWithNewOnly,
+    })).resolves.toBe(false);
+    await expect(isMissingSavedCustomModel({
+      providerId,
+      modelId: oldModel,
+      agentKind: 'pi',
+      providers: [{ ...activeProvider, source: 'builtin' }],
+      getCustomProvider: async () => storedWithNewOnly,
+    })).resolves.toBe(false);
+    await expect(isMissingSavedCustomModel({
+      providerId,
+      modelId: oldModel,
+      agentKind: 'pi',
+      providers: [activeProvider],
+      getCustomProvider: async () => null,
+    })).resolves.toBe(false);
+    const dbErrorLog = { warn: vi.fn() };
+    await expect(isMissingSavedCustomModel({
+      providerId,
+      modelId: oldModel,
+      agentKind: 'pi',
+      providers: [activeProvider],
+      getCustomProvider: async () => { throw new Error('sqlite busy'); },
+      log: dbErrorLog,
+    })).resolves.toBe(false);
+    expect(dbErrorLog.warn).toHaveBeenCalledWith(
+      'set-model: custom provider lookup failed while verifying missing model',
+      expect.objectContaining({ providerId, agentKind: 'pi', detail: 'Error' }),
+    );
+    await expect(isMissingSavedCustomModel({
+      providerId: 'openai-a',
+      modelId: 'gpt-5.6-sol',
+      agentKind: 'pi',
+      providers: [{ ...activeProvider, id: 'openai-a', auth: { native: 'codex' }, models: { pi: [{ id: 'chatgpt/gpt-5.6-sol' }] } }],
+      getCustomProvider: async () => ({ id: 'openai-a', name: 'Codex Sub', auth: { method: 'oauth', native: 'codex' }, runtimes: {} }),
+    })).resolves.toBe(false);
+    await expect(isMissingSavedCustomModel({
+      providerId: 'openai-pool',
+      modelId: 'gpt-5.6-sol',
+      agentKind: 'pi',
+      providers: [{ ...activeProvider, id: 'openai-pool', subscriptionPool: 'openai', models: { pi: [] } }],
+      getCustomProvider: async () => ({ id: 'openai-pool', name: 'Pool', runtimes: {} }),
+    })).resolves.toBe(false);
+    await expect(isMissingSavedCustomModel({
+      providerId,
+      modelId: oldModel,
+      agentKind: 'pi',
+      providers: [{ ...activeProvider, removed: true }],
+      getCustomProvider: async () => storedWithNewOnly,
+    })).resolves.toBe(false);
+    await expect(isMissingSavedCustomModel({
+      providerId: 'claude-a',
+      modelId: 'claude-sonnet-4-6',
+      agentKind: 'claude-code',
+      providers: [{ ...activeProvider, id: 'claude-a', models: { 'claude-code': [] } }],
+      getCustomProvider: async () => ({ id: 'claude-a', name: 'Claude Sub', auth: { method: 'oauth', native: 'claude' }, runtimes: {} }),
+    })).resolves.toBe(false);
+    await expect(isMissingSavedCustomModel({
+      providerId,
+      modelId: 'glm-5.3[1m]',
+      agentKind: 'claude-code',
+      providers: [{ ...activeProvider, models: { 'claude-code': [{ id: 'glm-5.3' }] } }],
+      getCustomProvider: async () => ({
+        ...storedWithNewOnly,
+        runtimes: { 'claude-code': { baseUrl: 'https://gw.example.invalid/v1', models: [{ id: 'glm-5.3', name: 'GLM' }] } },
+      }),
+    })).resolves.toBe(false);
+    await expect(isMissingSavedCustomModel({
+      providerId,
+      modelId: 'glm-5.3[1m]',
+      agentKind: 'claude-code',
+      providers: [{ ...activeProvider, models: { 'claude-code': [{ id: newModel }] } }],
+      getCustomProvider: async () => ({
+        ...storedWithNewOnly,
+        runtimes: { 'claude-code': { baseUrl: 'https://gw.example.invalid/v1', models: [{ id: 'glm-5.3', name: 'GLM' }] } },
+      }),
+    })).resolves.toBe(false);
+    const legacyLookup = vi.fn(async (id: string) =>
+      id === 'xai'
+        ? { id: 'xai', name: 'Legacy xAI', runtimes: { pi: { baseUrl: 'https://x.example.invalid/v1', models: [{ id: newModel, name: newModel }] } } }
+        : null);
+    await expect(isMissingSavedCustomModel({
+      providerId: 'custom:xai',
+      modelId: oldModel,
+      agentKind: 'pi',
+      providers: [{ ...activeProvider, id: 'custom:xai' }],
+      getCustomProvider: legacyLookup,
+    })).resolves.toBe(true);
+    expect(legacyLookup).toHaveBeenCalledWith('xai');
   });
 
   it('does nothing when the runtime is already live', async () => {

@@ -1,9 +1,11 @@
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { resolveUserImageTileGeometry, userImageTileMinWidth } from '@cindy/maker-shared/user-image-strip';
 import { diffChars } from 'diff';
+import { composerImagePreviewSource } from '../../shared/composerImagePreview';
 
 import { isImageBytesReachable, loadImageSourceBase64 } from '@/lib/annotationBurnIn';
 import { createLogger } from '@/lib/logger';
+import { materializeViewportCodeHighlights } from '@/components/chat/viewportCodeHighlight';
 import {
   computeExportScale,
   domToPngBlob,
@@ -195,6 +197,7 @@ export function prepareShareMessageClone(
   resolveShareSpeakerIdentity(clone, options?.startSpeakerBlock ?? true);
   revealPendingImages(clone);
   expandCollapsedMessages(clone);
+  materializeViewportCodeHighlights(clone);
   stripCloneAnchors(clone);
   if ((clone.textContent ?? '').trim().length > 0) return clone;
   const hasNonLayoutElement = Array.from(clone.querySelectorAll('*')).some(
@@ -359,7 +362,7 @@ export async function inlineCloneImages(root: HTMLElement): Promise<void> {
       try {
         if (bundledAsset) img.setAttribute('src', await sameOriginToDataUrl(src));
         else {
-          const { base64, mimeType } = await loadImageSourceBase64(src);
+          const { base64, mimeType } = await loadImageSourceBase64(composerImagePreviewSource(src) ?? src);
           img.setAttribute('src', `data:${mimeType};base64,${base64}`);
         }
         img.setAttribute('loading', 'eager');

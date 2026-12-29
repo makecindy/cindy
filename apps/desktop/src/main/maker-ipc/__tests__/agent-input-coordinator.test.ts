@@ -1,4 +1,6 @@
+import { inheritedSessionSpeed } from '../../../shared/pluginEngines.js';
 import { rebuildAndClearPendingSwitch, restartBotRuntime } from '../botRuntimeRestart.js';
+import { markUndeliveredSend } from '../../remote-agent/undeliveredSend.js';
 import { assertBotDmThreadInputAllowed } from '../botDmThreadInputGuard.js';
 import { CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE, REMOTE_RUN_ENDED_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { QUEUED_TURN_BATCH, queuedSendClientIds, retainQueuedBatchCallbacks } from '../queuedTurnBatch.js';
@@ -67,7 +69,7 @@ import { ScriptTarget, transpileModule } from 'typescript';
 import { AcpConnectionClosedError, AppServerResponseError, AgentStartupCleanupPendingError, AgentStartupStoppedError, ASYNC_QUESTION_ANSWER, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, appendAutoReviewUserIntent } from '@cindy/maker-core';
 import { REPLY_QUOTE_SOURCE_CONTENT } from '../chatReplyQuoteNote';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, isSessionAgentRequestReceipt, restoreAutoReviewSteerIntent, restoreAutoReviewUserIntent, type AutoReviewHistoryMessage } from '../autoReviewUserIntent.js';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import {
   admitTaskAction,
   bindTaskActionInput,
@@ -99,9 +101,9 @@ import { AutoResumeBookkeeping } from '../autoResumeBookkeeping.js';
 import { createInterruptedTurnAutoResumeHooks } from '../interruptedTurnAutoResumeHooks.js';
 import { ProviderGroupMemberBlockedError, ProviderGroupUsageLimitError, providerGroupSwitchCause } from '../../provider-group/failurePolicy.js';
 import { Session, SUPERSEDE_ASYNC_QUESTIONS } from '@cindy/maker-core';
-import { readTerminalTurnErrorSignals } from '../terminalTurnErrorSignals.js';
+import { readTerminalTurnErrorSignals, recordRecoveryStop, recoveryStopForError } from '../terminalTurnErrorSignals.js';
 import { ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_MODEL_NOT_OFFERED_MESSAGE, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
-import { classifyNetworkRecoveryReason } from '../networkRecoveryAutoResume.js';
+import { classifyNetworkRecoveryReason, type NetworkRecoveryErrorSignals } from '../networkRecoveryAutoResume.js';
 import { createSessionBindingLifecycle, createSessionCloseTeardown } from '../sessionBindingLifecycle.js';
 import { captureProductTurnFailureOwner, createDeferredProductTurnFailureGate } from '../productTurnFailureOwner.js';
 import { createProviderGroupHeldRecovery, createProviderGroupHeldTurnErrors } from '../../provider-group/heldTurnErrors.js';
@@ -180,6 +182,30 @@ import {
 import { createMakerSteerTransaction } from '../makerSteerTransaction.js';
 import { createWireNoteMemory } from '../wireNoteMemory.js';
 
+
+const mockLifecycle = vi.hoisted(() => {
+  const { fn, spyOn } = vi;
+  const sharedMocks: MockInstance[] = [];
+  const currentTestMocks: MockInstance[] = [];
+  let insideTest = false;
+  const track = <T extends MockInstance>(mock: T): T => {
+    (insideTest ? currentTestMocks : sharedMocks).push(mock);
+    return mock;
+  };
+  vi.fn = ((...args: Parameters<typeof fn>) => track(fn(...args))) as typeof fn;
+  vi.spyOn = ((...args: Parameters<typeof spyOn>) => track(spyOn(...args))) as typeof spyOn;
+  return {
+    beginTest() {
+      insideTest = true;
+      for (const mock of sharedMocks) mock.mockClear();
+    },
+    endTest() {
+      insideTest = false;
+      for (const mock of [...sharedMocks, ...currentTestMocks].reverse()) mock.mockRestore();
+      currentTestMocks.length = 0;
+    },
+  };
+});
 
 const mocks = vi.hoisted(() => {
   const logger = {
@@ -4457,6 +4483,7 @@ function createHarness(opts?: {
   onScheduledStartupRejected?: AgentInputCoordinatorDeps['onScheduledStartupRejected'];
   scheduledModelFallbackAllowed?: AgentInputCoordinatorDeps['scheduledModelFallbackAllowed'];
   isScheduledQuotaInput?: (item: AgentInputQueuedMessage) => boolean;
+  isSmartRoutedTurn?: AgentInputCoordinatorDeps['isSmartRoutedTurn'];
   canRestoreOrcaReport?: AgentInputCoordinatorDeps['canRestoreOrcaReport'];
   awaitQueuePersistence?: AgentInputCoordinatorDeps['awaitQueuePersistence'];
   getRecoveryContextSnapshot?: (sessionId: string, userClientId: string) => Promise<RecoveryContextSnapshot>;
@@ -4695,6 +4722,7 @@ function createHarness(opts?: {
     onScheduledStartupRejected: opts?.onScheduledStartupRejected,
     scheduledModelFallbackAllowed: opts?.scheduledModelFallbackAllowed,
     isScheduledQuotaInput: opts?.isScheduledQuotaInput,
+    isSmartRoutedTurn: opts?.isSmartRoutedTurn,
     ...(opts?.providerGroupSwitchCandidate
       ? { providerGroupSwitchCandidate: opts.providerGroupSwitchCandidate }
       : {}),
@@ -5168,7 +5196,7 @@ const startTimer = globalThis.setTimeout;
 const leftoverTimers = new Set<ReturnType<typeof setTimeout>>();
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  mockLifecycle.beginTest();
   globalThis.setTimeout = Object.assign((...args: Parameters<typeof startTimer>) => {
     const timer = startTimer(...args);
     leftoverTimers.add(timer);
@@ -5178,7 +5206,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
-  vi.restoreAllMocks();
+  mockLifecycle.endTest();
   globalThis.setTimeout = startTimer;
   for (const timer of leftoverTimers) clearTimeout(timer);
   leftoverTimers.clear();
@@ -5581,6 +5609,31 @@ describe('AgentInputCoordinator send transaction', () => {
       await flush();
       expect(h.sendToAgent).toHaveBeenCalledTimes(2);
       expect(h.sendToAgent.mock.calls[1][1]).toMatchObject({ content: 'edited' });
+      expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('retries a capability wait only after an archive hold is explicitly released', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = createHarness();
+      const sid = 'archive-capability-wait';
+      h.sendToAgent.mockRejectedValueOnce(new BotCapabilityRefreshDeferredError());
+      h.coordinator.enqueue(sid, makeItem('waiting', 'original'));
+      await flush();
+      h.coordinator.onSessionArchived(sid);
+      await vi.runOnlyPendingTimersAsync();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+      expect(h.coordinator.getProjection(sid).pendingQueue[0]?.held).toBe(true);
+      h.sendToAgent.mockRejectedValueOnce(new BotCapabilityRefreshDeferredError());
+      h.coordinator.releaseHold(sid, 'waiting');
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      await vi.runOnlyPendingTimersAsync();
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(3);
       expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
     } finally {
       vi.useRealTimers();
@@ -8439,6 +8492,59 @@ describe('AgentInputCoordinator send transaction', () => {
 
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
     expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: 'original long task' });
+  });
+
+  it('keeps a model-group stop linked to the terminal error without adding event fields', async () => {
+    const h = createHarness();
+    const sid = 'acp-budget';
+    h.setAgentKind('acp');
+    h.coordinator.enqueue(sid, makeItem('request', 'input', {
+      model: 'one', createOpts: { agentKind: 'acp', workingDir: '/repo', model: 'one' },
+    }));
+    await flush();
+    h.setRunning(false);
+    const data = { message: 'Quota exceeded: 429', reason: 'acp-usage-limit' };
+    const event = { type: 'error' as const, data };
+    const { message, signals } = readTerminalTurnErrorSignals(event, event);
+    const stop = { stop: 'recovery-budget-exhausted', budget: 'episode' } as const;
+    h.onResumableTurnError.mockImplementationOnce((_id, error) => {
+      recordRecoveryStop(error, stop);
+      return null;
+    });
+    h.coordinator.onTurnEvent(sid, 'error', message, signals);
+    expect(h.onResumableTurnError).toHaveBeenCalledOnce();
+    expect(recoveryStopForError(data)).toEqual(stop);
+    expect(signals).toEqual({ reason: data.reason });
+    expect(data).toEqual({ message: 'Quota exceeded: 429', reason: 'acp-usage-limit' });
+  });
+
+  it.each([false, true])('keeps manual ACP retry content after a model-group stop (partial reply %s)', async partial => {
+    const h = createHarness();
+    const sid = 'retry-acp-group-stop';
+    h.setAgentKind('acp');
+    h.setHasAssistantProgressAfter(async () => partial);
+    const text = 'summarize this request';
+    const error = { message: 'Quota exceeded: 429 个人额度已耗尽', reason: 'acp-usage-limit' };
+    const modelGroupRecoveryStop = { stop: 'candidates-exhausted', candidates: [{ modelName: 'Model', reason: 'limited' }] } as const;
+    const persist = vi.fn((_id: string, _data: object) => 'persisted-error');
+    const book = new AutoResumeBookkeeping({
+      persistSuppressedError: persist, markOutcome: vi.fn(), rollbackGuardPendingResume: vi.fn(),
+      abandonTakeover: (id, message, token, persistId) => h.coordinator.abandonAutoResume(id, message, token, persistId),
+    });
+    h.onResumableTurnError.mockReturnValueOnce({ error: error.message, attempt: 1, maxAttempts: 5, sessionTotal: 1 });
+    h.coordinator.enqueue(sid, makeItem('next', text, { model: 'one', createOpts: { agentKind: 'acp', model: 'one', workingDir: '/repo' } }));
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', error.message, { reason: error.reason });
+    book.beginAttempt(sid, 1);
+    book.stashSuppressedError(sid, error, 1);
+    book.finalizeSuppressedError(sid, 1, { surfaceBanner: true, modelGroupRecoveryStop });
+    expect(h.coordinator.getProjection(sid)).toMatchObject({ error: error.message, errorPersistId: 'persisted-error' });
+    await h.coordinator.retryLastError(sid);
+    await flush();
+    expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: partial ? CONTINUE_AFTER_ERROR_PROMPT : text });
+    expect(persist).toHaveBeenCalledExactlyOnceWith(sid, error);
+    expect(recoveryStopForError(persist.mock.calls[0][1])).toEqual(modelGroupRecoveryStop);
   });
 
   it('active-turn retry with snapshot builds a checkpoint continuation', async () => {
@@ -18189,6 +18295,7 @@ describe('AgentInputCoordinator steer transaction', () => {
       }
     ).getState(sid);
     expect(currentState.activeTurn?.item?.clientId).toBe('new-turn');
+    expect(h.coordinator.getActiveInputClientId(sid)).toBe('reused-steer');
     expect(h.reconcileTurnIdle).not.toHaveBeenCalled();
     expect(latestProjection(h.projections).steeringQueueClientIds).toEqual(['reused-steer']);
 
@@ -19714,6 +19821,84 @@ describe('AgentInputCoordinator crash-recovery queue snapshots (issue #761)', ()
     expect(restarted.sendToAgent.mock.calls[0]?.[1]).toEqual({ type: 'user', content: 'queued before stop' });
   });
 
+  it('keeps an interrupted startup dispatch paused across restarts until manual resume resets it', async () => {
+    const sid = 'startup-dispatch';
+    const sqlite = new Database(':memory:');
+    sqlite.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER)');
+    setCurrentDbClient({ drizzle: drizzle(sqlite) } as unknown as DbClient, 'startup-dispatch');
+    const open = async () => {
+      const h = createHarness();
+      h.setLoadQueueSnapshot(loadAgentInputQueueSnapshotState);
+      h.persistQueueSnapshot.mockImplementation(saveAgentInputQueueSnapshot);
+      await h.coordinator.ensureQueueRestored(sid);
+      return h;
+    };
+    try {
+      await saveAgentInputQueueSnapshot(sid, [makeItem('first', 'recover me', { hostAcceptedAtMs: Date.now() })]);
+      const first = await open();
+      first.sendToAgent.mockImplementation(() => new Promise(() => {}));
+      expect(first.coordinator.resumeRestoredQueueForStartup(sid)).toBe(true);
+      await vi.waitFor(() => expect(first.sendToAgent).toHaveBeenCalledOnce());
+
+      for (let restart = 0; restart < 2; restart++) {
+        const next = await open();
+        expect(next.coordinator.resumeRestoredQueueForStartup(sid)).toBe(false);
+        await flush();
+        expect(next.sendToAgent).not.toHaveBeenCalled();
+        expect(next.coordinator.getProjection(sid)).toMatchObject({
+          queuePaused: true, pendingQueue: [{ clientId: 'first', text: 'recover me' }],
+        });
+        if (restart === 1) {
+          next.sendToAgent.mockImplementation(() => new Promise(() => {}));
+          next.coordinator.resume(sid);
+          await vi.waitFor(() => expect(next.sendToAgent).toHaveBeenCalledOnce());
+          await awaitAgentInputQueueSnapshotPersistence(sid);
+        }
+      }
+      const retried = await open();
+      expect(retried.coordinator.resumeRestoredQueueForStartup(sid)).toBe(true);
+      await vi.waitFor(() => expect(retried.sendToAgent).toHaveBeenCalledOnce());
+      await awaitAgentInputQueueSnapshotPersistence(sid);
+      expect((await loadAgentInputQueueSnapshotState(sid)).items).toEqual([]);
+    } finally {
+      clearCurrentDbClient();
+      sqlite.close();
+    }
+  });
+
+  it.each(['stop', 'failed write', 'shutdown'])('waits for startup dispatch persistence and respects %s', async mode => {
+    const sid = 'startup-write';
+    const h = createHarness();
+    const row = makeItem('head', 'queued', { hostAcceptedAtMs: Date.now() });
+    h.setLoadQueueSnapshot(async () => [row]);
+    await h.coordinator.ensureQueueRestored(sid);
+    const write = Promise.withResolvers<void>();
+    h.persistQueueSnapshot.mockImplementationOnce(() => write.promise);
+    expect(h.coordinator.resumeRestoredQueueForStartup(sid)).toBe(true);
+    await flush();
+    expect(h.coordinator.isQueuePaused(sid)).toBe(true);
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    if (mode === 'failed write') write.reject(new Error('write failed'));
+    else {
+      h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true }, mode === 'shutdown' ? 'service-shutdown' : undefined);
+      write.resolve();
+    }
+    await flush();
+    expect(h.coordinator.isQueuePaused(sid)).toBe(true);
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    if (mode === 'shutdown') {
+      const restarted = createHarness();
+      const saved = h.persistQueueSnapshot.mock.calls.at(-1)!;
+      restarted.setLoadQueueSnapshot(async () => ({
+        items: saved[1], orcaReportsStopped: Boolean(saved[2]), queuePausedByUser: Boolean(saved[3]),
+      }));
+      await restarted.coordinator.ensureQueueRestored(sid);
+      expect(restarted.coordinator.resumeRestoredQueueForStartup(sid)).toBe(true);
+      await flush();
+      expect(restarted.sendToAgent).toHaveBeenCalledOnce();
+    }
+  });
+
   it.each([false, true])('resumeRestoredQueueForStartup unlocks unpaused restored queue (headHeld=%s)', async (headHeld) => {
     const now = 10_000_000;
     const h = createHarness({ now: () => now });
@@ -19767,6 +19952,33 @@ describe('AgentInputCoordinator crash-recovery queue snapshots (issue #761)', ()
       ]);
     },
   );
+
+  it('guards an interrupted startup dispatch released after a restored bypass turn', async () => {
+    const sid = 'startup-after-report';
+    const h = createHarness({ canRestoreOrcaReport: async () => true });
+    h.setLoadQueueSnapshot(async () => [
+      makeItem('report', 'status', {
+        origin: { kind: 'orca', senderLabel: 'worker' },
+        orcaReportDelivery: { workerId: 'worker' },
+      }),
+      makeItem('queued', 'recover me', { hostAcceptedAtMs: Date.now() }),
+    ]);
+    await h.coordinator.ensureQueueRestored(sid);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    h.sendToAgent.mockImplementation(() => new Promise(() => {}));
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    const restarted = createHarness();
+    restarted.setLoadQueueSnapshot(async () => h.persistQueueSnapshot.mock.calls.at(-1)![1]);
+    await restarted.coordinator.ensureQueueRestored(sid);
+    expect(restarted.coordinator.resumeRestoredQueueForStartup(sid)).toBe(false);
+    expect(restarted.coordinator.getProjection(sid)).toMatchObject({
+      queuePaused: true, pendingQueue: [{ clientId: 'queued' }],
+    });
+  });
 
   it.each([true, false])('only unlocks recent queued input after a restored bypass turn finishes (recent=%s)', async recent => {
     const h = createHarness({ canRestoreOrcaReport: async () => true });
@@ -21243,7 +21455,7 @@ describe('Bot subscription startup admission', () => {
   });
 
   function startupHarness(bot = true, opaque = false, rehydrate = false, quota = false,
-    routed?: { remoteAutoBridgeWake?: AgentInputCoordinatorDeps['remoteAutoBridgeWake']; fallbackEngine?: 'codex' | 'pi'; failure?: string | Error; failingSources?: number; byokRelay?: boolean; modelGroup?: boolean; restoreBeforeSend?: () => Promise<void>; beforeProviderStart?: () => Promise<void>; applyPendingAgentSwitch?: () => Promise<void> }) {
+    routed?: { waitsForNetwork?: boolean; remoteAutoBridgeWake?: AgentInputCoordinatorDeps['remoteAutoBridgeWake']; fallbackEngine?: 'codex' | 'pi'; failure?: string | Error; failingSources?: number; byokRelay?: boolean; modelGroup?: boolean; restoreBeforeSend?: () => Promise<void>; beforeProviderStart?: () => Promise<void>; applyPendingAgentSwitch?: () => Promise<void> }) {
     const recoveryWiring = createSchedulerDispatchRecoveryHarness();
     const scheduledQuotaInputs = new WeakSet<object>();
     const modelGroupOpts = new WeakSet<object>();
@@ -21255,6 +21467,7 @@ describe('Bot subscription startup admission', () => {
       onScheduledStartupRejected: (id, item, message) => schedulerBridge.rejectStartup(id, item, message),
       scheduledModelFallbackAllowed: (id, item) => schedulerBridge.modelFallbackAllowed(id, item),
       isScheduledQuotaInput: item => scheduledQuotaInputs.has(item.createOpts), onNetworkRecoverableError: networkRecovery,
+      isSmartRoutedTurn: (_sessionId, item) => modelGroupOpts.has(item.createOpts),
     });
     const { schedulerBridge, preparations } = createInputEnqueueHarness(h.coordinator);
     if (routed?.byokRelay) h.setAgentKind('acp');
@@ -21343,6 +21556,9 @@ describe('Bot subscription startup admission', () => {
       pendingContinuationOnlyAutoResumeRebuilds: new Map<Session, number>(),
       rearmScheduledModelPreparation: (id, item) => schedulerBridge.rearmModelPreparation(id, item),
       onScheduledStartupRejected: (id, item, message) => schedulerBridge.rejectStartup(id, item, message),
+      ...(routed?.waitsForNetwork ? {
+        resumeNetworkWait: (id, item, signals) => h.coordinator.resumeModelGroupNetworkWait(id, item, signals),
+      } : {}),
       maybeApplySessionRuntimeFallback: fallback, pendingSessionRuntimeFallbackRebuilds: new Set<Session>(),
       providerGroupHeldErrors: { stash: vi.fn() }, providerGroupHeldTerminals: { stash: vi.fn() },
       pendingSchedulerAutoResumeRunBySession: recoveryWiring.pending, notifySchedulerAutoResumeFailed: vi.fn(),
@@ -21362,6 +21578,35 @@ describe('Bot subscription startup admission', () => {
     return { ...h, recoveryWiring, sid, item, bootstrap, session, fallback, book, failure, attemptCurrent, networkRecovery, transaction, schedulerBridge, preparations,
       setAvailable: () => { backup = true; } };
   }
+
+  it.each([true, false])('waits for the shared computer once a smart model has no source left (undelivered=%s)', async undelivered => {
+    vi.useFakeTimers();
+    try {
+      const h = startupHarness(false, false, false, false, { waitsForNetwork: true });
+      h.fallback.mockResolvedValue({ session: null, outcome: 'exhausted' });
+      h.persistTerminalSendError.mockImplementation((id, message, attemptToken) => {
+        if (attemptToken !== undefined) h.book.stashSuppressedError(id, { message }, attemptToken);
+      });
+      const failure = new Error('[REMOTE_AGENT_SHARE_UNAVAILABLE] the shared provider is not available right now');
+      if (undelivered) markUndeliveredSend(failure);
+      vi.mocked(h.session.send).mockImplementationOnce(async (_message, opts) => {
+        await opts?.beforeProviderStart?.();
+        await opts?.onAccepted?.();
+        throw failure;
+      });
+      h.coordinator.enqueue(h.sid, h.item);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(h.fallback).toHaveBeenCalledOnce();
+      expect(h.session.send).toHaveBeenCalledOnce();
+      expect(h.coordinator.getProjection(h.sid).error).toBe(failure.message);
+      expect(h.networkRecovery).toHaveBeenCalledOnce();
+      const signals = h.networkRecovery.mock.calls[0]![1] as NetworkRecoveryErrorSignals;
+      expect(signals.message).toBe(failure.message);
+      expect(classifyNetworkRecoveryReason(signals)).toBe(undelivered ? 'remote-device' : null);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it.each((['capacity', 'budget', 'service', 'timeout'] as const).flatMap(reason =>
     [false, true].map(deferred => ({ reason, deferred }))))(
@@ -24338,7 +24583,7 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
         synthesizeOrcaVendorOptionsFromDb: async () => {}, readSessionExtraDirsFromDb: async () => [],
         readSessionWritableDirsFromDb: async () => [], builtinAgentKindOrNull: (kind: string) => kind,
         sanitizeVendorOptionsForQueuedItem: () => undefined, isKeyedScriptDelivery: () => false,
-        UI_ACTION_TRIGGER_PREFIX, bindTaskActionInput: () => {},
+        inheritedSessionSpeed, UI_ACTION_TRIGGER_PREFIX, bindTaskActionInput: () => {},
         isModelGroupRecoverySource: () => true, modelGroupInputs: groupInputs,
         recoveryModelGroupBinding: async (id: string) =>
           id === sid ? { selection: { type: 'route', id: 'group' } } : null,
@@ -26671,6 +26916,139 @@ describe('usage-limit wait (ordinary tasks)', () => {
     await flush();
     expect(owned.coordinator.isUnclaimedRemoteTurn(sid)).toBe(false);
     expect(owned.coordinator.activeTurnRecoveryOwner(sid)).toMatchObject({ clientId: 'owned' });
+  });
+
+  describe('shared provider goes away after the message was saved', () => {
+    const SHARE_UNAVAILABLE = '[REMOTE_AGENT_SHARE_UNAVAILABLE] the shared provider is not available right now';
+    const NOT_OFFERED = `${SHARE_UNAVAILABLE}\n[REMOTE_AGENT_PROVIDER_NOT_ALLOWED]`;
+    type WaitHandler = NonNullable<AgentInputCoordinatorDeps['onNetworkRecoverableError']>;
+    const info = { attempt: 1, maxAttempts: 1, sessionTotal: 0 };
+    const failAfterSaving = (h: ReturnType<typeof createHarness>, undelivered: boolean, message = SHARE_UNAVAILABLE) => {
+      h.sendToAgent.mockImplementationOnce(async (sessionId, _message, _createOpts, sendOpts) => {
+        await persistQueuedUserMessage(sessionId, sendOpts);
+        const error = new Error(message);
+        if (undelivered) markUndeliveredSend(error);
+        throw error;
+      });
+    };
+
+    it('hands an undelivered message to the smart provider and resends it without showing an error', async () => {
+      const onWait = vi.fn<WaitHandler>();
+      const h = createHarness({
+        onNetworkRecoverableError: onWait, isSmartRoutedTurn: () => true, providerGroupSwitchCandidate: () => 'unavailable',
+      });
+      const sid = 'share-gone-provider-group';
+      let heldWhenPersisting: boolean | null = null;
+      h.persistTerminalSendError.mockImplementation(() => {
+        heldWhenPersisting = h.coordinator.getProviderGroupSwitchHoldId(sid) !== null;
+      });
+      failAfterSaving(h, true);
+      h.coordinator.enqueue(sid, makeItem('original', 'original task'));
+      await flush();
+      expect(h.onUsageLimitedTurnError).toHaveBeenCalledOnce();
+      expect(h.onUsageLimitedTurnError.mock.calls[0]?.[1]).toMatchObject({
+        message: SHARE_UNAVAILABLE, waitForSharedProvider: true,
+      });
+      expect(heldWhenPersisting).toBe(true);
+      expect(latestProjection(h.projections).error).toBeNull();
+      expect(onWait).not.toHaveBeenCalled();
+
+      const candidate = h.onUsageLimitedTurnError.mock.calls[0]?.[3] as number;
+      const lease = h.coordinator.leaseUsageLimitRecovery(sid, candidate)!;
+      const token = h.coordinator.rearmUsageLimitWait(sid, lease, Date.now())!;
+      expect(await h.coordinator.continueAfterUsageLimitReset(sid, token, info)).toBe('resumed');
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(JSON.stringify(h.sendToAgent.mock.calls[1]?.[1])).toContain('original task');
+    });
+
+    it('waits when no other source is left and keeps that proof across a restart', async () => {
+      const h = createHarness({ isSmartRoutedTurn: () => true, providerGroupSwitchCandidate: () => 'unavailable' });
+      const sid = 'share-gone-exhausted';
+      failAfterSaving(h, true);
+      h.coordinator.enqueue(sid, makeItem('original', 'original task'));
+      await flush();
+      const candidate = h.onUsageLimitedTurnError.mock.calls[0]?.[3] as number;
+      const token = h.coordinator.promoteUsageLimitCandidateToNetworkRecovery(sid, candidate)!;
+      const snapshot = h.coordinator.snapshotNetworkRecovery(sid, token)!;
+      expect(snapshot).toMatchObject({ kind: 'active-turn', undeliveredActiveTurn: true, error: SHARE_UNAVAILABLE });
+
+      const restarted = createHarness({ isSmartRoutedTurn: () => true });
+      const restored = restarted.coordinator.restoreNetworkRecovery(sid, snapshot, restarted.coordinator.getGeneration(sid))!;
+      expect(restarted.coordinator.snapshotNetworkRecovery(sid, restored)).toMatchObject({ undeliveredActiveTurn: true });
+      expect(restarted.coordinator.armNetworkRecoveryWait(sid, restored, Date.now() + 60_000, 'remote-device')).toBe(true);
+      expect(await restarted.coordinator.continueAfterNetworkRecovery(sid, restored, info)).toBe('resumed');
+      await flush();
+      expect(restarted.sendToAgent).toHaveBeenCalledOnce();
+      expect(JSON.stringify(restarted.sendToAgent.mock.calls[0]?.[1])).toContain('original task');
+    });
+
+    it.each([true, false])('waits again after a resend fails only when that resend was undelivered (undelivered=%s)', async undelivered => {
+      const onWait = vi.fn<WaitHandler>();
+      const h = createHarness({ onNetworkRecoverableError: onWait, isSmartRoutedTurn: () => true });
+      const sid = 'share-gone-again';
+      h.onDiscardedQueuedMessage.mockImplementation((id, item) => {
+        h.coordinator.restoreAutoResumeRecovery(id, item.clientId, null);
+      });
+      failAfterSaving(h, true);
+      h.coordinator.enqueue(sid, makeItem('original', 'original task'));
+      await flush();
+      expect(onWait).toHaveBeenCalledOnce();
+      expect(onWait.mock.calls[0]?.[1]).toMatchObject({ waitForSharedProvider: true });
+
+      const token = onWait.mock.calls[0]![3];
+      expect(h.coordinator.armNetworkRecoveryWait(sid, token, Date.now() + 60_000, 'remote-device')).toBe(true);
+      failAfterSaving(h, undelivered);
+      expect(await h.coordinator.continueAfterNetworkRecovery(sid, token, info)).toBe('resumed');
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(onWait).toHaveBeenCalledTimes(undelivered ? 2 : 1);
+      expect(h.coordinator.getProjection(sid).error).toBe(SHARE_UNAVAILABLE);
+    });
+
+    it.each([
+      { name: 'delivery is uncertain', undelivered: false, smart: true, message: SHARE_UNAVAILABLE },
+      { name: 'smart routing is not used', undelivered: true, smart: false, message: SHARE_UNAVAILABLE },
+    ])('neither switches nor waits when $name', async ({ undelivered, smart, message }) => {
+      const onWait = vi.fn<WaitHandler>();
+      const h = createHarness({
+        onNetworkRecoverableError: onWait, isSmartRoutedTurn: () => smart, providerGroupSwitchCandidate: () => 'unavailable',
+      });
+      const sid = 'share-gone-manual';
+      failAfterSaving(h, undelivered, message);
+      h.coordinator.enqueue(sid, makeItem('original', 'original task'));
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+      expect(h.onUsageLimitedTurnError).not.toHaveBeenCalled();
+      expect(onWait).not.toHaveBeenCalled();
+      expect(latestProjection(h.projections)).toMatchObject({ error: message, recovery: { kind: 'active-turn' } });
+    });
+
+    it('does not wait for a provider that was removed from the share', async () => {
+      const onWait = vi.fn<WaitHandler>();
+      const h = createHarness({ onNetworkRecoverableError: onWait, isSmartRoutedTurn: () => true });
+      const sid = 'share-removed';
+      failAfterSaving(h, true, NOT_OFFERED);
+      h.coordinator.enqueue(sid, makeItem('original', 'original task'));
+      await flush();
+      expect(onWait).not.toHaveBeenCalled();
+      expect(latestProjection(h.projections).error).toBe(NOT_OFFERED);
+    });
+
+    it('leaves a turn that was already running for a manual retry', async () => {
+      const onWait = vi.fn<WaitHandler>();
+      const h = createHarness({ onNetworkRecoverableError: onWait, isSmartRoutedTurn: () => true });
+      const sid = 'share-gone-mid-run';
+      h.coordinator.enqueue(sid, makeItem('original', 'original task'));
+      await flush();
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', SHARE_UNAVAILABLE);
+      h.coordinator.onTurnEvent(sid, 'done');
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+      expect(onWait).not.toHaveBeenCalled();
+      expect(h.coordinator.getProjection(sid).error).toBe(SHARE_UNAVAILABLE);
+    });
   });
 
   it.each([false, true])('waits for the original remote conversation and sends one continuation (scheduled=%s)', async scheduled => {

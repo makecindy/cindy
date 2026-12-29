@@ -98,10 +98,25 @@ const result = await cindy.send({
 ```
 
 - `image.generate`、`video.generate`、`audio.speech` 提供 `body` 对象。图像和视频使用该模型官方 Guide 的 JSON 参数。
+- `image.edit` 同时支持模型官方 Guide 声明的同步 JSON 与同步 multipart 接口（异步编辑接口在准备计费和出站前返回 `UNAVAILABLE`）：
+  - 同步 JSON Guide：按模型 Guide 将参考图放进 `body`（例如 data URL），不要传 `files`。
+  - 同步 multipart Guide：`body` 只放标量表单字段（字符串、有限数字或布尔值，`null`/`undefined` 忽略，禁止嵌套对象、数组或与文件字段重名），并通过顶层 `files` 对象按模型 Guide `multipartFiles[].bodyField`（例如 `image`、可选 `mask`）传入当前插件有权访问的 64 位十六进制受管图片 hash（单个字符串或按序排列的非空数组，可经 `deposit_media` 或已授权附件获得）。Host 校验归属与数量上限、按字节嗅探图片 MIME（仅允许 `image/png`、`image/jpeg`、`image/webp`、`image/gif`），保持多图顺序并按 Guide 的 `formField`（如 `image[]`、`mask`）构造文件表单；总大小计入请求上限。
+
+```js
+const edited = await cindy.send({
+  type: 'cindy-request', kind: 'media_request',
+  operation: 'image.edit', model,
+  body: { prompt: '把背景改成冬日雪山', watermark: false },
+  files: { image: [refHash1, refHash2], mask: maskHash },
+});
+```
+
 - `audio.transcribe` 提供由文本字段组成的 `body` 和受管音频的 `audioHash`。可用 `deposit_media` 寄存已有音频，文件表单由 Host 构造。
 - 异步视频提交返回 `jobRef` 时，使用同一 `model` 和 `jobRef` 调用 `video.poll`。仅在模型提供独立下载接口时调用 `video.content`。引用绑定账号和插件实例，最长保留 30 分钟，重启或淘汰后失效。
 
 `ok: true` 表示收到网关响应，先检查 HTTP `status`，再用 `contentType` 和 `encoding` 解读
-`body`。二进制响应使用 base64。请求和响应各自最多 32 MiB，Guide 可设更低上限。
+`body`。二进制响应使用 base64。走 Guide 的操作遵循该模型 Guide 声明的 `maxRequestBytes` /
+`maxResponseBytes`（硬顶分别为请求 128 MiB、响应 64 MiB，含 multipart 所有表单字段与图片总大小）；
+无 Guide 路径默认请求和响应各自最多 32 MiB。
 `ok: false` 返回 `errorCode` 和 `message`。收到 `OUTCOME_UNKNOWN` 时避免自动重提，以免重复扣费。
 通过 `minCindyVersion` 声明经过验证的最低版本。旧客户端不支持时提示更新，权限拒绝时保留拒绝结果。

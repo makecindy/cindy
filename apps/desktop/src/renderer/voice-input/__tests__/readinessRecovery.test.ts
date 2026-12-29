@@ -3,6 +3,12 @@ import { describe, expect, it } from 'vitest';
 import { resolveVoiceInputReadinessRecovery } from '../readinessRecovery';
 
 describe('resolveVoiceInputReadinessRecovery', () => {
+  it.each(['cindy', 'byok'] as const)('explains a missing local model with the %s service', (serviceMode) => {
+    expect(resolveVoiceInputReadinessRecovery({
+      auth: 'local', provider: 'local-sherpa-onnx', failureReason: 'local-asr-model-unavailable',
+    }, serviceMode)).toEqual({ messageKey: 'voiceInputOverlay.localModelUnavailable', settingsTab: 'voice-input' });
+  });
+
   it('returns to voice settings when the managed Cindy service is unavailable', () => {
     expect(
       resolveVoiceInputReadinessRecovery(
