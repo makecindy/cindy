@@ -131,7 +131,7 @@ function buildCopy(t: (key: string) => string): Record<CopyKey, DialogCopy> {
       description: t('logic.confirm.codexBinaryMissingDescription'),
       confirmText: t('logic.confirm.goToSettings'),
       cancelText: t('logic.confirm.cancel'),
-      settingsTab: 'providers',
+      settingsTab: 'about',
     },
     'pi-binary-missing': {
       title: t('logic.confirm.piBinaryMissingTitle'),
@@ -474,9 +474,24 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
       const dialogCopy = pickCopy(copy, vendor, readiness);
       if (!dialogCopy) return { proceed: true };
 
+      let description = dialogCopy.description;
+      if (readiness === 'binary-missing' && (vendor === 'cc' || vendor === 'codex')) {
+        const managedKind = vendor === 'cc' ? 'claude-code' : 'codex';
+        const managedCliApi = window.electronAPI?.hostClientMode
+          ? undefined
+          : window.electronAPI?.engineRoot?.managedCli;
+        if (managedCliApi) {
+          const cliState = await managedCliApi(managedKind, 'get').catch(() => null);
+          if (cliState?.disabled) {
+            const name = vendor === 'cc' ? 'Claude Code' : 'Codex';
+            description = `${name} — ${t('settings.about.harnessUninstalledError')}`;
+          }
+        }
+      }
+
       const ok = await confirm({
         title: dialogCopy.title,
-        description: dialogCopy.description,
+        description,
         confirmText: dialogCopy.confirmText,
         cancelText: dialogCopy.cancelText,
         autoFocusConfirm: true,

@@ -26268,7 +26268,7 @@
       "ccBinaryMissingTitle": "Claude Code 구성 요소가 준비되지 않음",
       "ccBinaryMissingDescription": "Claude Code 구성 요소가 아직 설치되지 않아 이 기능을 사용할 수 없습니다. 네트워크에 연결한 후 설정 → 정보를 열면 설치가 시작됩니다.",
       "codexBinaryMissingTitle": "Codex 구성 요소가 준비되지 않음",
-      "codexBinaryMissingDescription": "Codex 구성 요소가 아직 준비되지 않아 이 기능을 사용할 수 없습니다. 잠시 후 다시 시도하거나 설정 → 제공자에서 Codex 연결 상태를 확인하세요.",
+      "codexBinaryMissingDescription": "Codex 구성 요소가 아직 설치되지 않아 이 기능을 사용할 수 없습니다. 네트워크에 연결한 후 설정 → 정보를 열면 설치가 시작됩니다.",
       "piBinaryMissingTitle": "Pi 구성 요소가 준비되지 않음",
       "piBinaryMissingDescription": "Pi 구성 요소가 아직 준비되지 않아 이 기능을 사용할 수 없습니다. 잠시 후 다시 시도하거나 설정 → 정보에서 Pi를 관리하거나 복원하세요.",
       "goToSettings": "설정 열기",

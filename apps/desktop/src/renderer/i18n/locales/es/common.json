@@ -26775,7 +26775,7 @@
       "ccBinaryMissingTitle": "El componente de Claude Code no está listo",
       "ccBinaryMissingDescription": "El componente de Claude Code aún no está instalado, por lo que esta función no se puede usar. Conéctate a la red y abre Configuración → Acerca de para instalarlo.",
       "codexBinaryMissingTitle": "El componente de Codex no está listo",
-      "codexBinaryMissingDescription": "El componente de Codex aún no está listo, por lo que esta función no se puede usar. Inténtalo de nuevo más tarde o revisa la conexión de Codex en Configuración → Proveedores.",
+      "codexBinaryMissingDescription": "El componente de Codex aún no está instalado, por lo que esta función no se puede usar. Conéctate a la red y abre Configuración → Acerca de para instalarlo.",
       "piBinaryMissingTitle": "El componente de Pi no está listo",
       "piBinaryMissingDescription": "El componente de Pi aún no está listo, por lo que esta función no se puede usar. Inténtalo de nuevo más tarde o abre Configuración → Acerca de para administrar o restaurar Pi.",
       "goToSettings": "Abrir configuración",

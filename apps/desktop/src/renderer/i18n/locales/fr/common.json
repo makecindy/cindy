@@ -26775,7 +26775,7 @@
       "ccBinaryMissingTitle": "Composant Claude Code non prêt",
       "ccBinaryMissingDescription": "Le composant Claude Code n'est pas encore installé, cette fonctionnalité est donc indisponible. Connectez-vous au réseau, puis ouvrez Paramètres → À propos pour l'installer.",
       "codexBinaryMissingTitle": "Composant Codex non prêt",
-      "codexBinaryMissingDescription": "Le composant Codex n'est pas encore prêt, cette fonctionnalité est donc indisponible. Réessayez plus tard ou vérifiez la connexion Codex dans Paramètres → Fournisseurs.",
+      "codexBinaryMissingDescription": "Le composant Codex n'est pas encore installé, cette fonctionnalité est donc indisponible. Connectez-vous au réseau, puis ouvrez Paramètres → À propos pour l'installer.",
       "piBinaryMissingTitle": "Composant Pi non prêt",
       "piBinaryMissingDescription": "Le composant Pi n'est pas encore prêt, cette fonctionnalité est donc indisponible. Réessayez plus tard ou ouvrez Paramètres → À propos pour gérer ou restaurer Pi.",
       "goToSettings": "Ouvrir les paramètres",

@@ -1,0 +1,283 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const toast = vi.hoisted(() => ({
+  success: vi.fn(),
+  warning: vi.fn(),
+  error: vi.fn(),
+  info: vi.fn(),
+}));
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    i18n: { language: 'zh-CN' },
+    t: (key: string, values?: { name?: string }) => (values?.name ? `${key} ${values.name}` : key),
+  }),
+}));
+
+vi.mock('@/lib/toast', () => ({
+  toast,
+}));
+vi.mock('@/contexts/AuthContext', () => ({
+  useOptionalAuthUser: () => null,
+}));
+vi.mock('@/hooks/useAutoUpdateSettings', () => ({
+  useAutoUpdateSettings: () => ({ state: { loading: false } }),
+}));
+vi.mock('@/hooks/useAnalyticsSettings', () => ({
+  useAnalyticsSettings: () => ({ state: { loading: false } }),
+}));
+vi.mock('@/hooks/useLogUploadSettings', () => ({
+  useLogUploadSettings: () => ({ state: { loading: false } }),
+}));
+vi.mock('@/hooks/useExperimentalFeatures', () => ({
+  useExperimentalFlag: () => ({ enabled: false, setEnabled: vi.fn() }),
+}));
+vi.mock('@/components/log-support/LogSupportActions', () => ({
+  OpenLogsRow: () => null,
+  UploadLogsRow: () => null,
+}));
+vi.mock('../PiKernelVersionRow', () => ({
+  PiKernelVersionRow: () => null,
+}));
+
+import { AboutSection } from '../AboutSection';
+import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
+
+type ManagedKind = 'claude-code' | 'codex';
+
+describe('AboutSection managed CLI and Windows local engine synchronization', () => {
+  let disabledByKind: Record<ManagedKind, boolean>;
+  let localSourceByKind: Record<ManagedKind, { path: string; invalid: boolean }>;
+  let authStateListeners: Array<(payload: { agentKind?: string }) => void>;
+  const getBinaryVersion = vi.fn();
+  const engineRootGet = vi.fn();
+  const engineRootChoose = vi.fn();
+  const engineRootReset = vi.fn();
+  const engineRootSource = vi.fn();
+  const managedCli = vi.fn();
+  const onAuthStateChanged = vi.fn();
+
+  const renderAbout = () =>
+    render(
+      <ConfirmDialogProvider>
+        <AboutSection />
+      </ConfirmDialogProvider>,
+    );
+
+  async function openHarnessMenu(name: 'Claude Code' | 'Codex') {
+    await waitFor(() => expect(screen.queryByText('settings.about.harnessChecking')).toBeNull());
+    fireEvent.keyDown(screen.getByRole('button', { name: `settings.about.harnessManage ${name}` }), {
+      key: 'ArrowDown',
+    });
+    await screen.findByRole('menu');
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    disabledByKind = { 'claude-code': false, codex: false };
+    localSourceByKind = {
+      'claude-code': { path: '', invalid: false },
+      codex: { path: 'C:\\tools\\codex.exe', invalid: false },
+    };
+    authStateListeners = [];
+    onAuthStateChanged.mockImplementation((cb: (payload: { agentKind?: string }) => void) => {
+      authStateListeners.push(cb);
+      return () => {
+        authStateListeners = authStateListeners.filter(fn => fn !== cb);
+      };
+    });
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+
+    getBinaryVersion.mockImplementation((kind: ManagedKind) => {
+      if (disabledByKind[kind]) {
+        return Promise.resolve({
+          kind,
+          binaryPath: null,
+          version: null,
+          error: 'engine_disabled',
+          latestVersion: null,
+          updateAvailable: false,
+          latestCheckFailed: false,
+        });
+      }
+      return Promise.resolve({
+        kind,
+        binaryPath: `C:\\managed\\${kind}.exe`,
+        version: '1.0.0',
+        latestVersion: null,
+        updateAvailable: false,
+        latestCheckFailed: false,
+      });
+    });
+
+    engineRootGet.mockResolvedValue('');
+    engineRootChoose.mockResolvedValue('');
+    engineRootReset.mockResolvedValue('');
+
+    engineRootSource.mockImplementation((kind: ManagedKind, action: 'get' | 'choose' | 'reset') => {
+      if (action === 'get') {
+        return Promise.resolve({ ...localSourceByKind[kind] });
+      }
+      if (action === 'choose') {
+        if (disabledByKind[kind]) {
+          return Promise.reject(
+            new Error(
+              "Error invoking remote method 'engine-root:source': Error: [PRECONDITION_FAILED] managed cli is uninstalled",
+            ),
+          );
+        }
+        localSourceByKind[kind] = { path: `C:\\picked\\${kind}.exe`, invalid: false };
+        return Promise.resolve({ ...localSourceByKind[kind] });
+      }
+      localSourceByKind[kind] = { path: '', invalid: false };
+      return Promise.resolve({ ...localSourceByKind[kind] });
+    });
+
+    managedCli.mockImplementation((kind: ManagedKind, action: 'get' | 'uninstall' | 'install') => {
+      if (action === 'uninstall') {
+        disabledByKind[kind] = true;
+        localSourceByKind[kind] = { path: '', invalid: false };
+      } else if (action === 'install') {
+        disabledByKind[kind] = false;
+      }
+      return Promise.resolve({
+        disabled: disabledByKind[kind],
+        lockedByEnv: false,
+        cleanupIncomplete: false,
+        hasResidualFiles: false,
+      });
+    });
+
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      platform: 'win32',
+      openExternal: vi.fn(async () => ({ success: true })),
+      engineRoot: {
+        get: engineRootGet,
+        choose: engineRootChoose,
+        reset: engineRootReset,
+        source: engineRootSource,
+        managedCli,
+      },
+      maker: {
+        auth: {
+          onStateChanged: onAuthStateChanged,
+        },
+        agent: {
+          getBinaryVersion,
+        },
+      },
+    };
+  });
+
+  afterEach(() => {
+    cleanup();
+    Reflect.deleteProperty(window, 'electronAPI');
+  });
+
+  it('clears the stale local exe path, hides managed reset, disables choose on uninstall, and re-enables on reinstall', async () => {
+    renderAbout();
+
+    await screen.findByText('C:\\tools\\codex.exe');
+    const chooseCodexBtn = screen.getByRole('button', {
+      name: 'Codex — settings.about.storage.localEngine',
+    }) as HTMLButtonElement;
+    expect(chooseCodexBtn.disabled).toBe(false);
+    expect(
+      screen.getByRole('button', { name: 'Codex — settings.about.storage.managedEngine' }),
+    ).toBeTruthy();
+
+    await openHarnessMenu('Codex');
+    fireEvent.click(screen.getByRole('menuitem', { name: 'settings.about.harnessUninstallButton Codex' }));
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'settings.about.harnessUninstallConfirm Codex' }),
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByText('C:\\tools\\codex.exe')).toBeNull();
+      expect(
+        screen.queryByRole('button', { name: 'Codex — settings.about.storage.managedEngine' }),
+      ).toBeNull();
+      expect(chooseCodexBtn.disabled).toBe(true);
+      expect(screen.getByText('settings.about.harnessUninstalledError')).toBeTruthy();
+    });
+
+    const chooseCcBtn = screen.getByRole('button', {
+      name: 'Claude Code — settings.about.storage.localEngine',
+    }) as HTMLButtonElement;
+    expect(chooseCcBtn.disabled).toBe(false);
+
+    await openHarnessMenu('Codex');
+    fireEvent.click(screen.getByRole('menuitem', { name: 'settings.about.harnessInstallButton Codex' }));
+
+    await waitFor(() => {
+      expect(chooseCodexBtn.disabled).toBe(false);
+      expect(screen.queryByText('settings.about.harnessUninstalledError')).toBeNull();
+    });
+  });
+
+  it('disables choose on mount when Codex is already uninstalled', async () => {
+    disabledByKind.codex = true;
+    localSourceByKind.codex = { path: '', invalid: false };
+
+    renderAbout();
+
+    const chooseCodexBtn = (await screen.findByRole('button', {
+      name: 'Codex — settings.about.storage.localEngine',
+    })) as HTMLButtonElement;
+    await waitFor(() => {
+      expect(chooseCodexBtn.disabled).toBe(true);
+      expect(screen.getByText('settings.about.harnessUninstalledError')).toBeTruthy();
+    });
+  });
+
+  it('shows the uninstalled error toast and disables choose when choose hits PRECONDITION_FAILED in a race', async () => {
+    renderAbout();
+
+    await screen.findByText('C:\\tools\\codex.exe');
+    const chooseCodexBtn = screen.getByRole('button', {
+      name: 'Codex — settings.about.storage.localEngine',
+    }) as HTMLButtonElement;
+    expect(chooseCodexBtn.disabled).toBe(false);
+
+    disabledByKind.codex = true;
+    localSourceByKind.codex = { path: '', invalid: false };
+    fireEvent.click(chooseCodexBtn);
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith('Codex — settings.about.harnessUninstalledError');
+      expect(chooseCodexBtn.disabled).toBe(true);
+      expect(screen.queryByText('C:\\tools\\codex.exe')).toBeNull();
+    });
+    expect(toast.error).not.toHaveBeenCalledWith('settings.about.storage.localEngineError');
+  });
+
+  it('revalidates and re-enables choose when another window reinstalls the CLI and broadcasts auth state', async () => {
+    disabledByKind.codex = true;
+    localSourceByKind.codex = { path: '', invalid: false };
+
+    renderAbout();
+
+    const chooseCodexBtn = (await screen.findByRole('button', {
+      name: 'Codex — settings.about.storage.localEngine',
+    })) as HTMLButtonElement;
+    await waitFor(() => {
+      expect(chooseCodexBtn.disabled).toBe(true);
+      expect(screen.getByText('settings.about.harnessUninstalledError')).toBeTruthy();
+    });
+
+    disabledByKind.codex = false;
+    await act(async () => {
+      for (const listener of authStateListeners) {
+        listener({ agentKind: 'codex' });
+      }
+    });
+
+    await waitFor(() => {
+      expect(chooseCodexBtn.disabled).toBe(false);
+      expect(screen.queryByText('settings.about.harnessUninstalledError')).toBeNull();
+    });
+  });
+});

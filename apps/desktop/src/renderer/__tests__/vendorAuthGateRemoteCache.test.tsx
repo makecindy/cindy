@@ -304,6 +304,64 @@ describe('useVendorAuthGate 本机恢复引导', () => {
     expect(navigate).toHaveBeenCalledExactlyOnceWith('/settings?tab=about');
   });
 
+  it('Codex 组件缺失时确认进入设置 → 关于', async () => {
+    revalidate.mockResolvedValue('binary-missing');
+    const managedCli = vi.fn(async () => ({ disabled: false, lockedByEnv: false }));
+    vi.stubGlobal('electronAPI', {
+      deviceLink: { invoke },
+      engineRoot: { managedCli },
+    });
+    const { result } = renderHook(() => useVendorAuthGate());
+
+    await expect(result.current.checkAndConfirm('codex')).resolves.toEqual({ proceed: false });
+    expect(managedCli).toHaveBeenCalledExactlyOnceWith('codex', 'get');
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      title: 'logic.confirm.codexBinaryMissingTitle',
+      description: 'logic.confirm.codexBinaryMissingDescription',
+    }));
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/settings?tab=about');
+  });
+
+  it.each([
+    ['codex', 'codex', 'Codex', 'logic.confirm.codexBinaryMissingTitle'],
+    ['cc', 'claude-code', 'Claude Code', 'logic.confirm.ccBinaryMissingTitle'],
+  ] as const)('%s 已卸载时明确提示已卸载并进入设置 → 关于', async (vendor, managedKind, name, title) => {
+    revalidate.mockResolvedValue('binary-missing');
+    const managedCli = vi.fn(async () => ({ disabled: true, lockedByEnv: false }));
+    vi.stubGlobal('electronAPI', {
+      deviceLink: { invoke },
+      engineRoot: { managedCli },
+    });
+    const { result } = renderHook(() => useVendorAuthGate());
+
+    await expect(result.current.checkAndConfirm(vendor)).resolves.toEqual({ proceed: false });
+    expect(managedCli).toHaveBeenCalledExactlyOnceWith(managedKind, 'get');
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      title,
+      description: `${name} — settings.about.harnessUninstalledError`,
+    }));
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/settings?tab=about');
+  });
+
+  it('hostClientMode 下不查询本机 managedCli 状态', async () => {
+    revalidate.mockResolvedValue('binary-missing');
+    const managedCli = vi.fn(async () => ({ disabled: true, lockedByEnv: false }));
+    vi.stubGlobal('electronAPI', {
+      hostClientMode: true,
+      deviceLink: { invoke },
+      engineRoot: { managedCli },
+    });
+    const { result } = renderHook(() => useVendorAuthGate());
+
+    await expect(result.current.checkAndConfirm('codex')).resolves.toEqual({ proceed: false });
+    expect(managedCli).not.toHaveBeenCalled();
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      title: 'logic.confirm.codexBinaryMissingTitle',
+      description: 'logic.confirm.codexBinaryMissingDescription',
+    }));
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/settings?tab=about');
+  });
+
   it('Pi 组件缺失时取消不导航', async () => {
     revalidate.mockResolvedValue('binary-missing');
     confirm.mockResolvedValueOnce(false);

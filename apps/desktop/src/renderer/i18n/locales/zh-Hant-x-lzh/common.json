@@ -26268,7 +26268,7 @@
       "ccBinaryMissingTitle": "Claude Code 元件未備",
       "ccBinaryMissingDescription": "Claude Code 元件尚未安裝，此功暫不可用。連網之後，往「規制 → 關於」安裝之。",
       "codexBinaryMissingTitle": "Codex 元件未備",
-      "codexBinaryMissingDescription": "Codex 元件尚未備妥，此功暫不可用。請稍後再試，或往「模型供方」察 Codex 相通之狀。",
+      "codexBinaryMissingDescription": "Codex 元件尚未安裝，此功暫不可用。連網之後，往「規制 → 關於」安裝之。",
       "piBinaryMissingTitle": "Pi 元件未備",
       "piBinaryMissingDescription": "Pi 元件尚未備妥，此功暫不可用。請稍後再試，或往「規制 → 關於」管理或復原 Pi。",
       "goToSettings": "往規制",

@@ -26370,7 +26370,7 @@
       "ccBinaryMissingTitle": "Komponen Claude Code belum siap",
       "ccBinaryMissingDescription": "Komponen Claude Code belum terpasang, jadi fitur ini belum bisa dipakai. Sambungkan ke jaringan, lalu buka “Pengaturan → Tentang” untuk memulai pemasangan.",
       "codexBinaryMissingTitle": "Komponen Codex belum siap",
-      "codexBinaryMissingDescription": "Komponen Codex belum siap, jadi fitur ini belum bisa dipakai. Coba lagi nanti, atau buka “Penyedia model” untuk memeriksa status koneksi Codex.",
+      "codexBinaryMissingDescription": "Komponen Codex belum terpasang, jadi fitur ini belum bisa dipakai. Sambungkan ke jaringan, lalu buka “Pengaturan → Tentang” untuk memulai pemasangan.",
       "piBinaryMissingTitle": "Komponen Pi belum siap",
       "piBinaryMissingDescription": "Komponen Pi belum siap, jadi fitur ini belum bisa dipakai. Coba lagi nanti, atau buka “Pengaturan → Tentang” untuk mengelola atau memulihkan Pi.",
       "goToSettings": "Buka pengaturan",
