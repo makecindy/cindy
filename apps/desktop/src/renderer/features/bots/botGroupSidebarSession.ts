@@ -195,12 +195,6 @@ function cleanTopicTitleText(text: string | undefined): string {
     .trim();
 }
 
-export function formatTopicTabTitle(text: string | undefined): string | undefined {
-  const line = cleanTopicTitleText(text);
-  if (!line) return undefined;
-  return clipText(line, TITLE_LIMIT);
-}
-
 function translatedOrEmpty(t: TFunction | undefined, key: string, params?: Record<string, unknown>): string {
   if (!t) return '';
   const value = params ? t(key, params) : t(key);
