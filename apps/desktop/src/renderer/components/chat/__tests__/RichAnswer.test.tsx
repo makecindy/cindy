@@ -808,3 +808,50 @@ it('rechecks latest storage before invoking a once button when no storage event 
   });
   expect(callPlugin).not.toHaveBeenCalled();
 });
+
+it('clears a cached local failure on a once button when another window succeeds and syncs via storage event', async () => {
+  const { SessionQuickSendProvider } = await import('../SessionQuickSendContext');
+  const { waitFor } = await import('@testing-library/react');
+  const { RichCallController, RichInteractionMemory } = await import('@cindy/maker-shared/rich-answer');
+  const storageKey = 'cindy.richAnswer.viewState.v1';
+  const send = vi.fn().mockResolvedValue(true);
+  const callPlugin = vi.fn().mockResolvedValue({ ok: false as const, message: 'Over budget' });
+  const source = [
+    { id: 'run', kind: 'button', props: { label: 'Approve once', once: true, result: 'receipt', call: { plugin: 'demo', tool: 'approve', args: { id: '4' } } } },
+    { id: 'receiptText', kind: 'text', props: { value: { ref: 'receipt.id' } } },
+  ].map((op, index) => line(index + 1, { op: 'create', ...op })).join('');
+
+  render(
+    <SessionQuickSendProvider value={{ send, callPlugin }}>
+      <RichAnswer source={source} complete stateKey="multi-window-clear-error" renderMarkdown={(text) => <span>{text}</span>} />
+    </SessionQuickSendProvider>,
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: 'Approve once' }));
+  await waitFor(() => {
+    expect(screen.getByRole('alert').textContent).toBe('Over budget');
+  });
+  expect((screen.getByRole('button', { name: 'Approve once' }) as HTMLButtonElement).disabled).toBe(false);
+
+  const otherWindowMemory = new RichInteractionMemory({
+    read: async () => localStorage.getItem(storageKey),
+    write: async (value) => { localStorage.setItem(storageKey, value); },
+  });
+  const otherWindowCalls = new RichCallController(otherWindowMemory);
+  await otherWindowCalls.call(
+    'test-owner:multi-window-clear-error:call:run',
+    { stateKey: 'test-owner:multi-window-clear-error', result: 'receipt', once: true },
+    { plugin: 'demo', tool: 'approve', args: { id: '4' } },
+    async () => ({ ok: true, result: { id: 'FROM-A-4' } }),
+  );
+
+  act(() => {
+    window.dispatchEvent(new StorageEvent('storage', { key: storageKey }));
+  });
+  await waitFor(() => {
+    const doneButton = screen.getByRole('button', { name: 'richAnswer.callDone' }) as HTMLButtonElement;
+    expect(doneButton.disabled).toBe(true);
+  });
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByText('FROM-A-4')).toBeTruthy();
+});

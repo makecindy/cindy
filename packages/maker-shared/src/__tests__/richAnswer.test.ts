@@ -1002,6 +1002,125 @@ describe('plugin data, tables and call actions', () => {
     expect(largeDirty.has('big-13')).toBe(true);
   });
 
+  it('waits for a superseding reload snapshot before resolving load so a persisted send receipt is not resent', async () => {
+    const { RichCallController, RichSubmissionController } = await import('../richAnswer');
+    let persisted = JSON.stringify({
+      version: 1,
+      entries: [['owner:msg:sent', { text: 'Plan: Park' }]],
+    });
+    const pendingReads: Array<(value: string | null) => void> = [];
+    let deferredReads = 2;
+    const storage = {
+      read: () => {
+        if (deferredReads > 0) {
+          deferredReads -= 1;
+          return new Promise<string | null>((resolve) => { pendingReads.push(resolve); });
+        }
+        return Promise.resolve(persisted);
+      },
+      write: async (value: string) => { persisted = value; },
+    };
+    const memory = new RichInteractionMemory(storage);
+    const submissions = new RichSubmissionController(memory);
+    const calls = new RichCallController(memory);
+    let sentCount = 0;
+    const send = async () => {
+      sentCount += 1;
+      return true;
+    };
+
+    const initialLoad = memory.load();
+    const submitting = submissions.submit('owner:msg:sent', 'Plan: Park', send);
+    const calling = calls.call(
+      'owner:msg:call',
+      { stateKey: 'owner:msg', once: true },
+      { plugin: 'p', tool: 'run', args: {} },
+      async () => ({ ok: true, result: { ok: true } }),
+    );
+    expect(pendingReads).toHaveLength(2);
+
+    pendingReads[0](persisted);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(sentCount).toBe(0);
+
+    pendingReads[1](persisted);
+    await Promise.all([initialLoad, submitting, calling]);
+    expect(sentCount).toBe(0);
+    expect(submissions.status('owner:msg:sent', 'Plan: Park')).toBe('sent');
+  });
+
+  it('clears a stale local call failure when an external success receipt is synced while keeping unrelated and retry failures', async () => {
+    const { RichCallController } = await import('../richAnswer');
+    let saved: string | null = null;
+    const storage = {
+      read: async () => saved,
+      write: async (v: string) => { saved = v; },
+    };
+    const memoryA = new RichInteractionMemory(storage);
+    const memoryB = new RichInteractionMemory(storage);
+    const controllerA = new RichCallController(memoryA);
+    const controllerB = new RichCallController(memoryB);
+    await memoryA.load();
+    await memoryB.load();
+
+    const request = { plugin: 'p', tool: 'approve', args: { id: '1' } };
+    await controllerB.call(
+      'task:call:approve',
+      { stateKey: 'task', result: 'receipt', once: true },
+      request,
+      async () => ({ ok: false, message: 'Temporary error' }),
+    );
+    expect(controllerB.state('task:call:approve', request)).toEqual({
+      status: 'failed',
+      error: 'Temporary error',
+    });
+
+    memoryA.set('other-task', { note: 'unrelated' });
+    await memoryA.flush();
+    await memoryB.reload();
+    expect(controllerB.state('task:call:approve', request)).toEqual({
+      status: 'failed',
+      error: 'Temporary error',
+    });
+
+    await controllerA.call(
+      'task:call:approve',
+      { stateKey: 'task', result: 'receipt', once: true },
+      request,
+      async () => ({ ok: true, result: { id: 'APR-1' } }),
+    );
+    await memoryB.reload();
+    expect(controllerB.state('task:call:approve', request)).toEqual({ status: 'done' });
+    expect(memoryB.get('task').receipt).toEqual({ id: 'APR-1' });
+
+    const repeatReq = { plugin: 'p', tool: 'refresh', args: { id: '2' } };
+    await controllerB.call(
+      'task:call:refresh',
+      { stateKey: 'task', once: false },
+      repeatReq,
+      async () => ({ ok: true, result: { v: 1 } }),
+    );
+    expect(controllerB.state('task:call:refresh', repeatReq)).toEqual({ status: 'done' });
+    await controllerB.call(
+      'task:call:refresh',
+      { stateKey: 'task', once: false },
+      repeatReq,
+      async () => ({ ok: false, message: 'Retry failed' }),
+    );
+    expect(controllerB.state('task:call:refresh', repeatReq)).toEqual({
+      status: 'failed',
+      error: 'Retry failed',
+    });
+    memoryA.set('other-task', { note: 'unrelated-2' });
+    await memoryA.flush();
+    await memoryB.reload();
+    expect(controllerB.state('task:call:refresh', repeatReq)).toEqual({
+      status: 'failed',
+      error: 'Retry failed',
+    });
+  });
+
   it('projects tables, steps and badges into readable text for channels without components', async () => {
     const { richAnswerText } = await import('../richAnswer');
     const source = '```cindy-ui\n' + [

@@ -1438,7 +1438,7 @@ export interface RichCallState { status: RichCallStatus; error?: string; errorCo
 
 export class RichCallController {
   private pending = new Set<string>();
-  private errors = new Map<string, Omit<RichCallState, "status">>();
+  private errors = new Map<string, Omit<RichCallState, "status"> & { syncedAt: number }>();
   private oversized = new Set<string>();
   private listeners = new Set<() => void>();
   private snapshots = new Map<string, RichCallState>();
@@ -1450,11 +1450,21 @@ export class RichCallController {
   };
   private notify() { this.listeners.forEach((listener) => listener()); }
   state(key: string, request: RichCallRequest | undefined): RichCallState {
+    const matched = Boolean(request && this.memory.get(key).request === requestDigest(request));
+    let failed = this.errors.get(key);
+    if (failed && matched && this.memory.syncedVersion(key) > failed.syncedAt) {
+      this.errors.delete(key);
+      failed = undefined;
+    }
     const next: RichCallState = this.pending.has(key)
       ? { status: "calling" }
-      : this.errors.has(key)
-        ? { status: "failed", ...this.errors.get(key) }
-        : request && this.memory.get(key).request === requestDigest(request)
+      : failed
+        ? {
+            status: "failed",
+            ...(failed.error !== undefined ? { error: failed.error } : {}),
+            ...(failed.errorCode !== undefined ? { errorCode: failed.errorCode } : {}),
+          }
+        : matched
           ? this.oversized.has(key) ? { status: "done", errorCode: "resultTooLarge" } : { status: "done" }
           : { status: "idle" };
     const previous = this.snapshots.get(key);
@@ -1476,6 +1486,7 @@ export class RichCallController {
     this.errors.delete(key);
     this.oversized.delete(key);
     this.notify();
+    let syncedBefore = this.memory.syncedVersion(key);
     try {
       if (target.once) {
         await this.memory.reload();
@@ -1483,9 +1494,13 @@ export class RichCallController {
       } else {
         await this.memory.load();
       }
+      syncedBefore = this.memory.syncedVersion(key);
       const outcome = await caller(request);
       if (!outcome.ok) {
-        this.errors.set(key, outcome.message ? { error: outcome.message } : { errorCode: "callFailed" });
+        this.errors.set(key, {
+          ...(outcome.message ? { error: outcome.message } : { errorCode: "callFailed" }),
+          syncedAt: syncedBefore,
+        });
         return;
       }
       this.memory.set(key, { request: requestDigest(request) });
@@ -1496,7 +1511,7 @@ export class RichCallController {
       }
       await this.memory.flush();
     } catch {
-      this.errors.set(key, { errorCode: "callFailed" });
+      this.errors.set(key, { errorCode: "callFailed", syncedAt: syncedBefore });
     } finally {
       if (this.errors.size > 256) this.errors.delete(this.errors.keys().next().value!);
       if (this.oversized.size > 256) this.oversized.delete(this.oversized.keys().next().value!);
@@ -1588,16 +1603,22 @@ function requestDigest(request: RichCallRequest): string {
 export class RichInteractionMemory {
   private entries = new Map<string, RichValues>();
   private dirty = new Map<string, RichValues>();
+  private keySyncVersions = new Map<string, number>();
   private empty: RichValues = Object.freeze({});
   private listeners = new Set<() => void>();
   private loading?: Promise<void>;
+  private activeRead?: Promise<void>;
   private readSeq = 0;
+  private syncVersion = 0;
   private timer?: ReturnType<typeof setTimeout>;
   private writes = Promise.resolve();
   private pendingWrites = 0;
   constructor(private storage?: RichStateStorage) {}
   get(key: string): RichValues {
     return this.entries.get(key) ?? this.empty;
+  }
+  syncedVersion(key: string): number {
+    return this.keySyncVersions.get(key) ?? 0;
   }
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -1652,27 +1673,61 @@ export class RichInteractionMemory {
     }
     return this.trimmed(merged);
   }
+  private recordExternalChanges(
+    stored: Map<string, RichValues>,
+    next: Map<string, RichValues>,
+    localPatches?: Map<string, RichValues>,
+  ): void {
+    for (const [key, values] of stored) {
+      const localPatch = localPatches?.get(key);
+      const current = this.entries.get(key) ?? this.empty;
+      const changed = Object.entries(values).some(
+        ([field, val]) =>
+          (!localPatch || !Object.prototype.hasOwnProperty.call(localPatch, field)) &&
+          JSON.stringify(val) !== JSON.stringify(current[field]),
+      );
+      if (changed) {
+        this.syncVersion += 1;
+        this.keySyncVersions.set(key, this.syncVersion);
+      }
+    }
+    for (const key of this.keySyncVersions.keys()) {
+      if (!next.has(key)) this.keySyncVersions.delete(key);
+    }
+  }
   private applyStorage(raw: string | null | undefined): void {
     const stored = this.parse(raw);
     if (!stored) return;
     const next = this.merge(stored, this.dirty);
     if (this.serializeEntries(next) === this.serialize()) return;
+    this.recordExternalChanges(stored, next, this.dirty);
     this.entries = next;
     this.notify();
   }
   load(): Promise<void> {
     return (this.loading ??= this.reload());
   }
-  async reload(): Promise<void> {
-    if (!this.storage) return;
-    while (this.pendingWrites > 0) await this.writes;
-    const seq = ++this.readSeq;
-    try {
-      const raw = await this.storage.read();
-      if (seq !== this.readSeq) return;
-      this.applyStorage(raw);
-    } catch {
-    }
+  reload(): Promise<void> {
+    if (!this.storage) return Promise.resolve();
+    let task!: Promise<void>;
+    task = (async () => {
+      while (this.pendingWrites > 0) await this.writes;
+      const seq = ++this.readSeq;
+      try {
+        const raw = await this.storage!.read();
+        if (seq === this.readSeq) {
+          this.applyStorage(raw);
+          return;
+        }
+      } catch {
+      }
+      if (this.activeRead && this.activeRead !== task) await this.activeRead;
+    })();
+    this.activeRead = task;
+    void task.finally(() => {
+      if (this.activeRead === task) this.activeRead = undefined;
+    });
+    return task;
   }
   set(key: string, patch: RichValues): RichValues {
     const current = this.get(key);
@@ -1711,6 +1766,7 @@ export class RichInteractionMemory {
       const evicted = this.entries.keys().next().value!;
       this.entries.delete(evicted);
       this.dirty.delete(evicted);
+      this.keySyncVersions.delete(evicted);
     }
     this.trimmed(this.dirty);
   }
@@ -1730,13 +1786,15 @@ export class RichInteractionMemory {
     const pending = this.dirty;
     this.dirty = new Map();
     try {
-      const next = this.storage.readSync
-        ? this.merge(this.parse(this.storage.readSync()) ?? new Map<string, RichValues>(), pending)
-        : this.trimmed(new Map(this.entries));
+      const stored = this.storage.readSync
+        ? this.parse(this.storage.readSync()) ?? new Map<string, RichValues>()
+        : undefined;
+      const next = stored ? this.merge(stored, pending) : this.trimmed(new Map(this.entries));
       this.readSeq += 1;
       const serialized = this.serializeEntries(next);
       this.storage.writeSync(serialized);
       if (serialized !== this.serialize()) {
+        if (stored) this.recordExternalChanges(stored, next, pending);
         this.entries = next;
         this.notify();
       }
@@ -1761,6 +1819,7 @@ export class RichInteractionMemory {
           this.readSeq += 1;
           const serialized = this.serializeEntries(next);
           if (serialized !== this.serialize()) {
+            this.recordExternalChanges(stored, next, pending);
             this.entries = next;
             this.notify();
           }
@@ -1779,6 +1838,7 @@ export class RichInteractionMemory {
     clearTimeout(this.timer);
     this.entries.clear();
     this.dirty.clear();
+    this.keySyncVersions.clear();
     this.readSeq += 1;
     this.notify();
   }
