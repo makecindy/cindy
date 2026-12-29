@@ -548,7 +548,7 @@ import {
 } from '../appSessionState.js';
 import { touchRecentWorkdir } from '../localDb/ipc/recentWorkdirs.js';
 import { createRemoteSessionOpener, createRemoteSessionExecutionResolver } from './remoteSessionCreation.js';
-import { projectForNewTask, registeredTaskProject, validateGroupProjectDir, listVisibleRegisteredProjectPaths } from '../mcp-integrations/projectManagementCore.js';
+import { projectForMakerSession, projectForNewTask, registeredTaskProject, validateGroupProjectDir, listVisibleRegisteredProjectPaths } from '../mcp-integrations/projectManagementCore.js';
 import { teammateWorkspaceDir } from './botProjectMemory.js';
 import { resolveSessionProject, listProjects } from '../mcp-integrations/projectManagement.js';
 import { isRetainableProjectSession } from '../../shared/sessionSource.js';
@@ -1732,7 +1732,7 @@ import { capturePrivateTopicTaskReturn } from './privateTopicTaskReturnCore.js';
 import { assertBotDmThreadInputAllowed } from './botDmThreadInputGuard.js';
 import { readBotDmThreadContextNote } from './botDmThreadContext.js';
 import { readStructuredUsageResetAt, readTurnUsageResetAt } from '../goal-host/usageLimit.js';
-import { resolveSessionUsageReset } from './sessionUsageReset.js';
+import { resolveSessionUsageReset, type SessionUsageReset } from './sessionUsageReset.js';
 import { readZhipuLimitAfterError } from '../usage/zhipuCodingPlanLimit.js';
 import {
   readAccountUsageLimit,
@@ -2418,7 +2418,7 @@ export async function readLocalSubscriptionTaskUsageLimit(
 async function resolveSessionUsageResetAt(
   sessionId: string,
   signals: InterruptedTurnErrorSignals,
-): Promise<number | null> {
+): Promise<SessionUsageReset> {
   if (signals.providerGroupUsageLimit) return signals.providerGroupUsageLimit.resetAtMs;
   const row = await getSessionRowSnapshot(sessionId);
   if (row?.agentKind === 'acp') return readStructuredUsageResetAt(signals);
@@ -2456,7 +2456,7 @@ async function resolveSessionUsageResetAt(
           ? codexAccountUsageLimit(await readCodexAccountUsageSnapshotWithWebRefresh(providerId ?? undefined, { fresh: true }), { agentKind, modelId })
           : readAccountUsageLimit(agentKind, providerId, modelId);
     },
-    readPoolReset: async (route, family) => {
+    readPoolReset: async (route, family, onAvailable) => {
       if (family !== 'claude' && family !== 'codex') return null;
       if (route.agentDeviceId) {
         if (isProviderShareAgentDeviceId(route.agentDeviceId) || !route.providerId) return null;
@@ -2472,7 +2472,7 @@ async function resolveSessionUsageResetAt(
       return readSubscriptionPoolResetAt(
         family === 'claude' ? 'anthropic' : 'openai',
         { providerId: route.providerId, agentKind: route.agentKind, modelId: route.modelId },
-        { fresh: true },
+        { fresh: true, onAvailable },
       );
     },
     unavailable: (error) => log.info('usage reset lookup unavailable; retaining provider error hint', { sessionId, error: String(error) }),
@@ -7146,6 +7146,10 @@ export async function ensureGoalInputReady(sessionId: string): Promise<boolean> 
 
 export function isSessionInTurn(sessionId: string): boolean {
   return sessionTurnActivityTracker.isSessionInTurn(sessionId);
+}
+
+export function isSessionExecutionPaused(sessionId: string): boolean {
+  return agentInputCoordinatorHolder?.isExecutionPaused(sessionId) === true;
 }
 
 export function onSessionDispatchIdle(observer: (sessionId: string) => void): () => void {
@@ -13173,7 +13177,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       assertSessionCreationCurrent();
       if (!co.remoteHostId && !co.resumeSessionId && co.workspaceKind !== 'dialogue' && co.orcaRole !== 'worker') {
         const base = co.id ? worktreeStore.get(co.id)?.baseRepo : undefined;
-        Object.assign(co, await projectForNewTask(base ?? co.workingDir, co.projectDir));
+        Object.assign(co, await projectForMakerSession(co, 'bootstrap', base ?? co.workingDir));
         if (!co.workingDir && co.projectDir) co.workingDir = co.projectDir;
         assertSessionCreationCurrent();
       }
@@ -13294,7 +13298,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           await options.waitForAccountProviderModelsReady();
           assertOwnerCurrent();
           if (o.workspaceKind !== 'dialogue') {
-            Object.assign(o, await projectForNewTask(o.workingDir, o.projectDir));
+            Object.assign(o, await projectForMakerSession(o, 'deferred'));
             if (!o.workingDir && o.projectDir) o.workingDir = o.projectDir;
             assertOwnerCurrent();
           }
@@ -13322,6 +13326,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             notifyPluginSessionCreated,
           });
           assertOwnerCurrent();
+          Object.assign(o, { workspaceKind: row.workspaceKind, projectDir: row.projectDir });
           log.info(
             'create-session invoked',
             buildCreateSessionLogFields(o, {

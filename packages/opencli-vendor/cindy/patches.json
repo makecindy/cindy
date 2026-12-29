@@ -4418,6 +4418,21 @@
     "after": "    sandbox.data = /\\bdata\\b/.test(expr) ? sanitizeContext(ctx.data) : undefined;\n    sandbox.root = /\\broot\\b/.test(expr) ? sanitizeContext(ctx.root) : undefined;"
   },
   {
+    "file": "clis/jimeng/generate.js",
+    "before": "import { cli, Strategy } from '@jackwener/opencli/registry';\n",
+    "after": "import { cli, Strategy } from '@jackwener/opencli/registry';\nimport { ArgumentError } from '@jackwener/opencli/errors';\n"
+  },
+  {
+    "file": "clis/jimeng/generate.js",
+    "before": "        {\n            name: 'model',\n            type: 'string',\n            default: 'high_aes_general_v50',\n            help: '模型: high_aes_general_v50 (5.0 Lite), high_aes_general_v42 (4.6), high_aes_general_v40 (4.0)',\n        },\n        { name: 'wait', type: 'int', default: 40, help: '等待生成完成的秒数' },\n    ],\n    columns: ['status', 'prompt', 'image_count', 'image_urls'],\n    pipeline: [",
+    "after": "        {\n            name: 'model',\n            type: 'string',\n            help: '暂不支持指定模型（将使用网页当前选中的模型）；传入非空值会报错，请勿传此参数',\n        },\n        { name: 'wait', type: 'int', default: 40, help: '等待生成完成的秒数' },\n    ],\n    columns: ['status', 'prompt', 'image_count', 'image_urls'],\n    validateArgs: (kwargs) => {\n        if (kwargs.model !== undefined && kwargs.model !== null && String(kwargs.model).trim() !== '') {\n            throw new ArgumentError('即梦配方暂不支持指定模型，会使用网页当前选中的模型；请去掉 model 参数');\n        }\n    },\n    pipeline: ["
+  },
+  {
+    "file": "cli-manifest.json",
+    "before": "      {\n        \"name\": \"model\",\n        \"type\": \"string\",\n        \"default\": \"high_aes_general_v50\",\n        \"required\": false,\n        \"help\": \"模型: high_aes_general_v50 (5.0 Lite), high_aes_general_v42 (4.6), high_aes_general_v40 (4.0)\"\n      },",
+    "after": "      {\n        \"name\": \"model\",\n        \"type\": \"string\",\n        \"required\": false,\n        \"help\": \"暂不支持指定模型（将使用网页当前选中的模型）；传入非空值会报错，请勿传此参数\"\n      },"
+  },
+  {
     "file": "clis/twitter/reply.js",
     "before": "import { parseTweetUrl, unwrapBrowserResult } from './shared.js';",
     "after": "import { buildTwitterArticleScopeSource, parseTweetUrl, unwrapBrowserResult } from './shared.js';"
