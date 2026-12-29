@@ -6,7 +6,7 @@ import { normalizeProviderGroupConfig, type ProviderGroupMember } from '../../..
 import { ROUTE_STRATEGIES } from '../../../shared/routeStrategy';
 import { createProviderGroupDirectory } from '../directory';
 import { createProviderGroupRouter, PROVIDER_GROUP_DEFAULT_COOLDOWN_MS, type ProviderGroupPersistedCooling, type ProviderGroupRouterDeps } from '../router';
-import { providerGroupCodexUsageSnapshot, providerGroupShareQuotaFromInsights, providerGroupShareQuotaSnapshot } from '../usage';
+import { createProviderGroupUsageReader, providerGroupCodexUsageSnapshot, providerGroupShareQuotaFromInsights, providerGroupShareQuotaSnapshot } from '../usage';
 
 const NOW = 1_000_000;
 const OPUS = 'claude-opus-5-5';
@@ -504,7 +504,7 @@ describe('received share computers in a provider group', () => {
     ] }] },
     usage: null,
   });
-  function shareHarness(strategy: 'expiring' | 'order', readShare = async () => [view('anthropic')], restored = false) {
+  function shareHarness(strategy: 'expiring' | 'order', readShare = async () => [view('anthropic')], options: { restored?: boolean; cached?: boolean } = {}) {
     let now = NOW;
     const config = normalizeProviderGroupConfig({ strategy, members: [
       { kind: 'local' },
@@ -514,9 +514,11 @@ describe('received share computers in a provider group', () => {
     const [local, mini, shared] = config.members.map((member) => member.key);
     const usage = new Map<string, ClaudeSubscriptionUsageSnapshot>([[local, snapshot(10, 50)], [mini, snapshot(10, 50)]]);
     let shareInsights: unknown = null;
-    const invalidateUsage = vi.fn();
     const readShareQuota = vi.fn(async () => providerGroupShareQuotaSnapshot(
       providerGroupShareQuotaFromInsights(shareInsights, now, { providerKind: 'claude' }), now));
+    const reader = createProviderGroupUsageReader({ readShares: true, readLocal: async () => null, readRemote: readShareQuota,
+      parseSnapshot: providerGroupShareQuotaSnapshot, now: () => now, isCurrent: () => true });
+    const invalidateUsage = vi.fn(reader.invalidate);
     const directory = createProviderGroupDirectory({
       listLocalProviders: async () => [view('anthropic')], localDeviceName: () => 'local',
       listDevices: async () => [{ deviceId: 'mini', name: 'mini', online: true, remoteControlEnabled: true, controlEnabled: true,
@@ -527,7 +529,7 @@ describe('received share computers in a provider group', () => {
         status: 'active', hostOnline: true, hostCapable: true } as ProviderShareReceived],
       isMobilePlatform: () => false, now: () => now,
       readClaudeUsage: async (member) => usage.get(member.key) ?? null,
-      readShareQuota, invalidateUsage,
+      readShareQuota: options.cached ? reader.read : readShareQuota, invalidateUsage,
     });
     const bindings = Object.fromEntries([...Array(3)].map((_, i) => [`dp${i}`, { providerId: 'anthropic', memberKey: local }])
       .concat([...Array(2)].map((_, i) => [`dhl${i}`, { providerId: 'anthropic', memberKey: mini }])));
@@ -535,7 +537,7 @@ describe('received share computers in a provider group', () => {
     const router = createProviderGroupRouter({ directory, readGroup: () => config,
       listBindings: () => bindings as unknown as ReturnType<ProviderGroupRouterDeps['listBindings']>,
       isTurnRunning: () => true, now: () => now,
-      coolingStore: { read: (): ProviderGroupPersistedCooling => restored ? { anthropic: { [shared]: { 'claude:opus': NOW + 83 * HOUR } } } : {}, write: writeCooling } });
+      coolingStore: { read: (): ProviderGroupPersistedCooling => options.restored ? { anthropic: { [shared]: { 'claude:opus': NOW + 83 * HOUR } } } : {}, write: writeCooling } });
     const pick = () => router.pick({ providerId: 'anthropic', agentKind: 'claude-code', model: OPUS });
     return { router, pick, config, local, mini, usage, shared, readShareQuota, invalidateUsage, writeCooling, advance: (ms: number) => { now += ms; },
       setShare: (raw: unknown) => { shareInsights = raw; } };
@@ -630,7 +632,7 @@ describe('received share computers in a provider group', () => {
     });
 
   it.each(['fresh', 'restored'])('reuses a single Claude share after its quota cycle changes (%s)', async mode => {
-    const h = shareHarness('expiring', undefined, mode === 'restored');
+    const h = shareHarness('expiring', undefined, { restored: mode === 'restored' });
     h.usage.set(h.local, snapshot(0, 100));
     h.usage.set(h.mini, snapshot(0, 100));
     const until = NOW + 83 * HOUR;
@@ -727,6 +729,27 @@ describe('received share computers in a provider group', () => {
     expect(h.router.coolingUntil('anthropic', h.shared, OPUS)).toBe(until);
   });
 
+  it.each(['older', 'missing', 'incomplete'])('keeps exhausted share evidence across repeated picks after an %s refresh', async reason => {
+    const h = shareHarness('expiring', undefined, { cached: true });
+    h.usage.set(h.local, snapshot(0, 100));
+    h.usage.set(h.mini, snapshot(0, 100));
+    h.advance(60_000);
+    h.readShareQuota.mockResolvedValueOnce(providerGroupShareQuotaFromInsights(
+      insights(0, NOW + 129 * HOUR), NOW, { providerKind: 'claude' }));
+    const quota = insights(72, NOW + 129 * HOUR);
+    quota.quota.accounts[0].updatedAt = reason === 'older' ? NOW - 1 : NOW + 60_000;
+    if (reason === 'incomplete') quota.quota.accounts[0].windows.pop();
+    h.setShare(reason === 'missing' ? null : quota);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(await h.pick()).toMatchObject({ kind: 'unavailable', usageLimit: expect.any(Object) });
+    }
+    const recovered = insights(70, NOW + 129 * HOUR);
+    recovered.quota.accounts[0].updatedAt = NOW + 60_000;
+    h.setShare(recovered);
+    expect(await h.pick()).toMatchObject({ kind: 'member', member: { key: h.shared } });
+    expect(h.readShareQuota).toHaveBeenCalledTimes(4);
+  });
+
   it.each(['recovered', 'older', 'missing', 'exhausted'])(
     'rechecks cached exhaustion before giving up even without a recorded cooldown (%s)', async reason => {
       const h = shareHarness('expiring');
@@ -789,7 +812,7 @@ describe('received share computers in a provider group', () => {
     });
 
   it('refreshes a restored share cooldown after an empty first quota read', async () => {
-    const h = shareHarness('order', undefined, true);
+    const h = shareHarness('order', undefined, { restored: true });
     h.usage.set(h.local, snapshot(0, 100));
     h.usage.set(h.mini, snapshot(0, 100));
     h.advance(2000);

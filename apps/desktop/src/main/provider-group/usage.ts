@@ -547,7 +547,7 @@ export function createProviderGroupUsageReader<T>(deps: ProviderGroupUsageReader
       return previous?.current() && deps.now() - previous.at < REMOTE_USAGE_CACHE_MS
         ? deps.parseSnapshot(previous.snapshot, deps.now()) : null;
     },
-    async read(member: ProviderGroupMember): Promise<T | null> {
+    async read(member: ProviderGroupMember, accept?: (member: ProviderGroupMember, snapshot: T | null) => boolean): Promise<T | null> {
       if (!deps.isCurrent() || !readable(member)) return null;
       const key = JSON.stringify([member.agentDeviceId, member.providerId]);
       const previous = cached.get(key);
@@ -572,6 +572,11 @@ export function createProviderGroupUsageReader<T>(deps: ProviderGroupUsageReader
           if (pending.get(key) !== request) return null;
           pending.delete(key);
           if (deps.isCurrent() && current() && (member.kind !== 'local' || deps.cacheLocal)) {
+            if (accept && previous?.current() && cached.get(key) === previous
+              && deps.now() - previous.at < REMOTE_USAGE_CACHE_MS && !accept(member, snapshot)) {
+              previous.refresh = entry.refresh;
+              return previous.snapshot;
+            }
             if (cached.size >= MAX_CACHED_ACCOUNTS) cached.delete(cached.keys().next().value!);
             cached.set(key, { at: deps.now(), snapshot, refresh: entry.refresh, current });
           }

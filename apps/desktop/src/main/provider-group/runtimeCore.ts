@@ -355,7 +355,7 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
         return current() ? mergeCodexUsage(account, limits) : null;
       },
       peekCodexUsage: (member) => mergeCodexUsage(codexUsage.peek(member), codexLimits.peek(member)),
-      readShareQuota: (member) => shareQuota.read(member),
+      readShareQuota: shareQuota.read,
       invalidateUsage: (scope) => {
         if (!scope?.preservePending) router.invalidatePreviewSchedules(scope);
         if (!scope?.preservePending) for (const key of poolScheduling.keys())

@@ -22,7 +22,7 @@ import type { ProviderGroupFailureCause } from './failurePolicy.js';
 import { applyRouteWeightStep, fiveHourTightFor, pickRouteMember, routeMembersFull, type SchedulableMember } from './scheduler.js';
 import { createGuestSupportReader } from './sharedStatus.js';
 import { providerGroupMemberUsageState, providerGroupRebalanceTarget, providerGroupUsageMatches, PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS,
-  sharedClaudeQuotaAvailableSince, type ProviderGroupUsageInvalidation } from './usage.js';
+  sharedClaudeQuotaAvailableSince, type ProviderGroupShareQuotaSnapshot, type ProviderGroupUsageInvalidation } from './usage.js';
 import { coolingScope, currentCooling, PROVIDER_GROUP_COOLING_SCOPE_CAP, PROVIDER_GROUP_FAILURE_COOLDOWN_MS,
   type ProviderGroupCoolingRecovery, type ProviderGroupPersistedCooling } from './cooling.js';
 export { PROVIDER_GROUP_FAILURE_COOLDOWN_MS, type ProviderGroupPersistedCooling } from './cooling.js';
@@ -487,13 +487,19 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
           return input.agentKind === 'claude-code' && !!remembered && !!recoverableShareFailure(remembered, scope, now);
         }).map(r => r.member);
         if (retry.length) {
+          const acceptShareQuota = (member: ProviderGroupMember, quota: ProviderGroupShareQuotaSnapshot | null) => {
+            const limitedAt = exhausted.get(member.key);
+            if (limitedAt === undefined) return true;
+            const at = deps.now();
+            return sharedClaudeQuotaAvailableSince(quota, input.model, at, limitedAt)
+              || (quota?.providerKind === 'claude' && quota.updatedAt > limitedAt && quota.updatedAt <= at
+                && providerGroupMemberUsageState({ shareQuota: quota }, input.model, at, input.agentKind).limited);
+          };
           const refreshed = await deps.directory.resolveMembers(input.providerId, { ...config, members: retry },
-            { fresh: true, liveShares: true, quickMs: PROVIDER_GROUP_PICK_QUICK_MS, enough: () => true });
+            { fresh: true, liveShares: true, acceptShareQuota, quickMs: PROVIDER_GROUP_PICK_QUICK_MS, enough: () => true });
           for (const r of refreshed) {
             if (r.pending) continue;
-            const limitedAt = exhausted.get(r.member.key);
-            if (limitedAt !== undefined && r.state === 'ok'
-              && !sharedClaudeQuotaAvailableSince(r.shareQuota, input.model, deps.now(), limitedAt)) {
+            if (r.state === 'ok' && !acceptShareQuota(r.member, r.shareQuota ?? null)) {
               resolvedByKey.set(r.member.key, { ...r, shareQuota: resolvedByKey.get(r.member.key)?.shareQuota });
               continue;
             }
