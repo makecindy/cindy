@@ -1367,6 +1367,7 @@ async function canApplyRecordedPatch(
       stdin: directed.patch,
       timeoutMs: 30_000,
       extraEnv: gitApplyExtraEnv(value.cwd),
+      settleAfterExit: true,
     });
     return true;
   } catch (error) {
@@ -1397,6 +1398,7 @@ async function applyRecordedPatch(
       stdin: directed.patch,
       timeoutMs: 30_000,
       extraEnv: gitApplyExtraEnv(value.cwd),
+      settleAfterExit: true,
     });
   } catch (error) {
     if (isGitMissingError(error)) {
