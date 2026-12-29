@@ -494,6 +494,58 @@ test('Node Host task history discovers and queries an authorized online computer
   assert.equal(reenabled.groups[0].ok, true, JSON.stringify(reenabled));
   assert.deepEqual(reenabled.groups[0].sessions?.map(row => row.id), ['peer::task'], JSON.stringify(reenabled));
 
+  await t.test('delegated Host reads history through the daemon and rejects stale reads', async () => {
+    const sent = [];
+    let epoch = 1;
+    let beforeSend = () => {};
+    let beforeReply = () => {};
+    host.setDaemonEdgeStatus({ connected: true, issue: null });
+    host.setDelegatedToDaemon(true, null, {
+      isOnline: () => true,
+      getConnectionEpoch: () => epoch,
+      getPeerLinkGeneration: () => 1,
+      sendPush() {},
+      async openOutboundLink(target, _payload, _timeout, options) {
+        options.preSend();
+        assert.equal(target, 'peer');
+        return { deviceName: 'Peer', platform: 'linux', appVersion: 'test', capabilities: ['background-link-v1'] };
+      },
+      async invokeOutbound(target, payload, _timeout, options) {
+        beforeSend();
+        options.preSend();
+        sent.push([target, payload.channel]);
+        const result = payload.channel === DL_HISTORY_QUERY_CHANNEL
+          ? { ok: true, sessions: [{ id: 'remote-task' }], hasMore: false }
+          : { items: [{
+            id: 'm', sessionId: payload.args[0].sessionId, sessionWorkingDir: null, sessionAgentKind: 'codex',
+            sessionTitle: 'Remote', role: 'user', content: 'remote', createdAt: 2, rewindAt: null, toolUseId: null,
+          }], nextCursor: null, hasMore: false };
+        beforeReply();
+        return { ok: true, result };
+      },
+    });
+    const query = () => call('list_sessions', { device: 'peer' });
+    const delegated = await query();
+    assert.deepEqual(delegated.groups[0].sessions?.map(row => row.id), ['peer::remote-task'], JSON.stringify(delegated));
+    const history = await call('get_chat_history', { session_ids: ['peer::remote-task'] });
+    assert.equal(history.messages?.[0].sessionId, 'peer::remote-task', JSON.stringify(history));
+    beforeSend = () => { blocked = true; };
+    await assert.rejects(query(), { code: 'ACCESS_REVOKED' });
+    assert.deepEqual(sent, [['peer', DL_HISTORY_QUERY_CHANNEL], ['peer', DL_HISTORY_MESSAGES_CHANNEL]]);
+    blocked = false;
+    beforeSend = () => {};
+    beforeReply = () => { epoch += 1; };
+    const stale = await query();
+    assert.equal(stale.groups[0].errorCode, 'DEVICE_LINK_NOT_READY', JSON.stringify(stale));
+    assert.equal(stale.groups[0].sessions, undefined);
+    await host.setEnabled(false);
+    assert.equal((await query()).groups[0].errorCode, 'DEVICE_LINK_NOT_READY');
+    assert.equal(sent.length, 3);
+  });
+  host.setDelegatedToDaemon(false);
+  await host.setEnabled(true);
+  await waitFor(() => host.state().status === 'online');
+
   await peer.revoke('host');
   const revoked = await call('list_sessions', { device: 'peer' });
   assert.equal(revoked.groups[0].ok, false);

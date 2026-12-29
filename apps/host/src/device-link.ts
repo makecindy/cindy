@@ -1270,12 +1270,31 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     if (capture.state !== 'current') throw new DeviceLinkRevocationError(capture);
     return { stamp: capture.stamp, assert: () => committed.assertCurrent(capture) };
   }
+  function isHistoryRead(channel: string) {
+    return channel === DL_HISTORY_QUERY_CHANNEL || channel === DL_HISTORY_MESSAGES_CHANNEL;
+  }
   async function invokeSameAccountRead(peer: string, channel: string, args: unknown[], guard: DeviceDirectoryReadGuard, requireLink?: () => void) {
     const revocation = sameAccountRevocation(peer);
+    const assertCurrent = () => { guard.assertCurrent(); revocation.assert(); };
+    if (delegatedToDaemon && isHistoryRead(channel)) {
+      const bridge = activeDaemonInboundBridge;
+      const epoch = bridge?.getConnectionEpoch();
+      const check = () => {
+        guard.signal.throwIfAborted();
+        assertCurrent();
+        if (!delegatedToDaemon || bridge !== activeDaemonInboundBridge || !bridge?.openOutboundLink ||
+            !bridge.invokeOutbound || !bridge.isOnline() || bridge.getConnectionEpoch() !== epoch ||
+            !readControlForGuardedRequest().remoteControlEnabled)
+          throw new DeviceLinkError('NOT_CONNECTED', 'History connection is unavailable');
+      };
+      const result = await invokeSameAccountDevice(peer, channel, args, false, check, true);
+      check();
+      return result;
+    }
     return invokeGuardedDeviceRead({
       peer, channel, args, signal: guard.signal, revocationStamp: revocation.stamp,
       flightKey: sameAccountReadFlightKey(peer, deps.profileHoldGeneration?.(), access.deviceAccessGeneration(peer), remoteLinkCloseEpochs.get(peer)),
-      assertCurrent: () => { guard.assertCurrent(); revocation.assert(); },
+      assertCurrent,
     }, requireLink);
   }
   function noteSharePeerClose(src: string, reason: unknown): void {
@@ -1355,7 +1374,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     const check = () => { assertOutbound(); assertRequestCurrent?.(); };
     check();
     if (
-      (channel === REMOTE_PLUGIN_CALL_INVOKE_CHANNEL || channel === 'local-db:sessions:get')
+      (channel === REMOTE_PLUGIN_CALL_INVOKE_CHANNEL || channel === 'local-db:sessions:get' || isHistoryRead(channel))
       && delegatedToDaemon
       && activeDaemonInboundBridge?.invokeOutbound
       && activeDaemonInboundBridge?.openOutboundLink
@@ -4319,7 +4338,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     captureRemoteAgentAccess,
     invokeHistoryRead(peer: string, channel: string, args: unknown[], guard: DeviceDirectoryReadGuard) {
-      if (channel !== DL_HISTORY_QUERY_CHANNEL && channel !== DL_HISTORY_MESSAGES_CHANNEL)
+      if (!isHistoryRead(channel))
         throw new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'Expected a history read');
       const access = captureRemoteAgentAccess(peer, true);
       return invokeSameAccountRead(peer, channel, args, {
