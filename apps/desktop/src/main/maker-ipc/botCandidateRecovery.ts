@@ -1,4 +1,4 @@
-import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
 import { isContextOverflowErrorMessage, isNetworkishErrorMessage, isOverloadErrorMessage, UPSTREAM_STREAM_INTERRUPTED_REASON } from '@cindy/maker-core';
 import {
   extractNonSecretErrorSignals,
@@ -161,7 +161,7 @@ const CLASSIFIED_INLINE_MEDIA_BUDGET_INDEX_RE =
 
 export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals): boolean {
   if (isAcpMcpSetupErrorMessage(signals.message ?? '')) return false;
-  if (signals.reason === ACP_ACTION_REQUIRED_REASON || isGatewayBudgetRejection(signals)) return false;
+  if (signals.reason === ACP_ACTION_REQUIRED_REASON || signals.reason === ACP_POLICY_REFUSAL_REASON || isGatewayBudgetRejection(signals)) return false;
   if (isAcpUnreadableMediaError(signals)) return false;
   if (isAcpTransientModelCatalogError(signals)) return false;
   if (isRemoteAgentRouteLostReason(signals.reason)) return true;
@@ -290,7 +290,7 @@ const CONNECTION_QUOTA_TEXT =
 
 export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): ModelGroupFailureScope | null {
   if (isAcpMcpSetupErrorMessage(input.message ?? '')) return null;
-  if (input.reason === ACP_ACTION_REQUIRED_REASON || isGatewayBudgetRejection(input)) return null;
+  if (input.reason === ACP_ACTION_REQUIRED_REASON || input.reason === ACP_POLICY_REFUSAL_REASON || isGatewayBudgetRejection(input)) return null;
   if (isAcpUnreadableMediaError(input)) return null;
   if (isAcpTransientModelCatalogError(input)) return null;
   input = withoutCoolingDetails(input);

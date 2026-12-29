@@ -48,7 +48,7 @@ function emitter<T>() {
   };
 }
 
-async function setup(firstEnqueue?: () => Promise<void>) {
+async function setup({ firstEnqueue, steer }: { firstEnqueue?: () => Promise<void>; steer?: Promise<boolean> } = {}) {
   const sessionId = `settling-${serial++}`;
   const start = Date.now();
   const host = {
@@ -83,9 +83,10 @@ async function setup(firstEnqueue?: () => Promise<void>) {
       return [answer];
     }
     if (!host.reachable) throw new Error('[DEVICE_LINK_NOT_CONNECTED] offline');
-    if (channel === 'maker:input:enqueue') {
+    if (channel === 'maker:input:steer' || channel === 'maker:input:enqueue') {
       item = args[1] as Queued;
       sent.push(item.clientId);
+      if (channel === 'maker:input:steer') return steer;
       await host.enqueue?.();
       host.queue.push(item);
       return projection();
@@ -114,7 +115,8 @@ async function setup(firstEnqueue?: () => Promise<void>) {
   makerChatStore.ensureInitialMessages(sessionId);
   await vi.advanceTimersByTimeAsync(0);
 
-  const sending = makerChatStore.sendMessage(sessionId, 'hello', 'm', 'medium' as never, 'default' as never, '/w');
+  const send = steer ? makerChatStore.steerMessage : makerChatStore.sendMessage;
+  const sending = send(sessionId, 'hello', 'm', 'medium' as never, 'default' as never, '/w');
   await vi.advanceTimersByTimeAsync(0);
   await sending;
   const pushProjection = () => push.emit({ deviceId: DEVICE, channel: 'maker:input:projection', payload: projection() });
@@ -207,6 +209,47 @@ describe('delivery checks for an accepted remote message', () => {
     expect(checksAfterLeaving()).toEqual([10, 20, 40]);
   });
 
+  it.each([20, 320])('restarts checks after a failed steer detects departure during the %is read', async (at) => {
+    const steer = Promise.withResolvers<boolean>();
+    const gate = Promise.withResolvers<void>();
+    let sessionId: string | undefined;
+    try {
+      const t = await setup({ steer: steer.promise });
+      sessionId = t.sessionId;
+      t.returnToQueue();
+      t.leaveQueue();
+      const before = t.trackChecks();
+      await t.advance((at - 1) * SECOND);
+      t.host.readGate = gate.promise;
+      await t.advance(SECOND);
+      expect(before()).toEqual(FIRST_HOUR.filter(time => time <= at));
+      t.returnToQueue();
+      expect(t.queued()).toHaveLength(1);
+      t.host.queue = [];
+      steer.reject(new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline'));
+      await t.advance(0);
+      expect(t.queued()).toEqual([]);
+      const checks = t.trackChecks();
+      gate.resolve();
+      t.host.readGate = undefined;
+      await t.advance(0);
+      expect(t.rows()).toEqual([{ clientId: t.item.clientId, pending: true }]);
+      t.persist();
+      t.pushProjection();
+      await t.advance(10 * SECOND);
+      expect(checks()).toEqual([10]);
+      expect(t.rows()).toEqual([{ clientId: t.item.clientId, pending: false }]);
+      await t.advance(60 * MINUTE);
+      expect(checks()).toEqual([10]);
+      expect(t.sent).toEqual([t.item.clientId]);
+    } finally {
+      steer.resolve(false);
+      gate.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      if (sessionId) makerChatStore.purgeSession(sessionId);
+    }
+  });
+
   it('starts over when the message was requeued during a check', async () => {
     const t = await setup();
     t.leaveQueue();
@@ -249,7 +292,7 @@ describe('delivery checks for an accepted remote message', () => {
   });
 
   it('confirms a retried message the Host accepted before the retry reported a failure', async () => {
-    const t = await setup(async () => { throw new Error('[DEVICE_LINK_INVOKE_TIMEOUT] input'); });
+    const t = await setup({ firstEnqueue: async () => { throw new Error('[DEVICE_LINK_INVOKE_TIMEOUT] input'); } });
     expect(t.queued()).toEqual([{ clientId: t.sent[0], delivery: expect.stringMatching(/^(failed|unconfirmed)$/) }]);
     const retryReply = Promise.withResolvers<void>();
     t.host.enqueue = () => retryReply.promise;

@@ -82,7 +82,7 @@ import {
   getNewTaskTeamMembersWithStaleLeadProject,
   hasWorkerPermissionSnapshot,
 } from './newTaskTeamDraft';
-import { newTaskWorkerTeamDraftScope, useWorkerTeamDraftMemory } from './workerTeamDraftMemory';
+import { clearNewTaskWorkerTeamDraftMemory, newTaskWorkerTeamDraftScope, useWorkerTeamDraftMemory } from './workerTeamDraftMemory';
 import { leadDefaultFromDraft } from '@/state/workerCreationPrefs';
 import { createWorkerLabel, requestWorkerLabelSuggestions, workerRoleForLabel } from './workerLabel';
 import { useLocation, useNavigate, useOutletContext } from 'react-router-dom';
@@ -254,9 +254,11 @@ import {
 import { useAgentDeviceModelMemoryVersion } from '@/state/agentDeviceModelMemory';
 import {
   deliverRecoverableHandoff,
+  RECOVERY_TTL_MS,
   rememberRecoverableHandoff,
   setPending,
   setPendingGoal,
+  takeRecoverableHandoffPayload,
   type PendingGoalPayload,
 } from '@/state/pendingFirstMessage';
 import {
@@ -1098,6 +1100,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   }, []);
   const [newGoalOpen, setNewGoalOpen] = useState(false);
   const [newGoalInitialObjective, setNewGoalInitialObjective] = useState('');
+  const [newGoalHasExcludedAttachments, setNewGoalHasExcludedAttachments] = useState(false);
   const [createWorkerOpen, setCreateWorkerOpen] = useState<boolean | 'team'>(false);
   const [teamComposerFocus, setTeamComposerFocus] = useState(0);
   const [wtSupportsOnDemand, setWtSupportsOnDemand] = useState(false);
@@ -8232,8 +8235,97 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   return;
                 }
 
-                const dispatchedMessage = builtInSkillIntent || isRoutedPluginEngine ? message : await rewritePiSkillMessageForSend({
-                  agentKind: persistedAgentKind === 'cc' ? 'claude-code' : persistedAgentKind,
+                if (bindLocalGroupBeforeSend) {
+                  await prepareModelGroup(newSession.id);
+                  if (!isCurrentDataOwner()) return;
+                }
+                const worktreeAgentKind = isRoutedPluginEngine
+                  ? null
+                  : persistedAgentKind === 'cc'
+                    ? 'claude-code'
+                    : persistedAgentKind;
+                const worktreeSlashMatch = worktreeAgentKind && !builtInSkillIntent && !selectedAgentCommand
+                  ? message.match(/^\/(\S+)(?:\s+(.*))?$/s)
+                  : null;
+                let worktreeDesktopCommand = false;
+                let worktreeCommandLookupFailed = false;
+                if (worktreeSlashMatch && worktreeAgentKind) {
+                  let lookupTimer: ReturnType<typeof setTimeout> | undefined;
+                  try {
+                    const commands = await Promise.race([
+                      loadAllCommands(worktreeAgentKind, newDir, { sessionId: newSession.id }).catch(() => null),
+                      new Promise<null>((resolve) => {
+                        lookupTimer = setTimeout(() => resolve(null), 10_000);
+                      }),
+                    ]);
+                    if (!isCurrentDataOwner()) return;
+                    if (commands === null) {
+                      worktreeCommandLookupFailed = true;
+                    } else {
+                      const cmdName = worktreeSlashMatch[1].toLowerCase();
+                      worktreeDesktopCommand = commands.find((command) => command.name.toLowerCase() === cmdName)?.kind === 'desktop';
+                    }
+                  } finally {
+                    if (lookupTimer !== undefined) clearTimeout(lookupTimer);
+                  }
+                }
+                if (worktreeDesktopCommand) {
+                  const hadTeamStart = Boolean(shouldEnableCollab && effectiveCollab.team);
+                  const expiredDraft = {
+                    text: preNavDraftDoc ?? plainTextToTiptapDoc(message),
+                    attachments: excludeCommentScreenshots(rehomedFiles, rehomedComments),
+                    browserComments: rehomedComments,
+                  };
+                  const recordedAt = Date.now();
+                  const recorded = rememberRecoverableHandoff(
+                    newSession.id, 'message', message, currentBuiltInSkillIntent(), expiredDraft, recordedAt,
+                  );
+                  const restoreExpiredDesktopCommand = async () => {
+                    if (!isCurrentDataOwner()) return;
+                    if (hadTeamStart) orcaTeamEnableRuns.captureLeadInputRejection(newSession.id)?.();
+                    let currentSession: Awaited<ReturnType<typeof sessionService.get>> | null;
+                    try {
+                      currentSession = await sessionService.get(newSession.id);
+                    } catch {
+                      return;
+                    }
+                    if (!isCurrentDataOwner() || currentSession?.status !== 'active') return;
+                    flushDraft(newSession.id);
+                    if (getComposerDraftPresence(newSession.id)) return;
+                    const payload = takeRecoverableHandoffPayload(newSession.id, 'message');
+                    if (!payload && recorded && Date.now() - recordedAt <= RECOVERY_TTL_MS) return;
+                    restoreFirstMessageDraft();
+                  };
+                  setPending(newSession.id, {
+                    text: message,
+                    builtInSkillIntent: currentBuiltInSkillIntent(),
+                    ...(selectedAgentCommand ? { selectedSlashCommand: selectedAgentCommand } : {}),
+                    files: rehomedFiles,
+                    mentions,
+                    ...(preNavDraftDoc ? { recoveryDraftDoc: preNavDraftDoc } : {}),
+                    ...(rehomedComments.length > 0 ? { browserComments: rehomedComments } : {}),
+                    ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
+                    ...(opts?.voiceDictation ? { voiceDictation: true } : {}),
+                    ...(opts?.agentReferences?.length ? { agentReferences: opts.agentReferences } : {}),
+                    ...(opts?.pastedTextRanges?.length
+                      ? { pastedTextRanges: opts.pastedTextRanges }
+                      : {}),
+                    ...(opts?.slashCommandRanges !== undefined
+                      ? { slashCommandRanges: opts.slashCommandRanges }
+                      : {}),
+                    ...(hadTeamStart ? { teamLeadInputPending: true } : {}),
+                    ...(deferredUiAssignment ? { deferredUiAssignment } : {}),
+                    onExpire: () => {
+                      void restoreExpiredDesktopCommand();
+                    },
+                  });
+                  writePluginRouteNote(newSession.id);
+                  opts?.onAccepted?.();
+                  worktreeCreationStore.clear(newSession.id);
+                  return;
+                }
+                const dispatchedMessage = builtInSkillIntent || !worktreeAgentKind || worktreeCommandLookupFailed ? message : await rewritePiSkillMessageForSend({
+                  agentKind: worktreeAgentKind,
                   message,
                   workingDir: newDir,
                   sessionId: newSession.id,
@@ -8248,10 +8340,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     dispatchedMessage,
                   );
                 };
-                if (bindLocalGroupBeforeSend) {
-                  await prepareModelGroup(newSession.id);
-                  if (!isCurrentDataOwner()) return;
-                }
                 const acceptTeamLeadInput = shouldEnableCollab && effectiveCollab.team
                   ? orcaTeamEnableRuns.captureLeadInputAcceptance(newSession.id) : undefined;
                 const accepted = await makerChatStore.sendMessage(
@@ -8973,7 +9061,23 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       let rememberSubmittedPermission: (() => void) | undefined;
       const submission = captureNewTaskDraftSubmission(NEW_MAKER_DRAFT_KEY, isCurrentDataOwner, () => {
         rememberSubmittedPermission?.();
-        clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
+        const currentDraft = getComposerDraft(NEW_MAKER_DRAFT_KEY);
+        const preservedAttachments = currentDraft?.attachments ?? [];
+        const preservedComments = currentDraft?.browserComments ?? [];
+        if (preservedAttachments.length > 0 || preservedComments.length > 0) {
+          clearNewTaskWorkerTeamDraftMemory(NEW_MAKER_DRAFT_KEY);
+          clearComposerVoiceDictation(NEW_MAKER_DRAFT_KEY);
+          saveComposerDraft(NEW_MAKER_DRAFT_KEY, {
+            text: null,
+            attachments: preservedAttachments,
+            quotes: [],
+            browserComments: preservedComments,
+            ...(currentDraft?.pendingGhostId ? { pendingGhostId: currentDraft.pendingGhostId } : {}),
+            ...(currentDraft?.focusAtEnd ? { focusAtEnd: true } : {}),
+          });
+        } else {
+          clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
+        }
         setAlternateModel(null);
         resetDraftWorkspaceAfterSend();
       }, {
@@ -10822,8 +10926,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                         : handleWritableDirsChange
                     }
                     onNewGoal={(activePluginEngine || rememberedPluginEngineDeviceId || !!dlPluginEngine)
-                      && !isLocalCustomModelGroupSelection(modelGroupsConfig, activeModelGroup, isDeviceLinkDraft) ? undefined : (text) => {
+                      && !isLocalCustomModelGroupSelection(modelGroupsConfig, activeModelGroup, isDeviceLinkDraft) ? undefined : (text, context) => {
                       setNewGoalInitialObjective(text);
+                      setNewGoalHasExcludedAttachments(Boolean(context?.hasExcludedAttachments));
                       setNewGoalOpen(true);
                     }}
                     rememberedEffortByModel={usesDeviceCatalog || sshCodexDraftHostId ? undefined : draft.effortByModel}
@@ -10839,9 +10944,18 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 {!bottomDraft && homeContent}
                 <NewGoalDialog
                   open={newGoalOpen}
-                  onOpenChange={setNewGoalOpen}
+                  onOpenChange={(open) => {
+                    setNewGoalOpen(open);
+                    if (!open) setNewGoalHasExcludedAttachments(false);
+                  }}
                   onCreate={handleCreateGoal}
                   initialObjective={newGoalInitialObjective}
+                  hasExcludedDraftAttachments={
+                    newGoalHasExcludedAttachments ||
+                    attachmentState.hasAttachments ||
+                    Boolean(attachmentState.pendingFiles?.length || attachmentState.pendingImages?.length) ||
+                    (getComposerDraft(NEW_MAKER_DRAFT_KEY)?.browserComments?.length ?? 0) > 0
+                  }
                   creationProgress={wtCreatingInfo ? (
                     <WorktreeCreatingOverlay
                       branchName={wtCreatingInfo.branch}

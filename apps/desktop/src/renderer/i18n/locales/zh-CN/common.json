@@ -17450,7 +17450,8 @@
       "you": "你",
       "rootNotLoaded": "原消息不在已加载的记录里",
       "rootUnavailable": "原消息已不在私聊里，不能开话题",
-      "openFailed": "话题没打开，请重试"
+      "openFailed": "话题没打开，请重试",
+      "empty": "还没有话题"
     },
     "projects": {
       "title": "关联项目",
@@ -20695,7 +20696,8 @@
       "usageLimitReachedWithProvider": "{{provider}} 账号已达到用量上限",
       "usageLimitReachedWithResetWithProvider": "{{provider}} 账号已达到用量上限，预计于 {{resetAt}} 恢复。",
       "usageLimitReachedNoResetWithProvider": "{{provider}} 账号已达到用量上限。请等待用量上限重置，或切换其他模型后再重试。",
-      "invalidEncryptedContentWithProvider": "{{provider}} 无法读取部分历史内容。可切回原供应商，或在新任务中继续。"
+      "invalidEncryptedContentWithProvider": "{{provider}} 无法读取部分历史内容。可切回原供应商，或在新任务中继续。",
+      "acpPolicyRefusal": "引擎根据其访问策略拒绝了本轮请求。"
     },
     "backgroundActivity": {
       "status": "后台子任务运行中，模型用量仍在消耗…",
@@ -26776,7 +26778,8 @@
       "starting": "创建中…",
       "cancel": "取消",
       "failed": "新建目标失败",
-      "busy": "已有创建正在进行，请稍候再试"
+      "busy": "已有创建正在进行，请稍候再试",
+      "attachmentsNotIncluded": "当前输入框中的附件、图片和网页批注不会自动带入目标，创建后会保留在输入框中。"
     },
     "usageLimitedUntil": "{{time}} 恢复",
     "capacityRetryAt": "{{time}} 重试",

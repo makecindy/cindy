@@ -127,8 +127,10 @@ import {
   acpCindyErrorSignals,
   asNonEmptyString,
   readAcpCindyError,
+  readAcpCindyRefusal,
   readAcpCindyRequestUsage,
   type AcpCindyActionRequired,
+  type AcpCindyActor,
   type AcpCindyClassifiedError,
   type AcpCindyError,
   asRecord,
@@ -741,7 +743,13 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
         ...(!opts.hostToolsOnly ? { subagents: {}, elicitation: { form: {} } } : {}),
       },
       clientInfo: { name: opts.clientInfo.name, version: opts.clientInfo.version, ...(opts.clientInfo.title ? { title: opts.clientInfo.title } : {}) },
-      ...(snapshotSource ? { _meta: { cindy: { contextSnapshot: { version: 1 } } } } : {}),
+      _meta: {
+        cindy: {
+          actor: { version: 1 },
+          history: { version: 1 },
+          ...(snapshotSource ? { contextSnapshot: { version: 1 } } : {}),
+        },
+      },
     });
     const init = normalizeInitializeResult(initializeResult);
     if (init.protocolVersion !== ACP_PROTOCOL_VERSION) throw new AcpProtocolVersionError(init.protocolVersion);
@@ -1561,6 +1569,19 @@ export class AcpSession {
     if (missing.length > 0) throw new AcpRequiredMcpUnavailableError(missing);
   }
 
+  private buildTurnCindyMeta(
+    opts: SendOptions | undefined,
+  ): AcpRecord | undefined {
+    const rawActor = opts?.executionActor;
+    if (!rawActor) return undefined;
+    const actor: AcpCindyActor = {
+      version: 1,
+      kind: rawActor.kind,
+      ...(rawActor.surface ? { surface: rawActor.surface } : {}),
+    };
+    return { actor };
+  }
+
   private turnGate(opts: SendOptions | undefined): TurnGate | null {
     const policy = opts?.turnPermissionPolicy ?? null;
     const toolsDisabled = opts?.toolsDisabled === true;
@@ -1638,10 +1659,14 @@ export class AcpSession {
       throw new Error(NO_ACTIVE_TURN_TO_STEER);
     }
     this.assertAccountCurrent?.();
+    const steerCindyMeta = this.buildTurnCindyMeta(opts);
     const params = {
       sessionId: this.id,
       prompt,
-      _meta: { steering: { idleBehavior: 'promptRequired' } },
+      _meta: {
+        steering: { idleBehavior: 'promptRequired' },
+        ...(steerCindyMeta ? { cindy: steerCindyMeta } : {}),
+      },
     };
     if (prompt.some(block => block.type === 'image')) this.checkImagePromptSize(ACP_STEERING_METHOD, params);
     if (gate && turn.gate) turn.gate = mergeGates(turn.gate, gate);
@@ -2709,11 +2734,17 @@ export class AcpSession {
       });
     }
     const params: AcpRecord = { sessionId: this.id, prompt: fitted.blocks };
-    if (turn.permissionTurnId) {
-      params._meta = { permissionGate: {
-        turnId: turn.permissionTurnId,
-        ...(next.gate || this.reviewMode ? { scope: ACP_PERMISSION_GATE_SCOPE } : {}),
-      } };
+    const promptCindyMeta = this.buildTurnCindyMeta(next.sendOpts);
+    if (turn.permissionTurnId || promptCindyMeta) {
+      params._meta = {
+        ...(turn.permissionTurnId ? {
+          permissionGate: {
+            turnId: turn.permissionTurnId,
+            ...(next.gate || this.reviewMode ? { scope: ACP_PERMISSION_GATE_SCOPE } : {}),
+          },
+        } : {}),
+        ...(promptCindyMeta ? { cindy: promptCindyMeta } : {}),
+      };
     }
     if (next.admission) {
       try {
@@ -2839,12 +2870,13 @@ export class AcpSession {
           this.finishTurn(turn.token, { error: ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE, reason: 'acp-auth-required' });
           return;
         }
+        const policyRefusal = stopReason === 'refusal' ? readAcpCindyRefusal(result) ?? undefined : undefined;
         const denialSummary = !turn.cancelTimer && !this.closing && (stopReason === 'end_turn' || stopReason === 'cancelled')
           ? turn.pendingAutoDenial : undefined;
         const contextSnapshot = asRecord(result).stopReason === 'end_turn' && !turn.cancelTimer && !this.closing
           && this.contextSelectionPending === 0 && turn.contextSelection === this.reportedSelection
           ? turn.contextSnapshot : undefined;
-        this.finishTurn(turn.token, { stopReason, denialSummary, contextSnapshot });
+        this.finishTurn(turn.token, { stopReason, ...(policyRefusal ? { policyRefusal } : {}), denialSummary, contextSnapshot });
       },
       (error: unknown) => this.finishTurn(turn.token, this.errorOutcome(error)),
     );
