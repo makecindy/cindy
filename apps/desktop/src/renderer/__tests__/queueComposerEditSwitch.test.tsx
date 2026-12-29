@@ -590,4 +590,53 @@ describe('queued message edit persistence across task switches', () => {
     expect(getDraftPresence(editDraftKey)).toBe(false);
     expect(screen.queryByText(/Editing in the input box below/i)).toBeNull();
   });
+
+  it('keeps an idle paused queue edit out of LRU eviction so returning after visiting many tasks does not cancel it', async () => {
+    renderApp();
+    const editDraftKey = await openQueuedEditAndModifyDraft();
+
+    act(() => {
+      const idleLocked = {
+        ...makeProjection(SESSION_A, [makeQueuedMessage()], [QUEUE_CLIENT_ID]),
+        turnInProgress: false,
+      };
+      emitProjection(idleLocked);
+      makerChatStore.__applyInputProjectionForTest(idleLocked);
+    });
+
+    act(() => {
+      navigateTo(`/cc-agent/${SESSION_B}`);
+    });
+    await waitFor(() => {
+      expect(document.querySelector(`[data-plugin-ui-task="${SESSION_B}"]`)).toBeTruthy();
+    });
+
+    for (let i = 0; i < 25; i += 1) {
+      const fillerId = `session-lru-filler-${i}`;
+      act(() => {
+        makerChatStore.getSnapshot(fillerId);
+      });
+    }
+
+    act(() => {
+      navigateTo(`/cc-agent/${SESSION_A}`);
+    });
+
+    await waitFor(() => {
+      expect(document.querySelector(`[data-plugin-ui-task="${SESSION_A}"]`)).toBeTruthy();
+      expect(screen.getByText(/Editing in the input box below/i)).toBeTruthy();
+      expect(document.querySelector('[contenteditable="true"]')?.textContent).toContain(EDITED_TEXT);
+    });
+
+    expect(setEditLockMock).not.toHaveBeenCalledWith(SESSION_A, QUEUE_CLIENT_ID, false);
+    expect(cleanupCachedImagesMock).not.toHaveBeenCalled();
+    expect(getDraft(editDraftKey)?.attachments.map((file) => file.id)).toEqual([
+      originalAttachment.id,
+      addedAttachment.id,
+    ]);
+
+    for (let i = 0; i < 25; i += 1) {
+      makerChatStore.purgeSession(`session-lru-filler-${i}`);
+    }
+  });
 });

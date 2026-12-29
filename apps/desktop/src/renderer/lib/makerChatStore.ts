@@ -537,6 +537,7 @@ import {
 import { clearUserMessageEditDrafts } from '@/lib/userMessageEditDrafts';
 import {
   discardQueueComposerEditSession,
+  getQueueComposerEdit,
   reconcileQueueComposerEditWithProjection,
 } from '@/lib/queueComposerEditStore';
 import {
@@ -3687,7 +3688,8 @@ function _evictLruIfNeeded(protectSessionId?: string): void {
       return (
         s &&
         !_isSessionBusy(id, s) &&
-        !_activeViewSessions.has(id)
+        !_activeViewSessions.has(id) &&
+        !getQueueComposerEdit(id)
       );
     });
     if (!candidate) break;

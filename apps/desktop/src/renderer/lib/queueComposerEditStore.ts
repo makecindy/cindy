@@ -5,6 +5,7 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { cleanupStagedChatAttachmentFiles } from '@/lib/chatAttachmentStageCleanup';
 import {
+  clearDraftAndNotify as clearComposerDraftAndNotify,
   discardDraft as discardComposerDraft,
   getDraft as getComposerDraft,
 } from '@/lib/composerDraftStore';
@@ -20,10 +21,20 @@ interface QueueComposerEditRecord {
   saving: boolean;
 }
 
+interface OwnerEditBucket {
+  owner: DataOwnerGeneration;
+  edits: Map<string, QueueComposerEditRecord>;
+}
+
 const editsBySession = new Map<string, QueueComposerEditRecord>();
 const listenersBySession = new Map<string, Set<() => void>>();
 let activeOwner: DataOwnerGeneration = getDataOwnerGeneration();
+let parkedOwnerBucket: OwnerEditBucket | null = null;
 let pageHideBound = false;
+
+function sameDataOwner(left: DataOwnerGeneration, right: DataOwnerGeneration): boolean {
+  return left.dataOwnerId === right.dataOwnerId && left.generation === right.generation;
+}
 
 function sameQueueComposerEdit(
   left: QueueComposerEditState,
@@ -85,28 +96,83 @@ function notifySession(sessionId: string): void {
   }
 }
 
-function syncOwnerScope(): void {
-  const currentOwner = getDataOwnerGeneration();
-  if (currentOwner === activeOwner) return;
-  activeOwner = currentOwner;
-  if (editsBySession.size === 0) return;
-  const staleRecords = [...editsBySession.values()];
-  editsBySession.clear();
-  for (const record of staleRecords) {
-    discardQueueComposerEditDraft(record.edit);
+function discardRecordsWithoutUnlock(records: readonly QueueComposerEditRecord[]): void {
+  for (const record of records) {
+    if (record.saving) {
+      clearComposerDraftAndNotify(record.edit.draftKey, { reason: 'sent' });
+    } else {
+      discardQueueComposerEditDraft(record.edit);
+    }
     notifySession(record.edit.sessionId);
   }
 }
 
-function releaseAllQueueComposerEditsOnUnload(): void {
-  if (editsBySession.size === 0) return;
-  const records = [...editsBySession.values()];
+function syncOwnerScope(): void {
+  const currentOwner = getDataOwnerGeneration();
+  if (sameDataOwner(currentOwner, activeOwner)) return;
+  const previousOwner = activeOwner;
+  activeOwner = currentOwner;
+
+  if (currentOwner.dataOwnerId === null) {
+    if (previousOwner.dataOwnerId !== null && editsBySession.size > 0) {
+      const displaced = parkedOwnerBucket ? [...parkedOwnerBucket.edits.values()] : [];
+      parkedOwnerBucket = {
+        owner: previousOwner,
+        edits: new Map(editsBySession),
+      };
+      const hiddenIds = [...editsBySession.keys()];
+      editsBySession.clear();
+      if (displaced.length > 0) discardRecordsWithoutUnlock(displaced);
+      for (const sessionId of hiddenIds) notifySession(sessionId);
+    } else if (editsBySession.size > 0) {
+      const staleRecords = [...editsBySession.values()];
+      editsBySession.clear();
+      discardRecordsWithoutUnlock(staleRecords);
+    }
+    return;
+  }
+
+  if (
+    previousOwner.dataOwnerId === null &&
+    parkedOwnerBucket &&
+    sameDataOwner(currentOwner, parkedOwnerBucket.owner)
+  ) {
+    const staleSignedOut = [...editsBySession.values()];
+    editsBySession.clear();
+    const restored = parkedOwnerBucket.edits;
+    parkedOwnerBucket = null;
+    for (const [sessionId, record] of restored) {
+      editsBySession.set(sessionId, record);
+    }
+    if (staleSignedOut.length > 0) discardRecordsWithoutUnlock(staleSignedOut);
+    for (const sessionId of restored.keys()) notifySession(sessionId);
+    return;
+  }
+
+  const staleRecords = [
+    ...editsBySession.values(),
+    ...(parkedOwnerBucket ? [...parkedOwnerBucket.edits.values()] : []),
+  ];
   editsBySession.clear();
-  for (const record of records) {
-    discardQueueComposerEditDraft(record.edit);
+  parkedOwnerBucket = null;
+  if (staleRecords.length > 0) discardRecordsWithoutUnlock(staleRecords);
+}
+
+function releaseAllQueueComposerEditsOnUnload(): void {
+  const activeRecords = [...editsBySession.values()];
+  const parkedRecords = parkedOwnerBucket ? [...parkedOwnerBucket.edits.values()] : [];
+  editsBySession.clear();
+  parkedOwnerBucket = null;
+  for (const record of activeRecords) {
+    if (record.saving) {
+      clearComposerDraftAndNotify(record.edit.draftKey, { reason: 'sent' });
+    } else {
+      discardQueueComposerEditDraft(record.edit);
+    }
     record.releaseLock();
     notifySession(record.edit.sessionId);
   }
+  if (parkedRecords.length > 0) discardRecordsWithoutUnlock(parkedRecords);
 }
 
 function ensurePageHideBound(): void {

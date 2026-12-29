@@ -167,4 +167,55 @@ describe('queueComposerEditStore', () => {
     expect(cleanupCachedImages).toHaveBeenCalledWith([added.url]);
     expect(cleanupStagedChatAttachments).toHaveBeenCalledWith([added.path]);
   });
+
+  it('preserves paused edit ownership across a rolled-back null owner transition and cleans up once a new owner commits', () => {
+    const edit = makeEdit('sess-rollback', 'q-rollback', ['orig']);
+    const release = vi.fn();
+    const listener = vi.fn();
+    const added = makeFile({ id: 'added-rollback' });
+    saveDraft(edit.draftKey, {
+      text: plainTextToTiptapDoc('keep me'),
+      attachments: [makeFile({ id: 'orig' }), added],
+    });
+    const off = subscribeQueueComposerEdit('sess-rollback', listener);
+    beginQueueComposerEditSession(edit, vi.fn(), release);
+
+    setDataOwnerGeneration(null, 2);
+    expect(getQueueComposerEdit('sess-rollback')).toBeNull();
+    expect(release).not.toHaveBeenCalled();
+    expect(cleanupCachedImages).not.toHaveBeenCalled();
+    expect(cleanupStagedChatAttachments).not.toHaveBeenCalled();
+
+    setDataOwnerGeneration('owner-a', 1);
+    expect(getQueueComposerEdit('sess-rollback')).toEqual(edit);
+    expect(getDraft(edit.draftKey)?.attachments.map((file) => file.id)).toEqual(['orig', 'added-rollback']);
+
+    setDataOwnerGeneration(null, 3);
+    setDataOwnerGeneration('owner-b', 4);
+    expect(getQueueComposerEdit('sess-rollback')).toBeNull();
+    expect(release).not.toHaveBeenCalled();
+    expect(cleanupCachedImages).toHaveBeenCalledWith([added.url]);
+    expect(cleanupStagedChatAttachments).toHaveBeenCalledWith([added.path]);
+    off();
+  });
+
+  it('preserves added staged and cached files on pagehide while an edit save is in flight', () => {
+    const edit = makeEdit('sess-saving-unload', 'q-saving', ['orig']);
+    const release = vi.fn();
+    const added = makeFile({ id: 'added-saving' });
+    saveDraft(edit.draftKey, {
+      text: plainTextToTiptapDoc('saving edit'),
+      attachments: [makeFile({ id: 'orig' }), added],
+    });
+    beginQueueComposerEditSession(edit, vi.fn(), release);
+    expect(setQueueComposerEditSaving(edit, true)).toBe(true);
+
+    window.dispatchEvent(new Event('pagehide'));
+
+    expect(getQueueComposerEdit('sess-saving-unload')).toBeNull();
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(getDraft(edit.draftKey)).toBeUndefined();
+    expect(cleanupCachedImages).not.toHaveBeenCalled();
+    expect(cleanupStagedChatAttachments).not.toHaveBeenCalled();
+  });
 });
