@@ -1064,6 +1064,27 @@ describe('maker:session:handoff sessionControlVersion: 1 (receiving computer)', 
     });
   });
 
+  it('does not report a busy boundary when a handoff expires during steering', async () => {
+    const live = {
+      isTurnRunning: () => true, getTurnGeneration: () => 1,
+      capabilities: { sameTurnSteer: { supported: true } },
+    };
+    const now = vi.spyOn(Date, 'now').mockReturnValue(999);
+    try {
+      expect(await attemptHandoffSteer({
+        delivery: 'steer',
+        getLiveSession: () => live,
+        buildItem: async () => ({ clientId: 'handoff', expiresAtMs: 1000 } as AgentInputQueuedMessage),
+        steerControlInput: async () => {
+          now.mockReturnValue(1000);
+          return 'not-attempted';
+        },
+      })).toEqual({ kind: 'fallback' });
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('handles all attemptHandoffSteer outcomes and fallback reasons cleanly', async () => {
     const fakeItem = { clientId: 'item-1' } as never;
     const makeLive = (overrides?: Partial<{
