@@ -21786,6 +21786,10 @@
           "freeSpace": "Espace libre"
         },
         "estimate": {
+          "acpNote": "Estimation du texte fourni par Cindy et visible. Elle exclut les instructions et outils du moteur, son historique interne compressé et la tokenisation réelle. Elle apparaît séparément de la saisie et du contexte rapportés.",
+          "engineUsageUnavailable": "Utilisation du contexte du moteur indisponible",
+          "mcpTrimmed": "≈ {{tokens}} jetons (limite de 12 Ko appliquée)",
+          "mcpUntrimmed": "≈ {{tokens}} jetons (déclarations complètes)",
           "title": "Estimations du texte",
           "delivery": "Présentation des réponses",
           "host": "Instructions Cindy",
@@ -24360,6 +24364,11 @@
     "persistent": "Persistant"
   },
   "scheduler": {
+    "piModelSelection": {
+      "smallerContextWindow": "La sélection du modèle Pi nécessite une confirmation en raison de sa fenêtre de contexte plus petite",
+      "highContextUsage": "La sélection du modèle Pi a été bloquée car cette tâche utilise déjà l’essentiel de sa fenêtre de contexte. Compactez le contexte, puis réessayez.",
+      "windowUnconfirmed": "La sélection du modèle Pi nécessite une confirmation car la fenêtre de contexte n’a pas pu être vérifiée. Confirmez le changement dans la tâche, puis réessayez."
+    },
     "feishuConfirm": "Confirmer l’envoi des prochains résultats à {{name}}",
     "feishuUnavailable": "Les résultats restent sur cet ordinateur. Vérifiez la connexion Feishu et la conversation associée.",
     "feishuConfirmChanged": "Le plan ou son association a changé. Rouvrez les détails.",
@@ -26877,7 +26886,7 @@
       "ccBinaryMissingTitle": "Composant Claude Code non prêt",
       "ccBinaryMissingDescription": "Le composant Claude Code n'est pas encore installé, cette fonctionnalité est donc indisponible. Connectez-vous au réseau, puis ouvrez Paramètres → À propos pour l'installer.",
       "codexBinaryMissingTitle": "Composant Codex non prêt",
-      "codexBinaryMissingDescription": "Le composant Codex n'est pas encore prêt, cette fonctionnalité est donc indisponible. Réessayez plus tard ou vérifiez la connexion Codex dans Paramètres → Fournisseurs.",
+      "codexBinaryMissingDescription": "Le composant Codex n'est pas encore installé, cette fonctionnalité est donc indisponible. Connectez-vous au réseau, puis ouvrez Paramètres → À propos pour l'installer.",
       "piBinaryMissingTitle": "Composant Pi non prêt",
       "piBinaryMissingDescription": "Le composant Pi n'est pas encore prêt, cette fonctionnalité est donc indisponible. Réessayez plus tard ou ouvrez Paramètres → À propos pour gérer ou restaurer Pi.",
       "goToSettings": "Ouvrir les paramètres",

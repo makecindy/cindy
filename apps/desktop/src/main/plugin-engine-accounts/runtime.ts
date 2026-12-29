@@ -124,6 +124,7 @@ const log = desktopMakerLogger.child('plugin-engine-accounts');
 export const PLUGIN_ENGINE_ACCOUNTS_FULL_ERROR =
   '[SUBSCRIPTION_ACCOUNTS_FULL] every available subscription account has reached its concurrency limit';
 const STATUS_FRESH_MS = 60_000;
+const PASSIVE_STATUS_FRESH_MS = 10 * 60_000;
 const STATUS_FAILURE_FRESH_MS = 5_000;
 const USAGE_FRESH_MS = 60_000;
 const SELECTION_READ_BUDGET_MS = 2_000;
@@ -856,10 +857,23 @@ function isStatusFresh(snapshot: StatusSnapshot | undefined, now: number): boole
   return !!snapshot && now - snapshot.at < (snapshot.failed ? STATUS_FAILURE_FRESH_MS : STATUS_FRESH_MS);
 }
 
+function canReusePassiveStatus(
+  snapshot: StatusSnapshot | undefined,
+  account: PluginEngineAccountConfig,
+  engineKey: string,
+  now: number,
+): boolean {
+  return !!snapshot && !snapshot.failed
+    && signedInFor(snapshot, account, engineKey)
+    && !needsVerification(snapshot)
+    && !hasConfirmedIdentityConflict(snapshot, account, engineKey)
+    && now - snapshot.at < PASSIVE_STATUS_FRESH_MS;
+}
+
 export function readPluginEnginePoolModels(
   providerId: string,
   pending?: Promise<unknown>[],
-  options?: { allowStale?: boolean },
+  options?: { allowStale?: boolean; passive?: boolean },
 ): CachedPluginEngineModel[] {
   const ref = resolvePluginEngineProvider(providerId);
   if (!ref || ref.hostProviderId || isAppSessionBoundaryPending()) return [];
@@ -874,7 +888,9 @@ export function readPluginEnginePoolModels(
     const key = accountKey(ref.engineKey, account.id);
     const snapshot = state.status.get(key);
     const catalog = state.modelCatalogs.get(key);
-    if (!snapshot || !isStatusFresh(snapshot, now)) {
+    const reuseStatus = options?.passive && !state.statusFlights.has(key)
+      && canReusePassiveStatus(snapshot, account, ref.engineKey, now);
+    if (!snapshot || (!reuseStatus && !isStatusFresh(snapshot, now))) {
       if ((legacy.length || catalog?.pending || hasCachedPluginAccountModels(key)) && liveEngine(ref.engineKey)?.availability.state === 'available') {
         const refresh = state.statusFlights.get(key) ?? readStatus(state, ref, account.id);
         if (pending) pending.push(refresh);
@@ -3388,7 +3404,7 @@ function displayedPluginEngineAccounts(
 export async function readPluginEnginePoolView(
   providerId: string,
   taskId?: string,
-  refresh: boolean | { retryStatus?: true | string; refreshUsageAccountId?: string; forceRefresh?: boolean; staleWhileRevalidate?: boolean } = false,
+  refresh: boolean | 'background' | { retryStatus?: true | string; refreshUsageAccountId?: string; forceRefresh?: boolean; staleWhileRevalidate?: boolean } = false,
   canWrite: () => boolean = ALWAYS_WRITABLE,
 ): Promise<SubscriptionPoolView> {
   const ref = resolvePluginEngineProvider(providerId);
@@ -3427,32 +3443,41 @@ export async function readPluginEnginePoolView(
     const now = Date.now();
     await Promise.all(accounts.map(account => {
       const retry = typeof refresh === 'object' && (refresh.retryStatus === true || refresh.retryStatus === account.id);
+      const key = accountKey(ref.engineKey, account.id);
+      const cachedStatus = state.status.get(key);
+      const cachedUsage = state.usage.get(key);
+      const reuseStatus = (refresh === 'background' || (staleWhileRevalidate && !taskId))
+        && !hasActiveLogin(state, ref.engineKey, account.id)
+        && canReusePassiveStatus(cachedStatus, account, ref.engineKey, now);
       if (staleWhileRevalidate) {
-        const key = accountKey(ref.engineKey, account.id);
-        const cachedStatus = state.status.get(key);
-        const cachedUsage = state.usage.get(key);
         const statusValid = Boolean(cachedStatus && !cachedStatus.failed);
         const statusReadyForUsage = Boolean(
           statusValid && !blocksUsage(cachedStatus) && isStatusAdmissibleForUsage(ref.engineKey, account.id, cachedStatus),
         );
+        const statusFreshOrReused = reuseStatus || isStatusFresh(cachedStatus, now);
         if (statusValid && cachedUsage && !cachedUsage.timedOut) {
-          if (!isStatusFresh(cachedStatus, now) || (statusReadyForUsage && !isUsageFresh(cachedUsage, now))) {
+          if (!statusFreshOrReused) {
             void readStatusThenUsage(state, ref, account.id, false, false, displayRead, true, canWrite).catch(() => undefined);
+          } else if (statusReadyForUsage && !isUsageFresh(cachedUsage, now)) {
+            void readUsage(state, ref, account.id, false, displayRead, canWrite).catch(() => undefined);
           }
           return Promise.resolve();
         }
         if (statusValid && !statusReadyForUsage) {
-          if (!isStatusFresh(cachedStatus, now)) {
+          if (!statusFreshOrReused) {
             void readStatusThenUsage(state, ref, account.id, false, false, displayRead, true, canWrite).catch(() => undefined);
           }
           return Promise.resolve();
         }
         if (statusValid) {
-          if (!isStatusFresh(cachedStatus, now)) {
+          if (!statusFreshOrReused) {
             void readStatus(state, ref, account.id, false, canWrite).catch(() => undefined);
           }
           return readUsage(state, ref, account.id, false, displayRead, canWrite).catch(() => {});
         }
+      }
+      if (reuseStatus) {
+        return readUsage(state, ref, account.id, forceAll, displayRead, canWrite).catch(() => {});
       }
       return readStatusThenUsage(
         state, ref, account.id, retry ? 'retry' : forceAll, forceAll, displayRead, true, canWrite,

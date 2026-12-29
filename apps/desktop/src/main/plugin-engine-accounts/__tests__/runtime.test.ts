@@ -214,6 +214,129 @@ beforeEach(async () => {
 });
 
 describe('plugin engine account pool', () => {
+  it.each([
+    { device: 'mobile', args: [] },
+    { device: 'computer group', args: [{ includeIcons: false }] },
+    { device: 'desktop', args: [{ includeIcons: false, staleWhileRevalidate: true }] },
+  ])('keeps Antigravity models available without starting an account check on every list read from $device', async ({ args }) => {
+    const { registerPluginEnginesIpc } = await import('../../maker-ipc/pluginEnginesIpc.js');
+    const { PLUGIN_ENGINES_INVOKE } = await import('../../../shared/pluginEngines.js');
+    const engine = 'antigravity:agy';
+    const providerId = `acp-plugin:${engine}`;
+    h.harnesses = [{ key: engine, ghostId: 'antigravity', harnessId: 'agy', name: 'Antigravity', protocol: 'acp',
+      availability: { state: 'available' }, accounts: { methods: [{ id: 'browser', label: 'Browser', kind: 'browser' }] } }];
+    h.status.set('default', { state: 'signed-in', identity: { email: 'agy@example.test' }, models: ['gemini-test'] });
+    const lease = await acquirePluginEngineAccount(providerId, undefined, []);
+    expect(lease).not.toBeNull();
+    lease!.observeModels([{ id: 'gemini-test', displayName: 'Gemini Test' }]);
+    lease!.release();
+
+    let list!: (...args: unknown[]) => unknown;
+    const dispose = registerPluginEnginesIpc({
+      handle: (channel, listener) => {
+        if (channel === PLUGIN_ENGINES_INVOKE.LIST) list = (...args) => listener({} as never, ...args);
+      },
+      isDeviceLinkInvoke: () => true,
+      assertTrusted: () => {},
+      broadcast: () => {},
+      remoteUse: {
+        read: () => ({ supported: true, enabled: true }),
+        set: async () => ({ supported: true, enabled: true }),
+        onChange: () => () => {},
+      },
+      accountProviders: {
+        list: listPluginEngineSeparateProviders, models: readPluginEnginePoolModels, onChange: () => () => {},
+      },
+    });
+    vi.useFakeTimers();
+    try {
+      const offered = expect.objectContaining({ providerId, models: expect.arrayContaining([expect.objectContaining({ id: 'gemini-test' })]) });
+      await expect(Promise.resolve(list(...args))).resolves.toContainEqual(offered);
+      const status = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus);
+      const checksBefore = status.mock.calls.length;
+      const reads = 9;
+      const replies = [];
+      for (let read = 0; read < reads; read++) {
+        await vi.advanceTimersByTimeAsync(61_000);
+        replies.push(await list(...args));
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      await vi.advanceTimersByTimeAsync(10 * 60_000 - reads * 61_000);
+      expect(status.mock.calls.length - checksBefore).toBeLessThan(reads);
+      for (const reply of replies) expect(reply).toContainEqual(offered);
+      const checksAfter = status.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(status.mock.calls.length).toBe(checksAfter);
+    } finally {
+      vi.useRealTimers();
+      dispose();
+    }
+  });
+
+  it('does not recheck unrelated signed-in accounts for each mobile BYOK projection', async () => {
+    const { projectMobileBoundByokCatalog } = await import('../../maker-ipc/mobileBoundByok.js');
+    const { registerPluginEnginesIpc } = await import('../../maker-ipc/pluginEnginesIpc.js');
+    const lease = await acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: A });
+    lease!.observeModels([{ id: 'extra' }]);
+    lease!.release();
+    const dispose = registerPluginEnginesIpc({
+      handle: () => {}, assertTrusted: () => {}, broadcast: () => {},
+      accountProviders: {
+        list: listPluginEngineSeparateProviders, models: readPluginEnginePoolModels, onChange: () => () => {},
+      },
+    });
+    const status = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus);
+    const before = status.mock.calls.length;
+    vi.useFakeTimers();
+    try {
+      for (let i = 0; i < 5; i++) {
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        expect(projectMobileBoundByokCatalog(new Set(['openai'])).routes).toEqual([]);
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(status.mock.calls.length - before).toBeLessThan(5);
+    } finally {
+      dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('reuses remote pool status and returns immediately while rechecking an expired login', async () => {
+    const engine = 'antigravity:agy';
+    const providerId = `acp-plugin:${engine}`;
+    h.harnesses = [{ key: engine, ghostId: 'antigravity', harnessId: 'agy', name: 'Antigravity', protocol: 'acp',
+      availability: { state: 'available' }, accounts: { methods: [{ id: 'browser', label: 'Browser', kind: 'browser' }] } }];
+    h.status.set('default', { state: 'signed-in', identity: { email: 'agy@example.test' } });
+    const read = (forceRefresh = false) => runPluginEngineAccountCommand(
+      { action: 'read', providerId, forceRefresh }, { staleWhileRevalidate: true },
+    );
+    const status = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus);
+    vi.useFakeTimers();
+    const pending = Promise.withResolvers<{ state: 'signed-out' }>();
+    try {
+      expect((await read()).accounts[0]?.status).toBe('ready');
+      const before = status.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect((await read()).accounts[0]?.status).toBe('ready');
+      expect(status.mock.calls.length).toBe(before);
+      await vi.advanceTimersByTimeAsync(301_000);
+      status.mockImplementationOnce(() => pending.promise);
+      const displayed = vi.fn();
+      const reply = read().then(view => displayed(view.accounts[0]?.status));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(displayed).toHaveBeenCalledWith('ready');
+      expect(status.mock.calls.length).toBe(before + 1);
+      pending.resolve({ state: 'signed-out' });
+      await reply;
+      await vi.advanceTimersByTimeAsync(0);
+      expect((await read()).accounts[0]?.status).not.toBe('ready');
+      expect((await read(true)).accounts[0]?.status).toBe('ready');
+    } finally {
+      pending.resolve({ state: 'signed-out' });
+      vi.useRealTimers();
+    }
+  });
+
   it('waits for expired remote account models before admission and rejects a model disabled during refresh', async () => {
     const { registerPluginEnginesIpc } = await import('../../maker-ipc/pluginEnginesIpc.js');
     const { admitPluginEngineSwitchTarget } = await import('../../maker-ipc/pluginEngineSessionAdmission.js');
