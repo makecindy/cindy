@@ -749,7 +749,7 @@ describe('mobile queued message edit preservation across navigation', () => {
     expect(rawPage.slice(effectStart, effectEnd + '}, [sessionId]);'.length)).toMatch(/\}, \[sessionId\]\);$/);
 
     const resolveSpy = vi.spyOn(remoteSessionStore, 'resolveCanonicalDeviceId').mockImplementation((id) => (
-      id === 'alias-dev' || id === 'canon-dev' ? 'canon-dev' : id
+      id === 'alias-dev' || id === 'canon-dev' ? 'canon-dev' : (id ?? null)
     ));
     try {
       mockPlatform.OS = 'ios';
@@ -834,7 +834,7 @@ describe('mobile queued message edit preservation across navigation', () => {
     const snapshot: ComposerAnnotationAttachmentSnapshot = {
       meta: {
         'annot-1': {
-          strokes: [{ kind: 'freehand', color: '#ef4444', width: 0.01, points: [{ x: 0.1, y: 0.1 }] }],
+          strokes: [{ points: [{ x: 0.1, y: 0.1 }] }],
           sourceUri: 'file:///cache/annotation-src/src-1.jpg',
           sourceMimeType: 'image/jpeg',
         },

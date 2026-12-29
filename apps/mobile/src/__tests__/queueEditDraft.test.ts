@@ -276,7 +276,7 @@ describe('queue edit drafts across task screens', () => {
 
   it('matches suspended edits across alias and canonical device IDs', async () => {
     const resolveSpy = vi.spyOn(remoteSessionStore, 'resolveCanonicalDeviceId').mockImplementation((id) => (
-      id === 'alias-dev' || id === 'canon-dev' ? 'canon-dev' : id
+      id === 'alias-dev' || id === 'canon-dev' ? 'canon-dev' : (id ?? null)
     ));
     try {
       const owner = { accountKey: 'account', accountId: 'user', generation: 1 };
