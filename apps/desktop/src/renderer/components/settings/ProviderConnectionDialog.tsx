@@ -3474,12 +3474,12 @@ export function ProviderConnectionDialog({
                               patch('codex', (runtime) => ({ ...runtime, supportsWebSockets }));
                             }}
                           />
-                          <span className="text-12 font-medium leading-5 text-[var(--settings-section-sublabel)]">
+                          <span className="text-12 font-medium leading-[1.667] text-[var(--settings-section-sublabel)]">
                             {t('settings.providers.custom.fields.runtimeSupportsWebSockets')}
                           </span>
                         </label>
                       </div>
-                      <p className="text-12 leading-5 text-[var(--settings-section-desc)]">
+                      <p className="text-12 leading-[1.667] text-[var(--settings-section-desc)]">
                         {t('settings.providers.custom.fields.runtimeSupportsWebSocketsHint')}
                       </p>
                     </>)}

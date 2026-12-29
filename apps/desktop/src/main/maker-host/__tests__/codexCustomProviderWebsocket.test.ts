@@ -45,7 +45,7 @@ import type { RoutingDecision } from '@cindy/anthropic-compat-proxy';
 import { createCodexProxyHost, type CodexProxyHostPorts } from '../codex-proxy-host';
 import { setActiveCatalog, setCustomProviders } from '../active-catalog';
 import { setCustomProviderHeaderReader, setCustomProviderKeyReader } from '../provider-route';
-import { clearAllSessionProviders } from '../session-provider-store';
+import { clearAllSessionProviders, setSessionProvider } from '../session-provider-store';
 import {
   deriveCodexCustomProviderRoutes,
   findCodexAppliedCustomProviderRoute,
@@ -244,6 +244,7 @@ describe('custom Provider Codex WebSocket transport', () => {
       {
         authorization: 'Bearer codex-placeholder',
         'chatgpt-account-id': 'account-secret',
+        'openai-beta': 'responses-websocket-v1',
         'x-openai-actor-authorization': 'local-image-extension',
         'thread-id': 'custom-ws-thread',
       },
@@ -252,6 +253,7 @@ describe('custom Provider Codex WebSocket transport', () => {
     expect(upstream.upgradeRequests[0]!.url).toBe('/v1/responses?x=1');
     expect(upstream.upgradeRequests[0]!.headers.authorization).toBe('Bearer fixture-provider-key');
     expect(upstream.upgradeRequests[0]!.headers['x-vendor-token']).toBe('fixture-header');
+    expect(upstream.upgradeRequests[0]!.headers['openai-beta']).toBe('responses-websocket-v1');
     expect(upstream.upgradeRequests[0]!.headers['chatgpt-account-id']).toBeUndefined();
     expect(upstream.upgradeRequests[0]!.headers['x-openai-actor-authorization']).toBeUndefined();
     expect(upstream.upgradeRequests[0]!.headers['x-api-key']).toBeUndefined();
@@ -265,6 +267,41 @@ describe('custom Provider Codex WebSocket transport', () => {
     expect(upstream.messages).toHaveLength(2);
     expect(upstream.messages.map((message) => message.input)).toEqual(['one', 'two']);
     expect(upstream.messages[0]).not.toHaveProperty('reasoning');
+  });
+
+  it('applies configured subagent routing before validating custom provider frames', async () => {
+    const upstream = await startWsUpstream();
+    configureProvider(upstream.url, { supportsWebSockets: true });
+    const routes = deriveCodexCustomProviderRoutes(
+      { ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, buildUserProvider({
+        id: 'ws-provider', name: 'WebSocket Provider', runtimes: { codex: {
+          baseUrl: `${upstream.url}/v1`, wireProtocol: 'openai-responses', supportsWebSockets: true,
+          models: [{ id: 'chat-text', name: 'Chat Text' }],
+        } },
+      })] },
+    );
+    setCodexAppliedCustomProviderRoutes(routes);
+    const host = createHost();
+    await host.ensureCodexProxyReady();
+    setSessionProvider('session-subagent', 'ws-provider');
+    host.registerComposed('session-subagent', 'subagent-parent', '', {
+      subagentRoute: { providerId: 'ws-provider', catalogModel: 'chat-text' },
+    });
+    const client = await openClient(
+      `${host.getCodexProxyEndpoint().replace(/^http/, 'ws')}/_cindy/custom-provider/${routes[0]!.routeId}/responses`,
+      {
+        authorization: 'Bearer codex-placeholder',
+        'thread-id': 'subagent-child',
+        'x-codex-parent-thread-id': 'subagent-parent',
+        'x-openai-subagent': 'collab_spawn',
+      },
+    );
+    const completed = await sendAndReceive(client, {
+      type: 'response.create', model: 'unrouted-placeholder', input: 'subagent',
+    });
+    expect(completed).toMatchObject({ type: 'response.completed' });
+    expect(upstream.messages).toHaveLength(1);
+    expect(upstream.messages[0]!.model).toBe('chat-text');
   });
 
   it('declines upgrades for Routes that are not WebSocket-enabled or have per-model endpoint ambiguity', async () => {

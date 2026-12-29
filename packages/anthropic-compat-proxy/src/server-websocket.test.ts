@@ -291,6 +291,28 @@ describe('anthropic-compat-proxy websocket upgrades', () => {
     expect(upstream.requests[0].headers.authorization).toBe('Bearer provider-key');
   });
 
+  it('uses a prepared upstream URL for the upgrade target', async () => {
+    const gateway = await startUpgradeUpstream();
+    const account = await startUpgradeUpstream();
+    proxy = await createAnthropicCompatProxy({
+      upstream: 'http://unused.invalid', transformRequest: [],
+      resolveWebSocketUpstream: () => `${gateway.url}/gateway`,
+      prepareWebSocketRequest: async ({ headers }) => ({
+        headers: { ...headers, authorization: 'Bearer account-token' },
+        upstreamUrl: account.url,
+        upstreamPath: '/v1/responses?feature=websocket',
+        signal: new AbortController().signal,
+      }),
+    });
+    const client = await openUpgrade(proxy.url, '/_cindy/custom-provider/abc/responses', Buffer.alloc(0), [
+      'Authorization: Bearer placeholder',
+    ]);
+    expect(client.head).toContain('101 Switching Protocols');
+    expect(gateway.requests).toHaveLength(0);
+    expect(account.requests[0].url).toBe('/v1/responses?feature=websocket');
+    expect(account.requests[0].headers.authorization).toBe('Bearer account-token');
+  });
+
   it('rejects an unsafe prepared upstream path', async () => {
     const upstream = await startUpgradeUpstream();
     proxy = await createAnthropicCompatProxy({

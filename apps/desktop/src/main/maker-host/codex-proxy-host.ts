@@ -3775,16 +3775,30 @@ function applyCustomProviderWebSocketHeaders(
   inbound: Readonly<Record<string, string>>,
   decision: RoutingDecision,
 ): Record<string, string> {
-  const override = { ...(decision.headerOverride ?? {}) };
   const actorHeaderName = CODEX_IMAGE_GENERATION_ACTOR_HEADER.toLowerCase();
-  const actorEntry = Object.entries(override).find(([name]) => name.toLowerCase() === actorHeaderName);
-  for (const name of Object.keys(override)) {
-    if (name.toLowerCase() === actorHeaderName) delete override[name];
+  const override: Record<string, string> = {};
+  let actorValue: string | undefined;
+  let betaOverridden = false;
+  for (const [name, value] of Object.entries(decision.headerOverride ?? {})) {
+    const lower = name.toLowerCase();
+    if (lower === actorHeaderName) actorValue = value;
+    else {
+      override[name] = value;
+      if (lower === 'openai-beta') betaOverridden = true;
+    }
   }
+  const preservedBeta = betaOverridden
+    ? undefined
+    : Object.entries(inbound).find(([name]) => name.toLowerCase() === 'openai-beta')?.[1];
+  if (preservedBeta !== undefined) override['openai-beta'] = preservedBeta;
   const headerDelete = new Set(
-    (decision.headerDelete ?? []).filter((name) => name.toLowerCase() !== actorHeaderName),
+    (decision.headerDelete ?? []).filter((name) => {
+      const lower = name.toLowerCase();
+      return lower !== actorHeaderName
+        && !(lower === 'openai-beta' && (betaOverridden || preservedBeta !== undefined));
+    }),
   );
-  if (actorEntry) override[CODEX_IMAGE_GENERATION_ACTOR_HEADER] = actorEntry[1];
+  if (actorValue !== undefined) override[CODEX_IMAGE_GENERATION_ACTOR_HEADER] = actorValue;
   else headerDelete.add(CODEX_IMAGE_GENERATION_ACTOR_HEADER);
   const merged = overrideHeadersCaseInsensitive(inbound, override);
   for (const name of headerDelete) {
@@ -4832,18 +4846,28 @@ async function createCodexProxyHandle(
           revalidateAfterFit = () => bound.current(model);
         } else if (bound?.kind === 'custom-provider') {
           fallbackSessionId = sessionIdFromHeaders(ctx.headers) ?? null;
-          if (!isPlainObject(body) || !bound.isCurrent()) {
+          const requestedModel = isPlainObject(body) && typeof body.model === 'string' ? body.model.trim() : '';
+          const subagentRoute = isPlainObject(body) && !isWebSocketCancelFrame(body)
+            ? subagentRouteFromHeaders(ctx.headers)
+              ?? smartSubagentRouteFromHeaders(ctx.headers, requestedModel)
+            : undefined;
+          const effectiveModel = subagentRoute?.catalogModel ?? requestedModel;
+          if (
+            !isPlainObject(body)
+            || !bound.isCurrent()
+            || (subagentRoute && subagentRoute.providerId !== bound.route.providerId)
+          ) {
             markWebSocketAccessFallback(ctx.headers, false, fallbackSessionId ?? undefined);
             throw new Error('CODEX_WEBSOCKET_CUSTOM_PROVIDER_ACCESS_DENIED');
           }
           if (!isWebSocketCancelFrame(body)) {
-            const model = typeof body.model === 'string' ? body.model.trim() : '';
-            if (!model || !bound.route.responseModels.includes(model)) {
+            if (!effectiveModel || !bound.route.responseModels.includes(effectiveModel)) {
               markWebSocketAccessFallback(ctx.headers, false, fallbackSessionId ?? undefined);
               throw new Error('CODEX_WEBSOCKET_CUSTOM_PROVIDER_MODEL_DENIED');
             }
           }
-          revalidateAfterFit = bound.isCurrent;
+          revalidateAfterFit = () => bound.isCurrent()
+            && subagentRouteFromHeaders(ctx.headers) === subagentRoute;
         } else if (guestProviderId) {
           const activeGuest = bound?.kind === 'guest'
             ? bound.binding
@@ -4962,7 +4986,8 @@ async function createCodexProxyHandle(
         if (bound?.kind === 'custom-provider' && isPlainObject(next)) {
           const routeCtx = { reqId: 0, method: 'POST', url: ctx.url, headers: ctx.headers,
             upstreamBase: bound.routing.upstream } as RequestTransformCtx;
-          const reconciled = createCustomProviderReasoningTransform([bound.route])(next, routeCtx) ?? next;
+          const subagentNext = createForcedSubagentRequestTransform()(next, routeCtx) ?? next;
+          const reconciled = createCustomProviderReasoningTransform([bound.route])(subagentNext, routeCtx) ?? subagentNext;
           const searchNormalized = isPlainObject(reconciled)
             ? normalizeAgnesResponsesSearch(reconciled, bound.routing.upstream)
             : reconciled;
@@ -5188,6 +5213,7 @@ async function createCodexProxyHandle(
         };
         return {
           headers,
+          upstreamUrl: decision.upstreamOverride ?? customTarget.routing.upstream,
           upstreamPath: customTarget.upstreamPath,
           signal,
           authorize: isCurrent,

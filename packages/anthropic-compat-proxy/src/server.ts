@@ -3906,8 +3906,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       upstreamAttempt += 1;
       const attempt = attemptFields();
       void (async () => {
-        const outbound = await resolveOutboundForTarget(target, reqId, attempt);
-        if (settled || clientSocket.destroyed) return;
+        let attemptTarget = target;
         let outboundHeaders = headers;
         let preparedUpstreamPath: string | undefined;
         if (opts.prepareWebSocketRequest) {
@@ -3924,6 +3923,14 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           prepared.signal.addEventListener('abort', revoke, { once: true });
           removeAuthorizationListener = () => prepared.signal.removeEventListener('abort', revoke);
           outboundHeaders = prepared.headers;
+          if (prepared.upstreamUrl !== undefined) {
+            try {
+              attemptTarget = parseUpstream(prepared.upstreamUrl);
+            } catch {
+              settle('invalid-prepared-upstream', 'failed', 500);
+              return;
+            }
+          }
           if (prepared.upstreamPath !== undefined) {
             if (!isSafePathOverride(prepared.upstreamPath)) {
               throw new Error('prepareWebSocketRequest returned an unsafe upstreamPath');
@@ -3935,25 +3942,27 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           if (prepared.transforms && !opts.webSocketTransforms) throw new Error('WEBSOCKET_TRANSFORMS_REQUIRE_UNCOMPRESSED_NEGOTIATION');
           preparedTransforms = prepared.transforms;
         }
+        const outbound = await resolveOutboundForTarget(attemptTarget, reqId, attempt);
+        if (settled || clientSocket.destroyed) return;
         let attemptSettled = false;
 
       const inboundPath = url.replace(/^\/v1(?=\/|$)/, '') || '/';
       const upstreamPath = preparedUpstreamPath
-        ?? `${target.basePath}${inboundPath.startsWith('/') ? inboundPath : `/${inboundPath}`}`;
-      const reqFn = target.protocol === 'https:' ? httpsRequest : httpRequest;
+        ?? `${attemptTarget.basePath}${inboundPath.startsWith('/') ? inboundPath : `/${inboundPath}`}`;
+      const reqFn = attemptTarget.protocol === 'https:' ? httpsRequest : httpRequest;
 
       logger.info?.('▶ upgrade to upstream', {
         ...attempt, viaProxy: Boolean(outbound),
       });
 
       const upstreamReq = reqFn({
-        hostname: target.hostname,
-        port: target.port,
+        hostname: attemptTarget.hostname,
+        port: attemptTarget.port,
         method: req.method ?? 'GET',
         path: upstreamPath,
         headers: {
           ...outboundHeaders,
-          host: formatHostHeader(target.hostname, target.port, target.protocol),
+          host: formatHostHeader(attemptTarget.hostname, attemptTarget.port, attemptTarget.protocol),
           connection: 'Upgrade',
           upgrade: 'websocket',
         },
