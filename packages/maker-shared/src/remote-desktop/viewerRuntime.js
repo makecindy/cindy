@@ -2576,7 +2576,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     }
     const out = [];
     for (const section of sections) {
-      if (!section[0] || !section[0].startsWith("m=audio ") || section[0].startsWith("m=audio 0 ")) {
+      if (
+        !section[0] || !section[0].startsWith("m=audio ") ||
+        (section[0].startsWith("m=audio 0 ") && !section.includes("a=bundle-only"))
+      ) {
         for (const line of section) out.push(line);
         continue;
       }

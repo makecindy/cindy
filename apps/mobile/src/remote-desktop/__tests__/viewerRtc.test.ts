@@ -263,6 +263,8 @@ const opusOffer = [
   "",
 ].join("\r\n");
 const opusFmtp = "a=fmtp:111 minptime=10;useinbandfec=1";
+const bundledOpusOffer = opusOffer.replace("m=audio 9", "m=audio 0")
+  .replace("a=recvonly", "a=bundle-only\r\na=recvonly");
 async function offered(sdp: string, trickle = true) {
   const h = viewer(trickle, true, true, net, false, undefined, undefined, sdp);
   void h.api.start();
@@ -272,6 +274,7 @@ async function offered(sdp: string, trickle = true) {
 
 it.each([
   ["CRLF", opusOffer, opusOffer.replace(opusFmtp, opusFmtp + ";stereo=1")],
+  ["bundle-only audio", bundledOpusOffer, bundledOpusOffer.replace(opusFmtp, opusFmtp + ";stereo=1")],
   ["LF", opusOffer.replaceAll("\r\n", "\n"),
     opusOffer.replace(opusFmtp, opusFmtp + ";stereo=1").replaceAll("\r\n", "\n")],
   ["missing parameters", opusOffer.replace(opusFmtp + "\r\n", ""),
