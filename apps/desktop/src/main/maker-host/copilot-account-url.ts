@@ -21,21 +21,37 @@ export function withCopilotInferenceHeaders(upstream: string, headers: Record<st
   };
 }
 
+function withCopilotHeaderDefaults(
+  decision: RoutingDecision | null,
+  eligible: boolean,
+  headers: Readonly<Record<string, string>>,
+): RoutingDecision | null {
+  if (!eligible || !decision?.upstreamOverride || decision.localHandler) return decision;
+  if (!copilotModelsUrl(decision.upstreamOverride)) return decision;
+  const copilotInferenceHeaders = getCopilotInferenceHeaders();
+  if (!copilotInferenceHeaders) return decision;
+  const existing = new Set([
+    ...Object.keys(headers), ...Object.keys(decision.headerOverride ?? {}), ...(decision.headerDelete ?? []),
+  ].map(name => name.toLowerCase()));
+  const defaults = Object.entries(copilotInferenceHeaders).filter(([name]) => !existing.has(name.toLowerCase()));
+  if (defaults.length === 0) return decision;
+  return { ...decision, headerOverride: { ...decision.headerOverride, ...Object.fromEntries(defaults) } };
+}
+
+function copilotInferencePathEligible(
+  routing: RoutingDescriptor | null | undefined,
+  path: string,
+): boolean {
+  return /^\/(?:v1\/)?responses\/?$/.test(path) ||
+    (routing?.catalogPresetId === 'github-copilot' && /^\/(?:v1\/messages|(?:v1\/)?chat\/completions)\/?$/.test(path));
+}
+
 export function withCopilotForwardHeaders(
   decision: RoutingDecision | null,
   eligible: boolean,
   ctx: RequestTransformCtx,
 ): RoutingDecision | null {
-  if (!eligible || ctx.method !== 'POST' || !decision?.upstreamOverride || decision.localHandler) return decision;
-  if (!copilotModelsUrl(decision.upstreamOverride)) return decision;
-  const copilotInferenceHeaders = getCopilotInferenceHeaders();
-  if (!copilotInferenceHeaders) return decision;
-  const existing = new Set([
-    ...Object.keys(ctx.headers), ...Object.keys(decision.headerOverride ?? {}), ...(decision.headerDelete ?? []),
-  ].map(name => name.toLowerCase()));
-  const defaults = Object.entries(copilotInferenceHeaders).filter(([name]) => !existing.has(name.toLowerCase()));
-  if (defaults.length === 0) return decision;
-  return { ...decision, headerOverride: { ...decision.headerOverride, ...Object.fromEntries(defaults) } };
+  return withCopilotHeaderDefaults(decision, eligible && ctx.method === 'POST', ctx.headers);
 }
 
 export function withCopilotModelForwardHeaders(
@@ -44,9 +60,18 @@ export function withCopilotModelForwardHeaders(
   ctx: RequestTransformCtx,
 ): RoutingDecision | null {
   const path = (decision?.pathOverride ?? ctx.url).split('?', 1)[0];
-  const inference = /^\/(?:v1\/)?responses\/?$/.test(path) ||
-    (routing?.catalogPresetId === 'github-copilot' && /^\/(?:v1\/messages|(?:v1\/)?chat\/completions)\/?$/.test(path));
+  const inference = copilotInferencePathEligible(routing, path);
   return withCopilotForwardHeaders(decision, routing?.authStrategy === 'oauth-token' && inference, ctx);
+}
+
+export function withCopilotWebSocketHeaders(
+  decision: RoutingDecision | null,
+  routing: RoutingDescriptor | null | undefined,
+  path: string,
+  headers: Readonly<Record<string, string>>,
+): RoutingDecision | null {
+  const inference = copilotInferencePathEligible(routing, path.split('?', 1)[0]);
+  return withCopilotHeaderDefaults(decision, routing?.authStrategy === 'oauth-token' && inference, headers);
 }
 
 export function copilotModelsRequest(value: string): { url: string; headers: Record<string, string> } | undefined {

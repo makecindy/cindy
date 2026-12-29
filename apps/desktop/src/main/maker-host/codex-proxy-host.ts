@@ -1,6 +1,6 @@
 import { createInlineImagePreprocessor } from './inlineImagePreprocessor.js';
 import { bindHttpModelRequest, captureModelResponse, takeHttpModelRequest, WebSocketModelUsage } from './model-request-usage.js';
-import { withCopilotForwardHeaders } from './copilot-account-url.js';
+import { withCopilotForwardHeaders, withCopilotModelForwardHeaders, withCopilotWebSocketHeaders } from './copilot-account-url.js';
 
 import {
   captureUsagePricing,
@@ -3923,7 +3923,7 @@ function resolveCodexCustomProviderRoutingDecision(
         pathOverride,
       );
 
-      return {
+      const decision: RoutingDecision = {
         ...resolved.decision,
         pathOverride,
         ...(Object.keys(headerOverride).length > 0 ? { headerOverride } : {}),
@@ -3946,6 +3946,7 @@ function resolveCodexCustomProviderRoutingDecision(
             }
           : {}),
       };
+      return withCopilotModelForwardHeaders(decision, resolved.routing, ctx);
     })
     .catch(() => codexCustomProviderRouteFailure(503, 'custom_provider_route_unavailable'));
 } function createModelRoutingTransform(
@@ -4847,10 +4848,10 @@ async function createCodexProxyHandle(
         } else if (bound?.kind === 'custom-provider') {
           fallbackSessionId = sessionIdFromHeaders(ctx.headers) ?? null;
           const requestedModel = isPlainObject(body) && typeof body.model === 'string' ? body.model.trim() : '';
-          const subagentRoute = isPlainObject(body) && !isWebSocketCancelFrame(body)
-            ? subagentRouteFromHeaders(ctx.headers)
-              ?? smartSubagentRouteFromHeaders(ctx.headers, requestedModel)
-            : undefined;
+          const subagentRoute = subagentRouteFromHeaders(ctx.headers)
+            ?? (isPlainObject(body) && !isWebSocketCancelFrame(body)
+              ? smartSubagentRouteFromHeaders(ctx.headers, requestedModel)
+              : undefined);
           const effectiveModel = subagentRoute?.catalogModel ?? requestedModel;
           if (
             !isPlainObject(body)
@@ -4986,7 +4987,9 @@ async function createCodexProxyHandle(
         if (bound?.kind === 'custom-provider' && isPlainObject(next)) {
           const routeCtx = { reqId: 0, method: 'POST', url: ctx.url, headers: ctx.headers,
             upstreamBase: bound.routing.upstream } as RequestTransformCtx;
-          const subagentNext = createForcedSubagentRequestTransform()(next, routeCtx) ?? next;
+          const subagentNext = isWebSocketCancelFrame(next)
+            ? next
+            : createForcedSubagentRequestTransform()(next, routeCtx) ?? next;
           const reconciled = createCustomProviderReasoningTransform([bound.route])(subagentNext, routeCtx) ?? subagentNext;
           const searchNormalized = isPlainObject(reconciled)
             ? normalizeAgnesResponsesSearch(reconciled, bound.routing.upstream)
@@ -5196,7 +5199,12 @@ async function createCodexProxyHandle(
         if (!alive || !resolved?.decision || resolved.routing.disabled || resolved.decision.localHandler) {
           return rejectPrepared();
         }
-        const decision = resolved.decision;
+        const decision = withCopilotWebSocketHeaders(
+          resolved.decision,
+          resolved.routing,
+          customTarget.upstreamPath,
+          baseHeaders,
+        ) ?? resolved.decision;
         const headers = applyCustomProviderWebSocketHeaders(baseHeaders, decision);
         const signals: AbortSignal[] = [proxyAliveAbort.signal];
         if (sessionId) signals.push(getSessionProviderSignal(sessionId));

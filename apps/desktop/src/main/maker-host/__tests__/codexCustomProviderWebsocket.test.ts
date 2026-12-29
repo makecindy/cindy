@@ -43,6 +43,7 @@ vi.mock('../logger-adapter', () => ({
 import { BUNDLED_CATALOG, buildUserProvider } from '@cindy/model-providers';
 import type { RoutingDecision } from '@cindy/anthropic-compat-proxy';
 import { createCodexProxyHost, type CodexProxyHostPorts } from '../codex-proxy-host';
+import { withCopilotWebSocketHeaders } from '../copilot-account-url';
 import { setActiveCatalog, setCustomProviders } from '../active-catalog';
 import { setCustomProviderHeaderReader, setCustomProviderKeyReader } from '../provider-route';
 import { clearAllSessionProviders, setSessionProvider } from '../session-provider-store';
@@ -302,6 +303,29 @@ describe('custom Provider Codex WebSocket transport', () => {
     expect(completed).toMatchObject({ type: 'response.completed' });
     expect(upstream.messages).toHaveLength(1);
     expect(upstream.messages[0]!.model).toBe('chat-text');
+    const cancelled = await sendAndReceive(client, { type: 'response.cancel', response_id: 'resp_response' });
+    expect(cancelled).toMatchObject({ type: 'response.completed' });
+    expect(upstream.messages).toHaveLength(2);
+    expect(upstream.messages[1]).toMatchObject({ type: 'response.cancel' });
+    expect(upstream.messages[1]).not.toHaveProperty('model');
+  });
+
+  it('adds Copilot SDK defaults to custom Provider WebSocket handshakes without overriding explicit headers', () => {
+    const decision: RoutingDecision = {
+      upstreamOverride: 'https://api.individual.githubcopilot.com',
+      headerOverride: { authorization: 'Bearer copilot-token' },
+    };
+    const routing = { upstream: 'https://api.individual.githubcopilot.com', authStrategy: 'oauth-token' as const };
+    const defaults = withCopilotWebSocketHeaders(decision, routing, '/responses', {
+      authorization: 'Bearer codex-placeholder',
+    });
+    expect(defaults?.headerOverride?.['Copilot-Integration-Id']).toBe('vscode-chat');
+    expect(defaults?.headerOverride?.['Editor-Version']).toEqual(expect.any(String));
+    const explicit = withCopilotWebSocketHeaders(decision, routing, '/responses', {
+      authorization: 'Bearer codex-placeholder',
+      'editor-version': 'custom-editor',
+    });
+    expect(explicit?.headerOverride).not.toHaveProperty('Editor-Version');
   });
 
   it('declines upgrades for Routes that are not WebSocket-enabled or have per-model endpoint ambiguity', async () => {
