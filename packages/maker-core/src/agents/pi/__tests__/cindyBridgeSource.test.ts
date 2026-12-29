@@ -15,7 +15,6 @@ import {
 } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -30,6 +29,7 @@ import {
   CINDY_PI_BASH_MAX_TIMEOUT_SECONDS,
   normalizePiBalanceRejection,
 } from '../cindy-bridge-source.js';
+import { loadRejectedRequestHooks } from './cindyBridgeHooks.fixture.js';
 import { CONTROL_MARKER_KEY_FILENAME } from '../control-request-marker.js';
 import { limitSkillPromptDescriptions } from '../skill-prompt-budget.js';
 import { formatPermissionDenial } from '../../shared/auto-review-decision.js';
@@ -700,68 +700,6 @@ function expectRejectedToolCallRecovery(value: unknown, toolName = 'codemode'): 
   expect(text).toContain('The previous ' + toolName + ' call was rejected');
   expect(text).toContain('Retry the call with arguments that satisfy the tool schema.');
   expect(text).not.toContain('Validation failed for tool "');
-}
-
-let compiledBridgeModuleCode: string | undefined;
-function compiledBridgeModule(): string {
-  compiledBridgeModuleCode ??= ts.transpileModule(CINDY_BRIDGE_EXTENSION_SOURCE, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
-  }).outputText;
-  return compiledBridgeModuleCode;
-}
-
-async function loadRejectedRequestHooks(env: Record<string, string> = {}): Promise<{
-  tools: Map<string, { description: string; parameters: unknown }>;
-  hooks: Map<string, Array<(event: any, ctx: any) => unknown>>;
-  fire: (name: string, event: any, ctx: any) => Promise<any>;
-  commands: Map<string, (args: string, ctx: any) => unknown>;
-}> {
-  const hooks = new Map<string, Array<(event: any, ctx: any) => unknown>>();
-  const commands = new Map<string, (args: string, ctx: any) => unknown>();
-  const module = { exports: {} as { default?: (pi: unknown) => Promise<unknown> } };
-  const nodeRequire = createRequire(import.meta.url);
-  runInNewContext(compiledBridgeModule(), {
-    module,
-    exports: module.exports,
-    require: (id: string) => {
-      if (id === '@earendil-works/pi-coding-agent') {
-        return {
-          VERSION: 'test',
-          createBashTool: () => ({ parameters: {} }),
-          createFindTool: () => ({ parameters: {} }),
-          createGrepTool: () => ({ parameters: {} }),
-          createLsTool: () => ({ parameters: {} }),
-        };
-      }
-      return nodeRequire(id);
-    },
-    process: {
-      env: { PI_CODING_AGENT_DIR: '/cindy-bridge-test-no-such-home', ...env },
-      cwd: () => '/work', platform: process.platform, version: process.version,
-    },
-    performance,
-  });
-  const tools = new Map<string, { description: string; parameters: unknown }>();
-  const pi = {
-    on: (name: string, handler: (event: any, ctx: any) => unknown) => {
-      const list = hooks.get(name) ?? [];
-      list.push(handler);
-      hooks.set(name, list);
-    },
-    registerCommand: (name: string, definition: { handler: (args: string, ctx: any) => unknown }) => {
-      commands.set(name, definition.handler);
-    },
-    registerTool: (tool: { name: string; description: string; parameters: unknown }) => tools.set(tool.name, tool),
-    appendEntry: () => undefined,
-    getSettings: () => undefined,
-  };
-  await module.exports.default?.(pi);
-  const fire = async (name: string, event: any, ctx: any) => {
-    let result: unknown;
-    for (const handler of hooks.get(name) ?? []) result = (await handler(event, ctx)) ?? result;
-    return result;
-  };
-  return { hooks, fire, commands, tools };
 }
 
 it('explains desktop actions in the snapshot worktree tool and blocked calls without adding a purpose', async () => {
@@ -2657,7 +2595,7 @@ describe('cindy-bridge extension source', () => {
     expect(await fire('before_provider_request', { payload: base }, ctx)).toBe(base);
     usageTokens = 91_024;
     const results = Array.from({ length: 4 }, (_, index) => ({
-      type: 'function_call_output', call_id: 'call_' + index, output: 'a'.repeat(1441),
+      type: 'function_call_output', call_id: 'call_' + index, output: 'a'.repeat(index < 2 ? 1442 : 1441),
     }));
     const payload = {
       ...base,
