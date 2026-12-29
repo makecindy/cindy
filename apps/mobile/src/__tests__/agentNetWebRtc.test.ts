@@ -168,7 +168,7 @@ it('passes binary frames, backpressure and route changes; background release fen
   emit({ id, type: 'writable', ok: false });
   emit({ id, type: 'datagram', frame });
   expect(peer.open).toHaveBeenCalledWith({ route: 'turn', pairType: 'relay-srflx' });
-  expect(peer.routeChanged).toHaveBeenNthCalledWith(1, 'direct');
+  expect(peer.routeChanged).toHaveBeenNthCalledWith(1, 'direct', {});
   expect(peer.routeChanged).toHaveBeenNthCalledWith(2, 'direct', { pairType: 'host-host' });
   expect(peer.writable).toHaveBeenCalledWith(false);
   expect(peer.datagram).toHaveBeenCalledWith(frame);
