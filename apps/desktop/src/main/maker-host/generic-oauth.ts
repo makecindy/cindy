@@ -109,6 +109,7 @@ export function createGenericOAuthService(ports: {
   fetchImpl: typeof fetch;
   sharedRefreshes?: GenericOAuthRefreshes;
   acceptSharedWrite?(providerId: string, raw: string): void;
+  canRetryRefresh?(providerId: string): boolean;
 }) {
 
 
@@ -370,14 +371,19 @@ async function coordinatedRefresh(providerId: string, oauth: OAuthProviderDescri
     return;
   }
   const key = JSON.stringify([providerId, oauth.tokenUrl, oauth.clientId, blob]);
-  const pending = shared.get(key);
-  if (pending) {
-    const raw = await pending;
-    if (raw && ports.acceptSharedWrite && readBlob(providerId) === blob) {
-      ports.acceptSharedWrite(providerId, raw);
-      syncGenericOAuthMemoryCache(providerId, raw);
+  let pending = shared.get(key);
+  while (pending) {
+    // 发起方可能被自己的调用方取消。失败由发起方记录，等待方重新竞争同一次续期。
+    const raw = await pending.catch(() => undefined);
+    if (raw) {
+      if (ports.acceptSharedWrite && readBlob(providerId) === blob) {
+        ports.acceptSharedWrite(providerId, raw);
+        syncGenericOAuthMemoryCache(providerId, raw);
+      }
+      return;
     }
-    return;
+    if (ports.canRetryRefresh?.(providerId) === false || readBlob(providerId) !== blob) return;
+    pending = shared.get(key);
   }
   const refresh = doRefresh(providerId, oauth);
   shared.set(key, refresh);

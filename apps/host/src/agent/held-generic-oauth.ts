@@ -18,6 +18,7 @@ export function createHeldGenericOAuth(ports: {
   const sharedRefreshes: GenericOAuthRefreshes = new Map();
   const service = createGenericOAuthService({
     sharedRefreshes,
+    canRetryRefresh: cache.confirm,
     fetchImpl: holdCredentialFetch(ports.outboundFetch, () => ports.isProfileHeld(), 'this provider sign-in is not renewed'),
   });
   service.configureGenericOAuth({ storage: cache.storage, openExternal: ports.openExternal });

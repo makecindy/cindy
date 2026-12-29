@@ -757,6 +757,71 @@ test('chat joins a pending modelsFetch renewal without replaying a consumed refr
   assert.deepEqual(h.tokenAttempts, ['refresh-1']);
 });
 
+for (const withChat of [false, true]) {
+  test(`replacing modelsFetch retries a cancelled renewal once (waiting chat: ${withChat})`, async t => {
+    const arrived = Promise.withResolvers<void>();
+    const h = await oauthSyncHarness(t, {
+      onToken(_req, res, _sent, count) {
+        if (count === 1) return arrived.resolve();
+        res.end(JSON.stringify({ access_token: `renewed-${count}`, expires_in: 180 }));
+      },
+    });
+    t.mock.timers.tick(61_000);
+    const first = h.modelsFetch();
+    await arrived.promise;
+    const chat = withChat ? h.config.oauth.readGenericOAuthAccessToken('fixture', h.oauthDescriptor) : null;
+    const [cancelled, fetched, token] = await Promise.all([first, h.modelsFetch(), chat]);
+    assert.notEqual(cancelled.status, 200);
+    assert.equal(fetched.status, 200);
+    assert.equal((fetched.body.result as { ok: boolean }).ok, true);
+    if (withChat) assert.equal(token, 'renewed-2');
+    assert.deepEqual(h.tokenAttempts, ['refresh-1', 'refresh-1']);
+  });
+}
+
+test('chat can renew after a shared modelsFetch renewal fails', async t => {
+  const arrived = Promise.withResolvers<ServerResponse>();
+  const h = await oauthSyncHarness(t, {
+    onToken(_req, res, _sent, count) {
+      if (count === 1) return arrived.resolve(res);
+      res.end(JSON.stringify({ access_token: 'renewed-2', expires_in: 180 }));
+    },
+  });
+  t.mock.timers.tick(61_000);
+  const models = h.modelsFetch();
+  const response = await arrived.promise;
+  const chat = h.config.oauth.readGenericOAuthAccessToken('fixture', h.oauthDescriptor);
+  response.writeHead(503).end();
+  assert.equal(await chat, 'renewed-2');
+  assert.equal(((await models).body.result as { ok: boolean }).ok, false);
+  assert.deepEqual(h.tokenAttempts, ['refresh-1', 'refresh-1']);
+});
+
+test('chat does not retry a failed shared renewal after a desktop account switch', async t => {
+  const arrived = Promise.withResolvers<ServerResponse>();
+  const h = await oauthSyncHarness(t, {
+    onToken(_req, res, _sent, count) {
+      if (count === 1) return arrived.resolve(res);
+      res.writeHead(503).end();
+    },
+  });
+  t.mock.timers.tick(61_000);
+  const models = h.modelsFetch();
+  const response = await arrived.promise;
+  const chat = h.config.oauth.readGenericOAuthAccessToken('fixture', h.oauthDescriptor);
+  h.hold.held = true;
+  h.hold.generation += 1;
+  h.config.recipeSecretIo.write('fixture', JSON.stringify({
+    access_token: 'account-b', refresh_token: 'refresh-b', expires_at: Date.now() + 300_000,
+  }));
+  h.hold.held = false;
+  response.writeHead(503).end();
+  await assert.rejects(chat, /provider_oauth_login_changed/);
+  assert.notEqual((await models).status, 200);
+  assert.deepEqual(h.tokenAttempts, ['refresh-1']);
+  assert.equal(await h.config.oauth.readGenericOAuthAccessToken('fixture', h.oauthDescriptor), 'account-b');
+});
+
 test('modelsFetch renewing a replacement account after a hold still advances login generation', async t => {
   const chatTokenArrived = Promise.withResolvers<void>();
   const releaseChatToken = Promise.withResolvers<void>();
