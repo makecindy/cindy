@@ -18609,9 +18609,8 @@
       {
         "name": "model",
         "type": "string",
-        "default": "high_aes_general_v50",
         "required": false,
-        "help": "模型: high_aes_general_v50 (5.0 Lite), high_aes_general_v42 (4.6), high_aes_general_v40 (4.0)"
+        "help": "暂不支持指定模型（将使用网页当前选中的模型）；传入非空值会报错，请勿传此参数"
       },
       {
         "name": "wait",
