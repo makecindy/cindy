@@ -222,7 +222,7 @@ describe('SelectionQuoteButton — message body selection actions', () => {
     return containerRef.current!;
   }
 
-  function selectText(start: HTMLElement, end = start, startOffset = 0, endOffset?: number,
+  function setTextSelection(start: HTMLElement, end = start, startOffset = 0, endOffset?: number,
     rects = [new DOMRect(120, 100, 160, 20)]) {
     const startNode = document.createTreeWalker(start, NodeFilter.SHOW_TEXT).nextNode()!;
     const endNode = document.createTreeWalker(end, NodeFilter.SHOW_TEXT).nextNode()!;
@@ -235,7 +235,12 @@ describe('SelectionQuoteButton — message body selection actions', () => {
     const selection = window.getSelection()!;
     selection.removeAllRanges();
     selection.addRange(range);
-    fireEvent.mouseUp(end);
+    return selection;
+  }
+
+  function selectText(...args: Parameters<typeof setTextSelection>) {
+    const selection = setTextSelection(...args);
+    fireEvent.mouseUp(args[1] ?? args[0]);
     act(() => { vi.advanceTimersByTime(16); });
     return selection;
   }
@@ -598,6 +603,35 @@ describe('SelectionQuoteButton — message body selection actions', () => {
     expect(screen.queryByRole('button', { name: 'chat.quote.addToChat' })).toBeNull();
   });
 
+  it('cancels a pending selection menu when the next gesture starts outside the stream', async () => {
+    await renderMessages();
+    const answer = screen.getByText(assistantText);
+    const outside = screen.getByText('Outside the message stream');
+    fireEvent.mouseDown(answer);
+    const selection = setTextSelection(answer);
+    fireEvent.mouseUp(answer);
+
+    fireEvent.mouseDown(outside);
+    fireEvent.mouseUp(outside);
+    act(() => { vi.advanceTimersByTime(16); });
+
+    expect(selection.isCollapsed).toBe(false);
+    expect(screen.queryByRole('button', { name: 'chat.quote.addToChat' })).toBeNull();
+  });
+
+  it('dismisses the menu on a click inside the stream that leaves the selection intact', async () => {
+    const stream = await renderMessages();
+    const selection = selectText(screen.getByText(assistantText));
+    expect(screen.getByRole('button', { name: 'chat.quote.addToChat' })).toBeTruthy();
+
+    fireEvent.mouseDown(stream);
+    fireEvent.mouseUp(stream);
+    act(() => { vi.advanceTimersByTime(16); });
+
+    expect(selection.isCollapsed).toBe(false);
+    expect(screen.queryByRole('button', { name: 'chat.quote.addToChat' })).toBeNull();
+  });
+
   it.each(['copy', 'scroll'] as const)(
     'does not revive a stale selection after %s on unrelated clicks, while allowing a new selection',
     async (dismissTrigger) => {
@@ -621,12 +655,11 @@ describe('SelectionQuoteButton — message body selection actions', () => {
       expect(screen.queryByRole('button', { name: 'chat.quote.addToChat' })).toBeNull();
 
       const internalButton = stream.querySelector('button');
-      if (internalButton) {
-        fireEvent.mouseDown(internalButton);
-        fireEvent.mouseUp(internalButton);
-        act(() => { vi.advanceTimersByTime(16); });
-        expect(screen.queryByRole('button', { name: 'chat.quote.addToChat' })).toBeNull();
-      }
+      expect(internalButton).not.toBeNull();
+      fireEvent.mouseDown(internalButton!);
+      fireEvent.mouseUp(internalButton!);
+      act(() => { vi.advanceTimersByTime(16); });
+      expect(screen.queryByRole('button', { name: 'chat.quote.addToChat' })).toBeNull();
 
       act(() => {
         selection.removeAllRanges();
@@ -637,23 +670,14 @@ describe('SelectionQuoteButton — message body selection actions', () => {
     },
   );
 
-  it('still opens the menu when a drag starts inside the stream and releases outside', async () => {
+  it('opens the menu when a drag releases outside and a queued scroll arrives before paint', async () => {
     await renderMessages(vi.fn(async () => true));
     const answer = screen.getByText(assistantText);
     const outside = screen.getByText('Outside the message stream');
-    const textNode = document.createTreeWalker(answer, NodeFilter.SHOW_TEXT).nextNode()!;
-    const range = document.createRange();
-    range.setStart(textNode, 0);
-    range.setEnd(textNode, textNode.textContent!.length);
-    Object.defineProperty(range, 'getClientRects', {
-      value: () => [new DOMRect(120, 100, 160, 20)],
-    });
-
     fireEvent.mouseDown(answer);
-    const selection = window.getSelection()!;
-    selection.removeAllRanges();
-    selection.addRange(range);
+    setTextSelection(answer);
     fireEvent.mouseUp(outside);
+    fireEvent.scroll(document);
     act(() => { vi.advanceTimersByTime(16); });
     expect(screen.getByRole('button', { name: 'chat.quote.addToChat' })).toBeTruthy();
   });

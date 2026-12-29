@@ -339,7 +339,6 @@ export function SelectionQuoteButton({
       pointerOriginRef.current = 'idle';
       dismissedSelectionRef.current = null;
       setAnchor(null);
-      setOpeningSideChat(false);
     };
   }, [sessionId, draftKey, containerRef, sourcePath]);
 
@@ -368,15 +367,17 @@ export function SelectionQuoteButton({
     };
 
     let selectionFrame = 0;
+    let selectionAtMouseDown: SelectionRangeKey | null = null;
     const onMouseDown = (event: MouseEvent) => {
       const target = event.target instanceof Node ? event.target : null;
       if (target && pillRef.current?.contains(target)) return;
       const currentContainer = containerRef.current;
       const insideContainer = Boolean(target && currentContainer?.contains(target));
       pointerOriginRef.current = insideContainer ? 'inside' : 'outside';
-      if (!insideContainer && anchorRef.current) {
+      selectionAtMouseDown = readSelectionRangeKey(window.getSelection());
+      if (!insideContainer) {
         cancelAnimationFrame(selectionFrame);
-        dismissedSelectionRef.current = readSelectionRangeKey(window.getSelection());
+        dismissedSelectionRef.current = selectionAtMouseDown;
         setAnchor(null);
       }
     };
@@ -388,12 +389,16 @@ export function SelectionQuoteButton({
       const currentContainer = containerRef.current;
       const targetInsideContainer = Boolean(target && currentContainer?.contains(target));
       if (origin === 'outside' && !targetInsideContainer) return;
+      const previousSelection = origin === 'inside' ? selectionAtMouseDown : null;
       cancelAnimationFrame(selectionFrame);
       selectionFrame = requestAnimationFrame(() => {
-        if (
-          dismissedSelectionRef.current &&
-          sameSelectionRangeKey(readSelectionRangeKey(window.getSelection()), dismissedSelectionRef.current)
-        ) {
+        const currentSelection = readSelectionRangeKey(window.getSelection());
+        if (sameSelectionRangeKey(currentSelection, previousSelection)) {
+          dismissedSelectionRef.current = currentSelection;
+          setAnchor(null);
+          return;
+        }
+        if (sameSelectionRangeKey(currentSelection, dismissedSelectionRef.current)) {
           return;
         }
         dismissedSelectionRef.current = null;
@@ -424,8 +429,8 @@ export function SelectionQuoteButton({
       setAnchor(readSelectionInStream());
     };
     const onScrollOrResize = () => {
-      cancelAnimationFrame(selectionFrame);
       if (!anchorRef.current) return;
+      cancelAnimationFrame(selectionFrame);
       dismissedSelectionRef.current = readSelectionRangeKey(window.getSelection());
       setAnchor(null);
     };
