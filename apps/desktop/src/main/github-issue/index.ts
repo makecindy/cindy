@@ -63,15 +63,29 @@ export async function submitGithubIssueForSession(
       message: 'Cindy 主进程 issue 提交服务尚未就绪,请告知用户稍等几秒后重试。',
     };
   }
-  const githubUserSubmitterDeps: GithubUserIssueSubmitterDeps = buildGithubUserSubmitterDeps({ pinInstallation: true });
   const submitScope = activeOwnerScopeKey();
-  return submitGithubIssueWithConfirm(
+  const isCurrentOwner = () => activeOwnerScopeKey() === submitScope;
+  const requireCurrentOwner = () => {
+    if (!isCurrentOwner()) throw new Error('提交账号已切换');
+  };
+  const plugin = buildGithubUserSubmitterDeps({ pinInstallation: true });
+  const githubUserSubmitterDeps: GithubUserIssueSubmitterDeps = {
+    ...plugin,
+    callGhostTool: (request) => {
+      requireCurrentOwner();
+      return plugin.callGhostTool(request);
+    },
+  };
+  const result = await submitGithubIssueWithConfirm(
     {
-      confirm: (sessionId, draft, env, submissionChoices, suggestedPublicName) =>
-        bridge.request(sessionId, draft, env, submissionChoices, suggestedPublicName, () => activeOwnerScopeKey() === submitScope),
+      confirm: async (sessionId, draft, env, submissionChoices, suggestedPublicName) => {
+        if (!isCurrentOwner()) return { confirmed: false, reason: 'session_closed' };
+        return bridge.request(sessionId, draft, env, submissionChoices, suggestedPublicName, isCurrentOwner);
+      },
       resolveSubmissionChoices: (workdir) =>
         resolveGithubIssueSubmissionChoices(githubUserSubmitterDeps, workdir),
       postIssue: (submissionIdentity, bodyFactory) => {
+        requireCurrentOwner();
         if (submissionIdentity.kind === 'github-user') {
           return postGithubIssueAsUser(githubUserSubmitterDeps, submissionIdentity, bodyFactory(), req.workingDir);
         }
@@ -79,6 +93,7 @@ export async function submitGithubIssueForSession(
           '/api/github/issues',
           {
             method: 'POST',
+            beforeHop: requireCurrentOwner,
             bodyFactory,
             baseUrl: () => getClientEndpoint('githubApiBaseUrl'),
           },
@@ -101,6 +116,7 @@ export async function submitGithubIssueForSession(
         return formatRelatedIssueLogs(result.records, nowMs, req.workingDir);
       },
       onSubmitted: (record) => {
+        if (!isCurrentOwner()) return;
         try {
           recordSubmittedIssue(record, submitScope);
         } catch (err) {
@@ -115,4 +131,12 @@ export async function submitGithubIssueForSession(
     },
     req,
   );
+  if (!isCurrentOwner()) {
+    return {
+      ok: false,
+      errorCode: 'AUTH_NOT_READY',
+      message: '提交期间账号已切换，无法向当前账号返回原账号的结果。不要直接重试，请切回原账号核实。',
+    };
+  }
+  return result;
 }

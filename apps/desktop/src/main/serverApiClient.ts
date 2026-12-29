@@ -1,7 +1,7 @@
 import { retryAfterDeadline } from '@cindy/auth-client';
 import { requestErrorMessage } from './requestErrorMessage.js';
 import type { createLogger } from './logger.js';
-import { extractSafeTransportErrorCode } from './utils/errorChain.js';
+import { extractSafeTransportErrorCode, type SafeTransportErrorCode } from './utils/errorChain.js';
 
 export class ServerApiError extends Error {
   constructor(
@@ -10,6 +10,7 @@ export class ServerApiError extends Error {
     message: string,
     public readonly retryAt?: number,
     public readonly servedBaseUrl?: string,
+    public readonly transportCode?: SafeTransportErrorCode,
   ) {
     super(message);
     this.name = 'ServerApiError';
@@ -80,6 +81,7 @@ interface RawResponse<T> {
   servedBaseUrl: string;
   sentAuthorization: boolean;
   networkFailureLogged?: true;
+  transportCode?: SafeTransportErrorCode;
 }
 
 function attachAbortMetadata(
@@ -292,6 +294,7 @@ async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions, timing?: Retr
       servedBaseUrl: baseUrl,
       sentAuthorization,
       networkFailureLogged: true,
+      transportCode: extractSafeTransportErrorCode(fetchStarted ? err : undefined, { timedOut }),
     };
   } finally {
     if (timeoutId !== null) clearTimeout(timeoutId);
@@ -468,6 +471,7 @@ async function serverApiFetch<T>(apiPath: string, opts: ApiFetchOptions): Promis
       opts.redactErrorDetails ? `请求失败 (${result.status})` : errMsg,
       result.retryAt,
       result.servedBaseUrl,
+      result.transportCode,
     );
   }
   if (result.data === null) {
