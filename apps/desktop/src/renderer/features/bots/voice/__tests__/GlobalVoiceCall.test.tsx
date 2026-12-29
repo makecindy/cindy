@@ -84,6 +84,8 @@ import type {
   VoiceConversationEvent,
 } from '@/../shared/voiceConversation';
 import { VoiceCallCoordinator } from '../../../../../main/voice-conversation/callCoordinator';
+import type { WakeWordDetection } from '../../../../../shared/wakeWordIpc';
+import { WakeWordRuntime } from '../WakeWordRuntime';
 import {
   GlobalVoiceCallHost,
   RemoteVoiceCallSurface,
@@ -100,6 +102,7 @@ import {
 
 const start = vi.fn(async (input: { callId: string }) => ({ callId: input.callId }));
 const end = vi.fn(async () => {});
+const wakeBlocked = vi.fn();
 let coordinator: VoiceCallCoordinator;
 let deliver: (command: VoiceCallCommand) => void = () => {};
 let deliverEvent: (event: VoiceConversationEvent) => void = () => {};
@@ -116,6 +119,7 @@ const startCommand = (sessionId: string, name = 'Partner'): VoiceCallCommand => 
 
 beforeEach(() => {
   vi.clearAllMocks();
+  start.mockReset();
   voiceSettings.microphoneDeviceId = null;
   voiceSettings.playInteractionSound = undefined;
   lastStartedCallId = '';
@@ -140,6 +144,7 @@ beforeEach(() => {
       if (channel === 'voice-conversation:call-command') deliver(payload as VoiceCallCommand);
     },
     onActiveChange: () => {},
+    onWakeWordBlockedChange: wakeBlocked,
     leaseHeld: () => false,
   });
   Object.defineProperty(window, 'electronAPI', {
@@ -215,6 +220,70 @@ const begin = async (sessionId = 'a') => {
   return accepted;
 };
 const phase = () => screen.getByRole('status').textContent;
+
+it('keeps the error visible but releases wake capture until the next manual retry', async () => {
+  vi.useFakeTimers();
+  voiceSettings.playInteractionSound = false;
+  start.mockRejectedValueOnce(new Error('offline'));
+  render(<MainWindow />);
+  expect(await begin()).toBe(true);
+  expect(getVoiceCallStatus()).toMatchObject({ open: true, callId: null, state: { phase: 'error', error: 'connection' } });
+  expect(wakeBlocked.mock.calls).toEqual([[true], [false]]);
+  await act(() => vi.advanceTimersByTimeAsync(136_354));
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole('alert').textContent).toContain('bots.voiceMode.errors.connection');
+  fireEvent.click(screen.getByRole('button', { name: /bots.voiceMode.reconnect/ }));
+  await act(async () => {});
+  expect(start).toHaveBeenCalledTimes(2);
+  expect(getVoiceCallStatus()?.state.phase).toBe('listening');
+  expect(wakeBlocked).toHaveBeenLastCalledWith(true);
+});
+
+it('starts a fresh wake call after repeated terminal failures without dismissing the error by hand', async () => {
+  vi.useFakeTimers();
+  voiceSettings.playInteractionSound = false;
+  const detection = {
+    bot: { id: 'bot-a', name: 'Partner' }, sessionId: 'a', phrase: 'hi Partner', epoch: 1, detectedAt: Date.now(),
+  };
+  let detect: (value: WakeWordDetection) => void = () => {};
+  const wakeWord = {
+    getStatus: async () => ({ listening: true, epoch: 1 }),
+    onCapture: () => () => {},
+    onDetected: (callback: typeof detect) => {
+      detect = callback;
+      return () => {};
+    },
+    onTriggerError: () => () => {},
+    reportTiming: vi.fn(),
+  };
+  Object.assign(window.electronAPI, { wakeWord });
+  start.mockRejectedValueOnce(new Error('[VOICE_QUOTA_EXCEEDED] quota'))
+    .mockRejectedValueOnce(new Error('network unavailable'));
+  render(<MainWindow />);
+  render(<MemoryRouter><WakeWordRuntime /></MemoryRouter>);
+  await act(async () => {});
+  const wakeAgain = async () => {
+    await act(async () => detect({ ...detection, detectedAt: Date.now() }));
+    await act(() => vi.advanceTimersByTimeAsync(500));
+  };
+  await wakeAgain();
+  expect(getVoiceCallStatus()?.state.error).toBe('quota');
+  const staleEvent = deliverEvent;
+  const failedId = start.mock.calls[0]![0].callId;
+  await act(() => vi.advanceTimersByTimeAsync(4000));
+  expect(start).toHaveBeenCalledTimes(1);
+  await wakeAgain();
+  expect(start).toHaveBeenCalledTimes(2);
+  expect(getVoiceCallStatus()?.state.error).toBe('connection');
+  await act(() => vi.advanceTimersByTimeAsync(4000));
+  await wakeAgain();
+  expect(start).toHaveBeenCalledTimes(3);
+  expect(new Set(start.mock.calls.map(([input]) => input.callId)).size).toBe(3);
+  expect(start.mock.calls[2]![0]).toMatchObject({ wakeEpoch: 1 });
+  await act(async () => staleEvent({ callId: failedId, event: { type: 'error', text: 'quota' } }));
+  expect(getVoiceCallStatus()).toMatchObject({ callId: lastStartedCallId, state: { phase: 'listening' } });
+  expect(wakeBlocked).toHaveBeenLastCalledWith(true);
+});
 
 it('keeps capture running while task pages unmount and draws the bar where it can', async () => {
   render(<MainWindow />);

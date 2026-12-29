@@ -1,7 +1,8 @@
-import type {
-  VoiceCallCommand,
-  VoiceCallStatus,
-  VoiceCallStatusUpdate,
+import {
+  canReplaceFailedVoiceCall,
+  type VoiceCallCommand,
+  type VoiceCallStatus,
+  type VoiceCallStatusUpdate,
 } from '../../shared/voiceConversation.js';
 
 const COMMAND_CHANNEL = 'voice-conversation:call-command';
@@ -109,7 +110,15 @@ export class VoiceCallCoordinator {
       if (subscriber !== sender) this.deps?.send(subscriber, STATUS_CHANNEL, update);
     const active = this.status?.open ?? false;
     if (active !== wasActive) this.deps?.onActiveChange(active);
-    const wakeWordBlocked = active && this.status?.state.phase !== 'sleeping';
+    this.refreshWakeWordBlock();
+  }
+
+  refreshWakeWordBlock(): void {
+    const status = this.status;
+    const wakeWordBlocked = Boolean(
+      status?.open && status.state.phase !== 'sleeping' &&
+      (!canReplaceFailedVoiceCall(status) || this.deps?.leaseHeld()),
+    );
     if (wakeWordBlocked !== this.wakeWordBlocked) {
       this.wakeWordBlocked = wakeWordBlocked;
       this.deps?.onWakeWordBlockedChange?.(wakeWordBlocked);

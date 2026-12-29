@@ -142,6 +142,12 @@ export type VoiceCallStatus = {
   questionPending: boolean;
   questionElsewhere: boolean;
 };
+
+export function canReplaceFailedVoiceCall(status: VoiceCallStatus): boolean {
+  return status.open && status.state.phase === 'error' && status.callId === null &&
+    !status.loading && !status.blocked && !status.state.unsent && !status.state.questionDraft;
+}
+
 export type VoiceCallStatusUpdate =
   | { status: VoiceCallStatus | null }
   | { level: number }

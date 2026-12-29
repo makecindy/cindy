@@ -9,6 +9,7 @@ import { toast } from '@/lib/toast';
 import { WebMicAudioEngine } from '@/voice-input/WebMicAudioEngine';
 import { getVoiceInputWorkletUrl } from '@/voice-input/workletUrl';
 import type { WakeWordDetection, WakeWordTiming } from '@/../shared/wakeWordIpc';
+import { canReplaceFailedVoiceCall } from '@/../shared/voiceConversation';
 import { readVoiceCallConfiguration } from './voiceConfiguration';
 import {
   getVoiceCallStatus,
@@ -195,13 +196,16 @@ export function WakeWordRuntime() {
       const status = getVoiceCallStatus();
       const captureCurrent = () =>
         captureEpochRef.current === detection.epoch && desiredRef.current;
-      if (status?.open && status.state.phase !== 'sleeping') {
+      const failed = status && canReplaceFailedVoiceCall(status);
+      if (status?.open && status.state.phase !== 'sleeping' && !failed) {
         toast.warning(t('bots.wakeWord.errors.busy'));
         return;
       }
       const attemptId = ++attemptRef.current;
       navigate(sessionPath(detection.bot.id, detection.sessionId));
-      if (status?.open) {
+      if (failed) {
+        void sendVoiceCallCommand({ type: 'end', sessionId: status.sessionId }).catch(() => false);
+      } else if (status?.open) {
         if (status.bot.id === detection.bot.id && status.sessionId === detection.sessionId) {
           setPending(null);
           const readyAt = Date.now();

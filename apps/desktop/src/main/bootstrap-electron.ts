@@ -1781,7 +1781,7 @@ import { createSchedulerStartupRetry } from './scheduler-host/scheduler-startup-
 import { voiceCallCoordinator } from './voice-conversation/callCoordinator.js';
 import { getWakeWordService } from './voice-input/wake-word/index.js';
 import { configureDesktopRemoteVoiceTransport } from './voice-conversation/index.js';
-import { hasVoiceConversationLease } from './voice-conversation/lease.js';
+import { hasVoiceConversationLease, onVoiceConversationLeaseChanged } from './voice-conversation/lease.js';
 import {
   registerScheduleHandlers,
   awaitAccountSchedulerReady,
@@ -3703,6 +3703,7 @@ voiceCallCoordinator.configure({
   },
   leaseHeld: hasVoiceConversationLease,
 });
+onVoiceConversationLeaseChanged(() => voiceCallCoordinator.refreshWakeWordBlock());
 
 configureDesktopRemoteVoiceTransport({
   invoke: (deviceId, channel, args) =>
