@@ -4351,6 +4351,8 @@ function createTransformRequestChain(
     execAdapter.releaseResponse(requestId);
   };
   namespacedResponsesTransforms.add(execFunctionAdapterTransform);
+  const byteDanceSeedResponsesCompatTransform = createByteDanceSeedResponsesCompatTransform();
+  namespacedResponsesTransforms.add(byteDanceSeedResponsesCompatTransform);
   const miniMaxResponsesCompatTransform = createMiniMaxResponsesCompatTransform(frozenCustomProviderRoutes);
   namespacedResponsesTransforms.add(miniMaxResponsesCompatTransform);
   const transforms: RequestTransform[] = [
@@ -4394,7 +4396,7 @@ function createTransformRequestChain(
     sanitizeDeepSeekV4CustomTools,
     createXaiResponsesCompatTransform(pricing),
     createGatewayGrokResponsesCompatTransform(frozenAuthInjection),
-    createByteDanceSeedResponsesCompatTransform(),
+    byteDanceSeedResponsesCompatTransform,
     miniMaxResponsesCompatTransform,
     createProviderModelRewriteTransform(frozenAuthInjection),
     providerRequestTransform,
