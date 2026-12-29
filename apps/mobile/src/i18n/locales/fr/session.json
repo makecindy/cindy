@@ -801,6 +801,7 @@
     "readableHistoryRecoveryDescription": "Conserve votre historique de conversation et la tâche d'origine. Renvoyez votre dernier message dans la nouvelle tâche.",
     "requestFormatError": "L'application a envoyé une requête non valide : cette réponse n'a donc pas pu aboutir.",
     "acpPluginUpdateInterrupted": "Le plugin du moteur a été arrêté pour une mise à jour, interrompant cette réponse. Vous pouvez continuer dans cette tâche après son redémarrage.",
+    "acpUnreadableMedia": "Le moteur n’a pas pu lire un fichier ou un média de la conversation. Envoyez un message contenant uniquement du texte pour continuer. Si le problème persiste, créez une tâche.",
     "acpExecutorStepInterrupted": "Le moteur du plugin a rencontré une erreur interne d’état d’exécution, interrompant cette réponse. Réessayez ou continuez dans cette tâche pour démarrer un nouveau processus du moteur.",
     "companionModelRequired": "Aucun modèle n’est disponible pour cet ami sur son ordinateur principal. Sur cet ordinateur, choisissez un modèle activé dans Réglages → Fournisseurs de modèles → Routage intelligent → Modèles des amis, puis réessayez d’envoyer le message initial.",
     "replyFailed": "Impossible de terminer la réponse",

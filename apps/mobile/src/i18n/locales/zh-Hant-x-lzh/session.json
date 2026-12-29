@@ -795,6 +795,7 @@
     "readableHistoryRecoveryDescription": "攜言談錄續行，原差事仍存。請於新差事重遣方才之訊。",
     "requestFormatError": "應用程式所送請求格式有誤，此回覆未能完成。",
     "acpPluginUpdateInterrupted": "引擎法器因更新而止，本輪中斷。重啟後，可於原任務續行。",
+    "acpUnreadableMedia": "引擎未能讀取對話中文件或影音。可先發文字以續，若仍不成，另起差事。",
     "acpExecutorStepInterrupted": "法器引擎內部執行狀態有異，本輪回覆中斷。於此差事重試或續行，Cindy 自當重建引擎程序。",
     "companionModelRequired": "同伴之主機尚無可用模型。請於彼機「規制 → 模型供方 → 智慧路由 → 同伴之模型」擇已啟之模型，再試原訊息。",
     "replyFailed": "回覆未竟",
