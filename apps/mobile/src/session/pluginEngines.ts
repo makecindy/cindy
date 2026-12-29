@@ -1920,8 +1920,8 @@ export function loadControlledPluginEngineLocations(
               if (!checkActive()) return;
               if (!isControlledLocationsCacheStale(controlledDeviceId)
                 && !unsettledControlledLocations.has(controlledDeviceId)) return;
-              const nextLocs = await loadControlledPluginEngineLocations(controlledDeviceId, invoke, false, isActive);
-              if (!isMobileAuthOwnerCurrent(owner) || nextLocs.length === 0) return;
+              await loadControlledPluginEngineLocations(controlledDeviceId, invoke, true, isActive);
+              if (!isMobileAuthOwnerCurrent(owner)) return;
               controlledNotifyVersion.set(
                 controlledDeviceId,
                 (controlledNotifyVersion.get(controlledDeviceId) ?? 0) + 1,
@@ -1950,7 +1950,7 @@ export function loadControlledPluginEngineLocations(
                 && !unsettledControlledLocations.has(controlledDeviceId))
             ) return;
             void loadControlledPluginEngineLocations(controlledDeviceId, invoke, false, isActive).then((nextLocs) => {
-              if (!isOwnerAndRelayCurrent() || nextLocs.length === 0) return;
+              if (!isOwnerAndRelayCurrent()) return;
               controlledNotifyVersion.set(
                 controlledDeviceId,
                 (controlledNotifyVersion.get(controlledDeviceId) ?? 0) + 1,

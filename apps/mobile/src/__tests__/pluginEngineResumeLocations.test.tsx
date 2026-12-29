@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import {
+  CONTROLLED_CATALOG_FAILURE_BACKOFF_MS,
   invalidateControlledPluginEnginesCache,
   loadControlledPluginEngineLocations,
   loadControlledPluginEngines,
@@ -346,6 +347,38 @@ describe('relay reconnect while a backoff retry is pending', () => {
     });
     expect(locationReads).toBe(2);
     view.unmount();
+  });
+
+  it('wakes retained catalogue readers when a locations retry returns empty', async () => {
+    const host = 'resume-locations-empty-retry-host';
+    let locationReads = 0;
+    const invoke = vi.fn((...args: unknown[]) => {
+      const [deviceId, channel, payload] = args as [string, string, Array<{ op?: string }>];
+      if (deviceId === host && channel === 'maker:model-catalog:read' && payload?.[0]?.op === 'locations') {
+        locationReads += 1;
+        if (locationReads === 1) return Promise.resolve({ locations: [{ agentDeviceId: 'studio', name: 'Studio Mac' }] });
+        if (locationReads === 2) {
+          return Promise.reject(Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' }));
+        }
+        return Promise.resolve({ locations: [] });
+      }
+      return Promise.resolve([]);
+    }) as unknown as LocationsInvoke;
+    const version = renderHook(() => useControlledPluginEngineInvalidationVersion(host));
+    await act(async () => {
+      await loadControlledPluginEngineLocations(host, invoke, true);
+    });
+    await act(async () => {
+      await loadControlledPluginEngineLocations(host, invoke, true, () => true);
+      await Promise.resolve();
+    });
+    const before = version.result.current;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CONTROLLED_CATALOG_FAILURE_BACKOFF_MS[0] + 10);
+    });
+    expect(locationReads).toBe(3);
+    expect(version.result.current).toBeGreaterThan(before);
+    version.unmount();
   });
 
   it('wakes the affected readers when a reconnect reset clears their retry', async () => {
