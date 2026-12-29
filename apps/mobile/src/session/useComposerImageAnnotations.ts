@@ -21,15 +21,17 @@ import type {
   MobileLocalAttachmentUploadCandidate,
 } from '@/session/mobileLocalAttachmentUpload';
 import type { RemoteSerializedAttachment } from '@/session/types';
+import {
+  discardComposerAnnotationSnapshot,
+  type ComposerAnnotationAttachmentSnapshot,
+  type ComposerAnnotationEditMeta,
+} from '@/session/composerAnnotationSnapshot';
+
+export { discardComposerAnnotationSnapshot, type ComposerAnnotationAttachmentSnapshot };
 
 const ANNOTATION_SOURCE_MAX_BYTES = 30 * 1024 * 1024;
 
-interface AnnotationEditMeta {
-  strokes: AnnotationStroke[];
-  sourceUri: string;
-  sourceMimeType: string;
-  baseAnnotated?: boolean;
-}
+type AnnotationEditMeta = ComposerAnnotationEditMeta;
 
 export interface UseComposerImageAnnotationsOptions {
   getAccessToken: () => Promise<string | null>;
@@ -64,6 +66,8 @@ export interface UseComposerImageAnnotationsResult {
   ) => Promise<void>;
   forgetAttachment: (attachmentId: string) => void;
   forgetAllAttachments: () => void;
+  detachAttachments: (attachmentIds: ReadonlySet<string>) => ComposerAnnotationAttachmentSnapshot;
+  restoreAttachments: (snapshot: ComposerAnnotationAttachmentSnapshot | undefined) => void;
 }
 
 const ANNOTATION_SRC_DIR = 'annotation-src';
@@ -126,6 +130,7 @@ export function useComposerImageAnnotations(
   const { burnIn, acquireWarm, host } = useAnnotationBurnIn();
   const metaRef = useRef<Map<string, AnnotationEditMeta>>(new Map());
   const generatedFilesRef = useRef<Map<string, string[]>>(new Map());
+  const detachedFilesRef = useRef<Set<string>>(new Set());
   const pendingUploadsRef = useRef<Map<string, PendingUploadRegistration>>(new Map());
   const optionsRef = useRef(options);
   optionsRef.current = options;
@@ -466,11 +471,46 @@ export function useComposerImageAnnotations(
     deleteUnreferencedFiles(files);
   }, [deleteUnreferencedFiles]);
 
+  const detachAttachments = useCallback((
+    attachmentIds: ReadonlySet<string>,
+  ): ComposerAnnotationAttachmentSnapshot => {
+    const meta: Record<string, AnnotationEditMeta> = {};
+    const generatedFiles: Record<string, string[]> = {};
+    for (const id of attachmentIds) {
+      const entryMeta = metaRef.current.get(id);
+      if (entryMeta) {
+        meta[id] = entryMeta;
+        metaRef.current.delete(id);
+      }
+      const entryFiles = generatedFilesRef.current.get(id);
+      if (entryFiles) {
+        generatedFiles[id] = [...entryFiles];
+        generatedFilesRef.current.delete(id);
+        for (const file of entryFiles) detachedFilesRef.current.add(file);
+      }
+    }
+    return { meta, generatedFiles };
+  }, []);
+
+  const restoreAttachments = useCallback((
+    snapshot: ComposerAnnotationAttachmentSnapshot | undefined,
+  ) => {
+    if (!snapshot) return;
+    for (const [id, entryMeta] of Object.entries(snapshot.meta)) {
+      metaRef.current.set(id, entryMeta);
+    }
+    for (const [id, entryFiles] of Object.entries(snapshot.generatedFiles)) {
+      generatedFilesRef.current.set(id, [...entryFiles]);
+    }
+  }, []);
+
   const forgetAllAttachments = useCallback(() => {
     const allFiles = [...generatedFilesRef.current.values()].flat();
+    const keepFiles = [...detachedFilesRef.current];
+    detachedFilesRef.current.clear();
     generatedFilesRef.current.clear();
     metaRef.current.clear();
-    deleteUnreferencedFiles(allFiles);
+    deleteUnreferencedFiles(allFiles, keepFiles);
   }, [deleteUnreferencedFiles]);
 
   return useMemo(() => ({
@@ -482,6 +522,8 @@ export function useComposerImageAnnotations(
     submitExternalAnnotation,
     forgetAttachment,
     forgetAllAttachments,
+    detachAttachments,
+    restoreAttachments,
   }), [
     host,
     decorateUploadedAttachment,
@@ -491,5 +533,7 @@ export function useComposerImageAnnotations(
     submitExternalAnnotation,
     forgetAttachment,
     forgetAllAttachments,
+    detachAttachments,
+    restoreAttachments,
   ]);
 }

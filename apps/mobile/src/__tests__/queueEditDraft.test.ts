@@ -247,4 +247,77 @@ describe('queue edit drafts across task screens', () => {
     expect(scopeA.take(projection, rows)).toBeUndefined();
     expect(lockCalls).toEqual([['q-a', true]]);
   });
+
+  it('drops the stale lockOwner when the desktop host restarted without queueEditLocks so resume re-locks', async () => {
+    const { owner, item, projection, lockOwner, lockCalls } = fixture();
+    await lockOwner!.ready;
+    const restartedProjection: InputProjection = { ...projection, queueEditLocks: [] };
+    const rows = buildPendingSendItems({
+      queue: [item],
+      settling: [],
+      outbox: [],
+      editingClientId: null,
+      hiddenClientIds: new Set(),
+      sendingClientIds: new Set(),
+      steeringClientIds: new Set(),
+      presentationByClientId: new Map([[item.clientId, buildQueueRowPresentation({
+        item, projection: restartedProjection, originalIndex: 0, queueLength: 1,
+      })]]),
+    });
+    const reopened = createQueueEditDraftScope(owner, 'device', 'task');
+    const resumed = reopened.take(restartedProjection, rows);
+    expect(resumed).toBeDefined();
+    expect(resumed!.lockOwner).toBeNull();
+    expect(resumed!.document).toEqual(textComposerDocument('changed'));
+    await vi.waitFor(() => {
+      expect(lockCalls).toEqual([['queued', true], ['queued', false]]);
+    });
+  });
+
+  it('matches suspended edits across alias and canonical device IDs', async () => {
+    const resolveSpy = vi.spyOn(remoteSessionStore, 'resolveCanonicalDeviceId').mockImplementation((id) => (
+      id === 'alias-dev' || id === 'canon-dev' ? 'canon-dev' : id
+    ));
+    try {
+      const owner = { accountKey: 'account', accountId: 'user', generation: 1 };
+      const aliasScope = createQueueEditDraftScope(owner, 'alias-dev', 'task-rebind');
+      const session = { id: 'task-rebind', model: 'claude-sonnet', workingDir: '/repo' } as RemoteSession;
+      const item = buildQueuedTextMessage(session, 'original', new Date('2026-12-29T00:00:00Z'), 'q-rebind');
+      const lockOwner = acquireQueueEditLock(null, item.clientId, () => undefined);
+      await lockOwner.ready;
+      const projection: InputProjection = {
+        ...EMPTY_INPUT_PROJECTION,
+        sessionId: 'task-rebind',
+        pendingQueue: [item],
+        queueEditLocks: [item.clientId],
+      };
+      expect(aliasScope.begin(item).suspend({
+        document: textComposerDocument('edited via alias'),
+        attachments: [],
+        messageFileIds: new Set(),
+        removedMessageFiles: [],
+        textState: createQueueEditTextState(item),
+        lockOwner,
+        projection,
+      })).toBe(true);
+      const rows = buildPendingSendItems({
+        queue: [item],
+        settling: [],
+        outbox: [],
+        editingClientId: null,
+        hiddenClientIds: new Set(),
+        sendingClientIds: new Set(),
+        steeringClientIds: new Set(),
+        presentationByClientId: new Map([[item.clientId, buildQueueRowPresentation({
+          item, projection, originalIndex: 0, queueLength: 1,
+        })]]),
+      });
+      const canonicalScope = createQueueEditDraftScope(owner, 'canon-dev', 'task-rebind');
+      const resumed = canonicalScope.take(projection, rows);
+      expect(resumed?.document).toEqual(textComposerDocument('edited via alias'));
+      expect(resumed?.lockOwner).toBe(lockOwner);
+    } finally {
+      resolveSpy.mockRestore();
+    }
+  });
 });

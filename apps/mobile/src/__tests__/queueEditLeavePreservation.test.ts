@@ -34,6 +34,10 @@ import {
 } from '@/session/inputProjection';
 import { buildPendingSendItems } from '@/session/pendingSendItems';
 import { createQueueEditDraftScope } from '@/session/queueEditDraft';
+import {
+  discardComposerAnnotationSnapshot,
+  type ComposerAnnotationAttachmentSnapshot,
+} from '@/session/composerAnnotationSnapshot';
 import { acquireQueueEditLock, commitQueueEdit, releaseQueueEditLockAfter } from '@/session/queueEditLifecycle';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import type { InputProjection, QueuedRemoteMessage, RemoteSerializedAttachment, RemoteSession } from '@/session/types';
@@ -226,6 +230,7 @@ function mountScreen(opts: {
     Platform: mockPlatform,
     sessionId,
     deviceId,
+    deviceIdRef: { current: deviceId },
     outboxOwner: owner,
     currentSession: opts.session,
     currentSessionRef: { current: opts.session },
@@ -236,6 +241,7 @@ function mountScreen(opts: {
     isSharedTaskPeer: () => false,
     createQueueEditDraftScope,
     composerDraftSource,
+    activeComposerDraftSourceRef: { current: composerDraftSource },
     composerDocumentRef,
     draftRef,
     attachmentsRef,
@@ -249,6 +255,7 @@ function mountScreen(opts: {
     queueEditScopeExitAttachmentsRef: { current: null },
     discardQueueEditTransientAttachmentResourcesRef: { current: null },
     composerAnnotationsRef: { current: null },
+    discardComposerAnnotationSnapshot,
     syncedComposerDraftRef: { current: null },
     voiceDictionaryLearningTrackerRef: { current: null },
     composerInputRef: {
@@ -731,5 +738,143 @@ describe('mobile queued message edit preservation across navigation', () => {
 
     expect(deletedUploads).toEqual(['orig-1']);
     expect(lockCalls).toEqual([['q-multi', true], ['q-multi', false]]);
+  });
+
+  it('keeps the leave cleanup effect scoped to sessionId and preserves edits across deviceId alias rebind', async () => {
+    const rawPage = readFileSync('app/sessions/[sessionId].tsx', 'utf8').replaceAll('\r\n', '\n');
+    const effectStart = rawPage.indexOf('useEffect(() => () => {\n    const editing = queueEditingRef.current;');
+    const effectEnd = rawPage.indexOf('}, [sessionId]);', effectStart);
+    expect(effectStart).toBeGreaterThan(-1);
+    expect(effectEnd).toBeGreaterThan(effectStart);
+    expect(rawPage.slice(effectStart, effectEnd + '}, [sessionId]);'.length)).toMatch(/\}, \[sessionId\]\);$/);
+
+    const resolveSpy = vi.spyOn(remoteSessionStore, 'resolveCanonicalDeviceId').mockImplementation((id) => (
+      id === 'alias-dev' || id === 'canon-dev' ? 'canon-dev' : id
+    ));
+    try {
+      mockPlatform.OS = 'ios';
+      setMobileAuthOwner('user-1');
+      const session = makeSession('task-rebind', 'alias-dev');
+      const queued = makeQueued(session, 'q-rebind', 'original');
+      remoteSessionStore.setDeviceSessions('canon-dev', 'Mac', [session]);
+      remoteSessionStore.setInputProjection('task-rebind', {
+        ...EMPTY_INPUT_PROJECTION,
+        sessionId: 'task-rebind',
+        pendingQueue: [queued],
+      });
+
+      const lockCalls: Array<[string, boolean]> = [];
+      const deletedUploads: string[] = [];
+      const screen = mountScreen({ session, deviceId: 'alias-dev', lockCalls, deletedUploads });
+      screen.begin(queued);
+      await (screen.bindings.queueEditLockOwnerRef as { current: { ready: Promise<void> } }).current.ready;
+      screen.editDocument(textComposerDocument('edited after rebind'));
+      (screen.bindings.deviceIdRef as { current: string }).current = 'canon-dev';
+      screen.leave('back');
+
+      const reopened = mountScreen({ session, deviceId: 'canon-dev', lockCalls, deletedUploads });
+      reopened.resume();
+      expect(reopened.draftRef.current).toBe('edited after rebind');
+      expect(lockCalls).toEqual([['q-rebind', true]]);
+    } finally {
+      resolveSpy.mockRestore();
+    }
+  });
+
+  it('re-acquires the edit lock on return when the desktop host restarted and cleared queueEditLocks', async () => {
+    mockPlatform.OS = 'ios';
+    setMobileAuthOwner('user-1');
+    const session = makeSession('task-restart');
+    const queued = makeQueued(session, 'q-restart', 'original');
+    remoteSessionStore.setDeviceSessions('device-1', 'Mac', [session]);
+    remoteSessionStore.setInputProjection('task-restart', {
+      ...EMPTY_INPUT_PROJECTION,
+      sessionId: 'task-restart',
+      pendingQueue: [queued],
+    });
+
+    const lockCalls: Array<[string, boolean]> = [];
+    const deletedUploads: string[] = [];
+    const first = mountScreen({ session, lockCalls, deletedUploads });
+    first.begin(queued);
+    await (first.bindings.queueEditLockOwnerRef as { current: { ready: Promise<void> } }).current.ready;
+    first.editDocument(textComposerDocument('edit surviving restart'));
+    first.leave('back');
+
+    remoteSessionStore.setInputProjection('task-restart', {
+      ...EMPTY_INPUT_PROJECTION,
+      sessionId: 'task-restart',
+      pendingQueue: [queued],
+      queueEditLocks: [],
+    });
+
+    const second = mountScreen({ session, lockCalls, deletedUploads });
+    second.resume();
+    await (second.bindings.queueEditLockOwnerRef as { current: { ready: Promise<void> } }).current.ready;
+    expect(second.draftRef.current).toBe('edit surviving restart');
+    expect(remoteSessionStore.getInputProjection('task-restart').queueEditLocks).toEqual(['q-restart']);
+    expect(lockCalls.filter(([id, locked]) => id === 'q-restart' && locked)).toHaveLength(2);
+  });
+
+  it('detaches annotation metadata and files on leave and restores them on return without forgetting them', async () => {
+    mockPlatform.OS = 'ios';
+    setMobileAuthOwner('user-1');
+    const session = makeSession('task-annot');
+    const queued = makeQueued(session, 'q-annot', 'original');
+    remoteSessionStore.setDeviceSessions('device-1', 'Mac', [session]);
+    remoteSessionStore.setInputProjection('task-annot', {
+      ...EMPTY_INPUT_PROJECTION,
+      sessionId: 'task-annot',
+      pendingQueue: [queued],
+    });
+
+    const lockCalls: Array<[string, boolean]> = [];
+    const deletedUploads: string[] = [];
+    const first = mountScreen({ session, lockCalls, deletedUploads });
+    const snapshot: ComposerAnnotationAttachmentSnapshot = {
+      meta: {
+        'annot-1': {
+          strokes: [{ kind: 'freehand', color: '#ef4444', width: 0.01, points: [{ x: 0.1, y: 0.1 }] }],
+          sourceUri: 'file:///cache/annotation-src/src-1.jpg',
+          sourceMimeType: 'image/jpeg',
+        },
+      },
+      generatedFiles: {
+        'annot-1': ['file:///cache/annotation-burned/burned-1.jpg', 'file:///cache/annotation-src/src-1.jpg'],
+      },
+    };
+    const detachAttachments = vi.fn(() => snapshot);
+    const forgetAllAttachments = vi.fn();
+    const forgetAttachment = vi.fn();
+    (first.bindings.composerAnnotationsRef as { current: unknown }).current = {
+      detachAttachments,
+      forgetAllAttachments,
+      forgetAttachment,
+      restoreAttachments: vi.fn(),
+    };
+
+    first.begin(queued);
+    await (first.bindings.queueEditLockOwnerRef as { current: { ready: Promise<void> } }).current.ready;
+    first.addImage('annot-1', 'file:///cache/annotation-burned/burned-1.jpg');
+    first.leave('back');
+
+    expect(detachAttachments).toHaveBeenCalledTimes(1);
+    expect(forgetAllAttachments).toHaveBeenCalledTimes(1);
+
+    const second = mountScreen({ session, lockCalls, deletedUploads });
+    const restoreAttachments = vi.fn();
+    const forgetOnCancel = vi.fn();
+    (second.bindings.composerAnnotationsRef as { current: unknown }).current = {
+      detachAttachments: vi.fn(),
+      forgetAllAttachments: vi.fn(),
+      forgetAttachment: forgetOnCancel,
+      restoreAttachments,
+    };
+    second.resume();
+    expect(restoreAttachments).toHaveBeenCalledWith(snapshot);
+    expect(second.getAttachmentPreviews()).toEqual({ 'annot-1': 'file:///cache/annotation-burned/burned-1.jpg' });
+
+    second.cancel();
+    expect(forgetOnCancel).toHaveBeenCalledWith('annot-1');
   });
 });

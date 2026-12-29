@@ -23,6 +23,7 @@ import {
   resolveQueueEditTextSubmission,
 } from '@/session/inputProjection';
 import { createQueueEditDraftScope } from '@/session/queueEditDraft';
+import { discardComposerAnnotationSnapshot } from '@/session/composerAnnotationSnapshot';
 import { acquireQueueEditLock, commitQueueEdit, releaseQueueEditLockAfter } from '@/session/queueEditLifecycle';
 import type { QueuedRemoteMessage, RemoteSerializedAttachment, RemoteSession } from '@/session/types';
 
@@ -79,11 +80,12 @@ function editPage() {
   const attachmentsRef = { current: [image('draft')] };
   const noop = () => undefined;
   const bindings: Record<string, unknown> = {
-    sessionId: 'task', deviceId: 'device', currentSession: session, currentSessionRef: { current: session },
+    sessionId: 'task', deviceId: 'device', deviceIdRef: { current: 'device' }, currentSession: session, currentSessionRef: { current: session },
     sessionRemovedKeyRef: { current: null }, t: (key: string) => key,
     queueEditDraftScope: createQueueEditDraftScope({ accountKey: 'account', accountId: 'account', generation: 1 }, 'device', 'task'),
-    composerDraftSource, composerDocumentRef, attachmentsRef,
+    composerDraftSource, activeComposerDraftSourceRef: { current: composerDraftSource }, composerDocumentRef, attachmentsRef,
     attachmentPreviewsRef: { current: {} }, mediaAssetAttachmentsRef: { current: {} },
+    discardComposerAnnotationSnapshot,
     draftRef: { current: '' }, messageEditingRef: { current: null },
     queueEditingRef: { current: null }, queueEditLockOwnerRef: { current: null }, queueEditSaveOwnerRef: { current: null },
     queueEditSaveInFlightRef: { current: null }, queueEditScopeExitAttachmentsRef: { current: null },

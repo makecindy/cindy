@@ -552,6 +552,10 @@ import {
   appendNewSessionEditComposer,
 } from '@/session/newSessionCreation';
 import {
+  discardComposerAnnotationSnapshot,
+  type ComposerAnnotationAttachmentSnapshot,
+} from '@/session/composerAnnotationSnapshot';
+import {
   useComposerImageAnnotations,
   type UseComposerImageAnnotationsResult,
 } from '@/session/useComposerImageAnnotations';
@@ -1661,6 +1665,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const [composerDraftSource, setComposerDraftSource] = useState(() =>
     createComposerDraftSource(readImmediateComposerDraftScope(sessionId, routeDraft).document),
   );
+  const activeComposerDraftSourceRef = useRef(composerDraftSource);
+  useEffect(() => {
+    activeComposerDraftSourceRef.current = composerDraftSource;
+  }, [composerDraftSource]);
   const [composerDraftHydrated, setComposerDraftHydrated] = useState(false);
   const appliedRouteDraftRef = useRef<string | null>(null);
   const draftRef = useRef(composerDraftSource.getSnapshot().draft);
@@ -1919,6 +1927,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     attachments: RemoteSerializedAttachment[];
     attachmentPreviews: Record<string, string>;
     mediaAssetAttachments: Record<string, string>;
+    annotations?: ComposerAnnotationAttachmentSnapshot;
   } | null>(null);
   const discardSessionComposerAttachmentStateRef = useRef<() => void>(() => undefined);
   discardSessionComposerAttachmentStateRef.current = () => {
@@ -1937,6 +1946,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         mediaAssetAttachments: Object.fromEntries(
           Object.entries(mediaAssetAttachmentsRef?.current ?? {}).filter(([, id]) => currentAttachmentIds.has(id)),
         ),
+        annotations: composerAnnotationsRef.current?.detachAttachments(currentAttachmentIds),
       };
     }
     const attachmentsById = new Map<string, RemoteSerializedAttachment>();
@@ -4248,7 +4258,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   useEffect(() => () => {
     const editing = queueEditingRef.current;
     if (editing) {
-      const voiceDictationAtExit = voiceDictationMarks.has(voiceDictationScope());
+      const voiceDictationAtExit = voiceDictationMarks.has(`${sessionId}\u0000queue:${editing.clientId}`);
       queueEditingRef.current = null;
       const currentLockOwner = queueEditLockOwnerRef.current;
       const idleLockOwner = currentLockOwner?.clientId === editing.clientId
@@ -4275,24 +4285,31 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const mediaAssetAttachmentsSnapshot = scopeExitSnapshot?.clientId === editing.clientId
         ? scopeExitSnapshot.mediaAssetAttachments
         : (mediaAssetAttachmentsRef?.current ?? {});
+      const annotationsSnapshot = scopeExitSnapshot?.clientId === editing.clientId
+        ? scopeExitSnapshot.annotations
+        : undefined;
       const discardQueueEditTransientAttachmentResources =
         discardQueueEditTransientAttachmentResourcesRef.current;
       const finalize = () => {
+        discardComposerAnnotationSnapshot(annotationsSnapshot);
         discardQueueEditTransientAttachmentResources?.(editing, attachmentsSnapshot);
       };
       const sessionStatus = currentSessionRef?.current?.status;
-      const sessionRemoved = sessionRemovedKeyRef?.current === JSON.stringify([deviceId, sessionId])
+      const sessionRemoved = sessionRemovedKeyRef?.current === sessionId
         || sessionStatus === 'archived'
         || sessionStatus === 'deleted';
+      const activeDraftSource = activeComposerDraftSourceRef?.current;
       const suspended = Boolean(
         !inFlightSave
         && !sendInFlightRef.current
         && !sessionRemoved
         && editing.draftTarget?.suspend({
-          document: composerDraftSource ? composerDraftSource.getSnapshot().document : composerDocumentRef.current,
+          deviceId: deviceIdRef?.current || deviceId,
+          document: activeDraftSource ? activeDraftSource.getSnapshot().document : composerDocumentRef.current,
           attachments: attachmentsSnapshot,
           attachmentPreviews: attachmentPreviewsSnapshot,
           mediaAssetAttachments: mediaAssetAttachmentsSnapshot,
+          annotations: annotationsSnapshot,
           messageFileIds: editing.messageFileIds,
           removedMessageFiles: editing.removedMessageFiles,
           textState: editing.textState,
@@ -4317,7 +4334,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       attachmentsRef.current = [];
       setAttachments([]);
     }
-  }, [composerDraftSource, deviceId, sessionId, voiceDictationMarks, voiceDictationScope]);
+  }, [sessionId]);
 
   useEffect(() => {
     if (canUseRemoteSessionControls) return;
@@ -8929,6 +8946,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         setAttachmentPreviews((current) => Object.fromEntries(
           Object.entries(current).filter(([attachmentId]) => !savedAttachmentIds.has(attachmentId)),
         ));
+        for (const attachmentId of savedAttachmentIds) {
+          composerAnnotationsRef.current?.forgetAttachment(attachmentId);
+        }
         if (queueEditingRef.current?.clientId === editingQueueItem.clientId) {
           finishQueueEditSave();
         }
@@ -9917,6 +9937,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     discardAllPendingUploads();
     const releasedIds = discardQueueEditTransientAttachmentResources(editing, attachmentsAtExit);
     if (releasedIds.size > 0) {
+      for (const attachmentId of releasedIds) {
+        composerAnnotationsRef.current?.forgetAttachment(attachmentId);
+      }
       setAttachmentPreviews((current) => Object.fromEntries(
         Object.entries(current).filter(([attachmentId]) => !releasedIds.has(attachmentId)),
       ));
@@ -10235,6 +10258,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           return merged;
         });
       }
+      composerAnnotationsRef.current?.restoreAttachments(restored.annotations);
     }
     setAttachmentError(null);
     if (restored?.lockOwner) {
@@ -10354,7 +10378,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const resolve = remoteSessionStore.resolveCanonicalDeviceId;
       if (!resolve || resolve(removedDeviceId) !== resolve(deviceId)) return;
     }
-    sessionRemovedKeyRef.current = JSON.stringify([deviceId, sessionId]);
+    sessionRemovedKeyRef.current = sessionId;
     if (queueEditingRef.current && !queueEditSaveInFlightRef.current) {
       exitQueueEdit(false, { restoreStash: false });
     }
@@ -10362,12 +10386,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
   useEffect(() => {
     if (currentSession?.status !== 'archived' && currentSession?.status !== 'deleted') return;
-    sessionRemovedKeyRef.current = JSON.stringify([deviceId, sessionId]);
+    sessionRemovedKeyRef.current = sessionId;
     queueEditDraftScope?.discard();
     if (queueEditingRef.current && !queueEditSaveInFlightRef.current) {
       exitQueueEdit(false, { restoreStash: false });
     }
-  }, [currentSession?.status, deviceId, exitQueueEdit, queueEditDraftScope, sessionId]);
+  }, [currentSession?.status, exitQueueEdit, queueEditDraftScope, sessionId]);
 
   useEffect(() => {
     const editing = queueEditing;

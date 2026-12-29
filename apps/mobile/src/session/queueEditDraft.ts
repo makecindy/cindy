@@ -9,6 +9,10 @@ import type { MobilePendingSendItem } from './pendingSendItems';
 import { releaseQueueEditLockAfter, type QueueEditLockOwner } from './queueEditLifecycle';
 import { remoteSessionStore } from './remoteSessionStore';
 import type { InputProjection, QueuedRemoteMessage, RemoteSerializedAttachment } from './types';
+import {
+  discardComposerAnnotationSnapshot,
+  type ComposerAnnotationAttachmentSnapshot,
+} from './composerAnnotationSnapshot';
 
 export interface QueueEditTransientDiscardTarget {
   clientId: string;
@@ -18,10 +22,12 @@ export interface QueueEditTransientDiscardTarget {
 }
 
 export interface QueueEditSuspendInput {
+  deviceId?: string;
   document: ComposerDocument;
   attachments: readonly RemoteSerializedAttachment[];
   attachmentPreviews?: Readonly<Record<string, string>>;
   mediaAssetAttachments?: Readonly<Record<string, string>>;
+  annotations?: ComposerAnnotationAttachmentSnapshot;
   messageFileIds: ReadonlySet<string>;
   removedMessageFiles: readonly RemoteSerializedAttachment[];
   textState: QueueEditTextState;
@@ -40,6 +46,7 @@ export interface ResumedQueueEdit {
   attachments: RemoteSerializedAttachment[];
   attachmentPreviews: Record<string, string>;
   mediaAssetAttachments: Record<string, string>;
+  annotations?: ComposerAnnotationAttachmentSnapshot;
   messageFileIds: Set<string>;
   removedMessageFiles: RemoteSerializedAttachment[];
   textState: QueueEditTextState;
@@ -64,6 +71,7 @@ interface SuspendedQueueEditEntry {
   attachments: RemoteSerializedAttachment[];
   attachmentPreviews: Record<string, string>;
   mediaAssetAttachments: Record<string, string>;
+  annotations?: ComposerAnnotationAttachmentSnapshot;
   messageFileIds: Set<string>;
   removedMessageFiles: RemoteSerializedAttachment[];
   textState: QueueEditTextState;
@@ -101,11 +109,32 @@ function matchesBase(
     && sameFileIds(base.baseFileIds, fileIdsOf(item.files));
 }
 
-function sameDevice(left: string, right: string): boolean {
-  if (!right || left === right) return true;
+function sameDevice(left: string, right: string, allowEmptyWildcard = false): boolean {
+  if (!right) return allowEmptyWildcard;
+  if (left === right) return true;
   const resolve = remoteSessionStore.resolveCanonicalDeviceId;
   if (!resolve) return false;
-  return resolve(left) === resolve(right);
+  const resolvedLeft = resolve(left);
+  const resolvedRight = resolve(right);
+  return Boolean(resolvedLeft && resolvedRight && resolvedLeft === resolvedRight);
+}
+
+function findEntryRecord(
+  owner: MobileAuthOwnerGeneration,
+  deviceId: string,
+  sessionId: string,
+): { key: string; entry: SuspendedQueueEditEntry } | undefined {
+  const entries = owners.get(owner);
+  if (!entries) return undefined;
+  const exactKey = JSON.stringify([deviceId, sessionId]);
+  const exact = entries.get(exactKey);
+  if (exact) return { key: exactKey, entry: exact };
+  for (const [key, entry] of entries) {
+    if (entry.sessionId === sessionId && sameDevice(entry.deviceId, deviceId)) {
+      return { key, entry };
+    }
+  }
+  return undefined;
 }
 
 function removeEntry(
@@ -122,11 +151,22 @@ function removeEntry(
   return current;
 }
 
+function removeScopeEntry(
+  owner: MobileAuthOwnerGeneration,
+  deviceId: string,
+  sessionId: string,
+): SuspendedQueueEditEntry | undefined {
+  const found = findEntryRecord(owner, deviceId, sessionId);
+  if (!found) return undefined;
+  return removeEntry(owner, found.key, found.entry);
+}
+
 function discardEntry(
   entry: SuspendedQueueEditEntry,
   options: { releaseLock: boolean; discardAttachments: boolean },
 ): void {
   entry.stopWatchingProjection();
+  discardComposerAnnotationSnapshot(entry.annotations);
   if (options.discardAttachments) {
     entry.discardTransientAttachments?.(
       {
@@ -170,7 +210,7 @@ function ensureStoreListeners(): void {
   });
   remoteSessionStore.onSessionRemoved?.((removedDeviceId, removedSessionId) => {
     discardMatching(
-      (entry) => entry.sessionId === removedSessionId && sameDevice(entry.deviceId, removedDeviceId),
+      (entry) => entry.sessionId === removedSessionId && sameDevice(entry.deviceId, removedDeviceId, true),
       { releaseLock: true, discardAttachments: true },
     );
   });
@@ -187,10 +227,9 @@ export function createQueueEditDraftScope(
   deviceId: string,
   sessionId: string,
 ) {
-  const key = JSON.stringify([deviceId, sessionId]);
   return {
     begin(item: QueuedRemoteMessage): QueueEditDraftTarget {
-      const previous = removeEntry(owner, key);
+      const previous = removeScopeEntry(owner, deviceId, sessionId);
       if (previous) discardEntry(previous, { releaseLock: true, discardAttachments: true });
       const base = {
         clientId: item.clientId,
@@ -209,7 +248,9 @@ export function createQueueEditDraftScope(
             if (!matchesBase(base, current)) return false;
           }
           ensureStoreListeners();
-          const displaced = removeEntry(owner, key);
+          const activeDeviceId = input.deviceId || deviceId;
+          const key = JSON.stringify([activeDeviceId, sessionId]);
+          const displaced = removeScopeEntry(owner, activeDeviceId, sessionId);
           if (displaced) discardEntry(displaced, { releaseLock: true, discardAttachments: true });
           const attachments = [...input.attachments];
           const attachmentIds = new Set(attachments.map((file) => file.id));
@@ -219,15 +260,28 @@ export function createQueueEditDraftScope(
           const mediaAssetAttachments = Object.fromEntries(
             Object.entries(input.mediaAssetAttachments ?? {}).filter(([, id]) => attachmentIds.has(id)),
           );
+          const annotations = input.annotations
+            ? {
+                meta: Object.fromEntries(
+                  Object.entries(input.annotations.meta).filter(([id]) => attachmentIds.has(id)),
+                ),
+                generatedFiles: Object.fromEntries(
+                  Object.entries(input.annotations.generatedFiles)
+                    .filter(([id]) => attachmentIds.has(id))
+                    .map(([id, files]) => [id, [...files]]),
+                ),
+              }
+            : undefined;
           const entry: SuspendedQueueEditEntry = {
             owner,
-            deviceId,
+            deviceId: activeDeviceId,
             sessionId,
             ...base,
             document: input.document,
             attachments,
             attachmentPreviews,
             mediaAssetAttachments,
+            ...(annotations ? { annotations } : {}),
             messageFileIds: new Set(input.messageFileIds),
             removedMessageFiles: [...input.removedMessageFiles],
             textState: input.textState,
@@ -268,13 +322,13 @@ export function createQueueEditDraftScope(
       };
     },
     discard(): void {
-      const saved = removeEntry(owner, key);
+      const saved = removeScopeEntry(owner, deviceId, sessionId);
       if (saved) discardEntry(saved, { releaseLock: true, discardAttachments: true });
     },
     take(projection: InputProjection, rows: readonly MobilePendingSendItem[]): ResumedQueueEdit | undefined {
-      const entries = owners.get(owner);
-      const saved = entries?.get(key);
-      if (!saved || projection.sessionId !== sessionId) return undefined;
+      const found = findEntryRecord(owner, deviceId, sessionId);
+      if (!found || projection.sessionId !== sessionId) return undefined;
+      const { key, entry: saved } = found;
       const item = projection.pendingQueue.find((entry) => entry.clientId === saved.clientId);
       if (!item || !matchesBase(saved, item)) {
         if (removeEntry(owner, key, saved)) {
@@ -304,16 +358,22 @@ export function createQueueEditDraftScope(
       }
       removeEntry(owner, key, saved);
       saved.stopWatchingProjection();
+      let lockOwner = saved.lockOwner;
+      if (lockOwner && !lockedOnHost) {
+        void releaseQueueEditLockAfter(lockOwner, null).catch(() => undefined);
+        lockOwner = null;
+      }
       return {
         item,
         document: saved.document,
         attachments: [...saved.attachments],
         attachmentPreviews: { ...saved.attachmentPreviews },
         mediaAssetAttachments: { ...saved.mediaAssetAttachments },
+        ...(saved.annotations ? { annotations: saved.annotations } : {}),
         messageFileIds: queueEditMessageFileIds(saved, projection),
         removedMessageFiles: [...saved.removedMessageFiles],
         textState: saved.textState,
-        lockOwner: saved.lockOwner,
+        lockOwner,
         voiceDictation: saved.voiceDictation,
       };
     },

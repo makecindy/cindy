@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MobileLocalAttachmentUploadCandidate } from '@/session/mobileLocalAttachmentUpload';
 import type { RemoteSerializedAttachment } from '@/session/types';
 import {
+  discardComposerAnnotationSnapshot,
   useComposerImageAnnotations,
   type UseComposerImageAnnotationsOptions,
   type UseComposerImageAnnotationsResult,
@@ -354,5 +355,38 @@ describe('burn source preparation', () => {
     const hook = mountHook();
     expect(hook.api().chatAnnotation.prewarm).toBe(runtime.acquireWarm);
     expect(hook.api().trayAnnotation.prewarm).toBe(runtime.acquireWarm);
+  });
+
+  it('detaches and restores annotated attachment files and stroke metadata across forgetAllAttachments', async () => {
+    const first = mountHook();
+    await chatSubmit(first.api(), 'file:///photos/kept.jpg');
+    const keptCandidate = first.enqueued().at(-1)!;
+    first.api().decorateUploadedAttachment(attachment('kept-1'), keptCandidate);
+
+    await chatSubmit(first.api(), 'file:///photos/stashed.jpg');
+    const stashedCandidate = first.enqueued().at(-1)!;
+    first.api().decorateUploadedAttachment(attachment('stashed-1'), stashedCandidate);
+
+    const snapshot = first.api().detachAttachments(new Set(['kept-1']));
+    act(() => first.api().forgetAllAttachments());
+    await act(async () => undefined);
+
+    expect(runtime.deleted.sort()).toEqual(
+      [stashedCandidate.uri, stashedCandidate.annotation!.sourceUri].sort(),
+    );
+    expect(runtime.deleted).not.toContain(keptCandidate.uri);
+    expect(runtime.deleted).not.toContain(keptCandidate.annotation!.sourceUri);
+
+    const second = mountHook();
+    act(() => second.api().restoreAttachments(snapshot));
+    expect(second.api().trayAnnotation.initialStrokesFor?.(image('kept-1'))).toEqual(STROKES);
+    expect(second.api().trayImageSourceUri('kept-1', keptCandidate.uri)).toBe(
+      keptCandidate.annotation!.sourceUri,
+    );
+
+    discardComposerAnnotationSnapshot(snapshot);
+    await act(async () => undefined);
+    expect(runtime.deleted).toContain(keptCandidate.uri);
+    expect(runtime.deleted).toContain(keptCandidate.annotation!.sourceUri);
   });
 });

@@ -13,6 +13,7 @@ import { ComposerRichInput, type ComposerRichInputHandle, type ComposerRichInput
 import { composerDocumentProjectedText, composerDocumentQuotes, composerDocumentsEqual, composerDocumentHasContent, normalizeComposerDocument, replaceComposerTextRange, resolveComposerDraftSyncAction, serializeComposerDocument, textComposerDocument, type ComposerDocument } from '@/session/composerDocument';
 import { buildQueuedMessageForEngine, buildQueuedTextMessage, buildQueueRowPresentation, createQueueEditTextState, EMPTY_INPUT_PROJECTION, queueEditConfirmedRemovals, queueEditMessageFileIds, resolveQueueEditTextSubmission, queuedMessageReplyQuote } from '@/session/inputProjection';
 import { createQueueEditDraftScope } from '@/session/queueEditDraft';
+import { discardComposerAnnotationSnapshot } from '@/session/composerAnnotationSnapshot';
 import { buildPendingSendItems } from '@/session/pendingSendItems';
 import { acquireQueueEditLock, commitQueueEdit, releaseQueueEditLockAfter } from '@/session/queueEditLifecycle';
 import type { RemoteSession } from '@/session/types';
@@ -24,7 +25,7 @@ import { hasUncreatedHostSession, type DurableOutboxRecord } from '@/session/dur
 import { lateVoiceRefinementPatch, trackLateVoiceRefinement } from '@/session/lateVoiceRefinement';
 import { buildOutboxItem } from '@/session/sessionOutbox';
 
-const pageSource = ts.createSourceFile('session.tsx', readFileSync('app/sessions/[sessionId].tsx', 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+const pageSource = ts.createSourceFile('session.tsx', readFileSync('app/sessions/[sessionId].tsx', 'utf8').replaceAll('\r\n', '\n'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const newSessionSource = ts.createSourceFile('new.tsx', readFileSync('app/sessions/new.tsx', 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const pageCallbacks = new Map<string, string>();
 function collectPageCallbacks(node: ts.Node, sourceFile: ts.SourceFile = pageSource) {
@@ -512,17 +513,19 @@ it.each(['cancel', 'switch', 'dictated-save', 'original-dictation', 'resume-save
     const lock = vi.fn();
     voiceDictationMarks.mark('task');
     voiceDictationMarks.mark('another-task');
+    const draftSource = createComposerDraftSource(stashed);
     const bindings: Record<string, unknown> = {
-      sessionId: 'task', deviceId: 'device', currentSession, currentSessionRef: { current: currentSession },
+      sessionId: 'task', deviceId: 'device', deviceIdRef: { current: 'device' }, currentSession, currentSessionRef: { current: currentSession },
       sessionRemovedKeyRef: { current: null }, composerDocumentRef, draftRef,
       queueEditDraftScope: createQueueEditDraftScope(owner, 'device', 'task'),
       queueEditingRef: { current: null }, messageEditingRef: { current: null }, voiceDictationMarks,
       queueEditLockOwnerRef: { current: null }, queueEditSaveOwnerRef: { current: null },
       queueEditSaveInFlightRef: { current: null }, queueEditScopeExitAttachmentsRef: { current: null },
       discardQueueEditTransientAttachmentResourcesRef: { current: null },
+      composerAnnotationsRef: { current: null }, discardComposerAnnotationSnapshot,
       attachmentsRef: { current: [] }, attachmentPreviewsRef: { current: {} }, mediaAssetAttachmentsRef: { current: {} },
       composerInputRef: { current: { blur: vi.fn(), applyDocumentAndSetSelection: vi.fn(), applyDocumentAndSetSelectionToEnd: vi.fn() } },
-      composerDraftSource: createComposerDraftSource(stashed), pendingSkillSelectionRef: { current: null },
+      composerDraftSource: draftSource, activeComposerDraftSourceRef: { current: draftSource }, pendingSkillSelectionRef: { current: null },
       voiceDictionaryLearningTrackerRef: { current: null }, sendInFlightRef: { current: false },
       syncedComposerDraftRef: { current: null }, composerDocumentProjectedText, composerDocumentHasContent,
       normalizeComposerDocument, composerDocumentsEqual, serializeComposerDocument, resolveComposerDraftSyncAction,
