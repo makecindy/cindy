@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement, useEffect, type ReactElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   auth: { user: { id: 'owner' }, accountGeneration: 1, apiFetch: vi.fn(), getAccessToken: vi.fn(async () => 'fixture') },
   link: { status: 'offline', connectionEpoch: 1, presenceVersion: 1, invoke: vi.fn(), openLink: vi.fn(),
@@ -35,7 +35,8 @@ vi.mock('@/session/mobileDurableOutbox', async () => {
   return { mobileDurableOutbox: createDurableOutbox(storage) };
 });
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'fixture-operation-id' }));
-vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => null }));
+vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: (name: string) => name === 'CindyBackgroundWork'
+  ? { getForegroundState: async () => ({ appState: 'active', windowSceneState: 'foregroundActive' }) } : null }));
 vi.mock('expo-file-system', () => ({ Directory: class {} }));
 vi.mock('expo-file-system/legacy', () => ({
   documentDirectory: 'file:///fixtures/',
@@ -61,6 +62,7 @@ vi.mock('@/device-link/remoteStatus', () => ({ formatRemoteError: String }));
 import { useBotGroupChat } from '@/session/useBotGroupChat';
 import { ApiError, apiFetchRaw } from '@/api/client';
 import { useBotGroupRoster } from '@/session/useBotGroupRoster';
+import { reconcileForegroundStateFromNative, resetAppForegroundStateForTests } from '@/platform/appForegroundState';
 import { botGroupRoute } from '@/session/botGroupNavigation';
 import { mobileDurableOutbox } from '@/session/mobileDurableOutbox';
 import { createDurableOutbox } from '@/session/durableOutbox';
@@ -102,6 +104,11 @@ async function send(input: Record<string, unknown>) {
   await runner.run();
 }
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+function useLongestRetryWait() {
+  const random = vi.spyOn(Math, 'random').mockReturnValue(1);
+  onTestFinished(() => random.mockRestore());
+}
+
 beforeEach(async () => {
   h.historyWriteFails = false;
   h.focused = true;
@@ -125,6 +132,35 @@ beforeEach(async () => {
     throw new Error('Unexpected request');
   });
 });
+it.each(['roster', 'group'])('loads the %s when iOS confirms foreground after a background launch', async entry => {
+  h.appState = 'background';
+  showChat = entry === 'group';
+  const close = vi.fn();
+  const opened = vi.fn();
+  vi.stubGlobal('WebSocket', class { constructor() { opened(); } close = close; });
+  try {
+    await render();
+    expect(h.auth.apiFetch).not.toHaveBeenCalled();
+    expect(opened).not.toHaveBeenCalled();
+    await act(async () => {
+      expect(await reconcileForegroundStateFromNative('device-link-init', { force: true })).toBe(true);
+    });
+    expect(h.appState).toBe('background');
+    if (showChat) {
+      expect(chat.state).toMatchObject({ kind: 'ready', group: { messages: [{ content: 'Fixture message' }] } });
+    } else {
+      expect(roster.items.map(row => row.item.ref.id)).toEqual([id]);
+      expect(h.auth.apiFetch.mock.calls.filter(([path]) => path.startsWith('/v1/conversations?'))).toHaveLength(1);
+    }
+    expect(opened).toHaveBeenCalledTimes(1);
+    await act(async () => h.foreground.forEach(fn => fn('background')));
+    expect(close).toHaveBeenCalledTimes(1);
+  } finally {
+    h.appState = 'active';
+    resetAppForegroundStateForTests();
+  }
+});
+
 it('keeps an unchanged direct group timeline stable across refresh and thread hydration', async () => {
   showChat = true; await render();
   const first = chat.state;
@@ -1473,12 +1509,13 @@ it.each([false, true])('acknowledges only displayed incoming messages with exact
 });
 it.each(['periodic', 'reset', 'reconnect'] as const)('honors a rate-limited group read receipt during %s recovery', async trigger => {
   vi.useFakeTimers();
+  useLongestRetryWait();
   const sockets: Array<{ onmessage: ((event: { data: string }) => void) | null; close(): void; send: ReturnType<typeof vi.fn> }> = [];
   vi.stubGlobal('WebSocket', class {
-    readyState = 1; onmessage = null; onopen = null; onclose: (() => void) | null = null; onerror = null;
+    readyState = 1; onmessage = null; onopen = null; onclose: ((event: { code: number }) => void) | null = null; onerror = null;
     send = vi.fn();
     constructor() { sockets.push(this); }
-    close() { this.onclose?.(); }
+    close() { this.onclose?.({ code: 1006 }); }
   });
   const frame = async (value: unknown) => {
     await act(async () => sockets.at(-1)!.onmessage!({ data: JSON.stringify(value) }));
@@ -2120,6 +2157,146 @@ it('does not retry a rate-limited POST when a later room settles during delivery
   expect(attempts).toBe(2);
 });
 
+it.each([
+  ['INVALID_PARAMS', 400, true, 'group'], ['INVALID_ATTACHMENT', 400, true, 'group'], ['ATTACHMENT_TOO_LARGE', 413, true, 'group'],
+  ['SLOWMODE_LIMITED', 429, false, 'group'], ['PERMISSION_DENIED', 403, false, 'group'], ['SERVICE_ERROR', 503, false, 'group'],
+  ['INVALID_PARAMS', 400, false, 'direct'], ['INVALID_PARAMS', 400, false, 'uncertain'],
+] as const)('only releases a prepared attachment head after a definitive content rejection (%s %s %s %s)', async (code, status, released, scenario) => {
+  const storage = { getAllKeys: async () => [...h.disk.keys()], getItem: async (key: string) => h.disk.get(key) ?? null,
+    setItem: async (key: string, value: string) => { h.disk.set(key, value); }, removeItem: async (key: string) => { h.disk.delete(key); } };
+  const account = getMobileAuthOwner().accountKey;
+  let store = createDurableOutbox(storage); await store.activate(account);
+  const attachments = [{ id, name: 'report.pdf', path: '', ext: 'pdf', size: 42, mimeType: 'application/pdf', category: 'file' as const }];
+  const enqueue = (clientId: string) => enqueueChatMessage(store, account, id, { clientId, text: clientId,
+    mentions: { all: false, botIds: [] }, ...(scenario === 'direct' ? { conversationKind: 'direct' as const } : {}),
+    ...(clientId === 'head' ? { attachments } : {}) }, 0);
+  await enqueue('head'); await enqueue('next');
+  const posted: string[] = [];
+  const client = createChatServerClient(async <T,>(path: string, method?: string, body?: unknown): Promise<T> => {
+    if (path === '/me') return { actor: { id: self, kind: 'human' } } as T;
+    if (method !== 'POST') throw new Error('Unexpected ' + path);
+    const { operationId } = body as { operationId: string };
+    posted.push(operationId);
+    if (scenario === 'uncertain' && posted.length === 1) throw new Error('response lost');
+    if (operationId === 'head') throw new ApiError(code, status, 'refused');
+    return { id: self } as T;
+  });
+  const deliver = () => createChatOutboxDelivery({ store, client, current: () => true, canRun: () => true, accessLost: async () => {} }).run();
+  await deliver();
+  if (scenario === 'uncertain') {
+    await deliver();
+    expect(posted).toEqual(['head', 'head']);
+    expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed', enqueueStarted: true });
+    return;
+  }
+  expect(posted).toEqual(released ? ['head', 'next'] : ['head']);
+  if (!released) return;
+  store = createDurableOutbox(storage); await store.activate(account);
+  expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed', enqueueStarted: false, chat: { input: { attachments } } });
+  await enqueue('later'); await deliver();
+  expect(posted).toEqual(['head', 'next', 'later']);
+});
+
+it.each([false, true])('keeps a conflicted attachment head blocking the room after a later content rejection (reload: %s)', async reload => {
+  showChat = true; await render();
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  const posts: { operationId: string }[] = [];
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path.endsWith('/messages') && options?.method === 'POST') {
+      posts.push(options.body);
+      if (posts.length === 1) throw new ApiError('OPERATION_CONFLICT', 409, 'conflict');
+      if (options.body.operationId === 'head') throw new ApiError('INVALID_PARAMS', 400, 'refused');
+    }
+    return original(path, options);
+  });
+  const account = getMobileAuthOwner().accountKey;
+  const attachments = [{ id, name: 'report.pdf', path: '', ext: 'pdf', size: 42, mimeType: 'application/pdf', category: 'file' as const }];
+  const enqueue = (clientId: string, withAttachment = false) => enqueueChatMessage(mobileDurableOutbox, account, id,
+    { clientId, text: clientId, mentions: { all: false, botIds: [] }, ...(withAttachment ? { attachments } : {}) }, 0);
+  const client = createChatServerClient((path, method = 'GET', body) => h.auth.apiFetch(`/v1${path}`, { method, body, baseUrl: 'https://chat.example.invalid', assertCurrent() {} }));
+  const deliver = () => createChatOutboxDelivery({ store: mobileDurableOutbox, client, current: () => true, canRun: () => true, accessLost: forgetChatMessages }).send(false);
+  await act(async () => { await enqueue('head', true); await enqueue('next'); });
+  await act(async () => { await deliver(); });
+  expect(posts.map(post => post.operationId)).toEqual(['head']);
+  expect(mobileDurableOutbox.getSnapshot()[0]).toMatchObject({ state: 'failed', enqueueStarted: false });
+  if (reload) await act(async () => { await mobileDurableOutbox.activate(''); await mobileDurableOutbox.activate(account); });
+  await act(async () => { await chat.pendingAction!('head', 'retry'); });
+  await act(async () => { await deliver(); });
+  expect(posts.map(post => post.operationId)).toEqual(['head', 'head']);
+  expect(mobileDurableOutbox.getSnapshot()[0]).toMatchObject({ state: 'failed', enqueueStarted: false, chat: { operationConflict: true } });
+  expect(mobileDurableOutbox.getSnapshot()[0]?.chat?.attachmentRejected).toBeUndefined();
+  await act(async () => { await chat.pendingAction!('head', 'cancel'); });
+  await act(async () => { await deliver(); });
+  expect(posts.map(post => post.operationId)).toEqual(['head', 'head', 'next']);
+});
+
+it('cancels a conflicted attachment head and sends the next message once', async () => {
+  showChat = true; await render();
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  const posts: { operationId: string }[] = [];
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path.endsWith('/messages') && options?.method === 'POST') {
+      posts.push(options.body);
+      if (posts.length === 1) throw new ApiError('OPERATION_CONFLICT', 409, 'conflict');
+    }
+    return original(path, options);
+  });
+  const account = getMobileAuthOwner().accountKey;
+  const attachments = [{ id, name: 'report.pdf', path: '', ext: 'pdf', size: 42, mimeType: 'application/pdf', category: 'file' as const }];
+  const enqueue = (clientId: string, withAttachment = false) => enqueueChatMessage(mobileDurableOutbox, account, id,
+    { clientId, text: clientId, mentions: { all: false, botIds: [] }, ...(withAttachment ? { attachments } : {}) }, 0);
+  const client = createChatServerClient((path, method = 'GET', body) => h.auth.apiFetch(`/v1${path}`, { method, body, baseUrl: 'https://chat.example.invalid', assertCurrent() {} }));
+  const deliver = () => createChatOutboxDelivery({ store: mobileDurableOutbox, client, current: () => true, canRun: () => true, accessLost: forgetChatMessages }).send(false);
+  await act(async () => { await enqueue('head', true); await enqueue('next'); });
+  await act(async () => { await deliver(); });
+  expect(posts.map(post => post.operationId)).toEqual(['head']);
+  await act(async () => { await chat.pendingAction!('head', 'cancel'); });
+  await act(async () => { await deliver(); });
+  expect(posts.map(post => post.operationId)).toEqual(['head', 'next']);
+  expect(mobileDurableOutbox.getSnapshot().some(row => row.item.clientId === 'head')).toBe(false);
+});
+
+it.each([false, true])('cancels a queued chat image during upload persistence without posting or restoring it (unmount: %s)', async unmount => {
+  showChat = true;
+  await render();
+  const account = getMobileAuthOwner().accountKey;
+  const clientId = 'cancel-image';
+  const file = { name: 'photo.jpg', mimeType: 'image/jpeg', size: 42 };
+  await act(async () => {
+    await enqueueChatMessage(mobileDurableOutbox, account, id, {
+      clientId, text: '', mentions: { all: false, botIds: [] },
+    }, 0, undefined, undefined, {
+      item: buildOutboxItem({ clientId, sessionId: id, text: '', permissionModeAtSend: 'default', readyAttachments: [],
+        claimedUploads: [{ localId: 'picked', failed: false, kind: 'image', name: file.name }] }),
+      uploads: [{ ...file, slot: 0, fileName: 'slot-0.jpg', kind: 'image' }],
+    });
+  });
+  expect(chat.pending?.[0]).toMatchObject({ state: 'queued', enqueueStarted: false });
+  const { default: storage } = await import('@react-native-async-storage/async-storage');
+  let cancellation: Promise<unknown> | undefined;
+  vi.mocked(storage.setItem).mockImplementationOnce(async (key, value) => {
+    if (JSON.parse(value).item?.attachmentSlots[0]) {
+      cancellation = chat.pendingAction!(clientId, 'cancel').catch(error => error);
+      if (unmount) { root!.unmount(); root = undefined; }
+    }
+    h.disk.set(key, value);
+  });
+  const client = createChatServerClient((path, method = 'GET', body) => h.auth.apiFetch(`/v1${path}`, { method, body, assertCurrent() {} }));
+  const runner = createChatOutboxDelivery({ store: mobileDurableOutbox, client, current: () => true,
+    canRun: () => true, accessLost: forgetChatMessages,
+    upload: async () => ({ ...file, id: self, ext: '.jpg', category: 'image', path: '' }) });
+  await act(async () => {
+    await runner.send(false);
+    expect(cancellation).toBeDefined();
+    expect.soft(await cancellation).toBeUndefined();
+    await mobileDurableOutbox.activate('');
+    await mobileDurableOutbox.activate(account);
+    await runner.send(true);
+  });
+  expect.soft(h.auth.apiFetch.mock.calls.filter(([path, options]) => path.endsWith('/messages') && options?.method === 'POST')).toHaveLength(0);
+  expect(mobileDurableOutbox.getSnapshot()).toEqual([]);
+});
+
 it.each([400, 403])('can cancel a definitely refused %s send after reload and unblock the next message', async status => {
   showChat = true; await render();
   const original = h.auth.apiFetch.getMockImplementation()!;
@@ -2651,6 +2828,7 @@ describe('incremental mobile group sync and 429 resilience', () => {
 
   it('recovers a hung ready actor-head request at the deadline without accepting its late response', async () => {
     vi.useFakeTimers();
+    useLongestRetryWait();
     const { opened, deliver } = fakeSockets();
     const original = h.auth.apiFetch.getMockImplementation()!;
     let release!: () => void;
@@ -2789,6 +2967,7 @@ describe('incremental mobile group sync and 429 resilience', () => {
 
   it.each([503, 429])('recovers a failed ready actor-head request without bypassing Retry-After for %s', async status => {
     vi.useFakeTimers();
+    useLongestRetryWait();
     const { opened, deliver } = fakeSockets();
     const original = h.auth.apiFetch.getMockImplementation()!;
     const retryDelay = status === 429 ? 65_000 : 1_000;
@@ -2819,8 +2998,35 @@ describe('incremental mobile group sync and 429 resilience', () => {
     expect(chat.verified).toBe(true);
   });
 
+  it.each(['room', 'list'] as const)('reconnects the %s at once when the app returns to the foreground during a service restart wait', async surface => {
+    vi.useFakeTimers();
+    useLongestRetryWait();
+    const { opened, deliver } = fakeSockets();
+    const tick = async (ms: number) => { await act(async () => vi.advanceTimersByTimeAsync(ms)); };
+    const appState = async (state: 'background' | 'active') => {
+      await act(async () => { h.appState = state; for (const listener of [...h.foreground]) listener(state); });
+      await tick(0);
+    };
+    showChat = surface === 'room'; await render();
+    const count = opened.length;
+    const dropped = opened.at(-1)!;
+    await deliver(dropped, { type: 'ready', actorId: self });
+    await tick(12_000);
+    await act(async () => { dropped.onclose!({ code: 1012 }); });
+    await tick(2_000);
+    await appState('background');
+    await tick(1_000);
+    expect(opened).toHaveLength(count);
+    await appState('active');
+    expect(opened).toHaveLength(count + 1);
+    await deliver(opened.at(-1)!, { type: 'ready', actorId: self });
+    await tick(10_000);
+    expect(opened).toHaveLength(count + 1);
+  });
+
   it('reconnects on a real close and preserves exponential retries through consecutive failed sockets', async () => {
     vi.useFakeTimers();
+    useLongestRetryWait();
     const { opened, deliver } = fakeSockets();
     const tick = async (ms: number) => { await act(async () => vi.advanceTimersByTimeAsync(ms)); };
     showChat = true; await render();
@@ -2847,6 +3053,7 @@ describe('incremental mobile group sync and 429 resilience', () => {
 
   it('refreshes group HTTP history during repeated socket failures without restarting socket backoff', async () => {
     vi.useFakeTimers();
+    useLongestRetryWait();
     const { opened, deliver } = fakeSockets();
     const original = h.auth.apiFetch.getMockImplementation()!;
     let roomName = room.name;
@@ -2995,6 +3202,7 @@ describe('incremental mobile group sync and 429 resilience', () => {
 
   it.each(['disconnect', 'blur', 'account', 'background'])('discards a late group handshake after %s', async transition => {
     vi.useFakeTimers();
+    useLongestRetryWait();
     const { opened, deliver } = fakeSockets();
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });

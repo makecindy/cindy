@@ -13,7 +13,7 @@ import { getGhostCard } from '../../../desktop/src/main/cindy-brain/cardStoreDb.
 import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
-import { messages, sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { ghostCards, messages, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { GHOST_ASSISTANT_HOOK_TIMEOUT_MS } from '../../../desktop/src/shared/ghost.js';
@@ -375,6 +375,36 @@ for (const [name, lose] of [
     assert.equal(reached, 1);
     assert.equal(await getGhostCard((await f.replies())[0]!.clientId), null);
     assert.equal(f.pushes.some(push => push.channel === 'ghosts:card-updated'), false);
+  });
+}
+
+for (const [verdict, intercept] of [
+  [{ action: 'rewrite', text: 'Changed.' }, (t, f, undo) => {
+    const tx = f.client.tx.bind(f.client);
+    t.mock.method(f.client, 'tx', async (...args: Parameters<typeof tx>) => {
+      if (args[0] === 'message.updateContent') await undo();
+      return tx(...args);
+    });
+  }],
+  [{ action: 'render', html: '<div>card</div>' }, (t, f, undo) => {
+    const insert = f.client.drizzle.insert.bind(f.client.drizzle);
+    t.mock.method(f.client.drizzle, 'insert', (table: typeof ghostCards) => {
+      if (table === ghostCards) undo();
+      return insert(table);
+    });
+  }],
+] as Array<[Verdict, (t: TestContext, f: Fixture, undo: () => unknown) => void]>) {
+  test(`a ${verdict.action} that is being saved at the moment the reply is undone changes nothing and tells nobody`, async t => {
+    const f = await fixture(t);
+    await f.turn('Original.');
+    await f.waitForAsk(1);
+    let undone = 0;
+    intercept(t, f, () => { undone += 1; return f.client.drizzle.update(messages).set({ rewindAt: 5 }).where(eq(messages.role, 'assistant')).run(); });
+    await f.plugin.asked[0]!.answer(verdict);
+    await f.waitForMarks([true, false]);
+    const [reply] = await f.replies();
+    assert.deepEqual([undone, reply!.content, reply!.rewindAt, await getGhostCard(reply!.clientId)], [1, 'Original.', 5, null]);
+    assert.deepEqual([f.rewrites(), f.pushes.some(push => push.channel === 'ghosts:card-updated')], [[], false]);
   });
 }
 

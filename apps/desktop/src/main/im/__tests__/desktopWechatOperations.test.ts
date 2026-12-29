@@ -19,17 +19,15 @@ vi.mock('electron', () => ({
   app: { getPath: () => h.root, getVersion: () => '1' },
 }));
 vi.mock('../../appSessionState.js', () => ({
-  activeOwnerScopeKey: () => h.owner, ownerScopedUserDataPath: () => path.join(h.root, h.owner),
+  activeOwnerScopeKey: () => h.owner, ownerScopedUserDataPath: (...parts: string[]) => path.join(h.root, h.owner, ...parts),
 }));
 vi.mock('../ownerScopedStorage', () => ({
   assertOwnerScopeSettledForWrite: (owner: string) => { if (owner !== h.owner) throw Error('owner changed'); },
   ownerScopedImUserDataPath: (...parts: string[]) => path.join(h.root, h.owner, ...parts),
 }));
-vi.mock('../../hook-control/projectCatalog', () => ({ loadImProjectCatalog: vi.fn() }));
 vi.mock('../../cindy-brain/index.js', () => ({ getGhostManager: vi.fn(), isGhostAvailableForActiveSession: vi.fn() }));
 vi.mock('../../cindy-brain/taskCapability.js', () => ({ hasPluginTargetApproval: vi.fn() }));
 vi.mock('../../cindy-brain/runtime/electronSandboxAdapter.js', () => ({ sendToCurrentGhostLogic: vi.fn() }));
-vi.mock('../shared/controlProjects', () => ({ setControlProjectCatalogSource: vi.fn() }));
 vi.mock('../../maker-ipc/sessionRuntimeControl.js', () => ({}));
 vi.mock('../imessage/adapter', () => ({}));
 vi.mock('../feishu/legacySessionBackfill', () => ({}));
@@ -178,13 +176,30 @@ it('rejects a startup-queued WeChat operation if the owner changes before activa
   } finally { unbind.mockRestore(); }
 });
 
-it('queues reset-working-directory, cancel-authorization, and set-sync-desktop-replies while IM startup activates the account boundary', async () => {
+it('preserves a saved notice preference across restart and writes from an older WeChat client', async () => {
+  await expect(call('set-long-task-processing-notice', false)).resolves.toMatchObject({ longTaskProcessingNotice: false });
+  await stopImConnection('restart');
+  h.im = new WechatIM(deps({ host: imHost, createTransport: connect, openAuthorizationUrl: h.open }));
+  h.ready.mockClear();
+  startImConnection();
+  await vi.waitFor(() => expect(h.ready).toHaveBeenCalledOnce());
+  await expect(call('get-channel-settings:v2')).resolves.toMatchObject({ longTaskProcessingNotice: false });
+  const legacy = { version: 1, workingDir: null, workingDirAvailable: true };
+  await expect(call('get-channel-settings')).resolves.toEqual(legacy);
+  await expect(call('set-sync-desktop-replies', true)).resolves.toMatchObject({ ...legacy, syncDesktopReplies: true });
+  await expect(call('reset-working-directory')).resolves.toEqual(legacy);
+  await expect(call('get-channel-settings:v2')).resolves.toEqual({
+    ...legacy, syncDesktopReplies: true, longTaskProcessingNotice: false,
+  });
+});
+
+it('queues reset-working-directory, cancel-authorization, and switch updates while IM startup activates the account boundary', async () => {
   const ownerRoot = path.join(h.root, 'A');
   const workDir = path.join(ownerRoot, 'work');
   fs.mkdirSync(workDir, { recursive: true });
   fs.writeFileSync(
     path.join(ownerRoot, 'wechat-channel.json'),
-    JSON.stringify({ version: 1, workingDir: workDir, syncDesktopReplies: false }),
+    JSON.stringify({ version: 1, workingDir: workDir, syncDesktopReplies: false, longTaskProcessingNotice: true }),
   );
   await stopImConnection('restart');
   h.ready.mockClear();
@@ -194,12 +209,21 @@ it('queues reset-working-directory, cancel-authorization, and set-sync-desktop-r
   const reset = call('reset-working-directory');
   const cancel = call('cancel-authorization');
   const syncReplies = call('set-sync-desktop-replies', true);
+  const longTaskNotice = call('set-long-task-processing-notice', false);
   expect(h.ready).not.toHaveBeenCalled();
   starting.resolve();
   await expect(reset).resolves.toMatchObject({ version: 1, workingDir: null, workingDirAvailable: true });
   await expect(cancel).resolves.toEqual({ ok: true });
   await expect(syncReplies).resolves.toMatchObject({ version: 1, workingDir: null, workingDirAvailable: true, syncDesktopReplies: true });
+  await expect(longTaskNotice).resolves.toMatchObject({
+    version: 1, workingDir: null, workingDirAvailable: true, syncDesktopReplies: true, longTaskProcessingNotice: false,
+  });
   expect(h.ready).toHaveBeenCalledOnce();
+
+  const legacy = await call('get-channel-settings');
+  expect(legacy).not.toHaveProperty('syncDesktopReplies');
+  expect(legacy).not.toHaveProperty('longTaskProcessingNotice');
+  await expect(call('set-long-task-processing-notice', 'no')).rejects.toThrow('WECHAT_LONG_TASK_PROCESSING_NOTICE_INVALID');
 });
 
 it('rejects startup-queued WeChat settings and cancel operations if the owner changes before activation finishes', async () => {
@@ -216,11 +240,13 @@ it('rejects startup-queued WeChat settings and cancel operations if the owner ch
   const reset = call('reset-working-directory');
   const cancel = call('cancel-authorization');
   const syncReplies = call('set-sync-desktop-replies', true);
+  const longTaskNotice = call('set-long-task-processing-notice', false);
   h.owner = 'B';
   starting.resolve();
   await expect(reset).rejects.toThrow('WECHAT_WORKING_DIR_UPDATE_FAILED');
   await expect(cancel).rejects.toThrow('[PRECONDITION_FAILED] Domestic IM ownership changed');
   await expect(syncReplies).rejects.toThrow('[PRECONDITION_FAILED] Domestic IM ownership changed');
+  await expect(longTaskNotice).rejects.toThrow('[PRECONDITION_FAILED] Domestic IM ownership changed');
   expect(fs.readFileSync(settingsB, 'utf8')).toBe(originalB);
 });
 

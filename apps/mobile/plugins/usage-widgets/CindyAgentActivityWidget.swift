@@ -265,7 +265,7 @@ private struct AgentActivityBanner: View {
     HStack(spacing: 12) {
       AgentActivityMascot(state: state, size: 38, showBadge: true)
       VStack(alignment: .leading, spacing: 4) {
-        Text(state.title).font(.headline).lineLimit(1).privacySensitive()
+        Text(state.title).font(.headline).foregroundStyle(.primary).lineLimit(1).privacySensitive()
         Text(state.detail)
           .font(.subheadline).foregroundStyle(state.tint(in: .banner)).lineLimit(2)
       }
@@ -273,9 +273,6 @@ private struct AgentActivityBanner: View {
       AgentActivityCounts(state: state, size: 18, tints: .banner)
     }
     .padding(16)
-    .activityBackgroundTint(WidgetPalette.background)
-    .activitySystemActionForegroundColor(WidgetPalette.ink)
-    .foregroundStyle(WidgetPalette.ink)
   }
 }
 

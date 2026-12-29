@@ -206,6 +206,7 @@ it('keeps one SQLite subject when a detail request overlaps the committed local 
 async function withReporting(extra: Pick<PluginUsageReporting, 'resolveEncoding'> = {}) {
   await service.close();
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
+  vi.setSystemTime(clock);
   const target = {
     serverRoot: 'https://plugins.example',
     ownerId: 'owner',
@@ -237,6 +238,42 @@ async function withReporting(extra: Pick<PluginUsageReporting, 'resolveEncoding'
 
 const reportedIdentity = { ...identity, releaseId: 'release' };
 
+it('keeps delivered checks, new tools and child tasks out of local usage and preserves applied checks', async () => {
+  const reporting = await withReporting({ resolveEncoding: async () => ({ format: 'usage-buckets-v3' }) });
+  const handle = (await service.ensure(reportedIdentity))!;
+  const admit = service.captureReporting();
+  service.reportFunctionalCall(handle, admit, now, 'control-point', 'user');
+  service.accept(handle, 'applied', 'route', null, now, 'control-point', admit, 'user');
+  service.reportFunctionalCall(handle, admit, now, 'panel', 'user');
+  for (let i = 0; i < 1000; i++) service.reportFunctionalCall(handle, admit, now, 'execution', 'unspecified');
+  service.reportFunctionalCall(handle, admit, now, 'tool', 'automatic', 'functional', 'extra');
+  service.settle(handle, 'extra', 'failed', true);
+  await service.close(2_000, true);
+  expect(reporting.send.mock.calls[0]?.[1]).toEqual(expect.arrayContaining([
+    expect.objectContaining({ kind: 'control-point', count: 1, projection: 'market' }),
+    expect.objectContaining({ kind: 'control-point', count: 1, projection: 'legacy' }),
+    expect.objectContaining({ kind: 'panel', count: 1, projection: 'market' }),
+    expect.objectContaining({ kind: 'execution', count: 1000, projection: 'market' }),
+    expect.objectContaining({ kind: 'tool', count: 1, failedCount: 1, projection: 'market' }),
+  ]));
+  expect(db.prepare('SELECT call_id FROM plugin_usage_events').all()).toEqual([{ call_id: 'applied' }]);
+});
+
+it('closes a short session with the queued tool outcome and a non-persisted managed interaction', async () => {
+  const reporting = await withReporting({ resolveEncoding: async () => ({ format: 'usage-buckets-v3' }) });
+  const handle = (await service.ensure(reportedIdentity))!;
+  service.accept(handle, 'tool-a', 'private-tool', null, now, 'tool', undefined, 'user', true);
+  service.settle(handle, 'tool-a', 'failed');
+  service.reportFunctionalCall(handle, service.captureReporting(), now, 'interaction', 'automatic');
+  await service.close(2_000, true);
+  expect(reporting.send).toHaveBeenCalledTimes(1);
+  expect(reporting.send.mock.calls[0]?.[1]).toEqual(expect.arrayContaining([
+    expect.objectContaining({ kind: 'tool', count: 1, failedCount: 1 }),
+    expect.objectContaining({ kind: 'interaction', count: 1, source: 'automatic' }),
+  ]));
+  expect(db.prepare('SELECT count(*) AS n FROM plugin_usage_events').get()).toEqual({ n: 1 });
+});
+
 it.each(['usage-buckets-v1', 'usage-buckets-v2'] as const)(
   'uploads a tool that settles at minute five before quitting at minute eleven (%s)', async format => {
     const reporting = await withReporting({ resolveEncoding: async () => ({ format, failedCount: true }) });
@@ -245,9 +282,9 @@ it.each(['usage-buckets-v1', 'usage-buckets-v2'] as const)(
     service.accept(handle, 'call', 'private-tool', null, now, 'tool', undefined, 'user', true);
     await vi.advanceTimersByTimeAsync(300_000);
     service.settle(handle, 'call', 'succeeded');
-    await vi.advanceTimersByTimeAsync(299_999);
+    await vi.advanceTimersByTimeAsync(1_999);
     expect(reporting.send).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(60_001);
+    await vi.advanceTimersByTimeAsync(1_001);
     await service.close();
 
     expect(reporting.send).toHaveBeenCalledOnce();
@@ -266,16 +303,16 @@ it('reports an unresolved tool in the current batch and keeps a late failure loc
   service.accept(handle, 'first', 'private-tool', null, now, 'tool');
   await vi.advanceTimersByTimeAsync(300_000);
   service.accept(handle, 'late', 'private-tool', null, Date.now(), 'tool', undefined, 'unspecified', true);
-  await vi.advanceTimersByTimeAsync(360_000);
-  expect(reporting.send).toHaveBeenCalledOnce();
-  expect(reporting.send.mock.calls[0]?.[1]).toEqual([{
-    eventId: expect.any(String), releaseId: 'release', bucketStart: new Date(now).toISOString(), count: 2,
+  await vi.advanceTimersByTimeAsync(660_000);
+  expect(reporting.send).toHaveBeenCalledTimes(2);
+  expect(reporting.send.mock.calls[1]?.[1]).toEqual([{
+    eventId: expect.any(String), releaseId: 'release', bucketStart: new Date(now).toISOString(), count: 1,
     kind: 'tool', source: 'unspecified',
   }]);
 
   service.settle(handle, 'late', 'failed');
   await vi.advanceTimersByTimeAsync(660_000);
-  expect(reporting.send).toHaveBeenCalledOnce();
+  expect(reporting.send).toHaveBeenCalledTimes(2);
   expect(db.prepare('SELECT outcome FROM plugin_usage_events WHERE call_id=?').get('late')).toEqual({ outcome: 'failed' });
 });
 
@@ -295,18 +332,19 @@ it('counts only observed tool terminals in their original time bucket and keeps 
   service.accept(handle, 'execution', 'private-operation', 'private-session', now - 1, 'execution');
   service.accept(handle, 'lost', 'private-operation', 'private-session', now - 1, 'tool', undefined, 'user', true);
   await service.summary(handle.subjectId);
-  await vi.advanceTimersByTimeAsync(630_001);
+  await vi.advanceTimersByTimeAsync(635_000);
   const project = () => reporting.send.mock.calls.flatMap(([, rows]) => rows as PluginUsageBucketV2[])
     .map(({ eventId: _, ...row }) => row);
   const expectedStart = new Date(now - 600_000).toISOString();
   const uploaded = project();
   expect(uploaded).toEqual([
     { releaseId: 'release', bucketStart: expectedStart, kind: 'tool', source: 'user', count: 3, failedCount: 2 },
-    { releaseId: 'release', bucketStart: expectedStart, kind: 'tool', source: 'user', count: 2 },
+    { releaseId: 'release', bucketStart: expectedStart, kind: 'tool', source: 'user', count: 1 },
     { releaseId: 'release', bucketStart: expectedStart, kind: 'execution', source: 'unspecified', count: 1 },
+    { releaseId: 'release', bucketStart: expectedStart, kind: 'tool', source: 'user', count: 1 },
   ]);
   service.settle(handle, 'lost', 'failed');
-  await vi.advanceTimersByTimeAsync(630_001);
+  await vi.advanceTimersByTimeAsync(635_000);
   expect(project()).toEqual(uploaded);
 });
 
@@ -347,7 +385,7 @@ it.each(['waiting', 'sealed', 'in-flight'] as const)('clears plugin A while keep
   service.accept(b, 'b', 'status', null, now);
   service.accept(a, 'a', 'status', null, now);
   await service.summary(a.subjectId);
-  if (phase !== 'waiting') await vi.advanceTimersByTimeAsync(630_001);
+  if (phase !== 'waiting') await vi.advanceTimersByTimeAsync(3_001);
   const sealed = reporting.send.mock.calls[0]?.[1];
   await service.clear(a.subjectId);
   if (phase === 'in-flight') expect(flight?.aborted).toBe(false);

@@ -279,7 +279,7 @@ export function shouldRebuildForContextPressure(
 
 export function isSyntheticUser(message: OverflowSourceMessage): boolean {
   if (message.role !== 'user') return false;
-  return message.historyOnly === true || extractPlainText(message.content).startsWith(SYNTHETIC_TRIGGER_PREFIX);
+  return message.historyOnly === true || message.agentMeta?.engineReported === true || extractPlainText(message.content).startsWith(SYNTHETIC_TRIGGER_PREFIX);
 }
 
 function hasTurnSideEffects(messagesAfterUser: OverflowSourceMessage[]): boolean {
@@ -1000,6 +1000,8 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
         sessionId,
         targetContextWindow: await rebuildWindow(sessionId, sessionRow, undefined, live?.getUsageSnapshot?.().contextWindow),
         nextInputChars: oversized ? CODEX_HISTORY_CONTINUE_MESSAGE.length : extractPlainText(sourceText).length,
+        allowLocalWriteReceipts: sessionRow.source === 'desktop' && !sessionRow.agentDeviceId
+          && !plan.skipGenericReplay && !sharedTaskReplayAuthor(plan) && !readMessageSourceDevice(plan.sourceUserAgentMeta),
         reason: oversized ? 'native-session-recovery' : 'context-overflow',
         companion: isBotChatContext(sessionRow),
         ...(await companionRecall(sessionId, isBotChatContext(sessionRow))),

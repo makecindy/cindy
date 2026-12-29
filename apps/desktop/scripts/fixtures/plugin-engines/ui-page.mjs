@@ -6,6 +6,7 @@ export default {
   notCovered:
     'Engine processes, ACP sessions, task creation and sending, and the full composer and sidebar',
   cases: {
+    'antigravity-custom': { about: 'A custom Gemini connection is named beside the model and uses the Antigravity harness', viewport: { width: 840, height: 600 } },
     'byok-droid-upstream': { about: 'A locked BYOK supplier exposes application guidance for pure and mixed models' },
     'byok-droid-effort': { about: 'Plugin-only enterprise BYOK model uses its catalog reasoning levels' },
     'byok-droid-ready': { about: 'Plugin-only BYOK model: direct engine selection, favorites and the engine options' },
@@ -25,6 +26,24 @@ export default {
     'task-engine-gone': { about: 'The plugin providing the task engine was removed: generic engine label and built-in models for switching' },
   },
   async check(page, ui) {
+    if (ui.case === 'antigravity-custom') {
+      const trigger = page.getByRole('button', { name: /Gemini Neon/ });
+      if (ui.role === 'after') {
+        await trigger.getByText('Orchid API', { exact: true }).waitFor();
+        if (!(await trigger.getAttribute('aria-label'))?.includes('Antigravity · Orchid API · Gemini Neon'))
+          throw new Error('The model trigger must identify the harness, provider and model');
+      }
+      await trigger.click();
+      await page.locator('[data-rail-item="provider:orchid"]').click();
+      const row = page.getByRole('option', { name: /Gemini Neon/ });
+      await row.hover();
+      await row.locator('[data-row-customize]').click();
+      const harness = page.locator('[data-engine-capsule="acp:_root__cindy-antigravity-acp:agy"][aria-pressed="true"]');
+      await harness.waitFor();
+      if (ui.role === 'after' && (await harness.innerText()).trim() !== 'Antigravity')
+        throw new Error('The routed harness should show its engine name');
+      return;
+    }
     if (ui.case === 'byok-droid-upstream') {
       await page.locator('[data-rail-item="all"]').click();
       const row = page.getByRole('option', { name: /Sonnet 5.5 · Droid/ });

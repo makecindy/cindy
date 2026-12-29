@@ -57,6 +57,7 @@ import { ownerScopedImSecrets, assertOwnerScopeSettledForWrite } from './ownerSc
 import { captureImAccountGeneration, isImAccountGenerationCurrent } from './accountBoundary';
 import { getDbClient } from '../localDb/client/current';
 import { WechatIM, WECHAT_AUTH_BASE_URL } from './wechat/WechatIM';
+import { readWechatChannelSettings } from './wechat/channelSettings';
 import {
   WECHAT_COMPATIBILITY_POLICY_PRODUCTION_CONFIG,
   WechatCompatibilityPolicyService,
@@ -327,6 +328,7 @@ export const wechatIm = new WechatIM({
   captureAccountGeneration: captureImAccountGeneration,
   isAccountGenerationCurrent: isImAccountGenerationCurrent,
   isCompatibilityDisabled: () => wechatCompatibilityPolicy.isDisabled(),
+  processingNoticesEnabled: () => readWechatChannelSettings().longTaskProcessingNotice !== false,
 });
 wechatCompatibilityPolicy.subscribe((decision) => {
   if (!regionalClientGate.admits('wechat')) return;

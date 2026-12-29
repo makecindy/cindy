@@ -2,10 +2,11 @@ import { mp4Metadata, readMovieMetadata } from '@cindy/im/media';
 import { runOutsideDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { runOutsideTaskActionContext } from '../../maker-ipc/taskActionAuthorization.js';
 import type { DomesticWechatPorts } from '../domesticImOperationsCore.js';
-import { captureWechatSettings, readWechatChannelSettings, resetWechatWorkingDir, writeWechatCompanionBinding, writeWechatSyncDesktopReplies, writeWechatWorkingDir } from './channelSettings.js';
+import { captureWechatSettings, readWechatChannelSettings, resetWechatWorkingDir, writeWechatCompanionBinding, writeWechatLongTaskProcessingNotice, writeWechatSyncDesktopReplies, writeWechatWorkingDir } from './channelSettings.js';
 import type { DomesticImScope } from '../domesticImOwnershipCore.js';
 import { wechatActivateBindingEpoch, wechatCloseBindingEpoch, wechatCommitPollBatch, wechatStopAll, wechatUnbindCleanup } from '../../localDb/worker/opHandlers/wechatTx.js';
 import { getCurrentDbClientSnapshot } from '../../localDb/client/current.js';
+import { isDbTransportOutcomeUnknown } from '../../localDb/client/DbTransport.js';
 import { findImQuestionReply } from '../shared/questionPresentation';
 import { attributeImQuestion } from '../shared/interactionCardModel';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -191,6 +192,15 @@ function mayContinue(scope?: DomesticImScope, committed?: () => void) {
   }
 }
 
+function isScopeCurrent(scope?: DomesticImScope): boolean {
+  try {
+    scope?.assertCurrent();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export interface WechatIMDeps {
   host: IMHost;
   instanceScope?: DomesticImScope & { assertDeliveryCurrent?(): void };
@@ -203,6 +213,7 @@ export interface WechatIMDeps {
   captureAccountGeneration(): number | null;
   isAccountGenerationCurrent(generation: number): boolean;
   isCompatibilityDisabled(): boolean;
+  processingNoticesEnabled?: () => boolean;
   now?: () => number;
 }
 
@@ -1258,19 +1269,26 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         let committed;
         try {
           scope?.assertCurrent();
-          committed = await this.#requireStore().commitPollBatch({
-            bindingEpoch: binding.bindingEpoch,
-            expectedCursor: cursor,
-            nextCursor: result.cursor,
-            expiryNotice: result.messages.length ? imText('imBot.text.wechat.reply.queueExpired') : undefined,
-            now,
-            messages: inputs,
-            mediaBlobs,
-            mediaRefs,
-            fileAttachments,
-          }, scope && !this.#instance
-            ? args => runWechatWrite(this.#deps.getDbClient(), scope.assertCurrent, db => wechatCommitPollBatch(db, args))
-            : undefined);
+          try {
+            committed = await this.#requireStore().commitPollBatch({
+              bindingEpoch: binding.bindingEpoch,
+              expectedCursor: cursor,
+              nextCursor: result.cursor,
+              expiryNotice: result.messages.length ? imText('imBot.text.wechat.reply.queueExpired') : undefined,
+              now,
+              messages: inputs,
+              mediaBlobs,
+              mediaRefs,
+              fileAttachments,
+            }, scope && !this.#instance
+              ? args => runWechatWrite(this.#deps.getDbClient(), scope.assertCurrent, db => wechatCommitPollBatch(db, args))
+              : undefined);
+          } catch (error) {
+            if (allFileAttachments.length > 0 && !isDbTransportOutcomeUnknown(error) && isScopeCurrent(scope)) {
+              await this.media.removeUncommittedWechatFiles(allFileAttachments, new Set()).catch(() => undefined);
+            }
+            throw error;
+          }
           scope?.assertCurrent();
           if (committed.committed) this.#publishExpiryHistory(committed.history, generation);
           await this.media.removeUncommittedWechatFiles(
@@ -1542,6 +1560,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     const active: ActiveTask = { task, terminalCommitted: false };
     this.#activeTasks.set(task.peerId, active);
     const stopTyping = await this.#startTyping(task);
+    let accepted = false;
     let dispatch;
     try {
       if (!signal || signal.aborted) throw new Error('WECHAT_CONNECTION_STOPPED');
@@ -1599,7 +1618,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         isInputCurrent: () => !signal.aborted,
         beforeProviderStart: async () => {
           if (signal.aborted) throw new Error('WECHAT_CONNECTION_STOPPED');
-          const accepted = await this.#requireStore().markAccepted(task.bindingEpoch, task.id);
+          if (!accepted) accepted = await this.#requireStore().markAccepted(task.bindingEpoch, task.id);
           if (!accepted) throw new Error('WECHAT_ACCEPT_CAS_REJECTED');
           if (signal.aborted) throw new Error('WECHAT_CONNECTION_STOPPED');
         },
@@ -1614,18 +1633,17 @@ export class WechatIM extends BaseIM implements RichChannelIM {
           void this.#requireStore().setWaitingDesktop(task.bindingEpoch, task.id, state === 'waiting')
             .catch(error => this.log.warn('WeChat waiting state not persisted', { code: machineErrorCode(error) }));
         },
-        ...(requesterIsOwner
-          ? {}
-          : {
-              turnPermissionPolicy: createWechatTurnPermissionPolicy(task.id, {
-                isOwner: requesterIsOwner,
-                onInteractionStateChange: (state) => {
-                  if (signal.aborted) return;
-                  void this.#requireStore().setWaitingDesktop(task.bindingEpoch, task.id, state === 'waiting')
-                    .catch(error => this.log.warn('WeChat waiting state not persisted', { code: machineErrorCode(error) }));
-                },
-              }),
-            }),
+        ...(() => {
+          const turnPermissionPolicy = createWechatTurnPermissionPolicy(task.id, {
+            isOwner: requesterIsOwner,
+            onInteractionStateChange: (state) => {
+              if (signal.aborted) return;
+              void this.#requireStore().setWaitingDesktop(task.bindingEpoch, task.id, state === 'waiting')
+                .catch(error => this.log.warn('WeChat waiting state not persisted', { code: machineErrorCode(error) }));
+            },
+          });
+          return turnPermissionPolicy ? { turnPermissionPolicy } : {};
+        })(),
       });
     } catch (error) {
       if (error instanceof PluginEngineUnsupportedError) {
@@ -1649,6 +1667,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     }
     let terminal;
     try {
+      if (dispatch.queued) await stopTyping();
       terminal = await dispatch.terminal;
     } finally {
       await stopTyping();
@@ -1763,7 +1782,8 @@ export class WechatIM extends BaseIM implements RichChannelIM {
           await epoch.transport.setTyping(task.peerId, ticket, true, epoch.signal);
           if (
             !stopped && !this.#compatibilityDisabled && !epoch.signal.aborted &&
-            processingNoticeAttempts < maxProcessingNotices && this.#now() >= nextHeartbeatAt
+            processingNoticeAttempts < maxProcessingNotices && this.#now() >= nextHeartbeatAt &&
+            this.#deps.processingNoticesEnabled?.() !== false
           ) {
             processingNoticeAttempts += 1;
             nextHeartbeatAt = this.#now() + 120_000;
@@ -2772,10 +2792,10 @@ function defaultWechatInteractionDecision(
   reason: string,
 ): InteractionDecision {
   if (request.kind === 'ask_user_question') {
-    return { kind: 'ask_user_question', answers: {} };
+    return { kind: 'ask_user_question', answers: {}, dismissed: true };
   }
   if (request.kind === 'plan_review') {
-    return { kind: 'plan_review', behavior: 'deny', reason };
+    return { kind: 'plan_review', behavior: 'deny', reason, dismissed: true };
   }
   return { kind: 'permission', behavior: 'deny', reason };
 }
@@ -2803,7 +2823,7 @@ function parseWechatInteractionReply(
       return { kind: 'plan_review', behavior: 'allow' };
     }
     if (is(['拒绝', '取消', 'deny', 'no', 'n'], words.deny)) {
-      return { kind: 'plan_review', behavior: 'deny', reason: 'wechat_user_denied' };
+      return { kind: 'plan_review', behavior: 'deny', reason: 'wechat_user_denied', dismissed: true };
     }
     return null;
   }
@@ -2920,6 +2940,27 @@ export function createDomesticWechatOperations(im: WechatIM, deps: {
     deliver();
     return result;
   }
+  async function setLongTaskProcessingNotice(request: DomesticImScope, enabled: boolean) {
+    const scope = im.operationScope(request)!;
+    const check = () => scope.assertCurrent();
+    const deliver = () => {
+      if (deps.committed) deps.committed();
+      if (!deps.committed || scope !== request) (scope.assertDelivery ?? scope.assertCurrent).call(scope);
+    };
+    check();
+    const root = deps.ownerRoot(scope.owner);
+    const original = captureWechatSettings(root);
+    const previous = original.state.companionBotId;
+    const result = await deps.withLocks(previous ? [previous] : [], async () => {
+      check();
+      original.check();
+      return im.resetWorkingDirectory(() => writeWechatLongTaskProcessingNotice(enabled, root, check, original));
+    });
+    deliver();
+    deps.changed(scope.owner, result);
+    deliver();
+    return result;
+  }
   return {
     state: () => im.getState(),
     authorize: (scope, openUrl) => im.authorize(scope.signal, { scope, openUrl, ownerRoot: deps.ownerRoot(scope.owner) }),
@@ -2927,6 +2968,7 @@ export function createDomesticWechatOperations(im: WechatIM, deps: {
     unbind: scope => im.unbind(scope, deps.ownerRoot(scope.owner), deps.committed),
     setCompanion: (botId, allowReassign, scope) => change(scope, botId, allowReassign),
     setSyncDesktopReplies: (enabled, scope) => Promise.resolve().then(() => setSyncDesktopReplies(scope, enabled)),
+    setLongTaskProcessingNotice: (enabled, scope) => Promise.resolve().then(() => setLongTaskProcessingNotice(scope, enabled)),
     resetWorkingDirectory: scope => Promise.resolve().then(() => change(scope)),
     setWorkingDirectory: (selected, scope) => Promise.resolve().then(() => change(scope, undefined, false, selected)),
   };

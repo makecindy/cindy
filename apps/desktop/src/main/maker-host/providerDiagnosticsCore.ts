@@ -22,9 +22,9 @@ import { joinAnthropicMessagesUrl } from '@cindy/responses-anthropic-bridge';
 
 import {
   classifyProviderError,
+  classifyStreamedProviderError,
   providerNetworkErrorCode,
   providerRetryAfterAt,
-  type ProviderErrorClassification,
   type ProviderErrorCode,
 } from '../../shared/providerErrors.js';
 import { getActiveCatalog } from './active-catalog.js';
@@ -344,23 +344,6 @@ async function readFirstSsePayload(
   }
 }
 
-function classifyStreamedError(error: Record<string, unknown>): ProviderErrorClassification {
-  const bodyText = JSON.stringify(error).slice(0, MAX_ERROR_BODY_BYTES);
-  const explicitStatus =
-    typeof error.status === 'number'
-      ? error.status
-      : typeof error.status_code === 'number'
-        ? error.status_code
-        : typeof error.code === 'number'
-          ? error.code
-          : undefined;
-  const type = typeof error.type === 'string' ? error.type.toLowerCase() : '';
-  const inferredStatus =
-    explicitStatus ?? (type.includes('server') || type.includes('overload') ? 503 : 400);
-  return classifyProviderError({ status: inferredStatus, bodyText });
-}
-
-
 function probeUpstreamOrigin(baseUrl: string): string {
   try {
     return new URL(baseUrl).origin;
@@ -534,7 +517,7 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
           try {
             const event: unknown = JSON.parse(firstPayload);
             if (isPlainObject(event) && isPlainObject(event.error)) {
-              const cls = classifyStreamedError(event.error);
+              const cls = classifyStreamedProviderError(event.error);
               return { ok: false, code: cls.code, status: res.status, latencyMs, detail: cls.detail };
             }
           } catch {

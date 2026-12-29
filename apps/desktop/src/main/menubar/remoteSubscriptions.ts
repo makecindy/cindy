@@ -148,7 +148,15 @@ async function readAccount(
           throw new Error(response.error.message);
         }
         const result = plan === 'kimi' ? parseKimiAccountUsageResult(response.result) : parseOpenCodeGoAccountUsageResult(response.result);
-        if (result.status !== 'ready' || result.stale) return null;
+        if (result.status === 'ready' && result.stale) {
+          failed.push(key);
+          return null;
+        }
+        if (result.status === 'unavailable') {
+          if (result.error !== 'auth' && result.error !== 'no-credentials') failed.push(key);
+          return null;
+        }
+        if (result.status !== 'ready') return null;
         const source = plan === 'kimi' ? kimiSource(provider, result, deps.nowMs) : opencodeGoSource(provider, result, deps.nowMs);
         return { ...source, device, id: key, ...(agent ? { routingAgent: agent } : {}) };
       } catch (error) {
