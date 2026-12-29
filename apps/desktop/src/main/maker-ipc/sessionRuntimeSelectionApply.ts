@@ -135,6 +135,7 @@ export type ApplySessionRuntimeSelection = (
   deferred: boolean;
   superseded: boolean;
   generation?: number;
+  pendingUntilSend?: boolean;
   persistedRoute?: true;
   effectiveProviderId?: string | null;
   effectiveModelId?: string;
@@ -899,8 +900,15 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           ...(retainedThinking !== undefined ? { thinking: retainedThinking } : {}),
         };
       }
-      if (internalOptions.source === 'user' && !internalOptions.applyingUserSelectionOnSend &&
-          (!runtimeStatus.remoteHostId || canStageArchivedSelection)) {
+      const stageExplicitAgentSelection = currentAgentKind === 'codex' && internalOptions.source === 'agent' && routeExplicit &&
+        internalOptions.deferWhileRunning === true &&
+        agentSwitchPending.canRememberRemoteSelection?.() === true &&
+        !runtimeStatus.remoteHostId && !runtimeStatus.agentDeviceId &&
+        isExplicitAgentSwitchIntent({
+          runtimeSource: 'agent', configStaged: internalOptions.configStaged,
+          routeChangeAttribution: internalOptions.routeChangeAttribution,
+        });
+      const stagePendingSelection = async () => {
         if (internalOptions.beforeMutation) await internalOptions.beforeMutation();
         assertRuntimeOwnerCurrent();
         assertSharedTaskCurrent.admit();
@@ -928,7 +936,8 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           && (!isDeviceLinkInvoke() || deviceLinkModelSelectionOrigin === 'owner');
         const intent: PendingAgentSwitchIntent = {
           ...(deviceLinkModelSelectionOrigin ? { deviceLinkModelSelectionOrigin } : {}),
-          ...(internalOptions.runtimeSource ? { runtimeSource: internalOptions.runtimeSource } : {}),
+          ...(stageExplicitAgentSelection ? { runtimeSource: 'agent' as const }
+            : internalOptions.runtimeSource ? { runtimeSource: internalOptions.runtimeSource } : {}),
           ...(internalOptions.configStaged === true ? { configStaged: true } : {}),
           ...(internalOptions.preserveModelGroupBinding ? { preserveModelGroupBinding: true } : {}),
           ...(internalOptions.modelGroupPickedKey ? { modelGroupPickedKey: internalOptions.modelGroupPickedKey } : {}),
@@ -952,11 +961,33 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         await agentSwitchPending.set(sessionId, intent, {
           beforeMutation: internalOptions.beforeMutation, assertSelectionCurrent: assertRuntimeOwnerCurrent,
         });
-        agentSwitchDeps.onPendingSwitchChanged?.(sessionId, projectPendingAgentSwitchIntent(intent));
+        if (supersededByOwnerBoundary() || agentSwitchPending.get(sessionId) !== intent) {
+          return { deferred: false, superseded: true };
+        }
+        const projectedIntent = projectPendingAgentSwitchIntent(intent);
+        if (intent.rememberAgentSelection) {
+          agentSwitchDeps.onPendingSwitchChanged?.(sessionId, projectedIntent, { preserveEffective: true });
+        } else {
+          agentSwitchDeps.onPendingSwitchChanged?.(sessionId, projectedIntent);
+        }
+        const generation = stageExplicitAgentSelection ? acceptSessionRuntimeMutation({
+          sessionId, source: 'agent', deferred: true,
+          profile: buildDeferredRuntimeSelectionProfile({
+            agentKind: currentAgentKind, model, providerId: intent.providerId ?? null,
+            atomicSelection, currentEffort, currentFastMode: getSessionFastMode(sessionId),
+          }),
+          ...(internalOptions.routeChangeAttribution ? { routeChangeAttribution: internalOptions.routeChangeAttribution } : {}),
+        }) : undefined;
         wakeSessionInputAfterCredentialSwitch(sessionId);
-        const response = { deferred: true, superseded: false, pendingUntilSend: true };
+        const response = { deferred: true, superseded: false, pendingUntilSend: true,
+          ...(generation !== undefined ? { generation } : {}) };
         if (isDeviceLinkInvoke()) markRemoteSettingPersistedInsideHandler(response);
         return response;
+      };
+      if ((internalOptions.source === 'user' || (stageExplicitAgentSelection &&
+          (isSessionInTurn(sessionId) || currentLiveSession?.isTurnRunning()))) &&
+          !internalOptions.applyingUserSelectionOnSend && (!runtimeStatus.remoteHostId || canStageArchivedSelection)) {
+        return stagePendingSelection();
       }
       const axisPatch: SessionRuntimeAxisPatch = {
         ...(internalOptions.effortExplicit === true && atomicSelection
@@ -970,6 +1001,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         ? axisPatch
         : await resolvePendingRuntimeAxisPatch(sessionId, axisPatch);
       const deferLockedSelection = async () => {
+        if (stageExplicitAgentSelection) return stagePendingSelection();
         const meta = await maker.getSessionMeta(sessionId);
         if (internalOptions.beforeMutation) await internalOptions.beforeMutation();
         if (!meta) return { deferred: false, superseded: true };
@@ -2032,6 +2064,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         if (supersededByOwnerBoundary()) {
           return { deferred: false, superseded: true };
         }
+        if (response.deferred && stageExplicitAgentSelection) return stagePendingSelection();
         if (response.deferred && deferredSelection) {
           if (isDeviceLinkInvoke()) markRemoteSettingPersistedInsideHandler(response);
           const generation = recordUserSessionRuntimeMutation(sessionId, { preserveEffective: true });

@@ -148,6 +148,7 @@ internal class ChatConnectionServiceState {
   private val startGeneration = AtomicLong(0L)
 
   internal var onConfigurationChanged: (() -> Unit)? = null
+  private var stopDeliveredStart: (() -> Unit)? = null
 
   fun configure(value: ChatConnection) {
     if (configuration == value) return
@@ -168,6 +169,20 @@ internal class ChatConnectionServiceState {
   fun onServiceDestroyed() {
     running = false
     onConfigurationChanged = null
+    stopDeliveredStart = null
+  }
+
+  fun onStartDelivered(stop: () -> Unit) {
+    stopDeliveredStart = stop
+  }
+
+  fun stopIfStartDelivered() {
+    stopDeliveredStart?.invoke()
+  }
+
+  fun stop() {
+    clear()
+    stopIfStartDelivered()
   }
 
   fun clear() {
