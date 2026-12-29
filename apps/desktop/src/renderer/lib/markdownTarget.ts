@@ -7,6 +7,7 @@ import {
   type KnownLocalFileRef,
   type LocalHrefKind,
 } from './localPathResolver';
+import { detectRenderable } from './textPreview';
 
 const HTTP_URL_RE = /^https?:\/\//i;
 const SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
@@ -39,6 +40,7 @@ export type MarkdownTarget =
       kind: 'local-candidate';
       href: string;
       originalHref: string;
+      documentHref?: string;
       localKind: MarkdownLocalKind;
       line?: number;
       column?: number;
@@ -214,6 +216,7 @@ export function decideRemoteLit(
 export function classifyMarkdownLinkTarget(
   href: string | undefined,
   files?: readonly KnownLocalFileRef[],
+  allowDocumentFragment = true,
 ): MarkdownTarget {
   let raw = normalizeSandboxHref(href?.trim() ?? '');
   let managedFile = false;
@@ -257,6 +260,14 @@ export function classifyMarkdownLinkTarget(
 
   const lineInfo = splitLocalLineSuffix(raw, !managedFile);
   const localHref = lineInfo.href;
+  if (allowDocumentFragment && !managedFile && lineInfo.line === undefined) {
+    const hash = raw.indexOf('#');
+    const documentHref = hash > 0 && hash < raw.length - 1 ? raw.slice(0, hash) : '';
+    if (documentHref && detectRenderable(documentHref).kind === 'markdown') {
+      const target = classifyLocalCandidate(raw, raw, 'text', files);
+      return target.kind === 'local-candidate' ? { ...target, documentHref } : target;
+    }
+  }
   const localKind = toMarkdownLocalKind(classifyMarkdownHref(localHref));
   if (localKind) {
     return classifyLocalCandidate(raw, localHref, localKind, files, !managedFile);

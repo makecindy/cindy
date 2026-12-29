@@ -548,7 +548,7 @@ import {
 } from '../appSessionState.js';
 import { touchRecentWorkdir } from '../localDb/ipc/recentWorkdirs.js';
 import { createRemoteSessionOpener, createRemoteSessionExecutionResolver } from './remoteSessionCreation.js';
-import { projectForNewTask, registeredTaskProject, validateGroupProjectDir, listVisibleRegisteredProjectPaths } from '../mcp-integrations/projectManagementCore.js';
+import { projectForMakerSession, projectForNewTask, registeredTaskProject, validateGroupProjectDir, listVisibleRegisteredProjectPaths } from '../mcp-integrations/projectManagementCore.js';
 import { teammateWorkspaceDir } from './botProjectMemory.js';
 import { resolveSessionProject, listProjects } from '../mcp-integrations/projectManagement.js';
 import { isRetainableProjectSession } from '../../shared/sessionSource.js';
@@ -1732,7 +1732,7 @@ import { capturePrivateTopicTaskReturn } from './privateTopicTaskReturnCore.js';
 import { assertBotDmThreadInputAllowed } from './botDmThreadInputGuard.js';
 import { readBotDmThreadContextNote } from './botDmThreadContext.js';
 import { readStructuredUsageResetAt, readTurnUsageResetAt } from '../goal-host/usageLimit.js';
-import { resolveSessionUsageReset } from './sessionUsageReset.js';
+import { resolveSessionUsageReset, type SessionUsageReset } from './sessionUsageReset.js';
 import { readZhipuLimitAfterError } from '../usage/zhipuCodingPlanLimit.js';
 import {
   readAccountUsageLimit,
@@ -1753,6 +1753,7 @@ import {
   NetworkRecoveryAutoResume,
   classifyNetworkRecoveryReason,
   isHardOfflineFailure,
+  isSharedProviderUnavailableMessage,
   resolveQuitSnapshotBudget,
   type NetworkRecoveryErrorSignals,
 } from './networkRecoveryAutoResume.js';
@@ -2418,7 +2419,7 @@ export async function readLocalSubscriptionTaskUsageLimit(
 async function resolveSessionUsageResetAt(
   sessionId: string,
   signals: InterruptedTurnErrorSignals,
-): Promise<number | null> {
+): Promise<SessionUsageReset> {
   if (signals.providerGroupUsageLimit) return signals.providerGroupUsageLimit.resetAtMs;
   const row = await getSessionRowSnapshot(sessionId);
   if (row?.agentKind === 'acp') return readStructuredUsageResetAt(signals);
@@ -2456,7 +2457,7 @@ async function resolveSessionUsageResetAt(
           ? codexAccountUsageLimit(await readCodexAccountUsageSnapshotWithWebRefresh(providerId ?? undefined, { fresh: true }), { agentKind, modelId })
           : readAccountUsageLimit(agentKind, providerId, modelId);
     },
-    readPoolReset: async (route, family) => {
+    readPoolReset: async (route, family, onAvailable) => {
       if (family !== 'claude' && family !== 'codex') return null;
       if (route.agentDeviceId) {
         if (isProviderShareAgentDeviceId(route.agentDeviceId) || !route.providerId) return null;
@@ -2472,7 +2473,7 @@ async function resolveSessionUsageResetAt(
       return readSubscriptionPoolResetAt(
         family === 'claude' ? 'anthropic' : 'openai',
         { providerId: route.providerId, agentKind: route.agentKind, modelId: route.modelId },
-        { fresh: true },
+        { fresh: true, onAvailable },
       );
     },
     unavailable: (error) => log.info('usage reset lookup unavailable; retaining provider error hint', { sessionId, error: String(error) }),
@@ -3994,6 +3995,12 @@ async function settleInterruptedRemoteSchedule(record: SavedNetworkRecoveryWait,
   await getScheduleStorageIfInitialized()?.settleInterruptedRemoteRun(origin.runId, record.sessionId, Date.now(), error);
 }
 
+function isUnavailableShareWait(record: SavedNetworkRecoveryWait): boolean {
+  return record.reason === 'remote-device' && !record.remoteRead && !record.endedRemoteRun
+    && (record.undispatchedQueueHead === true || record.undeliveredActiveTurn === true)
+    && isSharedProviderUnavailableMessage(record.error);
+}
+
 const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
   observeSleepDecision: (decision, fields) => { holdSleepDecision(decision, fields); },
   sleepGate: DESKTOP_SLEEP_WORK_GATE,
@@ -4030,14 +4037,19 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
   probeConnectivity: probeHostOutboundConnectivity,
   isRemoteDeviceReachable: isDeviceLinkPeerOnline,
   remoteDeviceProbe: {
+    isRequired: (sessionId, token) => {
+      const saved = savedNetworkRecoveryWaits.get(sessionId);
+      return saved?.token === token && isUnavailableShareWait(saved.record);
+    },
     authorizationEpoch: (sessionId, token, peer) => {
       const saved = savedNetworkRecoveryWaits.get(sessionId);
       if (saved?.token !== token) return null;
       const { record } = saved;
       const read = record.remoteRead ?? record.endedRemoteRun;
       if (!read) {
-        if (record.kind !== 'queue-head' || record.reason !== 'remote-device' ||
-          record.undispatchedQueueHead !== true || record.startupInterruptedAt !== undefined ||
+        if (record.reason !== 'remote-device' ||
+          !(record.kind === 'queue-head' ? record.undispatchedQueueHead : record.undeliveredActiveTurn) ||
+          record.startupInterruptedAt !== undefined ||
           record.errorReason === REMOTE_RUN_ENDED_REASON) return null;
         const shareId = parseProviderShareAgentDeviceId(record.agentDeviceId);
         const target = parseProviderSharePeer(peer);
@@ -7146,6 +7158,10 @@ export async function ensureGoalInputReady(sessionId: string): Promise<boolean> 
 
 export function isSessionInTurn(sessionId: string): boolean {
   return sessionTurnActivityTracker.isSessionInTurn(sessionId);
+}
+
+export function isSessionExecutionPaused(sessionId: string): boolean {
+  return agentInputCoordinatorHolder?.isExecutionPaused(sessionId) === true;
 }
 
 export function onSessionDispatchIdle(observer: (sessionId: string) => void): () => void {
@@ -13173,7 +13189,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       assertSessionCreationCurrent();
       if (!co.remoteHostId && !co.resumeSessionId && co.workspaceKind !== 'dialogue' && co.orcaRole !== 'worker') {
         const base = co.id ? worktreeStore.get(co.id)?.baseRepo : undefined;
-        Object.assign(co, await projectForNewTask(base ?? co.workingDir, co.projectDir));
+        Object.assign(co, await projectForMakerSession(co, 'bootstrap', base ?? co.workingDir));
         if (!co.workingDir && co.projectDir) co.workingDir = co.projectDir;
         assertSessionCreationCurrent();
       }
@@ -13294,7 +13310,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           await options.waitForAccountProviderModelsReady();
           assertOwnerCurrent();
           if (o.workspaceKind !== 'dialogue') {
-            Object.assign(o, await projectForNewTask(o.workingDir, o.projectDir));
+            Object.assign(o, await projectForMakerSession(o, 'deferred'));
             if (!o.workingDir && o.projectDir) o.workingDir = o.projectDir;
             assertOwnerCurrent();
           }
@@ -13322,6 +13338,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             notifyPluginSessionCreated,
           });
           assertOwnerCurrent();
+          Object.assign(o, { workspaceKind: row.workspaceKind, projectDir: row.projectDir });
           log.info(
             'create-session invoked',
             buildCreateSessionLogFields(o, {
@@ -14434,8 +14451,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           modelChoiceCommit: await prepareSameEngineModelChoice(sid, model, providerId, options.modelChoiceCommit),
         } : options),
     }),
-    onPendingSwitchChanged: (sessionId, intent) => {
-      if (intent && !intent.preparation) recordUserSessionRuntimeMutation(sessionId);
+    onPendingSwitchChanged: (sessionId, intent, runtimeOptions) => {
+      if (intent && !intent.preparation) recordUserSessionRuntimeMutation(sessionId, runtimeOptions);
       broadcastSessionPatched(sessionId, { agentSwitchIntent: intent });
       if (peekModelGroupSessionBinding(sessionId)) {
         void broadcastSessionRuntimeProjection(sessionId).catch(() => {});
@@ -25511,6 +25528,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const botFallbackInputs = new WeakSet<object>();
   const modelGroupInputs = new WeakMap<object, 'enabled' | 'disabled'>();
+  const isSmartRoutedTurn = (sessionId: string, item: AgentInputQueuedMessage): boolean =>
+    modelGroupInputs.has(item.createOpts) || readProviderGroupBinding(sessionId) !== null;
   const scheduledQuotaInputs = new WeakSet<object>();
   async function tagDirectSessionModelGroupInput(sessionId: string, createOpts: object): Promise<void> {
     try {
@@ -26827,6 +26846,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     onScheduledStartupRejected: (id, item, message) => schedulerQueueBridgeHolder?.rejectStartup(id, item, message),
     scheduledModelFallbackAllowed: (sessionId, item) => schedulerQueueBridgeHolder?.modelFallbackAllowed(sessionId, item) === true,
     isScheduledQuotaInput: item => scheduledQuotaInputs.has(item.createOpts),
+    isSmartRoutedTurn,
     providerGroupSwitchCandidate: (sessionId, signals, item) =>
       mixedProviderCanRetryTurn(sessionId, signals, workerInputs.has(item.createOpts)) && providerGroupService?.mayHandleTurnError(sessionId, signals)
         ? providerGroupSwitchCause(signals, 'run')
@@ -27369,6 +27389,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         autoResumeBookkeeping.stashSuppressedError(sessionId, { message }, attemptToken);
         return;
       }
+      const holdId = inputCoordinator.getProviderGroupSwitchHoldId(sessionId);
+      if (holdId !== null && providerGroupHeldErrors.stash(sessionId, holdId, { message })) return;
       return onTurnErrorEvent(
         sessionId,
         {
