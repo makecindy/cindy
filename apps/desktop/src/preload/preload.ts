@@ -6687,6 +6687,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('local-db:session-import:cancel', { requestId }),
       relocate: (sessionId: string, workingDir: string): Promise<unknown> =>
         ipcRenderer.invoke('local-db:session-import:relocate', { sessionId, workingDir }),
+      listOriginal: (request: { providerId: string; cwd?: string }): Promise<unknown> =>
+        ipcRenderer.invoke('local-db:session-import:list-original', request),
+      openOriginal: (request: { providerId: string; id: string }): Promise<unknown> =>
+        ipcRenderer.invoke('local-db:session-import:open-original', request),
       onProgress: (cb: (view: unknown) => void) => fanOutSessionImportProgress(cb as IpcCallback),
     },
     sessionShare: {

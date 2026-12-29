@@ -180,7 +180,7 @@ async function readNumstatMap(
     if (scopedFiles && pathspecs.length <= MAX_SCOPED_NUMSTAT_PATHSPECS) {
       args.push('--', ...pathspecs);
     }
-    const { stdout } = await runGit(args, { cwd: repoRoot, maxStdoutBytes: 32 * 1024 * 1024 });
+    const { stdout } = await runGit(args, { cwd: repoRoot, maxStdoutBytes: 32 * 1024 * 1024, settleAfterExit: true, keepStdoutLimitAfterExit: true });
     return parseNumstat(stdout);
   } catch {
     return new Map();

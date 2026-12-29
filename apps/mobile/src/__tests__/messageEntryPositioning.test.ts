@@ -262,13 +262,11 @@ it('reconciles late attachment, composer and keyboard measurements through the p
     const disclosure = {
       nearBottomRef: nearBottom,
       previousItemKeysRef: ref(['latest']), listDataRef: ref([{ key: 'latest' }]),
-      disclosureResizePendingRef: ref(new Map<string, boolean>()),
-      disclosureUnmeasuredRef: ref(new Set<string>()),
+      disclosureResizePendingRef: ref(new Map<string, { row: string; step: 'opening' | 'open' | 'closed' }>()),
       disclosureViewportRef: ref(null),
     };
     const bindings = {
       ...disclosure,
-      releaseDisclosureForNewTail: callback('const previousTail = previousItemKeysRef.current.at(-1)', disclosure),
       scrollMetricsRef: metrics, readingOlderRef: readingOlder,
       focusedItemKeyRef: ref<string | null>(null),
       disclosureFollowSuspendedRef: ref(false),

@@ -15,6 +15,7 @@ const STABLE_READ_WINDOW_SIZE = 128;
 const STABLE_READ_DISTINCT_LIMIT = 32;
 const STABLE_READ_MIN_REPEATS = 4;
 const MAX_TRACKED_CALL_STARTS = 256;
+const CODEX_CODE_MODE_CALL_ID = /^exec-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const READ_ONLY_TOOL_NAMES = new Set(['Read', 'Grep', 'Glob', 'read', 'grep', 'find', 'ls']);
 const DEFAULT_PACED_INTERVAL_MS = 30_000;
 const DEFAULT_FINAL_CONSECUTIVE_LIMIT = 30;
@@ -225,6 +226,7 @@ export class ToolLoopGuard {
 
   private lastOrdinaryStartedAt: number | null = null;
   private lastOrdinaryFinishedAt: number | null = null;
+  private lastSlowCodeModeExecFingerprint: string | null = null;
   private evidence: ToolLoopEvidence[] = [];
   private evidenceSequence = 0;
   private suspicionGraceResults = 0;
@@ -363,10 +365,10 @@ export class ToolLoopGuard {
       }
       return invalidArgs ? { ...verdict, invalidArgs } : verdict;
     };
+    const previousFinishedAt = this.lastOrdinaryFinishedAt;
     const paced = (this.lastOrdinaryStartedAt !== null
       && toolUse.startedAt - this.lastOrdinaryStartedAt >= this.pacedIntervalMs)
-      || (this.lastOrdinaryFinishedAt !== null
-        && finishedAt - this.lastOrdinaryFinishedAt >= this.pacedIntervalMs);
+      || (previousFinishedAt !== null && finishedAt - previousFinishedAt >= this.pacedIntervalMs);
     this.lastOrdinaryStartedAt = Math.max(this.lastOrdinaryStartedAt ?? toolUse.startedAt, toolUse.startedAt);
     this.lastOrdinaryFinishedAt = finishedAt;
     this.recordEvidence(toolUse, output ?? '[Tool output omitted; contents unknown]', isError);
@@ -381,7 +383,17 @@ export class ToolLoopGuard {
     }
     const callFingerprint = toolUse.callFingerprint ?? fingerprintToolCall(toolUse.name, toolUse.input, null);
     this.lastResultCallFingerprintValue = callFingerprint;
-    const burstRepeat = toolUse.burstRepeat === true;
+    const slowCodeModeExec = this.burstRepeatGapMs !== undefined
+      && toolUse.name === 'exec' && CODEX_CODE_MODE_CALL_ID.test(toolUseId)
+      && !isError && output !== null && output.length > 0
+      && finishedAt - toolUse.startedAt >= this.burstRepeatGapMs;
+    const repeatsSlowCodeModeExec = slowCodeModeExec
+      && fullFingerprint === this.lastSlowCodeModeExecFingerprint
+      && fullFingerprint === this.lastFullFingerprint
+      && previousFinishedAt !== null && toolUse.startedAt >= previousFinishedAt
+      && toolUse.startedAt - previousFinishedAt < this.burstRepeatGapMs;
+    this.lastSlowCodeModeExecFingerprint = slowCodeModeExec ? fullFingerprint : null;
+    const burstRepeat = toolUse.burstRepeat === true || repeatsSlowCodeModeExec;
     const inGrace = this.suspicionGraceResults > 0;
     if (inGrace && !burstRepeat) this.suspicionGraceResults -= 1;
     if (paced) {
@@ -598,6 +610,7 @@ export class ToolLoopGuard {
     this.streakStartedAt = 0;
     this.lastOrdinaryStartedAt = null;
     this.lastOrdinaryFinishedAt = null;
+    this.lastSlowCodeModeExecFingerprint = null;
     this.evidence = [];
     this.evidenceSequence = 0;
     this.suspicionGraceResults = 0;
