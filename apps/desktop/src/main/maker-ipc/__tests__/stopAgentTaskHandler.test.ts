@@ -239,8 +239,8 @@ describe('shared Pi subagent control', () => {
     const controlRuns = vi.fn(async () => 1);
     const control = createPiSubagentControl({
       getUserDataDir: () => '/fixture',
-      getLiveSession: () => ({ agentKind: 'pi', resumeBackgroundTask,
-        stopBackgroundTask: vi.fn(async () => undefined) }),
+      getLiveSession: () => ({ agentKind: 'pi', workDir: '/fixture/work', remoteHostId: null, agentDeviceId: null,
+        resumeBackgroundTask, stopBackgroundTask: vi.fn(async () => undefined) }),
       listRuns: async () => [{ ...activeRun, state: 'completed' }], controlRuns,
     });
     await expect(control.control({ sessionId: 'session-1', taskId: 'task-1',
@@ -255,7 +255,8 @@ describe('shared Pi subagent control', () => {
     let spawned = false;
     const control = createPiSubagentControl({
       getUserDataDir: () => '/fixture',
-      getLiveSession: () => ({ agentKind: 'pi', stopBackgroundTask: vi.fn(async () => undefined),
+      getLiveSession: () => ({ agentKind: 'pi', workDir: '/fixture/work', remoteHostId: null, agentDeviceId: null,
+        stopBackgroundTask: vi.fn(async () => undefined),
         resumeBackgroundTask: async (_taskId, _message, _childId, assertCurrent) => {
           held = true;
           assertCurrent?.();

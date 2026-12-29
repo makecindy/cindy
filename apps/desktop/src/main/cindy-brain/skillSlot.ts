@@ -2,7 +2,7 @@ import { promises as fsp } from 'node:fs';
 import type { Dirent } from 'node:fs';
 import path from 'node:path';
 
-import matter from 'gray-matter';
+import { parseFrontmatterDocument } from '@cindy/frontmatter';
 
 import {
   GHOST_SKILL_NAME_RE,
@@ -28,7 +28,7 @@ export function ghostSkillLinkName(ghostId: string, skillName: string): string {
 export function checkSkillMdConsistency(content: string, item: GhostSkillItem): string | null {
   let data: Record<string, unknown>;
   try {
-    data = (matter(content).data as Record<string, unknown>) ?? {};
+    data = (parseFrontmatterDocument(content).data as Record<string, unknown>) ?? {};
   } catch {
     return 'SKILL.md frontmatter 无法解析(YAML 语法错误)';
   }

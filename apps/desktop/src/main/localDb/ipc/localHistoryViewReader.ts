@@ -25,7 +25,7 @@ import {
   type RegionalMoney,
 } from '../../../shared/regionalMoney.js';
 import type { Message } from '../../../renderer/lib/ccAgent.types';
-import { createHistoryViewReader } from './historyViewReader';
+import { createHistoryViewReader, HISTORY_OUTLINE_BATCH_SIZE, HISTORY_OUTLINE_QUERY_CHUNK } from './historyViewReader';
 import { HISTORY_SESSION_WRITES_TABLE } from '../historySessionWrites';
 import { measureTraceOperation } from '../../performance-trace/measure';
 import { createLogger } from '../../logger';
@@ -71,7 +71,7 @@ export interface PriorUserRoundCost {
 export function createReadMessagesList(ports: LocalHistoryReadPorts) {
   return async function readMessagesList(sessionId: unknown, opts: unknown, skipImport = false, outline = false) {
     const sid = requireString(sessionId, 'sessionId');
-    const limit = outline ? 1000 : clampLimit((opts as { limit?: number } | undefined)?.limit);
+    const limit = clampLimit((opts as { limit?: number } | undefined)?.limit, outline);
     const before = (opts as { before?: string } | undefined)?.before;
     const beforeTs = (opts as { beforeTs?: number } | undefined)?.beforeTs;
     const after = (opts as { after?: string } | undefined)?.after;
@@ -143,7 +143,8 @@ export function createReadMessagesList(ports: LocalHistoryReadPorts) {
       .limit(batchLimit);
     const rows: Awaited<ReturnType<typeof read>> = [];
     let delivery: ReturnType<typeof readGroupRunDeliveries> | undefined;
-    let batchLimit = limit;
+    const queryLimit = outline ? HISTORY_OUTLINE_QUERY_CHUNK : MAX_LIMIT;
+    let batchLimit = Math.min(limit, queryLimit);
     while (rows.length < limit) {
       const batch = await measureTraceOperation('local-db:messages:query', async () => read(batchLimit));
       for (const row of batch) {
@@ -161,7 +162,7 @@ export function createReadMessagesList(ports: LocalHistoryReadPorts) {
       }
       if (batch.length < batchLimit || rows.length === limit) break;
       const last = batch[batch.length - 1];
-      batchLimit = Math.max(limit - rows.length, DEFAULT_LIMIT);
+      batchLimit = Math.min(queryLimit, Math.max(limit - rows.length, DEFAULT_LIMIT));
       if (afterCursor) clearBound = undefined;
       position = afterCursor
         ? sql`(${messages.createdAt}, ${messageRowid}) > (${last.createdAt}, ${last.rowid})`
@@ -293,10 +294,10 @@ export function createLocalHistoryViewReader(ports: LocalHistoryViewReaderPorts)
   };
 }
 
-function clampLimit(raw: unknown): number {
+function clampLimit(raw: unknown, outline: boolean): number {
   const n = typeof raw === 'number' ? raw : Number(raw);
-  if (!Number.isFinite(n) || n <= 0) return DEFAULT_LIMIT;
-  return Math.min(Math.max(Math.floor(n), 1), MAX_LIMIT);
+  if (!Number.isFinite(n) || n <= 0) return outline ? HISTORY_OUTLINE_BATCH_SIZE : DEFAULT_LIMIT;
+  return Math.min(Math.max(Math.floor(n), 1), outline ? HISTORY_OUTLINE_BATCH_SIZE : MAX_LIMIT);
 }
 
 export function getMessageSelectFields() {

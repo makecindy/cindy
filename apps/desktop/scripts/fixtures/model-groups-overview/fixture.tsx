@@ -55,14 +55,14 @@ const config: ModelGroupsConfig = {
     { id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', auto: true, sources: [{ providerId: 'openai' }, { providerId: 'byok-1' }] },
     { id: 'auto:anthropic', name: 'Anthropic', strategy: 'expiring', auto: true,
       sources: [...MEMBERS.map((agentDeviceId) => ({ providerId: 'anthropic', ...(agentDeviceId ? { agentDeviceId } : {}) })),
-        { providerId: ENGINE_ID, sameModelsOnly: true as const }] },
+        ...(page.data.fractionalQuota ? [] : [{ providerId: ENGINE_ID, sameModelsOnly: true as const }])] },
   ],
   routes: [
     { id: 'mine', name: 'Daily driver', strategy: 'expiring', candidates: [gpt('openai', 'gpt-6-astra'), claude(null, 'claude-opus'), claude(SHARES[0], 'claude-opus')] },
     ...GPT.map(([model, name]) => ({ id: `src:${model}`, name, strategy: 'expiring' as const, parent: { id: 'auto:openai', name: 'OpenAI' },
       candidates: [gpt('openai', model), gpt('byok-1', model)] })),
     ...CLAUDE.map(([model, name]) => ({ id: `src:${model}`, name, strategy: 'expiring' as const, parent: { id: 'auto:anthropic', name: 'Anthropic' },
-      candidates: [...MEMBERS.map((agentDeviceId) => claude(agentDeviceId, model)), ...(model === lent.model ? [lent] : [])] })),
+      candidates: [...MEMBERS.map((agentDeviceId) => claude(agentDeviceId, model)), ...(!page.data.fractionalQuota && model === lent.model ? [lent] : [])] })),
   ],
 };
 
@@ -102,7 +102,10 @@ const POOLS: Record<string, unknown> = {
   anthropic: { providerId: 'anthropic', configured: true, strategy: 'expiring', accounts: [
     account('default', 'sub1@example.com', claudeUsage(5, 5)), account('third', 'sub3@example.com', claudeUsage(30, 20), { accountKey: 'login-sub3' }),
   ] },
-  [ENGINE_ID]: { providerId: ENGINE_ID, configured: true, strategy: 'expiring', accounts: [
+  [ENGINE_ID]: { providerId: ENGINE_ID, configured: true, strategy: 'expiring', accounts: page.data.fractionalQuota ? [
+    account('default', 'kai@example.com', pluginUsage(0.13)), account('second', 'mo@example.com', pluginUsage(0.81)),
+    account('third', 'zero@example.com', pluginUsage(0)), account('fourth', 'one@example.com', pluginUsage(1)),
+  ] : [
     account('default', 'kai@example.com', pluginUsage(72)), account('second', 'mo@example.com', pluginUsage(40), { paused: true }),
   ] },
 };

@@ -13,6 +13,7 @@ import {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { queuedAsyncQuestionReplyRequestId } from '@cindy/maker-shared/interaction';
 import { isDesktopOwnUserBubble } from '@/appearance/userBubblePreference';
 import { formatAbsolute } from '@/hooks/useRelativeTime';
 import { SessionNavigationModeProvider } from '@/features/cc-agent/embeddedSessionNavigation';
@@ -121,7 +122,8 @@ function NavRailPreview({ entry, preview, sessionId, viewerAccountId, remoteDevi
   preserveDuringScrub?: boolean;
 }) {
   if (!preview) return null;
-  const ownBubble = !entry.isAnswer && !entry.orcaSource && isDesktopOwnUserBubble(entry.sender, {
+  const isCardAnswer = Boolean(entry.isAnswer && !queuedAsyncQuestionReplyRequestId(entry.id));
+  const ownBubble = !isCardAnswer && !entry.orcaSource && isDesktopOwnUserBubble(entry.sender, {
     accountId: viewerAccountId ?? null,
     remoteDeviceId,
   });

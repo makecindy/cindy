@@ -377,6 +377,7 @@ export function replaceModelGroupSources(route: ModelGroupSourceRoute, sources: 
 }
 
 export interface ModelGroupsConfig {
+  localRevision?: string | null;
   routes: ModelGroupRoute[];
   sourceRoutes?: ModelGroupSourceRoute[];
   hiddenAuto?: string[];
@@ -1194,6 +1195,16 @@ export function sanitizeLocalCustomModelGroupSelection(
     isExpandedModelGroupId(selection.id) ||
     isAutoModelGroupId(selection.id)
   ) {
+    return null;
+  }
+  return { type: 'route', id: selection.id };
+}
+
+export function sanitizeLocalDraftModelGroupSelection(
+  raw: unknown,
+): { type: 'route'; id: string } | null {
+  const selection = sanitizeModelGroupSelection(raw);
+  if (!selection || selection.deviceId || isAutoModelGroupId(selection.id)) {
     return null;
   }
   return { type: 'route', id: selection.id };
