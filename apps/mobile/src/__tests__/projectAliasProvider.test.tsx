@@ -20,7 +20,12 @@ import {
   subscribeHomeSessionPrInvalidation,
 } from '@/session/homeSessionPrStore';
 import { remoteProjectAliasesSnapshot, useRemoteProjectAliases } from '@/session/remoteProjectAliases';
-import { hasSettledPluginEngineCatalogue, setCachedPluginEngines } from '@/session/pluginEngines';
+import {
+  hasSettledControlledPluginEngineCatalogue,
+  hasSettledPluginEngineCatalogue,
+  setCachedControlledPluginEngines,
+  setCachedPluginEngines,
+} from '@/session/pluginEngines';
 import { buildMobileHomePresentation } from '@/session/mobileHome';
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 
@@ -216,14 +221,19 @@ it('asks the plugin-engine catalogue for a re-read after an iOS background → i
   expect(hasSettledPluginEngineCatalogue('resume-device')).toBe(false);
 });
 
-it('asks the plugin-engine catalogue for a re-read when the unresponsive breaker closes', async () => {
-  act(() => { setCachedPluginEngines('breaker-device', [], true); });
+it('asks local and controlled plugin-engine catalogues for a re-read when the unresponsive breaker closes', async () => {
+  act(() => {
+    setCachedPluginEngines('breaker-device', [], true);
+    setCachedControlledPluginEngines('breaker-device', 'breaker-source', [], true);
+  });
   expect(hasSettledPluginEngineCatalogue('breaker-device')).toBe(true);
+  expect(hasSettledControlledPluginEngineCatalogue('breaker-device', 'breaker-source')).toBe(true);
   await act(async () => {
     unresponsiveDevicesStore.markUnresponsive('breaker-device');
     unresponsiveDevicesStore.clearUnresponsive('breaker-device');
   });
   expect(hasSettledPluginEngineCatalogue('breaker-device')).toBe(false);
+  expect(hasSettledControlledPluginEngineCatalogue('breaker-device', 'breaker-source')).toBe(false);
 });
 
 it('does not reread settled aliases when 20 conversation owners reuse an acknowledged sessions stream', async () => {

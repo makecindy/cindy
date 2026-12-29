@@ -2721,6 +2721,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         if (recoveredDeviceIds.has(deviceId)) {
           resetControlledPluginEnginesBackoff(deviceId);
           invalidatePluginEnginesCache(deviceId);
+          invalidateControlledPluginEnginesCache(deviceId);
         }
         void rehydrate(deviceId);
       }
