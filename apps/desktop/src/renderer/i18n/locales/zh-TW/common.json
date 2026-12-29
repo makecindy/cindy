@@ -3450,6 +3450,22 @@
       "harnessUpdateAvailable": "有更新",
       "harnessCheck": "檢查更新",
       "harnessCheckedAt": "上次檢查：{{time}}",
+      "harnessUninstallButton": "解除安裝 {{name}}",
+      "harnessCleanupResidualButton": "清理殘留檔案",
+      "harnessUninstallTitle": "解除安裝 {{name}}",
+      "harnessUninstallDescription": "將刪除 Cindy 在本機託管的 {{name}} CLI 檔案，停止正在使用 {{name}} 的本機任務，並關閉自動背景下載。之後隨時可以在這裡重新安裝。",
+      "harnessUninstallConfirm": "確認解除安裝",
+      "harnessUninstalling": "解除安裝中…",
+      "harnessUninstalledToast": "已解除安裝 {{name}} 並關閉自動下載",
+      "harnessUninstallPartialToast": "已關閉 {{name}} 自動下載，但部分檔案仍被佔用，重啟 Cindy 後可再次解除安裝清理。",
+      "harnessUninstallFailed": "解除安裝 {{name}} 失敗，請稍後重試。",
+      "harnessUninstalledFootnote": "已從本機解除安裝，不會自動預下載或更新。",
+      "harnessEnvDisabledFootnote": "已透過環境變數停用，不會自動下載。",
+      "harnessInstallButton": "安裝 {{name}}",
+      "harnessInstalling": "安裝中…",
+      "harnessInstalledToast": "已安裝 {{name}}",
+      "harnessInstallFailed": "安裝 {{name}} 失敗，請檢查網路後重試。",
+      "harnessUninstalledError": "已從本機解除安裝。如需使用，請在「設定 → 關於」重新安裝。",
       "logsDirLabel": "日誌目錄",
       "openLogsDir": "開啟",
       "openLogsDirTooltip": "在系統檔案管理器中開啟日誌目錄",
@@ -3565,7 +3581,8 @@
       "version": {
         "loading": "檢測中…",
         "notReady": "尚未就緒",
-        "unknown": "未知"
+        "unknown": "未知",
+        "uninstalled": "已解除安裝"
       },
       "storage": {
         "dialogueDirectoryTitle": "對話工作區",
@@ -27707,7 +27724,7 @@
     },
     "requirements": {
       "platform": "支援 Windows x64、macOS x64/arm64、Linux x64/arm64，在對應系統上建置。",
-      "git": "需要可執行的 Git 2.x 或更新版本，不需要 GitHub 帳號。",
+      "git": "需要可執行的 Git 2.36 或更新版本，版本過低時請先升級 Git；不需要 GitHub 帳號。",
       "gitLfs": "需要 Git LFS，以取得原始碼中的大型檔案。",
       "node": "需要 Node.js ≥ 22.12。",
       "pnpm": "需要 pnpm ≥ 10.7 且 < 11；建議 10.33.2。檢查時禁止自動下載。",

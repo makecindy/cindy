@@ -3536,6 +3536,22 @@
       "harnessUpdateAvailable": "Mise à jour disponible",
       "harnessCheck": "Vérifier les mises à jour",
       "harnessCheckedAt": "Dernière vérification : {{time}}",
+      "harnessUninstallButton": "Désinstaller {{name}}",
+      "harnessCleanupResidualButton": "Nettoyer les fichiers restants",
+      "harnessUninstallTitle": "Désinstaller {{name}}",
+      "harnessUninstallDescription": "Supprime les fichiers locaux de la CLI {{name}} gérés par Cindy, arrête les tâches locales actives utilisant {{name}} et désactive les téléchargements automatiques en arrière-plan. Vous pourrez le réinstaller ici à tout moment.",
+      "harnessUninstallConfirm": "Désinstaller {{name}}",
+      "harnessUninstalling": "Désinstallation…",
+      "harnessUninstalledToast": "{{name}} désinstallé et téléchargements automatiques désactivés",
+      "harnessUninstallPartialToast": "Les téléchargements automatiques de {{name}} sont désactivés, mais certains fichiers sont encore utilisés. Redémarrez Cindy puis relancez la désinstallation pour terminer le nettoyage.",
+      "harnessUninstallFailed": "Impossible de désinstaller {{name}}. Réessayez plus tard.",
+      "harnessUninstalledFootnote": "Désinstallé de cet ordinateur. Les téléchargements automatiques sont désactivés.",
+      "harnessEnvDisabledFootnote": "Désactivé par variable d’environnement. Les téléchargements automatiques sont désactivés.",
+      "harnessInstallButton": "Installer {{name}}",
+      "harnessInstalling": "Installation…",
+      "harnessInstalledToast": "{{name}} installé",
+      "harnessInstallFailed": "Impossible d’installer {{name}}. Vérifiez votre réseau et réessayez.",
+      "harnessUninstalledError": "Désinstallé de cet ordinateur. Réinstallez-le dans Paramètres → À propos pour l’utiliser.",
       "logsDirLabel": "Répertoire des journaux",
       "openLogsDir": "Ouvrir",
       "openLogsDirTooltip": "Ouvrir le répertoire des journaux dans le gestionnaire de fichiers du système",
@@ -3651,7 +3667,8 @@
       "version": {
         "loading": "Détection…",
         "notReady": "Pas encore prêt",
-        "unknown": "Inconnue"
+        "unknown": "Inconnue",
+        "uninstalled": "Désinstallé"
       },
       "storage": {
         "dialogueDirectoryTitle": "Espace de travail des conversations",
@@ -28241,7 +28258,7 @@
     },
     "requirements": {
       "platform": "Windows x64, macOS x64/arm64 et Linux x64/arm64 sont pris en charge. Compilez sur le système d'exploitation correspondant.",
-      "git": "Nécessite une installation fonctionnelle de Git 2.x ou plus récent. Aucun compte GitHub n'est nécessaire.",
+      "git": "Nécessite une installation fonctionnelle de Git 2.36 ou plus récent (mettez Git à jour si votre version est plus ancienne). Aucun compte GitHub n'est nécessaire.",
       "gitLfs": "Nécessite Git LFS pour récupérer les fichiers volumineux des sources.",
       "node": "Nécessite Node.js ≥ 22.12.",
       "pnpm": "Nécessite pnpm ≥ 10.7 et < 11 ; 10.33.2 est recommandé. Les téléchargements automatiques sont désactivés pour cette vérification.",
