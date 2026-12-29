@@ -20881,6 +20881,33 @@
     "worktreeCheckoutInsert": "填入簽出請求",
     "worktreeCheckoutRequest": "請申請建立隔離副本，用我指定的工具繼續查詢外部資訊。",
     "worktreeCheckoutInsertFailed": "無法填入請求，請在輸入框可用後重試。",
+    "worktreeDependencies": {
+      "label": "準備相依套件",
+      "approvalTitle": "要為這個 worktree 準備相依套件嗎？",
+      "changedTitle": "相依套件或安裝指令碼有變更，要重新準備嗎？",
+      "approvalDescription": "根據 {{lockfile}}，將在背景執行下面的指令。專案和相依套件自帶的安裝指令碼也可能隨之執行。任務不用等它完成。",
+      "checkLimit": "允許後，這台電腦會記住此專案的選擇。指令、鎖定檔、設定、安裝指令碼或指令碼直接呼叫的檔案有變更時，會再次詢問；這些檔案再引用的其他檔案不在檢查範圍內。",
+      "approve": "允許並準備",
+      "skip": "這次不用",
+      "showScripts": "查看專案安裝指令碼（{{count}}）",
+      "hideScripts": "收起安裝指令碼",
+      "moreScripts": "另有 {{count}} 個未列出",
+      "queued": "等待準備相依套件…",
+      "running": "正在準備相依套件…",
+      "cancel": "取消",
+      "done": "相依套件已準備好",
+      "cancelled": "已取消準備相依套件",
+      "canContinue": "任務可以照常繼續。",
+      "retry": "重試",
+      "dismiss": "關閉",
+      "actionFailed": "操作沒有成功，請重試。",
+      "failures": {
+        "missingManager": "找不到 {{manager}}，無法準備相依套件。安裝後可以重試。",
+        "timeout": "準備相依套件超過 30 分鐘，已停止。",
+        "exit": "相依套件沒有準備好：安裝指令執行失敗。",
+        "start": "相依套件沒有準備好：安裝指令無法啟動。"
+      }
+    },
     "worktreeRestoreBanner": {
       "text": "該任務的 worktree「{{name}}」已被回收（目錄不存在）。",
       "textAutoRestoreFailed": "傳送訊息時未能自動恢復 worktree「{{name}}」：{{message}}。",
