@@ -159,6 +159,7 @@ beforeEach(() => {
   state.screenOptions = null;
   state.thumbUri = 'file:///thumb.png';
   state.exportFile.mockReset().mockResolvedValue('file:///cache/workdir.txt');
+  state.readTextFilePreview.mockReset();
   state.download.mockReset();
   state.scroll.mockClear();
   state.readFile.mockReset().mockResolvedValue({ ok: true, data: { content: '# Example', mtimeMs: 1 } });
@@ -256,9 +257,9 @@ describe('cached file preview presentation', () => {
     expect(host.querySelector('[data-source]')?.textContent).toBe('Fresh');
   });
 
-  it('shows cached absolute-path text while reopening without a directory listing', async () => {
+  it.each(['/tmp/a.txt', '\\\\nas\\share\\repo\\a.txt'])('shows cached absolute-path text while reopening %s without a directory listing', async absPath => {
     state.renderCurrent = true;
-    state.params = { sessionId: 'task', deviceId: 'device', absPath: '/tmp/a.txt' };
+    state.params = { sessionId: 'task', deviceId: 'device', absPath };
     state.readTextFilePreview
       .mockResolvedValueOnce({ success: true, data: 'Outside repo', size: 12 })
       .mockImplementationOnce(() => new Promise(() => {}));

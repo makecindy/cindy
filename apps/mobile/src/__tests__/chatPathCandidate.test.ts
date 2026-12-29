@@ -422,6 +422,7 @@ describe('isAbsolutePathShape / pathDisplayName', () => {
   it('绝对形态:POSIX 与 Windows 盘符;相对路径不算', () => {
     expect(isAbsolutePathShape('/tmp/a.png')).toBe(true);
     expect(isAbsolutePathShape('C:\\tmp\\a.png')).toBe(true);
+    expect(isAbsolutePathShape('\\\\nas\\share\\a.png')).toBe(true);
     expect(isAbsolutePathShape('src/a.ts')).toBe(false);
     expect(isAbsolutePathShape('a.ts')).toBe(false);
   });
