@@ -35,12 +35,24 @@ export function collectHandoverSettings(
   return { version: 1, groups: out };
 }
 
+function collectHandoverSettingsStrict(
+  groups: readonly SetupSettingsGroup[],
+  platform: NodeJS.Platform,
+): HandoverSettingsSnapshot {
+  const out: HandoverSettingsSnapshot['groups'] = {};
+  for (const group of portableGroups(groups, platform)) {
+    const values = group.settings.readCustomized();
+    if (Object.keys(values).length > 0) out[group.id] = values;
+  }
+  return { version: 1, groups: out };
+}
+
 export function writeHandoverSettings(
   ownerDirectory: string,
   groups: readonly SetupSettingsGroup[] = SETUP_SETTINGS_GROUPS,
   platform: NodeJS.Platform = process.platform,
 ): boolean {
-  const body = JSON.stringify(collectHandoverSettings(groups, platform));
+  const body = JSON.stringify(collectHandoverSettingsStrict(groups, platform));
   if (Buffer.byteLength(body) > MAX_BYTES) return false;
   const directory = path.join(ownerDirectory, HANDOVER_SETTINGS_DIRECTORY);
   const file = path.join(directory, HANDOVER_SETTINGS_FILE);
@@ -50,8 +62,16 @@ export function writeHandoverSettings(
   }
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const temporary = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(temporary, body, { mode: 0o600 });
-  fs.renameSync(temporary, file);
+  try {
+    fs.writeFileSync(temporary, body, { mode: 0o600 });
+    fs.renameSync(temporary, file);
+  } catch (error) {
+    try {
+      fs.rmSync(temporary, { force: true });
+    } catch {
+    }
+    throw error;
+  }
   return true;
 }
 
@@ -70,43 +90,160 @@ function parseSnapshot(raw: string): HandoverSettingsSnapshot | null {
   return snapshot as HandoverSettingsSnapshot;
 }
 
+function errorCode(error: unknown): string | undefined {
+  return error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+    ? (error as { code: string }).code
+    : undefined;
+}
+
+function isMissingPathError(error: unknown): boolean {
+  const code = errorCode(error);
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
+function removeEntryBestEffort(directory: string): void {
+  try {
+    fs.rmSync(directory, { recursive: true, force: true });
+  } catch {
+  }
+}
+
+function persistRemainingSnapshot(file: string, groups: HandoverSettingsSnapshot['groups']): void {
+  const body = JSON.stringify({ version: 1, groups });
+  const temporary = `${file}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(temporary, body, { mode: 0o600 });
+    fs.renameSync(temporary, file);
+  } catch {
+    try {
+      fs.rmSync(temporary, { force: true });
+    } catch {
+    }
+  }
+}
+
+interface ApplyHandoverInboxResult {
+  applied: string[];
+  complete: boolean;
+}
+
+async function applyHandoverInboxDetailed(
+  userDataDirectory: string,
+  groups: readonly SetupSettingsGroup[] = SETUP_SETTINGS_GROUPS,
+  platform: NodeJS.Platform = process.platform,
+  isCurrent?: () => boolean,
+): Promise<ApplyHandoverInboxResult> {
+  if (isCurrent && !isCurrent()) return { applied: [], complete: false };
+  const inbox = path.join(userDataDirectory, HANDOVER_INBOX_DIRECTORY);
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(inbox, { withFileTypes: true });
+  } catch (error) {
+    return { applied: [], complete: isMissingPathError(error) };
+  }
+  const known = new Map(portableGroups(groups, platform).map((group) => [group.id, group]));
+  const assertWritable = isCurrent
+    ? () => {
+        if (!isCurrent()) throw new Error('Handover owner changed');
+      }
+    : undefined;
+  const applied = new Set<string>();
+  let complete = true;
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (isCurrent && !isCurrent()) {
+      complete = false;
+      break;
+    }
+    const directory = path.join(inbox, entry.name);
+    if (!entry.isDirectory()) {
+      removeEntryBestEffort(directory);
+      continue;
+    }
+    const file = path.join(directory, HANDOVER_SETTINGS_FILE);
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(file);
+    } catch (error) {
+      if (isMissingPathError(error)) removeEntryBestEffort(directory);
+      else complete = false;
+      continue;
+    }
+    if (!stat.isFile() || stat.size > MAX_BYTES) {
+      removeEntryBestEffort(directory);
+      continue;
+    }
+    let raw: string;
+    try {
+      raw = fs.readFileSync(file, 'utf8');
+    } catch (error) {
+      if (isMissingPathError(error)) removeEntryBestEffort(directory);
+      else complete = false;
+      continue;
+    }
+    const snapshot = parseSnapshot(raw);
+    if (!snapshot) {
+      removeEntryBestEffort(directory);
+      continue;
+    }
+    const groupEntries = Object.entries(snapshot.groups);
+    const remaining: HandoverSettingsSnapshot['groups'] = {};
+    let entryFailed = false;
+    let ownerChanged = false;
+    for (const [id, values] of groupEntries) {
+      const group = known.get(id);
+      if (!group) continue;
+      if (isCurrent && !isCurrent()) {
+        ownerChanged = true;
+        break;
+      }
+      try {
+        if (
+          await group.settings.applyPatch(
+            (customizedHere) => splitSettingsValues(values, customizedHere).apply,
+            assertWritable,
+          )
+        ) {
+          applied.add(id);
+        }
+      } catch {
+        if (isCurrent && !isCurrent()) {
+          ownerChanged = true;
+          break;
+        }
+        entryFailed = true;
+        remaining[id] = values;
+      }
+      if (isCurrent && !isCurrent()) {
+        ownerChanged = true;
+        break;
+      }
+    }
+    if (ownerChanged) {
+      complete = false;
+      break;
+    }
+    if (entryFailed) {
+      complete = false;
+      if (Object.keys(remaining).length < groupEntries.length) {
+        persistRemainingSnapshot(file, remaining);
+      }
+      continue;
+    }
+    try {
+      fs.rmSync(directory, { recursive: true, force: true });
+    } catch {
+      complete = false;
+    }
+  }
+  return { applied: [...applied], complete };
+}
+
 export async function applyHandoverInbox(
   userDataDirectory: string,
   groups: readonly SetupSettingsGroup[] = SETUP_SETTINGS_GROUPS,
   platform: NodeJS.Platform = process.platform,
 ): Promise<string[]> {
-  const inbox = path.join(userDataDirectory, HANDOVER_INBOX_DIRECTORY);
-  let entries: fs.Dirent[];
-  try {
-    entries = fs.readdirSync(inbox, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-  const known = new Map(portableGroups(groups, platform).map((group) => [group.id, group]));
-  const applied = new Set<string>();
-  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-    const directory = path.join(inbox, entry.name);
-    try {
-      if (!entry.isDirectory()) continue;
-      const file = path.join(directory, HANDOVER_SETTINGS_FILE);
-      const stat = fs.lstatSync(file);
-      if (!stat.isFile() || stat.size > MAX_BYTES) continue;
-      const snapshot = parseSnapshot(fs.readFileSync(file, 'utf8'));
-      if (!snapshot) continue;
-      for (const [id, values] of Object.entries(snapshot.groups)) {
-        const group = known.get(id);
-        if (!group) continue;
-        try {
-          if (await group.settings.applyPatch((customizedHere) => splitSettingsValues(values, customizedHere).apply)) applied.add(id);
-        } catch {
-        }
-      }
-    } catch {
-    } finally {
-      fs.rmSync(directory, { recursive: true, force: true });
-    }
-  }
-  return [...applied];
+  return (await applyHandoverInboxDetailed(userDataDirectory, groups, platform)).applied;
 }
 
 export function startCloudHandoverSettings(deps: {
@@ -116,26 +253,40 @@ export function startCloudHandoverSettings(deps: {
   userDataDirectory: () => string;
   warn: (message: string) => void;
   intervalMs?: number;
+  groups?: readonly SetupSettingsGroup[];
+  platform?: NodeJS.Platform;
 }): () => void {
   let applied = false;
+  let published = false;
   let running = false;
+  let stopped = false;
+  const isCurrent = () => !stopped && deps.activeOwnerId() === deps.membershipId;
+  const groups = deps.groups ?? SETUP_SETTINGS_GROUPS;
+  const platform = deps.platform ?? process.platform;
   const pass = async (): Promise<void> => {
-    if (running || deps.activeOwnerId() !== deps.membershipId) return;
+    if (running || !isCurrent()) return;
     running = true;
     try {
       if (!applied) {
-        await applyHandoverInbox(deps.userDataDirectory());
+        const result = await applyHandoverInboxDetailed(deps.userDataDirectory(), groups, platform, isCurrent);
+        if (!isCurrent()) return;
+        if (!result.complete) {
+          deps.warn('handover settings unavailable');
+          return;
+        }
         applied = true;
       }
-      writeHandoverSettings(deps.ownerDirectory());
+      if (!isCurrent()) return;
+      writeHandoverSettings(deps.ownerDirectory(), groups, platform);
+      published = true;
     } catch {
-      deps.warn('handover settings unavailable');
+      if (isCurrent()) deps.warn('handover settings unavailable');
     } finally {
       running = false;
     }
   };
   const early = setInterval(() => {
-    if (applied) clearInterval(early);
+    if (applied && published) clearInterval(early);
     else void pass();
   }, 5_000);
   const steady = setInterval(() => void pass(), deps.intervalMs ?? 10 * 60_000);
@@ -143,11 +294,12 @@ export function startCloudHandoverSettings(deps: {
   steady.unref?.();
   void pass();
   return () => {
+    stopped = true;
     clearInterval(early);
     clearInterval(steady);
     if (applied && deps.activeOwnerId() === deps.membershipId) {
       try {
-        writeHandoverSettings(deps.ownerDirectory());
+        writeHandoverSettings(deps.ownerDirectory(), groups, platform);
       } catch {
         deps.warn('handover settings unavailable');
       }
