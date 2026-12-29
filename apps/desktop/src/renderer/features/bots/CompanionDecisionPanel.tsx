@@ -11,11 +11,12 @@ import {
 import { ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
+import { CONTENT_HEADER_HEIGHT_PX } from '@/components/layout/ContentHeader';
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover';
 import { remoteProjectsStore, useRemoteDevices } from '@/features/device-link/remoteProjectsStore';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { cn } from '@/lib/utils';
-import { CompanionDecisionCard } from './CompanionDecisionCard';
+import { CompanionDecisionCard, FailedDot } from './CompanionDecisionCard';
 import { openDecisionTopic } from './companionDecisionActions';
 import {
   decisionCardsShifted,
@@ -203,7 +204,9 @@ function CompanionDecisionPanel({ open, onOpenChange, anchor, prefer, name, deci
   const [placement, setPlacement] = useState<DecisionPanelPlacement | null>(null);
   const place = useCallback(() => {
     const rect = anchor.current?.getBoundingClientRect();
-    if (rect) setPlacement(decisionPanelPlacement(rect, { width: window.innerWidth, height: window.innerHeight }, prefer));
+    if (!rect) return;
+    const viewport = { width: window.innerWidth, height: window.innerHeight, top: CONTENT_HEADER_HEIGHT_PX + 8 };
+    setPlacement(decisionPanelPlacement(rect, viewport, prefer));
   }, [anchor, prefer]);
   useLayoutEffect(() => {
     if (!mounted) {
@@ -266,10 +269,6 @@ function useDecisionEntry(decisions: readonly CompanionDecision[] | undefined) {
 
 function WaitingDot() {
   return <span className="size-1.5 shrink-0 rounded-full bg-[var(--card-status-awaiting)]" aria-hidden />;
-}
-
-function FailedDot() {
-  return <span className="size-1.5 shrink-0 rounded-full bg-[var(--card-status-error)]" aria-hidden />;
 }
 
 export function CompanionDecisionStrip({ name, decisions = NO_DECISIONS, problems = NO_PROBLEMS, onOpenOwn, compact = false }: {

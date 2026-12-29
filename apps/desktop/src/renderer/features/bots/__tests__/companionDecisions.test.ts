@@ -207,13 +207,13 @@ describe('decision panel items', () => {
 describe('decision panel layout', () => {
   it('opens beside the list, grows away from its anchor and fits a narrow window', () => {
     const anchor = { left: 0, right: 260, top: 100, bottom: 128 };
-    expect(decisionPanelPlacement(anchor, { width: 1200, height: 800 }, 'beside')).toMatchObject({ x: 268, y: 100, growth: 'end' });
+    expect(decisionPanelPlacement(anchor, { width: 1200, height: 800, top: 54 }, 'beside')).toMatchObject({ x: 268, y: 100, growth: 'end' });
     const low = { ...anchor, top: 700, bottom: 728 };
-    expect(decisionPanelPlacement(low, { width: 1200, height: 800 }, 'beside')).toMatchObject({ y: 728, growth: 'start' });
-    const narrow = decisionPanelPlacement(anchor, { width: 360, height: 600 }, 'beside');
+    expect(decisionPanelPlacement(low, { width: 1200, height: 800, top: 54 }, 'beside')).toMatchObject({ y: 728, growth: 'start' });
+    const narrow = decisionPanelPlacement(anchor, { width: 360, height: 600, top: 54 }, 'beside');
     expect(narrow.x + narrow.width).toBeLessThanOrEqual(360 - 12);
     expect(narrow.y + narrow.maxHeight).toBeLessThanOrEqual(600 - 12);
-    expect(decisionPanelPlacement(low, { width: 1200, height: 800 }, 'above')).toMatchObject({ y: 692, growth: 'start' });
+    expect(decisionPanelPlacement(low, { width: 1200, height: 800, top: 54 }, 'above')).toMatchObject({ y: 692, maxHeight: 692 - 54, growth: 'start' });
   });
 
   it('notices displaced cards but ignores new ones', () => {

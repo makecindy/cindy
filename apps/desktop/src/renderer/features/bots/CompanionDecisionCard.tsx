@@ -192,6 +192,10 @@ function settledText(
   return t('bots.decisions.answered', { answer: submission.answer.text });
 }
 
+export function FailedDot() {
+  return <span className="size-1.5 shrink-0 rounded-full bg-[var(--card-status-error)]" aria-hidden />;
+}
+
 export function CompanionDecisionCard({ item, submission, entering, allowClick, onAnswered, onOpenTopic }: {
   item: DecisionPanelItem;
   submission?: DecisionSubmission;
@@ -243,6 +247,7 @@ export function CompanionDecisionCard({ item, submission, entering, allowClick, 
       className={cn('flex min-w-0 flex-col gap-2 px-4 py-3', entering && 'animate-fade-in motion-reduce:animate-none')}
     >
       <div className="flex min-w-0 items-center gap-2 text-12 text-[var(--text-secondary)]">
+        {problem && !settled ? <FailedDot /> : null}
         <span className="min-w-0 flex-1 truncate" title={place}>{place}</span>
         {problem ? null : <button
           type="button"
