@@ -660,6 +660,59 @@ describe('resending a missing remote input after explicit confirmation', () => {
     expect(deps.enqueue).toHaveBeenCalledTimes(1);
   });
 
+  it.each([true, false])('releases the next send from synced history when direct enqueue and projection both time out (cached=%s)', async cached => {
+    const { store, deps } = await setup();
+    await store.add({ ...message(), clearBoundaryMs: null });
+    await store.add({ ...message('id-2'), createdAt: 2, clearBoundaryMs: null });
+    const timeout = new DeviceLinkError('INVOKE_TIMEOUT', 'reply lost');
+    deps.enqueue.mockRejectedValueOnce(timeout);
+    deps.projection.mockRejectedValue(timeout);
+    const anchor = { createdAt: '2026-12-01T00:00:00.000Z', rowid: 42 };
+    let synced = false;
+    const runner = createDurableOutboxDelivery({
+      ...deps, canSkipPreSendProjection: () => true,
+      observedHistory: r => synced && r.item.clientId === 'id-1' && anchor,
+      cacheHistory: async () => cached,
+    });
+    await runner.run();
+    runner.wake('mac-a');
+    await runner.run();
+    expect(store.getSnapshot().map(r => r.state)).toEqual(['confirming', 'queued']);
+    expect(deps.enqueue).toHaveBeenCalledOnce();
+    synced = true;
+    runner.wake('mac-a');
+    await runner.run();
+    if (cached) expect(store.getSnapshot().map(r => r.item.clientId)).toEqual(['id-2']);
+    else expect(store.getSnapshot()[0]).toMatchObject({
+      state: 'host-owned', historyConfirmed: true, historyAnchor: anchor, retrySafe: false,
+    });
+    await runner.run();
+    expect(deps.enqueue.mock.calls.map(([r]) => r.item.clientId)).toEqual(['id-1', 'id-2']);
+    expect(deps.history).not.toHaveBeenCalled();
+  });
+
+  it.each(['owner changed', 'retained'] as const)('ignores synced history after direct send timeout when %s', async reason => {
+    const { store, deps, deactivate } = await setup();
+    await store.add({ ...message(), clearBoundaryMs: null });
+    const timeout = new DeviceLinkError('INVOKE_TIMEOUT', 'reply lost');
+    deps.enqueue.mockRejectedValueOnce(timeout);
+    deps.projection.mockImplementationOnce(async () => {
+      if (reason === 'owner changed') deactivate();
+      throw timeout;
+    });
+    const runner = createDurableOutboxDelivery({
+      ...deps, canSkipPreSendProjection: () => true,
+      observedHistory: () => true, retainedInView: () => reason === 'retained',
+    });
+    await runner.run();
+    runner.wake('mac-a');
+    await runner.run();
+    expect(store.getSnapshot()[0]?.state).toBe('confirming');
+    expect(deps.enqueue).toHaveBeenCalledOnce();
+    expect(deps.history).not.toHaveBeenCalled();
+    expect(deps.cleanup).not.toHaveBeenCalled();
+  });
+
   it.each(['accepted', 'read interrupted', 'retry lost', 'legacy', 'expired', 'unproven', 'already pending', 'restart'] as const)(
     'recovers a lost direct enqueue once, only for a live, proven durable miss (%s)', async outcome => {
       const { store, deps, storage } = await setup();

@@ -4451,7 +4451,41 @@
       "timeRange7d": "Last 7 days",
       "timeRange30d": "Last 30 days",
       "quickSelect7d": "Select last 7 days ({{count}})",
-      "quickSelectExistingDir": "Only existing folders"
+      "quickSelectExistingDir": "Only existing folders",
+      "original": {
+        "title": "Open Original Conversations",
+        "description": "Conversations your plugin engines keep themselves. They are read only when you expand an engine. Unlike an import, continuing one in Cindy writes back to the original conversation.",
+        "refresh": "Refresh List",
+        "loading": "Reading conversations…",
+        "empty": "No conversations to show",
+        "notListable": "This engine doesn’t provide a conversation list.",
+        "cannotContinue": "This engine only lists its conversations. It doesn’t offer a way to continue them, so they can’t be opened in Cindy.",
+        "truncated": "The list is incomplete. Only the conversations read so far are shown.",
+        "copied": "Copy already imported",
+        "open": "Open Original",
+        "openTask": "Show in Cindy",
+        "more": "Show More",
+        "confirm": {
+          "title": "Open the original conversation?",
+          "body": "Continuing in Cindy writes back to the original conversation in {{engine}}. If it’s running somewhere else, let it finish first."
+        },
+        "issue": {
+          "engine-unavailable": "This engine isn’t available right now. Check it in Settings → Providers, then try again.",
+          "signed-out": "This engine needs you to sign in again. Sign in, then try again.",
+          "timeout": "The engine didn’t respond in time. Try again.",
+          "not-listed": "This conversation is no longer in the list. Refresh the list.",
+          "missing-dir": "The original folder no longer exists, so this conversation can’t be opened.",
+          "directory-unconfirmed": "Couldn’t confirm that the original folder exists. Try again.",
+          "cannot-continue": "This engine doesn’t offer a way to continue its conversations.",
+          "other-account": "This one already belongs to another account of this engine, so it can’t be opened with the default account.",
+          "failed": "Couldn’t connect to the original conversation. It hasn’t been changed. Try again."
+        },
+        "marker": {
+          "from": "Original conversation in {{source}} · {{date}}",
+          "shown": "Everything above is from the original conversation. New messages are written back to it.",
+          "unavailable": "Connected to the original conversation, but {{source}} didn’t provide its history, so earlier messages aren’t visible here. New messages are written back to it."
+        }
+      }
     },
     "connections": {
       "codex": {
@@ -25001,6 +25035,7 @@
       "multiPrompt_one": "Investigate this blocked automation, find the root cause, and identify available fixes:\n\n{{details}}\n\nUse the available automation, subscription usage, provider, and log tools to check current status and healthy alternatives first. Present a clear diagnosis and recommended options so I can confirm in one step before you change automation settings, switch model routes, or re-run it.",
       "multiPrompt_other": "Investigate these {{count}} blocked automations, summarize shared and individual causes, and identify available fixes:\n\n{{details}}\n\nUse the available automation, subscription usage, provider, and log tools to check current status and healthy alternatives first. Present a clear diagnosis and recommended options so I can confirm in one step before you change automation settings, switch model routes, or re-run them."
     },
+    "permissionAutoPaused": "Auto-paused after {{runs}} consecutive runs blocked by unattended permission approval{{tools}}. Switch to Auto-review or approve the tool, then resume the schedule.",
     "groupRunPending": "Run succeeded. Group delivery needs confirmation. Open the automation on its computer.",
     "groupRunHistory": "A result stayed in run history pending group delivery confirmation. Confirmation applies to future runs.",
     "groupConfirmOnDevice": "Open this automation on {{device}} to check the group and sender.",
@@ -29821,6 +29856,7 @@
   "crashDiagnosis": {
     "title": "Cindy exited unexpectedly",
     "description": "Would you like to diagnose what happened? We’ll prepare a session draft with exit details and redacted logs for you to review before sending. An unexpected exit can also result from a forced quit or power loss.",
+    "windowsHangHint": "If Windows Event Viewer shows an AppHang event for Cindy at the time of this exit, the app had stopped responding.",
     "windowProcessKilled": {
       "title": "Cindy’s window process was terminated externally",
       "description": "The window process was forcibly ended by another program or the system, which closed Cindy. Would you like to diagnose what happened? We’ll prepare a session draft with exit details and redacted logs for you to review before sending."
