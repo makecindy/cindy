@@ -1665,6 +1665,8 @@ export interface AgentSessionHandle {
 
   abort(): Promise<void>;
 
+  wasStopRejected?(): boolean;
+
   requestGracefulStop?(opts?: { signal?: AbortSignal }): Promise<void>;
 
   getCurrentTurnId?(): string | null;
