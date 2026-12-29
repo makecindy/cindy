@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import type { ProviderView } from '@cindy/model-providers';
 import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { providerShareGuestPeer } from '@cindy/device-link';
 import {
@@ -15,6 +16,7 @@ import { PARITY_ENDPOINT } from '../../../desktop/src/main/device-link/__tests__
 import { PROVIDER_SHARE_COMMAND_ACTIONS } from '../../../desktop/src/main/device-link/providerShareManagementRuntimeCore.ts';
 import type { ProviderGroupSharePorts } from '../agent/wave4/providerGroup/hostRuntimeCore.ts';
 import { providerShareLocalRoute } from '../agent/wave4/providerShareCommandRoutesCore.ts';
+import { createShareQuotaInputs } from '../agent/wave4/providerShareQuotaInputsCore.ts';
 import { hostOutbound } from '../outbound.mjs';
 import { createHostServerApi } from '../server-api.ts';
 import type { DocumentRegistration, RequestDocumentScope } from './request-document.ts';
@@ -80,7 +82,7 @@ function setup(t: TestContext, overrides: Partial<HostProviderShareCommandDeps> 
       directory: { revocation: () => null, read: async () => { throw new Error('Unexpected directory read'); } },
     },
     authority: { lease: () => lease, leaseProfile: () => 'p1' },
-    quota: { quota: { result: async providerId => ({ providerId }) as never } },
+    quota: { quota: { result: async providerId => ({ providerId }) as never, accounts: async () => [] } },
     relay: {
       online: () => state.online,
       onChanged(listener) { relayListeners.add(listener); return () => { relayListeners.delete(listener); }; },
@@ -610,29 +612,65 @@ test('a reconnect republishes availability and refreshes received shares at once
   assert.equal(f.command.lifecycle.runtimeKey(), key, 'the owner generation did not change');
 });
 
-test('command start syncs active custodies and schedules quota reports, and stop cancels scheduled timers', async t => {
+test('command start syncs active custodies and schedules quota reports through createShareQuotaInputs, and stop cancels scheduled timers', async t => {
   const scheduled: Array<{ id: number; fn: () => void; cancelled: boolean }> = [];
   let nextTimerId = 1;
-  const custodyCalls: Array<{ method: string; path: string }> = [];
-  const f = setup(t, {
-    quota: {
-      quota: {
-        result: async () => ({ state: 'ready', updatedAt: 1, balance: null, windows: [] }),
-        accounts: async () => [{
-          state: 'ready',
-          updatedAt: 1,
-          balance: null,
-          windows: [{ kind: 'session', label: null, remainingPercent: 80, resetsAt: null, windowMinutes: 300 }],
-        }],
+  const custodyCalls: Array<{ method: string; path: string; body?: unknown }> = [];
+  const claudeReadOptions: Array<{ fresh?: boolean; background?: boolean } | undefined> = [];
+  const claudeProvider = {
+    id: 'anthropic',
+    name: 'Anthropic',
+    source: 'builtin',
+    connected: true,
+    auth: { method: 'oauth', native: 'claude' },
+  } as unknown as ProviderView;
+  const quotaLifecycle = {
+    runtimeKey: () => 'r1',
+    complete: () => [],
+    refresh: async () => {},
+    memberExists: () => false,
+    captureMemberWrite() { throw new Error('unexpected member access'); },
+  };
+  const realQuota = createShareQuotaInputs({
+    lifecycle: () => quotaLifecycle,
+    capture: () => ({ scope: 'r1', check() {} }),
+    quotaGeneration: () => 0,
+    prepareLogins: async () => {},
+    liveUsage: () => undefined,
+    standaloneLogin: () => ({ usageFingerprint: 'fp-claude', generation: 1 }),
+    accountKind: () => 'org',
+    deviceLinkApiBaseUrl: () => PARITY_ENDPOINT,
+    modelAccessApiBaseUrl: () => PARITY_ENDPOINT,
+    providers: { listProviders: async () => [claudeProvider] },
+    usageService: {
+      readClaudeSubscription: async (_id, options) => {
+        claudeReadOptions.push(options);
+        return { updatedAt: Date.now(), fiveHour: { utilization: 20, resetsAt: null } };
       },
+      readXaiSubscription: async () => null,
+      readCodexRateLimits: async () => { throw new Error('unexpected codex live read'); },
     },
+    enterpriseQuota: {
+      triggerRefresh: async () => {},
+      readSnapshot: () => null,
+      readQuotaClear: () => null,
+    },
+    serverApi: (async () => { throw new Error('unexpected credit read'); }) as never,
+    pluginEngineSuspended: () => false,
+    pluginEnginePoolUsages: async () => [],
+    pool: () => undefined,
+    readUsage: async () => null,
+    legacyCodexProvider: () => undefined,
+  });
+  const f = setup(t, {
+    quota: { quota: realQuota },
     custody: {
       isOrgMember: () => true,
       authEndpoint: () => PARITY_ENDPOINT,
-      serverApi: (async (reqPath: string, init: { method?: string; beforeHop?: (url: string) => void; beforeDispatch?: () => void }) => {
+      serverApi: (async (reqPath: string, init: { method?: string; body?: unknown; beforeHop?: (url: string) => void; beforeDispatch?: () => void }) => {
         init.beforeHop?.(PARITY_ENDPOINT);
         init.beforeDispatch?.();
-        custodyCalls.push({ method: init.method ?? 'GET', path: reqPath });
+        custodyCalls.push({ method: init.method ?? 'GET', path: reqPath, ...(init.body !== undefined ? { body: init.body } : {}) });
         if (reqPath === '/api/me/provider-shares/custody') {
           return {
             enabled: true,
@@ -682,6 +720,12 @@ test('command start syncs active custodies and schedules quota reports, and stop
   assert.deepEqual(custodyCalls, [{ method: 'GET', path: '/api/me/provider-shares/custody' }]);
   scheduled[0]!.fn();
   assert.ok(await until(() => custodyCalls.some(call => call.path === '/api/me/provider-shares/custody/custody-restart/quota')));
+  const quotaPut = custodyCalls.find(call => call.path === '/api/me/provider-shares/custody/custody-restart/quota')!;
+  const snapshot = quotaPut.body as { accounts: Array<{ state: string; windows: Array<{ remainingPercent: number }> }> };
+  assert.equal(snapshot.accounts.length, 1);
+  assert.equal(snapshot.accounts[0]!.state, 'ready');
+  assert.equal(snapshot.accounts[0]!.windows[0]!.remainingPercent, 80);
+  assert.deepEqual(claudeReadOptions, [{ background: true }]);
   assert.ok(await until(() => scheduled.length === 2), 'completed quota report reschedules next interval timer');
   await f.command.stop();
   assert.equal(scheduled[1]!.cancelled, true);

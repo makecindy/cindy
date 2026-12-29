@@ -267,7 +267,7 @@ export function createHostProviderShareCommand(deps: HostProviderShareCommandDep
       logLabel: '/api/me/provider-shares/custody/:custodyId/quota',
     }),
     readLocalQuotaAccounts: (providerId, options) => (
-      deps.quota?.quota?.accounts ? deps.quota.quota.accounts(providerId, options) : Promise.resolve([])
+      deps.quota?.quota ? deps.quota.quota.accounts(providerId, options) : Promise.resolve([])
     ),
     resolveConsoleUrl: custodyDeps.resolveConsoleUrl,
     markShareHostActive: () => undefined,

@@ -7,13 +7,14 @@ import { readLegacyCodexProviderId, readPool, readOpenAiLegacyAccountsIfReadable
 import { currentProviderPartyUsageStore, type ProviderPartyUsageStore } from '../../../desktop/src/main/usage/providerPartyUsageStore.js';
 import { readStoredAccountUsage } from '../../../desktop/src/main/usage/accountUsageStorage.js';
 import type { SubscriptionProvider } from '../../../desktop/src/shared/subscriptionAccounts.js';
+import { readHostCodexAccountUsage } from '../agent/codexAccountUsageCore.js';
 import { createSharePolicyInputs, type SharePolicyInputs } from '../agent/wave4/providerSharePolicyInputsCore.js';
 import {
   createShareQuotaInputs, readShareQuotaPool, shareQuotaLoginTargets, type SharePoolPlacement, type ShareQuotaInputs,
 } from '../agent/wave4/providerShareQuotaInputsCore.js';
 
 export interface HostShareQuotaInputs extends
-  Omit<ShareQuotaInputs, 'pluginEngineSuspended' | 'pluginEnginePoolUsages' | 'prepareLogins' | 'pool' | 'liveUsage' | 'readUsage' | 'legacyCodexProvider'> {
+  Omit<ShareQuotaInputs, 'pluginEngineSuspended' | 'pluginEnginePoolUsages' | 'prepareLogins' | 'pool' | 'liveUsage' | 'readUsage' | 'legacyCodexProvider' | 'codexCachedUsage'> {
   prepareLogin(kind: SubscriptionProvider, accountId: string, check: () => void): Promise<void>;
   subscriptionLogin: SharePoolPlacement['login'];
   subscriptionUsage(
@@ -57,5 +58,6 @@ export function createHostShareQuotaInputs(inputs: HostShareQuotaInputs) {
     liveUsage: (kind, { id, identity, generation }) => inputs.subscriptionUsage(kind, id, { usageFingerprint: identity, generation }),
     readUsage: readStoredAccountUsage,
     legacyCodexProvider: readLegacyCodexProviderId,
+    codexCachedUsage: id => readHostCodexAccountUsage(id),
   });
 }

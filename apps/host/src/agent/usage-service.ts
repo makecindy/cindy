@@ -146,7 +146,7 @@ export interface HostUsagePorts {
   triggerClaudeAccountUsageRefresh?(force: boolean): Promise<void>;
   readClaudeSubscriptionUsageSnapshot?(
     providerId?: string,
-    options?: { fresh?: boolean },
+    options?: { fresh?: boolean; background?: boolean },
   ): Promise<ClaudeSubscriptionUsageSnapshot | null>;
   readXaiSubscriptionUsageSnapshot?(
     providerId?: string,
@@ -204,7 +204,7 @@ export interface HostUsageService {
   ): Promise<MobileCodexRateLimitsResult>;
   readClaudeSubscription(
     providerId?: unknown,
-    options?: { fresh?: boolean },
+    options?: { fresh?: boolean; background?: boolean },
   ): Promise<ClaudeSubscriptionUsageSnapshot | null>;
   readXaiSubscription(
     providerId?: unknown,
@@ -682,7 +682,7 @@ export function createHostUsageService(args: HostUsageServiceArgs): HostUsageSer
 
     async readClaudeSubscription(
       providerId?: unknown,
-      options?: { fresh?: boolean },
+      options?: { fresh?: boolean; background?: boolean },
     ): Promise<ClaudeSubscriptionUsageSnapshot | null> {
       assertCurrent();
       const id = providerId === undefined ? undefined : requireString(providerId, 'providerId');

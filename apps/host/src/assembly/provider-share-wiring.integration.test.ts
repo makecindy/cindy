@@ -186,7 +186,7 @@ function compose(t: TestContext, existing?: { dir: string; owner: string }, stan
       directory: { revocation: () => null, read: async () => { throw new Error('Unexpected directory read'); } },
     },
     authority: { lease: () => lease, leaseProfile: () => dir },
-    quota: { quota: { result: async providerId => ({ providerId }) as never } },
+    quota: { quota: { result: async providerId => ({ providerId }) as never, accounts: async () => [] } },
     relay: {
       online: () => state.online,
       onChanged(listener) { relayListeners.add(listener); return () => { relayListeners.delete(listener); }; },

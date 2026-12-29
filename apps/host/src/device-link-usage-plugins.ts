@@ -201,7 +201,7 @@ export interface HostDefaultClaudeSubscriptionUsageDeps {
   hasClaudeNativeLogin(): boolean;
   currentAccountFingerprint(): string | null;
   readCachedSnapshot(): Promise<ClaudeSubscriptionUsageSnapshot | null>;
-  readLive(options?: { fresh?: boolean }): Promise<ClaudeSubscriptionUsageSnapshot | null>;
+  readLive(options?: { fresh?: boolean; background?: boolean }): Promise<ClaudeSubscriptionUsageSnapshot | null>;
   syncForCredentialChange(): Promise<void>;
   markActivity(): void;
   triggerRefresh(options: { manual?: boolean; activity?: boolean }): void;
@@ -241,7 +241,7 @@ export function createHostDefaultClaudeSubscriptionUsagePort(
 
   const readSnapshot = async (
     providerId?: string,
-    options?: { fresh?: boolean },
+    options?: { fresh?: boolean; background?: boolean },
   ): Promise<ClaudeSubscriptionUsageSnapshot | null> => {
     if (providerId && providerId !== 'anthropic') return null;
     const currentOwner = deps.activeOwnerScopeKey();
