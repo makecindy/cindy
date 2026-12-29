@@ -247,6 +247,23 @@ test('register, rotate and unbind one device and import only granted share URIs'
       launch({uri},ability);
       assert.deepEqual(events.pop(),{incomingLink:uri});
     }
+    const shared = 'https://private.test.invalid:8443/relay/api/agent-net/provider-share/join#an2.example';
+    launch({ action:'ohos.want.action.viewData', uri:shared }, ability);
+    assert.equal(events.length, 0);
+    for (const utd of ['general.hyperlink', 'general.plain-text']) {
+      launch({ action:'ohos.want.action.sendData', records:[{utd, content:shared}] }, ability);
+      await Promise.resolve();
+      assert.deepEqual(events.pop(), {incomingLink:shared, sharedProvider:true});
+    }
+    const notes = 'Please save this link: ' + shared;
+    launch({ action:'ohos.want.action.sendData', records:[{utd:'general.plain-text',content:notes}] }, ability);
+    await Promise.resolve();
+    assert.deepEqual(events.pop(), {share:{text:notes,uris:[]}});
+    launch({ action:'ohos.want.action.sendMultipleData', records:[
+      {utd:'general.hyperlink',content:shared}, {utd:'general.file',uri:'file://docs/Download/example.txt'}
+    ] }, ability);
+    await Promise.resolve();
+    assert.deepEqual(events.pop(), {share:{text:shared,uris:['file://docs/Download/example.txt']}});
     failures.add(chat);
     assert.equal(await ws.native.enablePush(ws,'owner',true),'push_task_only');
     failures.clear();
@@ -390,6 +407,8 @@ test('module.json5 declares separate HarmonyOS viewData FileOpen skill with whit
   assert.ok(browsable.uris.every(uri => uri.scheme === 'cindycn'));
   const web = entry.skills.find(skill => skill.actions?.includes('ohos.want.action.viewData') &&
     skill.entities?.includes('entity.system.browsable') && skill.uris?.some(uri => uri.scheme === 'https'));
+  const share = entry.skills.find(skill => skill.actions?.includes('ohos.want.action.sendData'));
+  assert.ok(share?.uris.some(uri => uri.utd === 'general.hyperlink' && uri.maxFileSupported === 1));
   assert.equal(web?.domainVerify, true);
   assert.deepEqual(web?.uris,[
     {scheme:'https',host:'share.cindy.com.cn',path:'gift'},

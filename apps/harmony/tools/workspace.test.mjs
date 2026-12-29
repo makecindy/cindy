@@ -11505,6 +11505,46 @@ test('settings task detail mute updates home and rejects saving after leaving th
   await assert.rejects(editor.saveProject(profile.name, profile.icon, profile.directories, false));
   assert.equal(writes.length, 1);
 });
+test('explicit Share accepts a self-hosted AgentNet invitation only after validation and confirmation', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#provider-net-share');
+  const app = new Workspace(() => {});
+  app.session = { id: 'owner' };
+  const links = app.incomingLinks, calls = [];
+  const base = 'https://private.test.invalid:8443/relay/api/agent-net/provider-share/join#';
+  const payload = kind => 'an2.' + Buffer.from(JSON.stringify({
+    v: 3, kind, networkId: 'private:current', resourceId: 'provider-id',
+    hostDeviceId: 'host-id', region: 'cn', rootPublicKey: 'A'.repeat(43), invitation: 'B'.repeat(43),
+  })).toString('base64url');
+  const uri = base + payload('provider-share');
+  app.settings.onlineHosts = () => [{ id: 'computer', name: 'Office' }];
+  app.settings.invokePeerWithOptions = async (host, channel, [cmd], opts) => {
+    opts.preSend();
+    assert.equal(host, 'computer');
+    assert.equal(channel, 'provider-group:remote');
+    assert.equal(cmd.link, uri + '?app=cindycn');
+    calls.push(cmd.operation);
+    return cmd.operation === 'preview' ? { status: 'preview', owner: 'Owner', provider: 'Test' } : { status: 'approved' };
+  };
+  for (const invalid of [uri.replace('https:', 'http:'), uri.replace('private.', 'user@private.'),
+    base + payload('shared-task'), base + 'an2.bad', uri+'?app=cindycn?extra']) {
+    app.external({ incomingLink:invalid, sharedProvider:true });
+    assert.equal(links.kind, '');
+  }
+  app.external({ incomingLink:uri });
+  assert.equal(links.kind, '');
+  app.external({ incomingLink:uri, sharedProvider:true });
+  assert.equal(links.kind, 'provider');
+  assert.equal((await links.run('start')).phase, 'choose');
+  await assert.rejects(links.run('confirm'));
+  assert.deepEqual(calls, []);
+  assert.equal((await links.run('preview', 'computer')).phase, 'share');
+  assert.deepEqual(calls, ['preview']);
+  assert.equal((await links.run('confirm')).phase, 'approved');
+  assert.deepEqual(calls, ['preview', 'accept']);
+});
+
 test('AgentNet provider HTTPS links require a trusted origin, a provider receipt and explicit confirmation', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });

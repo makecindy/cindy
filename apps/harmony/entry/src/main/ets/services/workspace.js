@@ -3453,7 +3453,7 @@ export class Workspace {
   }
   external(event) {
     if (typeof event.incomingLink==='string') {
-      try { this.incomingLinks.receive(event.incomingLink); } catch (error) { this.report(error); }
+      try { this.incomingLinks.receive(event.incomingLink, event.sharedProvider === true); } catch (error) { this.report(error); }
       return;
     }
     if (event.relayInvitation) {

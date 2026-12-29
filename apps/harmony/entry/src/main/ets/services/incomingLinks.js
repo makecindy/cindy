@@ -5,8 +5,14 @@ import { shareBaseUrl, deviceLinkApiBaseUrl, agentNetApiBaseUrl, parseChatInvita
 import { chatId } from './groupChats';
 import { feedbackError } from './interfaceFeedback';
 
-function parseLink(uri) {
+function parseLink(uri, sharedProvider) {
   if (typeof uri !== 'string' || uri.length > 8192 || /[\s\\]/.test(uri)) return;
+  if (sharedProvider || uri.startsWith(agentNetApiBaseUrl + '/api/agent-net/provider-share/join#') ||
+      uri.startsWith(deviceLinkApiBaseUrl + '/api/agent-net/provider-share/join#')) {
+    const net = parseAgentNetSharingInvitation(uri, 'provider-share');
+    if (net) return { kind: 'provider', link: buildAgentNetSharingInvitation(net.receipt, net.server, 'cindycn') };
+    return;
+  }
   if (uri.startsWith(shareBaseUrl+'/')) {
     const path=uri.slice(shareBaseUrl.length);
     if (/^\/gift(?:\?face=[a-zA-Z0-9_-]+)?#[a-zA-Z0-9-]+$/.test(path)) {
@@ -21,12 +27,6 @@ function parseLink(uri) {
       const address=parseGroupPublicAddress(uri);
       if (address) return {kind:'group',address};
     }
-    return;
-  }
-  if (uri.startsWith(agentNetApiBaseUrl + '/api/agent-net/provider-share/join#') ||
-      uri.startsWith(deviceLinkApiBaseUrl + '/api/agent-net/provider-share/join#')) {
-    const net = parseAgentNetSharingInvitation(uri, 'provider-share');
-    if (net) return { kind: 'provider', link: buildAgentNetSharingInvitation(net.receipt, net.server, 'cindycn') };
     return;
   }
   if (uri.startsWith(deviceLinkApiBaseUrl+'/provider-share/join#')) {
@@ -53,10 +53,10 @@ function parseLink(uri) {
 
 export class IncomingLinks {
   constructor(app) { this.app = app; }
-  receive(uri) {
+  receive(uri, sharedProvider = false) {
     if (this.intent) throw feedbackError('action_unavailable');
     let input;
-    try { input = parseLink(uri); } catch {}
+    try { input = parseLink(uri, sharedProvider); } catch {}
     if (!input) throw feedbackError('guest_invalid');
     this.intent = { ...input, created:Date.now(), owner:this.app.session?.id };
     this.app.show({ incomingLinkRevision:(this.app.state.incomingLinkRevision || 0)+1 });

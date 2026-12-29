@@ -215,6 +215,11 @@
             "uris": [
               {
                 "scheme": "file",
+                "utd": "general.hyperlink",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "file",
                 "utd": "general.plain-text",
                 "maxFileSupported": 20
               },
