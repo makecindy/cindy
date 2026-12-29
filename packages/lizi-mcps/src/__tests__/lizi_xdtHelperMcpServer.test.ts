@@ -2971,6 +2971,11 @@ describe('cindy_helper groups progressive tools', () => {
         }),
       ).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
 
+      const mixed = { group_id: SAMPLE_GROUP_ID, plugin_id: 'c' + 'a'.repeat(24), attachment_refs: ['ref-1'], as_teammate: true };
+      expect(await call('send_group_message', mixed)).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+      expect(await call('reply_group_thread', { ...mixed, target_message_id: SAMPLE_MSG_ID }))
+        .toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+
       const plainTextSend = await call('send_group_message', {
         group_id: SAMPLE_GROUP_ID,
         text: '纯文本消息不变',

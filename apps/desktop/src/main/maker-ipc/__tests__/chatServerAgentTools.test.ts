@@ -216,7 +216,7 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       threadsOverride?: (
         roomId: string,
       ) => Array<{ replyCount: number; lastReplySeq: string; lastReplyAt: string; root: Message; latestReply: Message }> | undefined;
-      onPostMessage?: (roomId: string, payload: Record<string, unknown>) => { id: string; seq: string } | void;
+      onPostMessage?: (roomId: string, payload: Record<string, unknown>) => { id: string; seq: string } | void | Promise<{ id: string; seq: string }>;
       uploadAttachments?: (
         roomId: string,
         source: string,
@@ -1164,6 +1164,26 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     expect(h.requests.filter(req => req.method === 'POST')).toMatchObject([{ actorId: BOT_ACTOR_ID,
       body: { content: [{ type: 'text', text: '[[cindy:org-plugin:' + pluginId + ']]' }] } }]);
     expect(share).not.toHaveBeenCalled();
+  });
+
+  it.each(['main', 'thread'])('keeps the failed %s request while a duplicate waits for authorization', async lane => {
+    let fail!: (error: Error) => void;
+    const pending = new Promise<never>((_, reject) => { fail = reject; });
+    const post = vi.fn(() => pending);
+    const h = createHarness({ onPostMessage: post });
+    const send = (beforeWrite?: () => Promise<void>) => {
+      const input = { groupId: ROOM_ALPHA, text: '重试', idempotencyKey: 'concurrent-retry', beforeWrite };
+      return lane === 'main' ? h.service.sendMessage(input) : h.service.replyThread({ ...input, targetMessageId: MSG_THREAD_REPLY_1 });
+    };
+    const first = send(() => Promise.resolve());
+    await vi.waitFor(() => expect(post).toHaveBeenCalledOnce());
+    const second = send(async () => {
+      fail(new Error('ECONNRESET'));
+      await first;
+    });
+    expect(await first).toMatchObject({ ok: false });
+    expect(await second).toMatchObject({ ok: false });
+    expect(post).toHaveBeenCalledOnce();
   });
 
   it('rejects local and inaccessible plugins, invalid targets and stale teammate grants before sharing', async () => {

@@ -1594,6 +1594,9 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           postActorId = bot.actorId;
         }
         const refs = input.attachmentRefs?.length ? input.attachmentRefs : undefined;
+        if (refs && input.pluginId) {
+          throw new AgentGroupToolError('INVALID_PARAMS', '请分开发送插件卡片和 PDF 附件。');
+        }
         const text = z.string().trim().min(input.pluginId || refs ? 0 : 1).max(8000).parse(input.text);
         let resolvedFiles: Array<{ name: string; size: number; sha256: string; bytes: Buffer }> | undefined;
         if (refs) {
@@ -1640,10 +1643,11 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           guard.check?.();
           return cached.receipt;
         }
-        if (cached && cached.inFlight && !input.pluginId) {
+        const pendingSend = cached?.inFlight;
+        if (pendingSend && !input.pluginId) {
           await guard.prepare?.();
           guard.check?.();
-          const settled = await cached.inFlight;
+          const settled = await pendingSend;
           guard.check?.();
           return settled;
         }
@@ -1790,6 +1794,9 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           postActorId = bot.actorId;
         }
         const refs = input.attachmentRefs?.length ? input.attachmentRefs : undefined;
+        if (refs && input.pluginId) {
+          throw new AgentGroupToolError('INVALID_PARAMS', '请分开发送插件卡片和 PDF 附件。');
+        }
         if (refs && input.alsoShareToMain === true) {
           throw new AgentGroupToolError('INVALID_PARAMS', '带 PDF 附件的话题回复不支持同步转发到主群（also_share_to_main=true）。');
         }
@@ -1864,10 +1871,11 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           guard.check?.();
           return cached.receipt;
         }
-        if (cached && cached.inFlight && !input.pluginId) {
+        const pendingSend = cached?.inFlight;
+        if (pendingSend && !input.pluginId) {
           await guard.prepare?.();
           guard.check?.();
-          const settled = await cached.inFlight;
+          const settled = await pendingSend;
           guard.check?.();
           return settled;
         }

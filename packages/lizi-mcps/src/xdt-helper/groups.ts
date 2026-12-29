@@ -126,7 +126,7 @@ const attachmentRefs = z
   .min(1)
   .max(10)
   .optional()
-  .describe('由 prepare_group_attachment 签发的 PDF 附件凭证列表（最多 10 个）。须同时传 as_teammate=true，可省略 text 单发附件。');
+  .describe('由 prepare_group_attachment 签发的 PDF 附件凭证列表（最多 10 个）。须同时传 as_teammate=true，可省略 text 单发附件，不可与 plugin_id 同传。');
 
 const attachmentSource = z
   .discriminatedUnion('kind', [
@@ -326,8 +326,11 @@ export function registerGroupChatTools(
       idempotency_key: idempotencyKey,
       follow_replies: z.boolean().optional().describe('true=发出后跟进回复：他人在这条消息的话题里回复或引用它回复时，宿主把回复送回当前任务并唤醒（最多 3 天、5 次）。仅普通任务可用。'),
     },
-    handler: async (args) =>
-      !args.text && !args.plugin_id && !args.attachment_refs?.length
+    handler: async (args) => {
+      if (args.plugin_id && args.attachment_refs?.length) {
+        return errorPayload('INVALID_PARAMS', '请分开发送插件卡片和 PDF 附件。');
+      }
+      return !args.text && !args.plugin_id && !args.attachment_refs?.length
         ? errorPayload('INVALID_PARAMS', '请提供消息正文、插件编号或附件凭证。')
         : toResult(await callbacks.sendMessage({
             callerSessionId: caller(),
@@ -341,7 +344,8 @@ export function registerGroupChatTools(
             ...(args.as_teammate !== undefined ? { asTeammate: args.as_teammate } : {}),
             ...(args.idempotency_key !== undefined ? { idempotencyKey: args.idempotency_key } : {}),
             ...(args.follow_replies === true ? { followReplies: true } : {}),
-          })),
+          }));
+    },
   });
 
   registry.register({
@@ -363,8 +367,11 @@ export function registerGroupChatTools(
       as_teammate: z.boolean().optional().describe('仅伙伴会话可用：true=以当前伙伴自己的群成员身份回复（须已加入目标群且本机为其宿主）；默认 false。'),
       idempotency_key: idempotencyKey,
     },
-    handler: async (args) =>
-      !args.text && !args.plugin_id && !args.attachment_refs?.length
+    handler: async (args) => {
+      if (args.plugin_id && args.attachment_refs?.length) {
+        return errorPayload('INVALID_PARAMS', '请分开发送插件卡片和 PDF 附件。');
+      }
+      return !args.text && !args.plugin_id && !args.attachment_refs?.length
         ? errorPayload('INVALID_PARAMS', '请提供话题回复正文、插件编号或附件凭证。')
         : args.attachment_refs?.length && args.also_share_to_main === true
           ? errorPayload('INVALID_PARAMS', '带 PDF 附件的话题回复不支持同步转发到主群（also_share_to_main=true）。')
@@ -379,7 +386,8 @@ export function registerGroupChatTools(
               ...(args.also_share_to_main !== undefined ? { alsoShareToMain: args.also_share_to_main } : {}),
               ...(args.as_teammate !== undefined ? { asTeammate: args.as_teammate } : {}),
               ...(args.idempotency_key !== undefined ? { idempotencyKey: args.idempotency_key } : {}),
-            })),
+            }));
+    },
   });
 
   const prepareAttachment = callbacks.prepareAttachment;
