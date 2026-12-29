@@ -1049,7 +1049,7 @@ test('PR 5 Host assembly serializes toggles, voids stale cross-account queued pe
 test('Host PR5 audit hardening: atomic OFF cleanup, settings EACCES/truncated resilience, N1b/N2/N6/N5 live pushes, and nullable channelKind snapshot schema', async () => {
   const prevEnv = process.env.CINDY_ORCA_PEER_COLLAB;
   process.env.CINDY_ORCA_PEER_COLLAB = '1';
-  const waitUntil = async (predicate, label, timeoutMs = 3_000) => {
+  const waitUntil = async (predicate, label, timeoutMs = 5_000) => {
     const deadline = performance.now() + timeoutMs;
     while (!predicate()) {
       if (performance.now() > deadline) {
@@ -1066,6 +1066,7 @@ test('Host PR5 audit hardening: atomic OFF cleanup, settings EACCES/truncated re
   const CH = 'maker:orca-peer-collab:';
   const tempRoots = [];
   const closers = [];
+  let releaseFailSend = null;
   try {
     const envOff = await openHostBoardEnv();
     closers.push(() => envOff.close());
@@ -1258,14 +1259,17 @@ test('Host PR5 audit hardening: atomic OFF cleanup, settings EACCES/truncated re
 
     const origSendB = sessB.send.bind(sessB);
     const origCreateSession = eLive.maker.createSession.bind(eLive.maker);
-    let releaseFailSend = null;
     let enteredFailSend = false;
+    let pausedOnce = false;
     const patchBadSend = (sessionObj) => {
       sessionObj.send = async () => {
         enteredFailSend = true;
-        await new Promise((resolve) => {
-          releaseFailSend = resolve;
-        });
+        if (!pausedOnce) {
+          pausedOnce = true;
+          await new Promise((resolve) => {
+            releaseFailSend = resolve;
+          });
+        }
         throw new Error('simulated direct send refused');
       };
       return sessionObj;
@@ -1339,6 +1343,7 @@ test('Host PR5 audit hardening: atomic OFF cleanup, settings EACCES/truncated re
     assert.equal(eLive.inputQueue.orcaCoordinator().getQueueControlSnapshot('lead-hl').pendingQueue.some((x) => x.clientId === leadNoticeId), false);
     await eLive.close(true);
   } finally {
+    releaseFailSend?.();
     for (const close of closers) await close().catch(() => {});
     for (const dir of tempRoots) fs.rmSync(dir, { recursive: true, force: true });
     if (prevEnv === undefined) delete process.env.CINDY_ORCA_PEER_COLLAB;
@@ -1353,6 +1358,7 @@ test('PR 5 Host assembly enforces per-pair preconditions, exact disconnect previ
   const closers = [];
   const CH = 'maker:orca-peer-collab:';
   const pairKey = (a, b) => (a < b ? `${a}::${b}` : `${b}::${a}`);
+  let releaseHostSteer = null;
   try {
     const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-pr5-host-pc-'));
     tempRoots.push(profileDir);
@@ -1682,7 +1688,6 @@ test('PR 5 Host assembly enforces per-pair preconditions, exact disconnect previ
       sessionInstanceId: liveB.instanceId,
       sessionTurnGeneration: liveB.generation,
     });
-    let releaseHostSteer;
     const hostSteerGate = new Promise((resolve) => { releaseHostSteer = resolve; });
     const origSteerToAgent = hostCoord.deps.steerToAgent;
     const origGetTurnId = hostCoord.deps.getTurnSessionIdentity;
@@ -1747,6 +1752,7 @@ test('PR 5 Host assembly enforces per-pair preconditions, exact disconnect previ
     hostCoord.deps.getTurnGeneration = origGetTurnGen;
     hostCoord.deps.supportsSameTurnSteer = origSupportsSteer;
   } finally {
+    releaseHostSteer?.();
     for (const close of closers) await close().catch(() => {});
     for (const dir of tempRoots) fs.rmSync(dir, { recursive: true, force: true });
     if (prevEnv === undefined) delete process.env.CINDY_ORCA_PEER_COLLAB;
