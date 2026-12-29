@@ -1532,7 +1532,9 @@ function loadRemoteProbeAuthorization(bindings: Record<string, unknown>):
   const end = source.indexOf('    probe: async (peer)', start);
   if (start < 0 || end < 0) throw new Error('Remote recovery probe wiring not found');
   const body = 'return ({' + source.slice(start, end) + '}).authorizationEpoch;';
-  const ports = { parseProviderShareAgentDeviceId, parseProviderSharePeer, REMOTE_RUN_ENDED_REASON, ...bindings };
+  const ports = { parseProviderShareAgentDeviceId, parseProviderSharePeer, REMOTE_RUN_ENDED_REASON,
+    logicalPoolShare: (shareId: string) => shareId, poolTargetByResourceId: () => undefined,
+    poolTargetFor: () => undefined, readAgentNetPoolPlacement: () => undefined, providerShareHostPeer, ...bindings };
   return new Function(...Object.keys(ports), body)(...Object.values(ports));
 }
 
@@ -1557,6 +1559,10 @@ function createStartupNetworkWake(bindings: Record<string, unknown>): NetworkRec
     interruptedRemoteReadProjection: () => undefined,
     releaseInterruptedRemoteRead: () => {},
     REMOTE_RUN_ENDED_REASON,
+    logicalPoolShare: (shareId: string) => shareId,
+    poolTargetByResourceId: () => undefined,
+    readAgentNetPoolPlacement: () => undefined,
+    providerShareHostPeer,
     ...bindings,
   };
   const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
