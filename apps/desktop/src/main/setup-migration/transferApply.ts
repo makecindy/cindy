@@ -16,7 +16,13 @@ import {
   type SetupMigrationPlan,
 } from '../../shared/setupMigration.js';
 import type { SetupExecution, SetupStep, SetupWriter } from './setupExecutionCore.js';
-import { isSetupTransferDeclined, type SetupTransferOutcome } from './transfer.js';
+import {
+  createSetupTransferCancelledError,
+  isSetupTransferCancelled,
+  isSetupTransferCancelledConfirmed,
+  isSetupTransferDeclined,
+  type SetupTransferOutcome,
+} from './transfer.js';
 
 export interface SetupTransferApplyDeps {
   transfer(input: {
@@ -24,6 +30,7 @@ export interface SetupTransferApplyDeps {
     ssh: { publicKey: string; hosts: string[] } | null;
     skills?: string[] | null;
     onCode(code: string): void;
+    signal?: AbortSignal;
   }): Promise<SetupTransferOutcome>;
   createProvider(config: Record<string, unknown>, keys: Record<string, string>): Promise<'done' | 'skipped'>;
   createMcpServer(config: CustomMcpConfig, token: string | null): Promise<SetupMcpCreateReceipt>;
@@ -144,6 +151,7 @@ export async function prepareSetupTransferStep(
     keys: ReadonlySet<string>;
     onCode(key: string, code: string, deadlineAt: number): void;
     onCodeCleared?(key: string): void;
+    signal?: AbortSignal;
     now?(): number;
   },
   deps: CurrentSetupTransferApplyDeps,
@@ -186,6 +194,9 @@ export async function prepareSetupTransferStep(
       ? candidateSecrets
       : null;
 
+  if (input.signal?.aborted) {
+    throw createSetupTransferCancelledError(true);
+  }
   let sshKey: { privateKeyPath: string; publicKey: string } | null = null;
   let sshKeyError: string | null = null;
   if (hosts.length > 0) {
@@ -195,6 +206,9 @@ export async function prepareSetupTransferStep(
     } catch (error) {
       sshKeyError = codeOf(error, 'SSH_KEYGEN_FAILED');
     }
+  }
+  if (input.signal?.aborted) {
+    throw createSetupTransferCancelledError(true);
   }
 
   const codeKey = localSkills[0]?.key ?? (secretsRequest ? SETUP_MIGRATION_SECRETS_KEY : hosts[0]?.key);
@@ -210,6 +224,7 @@ export async function prepareSetupTransferStep(
         onCode: (code) => {
           if (codeKey) input.onCode(codeKey, code, (input.now?.() ?? Date.now()) + SETUP_TRANSFER_CONFIRM_MS);
         },
+        signal: input.signal,
       });
       const requested = [
         ...localSkills.map(item => item.key),
@@ -217,16 +232,29 @@ export async function prepareSetupTransferStep(
         ...(secretsRequest ? [SETUP_MIGRATION_SECRETS_KEY, ...providers.map(item => item.key), ...mcpServers.map(item => item.key)] : []),
       ];
       let declined: Error | null = null;
+      let cancelled: Error | null = null;
       await guardedStep(deps, 'transfer', requested, async () => {
         try {
           resource.value = await transfer();
         } catch (error) {
-          if (!isSetupTransferDeclined(error)) throw error;
-          declined = error as Error;
+          if (isSetupTransferDeclined(error)) {
+            declined = error as Error;
+            return;
+          }
+          if (isSetupTransferCancelled(error)) {
+            cancelled = error as Error;
+            if (isSetupTransferCancelledConfirmed(error) || !sshKey) return;
+          }
+          throw error;
         }
       });
+      if (cancelled) throw cancelled;
       if (declined) throw declined;
     } catch (error) {
+      if (isSetupTransferCancelled(error)) {
+        if (codeKey) input.onCodeCleared?.(codeKey);
+        throw error;
+      }
       transferError = codeOf(error, 'SETUP_SOURCE_UNAVAILABLE');
     }
   }

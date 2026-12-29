@@ -173,10 +173,16 @@ function SetupMigrationDialogBody({
   const [retryingFailed, setRetryingFailed] = useState(false);
   const [retryError, setRetryError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<{ key: string; code: string; deadlineAt?: number } | null>(null);
+  const [cancellingConfirm, setCancellingConfirm] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const busy = phase === 'reading' || phase === 'running' || retryingFailed;
   const busyRef = useRef(false);
   busyRef.current = busy;
+  const canCancelConfirm = phase === 'running' && confirm !== null && !cancellingConfirm;
+  const canCancelConfirmRef = useRef(false);
+  canCancelConfirmRef.current = canCancelConfirm;
+  const activeApplyPlanIdRef = useRef<string | null>(null);
+  const cancelRequestedRef = useRef(false);
   const mountedRef = useRef(true);
   const loadSeqRef = useRef(0);
   const readSeqRef = useRef(0);
@@ -188,6 +194,27 @@ function SetupMigrationDialogBody({
     if (busyRef.current) return;
     dialog.close(() => closeSetupMigration());
   }, [dialog]);
+
+  const cancelApprovalWait = useCallback(() => {
+    const activePlanId = activeApplyPlanIdRef.current;
+    if (!activePlanId || cancelRequestedRef.current) return;
+    cancelRequestedRef.current = true;
+    setCancellingConfirm(true);
+    void Promise.resolve(api.cancel?.(activePlanId)).then(
+      (accepted) => {
+        if (!accepted && mountedRef.current) {
+          cancelRequestedRef.current = false;
+          setCancellingConfirm(false);
+        }
+      },
+      () => {
+        if (mountedRef.current) {
+          cancelRequestedRef.current = false;
+          setCancellingConfirm(false);
+        }
+      },
+    );
+  }, [api]);
 
   const displayDevices = useMemo(() => [...new Map([...directory, ...(sources ?? [])].map((device) => [device.deviceId, device])).values()], [directory, sources]);
   const sourceName = useMemo(() => {
@@ -423,6 +450,9 @@ function SetupMigrationDialogBody({
     const activePlan = options?.planOverride ?? plan;
     if (!activePlan || busyRef.current) return;
     busyRef.current = true;
+    activeApplyPlanIdRef.current = activePlan.planId;
+    cancelRequestedRef.current = false;
+    setCancellingConfirm(false);
     setPhase('running');
     setApplyError(null);
     setRetryError(null);
@@ -453,17 +483,31 @@ function SetupMigrationDialogBody({
     let handledKeys: ReadonlySet<string> = new Set();
     const owner = getDataOwnerGeneration();
     let planRejected: string | null = null;
+    let cancelled = false;
     try {
       const response = await api.apply({ planId: activePlan.planId, keys, approvedPluginKeys });
       collected.push(...response.results);
       nextChecklist = response.checklist;
       handledKeys = new Set(response.handledKeys ?? []);
     } catch (error) {
-      planRejected = extractIpcError(error)?.code ?? 'FAILED';
-      setApplyError(planRejected);
+      const code = extractIpcError(error)?.code ?? 'FAILED';
+      if (code === 'SETUP_TRANSFER_CANCELLED') {
+        cancelled = true;
+      } else {
+        planRejected = code;
+        setApplyError(planRejected);
+      }
     } finally {
+      activeApplyPlanIdRef.current = null;
       stop();
       setConfirm(null);
+      setCancellingConfirm(false);
+    }
+    if (cancelled) {
+      busyRef.current = false;
+      cancelRequestedRef.current = false;
+      if (mountedRef.current) dialog.close(() => closeSetupMigration());
+      return;
     }
     if (planRejected) {
       for (const key of keys) collected.push({ key, outcome: 'failed', code: planRejected });
@@ -1046,7 +1090,15 @@ function SetupMigrationDialogBody({
         : null;
 
   return (
-    <Dialog.Root open={dialog.open} onOpenChange={(next) => { if (!next) close(); }}>
+    <Dialog.Root
+      open={dialog.open}
+      onOpenChange={(next) => {
+        if (!next) {
+          if (canCancelConfirmRef.current) cancelApprovalWait();
+          else close();
+        }
+      }}
+    >
       <Dialog.Portal>
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" style={WINDOW_DRAG_STYLE} />
         <Dialog.Content
@@ -1055,7 +1107,16 @@ function SetupMigrationDialogBody({
           onOpenAutoFocus={dialog.onOpenAutoFocus}
           onCloseAutoFocus={dialog.onCloseAutoFocus}
           onEscapeKeyDown={(event) => {
-            if (busyRef.current || event.isComposing) event.preventDefault();
+            if (event.isComposing) {
+              event.preventDefault();
+              return;
+            }
+            if (canCancelConfirmRef.current) {
+              event.preventDefault();
+              cancelApprovalWait();
+              return;
+            }
+            if (busyRef.current) event.preventDefault();
           }}
           style={WINDOW_NO_DRAG_STYLE}
           className="modal-panel fixed inset-0 z-modal m-auto flex h-fit max-h-[min(640px,85vh)] w-[min(600px,calc(100vw-32px))] flex-col overflow-hidden outline-none"
@@ -1117,7 +1178,14 @@ function SetupMigrationDialogBody({
             </button>
             <div className="flex items-center gap-2.5">
               {phase !== 'done' ? (
-                <Button variant="secondary" size="lg" type="button" onClick={close} disabled={busy}>
+                <Button
+                  variant="secondary"
+                  size="lg"
+                  type="button"
+                  loading={cancellingConfirm}
+                  onClick={canCancelConfirm ? cancelApprovalWait : close}
+                  disabled={busy && !canCancelConfirm}
+                >
                   {t('setupMigration.cancel')}
                 </Button>
               ) : null}

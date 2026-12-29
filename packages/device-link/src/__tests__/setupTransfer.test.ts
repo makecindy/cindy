@@ -107,6 +107,10 @@ describe('v2 local skill transfer protocol', () => {
       .toThrow('SETUP_TRANSFER_INVALID');
     expect(parseSetupTransferRequest({ action: 'skill-done', requestId: 'request-0001' }))
       .toEqual({ action: 'skill-done', requestId: 'request-0001' });
+    expect(parseSetupTransferRequest({ action: 'cancel', requestId: 'request-0001' }))
+      .toEqual({ action: 'cancel', requestId: 'request-0001' });
+    expect(() => parseSetupTransferRequest({ action: 'cancel', requestId: 'short' }))
+      .toThrow('SETUP_TRANSFER_INVALID');
   });
 
   it('bounds skill replies and decrypted chunk payloads while staying compatible with v1 replies', () => {
