@@ -100,7 +100,7 @@ describe('formatWecomInteractionPrompt', () => {
       permissionRequest({ payload: 'x'.repeat(2_000) }),
     );
 
-    expect(prompt).toContain('…（已截断）');
+    expect(prompt).toMatch(/x…\n还有 \d+ 个字没有显示\n/);
     expect(prompt).not.toContain('x'.repeat(1_000));
     expect(prompt.length).toBeLessThan(1_100);
   });
@@ -214,6 +214,41 @@ describe('formatWecomInteractionPrompt', () => {
         reason: 'wecom_interaction_send_failed',
       });
   });
+});
+
+it.each(['denied', 'timeout', 'send-failed', 'disconnected', 'stopped'] as const)('dismisses the plan instead of revising it after %s', async (arm) => {
+  let intercept!: (event: IMMessageEvent) => boolean;
+  let changeStatus!: (status: IMStatus) => void;
+  const sendMarkdownText = vi.fn(async () => {
+    if (arm === 'send-failed') throw new Error('Request failed with status code 500');
+    return { messageId: 'prompt' };
+  });
+  const im = {
+    onTextMessageIntercept: (handler: typeof intercept) => { intercept = handler; },
+    onStatusChange: (handler: typeof changeStatus) => { changeStatus = handler; },
+    sendMarkdownText,
+    sendText: vi.fn(async () => ({ messageId: 'notice' })),
+  } as unknown as WecomIM;
+  vi.useFakeTimers();
+  try {
+    const interactions = new WecomTextInteractions(im);
+    const result = interactions.handle('owner', { kind: 'plan_review', requestId: 'plan', plan: 'Plan' });
+    await vi.advanceTimersByTimeAsync(0);
+    if (arm === 'denied') {
+      expect(intercept({ senderId: 'owner', text: 'User denied' } as IMMessageEvent)).toBe(true);
+      expect(intercept({ senderId: 'owner', text: '拒绝' } as IMMessageEvent)).toBe(true);
+    }
+    if (arm === 'timeout') await vi.advanceTimersByTimeAsync(10 * 60_000);
+    if (arm === 'disconnected') changeStatus({ kind: 'idle' });
+    if (arm === 'stopped') expect(intercept({ senderId: 'owner', text: '!stop' } as IMMessageEvent)).toBe(false);
+    await expect(result).resolves.toEqual({
+      kind: 'plan_review',
+      behavior: 'deny',
+      reason: { denied: 'wecom_user_denied', timeout: 'wecom_interaction_timeout', 'send-failed': 'wecom_interaction_send_failed',
+        disconnected: 'wecom_interaction_disconnected', stopped: 'wecom_interaction_cancelled_by_stop' }[arm],
+      dismissed: true,
+    });
+  } finally { vi.useRealTimers(); }
 });
 
 it.each([

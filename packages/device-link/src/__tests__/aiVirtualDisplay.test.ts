@@ -103,5 +103,65 @@ describe("aiVirtualDisplay protocol", () => {
       errorCode: "VIRTUAL_DISPLAY_DEPENDENCY_MISSING",
       message: "Xvfb is not installed",
     });
+
+    expect(
+      isLegacyHostChannelNotAllowed({
+        code: "IPC_ERROR",
+        message: "[CHANNEL_NOT_ALLOWED] unsupported channel",
+      }),
+    ).toBe(true);
+    expect(
+      degradeLegacyHostAiVirtualDisplayError({
+        code: "IPC_ERROR",
+        message: "[CHANNEL_NOT_ALLOWED] unsupported channel",
+      }),
+    ).toMatchObject({
+      ok: false,
+      errorCode: "UNSUPPORTED_BY_HOST",
+    });
+
+    expect(
+      degradeLegacyHostAiVirtualDisplayError({
+        code: "IPC_ERROR",
+        message: "[VIRTUAL_DISPLAY_DEPENDENCY_MISSING] Xvfb is not installed",
+      }),
+    ).toEqual({
+      ok: false,
+      errorCode: "VIRTUAL_DISPLAY_DEPENDENCY_MISSING",
+      message: "Xvfb is not installed",
+    });
+
+    expect(
+      degradeLegacyHostAiVirtualDisplayError({
+        code: "REMOTE_DISABLED",
+        message: "remote control disabled",
+      }),
+    ).toEqual({
+      ok: false,
+      errorCode: "VIRTUAL_DISPLAY_PERMISSION_REQUIRED",
+      message: "remote control disabled",
+    });
+
+    expect(
+      degradeLegacyHostAiVirtualDisplayError({
+        code: "ACCESS_REVOKED",
+        message: "access revoked by target device",
+      }),
+    ).toEqual({
+      ok: false,
+      errorCode: "VIRTUAL_DISPLAY_PERMISSION_REQUIRED",
+      message: "access revoked by target device",
+    });
+
+    expect(
+      degradeLegacyHostAiVirtualDisplayError({
+        code: "IPC_ERROR",
+        message: "Virtual display request timed out",
+      }),
+    ).toEqual({
+      ok: false,
+      errorCode: "VIRTUAL_DISPLAY_UNAVAILABLE",
+      message: "Virtual display request timed out",
+    });
   });
 });

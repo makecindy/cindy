@@ -11,7 +11,8 @@ vi.mock('../../scheduler-host/index.desktop.js', () => ({
   getScheduler: () => ({ delete: async (id: string, options: unknown) => { h.remove(id, options); h.schedules.delete(id); } }),
 }));
 
-import { readV1NeverDispatchedSessionIds, readV1Routines, removeV1Routine, v1RoutinesFile } from '../botV1Routines.js';
+import { readV1NeverDispatchedSessionIds, readV1Routines, removeV1Routine } from '../botV1Routines.js';
+import { v1RoutinesFile } from '../v1RoutineHandoverCore.js';
 
 let root = '';
 const routine = (id: string, botId: string) => ({ id, botId, name: id, prompt: 'p', enabled: true, triggers: [], revision: 1, createdAt: 0, updatedAt: 0 });

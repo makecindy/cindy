@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getRandomBytes } from 'expo-crypto';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
-import { DeviceLinkClient, parseSharedTaskPeer, sharedTaskDeviceId, sharedTaskHostPeer, type DeviceLinkClientOptions, type RoutedDeviceLinkClient, type SharedTaskApi, type SharedTaskIdentity } from '@cindy/device-link';
+import { DeviceLinkClient, SERVER_RETRY_MAX_WAIT_MS, parseSharedTaskPeer, sharedTaskDeviceId, sharedTaskHostPeer, type DeviceLinkClientOptions, type RoutedDeviceLinkClient, type SharedTaskApi, type SharedTaskIdentity } from '@cindy/device-link';
 import { AgentNetSharingClient, AgentNetSharingTransport, AgentNetSocket, NativeTransport, PortableAgentNetClient,
   encodeAgentNetSharingInvitation, isAgentNetDelegationExpired, isAgentNetGuestAuthRejection,
   parseAgentNetSharingInvitation, syncAgentNetSharingOrigins, toBase64Url, utf8,
@@ -47,11 +47,15 @@ interface Live {
   api: PortableAgentNetClient; native: NativeAgentNetOptions; signer: MobileAgentNetEngine;
   lease: AgentNetSharingTransport; socket?: AgentNetSocket;
 }
+interface MobileTransportServerRetry {
+  readonly wallUntil: number;
+  readonly monotonicUntil?: number;
+}
 interface MobileTransportBackoff {
   failures: number;
   authRejectStreak?: number;
   retryAt: number;
-  serverRetryAt?: number;
+  serverRetry?: MobileTransportServerRetry;
   parked?: boolean;
   omittedFromList?: true;
 }
@@ -108,21 +112,23 @@ function recordMobileParkedListSequence(state: State, key: string, listSeq: numb
   }
   state.lastParkedListSequence.set(key, next);
 }
-function recordMobileGuestAuthRejection(state: State, key: string, error: unknown): number {
+function recordMobileGuestAuthRejection(state: State, key: string, kind: Route['kind'], error: unknown): number {
   const now = Date.now();
   const currentBackoff = state.transportBackoff.get(key);
-  const mergedServerRetryAt = Math.max(currentBackoff?.serverRetryAt ?? 0, mobileSharingRetryAtOf(error) ?? 0);
+  const serverRetry = recordMobileServerRetry(currentBackoff?.serverRetry, kind, error, now);
+  const serverRetryAt = mobileServerRetryAt(serverRetry, now);
   const authRejectStreak = (currentBackoff?.authRejectStreak ?? 0) + 1;
   const delayMs = authRejectStreak === 1
     ? MOBILE_AUTH_REJECT_FIRST_RETRY_MS
     : MOBILE_SHARING_4XX_BACKOFF_MS[Math.min(authRejectStreak - 2, MOBILE_SHARING_4XX_BACKOFF_MS.length - 1)];
   const parked = authRejectStreak >= 3 && !state.unlistedGuestRoutes.has(key);
-  const retryAt = Math.max(mergedServerRetryAt, now + delayMs);
+  const localRetryAt = now + delayMs;
+  const retryAt = Math.max(serverRetryAt, localRetryAt);
   state.transportBackoff.set(key, {
     failures: currentBackoff?.failures ?? 0,
     authRejectStreak,
-    retryAt,
-    ...(mergedServerRetryAt > 0 ? { serverRetryAt: mergedServerRetryAt } : {}),
+    retryAt: kind === 'provider-share' ? retryAt : localRetryAt,
+    ...(serverRetry ? { serverRetry } : {}),
     ...(parked ? { parked: true } : {}),
   });
   return retryAt;
@@ -138,6 +144,21 @@ function mobileSharingStatusOf(error: unknown): number | undefined {
 function mobileSharingRetryAtOf(error: unknown): number | undefined {
   const value = (error as { retryAt?: unknown } | null | undefined)?.retryAt;
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+function mobileServerRetryAt(retry: MobileTransportServerRetry | undefined, now: number): number {
+  if (!retry || retry.wallUntil <= now) return 0;
+  if (retry.monotonicUntil === undefined) return retry.wallUntil;
+  const remaining = Math.ceil(retry.monotonicUntil - performance.now());
+  return remaining > 0 ? Math.min(retry.wallUntil, now + remaining) : 0;
+}
+function recordMobileServerRetry(current: MobileTransportServerRetry | undefined, kind: Route['kind'], error: unknown, now: number): MobileTransportServerRetry | undefined {
+  const retryAt = mobileSharingRetryAtOf(error);
+  if (!retryAt || retryAt <= now) return current;
+  const wallUntil = kind === 'shared-task' ? Math.min(retryAt, now + SERVER_RETRY_MAX_WAIT_MS) : retryAt;
+  if (wallUntil <= mobileServerRetryAt(current, now)) return current;
+  return kind === 'shared-task'
+    ? { wallUntil, monotonicUntil: performance.now() + (wallUntil - now) }
+    : { wallUntil };
 }
 const hash = (text: string) => bytesToHex(sha256(utf8(text)));
 const id = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
@@ -299,11 +320,12 @@ function clearLocalMobileTransportPark(state: State, route: Route): void {
   const hasConnection = state.connections.has(key);
   const deviceRemoved = state.connections.get(key)?.getConnectionIssue()?.kind === 'device-removed';
   const now = Date.now();
-  const serverRetryAt = backoff && (backoff.serverRetryAt ?? 0) > now ? backoff.serverRetryAt! : 0;
-  if (serverRetryAt > 0) {
+  const serverRetry = backoff?.serverRetry;
+  const serverRetryAt = mobileServerRetryAt(serverRetry, now);
+  if (serverRetry && serverRetryAt > 0) {
     const needsReinstall = !hasConnection || deviceRemoved || Boolean(backoff?.parked)
       || (backoff !== undefined && backoff.retryAt > serverRetryAt);
-    const preserved: MobileTransportBackoff = { failures: 0, retryAt: serverRetryAt, serverRetryAt };
+    const preserved: MobileTransportBackoff = { failures: 0, retryAt: route.kind === 'provider-share' ? serverRetryAt : 0, serverRetry };
     if (needsReinstall) {
       resetScopedConnection(state, route, preserved);
     } else {
@@ -498,10 +520,10 @@ async function remember(
     const admissionChanged = !old || old.memberId !== route.memberId || old.seedId !== route.seedId || old.retired !== route.retired;
     if (admissionChanged) {
       const now = Date.now();
-      const prevServerRetryAt = state.transportBackoff.get(key)?.serverRetryAt ?? 0;
+      const serverRetry = state.transportBackoff.get(key)?.serverRetry;
       state.listedGuestTasks.delete(route.resourceId);
-      if (prevServerRetryAt > now) {
-        state.transportBackoff.set(key, { failures: 0, retryAt: prevServerRetryAt, serverRetryAt: prevServerRetryAt });
+      if (serverRetry && mobileServerRetryAt(serverRetry, now) > now) {
+        state.transportBackoff.set(key, { failures: 0, retryAt: route.kind === 'provider-share' ? serverRetry.wallUntil : 0, serverRetry });
       } else {
         state.transportBackoff.delete(key);
       }
@@ -557,14 +579,14 @@ async function reconcileMobileParkedSharedTask(
   const deviceRemoved = state.connections.get(existingKey)?.getConnectionIssue()?.kind === 'device-removed';
   const now = Date.now();
   if (backoff?.parked && backoff.omittedFromList) {
-    if ((backoff.serverRetryAt ?? 0) <= now) {
+    if (mobileServerRetryAt(backoff.serverRetry, now) <= now) {
       recordMobileParkedListSequence(state, existingKey, listSeq);
       state.parkedTransportSnapshots.delete(existingKey);
       resetScopedConnection(state, existing);
     }
     return;
   }
-  if ((!backoff?.parked && !deviceRemoved) || (backoff?.serverRetryAt ?? 0) > now) return;
+  if ((!backoff?.parked && !deviceRemoved) || mobileServerRetryAt(backoff?.serverRetry, now) > now) return;
   const row = listed as { revision?: unknown; status?: unknown } | null;
   const signature = JSON.stringify([existing.memberId, row?.revision ?? null, row?.status ?? null]);
   const prev = state.parkedTransportSnapshots.get(existingKey);
@@ -639,11 +661,11 @@ async function reconcileMobileParkedSharedTask(
         nextProbeAt: removedAt + mobileParkedCooldownMs(nextProbes),
         probes: nextProbes,
       });
-      const previousServerRetryAt = state.transportBackoff.get(existingKey)?.serverRetryAt ?? 0;
+      const previousServerRetry = state.transportBackoff.get(existingKey)?.serverRetry;
       state.transportBackoff.set(existingKey, {
         failures: MOBILE_SHARING_4XX_BACKOFF_MS.length,
         retryAt: Number.MAX_SAFE_INTEGER,
-        ...(previousServerRetryAt > removedAt ? { serverRetryAt: previousServerRetryAt } : {}),
+        ...(previousServerRetry && mobileServerRetryAt(previousServerRetry, removedAt) > removedAt ? { serverRetry: previousServerRetry } : {}),
         parked: true,
       });
       state.connections.get(existingKey)?.stop();
@@ -659,7 +681,7 @@ async function reconcileMobileParkedSharedTask(
   const currentBackoff = state.transportBackoff.get(existingKey);
   const currentDeviceRemoved = state.connections.get(existingKey)?.getConnectionIssue()?.kind === 'device-removed';
   const latestNow = Date.now();
-  if ((!currentBackoff?.parked && !currentDeviceRemoved) || (currentBackoff?.serverRetryAt ?? 0) > latestNow) return;
+  if ((!currentBackoff?.parked && !currentDeviceRemoved) || mobileServerRetryAt(currentBackoff?.serverRetry, latestNow) > latestNow) return;
   if (listSeq < (state.lastParkedListSequence.get(existingKey) ?? 0)) return;
   const latestPrev = state.parkedTransportSnapshots.get(existingKey);
   if (latestPrev && latestPrev.signature === signature && latestPrev.nextProbeAt > 0 && latestNow < latestPrev.nextProbeAt) {
@@ -738,8 +760,9 @@ async function requestSharedTask(path: string, options: SharingRequestOptions, c
         && privateMember.rootPublicKey === route.rootPublicKey) {
         const unlistedKey = routeKey(route), backoff = state.transportBackoff.get(unlistedKey);
         unlistedGuestRoutes.add(unlistedKey);
+        const now = Date.now();
         if (!route.retired && backoff?.parked && backoff.retryAt !== Number.MAX_SAFE_INTEGER
-          && (backoff.serverRetryAt ?? 0) <= Date.now()) {
+          && mobileServerRetryAt(backoff.serverRetry, now) <= now) {
           resetScopedConnection(state, route);
         }
         continue;
@@ -860,11 +883,12 @@ async function requestSharedTask(path: string, options: SharingRequestOptions, c
           }
           if (listed === undefined) {
             state.listedGuestTasks.delete(existing.resourceId);
-            const previousServerRetryAt = state.transportBackoff.get(existingKey)?.serverRetryAt ?? 0;
+            const previousServerRetry = state.transportBackoff.get(existingKey)?.serverRetry;
+            const now = Date.now();
             state.transportBackoff.set(existingKey, {
               failures: MOBILE_SHARING_4XX_BACKOFF_MS.length,
               retryAt: Number.MAX_SAFE_INTEGER,
-              ...(previousServerRetryAt > Date.now() ? { serverRetryAt: previousServerRetryAt } : {}),
+              ...(previousServerRetry && mobileServerRetryAt(previousServerRetry, now) > now ? { serverRetry: previousServerRetry } : {}),
               parked: true,
               omittedFromList: true,
             });
@@ -1077,8 +1101,11 @@ function install(state: State, route: Route): void {
         const retryAt = Math.max(backoff.retryAt, gateNow + MOBILE_SHARING_4XX_BACKOFF_MS[MOBILE_SHARING_4XX_BACKOFF_MS.length - 1]);
         throw Object.assign(new Error('AGENT_NET_SHARING_BACKOFF'), { retryAt });
       }
-      if (backoff && backoff.retryAt > gateNow) {
-        throw Object.assign(new Error('AGENT_NET_SHARING_BACKOFF'), { retryAt: backoff.retryAt });
+      const gateRetryAt = route.kind === 'shared-task'
+        ? Math.max(backoff?.retryAt ?? 0, mobileServerRetryAt(backoff?.serverRetry, gateNow))
+        : (backoff?.retryAt ?? 0);
+      if (gateRetryAt > gateNow) {
+        throw Object.assign(new Error('AGENT_NET_SHARING_BACKOFF'), { retryAt: gateRetryAt });
       }
       let live: Live;
       try {
@@ -1096,7 +1123,8 @@ function install(state: State, route: Route): void {
           const status = mobileSharingStatusOf(error);
           const now = Date.now();
           const currentBackoff = state.transportBackoff.get(key);
-          const mergedServerRetryAt = Math.max(currentBackoff?.serverRetryAt ?? 0, mobileSharingRetryAtOf(error) ?? 0);
+          const serverRetry = recordMobileServerRetry(currentBackoff?.serverRetry, route.kind, error, now);
+          const serverRetryAt = mobileServerRetryAt(serverRetry, now);
           if (status === 400 || status === 403 || status === 404) {
             const failures = (currentBackoff?.failures ?? 0) + 1;
             const delayMs = MOBILE_SHARING_4XX_BACKOFF_MS[Math.min(failures - 1, MOBILE_SHARING_4XX_BACKOFF_MS.length - 1)];
@@ -1104,16 +1132,16 @@ function install(state: State, route: Route): void {
             state.transportBackoff.set(key, {
               failures,
               ...(currentBackoff?.authRejectStreak ? { authRejectStreak: currentBackoff.authRejectStreak } : {}),
-              retryAt: Math.max(mergedServerRetryAt, now + delayMs),
-              ...(mergedServerRetryAt > 0 ? { serverRetryAt: mergedServerRetryAt } : {}),
+              retryAt: Math.max(route.kind === 'provider-share' ? serverRetryAt : 0, now + delayMs),
+              ...(serverRetry ? { serverRetry } : {}),
               ...(parked ? { parked: true } : {}),
             });
-          } else if (mergedServerRetryAt > now) {
+          } else if (serverRetry && serverRetryAt > now) {
             state.transportBackoff.set(key, {
               failures: currentBackoff?.failures ?? 0,
               ...(currentBackoff?.authRejectStreak ? { authRejectStreak: currentBackoff.authRejectStreak } : {}),
-              retryAt: Math.max(currentBackoff?.retryAt ?? 0, mergedServerRetryAt),
-              serverRetryAt: mergedServerRetryAt,
+              retryAt: Math.max(currentBackoff?.retryAt ?? 0, route.kind === 'provider-share' ? serverRetryAt : 0),
+              serverRetry,
               ...(currentBackoff?.parked ? { parked: true } : {}),
             });
           }
@@ -1138,7 +1166,7 @@ function install(state: State, route: Route): void {
               const grantCurrent = live.lease.invalidate(grant);
               if (grantCurrent && state.connections.get(key) === scoped && state.live.get(key) === live && !handshakeInFlight && !replacing && !relayAuthRejected && [4401, 4403, 4410].includes(closeCode)) {
                 relayAuthRejected = true;
-                recordMobileGuestAuthRejection(state, key, new Error('AGENT_NET_CLOSED_' + closeCode));
+                recordMobileGuestAuthRejection(state, key, route.kind, new Error('AGENT_NET_CLOSED_' + closeCode));
               }
             }
           },
@@ -1153,7 +1181,8 @@ function install(state: State, route: Route): void {
           if (!ended && state.live.get(key) === live && state.connections.get(key) === scoped) {
             state.parkedTransportSnapshots.delete(key);
             const currentBackoff = state.transportBackoff.get(key);
-            if (currentBackoff && !currentBackoff.parked && (currentBackoff.serverRetryAt ?? 0) <= Date.now()) {
+            const now = Date.now();
+            if (currentBackoff && !currentBackoff.parked && mobileServerRetryAt(currentBackoff.serverRetry, now) <= now) {
               state.transportBackoff.delete(key);
             }
           }
@@ -1184,46 +1213,48 @@ function install(state: State, route: Route): void {
             if (state.live.get(key) !== live || state.connections.get(key) !== scoped) return;
             const now = Date.now();
             const currentBackoff = state.transportBackoff.get(key);
-            const mergedServerRetryAt = Math.max(currentBackoff?.serverRetryAt ?? 0, mobileSharingRetryAtOf(error) ?? 0);
+            const serverRetry = recordMobileServerRetry(currentBackoff?.serverRetry, route.kind, error, now);
+            const serverRetryAt = mobileServerRetryAt(serverRetry, now);
             const authRejected = stage === 'replace' && isAgentNetGuestAuthRejection(error);
             const expired = stage === 'replace' && isAgentNetDelegationExpired(error);
             if (authRejected || expired) {
               live.lease.invalidate(attemptedDelegation ?? live.api.delegation);
               if (authRejected) {
-                const retryAt = recordMobileGuestAuthRejection(state, key, error);
+                const retryAt = recordMobileGuestAuthRejection(state, key, route.kind, error);
                 if (!ended && !state.transportBackoff.get(key)?.parked) schedule(Math.max(0, retryAt - now));
                 return;
               }
-              const retryAt = Math.max(mergedServerRetryAt, now + MOBILE_AUTH_REJECT_FIRST_RETRY_MS);
+              const localRetryAt = now + MOBILE_AUTH_REJECT_FIRST_RETRY_MS;
+              const retryAt = Math.max(serverRetryAt, localRetryAt);
               state.transportBackoff.set(key, {
                 failures: currentBackoff?.failures ?? 0,
                 ...(currentBackoff?.authRejectStreak ? { authRejectStreak: currentBackoff.authRejectStreak } : {}),
-                retryAt,
-                ...(mergedServerRetryAt > 0 ? { serverRetryAt: mergedServerRetryAt } : {}),
+                retryAt: route.kind === 'provider-share' ? retryAt : localRetryAt,
+                ...(serverRetry ? { serverRetry } : {}),
               });
               if (!ended) schedule(Math.max(0, retryAt - now));
               return;
             }
-            if (mergedServerRetryAt > now) {
+            if (serverRetry && serverRetryAt > now) {
               state.transportBackoff.set(key, {
                 failures: currentBackoff?.failures ?? 0,
                 ...(currentBackoff?.authRejectStreak ? { authRejectStreak: currentBackoff.authRejectStreak } : {}),
-                retryAt: Math.max(currentBackoff?.retryAt ?? 0, mergedServerRetryAt),
-                serverRetryAt: mergedServerRetryAt,
+                retryAt: Math.max(currentBackoff?.retryAt ?? 0, route.kind === 'provider-share' ? serverRetryAt : 0),
+                serverRetry,
                 ...(currentBackoff?.parked ? { parked: true } : {}),
               });
             }
             if (ended) return;
             const status = mobileSharingStatusOf(error);
-            const serverWait = mergedServerRetryAt > now ? mergedServerRetryAt - now : 0;
+            const serverWait = serverRetryAt > now ? serverRetryAt - now : 0;
             if (status === 400 || status === 403 || status === 404) {
               renewRejectedFailures += 1;
               if (status === 404 && renewRejectedFailures >= 3 && !state.unlistedGuestRoutes.has(key)) {
                 state.transportBackoff.set(key, {
                   failures: renewRejectedFailures,
                   ...(currentBackoff?.authRejectStreak ? { authRejectStreak: currentBackoff.authRejectStreak } : {}),
-                  retryAt: Math.max(mergedServerRetryAt, now + MOBILE_SHARING_4XX_BACKOFF_MS[MOBILE_SHARING_4XX_BACKOFF_MS.length - 1]),
-                  ...(mergedServerRetryAt > 0 ? { serverRetryAt: mergedServerRetryAt } : {}),
+                  retryAt: Math.max(route.kind === 'provider-share' ? serverRetryAt : 0, now + MOBILE_SHARING_4XX_BACKOFF_MS[MOBILE_SHARING_4XX_BACKOFF_MS.length - 1]),
+                  ...(serverRetry ? { serverRetry } : {}),
                   parked: true,
                 });
                 return;
@@ -1247,18 +1278,20 @@ function install(state: State, route: Route): void {
           live.lease.invalidate(live.api.delegation);
           const now = Date.now();
           const currentBackoff = state.transportBackoff.get(key);
-          const mergedServerRetryAt = Math.max(currentBackoff?.serverRetryAt ?? 0, mobileSharingRetryAtOf(error) ?? 0);
+          const serverRetry = recordMobileServerRetry(currentBackoff?.serverRetry, route.kind, error, now);
+          const serverRetryAt = mobileServerRetryAt(serverRetry, now);
           if (isAgentNetDelegationExpired(error)) {
-            const retryAt = Math.max(mergedServerRetryAt, now + MOBILE_AUTH_REJECT_FIRST_RETRY_MS);
+            const localRetryAt = now + MOBILE_AUTH_REJECT_FIRST_RETRY_MS;
+            const retryAt = Math.max(serverRetryAt, localRetryAt);
             state.transportBackoff.set(key, {
               failures: currentBackoff?.failures ?? 0,
               ...(currentBackoff?.authRejectStreak ? { authRejectStreak: currentBackoff.authRejectStreak } : {}),
-              retryAt,
-              ...(mergedServerRetryAt > 0 ? { serverRetryAt: mergedServerRetryAt } : {}),
+              retryAt: route.kind === 'provider-share' ? retryAt : localRetryAt,
+              ...(serverRetry ? { serverRetry } : {}),
             });
             throw Object.assign(new Error(error instanceof Error ? error.message : 'AGENT_NET_DELEGATION_EXPIRED'), { retryAt });
           }
-          const retryAt = recordMobileGuestAuthRejection(state, key, error);
+          const retryAt = recordMobileGuestAuthRejection(state, key, route.kind, error);
           throw Object.assign(new Error(error instanceof Error ? error.message : 'AGENT_NET_UPGRADE_401'), { retryAt });
         }
         throw error;

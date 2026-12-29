@@ -319,7 +319,8 @@ export function MessageActionBar({
     </Tooltip.Root>
   );
 
-  const inlineReplyAction = companionFooter && !replyAction?.inline ? undefined : replyAction;
+  const topicMenuAction = companionFooter && !replyAction?.inline ? replyAction : undefined;
+  const inlineReplyAction = topicMenuAction ? undefined : replyAction;
   const replyBtn = (inlineReplyAction || (simplifiedBotConversation && onAddToChat)) && (
     <Tooltip.Root key="reply">
       <Tooltip.Trigger asChild>
@@ -708,11 +709,11 @@ export function MessageActionBar({
             {t('chat.shareImage.entry')}
           </DropdownMenuItem>
         )}
-        {companionFooter && replyAction && (
+        {topicMenuAction && (
           <DropdownMenuItem className={MENU_ITEM_CLASS} disabled={inFlight}
             onSelect={(event) => { event.stopPropagation(); pendingTopicRef.current = true; }}>
             <MessagesSquare size={14} strokeWidth={2} className="shrink-0" />
-            {replyAction.label}
+            {topicMenuAction.label}
           </DropdownMenuItem>
         )}
         {addToChatInMenu && (
@@ -781,7 +782,7 @@ export function MessageActionBar({
         )}
         {pluginMenuEntries.length > 0 && (
           <>
-            {(compact || companionFooter && (onShareAsImage || replyAction) || addToChatInMenu || menuActions?.length || copyLinkText || onEditInMenu || canRewind) && <DropdownMenuSeparator />}
+            {(compact || companionFooter && onShareAsImage || topicMenuAction || addToChatInMenu || menuActions?.length || copyLinkText || onEditInMenu || canRewind) && <DropdownMenuSeparator />}
             {pluginMenuEntries.map(entry => <PluginUiMessageMenuItem key={`${entry.instanceId}:${entry.contribution.id}`}
               entry={entry} sessionId={sessionId ?? null} clientId={clientId} disabled={inFlight} className={MENU_ITEM_CLASS}
               onSelect={() => void handlePluginMenuAction(entry)} />)}

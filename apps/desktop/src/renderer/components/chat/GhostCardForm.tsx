@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input, Textarea, type TextareaProps } from '@/components/ui/input';
 import {
@@ -11,6 +11,7 @@ import {
   mailPreviewImages,
   type GhostCardFormField,
 } from '@cindy/maker-shared/ghost-card-form';
+import type { MailBodyValidationError } from '@cindy/maker-shared/mail-text-edit';
 import { GhostCardRecipients } from './GhostCardRecipients';
 import { MailHtmlPreview } from './MailHtmlPreview';
 import { Maximize2, Paperclip, X } from 'lucide-react';
@@ -24,6 +25,7 @@ export function GhostCardForm({
   disabled,
   readOnly = false,
   onChange,
+  onValidationChange,
   onAttach,
   images,
   expanded = false,
@@ -34,6 +36,7 @@ export function GhostCardForm({
   disabled: boolean;
   readOnly?: boolean;
   onChange: (values: Record<string, string>) => void;
+  onValidationChange?: (invalid: boolean) => void;
   onAttach?: (inline: boolean) => void;
   images?: { cid: string; url: string }[];
   expanded?: boolean;
@@ -45,6 +48,29 @@ export function GhostCardForm({
   const [base, setBase] = useState(incoming);
   const [values, setValues] = useState(incoming);
   const [preview, setPreview] = useState<string>();
+  const [hasInvalidMailBody, setHasInvalidMailBody] = useState(false);
+  const invalidFieldsRef = useRef<Record<string, MailBodyValidationError>>({});
+  const lastInvalidRef = useRef(false);
+  const onValidationChangeRef = useRef(onValidationChange);
+  onValidationChangeRef.current = onValidationChange;
+  const syncValidationState = () => {
+    const nextInvalid = Object.keys(invalidFieldsRef.current).length > 0;
+    if (nextInvalid !== lastInvalidRef.current) {
+      lastInvalidRef.current = nextInvalid;
+      setHasInvalidMailBody(nextInvalid);
+      onValidationChangeRef.current?.(nextInvalid);
+    }
+  };
+  const handleMailValidationError = (name: string, error: MailBodyValidationError | null) => {
+    if (error) invalidFieldsRef.current[name] = error;
+    else delete invalidFieldsRef.current[name];
+    syncValidationState();
+  };
+  useEffect(() => {
+    if (!readOnly) return;
+    invalidFieldsRef.current = {};
+    syncValidationState();
+  }, [readOnly]);
   if (JSON.stringify(base) !== JSON.stringify(incoming)) {
     setBase(incoming);
     setValues(mergeGhostCardFormValues(values, base, incoming));
@@ -70,6 +96,9 @@ export function GhostCardForm({
               disabled={disabled}
               reading={expanded}
               onEnlarge={onEnlarge}
+              onValidationErrorChange={
+                readOnly ? undefined : (error) => handleMailValidationError(field.name, error)
+              }
               onChange={
                 readOnly
                   ? undefined
@@ -94,7 +123,7 @@ export function GhostCardForm({
               {!readOnly && onAttach && (
                 <button
                   type="button"
-                  disabled={disabled}
+                  disabled={disabled || hasInvalidMailBody}
                   onClick={() => onAttach(false)}
                   aria-label={t('chat.ghostCall.mailAttach')}
                   title={t('chat.ghostCall.mailAttach')}
@@ -145,7 +174,7 @@ export function GhostCardForm({
                           tone="quiet"
                           size="sm"
                           compact
-                          disabled={disabled}
+                          disabled={disabled || hasInvalidMailBody}
                           onClick={() => {
                             const next = insertMailImage(values, field.name, file.key);
                             setValues(next);

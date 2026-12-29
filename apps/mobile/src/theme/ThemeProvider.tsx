@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { Appearance, StyleSheet, useColorScheme, type ViewStyle, type TextStyle, type ImageStyle } from 'react-native';
 import { palettes, resolveThemeColors, DEFAULT_READING_SCALE, type ReadingScale, type ThemeColors, type ThemeMode } from './tokens';
 import { ReadingScaleContext } from './ReadingScaleContext';
-import { readReadingAppearance, saveReadingScale, saveColorBlindFriendly } from './readingAppearanceStore';
+import { readReadingAppearance, saveReadingScale, saveColorBlindFriendly, saveOneLineWorkerReports } from './readingAppearanceStore';
 import {
   readThemePreference,
   resolveThemeMode,
@@ -17,6 +17,8 @@ interface ThemeValue {
   preferenceReady: boolean;
   setPreference: (next: ThemePreference) => Promise<void>;
   colorBlindFriendly: boolean;
+  oneLineWorkerReports: boolean;
+  setOneLineWorkerReports: (next: boolean) => Promise<void>;
   setReadingScale: (next: ReadingScale) => Promise<void>;
   setColorBlindFriendly: (next: boolean) => Promise<void>;
 }
@@ -28,6 +30,8 @@ const ThemeContext = createContext<ThemeValue>({
   preferenceReady: true,
   setPreference: async () => undefined,
   colorBlindFriendly: false,
+  oneLineWorkerReports: false,
+  setOneLineWorkerReports: async () => undefined,
   setReadingScale: async () => undefined,
   setColorBlindFriendly: async () => undefined,
 });
@@ -42,7 +46,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const [preferenceReady, setPreferenceReady] = useState(false);
   const [readingScale, setScale] = useState<ReadingScale>(DEFAULT_READING_SCALE);
   const [colorBlindFriendly, setFriendly] = useState(false);
-  const chosen = useRef({ mode: false, scale: false, status: false });
+  const [oneLineWorkerReports, setReports] = useState(false);
+  const chosen = useRef({ mode: false, scale: false, status: false, reports: false });
 
   useEffect(() => {
     let cancelled = false;
@@ -54,6 +59,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       }
       if (!chosen.current.scale) setScale(reading.scale);
       if (!chosen.current.status) setFriendly(reading.colorBlindFriendly);
+      if (!chosen.current.reports) setReports(reading.oneLineWorkerReports);
       setPreferenceReady(true);
     });
     return () => {
@@ -78,11 +84,17 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     setFriendly(next);
     return saveColorBlindFriendly(next);
   }, []);
+  const setOneLineWorkerReports = useCallback((next: boolean) => {
+    chosen.current.reports = true;
+    setReports(next);
+    return saveOneLineWorkerReports(next);
+  }, []);
   const mode = resolveThemeMode(preference, systemScheme);
   const value = useMemo<ThemeValue>(
     () => ({ mode, colors: resolveThemeColors(mode, colorBlindFriendly), preference, preferenceReady,
-      setPreference, colorBlindFriendly, setReadingScale, setColorBlindFriendly }),
-    [mode, preference, preferenceReady, setPreference, colorBlindFriendly, setReadingScale, setColorBlindFriendly],
+      setPreference, colorBlindFriendly, setReadingScale, setColorBlindFriendly, oneLineWorkerReports, setOneLineWorkerReports }),
+    [mode, preference, preferenceReady, setPreference, colorBlindFriendly, setReadingScale, setColorBlindFriendly,
+      oneLineWorkerReports, setOneLineWorkerReports],
   );
   return <ThemeContext.Provider value={value}>
     <ReadingScaleContext.Provider value={readingScale}>{children}</ReadingScaleContext.Provider>
