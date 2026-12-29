@@ -4,9 +4,14 @@ export interface PeerRecoveryResult {
   retry: boolean;
 }
 
+export interface PeerRecoveryRound {
+  readonly signal: AbortSignal;
+  isCurrent(): boolean;
+}
+
 export type PeerRecoveryRun = (
   deviceId: string,
-  isCurrent: () => boolean,
+  round: PeerRecoveryRound,
 ) => Promise<PeerRecoveryResult>;
 
 export interface PeerRecoverySchedulerOptions {
@@ -25,7 +30,7 @@ export interface PeerRecoverySnapshot {
 
 interface PeerRecoveryEntry {
   phase: PeerRecoveryPhase;
-  run: object | null;
+  run: AbortController | null;
   rerun: boolean;
   retryAttempt: number;
   retryTimer: ReturnType<typeof setTimeout> | null;
@@ -150,11 +155,12 @@ export class PeerRecoveryScheduler {
   cancel(deviceId: string, resetAttempt = true): void {
     const entry = this.entries.get(deviceId);
     if (!entry) return;
-    this.retire(entry, resetAttempt);
+    const retired = this.retire(entry, resetAttempt);
     if (this.queued.delete(deviceId)) {
       const index = this.queue.indexOf(deviceId);
       if (index >= 0) this.queue.splice(index, 1);
     }
+    retired?.abort();
     this.drain();
     this.publishActiveDeviceIds();
   }
@@ -162,7 +168,8 @@ export class PeerRecoveryScheduler {
   pause(): void {
     if (this.paused) return;
     this.paused = true;
-    this.retireAll();
+    const retired = this.retireAll();
+    for (const run of retired) run.abort();
     this.publishActiveDeviceIds();
   }
 
@@ -176,8 +183,9 @@ export class PeerRecoveryScheduler {
   }
 
   clear(): void {
-    this.retireAll();
+    const retired = this.retireAll();
     this.entries.clear();
+    for (const run of retired) run.abort();
     this.publishActiveDeviceIds();
   }
 
@@ -190,14 +198,15 @@ export class PeerRecoveryScheduler {
     };
   }
 
-  private retireAll(): void {
+  private retireAll(): AbortController[] {
     this.queue.length = 0;
     this.queued.clear();
-    for (const entry of this.entries.values()) this.retire(entry, true);
+    return [...this.entries.values()].flatMap((entry) => this.retire(entry, true) ?? []);
   }
 
-  private retire(entry: PeerRecoveryEntry, resetAttempt: boolean): void {
-    if (entry.run) {
+  private retire(entry: PeerRecoveryEntry, resetAttempt: boolean): AbortController | null {
+    const run = entry.run;
+    if (run) {
       entry.run = null;
       this.active -= 1;
     }
@@ -208,6 +217,7 @@ export class PeerRecoveryScheduler {
       clearTimeout(entry.retryTimer);
       entry.retryTimer = null;
     }
+    return run;
   }
 
   private getOrCreateEntry(deviceId: string): PeerRecoveryEntry {
@@ -245,7 +255,7 @@ export class PeerRecoveryScheduler {
   }
 
   private start(deviceId: string, entry: PeerRecoveryEntry): void {
-    const token = {};
+    const token = new AbortController();
     entry.phase = 'running';
     entry.run = token;
     entry.rerun = false;
@@ -253,7 +263,10 @@ export class PeerRecoveryScheduler {
 
     let run: Promise<PeerRecoveryResult>;
     try {
-      run = this.runPeer(deviceId, () => entry.run === token);
+      run = this.runPeer(deviceId, {
+        signal: token.signal,
+        isCurrent: () => entry.run === token,
+      });
     } catch (error) {
       try {
         this.onError?.(deviceId, error);
@@ -277,7 +290,7 @@ export class PeerRecoveryScheduler {
   private finish(
     deviceId: string,
     entry: PeerRecoveryEntry,
-    token: object,
+    token: AbortController,
     result: PeerRecoveryResult,
   ): void {
     if (entry.run !== token) return;

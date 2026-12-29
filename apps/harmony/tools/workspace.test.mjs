@@ -10036,6 +10036,89 @@ test('home connection notice and avatar delay align with Mobile across offline, 
   assert.deepEqual(recoveryRequested, ['mac-transient']);
 });
 
+async function peerRecoveryFixture(t, tag) {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const app = await roomFixture(tag, async () => ({ devices: [] }), {
+    createSocket: () => ({ on() {}, connect() {}, send() {}, close() {} }), relayUrl: async () => 'wss://relay.invalid', saveSession: async () => {},
+  });
+  app.start();
+  t.after(() => { app.peerRecovery.clear(); app.client.stop(); });
+  app.show({ relay: 'online', device: '', devices: [{ id: 'mac', title: 'Mac', offline: false }], unsyncedHosts: [], manualUnsyncedHosts: [] });
+  const settle = () => pause(0);
+  return { app, settle };
+}
+
+test('a retired peer recovery cannot mark a computer unsynced after the newer one loaded it', async t => {
+  for (const retire of ['cancel', 'background']) {
+    const { app, settle } = await peerRecoveryFixture(t, 'retired-recovery-' + retire);
+    const loads = [];
+    app.home.load = () => new Promise((resolve, reject) => loads.push({ resolve, reject }));
+    app.peerRecovery.request('mac');
+    if (retire === 'cancel') app.peerRecovery.cancel('mac');
+    else { app.peerRecovery.pause(); app.peerRecovery.resume(); }
+    app.peerRecovery.request('mac');
+    assert.equal(loads.length, 2, retire);
+    loads[1].resolve();
+    await settle();
+    assert.deepEqual(app.state.unsyncedHosts, [], retire);
+    loads[0].reject(new Error('Permission denied by host policy'));
+    await settle();
+    assert.deepEqual(app.state.unsyncedHosts, [], retire);
+    assert.deepEqual(app.state.manualUnsyncedHosts, [], retire);
+    assert.equal(app.peerRecovery.getSnapshot('mac').phase, 'idle', retire);
+  }
+});
+
+test('a retired peer recovery cannot clear the unsynced mark while the newer one is still loading', async t => {
+  const { app, settle } = await peerRecoveryFixture(t, 'retired-recovery-success');
+  const loads = [];
+  app.home.load = () => new Promise((resolve, reject) => loads.push({ resolve, reject }));
+  app.show({ unsyncedHosts: ['mac'], manualUnsyncedHosts: ['mac'] });
+  app.peerRecovery.request('mac');
+  app.peerRecovery.cancel('mac');
+  app.peerRecovery.request('mac');
+  loads[0].resolve();
+  await settle();
+  assert.deepEqual(app.state.unsyncedHosts, ['mac']);
+  loads[1].resolve();
+  await settle();
+  assert.deepEqual(app.state.unsyncedHosts, []);
+  assert.deepEqual(app.state.manualUnsyncedHosts, []);
+});
+
+test('a newer peer recovery joins the task that is already being opened on the same connection', async t => {
+  const { app, settle } = await peerRecoveryFixture(t, 'retired-recovery-attach');
+  app.home.load = async () => {};
+  app.show({ device: 'mac', task: 'task-1', linked: true });
+  app.ready = false;
+  const attaches = [];
+  app.attachTask = version => new Promise(resolve => attaches.push({ version, resolve }));
+  app.peerRecovery.request('mac');
+  await settle();
+  assert.equal(attaches.length, 1);
+  app.peerRecovery.pause();
+  app.peerRecovery.resume();
+  app.peerRecovery.request('mac');
+  await settle();
+  assert.equal(attaches.length, 1);
+  assert.equal(app.peerRecovery.getSnapshot('mac').phase, 'running');
+  app.ready = true;
+  attaches[0].resolve();
+  await settle();
+  assert.equal(app.peerRecovery.getSnapshot('mac').phase, 'idle');
+
+  app.ready = false;
+  app.peerRecovery.request('mac');
+  await settle();
+  assert.equal(attaches.length, 2);
+  app.version++;
+  app.peerRecovery.cancel('mac');
+  app.peerRecovery.request('mac');
+  await settle();
+  assert.equal(attaches.length, 3);
+  assert.equal(attaches[2].version, app.version);
+});
+
 test('provider-picker-v1 fetches available catalog without retainedModel and loads suspended retained models on demand', async t => {
   t.after(() => { delete globalThis.harmonyPorts; });
   const app = await roomFixture('provider-picker-v1-parity', async () => assert.fail());

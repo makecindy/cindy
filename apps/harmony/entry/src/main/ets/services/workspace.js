@@ -739,7 +739,7 @@ export class Workspace {
     this.homeAccess = new HomeAccess();
     this.homePresence = new Map();
     this.suppressedPeers = new Set();
-    this.peerRecovery = new PeerRecoveryScheduler(id => this.restoreHomePeer(client, id));
+    this.peerRecovery = new PeerRecoveryScheduler((id, round) => this.restoreHomePeer(client, id, round));
     if (this.backgrounded) this.peerRecovery.pause();
     client.onPresenceChanged?.(snapshot => {
       if (this.client === client) this.homePresenceChanged(snapshot);
@@ -846,19 +846,28 @@ export class Workspace {
       this.peerRecovery?.request(id);
     }
   }
-  async restoreHomePeer(client, id) {
-    const current = () => this.client === client && !this.suppressedPeers?.has(id) && this.available(id) &&
+  restorePeerView(id, version) {
+    const task = this.state.task;
+    const running = this.peerView;
+    if (running && running.id === id && running.version === version && running.task === task) return running.promise;
+    const view = { id, version, task };
+    view.promise = (async () => {
+      if (!this.state.linked) await this.connectDevice(id, version);
+      this.guard(version);
+      if (this.state.task && !this.ready) await this.attachTask(version);
+      else if (this.newDraft && !this.state.agent) await this.configureNew();
+    })().finally(() => { if (this.peerView === view) this.peerView = undefined; });
+    this.peerView = view;
+    return view.promise;
+  }
+  async restoreHomePeer(client, id, round) {
+    const current = () => round.isCurrent() && this.client === client && !this.suppressedPeers?.has(id) && this.available(id) &&
       (this.home ? this.home.includes(id) : id === this.state.device);
     if (!current()) return { retry: false };
     const version = this.version;
     try {
       if (this.home) await this.home.load(id, this.state.unsyncedHosts?.includes(id));
-      if (current() && this.version === version && this.state.device === id) {
-        if (!this.state.linked) await this.connectDevice(id, version);
-        this.guard(version);
-        if (this.state.task && !this.ready) await this.attachTask(version);
-        else if (this.newDraft && !this.state.agent) await this.configureNew();
-      }
+      if (current() && this.version === version && this.state.device === id) await this.restorePeerView(id, version);
       if (current() && (this.state.unsyncedHosts?.includes(id) || this.state.manualUnsyncedHosts?.includes(id))) {
         this.show({
           unsyncedHosts: (this.state.unsyncedHosts || []).filter(host => host !== id),

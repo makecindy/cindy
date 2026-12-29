@@ -1952,6 +1952,153 @@ describe('Provider pre-send link recovery', () => {
   const sentOn = (client: (typeof transport.clients)[number], channel: string) =>
     client.invoke.mock.calls.filter(([deviceId, payload]) => deviceId === 'host' && payload.channel === channel);
 
+  describe('work left over from a retired recovery', () => {
+    const topics = ['sessions', 'session:abc'] as const;
+    const goal = 'maker:goal:get-status';
+    const readChannels = ['local-db:messages:list', 'maker:get-pending-interactions', 'maker:input:get-projection', goal];
+    type Reply = { channel: string; resolve(result: unknown): void; reject(error: unknown): void };
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    const start = async () => {
+      const client = transport.clients[0];
+      client.openLink.mockResolvedValue(accepted(supported));
+      await act(async () => { await context.subscribe('task', 'host', [...topics]); });
+      return client;
+    };
+    const holdReplies = (client: (typeof transport.clients)[number], held: (channel: string) => boolean, timesOut = false) => {
+      const replies: Reply[] = [];
+      client.invoke.mockImplementation((_deviceId, payload, timeout, options) => {
+        try { options?.preSend?.(); } catch (error) { return Promise.reject(error); }
+        if (!held(payload.channel)) return Promise.resolve({ ok: true, result: null });
+        return new Promise((resolve, reject) => {
+          replies.push({ channel: payload.channel, resolve: result => resolve({ ok: true, result }), reject });
+          if (timesOut) setTimeout(() => reject(new DeviceLinkError('INVOKE_TIMEOUT', 'no reply')), timeout ?? 15_000);
+        });
+      });
+      return replies;
+    };
+    const foreground = () => act(async () => { networkEvents.app('active'); await vi.advanceTimersByTimeAsync(0); });
+    const backgroundTrip = () => act(async () => {
+      networkEvents.state = 'background'; networkEvents.app('background');
+      await vi.advanceTimersByTimeAsync(1_000);
+      networkEvents.state = 'active'; networkEvents.app('active');
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    const dropRelay = (client: (typeof transport.clients)[number]) => act(async () => {
+      client.status = 'connecting'; client.statusChanged('connecting');
+      await vi.advanceTimersByTimeAsync(1_000);
+      client.status = 'online'; client.statusChanged('online');
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const presenceTrip = (client: (typeof transport.clients)[number]) => act(async () => {
+      client.presenceChanged({ ...hostOnline, online: false, lastSeenAt: 2 });
+      await vi.advanceTimersByTimeAsync(1_000);
+      client.presenceChanged({ ...hostOnline, lastSeenAt: 3 });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { revokedDevicesStore.clearAll(); remoteSessionStore.removeDevice('host'); vi.useRealTimers(); });
+
+    it('never lets a late snapshot replace the newer one while the relay stayed connected', async () => {
+      const client = await start();
+      await act(async () => { client.presenceChanged(hostOnline); });
+      const old = holdReplies(client, channel => readChannels.includes(channel));
+      await foreground();
+      expect(old.map(reply => reply.channel).sort()).toEqual([...readChannels].sort());
+      const active = { sessionId: 'abc', status: 'active' };
+      client.invoke.mockImplementation(async (_deviceId, payload, _timeout, options) => {
+        options?.preSend?.();
+        return { ok: true, result: payload.channel === goal ? active : null };
+      });
+      await presenceTrip(client);
+      expect(remoteSessionStore.getGoalStatus('abc')).toEqual(active);
+      vi.mocked(mobileDebugLog).mockClear();
+      await act(async () => {
+        for (const reply of old) {
+          if (reply.channel === 'local-db:messages:list') reply.reject(new DeviceLinkError('INVOKE_TIMEOUT', 'no reply'));
+          else reply.resolve(null);
+        }
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(remoteSessionStore.getGoalStatus('abc')).toEqual(active);
+      const outcomes = vi.mocked(mobileDebugLog).mock.calls.filter(call => call[2] === 'recovery phase')
+        .map(call => (call[3] as { outcome: string }).outcome);
+      expect(outcomes).toHaveLength(readChannels.length);
+      expect(new Set(outcomes)).toEqual(new Set(['superseded']));
+    });
+
+    it.each([
+      ['answers', false, 1], ['still refuses', true, 1], ['never answers', true, 1],
+    ] as const)('asks the computer once more before trusting a refusal from before the reconnect: it %s', async (answer, revoked, checks) => {
+      const client = await start();
+      const old = holdReplies(client, channel => readChannels.includes(channel));
+      await foreground();
+      client.invoke.mockImplementation(async (_deviceId, _payload, _timeout, options) => { options?.preSend?.(); return { ok: true, result: null }; });
+      await dropRelay(client);
+      expect(context.getSubscriptionIdentity!('host', topics)).not.toBeNull();
+      const sent = client.invoke.mock.calls.length;
+      client.invoke.mockImplementation(async (_deviceId, _payload, _timeout, options) => {
+        options?.preSend?.();
+        if (answer === 'still refuses') return { ok: false, error: { code: 'ACCESS_REVOKED', message: '[ACCESS_REVOKED] refused' } };
+        if (answer === 'never answers') throw new DeviceLinkError('INVOKE_TIMEOUT', 'no reply');
+        return { ok: true, result: [] };
+      });
+      const removed = vi.spyOn(remoteSessionStore, 'removeDevice');
+      await act(async () => {
+        for (const reply of old) reply.reject(new DeviceLinkError('ACCESS_REVOKED', 'refused earlier'));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(revokedDevicesStore.has('host')).toBe(revoked);
+      expect(removed.mock.calls.length > 0).toBe(revoked);
+      expect(client.invoke.mock.calls.length - sent).toBe(checks);
+      if (!revoked) expect(context.getSubscriptionIdentity!('host', topics)).not.toBeNull();
+      removed.mockRestore();
+    });
+
+    it('applies a refusal on the current connection at once and without another request', async () => {
+      const client = await start();
+      const current = holdReplies(client, channel => channel === goal);
+      await foreground();
+      const sent = client.invoke.mock.calls.length;
+      await act(async () => { current[0].reject(new DeviceLinkError('ACCESS_REVOKED', 'refused')); await Promise.resolve(); });
+      expect(revokedDevicesStore.has('host')).toBe(true);
+      expect(client.invoke.mock.calls.length).toBe(sent);
+    });
+
+    it.each(['recovery', 'page'])('sends each subscription once per reconnect even when the one started by the %s times out later', async owner => {
+      const client = owner === 'recovery' ? await start() : transport.clients[0];
+      client.openLink.mockResolvedValue(accepted(supported));
+      const subscribes = holdReplies(client, channel => channel === 'device-link:subscribe', true);
+      let requested: Promise<unknown> = Promise.resolve();
+      if (owner === 'recovery') await dropRelay(client);
+      else await act(async () => { requested = context.subscribe('task', 'host', [...topics]).then(() => 'confirmed', error => error); });
+      expect(subscribes).toHaveLength(1);
+      client.invoke.mockClear();
+      client.invoke.mockImplementation(async (_deviceId, _payload, _timeout, options) => { options?.preSend?.(); return { ok: true, result: null }; });
+      await dropRelay(client);
+      expect(context.getSubscriptionIdentity!('host', topics)).not.toBeNull();
+      await advance(60_000);
+      expect(sentOn(client, 'device-link:subscribe')).toHaveLength(1);
+      if (owner === 'page') expect(await requested).toBe('confirmed');
+    });
+
+    it.each([1, 3, 6])('keeps at most two unanswered reads of a kind after %i quick background trips', async trips => {
+      const client = await start();
+      const reads = holdReplies(client, channel => readChannels.includes(channel));
+      await foreground();
+      expect(reads).toHaveLength(readChannels.length);
+      const before = sentOn(client, 'device-link:subscribe').length;
+      for (let trip = 0; trip < trips; trip += 1) await backgroundTrip();
+      expect(sentOn(client, 'device-link:subscribe').length - before).toBe(trips);
+      expect(context.getSubscriptionIdentity!('host', topics)).not.toBeNull();
+      for (const channel of readChannels) expect(reads.filter(reply => reply.channel === channel)).toHaveLength(2);
+      await act(async () => {
+        for (const reply of reads.filter(item => item.channel === goal).slice(0, 1)) reply.resolve(null);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(reads.filter(reply => reply.channel === goal)).toHaveLength(trips === 1 ? 2 : 3);
+    });
+  });
+
   describe('what an unconfirmed subscription has reached', () => {
     const topics = ['sessions', 'session:abc'] as const;
     type Invoke = DeviceLinkClient['invoke'];
@@ -2126,7 +2273,7 @@ describe('Provider pre-send link recovery', () => {
           options?.preSend?.();
           if (payload.channel !== 'maker:input:get-projection' || slowReads.length > 0) return Promise.resolve({ ok: true, result: null });
           return new Promise((resolve, reject) => {
-            const timer = setTimeout(() => reject(new DeviceLinkError('INVOKE_TIMEOUT', 'no reply')), timeout ?? 30_000);
+            const timer = setTimeout(() => reject(new DeviceLinkError('INVOKE_TIMEOUT', 'no reply')), timeout ?? 15_000);
             slowReads.push(() => { clearTimeout(timer); resolve({ ok: true, result: null }); });
           });
         });

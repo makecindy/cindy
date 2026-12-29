@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DeviceLinkError, PROTOCOL_VERSION, type Envelope } from '@cindy/device-link';
 import {
   applyAccessRevokedFrame,
+  captureAccessRequestStart,
   markDeviceAccessRevoked,
   isAccessRevokedError,
   withAccessRevokedHandling,
@@ -107,6 +108,122 @@ describe('mobile device-link access revocation', () => {
 
     await expect(withAccessRevokedHandling('dev-1', vi.fn(async () => 'ok'))).resolves.toBe('ok');
     expect(revokedDevicesStore.has('dev-1')).toBe(false);
+  });
+
+  describe('a refusal that may predate the current authorization', () => {
+    const refusal = () => new DeviceLinkError('ACCESS_REVOKED', 'revoked');
+    const start = (confirm: () => Promise<void>) => {
+      let connection = 1;
+      let refuse!: () => void;
+      const check = vi.fn(confirm);
+      const scope = { connection: () => String(connection), confirm: check };
+      const request = () => withAccessRevokedHandling('dev-1', () => new Promise<never>((_resolve, reject) => {
+        refuse = () => reject(refusal());
+      }), scope).catch((error: unknown) => error);
+      remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
+      return { check, request, reconnect: () => { connection += 1; }, refuse: () => refuse(), scope };
+    };
+
+    it('takes effect at once while the connection and the authorization are unchanged', async () => {
+      const { check, request, refuse } = start(async () => {});
+      const result = request();
+      refuse();
+      expect(await result).toMatchObject({ code: 'ACCESS_REVOKED' });
+      expect(revokedDevicesStore.has('dev-1')).toBe(true);
+      expect(check).not.toHaveBeenCalled();
+    });
+
+    it('is dropped as a retryable failure once the computer accepts a request on the new connection', async () => {
+      const { check, request, reconnect, refuse } = start(async () => {});
+      const result = request();
+      reconnect();
+      refuse();
+      expect(await result).toMatchObject({ code: 'NOT_CONNECTED' });
+      expect(check).toHaveBeenCalledTimes(1);
+      expect(revokedDevicesStore.has('dev-1')).toBe(false);
+      expect(remoteSessionStore.getSessions()).toHaveLength(1);
+    });
+
+    it.each([
+      ['refused again', refusal()], ['left unanswered', new DeviceLinkError('INVOKE_TIMEOUT', 'no reply')],
+    ])('takes effect when the check is %s', async (_name, failure) => {
+      const { request, reconnect, refuse } = start(async () => { throw failure; });
+      const result = request();
+      reconnect();
+      refuse();
+      expect(await result).toMatchObject({ code: 'ACCESS_REVOKED' });
+      expect(revokedDevicesStore.has('dev-1')).toBe(true);
+      expect(remoteSessionStore.getSessions()).toEqual([]);
+    });
+
+    it('is checked after access was revoked and granted again during the request', async () => {
+      const { check, request, refuse } = start(async () => {});
+      const result = request();
+      markDeviceAccessRevoked('dev-1');
+      revokedDevicesStore.clearRevoked('dev-1');
+      refuse();
+      expect(await result).toMatchObject({ code: 'NOT_CONNECTED' });
+      expect(check).toHaveBeenCalledTimes(1);
+      expect(revokedDevicesStore.has('dev-1')).toBe(false);
+    });
+
+    it('keeps a revocation that arrives while the check is running', async () => {
+      let accept!: () => void;
+      const { request, reconnect, refuse } = start(() => new Promise<void>((resolve) => { accept = resolve; }));
+      const result = request();
+      reconnect();
+      refuse();
+      await vi.waitFor(() => expect(accept).toBeDefined());
+      markDeviceAccessRevoked('dev-1');
+      accept();
+      expect(await result).toMatchObject({ code: 'ACCESS_REVOKED' });
+      expect(revokedDevicesStore.has('dev-1')).toBe(true);
+    });
+
+    it('never lets a check from an earlier connection excuse a later refusal', async () => {
+      const accepts: Array<() => void> = [];
+      const { check, scope, reconnect } = start(() => new Promise<void>((resolve) => { accepts.push(resolve); }));
+      const refusals: Array<() => void> = [];
+      const request = () => withAccessRevokedHandling('dev-1', () => new Promise<never>((_resolve, reject) => {
+        refusals.push(() => reject(refusal()));
+      }), scope).catch((error: unknown) => error);
+      const first = request();
+      reconnect();
+      const second = request();
+      refusals[0]();
+      await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(1));
+      reconnect();
+      refusals[1]();
+      await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(2));
+      accepts[0]();
+      expect(await first).toMatchObject({ code: 'ACCESS_REVOKED' });
+      expect(revokedDevicesStore.has('dev-1')).toBe(true);
+      accepts[1]();
+      expect(await second).toMatchObject({ code: 'ACCESS_REVOKED' });
+      expect(revokedDevicesStore.has('dev-1')).toBe(true);
+    });
+
+    it('judges a response by when its request started, not by when it is read', async () => {
+      const { check, scope, reconnect } = start(async () => {});
+      const requestStart = captureAccessRequestStart('dev-1', scope);
+      reconnect();
+      const result = withAccessRevokedHandling('dev-1', async () => { throw refusal(); }, scope, requestStart);
+      await expect(result).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+      expect(check).toHaveBeenCalledTimes(1);
+      expect(revokedDevicesStore.has('dev-1')).toBe(false);
+    });
+
+    it('shares one check between refusals that arrive together', async () => {
+      const { check, scope, reconnect } = start(async () => {});
+      const refusals: Array<() => void> = [];
+      const results = [1, 2, 3].map(() => withAccessRevokedHandling('dev-1', () => new Promise<never>((_resolve, reject) => {
+        refusals.push(() => reject(refusal()));
+      }), scope).catch((error: unknown) => error));
+      reconnect();
+      for (const refuse of refusals) refuse();
+      await Promise.all(results);
+      expect(check).toHaveBeenCalledTimes(1);
+    });
   });
 
   it.each([false, true])('late success cannot clear a newer revocation (initially revoked: %s)', async initiallyRevoked => {

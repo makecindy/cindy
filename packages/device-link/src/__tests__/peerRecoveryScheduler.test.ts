@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   PeerRecoveryOpenIntentRegistry,
   PeerRecoveryScheduler,
+  type PeerRecoveryRound,
 } from '../peerRecoveryScheduler.js';
 
 function deferred<T>() {
@@ -207,8 +208,10 @@ describe('PeerRecoveryScheduler', () => {
       const old = deferred<{ retry: boolean }>();
       const next = deferred<{ retry: boolean }>();
       const current: Array<() => boolean> = [];
-      const run = vi.fn((_deviceId: string, isCurrent: () => boolean) => {
-        current.push(isCurrent);
+      const signals: AbortSignal[] = [];
+      const run = vi.fn((_deviceId: string, round: PeerRecoveryRound) => {
+        current.push(round.isCurrent);
+        signals.push(round.signal);
         return current.length === 1 ? old.promise : next.promise;
       });
       const scheduler = new PeerRecoveryScheduler(run);
@@ -221,6 +224,7 @@ describe('PeerRecoveryScheduler', () => {
       scheduler.resume();
       expect(run).toHaveBeenCalledTimes(2);
       expect(current.map((isCurrent) => isCurrent())).toEqual([false, true]);
+      expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
 
       old.resolve({ retry: true });
       await vi.advanceTimersByTimeAsync(60_000);
@@ -230,13 +234,14 @@ describe('PeerRecoveryScheduler', () => {
       await flush();
       expect(scheduler.getSnapshot('a').phase).toBe('idle');
       expect(current[1]()).toBe(false);
+      expect(signals[1].aborted).toBe(false);
     } finally { vi.useRealTimers(); }
   });
 
   it.each(['cancel', 'pause', 'clear'] as const)('keeps control of a recovery requested while %s is being published', async (retire) => {
     const current: Array<() => boolean> = [];
-    const scheduler = new PeerRecoveryScheduler((_deviceId, isCurrent) => {
-      current.push(isCurrent);
+    const scheduler = new PeerRecoveryScheduler((_deviceId, round) => {
+      current.push(round.isCurrent);
       return deferred<{ retry: boolean }>().promise;
     }, { maxConcurrent: 1 });
     scheduler.request('a');
