@@ -12369,4 +12369,42 @@ describe('Scheduler pause/delete during the pre-registration window', () => {
     expect(await storage.get(sch.id)).toMatchObject({ status: 'paused' });
     await h.scheduler.stop();
   });
+
+  it.each(['replaced-endpoint', 'raised-limit', 'still-matching'] as const)(
+    'rechecks webhook endpoint ownership and maxRuns inside serialized pause (%s)',
+    async (mode) => {
+      const h = makeHarness();
+      const created = await h.scheduler.create({
+        ...baseInput,
+        manual: true,
+        webhookTrigger: {
+          endpointId: 'old-ep',
+          maxRuns: 1,
+          source: { preset: 'plugin', sources: [{ plugin: 'xd/xd-feishu', events: ['message.received'] }] },
+        },
+      });
+      const initialEndpointId = created.webhookTrigger!.endpointId;
+      if (mode === 'replaced-endpoint') {
+        await h.scheduler.update(created.id, {
+          webhookTrigger: {
+            maxRuns: 1,
+            source: { preset: 'plugin', sources: [{ plugin: 'xd/xd-feishu', events: ['message.updated'] }] },
+          },
+        });
+      } else if (mode === 'raised-limit') {
+        await h.scheduler.update(created.id, {
+          webhookTrigger: {
+            maxRuns: 2,
+            source: { preset: 'plugin', sources: [{ plugin: 'xd/xd-feishu', events: ['message.received'] }] },
+          },
+        });
+      }
+      const afterPause = await h.scheduler.pause(created.id, {
+        webhookLimit: { endpointId: initialEndpointId, dispatched: 1 },
+      });
+      expect(afterPause.status).toBe(mode === 'still-matching' ? 'paused' : 'active');
+      expect((await h.storage.get(created.id))?.status).toBe(mode === 'still-matching' ? 'paused' : 'active');
+      await h.scheduler.stop();
+    },
+  );
 });

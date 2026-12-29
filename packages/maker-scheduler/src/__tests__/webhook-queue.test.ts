@@ -543,7 +543,7 @@ describe('ScheduleWebhookQueue', () => {
     expect(await h.queue.acceptPlugin('s1', 'xd/xd-feishu', { id: 'm2', type: 'message.received', occurredAt: 2, data: {} }, 'e1')).toBe('queued');
     await vi.advanceTimersByTimeAsync(LIMITS.pluginMinGapMs);
     expect(h.fire).toHaveBeenCalledTimes(3);
-    expect(h.onMaxRunsReached).toHaveBeenCalledWith('s1', { maxRuns: 2, dispatched: 2 });
+    expect(h.onMaxRunsReached).toHaveBeenCalledWith('s1', { maxRuns: 2, dispatched: 2, endpointId: 'e1' });
     expect(h.queue.snapshot('s1')).toMatchObject({ dispatched: 2, limitReachedAt: expect.any(Number) });
 
     expect(await h.queue.acceptPlugin('s1', 'xd/xd-feishu', { id: 'm3', type: 'message.received', occurredAt: 3, data: {} }, 'e1')).toBe('ignored');
@@ -598,7 +598,7 @@ describe('ScheduleWebhookQueue', () => {
       'plugin:xd/xd-feishu:m1',
       'plugin:xd/xd-feishu:m2',
     ]);
-    expect(h.onMaxRunsReached).toHaveBeenCalledWith('s1', { maxRuns: 1, dispatched: 1 });
+    expect(h.onMaxRunsReached).toHaveBeenCalledWith('s1', { maxRuns: 1, dispatched: 1, endpointId: 'e1' });
     expect(h.queue.snapshot('s1')).toMatchObject({ dispatched: 1, limitReachedAt: expect.any(Number) });
     h.queue.stop();
   });
@@ -909,6 +909,62 @@ describe('ScheduleWebhookQueue model', () => {
       await vi.advanceTimersByTimeAsync(0);
       return h.saved();
     };
+
+    const limited = { id: 's1', status: 'active', webhookTrigger: { endpointId: 'e1', maxRuns: 5 } } as Schedule;
+
+    it('returns the last slot before redispatching a run that never started', async () => {
+      const next = setup(await stoppedWhilePreparing(async () => false), undefined, async () => false);
+      next.setSchedule(limited);
+      next.fire.mockImplementation(async (_id, batch, created) => {
+        expect(batch.events[0]?.deliveryId).toBe('d1');
+        expect(next.saved().endpoints.s1?.dispatched).toBe(4);
+        expect(next.onMaxRunsReached).not.toHaveBeenCalled();
+        await created('run-2');
+        return {};
+      });
+      await next.queue.start();
+      await vi.advanceTimersByTimeAsync(LIMITS.minGapMs);
+      expect(next.fire).toHaveBeenCalledOnce();
+      expect(next.onMaxRunsReached).toHaveBeenCalledWith('s1', { maxRuns: 5, dispatched: 5, endpointId: 'e1' });
+      next.queue.stop();
+    });
+
+    it.each(['raised', 'cleared', 'paused', 'replaced'])('checks the latest limit after restart (%s)', async change => {
+      const next = setup(await stoppedWhilePreparing(async () => true), undefined, async () => true);
+      next.setSchedule(limited);
+      await next.queue.start();
+      next.setSchedule({
+        ...limited, status: change === 'paused' ? 'paused' : 'active',
+        webhookTrigger: { ...limited.webhookTrigger!, endpointId: change === 'replaced' ? 'e2' : 'e1',
+          maxRuns: change === 'raised' ? 6 : change === 'cleared' ? undefined : 5 },
+      });
+      await vi.advanceTimersByTimeAsync(LIMITS.minGapMs * 2);
+      expect(next.fire).not.toHaveBeenCalled();
+      expect(next.onMaxRunsReached).not.toHaveBeenCalled();
+      expect(next.queue.snapshot('s1').limitReachedAt).toBeUndefined();
+      next.queue.stop();
+    });
+
+    it.each(['dispatching', 'dispatched', 'marked'])('finishes a started last run asynchronously after restart at %s', async phase => {
+      const saved = await stoppedWhilePreparing(async () => true);
+      if (phase !== 'dispatching') delete saved.endpoints.s1!.dispatching;
+      if (phase === 'marked') saved.endpoints.s1!.limitReachedAt = Date.now();
+      const next = setup(saved, undefined, async () => true);
+      next.setSchedule(limited);
+      next.onMaxRunsReached.mockRejectedValueOnce(new Error('pause failed')).mockImplementation(async () => {
+        next.setSchedule({ ...limited, status: 'paused' });
+      });
+      await next.queue.start();
+      expect(next.onMaxRunsReached).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(LIMITS.minGapMs);
+      expect(next.onMaxRunsReached).toHaveBeenCalledTimes(1);
+      expect(next.queue.snapshot('s1').limitReachedAt).toBeDefined();
+      await vi.advanceTimersByTimeAsync(LIMITS.minGapMs * 2);
+      expect(next.onMaxRunsReached).toHaveBeenCalledTimes(2);
+      expect(next.fire).not.toHaveBeenCalled();
+      expect(next.saved().endpoints.s1?.dispatching).toBeUndefined();
+      next.queue.stop();
+    });
 
     it('gives its events back to the next receiver, which runs them once', async () => {
       const runStarted = vi.fn(async () => false);

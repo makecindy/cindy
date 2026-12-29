@@ -2875,17 +2875,29 @@ export class Scheduler extends EventEmitter {
     return { retryMs, count };
   }
 
-  async pause(id: string, opts?: { exemptRunId?: string; exemptRunIds?: readonly string[]; internalRoutine?: true }): Promise<Schedule> {
+  async pause(id: string, opts?: { exemptRunId?: string; exemptRunIds?: readonly string[]; internalRoutine?: true; webhookLimit?: { endpointId?: string; dispatched: number } }): Promise<Schedule> {
     return this.serializeScheduleMutation(id, () => this.pauseUnlocked(id, opts));
   }
 
   private async pauseUnlocked(
     id: string,
-    opts?: { exemptRunId?: string; exemptRunIds?: readonly string[]; internalRoutine?: true },
+    opts?: { exemptRunId?: string; exemptRunIds?: readonly string[]; internalRoutine?: true; webhookLimit?: { endpointId?: string; dispatched: number } },
   ): Promise<Schedule> {
     const schedule = await this.storage.get(id);
     if (!schedule || (schedule.source === 'bot' && !opts?.internalRoutine))
       throw new Error(`Schedule not found: ${id}`);
+    if (opts?.webhookLimit) {
+      const liveMaxRuns = schedule.webhookTrigger?.maxRuns;
+      if (
+        schedule.status !== 'active'
+        || (opts.webhookLimit.endpointId !== undefined
+          && schedule.webhookTrigger?.endpointId !== opts.webhookLimit.endpointId)
+        || liveMaxRuns === undefined
+        || opts.webhookLimit.dispatched < liveMaxRuns
+      ) {
+        return schedule;
+      }
+    }
     this.assertMutationAdmitted?.();
     const updated = await this.persistPaused(id);
     this.noteMutationCommitted?.();

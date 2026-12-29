@@ -213,7 +213,7 @@ export class ScheduleWebhookCore {
         return scheduler.dispatchEvent(id, { kind: 'webhook', webhook, onRunCreated });
       }),
       ...(options.skipBacklog ? { skipBacklog: (id: string) => runDetached(() => options.skipBacklog!(id)) } : {}),
-      onMaxRunsReached: (id, { maxRuns, dispatched }) => runDetached(async () => {
+      onMaxRunsReached: (id, { maxRuns, dispatched, endpointId }) => runDetached(async () => {
         if (this.stopped) return;
         await this.refreshing;
         if (this.stopped) return;
@@ -223,21 +223,28 @@ export class ScheduleWebhookCore {
         if (
           !current
           || current.status !== 'active'
+          || (endpointId !== undefined && current.webhookTrigger?.endpointId !== endpointId)
           || liveMaxRuns === undefined
           || snapshot.limitReachedAt === undefined
           || (snapshot.dispatched ?? 0) < liveMaxRuns
         ) {
           return;
         }
+        const effectiveDispatched = snapshot.dispatched ?? dispatched;
         logger.info?.('[schedule-webhook] maxRuns reached, pausing schedule', {
           scheduleId: id,
           maxRuns: liveMaxRuns ?? maxRuns,
-          dispatched: snapshot.dispatched ?? dispatched,
+          dispatched: effectiveDispatched,
         });
         try {
           platform.assertCurrent?.();
-          await scheduler.pause(id);
-          options.onStatusChanged?.();
+          const paused = await scheduler.pause(id, {
+            webhookLimit: {
+              ...(endpointId !== undefined ? { endpointId } : {}),
+              dispatched: effectiveDispatched,
+            },
+          });
+          if (paused?.status === 'paused') options.onStatusChanged?.();
         } catch (error) {
           logger.warn?.('[schedule-webhook] failed to pause schedule after maxRuns', { scheduleId: id, error: String(error) });
         }

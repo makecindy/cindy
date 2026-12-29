@@ -390,6 +390,89 @@ describe('ScheduleWebhookHost', () => {
     expect(inherited).toBe(false);
   });
 
+  it('retries a failed pause from a persisted final webhook run after startup', async () => {
+    const dir = path.join(dirs.root, 'schedule-webhooks');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({
+      endpoints: { s1: { endpointId: 'limited', pending: [], omitted: 0, received: 1, ignored: 0, receipts: {}, dispatched: 1 } },
+    }));
+    scheduler.schedules = [{
+      id: 's1', status: 'active', webhookTrigger: {
+        endpointId: 'limited', maxRuns: 1,
+        source: { preset: 'plugin', sources: [{ plugin: 'xd/xd-feishu', events: ['message.received'] }] },
+      },
+    } as Schedule];
+    scheduler.pause.mockRejectedValueOnce(new Error('temporary pause failure'));
+    vi.useFakeTimers();
+    try {
+      await host.start();
+      expect(scheduler.pause).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(scheduler.pause).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(scheduler.pause).toHaveBeenCalledTimes(2);
+      expect(scheduler.schedules[0]?.status).toBe('paused');
+      expect(scheduler.dispatchEvent).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['replaced-endpoint', 'raised-limit'] as const)(
+    'does not pause a schedule after limitReachedAt is written when concurrent %s happens before pause',
+    async (mode) => {
+      const dir = path.join(dirs.root, 'schedule-webhooks');
+      fs.mkdirSync(dir, { recursive: true });
+      const stateFile = path.join(dir, 'state.json');
+      fs.writeFileSync(stateFile, JSON.stringify({
+        endpoints: { s1: { endpointId: 'old', pending: [], omitted: 0, received: 1, ignored: 0, receipts: {}, dispatched: 1 } },
+      }));
+      const source = { preset: 'plugin' as const, sources: [{ plugin: 'xd/xd-feishu', events: ['message.received'] }] };
+      scheduler.schedules = [{
+        id: 's1', status: 'active', webhookTrigger: { endpointId: 'old', maxRuns: 1, source },
+      } as Schedule];
+      let switched = false;
+      const origGet = scheduler.get.bind(scheduler);
+      scheduler.get = async (id: string) => {
+        if (!switched && fs.existsSync(stateFile)) {
+          const parsed = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+          if (parsed.endpoints?.s1?.limitReachedAt !== undefined) {
+            switched = true;
+            scheduler.change([{
+              id: 's1',
+              status: 'active',
+              webhookTrigger: {
+                endpointId: mode === 'replaced-endpoint' ? 'new' : 'old',
+                maxRuns: mode === 'raised-limit' ? 2 : 1,
+                source,
+              },
+            } as Schedule]);
+          }
+        }
+        return origGet(id);
+      };
+      vi.useFakeTimers();
+      try {
+        await host.start();
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(switched).toBe(true);
+        expect(scheduler.pause).not.toHaveBeenCalled();
+        expect(scheduler.schedules[0]?.status).toBe('active');
+        const delivered = await publishPluginEvent('xd/xd-feishu', {
+          id: `ev-${mode}`,
+          type: 'message.received',
+          occurredAt: Date.now(),
+          data: { ok: true },
+        });
+        expect(delivered).toEqual({ accepted: 1, duplicate: false });
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(scheduler.dispatchEvent).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('auto-pauses a plugin-event schedule at maxRuns, preserves status counters, and resets on resume', async () => {
     const stateDir = path.join(dirs.root, 'schedule-webhooks');
     fs.mkdirSync(stateDir, { recursive: true });
@@ -426,7 +509,9 @@ describe('ScheduleWebhookHost', () => {
       data: { chatId: 'oc_1' },
     })).toEqual({ accepted: 1, duplicate: false });
 
-    await vi.waitFor(() => expect(scheduler.pause).toHaveBeenCalledWith('s1'));
+    await vi.waitFor(() => expect(scheduler.pause).toHaveBeenCalledWith('s1', {
+      webhookLimit: { endpointId: 'plugin-max-runs', dispatched: 1 },
+    }));
     await vi.waitFor(() => expect(subscribedEventPluginIds().size).toBe(0));
     expect(host.status(scheduler.schedules[0]!)).toMatchObject({
       dispatched: 1,
