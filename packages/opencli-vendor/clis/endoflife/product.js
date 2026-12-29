@@ -31,9 +31,9 @@ cli({
         }
         const today = new Date().toISOString().slice(0, 10);
         return cycles.map((c) => {
-            // eol uses inverted boolean semantics vs lts/support: true = reached EOL, false = still supported.
             const rawEol = c?.eol;
             let eol = null;
+            // eolStatus projection — best-effort, derived from eol vs today (not from a remote field).
             let eolStatus = null;
             if (rawEol === true) {
                 eol = 'ended';

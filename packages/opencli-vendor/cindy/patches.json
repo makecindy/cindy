@@ -4339,12 +4339,12 @@
   },
   {
     "file": "clis/endoflife/product.js",
-    "before": "            const eol = normaliseDateOrFlag(c?.eol);\n            // eolStatus projection — best-effort, derived from eol vs today (not from a remote field).\n            let eolStatus = null;\n            if (eol === 'ongoing') eolStatus = 'ongoing';\n            else if (typeof eol === 'string' && eol >= today) eolStatus = 'active';\n            else if (typeof eol === 'string') eolStatus = 'eol';",
-    "after": "            // eol uses inverted boolean semantics vs lts/support: true = reached EOL, false = still supported.\n            const rawEol = c?.eol;\n            let eol = null;\n            let eolStatus = null;\n            if (rawEol === true) {\n                eol = 'ended';\n                eolStatus = 'eol';\n            } else if (rawEol === false) {\n                eolStatus = 'ongoing';\n            } else if (typeof rawEol === 'string') {\n                const trimmed = rawEol.trim();\n                if (trimmed) {\n                    eol = trimmed;\n                    eolStatus = trimmed >= today ? 'active' : 'eol';\n                }\n            }"
+    "before": "            const eol = normaliseDateOrFlag(c?.eol);",
+    "after": "            const rawEol = c?.eol;\n            let eol = null;"
   },
   {
-    "file": "clis/endoflife/utils.js",
-    "before": "// endoflife.date returns scalar fields that are either an ISO date \"YYYY-MM-DD\",\n// a boolean (true = supported / ongoing, false = not LTS), or null. Normalise:",
-    "after": "// endoflife.date returns scalar fields such as `lts`, `support`, and\n// `extendedSupport` as either an ISO date \"YYYY-MM-DD\", a boolean (true = active\n// / ongoing, false = none), or null. Note that `eol` has inverted boolean\n// semantics (true = reached EOL, false = still supported) and must be handled\n// separately. Normalise:"
+    "file": "clis/endoflife/product.js",
+    "before": "            if (eol === 'ongoing') eolStatus = 'ongoing';\n            else if (typeof eol === 'string' && eol >= today) eolStatus = 'active';\n            else if (typeof eol === 'string') eolStatus = 'eol';",
+    "after": "            if (rawEol === true) {\n                eol = 'ended';\n                eolStatus = 'eol';\n            } else if (rawEol === false) {\n                eolStatus = 'ongoing';\n            } else if (typeof rawEol === 'string') {\n                const trimmed = rawEol.trim();\n                if (trimmed) {\n                    eol = trimmed;\n                    eolStatus = trimmed >= today ? 'active' : 'eol';\n                }\n            }"
   }
 ]
