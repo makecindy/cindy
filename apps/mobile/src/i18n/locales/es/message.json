@@ -432,6 +432,7 @@
     "codexResumeNotReady": "Codex no puede reanudar esta tarea en este momento. Vuelve a intentarlo dentro de un rato.",
     "targetModelWindowUnverified": "No se pudo verificar la ventana de contexto del modelo de destino. Elige el modelo anterior o uno con una ventana verificada y vuelve a enviar el mensaje.",
     "remoteModelCatalogStale": "El catálogo de modelos remoto está desactualizado. Elige el modelo anterior o espera a que se actualice el catálogo y vuelve a enviar el mensaje.",
+    "remoteModelVersions": "Las versiones de Cindy son diferentes. El equipo de la tarea usa la versión {{host}} y el que proporciona el modelo usa la {{supplier}}.",
     "remoteModelCatalogUnchecked": "No se pudo consultar el catálogo de modelos remoto. Elige el modelo anterior o uno con una ventana de contexto verificada y vuelve a enviar el mensaje.",
     "acpModelNotOffered": "El motor del complemento no ofreció el modelo seleccionado. El propietario de la tarea puede probar a elegir otro modelo junto al cuadro de mensaje y volver a intentarlo. Si no hay modelos disponibles, comprueba la conexión del motor.",
     "workdirMissing": "El directorio de trabajo de esta tarea ya no existe, así que tu mensaje no se envió. Restaura el directorio y vuelve a intentarlo, o inicia una nueva tarea.",
