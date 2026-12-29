@@ -279,19 +279,38 @@ describe("bundled OpenCLI recipes", () => {
       const text = JSON.stringify(payload);
       return { status: 200, json: async () => payload, text: async () => text };
     };
+    const evaluateInFakeBilibili = async (js: string) => {
+      const fn = runInNewContext(`(${js})`, {
+        fetch: fakeFetch,
+        document: { cookie: 'bili_jct=testcsrf' },
+        URLSearchParams,
+      }) as () => Promise<unknown>;
+      return await fn();
+    };
     const page = {
       goto: async () => {},
       wait: async () => {},
-      evaluate: async (js: string) => {
-        const fn = runInNewContext(`(${js})`, {
+      evaluate: evaluateInFakeBilibili,
+    } as unknown as IPage;
+    const runtimeCall = async (request: BrowserControlRequest) => {
+      if (request.action === 'open' || request.action === 'navigate') {
+        return { ok: true, action: request.action, data: { targetId: 'bili-tab' } };
+      }
+      if (request.action === 'act' && request.request?.kind === 'evaluate') {
+        const fn = request.request.fn ?? '';
+        if (fn.includes('MutationObserver')) {
+          return { ok: true, action: request.action, data: { result: true } };
+        }
+        const run = runInNewContext(fn, {
           fetch: fakeFetch,
           document: { cookie: 'bili_jct=testcsrf' },
           URLSearchParams,
         }) as () => Promise<unknown>;
-        return await fn();
-      },
-    } as unknown as IPage;
-    return { page, writes, getSearchCalls: () => searchCalls };
+        return { ok: true, action: request.action, data: { result: await run() } };
+      }
+      return { ok: true, action: request.action, data: {} };
+    };
+    return { page, runtimeCall, writes, getSearchCalls: () => searchCalls };
   }
 
   it('requires exact Bilibili username match for follow, unfollow, and comment mentions', async () => {
@@ -426,6 +445,108 @@ describe("bundled OpenCLI recipes", () => {
       },
     ]);
     expect(fixture.writes.at(-1)?.params.at_name_to_mid).toBeUndefined();
+  });
+
+  it('does not suspend Bilibili recipes on username disambiguation errors and allows UID retry via MCP', async () => {
+    const fixture = createFakeBilibiliPage([
+      { mid: 666, uname: '<em class="keyword">小明</em>的搬运号' },
+      { mid: 777, uname: '<em class="keyword">小明</em>官方' },
+    ]);
+    const saved = new Map<string, Recipe>();
+    let version = 0;
+    const connect = async () => {
+      const server = createBrowserMcpServer({
+        getRuntime: () => ({ call: fixture.runtimeCall }),
+        getUserRecipes: async () => ({
+          version: `bilibili-disambiguation-${version}`,
+          recipes: saved,
+          siteGuides: new Map(),
+        }),
+        saveUserRecipe: async ({ recipe }) => {
+          const parsed = RecipeSchema.parse(recipe);
+          saved.set(parsed.id, parsed);
+          version += 1;
+          return { ok: true };
+        },
+      });
+      const client = new Client({ name: 'bilibili-disambiguation', version: '1' });
+      const [a, b] = InMemoryTransport.createLinkedPair();
+      await Promise.all([server.connect(a), client.connect(b)]);
+      return { server, client };
+    };
+    const run = async (client: Client, recipeId: string, inputs: Record<string, unknown>) => {
+      const response = await client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'browser', args: { action: 'recipe', recipeId, inputs } },
+      });
+      return JSON.parse((response.content as Array<{ text: string }>)[0].text);
+    };
+
+    const first = await connect();
+    try {
+      const ambiguousFollow = await run(first.client, 'opencli:bilibili/follow', { target: '小明' });
+      expect(ambiguousFollow).toMatchObject({ ok: false, failureKind: 'input' });
+      expect(ambiguousFollow.message).toMatch(/小明的搬运号 \(666\).*小明官方 \(777\)/);
+      expect(saved.size).toBe(0);
+      expect(fixture.writes).toEqual([]);
+
+      const retriedFollow = await run(first.client, 'opencli:bilibili/follow', { target: '666' });
+      expect(retriedFollow).toMatchObject({
+        ok: true,
+        output: [{ mid: '666', name: '', status: 'followed', url: 'https://space.bilibili.com/666' }],
+      });
+      expect(saved.size).toBe(0);
+
+      const ambiguousComment = await run(first.client, 'opencli:bilibili/comment', {
+        bvid: 'BV1xx411c7mD',
+        message: '你好 @小明',
+        execute: true,
+      });
+      expect(ambiguousComment).toMatchObject({ ok: false, failureKind: 'input' });
+      expect(ambiguousComment.message).toMatch(/小明的搬运号 \(666\).*小明官方 \(777\)/);
+      expect(saved.size).toBe(0);
+
+      const retriedComment = await run(first.client, 'opencli:bilibili/comment', {
+        bvid: 'BV1xx411c7mD',
+        message: '你好 @666',
+        execute: true,
+      });
+      expect(retriedComment).toMatchObject({
+        ok: true,
+        output: [
+          {
+            rpid: '55555',
+            bvid: 'BV1xx411c7mD',
+            oid: '12345',
+            message: '你好 @666',
+            mentions: '666',
+            url: 'https://www.bilibili.com/video/BV1xx411c7mD#reply55555',
+          },
+        ],
+      });
+      expect(saved.size).toBe(0);
+    } finally {
+      await first.client.close();
+      await first.server.close();
+    }
+
+    const next = await connect();
+    try {
+      const nextSessionUnfollow = await run(next.client, 'opencli:bilibili/unfollow', { target: '666' });
+      expect(nextSessionUnfollow).toMatchObject({
+        ok: true,
+        output: [{ mid: '666', name: '', status: 'unfollowed', url: 'https://space.bilibili.com/666' }],
+      });
+      const nextSessionFollow = await run(next.client, 'opencli:bilibili/follow', { target: '666' });
+      expect(nextSessionFollow).toMatchObject({
+        ok: true,
+        output: [{ mid: '666', name: '', status: 'followed', url: 'https://space.bilibili.com/666' }],
+      });
+      expect(saved.size).toBe(0);
+    } finally {
+      await next.client.close();
+      await next.server.close();
+    }
   });
 
   it.each(['instagram', 'xiaohongshu', 'wechat-channels'])('reports %s publishing failures without temporary screenshot paths', async site => {
