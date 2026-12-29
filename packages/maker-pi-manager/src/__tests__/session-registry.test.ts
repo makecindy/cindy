@@ -133,7 +133,7 @@ function flushMicrotasks(): Promise<void> {
 }
 
 beforeEach(() => {
-  mockSpawn.mockReset();
+  mockSpawn.mockReset().mockImplementation(() => { throw new Error('unexpected spawn'); });
   mockCreateServer.mockReset();
   const realWriteFile = (globalThis as Record<string, unknown>).__realFsWriteFile as typeof fsPromises.writeFile;
   mockFsWriteFile.mockImplementation((...args: any[]) => (realWriteFile as any).apply(null, args));
@@ -688,6 +688,60 @@ describe('env-file', () => {
     } else {
       expect(stat.isFile()).toBe(true);
     }
+  });
+
+  it.each(['ENOENT', 'EMFILE'])('contains an early child %s and allows retry after cleanup', async (code) => {
+    const { registry, envDir, sockDir } = await createRegistry();
+    const child = makeChild();
+    child.pid = undefined;
+    if (code === 'EMFILE') child.stdin = child.stdout = child.stderr = undefined;
+    const escaped: unknown[] = [];
+    mockSpawn.mockImplementationOnce(() => {
+      queueMicrotask(() => {
+        child.exitCode = code === 'ENOENT' ? -2 : -24;
+        try {
+          child.emit('error', Object.assign(new Error(code), { code }));
+        } catch (err) {
+          escaped.push(err);
+        }
+        child.emit('close', child.exitCode, null);
+      });
+      return child;
+    });
+    mockCreateServer.mockReturnValueOnce(makeServer());
+
+    const failure = await registry.ensure('early', 'cmd', { KEY: 'sample' }, 'h1', true).catch(err => err);
+    expect(escaped).toEqual([]);
+    expect(failure).toMatchObject({ code: 'INTERNAL' });
+    expect(registry.list()).toEqual([]);
+    expect(fs.readdirSync(envDir)).toEqual([]);
+    expect(fs.readdirSync(sockDir)).toEqual([]);
+    expect(mockCreateServer).not.toHaveBeenCalled();
+    expect(child.kill).not.toHaveBeenCalled();
+
+    mockSpawn.mockReturnValueOnce(makeChild());
+    await expect(registry.ensure('early', 'cmd', {}, 'h2', true)).resolves.toMatchObject({ isReattach: false });
+    expect(mockSpawn).toHaveBeenCalledTimes(2);
+    await registry.kill('early');
+  });
+
+  it('reaps an immediate child exit during listen before rejecting ensure', async () => {
+    const { registry, envDir, onSessionClosed } = await createRegistry();
+    const child = makeChild();
+    const server = makeServer();
+    mockSpawn.mockReturnValueOnce(child);
+    mockCreateServer.mockReturnValueOnce(server);
+    server.listen.mockImplementation((_path: string, listening: () => void) => {
+      child.exitCode = 1;
+      child.emit('close', 1, null);
+      listening();
+    });
+
+    await expect(registry.ensure('fast', 'cmd', {}, 'h1', false)).rejects.toMatchObject({ code: 'INTERNAL' });
+    expect(registry.list()).toEqual([]);
+    expect(fs.readdirSync(envDir)).toEqual([]);
+    expect(server.close).toHaveBeenCalledTimes(1);
+    expect(onSessionClosed).toHaveBeenCalledTimes(1);
   });
 
   it('should clean up env-file and child on spawn failure', async () => {

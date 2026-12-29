@@ -293,6 +293,17 @@ export class PiSessionRegistry {
       throw makeServerError('INTERNAL', `env-file write failed: ${err instanceof Error ? err.message : String(err)}`);
     }
 
+    const sockPath = path.join(this.sockDir, sockFileName(sessionId));
+    try {
+      await fsPromises.rm(sockPath, { force: true });
+    } catch (err) {
+      this.logger.warn?.('stale sock cleanup failed — continuing', {
+        sessionId,
+        sockPath,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+
     if (this.shuttingDown) {
       await fsPromises.rm(envFile, { force: true }).catch(() => {});
       throw makeServerError('INTERNAL', 'pi-manager is shutting down');
@@ -324,21 +335,18 @@ export class PiSessionRegistry {
         `invalid spawn input: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
-    const sockPath = path.join(this.sockDir, sockFileName(sessionId));
-    try {
-      await fsPromises.rm(sockPath, { force: true });
-    } catch (err) {
-      this.logger.warn?.('stale sock cleanup failed — continuing', {
-        sessionId,
-        sockPath,
-        error: err instanceof Error ? err.message : String(err),
-      });
+    child.on('error', (err) => {
+      this.logger.warn('pi child error', { sessionId, error: err.message });
+    });
+    if (child.pid === undefined) {
+      await fsPromises.rm(envFile, { force: true }).catch(() => {});
+      throw makeServerError('INTERNAL', `pi exited immediately (code=${child.exitCode} signal=${child.signalCode})`);
     }
 
     const state: PiSessionState = {
       sessionId,
       child,
-      pid: child.pid ?? 0,
+      pid: child.pid,
       sockPath,
       envHash,
       envFile,
@@ -473,9 +481,6 @@ export class PiSessionRegistry {
         this.logger.warn?.('pi stderr', { sessionId, line: text.slice(0, 500) });
       }
     });
-    child.on('error', (err) => {
-      this.logger.warn('pi child error', { sessionId, error: err.message });
-    });
     child.on('close', (code, signal) => {
       this.logger.info('pi child exited', { sessionId, code, signal });
       this.teardown(
@@ -520,7 +525,7 @@ export class PiSessionRegistry {
         code: child.exitCode,
         signal: child.signalCode,
       });
-      this.teardown(
+      await this.teardown(
         state,
         state.dying ? 'killed' : child.exitCode === 0 ? 'completed' : 'error',
         `pi exited before registration code=${child.exitCode} signal=${child.signalCode}`,
