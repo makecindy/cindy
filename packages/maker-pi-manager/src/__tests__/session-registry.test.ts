@@ -5,18 +5,21 @@ import * as os from 'node:os';
 import * as fs from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
 
-const { mockSpawn, mockCreateServer, mockFsWriteFile } = vi.hoisted(() => ({
+const { mockSpawn, mockCreateServer, mockFsWriteFile, mockFsRm } = vi.hoisted(() => ({
   mockSpawn: vi.fn(),
   mockCreateServer: vi.fn(),
   mockFsWriteFile: vi.fn(),
+  mockFsRm: vi.fn(),
 }));
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   (globalThis as Record<string, unknown>).__realFsWriteFile = actual.writeFile;
+  (globalThis as Record<string, unknown>).__realFsRm = actual.rm;
   return {
     ...actual,
     writeFile: (...args: any[]) => mockFsWriteFile(...args),
+    rm: (...args: any[]) => mockFsRm(...args),
   };
 });
 
@@ -137,6 +140,8 @@ beforeEach(() => {
   mockCreateServer.mockReset();
   const realWriteFile = (globalThis as Record<string, unknown>).__realFsWriteFile as typeof fsPromises.writeFile;
   mockFsWriteFile.mockImplementation((...args: any[]) => (realWriteFile as any).apply(null, args));
+  const realRm = (globalThis as Record<string, unknown>).__realFsRm as typeof fsPromises.rm;
+  mockFsRm.mockImplementation((...args: any[]) => (realRm as any).apply(null, args));
 });
 
 afterEach(() => {
@@ -723,6 +728,52 @@ describe('env-file', () => {
     await expect(registry.ensure('early', 'cmd', {}, 'h2', true)).resolves.toMatchObject({ isReattach: false });
     expect(mockSpawn).toHaveBeenCalledTimes(2);
     await registry.kill('early');
+  });
+
+  it.each([
+    { rawCode: 'EACCES', expectedCode: 'EACCES' },
+    { rawCode: 'raw_secret=value', expectedCode: 'UNKNOWN' },
+  ])('logs fixed stage and controlled errorCode ($expectedCode) when no-pid env-file cleanup fails', async ({ rawCode, expectedCode }) => {
+    const logger = {
+      debug: vi.fn(),
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+    };
+    const { registry, envDir } = await createRegistry({ logger });
+    const child = makeChild();
+    child.pid = undefined;
+    child.exitCode = -2;
+    mockSpawn.mockReturnValueOnce(child);
+
+    const realRm = (globalThis as Record<string, unknown>).__realFsRm as typeof fsPromises.rm;
+    const expectedEnvFile = path.join(envDir, 'env-early-rm-fail');
+    let rmAttempts = 0;
+    mockFsRm.mockImplementation(async (target: any, ...rest: any[]) => {
+      if (String(target) === expectedEnvFile) {
+        rmAttempts += 1;
+        if (rmAttempts === 2) {
+          throw Object.assign(new Error('permission denied: API_KEY=top-secret-value'), { code: rawCode });
+        }
+      }
+      return (realRm as any)(target, ...rest);
+    });
+
+    await expect(
+      registry.ensure('early-rm-fail', 'cmd', { API_KEY: 'top-secret-value' }, 'h1', true),
+    ).rejects.toMatchObject({ code: 'INTERNAL' });
+
+    const cleanupWarn = logger.warn.mock.calls.find(([msg]) => msg === 'env-file cleanup failed');
+    expect(cleanupWarn).toEqual([
+      'env-file cleanup failed',
+      {
+        sessionId: 'early-rm-fail',
+        stage: 'spawn_no_pid',
+        errorCode: expectedCode,
+      },
+    ]);
+    expect(JSON.stringify(cleanupWarn)).not.toContain('top-secret-value');
+    expect(JSON.stringify(cleanupWarn)).not.toContain('permission denied');
   });
 
   it('reaps an immediate child exit during listen before rejecting ensure', async () => {
