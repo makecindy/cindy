@@ -27707,7 +27707,7 @@
     },
     "requirements": {
       "platform": "支援 Windows x64、macOS x64/arm64、Linux x64/arm64，在對應系統上建置。",
-      "git": "需要可執行的 Git 2.x 或更新版本，不需要 GitHub 帳號。",
+      "git": "需要可執行的 Git 2.36 或更新版本，版本過低時請先升級 Git；不需要 GitHub 帳號。",
       "gitLfs": "需要 Git LFS，以取得原始碼中的大型檔案。",
       "node": "需要 Node.js ≥ 22.12。",
       "pnpm": "需要 pnpm ≥ 10.7 且 < 11；建議 10.33.2。檢查時禁止自動下載。",
