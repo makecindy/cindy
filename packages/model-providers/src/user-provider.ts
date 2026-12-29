@@ -73,13 +73,7 @@ function canonicalBaseUrl(value: string): string {
   try {
     const url = new URL(value);
     if ((url.protocol === "http:" || url.protocol === "https:") && !url.username && !url.password) {
-      const schemeEnd = value.indexOf("://");
-      const rest = schemeEnd === -1 ? "" : value.slice(schemeEnd + 3);
-      const suffixStart = rest.search(/[/?#]/);
-      const suffix = suffixStart === -1 ? "" : rest.slice(suffixStart);
-      const pathEnd = suffix.search(/[?#]/);
-      const path = pathEnd === -1 ? suffix : suffix.slice(0, pathEnd);
-      return `${url.origin}${withoutTrailingSlashes(path)}${url.search}${url.hash}`;
+      return `${url.origin}${withoutTrailingSlashes(url.pathname)}${url.search}${url.hash}`;
     }
   } catch {
   }

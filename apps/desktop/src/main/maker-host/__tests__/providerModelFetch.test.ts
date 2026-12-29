@@ -523,8 +523,13 @@ describe('buildModelsFetchRequest', () => {
     })).url).toBe('https://proxy.example/v1/catalog/models');
   });
 
-  it('keeps the preset models URL for stored Kimi base URLs with an empty query or fragment', async () => {
-    for (const baseUrl of ['https://api.moonshot.cn/anthropic#', 'https://api.moonshot.cn/anthropic?']) {
+  it('keeps the preset models URL for stored Kimi base URLs with an empty query, empty fragment, extra slash, or dot segment', async () => {
+    for (const baseUrl of [
+      'https://api.moonshot.cn/anthropic#',
+      'https://api.moonshot.cn/anthropic?',
+      'https:///api.moonshot.cn/anthropic',
+      'https://api.moonshot.cn/anthropic/.',
+    ]) {
       const provider = buildUserProvider({
         id: 'moonshot-kimi-cn',
         name: 'Kimi',
