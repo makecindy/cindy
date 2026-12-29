@@ -6,11 +6,12 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { getTableConfig } from 'drizzle-orm/sqlite-core';
+import { getTableConfig, type SQLiteTable } from 'drizzle-orm/sqlite-core';
 import { sessions, messages } from '../localDb/schema';
 import * as schema from '../localDb/schema';
 import { createDbClientForHandle } from '../localDb/client/createDbClientForHandle';
 import { createDbClient, type DbClient } from '../localDb/client/DbClient';
+import type { CurrentDbClientSnapshot } from '../localDb/client/current';
 import { createDbTransportError, DB_TRANSPORT_OUTCOME_UNKNOWN } from '../localDb/client/DbTransport';
 import { buildDbWorkerBundle } from '../localDb/__tests__/dbWorkerTestUtils';
 
@@ -23,6 +24,7 @@ import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } from '@cindy/maker-shared/agent-i
 import { projectSessionContextWindow } from '../../shared/sessionContextWindow';
 import { computeForkSourceMessagesDigest } from '../localDb/forkRecoverySnapshot.js';
 import { findPendingAgentHandoff } from '../localDb/agentHandoffPendingQueries.js';
+import { readReplayHistoryPage } from '../localDb/agentHandoffHistory.js';
 import { commitContextRebuildWithPorts } from '../localDb/contextRebuildPersistence.js';
 import { writeMessageRow } from '../localDb/messageWrite.js';
 import { messageToCamel } from '../localDb/mapper.js';
@@ -31,6 +33,7 @@ import { configureUserDataDir } from '../userDataPath.js';
 import { configureOwnerContext, ownerScopedPath } from '../ownerContext.js';
 import { runDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { setSessionRouteLockImplementation } from '../localDb/sessionRouteLock.js';
+import { markAppContentWindow } from '../windowFocusClassifier.js';
 import { acquireSendToSessionLock, withSendToSessionLock } from '../maker-ipc/sendToSessionLock.js';
 import { extractIpcError } from '../../shared/ipcError.js';
 import type { ForkRequest, ForkTarget } from '@cindy/maker-shared/fork-request';
@@ -54,11 +57,13 @@ function forkRecoveryContentFromTx(): Record<string, unknown> {
 import { MAKER_INVOKE } from '../maker-ipc/channels.js';
 
 const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const PLUGIN_PROVIDER = 'acp-plugin:dsh-acp:dsh';
 
-const { ipcHandlers, sessionCreatedMock, readBoundClaudeConfigDirMock } = vi.hoisted(() => ({
+const { ipcHandlers, sessionCreatedMock, readBoundClaudeConfigDirMock, fromWebContentsMock } = vi.hoisted(() => ({
   ipcHandlers: new Map<string, (event: unknown, ...args: unknown[]) => Promise<unknown>>(),
   sessionCreatedMock: vi.fn(),
   readBoundClaudeConfigDirMock: vi.fn<(_sdkSessionId: string) => string | undefined>(),
+  fromWebContentsMock: vi.fn(),
 }));
 vi.mock('../subscription-accounts/store.js', () => ({
   readBoundClaudeConfigDir: readBoundClaudeConfigDirMock,
@@ -72,6 +77,7 @@ vi.mock('electron', () => ({
       ipcHandlers.set(channel, handler);
     },
   },
+  BrowserWindow: { fromWebContents: fromWebContentsMock, getAllWindows: () => [] },
   app: {
     getPath: (name: string) => (
       name === 'userData' || name === 'temp' ? userDataDirRef.current : `/tmp/cindy-fork-test/${name}`
@@ -126,6 +132,7 @@ type SelectStep = unknown[] | Error;
 const selectQueue: SelectStep[] = [];
 let messageDb: ReturnType<typeof drizzle> | null = null;
 let snapshotClient: DbClient | null = null;
+let dbSnapshot: CurrentDbClientSnapshot | null = null;
 const txCalls: Array<{ name: string; args: unknown }> = [];
 
 type SelectChain = Record<string, unknown> & {
@@ -163,7 +170,9 @@ vi.mock('../localDb/ipc/messages.js', () => ({
   createMessage: createMessageMock as never,
 }));
 
-vi.mock('../localDb/client/current', () => ({
+vi.mock('../localDb/client/current', async importOriginal => ({
+  ...await importOriginal<typeof import('../localDb/client/current')>(),
+  getCurrentDbClientSnapshot: () => dbSnapshot,
   getDbClient: () => snapshotClient ?? ({
     drizzle: fakeDb,
     tx: txMock,
@@ -291,12 +300,15 @@ async function writeClaudeJsonlInConfigDir(
   return filePath;
 }
 
-async function withForkReceiptDb(operation: (db: ReturnType<typeof drizzle>) => Promise<void>) {
+async function withForkReceiptDb(
+  operation: (db: ReturnType<typeof drizzle>) => Promise<void>,
+  ...additionalTables: SQLiteTable[]
+) {
   const sqlite = new Database(':memory:');
   configureOwnerContext({ read: () => ({ dataOwnerId: 'fixture-owner', generation: 1, boundaryPending: false }),
     fallbackBaseDir: () => userDataDirRef.current });
   try {
-    for (const table of [sessions, messages]) {
+    for (const table of [sessions, messages, ...additionalTables]) {
       const config = getTableConfig(table);
       sqlite.exec(`CREATE TABLE "${config.name}" (${config.columns.map(column =>
         `"${column.name}" ${column.getSQLType()}${column.primary ? ' PRIMARY KEY' : ''}`).join(', ')})`);
@@ -311,9 +323,11 @@ async function withForkReceiptDb(operation: (db: ReturnType<typeof drizzle>) => 
       { id: 'next', clientId: 'next', sessionId: 'src-session', role: 'user', content: '"excluded turn"', createdAt: 200 },
     ]).run();
     snapshotClient = createDbClientForHandle({ db: sqlite, drizzle: db });
+    dbSnapshot = { client: snapshotClient, userId: 'fixture-owner', clientEpoch: 1 };
     configureForkTargetAdmission(async target => target);
     await operation(db);
   } finally {
+    dbSnapshot = null;
     await snapshotClient?.dispose(); snapshotClient = null; sqlite.close();
     configureOwnerContext({ read: () => ({ dataOwnerId: null, generation: 0, boundaryPending: false }),
       fallbackBaseDir: () => userDataDirRef.current });
@@ -322,6 +336,215 @@ async function withForkReceiptDb(operation: (db: ReturnType<typeof drizzle>) => 
 
 const receiptRequest = (target?: ForkTarget): ForkRequest => ({ version: 1, action: 'create', requestId: randomUUID(),
   sourceSessionId: 'src-session', messageClientId: 'a', ...(target ? { target } : {}) });
+
+describe('side chat IPC after rebuilding task history', () => {
+  const sessionId = 'src-session';
+
+  beforeEach(async () => {
+    const { registerMakerForkIpc } = await import('../maker-ipc/fork.js');
+    registerMakerForkIpc();
+    vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173/');
+    vi.stubGlobal('MAIN_WINDOW_VITE_NAME', 'main_window');
+    vi.useFakeTimers({ toFake: ['Date'] });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    fromWebContentsMock.mockReset();
+  });
+
+  function openSideChat(parentSessionId: string, childId: string) {
+    const frame = { url: 'http://localhost:5173/', parent: null };
+    const window = { isDestroyed: () => false };
+    markAppContentWindow(window as unknown as Electron.BrowserWindow);
+    fromWebContentsMock.mockReturnValue(window);
+    return ipcHandlers.get(MAKER_INVOKE.SIDE_CHAT)!(
+      { sender: { mainFrame: frame }, senderFrame: frame }, { parentSessionId, childId },
+    );
+  }
+
+  async function expectFollowUpHistory(
+    db: ReturnType<typeof drizzle>, parentSessionId: string, included: string[], excluded: string[] = [],
+  ) {
+    const childId = randomUUID();
+    await expect(openSideChat(parentSessionId, childId)).resolves.toMatchObject({
+      id: childId, source: 'side-chat', parentSessionId,
+    });
+    const rows = db.select().from(messages).where(eq(messages.sessionId, childId)).all();
+    const visible = rows.filter(row => row.rewindAt === null).map(row => row.content);
+    const handoff = await findPendingAgentHandoff(childId);
+    for (const text of included) {
+      expect(visible).toContain(JSON.stringify(text));
+      expect(handoff).toContain(text);
+    }
+    for (const text of excluded) {
+      expect(visible).not.toContain(JSON.stringify(text));
+      expect(handoff).not.toContain(text);
+    }
+  }
+
+  async function deleteSecondReply(db: ReturnType<typeof drizzle>) {
+    const { performMessageDeletion } = await import('../maker-ipc/messageDeleteHandler.js');
+    const { getMessageDeletionTarget, commitMessageDeletion } =
+      await vi.importActual<typeof import('../localDb/ipc/messages.js')>('../localDb/ipc/messages.js');
+    db.update(sessions).set({ agentKind: 'acp', providerId: PLUGIN_PROVIDER, sdkSessionId: null,
+      activeTurnStartedAt: 200, lastTurnEndedAt: 220 }).where(eq(sessions.id, sessionId)).run();
+    db.insert(messages).values({
+      id: 'a2', clientId: 'a2', sessionId, role: 'assistant', content: '"deleted reply"', createdAt: 210,
+    }).run();
+    vi.setSystemTime(250);
+    await expect(performMessageDeletion({
+      getSessionRow: async id => db.select().from(sessions).where(eq(sessions.id, id)).get() ?? null,
+      getMessage: getMessageDeletionTarget,
+      listMessagesForContext: readReplayHistoryPage,
+      getLiveSession: () => undefined,
+      hasBackgroundActivity: () => false,
+      closeSession: async () => {},
+      drainPersistQueue: async () => {},
+      commitDeletion: commitMessageDeletion,
+      setPendingHandoff: () => {},
+      onCommitted: () => {},
+      withCloseSuppressed: (_id, run) => run(),
+      log: { info: () => {} },
+    }, { sessionId, clientId: 'a2' })).resolves.toMatchObject({ clientIds: ['a2'] });
+  }
+
+  async function rewindSecondQuestion(editing: boolean) {
+    const { createRewindOrchestration } = await import('../maker-orchestration/rewind.js');
+    const rewind = createRewindOrchestration({
+      getMaker: () => ({ getSession: () => undefined, getSessionMeta: async () => null, closeSession: async () => {} }),
+      resolveHandoffWindow: async () => null,
+      setLastAssistantTranscriptUuid: () => {},
+    });
+    vi.setSystemTime(300);
+    await rewind.commitRewindAtMessage(sessionId, 'next', { requireLatestUser: editing, allowFileRestore: false });
+  }
+
+  it('opens a follow-up from the first ACP reply after deleting the second reply', async () => {
+    await withForkReceiptDb(async db => {
+      await deleteSecondReply(db);
+      await expectFollowUpHistory(db, sessionId, ['question', 'answer'], ['excluded turn', 'deleted reply']);
+    }, schema.embeddingJobs, schema.mcpAppViewStates, schema.mediaRefs);
+  });
+
+  it('forks the earlier ACP reply after deletion and rewind with a fresh history handoff', async () => {
+    await withForkReceiptDb(async db => {
+      await deleteSecondReply(db);
+      await rewindSecondQuestion(false);
+      const child = await forkSessionAtMessage(sessionId, 'a');
+      expect(child).toMatchObject({ parentSessionId: sessionId, sdkSessionId: null });
+      const rows = db.select().from(messages).where(eq(messages.sessionId, child.id))
+        .orderBy(messages.createdAt, sql`rowid`).all();
+      expect(rows.map(row => row.role)).toEqual(['user', 'assistant', 'context_rebuild', 'assistant']);
+      expect(rows.slice(0, 2).map(row => JSON.parse(row.content))).toEqual(['question', 'answer']);
+      expect(JSON.parse(rows[2].content)).toMatchObject({ reason: 'native-session-recovery', consumed: false });
+      expect(JSON.parse(rows[3].agentMeta!)).toMatchObject({ contextRebuild: { reason: 'native-session-recovery' } });
+    }, schema.embeddingJobs, schema.mcpAppViewStates, schema.mediaRefs);
+  });
+
+  it.each([null, 300])('rejects a historical fork across a device move (rewindAt=%s)', async rewindAt => {
+    await withForkReceiptDb(async db => {
+      await deleteSecondReply(db);
+      db.update(sessions).set({ agentDeviceId: 'device-b' }).where(eq(sessions.id, sessionId)).run();
+      db.insert(messages).values({
+        id: 'device-move', clientId: 'device-move', sessionId, role: 'agent_switch', createdAt: 260, rewindAt,
+        content: JSON.stringify({ fromAgentKind: 'acp', toAgentKind: 'acp', fromAgentDeviceId: 'device-a' }),
+      }).run();
+      await expect(openSideChat(sessionId, randomUUID())).rejects.toMatchObject({ code: 'FORK_UNSUPPORTED_HISTORY' });
+      await expect(forkSessionAtMessage(sessionId, 'a')).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
+      expect(db.select().from(sessions).all()).toHaveLength(1);
+    }, schema.embeddingJobs, schema.mcpAppViewStates, schema.mediaRefs);
+  });
+
+  it.each([
+    { stage: 'after rewind', resent: false, turnEnded: false, hasReply: false },
+    { stage: 'during an edited resend', resent: true, turnEnded: false, hasReply: true },
+    { stage: 'after the edited resend ended without a reply', resent: true, turnEnded: true, hasReply: false },
+    { stage: 'after the new reply completed', resent: true, turnEnded: true, hasReply: true },
+  ])(
+    'opens a follow-up from completed ACP history after deleting a reply ($stage)',
+    async ({ resent, turnEnded, hasReply }) => {
+      await withForkReceiptDb(async db => {
+        await deleteSecondReply(db);
+        await rewindSecondQuestion(resent);
+        if (resent) {
+          db.update(sessions).set({
+            activeTurnStartedAt: 400,
+            ...(turnEnded ? { lastTurnEndedAt: 420 } : {}),
+          }).where(eq(sessions.id, sessionId)).run();
+          db.insert(messages).values({
+            id: 'u3', clientId: 'u3', sessionId, role: 'user', content: '"edited question"', createdAt: 400,
+          }).run();
+          if (hasReply) {
+            db.insert(messages).values({
+              id: 'a3', clientId: 'a3', sessionId, role: 'assistant', content: '"new reply"', createdAt: 410,
+            }).run();
+          }
+          vi.setSystemTime(425);
+        }
+        const included = ['question', 'answer'];
+        const excluded = ['excluded turn', 'deleted reply'];
+        (turnEnded && hasReply ? included : excluded).push('edited question', 'new reply');
+        await expectFollowUpHistory(db, sessionId, included, excluded);
+      }, schema.embeddingJobs, schema.mcpAppViewStates, schema.mediaRefs);
+    },
+  );
+
+  it('opens a follow-up immediately after importing a conversation as an ACP handoff', async () => {
+    const { createMessageSink, writeImportCards, runImportTx } = await import('../session-import/writer.js');
+    const { buildImportHandoffMarker } = await import('../session-import/handoff.js');
+    await withForkReceiptDb(async db => {
+      const importedId = 'imported-session';
+      db.run(sql`CREATE UNIQUE INDEX message_client ON messages(session_id, client_id)`);
+      await runImportTx({
+        action: 'begin', now: 200,
+        session: { id: importedId, title: 'Imported conversation', workingDir: '/fixture-work',
+          workspaceKind: 'project', model: 'source-model', providerId: PLUGIN_PROVIDER, effort: 'high',
+          permissionMode: 'auto', status: 'active', tokensUsed: 0, userSendAt: 100, agentKind: 'acp',
+          createdAt: 100, updatedAt: 101 },
+        record: { source: 'gemini', sourceSessionId: 'gemini-session', fingerprint: null, version: null,
+          mode: 'handoff', originalCwd: null, requestId: null },
+      });
+      const sink = createMessageSink({ sessionId: importedId, agentKind: null });
+      await sink.push({ key: 'user', role: 'user', content: 'imported question', createdAt: 100 });
+      await sink.push({ key: 'assistant', role: 'assistant', content: 'imported reply', createdAt: 101 });
+      await sink.flush();
+      await writeImportCards({
+        sessionId: importedId, agentKind: null, firstCreatedAt: sink.firstCreatedAt, lastCreatedAt: sink.lastCreatedAt,
+        meta: { source: 'gemini', sourceLabel: 'Gemini CLI', importedAt: 200, originalCwd: null, mode: 'handoff', harness: 'acp' },
+      });
+      const marker = await buildImportHandoffMarker({ sessionId: importedId, fromLabel: 'Gemini CLI', toHarness: 'acp' });
+      await runImportTx({ action: 'commit', sessionId: importedId, now: 201, status: 'ready', mode: 'handoff', issue: null,
+        unhide: true, sessionPatch: { sdkSessionId: null, onlyIfHidden: true }, marker });
+      await expectFollowUpHistory(db, importedId, ['imported question', 'imported reply']);
+    }, schema.sessionImports);
+  });
+
+  it('opens a follow-up immediately after automatic rotation of a companion main chat', async () => {
+    const { rotateOversizedBotCanonicalSessions, DEFAULT_BOT_CANONICAL_ROTATION_POLICY } =
+      await import('../localDb/ipc/botCanonicalRotationCore.js');
+    const { createAgentHandoffPendingRegistry } = await import('../maker-ipc/agentHandoff.js');
+    await withForkReceiptDb(async db => {
+      db.delete(messages).where(eq(messages.id, 'next')).run();
+      db.update(sessions).set({ source: 'bot', lastTurnEndedAt: 110 }).where(eq(sessions.id, sessionId)).run();
+      db.insert(schema.botProfiles).values({
+        id: 'bot', displayName: 'Companion', canonicalSessionId: sessionId, createdAt: 1, updatedAt: 1,
+      }).run();
+      db.insert(schema.botSessionLinks).values({
+        id: 'link', botId: 'bot', sessionId, role: 'canonical', createdAt: 1,
+      }).run();
+      vi.setSystemTime(200);
+      const rotated = await rotateOversizedBotCanonicalSessions({
+        client: dbSnapshot!.client, assertCurrent: () => {}, closeSession: async () => {},
+        pendingHandoff: createAgentHandoffPendingRegistry(findPendingAgentHandoff),
+        policy: { ...DEFAULT_BOT_CANONICAL_ROTATION_POLICY, hardMessages: 2 },
+      });
+      expect(rotated).toMatchObject([{ sessionId }]);
+      await expectFollowUpHistory(db, sessionId, ['question', 'answer']);
+    }, schema.botProfiles, schema.botSessionLinks);
+  });
+});
 
 describe('recoverable fork requests', () => {
   it.each(['owners', 'owner', 'requests'])('refuses fork receipts under a linked %s directory', async level => {
@@ -2828,7 +3051,6 @@ describe('forkSessionAtMessage', () => {
     expect(sized.length).toBeLessThan(unsized.length);
   });
 
-  const PLUGIN_PROVIDER = 'acp-plugin:dsh-acp:dsh';
   it.each([
     {
       name: 'a task running on a plugin engine',

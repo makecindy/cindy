@@ -342,6 +342,7 @@ interface ForkNativeSource {
   providerId: string | null;
   nextSwitch: MessagePosition | null;
   rewindBoundary?: MessagePosition;
+  rebuildCutoff?: MessagePosition;
   reuseVendorSession: boolean;
   rebuildReason?: 'context-overflow' | 'model-window-switch' | 'pi-prompt-timeout' | 'native-session-recovery' | 'idle-gap';
 }
@@ -453,6 +454,7 @@ function buildForkRecoveryMarker(opts: {
 interface ParsedContextRebuildBoundary {
   reason: 'context-overflow' | 'model-window-switch' | 'pi-prompt-timeout' | 'native-session-recovery' | 'idle-gap';
   rewound: boolean;
+  handoffOnly: boolean;
   sourceAgentKind?: ForkEngineKind;
   sourceModel?: string | null;
   sourceProviderId?: string | null;
@@ -461,19 +463,23 @@ interface ParsedContextRebuildBoundary {
 function parseContextRebuildBoundary(content: string): ParsedContextRebuildBoundary | null {
   try {
     const parsed = JSON.parse(content) as Record<string, unknown>;
+    const handoffOnly = parsed.reason === 'message-deletion' || parsed.reason === 'session-import'
+      || parsed.reason === 'canonical-rotation';
+    if (handoffOnly && (typeof parsed.handoff !== 'string' || typeof parsed.consumed !== 'boolean')) return null;
+    const reason = handoffOnly || parsed.reason === 'message-rewind' ? 'native-session-recovery' : parsed.reason;
     if (
-      parsed.reason !== 'context-overflow' &&
-      parsed.reason !== 'model-window-switch' &&
-      parsed.reason !== 'pi-prompt-timeout' &&
-      parsed.reason !== 'native-session-recovery' &&
-      parsed.reason !== 'idle-gap' &&
-      parsed.reason !== 'message-rewind'
+      reason !== 'context-overflow' &&
+      reason !== 'model-window-switch' &&
+      reason !== 'pi-prompt-timeout' &&
+      reason !== 'native-session-recovery' &&
+      reason !== 'idle-gap'
     ) {
       return null;
     }
     return {
-      reason: parsed.reason === 'message-rewind' ? 'native-session-recovery' : parsed.reason,
+      reason,
       rewound: parsed.reason === 'message-rewind',
+      handoffOnly,
       ...(parsed.sourceAgentKind === 'cc' ||
       parsed.sourceAgentKind === 'codex' ||
       parsed.sourceAgentKind === 'pi' ||
@@ -641,6 +647,9 @@ async function resolveForkNativeSource(
   if (!historyTarget && invalidated && !rebuildBoundary) {
     throw forkError('UNSUPPORTED_HISTORY', '目标消息对应的历史引擎会话已因上下文重建失效');
   }
+  const rebuildCutoff = !historyTarget && invalidated && rebuildBoundary?.handoffOnly
+    ? { createdAt: invalidated.created_at, rowid: invalidated.rowid }
+    : undefined;
   const nextSwitch = await client.queryOne<{
     content: string;
     created_at: number;
@@ -650,11 +659,14 @@ async function resolveForkNativeSource(
       WHERE session_id = ?
         AND role = 'agent_switch'
         AND (created_at > ? OR (created_at = ? AND rowid > ?))
-        AND rewind_at IS NULL
+        AND (rewind_at IS NULL OR ?)
       ORDER BY created_at ASC, rowid ASC
       LIMIT 1`,
-    positionParams,
+    [...positionParams, rebuildCutoff ? 1 : 0],
   );
+  if (rebuildCutoff && nextSwitch) {
+    throw forkError('UNSUPPORTED_HISTORY', '无法确认目标消息对应的历史引擎');
+  }
   const rewindMarker = !invalidated || rebuildBoundary?.rewound
     ? invalidated
     : await client.queryOne<{
@@ -853,6 +865,7 @@ async function resolveForkNativeSource(
         providerId: providerId === undefined ? source.providerId : providerId,
         nextSwitch: nextSwitch ? { createdAt: nextSwitch.created_at, rowid: nextSwitch.rowid } : null,
         rewindBoundary,
+        rebuildCutoff,
         reuseVendorSession: false,
         rebuildReason,
       };
@@ -868,6 +881,7 @@ async function resolveForkNativeSource(
       providerId: source.providerId,
       nextSwitch: null,
       rewindBoundary,
+      rebuildCutoff,
       reuseVendorSession: false,
       rebuildReason,
     };
@@ -1353,7 +1367,7 @@ async function forkSessionAtMessage(
       ? { createdAt: nextUser.createdAt, rowid: nextUser.rowid }
       : { createdAt: Number.MAX_SAFE_INTEGER, rowid: null };
   }
-  for (const historyBoundary of [forkSource.nextSwitch, forkSource.rewindBoundary]) {
+  for (const historyBoundary of [forkSource.nextSwitch, forkSource.rewindBoundary, forkSource.rebuildCutoff]) {
     if (historyBoundary && isBefore(historyBoundary, copyBoundary)) copyBoundary = historyBoundary;
   }
 
