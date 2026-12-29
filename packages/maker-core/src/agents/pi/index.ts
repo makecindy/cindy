@@ -5974,7 +5974,20 @@ export class PiAgent extends BaseAgent {
               return;
             }
             if (event.method === 'setStatus' && event.statusKey === CINDY_PI_WINDOW_STATUS) {
-              if (ctx.isStreaming && event.statusText === 'overflow') ctx.requestWindowExceeded = true;
+              if (ctx.isStreaming && !ctx.turnSettled && typeof event.statusText === 'string') {
+                if (event.statusText === 'overflow') {
+                  ctx.requestWindowExceeded = true;
+                } else if (ctx.requestWindowExceeded === true) {
+                  const budget = /^budget:(\d{1,16}):(\d{1,16}):(\d{1,16})$/.exec(event.statusText);
+                  if (budget) {
+                    const [estimatedInput, contextWindow, outputReserve] = budget.slice(1).map(Number);
+                    if ([estimatedInput, contextWindow, outputReserve].every(Number.isSafeInteger)
+                      && contextWindow > 0 && outputReserve > 0 && estimatedInput > Math.max(0, contextWindow - outputReserve)) {
+                      ctx.requestWindowExceeded = { estimatedInput, contextWindow, outputReserve };
+                    }
+                  }
+                }
+              }
               return;
             }
             if (event.method === 'setStatus' && event.statusKey === CINDY_PI_PLAN_CALL_STATUS) {
