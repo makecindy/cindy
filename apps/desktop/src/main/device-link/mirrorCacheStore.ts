@@ -626,6 +626,7 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
       const rootAtStart = resolveRoot();
       const sessionKey = sessionClearKey(deviceId, sessionId);
       const epoch = generation;
+      const allEpochAtStart = purgeAllEpoch;
       return withRootMutex(rootAtStart, async () => {
         const clearCounterAtStart = await readClearCounter(rootAtStart, deviceClearKey(deviceId));
         const accountCounterAtStart = await readClearCounter(rootAtStart, CLEARED_ACCOUNT);
@@ -642,12 +643,12 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
           if (mergeListMessage && (normalized.length !== 1 || historyView !== undefined)) {
             return { invalidation: numericCounter(await readClearCounter(rootAtStart, sessionKey)) };
           }
-          const writeGuard: WriteGuard = { kind: 'write', epoch, deviceId };
           if (normalized.length === 0 && sanitizedHistory === undefined) {
             const currentInvalidation = await readClearCounter(rootAtStart, sessionKey);
             const staleEmptyWrite =
               !held
-              || isStale(writeGuard)
+              || isStale({ kind: 'purge', allEpoch: allEpochAtStart })
+              || isClearingDevice(deviceId)
               || (expectedOwnerRoot !== undefined
                 && (typeof expectedOwnerRoot !== 'string' || expectedOwnerRoot !== rootAtStart))
               || (expectedAccountCounter !== undefined
@@ -705,6 +706,7 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
             });
             return { invalidation };
           }
+          const writeGuard: WriteGuard = { kind: 'write', epoch, deviceId };
           const canCommitNonEmpty = async (): Promise<boolean> => {
             if (!held || isStale(writeGuard)) return false;
             const now = await readClearCounter(rootAtStart, sessionKey);
@@ -857,7 +859,7 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
           const outcome = await serializeWrite(listFile, async () => {
             const lockFresh =
               held
-              && !(await clearedSince(rootAtStart, CLEARED_ANY, clearCounterAtStart))
+              && (!hasContent || !(await clearedSince(rootAtStart, CLEARED_ANY, clearCounterAtStart)))
               && !(await clearedSince(rootAtStart, CLEARED_ACCOUNT, accountCounterAtStart))
               && (expectedAccountCounter === undefined
                 || !(await clearedSince(rootAtStart, CLEARED_ACCOUNT, expectedAccountCounter)));
