@@ -253,6 +253,10 @@ export function useSessionGitContext(session: Session): SessionGitContext {
         if (cancelled || gen !== resolveGen) return;
         consecutiveFailures = 0;
         nextRetryAt = 0;
+        if (res.sshProbeFailed) {
+          log.warn('git context resolve failed', 'SSH_GIT_PROBE_FAILED');
+          if (focusRefresh) return;
+        }
         lastSource = res.source;
         publish({ head: res.head, branchSource: res.source });
         const next = res.workdir;

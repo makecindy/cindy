@@ -563,7 +563,7 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
         ensureReady: ensureRemoteHostReady,
         getHost: (hostId) => getRemoteSshPool().get(hostId),
       });
-      if (!host) throw new Error('SSH_GIT_HOST_UNAVAILABLE');
+      if (!host) return { workdir: null, head: null, source: null, sshProbeFailed: true };
       const telemetryPath = await getSessionGitTelemetryCandidateLive(
         sessionId,
         'linux',

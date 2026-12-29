@@ -1132,7 +1132,7 @@ describe('useSessionGitContext remote polling gates, backoff, and recovery', () 
     },
   );
 
-  it.each(['timeout', 'disconnected', 'empty'])(
+  it.each(['timeout', 'disconnected', 'signal', 'closed', 'empty'])(
     'SSH focus refresh clears a previous branch only after a successful empty probe (%s)',
     async (mode) => {
       const session = { ...sessionBase, id: `ssh-probe-${mode}`, remoteHostId: 'ssh-1' };
@@ -1140,7 +1140,9 @@ describe('useSessionGitContext remote polling gates, backoff, and recovery', () 
       let connected = true;
       const exec = vi.fn().mockResolvedValueOnce({ stdout: 'branch:main\n' });
       if (mode === 'timeout') exec.mockRejectedValueOnce(new Error('timeout'));
-      else exec.mockResolvedValueOnce({ stdout: '' });
+      else if (mode === 'signal') exec.mockResolvedValueOnce({ stdout: '', exitCode: null });
+      else if (mode === 'closed') exec.mockResolvedValueOnce({ stdout: '', exitCode: undefined });
+      else exec.mockResolvedValueOnce({ stdout: '', exitCode: 0 });
       const read = vi.fn(() => resolveRemoteSessionGitDir({
         host: { getStatus: () => connected ? 'ready' : 'disconnected', exec },
         fallbackWorkingDir: '/repo',
@@ -1162,6 +1164,39 @@ describe('useSessionGitContext remote polling gates, backoff, and recovery', () 
       }
     },
   );
+
+  it('对端 SSH 超时不触发 Device Link 退避，恢复后聚焦立即刷新', async () => {
+    vi.useFakeTimers();
+    const session = {
+      ...sessionBase, id: 'peer-ssh', deviceLinkDeviceId: 'dev-focus', remoteHostId: 'ssh-1',
+    };
+    const exec = vi.fn().mockResolvedValueOnce({ stdout: 'branch:main\n', exitCode: 0 })
+      .mockRejectedValue(new Error('timeout'));
+    const invoke = (_id: string, channel: string) =>
+      channel === 'git-context:get-for-session'
+        ? resolveRemoteSessionGitDir({
+            host: { getStatus: () => 'ready', exec },
+            fallbackWorkingDir: '/repo',
+            fallbackWorktreePath: null,
+          })
+        : Promise.resolve([]);
+    window.electronAPI = { gitContext: makeGitContext(), deviceLink: { invoke } } as never;
+    const { result, unmount } = renderHook(() => useSessionGitContext(session), { wrapper });
+    try {
+      await act(async () => { window.dispatchEvent(new Event('focus')); });
+      expect(exec).toHaveBeenCalledTimes(2);
+      expect(result.current.head?.branch).toBe('main');
+      await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
+      expect(result.current.head).toBeNull();
+      exec.mockResolvedValue({ stdout: 'branch:current\n', exitCode: 0 });
+      await act(async () => { window.dispatchEvent(new Event('focus')); });
+      expect(result.current.head?.branch).toBe('current');
+      expect(exec).toHaveBeenCalledTimes(13);
+    } finally {
+      unmount();
+      vi.useRealTimers();
+    }
+  });
 
   it.each(['local', 'ssh', 'device'])(
     'publishes each success and keeps it cached when a focus refresh times out (%s)',

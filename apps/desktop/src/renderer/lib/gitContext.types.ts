@@ -15,6 +15,7 @@ export interface SessionGitDirResult {
   workdir: string | null;
   head: GitHeadInfo | null;
   source: GitContextDirSource;
+  sshProbeFailed?: true;
 }
 
 export type {
