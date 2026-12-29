@@ -83,11 +83,13 @@ describe('custom provider models URL', () => {
     expect(withOtherRequestPath.routing.pi?.modelsUrl).toBe('https://openrouter.ai/api/v1/models');
   });
 
-  it('keeps the preset models URL when the base URL only differs in scheme, hostname case, or default port', () => {
+  it('keeps the preset models URL when the base URL only differs in scheme, hostname case, default port, or empty query or fragment', () => {
     const explicitDefaultPort = ['https://api.moonshot.cn', ':443', '/anthropic'].join('');
     for (const baseUrl of [
       explicitDefaultPort,
       'HTTPS://API.MOONSHOT.CN/anthropic',
+      'https://api.moonshot.cn/anthropic#',
+      'https://api.moonshot.cn/anthropic?',
     ]) {
       const provider = buildUserProvider({
         id: 'moonshot-kimi-cn',
@@ -101,6 +103,7 @@ describe('custom provider models URL', () => {
         },
       }, { presets: BUNDLED_CATALOG.presets });
       expect(provider.routing['claude-code']?.modelsUrl, baseUrl).toBe('https://api.moonshot.cn/v1/models');
+      expect(provider.routing['claude-code']?.usagePresetId, baseUrl).toBeUndefined();
     }
 
     const otherPath = buildUserProvider({

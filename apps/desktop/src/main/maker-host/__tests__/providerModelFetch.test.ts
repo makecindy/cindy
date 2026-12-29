@@ -523,6 +523,33 @@ describe('buildModelsFetchRequest', () => {
     })).url).toBe('https://proxy.example/v1/catalog/models');
   });
 
+  it('keeps the preset models URL for stored Kimi base URLs with an empty query or fragment', async () => {
+    for (const baseUrl of ['https://api.moonshot.cn/anthropic#', 'https://api.moonshot.cn/anthropic?']) {
+      const provider = buildUserProvider({
+        id: 'moonshot-kimi-cn',
+        name: 'Kimi',
+        runtimes: { 'claude-code': {
+          baseUrl,
+          catalogPresetId: 'moonshot-kimi-cn',
+          models: [{ id: 'kimi-k3', name: 'Kimi K3' }],
+        } },
+      }, { presets: BUNDLED_CATALOG.presets });
+      const route = provider.routing['claude-code']!;
+      const seen: string[] = [];
+      const result = await fetchProviderModels(spec({
+        agent: 'claude-code', baseUrl: route.upstream, modelsUrl: route.modelsUrl ?? null,
+        wireProtocol: route.wireProtocol,
+      }), async url => {
+        seen.push(String(url));
+        return String(url) === 'https://api.moonshot.cn/v1/models'
+          ? fakeResponse(200, JSON.stringify({ data: [{ id: 'kimi-k3' }] }))
+          : fakeResponse(404, '{}');
+      });
+      expect(result, baseUrl).toMatchObject({ ok: true, models: [{ id: 'kimi-k3' }] });
+      expect(seen, baseUrl).toEqual(['https://api.moonshot.cn/v1/models']);
+    }
+  });
+
   it('cc wire sends anthropic-version + x-api-key + Bearer; codex wire sends Bearer only', () => {
     const cc = buildModelsFetchRequest(
       spec({

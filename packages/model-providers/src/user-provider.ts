@@ -70,16 +70,20 @@ function withoutTrailingSlashes(value: string): string {
 }
 
 function canonicalBaseUrl(value: string): string {
-  let comparable = value;
   try {
     const url = new URL(value);
     if ((url.protocol === "http:" || url.protocol === "https:") && !url.username && !url.password) {
-      comparable = url.toString();
+      const schemeEnd = value.indexOf("://");
+      const rest = schemeEnd === -1 ? "" : value.slice(schemeEnd + 3);
+      const suffixStart = rest.search(/[/?#]/);
+      const suffix = suffixStart === -1 ? "" : rest.slice(suffixStart);
+      const pathEnd = suffix.search(/[?#]/);
+      const path = pathEnd === -1 ? suffix : suffix.slice(0, pathEnd);
+      return `${url.origin}${withoutTrailingSlashes(path)}${url.search}${url.hash}`;
     }
   } catch {
-    comparable = value;
   }
-  return withoutTrailingSlashes(comparable);
+  return withoutTrailingSlashes(value);
 }
 
 function isOfficialXaiApiUpstream(upstream: string | undefined): boolean {
@@ -445,7 +449,8 @@ export function buildUserProvider(
         canonicalBaseUrl(presetRuntime.baseUrl);
     const followsPreset =
       !!presetRuntime &&
-      matchesPresetBaseUrl &&
+      withoutTrailingSlashes(resolvedBaseUrl) ===
+        withoutTrailingSlashes(presetRuntime.baseUrl) &&
       (rt.wireProtocol ?? defaultWireProtocol(agent)) ===
         (presetRuntime.wireProtocol ?? defaultWireProtocol(agent)) &&
       (rt.requestPath ?? "") === (presetRuntime.requestPath ?? "");
