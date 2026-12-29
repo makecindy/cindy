@@ -224,6 +224,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   }, [workdir, remoteHostId, deviceId, relPath]);
 
   const hasUnsavedEdits = useCallback(() => {
+    if (editorRef.current?.hasPendingChanges?.()) return true;
     const value = editorRef.current?.getValue();
     return value != null && normalizeBaseline(value) !== initialContentNormalizedRef.current;
   }, []);
@@ -427,7 +428,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   }, [content]);
 
   useEffect(() => {
-    if (dirty) return;
+    if (dirty || editorRef.current?.hasPendingChanges?.()) return;
     if (editMode && !alwaysEdit && !isNotUtf8) return;
     if (content.kind !== 'text') return;
     const editor = editorRef.current;
@@ -516,13 +517,15 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
       await pending.catch(() => false);
       if (saveTargetRef.current !== target) return false;
     }
+    if (!opts?.silent) editorRef.current?.flushPendingChanges?.();
     const editorValue = editorRef.current?.getValue();
     if (editorValue == null) return true;
     const original = initialContentRef.current;
     const originalNormalized = normalizeBaseline(original);
     if (!savingRef.current && normalizeBaseline(editorValue) === originalNormalized) {
-      setDirty(false);
-      return true;
+      const stillDirty = hasUnsavedEdits();
+      setDirty(stillDirty);
+      return !stillDirty;
     }
     const diskAtStart = latestDiskRef.current;
     const targetChanged =
@@ -651,7 +654,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   useImperativeHandle(
     ref,
     () => ({
-      isDirty: () => allowEdit && editMode && dirty,
+      isDirty: () => allowEdit && editMode && (dirty || Boolean(editorRef.current?.hasPendingChanges?.())),
       save: () => (allowEdit ? writeToDisk() : Promise.resolve(true)),
     }),
     [allowEdit, editMode, dirty, writeToDisk],
@@ -660,7 +663,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   useEffect(() => {
     if (!visible) return;
     const handle: FileBodyHandle = {
-      isDirty: () => allowEdit && editMode && dirty,
+      isDirty: () => allowEdit && editMode && (dirty || Boolean(editorRef.current?.hasPendingChanges?.())),
       save: () => (allowEdit ? writeToDisk() : Promise.resolve(true)),
     };
     setActiveFileBodyHandle(handle);
@@ -1283,10 +1286,21 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
                 imageBaseDir={imageBaseDir}
                 imageRemoteOrigin={imageRemoteOrigin}
                 onScroll={handleEditorScroll}
+                onPendingEditChange={
+                  editMode
+                    ? (pending) => {
+                        const hasChange = savingRef.current || pending || hasUnsavedEdits();
+                        setDirty(hasChange);
+                      }
+                    : undefined
+                }
                 onChange={
                   editMode
                     ? (val) => {
-                        const hasChange = savingRef.current || val !== initialContentNormalizedRef.current;
+                        const hasChange =
+                          savingRef.current ||
+                          val !== initialContentNormalizedRef.current ||
+                          Boolean(editorRef.current?.hasPendingChanges?.());
                         setDirty(hasChange);
                         if (isSvg) setSvgDraft(val);
                         if (isCsv) setCsvDraft(val);

@@ -19,14 +19,13 @@ import { makerChatStore } from '@/lib/makerChatStore';
 import { useWindowShown } from '@/hooks/useWindowVisible';
 import type { ComposerBotMention } from '@/lib/fileTypes';
 import type { BotChatIdentity } from './BotSessionContentHeader';
+import { BotDmThreadIndexPanel } from './BotDmThreadIndexPanel';
 import { BotDmThreadPanel, type BotDmThreadPanelState } from './BotDmThreadViews';
 import { isBotDmThreadUnread, isDmThreadUnavailable, useBotDmThreadList } from './botDmThreads';
-import { BotDmThreadIndexRows } from './BotDmThreadIndexRows';
 import { BotDmThreadsProvider, type BotDmThreadsValue } from './botDmThreadsContext';
 import { formatTopicTabTitle, hydrateDmThreadTabState } from './botGroupSidebarSession';
 import { useBotProfiles, type BotProfile } from './botStore';
 import { useThreadPanelResize } from './useThreadPanelResize';
-import { ThreadPanel } from './ThreadPanel';
 import { BOT_DM_THREAD_PARAM } from './botDmThreadRoute';
 import { settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
 
@@ -283,23 +282,21 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
           {children}
         </div>
         {historyAvailable && indexOpen ? (
-          <ThreadPanel title={t('bots.groupChat.server.thread.indexTitle')} resize={threadResize} onClose={() => setIndexOpen(false)}>
-            <div className="min-h-0 flex-1 overflow-y-auto p-2">
-              <BotDmThreadIndexRows topics={indexRows} onOpen={(thread) => {
-                    setIndexOpen(false);
-                    if (useNativeSidebar) {
-                      openNativeThread(thread.rootClientId, thread.sessionId, thread.rootSessionId);
-                    } else {
-                      attempt.current += 1;
-                      showExisting(thread.rootSessionId, thread.rootClientId, thread.sessionId);
-                    }
-                  }} />
-              {indexRows.length === 0 && <p className="p-3 text-13 text-[var(--text-secondary)]">
-                {detail === undefined ? t('bots.groupChat.server.thread.syncingHistory')
-                  : detail === null ? t('bots.dmThread.openFailed') : t('bots.groupChat.server.thread.indexEmptySearch')}
-              </p>}
-            </div>
-          </ThreadPanel>
+          <BotDmThreadIndexPanel
+            rows={indexRows}
+            status={detail === undefined ? 'loading' : detail === null ? 'failed' : 'ready'}
+            resize={threadResize}
+            onClose={() => setIndexOpen(false)}
+            onOpen={thread => {
+              setIndexOpen(false);
+              if (useNativeSidebar) {
+                openNativeThread(thread.rootClientId, thread.sessionId, thread.rootSessionId);
+              } else {
+                attempt.current += 1;
+                showExisting(thread.rootSessionId, thread.rootClientId, thread.sessionId);
+              }
+            }}
+          />
         ) : !useNativeSidebar && enabled && open ? (
           <BotDmThreadPanel
             key={JSON.stringify([open.rootSessionId, open.rootClientId])}

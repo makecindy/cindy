@@ -6,6 +6,12 @@ import { clearTimeout as clearNodeTimeout, setTimeout as setNodeTimeout } from '
 import { filterDisabledSkillEntries } from './agents/shared/skill-activation.js';
 import type { PluginEngineBriefingSkill } from './agents/acp/briefing.js';
 import { formatPluginEngineAgentSkills } from './agents/acp/skill-invocation.js';
+import type {
+  AcpAttachedNativeSession,
+  AcpNativeSessionList,
+  AttachNativeSessionInput,
+  ListNativeSessionsInput,
+} from './agents/acp/native-sessions.js';
 
 import type { AgentKind, EngineKind, UserMessage } from './types/common.js';
 import type { Capabilities } from './types/capabilities.js';
@@ -1704,6 +1710,18 @@ export class Maker {
     } finally {
       this.pendingSessionCreations.delete(creation);
     }
+  }
+
+  async listPluginEngineSessions(input: ListNativeSessionsInput): Promise<AcpNativeSessionList> {
+    const agent = this.requireAgent('acp');
+    if (!agent.listNativeSessions) throw new Error('Plugin engine sessions are unavailable');
+    return agent.listNativeSessions(input);
+  }
+
+  async attachPluginEngineSession(input: AttachNativeSessionInput): Promise<AcpAttachedNativeSession> {
+    const agent = this.requireAgent('acp');
+    if (!agent.attachNativeSession) throw new Error('Plugin engine sessions are unavailable');
+    return agent.attachNativeSession(input);
   }
 
   listAgentCommands(agentKind: AgentKind): AgentBuiltinCommand[] {
