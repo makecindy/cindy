@@ -24,6 +24,7 @@ const links: Record<string, ProviderSetupLink> = {
   'ainestra-cloud': key('https://api.ainestracloud.com/keys'),
   trustedrouter: key('https://trustedrouter.com/console/api-keys'),
   martllm: key('https://martllm.com/dashboard/keys'),
+  voight: key('https://dashboard.voight.xyz/keys'),
   deepseek: key('https://platform.deepseek.com/api_keys'),
   stepfun: key('https://platform.stepfun.com/interface-key'),
   'stepfun-plan-cn': key('https://platform.stepfun.com/interface-key'),

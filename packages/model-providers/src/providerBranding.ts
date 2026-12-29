@@ -63,6 +63,7 @@ const connectionBrandCatalog = {
   'ainestra-cloud': ['mark-ainestra-cloud', 'Ainestra Cloud'],
   trustedrouter: ['mark-trustedrouter', 'TrustedRouter'],
   martllm: ['mark-martllm', 'MartLLM'],
+  voight: ['mark-voight', 'Voight'],
   hinoki: ['mark-hinoki', 'Hinoki'],
   magpie: ['mark-magpie', 'Magpie'],
 } as const satisfies Record<BrandLogo, readonly [`mark-${string}`, string]>;
@@ -109,6 +110,7 @@ export const PROVIDER_LOGO_PATHS = {
   'ainestra-cloud': 'M12 2 21.6 22.4H17.1L14.88 17.6H9.12L6.9 22.4H2.4L12 2ZM13.32 14 12 10.88 10.68 14H13.32Z',
   trustedrouter: 'M1.4 6.5H6.5Q6.9 6.5 7.21 6.79L11.71 11.29L10.29 12.71L6.09 8.5H1.4A1 1 0 0 1 1.4 6.5ZM1.4 15.5H3.59L7.79 11.29L9.21 12.71L4.71 17.21Q4.4 17.5 4 17.5H1.4A1 1 0 0 1 1.4 15.5ZM1.4 11H22.6A1 1 0 0 1 22.6 13H1.4A1 1 0 0 1 1.4 11ZM15.5 10.1A1.9 1.9 0 1 1 15.5 13.9A1.9 1.9 0 1 1 15.5 10.1Z',
   martllm: 'M4.3 9.6a2.4 2.4 0 1 0 0 4.8 2.4 2.4 0 1 0 0-4.8zM4 11h3.6l4.7-4.7a1 1 0 0 1 1.4 1.4L9.4 12l4.3 4.3a1 1 0 0 1-1.4 1.4L7.6 13H4zM18.4 2a4 4 0 1 0 0 8 4 4 0 1 0 0-8zM18.4 4a2 2 0 1 1 0 4 2 2 0 1 1 0-4zM18.4 10a4 4 0 1 0 0 8 4 4 0 1 0 0-8zM18.4 12a2 2 0 1 1 0 4 2 2 0 1 1 0-4z',
+  voight: 'M3.7 3.75L20.3 3.75L20.3 2.25L3.7 2.25ZM2.147 4.869L10.347 19.369L11.653 18.631L3.453 4.131ZM20.547 4.131L12.347 18.631L13.653 19.369L21.853 4.869Z',
   agnes: 'M3.60592 14.2175C3.60592 14.2175 2.17859 18.6203 4.8093 19.0639C7.44 19.5076 11.8014 18.2425 16.6225 9.01437C16.6225 9.01437 16.0276 11.9121 15.7039 13.5727C15.6059 14.078 15.1639 14.4439 14.6493 14.4482L14.0062 14.4524C13.8169 14.4541 13.7451 14.6958 13.9006 14.8039C14.5099 15.2256 15.2915 16.1392 15.4166 18.0752C15.4437 18.4885 15.878 18.7538 16.2558 18.5831C16.4248 18.507 16.5887 18.3752 16.7146 18.1538C16.8203 17.9687 16.8693 17.7558 16.8777 17.5428L16.7907 16.7358C16.7442 16.3082 17.0003 15.9101 17.4042 15.7639C17.9755 15.5569 18.747 15.1234 19.1248 14.2344C19.1696 14.1296 19.0656 14.0206 18.9583 14.0594C18.5763 14.1963 17.8504 14.4228 17.2192 14.4194C17.0315 14.4186 16.8896 14.2479 16.9166 14.062L17.793 7.93945C17.8437 7.58706 17.5766 7.26762 17.2208 7.26002C17.0231 7.25579 16.7839 7.2803 16.5093 7.36227C15.8949 7.54565 15.3135 7.85579 14.9949 8.46761C13.4907 11.3611 6.28732 20.0341 3.60592 14.2175Z M16.6766 6.02113C17.4943 6.02113 18.1572 5.35825 18.1572 4.54056C18.1572 3.72286 17.4943 3.06 16.6766 3.06C15.8589 3.06 15.1961 3.72286 15.1961 4.54056C15.1961 5.35825 15.8589 6.02113 16.6766 6.02113Z',
   siliconflow: 'M22.956 6.521H12.522c-.577 0-1.044.468-1.044 1.044v3.13c0 .577-.466 1.044-1.043 1.044H1.044c-.577 0-1.044.467-1.044 1.044v4.174C0 17.533.467 18 1.044 18h10.434c.577 0 1.044-.467 1.044-1.043v-3.13c0-.578.466-1.044 1.043-1.044h9.391c.577 0 1.044-.467 1.044-1.044V7.565c0-.576-.467-1.044-1.044-1.044z',
   sub2api: 'M5 3h14v3H8v4h8a3 3 0 0 1 3 3v5a3 3 0 0 1-3 3H5v-3h11v-5H8a3 3 0 0 1-3-3V3z',
@@ -197,6 +199,7 @@ const PROVIDER_LOGO_KIND_BY_ID: Readonly<Record<string, ProviderLogoKind>> = {
   'ainestra-cloud': 'ainestra-cloud',
   trustedrouter: 'trustedrouter',
   martllm: 'martllm',
+  voight: 'voight',
   openhubs: 'openhubs',
   sub2api: 'sub2api',
   "antgroup": "antgroup",
@@ -292,6 +295,7 @@ const PROVIDER_LOGO_KIND_BY_HOST: readonly (readonly [string, ProviderLogoKind])
   ['api.ainestracloud.com', 'ainestra-cloud'],
   ['api.trustedrouter.com', 'trustedrouter'],
   ['api.martllm.com', 'martllm'],
+  ['gateway.voight.xyz', 'voight'],
   ['openhubs.zhidemai.com', 'openhubs'],
   ["api.ant-ling.com", "antgroup"],
   ["inference.baseten.co", "baseten"],
@@ -353,7 +357,7 @@ function hostMatches(hostname: string, brandHost: string): boolean {
       || hostname.endsWith('.cognitiveservices.azure.com');
   }
   if (brandHost === 'ai-gateway.vercel.sh' || brandHost === 'api.ainestracloud.com' || brandHost === 'api.trustedrouter.com'
-    || brandHost === 'api.martllm.com')
+    || brandHost === 'api.martllm.com' || brandHost === 'gateway.voight.xyz')
     return hostname === brandHost;
   return hostname === brandHost || hostname.endsWith(`.${brandHost}`);
 }

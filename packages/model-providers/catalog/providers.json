@@ -3530,6 +3530,29 @@
           "wireProtocol": "openai-chat"
         }
       }
+    },
+    {
+      "id": "voight",
+      "name": "Voight",
+      "docsUrl": "https://docs.voight.xyz/gateway/quickstart",
+      "models": [],
+      "runtimes": {
+        "claude-code": {
+          "baseUrl": "https://gateway.voight.xyz",
+          "modelsUrl": "https://gateway.voight.xyz/v1/models",
+          "wireProtocol": "anthropic-messages"
+        },
+        "codex": {
+          "baseUrl": "https://gateway.voight.xyz/v1",
+          "modelsUrl": "https://gateway.voight.xyz/v1/models",
+          "wireProtocol": "openai-responses"
+        },
+        "pi": {
+          "baseUrl": "https://gateway.voight.xyz/v1",
+          "modelsUrl": "https://gateway.voight.xyz/v1/models",
+          "wireProtocol": "openai-chat"
+        }
+      }
     }
   ]
 }
