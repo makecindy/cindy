@@ -1213,21 +1213,32 @@ it.each([
   }
 });
 
-it('backs off and parks mobile sharing connections on repeated AGENT_NET_SHARING_HOST_UNAVAILABLE and re-parks on failed single probe', async () => {
+it('backs off mobile sharing connections on repeated AGENT_NET_SHARING_HOST_UNAVAILABLE and preserves half-open probes while primary is offline', async () => {
   vi.useFakeTimers();
+  vi.spyOn(Math, 'random').mockReturnValue(0.5);
   let primary: RoutedDeviceLinkClient | undefined;
   let stop: (() => void) | undefined;
   try {
-    const guestSubject = agentNetSharingSubject('guest', 'global', 'global');
-    const row = { sharedTaskId: receipt.resourceId, sessionId: 'remote-session', hostDeviceId: receipt.hostDeviceId,
-      ownerAccountId: 'remote-owner', title: 'Host Unavailable Park', status: 'active', revision: 1 };
     let transportCalls = 0;
     let requestCounter = 0;
-    fake.http.mockImplementation(async (url: string) => {
+    let hostAvailable = false;
+    fake.http.mockImplementation(async (url: string, init?: RequestInit) => {
       if (url.endsWith('/join')) return Response.json({ sharedTaskId: receipt.resourceId, memberId: 'guest-member', status: 'joined', created: false });
       if (url.endsWith('/sharing/transport')) {
         transportCalls += 1;
         requestCounter += 1;
+        if (hostAvailable) {
+          const body = JSON.parse(String(init?.body ?? '{}'));
+          const guest = { deviceId: context.deviceId, signingKey: body.signingKey, transportKey: body.transportKey } as typeof networkOwner;
+          const delegation = createDelegation(networkOwner, networkBootstrap.ownerCertificate, {
+            kind: 'shared-task', resourceId: receipt.resourceId, guest,
+            scope: { memberId: 'guest-member', guestSubject: agentNetSharingSubject('guest', 'global', 'global'), memberVersion: 1 },
+          });
+          return Response.json({
+            id: delegation.id, status: 'ready', networkId: receipt.networkId,
+            rootPublicKey: receipt.rootPublicKey, certificate: networkBootstrap.ownerCertificate, delegation,
+          });
+        }
         return Response.json({
           id: `pending-${requestCounter}`, status: 'pending', networkId: receipt.networkId,
           rootPublicKey: receipt.rootPublicKey, certificate: networkBootstrap.ownerCertificate,
@@ -1239,13 +1250,28 @@ it('backs off and parks mobile sharing connections on repeated AGENT_NET_SHARING
           rootPublicKey: receipt.rootPublicKey, certificate: networkBootstrap.ownerCertificate,
         });
       }
-      if (url.endsWith('/shared-tasks/' + receipt.resourceId)) {
-        return Response.json({
-          ...row,
-          guests: [{ accountId: guestSubject, memberId: 'guest-member', version: 1, deviceIds: [context.deviceId], displayName: 'Guest', joinedAt: 1 }],
-        });
-      }
-      return Response.json({ sharedTasks: [row] });
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    const openSocketSpy = vi.spyOn(AgentNetSocket, 'openWithBindings').mockImplementation(async () => {
+      const socket = Object.assign(new EventEmitter(), {
+        readyState: 1, bufferedAmount: 0, useSessions: vi.fn(), replaceClient: vi.fn(async () => undefined),
+        send: vi.fn((raw: string) => {
+          const frame = JSON.parse(raw);
+          if (frame.kind === 'hello') queueMicrotask(() => socket.emit('message', JSON.stringify({
+            v: 1, kind: 'hello-ack', payload: { serverProtocolVersion: 1, deviceId: context.deviceId, userId: 'guest', capabilities: ['shared-task-v1'] },
+          })));
+          if (frame.kind === 'ping') queueMicrotask(() => socket.emit('message', JSON.stringify({
+            v: 1, kind: 'pong', id: frame.id, payload: frame.payload,
+          })));
+        }),
+        close: vi.fn((code = 1000, reason = '') => {
+          if (socket.readyState === 3) return;
+          socket.readyState = 3; socket.emit('close', code, reason);
+        }),
+        terminate: vi.fn(() => { socket.close(); }),
+      });
+      setTimeout(() => socket.emit('open'), 0);
+      return socket as unknown as AgentNetSocket;
     });
 
     await joinMobileAgentNetSharedTask(link(), 'Guest', context);
@@ -1255,7 +1281,6 @@ it('backs off and parks mobile sharing connections on repeated AGENT_NET_SHARING
     primary = new RoutedDeviceLinkClient(options);
     stop = bindMobileAgentNetSharing(primary, options, context);
     const peer = sharedTaskHostPeer(receipt.resourceId, receipt.hostDeviceId);
-    const list = () => requestMobileAgentNetSharedTask('/api/device-link/shared-tasks', { method: 'GET' }, context, vi.fn());
 
     await vi.advanceTimersByTimeAsync(10);
     primary.start();
@@ -1276,25 +1301,22 @@ it('backs off and parks mobile sharing connections on repeated AGENT_NET_SHARING
     await vi.advanceTimersByTimeAsync(340_000);
     expect(transportCalls).toBe(5);
 
-    await vi.advanceTimersByTimeAsync(940_000);
+    await vi.advanceTimersByTimeAsync(19 * 60_000);
     expect(transportCalls).toBe(6);
 
-    await expect(primary.connectionFor(peer).waitUntilOnline(5_000)).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
-
-    await vi.advanceTimersByTimeAsync(2 * 60 * 60_000);
+    await vi.advanceTimersByTimeAsync(25 * 60_000);
     expect(transportCalls).toBe(6);
-
-    await list();
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(transportCalls).toBe(6);
-
-    await vi.advanceTimersByTimeAsync(30 * 60_000 + 1_000);
-    await list();
-    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(16 * 60_000);
     expect(transportCalls).toBe(7);
 
-    await vi.advanceTimersByTimeAsync(45 * 60_000);
+    await vi.advanceTimersByTimeAsync(50 * 60_000);
     expect(transportCalls).toBe(7);
+
+    hostAvailable = true;
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    expect(transportCalls).toBe(8);
+    expect(openSocketSpy).toHaveBeenCalledTimes(1);
+    expect(primary.connectionFor(peer).getStatus()).toBe('online');
   } finally {
     primary?.stop();
     stop?.();
