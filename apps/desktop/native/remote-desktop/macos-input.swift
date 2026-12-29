@@ -55,44 +55,51 @@ func clipboardSelection() -> String {
     AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication else { exit(2) }
   let root = AXUIElementCreateApplication(app.processIdentifier)
   var focused: CFTypeRef?
-  guard AXUIElementCopyAttributeValue(root, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
-    let focused = focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else {
+  let focusResult = AXUIElementCopyAttributeValue(root, kAXFocusedUIElementAttribute as CFString, &focused)
+  if focusResult == .noValue || focusResult == .attributeUnsupported {
     guard let latest = CGSessionCopyCurrentDictionary() as? [String: Any],
       !(latest["CGSSessionScreenIsLocked"] as? Bool ?? false) else { exit(2) }
-    return "{\"text\":\"\"}"
+    return ""
   }
+  guard focusResult == .success, let focused = focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { exit(2) }
   let element = focused as! AXUIElement
   var subrole: CFTypeRef?
-  _ = AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
+  let roleResult = AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
+  guard roleResult == .success || roleResult == .noValue || roleResult == .attributeUnsupported else { exit(2) }
   guard subrole as? String != "AXSecureTextField" else { exit(3) }
   var raw: CFTypeRef?
   let selectionResult = AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &raw)
   let text: String
   if selectionResult == .success, let value = raw as? String {
     text = value
-  } else {
+  } else if selectionResult == .noValue || selectionResult == .attributeUnsupported {
     text = ""
+  } else {
+    exit(2)
   }
   guard text.utf16.count <= 16384 else { exit(4) }
   guard let latest = CGSessionCopyCurrentDictionary() as? [String: Any],
-    !(latest["CGSSessionScreenIsLocked"] as? Bool ?? false),
-    let data = try? JSONSerialization.data(withJSONObject: ["text": text]),
-    let json = String(data: data, encoding: .utf8) else { exit(2) }
-  if !text.isEmpty {
-    var current: CFTypeRef?
-    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
-      AXUIElementCopyAttributeValue(root, kAXFocusedUIElementAttribute as CFString, &current) == .success,
-      let current = current, CFEqual(current, element) else { exit(2) }
-  }
-  return json
+    !(latest["CGSSessionScreenIsLocked"] as? Bool ?? false) else { exit(2) }
+  var current: CFTypeRef?
+  guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
+    AXUIElementCopyAttributeValue(root, kAXFocusedUIElementAttribute as CFString, &current) == .success,
+    let current = current, CFEqual(current, element) else { exit(2) }
+  return text
+}
+
+func printClipboardReply(_ reply: [String: String]) {
+  guard let output = try? JSONSerialization.data(withJSONObject: reply, options: [.withoutEscapingSlashes]),
+    let json = String(data: output, encoding: .utf8) else { exit(2) }
+  print(json)
 }
 
 if CommandLine.arguments.count == 2 && ["--clipboard-selection", "--clipboard-content-selection"].contains(CommandLine.arguments[1]) {
-  print(clipboardSelection()); exit(0)
+  printClipboardReply(["text": clipboardSelection()]); exit(0)
 }
 
 #if DESKTOP_INPUT_REMOTE_DAEMON || DESKTOP_INPUT_TEST
 func transferClipboardText(_ board: NSPasteboard, request: [String: Any],
+                           selection: () -> String = clipboardSelection,
                            allowed: () -> Bool, commit: () -> Bool) -> [String: String] {
   let unavailable = ["error": "DESKTOP_CLIPBOARD_UNAVAILABLE"]
   let unsupported = ["error": "CLIPBOARD_UNSUPPORTED"]
@@ -101,7 +108,13 @@ func transferClipboardText(_ board: NSPasteboard, request: [String: Any],
   guard allowed() else { return unavailable }
   let version = board.changeCount
   if let expected = request["version"] as? String, expected != String(version) { return changed }
-  if let raw = request["content"] {
+  if request["selection"] as? Bool == true {
+    guard request["content"] == nil, request["sync"] as? Bool != true else { return unsupported }
+    let text = selection()
+    guard allowed() else { return unavailable }
+    if !text.isEmpty { return ["text": text] }
+    guard board.changeCount == version else { return changed }
+  } else if let raw = request["content"] {
     guard let content = raw as? [String: String], let text = content["text"], !text.isEmpty,
       !text.utf8.contains(0) else { return unsupported }
     let limit = request["textOnly"] as? Bool == true ? 16384 : 32 * 1024 * 1024
@@ -113,8 +126,9 @@ func transferClipboardText(_ board: NSPasteboard, request: [String: Any],
       board.string(forType: .string)?.utf8.elementsEqual(text.utf8) == true else { return failed }
     guard board.changeCount == written else { return changed }
     return ["version": String(written)]
+  } else {
+    guard request["version"] is String, request["selection"] as? Bool == false else { return unsupported }
   }
-  guard request["version"] != nil, request["selection"] as? Bool == false else { return unsupported }
   guard let items = board.pasteboardItems else { return unavailable }
   let reply: [String: String]
   if items.isEmpty {
@@ -124,6 +138,7 @@ func transferClipboardText(_ board: NSPasteboard, request: [String: Any],
       "org.nspasteboard.TransientType", "org.nspasteboard.AutoGeneratedType", "com.agilebits.onepassword"]
     guard items.count == 1, !items[0].types.contains(where: { blocked.contains($0.rawValue) }),
       let text = items[0].string(forType: .string), !text.isEmpty, !text.utf8.contains(0) else { return unsupported }
+    if request["textOnly"] as? Bool == true && text.utf16.count > 16384 { return ["error": "CLIPBOARD_TOO_LONG"] }
     reply = ["text": text]
   }
   guard allowed() else { return unavailable }
@@ -142,10 +157,6 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--clipboard-transfer"] {
   guard let line = readLine(), line.utf16.count <= 32 * 1024 * 1024 + 1024,
     let request = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
     inputCaller.code() != nil else { exit(2) }
-  if request["selection"] as? Bool == true {
-    print(clipboardSelection())
-    exit(0)
-  }
   let reply = transferClipboardText(.general, request: request, allowed: {
     guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
       !(session["CGSSessionScreenIsLocked"] as? Bool ?? false) else { return false }
@@ -154,9 +165,7 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--clipboard-transfer"] {
     print("commit"); fflush(stdout)
     return readLine() == "ok"
   })
-  guard let output = try? JSONSerialization.data(withJSONObject: reply, options: [.withoutEscapingSlashes]),
-    let json = String(data: output, encoding: .utf8) else { exit(2) }
-  print(json)
+  printClipboardReply(reply)
   exit(0)
 }
 #endif

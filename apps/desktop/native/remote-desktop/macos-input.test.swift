@@ -678,7 +678,13 @@ do {
   }
   func readBoard(allowed: () -> Bool = { true }) -> [String: String] {
     transferClipboardText(board, request: ["version": String(board.changeCount), "selection": false],
-      allowed: allowed, commit: { preconditionFailure("unexpected write") })
+      selection: { preconditionFailure("unexpected selection") }, allowed: allowed,
+      commit: { preconditionFailure("unexpected write") })
+  }
+  func manualCopy(textOnly: Bool = false, allowed: () -> Bool = { true },
+                  selection: () -> String = { "" }) -> [String: String] {
+    transferClipboardText(board, request: ["selection": true, "textOnly": textOnly],
+      selection: selection, allowed: allowed, commit: { preconditionFailure("unexpected write") })
   }
   let sample = "sample 中文\n🎉"
   let version = write(sample)["version"]
@@ -686,6 +692,19 @@ do {
   precondition(board.string(forType: .string) == sample)
   let request: [String: Any] = ["version": String(board.changeCount), "selection": false]
   precondition(readBoard()["text"] == sample)
+  precondition(manualCopy(selection: { "selected" })["text"] == "selected")
+  precondition(manualCopy()["text"] == sample)
+  precondition(manualCopy(textOnly: true)["text"] == sample)
+  precondition(version == String(board.changeCount))
+  var permitted = true
+  precondition(manualCopy(allowed: { permitted }, selection: {
+    permitted = false
+    return ""
+  })["error"] == "DESKTOP_CLIPBOARD_UNAVAILABLE")
+  precondition(manualCopy(selection: {
+    board.clearContents()
+    return ""
+  })["error"] == "DESKTOP_CLIPBOARD_CHANGED")
   precondition(write("cancelled", commit: { false })["error"] == "DESKTOP_CLIPBOARD_UNAVAILABLE")
   precondition(write("stale", commit: {
     board.clearContents()
@@ -696,6 +715,7 @@ do {
   precondition(transferClipboardText(board, request: request, allowed: { false }, commit: { true })["error"] == "DESKTOP_CLIPBOARD_UNAVAILABLE")
   board.clearContents()
   precondition(readBoard()["error"] == "CLIPBOARD_EMPTY")
+  precondition(manualCopy()["error"] == "CLIPBOARD_EMPTY")
   var checks = 0
   precondition(readBoard(allowed: {
     checks += 1
@@ -707,6 +727,8 @@ do {
     if checks == 2 { board.clearContents() }
     return true
   })["error"] == "DESKTOP_CLIPBOARD_CHANGED")
+  precondition(write(String(repeating: "a", count: 16385))["version"] == String(board.changeCount))
+  precondition(manualCopy(textOnly: true)["error"] == "CLIPBOARD_TOO_LONG")
   precondition(write("fixture")["version"] == String(board.changeCount))
   precondition(readBoard()["text"] == "fixture")
   for marker in ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType",
@@ -715,6 +737,7 @@ do {
     precondition(board.setString("fixture", forType: .string))
     precondition(board.setString("", forType: NSPasteboard.PasteboardType(marker)))
     precondition(readBoard()["error"] == "CLIPBOARD_UNSUPPORTED")
+    precondition(manualCopy()["error"] == "CLIPBOARD_UNSUPPORTED")
   }
   board.clearContents()
   precondition(board.setString("", forType: .string))
