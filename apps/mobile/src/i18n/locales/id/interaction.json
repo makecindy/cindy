@@ -612,6 +612,7 @@
     "all": "Semua anggota",
     "specified": "Departemen dan anggota tertentu",
     "keepCurrent": "Pertahankan visibilitas saat ini",
+    "reuseNotice": "Rilis berikutnya akan menggunakan visibilitas ini. Jika berubah, kami akan meminta konfirmasi lagi.",
     "blockedLocked": "Kamu tidak dapat mengubah visibilitas Plugin ini, atau visibilitasnya tidak dapat dibaca saat ini. Batalkan dan terbitkan tanpa mengatur visibilitas, atau minta pembuat Plugin untuk mengubahnya.",
     "blockedLegacyRoles": "Visibilitas Plugin ini saat ini mencakup kondisi peran lama dan tidak dapat diubah saat penerbitan. Batalkan dan terbitkan tanpa mengatur visibilitas, lalu ubah di detail Plugin.",
     "notFound": "Tidak ditemukan",

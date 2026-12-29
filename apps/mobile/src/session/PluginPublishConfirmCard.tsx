@@ -50,6 +50,7 @@ export function PluginPublishConfirmCard({ sessionId, request, busy, onDecision 
               {item.text} · {t(copy + '.' + (item.reason === 'ambiguous' ? 'ambiguous' : 'notFound'))}
             </Text>)}
             <TeamAudiencePicker draft={draft} onChange={updateDraft} disabled={busy} />
+            {audience.audienceRevision && <Text style={body}>{t(copy + '.reuseNotice')}</Text>}
           </>}
         </ScrollView>
         <View style={{ flexDirection: 'row', gap: spacing.sm }}>

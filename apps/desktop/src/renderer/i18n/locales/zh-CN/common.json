@@ -11704,6 +11704,8 @@
           "published": "{{name}} {{version}} 已发布",
           "failed": "{{name}} 发布失败，请稍后重试",
           "networkUnreachable": "{{name}} 发布失败：网络无法连接，可以重试",
+          "audienceChanged": "{{name}} 的可见范围已变更，请重新确认后发布。",
+          "audienceChangedVersionUsed": "{{name}} 的可见范围已变更，当前版本号已占用。请升级版本号并重新确认范围后发布。",
           "versionExists": "{{name}} {{version}}：该版本已经提审，请更改版本号并安装更新后重新提交审核。",
           "notAllowed": "{{name}} 未发布：这个插件当前不能发布",
           "expired": "{{name}} 上传已过期，请重新发布"
@@ -12142,6 +12144,7 @@
         "choose": "选择部门或成员",
         "add": "添加",
         "keepCurrent": "沿用当前范围",
+        "reuseNotice": "后续发布将自动沿用此范围，变更时再确认。",
         "requireOne": "请至少选择一个部门或成员",
         "tooMany": "{{kind}}最多 {{max}} 项，当前 {{count}} 项，请先删减。",
         "notFound": "没找到",

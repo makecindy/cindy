@@ -11767,6 +11767,8 @@
           "published": "{{name}} {{version}} was published",
           "failed": "Couldn't publish {{name}}. Try again later.",
           "networkUnreachable": "Couldn't publish {{name}}: no network connection. You can try again.",
+          "audienceChanged": "Visibility for {{name}} changed. Confirm it again before publishing.",
+          "audienceChangedVersionUsed": "Visibility for {{name}} changed and this version number is taken. Increase the version number and confirm visibility again before publishing.",
           "versionExists": "{{name}} {{version}}: This version was already submitted. Change the version number and install the updated plugin before submitting for review again.",
           "notAllowed": "{{name}} wasn't published: this plugin can't be published right now",
           "expired": "The upload of {{name}} expired. Publish it again."
@@ -12205,6 +12207,7 @@
         "choose": "Choose departments or members",
         "add": "Add",
         "keepCurrent": "Keep current visibility",
+        "reuseNotice": "Future releases will use this visibility. We’ll ask again if it changes.",
         "requireOne": "Choose at least one department or member",
         "tooMany": "{{kind}}: up to {{max}}, {{count}} selected. Remove some first.",
         "notFound": "Not found",

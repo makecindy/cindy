@@ -66,6 +66,7 @@ export interface PreparePluginMemberUploadRequest {
   sizeBytes: number;
   sha256: string;
   visibilityAudience?: VisibilityAudience;
+  expectedAudienceRevision?: string;
 }
 
 export interface PreparePluginMemberUploadResponse {
@@ -84,6 +85,7 @@ export interface CommitPluginMemberUploadResponse {
 }
 
 export interface PluginMemberUploadFailure {
+  audienceChanged?: true;
   code: string;
   knownCode: PluginMemberUploadFailureCode | null;
   message: string;
@@ -164,6 +166,7 @@ function failure(value: unknown, path: string): PluginMemberUploadFailure | null
     throw new PluginProtocolError(`${path}.code 必须是 UPPER_SNAKE 格式`);
   }
   return {
+    ...(raw.audienceChanged === true ? { audienceChanged: true as const } : {}),
     code,
     knownCode: isPluginMemberUploadFailureCode(code) ? code : null,
     message: string(raw.message, `${path}.message`, 1_000),
@@ -175,7 +178,7 @@ export function parsePreparePluginMemberUploadRequest(
 ): PreparePluginMemberUploadRequest {
   const raw = object(value, 'request');
   const unknownKeys = Object.keys(raw).filter(
-    (key) => key !== 'sizeBytes' && key !== 'sha256' && key !== 'visibilityAudience',
+    (key) => key !== 'sizeBytes' && key !== 'sha256' && key !== 'visibilityAudience' && key !== 'expectedAudienceRevision',
   );
   if (unknownKeys.length > 0) {
     throw new PluginProtocolError(`request 不接受字段: ${unknownKeys.join(', ')}`);
@@ -190,6 +193,10 @@ export function parsePreparePluginMemberUploadRequest(
       `request.sizeBytes 必须是 1–${PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES} 的安全整数`,
     );
   }
+  if (raw.expectedAudienceRevision !== undefined &&
+      (typeof raw.expectedAudienceRevision !== 'string' || !/^(?:new|[a-f0-9]{64})$/.test(raw.expectedAudienceRevision))) {
+    throw new PluginProtocolError('request.expectedAudienceRevision 无效');
+  }
   if (
     raw.visibilityAudience !== undefined &&
     (!raw.visibilityAudience ||
@@ -201,6 +208,7 @@ export function parsePreparePluginMemberUploadRequest(
   return {
     sizeBytes: raw.sizeBytes,
     sha256: sha256(raw.sha256, 'request.sha256'),
+    ...(raw.expectedAudienceRevision !== undefined ? { expectedAudienceRevision: raw.expectedAudienceRevision } : {}),
     ...(raw.visibilityAudience !== undefined
       ? { visibilityAudience: raw.visibilityAudience as VisibilityAudience }
       : {}),

@@ -616,6 +616,7 @@
     "all": "Tous les membres",
     "specified": "Services et membres précis",
     "keepCurrent": "Conserver la visibilité actuelle",
+    "reuseNotice": "Les prochaines versions conserveront cette visibilité. Si elle change, nous vous demanderons de la confirmer.",
     "blockedLocked": "Vous ne pouvez pas modifier la visibilité de ce plugin, ou elle n'a pas pu être lue pour le moment. Annulez et publiez sans la définir, ou demandez à l'auteur du plugin de la modifier.",
     "blockedLegacyRoles": "La visibilité actuelle de ce plugin comporte d'anciennes conditions de rôle et ne peut pas être modifiée lors de la publication. Annulez et publiez sans la définir, puis modifiez-la dans les détails du plugin.",
     "notFound": "Introuvable",

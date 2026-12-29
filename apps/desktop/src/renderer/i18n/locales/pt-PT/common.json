@@ -11876,6 +11876,8 @@
           "published": "{{name}} {{version}} foi publicado",
           "failed": "Não foi possível publicar {{name}}. Tente mais tarde.",
           "networkUnreachable": "Não foi possível publicar {{name}}: sem ligação de rede. Pode tentar novamente.",
+          "audienceChanged": "A visibilidade de {{name}} mudou. Volte a confirmá-la antes de publicar.",
+          "audienceChangedVersionUsed": "A visibilidade de {{name}} mudou e este número de versão já está a ser utilizado. Aumente o número da versão e volte a confirmar a visibilidade antes de publicar.",
           "versionExists": "{{name}} {{version}}: Esta versão já foi submetida. Altere o número da versão e instale o plugin atualizado antes de o submeter novamente para revisão.",
           "notAllowed": "{{name}} não foi publicado: este plugin não pode ser publicado agora",
           "expired": "O carregamento de {{name}} expirou. Publique novamente."
@@ -12315,6 +12317,7 @@
         "choose": "Escolher departamentos ou membros",
         "add": "Adicionar",
         "keepCurrent": "Manter a visibilidade atual",
+        "reuseNotice": "As próximas versões manterão esta visibilidade. Se mudar, voltaremos a pedir a sua confirmação.",
         "requireOne": "Escolha pelo menos um departamento ou membro",
         "tooMany": "{{kind}}: no máximo {{max}}, {{count}} selecionados. Remova alguns primeiro.",
         "notFound": "Não encontrado",

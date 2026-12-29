@@ -487,6 +487,8 @@ export class PluginPublisherOrchestrator {
           prepared = await record.api.prepare({
             sizeBytes: digest.sizeBytes,
             sha256: digest.sha256,
+            ...(audienceContext?.kind === 'editable' && audienceContext.audienceRevision
+              ? { expectedAudienceRevision: audienceContext.audienceRevision } : {}),
             ...(visibilityAudience ? { visibilityAudience } : {}),
           });
         } catch (error) {
@@ -707,6 +709,10 @@ export class PluginPublisherOrchestrator {
   }
 
   private applyStatus(record: TransferRecord, status: PluginMemberUploadStatusResponse): void {
+    const failure = status.failure;
+    const errorCode = failure?.audienceChanged
+      ? failure.code === 'PUBLISH_VERSION_EXISTS' ? 'PUBLISH_AUDIENCE_CHANGED_VERSION_USED' : 'PUBLISH_AUDIENCE_CHANGED'
+      : failure?.code ?? null;
     const stage: PluginPublisherStage =
       status.status === 'succeeded'
         ? 'succeeded'
@@ -722,9 +728,9 @@ export class PluginPublisherOrchestrator {
       reviewStatus: status.reviewStatus,
       ghostId: status.ghostId,
       version: status.version,
-      failure: status.failure,
-      errorCode: status.failure?.code ?? null,
-      message: status.failure?.message ?? (status.status === 'expired' ? '上传会话已过期' : null),
+      failure: failure && { code: failure.code, knownCode: failure.knownCode, message: failure.message },
+      errorCode,
+      message: failure?.message ?? (status.status === 'expired' ? '上传会话已过期' : null),
     });
   }
 

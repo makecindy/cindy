@@ -223,9 +223,8 @@ const D_GHOST_FORGE_PUBLISH = [
   "仅企业组织成员可用;个人账号不可用。",
   "本工具立即返回 transferId(以及稍后才有的 uploadId),传输在后台跑;",
   "用 ghost_forge_publish_status 查阶段与结果。不要把它和 ghost_forge_pack 混成一次调用:",
-  "打包失败和发布失败语义不同。主机会弹出确认屏(组织 / 插件 id / 版本 / 大小 / 可见范围),",
-  "用户在确认屏选择可见范围并确认后才真正开传；不要额外询问可见范围。",
-  "用户主动说了只给哪些部门、成员或邮箱时，把原话里的名字放进 audience_hint，确认屏会预先选好，对不上的名字由用户在确认屏补选；用户没说时不要传。",
+  "只有用户明确要求发布时才调用。已由本人确认且未变的可见范围会直接沿用，其他情况由主机显示确认屏，不要额外询问。",
+  "用户要求调整范围时必须传 audience_hint：全员用 {mode:'all'}，只说要调整或重新确认用 {mode:'edit'}，指定部门、成员、邮箱时传原话里的名字供预选。未要求调整时省略。",
   "立即失败会返回结构化 code；传输开始后的失败看 status 的 message,",
   "不要按固定枚举分支。",
 ].join("\n");
@@ -245,15 +244,16 @@ export const ghostForgePublishInputSchema = z
       .string()
       .min(1)
       .describe("ghost_forge_pack(intent=publish) 返回的一次性 publishToken"),
-    audience_hint: z
-      .object({
+    audience_hint: z.union([
+      z.object({ mode: z.enum(["all", "edit"]) }).strict(),
+      z.object({
         departments: audienceHintNames.describe("用户原话里的部门名"),
         members: audienceHintNames.describe("用户原话里的成员姓名或邮箱"),
         emails: audienceHintNames.describe("用户原话里的完整邮箱"),
-      })
-      .strict()
+      }).strict(),
+    ])
       .optional()
-      .describe("仅当用户主动说了可见范围时传；确认屏据此预先选好，不代替用户确认"),
+      .describe("要求调整或重选可见范围时传，由用户在确认屏完成选择"),
   })
   .strict();
 

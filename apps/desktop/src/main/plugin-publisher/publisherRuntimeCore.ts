@@ -266,6 +266,10 @@ export function createPluginPublisherRuntime(ports: PluginPublisherRuntimePorts)
       ...(audienceHint ? { audienceHint } : {}),
       confirm: (facts, signal, audience) => {
         if (task && !task.isCurrent()) return Promise.resolve({ confirmed: false });
+        if (audience?.kind === 'editable' && !audience.isNew && audience.audienceRevision && audience.canReuseAudience) {
+          sourceBinding?.assertCurrent?.();
+          return Promise.resolve({ confirmed: !signal.aborted && (!requester || requester.isLive()) });
+        }
         const ownerStamp = ports.ownerStamp();
         const requesterId = requester && requester.isLive() ? requester.id : 0;
         if (requester && requester.isLive()) trackPublisherConfirmRequester(requester);

@@ -11690,6 +11690,8 @@
           "published": "{{name}} {{version}} 已发布",
           "failed": "{{name}} 发布未成，请稍后再试",
           "networkUnreachable": "{{name}} 发布未成：网络不通，可再试",
+          "audienceChanged": "{{name}} 所示之众已改，请复核而后发布。",
+          "audienceChangedVersionUsed": "{{name}} 所示之众已改，此版号已用。请更版号，复核范围而后发布。",
           "versionExists": "{{name}} {{version}}：此版已送审，请改版本号并安装更新后，重新呈审。",
           "notAllowed": "{{name}} 未发布：此法器今不可发布",
           "expired": "{{name}} 上传已逾时，请复发布"
@@ -12142,6 +12144,7 @@
         "choose": "择部或人",
         "add": "添",
         "keepCurrent": "仍旧域",
+        "reuseNotice": "后发仍用此域，有变再询。",
         "requireOne": "请至少择一部或一人",
         "tooMany": "{{kind}}至多 {{max}} 项，今有 {{count}} 项，请先删之。",
         "notFound": "未寻得",

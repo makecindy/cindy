@@ -330,6 +330,7 @@ export type CindyForgeInstallResult =
     };
 
 export interface CindyForgePublishAudienceHint {
+  mode?: 'all' | 'edit';
   departments?: string[];
   members?: string[];
   emails?: string[];

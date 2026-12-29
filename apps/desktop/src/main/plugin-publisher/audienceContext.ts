@@ -46,7 +46,7 @@ function cleanHintList(values: readonly string[] | undefined): string[] {
   return result;
 }
 
-export function normalizeAudienceHint(hint: PublisherAudienceHint | undefined): Required<PublisherAudienceHint> | null {
+export function normalizeAudienceHint(hint: PublisherAudienceHint | undefined) {
   if (!hint) return null;
   const normalized = {
     departments: cleanHintList(hint.departments),
@@ -58,7 +58,7 @@ export function normalizeAudienceHint(hint: PublisherAudienceHint | undefined): 
 
 export async function resolveAudienceHint(
   api: AudienceContextDeps['api'],
-  hint: Required<PublisherAudienceHint>,
+  hint: NonNullable<ReturnType<typeof normalizeAudienceHint>>,
   signal: AbortSignal,
 ): Promise<{
   departmentIds: string[];
@@ -140,7 +140,7 @@ export async function loadPublisherAudienceContext(
 ): Promise<PublisherAudienceContext> {
   const hint = normalizeAudienceHint(input.hint);
   const keep = (reason?: 'legacyRoles'): PublisherAudienceContext =>
-    hint ? { kind: 'blocked', reason: reason ?? 'locked' } : { kind: 'locked', ...(reason ? { reason } : {}) };
+    hint || input.hint?.mode ? { kind: 'blocked', reason: reason ?? 'locked' } : { kind: 'locked', ...(reason ? { reason } : {}) };
   let context: Awaited<ReturnType<PluginAuthorApi['publishContext']>>;
   try {
     context = await deps.api.publishContext(input.ghostId, signal);
@@ -158,7 +158,14 @@ export async function loadPublisherAudienceContext(
     members = context.visibilityAudienceMembers;
   }
 
-  if (!hint) return { kind: 'editable', isNew, current, initial: current, members, unresolved: [] };
+  const revision = context.audienceRevision ? { audienceRevision: context.audienceRevision } : {};
+  if (!hint) {
+    const reuse = !input.hint && context.exists && context.audienceRevision && context.canReuseAudience;
+    return {
+      kind: 'editable', isNew, current, initial: input.hint?.mode === 'all' ? ALL : current,
+      members, unresolved: [], ...revision, ...(reuse ? { canReuseAudience: true } : {}),
+    };
+  }
   const resolved = await resolveAudienceHint(deps.api, hint, signal);
   const initial: AuthorVisibilityAudience | { type: 'matchAny' } = {
     type: 'matchAny',
@@ -170,6 +177,7 @@ export async function loadPublisherAudienceContext(
   return {
     kind: 'editable',
     isNew,
+    ...revision,
     current,
     initial,
     members: [...known.values()],

@@ -11704,6 +11704,8 @@
           "published": "{{name}} {{version}} 已發佈",
           "failed": "{{name}} 發佈失敗，請稍後重試",
           "networkUnreachable": "{{name}} 發佈失敗：網路無法連線，可以重試",
+          "audienceChanged": "{{name}} 的可見範圍已變更，請重新確認後發布。",
+          "audienceChangedVersionUsed": "{{name}} 的可見範圍已變更，目前的版本號已被使用。請更新版本號並重新確認範圍後發布。",
           "versionExists": "{{name}} {{version}}：此版本已經送審，請更改版本號並安裝更新後重新提交審核。",
           "notAllowed": "{{name}} 未發佈：這個插件目前不能發佈",
           "expired": "{{name}} 上傳已過期，請重新發佈"
@@ -12142,6 +12144,7 @@
         "choose": "選擇部門或成員",
         "add": "新增",
         "keepCurrent": "沿用目前範圍",
+        "reuseNotice": "之後發佈時會自動沿用此範圍，變更時再確認。",
         "requireOne": "請至少選擇一個部門或成員",
         "tooMany": "{{kind}}最多 {{max}} 項，目前 {{count}} 項，請先刪減。",
         "notFound": "找不到",

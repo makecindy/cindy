@@ -612,6 +612,7 @@
     "all": "Alle Mitglieder",
     "specified": "Bestimmte Abteilungen und Mitglieder",
     "keepCurrent": "Aktuelle Sichtbarkeit beibehalten",
+    "reuseNotice": "Künftige Versionen behalten diese Sichtbarkeit. Bei Änderungen fragen wir erneut nach.",
     "blockedLocked": "Du kannst die Sichtbarkeit dieses Plugins nicht ändern, oder sie konnte gerade nicht gelesen werden. Brich ab und veröffentliche ohne Angabe, oder bitte den Autor des Plugins, sie zu ändern.",
     "blockedLegacyRoles": "Die aktuelle Sichtbarkeit dieses Plugins enthält veraltete Rollenbedingungen und kann beim Veröffentlichen nicht geändert werden. Brich ab und veröffentliche ohne Angabe, und ändere sie danach in den Plugin-Details.",
     "notFound": "Nicht gefunden",

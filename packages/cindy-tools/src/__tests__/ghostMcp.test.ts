@@ -2055,13 +2055,20 @@ describe("cindy_ghosts · ghost_forge(锻造)", () => {
     });
     await handleForgePublish(deps, input);
     await handleForgePublish(deps, { token: "publish-token-4" });
+    for (const mode of ["all", "edit"]) {
+      await handleForgePublish(deps, ghostForgePublishInputSchema.parse({ token: "publish-token-5", audience_hint: { mode } }));
+    }
     expect(requests).toEqual([
       { token: "publish-token-3", audienceHint: { departments: ["技术部"], members: ["王一鸣"] } },
       { token: "publish-token-4" },
+      { token: "publish-token-5", audienceHint: { mode: "all" } },
+      { token: "publish-token-5", audienceHint: { mode: "edit" } },
     ]);
     for (const audience_hint of [
       { departments: ["技术部"], file: "/tmp/x.cindy" },
       { visibilityAudience: { type: "all" } },
+      { mode: "all", members: ["小明"] },
+      { mode: "skip" },
       { members: Array.from({ length: 21 }, (_, index) => `m${index}`) },
     ]) {
       expect(ghostForgePublishInputSchema.safeParse({ token: "t", audience_hint }).success).toBe(false);
