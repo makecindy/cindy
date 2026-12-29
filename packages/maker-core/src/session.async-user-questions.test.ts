@@ -136,6 +136,29 @@ describe.each(['claude-code', 'pi', 'codex'] as const)('%s terminal-aligned asyn
     } finally { await s.session.close(); }
   });
 
+  it('invalidates submitted answers behind a stopped dispatch, but allows a fresh submission', async () => {
+    const origin = { kind: 'user', surface: 'im' } as const;
+    const s = await setup(agentKind, origin);
+    let generation = 0;
+    let stop!: () => void;
+    const blocked = new Promise<void>(resolve => { stop = resolve; });
+    const dispatch = vi.fn().mockImplementationOnce(async () => { await blocked; throw new Error('stopped'); });
+    s.session.setAsyncQuestionAnswerDispatcher(dispatch, source => source === origin ? generation : undefined);
+    try {
+      const first = s.session.submitAsyncQuestionAnswer(s.ask(), answer);
+      const id = s.ask();
+      const second = s.session.submitAsyncQuestionAnswer(id, answer);
+      await vi.waitFor(() => expect(dispatch).toHaveBeenCalledOnce());
+      generation++;
+      stop();
+      await expect(first).rejects.toThrow('stopped');
+      await expect(second).rejects.toThrow('Question session changed');
+      expect(dispatch).toHaveBeenCalledOnce();
+      await expect(s.session.submitAsyncQuestionAnswer(id, answer)).resolves.toBe(true);
+      expect(dispatch).toHaveBeenCalledTimes(2);
+    } finally { stop(); await s.session.close(); }
+  });
+
   it('gives an answer already being submitted priority over withdrawal', async () => {
     const s = await setup(agentKind);
     let release!: () => void;

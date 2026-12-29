@@ -14,7 +14,9 @@ export class GuestQuestionOwner {
   retired = false;
   private readonly inputs = new Map<MemberAnswer, Promise<void> | undefined>();
 
-  constructor(private schedule?: () => void) {}
+  generation = 0;
+
+  constructor(private schedule?: () => void, private isPaused?: () => boolean) {}
 
   prepare(sessionId: string, origin: SendOrigin, signal: AbortSignal) {
     const controller = new AbortController();
@@ -26,16 +28,18 @@ export class GuestQuestionOwner {
       live: () => (preparing && !controller.signal.aborted) || !!input?.live(),
       stop: async () => { cancel(); if (input?.live()) await input.stop(); },
     };
-    const ready = new Promise<void>(resolve => { entry.admit = resolve; });
-    this.track(entry);
-    if (this.retired || signal.aborted) cancel();
-    else {
-      signal.addEventListener('abort', cancel, { once: true });
+    const admit = () => new Promise<void>(resolve => {
+      entry.admit = resolve;
       if (this.schedule) this.schedule();
       else this.advance();
-    }
+    });
+    this.track(entry);
+    if (this.retired || signal.aborted) cancel();
+    else signal.addEventListener('abort', cancel, { once: true });
     return {
-      ready, signal: controller.signal,
+      ready: controller.signal.aborted ? Promise.resolve() : admit(),
+      paused: () => !controller.signal.aborted && this.isPaused?.(),
+      admit, signal: controller.signal,
       claim: (accepted: AnswerInput) => { input = accepted; },
       release: () => {
         signal.removeEventListener('abort', cancel);
@@ -59,6 +63,7 @@ export class GuestQuestionOwner {
 
   advance(sessionId?: string) {
     if (this.retired) return false;
+    if (this.isPaused?.()) return this.has();
     let current = sessionId;
     for (const [input, stopping] of this.inputs) {
       if (!stopping && !input.live()) this.inputs.delete(input);
@@ -76,6 +81,7 @@ export class GuestQuestionOwner {
   }
 
   stopLive() {
+    this.generation++;
     const pending: Promise<void>[] = [];
     for (const [input, stopping] of this.inputs) {
       if (stopping) pending.push(stopping);
@@ -106,6 +112,7 @@ export class GuestQuestionOwner {
   retire() {
     this.retired = true;
     this.schedule = undefined;
+    this.isPaused = undefined;
     return this.stopLive();
   }
 }

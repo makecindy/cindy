@@ -70,28 +70,35 @@ export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, bu
       stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(item, isMobileControllerInvoke()), remote, { rendererInput }),
       remote, readDeviceLinkInvokeSourceDevice(),
     );
-    assertCurrent();
-    const claimInput = () => {
+    const withAdmission = async <T>(action: () => T) => {
+      while (preparing?.paused()) await preparing.admit();
       assertCurrent();
+      return action();
+    };
+    const claimInput = () => {
       if (preparing) preparing.claim(inputCoordinator.ownQuestionInput(session.id, item.clientId));
     };
+    assertCurrent();
     const channelAnswer = !sharedTask && hasChannelQuestionRoute(origin);
     if (channelAnswer) stampTelegramQuestionAnswer(item, origin);
     if (!pausedBeforeAnswer && (!channelAnswer || session.getCurrentTurnOrigin() === questionSourceTurn(origin))) {
-      const outcome = await inputCoordinator.steerControlInput(session.id, { item, touchUserSend: true }, {
-        session, turnGeneration: session.getTurnGeneration(), beforeMutation: async () => claimInput(),
-      });
+      const turnGeneration = session.getTurnGeneration();
+      const outcome = await withAdmission(() => inputCoordinator.steerControlInput(session.id, { item, touchUserSend: true }, {
+        session, turnGeneration, beforeMutation: () => withAdmission(claimInput),
+      }));
       if (outcome === 'steered' || outcome === 'queued') {
         noteAsyncQuestionReplyClientId(requestId, item.clientId);
         return;
       }
       if (outcome === 'rejected') throw new Error('Question answer was not accepted');
     }
-    claimInput();
-    inputCoordinator.enqueue(session.id, item);
-    noteAsyncQuestionReplyClientId(requestId, item.clientId);
-    if (pausedBeforeAnswer && inputCoordinator.getProjection(session.id).queuePaused &&
-      !inputCoordinator.isPausedForUncertainDelivery(session.id)) inputCoordinator.resume(session.id);
+    await withAdmission(() => {
+      claimInput();
+      inputCoordinator.enqueue(session.id, item);
+      noteAsyncQuestionReplyClientId(requestId, item.clientId);
+      if (pausedBeforeAnswer && inputCoordinator.getProjection(session.id).queuePaused &&
+        !inputCoordinator.isPausedForUncertainDelivery(session.id)) inputCoordinator.resume(session.id);
+    });
   };
   return async (...[session, text, signal, requestId, displayText, origin, attachments]: Answer) => {
     const owner = getDeviceLinkInvokeContext()?.sharedTask ? undefined : questionAnswerOwner(origin);

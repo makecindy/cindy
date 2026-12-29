@@ -846,7 +846,9 @@ export class Session {
       origin: SendOrigin | null,
       attachments?: import('./types/events.js').AskUserQuestionImageAttachment[],
     ) => Promise<void>,
+    submissionGeneration?: AsyncUserQuestions['submissionGeneration'],
   ): void {
+    this.asyncUserQuestions.submissionGeneration = submissionGeneration;
     this.asyncQuestionAnswerDispatcher = dispatch;
   }
 

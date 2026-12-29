@@ -9963,7 +9963,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       const waiting = permission(primary, 'request-a');
       await waitForAssertion(() => expect(decisions.has('request-a')).toBe(true));
       if (outcome !== 'allow') await send('ou_b', 'om_b');
-      await waitForAssertion(() => expect(member.send).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(member.send).toHaveBeenCalledOnce(), { interval: 5, timeout: 350 });
       expect(forMember).toHaveBeenCalledWith(primary.session.id, 'ou_b');
       expect(primary.send).toHaveBeenCalledOnce();
       expect(scope(primary)).toMatchObject({ respondent: 'ou_a', triggerMessageId: 'om_a' });
@@ -10014,7 +10014,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       await waitForAssertion(() => expect(scope(member)).toBeNull());
       findMember.mockResolvedValueOnce({ ...await findMember(), id: second.session.id });
       await send('ou_c', 'om_c');
-      await waitForAssertion(() => expect(scope(second)).toMatchObject({ respondent: 'ou_c' }));
+      await vi.waitFor(() => expect(scope(second)).toMatchObject({ respondent: 'ou_c' }), { interval: 5, timeout: 350 });
       const enqueue = vi.fn();
       let live = true;
       const options = {

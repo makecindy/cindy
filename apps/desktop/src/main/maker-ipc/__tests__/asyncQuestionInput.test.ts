@@ -25,13 +25,13 @@ import {
   isAnsweredAsyncQuestionClientId,
 } from '@cindy/maker-shared/interaction';
 
-function harness(ownedInput?: (sessionId: string, clientId: string) => { live(): boolean; stop(): Promise<void> }, id = 'task') {
+function harness(ownedInput?: (sessionId: string, clientId: string) => { live(): boolean; stop(): Promise<void> }, id = 'task', currentOrigin: SendOrigin | null = null) {
   let paused = false;
   const generation = 1;
   let held = false;
   let uncertain = false;
   const inputBoundary = new AbortController();
-  const session = { id, getTurnGeneration: () => 3, getCurrentTurnOrigin: () => null };
+  const session = { id, getTurnGeneration: () => 3, getCurrentTurnOrigin: () => currentOrigin };
   const coordinator = {
     ownQuestionInput: ownedInput,
     ensureQueueRestored: vi.fn(async () => {}),
@@ -40,7 +40,7 @@ function harness(ownedInput?: (sessionId: string, clientId: string) => { live():
     getGeneration: () => generation,
     getInputAbortSignal: () => inputBoundary.signal,
     isPausedForUncertainDelivery: () => uncertain,
-    steerControlInput: vi.fn(async () => 'not-attempted'),
+    steerControlInput: vi.fn(async (_id: string, _item: unknown, _turn: { beforeMutation(): Promise<void> }) => 'not-attempted'),
     enqueue: vi.fn(), resume: vi.fn(),
   };
   const build = vi.fn(async (params: { message: string }) => ({ ...params, text: params.message }));
@@ -117,6 +117,46 @@ it('keeps a failed answer stop retryable without repeating successful stops', as
   await owner.retire();
   expect(stop).toHaveBeenCalledTimes(2);
   expect(other).toHaveBeenCalledOnce();
+});
+
+it.each(['build', 'steer', 'fallback', 'stop'])('rechecks group admission at the answer boundary (%s)', async phase => {
+  let paused = false;
+  const owner = new GuestQuestionOwner(undefined, () => paused);
+  const origin = guestImQuestionOrigin(undefined, owner);
+  const own = vi.fn(() => ({ live: () => true, stop: vi.fn() }));
+  const h = harness(own, 'task', origin);
+  const admission = vi.spyOn(owner, 'advance');
+  h.build.mockImplementationOnce(async params => {
+    paused = phase === 'build' || phase === 'stop';
+    return { ...params, text: params.message };
+  });
+  h.coordinator.steerControlInput.mockImplementationOnce(async (_id, _item, turn) => {
+    if (phase === 'steer') {
+      paused = true;
+      await turn.beforeMutation();
+      return 'steered';
+    }
+    paused = phase === 'fallback';
+    return 'not-attempted';
+  });
+  const pending = h.run('answer', origin);
+  await vi.waitFor(() => expect(admission).toHaveReturnedWith(true));
+  expect(own).not.toHaveBeenCalled();
+  expect(h.coordinator.enqueue).not.toHaveBeenCalled();
+  if (phase === 'build' || phase === 'stop') expect(h.coordinator.steerControlInput).not.toHaveBeenCalled();
+  if (phase === 'stop') {
+    await owner.stopLive();
+    await expect(pending).rejects.toThrow('Question session changed');
+    expect(owner.has()).toBe(false);
+    return;
+  }
+  paused = false;
+  owner.advance();
+  await pending;
+  expect(own).toHaveBeenCalledOnce();
+  expect(h.coordinator.enqueue).toHaveBeenCalledTimes(phase === 'steer' ? 0 : 1);
+  expect(h.noteAsyncQuestionReplyClientId).toHaveBeenCalledOnce();
+  await owner.retire();
 });
 
 it.each(['restore', 'build'])('stops only answers already preparing during %s', async phase => {

@@ -2184,6 +2184,7 @@ import {
   publishUiTurnDispatching,
   publishUiTurnUndispatched,
 } from './uiContinuationSignal.js';
+import { questionAnswerOwner } from './telegramQuestionReply.js';
 import { createAsyncQuestionInputDispatcher, submitIpcQuestionAnswer } from './asyncQuestionInput.js';
 import {
   channelReplyRequestFor,
@@ -8932,7 +8933,7 @@ export function wireSessionToIpc(session: ReturnType<Maker['getSession']>): void
   session.setAsyncQuestionAnswerDispatcher((...answer) => {
     if (!asyncQuestionInputDispatcher) throw new Error('Question input dispatcher is unavailable');
     return asyncQuestionInputDispatcher(session, ...answer);
-  });
+  }, origin => questionAnswerOwner(origin)?.generation);
 
   const usageAccount = bindSessionUsageAccount(() => {
     turnModelPromiseBySession.delete(session.id);

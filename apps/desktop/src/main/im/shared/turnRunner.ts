@@ -3187,7 +3187,9 @@ export function createTurnRunner(
     if (!turnRequesterIsOwner) {
       const parent = item.groupParent;
       const owner = parent && item.channelToolScope?.channel === 'feishu'
-        ? parent.memberAnswers ??= Object.assign(new GuestQuestionOwner(() => advanceMemberAnswers(parent)), {
+        ? parent.memberAnswers ??= Object.assign(new GuestQuestionOwner(
+          () => advanceMemberAnswers(parent), () => runtime.isExecutionPaused(parent.makerSession.id),
+        ), {
           parentId: parent.makerSession.id, botId: item.channelToolScope.botId, userId: parent.userId,
           account: captureImAccountGeneration(),
         }) : undefined;
@@ -3291,10 +3293,7 @@ export function createTurnRunner(
   }
 
   function advanceMemberAnswers(state: SessionState): void {
-    if (!state.memberAnswers) return;
-    const waiting = runtime.isExecutionPaused(state.makerSession.id)
-      ? state.memberAnswers.has() : state.memberAnswers.advance(state.memberDispatch?.rowId);
-    if (waiting) armDispatchRetry(state, state.userId);
+    if (state.memberAnswers?.advance(state.memberDispatch?.rowId)) armDispatchRetry(state, state.userId);
   }
 
   function waitsForMemberDispatch(state: SessionState, item: QueuedSend): boolean {
