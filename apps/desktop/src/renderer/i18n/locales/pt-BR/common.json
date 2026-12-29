@@ -15417,7 +15417,6 @@
       "doneCount_one": "{{count}} concluída",
       "doneCount_other": "{{count}} concluídas",
       "recentTasks": "Tarefas recentes",
-      "silentTasks": "Tarefas silenciosas",
       "channelSessions": "Tarefas de mensagens",
       "activeTasksHint": "Ver o resultado não conclui a tarefa.",
       "unread": "Resultado não lido",
@@ -21191,6 +21190,10 @@
       "dismissTitle": "Fechar aviso de falha anterior"
     },
     "worktreeCheckoutPending": "O espaço {{workspace}} aguarda checkout. O branch {{branch}} só será criado no checkout. O snapshot somente leitura limita as chamadas de plugins e o acesso externo e bloqueia ações na área de trabalho. Peça à Cindy para fazer checkout e continuar aqui. A ausência de uma ferramenta não indica se o plugin está instalado e autorizado ou se o gateway funciona.",
+    "worktreeCheckoutRecovery": "Para consultas externas com SSH ou outras ferramentas, solicite uma cópia isolada nesta tarefa e confirme o checkout. As permissões da tarefa continuam valendo.",
+    "worktreeCheckoutInsert": "Inserir pedido de checkout",
+    "worktreeCheckoutRequest": "Solicite uma cópia isolada e continue minha consulta externa com as ferramentas indicadas.",
+    "worktreeCheckoutInsertFailed": "Não foi possível inserir o pedido. Tente novamente quando o campo de entrada estiver disponível.",
     "worktreeRestoreBanner": {
       "text": "O worktree “{{name}}” desta tarefa foi removido (diretório ausente).",
       "textAutoRestoreFailed": "Não foi possível restaurar automaticamente o worktree “{{name}}” ao enviar a mensagem: {{message}}.",

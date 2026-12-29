@@ -1179,6 +1179,73 @@ describe.runIf(posix)('Claude Code style Bash', () => {
   });
 });
 
+describe('background command handoff', () => {
+  const command = () => `"${process.execPath.replace(/\\/g, '/')}" -e "console.log('ready'); const t=setInterval(()=>{if(require('fs').existsSync('finish')){clearInterval(t);console.log('finished')}},30)"`;
+
+  it('keeps the same process, output cursor and exit notification after the old executor closes', async () => {
+    const before = vi.fn();
+    const after = vi.fn();
+    const { executor: source } = makeExecutor('normal', { onBackgroundJobExit: before });
+    const { executor: target } = makeExecutor('normal', { onBackgroundJobExit: after });
+    try {
+      const result = await source.callTool('Bash', { command: command(), run_in_background: true });
+      expect(result.isError).toBeFalsy();
+      const [{ taskId }] = source.listActiveBackgroundTasks();
+      const output = source.findBackgroundTaskOutputFile(taskId)!;
+      await vi.waitFor(() => expect(fs.readFileSync(output, 'utf8')).toContain('ready'), { timeout: 5000 });
+      expect(text(await source.callTool('BashOutput', { bash_id: taskId }))).toContain('ready');
+      source.transferBackgroundJobsTo(target);
+      expect(source.stopBackgroundTask(taskId)).toBe(false);
+      await source.close();
+      expect(target.findBackgroundTaskOutputFile(taskId)).toBe(output);
+      expect(target.listActiveBackgroundTasks()).toMatchObject([{ taskId }]);
+      fs.writeFileSync(path.join(project, 'finish'), '');
+      await vi.waitFor(() => expect(after).toHaveBeenCalledExactlyOnceWith(
+        { id: taskId, exitCode: 0, errored: false }, 0,
+      ), { timeout: 5000 });
+      const tail = text(await target.callTool('BashOutput', { bash_id: taskId }));
+      expect(tail).toContain('finished');
+      expect(tail).not.toContain('ready');
+      expect(before).not.toHaveBeenCalled();
+      await target.close();
+      expect(fs.existsSync(output)).toBe(false);
+    } finally {
+      await Promise.all([source.close(), target.close()]);
+    }
+  });
+
+  it('transfers work counts and stop control without reactivating cancelled notifications', async () => {
+    const counts: string[] = [];
+    const exit = vi.fn();
+    const updates = vi.fn();
+    const shell = (name: string, epoch: number) => new ShellSession({
+      workingDir: project, tempDir: path.join(root, name), isAllowedCwd: cwd => cwd === project,
+      backgroundNotificationEpoch: () => epoch, onBackgroundJobExit: exit,
+      onBackgroundWorkChanged: count => counts.push(`${name}:${count}`),
+      onBackgroundTaskUpdate: updates,
+    });
+    const source = shell('old', 1);
+    const target = shell('new', 2);
+    try {
+      await source.startBackground(command(), project);
+      await source.startBackground(command(), project, 0);
+      const [active, cancelled] = source.listActiveBackgroundTasks();
+      source.transferBackgroundJobsTo(target);
+      await source.close();
+      expect(counts).toEqual(['old:1', 'new:1', 'old:0']);
+      expect(target.stopBackgroundTask(active.taskId)).toBe(true);
+      expect(counts.at(-1)).toBe('new:0');
+      expect(updates).toHaveBeenLastCalledWith(expect.objectContaining({ taskId: active.taskId, status: 'stopped' }));
+      fs.writeFileSync(path.join(project, 'finish'), '');
+      await vi.waitFor(async () => expect((await target.readBackground(cancelled.taskId)).text)
+        .toContain('<status>completed</status>'), { timeout: 5000 });
+      expect(exit).not.toHaveBeenCalled();
+    } finally {
+      await Promise.all([source.close(), target.close()]);
+    }
+  });
+});
+
 describe('raw operations for Pi', () => {
   it.each([
     ['EACCES', 'EACCES'],
