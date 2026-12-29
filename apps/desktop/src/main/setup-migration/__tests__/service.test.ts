@@ -645,6 +645,31 @@ describe('setup migration service', () => {
     await expect(service.handleRemote({ action: 'write' })).rejects.toThrow('SETUP_SNAPSHOT_INVALID');
   });
 
+  it.each(['switch', 'return', 'pending'])('keeps guide state intact during an owner %s', async (change) => {
+    const gate = Promise.withResolvers<boolean>();
+    const seeded = harness({ looksNew: () => gate.promise });
+    const pending = change === 'pending';
+    seeded.state().pendingMigrationOffer = pending;
+    let generation = 1;
+    const scope = {
+      document: {}, senderId: 1, generation,
+      assertDelivery: vi.fn(),
+      assertCurrent() { if (generation !== 1) throw new Error('stale'); },
+    };
+    const answer = seeded.service.firstRunGuide(pending ? { pendingOnly: true } : undefined, scope);
+    seeded.setOwner('owner-b');
+    generation++;
+    if (change === 'return') seeded.setOwner('owner-a');
+    gate.resolve(!pending);
+    await expect(answer).resolves.toMatchObject({ show: false });
+    expect(seeded.state()).toMatchObject({ suggestionDismissed: false, pendingMigrationOffer: pending });
+    if (!pending) {
+      const current = { ...scope, generation, assertCurrent: vi.fn() };
+      await expect(seeded.service.firstRunGuide(undefined, current)).resolves.toMatchObject({ show: true });
+      await expect(seeded.service.firstRunGuide(undefined, current)).resolves.toMatchObject({ show: false });
+    }
+  });
+
   it('shows the guide once on a new computer, caches the probed snapshot for immediate preview, and leads with migration', async () => {
     const { service, remote, state } = harness();
     const first = await service.firstRunGuide();

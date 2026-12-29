@@ -49,7 +49,7 @@ afterEach(() => {
   act(() => closeSetupMigration());
   act(() => clearSetupMigrationOfferBanner());
   act(() => stopSetupMigrationWalkthrough());
-  closeFirstRunGuide();
+  act(() => closeFirstRunGuide());
   cleanup();
   translation.t = (key) => key;
   auth.current = null;
@@ -317,6 +317,70 @@ it('stays quiet for a session restored at startup, while keeping the preferences
   expect(setupMigration.firstRunGuide).not.toHaveBeenCalled();
   expect(getFirstRunGuideState().open).toBe(false);
   expect(setupMigration.host.ready).toHaveBeenCalledTimes(2);
+});
+
+it.each(['switch', 'return', 'generation'])('ignores stale sign-in guide checks across an owner %s', async (change) => {
+  const { setupMigration } = installApi();
+  vi.useFakeTimers();
+  const legacy = Promise.withResolvers<{ phase: string }>();
+  const getState = vi.fn(async () => ({ phase: 'done' })).mockReturnValueOnce(legacy.promise);
+  Object.assign(window.electronAPI ?? {}, { legacyMigration: { getState } });
+  auth.current = signedOut;
+  const view = render(<SetupMigrationHost />);
+  auth.current = signedIn;
+  view.rerender(<SetupMigrationHost />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(2100); });
+  expect(getState).toHaveBeenCalledTimes(1);
+  if (change !== 'generation') {
+    auth.current = { ...signedIn, dataOwnerId: 'other', dataOwnerGeneration: 4 };
+    view.rerender(<SetupMigrationHost />);
+  }
+  if (change !== 'switch') {
+    auth.current = { ...signedIn, dataOwnerGeneration: 5 };
+    view.rerender(<SetupMigrationHost />);
+  }
+  await act(async () => { legacy.resolve({ phase: 'done' }); });
+  expect(setupMigration.firstRunGuide).not.toHaveBeenCalled();
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+  expect(setupMigration.firstRunGuide).toHaveBeenCalledTimes(1);
+  expect(setupMigration.firstRunGuide).toHaveBeenCalledWith({ dataOwnerGeneration: change === 'switch' ? 4 : 5 });
+  expect(getFirstRunGuideState().open).toBe(true);
+});
+
+it('discards a stale pending offer after the startup owner returns in another generation', async () => {
+  const { setupMigration } = installApi();
+  vi.useFakeTimers();
+  const read = Promise.withResolvers<{ pendingMigrationOffer: boolean }>();
+  setupMigration.state.mockReturnValueOnce(read.promise);
+  const view = render(<SetupMigrationHost />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(2100); });
+  expect(setupMigration.state).toHaveBeenCalledTimes(1);
+  auth.current = { ...signedIn, dataOwnerId: 'other', dataOwnerGeneration: 4 };
+  view.rerender(<SetupMigrationHost />);
+  auth.current = { ...signedIn, dataOwnerGeneration: 5 };
+  view.rerender(<SetupMigrationHost />);
+  await act(async () => { read.resolve({ pendingMigrationOffer: true }); });
+  expect(setupMigration.firstRunGuide).not.toHaveBeenCalled();
+  expect(screen.queryByText('firstRunGuide.offerBanner.ready')).toBeNull();
+  expect(getFirstRunGuideState().open).toBe(false);
+});
+
+it('leaves the startup offer alone when another owner signs in during pending-only lookup', async () => {
+  const { setupMigration } = installApi();
+  vi.useFakeTimers();
+  setupMigration.state.mockResolvedValue({ pendingMigrationOffer: true });
+  const pending = Promise.withResolvers<SetupMigrationFirstRunGuide>();
+  setupMigration.firstRunGuide.mockReturnValueOnce(pending.promise);
+  const view = render(<SetupMigrationHost />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(2100); });
+  auth.current = { ...signedIn, dataOwnerId: 'other', dataOwnerGeneration: 4 };
+  view.rerender(<SetupMigrationHost />);
+  await act(async () => { pending.resolve({ show: true, migration: true, legacyMigrated: false }); });
+  expect(screen.queryByText('firstRunGuide.offerBanner.ready')).toBeNull();
+  expect(getFirstRunGuideState().open).toBe(false);
+  await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+  expect(setupMigration.firstRunGuide).toHaveBeenCalledTimes(2);
+  expect(getFirstRunGuideState().open).toBe(true);
 });
 
 it('opens the get-started guide once after a sign-in, on the path Main decided', async () => {
@@ -770,7 +834,7 @@ it('resumes the first-run guide after a preference-apply page reload and surface
   });
   render(<SetupMigrationHost />);
   await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
-  expect(setupMigration.firstRunGuide).toHaveBeenCalledWith({ pendingOnly: true });
+  expect(setupMigration.firstRunGuide).toHaveBeenCalledWith({ pendingOnly: true, dataOwnerGeneration: 3 });
   expect(screen.getByText('firstRunGuide.offerBanner.ready')).toBeTruthy();
   expect(getFirstRunGuideState().open).toBe(false);
 });

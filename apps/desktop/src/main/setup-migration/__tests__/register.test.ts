@@ -54,6 +54,7 @@ const h = vi.hoisted(() => {
     disk: '',
     cache: null as { disk: string; value: PersistedSetupMigrationState } | null,
     instance: null as object | null,
+    firstRunGuide: vi.fn(async () => ({ show: true, migration: true, legacyMigrated: false })),
     mainContents: {},
     appSession: { dataOwnerId: 'owner-a' as string | null, generation: 12 },
     boundaryPending: false,
@@ -83,7 +84,7 @@ vi.mock('../../maker-host/override-settings-file.js', () => ({
 vi.mock('../service.js', () => ({
   createSetupMigrationService: (deps: SetupMigrationServiceDeps) => {
     h.deps = deps;
-    return { applyWindowRequest: h.applyWindowRequest, reserveHostPlan: h.reserveHostPlan };
+    return { firstRunGuide: h.firstRunGuide, applyWindowRequest: h.applyWindowRequest, reserveHostPlan: h.reserveHostPlan };
   },
 }));
 vi.mock('../../secrets/providerSecretStore.js', () => ({
@@ -111,6 +112,7 @@ vi.mock('../transfer.js', async (importOriginal) => {
 });
 
 vi.mock('../../appSessionState.js', () => ({
+  onAppSessionInvalidated: vi.fn(),
   activeOwnerScopeKey: () => 'owner-a',
   getActiveAppSession: () => h.appSession,
   isAppSessionBoundaryPending: () => h.boundaryPending,
@@ -221,6 +223,19 @@ beforeEach(() => {
 });
 
 describe('real setup-migration registration callbacks', () => {
+  it.each([false, true])('declines a guide requested by an earlier window generation (pendingOnly %s)', async (pendingOnly) => {
+    const handle = h.ipcHandle.mock.calls.find(([channel]) => channel === SETUP_MIGRATION_IPC.FIRST_RUN_GUIDE)?.[1];
+    const before = h.disk;
+    const sender = { id: 1, mainFrame: {}, isDestroyed: () => false, on: vi.fn() };
+    h.firstRunGuide.mockClear();
+    const answer = await handle({ sender }, { dataOwnerGeneration: 11, pendingOnly });
+    expect(h.firstRunGuide).not.toHaveBeenCalled();
+    expect(answer).toMatchObject({ show: false });
+    expect(h.disk).toBe(before);
+    expect(await handle({ sender }, { dataOwnerGeneration: 12, pendingOnly })).toMatchObject({ show: true });
+    expect(h.firstRunGuide).toHaveBeenCalledTimes(1);
+  });
+
   it('returns reload navigation once, only to the same trusted window and auth generation', () => {
     const handle = h.ipcHandle.mock.calls.find(([channel]) => channel === SETUP_MIGRATION_IPC.RELOAD_RESUME)?.[1];
     const event = { sender: h.mainContents };

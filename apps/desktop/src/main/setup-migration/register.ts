@@ -990,6 +990,10 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
   });
   ipcMain.handle(SETUP_MIGRATION_IPC.FIRST_RUN_GUIDE, (event, rawOptions?: unknown) => {
     assertTrustedAppRendererEvent(event);
+    const generation = (rawOptions as { dataOwnerGeneration?: unknown } | null)?.dataOwnerGeneration;
+    if (generation !== undefined && (isAppSessionBoundaryPending() || generation !== getActiveAppSession().generation)) {
+      return { show: false, migration: false, legacyMigrated: false };
+    }
     const options =
       rawOptions && typeof rawOptions === 'object'
         ? {
