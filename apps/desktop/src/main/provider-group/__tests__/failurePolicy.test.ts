@@ -280,6 +280,7 @@ describe('decideProviderGroupFailure — any computer would fail the same way (s
     ['content policy', { codexErrorInfo: 'cyberPolicy', message: 'x' }, 'policy'],
     ['Codex misalignment policy', { codexErrorInfo: 'misalignmentPolicyViolation', errorStatus: 403, message: 'Policy violation' }, 'policy'],
     ['translator safety refusal reason', { reason: 'provider-safety-refusal', errorStatus: 403, message: 'Blocked' }, 'policy'],
+    ['ACP policy refusal reason', { reason: 'acp-policy-refusal', message: 'Guest turn declined' }, 'policy'],
     ['Anthropic content filtering policy text', { errorStatus: 403, message: 'Output blocked by content filtering policy' }, 'policy'],
     ['OpenAI safety_violation JSON', { message: '{"error":{"code":"safety_violation","message":"Blocked"}}' }, 'policy'],
     ['shared provider scope', { message: 'unexpected status 403 Forbidden: [SHARED_PROVIDER_SCOPE_DENIED] This request is outside the provider shared with you.' }, 'policy'],

@@ -1,4 +1,6 @@
 import {
+  ACP_ACTION_REQUIRED_REASON,
+  ACP_POLICY_REFUSAL_REASON,
   isAccountUsageLimitReachedText,
   isProviderSafetyRefusalError,
   matchesBillingDepletionText,
@@ -431,6 +433,8 @@ export function extractUsageLimitRecoveryHint(
       ),
     );
   if (
+    reason === ACP_ACTION_REQUIRED_REASON ||
+    reason === ACP_POLICY_REFUSAL_REASON ||
     codexErrorInfo === 'cyberPolicy' ||
     codexErrorInfo === 'misalignmentPolicyViolation' ||
     sdkError === 'content_filter' ||

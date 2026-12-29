@@ -1201,6 +1201,24 @@ it('diagnoses a historical execution error through the real message renderer', (
   }
 });
 
+it('renders acp-policy-refusal explanation directly without retry button in MessageRenderer', () => {
+  const refusal = 'Policy declined guest turn: 401 unauthorized token rule.';
+  const onRetryError = vi.fn();
+  const { host, unmount } = mount([{
+    ...msg('policy-refusal-error', JSON.stringify({ message: refusal, reason: 'acp-policy-refusal' }), null),
+    role: 'error',
+  }], {
+    onRetryError,
+    retryErrorClientId: 'policy-refusal-error',
+  });
+  try {
+    expect(host.textContent).toContain(refusal);
+    expect(host.querySelector('[data-testid="message.errorRetry"]')).toBeNull();
+  } finally {
+    unmount();
+  }
+});
+
 describe("device source label", () => {
   const fromPhone = msg("m1", "hi", {
     sourceDevice: { deviceId: "phone-a", name: "快照名", platform: "mobile" },

@@ -17450,7 +17450,8 @@
       "you": "君",
       "rootNotLoaded": "原讯不在已载之录中",
       "rootUnavailable": "原讯已不在私聊中，不能开话题",
-      "openFailed": "话题未开，请再试"
+      "openFailed": "话题未开，请再试",
+      "empty": "尚无话题"
     },
     "projects": {
       "title": "关联之案",
@@ -20686,7 +20687,8 @@
       "usageLimitReachedWithProvider": "{{provider}} 账号已届用量上限",
       "usageLimitReachedWithResetWithProvider": "{{provider}} 账号已届用量上限，计于 {{resetAt}} 复。",
       "usageLimitReachedNoResetWithProvider": "{{provider}} 账号已届用量上限。请俟限复，或更他型再试。",
-      "invalidEncryptedContentWithProvider": "{{provider}} 未能读部分密志。可归原供方，或另起新事以续。"
+      "invalidEncryptedContentWithProvider": "{{provider}} 未能读部分密志。可归原供方，或另起新事以续。",
+      "acpPolicyRefusal": "引擎依其准入之规，拒此一轮之请。"
     },
     "backgroundActivity": {
       "status": "后台子差事方行，模型耗用未止…",
@@ -26773,7 +26775,8 @@
       "starting": "方立…",
       "cancel": "罢",
       "failed": "立新目标未成",
-      "busy": "已有一事方立，请稍候再试"
+      "busy": "已有一事方立，请稍候再试",
+      "attachmentsNotIncluded": "输入框中所附文件、图像与网页批注不随目标而去，立成后仍留于框中。"
     },
     "usageLimitedUntil": "{{time}} 复",
     "capacityRetryAt": "{{time}} 再试",

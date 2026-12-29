@@ -17450,7 +17450,8 @@
       "you": "你",
       "rootNotLoaded": "原訊息不在已載入的紀錄裡",
       "rootUnavailable": "原訊息已不在私聊裡，無法開話題",
-      "openFailed": "話題沒有開啟，請重試"
+      "openFailed": "話題沒有開啟，請重試",
+      "empty": "還沒有話題"
     },
     "projects": {
       "title": "關聯專案",
@@ -20694,7 +20695,8 @@
       "usageLimitReachedWithProvider": "{{provider}} 帳號已達到用量上限",
       "usageLimitReachedWithResetWithProvider": "{{provider}} 帳號已達到用量上限，預計於 {{resetAt}} 恢復。",
       "usageLimitReachedNoResetWithProvider": "{{provider}} 帳號已達到用量上限。請等待用量上限重設，或切換其他模型後再重試。",
-      "invalidEncryptedContentWithProvider": "{{provider}} 無法讀取部分歷史內容。可切回原供應商，或在新任務中繼續。"
+      "invalidEncryptedContentWithProvider": "{{provider}} 無法讀取部分歷史內容。可切回原供應商，或在新任務中繼續。",
+      "acpPolicyRefusal": "引擎根據其存取策略拒絕了本輪請求。"
     },
     "backgroundActivity": {
       "status": "背景子任務執行中，模型用量仍在消耗…",
@@ -26773,7 +26775,8 @@
       "starting": "建立中…",
       "cancel": "取消",
       "failed": "新建目標失敗",
-      "busy": "已有建立正在進行，請稍候再試"
+      "busy": "已有建立正在進行，請稍候再試",
+      "attachmentsNotIncluded": "目前輸入框中的附件、圖片與網頁註釋不會自動帶入目標，建立後會保留在輸入框中。"
     },
     "usageLimitedUntil": "{{time}} 恢復",
     "capacityRetryAt": "{{time}} 重試",
