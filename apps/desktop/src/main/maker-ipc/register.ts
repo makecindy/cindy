@@ -246,8 +246,9 @@ import { phoneDiagnosticRequests, type PhoneDiagnosticSnapshot } from '../phone-
 import { getPluginPublisherConfirmBridge } from '../plugin-publisher/host.js';
 import {
   CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1, CREATE_SESSION_AND_ENQUEUE_CHANNEL, PLUGIN_PUBLISH_CONFIRM_CAPABILITY,
-  type MobilePluginPublishRequest, isScopedPeer, parseProviderSharePeer,
+  type MobilePluginPublishRequest, isScopedPeer, parseProviderSharePeer, providerShareHostPeer, type ProviderShareReceived,
 } from '@cindy/device-link';
+import { logicalPoolShare, poolTargetByShareId } from '../device-link/agentNetPoolTarget.js';
 import { controllerHasTopic, controllerSupports } from '../device-link/subscriptions.js';
 import { handleListDevices, defaultDeps as deviceDirectoryDeps } from '../device-link/ipc.js';
 import { watchNetworkChanges } from '../device-link/networkChanges.js';
@@ -2831,9 +2832,14 @@ function remoteRunRecoveryRoute(sessionId: string, row: SessionRowSnapshot, run:
   const shareId = parseProviderShareAgentDeviceId(run.deviceId);
   if (!shareId) return run.target === run.deviceId ? 'ready' : 'invalid';
   const peer = parseProviderSharePeer(run.target);
-  if (!run.shareIdentity || peer?.role !== 'host' || peer.shareId !== shareId) return 'invalid';
+  if (!run.shareIdentity || peer?.role !== 'host' || logicalPoolShare(peer.shareId) !== shareId) return 'invalid';
+  const poolTarget = poolTargetByShareId(shareId);
+  const poolRun = !!poolTarget && run.target === providerShareHostPeer(poolTarget.resourceId, poolTarget.hostDeviceId);
+  const identity = (share: ProviderShareReceived) => remoteReadShareIdentity(poolRun && poolTarget
+    ? { ...share, hostDeviceId: poolTarget.hostDeviceId, providerId: poolTarget.providerId, status: 'active' }
+    : share);
   const share = findReceivedShare(shareId, { retainUnavailable: true });
-  if (share && remoteReadShareIdentity(share) !== run.shareIdentity) return 'invalid';
+  if (share && identity(share) !== run.shareIdentity) return 'invalid';
   const activePeer = liveDirectGuestSession(sessionId)?.target;
   if (activePeer && activePeer !== run.deviceId && activePeer !== run.target) return 'invalid';
   try {
@@ -2841,7 +2847,7 @@ function remoteRunRecoveryRoute(sessionId: string, row: SessionRowSnapshot, run:
     if (activePeer === run.deviceId && directoryTarget !== run.target) return 'invalid';
     const executable = findReceivedShareForExecution(shareId);
     if (!executable) return 'waiting';
-    return remoteReadShareIdentity(executable) === run.shareIdentity ? 'ready' : 'invalid';
+    return identity(executable) === run.shareIdentity ? 'ready' : 'invalid';
   } catch (error) {
     return error instanceof Error && error.message === PROVIDER_SHARE_UNAVAILABLE_MESSAGE ? 'waiting' : 'invalid';
   }
@@ -30884,6 +30890,7 @@ export function registerComputerUseIpc(): void {
 const generatedImageDelivery = createDesktopGeneratedImageDelivery({
   invoke: remoteBackgroundInvoke,
   liveSharedTaskTarget,
+  logicalShareId: logicalPoolShare,
   resolveSharedOwnerTarget: async (ownerRoute) => resolveRemoteAgentTarget(ownerRoute),
   authorizeSharedTaskHistory: async (sessionId, ownerRoute) => {
     const snapshot = getCurrentDbClientSnapshot();

@@ -928,16 +928,22 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
             if (omission && snapshot.previouslyListedShareIds) for (const id of snapshot.previouslyListedShareIds) {
               if (!next.has(id) && rt.shareAuthorities.get(id) === snapshot.sourceKey) rt.removalReceipts.set(id, omission);
             }
+            const snapshotIdentity = (share: ProviderShareReceived) => {
+              const pool = poolTargetFor(share);
+              return pool
+                ? { memberId: share.memberId, providerId: pool.shareProviderId, hostDeviceId: pool.shareHostDeviceId }
+                : { memberId: share.memberId, providerId: share.providerId, hostDeviceId: share.hostDeviceId };
+            };
             renewed = rt.received.filter(share => {
-              const after = next.get(share.shareId);
+              const after = next.get(share.shareId), expected = snapshotIdentity(share);
               return rt.shareAuthorities.get(share.shareId) === snapshot.sourceKey && after?.status === 'active'
-                && after.memberId === share.memberId && after.providerId === share.providerId && after.hostDeviceId === share.hostDeviceId;
+                && after.memberId === expected.memberId && after.providerId === expected.providerId && after.hostDeviceId === expected.hostDeviceId;
             }).map(share => share.shareId);
             for (const share of rt.received) if (snapshot.previousShareIds.has(share.shareId)
               || next.has(share.shareId) || rt.shareAuthorities.get(share.shareId) === snapshot.sourceKey) {
-              const after = next.get(share.shareId), source = rt.shareAuthorities.get(share.shareId);
+              const after = next.get(share.shareId), source = rt.shareAuthorities.get(share.shareId), expected = snapshotIdentity(share);
               if (source && source !== snapshot.sourceKey || !after || after.status !== 'active'
-                || after.memberId !== share.memberId || after.providerId !== share.providerId || after.hostDeviceId !== share.hostDeviceId) {
+                || after.memberId !== expected.memberId || after.providerId !== expected.providerId || after.hostDeviceId !== expected.hostDeviceId) {
                 unavailable.add(share.shareId);
               }
             }

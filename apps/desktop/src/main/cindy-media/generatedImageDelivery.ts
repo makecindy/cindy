@@ -86,6 +86,7 @@ export interface GeneratedImageDeliveryDeps extends GeneratedImageDeliveryPlatfo
   ): Promise<{ ok: boolean; result?: unknown }>;
   publish(sessionId: string, event: AgentEvent, persistId: string, resolvedContent?: string): void;
   liveSharedTaskTarget?(sessionId: string, ownerRoute: string): string | null;
+  logicalShareId?(shareId: string): string;
   authorizeSharedTaskHistory?(sessionId: string, ownerRoute: string): Promise<string>;
   resolveSharedOwnerTarget?(ownerRoute: string): Promise<string>;
   readSource?(
@@ -115,12 +116,19 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
   const commitChatImageUrls: GeneratedImageDeliveryPlatform['commitChatImageUrls'] = (params, db) =>
     deps.commitChatImageUrls(params, db);
   const t = (key: string) => deps.t(key);
+  const logicalShare = (shareId: string) => deps.logicalShareId?.(shareId) ?? shareId;
 
   async function authorizeSource(sessionId: string, source: string, assertCurrent: () => void) {
     assertCurrent();
     const peer = parseProviderSharePeer(source);
-    const ownerRoute = peer ? `share:${peer.shareId}` : source.startsWith('share:') ? source : null;
+    const ownerRoute = peer ? `share:${logicalShare(peer.shareId)}` : source.startsWith('share:') ? source : null;
     if (!ownerRoute) return source;
+    const live = deps.liveSharedTaskTarget?.(sessionId, ownerRoute);
+    if (live) {
+      const livePeer = parseProviderSharePeer(live);
+      if (livePeer?.role === 'host' && `share:${logicalShare(livePeer.shareId)}` === ownerRoute
+        && (!peer || (peer.role === 'host' && live === source))) return live;
+    }
     if (!deps.authorizeSharedTaskHistory) throw new Error('REMOTE_SOURCE_REQUIRED');
     const target = await deps.authorizeSharedTaskHistory(sessionId, ownerRoute);
     assertCurrent();
@@ -129,7 +137,7 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
       (peer && (peer.role !== 'host' || target !== source)) ||
       !authorizedPeer ||
       authorizedPeer.role !== 'host' ||
-      `share:${authorizedPeer.shareId}` !== ownerRoute
+      `share:${logicalShare(authorizedPeer.shareId)}` !== ownerRoute
     )
       throw new Error('REMOTE_SOURCE_REQUIRED');
     return target;
@@ -140,7 +148,7 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
     const live = deps.liveSharedTaskTarget?.(sessionId, source);
     if (!live) return authorizeSource(sessionId, source, assertCurrent);
     const peer = parseProviderSharePeer(live);
-    if (!peer || peer.role !== 'host' || `share:${peer.shareId}` !== source)
+    if (!peer || peer.role !== 'host' || `share:${logicalShare(peer.shareId)}` !== source)
       throw new Error('REMOTE_SOURCE_REQUIRED');
     return live;
   }
@@ -164,7 +172,7 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
     if (
       !peer ||
       peer.role !== 'host' ||
-      `share:${peer.shareId}` !== legacyOwnerRoute ||
+      `share:${logicalShare(peer.shareId)}` !== legacyOwnerRoute ||
       (source !== legacyOwnerRoute && source !== target)
     )
       throw new Error('REMOTE_SOURCE_REQUIRED');

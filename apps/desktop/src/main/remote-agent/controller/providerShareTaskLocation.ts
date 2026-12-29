@@ -24,6 +24,8 @@ import {
   sharedTaskRecoveryReason,
 } from '../../../shared/sharedTaskRecovery.js';
 import { readAgentNetStandbyPlacement, type AgentNetStandbyPlacement } from './agentNetStandbyPlacement.js';
+import { readAgentNetPoolPlacement } from './agentNetPoolPlacement.js';
+import { poolTargetByShareId } from '../../device-link/agentNetPoolTarget.js';
 
 type SharedTaskAuthorization = { availability?: boolean; standby?: boolean; directStatusBatch?: boolean; target: string; direct: boolean; reused?: boolean; generation?: string; leaseDeadline?: number; wallDeadline?: number; authorizedUntil?: number; renewAt?: number };
 const GRANT_ID = /^[0-9a-f-]{36}$/;
@@ -346,6 +348,15 @@ export async function authorizeSharedTaskHistory(
   signal?.throwIfAborted();
   const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
   if (!shareId) return { target: agentDeviceId, direct: false };
+  const poolTarget = poolTargetByShareId(shareId);
+  if (poolTarget) {
+    const placement = await readAgentNetPoolPlacement(shareId, sessionId).catch(() => undefined);
+    const peer = providerShareHostPeer(poolTarget.resourceId, poolTarget.hostDeviceId);
+    if (placement && placement.target === peer && placement.resourceId === poolTarget.resourceId
+      && placement.hostDeviceId === poolTarget.hostDeviceId && placement.memberId === poolTarget.memberId) {
+      return { target: peer, direct: false };
+    }
+  }
   const assertHistoryCurrent = captureShareAuthorizationFence(shareId, { signal });
   const retained = retainedTasks.get(taskKey(agentDeviceId, sessionId));
   if (retained?.current() && retained.agentKind === agentKind && retained.model === model) {

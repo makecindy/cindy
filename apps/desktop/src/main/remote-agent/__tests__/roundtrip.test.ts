@@ -171,7 +171,7 @@ vi.mock('../../logger.js', () => ({ createLogger: () => historyLogger }));
 const standbyPlacement = vi.hoisted(() => ({ directory: '', real: false, failClear: false, write: vi.fn() }));
 vi.mock('../../appSessionState.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../../appSessionState.js')>();
-  return { ...actual, ownerScopedUserDataPath: (...parts: string[]) => parts[0] === 'agent-net-standby-placements'
+  return { ...actual, ownerScopedUserDataPath: (...parts: string[]) => parts[0] === 'agent-net-standby-placements' || parts[0] === 'agent-net-pool-placements'
     ? path.join(standbyPlacement.directory, ...parts) : actual.ownerScopedUserDataPath(...parts) };
 });
 vi.mock('../controller/agentNetStandbyPlacement.js', async importOriginal => {
@@ -8821,6 +8821,7 @@ it.each(['authorized', 'timeout', 'cancelled'] as const)('gates send on a pendin
 });
 
 it('resumes and sends a pool-backed shared task directly on the approved pool host', async () => {
+  standbyPlacement.directory = root;
   const shareId = 'pool-share';
   const resourceId = 'pool-00000000-0000-4000-8000-000000000001';
   const poolHost = 'pool-host';
@@ -8834,7 +8835,7 @@ it('resumes and sends a pool-backed shared task directly on the approved pool ho
   guestPermission.availabilityOwner = { hostDeviceId: poolHost, hostOnline: true, memberId: 'member-c', providerId: poolProvider };
   replacePoolTargets(new Map([[shareId, { pin: { certificate: {} as never, signature: 'sig' }, resourceId,
     networkId: 'account:pool', rootPublicKey: 'A'.repeat(43), hostDeviceId: poolHost, memberId: 'member-c',
-    providerId: poolProvider, hostDeviceOnline: true }]]));
+    providerId: poolProvider, hostDeviceOnline: true, shareHostDeviceId: 'owner-host', shareProviderId: 'owner-provider' }]]));
   const member = createRemoteAgentHost({
     checkHostedReserve: async () => 'ok' as const, readLimits: () => DEFAULT_REMOTE_AGENT_LIMITS, isAgentAvailable: () => true,
     startHosted: async input => {
@@ -8886,18 +8887,26 @@ it('resumes and sends a pool-backed shared task directly on the approved pool ho
       options: { sessionId: 'pool-task', workingDir: project, model: 'm' } });
     await handle.send({ type: 'user', content: 'first' });
     expect(sends).toEqual(['first']);
+    expect(liveSharedTaskTarget('pool-task', `share:${shareId}`)).toBe(poolPeer);
     const nativeId = handle.id;
     await handle.close();
+    expect(liveSharedTaskTarget('pool-task', `share:${shareId}`)).toBeNull();
     handle = await start({ agentKind: 'claude-code', deviceId: `share:${shareId}`,
       options: { sessionId: 'pool-task', workingDir: project, model: 'm', resumeSessionId: nativeId } });
     await handle.send({ type: 'user', content: 'second' });
     expect(sends).toEqual(['first', 'second']);
+    await handle.close();
+    guestPermission.availabilityOwner = { hostDeviceId: 'owner-host', hostOnline: true, memberId: 'member-c', providerId: 'owner-provider' };
+    handle = await start({ agentKind: 'claude-code', deviceId: `share:${shareId}`,
+      options: { sessionId: 'pool-task', workingDir: project, model: 'm', resumeSessionId: nativeId } });
+    await handle.send({ type: 'user', content: 'third' });
+    expect(sends).toEqual(['first', 'second', 'third']);
     expect(calls.every(call => call.device === poolPeer)).toBe(true);
     expect(calls.some(call => disallowed.has(call.op))).toBe(false);
-    guestPermission.availabilityOwner = { hostDeviceId: 'owner-host', hostOnline: false, memberId: 'member-c' };
+    replacePoolTargets(new Map());
     for (const listener of guestPermission.listeners) listener();
     await expect(handle.send({ type: 'user', content: 'revoked' })).rejects.toThrow();
-    expect(sends).toEqual(['first', 'second']);
+    expect(sends).toEqual(['first', 'second', 'third']);
   } finally {
     await handle?.close();
     await member.dispose();

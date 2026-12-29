@@ -9,12 +9,14 @@ export interface PoolTarget {
   memberId: string;
   providerId: string;
   hostDeviceOnline: boolean;
+  shareHostDeviceId?: string;
+  shareProviderId?: string;
 }
 
 const targets = new Map<string, PoolTarget>();
 
 export function selectPoolTarget(share: ProviderShareReceived, candidates: unknown): PoolTarget | undefined {
-  if (share.status !== 'active' || share.hostOnline || !Array.isArray(candidates)) return;
+  if (share.status !== 'active' || !Array.isArray(candidates)) return;
   return candidates.find(item => item?.hostDeviceOnline === true && item.memberId === share.memberId
     && typeof item.resourceId === 'string' && /^pool-[0-9a-f-]{36}$/.test(item.resourceId)
     && typeof item.hostDeviceId === 'string' && item.hostDeviceId !== share.hostDeviceId
@@ -26,6 +28,10 @@ export function selectPoolTarget(share: ProviderShareReceived, candidates: unkno
 export function replacePoolTargets(next: ReadonlyMap<string, PoolTarget>) {
   targets.clear();
   for (const [id, target] of next) targets.set(id, target);
+}
+
+export function poolTargetByShareId(shareId: string) {
+  return targets.get(shareId);
 }
 
 export function poolTargetFor(share: ProviderShareReceived) {
