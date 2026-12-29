@@ -136,13 +136,13 @@ class CindyIncomingShareModule : Module() {
             )
             val activity = requireNotNull(appContext.currentActivity)
             pendingSave = PendingSave(promise, source)
-            val title = FileSaveSupport.normalizeFileName(fileName)
+            val request = FileSaveSupport.resolveSaveRequest(mimeType, fileName) { extension ->
+              MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+            }
             val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
               addCategory(Intent.CATEGORY_OPENABLE)
-              type = FileSaveSupport.resolveMimeType(mimeType, title) { extension ->
-                MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
-              }
-              putExtra(Intent.EXTRA_TITLE, title)
+              type = request.mimeType
+              putExtra(Intent.EXTRA_TITLE, request.title)
             }
             activity.startActivityForResult(intent, saveRequestCode)
           } catch (error: Exception) {

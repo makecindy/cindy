@@ -15,16 +15,28 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.Locale
 
 internal object FileSaveSupport {
   const val FALLBACK_MIME = "application/octet-stream"
   private const val BUFFER_SIZE = 256 * 1024
   private val MIME_PATTERN = Regex("^[a-z0-9][a-z0-9!#\$&^_.+-]*/[a-z0-9][a-z0-9!#\$&^_.+-]*$")
 
+  data class SaveRequest(val title: String, val mimeType: String)
+
   fun normalizeMimeType(raw: String?): String {
     val value = raw?.substringBefore(';')?.trim()?.lowercase().orEmpty()
     if (value.isEmpty() || value == "*/*" || !MIME_PATTERN.matches(value)) return FALLBACK_MIME
     return value
+  }
+
+  fun resolveSaveRequest(
+    rawMimeType: String?,
+    rawFileName: String?,
+    mimeForExtension: (String) -> String?,
+  ): SaveRequest {
+    val title = normalizeFileName(rawFileName)
+    return SaveRequest(title, resolveMimeType(rawMimeType, title, mimeForExtension))
   }
 
   fun resolveMimeType(raw: String?, fileName: String?, mimeForExtension: (String) -> String?): String {
@@ -33,7 +45,9 @@ internal object FileSaveSupport {
     val name = fileName?.trim().orEmpty()
     val dot = name.lastIndexOf('.')
     if (dot <= 0 || dot == name.length - 1) return FALLBACK_MIME
-    return normalizeMimeType(mimeForExtension(name.substring(dot + 1).lowercase()))
+    // Match the document provider, which lowercases the extension with the default locale.
+    val extension = name.substring(dot + 1).lowercase(Locale.getDefault())
+    return normalizeMimeType(mimeForExtension(extension))
   }
 
   fun normalizeFileName(raw: String?): String {

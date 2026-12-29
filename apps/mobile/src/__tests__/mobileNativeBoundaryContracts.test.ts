@@ -697,6 +697,30 @@ describe('mobile file open-with native boundary contracts', () => {
   });
 });
 
+describe('android save-as native boundary contracts', () => {
+  it('passes the resolved MIME type and sanitized title from the native save entry to the document picker', () => {
+    const module = readFileSync(
+      resolve(
+        process.cwd(),
+        'modules/cindy-incoming-share/android/src/main/java/app/cindy/incomingshare/CindyIncomingShareModule.kt',
+      ),
+      'utf8',
+    ).replace(/\r\n/g, '\n');
+    const saveStart = module.indexOf('AsyncFunction("saveFileAs")');
+    const resultStart = module.indexOf('OnActivityResult', saveStart);
+    expect(saveStart).toBeGreaterThan(-1);
+    expect(resultStart).toBeGreaterThan(saveStart);
+    const saveEntry = module.slice(saveStart, resultStart);
+    expect(saveEntry).toMatch(
+      /FileSaveSupport\.resolveSaveRequest\(mimeType, fileName\)\s*\{\s*extension\s*->\s*MimeTypeMap\.getSingleton\(\)\.getMimeTypeFromExtension\(extension\)\s*\}/,
+    );
+    expect(saveEntry).toMatch(/type\s*=\s*request\.mimeType/);
+    expect(saveEntry).toMatch(/putExtra\(Intent\.EXTRA_TITLE,\s*request\.title\)/);
+    expect(saveEntry).not.toMatch(/type\s*=\s*FileSaveSupport\.normalizeMimeType\(/);
+    expect(saveEntry).not.toMatch(/putExtra\(Intent\.EXTRA_TITLE,\s*FileSaveSupport\.normalizeFileName\(/);
+  });
+});
+
 describe('iOS Live Activity lock screen banner colors', () => {
   const widgets = resolve(process.cwd(), 'plugins/usage-widgets');
   const activity = readFileSync(resolve(widgets, 'CindyAgentActivityWidget.swift'), 'utf8').replace(/\r\n/g, '\n');

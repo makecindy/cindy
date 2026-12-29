@@ -20,6 +20,7 @@ import java.io.IOException
 import java.io.OutputStream
 import java.nio.file.Files
 import java.util.ArrayDeque
+import java.util.Locale
 import kotlin.coroutines.CoroutineContext
 
 class FileSaveAndroidTest {
@@ -51,6 +52,31 @@ class FileSaveAndroidTest {
     fun resolverDelete(): Boolean {
       resolverDeleteCalls += 1
       return target.delete()
+    }
+  }
+
+  private class FakeMimeMap(private val extensions: Map<String, String>) {
+    fun mimeForExtension(extension: String): String? = extensions[extension]
+
+    fun extensionForMime(mimeType: String): String? =
+      extensions.entries.firstOrNull { it.value == mimeType }?.key
+  }
+
+  private fun documentProviderDisplayName(
+    mimeType: String,
+    displayName: String,
+    locale: Locale,
+    mimeMap: FakeMimeMap,
+  ): String {
+    val lastDot = displayName.lastIndexOf('.')
+    val ext = if (lastDot >= 0) displayName.substring(lastDot + 1) else null
+    val mimeTypeFromExt = (if (ext != null) mimeMap.mimeForExtension(ext.lowercase(locale)) else null)
+      ?: FileSaveSupport.FALLBACK_MIME
+    val extFromMimeType = if (mimeType == FileSaveSupport.FALLBACK_MIME) null else mimeMap.extensionForMime(mimeType)
+    return if (mimeType == mimeTypeFromExt || ext == extFromMimeType || extFromMimeType == null) {
+      displayName
+    } else {
+      "$displayName.$extFromMimeType"
     }
   }
 
@@ -89,42 +115,100 @@ class FileSaveAndroidTest {
   }
 
   @Test
-  fun infersConcreteMimeTypeFromFileNameBeforeFallingBackToOctetStream() {
-    val mimeForExtension = { extension: String ->
-      when (extension) {
-        "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        "png" -> "image/png"
-        else -> null
-      }
+  fun saveRequestResolvesConcreteMimeAndTitleAndProviderKeepsOriginalName() {
+    val spreadsheet = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    val mimeMap = FakeMimeMap(
+      mapOf(
+        "xlsx" to spreadsheet,
+        "png" to "image/png",
+        "avi" to "video/avi",
+      ),
+    )
+    val report = FileSaveSupport.resolveSaveRequest(
+      FileSaveSupport.FALLBACK_MIME, "report.xlsx"
+    ) { mimeMap.mimeForExtension(it) }
+    assertEquals("report.xlsx", report.title)
+    assertEquals(spreadsheet, report.mimeType)
+    assertEquals("report.xlsx", documentProviderDisplayName(report.mimeType, report.title, Locale.US, mimeMap))
+
+    val upper = FileSaveSupport.resolveSaveRequest(null, "季度报告.XLSX") { mimeMap.mimeForExtension(it) }
+    assertEquals("季度报告.XLSX", upper.title)
+    assertEquals(spreadsheet, upper.mimeType)
+    assertEquals(
+      "季度报告.XLSX",
+      documentProviderDisplayName(upper.mimeType, upper.title, Locale.forLanguageTag("tr-TR"), mimeMap),
+    )
+
+    val photo = FileSaveSupport.resolveSaveRequest("", "photo.png") { mimeMap.mimeForExtension(it) }
+    assertEquals("photo.png", photo.title)
+    assertEquals("image/png", photo.mimeType)
+
+    val explicit = FileSaveSupport.resolveSaveRequest("application/pdf", "report.xlsx") {
+      mimeMap.mimeForExtension(it)
     }
-    assertEquals(
-      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      FileSaveSupport.resolveMimeType("application/octet-stream", "report.xlsx", mimeForExtension),
-    )
-    assertEquals(
-      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      FileSaveSupport.resolveMimeType(null, "季度报告.XLSX", mimeForExtension),
-    )
-    assertEquals(
-      "image/png",
-      FileSaveSupport.resolveMimeType("", "photo.png", mimeForExtension),
-    )
-    assertEquals(
-      "application/pdf",
-      FileSaveSupport.resolveMimeType("application/pdf", "report.xlsx", mimeForExtension),
-    )
-    assertEquals(
-      FileSaveSupport.FALLBACK_MIME,
-      FileSaveSupport.resolveMimeType("application/octet-stream", "release.crx", mimeForExtension),
-    )
-    assertEquals(
-      FileSaveSupport.FALLBACK_MIME,
-      FileSaveSupport.resolveMimeType("application/octet-stream", ".xlsx", mimeForExtension),
-    )
-    assertEquals(
-      FileSaveSupport.FALLBACK_MIME,
-      FileSaveSupport.resolveMimeType("application/octet-stream", "xlsx", mimeForExtension),
-    )
+    assertEquals("report.xlsx", explicit.title)
+    assertEquals("application/pdf", explicit.mimeType)
+
+    val unknown = FileSaveSupport.resolveSaveRequest(
+      FileSaveSupport.FALLBACK_MIME, "release.crx"
+    ) { mimeMap.mimeForExtension(it) }
+    assertEquals("release.crx", unknown.title)
+    assertEquals(FileSaveSupport.FALLBACK_MIME, unknown.mimeType)
+    assertEquals("release.crx", documentProviderDisplayName(unknown.mimeType, unknown.title, Locale.US, mimeMap))
+
+    val dotOnly = FileSaveSupport.resolveSaveRequest(
+      FileSaveSupport.FALLBACK_MIME, ".xlsx"
+    ) { mimeMap.mimeForExtension(it) }
+    assertEquals(FileSaveSupport.FALLBACK_MIME, dotOnly.mimeType)
+    assertEquals(".xlsx", dotOnly.title)
+
+    val noExtension = FileSaveSupport.resolveSaveRequest(
+      FileSaveSupport.FALLBACK_MIME, "xlsx"
+    ) { mimeMap.mimeForExtension(it) }
+    assertEquals(FileSaveSupport.FALLBACK_MIME, noExtension.mimeType)
+    assertEquals("xlsx", noExtension.title)
+  }
+
+  @Test
+  fun saveRequestPreservesUppercaseExtensionWhenTurkishLocaleBreaksProviderMimeLookup() {
+    val mimeMap = FakeMimeMap(mapOf("avi" to "video/avi"))
+    val turkish = Locale.forLanguageTag("tr-TR")
+    val previous = Locale.getDefault()
+    try {
+      Locale.setDefault(turkish)
+      val localized = FileSaveSupport.resolveSaveRequest(
+        FileSaveSupport.FALLBACK_MIME, "clip.AVI"
+      ) { mimeMap.mimeForExtension(it) }
+      assertEquals("clip.AVI", localized.title)
+      assertEquals(FileSaveSupport.FALLBACK_MIME, localized.mimeType)
+      assertEquals(
+        "clip.AVI",
+        documentProviderDisplayName(localized.mimeType, localized.title, turkish, mimeMap),
+      )
+
+      val lowercase = FileSaveSupport.resolveSaveRequest(
+        FileSaveSupport.FALLBACK_MIME, "clip.avi"
+      ) { mimeMap.mimeForExtension(it) }
+      assertEquals("clip.avi", lowercase.title)
+      assertEquals("video/avi", lowercase.mimeType)
+      assertEquals(
+        "clip.avi",
+        documentProviderDisplayName(lowercase.mimeType, lowercase.title, turkish, mimeMap),
+      )
+
+      Locale.setDefault(Locale.US)
+      val english = FileSaveSupport.resolveSaveRequest(
+        FileSaveSupport.FALLBACK_MIME, "clip.AVI"
+      ) { mimeMap.mimeForExtension(it) }
+      assertEquals("clip.AVI", english.title)
+      assertEquals("video/avi", english.mimeType)
+      assertEquals(
+        "clip.AVI",
+        documentProviderDisplayName(english.mimeType, english.title, Locale.US, mimeMap),
+      )
+    } finally {
+      Locale.setDefault(previous)
+    }
   }
 
   @Test
