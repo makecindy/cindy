@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render } from '@testing-library/react';
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'test-user' } }) }));
@@ -17,6 +17,7 @@ import {
   splitPlainTextChunks,
 } from '../markdownGuard';
 import { MarkdownRenderer, readMessageBlocks } from '../MarkdownRenderer';
+import { SessionQuickSendProvider } from '../SessionQuickSendContext';
 
 afterEach(cleanup);
 
@@ -220,6 +221,26 @@ describe('markdownGuard', () => {
     expect(chunkNodes[0].textContent).toContain('<script>window.__xss=1</script>');
     expect(elapsedMs).toBeLessThan(1500);
     expect(readMessageBlocks(oversized, true)).toEqual([]);
+  });
+
+  it.each([false, true])('keeps rich buttons usable alongside degraded text (streaming=%s)', async (isStreaming) => {
+    const send = vi.fn().mockResolvedValue(true);
+    const list = makeList(LIST_ITEM_DEGRADE_THRESHOLD + 1);
+    const rich = '```cindy-ui\n' + JSON.stringify({
+      version: 1, seq: 1, op: 'create', id: 'action', kind: 'button',
+      props: { label: 'Continue', send: 'Continue' },
+    }) + '\n```';
+    const { container, getByRole } = render(
+      <SessionQuickSendProvider value={{ send }}>
+        <MarkdownRenderer workingDir="" content={`${list}\n\n${rich}`} renderRichAnswers isStreaming={isStreaming} />
+      </SessionQuickSendProvider>,
+    );
+    expect(container.querySelector('[data-markdown-plain-fallback="true"]')?.textContent).toContain('item 10001');
+    expect(container.querySelectorAll('li')).toHaveLength(0);
+    expect(getByRole('button', { name: 'Continue' }).classList.contains('rich-answer-button')).toBe(true);
+    expect(container.textContent).not.toContain('```cindy-ui');
+    fireEvent.click(getByRole('button', { name: 'Continue' }));
+    await waitFor(() => expect(send).toHaveBeenCalledWith('Continue', { literalText: true, independent: true }));
   });
 
   it('also degrades oversized list replies while streaming without hanging', () => {
