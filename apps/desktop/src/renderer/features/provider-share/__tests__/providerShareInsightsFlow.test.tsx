@@ -126,7 +126,7 @@ vi.mock('../../../../main/device-link/providerShareGuestPrefs.js', () => ({
   invalidateProviderShareGuestPrefsCache: vi.fn(),
 }));
 vi.mock('../../../../main/device-link/providerShareQuota.js', () => ({
-  readProviderShareQuota: async () => ({
+  createDesktopShareQuotaReader: () => async () => ({
     group: false,
     partial: false,
     accounts: [
