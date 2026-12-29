@@ -690,9 +690,9 @@ export function createTurnRunner(
     const prepared: { abandon?: (dispatched?: boolean) => Promise<void> } = {};
     let accepted = false;
     try {
-      const dispatch = () => {
+      const dispatch = async () => {
         checkExecutionActive(item.rowId);
-        return session.send(message, {
+        const sendResult = await session.send(message, {
           ...options,
           beforeProviderStart: async () => {
             await options.beforeProviderStart?.();
@@ -707,12 +707,16 @@ export function createTurnRunner(
             options.onDispatching?.();
           },
         });
+        accepted = sendResult.accepted;
+        const outcome = toDesktopSessionDispatchOutcome(sendResult, {
+          source: `${channel}-runner`,
+          context: buildSendContext(item.rowId),
+        });
+        return { sendResult, outcome };
       };
-      const result = await (item.companionGroup || channel === 'dingtalk'
+      return await (item.companionGroup || channel === 'dingtalk'
         ? withImPermissionAttempt(session, dispatch)
         : dispatch());
-      accepted = result.accepted;
-      return result;
     } finally {
       if (!accepted && prepared.abandon) {
         try { await prepared.abandon(item.claim?.phase === 'dispatched'); }
@@ -2499,7 +2503,7 @@ export function createTurnRunner(
         runtime.readAutoReviewHistory,
       );
       failureSource = 'session.send';
-      const sendResult = await sendWithDirectTurn(item, state.makerSession, outgoingMessage as UserMessage, {
+      const { sendResult, outcome } = await sendWithDirectTurn(item, state.makerSession, outgoingMessage as UserMessage, {
         planMode: false,
         origin: sendOriginForTurn(state, item, userId, item.turn.scopeKey, item.turn.notificationReply, effectiveTurnPolicy),
         executionActor: resolveImTurnExecutionActor(item, effectiveTurnPolicy),
@@ -2678,10 +2682,6 @@ export function createTurnRunner(
       if (pendingHandoff && sendResult.accepted) {
         agentHandoffPending.consume(rowId);
       }
-      const outcome = toDesktopSessionDispatchOutcome(sendResult, {
-        source: `${channel}-runner`,
-        context: buildSendContext(rowId),
-      });
       const tryStartupFallback = async (
         startupErrData: unknown,
         startupReason?: string | null,
@@ -5737,7 +5737,7 @@ export function createTurnRunner(
         runtime.readAutoReviewHistory,
         { hadOutput: useContinuationPrompt },
       );
-      const sendResult = await sendWithDirectTurn(item, state.makerSession, retryOutgoing as UserMessage, {
+      const { sendResult, outcome } = await sendWithDirectTurn(item, state.makerSession, retryOutgoing as UserMessage, {
         planMode: false,
         origin: sendOriginForTurn(state, item, userId, turn.scopeKey, turn.notificationReply, effectiveTurnPolicy),
         executionActor: resolveImTurnExecutionActor(item, effectiveTurnPolicy),
@@ -5912,10 +5912,6 @@ export function createTurnRunner(
       if (retryPendingHandoff && sendResult.accepted) {
         agentHandoffPending.consume(rowId);
       }
-      const outcome = toDesktopSessionDispatchOutcome(sendResult, {
-        source: `${channel}-runner`,
-        context: buildSendContext(rowId),
-      });
       if (!outcome.dispatched) {
         if (retryTurnChangeSetStarted) clearPendingTurnChangeSets(rowId);
         const rejected = !sendResult.accepted ? sendResult : null;
