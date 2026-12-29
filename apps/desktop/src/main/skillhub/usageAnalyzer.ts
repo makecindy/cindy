@@ -768,7 +768,7 @@ function stripSkillArguments(text: string): string {
 
 function stripSkillFrontmatter(text: string): string {
   const match = /^---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)/.exec(text);
-  if (!match || !/^[A-Za-z0-9_-]+\s*:/m.test(match[1])) return text;
+  if (!match || !/^(?:name|description):[ \t]*/m.test(match[1])) return text;
   const body = text.slice(match[0].length).trim();
   return body || text;
 }
@@ -808,6 +808,10 @@ function looksLikeSkillContent(text: string): boolean {
   return /Base directory for this skill:/i.test(text) || /<skill(?:\s+name="[^"]+")?>/i.test(text);
 }
 
+function isCindyManagedSkillPath(skillPath: string | null): boolean {
+  return Boolean(skillPath && /(?:^|[\\/])managed-agent-skills[\\/]cindy(?:[\\/]|$)/i.test(skillPath));
+}
+
 function pendingSkillForContent(
   text: string,
   pendingSkillTools: Map<string, PendingSkillTool>,
@@ -815,8 +819,13 @@ function pendingSkillForContent(
   const parts = parseSkillContent(text);
   const skillName = parts.skillName ?? basenameWithoutTrailingSlash(parts.skillPath);
   if (skillName) {
-    for (const pending of pendingSkillTools.values()) {
-      if (pending.skillName === skillName || pending.skillName === `cindy:${skillName}`) return pending;
+    const candidates = isCindyManagedSkillPath(parts.skillPath)
+      ? [`cindy:${skillName}`, skillName]
+      : [skillName, `cindy:${skillName}`];
+    for (const candidate of candidates) {
+      for (const pending of pendingSkillTools.values()) {
+        if (pending.skillName === candidate) return pending;
+      }
     }
   }
   const firstPending = pendingSkillTools.values().next().value;

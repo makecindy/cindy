@@ -661,4 +661,108 @@ describe('analyzeSkillUsageTranscript', () => {
     expect(result.exposures[0].skillDocumentHash).toBe(hashSkillContent(document));
     expect(result.exposures[1].skillDocumentHash).toBe(hashSkillContent(document));
   });
+
+  it('preserves leading labeled Markdown blocks in stripped Claude Skill bodies', () => {
+    const firstBody = ['---', 'Note: follow v1 rules', '---', 'Shared body.'].join('\n');
+    const secondBody = ['---', 'Note: follow v2 rules', '---', 'Shared body.'].join('\n');
+    const firstDocument = ['---', 'name: note-skill', 'description: desc', '---', firstBody].join('\n');
+    const secondDocument = ['---', 'name: note-skill', 'description: desc', '---', secondBody].join('\n');
+    const skillDir = '/agent-skill-roots/claude/note-skill';
+    const result = analyzeSkillUsageTranscript({
+      agentKind: 'claude-code',
+      sessionId: 'claude-local',
+      sdkSessionId: claudeSessionId,
+      rawFilePath: '/agent-transcripts/claude/session-note-section.jsonl',
+      lines: [
+        claudeLine({
+          type: 'assistant',
+          message: {
+            role: 'assistant',
+            content: [{ type: 'tool_use', id: 'toolu_v1', name: 'Skill', input: { skill: 'note-skill' } }],
+          },
+        }),
+        claudeLine({
+          type: 'user',
+          isMeta: true,
+          sourceToolUseID: 'toolu_v1',
+          message: {
+            role: 'user',
+            content: [{ type: 'text', text: claudeSkillInjection(skillDir, firstBody) }],
+          },
+        }),
+        claudeLine({
+          type: 'assistant',
+          message: {
+            role: 'assistant',
+            content: [{ type: 'tool_use', id: 'toolu_v2', name: 'Skill', input: { skill: 'note-skill' } }],
+          },
+        }),
+        claudeLine({
+          type: 'user',
+          isMeta: true,
+          sourceToolUseID: 'toolu_v2',
+          message: {
+            role: 'user',
+            content: [{ type: 'text', text: claudeSkillInjection(skillDir, secondBody) }],
+          },
+        }),
+      ],
+    });
+
+    expect(result.exposures).toHaveLength(2);
+    expect(result.exposures[0].skillDocumentHash).toBe(hashSkillContent(firstDocument));
+    expect(result.exposures[1].skillDocumentHash).toBe(hashSkillContent(secondDocument));
+    expect(result.exposures[0].skillDocumentHash).not.toBe(result.exposures[1].skillDocumentHash);
+  });
+
+  it('prefers exact pending skill name over cindy-prefixed alias when matching without sourceToolUseID', () => {
+    const userDocument = skillDocument('learn', 'User learn instructions.');
+    const builtInBody = ['# Learn', '', 'Built-in learn instructions.'].join('\n');
+    const result = analyzeSkillUsageTranscript({
+      agentKind: 'claude-code',
+      sessionId: 'claude-local',
+      sdkSessionId: claudeSessionId,
+      rawFilePath: '/agent-transcripts/claude/session-pending-precedence.jsonl',
+      lines: [
+        claudeLine({
+          type: 'assistant',
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'tool_use', id: 'toolu_builtin', name: 'Skill', input: { skill: 'cindy:learn' } },
+              { type: 'tool_use', id: 'toolu_user', name: 'Skill', input: { skill: 'learn' } },
+            ],
+          },
+        }),
+        claudeLine({
+          type: 'user',
+          isMeta: true,
+          message: {
+            role: 'user',
+            content: [{ type: 'text', text: claudeSkillInjection('/user-skills/learn', userDocument) }],
+          },
+        }),
+        claudeLine({
+          type: 'user',
+          isMeta: true,
+          message: {
+            role: 'user',
+            content: [{ type: 'text', text: claudeSkillInjection('/app/managed-agent-skills/cindy/skills/learn', builtInBody) }],
+          },
+        }),
+      ],
+    });
+
+    expect(result.exposures).toHaveLength(2);
+    expect(result.exposures[0]).toMatchObject({
+      skillName: 'learn',
+      toolUseId: 'toolu_user',
+      skillDocumentHash: hashSkillContent(userDocument),
+    });
+    expect(result.exposures[1]).toMatchObject({
+      skillName: 'cindy:learn',
+      toolUseId: 'toolu_builtin',
+      skillDocumentHash: hashSkillContent(builtInBody),
+    });
+  });
 });
