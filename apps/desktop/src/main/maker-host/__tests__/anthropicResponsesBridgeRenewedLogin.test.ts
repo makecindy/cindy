@@ -100,4 +100,72 @@ describe('the desktop bridge renews a shared Codex login', () => {
     expect(nameOf(f.authPath)).toBe('rt-desktop');
     expect(auth.accessToken.endsWith('-desktop')).toBe(true);
   });
+
+  it('rejects before refresh when the selected account proof expires', async () => {
+    const f = bridgeFixture();
+    let valid = true;
+    const readCodexTokens = vi.fn(async () => ({
+      accessToken: `${jwt(nowSec() - 60)}-expired`,
+      chatgptAccountId: 'workspace-a',
+      canDispatch: () => valid,
+    }));
+    const account = {
+      id: 'fixture',
+      configDir: '/fixture',
+      assertCurrent: () => {},
+      readState: async () => {
+        valid = false;
+        return { authenticated: true };
+      },
+      readCodexTokens,
+    };
+
+    await expect(f.bridge.getChatgptBridgeAuthForDispatch('openai', account))
+      .rejects.toThrow('OpenAI authorization changed');
+    expect(readCodexTokens).toHaveBeenCalledTimes(1);
+    expect(readCodexTokens).toHaveBeenCalledWith();
+  });
+
+  it('rejects when refreshing the selected account returns a different workspace account', async () => {
+    const f = bridgeFixture();
+    const readCodexTokens = vi.fn(async (refresh?: boolean) => ({
+      accessToken: refresh ? `${jwt(nowSec() + 3600)}-other` : `${jwt(nowSec() - 60)}-expired`,
+      chatgptAccountId: refresh ? 'workspace-b' : 'workspace-a',
+      canDispatch: () => true,
+    }));
+    const account = {
+      id: 'fixture',
+      configDir: '/fixture',
+      assertCurrent: () => {},
+      readState: async () => ({ authenticated: true }),
+      readCodexTokens,
+    };
+
+    await expect(f.bridge.getChatgptBridgeAuthForDispatch('openai', account))
+      .rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    expect(readCodexTokens).toHaveBeenNthCalledWith(1);
+    expect(readCodexTokens).toHaveBeenNthCalledWith(2, true);
+  });
+
+  it('checks assertCurrent again after readState before reading tokens', async () => {
+    const f = bridgeFixture();
+    let current = true;
+    const readCodexTokens = vi.fn();
+    const account = {
+      id: 'fixture',
+      configDir: '/fixture',
+      assertCurrent: () => {
+        if (!current) throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Account changed');
+      },
+      readState: async () => {
+        current = false;
+        return { authenticated: true };
+      },
+      readCodexTokens,
+    };
+
+    await expect(f.bridge.getChatgptBridgeAuth('openai', account))
+      .rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    expect(readCodexTokens).not.toHaveBeenCalled();
+  });
 });

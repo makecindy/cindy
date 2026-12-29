@@ -7,6 +7,7 @@ import type { CindyEvaluateToolRequest } from 'cindy-tools';
 
 import { createHash, randomUUID } from 'node:crypto';
 import { acquireGhostDepositLock } from './ghostDepositQuota.js';
+import { PluginLifecycleInvalidated } from './pluginRetirement.js';
 
 import {
   GHOST_CINDY_DEPOSIT_BURST,
@@ -141,6 +142,13 @@ export interface CindySlotDeps {
   searchWeb?: CindyProxySearchService['search'];
   isModelAccessReady?(): boolean;
   isModelAccessTransientlyUnavailable?(): boolean;
+  accountText?(
+    ghostId: string,
+    input: Record<string, unknown>,
+    current: () => boolean,
+    signal?: AbortSignal,
+    onDispatching?: (active: boolean) => void,
+  ): Promise<import('../../shared/ghost.js').AccountTextReceipt>;
   oneshotText?(params: {
     prompt: string;
     maxTokens?: number;
@@ -316,6 +324,7 @@ export function stripJsonFences(text: string): string {
 
 export class GhostCindySlot {
   private readonly inflight = new Map<string, number>();
+  private readonly accountTextPhase = new Map<string, 'selecting' | 'dispatching'>();
   private readonly mediaOps = new Map<string, number>();
   private readonly jobs = new Map<string, CindyAsyncJob>();
   private readonly depositBuckets = new Map<string, { tokens: number; at: number }>();
@@ -401,6 +410,58 @@ export class GhostCindySlot {
     };
     if (p?.kind === 'media_request') {
       return this.handleDirectMediaRequest(ghostId, payload, sessionId);
+    }
+    if (p?.kind === 'account_text') {
+      const ghost = this.deps.getGhost(ghostId);
+      const owner = this.deps.getOwnerScopeKey();
+      const authorityCurrent = () => {
+        const live = this.deps.getGhost(ghostId);
+        return !this.deps.isOwnerBoundaryPending()
+          && this.deps.getOwnerScopeKey() === owner
+          && live?.instanceKey === ghost?.instanceKey
+          && live?.dir === ghost?.dir
+          && ghostCindyModelActionApproved(live, 'account_text');
+      };
+      if (!authorityCurrent()) return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Requires cindy.models account_text approval' };
+      if (!this.deps.accountText) return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'An interactive account picker is required' };
+      if (p.callId !== undefined && (typeof p.callId !== 'string' || p.callId.length === 0 || p.callId.length > MAX_CALL_ID_LEN)) {
+        return { ok: false, errorCode: 'INVALID_INPUT', message: 'Invalid callId.' };
+      }
+      const signal = typeof p.callId === 'string' ? this.deps.getPendingCallSignal?.(ghostId, p.callId) ?? undefined : undefined;
+      if (typeof p.callId === 'string' && this.deps.getPendingCallSignal && (!signal || signal.aborted)) {
+        return { ok: false, errorCode: 'CANCELLED', message: 'Tool call was cancelled.' };
+      }
+      const current = () => authorityCurrent() && !signal?.aborted;
+      const count = this.inflight.get(ghostId) ?? 0;
+      const limit = this.deps.getInflightLimit?.(ghostId) ?? null;
+      if (this.accountTextPhase.has(ghostId) || (limit !== null && count >= limit)) {
+        return { ok: false, errorCode: 'BUSY', message: 'Wait for the current plugin request to finish' };
+      }
+      this.inflight.set(ghostId, count + 1);
+      this.accountTextPhase.set(ghostId, 'selecting');
+      const setDispatching = (active: boolean) => {
+        this.accountTextPhase.set(ghostId, active ? 'dispatching' : 'selecting');
+      };
+      try {
+        const result = await this.deps.accountText(ghostId, payload as Record<string, unknown>, current, signal, setDispatching);
+        if (!authorityCurrent()) return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Account or plugin approval changed. Start a new request.' };
+        if (signal?.aborted && result.ok) return { ok: false, errorCode: 'CANCELLED', message: 'Tool call was cancelled.' };
+        return result;
+      } catch (err) {
+        if (!authorityCurrent() || err instanceof PluginLifecycleInvalidated || (err instanceof Error && err.name === 'PluginLifecycleInvalidated')) {
+          this.deps.log?.warn('ghost cindy-request account_text invalidated', { ghostId, errorCode: 'PERMISSION_DENIED' });
+          return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Account or plugin approval changed. Start a new request.' };
+        }
+        if (signal?.aborted) {
+          this.deps.log?.warn('ghost cindy-request account_text cancelled', { ghostId, errorCode: 'CANCELLED' });
+          return { ok: false, errorCode: 'CANCELLED', message: 'Tool call was cancelled.' };
+        }
+        this.deps.log?.warn('ghost cindy-request account_text failed', { ghostId, errorCode: 'ACCOUNT_TEXT_FAILED' });
+        return { ok: false, errorCode: 'ACCOUNT_TEXT_FAILED', message: 'Check account status and keep the Cindy window open. If a request was already sent, it may have used quota.' };
+      } finally {
+        this.accountTextPhase.delete(ghostId);
+        this.releaseInflight(ghostId);
+      }
     }
     if (p?.kind === 'decisions' || p?.kind === 'rerank' || p?.kind === 'list_models') {
       const input = payload as Record<string, unknown>;
@@ -975,12 +1036,17 @@ export class GhostCindySlot {
     }
   }
 
+  private hasDispatchWork(ghostId: string): boolean {
+    const reservedForSelection = this.accountTextPhase.get(ghostId) === 'selecting' ? 1 : 0;
+    return (this.inflight.get(ghostId) ?? 0) > reservedForSelection;
+  }
+
   anyInflightWork(): boolean {
     for (const job of this.jobs.values()) {
       if (job.status === 'running') return true;
     }
-    for (const count of this.inflight.values()) {
-      if (count > 0) return true;
+    for (const ghostId of this.inflight.keys()) {
+      if (this.hasDispatchWork(ghostId)) return true;
     }
     for (const count of this.mediaOps.values()) {
       if (count > 0) return true;
@@ -992,7 +1058,8 @@ export class GhostCindySlot {
     for (const job of this.jobs.values()) {
       if (job.ghostId === ghostId && job.status === 'running') return true;
     }
-    return (this.inflight.get(ghostId) ?? 0) > 0 || (this.mediaOps.get(ghostId) ?? 0) > 0;
+    return this.hasDispatchWork(ghostId)
+      || (this.mediaOps.get(ghostId) ?? 0) > 0;
   }
 
   private evictSettledJobs(ghostId: string): void {

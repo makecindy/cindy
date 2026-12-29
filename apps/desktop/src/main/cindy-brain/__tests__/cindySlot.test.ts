@@ -2920,3 +2920,143 @@ describe('plugin direct media request', () => {
     }));
   });
 });
+
+it('isolates account text approval from existing oneshot and decision privileges', async () => {
+  const ghost = fakeGhost({ model: { models: ['account_text'] } });
+  ghost.approvedCindyModelActions = ['decisions'];
+  const { slot } = makeSlot({ getGhost: () => ghost });
+  const request = (extra: Record<string, unknown> = {}) => slot.handleModelRequest('art', { kind: 'account_text', ...extra });
+  expect(await request()).toMatchObject({ errorCode: 'PERMISSION_DENIED' });
+  expect(await request({ callId: 'call-1' })).toMatchObject({ errorCode: 'PERMISSION_DENIED' });
+  ghost.approvedCindyModelActions = ['account_text'];
+  expect(await request()).toMatchObject({ errorCode: 'UNSUPPORTED_CAPABILITY' });
+  expect(await request({ callId: 'call-1' })).toMatchObject({ errorCode: 'UNSUPPORTED_CAPABILITY' });
+});
+
+it.each([1, 2])('enforces shared concurrency in both directions at limit %i', async limit => {
+  const ghost = fakeGhost({ model: { models: ['account_text'], text: ['oneshot'] } });
+  ghost.approvedCindyModelActions = ['account_text'];
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const accountText = vi.fn(async () => ({ ok: false as const, errorCode: 'CANCELLED', message: 'cancelled' }));
+  const { slot } = makeSlot({
+    getGhost: () => ghost,
+    getInflightLimit: () => limit,
+    accountText,
+    oneshotText: async () => { await gate; return { ok: true, text: 'ok' }; },
+  });
+  const one = () => slot.handleModelRequest('art', { kind: 'oneshot_text', prompt: 'hi' });
+  const account = () => slot.handleModelRequest('art', { kind: 'account_text', providerId: 'openai', model: 'gpt-5.5', prompt: 'hi' });
+  const running = Array.from({ length: limit }, one);
+  expect(await account()).toMatchObject({ errorCode: 'BUSY' });
+  expect(accountText).not.toHaveBeenCalled();
+  release();
+  await Promise.all(running);
+
+  const pending = account();
+  const others = Array.from({ length: limit - 1 }, one);
+  expect(slot.anyInflightWork()).toBe(limit > 1);
+  expect(slot.hasInflightWorkFor('art')).toBe(limit > 1);
+  expect(await one()).toMatchObject({ errorCode: 'RATE_LIMITED' });
+  expect(await pending).toMatchObject({ errorCode: 'CANCELLED' });
+  await Promise.all(others);
+  expect(await one()).toMatchObject({ ok: true });
+  expect(slot.anyInflightWork()).toBe(false);
+});
+
+it('validates callId, instance identity, abort, lifecycle errors, logging, and concurrency for account_text', async () => {
+  let ghost = fakeGhost({ model: { models: ['account_text'], text: ['oneshot'] } });
+  ghost.approvedCindyModelActions = ['account_text'];
+  const warn = vi.fn();
+  const controller = new AbortController();
+  let resolveRun!: (value: import('../../../shared/ghost.js').AccountTextReceipt) => void;
+  let capturedCurrent: (() => boolean) | undefined;
+  let capturedDispatching: ((active: boolean) => void) | undefined;
+  const accountText = vi.fn((_ghostId, _input, current, _signal, onDispatching) => {
+    capturedCurrent = current;
+    capturedDispatching = onDispatching;
+    return new Promise<import('../../../shared/ghost.js').AccountTextReceipt>(resolve => {
+      resolveRun = resolve;
+    });
+  });
+  const { slot } = makeSlot({
+    getGhost: () => ghost,
+    getPendingCallSignal: (_id, callId) => callId === 'live' ? controller.signal : null,
+    accountText,
+    oneshotText: async () => ({ ok: true, text: 'ok' }),
+    log: { info: vi.fn(), warn },
+  });
+
+  expect(await slot.handleModelRequest('art', { kind: 'account_text', callId: null }))
+    .toMatchObject({ errorCode: 'INVALID_INPUT' });
+  expect(await slot.handleModelRequest('art', { kind: 'account_text', callId: '' }))
+    .toMatchObject({ errorCode: 'INVALID_INPUT' });
+  expect(await slot.handleModelRequest('art', { kind: 'account_text', callId: 'missing' }))
+    .toMatchObject({ errorCode: 'CANCELLED' });
+
+  const pending = slot.handleModelRequest('art', { kind: 'account_text', callId: 'live', providerId: 'openai', model: 'gpt-5.5', prompt: 'hi' });
+  expect(slot.anyInflightWork()).toBe(false);
+  expect(await slot.handleModelRequest('art', { kind: 'account_text', providerId: 'openai', model: 'gpt-5.5', prompt: 'hi' }))
+    .toMatchObject({ errorCode: 'BUSY' });
+  expect(await slot.handleModelRequest('art', { kind: 'oneshot_text', prompt: 'hi' }))
+    .toEqual({ ok: true, text: 'ok' });
+  capturedDispatching!(true);
+  expect(slot.anyInflightWork()).toBe(true);
+  expect(slot.hasInflightWorkFor('art')).toBe(true);
+  expect(capturedCurrent!()).toBe(true);
+
+  ghost = { ...ghost, instanceKey: 'other-instance' };
+  expect(capturedCurrent!()).toBe(false);
+  resolveRun({
+    ok: true,
+    text: 'discarded',
+    providerId: 'openai',
+    model: 'gpt-5.5',
+    accountRef: 'ref-1',
+    accountLabel: 'Account 01020304',
+    usage: null,
+  });
+  expect(await pending).toMatchObject({ errorCode: 'PERMISSION_DENIED' });
+  expect(slot.anyInflightWork()).toBe(false);
+
+  const abortController = new AbortController();
+  const slotAbort = makeSlot({
+    getGhost: () => ghost,
+    getPendingCallSignal: (_id, callId) => callId === 'abort-me' ? abortController.signal : null,
+    accountText: async () => {
+      abortController.abort();
+      return {
+        ok: true,
+        text: 'late',
+        providerId: 'openai',
+        model: 'gpt-5.5',
+        accountRef: 'ref-2',
+        accountLabel: 'Account 01020304',
+        usage: null,
+      };
+    },
+    log: { info: vi.fn(), warn },
+  }).slot;
+  expect(await slotAbort.handleModelRequest('art', { kind: 'account_text', callId: 'abort-me', providerId: 'openai', model: 'gpt-5.5', prompt: 'hi' }))
+    .toMatchObject({ errorCode: 'CANCELLED' });
+
+  const slotErrors = makeSlot({
+    getGhost: () => ghost,
+    accountText: async (_id, input) => {
+      if ((input as { mode?: string }).mode === 'invalidated') {
+        const error = new Error('PLUGIN_LIFECYCLE_INVALIDATED');
+        error.name = 'PluginLifecycleInvalidated';
+        throw error;
+      }
+      throw new Error('secret-token-leak');
+    },
+    log: { info: vi.fn(), warn },
+  }).slot;
+  expect(await slotErrors.handleModelRequest('art', { kind: 'account_text', mode: 'invalidated' }))
+    .toMatchObject({ errorCode: 'PERMISSION_DENIED' });
+  expect(await slotErrors.handleModelRequest('art', { kind: 'account_text', mode: 'boom' }))
+    .toMatchObject({ errorCode: 'ACCOUNT_TEXT_FAILED' });
+  expect(JSON.stringify(warn.mock.calls)).not.toContain('secret-token-leak');
+  expect(warn).toHaveBeenCalledWith('ghost cindy-request account_text invalidated', { ghostId: 'art', errorCode: 'PERMISSION_DENIED' });
+  expect(warn).toHaveBeenCalledWith('ghost cindy-request account_text failed', { ghostId: 'art', errorCode: 'ACCOUNT_TEXT_FAILED' });
+});

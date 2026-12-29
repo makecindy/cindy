@@ -10993,6 +10993,7 @@
         "cindyTextOneshot": "可向 Cindy 快速通道发问，得文字之答",
         "cindyTextOneshotDetail": "行系统之轻量任务模型链(与自动拟题同一通道)，不动 Agent，不触君之卷，或生模型费用。",
         "cindyEmbedText": "可将文字送算为矢量（用于语义检索）",
+        "cindyModelsAccountText": "可经君于本机所选 OpenAI 订阅账号单次生文（耗限额；仅得不透明别名）",
         "cindyModelsDecisions": "可用决策模型（耗模型额度）",
         "cindyModelsRerank": "可用重排模型（耗模型额度）",
         "cindyModelsMediaRequest": "可直用 Cindy AI 生图、修图、影片、语音合成及转写（耗模型额度）",

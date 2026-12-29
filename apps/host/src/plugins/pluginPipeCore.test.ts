@@ -1931,6 +1931,44 @@ test('a release is refused when the request can no longer write just before the 
   sqlite.close();
 });
 
+test('Node Host returns UNSUPPORTED_CAPABILITY for approved account_text including callId and denies stale or unapproved calls', async () => {
+  const unused = () => { throw new Error('not used by account_text'); };
+  let approved: string[] = ['account_text'];
+  let owner: { key: string; db: never } | null = { key: 'owner:1', db: undefined as never };
+  const requests = createHostPluginCindyRequests({
+    getGhost: () => ({
+      enabled: true,
+      instanceKey: 'inst-1',
+      dir: '/plugins/p1',
+      approval: { state: 'approved' },
+      approvedCindyModelActions: approved,
+      manifest: { cindy: { models: ['account_text'] } },
+    }) as never,
+    owner: () => owner,
+    ingest: unused, compensationScope: unused, sniff: () => null,
+  });
+  assert.equal(requests.handles({ kind: 'account_text' }), true);
+  assert.deepEqual(
+    await requests.handle('plugin', { kind: 'account_text', callId: 'call-1', providerId: 'openai', model: 'gpt-5.5', prompt: 'hi' }, () => true),
+    { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'An interactive account picker is required' },
+  );
+  assert.equal(
+    ((await requests.handle('plugin', { kind: 'account_text', callId: 'call-1' }, () => false)) as Record<string, unknown>).errorCode,
+    'PERMISSION_DENIED',
+  );
+  owner = null;
+  assert.equal(
+    ((await requests.handle('plugin', { kind: 'account_text', callId: 'call-1' }, () => true)) as Record<string, unknown>).errorCode,
+    'PERMISSION_DENIED',
+  );
+  owner = { key: 'owner:1', db: undefined as never };
+  approved = ['decisions'];
+  assert.equal(
+    ((await requests.handle('plugin', { kind: 'account_text', callId: 'call-1' }, () => true)) as Record<string, unknown>).errorCode,
+    'PERMISSION_DENIED',
+  );
+});
+
 async function waitFor(condition: () => boolean, label: string, ms = 5_000) {
   const deadline = Date.now() + ms;
   while (!condition()) {
@@ -1980,6 +2018,13 @@ test('plugin oneshot text runs once on the Host with the saved plugin model and 
   const ask = (extra: Record<string, unknown> = {}, type = 'cindy-request') =>
     page.send('send', { type, kind: 'oneshot_text', prompt: 'summarise', ...extra }) as Promise<Record<string, unknown>>;
 
+  const accountRequest = await ask({ kind: 'account_text' });
+  assert.equal(accountRequest.ok, false);
+  assert.equal(accountRequest.errorCode, 'PERMISSION_DENIED');
+  const accountRequestWithCallId = await ask({ kind: 'account_text', callId: 'call-1' });
+  assert.equal(accountRequestWithCallId.ok, false);
+  assert.equal(accountRequestWithCallId.errorCode, 'PERMISSION_DENIED');
+  assert.equal(chain.calls.length, 0);
   assert.deepEqual(await ask(), { ok: true, text: 'answer', model: 'xd/fast-model' });
   assert.equal(chain.calls.length, 1, 'one request reaches the model chain once');
   const { options } = chain.calls[0]!;

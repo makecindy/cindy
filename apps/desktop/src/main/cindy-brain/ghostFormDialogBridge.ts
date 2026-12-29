@@ -48,7 +48,8 @@ export class GhostFormDialogBridge {
 
   constructor(private readonly deps: GhostFormDialogBridgeDeps) {}
 
-  request(params: Omit<GhostFormPush, 'requestId'>): Promise<GhostFormAnswer> {
+  request(params: Omit<GhostFormPush, 'requestId'>, signal?: AbortSignal): Promise<GhostFormAnswer> {
+    if (signal?.aborted) return Promise.resolve(CANCEL);
     const requestId = randomUUID();
     return new Promise<GhostFormAnswer>((resolve, reject) => {
       const delivery = this.deps.deliver({ requestId, ...params });
@@ -60,8 +61,15 @@ export class GhostFormDialogBridge {
         this.deps.log?.warn('ghost form timed out (treated as cancelled)', { ghostId: params.ghostId, requestId });
         this.settle(requestId, CANCEL, true);
       }, this.deps.timeoutMs ?? GHOST_FORM_TIMEOUT_MS);
-      const stopWatching = delivery.onClosed(() => this.settle(requestId, CANCEL, false));
+      const stopClosed = delivery.onClosed(() => this.settle(requestId, CANCEL, false));
+      const abort = () => this.settle(requestId, CANCEL, true);
+      signal?.addEventListener('abort', abort, { once: true });
+      const stopWatching = () => {
+        stopClosed();
+        signal?.removeEventListener('abort', abort);
+      };
       this.pending.set(requestId, { ghostId: params.ghostId, delivery, resolve, reject, timeoutId, stopWatching });
+      if (signal?.aborted) abort();
     });
   }
 

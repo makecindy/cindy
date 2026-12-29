@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runAccountText } from '../../cindy-brain/pluginAccountText.js';
 import { createPromptRecommendationCore } from '../../maker-ipc/promptRecommendationCore.js';
 import { generatePromptPredictionCore } from '../../maker-ipc/promptPredictionCore.js';
 
@@ -4424,6 +4425,193 @@ describe('utility one-shot candidates', () => {
 
     expect(result).toMatchObject({ ok: false, reason: 'no_candidate' });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['selected', 'wrong', 'missing'] as const)('enforces the evaluation account before dispatch: %s', async outcome => {
+    projectedCatalog.mockReturnValue({ providers: [{
+      id: 'pool-a', name: 'My subscription', source: 'builtin', subscriptionPool: 'openai',
+      agents: ['codex'], auth: { method: 'oauth' },
+      routing: { codex: { upstream: 'https://chatgpt.example/api/v1', authStrategy: 'oauth-passthrough' } },
+      models: { codex: [{ id: 'gpt-5.5', name: 'GPT-5.5', contextWindow: 272_000 }] },
+    }] } as never);
+    const lease = { accountId: outcome, account: { id: outcome }, assertDispatchable: vi.fn(),
+      observeFailure: vi.fn(), running: vi.fn(), release: vi.fn() };
+    acquireAccount.mockResolvedValueOnce(outcome === 'missing' ? null : lease as unknown as import('../../subscription-accounts/runtime.js').SubscriptionAccountLease);
+    readCodexDispatchAuth.mockResolvedValue({ accessToken: 'fake-pool-token', accountId: 'pool-account', canDispatch: () => true });
+    fetchMock.mockResolvedValue({ ok: true, text: async () => 'data: {"type":"response.output_text.delta","delta":"garden"}\ndata: [DONE]\n' } as never);
+    const selected = vi.fn();
+    const result = await requestExplicitUtilityText('hello', {
+      providerId: 'pool-a', agentKind: 'codex', model: 'gpt-5.5',
+      evaluation: { accountId: 'selected', identity: 'verified', selected },
+      beforeDispatch: async () => true,
+    });
+    expect(acquireAccount).toHaveBeenCalledWith('pool-a', 'gpt-5.5', [], false, expect.objectContaining({
+      accountId: 'selected', evaluationIdentity: 'verified',
+    }));
+    expect(result.ok).toBe(outcome === 'selected');
+    expect(fetchMock).toHaveBeenCalledTimes(outcome === 'selected' ? 1 : 0);
+    expect(selected).toHaveBeenCalledTimes(outcome === 'selected' ? 1 : 0);
+    expect(lease.release).toHaveBeenCalledTimes(outcome === 'missing' ? 0 : 1);
+  });
+
+  it('classifies evaluation acquire failures and reports upstream model without calling selected on auth failure', async () => {
+    projectedCatalog.mockReturnValue({ providers: [{
+      id: 'pool-a', name: 'My subscription', source: 'builtin', subscriptionPool: 'openai',
+      agents: ['codex'], auth: { method: 'oauth' },
+      routing: { codex: { upstream: 'https://chatgpt.example/api/v1', authStrategy: 'oauth-passthrough' } },
+      models: { codex: [{ id: 'gpt-5.5', name: 'GPT-5.5', contextWindow: 272_000 }] },
+    }] } as never);
+    for (const [message, expected] of [
+      ['[SUBSCRIPTION_ACCOUNTS_FULL] busy', 'BUSY'],
+      ['[SUBSCRIPTION_ACCOUNT_LIMITED] Evaluation account quota is exhausted', 'ACCOUNT_LIMITED'],
+      ['[SUBSCRIPTION_ACCOUNT_LIMITED] Evaluation account is below reserve', 'ACCOUNT_LIMITED'],
+      ['[SUBSCRIPTION_POOL_MODEL_LIMITED] Subscription usage limit for this model', 'ACCOUNT_LIMITED'],
+      ['[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Evaluation account changed', 'ACCOUNT_CHANGED'],
+      ['[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The selected account changed', 'ACCOUNT_CHANGED'],
+      ['Subscription account changed', 'ACCOUNT_CHANGED'],
+      ['[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Evaluation account is cooling', 'COOLING'],
+      ['[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] login', 'LOGIN_REQUIRED'],
+      ['[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled', 'PAUSED'],
+      ['[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Evaluation account is paused', 'PAUSED'],
+      ['[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Evaluation account is unavailable', 'ACCOUNT_UNAVAILABLE'],
+    ] as const) {
+      acquireAccount.mockRejectedValueOnce(new Error(message));
+      const onEvaluationFailure = vi.fn();
+      const selected = vi.fn();
+      const result = await requestExplicitUtilityText('hello', {
+        providerId: 'pool-a', agentKind: 'codex', model: 'gpt-5.5',
+        evaluation: { accountId: 'selected', identity: 'verified', selected },
+        onEvaluationFailure,
+        beforeDispatch: async () => true,
+      });
+      expect(result.ok).toBe(false);
+      expect(onEvaluationFailure).toHaveBeenCalledWith(expected);
+      expect(selected).not.toHaveBeenCalled();
+    }
+
+    const lease = { accountId: 'selected', account: { id: 'selected' }, assertDispatchable: vi.fn(),
+      observeFailure: vi.fn(), running: vi.fn(), release: vi.fn() };
+    acquireAccount.mockResolvedValueOnce(lease as unknown as import('../../subscription-accounts/runtime.js').SubscriptionAccountLease);
+    readCodexDispatchAuth.mockResolvedValueOnce({ accessToken: 'fake', accountId: null, canDispatch: () => true });
+    const selectedOnMissingAuth = vi.fn();
+    const onAuthFailure = vi.fn();
+    const missingAuth = await requestExplicitUtilityText('hello', {
+      providerId: 'pool-a', agentKind: 'codex', model: 'gpt-5.5',
+      evaluation: { accountId: 'selected', identity: 'verified', selected: selectedOnMissingAuth },
+      onEvaluationFailure: onAuthFailure,
+      beforeDispatch: async () => true,
+    });
+    expect(missingAuth.ok).toBe(false);
+    expect(selectedOnMissingAuth).not.toHaveBeenCalled();
+    expect(onAuthFailure).toHaveBeenCalledWith('LOGIN_REQUIRED');
+
+    acquireAccount.mockResolvedValueOnce(lease as unknown as import('../../subscription-accounts/runtime.js').SubscriptionAccountLease);
+    readCodexDispatchAuth.mockResolvedValueOnce({ accessToken: 'fake', accountId: 'pool-account', canDispatch: () => true });
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      text: async () => 'data: {"type":"response.completed","response":{"model":"gpt-5.5-2026-04-01","output_text":"ok"}}\ndata: [DONE]\n',
+    } as never);
+    const onReportedModel = vi.fn();
+    const reported = await requestExplicitUtilityText('hello', {
+      providerId: 'pool-a', agentKind: 'codex', model: 'gpt-5.5',
+      evaluation: { accountId: 'selected', identity: 'verified', selected: vi.fn() },
+      onReportedModel,
+      beforeDispatch: async () => true,
+    });
+    expect(reported.ok).toBe(true);
+    expect(onReportedModel).toHaveBeenCalledWith('gpt-5.5-2026-04-01');
+  });
+
+  it('integrates runAccountText with requestExplicitUtilityText for single OpenAI Codex requests', async () => {
+    projectedCatalog.mockReturnValue({ providers: [
+      {
+        id: 'pool-a', name: 'My subscription', source: 'builtin', subscriptionPool: 'openai',
+        agents: ['codex'], auth: { method: 'oauth' },
+        routing: { codex: { upstream: 'https://chatgpt.example/api/v1', authStrategy: 'oauth-passthrough' } },
+        models: { codex: [{ id: 'gpt-5.5', name: 'GPT-5.5', contextWindow: 272_000 }] },
+      },
+      {
+        id: 'xd', name: 'Cindy AI', source: 'builtin',
+        agents: ['codex'], auth: { method: 'api-key' },
+        routing: { codex: { upstream: 'https://gateway.example/v1', authStrategy: 'api-key-header' } },
+        models: { codex: [{ id: 'fast', name: 'Fast', contextWindow: 128_000 }] },
+      },
+    ] } as never);
+    const lease = { accountId: 'slot-secret', account: { id: 'slot-secret' }, assertDispatchable: vi.fn(),
+      observeFailure: vi.fn(), running: vi.fn(), release: vi.fn() };
+    acquireAccount.mockResolvedValue(lease as unknown as import('../../subscription-accounts/runtime.js').SubscriptionAccountLease);
+    readCodexDispatchAuth.mockResolvedValue({ accessToken: 'fake', accountId: 'pool-account', canDispatch: () => true });
+    fetchMock
+      .mockResolvedValueOnce({
+        ok: true,
+        text: async () => 'data: {"type":"response.completed","response":{"model":"gpt-5.5-2026-04-01","output_text":"garden","usage":{"input_tokens":12,"output_tokens":5}}}\ndata: [DONE]\n',
+      } as never)
+      .mockResolvedValueOnce({
+        ok: true,
+        text: async () => 'data: {"type":"response.completed","response":{"output_text":"usage-only","usage":{"input_tokens":9,"output_tokens":4}}}\ndata: [DONE]\n',
+      } as never)
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 500,
+        headers: new Headers(),
+        body: undefined,
+      } as never);
+    const ports = {
+      chinese: false,
+      current: () => true,
+      list: async () => [{ accountId: 'slot-secret', identity: 'alice@example.com', label: '#1 · al•••ce · plus' }],
+      choose: async (spec: import('../../../shared/ghostForm.js').GhostFormSpec) => {
+        const field = spec.fields[0];
+        if (field.type !== 'select') throw new Error('Expected select');
+        return { outcome: 'submit' as const, values: { account: field.options[0]!.value } };
+      },
+      generate: requestExplicitUtilityText,
+    };
+    const okReceipt = await runAccountText(
+      { providerId: 'pool-a', model: 'gpt-5.5', prompt: 'hello' },
+      ports,
+    );
+    expect(okReceipt).toMatchObject({
+      ok: true,
+      text: 'garden',
+      providerId: 'pool-a',
+      model: 'gpt-5.5',
+      usage: { inputTokens: 12, outputTokens: 5 },
+      reportedModel: 'gpt-5.5-2026-04-01',
+    });
+    expect(JSON.stringify(okReceipt)).not.toMatch(/slot-secret|alice|pool-account/i);
+
+    const usageOnlyReceipt = await runAccountText(
+      { providerId: 'pool-a', model: 'gpt-5.5', prompt: 'hello' },
+      ports,
+    );
+    expect(usageOnlyReceipt).toMatchObject({
+      ok: true,
+      text: 'usage-only',
+      providerId: 'pool-a',
+      model: 'gpt-5.5',
+      usage: { inputTokens: 9, outputTokens: 4 },
+    });
+    expect(usageOnlyReceipt).not.toHaveProperty('reportedModel');
+
+    const failReceipt = await runAccountText(
+      { providerId: 'pool-a', model: 'gpt-5.5', prompt: 'hello' },
+      ports,
+    );
+    expect(failReceipt).toMatchObject({
+      ok: false,
+      errorCode: 'GENERATION_FAILED',
+    });
+    expect(failReceipt).not.toHaveProperty('text');
+    expect(failReceipt).not.toHaveProperty('completedCount');
+    expect(failReceipt).not.toHaveProperty('totalUsage');
+
+    const xdRejected = await requestExplicitUtilityText('hello', {
+      providerId: 'xd', agentKind: 'codex', model: 'fast',
+      evaluation: { accountId: 'slot-secret', identity: 'alice@example.com', selected: vi.fn() },
+      beforeDispatch: async () => true,
+    });
+    expect(xdRejected).toMatchObject({ ok: false, reason: 'no_candidate' });
   });
 
   it.each(['success', 'http-error', 'revoked', 'auth-error', 'moved', 'timeout', 'cancel'] as const)(

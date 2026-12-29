@@ -416,6 +416,8 @@ import {
   needsSubscriptionAccountHandoff as probeSubscriptionAccountHandoff,
   readSubscriptionPool,
   readSubscriptionPoolInBackground,
+  evaluationAccountInfo,
+  readEvaluationSubscriptionUsage,
   readSubscriptionUsage,
   refreshSubscriptionPool,
   refreshCodexSourceModels,
@@ -15572,5 +15574,389 @@ it('preserves unknown quota status in readSubscriptionPoolModelQuotaAvailability
     expect(await readSubscriptionPoolModelQuotaAvailability('openai', 'gpt-6')).toBe(true);
   } finally {
     clock.mockRestore();
+  }
+});
+
+it('rejects an evaluation if a different identity occupies the same account slot', async () => {
+  h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+  await readSubscriptionUsage('openai');
+  await expect(acquireSubscriptionAccount('openai', undefined, [], false, {
+    accountId: 'second', evaluationIdentity: 'replaced', resuming: false,
+  })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+});
+
+it('reserves only the chosen account for evaluation and rejects concurrent overflow', async () => {
+  h.pools.openai = { strategy: 'order', accounts: [account('default'), { ...account('second'), limit: 1 }] };
+  h.tokens.mockImplementation(async (directory: string) => ({
+    identity: 'account', chatgptAccountId: directory, canDispatch: () => true,
+  }));
+  await readSubscriptionUsage('openai');
+  const info = evaluationAccountInfo('openai', 'second');
+  expect(info?.identity).toBeTruthy();
+  expect(info?.label).toBe('account');
+  const acquire = () => acquireSubscriptionAccount('openai', undefined, [], false, {
+    accountId: 'second', evaluationIdentity: info!.identity, resuming: false,
+  });
+  const first = await acquire();
+  try {
+    expect(first?.accountId).toBe('second');
+    await expect(acquire()).rejects.toThrow('SUBSCRIPTION_ACCOUNTS_FULL');
+  } finally {
+    first?.release();
+  }
+  const next = await acquire();
+  expect(next?.accountId).toBe('second');
+  next?.release();
+});
+
+it('forces fresh identity checks and rejects disk account swaps before read, refresh, and dispatch', async () => {
+  h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+  let readIdentity = 'alice@example.test';
+  let diskIdentity: string | undefined = 'alice@example.test';
+  let diskWorkspace = 'ws-alice';
+  let diskVersion = 1;
+  const refreshCalls: boolean[] = [];
+  h.read.mockImplementation(async () => ({ authenticated: true, identity: readIdentity }));
+  h.tokens.mockImplementation(async (_directory: string, refresh?: boolean) => {
+    refreshCalls.push(refresh === true);
+    const captured = diskVersion;
+    if (refresh && diskIdentity === 'alice@example.test') {
+      diskVersion += 1;
+      return {
+        identity: diskIdentity,
+        chatgptAccountId: diskWorkspace,
+        accessToken: 'renewed-alice-token',
+        canDispatch: () => captured + 1 === diskVersion,
+      };
+    }
+    return {
+      identity: diskIdentity,
+      chatgptAccountId: diskWorkspace,
+      accessToken: `token-${diskWorkspace}`,
+      canDispatch: () => captured === diskVersion,
+    };
+  });
+  await readSubscriptionUsage('openai');
+  const info = evaluationAccountInfo('openai', 'second');
+  expect(info).toEqual({
+    identity: codexAccountDisplayKey('alice@example.test', 'ws-alice'),
+    label: 'alice@example.test',
+  });
+  const readCountBefore = h.read.mock.calls.length;
+
+  diskIdentity = 'bob@example.test';
+  diskWorkspace = 'ws-bob';
+  diskVersion += 1;
+  await expect(acquireSubscriptionAccount('openai', undefined, [], false, {
+    accountId: 'second', evaluationIdentity: info!.identity, resuming: false,
+  })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+  expect(h.read.mock.calls.length).toBeGreaterThan(readCountBefore);
+
+  diskIdentity = undefined;
+  diskWorkspace = 'ws-alice';
+  diskVersion += 1;
+  await expect(acquireSubscriptionAccount('openai', undefined, [], false, {
+    accountId: 'second', evaluationIdentity: info!.identity, resuming: false,
+  })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+
+  diskIdentity = 'alice@example.test';
+  diskWorkspace = 'ws-alice';
+  diskVersion += 1;
+  const lease = await acquireSubscriptionAccount('openai', undefined, [], false, {
+    accountId: 'second', evaluationIdentity: info!.identity, resuming: false,
+  });
+  try {
+    refreshCalls.length = 0;
+    const renewed = await lease!.account.readCodexTokens!(true);
+    expect(refreshCalls).toEqual([false, true]);
+    expect(renewed.accessToken).toBe('renewed-alice-token');
+    expect(renewed.canDispatch?.()).toBe(true);
+
+    diskIdentity = 'bob@example.test';
+    diskWorkspace = 'ws-bob';
+    diskVersion += 1;
+    expect(renewed.canDispatch?.()).toBe(false);
+    expect(() => lease!.assertDispatchable()).toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+
+    refreshCalls.length = 0;
+    await expect(lease!.account.readCodexTokens!(true)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    expect(refreshCalls).toEqual([]);
+    await expect(lease!.account.readState()).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    await expect(lease!.account.readCodexTokens!()).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+  } finally {
+    lease?.release();
+  }
+
+  diskIdentity = 'alice@example.test';
+  diskWorkspace = 'ws-alice';
+  diskVersion += 1;
+  readIdentity = 'alice@example.test';
+  const swapOnRefreshLease = await acquireSubscriptionAccount('openai', undefined, [], false, {
+    accountId: 'second', evaluationIdentity: info!.identity, resuming: false,
+  });
+  try {
+    h.tokens.mockImplementation(async (_directory: string, refresh?: boolean) => {
+      const captured = diskVersion;
+      if (refresh) {
+        return {
+          identity: 'mallory@example.test',
+          chatgptAccountId: 'ws-mallory',
+          accessToken: 'mallory-token',
+          canDispatch: () => true,
+        };
+      }
+      return {
+        identity: 'alice@example.test',
+        chatgptAccountId: 'ws-alice',
+        accessToken: 'expired-alice-token',
+        canDispatch: () => captured === diskVersion,
+      };
+    });
+    await expect(swapOnRefreshLease!.account.readCodexTokens!(true)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+  } finally {
+    swapOnRefreshLease?.release();
+  }
+});
+
+it('blocks evaluation on exhausted quota, credits fallback, cooling, and keeps round-robin isolated', async () => {
+  const now = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  try {
+    h.pools.openai = { strategy: 'rotate', accounts: [account('default'), account('second')] };
+    h.read.mockImplementation(async (_provider: string, dir: string) => ({
+      authenticated: true, identity: `${path.basename(dir)}@example.test`,
+    }));
+    h.tokens.mockImplementation(async (dir: string) => ({
+      identity: `${path.basename(dir)}@example.test`,
+      chatgptAccountId: `ws-${path.basename(dir)}`,
+      accessToken: `tok-${path.basename(dir)}`,
+      canDispatch: () => true,
+    }));
+    h.usage.mockImplementation(async (_provider: string, dir: string) => (
+      path.basename(dir) === 'second'
+        ? {
+          codexCredits: { hasCredits: true, unlimited: false, balance: '50' },
+          codexUsage: {
+            appServerBuckets: {
+              codex: {
+                limitId: 'codex',
+                updatedAt: now,
+                primary: { usedPercent: 100, windowMinutes: 300, resetsAt: now / 1000 + 3600 },
+                secondary: null,
+              },
+            },
+            webSnapshot: null,
+          },
+        }
+        : {
+          codexUsage: {
+            appServerBuckets: {
+              codex: {
+                limitId: 'codex',
+                updatedAt: now,
+                primary: { usedPercent: 20, windowMinutes: 300, resetsAt: now / 1000 + 3600 },
+                secondary: null,
+              },
+            },
+            webSnapshot: null,
+          },
+        }
+    ));
+
+    await readSubscriptionUsage('openai');
+    const secondKey = codexAccountDisplayKey('second@example.test', 'ws-second')!;
+    expect(evaluationAccountInfo('openai', 'second', 'gpt-6')).toBeUndefined();
+    await expect(acquireSubscriptionAccount('openai', 'gpt-6', [], false, {
+      accountId: 'second', evaluationIdentity: secondKey, excludeCreditsFallback: true, resuming: false,
+    })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LIMITED');
+    await expect(acquireSubscriptionAccount('openai', 'gpt-6', [], false, {
+      accountId: 'second', evaluationIdentity: secondKey, resuming: false,
+    })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LIMITED');
+
+    const normalPinned = await acquireSubscriptionAccount('openai', 'gpt-6', [], false, {
+      accountId: 'second', resuming: false,
+    });
+    expect(normalPinned?.accountId).toBe('second');
+    normalPinned?.release();
+
+    const firstInfo = evaluationAccountInfo('openai', 'default', 'gpt-6');
+    expect(firstInfo?.identity).toBe(codexAccountDisplayKey('default@example.test', 'ws-default'));
+    const evalLease = await acquireSubscriptionAccount('openai', 'gpt-6', [], false, {
+      accountId: 'default', evaluationIdentity: firstInfo!.identity, excludeCreditsFallback: true, resuming: false,
+    });
+    evalLease?.release();
+
+    const rr = await acquireSubscriptionAccount('openai', 'gpt-6', [], false, { resuming: false });
+    expect(rr?.accountId).toBe('default');
+    rr?.release();
+
+    h.pools.openai = { strategy: 'order', accounts: [account('default')] };
+    h.usage.mockResolvedValue({
+      codexUsage: {
+        appServerBuckets: {
+          codex: {
+            limitId: 'codex',
+            updatedAt: now,
+            primary: { usedPercent: 10, windowMinutes: 300, resetsAt: now / 1000 + 3600 },
+            secondary: null,
+          },
+        },
+        webSnapshot: null,
+        nativeAccountPool: true,
+      },
+    });
+    await refreshSubscriptionPool('openai', true);
+    const singleKey = codexAccountDisplayKey('default@example.test', 'ws-default')!;
+    const coolLease = await acquireSubscriptionAccount('openai', 'gpt-6', [], false, {
+      accountId: 'default', evaluationIdentity: singleKey, resuming: false,
+    });
+    expect(coolLease!.observeFailure({ errorStatus: 402, message: 'Payment Required', isTerminal: true }, 'gpt-6', 'run')).toBe(true);
+    expect(() => coolLease!.assertDispatchable('gpt-6')).toThrow(/\[SUBSCRIPTION_ACCOUNT_UNAVAILABLE\] Evaluation account is cooling/);
+    coolLease?.release();
+
+    expect(evaluationAccountInfo('openai', 'default', 'gpt-6')).toBeUndefined();
+    await expect(acquireSubscriptionAccount('openai', 'gpt-6', [], false, {
+      accountId: 'default', evaluationIdentity: singleKey, resuming: false,
+    })).rejects.toThrow(/\[SUBSCRIPTION_ACCOUNT_UNAVAILABLE\] Evaluation account is cooling/);
+
+    h.cooling = {};
+    h.storedUsage.clear();
+    h.owner = 'owner-eval-quota:' + ++generation;
+    h.pools.openai = { strategy: 'order', accounts: [account('default')] };
+    h.usage.mockResolvedValue({
+      codexUsage: {
+        appServerBuckets: {
+          codex: {
+            limitId: 'codex',
+            updatedAt: now,
+            primary: { usedPercent: 100, windowMinutes: 300, resetsAt: now / 1000 + 3600 },
+            secondary: null,
+          },
+        },
+        webSnapshot: null,
+        nativeAccountPool: true,
+      },
+    });
+    await readSubscriptionUsage('openai');
+    expect(evaluationAccountInfo('openai', 'default', 'gpt-6')).toBeUndefined();
+    await expect(acquireSubscriptionAccount('openai', 'gpt-6', [], false, {
+      accountId: 'default', evaluationIdentity: singleKey, resuming: false,
+    })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LIMITED');
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('filters paused slots, unsupported models, and invalid evaluation flags', async () => {
+  h.pools.openai = {
+    strategy: 'order',
+    accounts: [{ ...account('default'), paused: true }, account('second')],
+  };
+  h.read.mockResolvedValue({ authenticated: true, identity: 'same@example.test' });
+  h.tokens.mockResolvedValue({
+    identity: 'same@example.test',
+    chatgptAccountId: 'ws-same',
+    accessToken: 'tok-same',
+    canDispatch: () => true,
+  });
+  h.rpc.mockImplementation(async (_dir: string, method: string) => method === 'model/list'
+    ? { data: [{ id: 'gpt-6' }], nextCursor: null }
+    : undefined);
+
+  const generalUsage = await readSubscriptionUsage('openai');
+  expect(generalUsage.scope).toBe('local');
+  expect(generalUsage.accounts.map(row => row.accountId)).toEqual(['default']);
+  const evaluationUsage = await readEvaluationSubscriptionUsage('openai');
+  expect(evaluationUsage.scope).toBe('local');
+  expect(evaluationUsage.accounts.map(row => row.accountId)).toEqual(['second']);
+  expect(Object.keys(evaluationUsage.accounts[0]).sort()).toEqual(Object.keys(generalUsage.accounts[0]).sort());
+  await refreshSubscriptionPoolCodexModels(true, 'openai');
+
+  expect(evaluationAccountInfo('openai', 'default', 'gpt-6')).toBeUndefined();
+  expect(evaluationAccountInfo('openai', 'second', 'gpt-6')).toEqual({
+    identity: codexAccountDisplayKey('same@example.test', 'ws-same'),
+    label: 'same@example.test',
+  });
+  expect(evaluationAccountInfo('openai', 'second', 'chatgpt/gpt-6[1m]')).toEqual({
+    identity: codexAccountDisplayKey('same@example.test', 'ws-same'),
+    label: 'same@example.test',
+  });
+  expect(evaluationAccountInfo('openai', 'second', 'unsupported-model')).toBeUndefined();
+
+  const identity = codexAccountDisplayKey('same@example.test', 'ws-same')!;
+  await expect(acquireSubscriptionAccount('openai', 'gpt-6', [], false, {
+    accountId: 'default', evaluationIdentity: identity, resuming: false,
+  })).rejects.toThrow(/\[SUBSCRIPTION_ACCOUNT_UNAVAILABLE\] Evaluation account is paused/);
+  await expect(acquireSubscriptionAccount('openai', 'gpt-6', [], false, {
+    accountId: 'second', evaluationIdentity: identity, resuming: true,
+  })).rejects.toThrow(/\[SUBSCRIPTION_ACCOUNT_UNAVAILABLE\] Invalid evaluation account/);
+  await expect(acquireSubscriptionAccount('openai', 'gpt-6', [], false, {
+    accountId: 'second', evaluationIdentity: identity, resuming: false, dryRun: true,
+  })).rejects.toThrow(/\[SUBSCRIPTION_ACCOUNT_UNAVAILABLE\] Invalid evaluation account/);
+  await expect(acquireSubscriptionAccount('openai', 'gpt-6', [], false, {
+    accountId: 'second', evaluationIdentity: identity, resuming: false, capability: 'image.generate',
+  })).rejects.toThrow(/\[SUBSCRIPTION_ACCOUNT_UNAVAILABLE\] Invalid evaluation account/);
+  await expect(acquireSubscriptionAccount('openai', 'unsupported-model', [], false, {
+    accountId: 'second', evaluationIdentity: identity, resuming: false,
+  })).rejects.toThrow(/\[SUBSCRIPTION_ACCOUNT_UNAVAILABLE\] Evaluation account cannot be used for this request/);
+});
+
+it('separates login-required, unavailable, account-changed, paused, and full errors in evaluation paths', async () => {
+  const identity = codexAccountDisplayKey('alice@example.test', 'ws-alice')!;
+  h.pools.openai = { strategy: 'order', accounts: [{ ...account('second'), limit: 1 }] };
+  h.read.mockResolvedValue({ authenticated: true, identity: 'alice@example.test' });
+  h.tokens.mockResolvedValue({
+    identity: 'alice@example.test',
+    chatgptAccountId: 'ws-alice',
+    accessToken: 'tok-alice',
+    canDispatch: () => true,
+  });
+
+  await readSubscriptionUsage('openai');
+  const active = await acquireSubscriptionAccount('openai', undefined, [], false, {
+    accountId: 'second', evaluationIdentity: identity, resuming: false,
+  });
+  try {
+    await expect(acquireSubscriptionAccount('openai', undefined, [], false, {
+      accountId: 'second', evaluationIdentity: identity, resuming: false,
+    })).rejects.toThrow('SUBSCRIPTION_ACCOUNTS_FULL');
+
+    h.pools.openai = { strategy: 'order', accounts: [{ ...account('second'), paused: true }] };
+    expect(() => active!.assertDispatchable()).toThrow(/\[SUBSCRIPTION_ACCOUNT_UNAVAILABLE\] Evaluation account is paused$/);
+    h.pools.openai = { strategy: 'order', accounts: [{ ...account('second'), limit: 1 }] };
+
+    h.read.mockResolvedValueOnce({ authenticated: false });
+    await expect(active!.account.readState()).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+    h.read.mockResolvedValueOnce({ authenticated: false });
+    await expect(acquireSubscriptionAccount('openai', undefined, [], false, {
+      accountId: 'second', evaluationIdentity: identity, resuming: false,
+    })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+
+    h.read.mockResolvedValueOnce({ authenticated: false, errorReason: 'account_mismatch' });
+    await expect(acquireSubscriptionAccount('openai', undefined, [], false, {
+      accountId: 'second', evaluationIdentity: identity, resuming: false,
+    })).rejects.toThrow(/\[SUBSCRIPTION_ACCOUNT_UNAVAILABLE\] Evaluation account changed$/);
+
+    h.read.mockRejectedValueOnce(new Error('rpc down'));
+    await expect(acquireSubscriptionAccount('openai', undefined, [], false, {
+      accountId: 'second', evaluationIdentity: identity, resuming: false,
+    })).rejects.toThrow(/\[SUBSCRIPTION_ACCOUNT_UNAVAILABLE\] Evaluation account is unavailable$/);
+  } finally {
+    active?.release();
+  }
+
+  h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+  h.read.mockResolvedValue({ authenticated: true, identity: 'alice@example.test' });
+  const lease = await acquireSubscriptionAccount('openai', undefined, [], false, {
+    accountId: 'second', evaluationIdentity: identity, resuming: false,
+  });
+  try {
+    lease!.account.invalidateAuth?.('token_revoked', 'tok-alice');
+    expect(() => lease!.assertDispatchable()).toThrow('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+    await expect(acquireSubscriptionAccount('openai', undefined, [], false, {
+      accountId: 'second', evaluationIdentity: identity, resuming: false,
+    })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+  } finally {
+    lease?.release();
   }
 });

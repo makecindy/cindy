@@ -11069,6 +11069,7 @@
         "cindyTextOneshot": "Can ask Cindy's fast lane a question and receive a text answer",
         "cindyTextOneshotDetail": "Uses the system's lightweight utility model chain (the same lane as auto titles). No Agent involved and no file access. Model charges may apply.",
         "cindyEmbedText": "Can send text to be turned into vectors (for semantic search)",
+        "cindyModelsAccountText": "Can generate text once with an OpenAI subscription account you pick on this computer (uses quota; receives only an opaque alias)",
         "cindyModelsDecisions": "Can call decision models (uses your model quota)",
         "cindyModelsRerank": "Can call reranking models (uses your model quota)",
         "cindyModelsMediaRequest": "Can call Cindy AI for image generation and editing, video generation, speech synthesis and transcription (uses your model quota)",

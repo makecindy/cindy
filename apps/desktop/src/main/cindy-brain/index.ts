@@ -1,3 +1,9 @@
+import { createPluginAccountTextAdapter } from './pluginAccountTextAdapterCore.js';
+import { requestExplicitUtilityText } from '../utility-model/oneShotCandidates.js';
+import { evaluationAccountInfo, readEvaluationSubscriptionUsage } from '../subscription-accounts/runtime.js';
+import { readSubscriptionAccountName } from '../subscription-accounts/placement.js';
+import { getDesktopSelectableCatalog } from '../maker-host/createDesktopProviderService.js';
+import { isProviderModelRouteDisabled } from '../maker-host/model-route-availability.js';
 import { desktopTaskWriter } from '../maker-ipc/pluginTaskWriterCore.js';
 import { onceWebContentsEvent, onWebContentsEvent, subscribeWebContentsEvents } from '../webContentsEventHubCore.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -5029,11 +5035,28 @@ export function getGhostFormSlot(): GhostFormSlot {
           },
         ),
       hasFocusedWindow: () => focusedTrustedWindow() !== null,
-      showForm: (params) => bridge.request(params),
+      showForm: (params, signal) => bridge.request(params, signal),
       log,
     });
   }
   return formSlotSingleton;
+}
+
+let pluginAccountTextAdapterSingleton: ReturnType<typeof createPluginAccountTextAdapter> | null = null;
+function getPluginAccountTextAdapter() {
+  return (pluginAccountTextAdapterSingleton ??= createPluginAccountTextAdapter({
+    ownerScopeKey: () => activeOwnerScopeKey(), getGhost: (id) => findGhostForInstanceId(id),
+    getLocale: () => getResolvedMainLocale(), getProviders: () => getDesktopSelectableCatalog().providers,
+    isProviderRouteMutationInProgress: (id) => isProviderRouteMutationInProgress(id),
+    isProviderModelRouteDisabled: (p, m) => isProviderModelRouteDisabled(p, m),
+    readEvaluationSubscriptionUsage: (p) => readEvaluationSubscriptionUsage(p),
+    evaluationAccountInfo: (p, a, m) => evaluationAccountInfo(p, a, m),
+    readSubscriptionAccountName: (p, a) => readSubscriptionAccountName(p, a),
+    requestForm: (id, spec, opts) => getGhostFormSlot().requestHostForm(id, spec, opts),
+    generate: (prompt, opts) => requestExplicitUtilityText(prompt, opts),
+    holdPipeCall: (id, callId, budget) => getGhostPipeDispatcher().holdCall(id, callId, budget),
+    releasePipeCall: (id, callId) => getGhostPipeDispatcher().releaseCall(id, callId), log,
+  }));
 }
 
 let modelPickerSingleton: GhostModelPicker | null = null;
@@ -6585,6 +6608,8 @@ export function getGhostCindySlot(): GhostCindySlot {
       searchWeb: (params) => getCindyProxySearchService().search(params),
       isModelAccessReady,
       isModelAccessTransientlyUnavailable,
+      accountText: (ghostId, input, current, signal, onDispatching) =>
+        getPluginAccountTextAdapter().handle(ghostId, input, current, signal, onDispatching),
       oneshotText: async ({ prompt, maxTokens, timeoutMs, route, signal }) => {
         signal?.throwIfAborted();
         const ownerScope = activeOwnerScopeKey();

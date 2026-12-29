@@ -3436,7 +3436,73 @@ function accountUsage(usage: Usage | undefined): { usage?: SubscriptionAccountUs
     ? { usage: { codex: { buckets, planType: usage?.codexPlan, credits: usage?.codexCredits ?? null } } }
     : {};
 }
-export async function readSubscriptionUsage(providerId?: string) {
+function normalizeEvaluationModel(model: string | undefined): string | undefined {
+  const trimmed = model?.trim();
+  return trimmed ? trimmed.replace(/^chatgpt\//, '').replace(/\[1m\]$/, '') : undefined;
+}
+function usageQuotaExhausted(usage: ReturnType<typeof providerGroupMemberUsageState>): boolean {
+  return usage.limited || ('quotaSpent' in usage && usage.quotaSpent === true);
+}
+function evaluationAccountCooling(
+  state: OwnerRuntime,
+  id: string,
+  model: string | undefined,
+  now = Date.now(),
+): boolean {
+  if (accountCooling(state, 'openai', id, model)) return true;
+  return accountProfilePeers(state, 'openai', id).some(peer => {
+    const peerKey = keyOf('openai', peer);
+    if ((state.authCoolingUntil.get(peerKey) ?? 0) > now) return true;
+    const scopes = currentCooling(state.quotaCooling.get(peerKey), now);
+    return (scopes[ACCOUNT_LIMIT_COOLING_SCOPE] ?? 0) > now;
+  });
+}
+function evaluationTokensMatch(
+  tokens: { identity?: string; chatgptAccountId: string | null },
+  expectedAccountKey: string,
+): boolean {
+  return !!tokens.identity
+    && !!tokens.chatgptAccountId
+    && codexAccountDisplayKey(tokens.identity, tokens.chatgptAccountId) === expectedAccountKey;
+}
+export function evaluationAccountInfo(providerId: string, accountId: string, model?: string) {
+  const state = currentRuntime();
+  assertOwner(state);
+  const pool = readPool('openai');
+  if (!pool || disconnectedFor(pool, 'openai', accountId) || apiKeyPoolMember(accountId)) return undefined;
+  const config = pool.accounts.find(account => account.id === accountId);
+  if (!config || config.paused) return undefined;
+  if (accountId === 'default' && !defaultAccountBound('openai')) return undefined;
+  if (accountProviderId('openai', accountId) !== providerId) return undefined;
+  const key = keyOf('openai', accountId);
+  if (state.invalidated.has(key)
+    || [...state.logins].some(([loginKey, login]) => loginKey.startsWith('openai:') && login.accountId === accountId)) {
+    return undefined;
+  }
+  const info = state.cache.get(key);
+  if (!info?.accountKey || !info.auth.authenticated || info.unavailable
+    || info.auth.errorReason === 'codex_provider_managed_auth') return undefined;
+  const normalizedModel = normalizeEvaluationModel(model);
+  const now = Date.now();
+  if (evaluationAccountCooling(state, accountId, normalizedModel, now)) return undefined;
+  const usage = providerGroupMemberUsageState(info.usage ?? {}, normalizedModel, now, 'codex');
+  if (usageQuotaExhausted(usage)) return undefined;
+  if (normalizedModel) {
+    const imported = readLegacyCodexProviderId(accountId);
+    if (imported && legacyCodexAccountCanRun(imported, normalizedModel, {
+      remote: false, ownComputer: false, newRoute: true,
+    }) !== true) return undefined;
+    const catalog = state.codexModels.get(accountId);
+    if (catalog && sameCodexModelAccount(catalog, info)
+      && (catalog.confirmedAt !== undefined || catalog.failedAt === undefined)
+      && !codexAccountSupportsModel(state, accountId, normalizedModel)) {
+      return undefined;
+    }
+  }
+  return { identity: info.accountKey, label: info.auth.identity };
+}
+
+async function readSubscriptionUsageEntries(providerId: string | undefined, preferAvailable: boolean) {
   const state = currentRuntime();
   assertOwner(state);
   const targets = (['anthropic', 'openai'] as const).flatMap(provider =>
@@ -3453,16 +3519,35 @@ export async function readSubscriptionUsage(providerId?: string) {
       || accountProviderId(target.provider, target.id) !== target.providerId) return false;
     return state.cache.has(keyOf(target.provider, target.id));
   });
-  const accounts = (['anthropic', 'openai'] as const).flatMap(provider =>
-    accountProfileGroups(state, provider, current.filter(target => target.provider === provider)).map(group => {
-      const target = group[0];
+  const accounts = (['anthropic', 'openai'] as const).flatMap(provider => {
+    const pool = preferAvailable ? readPool(provider) : undefined;
+    const isActive = (entry: (typeof current)[number]) =>
+      !pool?.accounts.find(account => account.id === entry.id)?.paused;
+    const isReady = (entry: (typeof current)[number]) => {
+      const key = keyOf(provider, entry.id);
+      const info = state.cache.get(key);
+      return isActive(entry)
+        && !state.invalidated.has(key)
+        && ![...state.logins].some(([loginKey, login]) => loginKey.startsWith(provider + ':') && login.accountId === entry.id)
+        && info?.auth.authenticated === true
+        && !info.unavailable;
+    };
+    return accountProfileGroups(state, provider, current.filter(target => target.provider === provider)).map(group => {
+      const target = preferAvailable ? group.find(isReady) ?? group.find(isActive) ?? group[0] : group[0];
       const info = state.cache.get(keyOf(provider, target.id))!;
       return subscriptionUsageView({ providerId: target.providerId, provider, accountId: target.id,
         authenticated: info.auth.authenticated, unavailable: info.unavailable, plan: info.auth.plan,
         planTier: info.auth.planTier, planDisplayName: info.auth.planDisplayName, planType: info.auth.planType,
         ...accountUsage(info.usage), updatedAt: info.usageAt }, Date.now());
-    }));
+    });
+  });
   return { scope: 'local', accounts };
+}
+export function readSubscriptionUsage(providerId?: string) {
+  return readSubscriptionUsageEntries(providerId, false);
+}
+export function readEvaluationSubscriptionUsage(providerId: string) {
+  return readSubscriptionUsageEntries(providerId, true);
 }
 export function readSubscriptionPool(
   providerId: string,
@@ -3837,6 +3922,7 @@ interface AccountAcquireOptions {
     capability?: 'image.generate';
     ownComputer?: boolean;
     accountId?: string;
+    evaluationIdentity?: string;
     resuming?: boolean;
     forkHistoryGuard?: () => void;
     exclude?: ReadonlySet<string>;
@@ -3911,6 +3997,14 @@ export async function acquireSubscriptionAccount(
     throw codexAccountReadRetryIdentityChanged();
   }
   const selectionProvider = pinnedTarget && !createdImage ? accountProviderId(provider, pinnedTarget) : ref.providerId;
+  const evaluation = options.evaluationIdentity !== undefined;
+  if (evaluation && (!options.evaluationIdentity || !options.accountId || provider !== 'openai'
+    || selectionProvider !== providerId || control || keys.length || options.remote
+    || options.includeApiKeys || options.dryRun || options.capability || options.resuming === true
+    || apiKeyPoolMember(options.accountId))) {
+    throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Invalid evaluation account');
+  }
+  const evaluationModel = evaluation ? normalizeEvaluationModel(model) : model;
   const pinnedKey = provider === 'openai' && pinnedTarget ? apiKeyPoolMember(pinnedTarget) : undefined;
   const boundFork = control && options.forkHistoryGuard && pinnedKey && pinnedKey.id === binding?.accountId;
   if (options.forkHistoryGuard && !boundFork)
@@ -3922,6 +4016,20 @@ export async function acquireSubscriptionAccount(
     throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task API key account is unavailable');
   if (pool.disconnected && selectionProvider === provider) throw new Error('Subscription provider was disconnected');
   const scoped = accountsFor(pool.accounts, selectionProvider);
+  if (evaluation) {
+    const evaluationConfig = scoped.find(account => account.id === options.accountId);
+    if (!evaluationConfig
+      || disconnectedFor(pool, provider, evaluationConfig.id)
+      || (evaluationConfig.id === 'default' && !defaultAccountBound(provider))) {
+      throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Evaluation account is unavailable');
+    }
+    if (evaluationConfig.paused) {
+      throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Evaluation account is paused');
+    }
+    if ([...state.logins].some(([loginKey, login]) => loginKey.startsWith(provider + ':') && login.accountId === evaluationConfig.id)) {
+      throw new Error('[SUBSCRIPTION_ACCOUNT_SIGNING_IN] The task subscription account is signing in');
+    }
+  }
   const needsModelMembership = provider === 'openai' && !control && !!model
     && options.resuming !== true && options.capability !== 'image.generate';
   const snapshots = new Map<string, AccountSnapshot>();
@@ -3953,15 +4061,41 @@ export async function acquireSubscriptionAccount(
     }
   };
   let retryCredentialCurrent: (() => boolean) | undefined;
+  let evaluationTokenGuard: (() => boolean) | undefined;
+  const verifyEvaluationDiskTokens = async (id: string) => {
+    const tokens = await readNativeCodexTokens(directoryFor(provider, id)).catch(() => null);
+    assertOwner(state);
+    if (!tokens) {
+      throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Evaluation account is unavailable');
+    }
+    if (!evaluationTokensMatch(tokens, options.evaluationIdentity!) || !tokens.canDispatch()) {
+      throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Evaluation account changed');
+    }
+    evaluationTokenGuard = tokens.canDispatch;
+  };
   const prepareAccount = async (id: string, quota: CodexSelectionQuota) => {
     if (apiKeyPoolMember(id)) return;
     const readStartedAt = performance.now();
-    const verifyLinked = !options.dryRun && scoped.some(account => account.id === id && account.linkedLogin);
+    const forceRead = evaluation || (!options.dryRun && scoped.some(account => account.id === id && account.linkedLogin));
     const info = await snapshot(
-      state, provider, id, verifyLinked, false,
+      state, provider, id, forceRead, false,
       options.dryRun || options.planQuotaOnly ? 'read' : quota,
       undefined, false, false, false, options.reservePercent ?? 0,
     );
+    if (evaluation) {
+      if (info.unavailable) {
+        throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Evaluation account is unavailable');
+      }
+      if (!info.auth.authenticated) {
+        throw new Error(info.auth.errorReason === 'account_mismatch'
+          ? '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Evaluation account changed'
+          : '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login');
+      }
+      if (info.accountKey !== options.evaluationIdentity) {
+        throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Evaluation account changed');
+      }
+      await verifyEvaluationDiskTokens(id);
+    }
     if (retryIdentity && id === retryIdentity.accountId && info.auth.authenticated
       && !info.unavailable && info.accountKey === retryIdentity.accountKey) {
       retryCredentialCurrent = await readRetryCredentialGuard(id, retryIdentity.accountKey);
@@ -4065,7 +4199,7 @@ export async function acquireSubscriptionAccount(
       const known = info ?? state.cache.get(keyOf(provider, a.id));
       const usage = providerGroupMemberUsageState(
         info?.usage ?? {},
-        provider === 'openai' ? model?.replace(/^chatgpt\//, '') : model,
+        provider === 'openai' ? (evaluation ? evaluationModel : model?.replace(/^chatgpt\//, '')) : model,
         now,
         provider === 'openai' ? 'codex' : 'claude-code',
       );
@@ -4073,11 +4207,11 @@ export async function acquireSubscriptionAccount(
         ([key, login]) => key.startsWith(provider + ':') && login.accountId === a.id,
       );
       const cooling = !control && info?.auth.authenticated && (!binding || rebind) && distinctAccounts >= 2
-        ? accountCooling(state, provider, a.id, model) : undefined;
+        ? accountCooling(state, provider, a.id, evaluation ? evaluationModel : model) : undefined;
       const accountReady = !loggingIn && info?.auth.authenticated === true
         && !(options.userSettingsLoaded === false && settingsTokenWithoutLogin(info.auth))
         && (!createdImage || (info.codexImageAuth === true && !info.unavailable));
-      const missingModel = accountReady && needsModelMembership && !codexAccountSupportsModel(state, a.id, model);
+      const missingModel = accountReady && needsModelMembership && !codexAccountSupportsModel(state, a.id, evaluation ? evaluationModel : model);
       const baseAdmissible = accountReady && !missingModel
         && (control || !imported || legacyCodexAccountCanRun(imported, createdImage ? subscriptionImageModelId(imported) : model, {
           remote: options.remote === true, ownComputer: options.ownComputer === true,
@@ -4134,7 +4268,7 @@ export async function acquireSubscriptionAccount(
     const candidateOptions = { lastPicked: state.lastPicked.get(selectionProvider), exclude };
     const strategy = providerStrategy(selectionProvider, provider, latest);
     const weightCounters = state.weightCounters.get(selectionProvider);
-    let members = buildMembers(rebinding, pinned !== undefined);
+    let members = buildMembers(rebinding, pinned !== undefined && !options.excludeCreditsFallback && !evaluation);
     const groupCandidates = (entries: typeof members) => ({ ...accountCandidates(state, provider, entries, candidateOptions),
       keepUnknownQuota: options.includeApiKeys === true && provider === 'openai' && apiKeyPoolMembers(selectionProvider).length > 0 });
     let grouped = groupCandidates(members);
@@ -4181,6 +4315,49 @@ export async function acquireSubscriptionAccount(
     const member = members.find((a) => a.id === selected);
     const capacity = selected && grouped.candidates.find(a => accountProfilePeers(state, provider, selected).includes(a.id));
     const reserved = pending && pending.accountId === selected && state.running.get(keyOf(provider, pending.accountId))?.has(pending.token) ? 1 : 0;
+    if (evaluation) {
+      const latestConfig = latest.accounts.find(a => a.id === selected);
+      if (!member || !capacity || !latestConfig
+        || disconnectedFor(latest, provider, selected)
+        || (selected === 'default' && !defaultAccountBound(provider))) {
+        throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Evaluation account is unavailable');
+      }
+      if (latestConfig.paused) {
+        throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Evaluation account is paused');
+      }
+      if (member.loggingIn) {
+        throw new Error('[SUBSCRIPTION_ACCOUNT_SIGNING_IN] The task subscription account is signing in');
+      }
+      if (member.unavailable) {
+        throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Evaluation account is unavailable');
+      }
+      if (!member.auth?.authenticated) {
+        throw new Error(member.auth?.errorReason === 'account_mismatch'
+          ? '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Evaluation account changed'
+          : '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login');
+      }
+      if (state.invalidated.has(keyOf(provider, selected))) {
+        throw new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login');
+      }
+      if (accountProviderId(provider, selected) !== providerId
+        || !('accountKey' in member) || member.accountKey !== options.evaluationIdentity
+        || !evaluationTokenGuard?.()) {
+        throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Evaluation account changed');
+      }
+      if (usageQuotaExhausted(member.usage)) {
+        throw new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] Evaluation account quota is exhausted');
+      }
+      if ('belowReserve' in member && member.belowReserve) {
+        throw new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] Evaluation account is below reserve');
+      }
+      if (member.cooling || evaluationAccountCooling(state, selected, evaluationModel)) {
+        throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Evaluation account is cooling');
+      }
+      if (capacity.running >= capacity.limit) throw new Error(SUBSCRIPTION_ACCOUNTS_FULL_ERROR);
+      if (!member.usable) {
+        throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Evaluation account cannot be used for this request');
+      }
+    }
     if (pending && capacity && capacity.running - reserved >= capacity.limit)
       throw new Error(SUBSCRIPTION_ACCOUNTS_FULL_ERROR);
     if (!selected && !pinned && routeMembersFull(grouped.candidates, grouped))
@@ -4292,8 +4469,8 @@ export async function acquireSubscriptionAccount(
       state.pendingStarts.delete(pendingKey);
     }
     active.add(token);
-    state.lastPicked.set(selectionProvider, selected);
-    if (weightStep?.pickedKey === selected)
+    if (!evaluation) state.lastPicked.set(selectionProvider, selected);
+    if (!evaluation && weightStep?.pickedKey === selected)
       state.weightCounters.set(selectionProvider, applyRouteWeightStep(state.weightCounters.get(selectionProvider), weightStep));
     changed(provider, undefined, 'load');
   }
@@ -4311,6 +4488,38 @@ export async function acquireSubscriptionAccount(
   const assertCurrent = (targetModel = currentModel, modelSwitch = false) => {
     assertOwner(state);
     const current = readPool(provider);
+    if (evaluation) {
+      const cached = state.cache.get(key);
+      if (!current || disconnectedFor(current, provider, selected)
+        || (selected === 'default' && !defaultAccountBound(provider))) {
+        throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Evaluation account is unavailable');
+      }
+      const currentAccount = current.accounts.find(a => a.id === selected);
+      if (!currentAccount) {
+        throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Evaluation account is unavailable');
+      }
+      if (currentAccount.paused) {
+        throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Evaluation account is paused');
+      }
+      if ([...state.logins].some(([loginKey, login]) => loginKey.startsWith(provider + ':') && login.accountId === selected)) {
+        throw new Error('[SUBSCRIPTION_ACCOUNT_SIGNING_IN] The task subscription account is signing in');
+      }
+      if (cached?.unavailable) {
+        throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Evaluation account is unavailable');
+      }
+      if (!cached?.auth.authenticated) {
+        throw new Error(cached?.auth.errorReason === 'account_mismatch'
+          ? '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Evaluation account changed'
+          : '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login');
+      }
+      if (state.invalidated.has(key)) {
+        throw new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login');
+      }
+      if (accountProviderId(provider, selected) !== providerId
+        || cached.accountKey !== options.evaluationIdentity) {
+        throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Evaluation account changed');
+      }
+    }
     if (api) {
       const member = apiKeyPoolMember(selected);
       if (boundFork) {
@@ -4423,6 +4632,24 @@ export async function acquireSubscriptionAccount(
           throw new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset'
             + (reset && Number.isFinite(reset) && reset > Date.now() ? `\nresetAtMs=${reset}` : ''));
         }
+      }
+    }
+    if (evaluation) {
+      const targetModel = normalizeEvaluationModel(requestedModel ?? currentModel);
+      if (!evaluationTokenGuard?.()) {
+        throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Evaluation account changed');
+      }
+      if (evaluationAccountCooling(state, selected, targetModel)) {
+        throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Evaluation account is cooling');
+      }
+      const cached = state.cache.get(key);
+      const usage = providerGroupMemberUsageState(cached?.usage ?? {}, targetModel, Date.now(), 'codex');
+      if (usageQuotaExhausted(usage)) {
+        throw new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] Evaluation account quota is exhausted');
+      }
+      const reservePercent = options.reservePercent ?? 0;
+      if (reservePercent > 0 && usage.minWindowLeft != null && usage.minWindowLeft <= reservePercent) {
+        throw new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] Evaluation account is below reserve');
       }
     }
   };
@@ -4564,10 +4791,19 @@ export async function acquireSubscriptionAccount(
       assertCurrent,
       readState: async () => {
         assertCurrent();
-        const result = await snapshot(state, provider, selected, false, false, 'known');
+        const result = await snapshot(state, provider, selected, evaluation, false, 'known');
         assertCurrent();
         if (result.unavailable)
           throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+        if (evaluation) {
+          if (!result.auth.authenticated && result.auth.errorReason === 'account_mismatch')
+            throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Evaluation account changed');
+          if (result.auth.authenticated) {
+            if (result.accountKey !== options.evaluationIdentity)
+              throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Evaluation account changed');
+            await verifyEvaluationDiskTokens(selected);
+          }
+        }
         return result.auth;
       },
       invalidateAuth: (reason, token) => {
@@ -4591,17 +4827,33 @@ export async function acquireSubscriptionAccount(
             },
             readCodexTokens: async (refresh?: boolean) => {
               assertCurrent();
-              const tokens = await readNativeCodexTokens(directoryFor(provider, selected), refresh);
+              const dir = directoryFor(provider, selected);
+              if (evaluation) {
+                assertDispatchable();
+                if (refresh) await verifyEvaluationDiskTokens(selected);
+              }
+              const tokens = await readNativeCodexTokens(dir, refresh);
               assertCurrent();
               const linked = readPool(provider)?.accounts.find(account => account.id === selected)?.linkedLogin;
               if (linked && codexAccountDisplayKey(linked.identity, tokens.chatgptAccountId) !== linked.accountKey)
                 throw new Error('Subscription account changed');
+              if (evaluation) {
+                if (!evaluationTokensMatch(tokens, options.evaluationIdentity!) || !tokens.canDispatch()) {
+                  throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Evaluation account changed');
+                }
+                evaluationTokenGuard = tokens.canDispatch;
+                assertDispatchable();
+              }
               return {
                 ...tokens,
                 canDispatch: () => {
                   try {
-                    assertCurrent();
-                    if (readPool(provider)?.accounts.find(a => a.id === selected)?.paused) return false;
+                    if (evaluation) {
+                      assertDispatchable();
+                    } else {
+                      assertCurrent();
+                      if (readPool(provider)?.accounts.find(a => a.id === selected)?.paused) return false;
+                    }
                     return (
                       (!state.invalidated.has(key) ||
                         state.invalidated.get(key)?.token !== tokens.accessToken) &&

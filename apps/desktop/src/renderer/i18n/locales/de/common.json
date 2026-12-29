@@ -11070,6 +11070,7 @@
         "cindyTextOneshot": "Kann Cindys Fast Lane eine Frage stellen und eine Textantwort erhalten",
         "cindyTextOneshotDetail": "Verwendet die schlanke Hilfsmodellkette des Systems (denselben Verarbeitungspfad wie automatische Titel). Kein Agent beteiligt und kein Dateizugriff. Es können Modellkosten anfallen.",
         "cindyEmbedText": "Kann Text zur Umwandlung in Vektoren senden (für die semantische Suche)",
+        "cindyModelsAccountText": "Kann einmalig Text mit einem auf diesem Computer gewählten OpenAI-Abo-Konto generieren (verbraucht Kontingent; erhält nur einen opaken Alias)",
         "cindyModelsDecisions": "Kann Entscheidungsmodelle aufrufen (verbraucht dein Modellkontingent)",
         "cindyModelsRerank": "Kann Neusortierungsmodelle aufrufen (verbraucht dein Modellkontingent)",
         "cindyModelsMediaRequest": "Kann Bilder, Bildbearbeitung, Videos, Sprachsynthese und Transkription über Cindy AI anfordern (verbraucht dein Modellkontingent)",

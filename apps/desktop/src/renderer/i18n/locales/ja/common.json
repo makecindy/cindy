@@ -11007,6 +11007,7 @@
         "cindyTextOneshot": "Cindy のクイックチャンネルに質問してテキスト回答を受け取れます",
         "cindyTextOneshotDetail": "システムの軽量タスクモデルチェーン(自動タイトルと同じ経路)を使用します。Agent は使わず、ファイルにもアクセスしません。モデル料金が発生する場合があります。",
         "cindyEmbedText": "テキストをベクトルに変換できます（意味検索用）",
+        "cindyModelsAccountText": "このパソコンで選択した OpenAI サブスクリプションアカウントでテキストを 1 回生成できます（クォータを消費、不透明なエイリアスのみ受信）",
         "cindyModelsDecisions": "意思決定モデルを呼び出せます（モデルクォータを使用）",
         "cindyModelsRerank": "リランキングモデルを呼び出せます（モデルクォータを使用）",
         "cindyModelsMediaRequest": "Cindy AI で画像の生成・画像編集、動画の生成、音声合成、文字起こしができます（モデル利用枠を使用）",
