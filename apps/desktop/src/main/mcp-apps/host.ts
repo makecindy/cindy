@@ -309,8 +309,36 @@ class ViewTransport implements Transport {
   }
 }
 
+const VIEW_CLOSE_TIMEOUT_MS = 1_000;
+
 function isViewStateSave(message: JSONRPCMessage): boolean {
   return 'method' in message && [VIEW_STATE_METHOD, 'ui/set-view-state'].includes(message.method);
+}
+
+function validViewStateParams(params: unknown, exact = false): params is { state: unknown } {
+  return !!params && typeof params === 'object' && (!exact || !Array.isArray(params)) &&
+    Object.hasOwn(params, 'state') && (!exact || Object.keys(params).length === 1);
+}
+
+function partitionSuspendedViewStateSaves(messages: JSONRPCMessage[], exact = false): {
+  validSaves: JSONRPCMessage[];
+  invalidSaves: JSONRPCMessage[];
+} {
+  const validSaves: JSONRPCMessage[] = [];
+  const invalidSaves: JSONRPCMessage[] = [];
+  for (const message of messages) {
+    if (!('method' in message) || !isViewStateSave(message) || !('id' in message) || message.id === undefined) continue;
+    const params = 'params' in message ? message.params : undefined;
+    try {
+      if ((exact && message.method !== VIEW_STATE_METHOD) || !validViewStateParams(params, exact))
+        throw viewStateError('CINDY_VIEW_STATE_INVALID');
+      viewStateSnapshot(params.state);
+      validSaves.push(message);
+    } catch {
+      invalidSaves.push(message);
+    }
+  }
+  return { validSaves, invalidSaves };
 }
 
 interface View extends McpAppViewSession {
@@ -350,6 +378,9 @@ interface View extends McpAppViewSession {
   documentReady: Promise<void>;
   restartDocument(): Promise<void>;
   initializeState(id: string | number): Promise<void>;
+  flushViewState(state: unknown, guard: () => void): Promise<void> | undefined;
+  resetEpoch: number;
+  revokeEpoch: number;
   inputSent: boolean;
   resultSent: boolean;
   context: McpUiHostContext;
@@ -407,6 +438,8 @@ export class McpAppsHost {
   private readonly stateWriters = new Set<{
     owner: object; sessionId: string; clientId: string; writer: ViewStateWriter;
   }>();
+  private resetEpoch = 0;
+  private readonly serverRevokeEpoch = new Map<string, number>();
   private readonly connectionIds = new WeakMap<AppConnection, string>();
   private readonly resourceCache = new OwnerScopedAppResourceCache<{
     html: string; hostFullscreenButton: boolean; meta: import('@modelcontextprotocol/ext-apps').McpUiResourceMeta;
@@ -563,11 +596,50 @@ export class McpAppsHost {
     for (const waiter of this.waitingForRetention) if (waiter.caller === caller) this.waitingForRetention.delete(waiter);
     for (const pending of this.opening.values())
       if (pending.caller === caller) pending.abort.abort(new Error('MCP_APP_OPEN_CANCELLED'));
-    await Promise.allSettled(
-      [...this.views]
-        .filter(([, view]) => view.caller === caller)
-        .map(([id, view]) => this.disposeView(id, view)),
-    );
+    const targets = [...this.views].filter(([, view]) => view.caller === caller);
+    const saves: Promise<void>[] = [];
+    for (const [id, view] of targets) {
+      const flush = this.flushSuspendedViewStateOnRelease(id, view);
+      if (flush) saves.push(flush);
+    }
+    const disposals = targets.map(([id, view]) => this.disposeView(id, view));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.all([
+        Promise.allSettled(disposals),
+        saves.length ? Promise.race([
+          Promise.allSettled(saves),
+          new Promise<void>(resolve => { timer = setTimeout(resolve, VIEW_CLOSE_TIMEOUT_MS); }),
+        ]) : undefined,
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private flushSuspendedViewStateOnRelease(id: string, view: View): Promise<void> | undefined {
+    if ((!view.suspended && !view.resuming) || view.closing || view.retainedClose || !view.suspendedMessages.length)
+      return undefined;
+    const serverId = view.connection.config?.id ?? view.serverId;
+    const isReleaseViewCurrent = () =>
+      this.resetEpoch === view.resetEpoch &&
+      (this.serverRevokeEpoch.get(serverId) ?? 0) === view.revokeEpoch &&
+      !this.connections.get(this.connectionIds.get(view.connection) ?? '')?.revoking;
+    if (!isReleaseViewCurrent())
+      return undefined;
+    try { this.view(view.caller, view.sessionId, id); }
+    catch { return undefined; }
+    const { validSaves } = partitionSuspendedViewStateSaves(view.suspendedMessages, true);
+    const finalSave = validSaves.at(-1) as (JSONRPCMessage & { params: { state: unknown } }) | undefined;
+    if (!finalSave) return undefined;
+    const flush = view.flushViewState(finalSave.params.state, () => {
+      if (!isReleaseViewCurrent())
+        throw viewStateError('MCP_APP_CARD_UNAVAILABLE');
+      this.assertOwner(view.owner);
+      this.assertViewServer(view);
+    });
+    if (flush) view.closing = true;
+    return flush;
   }
 
   private pruneCancelledOpens(): void {
@@ -769,6 +841,9 @@ export class McpAppsHost {
         documentTransport: transport,
         documentReady: Promise.resolve(),
         initializeState: async () => {},
+        flushViewState: () => undefined,
+        resetEpoch: this.resetEpoch,
+        revokeEpoch: this.serverRevokeEpoch.get(connection.config?.id ?? serverId) ?? 0,
         restartDocument: async () => {
           view.composerDrag?.invalidate();
           view.generation++;
@@ -883,6 +958,21 @@ export class McpAppsHost {
           } catch { }
           finally { clearTimeout(timer); }
         };
+        let activeRequests = 0;
+        view.flushViewState = stateStorage && writer && pendingWriter ? (state, guard) => {
+          if (!stateAllowed || !view.initialized || view.generation !== generation || activeRequests >= 32)
+            return undefined;
+          const releaseWriter = new ViewStateWriter(async snapshot => {
+            await writer.barrier();
+            guard();
+            await stateStorage.save(snapshot);
+          });
+          const releasePending = { owner, sessionId: pendingWriter.sessionId, clientId, writer: releaseWriter };
+          this.stateWriters.add(releasePending);
+          return releaseWriter.set(state).finally(() => {
+            if (!releaseWriter.hasRequests) this.stateWriters.delete(releasePending);
+          });
+        } : () => undefined;
         if (writer && pendingWriter) bridge.setRequestHandler(
           z.object({ method: z.literal(VIEW_STATE_METHOD), params: z.unknown().optional() }),
           async request => {
@@ -890,12 +980,15 @@ export class McpAppsHost {
             if (view.generation !== generation) throw viewStateError('MCP_APP_CARD_UNAVAILABLE');
             this.view(caller, sessionId, viewId);
             const params = request.params;
-            if (!params || typeof params !== 'object' || Array.isArray(params) ||
-                !Object.hasOwn(params, 'state') || Object.keys(params).length !== 1)
+            if (!validViewStateParams(params, true))
               throw viewStateError('CINDY_VIEW_STATE_INVALID');
             this.stateWriters.add(pendingWriter);
-            try { await writer.set((params as { state: unknown }).state); return {}; }
-            finally { if (!writer.hasRequests) this.stateWriters.delete(pendingWriter); }
+            activeRequests++;
+            try { await writer.set(params.state); return {}; }
+            finally {
+              activeRequests--;
+              if (!writer.hasRequests) this.stateWriters.delete(pendingWriter);
+            }
           },
         );
         const scopedTransport: Transport = {
@@ -2016,7 +2109,7 @@ export class McpAppsHost {
     this.finishRetention(view, false);
     view.composerDrag?.invalidate();
     view.composerDrag = undefined;
-    const deadline = Date.now() + 1_000;
+    const deadline = Date.now() + VIEW_CLOSE_TIMEOUT_MS;
     let finalSave: JSONRPCMessage | undefined;
     let saved: Promise<void> | undefined;
     if (view.suspended || view.resuming) {
@@ -2026,19 +2119,9 @@ export class McpAppsHost {
         view.retainedClose = {};
         view.transport.discardDocumentEvents(view.generation);
       }
-      const saves = view.retainedClose ? [] : view.suspendedMessages.filter(message => isViewStateSave(message) && 'id' in message && message.id !== undefined);
-      const validSaves: JSONRPCMessage[] = [];
-      const invalidSaves: JSONRPCMessage[] = [];
-      for (const message of saves) {
-        const params = 'params' in message && message.params && typeof message.params === 'object' ? message.params as Record<string, unknown> : undefined;
-        try {
-          if (!params || !Object.hasOwn(params, 'state')) throw viewStateError('CINDY_VIEW_STATE_INVALID');
-          viewStateSnapshot(params.state);
-          validSaves.push(message);
-        } catch {
-          invalidSaves.push(message);
-        }
-      }
+      const { validSaves, invalidSaves } = view.retainedClose
+        ? { validSaves: [], invalidSaves: [] }
+        : partitionSuspendedViewStateSaves(view.suspendedMessages);
       finalSave = validSaves.at(-1);
       if (finalSave && 'id' in finalSave && finalSave.id !== undefined) {
         view.closingSave = true;
@@ -2206,6 +2289,8 @@ export class McpAppsHost {
   }
 
   async revokePluginServers(ids: ReadonlySet<string>): Promise<void> {
+    for (const serverId of ids)
+      this.serverRevokeEpoch.set(serverId, (this.serverRevokeEpoch.get(serverId) ?? 0) + 1);
     pagePermissionGrants.clearServers(ids);
     const closing: Promise<void>[] = [];
     for (const [id, entry] of this.connections) {
@@ -2223,6 +2308,8 @@ export class McpAppsHost {
   }
 
   async reset(): Promise<void> {
+    this.resetEpoch++;
+    this.serverRevokeEpoch.clear();
     pagePermissionGrants.clearServers();
     this.cancelledOpens.clear();
     this.waitingForRetention.clear();
