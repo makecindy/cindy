@@ -44,6 +44,11 @@ function unavailable(): never {
   throwIpcError('PRECONDITION_FAILED', 'Select the main project first');
 }
 
+export function matchesPrimaryCheckout(git: string, common: string, top: string, expectedCommon: string,
+  expectedTop: string, relative = path.relative): boolean {
+  return relative(git, expectedCommon) === '' && relative(common, expectedCommon) === '' && relative(top, expectedTop) === '';
+}
+
 export async function resolveProjectSelection(directory: string, check: () => void, picked?: ProjectRootIdentity) {
   const key = projectRootKey(directory);
   if (!key || directory.length > 32768) throwIpcError('INVALID_PARAMS', 'Invalid project');
@@ -87,14 +92,6 @@ export async function resolveProjectSelection(directory: string, check: () => vo
   const linked = gitPointer && /^gitdir: ([^\r\n]+)\r?\n?$/.exec(gitPointer)?.[1];
   if (!linked) unavailable();
   const linkedPath = path.resolve(checkout, linked);
-  const permitted = roots.filter(({ root }) => isPathWithin(path.join(root.path, '.git', 'worktrees'), linkedPath)
-    || isPathWithin(path.join(root.canonical, '.git', 'worktrees'), linkedPath));
-  if (permitted.length !== 1) unavailable();
-  const registered = await resolvePersistedProjectRoot(permitted[0].root);
-  requiredRoots.add(projectRootKey(registered.path));
-  assertSelection();
-  const physicalLink = fs.realpathSync.native(linkedPath);
-  if (!isPathWithin(path.join(registered.canonical, '.git', 'worktrees'), physicalLink)) unavailable();
   const budget = createReadOnlyGitBudget({ timeoutMs: 5000, assertBeforeSpawn: assertSelection });
   const locate = async (dir: string) => {
     const { stdout } = await readOnlyGitExec(['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir', '--show-toplevel'], dir, budget);
@@ -103,6 +100,25 @@ export async function resolveProjectSelection(directory: string, check: () => vo
     return parts;
   };
   const [git, common, top] = await locate(checkout);
+  const checkMarker = () => {
+    assertSelection();
+    if (physicalIdentity(marker) !== markerIdentity
+      || readBoundedFileNoFollowSync(marker, 32768)?.toString('utf8') !== gitPointer) unavailable();
+  };
+  checkMarker();
+  if (path.relative(git, common) === '') {
+    if (projectRootKey(selectedRoot.path) !== key || inferred !== directory
+      || path.relative(top, cwd) !== '' || path.relative(git, linkedPath) !== '') unavailable();
+    return { projectRoot: directory, worktreeRoot: checkout, workingDir: directory, check: checkMarker };
+  }
+  const permitted = roots.filter(({ root }) => isPathWithin(path.join(root.path, '.git', 'worktrees'), linkedPath)
+    || isPathWithin(path.join(root.canonical, '.git', 'worktrees'), linkedPath));
+  if (permitted.length !== 1) unavailable();
+  const registered = await resolvePersistedProjectRoot(permitted[0].root);
+  requiredRoots.add(projectRootKey(registered.path));
+  assertSelection();
+  const physicalLink = fs.realpathSync.native(linkedPath);
+  if (!isPathWithin(path.join(registered.canonical, '.git', 'worktrees'), physicalLink)) unavailable();
   if (path.relative(physicalLink, git) !== '' || path.relative(path.join(registered.canonical, '.git'), common) !== '') unavailable();
   if (path.basename(common) !== '.git' || path.relative(top, fs.realpathSync.native(checkout)) !== '') unavailable();
   const main = registered;
@@ -110,7 +126,7 @@ export async function resolveProjectSelection(directory: string, check: () => vo
   if (!isPathWithin(main.canonical, common) || !isPathWithin(common, git)
     || !isPathWithin(main.canonical, fs.realpathSync.native(git)) || !isPathWithin(main.canonical, fs.realpathSync.native(common))) unavailable();
   const [mainGit, mainCommon, mainTop] = await locate(main.path);
-  if (mainGit !== common || mainCommon !== common || mainTop !== main.canonical) unavailable();
+  if (!matchesPrimaryCheckout(mainGit, mainCommon, mainTop, common, main.canonical)) unavailable();
   const { stdout } = await readOnlyGitExec(['worktree', 'list', '--porcelain', '-z'], main.path, budget);
   const matches = stdout.split('\0\0').filter(block => block.split('\0')[0] === 'worktree ' + top);
   if (matches.length !== 1 || matches[0].includes('\0prunable')) unavailable();

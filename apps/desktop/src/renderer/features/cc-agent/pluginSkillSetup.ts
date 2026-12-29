@@ -94,19 +94,20 @@ export function fillSlashSkillIntoDraft(draftKey: string, skillName: string): vo
 
 export function usePluginSkillSetup(params: {
   enabled: boolean;
+  projectPluginPolicy?: boolean;
   ownerId: string | null;
   workingDir: string | null;
   targetKey: string;
   draftKey: string;
   canFill?: () => boolean;
 }): { entries: readonly PluginSkillSetupPaletteEntry[]; onSelect: (skillName: string) => void } | undefined {
-  const { enabled, ownerId, workingDir, targetKey, draftKey, canFill } = params;
+  const { enabled, ownerId, workingDir, targetKey, draftKey, canFill, projectPluginPolicy = true } = params;
   const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
   const installed = useInstalledGhosts(enabled);
   const active = enabled && !!ownerId;
-  const disabled = useWorkdirDisabledGhostIds(workingDir, installed, active);
+  const disabled = useWorkdirDisabledGhostIds(workingDir, installed, active, projectPluginPolicy);
   const entries = useMemo(
     () =>
       active && disabled !== null
@@ -149,7 +150,7 @@ export function usePluginSkillSetup(params: {
         if (!stillCurrent()) return;
         const ghosts = window.electronAPI.ghosts.listSync().ghosts;
         const ghost = ghosts.find((g) => installedGhostStoragePart(g) === setup.ghostId);
-        if ((!workingDir || !window.electronAPI.ghosts.projectPrefs)
+        if ((!projectPluginPolicy || !workingDir || !window.electronAPI.ghosts.projectPrefs)
           && pluginSkillSetupStates(ghosts, workingDir).every((x) => x.skillName !== skillName)) {
           if (canFill?.() !== false) fillSlashSkillIntoDraft(draftKey, skillName);
           return;
@@ -174,6 +175,7 @@ export function usePluginSkillSetup(params: {
           {
             ghostId: setup.ghostId,
             installSource: 'composer_skill_setup',
+            projectPluginPolicy,
             ...(ghost ? { namespace: installedGhostLogicalIdentity(ghost).namespace } : {}),
             workingDir,
           },
@@ -194,7 +196,7 @@ export function usePluginSkillSetup(params: {
         flight.current = false;
       }
     },
-    [active, canFill, draftKey, navigate, ownerId, runPluginInPlace, returnTo, t, targetKey, workingDir],
+    [active, canFill, draftKey, navigate, ownerId, projectPluginPolicy, runPluginInPlace, returnTo, t, targetKey, workingDir],
   );
 
   useEffect(() => {

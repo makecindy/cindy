@@ -52,9 +52,10 @@ function text(doc: unknown): string {
 
 type Setup = ReturnType<typeof usePluginSkillSetup>;
 const latest: { setup?: Setup; path?: string } = {};
-function Harness(props: { targetKey?: string; enabled?: boolean; draftKey?: string; workingDir?: string }) {
+function Harness(props: { projectPluginPolicy?: boolean; targetKey?: string; enabled?: boolean; draftKey?: string; workingDir?: string }) {
   latest.setup = usePluginSkillSetup({
     enabled: props.enabled ?? true,
+    projectPluginPolicy: props.projectPluginPolicy,
     ownerId: OWNER,
     workingDir: props.workingDir ?? '/repo',
     targetKey: props.targetKey ?? SESSION_TARGET,
@@ -168,6 +169,17 @@ describe('usePluginSkillSetup', () => {
     expect(sync).toHaveBeenCalledWith('/b');
     expect(text(getDraft('s1')?.text)).toBe('/pr |keep this');
   });
+  it('offers the installed plugin setup in a dialogue without requesting project access', async () => {
+    installed.ghosts = [github(false)];
+    const projectPrefs = vi.fn().mockRejectedValue(new Error('Not a project'));
+    Object.assign(window.electronAPI.ghosts, { projectPrefs });
+    const legacy = vi.spyOn(window.electronAPI.ghosts, 'workdirPrefs');
+    renderAt('/cc-agent/s1', <Harness workingDir="/dialogues/2026-12-29/s1" projectPluginPolicy={false} />);
+    await waitFor(() => expect(latest.setup?.entries[0].skillName).toBe('pr'));
+    expect(legacy).toHaveBeenCalledWith('/dialogues/2026-12-29/s1');
+    expect(projectPrefs).not.toHaveBeenCalled();
+  });
+
   it('installs a missing plugin right here and fills the task composer', async () => {
     saveDraft('s1', { text: plainTextToTiptapDoc('fix the login bug'), attachments: [] });
     renderAt('/cc-agent/s1');

@@ -118,6 +118,47 @@ describe('ProjectSettingsDialog', () => {
     return view;
   }
 
+  it('renews the project context on the first click after five minutes', async () => {
+    const local = makeProject({ scope: 'local', projectKey: 'local:/a', workingDir: '/a', deviceLinkDeviceId: null });
+    let count = 0;
+    const setProjectSkill = vi.fn(async () => ({ disabled: true }));
+    Object.assign(window.electronAPI, {
+      skillhub: { projectSkills: async () => ({ contextId: String(++count), skills: [
+        { id: 's', name: 'Shared', source: 'codex', exclusive: false, description: '', disabled: false, globallyDisabled: false },
+      ] }), setProjectSkill },
+      ghosts: { listSync: () => ({ ghosts: [] }), projectPrefs: async () => ({ contextId: 'p', disabled: [] }) },
+    });
+    const view = await renderDialog(local, vi.fn());
+    const toggle = await view.findByRole('switch', { name: 'Shared' });
+    const next = String(count + 1);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 301_000);
+    try { fireEvent.click(toggle); } finally { clock.mockRestore(); }
+    await waitFor(() => expect(setProjectSkill).toHaveBeenCalledExactlyOnceWith({ contextId: next, id: 's', disabled: true }));
+  });
+
+  it('renews an expired plugin context without writing to the previous one', async () => {
+    const local = makeProject({ scope: 'local', projectKey: 'local:/a', workingDir: '/a', deviceLinkDeviceId: null });
+    let version = 0;
+    const setProjectPrefs = vi.fn();
+    const store = await import('@/cindy-brain/useInstalledGhosts');
+    store.__resetInstalledGhostsStoreForTest();
+    Object.assign(window.electronAPI, {
+      skillhub: { projectSkills: async () => ({ contextId: 's', skills: [] }) },
+      ghosts: {
+        listSync: () => ({ ghosts: [{ manifest: { id: 'notes', name: 'Notes' }, dir: '/plugins/notes', enabled: true }] }),
+        projectPrefs: async () => ({ contextId: String(++version), disabled: [] }), setProjectPrefs,
+      },
+    });
+    try {
+      const view = await renderDialog(local, vi.fn());
+      const toggle = await view.findByRole('switch', { name: 'Notes' });
+      const next = String(version + 1);
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 301_000);
+      try { fireEvent.click(toggle); } finally { clock.mockRestore(); }
+      await waitFor(() => expect(setProjectPrefs).toHaveBeenCalledExactlyOnceWith({ contextId: next, id: 'notes', disabled: true }));
+    } finally { store.__resetInstalledGhostsStoreForTest(); }
+  });
+
   it('saves only the chosen local override even if the profile dialog is dismissed', async () => {
     const local = makeProject({ scope: 'local', projectKey: 'local:/a', workingDir: '/a', deviceLinkDeviceId: null });
     let disabled = false;

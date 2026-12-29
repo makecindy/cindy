@@ -13,8 +13,17 @@ import { installedGhostStoragePart } from '../../../../shared/pluginIdentity';
 import type { ProjectSkillList, ProjectSkillRow } from '../../../../main/skillhub/projectCapabilitiesCore';
 
 type Row = ProjectSkillRow & { plugin: boolean };
-type Snapshot = { directory: string; owner: ReturnType<typeof getDataOwnerGeneration>; skills: ProjectSkillList;
+type Snapshot = { requestedAt: number; directory: string; owner: ReturnType<typeof getDataOwnerGeneration>; skills: ProjectSkillList;
   plugins: { contextId: string; disabled: string[] } };
+
+async function readCapabilities(directory: string, view: string, owner: Snapshot['owner']): Promise<Snapshot> {
+  const requestedAt = Date.now();
+  const [skills, plugins] = await Promise.all([
+    window.electronAPI.skillhub.projectSkills({ directory, view }),
+    window.electronAPI.ghosts.projectPrefs({ directory, view }),
+  ]);
+  return { directory, owner, requestedAt, skills, plugins };
+}
 
 export function ProjectCapabilities({ directory, manage }: { directory: string; manage?: () => void }) {
   const { t } = useTranslation();
@@ -38,11 +47,9 @@ export function ProjectCapabilities({ directory, manage }: { directory: string; 
       const request = ++serial;
       const current = () => request === serial && generation.current === token && isDataOwnerGenerationCurrent(owner);
       try {
-        const [skills, plugins] = await Promise.all([
-          skillhub.projectSkills({ directory, view }), api.projectPrefs({ directory, view }),
-        ]);
+        const next = await readCapabilities(directory, view, owner);
         if (current()) {
-          setData({ directory, owner, skills, plugins });
+          setData(next);
           setFailed('');
         }
       } catch (error) {
@@ -91,10 +98,14 @@ export function ProjectCapabilities({ directory, manage }: { directory: string; 
           plugins: groups[0].filter(r => r.plugin).length, exclusive: groups[1].length })
       : label('follow');
   const save = async (row: Row) => {
-    if (!current || busy || row.globallyDisabled) return;
+    if (!current || busy || row.globallyDisabled || !isDataOwnerGenerationCurrent(owner)) return;
     setBusy(true);
     try {
-      const contextId = row.plugin ? current.plugins.contextId : current.skills.contextId;
+      const token = generation.current;
+      const policy = Date.now() - current.requestedAt >= 270_000
+        ? await readCapabilities(directory, view, owner) : current;
+      if (generation.current !== token || !isDataOwnerGenerationCurrent(owner)) return;
+      const contextId = row.plugin ? policy.plugins.contextId : policy.skills.contextId;
       const input = { contextId, id: row.id, disabled: !row.disabled };
       if (row.plugin) await window.electronAPI.ghosts.setProjectPrefs(input);
       else await window.electronAPI.skillhub.setProjectSkill(input);

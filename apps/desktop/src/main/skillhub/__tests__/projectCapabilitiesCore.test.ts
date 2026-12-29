@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { captureProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
 import { configureAppDataDir, configureUserDataDir } from '../../userDataPath';
-import { createProjectSkills, resolveProjectSelection } from '../projectCapabilitiesCore';
+import { createProjectSkills, matchesPrimaryCheckout, resolveProjectSelection } from '../projectCapabilitiesCore';
 import { readDisabledSkillPaths } from '../activationPreferences';
 import type { Skill } from '../scanner';
 
@@ -51,6 +51,25 @@ it('does not authorize a child by a worktree-shaped path alone', async () => {
   const fake = path.join(a, '.worktrees', 'unselected');
   fs.mkdirSync(fake, { recursive: true });
   await expect(resolveProjectSelection(fake, () => {})).rejects.toThrow();
+});
+
+it('normalizes Windows Git output without accepting different primary repositories', () => {
+  const matches = (common: string, top: string) => matchesPrimaryCheckout('C:/repo/.git', common, top,
+    'c:\\repo\\.git', 'C:\\repo', path.win32.relative);
+  expect(matches('C:/repo/.git', 'C:/repo')).toBe(true);
+  expect(matches('C:/other/.git', 'C:/repo')).toBe(false);
+  expect(matches('C:/repo/.git', 'D:/repo')).toBe(false);
+});
+
+it.each(['separate', 'submodule'])('keeps a registered %s gitfile checkout independent', async kind => {
+  const gitDir = kind === 'separate' ? path.join(base, 'metadata') : path.join(base, '.git', 'modules', 'child');
+  fs.mkdirSync(path.dirname(gitDir), { recursive: true });
+  execFileSync('git', ['init', '-q', '--separate-git-dir', gitDir, a]);
+  const target = await resolveProjectSelection(a, () => {});
+  expect(target.projectRoot).toBe(a);
+  target.check();
+  fs.writeFileSync(path.join(a, '.git'), 'gitdir: changed\n');
+  expect(target.check).toThrow();
 });
 
 it('requires an independently selected primary for an external Git checkout', async () => {

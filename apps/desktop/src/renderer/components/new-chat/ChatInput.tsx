@@ -662,6 +662,7 @@ interface ChatInputProps {
   readOnlySnapshot?: boolean;
   sessionOrcaRemoteWorker?: boolean;
   initialWorkingDir?: string | null;
+  pluginProjectDirectory?: string | null;
   remoteHostId?: string | null;
   sshCodexCatalogOverride?: SshCodexCatalog;
   deviceLinkDeviceId?: string | null;
@@ -998,6 +999,7 @@ export function ChatInput({
   readOnlySnapshot,
   sessionOrcaRemoteWorker,
   initialWorkingDir,
+  pluginProjectDirectory,
   remoteHostId,
   sshCodexCatalogOverride,
   deviceLinkDeviceId: _deviceLinkDeviceId,
@@ -2905,7 +2907,9 @@ export function ChatInput({
     pluginMenuOpen,
     remoteReconnectEpoch,
   );
-  const localDisabledGhostIds = useWorkdirDisabledGhostIds(workingDir, installedGhosts, deviceLinkDeviceId === null);
+  const localDisabledGhostIds = useWorkdirDisabledGhostIds(
+    pluginProjectDirectory ?? workingDir, installedGhosts, deviceLinkDeviceId === null, !!pluginProjectDirectory,
+  );
   const recentGhostIds = useGhostRecentUsageIds(deviceLinkDeviceId === null);
   const localGhostOrder = useMemo<GhostComposerOrderHints | undefined>(() => {
     if (deviceLinkDeviceId !== null) return undefined;

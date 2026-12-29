@@ -97,6 +97,23 @@ it('updates window contributions on installation, revocation and disable without
   expect(invoke).not.toHaveBeenCalled();
 });
 
+it('keeps dialogue plugins available when project preferences require a registered root', async () => {
+  const workdirPrefs = vi.fn(async () => ({ disabled: [], workdirKey: '/dialogues/day/id' }));
+  const projectPrefs = vi.fn(async () => ({ disabled: ['a'], contextId: 'project' }));
+  Object.assign(window.electronAPI.ghosts, { workdirPrefs, projectPrefs });
+  const ghosts = [ghost('a')];
+  const { result, rerender } = renderHook((project: boolean) =>
+    useWorkdirDisabledGhostIds('/dialogues/day/id', ghosts, true, project), { initialProps: false });
+  await act(async () => {});
+  expect(result.current).toEqual(new Set());
+  expect(workdirPrefs).toHaveBeenCalledWith('/dialogues/day/id');
+  expect(projectPrefs).not.toHaveBeenCalled();
+  rerender(true);
+  expect(result.current).toBeNull();
+  await act(async () => {});
+  expect(result.current).toEqual(new Set(['a']));
+});
+
 it('loads directory policy asynchronously and discards stale directory responses', async () => {
   const pending = new Map<string, (value: { disabled: string[] }) => void>();
   const workdirPrefs = vi.fn((dir: string) => new Promise<{ disabled: string[] }>((resolve) => pending.set(dir, resolve)));

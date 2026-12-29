@@ -10157,7 +10157,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const installedGhosts = useInstalledGhosts(!isDeviceLinkDraft);
   const capabilityDirectory = !isDeviceLinkDraft && !effectiveDeviceLinkDeviceId && !effectiveRemoteHostId && effectiveWorkingDir
     ? (!wtUseMainOnce && draftLeadWorktreePath) || effectiveWorkingDir : undefined;
-  const suggestionDisabledIds = useWorkdirDisabledGhostIds(capabilityDirectory, installedGhosts, !!capabilityDirectory);
+  const suggestionDisabledIds = useWorkdirDisabledGhostIds(capabilityDirectory, installedGhosts, !!capabilityDirectory, true);
   const usableSuggestionGhosts = useMemo(
     () =>
       new Map(
@@ -10347,7 +10347,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const pluginSkillSetup = usePluginSkillSetup({
     enabled: !isRemoteProjectDraft && !isDeviceLinkDraft,
     ownerId: dataOwnerId,
-    workingDir: effectiveWorkingDir,
+    workingDir: capabilityDirectory ?? effectiveWorkingDir,
+    projectPluginPolicy: !!capabilityDirectory,
     targetKey: pluginSuggestionTargetKey,
     draftKey: NEW_MAKER_DRAFT_KEY,
     canFill: canFillComposer,
@@ -10823,6 +10824,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     onMutationLockChange={handleComposerMutationLockChange}
                     sessionId={undefined}
                     initialWorkingDir={effectiveWorkingDir}
+                    pluginProjectDirectory={capabilityDirectory}
                     remoteHostId={draft.remoteHostId ?? null}
                     sshCodexCatalogOverride={sshDraftCatalog}
                     deviceLinkDeviceId={effectiveDeviceLinkDeviceId ?? null}

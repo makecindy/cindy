@@ -30,9 +30,10 @@ export function useWorkdirDisabledGhostIds(
   workdir: string | null | undefined,
   ghosts: InstalledGhost[],
   enabled = true,
+  project = false,
 ): Set<string> | null {
   const [snapshot, setSnapshot] = useState<{
-    workdir: typeof workdir; ghosts: InstalledGhost[]; disabled: Set<string>;
+    workdir: typeof workdir; project: boolean; ghosts: InstalledGhost[]; disabled: Set<string>;
   } | null>(null);
   useEffect(() => {
     if (!enabled || !workdir?.trim() || ghosts.length === 0) return;
@@ -45,13 +46,13 @@ export function useWorkdirDisabledGhostIds(
       const requested = ++revision;
       void Promise.resolve().then(async () => {
         const api = window.electronAPI.ghosts;
-        if (!api.projectPrefs) return api.workdirPrefs(workdir);
+        if (!project || !api.projectPrefs) return api.workdirPrefs(workdir);
         const result = await api.projectPrefs({ directory: workdir, view });
         return { disabled: result.disabled, workdirKey: undefined };
       }).then((policy) => {
         if (!current || requested !== revision || !isDataOwnerGenerationCurrent(owner)) return;
         workdirKey = policy.workdirKey;
-        setSnapshot({ workdir, ghosts, disabled: new Set(policy.disabled) });
+        setSnapshot({ workdir, project, ghosts, disabled: new Set(policy.disabled) });
       }).catch(() => {
         if (current && requested === revision && isDataOwnerGenerationCurrent(owner)) setSnapshot(null);
       });
@@ -62,11 +63,11 @@ export function useWorkdirDisabledGhostIds(
       if (collapseWorktreeDirForGrouping(workdirKey) !== workdirKey) { refresh(); return; }
       if (workdirKey !== policy.workdirKey) return;
       revision++;
-      setSnapshot({ workdir, ghosts, disabled: new Set(policy.disabled) });
+      setSnapshot({ workdir, project, ghosts, disabled: new Set(policy.disabled) });
     });
     refresh();
     return () => { current = false; unsubscribe?.(); };
-  }, [workdir, ghosts, enabled]);
+  }, [workdir, ghosts, enabled, project]);
   if (!enabled || !workdir?.trim() || ghosts.length === 0) return NO_DISABLED_GHOSTS;
-  return snapshot?.workdir === workdir && snapshot.ghosts === ghosts ? snapshot.disabled : null;
+  return snapshot?.workdir === workdir && snapshot.project === project && snapshot.ghosts === ghosts ? snapshot.disabled : null;
 }
