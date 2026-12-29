@@ -6,7 +6,10 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import type { AwayGuardFailure } from '../../shared/awayGuard';
 import { t } from '../i18n.desktop';
+import { createLogger } from '../logger';
 import { AWAY_GUARD_RETRY_MS, awayGuardFailure } from './awayGuard';
+
+const log = createLogger('remote-desktop:linux-privacy');
 
 export const LINUX_LOCK_FALLBACK_DELAY_MS = 10_000;
 const OMARCHY_LOCK_EXECUTABLE = '/usr/bin/omarchy-shell';
@@ -95,13 +98,20 @@ export async function hasLinuxScreenLocker(
   return false;
 }
 
-function spawnDetachedLocker(executable: string): Promise<boolean> {
+function errnoDiagnosticCode(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,31}$/.test(code) ? code : 'SPAWN_FAILED';
+}
+
+function spawnDetachedLocker(
+  executable: string,
+): Promise<{ ok: true } | { ok: false; code: string }> {
   return new Promise((resolve) => {
     let settled = false;
-    const finish = (ok: boolean) => {
+    const finish = (result: { ok: true } | { ok: false; code: string }) => {
       if (settled) return;
       settled = true;
-      resolve(ok);
+      resolve(result);
     };
     let child: ReturnType<typeof spawn>;
     try {
@@ -109,14 +119,14 @@ function spawnDetachedLocker(executable: string): Promise<boolean> {
         detached: true,
         stdio: 'ignore',
       });
-    } catch {
-      finish(false);
+    } catch (error) {
+      finish({ ok: false, code: errnoDiagnosticCode(error) });
       return;
     }
-    child.once('error', () => finish(false));
+    child.once('error', (error) => finish({ ok: false, code: errnoDiagnosticCode(error) }));
     child.once('spawn', () => {
       child.unref();
-      finish(true);
+      finish({ ok: true });
     });
   });
 }
@@ -124,14 +134,31 @@ function spawnDetachedLocker(executable: string): Promise<boolean> {
 export async function launchLinuxDirectLocker(
   deps: {
     isExecutable?: (filePath: string) => Promise<boolean>;
-    launch?: (executable: string) => Promise<boolean>;
+    launch?: (executable: string) => Promise<boolean | { ok: true } | { ok: false; code: string }>;
+    onDiagnostic?: (detail: { locker: string; code: string }) => void;
   } = {},
 ): Promise<boolean> {
   const lockers = await findLinuxDirectLockers(deps.isExecutable ?? isExecutable);
   const launch = deps.launch ?? spawnDetachedLocker;
+  const recordDiagnostic =
+    deps.onDiagnostic ?? ((detail) => log.warn('fallback direct locker launch failed', detail));
+  let lastFailure: { locker: string; code: string } | null = null;
   for (const locker of lockers) {
-    if (await launch(locker)) return true;
+    try {
+      const outcome = await launch(locker);
+      if (outcome === true || (typeof outcome === 'object' && outcome.ok)) return true;
+      lastFailure = {
+        locker: path.basename(locker),
+        code: typeof outcome === 'object' ? outcome.code : 'LAUNCH_FAILED',
+      };
+    } catch (error) {
+      lastFailure = {
+        locker: path.basename(locker),
+        code: errnoDiagnosticCode(error),
+      };
+    }
   }
+  recordDiagnostic(lastFailure ?? { locker: 'none', code: 'NO_DIRECT_LOCKER' });
   return false;
 }
 
@@ -417,7 +444,14 @@ export class LinuxPrivacyScreen {
           now - this.lockingSince >= LINUX_LOCK_FALLBACK_DELAY_MS
         ) {
           this.fallbackLockAttempted = true;
-          await this.native.launchDirectLocker?.().catch(() => false);
+          if (this.native.launchDirectLocker) {
+            await this.native.launchDirectLocker().catch((error) => {
+              log.warn('fallback direct locker launch failed', {
+                code: errnoDiagnosticCode(error),
+              });
+              return false;
+            });
+          }
           if (!valid()) return;
         }
         this.schedule(generation, () => true);
@@ -509,7 +543,6 @@ export class LinuxAwayCoverController {
   resetBackoff(): void {
     this.retryAt = 0;
     this.lastFailure = undefined;
-    this.deps.clearFailure?.();
   }
 
   async tick(): Promise<void> {
@@ -546,7 +579,7 @@ export class LinuxAwayCoverController {
         this.deps.keepAwake(false);
         return;
       }
-      if (this.lastFailure === 'lockerUnavailable') {
+      if (this.lastFailure !== undefined) {
         this.lastFailure = undefined;
         this.deps.clearFailure?.();
       }

@@ -656,3 +656,49 @@ it('discovers Linux screen lockers by priority and detects running logind lock l
     await fs.rm(procDir, { recursive: true, force: true });
   }
 });
+
+it('records a single controlled diagnostic when fallback direct locker launch fails', async () => {
+  const present = (paths: string[]) => async (candidate: string) => paths.includes(candidate);
+  const diagnostics: Array<{ locker: string; code: string }> = [];
+
+  const failedWithErrno = await launchLinuxDirectLocker({
+    isExecutable: present(['/usr/bin/hyprlock']),
+    launch: async () => {
+      throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    },
+    onDiagnostic: (detail) => diagnostics.push(detail),
+  });
+  expect(failedWithErrno).toBe(false);
+  expect(diagnostics).toEqual([{ locker: 'hyprlock', code: 'EACCES' }]);
+
+  diagnostics.length = 0;
+  const failedResult = await launchLinuxDirectLocker({
+    isExecutable: present(['/usr/bin/swaylock']),
+    launch: async () => ({ ok: false, code: 'ENOMEM' }),
+    onDiagnostic: (detail) => diagnostics.push(detail),
+  });
+  expect(failedResult).toBe(false);
+  expect(diagnostics).toEqual([{ locker: 'swaylock', code: 'ENOMEM' }]);
+
+  diagnostics.length = 0;
+  const failedNone = await launchLinuxDirectLocker({
+    isExecutable: present([]),
+    onDiagnostic: (detail) => diagnostics.push(detail),
+  });
+  expect(failedNone).toBe(false);
+  expect(diagnostics).toEqual([{ locker: 'none', code: 'NO_DIRECT_LOCKER' }]);
+
+  diagnostics.length = 0;
+  const recovered = await launchLinuxDirectLocker({
+    isExecutable: present(['/usr/bin/hyprlock', '/usr/bin/swaylock']),
+    launch: async (executable) => {
+      if (executable === '/usr/bin/hyprlock') {
+        throw Object.assign(new Error('no memory'), { code: 'ENOMEM' });
+      }
+      return true;
+    },
+    onDiagnostic: (detail) => diagnostics.push(detail),
+  });
+  expect(recovered).toBe(true);
+  expect(diagnostics).toEqual([]);
+});

@@ -92,12 +92,21 @@ let linuxPrivacyCheck: (() => Promise<void>) | null = null;
 let linuxBackgroundFailure: AwayGuardFailure | undefined;
 let linuxFailureNotifier: ((reason: AwayGuardFailure) => void) | null = null;
 
+function syncKeepAwakePrivacyScreen(): void {
+  keepAwakeController.setPrivacyScreen(
+    privacyScreenEnabled() &&
+      !(process.platform === 'linux' && linuxBackgroundFailure !== undefined),
+  );
+}
+
 export function setLinuxAwayBackgroundFailure(reason: AwayGuardFailure | undefined): void {
   linuxBackgroundFailure = reason;
+  syncKeepAwakePrivacyScreen();
 }
 
 export function notifyLinuxAwayFailure(reason: AwayGuardFailure): void {
   linuxBackgroundFailure = reason;
+  syncKeepAwakePrivacyScreen();
   linuxFailureNotifier?.(reason);
 }
 
@@ -110,7 +119,7 @@ export function setLinuxPrivacyAvailable(
   linuxPrivacyLock = linuxPrivacyReady ? lockCover : null;
   linuxPrivacyCheck = linuxPrivacyReady ? checkAvailable : null;
   if (!linuxPrivacyReady) linuxBackgroundFailure = undefined;
-  keepAwakeController.setPrivacyScreen(privacyScreenEnabled());
+  syncKeepAwakePrivacyScreen();
 }
 
 export function privacyScreenAvailable(): boolean {
@@ -170,13 +179,19 @@ export async function coverDesktopLockFailure(): Promise<void> {
 export function startAwayGuard(deps: AwayGuardServiceDeps): void {
   if (controller || hostPolicy) return;
   if (process.platform === 'linux') {
-    hostPolicy = {
+    const linuxHostPolicy = {
       enabled: deps.enabled,
       awayAfterMs: () => (deps.delaySeconds() ?? DEFAULT_AWAY_MS / 1000) * 1000,
       needsDisplay: deps.needsDisplay,
     };
+    hostPolicy = linuxHostPolicy;
     linuxFailureNotifier = deps.notifyFailure;
-    keepAwakeController.setPrivacyScreen(privacyScreenEnabled());
+    syncKeepAwakePrivacyScreen();
+    onQuit('away-guard', () => {
+      if (hostPolicy === linuxHostPolicy) hostPolicy = null;
+      if (linuxFailureNotifier === deps.notifyFailure) linuxFailureNotifier = null;
+      syncKeepAwakePrivacyScreen();
+    });
     return;
   }
   if (!supportsRemoteExitPrivacy()) return;
@@ -728,7 +743,6 @@ export function registerAwayGuardIpc(settings: {
     if (!privacyScreenAvailable()) return readAwayGuardState(settings.read());
     const permission = next && supportsAwayGuard() ? await prepareAwayGuardPermission() : undefined;
     settings.writeEnabled(next);
-    keepAwakeController.setPrivacyScreen(privacyScreenEnabled());
     if (!next) {
       if (controller?.masked) {
         void controller
@@ -740,11 +754,12 @@ export function registerAwayGuardIpc(settings: {
           log.warn('privacy disable lock failed', error),
         );
       }
-    } else if (process.platform === 'linux') {
-      await linuxPrivacyCheck?.().catch((error) =>
+    } else if (process.platform === 'linux' && linuxPrivacyCheck) {
+      await linuxPrivacyCheck().catch((error) =>
         log.warn('linux privacy availability check failed', error),
       );
     }
+    syncKeepAwakePrivacyScreen();
     void controller?.tick();
     shortcut?.sync();
     lockKeys?.sync();
