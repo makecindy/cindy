@@ -530,6 +530,8 @@ import {
   getCindyVersionLockScope,
   isCindyPersonalRuntime,
 } from './cindy-make/versionRuntimeIdentity.js';
+import { isHostProfileAdopted } from '@cindy/maker-core/handover-gate';
+import { enrollDesktopOutboxRootOnLockAcquired } from './cindy-media/outboxEnrollmentCore.js';
 import { clearLegacyImagesFromWindow, createStorageIpcHandlers } from './cindy-media/storageIpc';
 import { registerLocalAgentConfirmationIpc, cancelLocalAgentConfirmations } from './local-agent/confirmation.js';
 import { confirmInWindow, isMainConfirmationHostWindow, registerMainConfirmationIpc } from './mainConfirmation.js';
@@ -6377,6 +6379,19 @@ const startupGate = runSingleInstanceStartupGate({
   onLockAcquired: () => {
     windowsHandoff?.start();
     app.once('will-quit', () => windowsHandoff?.close());
+    enrollDesktopOutboxRootOnLockAcquired({
+      profileDir: realUserDataDirForLock,
+      hostClientMode,
+      env: process.env,
+      hasSingleInstanceLock: () => app.hasSingleInstanceLock(),
+      isHostProfileAdopted,
+      onWillQuit: (revoke) => app.once('will-quit', revoke),
+      onError: (err) => {
+        createLogger('cindy-media-outbox').warn('outbox blob root enrollment skipped', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      },
+    });
     finishCindyVersionStartup();
     app.on('second-instance', (_event, argv, workingDirectory, additionalData) => {
       const launchAction = resolveDesktopLaunchAction(argv, workingDirectory);

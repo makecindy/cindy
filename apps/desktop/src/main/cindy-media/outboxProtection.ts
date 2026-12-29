@@ -8,6 +8,13 @@ import { createMediaPublicationLock } from './mediaPublicationLock.js';
 import { composerDraftMediaUrls } from '../maker-host/composerDraftsCore.js';
 import { outboxMediaUrls } from '../maker-host/remoteOutboxStoreCore.js';
 import { getBlobsRoot, hasContainedBlobSync, parseBlobUrl } from './blobStore.desktop.js';
+import {
+  assertNoConcurrentOutboxWriters,
+  captureOutboxWriterFence,
+  enrollOutboxBlobRoot,
+  getEnrolledOutboxRootAssertion,
+} from './outboxEnrollmentCore.js';
+export { enrollOutboxBlobRoot, getEnrolledOutboxRootAssertion };
 
 const filename = 'desktop-remote-outbox.json';
 const batchSize = 8;
@@ -43,6 +50,7 @@ async function sources(): Promise<Map<string, string>> {
     if (!info) continue;
     if (!info.isDirectory()) throw new Error('Unknown outbox directory');
     for (const entry of await fs.readdir(root, { withFileTypes: true })) {
+      if (entry.isFile()) continue;
       if (!entry.isDirectory()) throw new Error('Unknown outbox source');
       roots.push(path.join(root, entry.name));
     }
@@ -68,6 +76,7 @@ export async function filterOutboxCandidates(
   if (process.env.XDT_OFFICIAL_SHARED_PROFILE === '1' || process.env.XDT_SCHEDULER_PASSIVE === '1') return hashes.length;
   const cache = new Map<string, { stamp: string; hashes: Set<string> }>();
   let previous: Map<string, string> | undefined;
+  let verifiedWriterFence: string | undefined;
   let protectedHashes = new Set<string>();
   let skipped = 0;
   for (let i = 0; i < hashes.length; i += batchSize) {
@@ -75,7 +84,14 @@ export async function filterOutboxCandidates(
     let completed = false;
     for (let attempt = 0; attempt < 2 && !completed; attempt++) {
       try {
+        const profile = resolveBusinessUserDataDir(app.getPath('userData'));
         assertEnrolledRoot(getBlobsRoot());
+        const writerFence = captureOutboxWriterFence(profile);
+        if (verifiedWriterFence !== writerFence) {
+          await assertNoConcurrentOutboxWriters(profile);
+          if (captureOutboxWriterFence(profile) !== writerFence) continue;
+          verifiedWriterFence = writerFence;
+        }
         const revision = await withRootLock(readRevision);
         const before = await sources();
         if (!previous || !sameSources(previous, before)) {
@@ -101,6 +117,7 @@ export async function filterOutboxCandidates(
         completed = await withRootLock(async () => {
           if (revision !== await readRevision()) return false;
           assertEnrolledRoot(getBlobsRoot());
+          if (captureOutboxWriterFence(profile) !== writerFence) return false;
           for (const hash of batch) {
             if (protectedHashes.has(hash)) skipped++;
             else await consume(hash);

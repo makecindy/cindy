@@ -2,7 +2,7 @@ import { removeMediaCandidates } from './storageMaintenanceCore.js';
 import { createLogger } from '../logger';
 import * as blobStore from './blobStore.desktop';
 import * as ledger from './ledger';
-import { filterOutboxCandidates } from './outboxProtection.js';
+import { filterOutboxCandidates, getEnrolledOutboxRootAssertion } from './outboxProtection.js';
 import type { LedgerDb } from './ledger';
 import { reconcileBlobs, type ReconcileReport } from './storageReadCore';
 export type { ReconcileReport } from './storageReadCore';
@@ -92,7 +92,8 @@ async function deleteZeroRefBefore(
   hashes: string[], live: Set<string>, cutoff: number, db?: LedgerDb, assertStillValid?: () => void,
 ): Promise<DeleteResult> {
   return removeMediaCandidates({
-    records: ledger, database: db, withUnprotected: filterOutboxCandidates,
+    records: ledger, database: db,
+    withUnprotected: (items, consume) => filterOutboxCandidates(items, consume, getEnrolledOutboxRootAssertion()),
     deleteFile: (hash, ext, check) => blobStore.deleteBlobFile(hash, ext, 'blobs', check),
   }, hashes, live, { cutoff }, assertStillValid ?? (() => {}));
 }
@@ -112,7 +113,8 @@ export async function evictCacheBlobs(
   db?: LedgerDb,
 ): Promise<DeleteResult> {
   return removeMediaCandidates({
-    records: ledger, database: db, withUnprotected: filterOutboxCandidates,
+    records: ledger, database: db,
+    withUnprotected: (items, consume) => filterOutboxCandidates(items, consume, getEnrolledOutboxRootAssertion()),
     deleteFile: (hash, ext, check) => blobStore.deleteBlobFile(hash, ext, 'blobs', check),
   }, params.hashes, params.live, { integration: params.integration }, params.assertStillValid ?? (() => {}));
 }

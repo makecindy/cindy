@@ -1,0 +1,366 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import Database from 'better-sqlite3';
+import { eq } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { LedgerDb } from '../ledger';
+
+const harness = vi.hoisted(() => ({ userData: '', db: undefined as LedgerDb | undefined }));
+
+vi.mock('electron', () => ({
+  app: { getPath: () => harness.userData },
+}));
+
+vi.mock('../../appSessionState', () => ({
+  getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: 'owner-1' }),
+}));
+
+vi.mock('../../localDb/client/current', () => ({
+  getDbClient: () => ({ drizzle: harness.db }),
+}));
+
+vi.mock('../../device-link/broadcast-tap', () => ({
+  captureDataOwnerBroadcastScope: () => ({}),
+  isDataOwnerBroadcastScopeCurrent: () => true,
+}));
+
+const schema = await import('../../localDb/schema');
+const ledger = await import('../ledger');
+const blobStore = await import('../blobStore.desktop');
+const { integrationCachePut } = await import('../integrationCache');
+const { enrollDesktopOutboxRootOnLockAcquired } = await import('../outboxEnrollmentCore');
+const { enrollOutboxBlobRoot } = await import('../outboxProtection');
+const { CACHE_LIMIT_BYTES, recycleRolledBackBlob } = await import('../recycler');
+const { createStorageIpcHandlers } = await import('../storageIpc');
+const { remoteFileVersionCache } = await import('../../device-link/remoteFileVersionCache');
+
+const MIGRATION_0070 = path.resolve(__dirname, '../../../../drizzle/0070_woozy_harpoon.sql');
+const { default: migration0071 } = (await import('../../../../drizzle/scripts/0071_bright_ultron')) as {
+  default: { run: (db: Database.Database) => void };
+};
+
+const OLD_MS = 100 * 60 * 60 * 1000;
+const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+
+function freshDb(): { raw: Database.Database; db: LedgerDb } {
+  const raw = new Database(':memory:');
+  raw.pragma('foreign_keys = ON');
+  const sqlText = fs.readFileSync(MIGRATION_0070, 'utf8');
+  for (const stmt of sqlText.split('--> statement-breakpoint')) {
+    const trimmed = stmt.trim();
+    if (trimmed) raw.exec(trimmed);
+  }
+  migration0071.run(raw);
+  return { raw, db: drizzle(raw, { schema }) as unknown as LedgerDb };
+}
+
+let raw: Database.Database;
+let db: LedgerDb;
+let legacyRoot = '';
+let revokeEnrollment: (() => void) | null = null;
+
+beforeEach(() => {
+  harness.userData = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-outbox-enroll-'));
+  legacyRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-outbox-legacy-'));
+  ({ raw, db } = freshDb());
+  harness.db = db;
+  revokeEnrollment = null;
+});
+
+afterEach(() => {
+  revokeEnrollment?.();
+  revokeEnrollment = null;
+  raw.close();
+  fs.rmSync(harness.userData, { recursive: true, force: true });
+  fs.rmSync(legacyRoot, { recursive: true, force: true });
+});
+
+async function seedAgedBlob(content: string, isCache = false) {
+  const written = await blobStore.writeBlob({ buffer: Buffer.from(content), mimeType: 'image/png' });
+  await ledger.recordBlob(
+    { hash: written.hash, ext: written.ext, mimeType: written.mimeType, bytes: written.bytes, isCache },
+    db,
+  );
+  const past = Date.now() - OLD_MS;
+  await db.update(schema.mediaBlobs).set({ createdAt: past, lastAccessAt: past }).run();
+  return written;
+}
+
+function makeHandlers() {
+  return createStorageIpcHandlers({
+    db,
+    legacyRootDir: legacyRoot,
+    getQueueScanTexts: () => [],
+    loadSnapshotPayloads: async () => [],
+    getRegisteredDraftUrls: () => [],
+  });
+}
+
+describe('desktop outbox root enrollment without isolatedOutboxRoot patch', () => {
+  it('deletes aged zero-ref blobs and evicts cache through production cleanup once enrolled', async () => {
+    revokeEnrollment = enrollOutboxBlobRoot(harness.userData);
+    const blobs = [
+      await seedAgedBlob('candidate-1'),
+      await seedAgedBlob('candidate-2'),
+      await seedAgedBlob('candidate-3'),
+    ];
+    const cacheBlob = await seedAgedBlob('cache-entry', true);
+
+    const result = await makeHandlers().cleanup({
+      draftUrls: [],
+      zeroRefHashes: blobs.map((entry) => entry.hash),
+      evictCacheHashes: [cacheBlob.hash],
+      deadDirNames: [],
+      cleanTmpFiles: false,
+    });
+
+    expect(result.protectionComplete).toBe(true);
+    expect(result.zeroRef).toEqual({
+      deleted: 3,
+      freedBytes: blobs.reduce((sum, entry) => sum + entry.bytes, 0),
+      skipped: 0,
+    });
+    expect(result.cacheEvicted).toEqual({
+      deleted: 1,
+      freedBytes: cacheBlob.bytes,
+      skipped: 0,
+    });
+    for (const entry of [...blobs, cacheBlob]) {
+      expect(await ledger.getBlobInfo(entry.hash, db)).toBeNull();
+      expect(fs.existsSync(blobStore.resolveHashRef(entry.hash, entry.ext).absPath)).toBe(false);
+    }
+  });
+
+  it('evicts over-budget remote file cache entries and recycles rolled-back blobs once enrolled', async () => {
+    revokeEnrollment = enrollOutboxBlobRoot(harness.userData);
+    const other = await integrationCachePut(
+      { cacheKey: 'other:full', integration: 'other', buffer: Buffer.from('other-cache'), mimeType: 'image/png' },
+      db,
+    );
+    await db
+      .update(schema.mediaBlobs)
+      .set({ bytes: CACHE_LIMIT_BYTES })
+      .where(eq(schema.mediaBlobs.hash, other.hash))
+      .run();
+
+    const cache = remoteFileVersionCache('peer-1', 'mutable/file.png', {
+      version: 'a'.repeat(64),
+      size: PNG.length,
+      mimeType: 'image/png',
+    })!;
+    await cache.put(PNG);
+    expect(await cache.get()).toBeNull();
+
+    const rolledBack = await seedAgedBlob('rolled-back-attachment');
+    await recycleRolledBackBlob(rolledBack.hash, db);
+    expect(await ledger.getBlobInfo(rolledBack.hash, db)).toBeNull();
+    expect(fs.existsSync(blobStore.resolveHashRef(rolledBack.hash, rolledBack.ext).absPath)).toBe(false);
+  });
+
+  it('retains all blobs when no root is enrolled or after enrollment is revoked', async () => {
+    const blobs = [
+      await seedAgedBlob('unenrolled-1'),
+      await seedAgedBlob('unenrolled-2'),
+    ];
+    const beforeEnroll = await makeHandlers().cleanup({
+      draftUrls: [],
+      zeroRefHashes: blobs.map((entry) => entry.hash),
+      evictCacheHashes: [],
+      deadDirNames: [],
+      cleanTmpFiles: false,
+    });
+    expect(beforeEnroll.zeroRef).toEqual({ deleted: 0, freedBytes: 0, skipped: 2 });
+
+    const revoke = enrollOutboxBlobRoot(harness.userData);
+    revoke();
+    const afterRevoke = await makeHandlers().cleanup({
+      draftUrls: [],
+      zeroRefHashes: blobs.map((entry) => entry.hash),
+      evictCacheHashes: [],
+      deadDirNames: [],
+      cleanTmpFiles: false,
+    });
+    expect(afterRevoke.zeroRef).toEqual({ deleted: 0, freedBytes: 0, skipped: 2 });
+    for (const entry of blobs) {
+      expect(await ledger.getBlobInfo(entry.hash, db)).not.toBeNull();
+      expect(fs.existsSync(blobStore.resolveHashRef(entry.hash, entry.ext).absPath)).toBe(true);
+    }
+  });
+
+  it('retains blobs when ownership validator fails or physical blobs directory is replaced', async () => {
+    let valid = true;
+    revokeEnrollment = enrollOutboxBlobRoot(harness.userData, () => {
+      if (!valid) throw new Error('ownership lost');
+    });
+    const first = await seedAgedBlob('ownership-lost');
+    valid = false;
+    const lostResult = await makeHandlers().cleanup({
+      draftUrls: [],
+      zeroRefHashes: [first.hash],
+      evictCacheHashes: [],
+      deadDirNames: [],
+      cleanTmpFiles: false,
+    });
+    expect(lostResult.zeroRef).toEqual({ deleted: 0, freedBytes: 0, skipped: 1 });
+    expect(await ledger.getBlobInfo(first.hash, db)).not.toBeNull();
+
+    valid = true;
+    const physical = blobStore.getBlobsRoot();
+    const moved = `${physical}-original`;
+    fs.renameSync(physical, moved);
+    try {
+      const replaced = await seedAgedBlob('replacement-dir');
+      const replacedResult = await makeHandlers().cleanup({
+        draftUrls: [],
+        zeroRefHashes: [replaced.hash],
+        evictCacheHashes: [],
+        deadDirNames: [],
+        cleanTmpFiles: false,
+      });
+      expect(replacedResult.zeroRef).toEqual({ deleted: 0, freedBytes: 0, skipped: 1 });
+      expect(await ledger.getBlobInfo(replaced.hash, db)).not.toBeNull();
+    } finally {
+      fs.rmSync(physical, { recursive: true, force: true });
+      fs.renameSync(moved, physical);
+    }
+  });
+
+  it('ignores regular files such as .DS_Store in owners directory while failing closed on symlinks', async () => {
+    revokeEnrollment = enrollOutboxBlobRoot(harness.userData);
+    const ownersDir = path.join(harness.userData, 'owners');
+    fs.mkdirSync(ownersDir, { recursive: true });
+    fs.writeFileSync(path.join(ownersDir, '.DS_Store'), 'finder-metadata');
+
+    const blobs = [
+      await seedAgedBlob('ds-store-1'),
+      await seedAgedBlob('ds-store-2'),
+    ];
+    const cleaned = await makeHandlers().cleanup({
+      draftUrls: [],
+      zeroRefHashes: blobs.map((entry) => entry.hash),
+      evictCacheHashes: [],
+      deadDirNames: [],
+      cleanTmpFiles: false,
+    });
+    expect(cleaned.zeroRef).toEqual({
+      deleted: 2,
+      freedBytes: blobs.reduce((sum, entry) => sum + entry.bytes, 0),
+      skipped: 0,
+    });
+
+    const targetDir = path.join(harness.userData, 'symlink-target');
+    fs.mkdirSync(targetDir, { recursive: true });
+    const symlinkPath = path.join(ownersDir, 'linked-owner');
+    fs.symlinkSync(targetDir, symlinkPath, 'dir');
+    try {
+      const guarded = await seedAgedBlob('symlink-guarded');
+      const blocked = await makeHandlers().cleanup({
+        draftUrls: [],
+        zeroRefHashes: [guarded.hash],
+        evictCacheHashes: [],
+        deadDirNames: [],
+        cleanTmpFiles: false,
+      });
+      expect(blocked.zeroRef).toEqual({ deleted: 0, freedBytes: 0, skipped: 1 });
+      expect(await ledger.getBlobInfo(guarded.hash, db)).not.toBeNull();
+    } finally {
+      fs.rmSync(symlinkPath, { force: true });
+    }
+  });
+
+  it('conservatively skips cleanup when another live instance is registered on the profile', async () => {
+    revokeEnrollment = enrollOutboxBlobRoot(harness.userData);
+    const devInstancesDir = path.join(harness.userData, '.dev-instances');
+    fs.mkdirSync(devInstancesDir, { recursive: true });
+    const otherPid = process.ppid > 0 && process.ppid !== process.pid ? process.ppid : 1;
+    fs.writeFileSync(
+      path.join(devInstancesDir, `${otherPid}.json`),
+      JSON.stringify({
+        schemaVersion: 1,
+        instanceId: 'other-live-instance',
+        pid: otherPid,
+        startedAtMs: Date.now(),
+        userDataDir: harness.userData,
+      }),
+    );
+
+    const blob = await seedAgedBlob('concurrent-peer');
+    const result = await makeHandlers().cleanup({
+      draftUrls: [],
+      zeroRefHashes: [blob.hash],
+      evictCacheHashes: [],
+      deadDirNames: [],
+      cleanTmpFiles: false,
+    });
+    expect(result.zeroRef).toEqual({ deleted: 0, freedBytes: 0, skipped: 1 });
+    expect(await ledger.getBlobInfo(blob.hash, db)).not.toBeNull();
+  });
+
+  it('enrolls on startup lock acquisition only in embedded active mode and honors lock/adoption/quit revocation', async () => {
+    let lockHeld = true;
+    let adopted = false;
+    let quitHandler: (() => void) | undefined;
+    const blob = await seedAgedBlob('startup-lifecycle');
+
+    expect(enrollDesktopOutboxRootOnLockAcquired({
+      profileDir: harness.userData,
+      hostClientMode: true,
+      env: {},
+      hasSingleInstanceLock: () => lockHeld,
+      isHostProfileAdopted: () => adopted,
+      onWillQuit: (fn) => { quitHandler = fn; },
+    })).toBe(false);
+    expect(enrollDesktopOutboxRootOnLockAcquired({
+      profileDir: harness.userData,
+      hostClientMode: false,
+      env: { XDT_OFFICIAL_SHARED_PROFILE: '1' },
+      hasSingleInstanceLock: () => lockHeld,
+      isHostProfileAdopted: () => adopted,
+      onWillQuit: (fn) => { quitHandler = fn; },
+    })).toBe(false);
+    expect(enrollDesktopOutboxRootOnLockAcquired({
+      profileDir: harness.userData,
+      hostClientMode: false,
+      env: { XDT_SCHEDULER_PASSIVE: '1' },
+      hasSingleInstanceLock: () => lockHeld,
+      isHostProfileAdopted: () => adopted,
+      onWillQuit: (fn) => { quitHandler = fn; },
+    })).toBe(false);
+
+    expect(enrollDesktopOutboxRootOnLockAcquired({
+      profileDir: harness.userData,
+      hostClientMode: false,
+      env: {},
+      hasSingleInstanceLock: () => lockHeld,
+      isHostProfileAdopted: () => adopted,
+      onWillQuit: (fn) => { quitHandler = fn; },
+    })).toBe(true);
+    expect(quitHandler).toBeTypeOf('function');
+    revokeEnrollment = quitHandler ?? null;
+
+    lockHeld = false;
+    expect((await makeHandlers().cleanup({
+      draftUrls: [], zeroRefHashes: [blob.hash], evictCacheHashes: [], deadDirNames: [], cleanTmpFiles: false,
+    })).zeroRef.deleted).toBe(0);
+
+    lockHeld = true;
+    adopted = true;
+    expect((await makeHandlers().cleanup({
+      draftUrls: [], zeroRefHashes: [blob.hash], evictCacheHashes: [], deadDirNames: [], cleanTmpFiles: false,
+    })).zeroRef.deleted).toBe(0);
+
+    adopted = false;
+    expect((await makeHandlers().cleanup({
+      draftUrls: [], zeroRefHashes: [blob.hash], evictCacheHashes: [], deadDirNames: [], cleanTmpFiles: false,
+    })).zeroRef.deleted).toBe(1);
+
+    const afterQuit = await seedAgedBlob('after-quit');
+    quitHandler?.();
+    revokeEnrollment = null;
+    expect((await makeHandlers().cleanup({
+      draftUrls: [], zeroRefHashes: [afterQuit.hash], evictCacheHashes: [], deadDirNames: [], cleanTmpFiles: false,
+    })).zeroRef.deleted).toBe(0);
+  });
+});
