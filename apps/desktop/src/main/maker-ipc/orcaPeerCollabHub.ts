@@ -9,6 +9,7 @@ import {
   type OrcaPeerMessageKind,
 } from '../../shared/agentInputQueue.js';
 import type {
+  OrcaLeadAssignmentReportCoverage,
   OrcaLeadAssignmentSettlementState,
   OrcaPeerCollabStore,
   OrcaReviewNoticeDeliveryState,
@@ -135,6 +136,7 @@ export interface OrcaWorkerTurnPeerEvaluation {
   notifiedMutualWaitKeys: string[];
   isPurePeerTurn: boolean;
   persistedAssignmentSettlements?: Record<string, OrcaLeadAssignmentSettlementState>;
+  persistedAssignmentReportCoverage?: Record<string, OrcaLeadAssignmentReportCoverage>;
 }
 
 export interface OrcaPeerCollabStartupRecoveryResult {
@@ -405,9 +407,15 @@ export interface OrcaPeerCollabHub {
   recordLeadAssignmentSettlement?(params: {
     sessionId: string;
     assignmentId: string;
-    settlement: OrcaLeadAssignmentSettlementState | null;
+    settlement?: OrcaLeadAssignmentSettlementState | null;
     onlyIfCurrent?: OrcaLeadAssignmentSettlementState;
+    reportCoverage?: OrcaLeadAssignmentReportCoverage;
+    removeQueuedReportIds?: readonly string[];
   }): Promise<OrcaLeadAssignmentSettlementState | null>;
+  getLeadAssignmentReportCoverage?(params: {
+    sessionId: string;
+    assignmentIds?: readonly string[];
+  }): Promise<Record<string, OrcaLeadAssignmentReportCoverage>>;
   recoverPeerCollabOnStartup(params?: {
     teamId?: string;
   }): Promise<OrcaPeerCollabStartupRecoveryResult>;
@@ -505,6 +513,37 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
   const notifiedMissingReplyIds = new Set<string>();
   const pendingReviewEmitTeams = new Map<string, number>();
   const recordedAssignmentSettlements = new Map<string, OrcaLeadAssignmentSettlementState>();
+  const recordedAssignmentReportCoverage = new Map<string, OrcaLeadAssignmentReportCoverage>();
+  const normalizeCoverage = (
+    raw: OrcaLeadAssignmentReportCoverage | undefined,
+  ): OrcaLeadAssignmentReportCoverage | undefined => {
+    if (!raw) return undefined;
+    const delivered = raw.delivered === true;
+    const queuedReportIds = normalizeReplyIds(undefined, raw.queuedReportIds);
+    if (!delivered && queuedReportIds.length === 0) return undefined;
+    return {
+      ...(delivered ? { delivered: true } : {}),
+      ...(queuedReportIds.length > 0 ? { queuedReportIds } : {}),
+    };
+  };
+  const mergeCoverage = (
+    a: OrcaLeadAssignmentReportCoverage | undefined,
+    b: OrcaLeadAssignmentReportCoverage | undefined,
+  ): OrcaLeadAssignmentReportCoverage | undefined => {
+    const left = normalizeCoverage(a);
+    const right = normalizeCoverage(b);
+    if (!left) return right;
+    if (!right) return left;
+    const delivered = left.delivered === true || right.delivered === true;
+    const queuedReportIds = normalizeReplyIds(undefined, [
+      ...(left.queuedReportIds ?? []),
+      ...(right.queuedReportIds ?? []),
+    ]);
+    return {
+      ...(delivered ? { delivered: true } : {}),
+      ...(queuedReportIds.length > 0 ? { queuedReportIds } : {}),
+    };
+  };
   const SETTLEMENT_RANK: Record<OrcaLeadAssignmentSettlementState, number> = {
     error_settled: 1,
     reminded: 2,
@@ -582,6 +621,7 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
     unknownHostNoticeKeys.clear();
     notifiedMissingReplyIds.clear();
     recordedAssignmentSettlements.clear();
+    recordedAssignmentReportCoverage.clear();
   }
 
   function dispose(): void {
@@ -2595,6 +2635,12 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
             assignmentSettlementKey(senderCtx.teamId, params.senderSessionId, resolvedAssignmentId.trim()),
           )
         : undefined;
+    const initialAssignmentReportCoverage =
+      typeof resolvedAssignmentId === 'string' && resolvedAssignmentId.trim().length > 0
+        ? recordedAssignmentReportCoverage.get(
+            assignmentSettlementKey(senderCtx.teamId, params.senderSessionId, resolvedAssignmentId.trim()),
+          )
+        : undefined;
 
     const reserved = await deps.store.reservePeerMessage({
       teamId: senderCtx.teamId,
@@ -2607,6 +2653,7 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
       ...(params.correctsMessageId ? { correctsMessageId: params.correctsMessageId } : {}),
       ...(resolvedAssignmentId !== undefined ? { assignmentId: resolvedAssignmentId } : {}),
       ...(initialAssignmentSettlement ? { initialAssignmentSettlement } : {}),
+      ...(initialAssignmentReportCoverage ? { initialAssignmentReportCoverage } : {}),
       body,
       deliveryMode: delivery,
       now: now(),
@@ -4291,16 +4338,32 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
       .map((entry) => entry.retrySourceClientId as string);
     const settlementLookupIds = [...new Set([...enteredLeadSet, ...resumedLeadSet, ...retryOriginIds])];
     const persistedAssignmentSettlements: Record<string, OrcaLeadAssignmentSettlementState> = {};
+    const persistedAssignmentReportCoverage: Record<string, OrcaLeadAssignmentReportCoverage> = {};
     for (const aid of settlementLookupIds) {
-      const mem = recordedAssignmentSettlements.get(assignmentSettlementKey(ctx.teamId, params.sessionId, aid));
+      const key = assignmentSettlementKey(ctx.teamId, params.sessionId, aid);
+      const mem = recordedAssignmentSettlements.get(key);
       if (mem) persistedAssignmentSettlements[aid] = mem;
+    }
+    const covKeyPrefix = `${ctx.teamId}::${params.sessionId}::`;
+    for (const [key, memCov] of recordedAssignmentReportCoverage.entries()) {
+      if (!key.startsWith(covKeyPrefix)) continue;
+      const aid = key.slice(covKeyPrefix.length);
+      if (!aid) continue;
+      const mergedCov = mergeCoverage(persistedAssignmentReportCoverage[aid], memCov);
+      if (mergedCov) persistedAssignmentReportCoverage[aid] = mergedCov;
     }
     for (const msg of graphData.messages) {
       if (msg.channelKind !== 'peer' || msg.senderSessionId !== params.sessionId || !msg.assignmentId) continue;
       const stored = msg.references?.leadAssignmentSettlement;
-      if (!stored) continue;
-      const merged = mergeSettlementState(persistedAssignmentSettlements[msg.assignmentId], stored);
-      if (merged) persistedAssignmentSettlements[msg.assignmentId] = merged;
+      if (stored) {
+        const merged = mergeSettlementState(persistedAssignmentSettlements[msg.assignmentId], stored);
+        if (merged) persistedAssignmentSettlements[msg.assignmentId] = merged;
+      }
+      const storedCov = msg.references?.leadAssignmentReportCoverage;
+      if (storedCov) {
+        const mergedCov = mergeCoverage(persistedAssignmentReportCoverage[msg.assignmentId], storedCov);
+        if (mergedCov) persistedAssignmentReportCoverage[msg.assignmentId] = mergedCov;
+      }
     }
     if (settlementLookupIds.length > 0 && deps.store.getLeadAssignmentSettlements) {
       const storedMap = await deps.store.getLeadAssignmentSettlements({
@@ -4311,6 +4374,16 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
       for (const [aid, stored] of Object.entries(storedMap)) {
         const merged = mergeSettlementState(persistedAssignmentSettlements[aid], stored);
         if (merged) persistedAssignmentSettlements[aid] = merged;
+      }
+    }
+    if (deps.store.getLeadAssignmentReportCoverage) {
+      const storedCovMap = await deps.store.getLeadAssignmentReportCoverage({
+        teamId: ctx.teamId,
+        senderSessionId: params.sessionId,
+      });
+      for (const [aid, storedCov] of Object.entries(storedCovMap)) {
+        const mergedCov = mergeCoverage(persistedAssignmentReportCoverage[aid], storedCov);
+        if (mergedCov) persistedAssignmentReportCoverage[aid] = mergedCov;
       }
     }
 
@@ -4325,14 +4398,17 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
       notifiedMutualWaitKeys,
       isPurePeerTurn,
       persistedAssignmentSettlements,
+      persistedAssignmentReportCoverage,
     };
   }
 
   async function recordLeadAssignmentSettlement(params: {
     sessionId: string;
     assignmentId: string;
-    settlement: OrcaLeadAssignmentSettlementState | null;
+    settlement?: OrcaLeadAssignmentSettlementState | null;
     onlyIfCurrent?: OrcaLeadAssignmentSettlementState;
+    reportCoverage?: OrcaLeadAssignmentReportCoverage;
+    removeQueuedReportIds?: readonly string[];
   }): Promise<OrcaLeadAssignmentSettlementState | null> {
     if (!checkEnabled()) return null;
     const assignmentId = params.assignmentId.trim();
@@ -4340,13 +4416,43 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
     const ctx = await deps.resolveTeamContext(params.sessionId);
     if (!ctx) return null;
     const key = assignmentSettlementKey(ctx.teamId, params.sessionId, assignmentId);
-    const nextMem = nextSettlementState(
-      recordedAssignmentSettlements.get(key),
-      params.settlement,
-      params.onlyIfCurrent,
-    );
-    if (nextMem) recordedAssignmentSettlements.set(key, nextMem);
-    else recordedAssignmentSettlements.delete(key);
+    const hasSettlementWrite = params.settlement !== undefined;
+    const nextMem = hasSettlementWrite
+      ? nextSettlementState(
+          recordedAssignmentSettlements.get(key),
+          params.settlement ?? null,
+          params.onlyIfCurrent,
+        )
+      : recordedAssignmentSettlements.get(key);
+    if (hasSettlementWrite) {
+      if (nextMem) recordedAssignmentSettlements.set(key, nextMem);
+      else recordedAssignmentSettlements.delete(key);
+      if (params.settlement === null && params.onlyIfCurrent === 'error_settled' && !nextMem) {
+        recordedAssignmentReportCoverage.delete(key);
+      }
+    }
+    const normalizedRemoved = params.removeQueuedReportIds?.length
+      ? normalizeReplyIds(undefined, [...params.removeQueuedReportIds])
+      : [];
+    const removedSet = new Set(normalizedRemoved);
+    const existingCov = recordedAssignmentReportCoverage.get(key);
+    const prunedMemCov =
+      removedSet.size > 0 && existingCov
+        ? normalizeCoverage({
+            ...(existingCov.delivered ? { delivered: true } : {}),
+            ...(existingCov.queuedReportIds
+              ? {
+                  queuedReportIds: existingCov.queuedReportIds.filter((id) => !removedSet.has(id)),
+                }
+              : {}),
+          })
+        : existingCov;
+    const normalizedCov = normalizeCoverage(params.reportCoverage);
+    if (normalizedCov || removedSet.size > 0) {
+      const nextCov = mergeCoverage(prunedMemCov, normalizedCov);
+      if (nextCov) recordedAssignmentReportCoverage.set(key, nextCov);
+      else recordedAssignmentReportCoverage.delete(key);
+    }
     if (!deps.store.recordLeadAssignmentSettlement) {
       return nextMem ?? null;
     }
@@ -4354,16 +4460,54 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
       teamId: ctx.teamId,
       senderSessionId: params.sessionId,
       assignmentId,
-      settlement: params.settlement,
+      ...(hasSettlementWrite ? { settlement: params.settlement ?? null } : {}),
       ...(params.onlyIfCurrent ? { onlyIfCurrent: params.onlyIfCurrent } : {}),
+      ...(normalizedCov ? { reportCoverage: normalizedCov } : {}),
+      ...(normalizedRemoved.length > 0 ? { removeQueuedReportIds: normalizedRemoved } : {}),
     });
     const combined =
-      params.settlement === null
-        ? storedEffective ?? undefined
-        : mergeSettlementState(nextMem, storedEffective ?? undefined);
+      !hasSettlementWrite
+        ? (storedEffective ?? nextMem)
+        : params.settlement === null
+          ? (storedEffective ?? undefined)
+          : mergeSettlementState(nextMem, storedEffective ?? undefined);
     if (combined) recordedAssignmentSettlements.set(key, combined);
-    else recordedAssignmentSettlements.delete(key);
+    else if (hasSettlementWrite) recordedAssignmentSettlements.delete(key);
     return combined ?? null;
+  }
+
+  async function getLeadAssignmentReportCoverage(params: {
+    sessionId: string;
+    assignmentIds?: readonly string[];
+  }): Promise<Record<string, OrcaLeadAssignmentReportCoverage>> {
+    if (!checkEnabled()) return {};
+    const ctx = await deps.resolveTeamContext(params.sessionId);
+    if (!ctx) return {};
+    const filterSet = params.assignmentIds
+      ? new Set(normalizeReplyIds(undefined, [...params.assignmentIds]))
+      : null;
+    if (filterSet && filterSet.size === 0) return {};
+    const result: Record<string, OrcaLeadAssignmentReportCoverage> = {};
+    const keyPrefix = `${ctx.teamId}::${params.sessionId}::`;
+    for (const [key, cov] of recordedAssignmentReportCoverage.entries()) {
+      if (!key.startsWith(keyPrefix)) continue;
+      const aid = key.slice(keyPrefix.length);
+      if (filterSet && !filterSet.has(aid)) continue;
+      const merged = mergeCoverage(result[aid], cov);
+      if (merged) result[aid] = merged;
+    }
+    if (deps.store.getLeadAssignmentReportCoverage) {
+      const storedMap = await deps.store.getLeadAssignmentReportCoverage({
+        teamId: ctx.teamId,
+        senderSessionId: params.sessionId,
+        ...(filterSet ? { assignmentIds: [...filterSet] } : {}),
+      });
+      for (const [aid, storedCov] of Object.entries(storedMap)) {
+        const merged = mergeCoverage(result[aid], storedCov);
+        if (merged) result[aid] = merged;
+      }
+    }
+    return result;
   }
 
   async function recoverPeerCollabOnStartup(params?: {
@@ -4736,6 +4880,7 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
     resolveTurnLeadAssignments,
     evaluateWorkerTurnPeerState,
     recordLeadAssignmentSettlement,
+    getLeadAssignmentReportCoverage,
     recoverPeerCollabOnStartup,
     handlePeerCollabHotDisabled,
     authorizeSessionQueueRead,

@@ -7482,4 +7482,374 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
       }
     }
   });
+
+  it('restores per-assignment queued-report withdrawal protection across restarts, pre-restart cancels, delivered coverage, merges, fail-closed errors, and disabled-flag controls', async () => {
+    const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-pr4-rcov-'));
+    const dbPath = path.join(dbDir, 'pr4-rcov.sqlite');
+    disposers.push(async () => {
+      fs.rmSync(dbDir, { recursive: true, force: true });
+    });
+
+    const leadSid = 'lead-rcov';
+    const wSid = 's-rcov-w1';
+    const peerSid = 's-rcov-w2';
+    const identity = { workerId: 'w-rcov-1', workerSessionId: wSid, leadSessionId: leadSid };
+
+    const makeQueuedReport = (
+      clientId: string,
+      body: string,
+      mergedDeliveryClientIds?: string[],
+    ): AgentInputQueuedMessage => ({
+      clientId,
+      text: `[From Orca Worker Alpha]\n${body}`,
+      persistedContent: `[From Orca Worker Alpha]\n${body}`,
+      model: 'claude-sonnet-4-6',
+      effort: 'medium',
+      permissionMode: 'default',
+      workingDir: '/tmp/orca-pr4',
+      chatMessage: {
+        role: 'user',
+        content: `[From Orca Worker Alpha]\n${body}`,
+        createdAt: '2026-12-30T00:00:00.000Z',
+        clientId,
+      },
+      createOpts: {
+        agentKind: 'claude-code',
+        workingDir: '/tmp/orca-pr4',
+        model: 'claude-sonnet-4-6',
+        permissionMode: 'default',
+      },
+      origin: { kind: 'orca', senderLabel: 'Alpha', senderSessionId: wSid, displayText: body },
+      ...(mergedDeliveryClientIds ? { mergedDeliveryClientIds } : {}),
+    });
+
+    const createWiredReportQueue = (
+      harness: ReturnType<typeof createDesktopPr4Harness>,
+      leadQueue: AgentInputQueuedMessage[],
+    ) =>
+      createOrcaWorkerReportQueue({
+        getSessionQueueSnapshot: async () => ({
+          pendingQueue: [...leadQueue],
+          consumingClientIds: [],
+          isWorking: true,
+          willQueue: true,
+          queuePaused: false,
+        }),
+        ensureQueueRestored: async () => true,
+        replaceQueuedMessage: (_sessionId, clientId, next) => {
+          const idx = leadQueue.findIndex((item) => item.clientId === clientId);
+          if (idx < 0) return false;
+          leadQueue[idx] = next;
+          return true;
+        },
+        removeQueuedMessage: (_sessionId, clientId) => {
+          const idx = leadQueue.findIndex((item) => item.clientId === clientId);
+          if (idx < 0) return false;
+          leadQueue.splice(idx, 1);
+          harness.team.forgetWorkerQueuedReports(wSid, [clientId]);
+          return true;
+        },
+        mergeQueuedMessages: (_sessionId, clientIds, buildReplacement) => {
+          const first = leadQueue.findIndex((item) => item.clientId === clientIds[0]);
+          if (first < 0) return false;
+          const targets = clientIds.map((_id, offset) => leadQueue[first + offset]);
+          if (targets.some((item, offset) => item?.clientId !== clientIds[offset])) return false;
+          const replacement = buildReplacement(targets as AgentInputQueuedMessage[]);
+          if (!replacement) return false;
+          const absorbed = clientIds.slice(1);
+          const mergedDeliveryClientIds = [
+            ...new Set([
+              ...(targets[0]?.mergedDeliveryClientIds ?? []),
+              ...absorbed,
+              ...targets.slice(1).flatMap((item) => item?.mergedDeliveryClientIds ?? []),
+            ]),
+          ];
+          leadQueue.splice(first, clientIds.length, {
+            ...replacement,
+            mergedDeliveryClientIds,
+          });
+          harness.team.forgetWorkerQueuedReports(wSid, absorbed);
+          return true;
+        },
+        resolveWorkerRole: async () => 'developer',
+        reportWithdrawalStanding: (workerSessionId, queuedMessageId, liveQueuedReports) =>
+          harness.team.resolveWorkerReportWithdrawalStanding(
+            workerSessionId,
+            queuedMessageId,
+            liveQueuedReports,
+          ),
+        adoptQueuedReport: (workerSessionId, queuedMessageId, absorbedQueuedMessageIds) =>
+          harness.team.adoptWorkerQueuedReport(
+            workerSessionId,
+            queuedMessageId,
+            absorbedQueuedMessageIds,
+          ),
+        log: { info: () => undefined },
+      });
+
+    let qA2Id = '';
+    let idA2 = '';
+    const h1 = createDesktopPr4Harness({ dbPath });
+    try {
+      seedTeam(h1.rawDb, 'team-rcov', leadSid, [
+        { workerId: 'w-rcov-1', sessionId: wSid, label: 'Alpha' },
+        { workerId: 'w-rcov-2', sessionId: peerSid, label: 'Beta' },
+      ]);
+      await h1.hub.setTeamLinks({
+        teamId: 'team-rcov',
+        actor: 'lead',
+        changes: [{ memberASessionId: wSid, memberBSessionId: peerSid, action: 'connect' }],
+      });
+
+      const d1 = await h1.team.sendToWorker({
+        callerLeadSessionId: leadSid,
+        targetSessionId: wSid,
+        message: 'Assignment 1 with two queued reports',
+      });
+      expect(d1.ok).toBe(true);
+      const idA1 = h1.deliveredTurns.get(wSid)!.at(-1)!.clientId;
+      const q1 = await h1.hub.sendPeerMessage({
+        senderSessionId: wSid,
+        recipientSessionId: peerSid,
+        requestId: 'rcov-q1',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: idA1,
+        body: 'Q1',
+      });
+      expect(q1.ok).toBe(true);
+      await h1.team.captureLocalWorkerReport(wSid, { assignmentId: idA1 })(true, {
+        delivered: false,
+        queuedMessageId: 'rep-a1-a',
+      });
+      await h1.team.captureLocalWorkerReport(wSid, { assignmentId: idA1 })(true, {
+        delivered: false,
+        queuedMessageId: 'rep-a1-b',
+      });
+      const preRestartQueue = [
+        makeQueuedReport('rep-a1-a', 'A1 draft 1'),
+        makeQueuedReport('rep-a1-b', 'A1 draft 2'),
+      ];
+      const preQueueCtl = createWiredReportQueue(h1, preRestartQueue);
+      const cancelledPre = await preQueueCtl.cancel({ ...identity, queuedMessageId: 'rep-a1-a' });
+      expect(cancelledPre).toEqual({ ok: true, queuedMessageId: 'rep-a1-a' });
+      await h1.completeTurn(wSid, 'Done A1');
+
+      const d2 = await h1.team.sendToWorker({
+        callerLeadSessionId: leadSid,
+        targetSessionId: wSid,
+        message: 'Assignment 2 with sole queued report',
+      });
+      expect(d2.ok).toBe(true);
+      idA2 = h1.deliveredTurns.get(wSid)!.at(-1)!.clientId;
+      const q2 = await h1.hub.sendPeerMessage({
+        senderSessionId: wSid,
+        recipientSessionId: peerSid,
+        requestId: 'rcov-q2',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: idA2,
+        body: 'Q2',
+      });
+      expect(q2.ok).toBe(true);
+      if (q2.ok) qA2Id = q2.message.id;
+      await h1.team.captureLocalWorkerReport(wSid, { assignmentId: idA2 })(true, {
+        delivered: false,
+        queuedMessageId: 'rep-a2-only',
+      });
+      await h1.completeTurn(wSid, 'Done A2');
+
+      const d3 = await h1.team.sendToWorker({
+        callerLeadSessionId: leadSid,
+        targetSessionId: wSid,
+        message: 'Assignment 3 delivered plus supplementary queued report',
+      });
+      expect(d3.ok).toBe(true);
+      const idA3 = h1.deliveredTurns.get(wSid)!.at(-1)!.clientId;
+      const q3 = await h1.hub.sendPeerMessage({
+        senderSessionId: wSid,
+        recipientSessionId: peerSid,
+        requestId: 'rcov-q3',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: idA3,
+        body: 'Q3',
+      });
+      expect(q3.ok).toBe(true);
+      await h1.team.captureLocalWorkerReport(wSid, { assignmentId: idA3 })(true, { delivered: true });
+      await h1.team.captureLocalWorkerReport(wSid, { assignmentId: idA3 })(true, {
+        delivered: false,
+        queuedMessageId: 'rep-a3-extra',
+      });
+      await h1.completeTurn(wSid, 'Done A3');
+
+      const d4 = await h1.team.sendToWorker({
+        callerLeadSessionId: leadSid,
+        targetSessionId: wSid,
+        message: 'Assignment 4 report before peer send',
+      });
+      expect(d4.ok).toBe(true);
+      const idA4 = h1.deliveredTurns.get(wSid)!.at(-1)!.clientId;
+      await h1.team.captureLocalWorkerReport(wSid, { assignmentId: idA4 })(true, {
+        delivered: false,
+        queuedMessageId: 'rep-a4-only',
+      });
+      const q4 = await h1.hub.sendPeerMessage({
+        senderSessionId: wSid,
+        recipientSessionId: peerSid,
+        requestId: 'rcov-q4',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: idA4,
+        body: 'Q4 after report',
+      });
+      expect(q4.ok).toBe(true);
+      await h1.completeTurn(wSid, 'Done A4');
+    } finally {
+      await h1.dispose(true);
+    }
+
+    const restartedQueue: AgentInputQueuedMessage[] = [
+      makeQueuedReport('rep-older-untracked', 'Older untracked report'),
+      makeQueuedReport('rep-a1-b', 'A1 surviving draft'),
+      makeQueuedReport('rep-a2-only', 'A2 sole report'),
+      makeQueuedReport('rep-a3-extra', 'A3 extra note'),
+      makeQueuedReport('rep-a4-only', 'A4 sole report'),
+    ];
+    const h2 = createDesktopPr4Harness({ dbPath });
+    try {
+      const q2Ctl = createWiredReportQueue(h2, restartedQueue);
+
+      expect(await q2Ctl.cancel({ ...identity, queuedMessageId: 'rep-a1-b' })).toMatchObject({
+        ok: false,
+        errorCode: 'LAST_REPORT',
+      });
+      expect(await q2Ctl.cancel({ ...identity, queuedMessageId: 'rep-a2-only' })).toMatchObject({
+        ok: false,
+        errorCode: 'LAST_REPORT',
+      });
+      expect(await q2Ctl.cancel({ ...identity, queuedMessageId: 'rep-a4-only' })).toMatchObject({
+        ok: false,
+        errorCode: 'LAST_REPORT',
+      });
+      expect(await q2Ctl.cancel({ ...identity, queuedMessageId: 'rep-a3-extra' })).toEqual({
+        ok: true,
+        queuedMessageId: 'rep-a3-extra',
+      });
+      expect(await q2Ctl.cancel({ ...identity, queuedMessageId: 'rep-older-untracked' })).toEqual({
+        ok: true,
+        queuedMessageId: 'rep-older-untracked',
+      });
+
+      restartedQueue.unshift(makeQueuedReport('rep-merge-base', 'Untracked merge base'));
+      const a2Idx = restartedQueue.findIndex((item) => item.clientId === 'rep-a2-only');
+      const [a2Item] = restartedQueue.splice(a2Idx, 1);
+      restartedQueue.splice(1, 0, a2Item!);
+      const merged = await q2Ctl.merge({
+        ...identity,
+        queuedMessageIds: ['rep-merge-base', 'rep-a2-only'],
+        message: 'Combined base + A2',
+      });
+      expect(merged).toMatchObject({ ok: true, queuedMessageId: 'rep-merge-base' });
+      expect(await q2Ctl.cancel({ ...identity, queuedMessageId: 'rep-merge-base' })).toMatchObject({
+        ok: false,
+        errorCode: 'LAST_REPORT',
+      });
+    } finally {
+      await h2.dispose(true);
+    }
+
+    const h3 = createDesktopPr4Harness({ dbPath });
+    try {
+      const crashMergedQueue: AgentInputQueuedMessage[] = [
+        makeQueuedReport('rep-merge-base', 'Combined base + A2', ['rep-a2-only']),
+        makeQueuedReport('rep-unpersisted-survivor', 'Merged A1 before DB adopt', ['rep-a1-b']),
+      ];
+      const q3Ctl = createWiredReportQueue(h3, crashMergedQueue);
+      expect(await q3Ctl.cancel({ ...identity, queuedMessageId: 'rep-merge-base' })).toMatchObject({
+        ok: false,
+        errorCode: 'LAST_REPORT',
+      });
+      expect(
+        await q3Ctl.cancel({ ...identity, queuedMessageId: 'rep-unpersisted-survivor' }),
+      ).toMatchObject({
+        ok: false,
+        errorCode: 'LAST_REPORT',
+      });
+
+      const lateReply = await h3.hub.sendPeerMessage({
+        senderSessionId: peerSid,
+        recipientSessionId: wSid,
+        requestId: 'rcov-r2-late',
+        messageKind: 'reply',
+        expectsReply: false,
+        replyToMessageIds: [qA2Id],
+        body: 'Late reply for A2 after restart',
+      });
+      expect(lateReply.ok).toBe(true);
+      await h3.completeTurn(wSid, 'SHOULD_NOT_DUPLICATE_A2');
+      expect(h3.autoBridgeCalls).toHaveLength(0);
+      expect(
+        h3.team.getWorkerPendingLeadAssignments(wSid).find((a) => a.assignmentId === idA2)?.status,
+      ).toBe('settled');
+      expect(h3.team.workerReportWithdrawalStanding(wSid, 'rep-merge-base')).toBe('last');
+    } finally {
+      await h3.dispose(true);
+    }
+
+    const hSoleNonPeer = createDesktopPr4Harness({ dbPath });
+    try {
+      const soleNonPeerQueue = [makeQueuedReport('rep-nonpeer-sole', 'New non-peer sole report')];
+      const soleCtl = createWiredReportQueue(hSoleNonPeer, soleNonPeerQueue);
+      expect(await soleCtl.cancel({ ...identity, queuedMessageId: 'rep-nonpeer-sole' })).toMatchObject({
+        ok: false,
+        errorCode: 'LAST_REPORT',
+      });
+    } finally {
+      await hSoleNonPeer.dispose(true);
+    }
+
+    const hErr = createDesktopPr4Harness({
+      dbPath,
+      onWrapTx: (args) => {
+        if (args.action === 'getLeadAssignmentReportCoverage') {
+          throw new Error('SQLITE_BUSY');
+        }
+      },
+    });
+    try {
+      const errQueue = [
+        makeQueuedReport('rep-a1-b', 'A1'),
+        makeQueuedReport('rep-a2-only', 'A2'),
+      ];
+      const errCtl = createWiredReportQueue(hErr, errQueue);
+      expect(await errCtl.cancel({ ...identity, queuedMessageId: 'rep-a2-only' })).toMatchObject({
+        ok: false,
+        errorCode: 'LAST_REPORT',
+      });
+    } finally {
+      await hErr.dispose(true);
+    }
+
+    let disabledCoverageReads = 0;
+    const hOff = createDesktopPr4Harness({
+      dbPath,
+      enabled: false,
+      onWrapTx: (args) => {
+        if (args.action === 'getLeadAssignmentReportCoverage') {
+          disabledCoverageReads += 1;
+        }
+      },
+    });
+    try {
+      const standingOff = await hOff.team.resolveWorkerReportWithdrawalStanding(wSid, 'rep-a2-only', [
+        { queuedMessageId: 'rep-a1-b' },
+        { queuedMessageId: 'rep-a2-only' },
+      ]);
+      expect(standingOff).toBe('untracked');
+      expect(disabledCoverageReads).toBe(0);
+    } finally {
+      await hOff.dispose(true);
+    }
+  });
 });

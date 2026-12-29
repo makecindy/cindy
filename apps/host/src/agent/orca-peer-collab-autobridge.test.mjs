@@ -5795,3 +5795,227 @@ test('Host sendAutoBridgeToLead propagates queuedMessageId and delivered receipt
     }
   });
 });
+
+test('Host restores per-assignment queued-report withdrawal protection across restarts for explicit, auto-bridged, and merged reports', async () => {
+  await withPeerCollabFlag(true, async () => {
+    const profileDir = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-orca-pr4-rcov-'));
+    cleanupPaths.push(profileDir);
+    const ownerId = `orca-pr4-rcov-${randomUUID().slice(0, 8)}`;
+    const teamId = 'team-hrcov';
+    const leadSid = 'lead-hrcov';
+    const workerId = 'wh-rcov-1';
+    const workerSid = 'sh-rcov-1';
+    const peerId = 'wh-rcov-2';
+    const peerSid = 'sh-rcov-2';
+    const identity = { workerId, workerSessionId: workerSid, leadSessionId: leadSid };
+
+    let id1 = '';
+    let q1Id = '';
+    let explicitQueuedId = '';
+    let autoQueuedId = '';
+    const h1 = await openRealHostOrcaEnv({ profileDir, ownerId });
+    try {
+      seedTeam(h1.rawDb, teamId, leadSid, [
+        { workerId, sessionId: workerSid, label: 'Alpha' },
+        { workerId: peerId, sessionId: peerSid, label: 'Beta' },
+      ]);
+      await h1.hub.setTeamLinks({
+        teamId,
+        actor: 'user',
+        changes: [{ memberASessionId: workerSid, memberBSessionId: peerSid, action: 'connect' }],
+      });
+
+      const d0 = await h1.team.sendToWorker({
+        callerLeadSessionId: leadSid,
+        targetSessionId: workerSid,
+        message: 'Host seed busy lead',
+      });
+      assert.equal(d0.ok, true);
+      await settleUntil(() => (h1.deliveredTurns.get(workerSid)?.length ?? 0) === 1, 'seed task arrived');
+      const id0 = h1.deliveredTurns.get(workerSid).at(-1).clientId;
+      const r0 = await h1.explicitReportToLead({
+        workerSessionId: workerSid,
+        workerId,
+        leadSessionId: leadSid,
+        message: 'HOST_RCOV_SEED_BUSY',
+        assignmentId: id0,
+      });
+      assert.equal(r0.ok, true);
+      await settleUntil(() => h1.maker.getSession(leadSid)?.isTurnRunning() === true, 'Lead running live turn');
+      await h1.finishTurn(workerSid, 'Done seed');
+
+      const d1 = await h1.team.sendToWorker({
+        callerLeadSessionId: leadSid,
+        targetSessionId: workerSid,
+        message: 'Host A1 explicit queued',
+      });
+      assert.equal(d1.ok, true);
+      await settleUntil(() => (h1.deliveredTurns.get(workerSid)?.length ?? 0) === 2, 'A1 arrived');
+      id1 = h1.deliveredTurns.get(workerSid).at(-1).clientId;
+      const q1 = await h1.hub.sendPeerMessage({
+        senderSessionId: workerSid,
+        recipientSessionId: peerSid,
+        requestId: 'hrcov-q1',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: id1,
+        body: 'Host Q1',
+      });
+      assert.equal(q1.ok, true);
+      q1Id = q1.message.id;
+      const r1 = await h1.explicitReportToLead({
+        workerSessionId: workerSid,
+        workerId,
+        leadSessionId: leadSid,
+        message: 'HOST_RCOV_A1_EXPLICIT_QUEUED',
+        assignmentId: id1,
+      });
+      assert.equal(r1.ok, true);
+      assert.equal(r1.mode, 'queued');
+      explicitQueuedId = r1.clientId;
+      assert.ok(explicitQueuedId);
+      await h1.finishTurn(workerSid, 'Done A1');
+
+      const d2 = await h1.team.sendToWorker({
+        callerLeadSessionId: leadSid,
+        targetSessionId: workerSid,
+        message: 'Host A2 auto-bridged queued',
+      });
+      assert.equal(d2.ok, true);
+      await settleUntil(() => (h1.deliveredTurns.get(workerSid)?.length ?? 0) === 3, 'A2 arrived');
+      const id2 = h1.deliveredTurns.get(workerSid).at(-1).clientId;
+      const q2 = await h1.hub.sendPeerMessage({
+        senderSessionId: workerSid,
+        recipientSessionId: peerSid,
+        requestId: 'hrcov-q2',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: id2,
+        body: 'Host Q2',
+      });
+      assert.equal(q2.ok, true);
+      await h1.finishTurn(workerSid, 'Waiting on Beta for A2');
+      const reply2 = await h1.hub.sendPeerMessage({
+        senderSessionId: peerSid,
+        recipientSessionId: workerSid,
+        requestId: 'hrcov-r2',
+        messageKind: 'reply',
+        expectsReply: false,
+        replyToMessageIds: [q2.message.id],
+        body: 'Beta reply for A2',
+      });
+      assert.equal(reply2.ok, true);
+      await settleUntil(() => (h1.deliveredTurns.get(workerSid)?.length ?? 0) === 4, 'reply2 delivered');
+      await h1.finishTurn(workerSid, 'HOST_RCOV_A2_AUTO_QUEUED');
+
+      let listed1 = await h1.orca.workerReportQueue.list(identity);
+      for (let i = 0; i < 100 && listed1.reports.length < 2; i += 1) {
+        await new Promise((resolve) => setImmediate(resolve));
+        listed1 = await h1.orca.workerReportQueue.list(identity);
+      }
+      assert.equal(listed1.reports.length, 2);
+      autoQueuedId = listed1.reports.find((r) => r.queuedMessageId !== explicitQueuedId)?.queuedMessageId ?? '';
+      assert.ok(autoQueuedId);
+      await h1.input.stop(leadSid, { keepQueue: true, pauseQueue: true });
+    } finally {
+      await h1.closeWithoutDelete();
+    }
+
+    let mergedQueuedId = '';
+    const h2 = await openRealHostOrcaEnv({ profileDir, ownerId });
+    try {
+      const listed2 = await h2.orca.workerReportQueue.list(identity);
+      assert.equal(listed2.reports.length, 2);
+
+      const cancelExplicit = await h2.orca.workerReportQueue.cancel({
+        ...identity,
+        queuedMessageId: explicitQueuedId,
+      });
+      assert.equal(cancelExplicit.ok, false);
+      assert.equal(cancelExplicit.errorCode, 'LAST_REPORT');
+
+      const cancelAuto = await h2.orca.workerReportQueue.cancel({
+        ...identity,
+        queuedMessageId: autoQueuedId,
+      });
+      assert.equal(cancelAuto.ok, false);
+      assert.equal(cancelAuto.errorCode, 'LAST_REPORT');
+
+      const merged = await h2.orca.workerReportQueue.merge({
+        ...identity,
+        queuedMessageIds: [explicitQueuedId, autoQueuedId],
+        message: 'HOST_RCOV_MERGED_A1_A2',
+      });
+      assert.equal(merged.ok, true);
+      mergedQueuedId = merged.queuedMessageId;
+      assert.ok(mergedQueuedId);
+
+      const d3 = await h2.team.sendToWorker({
+        callerLeadSessionId: leadSid,
+        targetSessionId: workerSid,
+        message: 'Host A3 sibling queued',
+      });
+      assert.equal(d3.ok, true);
+      await settleUntil(() => (h2.deliveredTurns.get(workerSid)?.length ?? 0) === 1, 'A3 arrived');
+      const id3 = h2.deliveredTurns.get(workerSid).at(-1).clientId;
+      const q3 = await h2.hub.sendPeerMessage({
+        senderSessionId: workerSid,
+        recipientSessionId: peerSid,
+        requestId: 'hrcov-q3',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: id3,
+        body: 'Host Q3',
+      });
+      assert.equal(q3.ok, true);
+      const r3 = await h2.explicitReportToLead({
+        workerSessionId: workerSid,
+        workerId,
+        leadSessionId: leadSid,
+        message: 'HOST_RCOV_A3_SIBLING',
+        assignmentId: id3,
+      });
+      assert.equal(r3.ok, true);
+      assert.equal(r3.mode, 'queued');
+      await h2.finishTurn(workerSid, 'Done A3');
+    } finally {
+      await h2.closeWithoutDelete();
+    }
+
+    const h3 = await openRealHostOrcaEnv({ profileDir, ownerId });
+    try {
+      const listed3 = await h3.orca.workerReportQueue.list(identity);
+      assert.equal(listed3.reports.length, 2);
+      assert.equal(listed3.reports[0]?.queuedMessageId, mergedQueuedId);
+
+      const cancelMerged = await h3.orca.workerReportQueue.cancel({
+        ...identity,
+        queuedMessageId: mergedQueuedId,
+      });
+      assert.equal(cancelMerged.ok, false);
+      assert.equal(cancelMerged.errorCode, 'LAST_REPORT');
+
+      const lateReply1 = await h3.hub.sendPeerMessage({
+        senderSessionId: peerSid,
+        recipientSessionId: workerSid,
+        requestId: 'hrcov-r1-late',
+        messageKind: 'reply',
+        expectsReply: false,
+        replyToMessageIds: [q1Id],
+        body: 'Late reply for A1 after restart',
+      });
+      assert.equal(lateReply1.ok, true);
+      await settleUntil(() => (h3.deliveredTurns.get(workerSid)?.length ?? 0) === 1, 'late reply arrived');
+      await h3.finishTurn(workerSid, 'HOST_RCOV_A1_MUST_NOT_DUP');
+      assert.equal(
+        h3.team.getWorkerPendingLeadAssignments(workerSid).find((a) => a.assignmentId === id1)?.status,
+        'settled',
+      );
+      const listedAfterLate = await h3.orca.workerReportQueue.list(identity);
+      assert.equal(listedAfterLate.reports.length, 2);
+      assert.equal(listedAfterLate.reports[0]?.queuedMessageId, mergedQueuedId);
+    } finally {
+      await h3.closeWithoutDelete();
+    }
+  });
+});

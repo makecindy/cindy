@@ -21981,8 +21981,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const worker = (await listWorkersByLead(link.leadSessionId)).find((w) => w.id === workerId);
       return worker?.role?.trim() || undefined;
     },
-    reportWithdrawalStanding: (workerSessionId, queuedMessageId) =>
-      orcaTeamService.workerReportWithdrawalStanding(workerSessionId, queuedMessageId),
+    reportWithdrawalStanding: (workerSessionId, queuedMessageId, liveQueuedReports) =>
+      orcaTeamService.resolveWorkerReportWithdrawalStanding(
+        workerSessionId,
+        queuedMessageId,
+        liveQueuedReports,
+      ),
     adoptQueuedReport: (workerSessionId, queuedMessageId, absorbedQueuedMessageIds) =>
       orcaTeamService.adoptWorkerQueuedReport(workerSessionId, queuedMessageId, absorbedQueuedMessageIds),
     log,

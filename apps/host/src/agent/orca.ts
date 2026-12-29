@@ -724,7 +724,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
       const link = await store.getWorkerLink({ workerId: id });
       return link ? (await store.listWorkersByLead(link.leadSessionId)).find(w => w.id === id)?.role : undefined;
     },
-    reportWithdrawalStanding: team.workerReportWithdrawalStanding,
+    reportWithdrawalStanding: team.resolveWorkerReportWithdrawalStanding,
     adoptQueuedReport: team.adoptWorkerQueuedReport,
     log,
   });
