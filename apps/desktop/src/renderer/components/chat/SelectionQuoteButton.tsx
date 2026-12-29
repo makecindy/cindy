@@ -444,14 +444,14 @@ export function SelectionQuoteButton({
     const onScrollOrResize = () => {
       if (!anchorRef.current) return;
       const currentSelection = readSelectionRangeKey(window.getSelection());
-      if (
-        selectionFrame?.startedInStream &&
-        currentSelection &&
+      const changedSelection = currentSelection &&
         !sameSelectionRangeKey(currentSelection, selectionAtMouseDown) &&
-        !sameSelectionRangeKey(currentSelection, dismissedSelectionRef.current)
-      ) return;
+        !sameSelectionRangeKey(currentSelection, dismissedSelectionRef.current);
+      if (selectionFrame?.startedInStream && changedSelection) return;
       cancelSelectionFrame();
-      dismissedSelectionRef.current = currentSelection;
+      if (pointerOriginRef.current !== 'inside' || !changedSelection) {
+        dismissedSelectionRef.current = currentSelection;
+      }
       setAnchor(null);
     };
     const container = containerRef.current;
