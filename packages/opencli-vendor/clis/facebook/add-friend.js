@@ -18,7 +18,7 @@ function resolveProfileTarget(raw) {
     if (!input) {
         throw new Error('Facebook username or profile URL is required');
     }
-    let parsed = null;
+    let parsed;
     if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(input)) {
         parsed = new URL(input);
         if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
@@ -32,54 +32,18 @@ function resolveProfileTarget(raw) {
         if (!isFacebookHost(parsed.hostname)) {
             throw new Error(`Expected a facebook.com profile URL, got host: ${parsed.hostname}`);
         }
+    } else {
+        if (input.startsWith('//') || input.includes(':')) {
+            throw new Error(`Invalid Facebook username or profile URL: ${input}`);
+        }
+        parsed = new URL(`https://www.facebook.com/${input.replace(/^\/+/, '')}`);
     }
 
-    if (parsed) {
-        const pathname = parsed.pathname.replace(/\/+$/, '');
-        if (pathname.toLowerCase() === '/profile.php') {
-            const id = (parsed.searchParams.get('id') || '').trim();
-            if (!id) {
-                throw new Error('Facebook profile.php URL is missing an id parameter');
-            }
-            return {
-                username: id,
-                profileId: id,
-                url: `https://www.facebook.com/profile.php?id=${encodeURIComponent(id)}`,
-            };
-        }
-        const segments = pathname.split('/').filter(Boolean);
-        if (segments.length === 0) {
-            throw new Error('Facebook profile URL is missing a username');
-        }
-        if (segments[0].toLowerCase() === 'people' && segments.length >= 3) {
-            const namePart = safeDecode(segments[1]).trim();
-            const idPart = safeDecode(segments[2]).trim();
-            if (!namePart || !idPart) {
-                throw new Error('Facebook profile URL is missing a profile identifier');
-            }
-            return {
-                username: idPart,
-                profileId: idPart,
-                url: `https://www.facebook.com/people/${encodeURIComponent(namePart)}/${encodeURIComponent(idPart)}`,
-            };
-        }
-        const username = safeDecode(segments[0]).replace(/^@/, '').trim();
-        if (!username) {
-            throw new Error('Facebook profile URL is missing a username');
-        }
-        return {
-            username,
-            profileId: null,
-            url: `https://www.facebook.com/${encodeURIComponent(username)}`,
-        };
-    }
-
-    const trimmed = input.replace(/^\/+/, '');
-    if (/^profile\.php\?/i.test(trimmed)) {
-        const relative = new URL(`https://www.facebook.com/${trimmed}`);
-        const id = (relative.searchParams.get('id') || '').trim();
+    const pathname = parsed.pathname.replace(/\/+$/, '');
+    if (pathname.toLowerCase() === '/profile.php') {
+        const id = (parsed.searchParams.get('id') || '').trim();
         if (!id) {
-            throw new Error('Facebook profile.php input is missing an id parameter');
+            throw new Error('Facebook profile.php URL is missing an id parameter');
         }
         return {
             username: id,
@@ -87,17 +51,33 @@ function resolveProfileTarget(raw) {
             url: `https://www.facebook.com/profile.php?id=${encodeURIComponent(id)}`,
         };
     }
-    if (input.includes(':')) {
-        throw new Error(`Invalid Facebook username or profile URL: ${input}`);
+    const segments = pathname.split('/').filter(Boolean);
+    if (segments.length === 0) {
+        throw new Error('Facebook profile URL is missing a username');
     }
-    const firstSegment = trimmed.split(/[/?#]/)[0].replace(/^@/, '').trim();
-    if (!firstSegment) {
-        throw new Error('Facebook username or profile URL is required');
+    if (segments[0].toLowerCase() === 'people') {
+        if (segments.length < 3) {
+            throw new Error('Facebook people profile URL must include /people/<name>/<id>');
+        }
+        const namePart = safeDecode(segments[1]).trim();
+        const idPart = safeDecode(segments[2]).trim();
+        if (!namePart || !idPart) {
+            throw new Error('Facebook profile URL is missing a profile identifier');
+        }
+        return {
+            username: idPart,
+            profileId: idPart,
+            url: `https://www.facebook.com/people/${encodeURIComponent(namePart)}/${encodeURIComponent(idPart)}`,
+        };
+    }
+    const username = safeDecode(segments[0]).replace(/^@/, '').trim();
+    if (!username) {
+        throw new Error('Facebook profile URL is missing a username');
     }
     return {
-        username: firstSegment,
-        profileId: null,
-        url: `https://www.facebook.com/${encodeURIComponent(firstSegment)}`,
+        username,
+        profileId: /^\d+$/.test(username) ? username : null,
+        url: `https://www.facebook.com/${encodeURIComponent(username)}`,
     };
 }
 
@@ -123,10 +103,6 @@ function buildAddFriendScript(target) {
     'pending', 'cancel request', 'cancel friend request',
     'friend request sent', 'request sent',
   ];
-  const OTHER_HEADER_EXACT = new Set([
-    '发消息', 'message', '关注', 'follow', '已关注', 'following',
-    '回应', 'respond', '回复',
-  ]);
 
   const clean = (value) => String(value || '').replace(/\\s+/g, ' ').trim();
   const labelsOf = (el) => [clean(el.textContent), clean(el.getAttribute('aria-label'))]
@@ -137,8 +113,7 @@ function buildAddFriendScript(target) {
   const isPending = (el) => labelsOf(el).some((t) =>
     PENDING_EXACT.has(t) || PENDING_PHRASES.some((phrase) => t.includes(phrase))
   );
-  const isHeaderAction = (el) => isFriends(el) || isPending(el) || isAddFriend(el)
-    || labelsOf(el).some((t) => OTHER_HEADER_EXACT.has(t));
+  const isRelationshipAction = (el) => isFriends(el) || isPending(el) || isAddFriend(el);
   const isDisabledOrHidden = (el) => el.hasAttribute('disabled')
     || el.getAttribute('aria-disabled') === 'true'
     || el.hasAttribute('hidden')
@@ -165,7 +140,9 @@ function buildAddFriendScript(target) {
           return (parsed.searchParams.get('id') || '').trim() === target.profileId;
         }
         const segs = path.split('/').filter(Boolean);
-        return segs[0] === 'people' && segs.length >= 3 && safeDecodeLocal(segs[2]) === target.profileId.toLowerCase();
+        if (segs[0] === 'people' && segs.length >= 3 && safeDecodeLocal(segs[2]) === target.profileId.toLowerCase()) {
+          return true;
+        }
       }
       const wanted = '/' + String(target.username).toLowerCase();
       return path === wanted || path.startsWith(wanted + '/');
@@ -255,7 +232,7 @@ function buildAddFriendScript(target) {
     while (cur && cur !== main) {
       if (cur.matches(EXCLUDED_SELECTOR)) return null;
       const buttons = collectHeaderButtons(cur, anchor);
-      if (buttons.some(isHeaderAction)) {
+      if (buttons.some(isRelationshipAction)) {
         scope = cur;
         break;
       }

@@ -76,7 +76,6 @@ function buildJoinGroupScript(target) {
     '待批准', '等待批准', '已申请', '已发送', '取消请求', '取消申请',
     'pending', 'cancel request', 'cancel join request', 'awaiting approval',
   ];
-  const OTHER_HEADER_EXACT = new Set(['邀请', 'invite', '分享', 'share']);
 
   const clean = (value) => String(value || '').replace(/\\s+/g, ' ').trim();
   const labelsOf = (el) => [clean(el.textContent), clean(el.getAttribute('aria-label'))]
@@ -87,8 +86,7 @@ function buildJoinGroupScript(target) {
   const isPending = (el) => labelsOf(el).some((t) =>
     PENDING_EXACT.has(t) || PENDING_PHRASES.some((phrase) => t.includes(phrase))
   );
-  const isHeaderAction = (el) => isJoined(el) || isPending(el) || isJoinGroup(el)
-    || labelsOf(el).some((t) => OTHER_HEADER_EXACT.has(t));
+  const isRelationshipAction = (el) => isJoined(el) || isPending(el) || isJoinGroup(el);
   const isDisabledOrHidden = (el) => el.hasAttribute('disabled')
     || el.getAttribute('aria-disabled') === 'true'
     || el.hasAttribute('hidden')
@@ -190,7 +188,7 @@ function buildJoinGroupScript(target) {
     while (cur && cur !== main) {
       if (cur.matches(EXCLUDED_SELECTOR)) return null;
       const buttons = collectHeaderButtons(cur, anchor);
-      if (buttons.some(isHeaderAction)) {
+      if (buttons.some(isRelationshipAction)) {
         scope = cur;
         break;
       }

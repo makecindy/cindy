@@ -665,6 +665,109 @@ describe("bundled OpenCLI recipes", () => {
         .toEqual([{ status: 'Join button not found', group: 'Invite Only Group' }]);
       expect(siblingClicks).toBe(0);
     });
+
+    it('keeps sibling relationship controls inside header scope when Share/Invite or Message sits closer to title', async () => {
+      let groupJoinClicks = 0;
+      let otherGroupClicks = 0;
+      const groupRoot = h('body', {}, [
+        h('div', { role: 'main' }, [
+          h('div', {}, [
+            h('div', {}, [
+              h('h1', {}, ['Split Header Group']),
+              h('div', { role: 'button' }, ['Share']),
+              h('div', { role: 'button' }, ['Invite']),
+            ]),
+            h('div', {}, [
+              h('div', { role: 'button' }, ['Join group'], (btn) => {
+                groupJoinClicks += 1;
+                btn.textContent = 'Joined';
+              }),
+            ]),
+          ]),
+          h('section', { 'aria-label': 'Suggested groups' }, [
+            h('div', {}, [
+              h('a', { href: '/groups/other-group' }, ['Other Group']),
+              h('div', { role: 'button' }, ['Join group'], () => { otherGroupClicks += 1; }),
+            ]),
+          ]),
+        ]),
+      ]);
+      const groupPage = createFacebookPage(groupRoot);
+      expect(await executeAdapter('facebook/join-group', { group: 'split-group' }, groupPage.page))
+        .toEqual([{ status: 'Joined group', group: 'Split Header Group' }]);
+      expect(groupJoinClicks).toBe(1);
+      expect(otherGroupClicks).toBe(0);
+
+      let aliceClicks = 0;
+      let bobClicks = 0;
+      const profileRoot = h('body', {}, [
+        h('div', { role: 'main' }, [
+          h('div', {}, [
+            h('div', {}, [
+              h('h1', {}, ['Alice']),
+              h('div', { role: 'button' }, ['Message']),
+            ]),
+            h('div', {}, [
+              h('div', { role: 'button' }, ['Add Friend'], (btn) => {
+                aliceClicks += 1;
+                btn.textContent = 'Cancel Request';
+              }),
+            ]),
+          ]),
+          h('div', {}, [
+            h('a', { href: '/bob' }, ['Bob']),
+            h('div', { role: 'button' }, ['Add Friend'], () => { bobClicks += 1; }),
+          ]),
+        ]),
+      ]);
+      const profilePage = createFacebookPage(profileRoot);
+      expect(await executeAdapter('facebook/add-friend', { username: 'alice' }, profilePage.page))
+        .toEqual([{ status: 'Friend request sent', username: 'alice' }]);
+      expect(aliceClicks).toBe(1);
+      expect(bobClicks).toBe(0);
+    });
+
+    it('matches numeric profile inputs against profile.php and people avatar links and resolves relative people paths', async () => {
+      for (const [input, href, expectedUrl] of [
+        ['1000123456789', '/profile.php?id=1000123456789', 'https://www.facebook.com/1000123456789'],
+        ['https://www.facebook.com/1000123456789', '/people/Alice/1000123456789', 'https://www.facebook.com/1000123456789'],
+        ['1000123456789', '/1000123456789/photo', 'https://www.facebook.com/1000123456789'],
+        ['people/Alice/1000123456789', '/people/Alice/1000123456789', 'https://www.facebook.com/people/Alice/1000123456789'],
+      ] as const) {
+        let targetClicks = 0;
+        let bobClicks = 0;
+        const root = h('body', {}, [
+          h('div', { role: 'main' }, [
+            h('div', {}, [
+              h('a', { href, 'aria-label': 'Alice' }, [
+                h('svg', { role: 'img', 'aria-label': 'Alice' }),
+              ]),
+              h('div', {}, [
+                h('div', { role: 'button' }, ['Add Friend'], (btn) => {
+                  targetClicks += 1;
+                  btn.textContent = 'Pending';
+                }),
+              ]),
+            ]),
+            h('div', {}, [
+              h('a', { href: '/bob' }, ['Bob']),
+              h('div', { role: 'button' }, ['Add Friend'], () => { bobClicks += 1; }),
+            ]),
+          ]),
+        ]);
+        const { page, visitedUrls } = createFacebookPage(root);
+        expect(await executeAdapter('facebook/add-friend', { username: input }, page))
+          .toEqual([{ status: 'Friend request sent', username: '1000123456789' }]);
+        expect(visitedUrls).toContain(expectedUrl);
+        expect(targetClicks).toBe(1);
+        expect(bobClicks).toBe(0);
+      }
+
+      const emptyPage = createFacebookPage(h('body'));
+      await expect(executeAdapter('facebook/add-friend', { username: 'people/Alice' }, emptyPage.page))
+        .rejects.toThrow(/\/people\/<name>\/<id>/);
+      expect(emptyPage.visitedUrls).toEqual([]);
+    });
   });
 
   it.each(['instagram', 'xiaohongshu', 'wechat-channels'])('reports %s publishing failures without temporary screenshot paths', async site => {
