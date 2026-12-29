@@ -230,6 +230,89 @@ describe('sidebar-embedded session navigation boundary', () => {
     expect(mocks.openSessionInNewWindow).not.toHaveBeenCalled();
   });
 
+  it('opens one window per task for repeated clicks and lets a different task open right away', async () => {
+    const now = vi.spyOn(performance, 'now').mockReturnValue(5000);
+    try {
+      render(embedded(<BotStartedTasksFooter tasks={['task-a', 'task-b'].map((sessionId) => ({ sessionId, title: sessionId, created: false }))} />));
+      const click = async (title: string) => { await act(async () => { fireEvent.click(screen.getByText(title)); }); };
+      const opened = () => mocks.openSessionInNewWindow.mock.calls.map((call) => (call as unknown[])[0]);
+      await click('task-a');
+      await click('task-a');
+      expect(opened()).toEqual(['task-a']);
+      await click('task-b');
+      await click('task-b');
+      await click('task-a');
+      expect(opened()).toEqual(['task-a', 'task-b']);
+      now.mockReturnValue(6001);
+      await click('task-a');
+      expect(opened()).toEqual(['task-a', 'task-b', 'task-a']);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('scopes the repeat guard to the current target when one entry switches tasks', async () => {
+    const now = vi.spyOn(performance, 'now').mockReturnValue(5000);
+    const first = Promise.withResolvers<undefined>();
+    mocks.openSessionInNewWindow.mockReturnValueOnce(first.promise);
+    try {
+      const entry = (sessionId: string) => embedded(<BotTaskLetterOpen senderSessionId={sessionId} />);
+      const click = () => act(async () => { fireEvent.click(screen.getByRole('button')); });
+      const view = render(entry('task-a'));
+      await click();
+      view.rerender(entry('task-a'));
+      await click();
+      expect(mocks.openSessionInNewWindow).toHaveBeenCalledTimes(1);
+      view.rerender(entry('task-b'));
+      await click();
+      expect(mocks.openSessionInNewWindow).toHaveBeenCalledTimes(2);
+      expect(mocks.openSessionInNewWindow).toHaveBeenLastCalledWith('task-b', undefined, null);
+      await act(async () => { first.reject(new Error('late failure')); });
+      await click();
+      expect(mocks.openSessionInNewWindow).toHaveBeenCalledTimes(2);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('retries a failed separate window right away', async () => {
+    mocks.openSessionInNewWindow.mockRejectedValueOnce(new Error('unavailable'));
+    render(embedded(<BotStartedTasksFooter tasks={[{ sessionId: 'task-a', title: 'Task A', created: false }]} />));
+    fireEvent.click(screen.getByRole('button'));
+    await waitFor(() => expect(mocks.error).toHaveBeenCalledExactlyOnceWith('chat.markdownRenderer.openLinkFailed'));
+    await act(async () => { fireEvent.click(screen.getByRole('button')); });
+    expect(mocks.openSessionInNewWindow).toHaveBeenCalledTimes(2);
+    expect(mocks.error).toHaveBeenCalledTimes(1);
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  it('opens one window while Enter is held on an embedded task, however long it is held', async () => {
+    const now = vi.spyOn(performance, 'now');
+    try {
+      render(embedded(<BotStartedTasksFooter tasks={[{ sessionId: 'task-a', title: 'Task A', created: false }]} />));
+      const button = screen.getByRole('button');
+      for (const [index, repeat] of [false, true, true, true].entries()) {
+        now.mockReturnValue(5000 + index * 2000);
+        await act(async () => { if (fireEvent.keyDown(button, { key: 'Enter', repeat })) fireEvent.click(button); });
+      }
+      expect(mocks.openSessionInNewWindow).toHaveBeenCalledTimes(1);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it.each(['route-owner', 'split-pane'] as const)('leaves repeated activation untouched in %s mode', async (mode) => {
+    const task = <BotStartedTasksFooter tasks={[{ sessionId: 'task-a', title: 'Task A', created: false }]} />;
+    render(mode === 'split-pane' ? splitPane(task, vi.fn()) : task);
+    const button = screen.getByRole('button');
+    for (const expected of [1, 2]) {
+      expect(fireEvent.keyDown(button, { key: 'Enter', repeat: expected === 2 })).toBe(true);
+      await act(async () => { fireEvent.click(button); });
+      await waitFor(() => expect(mocks.navigate).toHaveBeenCalledTimes(expected));
+    }
+    expect(mocks.openSessionInNewWindow).not.toHaveBeenCalled();
+  });
+
   it('shows the live state of a started task beside its link', () => {
     const sessionId = `started-status-${Math.random().toString(36).slice(2, 8)}`;
     const update = (isRunning: boolean) => makerChatStore.__applyStatusUpdateForTest(sessionId, {

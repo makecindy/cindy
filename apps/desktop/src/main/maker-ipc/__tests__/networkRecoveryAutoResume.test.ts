@@ -1,4 +1,4 @@
-import { CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT, REMOTE_RUN_ENDED_REASON } from '@cindy/maker-shared/synthetic-trigger';
+import { CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT, REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { parseProviderSharePeer, parseRemoteAgentRequest, providerShareGuestPeer, providerShareHostPeer, type ProviderShareReceived } from '@cindy/device-link';
 import { createRemoteRunReader, readRemoteRunResume, remoteReadShareIdentity, type RecoveredRemoteEvent, type RemoteRunReadCheckpoint } from '../../remote-agent/controller/readRecovery.js';
 import { EventEmitter } from 'node:events';
@@ -28,6 +28,7 @@ import {
   NetworkRecoveryAutoResume,
   classifyNetworkRecoveryReason,
   isHardOfflineFailure,
+  isSharedProviderUnavailableMessage,
   resolveQuitSnapshotBudget,
   type NetworkRecoveryAutoResumeDeps,
 } from '../networkRecoveryAutoResume.js';
@@ -281,6 +282,18 @@ describe('classifyNetworkRecoveryReason', () => {
         message: 'ECONNREFUSED',
       }),
     ).toBeNull();
+  });
+
+  it('waits for an unavailable shared provider only when smart routing allows it', () => {
+    const signals = { code: 'REMOTE_AGENT_SHARE_UNAVAILABLE', message: PROVIDER_SHARE_UNAVAILABLE_MESSAGE };
+    expect(classifyNetworkRecoveryReason({ ...signals, waitForSharedProvider: true })).toBe('remote-device');
+    expect(classifyNetworkRecoveryReason(signals)).toBeNull();
+    expect(classifyNetworkRecoveryReason({
+      ...signals, waitForSharedProvider: true, message: `${PROVIDER_SHARE_UNAVAILABLE_MESSAGE}\n[REMOTE_AGENT_PROVIDER_NOT_ALLOWED]`,
+    })).toBeNull();
+    expect(classifyNetworkRecoveryReason({
+      ...signals, waitForSharedProvider: true, reason: REMOTE_RUN_MANUAL_RECOVERY_REASON,
+    })).toBeNull();
   });
 
   it('distinguishes hard local offline errors from online transient failures', () => {
@@ -860,6 +873,41 @@ describe('NetworkRecoveryAutoResume', () => {
     expect(h.deps.probeConnectivity).not.toHaveBeenCalled();
   });
 
+  it('confirms an unavailable share with a live probe even when the peer looks online', async () => {
+    const peer = providerShareHostPeer('provider-a', 'host-a');
+    const probe = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+    const h = createHarness({
+      isRemoteDeviceReachable: () => true,
+      remoteDeviceProbe: { isRequired: () => true, authorizationEpoch: () => 0, probe },
+    });
+    h.service.restore('shared', h.nextToken(), {
+      reason: 'remote-device', agentDeviceId: peer, firstFailedAt: h.getNow(),
+      expiresAt: h.getNow() + NETWORK_RECOVERY_MAX_WAIT_MS, onlineAttempts: 0,
+    });
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    expect(probe).toHaveBeenCalledExactlyOnceWith(peer);
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    await h.advanceBy(NETWORK_RECOVERY_PROBE_BACKOFF_MS[0]);
+    expect(probe).toHaveBeenCalledTimes(2);
+    expect(h.deps.continueSession).toHaveBeenCalledOnce();
+  });
+
+  it('requires a live probe only for the current wait on an undelivered shared provider', () => {
+    const base = { kind: 'active-turn', reason: 'remote-device', agentDeviceId: 'share:provider-a',
+      undeliveredActiveTurn: true, error: PROVIDER_SHARE_UNAVAILABLE_MESSAGE };
+    const required = (changes: Record<string, unknown> = {}, token = 1) => loadRemoteProbeRequirement({
+      savedNetworkRecoveryWaits: new Map([['shared', { token: 1, record: { ...base, ...changes } }]]),
+      isSharedProviderUnavailableMessage,
+    })('shared', token);
+    expect(required()).toBe(true);
+    expect(required({ kind: 'queue-head', undeliveredActiveTurn: undefined, undispatchedQueueHead: true })).toBe(true);
+    expect(required({}, 2)).toBe(false);
+    for (const changes of [
+      { undeliveredActiveTurn: undefined }, { reason: 'network' }, { remoteRead: {} }, { endedRemoteRun: {} },
+      { error: '[REMOTE_AGENT_DEVICE_UNREACHABLE] offline' },
+    ]) expect(required(changes)).toBe(false);
+  });
+
   it('authorizes a read-only probe only for the current undelivered queue head on its active share host', () => {
     const shareId = 'provider-a';
     const peer = providerShareHostPeer(shareId, 'host-a');
@@ -877,6 +925,11 @@ describe('NetworkRecoveryAutoResume', () => {
     expect(epoch('shared', 1, peer)).toBe(7);
     expect(epoch('shared', 2, peer)).toBeNull();
     expect(epoch('missing', 1, peer)).toBeNull();
+    saved.set('shared', { token: 1, record: {
+      ...record, kind: 'active-turn', undispatchedQueueHead: undefined, undeliveredActiveTurn: true,
+    } });
+    expect(epoch('shared', 1, peer)).toBe(7);
+    saved.set('shared', { token: 1, record });
     for (const other of [
       'ordinary', providerShareHostPeer(shareId, 'old-host'), providerShareHostPeer('provider-b', 'host-a'),
       providerShareGuestPeer(shareId, 'member-a', 'host-a'),
@@ -1483,6 +1536,20 @@ function loadRemoteProbeAuthorization(bindings: Record<string, unknown>):
     logicalPoolShare: (shareId: string) => shareId, poolTargetByResourceId: () => undefined,
     poolTargetFor: () => undefined, readAgentNetPoolPlacement: () => undefined, providerShareHostPeer, ...bindings };
   return new Function(...Object.keys(ports), body)(...Object.values(ports));
+}
+
+function loadRemoteProbeRequirement(bindings: Record<string, unknown>): (sessionId: string, token: number) => boolean {
+  const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
+  const helperStart = source.indexOf('function isUnavailableShareWait(');
+  const helperEnd = source.indexOf('const networkRecoveryAutoResume =', helperStart);
+  const start = source.indexOf('    isRequired: (sessionId, token) => {', helperEnd);
+  const end = source.indexOf('    authorizationEpoch: (sessionId, token, peer) => {', start);
+  if (Math.min(helperStart, helperEnd, start, end) < 0) throw new Error('Remote recovery probe requirement not found');
+  const program = transpileModule(
+    `${source.slice(helperStart, helperEnd)}return ({${source.slice(start, end)}}).isRequired;`,
+    { compilerOptions: { target: ScriptTarget.ES2022 } },
+  ).outputText;
+  return new Function(...Object.keys(bindings), program)(...Object.values(bindings));
 }
 
 function createStartupNetworkWake(bindings: Record<string, unknown>): NetworkRecoveryAutoResumeDeps['continueSession'] {
