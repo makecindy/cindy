@@ -2637,6 +2637,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     ownsRuntime: () => boolean;
   }): Promise<boolean> {
     const { peerHub, params, capture, link, manualInterruptOwnership, ownsRuntime } = input;
+    const autoBridgeAtEntry = capture.autoBridgeIdentity;
     for (;;) {
       const peerInFlight = peerSessionReportsInFlight.get(params.sessionId);
       const legacyInFlight = autoBridge.get(params.sessionId)?.reportsInFlight;
@@ -2649,6 +2650,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     }
 
     let peerManualSuppressed = false;
+    let staleStoppedTerminal = false;
     await withWorkerTransition(link.workerId, async () => {
       const workers = await deps.listWorkersByLead(link.leadSessionId);
       const worker = workers.find((item) => item.id === link.workerId);
@@ -2657,6 +2659,16 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
         return;
       }
       if (manualInterruptOwnership) {
+        const currentAutoBridge = autoBridge.get(params.sessionId) ?? null;
+        const currentManualInterrupt = deps.getManualInterrupt(params.sessionId);
+        if (
+          currentManualInterrupt !== manualInterruptOwnership
+          || currentAutoBridge !== autoBridgeAtEntry
+          || !ownsRuntime()
+        ) {
+          staleStoppedTerminal = true;
+          return;
+        }
         await deps.markWorkerIdle(link.workerId);
         deps.broadcastOrcaWorkerChanged(link.leadSessionId);
         clearRuntimeState(params.sessionId);
@@ -2668,6 +2680,9 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
         deps.broadcastOrcaWorkerChanged(link.leadSessionId);
       }
     });
+    if (staleStoppedTerminal) {
+      return true;
+    }
     if (peerManualSuppressed && manualInterruptOwnership) {
       deps.log.info('worker manual interrupt: suppressed auto-bridge', {
         workerId: link.workerId,
@@ -2679,11 +2694,15 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       return true;
     }
 
-    const capturedFallbackText =
-      peerCapturedText.get(params.sessionId)?.trim()
-      || autoBridge.get(params.sessionId)?.capturedText.trim()
-      || '';
-    peerCapturedText.delete(params.sessionId);
+    const ownsCapturedRuntime = ownsRuntime();
+    const capturedFallbackText = ownsCapturedRuntime
+      ? (peerCapturedText.get(params.sessionId)?.trim()
+        || autoBridge.get(params.sessionId)?.capturedText.trim()
+        || '')
+      : '';
+    if (ownsCapturedRuntime) {
+      peerCapturedText.delete(params.sessionId);
+    }
     const finalText =
       params.finalText.trim()
       || capturedFallbackText

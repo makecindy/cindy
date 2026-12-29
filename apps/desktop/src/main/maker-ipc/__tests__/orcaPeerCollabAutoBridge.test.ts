@@ -7063,4 +7063,97 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('revalidates stopped-turn ownership after report-in-flight wait before mutating a replacement dispatch', async () => {
+    const h = createDesktopPr4Harness();
+    try {
+      seedTeam(h.rawDb, 'team-own', 'lead-own', [
+        { workerId: 'w-own1', sessionId: 's-own1', label: 'Alpha' },
+      ]);
+
+      const d1 = await h.team.sendToWorker({
+        callerLeadSessionId: 'lead-own',
+        targetSessionId: 's-own1',
+        message: 'Initial task A',
+      });
+      expect(d1.ok).toBe(true);
+      const idA = h.deliveredTurns.get('s-own1')!.at(-1)!.clientId;
+      const finishInFlightReport = h.team.captureLocalWorkerReport('s-own1', { assignmentId: idA });
+
+      h.manualInterrupts.set('s-own1', { markedAt: Date.now(), reason: 'user_stop' });
+      const stoppedCapture = h.team.captureWorkerTerminalTurn('s-own1', {
+        deliveredTurn: h.coordinator.getActiveTurnDeliveredInputs('s-own1'),
+        vendorTurnGeneration: h.generationOf('s-own1'),
+        sessionInstanceId: h.instanceIdOf('s-own1'),
+      });
+      h.busySessions.delete('s-own1');
+      h.coordinator.onTurnEvent('s-own1', 'error');
+      h.coordinator.onExternalTurnSettled('s-own1');
+      const staleStoppedPromise = h.team.handleWorkerTerminalTurn({
+        sessionId: 's-own1',
+        status: 'error',
+        finalText: 'OLD_STOPPED_TEXT',
+        capture: stoppedCapture,
+      });
+
+      const d2 = await h.team.sendToWorker({
+        callerLeadSessionId: 'lead-own',
+        targetSessionId: 's-own1',
+        message: 'Replacement task B',
+      });
+      expect(d2.ok).toBe(true);
+      const idB = h.deliveredTurns.get('s-own1')!.at(-1)!.clientId;
+      expect(idB).not.toBe(idA);
+
+      await finishInFlightReport(true, { delivered: true });
+      await staleStoppedPromise;
+
+      const workerRowAfterStale = h.rawDb
+        .prepare(`SELECT status FROM orca_workers WHERE id = 'w-own1'`)
+        .get() as { status: string };
+      expect(workerRowAfterStale.status).toBe('running');
+      expect(h.team.getWorkerPendingLeadAssignments('s-own1').some((a) => a.assignmentId === idB)).toBe(true);
+
+      await h.completeTurn('s-own1', 'FINAL_B_SURVIVED');
+      const leadTexts = (h.deliveredTurns.get('lead-own') ?? []).map((t) => t.text);
+      expect(leadTexts).toHaveLength(1);
+      expect(leadTexts[0]).toContain('FINAL_B_SURVIVED');
+      expect(h.team.getWorkerPendingLeadAssignments('s-own1').find((a) => a.assignmentId === idB)?.status).toBe('settled');
+
+      h.finishLeadTurn('lead-own');
+      const d3 = await h.team.sendToWorker({
+        callerLeadSessionId: 'lead-own',
+        targetSessionId: 's-own1',
+        message: 'Control task C to stop cleanly',
+      });
+      expect(d3.ok).toBe(true);
+      const idC = h.deliveredTurns.get('s-own1')!.at(-1)!.clientId;
+      const finishControlReport = h.team.captureLocalWorkerReport('s-own1', { assignmentId: idC });
+      h.manualInterrupts.set('s-own1', { markedAt: Date.now(), reason: 'user_stop' });
+      const controlCapture = h.team.captureWorkerTerminalTurn('s-own1', {
+        deliveredTurn: h.coordinator.getActiveTurnDeliveredInputs('s-own1'),
+        vendorTurnGeneration: h.generationOf('s-own1'),
+        sessionInstanceId: h.instanceIdOf('s-own1'),
+      });
+      h.busySessions.delete('s-own1');
+      h.coordinator.onTurnEvent('s-own1', 'error');
+      h.coordinator.onExternalTurnSettled('s-own1');
+      const controlStoppedPromise = h.team.handleWorkerTerminalTurn({
+        sessionId: 's-own1',
+        status: 'error',
+        finalText: 'CONTROL_STOPPED_TEXT',
+        capture: controlCapture,
+      });
+      await finishControlReport(false);
+      await controlStoppedPromise;
+
+      const workerRowControl = h.rawDb
+        .prepare(`SELECT status FROM orca_workers WHERE id = 'w-own1'`)
+        .get() as { status: string };
+      expect(workerRowControl.status).toBe('idle');
+      expect((h.deliveredTurns.get('lead-own') ?? [])).toHaveLength(1);
+    } finally {
+      await h.dispose();
+    }
+  });
 });
