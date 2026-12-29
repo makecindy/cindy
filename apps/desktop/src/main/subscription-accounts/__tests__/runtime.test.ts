@@ -10314,6 +10314,39 @@ describe('Desktop handoff to a Claude pool without default', () => {
     }
   });
 
+  it('allows switching from a configured but unbound default owner in a created subscription pool', async () => {
+    const task = 'openai-unbound-default-owner-task';
+    const model = 'gpt-6';
+    h.bound = false;
+    h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+    const providerId = await createSubscriptionProvider('openai', 'default', 'Team Default OpenAI',
+      () => 'bbbbbbbb', undefined, ['second']);
+    h.bindings.set(`task:${task}`, { providerId: 'openai', accountId: 'default', via: providerId });
+
+    expect(await canSwitchHostedSubscriptionAccount(providerId, task, model)).toBe(true);
+
+    h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+    expect(await canSwitchHostedSubscriptionAccount(providerId, task, model)).toBe(false);
+
+    h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+    const nativeStart = vi.fn(async (_options: StartSessionOptions) =>
+      ({ id: 'openai-unbound-default-new', close: async () => {} }) as unknown as AgentSessionHandle);
+    const agent = withSubscriptionAccounts({ kind: 'codex', startSession: nativeStart } as unknown as BaseAgent);
+    const handle = await agent.startSession({
+      sessionId: task,
+      providerId,
+      workingDir: '/synthetic-project',
+      model,
+    });
+    try {
+      expect(nativeStart).toHaveBeenCalledTimes(1);
+      expect(nativeStart.mock.calls[0]?.[0]?.[NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir).toBe('openai/second');
+      expect(readAccountBinding(`task:${task}`, 'openai')?.accountId).toBe('second');
+    } finally {
+      await handle.close();
+    }
+  });
+
   it.each([
     { initial: 'unbound', reason: 'manual', candidate: 'same-pool' },
     { initial: 'removed-default', reason: 'quota', candidate: 'same-pool' },

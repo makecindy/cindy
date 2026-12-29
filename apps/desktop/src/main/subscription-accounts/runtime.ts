@@ -3135,7 +3135,7 @@ export async function readSubscriptionSessionAccount(
     !config ||
     (binding.accountId === 'default' && !defaultAccountBound(provider))
   ) {
-    const removedCreatedOwner = requestedRef.created && binding.accountId === requestedRef.ownAccount;
+    const removedCreatedOwner = !config && requestedRef.created && binding.accountId === requestedRef.ownAccount;
     const destination = pinnedLegacyAccountId ? accountProviderId(provider, binding.accountId)
       : !removedCreatedOwner && options.remote && keys.routeProviderId && keys.model ? requestedRoute : undefined;
     const replacement = destination && await canReplace(binding.accountId, pinnedLegacyAccountId ? undefined : destination)
