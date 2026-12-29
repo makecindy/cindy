@@ -458,6 +458,10 @@ export class AppServerHost {
     if (!route) {
       return { dynamicIdentity: false, disableSubagents: false, disableModelOverrides: false };
     }
+    const imageGeneration = route.capabilities.imageGeneration === true;
+    if (!imageGeneration) {
+      return { dynamicIdentity: false, disableSubagents: false, disableModelOverrides: false };
+    }
     const child = this.opts.subagentRoute;
     const childCompatible = !child || (
       child.providerId === route.providerId && route.responseModels.includes(child.catalogModel)
@@ -465,7 +469,7 @@ export class AppServerHost {
     return {
       dynamicIdentity: true,
       disableSubagents: !childCompatible,
-      disableModelOverrides: route.capabilities.imageGeneration === true,
+      disableModelOverrides: true,
     };
   }
 

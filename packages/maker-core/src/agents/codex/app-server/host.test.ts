@@ -846,7 +846,7 @@ describe('AppServerHost custom Provider subagent policy', () => {
       ],
     });
     expect(host.getCustomProviderThreadPolicy('ws-a', 'chat-text')).toEqual({
-      dynamicIdentity: true,
+      dynamicIdentity: false,
       disableSubagents: false,
       disableModelOverrides: false,
     });
@@ -856,6 +856,27 @@ describe('AppServerHost custom Provider subagent policy', () => {
     expect(host.getCustomProviderWebSocketsEnabled('ws-a', 'chat-text')).toBe(true);
     expect(host.getCustomProviderWebSocketsEnabled('images-a', 'image-a')).toBe(false);
     expect(host.getCustomProviderWebSocketsEnabled('ws-a', 'other')).toBe(false);
+
+    const crossProviderHost = new AppServerHost({
+      createTransport: () => new HangingTransport(),
+      logger,
+      clientInfo: { name: 'cindy-test', version: '0.0.0' },
+      codexCustomProviderRoutes: [
+        ...routes,
+        {
+          providerId: 'ws-a',
+          modelProviderId: 'cindy_custom_cccccccccccccccccccc',
+          capabilities: { websockets: true },
+          responseModels: ['chat-text'],
+        },
+      ],
+      subagentRoute: { providerId: 'images-b', catalogModel: 'image-b', reasoningEffort: null },
+    });
+    expect(crossProviderHost.getCustomProviderThreadPolicy('ws-a', 'chat-text')).toEqual({
+      dynamicIdentity: false,
+      disableSubagents: false,
+      disableModelOverrides: false,
+    });
   });
 });
 
