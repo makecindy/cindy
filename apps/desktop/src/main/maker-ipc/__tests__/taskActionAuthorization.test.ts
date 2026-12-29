@@ -21,6 +21,7 @@ import {
   copyTaskActionDeliveryCallbacks,
   preserveLocalTaskActionDeliveryGuard,
   createTaskActionAuthorizer,
+  getConfirmationAttachments,
   localTaskActionAuthDigest,
   readPersistedLocalTaskActionAuth,
   settleTaskActionInput,
@@ -656,15 +657,16 @@ describe('self rewind admission across its own Stop', () => {
   });
 });
 
+function scheduledFixture() {
+  const h = desktopFixture('automatic');
+  h.caller.botId = null;
+  h.caller.source = 'scheduler';
+  const origin: SendOrigin = { kind: 'scheduler', runId: 'run-1' };
+  h.runtime.getCurrentTurnOrigin = () => origin;
+  return h;
+}
+
 describe('Owner-delegated scheduled task actions', () => {
-  function scheduledFixture() {
-    const h = desktopFixture('automatic');
-    h.caller.botId = null;
-    h.caller.source = 'scheduler';
-    const origin: SendOrigin = { kind: 'scheduler', runId: 'run-1' };
-    h.runtime.getCurrentTurnOrigin = () => origin;
-    return h;
-  }
   const scheduledSend = () => ({
     ...call('send_to_session'),
     args: { target_session_id: 'target', message: 'Dispatch the new PR feedback' },
@@ -2132,19 +2134,71 @@ describe('restorable local task action delivery authorization', () => {
 });
 
 describe('group attachment confirmation', () => {
-  async function prepare(tool: string, groupId: string, isExternal: boolean | undefined) {
+  async function prepare(tool: string, groupId: string, isExternal: boolean | undefined, onLookup?: () => void) {
     const thread = tool === 'reply_group_thread';
     const target = { sessionId: 'companion', teammateId: 'partner', groupId, threadRootId: thread ? 'root' : undefined };
     const receipt = await issueAttachmentRef({
       ...target, source: { kind: 'private', name: 'report.pdf', read: async () => Buffer.from('%PDF-1.4') },
-      lookup: async (sessionId, group, message) => ({
-        ...target, sessionId, groupId: group, groupName: group, isExternal, threadTitle: message ? 'Report' : undefined,
-      }),
+      lookup: async (sessionId, group, message) => {
+        onLookup?.();
+        return { ...target, sessionId, groupId: group, groupName: group, isExternal, threadTitle: message ? 'Report' : undefined };
+      },
     });
     if (!receipt.ok) throw new Error(receipt.errorCode);
     return { ...call(tool), args: { group_id: groupId, ...(thread ? { target_message_id: 'root' } : {}),
       attachment_refs: [receipt.ref], isExternal: false } };
   }
+
+  describe.each(['send_group_message', 'reply_group_thread'])('scheduled attachment %s', tool => {
+    it('refuses an external group without a raw confirmation', async () => {
+      const h = scheduledFixture();
+      h.runtime.reviewHostPermissionAction.mockResolvedValue({ verdict: 'ask' });
+      expect(await h.authorize(await prepare(tool, 'outside', true))).toMatchObject({ ok: false, errorCode: 'EXTERNAL_GROUP' });
+      expect(h.confirm).not.toHaveBeenCalled();
+    });
+
+    it.each(['ask', 'allow'] as const)('shows only the attachment summary after %s', async verdict => {
+      const h = scheduledFixture();
+      h.runtime.reviewHostPermissionAction.mockResolvedValue({ verdict });
+      const request = await prepare(tool, 'inside', false);
+      expect(await withToolCallAuthority(h.authorize, request, async () => 'sent')).toBe('sent');
+      expect(h.runtime.reviewHostPermissionAction).toHaveBeenCalledTimes(1);
+      expect(h.confirm).toHaveBeenCalledTimes(1);
+      const args = vi.mocked(h.confirm).mock.calls[0] as unknown[];
+      expect(args[2]).toEqual(request.args);
+      expect(getConfirmationAttachments(args[2])).toMatchObject({ groupName: 'inside', totalBytes: 8 });
+    });
+
+    it('never prompts after the scheduled turn expires during review', async () => {
+      const h = scheduledFixture();
+      h.runtime.reviewHostPermissionAction.mockImplementation(async () => {
+        h.runtime.getCurrentTurnOrigin = () => null;
+        return { verdict: 'ask' };
+      });
+      expect(await h.authorize(await prepare(tool, 'inside', false))).toMatchObject({
+        ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED',
+      });
+      expect(h.confirm).not.toHaveBeenCalled();
+    });
+
+    it('does not prompt if the turn expires while loading the destination', async () => {
+      const h = scheduledFixture();
+      const request = await prepare(tool, 'inside', false, () => { h.runtime.getCurrentTurnOrigin = () => null; });
+      expect(await h.authorize(request)).toMatchObject({ ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED' });
+      expect(h.confirm).not.toHaveBeenCalled();
+    });
+
+    it('respects a blocked review and cancellation of the attachment prompt', async () => {
+      const h = scheduledFixture();
+      const request = await prepare(tool, 'inside', false);
+      h.runtime.reviewHostPermissionAction.mockResolvedValueOnce({ verdict: 'block' }).mockResolvedValueOnce({ verdict: 'ask' });
+      expect(await h.authorize(request)).toMatchObject({ ok: false });
+      expect(h.confirm).not.toHaveBeenCalled();
+      h.confirm.mockResolvedValue(false);
+      expect(await h.authorize(request)).toMatchObject({ ok: false, errorCode: 'USER_CANCELLED' });
+      expect(h.confirm).toHaveBeenCalledTimes(1);
+    });
+  });
 
   it.each(['send_group_message', 'reply_group_thread'])('confirms %s in a private desktop turn and rechecks the input after consent', async tool => {
     const h = desktopFixture('private');
