@@ -1655,7 +1655,7 @@ export class Workspace {
     if (task?.id!==id || task.source!=='bot' || task.status!=='active' || task.hiddenAt) throw feedbackError('room_unavailable');
     if (title!==undefined) {
       const name=normalizeBotGroupTopicTitle(title);
-      if (!name || name!==title.trim()) throw feedbackError('action_unavailable');
+      if (!name || name!==title.replace(/\s+/g,' ').trim()) throw feedbackError('action_unavailable');
       const result=await this.invoke('local-db:sessions:patch-meta',[id,{title:name}],version);
       this.guard(version);
       if (result?.id!==id || result.title!==name) throw feedbackError('action_unavailable');

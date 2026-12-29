@@ -8515,7 +8515,7 @@ test('direct records bind both bots to the source card and rename only active to
   assert.deepEqual((await app.topicRows()).map(row=>[row.id,row.title]),[['topic','Current name']]);
   await assert.rejects(app.topicAction('closed','new'));
   await assert.rejects(app.topicAction('topic',' '));
-  await app.topicAction('topic','New title');
+  await app.topicAction('topic',' New   title  ');
   assert.deepEqual(calls.at(-1),['local-db:sessions:patch-meta',['topic',{title:'New title'}]]);
 });
 
