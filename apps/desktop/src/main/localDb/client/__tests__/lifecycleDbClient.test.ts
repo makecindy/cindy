@@ -249,6 +249,92 @@ describe('lifecycle DbClient manager', () => {
     await manager.dispose('test-end');
   });
 
+  function createRecoveryFixture() {
+    const worker = makeClient('corrupt');
+    const replacement = makeClient('replacement');
+    const corruption = Object.assign(new Error('bad page'), { code: 'SQLITE_CORRUPT' });
+    const deps = {
+      quarantineMainDb: vi.fn(),
+      closeMainDb: vi.fn(),
+      getCurrentDbPath: () => 'synthetic.db',
+      createWorkerClient: vi.fn().mockResolvedValueOnce(worker).mockResolvedValue(replacement),
+      createInprocClient: vi.fn(),
+      setCurrentDbClient: vi.fn(),
+      clearCurrentDbClient: vi.fn(),
+      log: makeLog(),
+    };
+    const manager = createLifecycleDbClientManager(deps);
+    async function start() {
+      await manager.ensure('owner-a', {});
+      Object.defineProperty(worker, 'corruptionError', { value: corruption });
+    }
+    return { worker, replacement, corruption, deps, manager, start };
+  }
+
+  it('closes and replaces a corrupt client even when its disposal fails', async () => {
+    const { worker, replacement, deps, manager, start } = createRecoveryFixture();
+    await start();
+    worker.dispose.mockRejectedValueOnce(new Error('worker disconnected'));
+    await expect(manager.prepareForEnsure('owner-a', true)).resolves.toBeUndefined();
+    expect(deps.log.warn).toHaveBeenCalledWith(expect.any(String), {
+      userId: 'owner-a', error: 'worker disconnected',
+    });
+    expect(deps.closeMainDb).toHaveBeenCalledExactlyOnceWith('owner-a');
+    expect(deps.clearCurrentDbClient).toHaveBeenCalledExactlyOnceWith(worker);
+    await expect(manager.ensure('owner-a', {})).resolves.toMatchObject({ mode: 'worker' });
+    expect(deps.setCurrentDbClient).toHaveBeenLastCalledWith(replacement, 'owner-a');
+  });
+
+  it('propagates native close failure and retains quarantine after disposal fails', async () => {
+    const { worker, corruption, deps, manager, start } = createRecoveryFixture();
+    await start();
+    const closeError = new Error('native close failed');
+    worker.dispose.mockRejectedValueOnce(new Error('worker disconnected'));
+    deps.closeMainDb.mockImplementation(() => { throw closeError; });
+    await expect(manager.prepareForEnsure('owner-a', true)).rejects.toBe(closeError);
+    expect(deps.clearCurrentDbClient).not.toHaveBeenCalled();
+    await expect(manager.ensure('owner-a', {})).rejects.toBe(corruption);
+  });
+
+  it.each(['switch', 'dispose', 'stale'])('ignores failed recovery disposal after %s', async action => {
+    const { worker, replacement, deps, manager, start } = createRecoveryFixture();
+    await start();
+    let current = true;
+    let rejectDisposal!: (error: Error) => void;
+    worker.dispose.mockImplementationOnce(() => new Promise<void>((_, reject) => { rejectDisposal = reject; }));
+    const recovering = manager.prepareForEnsure('owner-a', true, () => current);
+    await vi.waitFor(() => expect(worker.dispose).toHaveBeenCalledOnce());
+    if (action === 'switch') await manager.ensure('owner-b', {});
+    if (action === 'dispose') await manager.dispose('test');
+    if (action === 'stale') current = false;
+    const clears = deps.clearCurrentDbClient.mock.calls.length;
+    rejectDisposal(new Error('worker disconnected'));
+    await expect(recovering).resolves.toBeUndefined();
+    expect(deps.closeMainDb).not.toHaveBeenCalled();
+    expect(deps.clearCurrentDbClient).toHaveBeenCalledTimes(clears);
+    if (action === 'switch') {
+      expect(deps.setCurrentDbClient).toHaveBeenLastCalledWith(replacement, 'owner-b');
+      await expect(manager.ensure('owner-b', {})).resolves.toMatchObject({ mode: 'unchanged' });
+    }
+  });
+
+  it('quarantines before reporting corruption and waits for retained work before closing', async () => {
+    const { worker, corruption, deps, manager, start } = createRecoveryFixture();
+    await start();
+    const release = retainDbClient(worker);
+    await expect(manager.prepareForEnsure('owner-a', false)).rejects.toBe(corruption);
+    expect(deps.quarantineMainDb).toHaveBeenCalledExactlyOnceWith('owner-a', corruption);
+    const recovering = manager.prepareForEnsure('owner-a', true);
+    await Promise.resolve();
+    expect(worker.dispose).not.toHaveBeenCalled();
+    expect(deps.closeMainDb).not.toHaveBeenCalled();
+    worker.dispose.mockRejectedValueOnce(new Error('worker disconnected'));
+    release();
+    await recovering;
+    expect(worker.dispose).toHaveBeenCalledBefore(deps.closeMainDb);
+    expect(deps.closeMainDb).toHaveBeenCalledBefore(deps.clearCurrentDbClient);
+  });
+
   it('never retries a corrupt worker through the inproc fallback', async () => {
     const worker = makeClient('corrupt');
     const corruption = Object.assign(new Error('corrupt'), { code: 'SQLITE_CORRUPT' });

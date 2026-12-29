@@ -81,7 +81,14 @@ export function createLifecycleDbClientManager(
     if (!recoverCorruption) throw client.corruptionError;
     await waitForRetainedDbClient(client);
     if (lifecycleDbClient !== client || !isCurrent()) return;
-    await client.dispose();
+    try {
+      await client.dispose();
+    } catch (err) {
+      deps.log.warn('[DbClient] dispose during corruption recovery failed', {
+        userId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
     if (lifecycleDbClient !== client || !isCurrent()) return;
     deps.closeMainDb(userId);
     if (lifecycleDbClient !== client || !isCurrent()) return;
