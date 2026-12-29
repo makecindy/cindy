@@ -4,6 +4,8 @@ description: "Choose a folder, isolate changes and continue in the same task."
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/chat/TextLightbox.tsx"
+  - "apps/desktop/src/shared/openPathResult.ts"
   - "apps/desktop/src/renderer/features/bots/BotDmThreadHost.tsx"
   - "apps/desktop/src/renderer/features/bots/BotHomeComputerSetting.tsx"
   - "apps/desktop/src/renderer/features/bots/CloudCompanionOfflineView.tsx"
@@ -99,8 +101,8 @@ sources:
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
-verified: 2026-12-27
-verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
+verified: 2026-12-29
+verifiedRevision: d4209e5381431037648c8952548d6bb9db32de29
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -167,6 +169,12 @@ On the computer you assign work from, open **Settings → General → Collaborat
 When you archive a remote Worker, it keeps its team slot until Cindy can confirm that the run has stopped on the computer providing the model under the same account. If the computer running the Worker has turned off control, open **Settings → Remote Connection → My devices** there. Find the provider computer named in the message and check **I can → Control it**. If access was denied, check remote control permissions on the provider computer. If the account changed on the computer running the Worker, check that both computers use the same account. Retry archiving once access is restored. If the Worker is starting or still running, try again later.
 
 If your phone says the selected computer has no available engine, install an engine on that computer, restart Cindy there, and tap **Retry** in the task. If you already returned to the home screen, reopen **New session**, check the saved message and computer, and tap Send.
+
+## Open local code in your default app
+
+In a desktop chat, preview a supported local file such as SQL or TypeScript. Click **…** in the upper right and choose **Open with default app**. Your system opens the original file on disk. To use VS Code, set it as the default app for that file type in your operating system.
+
+This option is unavailable for remote files and some scripts. If opening fails, choose **Open in file manager** and select an editor there.
 
 ## Request changes from Review
 

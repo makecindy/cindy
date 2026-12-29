@@ -4,6 +4,8 @@ description: "选择文件夹、使用隔离副本，并在同一任务中继续
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/chat/TextLightbox.tsx"
+  - "apps/desktop/src/shared/openPathResult.ts"
   - "apps/desktop/src/renderer/features/bots/BotDmThreadHost.tsx"
   - "apps/desktop/src/renderer/features/bots/BotHomeComputerSetting.tsx"
   - "apps/desktop/src/renderer/features/bots/CloudCompanionOfflineView.tsx"
@@ -99,8 +101,8 @@ sources:
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
-verified: 2026-12-27
-verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
+verified: 2026-12-29
+verifiedRevision: d4209e5381431037648c8952548d6bb9db32de29
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -167,6 +169,12 @@ verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 归档跨电脑 Worker 时，如果无法确认同账号供应电脑上的运行已停止，Worker 会继续占用团队名额。若提示 Worker 所在电脑已关闭控制，请在这台电脑的 **设置 → 远程连接 → 我的设备** 中找到提示里的供应电脑，检查 **我可以 → 控制它**。若提示未获准访问，请在供应电脑上检查远程控制权限。若提示 Worker 所在电脑的账号已变更，请确认两台电脑登录同一账号。恢复访问后重试归档。如果 Worker 正在启动或仍在运行，请稍后重试。
 
 手机新建任务时，如果提示目标电脑没有可用引擎，请在提示中的电脑上安装引擎，重启 Cindy，再点任务里的 **重试**。如果已经返回首页，重新打开 **新建任务**，核对保留的原文和目标电脑后点发送。
+
+## 从预览打开本地代码文件
+
+在桌面端聊天里预览本机的 SQL、TypeScript 等代码文件时，点击右上角的「…」，选择「用默认应用打开」。系统会把磁盘上的原文件交给关联的应用。如果希望使用 VS Code，请先在系统中将它设为该文件类型的默认应用。
+
+远程文件和部分脚本没有这个选项。如果打开失败，仍可选择「在文件管理器中打开」，再从文件管理器选择编辑器。
 
 ## 从审查面板请求修改
 
