@@ -68,7 +68,7 @@ function linkFixture(): {
     '; return { closeEpoch: getRemoteLinkCloseEpoch, close: closeRemoteLink, onClose: onRemoteLinkClosed };')(...Object.values(deps));
   return { ...api, closeLink, stopFilePeers };
 }
-function fixture(cindyLinks?: ConstructorParameters<typeof RemoteMcpAppViews>[0]['cindyLinks']) {
+function fixture(cindyLinks?: ConstructorParameters<typeof RemoteMcpAppViews>[0]['cindyLinks'], host?: true) {
   let owner: object | undefined = {};
   const link = linkFixture();
   const invoke = vi.fn<ConstructorParameters<typeof RemoteMcpAppViews>[0]['invoke']>(async (_device, _session, input, preSend) => {
@@ -79,7 +79,7 @@ function fixture(cindyLinks?: ConstructorParameters<typeof RemoteMcpAppViews>[0]
   });
   const openLink = vi.fn(async () => {});
   const released = vi.fn();
-  const views = new RemoteMcpAppViews({ released, owner: () => owner, closeEpoch: link.closeEpoch, invoke, openLink, cindyLinks });
+  const views = new RemoteMcpAppViews({ host, released, owner: () => owner, closeEpoch: link.closeEpoch, invoke, openLink, cindyLinks });
   const control = (input: Record<string, unknown>, caller = 'renderer:1', device = 'device-a', session = 'task') =>
     views.control(caller, device, session, input);
   const open = async () => await control({ op: 'open', clientId: 'card', openId: 'attempt', context: {} }) as McpAppSandboxView;
@@ -597,6 +597,37 @@ it.each([undefined, { source: 'export class App {}' }, { source: 'sdk', addons: 
   f.invoke.mockResolvedValueOnce({ ...document, ...(sdk ? { sdk } : {}) });
   const local = await f.open();
   expect(state.mounts.get(local.viewId)!.document.sdk).toEqual(sdk);
+  await f.views.releaseCaller('renderer:1');
+});
+
+it('keeps the Host composer attachment module on first mount and cached reopen', async () => {
+  const f = fixture(undefined, true);
+  const sdk = { source: 'sdk', addons: {
+    'cindy/view-state': { source: 'core', reactSource: 'react' },
+    'cindy/composer-attachment': { source: 'composer' },
+  } };
+  f.invoke.mockResolvedValueOnce({ ...document, sdk });
+  const first = await f.open();
+  expect(state.mounts.get(first.viewId)!.document.sdk).toStrictEqual(sdk);
+  const sdkRef = createHash('sha256').update(JSON.stringify(['sdk', 'core', 'react', 'composer'])).digest('hex');
+  f.invoke.mockResolvedValueOnce({ ...document, viewId: 'reopened', sdkRef });
+  const second = await f.control({ op: 'open', clientId: 'another', context: {} }) as McpAppSandboxView;
+  expect(state.mounts.get(second.viewId)!.document.sdk).toStrictEqual(sdk);
+  await f.views.releaseCaller('renderer:1');
+});
+
+it.each([
+  { host: undefined, source: 'composer' },
+  { host: true as const, source: 1 },
+  { host: true as const, source: 'x'.repeat(16 * 1024 + 1) },
+])('keeps the view-state module without exposing an invalid or remote composer module ($#)', async ({ host, source }) => {
+  const f = fixture(undefined, host);
+  const viewState = { source: 'core', reactSource: 'react' };
+  f.invoke.mockResolvedValueOnce({ ...document, sdk: { source: 'sdk', addons: {
+    'cindy/view-state': viewState, 'cindy/composer-attachment': { source },
+  } } });
+  const local = await f.open();
+  expect(state.mounts.get(local.viewId)!.document.sdk).toEqual({ source: 'sdk', addons: { 'cindy/view-state': viewState } });
   await f.views.releaseCaller('renderer:1');
 });
 

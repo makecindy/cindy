@@ -48,6 +48,11 @@ const parseLegacy = (raw: string | null) => {
   }
 };
 
+const resumeRole = (start: Readonly<CreateSessionOptions>) => {
+  const role = start.vendorOptions?.orcaRole;
+  return role === 'worker' || role === 'lead' ? role : null;
+};
+
 async function resolveSessionDirectories(sessionId: string, inherited: boolean, start?: CreateSessionOptions) {
   const owner = getActiveDataOwnerPushStamp();
   const [row] = await getDbClient()
@@ -67,7 +72,7 @@ async function resolveSessionDirectories(sessionId: string, inherited: boolean, 
     .where(eq(sessions.id, sessionId))
     .limit(1);
   if (!row || row.source === 'review') return;
-  if (start && (row.remoteHostId || row.agentDeviceId || row.orcaRole !== 'worker'
+  if (start && (row.remoteHostId || row.agentDeviceId || (row.orcaRole ?? null) !== resumeRole(start)
     || row.sdkSessionId !== start.resumeSessionId || row.workingDir !== start.workingDir)) return;
   if (row.workspaceKind !== 'project' && !inherited) return;
   const directory = sessionTaskProjectDirectory(row);
@@ -125,10 +130,12 @@ async function resolveSessionDirectories(sessionId: string, inherited: boolean, 
 }
 
 export async function prepareClaudeWorkerProjectDirectories(sessionId: string, start: CreateSessionOptions) {
-  if (start.agentKind !== 'claude-code' || !start.resumeSessionId || start.vendorOptions?.orcaRole !== 'worker'
+  const role = start.vendorOptions?.orcaRole;
+  if (start.agentKind !== 'claude-code' || !start.resumeSessionId
+    || (role != null && role !== 'worker' && role !== 'lead')
     || start.remoteHostId || start.agentDeviceId || start.deviceHosted || start.reviewMode || start.readOnlyTools
     || start.imProjectQuery || start.botRuntimeProfile || start[LOCAL_AGENT_CLIENT]
-    || start.vendorOptions.forkSession || start.vendorOptions.resumeSessionAt) return;
+    || start.vendorOptions?.forkSession || start.vendorOptions?.resumeSessionAt) return;
   const grants = await resolveSessionDirectories(sessionId, false, start);
   if (!grants?.projectDefaults.length) return;
   grants.assertCurrent();
@@ -142,8 +149,10 @@ export async function applyProjectDirectoriesForTurn(session: Session, start?: R
   if (startOwner !== undefined && (startOwner !== getDataOwnerLifetime() || isAppSessionBoundaryPending()))
     throwIpcError('PRECONDITION_FAILED', 'Project account changed');
   const grants = await resolveSessionDirectories(session.id, startOwner !== undefined || inheritedSessions.has(session));
+  const startRole = start ? resumeRole(start) : null;
   if (startOwner !== undefined && (!grants || grants.row.remoteHostId || grants.row.agentDeviceId
-    || grants.row.orcaRole !== 'worker' || grants.row.workingDir !== session.workDir))
+    || (grants.row.orcaRole === 'worker') !== (startRole === 'worker')
+    || grants.row.workingDir !== session.workDir))
     throwIpcError('PRECONDITION_FAILED', 'Project session changed');
   if (!grants) return;
   const { row, read, write, projectDefaults, projectWrites, assertCurrent } = grants;

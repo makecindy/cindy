@@ -1,4 +1,5 @@
 import { sharedTaskAuthorAccountId, sharedTaskAuthorName } from '@cindy/maker-shared';
+import { stripGoalVerdictBlock } from '@cindy/maker-shared/goal-verdict';
 import {
   answeredAsyncQuestionRequestId,
   asyncQuestionReplyDisplayText,
@@ -710,7 +711,7 @@ export function projectNavIndexDbRow(row: NavIndexDbRow): NavFoldEvent | null {
   const parsedContent = safeParseJson(row.content);
   if (isAssistantSystemCardRow(parsedContent, meta)) return null;
 
-  const excerpt = normalizeExcerpt(extractAssistantText(parsedContent));
+  const excerpt = normalizeExcerpt(stripGoalVerdictBlock(extractAssistantText(parsedContent)));
   const sealed = isSealedAssistantMeta(meta);
   if (excerpt || sealed) {
     return { kind: 'assistant', excerpt, sealed };
