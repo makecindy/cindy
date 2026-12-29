@@ -1,7 +1,8 @@
 import fs from 'node:fs';
+import fsAsync from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { createHandoffFolderReceipts, verifiedHandoffDirectory } from '../handoffFolder';
 import { GhostHandoffQuotaError, GhostHandoffStore } from '../handoffStore';
 import { GHOST_HANDOFF_TTL_MS } from '../../../shared/ghost';
@@ -168,6 +169,113 @@ describe('handoff folder receipts', () => {
 });
 
 describe('GhostHandoffStore', () => {
+
+  function entryDir(root: string, instance: string, ref: string) {
+    return path.join(root, instance, ref.slice('handoff:'.length));
+  }
+
+  it.each(['list', 'open'].flatMap(operation => ['EIO', 'EBUSY', 'EPERM'].map(code => [operation, code])))(
+    'preserves the payload directory when %s encounters %s', async (operation, code) => {
+      const { root, store: s } = store({ value: 1_000 });
+      const [a, b] = await s.import('art', [{ name: 'a.csv', bytes: bytes('one') }, { name: 'b.csv', bytes: bytes('two') }], () => {});
+      const dir = entryDir(root, 'art', a!.ref);
+      const blob = path.join(dir, 'a.csv');
+      const metadata = path.join(dir, '.cindy-handoff.json');
+      const original = fs.readFileSync(metadata);
+      const stat = fsAsync.lstat.bind(fsAsync);
+      const rename = vi.spyOn(fsAsync, 'rename');
+      let faulted = false;
+      const probe = vi.spyOn(fsAsync, 'lstat').mockImplementation((async (file: fs.PathLike, options?: fs.StatOptions) => {
+        if (!faulted && String(file) === blob) {
+          faulted = true;
+          throw Object.assign(new Error(code), { code });
+        }
+        return stat(file, options);
+      }) as typeof fsAsync.lstat);
+      try {
+        if (operation === 'list') expect(await s.list('art')).toEqual([b]);
+        else expect(await s.open('art', a!.ref)).toBeNull();
+        expect(faulted).toBe(true);
+        expect(rename).not.toHaveBeenCalled();
+        expect(fs.readFileSync(blob, 'utf8')).toBe('one');
+        expect(fs.readFileSync(metadata)).toEqual(original);
+      } finally {
+        probe.mockRestore();
+        rename.mockRestore();
+      }
+      expect(await s.list('art')).toEqual(expect.arrayContaining([a, b]));
+      const reopened = await s.open('art', a!.ref);
+      try {
+        expect(reopened?.info).toEqual(a);
+        expect(await reopened?.file.readFile('utf8')).toBe('one');
+      } finally {
+        await reopened?.file.close();
+      }
+    },
+  );
+
+  it.each(['import', 'sweep'])('keeps an unreadable entry during %s with a full quota', async operation => {
+    const { root, store: s } = store({ value: 1_000 }, { files: 2, bytes: 8 });
+    const [a, b] = await s.import('art', [{ name: 'a.csv', bytes: bytes('one') }, { name: 'b.csv', bytes: bytes('two') }], () => {});
+    const dir = entryDir(root, 'art', a!.ref);
+    const metadata = path.join(dir, '.cindy-handoff.json');
+    const open = fsAsync.open.bind(fsAsync);
+    let faulted = false;
+    const probe = vi.spyOn(fsAsync, 'open').mockImplementation(async (file, ...options) => {
+      if (!faulted && String(file) === metadata) {
+        faulted = true;
+        throw Object.assign(new Error('EMFILE'), { code: 'EMFILE' });
+      }
+      return open(file, ...options);
+    });
+    try {
+      if (operation === 'sweep') await s.sweep();
+      else await expect(s.import('art', [{ name: 'extra.csv', bytes: bytes('x') }], () => {})).rejects.toThrow();
+      expect(faulted).toBe(true);
+      expect(fs.existsSync(metadata)).toBe(true);
+      expect(fs.readdirSync(path.join(root, 'art', '.tmp'))).toEqual([]);
+    } finally {
+      probe.mockRestore();
+    }
+    expect(await s.list('art')).toEqual(expect.arrayContaining([a, b]));
+    expect(await s.list('art')).toHaveLength(2);
+  });
+
+  it('keeps unexplained access errors out of cleanup and sweeps other expired entries', async () => {
+    const now = { value: 1_000 };
+    const { root, store: s } = store(now);
+    const [b] = await s.import('B', [{ name: 'b.csv', bytes: bytes('old') }], () => {});
+    now.value = b!.expiresAt;
+    const [a] = await s.import('A', [{ name: 'a.csv', bytes: bytes('live') }], () => {});
+    const aDir = entryDir(root, 'A', a!.ref);
+    const bDir = entryDir(root, 'B', b!.ref);
+    const meta = path.join(aDir, '.cindy-handoff.json');
+    const original = fs.readFileSync(meta);
+    const open = fsAsync.open.bind(fsAsync);
+    const probe = vi.spyOn(fsAsync, 'open').mockImplementation(async (file, ...options) => {
+      if (String(file) === meta) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      return open(file, ...options);
+    });
+    try {
+      const assertCurrent = () => {};
+      const assertWritable = vi.fn();
+      expect(await s.list('A', root, { assertCurrent })).toEqual([]);
+      expect(await s.list('B', root, { assertCurrent })).toEqual([]);
+      expect(fs.existsSync(bDir)).toBe(true);
+      expect(fs.readFileSync(meta)).toEqual(original);
+      expect(await s.list('A', root, { assertCurrent, assertWritable })).toEqual([]);
+      expect(assertWritable).not.toHaveBeenCalled();
+      await s.sweep();
+      expect(fs.readFileSync(meta)).toEqual(original);
+      expect(fs.readFileSync(path.join(aDir, 'a.csv'), 'utf8')).toBe('live');
+      expect(fs.existsSync(bDir)).toBe(false);
+    } finally {
+      probe.mockRestore();
+    }
+    expect(await s.list('A')).toEqual([a]);
+    expect(await s.list('B')).toEqual([]);
+  });
+
   it('expires exactly at seven days and removes the copy on access', async () => {
     const now = { value: 1_000 };
     const { root, store: s } = store(now);

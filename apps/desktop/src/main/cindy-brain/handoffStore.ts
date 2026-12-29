@@ -122,14 +122,23 @@ export class GhostHandoffStore {
         /^[a-f0-9]{64}$/.test(meta.sha256) && Number.isFinite(meta.createdAt) &&
         Number.isFinite(meta.lastUsedAt) && meta.expiresAt === meta.lastUsedAt + GHOST_HANDOFF_TTL_MS;
       return valid ? meta : null;
-    } catch {
-      return null;
+    } catch (error) {
+      if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
     }
   }
 
   private async payloadIntact(dir: string, meta: Meta): Promise<boolean> {
-    const stat = await fs.lstat(path.join(dir, meta.id, meta.file), { bigint: true }).catch(() => null);
+    const stat = await fs.lstat(path.join(dir, meta.id, meta.file), { bigint: true }).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    });
     return !!stat?.isFile() && stat.size === BigInt(meta.size);
+  }
+
+  private async liveCopy(dir: string, id: string): Promise<Meta | null> {
+    const meta = await this.readMeta(dir, id);
+    return meta && meta.expiresAt > this.now() && await this.payloadIntact(dir, meta) ? meta : null;
   }
 
   private async remove(dir: string, id: string, assertWritable?: () => void): Promise<boolean> {
@@ -163,7 +172,7 @@ export class GhostHandoffStore {
     return this.listDir(this.instanceDir(instance, root), access);
   }
 
-  private async listDir(dir: string, access?: HandoffAccess): Promise<GhostHandoffFile[]> {
+  private async listDir(dir: string, access?: HandoffAccess, requireComplete = false): Promise<GhostHandoffFile[]> {
     access?.assertCurrent();
     let names: string[];
     try {
@@ -176,8 +185,12 @@ export class GhostHandoffStore {
     for (const id of names) {
       if (!ID_RE.test(id)) continue;
       access?.assertCurrent();
-      const meta = await this.readMeta(dir, id);
-      if (!meta || meta.expiresAt <= this.now() || !(await this.payloadIntact(dir, meta))) {
+      const meta = await this.liveCopy(dir, id).catch(error => {
+        if (requireComplete) throw error;
+        return undefined;
+      });
+      if (meta === undefined) continue;
+      if (meta === null) {
         if (!access) await this.remove(dir, id).catch(() => {});
         else if (access.assertWritable) await this.remove(dir, id, access.assertWritable);
       } else files.push(toFile(meta));
@@ -187,7 +200,7 @@ export class GhostHandoffStore {
   }
 
   async assertQuota(instance: string, incoming: readonly number[], dir = this.instanceDir(instance)): Promise<void> {
-    const files = await this.listDir(dir);
+    const files = await this.listDir(dir, undefined, true);
     const bytes = files.reduce((sum, file) => sum + file.size, 0) + incoming.reduce((sum, size) => sum + size, 0);
     const quota = this.deps.quota ?? { files: GHOST_HANDOFF_QUOTA_FILES, bytes: GHOST_HANDOFF_QUOTA_BYTES };
     if (files.length + incoming.length > quota.files || bytes > quota.bytes) {
@@ -288,8 +301,9 @@ export class GhostHandoffStore {
     const id = GHOST_HANDOFF_REF_RE.exec(ref)?.[1];
     if (!id) return null;
     const dir = this.instanceDir(instance);
-    const meta = await this.readMeta(dir, id);
-    if (!meta || meta.expiresAt <= this.now() || !(await this.payloadIntact(dir, meta))) {
+    const meta = await this.liveCopy(dir, id).catch(() => undefined);
+    if (meta === undefined) return null;
+    if (meta === null) {
       await this.remove(dir, id).catch(() => {});
       return null;
     }
@@ -365,10 +379,10 @@ export class GhostHandoffStore {
       await this.exclusive(instance, async () => {
         for (const ref of refs) {
           const id = GHOST_HANDOFF_REF_RE.exec(ref)?.[1];
-          const meta = id ? await this.readMeta(dir, id) : null;
+          const meta = id ? await this.readMeta(dir, id).catch(() => null) : null;
           const now = this.now();
           if (!meta || meta.expiresAt <= now || now - meta.lastUsedAt < GHOST_HANDOFF_RENEW_INTERVAL_MS ||
-              !(await this.payloadIntact(dir, meta))) continue;
+              !(await this.payloadIntact(dir, meta).catch(() => false))) continue;
           const next: Meta = { ...meta, lastUsedAt: now, expiresAt: now + GHOST_HANDOFF_TTL_MS };
           const temp = path.join(dir, meta.id, `${META}.${randomUUID()}.tmp`);
           try {
