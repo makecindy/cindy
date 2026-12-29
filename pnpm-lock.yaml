@@ -30,7 +30,7 @@ overrides:
   cross-spawn@^7.0.0: ^7.1.2
   undici@^6.0.0: ^6.29.2
   undici@^7.0.0: ^7.30.5
-  node-forge@^1.0.0: ^1.4.4
+  node-forge@^1.0.0: ^1.5.0
   dompurify@^3.0.0: ^3.5.1
   terser@^5.0.0: ^5.51.3
   exceljs>uuid: ^11.1.1
@@ -69,8 +69,9 @@ patchedDependencies:
   '@electron-forge/plugin-vite@7.11.2': 8fd7806d6b46af008dde762e211e01526d8a06a0987948f40f3a1bcfd60487a2
   '@expo/cli@58.1.19': bf44a5f353700b074164286e0005bf9d5f218a067b6639b5c6a6fb8a1e056298
   '@expo/ui@58.0.27': f2cd9e87aabe550b545598a6923f91eb68981f5fc0007e7c98d4bf86e29b71d0
-  '@legendapp/list@3.3.3': b5deb5e7b9b44dd634cebdb8e193387dd4be891a8d7ca9cd7aef60008fb6c2d7
+  '@legendapp/list@3.3.3': 7d990a575769715dbdd08b40fe38436c855253bb511f837898ca9f7718ac0ae2
   '@terrazzo/parser@2.7.1': c79c6d6f1161668e6081ada2140d622114beeede90e0d53883a0661c0e10138e
+  bonjour-service@1.4.4: d04562766b06aebd9ef764f9a74760b1eb94159de94e23a69d72621a3faa4696
   expo-image@58.0.18: 46725ea274130be1df9de144759f1febf5a92bbf85cd36919059c16de2f7469c
   expo-modules-core@58.0.30: 1a53965ceba6ed84ab514b4de51ccbaab45a9492be23de1f14843dd11826c353
   expo-paste-input@0.2.2: 7125922aa9772f1ac949d034fe120e8837c3708fe6912e1aec5db0d3c5ed91ae
@@ -872,7 +873,7 @@ importers:
         version: 58.0.27(patch_hash=f2cd9e87aabe550b545598a6923f91eb68981f5fc0007e7c98d4bf86e29b71d0)(@babel/core@7.29.7(supports-color@8.1.1))(expo@58.0.23)(react-dom@19.3.0(react@19.3.0))(react-native-worklets@0.13.0(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(supports-color@8.1.1))(react-native@0.88.1(patch_hash=aca83ebeb5ba829e519af3a4fcd729282e87f76751e2d37da4772c35a0c1c0c4)(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1))(react-native@0.88.1(patch_hash=aca83ebeb5ba829e519af3a4fcd729282e87f76751e2d37da4772c35a0c1c0c4)(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)
       '@legendapp/list':
         specifier: ^3.3.3
-        version: 3.3.3(patch_hash=b5deb5e7b9b44dd634cebdb8e193387dd4be891a8d7ca9cd7aef60008fb6c2d7)(react-dom@19.3.0(react@19.3.0))(react-native@0.88.1(patch_hash=aca83ebeb5ba829e519af3a4fcd729282e87f76751e2d37da4772c35a0c1c0c4)(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)
+        version: 3.3.3(patch_hash=7d990a575769715dbdd08b40fe38436c855253bb511f837898ca9f7718ac0ae2)(react-dom@19.3.0(react@19.3.0))(react-native@0.88.1(patch_hash=aca83ebeb5ba829e519af3a4fcd729282e87f76751e2d37da4772c35a0c1c0c4)(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)
       '@noble/curves':
         specifier: 1.9.7
         version: 1.9.7
@@ -1132,7 +1133,7 @@ importers:
         version: link:../device-link-protocol
       bonjour-service:
         specifier: ^1.4.4
-        version: 1.4.4
+        version: 1.4.4(patch_hash=d04562766b06aebd9ef764f9a74760b1eb94159de94e23a69d72621a3faa4696)
     devDependencies:
       '@cindy/device-link-relay':
         specifier: workspace:*
@@ -10320,8 +10321,8 @@ packages:
     resolution: {integrity: sha512-dRB78srN/l6gqWulah9SrxeYnxeddIG30+GOqK/9OlLVyLg3HPnr6SqOWTWOXKRwC2eGYCkZ59NNuSgvSrpgOA==}
     engines: {node: ^12.20.0 || ^14.13.1 || >=16.0.0}
 
-  node-forge@1.4.4:
-    resolution: {integrity: sha512-T6VRRpF3+czIGcXW/LOeoD7Ej28d8CF1UMEAbJyJRUtYMvyXAgxUPW2kbUibumvV9LiUQAznJOFyeYclzSJMMg==}
+  node-forge@1.5.0:
+    resolution: {integrity: sha512-tgu4P1sZf7VLoFb6MYApMTG1R2wEItBN7GFtY180fgwO7ePGH7yIzRK97YsRiRJJZZTwEFOHnz+naCvz8DJgMQ==}
     engines: {node: '>= 6.13.0'}
 
   node-gyp@12.4.0:
@@ -14660,7 +14661,7 @@ snapshots:
       glob: 14.0.9
       lan-network: 0.2.1
       multitars: 1.0.2
-      node-forge: 1.4.4
+      node-forge: 1.5.0
       npm-package-arg: 11.0.3
       ora: 3.4.0
       picomatch: 4.0.5
@@ -14696,7 +14697,7 @@ snapshots:
 
   '@expo/code-signing-certificates@0.0.7':
     dependencies:
-      node-forge: 1.4.4
+      node-forge: 1.5.0
 
   '@expo/config-plugins@58.0.12(supports-color@8.1.1)(typescript@6.0.3)':
     dependencies:
@@ -15476,7 +15477,7 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@legendapp/list@3.3.3(patch_hash=b5deb5e7b9b44dd634cebdb8e193387dd4be891a8d7ca9cd7aef60008fb6c2d7)(react-dom@19.3.0(react@19.3.0))(react-native@0.88.1(patch_hash=aca83ebeb5ba829e519af3a4fcd729282e87f76751e2d37da4772c35a0c1c0c4)(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)':
+  '@legendapp/list@3.3.3(patch_hash=7d990a575769715dbdd08b40fe38436c855253bb511f837898ca9f7718ac0ae2)(react-dom@19.3.0(react@19.3.0))(react-native@0.88.1(patch_hash=aca83ebeb5ba829e519af3a4fcd729282e87f76751e2d37da4772c35a0c1c0c4)(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)':
     dependencies:
       react: 19.3.0
       use-sync-external-store: 1.6.0(react@19.3.0)
@@ -18283,7 +18284,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  bonjour-service@1.4.4:
+  bonjour-service@1.4.4(patch_hash=d04562766b06aebd9ef764f9a74760b1eb94159de94e23a69d72621a3faa4696):
     dependencies:
       fast-deep-equal: 3.1.3
       multicast-dns: 7.2.5
@@ -22485,7 +22486,7 @@ snapshots:
       fetch-blob: 3.2.0
       formdata-polyfill: 4.0.10
 
-  node-forge@1.4.4: {}
+  node-forge@1.5.0: {}
 
   node-gyp@12.4.0:
     dependencies:

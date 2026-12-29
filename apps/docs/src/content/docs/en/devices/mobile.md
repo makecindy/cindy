@@ -22,6 +22,7 @@ sources:
   - "apps/mobile/app/sessions/[sessionId].tsx"
   - "apps/mobile/src/auth/**"
   - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
+  - "apps/mobile/src/remote-terminal/**"
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.ios.tsx"
@@ -50,8 +51,8 @@ sources:
   - "apps/mobile/src/voice-call/MobileVoiceCallHost.tsx"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
-verified: 2026-12-26
-verifiedRevision: ee2764b810c016c605d0d2b609db45071d8e0b80
+verified: 2026-12-28
+verifiedRevision: c869ae4ed739730f71d0091dce8d5693b8a955d4
 ---
 
 1. Sign in on the computer. Open **Settings** → **General** and click the QR code icon **My QR code** on the right of your account card to open **Control Cindy Remotely**.
@@ -64,6 +65,10 @@ If the computer is missing, check the account and edition on both devices and ma
 When controlling a Windows computer from your phone, tap a text field. If Cindy detects that you can edit it, the keyboard panel opens automatically. For password fields, or if the keyboard stays closed, check that the caret is in the right place and tap the keyboard icon on the remote desktop toolbar.
 
 Tap the device name above the task list to change which tasks you see. A checkmark marks the current device. Other devices show their icons. To change one, open **Manage devices** at the bottom of the menu, select the computer, then tap **Edit icon**. Choose a preset or a photo, or restore automatic detection. The choice is saved for the current account on this phone.
+
+## Paste multiple lines in a remote terminal
+
+Tap **Paste** in the shortcut bar on your phone. If the terminal has bracketed paste enabled, the text appears on the input line for you to review. Otherwise, your phone shows a preview. Tap **Cancel** to keep your draft or **Send** to send the text. Commands may run immediately when you send them.
 
 ## What to do if Codex stops after repeated context compaction
 
@@ -96,7 +101,7 @@ Tap a task notification to open the task. Review any approval request in Cindy b
 
 ## Play a game from your computer on your phone
 
-Keep your computer online. On your phone, open the task and tap **Play on phone** on the TapTap Play preview card. An immersive preview shows the game title and cover, if available, while it loads.
+Keep your computer online. On your phone, open the task and tap **Play on phone** on the TapTap Play preview card. An immersive preview shows the game title and cover, if available, while it loads. On a slow connection the download keeps going, with the downloaded size and speed shown below the title. If the connection drops, the download continues once it is back.
 
 Games with a demo start playing automatically. Tap the game or **Play** to take over, then tap **For You** at the top to watch the demo again. For games without a demo, tap **Play** on the cover.
 

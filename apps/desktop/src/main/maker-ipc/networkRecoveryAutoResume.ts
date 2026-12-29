@@ -1,4 +1,4 @@
-import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
 import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { isNetworkishErrorMessage } from '@cindy/maker-core';
 import { isProviderSafetyRefusalError, UPSTREAM_SERVER_ERROR_REASON } from '@cindy/maker-shared/error-redaction';
@@ -80,7 +80,7 @@ export function classifyNetworkRecoveryReason(
   const code = typeof signals.code === 'string' ? signals.code : '';
   const sdkError = typeof signals.sdkError === 'string' ? signals.sdkError : '';
 
-  if (reason === ACP_ACTION_REQUIRED_REASON || reason === REMOTE_RUN_MANUAL_RECOVERY_REASON || signals.toolLoop || signals.outputLimit) return null;
+  if (reason === ACP_ACTION_REQUIRED_REASON || reason === ACP_POLICY_REFUSAL_REASON || reason === REMOTE_RUN_MANUAL_RECOVERY_REASON || signals.toolLoop || signals.outputLimit) return null;
   if (
     signals.codexErrorInfo === 'cyberPolicy' ||
     signals.codexErrorInfo === 'misalignmentPolicyViolation' ||
@@ -671,7 +671,9 @@ export class NetworkRecoveryAutoResume {
         if (this.recoveryProbeSample !== sample) {
           return this.deps.now() - this.lastConfirmedOnlineAt <= RECENT_CONNECTIVITY_GRACE_MS;
         }
-        this.probeStep = online ? 0 : Math.min(this.probeStep + 1, NETWORK_RECOVERY_PROBE_BACKOFF_MS.length - 1);
+        this.probeStep = online || this.waits.size === 0
+          ? 0
+          : Math.min(this.probeStep + 1, NETWORK_RECOVERY_PROBE_BACKOFF_MS.length - 1);
         const reuseMs = online
           ? NETWORK_RECOVERY_STAGGER_MAX_MS + NETWORK_RECOVERY_EVENT_DEBOUNCE_MS
           : NETWORK_RECOVERY_PROBE_BACKOFF_MS[this.probeStep];
@@ -810,6 +812,9 @@ export class NetworkRecoveryAutoResume {
         } else {
           this.ensureProbeScheduled();
         }
+      } else {
+        this.probeRequestedDuringFlight = false;
+        this.probeStep = 0;
       }
     }
   }
@@ -965,11 +970,11 @@ export class NetworkRecoveryAutoResume {
       for (const [peer, sample] of this.remoteDeviceProbeSamples) {
         if (sample.online !== undefined) this.remoteDeviceProbeSamples.delete(peer);
       }
-    }
-    if (this.waits.size === 0 && this.probeTimer !== null) {
-      this.deps.clearTimer(this.probeTimer);
-      this.probeTimer = null;
-      this.probeDueAt = null;
+      if (this.probeTimer !== null) {
+        this.deps.clearTimer(this.probeTimer);
+        this.probeTimer = null;
+        this.probeDueAt = null;
+      }
       this.probeStep = 0;
     }
   }

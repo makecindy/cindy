@@ -162,9 +162,16 @@ export function PluginDetailHero({
       })}
     </dl>
   ) : null;
+  const pendingVersion = marketItem?.installState === 'update-available' && versionLabel !== 'listed'
+    ? marketItem.pendingUpdateVersion : undefined;
   const detailFacts = (
     <>
       {factRows}
+      {pendingVersion ? (
+        <p className="mt-2 text-12 leading-[1.5] text-[var(--text-secondary)] [overflow-wrap:anywhere]">
+          {t(`${copy}.pendingUpdate`, { value: pendingVersion.startsWith('v') ? pendingVersion : `v${pendingVersion}` })}
+        </p>
+      ) : null}
     </>
   );
   return (
