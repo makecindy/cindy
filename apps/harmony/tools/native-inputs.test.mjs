@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
+import { nativeInputs } from './native-inputs-fixture.mjs';
 import { AbortController as BundledAbortController } from './abort-controller.mjs';
 import traditionalStrings from '../entry/src/main/resources/lzh/element/string.json' with { type: 'json' };
 import simplifiedStrings from '../entry/src/main/resources/lzh_CN/element/string.json' with { type: 'json' };
@@ -145,27 +146,6 @@ test('the bundled AbortController cancels shared connection code the same way as
   assert.deepEqual(bundled, observe(AbortController));
   assert.deepEqual(bundled.calls, [['abort', true, 'timeout'], 'repeated']);
 });
-
-async function nativeInputs(name) {
-  const modules = {
-    '@ohos.bundle.bundleManager': 'export default globalThis.nativeInputTest.bundleManager;',
-    '@hms.core.push.pushService': 'export default globalThis.nativeInputTest.push;',
-    '@ohos.notificationManager': 'export default globalThis.nativeInputTest.notification;',
-    '@hms.collaboration.systemShare': 'export default {getSharedData:async want=>({getRecords:()=>want.records})};',
-    './platform': 'export const { request, readSession, saveSession, notificationPreferences }=globalThis.nativeInputTest;',
-    './nativeMedia': 'export let cleanStaging,cleanExpiredShares,pickFile,uploadFile,uploadPublicAvatarFile,stageFilePreview,readPreviewBytes,downloadFilePreview;',
-    './dictation': 'export let dictation;',
-    './callAudio': 'export let callAudio, callPermission;',
-    './sso': 'export function receiveWant(){}',
-    './protocol.generated': "export const deviceLinkApiBaseUrl='https://test.invalid', chatApiBaseUrl='https://chat.test.invalid';export let buildLegacyAttachmentOssRef; export const parseSharedTaskInvitationIntent=value=>null;export const parseAgentNetSharingInvitation=value=>null;"
-  };
-  const files = await build({entryPoints:[fileURLToPath(new URL('../entry/src/main/ets/services/nativeEntry.js',import.meta.url))],
-    bundle:true, write:false, format:'esm', plugins:[{name:'native-input-test',setup(b) {
-      b.onResolve({filter:/.*/},a=>a.path in modules?{namespace:'port',path:a.path}:null);
-      b.onLoad({filter:/.*/,namespace:'port'},a=>({contents:modules[a.path]}));
-    }}]});
-  return import('data:text/javascript;base64,' + Buffer.from(files.outputFiles[0].text).toString('base64') + '#' + name);
-}
 
 async function nativeEntryFixture(t, readSession) {
   const store = new Map(), calls = [], rotations = [], pushCalls = [], callbacks = new Set();
@@ -341,6 +321,7 @@ test('late unbind cleans only the former account when another workspace has clai
   await unbinding.promise;
   const replacement = { ...ws, session: { id: 'other' } };
   installInputs(replacement);
+  globalThis.nativeInputTest.push.getToken = async () => 'newly-issued';
   await replacement.native.enablePush(replacement, 'other', true);
   const [current] = callbacks;
   finish.resolve();
@@ -348,11 +329,59 @@ test('late unbind cleans only the former account when another workspace has clai
   assert.equal(pushCalls.includes('deleteToken'), false);
   assert.equal(await ws.native.restorePush('owner'), 'disabled');
   assert.equal(await replacement.native.restorePush('other'), 'enabled');
-  assert.equal(store.get('cn.push.other').token, 'one');
+  assert.equal(store.get('cn.push.other').token, 'newly-issued');
   assert.deepEqual([...callbacks], [current]);
   stale('obsolete');
   current('renewed');
   assert.deepEqual(rotations, ['renewed']);
+});
+
+test('a replacement cannot reuse the same token while the former account is still unbinding', async t => {
+  const { ws, notification, installInputs, cleanup, calls, pushCalls, store } = await nativeEntryFixture(t);
+  ws.session = { id: 'owner' };
+  notification.allowed = true;
+  await ws.native.enablePush(ws, 'owner', true);
+  const started = Promise.withResolvers(), finish = Promise.withResolvers();
+  cleanup.unbindChat = () => { started.resolve(); return finish.promise; };
+  const disabling = ws.native.disablePush('owner', 'access');
+  await started.promise;
+  const replacement = { ...ws, session: { id: 'other' } };
+  installInputs(replacement);
+  const registering = replacement.native.enablePush(replacement, 'other', true);
+  await new Promise(resolve => setImmediate(resolve));
+  const early = calls.filter(c => c.method === 'PUT').length;
+  finish.resolve();
+  await Promise.all([disabling, registering]);
+  assert.equal(early, 2);
+  assert.equal(pushCalls.includes('deleteToken'), false);
+  assert.equal(store.get('cn.push.other').token, 'one');
+  assert.equal(await ws.native.restorePush('owner'), 'disabled');
+  assert.equal(await replacement.native.restorePush('other'), 'enabled');
+});
+
+test('an uncleared token stays blocked across restarts, failed deletion and stale SDK results until a fresh token arrives', async t => {
+  const { ws, notification, cleanup, calls, store, callbacks } = await nativeEntryFixture(t);
+  ws.session = { id: 'owner' };
+  notification.allowed = true;
+  await ws.native.enablePush(ws, 'owner', true);
+  cleanup.failChat = cleanup.failToken = true;
+  await assert.rejects(ws.native.disablePush('owner', 'access'), { feedbackKey: 'push_retry' });
+  ws.native.invalidateExternal();
+  const { installInputs } = await nativeInputs('uncleared-after-restart');
+  const replacement = { ...ws, session: { id: 'other' } };
+  installInputs(replacement);
+  const enable = () => replacement.native.enablePush(replacement, 'other', true);
+  await assert.rejects(enable(), { feedbackKey: 'push_retry' });
+  cleanup.failToken = false;
+  await assert.rejects(enable(), { feedbackKey: 'push_retry' });
+  assert.equal(callbacks.size, 0);
+  assert.equal(await replacement.native.restorePush('other'), 'disabled');
+  assert.equal(calls.filter(c => c.method === 'PUT').length, 2);
+  globalThis.nativeInputTest.push.getToken = async () => 'fresh';
+  await enable();
+  assert.deepEqual(calls.slice(-2).map(c => [c.method, c.body.token]), [['PUT', 'fresh'], ['PUT', 'fresh']]);
+  assert.equal(store.get('cn.push.other').token, 'fresh');
+  assert.equal(callbacks.size, 1);
 });
 
 test('failed late unbind keeps the former account retryable before the replacement starts watching', async t => {
@@ -366,6 +395,23 @@ test('failed late unbind keeps the former account retryable before the replaceme
   assert.equal(pushCalls.includes('deleteToken'), false);
   assert.equal(await ws.native.restorePush('owner'), 'enabled');
   assert.equal(callbacks.size, 0);
+});
+
+test('cleaning an unrelated saved registration cannot clear a failed unbind for the current device token', async t => {
+  const { ws, store, notification, cleanup, installInputs, calls } = await nativeEntryFixture(t);
+  ws.session = { id: 'owner' };
+  notification.allowed = true;
+  await ws.native.enablePush(ws, 'owner', true);
+  cleanup.failChat = cleanup.failToken = true;
+  await assert.rejects(ws.native.disablePush('owner', 'access'), { feedbackKey: 'push_retry' });
+  const replacement = { ...ws, session: { id: 'other' } };
+  installInputs(replacement);
+  store.set('cn.push.other', { enabled: false, confirmed: false, token: 'obsolete' });
+  cleanup.failChat = false;
+  await replacement.native.disablePush('other', 'access');
+  assert.equal(await replacement.native.restorePush('other'), 'disabled');
+  await assert.rejects(replacement.native.enablePush(replacement, 'other', true), { feedbackKey: 'push_retry' });
+  assert.equal(calls.filter(c => c.method === 'PUT').length, 2);
 });
 
 test('a replacement account obtains a fresh token after an in-flight device deletion', async t => {
@@ -388,6 +434,37 @@ test('a replacement account obtains a fresh token after an in-flight device dele
   await Promise.all([disabling, registering]);
   assert.equal(store.get('cn.push.other').token, 'fresh');
   assert.deepEqual(calls.slice(-2).map(c => [c.method, c.body.token]), [['PUT', 'fresh'], ['PUT', 'fresh']]);
+  assert.equal(callbacks.size, 1);
+});
+
+test('a second account change during forced token renewal can only register the final account', async t => {
+  const { ws, notification, cleanup, installInputs, callbacks, calls, store } = await nativeEntryFixture(t);
+  notification.allowed = true;
+  ws.session = { id: 'owner' };
+  await ws.native.enablePush(ws, 'owner', true);
+  cleanup.failChat = cleanup.failToken = true;
+  await assert.rejects(ws.native.disablePush('owner', 'access'), { feedbackKey: 'push_retry' });
+  const deleting = Promise.withResolvers(), finish = Promise.withResolvers();
+  let deletions = 0;
+  globalThis.nativeInputTest.push.deleteToken = async () => {
+    deletions++;
+    deleting.resolve();
+    await finish.promise;
+    globalThis.nativeInputTest.push.getToken = async () => 'safe';
+  };
+  const second = { ...ws, session: { id: 'second' } };
+  installInputs(second);
+  const obsolete = second.native.enablePush(second, 'second', true);
+  await deleting.promise;
+  const last = { ...ws, session: { id: 'last' } };
+  installInputs(last);
+  const registering = last.native.enablePush(last, 'last', true);
+  finish.resolve();
+  await Promise.all([obsolete, registering]);
+  assert.equal(deletions, 1);
+  assert.equal(await second.native.restorePush('second'), 'disabled');
+  assert.equal(store.get('cn.push.last').token, 'safe');
+  assert.deepEqual(calls.filter(c => c.method === 'PUT').map(c => c.body.token), ['one', 'one', 'safe', 'safe']);
   assert.equal(callbacks.size, 1);
 });
 
@@ -418,6 +495,7 @@ test('late push cleanup cannot remove a replacement workspace listener for the s
 test('restored push drops old listeners on permission loss, account change and workspace replacement', async t => {
   const { ws, notification, callbacks, store, rotations, installInputs } = await nativeEntryFixture(t);
   ws.session = { id: 'owner' };
+  ws.access = 'access';
   store.set('cn.push.owner', { enabled: true, token: 'saved' });
   notification.allowed = true;
   await ws.native.enablePush(ws, 'owner', false);
@@ -436,6 +514,9 @@ test('restored push drops old listeners on permission loss, account change and w
   restored('wrong-account');
   ws.native.invalidateExternal();
   assert.equal(callbacks.size, 0);
+  await assert.rejects(ws.native.enablePush(ws, 'other', true), { feedbackKey: 'push_retry' });
+  assert.equal(callbacks.size, 0);
+  globalThis.nativeInputTest.push.getToken = async () => 'other-device-token';
   await ws.native.enablePush(ws, 'other', true);
   const [current] = callbacks;
   restored('late');

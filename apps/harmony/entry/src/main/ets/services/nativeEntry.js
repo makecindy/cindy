@@ -84,11 +84,30 @@ function pushRegistration(stored) {
   if (stored?.confirmed === false && stored.token) return 'pending';
   return stored?.enabled === true && validPushToken(stored.token) ? 'enabled' : 'disabled';
 }
-async function unbindPush(token, access) {
-  if (!access || !token) return false;
+const pendingUnbinds = new Map();
+const deviceBinding = 'cn.push-device';
+let bindingQueue = Promise.resolve();
+function updateDeviceBinding(change) {
+  const update = bindingQueue.then(async () => {
+    const previous = await readSession(deviceBinding);
+    const next = await change(previous);
+    if (next !== previous) await saveSession(next, deviceBinding);
+    return next;
+  });
+  bindingQueue = update.catch(() => {});
+  return update;
+}
+async function unbindPush(owner, token, access) {
+  if (!validPushToken(token)) return false;
+  await updateDeviceBinding(binding => binding || { owner, token });
+  if (!access) return false;
   const [tasks, chat] = await Promise.allSettled(pushUrls.map(url => request(url, { token }, access, 'DELETE')));
-  return tasks.status === 'fulfilled' && tasks.value?.deleted === true &&
+  const removed = tasks.status === 'fulfilled' && tasks.value?.deleted === true &&
     chat.status === 'fulfilled' && chat.value?.registered === false;
+  if (removed) {
+    await updateDeviceBinding(binding => binding?.owner === owner && binding.token === token ? null : binding);
+  }
+  return removed;
 }
 async function deleteDeviceToken() {
   try { await pushService.deleteToken(); return true; }
@@ -96,6 +115,35 @@ async function deleteDeviceToken() {
 }
 const setting = id => 'cn.push.' + id;
 let activeWorkspace, rotation, tokenDeletion;
+function invalidatePushToken() {
+  tokenDeletion ??= deleteDeviceToken().finally(() => { tokenDeletion = undefined; });
+  return tokenDeletion;
+}
+async function registrationToken(owner, rotatedToken, current) {
+  let token = typeof rotatedToken === 'string' && rotatedToken ? rotatedToken : await pushService.getToken();
+  if (!current()) return;
+  if (!validPushToken(token)) throw feedbackError('push_token');
+  const unbinding = pendingUnbinds.get(token);
+  if (unbinding) await unbinding;
+  const result = await updateDeviceBinding(async binding => {
+    if (!current()) return binding;
+    if (binding?.owner === owner && binding.token === token) return binding;
+    const foreignToken = binding?.owner !== owner ? binding?.token : undefined;
+    if (foreignToken && rotation?.owner === owner) rotation.retiredToken = foreignToken;
+    if (rotatedToken && token === foreignToken) token = await pushService.getToken();
+    if (!current()) return binding;
+    if (token === foreignToken) {
+      const deleted = await invalidatePushToken();
+      if (!current()) return binding;
+      if (!deleted) throw feedbackError('push_retry');
+      token = await pushService.getToken();
+    }
+    if (!validPushToken(token)) throw feedbackError('push_token');
+    if (token === foreignToken || token === rotation?.retiredToken) throw feedbackError('push_retry');
+    return current() ? { owner, token } : binding;
+  });
+  return result?.token;
+}
 export function foreground(active) {
   const workspace = activeWorkspace;
   if (!workspace) return;
@@ -116,7 +164,8 @@ function watchRotation(workspace, owner) {
   if (rotation?.owner === owner && rotation.epoch === epoch) return;
   stopRotation();
   const callback = token => {
-    if (rotation?.callback === callback && workspace.session?.id === owner && workspace.authEpoch === epoch) {
+    if (rotation?.callback === callback && token !== rotation.retiredToken &&
+      workspace.session?.id === owner && workspace.authEpoch === epoch) {
       workspace.refreshPush(token);
     }
   };
@@ -168,6 +217,7 @@ export function installInputs(workspace) {
       const epoch = ws.authEpoch;
       const current = () => activeWorkspace === ws && ws.native === this && ws.session?.id === owner && ws.authEpoch === epoch;
       if (!owner || !current()) return;
+      if (rotatedToken && rotation?.owner === owner && rotatedToken === rotation.retiredToken) return;
       if (tokenDeletion) {
         await tokenDeletion;
         if (!current()) return;
@@ -190,9 +240,8 @@ export function installInputs(workspace) {
       watchRotation(ws, owner);
       let pushToken, access;
       try {
-        pushToken = typeof rotatedToken === 'string' && rotatedToken ? rotatedToken : await pushService.getToken();
+        pushToken = await registrationToken(owner, rotatedToken, current);
         if (!current()) return;
-        if (!validPushToken(pushToken)) throw feedbackError('push_token');
         access = await ws.token();
         if (!current()) return;
         const registration = active ? { ...previous, token: pushToken } : { enabled: false, confirmed: false, token: pushToken };
@@ -237,13 +286,15 @@ export function installInputs(workspace) {
       let retry = false;
       if (stored) {
         if (sameOwnerReplaced()) return;
-        const removed = await unbindPush(stored.token, access);
-        if (sameOwnerReplaced()) return;
-        let invalidated = false;
-        if (ownsDeviceToken()) {
-          tokenDeletion ??= deleteDeviceToken().finally(() => { tokenDeletion = undefined; });
-          invalidated = await tokenDeletion;
+        const unbinding = unbindPush(owner, stored.token, access);
+        pendingUnbinds.set(stored.token, unbinding);
+        let removed;
+        try { removed = await unbinding; }
+        finally {
+          if (pendingUnbinds.get(stored.token) === unbinding) pendingUnbinds.delete(stored.token);
         }
+        if (sameOwnerReplaced()) return;
+        const invalidated = ownsDeviceToken() && await invalidatePushToken();
         if (sameOwnerReplaced()) return;
         retry = !!stored.token && !removed && !invalidated;
       }

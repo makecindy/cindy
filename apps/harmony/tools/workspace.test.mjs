@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as pause } from 'node:timers/promises';
 import { build } from 'esbuild';
 import { matchesImporter } from './build-protocol.mjs';
+import { nativeInputs } from './native-inputs-fixture.mjs';
 
 test('Harmony protocol overrides match Windows and POSIX importers at the same path boundary', () => {
   const suffix = '/agent-net/src/portableBytes.ts';
@@ -5143,6 +5144,81 @@ test('Harmony reconciles interrupted registration before rotating a token and ne
   await app.refreshPush('other-token');
   assert.equal(calls.length, 2);
 });
+
+for (const automatic of [false, true]) {
+  test('Harmony push isolates a failed expired-account unbind from ' + (automatic ? 'restored notifications' : 'manual opt-in'), async t => {
+    const vault = new Map(), bindings = [], unbinding = Promise.withResolvers(), finish = Promise.withResolvers();
+    const login = id => ({ status: 'ok', membership: { id }, refreshToken: 'test-refresh-' + id, accessToken: 'test-access-' + id });
+    const sessions = {
+      readSession: async (key = 'active') => structuredClone(vault.get(key)),
+      saveSession: async (value, key = 'active') => value ? vault.set(key, structuredClone(value)) : vault.delete(key),
+    };
+    t.after(() => { delete globalThis.harmonyPorts; delete globalThis.nativeInputTest; });
+    globalThis.harmonyPorts = {
+      ...sessions, accountUrl: 'https://account.invalid', deviceIdentity: async () => 'test-phone',
+      request: async url => {
+        assert.equal(url, 'https://account.invalid/api/auth/refresh');
+        throw Object.assign(new Error('expired'), { httpStatus: 401 });
+      },
+    };
+    let deletions = 0, rotate, subscriptions = 0;
+    globalThis.nativeInputTest = {
+      ...sessions, notificationPreferences: () => ({ getSync: () => true }),
+      notification: { isNotificationEnabled: async () => true, requestEnableNotification: async () => {} },
+      push: {
+        on(event, ability, callback) {
+          rotate = callback;
+          if (++subscriptions === 2) callback('old-device-token');
+        },
+        off() { rotate = undefined; },
+        getToken: async () => deletions ? 'new-device-token' : 'old-device-token',
+        deleteToken: async () => { deletions++; rotate?.('old-device-token'); },
+      },
+      request: async (url, body, access, method) => {
+        const channel = url.includes('chat.test.invalid') ? 'chat' : 'tasks';
+        if (method === 'DELETE') {
+          if (channel === 'tasks') return { deleted: true };
+          unbinding.resolve();
+          await finish.promise;
+          throw new Error('Chat unbind failed');
+        }
+        bindings.push([access, channel, body.token]);
+        return { registered: true, deliveryConfigured: true };
+      },
+    };
+    const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#push-expired-' + automatic);
+    const { installInputs } = await nativeInputs('push-expired-' + automatic);
+    const app = new Workspace(() => {});
+    app.start = () => { app.refreshPush(); };
+    installInputs(app);
+    app.native.cleanStaging = app.native.cleanExpiredShares = async () => {};
+    await app.init({ config: { language: 'en' } });
+    await app.completeLogin(login('A'));
+    app.expires = Date.now() + 3600000;
+    await app.changePush(true);
+    assert.deepEqual(bindings, ['tasks', 'chat'].map(channel => ['test-access-A', channel, 'old-device-token']));
+    await assert.rejects(app.refresh(), { httpStatus: 401 });
+    await unbinding.promise;
+    assert.equal(app.session, null);
+    if (automatic) vault.set('cn.push.B', { enabled: true, confirmed: true, token: 'saved-token' });
+    await app.completeLogin(login('B'));
+    app.expires = Date.now() + 3600000;
+    const registering = automatic ? app.pushQueue : app.changePush(true);
+    assert.equal(app.session.id, 'B');
+    assert.equal(bindings.length, 2);
+    finish.resolve();
+    await registering;
+    rotate('old-device-token');
+    await app.pushQueue;
+    assert.deepEqual(bindings.slice(2), ['tasks', 'chat'].map(channel => ['test-access-B', channel, 'new-device-token']));
+    assert.equal(deletions, 1);
+    assert.equal(vault.get('cn.push.B').token, 'new-device-token');
+    assert.equal(app.state.pushEnabled, true);
+    rotate('next-device-token');
+    await app.pushQueue;
+    assert.deepEqual(bindings.slice(4), ['tasks', 'chat'].map(channel => ['test-access-B', channel, 'next-device-token']));
+  });
+}
 
 test('Harmony push restoration and queued opt-in cannot outlive a login even for the same account', async t => {
   globalThis.harmonyPorts = {};
