@@ -181,6 +181,14 @@ function sharingNetworks(change: RelayStoreChange, sharing: SharingState, reques
       const encoded = JSON.stringify(b);
       if (changed.has(b.resourceId) || !oldBindings.has(encoded) || !nextBindings.has(encoded)) affected.add(b.networkId);
     }
+    const oldRoutes = new Set((before?.poolRoutes ?? []).map(row => row.approval?.resourceId));
+    const newRoutes = new Set((sharing.poolRoutes ?? []).map(row => row.approval?.resourceId));
+    for (const row of [...(before?.poolRoutes ?? []), ...(sharing.poolRoutes ?? [])]) {
+      if (changed.has(row.shareId) || changed.has(row.sourceShareId)
+        || (row.approval && oldRoutes.has(row.approval.resourceId) !== newRoutes.has(row.approval.resourceId))) {
+        affected.add(row.networkId);
+      }
+    }
     const activeLinked = (state: SharingState | undefined) => new Map(
       (state?.linkedShares ?? []).filter(l => l.removedAt === undefined)
         .map(l => [l.networkId + '\0' + l.shareId, l.hostDeviceId + '\0' + l.ownerAccountId + '\0' + l.generation] as const),

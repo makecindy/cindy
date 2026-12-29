@@ -3,13 +3,15 @@ import { useEffect } from 'react';
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
+  created: undefined as ((id: string) => void) | undefined,
   selection: undefined as ((id: string | null) => void) | undefined,
   visibility: undefined as ((value: { visible: boolean }) => void) | undefined,
   onShellUnmount: undefined as (() => void) | undefined,
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-vi.mock('@/features/right-sidebar/RightSidebarShell', () => ({ RightSidebarShell: (props: { onActiveTabChange?: typeof h.selection }) => {
+vi.mock('@/features/right-sidebar/RightSidebarShell', () => ({ RightSidebarShell: (props: { onActiveTabChange?: typeof h.selection; onTabCreated?: typeof h.created }) => {
   h.selection = props.onActiveTabChange;
+  h.created = props.onTabCreated;
   useEffect(() => () => { h.onShellUnmount?.(); }, []);
   return <div>Plugin page</div>;
 } }));
@@ -40,7 +42,7 @@ vi.mock('@/cindy-brain/GhostMediaLightboxHost', () => ({ GhostMediaLightboxHost:
 vi.mock('@/features/right-sidebar/lib/executeSidebarCommand', () => ({ executeSidebarCommand: vi.fn() }));
 import { SidebarTabWindowLayout } from '../SidebarTabWindowLayout';
 import { SidebarWindowLayout } from '../SidebarWindowLayout';
-import { ensureHydrated, getBucket, importTabSnapshot, patchTabState } from '@/features/right-sidebar/store';
+import { addTab, ensureHydrated, getBucket, importTabSnapshot, patchTabState } from '@/features/right-sidebar/store';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   clearAllBrowserTabNavigations, consumeBrowserTabNavigation, queueBrowserTabNavigation, settleBrowserTabNavigation,
@@ -242,6 +244,94 @@ it('applies a preview assignment to the hosted browser tab and queues a same-URL
     clearAllBrowserTabNavigations();
     setDataOwnerGeneration(null, 0);
   }
+});
+
+it('keeps live edits across a sibling transfer and repeated focus', async () => {
+  const sessionId = 'live-transfer-session';
+  const tabId = 'live-transfer-tab';
+  const otherId = 'live-transfer-sibling';
+  const original = 'http://localhost:8792/original';
+  const latest = 'http://localhost:8792/latest';
+  const tabs = [{ sessionId, tabId }, { sessionId, tabId: otherId }];
+  const assignment = {
+    windowId: 'popup', sessionId, tabs,
+    context: { workdir: null, remoteHostId: null },
+    handoff: { sessionId, activeTabId: otherId, persistable: false, tabs: [
+      { id: tabId, kind: 'web-browser', state: { url: original } },
+      { id: otherId, kind: 'web-browser', state: { url: original } },
+    ] },
+  } satisfies SidebarTabWindowAssignmentPayload;
+  let assign!: (payload: SidebarTabWindowAssignmentPayload) => void;
+  const subscribe = () => () => {};
+  window.electronAPI = {
+    platform: 'darwin',
+    sidebarTabWindow: {
+      getAssignment: async () => ({
+        ...assignment,
+        tabs: [tabs[0]],
+        handoff: { ...assignment.handoff, tabs: assignment.handoff.tabs.slice(0, 1) },
+      }),
+      onAssigned: (listener: typeof assign) => { assign = listener; return () => {}; },
+      onStateChanged: subscribe, onVisibilityChanged: subscribe, onLocaleChanged: subscribe,
+      onCloseRequested: subscribe, onTeardown: subscribe,
+      rendererReady: async () => {}, presentationReady: async () => {},
+    },
+  } as unknown as Window['electronAPI'];
+
+  await act(async () => { render(<SidebarTabWindowLayout />); });
+  await act(async () => { await patchTabState(sessionId, tabId, () => ({ url: latest })); });
+  await act(async () => { assign(assignment); });
+  await act(async () => { assign({ ...assignment, revealTabId: otherId }); });
+  expect(getBucket(sessionId).tabs).toMatchObject([
+    { id: tabId, state: { url: latest } },
+    { id: otherId, state: { url: original } },
+  ]);
+});
+
+it('keeps the live edit before adoption echoes and imports a later external transfer of the same id', async () => {
+  const sessionId = 'adopt-session';
+  const original = { url: 'http://localhost:8792/original' };
+  const latest = { url: 'http://localhost:8792/latest' };
+  const external = { url: 'http://localhost:8792/external' };
+  const first = { id: 'a', kind: 'web-browser', state: original };
+  const created = { id: 'c', kind: 'web-browser', state: original };
+  const payload = (items: typeof first[]): SidebarTabWindowAssignmentPayload => ({
+    windowId: 'popup', sessionId, context: { workdir: null, remoteHostId: null },
+    tabs: items.map(item => ({ sessionId, tabId: item.id })),
+    handoff: { sessionId, activeTabId: items[0].id, persistable: false, tabs: items },
+  });
+  let assign!: (payload: SidebarTabWindowAssignmentPayload) => void;
+  const adoptTab = vi.fn(async () => true);
+  const subscribe = () => () => {};
+  let initial = payload([first]);
+  window.electronAPI = {
+    platform: 'darwin',
+    sidebarTabWindow: {
+      getAssignment: async () => initial, adoptTab,
+      onAssigned: (listener: typeof assign) => { assign = listener; return () => {}; },
+      onStateChanged: subscribe, onVisibilityChanged: subscribe, onLocaleChanged: subscribe,
+      onCloseRequested: subscribe, onTeardown: subscribe,
+      rendererReady: async () => {}, presentationReady: async () => {},
+    },
+  } as unknown as Window['electronAPI'];
+  const state = () => getBucket(sessionId).tabs.find(item => item.id === created.id)?.state;
+  await act(async () => { render(<SidebarTabWindowLayout />); });
+  await act(async () => {
+    await addTab(sessionId, 'web-browser', original, { memoryOnlyTabId: created.id });
+    h.created!(created.id);
+    await patchTabState(sessionId, created.id, () => latest);
+  });
+  expect(adoptTab).toHaveBeenCalledWith(expect.objectContaining({ snapshot: { sessionId, tab: created } }));
+  expect(state()).toEqual(latest);
+  initial = payload([first, created]);
+  await act(async () => { assign(initial); });
+  expect(state()).toEqual(latest);
+  await act(async () => { assign(payload([first])); });
+  await act(async () => { assign(payload([first, { ...created, state: external }])); });
+  expect(state()).toEqual(external);
+  cleanup();
+  await act(async () => { render(<SidebarTabWindowLayout />); });
+  expect(state()).toEqual(original);
 });
 
 it('drops work from the old host when a preview leaves and rejoins a multi-tab popout', async () => {
