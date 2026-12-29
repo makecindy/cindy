@@ -318,7 +318,7 @@ describe('classifyBotWorkspaceTasks', () => {
     const lane = (id: string, role: string) => makeSession({ id, title: id, source: 'bot', deviceLinkDeviceId: 'mac-2', companion: { id: 'bot-1', role } });
     h.remoteSessions = [lane('topic', 'thread'), lane('automation', 'routine'), lane('group-work', 'group'),
       makeSession({ id: 'task', title: 'task', deviceLinkDeviceId: 'mac-2' })];
-    const view = renderHook(() => useBotWorkspaceData({ id: 'bot-1', name: 'Cindy', sessionId: 'root-s1' }));
+    const view = renderHook(() => useBotWorkspaceData({ id: 'bot-1', sessionId: 'root-s1' }));
     expect(view.result.current.allTasks.map(({ session }) => session.id).sort()).toEqual(['automation', 'group-work', 'task']);
   });
   it('waits for delegated ownership before publishing the initial partner snapshot', async () => {

@@ -1528,7 +1528,7 @@ describe('remote companion topic list', () => {
       const view = render(<RemoteBotSessionView />);
       await openList();
       fireEvent.click(await screen.findByText('Older topic'));
-      await waitFor(() => expect(shownTopic()).toBeTruthy(), { timeout: 5000 });
+      await waitFor(() => expect(document.querySelector('[data-thread-session="older"]')).not.toBeNull(), { timeout: 5000 });
       return view;
     };
 
