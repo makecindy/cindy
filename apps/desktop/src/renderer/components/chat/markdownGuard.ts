@@ -230,11 +230,10 @@ export function shouldDegradeMarkdownToPlainText(
   let lineStart = 0;
   const len = content.length;
 
+  const lineBreaks = /\r\n?|\n/g;
   while (lineStart <= len) {
-    const newlineIndex = content.indexOf('\n', lineStart);
-    const rawEnd = newlineIndex === -1 ? len : newlineIndex;
-    const lineEnd = rawEnd > lineStart && content.charCodeAt(rawEnd - 1) === 13 ? rawEnd - 1 : rawEnd;
-    const line = content.slice(lineStart, lineEnd);
+    const lineBreak = lineBreaks.exec(content);
+    const line = content.slice(lineStart, lineBreak?.index ?? len);
 
     let consumedByFence = false;
     if (fence !== null) {
@@ -337,8 +336,8 @@ export function shouldDegradeMarkdownToPlainText(
       }
     }
 
-    if (newlineIndex === -1) break;
-    lineStart = newlineIndex + 1;
+    if (!lineBreak) break;
+    lineStart = lineBreaks.lastIndex;
   }
 
   return false;
@@ -361,11 +360,12 @@ function splitChunkAtAnchorLine(chunk: PlainTextChunk, anchorLine: number): Plai
 }
 
 export function splitPlainTextChunks(
-  content: string,
+  source: string,
   linesPerChunk = PLAIN_TEXT_FALLBACK_CHUNK_LINES,
   anchorLine?: number,
 ): PlainTextChunk[] {
-  if (content.length === 0) return [];
+  if (source.length === 0) return [];
+  const content = source.includes('\r') ? source.replace(/\r\n?/g, '\n') : source;
   const step = Math.max(1, linesPerChunk);
   const validAnchor =
     typeof anchorLine === 'number' && Number.isInteger(anchorLine) && anchorLine > 0
