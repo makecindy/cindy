@@ -274,10 +274,10 @@ before(async () => {
       },
     },
     subscriptionAccounts: {
-      runPluginEngineAccountCommand: (command) =>
+      runPluginEngineAccountCommand: (command, options) =>
         pluginEngineAccountCommandOverride
-          ? pluginEngineAccountCommandOverride(command)
-          : runPluginEngineAccountCommand(command),
+          ? pluginEngineAccountCommandOverride(command, options)
+          : runPluginEngineAccountCommand(command, options),
     },
     modelCatalog: {
       assertReceivedShareNotRemoved(shareId) {
@@ -583,10 +583,37 @@ test('subscription-accounts and subscription-pool:quota support reads, reject po
   assert.equal(secretRejected.ok, false);
   assert.match(secretRejected.error.message, /\[PERMISSION_DENIED\]/);
 
-  pluginEngineAccountCommandOverride = async () => {
+  const observedReadOptions = [];
+  pluginEngineAccountCommandOverride = async (command, options) => {
+    if (command.action === 'read') {
+      observedReadOptions.push({ forceRefresh: command.forceRefresh, options });
+      return { providerId: command.providerId, configured: true, strategy: 'order', accounts: [] };
+    }
     throw new Error('account_mismatch');
   };
   try {
+    const swrRead = await controller.invoke('host', {
+      channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
+      args: [{
+        action: 'read',
+        providerId: 'acp-plugin:antigravity:agy',
+      }],
+    });
+    assert.equal(swrRead.ok, true, JSON.stringify(swrRead));
+    const forcedRead = await controller.invoke('host', {
+      channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
+      args: [{
+        action: 'read',
+        providerId: 'acp-plugin:antigravity:agy',
+        forceRefresh: true,
+      }],
+    });
+    assert.equal(forcedRead.ok, true, JSON.stringify(forcedRead));
+    assert.deepEqual(observedReadOptions, [
+      { forceRefresh: undefined, options: { staleWhileRevalidate: true } },
+      { forceRefresh: true, options: undefined },
+    ]);
+
     const mismatch = await controller.invoke('host', {
       channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
       args: [{

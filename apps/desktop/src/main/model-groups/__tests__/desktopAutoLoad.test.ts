@@ -1154,6 +1154,17 @@ it('rechecks a partial ACP catalog before evaluating model group candidates and 
   host.route = { ...host.route, candidates: [{ ...target, agentDeviceId }] };
   expect(await resolver.resolve({ selection })).toMatchObject({ outcome: 'routed', route: { ...target, agentDeviceId } });
   expect(readRemotePluginEngines).toHaveBeenCalledWith(agentDeviceId, { catalog: true, forAdmission: true });
+
+  vi.mocked(readRemotePluginEngines).mockClear();
+  desktopModelGroupRuntime.invalidateRemoteCatalogs();
+  await desktopModelGroupRuntime.refreshAutoModelGroupRoutes({ waitRemote: false });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(readRemotePluginEngines).toHaveBeenCalledWith(agentDeviceId, {
+    catalog: true,
+    live: true,
+    captureSourceStatus: expect.any(Function),
+  });
 });
 
 it('does not let a slow tail cold ACP candidate block a ready primary, while still waiting when only slow cold ACP candidates can serve the route', async () => {

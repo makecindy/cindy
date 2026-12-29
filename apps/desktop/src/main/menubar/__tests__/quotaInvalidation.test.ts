@@ -528,6 +528,7 @@ it('coalesces plugin model evidence notifications into one overview and widget u
   try {
     await vi.advanceTimersByTimeAsync(0);
     expect(overview.latest()?.view.sources[0]).toMatchObject({ id: providerId, value: '91' });
+    expect(mocks.pluginPoolRead).toHaveBeenLastCalledWith(providerId, undefined, { background: true });
     const readsBefore = mocks.pluginPoolRead.mock.calls.length;
     mocks.pluginQuotaModels = ['orion-sonnet'];
     for (let i = 0; i < 3; i++) for (const notify of mocks.pluginQuotaModelListeners) notify();
@@ -536,6 +537,12 @@ it('coalesces plugin model evidence notifications into one overview and widget u
     expect(view?.sources[0]).toMatchObject({ id: providerId, value: '21' });
     expect(view && buildUsageWidgetSnapshot(view, Date.now(), () => null)?.sources[0]).toMatchObject({ id: providerId, value: '21' });
     expect(mocks.pluginPoolRead).toHaveBeenCalledTimes(readsBefore + 1);
+    overview.setInteractive(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.pluginPoolRead).toHaveBeenLastCalledWith(providerId, undefined, false);
+    overview.refresh(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.pluginPoolRead).toHaveBeenLastCalledWith(providerId, undefined, true);
   } finally { stop(); }
   expect(mocks.pluginQuotaModelListeners.size).toBe(0);
 });

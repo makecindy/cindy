@@ -89,7 +89,11 @@ export interface ModelGroupRuntimePorts {
     }[];
   }>;
   remoteViews?(agentDeviceId: string): Promise<{ views: ProviderView[]; stale: boolean; sourceStatusViews?: readonly ProviderView[] }>;
-  remotePluginEngines?(agentDeviceId: string, captureSourceStatus?: (views: readonly ModelGroupPluginSourceView[]) => void): Promise<readonly PluginEngineView[]>;
+  remotePluginEngines?(
+    agentDeviceId: string,
+    captureSourceStatus?: (views: readonly ModelGroupPluginSourceView[]) => void,
+    options?: { background?: boolean },
+  ): Promise<readonly PluginEngineView[]>;
   pricing?(): Promise<{ gateway: ModelPricingCatalog | null; reference: ModelPricingCatalog | null }>;
   listSshCodexProviders?(hostId: string): Promise<ProviderView[]>;
   readSession(sessionId: string): Promise<ModelGroupSwitchOfferSessionRow | null>;
@@ -234,12 +238,14 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
         const isPluginShare = isShare && shareProviderIds.length > 0 && shareProviderIds.every((id) => pluginEngineKeyFromProviderId(id) !== null);
         const isProviderOnlyShare = isShare && shareProviderIds.length > 0 && shareProviderIds.every((id) => pluginEngineKeyFromProviderId(id) === null);
         let pluginStatus: readonly ModelGroupPluginSourceView[] | undefined;
+        const readRemotePlugins = () => {
+          const onStatus = isShare ? undefined : (views: readonly ModelGroupPluginSourceView[]) => { pluginStatus = views; };
+          if (!waitForStartup) return ports.remotePluginEngines!(agentDeviceId, onStatus, { background: true });
+          return onStatus ? ports.remotePluginEngines!(agentDeviceId, onStatus) : ports.remotePluginEngines!(agentDeviceId);
+        };
         const [catalog, plugins] = await Promise.all([
           !isPluginShare && ports.remoteViews ? timeout(ports.remoteViews(agentDeviceId)) : Promise.resolve(null),
-          !isProviderOnlyShare && ports.remotePluginEngines
-            ? timeout(isShare ? ports.remotePluginEngines(agentDeviceId)
-              : ports.remotePluginEngines(agentDeviceId, views => { pluginStatus = views; }))
-            : Promise.resolve(null),
+          !isProviderOnlyShare && ports.remotePluginEngines ? timeout(readRemotePlugins()) : Promise.resolve(null),
         ]);
         if ((!isPluginShare && ports.remoteViews && (!catalog || catalog.stale))
           || (!isProviderOnlyShare && ports.remotePluginEngines && plugins === null)) incomplete = true;

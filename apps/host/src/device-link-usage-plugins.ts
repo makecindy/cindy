@@ -1175,7 +1175,10 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
     try {
       if (isPluginEngineProviderIdShape(command.providerId)) {
         const executePluginCommand = subPorts?.runPluginEngineAccountCommand ?? runPluginEngineAccountCommand;
-        if (readOnly) return await readRemoteSubscription(() => executePluginCommand(command));
+        if (readOnly) {
+          const swr = command.action === 'read' && command.forceRefresh !== true;
+          return await readRemoteSubscription(() => executePluginCommand(command, swr ? { staleWhileRevalidate: true } : undefined));
+        }
         const result = await executePluginCommand(command);
         assertCurrent();
         return result;

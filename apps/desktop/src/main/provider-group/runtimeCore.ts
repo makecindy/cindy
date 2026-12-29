@@ -321,7 +321,7 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
         const reply = await ports.remoteBackgroundInvoke(
           agentDeviceId,
           PLUGIN_ENGINES_INVOKE.LIST,
-          [],
+          [{ includeIcons: false, staleWhileRevalidate: true }],
           options?.live ? { liveProviderMetadata: true } : undefined,
         );
         if (!reply.ok) {

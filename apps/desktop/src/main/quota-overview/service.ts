@@ -665,8 +665,10 @@ export class QuotaOverviewService {
       nowMs,
       now: Date.now,
       listProviders: () => listQuotaProviders(background && !force, resetReads?.providers),
-      listPluginEngines: () => listPluginEngineViews(),
-      readPluginEnginePool: (providerId) => readPluginEnginePoolView(providerId, undefined, forceProvider(providerId)),
+      listPluginEngines: () => listPluginEngineViews(background && !force ? { allowStaleModels: true } : undefined),
+      readPluginEnginePool: (providerId) => forceProvider(providerId)
+        ? readPluginEnginePoolView(providerId, undefined, true)
+        : readPluginEnginePoolView(providerId, undefined, background ? { background: true } : false),
       readLocalPluginAccountQuotaModels,
       readSubscriptionCapacity: readMenubarCapacityEstimates,
       readPluginEngineUsage: (key, providerId) => this.readPluginUsage(key, forceProvider(providerId), nowMs),

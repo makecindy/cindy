@@ -414,7 +414,7 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
       if (!sharedIds.has(knownId)) pluginCatalogSnapshots.delete(knownId);
     }
     if (sharedIds.size === 0) return;
-    const viewsByProvider = new Map(listPluginEngineViews().map((view) => [view.providerId, view]));
+    const viewsByProvider = new Map(listPluginEngineViews({ allowStaleModels: true }).map((view) => [view.providerId, view]));
     for (const providerId of sharedIds) {
       const next = JSON.stringify(viewsByProvider.get(providerId) ?? null);
       const previous = pluginCatalogSnapshots.get(providerId);
@@ -815,7 +815,7 @@ const createLinkPorts: ProviderShareCreateLinkPorts = {
   remoteControlEnabled: () => readDeviceLinkSettings().remoteControlEnabled,
   remoteInvocationAllowed: providerId => isProviderShareInvocationAllowed(providerId, () => newProviderShareSource()),
   pluginEngineOffered: providerId => isPluginEngineOfferedToGuests(providerId),
-  pluginEngineView: providerId => listPluginEngineViews().find((item) => item.providerId === providerId),
+  pluginEngineView: providerId => listPluginEngineViews({ allowStaleModels: true }).find((item) => item.providerId === providerId),
   listProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
   deviceId: () => getDeviceId(),
   createLink: (input, assertCurrent) => providerShareApi.createLink(input, assertCurrent),
@@ -936,7 +936,7 @@ const memberTokenLimitPorts = {
   providerName: async (providerId: string) => {
     const fallback = getProviderShareHostSnapshot().find(share => share.providerId === providerId)?.providerLabel;
     if (pluginEngineKeyFromProviderId(providerId)) {
-      return listPluginEngineViews().find(entry => entry.providerId === providerId)?.name ?? fallback;
+      return listPluginEngineViews({ allowStaleModels: true }).find(entry => entry.providerId === providerId)?.name ?? fallback;
     }
     const providers = await getDesktopProviderService().listProviders({ allowSideEffects: false });
     return providers.find(entry => entry.id === providerId)?.name ?? fallback;
@@ -1215,7 +1215,7 @@ export function registerProviderShareIpc(options: { hostClientMode?: boolean; le
     },
     refreshPluginEngine: (providerId) => {
       if (!isPluginEngineOfferedToGuests(providerId)) return;
-      const view = listPluginEngineViews().find((entry) => entry.providerId === providerId);
+      const view = listPluginEngineViews({ allowStaleModels: true }).find((entry) => entry.providerId === providerId);
       if (view) requestPluginHarnessRefresh(Date.now(), view.ghostId);
     },
     insights,
