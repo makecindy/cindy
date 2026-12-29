@@ -518,6 +518,7 @@ test('phone verification requests a challenge before sending, then signup and bi
   assert.equal(calls[2][1].captchaToken, 'test-proof');
   assert.equal(await app.captchaResult('sample', url, message), false);
   await app.login('sample', '123456');
+  assert.deepEqual(calls.at(-1)[1].capabilities,['signup_confirmation_v1']);
   assert.equal(app.state.signup, true);
   assert.equal(calls.length, 4);
   await app.signup();
@@ -530,6 +531,12 @@ test('phone verification requests a challenge before sending, then signup and bi
   app.clearMethods();
   await assert.rejects(app.signup());
   await assert.rejects(app.bindAccount('123456'));
+  let social;
+  app.context={startAbility:async want=>{social=new URL(want.uri);}};
+  app.show({social:['wechat']});
+  await app.startSSO('wechat',true);
+  assert.equal(social.pathname,'/api/auth/social/wechat/authorize');
+  assert.equal(social.searchParams.get('capabilities'),'signup_confirmation_v1');
 });
 
 test('scan login only claims CN handoffs and ignores approval after cancellation', async () => {

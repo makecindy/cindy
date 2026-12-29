@@ -58,6 +58,7 @@ export async function authorize(context, deviceId, connectionId, locale, social 
     client_type: 'mobile', device_id: deviceId, redirect_uri: redirect,
     code_challenge: challenge, code_challenge_method: 'S256', client_state: state, ui_locale: locale
   })) params.set(key, value);
+  if (social) params.set('capabilities', 'signup_confirmation_v1');
   await saveSession({ state, verifier, deviceId, createdAt: Date.now() }, pendingKey);
   if (!current()) return;
   try {

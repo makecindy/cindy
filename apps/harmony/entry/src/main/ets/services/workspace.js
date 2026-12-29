@@ -575,7 +575,8 @@ export class Workspace {
   async login(phone, code) {
     if (!/^[0-9]{6}$/.test(code)) throw feedbackError('login_digits');
     const reply = await this.loginRequest('/phone/verify-code', {
-      phone, code, deviceId: this.id, clientType: 'mobile', locale: this.authLocale()
+      phone, code, deviceId: this.id, clientType: 'mobile', locale: this.authLocale(),
+      capabilities: ['signup_confirmation_v1']
     });
     if (reply) await this.completeLogin(reply);
   }
