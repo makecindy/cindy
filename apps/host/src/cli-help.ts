@@ -204,7 +204,7 @@ export function resolveHelpRequest(argv: readonly string[]): { topic: string | n
   const [first, ...rest] = argv;
   if (first === undefined) return null;
   if (HELP_FLAGS.has(first)) return { topic: null };
-  if (first === 'help') return { topic: rest[0] ?? null };
+  if (first === 'help') return { topic: HELP_FLAGS.has(rest[0]) ? first : rest[0] ?? null };
   if (rest.some(arg => HELP_FLAGS.has(arg))) return { topic: first };
   return null;
 }

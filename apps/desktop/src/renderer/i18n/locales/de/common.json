@@ -14344,6 +14344,7 @@
     "browser": {
       "newTab": "Neuer Tab",
       "audible": "Audio wird wiedergegeben",
+      "agentControlling": "Agent steuert diesen Tab",
       "urlPlaceholder": "URL oder Suchbegriff eingeben",
       "goBack": "Zurück",
       "goForward": "Vorwärts",
@@ -15513,6 +15514,7 @@
       "actionFailed": "Die Aktion wurde nicht abgeschlossen. Versuch es gleich noch einmal.",
       "deleteFailed": "Der Freund wurde nicht gelöscht.",
       "localCopyDeleted": "Nur die Kopie des Freundes auf diesem Computer wurde gelöscht.",
+      "importedAutomationsNotRestored": "Diese Automatisierungen in der ursprünglichen App wurden nicht wiederhergestellt: {{names}}.",
       "restart": "Freund neu starten",
       "restartDescription": "Stoppe den aktuellen Lauf und bereite einen Neustart vor. Gesprächsverlauf, Erinnerungen und Dateien bleiben erhalten.",
       "restarting": "Neustart läuft…",
