@@ -1,5 +1,7 @@
-import { readSessionWorktreeSize } from './sessionWorktreeSizeCore.js';
+import { legacySessionWorktreeSize, readSessionWorktreeSize } from './sessionWorktreeSizeCore.js';
 import { readSessionUnmergedStatus, UNMERGED_REQUEST_BUDGET_MS } from './sessionUnmergedCore.js';
+import { controlWorktreeDependencies, readWorktreeDependencyStatus } from './dependencyPrepCore.js';
+import { parseWorktreeDependencyControl, WORKTREE_DEPENDENCY_CHANNELS } from '../../shared/worktreeDependencies.js';
 import { checkoutAdvice } from './checkoutAdviceCore.js';
 import { createWorktreeCreateProgressEmitter } from './createProgressThrottleCore.js';
 import path from 'node:path';
@@ -245,7 +247,7 @@ export function registerWorktreeIpc(
     return readCandidateWorktreeSize(storageOwner(event), { viewId, path: directory, refresh: query.refresh === true });
   });
 
-  ipcMain.handle('worktree:current-size:v1', async (event, input: unknown) => {
+  const currentSize = async (event: Electron.IpcMainInvokeEvent, input: unknown) => {
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Worktree size is local only');
     assertTrustedAppRendererEvent(event);
     const query = requireObject(input);
@@ -266,7 +268,9 @@ export function registerWorktreeIpc(
       () => worktreeStore.readWorktreesForRead(getUserDataDir()),
       () => !isAppSessionBoundaryPending() && stamp.dataOwnerId === owner?.userId
         && stamp.ownerGeneration === getActiveDataOwnerPushStamp().ownerGeneration));
-  });
+  };
+  ipcMain.handle('worktree:current-size:v1', async (event, input) => legacySessionWorktreeSize(await currentSize(event, input)));
+  ipcMain.handle('worktree:current-size:v2', currentSize);
 
   ipcMain.handle('worktree:unmerged-status:v1', (event, input: unknown) => {
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Worktree merge status is local only');
@@ -342,6 +346,20 @@ export function registerWorktreeIpc(
       refreshDefaultSource: !context || isDesktopPlatform(context.controllerPlatform),
       ...(onProgress ? { onProgress } : {}),
     }).then(withTemporaryLocation);
+  });
+
+  ipcMain.handle(WORKTREE_DEPENDENCY_CHANNELS.STATUS, (event, sessionId: unknown) => {
+    if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Dependency preparation is local only');
+    assertTrustedAppRendererEvent(event);
+    return readWorktreeDependencyStatus(requireString(sessionId, 'sessionId'));
+  });
+
+  ipcMain.handle(WORKTREE_DEPENDENCY_CHANNELS.CONTROL, (event, input: unknown) => {
+    if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Dependency preparation is local only');
+    assertTrustedAppRendererEvent(event);
+    const request = parseWorktreeDependencyControl(input);
+    if (!request) throwIpcError('INVALID_PARAMS', 'Invalid dependency preparation request');
+    return controlWorktreeDependencies(request);
   });
 
   ipcMain.handle('worktree:detect-cwd', async (_e, req: DetectCwdReq) => {

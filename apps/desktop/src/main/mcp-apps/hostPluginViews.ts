@@ -138,7 +138,8 @@ export function createHostPluginViews(deps: {
       return (async () => {
         if (rest.length || typeof input.op !== 'string' || (sessionId !== null && typeof sessionId !== 'string'))
           throw createIpcError('INVALID_PARAMS', 'MCP_APP_INVALID_REQUEST');
-        if (input.deviceId !== undefined) throw createIpcError('UNSUPPORTED_CAPABILITY', 'MCP_APP_REMOTE_DEVICE_UNSUPPORTED');
+        if (input.deviceId !== undefined && (input.op !== 'open-resource' || typeof input.deviceId !== 'string'))
+          throw createIpcError('UNSUPPORTED_CAPABILITY', 'MCP_APP_REMOTE_DEVICE_UNSUPPORTED');
         if (!VIEW_OPS.has(input.op) && !DIRECT_OPS.has(input.op) || (input.input as { attachment?: unknown } | undefined)?.attachment !== undefined && input.op === 'plugin-action') throw createIpcError('UNSUPPORTED_CAPABILITY', 'MCP_APP_UNSUPPORTED');
         try {
           const from = owner();

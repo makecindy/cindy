@@ -3,12 +3,16 @@ export default {
   name: 'rich-answer',
   entry: './rich-answer-fixture.tsx',
   viewport: { width: 560, height: 480 },
-  real: 'RichAnswer controls, message preview, explicit click, submitted state and theme tokens',
+  real: 'RichAnswer controls, AssistantMessage list fallback, message preview, explicit click, submitted state and theme tokens',
   notCovered: 'Real host sending, queue delivery and model continuation; covered separately in isolated Desktop.',
   stubs: {
-    'src/renderer/contexts/AuthContext': 'export const useAuth = () => ({ user: { id: "rich-fixture" } }); export const useOptionalAuthUser = () => null; export const useOptionalDataOwnerGeneration = () => 0;',
+    'src/renderer/contexts/AuthContext': {
+      partial: 'export const useAuth = () => ({ user: { id: "rich-fixture" } }); export const useOptionalAuthUser = () => null; export const useOptionalDataOwnerGeneration = () => 0;',
+    },
   },
   cases: {
+    'at-list-limit': { about: 'AssistantMessage renders the list at the limit and an explicit send button' },
+    'oversized-answer': { about: 'AssistantMessage keeps the same send button after a guarded list' },
     range: { about: 'The track stays in place when a drag changes the digit count' },
     default: { about: 'Edit values and explicitly submit the displayed message' },
     narrow: { about: 'Controls and submitted message at 320px', viewport: { width: 320, height: 520 } },
@@ -27,6 +31,21 @@ export default {
     'side-by-side-options-narrow': { about: 'Long option and link button labels wrap inside 320px without horizontal overflow', viewport: { width: 320, height: 760 } },
   },
   async check(page, ui) {
+    if (ui.case === 'oversized-answer' || ui.case === 'at-list-limit') {
+      const degraded = ui.case === 'oversized-answer';
+      const button = page.getByRole('button', { name: '查看汇总' });
+      const sent = page.getByTestId('sent-messages').locator('p');
+      assert.equal(await page.locator('li').count(), degraded ? 0 : 10_000);
+      assert.equal(await page.locator('[data-markdown-plain-fallback] > div').count(), degraded ? 51 : 0);
+      assert.doesNotMatch(await page.locator('main').textContent(), /cindy-ui|"op"/);
+      assert.equal(await sent.count(), 0);
+      await button.scrollIntoViewIfNeeded();
+      await ui.capture('before-click');
+      await button.click();
+      await sent.waitFor();
+      assert.deepEqual(await sent.allTextContents(), ['请汇总检查结果。']);
+      return;
+    }
     if (ui.case === 'range') {
       const thumb = page.getByRole('slider', { name: '进度' });
       const track = page.locator('.cindy-slider-track');

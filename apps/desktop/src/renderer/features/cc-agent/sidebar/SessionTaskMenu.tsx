@@ -18,6 +18,7 @@ import {
   useSessionAttentionKind,
 } from '@/lib/sessionAttentionStore';
 import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
 import { useOrcaLeadWorkerAttention } from '../lib/orcaLeadWorkerAttention';
 import { SharedTaskButton } from '@/features/device-link/SharedTaskButton';
@@ -75,6 +76,7 @@ interface Props {
   allowSnoozeWhenWriteBlocked?: boolean;
   allowUnarchiveWhenWriteBlocked?: boolean;
   allowArchiveWhenWriteBlocked?: boolean;
+  allowDeleteWhenWriteBlocked?: boolean;
   sideOffset?: number;
   returnFocus: () => void;
   restoreFocusOnEscape?: boolean;
@@ -111,6 +113,8 @@ type TaskMenuDialog =
   | { kind: 'project-settings' }
   | SharedTaskExitTarget;
 
+const skipSubscription = () => () => {};
+
 export function SessionTaskMenu(props: Props) {
   const [dialog, setDialog] = useState<TaskMenuDialog | null>(null);
   if (!props.open && !dialog) return null;
@@ -125,6 +129,7 @@ function ActiveSessionTaskMenu({
   allowSnoozeWhenWriteBlocked = false,
   allowUnarchiveWhenWriteBlocked = false,
   allowArchiveWhenWriteBlocked = false,
+  allowDeleteWhenWriteBlocked = false,
   sideOffset = 4,
   returnFocus,
   restoreFocusOnEscape = false,
@@ -165,6 +170,16 @@ function ActiveSessionTaskMenu({
   const ownerGeneration = getDataOwnerGeneration().generation;
   const peer = parseSharedTaskPeer(session.deviceLinkDeviceId ?? '');
   const guest = peer?.role === 'host';
+  const previewOnly = useSyncExternalStore(
+    open && session.deviceLinkDeviceId ? remoteProjectsStore.subscribe : skipSubscription,
+    () => {
+      const deviceId = session.deviceLinkDeviceId;
+      if (!deviceId) return false;
+      const preview = remoteProjectsStore.getCreationPreview(session.id);
+      if (!preview || preview.handedOff || preview.row.deviceLinkDeviceId !== deviceId) return false;
+      return !remoteProjectsStore.getDeviceSessions(deviceId).some(row => row.id === session.id);
+    },
+  );
   const [sharing, setSharing] = useState<SharedTaskHostState | null>(null);
   const [copying, setCopying] = useState(false);
   const copyPending = useRef(false);
@@ -177,7 +192,7 @@ function ActiveSessionTaskMenu({
     };
   }, [dataOwnerId, ownerGeneration]);
   useEffect(() => {
-    if (!open || guest || session.status !== 'active') return;
+    if (!open || guest || previewOnly || session.status !== 'active') return;
     let disposed = false;
     const owner = getDataOwnerGeneration();
     setSharing(null);
@@ -193,6 +208,7 @@ function ActiveSessionTaskMenu({
           : window.electronAPI.sharedTask.host(command))) as SharedTaskHostState;
         if (!disposed && isDataOwnerGenerationCurrent(owner)) setSharing(result);
       } catch {
+        return;
       }
     };
     void load();
@@ -202,6 +218,7 @@ function ActiveSessionTaskMenu({
   }, [
     open,
     guest,
+    previewOnly,
     session.id,
     session.status,
     session.deviceLinkDeviceId,
@@ -502,7 +519,7 @@ function ActiveSessionTaskMenu({
                   ) : null}
                 </DropdownMenuItem>
               )}
-              {!teammateTask && (typeof tags === 'function' ? tags(effectiveTagsShortcut) : tags)}
+              {!teammateTask && !previewOnly && (typeof tags === 'function' ? tags(effectiveTagsShortcut) : tags)}
               {showRuntimePlugins && <DropdownMenuItem className={MENU_ITEM_CLASS}
                 disabled={ownerActionsBlocked} onSelect={() => setDialog({ kind: 'runtime-plugins' })}>
                 {t('runtimePlugins.title')}
@@ -517,7 +534,7 @@ function ActiveSessionTaskMenu({
             </DropdownMenuItem>
           )}
           {typeof copy === 'function' ? copy(effectiveCopyShortcut) : copy}
-          {session.status === 'active' &&
+          {!previewOnly && session.status === 'active' &&
             (hosted && !guest ? (
               <DropdownMenuSub>
                 <DropdownMenuSubTrigger className={MENU_ROW_CLASS}>
@@ -627,7 +644,7 @@ function ActiveSessionTaskMenu({
             {archived || handledCompleted
               ? !isArchivedOrcaWorkerSession(session) && item('unarchive', onUnarchive, ownerActionsBlocked && !allowUnarchiveWhenWriteBlocked)
               : !empty && item('archived', onArchive, ownerActionsBlocked && !(allowArchiveWhenWriteBlocked && !guest))}
-            {item('delete', onDelete, ownerActionsBlocked)}
+            {item('delete', onDelete, ownerActionsBlocked && !allowDeleteWhenWriteBlocked)}
           </div>
         )}
       </DropdownMenuContent>

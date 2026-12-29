@@ -11,11 +11,13 @@ import { matchesPluginSessionSource, type PluginSessionFilter } from '@cindy/mak
 import { mobileAgentNetRequiresEncryption } from '@/device-link/agentNetPreferences';
 import { useProjectArchiveAction } from './useProjectArchiveAction';
 import { useStableHomeSections, type HomeDisplayOrder } from './homeStableOrder';
+import { getEffectiveAppState, getSceneAppState, subscribeAppForegroundState, subscribeSceneAppState } from '@/platform/appForegroundState';
 import { playHaptic } from '@/platform/haptics';
 import { TaskSnoozeSheet } from './TaskSnoozeSheet';
 import { useHomePopupState } from './homePopupState';
 import { TaskInboxClearedState, randomClearedMood } from './TaskInboxClearedState';
 import { taskInboxWakeAt } from '@cindy/maker-shared/live-task-priority';
+import { pendingSessionInterruptionKind } from '@cindy/maker-shared/session-activity';
 import { buildInboxHomeSections } from './homeSections';
 import { startSessionOpen } from '@/debug/sessionOpen';
 import { recordHomeRowRender } from '@/debug/jankMetrics';
@@ -69,7 +71,6 @@ import {
   ActivityIndicator,
   Alert,
   Animated,
-  AppState,
   Platform,
   Modal,
   type NativeScrollEvent,
@@ -413,6 +414,7 @@ import {
   resolveHomeDeviceSyncIds,
   runHomeDeviceSyncBatch,
 } from '@/session/homeDeviceSync';
+import { releaseYieldingHome, useYieldToOpeningBody } from '@/session/homeYield';
 import { createHomeListFreshness, planHomeListFocusReturn } from '@/session/homeListFreshness';
 import { serializeNewSessionDeviceOptions } from '@/session/newSession';
 import {
@@ -593,6 +595,7 @@ function estimateHomeProjectChildHeight(
 }
 
 type RemoteListStatusFilter = Extract<RemoteSessionStatusFilter, 'active' | 'archived' | 'all'>;
+type HomeSyncRequest = { visible?: boolean; merged?: boolean; afterStale?: boolean };
 type HomeDeviceConnectionState = 'idle' | 'syncing' | 'failed';
 const EMPTY_INBOX_COLLAPSED: ReadonlySet<string> = new Set();
 
@@ -659,6 +662,7 @@ export interface MobileHomeProps {
   width?: number;
   currentSessionId?: string;
   highlightSidebarSelection?: boolean;
+  yieldsToBody?: boolean;
   currentDeviceId?: string;
   currentBotId?: string;
   currentGroupId?: string;
@@ -692,16 +696,18 @@ function useHomeFilterClock(enabled: boolean): number {
 export function MobileHome(props: MobileHomeProps) {
   const screenFocused = useIsFocused();
   const { accountGeneration } = useAuth();
+  const persistentColumn = sessionPaneLayout(useAdaptiveWindow()).persistent && props.width !== undefined;
+  const yielding = useYieldToOpeningBody(Platform.OS === 'android' && persistentColumn && props.yieldsToBody === true);
   return <AnimationVisibilityProvider visible={screenFocused && props.active !== false}>
-    <RemoteSessionStoreSubscriptionGate enabled={screenFocused}>
+    <RemoteSessionStoreSubscriptionGate enabled={screenFocused && !yielding}>
         <HomeRosterProvider key={accountGeneration}>
-          <HomeScreenContent {...props} />
+          <HomeScreenContent {...props} yielding={yielding} />
         </HomeRosterProvider>
     </RemoteSessionStoreSubscriptionGate>
   </AnimationVisibilityProvider>;
 }
 
-function HomeScreenContent({ active = true, width, newSessionInSystemBar = false, newSessionInHeader = false, currentSessionId, currentDeviceId, currentBotId, currentGroupId, highlightSidebarSelection, onSelectSession, runNavigation, newSessionActionRef, sessionRemovalBridgeRef }: MobileHomeProps) {
+function HomeScreenContent({ active = true, width, newSessionInSystemBar = false, newSessionInHeader = false, currentSessionId, currentDeviceId, currentBotId, currentGroupId, highlightSidebarSelection, onSelectSession, runNavigation, newSessionActionRef, sessionRemovalBridgeRef, yielding }: MobileHomeProps & { yielding: boolean }) {
   const { tasks: ownedSharedTasks, sessions: ownedSharedSessions } = useContext(OwnedSharedTasksContext);
   const HOME_LIST_SUBSCRIPTION_OWNER = `device-list:${useId()}`;
   const embedded = width !== undefined;
@@ -804,10 +810,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const sessions = useRemoteHomeSessions();
   const projectAliases = useRemoteProjectAliases();
   const syncInFlightRef = useRef<Promise<void> | null>(null);
-  const syncQueuedRef = useRef<{ visible?: boolean } | null>(null);
+  const syncQueuedRef = useRef<HomeSyncRequest | null>(null);
   const homeCacheDirectoryRef = useRef<ReadonlySet<string> | 'waiting' | null>('waiting');
   const pendingHomeCacheRestoreRef = useRef<(() => void) | null>(null);
-  const loadHomeRef = useRef<(options?: { visible?: boolean }) => Promise<void>>(async () => undefined);
+  const loadHomeRef = useRef<(options?: HomeSyncRequest) => Promise<void>>(async () => undefined);
   const homeLiveActivityIndexRef = useRef(new Map<string, RemoteSessionLiveActivity>());
   const devicesRef = useRef<DeviceView[]>([]);
   const directoryBudgetRef = useRef<{
@@ -874,8 +880,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const [homeListCacheHydrated, setHomeListCacheHydrated] = useState(false);
   const [homeViewPreferencesHydrated, setHomeViewPreferencesHydrated] = useState(restoredView);
   const [refreshing, setRefreshing] = useState(false);
-  const [homeAppActive, setHomeAppActive] = useState(AppState.currentState === 'active');
-  const [homeAppBackgrounded, setHomeAppBackgrounded] = useState(AppState.currentState === 'background');
+  const [homeAppActive, setHomeAppActive] = useState(() => getEffectiveAppState() === 'active');
+  const [homeAppBackgrounded, setHomeAppBackgrounded] = useState(() => getEffectiveAppState() === 'background');
   const displayOrderScopeRef = useRef('');
   const [displayOrderSeed, setDisplayOrderSeed] = useState<HomeDisplayOrder | null>(null);
   const [displayOrderRevision, setDisplayOrderRevision] = useRetainedHomeState(viewSession, 'displayOrderRevision', 0);
@@ -976,7 +982,13 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const runDisclosure = disclosure.run;
   const prepareListDisclosure = disclosure.prepare;
   const animateListChange = useCallback((apply: () => void) => runDisclosure(apply, { nested: true }), [runDisclosure]);
-  const replayNoticeVisible = active && screenFocused && homeAppActive;
+  const [replayNoticeSceneActive, setReplayNoticeSceneActive] = useState(() => getSceneAppState() === 'active');
+  useEffect(() => {
+    const subscription = subscribeSceneAppState(state => setReplayNoticeSceneActive(state === 'active'));
+    setReplayNoticeSceneActive(getSceneAppState() === 'active');
+    return () => subscription.remove();
+  }, []);
+  const replayNoticeVisible = active && screenFocused && replayNoticeSceneActive;
   const { report: reportReplayNotice, message: replayNotice } = useOfflineInboxReplayNotice(replayNoticeVisible);
   const scheduleIndexRef = useRef<ReadonlyMap<string, RemoteSessionScheduleInfo>>(new Map());
   const taskListModeRef = useRef<'tasks' | 'inbox'>('tasks');
@@ -1460,7 +1472,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     if (homeAccountGenerationRef.current !== expectedAccountGeneration) return;
     if (!homeSyncTargetDeviceIdsRef.current.has(deviceId)) return;
     const pendingSeq = markHomeScheduleIndexDirty(deviceId);
-    if (!screenFocusedRef.current || AppState.currentState !== 'active') return;
+    if (!screenFocusedRef.current || getEffectiveAppState() !== 'active') return;
     const includeHistory = requestedListFilter === 'archived'
       && archivedPageNeedsScheduleHistory(deviceId, sessionIds, remoteSessionStore.getHomeSessions());
     const expectedHomeSyncGeneration = options?.homeSyncGeneration
@@ -1471,12 +1483,12 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     ) return;
     void homeDeviceSyncLimiterRef.current.run(async () => {
       if (
-        !screenFocusedRef.current || AppState.currentState !== 'active'
+        !screenFocusedRef.current || getEffectiveAppState() !== 'active'
         || homeAccountGenerationRef.current !== expectedAccountGeneration
         || !isCurrentHomeSyncTarget(deviceId, expectedHomeSyncGeneration)
       ) return null;
       return loadDeviceSessionScheduleIndex(deviceId, invoke,
-        () => screenFocusedRef.current && AppState.currentState === 'active'
+        () => screenFocusedRef.current && getEffectiveAppState() === 'active'
           && homeAccountGenerationRef.current === expectedAccountGeneration
           && isCurrentHomeSyncTarget(deviceId, expectedHomeSyncGeneration), includeHistory);
     })
@@ -1806,7 +1818,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     }
   }, [accountGeneration, invoke]);
 
-  const loadHome = useCallback(async (options: { visible?: boolean } = {}) => {
+  const loadHome = useCallback(async (options: HomeSyncRequest = {}) => {
     const rosterVersionAtStart = rosterVersionRef.current;
     const accountGenerationAtStart = accountGeneration;
     const relayRouteGenerationAtStart = homeRelayRouteGeneration;
@@ -1816,7 +1828,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     const visible = options.visible === true;
     if (visible) setRefreshing(true);
     if (syncInFlightRef.current) {
-      syncQueuedRef.current = options;
+      syncQueuedRef.current = { ...options, merged: false };
       return syncInFlightRef.current.finally(() => {
         if (visible && homeAccountGenerationRef.current === accountGenerationAtStart) {
           setRefreshing(false);
@@ -1860,6 +1872,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       if (!screenFocusedRef.current) return;
       const now = Date.now();
       const staleDirectory = res.stale === true;
+      if (staleDirectory && options.merged) {
+        syncQueuedRef.current ??= { visible: false, afterStale: true };
+      }
       const directoryComplete = !staleDirectory && res.partial !== true;
       let budgetToken = 0;
       if (res.displayBudget) {
@@ -2026,7 +2041,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         const queued = syncQueuedRef.current;
         if (queued) {
           syncQueuedRef.current = null;
-          void loadHomeRef.current(queued);
+          const left = !screenFocusedRef.current || homeAccountGenerationRef.current !== accountGenerationAtStart;
+          if (!queued.afterStale || !left) void loadHomeRef.current(queued);
         }
         if (!syncInFlightRef.current) {
           const restore = pendingHomeCacheRestoreRef.current;
@@ -2339,12 +2355,21 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     }
   }, [refreshDeviceScheduleIndex]);
 
+  const silentHomeSyncThisTickRef = useRef<{ loadHome: typeof loadHome; request: HomeSyncRequest } | null>(null);
   const startSilentHomeSync = useCallback(() => {
+    const thisTick = silentHomeSyncThisTickRef.current;
+    if (thisTick?.loadHome === loadHome) {
+      thisTick.request.merged = true;
+      return;
+    }
     requestHomeFullReload();
     if (!screenFocusedRef.current) return;
-    if (!deviceIdentityCacheReady || !homeListCacheHydrated || !homeViewPreferencesHydrated) return;
-    void loadHome({ visible: false });
-  }, [deviceIdentityCacheReady, homeListCacheHydrated, homeViewPreferencesHydrated, loadHome, requestHomeFullReload]);
+    if (!deviceIdentityCacheReady || !homeListCacheHydrated || !homeViewPreferencesHydrated || yielding) return;
+    const request: HomeSyncRequest = { visible: false };
+    silentHomeSyncThisTickRef.current = { loadHome, request };
+    queueMicrotask(() => { silentHomeSyncThisTickRef.current = null; });
+    void loadHome(request);
+  }, [deviceIdentityCacheReady, homeListCacheHydrated, homeViewPreferencesHydrated, loadHome, requestHomeFullReload, yielding]);
 
   const shouldRetryHomeDirectory = screenFocused && active && homeAppActive && status === 'online'
     && network !== 'unavailable' && !isBlockingConnectionIssue(connectionIssue)
@@ -2352,7 +2377,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   useEffect(() => {
     if (!shouldRetryHomeDirectory) return;
     const retry = setTimeout(() => {
-      if (!screenFocusedRef.current || AppState.currentState !== 'active' || syncInFlightRef.current) return;
+      if (!screenFocusedRef.current || getEffectiveAppState() !== 'active' || syncInFlightRef.current) return;
       startSilentHomeSync();
     }, 15_000 * 2 ** Math.min(homeDirectoryRetryAttempt - 1, 2));
     return () => clearTimeout(retry);
@@ -2447,8 +2472,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   }, [HOME_LIST_SUBSCRIPTION_OWNER, rosterVersion]);
 
   useEffect(() => {
+    const state = getEffectiveAppState();
+    setHomeAppActive(state === 'active');
+    setHomeAppBackgrounded(state === 'background');
     startSilentHomeSync();
-    const subscription = AppState.addEventListener('change', (nextState) => {
+    const subscription = subscribeAppForegroundState((nextState) => {
       setHomeAppActive(nextState === 'active');
       setHomeAppBackgrounded(nextState === 'background');
       if (nextState === 'background') cancelWaitingOpen();
@@ -2737,7 +2765,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     }
     let controller: AbortController | undefined;
     const discover = () => {
-      if (AppState.currentState !== 'active' || (controller && !controller.signal.aborted)) return;
+      if (getEffectiveAppState() !== 'active' || (controller && !controller.signal.aborted)) return;
       if (validatedHomeCollectionsRef.current.key !== discoveryScopeKey) {
         validatedHomeCollectionsRef.current = { key: discoveryScopeKey, at: new Map() };
       }
@@ -2768,7 +2796,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         (deviceId, channel, args) => invoke(deviceId, channel, args, {
           background: true,
           preSend: () => {
-            if (!isCurrent() || !screenFocusedRef.current || AppState.currentState !== 'active'
+            if (!isCurrent() || !screenFocusedRef.current || getEffectiveAppState() !== 'active'
               || !discoveryDevicesRef.current.some((device) => device.deviceId === deviceId && device.canOpen))
               throw new Error('Remote discovery superseded');
           },
@@ -2782,7 +2810,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       });
     };
     discover();
-    const subscription = AppState.addEventListener('change', (state) => {
+    const subscription = subscribeAppForegroundState((state) => {
       if (state === 'active') discover();
       else {
         validatedHomeCollectionsRef.current = { key: '', at: new Map() };
@@ -3446,7 +3474,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     return () => clearTimeout(timer);
   }, [homeSessions, screenFocused, inboxNow, homeAutoRuns]);
   useEffect(() => {
-    const subscription = AppState.addEventListener('change', state => {
+    const subscription = subscribeAppForegroundState(state => {
       if (state === 'active') remoteSessionStore.updateWithHomeList(() => setInboxNow(Date.now()));
     });
     return () => subscription.remove();
@@ -5252,6 +5280,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     <HomeActiveSelectionProvider value={activeSelection}>
     <View
       ref={homeRootRef}
+      onTouchStart={releaseYieldingHome}
       style={[styles.safeArea, { paddingLeft: embedded ? 0 : edgePadding.paddingLeft, paddingRight: embedded ? 0 : edgePadding.paddingRight }]}
       testID="devices.screen"
     >
@@ -5392,13 +5421,13 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       </View>
 
       {residentList.enabled ? (
-        <ResidentHomeList focused={screenFocused && active} column={embedded} top={chromeHeight}
+        <ResidentHomeList focused={screenFocused && active} yielding={yielding} column={embedded} top={chromeHeight}
           left={embedded ? 0 : edgePadding.paddingLeft} right={embedded ? 0 : edgePadding.paddingRight}>
           <HomeActiveSelectionProvider value={activeSelection}>
-              <View pointerEvents="box-none" style={{ flex: 1, paddingLeft: embedded ? 0 : edgePadding.paddingLeft, paddingRight: embedded ? 0 : edgePadding.paddingRight }}>
+              <View onTouchStart={releaseYieldingHome} pointerEvents="box-none" style={{ flex: 1, paddingLeft: embedded ? 0 : edgePadding.paddingLeft, paddingRight: embedded ? 0 : edgePadding.paddingRight }}>
                 {homeListNode}
               </View>
-              <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, { top: -chromeHeight }]}>
+              <View onTouchStart={releaseYieldingHome} pointerEvents="box-none" style={[StyleSheet.absoluteFill, { top: -chromeHeight }]}>
                 {homeListOverlays}
               </View>
           </HomeActiveSelectionProvider>
@@ -7005,7 +7034,10 @@ function HomeSessionRowInner({
     const primary = statusTarget;
     if (primary) onOpenSession(primary);
   };
-  const groupRowOpensPrimary = !!group && (attention || rightStatus === 'error') && !groupExpanded;
+  const groupRowOpensPrimary = !!group && !groupExpanded && (
+    attention || rightStatus === 'error'
+    || (rightStatus === 'awaiting' && pendingSessionInterruptionKind(statusTarget.session) === 'awaiting-answer')
+  );
   const accessibilityTitle = [item.title, pluginName, sharedRole === 'owned' ? t('sharedTask.roleHost') : undefined]
     .filter(Boolean).join(', ');
   const attributedTo = !group && taskTeammate

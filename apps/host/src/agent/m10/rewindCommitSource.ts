@@ -20,6 +20,7 @@ export interface RewindSources {
   isDocumentCurrent(document: string): boolean;
   holdGeneration(): number;
   assertWritable(session: Session | undefined, id: string): void;
+  underway?(): void;
   drain(session: Session | undefined): Promise<void>;
   publish(session: Pick<Session, 'id'>, ids: string[], beforeDelivery: () => void): Promise<void>;
   restoreWorkspace?: RestoreWorkspace | ((session: Session, targetClientId: string, beforeWrite: () => void) => Promise<void>);
@@ -214,7 +215,7 @@ export function bindRewindCommitSource(ports: RewindSources) {
       args: { sessionId: id, targetClientId, targetMessageId: anchor.id, targetCreatedAt: anchor.createdAt,
         expectedClearedAt: anchor.clear, requireLatestUser, now: Date.now() },
       allowFileRestore: restore,
-      authority: { original, current, assertRecipient, assertWriter,
+      authority: { original, current, assertRecipient, assertWriter, underway: ports.underway,
         clearBoundary: () => withDb(db => readAnchor(db, task, targetClientId).clear) },
       effects: {
         restoreWorkspace: restore && typeof workspace === 'function' && original ? async check => {

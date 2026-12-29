@@ -3,6 +3,7 @@ import { basename, formatBytes } from '@/features/cc-agent/workdir-browse/lib/fi
 import type {
   WorktreeCleanupCandidate,
   WorktreeCleanupCandidatesResponse,
+  WorktreeCurrentSize,
 } from '../../../shared/worktreeWorkspaceClutter';
 
 export const WORKTREE_RECLAIM_HIGHLIGHT_BYTES = 512 * 1024 * 1024;
@@ -153,7 +154,7 @@ export function computeWorktreeStorageViewModel(params: {
   activeSessions: readonly Session[];
   runningSessionIds: ReadonlySet<string>;
   suppressCurrentArchive?: boolean;
-  currentSize?: { bytes: number; measuredAt: number } | null;
+  currentSize?: WorktreeCurrentSize | null;
   nowMs?: number;
 }): WorktreeStorageViewModel {
   const {
@@ -184,7 +185,12 @@ export function computeWorktreeStorageViewModel(params: {
       : item;
     const currentSize = isCurrentCheckout ? params.currentSize : null;
     const candidate = currentSize && (protectedItem.sizeMeasuredAt ?? -Infinity) < currentSize.measuredAt
-      ? { ...protectedItem, sizeBytes: currentSize.bytes, sizeMeasuredAt: currentSize.measuredAt, sizeApproximate: false }
+      ? {
+          ...protectedItem,
+          sizeBytes: currentSize.bytes,
+          sizeMeasuredAt: currentSize.measuredAt,
+          sizeApproximate: currentSize.approximate === true,
+        }
       : protectedItem;
     const sizeBytes = candidate.sizeBytes ?? 0;
     const approximate = candidate.sizeApproximate === true;
