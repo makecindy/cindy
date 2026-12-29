@@ -3,6 +3,7 @@ import { HiddenChatGroupsSheet } from './HiddenChatGroups';
 import { useHomePopupState } from './homePopupState';
 import {
   TEAMMATE_AVATAR,
+  formatTeammateUnreadBadgeCount,
   hasUnacknowledgedPartnerTaskDone,
   mergeTeammateTaskStatus,
   resolveTeammateStatus,
@@ -499,6 +500,10 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     activeTasksByTeammate,
     teammateKeyForRow,
   );
+  const [stripWidth, setStripWidth] = useState(0);
+  const [stripContentWidth, setStripContentWidth] = useState(0);
+  const stripOverflows = showStrip && stripWidth > 0 && stripContentWidth > stripWidth + 0.5;
+  const showHeaderUnread = (headerOnly || stripOverflows) && ordinaryGroupUnreadTotal > 0;
   const strongAttentionLabel = [
     hasNonGroupUnread ? t('devices.companions.unread') : '',
     mentioned ? t('groupChat.thread.mentioned') : '',
@@ -778,7 +783,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
           delayLongPress={SESSION_ROW_LONG_PRESS_MS}
           onLongPress={hasOptions ? openOptions : undefined}
           onPress={toggleCollapsed} onPressIn={prepareDisclosure}
-          rowStyle={[list.projectRow, styles.headerToggle, summaryOnHeader && ordinaryGroupUnreadTotal > 0 && styles.headerToggleCompact]} style={({ pressed }) => pressed && mobileInteractionStyles.pressed} testID="home.teammatesHeader">
+          rowStyle={[list.projectRow, styles.headerToggle, showHeaderUnread && styles.headerToggleCompact]} style={({ pressed }) => pressed && mobileInteractionStyles.pressed} testID="home.teammatesHeader">
           {collapsed
             ? <ChevronRight color={colors.textSecondary} size={iconSize.xl} strokeWidth={iconStroke.regular} />
             : <ChevronDown color={colors.textSecondary} size={iconSize.xl} strokeWidth={iconStroke.regular} />}
@@ -786,7 +791,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
           {(collapsed && !headerOnly) || !entries.length ? null : <Text style={list.projectCount} numberOfLines={1}>{entries.length}</Text>}
           {summaryOnHeader && strongAttentionLabel ? <View style={attentionStyle} testID="home.teammatesAttention" /> : null}
         </HomeReadingRow>
-        {summaryOnHeader && ordinaryGroupUnreadTotal > 0 ? (
+        {showHeaderUnread ? (
           <HomeReadingRow
             accessibilityRole="button"
             accessibilityLabel={ordinaryGroupUnreadLabel}
@@ -842,7 +847,9 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
         );
         return (
           <DisclosureItem exit>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.strip} testID="home.teammatesStrip">
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.strip} testID="home.teammatesStrip"
+              onLayout={event => setStripWidth(event.nativeEvent.layout.width)}
+              onContentSizeChange={setStripContentWidth}>
               {pinnedEntries.map(renderStripCell)}
               {pinnedEntries.length > 0 && unpinnedEntries.length > 0 ? (
                 <View
@@ -1089,6 +1096,10 @@ function GroupStripCell({ entry, pinned, selected: isCurrent, online, connected,
   const unread = groupOuter
     ? groupOuter.unread
     : isRemoteResourceUnread(user?.id ?? '', row.host.deviceId, row.item.ref.id, display.lastReplyAt);
+  const groupUnreadCount = groupOuter && groupOuter.unread
+    ? Math.max(1, groupOuter.unreadCount ?? 1)
+    : undefined;
+  const mutedUnread = groupOuter ? groupOuter.mutedUnread : false;
   const mentioned = groupOuter ? groupOuter.mentioned : false;
   const working = !group && online && !!display.generation;
   const baseStatus = groupOuter
@@ -1098,7 +1109,20 @@ function GroupStripCell({ entry, pinned, selected: isCurrent, online, connected,
   const dimmed = group ? !online : connected === false && !quiet;
   const offline = dimmed ? t('devices.resources.hostOffline') : '';
   return <HomeReadingRow accessibilityRole="button" disabled={group && !online} accessibilityState={{ disabled: group && !online, ...(isCurrent === undefined ? {} : { selected: isCurrent }) }}
-    accessibilityLabel={[title, pinned ? t('devices.companions.pinned') : '', offline, status !== 'idle' ? t(`devices.companions.avatarStatus.${status}`) : '', mentioned ? t('groupChat.thread.mentioned') : '', unread ? t('devices.companions.unread') : ''].filter(Boolean).join(', ')}
+    accessibilityLabel={[
+      title,
+      pinned ? t('devices.companions.pinned') : '',
+      offline,
+      status !== 'idle' ? t(`devices.companions.avatarStatus.${status}`) : '',
+      mentioned ? t('groupChat.thread.mentioned') : '',
+      groupUnreadCount !== undefined
+        ? `${t('devices.companions.unread')} ${formatTeammateUnreadBadgeCount(groupUnreadCount)}`
+        : unread
+          ? t('devices.companions.unread')
+          : mutedUnread
+            ? t('groupChat.settings.notifications.mentions')
+            : '',
+    ].filter(Boolean).join(', ')}
     accessibilityActions={onTogglePin ? [{ name: 'togglePin', label: t(pinned ? 'devices.companions.unpin' : 'devices.companions.pin') }] : undefined}
     onAccessibilityAction={onTogglePin ? (event) => { if (event.nativeEvent.actionName === 'togglePin') onTogglePin(); } : undefined}
     delayLongPress={onLongPress ? SESSION_ROW_LONG_PRESS_MS : undefined}
@@ -1112,7 +1136,14 @@ function GroupStripCell({ entry, pinned, selected: isCurrent, online, connected,
             members={botGroupAvatarMembers(row, i18n.language, identityFor)} />
           : <RemoteCompanionAvatar avatar={display.avatar} deviceId={row.host.deviceId} name={title} online={connected === true} size={STRIP_AVATAR_SIZE} framed />}
       </View>
-      <TeammateStatusDot status={status} group={group} mentioned={mentioned} cutoutColor={activeFill} />
+      <TeammateStatusDot
+        status={status}
+        group={group}
+        mentioned={mentioned}
+        unreadCount={groupUnreadCount}
+        mutedUnread={mutedUnread}
+        cutoutColor={activeFill}
+      />
     </View>
     <Text style={styles.cellName} numberOfLines={1}>{title}</Text>
   </HomeReadingRow>;
