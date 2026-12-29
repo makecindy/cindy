@@ -1,5 +1,6 @@
 import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
+import { withLocalProviderGroupAccounts, type ProviderGroupConfig } from '../../shared/providerGroup.js';
 import type { ProviderShareCommand } from '../../shared/providerShare.js';
 import type {
   CustodyQuotaAccount,
@@ -417,6 +418,19 @@ export function parseCustodyListResponse(raw: unknown): CustodyListResponse {
     items.push(parsed);
   }
   return { enabled: true, consoleUrlPath, items };
+}
+
+export function resolveLocalCustodyGroupMemberProviderIds(
+  providerId: string,
+  readGroup: (providerId: string) => ProviderGroupConfig | null,
+): readonly string[] | null {
+  if (pluginEngineKeyFromProviderId(providerId)) return null;
+  const group = readGroup(providerId);
+  if (!group) return null;
+  return withLocalProviderGroupAccounts(group, providerId)
+    .members
+    .filter((member) => member.kind === 'local')
+    .map((member) => member.providerId);
 }
 
 export interface ProviderShareCustodyPorts {

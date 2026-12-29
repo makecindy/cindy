@@ -4,13 +4,20 @@ import { createHostProviderShareOwnerWriteApi, hostProviderShareOwnerRuntime } f
 import type { HostShareUsageLedger } from './provider-share-usage.js';
 import { assembleShareService, type ShareAssemblyInputs, type ServiceWriter, type AccountGrant, type BoundGuests, type ConnectedGuests } from './provider-share-wiring.js';
 import { captureProviderManagementScope } from '../../../desktop/src/main/provider-group/managementScope.js';
+import { createProviderGroupStore } from '../../../desktop/src/main/provider-group/storeCore.js';
+import { createProviderGroupStoreView } from '../../../desktop/src/main/provider-group/storeViewCore.js';
+import { onPluginHarnessActivity } from '../../../desktop/src/main/cindy-brain/pluginHarnesses.js';
 import {
   createProviderShareCustodyService,
   PROVIDER_SHARE_CUSTODY_ERROR_CODES,
+  resolveLocalCustodyGroupMemberProviderIds,
   type ProviderShareCustodyPorts,
 } from '../../../desktop/src/main/device-link/providerShareCustodyCore.js';
 import type { ProviderShareHostReadinessPorts } from '../../../desktop/src/main/device-link/providerShareOwnerWriteCore.js';
+import { onProviderShareUsageRecorded } from '../../../desktop/src/main/device-link/providerShareUsageStore.js';
+import { onProviderPartyUsageRecorded } from '../../../desktop/src/main/usage/providerPartyUsageStore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import type { ProviderGroupConfig } from '../../../desktop/src/shared/providerGroup.js';
 import { createHostShareAccess } from '../agent/wave4/providerShareAccessCore.js';
 import {
   createProviderShareAvailabilityGate,
@@ -79,6 +86,8 @@ interface Management {
     agentNet?: OwnerInput['agentNet'];
     ownerLinks?: Parameters<Parameters<typeof withOwnerPost>[1]>[1]['link'];
     link?: OwnerInput['link'];
+    forceV1ForProvider?: OwnerInput['forceV1ForProvider'];
+    forceLegacyProvider?: OwnerInput['forceLegacyProvider'];
     memberNotes: OwnerGate['memberNotes']; approvalWindows: OwnerGate['approvalWindows'];
     captureOwner(): () => void; assertCurrent(): void; listSource: NonNullable<OwnerInput['listSource']>;
   }): OwnerLocal;
@@ -90,6 +99,8 @@ export interface HostProviderShareCustodyDeps {
   serverApi: ReturnType<typeof createHostServerApi>;
   readiness: Omit<ProviderShareHostReadinessPorts, 'requireRunning'>;
   deviceName(): string;
+  readProviderGroup?(providerId: string): ProviderGroupConfig | null;
+  readLocalGroupMemberProviderIds?: ProviderShareCustodyPorts['readLocalGroupMemberProviderIds'];
   resolveConsoleUrl(consoleUrlPath: string): Promise<string | null>;
   ownedChanged(): void;
   timers?: Pick<ProviderShareCustodyPorts, 'scheduleTimer' | 'cancelTimer' | 'random'>;
@@ -124,6 +135,9 @@ export interface HostProviderShareCommandDeps {
 }
 
 const boundLedgers = new WeakMap<SharedAuthority, HostShareUsageLedger>();
+const hostProviderGroupView = createProviderGroupStoreView(createProviderGroupStore({
+  withAvailabilityPolicyMutation: async (_providerId, work) => work(),
+}));
 
 export function createHostProviderShareCommand(deps: HostProviderShareCommandDeps) {
   let stopped = false;
@@ -269,8 +283,14 @@ export function createHostProviderShareCommand(deps: HostProviderShareCommandDep
     readLocalQuotaAccounts: (providerId, options) => (
       deps.quota?.quota ? deps.quota.quota.accounts(providerId, options) : Promise.resolve([])
     ),
+    readLocalGroupMemberProviderIds: custodyDeps.readLocalGroupMemberProviderIds ?? (providerId => (
+      resolveLocalCustodyGroupMemberProviderIds(
+        providerId,
+        custodyDeps.readProviderGroup ?? (id => hostProviderGroupView.readProviderGroup(id)),
+      )
+    )),
     resolveConsoleUrl: custodyDeps.resolveConsoleUrl,
-    markShareHostActive: () => undefined,
+    markShareHostActive: () => { lifecycle.owner()?.markActive(); },
     refreshShareHost: reason => lifecycle.refresh(reason).catch(() => undefined),
     ownedChanged: custodyDeps.ownedChanged,
     ...(custodyDeps.timers?.scheduleTimer ? { scheduleTimer: custodyDeps.timers.scheduleTimer } : {}),
@@ -278,6 +298,10 @@ export function createHostProviderShareCommand(deps: HostProviderShareCommandDep
     ...(custodyDeps.timers?.random ? { random: custodyDeps.timers.random } : {}),
     ...(custodyDeps.warn ? { logWarn: custodyDeps.warn } : {}),
   });
+  const custodyLinkRouting = custodyService ? {
+    forceV1ForProvider: (providerId: string, check: () => void) => custodyService.shouldForceV1(providerId, check),
+    forceLegacyProvider: (providerId: string) => custodyService.isEverHosted(providerId),
+  } : {};
 
   const ports: ProviderShareLocalPorts = {
     ...(deps.ownerView ? { 'owner-view': createHostProviderShareOwnerLocal({ ...deps.ownerView, captureOwner, assertCurrent }) } : {}),
@@ -285,6 +309,7 @@ export function createHostProviderShareCommand(deps: HostProviderShareCommandDep
       'owner-write': createHostProviderShareOwnerWrite({
         ...deps.ownerWrite, lifecycle, lists, profileHoldGeneration: owned.profileHoldGeneration, captureOwner, assertCurrent,
         ...(deps.agentNet ? { agentNet: deps.agentNet } : {}),
+        ...custodyLinkRouting,
         listSource: shareId => lifecycle.listSource(shareId),
       }),
     } : {}),
@@ -322,6 +347,7 @@ export function createHostProviderShareCommand(deps: HostProviderShareCommandDep
               const port = management.create({
                 owner() { const current = owner(); return current && hostProviderShareOwnerRuntime(current); },
                 api, agentNet: routes?.agentNet, ownerLinks: routes?.link, link: config.link,
+                ...custodyLinkRouting,
                 memberNotes: gate.memberNotes, approvalWindows: gate.approvalWindows,
                 captureOwner, assertCurrent, listSource: lifecycle.listSource,
               })(registration, action) ?? throwIpcError('INVALID_PARAMS', 'Unsupported owner command');
@@ -438,16 +464,40 @@ export function createHostProviderShareCommand(deps: HostProviderShareCommandDep
   } satisfies typeof connected : connected;
   let custodyStarted = false;
   let lastCustodyRuntimeKey: string | null = null;
+  let custodyActivitySubs: Array<() => void> = [];
+  const stopCustodyActivity = () => {
+    for (const unsubscribe of custodyActivitySubs.splice(0)) {
+      try { unsubscribe(); } catch { }
+    }
+  };
+  const startCustodyActivity = () => {
+    stopCustodyActivity();
+    if (!custodyService) return;
+    const subs: Array<() => void> = [];
+    for (const register of [
+      () => onProviderPartyUsageRecorded(providerId => custodyService.recordActivity(providerId)),
+      () => onProviderShareUsageRecorded(providerId => custodyService.recordActivity(providerId)),
+      () => onPluginHarnessActivity(engineKey => custodyService.recordActivity(engineKey)),
+    ]) {
+      try {
+        const off = register();
+        if (typeof off === 'function') subs.push(off);
+      } catch { }
+    }
+    custodyActivitySubs = subs;
+  };
   const syncCustodyLifecycle = () => {
     if (!custodyService || stopped || !custodyStarted) return;
     const runtimeKey = lifecycle.runtimeKey();
     if (!runtimeKey) {
       lastCustodyRuntimeKey = null;
+      stopCustodyActivity();
       custodyService.stop();
       return;
     }
     if (runtimeKey === lastCustodyRuntimeKey) return;
     lastCustodyRuntimeKey = runtimeKey;
+    startCustodyActivity();
     custodyService.start();
   };
   const detach = [
@@ -501,6 +551,7 @@ export function createHostProviderShareCommand(deps: HostProviderShareCommandDep
       stopped = true;
       custodyStarted = false;
       lastCustodyRuntimeKey = null;
+      stopCustodyActivity();
       for (const controller of custodyControllers) {
         if (!controller.signal.aborted) {
           controller.abort(new Error('Share command stopped'));

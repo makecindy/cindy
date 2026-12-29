@@ -10,6 +10,7 @@ import { isXaiSubscriptionProviderId } from '../../../desktop/src/main/maker-hos
 import { resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { PluginEngineView } from '../../../desktop/src/shared/pluginEngines.js';
+import type { ProviderGroupConfig } from '../../../desktop/src/shared/providerGroup.js';
 import type { RemoteAgentLimitUsage } from '../../../desktop/src/shared/remoteAgentLimits.js';
 import type { ModelPricingCatalog } from '../../../desktop/src/shared/regionalMoney.js';
 import type { HostEnterpriseQuotaReader } from '../agent/enterprise-quota.js';
@@ -80,6 +81,7 @@ export interface HostShareLocalPortsSources {
   serverApi: ReturnType<typeof createHostServerApi>;
   accountFacts: ShareQuotaLoginSources['facts'];
   providerConfig(): ProviderConfig | null;
+  readProviderGroup?(providerId: string): ProviderGroupConfig | null;
   owner(): string;
   held(): boolean;
   holdGeneration(): number;
@@ -201,6 +203,7 @@ export function createHostProviderShareLocalPorts(sources: HostShareLocalPortsSo
         deviceId: link.deviceId,
       },
       deviceName: () => deviceName(),
+      ...(sources.readProviderGroup ? { readProviderGroup: sources.readProviderGroup } : {}),
       resolveConsoleUrl: async consoleUrlPath => resolveHostConsoleUrl(sources.endpoints().authApiBaseUrl, consoleUrlPath),
       ownedChanged,
       warn: (message, detail) => { log.warn(message, detail); },

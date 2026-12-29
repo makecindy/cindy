@@ -689,3 +689,55 @@ test('member notes are written only while the captured member is still current',
   await assert.rejects(commit(stale.local, { action: 'set-member-note', memberId: 'm1', note: 'x' }), code('PRECONDITION_FAILED'));
   assert.equal(stale.calls.some(call => call.startsWith('note:')), false);
 });
+
+test('custody-forced V1 create-link bypasses selected Agent-Net routes, formats a V1 link, and fails closed when legacy is disabled or discovery fails', async () => {
+  const forced = harness({
+    forceV1ForProvider: async (providerId, check) => {
+      check();
+      return providerId === 'openai';
+    },
+    forceLegacyProvider: providerId => providerId === 'openai',
+  });
+  forced.state.selected = { v: 3, kind: 'provider-share', resourceId: '', server: 'https://relay.example' };
+  const created = await commit(forced.local, { action: 'create-link', providerId: 'openai' });
+  assert.deepEqual(created, {
+    link: 'https://share.example/inv',
+    expiresAt: '2026-12-22T00:00:00.000Z',
+    linkId: 'l1',
+  });
+  assert.ok(forced.calls.some(call => call.startsWith('api:create:OpenAI:card-legacy')), forced.calls.join());
+  assert.equal(forced.calls.some(call => call.startsWith('route:create') || call.startsWith('service:') || call.startsWith('aliases:')), false);
+
+  const legacyDisabled = harness({
+    forceV1ForProvider: async () => true,
+  });
+  legacyDisabled.state.selected = { v: 3, kind: 'provider-share', resourceId: '', server: 'https://relay.example' };
+  legacyDisabled.state.legacy = false;
+  await assert.rejects(
+    commit(legacyDisabled.local, { action: 'create-link', providerId: 'openai' }),
+    code('REMOTE_AGENT_SHARE_LEGACY_DISABLED'),
+  );
+  assert.equal(legacyDisabled.calls.some(call => call.startsWith('route:create') || call.startsWith('api:create')), false);
+
+  const failedDiscovery = harness({
+    forceV1ForProvider: async () => {
+      throw Object.assign(new Error('CUSTODY_UNAVAILABLE'), { code: 'SHARE_READ_FAILED' });
+    },
+  });
+  failedDiscovery.state.selected = { v: 3, kind: 'provider-share', resourceId: '', server: 'https://relay.example' };
+  await assert.rejects(
+    commit(failedDiscovery.local, { action: 'create-link', providerId: 'openai' }),
+    code('SHARE_READ_FAILED'),
+  );
+  assert.equal(failedDiscovery.calls.some(call => call.startsWith('route:create') || call.startsWith('api:create')), false);
+
+  const pendingAgentNet = harness({
+    forceV1ForProvider: async () => true,
+    forceLegacyProvider: providerId => providerId === 'openai',
+  });
+  pendingAgentNet.state.active = true;
+  pendingAgentNet.state.selected = null;
+  pendingAgentNet.state.legacy = true;
+  const legacyWhileConnecting = await commit(pendingAgentNet.local, { action: 'create-link', providerId: 'openai' });
+  assert.equal((legacyWhileConnecting as { link: string }).link, 'https://share.example/inv');
+});

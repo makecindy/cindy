@@ -1,6 +1,4 @@
 import { createIpcError } from '../../shared/ipc-errors.js';
-import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
-import { withLocalProviderGroupAccounts } from '../../shared/providerGroup.js';
 import {
   activeOwnerScopeKey,
   getDataOwnerLifetime,
@@ -25,6 +23,7 @@ import { deviceName } from './deviceName.js';
 import {
   createProviderShareCustodyService,
   PROVIDER_SHARE_CUSTODY_ERROR_CODES,
+  resolveLocalCustodyGroupMemberProviderIds,
   type ProviderShareCustodyService,
 } from './providerShareCustodyCore.js';
 import { markProviderShareHostActive, refreshProviderShareHost } from './providerShareHost.js';
@@ -144,15 +143,7 @@ export function createDesktopProviderShareCustodyService(deps: {
       { method: 'PUT', body: snapshot, timeoutMs: 20_000 },
     ),
     readLocalQuotaAccounts: (providerId, options) => readProviderShareQuotaAccounts(providerId, options),
-    readLocalGroupMemberProviderIds: (providerId) => {
-      if (pluginEngineKeyFromProviderId(providerId)) return null;
-      const group = readProviderGroup(providerId);
-      if (!group) return null;
-      return withLocalProviderGroupAccounts(group, providerId)
-        .members
-        .filter((member) => member.kind === 'local')
-        .map((member) => member.providerId);
-    },
+    readLocalGroupMemberProviderIds: (providerId) => resolveLocalCustodyGroupMemberProviderIds(providerId, readProviderGroup),
     resolveConsoleUrl: (consoleUrlPath) => {
       try {
         return buildConsolePageUrl(getClientEndpoint('authApiBaseUrl'), consoleUrlPath);
