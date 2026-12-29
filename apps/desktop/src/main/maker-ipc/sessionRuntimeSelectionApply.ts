@@ -138,6 +138,7 @@ export type ApplySessionRuntimeSelection = (
   persistedRoute?: true;
   effectiveProviderId?: string | null;
   effectiveModelId?: string;
+  effectiveEffort?: string;
   contextWindowConfirmationRequired?: number;
   contextTokensForConfirmation?: number;
   deferForAccountHandoff?: true;
@@ -730,6 +731,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           persistedRoute: true as const,
           effectiveModelId: target.model,
           effectiveProviderId: runtimeStatus.providerId,
+          effectiveEffort: effort ?? '',
         };
         if (internalOptions.modelChoiceCommit || internalOptions.source === 'agent') await broadcastSessionRuntimeProjection(sessionId);
         if (isDeviceLinkInvoke()) markRemoteSettingPersistedInsideHandler(response);
