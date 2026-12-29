@@ -1,12 +1,8 @@
 import { PanelLeftClose, PanelLeftOpen } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
+import { View } from 'react-native';
 import { iconSize, iconStroke, useTheme } from '@/theme';
 import { HomeHeaderGlassButton } from './HomeHeaderGlassButton';
-
-export interface SessionSidebarToggleState {
-  collapsed: boolean;
-  onToggle(): void;
-}
 
 export function SessionSidebarToggleButton({
   collapsed,
@@ -27,7 +23,9 @@ export function SessionSidebarToggleButton({
       onPress={onPress}
       testID={testID}
     >
-      <Icon color={colors.textPrimary} size={iconSize.action} strokeWidth={iconStroke.regular} />
+      <View pointerEvents="none">
+        <Icon color={colors.textPrimary} size={iconSize.action} strokeWidth={iconStroke.regular} />
+      </View>
     </HomeHeaderGlassButton>
   );
 }

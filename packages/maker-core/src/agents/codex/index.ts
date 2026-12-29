@@ -312,6 +312,7 @@ import {
   resolveEffectiveCredentialModeFromAuthSource,
 } from '../credential-mode.js';
 import {
+  JSONRPC_ERROR_CODE,
   Method,
   codexErrorInfoTag,
   type AskForApproval,
@@ -1003,6 +1004,16 @@ function missingResumeProvider(error: unknown, selectedProvider: string | undefi
 function isExactArchivedThreadResumeError(error: unknown, threadId: string): boolean {
   return isExactThreadLookupError(error,
     `codex app-server thread/resume error -32600: session ${threadId} is archived. Run \`codex unarchive ${threadId}\` to unarchive it first.`);
+}
+
+function isSummaryForkRejection(error: unknown, threadId: string, summaryProvider: string | null | undefined): boolean {
+  if (!(error instanceof AppServerResponseError) || error.method !== Method.ThreadFork || error.data !== undefined) return false;
+  if (error.code === JSONRPC_ERROR_CODE.METHOD_NOT_FOUND) return error.detail === 'Method not found';
+  return error.code === JSONRPC_ERROR_CODE.INVALID_REQUEST && (
+    error.detail === `no rollout found for thread id ${threadId}`
+    || isExactArchivedThreadForkError(error, threadId)
+    || (!!summaryProvider && error.detail === `failed to load configuration: Model provider \`${summaryProvider}\` not found`)
+  );
 }
 
 function isExactArchivedThreadForkError(error: unknown, threadId: string): boolean {
@@ -2229,6 +2240,7 @@ export class CodexAgent extends BaseAgent {
     promise: Promise<void> | null;
   }>();
   private hostRetirementResults = new WeakMap<AppServerHost, Promise<void>>();
+  private exitConfirmedHosts = new WeakSet<AppServerHost>();
 
   private codexHome: string | null = null;
 
@@ -2854,6 +2866,7 @@ export class CodexAgent extends BaseAgent {
       nativeSubscriptionAccount?: NativeSubscriptionAccount;
       providerId?: string;
       ignoreBindingLeases?: number;
+      dedicatedSessionId?: string;
       routeIsCurrent?: () => boolean;
       routeSignal?: AbortSignal;
       reuseExistingUtilityHost?: boolean;
@@ -3111,6 +3124,7 @@ assertRouteCurrent();
         opts.customContextProviderId,
         opts.nativeSubscriptionAccount,
         opts.linkedSessions,
+        opts.dedicatedSessionId,
       ).finally(() => {
         const current = this.hostPromises.get(key);
         if (current?.promise === promise) this.hostPromises.delete(key);
@@ -3377,6 +3391,7 @@ assertRouteCurrent();
     customContextProviderId?: string | null,
     nativeSubscriptionAccount?: NativeSubscriptionAccount,
     linkedSessions?: boolean,
+    dedicatedSessionId?: string,
   ): Promise<AppServerHost> {
     const assertCurrentGeneration = (stage: string): void => {
       if (routeIsCurrent && !routeIsCurrent()) throw new CodexRouteSelectionChangedError();
@@ -3691,6 +3706,7 @@ assertRouteCurrent();
           : catalogArgs,
         onProcessSpawned: (pid, child) => this.deps.registerLocalCodexAppServerProcess?.({
           pid, child,
+          ...(dedicatedSessionId ? { sessionId: dedicatedSessionId } : {}),
           role:
             hostPurpose === 'control-plane'
               ? 'control-plane-service'
@@ -3727,6 +3743,10 @@ assertRouteCurrent();
       codexOpenAiWebSocketsEnabled,
       codexSubagentRoutingProfile,
       onRetired: hostRetirementCleanup,
+      onProcessExitConfirmed: () => {
+        this.exitConfirmedHosts.add(host);
+        this.settleLateConfirmedHostExit(key, host);
+      },
       onAuthInvalidated: (reason) => {
         const usesLocalAuth = !remoteHostId && !nativeSubscriptionAccount && localAuthPolicy !== 'isolated';
         this.deps.logger.warn('codex auth invalidated', {
@@ -4950,6 +4970,7 @@ assertRouteCurrent();
       if ((item as { type?: unknown } | undefined)?.type !== 'contextCompaction') normalModelWorkTurnIds.add(turnId);
     };
     const SUMMARY_RECOVERY = 'remote-compaction-summary';
+    const SUMMARY_PROVIDER_MISMATCH = 'Codex did not apply the summary compaction provider';
     const UNSUPPORTED_PERSISTED_ITEM_CONTEXT_RECOVERY = 'unsupported_persisted_item_context';
     const UNSUPPORTED_PERSISTED_ITEM_CONTEXT_RE =
       /\bunsupported_persisted_item_context\b|persisted response contains[\s\S]{0,160}\bcannot replay\b/i;
@@ -4965,6 +4986,7 @@ assertRouteCurrent();
       inputAcceptedInNativeHistory: boolean;
       attempt: number;
       automaticRecoveryAttempted: boolean;
+      compactProxyMessage?: string;
       pendingAutomaticRecovery: { deadTurnId: string; reason: string } | null;
       timer: { kind: TurnReplayRetryPolicy['kind']; handle: ReturnType<typeof setTimeout> } | null;
       inFlight: boolean;
@@ -5561,6 +5583,8 @@ assertRouteCurrent();
       acquireHostBindingLeaseIfNeeded();
       return await this.getHost(opts.remoteHostId, credentialMode, {
         nativeSubscriptionAccount,
+        ...(sid && (accountSessionHost || reviewMode || usesCustomContextHost || guestCodexHome)
+          ? { dedicatedSessionId: sid } : {}),
         ...(localToolCatalog ? {keyOverride:currentHostKey,localToolCatalog} : {}),
         ...(companionEnvironment ? { keyOverride: currentHostKey } : {}),
         ...(accountProviderId ? { providerId: accountProviderId } : {}),
@@ -8247,7 +8271,7 @@ assertRouteCurrent();
         }
         if (retainHistory && resp.modelProvider !== localSummaryProvider) {
           await unsubscribeDetachedThread(nextThreadId, 'summary fallback identity mismatch', false);
-          throw new Error('Codex did not apply the summary compaction provider');
+          throw new Error(SUMMARY_PROVIDER_MISMATCH);
         }
         codexThreadModelProviderId = resp.modelProvider?.trim() || undefined;
         if (nextThreadId !== previousThreadId) {
@@ -11499,6 +11523,19 @@ assertRouteCurrent();
       });
     }
 
+    const compactProxyMessage = (
+      error: Parameters<typeof classifyCodexError>[0],
+      downshiftRejection?: CodexDownshiftModelRejection,
+    ): string | undefined => {
+      const { message } = classifyCodexError(error, downshiftRejection, false, false, true, true);
+      return codexCompactProxyLimit(message) ? message : undefined;
+    };
+
+    const awaitingSummaryAfterProxyLimit = (turnId: string): boolean =>
+      !!overloadRetry?.compactProxyMessage && overloadRetry.automaticRecoveryAttempted
+      && threadModelProvider === localSummaryProvider
+      && !normalModelWorkTurnIds.has(turnId) && !completedSummaryRecoveryTurnIds.has(turnId);
+
     const retryTurnAfterAutomaticRecovery = (deadTurnId: string, reason: string): boolean => {
       const state = overloadRetry;
       if (!state || closed || state.automaticRecoveryAttempted || state.isCancelled()) return false;
@@ -11565,6 +11602,7 @@ assertRouteCurrent();
 
       state.inFlight = true;
       publishModelRequestRetry();
+      let recoveryLimitMessage: string | undefined;
       void (async () => {
         if (summaryRecovery) {
           const previousProvider = threadModelProvider;
@@ -11579,6 +11617,10 @@ assertRouteCurrent();
               threadModelProvider = previousProvider;
               threadUsesWebSocket = previousWebSocket;
               await host.selectModelProvider?.(previousProvider);
+              if (isSummaryForkRejection(error, previousThread, localSummaryProvider)
+                || (error instanceof Error && error.message === SUMMARY_PROVIDER_MISMATCH)) {
+                recoveryLimitMessage = state.compactProxyMessage;
+              }
             }
             throw error;
           }
@@ -11602,6 +11644,11 @@ assertRouteCurrent();
           reason,
           error: retryError instanceof Error ? retryError.message : String(retryError),
         });
+        if (summaryRecovery && awaitingSummaryAfterProxyLimit(currentTurnId ?? '')) {
+          const message = retryError instanceof AppServerResponseError && retryError.method === Method.TurnStart
+            ? retryError.detail : retryError instanceof Error ? retryError.message : String(retryError);
+          recoveryLimitMessage = compactProxyMessage({ message });
+        }
         quarantineTurnsAfterStartFailure('HTTP recovery turn/start retry failed', {
           ownsSession: sendGeneration === state.sendGen,
         });
@@ -11609,7 +11656,7 @@ assertRouteCurrent();
         eventQueue.push({
           type: 'error',
           data: {
-            message: `Codex automatic recovery failed: ${String(retryError)}`,
+            message: recoveryLimitMessage ?? `Codex automatic recovery failed: ${String(retryError)}`,
             isTerminal: true,
           },
           source: 'codex',
@@ -11755,6 +11802,7 @@ assertRouteCurrent();
       if (hasProducedOutput && !summaryRecovery && reason !== UNSUPPORTED_PERSISTED_ITEM_CONTEXT_RECOVERY) {
         return false;
       }
+      state.compactProxyMessage = summaryRecovery ? compactProxyMessage(error, downshiftRejection) : undefined;
       state.pendingAutomaticRecovery = {
         deadTurnId,
         reason,
@@ -11870,7 +11918,7 @@ assertRouteCurrent();
       completedTurnIds.add(turn.id);
       asyncQuestionItemsByTurn.delete(turn.id);
       blockedAsyncQuestionItemsByTurn.delete(turn.id);
-      const wasCompacting = compactingTurnIds.delete(turn.id);
+      const wasCompacting = compactingTurnIds.delete(turn.id) || awaitingSummaryAfterProxyLimit(turn.id);
       normalModelWorkTurnIds.delete(turn.id);
       completedSummaryRecoveryTurnIds.delete(turn.id);
       abandonPendingCapabilitySteersForTurn(turn.id);
@@ -13675,7 +13723,8 @@ assertRouteCurrent();
         translateErrorNotification(effectiveParams, errorEventQueue, {
           rt: translatorRt,
           log,
-          compacting: compactingTurnIds.has(effectiveParams.turnId || currentTurnId || ''),
+          compacting: compactingTurnIds.has(effectiveParams.turnId || currentTurnId || '')
+            || awaitingSummaryAfterProxyLimit(effectiveParams.turnId || currentTurnId || ''),
           observedUpstreamServerError: !effectiveParams.willRetry && observedUpstreamServerError(params.threadId, params.turnId),
           observedRequestBudgetExceeded: !effectiveParams.willRetry && !isTransportError
             && observedRequestBudgetExceeded(params.threadId, params.turnId, effectiveParams.error),
@@ -15518,6 +15567,7 @@ assertRouteCurrent();
   ): Promise<boolean> {
     if (opts.remoteHostId) return false;
     const observedHosts = new Set<AppServerHost>();
+    const retriedRetirements = new Set<AppServerHost>();
     for (let attempt = 0; attempt < 8; attempt += 1) {
       const hosts = new Map([...this.hosts].filter(([key]) => key.startsWith('local')));
       const generations = new Map([...this.hostGenerations].filter(([key]) => key.startsWith('local')));
@@ -15535,7 +15585,12 @@ assertRouteCurrent();
       };
       const settleRetirements = async () => {
         for (const [key, entry] of this.retiringHosts) {
-          if (key.startsWith('local')) observedHosts.add(entry.host);
+          if (!key.startsWith('local')) continue;
+          if (!entry.promise && !observedHosts.has(entry.host) && !retriedRetirements.has(entry.host)) {
+            retriedRetirements.add(entry.host);
+            void this.beginHostRetirement(key, entry.host, 'recheck retirement before thread transfer').catch(() => undefined);
+          }
+          observedHosts.add(entry.host);
         }
         await awaitCodexRouteSelection(Promise.all([...observedHosts].map((host) =>
           this.hostRetirementResults.get(host))), this.routeResolutionAbort.signal);
@@ -16169,6 +16224,15 @@ assertRouteCurrent();
     });
   }
 
+  private settleLateConfirmedHostExit(key: string, host: AppServerHost): void {
+    const retiring = this.retiringHosts.get(key);
+    if (!retiring || retiring.host !== host || retiring.promise) return;
+    this.exitConfirmedHosts.delete(host);
+    void this.beginHostRetirement(key, host, 'confirmed late app-server exit').then(() => {
+      this.deps.logger.info('codex retiring host exit confirmed; retirement completed', { key });
+    }, () => undefined);
+  }
+
   private beginHostRetirement(key: string, host: AppServerHost, reason: string): Promise<void> {
     this.cancelIdleHostRetirement(key);
     const existing = this.retiringHosts.get(key);
@@ -16178,14 +16242,19 @@ assertRouteCurrent();
       generation: this.hostGenerations.get(key) ?? 0,
       promise: null as Promise<void> | null,
     };
+    this.exitConfirmedHosts.delete(host);
     const promise = Promise.resolve().then(() => host.retire(reason, { throwOnTransportError: true }));
     entry.promise = promise;
     this.hostRetirementResults.set(host, promise);
     this.retiringHosts.set(key, entry);
     void promise.then(() => {
+      this.exitConfirmedHosts.delete(host);
       if (this.retiringHosts.get(key) === entry) this.retiringHosts.delete(key);
     }, () => {
       if (entry.promise === promise) entry.promise = null;
+      if (this.retiringHosts.get(key) === entry && this.exitConfirmedHosts.has(host)) {
+        this.settleLateConfirmedHostExit(key, host);
+      }
     });
     return promise;
   }

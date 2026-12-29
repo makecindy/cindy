@@ -242,13 +242,14 @@ export function createHostIpcRoute(deps) {
       if (scope !== null) {
         if (trustedNativeClient !== true || !validDocument || !ingress.dataOwnerId)
           return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Native window required');
-        const writable = channel === 'maker:set-writable-dirs';
+        const creates = channel === 'local-db:sessions:create:v2';
+        const writable = creates || channel === 'maker:set-writable-dirs';
         const relocate = channel === 'local-db:session-import:relocate';
         settlement = documents.bind(ctx, { instance, stream, document: documentId, owner: ctx.owner }, body.documentTicket,
           () => {
             assertCallerAuthorized?.();
             return ownerIsCurrent(ctx.owner) && !signal.aborted;
-          }, writable, body.args, body.writableSelections, confirm ? {
+          }, writable, creates ? [body.args[0].id, body.args[0].writableDirs] : body.args, body.writableSelections, confirm ? {
             ...deletionTransport,
             next: () => deps.instanceId === instance && ownerIsCurrent({ dataOwnerId: null,
               ownerGeneration: ctx.owner.ownerGeneration + 1 }) && deletionTransport.next(),

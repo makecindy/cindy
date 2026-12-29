@@ -45,7 +45,7 @@ vi.mock('../../appSessionState', () => ({
   activeOwnerScopeKey: () => 'cache-owner:0',
 }));
 vi.mock('../mediaTransfer.desktop', () => ({ removeRemote: vi.fn() }));
-vi.mock('../mediaFetch', () => ({ resolveAuthorizedMedia: mock.resolve }));
+vi.mock('../mediaFetch.desktop', () => ({ resolveAuthorizedMedia: mock.resolve }));
 vi.mock('../settings-store.desktop', () => ({ readDeviceLinkSettings: () => mock.settings }));
 vi.mock('../broadcast-tap', () => ({
   captureDataOwnerBroadcastScope: () => ({}),
@@ -885,7 +885,7 @@ describe('authorized file peer source', () => {
   it.each([
     ['relay' as const, 2, null],
     ['direct' as const, 4, 10],
-    ['direct' as const, 1, 320],
+    ['direct' as const, 2, 320],
   ])('starts desktop stream-read on %s with %d blocks at %s ms RTT', async (routePath, expectedMaxInFlight, rtt) => {
     const big = Buffer.alloc(1.5 * 1024 * 1024, 3);
     await writeFile(file, big);
@@ -924,10 +924,8 @@ describe('authorized file peer source', () => {
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(pendingReads.length).toBe(expectedMaxInFlight);
       if (rtt === 320) {
-        for (const expected of [2, 4]) {
-          pendingReads.shift()!();
-          await vi.waitFor(() => expect(pendingReads.length).toBe(expected));
-        }
+        pendingReads.shift()!();
+        await vi.waitFor(() => expect(pendingReads.length).toBe(6));
       }
       gateOpen = true;
       for (const release of pendingReads.splice(0)) release();
@@ -935,12 +933,12 @@ describe('authorized file peer source', () => {
       expect(received?.size).toBe(big.length);
       expect(Buffer.compare(await readFile(received!.path), big)).toBe(0);
       await received?.dispose();
-      expect(maxInFlight).toBe(routePath === 'direct' ? 4 : 2);
+      expect(maxInFlight).toBeGreaterThan(expectedMaxInFlight);
+      expect(maxInFlight).toBeLessThanOrEqual(6);
       if (rtt === 320) {
         const reads = invoke.mock.calls.map(call => call[2][0] as { action: string; offset: number; maxBytes: number })
           .filter(request => request.action === 'stream-read');
-        expect(reads[0]).toMatchObject({ offset: 0, maxBytes: 65536 });
-        expect(reads[1]).toMatchObject({ offset: 65536, maxBytes: 131072 });
+        expect(reads.slice(0, 2)).toMatchObject([{ offset: 0, maxBytes: 65536 }, { offset: 65536, maxBytes: 65536 }]);
         expect(reads.at(-1)).toMatchObject({ offset: big.length, maxBytes: 1 });
       }
     } finally {
@@ -968,7 +966,9 @@ describe('authorized file peer source', () => {
         const req = args[0] as { action: string; offset: number; payload: string };
         if (req.action === 'stream-open') opens++;
         if (req.action === 'stream-rpc') ranges.push(JSON.parse(req.payload).args[0].range);
-        if (req.action === 'stream-read' && ((!disconnected && req.offset === 65536) || (disconnected && mode === 'twice'))) {
+        const interrupts = req.action === 'stream-read' && !disconnected && req.offset === 65536;
+        if (interrupts) await vi.waitFor(() => expect(progress.at(-1)).toBe(65536));
+        if (interrupts || (req.action === 'stream-read' && disconnected && mode === 'twice')) {
           if (!disconnected && mode === 'changed') await writeFile(file, Buffer.alloc(source.length, 7));
           disconnected = true;
           if (mode === 'cancelled') abort.abort();

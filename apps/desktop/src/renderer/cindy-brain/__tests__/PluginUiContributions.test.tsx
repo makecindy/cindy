@@ -5,16 +5,17 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import { TaskComposerPet, TaskPetInput } from '../ComposerPetSlot';
 import { webcrypto } from 'node:crypto';
 import { composerPetApproval, messageActionApproval, type GhostHostUiContribution } from '@cindy/plugin-protocol';
-import { MessageActionContext, PluginMessageSurface } from '../PluginMessageSurface';
+import { MessageActionContext, MessageLayoutContext, MessageSpan, PluginMessageBody, PluginMessageSurface } from '../PluginMessageSurface';
 import { Editor } from '@tiptap/core';
 import Document from '@tiptap/extension-document';
 import Paragraph from '@tiptap/extension-paragraph';
 import Text from '@tiptap/extension-text';
 import { getApprovedGhostHostUi, type InstalledGhost } from '../../../shared/ghost';
+import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import { NativePluginUiState } from '../../../main/mcp-apps/nativeState';
 import { parsePluginUiUpdates } from '../../../main/mcp-apps/pluginUiInterests';
 import { createGhostPageBridge } from '../../../shared/ghostPageBridge';
-import type { PluginUiStateChange } from '../../../shared/pluginUi';
+import type { PluginMessageItem, PluginUiControlState, PluginUiStateChange } from '../../../shared/pluginUi';
 import { getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { registerPluginUiDraftEditor, pluginUiDraftSnapshot, subscribePluginUiDraft, startPluginUiComposerAction, finishPluginUiComposerAction } from '../pluginUiContext';
@@ -43,7 +44,7 @@ vi.mock('../PluginUiView', async () => {
     return <div>Local page{petSurface !== undefined && <button onClick={onUnavailable}>Fail</button>}</div>;
   } };
 });
-import { createRef, memo } from 'react';
+import { createRef, memo, useContext } from 'react';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES, PluginUiBody, PluginUiComposerActionScope, PluginUiComposerActionStatus, PluginUiProvider, PluginUiSlot, PluginUiSlotControls, PluginUiWorkdirButton, PluginUiSidebarSections, readPluginUiEntries, renderPluginUiBody, usePluginUiMessageCandidates, type PluginUiMessageCandidates } from '../PluginUiContributions';
 
 let receive: ((update: { epoch: string; updates: PluginUiStateChange[] }) => void) | undefined;
@@ -165,17 +166,347 @@ it('renders an icon only on assistant replies and reads the chosen reply only on
   });
   expect((buttons[2] as HTMLButtonElement).disabled).toBe(true);
   expect(buttons[2].getAttribute('aria-label')).toBe('New lookup');
+  expect(buttons[2].getAttribute('aria-busy')).toBe('true');
+  await act(async () => {
+    await api.ui.updateContribution('lookup', () => ({ title: 'Reading more',
+      message: { version: actions()[2].version, busy: true,
+        items: [{ block: '0.0', position: 'after', text: 'First note' }] } }), target);
+  });
+  const progress = await screen.findByRole('button', { name: 'Reading more' });
+  expect(progress.getAttribute('aria-busy')).toBe('true');
+  expect(progress.getAttribute('aria-expanded')).toBe('true');
+  expect((progress as HTMLButtonElement).disabled).toBe(false);
+  expect(buttons[0].hasAttribute('aria-expanded')).toBe(false);
   await act(async () => {
     await api.ui.updateContribution('lookup', () => ({ message: { version: actions()[2].version,
       items: [{ block: '0.0', position: 'after', text: 'New note' }] } }), target);
   });
+  await waitFor(() => expect(buttons[2].getAttribute('aria-busy')).toBe('false'));
+  expect(buttons[2].getAttribute('aria-expanded')).toBe('true');
   await waitFor(() => expect(edited[2].snapshot().size).toBe(1));
   await act(async () => {
     await api.ui.updateContribution('lookup', () => ({ visible: false,
       message: { version: actions()[0].version, items: [] } }), target);
   });
   expect(edited[2].snapshot().size).toBe(1);
+  await act(async () => {
+    await api.ui.updateContribution('lookup', () => ({ message: { version: actions()[2].version, items: [] } }), target);
+  });
+  await waitFor(() => expect(buttons[2].getAttribute('aria-expanded')).toBe('false'));
+  expect(edited[2].snapshot().size).toBe(0);
+  expect(read).toHaveBeenCalledTimes(3);
 });
+
+it('releases the older button from busy when its final replacement is rejected after takeover', async () => {
+  vi.stubGlobal('crypto', webcrypto);
+  setDataOwnerGeneration('owner');
+  const contributions: GhostHostUiContribution[] = [
+    { id: 'a', title: 'Run A', icon: 'languages', iconOnly: true, tool: 'inspect', position: 'message.actions', messageAccess: 'transform' },
+    { id: 'b', title: 'Run B', icon: 'sparkles', iconOnly: true, tool: 'inspect', position: 'message.actions', messageAccess: 'transform' },
+  ];
+  installed.ghosts = [{ enabled: true, dir: '/fixture', approvedMessageActions: messageActionApproval({ contributions }),
+    approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3, id: 'notes', name: 'Notes',
+      kind: 'chip', entry: 'main.js', version: '1', tools: [{ name: 'inspect', description: 'Inspect' }], mcpApps: {
+        ui: { resources: [{ uri: 'ui://view', file: 'view.html' }], tools: { inspect: { visibility: ['app'] } } },
+        host: { contributions },
+      } } }];
+  const target = { sessionId: 'task', clientId: 'reply' };
+  const surface = new PluginMessageSurface(target.sessionId, target.clientId, 'Original',
+    () => [{ id: '0.0', text: 'Original', kind: 'paragraph' }], true);
+  render(<PluginUiProvider><MessageActionContext.Provider value={surface}>
+    <PluginUiSlot position="message.actions" role="assistant" {...target} />
+  </MessageActionContext.Provider></PluginUiProvider>);
+  const calls = () => invoke.mock.calls.filter(([, input]) => input.op === 'plugin-action').map(([, input]) =>
+    input as { instanceId: string; input: { version: string } });
+  fireEvent.click(screen.getByRole('button', { name: 'Run A' }));
+  await waitFor(() => expect(calls()).toHaveLength(1));
+  const [{ instanceId, input: { version: aVersion } }] = calls();
+  const publish = async (id: string, state: Parameters<NativePluginUiState['publish']>[3]) => act(async () => {
+    expect(host.publish(instanceId, id, target, state)).toBe(true);
+  });
+  await publish('a', () => ({ title: 'A is working', message: { version: aVersion, busy: true, items: [] } }));
+  const aButton = await screen.findByRole<HTMLButtonElement>('button', { name: 'A is working' });
+  expect(aButton.disabled).toBe(true);
+  expect(aButton.getAttribute('aria-busy')).toBe('true');
+  fireEvent.click(screen.getByRole('button', { name: 'Run B' }));
+  await waitFor(() => expect(calls()).toHaveLength(2));
+  const bVersion = calls()[1].input.version;
+  await publish('b', () => ({ message: { version: bVersion, items: [{ block: '0.0', position: 'replace', text: 'B wins' }] } }));
+  expect(Array.from(surface.snapshot().values(), layer => layer.display.items[0].text)).toEqual(['B wins']);
+
+  await publish('a', () => ({ title: 'A finished', message: { version: aVersion,
+    items: [{ block: '0.0', position: 'replace', text: 'A late' }] } }));
+  expect(Array.from(surface.snapshot().values(), layer => layer.display.items[0].text)).toEqual(['B wins']);
+  expect(screen.queryByRole('button', { name: 'A finished' })).toBeNull();
+  const liveButton = screen.getByRole<HTMLButtonElement>('button', { name: 'A is working' });
+  expect({ busy: liveButton.getAttribute('aria-busy'), disabled: liveButton.disabled }).toEqual({ busy: 'false', disabled: false });
+  fireEvent.click(liveButton);
+  await waitFor(() => expect(calls()).toHaveLength(3));
+});
+
+it('resets the restored transform button and keeps independent notes through the next click', async () => {
+  vi.stubGlobal('crypto', webcrypto);
+  setDataOwnerGeneration('owner');
+  installed.ghosts = (['transform', 'append'] as const).map(messageAccess => {
+    const contributions: GhostHostUiContribution[] = [{ id: 'inspect', title: messageAccess === 'transform' ? 'Translate' : 'Annotate',
+      icon: 'languages', iconOnly: true, tool: 'inspect', position: 'message.actions', messageAccess }];
+    return { enabled: true, dir: '/fixture', approvedMessageActions: messageActionApproval({ contributions }),
+      approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3, id: messageAccess, name: messageAccess,
+        kind: 'chip', entry: 'main.js', version: '1', tools: [{ name: 'inspect', description: 'Inspect' }], mcpApps: {
+          ui: { resources: [], tools: { inspect: { visibility: ['app'] } } }, host: { contributions },
+        } } };
+  });
+  const authority = {};
+  host = new NativePluginUiState({ owner: () => 'owner', authority: () => authority, demand: () => {},
+    messageHost: instance => {
+      const ghost = installed.ghosts.find(candidate => installedGhostStoragePart(candidate) === instance);
+      return ghost && getApprovedGhostHostUi(ghost);
+    },
+    send: (_caller, epoch, updates) => receive?.({ epoch, updates }) });
+  const target = { sessionId: 'restore-task', clientId: 'reply' };
+  const surface = new PluginMessageSurface(target.sessionId, target.clientId, 'Original',
+    () => [{ id: '0.0', text: 'Original', kind: 'paragraph' }], true);
+  render(<PluginUiProvider><MessageActionContext.Provider value={surface}>
+    <PluginMessageBody surface={surface}><RestoreScenarioReply /></PluginMessageBody>
+    <PluginUiSlot position="message.actions" role="assistant" {...target} />
+  </MessageActionContext.Provider></PluginUiProvider>);
+  const calls = () => invoke.mock.calls.filter(([, input]) => input.op === 'plugin-action').map(([, input]) =>
+    input as { instanceId: string; input: { version: string } });
+  const click = async (title: string, count: number) => {
+    fireEvent.click(screen.getByRole('button', { name: title }));
+    await waitFor(() => expect(calls()).toHaveLength(count));
+    return calls()[count - 1];
+  };
+  const publish = async (call: ReturnType<typeof calls>[number], state: Omit<PluginUiControlState, 'message'>,
+    items: PluginMessageItem[], busy = false) => act(async () => {
+    expect(host.publish(call.instanceId, 'inspect', target, () =>
+      ({ ...state, message: { version: call.input.version, items, busy } }))).toBe(true);
+  });
+
+  const notes = await click('Annotate', 1);
+  await publish(notes, { title: 'Notes expanded' }, [{ block: '0.0', position: 'after', text: 'Independent note' }], true);
+  const notesButton = await screen.findByRole<HTMLButtonElement>('button', { name: 'Notes expanded' });
+  expect(notesButton.getAttribute('aria-busy')).toBe('true');
+  expect(screen.getByText('Independent note')).toBeTruthy();
+
+  const first = await click('Translate', 2);
+  await publish(first, { title: 'Translating', disabled: true }, [{ block: '0.0', position: 'replace', text: 'First translation' }], true);
+  expect((await screen.findByRole<HTMLButtonElement>('button', { name: 'Translating' })).disabled).toBe(true);
+  expect(screen.getByText('First translation')).toBeTruthy();
+  expect(screen.queryByText('Original')).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: 'pluginUi.restoreOriginal' }));
+  expect(screen.getByText('Original')).toBeTruthy();
+  expect(screen.queryByText('First translation')).toBeNull();
+  const restored = screen.getByRole<HTMLButtonElement>('button', { name: 'Translate' });
+  expect({ disabled: restored.disabled, busy: restored.getAttribute('aria-busy') }).toEqual({ disabled: false, busy: 'false' });
+  expect(screen.getByRole('button', { name: 'Notes expanded' })).toBe(notesButton);
+  expect(notesButton.getAttribute('aria-busy')).toBe('true');
+  expect(screen.getByText('Independent note')).toBeTruthy();
+
+  await publish(first, { title: 'Late replacement' }, [{ block: '0.0', position: 'replace', text: 'Late translation' }]);
+  await publish(first, { title: 'Late progress', disabled: true }, [], true);
+  expect(screen.getByText('Original')).toBeTruthy();
+  expect(screen.queryByText('Late translation')).toBeNull();
+  expect(restored.getAttribute('aria-label')).toBe('Translate');
+  expect(restored.getAttribute('aria-busy')).toBe('false');
+  expect(restored.disabled).toBe(false);
+
+  const second = await click('Translate', 3);
+  expect(second.instanceId).toBe(first.instanceId);
+  await publish(second, { title: 'Translating again' }, [], true);
+  expect((await screen.findByRole<HTMLButtonElement>('button', { name: 'Translating again' })).disabled).toBe(true);
+  await publish(second, { title: 'Translated again' }, [{ block: '0.0', position: 'replace', text: 'New translation' }]);
+  expect(screen.getByText('New translation')).toBeTruthy();
+  expect(restored.getAttribute('aria-busy')).toBe('false');
+  expect(restored.disabled).toBe(false);
+  expect(notesButton.getAttribute('aria-busy')).toBe('true');
+});
+
+it.each(['resolve', 'reject', 'first call pending'] as const)('keeps a restored transform reset when the next outcome is %s', async outcome => {
+  let report!: IntersectionObserverCallback;
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(callback: IntersectionObserverCallback) { report = callback; }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  });
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  vi.stubGlobal('crypto', webcrypto);
+  setDataOwnerGeneration('owner');
+  const contributions: GhostHostUiContribution[] = [{ id: 'inspect', title: 'Translate', icon: 'languages',
+    iconOnly: true, tool: 'inspect', position: 'message.actions', messageAccess: 'transform' }];
+  installed.ghosts = [{ enabled: true, dir: '/fixture', approvedMessageActions: messageActionApproval({ contributions }),
+    approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3, id: 'transform', name: 'Transform',
+      kind: 'chip', entry: 'main.js', version: '1', tools: [{ name: 'inspect', description: 'Inspect' }], mcpApps: {
+        ui: { resources: [], tools: { inspect: { visibility: ['app'] } } }, host: { contributions },
+      } } }];
+  const target = { sessionId: 'review-r1', clientId: 'reply' };
+  const surface = new PluginMessageSurface(target.sessionId, target.clientId, 'Original',
+    () => [{ id: '0.0', text: 'Original', kind: 'paragraph' }], true);
+  const { container } = render(<PluginUiProvider><MessageActionContext.Provider value={surface}>
+    <div data-message-client-id={target.clientId}>
+      <PluginMessageBody surface={surface}><RestoreScenarioReply /></PluginMessageBody>
+      <PluginUiSlot position="message.actions" role="assistant" {...target} />
+    </div>
+  </MessageActionContext.Provider></PluginUiProvider>);
+  const row = container.querySelector('[data-message-client-id]')!;
+  await act(async () => {
+    report([{ target: row, isIntersecting: true }] as IntersectionObserverEntry[], {} as IntersectionObserver);
+  });
+  const calls = () => invoke.mock.calls.filter(([, input]) => input.op === 'plugin-action').map(([, input]) =>
+    input as { instanceId: string; input: { version: string } });
+  const clickTranslate = () => fireEvent.click(screen.getByRole('button', { name: 'Translate' }));
+  let finishFirst!: (value: object) => void;
+  if (outcome === 'first call pending') {
+    const firstReply = new Promise<object>(resolve => { finishFirst = resolve; });
+    invoke.mockImplementation((_session, input) => input.op === 'native-interest'
+      ? Promise.resolve({ updates: host.subscribe('renderer:1', input.epoch, input.entries) })
+      : firstReply);
+  }
+  clickTranslate();
+  await waitFor(() => expect(calls()).toHaveLength(1));
+  const [{ instanceId, input: { version } }] = calls();
+  const interest = { instanceId, id: 'inspect', ...target };
+  host.subscribe('review-retained-reader', '1', [interest]);
+  try {
+    await act(async () => {
+      expect(host.publish(instanceId, interest.id, target, () => ({ title: 'Old title', disabled: true,
+        message: { version, busy: true, items: [{ block: '0.0', position: 'replace', text: 'Old translation' }] },
+      }))).toBe(true);
+    });
+    expect(screen.getByText('Old translation')).toBeTruthy();
+    const old = screen.getByRole<HTMLButtonElement>('button', { name: 'Old title' });
+    expect(old.disabled).toBe(true);
+    if (outcome === 'first call pending') expect(old.getAttribute('aria-busy')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'pluginUi.restoreOriginal' }));
+    expect(screen.getByText('Original')).toBeTruthy();
+    if (outcome === 'first call pending') {
+      const restored = screen.getByRole<HTMLButtonElement>('button', { name: 'Translate' });
+      expect(restored.disabled).toBe(false);
+      expect(restored.getAttribute('aria-busy')).toBe('false');
+      let finishSecond!: (value: object) => void;
+      const secondReply = new Promise<object>(resolve => { finishSecond = resolve; });
+      invoke.mockImplementation((_session, input) => input.op === 'native-interest'
+        ? Promise.resolve({ updates: host.subscribe('renderer:1', input.epoch, input.entries) })
+        : secondReply);
+      clickTranslate();
+      await waitFor(() => expect(calls()).toHaveLength(2));
+      expect(restored.disabled).toBe(true);
+      expect(restored.getAttribute('aria-busy')).toBe('true');
+      await act(async () => { finishFirst({}); });
+      expect(restored.disabled).toBe(true);
+      expect(restored.getAttribute('aria-busy')).toBe('true');
+      await act(async () => { finishSecond({}); });
+      expect(restored.disabled).toBe(false);
+      expect(restored.getAttribute('aria-busy')).toBe('false');
+      return;
+    }
+    if (outcome === 'reject') {
+      await act(async () => {
+        expect(host.publish(instanceId, interest.id, target, () => ({ title: 'Old title', disabled: true,
+          message: { version, busy: false, items: [{ block: '0.0', position: 'replace', text: 'Old translation' }] },
+        }))).toBe(true);
+      });
+      expect(screen.getByText('Original')).toBeTruthy();
+    }
+    const retained = host.snapshot('review-retained-reader', interest);
+    expect(retained?.title).toBe('Old title');
+    let settle!: () => void;
+    const reply = new Promise((resolve, reject) => {
+      settle = () => outcome === 'resolve' ? resolve({}) : reject(new Error('fixture tool failed'));
+    });
+    invoke.mockImplementation((_session, input) => input.op === 'native-interest'
+      ? Promise.resolve({ updates: host.subscribe('renderer:1', input.epoch, input.entries) })
+      : reply);
+    clickTranslate();
+    await waitFor(() => expect(calls()).toHaveLength(2));
+    expect(calls()[1].input.version).toBe(version);
+    await act(async () => { settle(); });
+    expect(screen.getByText('Original')).toBeTruthy();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Translate' }).disabled).toBe(false);
+    const setVisibility = async (state: DocumentVisibilityState) => act(async () => {
+      visibility.mockReturnValue(state);
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await setVisibility('hidden');
+    expect(host.snapshot('renderer:1', interest)).toBeUndefined();
+    await setVisibility('visible');
+    expect(host.snapshot('renderer:1', interest)).toBe(retained);
+    expect(screen.getByText('Original')).toBeTruthy();
+    expect(screen.queryByText('Old translation')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Old title' })).toBeNull();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Translate' }).disabled).toBe(false);
+    expect(calls()).toHaveLength(2);
+  } finally {
+    host.release('review-retained-reader');
+  }
+});
+
+it('keeps a default-hidden reply transform available after restore and follows later control visibility', async () => {
+  vi.stubGlobal('crypto', webcrypto);
+  setDataOwnerGeneration('owner');
+  const contributions: GhostHostUiContribution[] = [{ id: 'inspect', title: 'Translate', icon: 'languages',
+    iconOnly: true, tool: 'inspect', position: 'message.actions', messageAccess: 'transform', visible: false }];
+  const ghost: InstalledGhost = { enabled: true, dir: '/fixture', approvedMessageActions: messageActionApproval({ contributions }),
+    approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3, id: 'transform', name: 'Transform',
+      kind: 'chip', entry: 'main.js', version: '1', tools: [{ name: 'inspect', description: 'Inspect' }], mcpApps: {
+        ui: { resources: [], tools: { inspect: { visibility: ['app'] } } }, host: { contributions },
+      } } };
+  installed.ghosts = [ghost];
+  const target = { sessionId: 'restore-visibility', clientId: 'reply' };
+  const surface = new PluginMessageSurface(target.sessionId, target.clientId, 'Original',
+    () => [{ id: '0.0', text: 'Original', kind: 'paragraph' }], true);
+  render(<PluginUiProvider><MessageActionContext.Provider value={surface}>
+    <PluginMessageBody surface={surface}><RestoreScenarioReply /></PluginMessageBody>
+    <PluginUiSlot position="message.actions" role="assistant" {...target} />
+  </MessageActionContext.Provider></PluginUiProvider>);
+
+  const instanceId = installedGhostStoragePart(ghost);
+  const calls = () => invoke.mock.calls.filter(([, input]) => input.op === 'plugin-action').map(([, input]) =>
+    input.input as { clientId: string; version: string });
+  const publish = async (state: PluginUiControlState) => act(async () => {
+    expect(host.publish(instanceId, 'inspect', target, () => state)).toBe(true);
+  });
+  const button = () => screen.queryByRole<HTMLButtonElement>('button', { name: 'Translate' });
+  expect(button()).toBeNull();
+  await waitFor(() => expect(host.consumers(instanceId)).toEqual([expect.objectContaining(target)]));
+  await publish({ visible: true });
+  fireEvent.click(screen.getByRole('button', { name: 'Translate' }));
+  await waitFor(() => expect(calls()).toHaveLength(1));
+  const [{ version }] = calls();
+  const message = { version, items: [{ block: '0.0', position: 'replace' as const, text: 'Old translation' }] };
+  await publish({ visible: true, title: 'Old title', disabled: true, message });
+  expect(screen.getByText('Old translation')).toBeTruthy();
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Old title' }).disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'pluginUi.restoreOriginal' }));
+
+  const restored = screen.getByRole<HTMLButtonElement>('button', { name: 'Translate' });
+  expect({ disabled: restored.disabled, busy: restored.getAttribute('aria-busy') }).toEqual({ disabled: false, busy: 'false' });
+  expect(screen.getByText('Original')).toBeTruthy();
+  expect(screen.queryByText('Old translation')).toBeNull();
+  await publish({ visible: false });
+  expect(button()).toBeNull();
+  await publish({ visible: true, title: 'Late title', disabled: true, message });
+  expect(screen.queryByRole('button', { name: 'Late title' })).toBeNull();
+  expect(button()).toBeNull();
+  expect(screen.getByText('Original')).toBeTruthy();
+  await publish({ visible: true });
+  await publish({ visible: false, title: 'Late title', message });
+  expect(button()?.disabled).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: 'Translate' }));
+  await waitFor(() => expect(calls()).toHaveLength(2));
+  expect(calls()[1]).toMatchObject({ clientId: target.clientId, version });
+  expect(screen.getByText('Original')).toBeTruthy();
+  expect(screen.queryByText('Old translation')).toBeNull();
+});
+
+function RestoreScenarioReply() {
+  const layout = useContext(MessageLayoutContext);
+  const replaced = layout?.get('0.0')?.has('replace');
+  return <p>{replaced ? <MessageSpan data-cindy-message-slot="0.0/replace" /> : <span>Original</span>}
+    <MessageSpan data-cindy-message-slot="0.0/after" /></p>;
+}
 
 it('reveals only configured header slots and rejects stale actions across clearing, switching and reopening', async () => {
   setDataOwnerGeneration('owner', 1);

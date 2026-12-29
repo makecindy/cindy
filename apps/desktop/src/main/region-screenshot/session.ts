@@ -125,7 +125,7 @@ export class RegionScreenshotSession {
   private audioCapture: RecordingAudioHost | null = null;
   private recordingControls: RegionRect | null = null;
   private draggingControls = false;
-  private live: { member: Member; selection: RegionRect; mode: RegionCaptureMode; sampling: boolean; lastSample: number; editing: boolean; layout: ScrollCaptureLayout | null; autoScrollAvailable: boolean; automatic: boolean; target: SnapshotWindow | null; targetResolved: boolean; targetLookup: Promise<SnapshotWindow | null> | null; ignoring: boolean; previewHeight: number } | null = null;
+  private live: { member: Member; selection: RegionRect; mode: RegionCaptureMode; sampling: boolean; lastSample: number; recordingStarted: boolean; editing: boolean; layout: ScrollCaptureLayout | null; autoScrollAvailable: boolean; automatic: boolean; target: SnapshotWindow | null; targetResolved: boolean; targetLookup: Promise<SnapshotWindow | null> | null; ignoring: boolean; previewHeight: number } | null = null;
   private scrollPointerTimer: ReturnType<typeof setInterval> | null = null;
   private revealTimer: ReturnType<typeof setTimeout> | null = null;
   private revealed = false;
@@ -216,7 +216,7 @@ export class RegionScreenshotSession {
   }
 
   private holdEscape(): void {
-    if (this.closed || this.releaseEscapeShortcut) return;
+    if (this.closed || this.releaseEscapeShortcut || this.live?.recordingStarted) return;
     try {
       this.releaseEscapeShortcut = acquireOverlayEscape(() => {
         const focused = [...this.members.values()].find(
@@ -422,7 +422,7 @@ export class RegionScreenshotSession {
       autoScroll: mode === 'scroll' && helperReady && Boolean(target),
       keys: mode !== 'scroll' && helperReady,
     };
-    this.live = { member, selection, mode: mode as RegionCaptureMode, sampling: false, lastSample: 0, editing: false, layout, autoScrollAvailable: capabilities.autoScroll, automatic: false, target, targetResolved: process.platform !== 'darwin' && process.platform !== 'linux', targetLookup: null, ignoring: false, previewHeight: layout ? Math.min(layout.preview.height, Math.ceil(croppedSize.height * layout.preview.width / croppedSize.width)) : 0 };
+    this.live = { member, selection, mode: mode as RegionCaptureMode, sampling: false, lastSample: 0, recordingStarted: false, editing: false, layout, autoScrollAvailable: capabilities.autoScroll, automatic: false, target, targetResolved: process.platform !== 'darwin' && process.platform !== 'linux', targetLookup: null, ignoring: false, previewHeight: layout ? Math.min(layout.preview.height, Math.ceil(croppedSize.height * layout.preview.width / croppedSize.width)) : 0 };
     if (process.platform === 'linux' && capabilities.autoScroll) {
       const excluded = this.excludedOverlayIds();
       this.live.targetLookup = this.deps.helper.scrollTarget(
@@ -520,6 +520,10 @@ export class RegionScreenshotSession {
     if (live.layout && typeof previewHeight === 'number' && Number.isFinite(previewHeight)) live.previewHeight = Math.max(1, Math.min(live.layout.preview.height, Math.ceil(previewHeight)));
     live.sampling = true;
     live.lastSample = Date.now();
+    if (live.mode !== 'scroll') {
+      live.recordingStarted = true;
+      this.releaseEscape();
+    }
     try {
       const [image, keys] = await Promise.all([
         live.mode === 'scroll'

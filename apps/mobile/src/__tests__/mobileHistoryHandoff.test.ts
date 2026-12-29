@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { HistoryViewController, HistoryViewHandoff, projectHistoryView, nextHistoryCacheReceipt } from '@cindy/maker-shared/message-window';
-import { buildMobileHistoryRenderItems } from '../session/mobileHistoryRender';
+import { buildMobileHistoryRenderItems, buildMobileSessionRenderWindow } from '../session/mobileHistoryRender';
 import { remoteSessionStore } from '../session/remoteSessionStore';
 import type { PendingInteraction, RemoteMessage } from '../session/types';
 
@@ -758,6 +758,76 @@ describe('mobile history handoff', () => {
       remoteSessionStore.setPendingInteractions(sessionId, []);
       remoteSessionStore.applyRemotePush('dev-1', 'local-db:messages:created', { sessionId, message: hostCancelledRow });
       expect(renderSequence()).toEqual(closed);
+    } finally {
+      view.setActive(false);
+      remoteSessionStore.clear();
+    }
+  });
+
+  it.each(['desktop', 'phone'] as const)('keeps a card answered on the %s after the history refresh leaves its older page as the cached copy', async (answeredOn) => {
+    remoteSessionStore.clear();
+    const sessionId = 's-answered-older-page';
+    const requestId = 'async-question:batch:0';
+    const siblingRequestId = 'async-question:batch:1';
+    const persistId = 'ask-answered-older';
+    const siblingPersistId = 'ask-sibling-older';
+    const questions = [{ id: 'q1', question: '先发哪个版本？', options: [{ label: '稳定版' }] }];
+    const siblingQuestions = [{ id: 'q2', question: '要不要附更新说明？', options: [{ label: '要' }] }];
+    const interaction: PendingInteraction = { persistId, request: { kind: 'ask_user_question', requestId, delivery: 'async', questions } };
+    const sibling: PendingInteraction = {
+      persistId: siblingPersistId, request: { kind: 'ask_user_question', requestId: siblingRequestId, delivery: 'async', questions: siblingQuestions },
+    };
+    const at = (second: number) => new Date(Date.parse('2026-12-28T00:00:00Z') + second * 1000).toISOString();
+    const message = (clientId: string, role: RemoteMessage['role'], content: unknown, second: number): RemoteMessage => ({
+      id: clientId, clientId, sessionId, role, content, toolUseId: null, createdAt: at(second), agentMeta: null,
+    });
+    const cachedRows = [
+      message('u1', 'user', '帮我准备发版', 0),
+      message(persistId, 'ask_user', { requestId, delivery: 'async', questions, status: 'pending', answers: null }, 10),
+      message(siblingPersistId, 'ask_user', { requestId: siblingRequestId, delivery: 'async', questions: siblingQuestions, status: 'pending', answers: null }, 11),
+    ];
+    const newestRows = [message('a-late', 'assistant', '其他工作已完成', 900)];
+    const view = new HistoryViewController<RemoteMessage>({
+      refreshOnResume: false, publishLatestBeforeGap: true, maxGapPages: 4, fallbackOnGapError: true,
+      page: async (before) => {
+        if (before) return new Promise(() => {});
+        return { version: 1, items: projectHistoryView(newestRows, false), hasMore: true, nextCursor: 'a-late' };
+      },
+      details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }), expanded: async () => undefined,
+    });
+    const handoff = createHandoff();
+    const renderAskBodies = () => {
+      const snapshot = view.getSnapshot();
+      const state = handoff.reconcile(snapshot, remoteSessionStore.getMessages(sessionId));
+      const pendingIds = new Set(remoteSessionStore.getPendingInteractions(sessionId)
+        .filter((item) => item.request.kind === 'ask_user_question').map((item) => String(item.request.requestId)));
+      return buildMobileSessionRenderWindow({
+        history: { view, snapshot, messages: state.messages, staleTail: state.tail, pendingHandoff: state.pending,
+          pendingQuestionIds: pendingIds, streaming: false, sessionId },
+        raw: { cacheKey: 'test', messages: state.messages, options: { sessionId, pendingQuestionIds: pendingIds } },
+      }).items.filter((item) => item.type === 'message' && item.message.kind === 'ask_user')
+        .map((item) => item.type === 'message' ? item.message.body : '');
+    };
+    const decision = { kind: 'ask_user_question', answers: { q1: '稳定版' } };
+    try {
+      await view.restoreCachedView(async () => ({ ...view.getSnapshot(), ready: true, readReceipt: undefined,
+        items: projectHistoryView(cachedRows, false), hasMore: true, nextCursor: 'u1' }));
+      remoteSessionStore.setPendingInteractions(sessionId, [interaction, sibling]);
+      expect(renderAskBodies()).toEqual([]);
+
+      if (answeredOn === 'phone') {
+        remoteSessionStore.beginOptimisticInteractionDismiss(sessionId, requestId, { item: interaction, decision });
+        remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, requestId, { kind: 'confirmed' });
+      }
+      remoteSessionStore.applyRemotePush('dev-1', 'maker:interaction-dismissed', {
+        sessionId, requestId, reason: 'resolved', resolvedAs: 'allow', decision,
+      });
+      expect(renderAskBodies()).toEqual(['Q: 先发哪个版本？\nA: 稳定版']);
+
+      view.setActive(true);
+      await view.refresh();
+      expect(view.getSnapshot().earlier?.windows).toHaveLength(1);
+      expect(renderAskBodies()).toEqual(['Q: 先发哪个版本？\nA: 稳定版']);
     } finally {
       view.setActive(false);
       remoteSessionStore.clear();

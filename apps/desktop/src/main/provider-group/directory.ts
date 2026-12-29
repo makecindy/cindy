@@ -82,6 +82,7 @@ export interface ResolvedProviderGroupMember {
 
 export interface ResolveMembersOptions {
   pluginModel?: string;
+  liveShares?: true;
   skipUsage?: boolean;
   quickMs?: number;
   enough?(resolved: ResolvedProviderGroupMember): boolean;
@@ -378,6 +379,7 @@ export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): 
     const enough = options.enough;
     const resolved = members.map((member, index) => {
       if (settled[index]) return settled[index];
+      if (options.liveShares && member.kind === 'share') return pendingMember(member);
       const value = partial[index];
       if (value?.state === 'ok' && member.kind !== 'share' && value.view
         && providerUsageReaderSource(value.view) === 'codex' && deps.peekCodexUsage) {
@@ -404,6 +406,7 @@ export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): 
         devices = null;
         for (const member of config.members) deps.invalidateUsage?.({
           agentDeviceId: member.agentDeviceId ?? '', providerIds: [member.providerId],
+          ...(options.liveShares && member.kind === 'share' ? { preservePending: true } : {}),
         });
         for (const member of config.members) if (member.agentDeviceId) catalogs.delete(member.agentDeviceId);
       }
@@ -411,7 +414,10 @@ export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): 
       const deviceListPromise = needsDevices ? readDevices().catch(() => null) : Promise.resolve(null);
       const partialReads = config.members.map((member) => {
         if (member.kind === 'local') return resolveLocal(member);
-        if (member.kind === 'share') return resolveShare(member);
+        if (member.kind === 'share') {
+          if (options?.liveShares && member.agentDeviceId) catalogs.delete(member.agentDeviceId);
+          return resolveShare(member, options?.liveShares ? { live: true } : undefined);
+        }
         return deviceListPromise.then((deviceList) => resolveDevice(member, deviceList));
       });
       if (options?.skipUsage) return Promise.all(partialReads);

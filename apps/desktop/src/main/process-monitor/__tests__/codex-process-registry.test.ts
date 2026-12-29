@@ -27,6 +27,16 @@ function mockProcessIdentity(result: probe.Win32NativeProcessIdentityResult) {
 }
 
 describe('codex process registry', () => {
+  it('keeps the dedicated session and registration time, protecting shared hosts', () => {
+    registerCodexProcessRole(102, 'task-host', undefined, 'a');
+    expect(resolveAgentProcessRegistration(102)).not.toHaveProperty('registeredAtMs');
+    expect(resolveAgentProcessRegistration(102, 'sample')).toMatchObject({
+      sessionId: 'a', registeredAtMs: expect.any(Number), role: 'task-host',
+    });
+    registerCodexProcessRole(103, 'task-host', undefined, null);
+    expect(resolveAgentProcessRegistration(103)).toMatchObject({ role: 'shared', sessionId: null });
+  });
+
   it('Windows 服务登记使用系统解析后的镜像路径', () => {
     mockProcessIdentity({
       status: 'ok', creationTimeTicks: '123', executablePath: 'D:\\v2\\codex.exe',
@@ -36,6 +46,18 @@ describe('codex process registry', () => {
     expect(listRegisteredLocalAgentProcesses()).toEqual([
       { pid: 305, kind: 'codex', executablePath: 'd:\\v2\\codex.exe' },
     ]);
+  });
+
+  it('Windows 共享宿主通过目录联接启动时保留系统映像路径，不归属单一任务', () => {
+    mockProcessIdentity({
+      status: 'ok', creationTimeTicks: '456', executablePath: 'D:\\v2\\codex.exe',
+      commandLine: 'D:\\current\\codex.exe app-server',
+    });
+    registerCodexProcessRole(306, 'task-host', undefined, null);
+    expect(listRegisteredLocalAgentProcesses()).toEqual([
+      { pid: 306, kind: 'codex', executablePath: 'd:\\v2\\codex.exe' },
+    ]);
+    expect(resolveAgentProcessRegistration(306, 'sample')).toMatchObject({ role: 'shared', sessionId: null });
   });
 
   it('登记角色并在 disposer 时清理', () => {

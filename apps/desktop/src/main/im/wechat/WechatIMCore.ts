@@ -1614,18 +1614,17 @@ export class WechatIM extends BaseIM implements RichChannelIM {
           void this.#requireStore().setWaitingDesktop(task.bindingEpoch, task.id, state === 'waiting')
             .catch(error => this.log.warn('WeChat waiting state not persisted', { code: machineErrorCode(error) }));
         },
-        ...(requesterIsOwner
-          ? {}
-          : {
-              turnPermissionPolicy: createWechatTurnPermissionPolicy(task.id, {
-                isOwner: requesterIsOwner,
-                onInteractionStateChange: (state) => {
-                  if (signal.aborted) return;
-                  void this.#requireStore().setWaitingDesktop(task.bindingEpoch, task.id, state === 'waiting')
-                    .catch(error => this.log.warn('WeChat waiting state not persisted', { code: machineErrorCode(error) }));
-                },
-              }),
-            }),
+        ...(() => {
+          const turnPermissionPolicy = createWechatTurnPermissionPolicy(task.id, {
+            isOwner: requesterIsOwner,
+            onInteractionStateChange: (state) => {
+              if (signal.aborted) return;
+              void this.#requireStore().setWaitingDesktop(task.bindingEpoch, task.id, state === 'waiting')
+                .catch(error => this.log.warn('WeChat waiting state not persisted', { code: machineErrorCode(error) }));
+            },
+          });
+          return turnPermissionPolicy ? { turnPermissionPolicy } : {};
+        })(),
       });
     } catch (error) {
       if (error instanceof PluginEngineUnsupportedError) {
@@ -2772,10 +2771,10 @@ function defaultWechatInteractionDecision(
   reason: string,
 ): InteractionDecision {
   if (request.kind === 'ask_user_question') {
-    return { kind: 'ask_user_question', answers: {} };
+    return { kind: 'ask_user_question', answers: {}, dismissed: true };
   }
   if (request.kind === 'plan_review') {
-    return { kind: 'plan_review', behavior: 'deny', reason };
+    return { kind: 'plan_review', behavior: 'deny', reason, dismissed: true };
   }
   return { kind: 'permission', behavior: 'deny', reason };
 }
@@ -2803,7 +2802,7 @@ function parseWechatInteractionReply(
       return { kind: 'plan_review', behavior: 'allow' };
     }
     if (is(['拒绝', '取消', 'deny', 'no', 'n'], words.deny)) {
-      return { kind: 'plan_review', behavior: 'deny', reason: 'wechat_user_denied' };
+      return { kind: 'plan_review', behavior: 'deny', reason: 'wechat_user_denied', dismissed: true };
     }
     return null;
   }

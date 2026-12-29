@@ -2,7 +2,7 @@ import { and, desc, eq, exists, gt, inArray, isNull, or, sql } from 'drizzle-orm
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { DbClient } from './client/DbClient.js';
 import { messages, sessions } from './schema.js';
-import { safeStringify, serializePersistedAgentMeta } from './mapper.js';
+import { isValidJsonString, safeStringify, serializeMessageContent, serializePersistedAgentMeta } from './mapper.js';
 import { drizzleForWrite } from './client/drizzleProxy.js';
 import { assertMemberFence, memberWriter } from '../device-link/memberWriteFence.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -32,6 +32,28 @@ export async function writeWindowMessageAgentMeta(
   await update.run();
 }
 
+async function serializeMessageContentForUpdate(
+  client: DbClient,
+  sessionId: string,
+  clientId: string,
+  content: unknown,
+  roleHint?: string,
+): Promise<string> {
+  if (typeof content !== 'string' || !isValidJsonString(content)) {
+    return safeStringify(content);
+  }
+  let role = roleHint;
+  if (role === undefined) {
+    const [existing] = await client.drizzle
+      .select({ role: messages.role })
+      .from(messages)
+      .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId)))
+      .limit(1);
+    role = existing?.role;
+  }
+  return serializeMessageContent(role, content);
+}
+
 export async function writeMessageContentRow(
   client: DbClient,
   sessionId: string,
@@ -40,10 +62,23 @@ export async function writeMessageContentRow(
   autoReviewAnswer?: { text: string; acceptedAt: number; replyClientId?: string },
   assertCommit?: () => void,
   remoteReadCursor?: { runId: string; offset: number; projectionIndex?: number },
+  toolResultIsError?: boolean | null,
+  unlessRewound?: boolean,
+  role?: string,
 ): Promise<typeof messages.$inferSelect | undefined> {
-  const serialized = safeStringify(content);
+  const roleHint =
+    role ??
+    (remoteReadCursor !== undefined
+      ? 'assistant'
+      : toolResultIsError !== undefined
+        ? 'tool_result'
+        : autoReviewAnswer !== undefined
+          ? 'ask_user'
+          : undefined);
+  const serialized = await serializeMessageContentForUpdate(client, sessionId, clientId, content, roleHint);
   return trackShownCardWrite(client, { sessionId, clientId, content: serialized }, () =>
-    writeSerializedContentRow(client, sessionId, clientId, serialized, autoReviewAnswer, assertCommit, remoteReadCursor));
+    writeSerializedContentRow(client, sessionId, clientId, serialized, autoReviewAnswer, assertCommit, remoteReadCursor,
+      toolResultIsError, unlessRewound));
 }
 
 async function writeSerializedContentRow(
@@ -54,19 +89,27 @@ async function writeSerializedContentRow(
   autoReviewAnswer: { text: string; acceptedAt: number; replyClientId?: string } | undefined,
   assertCommit: (() => void) | undefined,
   remoteReadCursor: { runId: string; offset: number; projectionIndex?: number } | undefined,
+  toolResultIsError: boolean | null | undefined,
+  unlessRewound: boolean | undefined,
 ): Promise<typeof messages.$inferSelect | undefined> {
   const db = client.drizzle;
-  if (remoteReadCursor !== undefined) {
+  let skipped = false;
+  if (remoteReadCursor !== undefined || toolResultIsError !== undefined) {
+    const meta = sql`CASE WHEN json_valid(${messages.agentMeta}) THEN ${messages.agentMeta} ELSE '{}' END`;
     const update = drizzleForWrite(client, assertCommit).update(messages)
       .set({
         content: serialized,
-        agentMeta: sql`json_set(CASE WHEN json_valid(${messages.agentMeta}) THEN ${messages.agentMeta} ELSE '{}' END,
-          '$.remoteReadCursor', json(${JSON.stringify(remoteReadCursor)}))`,
+        agentMeta: remoteReadCursor !== undefined
+          ? sql`json_set(${meta}, '$.remoteReadCursor', json(${JSON.stringify(remoteReadCursor)}))`
+          : sql`json_patch(${meta}, ${JSON.stringify({ toolResultIsError })})`,
       })
       .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId),
-        eq(messages.role, 'assistant'), isNull(messages.rewindAt)));
+        eq(messages.role, remoteReadCursor !== undefined ? 'assistant' : 'tool_result'), isNull(messages.rewindAt)));
     if (!client.drizzleWithPreSend) assertCommit?.();
-    if ((await update.run()).changes === 0) return undefined;
+    if ((await update.run()).changes === 0) {
+      if (!unlessRewound) return undefined;
+      skipped = true;
+    }
   } else if (autoReviewAnswer !== undefined) {
     await db
       .update(messages)
@@ -82,7 +125,11 @@ async function writeSerializedContentRow(
           inArray(messages.role, ['ask_user', 'plan_review']),
         ),
       );
-  } else await client.tx('message.updateContent', { sessionId, clientId, content: serialized }, undefined, assertCommit);
+  } else {
+    const { changes } = await client.tx('message.updateContent',
+      { sessionId, clientId, content: serialized, ...(unlessRewound ? { unlessRewound } : {}) }, undefined, assertCommit);
+    skipped = unlessRewound === true && changes === 0;
+  }
   const [row] = await db
     .select({
       id: messages.id,
@@ -98,6 +145,10 @@ async function writeSerializedContentRow(
     .from(messages)
     .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId)))
     .limit(1);
+  if (skipped) {
+    if (row?.rewindAt != null) throwIpcError('PRECONDITION_FAILED', 'Message was undone');
+    return undefined;
+  }
   return row ? { ...row, content: serialized } : undefined;
 }
 

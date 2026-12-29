@@ -402,6 +402,31 @@ export async function installPlatformService(
   return { spec, installedVersion, registered: true };
 }
 
+export async function restartPlatformService(options: {
+  daemonRoot: string;
+  platform?: NodeJS.Platform;
+  brandSlug?: string;
+  runCommand?: ServiceCommandRunner;
+  getUid?: () => number;
+}): Promise<boolean> {
+  const platform = options.platform ?? process.platform;
+  const runCommand = options.runCommand ?? runServiceCommand;
+  const { serviceName } = buildPlatformServiceSpec({
+    platform, homeDir: os.homedir(), daemonRoot: options.daemonRoot, nodeExecutable: process.execPath, brandSlug: options.brandSlug,
+  });
+  const restart = platform === 'darwin'
+    ? runCommand('launchctl', ['kill', 'SIGTERM', `gui/${options.getUid?.() ?? process.getuid?.() ?? 501}/${serviceName}`])
+    : platform === 'linux'
+      ? runCommand('systemctl', ['--user', 'restart', serviceName])
+      : runCommand('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', [
+          "$ErrorActionPreference = 'Stop'",
+          `Stop-ScheduledTask -TaskName '${serviceName}'`,
+          `foreach ($i in 1..50) { if ((Get-ScheduledTask -TaskName '${serviceName}').State -ne 'Running') { break }; Start-Sleep -Milliseconds 200 }`,
+          `Start-ScheduledTask -TaskName '${serviceName}'`,
+        ].join('; ')]);
+  return restart.then(() => true, () => false);
+}
+
 export async function uninstallPlatformService(options: {
   fromManagedDaemon?: boolean;
   daemonRoot: string;
