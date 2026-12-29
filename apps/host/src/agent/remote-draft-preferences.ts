@@ -11,7 +11,10 @@ import {
   type ProviderModelMemorySnapshot,
 } from '../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { normalizeBotModelChain } from '../../../desktop/src/shared/botModelChain.js';
-import { sanitizeLocalCustomModelGroupSelection } from '../../../desktop/src/shared/modelGroups.js';
+import {
+  isExpandedModelGroupId,
+  sanitizeLocalDraftModelGroupSelection,
+} from '../../../desktop/src/shared/modelGroups.js';
 import {
   isPluginEngineEffort,
   isPluginEnginePermissionModeId,
@@ -127,7 +130,7 @@ function normalizeSnapshot(raw: unknown): NewMakerDraftSnapshot {
     }
   }
   const selectedRoute = normalizeBuiltInRoute(raw.selectedRoute);
-  const selectedModelGroup = sanitizeLocalCustomModelGroupSelection(raw.selectedModelGroup);
+  const selectedModelGroup = sanitizeLocalDraftModelGroupSelection(raw.selectedModelGroup);
   const selectedPluginEngine = sanitizeRemoteSelectedPluginEngine(raw.selectedPluginEngine);
   const permissionMode = isPersistableDraftPermissionMode(raw.permissionMode) ? raw.permissionMode : undefined;
   return {
@@ -266,9 +269,9 @@ export async function applyHostNewMakerDraftPref(raw: unknown) {
     if (pref.modelGroup === null) {
       modelGroup = null;
     } else {
-      const valid = sanitizeLocalCustomModelGroupSelection(pref.modelGroup);
+      const valid = sanitizeLocalDraftModelGroupSelection(pref.modelGroup);
       if (!valid) {
-        throwIpcError('INVALID_PARAMS', 'modelGroup must be null or a local custom route selection');
+        throwIpcError('INVALID_PARAMS', 'modelGroup must be null or a local route selection');
       }
       modelGroup = valid;
     }
@@ -288,9 +291,9 @@ export async function applyHostNewMakerDraftPref(raw: unknown) {
     await mutate(next => {
       if (hasModelGroup) {
         if (modelGroup === null) delete next.selectedModelGroup;
-        else {
+        else if (modelGroup) {
           next.selectedModelGroup = modelGroup;
-          delete next.selectedPluginEngine;
+          if (!isExpandedModelGroupId(modelGroup.id)) delete next.selectedPluginEngine;
         }
       }
       if (permissionMode) applyPermissionModeToSnapshot(next, permissionMode);
@@ -346,7 +349,11 @@ export async function applyHostNewMakerDraftPref(raw: unknown) {
         ...(resolvedFast ? { fastMode: resolvedFast } : {}),
         ...(deviceId ? { deviceId } : {}),
       };
-      delete next.selectedModelGroup;
+      if (hasModelGroup && modelGroup && isExpandedModelGroupId(modelGroup.id)) {
+        next.selectedModelGroup = modelGroup;
+      } else {
+        delete next.selectedModelGroup;
+      }
       if (permissionMode) applyPermissionModeToSnapshot(next, permissionMode);
     });
     return getHostNewMakerDefaults('claude-code');
