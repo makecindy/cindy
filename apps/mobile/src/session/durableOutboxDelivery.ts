@@ -346,6 +346,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         await finishHistory(false, isDurableHistoryAnchor(observed) ? observed : undefined);
         return true;
       }
+      if (retryDeadline !== undefined && retryDeadline > Date.now()) return false;
       const epoch = deps.connectionEpoch?.(record.deviceId);
       const history = await readHistoryForSettlement(record).catch((readError: unknown) => {
         if (current(record)) traceAnchorFailure(readError);
@@ -825,8 +826,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
             return await retireDeletedSession();
           }
         }
-        if (deps.retryable(error) && (inspectSent(record) || cancellingSent(record))
-          && (retryDeadline === undefined || retryDeadline <= Date.now())) {
+        if (deps.retryable(error) && (inspectSent(record) || cancellingSent(record))) {
           if (await settleAfterTimeout()) return;
         }
         throw error;
