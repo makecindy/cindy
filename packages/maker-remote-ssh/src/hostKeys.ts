@@ -23,7 +23,6 @@ export async function probePinnedSshHost(host: string, port: number, fingerprint
       client.destroy();
       resolve(matched);
     };
-    // Wait for the signed handshake, then disconnect before user authentication.
     client.once('handshake', () => finish(true));
     client.on('error', () => finish(false));
     client.once('close', () => resolve(false));
