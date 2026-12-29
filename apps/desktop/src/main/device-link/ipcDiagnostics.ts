@@ -1,7 +1,8 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { REMOTE_INVOKE_ALLOWLIST, diagnosticResourceCollection } from '@cindy/device-link';
 import type { DeviceLinkIpcDeps } from './ipc';
-import { isDeviceLinkDiagnosticCode, recordSyncDiagnostic } from '../log-upload/diagnosticSink';
+import { isDeviceLinkDiagnosticCode, localSyncDiagnosticCode, recordSyncDiagnostic } from '../log-upload/diagnosticSink';
+import { metadataScopeChangeCode } from './providerMetadataContinuity.js';
 
 function errorCode(error: unknown): string {
   const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
@@ -9,7 +10,10 @@ function errorCode(error: unknown): string {
   if (error instanceof Error && error.message.startsWith('[DEVICE_LINK_NOT_CONNECTED]')) {
     return 'MAPPED_NOT_CONNECTED';
   }
-  return 'UNKNOWN';
+  const local = localSyncDiagnosticCode(metadataScopeChangeCode(error))
+    ?? localSyncDiagnosticCode(code)
+    ?? (error instanceof Error ? localSyncDiagnosticCode(/^\[([A-Z_]+)\]/.exec(error.message.slice(0, 96))?.[1]) : undefined);
+  return local ?? 'UNKNOWN';
 }
 
 type Operation = 'open-link' | 'invoke' | 'subscribe' | 'unsubscribe';

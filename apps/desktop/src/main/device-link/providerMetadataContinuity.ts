@@ -129,13 +129,13 @@ const directoryReader = new MetadataContinuityReader({
 });
 let generation = 0;
 const TARGET_GENERATION_CAP = 1024;
-interface TargetGeneration { permission: number; source: number; routedSource: number; connection: number }
+interface TargetGeneration { permission: number; denial: number; source: number; routedSource: number; connection: number }
 const targetGenerations = new Map<string, TargetGeneration>();
 function ensureTargetGeneration(target: string): TargetGeneration | undefined {
   const existing = targetGenerations.get(target);
   if (existing !== undefined) return existing;
   if (targetGenerations.size >= TARGET_GENERATION_CAP) return undefined;
-  const initial = { permission: 0, source: 0, routedSource: 0, connection: 0 };
+  const initial = { permission: 0, denial: 0, source: 0, routedSource: 0, connection: 0 };
   targetGenerations.set(target, initial);
   return initial;
 }
@@ -383,10 +383,11 @@ function clearRoutedDenialsForHost(hostTarget: string): void {
     }
   }
 }
-function fenceTarget(target: string): void {
+function fenceTarget(target: string, denied = false): void {
   invalidateLiveFences(target);
   const current = targetGenerations.get(target);
-  if (current !== undefined) targetGenerations.set(target, { ...current, permission: current.permission + 1 });
+  if (current !== undefined) targetGenerations.set(target, { ...current,
+    permission: current.permission + 1, denial: current.denial + (denied ? 1 : 0) });
 }
 
 
@@ -409,7 +410,7 @@ function isProviderMetadataBudgetExpired(error: unknown): boolean {
 
 function notifyTargetDenial(target: string, resource: string, crossedReconnect = false): void {
   const duplicate = denialMarked(target, resource);
-  fenceTarget(target);
+  fenceTarget(target, true);
   const marked = markDenial(target, resource);
   if (!crossedReconnect && (!marked || duplicate)) return;
   for (const listener of denialListeners) {
@@ -568,8 +569,10 @@ interface ScopeFacts {
   endpoint: unknown;
   generation: number;
   permission?: number;
+  denial?: number;
   source?: number;
   hostPermission?: number;
+  hostDenial?: number;
   hostRoutedSource?: number;
 }
 function scopeFacts(target: string, hostTarget?: string): ScopeFacts {
@@ -580,9 +583,43 @@ function scopeFacts(target: string, hostTarget?: string): ScopeFacts {
     endpoint: getClientEndpoint('deviceLinkApiBaseUrl'),
     generation,
     permission: epoch?.permission,
+    denial: epoch?.denial,
     source: epoch?.source,
-    ...(hostTarget ? { hostPermission: hostEpoch?.permission, hostRoutedSource: hostEpoch?.routedSource } : {}),
+    ...(hostTarget ? { hostPermission: hostEpoch?.permission, hostDenial: hostEpoch?.denial, hostRoutedSource: hostEpoch?.routedSource } : {}),
   };
+}
+export type MetadataScopeChangeCode =
+  | 'METADATA_SCOPE_ACCOUNT'
+  | 'METADATA_SCOPE_HOST_DENIED'
+  | 'METADATA_SCOPE_TARGET_DENIED'
+  | 'METADATA_SCOPE_HOST_FENCE'
+  | 'METADATA_SCOPE_TARGET_FENCE'
+  | 'METADATA_SCOPE_LOCAL_ACCESS'
+  | 'METADATA_SCOPE_ROUTED_SOURCE'
+  | 'METADATA_SCOPE_SOURCE'
+  | 'METADATA_SCOPE_OTHER';
+const scopeChangeCodes = new WeakMap<object, MetadataScopeChangeCode>();
+export function metadataScopeChangeCode(error: unknown): MetadataScopeChangeCode | undefined {
+  if (!(error instanceof Error) || error.message !== 'Metadata scope changed') return undefined;
+  return scopeChangeCodes.get(error) ?? 'METADATA_SCOPE_OTHER';
+}
+function noteScopeChangeCode(error: unknown, before: ScopeFacts, target: string, allowed: () => boolean, hostTarget?: string): void {
+  if (!(error instanceof Error) || error.message !== 'Metadata scope changed' || scopeChangeCodes.has(error)) return;
+  const after = scopeFacts(target, hostTarget);
+  const locallyAllowed = (): boolean => {
+    try { return allowed(); } catch { return false; }
+  };
+  const code: MetadataScopeChangeCode = isAppSessionBoundaryPending() || after.owner !== before.owner
+    || after.endpoint !== before.endpoint || after.generation !== before.generation ? 'METADATA_SCOPE_ACCOUNT'
+    : after.hostDenial !== before.hostDenial ? 'METADATA_SCOPE_HOST_DENIED'
+    : after.denial !== before.denial ? 'METADATA_SCOPE_TARGET_DENIED'
+    : after.hostPermission !== before.hostPermission ? 'METADATA_SCOPE_HOST_FENCE'
+    : after.permission !== before.permission ? 'METADATA_SCOPE_TARGET_FENCE'
+    : !locallyAllowed() ? 'METADATA_SCOPE_LOCAL_ACCESS'
+    : after.hostRoutedSource !== before.hostRoutedSource ? 'METADATA_SCOPE_ROUTED_SOURCE'
+    : after.source !== before.source ? 'METADATA_SCOPE_SOURCE'
+    : 'METADATA_SCOPE_OTHER';
+  scopeChangeCodes.set(error, code);
 }
 const scopeLogAt = new Map<string, number>();
 function logScopeChange(
@@ -673,6 +710,7 @@ async function readProviderMetadataOnce(
     ignoreReconnects: true,
     ...(hostTarget ? { hostTarget } : {}),
   });
+  const capturedFacts = scopeFacts(target, hostTarget);
   capturedScope.remainingTrustMs = (value: unknown): number => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return 0;
     return resolved.liveShareCatalog ? 0 : (readProviderMetadataContinuity(value)?.remainingMs ?? 0);
@@ -715,6 +753,7 @@ async function readProviderMetadataOnce(
         || (value as { providerContinuity?: { stale?: unknown } }).providerContinuity?.stale === true,
       remainingMs: result.remainingMs } } : value };
   } catch (error) {
+    noteScopeChangeCode(error, capturedFacts, target, allowed, hostTarget);
     if (capturedScope.current() && !isProviderMetadataBudgetExpired(error)) retireAfterFailure(capturedScope, error);
     if (error instanceof ProviderMetadataFailureError) return error.payload;
     throw error;

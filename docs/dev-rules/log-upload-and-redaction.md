@@ -116,6 +116,27 @@
 
 `SYNC_BAD_REQUEST` 表示中转服务或连接层认为请求格式不对。
 
+### 排查电脑端读取模型目录失败
+
+电脑的 `device link operation failed` 用 `meta.reason` 记录本机看到的原因。下表各值的外层错误码仍是 `SYNC_FAILED`，都只取固定值，不带设备、来源或错误原文。
+
+| `reason` | 含义 |
+| --- | --- |
+| `METADATA_SCOPE_ROUTED_SOURCE` | 读取期间，任务电脑通知它的模型来源有变化，重读后又遇到变化 |
+| `METADATA_SCOPE_SOURCE` | 同上，但通知直接来自提供模型的电脑 |
+| `METADATA_SCOPE_TARGET_DENIED` | 同一来源的另一项读取被明确拒绝，同时进行的读取一并作废 |
+| `METADATA_SCOPE_HOST_DENIED` | 任务电脑明确拒绝了另一项读取，同时进行的读取一并作废 |
+| `METADATA_SCOPE_TARGET_FENCE`、`METADATA_SCOPE_HOST_FENCE` | 来源或任务电脑的目录被整体作废，但本机没有收到拒绝。普通的连接关闭、对方通知目录失效都会这样，不能当成被拒绝 |
+| `METADATA_SCOPE_LOCAL_ACCESS` | 本机不再允许这次读取，例如远程控制已关闭，且没有发现上面几种变化 |
+| `METADATA_SCOPE_ACCOUNT` | 账号、线路已切换，或本机清空了全部目录状态 |
+| `METADATA_SCOPE_OTHER` | 读取作废，但没有取到上面任何一种证据 |
+| `MODEL_VISIBILITY_NOT_READY` | 收到的目录已过有效期，或来源目录还没就绪 |
+
+- 几种变化同时发生时只记一个，依次取账号、明确拒绝、整体作废、本机不允许、来源变化。因此 `*_SOURCE` 表示没有同时发现前几种变化，前几种不排除来源也变了。
+- `*_SOURCE` 只说明收到了变化通知，不说明对方为什么发。任务电脑被来源拒绝时也会发同样的通知，要结合下一条判断。
+- `reason=IPC_ERROR` 表示错误由任务电脑返回，看 `meta.code`：`METADATA_SCOPE_CHANGED` 是任务电脑自己的读取作废，`REMOTE_AGENT_SHARE_UNAVAILABLE` 是共享来源拒绝，`DEVICE_LINK_*` 是任务电脑连不上来源。
+- 每个窗口、电脑、通道和原因的组合，每 30 秒最多记一条。条数不是请求次数；原因分细后，同一段时间可能记出更多条，不能直接和旧版本比。
+
 ### 排查 Android 进程退出
 
 在 `cindy-diag-event` 查 `NATIVE_*`，解析 `msg`。同一退出用 `meta.code` 关联手动 `cindy-client-log` 里的 `exitId`。这是单次退出标识，不能据此识别反馈人。用事件 `ts` 判断退出时间，上传批次、客户端会话和版本可能来自后一次启动。

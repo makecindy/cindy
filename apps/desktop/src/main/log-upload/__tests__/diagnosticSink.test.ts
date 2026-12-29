@@ -115,6 +115,11 @@ describe('diagnosticSink', () => {
     ['DbClient not ready: /Users/alice/.cindy/db?token=secret', 'IPC_ERROR', 'DB_NOT_READY'],
     ['PRIVATE_ALICE failed at /Users/alice?token=secret', 'IPC_ERROR', 'OTHER'],
     ['[INVALID_PARAMS] PRIVATE_ALICE /Users/alice', 'INVALID_PARAMS', 'OTHER'],
+    ['Metadata scope changed', 'IPC_ERROR', 'METADATA_SCOPE_CHANGED'],
+    ['Metadata scope changed for alice', 'IPC_ERROR', 'OTHER'],
+    ['[REMOTE_AGENT_SHARE_UNAVAILABLE] alice', 'IPC_ERROR', 'REMOTE_AGENT_SHARE_UNAVAILABLE'],
+    ['[MODEL_VISIBILITY_NOT_READY] alice', 'IPC_ERROR', 'MODEL_VISIBILITY_NOT_READY'],
+    ['[DEVICE_LINK_BUSY] alice', 'IPC_ERROR', 'DEVICE_LINK_BUSY'],
     ['PRIVATE_SERVICE_ERROR_ALICE', 'IPC_ERROR', 'OTHER'],
     ['privateSERVICE_ERRORalice', 'IPC_ERROR', 'OTHER'],
     [`${'private '.repeat(18)}xy SERVICE_ERROR_ALICE`, 'IPC_ERROR', 'OTHER'],
@@ -190,6 +195,18 @@ describe('diagnosticSink', () => {
       service: 'device-link', action: 'subscribe', channel: 'subscribe', source: 'main',
       reason: 'IPC_ERROR', code: 'CINDY_UPSTREAM_SUPERSEDED',
     });
+  });
+
+  it('names local read failures from the fixed list without moving them to another category', () => {
+    const recorder = vi.fn();
+    setStructuredDiagnosticRecorder(recorder);
+    const local = ['METADATA_SCOPE_ROUTED_SOURCE', 'METADATA_SCOPE_TARGET_FENCE', 'MODEL_VISIBILITY_NOT_READY', 'DEVICE_LINK_STANDBY'];
+    for (const code of [...local, 'UNKNOWN', 'PRIVATE_ALICE']) {
+      recordSyncDiagnostic({ operation: 'invoke', channel: 'maker:model-catalog:read', code, rawError: 'Metadata scope changed' });
+    }
+    expect(recorder.mock.calls.map(([event]) => event.meta.reason)).toEqual([...local, undefined, undefined]);
+    expect(new Set(recorder.mock.calls.map(([event]) => event.code))).toEqual(new Set(['SYNC_FAILED']));
+    expect(JSON.stringify(recorder.mock.calls)).not.toContain('PRIVATE_ALICE');
   });
 
   it('records TURN failures with numeric context only', () => {

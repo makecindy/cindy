@@ -44,7 +44,7 @@ vi.mock('@cindy/device-link', async () => {
 import { invokeProviderMetadataContinuity as read, invalidateProviderMetadataContinuity as invalidate,
   invalidateProviderDirectoryContinuity, isTemporaryProviderMetadataFailure,
   readProviderDirectoryContinuity, captureProviderMetadataContinuityScope, onProviderDirectoryDenied, onProviderMetadataDenied,
-  providerDirectoryGeneration, handleProviderMetadataSourcePush, expireProviderMetadataFreshness } from '../providerMetadataContinuity.js';
+  providerDirectoryGeneration, handleProviderMetadataSourcePush, expireProviderMetadataFreshness, metadataScopeChangeCode } from '../providerMetadataContinuity.js';
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
@@ -1620,5 +1620,72 @@ describe('controlled routed catalog continuity', () => {
       .resolves.toBe(livePrecondition);
     resolveLiveSibling({ ok: true, result: { availableModels: [{ id: 'live-ok' }] } });
     await expect(liveSibling).resolves.toMatchObject({ ok: true, result: { availableModels: [{ id: 'live-ok' }] } });
+  });
+});
+
+describe('scope change cause', () => {
+  const routed = (channel = 'maker:provider:list') => [{ op: 'read', agentDeviceId: 'S', channel, args: [] }];
+  const push = (src: string, channel: string, payload: unknown = {}): void => {
+    handleProviderMetadataSourcePush({ v: 1, kind: 'push', src, payload: { channel, payload } });
+  };
+  const retired = { providerContinuity: { stale: true, remainingMs: 0 } };
+  const caught = (pending: Promise<unknown>): Promise<unknown> => pending.then(() => null, (error: unknown) => error);
+
+  it.each([
+    ['METADATA_SCOPE_ROUTED_SOURCE', 2, () => push('B', CONTROLLED_MODEL_CATALOG_CHANGED)],
+    ['METADATA_SCOPE_SOURCE', 2, () => push('S', 'maker:provider:changed')],
+    ['METADATA_SCOPE_HOST_FENCE', 1, () => push('B', 'maker:provider:changed', retired)],
+    ['METADATA_SCOPE_TARGET_FENCE', 1, () => push('S', 'maker:provider:changed', retired)],
+    ['METADATA_SCOPE_ACCOUNT', 1, () => { identity.owner = 'owner-b:1'; }],
+    ['METADATA_SCOPE_ACCOUNT', 1, () => { identity.pending = true; }],
+  ] as const)('names %s after %i reads without changing how often it reads', async (code, reads, interrupt) => {
+    const request = vi.fn(async () => { interrupt(); return catalog(); });
+    const error = await caught(read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routed(), request));
+    expect(error).toMatchObject({ message: 'Metadata scope changed' });
+    expect(error).not.toHaveProperty('code');
+    expect(metadataScopeChangeCode(error)).toBe(code);
+    expect(request).toHaveBeenCalledTimes(reads);
+  });
+
+  it('names a lost local permission', async () => {
+    let allowed = true;
+    const error = await caught(read('A', 'maker:provider:list', [], async () => { allowed = false; return catalog(); }, () => allowed));
+    expect(metadataScopeChangeCode(error)).toBe('METADATA_SCOPE_LOCAL_ACCESS');
+  });
+
+  it('separates a sibling fenced by a refusal from one overtaken by source updates', async () => {
+    let finish!: (value: InvokeResultPayload) => void;
+    const sibling = caught(read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routed('maker:list-available-agents'),
+      () => new Promise(resolve => { finish = resolve; })));
+    await read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routed(), async () => ({
+      ok: false, error: { code: 'IPC_ERROR', message: '[REMOTE_AGENT_SHARE_UNAVAILABLE] denied' },
+    }));
+    push('B', CONTROLLED_MODEL_CATALOG_CHANGED);
+    finish(await catalog());
+    expect(metadataScopeChangeCode(await sibling)).toBe('METADATA_SCOPE_TARGET_DENIED');
+  });
+
+  it('does not call an ordinary link close a refusal', async () => {
+    let open = true;
+    const error = await caught(read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routed(), async () => {
+      open = false;
+      invalidate('B');
+      return catalog();
+    }, () => open));
+    expect(metadataScopeChangeCode(error)).toBe('METADATA_SCOPE_HOST_FENCE');
+  });
+
+  it('names a refusal by the task computer', async () => {
+    let finish!: (value: InvokeResultPayload) => void;
+    const pending = caught(read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routed(), () => new Promise(resolve => { finish = resolve; })));
+    await read('B', 'maker:provider:list', [], async () => ({ ok: false, error: { code: 'ACCESS_REVOKED', message: 'denied' } }));
+    finish(await catalog());
+    expect(metadataScopeChangeCode(await pending)).toBe('METADATA_SCOPE_HOST_DENIED');
+  });
+
+  it('leaves other failures unnamed', () => {
+    expect(metadataScopeChangeCode(failure())).toBeUndefined();
+    expect(metadataScopeChangeCode('Metadata scope changed')).toBeUndefined();
+    expect(metadataScopeChangeCode(new Error('Metadata scope changed'))).toBe('METADATA_SCOPE_OTHER');
   });
 });

@@ -40,6 +40,16 @@ export function isDeviceLinkDiagnosticCode(code: string): boolean {
   return Object.hasOwn(ERROR_CODES, code);
 }
 
+const LOCAL_SYNC_CODES: ReadonlySet<string> = new Set([
+  'METADATA_SCOPE_ACCOUNT', 'METADATA_SCOPE_HOST_DENIED', 'METADATA_SCOPE_TARGET_DENIED', 'METADATA_SCOPE_HOST_FENCE', 'METADATA_SCOPE_TARGET_FENCE', 'METADATA_SCOPE_LOCAL_ACCESS',
+  'METADATA_SCOPE_ROUTED_SOURCE', 'METADATA_SCOPE_SOURCE', 'METADATA_SCOPE_OTHER',
+  'MODEL_VISIBILITY_NOT_READY', 'DEVICE_LINK_CONTROL_DISABLED', 'DEVICE_LINK_STANDBY', 'REMOTE_AGENT_UNAVAILABLE',
+]);
+
+export function localSyncDiagnosticCode(code: unknown): string | undefined {
+  return typeof code === 'string' && LOCAL_SYNC_CODES.has(code) ? code : undefined;
+}
+
 const IPC_DETAIL_CODES = new Set([
   'NOT_FOUND', 'PERMISSION_DENIED', 'PRECONDITION_FAILED', 'INVALID_PARAMS', 'INTERNAL',
   'UNSUPPORTED_CAPABILITY', 'CONFLICT', 'BUSY', 'TIMEOUT', 'DEVICE_UNRESPONSIVE',
@@ -50,13 +60,15 @@ function syncFailureReason(code: string, rawError?: string): string | undefined 
     const detail = /^(?:\[IPC_ERROR\]\s*)?\[([A-Z_]+)\]/.exec(rawError?.slice(0, 96) ?? '')?.[1];
     if (detail && IPC_DETAIL_CODES.has(detail)) return detail;
   }
-  return isDeviceLinkDiagnosticCode(code) ? code : undefined;
+  return isDeviceLinkDiagnosticCode(code) ? code : localSyncDiagnosticCode(code);
 }
 
 const IPC_CAUSE_CODES = new Set<string>([
   ...PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS, 'UPSTREAM_INVOKE_TIMEOUT', 'UPSTREAM_INVOKE_FAILED',
   'AUTH_REQUIRED', 'CHAT_UNAVAILABLE', 'HOST_NOT_READY', 'IMPORT_PENDING', 'LIFECYCLE_UNAVAILABLE',
   'MEMBER_UNAVAILABLE', 'PERMISSION_DENIED', 'REQUEST_TIMEOUT', 'SERVICE_ERROR',
+  'MODEL_VISIBILITY_NOT_READY', 'REMOTE_AGENT_SHARE_UNAVAILABLE', 'DEVICE_LINK_ACCESS_REVOKED', 'DEVICE_LINK_BUSY',
+  'DEVICE_LINK_DEVICE_OFFLINE', 'DEVICE_LINK_DEVICE_UNRESPONSIVE', 'DEVICE_LINK_NOT_CONNECTED', 'DEVICE_LINK_TIMEOUT',
 ]);
 
 const IPC_CAUSE_SCAN_CHARS = 160;
@@ -87,6 +99,7 @@ function syncFailureCause(code: string, channel: string, rawError?: string): str
   const text = rawError ?? '';
   const head = text.slice(0, IPC_CAUSE_SCAN_CHARS);
   if (/(?:localDb|DbClient) not ready/i.test(head)) return 'DB_NOT_READY';
+  if (/^(?:\[IPC_ERROR\]\s*)?Metadata scope changed$/.test(text)) return 'METADATA_SCOPE_CHANGED';
   const tokens = head.split(/[^A-Za-z0-9_]+/);
   if (text.length > IPC_CAUSE_SCAN_CHARS) tokens.pop();
   return tokens.find(token => IPC_CAUSE_CODES.has(token)) ?? 'OTHER';
@@ -119,7 +132,8 @@ export function recordSyncDiagnostic(input: {
   peerId?: string;
 }): void {
   if (!recorder) return;
-  const code = classifySyncErrorCode(input.rawError, input.code === 'MAPPED_NOT_CONNECTED' ? 'NOT_CONNECTED' : input.code);
+  const code = classifySyncErrorCode(input.rawError, input.code === 'MAPPED_NOT_CONNECTED' ? 'NOT_CONNECTED'
+    : localSyncDiagnosticCode(input.code) ? 'UNKNOWN' : input.code);
   if ((input.operation === 'open-link' || input.operation === 'unsubscribe')
     && (code === 'SYNC_OFFLINE' || code === 'SYNC_NOT_CONNECTED')) return;
   if (input.operation === 'unsubscribe' && code === 'SYNC_LINK_CLOSED') return;

@@ -202,6 +202,33 @@ describe('device-link IPC diagnostics', () => {
     );
   });
 
+  it('reports why a local catalog read was abandoned while keeping its category and raw text private', async () => {
+    const recorder = vi.fn();
+    setStructuredDiagnosticRecorder(recorder);
+    const h = harness();
+    const channel = 'maker:model-catalog:read';
+    const run = async (error: unknown) => {
+      h.invoke.mockRejectedValueOnce(error);
+      await expect(h.observed.invoke('private-peer', channel, [])).rejects.toBe(error);
+    };
+    try {
+      await run(new Error('Metadata scope changed'));
+      await run(Object.assign(new Error('[MODEL_VISIBILITY_NOT_READY] private'), { code: 'MODEL_VISIBILITY_NOT_READY' }));
+      await run(new Error('[DEVICE_LINK_CONTROL_DISABLED] private'));
+      await run(new Error('[PRIVATE_CODE] private'));
+      expect(recorder.mock.calls.map(([event]) => [event.code, event.meta.reason])).toEqual([
+        ['SYNC_FAILED', 'METADATA_SCOPE_OTHER'],
+        ['SYNC_FAILED', 'MODEL_VISIBILITY_NOT_READY'],
+        ['SYNC_FAILED', 'DEVICE_LINK_CONTROL_DISABLED'],
+        ['SYNC_FAILED', undefined],
+      ]);
+      expect(JSON.stringify(recorder.mock.calls)).not.toMatch(/private|PRIVATE/);
+    } finally {
+      h.diagnostics.flush();
+      setStructuredDiagnosticRecorder(null);
+    }
+  });
+
   it('does not let a logging failure alter the result or thrown error', async () => {
     const h = harness();
     h.emit.mockImplementation(() => {
