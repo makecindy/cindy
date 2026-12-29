@@ -1772,8 +1772,23 @@ var cindyMail = (function () {
           await rollbackAttachment(copy.failed);
           return { ok: false, execution: 'not_executed', message: copy.failed };
         }
-        if (!liveForAttachment())
+        if (edit.savedAttachments?.has(message.mailAttachment))
+          return { ok: true, accepted: true };
+        if (!liveForAttachment()) {
+          discardUnsavedAttachment();
+          if (handoff === 'pending') {
+            await navigator.locks.request("mail-compose:" + key, async () => {
+              await mailRecords(records => {
+                const current = records[key];
+                if (!current || !Array.isArray(current.pendingAttachments)) return;
+                const remaining = current.pendingAttachments.filter(a => attachmentKey(a) !== attachmentKey(message.mailAttachment));
+                if (remaining.length) current.pendingAttachments = remaining;
+                else delete current.pendingAttachments;
+              }, key).catch(() => {});
+            }).catch(() => {});
+          }
           return { ok: false, execution: 'not_executed', message: copy.failed };
+        }
         if (handoff === 'saved')
           return { ok: true, accepted: true };
         if (handoff === 'error') {
