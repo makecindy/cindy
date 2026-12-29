@@ -3175,6 +3175,8 @@ describe('Orca peer collab hub & storage (PR 3)', () => {
       callerSessionId: 'sess-a',
       callerRole: 'worker',
     });
+    expect(afterStale.ok).toBe(true);
+    if (!afterStale.ok) throw new Error(afterStale.message);
     expect(afterStale.message?.deliveryStatus).toBe('queued');
     expect(h.coordinator.hasPendingQueueItem('sess-b', queued.message.id)).toBe(true);
     expect(compactions.length).toBe(0);
@@ -3191,6 +3193,8 @@ describe('Orca peer collab hub & storage (PR 3)', () => {
       callerSessionId: 'sess-a',
       callerRole: 'worker',
     });
+    expect(afterValid.ok).toBe(true);
+    if (!afterValid.ok) throw new Error(afterValid.message);
     expect(afterValid.message?.deliveryStatus).toBe('voided_disconnected');
     expect(h.coordinator.hasPendingQueueItem('sess-b', queued.message.id)).toBe(false);
   });
