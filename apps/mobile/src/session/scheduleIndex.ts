@@ -240,6 +240,7 @@ type ScheduleIndexTaskRunner = <T>(task: () => Promise<T>) => Promise<T>;
 type ScheduleIndexThrottleOptions = {
   force?: boolean; ttlMs?: number; failureTtlMs?: number; now?: () => number;
   includeHistory?: boolean; reloadInvalidated?: ScheduleIndexLoad; run?: ScheduleIndexTaskRunner;
+  deferStart?: () => ReturnType<ScheduleIndexLoad> | undefined;
 };
 
 function createScheduleIndexCache() {
@@ -302,7 +303,7 @@ export function loadSessionScheduleIndexThrottled(
   const reuse = () => reuseScheduleIndexThrottleEntry(key, load, options);
   const start = () => startScheduleIndexThrottleEntry(key, load, options);
   return reuse() ?? (options.run
-    ? options.run(async () => ({ index: reuse() ?? await start() })).then(({ index }) => index)
+    ? options.run(async () => ({ index: reuse() ?? options.deferStart?.() ?? await start() })).then(({ index }) => index)
     : start());
 }
 
@@ -621,14 +622,25 @@ export async function loadSharedSessionScheduleIndex(
       assertCanStart();
       return task();
     })),
+    deferStart: () => {
+      if (explicitRefresh) {
+        const pending = cache.coalesced.get(deviceId);
+        if (pending) {
+          pending.start = start;
+          pending.flush();
+        }
+        return undefined;
+      }
+      return coalesce();
+    },
     reloadInvalidated: async () => {
       if (cacheGeneration !== scheduleIndexCacheGeneration) throw new Error('Schedule index cache cleared');
       return read();
     },
   });
 
-  function read(): Promise<Map<string, RemoteSessionScheduleInfo>> {
-    if (!coalesceEvents && !explicitRefresh) return start();
+  function coalesce(): ReturnType<ScheduleIndexLoad> | undefined {
+    if (!coalesceEvents && !explicitRefresh) return undefined;
     const pending = cache.coalesced.get(deviceId);
     if (pending) {
       if (canStart()) {
@@ -640,7 +652,7 @@ export async function loadSharedSessionScheduleIndex(
     const lastLoadAt = cache.lastLoadAt.get(deviceId);
     const elapsed = lastLoadAt === undefined ? Number.POSITIVE_INFINITY : Date.now() - lastLoadAt;
     if (explicitRefresh || !cache.eventInvalidated.has(deviceId) || elapsed < 0 || elapsed >= SCHEDULE_INDEX_EVENT_COALESCE_MS) {
-      return start();
+      return undefined;
     }
 
     const entry = { start, flush: () => {}, cancel: () => {} };
@@ -662,6 +674,10 @@ export async function loadSharedSessionScheduleIndex(
     });
     cache.coalesced.set(deviceId, { ...entry, promise });
     return promise;
+  }
+
+  function read(): Promise<Map<string, RemoteSessionScheduleInfo>> {
+    return coalesce() ?? start();
   }
 
   if (explicitRefresh) {

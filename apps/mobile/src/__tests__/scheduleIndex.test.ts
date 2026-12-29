@@ -1570,6 +1570,81 @@ it('flushes coalesced refreshes and bypasses throttle TTL on explicit refresh wi
   }
 });
 
+it.each([false, true])('rechecks event coalescing outside the limiter when queued reads obtain a slot after an invalidated RPC (tailReader=%s)', async (hasTailReader) => {
+  vi.useFakeTimers();
+  try {
+    resetScheduleIndexThrottleForTesting();
+    const limiter = new HomeDeviceSyncLimiter(1);
+    let releaseForeground!: () => void;
+    const foreground = limiter.run(() => new Promise<void>(resolve => { releaseForeground = resolve; }), 'foreground');
+    let finishFirstRpc!: () => void;
+    let indexCalls = 0;
+    const invoke = vi.fn(async (_device: string, channel: string) => {
+      if (channel === 'maker:schedule:list') {
+        return [{ id: 's1', name: 'Heartbeat', status: 'active', targetSessionId: 'task-1' }];
+      }
+      if (channel === 'maker:schedule:list-sidebar-index-runs') {
+        indexCalls += 1;
+        const call = indexCalls;
+        if (call === 1) {
+          await new Promise<void>(resolve => { finishFirstRpc = resolve; });
+        }
+        return {
+          runs: [{ runId: `run-${call}`, scheduleId: 's1', scheduleName: 'Heartbeat', sessionId: 'task-1', status: 'success', firedAt: call * 1000 }],
+        };
+      }
+      throw new Error(channel);
+    });
+    const run = <T,>(task: () => Promise<T>) => limiter.run(task);
+    const read = (explicitRefresh = false) =>
+      loadDeviceSessionScheduleIndex('queued-coalesce', invoke as unknown as RemoteInvoke, () => true, { run, explicitRefresh });
+
+    const first = read();
+    const second = read();
+    const third = read();
+    releaseForeground();
+    await foreground;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(indexCalls).toBe(1);
+
+    noteScheduleEventInIndexCache('queued-coalesce', { invalidate: true, sessionId: 'task-1', scheduleListChanged: false });
+    const tailReader = hasTailReader ? read() : undefined;
+    finishFirstRpc();
+    await first;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(indexCalls).toBe(1);
+
+    let probeRan = false;
+    await limiter.run(async () => { probeRan = true; }, 'foreground');
+    expect(probeRan).toBe(true);
+    expect(indexCalls).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS - 1);
+    expect(indexCalls).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(1);
+    const tailResults = await Promise.all(tailReader ? [second, third, tailReader] : [second, third]);
+    expect(indexCalls).toBe(2);
+    expect(tailResults.every(index => index === tailResults[0])).toBe(true);
+    expect(tailResults[0]?.get('task-1')?.unreadRunIds).toEqual(['run-2']);
+
+    let releaseSecondForeground!: () => void;
+    const secondForeground = limiter.run(() => new Promise<void>(resolve => { releaseSecondForeground = resolve; }), 'foreground');
+    const explicit = read(true);
+    noteScheduleEventInIndexCache('queued-coalesce', { invalidate: true, sessionId: 'task-1', scheduleListChanged: false });
+    const coalescedWhileQueued = read();
+    releaseSecondForeground();
+    await secondForeground;
+    const [explicitIndex, coalescedIndex] = await Promise.all([explicit, coalescedWhileQueued]);
+    expect(indexCalls).toBe(3);
+    expect(coalescedIndex).toBe(explicitIndex);
+    expect(explicitIndex.get('task-1')?.unreadRunIds).toEqual(['run-3']);
+  } finally {
+    resetScheduleIndexThrottleForTesting();
+    vi.useRealTimers();
+  }
+});
+
 it('preserves running, unread, and failure-notice semantics from compact sidebar index snapshots', async () => {
   const schedules = [{ id: 's1', name: 'PR Check', status: 'active', nextFireAt: 5_000 }];
   const compactSnapshot = {
