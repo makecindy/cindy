@@ -178,8 +178,9 @@ export function useTeammateRowRenderer({
     const summary = tmKey && taskSummaries ? taskSummaries.get(tmKey) : undefined;
     const hasNestedTasks = Boolean(summary && summary.sidebarTasks.length > 0 && onOpenTask);
     const rootSessionId = threads && online && row.item.revision !== CLOUD_ROW_REVISION ? conversationSessionId(row) : null;
-    const expandable = Boolean(tmKey && onToggleTeammateTasks && (hasNestedTasks || rootSessionId));
-    const tasksExpanded = tmKey ? (expandedTasksByKey?.[tmKey] ?? false) : false;
+    const nestedKey = tmKey || (rootSessionId ? `threads:${row.key}` : undefined);
+    const expandable = Boolean(nestedKey && onToggleTeammateTasks && (hasNestedTasks || rootSessionId));
+    const tasksExpanded = nestedKey ? (expandedTasksByKey?.[nestedKey] ?? false) : false;
     const ackKey = tmKey ?? JSON.stringify([row.host.deviceId, row.item.ref.id]);
     const taskDoneAck = { partnerKey: ackKey, acknowledgements: taskDoneAckByKey };
     const status = mergeTeammateTaskStatus(baseStatus, summary, 'bot', { taskDoneAck });
@@ -211,7 +212,7 @@ export function useTeammateRowRenderer({
       connected={connected} quiet={!!quietPresence?.(row)} attention={attention} waiting={waiting}
       unread={unread} unreadCount={unreadCount} timestamp={timestamp} last={last || (expandable && tasksExpanded)}
       pinned={pinned} swipeRegistry={swipeRegistry}
-      nestedTasksKey={expandable ? tmKey : undefined}
+      nestedTasksKey={expandable ? nestedKey : undefined}
       nestedToggleLabel={hasNestedTasks
         ? nestedToggleLabel(tasksExpanded, nestedAwaitingCount)
         : t(tasksExpanded ? 'devices.glance.showLess' : 'devices.glance.showMore')}
@@ -222,9 +223,9 @@ export function useTeammateRowRenderer({
     return (
       <Fragment key={`bot:${row.key}`}>
         {rowEl}
-        {expandable && tmKey ? (
+        {expandable && nestedKey ? (
           <HomeTeammateNestedTasks
-            teammateKey={tmKey}
+            teammateKey={nestedKey}
             summary={summary}
             expanded={tasksExpanded}
             lastPartner={last}

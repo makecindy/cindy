@@ -838,3 +838,33 @@ it('shows processing copy only when the teammate itself is running online', asyn
   expect(rowOf('bot').textContent).toContain('Stale reply');
   expect(rowOf('bot').textContent).not.toContain('devices.companions.working.processing');
 });
+
+it('opens private topics on the second device even when only the first row owns shared tasks', async () => {
+  const items = ['first', 'second'].map(deviceId => ({
+    key: deviceId + ':cindy-default', host: { deviceId, deviceName: deviceId },
+    item: { ...item.item, ref: { ...item.item.ref, id: 'cindy-default' },
+      links: [{ rel: 'conversation', target: { kind: 'session', sessionId: deviceId + '-dm' } }] },
+  }));
+  const thread = { rootSessionId: 'second-dm', rootClientId: 'm', sessionId: 'topic', replyCount: 1 };
+  const session = { id: 'topic', title: 'Second topic', status: 'active', source: 'bot' };
+  h.query.mockReset().mockImplementation((_device, channel) => ({
+    online: true, value: channel === 'local-db:bots:dm-thread:list' ? [thread] : session,
+  }));
+  const onOpen = vi.fn();
+  const expanded: Record<string, boolean> = {};
+  const show = () => act(async () => root.render(el(Rows, {
+    items: items as never, isOnline: () => true, onSelect: vi.fn(),
+    teammateKeyForRow: row => row.key === items[0].key ? JSON.stringify(['teammate', 'cindy']) : '',
+    onToggleTeammateTasks: (key, current) => { expanded[key] = !current; },
+    expandedTasksByKey: expanded, threads: { active: true, refreshKey: 0, onOpen },
+  })));
+  await show();
+  const button = (id: string) => node.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`);
+  const toggle = button('teammates.tasksToggle.second.cindy-default');
+  expect(toggle).not.toBeNull();
+  await act(async () => toggle!.click());
+  await show();
+  expect(h.query.mock.calls.map(([device]) => device)).toEqual(['second', 'second']);
+  await act(async () => button('home.teammateThread.topic')!.click());
+  expect(onOpen).toHaveBeenCalledExactlyOnceWith(items[1], session, thread);
+});

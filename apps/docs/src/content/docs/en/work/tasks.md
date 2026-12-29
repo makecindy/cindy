@@ -335,6 +335,8 @@ Click a thread reply link in a message to open the thread at that reply. Send yo
 
 If your buddy hands work to another session, click the title after **Handed to**, or expand the reply and click **Open session**. The session opens in a new window and your thread stays in the sidebar. You can also press Tab to focus the title, then press Enter to open it.
 
+On mobile, tap the arrow beside a buddy in the Home list to see existing threads, then tap a title to open it. If the same buddy appears on multiple computers, expand the row for the computer where you started the thread.
+
 ## Change a buddy’s main computer
 
 In your buddy’s settings on desktop, check or change **Main Computer**. If that computer is offline, open the buddy’s chat to read synced messages. Select **Continue on This Computer** to run the buddy here.
