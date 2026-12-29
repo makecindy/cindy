@@ -1,4 +1,4 @@
-import { promises as fs } from 'node:fs';
+import { existsSync, promises as fs, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -152,6 +152,87 @@ afterAll(async () => {
 });
 
 describe('executeCodexFileRestorePlan', () => {
+  it('stops when a deletion candidate becomes a directory after Git lists it', async () => {
+    const { plan } = await seedTurnFixture();
+    let replaced = false;
+    const run = async (args: readonly string[], cwd?: string) => {
+      const result = await gitExec(args, cwd);
+      if (!replaced && args.includes('--name-status')) {
+        await fs.rename(path.join(repoPath, 'nested/new.txt'), path.join(repoPath, 'moved.txt'));
+        await writeFile('nested/new.txt/draft.txt', 'external draft');
+        replaced = true;
+      }
+      return result;
+    };
+    await expect(executeCodexFileRestorePlan(plan, { gitExec: run })).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED' });
+    expect(replaced).toBe(true);
+    expect(await readFile('nested/new.txt/draft.txt')).toBe('external draft');
+    expect(await readFile('moved.txt')).toBe('created\n');
+    expect(await readFile('app.txt')).toBe('edited\n');
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('keeps a hidden file added after the collision directory passes inspection', async () => {
+    await writeFile('swap', 'baseline');
+    await commitAll('seed');
+    const baselineCommit = await shadowSavepoint('turn-start');
+    await fs.rm(path.join(repoPath, 'swap'));
+    await writeFile('swap/child', 'turn file');
+    const commit = await shadowSavepoint('after-edit', { baselineCommit });
+    const plan = buildPlan([{ commit, baselineCommit }], await head());
+    let planned = false;
+    let saved = false;
+    const result = executeCodexFileRestorePlan(plan, {
+      async gitExec(args, cwd) {
+        const output = await gitExec(args, cwd);
+        if (args.includes('--name-status')) planned = true;
+        return output;
+      },
+      beforeWrite() {
+        if (planned && !saved && !existsSync(path.join(repoPath, 'swap/child'))) {
+          writeFileSync(path.join(repoPath, 'swap/.draft'), 'late save');
+          saved = true;
+        }
+      },
+    });
+    await expect(result).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED' });
+    expect(saved).toBe(true);
+    expect(await readFile('swap/.draft')).toBe('late save');
+    expect(await gitStdout(['show', (await chainTip()) + ':swap/child'])).toBe('turn file');
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('reports partial deletion and preserves a replacement, unrelated edits and the index', async () => {
+    await writeFile('notes', 'original');
+    await commitAll('seed');
+    const baselineCommit = await shadowSavepoint('turn-start');
+    await writeFile('a.txt', 'first');
+    await writeFile('b.txt', 'second');
+    const commit = await shadowSavepoint('after-edit', { baselineCommit });
+    await writeFile('notes', 'staged');
+    await gitExec(['add', 'notes'], repoPath);
+    await writeFile('notes', 'unstaged');
+    const plan = buildPlan([{ commit, baselineCommit }], await head());
+    let saved = false;
+    const result = executeCodexFileRestorePlan(plan, {
+      beforeWrite() {
+        if (!saved && !existsSync(path.join(repoPath, 'a.txt'))) {
+          renameSync(path.join(repoPath, 'b.txt'), path.join(repoPath, 'moved.txt'));
+          writeFileSync(path.join(repoPath, 'b.txt'), 'new version');
+          saved = true;
+        }
+      },
+    });
+    await expect(result).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED' });
+    const tip = await chainTip();
+    expect(tip).toBeTruthy();
+    await expect(result).rejects.toThrow(tip!);
+    expect(saved).toBe(true);
+    expect(await readFile('b.txt')).toBe('new version');
+    expect(await readFile('moved.txt')).toBe('second');
+    expect(await readFile('notes')).toBe('unstaged');
+    expect(await gitStdout(['show', ':notes'])).toBe('staged');
+    expect(await gitStdout(['show', tip + ':a.txt'])).toBe('first');
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
   it('restores edits, deletes turn-created files, recreates missing baseline files and keeps unrelated dirty state', async () => {
     const { turnStart, afterEdit, plan } = await seedTurnFixture();
     const headBefore = await head();

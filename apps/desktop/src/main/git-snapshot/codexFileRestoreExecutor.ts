@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { promises as fs } from 'node:fs';
+import { lstatSync, promises as fs } from 'node:fs';
 import path from 'node:path';
 
 import { createLogger } from '../logger';
@@ -37,7 +37,7 @@ export interface CodexFileRestoreExecutionResult {
 
 interface CodexFileRestoreExecutorDeps {
   beforeWrite?: () => void;
-  gitExec: (args: readonly string[], cwd?: string) => Promise<GitExecResult>;
+  gitExec: (args: readonly string[], cwd?: string, opts?: { assertBeforeSpawn: () => void }) => Promise<GitExecResult>;
   createRollbackId: () => string;
   createShadowSavepoint: (
     repoPath: string,
@@ -165,7 +165,7 @@ async function executeCodexFileRestorePlanLocked(
     if (!unprotectedSkips.has(p)) continue;
     const abs = resolveSnapshotGitPath(plan.repoRoot, p);
     if (!abs) continue;
-    const stats = await fs.lstat(abs).catch(() => null);
+    const stats = await fs.lstat(abs, { bigint: true }).catch(() => null);
     if (stats && !stats.isDirectory()) unprotected.push(p);
   }
   if (unprotected.length > 0) {
@@ -175,19 +175,17 @@ async function executeCodexFileRestorePlanLocked(
     );
   }
 
+  const progress = { deleted: 0, restoring: false, preRollbackCommit };
   let applied: WorktreeApplyResult;
   try {
-    applied = await makeWorktreeMatchCommit(plan.repoRoot, plan.baselineCommit, affectedPaths, d);
+    applied = await makeWorktreeMatchCommit(plan.repoRoot, plan.baselineCommit, affectedPaths, d, progress);
   } catch (err) {
-    await makeWorktreeMatchCommit(plan.repoRoot, preRollbackCommit, affectedPaths, d).catch(
-      (healErr) => {
-        log.warn('[file-restore] self-heal after failed restore also failed', {
-          repoRoot: plan.repoRoot,
-          rollbackId,
-          error: healErr instanceof Error ? healErr.message : String(healErr),
-        });
-      },
-    );
+    if (progress.deleted || progress.restoring) {
+      throw new CodexFileRewindExecutionError(
+        'REWIND_GIT_FAILED',
+        `文件回退未完成，已删除 ${progress.deleted} 个文件，部分路径可能已更改。请检查工作区，按需从回退前快照 ${preRollbackCommit} 恢复。`,
+      );
+    }
     throw toRewindGitFailed(err);
   }
 
@@ -292,12 +290,39 @@ interface WorktreeApplyResult {
   deleted: string[];
 }
 
+function pathVersion(abs: string): string | null {
+  try {
+    const stat = lstatSync(abs, { bigint: true, throwIfNoEntry: false });
+    if (!stat) return null;
+    if (stat.isDirectory()) return `dir:${stat.dev}:${stat.ino}`;
+    if (!stat.isFile()) return 'unsupported';
+    return [stat.dev, stat.ino, stat.size, stat.mode, stat.mtimeNs, stat.ctimeNs].join(':');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOTDIR') return null;
+    throw err;
+  }
+}
+
 async function makeWorktreeMatchCommit(
   repoRoot: string,
   targetCommit: string,
   paths: readonly string[],
   deps: CodexFileRestoreExecutorDeps,
+  progress: { deleted: number; restoring: boolean; preRollbackCommit?: string } = { deleted: 0, restoring: false },
 ): Promise<WorktreeApplyResult> {
+  const versions = new Map<string, string | null>();
+  for (const p of paths) {
+    const abs = resolveSnapshotGitPath(repoRoot, p);
+    if (abs) versions.set(p, pathVersion(abs));
+  }
+  function checkVersion(p: string) {
+    const expected = versions.get(p);
+    const abs = resolveSnapshotGitPath(repoRoot, p);
+    if (!abs || expected === 'unsupported' || pathVersion(abs) !== expected) {
+      throw fenceAbort(p, '路径类型或内容已变更');
+    }
+    return abs;
+  }
   const pathspecs = paths.map((p) => `:(literal)${p}`);
   const worktreeTree = await deps.writeWorktreeTree(repoRoot, paths);
 
@@ -335,11 +360,24 @@ async function makeWorktreeMatchCommit(
     const abs = resolveSnapshotGitPath(repoRoot, filePath);
     if (!abs) continue;
     const resolved = await resolveRealPathInsideRepo(repoReal, abs);
-    if (resolved.kind === 'missing') continue;
     if (resolved.kind === 'escaped') {
       throw fenceAbort(filePath, '待删除路径的真实父目录已在仓库外(符号链接)');
     }
+    if (resolved.kind === 'missing' || !versions.get(filePath) || versions.get(filePath)?.startsWith('dir:')) {
+      throw fenceAbort(filePath, '待删除文件已变化');
+    }
+    checkVersion(filePath);
     deletions.push({ filePath, realAbs: resolved.realAbs });
+  }
+
+  if (progress.preRollbackCommit && toDelete.length) {
+    for (const chunk of chunkPathspecArgs(toDelete.map((p) => `:(literal)${p}`))) {
+      const { stdout } = await deps.gitExec(
+        ['diff', '--name-only', '-z', worktreeTree, progress.preRollbackCommit, '--', ...chunk],
+        repoRoot,
+      );
+      if (stdout) throw fenceAbort(toDelete[0], '回退前快照与待删除内容不一致');
+    }
   }
 
   const collisionsToClear: Array<{ filePath: string; realAbs: string }> = [];
@@ -349,8 +387,8 @@ async function makeWorktreeMatchCommit(
     if (await nearestExistingAncestorEscapes(repoReal, abs)) {
       throw fenceAbort(filePath, '恢复目标的真实父目录已在仓库外(符号链接)');
     }
-    const stats = await fs.lstat(abs).catch(() => null);
-    if (!stats?.isDirectory()) continue;
+    checkVersion(filePath);
+    if (!versions.get(filePath)?.startsWith('dir:')) continue;
     const resolved = await resolveRealPathInsideRepo(repoReal, abs);
     if (resolved.kind !== 'ok') {
       throw fenceAbort(filePath, '碰撞目录的真实路径已离开仓库');
@@ -365,24 +403,39 @@ async function makeWorktreeMatchCommit(
     collisionsToClear.push({ filePath, realAbs: resolved.realAbs });
   }
 
-  for (const { realAbs } of deletions) {
+  for (const { filePath, realAbs } of deletions) {
     deps.beforeWrite?.();
-    await fs.rm(realAbs, { recursive: true, force: true }).catch((err: unknown) => {
-      if ((err as NodeJS.ErrnoException).code === 'ENOTDIR') return;
-      throw err;
-    });
+    const current = await resolveRealPathInsideRepo(repoReal, checkVersion(filePath));
+    if (current.kind !== 'ok' || current.realAbs !== realAbs) throw fenceAbort(filePath, '父目录已变化');
+    checkVersion(filePath);
+    await fs.rm(realAbs);
+    progress.deleted++;
     await pruneEmptyParents(repoReal, realAbs, deps.beforeWrite);
   }
 
   if (toRestore.length > 0) {
-    for (const { realAbs } of collisionsToClear) {
+    for (const { filePath, realAbs } of collisionsToClear) {
       deps.beforeWrite?.();
-      await fs.rm(realAbs, { recursive: true, force: true });
+      const abs = resolveSnapshotGitPath(repoRoot, filePath)!;
+      if (pathVersion(abs) !== null) {
+        const current = await resolveRealPathInsideRepo(repoReal, abs);
+        if (current.kind !== 'ok' || current.realAbs !== realAbs) throw fenceAbort(filePath, '父目录已变化');
+        checkVersion(filePath);
+        await fs.rmdir(realAbs);
+        progress.restoring = true;
+      }
+      versions.set(filePath, null);
     }
     await withPathspecFile(
       toRestore.map((p) => `:(literal)${p}`),
-      (pathspecFile) =>
-        deps.gitExec(
+      (pathspecFile) => {
+        deps.beforeWrite?.();
+        const assertBeforeSpawn = () => {
+          for (const p of toRestore) checkVersion(p);
+        };
+        assertBeforeSpawn();
+        progress.restoring = true;
+        return deps.gitExec(
           [
             'restore',
             `--source=${targetCommit}`,
@@ -392,7 +445,9 @@ async function makeWorktreeMatchCommit(
             '--pathspec-file-nul',
           ],
           repoRoot,
-        ),
+          { assertBeforeSpawn },
+        );
+      },
     );
   }
 
@@ -433,7 +488,7 @@ async function listDescendantsOutsideScope(
   ];
   while (stack.length > 0) {
     const { realPath, gitPath } = stack.pop() as { realPath: string; gitPath: string };
-    const entries = await fs.readdir(realPath, { withFileTypes: true }).catch(() => []);
+    const entries = await fs.readdir(realPath, { withFileTypes: true });
     for (const entry of entries) {
       const childGitPath = `${gitPath}/${entry.name}`;
       if (entry.isDirectory()) {
