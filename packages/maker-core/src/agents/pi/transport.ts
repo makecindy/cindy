@@ -73,9 +73,11 @@ export function createPiStdioTransport(opts: PiStdioTransportOptions): PiTranspo
   let exitInfo: PiTransportCloseInfo | null = null;
   let exitDrainTimer: ReturnType<typeof setTimeout> | undefined;
   let disposeProcessRegistration: (() => void) | undefined;
-  if (child.pid != null && child.pid > 0) {
+  const pid = child.pid;
+  const spawned = pid !== undefined && Number.isInteger(pid) && pid > 0;
+  if (spawned) {
     try {
-      const dispose = opts.onProcessSpawned?.(child.pid);
+      const dispose = opts.onProcessSpawned?.(pid);
       if (typeof dispose === 'function') disposeProcessRegistration = dispose;
     } catch {
     }
@@ -136,46 +138,59 @@ export function createPiStdioTransport(opts: PiStdioTransportOptions): PiTranspo
     }, 250);
     disconnectTimer.unref?.();
   };
-  child.stdout.on('end', () => disconnect('stdout-ended'));
-  child.stdout.on('close', () => disconnect('stdout-closed'));
-  child.stdout.on('error', () => disconnect('stdout-error'));
-  child.stdin.on('error', () => disconnect('stdin-error'));
+  const destroyStdio = (): void => {
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+    child.stdin?.destroy();
+  };
 
-  attachJsonlReader(child.stdout, (line) => {
-    if (closed || disconnectNotified) return;
-    for (const handler of lineHandlers) handler(line);
-  }, () => {
-    if (closed || disconnectNotified) return;
-    for (const handler of oversizedHandlers) handler();
-  });
-  attachJsonlReader(child.stderr, (line) => {
-    if (line.trim().length === 0) return;
-    const redacted = redactSensitiveText(line);
-    logger.warn('pi stderr', { line: redacted.slice(0, 2000) });
-    fireStderr(redacted);
-  });
+  if (spawned) {
+    child.stdout.on('end', () => disconnect('stdout-ended'));
+    child.stdout.on('close', () => disconnect('stdout-closed'));
+    child.stdout.on('error', () => disconnect('stdout-error'));
+    child.stdin.on('error', () => disconnect('stdin-error'));
 
-  child.on('error', (err) => {
-    logger.error('pi process error', { message: err.message });
-    if (closing) return;
-    fireClose({ code: null, signal: null, reason: `pi process error: ${err.message}` });
-  });
-  child.on('close', (code, signal) => {
-    fireClose({ code, signal, reason: `pi process exited (code=${code}, signal=${signal})` });
-  });
-  child.on('exit', (code, signal) => {
-    closing = true;
-    const info = { code, signal, reason: `pi process exited (code=${code}, signal=${signal})` };
-    exitInfo = info;
-    if (closed) return;
-    exitDrainTimer = setTimeout(() => {
-      fireClose(info);
-      child.stdout.destroy();
-      child.stderr.destroy();
-      child.stdin.destroy();
-    }, 250);
-    exitDrainTimer.unref?.();
-  });
+    attachJsonlReader(child.stdout, (line) => {
+      if (closed || disconnectNotified) return;
+      for (const handler of lineHandlers) handler(line);
+    }, () => {
+      if (closed || disconnectNotified) return;
+      for (const handler of oversizedHandlers) handler();
+    });
+    attachJsonlReader(child.stderr, (line) => {
+      if (line.trim().length === 0) return;
+      const redacted = redactSensitiveText(line);
+      logger.warn('pi stderr', { line: redacted.slice(0, 2000) });
+      fireStderr(redacted);
+    });
+
+    child.on('error', (err) => {
+      logger.error('pi process error', { message: err.message });
+      if (closing) return;
+      fireClose({ code: null, signal: null, reason: `pi process error: ${err.message}` });
+    });
+    child.on('close', (code, signal) => {
+      fireClose({ code, signal, reason: `pi process exited (code=${code}, signal=${signal})` });
+    });
+    child.on('exit', (code, signal) => {
+      closing = true;
+      const info = { code, signal, reason: `pi process exited (code=${code}, signal=${signal})` };
+      exitInfo = info;
+      if (closed) return;
+      exitDrainTimer = setTimeout(() => {
+        fireClose(info);
+        destroyStdio();
+      }, 250);
+      exitDrainTimer.unref?.();
+    });
+  } else {
+    child.once('error', (err) => {
+      logger.error('pi process error', { message: err.message });
+      if (closed) return;
+      fireClose({ code: null, signal: null, reason: `pi process error: ${err.message}` });
+      destroyStdio();
+    });
+  }
 
   const KILL_GRACE_MS = 3_000;
   const KILL_CONFIRM_MS = 5_000;
@@ -232,7 +247,7 @@ export function createPiStdioTransport(opts: PiStdioTransportOptions): PiTranspo
 
   return {
     writeLine(line: string): Promise<void> {
-      if (closed || closing || disconnected) return Promise.reject(new Error('pi transport already closed'));
+      if (!spawned || closed || closing || disconnected) return Promise.reject(new Error('pi transport already closed'));
       return new Promise<void>((resolve, reject) => {
         child.stdin.write(line + '\n', (err) => {
           if (err) reject(err);
@@ -269,6 +284,11 @@ export function createPiStdioTransport(opts: PiStdioTransportOptions): PiTranspo
     close(reason = 'pi transport close()'): Promise<void> {
       if (closed) return Promise.resolve();
       if (closeAttempt) return closeAttempt;
+      if (!spawned) {
+        fireClose({ code: null, signal: null, reason });
+        destroyStdio();
+        return Promise.resolve();
+      }
 
       closing = true;
       const attempt = runCloseAttempt(reason);
