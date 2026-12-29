@@ -139,7 +139,7 @@ async function setup(plan: Result[] = [], options: (upstream: string) => Partial
   });
   server.on('upgrade', (req, socket) => {
     upgrades.push(req.headers);
-    socket.end('HTTP/1.1 400 Bad Request\r\nx-delta-version: hidden\r\n\r\n');
+    socket.end('HTTP/1.1 401 Unauthorized\r\nx-delta-version: hidden\r\nx-fixture: forwarded\r\nContent-Length: 0\r\n\r\n');
   });
   const port = await listenOnAvailableLoopbackPort(server);
   cleanup.push(() => new Promise<void>(resolve => {
@@ -166,7 +166,7 @@ async function setup(plan: Result[] = [], options: (upstream: string) => Partial
       body: requestBody,
       signal: AbortSignal.timeout(8000),
     });
-  return { calls, executed, upgrades, post, proxy, rotate: () => { gatewayCredential = 'rotated'; }, forgetIdentity: () => { identity = null; } };
+  return { calls, executed, upgrades, post, proxy, upstream, rotate: () => { gatewayCredential = 'rotated'; }, forgetIdentity: () => { identity = null; } };
 }
 
 function deltaHeaders(headers: IncomingHttpHeaders | Headers): string[] {
@@ -862,7 +862,14 @@ describe('managed delta HTTP forwarding', () => {
 
   it('strips engine headers from local handlers and both sides of WebSocket upgrades', async () => {
     let localHeaders: IncomingHttpHeaders | undefined;
-    const { post, calls, proxy, upgrades } = await setup([], () => ({
+    const resolveDeltaContext = vi.fn(() => null);
+    const prepareWebSocketRequest = vi.fn<NonNullable<ProxyOptions['prepareWebSocketRequest']>>(async ctx => ({
+      headers: { ...ctx.headers, 'X-Delta-Session': 'from-host' },
+      signal: new AbortController().signal,
+    }));
+    const { post, calls, proxy, upgrades, upstream } = await setup([], () => ({
+      resolveDeltaContext,
+      prepareWebSocketRequest,
       routingTransform: (_body, ctx) => ctx.url === '/local' ? {
         localHandler: async ({ res, ctx }) => {
           localHeaders = ctx.headers;
@@ -872,6 +879,7 @@ describe('managed delta HTTP forwarding', () => {
     }));
     expect(await (await post(body('local'), { 'x-delta-session': 'engine' }, '/local')).text()).toBe('local');
     expect(deltaHeaders(localHeaders ?? { sentinel: 'absent' })).toEqual([]);
+    resolveDeltaContext.mockClear();
     const url = new URL(proxy.url);
     const reply = await new Promise<string>((resolve, reject) => {
       const socket = connect(Number(url.port), url.hostname);
@@ -885,7 +893,14 @@ describe('managed delta HTTP forwarding', () => {
         'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==', 'Sec-WebSocket-Version: 13', 'x-delta-accept: 1', '', '',
       ].join('\r\n')));
     });
-    expect(reply).not.toContain('x-delta-');
+    expect(reply).toContain('HTTP/1.1 401 Unauthorized');
+    expect(reply.toLowerCase()).toContain('x-fixture: forwarded');
+    expect(reply.toLowerCase()).not.toContain('x-delta-');
+    expect(resolveDeltaContext).not.toHaveBeenCalled();
+    expect(prepareWebSocketRequest).toHaveBeenCalledExactlyOnceWith({
+      url: '/v1/responses', headers: expect.any(Object), upstreamBase: upstream,
+    });
+    expect(deltaHeaders(prepareWebSocketRequest.mock.calls[0][0].headers)).toEqual([]);
     expect(upgrades).toHaveLength(1);
     expect(deltaHeaders(upgrades[0])).toEqual([]);
     expect(calls).toHaveLength(0);

@@ -155,6 +155,8 @@ export interface ManagedDeltaContext {
   readonly identity: string;
 }
 
+type WebSocketTransformCtx = Pick<RequestTransformCtx, 'url' | 'headers' | 'upstreamBase'>;
+
 export interface ProxyOptions {
   isRequestDeltaEnabled?: () => boolean;
   resolveDeltaContext?: (ctx: OutboundDeltaContext) => ManagedDeltaContext | null;
@@ -166,7 +168,7 @@ export interface ProxyOptions {
     transformBody: (body: Buffer, ctx?: RequestTransformCtx) => Buffer;
     response: (headers: Readonly<Record<string, number | string | string[] | undefined>>) => Transform;
   } | null;
-  webSocketTransforms?: (ctx: { url: string; headers: Readonly<Record<string, string>> }) => {
+  webSocketTransforms?: (ctx: WebSocketTransformCtx) => {
     outbound: Transform;
     inbound: Transform;
   };
@@ -196,10 +198,7 @@ export interface ProxyOptions {
     readonly url: string;
     readonly headers: Readonly<Record<string, string>>;
   }) => string | null;
-  prepareWebSocketRequest?: (ctx: {
-    readonly url: string;
-    readonly headers: Readonly<Record<string, string>>;
-  }) => Promise<{
+  prepareWebSocketRequest?: (ctx: WebSocketTransformCtx) => Promise<{
     headers: Record<string, string>;
     signal: AbortSignal;
     authorize?: () => boolean;
