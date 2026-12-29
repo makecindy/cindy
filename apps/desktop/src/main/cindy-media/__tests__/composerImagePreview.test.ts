@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { buildSync } from 'esbuild';
 import { resolveUserImageTileGeometry } from '@cindy/maker-shared/user-image-strip';
-import sharp from 'sharp';
+import sharp, { type Sharp } from 'sharp';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { composerImagePreviewUrl } from '../../../shared/composerImagePreview';
 import * as thumbnails from '../../device-link/chatThumbnail';
@@ -180,8 +180,7 @@ it('transfers full buffers to the bundled worker and routes concurrent results t
 });
 
 it('serves original JPEG bytes when the preview worker detects an ISO gain map', async () => {
-  // Sharp exposes this experimental method at runtime.
-  const image = sharp(hdrFixture('iso-gainmap.jpg')) as sharp.Sharp & { withGainMap(): sharp.Sharp };
+  const image = sharp(hdrFixture('iso-gainmap.jpg')) as Sharp & { withGainMap(): Sharp };
   const hdr = await image.withGainMap().resize(1600).jpeg().toBuffer();
   const metadata = await sharp(hdr).metadata();
   expect(metadata.width).toBe(1600);
