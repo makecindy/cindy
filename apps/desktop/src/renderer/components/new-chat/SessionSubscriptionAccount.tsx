@@ -91,6 +91,7 @@ interface ContextValue {
   providerId: string | null;
   deviceId: string | null;
   account: SessionSubscriptionAccountState;
+  quotaAccount: SessionSubscriptionAccountState | null;
 }
 
 const Context = createContext<ContextValue | null>(null);
@@ -191,10 +192,12 @@ export function SessionSubscriptionAccountProvider({
   const key = pool
     ? [remoteDeviceId ?? '', pool, implicit ? '<implicit>' : route, sessionId ?? '', nativeSessionId ?? ''].join('\n')
     : '';
+  const routeKey = useMemo(() => ({ key, ownerGeneration, reconnectEpoch }), [key, ownerGeneration, reconnectEpoch]);
   const [loaded, setLoaded] = useState<{
     key: string;
     owner: DataOwnerGeneration;
     view: ReadResult;
+    confirmedRoute: typeof routeKey | null;
   } | null>(null);
 
   useEffect(() => {
@@ -210,9 +213,9 @@ export function SessionSubscriptionAccountProvider({
       ...(sessionId ? { sessionId } : {}),
       ...(nativeSessionId ? { nativeSessionId } : {}),
     };
-    const remember = (view: ReadResult) => {
+    const remember = (view: ReadResult, confirmed: boolean) => {
       lastKnown.set(key, { owner, view });
-      setLoaded({ key, owner, view });
+      setLoaded({ key, owner, view, confirmedRoute: confirmed ? routeKey : null });
     };
     const refresh = async () => {
       if (disposed || (bindingOnly && (document.hidden || isWindowHidden()))) return;
@@ -248,6 +251,7 @@ export function SessionSubscriptionAccountProvider({
           noteRefusal(error);
           return null;
         });
+      const confirmed = !!view;
       if (!view) {
         const previous = lastKnown.get(key);
         view =
@@ -256,7 +260,7 @@ export function SessionSubscriptionAccountProvider({
             : { providerId: pool, state: 'loading' };
       }
       if (disposed || request !== latest || !isDataOwnerGenerationCurrent(owner)) return;
-      remember(view);
+      remember(view, confirmed);
     };
     void refresh();
     if (sharedTaskGuest) {
@@ -272,7 +276,9 @@ export function SessionSubscriptionAccountProvider({
     const offChanged = remoteDeviceId
       ? undefined
       : window.electronAPI.subscriptionAccounts?.onChanged?.((event) => {
-          if (event.providerId === pool) void refresh();
+          if (event.providerId !== pool) return;
+          setLoaded(previous => previous?.confirmedRoute ? { ...previous, confirmedRoute: null } : previous);
+          void refresh();
         });
     const onFocus = () => void refresh();
     window.addEventListener('focus', onFocus);
@@ -282,7 +288,7 @@ export function SessionSubscriptionAccountProvider({
       offChanged?.();
       window.removeEventListener('focus', onFocus);
     };
-  }, [pool, route, key, remoteDeviceId, sharedTaskGuest, sessionId, nativeSessionId, foreground, refreshKey, reconnectEpoch, ownerGeneration, implicit, bindingOnly, readEnabled, control, controlOff]);
+  }, [pool, route, key, routeKey, remoteDeviceId, sharedTaskGuest, sessionId, nativeSessionId, foreground, refreshKey, reconnectEpoch, ownerGeneration, implicit, bindingOnly, readEnabled, control, controlOff]);
 
   const loading = useMemo<SessionSubscriptionAccountState | null>(
     () => (pool ? { providerId: pool, state: 'loading' } : null),
@@ -296,9 +302,10 @@ export function SessionSubscriptionAccountProvider({
       : cached && isDataOwnerGenerationCurrent(cached.owner)
         ? cached.view
         : loading;
+  const quotaAccount = viewVisible && !controlOff && loaded?.confirmedRoute === routeKey ? account : null;
   const value = useMemo<ContextValue | null>(
-    () => ((route || implicit) && account ? { providerId: route, deviceId: remoteDeviceId, account } : null),
-    [route, remoteDeviceId, account, implicit],
+    () => ((route || implicit) && account ? { providerId: route, deviceId: remoteDeviceId, account, quotaAccount } : null),
+    [route, remoteDeviceId, account, quotaAccount, implicit],
   );
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }
@@ -312,6 +319,12 @@ export function useSessionSubscriptionAccount(
   if (!value || (providerId == null && !allowImplicit) || value.providerId !== (providerId ?? null))
     return null;
   return (remoteDeviceId || null) === value.deviceId ? value.account : null;
+}
+
+export function useSessionQuotaAccount(providerId: string | null | undefined, deviceId: string | null) {
+  const value = useContext(Context);
+  return value && value.providerId === (providerId ?? null) && value.deviceId === deviceId
+    ? value.quotaAccount : null;
 }
 
 export function isMovedCodexSubscriptionAccount(

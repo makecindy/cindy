@@ -21,6 +21,8 @@ export default {
   notCovered: 'Full Desktop, native window drag, real accounts, microphone and model discovery; the host and model catalog use fixture data.',
   stubs,
   cases: {
+    'companion-quota': { about: 'The companion model shows its bound subscription quota', data: { showRuntimeControls: true, sessionQuota: true, modelName: 'GPT-6 Astra' } },
+    'companion-quota-narrow': { about: 'Quota and composer controls fit at narrow width', viewport: { width: 360, height: 400 }, data: { showRuntimeControls: true, sessionQuota: true, modelName: 'GPT-6 Astra' } },
     'switch-preparing': { about: 'The target is preparing while the actual task stays on Pi', viewport: { width: 420, height: 520 }, data: { showRuntimeControls: true, modelName: 'GPT-6 Astra', switchPreparation: 'preparing' } },
     'switch-failed': { about: 'A fallback input retains its actual source and expandable failure beside a failed target', viewport: { width: 420, height: 520 }, data: { showRuntimeControls: true, modelName: 'GPT-6 Astra', switchPreparation: 'failed' } },
     'switch-plugin-source': { about: 'A historical plugin fallback shows a readable engine name without exposing raw acp-plugin ids', viewport: { width: 420, height: 520 }, data: { showRuntimeControls: true, modelName: 'GPT-6 Astra', switchPreparation: 'failed', dispatchPluginSource: true } },
@@ -98,6 +100,13 @@ export default {
     }
     const trigger = slot.locator('button').first();
     if (ui.data.showRuntimeControls) await trigger.getByText(ui.data.modelName, { exact: true }).waitFor();
+    if (ui.data.sessionQuota) {
+      const value = trigger.locator('[aria-hidden="true"]').filter({ hasText: '64%' });
+      await value.waitFor();
+      assert.ok(await value.evaluate(el => el.getBoundingClientRect().right <= el.closest('button').getBoundingClientRect().right));
+      assert.ok(await trigger.evaluate(el => el.getAttribute('aria-describedby')?.split(' ')
+        .some(id => document.getElementById(id)?.textContent.includes('82%'))));
+    }
     if (ui.data.streaming) await page.getByTestId('running').click();
     if (ui.data.typed) await page.locator('[contenteditable="true"]').fill('Queued message');
     if (ui.case === 'recording' || ui.data.recording) {

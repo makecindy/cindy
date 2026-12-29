@@ -9094,6 +9094,7 @@ export function ChatInput({
       onEffortChange={handleEffortChange}
       showEffortShortcut={deviceLinkDeviceId !== undefined && !noConnectedSource}
       fastMode={composerSelection.display.fastMode}
+      showSessionQuota={!!buddy && unchangedHostSelection && !pendingManagedRouteSwitch && !sharedGuest && !modelPickerOnly}
       currentSelection={sessionId && runtimeAgentKind ? composerSelection.current : undefined}
       onFastModeChange={handleFastModeChange}
       thinkingEnabled={

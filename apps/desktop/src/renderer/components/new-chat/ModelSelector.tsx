@@ -1,4 +1,5 @@
 import { getGroupedUpstreamAccess, upstreamApplicationForModel, UpstreamApplicationGuide, useUpstreamApplicationDialog } from './UpstreamApplicationGuide';
+import { SessionModelQuota } from './SessionModelQuota';
 import { ModelIconMark } from './ModelIconMark';
 export { ModelIconMark, ProviderMark } from './ModelIconMark';
 import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
@@ -21,6 +22,7 @@ import {
   recordModelDisplayName,
 } from '@/state/modelDisplayNameCache';
 import {
+  useId,
   useCallback,
   useState,
   useMemo,
@@ -780,6 +782,7 @@ export interface ModelSelectorBaseProps {
   taskSourceProvider?: ProviderView;
   sshCodex?: SshCodexCatalog;
   currentSelection?: SessionRuntimeProfileProjection;
+  showSessionQuota?: boolean;
   selectionPreparation?: 'pending' | 'preparing' | 'failed';
   onReconnectSource?: () => void;
   modelId: string;
@@ -4301,6 +4304,7 @@ export function ModelSelector({
   modelId: selectedModelId,
   draftModelPending = false,
   currentSelection,
+  showSessionQuota,
   selectionPreparation,
   optimisticModelSelection,
   onReconnectSource,
@@ -5905,6 +5909,10 @@ export function ModelSelector({
     ? [fieldModelLabel, triggerNativeTitle].filter(Boolean).join('\n') : triggerNativeTitle;
   const useShortcutTip = Boolean(shortcut && morphEnabled);
 
+  const quotaId = useId();
+  const showQuota = showSessionQuota && !selectionPreparation && !switching && !showingPlaceholder &&
+    !triggerEngine && !activePluginModel && !shownModelGroupRow && !noSource && !showSourceIssue &&
+    !triggerRemoteModelLoading && !triggerRemoteModelLoadFailed && !routeProvider?.subscriptionReadUnavailable;
   const triggerButton = (
     <button
       id={id}
@@ -5912,7 +5920,7 @@ export function ModelSelector({
       data-model-field={isFieldTrigger ? '' : undefined}
       type="button"
       disabled={switching || disabled}
-      aria-describedby={ariaDescribedBy}
+      aria-describedby={showQuota ? [ariaDescribedBy, quotaId].filter(Boolean).join(' ') : ariaDescribedBy}
       aria-invalid={error ? true : ariaInvalid}
       aria-required={ariaRequired}
       onMouseDown={morphEnabled ? (event) => event.preventDefault() : undefined}
@@ -6297,6 +6305,7 @@ export function ModelSelector({
           {agentIdentityPrefix}
           <span
             ref={pillLabelRef}
+            title={showQuota ? fieldModelLabel : undefined}
             className={cn(
               'min-w-0 font-normal',
               isCreateAgentVariant
@@ -6316,6 +6325,10 @@ export function ModelSelector({
           >
             {fieldModelLabel}
           </span>
+          {showQuota && (
+            <SessionModelQuota id={quotaId} modelId={modelId} providerId={currentProviderId}
+              provider={routeProvider} deviceId={deviceId} compact={dense || !showTriggerTailContent} />
+          )}
           {followBadge}
           {showTriggerTailContent && !splitEffortTrigger && !fieldEngine && engineMarkNode}
           {effortLabel && showTriggerTailContent && !splitEffortTrigger && (
