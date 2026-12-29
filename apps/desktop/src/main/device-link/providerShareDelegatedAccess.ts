@@ -37,11 +37,18 @@ export type DelegatedProviderShareGuestDenial =
 type Delegate = Extract<RemoteAgentRequest, { op: 'delegate' }>;
 type StandbyAdmit = Extract<RemoteAgentRequest, { op: 'standby-admit' }>;
 type Access = { shareId: string; memberId: string; providerId: string };
+export interface StandbyReshare {
+  upstream: string;
+  key: string;
+  kind: string;
+  allowed(): boolean;
+}
 type Lease = { ownerScope: string; ownerDeviceId: string; access: Access; model: string;
+  reshare?: StandbyReshare;
   generation: string; availability?: boolean; linkedShareAgentNet?: true; cleanupEpoch: number; wallUntil: number; monoUntil: number; nonce: string;
   standby?: NonNullable<Delegate['standby']> & { providerEpoch: string; controlEpoch: number; token: string; proofId: string };
   standbySource?: { sessionId: string; token: string; agentKind: StandbyAdmit['agentKind']; receiptGeneration: string } };
-type ReceiptAuthority = Pick<Lease, 'ownerScope' | 'ownerDeviceId' | 'generation' | 'availability' | 'wallUntil' | 'monoUntil' | 'standbySource'>;
+type ReceiptAuthority = Pick<Lease, 'ownerScope' | 'ownerDeviceId' | 'generation' | 'availability' | 'wallUntil' | 'monoUntil' | 'standbySource' | 'reshare'>;
 const leases = new Map<string, Map<string, Lease>>();
 const receiptOnlyAuthorities = new Map<string, ReceiptAuthority>();
 const pending = new Map<string, { mark: symbol; generation: string; ownerDeviceId: string;
@@ -70,7 +77,7 @@ function retainReceiptAuthority(peer: string, sessionId: string, lease: Lease,
   const key = receiptKey(peer, sessionId);
   receiptOnlyAuthorities.delete(key);
   receiptOnlyAuthorities.set(key, { ownerScope: lease.ownerScope, ownerDeviceId: lease.ownerDeviceId,
-    generation: lease.generation, availability: lease.availability, standbySource: lease.standbySource, wallUntil, monoUntil });
+    generation: lease.generation, availability: lease.availability, standbySource: lease.standbySource, reshare: lease.reshare, wallUntil, monoUntil });
   while (receiptOnlyAuthorities.size > MAX_RECEIPT_AUTHORITIES) {
     receiptOnlyAuthorities.delete(receiptOnlyAuthorities.keys().next().value!);
   }
@@ -116,7 +123,8 @@ function standbyFenceBlocked(peer: string): boolean {
 function leaseAllowed(lease: Lease): boolean {
   const settings = readDeviceLinkSettings();
   return settings.remoteControlEnabled && !settings.revokedControllers?.includes(lease.ownerDeviceId)
-    && isRemoteProviderInvocationAllowed(lease.access.providerId);
+    && isRemoteProviderInvocationAllowed(lease.access.providerId)
+    && (!lease.reshare || lease.reshare.allowed());
 }
 
 function validTask(peer: string, sessionId: string): Lease | null {
@@ -263,7 +271,8 @@ function standbyOnlyLeaseCount(excludeKey?: string): number {
 }
 
 export async function applyProviderShareDelegation(ownerDeviceId: string, request: Delegate,
-  check: typeof checkProviderShareDelegation = checkProviderShareDelegation, availability = false): Promise<boolean> {
+  check: typeof checkProviderShareDelegation = checkProviderShareDelegation, availability = false,
+  reshare?: StandbyReshare): Promise<boolean> {
   const grantRejection = (
     code: 'REMOTE_AGENT_INVALID' | 'REMOTE_AGENT_UNAVAILABLE',
     reason: string,
@@ -377,7 +386,7 @@ export async function applyProviderShareDelegation(ownerDeviceId: string, reques
     }
     const currentSettings = readDeviceLinkSettings();
     if (!currentSettings.remoteControlEnabled || currentSettings.revokedControllers?.includes(ownerDeviceId)
-      || !isRemoteProviderInvocationAllowed(request.providerId)) {
+      || !isRemoteProviderInvocationAllowed(request.providerId) || (reshare && (!availability || !reshare.allowed()))) {
       throw grantRejection('REMOTE_AGENT_UNAVAILABLE', 'access_revoked_midflight', 'remote provider access is no longer available');
     }
     const assertCurrent = () => {
@@ -389,7 +398,7 @@ export async function applyProviderShareDelegation(ownerDeviceId: string, reques
         throw grantRejection('REMOTE_AGENT_INVALID', 'owner_scope_changed', 'delegation owner account changed');
       }
       if (!settings.remoteControlEnabled || settings.revokedControllers?.includes(ownerDeviceId)
-        || !isRemoteProviderInvocationAllowed(request.providerId)) {
+        || !isRemoteProviderInvocationAllowed(request.providerId) || (reshare && !reshare.allowed())) {
         throw grantRejection('REMOTE_AGENT_UNAVAILABLE', 'access_revoked_midflight', 'remote provider access is no longer available');
       }
       if (!approved.expiresAt || approved.expiresAt <= Date.now()) {
@@ -438,6 +447,7 @@ export async function applyProviderShareDelegation(ownerDeviceId: string, reques
       ownerScope: scope, ownerDeviceId,
       access: { shareId: request.shareId, memberId: request.memberId, providerId: request.providerId },
       model: request.model, generation: request.generation, availability,
+      ...(reshare ? { reshare } : {}),
       ...(request.linkedShareAgentNet ? { linkedShareAgentNet: true as const } : {}),
       cleanupEpoch: request.cleanupEpoch ?? 0,
       wallUntil: Date.now() + duration, monoUntil: performance.now() + duration,
@@ -464,6 +474,16 @@ function guestBlocked(peer: string): boolean {
 export function delegatedProviderShareLeases(): Array<{ peer: string; sessionId: string; lease: Lease }> {
   prune();
   return [...leases].flatMap(([peer, tasks]) => [...tasks].map(([sessionId, lease]) => ({ peer, sessionId, lease })));
+}
+
+export function revokeStandbyReshares(match: (controller: string) => boolean, key?: string): Set<string> {
+  const revoked = new Set<string>();
+  for (const { peer, sessionId, lease } of delegatedProviderShareLeases()) {
+    if (!lease.reshare || (key !== undefined && key !== lease.reshare.key) || !match(lease.reshare.upstream)) continue;
+    invalidateProviderShareDelegation(peer, sessionId, lease.nonce);
+    revoked.add(peer);
+  }
+  return revoked;
 }
 
 export function invalidateProviderShareDelegation(peer: string, sessionId: string, nonce: string): void {
@@ -546,7 +566,8 @@ export function delegatedProviderShareModelAllowed(controller: string, model: st
 export function delegatedProviderShareSessionAllowed(controller: string, sessionId: string, agentKind?: StandbyAdmit['agentKind']): boolean {
   if (guestBlocked(controller)) return false;
   const lease = validTask(controller, sessionId);
-  return !!lease && (!agentKind || !lease.standbySource || lease.standbySource.agentKind === agentKind);
+  return !!lease && (!agentKind || !lease.standbySource || lease.standbySource.agentKind === agentKind)
+    && (!agentKind || !lease.reshare || lease.reshare.kind === agentKind);
 }
 
 export function delegatedProviderShareOwnerDevice(controller: string, sessionId: string): string | null {
@@ -554,15 +575,17 @@ export function delegatedProviderShareOwnerDevice(controller: string, sessionId:
 }
 
 export function delegatedProviderShareReceiptAuthority(controller: string, sessionId: string):
-  { ownerDeviceId: string; generation: string; availability?: true; receiptSessionId?: string } | null {
+  { ownerDeviceId: string; generation: string; availability?: true; receiptSessionId?: string; upstream?: string } | null {
   prune();
   const lease = leases.get(controller)?.get(sessionId);
   if (lease) return { ownerDeviceId: lease.ownerDeviceId, generation: lease.standbySource?.receiptGeneration ?? lease.generation,
     ...(lease.availability ? { availability: true as const } : {}),
+    ...(lease.reshare ? { upstream: lease.reshare.upstream } : {}),
     ...(lease.standbySource ? { receiptSessionId: lease.standbySource.sessionId } : {}) };
   const expired = receiptOnlyAuthorities.get(receiptKey(controller, sessionId));
   return expired ? { ownerDeviceId: expired.ownerDeviceId, generation: expired.standbySource?.receiptGeneration ?? expired.generation,
     ...(expired.availability ? { availability: true as const } : {}),
+    ...(expired.reshare ? { upstream: expired.reshare.upstream } : {}),
     ...(expired.standbySource ? { receiptSessionId: expired.standbySource.sessionId } : {}) } : null;
 }
 

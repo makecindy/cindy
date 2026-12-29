@@ -15,6 +15,7 @@ import {
 } from './providerShareManagementRuntimeCore.js';
 import { flushStandbyUsage, importStandbyUsage } from './providerShareAvailabilityUsage.js';
 import { publishShareAvailability, refreshStandbyGuests } from './providerShareAvailability.js';
+import { revokeStandbyReshares } from './providerShareDelegatedAccess.js';
 import {
   resetAllStandbySyncBackoff,
   resetStandbyCatalogBackoff,
@@ -222,6 +223,7 @@ function format(template: string, values: Record<string, string>): string {
 
 function revoke(match: (controller: string) => boolean, purge: boolean): void {
   if (!legacyControl.isActive()) return;
+  const downstream = revokeStandbyReshares(match);
   if (purge) {
     const assertLegacy = legacyControl.capture();
     void legacyControl.track((async () => {
@@ -238,7 +240,7 @@ function revoke(match: (controller: string) => boolean, purge: boolean): void {
       log.warn('provider share direct guest cleanup could not be queued', { error: String(error) });
     });
   }
-  void revokeProviderShareControllers(match, purge).catch((error) => {
+  void revokeProviderShareControllers(downstream.size ? peer => match(peer) || downstream.has(peer) : match, purge).catch((error) => {
     log.warn('provider share revoke failed', { purge, error: error instanceof Error ? error.message : String(error) });
   });
   try { revokeLinkedProviderShareGuests(match); }
@@ -299,14 +301,26 @@ function retryDirectForgets(): Promise<void> {
 
 function abortReshares(records: readonly ProviderShareReshareRecord[]): void {
   for (const record of records) {
-    void abortProviderShareReshareRuns(providerShareReshareControllerMatcher(record), record.key).catch((error) => {
+    const match = providerShareReshareControllerMatcher(record);
+    const downstream = revokeStandbyReshares(match, record.key);
+    if (downstream.size) void revokeProviderShareControllers(peer => downstream.has(peer), false).catch(() => {
+      log.warn('provider share standby reshare abort failed');
+    });
+    void abortProviderShareReshareRuns(match, record.key).catch((error) => {
       log.warn('provider share reshare abort failed', { error: error instanceof Error ? error.message : String(error) });
     });
   }
 }
 
+function publishReshareChanges(records: readonly ProviderShareReshareRecord[]): void {
+  if (!records.length) return;
+  for (const shareId of new Set(records.map(record => record.shareId))) resetStandbyPublishBackoff({ shareId });
+  queueAvailabilitySync({ publish: true });
+}
+
 function pruneReshares(match: (record: ProviderShareReshareRecord) => boolean): void {
   void pruneProviderShareReshares(match).then((removed) => {
+    publishReshareChanges(removed.filter(record => record.state === 'approved'));
     if (removed.length > 0) emit(PROVIDER_SHARE_IPC.OWNED_CHANGED, null);
   }).catch((error: unknown) => {
     log.warn('provider share reshare cleanup failed', { error: error instanceof Error ? error.message : String(error) });
@@ -314,7 +328,12 @@ function pruneReshares(match: (record: ProviderShareReshareRecord) => boolean): 
 }
 
 const reshareDecidePorts: ProviderShareReshareDecidePorts = {
-  decide: (id, decision, now, check) => decideProviderShareReshare(id, decision, now, check),
+  async decide(id, decision, now, check) {
+    const result = await decideProviderShareReshare(id, decision, now, check);
+    check();
+    if (result && result.previous !== result.record.state) publishReshareChanges([result.record]);
+    return result;
+  },
   abort: (records) => abortReshares(records),
   changed: () => emit(PROVIDER_SHARE_IPC.OWNED_CHANGED, null),
   now: () => Date.now(),
@@ -340,6 +359,7 @@ const reshareEvents: ProviderShareReshareEvents = {
   },
   revoked(records) {
     abortReshares(records);
+    publishReshareChanges(records);
   },
 };
 
