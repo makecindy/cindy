@@ -12061,6 +12061,8 @@
           "PLUGIN_PENDING_RELEASE_EXISTS": "此法器已有一版方在审核，请先观之或罢其审。",
           "PLUGIN_PENDING_DELIST_EXISTS": "此法器方有下架之请待决，俟其毕后再呈新版。",
           "CONTRIBUTION_PACKAGE_CHANGED": "此机法器于摘要显示后已变，请重整摘要后核对。",
+          "CONTRIBUTION_RESULT_UNCONFIRMED": "此次提审结果未定。请先于发布之录察其已入审核否，或少待再试。",
+          "CONTRIBUTION_PENDING_OTHER_PACKAGE": "此法器尚有他版提审未定结果。请先于发布之录察明或待前事了结，再呈新版。",
           "PLUGIN_DISABLED_BY_ADMIN": "管理已下架，须由管理复上架",
           "PLUGIN_REVIEW_REQUIRED": "尚无审核通过之版本，暂不可上架。",
           "PLUGIN_REVIEW_FINAL": "此版本审核已毕，不可撤其提审。",
