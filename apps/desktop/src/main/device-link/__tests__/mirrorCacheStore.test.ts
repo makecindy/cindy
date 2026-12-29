@@ -2021,4 +2021,172 @@ describe('跨账号 owner 切换(#1783)', () => {
     expect(fs.existsSync(path.join(root, 'messages', fileName))).toBe(true);
     expect((await c.readMessages('dev-1', 'sess-1')).map((m) => m.id)).toEqual(['m2']);
   });
+
+  it('切号 A→B 后携带旧 owner root 的空写被拒绝，不删 B 缓存也不推高清理计数', async () => {
+    const rootB = fs.mkdtempSync(path.join(os.tmpdir(), 'mirror-cache-empty-b-'));
+    try {
+      let current = root;
+      const c = rawCache(() => current);
+      const fileName = messageFileName('dev-1', 'sess-1');
+      const aliceMsg = await c.readMessagesWithInvalidation('dev-1', 'sess-1');
+      const aliceList = await c.readSessionListWithInvalidation();
+
+      current = rootB;
+      const bobMsg = await c.readMessagesWithInvalidation('dev-1', 'sess-1');
+      const bobList = await c.readSessionListWithInvalidation();
+      await c.writeMessages(
+        'dev-1',
+        'sess-1',
+        [row('b1', '2026-03-01T00:00:00.000Z')],
+        bobMsg.invalidation,
+        bobMsg.ownerRoot,
+        bobMsg.accountCounter,
+      );
+      await c.writeSessionList(
+        [{ deviceId: 'dev-1', deviceName: 'Bob Mac', sessions: [{ id: 's-b', status: 'active' }] }],
+        bobList.ownerRoot,
+        bobList.accountCounter,
+      );
+      const bobMsgBefore = await c.readMessagesWithInvalidation('dev-1', 'sess-1');
+      const bobListBefore = await c.readSessionListWithInvalidation();
+
+      const staleRes = await c.writeMessages(
+        'dev-1',
+        'sess-1',
+        [],
+        aliceMsg.invalidation,
+        aliceMsg.ownerRoot,
+        aliceMsg.accountCounter,
+      );
+      await c.writeSessionList([], aliceList.ownerRoot, aliceList.accountCounter);
+
+      expect(staleRes.invalidation).toBe(bobMsgBefore.invalidation);
+      expect(fs.existsSync(path.join(rootB, 'messages', fileName))).toBe(true);
+      expect(fs.existsSync(path.join(rootB, 'session-list.json'))).toBe(true);
+      expect((await c.readMessages('dev-1', 'sess-1')).map((m) => m.id)).toEqual(['b1']);
+      expect((await c.readSessionList()).map((d) => d.deviceId)).toEqual(['dev-1']);
+      const bobMsgAfter = await c.readMessagesWithInvalidation('dev-1', 'sess-1');
+      const bobListAfter = await c.readSessionListWithInvalidation();
+      expect(bobMsgAfter.invalidation).toBe(bobMsgBefore.invalidation);
+      expect(bobListAfter.accountCounter).toBe(bobListBefore.accountCounter);
+      const pendingDir = path.join(`${rootB}.control`, 'pending');
+      expect(fs.existsSync(pendingDir) ? await fsp.readdir(pendingDir) : []).toEqual([]);
+    } finally {
+      fs.rmSync(rootB, { recursive: true, force: true });
+      fs.rmSync(`${rootB}.control`, { recursive: true, force: true });
+    }
+  });
+
+  it('同账号登出重登后旧账号代际空写被拒，当前合法令牌空写仍正常删除并递增 invalidation', async () => {
+    const c = rawCache(() => root);
+    const fileName = messageFileName('dev-1', 'sess-1');
+    const beforeLogoutMsg = await c.readMessagesWithInvalidation('dev-1', 'sess-1');
+    const beforeLogoutList = await c.readSessionListWithInvalidation();
+
+    await c.clearAll();
+    const afterLoginMsg = await c.readMessagesWithInvalidation('dev-1', 'sess-1');
+    const afterLoginList = await c.readSessionListWithInvalidation();
+    expect(afterLoginMsg.accountCounter).toBeGreaterThan(beforeLogoutMsg.accountCounter);
+    expect(afterLoginList.accountCounter).toBeGreaterThan(beforeLogoutList.accountCounter);
+
+    await c.writeMessages(
+      'dev-1',
+      'sess-1',
+      [row('m-new', '2026-04-01T00:00:00.000Z')],
+      afterLoginMsg.invalidation,
+      afterLoginMsg.ownerRoot,
+      afterLoginMsg.accountCounter,
+    );
+    await c.writeSessionList(
+      [{ deviceId: 'dev-1', deviceName: 'Mac', sessions: [{ id: 's-new', status: 'active' }] }],
+      afterLoginList.ownerRoot,
+      afterLoginList.accountCounter,
+    );
+
+    const staleRes = await c.writeMessages(
+      'dev-1',
+      'sess-1',
+      [],
+      beforeLogoutMsg.invalidation,
+      beforeLogoutMsg.ownerRoot,
+      beforeLogoutMsg.accountCounter,
+    );
+    await c.writeSessionList([], beforeLogoutList.ownerRoot, beforeLogoutList.accountCounter);
+
+    expect(staleRes.invalidation).toBe(afterLoginMsg.invalidation);
+    expect(fs.existsSync(path.join(root, 'messages', fileName))).toBe(true);
+    expect(fs.existsSync(path.join(root, 'session-list.json'))).toBe(true);
+    expect((await c.readMessages('dev-1', 'sess-1')).map((m) => m.id)).toEqual(['m-new']);
+    expect((await c.readSessionList()).map((d) => d.deviceId)).toEqual(['dev-1']);
+    const pendingDir = path.join(`${root}.control`, 'pending');
+    expect(fs.existsSync(pendingDir) ? await fsp.readdir(pendingDir) : []).toEqual([]);
+
+    const validClear = await c.writeMessages(
+      'dev-1',
+      'sess-1',
+      [],
+      afterLoginMsg.invalidation,
+      afterLoginMsg.ownerRoot,
+      afterLoginMsg.accountCounter,
+    );
+    expect(validClear.invalidation).toBeGreaterThan(afterLoginMsg.invalidation);
+    expect(fs.existsSync(path.join(root, 'messages', fileName))).toBe(false);
+
+    await c.writeSessionList([], afterLoginList.ownerRoot, afterLoginList.accountCounter);
+    expect(fs.existsSync(path.join(root, 'session-list.json'))).toBe(false);
+  });
+
+  it('跨进程锁不可用(held=false)时，空写拒绝删除文件、不留 pending 墓碑且不递增计数', async () => {
+    const c = rawCache(() => root);
+    const fileName = messageFileName('dev-1', 'sess-1');
+    const msgToken = await c.readMessagesWithInvalidation('dev-1', 'sess-1');
+    const listToken = await c.readSessionListWithInvalidation();
+    await c.writeMessages(
+      'dev-1',
+      'sess-1',
+      [row('m-lock', '2026-05-01T00:00:00.000Z')],
+      msgToken.invalidation,
+      msgToken.ownerRoot,
+      msgToken.accountCounter,
+    );
+    await c.writeSessionList(
+      [{ deviceId: 'dev-1', deviceName: 'Mac', sessions: [{ id: 's-lock', status: 'active' }] }],
+      listToken.ownerRoot,
+      listToken.accountCounter,
+    );
+
+    const lock = path.join(`${root}.control`, 'lock');
+    const originalOpen = fsp.open;
+    const spy = vi.spyOn(fsp, 'open').mockImplementation((async (
+      target: unknown,
+      ...rest: unknown[]
+    ) => {
+      if (target === lock) {
+        throw Object.assign(new Error('EMFILE'), { code: 'EMFILE' });
+      }
+      return (originalOpen as (...args: unknown[]) => Promise<unknown>)(target, ...rest);
+    }) as unknown as typeof fsp.open);
+    try {
+      const msgRes = await c.writeMessages(
+        'dev-1',
+        'sess-1',
+        [],
+        msgToken.invalidation,
+        msgToken.ownerRoot,
+        msgToken.accountCounter,
+      );
+      expect(msgRes.invalidation).toBe(msgToken.invalidation);
+      await c.writeSessionList([], listToken.ownerRoot, listToken.accountCounter);
+      await c.writeSessionList([]);
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(fs.existsSync(path.join(root, 'messages', fileName))).toBe(true);
+    expect(fs.existsSync(path.join(root, 'session-list.json'))).toBe(true);
+    expect((await c.readMessages('dev-1', 'sess-1')).map((m) => m.id)).toEqual(['m-lock']);
+    expect((await c.readSessionList()).map((d) => d.deviceId)).toEqual(['dev-1']);
+    const pendingDir = path.join(`${root}.control`, 'pending');
+    expect(fs.existsSync(pendingDir) ? await fsp.readdir(pendingDir) : []).toEqual([]);
+  });
 });

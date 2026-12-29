@@ -1849,6 +1849,23 @@ export async function handleMirrorCacheGetMessages(
   };
 }
 
+function resolveMirrorCacheExpectedOwner(
+  expectedOwnerToken: unknown,
+): { ok: true; ownerRoot: string | undefined } | { ok: false } {
+  if (expectedOwnerToken === undefined) {
+    return { ok: true, ownerRoot: undefined };
+  }
+  if (
+    typeof expectedOwnerToken === 'string'
+    && expectedOwnerToken.length > 0
+    && expectedOwnerToken.length <= MIRROR_CACHE_MAX_OWNER_TOKEN_LENGTH
+    && expectedOwnerToken === cacheOwnerToken()
+  ) {
+    return { ok: true, ownerRoot: ownerScopedUserDataPath('device-link-mirror-cache') };
+  }
+  return { ok: false };
+}
+
 export async function handleMirrorCachePutMessages(
   cache: MirrorCache,
   deviceId: unknown,
@@ -1877,20 +1894,23 @@ export async function handleMirrorCachePutMessages(
     && expectedInvalidation >= 0
       ? expectedInvalidation
       : undefined;
-  const ownerRootAtHandler = ownerScopedUserDataPath('device-link-mirror-cache');
-  const expectedOwner =
-    typeof expectedOwnerToken === 'string'
-    && expectedOwnerToken.length > 0
-    && expectedOwnerToken.length <= MIRROR_CACHE_MAX_OWNER_TOKEN_LENGTH
-    && expectedOwnerToken === cacheOwnerToken()
-      ? ownerRootAtHandler
-      : undefined;
+  const ownerResolution = resolveMirrorCacheExpectedOwner(expectedOwnerToken);
+  if (!ownerResolution.ok) return { ok: true };
+  const expectedOwner = ownerResolution.ownerRoot;
   const expectedAccount =
     typeof expectedAccountCounter === 'number'
     && Number.isInteger(expectedAccountCounter)
     && expectedAccountCounter >= 0
       ? expectedAccountCounter
       : undefined;
+  if (
+    bounded.length === 0
+    && historyView === undefined
+    && ((expectedAccountCounter !== undefined && expectedAccount === undefined)
+      || (expectedInvalidation !== undefined && expected === undefined))
+  ) {
+    return { ok: true };
+  }
   try {
     const historyArgs: [historyView?: string, mergeListMessage?: boolean] = mergeListMessage === true
       ? [historyView as string | undefined, true] : historyView !== undefined ? [historyView as string] : [];
@@ -2196,20 +2216,22 @@ export async function handleMirrorCachePutSessionList(
   if (payloadBudgetReached) {
     log.warn('mirror cache session-list: payload budget reached, ignoring the rest');
   }
-  const ownerRootAtHandler = ownerScopedUserDataPath('device-link-mirror-cache');
-  const expectedOwner =
-    typeof expectedOwnerToken === 'string'
-    && expectedOwnerToken.length > 0
-    && expectedOwnerToken.length <= MIRROR_CACHE_MAX_OWNER_TOKEN_LENGTH
-    && expectedOwnerToken === cacheOwnerToken()
-      ? ownerRootAtHandler
-      : undefined;
+  const ownerResolution = resolveMirrorCacheExpectedOwner(expectedOwnerToken);
+  if (!ownerResolution.ok) return { ok: true };
+  const expectedOwner = ownerResolution.ownerRoot;
   const expectedAccount =
     typeof expectedAccountCounter === 'number'
     && Number.isInteger(expectedAccountCounter)
     && expectedAccountCounter >= 0
       ? expectedAccountCounter
       : undefined;
+  if (
+    boundedDevices.length === 0
+    && expectedAccountCounter !== undefined
+    && expectedAccount === undefined
+  ) {
+    return { ok: true };
+  }
   try {
     await cache.writeSessionList(boundedDevices, expectedOwner, expectedAccount);
   } catch (err) {

@@ -642,7 +642,25 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
           if (mergeListMessage && (normalized.length !== 1 || historyView !== undefined)) {
             return { invalidation: numericCounter(await readClearCounter(rootAtStart, sessionKey)) };
           }
+          const writeGuard: WriteGuard = { kind: 'write', epoch, deviceId };
           if (normalized.length === 0 && sanitizedHistory === undefined) {
+            const currentInvalidation = await readClearCounter(rootAtStart, sessionKey);
+            const staleEmptyWrite =
+              !held
+              || isStale(writeGuard)
+              || (expectedOwnerRoot !== undefined
+                && (typeof expectedOwnerRoot !== 'string' || expectedOwnerRoot !== rootAtStart))
+              || (expectedAccountCounter !== undefined
+                && (typeof expectedAccountCounter !== 'number'
+                  || await clearedSince(rootAtStart, CLEARED_ACCOUNT, expectedAccountCounter)))
+              || (expectedInvalidation !== undefined
+                && (typeof currentInvalidation !== 'number'
+                  || currentInvalidation !== expectedInvalidation))
+              || await clearedSince(rootAtStart, deviceClearKey(deviceId), clearCounterAtStart)
+              || await clearedSince(rootAtStart, CLEARED_ACCOUNT, accountCounterAtStart);
+            if (staleEmptyWrite) {
+              return { invalidation: numericCounter(currentInvalidation) };
+            }
             try {
               await markClearPending(rootAtStart, sessionKey);
             } catch (err) {
@@ -687,7 +705,6 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
             });
             return { invalidation };
           }
-          const writeGuard: WriteGuard = { kind: 'write', epoch, deviceId };
           const canCommitNonEmpty = async (): Promise<boolean> => {
             if (!held || isStale(writeGuard)) return false;
             const now = await readClearCounter(rootAtStart, sessionKey);
@@ -822,11 +839,14 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
       return withRootMutex(rootAtStart, async () => {
         const clearCounterAtStart = await readClearCounter(rootAtStart, CLEARED_ANY);
         const accountCounterAtStart = await readClearCounter(rootAtStart, CLEARED_ACCOUNT);
-        if (hasContent && (typeof expectedOwnerRoot !== 'string' || expectedOwnerRoot !== rootAtStart)) {
+        if (
+          (hasContent || expectedOwnerRoot !== undefined)
+          && (typeof expectedOwnerRoot !== 'string' || expectedOwnerRoot !== rootAtStart)
+        ) {
           return;
         }
         if (
-          hasContent
+          (hasContent || expectedAccountCounter !== undefined)
           && (typeof expectedAccountCounter !== 'number'
             || await clearedSince(rootAtStart, CLEARED_ACCOUNT, expectedAccountCounter))
         ) {
@@ -834,15 +854,22 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
         }
         return withCacheFileLock(rootAtStart, async (held) => {
           const listFile = path.join(rootAtStart, SESSION_LIST_FILE);
-          const outcome = await serializeWrite(listFile, async () =>
-            !hasContent ||
-            (held &&
-              !(await clearedSince(rootAtStart, CLEARED_ANY, clearCounterAtStart)) &&
-              !(await clearedSince(rootAtStart, CLEARED_ACCOUNT, accountCounterAtStart)))
+          const outcome = await serializeWrite(listFile, async () => {
+            const lockFresh =
+              held
+              && !(await clearedSince(rootAtStart, CLEARED_ANY, clearCounterAtStart))
+              && !(await clearedSince(rootAtStart, CLEARED_ACCOUNT, accountCounterAtStart))
+              && (expectedAccountCounter === undefined
+                || !(await clearedSince(rootAtStart, CLEARED_ACCOUNT, expectedAccountCounter)));
+            if (!hasContent) {
+              return lockFresh
+                ? writeSessionListLocked(devices, { kind: 'write', epoch }, listFile, firstNormalized)
+                : { outcome: 'stale' as const };
+            }
+            return lockFresh
               ? writeSessionListLocked(devices, { kind: 'write', epoch }, listFile, firstNormalized)
-              :
-                invalidateSessionList(listFile),
-          );
+              : invalidateSessionList(listFile);
+          });
           if (outcome.outcome === 'purge-failed') {
             throw new MirrorCachePurgeError(rootAtStart, [outcome.stuck], null);
           }

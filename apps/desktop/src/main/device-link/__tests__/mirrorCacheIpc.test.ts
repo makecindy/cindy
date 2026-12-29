@@ -1240,3 +1240,79 @@ describe('clear', () => {
     );
   });
 });
+
+describe('空写跨账号与失配令牌守卫', () => {
+  it('切号 A→B 后旧账号 A 迟到空写被 IPC 直接丢弃，不降级为 undefined 也不碰 store', async () => {
+    const readMsgA = await handleMirrorCacheGetMessages(cache, 'dev-1', 'sess-1');
+    const readListA = await handleMirrorCacheGetSessionList(cache);
+    expect(typeof readMsgA.ownerToken).toBe('string');
+    expect(typeof readListA.ownerToken).toBe('string');
+
+    ownerKey = 'owner-b';
+    ownerGeneration = 2;
+    cache.writeMessages.mockClear();
+    cache.writeSessionList.mockClear();
+
+    await expect(
+      handleMirrorCachePutMessages(
+        cache,
+        'dev-1',
+        'sess-1',
+        [],
+        undefined,
+        readMsgA.invalidation,
+        readMsgA.ownerToken,
+        readMsgA.accountCounter,
+      ),
+    ).resolves.toEqual({ ok: true });
+    await expect(
+      handleMirrorCachePutSessionList(
+        cache,
+        [],
+        undefined,
+        readListA.ownerToken,
+        readListA.accountCounter,
+      ),
+    ).resolves.toEqual({ ok: true });
+
+    expect(cache.writeMessages).not.toHaveBeenCalled();
+    expect(cache.writeSessionList).not.toHaveBeenCalled();
+
+    for (const badToken of ['', null, 123, '/data/owners/owner-b/device-link-mirror-cache']) {
+      await expect(
+        handleMirrorCachePutMessages(cache, 'dev-1', 'sess-1', [], undefined, 0, badToken, 0),
+      ).resolves.toEqual({ ok: true });
+      await expect(
+        handleMirrorCachePutSessionList(cache, [], undefined, badToken, 0),
+      ).resolves.toEqual({ ok: true });
+    }
+    expect(cache.writeMessages).not.toHaveBeenCalled();
+    expect(cache.writeSessionList).not.toHaveBeenCalled();
+
+    await expect(
+      handleMirrorCachePutMessages(cache, 'dev-1', 'sess-1', [], undefined, -1, undefined, 0),
+    ).resolves.toEqual({ ok: true });
+    await expect(
+      handleMirrorCachePutSessionList(cache, [], undefined, undefined, -1),
+    ).resolves.toEqual({ ok: true });
+    expect(cache.writeMessages).not.toHaveBeenCalled();
+    expect(cache.writeSessionList).not.toHaveBeenCalled();
+  });
+
+  it('当前账号合法令牌空写照常透传 ownerRoot 与 accountCounter', async () => {
+    const { ownerToken } = await handleMirrorCacheGetSessionList(cache);
+    const ownerRoot = '/data/owners/owner-a/device-link-mirror-cache';
+    cache.writeMessages.mockClear();
+    cache.writeSessionList.mockClear();
+
+    await expect(
+      handleMirrorCachePutMessages(cache, 'dev-1', 'sess-1', [], undefined, 3, ownerToken, 0),
+    ).resolves.toEqual({ ok: true, invalidation: 3 });
+    expect(cache.writeMessages).toHaveBeenCalledWith('dev-1', 'sess-1', [], 3, ownerRoot, 0);
+
+    await expect(
+      handleMirrorCachePutSessionList(cache, [], undefined, ownerToken, 0),
+    ).resolves.toEqual({ ok: true });
+    expect(cache.writeSessionList).toHaveBeenCalledWith([], ownerRoot, 0);
+  });
+});
