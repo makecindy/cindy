@@ -173,7 +173,7 @@ export class SettingsService {
       if (fixed || !owner || !app.cache?.read) return fixed;
       const last = await app.cache.read(app.key('last-task-permission','',''));
       if (owner !== app.session) throw feedbackError('action_unavailable');
-      return ['ask','auto','bypassPermissions'].includes(last) ? last : '';
+      return ['ask','auto','bypassPermissions','acceptEdits'].includes(last) ? last : '';
     } catch { return fallback === 'bypassPermissions' ? 'auto' : 'ask'; }
   }
 

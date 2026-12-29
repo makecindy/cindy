@@ -84,7 +84,11 @@ export class ComposerSync {
     this.revision = reply.revision;
     this.remote = remote;
     const equal = signature(remote) === signature(local);
-    if (equal) return this.remember();
+    if (equal) {
+      this.blocked = false;
+      if (this.app.state.draftConflict) this.app.show({draftConflict:false,remotePreview:''});
+      return this.remember();
+    }
     if (previous && previous.revision === reply.revision && previous.signature === signature(remote)) return this.send();
     const unchanged = previous ? previous.signature === signature(local) : !local.text && !local.attachments.length;
     if (!this.serial && unchanged && !this.app.pending && !this.app.dirtyDraft && !this.app.transfer) return this.restore();

@@ -4974,6 +4974,18 @@ test('same-owner drafts import clean changes, reject stale pushes and keep local
   assert.equal(remote.draft.text,'keep local');
   assert.equal(app.state.draftConflict,false);
   await app.flushDraft(); await sync.chain;
+  app.editDraft('converged');
+  sync.receive(remote=record('different',10));
+  await sync.chain;
+  assert.equal(app.state.draftConflict,true);
+  sync.receive(remote=record('converged',11));
+  await sync.chain;
+  assert.equal(app.state.draftConflict,false);
+  assert.equal(app.state.remotePreview,'');
+  app.editDraft('keep local');
+  await app.flushDraft();await sync.chain;
+  assert.equal(mutations.at(-1).baseRevision,11);
+  assert.equal(remote.draft.text,'keep local');
   sync.receive(record('wrong login',20));
   app.session={id:'another'};
   await sync.chain;
@@ -4999,6 +5011,8 @@ test('new task permission is explicit, follows last selection per account and fa
   assert.equal(await app.settings.startingPermission('ask'),'auto');
   await app.settings.setDefaultPermission('');
   assert.equal(await app.settings.startingPermission('ask'),'bypassPermissions');
+  await app.settings.rememberPermission('acceptEdits');
+  assert.equal(await app.settings.startingPermission('bypassPermissions'),'acceptEdits');
   await assert.rejects(app.settings.setDefaultPermission('unknown'));
   app.session={id:'b'};
   assert.equal(await app.settings.startingPermission('ask'),'');
