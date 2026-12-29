@@ -233,6 +233,238 @@ describe("bundled OpenCLI recipes", () => {
     })));
   });
 
+  function createXianyuInboxFixture(options: {
+    hasNavLink: boolean;
+    mode?: 'rows' | 'links';
+    blockSwitch?: boolean;
+    activePeerOverride?: string;
+  }) {
+    const mode = options.mode ?? 'rows';
+    const peers = [
+      { name: '小张', itemId: '1001', peerUserId: '2001', lastMessage: '你好，还在吗', time: '10:00', unreadCount: 0, messages: ['小张的历史消息'] },
+      { name: '小李', itemId: '1002', peerUserId: '2002', lastMessage: '可以便宜一点吗', time: '10:05', unreadCount: 1, messages: ['小李的未读提问'] },
+      { name: '小王', itemId: '1003', peerUserId: '2003', lastMessage: '收到谢谢', time: '09:30', unreadCount: 0, messages: ['小王的聊天记录'] },
+    ];
+    let activePeer = '小王';
+    let currentUrl = 'https://www.goofish.com/im';
+    const delivered: Array<{ peer: string; text: string }> = [];
+    const navClicks: number[] = [];
+
+    const navLink = {
+      href: 'https://www.goofish.com/im',
+      getAttribute: (attr: string) => (attr === 'href' ? '/im' : null),
+      dispatchEvent: () => true,
+      click: () => { navClicks.push(1); },
+    };
+
+    const rowElements = peers.map((peer) => ({
+      querySelectorAll: (selector: string) => {
+        if (selector !== 'div, span') return [];
+        const nodes = [
+          { tagName: 'SPAN', children: [], textContent: peer.name },
+          { tagName: 'SPAN', children: [], textContent: peer.lastMessage },
+          { tagName: 'SPAN', children: [], textContent: peer.time },
+        ];
+        if (peer.unreadCount > 0) {
+          nodes.push({ tagName: 'SPAN', children: [], textContent: String(peer.unreadCount) });
+        }
+        return nodes;
+      },
+      querySelector: (selector: string) => {
+        if (peer.unreadCount > 0 && (selector === 'sup' || selector === `sup[title="${peer.unreadCount}"]`)) {
+          return {
+            getAttribute: (attr: string) => (attr === 'title' ? String(peer.unreadCount) : null),
+            textContent: String(peer.unreadCount),
+          };
+        }
+        return null;
+      },
+      dispatchEvent: () => true,
+      click: () => {
+        if (!options.blockSwitch) {
+          activePeer = peer.name;
+          currentUrl = `https://www.goofish.com/im?itemId=${peer.itemId}&peerUserId=${peer.peerUserId}`;
+        }
+      },
+    }));
+
+    const linkElements = peers.flatMap((peer) => {
+      const href = `https://www.goofish.com/im?itemId=${peer.itemId}&peerUserId=${peer.peerUserId}`;
+      const root = {
+        className: peer.unreadCount > 0 ? 'conversation-item unread' : 'conversation-item',
+        textContent: `${peer.name} ${peer.lastMessage}`,
+        querySelector: (selector: string) => {
+          if (selector === '[class*="name"]') return { textContent: peer.name, getAttribute: () => null };
+          if (selector === '[class*="message"]') return { textContent: peer.lastMessage, getAttribute: () => null };
+          if (peer.unreadCount > 0 && selector === '[class*="badge"]') {
+            return { textContent: String(peer.unreadCount), getAttribute: () => null };
+          }
+          return null;
+        },
+      };
+      const makeLink = () => ({
+        href,
+        getAttribute: (attr: string) => (attr === 'href' ? `/im?itemId=${peer.itemId}&peerUserId=${peer.peerUserId}` : null),
+        closest: () => root,
+        dispatchEvent: () => true,
+        click: () => {
+          if (!options.blockSwitch) {
+            activePeer = peer.name;
+            currentUrl = href;
+          }
+        },
+      });
+      return peer.name === '小张' ? [makeLink(), makeLink()] : [makeLink()];
+    });
+
+    class FakeHTMLTextAreaElement {
+      private _value = '';
+      disabled = false;
+      get value() { return this._value; }
+      set value(next: string) { this._value = next; }
+      click() {}
+      focus() {}
+      dispatchEvent() { return true; }
+    }
+    const textarea = new FakeHTMLTextAreaElement();
+    const sendButton = {
+      textContent: '发送',
+      click: () => {
+        const target = peers.find((peer) => peer.name === activePeer);
+        if (target) target.messages.push(textarea.value);
+        delivered.push({ peer: activePeer, text: textarea.value });
+      },
+    };
+
+    const document = {
+      title: '闲鱼消息',
+      body: { innerText: '消息列表' },
+      querySelectorAll: (selector: string) => {
+        const parts = selector.split(',').map((part) => part.trim());
+        const results: unknown[] = [];
+        const addUnique = (node: unknown) => {
+          if (!results.includes(node)) results.push(node);
+        };
+        if (options.hasNavLink && parts.includes('a[href*="/im"]')) {
+          addUnique(navLink);
+        }
+        if (mode === 'rows' && parts.includes('#conv-list-scrollable [class*="conversation-item"]')) {
+          for (const row of rowElements) addUnique(row);
+        }
+        if (mode === 'links' && (parts.includes('a[href*="/im"]') || parts.includes('a[href*="itemId="][href*="peerUserId="]'))) {
+          for (const link of linkElements) addUnique(link);
+        }
+        if (parts.includes('button')) addUnique(sendButton);
+        return results;
+      },
+      querySelector: (selector: string) => {
+        if (selector === 'textarea') return textarea;
+        if (selector === '[class*="message-topbar"]') {
+          const displayedName = options.activePeerOverride !== undefined ? options.activePeerOverride : activePeer;
+          return {
+            querySelector: (sub: string) => {
+              if (sub === '[class*="text1"]') return { textContent: displayedName };
+              if (sub === '[class*="text2"]') return { textContent: '(masked)' };
+              return null;
+            },
+          };
+        }
+        if (selector === '#message-list-scrollable' || selector === '[class*="message-list"]') {
+          const current = peers.find((peer) => peer.name === activePeer);
+          return {
+            querySelectorAll: (sub: string) => {
+              if (sub !== '[class*="message-row"]') return [];
+              return (current?.messages ?? []).map((msg) => ({
+                querySelector: (inner: string) => (inner === '[class*="message-text"]' ? { textContent: msg } : null),
+              }));
+            },
+          };
+        }
+        return null;
+      },
+    };
+
+    const page = {
+      getCurrentUrl: async () => currentUrl,
+      goto: async (url: string) => { currentUrl = url; },
+      wait: async () => {},
+      evaluate: async (js: string) => runInNewContext(js, {
+        document,
+        window: { HTMLTextAreaElement: FakeHTMLTextAreaElement },
+        location: { get href() { return currentUrl; } },
+        URL,
+        MouseEvent: class FakeMouseEvent {
+          constructor(public type: string, public init?: Record<string, unknown>) {}
+        },
+        Event: class FakeEvent {
+          constructor(public type: string, public init?: Record<string, unknown>) {}
+        },
+        setTimeout: (run: () => void) => run(),
+      }),
+    } as unknown as IPage;
+
+    return { page, delivered, navClicks };
+  }
+
+  it.each([
+    ['no nav link, all conversations', false, false],
+    ['no nav link, unread-only', false, true],
+    ['with nav link, all conversations', true, false],
+    ['with nav link, unread-only', true, true],
+  ])('aligns xianyu inbox rank with messages and reply (%s)', async (_label, hasNavLink, unreadOnly) => {
+    const { page, delivered, navClicks } = createXianyuInboxFixture({ hasNavLink });
+    const inbox = await executeAdapter('xianyu/inbox', { 'unread-only': unreadOnly }, page) as Array<{ rank: number; peer_name: string }>;
+    const target = inbox.find((row) => row.peer_name === '小李');
+    expect(target).toBeDefined();
+    expect(target?.rank).toBe(2);
+
+    const messages = await executeAdapter('xianyu/messages', { rank: target!.rank }, page) as Array<{ peer_name: string; message: string }>;
+    expect(messages).toHaveLength(1);
+    expect(messages[0]?.peer_name).toBe('小李');
+    expect(messages[0]?.message).toBe('小李的未读提问');
+
+    const reply = await executeAdapter('xianyu/reply', { rank: target!.rank, text: '回复小李' }, page) as Array<{ status: string; peer_name: string; message: string }>;
+    expect(delivered).toEqual([{ peer: '小李', text: '回复小李' }]);
+    expect(reply[0]).toMatchObject({ status: 'sent', peer_name: '小李', message: '回复小李' });
+    expect(navClicks).toEqual([]);
+  });
+
+  it('aligns link-based xianyu inbox rows when nav links and duplicates exist', async () => {
+    const { page, delivered, navClicks } = createXianyuInboxFixture({ hasNavLink: true, mode: 'links' });
+    const inbox = await executeAdapter('xianyu/inbox', { 'unread-only': true, limit: 1 }, page) as Array<{ rank: number; peer_name: string }>;
+    expect(inbox).toHaveLength(1);
+    expect(inbox[0]?.peer_name).toBe('小李');
+    expect(inbox[0]?.rank).toBe(2);
+
+    const messages = await executeAdapter('xianyu/messages', { rank: 2 }, page) as Array<{ peer_name: string; message: string }>;
+    expect(messages[0]?.peer_name).toBe('小李');
+    expect(messages[0]?.message).toBe('小李的未读提问');
+
+    await executeAdapter('xianyu/reply', { rank: 2, text: '链接模式回复' }, page);
+    expect(delivered).toEqual([{ peer: '小李', text: '链接模式回复' }]);
+    expect(navClicks).toEqual([]);
+  });
+
+  it('resolves xianyu inbox conversation IDs without clicking nav links', async () => {
+    const { page, navClicks } = createXianyuInboxFixture({ hasNavLink: true, mode: 'rows' });
+    const inbox = await executeAdapter('xianyu/inbox', { 'unread-only': true, 'resolve-ids': true }, page) as Array<{
+      rank: number; peer_name: string; item_id: string; peer_user_id: string;
+    }>;
+    expect(inbox).toHaveLength(1);
+    expect(inbox[0]).toMatchObject({ rank: 2, peer_name: '小李', item_id: '1002', peer_user_id: '2002' });
+    expect(navClicks).toEqual([]);
+  });
+
+  it.each([
+    ['mismatched peer', { blockSwitch: true }],
+    ['missing topbar peer', { activePeerOverride: '' }],
+  ])('aborts xianyu reply before sending when opened conversation does not match inbox row (%s)', async (_label, fixtureOpts) => {
+    const { page, delivered } = createXianyuInboxFixture({ hasNavLink: true, ...fixtureOpts });
+    await expect(executeAdapter('xianyu/reply', { rank: 2, text: '不应发出' }, page))
+      .rejects.toThrow(/does not match inbox row 2/);
+    expect(delivered).toEqual([]);
+  });
+
   it.each(['instagram', 'xiaohongshu', 'wechat-channels'])('reports %s publishing failures without temporary screenshot paths', async site => {
     const dir = await mkdtemp(path.join(tmpdir(), 'cindy-publish-error-'));
     const file = path.join(dir, site === 'wechat-channels' ? 'clip.mp4' : 'image.jpg');

@@ -26,7 +26,7 @@ cli({
         { name: 'item_id', positional: true, help: '闲鱼商品 item_id' },
         { name: 'user_id', positional: true, help: '聊一聊对方的 user_id / peerUserId' },
         { name: 'limit', type: 'int', default: DEFAULT_MESSAGE_LIMIT, help: 'Number of visible messages to return' },
-        { name: 'rank', type: 'int', default: 0, help: 'Conversation rank from xianyu inbox; clicks the visible row instead of requiring IDs' },
+        { name: 'rank', type: 'int', default: 0, help: '1-based inbox row rank from xianyu inbox (preserved when --unread-only is used); clicks the matching conversation row instead of requiring IDs' },
     ],
     columns: ['index', 'peer_name', 'item_title', 'message', 'item_id', 'peer_user_id', 'url'],
     func: async (page, kwargs) => {

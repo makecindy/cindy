@@ -40883,7 +40883,7 @@
         "type": "bool",
         "default": false,
         "required": false,
-        "help": "Return only conversations with unread messages"
+        "help": "Return only conversations with unread messages (preserves original page rank)"
       },
       {
         "name": "resolve-ids",
@@ -41008,7 +41008,7 @@
         "type": "int",
         "default": 0,
         "required": false,
-        "help": "Conversation rank from xianyu inbox; clicks the visible row instead of requiring IDs"
+        "help": "1-based inbox row rank from xianyu inbox (preserved when --unread-only is used); clicks the matching conversation row instead of requiring IDs"
       }
     ],
     "columns": [
@@ -41136,7 +41136,7 @@
         "type": "int",
         "default": 0,
         "required": false,
-        "help": "Conversation rank from xianyu inbox; clicks the visible row instead of requiring IDs"
+        "help": "1-based inbox row rank from xianyu inbox (preserved when --unread-only is used); clicks the matching conversation row and verifies peer_name before sending"
       }
     ],
     "columns": [

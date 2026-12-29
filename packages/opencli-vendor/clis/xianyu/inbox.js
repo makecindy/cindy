@@ -23,7 +23,7 @@ cli({
     browser: true,
     args: [
         { name: 'limit', type: 'int', default: DEFAULT_INBOX_LIMIT, help: 'Number of conversations to return' },
-        { name: 'unread-only', type: 'bool', default: false, help: 'Return only conversations with unread messages' },
+        { name: 'unread-only', type: 'bool', default: false, help: 'Return only conversations with unread messages (preserves original page rank)' },
         { name: 'resolve-ids', type: 'bool', default: false, help: 'Click each visible conversation to resolve item_id and peer_user_id from the chat URL' },
     ],
     columns: ['rank', 'peer_name', 'peer_user_id', 'item_id', 'item_title', 'price', 'last_message', 'unread', 'unread_count', 'url'],
@@ -43,7 +43,8 @@ cli({
             await page.goto(buildInboxUrl());
         }
         await page.wait(4);
-        const payload = requireEvaluateObject(await page.evaluate(buildExtractInboxEvaluate(limit)), 'inbox');
+        const extractLimit = unreadOnly ? MAX_INBOX_LIMIT : limit;
+        const payload = requireEvaluateObject(await page.evaluate(buildExtractInboxEvaluate(extractLimit)), 'inbox');
         if (payload?.requiresAuth) {
             throw new AuthRequiredError('www.goofish.com', 'Xianyu inbox requires a logged-in browser session');
         }
@@ -57,10 +58,9 @@ cli({
         if (!items.length) {
             throw new EmptyResultError('xianyu inbox', 'No Xianyu inbox conversations were found');
         }
-        let conversations = items.slice(0, limit);
-        if (unreadOnly) {
-            conversations = conversations.filter((item) => Boolean(item.unread));
-        }
+        const conversations = unreadOnly
+            ? items.filter((item) => Boolean(item.unread)).slice(0, limit)
+            : items.slice(0, limit);
         if (resolveIds) {
             for (const item of conversations) {
                 if (item.item_id && item.peer_user_id) continue;
@@ -74,18 +74,21 @@ cli({
                 item.url = current?.url || item.url || '';
             }
         }
-        return conversations.map((item, index) => ({
-            rank: index + 1,
-            peer_name: item.peer_name || '',
-            peer_user_id: item.peer_user_id || '',
-            item_id: item.item_id || '',
-            item_title: item.item_title || '',
-            price: item.price || '',
-            last_message: item.last_message || '',
-            unread: Boolean(item.unread),
-            unread_count: Number(item.unread_count || 0),
-            url: item.url || '',
-        }));
+        return conversations.map((item, index) => {
+            const rowIndex = Number(item.row_index);
+            return {
+                rank: Number.isInteger(rowIndex) && rowIndex >= 0 ? rowIndex + 1 : index + 1,
+                peer_name: item.peer_name || '',
+                peer_user_id: item.peer_user_id || '',
+                item_id: item.item_id || '',
+                item_title: item.item_title || '',
+                price: item.price || '',
+                last_message: item.last_message || '',
+                unread: Boolean(item.unread),
+                unread_count: Number(item.unread_count || 0),
+                url: item.url || '',
+            };
+        });
     },
 });
 

@@ -16,7 +16,7 @@ cli({
         { name: 'item_id', positional: true, help: '闲鱼商品 item_id' },
         { name: 'user_id', positional: true, help: '聊一聊对方的 user_id / peerUserId' },
         { name: 'text', required: true, help: 'Message text to send' },
-        { name: 'rank', type: 'int', default: 0, help: 'Conversation rank from xianyu inbox; clicks the visible row instead of requiring IDs' },
+        { name: 'rank', type: 'int', default: 0, help: '1-based inbox row rank from xianyu inbox (preserved when --unread-only is used); clicks the matching conversation row and verifies peer_name before sending' },
     ],
     columns: ['status', 'peer_name', 'item_title', 'price', 'location', 'message'],
     func: async (page, kwargs) => {
@@ -45,8 +45,10 @@ cli({
             }
         }
         await page.wait(2);
+        let clickedPeerName = '';
         if (rank > 0) {
-            requireClickResult(await page.evaluate(buildClickInboxConversationEvaluate(rank - 1)), 'reply rank click');
+            const clicked = requireClickResult(await page.evaluate(buildClickInboxConversationEvaluate(rank - 1)), 'reply rank click');
+            clickedPeerName = String(clicked.peer_name || '').trim();
             await page.wait(2);
         }
         const state = requireEvaluateObject(await page.evaluate(buildExtractChatStateEvaluate()), 'reply');
@@ -55,6 +57,14 @@ cli({
         }
         if (!state?.can_input) {
             throw selectorError('闲鱼聊天输入框', '未找到可用的聊天输入框，请确认该会话页已正确加载');
+        }
+        if (rank > 0 && clickedPeerName) {
+            const activePeerName = String(state.peer_name || '').trim();
+            if (!activePeerName || activePeerName !== clickedPeerName) {
+                throw new CommandExecutionError(
+                    `Xianyu reply aborted: opened conversation peer (${activePeerName || 'unknown'}) does not match inbox row ${rank} (${clickedPeerName})`
+                );
+            }
         }
         const sent = requireEvaluateObject(await page.evaluate(buildSendMessageEvaluate(text)), 'reply send');
         if (!sent?.ok) {

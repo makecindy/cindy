@@ -62,43 +62,9 @@ export function buildInboxUrl() {
     return 'https://www.goofish.com/im';
 }
 
-export function buildClickInboxConversationEvaluate(index) {
+function buildCollectInboxEntriesHelper() {
     return `
-    (() => {
-      const rows = Array.from(document.querySelectorAll('#conv-list-scrollable [class*="conversation-item"], a[href*="/im"], a[href*="itemId="][href*="peerUserId="]'));
-      const row = rows[${index}];
-      if (!row) return { ok: false, reason: 'row-not-found' };
-      row.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, cancelable: true, view: window }));
-      row.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
-      row.click();
-      row.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
-      return { ok: true };
-    })()
-  `;
-}
-
-export function buildReadCurrentConversationUrlEvaluate() {
-    return `
-    (() => {
-      const url = location.href || '';
-      const params = new URL(url).searchParams;
-      return {
-        url,
-        item_id: params.get('itemId') || '',
-        peer_user_id: params.get('peerUserId') || '',
-      };
-    })()
-  `;
-}
-
-export function buildExtractInboxEvaluate(limit) {
-    return `
-    (() => {
       const clean = (value) => String(value ?? '').replace(/\\s+/g, ' ').trim();
-      const bodyText = document.body?.innerText || '';
-      const requiresAuth = /请先登录|登录后|璇峰厛鐧诲綍|鐧诲綍鍚?/.test(bodyText);
-      const blocked = /验证码|安全验证|异常访问|楠岃瘉鐮亅瀹夊叏楠岃瘉|寮傚父璁块棶/.test(bodyText);
-
       const absoluteUrl = (url) => {
         try {
           return new URL(url, location.href).href;
@@ -132,69 +98,129 @@ export function buildExtractInboxEvaluate(limit) {
 
       const looksLikeTime = (text) => /^(刚刚|\\d+分钟前|\\d+小时前|\\d+天前|昨天|前天|\\d{1,2}:\\d{2}|\\d{4}-\\d{1,2}-\\d{1,2})$/.test(text);
 
-      const links = Array.from(document.querySelectorAll('a[href*="/im"], a[href*="itemId="][href*="peerUserId="]'));
-      const seen = new Set();
-      const items = [];
-      for (const link of links) {
-        const href = link.href || link.getAttribute('href') || '';
-        const itemId = readId(href, 'itemId');
-        const peerUserId = readId(href, 'peerUserId');
-        if (!itemId || !peerUserId) continue;
-        const key = itemId + ':' + peerUserId;
-        if (seen.has(key)) continue;
-        seen.add(key);
+      const collectInboxEntries = (maxItems) => {
+        const links = Array.from(document.querySelectorAll('a[href*="/im"], a[href*="itemId="][href*="peerUserId="]'));
+        const seen = new Set();
+        const entries = [];
+        for (const link of links) {
+          const href = link.href || link.getAttribute('href') || '';
+          const itemId = readId(href, 'itemId');
+          const peerUserId = readId(href, 'peerUserId');
+          if (!itemId || !peerUserId) continue;
+          const key = itemId + ':' + peerUserId;
+          if (seen.has(key)) continue;
+          seen.add(key);
 
-        const root = link.closest('[class*="conversation"], [class*="session"], [class*="contact"], [class*="chat"], li, [role="listitem"]') || link;
-        const peerName = pick(root, ['[class*="name"]', '[class*="nick"]', '[class*="user"]', '[class*="text1"]']);
-        const itemTitle = pick(root, ['[class*="title"]', '[class*="item"] [class*="desc"]', '[class*="desc"]']);
-        const price = pick(root, ['[class*="money"]', '[class*="price"]']);
-        const lastMessage = pick(root, ['[class*="message"]', '[class*="msg"]', '[class*="content"]', '[class*="summary"]']);
-        const rootText = clean(root.textContent || '');
-        const unreadText = pick(root, ['[class*="badge"]', '[class*="unread"]', '[class*="red"]']);
-        const unreadCount = Number.parseInt(unreadText.replace(/\\D/g, ''), 10) || (unreadText ? 1 : 0);
+          const root = link.closest('[class*="conversation"], [class*="session"], [class*="contact"], [class*="chat"], li, [role="listitem"]') || link;
+          const peerName = pick(root, ['[class*="name"]', '[class*="nick"]', '[class*="user"]', '[class*="text1"]']);
+          const itemTitle = pick(root, ['[class*="title"]', '[class*="item"] [class*="desc"]', '[class*="desc"]']);
+          const price = pick(root, ['[class*="money"]', '[class*="price"]']);
+          const lastMessage = pick(root, ['[class*="message"]', '[class*="msg"]', '[class*="content"]', '[class*="summary"]']);
+          const rootText = clean(root.textContent || '');
+          const unreadText = pick(root, ['[class*="badge"]', '[class*="unread"]', '[class*="red"]']);
+          const unreadCount = Number.parseInt(unreadText.replace(/\\D/g, ''), 10) || (unreadText ? 1 : 0);
 
-        items.push({
-          row_index: items.length,
-          peer_name: peerName,
-          peer_user_id: peerUserId,
-          item_id: itemId,
-          item_title: itemTitle,
-          price,
-          last_message: lastMessage || rootText,
-          unread: unreadCount > 0 || /unread|未读/.test(String(root.className || '') + ' ' + rootText),
-          unread_count: unreadCount,
-          url: absoluteUrl(href),
-        });
-        if (items.length >= ${limit}) break;
-      }
-
-      if (!items.length) {
-        const rows = Array.from(document.querySelectorAll('#conv-list-scrollable [class*="conversation-item"]')).slice(0, ${limit});
-        for (const row of rows) {
-          const texts = leafTexts(row)
-            .filter((text) => !/^\\d+$/.test(text) || row.querySelector('sup[title="' + text.replace(/"/g, '\\"') + '"]') == null);
-          const time = [...texts].reverse().find(looksLikeTime) || '';
-          const unreadTitle = clean(row.querySelector('sup')?.getAttribute('title') || row.querySelector('[class*="badge"], [class*="unread"]')?.textContent || '');
-          const unreadCount = Number.parseInt(unreadTitle.replace(/\\D/g, ''), 10) || (unreadTitle ? 1 : 0);
-          const peerName = texts.find((text) => text !== time && text !== unreadTitle && !/^\\[.*\\]$/.test(text)) || '';
-          const lastMessage = texts.find((text) => text !== peerName && text !== time && text !== unreadTitle) || '';
-          if (!peerName && !lastMessage) continue;
-          items.push({
-            row_index: items.length,
-            peer_name: peerName,
-            peer_user_id: '',
-            item_id: '',
-            item_title: '',
-            price: '',
-            last_message: lastMessage,
-            unread: unreadCount > 0,
-            unread_count: unreadCount,
-            url: '',
-            time,
+          entries.push({
+            element: link,
+            item: {
+              row_index: entries.length,
+              peer_name: peerName,
+              peer_user_id: peerUserId,
+              item_id: itemId,
+              item_title: itemTitle,
+              price,
+              last_message: lastMessage || rootText,
+              unread: unreadCount > 0 || /unread|未读/.test(String(root.className || '') + ' ' + rootText),
+              unread_count: unreadCount,
+              url: absoluteUrl(href),
+            },
           });
-          if (items.length >= ${limit}) break;
+          if (maxItems != null && entries.length >= maxItems) break;
         }
+
+        if (!entries.length) {
+          const rows = Array.from(document.querySelectorAll('#conv-list-scrollable [class*="conversation-item"]'));
+          for (const row of rows) {
+            const texts = leafTexts(row)
+              .filter((text) => !/^\\d+$/.test(text) || row.querySelector('sup[title="' + text.replace(/"/g, '\\"') + '"]') == null);
+            const time = [...texts].reverse().find(looksLikeTime) || '';
+            const unreadTitle = clean(row.querySelector('sup')?.getAttribute('title') || row.querySelector('[class*="badge"], [class*="unread"]')?.textContent || '');
+            const unreadCount = Number.parseInt(unreadTitle.replace(/\\D/g, ''), 10) || (unreadTitle ? 1 : 0);
+            const peerName = texts.find((text) => text !== time && text !== unreadTitle && !/^\\[.*\\]$/.test(text)) || '';
+            const lastMessage = texts.find((text) => text !== peerName && text !== time && text !== unreadTitle) || '';
+            if (!peerName && !lastMessage) continue;
+            entries.push({
+              element: row,
+              item: {
+                row_index: entries.length,
+                peer_name: peerName,
+                peer_user_id: '',
+                item_id: '',
+                item_title: '',
+                price: '',
+                last_message: lastMessage,
+                unread: unreadCount > 0,
+                unread_count: unreadCount,
+                url: '',
+                time,
+              },
+            });
+            if (maxItems != null && entries.length >= maxItems) break;
+          }
+        }
+
+        return entries;
+      };
+    `;
+}
+
+export function buildClickInboxConversationEvaluate(index) {
+    return `
+    (() => {
+      ${buildCollectInboxEntriesHelper()}
+      const targetIndex = ${Number(index)};
+      if (!Number.isInteger(targetIndex) || targetIndex < 0) {
+        return { ok: false, reason: 'invalid-row-index' };
       }
+      const entries = collectInboxEntries(targetIndex + 1);
+      const entry = entries[targetIndex];
+      if (!entry) return { ok: false, reason: 'row-not-found' };
+      const row = entry.element;
+      row.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, cancelable: true, view: window }));
+      row.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
+      row.click();
+      row.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
+      return {
+        ok: true,
+        row_index: entry.item.row_index,
+        peer_name: entry.item.peer_name || '',
+      };
+    })()
+  `;
+}
+
+export function buildReadCurrentConversationUrlEvaluate() {
+    return `
+    (() => {
+      const url = location.href || '';
+      const params = new URL(url).searchParams;
+      return {
+        url,
+        item_id: params.get('itemId') || '',
+        peer_user_id: params.get('peerUserId') || '',
+      };
+    })()
+  `;
+}
+
+export function buildExtractInboxEvaluate(limit) {
+    return `
+    (() => {
+      ${buildCollectInboxEntriesHelper()}
+      const bodyText = document.body?.innerText || '';
+      const requiresAuth = /请先登录|登录后|璇峰厛鐧诲綍|鐧诲綍鍚?/.test(bodyText);
+      const blocked = /验证码|安全验证|异常访问|楠岃瘉鐮亅瀹夊叏楠岃瘉|寮傚父璁块棶/.test(bodyText);
+      const items = collectInboxEntries(${Number(limit)}).map((entry) => entry.item);
 
       return { requiresAuth, blocked, empty: !items.length, items };
     })()
