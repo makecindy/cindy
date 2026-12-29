@@ -2,16 +2,17 @@ import {initializeCloudHostAccess,readCloudGuest,cloudGuestAuthorization,cloudGu
 import { readHostProcessStatus } from './control.mjs';
 import { getOrCreateHostDeviceId, readSessionDeviceId } from './auth/device-identity.mjs';
 
+import { Writable } from 'node:stream';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 
 
 
-import { AuthApiError, CindyAuthClient, discoverSsoOrgRealm, parseAuthSessionRecord, SIGNUP_CONFIRMATION_CAPABILITY } from '@cindy/auth-client';
+import { AuthApiError, CindyAuthClient, discoverSsoOrgRealm, parseAuthSessionRecord } from '@cindy/auth-client';
 
 import { readAuthEndpoints } from './auth/endpoints.mjs';
-import { signInByPhone } from './auth/phone-login.mjs';
+import { withPhoneInput } from './auth/phone-login.mjs';
 import { runHostLogin } from './auth/login.mjs';
 import { hostPackageRegion } from './auth/region-policy.ts';
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.ts';
@@ -80,11 +81,49 @@ export class LoginMethodRequiredError extends Error {
   }
 }
 
+function isInteractive(io) {
+  return Boolean((io.stdin ?? process.stdin).isTTY && (io.stdoutStream ?? process.stdout).isTTY);
+}
+
+async function readSecret(io, label, { signal, allowEmpty = false, cancelMessage = 'Phone sign-in cancelled. Run login again to retry.' } = {}) {
+  const input = io.stdin ?? process.stdin;
+  const output = io.stdoutStream ?? process.stdout;
+  if (!isInteractive(io)) throw new Error('Run phone login in an interactive terminal.');
+  const silent = new Writable({ write(_chunk, _encoding, done) { done(); } });
+  const terminal = createInterface({ input, output: silent, terminal: true, historySize: 0 });
+  const controller = new AbortController();
+  const cancelled = new Error(cancelMessage);
+  const stop = () => controller.abort();
+  terminal.once('close', stop);
+  signal?.addEventListener('abort', stop, { once: true });
+  try {
+    output.write(`${label} (hidden): `);
+    const answer = (await terminal.question('', { signal: controller.signal })).trim();
+    if (answer || allowEmpty) return answer;
+  } catch {
+    if (signal?.aborted) return null;
+    throw cancelled;
+  } finally {
+    signal?.removeEventListener('abort', stop);
+    terminal.close();
+    output.write('\n');
+  }
+  throw cancelled;
+}
+
+async function readCallbackAddress(io, signal) {
+  while (!signal.aborted) {
+    const answer = await readSecret(io, 'Browser address', { signal, allowEmpty: true, cancelMessage: 'Sign-in cancelled. Run login again to retry.' });
+    if (answer !== '') return answer;
+  }
+  return null;
+}
+
 async function choosePersonalLoginMethod(methods, io, out) {
   out('Choose how to sign in:');
   methods.forEach((method, index) => {
     if (method === 'phone') {
-      out(`  ${index + 1}. Continue with a phone number and SMS code in this terminal. (--method=phone)`);
+      out(`  ${index + 1}. Continue with a phone number and SMS code (--method=phone)`);
       return;
     }
     out(`  ${index + 1}. Continue with ${PERSONAL_PROVIDER_NAMES[method] ?? method} — Complete verification in your browser. (--method=${method})`);
@@ -123,13 +162,7 @@ export function parseLoginArgs(argv) {
   if (region !== undefined && region !== 'cn' && region !== 'global') {
     throw new Error('Use --region=cn or --region=global.');
   }
-  if (argv.some(arg => /^--(?:phone|sms|code|otp|sms-code)(?:=|$)/.test(arg))) {
-    throw new Error('Use --method=phone and enter the phone number and SMS code only at the prompts.');
-  }
-  const methodArg = argv.find((arg) => arg.startsWith('--method='))?.slice('--method='.length);
-  if (methodArg === 'phone' && argv.includes('--cloud-guest')) {
-    throw new Error('Phone sign-in cannot be used with --cloud-guest.');
-  }
+  const methodArg = argv.find((arg) => arg.startsWith('--method='))?.split('=')[1];
   return { region, method: methodArg };
 }
 
@@ -171,12 +204,7 @@ export async function runLoginCommand(argv, io = {}) {
       clientType: 'desktop',
       fetch: (input, init) => hostAuthFetch(input, init),
     };
-    const createClient = deps.createAuthClient ?? (config => new CindyAuthClient(config));
-    return {
-      endpoints,
-      client: createClient(options),
-      createPhoneClient: () => createClient({ ...options, capabilities: [SIGNUP_CONFIRMATION_CAPABILITY] }),
-    };
+    return { endpoints, client: deps.createAuthClient ? deps.createAuthClient(options) : new CindyAuthClient(options) };
   };
   let region = explicitRegion ?? resolveHostRegion();
   let realm;
@@ -233,12 +261,7 @@ export async function runLoginCommand(argv, io = {}) {
       throw new Error('Cloud guest enrollment has already been used. Run cindy-host login to sign in to this profile.');
     cloudGuest = { guest, grant: await cloudGuestAuthorization(guest, deviceId, endpoints.authApiBaseUrl, guestStore, hostAuthFetch) };
   }
-  const input = io.stdin ?? process.stdin;
-  const output = io.stdoutStream ?? process.stdout;
   const result = await runHostLogin({
-    phoneLogin: method === 'phone' || (input.isTTY && output.isTTY)
-      ? () => signInByPhone(realm.createPhoneClient(), region, input, output, err)
-      : undefined,
     cloudGuest,
     organization,
     organizationDiscovery,
@@ -281,8 +304,13 @@ export async function runLoginCommand(argv, io = {}) {
         commitOwner: (options) => withGhostSkillProjectionOwnerCommit(options),
       });
     },
-    hostedCallbackUrl: endpoints.authDesktopCallbackUrl,
-    openBrowser: async (url) => {
+    authApiBaseUrl: endpoints.authApiBaseUrl,
+    withPhoneInput: read => withPhoneInput(io.stdin ?? process.stdin, io.stdoutStream ?? process.stdout, read),
+    showChallenge: url => out(`Open this link on a device with a browser. After verification, paste the full address here, including #cindy-captcha=. Keep it private.\n${url}`),
+    readCallbackAddress: noOpen && isInteractive(io)
+      ? signal => readCallbackAddress(io, signal)
+      : undefined,
+    openBrowser: async (url, { port }) => {
       out(organization
         ? noOpen
           ? 'Open the following Cindy login page on a device with a browser.'
@@ -291,6 +319,14 @@ export async function runLoginCommand(argv, io = {}) {
           ? 'Complete verification in your browser. Open the Cindy sign-in link below on a device with a browser.'
           : 'Complete verification in your browser. Opening the Cindy sign-in page…');
       out(`If it does not open, visit:\n${url}`);
+      if (!noOpen) out('To use a browser on another device, run login again with --no-open.');
+      else if (isInteractive(io)) {
+        out(`If that browser is on another device, its last page will not load. Copy the full address (it starts with http://127.0.0.1:${port}/) and paste it here within 60 seconds.`
+          + '\nPaste it only into this terminal. Never send it to anyone: it signs in to your account.');
+      } else {
+        out(`The browser returns to 127.0.0.1:${port} on this computer. To use a browser on another device, run login in an interactive terminal, `
+          + `or forward the port first: ssh -L ${port}:127.0.0.1:${port} <this computer>`);
+      }
       if (!noOpen) {
         try { await openInSystemBrowser(url); }
         catch { err('The browser could not open automatically. Open the link above; login is still waiting.'); }

@@ -136,7 +136,9 @@ const realFs: LocalProfileDataMigrationFs = {
             });
           } catch {
           }
-          await fs.promises.rm(pending, { force: true }).catch(() => undefined);
+          await removePendingDatabaseCopyMarker(pending, realFs.removeIfExists).catch(
+            () => undefined,
+          );
         }
         throw error;
       }
@@ -170,7 +172,7 @@ const realFs: LocalProfileDataMigrationFs = {
         attemptId,
         phase: 'published',
       });
-      await fs.promises.rm(pending, { force: true }).catch(() => undefined);
+      await removePendingDatabaseCopyMarker(pending, realFs.removeIfExists).catch(() => undefined);
     } finally {
       await targetHandle?.close().catch(() => undefined);
       await sourceHandle?.close().catch(() => undefined);
@@ -414,6 +416,14 @@ function updatePendingDatabaseCopyMarker(
   atomicWriteFileSync(pending, `${JSON.stringify(marker)}\n`);
   flushFile(pending);
   syncMarkerDirectory(pending);
+}
+
+async function removePendingDatabaseCopyMarker(
+  pending: string,
+  removeIfExists: LocalProfileDataMigrationFs['removeIfExists'],
+): Promise<void> {
+  await removeIfExists(`${pending}.bak`);
+  await removeIfExists(pending);
 }
 
 function parsePendingDatabaseCopyMarker(raw: string): PendingDatabaseCopyMarker | null {
@@ -856,6 +866,8 @@ async function recoverIncompleteDatabasePublication(
   targetDb: string,
 ): Promise<DatabasePublicationRecovery> {
   const pending = `${targetDb}${DB_COPY_PENDING_SUFFIX}`;
+  const removePending = (): Promise<void> =>
+    removePendingDatabaseCopyMarker(pending, deps.fs.removeIfExists);
   const raw = readAtomicFileSync(pending);
   if (raw === null) return 'clean';
   const marker = parsePendingDatabaseCopyMarker(raw);
@@ -864,7 +876,7 @@ async function recoverIncompleteDatabasePublication(
   const targetState = await databaseFileGroupState(deps, targetDb);
   if (marker.phase === 'claiming') {
     if (targetState.mainExists || targetState.sidecarExists) return 'ambiguous';
-    await deps.fs.removeIfExists(pending);
+    await removePending();
     return 'clean';
   }
   if (marker.phase === 'published') {
@@ -873,12 +885,12 @@ async function recoverIncompleteDatabasePublication(
         await deps.fs.removeIfExists(`${targetDb}${suffix}`);
       }
     }
-    await deps.fs.removeIfExists(pending);
+    await removePending();
     return 'clean';
   }
 
   if (marker.phase === 'raced') {
-    await deps.fs.removeIfExists(pending).catch(() => undefined);
+    await removePending().catch(() => undefined);
     return 'clean';
   }
 
@@ -886,8 +898,18 @@ async function recoverIncompleteDatabasePublication(
   for (const suffix of DB_SIDECAR_SUFFIXES) {
     await deps.fs.removeIfExists(`${targetDb}${suffix}`);
   }
-  await deps.fs.removeIfExists(pending);
+  await removePending();
   return 'clean';
+}
+
+export function hasPendingLocalProfileDatabasePublication(
+  ownerId: string,
+  deps: Pick<LocalProfileDataMigrationDeps, 'userDataDir' | 'dbFilePrefix'>,
+): boolean {
+  const normalizedOwnerId = ownerId.trim();
+  if (!normalizedOwnerId || normalizedOwnerId === LOCAL_PROFILE_DATA_OWNER_ID) return false;
+  const pending = `${localProfileDatabasePath(deps, normalizedOwnerId)}${DB_COPY_PENDING_SUFFIX}`;
+  return fs.existsSync(pending) || fs.existsSync(`${pending}.bak`);
 }
 
 export async function recoverLocalProfileDatabasePublication(

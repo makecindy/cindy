@@ -1,3 +1,5 @@
+import { ACP_SPEED_UNAVAILABLE_CODE } from '@cindy/maker-shared/error-redaction';
+import { acpCompanyTokens, parseAcpTurnUsage } from '../../usage/acpPromptUsage.js';
 import { recordCompanyPiRoots } from '../../usage/companyPiReceipts.js';
 import { companyExecutionReporting, companyModelTokens, type CaptureCompanyUsage } from '../../usage/companyTokenFacts.js';
 import { bindHostedAttachmentPreservation } from '../../maker-host/attachmentPreservation.js';
@@ -20,6 +22,10 @@ import {
 } from '../sharedTurnRejection';
 import { NATIVE_HISTORY_CHECKPOINT, parseNativeHistoryCommand, type NativeHistoryCheckpointSnapshot, type NativeHistoryTransferContext } from '../nativeHistoryTransfer';
 import { isProductTurnDoneEvent, isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
+import {
+  adaptProviderShareToExecutionSubject,
+  deriveExecutionActor,
+} from '@cindy/maker-shared/execution-policy';
 import { parseProviderSharePeer, providerShareGuestPeer } from '@cindy/device-link';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../../shared/pluginEngines.js';
 import { pluginEngineFailureCause } from '../../plugin-engine-accounts/runtime.js';
@@ -64,14 +70,18 @@ import {
   type RemoteAgentReverseRequest,
   type RemoteAgentTeardownReason,
 } from '@cindy/device-link';
-import { ASYNC_QUESTION_ANSWER, AgentNotAuthenticatedError, AgentStartupCleanupPendingError, AgentStartupResourcesReleasedError, AgentStartupStoppedError, TurnDispatchRejectedError, type AgentEvent, type AppliedRemoteRuntimeSelection, type AgentSessionHandle, type SendOptions, type DeviceHostedLinkActivity, type InteractionRequest, type ForkSdkSessionOptions, type ForkSdkSessionResult } from '@cindy/maker-core';
+import { acpHostProviderIdFromProviderId, ASYNC_QUESTION_ANSWER, AgentNotAuthenticatedError, AgentStartupCleanupPendingError, AgentStartupResourcesReleasedError, AgentStartupStoppedError, TurnDispatchRejectedError, type AgentEvent, type AppliedRemoteRuntimeSelection, type AgentSessionHandle, type ManualCompactReading, type ModelCompactionPolicy, type SendOptions, type DeviceHostedLinkActivity, type InteractionRequest, type ForkSdkSessionOptions, type ForkSdkSessionResult } from '@cindy/maker-core';
 import { isSupportedRuntimeEffort } from '../../maker-ipc/runtimeSelectionAxes.js';
 import { normalizeContextWindowBudget } from '../../../shared/sessionContextWindowBudget.js';
 
+import { CINDY_EXEC_MCP_SERVER } from '../executor/ccMcp';
 import { EXEC_SERVER_WS_PATH } from '../controller/execServerRelay';
 import { RemoteAgentRemoteError, RemoteAgentRunClient, type RemoteAgentInvoke, type RemoteAgentPoller } from '../controller/runClient';
 import { EventLog, waitForAny } from '../eventLog';
 import { createExecServerShortcut, type ExecServerShortcutLayout } from './execServerShortcut';
+import { importTokens, replaceImportTokens } from '../instructionImports';
+import { LEGACY_WORKSPACE_SEGMENTS, newWorkspaceSegments, twinWorkspaceDir, type WorkspaceSegments } from '../workspaceNames';
+import { createWorkspaceLayoutStore } from './workspaceLayout';
 import { createExecServerStartupBatch } from './execServerStartupBatch';
 import { createGuestUsageMeter, type GuestUsageSample } from './guestUsage';
 import { hostedContextWindowBudget, type HostedContextWindowBudgetResolver } from './hostedStartOptions.js';
@@ -79,6 +89,7 @@ import {
   GROUP_SWITCH_STATE_KEY,
   newGroupSwitchToken,
   RELAY_UNAVAILABLE_ERROR,
+  redactGuestReserveError,
   relayConnId,
   relayDecisionRequestIdFor,
   relayErrorForGuest,
@@ -112,6 +123,7 @@ import {
   REMOTE_AGENT_SYNC_FILE_BYTES,
   REMOTE_AGENT_SYNC_TOTAL_BYTES,
   managedSkillPluginLayout,
+  normalizeWireCompactionPolicy,
   parseManagedSkillCommand,
   type RemoteAgentOpenPayload,
   type RemoteAgentWireFile,
@@ -142,6 +154,9 @@ import { createProviderToolResultsInterceptor } from './providerToolResults';
 import {
   createHostMemorySampler,
   evaluateMemoryPressure,
+  evaluateV8HeapPressure,
+  pressureLogFields,
+  readValidProcessV8Pressure,
   resolveIdleResidentReclaimPolicy,
   type HostMemoryReader,
   type IdleResidentReclaimPolicy,
@@ -174,11 +189,45 @@ const MAX_DECOMPRESSED_BYTES = 128 * 1024 * 1024;
 const SWEEP_INTERVAL_MS = 5_000;
 const STATE_INTERVAL_MS = 2_000;
 const MAX_REMEMBERED_CALLS = 256;
-const MCP_SESSION_PATH_RE = /^\/mcp\/[A-Za-z0-9_-]{1,64}$/;
+const MCP_SESSION_PATH_RE = /^\/mcp\/([A-Za-z0-9_-]{1,64})$/;
+const MCP_WELL_KNOWN_PATH_RE = /^\/mcp\/([A-Za-z0-9_-]{1,64})\/\.well-known\/.+/;
 
 function isMcpSessionDeleteRequest(request: TunnelHttpRequest): boolean {
   if (request.method.toUpperCase() !== 'DELETE') return false;
   return MCP_SESSION_PATH_RE.test(request.path.split('?')[0]);
+}
+
+function localMcpGetResponse(
+  request: TunnelHttpRequest,
+  configuredServers: ReadonlySet<string>,
+  hostToolsOnly: boolean,
+): TunnelHttpResponse | null {
+  if (request.method.toUpperCase() !== 'GET') return null;
+  const pathname = request.path.split('?')[0];
+  const sessionMatch = MCP_SESSION_PATH_RE.exec(pathname);
+  if (sessionMatch) {
+    const serverName = sessionMatch[1];
+    if (serverName === CINDY_EXEC_MCP_SERVER) {
+      return hostToolsOnly ? null : { status: 405, headers: [['allow', 'POST']] };
+    }
+    if (configuredServers.has(serverName)) {
+      return { status: 405, headers: [['allow', 'POST, DELETE']] };
+    }
+    return null;
+  }
+  if (hostToolsOnly) return null;
+  const wellKnownMatch = MCP_WELL_KNOWN_PATH_RE.exec(pathname);
+  if (
+    pathname.startsWith('/.well-known/')
+    || (wellKnownMatch && (wellKnownMatch[1] === CINDY_EXEC_MCP_SERVER || configuredServers.has(wellKnownMatch[1])))
+  ) {
+    return {
+      status: 404,
+      headers: [['content-type', 'application/json']],
+      body: Buffer.from(JSON.stringify({ error: { code: 'NOT_FOUND', message: 'unknown path' } })),
+    };
+  }
+  return null;
 }
 
 function isClosingRun(run: Pick<Run, 'closing' | 'closedAt'>): boolean {
@@ -301,7 +350,19 @@ export interface RemoteAgentHostDeps {
     hostSessionId: string;
     model: string;
     nativeSessionId?: string;
+    trust?: RemoteAgentControllerTrust;
+    controllerReservePercent?: number;
   }): Promise<boolean>;
+  checkHostedReserve(input: {
+    controller: string;
+    trust: RemoteAgentControllerTrust;
+    kind: Run['kind'];
+    providerId: string;
+    hostSessionId: string;
+    model: string;
+    nativeSessionId?: string | null;
+    controllerReservePercent?: number;
+  }): Promise<'ok' | 'below-reserve'>;
   groupContinuity?(): boolean;
   directGuestExecution?: {
     ownerScope(): string;
@@ -387,7 +448,8 @@ function groupUnavailableAfterStartup(
 ): Error {
   if (plan.cooling && failure instanceof Error) {
     const { code } = remoteAgentErrorInfo(failure);
-    if (code === 'REMOTE_AGENT_MEMBER_BUDGET_PAUSED' || code === 'REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED') return failure;
+    if (code === 'REMOTE_AGENT_MEMBER_BUDGET_PAUSED' || code === 'REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED'
+      || code === 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED') return failure;
   }
   const error = providerGroupUnavailableError(plan);
   return failure instanceof Error && (failure.name === 'AgentStartupStoppedError' || failure.name === 'AgentNotAuthenticatedError')
@@ -471,13 +533,27 @@ interface PendingReverse {
   reject(error: Error): void;
 }
 
+interface CompanyTurn {
+  handle: AgentSessionHandle;
+  providerId: string;
+  invalidated?: true;
+  recovery?: {
+    meter: ReturnType<typeof createGuestUsageMeter>;
+    baselined: boolean;
+    piSettlement?: string;
+    piReceipts: Set<string>;
+  };
+}
+
 interface Run {
   switchOfferTrace?: RelaySwitchTrace;
   switchTrace?: RelaySwitchTrace;
   switchTraceSourceDeviceId?: string;
   reportingReceipt?: string;
+  reportingRouteGeneration?: number;
   authorizedUsage?: CaptureCompanyUsage;
   turnUsage?: CaptureCompanyUsage;
+  companyTurn?: CompanyTurn;
   groupProviderId?: string;
   groupRouted?: boolean;
   id: string;
@@ -487,6 +563,7 @@ interface Run {
   trust: RemoteAgentControllerTrust;
   hostSessionId?: string;
   forkWorkspaceIds?: string[];
+  workspaceSegments?: WorkspaceSegments;
   imageDeliveryEpoch?: number;
   acceptsImageDeliveryReceipts?: boolean;
   acceptsNativeHistoryBackup?: boolean;
@@ -519,9 +596,11 @@ interface Run {
   pushParts: Map<string, string>;
   providerId?: string;
   authorizedModel?: string;
+  controllerReservePercent?: number;
   guestRoute?: GuestProviderRouteBinding;
   ownerRoute?: OwnerProviderRouteBinding;
   contextWindowBudget?: { requested: number | null; applied: number | null };
+  compactionPolicy?: ModelCompactionPolicy | null;
   modelChange?: Promise<void>;
   runtimeSelectionPending?: boolean;
   standbyTurn?: { complete(): Promise<void>; pending: boolean; countsLocally?: true; stopped?: boolean; completing?: Promise<void> };
@@ -535,7 +614,7 @@ interface Run {
   reshareKey?: string;
   relay?: RelayBackend;
   acceptsGroupSwitch?: boolean;
-  pluginAccountSwitch?: boolean;
+  localAccountSwitchOnly?: boolean;
   groupLoad?: GroupRelayLoad;
   groupFreshStart?: { avoid: readonly string[] };
   groupResumed?: boolean;
@@ -717,6 +796,7 @@ function describeHandle(handle: AgentSessionHandle, shadowDir: string, mirrorRoo
     writableDirs,
     virtualWorkspace,
     imessageSendContext: true,
+    cindySendContext: true,
     ...(previousMirrorRoots.length ? { previousMirrorRoots } : {}),
     methods,
     ...(handle.requestSessionId ? { requestSessionId: handle.requestSessionId } : {}),
@@ -743,8 +823,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   }
   function settleRunWindow(run: Run, model: string, providerId: string | null, requested: number | null) {
     const resolve = deps.settleContextWindowBudget;
-    return resolve ? hostedContextWindowBudget({ model, contextWindowBudget: requested ?? undefined }, builtinKindOf(run.kind),
-      providerId, resolve).contextWindowBudget ?? null : null;
+    return resolve ? hostedContextWindowBudget(
+      { model, contextWindowBudget: requested ?? undefined },
+      builtinKindOf(run.kind),
+      providerId,
+      resolve,
+      run.trust === 'guest' ? { guest: true } : undefined,
+    ).contextWindowBudget ?? null : null;
   }
   function snapshotAppliedSelection(handle: AgentSessionHandle): AppliedRemoteRuntimeSelection {
     return { model: handle.model, effort: handle.getEffort?.() || null, fastMode: handle.getFastMode?.() ?? false };
@@ -797,6 +882,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   type OpenAdmission = { controller: string; owner: unknown; sessionId?: string };
   const admitting = new Set<OpenAdmission>();
   const reportingHandshakes = new Map<string, { nonce?: string; expires: number; owner: unknown;
+    route?: { run: Run; provider: string | null; generation?: number; model?: string };
     authorization?: { receipt: string; record: CaptureCompanyUsage } }>();
   const startingRuns = new WeakSet<Run>();
   const pendingStandbyCompletions = new Set<Run>();
@@ -815,6 +901,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   const memoryReclaimInFlight = new Set<Run>();
   let lruPressureActive = false;
   let memoryPressureActive = false;
+  let processV8PressureActive = false;
   let lastMemoryReclaimAt = -Infinity;
   let sweepTimer: ReturnType<typeof setInterval> | null = null;
   const key = (controller: string, id: string) => `${controller}\0${id}`;
@@ -932,6 +1019,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   const guestScopeOf = (controller: string, relay: string | undefined) =>
     (relay ? `${controller}\0relay:${relay}` : controller);
   const guestHomeFor = (scope: string) => path.join(deps.runsRoot, 'guest-homes', controllerDir(scope));
+  const workspaceLayouts = createWorkspaceLayoutStore(path.join(deps.runsRoot, 'workspace-layouts'),
+    (message, details) => deps.log?.warn(message, details));
 
   interface GuestSessionRecord {
     controller: string;
@@ -1162,9 +1251,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return guestIndexStaleTmpCleanup;
   }
 
-  async function writeGuestIndexSnapshot(snapshot: Map<string, GuestSessionRecord>): Promise<void> {
+  async function writeGuestIndexSnapshot(snapshot: Map<string, GuestSessionRecord>, guard?: () => void): Promise<void> {
     await writeAtomicJsonFile(guestIndexFile, JSON.stringify(Object.fromEntries(snapshot)), {
       activeTmpFiles: activeGuestIndexTmpFiles,
+      ...(guard ? { assertWritable: guard } : {}),
     });
     void ensureGuestIndexStaleTmpCleaned();
   }
@@ -1206,8 +1296,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
 
   function persistGuestIndex(map: Map<string, GuestSessionRecord>, strict = false,
     updates?: ReadonlyMap<string, GuestSessionRecord | undefined>
-      | ((current: Map<string, GuestSessionRecord>) => ReadonlyMap<string, GuestSessionRecord | undefined>)): Promise<void> {
-    if (!strict && updates === undefined) {
+      | ((current: Map<string, GuestSessionRecord>) => ReadonlyMap<string, GuestSessionRecord | undefined>),
+    guard?: () => void): Promise<void> {
+    if (!strict && !guard && updates === undefined) {
       if (pendingNonStrictGuestWrite?.map === map) return pendingNonStrictGuestWrite.promise;
       const batch = createDeferredNonStrictGuestWrite(map);
       pendingNonStrictGuestWrite = batch;
@@ -1215,26 +1306,53 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       return batch.promise;
     }
 
+    let guardRejected = false;
+    const guarded = guard
+      ? () => {
+        try {
+          guard();
+        } catch (error) {
+          guardRejected = true;
+          throw error;
+        }
+      }
+      : undefined;
+
     const commit = guestIndexWrite.then(async () => {
-      const pending = typeof updates === 'function' ? updates(map) : updates;
-      if (pending?.size === 0) return;
       const absorbed = pendingNonStrictGuestWrite?.map === map ? pendingNonStrictGuestWrite : null;
       if (absorbed) pendingNonStrictGuestWrite = null;
-      const next = pending ? new Map(map) : map;
-      if (pending) applyGuestIndexUpdates(next, pending);
       try {
-        await writeGuestIndexSnapshot(next);
+        guarded?.();
+        const pending = typeof updates === 'function' ? updates(map) : updates;
+        if (pending?.size === 0) {
+          if (absorbed) requeueNonStrictGuestWrite(absorbed);
+          return;
+        }
+        const next = pending ? new Map(map) : map;
+        if (pending) applyGuestIndexUpdates(next, pending);
+        await writeGuestIndexSnapshot(next, guarded);
         if (pending) applyGuestIndexUpdates(map, pending);
         absorbed?.resolve();
       } catch (error) {
-        if (absorbed) requeueNonStrictGuestWrite(absorbed);
+        if (guardRejected) {
+          absorbed?.resolve();
+          if (pendingNonStrictGuestWrite?.map === map) {
+            const deferred = pendingNonStrictGuestWrite;
+            pendingNonStrictGuestWrite = null;
+            deferred.resolve();
+          }
+        } else if (absorbed) {
+          requeueNonStrictGuestWrite(absorbed);
+        }
         throw error;
       }
     });
     guestIndexWrite = commit.catch((error) => {
       deps.log?.warn('remote agent guest session index write failed', { error: String(error) });
     });
-    return strict ? commit : guestIndexWrite;
+    if (strict) return commit;
+    if (guard) return commit.catch((error) => { if (guardRejected) throw error; });
+    return guestIndexWrite;
   }
 
   async function recordDirectGuestOwner(ownerDeviceId: string,
@@ -1385,6 +1503,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     if (runs.size === 0) {
       lruPressureActive = false;
       memoryPressureActive = false;
+      processV8PressureActive = false;
       memoryReclaimInFlight.clear();
     }
     if (sweepTimer && runs.size === 0 && uploads.size === 0 && pendingStandbyCompletions.size === 0) {
@@ -1540,7 +1659,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     if (reclaimMs <= 0) {
       lruPressureActive = false;
       memoryPressureActive = false;
-    } else if (idleLocalCount > 0 || memoryPressureActive) {
+      processV8PressureActive = false;
+    } else if (idleLocalCount > 0 || memoryPressureActive || processV8PressureActive) {
       earlyCandidates.sort((a, b) => (a.activeAt - b.activeAt) || a.id.localeCompare(b.id));
       const evicted = new Set<Run>();
 
@@ -1576,44 +1696,62 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         );
         const cooldownElapsed = memoryReclaimInFlight.size === 0
           && t - lastMemoryReclaimAt >= idleReclaimPolicy.memoryPressureCooldownMs;
-        if (cooldownElapsed && (pressureEligible.length > 0 || memoryPressureActive)) {
+        const usesProcessV8Fallback = () => !deps.readMemory && process.platform === 'darwin';
+        if (cooldownElapsed && (pressureEligible.length > 0 || memoryPressureActive || processV8PressureActive)) {
           const snapshot = memorySampler.sample(t);
+          let active = false;
+          let meta: Record<string, unknown> = {};
           if (snapshot) {
             const evaluation = evaluateMemoryPressure(snapshot, memoryPressureActive, idleReclaimPolicy);
             memoryPressureActive = evaluation.active;
-            if (memoryPressureActive && pressureEligible.length > 0) {
-              let taken = 0;
-              for (const run of pressureEligible) {
-                if (taken >= idleReclaimPolicy.memoryPressureEvictBatch) break;
-                memoryReclaimInFlight.add(run);
-                if (!reclaimColdRun(run, 'memory-pressure', idleReclaimPolicy.memoryPressureMinIdleMs, t, {
-                  availableMiB: Math.round(snapshot.availableBytes / (1024 * 1024)),
-                  totalMiB: Math.round(snapshot.totalBytes / (1024 * 1024)),
-                  enterMiB: Math.round(evaluation.enterBytes / (1024 * 1024)),
-                  exitMiB: Math.round(evaluation.exitBytes / (1024 * 1024)),
-                  ...(snapshot.pressureLevel ? { pressureLevel: snapshot.pressureLevel } : {}),
-                  ...(snapshot.compressedBytes !== undefined
-                    ? { compressedMiB: Math.round(snapshot.compressedBytes / (1024 * 1024)) }
-                    : {}),
-                }, (reclaimed) => {
-                  memoryReclaimInFlight.delete(run);
-                  if (reclaimed) {
-                    lastMemoryReclaimAt = Math.max(lastMemoryReclaimAt, now());
-                    memorySampler.invalidate();
-                  }
-                })) {
-                  memoryReclaimInFlight.delete(run);
-                  continue;
+            if (usesProcessV8Fallback()) {
+              processV8PressureActive = memoryPressureActive
+                && evaluateV8HeapPressure(snapshot, processV8PressureActive, idleReclaimPolicy);
+            }
+            active = memoryPressureActive;
+            meta = {
+              ...(active ? pressureLogFields(snapshot, idleReclaimPolicy, evaluation.systemSources) : {}),
+              availableMiB: Math.round(snapshot.availableBytes / (1024 * 1024)),
+              totalMiB: Math.round(snapshot.totalBytes / (1024 * 1024)),
+              enterMiB: Math.round(evaluation.enterBytes / (1024 * 1024)),
+              exitMiB: Math.round(evaluation.exitBytes / (1024 * 1024)),
+              ...(snapshot.pressureLevel ? { pressureLevel: snapshot.pressureLevel } : {}),
+              ...(snapshot.compressedBytes !== undefined
+                ? { compressedMiB: Math.round(snapshot.compressedBytes / (1024 * 1024)) }
+                : {}),
+            };
+          } else if (usesProcessV8Fallback()) {
+            const v8Sample = readValidProcessV8Pressure();
+            processV8PressureActive = v8Sample
+              ? evaluateV8HeapPressure(v8Sample, processV8PressureActive, idleReclaimPolicy)
+              : false;
+            active = processV8PressureActive;
+            if (active && v8Sample) meta = pressureLogFields(v8Sample, idleReclaimPolicy);
+          }
+          if (active && pressureEligible.length > 0) {
+            let taken = 0;
+            for (const run of pressureEligible) {
+              if (taken >= idleReclaimPolicy.memoryPressureEvictBatch) break;
+              memoryReclaimInFlight.add(run);
+              if (!reclaimColdRun(run, 'memory-pressure', idleReclaimPolicy.memoryPressureMinIdleMs, t, meta, (reclaimed) => {
+                memoryReclaimInFlight.delete(run);
+                if (reclaimed) {
+                  lastMemoryReclaimAt = Math.max(lastMemoryReclaimAt, now());
+                  memorySampler.invalidate();
                 }
-                evicted.add(run);
-                idleLocalCount -= 1;
-                taken += 1;
+              })) {
+                memoryReclaimInFlight.delete(run);
+                continue;
               }
+              evicted.add(run);
+              idleLocalCount -= 1;
+              taken += 1;
             }
           }
         }
       } else {
         memoryPressureActive = false;
+        processV8PressureActive = false;
       }
     }
     stopSweepIfIdle();
@@ -1648,17 +1786,29 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
 
   const imagePreparation = new WeakMap<Run, Promise<void>>();
 
+  function stripRemoteImagePath(stream: { t?: string; event?: AgentEvent }): { t?: string; event?: AgentEvent } {
+    const data = stream.event?.data as Record<string, unknown> | null;
+    if (data?.kind !== 'generation') return stream;
+    const metadata = { ...data };
+    delete metadata.path;
+    return { ...stream, event: { ...stream.event!, data: { ...metadata, pathOrigin: 'remote-agent' } } };
+  }
+
   function append(run: Run, item: unknown, upstream?: GeneratedImageUpstream): void {
     let stream = item as { t?: string; event?: AgentEvent };
-    if (stream.t === 'event' && stream.event?.type === 'image' && stream.event.source === 'codex') {
-      const data = stream.event.data as Record<string, unknown> | null;
+    const isCodexImage = stream.t === 'event' && stream.event?.type === 'image' && stream.event.source === 'codex';
+    if (isCodexImage) {
+      const data = stream.event!.data as Record<string, unknown> | null;
       if (data?.kind === 'generation') {
-        stream = { ...stream, event: { ...stream.event, data: { ...data, deliveryEpoch: run.imageDeliveryEpoch } } };
+        stream = { ...stream, event: { ...stream.event!, data: { ...data, deliveryEpoch: run.imageDeliveryEpoch } } };
         item = stream;
       }
     }
-    const prepare = stream.t === 'event' && stream.event?.type === 'image'
-      && stream.event.source === 'codex' && deps.prepareImageEvent && run.hostSessionId;
+    const prepare = isCodexImage && Boolean(deps.prepareImageEvent && run.hostSessionId);
+    if (isCodexImage && !prepare) {
+      stream = stripRemoteImagePath(stream);
+      item = stream;
+    }
     const previous = imagePreparation.get(run);
     if (prepare || previous) {
       const pending = (previous ?? Promise.resolve()).then(async () => {
@@ -1667,12 +1817,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           try {
             next = { ...stream, event: await deps.prepareImageEvent!(run.hostSessionId!, stream.event!, upstream, run.acceptsImageDeliveryReceipts === true) };
           } catch {
-            const data = stream.event!.data as Record<string, unknown> | null;
-            if (data?.kind === 'generation') {
-              const metadata = { ...data };
-              delete metadata.path;
-              next = { ...stream, event: { ...stream.event!, data: { ...metadata, pathOrigin: 'remote-agent' } } };
-            }
+            next = stripRemoteImagePath(stream);
           }
         }
         if (deps.isOwnerCurrent(run.owner) && deps.isControllerAuthorized(run.controller)) appendPrepared(run, next);
@@ -1704,13 +1849,22 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     });
     if (typeof state.turnRunning === 'boolean') {
       run.turnRunning = state.turnRunning;
-      if (run.activeTurn === undefined && state.turnRunning) run.activeTurn = true;
+      if (run.activeTurn === undefined && state.turnRunning) {
+        confirmCompanyTurn(run, true);
+        run.activeTurn = true;
+      }
       run.groupLoad?.setRunning(state.turnRunning);
     }
     const serialized = JSON.stringify(state);
     if (serialized === run.lastState) return;
     run.lastState = serialized;
     append(run, { t: 'state', state });
+    if (run.workspaceSegments) {
+      void workspaceLayouts.record(controllerDir(guestScopeOf(run.controller, run.relayKey)), [
+        typeof state.id === 'string' ? state.id : undefined,
+        typeof state.requestSessionId === 'string' ? state.requestSessionId : undefined,
+      ], run.workspaceSegments);
+    }
     if ((run.trust === 'guest' || run.forkWorkspaceIds?.length) && run.hostSessionId) {
       void recordGuestSession(run.controller, run.relayKey, run.hostSessionId, [
         typeof state.id === 'string' ? state.id : undefined,
@@ -1797,12 +1951,17 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return path.join(deps.runsRoot, 'workspaces', controllerDir(controller), hostSessionId);
   }
 
+  function shadowWorkspaceDir(controller: string, hostSessionId: string, segments: WorkspaceSegments): string {
+    return path.join(shadowSessionRoot(controller, hostSessionId), 'fs', 'workspace', ...segments);
+  }
+
   async function prepareShadow(
     controller: string,
     payload: RemoteAgentOpenPayload,
     hostSessionId: string,
     trust: RemoteAgentControllerTrust,
     kind: RemoteAgentEngineKind,
+    workspaceSegments: WorkspaceSegments,
   ): Promise<{ shadowDir: string; mirrorRoot: string; shortcutLayout: ExecServerShortcutLayout; sessionRoot: string; extraDirs: string[]; writableDirs: string[]; projectText(text: string): string; controllerManagedSkills?: { claudePluginRoots: string[]; hostedManagedSkillDirs?: string[] } }> {
     const sessionRoot = shadowSessionRoot(controller, hostSessionId);
     const instructionBytes = (data: Buffer, fileDir: string): Buffer => (
@@ -1815,7 +1974,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     );
     const mirrorRoot = path.join(sessionRoot, 'fs');
     const segments = payload.virtualWorkspace
-      ? ['workspace', ...Array.from({ length: MAX_ANCESTOR_LEVELS }, () => 'p')]
+      ? ['workspace', ...workspaceSegments]
       : mirrorSegments(payload.workspace.workingDir);
     const shadowDir = path.join(mirrorRoot, ...segments);
     await fsp.rm(sessionRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -1849,20 +2008,44 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     let virtualParent = shadowDir;
     const mappedAncestors: string[] = [];
     const taskAncestors: string[] = [payload.workspace.workingDir];
-    for (let up = 1; up <= MAX_ANCESTOR_LEVELS; up += 1) {
+    const workspaceRoot = path.join(mirrorRoot, 'workspace');
+    const resolvedWorkspaceRoot = path.resolve(workspaceRoot);
+    const mappedLevels = payload.virtualWorkspace ? workspaceSegments.length : MAX_ANCESTOR_LEVELS;
+    for (let up = 1; up <= mappedLevels; up += 1) {
       const nextReal = foreignPath.dirname(realParent);
       if (nextReal === realParent) break;
       realParent = nextReal;
-      virtualParent = path.dirname(virtualParent);
-      mappedAncestors[up] = virtualParent;
       taskAncestors[up] = realParent;
+      const nextVirtual = path.dirname(virtualParent);
+      if (payload.virtualWorkspace && path.resolve(nextVirtual) === resolvedWorkspaceRoot) continue;
+      virtualParent = nextVirtual;
+      mappedAncestors[up] = virtualParent;
       pathAliases.push({ from: realParent, to: virtualParent });
     }
+    const twinDir = payload.virtualWorkspace ? twinWorkspaceDir(shadowDir, mirrorRoot) : null;
+    let twinMappedRoot: string | undefined;
+    if (twinDir) {
+      const resolvedMirrorRoot = path.resolve(mirrorRoot);
+      let twinReal = realWorkspace;
+      let twinParent = path.resolve(twinDir);
+      for (;;) {
+        const nextTwin = path.dirname(twinParent);
+        const nextReal = foreignPath.dirname(twinReal);
+        if (nextTwin === twinParent || nextTwin === resolvedMirrorRoot || nextTwin === resolvedWorkspaceRoot
+          || nextReal === twinReal || foreignPath.dirname(nextReal) === nextReal) break;
+        twinParent = nextTwin;
+        twinReal = nextReal;
+      }
+      twinMappedRoot = twinParent;
+    }
+    const twinTopSegment = twinDir ? path.relative(workspaceRoot, path.resolve(twinDir)).split(path.sep)[0] : '';
     const ancestorAbsence = payload.virtualWorkspace && payload.ancestorMarkers
       ? payload.ancestorMarkers.levels.flatMap(({ up, present }) => {
           const dir = mappedAncestors[up];
           const towardWorkspace = path.basename(up === 1 ? shadowDir : mappedAncestors[up - 1] ?? '');
-          const absent = payload.ancestorMarkers!.names.filter((name) => !present.includes(name) && name !== towardWorkspace);
+          const absent = payload.ancestorMarkers!.names.filter((name) =>
+            !present.includes(name) && name !== towardWorkspace && (dir !== workspaceRoot || name !== twinTopSegment),
+          );
           return dir && absent.length ? [{ dir, absent: new Set(absent) }] : [];
         })
       : [];
@@ -1879,14 +2062,84 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       pathAliases.push({ from, to: virtualAll[index] });
     });
     const projectText = (text: string) => payload.virtualWorkspace ? projectPathText(text, pathAliases) : text;
-    const projectBytes = (data: Buffer): Buffer => {
+    const inside = (target: string, root: string) => target.startsWith(`${root}${path.sep}`);
+    const placements = new Map<string, string>();
+    const relocated = new Set<string>();
+    let privateImportDir: string | undefined;
+    const imports = [];
+    for (const file of payload.importFiles ?? []) {
+      if (file.base === 'session') {
+        const target = path.resolve(sessionRoot, ...file.path.split('/'));
+        if (inside(target, sessionRoot) && target !== mirrorRoot && !inside(target, mirrorRoot)) {
+          imports.push({ file, target });
+        }
+        continue;
+      }
+      if (placements.has(file.path)) continue;
+      let target = path.resolve(shadowDir, ...file.path.split('/'));
+      if (!inside(target, payload.virtualWorkspace ? virtualParent : mirrorRoot)) {
+        if (!payload.virtualWorkspace || trust !== 'owner' || kind !== 'claude-code') continue;
+        const ext = path.posix.extname(file.path);
+        if (!/^\.[a-z0-9_-]{1,64}$/i.test(ext) && ext !== '') continue;
+        if (!privateImportDir) {
+          const reserved = new Set<string>();
+          for (const entry of payload.importFiles ?? []) {
+            if (entry.base !== 'session') continue;
+            const resolved = path.resolve(sessionRoot, ...entry.path.split('/'));
+            const top = path.relative(sessionRoot, resolved).split(path.sep)[0];
+            reserved.add(top.toLowerCase().replace(/[. ]+$/, ''));
+          }
+          let name = 'imports';
+          for (let index = 1; reserved.has(name); index++) name = `imports-${index}`;
+          privateImportDir = path.join(sessionRoot, name);
+        }
+        const id = createHash('sha256').update(file.path).digest('hex').slice(0, 32);
+        target = path.join(privateImportDir, id + ext);
+        if (!inside(target, privateImportDir)) continue;
+        relocated.add(file.path);
+      }
+      placements.set(file.path, target);
+      imports.push({ file, target });
+    }
+    if (relocated.size) {
+      for (const file of payload.projectFiles) {
+        const target = path.join(shadowDir, ...file.path.split('/'));
+        if (inside(target, shadowDir)) placements.set(file.path, target);
+      }
+    }
+    const projectWithImports = (text: string, source: string): string => {
+      const moved = relocated.has(source);
+      const from = moved ? placements.get(source)! : path.resolve(shadowDir, ...source.split('/'));
+      const sourceDir = foreignPath.resolve(realWorkspace, path.posix.dirname(source));
+      const placeholders = new Map<string, string>();
+      const references: string[] = [];
+      const marker = randomUUID();
+      for (const token of new Set(importTokens(text))) {
+        if (path.win32.isAbsolute(token) || token.startsWith('~')) continue;
+        for (const candidate of [token, token.replace(/[.,;:!?]+$/, '')]) {
+          const original = foreignPath.resolve(sourceDir, candidate);
+          const resolved = foreignPath.relative(realWorkspace, original).split(foreignPath.sep).join('/');
+          const target = placements.get(resolved);
+          if (!target) continue;
+          if (moved || relocated.has(resolved)) {
+            const relative = path.relative(path.dirname(from), target).split(path.sep).join('/');
+            placeholders.set(token, `${marker}-${references.length}`);
+            references.push(relative + token.slice(candidate.length));
+          }
+          break;
+        }
+      }
+      if (!placeholders.size) return projectText(text);
+      const projected = projectText(replaceImportTokens(text, placeholders));
+      return projected.replace(new RegExp(`${marker}-(\\d+)`, 'g'), (_, index: string) => references[Number(index)]);
+    };
+    const projectBytes = (data: Buffer, source?: string): Buffer => {
       if (!payload.virtualWorkspace || data.includes(0)) return data;
       const text = data.toString('utf8');
       if (!Buffer.from(text, 'utf8').equals(data)) return data;
-      const projected = projectText(text);
+      const projected = source && relocated.size && /\.md$/i.test(source) ? projectWithImports(text, source) : projectText(text);
       return projected === text ? data : Buffer.from(projected, 'utf8');
     };
-    const inside = (target: string, root: string) => target.startsWith(`${root}${path.sep}`);
     const writeNew = async (target: string, data: Buffer) => {
       await fsp.mkdir(path.dirname(target), { recursive: true });
       await fsp.writeFile(target, data, { flag: 'wx' }).catch((error: NodeJS.ErrnoException) => {
@@ -1897,7 +2150,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       const target = path.join(shadowDir, ...file.path.split('/'));
       if (!inside(target, shadowDir)) continue;
       await fsp.mkdir(path.dirname(target), { recursive: true });
-      const data = projectBytes(Buffer.from(file.data, 'base64'));
+      const data = projectBytes(Buffer.from(file.data, 'base64'), file.path);
       const isInstruction = (PROJECT_INSTRUCTION_FILES as readonly string[]).includes(file.path);
       await fsp.writeFile(target, isInstruction ? instructionBytes(data, path.dirname(target)) : markdownBytes(data, target));
     }
@@ -1905,8 +2158,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (file.up > segments.length - 1) continue;
       let dir = shadowDir;
       for (let level = 0; level < file.up; level += 1) dir = path.dirname(dir);
+      if (payload.virtualWorkspace && path.resolve(dir) === resolvedWorkspaceRoot) {
+        if (workspaceSegments !== LEGACY_WORKSPACE_SEGMENTS || kind !== 'claude-code') continue;
+        if (file.name !== 'CLAUDE.md' && file.name !== 'CLAUDE.local.md') continue;
+      }
       if (!inside(dir, mirrorRoot)) continue;
-      await writeNew(path.join(dir, file.name), instructionBytes(projectBytes(Buffer.from(file.data, 'base64')), dir));
+      const data = projectBytes(Buffer.from(file.data, 'base64'), '../'.repeat(file.up) + file.name);
+      await writeNew(path.join(dir, file.name), instructionBytes(data, dir));
     }
     const { personal } = payload;
     if (personal.memory) {
@@ -1915,7 +2173,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     for (const file of [...personal.files, ...(personal.managedFiles ?? [])]) {
       const target = path.join(shadowDir, ...file.path.split('/'));
       if (!inside(target, shadowDir)) continue;
-      await writeNew(target, markdownBytes(projectBytes(Buffer.from(file.data, 'base64')), target));
+      const source = file.path.startsWith('.claude/rules/') ? file.path : undefined;
+      await writeNew(target, markdownBytes(projectBytes(Buffer.from(file.data, 'base64'), source), target));
     }
     const reused = personal.managedSkills?.filter((skill) => skill.reuse) ?? [];
     if (reused.length) {
@@ -1938,14 +2197,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }
       }
     }
-    for (const file of payload.importFiles ?? []) {
-      const base = file.base === 'workspace' ? shadowDir : sessionRoot;
-      const target = path.resolve(base, ...file.path.split('/'));
-      const allowed = file.base === 'workspace'
-        ? inside(target, mirrorRoot)
-        : inside(target, sessionRoot) && target !== mirrorRoot && !inside(target, mirrorRoot);
-      if (!allowed) continue;
-      await writeNew(target, markdownBytes(projectBytes(Buffer.from(file.data, 'base64')), target));
+    for (const { file, target } of imports) {
+      const data = projectBytes(Buffer.from(file.data, 'base64'), file.base === 'workspace' ? file.path : undefined);
+      await writeNew(target, markdownBytes(data, target));
     }
     let controllerManagedSkills: { claudePluginRoots: string[]; hostedManagedSkillDirs?: string[] } | undefined;
     if (personal.managedSkills) {
@@ -1978,7 +2232,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       };
     }
     if (personal.permissions) await mergeLocalPermissions(path.join(shadowDir, '.claude', 'settings.local.json'), Object.fromEntries(Object.entries(personal.permissions).map(([key, rules]) => [key, rules?.map(projectText)])));
-    const shortcutLayout: ExecServerShortcutLayout = { mirrorRoot, mappedRoot: virtualParent, ancestorAbsence, taskAncestorAbsence };
+    const shortcutLayout: ExecServerShortcutLayout = {
+      mirrorRoot,
+      mappedRoot: virtualParent,
+      ...(twinMappedRoot ? { alternateMappedRoots: [twinMappedRoot] } : {}),
+      ancestorAbsence,
+      taskAncestorAbsence,
+    };
     return {
       shadowDir, mirrorRoot, shortcutLayout, sessionRoot, extraDirs: virtualAll.slice(0, extraCount), writableDirs: virtualAll.slice(extraCount), projectText,
       ...(controllerManagedSkills ? { controllerManagedSkills } : {}),
@@ -1997,6 +2257,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           if (applied === null) delete options.contextWindowBudget;
           else options.contextWindowBudget = applied;
         }
+        const startCompactionPolicy = normalizeWireCompactionPolicy(options.compactionPolicy) ?? null;
+        run.compactionPolicy = startCompactionPolicy;
+        if (startCompactionPolicy === null) delete options.compactionPolicy;
+        else options.compactionPolicy = startCompactionPolicy;
         return await deps.startHosted({ ...input, kind: run.kind, options });
       }
       if (!deps.pluginEngines || (run.trust !== 'owner' && (!!run.relayKey || deps.pluginEngines.canUse?.(run.controller) !== true))) {
@@ -2081,6 +2345,17 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       run.forkWorkspaceIds = await timing.measure('resume-workspaces', () =>
         forkWorkspacesFor(guestScopeOf(run.controller, run.relayKey), payload.options.resumeSessionId),
       );
+      const workspaceScope = controllerDir(guestScopeOf(run.controller, run.relayKey));
+      const preferredSegments = payload.options.resumeSessionId
+        ? await workspaceLayouts.read(workspaceScope, payload.options.resumeSessionId)
+        : payload.acceptsWorkspaceNames
+          ? newWorkspaceSegments(controllerDir(run.controller), payload.workspace.workingDir, payload.workspace.platform)
+          : LEGACY_WORKSPACE_SEGMENTS;
+      const needsDeeperLayout = payload.virtualWorkspace && payload.options.resumeSessionId && run.kind === 'claude-code'
+        && payload.ancestorFiles.some((file) => (file.name === 'CLAUDE.md' || file.name === 'CLAUDE.local.md')
+          && file.up >= preferredSegments.length && file.up < LEGACY_WORKSPACE_SEGMENTS.length);
+      const workspaceSegments = needsDeeperLayout ? LEGACY_WORKSPACE_SEGMENTS : preferredSegments;
+      run.workspaceSegments = payload.virtualWorkspace ? workspaceSegments : undefined;
       const previousMirrorRoots = run.forkWorkspaceIds.map((id) => path.join(shadowSessionRoot(run.controller, id), 'fs'));
       let guestHome: string | undefined;
       if (run.trust === 'guest') {
@@ -2126,7 +2401,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           const workspacePayload = applicationMcp
             ? { ...payload, projectFiles: [], ancestorFiles: [], importFiles: [], personal: { files: [] } }
             : payload;
-          return prepareShadow(run.controller, workspacePayload, hostSessionId, run.trust, run.kind);
+          return prepareShadow(run.controller, workspacePayload, hostSessionId, run.trust, run.kind, workspaceSegments);
         }),
       );
       run.workspaceDir = sessionRoot;
@@ -2140,12 +2415,15 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       const toolResultsInterceptor = run.kind === 'claude-code'
         ? createProviderToolResultsInterceptor({
             shadowDir,
+            mirrorRoot,
             getClaudeConfigDirs: () => [...claudeConfigDirs],
             isAuthorized: () => !run.closing && deps.isOwnerCurrent(run.owner)
               && deps.isControllerAuthorized(run.controller) && delegatedRunAllowed(run),
           })
         : null;
       const execConns = new Set<string>();
+      const configuredMcpServers = new Set(payload.mcpServers);
+      const hostToolsOnly = payload.options.localApplication?.hostToolsOnly === true;
       let mcpReplay: ReturnType<typeof createMcpPrewarmReplay> | null = null;
       const tunnel = await timing.measure('tunnel-prepare', () =>
         createRunTunnel({
@@ -2183,6 +2461,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             }
             const replayed = drainingCancelledStartup() ? null : mcpReplay?.(request, !startupComplete);
             if (replayed) return replayed;
+            if (!isClosingRun(run) && !signal.aborted) {
+              const localGet = localMcpGetResponse(request, configuredMcpServers, hostToolsOnly);
+              if (localGet) return localGet;
+            }
             return reverseHttp(run, request, signal);
           },
           wsOpen: (connId, wsPath) => {
@@ -2260,6 +2542,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (!deps.bindGuestProviderRoute || !run.providerId) failProviderNotAllowed();
         const checkRelayModel = async (model?: string): Promise<unknown> => {
           const reply = await reverse(run, { type: 'model-access', ...(model ? { model } : {}) }, AbortSignal.timeout(10_000));
+          if (model && reply.type !== 'callback') throw new Error('relay model access check failed');
           const value = reply.type === 'callback' ? reply.value : undefined;
           if (value && typeof value === 'object' && !Array.isArray(value)) {
             const code = (value as { code?: unknown }).code;
@@ -2423,11 +2706,17 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         );
       }
       run.terminalOwnership = new RemoteTurnTerminalOwnership();
+      if (needsDeeperLayout && payload.options.resumeSessionId) {
+        await workspaceLayouts.expand(workspaceScope, payload.options.resumeSessionId);
+      }
+      const layoutSaved = run.workspaceSegments
+        && workspaceLayouts.record(workspaceScope, [handle.id, handle.requestSessionId], run.workspaceSegments);
       if (run.trust === 'guest' || run.forkWorkspaceIds.length) {
         await timing.measure('session-registration', () =>
           recordGuestSession(run.controller, run.relayKey, hostSessionId, [handle.id, handle.requestSessionId], undefined, run.forkWorkspaceIds),
         );
       }
+      await layoutSaved;
       if (run.closing) return;
       handle.setInteractionResolver(async (request: InteractionRequest) => {
         const reply = await reverse(run, { type: 'interaction', request });
@@ -2446,7 +2735,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         ...(runtimeSelectionReceipt ? { runtimeSelectionReceipt } : {}),
       } });
       run.runtimeSelectionPending = false;
-      run.lastState = JSON.stringify(snapshotHandleState(handle));
+      const initialState = snapshotHandleState(handle);
+      if (initialState.turnRunning === true) confirmCompanyTurn(run, true);
+      run.lastState = JSON.stringify(initialState);
       run.unsubscribeCapabilities = handle.onCapabilitiesChange?.(() => emitState(run));
       run.stateTimer = setInterval(() => emitState(run), STATE_INTERVAL_MS);
       (run.stateTimer as { unref?: () => void }).unref?.();
@@ -2459,13 +2750,17 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       }
       if (!isRemoteExecMcpUnreadyError(error)) {
         if (await relayAfterLocalStartFailure(run, payload, error)) return;
-        if ((run.groupResumed || (run.pluginAccountSwitch && !!run.resumeSessionId)) && run.providerId) {
-          await offerSwitchAfterResumeFailure(run, localGroupMember(run.providerId), error, payload.options.model);
+        const localRecovery = run.localAccountSwitchOnly && (run.kind === 'claude-code' || !!run.resumeSessionId);
+        if ((run.groupResumed || localRecovery) && run.providerId) {
+          await offerSwitchAfterStartFailure(run, localGroupMember(run.providerId), error, payload.options.model);
         }
       }
       run.switchTrace?.record('startup', 'failed');
       run.switchTrace?.record('terminal', 'failed');
-      append(run, { t: 'start-failed', error: remoteAgentErrorInfo(error) });
+      const startError = run.trust === 'guest'
+        ? redactGuestReserveError(remoteAgentErrorInfo(error))
+        : remoteAgentErrorInfo(error);
+      append(run, { t: 'start-failed', error: startError });
       await finishRun(run, 'start-failed', 'navigation', !!run.handle);
     } finally {
       if (run.startupAbort === startupAbort) run.startupAbort = undefined;
@@ -2489,10 +2784,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     deps.groupRelay?.noteStartFailure(providerId, member, error, model);
   }
 
-  async function offerSwitchAfterResumeFailure(
+  async function offerSwitchAfterStartFailure(
     run: Run, member: GroupRelayMember, error: unknown, model: string, downstreamRunId?: string,
   ): Promise<void> {
-    if ((!run.acceptsGroupSwitch && !run.pluginAccountSwitch) || run.closing) return;
+    if ((!run.acceptsGroupSwitch && !run.localAccountSwitchOnly) || run.closing) return;
     const stopped = isStoppedAgentStartup(error);
     const failureInput = run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND ? pluginEngineFailureCause(error) : error;
     const relayedAccountError = run.groupResumed && run.kind === 'claude-code' && member.sameAccount
@@ -2576,7 +2871,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     const pricedNativeTurns = new Set<string>();
     try {
       for await (const nativeEvent of handle.events()) {
-        if (run.closing) break;
+        if (run.closing || run.handle !== handle) break;
         let event = nativeEvent;
         if (event.type === 'done' && event.source === 'codex' && event.data && typeof event.data === 'object'
           && 'sharedTurnValue' in event.data) {
@@ -2587,7 +2882,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (startsRemoteProductTurn(event)) {
           run.nativeHistoryCheckpoint = undefined;
           if (!run.abortRequested) {
-            if (!run.activeTurn) bindCompanyUsage(run);
+            confirmCompanyTurn(run);
             run.activeTurn = true;
           }
         }
@@ -2597,15 +2892,18 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           run.abortRequested = false;
           run.switchTrace?.record('terminal', event.type === 'done' ? 'completed' : 'failed');
         }
+        if (currentTerminal && run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND) meterCompanyAcpUsage(run, event);
+        if (run.kind === 'pi') meterRecoveredCompanyPi(run, event);
         meterRunUsage(run, handle.model, event);
-        if (currentTerminal) run.turnUsage = undefined;
+        if (currentTerminal) clearCompanyTurn(run);
         const failure = currentTerminal ? relayRunFailureOf(event) : null;
         if (failure && poolFailuresAfterOutput.has(event)) {
           groupTurnFailed = true;
           append(run, { t: 'event', event });
           continue;
         }
-        if (failure && (isAccountFailure(failure) || (run.pluginAccountSwitch && isPluginAccountFailure(failure)))) {
+        if (failure && (isAccountFailure(failure) || (run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND
+          && run.localAccountSwitchOnly && isPluginAccountFailure(failure)))) {
           groupTurnFailed = true;
           await deliverAccountFailure(run, localGroupMember(run.providerId ?? ''), failure, handle.model, () => {
             append(run, { t: 'event', event });
@@ -2623,7 +2921,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             noteGroupSwitchTurnEnded(run, groupTurnFailed || !!run.accountFailure);
             groupTurnFailed = false;
           }
-        } else if (run.pluginAccountSwitch) {
+        } else if (run.localAccountSwitchOnly) {
           if (failure) {
             groupTurnFailed = true;
           } else if (isProductTurnDoneEvent(event)) {
@@ -2694,25 +2992,127 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     void finishRun(run, streamFailed ? 'error' : 'ended', 'navigation', closeIdle, streamFailed);
   }
 
+  function companyProvider(run: Run) {
+    if (run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND) return run.providerId ?? null;
+    return run.ownerRoute ? run.ownerRoute.currentProvider() : boundProvider(run);
+  }
+
+  function companyAcpRouteAllowed(run: Run) {
+    if (!run.providerId || acpHostProviderIdFromProviderId(run.providerId) ||
+        !deps.pluginEngines || run.modelChange) return false;
+    return run.trust === 'guest'
+      ? delegatedRunAllowed(run)
+      : deps.isControllerAuthorized(run.controller) &&
+        deps.pluginEngines.isOffered(run.providerId, run.controller, currentPluginEngineModel(run));
+  }
+
+  function companyRouteChanging(run: Run) {
+    return (run.runtimeSelectionPending && !startingRuns.has(run)) ||
+      (run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND && !companyAcpRouteAllowed(run)) ||
+      (run.providerId !== undefined && companyProvider(run) !== run.providerId);
+  }
+
+  function companyReportingRoute(run: Run) {
+    return {
+      run, provider: companyProvider(run), generation: run.reportingRouteGeneration,
+      model: run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND ? currentPluginEngineModel(run) : undefined,
+    };
+  }
+
+  function clearCompanyTurn(run: Run) {
+    run.companyTurn = undefined;
+    run.turnUsage = undefined;
+  }
+
   function bindCompanyUsage(run: Run) {
-    run.turnUsage = run.kind !== REMOTE_AGENT_PLUGIN_ENGINE_KIND && run.authorizedUsage && !run.relay && (run.guestRoute || run.ownerRoute) &&
-      run.providerId && companyExecutionReporting()?.direct(run.providerId, run.kind) ? run.authorizedUsage : undefined;
+    const turn = run.companyTurn;
+    run.turnUsage = turn && !turn.invalidated && !run.closing && !run.relay && !run.runtimeSelectionPending &&
+      deps.isOwnerCurrent(run.owner) && delegatedRunAllowed(run) && run.handle === turn.handle && run.providerId === turn.providerId &&
+      companyProvider(run) === turn.providerId &&
+      (run.kind !== REMOTE_AGENT_PLUGIN_ENGINE_KIND || companyAcpRouteAllowed(run)) &&
+      companyExecutionReporting()?.direct(turn.providerId, run.kind) === true
+      ? run.authorizedUsage : undefined;
+  }
+
+  function confirmCompanyTurn(run: Run, recovering = false) {
+    if (run.companyTurn || run.closing || run.relay || !run.handle || !run.providerId) return;
+    const pluginEngine = run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND;
+    if (!pluginEngine && !(run.guestRoute || run.ownerRoute)) return;
+    const direct = companyProvider(run) === run.providerId &&
+      (!pluginEngine || (!run.runtimeSelectionPending && deps.isOwnerCurrent(run.owner) && companyAcpRouteAllowed(run))) &&
+      companyExecutionReporting()?.direct(run.providerId, run.kind) === true;
+    run.companyTurn = {
+      handle: run.handle,
+      providerId: run.providerId,
+      ...(!direct ? { invalidated: true as const } : {}),
+      ...(recovering && !pluginEngine ? { recovery: { meter: createGuestUsageMeter(run.kind), baselined: false, piReceipts: new Set<string>() } } : {}),
+    };
+    bindCompanyUsage(run);
+  }
+
+  function meterCompanyAcpUsage(run: Run, event: AgentEvent) {
+    if (!run.companyTurn) return;
+    try {
+      bindCompanyUsage(run);
+      if (!run.turnUsage) return;
+      const usage = parseAcpTurnUsage(event);
+      if (usage?.isPromptEnd) {
+        const samples = acpCompanyTokens(usage.usageDeltas);
+        if (samples.length) run.turnUsage(samples);
+      }
+    } catch {
+      deps.log?.warn('remote agent usage record failed', { runId: run.id, code: 'ACP_COMPANY_USAGE_RECORD_FAILED' });
+    }
+  }
+
+  function meterRecoveredCompanyPi(run: Run, event: AgentEvent) {
+    const recovery = run.companyTurn?.recovery;
+    if (!recovery || event.source !== 'pi' || event.turnScope === 'background') return;
+    const data = event.data as { type?: string; usage?: { settlementId?: unknown; receipts?: unknown } } | undefined;
+    if (event.type !== 'account_usage' || data?.type !== 'pi/request_usage') return;
+    const settlement = data?.usage?.settlementId;
+    const receipts = data?.usage?.receipts;
+    if (typeof settlement !== 'string' || !Array.isArray(receipts) || !receipts.length) return;
+    const trusted = recovery.piSettlement === settlement;
+    if (!trusted) {
+      recovery.piReceipts.clear();
+      recovery.piSettlement = settlement;
+    }
+    const fresh = receipts.filter((row: { id?: unknown } | null) => {
+      const id = row?.id;
+      if (typeof id !== 'string' || recovery.piReceipts.has(id)) return false;
+      recovery.piReceipts.add(id);
+      return true;
+    });
+    bindCompanyUsage(run);
+    if (trusted && run.turnUsage) recordCompanyPiRoots(run.turnUsage, fresh);
   }
 
   function meterRunUsage(run: Run, model: string | undefined, event: AgentEvent): void {
     const record = run.trust === 'guest' ? run.guestExecution?.recordGuestUsage ?? deps.recordGuestUsage : deps.recordOwnerUsage;
-    if ((!record && !run.turnUsage) || (event.type !== 'done' && event.type !== 'status') || !deps.isOwnerCurrent(run.owner)) return;
+    const companyTurn = run.kind !== REMOTE_AGENT_PLUGIN_ENGINE_KIND ? run.companyTurn : undefined;
+    if ((!record && !companyTurn) || (event.type !== 'done' && event.type !== 'status') || !deps.isOwnerCurrent(run.owner)) return;
     run.usageMeter ??= createGuestUsageMeter(run.kind);
     try {
       const observed = run.usageMeter.observe(event, model ?? '');
-      if (run.kind !== REMOTE_AGENT_PLUGIN_ENGINE_KIND && !run.relay && run.turnUsage && run.providerId && companyExecutionReporting()?.direct(run.providerId, run.kind)) {
+      const recovery = companyTurn?.recovery;
+      let companySamples = observed;
+      if (recovery && run.kind !== 'pi') {
+        const data = event.data as { requestUsage?: { models?: unknown[] }; modelUsage?: unknown } | undefined;
+        const deltas = recovery.meter.observe(event.type === 'done'
+          ? { ...event, data: { ...data, modelUsageCumulativeStartsAtZero: false } } : event, model ?? '');
+        companySamples = recovery.baselined ? deltas : [];
+        if (data?.requestUsage?.models?.length || event.type === 'done') recovery.baselined = true;
+      }
+      if (companyTurn) bindCompanyUsage(run);
+      if (companyTurn && run.turnUsage) {
         if (run.kind === 'pi') {
-          if (event.type === 'done' && event.source === 'pi') {
+          if (!recovery && event.type === 'done' && event.source === 'pi') {
             const usage = (event.data as { usage?: { receipts?: unknown; segments?: unknown; segmentsComplete?: boolean } } | undefined)?.usage;
             recordCompanyPiRoots(run.turnUsage, usage?.receipts ?? (usage?.segmentsComplete ? usage.segments : undefined));
           }
-        } else if (observed.length) {
-          run.turnUsage(observed.map(sample => companyModelTokens(sample.model, sample)));
+        } else if (companySamples.length) {
+          run.turnUsage(companySamples.map(sample => companyModelTokens(sample.model, sample)));
         }
       }
       const samples = run.guestRoute?.receiptMetering ? observed.filter(sample => sample.turns > 0).map(sample => ({
@@ -2939,8 +3339,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       }
     };
     const isPlugin = run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND;
-    const acceptsSwitch = isPlugin ? run.pluginAccountSwitch === true : run.acceptsGroupSwitch === true;
-    if ((!isPlugin && !relayDeps) || !run.providerId || !run.hostSessionId) {
+    const acceptsSwitch = run.localAccountSwitchOnly === true || (!isPlugin && run.acceptsGroupSwitch === true);
+    if ((!run.localAccountSwitchOnly && !relayDeps) || !run.providerId || !run.hostSessionId) {
       logDecision('not-issued', 'not-group-routed');
       return null;
     }
@@ -2976,6 +3376,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             providerId: run.providerId,
             hostSessionId: run.hostSessionId,
             model,
+            ...(run.localAccountSwitchOnly && !isPlugin ? { trust: run.trust } : {}),
+            ...(run.trust === 'owner' && run.controllerReservePercent ? { controllerReservePercent: run.controllerReservePercent } : {}),
             ...(isPlugin && nativeSessionId ? { nativeSessionId } : {}),
           }),
           new Promise<false>(resolve => {
@@ -3017,7 +3419,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       }
       unavailableReason = probeTimedOut ? 'probe-timeout' : 'blocked';
     }
-    if (isPlugin || !relayDeps) {
+    if (isPlugin || run.localAccountSwitchOnly || !relayDeps) {
       logDecision('not-issued', !acceptsSwitch ? 'not-accepted'
         : decision.action === 'switch' ? (unavailableReason ?? 'blocked') : 'failure-not-switchable', unavailableReason);
       return null;
@@ -3071,7 +3473,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     const pending = { delivery: Promise.resolve(), deliver };
     run.accountFailure = pending;
     pending.delivery = Promise.resolve().then(async () => {
-      const token = run.relay || run.acceptsGroupSwitch || run.groupLoad || run.pluginAccountSwitch
+      const token = run.relay || run.acceptsGroupSwitch || run.groupLoad || run.localAccountSwitchOnly
         ? await groupSwitchOfferFor(run, member, failure, model).catch(() => null)
         : null;
       if (run.closing || run.accountFailure !== pending) return;
@@ -3475,7 +3877,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           break;
         }
         if (!options.fresh) {
-          await offerSwitchAfterResumeFailure(run, current, error, backend.model ?? payload.options.model, backend.client.runId);
+          await offerSwitchAfterStartFailure(run, current, error, backend.model ?? payload.options.model, backend.client.runId);
           break;
         }
         tried.add(current.memberKey);
@@ -3548,6 +3950,16 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }
         callArgs = [args[0], { ...opts, providerId: relay.member.providerId }, ...args.slice(2)];
       }
+      if (run.trust === 'guest' && (method === 'send' || method === 'steer')) {
+        const rawOpts = args[1] && typeof args[1] === 'object' && !Array.isArray(args[1]) ? args[1] as Record<string, unknown> : {};
+        const rawCindy = rawOpts.cindy && typeof rawOpts.cindy === 'object' && !Array.isArray(rawOpts.cindy)
+          ? rawOpts.cindy as Record<string, unknown>
+          : {};
+        const guestActor = deriveExecutionActor(
+          adaptProviderShareToExecutionSubject({ isGuest: true, sessionId: run.sessionId }),
+        );
+        callArgs = [args[0], { ...rawOpts, cindy: { ...rawCindy, executionActor: guestActor } }, ...args.slice(2)];
+      }
       if (method === 'send') sendInvoked = true;
       const value = await relay.client.callWithId(callId, method, callArgs);
       if (method === 'send') run.terminalOwnership?.acceptSend(callId);
@@ -3603,6 +4015,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     if (pending) return pending;
     run.switchTrace?.record('terminal', run.relay || reason === 'start-failed' ? 'unconfirmed' : 'closed');
     run.closing = true;
+    reportingHandshakes.delete(key(run.controller, run.id));
+    clearCompanyTurn(run);
     run.startupAbort?.abort(new Error('[REMOTE_AGENT_EXPIRED] the task has ended'));
     const finishing = Promise.resolve().then(() => finishRunOnce(run, reason, teardown, closeHandle, skipClosedEvent, mode));
     runFinishes.set(run, finishing);
@@ -3794,8 +4208,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   async function call(run: Run, callId: string, method: RemoteAgentMethod, payload: RemoteAgentPayload): Promise<void> {
     if (method !== 'setModel') return callOnHandle(run, callId, method, payload);
     const change = (run.modelChange ?? Promise.resolve()).then(() => callOnHandle(run, callId, method, payload));
-    run.modelChange = change.catch(() => undefined);
-    await change;
+    const pending = change.catch(() => undefined);
+    run.modelChange = pending;
+    try {
+      await change;
+    } finally {
+      if (run.modelChange === pending) run.modelChange = undefined;
+    }
   }
 
   async function completeStandbyTurn(run: Run, stopped = false): Promise<void> {
@@ -3826,7 +4245,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     let admission: Run['standbyAdmission'];
     let standbyTurn: Run['standbyTurn'];
     let sendInvoked = false;
+    let previousCompanyTurn: Run['companyTurn'];
+    let dispatchedCompanyTurn: Run['companyTurn'];
     let runtimeSelectionMutated = false;
+    let reserveReplacementOffered = false;
     try {
       if (run.closing) fail('REMOTE_AGENT_EXPIRED', 'task has ended');
       if (!delegatedRunAllowed(run)) fail('REMOTE_AGENT_UNAVAILABLE', 'this shared task is no longer authorized');
@@ -3840,7 +4262,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       const rawArgs = Array.isArray(raw) ? raw : [];
       const args = method === 'send' ? rawArgs : takeGroupNewRound(run, callId, method, rawArgs);
       const target = (handle as unknown as Record<string, unknown>)[method];
-      if (typeof target !== 'function') fail('REMOTE_AGENT_UNSUPPORTED', `${method} is not supported by this agent`);
+      if (typeof target !== 'function') {
+        fail(method === 'compactSession' ? 'UNSUPPORTED_CAPABILITY' : 'REMOTE_AGENT_UNSUPPORTED',
+          `${method} is not supported by this agent`);
+      }
       let callArgs: unknown[] = args;
       if (run.trust === 'guest') {
         if (method === 'setVendorOptions') callArgs = [sanitizeGuestVendorOptions(args[0])];
@@ -3857,11 +4282,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           if (!relative.startsWith('..') && !path.isAbsolute(relative)) await fsp.mkdir(dir, { recursive: true });
         }));
       }
-      if (method === 'send') bindCompanyUsage(run);
       let targetProviderId: string | undefined;
       let runtimeAxes: ReturnType<typeof readRemoteRuntimeAxes>;
       const pluginEngineRun = run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND;
-      if (pluginEngineRun && (method === 'send' || method === 'steer' || method === 'setModel')) {
+      if (pluginEngineRun && (method === 'send' || method === 'steer' || method === 'setModel' || method === 'compactSession')) {
         const opts = method === 'setModel' ? args[1] : undefined;
         const requested = opts && typeof opts === 'object' && !Array.isArray(opts) && 'providerId' in opts
           ? (opts as { providerId?: unknown }).providerId : run.providerId;
@@ -3872,10 +4296,79 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           || !deps.pluginEngines?.isOffered(run.providerId, run.controller, targetModel)) failProviderNotAllowed();
         deps.pluginEngines?.assertBudget?.(run.providerId, run.controller);
       }
+      if (pluginEngineRun && run.trust === 'guest' && method === 'setFastMode' && args[0] !== false) {
+        fail('UNSUPPORTED_CAPABILITY', `${ACP_SPEED_UNAVAILABLE_CODE} Shared plugin engines run at Standard speed.`);
+      }
       const access = pluginEngineRun ? undefined : deps.providerAccess;
       if (access && (method === 'send' || method === 'steer') && run.providerId
         && !access.isAllowed(run.providerId, run.controller, run.authorizedModel, run.sessionId)) {
         failProviderNotAllowed();
+      }
+      const enforceHostedReserve = async (allowReplacement: boolean): Promise<void> => {
+        if (!run.providerId || !run.hostSessionId) return;
+        const wasAborted = run.abortRequested === true;
+        const assertCallStillActive = () => {
+          if (admission?.cancelled) throw new TurnDispatchRejectedError(SHARED_TURN_STOPPED_BEFORE_DISPATCH);
+          if (run.closing || run.handle !== handle || !deps.isOwnerCurrent(run.owner)) {
+            fail('REMOTE_AGENT_EXPIRED', 'task has ended');
+          }
+          if (!deps.isControllerAuthorized(run.controller) || !delegatedRunAllowed(run)) {
+            fail('REMOTE_AGENT_UNAVAILABLE', 'this shared task is no longer authorized');
+          }
+          const aborted = method === 'compactSession' ? (!wasAborted && run.abortRequested) : run.abortRequested;
+          if (aborted || (method === 'send' && run.lastSendCallId !== callId)) {
+            throw new TurnDispatchRejectedError(SHARED_TURN_STOPPED_BEFORE_DISPATCH);
+          }
+        };
+        const currentReserveModel = () => pluginEngineRun
+          ? (currentPluginEngineModel(run, handle) ?? run.authorizedModel ?? '')
+          : (run.authorizedModel ?? '');
+        for (let attempt = 0; attempt < 4; attempt += 1) {
+          const providerId: string | undefined = run.providerId;
+          const hostSessionId: string | undefined = run.hostSessionId;
+          if (!providerId || !hostSessionId) return;
+          const reserveModel = currentReserveModel();
+          const reserveStatus = await deps.checkHostedReserve({
+            controller: run.controller,
+            trust: run.trust,
+            kind: run.kind,
+            providerId,
+            hostSessionId,
+            model: reserveModel,
+            nativeSessionId: run.resumeSessionId ?? handle.id,
+            controllerReservePercent: run.controllerReservePercent,
+          }).catch(() => 'ok' as const);
+          assertCallStillActive();
+          if (run.providerId !== providerId || run.hostSessionId !== hostSessionId || currentReserveModel() !== reserveModel) {
+            continue;
+          }
+          if (reserveStatus !== 'below-reserve') return;
+          if (allowReplacement && run.lastSendCallId === callId
+            && (run.relay || run.acceptsGroupSwitch || run.groupLoad || run.localAccountSwitchOnly)) {
+            const replacementFailure: RelayRunFailure = {
+              message: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Account reached quota reserve',
+            };
+            const replacementToken = await groupSwitchOfferFor(
+              run, localGroupMember(providerId), replacementFailure, reserveModel, 'run',
+            ).catch(() => null);
+            assertCallStillActive();
+            if (replacementToken && !run.closing) {
+              reserveReplacementOffered = true;
+              append(run, { t: 'state', state: { [GROUP_SWITCH_STATE_KEY]: replacementToken } });
+              append(run, {
+                t: 'event',
+                event: { type: 'error', source: run.kind, data: { ...replacementFailure, isTerminal: true } },
+              });
+              emitState(run);
+              fail('SUBSCRIPTION_ACCOUNT_UNAVAILABLE', 'Account reached quota reserve');
+            }
+          }
+          fail('MODEL_SELECTION_UNAVAILABLE', 'Route unavailable: {"name":"","reasons":["belowReserve"]}');
+        }
+        fail('MODEL_SELECTION_UNAVAILABLE', 'Route unavailable: {"name":"","reasons":["belowReserve"]}');
+      };
+      if (method === 'steer' || method === 'compactSession') {
+        await enforceHostedReserve(false);
       }
       if (run.groupRouted && method === 'steer' && run.providerId
         && deps.groupRelay?.isMemberAllowed?.(run.providerId, PROVIDER_GROUP_LOCAL_MEMBER_KEY) === false) {
@@ -3902,9 +4395,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       }
       const nextProviderId = method === 'setModel' ? targetProviderId : undefined;
       const currentWindow = run.contextWindowBudget;
+      const currentCompaction = run.compactionPolicy ?? null;
       let nextWindow: Run['contextWindowBudget'];
+      let nextCompaction: ModelCompactionPolicy | null | undefined;
       if ((method === 'setModel' || modelProbe) && typeof args[0] === 'string') {
-        let budgetOptions: { contextWindowBudget?: number | null } | undefined;
+        let budgetOptions: { contextWindowBudget?: number | null; compactionPolicy?: ModelCompactionPolicy | null } | undefined;
         if (currentWindow) {
           const supplied = targetOptions?.contextWindowBudget;
           const requested = supplied === null ? null : normalizeContextWindowBudget(supplied) ?? currentWindow.requested;
@@ -3916,13 +4411,21 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             budgetOptions = { contextWindowBudget: applied };
           }
         }
+        if (targetOptions && Object.hasOwn(targetOptions, 'compactionPolicy')) {
+          const suppliedPolicy = (targetOptions as { compactionPolicy?: unknown }).compactionPolicy;
+          nextCompaction = suppliedPolicy === null ? null : (normalizeWireCompactionPolicy(suppliedPolicy) ?? currentCompaction);
+          budgetOptions = { ...budgetOptions, compactionPolicy: nextCompaction };
+        }
         if (targetProviderId || budgetOptions) {
           callArgs = [args[0], { ...targetOptions, ...budgetOptions,
             ...(targetProviderId ? { providerId: targetProviderId } : {}),
           }, ...args.slice(2)];
         }
       }
-      const windowRequiresRebuild = nextWindow !== undefined && nextWindow.applied !== currentWindow?.applied;
+      const compactionChanged = nextCompaction !== undefined
+        && JSON.stringify(nextCompaction) !== JSON.stringify(currentCompaction);
+      const windowRequiresRebuild = (nextWindow !== undefined && nextWindow.applied !== currentWindow?.applied)
+        || compactionChanged;
       let isAsyncQuestionAnswer = false;
       if (method === 'send' || method === 'steer') {
         const message = await decodeUserMessage(args[0], (data, ext) => writeAttachment(run, data, ext));
@@ -3936,7 +4439,15 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           writeAttachment: (data, ext) => writeAttachment(run, data, ext),
         });
         isAsyncQuestionAnswer = opts[ASYNC_QUESTION_ANSWER] === true;
-        callArgs = [message, opts];
+        const effectiveOpts = run.trust === 'guest'
+          ? {
+              ...opts,
+              executionActor: deriveExecutionActor(
+                adaptProviderShareToExecutionSubject({ isGuest: true, sessionId: run.sessionId }),
+              ),
+            }
+          : opts;
+        callArgs = [message, effectiveOpts];
       }
       if (run.closing) fail('REMOTE_AGENT_EXPIRED', 'task has ended');
       if (!delegatedRunAllowed(run)) fail('REMOTE_AGENT_UNAVAILABLE', 'this shared task is no longer authorized');
@@ -3953,6 +4464,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       }
       if ((method === 'send' || method === 'steer') && run.runtimeSelectionPending) {
         throw new TurnDispatchRejectedError('The execution computer has not confirmed this task’s runtime settings.');
+      }
+      const pluginModelChanging = pluginEngineRun && method === 'setModel' && args[0] !== currentPluginEngineModel(run);
+      if (pluginModelChanging || (nextProviderId && nextProviderId !== run.providerId)) {
+        run.reportingRouteGeneration = (run.reportingRouteGeneration ?? 0) + 1;
+        reportingHandshakes.delete(key(run.controller, run.id));
       }
       if (nextProviderId && run.ownerRoute && run.providerId) {
         const binding = run.ownerRoute;
@@ -3981,11 +4497,16 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             if (error instanceof TurnDispatchRejectedError) throw error;
             throw new TurnDispatchRejectedError(error instanceof Error ? error.message : String(error), { cause: error });
           }
+          previousCompanyTurn = run.companyTurn;
           takeGroupNewRound(run, callId, method, rawArgs);
+          await enforceHostedReserve(true);
           if (run.groupRouted && run.providerId
             && deps.groupRelay?.isMemberAllowed?.(run.providerId, PROVIDER_GROUP_LOCAL_MEMBER_KEY) === false) {
             fail('SUBSCRIPTION_ACCOUNT_UNAVAILABLE', 'the assigned provider group member is paused or no longer available');
           }
+          clearCompanyTurn(run);
+          confirmCompanyTurn(run);
+          dispatchedCompanyTurn = run.companyTurn;
           sendInvoked = true;
           execBatchWindowOpened = true;
           const prevDepth = run.execBatchWindowDepth ?? 0;
@@ -4010,6 +4531,19 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             applied = snapshotAppliedSelection(handle);
           }
           value = await confirmRuntimeSelection(run, handle, applied, model, nextProviderId, runtimeAxes, runtimeDeviceId);
+        } else if (method === 'compactSession' && run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND) {
+          const assertCurrent = () => {
+            if (run.closing || run.handle !== handle || !deps.isOwnerCurrent(run.owner)) {
+              fail('REMOTE_AGENT_EXPIRED', 'task has ended');
+            }
+            if (!deps.isControllerAuthorized(run.controller) || !delegatedRunAllowed(run)) fail('REMOTE_AGENT_UNAVAILABLE', 'this shared task is no longer authorized');
+          };
+          const beforeDispatch = Object.assign(async () => assertCurrent(), { assertCurrent });
+          assertCurrent();
+          const savedReading = callArgs[1];
+          value = await handle.compactSession!(callArgs[0] as string | undefined, beforeDispatch,
+            savedReading && typeof savedReading === 'object' && !Array.isArray(savedReading)
+              ? savedReading as ManualCompactReading : undefined);
         } else if (method === 'requiresModelSwitchRebuild' && windowRequiresRebuild) {
           value = true;
         } else {
@@ -4030,13 +4564,22 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           }
         }
       }
-      if (nextProviderId && !run.closing) run.providerId = nextProviderId;
+      if (nextProviderId && !run.closing && nextProviderId !== run.providerId) {
+        if (run.companyTurn) run.companyTurn.invalidated = true;
+        run.turnUsage = undefined;
+        run.providerId = nextProviderId;
+      }
       if (method === 'setModel' && typeof args[0] === 'string' && !run.closing) {
         if (nextWindow) run.contextWindowBudget = nextWindow;
+        if (nextCompaction !== undefined) run.compactionPolicy = nextCompaction;
         const effectiveModel = pluginEngineRun ? (currentPluginEngineModel(run, handle) ?? args[0]) : args[0];
         if (pluginEngineRun && (!run.providerId
           || !deps.pluginEngines?.isOffered(run.providerId, run.controller, effectiveModel))) {
           failProviderNotAllowed();
+        }
+        if (pluginModelChanging && run.companyTurn) {
+          run.companyTurn.invalidated = true;
+          run.turnUsage = undefined;
         }
         run.authorizedModel = effectiveModel;
       }
@@ -4047,10 +4590,17 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       append(run, { t: 'result', callId, ok: true, ...(value !== undefined ? { value: JSON.parse(JSON.stringify(value)) } : {}) });
       if (runtimeSelectionMutated) run.runtimeSelectionPending = false;
     } catch (error) {
-      const info = remoteAgentErrorInfo(error);
-      if (error instanceof TurnDispatchRejectedError) info.code = error.code;
+      const rawInfo = remoteAgentErrorInfo(error);
+      const info = run.trust === 'guest' ? redactGuestReserveError(rawInfo) : rawInfo;
+      if (error instanceof TurnDispatchRejectedError) {
+        info.code = error.code;
+        if ((method === 'send' || method === 'steer') && error.diagnostic === 'acp-image-prompt-too-large') {
+          info.dispatchDiagnostic = error.diagnostic;
+        }
+      }
       if (method === 'send' && run.lastSendCallId === callId) {
-        const pluginSendFailure = run.pluginAccountSwitch ? pluginAccountSendFailureOf(error, info) : null;
+        const pluginSendFailure = run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND && run.localAccountSwitchOnly
+          ? pluginAccountSendFailureOf(error, info) : null;
         const sendFailure = isAccountSendFailure(info) ? info : pluginSendFailure;
         const accountFailure = run.accountFailure !== undefined || sendFailure !== null;
         const previous = info.code === 'TURN_DISPATCH_REJECTED' && !accountFailure && !run.closing
@@ -4061,8 +4611,17 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         } else if (!sendInvoked || info.code === 'TURN_DISPATCH_REJECTED' || accountFailure) {
           run.activeTurn = false;
         }
+        if (run.companyTurn === dispatchedCompanyTurn && (!sendInvoked || info.code === 'TURN_DISPATCH_REJECTED' || accountFailure)) {
+          clearCompanyTurn(run);
+          if (previousCompanyTurn && !previousCompanyTurn.invalidated && !run.closing && !run.abortRequested &&
+              !accountFailure && run.handle === previousCompanyTurn.handle &&
+              run.providerId === previousCompanyTurn.providerId && companyProvider(run) === previousCompanyTurn.providerId) {
+            run.companyTurn = previousCompanyTurn;
+            bindCompanyUsage(run);
+          }
+        }
         if (run.accountFailure) await run.accountFailure.delivery;
-        else if (sendFailure) {
+        else if (sendFailure && !reserveReplacementOffered) {
           await deliverAccountFailure(run, localGroupMember(run.providerId ?? ''), sendFailure, handle?.model ?? run.authorizedModel ?? '');
         }
       }
@@ -4158,10 +4717,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     directForgetId?: string,
     directCleanupEpoch?: number,
     requireComplete = false,
+    guard?: () => void,
   ): Promise<void> {
     const strict = requireComplete || directForgetId !== undefined;
+    guard?.();
     const owned = [...runs.values()].filter(runMatch);
     await Promise.all(owned.map((run) => finishRun(run, 'access-revoked', 'navigation')));
+    guard?.();
     await Promise.all(owned.map((run) => disposeRun(run)));
     const map = await loadGuestIndex();
     const records = [...map.entries()].filter(([, record]) => recordMatch(record));
@@ -4204,23 +4766,32 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       ...[...controllers].flatMap((controller) => ['workspaces', 'attachments'].map((dir) => path.join(deps.runsRoot, dir, controllerDir(controller)))),
       ...directPaths,
       ...[...scopes].map((scope) => guestHomeFor(scope)),
+      ...[...scopes].map((scope) => workspaceLayouts.forget(controllerDir(scope))),
     ];
-    await Promise.all(targets.map((target) => {
+    guard?.();
+    const removals = targets.map((target) => {
       const removal = fsp.rm(target, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       return strict ? removal : removal.catch(() => undefined);
-    }));
+    });
+    if (guard) {
+      const failed = (await Promise.allSettled(removals)).find((result) => result.status === 'rejected');
+      if (failed) throw failed.reason;
+    } else {
+      await Promise.all(removals);
+    }
+    guard?.();
     if (!records.length) return;
-    let forgets = false;
-    for (const [, record] of records) {
+    const forgetDevices = new Map<string, string[]>();
+    for (const [digest, record] of records) {
       const devices = new Set([
         ...Object.values(record.members ?? {}).map((member) => member.agentDeviceId),
         ...(record.relayDevices ?? []),
         ...(record.forgetPending ?? []),
       ]);
       if (!devices.size || !deps.groupRelay) continue;
-      record.forgetPending = [...devices];
-      forgets = true;
+      forgetDevices.set(digest, [...devices]);
     }
+    const forgets = forgetDevices.size > 0;
     if (strict && !deps.purgeHostedTranscripts) {
       fail('REMOTE_AGENT_INVALID', 'direct guest transcript cleanup is unavailable');
     }
@@ -4232,21 +4803,36 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     } catch (error) {
       deps.log?.warn('remote agent transcript purge failed', { error: String(error) });
       if (strict) throw error;
+      guard?.();
       if (forgets) {
-        await persistGuestIndex(map);
+        if (guard) {
+          const forgetUpdates = new Map<string, GuestSessionRecord>();
+          for (const [digest, record] of records) {
+            const devices = forgetDevices.get(digest);
+            if (devices) forgetUpdates.set(digest, { ...record, forgetPending: devices });
+          }
+          await persistGuestIndex(map, false, forgetUpdates, guard);
+        } else {
+          for (const [digest, record] of records) {
+            const devices = forgetDevices.get(digest);
+            if (devices) record.forgetPending = devices;
+          }
+          await persistGuestIndex(map);
+        }
         void retryPendingForgets();
       }
       return;
     }
     const updates = new Map<string, GuestSessionRecord | undefined>();
     for (const [digest, record] of records) {
-      if (record.forgetPending?.length) {
+      const pendingDevices = forgetDevices.get(digest);
+      if (pendingDevices?.length) {
         updates.set(digest, {
           controller: record.controller,
           ...(record.relay ? { relay: record.relay } : {}),
           hostSessionIds: [],
           nativeIds: [],
-          forgetPending: record.forgetPending,
+          forgetPending: pendingDevices,
         });
       } else if (directForgetId && record.directOwnerDeviceId && !record.relay) {
         updates.set(digest, { controller: record.controller, hostSessionIds: [], nativeIds: [],
@@ -4258,8 +4844,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         updates.set(digest, undefined);
       }
     }
-    if (!strict) applyGuestIndexUpdates(map, updates);
-    await persistGuestIndex(map, strict, strict ? updates : undefined);
+    guard?.();
+    const useCopy = strict || Boolean(guard);
+    if (!useCopy) applyGuestIndexUpdates(map, updates);
+    await persistGuestIndex(map, strict, useCopy ? updates : undefined, guard);
     if (requireComplete && forgets) {
       void retryPendingForgets();
       throw new Error('Provider share relay cleanup is still pending');
@@ -4518,7 +5106,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         };
         const hostSessionId = hostSessionIdFor(controller, request.sessionId);
         const command = parseNativeHistoryCommand(request.command);
-        const workingDir = path.join(shadowSessionRoot(controller, hostSessionId), 'fs', 'workspace', ...Array.from({ length: MAX_ANCESTOR_LEVELS }, () => 'p'));
+        const workingDir = shadowWorkspaceDir(controller, hostSessionId, LEGACY_WORKSPACE_SEGMENTS);
         const backupScope = JSON.stringify(['backup', controller, request.sessionId]);
         if (command.action === 'checkpoint-export') {
           const run = requireRun(controller, command.runId);
@@ -4703,7 +5291,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             if (request.relay) fail('REMOTE_AGENT_UNAVAILABLE', 'the computer running this task is not available right now');
             fail('REMOTE_AGENT_UNSUPPORTED', 'this agent is not available on the computer running this task');
           }
-          const workingDir = path.join(shadowSessionRoot(controller, hostSessionId), 'fs', 'workspace', ...Array.from({ length: MAX_ANCESTOR_LEVELS }, () => 'p'));
+          const sourceSegments = await workspaceLayouts.read(controllerDir(scope), request.sourceSdkSessionId);
+          const workingDir = shadowWorkspaceDir(controller, hostSessionId, sourceSegments);
           const native = await withShadowLock(hostSessionId, async () => {
             await fsp.mkdir(workingDir, { recursive: true });
             assertProvider();
@@ -4731,6 +5320,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
                 'the conversation could not be forked on the computer running this task');
             }
           });
+          await workspaceLayouts.record(controllerDir(scope), [native.newSdkSessionId], sourceSegments);
           result = {
             newSdkSessionId: native.newSdkSessionId,
             uuidMap: [...native.uuidMap],
@@ -5011,13 +5601,16 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         const k = key(controller, request.runId);
         const run = runs.get(k);
         const service = companyExecutionReporting();
-        if (!service?.available() || run?.closing || run?.relay) return null;
+        if (!service?.available() || (run && (run.closing || run.relay || !delegatedRunAllowed(run) || companyRouteChanging(run)))) return null;
         for (const [id, value] of reportingHandshakes) {
           if (value.expires <= now() || !deps.isOwnerCurrent(value.owner)) reportingHandshakes.delete(id);
         }
         if (reportingHandshakes.size >= 128) return null;
         const nonce = randomUUID();
-        reportingHandshakes.set(k, { nonce, expires: now() + 60000, owner: deps.captureOwner() });
+        reportingHandshakes.set(k, {
+          nonce, expires: now() + 60000, owner: deps.captureOwner(),
+          ...(run ? { route: companyReportingRoute(run) } : {}),
+        });
         return service.challenge(nonce);
       }
       case 'company-reporting-grant': {
@@ -5026,16 +5619,27 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         const nonce = pending?.nonce;
         if (!pending || !nonce || pending.expires <= now() || !deps.isOwnerCurrent(pending.owner)) return {};
         pending.nonce = undefined;
+        const before = runs.get(k);
+        const route = pending.route ?? (before ? companyReportingRoute(before) : undefined);
+        const matchesRoute = (run: Run | undefined) => !route || (run === route.run &&
+          route.generation === run.reportingRouteGeneration && route.provider === companyProvider(run) &&
+          route.model === (run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND ? currentPluginEngineModel(run) : undefined));
+        if (!matchesRoute(before) || (before && (before.closing || before.relay || !delegatedRunAllowed(before) || companyRouteChanging(before)))) {
+          reportingHandshakes.delete(k);
+          return {};
+        }
         const record = await companyExecutionReporting()?.redeem(nonce, request.grant);
         if (!record || reportingHandshakes.get(k) !== pending || pending.expires <= now() ||
             !deps.isOwnerCurrent(pending.owner) || !deps.isControllerAuthorized(controller)) return {};
         const run = runs.get(k);
-        if (!run) { pending.authorization = record; return { authorized: true }; }
+        if (!run && !before) { pending.authorization = record; return { authorized: true }; }
         reportingHandshakes.delete(k);
-        if (!run.closing && !run.relay && deps.isOwnerCurrent(run.owner)) {
-          if (run.turnUsage && run.reportingReceipt === record.receipt) run.turnUsage = record.record;
+        if (!run) return {};
+        if (!run.closing && !run.relay && !companyRouteChanging(run) && deps.isOwnerCurrent(run.owner) &&
+            delegatedRunAllowed(run) && matchesRoute(run)) {
           run.authorizedUsage = record.record;
           run.reportingReceipt = record.receipt;
+          bindCompanyUsage(run);
           return { authorized: true };
         }
         return {};
@@ -5253,6 +5857,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             fail('REMOTE_AGENT_UNSUPPORTED', 'shared users need the virtual workspace; update Cindy on the other computer');
           }
           payload = sanitizeGuestOpenPayload(payload);
+          if (pluginEngine) payload = { ...payload, options: { ...payload.options, fastMode: false } };
           const resumeId = payload.options.resumeSessionId;
           if (resumeId && !(await guestOwnsSession(controller, relayKey, resumeId))) {
             fail('REMOTE_AGENT_INVALID', 'this conversation cannot be resumed on this computer');
@@ -5261,8 +5866,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         const groupRouted = !pluginEngine && controllerTrust === 'guest' && !relayKey && !payload.groupAssigned
           && !deps.directGuestExecution?.sessionDelegated(controller, payload.sessionId)
           && !!deps.groupRelay;
-        const pluginGuestAccountRecovery = pluginEngine && controllerTrust === 'guest' && !relayKey
-          && !payload.groupAssigned
+        const localAccountSwitchOnly = controllerTrust === 'guest' && !relayKey
+          && ((pluginEngine && !payload.groupAssigned)
+            || (request.agentKind === 'claude-code' && payload.groupAssigned === true && !!deps.canSwitchLocalAccount))
           && !deps.directGuestExecution?.sessionDelegated(controller, payload.sessionId);
         if (payload.requireGroupSwitchToken && (!groupRouted || payload.options.resumeSessionId)) {
           fail('REMOTE_AGENT_INVALID', 'this standby task cannot be handed off on this computer');
@@ -5373,7 +5979,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               relayTo = { memberKey, agentDeviceId, providerId: memberProviderId, sameAccount };
             }
           }
-        } else if (pluginGuestAccountRecovery && !payload.options.resumeSessionId && payload.groupSwitchToken) {
+        } else if (localAccountSwitchOnly && !payload.options.resumeSessionId && payload.groupSwitchToken) {
           const hostSessionId = hostSessionIdFor(controller, payload.sessionId);
           const entry = groupSwitchTokens.get(payload.groupSwitchToken);
           if (entry && entry.controller === controller && entry.hostSessionId === hostSessionId) {
@@ -5471,6 +6077,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           sessionId: payload.sessionId,
           ...(payload.options.resumeSessionId ? { resumeSessionId: payload.options.resumeSessionId } : {}),
           authorizedModel: payload.options.model,
+          ...(trust === 'owner' && payload.options.subscriptionReservePercent
+            ? { controllerReservePercent: payload.options.subscriptionReservePercent }
+            : {}),
           acceptsImageDeliveryReceipts: payload.acceptsImageDeliveryReceipts === true,
           acceptsNativeHistoryBackup: payload.acceptsNativeHistoryBackup === true && trust === 'owner'
             && request.agentKind === 'pi' && !relayKey && !payload.options.localApplication && !!deps.nativeHistory,
@@ -5491,7 +6100,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           pushParts: new Map(),
           ...(providerId ? { providerId } : {}),
           ...(groupRouted && payload.acceptsGroupSwitch === true ? { acceptsGroupSwitch: true } : {}),
-          ...(pluginGuestAccountRecovery && payload.acceptsGroupSwitch === true ? { pluginAccountSwitch: true } : {}),
+          ...(localAccountSwitchOnly && payload.acceptsGroupSwitch === true ? { localAccountSwitchOnly: true } : {}),
           ...(reserved && !relayTo ? { groupLoad: reserved } : {}),
         };
         registerArchiveGeneration(scope, archiveMarker && run.trust === 'owner' && !run.relayKey
@@ -5510,7 +6119,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           run.hostSessionId = hostSessionIdFor(controller, payload.sessionId);
           const blockedError = new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] the assigned provider group member is paused or no longer available');
           const starting = (async () => {
-            await offerSwitchAfterResumeFailure(run, member, blockedError, payload.options.model);
+            await offerSwitchAfterStartFailure(run, member, blockedError, payload.options.model);
             if (run.closing) return;
             append(run, { t: 'start-failed', error: relayErrorInfoFrom(blockedError) });
             await finishRun(run, 'start-failed', 'navigation', false);
@@ -5697,9 +6306,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         .filter((run) => run.reshareKey === reshareKey && match(run.controller))
         .map((run) => finishRun(run, 'access-revoked', 'navigation')));
     },
-    async purgeControllers(match: (controller: string) => boolean, requireComplete = false): Promise<void> {
+    async purgeControllers(match: (controller: string) => boolean, requireComplete = false, guard?: () => void): Promise<void> {
       await purgeGuests((run) => match(run.controller), (record) => match(record.controller), true,
-        undefined, undefined, requireComplete);
+        undefined, undefined, requireComplete, guard);
     },
     activeControllers(): string[] {
       return [...runs.values()].filter((run) => run.closedAt === undefined && !run.closing).map((run) => run.controller);
@@ -5764,6 +6373,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       disposal = Promise.allSettled([...stopping, ...runDisposals.values()]).then(async results => {
         unconfirmedNativeStops.clear();
         await guestIndexWrite;
+        await workspaceLayouts.flush();
         if (guestIndexStaleTmpCleanup) await guestIndexStaleTmpCleanup;
         for (const result of results) {
           if (result.status === 'rejected') deps.log?.warn('remote agent disposal failed', { error: String(result.reason) });

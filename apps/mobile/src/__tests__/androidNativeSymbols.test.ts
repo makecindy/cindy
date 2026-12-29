@@ -97,13 +97,63 @@ describe('Android native symbols', () => {
     const counts = await reportAndroidExits([
       JSON.stringify({ msg: event('signaled', 11, stack) }), event('signaled', 11), event('signaled', 9),
       event('native_crash', 0, 'native-tombstone-libs: libhermes.so'),
-      event('java_crash', 0, 'at app.cindy.Main.go(SourceFile:42)'), event('anr', 0),
+      event('java_crash', 0, 'at app.cindy.Main.go(SourceFile:42)'),
+      event('anr', 0),
+      event('anr', 0, 'owner: at app.cindy.Work.run(SourceFile:42)'),
+      event('anr', 0, '#0 pc 100 libhermes.so (BuildId: aabbccdd)'),
     ], resolveFrame);
     expect(counts.SIGSEGV).toEqual({ records: 2, withFrames: 1, withBuildId: 1, frameCoverage: 0.5 });
     expect(counts.SIGKILL.frameCoverage).toBe(0);
     expect(counts.native_crash.frameCoverage).toBe(0);
     expect(counts.java_crash.frameCoverage).toBe(1);
-    expect(counts.anr.frameCoverage).toBe(0);
+    expect(counts.anr).toEqual({ records: 3, withFrames: 2, withBuildId: 1, frameCoverage: 2 / 3 });
+    expect(resolveFrame).toHaveBeenCalledTimes(2);
+    expect(resolveFrame).toHaveBeenNthCalledWith(1, 1, 'SIGSEGV', '0', 'aabbccdd', '100');
+    expect(resolveFrame).toHaveBeenNthCalledWith(2, 3, 'anr', '0', 'aabbccdd', '100');
+  });
+
+  it('merges delayed NATIVE_EXIT_TRACE in any order without double-counting exits or orphan traces', async () => {
+    const stack = 'native-fault: tid=71 signal=11 code=1\n#0 pc 100 libhermes.so (BuildId: aabbccdd)';
+    const missingExit = JSON.stringify({
+      code: 'NATIVE_SIGNALED',
+      message: 'android process exit',
+      meta: { reason: 'signaled', status: 11, code: 'exit:100:42', kind: 'native_trace_missing' },
+    });
+    const backfillFrames = JSON.stringify({
+      code: 'NATIVE_EXIT_TRACE',
+      message: 'android process exit trace',
+      meta: { reason: 'signaled', status: 11, code: 'exit:100:42', kind: 'native_frames' },
+      stack,
+    });
+    const invalidSubExit = JSON.stringify({
+      code: 'NATIVE_SIGNALED',
+      message: 'android process exit',
+      meta: { reason: 'signaled', status: 11, code: 'exit:200:43', kind: 'native_trace_missing' },
+    });
+    const backfillSub = JSON.stringify({
+      code: 'NATIVE_EXIT_TRACE',
+      message: 'android process exit trace',
+      meta: { reason: 'signaled', status: 11, code: 'exit:200:43', kind: 'native_trace_invalid_wire' },
+      stack: 'native-tombstone-libs: libhermes.so',
+    });
+    const orphanBackfill = JSON.stringify({
+      code: 'NATIVE_EXIT_TRACE',
+      message: 'android process exit trace',
+      meta: { reason: 'signaled', status: 11, code: 'exit:999:99', kind: 'native_frames' },
+      stack,
+    });
+    const resolveFrame = vi.fn();
+    const report = await reportAndroidExits(
+      [orphanBackfill, backfillFrames, backfillSub, missingExit, invalidSubExit],
+      resolveFrame,
+    );
+    expect(report.SIGSEGV).toEqual({
+      records: 2,
+      withFrames: 1,
+      withBuildId: 1,
+      frameCoverage: 0.5,
+      traceStates: { invalid_wire: 1 },
+    });
     expect(resolveFrame).toHaveBeenCalledExactlyOnceWith(1, 'SIGSEGV', '0', 'aabbccdd', '100');
   });
 });

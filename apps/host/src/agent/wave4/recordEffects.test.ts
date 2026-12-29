@@ -177,6 +177,16 @@ test('an edited media reference commits with the message and cold-reads after a 
   assert.equal(f.content(), blob.url);
 });
 
+test('a restore announces the cleared silent turn policy', async t => {
+  const f = await fixture(t);
+  f.raw.prepare("UPDATE sessions SET last_turn_inbox_policy = 'silent' WHERE id = 'archived'").run();
+  const row = await f.attach(restore)('archived', expected(f));
+  assert.ok(row);
+  assert.equal(f.cold(db => db.prepare("SELECT last_turn_inbox_policy AS policy FROM sessions WHERE id = 'archived'").get()?.policy), null);
+  assert.deepEqual(f.kinds('session_changed').filter(event => event.sessionId === 'archived').map(event => event.patch),
+    [{ status: 'active', snoozedUntil: null, snoozedAt: null, archivedAt: null, lastTurnInboxPolicy: null }]);
+});
+
 test('two windows racing to restore commit a single status change and only the winner projects it', async t => {
   const f = await fixture(t);
   const identity = expected(f);
@@ -191,7 +201,7 @@ test('two windows racing to restore commit a single status change and only the w
   assert.deepEqual(f.writes('archived'), ['active']);
   const patches = f.kinds('session_changed').filter(event => event.sessionId === 'archived');
   assert.deepEqual(patches.map(event => [event.status, event.patch]),
-    [['active', { status: 'active', snoozedUntil: null, snoozedAt: null, archivedAt: null }]]);
+    [['active', { status: 'active', snoozedUntil: null, snoozedAt: null, archivedAt: null, lastTurnInboxPolicy: null }]]);
   assert.equal(f.syncs(), 1);
 });
 

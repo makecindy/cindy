@@ -15,7 +15,6 @@ import {
   type ContactChangeTicket,
   accountTokenPairSchema,
   authRegionSchema,
-  desktopAuthorizationPollSchema,
   loginOutcomeSchema,
   recognizeLoginMethods,
   meResponseSchema,
@@ -34,7 +33,6 @@ import {
   type AuthMe,
   type AuthTokenPair,
   type AuthRegion,
-  type DesktopAuthorizationPoll,
   type LoginMethod,
   type LoginOutcome,
   type ProviderConfig,
@@ -147,7 +145,6 @@ export function retryAfterDeadline(response: Pick<AuthFetchResponse, "headers">)
     : undefined;
 }
 
-const DESKTOP_AUTHORIZATION_POLL_TIMEOUT_MS = 30_000;
 const QR_LOGIN_POLL_TIMEOUT_MS = 15_000;
 
 const errorResponseSchema = z.object({
@@ -296,21 +293,6 @@ export class CindyAuthClient {
       codeVerifier,
       deviceId: this.options.deviceId,
     });
-  }
-
-  pollDesktopAuthorization(
-    pollSecret: string,
-    options: { signal?: AbortSignal } = {},
-  ): Promise<DesktopAuthorizationPoll> {
-    return this.request(
-      "/api/auth/desktop/callback/poll",
-      desktopAuthorizationPollSchema,
-      { pollSecret, deviceId: this.options.deviceId },
-      {
-        timeoutMs: DESKTOP_AUTHORIZATION_POLL_TIMEOUT_MS,
-        signal: options.signal,
-      },
-    );
   }
 
   exchangeNativeSocial(

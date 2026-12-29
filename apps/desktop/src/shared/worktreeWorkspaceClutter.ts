@@ -40,6 +40,20 @@ export interface WorktreeCleanupCandidate {
   protectedReason?: 'running-session' | 'active-session' | 'keep-sentinel' | 'locked' | 'check-unavailable';
 }
 
+export interface WorktreeCandidateSizeRequest {
+  viewId: string;
+  path: string;
+  refresh?: boolean;
+}
+
+export interface WorktreeCandidateSize {
+  bytes: number;
+  approximate: boolean;
+  measuredAt: number;
+}
+
+export type WorktreeCurrentSize = Omit<WorktreeCandidateSize, 'approximate'> & { approximate?: boolean };
+
 export interface WorktreeCleanupCandidatesRequest {
   baseRepo: string;
 }

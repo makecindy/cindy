@@ -141,6 +141,7 @@ import {
   upsertCachedSideChatRow,
 } from '@/session/sideChatsCache';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { mergeRecentWorkspaceOptions } from '@/session/remoteRecentWorkdirs';
 import type { RemoteSession } from '@/session/types';
 import {
   captureWorktreeRepoCacheScope,
@@ -293,6 +294,28 @@ describe('Step 5 caches and account/relay isolation', () => {
     expect(getCachedRegisteredProjects('dev-1')?.rows).toEqual([]);
     putCachedDeviceDirectory(owner, relayGen, []);
     expect(getCachedDeviceDirectory(Date.now(), true)).toEqual([]);
+  });
+
+  it('keeps project directories already known to be missing disabled in stale snapshots', async () => {
+    const owner = getMobileAuthOwner();
+    const relayKey = coldStartRelayKey(null);
+    const old = Date.now() - 365 * 24 * 60 * 60_000;
+    await activateRegisteredProjectsScope(owner.accountKey, relayKey);
+    putCachedRegisteredProjects(captureRegisteredProjectsScope(), 'dev-1', [
+      { path: '/repo', lastUsedAt: '2025-01-01', exists: true },
+      { path: '/gone', lastUsedAt: '2025-01-01', exists: false },
+    ], old);
+    const stale = getCachedRegisteredProjects('dev-1');
+    expect(stale?.stale).toBe(true);
+    expect(stale?.rows).toEqual([{ path: '/repo', lastUsedAt: '2025-01-01' }]);
+    const merged = mergeRecentWorkspaceOptions({
+      sessionWorkspaces: [],
+      hostRecentWorkdirs: stale?.allRows ?? [],
+      hostAuthoritative: !stale?.stale,
+      deviceId: 'dev-1',
+    });
+    expect(merged.find((item) => item.workingDir === '/repo')?.exists).toBeUndefined();
+    expect(merged.find((item) => item.workingDir === '/gone')?.exists).toBe(false);
   });
 
   describe('deviceDirectoryCache', () => {

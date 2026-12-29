@@ -1,0 +1,1292 @@
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "hy4-flash",
+      "object": "model",
+      "name": "Hy4 flash",
+      "created": 1794787200,
+      "status": "online",
+      "context_length": 1024000,
+      "max_output_tokens": 64000
+    },
+    {
+      "id": "hy4",
+      "object": "model",
+      "name": "Hy4",
+      "created": 1793577600,
+      "status": "online",
+      "context_length": 1024000,
+      "max_output_tokens": 64000
+    },
+    {
+      "id": "deepseek-v4.1-flash-1214",
+      "object": "model",
+      "name": "DeepSeek-V4.1-Flash-1214",
+      "created": 1797292800,
+      "status": "online",
+      "context_length": 1024000,
+      "max_output_tokens": 384000
+    },
+    {
+      "id": "hy-3d-3.6",
+      "object": "model",
+      "name": "Hy3D 3.6",
+      "created": 1795564800,
+      "status": "online"
+    },
+    {
+      "id": "glm-5.4",
+      "object": "model",
+      "name": "GLM-5.4",
+      "created": 1795392000,
+      "status": "online",
+      "context_length": 1024000,
+      "max_output_tokens": 128000
+    },
+    {
+      "id": "glm-5.3-flashx",
+      "object": "model",
+      "name": "GLM-5.3-FlashX",
+      "created": 1789689600,
+      "status": "online",
+      "context_length": 1024000,
+      "max_output_tokens": 128000
+    },
+    {
+      "id": "glm-5.3-flash",
+      "object": "model",
+      "name": "GLM-5.3-Flash",
+      "created": 1787702400,
+      "status": "online",
+      "context_length": 1024000,
+      "max_output_tokens": 128000
+    },
+    {
+      "id": "kimi-k3.1-pro",
+      "object": "model",
+      "name": "Kimi K3.1 Pro",
+      "created": 1792713600,
+      "status": "online",
+      "context_length": 1024000,
+      "max_output_tokens": 1024000
+    },
+    {
+      "id": "minimax-m4",
+      "object": "model",
+      "name": "MiniMax-M4",
+      "created": 1796256000,
+      "status": "online",
+      "context_length": 1024000,
+      "max_output_tokens": 256000
+    },
+    {
+      "id": "hy-3d-3.6-flash",
+      "object": "model",
+      "name": "Hy3D 3.6 flash",
+      "created": 1796947200,
+      "status": "online"
+    },
+    {
+      "id": "hy-3d-texture-3.6",
+      "object": "model",
+      "name": "Hy3D Texture 3.6",
+      "created": 1795737600,
+      "status": "online"
+    },
+    {
+      "id": "hy-3d-polygen-image-3.0",
+      "object": "model",
+      "name": "Hy3D Polygen Image 3.0",
+      "created": 1795737600,
+      "status": "online"
+    },
+    {
+      "id": "minimax-m4-highspeed",
+      "object": "model",
+      "name": "MiniMax-M4-Highspeed",
+      "created": 1797206400,
+      "status": "online",
+      "context_length": 1024000,
+      "max_output_tokens": 256000
+    },
+    {
+      "id": "minimax-m3.1-flash",
+      "object": "model",
+      "name": "MiniMax-M3.1-Flash",
+      "created": 1792368000,
+      "status": "online",
+      "context_length": 1024000,
+      "max_output_tokens": 512000
+    },
+    {
+      "id": "step-5",
+      "object": "model",
+      "name": "Step 5",
+      "created": 1796083200,
+      "status": "online",
+      "context_length": 1024000,
+      "max_output_tokens": 64000
+    },
+    {
+      "id": "wand-vega-previs-1.0-pro",
+      "object": "model",
+      "name": "WAND-Vega-Previs-1.0-pro",
+      "created": 1795392000,
+      "status": "online"
+    },
+    {
+      "id": "wand-vega-previs-1.0-flash",
+      "object": "model",
+      "name": "WAND-Vega-Previs-1.0-flash",
+      "created": 1795392000,
+      "status": "online"
+    },
+    {
+      "id": "deepseek/deepseek-flash",
+      "object": "model",
+      "name": "DeepSeek-V4.1-Flash-1214",
+      "created": 1797206400,
+      "status": "online",
+      "context_length": 1024000,
+      "max_output_tokens": 384000
+    },
+    {
+      "id": "glm-5.3",
+      "object": "model",
+      "name": "GLM-5.3",
+      "created": 1786665600,
+      "status": "online",
+      "context_length": 1024000,
+      "max_output_tokens": 128000
+    },
+    {
+      "id": "deepseek-v4-pro-0813",
+      "object": "model",
+      "name": "DeepSeek-V4-Pro 0813 正式版",
+      "created": 1786579200,
+      "status": "online",
+      "context_length": 1024000,
+      "max_output_tokens": 384000
+    },
+    {
+      "id": "kimi-k3.1-pro-highspeed",
+      "object": "model",
+      "name": "Kimi K3.1 Pro HighSpeed",
+      "created": 1792713600,
+      "status": "online",
+      "context_length": 1024000,
+      "max_output_tokens": 1024000
+    },
+    {
+      "id": "kimi-k3",
+      "object": "model",
+      "name": "Kimi K3",
+      "created": 1784160000,
+      "status": "online",
+      "context_length": 1000000,
+      "max_output_tokens": 1024000
+    },
+    {
+      "id": "glm-5.2",
+      "object": "model",
+      "name": "GLM-5.2",
+      "created": 1781568000,
+      "status": "online",
+      "context_length": 1000000,
+      "max_output_tokens": 128000
+    },
+    {
+      "id": "minimax-m3",
+      "object": "model",
+      "name": "MiniMax-M3",
+      "created": 1780243200,
+      "status": "online",
+      "context_length": 1000000,
+      "max_output_tokens": 1000000
+    },
+    {
+      "id": "deepseek-v4-pro-202606",
+      "object": "model",
+      "name": "DeepSeek-V4-Pro 0813 正式版",
+      "created": 1786579200,
+      "status": "online",
+      "context_length": 1024000,
+      "max_output_tokens": 384000
+    },
+    {
+      "id": "kimi-k2.7-code-highspeed",
+      "object": "model",
+      "name": "Kimi K2.7 Code HighSpeed",
+      "created": 1782230400,
+      "status": "pre-offline",
+      "context_length": 256000,
+      "max_output_tokens": 256000
+    },
+    {
+      "id": "kimi-k2.7-code",
+      "object": "model",
+      "name": "Kimi K2.7 Code",
+      "created": 1781193600,
+      "status": "pre-offline",
+      "context_length": 256000,
+      "max_output_tokens": 256000
+    },
+    {
+      "id": "mimo-v2.6-pro",
+      "object": "model",
+      "name": "MiMo-V2.6-Pro",
+      "created": 1790035200,
+      "status": "online",
+      "context_length": 1024000,
+      "max_output_tokens": 128000
+    },
+    {
+      "id": "mimo-v2.6-flash",
+      "object": "model",
+      "name": "MiMo-V2.6-Flash",
+      "created": 1790035200,
+      "status": "online",
+      "context_length": 1024000,
+      "max_output_tokens": 128000
+    },
+    {
+      "id": "deepseek-v4.1-flash-economy",
+      "object": "model",
+      "name": "DeepSeek V4.1 Flash 经济版",
+      "created": 1794182400,
+      "status": "online",
+      "context_length": 1024000,
+      "max_output_tokens": 384000
+    },
+    {
+      "id": "hy-image-v3.5",
+      "object": "model",
+      "name": "Hy-Image-3.5",
+      "created": 1797465600,
+      "status": "online"
+    },
+    {
+      "id": "hy-image-v3.5-preview",
+      "object": "model",
+      "name": "Hy-Image-3.5-preview",
+      "created": 1790035200,
+      "status": "online"
+    },
+    {
+      "id": "kling-video-v4",
+      "object": "model",
+      "name": "Kling-Video-v4",
+      "created": 1792022400,
+      "status": "online"
+    },
+    {
+      "id": "minimax-video-h3-max",
+      "object": "model",
+      "name": "MiniMax-Video-H3-Max",
+      "created": 1787961600,
+      "status": "online"
+    },
+    {
+      "id": "vidu-video-q4-preview",
+      "object": "model",
+      "name": "Vidu-Video-q4-preview",
+      "created": 1791331200,
+      "status": "online"
+    },
+    {
+      "id": "vidu-video-q3-pro",
+      "object": "model",
+      "name": "Vidu-Video-q3.0-pro",
+      "created": 1769472000,
+      "status": "online"
+    },
+    {
+      "id": "vidu-video-q2-turbo",
+      "object": "model",
+      "name": "Vidu-Video-q2.0-turbo",
+      "created": 1758672000,
+      "status": "online"
+    },
+    {
+      "id": "hy-mt2-pro",
+      "object": "model",
+      "name": "Hy-MT3-Pro",
+      "created": 1795478400,
+      "status": "online",
+      "context_length": 8000,
+      "max_output_tokens": 4000
+    },
+    {
+      "id": "deepseek-v4.1-flash-1017",
+      "object": "model",
+      "name": "DeepSeek-V4.1-Flash-1017",
+      "created": 1792454400,
+      "status": "online",
+      "context_length": 1024000,
+      "max_output_tokens": 384000
+    },
+    {
+      "id": "hy-mt2-plus",
+      "object": "model",
+      "name": "Hy-MT3-Plus",
+      "created": 1795478400,
+      "status": "online",
+      "context_length": 8000,
+      "max_output_tokens": 4000
+    },
+    {
+      "id": "hy-mt2-lite",
+      "object": "model",
+      "name": "Hy-MT3-Lite",
+      "created": 1795478400,
+      "status": "online",
+      "context_length": 8000,
+      "max_output_tokens": 4000
+    },
+    {
+      "id": "hy-vision-2.0-instruct",
+      "object": "model",
+      "name": "HY-Vision-2.0-Instruct",
+      "created": 1770854400,
+      "status": "discontinued",
+      "context_length": 44000,
+      "max_output_tokens": 16000
+    },
+    {
+      "id": "hunyuan-t1-vision-20250916",
+      "object": "model",
+      "name": "HY-Vision-1.5-Thinking",
+      "created": 1757952000,
+      "status": "discontinued",
+      "context_length": 40000,
+      "max_output_tokens": 20000
+    },
+    {
+      "id": "hunyuan-turbos-vision-video-20250728",
+      "object": "model",
+      "name": "HY-Vision-Video",
+      "created": 1753632000,
+      "status": "online",
+      "context_length": 32000,
+      "max_output_tokens": 8000
+    },
+    {
+      "id": "kinfra-vl-embedding-8b",
+      "object": "model",
+      "name": "Kinfra-Vl-Embedding-8b",
+      "created": 1782835200,
+      "status": "online",
+      "context_length": 32000
+    },
+    {
+      "id": "kinfra-text-embedding-0.6b",
+      "object": "model",
+      "name": "Kinfra-Text-Embedding-0.6b",
+      "created": 1782835200,
+      "status": "online",
+      "context_length": 32000
+    },
+    {
+      "id": "kinfra-text-embedding-4b",
+      "object": "model",
+      "name": "Kinfra-Text-Embedding-4b",
+      "created": 1782835200,
+      "status": "online",
+      "context_length": 32000
+    },
+    {
+      "id": "kinfra-vl-embedding-2b",
+      "object": "model",
+      "name": "Kinfra-Vl-Embedding-2b",
+      "created": 1782835200,
+      "status": "online",
+      "context_length": 32000
+    },
+    {
+      "id": "hy-role",
+      "object": "model",
+      "name": "Hy-Role",
+      "created": 1780243200,
+      "status": "discontinued",
+      "context_length": 32000,
+      "max_output_tokens": 4000
+    },
+    {
+      "id": "hy-3d-polygen-mesh-3.0",
+      "object": "model",
+      "name": "Hy3D Polygen Mesh 3.0",
+      "created": 1795737600,
+      "status": "online"
+    },
+    {
+      "id": "hy-3d-uv-3.0",
+      "object": "model",
+      "name": "Hy3D UV 3.0",
+      "created": 1796428800,
+      "status": "online"
+    },
+    {
+      "id": "hy-3d-polygen-flash-image-3.0",
+      "object": "model",
+      "name": "Hy3D Polygen flash Image 3.0",
+      "created": 1796256000,
+      "status": "online"
+    },
+    {
+      "id": "hy-3d-polygen-flash-mesh-3.0",
+      "object": "model",
+      "name": "Hy3D Polygen flash Mesh 3.0",
+      "created": 1796256000,
+      "status": "online"
+    },
+    {
+      "id": "hy-3d-polygen-mesh",
+      "object": "model",
+      "name": "Hy3D Polygen Mesh",
+      "created": 1789084800,
+      "status": "discontinued"
+    },
+    {
+      "id": "hy-3d-retopology",
+      "object": "model",
+      "name": "Hy3D Retopology",
+      "created": 1783900800,
+      "status": "discontinued"
+    },
+    {
+      "id": "hy-3d-texture",
+      "object": "model",
+      "name": "Hy3D Texture",
+      "created": 1783900800,
+      "status": "discontinued"
+    },
+    {
+      "id": "hy-3d-uv",
+      "object": "model",
+      "name": "Hy3D UV",
+      "created": 1783900800,
+      "status": "discontinued"
+    },
+    {
+      "id": "hy-3d-rigging",
+      "object": "model",
+      "name": "Hy3D Rigging",
+      "created": 1783900800,
+      "status": "online"
+    },
+    {
+      "id": "hy-3d-motion",
+      "object": "model",
+      "name": "Hy3D Motion",
+      "created": 1783900800,
+      "status": "online"
+    },
+    {
+      "id": "hy-3d-format",
+      "object": "model",
+      "name": "Hy3D Format",
+      "created": 1783900800,
+      "status": "online"
+    },
+    {
+      "id": "hy-3d-component",
+      "object": "model",
+      "name": "Hy3D Component",
+      "created": 1783900800,
+      "status": "online"
+    },
+    {
+      "id": "hy-3d-3.1",
+      "object": "model",
+      "name": "Hy3D 3.1",
+      "created": 1773705600,
+      "status": "discontinued"
+    },
+    {
+      "id": "hy-3d-3.0",
+      "object": "model",
+      "name": "Hy3D 3.0",
+      "created": 1769385600,
+      "status": "discontinued"
+    },
+    {
+      "id": "hy-3d-express",
+      "object": "model",
+      "name": "Hy3D Express",
+      "created": 1758067200,
+      "status": "online"
+    },
+    {
+      "id": "hy-3d-polygen-image",
+      "object": "model",
+      "name": "Hy3D Polygen Image",
+      "created": 1789084800,
+      "status": "online"
+    },
+    {
+      "id": "miora-3d-t1",
+      "object": "model",
+      "name": "Miora-3d-T1",
+      "created": 1793577600,
+      "status": "online"
+    },
+    {
+      "id": "miora-3d-1.2",
+      "object": "model",
+      "name": "Miora-3D-1.2",
+      "created": 1792627200,
+      "status": "online"
+    },
+    {
+      "id": "miora-3d",
+      "object": "model",
+      "name": "Miora-3D",
+      "created": 1787270400,
+      "status": "discontinued",
+      "context_length": 1000
+    },
+    {
+      "id": "tripo-3d-p2",
+      "object": "model",
+      "name": "Tripo-3D-P2",
+      "created": 1792022400,
+      "status": "online"
+    },
+    {
+      "id": "tripo-3d-3.5",
+      "object": "model",
+      "name": "Tripo-3D-3.5",
+      "created": 1796342400,
+      "status": "online"
+    },
+    {
+      "id": "tripo-3d-3.1",
+      "object": "model",
+      "name": "Tripo-3D-3.1",
+      "created": 1783900800,
+      "status": "online"
+    },
+    {
+      "id": "tripo-3d-smartsegment",
+      "object": "model",
+      "name": "Tripo-3D-SmartSegment",
+      "created": 1795996800,
+      "status": "online"
+    },
+    {
+      "id": "tripo-3d-uv",
+      "object": "model",
+      "name": "Tripo-3D-UV",
+      "created": 1795996800,
+      "status": "online"
+    },
+    {
+      "id": "tripo-3d-texture",
+      "object": "model",
+      "name": "Tripo-3D-Texture",
+      "created": 1795564800,
+      "status": "online"
+    },
+    {
+      "id": "tripo-3d-retopology",
+      "object": "model",
+      "name": "Tripo-3D-Retopology",
+      "created": 1795132800,
+      "status": "online"
+    },
+    {
+      "id": "tripo-3d-rigging-check",
+      "object": "model",
+      "name": "Tripo-3D-Rigging-Check",
+      "created": 1787616000,
+      "status": "online"
+    },
+    {
+      "id": "tripo-3d-rigging",
+      "object": "model",
+      "name": "Tripo-3D-Rigging",
+      "created": 1787616000,
+      "status": "online"
+    },
+    {
+      "id": "tripo-3d-animation",
+      "object": "model",
+      "name": "Tripo-3D-Animation",
+      "created": 1787616000,
+      "status": "online"
+    },
+    {
+      "id": "tripo-3d-format",
+      "object": "model",
+      "name": "Tripo-3D-Format",
+      "created": 1787616000,
+      "status": "online"
+    },
+    {
+      "id": "tripo-3d-p1",
+      "object": "model",
+      "name": "Tripo-3D-P1",
+      "created": 1783900800,
+      "status": "online"
+    },
+    {
+      "id": "rodin-gen-3d-2.5",
+      "object": "model",
+      "name": "Rodin-Gen-3D-2.5",
+      "created": 1791849600,
+      "status": "online"
+    },
+    {
+      "id": "hi3d-3.0",
+      "object": "model",
+      "name": "Hi3D-3.0",
+      "created": 1790035200,
+      "status": "online"
+    },
+    {
+      "id": "hi3d-2.1",
+      "object": "model",
+      "name": "Hi3D-2.1",
+      "created": 1787702400,
+      "status": "online"
+    },
+    {
+      "id": "hy-nomas-v1.0",
+      "object": "model",
+      "name": "Hy-Nomas-v1.0",
+      "created": 1795392000,
+      "status": "online"
+    },
+    {
+      "id": "hy-world2-scene",
+      "object": "model",
+      "name": "Hy-World-2.1-scene",
+      "created": 1787270400,
+      "status": "online"
+    },
+    {
+      "id": "hy-world2-panorama",
+      "object": "model",
+      "name": "Hy-World-2.1-panorama",
+      "created": 1787270400,
+      "status": "online"
+    },
+    {
+      "id": "hunyuan-role-latest",
+      "object": "model",
+      "name": "Hy-Role-Latest",
+      "created": 1777392000,
+      "status": "discontinued",
+      "context_length": 32000,
+      "max_output_tokens": 4000
+    },
+    {
+      "id": "hy3",
+      "object": "model",
+      "name": "Hy3",
+      "created": 1783296000,
+      "status": "discontinued",
+      "context_length": 256000,
+      "max_output_tokens": 128000
+    },
+    {
+      "id": "kimi-k2.8-preview",
+      "object": "model",
+      "name": "Kimi K2.8 Preview",
+      "created": 1789084800,
+      "status": "online",
+      "context_length": 1024000,
+      "max_output_tokens": 1024000
+    },
+    {
+      "id": "kimi-k2.6",
+      "object": "model",
+      "name": "Kimi K2.6",
+      "created": 1776614400,
+      "status": "pre-offline",
+      "context_length": 256000,
+      "max_output_tokens": 256000
+    },
+    {
+      "id": "kling-video-v3",
+      "object": "model",
+      "name": "Kling-Video-V3",
+      "created": 1770249600,
+      "status": "online"
+    },
+    {
+      "id": "vidu-image-q2",
+      "object": "model",
+      "name": "Vidu-Image-q2",
+      "created": 1765411200,
+      "status": "online"
+    },
+    {
+      "id": "kling-video-v3-turbo",
+      "object": "model",
+      "name": "Kling-Video-V3-turbo",
+      "created": 1744675200,
+      "status": "online"
+    },
+    {
+      "id": "hy-video-v1.5",
+      "object": "model",
+      "name": "Hy-Video-v1.5",
+      "created": 1767657600,
+      "status": "online",
+      "context_length": 128000
+    },
+    {
+      "id": "yt-video-humanactor",
+      "object": "model",
+      "name": "YT-Video-HumanActor",
+      "created": 1769097600,
+      "status": "online"
+    },
+    {
+      "id": "pixverse-video-c1",
+      "object": "model",
+      "name": "Pixverse-Video-c1",
+      "created": 1775520000,
+      "status": "online"
+    },
+    {
+      "id": "minimax-music-v3.0",
+      "object": "model",
+      "name": "MiniMax-Music-v3.0",
+      "created": 1784160000,
+      "status": "online"
+    },
+    {
+      "id": "seedream-image-v5.0-flash",
+      "object": "model",
+      "name": "Seedream-Image-v5.0-flash",
+      "created": 1789430400,
+      "status": "online"
+    },
+    {
+      "id": "seedream-image-v5.0-pro",
+      "object": "model",
+      "name": "Seedream-Image-v5.0-pro",
+      "created": 1783468800,
+      "status": "online"
+    },
+    {
+      "id": "wand-asr-v1",
+      "object": "model",
+      "name": "WAND-ASR-V1",
+      "created": 1735689600,
+      "status": "online"
+    },
+    {
+      "id": "wand-dubbing-clone-v2",
+      "object": "model",
+      "name": "WAND-Dubbing-Clone-v2",
+      "created": 1785369600,
+      "status": "online"
+    },
+    {
+      "id": "pixverse-video-v6.0",
+      "object": "model",
+      "name": "Pixverse-Video-v6",
+      "created": 1774828800,
+      "status": "online"
+    },
+    {
+      "id": "pixverse-video-v5.6",
+      "object": "model",
+      "name": "Pixverse-Video-v5.6",
+      "created": 1769385600,
+      "status": "online"
+    },
+    {
+      "id": "vidu-video-q3-turbo",
+      "object": "model",
+      "name": "Vidu-Video-q3.0-turbo",
+      "created": 1770768000,
+      "status": "online"
+    },
+    {
+      "id": "vidu-video-q3",
+      "object": "model",
+      "name": "Vidu-Video-q3.0",
+      "created": 1769731200,
+      "status": "online"
+    },
+    {
+      "id": "kling-video-v3-omni",
+      "object": "model",
+      "name": "Kling-Video-V3-omni",
+      "created": 1770249600,
+      "status": "online"
+    },
+    {
+      "id": "kling-video-o1",
+      "object": "model",
+      "name": "Kling-Video-O1",
+      "created": 1764547200,
+      "status": "online"
+    },
+    {
+      "id": "kling-video-v2.6",
+      "object": "model",
+      "name": "Kling-Video-V2.6",
+      "created": 1764720000,
+      "status": "online"
+    },
+    {
+      "id": "wand-dubbing-clone-v1",
+      "object": "model",
+      "name": "WAND-Dubbing-Clone-v1",
+      "created": 1757980800,
+      "status": "online"
+    },
+    {
+      "id": "minimax-video-v2.3",
+      "object": "model",
+      "name": "MiniMax-Video-v2.3",
+      "created": 1761609600,
+      "status": "online"
+    },
+    {
+      "id": "minimax-video-v2.3-fast",
+      "object": "model",
+      "name": "MiniMax-Video-v2.3-fast",
+      "created": 1761609600,
+      "status": "online"
+    },
+    {
+      "id": "minimax-voice-design",
+      "object": "model",
+      "name": "MiniMax-Voice-Design",
+      "created": 1749686400,
+      "status": "online"
+    },
+    {
+      "id": "minimax-voice-clone",
+      "object": "model",
+      "name": "MiniMax-Voice-Clone",
+      "created": 1743552000,
+      "status": "online"
+    },
+    {
+      "id": "minimax-speech-02-turbo",
+      "object": "model",
+      "name": "MiniMax-Speech-02-Turbo",
+      "created": 1743552000,
+      "status": "online"
+    },
+    {
+      "id": "minimax-speech-02-hd",
+      "object": "model",
+      "name": "MiniMax-Speech-02-HD",
+      "created": 1743552000,
+      "status": "online"
+    },
+    {
+      "id": "kling-video-v2.5-turbo",
+      "object": "model",
+      "name": "Kling-Video-V2.5-turbo",
+      "created": 1758844800,
+      "status": "online"
+    },
+    {
+      "id": "vidu-video-q2",
+      "object": "model",
+      "name": "Vidu-Video-q2.0",
+      "created": 1758758400,
+      "status": "online"
+    },
+    {
+      "id": "vidu-video-q2-pro",
+      "object": "model",
+      "name": "Vidu-Video-q2.0-pro",
+      "created": 1758672000,
+      "status": "online"
+    },
+    {
+      "id": "minimax-speech-2.6-turbo",
+      "object": "model",
+      "name": "MiniMax-Speech-2.6-Turbo",
+      "created": 1761696000,
+      "status": "online"
+    },
+    {
+      "id": "minimax-speech-2.6-hd",
+      "object": "model",
+      "name": "MiniMax-Speech-2.6-HD",
+      "created": 1761696000,
+      "status": "online"
+    },
+    {
+      "id": "minimax-speech-2.8-turbo",
+      "object": "model",
+      "name": "MiniMax-Speech-2.8-Turbo",
+      "created": 1769126400,
+      "status": "online"
+    },
+    {
+      "id": "minimax-speech-2.8-hd",
+      "object": "model",
+      "name": "MiniMax-Speech-2.8-HD",
+      "created": 1769126400,
+      "status": "online"
+    },
+    {
+      "id": "minimax-music-v2.6",
+      "object": "model",
+      "name": "MiniMax-Music-v2.6",
+      "created": 1761609600,
+      "status": "online"
+    },
+    {
+      "id": "wand-vega-image-lite",
+      "object": "model",
+      "name": "WAND-Vega-Image-1.0-Lite",
+      "created": 1787875200,
+      "status": "online"
+    },
+    {
+      "id": "wand-vega-image-flash",
+      "object": "model",
+      "name": "WAND-Vega-Image-1.0-Flash",
+      "created": 1787875200,
+      "status": "online"
+    },
+    {
+      "id": "wand-vega-image-pro",
+      "object": "model",
+      "name": "WAND-Vega-Image-1.0-Pro",
+      "created": 1787875200,
+      "status": "online"
+    },
+    {
+      "id": "wand-vega-video-1.0-lite",
+      "object": "model",
+      "name": "WAND-Vega-Video-1.0-Lite",
+      "created": 1789516800,
+      "status": "online"
+    },
+    {
+      "id": "kling-image-o1",
+      "object": "model",
+      "name": "Kling-Image-o1",
+      "created": 1764547200,
+      "status": "online"
+    },
+    {
+      "id": "kling-video-motion-control-v2.6",
+      "object": "model",
+      "name": "Kling-Video-motion-control-v2.6",
+      "created": 1765929600,
+      "status": "online"
+    },
+    {
+      "id": "kling-image-v3",
+      "object": "model",
+      "name": "Kling-Image-v3",
+      "created": 1770249600,
+      "status": "online"
+    },
+    {
+      "id": "mureka-music-v9",
+      "object": "model",
+      "name": "Mureka-Music-v9",
+      "created": 1772928000,
+      "status": "online"
+    },
+    {
+      "id": "kling-image-v3-omni",
+      "object": "model",
+      "name": "Kling-Image-v3-omni",
+      "created": 1770249600,
+      "status": "online"
+    },
+    {
+      "id": "minimax-video-h3",
+      "object": "model",
+      "name": "MiniMax-Video-H3",
+      "created": 1785456000,
+      "status": "online"
+    },
+    {
+      "id": "kling-video-motion-control-v3.0",
+      "object": "model",
+      "name": "Kling-Video-motion-control-v3.0",
+      "created": 1772668800,
+      "status": "online"
+    },
+    {
+      "id": "wand-dubbing-sts-v1",
+      "object": "model",
+      "name": "WAND-Dubbing-STS-v1",
+      "created": 1787788800,
+      "status": "online"
+    },
+    {
+      "id": "indextts-2",
+      "object": "model",
+      "name": "IndexTTS-2",
+      "created": 1758153600,
+      "status": "online"
+    },
+    {
+      "id": "wand-vega-image-1.5-pro",
+      "object": "model",
+      "name": "WAND-Vega-Image-1.5-Pro",
+      "created": 1790121600,
+      "status": "online"
+    },
+    {
+      "id": "deepseek-v4.1-flash",
+      "object": "model",
+      "name": "DeepSeek-V4.1-Flash",
+      "created": 1790208000,
+      "status": "online",
+      "context_length": 1024000,
+      "max_output_tokens": 348000
+    },
+    {
+      "id": "step-5-preview",
+      "object": "model",
+      "name": "Step 5 Preview",
+      "created": 1790121600,
+      "status": "pre-offline",
+      "context_length": 1000000,
+      "max_output_tokens": 64000
+    },
+    {
+      "id": "tenlai-asr-v1.0",
+      "object": "model",
+      "name": "Tenlai-ASR-v1",
+      "created": 1792454400,
+      "status": "online"
+    },
+    {
+      "id": "tenlai-tts-v1.0",
+      "object": "model",
+      "name": "Tenlai-TTS-v1",
+      "created": 1792454400,
+      "status": "online"
+    },
+    {
+      "id": "wand-vega-video-1.5-lite",
+      "object": "model",
+      "name": "WAND-Vega-Video-1.5-Lite",
+      "created": 1792972800,
+      "status": "online"
+    },
+    {
+      "id": "kling-video-v4-flash",
+      "object": "model",
+      "name": "Kling-Video-v4-flash",
+      "created": 1793750400,
+      "status": "online"
+    },
+    {
+      "id": "hidream-image-o1-1.5",
+      "object": "model",
+      "name": "HiDream-O1-Image-1.5 ",
+      "created": 1781049600,
+      "status": "online"
+    },
+    {
+      "id": "hidream-image-o1-1.5-edit",
+      "object": "model",
+      "name": "HiDream-O1-Image-Edit-1.5",
+      "created": 1781049600,
+      "status": "online"
+    },
+    {
+      "id": "deepseek-v4-flash-0731",
+      "object": "model",
+      "name": "DeepSeek-V4-Flash 0731 正式版",
+      "created": 1785456000,
+      "status": "discontinued",
+      "context_length": 1024000,
+      "max_output_tokens": 384000
+    },
+    {
+      "id": "deepseek-v4-flash-202605",
+      "object": "model",
+      "name": "DeepSeek-V4-Flash 0731 正式版",
+      "created": 1785456000,
+      "status": "discontinued",
+      "context_length": 1024000,
+      "max_output_tokens": 384000
+    },
+    {
+      "id": "deepseek/deepseek-v4-flash-vision-exp",
+      "object": "model",
+      "name": "DeepSeek-V4-Flash-Vision-Exp",
+      "created": 1787270400,
+      "status": "discontinued",
+      "context_length": 1024000,
+      "max_output_tokens": 384000
+    },
+    {
+      "id": "deepseek-v4-pro",
+      "object": "model",
+      "name": "DeepSeek-V4-Pro",
+      "created": 1776988800,
+      "status": "online",
+      "context_length": 1000000,
+      "max_output_tokens": 384000
+    },
+    {
+      "id": "minimax-image-h3",
+      "object": "model",
+      "name": "Minimax-Image-H3",
+      "created": 1794268800,
+      "status": "online"
+    },
+    {
+      "id": "minimax-image-h3-highspeed",
+      "object": "model",
+      "name": "Minimax-Image-H3-Highspeed",
+      "created": 1794268800,
+      "status": "online"
+    },
+    {
+      "id": "seedream-image-v5.5",
+      "object": "model",
+      "name": "Seedream-Image-v5.5",
+      "created": 1794182400,
+      "status": "online"
+    },
+    {
+      "id": "minimax-video-h3-highspeed",
+      "object": "model",
+      "name": "MiniMax-Video-H3-Highspeed",
+      "created": 1793318400,
+      "status": "online"
+    },
+    {
+      "id": "minimax-video-h3-lite",
+      "object": "model",
+      "name": "MiniMax-Video-H3-Lite",
+      "created": 1793059200,
+      "status": "online"
+    },
+    {
+      "id": "wand-vega-previs-1.0-lite",
+      "object": "model",
+      "name": "WAND-Vega-Previs-1.0-lite",
+      "created": 1795392000,
+      "status": "online"
+    },
+    {
+      "id": "kling-image-v4",
+      "object": "model",
+      "name": "Kling-Image-v4",
+      "created": 1794873600,
+      "status": "online"
+    },
+    {
+      "id": "pixverse-video-v6.0-max",
+      "object": "model",
+      "name": "PixVerse-Video-v6-max",
+      "created": 1792540800,
+      "status": "online"
+    },
+    {
+      "id": "kling-image-v4-long",
+      "object": "model",
+      "name": "Kling-Image-v4-long",
+      "created": 1794873600,
+      "status": "online"
+    },
+    {
+      "id": "hy-asr-3.0",
+      "object": "model",
+      "name": "Hy ASR 3.0",
+      "created": 1796083200,
+      "status": "online"
+    },
+    {
+      "id": "hy-simulmt",
+      "object": "model",
+      "name": "Hy SimulMT",
+      "created": 1796083200,
+      "status": "online"
+    },
+    {
+      "id": "tenlai-simulmt",
+      "object": "model",
+      "name": "Tenlai-SimulMT",
+      "created": 1796083200,
+      "status": "online"
+    },
+    {
+      "id": "hy-realtime",
+      "object": "model",
+      "name": "Hy Realtime",
+      "created": 1796947200,
+      "status": "online"
+    },
+    {
+      "id": "hy-asr-3.0-preview",
+      "object": "model",
+      "name": "Hy-ASR-3.0-preview",
+      "created": 1785801600,
+      "status": "pre-offline"
+    },
+    {
+      "id": "wand-vega-motion-1.0-lite",
+      "object": "model",
+      "name": "WAND-Vega-Motion-1.0-Lite",
+      "created": 1796256000,
+      "status": "online"
+    },
+    {
+      "id": "mureka-music-v9.5",
+      "object": "model",
+      "name": "Mureka-Music-v9.5",
+      "created": 1787011200,
+      "status": "online"
+    },
+    {
+      "id": "wand-vega-music-1.0",
+      "object": "model",
+      "name": "WAND-Vega-Music-1.0",
+      "created": 1797120000,
+      "status": "online"
+    },
+    {
+      "id": "hy-3d-texture-3.6-flash",
+      "object": "model",
+      "name": "Hy3D Texture 3.6 flash",
+      "created": 1796947200,
+      "status": "online"
+    },
+    {
+      "id": "kling-video-effects",
+      "object": "model",
+      "name": "Kling-Video-effects",
+      "created": 1741132800,
+      "status": "online"
+    },
+    {
+      "id": "kling-video-v4.5-preview",
+      "object": "model",
+      "name": "Kling-Video-v4.5-preview",
+      "created": 1797206400,
+      "status": "online"
+    },
+    {
+      "id": "wand-vega-video-1.0-rtc",
+      "object": "model",
+      "name": "WAND-Vega-Video-1.0-RTC",
+      "created": 1795996800,
+      "status": "online"
+    },
+    {
+      "id": "pixverse-video-v7",
+      "object": "model",
+      "name": "PixVerse-Video-v7",
+      "created": 1797292800,
+      "status": "online"
+    }
+  ]
+}

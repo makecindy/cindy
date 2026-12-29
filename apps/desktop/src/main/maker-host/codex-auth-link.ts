@@ -101,12 +101,13 @@ export async function reconcileSharedCodexAuth(
   topology: CodexAuthLinkDiagnostics,
   generation: number,
   previous: CodexAuthLinkBackoff | undefined,
+  options?: { ignoreBackoff?: boolean },
 ): Promise<RelinkOutcome & { backoff?: CodexAuthLinkBackoff; deferred?: true }> {
   if (process.platform !== 'win32' || topology.linkType !== 'missing' || topology.systemAuthMtimeMs === undefined) {
     return relinkSharedCodexAuth(systemAuth, myAuth);
   }
   const key = JSON.stringify([generation, systemAuth, myAuth, topology.systemAuthMtimeMs]);
-  if (previous?.key === key) {
+  if (!options?.ignoreBackoff && previous?.key === key) {
     const elapsed = Date.now() - previous.deniedAt;
     if (elapsed >= 0 && elapsed < WINDOWS_SYMLINK_RETRY_MS) {
       return { kind: 'link-unsupported', backoff: previous, deferred: true };

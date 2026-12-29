@@ -26,7 +26,10 @@ function systemToInstructions(system: AnthropicMessagesRequest['system']): strin
   return undefined;
 }
 
-function toolResultToOutput(content: unknown): string | ResponsesInputContentPart[] {
+function toolResultToOutput(content: unknown, isError: boolean | undefined): string | ResponsesInputContentPart[] {
+  if (isError === true && (content === undefined || content === '' || (Array.isArray(content) && content.length === 0))) {
+    return '[Tool reported an error without details.]';
+  }
   if (content == null) return '';
   if (typeof content === 'string') return content;
   if (Array.isArray(content)) {
@@ -40,6 +43,7 @@ function toolResultToOutput(content: unknown): string | ResponsesInputContentPar
             ? { type: 'input_image', image_url: url }
             : { type: 'input_text', text: '[image omitted: missing or unsupported image source]' };
         }
+        if (rec.type === 'document') return { type: 'input_text', text: documentToText(rec) };
         return { type: 'input_text', text: JSON.stringify(rec) };
       }
       return { type: 'input_text', text: String(b) };
@@ -52,6 +56,16 @@ function toolResultToOutput(content: unknown): string | ResponsesInputContentPar
   } catch {
     return String(content);
   }
+}
+
+function documentToText(block: Record<string, unknown>): string {
+  const source = block.source as Record<string, unknown> | null | undefined;
+  if (source?.type === 'base64') {
+    return '[document omitted: this model connection cannot read attached document files. '
+      + 'Do not guess its contents; extract its text or render its pages as images with another tool.]';
+  }
+  if (source?.type === 'text' && typeof source.data === 'string') return source.data;
+  return JSON.stringify(block);
 }
 
 function imageToDataUrl(block: Extract<AnthropicContentBlock, { type: 'image' }>): string | null {
@@ -111,6 +125,10 @@ function messageToInputItems(msg: AnthropicMessage, reasoning: ReasoningReplayOp
         if (url) pending.push({ type: 'input_image', image_url: url });
         break;
       }
+      case 'document': {
+        pending.push({ type: 'input_text', text: documentToText(block) });
+        break;
+      }
       case 'tool_use': {
         flush();
         const tu = block as Extract<AnthropicContentBlock, { type: 'tool_use' }>;
@@ -128,7 +146,7 @@ function messageToInputItems(msg: AnthropicMessage, reasoning: ReasoningReplayOp
         items.push({
           type: 'function_call_output',
           call_id: tr.tool_use_id,
-          output: toolResultToOutput(tr.content),
+          output: toolResultToOutput(tr.content, tr.is_error),
         });
         break;
       }
@@ -262,7 +280,15 @@ export function translateRequest(
   const instructions = systemToInstructions(req.system);
   if (instructions) out.instructions = instructions;
   if (tools.length > 0) out.tools = tools;
-  if (functionTools.length > 0) out.parallel_tool_calls = true;
+  if (functionTools.length > 0) {
+    const choice = req.tool_choice;
+    const supportsSerial = choice?.type === 'auto' || choice?.type === 'any'
+      || (choice?.type === 'tool'
+        && typeof choice.name === 'string'
+        && /^[a-zA-Z0-9_-]{1,128}$/.test(choice.name)
+        && functionTools.some((tool) => tool.name === choice.name));
+    out.parallel_tool_calls = !(supportsSerial && choice.disable_parallel_tool_use === true);
+  }
   if (toolChoice && (functionTools.length > 0 || toolChoice === 'none')) {
     out.tool_choice = toolChoice;
   }

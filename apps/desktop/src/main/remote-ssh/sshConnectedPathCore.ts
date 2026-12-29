@@ -129,11 +129,11 @@ export async function withReadySshHost<T>(id: string, current: () => void,
   return result;
 }
 
-export async function statRemotePath(
+export async function probeRemoteDirectoryPath(
   host: RemoteHost,
   inputPath: string,
   beforeDispatch?: () => void,
-): Promise<{ kind: 'dir' | 'file' | 'missing'; resolvedPath: string }> {
+): Promise<{ kind: 'dir' | 'file' | 'missing' | 'symlink-missing' | 'inaccessible'; resolvedPath: string }> {
   if (/[\r\n\0]/.test(inputPath)) throw new Error('Remote path contains unsupported control characters');
   const script = `
 case "$1" in
@@ -164,9 +164,33 @@ elif [ -e "$p" ]; then
   kind=file
 else
   kind=missing
+  cur="$p"
+  while [ "${'$'}{cur%/}" != "$cur" ] && [ "$cur" != "/" ]; do
+    cur="${'$'}{cur%/}"
+  done
+  while [ -n "$cur" ] && [ "$cur" != "/" ] && [ "$cur" != "." ]; do
+    if [ -L "$cur" ]; then
+      kind=symlink-missing
+      break
+    fi
+    if [ -d "$cur" ] && [ ! -x "$cur" ]; then
+      kind=inaccessible
+      break
+    fi
+    next="$(dirname -- "$cur")"
+    [ "$next" = "$cur" ] && break
+    cur="$next"
+  done
+  if [ "$kind" = "missing" ] && [ "$cur" = "/" ] && [ ! -x "/" ]; then
+    kind=inaccessible
+  fi
 fi
-resolved="$(abs_for "$p" && printf '.')" || exit 64
-resolved="${'$'}{resolved%.}"
+if [ "$kind" = "inaccessible" ]; then
+  resolved="$p"
+else
+  resolved="$(abs_for "$p" && printf '.')" || exit 64
+  resolved="${'$'}{resolved%.}"
+fi
 case "$resolved" in
   *$'\\r'*|*$'\\n'*) exit 64 ;;
 esac
@@ -186,10 +210,30 @@ printf '%s %s\\n' "$kind" "$resolved"
   }
   const kindRaw = line.slice(0, spaceIdx);
   const resolvedPath = line.slice(spaceIdx + 1);
-  if (kindRaw !== 'dir' && kindRaw !== 'file' && kindRaw !== 'missing') {
+  if (
+    kindRaw !== 'dir' &&
+    kindRaw !== 'file' &&
+    kindRaw !== 'missing' &&
+    kindRaw !== 'symlink-missing' &&
+    kindRaw !== 'inaccessible'
+  ) {
     throw new Error(`unexpected stat kind: "${kindRaw}"`);
   }
   return { kind: kindRaw, resolvedPath };
+}
+
+export async function statRemotePath(
+  host: RemoteHost,
+  inputPath: string,
+  beforeDispatch?: () => void,
+): Promise<{ kind: 'dir' | 'file' | 'missing'; resolvedPath: string }> {
+  const result = await probeRemoteDirectoryPath(host, inputPath, beforeDispatch);
+  if (result.kind === 'inaccessible')
+    throw Object.assign(new Error('Remote path is inaccessible'), { code: 'EACCES' });
+  return {
+    kind: result.kind === 'symlink-missing' ? 'missing' : result.kind,
+    resolvedPath: result.resolvedPath,
+  };
 }
 
 export interface SshPhysicalDirectory {

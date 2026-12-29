@@ -1,7 +1,8 @@
 import type { UtilityTextRequestOptions, createOneShotCandidates } from '../utility-model/oneShotCandidatesCore.js';
 import type { AgentKind } from '@cindy/maker-core';
 
-import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
+import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
+import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { validateTitleOutput } from '../maker-host/title-output-validation.js';
 import type { UtilityTextFailure } from '../../shared/utilityTextResult.js';
 import { eq } from 'drizzle-orm';
@@ -26,7 +27,7 @@ function isTransientPredictionFailure(result: UtilityTextFailure): boolean {
   const failures = result.attempts.filter((attempt) => attempt.status === 'failed');
   return failures.length > 0 && failures.every((attempt) => (
     attempt.reason === 'timeout' ||
-    attempt.reason === 'request_failed' ||
+    (attempt.reason === 'request_failed' && !attempt.outputRejected) ||
     attempt.reason === 'empty_response' ||
     (attempt.reason === 'http_error' && (attempt.httpStatus === 429 || attempt.httpStatus >= 500))
   ));
@@ -34,8 +35,23 @@ function isTransientPredictionFailure(result: UtilityTextFailure): boolean {
 
 type SlimMessage = { role: string; content: string };
 
+export type PredictionAgentKind = AgentKind | 'acp';
+
+export function resolvePredictionAgentKind(row: {
+  source?: string | null;
+  agentKind: typeof sessions.agentKind._.data;
+  scheduledModelBaseline?: string | null;
+}): PredictionAgentKind {
+  if (row.source !== 'plugin-page') {
+    const baseline = parseScheduledModelBaseline(row.scheduledModelBaseline);
+    if (baseline) return baseline.agentKind;
+  }
+  return dbToMakerEngineKind(row.agentKind);
+}
+
 type SessionPredictionRow = {
   agentKind: typeof sessions.agentKind._.data;
+  scheduledModelBaseline?: string | null;
   status: typeof sessions.status._.data;
   source: typeof sessions.source._.data;
   remoteHostId: string | null;
@@ -48,6 +64,7 @@ type SessionPredictionRow = {
 
 const SESSION_PREDICTION_COLUMNS = {
   agentKind: sessions.agentKind,
+  scheduledModelBaseline: sessions.scheduledModelBaseline,
   status: sessions.status,
   source: sessions.source,
   remoteHostId: sessions.remoteHostId,
@@ -152,8 +169,7 @@ function sessionStillEligibleForPrediction(
   if (!row || row.status === 'deleted' || row.source === 'review' || row.remoteHostId) {
     return false;
   }
-  const rowKind = row.agentKind === 'acp' ? 'acp' : dbToMakerAgentKind(row.agentKind);
-  if (rowKind !== params.agentKind) return false;
+  if (resolvePredictionAgentKind(row) !== params.agentKind) return false;
   if (row.lastTurnEndedAt !== params.completionRevision) return false;
   if (
     row.activeTurnStartedAt != null
@@ -163,6 +179,8 @@ function sessionStillEligibleForPrediction(
   if (row.workingDir !== (params.workingDir ?? null)) return false;
   return true;
 }
+
+export class PredictionMaterialChangedError extends Error {}
 
 export interface PromptPredictionParams {
   sessionId: string;
@@ -231,6 +249,8 @@ export async function generatePromptPredictionCore(
 
   const modelsSnapshot = JSON.stringify(ports.models());
 
+  const validatePrediction = (text: string) => validateTitleOutput(text, 512);
+  let materialChanged = false;
   const requestOptions: UtilityTextRequestOptions = {
     source: 'prompt-prediction', sessionId: params.sessionId,
     maxTokens: 96,
@@ -240,6 +260,7 @@ export async function generatePromptPredictionCore(
     systemPrompt,
     responseInstructions:
       'Output only the predicted next user message — no quotes, markdown, or commentary.',
+    validateResponse: (text) => validatePrediction(text) !== null,
     beforeDispatch: async () => {
       try {
         if (isAppSessionBoundaryPending() || ports.ownerScope() !== requestOwnerScopeKey) {
@@ -266,7 +287,10 @@ export async function generatePromptPredictionCore(
         if (
           beforeDispatchDrainUpdatedAt
           && finalRow.updatedAt !== beforeDispatchDrainUpdatedAt
-        ) return false;
+        ) {
+          materialChanged = true;
+          return false;
+        }
         return !isAppSessionBoundaryPending()
           && ports.current() && !ports.stopped(params.sessionId) && !isCancelled()
           && ports.ownerScope() === requestOwnerScopeKey
@@ -278,7 +302,7 @@ export async function generatePromptPredictionCore(
   };
 
   let result = await ports.request(truncated, requestOptions);
-  if (!result.ok && isTransientPredictionFailure(result)) {
+  if (!result.ok && !materialChanged && isTransientPredictionFailure(result)) {
     await new Promise<void>((resolve) => setTimeout(resolve, PREDICTION_RETRY_DELAY_MS));
     if (!isCancelled() && ports.current() && !ports.stopped(params.sessionId)) {
       result = await ports.request(truncated, requestOptions);
@@ -291,7 +315,12 @@ export async function generatePromptPredictionCore(
     isAppSessionBoundaryPending() ||
     ports.ownerScope() !== requestOwnerScopeKey
   ) return null;
-  if (!result.ok) return null;
-  const normalized = validateTitleOutput(result.text, 512);
+  if (!result.ok) {
+    if (materialChanged && JSON.stringify(ports.models()) === modelsSnapshot) {
+      throw new PredictionMaterialChangedError();
+    }
+    return null;
+  }
+  const normalized = validatePrediction(result.text);
   return normalized ? Array.from(normalized).slice(0, 140).join('') : null;
 }

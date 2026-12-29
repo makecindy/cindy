@@ -297,7 +297,7 @@ test('25b: serve refuses to publish the projection owner and writes no state', a
   assert.equal(fs.existsSync(boundary.__testing.quarantinePath()), false);
 });
 
-async function fakeLoginAuth({ region = 'global', discoveryStatus = 404, social = ['google'] } = {}) {
+async function fakeLoginAuth({ region = 'global', discoveryStatus = 404, social = ['google'], phone = false } = {}) {
   const { createServer } = await import('node:http');
   const hits = [];
   let member = 'member-a';
@@ -306,7 +306,8 @@ async function fakeLoginAuth({ region = 'global', discoveryStatus = 404, social 
     hits.push(request.url);
     const json = (value) => response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
     const membership = { id: member, kind, role: 'owner', displayName: 'Fixture', email: null, orgId: null, orgName: null };
-    if (request.url === '/api/auth/providers') return json({ region, attribution: 'email', email: true, phone: false, social });
+    if (request.url === '/api/auth/providers') return json({ region, attribution: 'email', email: true, phone, social });
+    if (request.url === '/api/auth/phone/request-code') return json({ status: 'sent' });
     if (request.url === '/api/auth/sso/discovery') {
       if (discoveryStatus === 404) {
         return response.writeHead(404, { 'content-type': 'application/json' })
@@ -316,8 +317,7 @@ async function fakeLoginAuth({ region = 'global', discoveryStatus = 404, social 
       return json({ region, orgName: 'Fixture Org',
         connections: [{ protocol: 'oidc', connectionId: `sso-${region}`, connectionName: 'SSO' }] });
     }
-    if (request.url === '/api/auth/desktop/callback/poll') return json({ status: 'ok', code: 'fixture-code' });
-    if (request.url === '/api/auth/token') return json({ status: 'ok', accessToken: 'fixture-access', refreshToken: `fixture-refresh-${member}`, membership });
+    if (request.url === '/api/auth/token' || request.url === '/api/auth/phone/verify-code') return json({ status: 'ok', accessToken: 'fixture-access', refreshToken: `fixture-refresh-${member}`, membership });
     if (request.url === '/api/auth/logout') return json({ status: 'ok' });
     return response.writeHead(404).end('{}');
   });
@@ -328,13 +328,29 @@ async function fakeLoginAuth({ region = 'global', discoveryStatus = 404, social 
     setDiscoveryStatus: value => { discoveryStatus = value; } };
 }
 
+function loginCallback(line, params = {}) {
+  const link = /visit:\n(\S+)/.exec(line)?.[1];
+  if (!link) return null;
+  const authorize = new URL(link);
+  const callback = new URL(authorize.searchParams.get('redirect_uri'));
+  for (const [key, value] of Object.entries({ code: 'fixture-code', state: authorize.searchParams.get('client_state'), ...params })) {
+    callback.searchParams.set(key, value);
+  }
+  return callback.href;
+}
+
+function approveInBrowser(line) {
+  const callback = loginCallback(line);
+  if (callback) void fetch(callback, { redirect: 'manual' });
+}
+
 async function loginEnvironment(t, root, profile, port) {
   const endpointDir = path.join(root, 'endpoints');
   fs.mkdirSync(endpointDir, { recursive: true });
   for (const [region, file] of [['cn', 'endpoint.json'], ['global', 'endpoint.global.json']]) {
     const base = `https://127.0.0.1:${typeof port === 'number' ? port : port[region]}`;
     fs.writeFileSync(path.join(endpointDir, file), JSON.stringify({
-      authApiBaseUrl: base, authDesktopCallbackUrl: `${base}/desktop/callback`,
+      authApiBaseUrl: base,
     }));
   }
   const saved = { CINDY_HOST_DATA_DIR: process.env.CINDY_HOST_DATA_DIR, CINDY_HOST_ENDPOINT_DIR: process.env.CINDY_HOST_ENDPOINT_DIR,
@@ -348,12 +364,152 @@ async function loginEnvironment(t, root, profile, port) {
   const { runLoginCommand } = await import('./login-cli.mjs');
   const { CindyAuthClient } = await import('@cindy/auth-client');
   const diagnostics = [];
-  const login = (deps = {}, stdout = () => {}, argv = [], terminal = {}) => runLoginCommand(['--no-open', ...argv], { stdout, stderr: line => diagnostics.push(line), ...terminal, deps: {
+  const login = (deps = {}, stdout = () => {}, argv = [], { browser = approveInBrowser, ...terminal } = {}) => runLoginCommand(['--no-open', ...argv], { stdout: line => { stdout(line); browser(line); }, stderr: line => diagnostics.push(line), ...terminal, deps: {
     store, readStatus: async () => ({ running: false }), scanDesktops: async () => [],
     createAuthClient: (options) => new CindyAuthClient({ ...options, fetch: (input, init) => fetch(String(input).replace(/^https:/, 'http:'), init) }),
     ...deps } });
   return { login, records, diagnostics };
 }
+
+function phoneTerminal(answers, lines) {
+  const stdin = new PassThrough();
+  const stdoutStream = new PassThrough();
+  stdin.isTTY = stdoutStream.isTTY = true;
+  stdin.setRawMode = enabled => { stdin.isRaw = enabled; };
+  stdoutStream.on('data', chunk => {
+    lines.push(chunk.toString());
+    if (/Select a method|Phone number|Verification URL|SMS code/.test(chunk.toString())) {
+      const answer = answers.shift();
+      queueMicrotask(() => stdin.write(answer === undefined ? '\x03' : answer + '\r'));
+    }
+  });
+  return { stdin, stdoutStream };
+}
+
+test('phone CLI login saves a reusable session without browser authorization or echo', async t => {
+  const { root, profile, observer } = await skillBoundaryProfile(t);
+  const auth = await fakeLoginAuth({ social: [], phone: true });
+  t.after(auth.close);
+  const { login, records, diagnostics } = await loginEnvironment(t, root, profile, auth.port);
+  const { AUTH_SESSION_KEY } = await import('../../desktop/src/main/authCredentialKeys.ts');
+  const { parseAuthSessionRecord } = await import('@cindy/auth-client');
+  const lines = [];
+  const result = await login({}, line => lines.push(line), ['--method=phone'],
+    phoneTerminal(['13800138000', '012345'], lines));
+  assert.equal(result.method, 'phone');
+  assert.deepEqual(auth.hits, ['/api/auth/providers', '/api/auth/phone/request-code', '/api/auth/phone/verify-code']);
+  assert.equal(observer.readSkillProjectionBoundaryStatus('member-a'), 'stable');
+  assert.equal(parseAuthSessionRecord(records.get(AUTH_SESSION_KEY)).refreshToken, 'fixture-refresh-member-a');
+  const { projectAdoptedSession } = await import('./credentials/session.mjs');
+  assert.deepEqual(projectAdoptedSession({ read: key => records.get(key) }), { authenticated: true, realm: result.realm });
+  const saved = new Map(records);
+  auth.setMember('member-b');
+  await assert.rejects(login({ readStatus: async () => ({ running: true, runtime: { owner: 'member-a' } }) },
+    undefined, [], phoneTerminal(['13800138000', '012345'], lines)), /running another account/);
+  assert.equal(auth.hits.at(-1), '/api/auth/logout');
+  assert.deepEqual(records, saved);
+  assert.doesNotMatch([...lines, ...diagnostics].join(''), /13800138000|012345|fixture-access|fixture-refresh/);
+});
+
+test('browser CLI login finishes with the address pasted from another device and never echoes it', async t => {
+  const { root, profile } = await skillBoundaryProfile(t);
+  const auth = await fakeLoginAuth();
+  t.after(auth.close);
+  const { login, records, diagnostics } = await loginEnvironment(t, root, profile, auth.port);
+  const lines = [];
+  const pasteTerminal = () => {
+    const stdin = new PassThrough();
+    const stdoutStream = new PassThrough();
+    stdin.isTTY = stdoutStream.isTTY = true;
+    let answers = [];
+    stdoutStream.on('data', chunk => {
+      lines.push(chunk.toString());
+      if (/Browser address/.test(chunk.toString())) queueMicrotask(() => stdin.write(answers.shift() ?? '\x03'));
+    });
+    return { stdin, stdoutStream, answer: (...next) => { answers = next; } };
+  };
+
+  const pasted = pasteTerminal();
+  const result = await login({}, line => lines.push(line), ['--method=google'], { ...pasted, browser: line => {
+    const own = loginCallback(line);
+    if (own) pasted.answer('\r', loginCallback(line, { state: 'other-state' }) + '\r', own + '\r');
+  } });
+  assert.equal(result.method, 'google');
+  assert.ok(records.size > 0);
+  assert.match(lines.join('\n'), /within 60 seconds[\s\S]*Never send it to anyone/);
+  assert.equal(diagnostics.filter(line => /does not belong to this sign-in/.test(line)).length, 1);
+  assert.doesNotMatch([...lines, ...diagnostics].join(''), /fixture-code|other-state/);
+
+  const saved = new Map(records);
+  await assert.rejects(login({}, line => lines.push(line), ['--method=google'], { ...pasteTerminal(), browser: () => {} }), /Sign-in cancelled/);
+  assert.deepEqual(records, saved);
+});
+
+test('browser CLI login without a terminal explains how to reach this computer', async t => {
+  const { root, profile } = await skillBoundaryProfile(t);
+  const auth = await fakeLoginAuth();
+  t.after(auth.close);
+  const { login } = await loginEnvironment(t, root, profile, auth.port);
+  const lines = [];
+  const plain = { stdin: new PassThrough(), stdoutStream: new PassThrough() };
+  await login({}, line => lines.push(line), ['--method=google'], plain);
+  assert.match(lines.join('\n'), /ssh -L (\d+):127\.0\.0\.1:\1 /);
+  assert.doesNotMatch(lines.join('\n'), /paste it here/);
+});
+
+test('phone CLI gates SMS on a valid challenge and handles cancellation and service errors', async t => {
+  const { root, profile } = await skillBoundaryProfile(t);
+  const auth = await fakeLoginAuth();
+  t.after(auth.close);
+  const { login, records } = await loginEnvironment(t, root, profile, auth.port);
+  const lines = [];
+  const calls = [];
+  const client = {
+    getProviders: async () => ({ social: ['apple', 'google'], phone: true, captcha: { requiredFor: ['phone_request_code'] } }),
+    requestCode: async (...args) => calls.push(args),
+    verifyCode: async () => { throw Object.assign(new Error('private 012345'), { code: 'INVALID_CODE' }); },
+  };
+  const run = answers => login({ createAuthClient: () => client }, line => lines.push(line), [], phoneTerminal(answers, lines));
+  const url = 'https://127.0.0.1:' + auth.port + '/captcha/turnstile';
+  await assert.rejects(run(['3', '13800138000']), /cancelled/i);
+  await assert.rejects(run(['3', '13800138000', 'https://wrong.invalid/captcha/turnstile#cindy-captcha=ok.secret']), /challenge/i);
+  assert.equal(calls.length, 0);
+  await assert.rejects(run(['3', '13800138000', url + '#cindy-captcha=ok.secret%2Bvalue', '012345']), /INVALID_CODE/);
+  const signal = calls[0][2].signal;
+  assert.ok(signal instanceof AbortSignal);
+  assert.deepEqual(calls, [['phone', '13800138000', { captchaToken: 'secret+value', signal }]]);
+  client.getProviders = async () => ({ social: ['apple', 'google'], phone: true });
+  client.requestCode = async (_kind, _phone, options) => {
+    if (!options.captchaToken) throw Object.assign(new Error(), { code: 'CAPTCHA_REQUIRED' });
+    calls.push(options);
+  };
+  await assert.rejects(run(['3', '13800138000', url + '#cindy-captcha=ok.secret', '012345']), /INVALID_CODE/);
+  assert.ok(calls[1].signal instanceof AbortSignal);
+  assert.deepEqual(calls[1], { captchaToken: 'secret', signal: calls[1].signal });
+  assert.ok(lines.join('').includes(url));
+  assert.doesNotMatch(lines.join(''), /secret|012345|13800138000/);
+  assert.equal(records.size, 0);
+  await assert.rejects(login({}, undefined, ['--method=phone']), /unsupported login method/);
+});
+
+test('phone CLI challenge link binds the Turnstile action to phone_request_code', async t => {
+  const { root, profile } = await skillBoundaryProfile(t);
+  const auth = await fakeLoginAuth();
+  t.after(auth.close);
+  const { login } = await loginEnvironment(t, root, profile, auth.port);
+  const lines = [];
+  const client = {
+    getProviders: async () => ({ social: [], phone: true, captcha: { requiredFor: ['phone_request_code'] } }),
+    requestCode: async () => {},
+    verifyCode: async () => { throw Object.assign(new Error('fixture'), { code: 'INVALID_CODE' }); },
+  };
+  const result = `https://127.0.0.1:${auth.port}/captcha/turnstile?action=phone_request_code#cindy-captcha=ok.fixture`;
+  await assert.rejects(login({ createAuthClient: () => client }, line => lines.push(line), ['--method=phone'],
+    phoneTerminal(['13800138000', result, '012345'], [])), /INVALID_CODE/);
+  const link = lines.join('\n').match(/https:\/\/127\.0\.0\.1:\d+\/captcha\/turnstile[^\s]*/)?.[0];
+  assert.ok(link, 'the challenge link is printed');
+  assert.equal(new URL(link).searchParams.get('action'), 'phone_request_code');
+});
 
 test('personal CLI login chooses in a TTY and gives a method code outside one', async (t) => {
   const { root, profile } = await skillBoundaryProfile(t);
@@ -407,68 +563,6 @@ test('personal CLI login chooses in a TTY and gives a method code outside one', 
   assert.equal(explicit.method, 'apple', 'existing non-interactive --method scripts still work');
 });
 
-test('CLI selects SMS in a terminal and commits the verified Host identity without printing secrets', async t => {
-  const { root, profile } = await skillBoundaryProfile(t);
-  const { login, records, diagnostics } = await loginEnvironment(t, root, profile, 443);
-  const { CindyAuthClient, SIGNUP_CONFIRMATION_CAPABILITY } = await import('@cindy/auth-client');
-  const { AUTH_SESSION_KEY, AUTH_ACCOUNT_VAULT_KEY } = await import('../../desktop/src/main/authCredentialKeys.ts');
-  const requests = [];
-  let invalidSmsResponse = true;
-  const membership = { id: 'member-sms', kind: 'personal', role: 'owner', displayName: 'Fixture', email: null, orgId: null, orgName: null };
-  const createAuthClient = options => new CindyAuthClient({ ...options, fetch: async (url, init) => {
-    const route = new URL(url).pathname;
-    requests.push([route, init.body && JSON.parse(init.body)]);
-    if (route === '/api/auth/providers') return Response.json({ region: options.region, attribution: 'phone',
-      phone: true, social: ['wechat'], email: false });
-    if (route === '/api/auth/phone/request-code') {
-      return Response.json(invalidSmsResponse ? { status: '13800000000' } : { status: 'sent' });
-    }
-    if (route === '/api/auth/phone/verify-code') return Response.json({ status: 'ok', accessToken: 'sms-access',
-      refreshToken: 'sms-refresh', membership });
-    throw new Error('Unexpected request');
-  } });
-  const stdin = new PassThrough();
-  const stdoutStream = new PassThrough();
-  stdin.isTTY = stdoutStream.isTTY = true;
-  stdin.setRawMode = enabled => { stdin.isRaw = enabled; };
-  const lines = [];
-  stdoutStream.on('data', chunk => {
-    const text = chunk.toString();
-    lines.push(text);
-    if (text.includes('Select a method')) queueMicrotask(() => stdin.write('2\r'));
-    if (text.includes('Phone number (hidden')) queueMicrotask(() => stdin.write('13800000000\r'));
-    if (text.includes('SMS code (hidden')) queueMicrotask(() => stdin.write('012345\r'));
-  });
-  for (const argument of ['--code=012345', '--phone=13800000000']) {
-    await assert.rejects(login({ createAuthClient }, undefined, ['--method=phone', argument]), error => {
-      assert.match(error.message, /only at the prompts/);
-      assert.doesNotMatch(error.message, /012345|13800000000/);
-      return true;
-    });
-  }
-  assert.equal(requests.length, 0);
-  await assert.rejects(login({ createAuthClient }, undefined, ['--method=phone'], { stdin, stdoutStream }), /Phone sign-in failed/);
-  assert.deepEqual(diagnostics, ['cindy-host login: SMS request failed [INVALID_RESPONSE]']);
-  assert.equal(records.has(AUTH_SESSION_KEY), false);
-  assert.equal(records.has(AUTH_ACCOUNT_VAULT_KEY), false);
-  invalidSmsResponse = false;
-  requests.length = 0;
-  for (const args of [[], ['--method=phone']]) {
-    const result = await login({ createAuthClient }, line => lines.push(line), args, { stdin, stdoutStream });
-    assert.equal(result.method, 'phone');
-    assert.deepEqual(requests.map(([route]) => route), ['/api/auth/providers', '/api/auth/phone/request-code', '/api/auth/phone/verify-code']);
-    assert.deepEqual(requests[1][1], { phone: '13800000000' });
-    const saved = JSON.parse(records.get(AUTH_SESSION_KEY));
-    assert.equal(saved.refreshToken, 'sms-refresh');
-    assert.ok(records.has(AUTH_ACCOUNT_VAULT_KEY));
-    assert.deepEqual(requests[2][1], { phone: '13800000000', code: '012345', clientType: 'desktop',
-      deviceId: saved.hostDeviceId, capabilities: [SIGNUP_CONFIRMATION_CAPABILITY] });
-    requests.length = 0;
-  }
-  assert.match(lines.join(''), /--method=phone/);
-  assert.doesNotMatch([...lines, ...diagnostics].join(''), /13800000000|012345|sms-access|sms-refresh|authorize\?/);
-});
-
 test('enterprise login uses the discovered realm once and respects an explicit region', async t => {
   const { root, profile } = await skillBoundaryProfile(t);
   const cn = await fakeLoginAuth({ region: 'cn', discoveryStatus: 200 });
@@ -482,7 +576,7 @@ test('enterprise login uses the discovered realm once and respects an explicit r
   const { parseAuthSessionRecord } = await import('@cindy/auth-client');
   const org = '--org=fixture-org';
   const discover = '/api/auth/sso/discovery';
-  const signIn = [discover, '/api/auth/desktop/callback/poll', '/api/auth/token'];
+  const signIn = [discover, '/api/auth/token'];
   const profileLine = `Profile: ${profile}`;
 
   await t.test('warns when the other region is unavailable and stays quiet on a confirmed miss', async () => {
@@ -864,6 +958,38 @@ test('25b: the Cindy profile layout that holds the shared bundle accepts its com
   const stray = path.join(appData, 'Cindy', 'shared-system-skills', '.active.next-stray');
   fs.symlinkSync(fs.readlinkSync(active), stray, directoryLinkType);
   await assert.rejects(sharedProfileFingerprint(profile), handoverUnverified);
+});
+
+async function symlinkedAppDataProjection(t, profileSegments) {
+  const { root, appData, commitOwner } = await skillBoundaryProfile(t);
+  const alias = path.join(root, 'app-data-link');
+  fs.symlinkSync(appData, alias, directoryLinkType);
+  const profile = path.join(alias, ...profileSegments);
+  fs.mkdirSync(profile, { recursive: true });
+  const { configureUserDataDir, configureAppDataDir } = await import('../../desktop/src/main/userDataPath.ts');
+  configureUserDataDir(profile);
+  configureAppDataDir(alias);
+  const { createHostSharedGlobalSkills } = await import('./agent/shared-global-skills.ts');
+  const { configureHostOwner } = await import('./agent/claude-auth.mjs');
+  const { sharedProfileFingerprint } = await import('./agent/retirement-coordinator.ts');
+  configureHostOwner({ userDataDir: profile, ownerId: 'owner-a' });
+  await commitOwner('owner-a');
+  const bundle = path.join(srcDir, '../../desktop/resources/system-skills');
+  const skills = createHostSharedGlobalSkills({ isProfileHeld: () => false, bundledSystemSkillsRoot: () => bundle });
+  await skills.ensureSharedGlobalSkills();
+  const links = path.join(profile, 'managed-agent-skills', 'cindy', 'skills');
+  assert.ok(fs.readdirSync(links).length > 0);
+  const canonical = fs.realpathSync(profile);
+  const prepared = await sharedProfileFingerprint(canonical);
+  assert.equal(await sharedProfileFingerprint(canonical), prepared);
+}
+
+test('25b: a Host profile prepared under a symlinked app data directory accepts its committed links', async (t) => {
+  await symlinkedAppDataProjection(t, ['CindyHost', 'cn']);
+});
+
+test('25b: a managed profile holding the shared bundle under a symlinked app data directory accepts its active pointer and links', async (t) => {
+  await symlinkedAppDataProjection(t, ['Cindy']);
 });
 
 test('25b: a normal shared bundle version update keeps the projection fingerprint and its links verifiable', async (t) => {

@@ -11,6 +11,7 @@ import {
   type ComposerDraftAttachment,
   type ComposerDraftChangedEvent,
 } from '@cindy/device-link';
+import { CONNECT_READY_TIMEOUT_MS } from '@/device-link/networkWaitBudgets';
 
 const storageMap = new Map<string, string>();
 const draftPushListeners = new Set<(deviceId: string, event: ComposerDraftChangedEvent) => void>();
@@ -118,6 +119,56 @@ describe('useSyncedComposerDraft', () => {
       },
     };
   }
+
+  it('leaves the attachment list alone when the computer echoes typed text and still applies real attachment changes', async () => {
+    const sessionKey = 'typing-task';
+    const photo: ComposerDraftAttachment = {
+      id: 'photo', name: 'photo.png', ext: 'png', size: 12, category: 'image', mimeType: 'image/png',
+      mediaUrl: 'cindy-media://photo.png', addedAt: 1,
+    } as ComposerDraftAttachment;
+    let text = '';
+    let attachments: RemoteSerializedAttachment[] = [];
+    let hostAttachments: ComposerDraftAttachment[] = [];
+    let revision = 1;
+    const applied: string[][] = [];
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) return { sessionKey, draft: null, revision };
+      const mutation = args[0] as { text?: string };
+      revision += 1;
+      const draft = { sessionKey, text: mutation.text ?? '', attachments: hostAttachments.map((item) => ({ ...item })),
+        revision, updatedAt: revision, sourceDeviceId: 'phone' };
+      emitPush('mac', { sessionKey, op: 'setText', revision, updatedAt: revision, sourceDeviceId: 'phone', draft });
+      return { sessionKey, applied: true, revision, draft };
+    });
+    const hook = mountHook({
+      deviceId: 'mac', localDeviceId: 'phone', sessionKey, connected: true, invoke: invoke as unknown as RemoteInvoke,
+      getCurrentText: () => text, getCurrentAttachments: () => attachments,
+      onApplyRemoteText: next => { text = next; },
+      onApplyRemoteAttachments: next => { attachments = next; applied.push(next.map(({ id }) => id)); },
+      onRemoteCleared: () => { text = ''; },
+    });
+    const type = async (next: string) => {
+      text = next;
+      act(() => hook.current.syncText(next));
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    };
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await type('h');
+    await type('he');
+    expect(invoke.mock.calls.filter(([, channel]) => channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toHaveLength(2);
+    expect(applied).toEqual([]);
+
+    hostAttachments = [photo];
+    await type('hel');
+    expect(applied).toEqual([['photo']]);
+    await type('hell');
+    expect(applied).toEqual([['photo']]);
+
+    hostAttachments = [];
+    await type('hello');
+    expect(applied).toEqual([['photo'], []]);
+    expect(attachments).toEqual([]);
+  });
 
   it('keeps unsent edits during transport rebind and accepts subsequent live changes on the new link', async () => {
     const sessionKey = 'companion-main';
@@ -3542,6 +3593,51 @@ describe('useSyncedComposerDraft', () => {
     })]);
   });
 
+  it.each(['receipt', 'push after timeout', 'edit after receipt'] as const)(
+    'restores the next draft from storage after a sent clear (%s)', async mode => {
+      const race = mountSentDraftRace();
+      await race.beginClear();
+      if (mode !== 'edit after receipt') race.type('NEXT');
+      if (mode === 'push after timeout') {
+        await race.reject();
+        race.push(2, null);
+      } else {
+        await race.resolve({ applied: true, revision: 2, draft: null, clearedAt: 2000 });
+      }
+      if (mode === 'edit after receipt') race.type('NEXT');
+      race.hook.rerender({ connected: false });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      act(() => root.render(null));
+      resetUseSyncedComposerDraftForTest();
+      resetSyncedComposerDraftStoreForTest();
+
+      const cleared = { sessionKey: race.sessionKey, revision: 2, draft: null, clearedAt: 2000 };
+      const saved = race.draft(3, 'NEXT');
+      let accepted = false;
+      const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+          return accepted ? { sessionKey: race.sessionKey, revision: 3, draft: saved } : cleared;
+        }
+        const mutation = args[0] as { baseRevision?: number; text?: string };
+        accepted = mutation.baseRevision === 2 && mutation.text === 'NEXT';
+        return accepted ? { applied: true, revision: 3, draft: saved } : { ...cleared, applied: false };
+      });
+      let text = '';
+      mountHook({
+        deviceId: race.deviceId, sessionKey: race.sessionKey, connected: true,
+        invoke: invoke as unknown as RemoteInvoke,
+        getCurrentText: () => text, getCurrentAttachments: () => [],
+        onApplyRemoteText: next => { text = next; },
+        onApplyRemoteAttachments: () => undefined,
+        onRemoteCleared: () => { text = ''; },
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect(text).toBe('NEXT');
+      expect(accepted).toBe(true);
+      expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)?.dirtyText).toBeUndefined();
+    },
+  );
+
   it('restores the confirmed clear baseline before flushing a reopened draft', async () => {
     const race = mountSentDraftRace();
     await race.beginClear();
@@ -3751,6 +3847,72 @@ describe('useSyncedComposerDraft', () => {
     expect(mutations).toEqual([[race.deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({
       sessionKey: race.sessionKey, op: 'clear', reason: 'sent', baseRevision: 1,
     })]]]);
+  });
+
+  it('tracks per-scope hydration across online, offline, failure, and immediate text persistence', async () => {
+    let text = '';
+    let resolveRemote!: (value: unknown) => void;
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return await new Promise<unknown>((resolve) => {
+          resolveRemote = resolve;
+        });
+      }
+      return { sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, applied: true, revision: 2, draft: null };
+    });
+
+    const hook = mountHook({
+      localDeviceId: 'phone-1',
+      deviceId: 'mac-a',
+      sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+      invoke: invoke as unknown as RemoteInvoke,
+      connected: true,
+      getCurrentText: () => text,
+      getCurrentAttachments: () => [],
+      onApplyRemoteText: (next) => { text = next; },
+      onApplyRemoteAttachments: () => {},
+      onRemoteCleared: () => { text = ''; },
+    });
+
+    expect(hook.current.hydrated).toBe(false);
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(hook.current.hydrated).toBe(false);
+
+    await act(async () => {
+      resolveRemote({
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        revision: 1,
+        draft: {
+          sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+          text: 'Remote draft A',
+          attachments: [],
+          revision: 1,
+          updatedAt: 1000,
+          sourceDeviceId: 'desktop-a',
+        },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(hook.current.hydrated).toBe(true);
+    expect(text).toBe('Remote draft A');
+
+    vi.mocked(AsyncStorage.setItem).mockClear();
+    act(() => {
+      hook.current.syncText('Remote draft A\n\nShared link', { immediate: true });
+    });
+    expect(AsyncStorage.setItem).toHaveBeenCalled();
+
+    hook.rerender({ deviceId: 'mac-b', connected: false });
+    expect(hook.current.hydrated).toBe(false);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(hook.current.hydrated).toBe(true);
   });
 
   it('keeps concurrent remote image preview resolutions alive across preview state updates and discards stale scope results', async () => {
@@ -5380,5 +5542,80 @@ describe('useSyncedComposerDraft', () => {
       revision: 3,
     });
     expect(setTextCount).toBe(1);
+  });
+
+  it('waits while connecting before declaring hydrated, then settles on remote GET, offline, or connect timeout', async () => {
+    let resolveGet!: (value: unknown) => void;
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return new Promise((resolve) => {
+          resolveGet = resolve;
+        });
+      }
+      return { applied: true, draft: null, revision: 1 };
+    });
+
+    const hook = mountHook({
+      deviceId: 'mac-connecting',
+      sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+      invoke: invoke as unknown as RemoteInvoke,
+      connected: false,
+      connecting: true,
+      getCurrentText: () => '',
+      getCurrentAttachments: () => [],
+      onApplyRemoteText: () => {},
+      onApplyRemoteAttachments: () => {},
+      onRemoteCleared: () => {},
+    });
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(hook.current.hydrated).toBe(false);
+    expect(invoke).not.toHaveBeenCalled();
+
+    hook.rerender({ connected: true, connecting: false });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(hook.current.hydrated).toBe(false);
+    expect(invoke).toHaveBeenCalledWith(
+      'mac-connecting',
+      COMPOSER_DRAFT_GET_CHANNEL,
+      [COMPOSER_DRAFT_NEW_SESSION_KEY],
+    );
+
+    await act(async () => {
+      resolveGet({ sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, draft: null, revision: 1 });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(hook.current.hydrated).toBe(true);
+
+    hook.rerender({ deviceId: 'mac-offline-fallthrough', connected: false, connecting: true });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(hook.current.hydrated).toBe(false);
+
+    hook.rerender({ deviceId: 'mac-offline-fallthrough', connected: false, connecting: false });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(hook.current.hydrated).toBe(true);
+
+    hook.rerender({ deviceId: 'mac-stuck-connecting', connected: false, connecting: true });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(hook.current.hydrated).toBe(false);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CONNECT_READY_TIMEOUT_MS);
+    });
+    expect(hook.current.hydrated).toBe(true);
   });
 });

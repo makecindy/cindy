@@ -23,7 +23,8 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
 
 import { SubscriptionAccountsSection, SubscriptionPoolViewCache } from '../SubscriptionAccountsSection';
 import { ExistingSubscriptionLogins } from '../ExistingSubscriptionLogins';
-import { MergeProviderButton } from '../SubscriptionPlacement';
+import { MergeProviderButton, placementErrorKey } from '../SubscriptionPlacement';
+import { createIpcError } from '../../../../shared/ipc-errors';
 import { computeSettingsAccountsPool, PoolQuotaSummaryBanner, settingsAccountQuotaModel } from '../SubscriptionCapacityStrip';
 import { extractAccountQuotaState } from '@cindy/maker-shared/quota-pool-math';
 
@@ -986,5 +987,242 @@ describe('provider-managed Codex account row', () => {
       expect(copy.providerManagedAuthRow.length, locale).toBeGreaterThan(first.length);
       expect(copy.providerManagedAuthRow, locale).not.toContain('$t(');
     }
+  });
+});
+
+describe('subscription placement error messages', () => {
+  it.each([
+    ['coded parameter rejection', createIpcError('INVALID_PARAMS', 'Invalid target'), 'subscriptionAccounts.placement.failed'],
+    ['serialized parameter rejection', new Error('[INVALID_PARAMS] Invalid target'), 'subscriptionAccounts.placement.failed'],
+    ['coded unsupported capability', createIpcError('UNSUPPORTED_CAPABILITY', 'Capability is not supported by this Host'), 'subscriptionAccounts.placement.needsUpdate'],
+    ['serialized unsupported capability', new Error('[UNSUPPORTED_CAPABILITY] Capability is not supported by this Host'), 'subscriptionAccounts.placement.needsUpdate'],
+    ['coded channel rejection', createIpcError('DEVICE_LINK_CHANNEL_NOT_ALLOWED', "channel 'subscriptionAccounts:command' not allowed remotely"), 'subscriptionAccounts.placement.needsUpdate'],
+    ['serialized channel rejection', new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel not allowed remotely'), 'subscriptionAccounts.placement.needsUpdate'],
+    ['unknown failure', new Error('boom'), 'subscriptionAccounts.placement.failed'],
+    ['missing error', undefined, 'subscriptionAccounts.placement.failed'],
+  ])('maps %s to the matching message', (_name, error, expectedKey) => {
+    expect(placementErrorKey(error)).toBe(expectedKey);
+  });
+
+  it.each([
+    ['a parameter rejection', createIpcError('INVALID_PARAMS', 'Invalid target'), 'subscriptionAccounts.placement.failed'],
+    ['an unsupported capability', createIpcError('UNSUPPORTED_CAPABILITY', 'Capability is not supported by this Host'), 'subscriptionAccounts.placement.needsUpdate'],
+    ['unknown failure', new Error('boom'), 'subscriptionAccounts.placement.failed'],
+  ])('shows the matching toast when moving an account fails with %s', async (_name, failure, expectedKey) => {
+    const error = vi.spyOn(toast, 'error').mockImplementation(() => '');
+    try {
+      vi.mocked(window.electronAPI.subscriptionAccounts.command).mockImplementation(async request => {
+        if (request.action === 'place') throw failure;
+        return { ...view, providerId: 'openai', configured: false, accounts: [view.accounts[0]] };
+      });
+      render(<SubscriptionAccountsSection providerId="openai" kind="openai" />);
+      fireEvent.click(await screen.findByRole('button', { name: /subscriptionAccounts.title/ }));
+      const row = await screen.findByTestId('subscription-account');
+      fireEvent.pointerDown(within(row).getByRole('button', { name: 'providerGroup.member.moreAria' }),
+        { button: 0, ctrlKey: false, pointerType: 'mouse' });
+      fireEvent.pointerMove(await screen.findByRole('menuitem', { name: 'subscriptionAccounts.placement.moveTo' }),
+        { pointerType: 'mouse' });
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'subscriptionAccounts.placement.separate' }));
+      await waitFor(() => expect(error).toHaveBeenCalledWith(expectedKey));
+    } finally {
+      error.mockRestore();
+    }
+  });
+});
+
+describe('Antigravity shared-quota duplicate accountKey display', () => {
+  const agyProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+  const sharedQuotaKey = 'chat.errorExplain.usageLimit.cause2';
+  const makeAgyAccount = (
+    id: string,
+    overrides: Partial<SubscriptionPoolView['accounts'][number]> = {},
+  ): SubscriptionPoolView['accounts'][number] => ({
+    id,
+    paused: false,
+    limit: 4,
+    weight: 1,
+    directory: `/home/.gemini/${id}`,
+    status: 'ready',
+    running: 0,
+    identity: 'studio@example.test',
+    plan: 'Google AI Pro',
+    accountKey: 'plugin:verified-fp-same',
+    usage: {
+      plugin: {
+        updatedAt: Date.now(),
+        windows: [
+          {
+            label: 'Gemini Models · weekly',
+            windowMinutes: 10_080,
+            remainingPercent: 100,
+            resetsAt: Date.now() + 5 * 86_400_000,
+            models: ['gemini-4-neon'],
+          },
+        ],
+      },
+    },
+    ...overrides,
+  });
+  const makeAgyView = (
+    accounts: SubscriptionPoolView['accounts'],
+    providerId = agyProviderId,
+  ): SubscriptionPoolView => ({
+    providerId,
+    configured: true,
+    strategy: 'expiring',
+    pluginEngine: {
+      engineKey: '_root__cindy-antigravity-acp:agy',
+      methods: [{ id: 'oauth-personal', label: 'Google', kind: 'browser' }],
+      canRefreshUsage: true,
+    },
+    accounts,
+  });
+
+  it('marks both verified rows sharing the same accountKey as one shared quota while preserving independent controls and refresh', async () => {
+    const first = makeAgyAccount('default', { usage: undefined });
+    const second = makeAgyAccount('cindy-second');
+    const command = vi.fn(async () => makeAgyView([first, second]));
+    (window.electronAPI.subscriptionAccounts as { command: unknown }).command = command;
+
+    render(<SubscriptionAccountsSection providerId={agyProviderId} providerName="Antigravity" />);
+
+    const rows = await screen.findAllByTestId('subscription-account');
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(within(row).getByTestId('subscription-account-shared-quota').textContent).toBe(sharedQuotaKey);
+      expect(within(row).getByRole('switch')).toBeTruthy();
+      expect(within(row).getByRole('button', { name: 'providerGroup.member.moreAria' })).toBeTruthy();
+    }
+
+    fireEvent.click(within(rows[0]!).getByRole('button', { name: 'subscriptionAccounts.refreshUsage' }));
+    await waitFor(() => expect(command).toHaveBeenCalledWith({
+      action: 'read',
+      providerId: agyProviderId,
+      refreshUsageAccountId: 'default',
+    }));
+
+    fireEvent.click(screen.getByRole('button', { name: /subscriptionAccounts.title/ }));
+    const summary = await screen.findByTestId('subscription-accounts-summary');
+    expect(within(summary).getByTestId('subscription-accounts-summary-shared-quota').textContent).toBe(sharedQuotaKey);
+  });
+
+  it('marks only the rows in a verified duplicate accountKey group (including limited status) and leaves distinct, paused or signed-out accounts unmarked', async () => {
+    const first = makeAgyAccount('default', { status: 'limited' });
+    const second = makeAgyAccount('cindy-second', { status: 'ready' });
+    const pausedDuplicate = makeAgyAccount('cindy-paused', { paused: true });
+    const signedOutDuplicate = makeAgyAccount('cindy-signed-out', { status: 'signed-out' });
+    const distinct = makeAgyAccount('cindy-other', {
+      identity: 'other@example.test',
+      accountKey: 'plugin:verified-fp-other',
+    });
+    (window.electronAPI.subscriptionAccounts as { command: unknown }).command = vi.fn(async () =>
+      makeAgyView([first, second, pausedDuplicate, signedOutDuplicate, distinct]),
+    );
+
+    render(<SubscriptionAccountsSection providerId={agyProviderId} providerName="Antigravity" />);
+
+    const rows = await screen.findAllByTestId('subscription-account');
+    expect(rows).toHaveLength(5);
+    expect(within(rows[0]!).getByTestId('subscription-account-shared-quota').textContent).toBe(sharedQuotaKey);
+    expect(within(rows[1]!).getByTestId('subscription-account-shared-quota').textContent).toBe(sharedQuotaKey);
+    expect(within(rows[2]!).queryByTestId('subscription-account-shared-quota')).toBeNull();
+    expect(within(rows[3]!).queryByTestId('subscription-account-shared-quota')).toBeNull();
+    expect(within(rows[4]!).queryByTestId('subscription-account-shared-quota')).toBeNull();
+  });
+
+  it.each([
+    [
+      'different accountKeys with the same email',
+      agyProviderId,
+      'Antigravity',
+      [
+        makeAgyAccount('default', { accountKey: 'plugin:verified-fp-a', identity: 'same@example.test' }),
+        makeAgyAccount('cindy-second', { accountKey: 'plugin:verified-fp-b', identity: 'same@example.test' }),
+      ],
+    ],
+    [
+      'missing or whitespace accountKey',
+      agyProviderId,
+      'Antigravity',
+      [
+        makeAgyAccount('default', { accountKey: undefined }),
+        makeAgyAccount('cindy-second', { accountKey: '   ' }),
+      ],
+    ],
+    [
+      'one signed-out row with the same accountKey',
+      agyProviderId,
+      'Antigravity',
+      [
+        makeAgyAccount('default'),
+        makeAgyAccount('cindy-second', { status: 'signed-out' }),
+      ],
+    ],
+    [
+      'one unavailable row with the same accountKey',
+      agyProviderId,
+      'Antigravity',
+      [
+        makeAgyAccount('default'),
+        makeAgyAccount('cindy-second', { status: 'unavailable' }),
+      ],
+    ],
+    [
+      'one row with authIssue sharing the same accountKey',
+      agyProviderId,
+      'Antigravity',
+      [
+        makeAgyAccount('default'),
+        makeAgyAccount('cindy-second', { authIssue: 'account-mismatch', signedInIdentity: 'other@example.test' }),
+      ],
+    ],
+    [
+      'one paused row with the same accountKey',
+      agyProviderId,
+      'Antigravity',
+      [
+        makeAgyAccount('default'),
+        makeAgyAccount('cindy-second', { paused: true }),
+      ],
+    ],
+    [
+      'single valid row',
+      agyProviderId,
+      'Antigravity',
+      [makeAgyAccount('default')],
+    ],
+    [
+      'non-Antigravity plugin provider',
+      'acp-plugin:zcode-plugin:zcode',
+      'ZCode',
+      [
+        makeAgyAccount('default'),
+        makeAgyAccount('cindy-second'),
+      ],
+    ],
+    [
+      'non-Antigravity built-in provider',
+      'anthropic',
+      'Claude',
+      [
+        makeAgyAccount('default'),
+        makeAgyAccount('cindy-second'),
+      ],
+    ],
+  ] as const)('does not show shared-quota notice for %s', async (_label, providerId, providerName, accounts) => {
+    const nextView: SubscriptionPoolView = providerId.startsWith('acp-plugin:')
+      ? makeAgyView([...accounts], providerId)
+      : { providerId, configured: true, strategy: 'expiring', accounts: [...accounts] };
+    (window.electronAPI.subscriptionAccounts as { command: unknown }).command = vi.fn(async () => nextView);
+
+    render(<SubscriptionAccountsSection providerId={providerId} providerName={providerName} />);
+
+    if (accounts.length === 1) {
+      fireEvent.click(await screen.findByRole('button', { name: /subscriptionAccounts.title/ }));
+    }
+    const rows = await screen.findAllByTestId('subscription-account');
+    expect(rows).toHaveLength(accounts.length);
+    expect(screen.queryByTestId('subscription-account-shared-quota')).toBeNull();
+    expect(screen.queryByTestId('subscription-accounts-summary-shared-quota')).toBeNull();
   });
 });

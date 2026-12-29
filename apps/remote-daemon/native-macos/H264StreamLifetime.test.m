@@ -27,7 +27,7 @@ static void testRetirement(void) {
   FakeH264Stream *current = [FakeH264Stream new];
   __block dispatch_block_t retireCurrent;
   __block int failures = 0;
-  dispatch_block_t failed = ^{ failures++; };
+  void (^failed)(NSError *) = ^(NSError *error) { (void)error; failures++; };
   dispatch_sync(queue, ^{
     dispatch_block_t timeout = startH264Stream((id)expired, queue, draining, failed);
     timeout();
@@ -65,9 +65,9 @@ static void testShutdownDuringRetry(void) {
   FakeH264Stream *replacement = [FakeH264Stream new];
   dispatch_sync(queue, ^{
     CHECK(dispatch_group_wait(draining, DISPATCH_TIME_NOW) == 0);
-    dispatch_block_t timeout = startH264Stream((id)expired, queue, draining, ^{ exit(2); });
+    dispatch_block_t timeout = startH264Stream((id)expired, queue, draining, ^(NSError *error) { (void)error; exit(2); });
     timeout();
-    dispatch_block_t shutdown = startH264Stream((id)replacement, queue, draining, ^{ exit(3); });
+    dispatch_block_t shutdown = startH264Stream((id)replacement, queue, draining, ^(NSError *error) { (void)error; exit(3); });
     shutdown();
     CHECK(expired.stops == 0 && replacement.stops == 0);
     replacement.startReply(nil);
@@ -97,8 +97,12 @@ static void testStartFailure(BOOL retired) {
   NSError *error = [NSError errorWithDomain:@"test" code:1 userInfo:nil];
   __block dispatch_block_t retire;
   __block int failures = 0;
+  __block NSError *received = nil;
   dispatch_sync(queue, ^{
-    retire = startH264Stream((id)stream, queue, draining, ^{ failures++; });
+    retire = startH264Stream((id)stream, queue, draining, ^(NSError *err) {
+      failures++;
+      received = err;
+    });
     if (retired) retire();
     stream.startReply(error);
     stream.startReply(error);
@@ -106,6 +110,7 @@ static void testStartFailure(BOOL retired) {
   });
   dispatch_sync(queue, ^{
     CHECK(failures == (retired ? 0 : 1));
+    CHECK(received == (retired ? nil : error));
     retire();
     CHECK(stream.stops == 1);
     stream.stopReply(error);

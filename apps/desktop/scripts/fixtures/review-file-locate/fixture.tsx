@@ -103,7 +103,7 @@ void mountPage({
       commits: async () => ({ commits: [], branchBaseCandidates: [] }),
     },
     onSelectionContextMenuAddToChat: subscription('selection-context-menu'),
-    search: { onEvent: subscription('search') },
+    search: { onEvent: subscription('search'), start: fileOperation('search') },
     rightSidebarWindow: { sendCommand: async () => 'attached' },
     fileBrowser: {
       listDir: fileOperation('listDir'), listAllFiles: fileOperation('listAllFiles'),

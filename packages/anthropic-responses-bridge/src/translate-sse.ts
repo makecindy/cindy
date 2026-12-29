@@ -3,6 +3,7 @@ import { mapUsage } from './usage.js';
 export interface AnthropicSseEvent {
   event: string;
   data: Record<string, unknown>;
+  explicitEmptyRefusal?: true;
 }
 
 type BlockKind = 'thinking' | 'message' | 'function_call';
@@ -14,6 +15,7 @@ interface BlockState {
   argsSent?: number;
   pending?: string;
   refusals?: Map<number, string>;
+  summaryIndex?: number;
 }
 
 function asRecord(v: unknown): Record<string, unknown> {
@@ -32,6 +34,7 @@ const DEFERRABLE_TYPES = new Set([
 
 export class SseTranslator {
   private messageStarted = false;
+  private emptyRefusalOrigin: string | null | false = null;
   private finished = false;
   private nextBlockIndex = 0;
   private hasToolUse = false;
@@ -62,6 +65,16 @@ export class SseTranslator {
     const e = asRecord(ev);
     const type = typeof e.type === 'string' ? e.type : '';
     const out: AnthropicSseEvent[] = [];
+
+    if (type === 'response.created' || type === 'response.in_progress' || type === 'response.queued') {
+      const response = asRecord(e.response);
+      const { id, output } = response;
+      const empty = output === undefined || (Array.isArray(output) && output.length === 0);
+      this.emptyRefusalOrigin = empty && response.error == null && typeof id === 'string' && id.trim().length > 0
+        && (this.emptyRefusalOrigin === null || this.emptyRefusalOrigin === id) ? id : false;
+    } else if (type !== 'response.incomplete' && type !== 'response.completed') {
+      this.emptyRefusalOrigin = false;
+    }
 
     if (this.shouldDefer(e, type)) {
       this.deferred.push(ev);
@@ -190,12 +203,13 @@ export class SseTranslator {
         }
       } else if (itemType === 'reasoning') {
         const summary = Array.isArray(item.summary) ? item.summary : [];
-        for (const partValue of summary) {
+        for (const [summaryIndex, partValue] of summary.entries()) {
           const part = asRecord(partValue);
           if (part.type === 'summary_text' && typeof part.text === 'string') {
             out.push(...this.push({
               type: 'response.reasoning_summary_text.delta',
               output_index: outputIndex,
+              summary_index: summaryIndex,
               delta: part.text,
             }));
           }
@@ -342,8 +356,13 @@ export class SseTranslator {
   private onReasoningSummaryDelta(e: Record<string, unknown>, out: AnthropicSseEvent[]): void {
     const outputIndex = typeof e.output_index === 'number' ? e.output_index : -1;
     const st = this.blocks.get(outputIndex);
-    const delta = typeof e.delta === 'string' ? e.delta : '';
+    const text = typeof e.delta === 'string' ? e.delta : '';
     if (!st || st.kind !== 'thinking') return;
+    const summaryIndex = typeof e.summary_index === 'number' ? e.summary_index : st.summaryIndex;
+    const startsNextPart = text.length > 0 && st.opened
+      && st.summaryIndex !== undefined && summaryIndex !== st.summaryIndex;
+    if (text) st.summaryIndex = summaryIndex;
+    const delta = startsNextPart ? `\n\n${text}` : text;
     if (!st.opened) {
       this.closeOpenBlockForOtherItem(outputIndex, out);
       this.openOutputIndex = outputIndex;
@@ -462,7 +481,15 @@ export class SseTranslator {
         },
       },
     });
-    out.push({ event: 'message_stop', data: { type: 'message_stop' } });
+    const explicitEmptyRefusal = stopReason === 'refusal' && e.type === 'response.incomplete'
+      && typeof resp.id === 'string' && resp.id.trim().length > 0 && resp.error == null
+      && (this.emptyRefusalOrigin === null || this.emptyRefusalOrigin === resp.id)
+      && Array.isArray(resp.output) && resp.output.length === 0;
+    out.push({
+      event: 'message_stop',
+      data: { type: 'message_stop' },
+      ...(explicitEmptyRefusal ? { explicitEmptyRefusal: true as const } : {}),
+    });
     this.finished = true;
   }
 
@@ -506,6 +533,7 @@ export class SseTranslator {
     if (status === 'incomplete') {
       const details = asRecord(resp.incomplete_details);
       if (details.reason === 'max_output_tokens') return 'max_tokens';
+      if (details.reason === 'content_filter') return 'refusal';
     }
     return this.defaultStopReason();
   }

@@ -7,6 +7,7 @@ import {
   type ProviderWireProtocol,
   type RoutingDescriptor,
 } from '@cindy/model-providers';
+import { CLAUDE_SUBAGENT_PROMPT_ESTIMATE, type ClaudeSubagentPromptEstimate } from '@cindy/maker-core/tool-lifecycle';
 import type { CindyRegion } from '@cindy/maker-shared/brand-identity';
 import type { UsageBillingSource } from '@cindy/maker-shared/usage-cost-details';
 
@@ -37,6 +38,7 @@ export interface TurnTokenDeltas {
 }
 
 export interface TurnUsageSegment extends TurnTokenDeltas {
+  [CLAUDE_SUBAGENT_PROMPT_ESTIMATE]?: ClaudeSubagentPromptEstimate;
   id?: string;
   model?: string;
   requestModel?: string;
@@ -95,6 +97,8 @@ export function normalizeTurnUsageSegments(value: unknown): TurnUsageSegment[] {
       segment.cacheCreateTokens,
     );
     if (cacheCreate1hTokens > 0) segment.cacheCreate1hTokens = cacheCreate1hTokens;
+    const estimate = (item as TurnUsageSegment)[CLAUDE_SUBAGENT_PROMPT_ESTIMATE];
+    if (estimate) segment[CLAUDE_SUBAGENT_PROMPT_ESTIMATE] = estimate;
     if (costUsd > 0) segment.costUsd = costUsd;
     if (typeof raw.requestedAt === 'number' && Number.isFinite(raw.requestedAt) && raw.requestedAt > 0) {
       segment.requestedAt = raw.requestedAt;
@@ -590,6 +594,29 @@ export interface ClaudeTurnCostResolution {
   perModel: ResolvedModelCost[];
 }
 
+function reconcileClaudePromptEstimates(
+  cumulative: ModelUsageDeltaEntry | undefined,
+  segments: TurnUsageSegment[],
+): ModelUsageDeltaEntry | undefined {
+  if (!cumulative || !segments.some(segment => segment[CLAUDE_SUBAGENT_PROMPT_ESTIMATE]?.requestCoverageConfirmed)) return cumulative;
+  if (segments.some(segment => !segment.complete || segment.requestBoundaryUnknown || segment.ambiguousPriceVariant)) return cumulative;
+  const final = sumTurnUsageSegments(segments);
+  if (cumulative.outputTokensDelta !== final.outputTokens) return cumulative;
+  for (const key of ['inputTokens', 'cacheReadTokens', 'cacheCreateTokens'] as const) {
+    const reported = cumulative[`${key}Delta`];
+    if (reported === final[key]) continue;
+    const estimated = segments.reduce((sum, segment) =>
+      sum + Math.max(segment[key], segment[CLAUDE_SUBAGENT_PROMPT_ESTIMATE]?.[key] ?? 0), 0);
+    if (reported !== estimated) return cumulative;
+  }
+  return {
+    ...cumulative,
+    inputTokensDelta: final.inputTokens,
+    cacheReadTokensDelta: final.cacheReadTokens,
+    cacheCreateTokensDelta: final.cacheCreateTokens,
+  };
+}
+
 export function resolveClaudeTurnCostSinks(
   modelDeltas: ModelUsageDeltaEntry[],
   pricing: ModelPricingCatalog | null | undefined,
@@ -725,7 +752,10 @@ export function resolveClaudeTurnCostSinks(
 
           for (const model of models) {
             const observed = observedByModel.get(model);
-            const cumulative = cumulativeByModel.get(model);
+            const allSegments = observed
+              ? [...observed.main.all, ...observed.subagent.all, ...observed.unscoped.all]
+              : [];
+            const cumulative = reconcileClaudePromptEstimates(cumulativeByModel.get(model), allSegments);
             const explicitMainCount = observed?.main.all.length ?? 0;
             const subagentCount = observed?.subagent.all.length ?? 0;
             const unscopedCount = observed?.unscoped.all.length ?? 0;
@@ -765,9 +795,6 @@ export function resolveClaudeTurnCostSinks(
               continue;
             }
 
-            const allSegments = observed
-              ? [...observed.main.all, ...observed.subagent.all, ...observed.unscoped.all]
-              : [];
             const priceableSegments = observed
               ? [
                   ...observed.main.priceable,

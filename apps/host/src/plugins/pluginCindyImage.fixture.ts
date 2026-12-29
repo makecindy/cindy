@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
 
-import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../../../desktop/src/main/appSessionState.js';
 import { writeGhostCindyInflightLimit } from '../../../desktop/src/main/cindy-brain/cindyPrefsStore.js';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
@@ -21,8 +21,11 @@ import { getSharp } from '../../../desktop/src/main/utils/lazySharp.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { installHostMediaInvocationRuntime } from '../agent/media-invocation-runtime.js';
+import { createMaintenanceServices } from '../assembly/maintenance-services.js';
+import { createModelServices } from '../assembly/model-services.js';
 import { createHostPluginCindyImagePorts } from '../assembly/plugin-cindy-images.js';
 import { createHostPluginCindyVideoPorts, type HostPluginCindyVideos } from '../assembly/plugin-cindy-videos.js';
+import { createSessionControlAdmission } from '../assembly/wiring/services.js';
 import { hostMediaIngest, hostMediaJournal } from '../media-store.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createHostServerApi } from '../server-api.js';
@@ -44,7 +47,7 @@ export const gatewaySpeech = 'fixture-speech';
 export const gatewayTranscribe = 'fixture-transcribe';
 export const SPEECH = Buffer.from([0xff, 0xfb, 0x90, 0x64, 0x00, 0x00, 0x00, 0x00]);
 export const MP4 = Buffer.from([0x00, 0x00, 0x00, 0x10, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x00, 0x00]);
-const gatewayKey = 'fixture-gateway-key';
+export const gatewayKey = 'fixture-gateway-key';
 const accessToken = 'fixture-access-token';
 const modelAccessHost = 'https://model-access.fixture.invalid';
 
@@ -135,6 +138,8 @@ export interface ImageFixtureOptions {
   syncing?: boolean;
   video?: readonly string[];
   mediaRequest?: boolean;
+  prepare?: () => Promise<unknown>;
+  admission?: 'leased' | 'standalone';
 }
 
 export interface FixtureVideoTask {
@@ -192,7 +197,7 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
 
   const png = await getSharp()({ create: { width: 40, height: 24, channels: 3, background: '#3366ff' } }).png().toBuffer();
   const gw = { posts: 0, paths: [] as string[], bodies: [] as Record<string, unknown>[], held: null as null | { opened: Promise<void>; open(): void },
-    received: Promise.withResolvers<void>(), resultUrl: null as string | null,
+    received: Promise.withResolvers<void>(), resultUrl: null as string | null, expectedKey: gatewayKey,
     tasks: new Map<string, FixtureVideoTask>(), polls: [] as string[], downloads: 0, settleOnContent: true, contentStatus: 200,
     pollGate: null as null | { reached(): void; opened: Promise<void> }, onContent: null as null | (() => void),
     audio: [] as Array<{ path: string; contentType: string; raw: Buffer }> };
@@ -220,9 +225,9 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
         gw.posts += 1;
         gw.paths.push(url.pathname);
         gw.bodies.push(JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>);
-        if (req.headers.authorization !== `Bearer ${gatewayKey}`) return json(401, { error: 'bad key' });
         gw.received.resolve();
         if (gw.held) await gw.held.opened;
+        if (req.headers.authorization !== `Bearer ${gw.expectedKey}`) return json(401, { error: 'bad key' });
         const task: FixtureVideoTask = { id: `video-task-${gw.posts}`, settled: false, status: 'succeeded' };
         gw.tasks.set(task.id, task);
         json(200, { task_id: task.id }, settlementHeaders(task, `ref-${task.id}`));
@@ -232,7 +237,8 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
     const videoTask = /^\/video\/tasks\/([^/]+)(\/content)?$/.exec(url.pathname);
     if (req.method === 'GET' && videoTask) {
       const task = gw.tasks.get(decodeURIComponent(videoTask[1]!));
-      if (!task || req.headers.authorization !== `Bearer ${gatewayKey}`) return json(404, { code: 'NOT_FOUND' });
+      if (req.headers.authorization !== `Bearer ${gw.expectedKey}`) return json(401, { error: 'bad key' });
+      if (!task) return json(404, { code: 'NOT_FOUND' });
       const headers = settlementHeaders(task, `ref-${task.id}`);
       if (!videoTask[2]) {
         gw.polls.push(task.id);
@@ -261,7 +267,7 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
         gw.posts += 1;
         gw.paths.push(url.pathname);
         gw.audio.push({ path: url.pathname, contentType: String(req.headers['content-type'] ?? ''), raw: Buffer.concat(chunks) });
-        if (req.headers.authorization !== `Bearer ${gatewayKey}`) return json(401, { error: 'bad key' });
+        if (req.headers.authorization !== `Bearer ${gw.expectedKey}`) return json(401, { error: 'bad key' });
         if (url.pathname === '/v1/audio/transcriptions') return json(200, { text: 'hello' });
         res.writeHead(200, { 'content-type': 'audio/mpeg' });
         res.end(SPEECH);
@@ -275,9 +281,9 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
         gw.posts += 1;
         gw.paths.push(url.pathname);
         gw.bodies.push(JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>);
-        if (req.headers.authorization !== `Bearer ${gatewayKey}`) return json(401, { error: 'bad key' });
         gw.received.resolve();
         if (gw.held) await gw.held.opened;
+        if (req.headers.authorization !== `Bearer ${gw.expectedKey}`) return json(401, { error: 'bad key' });
         const billing = Buffer.from(JSON.stringify({ cost: 0.25, model: gw.bodies.at(-1)?.model })).toString('base64url');
         json(200, gw.resultUrl ? { url: gw.resultUrl } : { image: png.toString('base64') }, { 'X-Nova-AIGateway-Billing': billing });
       });
@@ -307,13 +313,56 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
     assertProfileWritable: writable,
     holdGeneration: () => hold.generation,
   });
+  const rejectedKeys: string[] = [];
   const access = signedIn
     ? { gateway: { credential: gatewayKey, endpoint: gatewayBase },
-        sync: { getStatus: () => ({ state: 'ok' as const, source: 'server' as const, endpoint: gatewayBase, accountTier: null }) } }
+        reportRejectedKey: (key: string) => { rejectedKeys.push(key); },
+        sync: {
+          rotate: async () => { throw new Error('rotation is not part of this fixture'); },
+          getStatus: () => ({ state: 'ok' as const, source: 'server' as const, endpoint: gatewayBase, accountTier: null }),
+        } }
     : options.syncing
       ? { gateway: { credential: '', endpoint: '' },
-          sync: { getStatus: () => ({ state: 'syncing' as const, source: null, endpoint: null, accountTier: null }) } }
+          reportRejectedKey: (key: string) => { rejectedKeys.push(key); },
+          sync: {
+            rotate: async () => { throw new Error('rotation is not part of this fixture'); },
+            getStatus: () => ({ state: 'syncing' as const, source: null, endpoint: null, accountTier: null }),
+          } }
       : null;
+  const leaseState = { retired: false };
+  const sessionControlAdmission = createSessionControlAdmission(
+    options.admission === 'standalone'
+      ? undefined
+      : {
+          profile: root,
+          assertCurrent() {
+            if (leaseState.retired) throw new Error('Session writer lease retired');
+          },
+        },
+    () => (isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp()),
+    onAppSessionInvalidated,
+  );
+  if (sessionControlAdmission) t.after(() => sessionControlAdmission.dispose());
+  const maintenance = createMaintenanceServices({
+    scheduler: {
+      getSchedulerIfInitialized: () => null,
+      createFromTemplate: async () => { throw new Error('scheduler is not part of this fixture'); },
+      listByTriggerType: () => [],
+      listAll: () => [],
+      get: async () => null,
+    } as never,
+    current: () => sessionControlAdmission?.current() ?? null,
+    holdGeneration: () => hold.generation,
+    assertWritable: writable,
+    provisioning: () => null,
+    receiver: () => null,
+  });
+  const makeGatewayMedia = (readAccess: () => typeof access) => createModelServices({
+    maintenance,
+    operation: { capture: sync => sync },
+    modelAccess: () => readAccess() as never,
+    pricing: { getGatewayMediaBillingCurrency: async () => 'CNY' },
+  }).gatewayMedia;
   const needs = { image: [...(options.declared ?? ['generate', 'edit'])], ...(options.video ? { video: [...options.video] } : {}),
     ...(options.mediaRequest ? { models: ['media_request'] } : {}) };
   const installed = (id: string, name: string, approved: boolean) => ({
@@ -330,7 +379,13 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
   }
   const inFlight = new Map<string, { ghostId: string; sessionId: string | null; remoteHostId?: string | null }>();
   const holds: Array<{ callId: string; budgetMs?: number; released?: true }> = [];
-  const videoSources = { modelAccess: () => access, holdGeneration: () => hold.generation, assertWritable: writable };
+  const gatewayMedia = makeGatewayMedia(() => access);
+  const videoSources = {
+    gatewayMedia: sessionControlAdmission ? () => gatewayMedia : undefined,
+    modelAccess: () => access,
+    holdGeneration: () => hold.generation,
+    assertWritable: writable,
+  };
   const videos: HostPluginCindyVideos | null = options.video ? createHostPluginCindyVideoPorts(videoSources) : null;
   const restarted: HostPluginCindyVideos[] = [];
   t.after(() => {
@@ -351,6 +406,7 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
     sniff: () => null,
     images: {
       ...createHostPluginCindyImagePorts({ modelAccess: () => access, holdGeneration: () => hold.generation, assertWritable: writable }),
+      ...(options.prepare ? { prepare: options.prepare } : {}),
       sessionIdFor: (id, callId) => pluginTaskSourceSessionId(id, callId, {
         pendingSession: (ghostId, pending) => {
           const call = inFlight.get(pending);
@@ -361,16 +417,19 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
     },
     ...(videos ? { videos: {
       ...videos,
+      ...(options.prepare ? { prepare: options.prepare } : {}),
       wait: async () => {},
       holdCall: (_id: string, callId: string, budgetMs: number) => { holds.push({ callId, budgetMs }); },
       releaseCall: (_id: string, callId: string) => { holds.push({ callId, released: true }); },
     } } : {}),
-    ...(videos?.mediaRequests ? { mediaRequests: videos.mediaRequests } : {}),
+    ...(videos?.mediaRequests ? { mediaRequests: options.prepare
+      ? { ...videos.mediaRequests, prepare: options.prepare }
+      : videos.mediaRequests } : {}),
   });
   const controller = new AbortController();
-  const sendAs = (id: string, payload: Record<string, unknown>) => requests.handle(id, { type: 'cindy-request', ...payload },
-    () => live, controller.signal) as Promise<Record<string, unknown>>;
-  const send = (payload: Record<string, unknown>) => sendAs(plugin, payload);
+  const sendAs = (id: string, payload: Record<string, unknown>, prepareSignal?: AbortSignal) => requests.handle(id, { type: 'cindy-request', ...payload },
+    () => live, controller.signal, prepareSignal) as Promise<Record<string, unknown>>;
+  const send = (payload: Record<string, unknown>, prepareSignal?: AbortSignal) => sendAs(plugin, payload, prepareSignal);
 
   const now = Date.now();
   a.db.prepare("INSERT INTO sessions(id,title,working_dir,project_dir,status,source,workspace_kind,agent_kind,created_at,updated_at) VALUES(?,?,?,?,'active','desktop','project','cc',?,?)")
@@ -383,7 +442,7 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
     pending.then(result => assert.fail(`request ended before reaching the gateway: ${JSON.stringify(result)}`)),
   ]);
   return {
-    root, a, gw, hold, send, sendAs, requests, inFlight, controller, reachedGateway, videos, holds, writable, access,
+    root, a, gw, hold, send, sendAs, requests, inFlight, controller, reachedGateway, videos, holds, writable, access, rejectedKeys,
     revokeApproval(id: string = plugin) {
       const current = ghosts.get(id);
       if (current) ghosts.set(id, installed(id, current.manifest.name, false));
@@ -396,10 +455,17 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
     },
     restartVideos(modelAccessReady: () => boolean = () => true) {
       videos?.settlement.stop();
-      const next = createHostPluginCindyVideoPorts({ ...videoSources, modelAccess: () => (modelAccessReady() ? access : null) });
+      const readAccess = () => (modelAccessReady() ? access : null);
+      const nextGatewayMedia = makeGatewayMedia(readAccess);
+      const next = createHostPluginCindyVideoPorts({
+        ...videoSources,
+        gatewayMedia: sessionControlAdmission ? () => nextGatewayMedia : undefined,
+        modelAccess: readAccess,
+      });
       restarted.push(next);
       return next;
     },
+    retireLease() { leaseState.retired = true; },
     holdGateway() {
       const opened = Promise.withResolvers<void>();
       gw.held = { opened: opened.promise, open: () => opened.resolve() };

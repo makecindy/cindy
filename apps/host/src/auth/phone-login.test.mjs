@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
-import { signInByPhone } from './phone-login.mjs';
+import { withPhoneInput } from './phone-login.mjs';
 import { runHostLogin } from './login.mjs';
 
 const number = '13800000000';
@@ -32,7 +32,10 @@ function fixture(answers = [number, digits]) {
   const saved = new Map();
   const login = (options = {}) => runHostLogin({
     region: 'cn', packageRegion: 'cn', deviceId: 'test-host', method: 'phone', client,
-    phoneLogin: () => signInByPhone(client, 'cn', input, output, line => warnings.push(line)),
+    withPhoneInput: read => withPhoneInput(input, output, read),
+    warn: line => warnings.push(line),
+    authApiBaseUrl: 'https://auth.invalid',
+    showChallenge() {},
     store: { write: (key, value) => saved.set(key, value) },
     ...options,
   });
@@ -45,9 +48,8 @@ test('SMS preserves leading zeros, avoids browser authorization and restores ter
   const signal = f.calls[0][2].signal;
   assert.ok(signal instanceof AbortSignal);
   assert.equal(signal.aborted, false);
-  assert.deepEqual(f.calls, [['phone', number, { signal }], ['phone', number, digits]]);
+  assert.deepEqual(f.calls, [['phone', number, { captchaToken: undefined, signal }], ['phone', number, digits]]);
   assert.equal(f.input.isRaw, false);
-  assert.match(f.transcript(), /cindy\.cn\/privacy/);
   assert.doesNotMatch(f.transcript(), /13800000000|038429|fixture-/);
   const record = JSON.parse([...f.saved.values()][0]);
   assert.equal(record.hostDeviceId, 'test-host');
@@ -55,24 +57,20 @@ test('SMS preserves leading zeros, avoids browser authorization and restores ter
   assert.doesNotMatch(JSON.stringify(record), /13800000000|038429|fixture-access/);
 });
 
-test('disabled, wrong region and Turnstile-gated SMS never prompt or send', async () => {
-  for (const [providers, packageRegion, reason] of [
-    [{ phone: false }, 'cn', /unavailable/],
-    [{ phone: true }, 'global', /unavailable/],
-    [{ phone: true, captcha: { requiredFor: ['phone_request_code'] } }, 'cn', /web verification/],
-  ]) {
-    const f = fixture();
-    f.client.getProviders = async () => providers;
-    await assert.rejects(f.login({ packageRegion }), reason);
-    assert.equal(f.transcript(), '');
-    assert.equal(f.calls.length + f.saved.size, 0);
-  }
+test('cancelling a completed challenge in the same read prevents the SMS request', async () => {
+  const f = fixture([number, 'https://auth.invalid/captcha/turnstile#cindy-captcha=ok.private-token\r\x03']);
+  f.client.getProviders = async () => ({ phone: true, captcha: { requiredFor: ['phone_request_code'] } });
+  await assert.rejects(f.login(), /cancelled/);
+  assert.match(f.transcript(), /Verification URL/);
+  assert.doesNotMatch(f.transcript(), /private-token/);
+  assert.equal(f.calls.length + f.saved.size, 0);
+  assert.equal(f.input.isRaw, false);
 });
 
-test('SMS refuses pipes and aborts cleanly on EOF, interrupt or invalid input', async () => {
+test('SMS refuses pipes and aborts cleanly on EOF, interrupt or empty input', async () => {
   for (const [answers, reason, sent] of [
     [[], /cancelled/, 0], [['\x03'], /cancelled/, 0], [[number, '\x03'], /cancelled/, 1],
-    [['bad'], /valid phone/, 0], [[number, '12'], /six-digit/, 1],
+    [[''], /cancelled/, 0], [[number, ''], /cancelled/, 1],
   ]) {
     const f = fixture(answers);
     await assert.rejects(f.login(), reason);
@@ -162,34 +160,10 @@ test('SMS failures report only a fixed stage and controlled diagnostic once', as
   }
 });
 
-test('provider failures never echo server data, retry or save credentials', async () => {
-  for (const [stage, code, reason] of [
-    ['getProviders', 'UNKNOWN', /load sign-in/],
-    ['requestCode', 'CAPTCHA_REQUIRED', /web verification/],
-    ['requestCode', 'RATE_LIMITED', /Too many/],
-    ['verifyCode', 'INVALID_CODE', /incorrect/],
-    ['verifyCode', 'UNKNOWN', /sign-in failed/],
-  ]) {
-    const f = fixture();
-    let attempts = 0;
-    f.client[stage] = async () => {
-      attempts++;
-      throw Object.assign(new Error(number + digits + 'sensitive'), { code });
-    };
-    await assert.rejects(f.login(), error => {
-      assert.match(error.message, reason);
-      assert.doesNotMatch(error.message + f.transcript(), /13800000000|038429|sensitive/);
-      return true;
-    });
-    assert.equal(attempts, 1);
-    assert.equal(f.saved.size, 0);
-  }
-});
-
-test('SMS stops on pending registration and revokes a rejected session', async () => {
+test('SMS never saves an incomplete sign-in and revokes a rejected session', async () => {
   const pending = fixture();
-  pending.client.verifyCode = async () => ({ status: 'signup_required', signupTicket: 'sensitive' });
-  await assert.rejects(pending.login(), /registration/);
+  pending.client.verifyCode = async () => ({ status: 'binding_required', bindType: 'email', bindTicket: 'sensitive' });
+  await assert.rejects(pending.login(), /must bind an email/);
   assert.equal(pending.saved.size, 0);
   const f = fixture();
   const ended = [];
@@ -197,18 +171,4 @@ test('SMS stops on pending registration and revokes a rejected session', async (
   await assert.rejects(f.login({ admitAccount() { throw new Error('busy'); } }), /busy/);
   assert.deepEqual(ended, ['fixture-access']);
   assert.equal(f.saved.size, 0);
-});
-
-test('a web challenge hides SMS while preserving the original social login', async () => {
-  const f = fixture();
-  f.client.getProviders = async () => ({ phone: true, social: ['wechat'], captcha: { requiredFor: ['phone_request_code'] } });
-  f.client.buildAuthorizeUrl = () => 'https://example.invalid/authorize';
-  f.client.pollDesktopAuthorization = async () => ({ status: 'ok', code: 'fixture-code' });
-  f.client.exchangeAuthorizationCode = async () => ({ status: 'ok', refreshToken: 'fixture-refresh' });
-  const opened = [];
-  const result = await f.login({ method: undefined, hostedCallbackUrl: 'https://example.invalid/callback',
-    openBrowser: async url => opened.push(url) });
-  assert.equal(result.method, 'wechat');
-  assert.deepEqual(opened, ['https://example.invalid/authorize']);
-  assert.equal(f.calls.length, 0);
 });

@@ -85,7 +85,7 @@ test('journal assembly has no production importers or installed writer', () => {
     /provider-share-direct-journal|createHostShareDirectJournal|createShareDirectJournalCore/.test(
       fs.readFileSync(path.join(root, file), 'utf8')));
   assert.deepEqual(readers.sort(), ['agent/wave4/providerShareDirectJournalCore.ts',
-    'assembly/provider-share-direct-journal.ts'].map(file => path.normalize(file)));
+    'assembly/provider-share-direct-journal.ts', 'assembly/provider-share-guest-runtime.ts'].map(file => path.normalize(file)));
 });
 
 test('acknowledges historical receipts once after a restart and a route switch', async t => {

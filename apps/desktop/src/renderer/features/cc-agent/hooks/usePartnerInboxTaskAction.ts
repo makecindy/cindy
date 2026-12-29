@@ -1,6 +1,7 @@
 import { useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isSharedTaskPeer } from '@cindy/device-link';
+import { isHandledCompletedTask } from '@cindy/maker-shared/live-task-priority';
 import { isOfflineArchiveIntent } from '@cindy/maker-shared/offline-inbox-intent';
 
 import {
@@ -59,6 +60,11 @@ export function usePartnerInboxTaskAction() {
           }
           if (isRemoteSessionWriteBlocked(session)) {
             toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
+            return;
+          }
+          if (isHandledCompletedTask(session)) {
+            if (await markCompletedTaskHandled(session.id, session, true)) return 'handled' as const;
+            toast.error(t('ccAgent.sidebar.unarchiveFailed'));
             return;
           }
           await unarchiveSession(session.id, statusWriteTarget);

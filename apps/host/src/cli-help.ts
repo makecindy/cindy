@@ -67,7 +67,10 @@ export const HOST_CLI_COMMANDS: readonly HostCliCommand[] = [
     name: 'stop',
     group: 'run',
     summary: 'Stop the running Host',
-    usage: [['stop', 'Ask the running Host to stop']],
+    usage: [['stop', 'Ask the running Host to stop'],
+      ['stop --for=upgrade|uninstall [--check | --if-idle]', 'Windows: stop safely before the installed files are replaced or removed']],
+    options: [['--check', 'Only report whether the Host is running and busy'],
+      ['--if-idle', 'Do not stop while a task is running']],
   },
   {
     name: 'login',
@@ -77,15 +80,16 @@ export const HOST_CLI_COMMANDS: readonly HostCliCommand[] = [
     options: [
       ['--region=cn|global', 'Choose the account region (defaults to this release)'],
       ['--org=<domain-or-id>', 'Sign in through your organization'],
-      ['--method=<id>', 'Select a method. Use --method=phone for SMS in an interactive terminal where supported'],
-      ['--no-open', 'Print the sign-in link instead of opening a browser'],
+      ['--method=<id>', 'Choose a sign-in method without being asked'],
+      ['--no-open', 'Print the sign-in link for a browser on this or another device'],
     ],
     notes: [
       'Cindy email verification codes are not supported here.',
-      'SMS requires an existing account and a server that allows phone sign-in without browser verification.',
+      'With --no-open on another device, paste the final browser address back into this terminal within 60 seconds. Never share that address.',
+      'When available, use --method=phone in an interactive terminal. Complete any challenge on a device with a browser.',
       'Sign in with a social account offered by this command (--method=<id>) or through your organization (--org=<domain-or-id>).',
     ],
-    examples: ['cindy-host login --region=cn', 'cindy-host login --method=phone', 'cindy-host login --org=example.com'],
+    examples: ['cindy-host login --region=cn', 'cindy-host login --org=example.com'],
   },
   {
     name: 'providers',
@@ -200,7 +204,7 @@ export function resolveHelpRequest(argv: readonly string[]): { topic: string | n
   const [first, ...rest] = argv;
   if (first === undefined) return null;
   if (HELP_FLAGS.has(first)) return { topic: null };
-  if (first === 'help') return { topic: rest[0] ?? null };
+  if (first === 'help') return { topic: HELP_FLAGS.has(rest[0]) ? first : rest[0] ?? null };
   if (rest.some(arg => HELP_FLAGS.has(arg))) return { topic: first };
   return null;
 }

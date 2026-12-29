@@ -8,6 +8,18 @@ const error = 'Error running remote compact task: invalid_encrypted_content';
 
 function Fixture({ kind }: { kind: string }) {
   const [retries, setRetries] = useState(0);
+  const [continues, setContinues] = useState(0);
+  if (kind.startsWith('media-')) {
+    const errorText = 'ACP session/prompt failed (-32603): mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824';
+    const props = { agentKind: 'acp' as const, sessionSource: 'desktop', errorReason: 'acp-request-failed' };
+    const resume = async () => setContinues(value => value + 1);
+    return <div className="p-4" data-continues={continues} data-retries={retries}>
+      {kind === 'media-tail'
+        ? <ErrorTailErrorBanner {...props} errorText={errorText} onContinue={resume} onDismiss={() => {}} />
+        : <ErrorBanner {...props} error={errorText} onContinueAfterError={resume} retryText="Check the image"
+            onRetry={() => setRetries(value => value + 1)} />}
+    </div>;
+  }
   if (kind === 'input-item-limit') {
     return <div className="p-4">
       <ErrorTailErrorBanner errorText="API Error: 400 Invalid input: Maximum of 256 items allowed in input."

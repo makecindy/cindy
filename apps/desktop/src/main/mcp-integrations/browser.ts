@@ -38,6 +38,7 @@ import {
 } from './browser-managed-config.js';
 import {
   assertManagedBrowserStopped,
+  managedBrowserNeedsStopFromStatus,
   cleanupCopiedLoginsThen,
   RealProfileError,
   createBrowserProfileLifecycleQueue,
@@ -104,17 +105,18 @@ export async function openManagedBrowserForLogin(
   options?: { assertBeforeStart?: () => void },
 ): Promise<void> {
   options?.assertBeforeStart?.();
-  const status = await externalBackend.call({ action: 'status' });
+  const status = await externalBackend.call({ action: 'status' }).catch(() => {
+    throw new BrowserOpenForLoginError('BROWSER_STATUS_UNAVAILABLE');
+  });
   if (!status.ok) {
-    throw new Error(
-      status.message === FOREIGN_AGENT_BROWSER_ERROR || status.message?.includes('Another Cindy')
-        ? FOREIGN_AGENT_BROWSER_ERROR
-        : (status.message ?? `browser status failed (HTTP ${status.status ?? '?'})`),
-    );
+    if (status.message === FOREIGN_AGENT_BROWSER_ERROR || status.message?.includes('Another Cindy')) {
+      throw new Error(FOREIGN_AGENT_BROWSER_ERROR);
+    }
+    throw new BrowserOpenForLoginError('BROWSER_STATUS_UNAVAILABLE');
   }
   const running = (status.data as { running?: unknown } | undefined)?.running;
   if (running !== true && running !== false) {
-    throw new Error('browser status did not report whether the managed browser is running');
+    throw new BrowserOpenForLoginError('BROWSER_STATUS_UNAVAILABLE');
   }
   const proxyMode = (status.data as { proxy?: { mode?: unknown } } | undefined)?.proxy?.mode;
   if (!running || proxyMode === 'unknown') {
@@ -149,7 +151,9 @@ const { readBrowserBackendSettings, readBrowserBackendSettingsState, writeBrowse
 const { loadUserBrowserRecipes, userRecipesDir, writeUserRecipe } = ports.recipes;
 const managedLaunch = ports.managedLaunch ?? {};
 const managedPort = managedLaunch.cdpPort ?? MANAGED_CDP_PORT;
-const createRsbBackend = () => ports.createEmbeddedBackend(id => resolveSessionUploadRoots(id));
+let currentRsbBackend: BrowserBackend | null = null;
+const createRsbBackend = () =>
+  (currentRsbBackend = ports.createEmbeddedBackend(id => resolveSessionUploadRoots(id)));
 
 
 const logger = createLogger('mcp/cindy_browser');
@@ -372,8 +376,18 @@ function setUserBrowserPageControlProvider(
 
 let currentUserBrowserBackend: UserBrowserBackend | null = null;
 function clearUserBrowserMarksForSession(sessionId: string): void {
-  if (backendController.kind !== 'user-browser') return;
-  void currentUserBrowserBackend?.clearSessionMarks(sessionId).catch(() => undefined);
+  if (backendController.kind === 'user-browser') {
+    void currentUserBrowserBackend?.clearSessionMarks(sessionId).catch(() => undefined);
+    return;
+  }
+  if (backendController.kind === 'rsb-webview') {
+    void Promise.resolve(currentRsbBackend?.clearSessionMarks?.(sessionId)).catch(() => undefined);
+  }
+}
+
+function clearEmbeddedBrowserMarksForSession(sessionId: string): void {
+  if (backendController.kind !== 'rsb-webview') return;
+  void Promise.resolve(currentRsbBackend?.clearSessionMarks?.(sessionId)).catch(() => undefined);
 }
 
 function createUserBrowserBackend(): UserBrowserBackend {
@@ -429,8 +443,11 @@ async function stopExternalRuntimeIfUsed(): Promise<void> {
   if (patch) {
     applyManagedConfig({ ...lastProxyLaunch, ...patch });
   }
-  const status = await externalChromeBackend.call({ action: 'status' });
-  const stop = await externalChromeBackend.call({ action: 'stop' });
+  const status = await externalChromeBackend.call({ action: 'status' }).catch(() => {
+    throw new RealProfileError('BROWSER_STATUS_UNAVAILABLE', 'The agent browser status request failed.');
+  });
+  managedBrowserNeedsStopFromStatus(status);
+  const stop = await externalChromeBackend.call({ action: 'stop' }).catch(() => null);
   try {
     assertManagedBrowserStopped({ status, stop });
   } catch (err) {
@@ -442,7 +459,7 @@ async function stopExternalRuntimeIfUsed(): Promise<void> {
     }
     throw err;
   }
-  if (!stop.ok) {
+  if (!stop?.ok) {
     throw new RealProfileError(
       'STOP_FAILED',
       'Could not stop the agent browser before changing copied logins.',
@@ -621,5 +638,5 @@ function disposeBrowserRuntime(): Promise<void> {
   externalChromeBackend.beginQuiescence();
   return backendController.dispose().finally(() => externalBackend.dispose());
 }
-return { setBrowserSessionUploadRootResolver, setUserBrowserPageControlProvider, clearUserBrowserMarksForSession, setActiveBrowserBackendKind, setBrowserUseRealProfile, getBrowserMcpDeps, getBrowserAvailability, getActiveBrowserBackendKind, getManagedBrowserIdentity, recoverActiveBrowserBackend, getBrowserBackendHealth, createBrowserSettingsHandlers, openBrowserForLogin, disposeBrowserRuntime, commitHostBrowserBackendKind };
+return { setBrowserSessionUploadRootResolver, setUserBrowserPageControlProvider, clearUserBrowserMarksForSession, clearEmbeddedBrowserMarksForSession, setActiveBrowserBackendKind, setBrowserUseRealProfile, getBrowserMcpDeps, getBrowserAvailability, getActiveBrowserBackendKind, getManagedBrowserIdentity, recoverActiveBrowserBackend, getBrowserBackendHealth, createBrowserSettingsHandlers, openBrowserForLogin, disposeBrowserRuntime, commitHostBrowserBackendKind };
 }

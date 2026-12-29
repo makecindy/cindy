@@ -1,3 +1,5 @@
+import type { Maker } from '@cindy/maker-core';
+
 type OrcaRole = 'lead' | 'worker';
 
 interface OrcaRoleCreateOpts {
@@ -46,4 +48,23 @@ export function rememberOrcaSessionRole(sessionId: string, role: OrcaRole | null
 
 export function clearOrcaMcpHydrated(sessionId: string): void {
   orcaMcpSessions.delete(sessionId);
+}
+
+export async function releaseOrcaWorkerRuntime(
+  maker: Pick<Maker, 'getSession'> | undefined,
+  sessionId: string,
+  assertCurrent: () => void,
+): Promise<void> {
+  assertCurrent();
+  const session = maker?.getSession(sessionId);
+  if (!session?.isRemoteOrcaWorker() || session.getStatus() === 'closed' || session.getStatus() === 'error') return;
+  await session.setVendorOptions({ orcaRemoteWorker: false, orcaRemoteLead: null });
+  assertCurrent();
+  const current = maker?.getSession(sessionId);
+  if (current !== session) {
+    if (current?.isRemoteOrcaWorker()) throw new Error('Orca Worker runtime changed during release');
+    return;
+  }
+  clearOrcaMcpHydrated(sessionId);
+  knownNonOrcaSessionIds.delete(sessionId);
 }

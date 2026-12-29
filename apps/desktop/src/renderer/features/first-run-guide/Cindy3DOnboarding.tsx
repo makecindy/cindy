@@ -232,6 +232,7 @@ export function Cindy3DOnboarding({ copy, onSkip, onComplete }: Cindy3DOnboardin
     const stage = stageRef.current;
     if (!canvas || !stage) return;
     let disposed = false;
+    const controller = new AbortController();
 
     const showStill = () => {
       if (disposed) return;
@@ -240,6 +241,7 @@ export function Cindy3DOnboarding({ copy, onSkip, onComplete }: Cindy3DOnboardin
       requestDraw();
     };
     const onContextLost = () => {
+      controller.abort();
       stageViewRef.current?.dispose();
       stageViewRef.current = null;
       showStill();
@@ -258,6 +260,7 @@ export function Cindy3DOnboarding({ copy, onSkip, onComplete }: Cindy3DOnboardin
       observer?.disconnect();
       canvas.removeEventListener('webglcontextlost', onContextLost);
       window.removeEventListener('resize', resize);
+      controller.abort();
       stageViewRef.current?.dispose();
       stageViewRef.current = null;
     };
@@ -267,9 +270,9 @@ export function Cindy3DOnboarding({ copy, onSkip, onComplete }: Cindy3DOnboardin
     }
 
     void import('./cindy-3d/stage.js')
-      .then(({ createStage }) => createStage(canvas, pages.length))
+      .then(({ createStage }) => createStage(canvas, pages.length, controller.signal))
       .then((view) => {
-        if (disposed) {
+        if (controller.signal.aborted) {
           view.dispose();
           return;
         }
