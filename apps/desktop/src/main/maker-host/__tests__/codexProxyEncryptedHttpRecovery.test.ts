@@ -107,6 +107,10 @@ async function readBody(req: IncomingMessage): Promise<string> {
 }
 
 const AUDIO_ERROR = { error: { type: 'invalid_request_error', param: 'input', message: 'Audio input is not available.' } };
+const UNSUPPORTED_AUDIO_ERROR = { error: {
+  type: 'invalid_request_error', param: 'input', code: 'unsupported_parameter',
+  message: 'Audio input is not supported for this request.',
+} };
 const AUDIO_PART = { type: 'input_audio', audio_url: 'data:audio/mpeg;base64,SUQz' };
 const AUDIO_HISTORY = {
   model: 'gpt-6.2-sol',
@@ -138,7 +142,7 @@ describe('Codex historic tool audio recovery (#11278)', () => {
     await disposeCodexProxy();
   });
 
-  it('recovers text-only replay and scopes later stripping to the recovered thread, model and upstream', async () => {
+  it.each([AUDIO_ERROR, UNSUPPORTED_AUDIO_ERROR])('recovers text-only replay of "$error.message" only for the same thread, model and upstream', async rejection => {
     const sent: typeof AUDIO_HISTORY[] = [];
     let acceptsAudio = false;
     const upstream = createServer(async (req, res) => {
@@ -146,7 +150,7 @@ describe('Codex historic tool audio recovery (#11278)', () => {
       sent.push(body);
       const hasAudio = JSON.stringify(body.input).includes('input_audio');
       res.writeHead(hasAudio && !acceptsAudio ? 400 : 200, { 'content-type': 'application/json', connection: 'close' });
-      res.end(JSON.stringify(hasAudio && !acceptsAudio ? AUDIO_ERROR : { id: 'resp_ok', output: [] }));
+      res.end(JSON.stringify(hasAudio && !acceptsAudio ? rejection : { id: 'resp_ok', output: [] }));
     });
     await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
     proxyUpstream.url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
@@ -164,9 +168,10 @@ describe('Codex historic tool audio recovery (#11278)', () => {
       expect(sent[1]!.input).toEqual(expected);
       expect(JSON.stringify(AUDIO_HISTORY)).toBe(original);
 
-      expect((await postReplay(AUDIO_HISTORY)).status).toBe(200);
+      const nextTurn = { role: 'user', content: 'Summarize the result.' };
+      expect((await postReplay({ ...AUDIO_HISTORY, input: [...AUDIO_HISTORY.input, nextTurn] })).status).toBe(200);
       expect(sent).toHaveLength(3);
-      expect(sent[2]!.input).toEqual(expected);
+      expect(sent[2]!.input).toEqual([...expected, nextTurn]);
       acceptsAudio = true;
       await postReplay(AUDIO_HISTORY, 'thread-other');
       expect(sent.at(-1)!.input).toEqual(AUDIO_HISTORY.input);
@@ -204,9 +209,9 @@ describe('Codex historic tool audio recovery (#11278)', () => {
     }
   });
 
-  it('does not retry unrelated failures or user audio, and retries a matching rejection at most once', async () => {
+  it.each([AUDIO_ERROR, UNSUPPORTED_AUDIO_ERROR])('retries "$error.message" at most once and skips unrelated failures and user audio', async rejection => {
     const sent: unknown[] = [];
-    let error = AUDIO_ERROR;
+    let error = rejection;
     let status = 400;
     const upstream = createServer(async (req, res) => {
       sent.push(JSON.parse(await readBody(req)));
@@ -219,10 +224,10 @@ describe('Codex historic tool audio recovery (#11278)', () => {
       setCodexProxyAuthInjection('oauth-bearer');
       await ensureCodexProxyReady();
       registerComposed('session-audio', 'thread-audio', 'PRODUCT_PROMPT');
-      error = { error: { ...AUDIO_ERROR.error, message: 'Invalid audio format.' } };
+      error = { error: { ...rejection.error, message: 'Invalid audio format.' } };
       expect((await postReplay(AUDIO_HISTORY)).status).toBe(400);
       expect(sent).toHaveLength(1);
-      error = AUDIO_ERROR;
+      error = rejection;
       status = 500;
       expect((await postReplay(AUDIO_HISTORY)).status).toBe(500);
       expect(sent).toHaveLength(2);
@@ -231,7 +236,7 @@ describe('Codex historic tool audio recovery (#11278)', () => {
       expect(sent).toHaveLength(3);
       const rejected = await postReplay(AUDIO_HISTORY);
       expect(rejected.status).toBe(400);
-      expect(JSON.parse(rejected.body)).toEqual(AUDIO_ERROR);
+      expect(JSON.parse(rejected.body)).toEqual(rejection);
       expect(sent).toHaveLength(5);
     } finally {
       upstream.closeAllConnections();
@@ -430,7 +435,8 @@ describe('codex body recovery after WebSocket → HTTP fallback', () => {
   it.each([
     { reason: 'encrypted_content', history: HISTORY, error: ENCRYPTED_ERROR, rejectedField: 'encrypted_content' },
     { reason: 'responses_tool_audio', history: { ...AUDIO_HISTORY, stream: true }, error: { type: 'error', status: 400, ...AUDIO_ERROR }, rejectedField: 'input_audio' },
-  ])('repairs $reason on the first HTTP replay instead of waiting for an upstream 400', async ({ reason, history, error, rejectedField }) => {
+    { reason: 'responses_tool_audio', history: { ...AUDIO_HISTORY, stream: true }, error: { type: 'error', status: 400, ...UNSUPPORTED_AUDIO_ERROR }, rejectedField: 'input_audio' },
+  ])('repairs $reason for "$error.error.message" on the first HTTP replay instead of waiting for an upstream 400', async ({ reason, history, error, rejectedField }) => {
     const httpBodies: string[] = [];
     const upstream = createServer(async (req, res) => {
       const body = await readBody(req);

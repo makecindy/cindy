@@ -1560,13 +1560,31 @@ export function createResponsesCumulativeAudioRecoveryRule(): RecoveryRule {
   };
 }
 
+function isUnsupportedResponsesAudioInput(text: string): boolean {
+  if (!/Audio input is not supported/i.test(text)) return false;
+  const details = text.trim().replace(/^Bad request\r?\n/i, '');
+  const unsupported = /^Audio input is not supported for this request\.$/i;
+  if (!details.startsWith('{')) {
+    return unsupported.test(details.replace(/^(?:unsupported_parameter\r?\n)?(?:invalid_request_error\r?\n)?/, ''));
+  }
+  let frame: unknown;
+  try { frame = JSON.parse(details); } catch { return false; }
+  if (!isPlainObject(frame) || (frame.status != null && frame.status !== 400 && frame.status !== 422)) return false;
+  const error = frame.error ?? frame;
+  return isPlainObject(error)
+    && (error.type == null || error.type === 'invalid_request_error')
+    && (error.param == null || error.param === 'input')
+    && (error.code == null || error.code === 'unsupported_parameter')
+    && typeof error.message === 'string' && unsupported.test(error.message);
+}
+
 export function createResponsesToolAudioRecoveryRule(opts: {
   onRetry?: RecoveryRule['onRetry'];
 } = {}): RecoveryRule {
   return {
     id: 'responses_tool_audio',
     enabled: () => true,
-    matches: text => /\bAudio input is not available\./i.test(text),
+    matches: text => /\bAudio input is not available\./i.test(text) || isUnsupportedResponsesAudioInput(text),
     strip: stripResponsesToolAudioFromBody,
     useUpstreamModel: true,
     applyOnUnmatchedRetry: false,
