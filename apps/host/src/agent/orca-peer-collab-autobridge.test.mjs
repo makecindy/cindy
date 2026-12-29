@@ -5455,3 +5455,99 @@ test('SB-4.06/4.09/4.10-N P1-P4 & Point 3 Host: real coordinator-deps handoff su
     await hPt3Cold.closeWithoutDelete();
   });
 });
+
+test('Host: clears peer assignment tracking on manual stop, explicit idle, and archive while preserving ordinary waiting_peer', async () => {
+  await withPeerCollabFlag(true, async () => {
+    const h = await openRealHostOrcaEnv();
+    try {
+      seedTeam(h.rawDb, 'team-hab', 'lead-hab', [
+        { workerId: 'wh-a1', sessionId: 'sh-a1', label: 'Alpha' },
+        { workerId: 'wh-a2', sessionId: 'sh-a2', label: 'Beta' },
+      ]);
+      await h.hub.setTeamLinks({
+        teamId: 'team-hab',
+        actor: 'lead',
+        changes: [{ memberASessionId: 'sh-a1', memberBSessionId: 'sh-a2', action: 'connect' }],
+      });
+
+      const d1 = await h.team.sendToWorker({
+        callerLeadSessionId: 'lead-hab',
+        targetSessionId: 'sh-a1',
+        message: 'Host Task 1 manual stop',
+      });
+      assert.equal(d1.ok, true);
+      await settleUntil(() => h.maker.getSession('sh-a1')?.isTurnRunning() === true, 'sh-a1 running d1');
+      assert.equal(h.team.hasPendingWorkerReport('sh-a1'), true);
+      assert.equal(h.team.hasPendingWorkerReports('lead-hab'), true);
+
+      markManualInterrupt('sh-a1', 'user_stop');
+      await h.finishTurn('sh-a1', 'Host partial stopped output');
+      assert.deepEqual(h.team.getWorkerPendingLeadAssignments('sh-a1'), []);
+      assert.equal(h.team.hasPendingWorkerReport('sh-a1'), false);
+      assert.equal(h.team.hasPendingWorkerReports('lead-hab'), false);
+      assert.equal((h.deliveredTurns.get('lead-hab') ?? []).length, 0);
+
+      const d2 = await h.team.sendToWorker({
+        callerLeadSessionId: 'lead-hab',
+        targetSessionId: 'sh-a1',
+        message: 'Host Task 2 ask peer',
+      });
+      assert.equal(d2.ok, true);
+      await settleUntil(() => h.maker.getSession('sh-a1')?.isTurnRunning() === true, 'sh-a1 running d2');
+      const id2 = (h.deliveredTurns.get('sh-a1') ?? []).at(-1).clientId;
+      const ask = await h.hub.sendPeerMessage({
+        senderSessionId: 'sh-a1',
+        recipientSessionId: 'sh-a2',
+        requestId: 'hab-ask-1',
+        messageKind: 'request',
+        expectsReply: true,
+        body: 'Need Beta check',
+      });
+      assert.equal(ask.ok, true);
+      await h.finishTurn('sh-a1', 'Waiting for Beta on Host');
+      assert.equal(
+        h.team.getWorkerPendingLeadAssignments('sh-a1').find((a) => a.assignmentId === id2)?.status,
+        'waiting_peer',
+      );
+      assert.equal(h.team.hasPendingWorkerReport('sh-a1'), true);
+      assert.equal(h.team.hasPendingWorkerReports('lead-hab'), true);
+
+      const ackDone = await h.team.idleWorker({
+        callerLeadSessionId: 'lead-hab',
+        workerId: 'wh-a1',
+        expectedStatus: 'done',
+      });
+      assert.equal(ackDone.ok, false);
+      assert.equal(ackDone.errorCode, 'WORKER_STATE_CHANGED');
+      assert.equal(h.team.hasPendingWorkerReport('sh-a1'), true);
+
+      const explicitIdle = await h.team.idleWorker({
+        callerLeadSessionId: 'lead-hab',
+        workerId: 'wh-a1',
+      });
+      assert.equal(explicitIdle.ok, true);
+      assert.deepEqual(h.team.getWorkerPendingLeadAssignments('sh-a1'), []);
+      assert.equal(h.team.hasPendingWorkerReport('sh-a1'), false);
+      assert.equal(h.team.hasPendingWorkerReports('lead-hab'), false);
+
+      const d3 = await h.team.sendToWorker({
+        callerLeadSessionId: 'lead-hab',
+        targetSessionId: 'sh-a1',
+        message: 'Host Task 3 archive',
+      });
+      assert.equal(d3.ok, true);
+      await settleUntil(() => h.maker.getSession('sh-a1')?.isTurnRunning() === true, 'sh-a1 running d3');
+      assert.equal(h.team.hasPendingWorkerReport('sh-a1'), true);
+      const archived = await h.team.archiveWorker({
+        callerLeadSessionId: 'lead-hab',
+        workerId: 'wh-a1',
+      });
+      assert.equal(archived.ok, true);
+      assert.deepEqual(h.team.getWorkerPendingLeadAssignments('sh-a1'), []);
+      assert.equal(h.team.hasPendingWorkerReport('sh-a1'), false);
+      assert.equal(h.team.hasPendingWorkerReports('lead-hab'), false);
+    } finally {
+      await h.closeWithoutDelete();
+    }
+  });
+});

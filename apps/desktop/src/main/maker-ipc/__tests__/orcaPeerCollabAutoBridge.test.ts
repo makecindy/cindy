@@ -193,6 +193,7 @@ function createDesktopPr4Harness(opts: DesktopPr4HarnessOptions = {}) {
   const sessionInstanceIds = new Map<string, string>();
   const manualInterrupts = new Map<string, { markedAt: number; reason: string }>();
   const deliveredTurns = new Map<string, Array<{ clientId: string; text: string; turnGeneration: number; mode: 'turn' | 'steer' }>>();
+  const leadReportsSettled: string[] = [];
   const autoBridgeCalls: Array<{
     leadSessionId: string;
     message: string;
@@ -704,6 +705,9 @@ function createDesktopPr4Harness(opts: DesktopPr4HarnessOptions = {}) {
     clearManualInterrupt: (sid) => { manualInterrupts.delete(sid); },
     restoreManualInterrupt: (sid, snap) => { manualInterrupts.set(sid, snap); },
     broadcastOrcaWorkerChanged: () => {},
+    onLeadWorkerReportsSettled: (leadSessionId) => {
+      leadReportsSettled.push(leadSessionId);
+    },
     dispatchWorkerMessage: async ({ targetSessionId, message, workerId, initialTaskClientId, delivery, dispatchMeta, onAccepted, onAcceptedRollback, onAcceptedCommit }) => {
       const res = await dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
         targetSessionId,
@@ -906,6 +910,7 @@ function createDesktopPr4Harness(opts: DesktopPr4HarnessOptions = {}) {
     manualInterrupts,
     deliveredTurns,
     autoBridgeCalls,
+    leadReportsSettled,
     lastDeliveredSnapshots,
     ensureLiveSession,
     rebuildSessionInstance,
@@ -6759,5 +6764,126 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
         await h2.dispose();
       }
     }
+  });
+
+  it('clears peer assignment tracking on manual stop, explicit idle, archive, and clearAutoBridgeState while preserving ordinary waiting_peer', async () => {
+    const h = createDesktopPr4Harness();
+    disposers.push(() => h.dispose());
+    seedTeam(h.rawDb, 'team-abandon', 'lead-abandon', [
+      { workerId: 'w-a1', sessionId: 's-a1', label: 'Alpha' },
+      { workerId: 'w-a2', sessionId: 's-a2', label: 'Beta' },
+    ]);
+    await h.hub.setTeamLinks({
+      teamId: 'team-abandon',
+      actor: 'lead',
+      changes: [{ memberASessionId: 's-a1', memberBSessionId: 's-a2', action: 'connect' }],
+    });
+
+    const d1 = await h.team.sendToWorker({
+      callerLeadSessionId: 'lead-abandon',
+      targetSessionId: 's-a1',
+      message: 'Task 1 manual stop',
+    });
+    expect(d1.ok).toBe(true);
+    expect(h.team.hasPendingWorkerReport('s-a1')).toBe(true);
+    expect(h.team.hasPendingWorkerReports('lead-abandon')).toBe(true);
+
+    h.manualInterrupts.set('s-a1', { markedAt: Date.now(), reason: 'user_stop' });
+    await h.completeTurn('s-a1', 'Partial stopped output');
+    expect(h.autoBridgeCalls).toHaveLength(0);
+    expect(h.team.getWorkerPendingLeadAssignments('s-a1')).toEqual([]);
+    expect(h.team.hasPendingWorkerReport('s-a1')).toBe(false);
+    expect(h.team.hasPendingWorkerReports('lead-abandon')).toBe(false);
+    expect(h.leadReportsSettled).toEqual(['lead-abandon']);
+
+    const d2a = await h.team.sendToWorker({
+      callerLeadSessionId: 'lead-abandon',
+      targetSessionId: 's-a1',
+      message: 'Task 2a wait peer',
+    });
+    const d2b = await h.team.sendToWorker({
+      callerLeadSessionId: 'lead-abandon',
+      targetSessionId: 's-a2',
+      message: 'Task 2b parallel',
+    });
+    expect(d2a.ok).toBe(true);
+    expect(d2b.ok).toBe(true);
+    const id2a = (h.deliveredTurns.get('s-a1') ?? []).at(-1)!.clientId;
+
+    const askPeer = await h.hub.sendPeerMessage({
+      senderSessionId: 's-a1',
+      recipientSessionId: 's-a2',
+      requestId: 'abandon-ask-1',
+      messageKind: 'request',
+      expectsReply: true,
+      body: 'Need peer input',
+    });
+    expect(askPeer.ok).toBe(true);
+    await h.completeTurn('s-a1', 'Waiting on Beta');
+    expect(h.team.getWorkerPendingLeadAssignments('s-a1').find((a) => a.assignmentId === id2a)?.status).toBe('waiting_peer');
+    expect(h.team.hasPendingWorkerReport('s-a1')).toBe(true);
+    expect(h.team.hasPendingWorkerReports('lead-abandon')).toBe(true);
+    expect(h.leadReportsSettled).toEqual(['lead-abandon']);
+
+    const doneAckWhileWaiting = await h.team.idleWorker({
+      callerLeadSessionId: 'lead-abandon',
+      workerId: 'w-a1',
+      expectedStatus: 'done',
+    });
+    expect(doneAckWhileWaiting.ok).toBe(false);
+    if (!doneAckWhileWaiting.ok) expect(doneAckWhileWaiting.errorCode).toBe('WORKER_STATE_CHANGED');
+    const idleOnlyReleaseWhileWaiting = await h.team.archiveWorker({
+      callerLeadSessionId: 'lead-abandon',
+      workerId: 'w-a1',
+      onlyIfIdle: true,
+    });
+    expect(idleOnlyReleaseWhileWaiting.ok).toBe(false);
+    if (!idleOnlyReleaseWhileWaiting.ok) expect(idleOnlyReleaseWhileWaiting.errorCode).toBe('WORKER_STATE_CHANGED');
+    expect(h.team.getWorkerPendingLeadAssignments('s-a1').find((a) => a.assignmentId === id2a)?.status).toBe('waiting_peer');
+    expect(h.team.hasPendingWorkerReport('s-a1')).toBe(true);
+
+    h.manualInterrupts.set('s-a2', { markedAt: Date.now(), reason: 'user_stop' });
+    await h.completeTurn('s-a2', 'Stopped Beta while Alpha still waiting');
+    expect(h.team.hasPendingWorkerReport('s-a2')).toBe(false);
+    expect(h.team.hasPendingWorkerReport('s-a1')).toBe(true);
+    expect(h.team.hasPendingWorkerReports('lead-abandon')).toBe(true);
+    expect(h.leadReportsSettled).toEqual(['lead-abandon']);
+
+    const explicitIdle = await h.team.idleWorker({
+      callerLeadSessionId: 'lead-abandon',
+      workerId: 'w-a1',
+    });
+    expect(explicitIdle.ok).toBe(true);
+    expect(h.team.getWorkerPendingLeadAssignments('s-a1')).toEqual([]);
+    expect(h.team.hasPendingWorkerReport('s-a1')).toBe(false);
+    expect(h.team.hasPendingWorkerReports('lead-abandon')).toBe(false);
+    expect(h.leadReportsSettled).toEqual(['lead-abandon', 'lead-abandon']);
+
+    const d3 = await h.team.sendToWorker({
+      callerLeadSessionId: 'lead-abandon',
+      targetSessionId: 's-a1',
+      message: 'Task 3 archive',
+    });
+    expect(d3.ok).toBe(true);
+    expect(h.team.hasPendingWorkerReport('s-a1')).toBe(true);
+    const archived = await h.team.archiveWorker({
+      callerLeadSessionId: 'lead-abandon',
+      workerId: 'w-a1',
+    });
+    expect(archived.ok).toBe(true);
+    expect(h.team.getWorkerPendingLeadAssignments('s-a1')).toEqual([]);
+    expect(h.team.hasPendingWorkerReport('s-a1')).toBe(false);
+    expect(h.team.hasPendingWorkerReports('lead-abandon')).toBe(false);
+    expect(h.leadReportsSettled).toEqual(['lead-abandon', 'lead-abandon', 'lead-abandon']);
+
+    h.team.restoreWorkerLeadAssignments('s-a2', [
+      { assignmentId: 'restored-a2', workerId: 'w-a2', leadSessionId: 'lead-abandon', status: 'waiting_peer' },
+    ]);
+    expect(h.team.hasPendingWorkerReport('s-a2')).toBe(true);
+    expect(h.team.hasPendingWorkerReports('lead-abandon')).toBe(true);
+    h.team.clearAutoBridgeState('s-a2');
+    expect(h.team.hasPendingWorkerReport('s-a2')).toBe(false);
+    expect(h.team.hasPendingWorkerReports('lead-abandon')).toBe(false);
+    expect(h.leadReportsSettled).toEqual(['lead-abandon', 'lead-abandon', 'lead-abandon', 'lead-abandon']);
   });
 });
