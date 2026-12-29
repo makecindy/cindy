@@ -19,7 +19,15 @@ export interface ChatHistoryReaderDeps {
 }
 
 type ChatHistoryReadResult = ControlResult<
-  { page: HistoryPage<HistoryMessage> },
+  {
+    page: HistoryPage<HistoryMessage>;
+    unreadRemoteSessions?: Array<{
+      sessionId: string;
+      deviceId: string;
+      errorCode: HistoryReadErrorCode;
+      message: string;
+    }>;
+  },
   HistoryReadErrorCode
 >;
 
@@ -123,13 +131,40 @@ export async function readChatHistoryMessages(
 ): Promise<ChatHistoryReadResult> {
   const sessionIds = args.sessionIds ?? [];
   const valuesWithSeparator = sessionIds.filter((value) => value.includes('::'));
-  if (valuesWithSeparator.length === 0) {
+  const localOnly = valuesWithSeparator.length === 0;
+  const localSessionIds = sessionIds.filter((value) => !value.includes('::'));
+  if (localOnly || localSessionIds.length > 0) {
+    const targets: QualifiedSessionId[] = [];
+    for (const item of valuesWithSeparator.map(parseQualifiedSessionId)) {
+      if (!item) {
+        return errorResult(
+          'REMOTE_UNSUPPORTED_QUERY',
+          'remote history requires exactly one valid deviceId::sessionId per request; multiple remote ids or malformed device-qualified ids are not supported',
+        );
+      }
+      targets.push(item);
+    }
+    let page: HistoryPage<HistoryMessage>;
     try {
-      return { ok: true, page: await deps.readLocal(args) };
+      page = await deps.readLocal(localOnly ? args : { ...args, sessionIds: localSessionIds });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       return errorResult(/localDb not ready/i.test(message) ? 'HOST_NOT_READY' : 'INTERNAL', message);
     }
+    if (localOnly) return { ok: true, page };
+    const canUseRemote = !!deps.invokeRemote;
+    return {
+      ok: true,
+      page,
+      unreadRemoteSessions: targets.map((target) => ({
+        sessionId: target.qualifiedId,
+        deviceId: target.deviceId,
+        errorCode: canUseRemote ? 'REMOTE_SEPARATE_READ_REQUIRED' : 'REMOTE_UNSUPPORTED',
+        message: canUseRemote
+          ? '混合查询不自动跨设备读取，请单独再读一次该任务。'
+          : '当前宿主尚不支持跨设备读取聊天记录，无法读取该任务。',
+      })),
+    };
   }
 
   const qualified = valuesWithSeparator.map(parseQualifiedSessionId);
@@ -140,7 +175,7 @@ export async function readChatHistoryMessages(
   ) {
     return errorResult(
       'REMOTE_UNSUPPORTED_QUERY',
-      'remote history requires exactly one deviceId::sessionId and cannot be mixed with local or other remote sessions',
+      'remote history requires exactly one valid deviceId::sessionId per request; multiple remote ids or malformed device-qualified ids are not supported',
     );
   }
   const invokeRemote = deps.invokeRemote;

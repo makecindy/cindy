@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { createDeviceUnresponsiveError } from '@/device-link/unresponsiveDevicesStore';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import {
   captureHostGroupReadScope, clearPendingHostGroupRead, getPendingHostGroupReadDevices,
@@ -152,4 +153,21 @@ it('retains the read after a transient handshake failure and sends it on the nex
   expect(openLink).toHaveBeenCalledTimes(2);
   expect(invoke).toHaveBeenCalledTimes(1);
   expect(getPendingHostGroupReadDevices()).toEqual([]);
+});
+
+it('keeps a replay blocked by an unresponsive device but drops it on revocation', async () => {
+  queue(1);
+  invoke.mockRejectedValueOnce(createDeviceUnresponsiveError('mac'));
+  await replay();
+  await replay();
+  expect(invoke).toHaveBeenCalledTimes(2);
+  expect(getPendingHostGroupReadDevices()).toEqual([]);
+  queue(3);
+  openLink.mockRejectedValueOnce(createDeviceUnresponsiveError('mac'));
+  await replay();
+  expect(getPendingHostGroupReadDevices()).toEqual(['mac']);
+  revokedDevicesStore.markRevoked('mac');
+  revokedDevicesStore.clearRevoked('mac');
+  await replay();
+  expect(invoke).toHaveBeenCalledTimes(2);
 });

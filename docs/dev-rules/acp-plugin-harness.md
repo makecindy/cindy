@@ -9,6 +9,15 @@
 - **后端单点准入**：绝不信任前端 `hidden` 状态（`hidden` 仅控陈列、不阻准入）；用户关闭任一模型后 `defaultModelAllowed === false`，执行端必须拒绝 `model === 'default'`。
 - **身份保留与懒启动**：分隔卡/摘要/反馈/图标全程保留 ACP 身份不回落 Claude；切换至插件引擎采用发送时懒启动，发前检查须优先核对持久化路由；跨账号分享须同时满足 `remoteWorkspace && guestWorkspace`。
 
+## 打开引擎自有会话
+
+「设置 → 任务导入」的引擎分组打开的是原会话，不是导入副本：任务直接绑定原生 `sessionId`，续聊写回原引擎。
+
+- 关联身份是「插件引擎路由 + 原生 `sessionId`」。`session_imports.source` 写完整 `providerId`、`mode` 为 `native`；文件导入器的来源（如 `antigravity`、`deepseek`）始终是副本，只标记「已导入过副本」，不得改绑到原会话。是否已关联只看任务当前绑定的引擎、账号和原生 `sessionId`；任务换过引擎或会话后不再算关联，重新打开时新建任务，不改动旧任务。
+- 列表与首次打开各用一次短连接（`packages/maker-core/src/agents/acp/native-sessions.ts`）。历史只在首次 `session/load` 的响应返回前收集一次；普通恢复仍走 `openAcpSession`，不输出回放。
+- 首次打开失败不留下任务，也不得用 `session/new` 顶替。回放的用户消息带 `sourcePlugin`，不作为用户授权。
+- 只列默认账号下的会话；独立账号供应商和仅转发宿主模型的引擎不提供此入口；默认账号已暂停、移除或移到独立供应商、原生 `sessionId` 已绑定到其他账号时拒绝打开；后台隐藏任务正在使用的会话不列出。不做后台轮询和双向合并。
+
 ## 本机 Gemini API 模型转发
 
 `hostModelRouting.protocols` 可声明 `google-generative-ai`，用于使用原生 Gemini API 的本机自定义供应商。`CINDY_HOST_MODEL_PROXY_URL` 为回环地址根路径，入口可将 `CINDY_HOST_MODEL_PROXY_TOKEN` 作为 `x-goog-api-key` 提交。代理提供 `/v1beta/models` 及当次授权模型的 `generateContent`、`streamGenerateContent`，流式调用使用 SSE。宿主在准备请求时提供模型标识，出站模型从路径确定，凭据在宿主内注入。旧宿主忽略未知协议，旧引擎沿用既有地址和授权方式。
