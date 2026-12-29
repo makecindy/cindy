@@ -1,4 +1,5 @@
 import asset from '@ohos.security.asset';
+import deviceInfo from '@ohos.deviceInfo';
 import fs from '@ohos.file.fs';
 import hash from '@ohos.file.hash';
 import audio from '@ohos.multimedia.audio';
@@ -126,6 +127,7 @@ async function record(context,operation,started) {
 }
 const cleanupKey='cn.speaker.cleanup.1';
 export const speaker={
+  abiList:deviceInfo.abiList,
   read,write,ensureModels,record,open:openSpeakerRunner,
   readCleanup:()=>readSession(cleanupKey),
   saveCleanup:owners=>saveSession(owners.length ? owners : null,cleanupKey)

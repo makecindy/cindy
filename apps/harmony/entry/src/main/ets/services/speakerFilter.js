@@ -8,6 +8,10 @@ export class SpeakerFilter {
     this.removals=new Set();
     this.retryCleanup=false;
   }
+  supported() {
+    const abis=this.app.native?.speaker?.abiList;
+    return typeof abis==='string' && abis.split(/[,\s]+/).includes('arm64-v8a');
+  }
   cleanup(owner) {
     const port=this.app.native?.speaker;
     if (!port) return Promise.resolve();
@@ -74,6 +78,7 @@ export class SpeakerFilter {
       stop:()=>session.finish?.(),
       run:async (action,value,started)=>{
         session.guard();
+        if (!this.supported()) throw Error('unavailable');
         if (session.busy) throw Error('busy');
         session.busy=true;
         try {
@@ -122,7 +127,7 @@ export class SpeakerFilter {
   async gate(onFiltered) {
     const app=this.app, port=app.native?.speaker, owner=app.session?.id, epoch=app.authEpoch;
     const current=()=>owner && owner===app.session?.id && app.authEpoch===epoch && !app.backgrounded;
-    if (!port || !current()) return;
+    if (!this.supported() || !current()) return;
     if (!await this.ready(owner) || !current()) return;
     const profile=await port.read(owner);
     if (!profile?.enabled || !current()) return;

@@ -436,9 +436,11 @@ export struct VoiceSettingsSheet {
               Text($r('app.string.voice_language')).fontSize(16 * this.uiScale).fontColor($r('app.color.ink')).layoutWeight(1)
               Text($r('app.string.settings_chinese')).fontSize(16 * this.uiScale).fontColor($r('app.color.muted'))
             }.id('voice-lang-row').width('100%').constraintSize({ minHeight: 50 })
-            Divider().strokeWidth('1px').color($r('app.color.line'))
-            OptionRow({label:managementText(this.speakerLocale,'speakerFilter.title'),value:'',control:'voice-speaker-filter',
-              action:()=>{this.subpage='speaker';}})
+            if (this.service?.speaker.supported()) {
+              Divider().strokeWidth('1px').color($r('app.color.line'))
+              OptionRow({label:managementText(this.speakerLocale,'speakerFilter.title'),value:'',control:'voice-speaker-filter',
+                action:()=>{this.subpage='speaker';}})
+            }
             Divider().strokeWidth('1px').color($r('app.color.line'))
             OptionRow({ label: $r('app.string.settings_dictionary'), value: '', control: 'voice-dict-row',
               action: () => { this.openDictionary(); } })

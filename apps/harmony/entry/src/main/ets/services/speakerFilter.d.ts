@@ -13,5 +13,6 @@ export interface SpeakerPage {
   run(action:string,value?:string,started?:()=>void):Promise<SpeakerView>;
 }
 export class SpeakerFilter {
+  supported():boolean;
   begin():SpeakerPage;
 }

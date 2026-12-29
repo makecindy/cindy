@@ -19,6 +19,7 @@ const {SpeakerFilter}=await import('data:text/javascript;base64,'+Buffer.from(co
 function fixture() {
   const saved=new Map(), log=[];
   const port={
+    abiList:'arm64-v8a',
     async read(owner){return saved.get(owner);},
     async write(owner,value){log.push(owner); if(value) saved.set(owner,value); else saved.delete(owner);},
     async ensureModels(){return [{}];},
@@ -35,6 +36,31 @@ function fixture() {
   const app={session:{id:'one'},authEpoch:1,native:{speaker:port}};
   return {filter:new SpeakerFilter(app),app,port,saved,log};
 }
+
+test('speaker enrollment and audio filtering require an ARM64 runtime while profile cleanup remains available',async()=>{
+  const {filter,port,saved}=fixture();
+  const profile={enabled:true,level:'standard',embedding:new Float32Array(192).fill(.2)};
+  saved.set('one',profile);
+  let reads=0, modelRequests=0, recordings=0;
+  port.read=async()=>{reads++;return profile;};
+  port.ensureModels=async()=>{modelRequests++;return [{}];};
+  port.record=async()=>{recordings++;return new ArrayBuffer(64000);};
+  for (const abi of ['armeabi-v7a','x86_64','arm64-v8a-extra','',undefined]) {
+    port.abiList=abi;
+    assert.equal(filter.supported(),false);
+    assert.equal(await filter.gate(),undefined);
+    const page=filter.begin();
+    for (const action of ['load','download','record']) await assert.rejects(page.run(action),/unavailable/);
+    page.close();
+  }
+  assert.deepEqual([reads,modelRequests,recordings],[0,0,0]);
+  await filter.cleanup('one');
+  assert.equal(saved.size,0);
+  for (const abi of ['arm64-v8a','arm64-v8a,armeabi-v7a','armeabi-v7a, arm64-v8a']) {
+    port.abiList=abi;
+    assert.equal(filter.supported(),true);
+  }
+});
 
 test('three clips use the shared enrollment and gate, retain only the vector, allow disabling and deletion', async()=>{
   const {filter,saved,log}=fixture();
