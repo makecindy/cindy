@@ -146,11 +146,21 @@ async function readClaudeSettings(file: string) {
   if (!stat.isFile()) throw new Error('Claude 配置不是普通文件');
   const raw = await fs.readFile(file);
   const after = await fs.lstat(file, { bigint: true });
-  if (!after.isFile() || stat.dev !== after.dev || stat.ino !== after.ino ||
+  if (!after.isFile() || stat.mode !== after.mode || stat.uid !== after.uid || stat.gid !== after.gid ||
+      stat.dev !== after.dev || stat.ino !== after.ino ||
       stat.size !== after.size || stat.mtimeNs !== after.mtimeNs || stat.ctimeNs !== after.ctimeNs) {
     throw new Error('Claude 配置已变更，请重试导入');
   }
-  return { raw, mode: stat.mode, dev: stat.dev, ino: stat.ino, modified: stat.mtimeNs, changed: stat.ctimeNs };
+  return {
+    raw,
+    mode: stat.mode,
+    uid: stat.uid,
+    gid: stat.gid,
+    dev: stat.dev,
+    ino: stat.ino,
+    modified: stat.mtimeNs,
+    changed: stat.ctimeNs,
+  };
 }
 
 async function verifyWritableFile(
@@ -163,6 +173,8 @@ async function verifyWritableFile(
     if (
       !opened.isFile() ||
       opened.mode !== expected.mode ||
+      opened.uid !== expected.uid ||
+      opened.gid !== expected.gid ||
       opened.dev !== expected.dev ||
       opened.ino !== expected.ino ||
       opened.size !== BigInt(expected.raw.length) ||
@@ -190,16 +202,40 @@ async function writeClaudeSettings(
   let movedStaged = false;
   try {
     const mode = previous ? Number(previous.mode & 0o777n) : 0o600;
+    const preservePosixMetadata = Boolean(previous) && process.platform !== 'win32';
     const handle = await fs.open(
       staged,
       fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0),
-      mode,
+      preservePosixMetadata ? 0o600 : mode,
     );
     createdStaged = true;
     let writeFailed = false;
+    let stagedIdentity: { dev: bigint; ino: bigint } | null = null;
     try {
+      if (previous && preservePosixMetadata) {
+        const initial = await handle.stat({ bigint: true });
+        if (initial.uid !== previous.uid || initial.gid !== previous.gid) {
+          await handle.chown(Number(previous.uid), Number(previous.gid));
+          const owned = await handle.stat({ bigint: true });
+          if (owned.uid !== previous.uid || owned.gid !== previous.gid) {
+            throw new Error('无法保留 Claude 配置的属主或属组');
+          }
+        }
+      }
       await handle.writeFile(JSON.stringify(settings, null, 2), 'utf8');
-      if (previous && process.platform !== 'win32') await handle.chmod(mode);
+      if (previous && preservePosixMetadata) {
+        await handle.chmod(mode);
+        const verified = await handle.stat({ bigint: true });
+        if (
+          !verified.isFile() ||
+          verified.uid !== previous.uid ||
+          verified.gid !== previous.gid ||
+          (verified.mode & 0o777n) !== (previous.mode & 0o777n)
+        ) {
+          throw new Error('无法保留 Claude 配置的属主、属组或权限');
+        }
+        stagedIdentity = { dev: verified.dev, ino: verified.ino };
+      }
     } catch (error) {
       writeFailed = true;
       throw error;
@@ -213,6 +249,19 @@ async function writeClaudeSettings(
       throw new Error('Claude 配置已变更，请重试导入');
     }
     if (previous) await verifyWritableFile(file, previous);
+    if (previous && stagedIdentity) {
+      const stagedBeforePublish = await fs.lstat(staged, { bigint: true });
+      if (
+        !stagedBeforePublish.isFile() ||
+        stagedBeforePublish.dev !== stagedIdentity.dev ||
+        stagedBeforePublish.ino !== stagedIdentity.ino ||
+        stagedBeforePublish.uid !== previous.uid ||
+        stagedBeforePublish.gid !== previous.gid ||
+        (stagedBeforePublish.mode & 0o777n) !== (previous.mode & 0o777n)
+      ) {
+        throw new Error('无法保留 Claude 配置的属主、属组或权限');
+      }
+    }
     assertBeforeWrite?.();
     if (!previous) {
       if (pinned) await publishPinnedSibling(staged, file, pinned.ino);
