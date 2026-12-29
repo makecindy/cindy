@@ -26,6 +26,7 @@ const PROFILE: HostIpcSchema = {
     failureReason: nullableText, needsAttention: flag, status: text, templateId: optionalText,
     currentVersion: number, canonicalSessionId: optionalText, homeDir: text,
     lastMessagePreview: nullableText, lastMessageAt: nullableNumber, lastMessageRole: nullableText,
+    unreadMessageIds: { ...texts, optional: true },
     unreadCount: number, createdAt: number, updatedAt: number, skills: texts,
     inboxSnooze: { type: 'object', optional: true, properties: {
       snoozedUntil: nullableText, snoozedAt: nullableText, userSendAt: nullableText,

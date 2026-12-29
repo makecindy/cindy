@@ -1,7 +1,8 @@
 {
   "localUnread": {
-    "clear": "Ungelesen-Markierungen in dieser Seitenleiste entfernen",
-    "result": "Entfernt {{cleared}} · Übersprungen {{skipped}}"
+    "clear": "Ungelesen-Markierungen in diesem Fenster ohne Lesebestätigung ausblenden. Nach Neuladen oder Neustart wieder sichtbar.",
+    "result": "Ausgeblendet {{cleared}}",
+    "kept": "Offen oder ungeprüft {{skipped}}"
   },
   "unattendedService": {
     "title": "Unbeaufsichtigter Start",

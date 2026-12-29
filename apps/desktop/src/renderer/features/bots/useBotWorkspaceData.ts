@@ -124,6 +124,7 @@ export interface BotWorkspaceTasksSummary {
   errorCount: number;
   unreadDoneCount: number;
   unreadDoneKeys: string[];
+  originalDoneKeys?: string[];
   initialSnapshotReady?: boolean;
 }
 
@@ -701,23 +702,16 @@ export function useBotNestedTasksMap(
         (task) => task.id !== entry.sessionId,
       );
       if (matched.length === 0 && !initialSnapshotReady) continue;
-      result.set(
-        entry.rowKey,
-        {
-          ...classifyBotWorkspaceTasks(
-            matched,
-            displayRunningSessionIds,
-            attentionKinds,
-            localActivityMap,
-            getRemoteSessionActivity,
-            localRunningSnapshot,
-            Infinity,
-            inboxContext,
-            { nowMs },
-          ),
-          initialSnapshotReady,
-        },
+      const classify = (kinds: ReadonlyMap<string, AttentionKind>) => classifyBotWorkspaceTasks(
+        matched, displayRunningSessionIds, kinds, localActivityMap, getRemoteSessionActivity,
+        localRunningSnapshot, Infinity, inboxContext, { nowMs },
       );
+      const raw = classify(rawKinds);
+      const filtered = sidebar && matched.some(task => attentionKinds.get(task.id) !== rawKinds.get(task.id));
+      result.set(entry.rowKey, {
+        ...(filtered ? { ...classify(attentionKinds), originalDoneKeys: raw.unreadDoneKeys } : raw),
+        initialSnapshotReady,
+      });
     }
     return result;
   }, [
@@ -725,6 +719,8 @@ export function useBotNestedTasksMap(
     nowMs,
     partnerKeys,
     byCreator,
+    sidebar,
+    rawKinds,
     displayRunningSessionIds,
     attentionKinds,
     localActivityMap,

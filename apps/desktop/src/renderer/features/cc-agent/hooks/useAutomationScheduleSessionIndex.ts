@@ -313,7 +313,7 @@ export function useAutomationScheduleSessionIndex(
             kind !== 'awaiting' &&
             event.sessionId !== activeSessionIdRef.current
           ) {
-            addSessionAttention(event.sessionId, 'done');
+            addSessionAttention(event.sessionId, 'done', undefined, { eventId: 'run:' + event.runId });
           }
         }
       } else if (event.type === 'failed' || event.type === 'deferred') {

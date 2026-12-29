@@ -1,7 +1,8 @@
 {
   "localUnread": {
-    "clear": "清本机侧栏未读之记",
-    "result": "已清 {{cleared}} 项，余 {{skipped}} 项"
+    "clear": "暂隐此窗未读之记，不发回执。刷新或重启，未读者复现。",
+    "result": "已隐 {{cleared}} 项",
+    "kept": "待办或未明者 {{skipped}} 项仍留"
   },
   "unattendedService": {
     "title": "无人值守启动",

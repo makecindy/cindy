@@ -414,6 +414,7 @@ export interface BotGroupMessageView {
 }
 
 export interface BotGroupThreadUnread {
+  events?: Array<{ id: string; mentioned: boolean }>;
   count: number;
   mentioned: boolean;
   latest?: number;
@@ -1163,6 +1164,8 @@ export interface BotGroupSummary {
   lastMessage: BotGroupLastMessage | null;
   lastReplyAt?: number;
   incomingMessageTimes?: string[];
+  incomingMessageIds?: string[];
+  unreadEvents?: Array<{ id: string; root: string; mentioned: boolean; listed: boolean }>;
   speakingBotIds: string[];
   planningBotId: string | null;
   openPlan: BotGroupOpenPlanSummary | null;

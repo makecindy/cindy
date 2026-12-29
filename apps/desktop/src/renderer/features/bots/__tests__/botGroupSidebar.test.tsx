@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createIpcError } from '../../../../shared/ipc-errors';
 import { toast } from '@/lib/toast';
+import { clearLocalUnread } from '@/components/sidebar/localUnread';
 import { addSessionAttention, clearSessionAttention } from '@/lib/sessionAttentionStore';
 import type { BotGroupOpenPlanSummary, BotGroupSummary } from '../../../../shared/botGroupChat';
 import { botGroupReadKey, markBotRead, resetBotReadStateForTests } from '../botReadState';
@@ -714,6 +715,27 @@ it('omits member-joined notices from the sidebar preview', async () => {
   expect(screen.getByText('bots.groupChat.sidebar.empty')).toBeTruthy();
   expect(screen.queryByText(/memberJoined/)).toBeNull();
   expect(screen.queryByText(/Fallback text/)).toBeNull();
+});
+
+it('preserves the new group message on same-count replacement without acknowledging the old one', async () => {
+  const serverUnread = { count: 1, mentioned: false };
+  const row = (id: string) => group({ serverUnread,
+    unreadEvents: [{ root: '', id, listed: true, mentioned: false }] });
+  mocks.groups = [row('a')];
+  const view = await renderSidebar();
+  const badge = () => document.querySelector('[data-teammate-unread-count]')?.textContent;
+  expect(badge()).toBe('1');
+  let result!: ReturnType<typeof clearLocalUnread>;
+  act(() => { result = clearLocalUnread(); });
+  expect(result.cleared).toBe(1);
+  expect(badge()).toBeUndefined();
+  expect(serverUnread.count).toBe(1);
+  view.unmount();
+  mocks.groups = [row('b')];
+  await renderSidebar();
+  expect(badge()).toBe('1');
+  act(() => result.undo());
+  expect(badge()).toBe('1');
 });
 
 it('shows unread counts for current hosts and the one-message fallback for older hosts', async () => {

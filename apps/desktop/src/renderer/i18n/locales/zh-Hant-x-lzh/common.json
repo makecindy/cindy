@@ -1,7 +1,8 @@
 {
   "localUnread": {
-    "clear": "清本機側欄未讀之記",
-    "result": "已清 {{cleared}} 項，餘 {{skipped}} 項"
+    "clear": "暫隱此窗未讀之記，不發回執。重新整理或重啟，未讀者復現。",
+    "result": "已隱 {{cleared}} 項",
+    "kept": "待辦或未明者 {{skipped}} 項仍留"
   },
   "unattendedService": {
     "title": "無人值守啟動",

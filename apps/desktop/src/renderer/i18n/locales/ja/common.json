@@ -1,7 +1,8 @@
 {
   "localUnread": {
-    "clear": "この端末のサイドバーの未読マークを消す",
-    "result": "{{cleared}} 件を消去、{{skipped}} 件をスキップ"
+    "clear": "このウィンドウだけ未読マークを一時的に非表示。既読通知は送られず、再読み込みや再起動で未読分は再表示されます。",
+    "result": "{{cleared}} 件を非表示",
+    "kept": "要対応または未確認の {{skipped}} 件を保持"
   },
   "unattendedService": {
     "title": "無人起動",

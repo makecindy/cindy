@@ -1,70 +1,81 @@
 import { useMemo } from 'react';
-import { useHiddenMarks, useLocalUnreadSource } from '@/components/sidebar/localUnread';
-import type { Session } from '@/lib/ccAgent.types';
-import { useSessionAttentionKinds, type AttentionKind } from '@/lib/sessionAttentionStore';
+import { unreadSnapshot, useHiddenMarks, useLocalUnreadSource } from '@/components/sidebar/localUnread';
+import { sessionDoneEvent, useSessionAttentionKinds, type AttentionKind } from '@/lib/sessionAttentionStore';
 import type { AutomationScheduleSessionInfo } from '../lib/automationSidebarGrouping';
-import { sessionActivityMs } from '../lib/dateSessionGrouping';
 
 type Index = ReadonlyMap<string, AutomationScheduleSessionInfo>;
+type Hidden = ReadonlyMap<string, unknown>;
+const taskKey = (id: string) => JSON.stringify(['done', id, sessionDoneEvent(id)]);
+const runKey = (run: string) => JSON.stringify(['run', 'local', run]);
 
-export function taskMarks(
-  sessions: readonly Session[],
-  kinds: ReadonlyMap<string, AttentionKind>,
-  schedules: Index,
-  plugins: readonly string[],
-) {
+export function runMarks(index: Index, remote = false) {
   const items = new Map<string, string | null>();
-  for (const session of sessions) {
-    const id = session.id;
-    if (session.status === 'deleted') continue;
-    const kind = kinds.get(id);
-    const schedule = schedules.get(id);
-    if (!kind && !schedule?.hasUnreadRun) continue;
-    const activity = kind ? sessionActivityMs(session) : 0;
-    const runs = schedule?.hasUnreadRun ? [...schedule.unreadRunIds].sort() : [];
-    const unsafe = !id || session.deviceLinkDeviceId || (kind && (kind !== 'done' || !activity))
-      || schedule?.hasUnreadFailedRun || (schedule?.hasUnreadRun && (!runs.length || runs.some(run => !run)));
-    items.set('task:' + id, unsafe ? null : JSON.stringify([activity, session.lastTurnEndedAt, runs]));
+  for (const [id, info] of index) {
+    if (!info.hasUnreadRun && !info.hasUnreadFailedRun) continue;
+    const failed = new Set(info.unreadFailedRunIds);
+    const runs = new Set([...info.unreadRunIds, ...failed]);
+    if (!runs.size || (info.hasUnreadFailedRun && !failed.size)) {
+      items.set(JSON.stringify(['schedule', remote, id, info.scheduleId]), null);
+    }
+    for (const run of runs) {
+      if (remote) {
+        items.set(JSON.stringify(['remote-run', id, info.scheduleId, run]), null);
+      } else {
+        const key = runKey(run);
+        items.set(key, !run || failed.has(run) || items.get(key) === null
+          || (info.hasUnreadFailedRun && !failed.size) ? null : run);
+      }
+    }
   }
-  for (const id of plugins) items.set('task:' + id, null);
   return items;
 }
 
-export function useTaskMarks(
-  sessions: readonly Session[], notifications: ReadonlySet<string>, schedules: Index, plugins: readonly string[],
-) {
+export function useTaskMarks(schedules: Index, remote: Index, plugins: readonly string[]) {
   const kinds = useSessionAttentionKinds();
-  const items = useMemo(() => taskMarks(sessions, kinds, schedules, plugins), [sessions, kinds, schedules, plugins]);
-  const hidden = useLocalUnreadSource(items);
-  return useMemo(() => {
-    if (!hidden.size) return { notifications, schedules };
-    const visible = new Set(notifications);
-    const index = new Map(schedules);
-    for (const key of hidden.keys()) {
-      if (!key.startsWith('task:')) continue;
-      const id = key.slice(5);
-      if (kinds.get(id) === 'done') visible.delete(id);
-      const info = schedules.get(id);
-      if (info?.hasUnreadRun && !info.hasUnreadFailedRun) {
-        index.set(id, { ...info, hasUnreadRun: false });
-      }
+  const tasks = useMemo(() => {
+    const items = new Map<string, string | null>();
+    for (const [id, kind] of kinds) {
+      items.set(taskKey(id), id && kind === 'done' ? sessionDoneEvent(id) ?? null : null);
     }
-    return { notifications: visible, schedules: index };
-  }, [hidden, notifications, schedules, kinds]);
+    return items;
+  }, [kinds]);
+  useLocalUnreadSource(tasks, 'tasks', unreadSnapshot(kinds));
+  useLocalUnreadSource(useMemo(() => runMarks(schedules), [schedules]), 'runs', unreadSnapshot(schedules));
+  useLocalUnreadSource(useMemo(() => runMarks(remote, true), [remote]), 'remote-runs', unreadSnapshot(remote));
+  useLocalUnreadSource(new Map(plugins.map(id => ['plugin:' + id, null])), 'plugins', unreadSnapshot(plugins));
 }
 
-export function useVisibleNotifications(notifications: ReadonlySet<string>) {
+export function visibleNotifications(
+  notifications: ReadonlySet<string>, kinds: ReadonlyMap<string, AttentionKind>, schedules: Index,
+  remote: Index, plugins: readonly string[], leads: ReadonlyMap<string, unknown>, hidden: Hidden,
+) {
+  if (!hidden.size) return notifications;
+  const visible = new Set(notifications);
+  for (const id of notifications) {
+    if (plugins.includes(id) || leads.has(id) || remote.get(id)?.hasUnreadRun) continue;
+    const info = schedules.get(id);
+    const kind = kinds.get(id);
+    if (kind && (kind !== 'done' || !hidden.has(taskKey(id)))) continue;
+    if (info?.hasUnreadFailedRun || (info?.hasUnreadRun &&
+      (!info.unreadRunIds.length || info.unreadRunIds.some(run => !hidden.has(runKey(run)))))) continue;
+    if (kind === 'done' || info?.hasUnreadRun) visible.delete(id);
+  }
+  return visible;
+}
+
+export function useVisibleNotifications(
+  notifications: ReadonlySet<string>, schedules: Index, remote: Index, plugins: readonly string[],
+  leads: ReadonlyMap<string, unknown>,
+) {
   const hidden = useHiddenMarks();
   const kinds = useSessionAttentionKinds();
-  return useMemo(() => {
-    if (!hidden.size) return notifications;
-    return new Set([...notifications].filter(id => kinds.get(id) !== 'done' || !hidden.has('task:' + id)));
-  }, [notifications, hidden, kinds]);
+  return useMemo(() => visibleNotifications(notifications, kinds, schedules, remote, plugins, leads, hidden),
+    [notifications, kinds, schedules, remote, plugins, leads, hidden]);
 }
 
 export function useVisibleTaskKind(id: string, kind: AttentionKind | undefined) {
   const hidden = useHiddenMarks();
-  return kind === 'done' && hidden.has('task:' + id) ? undefined : kind;
+  return kind === 'done' && hidden.size && hidden.has(taskKey(id)) ? undefined : kind;
 }
 
 export function useVisibleTaskKinds(kinds: ReadonlyMap<string, AttentionKind>) {
@@ -73,7 +84,7 @@ export function useVisibleTaskKinds(kinds: ReadonlyMap<string, AttentionKind>) {
     if (!hidden.size) return kinds;
     const visible = new Map(kinds);
     for (const [id, kind] of kinds) {
-      if (kind === 'done' && hidden.has('task:' + id)) visible.delete(id);
+      if (kind === 'done' && hidden.has(taskKey(id))) visible.delete(id);
     }
     return visible;
   }, [hidden, kinds]);

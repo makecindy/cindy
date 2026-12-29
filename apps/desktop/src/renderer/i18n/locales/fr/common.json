@@ -1,7 +1,8 @@
 {
   "localUnread": {
-    "clear": "Effacer les indicateurs de non-lecture de cette barre latérale",
-    "result": "Effacés {{cleared}} · Ignorés {{skipped}}"
+    "clear": "Masquer les badges dans cette fenêtre sans accusé de lecture. Les non-lus reviennent au rechargement ou au redémarrage.",
+    "result": "Masqués {{cleared}}",
+    "kept": "Conservés car en attente ou non vérifiés {{skipped}}"
   },
   "unattendedService": {
     "title": "Démarrage sans session",

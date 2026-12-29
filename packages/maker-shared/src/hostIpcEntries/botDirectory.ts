@@ -129,6 +129,9 @@ const GROUP = {
     },
     lastMessage: LAST_MESSAGE,
     lastReplyAt: number,
+    incomingMessageIds: { type: 'array', items: text, optional: true },
+    unreadEvents: { type: 'array', optional: true, items: { type: 'object',
+      properties: { id: text, root: text, mentioned: flag, listed: flag } } },
     incomingMessageTimes: { type: 'array', items: text },
     serverUnread: {
       type: 'object', optional: true, properties: { count: number, mentioned: flag },

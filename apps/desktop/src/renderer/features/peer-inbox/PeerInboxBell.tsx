@@ -2,7 +2,7 @@ import { Bell } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
-import { useLocalUnreadSource } from '@/components/sidebar/localUnread';
+import { unreadSnapshot, useLocalUnreadSource } from '@/components/sidebar/localUnread';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
 
@@ -17,17 +17,11 @@ export function PeerInboxBell() {
   const { pathname } = useLocation();
   const { snapshot } = usePeerInbox();
   const open = pathname === PEER_INBOX_ROUTE;
-  const incoming = snapshot?.contacts.some(contact => contact.relation === 'incoming');
-  const unread = !open && peerInboxHasNew(snapshot);
+  const hasNew = !open && peerInboxHasNew(snapshot);
   const items = new Map<string, string | null>();
-  if (unread && snapshot?.settings) {
-    const ids = snapshot.messages.map(message => message.id);
-    items.set('peer', !incoming && ids.length >= snapshot.settings.unseen && ids.every(Boolean)
-      ? JSON.stringify([snapshot.settings.seenAt, snapshot.settings.unseen, ids]) : null);
-  }
-  const hidden = useLocalUnreadSource(items);
+  if (hasNew) items.set('peer', null);
+  useLocalUnreadSource(items, 'peer', unreadSnapshot(snapshot ?? items));
   if (!snapshot?.available) return null;
-  const hasNew = unread && !hidden.has('peer');
   const label = t('peerInbox.title');
   return (
     <ChromeIconButton

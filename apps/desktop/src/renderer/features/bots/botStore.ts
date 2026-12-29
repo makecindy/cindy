@@ -140,6 +140,7 @@ export interface BotSessionProjection {
   threadRoot?: { rootSessionId: string; rootClientId: string };
   threadLinkArchived?: boolean;
   unreadCount?: number;
+  unreadMessageIds?: string[];
   lastMessagePreview?: string | null;
   lastMessageAt?: number | null;
   profileVersion?: number;
@@ -177,6 +178,7 @@ export interface BotProfile {
   skills: string[];
   capabilities: BotCapabilities;
   canonicalSessionId?: string;
+  unreadMessageIds?: string[];
   hasPendingChoice?: boolean;
   homeDir?: string | null;
   lastMessagePreview?: string | null;
@@ -649,6 +651,7 @@ export function normalizeDbProfile(value: unknown): BotProfile | null {
             .filter((entry): entry is [string, string] => typeof entry[1] === 'string')) } : {}),
     },
     hasPendingChoice: item.hasPendingChoice === true,
+    unreadMessageIds: Array.isArray(item.unreadMessageIds) ? item.unreadMessageIds : undefined,
     canonicalSessionId:
       typeof item.canonicalSessionId === 'string' ? item.canonicalSessionId : undefined,
     homeDir: typeof item.homeDir === 'string' && item.homeDir ? item.homeDir : null,

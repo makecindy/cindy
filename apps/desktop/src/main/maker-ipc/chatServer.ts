@@ -2187,6 +2187,7 @@ function createChatServer(
   }
   function threadUnread(rootId: string, messages: Message[], reads: Map<string, bigint>, mentionReadIds: string[] = []): BotGroupThreadUnread {
     const read = reads.get(rootId) ?? 0n;
+    const events: NonNullable<BotGroupThreadUnread['events']> = [];
     let count = 0;
     let mentioned = false;
     let latest = 0;
@@ -2194,9 +2195,11 @@ function createChatServer(
       if (m.threadRootId !== rootId || m.deleted || m.origin === 'system' || m.authorId === selfId || BigInt(m.seq) <= read) continue;
       count += 1;
       latest = Math.max(latest, Number(m.seq));
-      if (isUnreadGroupMentionForSelf(m, selfId, mentionReadIds)) mentioned = true;
+      const mention = isUnreadGroupMentionForSelf(m, selfId, mentionReadIds);
+      if (mention) mentioned = true;
+      if (count <= 99) events.push({ id: m.id, mentioned: mention });
     }
-    return count ? { count, mentioned, latest } : { count, mentioned };
+    return count ? { count, mentioned, latest, ...(count <= 99 ? { events } : {}) } : { count, mentioned };
   }
   function dedupTake<T>(items: readonly T[], keyOf: (item: T) => string, limit: number): T[] {
     const seen = new Set<string>(), out: T[] = [];

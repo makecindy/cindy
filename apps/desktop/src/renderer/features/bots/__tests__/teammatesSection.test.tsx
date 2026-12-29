@@ -147,6 +147,7 @@ import {
   writeTeammatesSectionCollapsed,
   writeTeammatesViewMode,
 } from '../teammatesSectionPrefs';
+import { clearLocalUnread } from '@/components/sidebar/localUnread';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { railPanelStore } from '@/features/cc-agent/sidebar/railPanelStore';
@@ -1761,6 +1762,21 @@ describe('TeammatesSection rows', () => {
 describe('topic replies in the teammate list', () => {
   const names = (container: HTMLElement) => [...container.querySelectorAll('button [title]')]
     .map(element => element.getAttribute('title')).filter(title => title && /^Mate|^Writer|^Editor/.test(title));
+
+  it('clears the rendered teammate count by event without changing the underlying unread store', async () => {
+    mocks.profiles = [withTopics({ ...bot({ id: 'writer', name: 'Writer' }), unreadMessageIds: ['main-a'] },
+      topic('t1', 2, 300, 'topic words', { unreadMessageIds: ['a', 'b'] }))];
+    mocks.unread = { writer: 1 };
+    await renderSidebar();
+    expect(rowCount('Writer')).toBe('3');
+    let result!: ReturnType<typeof clearLocalUnread>;
+    act(() => { result = clearLocalUnread(); });
+    expect(result.cleared).toBe(3);
+    expect(rowCount('Writer')).toBeUndefined();
+    expect(mocks.unread.writer).toBe(1);
+    act(() => result.undo());
+    expect(rowCount('Writer')).toBe('3');
+  });
 
   it('adds topic replies to the main chat count and shows whichever message is newer', async () => {
     mocks.profiles = [

@@ -296,3 +296,14 @@ it('takes the further topic position from either side and still ignores group po
     { bot: 9, 'thread:a': 30, 'thread:b': 20, 'thread:c': 7, 'group:g': 3 }, { bot: 6 });
   expect(Object.fromEntries(merged)).toEqual({ bot: 6, 'thread:a': 30, 'thread:b': 40, 'thread:c': 7 });
 });
+
+it('keeps distinct unread identities for simultaneous direct replies and topics', async () => {
+  addTopic('t1');
+  for (const id of ['main', 't1']) {
+    say(id, 60, 'first');
+    say(id, 60, 'second');
+  }
+  const result = await read();
+  expect(result.unreadMessageIds?.slice().sort()).toEqual(['main-60-first', 'main-60-second']);
+  expect(topicOf(result, 't1')?.unreadMessageIds?.slice().sort()).toEqual(['t1-60-first', 't1-60-second']);
+});

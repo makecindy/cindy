@@ -1,7 +1,8 @@
 {
   "localUnread": {
-    "clear": "Hapus penanda belum dibaca di bilah sisi ini",
-    "result": "Dihapus {{cleared}} · Dilewati {{skipped}}"
+    "clear": "Sembunyikan penanda belum dibaca di jendela ini tanpa mengirim tanda baca. Penanda kembali setelah memuat ulang atau memulai ulang.",
+    "result": "Disembunyikan {{cleared}}",
+    "kept": "Tertunda atau belum terverifikasi {{skipped}}"
   },
   "unattendedService": {
     "title": "Mulai tanpa pengawasan",

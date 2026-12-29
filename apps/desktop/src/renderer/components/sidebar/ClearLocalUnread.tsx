@@ -14,7 +14,8 @@ export function ClearLocalUnread() {
       tooltipSide="bottom"
       onClick={() => {
         const { cleared, skipped, undo } = clearLocalUnread();
-        toast.info(t('localUnread.result', { cleared, skipped }), {
+        const result = t('localUnread.result', { cleared });
+        toast.info(skipped ? [result, t('localUnread.kept', { skipped })].join(' · ') : result, {
           duration: 8000,
           pauseOnHover: true,
           action: cleared ? { label: t('shortcuts.toast.undo'), onClick: undo } : undefined,

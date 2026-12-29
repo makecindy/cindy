@@ -289,7 +289,9 @@ function runRefreshBotGroups(mode: 'passive' | 'explicit'): void {
           const detail = concurrentDetails.get(group.id);
           if (!detail || !group.serverBacked || group.conversationKind === 'direct' || newerGroupSummary(group, detail)) return group;
           if (!newerGroupSummary(detail, group)) return withBotGroupMembership(group, detail);
-          return { ...detail, serverUnread: group.serverUnread, lastMessage: group.lastMessage, lastReplyAt: group.lastReplyAt };
+          return { ...detail, serverUnread: group.serverUnread, unreadEvents: group.unreadEvents,
+            incomingMessageTimes: group.incomingMessageTimes, incomingMessageIds: group.incomingMessageIds,
+            lastMessage: group.lastMessage, lastReplyAt: group.lastReplyAt };
         });
         seedBotGroupReadState(nextGroups);
       }

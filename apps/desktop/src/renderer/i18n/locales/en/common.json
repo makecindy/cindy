@@ -1,7 +1,8 @@
 {
   "localUnread": {
-    "clear": "Clear unread badges in this sidebar",
-    "result": "Cleared {{cleared}} · Skipped {{skipped}}"
+    "clear": "Temporarily hide unread badges in this window. No receipts are sent. Unread badges return on reload or restart.",
+    "result": "Hidden {{cleared}}",
+    "kept": "Kept {{skipped}} pending or unverified"
   },
   "unattendedService": {
     "title": "Unattended startup",

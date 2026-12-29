@@ -1,7 +1,8 @@
 {
   "localUnread": {
-    "clear": "이 기기의 사이드바에서 읽지 않음 표시 지우기",
-    "result": "{{cleared}}개 삭제, {{skipped}}개 건너뜀"
+    "clear": "이 창에서만 읽지 않음 표시를 숨깁니다. 읽음 확인을 보내지 않으며 새로 고침하거나 다시 시작하면 돌아옵니다.",
+    "result": "{{cleared}}개 숨김",
+    "kept": "대기 중이거나 확인되지 않은 {{skipped}}개 유지"
   },
   "unattendedService": {
     "title": "무인 시작",

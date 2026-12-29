@@ -4,19 +4,19 @@ import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwner
 import { ToastContainer } from '../../../src/renderer/components/ui/toast/ToastContainer';
 import { AttentionDot } from '../../../src/renderer/components/sidebar/AttentionDot';
 import { ClearLocalUnread } from '../../../src/renderer/components/sidebar/ClearLocalUnread';
-import { useLocalUnreadSource } from '../../../src/renderer/components/sidebar/localUnread';
+import { unreadSnapshot, useLocalUnreadSource } from '../../../src/renderer/components/sidebar/localUnread';
 
 function SidebarFixture() {
   const [updated, setUpdated] = useState(false);
   const items = new Map<string, string | null>([
-    ['group', updated ? 'second' : 'first'], ['task', 'done'], ['pending', null],
+    [updated ? 'group2' : 'group', 'reply'], ['task', 'done'], ['pending', null],
   ]);
   if (!updated) items.set('mate', 'reply');
-  const hidden = useLocalUnreadSource(items);
+  const hidden = useLocalUnreadSource(items, 'fixture', unreadSnapshot(items));
   return (
     <div className="h-full bg-sidebar p-3 text-13 text-foreground">
       <div className="flex items-center justify-end"><ClearLocalUnread /></div>
-      {Object.entries({ mate: 'Mira', group: 'Design', task: 'Weekly report', pending: 'Review request' }).map(([id, name]) => (
+      {Object.entries({ mate: 'Mira', [updated ? 'group2' : 'group']: 'Design', task: 'Weekly report', pending: 'Review request' }).map(([id, name]) => (
         <div key={id} className="flex h-9 items-center justify-between px-2">
           {name}
           {items.has(id) && !hidden.has(id) && (

@@ -28,6 +28,17 @@ export default {
     'src/renderer/features/bots/BotDeleteDialog': 'export const BotDeleteDialog=()=>null;',
   },
   cases: {
+    'local-unread': {
+      about: 'Clear and undo on real companion rows with an unverifiable badge left visible',
+      data: {
+        localUnread: true, route: '/bots', remoteBots: [],
+        profiles: [
+          { ...profiles[1], lastMessageAt: Date.now() - 60000, canonicalSessionId: 'chat-1', unreadMessageIds: ['a', 'b'] },
+          { ...profiles[2], lastMessageAt: Date.now() - 120000, canonicalSessionId: 'chat-2' },
+        ],
+        unread: { 'mate-2': 2, 'mate-3': 1 },
+      },
+    },
     'startup-read-pending': {
       about: '#9706: initial read is pending; show loading instead of implying no buddies',
       data: { profiles: [], remoteBots: [], route: '/bots', loadState: 'pending' },
@@ -468,6 +479,22 @@ export default {
     },
   },
   async check(page, ui) {
+    if (ui.case === 'local-unread') {
+      const badges = page.locator('[data-teammate-unread-count]');
+      await badges.nth(1).waitFor();
+      assert.deepEqual((await badges.allTextContents()).sort(), ['1', '2']);
+      await ui.capture('initial-badges');
+      await page.getByRole('button', { name: await ui.t('localUnread.clear') }).click();
+      const undo = page.getByRole('button', { name: await ui.t('shortcuts.toast.undo') });
+      await undo.waitFor();
+      assert.deepEqual(await badges.allTextContents(), ['1']);
+      await ui.capture('only-unknown-remains');
+      await undo.click();
+      await page.locator('[data-toast-id]').waitFor({ state: 'detached' });
+      assert.deepEqual((await badges.allTextContents()).sort(), ['1', '2']);
+      await ui.capture('restored');
+      return;
+    }
     if (ui.case === 'compact-list') {
       const section = page.locator('[data-sidebar-section="teammates"]');
       await section.getByTestId('bot-nested-toggle').waitFor();

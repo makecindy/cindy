@@ -2,10 +2,12 @@ import { useTranslation } from 'react-i18next';
 
 import { MessageRelativeTimeText } from '@/components/chat/MessageRelativeTimeText';
 import { cn } from '@/lib/utils';
+import { useHiddenMarks } from '@/components/sidebar/localUnread';
+import { remainingMessages } from './sidebarUnread';
 import { formatBotUnreadBadge } from './botListDisplay';
 import type { BotSessionProjection } from './botStore';
 
-export type IndexedTopic = Pick<BotSessionProjection, 'title' | 'updatedAt' | 'unreadCount' | 'lastMessagePreview' | 'lastMessageAt'>
+export type IndexedTopic = Pick<BotSessionProjection, 'title' | 'updatedAt' | 'unreadMessageIds' | 'unreadCount' | 'lastMessagePreview' | 'lastMessageAt'>
   & { sessionId: string };
 
 const topicTime = (topic: IndexedTopic) => topic.lastMessageAt ?? topic.updatedAt;
@@ -16,11 +18,12 @@ export function BotDmThreadIndexRows<T extends IndexedTopic>({ topics, openingSe
   onOpen: (topic: T) => void;
 }) {
   const { t } = useTranslation();
+  const hidden = useHiddenMarks();
   const ordered = [...topics].sort((a, b) =>
     Number((b.unreadCount ?? 0) > 0) - Number((a.unreadCount ?? 0) > 0) || topicTime(b) - topicTime(a));
   return ordered.map((topic) => {
     const time = topicTime(topic);
-    const unread = topic.unreadCount ?? 0;
+    const unread = remainingMessages('topic', topic.sessionId, topic.unreadCount ?? 0, topic.unreadMessageIds, hidden);
     return (
       <button key={topic.sessionId} type="button" data-topic-session={topic.sessionId} onClick={() => onOpen(topic)}
         aria-busy={topic.sessionId === openingSessionId || undefined}

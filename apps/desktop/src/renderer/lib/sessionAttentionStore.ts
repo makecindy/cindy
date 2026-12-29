@@ -208,7 +208,18 @@ function dropErrorExpiry(sessionId: string): void {
   scheduleErrorExpiryTimer();
 }
 
+let nextDoneEvent = 0;
+const doneEvents = new Map<string, string>();
+
+export function sessionDoneEvent(sessionId: string) {
+  return doneEvents.get(sessionId);
+}
+
 function emit(): void {
+  for (const id of doneEvents.keys()) if (attentionMap.get(id) !== 'done') doneEvents.delete(id);
+  for (const [id, kind] of attentionMap) {
+    if (kind === 'done' && !doneEvents.has(id)) doneEvents.set(id, String(++nextDoneEvent));
+  }
   idSnapshot = new Set(attentionMap.keys());
   kindSnapshot = new Map(attentionMap);
   for (const l of listeners) l();
@@ -759,6 +770,7 @@ type GroupReply = { clientId: string; content: string };
 const groupReplyAttention = new Map<string, GroupReply>();
 const readGroupReplies = new WeakSet<GroupReply>();
 subscribeDataOwnerGeneration(() => {
+  doneEvents.clear();
   groupReplyAttention.clear();
   manualUnreadHeldRows.clear();
   localManualUnreadTokens.clear();
@@ -787,7 +799,7 @@ export function addSessionAttention(
   sessionId: string,
   kind: AttentionKind = 'done',
   reply?: GroupReply,
-  options?: { occurredAtMs?: number; expires?: false },
+  options?: { occurredAtMs?: number; expires?: false; eventId?: string },
 ): void {
   if (reply && kind === 'done' && readGroupReplies.has(reply)) {
     if (!attentionMap.has(sessionId)) clearSystemAttention(sessionId, 'passive');
@@ -813,7 +825,15 @@ export function addSessionAttention(
       scheduleErrorExpiryTimer();
     }
   }
-  if (attentionMap.get(sessionId) === kind) return;
+  if (kind === 'done') {
+    const event = reply?.clientId ? 'reply:' + reply.clientId : options?.eventId;
+    if (event && doneEvents.get(sessionId) === event && attentionMap.get(sessionId) === kind) return;
+    doneEvents.set(sessionId, event || String(++nextDoneEvent));
+  }
+  if (attentionMap.get(sessionId) === kind) {
+    if (kind === 'done') emit();
+    return;
+  }
   localManualUnreadRequestIds.delete(sessionId);
   localManualUnreadTokens.delete(sessionId);
   attentionMap.set(sessionId, kind);
@@ -1013,7 +1033,11 @@ export function applyMainSessionAttentionMarked(
   const existing = attentionMap.get(sessionId);
   if (existing === 'awaiting' || existing === 'error') return;
   if (existing === 'done') {
-    if (completionToken) localManualUnreadTokens.set(sessionId, completionToken);
+    if (completionToken && localManualUnreadTokens.get(sessionId) !== completionToken) {
+      localManualUnreadTokens.set(sessionId, completionToken);
+      doneEvents.set(sessionId, 'manual:' + completionToken);
+      emit();
+    }
     return;
   }
   if (isSessionCurrentlyViewed(sessionId)) {

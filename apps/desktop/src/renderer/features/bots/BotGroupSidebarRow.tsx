@@ -30,6 +30,7 @@ import {
   type BotGroupSidebarPlanPreview,
 } from './botGroupPresentation';
 import { botGroupMemberDisplayName } from './BotGroupTimelineModel';
+import { groupMarks } from './sidebarUnread';
 import { useHiddenMarks } from '@/components/sidebar/localUnread';
 import { botGroupUnreadCount, subscribeBotReadState } from './botReadState';
 import { BotRelativeTimestamp } from './BotRelativeTimestamp';
@@ -185,7 +186,8 @@ export const BotGroupSidebarRow = memo(function BotGroupSidebarRow({
     getUnread,
     getUnread,
   );
-  const unread = hidden.has('group:' + group.id) ? 0 : rawUnread;
+  const { count: unread, mentioned } = hidden.size ? groupMarks(group, hidden)
+    : { count: rawUnread, mentioned: group.serverUnread?.mentioned === true };
   const activityAt = botGroupActivityAt(group);
   const isExternalGroup = group.conversationKind !== 'direct' && group.external === true;
   const rowLabel = isExternalGroup ? `${group.name}, ${t('bots.groupChat.externalBadge')}` : group.name;
@@ -251,7 +253,7 @@ export const BotGroupSidebarRow = memo(function BotGroupSidebarRow({
             <TeammateRowStatus
               status={statusOverride ?? groupTeammateStatus(group, bots, islandActivity, unread > 0)}
               groupUnread={unread}
-              mentioned={unread > 0 && group.serverUnread?.mentioned === true}
+              mentioned={unread > 0 && mentioned}
               notificationMode={group.notificationMode}
               inline
             />

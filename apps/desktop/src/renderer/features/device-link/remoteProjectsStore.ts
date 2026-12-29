@@ -106,6 +106,7 @@ const remoteScheduleReadQueue = createPendingRemoteReadQueue({
 const SCHEDULE_READ_DEVICE_KEY = '__device__';
 let scheduleBindingsRevision = 0;
 let mergedScheduleIndex: ReadonlyMap<string, AutomationScheduleSessionInfo> = new Map();
+let unreadByDevice: ReadonlyMap<string, AutomationScheduleSessionInfo> = new Map();
 let unreadScheduleRows: ReadonlySet<string> = new Set();
 let failedScheduleRows: ReadonlySet<string> = new Set();
 
@@ -152,6 +153,7 @@ function sameScheduleIndex(
 
 function recomputeScheduleIndex(changedDeviceId?: string): void {
   const next = new Map<string, AutomationScheduleSessionInfo>();
+  const byDevice = new Map<string, AutomationScheduleSessionInfo>();
   const nextUnreadRows = new Set<string>();
   const nextFailedRows = new Set<string>();
   for (const shard of shards.values()) {
@@ -170,10 +172,12 @@ function recomputeScheduleIndex(changedDeviceId?: string): void {
       next.set(id, info);
       if (!info.hasUnreadRun && !info.hasUnreadFailedRun) continue;
       const row = sessionRowKey({ id, deviceLinkDeviceId: shard.deviceId });
+      byDevice.set(JSON.stringify([shard.deviceId, id]), info);
       if (info.hasUnreadRun) nextUnreadRows.add(row);
       if (info.hasUnreadFailedRun) nextFailedRows.add(row);
     }
   }
+  if (!sameScheduleIndex(unreadByDevice, byDevice)) unreadByDevice = byDevice;
   if (!sameScheduleIndex(mergedScheduleIndex, next)) mergedScheduleIndex = next;
   if (nextUnreadRows.size !== unreadScheduleRows.size || [...nextUnreadRows].some(key => !unreadScheduleRows.has(key)))
     unreadScheduleRows = nextUnreadRows;
@@ -2150,6 +2154,10 @@ export function useRemoteScheduleIndex(): ReadonlyMap<string, AutomationSchedule
 
 export function useRemoteRunningScheduleRows(): ReadonlySet<string> {
   return useSyncExternalStore(subscribeRunningSchedules, () => runningScheduleRows, () => runningScheduleRows);
+}
+
+export function useUnreadSchedulesByDevice() {
+  return useSyncExternalStore(subscribe, () => unreadByDevice, () => unreadByDevice);
 }
 
 export function useRemoteUnreadScheduleRows(): ReadonlySet<string> {

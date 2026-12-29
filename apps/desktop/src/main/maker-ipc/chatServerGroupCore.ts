@@ -492,6 +492,7 @@ export function createChatGroupProjection(ports: {
       : undefined;
     const ownerMembers = direct ? [] : s.room.assistant === false ? s.members.filter(m => !isAssistant(m)) : s.members;
     const readByKey = s.reads ? new Map(s.reads.map(read => [read.thread_key, read])) : null;
+    const unreadEvents: NonNullable<import('../../shared/botGroupChat').BotGroupSummary['unreadEvents']> = [];
     const unread = readByKey
       ? (s.room.archived || s.room.dissolved_at
           ? []
@@ -500,7 +501,10 @@ export function createChatGroupProjection(ports: {
               const read = readByKey.get(m.threadRootId ?? 'main');
               if (m.threadRootId && read?.muted) return false;
               if (BigInt(m.seq) <= BigInt(read?.read_seq ?? '0')) return false;
-              return !m.threadRootId || read?.following === true || isUnreadGroupMentionForSelf(m, selfId, s.mentionReadIds);
+              const mentioned = isUnreadGroupMentionForSelf(m, selfId, s.mentionReadIds);
+              const listed = !m.threadRootId || read?.following === true || mentioned;
+              if (unreadEvents.length < 100) unreadEvents.push({ id: m.id, root: m.threadRootId ?? '', mentioned, listed });
+              return listed;
             }))
       : null;
     const shown = (messages: readonly Message[]) => shownMessages([...messages], s.members, s.room.assistant_device_id ?? null);
@@ -590,6 +594,7 @@ export function createChatGroupProjection(ports: {
       lastReplyAt: s.messages.reduce((latest, m) => !m.deleted && m.origin !== 'system' && m.authorId !== selfId
         ? Math.max(latest, Date.parse(m.createdAt)) : latest, 0),
       incomingMessageTimes: incomingMessageTimes(s.messages, s.members),
+      ...(unreadEvents.length > 0 && unreadEvents.length < 100 ? { unreadEvents } : {}),
       ...(unread ? { serverUnread: { count: Math.min(99, unread.length), mentioned: unread.some(m => isUnreadGroupMentionForSelf(m, selfId, s.mentionReadIds)) } } : {}),
       createdAt: Date.parse(s.room.created_at), updatedAt: Date.parse(s.room.updated_at ?? s.room.created_at),
     };

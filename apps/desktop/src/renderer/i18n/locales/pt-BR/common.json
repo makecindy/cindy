@@ -1,7 +1,8 @@
 {
   "localUnread": {
-    "clear": "Limpar indicadores de não lidos nesta barra lateral",
-    "result": "Removidos {{cleared}} · Ignorados {{skipped}}"
+    "clear": "Ocultar nesta janela sem enviar confirmações de leitura. Os indicadores voltam ao recarregar ou reiniciar.",
+    "result": "Ocultos {{cleared}}",
+    "kept": "Pendentes ou sem verificação {{skipped}}"
   },
   "unattendedService": {
     "title": "Inicialização autônoma",

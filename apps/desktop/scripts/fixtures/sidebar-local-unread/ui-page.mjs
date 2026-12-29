@@ -17,9 +17,9 @@ export default {
     assert.deepEqual(await marks(), ['pending']);
     await ui.capture('cleared');
     await page.locator('[data-arrival]').dispatchEvent('click');
-    await page.locator('[data-mark="group"]').waitFor();
+    await page.locator('[data-mark="group2"]').waitFor();
     await undo.click();
-    assert.deepEqual(await marks(), ['group', 'task', 'pending']);
+    assert.deepEqual(await marks(), ['group2', 'task', 'pending']);
     await page.locator('[data-toast-id]').waitFor({ state: 'detached' });
     await ui.capture('undo');
   },
