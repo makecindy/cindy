@@ -187,6 +187,7 @@ function renderHeader(session: Session) {
 function renderSidebar(surface: 'list' | 'card', session: Session, handlers?: {
   onAction?: (...args: unknown[]) => void;
   onRename?: (...args: unknown[]) => void;
+  onTogglePin?: (...args: unknown[]) => void;
 }) {
   const Surface = (surface === 'list' ? SessionItem : SessionCard) as unknown as ComponentType<Record<string, unknown>>;
   return render(
@@ -199,7 +200,7 @@ function renderSidebar(surface: 'list' | 'card', session: Session, handlers?: {
         onClick={() => {}}
         onAction={handlers?.onAction ?? vi.fn()}
         onRename={handlers?.onRename ?? vi.fn()}
-        onTogglePin={() => {}}
+        onTogglePin={handlers?.onTogglePin ?? vi.fn()}
         onMoveSession={() => {}}
         projectOptions={[]}
       />
@@ -281,6 +282,47 @@ it('enables header pin and sends patch-meta after the real session row arrives w
     'local-db:sessions:patch-meta',
     [sessionId, { pinnedAt: expect.any(String) }],
   ));
+});
+
+it.each(['list', 'card'] as const)('calls the %s sidebar row pin callback after the real session row arrives with identical visible fields', async (surface) => {
+  const preview = await failedPreview();
+  const onTogglePin = vi.fn();
+  renderSidebar(surface, preview.row, { onTogglePin });
+  await openSidebarMenu();
+  expect(menuActionUnavailable('Pin')).toBe(true);
+  await act(async () => {
+    remoteProjectsStore.setDeviceSessions(deviceId, 'Fixture', [{ ...preview.row }]);
+  });
+  await waitFor(() => expect(menuActionUnavailable('Pin')).toBe(false));
+  await act(async () => {
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Pin' }));
+  });
+  expect(onTogglePin).toHaveBeenCalledWith(sessionId, false);
+});
+
+async function tryRenameByDoubleClick(target: HTMLElement, nextTitle = 'Renamed') {
+  await act(async () => {
+    fireEvent.doubleClick(target);
+  });
+  const input = screen.queryByRole('textbox') as HTMLInputElement | null;
+  if (!input) return;
+  await act(async () => {
+    fireEvent.change(input, { target: { value: nextTitle } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await Promise.resolve();
+  });
+}
+
+it.each(['list', 'card'] as const)('renames from the %s sidebar row title after the real session row arrives with identical visible fields', async (surface) => {
+  const preview = await failedPreview();
+  const onRename = vi.fn();
+  renderSidebar(surface, preview.row, { onRename });
+  await act(async () => {
+    remoteProjectsStore.setDeviceSessions(deviceId, 'Fixture', [{ ...preview.row }]);
+  });
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Archive' })).toBeTruthy());
+  await tryRenameByDoubleClick(screen.getAllByText('Unsent')[0]!);
+  expect(onRename).toHaveBeenCalledWith(sessionId, 'Renamed');
 });
 
 it('does not offer mark unread for a failed creation preview in the sidebar menu', async () => {

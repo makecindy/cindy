@@ -13,7 +13,7 @@ import { resolvePluginPageListActivity } from '@cindy/maker-shared/session-list'
 import { TaskTagMenuSection, TaskTagEditor, TaskTagDots } from '@/features/task-tags/TaskTags';
 import { Button } from '@/components/ui/button';
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useStableCallback } from '@/hooks/useStableCallback';
 import type {
   DragEvent as ReactDragEvent,
@@ -555,7 +555,10 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
     />
   );
   const remoteWritesBlocked = isSharedTaskPeer(session.deviceLinkDeviceId ?? '') || isRemoteSessionWriteBlocked(session);
-  const previewOnly = isUnlandedCreationPreview(session);
+  const previewOnly = useSyncExternalStore(
+    remoteProjectsStore.subscribe,
+    () => isUnlandedCreationPreview(session),
+  );
   const isAutomationGenerated = isAutomationGeneratedSession(session);
   const boundSchedules = useSessionBoundSchedules(session.id, session.deviceLinkDeviceId);
   const hasAutomationMeta = showAutomation && (boundSchedules.length > 0 || isAutomationGenerated);

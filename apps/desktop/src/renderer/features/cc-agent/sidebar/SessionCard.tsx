@@ -320,7 +320,10 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     />
   );
   const remoteWritesBlocked = isRemoteSessionWriteBlocked(session);
-  const previewOnly = isUnlandedCreationPreview(session);
+  const previewOnly = useSyncExternalStore(
+    remoteProjectsStore.subscribe,
+    () => isUnlandedCreationPreview(session),
+  );
   const isAutomationGenerated = isAutomationGeneratedSession(session);
   const boundSchedules = useSessionBoundSchedules(session.id, session.deviceLinkDeviceId);
   const { fields: taskInfoFields } = useTaskInfoFields(taskInfoMode);
