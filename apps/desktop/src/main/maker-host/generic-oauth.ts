@@ -373,7 +373,6 @@ async function coordinatedRefresh(providerId: string, oauth: OAuthProviderDescri
   const key = JSON.stringify([providerId, oauth.tokenUrl, oauth.clientId, blob]);
   let pending = shared.get(key);
   while (pending) {
-    // 发起方可能被自己的调用方取消。失败由发起方记录，等待方重新竞争同一次续期。
     const raw = await pending.catch(() => undefined);
     if (raw) {
       if (ports.acceptSharedWrite && readBlob(providerId) === blob) {
