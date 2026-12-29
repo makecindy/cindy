@@ -314,8 +314,8 @@ export interface ProviderRuntimeModelConfig extends ModelMetadata {
   supportsImageInput?: boolean;
   supportsAudioInput?: boolean;
   reasoning?: boolean;
-  reasoningEfforts?: PiReasoningEffort[];
-  reasoningDefaultEffort?: PiReasoningEffort;
+  reasoningEfforts?: Effort[];
+  reasoningDefaultEffort?: Effort;
   thinkingToggle?: boolean;
 }
 

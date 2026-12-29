@@ -1,16 +1,26 @@
 // @vitest-environment jsdom
 
 import { MemoryRouter } from 'react-router-dom';
-import { useMemo, type ReactNode } from 'react';
-import { act, fireEvent, render, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { useLayoutEffect, useMemo, type ReactNode } from 'react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   FeatureSidebarSlotProvider,
   useOwnTopNavScrollableRows,
   useRegisterSidebarUpper,
 } from '@/features/feature-context';
+import type { ProjectNode } from '@/features/cc-agent/lib/projectGrouping';
+import {
+  registerSidebarProjectRestoreHandler,
+  requestSidebarProjectRestore,
+} from '@/features/cc-agent/lib/sidebarProjectRestore';
 import type { SidebarPeekState } from '@/hooks/useSidebarPeek';
+import {
+  setHeaderProjectMenu,
+  setProjectFolderRegistration,
+  setProjectSettings,
+} from '@/state/headerProjectMenu';
 import { Sidebar } from '../Sidebar';
 
 const mocks = vi.hoisted(() => ({
@@ -96,6 +106,12 @@ function Harness({
 describe('Sidebar secondary-window lazy feature content', () => {
   beforeEach(() => {
     mocks.isSecondaryWindow = true;
+  });
+
+  afterEach(() => {
+    setHeaderProjectMenu(null);
+    setProjectSettings(null);
+    setProjectFolderRegistration(null);
   });
 
   it('does not mount hidden task-list content until a secondary sidebar expands', () => {
@@ -202,13 +218,138 @@ describe('Sidebar secondary-window lazy feature content', () => {
     },
   );
 
-  it("preserves the primary window's collapsed mounting behavior", () => {
+  it('unmounts feature content when the primary window sidebar collapses and remounts on expand, rail, or peek', () => {
     mocks.isSecondaryWindow = false;
 
-    render(<Harness isCollapsed />);
+    const view = render(<Harness isCollapsed />);
 
+    expect(screen.queryByTestId('conversation-search-provider')).toBeNull();
+    expect(screen.queryByTestId('sidebar-upper')).toBeNull();
+
+    view.rerender(<Harness isCollapsed={false} />);
     expect(screen.getByTestId('conversation-search-provider')).toBeTruthy();
     expect(screen.getByTestId('sidebar-upper')).toBeTruthy();
+
+    view.rerender(<Harness isCollapsed={false} isRail />);
+    expect(screen.getByTestId('conversation-search-provider')).toBeTruthy();
+    expect(screen.getByTestId('sidebar-upper')).toBeTruthy();
+
+    view.rerender(<Harness isCollapsed peekState="peeking" />);
+    expect(screen.getByTestId('conversation-search-provider')).toBeTruthy();
+    expect(screen.getByTestId('sidebar-upper')).toBeTruthy();
+
+    view.rerender(<Harness isCollapsed />);
+    expect(screen.queryByTestId('conversation-search-provider')).toBeNull();
+    expect(screen.queryByTestId('sidebar-upper')).toBeNull();
+  });
+
+  it('mounts feature content transiently in a collapsed primary window for header project actions and releases it afterward', () => {
+    mocks.isSecondaryWindow = false;
+    const project = { projectKey: 'local:/workspace/cindy' } as ProjectNode;
+
+    render(<Harness isCollapsed />);
+    expect(screen.queryByTestId('sidebar-upper')).toBeNull();
+
+    act(() => {
+      setHeaderProjectMenu({ project, anchor: document.createElement('button') });
+    });
+    expect(screen.getByTestId('sidebar-upper')).toBeTruthy();
+
+    act(() => {
+      setHeaderProjectMenu(null);
+    });
+    expect(screen.queryByTestId('sidebar-upper')).toBeNull();
+
+    act(() => {
+      setProjectSettings(project);
+    });
+    expect(screen.getByTestId('sidebar-upper')).toBeTruthy();
+
+    act(() => {
+      setProjectSettings(null);
+    });
+    expect(screen.queryByTestId('sidebar-upper')).toBeNull();
+
+    act(() => {
+      setProjectFolderRegistration({
+        directory: '/workspace/cindy',
+        projectGrantScope: 'scope-1',
+        owner: { dataOwnerId: 'owner-1', generation: 1 },
+      });
+    });
+    expect(screen.getByTestId('sidebar-upper')).toBeTruthy();
+
+    act(() => {
+      setProjectFolderRegistration(null);
+    });
+    expect(screen.queryByTestId('sidebar-upper')).toBeNull();
+  });
+
+  it.each([false, true])(
+    'mounts the restore owner on demand while collapsed (secondary=%s) and unmounts after completion',
+    async (secondary) => {
+      mocks.isSecondaryWindow = secondary;
+      let resolveRestore!: (restored: boolean) => void;
+      const restoreHandler = vi.fn(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveRestore = resolve;
+          }),
+      );
+
+      function RestoreOwner() {
+        useLayoutEffect(() => registerSidebarProjectRestoreHandler(restoreHandler), []);
+        return <div data-testid="restore-owner" />;
+      }
+
+      function RegisterRestoreOwner() {
+        const upper = useMemo(() => <RestoreOwner />, []);
+        useRegisterSidebarUpper(upper);
+        return null;
+      }
+
+      render(
+        <FeatureSidebarSlotProvider isCollapsed>
+          <RegisterRestoreOwner />
+          <Sidebar isCollapsed />
+        </FeatureSidebarSlotProvider>,
+      );
+
+      expect(screen.queryByTestId('restore-owner')).toBeNull();
+
+      let pendingRestore!: Promise<boolean>;
+      act(() => {
+        pendingRestore = requestSidebarProjectRestore('local:/workspace/cindy');
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('restore-owner')).toBeTruthy();
+      });
+      expect(restoreHandler).toHaveBeenCalledWith('local:/workspace/cindy');
+
+      await act(async () => {
+        resolveRestore(true);
+        await expect(pendingRestore).resolves.toBe(true);
+      });
+
+      await waitFor(() => {
+        expect(screen.queryByTestId('restore-owner')).toBeNull();
+      });
+    },
+  );
+
+  it('settles on-demand project restore to false and unmounts when upper content registers no handler', async () => {
+    mocks.isSecondaryWindow = false;
+    render(<Harness isCollapsed />);
+    expect(screen.queryByTestId('sidebar-upper')).toBeNull();
+
+    let result = true;
+    await act(async () => {
+      result = await requestSidebarProjectRestore('local:/workspace/cindy');
+    });
+
+    expect(result).toBe(false);
+    expect(screen.queryByTestId('sidebar-upper')).toBeNull();
   });
 
   it('sends visible sidebar width, deduplicates it and clears material on unmount', () => {

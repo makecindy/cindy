@@ -31,6 +31,7 @@ import {
 export { SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE, SharedMemoryScrubBlockedError };
 import { decideCindyCompression } from './cindyContextCompression.js';
 import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
+import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import {
   buildHandoff,
   buildUserReplayHandoff,
@@ -47,8 +48,9 @@ import { buildVoiceDictationInputNote, readMessageSourceDevice } from '@cindy/ma
 import { buildClientEnvironmentNote } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote } from './messageSourceNote.js';
 import { isAcpInlineMediaLimit, isClaudeInvalidImageError, isPiPromptRpcTimeoutError } from '../../shared/inputError.js';
-import { isInputItemLimitRejection, isRequestBodyTooLargeErrorMessage, isRequestBodyTooLargeRejection } from '@cindy/maker-shared/context-overflow-error';
+import { codexCompactProxyLimit, isInputItemLimitRejection, isRequestBodyTooLargeErrorMessage, isRequestBodyTooLargeRejection } from '@cindy/maker-shared/context-overflow-error';
 import { isEmptyModelChangeMarker } from './recoveryCoordinator.js';
+import { isAcpUnreadableMediaError, type InterruptedTurnErrorSignals } from './interruptedTurnAutoResume.js';
 import { isTerminalTurnErrorEvent } from './sessionTurnActivityTracker.js';
 import type { AgentEvent, Session } from '@cindy/maker-core';
 export { isPiPromptRpcTimeoutError } from '../../shared/inputError.js';
@@ -106,9 +108,17 @@ function isPromptLengthRejection(data: unknown): boolean {
     (reason === CONTEXT_OVERFLOW_REASON || diagnostics.some(isContextOverflowErrorMessage));
 }
 
-export function isOversizedHistoryErrorData(data: unknown): boolean {
+function isCodexCompactProxyRejection(data: unknown): boolean {
   if (!data || typeof data !== 'object') return false;
-  return (data as { reason?: unknown }).reason === CODEX_HISTORY_OVERSIZED_REASON;
+  const { message, sdkError, reason, errorStatus, codexErrorInfo } = data as Record<string, unknown>;
+  if (reason != null || (errorStatus != null && errorStatus !== 413)
+    || (codexErrorInfo != null && codexErrorInfo !== 'other' && codexErrorInfo !== 'httpConnectionFailed')) return false;
+  return [message, sdkError].some(value => typeof value === 'string' && codexCompactProxyLimit(value));
+}
+
+export function isOversizedHistoryErrorData(data: unknown): boolean {
+  return (data as { reason?: unknown } | null)?.reason === CODEX_HISTORY_OVERSIZED_REASON
+    || isCodexCompactProxyRejection(data);
 }
 
 function isCompanionCompactFailure(data: unknown): boolean {
@@ -192,11 +202,25 @@ export function readPiRequestBodyRejectionError(
   };
 }
 
-function acpMediaFailureId(messages: OverflowSourceMessage[]): string | undefined {
+export type AcpMediaRecovery = 'continue' | 'follow-up' | { retryUserClientId: string };
+
+function acpMediaFailureId(
+  messages: OverflowSourceMessage[],
+  recovery: AcpMediaRecovery,
+  row: { sdkSessionId?: string | null; providerId?: string | null },
+): string | undefined {
   const last = messages.at(-1);
-  if (last?.role !== 'error') return;
-  const data = errorContentToData(last.content) as { message?: unknown; reason?: unknown; diagnosticOnly?: unknown } | null;
-  if (!data?.diagnosticOnly && isAcpInlineMediaLimit(data?.message, data?.reason)) return last.clientId;
+  if (last?.role !== 'error' || last.historyOnly) return;
+  const data = errorContentToData(last.content) as (InterruptedTurnErrorSignals & { diagnosticOnly?: unknown }) | null;
+  if (!data || data.diagnosticOnly || data.usageLimit || !isTerminalTurnErrorEvent({ type: 'error', data })) return;
+  if (recovery === 'continue' && isAcpInlineMediaLimit(data.message, data.reason)) return last.clientId;
+  if (!isAcpUnreadableMediaError(data) || (data.providerId && data.providerId !== row.providerId) ||
+    (last.agentMeta?.sdkSessionId && last.agentMeta.sdkSessionId !== row.sdkSessionId)) return;
+  if (typeof recovery === 'object') {
+    const user = messages.findLast(message => message.role === 'user' && !isSyntheticUser(message));
+    if (user?.clientId !== recovery.retryUserClientId) return;
+  }
+  return last.clientId;
 }
 
 export function shouldRebuildPiNativeSession(data: unknown): boolean {
@@ -255,7 +279,7 @@ export function shouldRebuildForContextPressure(
 
 export function isSyntheticUser(message: OverflowSourceMessage): boolean {
   if (message.role !== 'user') return false;
-  return message.historyOnly === true || extractPlainText(message.content).startsWith(SYNTHETIC_TRIGGER_PREFIX);
+  return message.historyOnly === true || message.agentMeta?.engineReported === true || extractPlainText(message.content).startsWith(SYNTHETIC_TRIGGER_PREFIX);
 }
 
 function hasTurnSideEffects(messagesAfterUser: OverflowSourceMessage[]): boolean {
@@ -348,6 +372,8 @@ export function planContextOverflowRollover(
   if (!continueFromHistory && hasTurnSideEffects(messages.slice(lastUserIndex + 1))) {
     return { action: 'stop', reason: 'has-side-effects' };
   }
+  const origin = sourceUser.agentMeta?.origin;
+  const keepOrcaDispatch = origin && typeof origin === 'object' && 'kind' in origin && origin.kind === 'orca';
   return {
     action: 'rebuild',
     sourceUserClientId: sourceUser.clientId,
@@ -359,8 +385,17 @@ export function planContextOverflowRollover(
     skipGenericReplay: isExternalDispatchOwner(sourceUser.agentMeta),
     handoffMessages: continueFromHistory
       ? messages.filter((message) => message.role !== 'error')
-      : messages.slice(0, lastUserIndex),
+      : messages.slice(0, keepOrcaDispatch ? lastUserIndex + 1 : lastUserIndex),
   };
+}
+
+function sharedTaskReplayAuthor(
+  plan: Extract<OverflowRolloverPlan, { action: 'rebuild' }>,
+): AgentInputQueuedMessage['sharedTaskAuthor'] | undefined {
+  const author = plan.sourceUserAgentMeta?.sharedTaskAuthor;
+  return author && typeof author === 'object' && !Array.isArray(author)
+    ? author as AgentInputQueuedMessage['sharedTaskAuthor']
+    : undefined;
 }
 
 function replayDeviceNote(agentMeta: Record<string, unknown> | null | undefined) {
@@ -550,13 +585,18 @@ export interface ContextOverflowRolloverDeps {
     sessionId: string,
     content: unknown,
     agentFacingWireContent?: unknown,
-    recovery?: { signal?: AbortSignal; continueFromHistory?: false } | {
+    recovery?: {
+      signal?: AbortSignal;
+      continueFromHistory?: false;
+      sharedTaskAuthor?: AgentInputQueuedMessage['sharedTaskAuthor'];
+    } | {
       signal?: AbortSignal;
       continueFromHistory: true;
       piCacheCompatibility?: PiCacheCompatibility;
       sourceUserContent: unknown;
       sourceUserClientId: string;
       sourceCapabilitySelectionText: string;
+      sharedTaskAuthor?: AgentInputQueuedMessage['sharedTaskAuthor'];
     },
   ): Promise<{ accepted: boolean }>;
   getRecoveryAbortSignal?(sessionId: string, skippedInput?: ClaimedOversizedInput): AbortSignal;
@@ -677,7 +717,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     freshInputClientId?: string,
     userInitiatedRecovery?: boolean,
     afterCommitBeforeOnRebuilt?: () => Promise<void>,
-    continueAfterError?: boolean,
+    acpMediaRecovery?: AcpMediaRecovery,
   ): Promise<boolean>;
   prepareNativeSessionRecovery(
     sessionId: string,
@@ -761,6 +801,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     if (unsupportedOption && (sessionRow.source !== 'desktop' || sessionRow.agentKind !== 'pi')) return false;
     if (checkExternalOwner && sessionRow.agentKind !== 'codex') return false;
     if (oversized && !canContinueContextRecovery(sessionRow)) return false;
+    if (sessionRow.agentDeviceId && isCodexCompactProxyRejection(errorData)) return false;
     const pluginEngine = sessionRow.agentKind === 'acp';
     if (pluginEngine && !deps.getRuntimeSession) return false;
     if (pluginEngine && (externalOwnerAtFailure || deps.hasExternalRecoveryOwner?.(sessionId))) return false;
@@ -851,6 +892,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
         );
         const sourceText = typeof sourceWire === 'string' ? sourceWire : sourceWire.content;
         const input = replayWireWithSourceNotes(sourceWire, plan, sendToSession);
+        const guestAuthor = sharedTaskReplayAuthor(plan);
         const replay = await deps.replayUserMessage(
           sessionId,
           plan.sourceUserContent,
@@ -863,6 +905,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
             sourceUserClientId: plan.sourceUserClientId,
             sourceCapabilitySelectionText:
               typeof sourceText === 'string' ? sourceText : extractPlainText(sourceText),
+            ...(guestAuthor ? { sharedTaskAuthor: guestAuthor } : {}),
           },
         );
         signal?.throwIfAborted();
@@ -957,6 +1000,8 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
         sessionId,
         targetContextWindow: await rebuildWindow(sessionId, sessionRow, undefined, live?.getUsageSnapshot?.().contextWindow),
         nextInputChars: oversized ? CODEX_HISTORY_CONTINUE_MESSAGE.length : extractPlainText(sourceText).length,
+        allowLocalWriteReceipts: sessionRow.source === 'desktop' && !sessionRow.agentDeviceId
+          && !plan.skipGenericReplay && !sharedTaskReplayAuthor(plan) && !readMessageSourceDevice(plan.sourceUserAgentMeta),
         reason: oversized ? 'native-session-recovery' : 'context-overflow',
         companion: isBotChatContext(sessionRow),
         ...(await companionRecall(sessionId, isBotChatContext(sessionRow))),
@@ -982,6 +1027,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       }
       if (checkExternalOwner && deps.hasExternalRecoveryOwner?.(sessionId)) return false;
       const input = oversized ? undefined : replayWireWithSourceNotes(sourceWire, plan, sendToSession);
+      const guestAuthor = sharedTaskReplayAuthor(plan);
       const replay = await deps.replayUserMessage(
         sessionId,
         oversized ? CODEX_HISTORY_CONTINUE_MESSAGE : plan.sourceUserContent,
@@ -992,7 +1038,8 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
           sourceUserContent: plan.sourceUserContent,
           sourceUserClientId: plan.sourceUserClientId,
           sourceCapabilitySelectionText: typeof sourceText === 'string' ? sourceText : extractPlainText(sourceText),
-        } : { signal },
+          ...(guestAuthor ? { sharedTaskAuthor: guestAuthor } : {}),
+        } : { signal, ...(guestAuthor ? { sharedTaskAuthor: guestAuthor } : {}) },
       );
       signal?.throwIfAborted();
       if (!replay.accepted) {
@@ -1003,7 +1050,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
         return false;
       }
       onReplayAccepted(sessionId, input?.deviceNote);
-      deps.log.info(oversized ? 'codex image history rebuilt and continued' : 'context overflow rollover replayed user message', {
+      deps.log.info(oversized ? 'codex oversized history rebuilt and continued' : 'context overflow rollover replayed user message', {
         sessionId,
         sourceUserClientId: plan.sourceUserClientId,
       });
@@ -1214,7 +1261,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     freshInputClientId?: string,
     userInitiatedRecovery = false,
     afterCommitBeforeOnRebuilt?: () => Promise<void>,
-    continueAfterError = false,
+    acpMediaRecovery?: AcpMediaRecovery,
   ): Promise<boolean> => {
     await deps.drainPersistQueue();
     const sessionRow = await deps.getSessionRow(sessionId);
@@ -1241,13 +1288,21 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     const lastError = findLatestRebuildableError(source, sessionRow.agentKind === 'pi', botChat, sessionRow.agentKind === 'cc');
     let claudeInvalidImage = (!!freshInputClientId || userInitiatedRecovery)
       && sessionRow.agentKind === 'cc' && isClaudeInvalidImageError(lastError);
-    if (claudeInvalidImage) {
+    let mediaFailureId = acpMediaRecovery && pluginEngine && sessionRow.source === 'desktop' &&
+      !sessionRow.agentDeviceId && sessionRow.sdkSessionId && !deps.hasExternalRecoveryOwner?.(sessionId)
+      ? acpMediaFailureId(source, acpMediaRecovery, sessionRow) : undefined;
+    let compactProxyRejected = sessionRow.agentKind === 'codex' && !sessionRow.agentDeviceId
+      && canContinueContextRecovery(sessionRow) && isCodexCompactProxyRejection(lastError)
+      && !deps.hasExternalRecoveryOwner?.(sessionId);
+    if (claudeInvalidImage || mediaFailureId || compactProxyRejected) {
       const rebuilt = await deps.findLatestRebuildMeta(sessionId);
       const error = source.findLast(message => message.role === 'error');
       if (rebuilt?.createdAt !== undefined && error &&
         (error.createdAt < rebuilt.createdAt || (error.createdAt === rebuilt.createdAt &&
           (error.rowid ?? 0) <= (rebuilt.rowid ?? 0)))) {
+        compactProxyRejected = false;
         claudeInvalidImage = false;
+        mediaFailureId = undefined;
       }
     }
     const liveUsage = live?.getUsageSnapshot?.();
@@ -1275,9 +1330,6 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     const window = effectiveContextWindow(sessionRow.model, reportedWindow, verified);
     const pressure = sessionRow.agentKind !== 'codex' && shouldRebuildForContextPressure(usedTokens, window);
     const compactFailed = liveUsage?.needsRollover === true;
-    const mediaFailureId = continueAfterError && pluginEngine && sessionRow.source === 'desktop' &&
-      !sessionRow.agentDeviceId && sessionRow.sdkSessionId && !deps.hasExternalRecoveryOwner?.(sessionId)
-      ? acpMediaFailureId(source) : undefined;
     const piBodySourceAllowed =
       (sessionRow.source === 'desktop' && !!freshInputClientId) ||
       (botChat && (userInitiatedRecovery || !!freshInputClientId));
@@ -1292,13 +1344,13 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       pressure ||
       compactFailed ||
       (botChat && isCompanionCompactFailure(lastError));
-    const oversized = isOversizedHistoryErrorData(lastError);
+    const oversized = (lastError as { reason?: unknown } | null)?.reason === CODEX_HISTORY_OVERSIZED_REASON;
     const historyHealth = oversized && sessionRow.agentKind === 'codex' && sessionRow.sdkSessionId
       ? await deps.classifyCodexHistory?.(sessionRow.sdkSessionId)
       : undefined;
     const action = decideCindyCompression({
       local: true,
-      bytes: mediaFailureId || claudeInvalidImage || piByteRecoveryFailed || historyHealth === 'oversized' || (oversized && historyHealth !== 'healthy') ? 'violated' : 'unknown',
+      bytes: mediaFailureId || claudeInvalidImage || piByteRecoveryFailed || compactProxyRejected || historyHealth === 'oversized' || (oversized && historyHealth !== 'healthy') ? 'violated' : 'unknown',
       tokens: tokenViolated ? 'violated' : 'unknown',
     });
     if (action !== 'rebuild' && !forcedHandoff) return false;
@@ -1317,7 +1369,13 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       lastUserIndex = -1;
     }
     if (!lastUser && (!forcedHandoff || (!sessionRow.sdkSessionId && usedTokens === 0 && source.length === 0))) return false;
-    if (!lastUser && forcedHandoff && sessionRow.sdkSessionId && usedTokens === 0 && source.length === 0 && deps.clearNativeSession) {
+    const handoffGeneration = deps.readPendingHandoffGeneration?.(sessionId);
+    const errorHistory = !lastUser && forcedHandoff && usedTokens === 0 &&
+      source.length > 0 && source.every(message => message.role === 'error')
+      ? await readReplay(sessionId, source) : undefined;
+    const emptyHistory = source.length === 0 ||
+      (errorHistory?.complete && errorHistory.messages.every(message => message.role === 'error'));
+    if (!lastUser && forcedHandoff && sessionRow.sdkSessionId && usedTokens === 0 && emptyHistory && deps.clearNativeSession) {
       signal.throwIfAborted();
       if (runtime) await deps.closeSession(sessionId);
       signal.throwIfAborted();
@@ -1334,14 +1392,15 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       : 'context-overflow';
     const pendingOutbound =
       !mediaFailureId && lastUserIndex >= 0 &&
-      (!(piBodyRejected || claudeInvalidImage) || lastUser?.clientId === freshInputClientId) &&
+      (!(piBodyRejected || claudeInvalidImage || compactProxyRejected) || lastUser?.clientId === freshInputClientId) &&
       source.slice(lastUserIndex + 1).every((message) => message.role === 'error');
-    const handoffGeneration = deps.readPendingHandoffGeneration?.(sessionId);
-    const page = await readReplay(sessionId, source);
+    const page = errorHistory ?? await readReplay(sessionId, source);
     const replaySource = page.messages;
     if (lastUser && replaySource.some(message => message.historyOnly && message.clientId === lastUser?.clientId)) return false;
-    if (mediaFailureId && (acpMediaFailureId(replaySource) !== mediaFailureId || deps.hasExternalRecoveryOwner?.(sessionId))) {
-      return false;
+    if (mediaFailureId && acpMediaRecovery) {
+      if (acpMediaFailureId(replaySource, acpMediaRecovery, sessionRow) !== mediaFailureId ||
+        deps.hasExternalRecoveryOwner?.(sessionId) || deps.getRuntimeSession?.(sessionId) !== runtime ||
+        runtime?.isTurnRunning() || runtime?.listBackgroundTasks?.().length) return false;
     }
     const pendingIndex = pendingOutbound
       ? replaySource.findIndex((message) => message.clientId === lastUser?.clientId)
@@ -1350,7 +1409,10 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       if (sharedMemoryScrub) throw new SharedMemoryScrubBlockedError();
       return false;
     }
-    const handoffMessages = (pendingIndex >= 0 ? replaySource.slice(0, pendingIndex) : replaySource)
+    const keepFailedInput = freshInputClientId && freshInputClientId !== lastUser?.clientId &&
+      lastError !== null && source[lastUserIndex + 1]?.role === 'error';
+    const handoffEnd = keepFailedInput ? pendingIndex + 1 : pendingIndex;
+    const handoffMessages = (pendingIndex >= 0 ? replaySource.slice(0, handoffEnd) : replaySource)
       .filter((message) => message.role !== 'error');
     signal.throwIfAborted();
     if (runtime) await deps.closeSession(sessionId);
@@ -1360,7 +1422,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     const mediaRecoveryNotice = claudeInvalidImage
       ? '[Image recovery] The previous native conversation rejected invalid image data. Images are omitted from this text handoff. Do not reopen historical images or repeat completed tool actions. Continue the user’s text request; if an image is required, ask for a replacement.\n\n'
       : '';
-    const { handoff: historyHandoff, handoffCoverage } = buildHandoff(handoffMessages, {
+    const handoffOptions: BuildHandoffOptions = {
       sqlTruncated: !page.complete,
       fromLabel: label,
       toLabel: label,
@@ -1372,22 +1434,27 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       companion: botChat,
       nextInputChars: mediaRecoveryNotice.length,
       ...(await companionRecall(sessionId, botChat)),
-    });
+    };
+    const { handoff: historyHandoff, handoffCoverage } = buildHandoff(handoffMessages, handoffOptions);
+    const accountReplay = mediaFailureId && typeof acpMediaRecovery === 'object'
+      ? buildUserReplayHandoff(handoffMessages, handoffOptions, acpMediaRecovery.retryUserClientId) : undefined;
     const handoff = mediaRecoveryNotice + historyHandoff;
     signal.throwIfAborted();
     await deps.commitRebuild(sessionId, handoff, {
       reason: rebuildReason,
       ...(mediaFailureId ? { expectedSdkSessionId: sessionRow.sdkSessionId! } : {}),
+      ...(accountReplay ? { accountReplay } : {}),
       handoffCoverage,
       sourceUserClientId: lastUser?.clientId ?? null,
       sourceAgentKind: normalizeOverflowDbAgentKind(sessionRow.agentKind),
       sourceModel: sessionRow.model ?? null,
       sourceProviderId: sessionRow.providerId ?? null,
       expectedClearedAt: sessionRow.clearedAt,
-      ...(claudeInvalidImage && sessionRow.sdkSessionId ? { expectedSdkSessionId: sessionRow.sdkSessionId } : {}),
+      ...((claudeInvalidImage || compactProxyRejected) && sessionRow.sdkSessionId ? { expectedSdkSessionId: sessionRow.sdkSessionId } : {}),
     }, signal);
     signal.throwIfAborted();
-    deps.setPendingHandoff(sessionId, handoff, handoffGeneration);
+    if (accountReplay) deps.setPendingHandoff(sessionId, handoff, handoffGeneration, accountReplay);
+    else deps.setPendingHandoff(sessionId, handoff, handoffGeneration);
     await afterCommitBeforeOnRebuilt?.();
     signal.throwIfAborted();
     deps.onRebuilt?.(sessionId);
@@ -1576,7 +1643,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       freshInputClientId?: string,
       userInitiatedRecovery = false,
       afterCommitBeforeOnRebuilt?: () => Promise<void>,
-      continueAfterError = false,
+      acpMediaRecovery?: AcpMediaRecovery,
     ): Promise<boolean> {
       if (inFlight.has(sessionId)) {
         if (deps.needsSharedAccountIndexRebuild) {
@@ -1592,7 +1659,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       try {
         return await deps.withCloseSuppressed(
           sessionId,
-          () => runPrepare(sessionId, controller.signal, freshInputClientId, userInitiatedRecovery, afterCommitBeforeOnRebuilt, continueAfterError),
+          () => runPrepare(sessionId, controller.signal, freshInputClientId, userInitiatedRecovery, afterCommitBeforeOnRebuilt, acpMediaRecovery),
         );
       } catch (error) {
         deps.log.warn('unhealthy native session prepare failed', {

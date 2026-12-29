@@ -1,4 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
+import type { ExecutionActor } from '@cindy/maker-shared/execution-policy';
 import type { NativeToolMedia } from '@cindy/maker-shared/tool-process-media';
 import type { AutoReviewUserIntent, AutoReviewUserReferences } from './shared/auto-review-decision.js';
 import { LIBRARY_READ_ROOT } from './shared/library-native-read.js';
@@ -27,6 +28,7 @@ import type { AgentKind, EngineKind, Effort, PermissionMode, ReasoningDisplay, U
 import type {
   Capabilities,
   EffortDescriptor,
+  ManualCompactReading,
   ManualCompactResult,
   ModelDescriptor,
   NavigateSessionTreeOptions,
@@ -77,6 +79,7 @@ import { scanWorkspaceFileResources } from './shared/palette-scanner.js';
 import type { AutoReviewDelegate, AutoReviewDecision, AutoReviewRequest } from './shared/auto-review-decision.js';
 import type { ReviewableAction } from './shared/auto-review.js';
 import type { ClaudeSubagentModelAccessResult } from './claude-code/subagent-model-access.js';
+import type { AcpAttachedNativeSession, AcpNativeSessionList, AttachNativeSessionInput, ListNativeSessionsInput } from './acp/native-sessions.js';
 
 export type CodexLocalAuthPolicyResolution = 'isolated' | 'legacy-shared' | {
   policy: 'isolated' | 'legacy-shared';
@@ -263,6 +266,20 @@ export class PiByomRouteAbsentError extends Error {
   }
 }
 
+export class PiByomModelAbsentError extends Error {
+  constructor(readonly providerId: string, readonly modelId: string, message: string) {
+    super(message);
+    this.name = 'PiByomModelAbsentError';
+  }
+}
+
+export class PiLocalSignInRequiredError extends Error {
+  constructor() {
+    super('[REMOTE_PROVIDER_UNSUPPORTED] This Pi provider requires a local sign-in. Choose another provider or start a local task.');
+    this.name = 'PiLocalSignInRequiredError';
+  }
+}
+
 export class PiNativeProviderProxyNotReadyError extends Error {
   readonly code = 'PI_NATIVE_PROVIDER_PROXY_NOT_READY';
 
@@ -279,6 +296,8 @@ export interface PiExtraSpawnConfigContext {
   workingDir: string;
   memoryScopeKey?: string;
   memoryEnabled?: boolean;
+  memoryProjectOnly?: boolean;
+  isMemoryAccessAllowed?: () => boolean;
   botMcpPolicy?: BotRuntimeMcpPolicy;
   vendorOptions?: Record<string, unknown>;
   mcpCallerKind?: 'root' | 'descendant' | 'unknown';
@@ -353,6 +372,7 @@ export interface CodexAppServerProcessRegistration {
   pid: number;
   child?: ChildProcess;
   role: CodexAppServerProcessRole;
+  sessionId?: string;
 }
 
 export interface LocalAgentProcessRegistration {
@@ -370,7 +390,21 @@ export interface CodexLocalCredentialModeSwitchContext {
   activeSubscriptions: number;
 }
 
+export type LocalModelRefreshPhase =
+  | 'codex-host-acquire'
+  | 'codex-host-start'
+  | 'codex-model-list'
+  | 'codex-models-apply';
+
+export type LocalModelRefreshPhaseObserver = <T>(
+  phase: LocalModelRefreshPhase,
+  work: () => T | Promise<T>,
+) => T | Promise<T>;
+
+export type LocalModelRefreshPhaseSource = () => LocalModelRefreshPhaseObserver;
+
 export interface RefreshLocalModelsOptions {
+  observePhases?: LocalModelRefreshPhaseSource;
   assertCurrent?: () => void;
   assertDeliveryCurrent?: () => void;
   signal?: AbortSignal;
@@ -636,6 +670,8 @@ export interface AgentDeps {
     snapshotRoot?: string;
     startupTraceId?: string;
     palettePreview?: boolean;
+    paletteRefreshId?: string;
+    forceReload?: boolean;
   }) => Promise<{
     extensions: string[];
     skills: Array<{ path: string; name: string; description?: string }>;
@@ -1076,8 +1112,9 @@ export class OneShotError extends Error {
   constructor(
     public readonly reason: OneShotErrorReason,
     msg?: string,
+    options?: ErrorOptions,
   ) {
-    super(msg ?? `oneshot-failed:${reason}`);
+    super(msg ?? `oneshot-failed:${reason}`, options);
     this.name = 'OneShotError';
   }
 }
@@ -1471,6 +1508,7 @@ export interface SendOptions {
   turnAttemptToken?: number;
   turnPermissionPolicy?: TurnPermissionPolicy;
   toolsDisabled?: boolean;
+  executionActor?: ExecutionActor;
 }
 
 export type TurnPermissionOrigin =
@@ -1637,6 +1675,8 @@ export interface AgentSessionHandle {
 
   abort(): Promise<void>;
 
+  wasStopRejected?(): boolean;
+
   requestGracefulStop?(opts?: { signal?: AbortSignal }): Promise<void>;
 
   getCurrentTurnId?(): string | null;
@@ -1651,6 +1691,8 @@ export interface AgentSessionHandle {
   findBackgroundTaskOutputFile?(taskId: string): string | undefined;
 
   countPendingWakeContinuations?(): number;
+
+  isAwaitingBackgroundTasks?(): boolean;
 
   hasPendingHostOperation?(): boolean;
 
@@ -1730,7 +1772,7 @@ export interface AgentSessionHandle {
 
   exportSessionHtml?(outputPath?: string): Promise<string>;
 
-  compactSession?(instructions?: string, beforeDispatch?: () => Promise<void>): Promise<ManualCompactResult>;
+  compactSession?(instructions?: string, beforeDispatch?: () => Promise<void>, reading?: ManualCompactReading): Promise<ManualCompactResult>;
 
   getSessionTree?(): Promise<SessionTreeSnapshot>;
   readonly navigationDispatchGuard?: boolean;
@@ -1868,6 +1910,8 @@ export abstract class BaseAgent {
     return { ...result, skills: await filterDisabledSkillEntries(result.skills, disabled, snapshot) };
   }
 
+  listNativeSessions?(input: ListNativeSessionsInput): Promise<AcpNativeSessionList>;
+  attachNativeSession?(input: AttachNativeSessionInput): Promise<AcpAttachedNativeSession>;
 
   async listAgentSkills(opts: ListAgentSkillsOptions): Promise<ListAgentSkillsResult> {
     void opts;
@@ -1906,7 +1950,8 @@ export abstract class BaseAgent {
   }
 
   getAuthState(options?: AuthAdapterOptions) {
-    return this.deps.auth.getState(options);
+    const { auth } = this.deps;
+    return auth.peekState ? auth.peekState(options) : auth.getState(options);
   }
 
   triggerLogin(opts?: AuthLoginOptions) {

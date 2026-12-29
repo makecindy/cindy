@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Ellipsis } from 'lucide-react-native';
 import { Stack, useFocusEffect } from 'expo-router';
+import { stackGestureOptions } from '@/platform/stackScreenOptions';
 import { useIsFocused } from 'expo-router/react-navigation';
 import { AppState, BackHandler, Platform, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
@@ -173,7 +174,7 @@ export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdva
   const optionsVisible = taskActions.actionSheetSession !== null;
   const renameVisible = taskActions.renameSessionTarget !== null;
   return <View style={[styles.page, { backgroundColor: colors.surface }]}>
-    {returnsToTaskList ? <Stack.Screen options={{ gestureEnabled: nativeBackMatchesHome }} /> : null}
+    {returnsToTaskList ? <Stack.Screen options={stackGestureOptions(nativeBackMatchesHome)} /> : null}
     <SimpleStackHeader title={session.title} onBack={back} rightToolbar={nativeHeader ? (
       <Stack.Toolbar placement="right"><Stack.Toolbar.Button icon="ellipsis"
         accessibilityLabel={detailsLabel} onPress={showOptions} /></Stack.Toolbar>

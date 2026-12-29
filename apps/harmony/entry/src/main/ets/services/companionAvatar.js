@@ -100,12 +100,15 @@ export class CompanionAvatars {
     let bytes;
     if (host) {
       const app = this.app, peer = app.home.peers.get(host);
-      if (!peer || !app.available(host)) return '';
-      const onPeer = () => {
+      if (!app.available(host) || (!peer && !app.companions)) return '';
+      const onHost = () => {
         check();
-        if (app.home.peers.get(host) !== peer || peer.client !== app.client || !app.available(host)) throw new Error('Avatar host changed');
+        if (!app.available(host) || (peer && (app.home.peers.get(host) !== peer || peer.client !== app.client))) throw new Error('Avatar host changed');
       };
-      const result = await app.requestHost(peer.client, host, DEVICE_LINK_MEDIA_FETCH_CHANNEL, [{ url: source, thumbnail: true, prepareOnly: false }], onPeer);
+      const args = [{ url: source, thumbnail: true, prepareOnly: false }];
+      const result = peer
+        ? await app.requestHost(peer.client, host, DEVICE_LINK_MEDIA_FETCH_CHANNEL, args, onHost)
+        : await app.companions.hostCall(host, DEVICE_LINK_MEDIA_FETCH_CHANNEL, args, check);
       if (!Number.isSafeInteger(result?.size) || result.size < 1 || result.size > BOT_AVATAR_MAX_BYTES || !result.mimeType?.startsWith('image/')) return '';
       if (typeof result.inlineBase64 === 'string') {
         if (result.inlineBase64.length !== 4 * Math.ceil(result.size / 3)) return '';
@@ -113,12 +116,12 @@ export class CompanionAvatars {
         if (bytes.length !== result.size) return '';
       } else if (typeof result.ossKey === 'string' && result.ossKey && !isSharedTaskMediaKey(result.ossKey)) {
         const token = await app.token();
-        onPeer();
+        onHost();
         const signed = await request(deviceLinkApiBaseUrl + '/api/device-link/media/presign-get', { key: result.ossKey }, token);
-        onPeer();
+        onHost();
         if (!publicAvatar(signed?.getUrl, 16384)) return '';
         bytes = await downloadAvatarBytes(signed.getUrl);
-        onPeer();
+        onHost();
       }
     } else if (publicAvatar(source)) {
       bytes = await downloadAvatarBytes(source);

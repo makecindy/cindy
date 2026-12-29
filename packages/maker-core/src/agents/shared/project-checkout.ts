@@ -7,8 +7,9 @@ import {
   type TurnContinuationCancellationReason,
   type TurnContinuationState,
 } from '../base-agent.js';
-import type { UserMessage } from '../../types/common.js';
+import { matchEngineKind, type UserMessage } from '../../types/common.js';
 import { ERROR_DRAIN_COMPLETE, isTerminalAgentErrorEvent, type AgentEvent, type InteractionResolver } from '../../types/events.js';
+import { SNAPSHOT_TASK_ACTIONS } from './snapshot-checkout-text.js';
 
 type ProjectQuery = NonNullable<StartSessionOptions['imProjectQuery']>;
 
@@ -41,6 +42,12 @@ export function withProjectCheckout(
   if (!snapshot) return initial;
   const baseBranch = snapshot.baseBranch?.trim();
   const subdir = snapshot.subdir?.trim();
+  const supportsExternalReadCheckout = matchEngineKind(initial.agentKind, {
+    'claude-code': () => true,
+    codex: () => true,
+    pi: () => false,
+    acp: () => false,
+  });
   const note = 'The project is pinned to Git commit ' + snapshot.commit +
     (baseBranch ? ' on base branch ' + baseBranch : '') + '.' +
     (subdir ? ' The project lives in the repository subdirectory ' + JSON.stringify(subdir) +
@@ -50,7 +57,13 @@ export function withProjectCheckout(
     'Use snapshot_log for local history, snapshot_show for changed files and snapshot_branches for containing local branches. ' +
     'These three accept optional sha (full lowercase hash of this commit or an ancestor). ' +
     'Files are not checked out yet. Read files only at the pinned commit. Do not inspect a parent directory. ' +
-    'For edits, builds or tests call cindy_request_worktree and end this turn immediately. ' +
+    'For ' + SNAPSHOT_TASK_ACTIONS + ', call cindy_request_worktree. ' +
+    'For requested plugin or web queries, try approved project queries first. If unavailable, follow the checkout tool description. Never bypass a denial. ' +
+    (supportsExternalReadCheckout
+      ? 'For a user-requested external read, try project queries first. Only if they cannot perform that read, call cindy_request_worktree with purpose external_read. ' +
+        'After checkout, commands and network access still follow the current permissions. '
+      : '') +
+    'After a successful checkout request, end this turn immediately. ' +
     'Cindy then continues this request in an isolated checkout. Do not claim completion before that.';
   let activeInitial = initial;
   let reopenSource = initial;
@@ -416,6 +429,11 @@ export function withProjectCheckout(
           activePromotionContinuationId !== undefined ||
           (reopenMode === null && !currentClosed && Boolean(current[currentMethod]?.()))
         );
+      }
+      if (key === 'isAwaitingBackgroundTasks') {
+        return () => !closed && !switching && !reopening && reopenMode === null && !currentClosed &&
+          pendingContinuationId === undefined && activePromotionContinuationId === undefined &&
+          current.isAwaitingBackgroundTasks?.() === true;
       }
       if (key === 'beginTurnContinuationWait') return (continuationId?: number) => {
         if (continuationId !== undefined) {

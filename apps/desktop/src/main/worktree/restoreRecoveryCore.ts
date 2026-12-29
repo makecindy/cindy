@@ -222,9 +222,124 @@ async function restoreMultiboxSnapshot(record: RecycleRecord, worktreePath: stri
 export type RecordedWorktreeRestoreResult = boolean | null | 'references-unverified' | 'in-use';
 
 async function checkRestoreReferences(meta: WorktreeMeta, sessionId: string): Promise<true | 'references-unverified' | 'in-use'> {
-  const paths = await loadLiveSessionPathKeys({ excludeSessionId: sessionId, excludeOwnRuntimeLeases: true });
+  const paths = await loadLiveSessionPathKeys({
+    excludeSessionId: sessionId,
+    excludeOwnRuntimeLeases: true,
+    excludeNonOwningCurrentDbWorkingDirRefs: true,
+  });
   if (!hasLiveSessionReference(meta, paths)) return true;
   return paths === null ? 'references-unverified' : 'in-use';
+}
+
+async function isCleanRecordedSnapshot(record: RecycleRecord): Promise<boolean> {
+  if (!record.snapshot || record.snapshot.untracked !== true || record.archive || record.losslessVerify?.lfsTree || record.snapshot.conflictTree) {
+    return false;
+  }
+  try {
+    const { stdout } = await gitExec(['rev-parse', '--verify', `${record.snapshot.head}^{tree}`], record.meta.baseRepo);
+    const headTree = stdout.trim();
+    return headTree.length > 0 && record.snapshot.tree === headTree && record.snapshot.indexTree === headTree;
+  } catch {
+    return false;
+  }
+}
+
+async function isRecordedHeadReachableWithoutRecoveryRef(
+  baseRepo: string,
+  worktreePath: string,
+  recordedHead: string,
+): Promise<boolean> {
+  try {
+    await gitExec(['merge-base', '--is-ancestor', recordedHead, 'HEAD'], worktreePath);
+    return true;
+  } catch (error) {
+    if (!(error instanceof GitExecError) || error.exitCode !== 1) return false;
+  }
+  try {
+    const { stdout } = await gitExec(
+      ['for-each-ref', '--contains', recordedHead, '--format=%(refname)', 'refs/heads', 'refs/remotes', 'refs/tags'],
+      baseRepo,
+    );
+    return stdout.trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+
+async function assertWorktreeMetadataBacklink(worktreePath: string): Promise<void> {
+  const { stdout } = await gitExec(['rev-parse', '--path-format=absolute', '--git-dir'], worktreePath);
+  const gitDir = stdout.trim();
+  if (!gitDir) throw new Error('missing worktree Git metadata');
+  const backlinkFile = path.join(gitDir, 'gitdir');
+  const backlinkStat = await fs.lstat(backlinkFile);
+  if (!backlinkStat.isFile() || backlinkStat.isSymbolicLink()) {
+    throw new Error('invalid worktree Git backlink');
+  }
+  const rawBacklink = (await fs.readFile(backlinkFile, 'utf8')).replace(/[\r\n]+$/, '');
+  if (!rawBacklink) throw new Error('missing worktree Git backlink');
+  const resolvedBacklink = path.resolve(gitDir, rawBacklink);
+  const targetStat = await fs.lstat(resolvedBacklink);
+  if (!targetStat.isFile() || targetStat.isSymbolicLink()) {
+    throw new Error('redirected worktree Git backlink');
+  }
+  if (
+    await physicalWorktreeKey(path.dirname(resolvedBacklink)) !== await physicalWorktreeKey(worktreePath)
+    || await physicalWorktreeKey(resolvedBacklink) !== await physicalWorktreeKey(path.join(worktreePath, '.git'))
+  ) {
+    throw new Error('worktree Git backlink mismatch');
+  }
+}
+
+async function tryAdoptManuallyRecreatedWorktree(
+  record: RecycleRecord,
+  sessionId: string,
+  worktreePath: string,
+  identity: string,
+  legacyGuardHeld: () => boolean,
+): Promise<RecordedWorktreeRestoreResult> {
+  if (!record.snapshot || record.archive || record.losslessVerify?.lfsTree) return false;
+  try {
+    await assertManagedResourcePath(record.meta, [worktreePath]);
+    await assertWorktreeGitIdentity(record.meta);
+    await assertWorktreeMetadataBacklink(worktreePath);
+  } catch {
+    return false;
+  }
+  const refCheck = await checkRestoreReferences(record.meta, sessionId);
+  if (refCheck !== true) return refCheck;
+  const exactMatch = await worktreeContentMatches(worktreePath, record.snapshot).catch(() => false);
+  if (!exactMatch) {
+    if (!(await isCleanRecordedSnapshot(record))) {
+      return false;
+    }
+    if (!(await isRecordedHeadReachableWithoutRecoveryRef(record.meta.baseRepo, worktreePath, record.snapshot.head))) {
+      return false;
+    }
+  }
+  const actualHeadRef = await readWorktreeHeadRef(worktreePath).catch(() => null);
+  try {
+    const currentStat = await fs.lstat(worktreePath, { bigint: true });
+    if (!currentStat.isDirectory() || currentStat.isSymbolicLink() || formatDirectoryIdentity(currentStat) !== identity) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  if (!legacyGuardHeld()) return false;
+  record.restoredGeneration ??= randomUUID();
+  await writeRecycleRecord(record);
+  if (!legacyGuardHeld()) return false;
+  await store.set(sessionId, {
+    ...record.meta,
+    sessionId,
+    ...(actualHeadRef ? { branch: actualHeadRef.slice('refs/heads/'.length) } : {}),
+    generation: record.restoredGeneration,
+    quarantinePath: undefined,
+  }, () => {
+    if (!legacyGuardHeld()) throw new Error('Worktree recovery lost write admission');
+  });
+  record.directoryIdentity = identity;
+  return finishRestore(record, legacyGuardHeld);
 }
 
 export async function restoreRecordedWorktreeWith(
@@ -256,12 +371,18 @@ export async function restoreRecordedWorktreeWith(
     if (await physicalWorktreeKey(record.meta.path) !== await physicalWorktreeKey(worktreePath)) return false;
     const registered = store.get(sessionId);
     if (registered && worktreeGeneration(registered) === record.restoredGeneration) {
+      if (record.phase === 'removed') {
+        const stat = await fs.lstat(worktreePath, { bigint: true }).catch(() => null);
+        if (stat?.isDirectory() && !stat.isSymbolicLink()) {
+          record.directoryIdentity = formatDirectoryIdentity(stat);
+        }
+      }
       return finishRestore(record, legacyGuardHeld);
     }
     if (registered && worktreeGeneration(registered) !== record.generation) return false;
     for (const entry of store.getAll()) {
       if (await physicalWorktreeKey(entry.path) === await physicalWorktreeKey(worktreePath)
-        && worktreeGeneration(entry) !== record.generation) return false;
+        && worktreeGeneration(entry) !== record.generation) return 'in-use';
     }
     await assertManagedResourceLocation(record.meta, [worktreePath]);
     let identity: string | null = null;
@@ -278,6 +399,9 @@ export async function restoreRecordedWorktreeWith(
     if (identity !== null && !reservedRecoveryDirectory
       && !legacyIdentityMatched
       && (!record.directoryIdentity || !(await isSameDirectoryIdentity(record.directoryIdentity, identity, record.meta.baseRepo)))) {
+      if (record.phase === 'removed') {
+        return tryAdoptManuallyRecreatedWorktree(record, sessionId, worktreePath, identity, legacyGuardHeld);
+      }
       return false;
     }
     if (identity !== null && !reservedRecoveryDirectory && record.directoryIdentity && identity !== record.directoryIdentity) {

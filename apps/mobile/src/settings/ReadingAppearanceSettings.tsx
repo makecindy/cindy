@@ -42,6 +42,35 @@ export function ReadingSizeSetting() {
   );
 }
 
+export function WorkerReportsSetting() {
+  const { t } = useTranslation();
+  const { oneLineWorkerReports, setOneLineWorkerReports } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+  const row = useSettingsRowStyles();
+  const title = t('settings.appearance.workerReports.title');
+  return (
+    <View style={row.row}>
+      <View style={row.rowLine}><Text style={row.rowLabel}>{title}</Text></View>
+      <View accessibilityRole="radiogroup" accessibilityLabel={title} style={styles.scaleTrack}>
+        {(['preview', 'oneLine'] as const).map(option => {
+          const oneLine = option === 'oneLine';
+          const selected = oneLine === oneLineWorkerReports;
+          return (
+            <Pressable key={option} accessibilityRole="radio" accessibilityState={{ checked: selected }}
+              onPress={() => {
+                if (!selected) void setOneLineWorkerReports(oneLine).catch(() =>
+                  Alert.alert(title, t('settings.appearance.readingScale.saveFailed')));
+              }}
+              style={[styles.step, selected && styles.selectedStep]}>
+              <Text style={styles.stepLabel}>{t(`settings.appearance.workerReports.${option}`)}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
+
 export function StatusColorsSetting() {
   const { t } = useTranslation();
   const { colorBlindFriendly, setColorBlindFriendly } = useTheme();

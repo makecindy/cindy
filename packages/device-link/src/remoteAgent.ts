@@ -30,6 +30,10 @@ export const REMOTE_TEXT_DECISION_MAX_QUESTIONS = 40;
 export const REMOTE_DECISION_MAX_QUESTION_CHARS = 65_536;
 export const REMOTE_DECISION_MAX_STATE_CHARS = 98_304;
 export const REMOTE_NATIVE_DECISION_MAX_STATE_BYTES = 768 * 1024;
+export const REMOTE_UTILITY_TEXT_MAX_PROMPT_CHARS = 200_000;
+export const REMOTE_UTILITY_TEXT_MAX_INSTRUCTION_CHARS = 32_768;
+export const REMOTE_UTILITY_TEXT_MAX_TOKENS = 65_536;
+export const REMOTE_UTILITY_TEXT_MAX_TIMEOUT_MS = 60_000;
 
 export const REMOTE_AGENT_METHODS = [
   'send',
@@ -57,6 +61,12 @@ export const REMOTE_AGENT_METHODS = [
   'commitRewindFiles',
 ] as const;
 export type RemoteAgentMethod = (typeof REMOTE_AGENT_METHODS)[number];
+
+export function isLegacyRemoteChannelDenial(code: unknown, message: unknown): boolean {
+  if (code !== 'CHANNEL_NOT_ALLOWED' || typeof message !== 'string') return false;
+  if (/\bchannel '[^']+' not allowed\b/i.test(message)) return true;
+  return !/\b(?:encrypted|untrusted) transport\b|\btransport disabled\b|\bhost policy\b/i.test(message);
+}
 
 export const REMOTE_AGENT_ERROR_CODES = [
   'REMOTE_AGENT_INVALID',
@@ -166,6 +176,10 @@ export type RemoteAgentRequest =
       questions: Record<string, unknown>; state: unknown; executionMode?: 'native'; relay?: string; reshareKey?: string }
   | { op: 'decisions'; action: 'read'; requestId: string; relay?: string }
   | { op: 'decisions'; action: 'release'; requestId: string; relay?: string }
+  | { op: 'utility-text'; action: 'list'; relay?: string; reshareKey?: string }
+  | ({ op: 'utility-text'; action: 'start'; requestId: string; relay?: string; reshareKey?: string } & RemoteUtilityTextRequest)
+  | { op: 'utility-text'; action: 'read'; requestId: string; relay?: string }
+  | { op: 'utility-text'; action: 'release'; requestId: string; relay?: string }
   | { op: 'images'; sessionId: string; relay?: string; action: 'list'; offset: number }
   | { op: 'images'; sessionId: string; relay?: string; action: 'read'; imageId: string; offset: number }
   | { op: 'images'; sessionId: string; relay?: string; action: 'release'; imageId: string }
@@ -180,6 +194,19 @@ export type RemoteAgentRequest =
   | { op: 'forget'; directGuest: { shareId: string; memberId: string; guestDeviceId: string;
       forgetId: string; cleanupEpoch: number } }
   | { op: 'reshare'; entries: RemoteAgentReshareEntry[]; batch?: RemoteAgentReshareBatch };
+
+export interface RemoteUtilityTextRequest {
+  providerId: string;
+  agentKind: RemoteAgentKind;
+  model: string;
+  prompt: string;
+  systemPrompt?: string;
+  responseInstructions?: string;
+  maxTokens?: number;
+  timeoutMs?: number;
+  reasoningEffort?: 'minimal' | 'low' | 'medium' | 'high';
+  disableReasoning?: boolean;
+}
 
 export interface RemoteAgentFastPolicy {
   group: string;
@@ -264,6 +291,7 @@ export interface RemoteAgentCaps {
   sharedImageGeneration?: boolean;
   sharedBuiltinOpenAiImage?: true;
   decisions?: boolean;
+  utilityText?: true;
   pluginEngines?: true;
   pluginEngineLocalApplication?: true;
   pluginEngineHostedSkills?: true;
@@ -702,6 +730,41 @@ export function parseRemoteAgentRequest(value: unknown): RemoteAgentRequest {
       if (result.reshareKey && !result.relay) invalid();
       return result;
     }
+    case 'utility-text': {
+      const action = oneOf(v.action, ['list', 'start', 'read', 'release'] as const);
+      const relayKeys: { relay?: string; reshareKey?: string } = {};
+      for (const field of ['relay', 'reshareKey'] as const) {
+        if (v[field] === undefined || (field === 'reshareKey' && action !== 'list' && action !== 'start')) continue;
+        const key = text(v[field], 64);
+        if (!REMOTE_AGENT_RELAY_KEY_PATTERN.test(key)) invalid();
+        relayKeys[field] = key;
+      }
+      if (relayKeys.reshareKey && !relayKeys.relay) invalid();
+      if (action === 'list') return { op: 'utility-text', action, ...relayKeys };
+      const requestId = id(v.requestId);
+      if (action !== 'start') return { op: 'utility-text', action, requestId, ...relayKeys };
+      if (v.disableReasoning !== undefined && typeof v.disableReasoning !== 'boolean') invalid();
+      const limit = (value: unknown, max: number): number => {
+        const parsed = count(value, max);
+        if (parsed < 1) invalid();
+        return parsed;
+      };
+      return {
+        op: 'utility-text', action, requestId, ...relayKeys,
+        providerId: text(v.providerId, 512),
+        agentKind: oneOf(v.agentKind, REMOTE_AGENT_KINDS),
+        model: text(v.model, 512),
+        prompt: text(v.prompt, REMOTE_UTILITY_TEXT_MAX_PROMPT_CHARS),
+        ...(v.systemPrompt !== undefined ? { systemPrompt: text(v.systemPrompt, REMOTE_UTILITY_TEXT_MAX_INSTRUCTION_CHARS) } : {}),
+        ...(v.responseInstructions !== undefined
+          ? { responseInstructions: text(v.responseInstructions, REMOTE_UTILITY_TEXT_MAX_INSTRUCTION_CHARS) } : {}),
+        ...(v.maxTokens !== undefined ? { maxTokens: limit(v.maxTokens, REMOTE_UTILITY_TEXT_MAX_TOKENS) } : {}),
+        ...(v.timeoutMs !== undefined ? { timeoutMs: limit(v.timeoutMs, REMOTE_UTILITY_TEXT_MAX_TIMEOUT_MS) } : {}),
+        ...(v.reasoningEffort !== undefined
+          ? { reasoningEffort: oneOf(v.reasoningEffort, ['minimal', 'low', 'medium', 'high'] as const) } : {}),
+        ...(typeof v.disableReasoning === 'boolean' ? { disableReasoning: v.disableReasoning } : {}),
+      };
+    }
     case 'images': {
       const sessionId = v.sessionId;
       if (typeof sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(sessionId)) invalid();
@@ -907,6 +970,7 @@ export function parseRemoteAgentCaps(value: unknown): RemoteAgentCaps {
     ...(v.sharedImageGeneration === true ? { sharedImageGeneration: true } : {}),
     ...(v.sharedBuiltinOpenAiImage === true ? { sharedBuiltinOpenAiImage: true as const } : {}),
     ...(v.decisions === true ? { decisions: true } : {}),
+    ...(v.utilityText === true ? { utilityText: true as const } : {}),
     ...(v.pluginEngines === true ? { pluginEngines: true as const } : {}),
     ...(v.pluginEngineLocalApplication === true ? { pluginEngineLocalApplication: true as const } : {}),
     ...(v.pluginEngineHostedSkills === true ? { pluginEngineHostedSkills: true as const } : {}),

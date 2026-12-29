@@ -53,9 +53,190 @@ describe('normalizeMathDelimiters', () => {
     expect(normalizeMathDelimiters(src)).toBe(src);
   });
 
+  it('引用块内不同符号或更短的围栏不结束代码示例', () => {
+    const src = [
+      '> ~~~',
+      String.raw`> \(tilde\)`,
+      '> ````',
+      String.raw`> \(still code\)`,
+      '> ~~~~',
+      String.raw`> 正文 \(math\)`,
+      '> ```',
+      String.raw`> \(backtick\)`,
+      '> ~~~~',
+      String.raw`> \(still code\)`,
+      '> ````',
+      String.raw`> 正文 \(more math\)`,
+    ].join('\n');
+    expect(normalizeMathDelimiters(src)).toBe([
+      '> ~~~',
+      String.raw`> \(tilde\)`,
+      '> ````',
+      String.raw`> \(still code\)`,
+      '> ~~~~',
+      '> 正文 $math$',
+      '> ```',
+      String.raw`> \(backtick\)`,
+      '> ~~~~',
+      String.raw`> \(still code\)`,
+      '> ````',
+      '> 正文 $more math$',
+    ].join('\n'));
+  });
+
+  it('嵌套引用围栏按层级识别,退出引用后继续转换公式', () => {
+    const src = [
+      '> 引用正文 \\(before\\)',
+      '> > ~~~~',
+      '> > ~~~',
+      String.raw`> > \(nested code\)`,
+      '> > ~~~~',
+      String.raw`> > 正文 \(nested math\)`,
+      String.raw`> 引用正文 \(after\)`,
+      String.raw`普通正文 \(outside\)`,
+    ].join('\n');
+    expect(normalizeMathDelimiters(src)).toBe([
+      '> 引用正文 $before$',
+      '> > ~~~~',
+      '> > ~~~',
+      String.raw`> > \(nested code\)`,
+      '> > ~~~~',
+      '> > 正文 $nested math$',
+      '> 引用正文 $after$',
+      '普通正文 $outside$',
+    ].join('\n'));
+  });
+
+  it('引用列表项围栏关闭后继续转换引用正文', () => {
+    const src = [
+      '> - ~~~tex',
+      String.raw`>   \(x\)`,
+      '>   ~~~',
+      '>',
+      String.raw`> next \(x\)`,
+    ].join('\n');
+    expect(normalizeMathDelimiters(src)).toBe([
+      '> - ~~~tex',
+      String.raw`>   \(x\)`,
+      '>   ~~~',
+      '>',
+      '> next $x$',
+    ].join('\n'));
+  });
+
+  it.each([
+    ['- ', 2],
+    ['-   ', 4],
+    ['* ', 2],
+    ['+  ', 3],
+    ['1. ', 3],
+    ['10. ', 4],
+    ['321) ', 5],
+    ['  10. ', 6],
+  ] as const)('引用列表前缀 %j 保留围栏内容缩进', (listPrefix, contentIndent) => {
+    for (const [open, close] of [['~~~', '~~~~'], ['```', '````']]) {
+      const codeLine = `> ${' '.repeat(contentIndent)}\\(inside\\)`;
+      const source = [
+        `> ${listPrefix}${open}tex`,
+        codeLine,
+        `> ${' '.repeat(contentIndent)}${close}`,
+        '>',
+        String.raw`> next \(outside\)`,
+      ].join('\n');
+      const expected = [
+        `> ${listPrefix}${open}tex`,
+        codeLine,
+        `> ${' '.repeat(contentIndent)}${close}`,
+        '>',
+        '> next $outside$',
+      ].join('\n');
+      expect(normalizeMathDelimiters(source)).toBe(expected);
+    }
+  });
+
+  it.each(['> \t', '>  \t', ' > \t'])('按原始列宽识别引用内带制表符的围栏 %j', prefix => {
+    const src = [prefix + '~~~tex', '> \\(x\\)', prefix + '~~~', '> after \\(y\\)'].join('\n');
+    expect(normalizeMathDelimiters(src)).toBe(
+      [prefix + '~~~tex', '> \\(x\\)', prefix + '~~~', '> after $y$'].join('\n'),
+    );
+  });
+
+  it('引用列表项中的制表符按 tab stop 对齐围栏', () => {
+    const src = ['> -\t~~~tex', '> \t\\(x\\)', '> \t~~~', '> after \\(y\\)'].join('\n');
+    expect(normalizeMathDelimiters(src)).toBe(
+      ['> -\t~~~tex', '> \t\\(x\\)', '> \t~~~', '> after $y$'].join('\n'),
+    );
+  });
+
+  it('引用列表第二项会结束未闭合的第一项围栏', () => {
+    const src = [
+      '> - ~~~tex',
+      String.raw`>   \(x\)`,
+      String.raw`> - second \(x\)`,
+      '>',
+      String.raw`> next \(x\)`,
+    ].join('\n');
+    expect(normalizeMathDelimiters(src)).toBe([
+      '> - ~~~tex',
+      String.raw`>   \(x\)`,
+      '> - second $x$',
+      '>',
+      '> next $x$',
+    ].join('\n'));
+  });
+
+  it('引用内围栏保留缩进并遵守 preserveLineCount', () => {
+    const src = [
+      '>   ~~~',
+      String.raw`>   \(code\)`,
+      '>   ~~~~',
+      String.raw`> 正文 \(x\)`,
+    ].join('\n');
+    expect(normalizeMathDelimiters(src)).toBe([
+      '>   ~~~',
+      String.raw`>   \(code\)`,
+      '>   ~~~~',
+      '> 正文 $x$',
+    ].join('\n'));
+    expect(normalizeMathDelimiters(src, { preserveLineCount: true })).toBe([
+      '>   ~~~',
+      String.raw`>   \(code\)`,
+      '>   ~~~~',
+      '> 正文 $x$',
+    ].join('\n'));
+  });
+
+  it('引用内未闭合围栏退出后识别普通围栏,且保留同长 inline code', () => {
+    const src = [
+      '> 示例 `\\(inline\\)` 和围栏：',
+      '> ````',
+      String.raw`> \(unclosed fence\)`,
+      '```',
+      String.raw`\(ordinary fence\)`,
+      '```',
+      String.raw`\(outside\)`,
+    ].join('\n');
+    const expected = [
+      '> 示例 `\\(inline\\)` 和围栏：',
+      '> ````',
+      String.raw`> \(unclosed fence\)`,
+      '```',
+      String.raw`\(ordinary fence\)`,
+      '```',
+      '$outside$',
+    ].join('\n');
+    expect(normalizeMathDelimiters(src)).toBe(expected);
+    expect(normalizeMathDelimiters(src, { preserveLineCount: true })).toBe(expected);
+  });
+
   it('inline code span 内的定界符原样保留', () => {
     const src = '用 `\\(x\\)` 语法写 \\(y\\)';
     expect(normalizeMathDelimiters(src)).toBe('用 `\\(x\\)` 语法写 $y$');
+  });
+
+  it('引用内同行的反引号 inline code 不会屏蔽公式或后续行', () => {
+    const src = '> ```var``` and \\(x\\)\n> next \\(x\\)';
+    expect(normalizeMathDelimiters(src)).toBe('> ```var``` and $x$\n> next $x$');
   });
 
   it('未闭合定界符(streaming 中途)不动', () => {
@@ -430,6 +611,199 @@ describe('tokenizeInlineMath', () => {
   });
 });
 
+describe('行内公式排版命令不再漏成正文(#27779)', () => {
+  const inline = (latex: string) => tokenizeInlineMath(latex).map((s) => s.text).join('');
+
+  it('displaystyle 被丢弃后,上下标仍按原样式渲染', () => {
+    expect(tokenizeInlineMath('\\displaystyle\\lim_{x\\to+\\infty}x^{1/\\sqrt{x}}=1')).toEqual([
+      { kind: 'text', text: 'lim' },
+      { kind: 'sub', text: 'x', italic: true },
+      { kind: 'sub', text: '→+∞', italic: false },
+      { kind: 'var', text: 'x' },
+      { kind: 'sup', text: '^(1/√x)', italic: false },
+      { kind: 'text', text: '=1' },
+    ]);
+  });
+
+  it.each([
+    ['排版控制命令 displaystyle', '\\displaystyle x', 'x', 'x'],
+    ['排版控制命令 textstyle', '\\textstyle x', 'x', 'x'],
+    ['排版控制命令 scriptstyle', '\\scriptstyle x', 'x', 'x'],
+    ['排版控制命令 scriptscriptstyle', '\\scriptscriptstyle x', 'x', 'x'],
+    ['排版控制命令 limits', '\\lim\\limits_{x\\to 0}f(x)', 'limx→ 0f(x)', 'lim_(x→ 0)f(x)'],
+    ['排版控制命令 nolimits', '\\lim\\nolimits_{x\\to 0}f(x)', 'limx→ 0f(x)', 'lim_(x→ 0)f(x)'],
+    ['组合数 binom', '\\binom{n}{k}', 'C(n,k)', 'C(n,k)'],
+    ['向量箭头 overrightarrow', '\\overrightarrow{AB}', '→AB', '→AB'],
+    ['反向箭头 overleftarrow', '\\overleftarrow{AB}', '←AB', '←AB'],
+    ['加框 boxed', '\\boxed{x^2+1}', '[x²+1]', '[x²+1]'],
+    ['上置 overset', '\\overset{!}{=}', '=^!', '=^!'],
+    ['上置 stackrel', '\\stackrel{!}{=}', '=^!', '=^!'],
+    ['下置 underset', '\\underset{n}{\\sum}', '∑_n', '∑ₙ'],
+    ['花体 mathscr', '\\mathscr{X}', 'X', 'X'],
+    ['大并集 bigcup', '\\bigcup_{i} A_i', '⋃i Ai', '⋃ᵢ Aᵢ'],
+    ['大交集 bigcap', '\\bigcap_{j} B_j', '⋂j Bj', '⋂ⱼ Bⱼ'],
+    ['颜色 color 吃掉颜色参数', '\\color{red}{x}', 'x', 'x'],
+    ['颜色 textcolor 吃掉颜色参数', '\\textcolor{blue}{y}', 'y', 'y'],
+    ['否定 not', '\\not\\in', '∉', '∉'],
+    ['取模 pmod', 'a \\pmod{n} b', 'a (mod n) b', 'a (mod n) b'],
+    ['取模 bmod', 'a \\bmod b', 'a mod b', 'a mod b'],
+    ['公式编号 tag 被丢弃', 'x=1\\tag{1}', 'x=1', 'x=1'],
+  ])('%s', (_label, source, expectedInline, expectedShare) => {
+    expect(inline(source)).toBe(expectedInline);
+    expect(latexToUnicodeApproximation(source)).toBe(expectedShare);
+  });
+
+  it.each([
+    ['矩阵环境 pmatrix', '\\begin{pmatrix}a & b\\\\ c & d\\end{pmatrix}', '(a b; c d)'],
+    ['分段环境 cases', '\\begin{cases}x^2,&x\\ge 0\\\\-x,&x<0\\end{cases}', '{x², x≥ 0; -x, x<0}'],
+    ['方括号环境 bmatrix', '\\begin{bmatrix}a\\\\b\\end{bmatrix}', '[a; b]'],
+    ['无括号环境 matrix', '\\begin{matrix}a & b\\end{matrix}', 'a b'],
+  ])('%s 的行列以空格与分号分隔', (_label, source, expected) => {
+    expect(inline(source)).toBe(expected);
+    expect(latexToUnicodeApproximation(source)).toBe(expected);
+  });
+
+  it.each([
+    ['\\frac 后紧跟关系运算符时不多套一层括号', '\\frac{a}{b}\\to 1', 'a/b→ 1'],
+    ['\\frac 后紧跟 \\right 时不多套一层括号', '\\left(\\frac{a}{b}\\right)^n', '(a/b)ⁿ'],
+    ['\\frac 后紧跟乘性符号时仍套括号', '\\frac{a}{b}\\alpha', '(a/b)α'],
+    ['\\frac 后紧跟字母时仍套括号', '\\frac{a}{b}c', '(a/b)c'],
+  ])('%s', (_label, source, expected) => {
+    expect(inline(source)).toBe(expected);
+    expect(latexToUnicodeApproximation(source)).toBe(expected);
+  });
+
+  it.each([
+    ['\\displaystyle\\lim_{x\\to+\\infty}x^{1/\\sqrt{x}}=1', 'limx→+∞x^(1/√x)=1', 'lim_(x→+∞)x^(1/√x)=1'],
+    ['\\displaystyle\\sum_{n=1}^{\\infty}\\frac{1}{n^2}=\\frac{\\pi^2}{6}', '∑n=1^∞1/(n²)=(π²)/6', '∑ₙ₌₁^∞1/(n²)=(π²)/6'],
+    ['\\displaystyle\\int_0^1 x^2\\,dx=\\frac{1}{3}', '∫0¹ x² dx=1/3', '∫₀¹ x² dx=1/3'],
+    ['\\lim\\limits_{x\\to 0}\\frac{\\sin x}{x}=1', 'limx→ 0(sin x)/x=1', 'lim_(x→ 0)(sin x)/x=1'],
+    ['\\begin{pmatrix}a & b\\\\ c & d\\end{pmatrix}', '(a b; c d)', '(a b; c d)'],
+    ['\\begin{cases}x^2,&x\\ge 0\\\\-x,&x<0\\end{cases}', '{x², x≥ 0; -x, x<0}', '{x², x≥ 0; -x, x<0}'],
+    ['\\binom{n}{k}=\\frac{n!}{k!(n-k)!}', 'C(n,k)=(n!)/(k!(n-k)!)', 'C(n,k)=(n!)/(k!(n-k)!)'],
+    ['\\overrightarrow{AB}', '→AB', '→AB'],
+    ['\\boxed{x^2+1}', '[x²+1]', '[x²+1]'],
+    ['\\left(\\frac{a}{b}\\right)^n', '(a/b)ⁿ', '(a/b)ⁿ'],
+    ['x^2+y^2=r^2', 'x²+y²=r²', 'x²+y²=r²'],
+    ['\\frac{\\sin x}{x}\\to 1', '(sin x)/x→ 1', '(sin x)/x→ 1'],
+    ['\\displaystyle\\lim_{x\\to 0^+}x^x=1', 'limx→ 0⁺xˣ=1', 'lim_(x→ 0⁺)xˣ=1'],
+  ])('issue 复现清单 %s', (source, expectedInline, expectedShare) => {
+    expect(inline(source)).toBe(expectedInline);
+    expect(latexToUnicodeApproximation(source)).toBe(expectedShare);
+  });
+
+  it.each([
+    ['displaystyle', '\\displaystyle x'],
+    ['textstyle', '\\textstyle x'],
+    ['scriptstyle', '\\scriptstyle x'],
+    ['scriptscriptstyle', '\\scriptscriptstyle x'],
+    ['limits', '\\lim\\limits_{x}f(x)'],
+    ['nolimits', '\\lim\\nolimits_{x}f(x)'],
+    ['binom', '\\binom{n}{k}'],
+    ['overrightarrow', '\\overrightarrow{AB}'],
+    ['overleftarrow', '\\overleftarrow{AB}'],
+    ['boxed', '\\boxed{x}'],
+    ['overset', '\\overset{a}{b}'],
+    ['underset', '\\underset{a}{b}'],
+    ['stackrel', '\\stackrel{a}{b}'],
+    ['mathscr', '\\mathscr{X}'],
+    ['bigcup', '\\bigcup_i A_i'],
+    ['bigcap', '\\bigcap_i A_i'],
+    ['color', '\\color{red}{x}'],
+    ['textcolor', '\\textcolor{red}{x}'],
+    ['pmod', '\\pmod{n}'],
+    ['bmod', '\\bmod'],
+    ['tag', '\\tag{1}'],
+    ['begin', '\\begin{pmatrix}a\\end{pmatrix}'],
+    ['end', '\\begin{pmatrix}a\\end{pmatrix}'],
+  ])('命令名 %s 不出现在渲染结果里', (name, source) => {
+    expect(inline(source)).not.toContain(name);
+    expect(latexToUnicodeApproximation(source)).not.toContain(name);
+  });
+});
+
+describe('命令参数不丢结构(#27779 review)', () => {
+  const inline = (latex: string) => tokenizeInlineMath(latex).map((s) => s.text).join('');
+
+  it.each([
+    ['boxed 参数里的下标不被压成相邻字母', '\\boxed{x_i}', '[xᵢ]'],
+    ['textcolor 参数里的下标不被压成相邻字母', '\\textcolor{red}{x_i}', 'xᵢ'],
+  ])('%s', (_label, source, expected) => {
+    expect(inline(source)).toBe(expected);
+    expect(latexToUnicodeApproximation(source)).toBe(expected);
+  });
+
+  it.each([
+    ['boxed 里的字面量花括号不被吃掉', '\\boxed{\\{1,2\\}}', '[{1,2}]'],
+    ['textcolor 里的字面量花括号不被吃掉', '\\textcolor{red}{\\{x\\}}', '{x}'],
+  ])('%s', (_label, source, expected) => {
+    expect(inline(source)).toBe(expected);
+    expect(latexToUnicodeApproximation(source)).toBe(expected);
+  });
+
+  it.each([
+    ['否定整除 not mid', '\\not\\mid', '∤'],
+    ['否定平行 not parallel', '\\not\\parallel', '∦'],
+  ])('%s 用对应的否定符', (_label, source, expected) => {
+    expect(inline(source)).toBe(expected);
+    expect(latexToUnicodeApproximation(source)).toBe(expected);
+  });
+
+  it.each([
+    ['textcolor 参数里的符号不与后面的字母粘连', '\\textcolor{red}{\\alpha}x', 'αx'],
+    ['color 参数里的符号不与后面的字母粘连', '\\color{red}{\\pi}r^2', 'πr²'],
+    ['color 声明只吃颜色参数，后面的分数上标不被孤立', '\\color{red}\\frac{a}{b}^2', '(a/b)²'],
+    ['无括号环境标记不吞掉前面命令的边界', '\\alpha\\begin{matrix}x\\end{matrix}', 'αx'],
+    ['array 环境标记不吞掉前后命令的边界', '\\begin{array}{c}\\beta\\end{array}v', 'βv'],
+    ['多字符上标注解不被拆到基线上', '\\overset{def}{=}', '=^(def)'],
+    ['多字符下标注解不被拆到基线上', '\\underset{n\\to\\infty}{\\lim}', 'lim_(n→∞)'],
+  ])('%s', (_label, source, expected) => {
+    expect(inline(source)).toBe(expected);
+    expect(latexToUnicodeApproximation(source)).toBe(expected);
+  });
+
+  it.each([
+    ['带星号的 tag 命令先吃掉星号再跳编号', 'x=1\\tag*{1}', 'x=1'],
+    ['普通 tag 命令仍然丢掉编号', 'x=1\\tag{1}', 'x=1'],
+  ])('%s', (_label, source, expected) => {
+    expect(inline(source)).toBe(expected);
+    expect(latexToUnicodeApproximation(source)).toBe(expected);
+  });
+
+  it.each([
+    ['overset 的复合基线要括起来', '\\overset{2}{x+y}', '(x+y)^2', '(x+y)²'],
+    ['underset 的复合基线要括起来', '\\underset{i}{a+b}', '(a+b)_i', '(a+b)ᵢ'],
+    ['已经括起来的基线不再套一层', '\\overset{2}{(x+y)}', '(x+y)^2', '(x+y)²'],
+    ['单字符基线不括', '\\overset{2}{x}', 'x^2', 'x²'],
+    ['函数名基线不括', '\\underset{n}{\\lim}', 'lim_n', 'limₙ'],
+  ])('%s', (_label, source, expectedInline, expectedShare) => {
+    expect(inline(source)).toBe(expectedInline);
+    expect(latexToUnicodeApproximation(source)).toBe(expectedShare);
+  });
+
+  it.each([
+    ['textcolor 参数里的文字空格不被吃掉', '\\textcolor{red}{\\text{if }}x>0', 'if x>0', 'if x>0'],
+    ['textcolor 参数里的显式空格不被吃掉', '\\textcolor{red}{a\\,}b', 'a b', 'a b'],
+    ['textcolor 参数边上的普通空白仍然被掐掉', '\\textcolor{red}{ x }y', 'xy', 'xy'],
+  ])('%s', (_label, source, expectedInline, expectedShare) => {
+    expect(inline(source)).toBe(expectedInline);
+    expect(latexToUnicodeApproximation(source)).toBe(expectedShare);
+  });
+
+  it.each([
+    ['半开区间的下标不吃掉后面的项', '\\textcolor{red}{a_{(0,1]}}+b', 'a(0,1]+b', 'a_((0,1])+b'],
+    ['半开区间的下标在普通公式里也不吃掉后面的项', 'a_{(0,1]}+b', 'a(0,1]+b', 'a_((0,1])+b'],
+  ])('%s', (_label, source, expectedInline, expectedShare) => {
+    expect(inline(source)).toBe(expectedInline);
+    expect(latexToUnicodeApproximation(source)).toBe(expectedShare);
+  });
+
+  it('畸形输入不会把分享预览卡住', () => {
+    const malformed = `${'\\boxed'.repeat(24)}{x}`;
+    expect(latexToUnicodeApproximation(malformed)).toContain('x');
+  });
+});
+
 describe('properties from fix history', () => {
   const B = '\\';
   const atom = fc.constantFrom(
@@ -499,6 +873,10 @@ describe('properties from fix history', () => {
       fc.constantFrom(
         `${B}frac`, `${B}sqrt`, `${B}text`, `${B}mathrm`, `${B}left`, `${B}right`, `${B}toString`,
         `${B}constructor`, `${B}__proto__`, `${B}hasOwnProperty`, `${B}alpha`, `${B}theta`, `${B},`,
+        `${B}displaystyle`, `${B}textstyle`, `${B}limits`, `${B}nolimits`, `${B}binom`, `${B}boxed`,
+        `${B}color`, `${B}textcolor`, `${B}mathscr`, `${B}overrightarrow`, `${B}overset`, `${B}underset`,
+        `${B}stackrel`, `${B}bigcup`, `${B}bigcap`, `${B}pmod`, `${B}bmod`, `${B}tag`, `${B}not`,
+        `${B}begin`, `${B}end`, `${B}${B}`, '&',
         '{', '}', '^', '_', '(', ')', '|', 'x', '2', '+', '=', ' ', "'", `${B}`,
       ),
       { maxLength: 30 },

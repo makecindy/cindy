@@ -871,8 +871,20 @@ it('cuts a task worktree from an explicit base, fetching a remote branch another
   expect(metadata.size).toBe(before);
 
   await git(repo, 'update-ref', 'refs/remotes/origin/team/gone', latest);
-  expect(await resolveExplicitSourceRef(repo, 'origin/team/gone'))
-    .toEqual({ sourceBranch: 'refs/remotes/origin/team/gone', fetched: false, reason: 'not-on-remote' });
+  expect(await resolveExplicitSourceRef(repo, 'origin/team/gone')).toMatchObject({
+    sourceBranch: 'refs/remotes/origin/team/gone',
+    fetched: false,
+    reason: 'not-on-remote',
+    staleBase: {
+      code: 'not-on-remote',
+      legacyReason: 'not-on-remote',
+      remote: 'origin',
+      remoteBranch: 'team/gone',
+    },
+  });
+  const cached = await prepare('origin/team/gone');
+  expect(cached).toMatchObject({ ok: true, staleBaseReason: 'not-on-remote' });
+  if (cached.ok) expect(await git(cached.meta.path, 'rev-parse', 'HEAD')).toBe(latest);
 
   await git(repo, 'branch', 'origin/team/work', 'main');
   for (const ref of ['main', latest, 'origin/team/work', 'refs/heads/main', 'origin/HEAD', 'origin/team/fresh~0']) {
@@ -882,8 +894,16 @@ it('cuts a task worktree from an explicit base, fetching a remote branch another
     .toEqual({ sourceBranch: 'refs/remotes/origin/team/work', fetched: true });
 
   await git(repo, 'remote', 'set-url', 'origin', path.join(fixture, 'unreachable.git'));
-  expect(await resolveExplicitSourceRef(repo, 'refs/remotes/origin/team/work'))
-    .toEqual({ sourceBranch: 'refs/remotes/origin/team/work', fetched: false, reason: 'fetch-failed' });
+  expect(await resolveExplicitSourceRef(repo, 'refs/remotes/origin/team/work')).toMatchObject({
+    sourceBranch: 'refs/remotes/origin/team/work',
+    fetched: false,
+    reason: 'fetch-failed',
+    staleBase: {
+      legacyReason: 'fetch-failed',
+      remote: 'origin',
+      remoteBranch: 'team/work',
+    },
+  });
 });
 
 it('reports real checkout progress while the background full checkout runs slow smudge filters', async () => {

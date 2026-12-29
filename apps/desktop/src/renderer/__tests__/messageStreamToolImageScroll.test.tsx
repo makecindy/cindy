@@ -4,6 +4,10 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const renders = vi.hoisted(() => new Map<string, number>());
+vi.mock('@/contexts/AuthContext', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/contexts/AuthContext')>(),
+  useAuth: () => ({ user: { id: 'test-owner' } }),
+}));
 
 vi.mock('@/components/chat/ChatImageView', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/components/chat/ChatImageView')>();
@@ -18,6 +22,8 @@ vi.mock('@/components/chat/ChatImageView', async (importOriginal) => {
 
 import { MessageStream } from '@/components/chat/MessageStream';
 import { shareSelectionStore } from '@/components/chat/shareSelectionStore';
+import { clearMessageViewportHeightCache } from '@/components/chat/useMessageViewport';
+import { clearSessionScroll } from '@/lib/sessionScrollStore';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { Tooltip } from '@/components/ui/tooltip';
 import type { ChatMessage } from '@/lib/makerChatStore';
@@ -102,6 +108,8 @@ describe('tool images while a long conversation scrolls', () => {
     frames = new Map();
     sequence = 0;
     renders.clear();
+    clearSessionScroll(SESSION);
+    clearMessageViewportHeightCache(SESSION);
     vi.stubGlobal('CSS', { escape: (value: string) => value, supports: () => false });
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
       frames.set(++sequence, callback);
@@ -144,6 +152,59 @@ describe('tool images while a long conversation scrolls', () => {
     vi.unstubAllGlobals();
   });
 
+  it('recycles distant tool images on entry, scroll and return to a 2700-message history', async () => {
+    const messages = Array.from({ length: 675 }, (_, index) => {
+      const batch = turn(index, { xdt_image_url: imageUrl(index) });
+      batch[0]!.images = [{ url: imageUrl(1000 + index), mimeType: 'image/png', originalName: 'input.png' }];
+      batch[3]!.content = [
+        '![local](./preview.png)', '', '```cindy-ui',
+        JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'grid', kind: 'grid', props: { columns: 2 } }),
+        JSON.stringify({ seq: 2, op: 'create', id: 'pic', parent: 'grid', kind: 'image', props: { src: imageUrl(2000 + index) } }),
+        '```',
+      ].join('\n');
+      return batch;
+    }).flat();
+    const view = await mount(messages);
+    const last = image(674)!;
+    const key = last.closest<HTMLElement>('[data-render-item-key]')!.dataset.renderItemKey;
+    expect(image(660)).toBeNull();
+    await scrollBy(-12_500);
+    expect(last.isConnected).toBe(false);
+    expect(rows().find(row => row.dataset.renderItemKey === key)?.style.height).toBe(`${ROW}px`);
+    expect(image(660)).not.toBeNull();
+    await scrollBy(12_500);
+    expect(image(674)).not.toBeNull();
+    expect(image(660)).toBeNull();
+    view.unmount();
+    await mount(messages);
+    expect(image(674)).not.toBeNull();
+    expect(image(660)).toBeNull();
+  }, 30_000);
+
+  it('recycles command images in collapsed work groups while preserving the strip height', async () => {
+    const messages = Array.from({ length: 200 }, (_, index) => {
+      const batch = turn(index, {
+        text: 'ok',
+        cindy_process_media: [{ kind: 'image', url: imageUrl(index), source: 'command' }],
+      });
+      batch[1]!.toolName = 'Bash';
+      return batch;
+    }).flat();
+    await mount(messages);
+    const last = image(199)!;
+    const strip = last.closest<HTMLElement>('[data-work-fold-images]')!;
+    const tileHeight = strip.querySelector<HTMLElement>('[data-user-image-strip]')!.dataset.tileHeight;
+    expect(image(185)).toBeNull();
+    await scrollBy(-9_000);
+    expect(last.isConnected).toBe(false);
+    expect(strip.isConnected).toBe(true);
+    expect(strip.style.height).toBe(`${tileHeight}px`);
+    expect(image(185)).not.toBeNull();
+    await scrollBy(9_000);
+    expect(image(199)).not.toBeNull();
+    expect(image(185)).toBeNull();
+  }, 30_000);
+
   it('keeps mounted tool images in place without rendering them again', async () => {
     await mount(history());
     const last = image(TURNS - 1);
@@ -181,6 +242,33 @@ describe('tool images while a long conversation scrolls', () => {
     expect(row.querySelector('input[type="checkbox"]')).not.toBeNull();
     await act(async () => { shareSelectionStore.exit(); });
     expect(row.querySelector('input[type="checkbox"]')).toBeNull();
+  });
+
+  it('does not rerender unchanged tool images when a new message is appended', async () => {
+    const view = await mount(history());
+    const mounted = [...renders.keys()];
+    expect(mounted.length).toBeGreaterThan(5);
+    renders.clear();
+    const tail: ChatMessage = {
+      clientId: 'tail',
+      role: 'assistant',
+      content: 'Done',
+      createdAt: new Date(Date.UTC(2026, 0, 2)).toISOString(),
+    };
+    await act(async () => { view.rerender(stream([...history(), tail])); });
+    await settle();
+    expect(mounted.filter((src) => renders.has(src))).toEqual([]);
+  });
+
+  it('does not rerender unchanged tool images when older history is prepended', async () => {
+    const current = history();
+    const view = await mount(current);
+    const mounted = [...renders.keys()];
+    expect(mounted.length).toBeGreaterThan(5);
+    renders.clear();
+    await act(async () => { view.rerender(stream([...turn(-1, { xdt_image_url: imageUrl(100) }), ...current])); });
+    await settle();
+    expect(mounted.filter((src) => renders.has(src))).toEqual([]);
   });
 
   it('keeps the same video element through scrolling', async () => {

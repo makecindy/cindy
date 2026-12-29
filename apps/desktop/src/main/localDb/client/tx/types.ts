@@ -1,4 +1,5 @@
 import type { ReviewStartReceipt, ReviewStartTransaction } from '../../worker/opHandlers/reviewStartReceiptTx.js';
+import type { OrcaPeerCollabTxArgs, OrcaPeerCollabTxResult } from '../../worker/opHandlers/orcaPeerCollabTx.js';
 import type { ProjectArchiveGuard } from '../../projectArchiveGuard.js';
 import type { PluginUsageTransaction, PluginUsageHandle } from '../../../../shared/pluginUsage.js';
 import type { TaskTagRequest, TaskTagResult } from '@cindy/maker-shared';
@@ -40,6 +41,7 @@ export type DbTxName =
   | 'orca.cancelStaleTeams'
   | 'orca.archiveWorkersByTeam'
   | 'orca.reconcileInactiveTeamWorkersForLead'
+  | 'orcaPeerCollab.tx'
   | 'sessions.renameTitles'
   | 'sessions.setStatus'
   | 'sessions.setTerminalStatus'
@@ -214,6 +216,7 @@ export interface EmbeddingCommitArgs {
 }
 
 export interface EmbeddingRecordFailuresArgs {
+  offline?: boolean;
   jobs: Array<{ rowid: number; attempts: number }>;
   errMsg: string;
   now: number;
@@ -383,6 +386,13 @@ export interface ContextRebuildArgs {
   updatedAt: number;
   expectedClearedAt?: number | null;
   expectedSdkSessionId?: string;
+  restoredModelRoute?: {
+    from: string;
+    to: string;
+    agentKind: 'cc' | 'codex' | 'pi';
+    model: string;
+    providerId: string;
+  };
   replacementRoute?: {
     expectedSdkSessionId: string;
     model: string;
@@ -418,6 +428,7 @@ export interface MessageUpdateContentArgs {
   sessionId: string;
   clientId: string;
   content: string;
+  unlessRewound?: boolean;
 }
 
 export interface MessageLeaseMutateArgs {
@@ -435,6 +446,7 @@ export interface MessageRewindUserAfterClearArgs {
   clientId: string;
   rewoundAt: number;
   discard?: boolean;
+  onlySteerUuid?: string;
 }
 
 export interface MessagePurgeRewoundSchedulerPromptsArgs {
@@ -1355,6 +1367,12 @@ export type SkillUsageApplyMutationArgs =
       }>;
     }
   | { kind: 'deleteBefore'; analyzerVersion: string; recentSince: number }
+  | {
+      kind: 'carryForward';
+      fromVersion: string;
+      toVersion: string;
+      rawFilePaths: readonly string[];
+    }
   | { kind: 'promote'; analyzerVersion: string };
 
 export interface MediaSpendArgs {
@@ -1415,6 +1433,7 @@ export type DbTxArgsByName = {
   'message.insert': MessageInsertArgs;
   'message.updateContent': MessageUpdateContentArgs;
   'reviewStart.receipt': ReviewStartTransaction;
+  'orcaPeerCollab.tx': OrcaPeerCollabTxArgs;
   'message.leaseMutate': MessageLeaseMutateArgs;
   'message.rewindUserAfterClear': MessageRewindUserAfterClearArgs;
   'message.purgeRewoundSchedulerPrompts': MessagePurgeRewoundSchedulerPromptsArgs;
@@ -1543,6 +1562,7 @@ export type DbTxResultByName = {
   'message.insert': { changes: number };
   'message.updateContent': { changes: number };
   'reviewStart.receipt': ReviewStartReceipt | null;
+  'orcaPeerCollab.tx': OrcaPeerCollabTxResult;
   'message.leaseMutate': { changes: number };
   'message.rewindUserAfterClear': { changes: number };
   'message.purgeRewoundSchedulerPrompts': MessagePurgeRewoundSchedulerPromptsResult;
@@ -1566,7 +1586,7 @@ export type DbTxResultByName = {
   'bots.deleteProfile': BotsDeleteProfileResult;
   'bots.prepareProfileDeletion': undefined;
   'bots.reconcileLanePermission': { mode: string | null; changed: boolean; canonicalSessionId?: string };
-  'bots.persistSessionPermission': { updated: boolean };
+  'bots.persistSessionPermission': { updated: boolean; changedBotId?: string };
   'bots.createGroupLane': BotGroupsCreateLaneResult;
   'bots.createChannelLane': BotGroupsCreateLaneResult;
   'bots.createThreadLane': BotGroupsCreateLaneResult & { anchorCreated?: boolean };
@@ -1631,6 +1651,7 @@ export type SessionImportTransactionArgs =
         mode: 'native' | 'handoff';
         originalCwd: string | null;
         requestId: string | null;
+        replaceInterrupted?: boolean;
       };
     }
   | {
@@ -1656,7 +1677,13 @@ export type SessionImportTransactionArgs =
       mode?: 'native' | 'handoff';
       issue: string | null;
       unhide: boolean;
-      sessionPatch?: { sdkSessionId?: string | null; workingDir?: string };
+      source?: string;
+      sessionPatch?: {
+        sdkSessionId?: string | null;
+        workingDir?: string;
+        workspaceKind?: 'project' | 'dialogue';
+        onlyIfHidden?: boolean;
+      };
       marker?: { id: string; clientId: string; content: string; createdAt: number };
     }
   | { action: 'adopt'; sessionId: string; source: string; sourceSessionId: string; now: number }

@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => ({
   remoteProviderIds: [] as Array<string | undefined>,
   localClaudeSnapshot: null as ClaudeSubscriptionUsageSnapshot | null,
   localClaudeReadEnabled: [] as boolean[],
+  localClaudeRoute: null as 'gateway' | 'subscription' | null,
   localCodexReadKinds: [] as Array<string | undefined>,
   localCodexLimitsEnabled: [] as boolean[],
   remoteClaudeSnapshot: null as ClaudeSubscriptionUsageSnapshot | null,
@@ -119,7 +120,7 @@ vi.mock('@/hooks/useClaudeOAuthConnected', () => ({
   useClaudeOAuthConnected: () => null,
 }));
 vi.mock('@/hooks/useClaudeSessionRoute', () => ({
-  useClaudeSessionRoute: () => null,
+  useClaudeSessionRoute: () => mocks.localClaudeRoute,
 }));
 vi.mock('@/hooks/useSessionUsageMoney', () => ({
   useSessionUsageMoney: () => mocks.sessionUsage,
@@ -242,6 +243,7 @@ beforeEach(() => {
   mocks.remoteProviderIds = [];
   mocks.localClaudeSnapshot = null;
   mocks.localClaudeReadEnabled = [];
+  mocks.localClaudeRoute = null;
   mocks.localCodexReadKinds = [];
   mocks.localCodexLimitsEnabled = [];
   mocks.remoteClaudeSnapshot = null;
@@ -795,6 +797,67 @@ describe('existing UI with remote account data', () => {
 });
 
 describe('TodaySpendChip on a subscription account pool', () => {
+  it('shows the saved Claude task account on a null route and hides quota after switching to unknown history', async () => {
+    mocks.localClaudeSnapshot = { source: 'oauth-endpoint', fiveHour: { utilization: 90 } };
+    const sessionAccount = vi.fn(async ({ sessionId }: { sessionId: string }) => sessionId === 'claude-b'
+      ? {
+          providerId: 'anthropic', state: 'bound', account: {
+            isDefault: false, number: 2, identity: 'second@example.test', paused: false, status: 'ready',
+            usage: { claude: { fiveHour: { utilization: 30 } } },
+          },
+        }
+      : { providerId: 'anthropic', state: 'legacy' });
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
+      openExternal: mocks.openExternal,
+      subscriptionAccounts: { sessionAccount, onChanged: () => () => {} },
+    } });
+    const view = (id: string) => (
+      <SessionSubscriptionAccountProvider
+        providerId={sessionSubscriptionPoolProvider('cc', null, null, undefined, false, {
+          providers: [], catalogReady: false, probeLocalClaude: true,
+        })}
+        routeProviderId={null} deviceId={null} sessionId={id} nativeSessionId={id + '-native'}>
+        <TodaySpendChip vendorKey="cc" providerId={null} modelId="claude-opus-5-5" sessionId={id} />
+      </SessionSubscriptionAccountProvider>
+    );
+    const { container, rerender } = render(view('claude-b'));
+    await act(async () => {});
+    expect(container.textContent).toContain('剩余 70%');
+    expect(sessionAccount).toHaveBeenCalledWith({
+      action: 'session', providerId: 'anthropic', bindingOnly: true, sessionId: 'claude-b', nativeSessionId: 'claude-b-native',
+    });
+    fireEvent.mouseEnter(screen.getByTestId('task-usage-trigger'));
+    act(() => vi.advanceTimersByTime(300));
+    expect(screen.getByTestId('quota-hover-card').textContent).toContain('second@example.test');
+    rerender(view('claude-unknown'));
+    expect(container.textContent).not.toContain('70%');
+    await act(async () => {});
+    expect(container.textContent).not.toMatch(/70%|10%/);
+    expect(mocks.localClaudeReadEnabled.every(enabled => !enabled)).toBe(true);
+  });
+
+  it.each([
+    { label: 'keeps the login quota without a pool or with only the default account', state: 'legacy', shown: true },
+    { label: 'hides the login quota for an unbound task in a larger pool', state: 'unassigned', shown: false },
+  ])('$label', async ({ state, shown }) => {
+    mocks.localClaudeRoute = 'subscription';
+    mocks.localClaudeSnapshot = { source: 'oauth-endpoint', fiveHour: { utilization: 90 } };
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
+      openExternal: mocks.openExternal,
+      subscriptionAccounts: { sessionAccount: async () => ({ providerId: 'anthropic', state }), onChanged: () => () => {} },
+    } });
+    const { container } = render(
+      <SessionSubscriptionAccountProvider providerId="anthropic" routeProviderId={null} deviceId={null}
+        sessionId={'claude-' + state} nativeSessionId={'native-' + state}>
+        <TodaySpendChip vendorKey="cc" providerId={null} modelId="claude-opus-5-5" sessionId={'claude-' + state} />
+      </SessionSubscriptionAccountProvider>,
+    );
+    await act(async () => {});
+    if (shown) expect(container.textContent).toContain('剩余 10%');
+    else expect(container.textContent).not.toContain('10%');
+    expect(mocks.localClaudeReadEnabled.at(-1)).toBe(shown);
+  });
+
   it.each([
     [false, 'https://api.openai.com/v1', undefined, 'OpenAI API'],
     [false, 'https://proxy.example/v1', undefined, 'API Key'],

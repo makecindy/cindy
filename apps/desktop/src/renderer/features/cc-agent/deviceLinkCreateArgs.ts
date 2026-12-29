@@ -38,12 +38,12 @@ export interface DeviceLinkCreateArgs {
 }
 
 export function buildDeviceLinkCreateArgs(p: DeviceLinkCreateParams): DeviceLinkCreateArgs {
-  const dir = p.workingDir?.trim();
+  const hasDir = Boolean(p.workingDir?.trim());
   return {
     agentKind: p.agentKind === 'cc' ? 'claude-code' : p.agentKind,
     ...(p.id ? { id: p.id } : {}),
-    ...(dir ? { workingDir: dir } : {}),
-    workspaceKind: dir ? 'project' : 'dialogue',
+    ...(hasDir ? { workingDir: p.workingDir } : {}),
+    workspaceKind: hasDir ? 'project' : 'dialogue',
     model: p.model,
     effort: p.effort ?? '',
     permissionMode: p.permissionMode,
@@ -79,6 +79,7 @@ export interface DeviceLinkSubmissionParams {
     providerId: string;
     model: string;
     effort: PluginEngineEffort | '';
+    fastMode?: boolean | 'ultrafast';
     permissionMode: PermissionMode;
     agentDeviceId?: string;
   };
@@ -93,7 +94,7 @@ export function resolveDeviceLinkSubmission(p: DeviceLinkSubmissionParams): Devi
       model: p.pluginEngine.model || PLUGIN_ENGINE_DEFAULT_MODEL,
       effort: p.pluginEngine.effort || null,
       permissionMode: p.pluginEngine.permissionMode,
-      fastMode: false,
+      fastMode: p.pluginEngine.fastMode ?? false,
       providerId: p.pluginEngine.providerId,
       agentDeviceId: p.pluginEngine.agentDeviceId,
     });

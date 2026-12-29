@@ -8,6 +8,7 @@ import { freezeSessionProviderAtStart, getSessionProvider } from '../../../deskt
 import { configureSessionModelInterfaceStorage, sessionModelInterface } from '../../../desktop/src/main/maker-host/session-model-interface.js';
 import { createSessionContextBudget } from '../../../desktop/src/main/maker-host/sessionContextBudgetCore.js';
 import { readSessionContextWindowBudget } from '../../../desktop/src/main/maker-host/session-context-budget-store.js';
+import { isSubscriptionAccountPoolProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
 import { getThinkingEnabledFromMemory } from '../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { clearUsagePricing, registerClaudeRequestStartedAt, registerUsagePricing } from '../../../desktop/src/main/maker-host/model-usage-pricing.js';
 import { getSessionFastMode, setSessionEffort, setSessionFastMode } from '../../../desktop/src/main/maker-host/session-effort-store.js';
@@ -65,6 +66,7 @@ export function createHostStartOptions(ports: HostStartOptionsPorts) {
   const budget = createSessionContextBudget({
     resolveContextProviderId: ports.modelContext.resolveContextProviderId,
     readSessionContextWindowBudget,
+    isSubscriptionAccountPoolProvider,
     logger: ports.logger,
   });
 

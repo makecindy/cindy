@@ -73,7 +73,7 @@ describe('clipboard transfer idle expiry', () => {
       const content = { text: 'x'.repeat(CLIPBOARD_CHUNK_CHARS * 2) };
       const data = JSON.stringify(content);
       const transfer = vi.fn(
-        async (_action: 'copy' | 'paste', _content?: RemoteClipboardContent) => content,
+        async (_action: 'copy' | 'paste' | 'clear', _content?: RemoteClipboardContent) => content,
       );
       const current = () => true;
       const buffer = new ClipboardTransfer();
@@ -189,4 +189,44 @@ it.each([true, false])('does not replace an active transfer with sync=%s', async
     ).toEqual({ data: '{"text":"hello"}' });
   }
   buffer.reset();
+});
+
+describe('sync requests to and from other versions', () => {
+  const request = {
+    op: 'clipboardContent' as const,
+    lease: 'lease',
+    sync: true,
+    version: '7',
+  };
+
+  it('reports concealed content with a code older viewers already skip', async () => {
+    const transfer = vi.fn(async () => {
+      throw new Error('CLIPBOARD_CONCEALED');
+    });
+    await expect(
+      new ClipboardTransfer().handle({ ...request, action: 'copy' }, () => true, transfer),
+    ).rejects.toThrow('CLIPBOARD_UNSUPPORTED');
+    expect(transfer).toHaveBeenCalledExactlyOnceWith('copy', undefined, expect.any(Function), {
+      sync: true,
+      version: '7',
+    });
+  });
+
+  it('clears by version and rejects a clear without one', async () => {
+    const transfer = vi.fn(async () => ({ version: '8' }));
+    const buffer = new ClipboardTransfer();
+    await expect(
+      buffer.handle({ ...request, action: 'clear' }, () => true, transfer),
+    ).resolves.toEqual({ version: '8' });
+    expect(transfer).toHaveBeenCalledExactlyOnceWith(
+      'clear',
+      undefined,
+      expect.any(Function),
+      expect.objectContaining({ version: '7' }),
+    );
+    await expect(
+      buffer.handle({ ...request, action: 'clear', version: undefined }, () => true, transfer),
+    ).rejects.toThrow('INVALID_REQUEST');
+    expect(transfer).toHaveBeenCalledOnce();
+  });
 });

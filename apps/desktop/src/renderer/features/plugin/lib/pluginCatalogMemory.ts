@@ -3,13 +3,19 @@ import { emptyPluginBrowserCache, mergePluginItems, readReusedMarketIcon, reuseM
 import { ghostWebviewOwnerKey } from './ghostPluginViewModel';
 import { resolveSystemLocale } from '../../../../shared/locale';
 import type { PluginGridCache } from '../PluginVirtualGrid';
-import type { PluginMarketItem, PluginMarketSnapshot } from '../../../../shared/pluginMarket';
+import type { PluginMarketInstallEntry, PluginMarketItem, PluginMarketSnapshot } from '../../../../shared/pluginMarket';
 import type { PluginManagementSnapshot } from '../../../../shared/pluginManagement';
 import type { PluginCatalogFilter } from './pluginMarketPresentation';
 
 function emptyCatalogMemory() {
   return {
     query: '', catalogTab: 'installed' as 'installed' | 'market', originFilter: 'all' as PluginCatalogFilter,
+    question: null as null | {
+      key: string;
+      installedId: string | null;
+      market?: { pluginId: string; source: PluginMarketInstallEntry };
+      reviewId?: string;
+    },
     searchScope: 'all' as PluginCatalogFilter,
     installedLimit: 10, marketTotal: null as number | null,
     browser: { current: emptyPluginBrowserCache() },
@@ -47,11 +53,12 @@ export function pluginCatalogMemory(ownerKey: string, target: string): CatalogMe
   return memory;
 }
 
-export function usePluginCatalogMemory(ownerKey: string, target: string): CatalogMemory {
+export function usePluginCatalogMemory(ownerKey: string, target: string, locationKey?: string): CatalogMemory {
   const memory = pluginCatalogMemory(ownerKey, target);
   const visit = useRef<CatalogMemory | null>(null);
   if (visit.current !== memory) {
     visit.current = memory;
+    if (memory.question && memory.question.key === locationKey) return memory;
     memory.query = '';
     memory.catalogTab = 'installed';
     memory.originFilter = 'all';

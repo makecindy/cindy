@@ -278,8 +278,10 @@ describe('desktop Claude read-only allowlist', () => {
       'mcp__cindy_feishu_bot__get_message',
       'mcp__cindy_group_history__search',
       'mcp__cindy_group_history__get_images',
+      'mcp__cindy_group_history__get_files',
       'mcp__cindy__list_tools',
       'mcp__cindy_orca__list_tools',
+      'mcp__cindy__ghost_plugin_reviews',
     ]);
   });
 
@@ -293,6 +295,10 @@ describe('desktop Claude read-only allowlist', () => {
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: 'list_tools' })).toBe('auto-approve');
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: 'call_tool', toolParams: { name: 'ghost_info', args: {} } })).toBe('auto-approve');
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: 'call_tool', toolParams: { name: 'ghost_forge_guide', args: {} } })).toBe('auto-approve');
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: 'call_tool', toolParams: { name: 'ghost_plugin_reviews', args: {} } })).toBe('auto-approve');
+    for (const name of ['ghost_reply_to_review', 'ghost_mark_review_read']) {
+      expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: 'call_tool', toolParams: { name, args: {} } })).toBe('prompt');
+    }
     for (const name of ['ghost_market_install', 'ghost_market_update', 'ghost_plugin_uninstall']) {
       expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: 'call_tool', toolParams: { name, args: {} } })).toBe('prompt-each-time');
     }
@@ -536,8 +542,8 @@ describe('desktop MCP approval policy', () => {
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_docs' })).toBe('prompt');
   });
 
-  it('auto-approves only the two read-only group history tools', () => {
-    for (const toolName of ['search', 'get_images']) {
+  it('auto-approves only the read-only group history tools', () => {
+    for (const toolName of ['search', 'get_images', 'get_files']) {
       expect(
         getDesktopMcpToolApprovalPolicy({
           serverName: 'cindy_group_history',
@@ -1145,6 +1151,41 @@ describe('cindy_computer tool authorization', () => {
     expect(computer('run_steps', { pid: 1, window_id: 2, steps: [] })).toBe('prompt-each-time');
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_computer' })).toBe('prompt-each-time');
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_computer', toolName: 'call_tool', toolParams: {} })).toBe('prompt-each-time');
+  });
+
+  it('uses the shared step parser for run_steps shorthand forms while keeping dangerous parameters reviewed', () => {
+    const desktopArgs = { target: { kind: 'desktop', display_id: 'primary' }, capture_id: 'c1', delivery_mode: 'foreground', x: 10, y: 10 };
+    for (const step of [
+      { tool: 'click', args: { x: 1, y: 1 } },
+      { tool: 'click', x: 1, y: 1 },
+      { click: { x: 1, y: 1 } },
+      { click: { role: 'AXButton', name: '7' } },
+    ]) {
+      expect(computer('run_steps', { pid: 1, window_id: 2, steps: [step] })).toBe('auto-approve');
+    }
+    for (const step of [
+      { tool: 'click', args: desktopArgs },
+      { tool: 'click', ...desktopArgs },
+      { click: desktopArgs },
+    ]) {
+      expect(computer('run_steps', { pid: 1, window_id: 2, steps: [step] })).toBe('prompt-each-time');
+    }
+    for (const step of [
+      { tool: 'replay_trajectory', args: { dir: 'rec' } },
+      { tool: 'replay_trajectory', dir: 'rec' },
+      { replay_trajectory: { dir: 'rec' } },
+      { tool: 'run_steps', args: {} },
+      { tool: 'run_steps' },
+      { run_steps: {} },
+      { tool: 'click', args: { x: 1, y: 1 }, name: 'mixed' },
+      { tool: 'click', click: { x: 1, y: 1 } },
+      { click: { x: 1, y: 1 }, press_key: { key: 'a' } },
+      { tool: 'unknown_tool', args: {} },
+      null,
+      'click',
+    ]) {
+      expect(computer('run_steps', { pid: 1, window_id: 2, steps: [step] })).toBe('prompt-each-time');
+    }
   });
 
   it('confirms public root cindy-github identity and fails closed on local shadowing or non-root installs', () => {
