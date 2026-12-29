@@ -13,7 +13,7 @@ const h = vi.hoisted(() => ({
   localAround: vi.fn(),
   view: vi.fn(),
   sidebarWindow: false,
-  readThrough: undefined as ((at: number) => void) | undefined,
+  readThrough: undefined as ((at: number, savedAt: number) => void) | undefined,
 }));
 
 vi.mock('react-i18next', () => {
@@ -50,7 +50,7 @@ vi.mock('@/lib/makerChatStore', () => ({
   },
 }));
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
-  CCAgentSessionView: ({ sessionIdProp, messageStreamHeader, onBotReadThrough }: { onBotReadThrough?: (at: number) => void; sessionIdProp: string; messageStreamHeader?: React.ReactNode }) => {
+  CCAgentSessionView: ({ sessionIdProp, messageStreamHeader, onBotReadThrough }: { onBotReadThrough?: (at: number, savedAt: number) => void; sessionIdProp: string; messageStreamHeader?: React.ReactNode }) => {
     h.view(sessionIdProp);
     h.readThrough = onBotReadThrough;
     return <div data-thread-session={sessionIdProp} data-local-read={!!onBotReadThrough}>{messageStreamHeader}</div>;
@@ -184,7 +184,7 @@ describe('remote companion topic tab', () => {
     const setItem = vi.spyOn(Storage.prototype, 'setItem');
     render(<DmThreadTabBody state={{ ...restoredState, threadSessionId: 'remote-topic' }} ctx={ctx()} />);
     await waitFor(() => expect(h.readThrough).toBeTypeOf('function'), { timeout: 5000 });
-    act(() => h.readThrough!(300));
+    act(() => h.readThrough!(400, 300));
     const passed = setItem.mock.calls.map(([, value]) => value).filter(value => value.includes('remote-topic'));
     expect(passed.map(value => JSON.parse(value))).toEqual([
       expect.objectContaining({ ownerId: 'remote-tab-owner', deviceId: 'home', botId: 'writer', threadSessionId: 'remote-topic', at: 300 }),

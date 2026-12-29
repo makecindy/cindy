@@ -2,6 +2,7 @@
 import { useLayoutEffect, type ReactNode } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { formatRelative } from '@/hooks/useRelativeTime';
@@ -1573,6 +1574,41 @@ describe('remote companion topic list', () => {
       });
     });
 
+    it('reads the counts again when two topics change but their total does not, also in the middle of a read', async () => {
+      const changed = (kind: string, id = 'writer', deviceId = 'home') => push(REMOTE_RESOURCE_CHANGED_CHANNEL, {
+        collectionId: 'teammates', activity: { kind }, resourceRefs: [{ collectionId: 'teammates', kind: 'bot', id }],
+      }, deviceId);
+      const counts = (older: number, newer: number) => supportedProfile('home', { sessions: [
+        projection('older', 'user-root', reply(older, '03')), projection('newer', 'assistant-root', reply(newer, '04'))] });
+      setRoster(writer(1));
+      h.profilesByDevice.home = counts(1, 0);
+      render(<RemoteBotSessionView />);
+      await openList();
+      await screen.findByText('Older topic');
+      expect(rowUnread()).toEqual([['older', '1'], ['newer', null]]);
+      await withClock(async (settle) => {
+        const before = reads();
+        await changed('read-position', 'editor');
+        await changed('read-position', 'writer', 'other');
+        await changed('message');
+        await settle();
+        expect(reads()).toEqual(before);
+
+        let finishFirst!: () => void;
+        const first = new Promise<unknown>((resolve) => { finishFirst = () => resolve(counts(1, 1)); });
+        h.profilesByDevice.home = () => first;
+        await changed('topic-message');
+        await settle();
+        expect(reads()).toEqual([before[0]! + 1, before[1]!]);
+        h.profilesByDevice.home = counts(0, 1);
+        await changed('read-position');
+        await act(async () => finishFirst());
+        await settle();
+        expect(rowUnread()).toEqual([['newer', '1'], ['older', null]]);
+        expect(reads()).toEqual([before[0]! + 2, before[1]!]);
+      });
+    });
+
     it('shows the empty list once the last topic is gone', async () => {
       setRoster(writer(1));
       setTopics(projection('older', 'user-root', reply(1, '03')));
@@ -1588,7 +1624,7 @@ describe('remote companion topic list', () => {
       });
     });
 
-    it('keeps the rows being read in place when a topic above them is read or replied to', async () => {
+    const placeRows = () => {
       const rect = Element.prototype.getBoundingClientRect;
       vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
         if (!this.hasAttribute('data-topic-session')) return rect.call(this);
@@ -1596,6 +1632,41 @@ describe('remote companion topic list', () => {
         const top = [...scroller.querySelectorAll('[data-topic-session]')].indexOf(this) * 50 - scroller.scrollTop;
         return new DOMRect(0, top, 100, 50);
       });
+    };
+    const placeOf = (id: string) => document.querySelector(`[data-topic-session="${id}"]`)!.getBoundingClientRect().top;
+
+    it('keeps the other row in place when only two rows show and the first one moves to the end', async () => {
+      placeRows();
+      const ids = Array.from({ length: 12 }, (_, index) => `t${index}`);
+      ids.forEach((id) => { sessions[id] = topicRow(id, { title: `Topic ${id}` }); });
+      const topicsWith = (readTopic: string | null) => setTopics(...ids.map((id, index) => projection(id, id,
+        reply(index < 6 && id !== readTopic ? 1 : 0, String(index < 6 ? 10 - index : 30 - index).padStart(2, '0')))));
+      setRoster(writer(6));
+      topicsWith(null);
+      render(<RemoteBotSessionView />);
+      await openList();
+      await screen.findByText('Topic t11');
+      expect(rowUnread().map(([id]) => id)).toEqual(ids);
+      const list = document.querySelector('[data-topic-session]')!.closest<HTMLElement>('.overflow-y-auto')!;
+      vi.spyOn(list, 'clientHeight', 'get').mockReturnValue(100);
+      list.scrollTop = 200;
+      const place = placeOf('t5');
+      const moved = vi.spyOn(list, 'scrollTop', 'set');
+      await withClock(async (settle) => {
+        topicsWith('t4');
+        setRoster(writer(5));
+        await settle();
+        expect(rowUnread().at(-1)).toEqual(['t4', null]);
+        expect(placeOf('t5')).toBe(place);
+        moved.mockClear();
+        setRoster(writer(5, { topicTimestamp: 2 }));
+        await settle();
+        expect(moved).not.toHaveBeenCalled();
+      });
+    });
+
+    it('keeps the rows being read in place when a topic above them is read or replied to', async () => {
+      placeRows();
       const ids = Array.from({ length: 12 }, (_, index) => `t${index}`);
       ids.forEach((id) => { sessions[id] = topicRow(id, { title: `Topic ${id}` }); });
       const day = (index: number) => String(28 - index).padStart(2, '0');
@@ -1608,7 +1679,6 @@ describe('remote companion topic list', () => {
       await screen.findByText('Topic t11');
       const list = document.querySelector('[data-topic-session]')!.closest<HTMLElement>('.overflow-y-auto')!;
       vi.spyOn(list, 'clientHeight', 'get').mockReturnValue(200);
-      const placeOf = (id: string) => document.querySelector(`[data-topic-session="${id}"]`)!.getBoundingClientRect().top;
       expect(rowUnread()[0]).toEqual(['t11', '1']);
       list.scrollTop = 220;
       const place = placeOf('t5');
@@ -1636,10 +1706,10 @@ describe('remote companion topic list', () => {
       setRoster(writer(1));
       await openOlder();
       const focused = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
-      act(() => shownTopic().onBotReadThrough(300));
+      act(() => shownTopic().onBotReadThrough(400, 300));
       expect(h.markRead).not.toHaveBeenCalled();
       focused.mockReturnValue(true);
-      act(() => shownTopic().onBotReadThrough(300));
+      act(() => shownTopic().onBotReadThrough(400, 300));
       expect(h.markRead.mock.calls).toEqual([['home', 'writer', 300, 'older']]);
       await showWindow('hidden');
       expect(shownTopic().onBotReadThrough).toBeUndefined();
@@ -1647,19 +1717,28 @@ describe('remote companion topic list', () => {
       expect(h.localList).not.toHaveBeenCalled();
     });
 
+    it('reports nothing while the home computer has not saved any reply on screen', async () => {
+      setRoster(writer(1));
+      await openOlder();
+      act(() => shownTopic().onBotReadThrough(400, 0));
+      expect(h.markRead).not.toHaveBeenCalled();
+      act(() => shownTopic().onBotReadThrough(400, 400));
+      expect(h.markRead.mock.calls).toEqual([['home', 'writer', 400, 'older']]);
+    });
+
     it('does not report after the topic was left or the account changed', async () => {
       setRoster(writer(1));
       await openOlder();
       const seen = shownTopic().onBotReadThrough;
       fireEvent.click(screen.getByRole('button', { name: 'bots.close' }));
-      act(() => seen(300));
+      act(() => seen(300, 300));
       expect(h.markRead).not.toHaveBeenCalled();
       cleanup();
       h.view.mockClear();
       await openOlder();
       const beforeSwitch = shownTopic().onBotReadThrough;
       act(() => setDataOwnerGeneration('next-owner'));
-      act(() => beforeSwitch(300));
+      act(() => beforeSwitch(300, 300));
       expect(h.markRead).not.toHaveBeenCalled();
     });
 

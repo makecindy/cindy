@@ -3409,6 +3409,24 @@ describe('makerChatStore text delta batching', () => {
     expect(readAt()).toBe(Date.parse(reply!.createdAt!));
   });
 
+  it('does not count a reply stopped halfway as saved until the row of the home computer arrives', () => {
+    const savedAt = () => latestSettledAssistantMs(makerChatStore.getSnapshot(SESSION_ID).messages
+      .map(message => ({ type: 'message' as const, key: message.clientId, message })), true);
+    emitDbMessageCreated({ clientId: 'earlier', role: 'assistant', content: 'earlier', createdAt: '2026-06-15T00:00:00.000Z' });
+    emitStatus({ status: 'Running', isRunning: true });
+    emitTextDelta('half');
+    vi.advanceTimersByTime(32);
+    makerChatStore.stopSession(SESSION_ID);
+    vi.advanceTimersByTime(32);
+    expect(makerChatStore.getSnapshot(SESSION_ID).messages.at(-1)).toMatchObject({ content: 'half', isStreaming: false });
+    expect(savedAt()).toBe(Date.parse('2026-06-15T00:00:00.000Z'));
+
+    const finishedAt = new Date(Date.now() + 5_000).toISOString();
+    emitDbMessageCreated({ clientId: 'assistant-1', role: 'assistant', content: 'half and the rest', createdAt: finishedAt });
+    vi.advanceTimersByTime(32);
+    expect(savedAt()).toBe(Date.parse(finishedAt));
+  });
+
   it('flushes pending text before a closed status finalizes the session', () => {
     emitTextDelta('a');
 

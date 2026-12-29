@@ -2243,6 +2243,66 @@ describe('topic replies of a companion on another computer', () => {
     expect(topicReads()).toHaveLength(1);
   });
 
+  describe('before a new connection has said what the computer supports', () => {
+    const oldVersion = { lastReplyAt: 100, lastReadAt: 100 };
+    const withTopics = { ...oldVersion, topicUnreadCount: 1 };
+    const deviceComesBack = (view: { rerender: () => void }, back: ReturnType<typeof host>) => {
+      h.devices = [host('a', false)];
+      act(() => view.rerender());
+      h.devices = [back];
+      act(() => view.rerender());
+    };
+    const reconnects: Array<[string, (view: { rerender: () => void }) => void]> = [
+      ['the link dropped', () => { act(() => h.status({ status: 'connecting' })); act(() => h.status({ status: 'online' })); }],
+      ['the connection was reopened', () => act(() => h.reopen({ deviceId: 'a' }))],
+      ['the data path changed', () => act(() => h.status({ status: 'online', dataPathChangedDeviceId: 'a' }))],
+      ['the computer left the device list for a moment', view => deviceComesBack(view, host('a'))],
+      ['the computer restarted with another version', (view) => {
+        h.devices = [host('a', true, { appVersion: '2.0.0' })];
+        act(() => view.rerender());
+        h.devices = [host('a', true, { appVersion: '1.0.0' })];
+        act(() => view.rerender());
+      }],
+    ];
+    const reconnectWithoutAnswer = async (reconnect: (view: { rerender: () => void }) => void) => {
+      const view = await follow();
+      const invoke = h.invoke.getMockImplementation()!;
+      const answers: Array<(value: unknown) => void> = [];
+      h.invoke.mockImplementation((device, channel, args) => channel === REMOTE_RESOURCE_LIST_CHANNEL
+        ? new Promise(resolve => { answers.push(resolve); }) : invoke(device, channel, args));
+      reconnect(view);
+      await waitFor(() => expect(answers.length).toBeGreaterThan(0));
+      expect(view.writer()).toMatchObject({ online: true, topicUnreadCount: 1 });
+      return { ...view, answer: (display: Record<string, unknown>) => act(async () => {
+        h.invoke.mockImplementation(invoke);
+        published = display;
+        answers.forEach(resolve => resolve(roster(display)));
+      }) };
+    };
+
+    it.each(reconnects)('sends nothing and drops the report for an older version after %s', async (_label, reconnect) => {
+      const { answer } = await reconnectWithoutAnswer(reconnect);
+      await act(async () => markRemoteBotRead('a', 'same-bot', 300, 'topic-1'));
+      expect(topicReads()).toEqual([]);
+      await answer(oldVersion);
+      await reread();
+      expect(topicReads()).toEqual([]);
+      published = withTopics;
+      await reread();
+      expect(topicReads()).toEqual([]);
+    });
+
+    it.each(reconnects)('reports once when topics are still supported after %s', async (_label, reconnect) => {
+      const { answer } = await reconnectWithoutAnswer(reconnect);
+      await act(async () => markRemoteBotRead('a', 'same-bot', 300, 'topic-1'));
+      expect(topicReads()).toEqual([]);
+      await answer(withTopics);
+      await waitFor(() => expect(topicReads()).toEqual([{ at: 300, threadSessionId: 'topic-1' }]));
+      await reread();
+      expect(topicReads()).toHaveLength(1);
+    });
+  });
+
   it('leaves other computers alone and forgets waiting reports when the account changes', async () => {
     h.devices = [host('a'), host('b')];
     const view = await follow();
@@ -2292,6 +2352,22 @@ describe('topic replies of a companion on another computer', () => {
       answerRead = ({ at }) => ({ effects: [], lastReadAt: at });
       await reread();
       await waitFor(() => expect(topicReads()).toHaveLength(2));
+    });
+
+    it('waits like the main window while a new connection has not answered yet', async () => {
+      const message = seenInSidebarWindow(300, 'topic-1');
+      await follow();
+      const invoke = h.invoke.getMockImplementation()!;
+      let answer!: (value: unknown) => void;
+      h.invoke.mockImplementation((device, channel, args) => channel === REMOTE_RESOURCE_LIST_CHANNEL
+        ? new Promise(resolve => { answer = resolve; }) : invoke(device, channel, args));
+      act(() => h.status({ status: 'connecting' }));
+      act(() => h.status({ status: 'online' }));
+      await waitFor(() => expect(answer).toBeTypeOf('function'));
+      await passOn(message);
+      expect(topicReads()).toEqual([]);
+      await act(async () => answer(roster({ lastReplyAt: 100, lastReadAt: 100 })));
+      expect(topicReads()).toEqual([]);
     });
 
     it('ignores a position from another account, from a broken message and in secondary windows', async () => {

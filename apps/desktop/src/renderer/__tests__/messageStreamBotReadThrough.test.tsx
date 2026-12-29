@@ -32,12 +32,13 @@ const messages: ChatMessage[] = [
   { clientId: 'reply', role: 'assistant', content: 'Answer', turnCompleted: true, createdAt: at(2) },
 ];
 const onRead = vi.fn<(position: number) => void>();
+const reportRead = (position: number) => onRead(position);
 let focused = true;
 
 const stream = (props: Partial<ComponentProps<typeof MessageStream>> = {}) => (
   <MemoryRouter><Tooltip.Provider><ConfirmDialogProvider>
     <MessageStream sessionId="topic-1" workingDir="/tmp" messages={messages} historyLoaded isSessionStreaming={false}
-      isPlanTurnWorking={false} onBotReadThrough={onRead} {...props} />
+      isPlanTurnWorking={false} onBotReadThrough={reportRead} {...props} />
   </ConfirmDialogProvider></Tooltip.Provider></MemoryRouter>
 );
 const nextFrame = () => act(async () => { vi.advanceTimersByTime(50); });
@@ -96,6 +97,49 @@ describe('companion reply list read position', () => {
     await nextFrame();
     act(() => { window.dispatchEvent(new Event('focus')); });
     expect(onRead).not.toHaveBeenCalled();
+  });
+});
+
+describe('position of the last reply the home computer has saved', () => {
+  const saved: ChatMessage[] = [{ ...messages[0]!, id: 'row-ask' }, { ...messages[1]!, id: 'row-reply' }];
+  const half: ChatMessage = { clientId: 'late', role: 'assistant', content: 'Half of', createdAt: at(9) };
+  const onSaved = vi.fn<(position: number, savedPosition: number) => void>();
+  const positions = () => onSaved.mock.calls.map(([, savedPosition]) => savedPosition);
+  const show = (last: ChatMessage, streaming = false) =>
+    stream({ messages: [...saved, last], isSessionStreaming: streaming, onBotReadThrough: onSaved });
+  beforeEach(() => { onSaved.mockClear(); });
+
+  it('stays at the earlier reply when a half-received one is closed on this computer only', async () => {
+    const view = render(show({ ...half, isStreaming: true }, true));
+    await nextFrame();
+    expect(onSaved).not.toHaveBeenCalled();
+    view.rerender(show({ ...half, isStreaming: false }));
+    await nextFrame();
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    expect(onSaved).toHaveBeenCalled();
+    expect(new Set(positions())).toEqual(new Set([Date.parse(at(2))]));
+  });
+
+  it('moves on by itself once the whole reply arrives from history, using the time of the home computer', async () => {
+    const view = render(show({ ...half, isStreaming: false }));
+    await nextFrame();
+    view.rerender(show({ ...half, id: 'row-late', content: 'Half of the whole reply', isStreaming: false, createdAt: at(12) }));
+    await nextFrame();
+    expect(positions().at(-1)).toBe(Date.parse(at(12)));
+  });
+
+  it('moves on when the home computer only confirms the text already on screen', async () => {
+    const view = render(show({ ...half, isStreaming: false }));
+    await nextFrame();
+    view.rerender(show({ ...half, id: 'row-late', isStreaming: false }));
+    await nextFrame();
+    expect(positions().at(-1)).toBe(Date.parse(at(9)));
+  });
+
+  it.each([['late'], ['history-live:late']])('does not take the placeholder id %s for a saved reply', async (id) => {
+    render(show({ ...half, id, isStreaming: false }));
+    await nextFrame();
+    expect(positions().at(-1)).toBe(Date.parse(at(2)));
   });
 });
 
