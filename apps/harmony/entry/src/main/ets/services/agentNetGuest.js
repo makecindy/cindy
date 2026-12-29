@@ -87,8 +87,7 @@ export function connectGuestNetwork(app,client,options) {
     runtime ??= bindAgentNetGuest(ports,client,options);
     return runtime;
   };
-  const ready=cache.read(key('active'));
-  ready.catch(()=>{});
+  const ready=cache.read(key('active')).catch(()=>false);
   return {
     async join(input,name) {
       guard();

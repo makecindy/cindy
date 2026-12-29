@@ -909,3 +909,55 @@ test('settings appearance, classical script, voice and diagnostics restore saved
   assert.equal(storage.get('interfaceLocale'), 'zh-Hant-x-lzh');
   assert.equal(applied.at(-1), 'lzh');
 });
+
+test('guest activation read failures keep ordinary sharing available without rerouting AgentNet joins', async () => {
+  const modules = {
+    '@ohos.net.webSocket': 'export default {}',
+    '@ohos.net.http': 'export default {}',
+    '@ohos.util': 'export default {}',
+    'libcindy_agent_net.so': 'export default {}',
+    './platform': 'export let accountUrl, readSession, saveSession, request',
+    './protocol.generated': 'export const bindAgentNetGuest = (ports, client, options) => options.runtime',
+  };
+  const files = await build({
+    entryPoints: [fileURLToPath(new URL('../entry/src/main/ets/services/agentNetGuest.js', import.meta.url))],
+    bundle: true, write: false, format: 'esm',
+    plugins: [{ name: 'guest-network-test', setup(builder) {
+      builder.onResolve({ filter: /.*/ }, args => args.path in modules ? { namespace: 'port', path: args.path } : null);
+      builder.onLoad({ filter: /.*/, namespace: 'port' }, args => ({ contents: modules[args.path] }));
+    } }],
+  });
+  const { connectGuestNetwork } = await import('data:text/javascript;base64,' + Buffer.from(files.outputFiles[0].text).toString('base64'));
+  const reads = [];
+  const app = {
+    session: { id: 'owner' }, id: 'phone', authEpoch: 1, client: {}, settings: { relays: {} },
+    localCache: {
+      async read(key) {
+        reads.push(key);
+        throw Error('cache temporarily unavailable');
+      },
+      async write() { throw Error('cannot enable guest network'); },
+    },
+  };
+  const runtime = {
+    async join() { throw Error('network admission rejected'); },
+    async request() { return 'dedicated'; },
+    close() {},
+  };
+  const network = connectGuestNetwork(app, app.client, { runtime });
+  const list = '/api/device-link/shared-tasks';
+  const calls = [];
+  const get = path => network.request(path, { method: 'GET' }, async () => { calls.push(path); return 'ordinary'; });
+  assert.equal(await get(list), 'ordinary');
+  assert.equal(await get(list + '/task-1'), 'ordinary');
+  await assert.rejects(network.join('fixture', 'visitor'), /cannot enable guest network/);
+  await assert.rejects(network.request(list, {}, async () => { throw Error('sharing not available'); }), /sharing not available/);
+  assert.deepEqual(reads, [['owner', 'phone', 'agent-net-guest', 'active']]);
+  app.localCache.write = async () => {};
+  await assert.rejects(network.join('fixture', 'visitor'), /network admission rejected/);
+  assert.equal(await get(list), 'dedicated');
+  app.authEpoch++;
+  await assert.rejects(get(list), /AGENT_NET_OWNER_CHANGED/);
+  assert.deepEqual(calls, [list, list + '/task-1']);
+  network.close();
+});
