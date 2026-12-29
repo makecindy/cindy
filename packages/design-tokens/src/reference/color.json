@@ -6877,6 +6877,48 @@
           }
         }
       },
+      "bot-avatar-unread-pill-bg": {
+        "light": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.188235,
+              0.188235,
+              0.211765
+            ],
+            "alpha": 0.52
+          },
+          "$extensions": {
+            "com.cindy.desktop": {
+              "format": "rgb",
+              "uppercase": false,
+              "alpha": true,
+              "precision": 2
+            }
+          }
+        },
+        "dark": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.258824,
+              0.258824,
+              0.282353
+            ],
+            "alpha": 0.71
+          },
+          "$extensions": {
+            "com.cindy.desktop": {
+              "format": "rgb",
+              "uppercase": false,
+              "alpha": true,
+              "precision": 2
+            }
+          }
+        }
+      },
       "bot-group-mention-self-bg": {
         "light": {
           "$type": "color",
