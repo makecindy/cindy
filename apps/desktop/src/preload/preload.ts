@@ -656,6 +656,7 @@ const fanOutRsbBrowserCommand = createIpcFanOut('rsb:browser-command');
 const fanOutRsbBrowserBridgePin = createIpcFanOut('rsb-browser-bridge:pin');
 const fanOutRsbBrowserBridgeUnpin = createIpcFanOut('rsb-browser-bridge:unpin');
 const fanOutRsbBrowserBridgeResourceEvent = createIpcFanOut('rsb-browser-bridge:resource-event');
+const fanOutRsbBrowserBridgeAutomationFeedback = createIpcFanOut('rsb-browser-bridge:automation-feedback');
 const fanOutProcessMonitorSample = createIpcFanOut(PROCESS_MONITOR_SAMPLE_CHANNEL);
 const fanOutRsbBrowserBridgeTabOpRequest = createIpcFanOut('rsb-browser-bridge:tab-op-request');
 const fanOutGitContextChanged = createIpcFanOut('git-context:changed');
@@ -1960,6 +1961,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     submit: (preparedId: string) => ipcRenderer.invoke('plugin-contributions:submit', preparedId),
     status: (localId: string) => ipcRenderer.invoke('plugin-contributions:status', localId),
     cancel: (localId: string) => ipcRenderer.invoke('plugin-contributions:cancel', localId),
+    delist: input => ipcRenderer.invoke('plugin-contributions:delist', input),
     cancelReview: (pluginId: string, release: { releaseId: string; sha256: string; revision: string }) => ipcRenderer.invoke('plugin-contributions:cancel-review', { pluginId, release }),
     setAnonymity: (pluginId: string, anonymous: boolean) => ipcRenderer.invoke('plugin-contributions:set-anonymity', { pluginId, anonymous }),
     discard: (preparedId: string) => ipcRenderer.invoke('plugin-contributions:discard', preparedId),
@@ -6871,6 +6873,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('rsb-browser-bridge:force-kill', input),
     onResourceEvent: (cb: (event: unknown) => void) =>
       fanOutRsbBrowserBridgeResourceEvent(cb as IpcCallback),
+    onAutomationFeedback: (cb: (event: unknown) => void) =>
+      fanOutRsbBrowserBridgeAutomationFeedback(cb as IpcCallback),
   },
 
   processMonitor: {

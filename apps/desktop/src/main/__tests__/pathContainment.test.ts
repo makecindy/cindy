@@ -56,6 +56,9 @@ describe('isSameOrInside', () => {
   });
 
   it.each([
+    ['C:\\', 'C:\\file.txt'],
+    ['D:\\', 'D:\\dir\\nested.txt'],
+    ['c:\\', 'C:\\dir\\nested.txt'],
     ['\\\\server\\share', '\\\\server\\share\\sub'],
     ['\\\\server\\share\\', '\\\\server\\share\\sub'],
   ])('treats win32 %s as a strict parent of %s', (parent, child) => {
@@ -63,12 +66,22 @@ describe('isSameOrInside', () => {
   });
 
   it.each([
+    ['C:\\', 'C:\\'],
+    ['C:\\', 'D:\\file.txt'],
+    ['C:\\a', 'C:\\ab'],
     ['\\\\server\\share', '\\\\server\\share'],
     ['\\\\server\\share\\', '\\\\server\\share\\'],
     ['\\\\server\\share', '\\\\server\\share\\'],
     ['R:\\Repo\\', 'R:\\Repo'],
   ])('does not treat win32 %s as a strict parent of %s', (parent, child) => {
     expect(isStrictlyInside(parent, child, path.win32)).toBe(false);
+  });
+
+  it('applies posix root semantics to isStrictlyInside', () => {
+    expect(isStrictlyInside('/', '/file.txt', path.posix)).toBe(true);
+    expect(isStrictlyInside('/', '/dir/nested.txt', path.posix)).toBe(true);
+    expect(isStrictlyInside('/', '/', path.posix)).toBe(false);
+    expect(isStrictlyInside('/a', '/ab', path.posix)).toBe(false);
   });
 
   it('rejects empty paths', () => {
