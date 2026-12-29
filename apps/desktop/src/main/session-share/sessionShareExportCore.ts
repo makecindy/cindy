@@ -57,6 +57,7 @@ export interface SessionShareExportPorts {
 const log = createLogger('session-share-export');
 
 export const SHARE_EXPORT_SIZE_LIMIT_BYTES = 256 * 1024 * 1024;
+const HARD_LINK_UNAVAILABLE_CODES = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP']);
 
 export interface SessionShareExportTarget {
   targetPath: string;
@@ -400,6 +401,38 @@ function sameEntry(name: string, original: BigIntStats) {
 
 function removeCreatedFile(name: string, original: BigIntStats) {
   if (sameEntry(name, original)) unlinkSync(name);
+}
+
+async function writeExclusiveExport(target: string, bytes: Buffer, check: () => void) {
+  const output = await fsp.open(target, 'wx', 0o600).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'EEXIST') throw error;
+    throw codedError('PRECONDITION_FAILED', 'Export target already exists');
+  });
+  let written: BigIntStats | undefined;
+  const verify = () => {
+    check();
+    const current = lstatSync(target, { bigint: true, throwIfNoEntry: false });
+    if (written?.size !== BigInt(bytes.length) || current?.size !== written.size || !sameEntry(target, written)) {
+      throw codedError('PRECONDITION_FAILED', 'Export file changed');
+    }
+  };
+  try {
+    check();
+    await output.writeFile(bytes);
+    written = await output.stat({ bigint: true });
+    verify();
+    await output.close();
+    verify();
+  } catch (error) {
+    try {
+      const own = await output.stat({ bigint: true }).catch(() => written);
+      if (own) removeCreatedFile(target, own);
+    } catch (cleanupError) {
+      log.warn('session share export cleanup failed', { code: (cleanupError as NodeJS.ErrnoException).code });
+    }
+    await output.close().catch(() => undefined);
+    throw error;
+  }
 }
 
 export function createSessionShareExporter(ports: SessionShareExportPorts) {
@@ -946,8 +979,18 @@ export function createSessionShareExporter(ports: SessionShareExportPorts) {
         try {
           await publishPinnedSibling(tmpPath, target, staged.ino);
         } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-          throw codedError('PRECONDITION_FAILED', 'Export target already exists');
+          const { code } = error as NodeJS.ErrnoException;
+          if (code === 'EEXIST') throw codedError('PRECONDITION_FAILED', 'Export target already exists');
+          if (process.platform === 'win32' || !HARD_LINK_UNAVAILABLE_CODES.has(code ?? '')) throw error;
+          external?.check();
+          check();
+          if (!sameEntry(tmpPath, staged)) throw codedError('PRECONDITION_FAILED', 'Export file changed');
+          removeCreatedFile(tmpPath, staged);
+          staged = undefined;
+          await writeExclusiveExport(target, fileBytes, () => {
+            external?.check();
+            check();
+          });
         }
       } else {
         if (opts.targetIdentity) {
