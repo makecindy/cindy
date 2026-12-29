@@ -630,6 +630,100 @@ describe('application-owned session lifecycle', () => {
       await maker.shutdown();
     }
   });
+
+  it('keeps failed hosted closes retryable and drains pending local startups for the target engine', async () => {
+    let releaseStorageCreate!: () => void;
+    const storageCreateGate = new Promise<void>((resolve) => { releaseStorageCreate = resolve; });
+    const baseStorage = createStorage();
+    const storage: SessionStorage = {
+      ...baseStorage,
+      create: async (meta) => {
+        await storageCreateGate;
+        return baseStorage.create(meta);
+      },
+    };
+    let hostedCloseAttempts = 0;
+    const hostedHandle = createHandle({ id: 'hosted-retry', agentKind: 'claude-code' });
+    hostedHandle.close = vi.fn(async () => {
+      hostedCloseAttempts += 1;
+      if (hostedCloseAttempts === 1) throw new Error('close_timeout');
+    });
+    const activeHandle = createHandle({ id: 'pending-active', agentKind: 'claude-code' });
+    activeHandle.close = vi.fn(async () => {});
+    let releaseLocalAppStart!: () => void;
+    const localAppStartGate = new Promise<void>((resolve) => { releaseLocalAppStart = resolve; });
+    const localAppHandle = createHandle({ id: 'pending-local-app', agentKind: 'claude-code' });
+    localAppHandle.close = vi.fn(async () => {});
+    let claudeStartCount = 0;
+    const maker = new Maker({
+      agents: {
+        'claude-code': createAgent(async (opts) => {
+          claudeStartCount += 1;
+          if (opts.deviceHosted) return hostedHandle;
+          if (opts[LOCAL_AGENT_CLIENT]) {
+            await localAppStartGate;
+            return localAppHandle;
+          }
+          return activeHandle;
+        }),
+      },
+      storage,
+      logger: createLogger(),
+    });
+    try {
+      const hosted = await maker.startHostedAgentSession('claude-code', {
+        workingDir: '/shadow',
+        model: 'm',
+        deviceHosted: {
+          workingDir: '/repo',
+          extraDirs: [],
+          writableDirs: [],
+          platform: 'darwin',
+          shell: 'zsh',
+          isGitRepo: false,
+          tunnelUrl: 'http://127.0.0.1:1',
+          tunnelToken: 't',
+          mcpServers: [],
+        },
+      });
+      await expect(hosted.close()).rejects.toThrow('close_timeout');
+      expect(hostedHandle.close).toHaveBeenCalledTimes(1);
+
+      const pendingActive = maker.createSession({
+        id: 'late-active-claude',
+        agentKind: 'claude-code',
+        workingDir: '/repo',
+        model: 'm',
+      });
+      const pendingLocalApp = maker.startLocalAgentSession('claude-code', {
+        sessionId: 'late-local-app-claude',
+        workingDir: '/repo',
+        model: 'm',
+        [LOCAL_AGENT_CLIENT]: { url: 'http://127.0.0.1:1', token: 'fixture', hostToolsOnly: false },
+      });
+
+      let drainFinished = false;
+      const drain = maker.closeLocalAgentSessionsForEngine('claude-code').then(() => {
+        drainFinished = true;
+      });
+      await Promise.resolve();
+      expect(drainFinished).toBe(false);
+
+      releaseStorageCreate();
+      releaseLocalAppStart();
+      await Promise.all([pendingActive, pendingLocalApp, drain]);
+
+      expect(claudeStartCount).toBe(3);
+      expect(hostedHandle.close).toHaveBeenCalledTimes(2);
+      expect(localAppHandle.close).toHaveBeenCalledTimes(1);
+      expect(maker.listActiveSessions().map((s) => s.id)).toContain('late-active-claude');
+
+      await hosted.close();
+      expect(hostedHandle.close).toHaveBeenCalledTimes(2);
+    } finally {
+      await maker.shutdown();
+    }
+  });
   it('stores the ordinary recovery mode from the first write for a visible application task', async () => {
     const storage = createStorage();
     const create = vi.spyOn(storage, 'create');

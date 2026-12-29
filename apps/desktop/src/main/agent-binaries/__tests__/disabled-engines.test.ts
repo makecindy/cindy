@@ -383,10 +383,12 @@ describe('managed CLI uninstall and disable gates', () => {
   it('restores the disabled state when installManagedCli rejects during prepare', async () => {
     const binaries = await import('../index.js');
     const core = await import('../disabledEnginesCore.js');
+    const originalPlatform = process.platform;
 
     await binaries.uninstallManagedCli('claude-code');
     expect(binaries.isManagedCliDisabled('claude-code')).toBe(true);
 
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
     state.downloadError = 'NOT_IMPLEMENTED';
     try {
       await expect(binaries.installManagedCli('claude-code')).rejects.toThrow('NOT_IMPLEMENTED');
@@ -394,6 +396,7 @@ describe('managed CLI uninstall and disable gates', () => {
       expect([...core.readDisabledEnginesFile(state.userData)]).toEqual(['claude-code']);
     } finally {
       state.downloadError = null;
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
     }
   });
 });

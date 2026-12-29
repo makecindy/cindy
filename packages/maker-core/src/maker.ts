@@ -458,7 +458,7 @@ export class Maker {
   private readonly localAgentSessions = new Set<Session>();
   private readonly remoteLocalAgentSessions = new WeakSet<Session>();
   private readonly hostedAgentSessions = new Set<{ kind: EngineKind; close: () => Promise<void> }>();
-  private readonly pendingHostedSessionCreations = new Set<{ kind: EngineKind; promise: Promise<unknown> }>();
+  private readonly pendingLocalEngineCreations = new Set<{ kind: EngineKind; promise: Promise<unknown> }>();
   private shutdownStarted = false;
   private localPiPackageRuntimeGeneration = 0;
   private mcpHotMountGeneration = 0;
@@ -573,11 +573,15 @@ export class Maker {
       throw new Error('Maker is shutting down; refusing to create a new session');
     }
     const creation = this.createSessionWhileRunning(opts, signal, observer);
+    const isLocal = !opts.remoteHostId && !opts.agentDeviceId && !opts[LOCAL_AGENT_CLIENT]?.agentDeviceId;
+    const pendingLocal = isLocal ? { kind: opts.agentKind, promise: creation } : null;
     this.pendingSessionCreations.add(creation);
+    if (pendingLocal) this.pendingLocalEngineCreations.add(pendingLocal);
     try {
       return await creation;
     } finally {
       this.pendingSessionCreations.delete(creation);
+      if (pendingLocal) this.pendingLocalEngineCreations.delete(pendingLocal);
     }
   }
 
@@ -1678,9 +1682,21 @@ export class Maker {
       }
       const hostedSessions = this.hostedAgentSessions;
       let closePromise: Promise<void> | null = null;
+      let closed = false;
       const closeOnce = (closeOpts?: AgentSessionTeardownOptions): Promise<void> => {
-        hostedSessions.delete(entry);
-        closePromise ??= handle.close(closeOpts);
+        if (closed) return Promise.resolve();
+        if (!closePromise) {
+          closePromise = handle.close(closeOpts).then(
+            () => {
+              closed = true;
+              hostedSessions.delete(entry);
+            },
+            (error) => {
+              closePromise = null;
+              throw error;
+            },
+          );
+        }
         return closePromise;
       };
       const entry = { kind, close: () => closeOnce() };
@@ -1691,10 +1707,10 @@ export class Maker {
             return (closeOpts?: AgentSessionTeardownOptions) => closeOnce(closeOpts);
           }
           if (key === 'detach' && typeof target.detach === 'function') {
-            return (detachOpts?: AgentSessionTeardownOptions) => {
-              hostedSessions.delete(entry);
-              return target.detach!(detachOpts);
-            };
+            return (detachOpts?: AgentSessionTeardownOptions) =>
+              Promise.resolve(target.detach!(detachOpts)).then(() => {
+                hostedSessions.delete(entry);
+              });
           }
           const value = Reflect.get(target, key, target);
           return typeof value === 'function' ? value.bind(target) : value;
@@ -1702,11 +1718,11 @@ export class Maker {
       });
     })();
     const pending = { kind, promise: creation };
-    this.pendingHostedSessionCreations.add(pending);
+    this.pendingLocalEngineCreations.add(pending);
     try {
       return await creation;
     } finally {
-      this.pendingHostedSessionCreations.delete(pending);
+      this.pendingLocalEngineCreations.delete(pending);
     }
   }
 
@@ -1745,15 +1761,23 @@ export class Maker {
       });
       return session;
     })();
+    const pendingLocal = deviceId ? null : { kind, promise: creation };
     this.pendingSessionCreations.add(creation);
+    if (pendingLocal) this.pendingLocalEngineCreations.add(pendingLocal);
     try {
       return await creation;
     } finally {
       this.pendingSessionCreations.delete(creation);
+      if (pendingLocal) this.pendingLocalEngineCreations.delete(pendingLocal);
     }
   }
 
   async closeLocalAgentSessionsForEngine(kind: AgentKind): Promise<void> {
+    while (true) {
+      const pending = [...this.pendingLocalEngineCreations].filter((entry) => entry.kind === kind);
+      if (pending.length === 0) break;
+      await Promise.allSettled(pending.map((entry) => entry.promise));
+    }
     const targets = [...this.localAgentSessions].filter(
       (session) => session.agentKind === kind && !this.remoteLocalAgentSessions.has(session),
     );
@@ -1770,10 +1794,6 @@ export class Maker {
           error: error instanceof Error ? error.message : String(error),
         });
       }
-    }
-    const pendingHosted = [...this.pendingHostedSessionCreations].filter((entry) => entry.kind === kind);
-    if (pendingHosted.length > 0) {
-      await Promise.allSettled(pendingHosted.map((entry) => entry.promise));
     }
     const hostedTargets = [...this.hostedAgentSessions].filter((entry) => entry.kind === kind);
     for (const entry of hostedTargets) {
