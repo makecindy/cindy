@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 
 import { RemoteHost } from '../RemoteHost.js';
@@ -158,5 +158,130 @@ describe('RemoteHost.exec maxOutputBytes', () => {
     expect(result.truncated).toBeUndefined();
     expect(result.stdout).toBe('abcd');
     expect(ch.signals).toEqual([]);
+  });
+});
+
+describe('RemoteHost.exec deadline', () => {
+  afterEach(() => vi.useRealTimers());
+
+  function readyHost() {
+    vi.useFakeTimers();
+    const host = new RemoteHost(HOST_CONFIG, { logger: noopLogger });
+    type Callback = (error?: Error, channel?: FakeChannel) => void;
+    const callbacks: Callback[] = [];
+    const client = {
+      exec: vi.fn((_cmd: string, _opts: unknown, cb: Callback) => { callbacks.push(cb); }),
+      end: vi.fn(),
+    };
+    Object.assign(host, { status: 'ready', client });
+    return { host, callbacks, client };
+  }
+
+  it.each([undefined, 50])('times out before a channel opens without a signal (timeoutMs=%s)', async timeoutMs => {
+    const h = readyHost();
+    const label = 'probe without signal';
+    const budget = timeoutMs ?? 60_000;
+    const failure = vi.fn();
+    const pending = h.host.exec('probe', { timeoutMs, label }).catch(failure);
+    await vi.advanceTimersByTimeAsync(budget - 1);
+    expect(failure).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(failure).toHaveBeenCalledExactlyOnceWith(new Error(`${label} timed out after ${budget}ms`));
+    await pending;
+    const next = h.host.exec('next');
+    const channel = new FakeChannel();
+    h.callbacks[1]!(undefined, channel);
+    channel.emit('close', 0, null);
+    await expect(next).resolves.toMatchObject({ exitCode: 0 });
+    expect(h.client.end).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('terminates a channel that opened near the end of the original budget', async () => {
+    const h = readyHost();
+    const channel = new FakeChannel();
+    const close = vi.spyOn(channel, 'close');
+    const failure = vi.fn();
+    const pending = h.host.exec('slow', { timeoutMs: 50, label: 'slow command' }).catch(failure);
+    await vi.advanceTimersByTimeAsync(45);
+    h.callbacks[0]!(undefined, channel);
+    await vi.advanceTimersByTimeAsync(4);
+    expect(failure).not.toHaveBeenCalled();
+    expect(channel.signals).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(failure).toHaveBeenCalledExactlyOnceWith(new Error('slow command timed out after 50ms'));
+    await pending;
+    expect(channel.signals).toEqual(['TERM']);
+    expect(close).toHaveBeenCalledOnce();
+    expect(channel.eventNames()).toEqual([]);
+    expect(channel.stderr.eventNames()).toEqual([]);
+    expect(h.client.end).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('closes a channel arriving after the deadline without calling input hooks or writing', async () => {
+    const h = readyHost();
+    const channel = new FakeChannel();
+    const close = vi.spyOn(channel, 'close');
+    const write = vi.spyOn(channel, 'write');
+    const end = vi.spyOn(channel, 'end');
+    const beforeInput = vi.fn();
+    const failure = vi.fn();
+    const pending = h.host.exec('late', { timeoutMs: 50, input: 'payload', beforeInput }).catch(failure);
+    await vi.advanceTimersByTimeAsync(51);
+    expect(failure).toHaveBeenCalledExactlyOnceWith(new Error('exec timed out after 50ms'));
+    h.callbacks[0]!(undefined, channel);
+    await pending;
+    expect(channel.signals).toEqual(['TERM']);
+    expect(close).toHaveBeenCalledOnce();
+    expect(beforeInput).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    expect(end).not.toHaveBeenCalled();
+    expect(channel.eventNames()).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['abort', 'admission', 'dispatch', 'close'] as const)('cleans up when %s settles first', async outcome => {
+    const h = readyHost();
+    const controller = new AbortController();
+    const removed = vi.spyOn(controller.signal, 'removeEventListener');
+    const error = new Error(outcome);
+    const channel = new FakeChannel();
+    const close = vi.spyOn(channel, 'close');
+    const fulfilled = vi.fn();
+    const rejected = vi.fn();
+    if (outcome === 'dispatch') h.client.exec.mockImplementationOnce((_cmd, _opts, callback) => {
+      h.callbacks.push(callback);
+      callback(error);
+    });
+    const pending = h.host.exec('early', {
+      signal: controller.signal, timeoutMs: 50,
+      beforeDispatch() { if (outcome === 'admission') throw error; },
+    }).then(fulfilled, rejected);
+
+    if (outcome === 'abort') controller.abort(error);
+    if (outcome === 'close') {
+      h.callbacks[0]!(undefined, channel);
+      channel.emit('close', 0, null);
+    }
+    await pending;
+    if (outcome === 'admission') expect(h.client.exec).not.toHaveBeenCalled();
+    const late = new FakeChannel();
+    h.callbacks[0]?.(undefined, late);
+    await vi.advanceTimersByTimeAsync(51);
+    if (outcome === 'close') {
+      expect(fulfilled).toHaveBeenCalledExactlyOnceWith({ stdout: '', stderr: '', exitCode: 0, signal: null });
+      expect(rejected).not.toHaveBeenCalled();
+    } else {
+      expect(rejected).toHaveBeenCalledExactlyOnceWith(error);
+      expect(fulfilled).not.toHaveBeenCalled();
+    }
+    expect(removed).toHaveBeenCalledExactlyOnceWith('abort', expect.any(Function));
+    expect(channel.eventNames()).toEqual([]);
+    expect(channel.stderr.eventNames()).toEqual([]);
+    expect(close).not.toHaveBeenCalled();
+    expect(late.closed).toBe(outcome !== 'admission');
+    expect(h.client.end).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
