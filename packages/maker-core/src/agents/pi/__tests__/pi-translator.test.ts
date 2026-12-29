@@ -910,6 +910,28 @@ describe('pi translator', () => {
         },
       }),
     },
+    {
+      type: 'invalid_request_error',
+      message: 'Provider request failed',
+      errors: [
+        ...Array.from({ length: 16 }, (_, index) => ({ detail: `item-${index}` })),
+        { code: 'ECONNRESET' },
+      ],
+    },
+    {
+      type: 'invalid_request_error',
+      message: 'Provider request failed',
+      cause: Array.from({ length: 12 }).reduce<Record<string, unknown>>(
+        nested => ({ cause: nested }),
+        { code: 'ECONNRESET' },
+      ),
+    },
+    {
+      type: 'invalid_request_error',
+      message: 'Provider request failed',
+      ...Object.fromEntries(Array.from({ length: 130 }, (_, index) => [`field_${index}`, `value-${index}`])),
+      finalCause: 'ECONNRESET',
+    },
   ])(
     'keeps non-request Pi 400 responses intact for recovery: %j', error => {
       const ctx = createPiTranslateContext(noopLogger);

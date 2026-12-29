@@ -144,6 +144,34 @@ describe('Bot candidate recovery', () => {
         { error: { type: 'invalid_request_error', message: 'Provider request failed', cause: { cause: { stack: 'Error: connect ETIMEDOUT\n    at TCPConnectWrap' } } } },
         { error: { type: 'invalid_request_error', message: 'Provider request failed', details: [{ stderr: 'socket hang up' }] } },
         { error: { type: 'invalid_request_error', message: JSON.stringify({ error: { type: 'invalid_request_error', message: JSON.stringify({ error: { code: 'ECONNRESET' } }) } }) } },
+        {
+          error: {
+            type: 'invalid_request_error',
+            message: 'Provider request failed',
+            errors: [
+              ...Array.from({ length: 16 }, (_, index) => ({ detail: `item-${index}` })),
+              { code: 'ECONNRESET' },
+            ],
+          },
+        },
+        {
+          error: {
+            type: 'invalid_request_error',
+            message: 'Provider request failed',
+            cause: Array.from({ length: 12 }).reduce<Record<string, unknown>>(
+              nested => ({ cause: nested }),
+              { code: 'ECONNRESET' },
+            ),
+          },
+        },
+        {
+          error: {
+            type: 'invalid_request_error',
+            message: 'Provider request failed',
+            ...Object.fromEntries(Array.from({ length: 130 }, (_, index) => [`field_${index}`, `value-${index}`])),
+            finalCause: 'ECONNRESET',
+          },
+        },
       ].map(body => [undefined, { raw: '400 ' + JSON.stringify(body), exhaustedReason: 'pi-gateway-drop' }, true, null, null] as const),
       [undefined, {
         raw: '400: ' + JSON.stringify({ detail: JSON.stringify({ error: { type: 'invalid_request_error', status: 503, message: 'Upstream request failed' } }) }),
@@ -178,6 +206,9 @@ describe('Bot candidate recovery', () => {
       [400, { raw: '400 ' + JSON.stringify({ type: 'invalid_request_error', error: JSON.stringify({
         param: 'ECONNRESET', request_id: 'req-503', message: 'Invalid field',
       }) }) }, false, null, null],
+      [400, { raw: '400 ' + JSON.stringify({ error: {
+        type: 'invalid_request_error', params: Array.from({ length: 20 }, (_, index) => `param_${index}`), message: 'Invalid field',
+      } }) }, false, null, null],
       [undefined, {
         raw: '400 {"error":{"type":"insufficient_quota","code":"insufficient_quota","message":"Account unavailable"}}',
         usageLimit: true,

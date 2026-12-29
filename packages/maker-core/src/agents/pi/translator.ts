@@ -929,6 +929,7 @@ const PI_EXPLICIT_RECOVERABLE_HTTP_STATUS_TEXT =
 const PI_SERVER_ERROR_TEXT = /\b(?:internal[\s_-]?server[\s_-]?error|upstream[\s_-]?server[\s_-]?error|server[\s_-]?error|request[\s_-]?timeout)\b/i;
 const PI_RECOVERY_MAX_DEPTH = 12;
 const PI_RECOVERY_MAX_NODES = 128;
+const PI_RECOVERY_MAX_ARRAY_ITEMS = 16;
 
 function normalizePiErrorKey(key: string): string {
   return key.toLowerCase().replace(/[-_ ]/g, '');
@@ -954,11 +955,11 @@ function hasPiRecoveryText(text: string, isStatusKey: boolean): boolean {
     || parseOverloadError(text) !== null;
 }
 
-function hasPiRecoverySignal(root: Record<string, unknown>): boolean {
+function mayContainPiRecoverySignal(root: Record<string, unknown>): boolean {
   const queue: Array<{ value: unknown; depth: number; isStatusKey: boolean }> = [
     { value: root, depth: 0, isStatusKey: false },
   ];
-  for (let cursor = 0; cursor < queue.length && cursor < PI_RECOVERY_MAX_NODES; cursor++) {
+  for (let cursor = 0; cursor < queue.length; cursor++) {
     const { value, depth, isStatusKey } = queue[cursor]!;
     if (value == null) continue;
     if (typeof value === 'number') {
@@ -970,26 +971,27 @@ function hasPiRecoverySignal(root: Record<string, unknown>): boolean {
       if (!text) continue;
       const nested = parsePiRecoveryContainer(text);
       if (nested) {
-        if (depth < PI_RECOVERY_MAX_DEPTH && queue.length < PI_RECOVERY_MAX_NODES) {
-          queue.push({ value: nested, depth, isStatusKey: false });
-        }
+        if (queue.length >= PI_RECOVERY_MAX_NODES) return true;
+        queue.push({ value: nested, depth, isStatusKey: false });
         continue;
       }
       if (hasPiRecoveryText(text, isStatusKey)) return true;
       continue;
     }
-    if (depth >= PI_RECOVERY_MAX_DEPTH || typeof value !== 'object') continue;
+    if (typeof value !== 'object') continue;
     if (Array.isArray(value)) {
-      for (const entry of value.slice(0, 16)) {
-        if (queue.length >= PI_RECOVERY_MAX_NODES) break;
+      if (value.length > PI_RECOVERY_MAX_ARRAY_ITEMS) return true;
+      for (const entry of value) {
+        if (entry == null) continue;
+        if (depth >= PI_RECOVERY_MAX_DEPTH || queue.length >= PI_RECOVERY_MAX_NODES) return true;
         queue.push({ value: entry, depth: depth + 1, isStatusKey: false });
       }
       continue;
     }
     for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-      if (queue.length >= PI_RECOVERY_MAX_NODES) break;
       const normalized = normalizePiErrorKey(key);
-      if (PI_ERROR_IGNORED_KEYS.has(normalized)) continue;
+      if (PI_ERROR_IGNORED_KEYS.has(normalized) || entry == null) continue;
+      if (depth >= PI_RECOVERY_MAX_DEPTH || queue.length >= PI_RECOVERY_MAX_NODES) return true;
       queue.push({ value: entry, depth: depth + 1, isStatusKey: PI_ERROR_STATUS_KEYS.has(normalized) });
     }
   }
@@ -1032,7 +1034,7 @@ function pi400ErrorEnvelope(rawError: string, signals: NonSecretErrorSignals) {
   if (!invalidRequest && !modelUnavailable) return undefined;
   const whitespaceDelimited = prefix[1] !== ':';
   const legacyRequest = !whitespaceDelimited && isLegacyPiColonRequest(root);
-  if (!legacyRequest && !modelUnavailable && (signals.usageLimit || hasPiRecoverySignal(root))) {
+  if (!legacyRequest && !modelUnavailable && (signals.usageLimit || mayContainPiRecoverySignal(root))) {
     return { suppressReported400: true };
   }
   const canShortenModelUnavailable = !modelUnavailable
