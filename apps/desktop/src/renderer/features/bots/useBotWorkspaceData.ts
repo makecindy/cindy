@@ -1,4 +1,5 @@
 import { isTaskListSession } from '@cindy/maker-shared/session-identity';
+import { isGroupChatSidebarSession } from '@cindy/maker-shared/session-list';
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { TFunction } from 'i18next';
 import { prStatusKey, type SessionPrRef } from '@cindy/maker-shared';
@@ -69,6 +70,7 @@ import {
   useTaskCreatorIndex,
   useBotFollowScopesReady,
   withGroupAssistantSessions,
+  withGroupChatOriginSessions,
 } from './botFollowScopes';
 import { isBotPrimaryGeneratedFile } from './botGeneratedArtifacts';
 import type { BotChatIdentity } from './BotSessionContentHeader';
@@ -807,12 +809,58 @@ export function collectGroupAssistantSessions(
   return result;
 }
 
+export function collectGroupChatOriginSessions(
+  sessions: readonly Session[],
+): Session[] {
+  const sessionKey = (id: string, deviceId?: string | null) => `${deviceId ?? ''}:${id}`;
+  const groupKeys = new Set<string>();
+  const candidates: Session[] = [];
+  for (const session of sessions) {
+    if (session.status === 'deleted') continue;
+    const key = sessionKey(session.id, session.deviceLinkDeviceId);
+    if (isGroupChatSidebarSession(session)) {
+      groupKeys.add(key);
+    } else if (session.createdBySession?.sessionId && isTaskListSession(session)) {
+      candidates.push(session);
+    }
+  }
+  if (groupKeys.size === 0 || candidates.length === 0) return [];
+  const derived: Session[] = [];
+  for (let hop = 0; hop < 3; hop += 1) {
+    let changed = false;
+    for (const session of candidates) {
+      const key = sessionKey(session.id, session.deviceLinkDeviceId);
+      if (groupKeys.has(key)) continue;
+      const origin = session.createdBySession;
+      if (!origin?.sessionId) continue;
+      const parsedOrigin = parseQualifiedSessionRef(
+        origin.sessionId,
+        origin.deviceId ?? session.deviceLinkDeviceId ?? undefined,
+      );
+      const parentMatched =
+        groupKeys.has(sessionKey(parsedOrigin.sessionId, parsedOrigin.deviceId))
+        || groupKeys.has(sessionKey(parsedOrigin.sessionId, session.deviceLinkDeviceId));
+      if (parentMatched) {
+        groupKeys.add(key);
+        derived.push(session);
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+  return derived;
+}
+
 export function useTaskCreatorIndexWithGroupTasks(sessions: readonly Session[]) {
   const index = useTaskCreatorIndex();
   const { groups } = useBotGroupList();
   const remoteGroupSessionKeys = useRemoteGroupAssistantSessionKeys();
   return useMemo(
-    () => withGroupAssistantSessions(index, collectGroupAssistantSessions(sessions, groups, index, remoteGroupSessionKeys)),
+    () =>
+      withGroupChatOriginSessions(
+        withGroupAssistantSessions(index, collectGroupAssistantSessions(sessions, groups, index, remoteGroupSessionKeys)),
+        collectGroupChatOriginSessions(sessions),
+      ),
     [index, sessions, groups, remoteGroupSessionKeys],
   );
 }

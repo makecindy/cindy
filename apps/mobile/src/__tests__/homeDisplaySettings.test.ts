@@ -60,8 +60,18 @@ function item(
     daysAgo?: number;
     agentKind?: string;
     providerId?: string;
+    source?: string;
+    companion?: { id: string; role: string };
     createdDaysAgo?: number;
-    createdBySession?: { sessionId: string; title?: string };
+    createdBySession?: {
+      kind?: 'session';
+      sessionId: string;
+      title?: string;
+      botId?: string;
+      botName?: string;
+      groupId?: string;
+      groupName?: string;
+    };
   } = {},
 ): RemoteSessionListItem {
   const activity = new Date(NOW - (options.daysAgo ?? 0) * DAY).toISOString();
@@ -71,6 +81,8 @@ function item(
     session: {
       agentKind: options.agentKind ?? 'cc',
       ...(options.providerId ? { providerId: options.providerId } : {}),
+      ...(options.source ? { source: options.source } : {}),
+      ...(options.companion ? { companion: options.companion } : {}),
       ...(options.createdBySession ? { createdBySession: options.createdBySession } : {}),
       createdAt: new Date(NOW - (options.createdDaysAgo ?? options.daysAgo ?? 0) * DAY).toISOString(),
       id,
@@ -368,6 +380,42 @@ describe('home content filters (desktop 筛选 parity)', () => {
     expect(hidden.projects).toEqual([]);
     expect(hidden.chats).toEqual([unknownOrigin]);
     expect(filterSharedHomeRows(sharedRows, hide, NOW).map(row => row.item)).toEqual([unknownOrigin]);
+  });
+
+  it('hides group bot and group Cindy tasks with hideGroupChat while preserving private buddy and shared tasks', () => {
+    const groupBotLane = item('group-bot-lane', {
+      source: 'bot',
+      companion: { id: 'b1', role: 'group' },
+    });
+    const groupBotChild = item('group-bot-child', {
+      createdBySession: { kind: 'session', sessionId: 'group-bot-lane', botId: 'b1', groupName: 'Product' },
+    });
+    const groupBotGrandchild = item('group-bot-grandchild', {
+      createdBySession: { kind: 'session', sessionId: 'group-bot-child' },
+    });
+    const groupCindyMain = item('group-cindy-main');
+    const groupCindyChild = item('group-cindy-child', {
+      createdBySession: { kind: 'session', sessionId: 'group-cindy-main', groupId: 'group-1', groupName: 'Product' },
+    });
+    const privateBuddyChild = item('private-buddy-child', {
+      createdBySession: { kind: 'session', sessionId: 'dm-1', botId: 'b1', botName: 'Mimi' },
+    });
+    const regular = item('regular');
+    const input = home({
+      chats: [groupCindyMain, regular],
+      projects: [project('p', [groupBotLane, groupBotChild, groupBotGrandchild, groupCindyChild, privateBuddyChild])],
+    });
+    const filters: HomeContentFilters = {
+      ...NO_FILTERS,
+      hideGroupChat: true,
+      isGroupAssistantSession: (row) => row.session.id === 'group-cindy-main',
+      isGroupChatDerivedSession: (row) => row.session.id === 'group-bot-grandchild',
+    };
+    const filtered = applyHomeContentFilters(input, filters, NOW);
+    expect(filtered.chats.map((row) => row.session.id)).toEqual(['regular']);
+    expect(filtered.projects[0]?.sessions.map((row) => row.session.id)).toEqual(['private-buddy-child']);
+    expect(activeHideCount({ hideGroupChat: true })).toBe(1);
+    expect(activeNarrowFilterCount(filters)).toBe(0);
   });
 
   it('normalizes, serializes and toggles multi-select harness filters compatibly', () => {

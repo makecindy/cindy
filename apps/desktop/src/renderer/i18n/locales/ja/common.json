@@ -22557,6 +22557,7 @@
         "automations": "自動化タスク",
         "taskCreated": "他のタスクから作成されたタスク",
         "teammates": "仲間のタスク",
+        "groupChat": "グループチャットからのタスク",
         "im": "IM タスク",
         "emptyProjects": "空のプロジェクト"
       },

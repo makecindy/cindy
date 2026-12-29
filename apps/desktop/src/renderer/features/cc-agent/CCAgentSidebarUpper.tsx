@@ -1593,14 +1593,14 @@ function ExpandedView({
   );
 
   const taskCreatorIndex = useTaskCreatorIndexWithGroupTasks(projectAliasMembers);
-  const { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity } = filter;
+  const { hideAutomations, hideIm, hideTaskCreated, hideGroupChat, creators, lastActivity } = filter;
   const inboxFilter = filter.inbox;
   const tasksHideAttentionSignals = useTaskCreatedHideAttentionSignals(hideTaskCreated);
   const inboxHideAttentionSignals = useTaskCreatedHideAttentionSignals(inboxFilter.hideTaskCreated);
   const activityFilteredSessions = useMemo(() => {
     const tasks = filterSidebarTasks(
       sidebarSessions,
-      { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity },
+      { hideAutomations, hideIm, hideTaskCreated, hideGroupChat, creators, lastActivity },
       taskCreatorIndex,
       undefined,
       tasksHideAttentionSignals,
@@ -1608,7 +1608,7 @@ function ExpandedView({
     return filter.pluginSources === 'all' || filter.pluginSources === undefined
       ? tasks
       : tasks.filter((session) => matchesPluginSessionSource(session, filter.pluginSources));
-  }, [sidebarSessions, hideAutomations, hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources, tasksHideAttentionSignals]);
+  }, [sidebarSessions, hideAutomations, hideIm, hideTaskCreated, hideGroupChat, creators, lastActivity, taskCreatorIndex, filter.pluginSources, tasksHideAttentionSignals]);
   const deviceView = useSidebarDeviceView();
   const deviceLampSessions = useMemo(() => {
     if (deviceView !== 'devices' || taskListMode === 'inbox') return EMPTY_DEVICE_LAMP_SESSIONS;
@@ -1619,7 +1619,7 @@ function ExpandedView({
         && matchesSidebarSessionStatus(session, filter.status, effectiveIncludeArchived));
     const tasks = filterSidebarTasks(
       sidebarSessionsWithHiddenProjectsAsDialogues(scoped, hiddenProjectKeys, projectKeyScope),
-      { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity },
+      { hideAutomations, hideIm, hideTaskCreated, hideGroupChat, creators, lastActivity },
       taskCreatorIndex,
       undefined,
       tasksHideAttentionSignals,
@@ -1628,7 +1628,7 @@ function ExpandedView({
       : tasks.filter(session => matchesPluginSessionSource(session, filter.pluginSources));
   }, [deviceView, taskListMode, selectedMachineId, activityFilteredSessions, sessions, remoteProjectSessions,
     filter.status, effectiveIncludeArchived, hiddenProjectKeys, projectKeyScope, hideAutomations,
-    hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources, tasksHideAttentionSignals]);
+    hideIm, hideTaskCreated, hideGroupChat, creators, lastActivity, taskCreatorIndex, filter.pluginSources, tasksHideAttentionSignals]);
   const scopeInboxSessions = useCallback((selection: typeof selectedMachineId) => {
     const scoped = selectVisibleSessions(allSessionsForAttention, remoteProjectSessions, selection)
       .filter(session => isTaskListSession(session)

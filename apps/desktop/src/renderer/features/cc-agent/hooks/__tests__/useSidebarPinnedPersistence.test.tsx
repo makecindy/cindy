@@ -224,10 +224,12 @@ it('applies external sidebar changes to the active list and inbox projection', (
   act(() => {
     write('cc-agent.sidebar.filter.status', 'archived');
     write('cc-agent.sidebar.filter.inbox.hideIm', 'true');
+    write('cc-agent.sidebar.filter.inbox.hideGroupChat', 'true');
     write('cc-agent.sidebar.filter.groupDevice', 'false');
   });
   expect(result.current.status).toBe('archived');
   expect(result.current.inbox.hideIm).toBe(true);
+  expect(result.current.inbox.hideGroupChat).toBe(true);
   expect(result.current.groupDevice).toBe(false);
   act(() => {
     localStorage.clear();
@@ -235,6 +237,7 @@ it('applies external sidebar changes to the active list and inbox projection', (
   });
   expect(result.current.status).toBe('active');
   expect(result.current.inbox.hideIm).toBe(false);
+  expect(result.current.inbox.hideGroupChat).toBe(false);
   unmount();
 });
 
