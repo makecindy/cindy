@@ -21790,6 +21790,10 @@
           "freeSpace": "Espacio libre"
         },
         "estimate": {
+          "acpNote": "Estimación del texto enviado por Cindy y visible. Excluye las instrucciones y herramientas del motor, el historial interno comprimido y la tokenización real. Se muestra por separado de la entrada y el contexto informados.",
+          "engineUsageUnavailable": "Uso del contexto del motor no disponible",
+          "mcpTrimmed": "≈ {{tokens}} tokens (recorte de 12 KB aplicado)",
+          "mcpUntrimmed": "≈ {{tokens}} tokens (declaraciones completas)",
           "title": "Estimaciones de texto",
           "delivery": "Presentación de respuestas",
           "host": "Instrucciones de Cindy",
@@ -24364,6 +24368,11 @@
     "persistent": "Persistente"
   },
   "scheduler": {
+    "piModelSelection": {
+      "smallerContextWindow": "La selección del modelo de Pi requiere confirmación porque su ventana de contexto es más pequeña",
+      "highContextUsage": "La selección del modelo de Pi se bloqueó porque esta tarea ya está usando la mayor parte de su ventana de contexto. Compacta el contexto y vuelve a intentarlo.",
+      "windowUnconfirmed": "La selección del modelo de Pi requiere confirmación porque no se pudo verificar la ventana de contexto. Confirma el cambio en la tarea y vuelve a intentarlo."
+    },
     "feishuConfirm": "Confirmar el envío de futuros resultados a {{name}}",
     "feishuUnavailable": "Los resultados quedan en este equipo. Comprueba la conexión de Feishu y el chat vinculado.",
     "feishuConfirmChanged": "El plan o su vínculo ha cambiado. Vuelve a abrir los detalles.",
@@ -26881,7 +26890,7 @@
       "ccBinaryMissingTitle": "El componente de Claude Code no está listo",
       "ccBinaryMissingDescription": "El componente de Claude Code aún no está instalado, por lo que esta función no se puede usar. Conéctate a la red y abre Configuración → Acerca de para instalarlo.",
       "codexBinaryMissingTitle": "El componente de Codex no está listo",
-      "codexBinaryMissingDescription": "El componente de Codex aún no está listo, por lo que esta función no se puede usar. Inténtalo de nuevo más tarde o revisa la conexión de Codex en Configuración → Proveedores.",
+      "codexBinaryMissingDescription": "El componente de Codex aún no está instalado, por lo que esta función no se puede usar. Conéctate a la red y abre Configuración → Acerca de para instalarlo.",
       "piBinaryMissingTitle": "El componente de Pi no está listo",
       "piBinaryMissingDescription": "El componente de Pi aún no está listo, por lo que esta función no se puede usar. Inténtalo de nuevo más tarde o abre Configuración → Acerca de para administrar o restaurar Pi.",
       "goToSettings": "Abrir configuración",

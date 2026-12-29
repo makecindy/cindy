@@ -21438,6 +21438,10 @@
           "freeSpace": "剩余可用"
         },
         "estimate": {
+          "acpNote": "仅估算 Cindy 下发和可见的文本。不含引擎内置提示词和工具、引擎内部压缩历史及真实分词。与实报输入和上下文总量分开显示。",
+          "engineUsageUnavailable": "引擎未上报上下文用量",
+          "mcpTrimmed": "约 {{tokens}} tokens（已按 12 KB 裁剪）",
+          "mcpUntrimmed": "约 {{tokens}} tokens（完整声明）",
           "title": "文本估算",
           "delivery": "答案交付",
           "host": "Cindy 规则",
@@ -23883,6 +23887,11 @@
     "persistent": "持久"
   },
   "scheduler": {
+    "piModelSelection": {
+      "smallerContextWindow": "Pi 模型选择需要确认，因为目标上下文窗口更小",
+      "highContextUsage": "Pi 模型选择被拦下，因为当前任务已使用大部分上下文窗口。请压缩上下文后重试。",
+      "windowUnconfirmed": "Pi 模型选择需要确认，因为无法核实上下文窗口。请在任务中确认切换后重试。"
+    },
     "feishuConfirm": "确认后，将此计划的结果发到「{{name}}」",
     "feishuUnavailable": "结果保留在这台电脑。请检查原飞书连接和对话绑定。",
     "feishuConfirmChanged": "计划或飞书绑定已变化，请重新打开详情确认。",
@@ -26374,7 +26383,7 @@
       "ccBinaryMissingTitle": "Claude Code 组件未就绪",
       "ccBinaryMissingDescription": "Claude Code 组件尚未安装，暂时无法使用这个功能。连接网络后，前往「设置 → 关于」开始安装。",
       "codexBinaryMissingTitle": "Codex 组件未就绪",
-      "codexBinaryMissingDescription": "Codex 组件尚未准备好，暂时无法使用这个功能。请稍后重试，或前往「模型供应商」检查 Codex 连接状态。",
+      "codexBinaryMissingDescription": "Codex 组件尚未安装，暂时无法使用这个功能。连接网络后，前往「设置 → 关于」开始安装。",
       "piBinaryMissingTitle": "Pi 组件未就绪",
       "piBinaryMissingDescription": "Pi 组件尚未准备好，暂时无法使用这个功能。请稍后重试，或前往「设置 → 关于」管理或恢复 Pi。",
       "goToSettings": "前往设置",

@@ -21577,6 +21577,10 @@
           "freeSpace": "Free space"
         },
         "estimate": {
+          "acpNote": "Estimate of Cindy-supplied and visible text. Excludes engine instructions and tools, internal compressed history, and actual tokenization. Displayed separately from reported input and context totals.",
+          "engineUsageUnavailable": "Engine context usage unavailable",
+          "mcpTrimmed": "≈ {{tokens}} tokens (12 KB projection applied)",
+          "mcpUntrimmed": "≈ {{tokens}} tokens (full declarations)",
           "title": "Text estimates",
           "delivery": "Answer delivery",
           "host": "Cindy instructions",
@@ -24058,6 +24062,11 @@
     "persistent": "Persistent"
   },
   "scheduler": {
+    "piModelSelection": {
+      "smallerContextWindow": "Pi model selection needs confirmation for its smaller context window",
+      "highContextUsage": "Pi model selection was blocked because this session is already using most of its context window. Compact the session, then retry.",
+      "windowUnconfirmed": "Pi model selection needs confirmation because the context window could not be verified. Confirm the switch in the session, then retry."
+    },
     "feishuConfirm": "Confirm sending future results to {{name}}",
     "feishuUnavailable": "Results stay on this computer. Check the original Feishu connection and chat binding.",
     "feishuConfirmChanged": "The plan or its Feishu binding changed. Reopen the details to confirm.",
@@ -26551,7 +26560,7 @@
       "ccBinaryMissingTitle": "Claude Code component not ready",
       "ccBinaryMissingDescription": "The Claude Code component is not installed yet, so this feature cannot be used. Connect to the network, then open Settings → About to install it.",
       "codexBinaryMissingTitle": "Codex component not ready",
-      "codexBinaryMissingDescription": "The Codex component is not ready yet, so this feature cannot be used. Try again later or check the Codex connection in Settings → Providers.",
+      "codexBinaryMissingDescription": "The Codex component is not installed yet, so this feature cannot be used. Connect to the network, then open Settings → About to install it.",
       "piBinaryMissingTitle": "Pi component not ready",
       "piBinaryMissingDescription": "The Pi component is not ready yet, so this feature cannot be used. Try again later, or open Settings → About to manage or restore Pi.",
       "goToSettings": "Open Settings",
