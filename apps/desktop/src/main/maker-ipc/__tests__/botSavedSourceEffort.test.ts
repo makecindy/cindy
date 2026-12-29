@@ -11,7 +11,7 @@ import * as botRoutes from '../../model-groups/botRoutes.js';
 import { createModelGroupResolver } from '../../model-groups/resolver.js';
 import { botRouteAcceptsTaskEffort, createBotModelRouteReconciler } from '../botModelRouteReconciler';
 import { createBotRouteAppliedStore } from '../botRouteAppliedStore.js';
-import { createSetSessionEffort } from '../sessionRuntimeAxisSettings.js';
+import { createSetSessionEffort, createSetSessionFastMode } from '../sessionRuntimeAxisSettings.js';
 import { createSharedTaskSettingGuard } from '../sharedTaskSetting.js';
 import { clearOwnerScopedSessionRuntimeSelection, getSessionRuntimeControlSnapshot } from '../sessionRuntimeControl.js';
 import { getSessionEffort, setSessionEffort } from '../../maker-host/session-effort-store.js';
@@ -25,7 +25,7 @@ vi.mock(import('../../ownerContext.js'), async original => ({
 }));
 vi.mock('../../localDb/client/current.js', () => ({
   getDbClient: () => {
-    const query = { from: () => query, where: () => query, limit: async () => [{ status: 'active' }] };
+    const query = { from: () => query, where: () => query, limit: async () => [{ status: 'active', source: 'bot' }] };
     return { drizzle: { select: () => query } };
   },
 }));
@@ -197,6 +197,51 @@ describe('task effort before the first companion send', () => {
     });
     return { id, set, reconcile, open, current, apply, persist, source };
   }
+
+  it.each([false, true])('keeps topic Fast on its concrete model without pinning the route (already used=%s)', async used => {
+    owner.dir = mkdtempSync(join(tmpdir(), 'bot-fast-'));
+    const id = 'fast-topic';
+    const current = { agentKind: 'codex' as const, model: 'gpt', providerId: 'a', effort: 'high', fastMode: false };
+    const primary: BotModelRoute = { harness: 'codex', model: 'gpt', providerId: 'a', effort: 'high', fastMode: false };
+    const recordUserChoice = vi.fn();
+    const apply = vi.fn<Parameters<typeof createBotModelRouteReconciler>[0]['apply']>(async (_id, route) => {
+      Object.assign(current, route);
+    });
+    const open = () => createBotModelRouteReconciler({
+      ownerEpoch: () => 'owner', applied: createBotRouteAppliedStore(() => owner.dir), recordUserChoice, apply,
+      read: async () => ({
+        current: { ...current }, chain: [primary], acceptsTaskEffort: true, hasRuntimeOverride: false,
+        dmThread: { isIdle: () => true, groupBound: false },
+      }),
+    });
+    const reconcile = open();
+    if (used) await reconcile(id);
+    const setFast = createSetSessionFastMode({
+      maker: { getSession: () => undefined }, agentSwitchPending: new Map(),
+      assertReviewSettingsUnlocked: vi.fn(), broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+      captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
+      updateScheduledPreference: vi.fn(), updateSavedScheduledAxis: vi.fn(),
+      resolvePendingRuntimeAxisPatch: async (_id: string, patch: object) => patch,
+      readSessionRuntimeProfiles: async () => ({ effective: current }),
+      getPendingCredentialSwitchHolder: () => null,
+      createSubscriptionFastPolicy: () => ({ isAllowed: () => true }),
+      persistSessionFields: async (_id: string, patch: object) => { Object.assign(current, patch); },
+      rememberThreadFastMode: reconcile.rememberThreadFastMode, log: { debug: vi.fn() },
+    } as never);
+    await setFast(id, true);
+    expect((await reconcile.preview(id))?.fastMode).toBe(true);
+    await open()(id);
+    expect(apply).not.toHaveBeenCalled();
+    primary.model = 'next';
+    primary.providerId = 'b';
+    await open()(id);
+    expect(current).toMatchObject({ model: 'next', providerId: 'b', fastMode: false });
+    current.model = 'temporary';
+    current.fastMode = true;
+    await open()(id);
+    expect(current).toMatchObject({ model: 'next', providerId: 'b', fastMode: false });
+    expect(recordUserChoice).not.toHaveBeenCalled();
+  });
 
   it.each([false, true])('uses the committed task effort on preview, send and restart (bound=%s)', async bound => {
     const h = conversation(bound);

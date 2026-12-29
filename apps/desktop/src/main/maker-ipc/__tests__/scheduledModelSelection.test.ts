@@ -1280,6 +1280,7 @@ describe('scheduled baseline permissionMode preservation', () => {
 describe('maker:set-model while a temporary scheduledModelBaseline is active', () => {
   async function setupSetModelHarness(
     rowOverrides: {
+      source?: string;
       agentKind: string;
       model: string;
       providerId: string | null;
@@ -1411,6 +1412,7 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
     const { resolveVerifiedContextWindow } = await import('../../../shared/sessionContextWindow.js');
     const resolveVerifiedContextWindowForSelection: SelectionPorts['resolveConfiguredContextWindow'] =
       (catalog, agent, providerId, model, budget) => resolveVerifiedContextWindow(catalog, agent, providerId, model, budget);
+    const acceptTaskChoice = vi.fn(async (_id: string, _source?: 'user') => {});
     const handleSetModel = createHandleSetModel(() => ({
       maker,
       agentSwitchPending: pending,
@@ -1428,7 +1430,7 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
       resolvePendingRuntimeAxisPatch: vi.fn(),
       rehydrateColdPiRuntimeForWindowVerification: vi.fn(),
       updateScheduledPreference,
-      reconcileBotModelRoute: { acceptTaskChoice: vi.fn(async () => {}) },
+      reconcileBotModelRoute: { acceptTaskChoice },
       log: { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() },
       localModelWindowSwitchErrorCode: (code: string) => code,
       wakeSessionInputAfterCredentialSwitch: vi.fn(),
@@ -1460,6 +1462,7 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
       row,
       pending,
       handleSetModel,
+      acceptTaskChoice,
       selectSameAgentModel,
       providers,
       assertModelRouteUsable,
@@ -1626,7 +1629,34 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
     }
   });
 
-  it('updates a saved ACP plugin baseline on effort and model changes without hitting the temporary codex catalog', async () => {
+  it.each(['pick', 'same', 'effort', 'superseded', 'failure', 'agent', 'ordinary'] as const)(
+    'only accepts a successful explicit bot model pick under a scheduled override (%s)', async mode => {
+      const model = 'claude-opus-4-6';
+      const saved = JSON.stringify({
+        scopeId: 'sched-topic', agentKind: 'claude-code', agentDeviceId: null,
+        model: mode === 'pick' ? 'claude-sonnet-4-6' : model, providerId: 'anthropic', effort: 'low', fastMode: false,
+      });
+      const h = await setupSetModelHarness({
+        source: mode === 'ordinary' ? 'desktop' : 'bot',
+        agentKind: 'cc', model: 'temporary', providerId: 'anthropic', scheduledModelBaseline: saved,
+      });
+      try {
+        if (mode === 'superseded') h.updateScheduledPreference.mockResolvedValueOnce(false);
+        if (mode === 'failure') h.updateScheduledPreference.mockRejectedValueOnce(new Error('save failed'));
+        const result = h.handleSetModel(h.id, model, 'anthropic', undefined, { effort: 'high', fastMode: false },
+          { source: 'user', routeExplicit: mode !== 'effort', ...(mode === 'agent' ? { runtimeSource: 'agent' as const } : {}) });
+        if (mode === 'failure') await expect(result).rejects.toThrow('save failed');
+        else await expect(result).resolves.toMatchObject({ superseded: mode === 'superseded' });
+        if (mode === 'pick' || mode === 'same') expect(h.acceptTaskChoice).toHaveBeenCalledExactlyOnceWith(h.id, 'user');
+        else expect(h.acceptTaskChoice).not.toHaveBeenCalledWith(h.id, 'user');
+        if (mode === 'failure' || mode === 'superseded') expect(h.row.scheduledModelBaseline).toBe(saved);
+      } finally {
+        h.cleanup();
+      }
+    },
+  );
+
+  it.each(['desktop', 'bot'])('updates a saved ACP plugin baseline on effort and model changes without hitting the temporary codex catalog (%s)', async source => {
     const AGY = 'acp-plugin:_root__cindy-antigravity-acp:agy';
     const initialBaseline = JSON.stringify({
       scopeId: 'sched-scope-1',
@@ -1639,7 +1669,7 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
       permissionMode: 'bypassPermissions',
     });
     const h = await setupSetModelHarness({
-      agentKind: 'codex',
+      source, agentKind: 'codex',
       model: 'auto',
       providerId: 'xd',
       effort: 'high',
@@ -1659,6 +1689,7 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
         effectiveProviderId: AGY,
       });
       expect(h.updateScheduledPreference.mock.lastCall?.[3]).toBe(false);
+      expect(h.acceptTaskChoice).not.toHaveBeenCalled();
       expect(h.assertModelRouteUsable).not.toHaveBeenCalled();
       expect(h.persistSessionFields).not.toHaveBeenCalled();
       expect(h.runtimeSetModel).not.toHaveBeenCalled();
@@ -1685,6 +1716,8 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
         effectiveProviderId: AGY,
       });
       expect(h.updateScheduledPreference.mock.lastCall?.[3]).toBe(true);
+      if (source === 'bot') expect(h.acceptTaskChoice).toHaveBeenCalledWith(h.id, 'user');
+      else expect(h.acceptTaskChoice).not.toHaveBeenCalled();
       expect(JSON.parse(h.row.scheduledModelBaseline!)).toMatchObject({
         model: 'gemini-4-pro',
         effort: 'medium',

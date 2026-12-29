@@ -1,6 +1,5 @@
-import { runSessionGetSingleFlight } from '../localDb/ipc/sessionGetSingleFlight.js';
 import { restoreCodexSourceReselection } from '../subscription-accounts/codexSourceReselection.js';
-import { dmThreadRoot, dmThreadFollowsRoot, followingDmThreads, readDmRootModel, recordDmThreadModelChoice, configureDmThreadModels } from '../localDb/botDmThreadModelCore.js';
+import { dmThreadRoot, readBotRouteRows, followingDmThreads, readDmRootModel, releaseDmThreadPendingProfile, recordDmThreadModelChoice, configureDmThreadModels } from '../localDb/botDmThreadModelCore.js';
 import { inheritedSessionSpeed } from '../../shared/pluginEngines.js';
 import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
 import {
@@ -14511,9 +14510,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         void broadcastSessionRuntimeProjection(sessionId).catch(() => {});
       }
     },
+    onUserModelPickLanded: sessionId => recordDmThreadModelChoice(getDbClient(), sessionId),
     onUserRouteSelectionLanded: async (sessionId) => {
       await updateScheduledPreference(sessionId, null);
-      await reconcileBotModelRoute.acceptTaskChoice(sessionId, 'user');
+      await reconcileBotModelRoute.acceptTaskChoice(sessionId);
       await markImSessionManualRouteOverride(sessionId);
     },
     log,
@@ -22687,49 +22687,27 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     read: async (sessionId, purpose, options) => {
       const owner = getCurrentDbClientSnapshot();
       if (!owner) throw new Error('DbClient not ready');
-      const [row] = await owner.client.drizzle.select({
-        followsRoot: dmThreadFollowsRoot,
-        sdkSessionId: sessions.sdkSessionId,
-        capabilitiesJson: botProfileVersions.capabilitiesJson,
-        botId: botSessionLinks.botId,
-        role: botSessionLinks.role,
-        routeKey: botSessionLinks.routeKey,
-        agentKind: sessions.agentKind,
-        agentDeviceId: sessions.agentDeviceId,
-        model: sessions.model,
-        providerId: sessions.providerId,
-        effort: sessions.effort,
-        fastMode: sessions.fastMode,
-        pendingModelChoice: sessions.pendingModelChoice,
-        scheduledModelBaseline: sessions.scheduledModelBaseline,
-      }).from(botSessionLinks)
-        .innerJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
-        .innerJoin(botProfileVersions, and(
-          eq(botProfileVersions.botId, botProfiles.id),
-          eq(botProfileVersions.version, botProfiles.currentVersion),
-        ))
-        .innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
-        .where(and(
-          eq(botSessionLinks.sessionId, sessionId),
-          inArray(botSessionLinks.role, ['canonical', 'group', 'channel', 'thread', 'routine']),
-          isNull(botSessionLinks.archivedAt),
-          purpose === 'preview'
-            ? inArray(botProfiles.status, ['active', 'paused'])
-            : eq(botProfiles.status, 'active'),
-          eq(sessions.source, 'bot'),
-          eq(sessions.status, 'active'),
-        )).limit(1);
+      const preview = options?.threadPreview;
+      if (preview && (preview.client !== owner.client || preview.row.sessionId !== sessionId)) {
+        throwIpcError('PRECONDITION_FAILED', 'Session owner changed');
+      }
+      const row = preview?.row ?? (await readBotRouteRows(owner.client, [sessionId], purpose))[0];
       if (!row || (purpose === 'apply' && isShadowedCompanionSession(row, isCompanionShadowed))) return null;
       const rootId = dmThreadRoot(row);
+      if (options?.followingThreadOnly && (!rootId || !row.followsRoot)) return null;
       const intent = agentSwitchPending.get(sessionId);
       let inherited: BotModelRoute | undefined;
       if (rootId) {
-        if (!row.followsRoot || row.pendingModelChoice || isUserPendingAgentSwitchIntent(intent)
-          || getPendingCredentialSwitchTarget(sessionId)) return null;
-        const readRoot = () => readDmRootModel(owner.client, row.botId, rootId);
-        const root = purpose === 'preview'
-          ? await runSessionGetSingleFlight(rootId, JSON.stringify(['dm-root', owner.clientEpoch, row.botId, rootId]), readRoot)
-          : await readRoot();
+        if (row.pendingModelChoice || isUserPendingAgentSwitchIntent(intent) || getPendingCredentialSwitchTarget(sessionId)) return null;
+        if (!row.followsRoot) {
+          if (purpose === 'apply' && row.scheduledModelBaseline && !intent && isSessionIdleForRouteApply(sessionId)
+            && owner === getCurrentDbClientSnapshot() && await releaseDmThreadPendingProfile(owner.client, row)) {
+            if (owner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Session owner changed');
+            await broadcastSessionRuntimeProjection(sessionId, undefined, { publishRowRoute: true });
+          }
+          return null;
+        }
+        const root = preview ? preview.root : await readDmRootModel(owner.client, row.botId, rootId);
         if (!root) return null;
         if (!root.pendingProfile) {
           inherited = { ...root.route };
@@ -22825,10 +22803,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }),
   });
 
-  configureDmThreadModels(async (id, rootId) => {
+  configureDmThreadModels(async (id, rootId, threadPreview) => {
     if (!isSessionIdleForRouteApply(id)) return null;
+    const owner = captureSessionRuntimeControlOwnerEpoch();
     const generation = getSessionRuntimeControlSnapshot(id).generation;
-    const route = await reconcileBotModelRoute.preview(id).catch(error => {
+    const route = await reconcileBotModelRoute.preview(id, undefined, 'next-turn', threadPreview).catch(error => {
+      if (!sessionRuntimeControlOwnerEpochMatches(owner)) throwIpcError('PRECONDITION_FAILED', 'Session owner changed');
       if (isIpcError(error) && error.code === 'MODEL_SELECTION_UNAVAILABLE') return null;
       throw error;
     });
@@ -30106,6 +30086,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     captureSharedTaskSettingGuard, markRemoteSettingPersistedInsideHandler, persistSessionFields,
     getDesktopProviderService, createSubscriptionFastPolicy,
     updateDeferredRouteFastMode,
+    rememberThreadFastMode: reconcileBotModelRoute.rememberThreadFastMode,
     getPendingCredentialSwitchHolder: () => pendingCredentialSwitchHolder, log,
   });
   const handleSetSessionThinkingEnabled = createSetSessionThinkingEnabled({

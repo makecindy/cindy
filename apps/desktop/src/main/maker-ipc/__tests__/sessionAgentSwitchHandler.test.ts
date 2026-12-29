@@ -3566,6 +3566,33 @@ describe('landed user route selection', () => {
     return { deps, landed };
   }
 
+  it.each(['user', 'legacy', 'scheduler', 'agent', 'config'] as const)(
+    'keeps route cleanup independent of topic model choice (%s)', async origin => {
+      const pendingSwitches = createPendingAgentSwitchRegistry();
+      const onUserRouteSelectionLanded = vi.fn();
+      const onUserModelPickLanded = vi.fn();
+      const { deps } = makeDeps({
+        pendingSwitches, onUserRouteSelectionLanded, onUserModelPickLanded,
+        selectSameAgentModel: async () => ({ deferred: false }),
+      });
+      const intent = {
+        sameAgentSelection: true, targetAgentKind: 'claude-code' as const, providerId: 'xd',
+        model: 'claude-fable-5', targetAgentDeviceId: null,
+      };
+      const legacy = await testModelChoiceStore(() => 'owner').write('s1', { kind: 'manual', intent });
+      await pendingSwitches.set('s1', {
+        ...intent,
+        ...(origin === 'legacy' ? { persistedModelChoice: legacy } : {}),
+        ...(origin === 'scheduler' ? { localAutomationSwitch: true as const } : {}),
+        ...(origin === 'agent' ? { runtimeSource: 'agent' as const } : {}),
+        ...(origin === 'config' ? { configStaged: true as const } : {}),
+      });
+      await applyPendingAgentSwitchIfIdle(deps, 's1');
+      expect(onUserRouteSelectionLanded).toHaveBeenCalledTimes(origin === 'agent' || origin === 'config' ? 0 : 1);
+      expect(onUserModelPickLanded).toHaveBeenCalledTimes(origin === 'user' ? 1 : 0);
+    },
+  );
+
   it('reports a user pick when it lands — 同值重选也要永久脱离跟随', async () => {
     const h = pickHarness();
     await performSessionAgentSwitch(h.deps, {

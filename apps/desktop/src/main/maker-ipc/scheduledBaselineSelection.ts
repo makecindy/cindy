@@ -38,6 +38,7 @@ export async function applyScheduledBaselineSelection(input: {
     | { effort: SessionRuntimeProfile['effort']; fastMode: boolean | 'ultrafast'; thinking?: boolean; taskChoice?: true }
     | undefined;
   routeExplicit: boolean;
+  explicitBotSelection: boolean;
   remoteHostId: string | null;
   currentAgentDeviceId: string | null;
   rawScheduledModelBaseline: string | null;
@@ -142,6 +143,10 @@ export async function applyScheduledBaselineSelection(input: {
         agentSwitchIntent: null,
         agentSwitchIntentCanceled: true,
       });
+    }
+    if (input.explicitBotSelection && !sameAcpModelOnly) {
+      await reconcileBotModelRoute.acceptTaskChoice(sessionId, 'user');
+      assertRuntimeOwnerCurrent();
     }
     if (sameAcpModelOnly) {
       if (effort) markModelGroupSessionTaskEffort(sessionId, effort);
@@ -325,7 +330,12 @@ export async function applyScheduledBaselineSelection(input: {
       agentSwitchIntentCanceled: true,
     });
   }
-  await reconcileBotModelRoute.acceptTaskChoice(sessionId).catch(() => {});
+  if (input.explicitBotSelection) {
+    await reconcileBotModelRoute.acceptTaskChoice(sessionId, 'user');
+    assertRuntimeOwnerCurrent();
+  } else {
+    await reconcileBotModelRoute.acceptTaskChoice(sessionId).catch(() => {});
+  }
   if (!internalOptions.preserveModelGroupBinding) {
     unbindModelGroupSession(sessionId);
     if (await agentSwitchPending.clearDeferredRoute?.(sessionId)) {

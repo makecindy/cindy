@@ -1,4 +1,7 @@
-import { followingDmThreads, projectDmThreadModels, readDmRootModel, recordDmThreadModelChoice, configureDmThreadModels } from '../../botDmThreadModelCore.js';
+import {
+  followingDmThreads, projectDmThreadModels, readDmRootModel, recordDmThreadModelChoice, configureDmThreadModels,
+  readBotRouteRows, releaseDmThreadPendingProfile,
+} from '../../botDmThreadModelCore.js';
 import { isHostClientMode, setHostClientMode } from '../../../host-client-mode.js';
 import { seedBotReadPositions, markBotReadPositions, pruneBotReadState as pruneHostBotReads } from '../../../maker-ipc/botReadStateStore';
 import { listBotDelegationHistory } from '../../../maker-ipc/botDelegationHistory';
@@ -6113,6 +6116,66 @@ describe('Bots list unread projection', () => {
     const baseline = db.prepare('SELECT scheduled_model_baseline FROM sessions WHERE id = ?').pluck();
     expect(baseline.get(rootSessionId)).toBeTruthy();
     for (const id of ids) expect(baseline.get(id)).toBeNull();
+  });
+
+  it('isolates a broken topic preview in a batch while enforcing the owner and permission boundary', async () => {
+    const botId = 'bot-1';
+    const rootSessionId = await canonicalFor(botId);
+    const rows = [];
+    for (const rootClientId of ['broken', 'healthy']) {
+      insertMessage(rootSessionId, { id: rootClientId, role: 'user', content: rootClientId, createdAt: 1 });
+      const { sessionId } = await invoke('local-db:bots:dm-thread:ensure', { botId, rootSessionId, rootClientId });
+      rows.push({ id: sessionId as string, source: 'bot', status: 'active', model: 'saved' });
+    }
+    h.sqlite!.prepare("UPDATE sessions SET model = 'next' WHERE id = ?").run(rootSessionId);
+    const logQuery = vi.fn();
+    h.db = drizzle(h.sqlite!, { logger: { logQuery } });
+    const client = currentDb.getDbClient();
+    const failed = rows[0]!.id;
+    configureDmThreadModels(async (id, _rootId, { root }) => {
+      if (id === failed) throw Error('bad configuration');
+      return { ...root.route, agentKind: 'codex' };
+    });
+    try {
+      const projected = await projectDmThreadModels(client, rows);
+      expect(projected.map(row => row.model)).toEqual(['saved', 'next']);
+      expect(logQuery).toHaveBeenCalledTimes(2);
+      await expect(projectDmThreadModels(client, rows.slice(0, 1))).rejects.toThrow('bad configuration');
+      for (const code of ['PERMISSION_DENIED', 'PRECONDITION_FAILED']) {
+        configureDmThreadModels(async () => { throw Object.assign(Error(code), { code }); });
+        await expect(projectDmThreadModels(client, rows)).rejects.toHaveProperty('code', code);
+      }
+    } finally {
+      configureDmThreadModels(undefined);
+    }
+  });
+
+  it.each([false, true])('retires only the obsolete private topic profile request (scheduled=%s)', async scheduled => {
+    const botId = 'bot-1';
+    const rootSessionId = await canonicalFor(botId);
+    const rootClientId = 'legacy-topic';
+    insertMessage(rootSessionId, { id: rootClientId, role: 'user', content: 'legacy', createdAt: 1 });
+    const { sessionId } = await invoke('local-db:bots:dm-thread:ensure', { botId, rootSessionId, rootClientId });
+    const client = currentDb.getDbClient();
+    const db = h.sqlite!;
+    const baseline = {
+      scopeId: scheduled ? 'schedule' : `${sessionId}:profile:2`, agentKind: 'codex', model: 'chosen',
+      providerId: 'openai', effort: 'high', fastMode: false, permissionMode: 'ask',
+    };
+    const raw = JSON.stringify({ ...baseline, pendingBotProfileVersion: 2 });
+    db.prepare("UPDATE sessions SET scheduled_model_baseline = ?, model = 'existing' WHERE id = ?").run(raw, sessionId);
+    const read = async () => (await readBotRouteRows(client, [sessionId], 'apply'))[0]!;
+    expect(await releaseDmThreadPendingProfile(client, await read())).toBe(false);
+    db.prepare('DELETE FROM bot_lifecycle_events WHERE session_id = ?').run(sessionId);
+    const legacy = await read();
+    db.prepare("UPDATE sessions SET pending_model_choice = 'newer' WHERE id = ?").run(sessionId);
+    expect(await releaseDmThreadPendingProfile(client, legacy)).toBe(false);
+    db.prepare('UPDATE sessions SET pending_model_choice = NULL WHERE id = ?').run(sessionId);
+    expect(await releaseDmThreadPendingProfile(client, legacy)).toBe(true);
+    expect(await releaseDmThreadPendingProfile(client, legacy)).toBe(false);
+    const result = await read();
+    expect(result.model).toBe('existing');
+    expect(result.scheduledModelBaseline && JSON.parse(result.scheduledModelBaseline)).toEqual(scheduled ? baseline : null);
   });
 
   it('refuses local Host topic creation and reuse before permission or workspace writes', async () => {

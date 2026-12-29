@@ -1,3 +1,4 @@
+import type { DmThreadPreview } from '../localDb/botDmThreadModelCore.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline';
 import { BotRouteWaitingForIdleError, ScheduledModelSelectionBusyError } from './modelSelectionBusyError.js';
 import { getSessionRuntimeControlSnapshot } from './sessionRuntimeControl';
@@ -108,7 +109,7 @@ function configuredRoute(
   }
   const primary = chain[0];
   if (!primary) return null;
-  return {
+  const route: RuntimeRoute = {
     agentKind: primary.harness === 'claude' ? 'claude-code' : primary.harness,
     model: primary.model,
     ...(primary.agentDeviceId ? { agentDeviceId: primary.agentDeviceId } : {}),
@@ -116,6 +117,11 @@ function configuredRoute(
     effort: primary.effort || null,
     fastMode: primary.fastMode,
   };
+  if (state.dmThread && !primary.modelGroup && previous === key && !state.scheduledModelBaseline
+    && !state.next && sameRouteTarget(route, state.current)) {
+    route.fastMode = state.current.fastMode;
+  }
+  return route;
 }
 
 function savedRuntimeRoute(state: BotRouteState): RuntimeRoute | null {
@@ -127,9 +133,13 @@ function savedRuntimeRoute(state: BotRouteState): RuntimeRoute | null {
   };
 }
 
-function sameRoute(a: RuntimeRoute, b: RuntimeRoute): boolean {
+function sameRouteTarget(a: RuntimeRoute, b: RuntimeRoute): boolean {
   return a.agentKind === b.agentKind && a.model === b.model && a.providerId === b.providerId
-    && (a.effort || null) === (b.effort || null) && a.fastMode === b.fastMode && (a.agentDeviceId ?? null) === (b.agentDeviceId ?? null);
+    && (a.agentDeviceId ?? null) === (b.agentDeviceId ?? null);
+}
+
+function sameRoute(a: RuntimeRoute, b: RuntimeRoute): boolean {
+  return sameRouteTarget(a, b) && (a.effort || null) === (b.effort || null) && a.fastMode === b.fastMode;
 }
 
 export function createBotModelRouteApplier(deps: {
@@ -164,7 +174,11 @@ export function createBotModelRouteReconciler(deps: {
   ownerEpoch(): string;
   recordUserChoice?(sessionId: string): Promise<void>;
   withSessionLock?<T>(sessionId: string, run: () => Promise<T>): Promise<T>;
-  read(sessionId: string, purpose: 'apply' | 'preview', options?: { ignorePluginImOverride: true }): Promise<BotRouteState | null>;
+  read(sessionId: string, purpose: 'apply' | 'preview', options?: {
+    ignorePluginImOverride?: true;
+    threadPreview?: DmThreadPreview;
+    followingThreadOnly?: true;
+  }): Promise<BotRouteState | null>;
   apply(sessionId: string, route: RuntimeRoute, current: RuntimeRoute, options?: RouteApplyOptions): Promise<RuntimeRoute | void>;
   readAppliedGroup?(sessionId: string): Promise<{ providerId: string; groupDeviceId: string | null } | null>;
   onSelectionAccepted?(sessionId: string, expectedBaseline?: string | null): Promise<void | boolean>;
@@ -184,9 +198,7 @@ export function createBotModelRouteReconciler(deps: {
     taskEffort?: string,
   ): Promise<RuntimeRoute | null> => {
     const keepTaskEffort = (candidate: RuntimeRoute | null): RuntimeRoute | null => candidate && taskEffort
-      && candidate.agentKind === state.current.agentKind && candidate.model === state.current.model
-      && candidate.providerId === state.current.providerId
-      && (candidate.agentDeviceId ?? null) === (state.current.agentDeviceId ?? null)
+      && sameRouteTarget(candidate, state.current)
       ? { ...candidate, effort: taskEffort } : candidate;
     const groupId = chain[0]?.modelGroup;
     if (!route || !groupId || !deps.pickModelGroup) return keepTaskEffort(route);
@@ -400,6 +412,23 @@ export function createBotModelRouteReconciler(deps: {
       };
       return deps.withSessionLock ? deps.withSessionLock(sessionId, run) : run();
     },
+    async rememberThreadFastMode(sessionId: string, fastMode: RuntimeRoute['fastMode']): Promise<void> {
+      const epoch = syncOwner();
+      const revision = revisions.get(sessionId);
+      const state = await deps.read(sessionId, 'apply', { followingThreadOnly: true });
+      if (!state?.dmThread || state.chain[0]?.modelGroup || state.current.fastMode !== fastMode
+        || state.hasRuntimeOverride || state.scheduledModelBaseline || deps.ownerEpoch() !== epoch) return;
+      const route = configuredRoute(state, undefined);
+      if (!route || !sameRouteTarget(route, state.current)) return;
+      const previous = configured.get(sessionId) ?? await deps.applied?.get(sessionId);
+      if (deps.ownerEpoch() !== epoch || revisions.get(sessionId) !== revision || state.isReadOnlyCopy?.()) return;
+      const key = configuredKey(state);
+      if ((parseAppliedEffortKey(previous)?.key ?? previous) === key) return;
+      const effort = state.current.effort;
+      const next = effort && previous === pendingEffortKey(state, effort) ? appliedEffortKey(state, effort) : key;
+      configured.set(sessionId, next);
+      await deps.applied?.set(sessionId, next);
+    },
     async rememberTaskEffort(sessionId: string, effort: string): Promise<void> {
       const epoch = syncOwner();
       const revision = revisions.get(sessionId);
@@ -484,10 +513,14 @@ export function createBotModelRouteReconciler(deps: {
       sessionId: string,
       draftChain?: BotModelRoute[],
       purpose: 'next-turn' | 'mcp-catalog' = 'next-turn',
+      threadPreview?: DmThreadPreview,
     ): Promise<RuntimeRoute | null> {
       const epoch = syncOwner();
-      await inFlight.get(sessionId);
-      const state = await deps.read(sessionId, 'preview');
+      const pending = inFlight.get(sessionId);
+      await pending;
+      const state = threadPreview && !pending
+        ? await deps.read(sessionId, 'preview', { threadPreview })
+        : await deps.read(sessionId, 'preview');
       if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
       if (!state) return null;
       if (!state.chain.length) {

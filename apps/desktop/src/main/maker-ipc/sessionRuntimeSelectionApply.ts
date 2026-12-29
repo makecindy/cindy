@@ -471,6 +471,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           providerId,
           atomicSelection,
           routeExplicit,
+          explicitBotSelection,
           remoteHostId: runtimeStatus.remoteHostId,
           currentAgentDeviceId: runtimeStatus.agentDeviceId,
           rawScheduledModelBaseline: runtimeStatus.scheduledModelBaseline,

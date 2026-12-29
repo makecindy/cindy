@@ -512,6 +512,7 @@ export function createSetSessionFastMode(ports: {
   persistSessionFields: PersistSessionFields;
   getDesktopProviderService: ProviderListing;
   createSubscriptionFastPolicy: typeof import('../maker-host/subscription-fast-policy.js').createSubscriptionFastPolicy;
+  rememberThreadFastMode?: (sessionId: string, fastMode: boolean | 'ultrafast') => Promise<void>;
   updateDeferredRouteFastMode: ((
     sessionId: string,
     fastMode: boolean | 'ultrafast',
@@ -560,7 +561,7 @@ export function createSetSessionFastMode(ports: {
     const applyFastMode = async () => {
       const [runtimeStatus] = await getDbClient()
         .drizzle.select({
-          status: sessions.status, remoteHostId: sessions.remoteHostId, agentKind: sessions.agentKind, model: sessions.model,
+          status: sessions.status, source: sessions.source, remoteHostId: sessions.remoteHostId, agentKind: sessions.agentKind, model: sessions.model,
           providerId: sessions.providerId, agentDeviceId: sessions.agentDeviceId, baseline: sessions.scheduledModelBaseline,
         })
         .from(sessions)
@@ -660,6 +661,7 @@ export function createSetSessionFastMode(ports: {
       const commitFastMode = () => {
         recordUserSessionRuntimeAxisMutation(sessionId, livePatch, pendingPatch);
         setSessionFastMode(sessionId, enabled);
+        if (runtimeStatus.source === 'bot') return ports.rememberThreadFastMode?.(sessionId, enabled);
       };
       const sess = maker.getSession(sessionId);
       if (!sess) {

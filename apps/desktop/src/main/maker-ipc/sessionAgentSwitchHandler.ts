@@ -436,6 +436,7 @@ export interface MakerSessionAgentSwitchHandlerDeps {
     runtimeOptions?: { preserveEffective?: boolean },
   ): void;
   onUserRouteSelectionLanded?(sessionId: string): void | Promise<void>;
+  onUserModelPickLanded?(sessionId: string): void | Promise<void>;
   log: {
     info(message: string, fields?: Record<string, unknown>): void;
     warn(message: string, fields?: Record<string, unknown>): void;
@@ -2445,10 +2446,16 @@ async function noteLandedUserRouteSelection(
   sessionId: string,
   intent: PendingAgentSwitchIntent,
 ): Promise<void> {
-  if (!isUserModelPick(intent)) return;
+  if (!isUserPendingAgentSwitchIntent(intent)) return;
+  const owner = deps.readOwnerGeneration?.();
   try {
+    if (isUserModelPick(intent) && deps.onUserModelPickLanded) {
+      await deps.onUserModelPickLanded(sessionId);
+      if (deps.readOwnerGeneration?.() !== owner) throwIpcError('PRECONDITION_FAILED', 'Account changed while applying the route');
+    }
     await deps.onUserRouteSelectionLanded?.(sessionId);
   } catch (err) {
+    if (deps.readOwnerGeneration?.() !== owner) throw err;
     deps.log.warn('failed to record landed user route selection', {
       sessionId,
       err: err instanceof Error ? err.message : String(err),
