@@ -75,7 +75,16 @@ export default {
       await cell.waitFor();
       await ui.capture('table-reopened');
       assert.equal(await table.locator('td').count(), 9);
-      if (ui.role !== 'before') assert.equal(await cell.textContent(), 'macOS|Windows|Linux');
+      if (ui.role !== 'before') {
+        assert.equal(await cell.textContent(), 'macOS|Windows|Linux');
+        await cell.click();
+        await page.keyboard.press('End');
+        await page.keyboard.insertText('!');
+        assert.notEqual(await cell.getAttribute('data-draft'), null);
+        await page.keyboard.press('Backspace');
+        assert.equal(await cell.textContent(), 'macOS|Windows|Linux');
+        assert.equal(await cell.getAttribute('data-draft'), null);
+      }
       return;
     }
     if (ui.case.startsWith('sequence-svg')) {

@@ -194,6 +194,33 @@ describe('markdown table pending edits in FileBodyView', () => {
     expect(cells[1]?.textContent).toBe('refreshed');
   });
 
+  it('accepts disk updates after reverting a focused cell with an escaped pipe', async () => {
+    await i18n.changeLanguage('en');
+    makeCellsFocusable();
+    const initial = '| A | B |\n| --- | --- |\n| red\\|blue | ready |\n';
+    const { view, handleRef, makeProps, writeFile } = setupMarkdownFileBody(initial);
+    const cells = () => view.container.querySelectorAll<HTMLTableCellElement>('.cm-md-table-widget td');
+    const cell = cells()[0];
+    const type = (text: string) => act(() => {
+      cell.textContent = text;
+      cell.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    });
+
+    act(() => cell.focus());
+    expect(cell.textContent).toBe('red|blue');
+    type('red|blues');
+    expect(handleRef.current?.isDirty()).toBe(true);
+    type('red|blue');
+    expect(document.activeElement).toBe(cell);
+    expect(cell.hasAttribute('data-draft')).toBe(false);
+    expect(handleRef.current?.isDirty()).toBe(false);
+
+    const updated = initial.replace('ready', 'refreshed');
+    view.rerender(<FileBodyView ref={handleRef} {...makeProps(updated, 2)} />);
+    expect(Array.from(cells(), entry => entry.textContent)).toEqual(['red|blue', 'refreshed']);
+    expect(writeFile).not.toHaveBeenCalled();
+  });
+
   it('does not interrupt IME composition or write partial pinyin on Ctrl/Cmd+S, then blocks external overwrite and saves after compositionend', async () => {
     await i18n.changeLanguage('en');
     const initial = '# Doc\n\n| A | B |\n| --- | --- |\n| alpha | ready |\n';
@@ -478,8 +505,8 @@ describe('markdown table pending edits in FileBodyView', () => {
     const cell = view.container.querySelector<HTMLTableCellElement>('.cm-md-table-widget td')!;
     act(() => {
       cell.focus();
-      cell.textContent = 'a|b';
-      window.getSelection()!.collapse(cell.firstChild, 3);
+      cell.textContent = 'a\\|b';
+      window.getSelection()!.collapse(cell.firstChild, 4);
       cell.dispatchEvent(new InputEvent('input', { bubbles: true }));
     });
     expect(handleRef.current?.isDirty()).toBe(true);
@@ -524,7 +551,7 @@ describe('markdown table pending edits in FileBodyView', () => {
     const cell = view.container.querySelector<HTMLTableCellElement>('.cm-md-table-widget td')!;
     act(() => {
       cell.focus();
-      cell.textContent = 'a|b';
+      cell.textContent = 'a\\|b';
       cell.dispatchEvent(new InputEvent('input', { bubbles: true }));
     });
     expect(handleRef.current?.isDirty()).toBe(true);
@@ -554,10 +581,11 @@ describe('markdown table pending edits in FileBodyView', () => {
     const cell = cells()[0];
     act(() => {
       cell.focus();
-      cell.textContent = 'a|b';
-      window.getSelection()!.collapse(cell.firstChild, 3);
+      cell.textContent = 'a\\|b';
+      window.getSelection()!.collapse(cell.firstChild, 4);
       cell.dispatchEvent(new InputEvent('input', { bubbles: true }));
     });
+    expect(cell.hasAttribute('data-draft')).toBe(true);
     act(() => { fireEvent.keyDown(cell, { key: 'z', ctrlKey: true }); });
 
     expect(editor.state.doc.toString()).toContain('done');
@@ -589,6 +617,7 @@ describe('markdown table pending edits in FileBodyView', () => {
       cell.textContent = 'a|b';
       cell.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
     });
+    expect(handleRef.current?.isDirty()).toBe(false);
     await act(async () => triggerSave(cell));
     await waitFor(() => expect(handleRef.current?.isDirty()).toBe(false));
     expect(writeFile).not.toHaveBeenCalled();

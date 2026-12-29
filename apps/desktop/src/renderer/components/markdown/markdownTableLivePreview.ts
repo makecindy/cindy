@@ -787,8 +787,7 @@ class MarkdownTableWidget extends WidgetType {
 
     const syncDraft = () => {
       const wasPending = hasPendingMarkdownTableEdit(view);
-      const text = getCellText(cell);
-      cell.toggleAttribute('data-draft', isComposingTableCell(cell) || text !== savedText || text !== model.text);
+      cell.toggleAttribute('data-draft', isComposingTableCell(cell) || getCellText(cell) !== savedText);
       if (hasPendingMarkdownTableEdit(view) !== wasPending) notifyTableDraftChange(view);
     };
 
