@@ -10,18 +10,18 @@ export struct LoginBrand {
 
   private stage(): Stage { return resolveLoginStage(this.stageWidth, this.stageHeight); }
 
-  @Builder
-  asset(source: Resource, box: StageBox, scale: number) {
-    Image(source).objectFit(ImageFit.Contain).width(box.w * scale).height(box.h * scale)
-      .position({ x: box.x * scale, y: box.y * scale }).accessibilityLevel('no')
-  }
-
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
-      this.asset($r('app.media.login_hero'), this.stage().cindy, this.stage().scale)
-      this.asset($r('app.media.login_wordmark'), this.stage().word, this.stage().scale)
-      this.asset($r('app.media.login_slogan'), this.stage().slogan, this.stage().scale)
-    }.width(this.stageWidth).height(this.stage().loginY * this.stage().scale).clip(true)
+      Image($r('app.media.login_hero')).objectFit(ImageFit.Contain)
+        .width(this.stage().cindy.w * this.stage().scale).height(this.stage().cindy.h * this.stage().scale)
+        .position({ x: this.stage().cindy.x * this.stage().scale, y: this.stage().cindy.y * this.stage().scale }).accessibilityLevel('no')
+      Image($r('app.media.login_wordmark')).objectFit(ImageFit.Contain)
+        .width(this.stage().word.w * this.stage().scale).height(this.stage().word.h * this.stage().scale)
+        .position({ x: this.stage().word.x * this.stage().scale, y: this.stage().word.y * this.stage().scale }).accessibilityLevel('no')
+      Image($r('app.media.login_slogan')).objectFit(ImageFit.Contain)
+        .width(this.stage().slogan.w * this.stage().scale).height(this.stage().slogan.h * this.stage().scale)
+        .position({ x: this.stage().slogan.x * this.stage().scale, y: this.stage().slogan.y * this.stage().scale }).accessibilityLevel('no')
+    }.width(this.stageWidth).height(Math.max(this.stage().loginY, this.stage().word.y + this.stage().word.h + 20) * this.stage().scale).clip(true)
       .accessibilityGroup(true).accessibilityText('Cindy')
   }
 }

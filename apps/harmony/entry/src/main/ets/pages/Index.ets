@@ -1,3 +1,7 @@
+import { BusinessError } from '@kit.BasicServicesKit';
+import { scanBarcode, scanCore } from '@kit.ScanKit';
+import { LoginChallenge } from './LoginChallenge';
+import { WelcomePages } from './WelcomePages';
 import { AppWallpaper } from './AppWallpaper';
 import { AfterEditorLayout } from './AfterEditorLayout';
 import { BuddyCreate } from './BuddyCreate';
@@ -105,6 +109,8 @@ struct Index {
   @State enterprise: boolean = false;
   @State org: string = '';
   @State otp: string = '';
+  @State bindingInput: string = '';
+  private scanGeneration: number = 0;
   @State @Watch('scheduleRoutes') creating: boolean = false;
   @State taskSearchOpen: boolean = false;
   @State taskQuery: string = '';
@@ -583,8 +589,15 @@ struct Index {
     if (this.paletteText) { this.dismissPalette(); return true; }
     if (this.sharingRows) { this.sharingRows = false; this.selectedRows = []; return true; }
     if (this.taskSearchOpen) { this.endSearch(); return true; }
-    if (!this.view.account && (this.codeSent || this.enterprise) && !this.view.ssoWaiting) {
-      this.codeSent = false; this.enterprise = false; this.otp = ''; this.notice = ''; this.workspace.clearMethods(); return true;
+    if (!this.view.account && this.view.loginSaving) return true;
+    if (this.view.account && this.view.onboarding) { this.run(() => this.workspace.dismissWelcome()); return true; }
+    if (!this.view.account && (this.codeSent || this.enterprise || this.loginStep() || this.view.ssoWaiting)) {
+      this.scanGeneration++;
+      this.codeSent = false; this.enterprise = false; this.otp = ''; this.bindingInput = ''; this.notice = '';
+      clearInterval(this.resendTimer);
+      if (this.view.ssoWaiting) this.workspace.cancelSSO().catch((e: Error) => { this.notice = e.message; });
+      else this.workspace.clearMethods();
+      return true;
     }
     if (this.view.voice) { this.workspace.cancelVoice(); return true; }
     if (this.view.editingMessage) { this.workspace.cancelMessageEdit(); return true; }
@@ -1505,7 +1518,10 @@ struct Index {
   }
 
   private async requestCode(): Promise<void> {
-    await this.workspace.code('+86' + this.phone);
+    if (!await this.workspace.code('+86' + this.phone)) return;
+    this.sentCode();
+  }
+  private sentCode(): void {
     this.codeSent = true; this.resend = 60;
     clearInterval(this.resendTimer);
     const until = Date.now() + 60000;
@@ -1515,17 +1531,31 @@ struct Index {
     }, 500);
   }
 
+  private loginStep(): boolean {
+    return !!(this.view.verification || this.view.accounts.length || this.view.signup || this.view.binding || this.view.captcha || this.view.qrWaiting);
+  }
+  private withConsent(action: () => Promise<void>): void {
+    if (this.consent) { this.run(action); return; }
+    this.getUIContext().showAlertDialog({ message: $r('app.string.agreement_title'),
+      primaryButton: { value: $r('app.string.cancel'), action: () => {} },
+      secondaryButton: { value: $r('app.string.agree_continue'), action: () => { this.consent = true; this.run(action); } } })
+  }
+  private async scanCode(): Promise<void> {
+    const generation = ++this.scanGeneration;
+    let scanned: scanBarcode.ScanResult;
+    try {
+      scanned = await scanBarcode.startScanForResult(this.getUIContext().getHostContext() as common.UIAbilityContext,
+        { scanTypes: [scanCore.ScanType.QR_CODE], enableAlbum: true });
+    } catch (e) {
+      if ((e as BusinessError).code === 1000500002) return;
+      throw new Error(this.getUIContext().getHostContext()!.resourceManager.getStringSync($r('app.string.operation_failed').id));
+    }
+    if (generation === this.scanGeneration && !this.view.account) await this.workspace.scanLogin(scanned.originalValue);
+  }
   private submitPhone(): void {
     if (this.codeSent) {
       this.run(async () => { await this.workspace.login('+86' + this.phone, this.otp); this.otp = ''; this.phone = ''; this.codeSent = false; });
-    } else if (this.consent) { this.run(() => this.requestCode()); }
-    else {
-      this.getUIContext().showAlertDialog({ message: $r('app.string.agreement_title'),
-        primaryButton: { value: $r('app.string.cancel'), action: () => {} },
-        secondaryButton: { value: $r('app.string.agree_continue'), action: () => {
-          this.consent = true; this.run(() => this.requestCode());
-        } } })
-    }
+    } else this.withConsent(() => this.requestCode());
   }
 
   aboutToDisappear(): void {
@@ -1551,7 +1581,7 @@ struct Index {
 
   @Builder
   otpInput() {
-    TextInput({ placeholder: $r('app.string.sms'), text: this.otp }).fontSize(16 * this.uiScale).id('otp').type(InputType.Number)
+    TextInput({ placeholder: this.view.verificationChannel === 'email' || this.view.binding === 'email' ? $r('app.string.auth_code_placeholder') : $r('app.string.sms'), text: this.otp }).fontSize(16 * this.uiScale).id('otp').type(InputType.Number)
       .maxLength(6).inputFilter('[0-9]').textAlign(TextAlign.Center).height(this.u(80))
       .onChange((value: string) => { this.otp = value; })
   }
@@ -1606,10 +1636,43 @@ struct Index {
       Column({ space: 0 }) {
         LoginBrand({ stageWidth: this.loginWidth, stageHeight: this.loginHeight })
         Column({ space: 16 }) {
+          if (this.loginStep() && !this.view.ssoWaiting) {
+            Row() {
+              IconAction({ icon: $r('sys.symbol.chevron_left'), label: $r('app.string.back'), controlId: 'login-step-back',
+                onTap: () => { this.onBackPress(); } })
+            }.width('100%')
+          }
           if (this.view.ssoWaiting) {
             LoadingProgress().width(28).height(28)
             Text($r('app.string.sso_wait')).sectionTitle(this.uiScale)
-            PillAction({ label: $r('app.string.sso_cancel'), onTap: () => this.run(() => this.workspace.cancelSSO()) })
+            PillAction({ label: $r('app.string.sso_cancel'), onTap: () => { this.onBackPress(); } })
+          } else if (this.view.captcha) {
+            LoginChallenge({ address: this.view.captcha, result: (address: string, message: string) => {
+              this.run(async () => { if (await this.workspace.captchaResult('+86' + this.phone, address, message)) this.sentCode(); })
+            } })
+          } else if (this.view.qrWaiting) {
+            LoadingProgress().width(28).height(28)
+            Text($r('app.string.auth_qr_waiting_title')).sectionTitle(this.uiScale)
+            Text($r('app.string.auth_qr_waiting_subtitle')).fontSize(14 * this.uiScale).fontColor($r('app.color.muted'))
+          } else if (this.view.signup) {
+            Text($r('app.string.auth_signup_title')).sectionTitle(this.uiScale)
+            if (this.view.signupTarget) { Text(this.view.signupTarget).fontSize(16 * this.uiScale).fontColor($r('app.color.muted')) }
+            PillAction({ label: $r('app.string.auth_signup_create'), prominent: true, available: !this.busy,
+              onTap: () => this.run(() => this.workspace.signup()) })
+          } else if (this.view.binding) {
+            Text(this.view.binding === 'phone' ? $r('app.string.auth_bind_phone_title') : $r('app.string.auth_bind_email_title')).sectionTitle(this.uiScale)
+            if (this.view.bindContact) {
+              Text(this.view.bindContact).fontSize(16 * this.uiScale).fontColor($r('app.color.muted'))
+              this.otpInput()
+              PillAction({ label: $r('app.string.verify'), prominent: true, available: !this.busy && this.otp.length === 6,
+                onTap: () => this.run(async () => { await this.workspace.bindAccount(this.otp); this.otp = ''; }) })
+            } else {
+              TextInput({ placeholder: this.view.binding === 'phone' ? $r('app.string.phone') : $r('app.string.auth_email_placeholder'),
+                text: this.bindingInput }).id('binding-contact').type(this.view.binding === 'phone' ? InputType.PhoneNumber : InputType.Email)
+                .enabled(!this.busy).onChange((input: string) => { this.bindingInput = input; })
+            }
+            PillAction({ label: $r('app.string.get_code'), available: !this.busy && !!this.bindingInput.trim(),
+              onTap: () => this.run(() => this.workspace.bindingCode(this.bindingInput)) })
           } else if (this.view.verification) {
             Text($r('app.string.verify_for', this.view.verification)).sectionTitle(this.uiScale)
             PillAction({ label: $r('app.string.get_code'), onTap: () => this.run(() => this.workspace.verificationCode()) })
@@ -1628,11 +1691,21 @@ struct Index {
             },(item:Item)=>item.id)
           }
           this.errorNotice()
-        }.padding(this.view.ssoWaiting || this.view.verification || this.view.accounts.length ? 20 : 0).width('90.67%').borderRadius(16).backgroundColor($r('app.color.login_card'))
-        if (!this.enterprise && !this.codeSent && !this.view.verification && !this.view.accounts.length && !this.view.ssoWaiting) {
-          Button('SSO', { type: ButtonType.Circle }).width(44).height(44).fontSize(13 * this.uiScale).margin({ top: this.u(40) })
+        }.padding(this.view.ssoWaiting || this.loginStep() ? 20 : 0).width('90.67%').borderRadius(16).backgroundColor($r('app.color.login_card'))
+        if (!this.enterprise && !this.codeSent && !this.loginStep() && !this.view.ssoWaiting) {
+          Row({ space: 12 }) {
+          Button('SSO', { type: ButtonType.Circle }).width(44).height(44).fontSize(13 * this.uiScale)
             .backgroundColor($r('app.color.action')).fontColor($r('app.color.on_action')).accessibilityText($r('app.string.use_sso'))
             .onClick(() => { this.enterprise = true; this.notice = ''; })
+            PillAction({ label: $r('app.string.auth_signup_scan'), available: !this.busy, onTap: () => this.withConsent(() => this.scanCode()) })
+            if (!this.view.social) {
+              PillAction({ label: $r('app.string.auth_choose_method'), available: !this.busy, onTap: () => this.withConsent(() => this.workspace.providerOptions()) })
+            }
+          }.margin({ top: this.u(30) })
+          ForEach(this.view.social || [], (id: string) => {
+            PillAction({ label: id === 'wechat' ? $r('app.string.auth_wechat') : id === 'apple' ? $r('app.string.auth_apple') : $r('app.string.auth_google'),
+              available: !this.busy, onTap: () => this.withConsent(() => this.workspace.startSSO(id, true)) })
+          })
           this.consentRow()
         }
       }.width('100%').constraintSize({ maxWidth: 440 }).padding({ bottom: 16 })
@@ -3977,6 +4050,7 @@ struct Index {
           LoadingProgress().width(22).height(22).color($r('app.color.muted')).accessibilityText($r('app.string.connecting'))
           Blank()
         } else if (!this.view.account) { this.login() }
+        else if (this.view.onboarding) { WelcomePages({ finish: () => this.run(() => this.workspace.dismissWelcome()) }) }
         else { this.workspacePages() }
       }.padding({ top: this.view.account && !this.initializing ? 0 : this.topInset, bottom: this.view.account && !this.initializing || this.keyboardShown ? 0 : this.bottomInset })
         .width('100%').height('100%').onAreaChange((_: Area, area: Area) => {

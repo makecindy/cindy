@@ -457,6 +457,110 @@ async function until(predicate) {
   assert.fail('Expected application state was not reached');
 }
 
+async function loginStepFixture(tag, request) {
+  globalThis.harmonyPorts = { accountUrl: 'https://login.example.invalid', request, saveSession: async () => {} };
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#' + tag);
+  const app = new Workspace(() => {});
+  app.id = 'harmony-test';
+  app.locale = 'zh-CN';
+  return app;
+}
+
+test('canceling organization discovery and account selection ignores late replies', async () => {
+  let complete;
+  const app = await loginStepFixture('cancel-login', () => new Promise(resolve => { complete = resolve; }));
+  let launches = 0;
+  app.context = { startAbility: async () => { launches++; } };
+  const pending = app.discover('demo');
+  app.clearMethods();
+  complete({ region: 'cn', connections: [{ connectionId: 'demo' }] });
+  await pending;
+  assert.equal(launches, 0);
+  assert.equal(app.state.ssoWaiting, false);
+  await app.completeLogin({ status: 'select_account', loginTicket: 'test-only', accounts: [{ id: 'a' }] });
+  const choosing = app.choose('a');
+  app.clearMethods();
+  complete({ status: 'sso_verification_required', verificationTicket: 'test-only', targetMasked: 'a@example.invalid', channel: 'email' });
+  await choosing;
+  assert.equal(app.state.verification, '');
+  assert.deepEqual(app.state.accounts, []);
+  assert.equal(app.ticket, undefined);
+  await app.completeLogin({ status: 'sso_verification_required', verificationTicket: 'test-only', targetMasked: 'a@example.invalid', channel: 'email' });
+  assert.equal(app.state.verificationChannel, 'email');
+  app.clearMethods();
+  assert.equal(app.verificationTicket, undefined);
+  assert.equal(app.state.verification, '');
+});
+
+test('phone verification requests a challenge before sending, then signup and binding require separate confirmation', async () => {
+  const calls = [];
+  const app = await loginStepFixture('signup-bind', async (url, body) => {
+    calls.push([url, body]);
+    if (url.endsWith('/providers')) return { phone: true, region: 'cn', captcha: { requiredFor: ['phone_request_code'] } };
+    if (url.endsWith('/request-code')) return { status: 'sent' };
+    if (url.endsWith('/phone/verify-code')) return { status: 'signup_required', signupTicket: 'signup-test' };
+    if (url.endsWith('/signup')) return { status: 'binding_required', bindType: 'email', bindTicket: 'bind-test' };
+    if (url.endsWith('/binding/verify')) return { status: 'select_account', loginTicket: 'choose-test', accounts: [{ id: 'b' }] };
+    assert.fail(url);
+  });
+  assert.equal(await app.code('sample'), false);
+  assert.equal(calls.length, 1);
+  const previous = app.state.captcha;
+  app.clearMethods();
+  assert.equal(await app.code('sample'), false);
+  const url = app.state.captcha;
+  assert.notEqual(url, previous);
+  assert.equal(await app.captchaResult('sample', previous, '{}'), false);
+  assert.match(url, /^https:\/\/login\.example\.invalid\/captcha\/turnstile\?/);
+  const message = JSON.stringify({ type: 'cindy-captcha', ok: true, token: 'test-proof' });
+  await assert.rejects(app.captchaResult('sample', url, '{}'));
+  assert.equal(await app.captchaResult('sample', url, message), true);
+  assert.equal(calls[2][1].captchaToken, 'test-proof');
+  assert.equal(await app.captchaResult('sample', url, message), false);
+  await app.login('sample', '123456');
+  assert.equal(app.state.signup, true);
+  assert.equal(calls.length, 4);
+  await app.signup();
+  assert.equal(app.state.binding, 'email');
+  assert.equal(app.state.signup, false);
+  await app.bindingCode('a@example.invalid');
+  await app.bindAccount('123456');
+  assert.deepEqual(calls.at(-1)[1], { bindTicket: 'bind-test', email: 'a@example.invalid', code: '123456', deviceId: 'harmony-test' });
+  assert.equal(app.state.accounts[0].id, 'b');
+  app.clearMethods();
+  await assert.rejects(app.signup());
+  await assert.rejects(app.bindAccount('123456'));
+});
+
+test('scan login only claims CN handoffs and ignores approval after cancellation', async () => {
+  const url = region => 'https://cindy.cn/app/login?cindy_login=' + Buffer.from(JSON.stringify({
+    v: 1, r: region, k: 'h', i: 'a'.repeat(16), t: 'b'.repeat(32),
+  })).toString('base64url');
+  let complete;
+  let claims = 0;
+  const app = await loginStepFixture('qr-claim', async (endpoint, body) => {
+    if (endpoint.endsWith('/claim')) {
+      claims++;
+      assert.equal(body.clientType, 'mobile');
+      assert.ok(body.pollSecretHash);
+      assert.ok(!body.pollSecret);
+      return { status: 'claimed', expiresAt: new Date(Date.now() + 60000).toISOString() };
+    }
+    assert.ok(endpoint.endsWith('/poll'));
+    return new Promise(resolve => { complete = resolve; });
+  });
+  await assert.rejects(app.scanLogin(url('global')));
+  await assert.rejects(app.scanLogin('not a handoff'));
+  assert.equal(claims, 0);
+  const login = app.scanLogin(url('cn'));
+  await until(() => !!complete);
+  app.clearMethods();
+  complete({ status: 'approved', outcome: { status: 'signup_required', signupTicket: 'invalid' } });
+  await login;
+  assert.equal(app.state.qrWaiting, false);
+  assert.equal(app.state.signup, false);
+});
+
 test('restore login and delivery on relaunch, then open the bound host or cloud companion conversation', async t => {
   const jwt = 'test.' + Buffer.from(JSON.stringify({exp: Date.now()/1000 + 3600})).toString('base64url') + '.test';
   const login = { status: 'ok', accessToken: jwt, refreshToken: 'fixture', membership: { id: 'account', displayName: 'Fixture', email: 'fixture@example.invalid', avatarUrl: 'https://fixture.invalid/avatar' } };
