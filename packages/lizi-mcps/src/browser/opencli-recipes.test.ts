@@ -12,7 +12,7 @@ import { createBrowserMcpServer } from "./server.js";
 import { OpenCliPage, runOpenCliAdapter } from "./opencli-page.js";
 import { loadRecipes, RecipeSchema, type Recipe } from "./recipe-loader.js";
 import { runRecipe } from "./recipe-runner.js";
-import { executeAdapter, type IPage } from '@jackwener/opencli/cindy';
+import { collectOptionSources, executeAdapter, type IPage } from '@jackwener/opencli/cindy';
 import { saveBase64ToFile } from '@jackwener/opencli/utils';
 import { withRecipeHost, recipeDiagnosticPath, recipeOutputPath, recipeCopySource, readRecipeFileSync, readSecretJSON, writeSecretJSON } from '@jackwener/opencli/cindy/host';
 import { mkdtemp, mkdir, writeFile, rm, readFile, realpath, access, readdir, truncate } from 'node:fs/promises';
@@ -63,6 +63,7 @@ import { splitDoubanTitle } from '../../../opencli-vendor/clis/douban/utils.js';
 // @ts-expect-error Pinned upstream JavaScript helpers have no declarations.
 import { requirePackageName } from '../../../opencli-vendor/clis/packagist/utils.js';
 import { render } from '../../../opencli-vendor/src/pipeline/template.js';
+import { stepSort } from '../../../opencli-vendor/src/pipeline/steps/transform.js';
 import { wrapForEval } from '../../../opencli-vendor/src/browser/utils.js';
 
 vi.mock('node:child_process', async importOriginal => ({
@@ -359,6 +360,116 @@ describe("bundled OpenCLI recipes", () => {
       text: '第一行\n第二行',
     }, page)).rejects.toThrow('消息可能已经发出，请先查看对话再决定是否重试');
     expect(sentPayloads).toEqual(['第一行\n第二行']);
+  });
+
+  it('sorts finite numbers numerically in pipeline sort while preserving string and mixed handling', async () => {
+    const losers = await stepSort(null, { by: 'sort_change' }, [
+      { symbol: 'A', sort_change: -0.01 },
+      { symbol: 'B', sort_change: -35.2 },
+      { symbol: 'C', sort_change: -9 },
+      { symbol: 'D', sort_change: -2.5 },
+      { symbol: 'E', sort_change: 4.2 },
+    ], {}) as Array<{ symbol: string; sort_change: number }>;
+    expect(losers.slice(0, 3).map(row => row.sort_change)).toEqual([-35.2, -9, -2.5]);
+
+    const gainers = await stepSort(null, { by: 'sort_change', order: 'desc' }, [
+      { symbol: 'A', sort_change: 12.15 },
+      { symbol: 'B', sort_change: 12.9 },
+      { symbol: 'C', sort_change: 12.3 },
+    ], {}) as Array<{ symbol: string; sort_change: number }>;
+    expect(gainers.map(row => row.sort_change)).toEqual([12.9, 12.3, 12.15]);
+
+    const strings = await stepSort(null, { by: 'label' }, [
+      { label: 'item10' },
+      { label: 'item2' },
+      { label: 'item1' },
+    ], {}) as Array<{ label: string }>;
+    expect(strings.map(row => row.label)).toEqual(['item1', 'item2', 'item10']);
+
+    const nodes = await stepSort(null, { by: 'topics', order: 'desc' }, [
+      { name: 'small', topics: 5 },
+      { name: 'large', topics: 120 },
+      { name: 'mid', topics: 42 },
+      { name: 'empty', topics: 0 },
+    ], {}) as Array<{ topics: number }>;
+    expect(nodes.map(row => row.topics)).toEqual([120, 42, 5, 0]);
+
+    const mixed = await stepSort(null, { by: 'value' }, [
+      { id: 'n1', value: -2.5 },
+      { id: 'null', value: null },
+      { id: 'undef', value: undefined },
+      { id: 'nan', value: Number.NaN },
+      { id: 'n2', value: -35.2 },
+    ], {}) as Array<{ id: string }>;
+    expect(mixed).toHaveLength(5);
+    expect(new Set(mixed.map(row => row.id))).toEqual(new Set(['n1', 'null', 'undef', 'nan', 'n2']));
+
+    const numbersWithEmpty = await stepSort(null, { by: 'value' }, [
+      { id: 'n1', value: -2.5 },
+      { id: 'null', value: null },
+      { id: 'n2', value: -35.2 },
+      { id: 'undef', value: undefined },
+    ], {}) as Array<{ id: string; value: number | null | undefined }>;
+    expect(numbersWithEmpty.slice(2).map(row => row.value)).toEqual([-35.2, -2.5]);
+
+    const mixedOrderA = await stepSort(null, { by: 'value' }, [
+      { value: 12.9 },
+      { value: '12.10' },
+      { value: 12.15 },
+    ], {}) as Array<{ value: number | string }>;
+    const mixedOrderB = await stepSort(null, { by: 'value' }, [
+      { value: 12.15 },
+      { value: 12.9 },
+      { value: '12.10' },
+    ], {}) as Array<{ value: number | string }>;
+    expect(mixedOrderA.map(row => row.value)).toEqual([12.9, '12.10', 12.15]);
+    expect(mixedOrderB.map(row => row.value)).toEqual(mixedOrderA.map(row => row.value));
+
+    const mixedDescA = await stepSort(null, { by: 'value', order: 'desc' }, [
+      { value: 12.9 },
+      { value: '12.10' },
+      { value: 12.15 },
+    ], {}) as Array<{ value: number | string }>;
+    const mixedDescB = await stepSort(null, { by: 'value', order: 'desc' }, [
+      { value: 12.15 },
+      { value: 12.9 },
+      { value: '12.10' },
+    ], {}) as Array<{ value: number | string }>;
+    expect(mixedDescA.map(row => row.value)).toEqual([12.15, '12.10', 12.9]);
+    expect(mixedDescB.map(row => row.value)).toEqual(mixedDescA.map(row => row.value));
+
+    const binanceFixture = [
+      { symbol: 'SMALLDROP', lastPrice: '1', priceChangePercent: '-0.01', quoteVolume: '100' },
+      { symbol: 'BIGDROP', lastPrice: '2', priceChangePercent: '-35.2', quoteVolume: '200' },
+      { symbol: 'MIDDROP', lastPrice: '3', priceChangePercent: '-9', quoteVolume: '300' },
+      { symbol: 'LOWDROP', lastPrice: '4', priceChangePercent: '-2.5', quoteVolume: '400' },
+      { symbol: 'GAIN15', lastPrice: '5', priceChangePercent: '12.15', quoteVolume: '500' },
+      { symbol: 'GAIN90', lastPrice: '6', priceChangePercent: '12.9', quoteVolume: '600' },
+      { symbol: 'GAIN30', lastPrice: '7', priceChangePercent: '12.3', quoteVolume: '700' },
+    ];
+    const v2exFixture = [
+      { name: 'small', title: 'Small', topics: 5, stars: 1 },
+      { name: 'large', title: 'Large', topics: 120, stars: 3 },
+      { name: 'mid', title: 'Mid', topics: 42, stars: 2 },
+      { name: 'empty', title: 'Empty', topics: 0, stars: 0 },
+    ];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = String(input);
+      const body = url.includes('v2ex.com') ? v2exFixture : binanceFixture;
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    const binanceLosers = await executeAdapter('binance/losers', { limit: 3 }, {} as IPage) as Array<{ symbol: string }>;
+    expect(binanceLosers.map(row => row.symbol)).toEqual(['BIGDROP', 'MIDDROP', 'LOWDROP']);
+
+    const binanceGainers = await executeAdapter('binance/gainers', { limit: 3 }, {} as IPage) as Array<{ symbol: string }>;
+    expect(binanceGainers.map(row => row.symbol)).toEqual(['GAIN90', 'GAIN30', 'GAIN15']);
+
+    const v2exNodes = await executeAdapter('v2ex/nodes', { limit: 3 }, {} as IPage) as Array<{ name: string; topics: number }>;
+    expect(v2exNodes.map(row => [row.name, row.topics])).toEqual([['large', 120], ['mid', 42], ['small', 5]]);
   });
 
   it.each(['instagram', 'xiaohongshu', 'wechat-channels'])('reports %s publishing failures without temporary screenshot paths', async site => {
@@ -1600,5 +1711,180 @@ describe("bundled OpenCLI recipes", () => {
       await client.close();
       await server.close();
     }
+  });
+
+  it("propagates explicit non-positional option sources to deepseek/ask model selection", async () => {
+    const createDeepSeekPage = (url: string) => {
+      const clickedRadios: number[] = [];
+      let selectModelCalls = 0;
+      let sendMessageCalls = 0;
+      const radios = [0, 1, 2].map((index) => ({
+        getAttribute: (name: string) => (name === "aria-checked" && index === 0 ? "true" : "false"),
+        click: () => {
+          clickedRadios.push(index);
+        },
+      }));
+      const page = {
+        goto: vi.fn(async () => {}),
+        wait: vi.fn(async () => {}),
+        evaluate: vi.fn(async (js: string) => {
+          if (js === "window.location.href") return url;
+          if (js.includes('div[role="radio"]')) {
+            selectModelCalls++;
+            return runInNewContext(js, {
+              document: {
+                querySelectorAll: (selector: string) => (selector === 'div[role="radio"]' ? radios : []),
+              },
+            });
+          }
+          if (js.includes("insertText")) {
+            sendMessageCalls++;
+            return { ok: true };
+          }
+          if (js.includes("querySelectorAll('.ds-toggle-button')")) return { ok: true, toggled: false };
+          if (js.includes("document.querySelectorAll('.ds-message').length")) return 0;
+          if (js.includes("const bubbles = document.querySelectorAll")) {
+            return { count: 1, last: "fixture reply", thinkText: null, answerText: null, thinkTime: null };
+          }
+          throw new Error(`Unexpected evaluate script: ${js}`);
+        }),
+      } as unknown as IPage;
+      return {
+        page,
+        clickedRadios,
+        getSelectModelCalls: () => selectModelCalls,
+        getSendMessageCalls: () => sendMessageCalls,
+      };
+    };
+
+    const freshExpert = createDeepSeekPage("https://chat.deepseek.com/");
+    expect(
+      await executeAdapter("deepseek/ask", { prompt: "hello", model: "expert" }, freshExpert.page),
+    ).toEqual([{ response: "fixture reply" }]);
+    expect(freshExpert.getSelectModelCalls()).toBe(1);
+    expect(freshExpert.clickedRadios).toEqual([1]);
+    expect(freshExpert.getSendMessageCalls()).toBe(1);
+
+    const freshVision = createDeepSeekPage("https://chat.deepseek.com/");
+    expect(
+      await executeAdapter("deepseek/ask", { prompt: "hello", model: "vision" }, freshVision.page),
+    ).toEqual([{ response: "fixture reply" }]);
+    expect(freshVision.getSelectModelCalls()).toBe(1);
+    expect(freshVision.clickedRadios).toEqual([2]);
+
+    const conversationUrl = "https://chat.deepseek.com/a/chat/s/11111111-1111-1111-1111-111111111111";
+    const existingWithModel = createDeepSeekPage(conversationUrl);
+    await expect(
+      executeAdapter("deepseek/ask", { prompt: "hello", model: "expert" }, existingWithModel.page),
+    ).rejects.toThrow("Cannot switch to expert model inside an existing conversation.");
+    expect(existingWithModel.getSelectModelCalls()).toBe(0);
+    expect(existingWithModel.getSendMessageCalls()).toBe(0);
+
+    const freshDefault = createDeepSeekPage("https://chat.deepseek.com/");
+    expect(
+      await executeAdapter("deepseek/ask", { prompt: "hello" }, freshDefault.page),
+    ).toEqual([{ response: "fixture reply" }]);
+    expect(freshDefault.getSelectModelCalls()).toBe(0);
+    expect(freshDefault.clickedRadios).toEqual([]);
+
+    const existingDefault = createDeepSeekPage(conversationUrl);
+    expect(
+      await executeAdapter("deepseek/ask", { prompt: "hello" }, existingDefault.page),
+    ).toEqual([{ response: "fixture reply" }]);
+    expect(existingDefault.getSelectModelCalls()).toBe(0);
+
+    const existingUndefinedAndSpoofed = createDeepSeekPage(conversationUrl);
+    expect(
+      await executeAdapter(
+        "deepseek/ask",
+        { prompt: "hello", model: undefined, __opencliOptionSources: { model: "cli" } },
+        existingUndefinedAndSpoofed.page,
+      ),
+    ).toEqual([{ response: "fixture reply" }]);
+    expect(existingUndefinedAndSpoofed.getSelectModelCalls()).toBe(0);
+
+    const existingNullModel = createDeepSeekPage(conversationUrl);
+    expect(
+      await executeAdapter("deepseek/ask", { prompt: "hello", model: null }, existingNullModel.page),
+    ).toEqual([{ response: "fixture reply" }]);
+    expect(existingNullModel.getSelectModelCalls()).toBe(0);
+
+    const runnerClickedRadios: number[] = [];
+    const runnerRadios = [0, 1, 2].map((index) => ({
+      getAttribute: (name: string) => (name === "aria-checked" && index === 0 ? "true" : "false"),
+      click: () => {
+        runnerClickedRadios.push(index);
+      },
+    }));
+    const runnerResult = await runRecipe(
+      loadRecipes().get("opencli:deepseek/ask")!,
+      { prompt: "hello", model: "expert" },
+      {
+        targetId: "deepseek-target",
+        call: async (request: BrowserControlRequest) => {
+          if (request.action === "act" && request.request?.kind === "evaluate") {
+            const fn = request.request.fn ?? "";
+            if (fn.includes("MutationObserver")) {
+              return { ok: true, action: request.action, data: { targetId: "deepseek-target", result: true } };
+            }
+            if (fn.includes("window.location.href")) {
+              return { ok: true, action: request.action, data: { targetId: "deepseek-target", result: "https://chat.deepseek.com/" } };
+            }
+            if (fn.includes("aria-checked")) {
+              const result = runInNewContext(`(${fn})()`, {
+                document: {
+                  querySelectorAll: (selector: string) => (selector === 'div[role="radio"]' ? runnerRadios : []),
+                },
+              });
+              return { ok: true, action: request.action, data: { targetId: "deepseek-target", result } };
+            }
+            if (fn.includes("insertText")) {
+              return { ok: true, action: request.action, data: { targetId: "deepseek-target", result: { ok: true } } };
+            }
+            if (fn.includes("querySelectorAll('.ds-toggle-button')")) {
+              return { ok: true, action: request.action, data: { targetId: "deepseek-target", result: { ok: true, toggled: false } } };
+            }
+            if (fn.includes("document.querySelectorAll('.ds-message').length")) {
+              return { ok: true, action: request.action, data: { targetId: "deepseek-target", result: 0 } };
+            }
+            if (fn.includes("const bubbles = document.querySelectorAll")) {
+              return {
+                ok: true,
+                action: request.action,
+                data: {
+                  targetId: "deepseek-target",
+                  result: { count: 1, last: "fixture reply", thinkText: null, answerText: null, thinkTime: null },
+                },
+              };
+            }
+          }
+          throw new Error(`Unexpected browser request: ${JSON.stringify(request)}`);
+        },
+      },
+    );
+    expect(runnerResult.ok).toBe(true);
+    expect(runnerResult.output).toEqual([{ response: "fixture reply" }]);
+    expect(runnerClickedRadios).toEqual([1]);
+
+    expect(
+      collectOptionSources(
+        [
+          { name: "prompt", positional: true, required: true },
+          { name: "model" },
+          { name: "think", type: "boolean", default: false },
+          { name: "timeout", type: "int", default: 120 },
+          { name: "file" },
+          { name: "search", type: "boolean", default: false },
+        ],
+        {
+          prompt: "hello",
+          model: "expert",
+          think: false,
+          timeout: undefined,
+          file: null,
+          extra: "ignored",
+        },
+      ),
+    ).toEqual({ model: "cli", think: "cli" });
   });
 });
