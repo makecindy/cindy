@@ -94,7 +94,7 @@ function getController(): MobileStructuredDiagnostics {
       ...(deviceLinkStatus ? { status: deviceLinkStatus } : {}),
     }),
     startStallMonitor: report => startSevereJsStallMonitor(
-      stalledMs => report(stalledMs, readJsStallContext()),
+      (stalledMs, timing) => report(stalledMs, { ...readJsStallContext(), ...timing }),
       undefined,
       { reportHealth: signal => { recordMobileHealth({ ...signal, ...readJsStallContext() }); } },
     ),
