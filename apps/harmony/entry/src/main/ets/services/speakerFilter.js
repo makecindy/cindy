@@ -8,7 +8,6 @@ export class SpeakerFilter {
     this.removals=new Set();
     this.retryCleanup=false;
   }
-  // Serialize deletion behind profile writes, including writes started by a now closed editor.
   cleanup(owner) {
     const port=this.app.native?.speaker;
     if (!port) return Promise.resolve();
@@ -20,18 +19,17 @@ export class SpeakerFilter {
         for (const id of saved) this.removals.add(id);
         this.retryCleanup=false;
       } catch {
-        // Never replace an unreadable queue with an incomplete list.
         this.retryCleanup=true;
       }
       if (!this.removals.size) return;
       if (owner && !this.retryCleanup) {
-        try { await port.saveCleanup?.([...this.removals]); } catch { /* Still attempt deletion. */ }
+        try { await port.saveCleanup?.([...this.removals]); } catch {}
       }
       for (const id of this.removals) {
         try {
           await port.write(id,undefined);
           this.removals.delete(id);
-        } catch { /* Keep this profile blocked until removal succeeds. */ }
+        } catch {}
       }
       if (!this.retryCleanup) {
         try { await port.saveCleanup?.([...this.removals]); } catch { this.retryCleanup=true; }
