@@ -1707,10 +1707,11 @@ type PiCompactionModelOverride = { reserveTokens: number; keepRecentTokens?: num
 type PiCompactionModelOverrides = Record<string, PiCompactionModelOverride>;
 function piCompactionModelOverride(window: number, reserveTokens: number): PiCompactionModelOverride {
   const threshold = window - reserveTokens;
+  const keepRecentTokens = Math.floor(threshold / 2);
   return {
     reserveTokens,
-    ...(threshold > 0 && threshold <= PI_NATIVE_DEFAULT_KEEP_RECENT_TOKENS
-      ? { keepRecentTokens: Math.floor(threshold / 2) }
+    ...(threshold > 0 && keepRecentTokens < PI_NATIVE_DEFAULT_KEEP_RECENT_TOKENS
+      ? { keepRecentTokens }
       : {}),
   };
 }

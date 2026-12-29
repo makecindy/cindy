@@ -2538,6 +2538,49 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
+  it('compacts mid-turn for a 30k working limit at 90% when reported usage exceeds 27k but body estimates stay under 20k', { timeout: 60_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-30k-budget-'));
+    const file = path.join(workingDir, 'fixture.txt');
+    writeFileSync(file, 'tool payload '.repeat(2_200));
+    const model = 'local-30k-model';
+    const deps = buildDeps();
+    deps.resolveModelContextLimit = (_provider, id) => id === model ? 30_000 : null;
+    deps.runtimeConfig.piAutoCompactThresholdPct = 90;
+    deps.resolvePiNativeProviders = async () => ({
+      providers: [{ id: 'local-30k', name: 'Local 30K', baseUrl: endpoint,
+        api: 'openai-completions', apiKeyEnvVar: 'CINDY_PI_30K_TEST_KEY',
+        models: [{ id: model, name: 'Local 30K Model', reasoning: false, contextWindow: 128_000 }],
+      }],
+      env: { CINDY_PI_30K_TEST_KEY: 'test-only-key' },
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await new PiAgent(deps).startSession({ sessionId: 'local-30k', workingDir,
+        model, providerId: 'local-30k', permissionMode: 'bypassPermissions' });
+      scriptedResponses.push(chatCompletionsStreamBody('ok', model, 18_000), chatCompletionsStreamBody('ok', model, 24_000));
+      await sendCompletedTurn(handle, 'EARLY_30K_CANARY ' + 'first message '.repeat(1_200));
+      await sendCompletedTurn(handle, 'second message '.repeat(2_000));
+      const read = [
+        { choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{
+          index: 0, id: 'call_read_30k', type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: file }) },
+        }] }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+          usage: { prompt_tokens: 28_041, completion_tokens: 636, total_tokens: 28_677 } },
+      ].map(chunk => `data: ${JSON.stringify({ id: 'read30k', object: 'chat.completion.chunk', created: 1, model, ...chunk })}\n\n`).join('') + 'data: [DONE]\n\n';
+      scriptedResponses.push(read, chatCompletionsStreamBody('SUMMARY_30K_CANARY', model), chatCompletionsStreamBody('finished', model));
+      const events = await sendCompletedTurn(handle, 'Read the fixture');
+      expect(events.filter(event => event.type === 'compact_boundary')).toHaveLength(1);
+      const request = JSON.parse(seenRequests.at(-1)!.body);
+      expect(request.messages.at(-1)).toMatchObject({ role: 'tool', content: expect.stringContaining('tool payload') });
+      expect(JSON.stringify(request.messages)).toContain('SUMMARY_30K_CANARY');
+      expect(JSON.stringify(request.messages)).not.toContain('EARLY_30K_CANARY');
+    } finally {
+      await handle?.close();
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
   it.each(['retry', 'manual-compact', 'cancel-after-compact', 'no-history'])(
     'recovers saturated output-limit history through real Pi (%s)', { timeout: 60_000 }, async (mode) => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-saturated-retry-'));

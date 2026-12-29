@@ -779,6 +779,120 @@ describe('pi translator', () => {
     expect(ctx.finalAssistantUsage).toBeUndefined();
   });
 
+  it.each([
+    { label: 'exceeds 30k working limit with tiny reasoning output', working: 30_000, input: 2_788, cacheRead: 29_859, output: 118 },
+    { label: 'hits exact 32768 num_ctx ceiling', working: 32_768, input: 32_256, cacheRead: 0, output: 512 },
+    { label: 'exceeds 30k working limit with 677 output', working: 30_000, input: 32_090, cacheRead: 0, output: 677 },
+  ])('classifies context-exhausted openai-completions length stop as context-overflow ($label)', ({ working, input, cacheRead, output }) => {
+    const ctx = createPiTranslateContext(noopLogger);
+    ctx.contextWindow = 200_000;
+    ctx.workingContextWindow = working;
+    const { queue, events } = makeQueue();
+
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_start', message: {
+      role: 'assistant', api: 'openai-completions', model: 'qwen4:35b-a3b',
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', api: 'openai-completions', stopReason: 'length',
+      content: [{ type: 'thinking', thinking: 'Checking tool output before answering...' }],
+      usage: { input, cacheRead, output, reasoning: 0 },
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+
+    const error = events.find((event) => event.type === 'error')?.data as Record<string, unknown>;
+    expect(error).toMatchObject({
+      reason: 'context-overflow',
+      isTerminal: true,
+      message: 'Pi request exceeded the configured context window.',
+    });
+    expect(error).not.toHaveProperty('outputLimit');
+    expect(error.usage).not.toHaveProperty('reasoningTokens');
+  });
+
+  it('omits unreported zero reasoning tokens when thinking content was emitted on output-limit', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    ctx.contextWindow = 200_000;
+    ctx.workingContextWindow = 30_000;
+    const { queue, events } = makeQueue();
+
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_start', message: {
+      role: 'assistant', api: 'openai-completions', model: 'qwen4:35b-a3b',
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_update', assistantMessageEvent: {
+      type: 'thinking_delta', contentIndex: 0, delta: 'Thinking through steps...',
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', api: 'openai-completions', stopReason: 'length',
+      content: [],
+      usage: { input: 10_000, output: 4_096, reasoning: 0 },
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+
+    const error = events.find((event) => event.type === 'error')?.data as {
+      reason?: string;
+      outputLimit?: Record<string, unknown>;
+      usage?: Record<string, unknown>;
+    };
+    expect(error).toMatchObject({
+      reason: 'output-limit',
+      outputLimit: { outputTokens: 4_096 },
+    });
+    expect(error.outputLimit).not.toHaveProperty('reasoningTokens');
+    expect(error.usage).not.toHaveProperty('reasoningTokens');
+  });
+
+  it('keeps genuine openai-completions output limits and does not reuse prior request context usage', () => {
+    const largeOutputCtx = createPiTranslateContext(noopLogger);
+    largeOutputCtx.contextWindow = 200_000;
+    largeOutputCtx.workingContextWindow = 30_000;
+    const largeRun = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), largeRun.queue, largeOutputCtx);
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', api: 'openai-completions', stopReason: 'length',
+      content: [{ type: 'text', text: 'long answer' }],
+      usage: { input: 31_000, output: 16_000, reasoning: 0 },
+    } }), largeRun.queue, largeOutputCtx);
+    translatePiEvent(ev({ type: 'agent_settled' }), largeRun.queue, largeOutputCtx);
+    expect(largeRun.events.find((event) => event.type === 'error')?.data).toMatchObject({
+      reason: 'output-limit',
+      outputLimit: { outputTokens: 16_000, reasoningTokens: 0 },
+    });
+
+    const missingUsageCtx = createPiTranslateContext(noopLogger);
+    missingUsageCtx.contextWindow = 30_000;
+    const missingRun = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), missingRun.queue, missingUsageCtx);
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', api: 'openai-completions', stopReason: 'toolUse', content: [],
+      usage: { input: 31_000, output: 100 },
+    } }), missingRun.queue, missingUsageCtx);
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', api: 'openai-completions', stopReason: 'length', content: [],
+      usage: { input: 0, cacheRead: 0, cacheWrite: 0, output: 118 },
+    } }), missingRun.queue, missingUsageCtx);
+    translatePiEvent(ev({ type: 'agent_settled' }), missingRun.queue, missingUsageCtx);
+    expect(missingRun.events.find((event) => event.type === 'error')?.data).toMatchObject({
+      reason: 'output-limit',
+      outputLimit: { outputTokens: 118 },
+    });
+
+    const responsesCtx = createPiTranslateContext(noopLogger);
+    responsesCtx.contextWindow = 30_000;
+    const responsesRun = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), responsesRun.queue, responsesCtx);
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', api: 'openai-responses', stopReason: 'length', content: [],
+      usage: { input: 32_647, output: 118, reasoning: 0 },
+    } }), responsesRun.queue, responsesCtx);
+    translatePiEvent(ev({ type: 'agent_settled' }), responsesRun.queue, responsesCtx);
+    expect(responsesRun.events.find((event) => event.type === 'error')?.data).toMatchObject({
+      reason: 'output-limit',
+      outputLimit: { outputTokens: 118, reasoningTokens: 0 },
+    });
+  });
+
   it.each(['DeepSeek-V4-Flash-0731', 'claude-sonnet-4-6'])('preserves length-limited text and usage for %s', (model) => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
