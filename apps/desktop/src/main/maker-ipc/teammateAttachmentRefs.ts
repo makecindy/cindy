@@ -1,0 +1,195 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { constants } from 'node:fs';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { isNetworkOrDevicePath } from './chatServerReplyAttachments.js';
+
+const maxFile = 25 * 1024 * 1024;
+const maxTotal = 4 * maxFile;
+const lifetime = 600_000;
+
+export interface AttachmentTarget {
+  sessionId: string;
+  teammateId: string;
+  groupId: string;
+  threadRootId?: string;
+}
+
+type Source =
+  | { kind: 'workspace'; workingDir: string; path: string }
+  | { kind: 'private'; name: string; read: (maxBytes: number) => Promise<Buffer> };
+
+export interface AttachmentDestination extends AttachmentTarget {
+  groupName: string;
+  isExternal?: boolean;
+  threadTitle?: string;
+}
+
+export interface AttachmentSummary {
+  groupName: string;
+  isExternal: boolean;
+  threadTitle?: string;
+  files: { name: string; size: number }[];
+  totalBytes: number;
+}
+
+interface Receipt {
+  ref: string;
+  name: string;
+  size: number;
+  sha256: string;
+  expiresAt: number;
+}
+
+type DestinationLookup = (sessionId: string, groupId: string, targetMessageId?: string) => Promise<AttachmentDestination | null>;
+interface Entry {
+  target: AttachmentTarget;
+  receipt: Receipt;
+  read: () => Promise<Buffer>;
+  lookup?: DestinationLookup;
+}
+
+const entries = new Map<string, Entry>();
+
+function reject(code: string): never {
+  throw new AttachmentError(code);
+}
+class AttachmentError extends Error {}
+
+function failure(error: unknown) {
+  return { ok: false as const, errorCode: error instanceof AttachmentError ? error.message : 'ATTACHMENT_UNAVAILABLE' };
+}
+
+function inside(root: string, file: string) {
+  return file.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+}
+
+async function workspaceReader(source: Extract<Source, { kind: 'workspace' }>) {
+  const root = path.resolve(source.workingDir);
+  const file = path.resolve(root, source.path);
+  if (!path.isAbsolute(source.workingDir) || isNetworkOrDevicePath(source.workingDir) ||
+      isNetworkOrDevicePath(source.path) || !inside(root, file)) reject('OUTSIDE_WORKSPACE');
+  const canonical = await fs.realpath(root);
+  return async () => {
+    const real = await fs.realpath(file);
+    if (!inside(canonical, real)) reject('SYMLINK_OUTSIDE_WORKSPACE');
+    const expected = await fs.stat(real, { bigint: true });
+    if (!expected.isFile() || expected.nlink !== 1n || !expected.ino) reject('UNSAFE_FILE');
+    if (expected.size > BigInt(maxFile)) reject('FILE_TOO_LARGE');
+    const handle = await fs.open(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    try {
+      const before = await handle.stat({ bigint: true });
+      if (before.dev !== expected.dev || before.ino !== expected.ino || before.size !== expected.size ||
+          before.nlink !== 1n || await fs.realpath(file) !== real) reject('FILE_CHANGED');
+      const bytes = Buffer.alloc(Number(before.size));
+      let offset = 0;
+      while (offset < bytes.length) {
+        const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+        if (!bytesRead) reject('FILE_CHANGED');
+        offset += bytesRead;
+      }
+      const after = await handle.stat({ bigint: true });
+      if (after.nlink !== 1n || before.size !== after.size || before.ctimeNs !== after.ctimeNs ||
+          before.mtimeNs !== after.mtimeNs) reject('FILE_CHANGED');
+      return bytes;
+    } finally {
+      await handle.close();
+    }
+  };
+}
+
+function digest(bytes: Buffer) {
+  if (bytes.length > maxFile) reject('FILE_TOO_LARGE');
+  if (!bytes.subarray(0, 5).equals(Buffer.from('%PDF-'))) reject('INVALID_PDF');
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+export async function issueAttachmentRef(input: AttachmentTarget & { source: Source; lookup?: DestinationLookup }) {
+  try {
+    const { sessionId, teammateId, groupId, threadRootId, source, lookup } = input;
+    if (!sessionId || !teammateId || !groupId || threadRootId === '') reject('INVALID_TARGET');
+    const target = { sessionId, teammateId, groupId, threadRootId };
+    const name = source.kind === 'workspace' ? path.basename(source.path) : source.name;
+    if (!name || /[\\/\p{Cc}\p{Cf}]/u.test(name) || !/\.pdf$/i.test(name)) reject('INVALID_FILENAME');
+    const read = source.kind === 'workspace' ? await workspaceReader(source) : privateReader(source);
+    const bytes = await read();
+    const sha256 = digest(bytes);
+    const now = Date.now();
+    for (const [key, entry] of entries) {
+      if (entry.receipt.expiresAt <= now) entries.delete(key);
+    }
+    if (entries.size >= 2048) reject('ATTACHMENT_STORE_FULL');
+    const receipt = { ref: randomUUID(), name, size: bytes.length, sha256, expiresAt: now + lifetime };
+    entries.set(receipt.ref, { receipt, target, read, lookup });
+    setTimeout(() => entries.delete(receipt.ref), lifetime).unref();
+    return { ok: true as const, ...receipt };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+function privateReader({ kind, read }: Extract<Source, { kind: 'private' }>) {
+  if (kind !== 'private') reject('INVALID_SOURCE');
+  return async () => {
+    const bytes = await read(maxFile);
+    if (bytes.length > maxFile) reject('FILE_TOO_LARGE');
+    return Buffer.from(bytes);
+  };
+}
+
+function check(target: AttachmentTarget, refs: readonly string[]) {
+  if (!refs.length || refs.length > 10) reject('INVALID_ATTACHMENT_COUNT');
+  let totalBytes = 0;
+  const selected = refs.map(ref => {
+    const entry = entries.get(ref);
+    if (!entry) reject('UNKNOWN_ATTACHMENT');
+    const bound = entry.target;
+    if (bound.sessionId !== target.sessionId || bound.teammateId !== target.teammateId ||
+        bound.groupId !== target.groupId || bound.threadRootId !== target.threadRootId) reject('TARGET_MISMATCH');
+    if (entry.receipt.expiresAt <= Date.now()) reject('ATTACHMENT_EXPIRED');
+    totalBytes += entry.receipt.size;
+    if (totalBytes > maxTotal) reject('ATTACHMENTS_TOO_LARGE');
+    return entry;
+  });
+  return { selected, totalBytes };
+}
+
+export async function resolveAttachmentRefs(input: AttachmentTarget & { refs: readonly string[] }) {
+  try {
+    const { selected } = check(input, input.refs);
+    const files = [];
+    for (const { receipt, read } of selected) {
+      const bytes = await read();
+      if (digest(bytes) !== receipt.sha256 || bytes.length !== receipt.size) reject('FILE_CHANGED');
+      files.push({ ...receipt, bytes });
+    }
+    if (selected.some(entry => entry.receipt.expiresAt <= Date.now())) reject('ATTACHMENT_EXPIRED');
+    return { ok: true as const, files };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+export async function attachmentSummary(sessionId: string, thread: boolean, args: Record<string, unknown>) {
+  try {
+    const { attachment_refs: refs, group_id: group, target_message_id: message } = args;
+    if (!Array.isArray(refs) || !refs.length || refs.length > 10 || refs.some(ref => typeof ref !== 'string') ||
+        (thread && (typeof message !== 'string' || !message)) || args.also_share_to_main) reject('INVALID_ATTACHMENTS');
+    const first = entries.get(refs[0]);
+    if (!first || first.target.sessionId !== sessionId || !first.lookup) reject('UNKNOWN_ATTACHMENT');
+    const target = await first.lookup(sessionId, typeof group === 'string' ? group : 'current',
+      thread ? String(message) : undefined);
+    if (!target || target.isExternal !== false || !target.groupName) reject('EXTERNAL_GROUP');
+    if ((group !== undefined && group !== 'current' && group !== target.groupId) ||
+        target.sessionId !== sessionId || thread !== !!target.threadRootId ||
+        (thread && !target.threadTitle)) reject('TARGET_MISMATCH');
+    const { selected, totalBytes } = check(target, refs);
+    const summary: AttachmentSummary = {
+      groupName: target.groupName, isExternal: false, threadTitle: target.threadTitle,
+      files: selected.map(({ receipt: { name, size } }) => ({ name, size })), totalBytes,
+    };
+    return { ok: true as const, summary };
+  } catch (error) {
+    return failure(error);
+  }
+}
