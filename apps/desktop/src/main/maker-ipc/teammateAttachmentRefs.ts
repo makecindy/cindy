@@ -60,19 +60,21 @@ function failure(error: unknown) {
   return { ok: false as const, errorCode: error instanceof AttachmentError ? error.message : 'ATTACHMENT_UNAVAILABLE' };
 }
 
-function inside(root: string, file: string) {
+function insideCanonicalRoot(root: string, file: string) {
   return file.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
 }
 
 async function workspaceReader(source: Extract<Source, { kind: 'workspace' }>) {
   const root = path.resolve(source.workingDir);
   const file = path.resolve(root, source.path);
+  const relative = path.relative(root, file);
   if (!path.isAbsolute(source.workingDir) || isNetworkOrDevicePath(source.workingDir) ||
-      isNetworkOrDevicePath(source.path) || !inside(root, file)) reject('OUTSIDE_WORKSPACE');
+      isNetworkOrDevicePath(source.path) || !relative || path.isAbsolute(relative) ||
+      relative === '..' || relative.startsWith('..' + path.sep)) reject('OUTSIDE_WORKSPACE');
   const canonical = await fs.realpath(root);
   return async () => {
     const real = await fs.realpath(file);
-    if (!inside(canonical, real)) reject('SYMLINK_OUTSIDE_WORKSPACE');
+    if (!insideCanonicalRoot(canonical, real)) reject('SYMLINK_OUTSIDE_WORKSPACE');
     const expected = await fs.stat(real, { bigint: true });
     if (!expected.isFile() || expected.nlink !== 1n || !expected.ino) reject('UNSAFE_FILE');
     if (expected.size > BigInt(maxFile)) reject('FILE_TOO_LARGE');
@@ -174,14 +176,14 @@ export async function attachmentSummary(sessionId: string, thread: boolean, args
   try {
     const { attachment_refs: refs, group_id: group, target_message_id: message } = args;
     if (!Array.isArray(refs) || !refs.length || refs.length > 10 || refs.some(ref => typeof ref !== 'string') ||
+        (group !== undefined && (typeof group !== 'string' || !group.trim())) ||
         (thread && (typeof message !== 'string' || !message)) || args.also_share_to_main) reject('INVALID_ATTACHMENTS');
     const first = entries.get(refs[0]);
     if (!first || first.target.sessionId !== sessionId || !first.lookup) reject('UNKNOWN_ATTACHMENT');
     const target = await first.lookup(sessionId, typeof group === 'string' ? group : 'current',
       thread ? String(message) : undefined);
     if (!target || target.isExternal !== false || !target.groupName) reject('EXTERNAL_GROUP');
-    if ((group !== undefined && group !== 'current' && group !== target.groupId) ||
-        target.sessionId !== sessionId || thread !== !!target.threadRootId ||
+    if (target.sessionId !== sessionId || thread !== !!target.threadRootId ||
         (thread && !target.threadTitle)) reject('TARGET_MISMATCH');
     const { selected, totalBytes } = check(target, refs);
     const summary: AttachmentSummary = {
