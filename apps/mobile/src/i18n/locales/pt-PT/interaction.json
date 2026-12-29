@@ -172,7 +172,23 @@
     "jumpToSourceContext": "Ir para a pergunta original",
     "followedUpBelow": "Respondido abaixo",
     "followUpSending": "A enviar resposta…",
-    "addFollowUp": "Complementar"
+    "addFollowUp": "Complementar",
+    "restoredTitle": "Perguntas de antes do reinício · {{count}}",
+    "restoredAskedAt": "Perguntado {{time}}",
+    "restoredStale": "Esta pergunta já foi tratada ou já não está disponível",
+    "restoredVerifyFailed": "Não foi possível verificar esta pergunta agora. Tente novamente.",
+    "restoredSendFailed": "A resposta não foi enviada. Tente novamente.",
+    "restoredSendUnconfirmed": "Não foi recebida confirmação. Pode tentar novamente.",
+    "restoredExpand": "Mostrar perguntas de antes do reinício",
+    "restoredCollapse": "Ocultar perguntas de antes do reinício",
+    "restoredDismiss": "Deixar de lembrar",
+    "restoredDismissHint": "Nenhuma mensagem é enviada à tarefa; os cartões continuam no histórico do chat",
+    "restoredFollowUpDisclaimer": "Pergunta de antes do reinício. A tarefa vai verificar se a tua resposta ainda se aplica.",
+    "restoredPage": "{{index}}/{{total}}",
+    "restoredPrevious": "Anterior",
+    "restoredNext": "Seguinte",
+    "restoredLoadFailed": "Não foi possível carregar esta pergunta agora",
+    "restoredRetry": "Tentar novamente"
   },
   "kinds": {
     "permission": {
@@ -372,7 +388,7 @@
       "expired": "Introdução manual terminada por tempo de espera excedido."
     },
     "failure": {
-      "permission": "O Cindy não consegue ler a interface deste Mac. Verifique a permissão de controlo da cópia do Cindy em execução. No macOS 27.3 ou posterior, a permissão de controlo encontra-se em «System & App Protection Override». Nas versões anteriores, abra Acessibilidade. Se o Cindy só puder controlar algumas aplicações, adicione também esta.",
+      "permission": "O Cindy não consegue ler a interface deste Mac. Verifique a permissão de controlo da cópia do Cindy em execução. No macOS 27.3 ou posterior, a permissão de controlo encontra-se em «Anulação das proteções do sistema e das aplicações». Nas versões anteriores, abra Acessibilidade. Se o Cindy só puder controlar algumas aplicações, adicione também esta.",
       "target_gone": "A janela de destino foi fechada.",
       "unreadable": "Não é possível ler este ecrã. Pode concluir este passo no computador anfitrião e depois devolver o controlo ao Agent.",
       "action_failed": "A ação não teve efeito. Verifique o ecrã e tente novamente.",

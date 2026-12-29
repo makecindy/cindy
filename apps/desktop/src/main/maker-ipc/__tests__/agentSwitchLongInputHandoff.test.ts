@@ -87,7 +87,7 @@ async function switchThenSend(input: string, options: {
     withCloseSuppressed: (_id, run) => run(),
     assertModelRouteUsable: async () => undefined,
     admitPluginEngineTarget: target => ({
-      model: target.model, effort: '', permissionMode: 'default', engineName: 'Fixture engine',
+      model: target.model, effort: '', permissionMode: 'default', fastMode: false, engineName: 'Fixture engine',
     }),
     describePluginEngine: providerId => providerId === PROVIDER.acp ? 'Fixture engine' : null,
     resolveHandoffWindow: async () => window,

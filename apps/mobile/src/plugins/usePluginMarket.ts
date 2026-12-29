@@ -1,3 +1,4 @@
+import { groupPluginMarketId } from "./groupPluginShare";
 import { pluginMarketCategory, type PluginMarketCategory } from "@cindy/maker-shared/plugin-market-categories";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { AppState } from "react-native";
@@ -151,6 +152,9 @@ export interface PluginMarketDetailState {
   interrupted?: boolean;
 }
 export interface UsePluginMarketOptions {
+  initialPlugin?: string;
+  organizationShare?: boolean;
+  onInitialPluginError?: () => void;
   visible: boolean;
   focused: boolean;
   targets: readonly RemoteResourceHostTarget[];
@@ -564,7 +568,39 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
   useEffect(() => {
     if (active && detail?.interrupted && detail.target.deviceId === deviceId) void readDetail(detail.item, detail.target, detail.installSource);
   }, [active, detail?.interrupted, deviceId, readDetail]);
-  useEffect(() => { detailRead.current += 1; setDetail(null); }, [cacheScope]);
+  const initialPluginRead = useRef<number | "settled" | null>(null);
+  useEffect(() => {
+    detailRead.current += 1;
+    initialPluginRead.current = null;
+    setDetail(null);
+  }, [cacheScope, options.initialPlugin, options.organizationShare]);
+  useEffect(() => {
+    if (initialPluginRead.current === detailRead.current) {
+      detailRead.current += 1;
+      initialPluginRead.current = null;
+    }
+  }, [active, scope]);
+
+  useEffect(() => {
+    const id = options.initialPlugin;
+    if (!id || initialPluginRead.current !== null || !active || !client || !target || probeStatus !== "supported") return;
+    const generation = ++detailRead.current;
+    initialPluginRead.current = generation;
+    const current = () => readsOpen() && liveScope.current === scope && detailRead.current === generation;
+    const organization = options.organizationShare;
+    void (organization ? Promise.resolve(id) : groupPluginMarketId(id)).then(async marketId => {
+      if (!current()) return;
+      const value = await client.detail(marketId, current);
+      if (!current()) return;
+      initialPluginRead.current = "settled";
+      if (value.sourceType !== "server" || value.scope !== (organization ? "organization" : "public")) { options.onInitialPluginError?.(); return; }
+      setDetail({ item: value, detail: value, target, loading: false, failed: false, installSource: "market_detail" });
+    }).catch(() => {
+      if (!current()) return;
+      initialPluginRead.current = "settled";
+      options.onInitialPluginError?.();
+    });
+  }, [active, client, target, probeStatus, scope, options.initialPlugin, options.organizationShare, options.onInitialPluginError]);
 
   const management = usePluginManagement(install?.target.deviceId, install ? isOnline(install.target) : false,
     focused, install ? `plugin-market:${install.id}` : "plugin-market", false, "installed");

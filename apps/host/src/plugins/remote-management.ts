@@ -18,6 +18,7 @@ import { ghostBrokerRedirectPortInstallError } from '../../../desktop/src/main/c
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createMainI18n } from '../../../desktop/src/main/i18n.js';
 import { throwHostPluginInstallError } from './remote-mutation-errors.js';
+import { ghostReconnectSuggestion } from './roster-changed.js';
 import type { createHostPluginRuntime } from './runtime.js';
 import type { ContributionDevicePublication } from '../agent/wave4/plugin43/contributionExecutionCore.js';
 
@@ -129,7 +130,7 @@ export function createHostRemotePluginManagement(options: {
   }
 
   const management = new RemotePluginManagement({
-    list, listForRead, find, exposeLocation: false,
+    list, listForRead, find, exposeLocation: false, reconnectSuggestion: ghostReconnectSuggestion,
     advertiseFileInstall: true,
     capture: options.capture,
     captureReceipt: options.captureReceipt,
@@ -152,7 +153,7 @@ export function createHostRemotePluginManagement(options: {
   const projection = createPluginResourceProjection({
     list: listForRead, find,
     revision: ghost => JSON.stringify([ghost.manifest.version, ghostInstallApprovalToken(ghost.approval)]),
-    unread: () => null, translate: i18n.t, pages: false, showLocation: false,
+    unread: () => null, translate: i18n.t, pages: false, showLocation: false, reconnectSuggestion: ghostReconnectSuggestion,
   }, [{ id: 'management:snapshot', label: 'Manage plugins' }]);
   return {
     provider: {

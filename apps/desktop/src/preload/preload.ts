@@ -1,3 +1,4 @@
+import { getWechatSettings } from './wechatSettings';
 import { createAttachmentSelection } from './attachmentSelectionCore';
 import type { OrcaSavedTeamsApplyResult, OrcaSavedTeamsMutation, OrcaSavedTeamsOwner, OrcaSavedTeamsReadResult } from '@cindy/maker-shared/orca-saved-teams';
 import type { BetaRecoveryAction, BetaRecoveryResult } from '../shared/betaRecovery';
@@ -22,7 +23,7 @@ import type { CompanionImportApi, CompanionImportSelection } from '@cindy/maker-
 import { createTaskMigrationBridge } from './taskMigration';
 import type { PluginModelSelection } from '@cindy/device-link';
 import type { WorktreeRecycleAction, WorktreeRecycleStatus } from '../shared/worktreeRecycle';
-import type { ConfirmedGhostUninstall, GhostControlPointCandidate, GhostControlPointInfo, GhostPickerModel, GhostStartTaskPointData, GhostStartTaskRouteResult } from '../shared/ghost';
+import type { ConfirmedGhostUninstall, GhostControlPointCandidate, GhostControlPointInfo, GhostPickerModel, GhostUnreadEntry, GhostStartTaskPointData, GhostStartTaskRouteResult } from '../shared/ghost';
 import {
   SETUP_MIGRATION_IPC,
   type SetupMigrationApi,
@@ -133,6 +134,7 @@ import {
   AGENT_ISLAND_SELECT_SOUND_FILE_CHANNEL,
   AGENT_ISLAND_SESSION_SNAPSHOTS_CHANNEL,
   AGENT_ISLAND_RESTORED_AWAITING_QUESTIONS_CHANNEL,
+  AGENT_ISLAND_RESTORED_QUESTION_CARDS_CHANNEL,
   AGENT_ISLAND_SET_DISPLAY_TARGET_CHANNEL,
   AGENT_ISLAND_SET_ENABLED_CHANNEL,
   AGENT_ISLAND_SET_MASCOT_SKIN_CHANNEL,
@@ -655,6 +657,7 @@ const fanOutRsbBrowserCommand = createIpcFanOut('rsb:browser-command');
 const fanOutRsbBrowserBridgePin = createIpcFanOut('rsb-browser-bridge:pin');
 const fanOutRsbBrowserBridgeUnpin = createIpcFanOut('rsb-browser-bridge:unpin');
 const fanOutRsbBrowserBridgeResourceEvent = createIpcFanOut('rsb-browser-bridge:resource-event');
+const fanOutRsbBrowserBridgeAutomationFeedback = createIpcFanOut('rsb-browser-bridge:automation-feedback');
 const fanOutProcessMonitorSample = createIpcFanOut(PROCESS_MONITOR_SAMPLE_CHANNEL);
 const fanOutRsbBrowserBridgeTabOpRequest = createIpcFanOut('rsb-browser-bridge:tab-op-request');
 const fanOutGitContextChanged = createIpcFanOut('git-context:changed');
@@ -1508,16 +1511,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
     markUsed: (id: string): Promise<{ ids: string[] }> =>
       ipcRenderer.invoke('ghosts:mark-used', id),
-    unreadSync: (): { entries: { ghostId: string; summary?: string; at: number }[] } => {
+    unreadSync: (): { entries: GhostUnreadEntry[] } => {
       try {
         const result = ipcRenderer.sendSync('ghosts:unread') as { entries?: unknown } | null;
         if (!Array.isArray(result?.entries)) return { entries: [] };
-        const entries: { ghostId: string; summary?: string; at: number }[] = [];
+        const entries: GhostUnreadEntry[] = [];
         for (const raw of result.entries) {
           if (typeof raw !== 'object' || raw === null) continue;
-          const { ghostId, summary, at } = raw as Record<string, unknown>;
+          const { ghostId, summary, needsAction, at } = raw as Record<string, unknown>;
           if (typeof ghostId !== 'string' || typeof at !== 'number') continue;
-          entries.push({ ghostId, ...(typeof summary === 'string' ? { summary } : {}), at });
+          entries.push({
+            ghostId,
+            ...(typeof summary === 'string' ? { summary } : {}),
+            ...(needsAction === true ? { needsAction: true } : {}),
+            at,
+          });
         }
         return { entries };
       } catch {
@@ -1856,11 +1864,26 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('plugin-market:author-installations', pluginId),
     reviewTarget: (request: import('../shared/pluginMarket').PluginReviewTargetRequest): Promise<import('../shared/pluginMarket').PluginReviewTarget> =>
       ipcRenderer.invoke('plugin-market:review-target', request),
-    reviews: (target: import('../shared/pluginMarket').PluginReviewTarget, cursor: string | null = null, textOnly = false): Promise<import('@cindy/plugin-protocol').PluginReviewsPage> =>
-      ipcRenderer.invoke('plugin-market:reviews:v3', target, cursor, textOnly).catch((error: unknown) => {
+    reviews: (
+      target: import('../shared/pluginMarket').PluginReviewTarget,
+      cursor: string | null = null,
+      textOnly = false,
+      options?: { unreplied?: boolean; sort?: 'latest' | 'activity' },
+    ): Promise<import('@cindy/plugin-protocol').PluginReviewsPage> =>
+      ipcRenderer.invoke('plugin-market:reviews:v4', target, cursor, { textOnly, ...options }).catch((error: unknown) => {
         if (extractIpcError(error)?.code !== 'UNSUPPORTED_CAPABILITY') throw error;
-        return ipcRenderer.invoke('plugin-market:reviews', target, cursor);
+        return ipcRenderer.invoke('plugin-market:reviews:v3', target, cursor, textOnly).catch((fallbackError: unknown) => {
+          if (extractIpcError(fallbackError)?.code !== 'UNSUPPORTED_CAPABILITY') throw fallbackError;
+          return ipcRenderer.invoke('plugin-market:reviews', target, cursor);
+        });
       }),
+    feedback: (target: import('../shared/pluginMarket').PluginReviewTarget | null, ids: string[], page?: import('@cindy/plugin-protocol').FeedbackOptions): Promise<import('@cindy/plugin-protocol').ReviewFeedback[] | null> =>
+      ipcRenderer.invoke('plugin-market:feedback', target, ids, ...(page ? [page] : [])).catch((error: unknown) => {
+        if (extractIpcError(error)?.code === 'UNSUPPORTED_CAPABILITY') return [];
+        throw error;
+      }),
+    writeFeedback: (target: import('../shared/pluginMarket').PluginReviewTarget | null, input: import('@cindy/plugin-protocol').FeedbackWrite): Promise<boolean> =>
+      ipcRenderer.invoke('plugin-market:feedback-write', target, input),
     myReview: (target: import('../shared/pluginMarket').PluginReviewTarget): Promise<import('@cindy/plugin-protocol').MyPluginReviewResponse> =>
       ipcRenderer.invoke('plugin-market:my-review', target),
     putMyReview: (target: import('../shared/pluginMarket').PluginReviewTarget, input: Pick<import('@cindy/plugin-protocol').PutMyPluginReview, 'anonymous' | 'stars' | 'text'>): Promise<import('@cindy/plugin-protocol').PutMyPluginReviewResponse> =>
@@ -1880,6 +1903,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('plugin-market:snapshot'),
     detail: (pluginId: string, options?: { includeReadme?: boolean; includeUpdates?: boolean }): Promise<import('../shared/pluginMarket').PluginMarketDetail> =>
       options ? ipcRenderer.invoke('plugin-market:detail', pluginId, options) : ipcRenderer.invoke('plugin-market:detail', pluginId),
+    organizationPreviews: (ids: string[]): Promise<import('@cindy/maker-shared/botGroupChat').GroupPluginPreview[]> =>
+      ipcRenderer.invoke('plugin-market:organization-previews', ids),
+    publicSharePreview: (url: string): Promise<import('@cindy/maker-shared/botGroupChat').GroupPluginPreview | null> =>
+      ipcRenderer.invoke('plugin-market:public-share-preview', url),
     prepareShare: (pluginId: string, options?: import('../shared/share').ShareOptions): Promise<import('../shared/share').ShareContent> =>
       ipcRenderer.invoke('plugin-market:prepare-share', pluginId, options),
     prepareLocalShare: (instanceId: string, operationId: string, options: import('../shared/share').ShareOptions, expected: import('../shared/share').LocalPluginShareBinding, uploadConfirmed: boolean): Promise<import('../shared/share').SharePreparation> =>
@@ -1950,6 +1977,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     submit: (preparedId: string) => ipcRenderer.invoke('plugin-contributions:submit', preparedId),
     status: (localId: string) => ipcRenderer.invoke('plugin-contributions:status', localId),
     cancel: (localId: string) => ipcRenderer.invoke('plugin-contributions:cancel', localId),
+    delist: input => ipcRenderer.invoke('plugin-contributions:delist', input),
     cancelReview: (pluginId: string, release: { releaseId: string; sha256: string; revision: string }) => ipcRenderer.invoke('plugin-contributions:cancel-review', { pluginId, release }),
     setAnonymity: (pluginId: string, anonymous: boolean) => ipcRenderer.invoke('plugin-contributions:set-anonymity', { pluginId, anonymous }),
     discard: (preparedId: string) => ipcRenderer.invoke('plugin-contributions:discard', preparedId),
@@ -2327,6 +2355,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       return () => ipcRenderer.removeListener(AGENT_ISLAND_SESSION_SNAPSHOTS_CHANNEL, handler);
     },
     listRestoredAwaitingQuestions: (): Promise<string[]> => ipcRenderer.invoke(AGENT_ISLAND_RESTORED_AWAITING_QUESTIONS_CHANNEL),
+    listRestoredQuestionCards: (sessionId: string, options?: { verify?: boolean }): Promise<{ batch: string; cards: { clientId: string; requestId: string; until: number }[] } | null> =>
+      ipcRenderer.invoke(AGENT_ISLAND_RESTORED_QUESTION_CARDS_CHANNEL, sessionId, options),
+    dismissRestoredQuestions: (sessionId: string, batch: string): Promise<boolean> =>
+      ipcRenderer.invoke('agent-island:completion-action', sessionId, 'dismiss-restored-questions', batch),
     onRestoredAwaitingQuestionsChanged: (cb: () => void): (() => void) => {
       const handler = () => cb();
       ipcRenderer.on(AGENT_ISLAND_RESTORED_AWAITING_QUESTIONS_CHANNEL, handler);
@@ -2944,35 +2976,31 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getChannelSettings: async (): Promise<{
       version: 1;
       workingDir: string | null;
-      workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean;
-    }> => {
-      try {
-        return await ipcRenderer.invoke('wechatBot:get-channel-settings:v2');
-      } catch (error) {
-        if (extractIpcError(error)?.code !== 'UNSUPPORTED_CAPABILITY') throw error;
-        return ipcRenderer.invoke('wechatBot:get-channel-settings');
-      }
-    },
+      workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean; longTaskProcessingNotice?: boolean;
+    }> => getWechatSettings(channel => ipcRenderer.invoke(channel), process.argv.includes(HOST_CLIENT_MODE_ARGUMENT)),
     setCompanion: (botId: string | null, options?: { allowReassign?: boolean }): Promise<{
-      version: 1; workingDir: string | null; workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean;
+      version: 1; workingDir: string | null; workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean; longTaskProcessingNotice?: boolean;
     }> => ipcRenderer.invoke('wechatBot:set-companion', botId, options),
     setSyncDesktopReplies: (enabled: boolean): Promise<{
-      version: 1; workingDir: string | null; workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean;
+      version: 1; workingDir: string | null; workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean; longTaskProcessingNotice?: boolean;
     }> => ipcRenderer.invoke('wechatBot:set-sync-desktop-replies', enabled),
+    setLongTaskProcessingNotice: (enabled: boolean): Promise<{
+      version: 1; workingDir: string | null; workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean; longTaskProcessingNotice?: boolean;
+    }> => ipcRenderer.invoke('wechatBot:set-long-task-processing-notice', enabled),
     chooseWorkingDirectory: (): Promise<
       | {
           canceled: true;
-          state?: { version: 1; workingDir: string | null; workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean };
+          state?: { version: 1; workingDir: string | null; workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean; longTaskProcessingNotice?: boolean };
         }
       | {
           canceled: false;
-          state: { version: 1; workingDir: string | null; workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean };
+          state: { version: 1; workingDir: string | null; workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean; longTaskProcessingNotice?: boolean };
         }
     > => ipcRenderer.invoke('wechatBot:choose-working-directory'),
     resetWorkingDirectory: (): Promise<{
       version: 1;
       workingDir: string | null;
-      workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean;
+      workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean; longTaskProcessingNotice?: boolean;
     }> => ipcRenderer.invoke('wechatBot:reset-working-directory'),
     onStateChange: fanOutWechatBotStateChange,
     onChannelSettingsChange: fanOutWechatChannelSettingsChange,
@@ -4945,6 +4973,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
   engineRoot: {
     source: (kind: 'claude-code' | 'codex', action: 'get' | 'choose' | 'reset'): Promise<{ path: string; invalid: boolean }> =>
       ipcRenderer.invoke('engine-root:source', kind, action),
+    managedCli: (
+      kind: 'claude-code' | 'codex',
+      action: 'get' | 'uninstall' | 'install',
+    ): Promise<{
+      disabled: boolean;
+      lockedByEnv: boolean;
+      cleanupIncomplete?: boolean;
+      hasResidualFiles?: boolean;
+    }> =>
+      ipcRenderer.invoke('engine-root:managed-cli', kind, action),
     get: (): Promise<string> => ipcRenderer.invoke('engine-root:get'),
     choose: (): Promise<string> => ipcRenderer.invoke('engine-root:choose'),
     reset: (): Promise<string> => ipcRenderer.invoke('engine-root:reset'),
@@ -5772,19 +5810,33 @@ contextBridge.exposeInMainWorld('electronAPI', {
   worktreeCleanupCandidatesV3: (req: import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesRequest & { refreshSizes?: boolean; sizesStale?: boolean; cacheOnly?: boolean; viewId?: string } & import('../shared/worktreeWorkspaceClutter').WorktreeStoragePageRequest): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesResponse> => ipcRenderer.invoke('worktree:cleanup-candidates:v3', req),
   worktreeOpenMultiboxUi: (req: import('../shared/worktreeWorkspaceClutter').WorktreeOpenMultiboxUiRequest): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeOpenMultiboxUiResult> => ipcRenderer.invoke('worktree:open-multibox-ui', req),
   worktreeCandidateSize: (request: import('../shared/worktreeWorkspaceClutter').WorktreeCandidateSizeRequest): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeCandidateSize | null> => ipcRenderer.invoke('worktree:candidate-size:v1', request),
+  worktreeCurrentSizeV2: (request: { sessionId: string; viewId: string; cancel?: boolean }): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeCandidateSize | null> => ipcRenderer.invoke('worktree:current-size:v2', request),
   worktreeCurrentSize: (request: { sessionId: string; viewId: string; cancel?: boolean }): Promise<{ bytes: number; measuredAt: number } | null> => ipcRenderer.invoke('worktree:current-size:v1', request),
+  worktreeUnmergedStatus: (request: import('../shared/worktreeUnmerged').WorktreeUnmergedStatusRequest): Promise<import('../shared/worktreeUnmerged').WorktreeUnmergedStatusResponse> => ipcRenderer.invoke('worktree:unmerged-status:v1', request),
   worktreeCleanupIdle: (req: import('../shared/worktreeWorkspaceClutter').WorktreeDirectCleanupRequest): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeDirectCleanupResult> => ipcRenderer.invoke('worktree:cleanup-idle', req),
   worktreeGetAutoCleanupPolicy: (): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicy> => ipcRenderer.invoke('worktree:get-auto-cleanup-policy'),
   worktreeSetAutoCleanupPolicy: (patch: import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicyPatch): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicy> => ipcRenderer.invoke('worktree:set-auto-cleanup-policy', patch),
   worktreeStorageOverview: (): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse> => ipcRenderer.invoke('worktree:storage-overview'),
   worktreeStorageOverviewV2: (refreshSizes: boolean, cacheOnly?: boolean): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse> => ipcRenderer.invoke('worktree:storage-overview:v2', refreshSizes, ...(cacheOnly === true ? [true] : [])),
   worktreeStorageOverviewV3: (refreshSizes: boolean, cacheOnly?: boolean, viewId?: string, baseRepo?: string, page?: import('../shared/worktreeWorkspaceClutter').WorktreeStoragePageRequest): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse> => ipcRenderer.invoke('worktree:storage-overview:v3', refreshSizes, ...(viewId ? [cacheOnly === true, viewId, ...(page ? [baseRepo ?? null, page] : baseRepo ? [baseRepo] : [])] : cacheOnly === true ? [true] : [])),
+  worktreeDependencyStatus: (sessionId: string): Promise<import('../shared/worktreeDependencies').WorktreeDependencyStatus> =>
+    ipcRenderer.invoke('worktree:dependencies:status', sessionId),
+  worktreeDependencyControl: (req: import('../shared/worktreeDependencies').WorktreeDependencyControl): Promise<import('../shared/worktreeDependencies').WorktreeDependencyStatus> =>
+    ipcRenderer.invoke('worktree:dependencies:control', req),
   worktreeListBranches: (req: { baseRepo: string }): Promise<unknown> =>
     ipcRenderer.invoke('worktree:list-branches', req),
   worktreeListSparseProfiles: (req: {
     baseRepo: string;
   }): Promise<import('../shared/worktreeSparseProfile').ListSparseProfilesResp> =>
     ipcRenderer.invoke('worktree:list-sparse-profiles', req),
+  worktreeBaseStatus: (
+    sessionId: string,
+  ): Promise<import('../shared/worktreeBaseRefresh').WorktreeBaseStatus> =>
+    ipcRenderer.invoke('worktree:base-status', sessionId),
+  worktreeRefreshBase: (
+    sessionId: string,
+  ): Promise<import('../shared/worktreeBaseRefresh').WorktreeBaseRefreshResult> =>
+    ipcRenderer.invoke('worktree:refresh-base', sessionId),
   worktreeRemovalPreview: (sessionId: string): Promise<import('../shared/worktreeRecycle').WorktreeRemovalPreview> =>
     ipcRenderer.invoke('worktree:removal-preview', sessionId),
   worktreeRestoreStatus: (sessionId: string): Promise<unknown> =>
@@ -6018,6 +6070,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     discardFile: (params: {
       sessionId: string;
       targets: ReviewFileTarget[];
+      expectedRepoRoot?: string | null;
+      ignoreWhitespace?: boolean;
     }): Promise<ReviewStageOperationResult> =>
       ipcRenderer.invoke('git-review:discard-file', params),
     stageHunk: (params: ReviewHunkOperationRequest): Promise<ReviewStageOperationResult> =>
@@ -6037,6 +6091,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     discardAll: (params: {
       sessionId: string;
       targets: ReviewFileTarget[];
+      expectedRepoRoot?: string | null;
+      ignoreWhitespace?: boolean;
     }): Promise<ReviewStageOperationResult> => ipcRenderer.invoke('git-review:discard-all', params),
     commit: (params: ReviewCommitRequest): Promise<ReviewCommitResult> =>
       ipcRenderer.invoke('git-review:commit', params),
@@ -6659,6 +6715,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('local-db:session-import:cancel', { requestId }),
       relocate: (sessionId: string, workingDir: string): Promise<unknown> =>
         ipcRenderer.invoke('local-db:session-import:relocate', { sessionId, workingDir }),
+      listOriginal: (request: { providerId: string; cwd?: string }): Promise<unknown> =>
+        ipcRenderer.invoke('local-db:session-import:list-original', request),
+      openOriginal: (request: { providerId: string; id: string }): Promise<unknown> =>
+        ipcRenderer.invoke('local-db:session-import:open-original', request),
       onProgress: (cb: (view: unknown) => void) => fanOutSessionImportProgress(cb as IpcCallback),
     },
     sessionShare: {
@@ -6829,6 +6889,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('rsb-browser-bridge:force-kill', input),
     onResourceEvent: (cb: (event: unknown) => void) =>
       fanOutRsbBrowserBridgeResourceEvent(cb as IpcCallback),
+    onAutomationFeedback: (cb: (event: unknown) => void) =>
+      fanOutRsbBrowserBridgeAutomationFeedback(cb as IpcCallback),
   },
 
   processMonitor: {

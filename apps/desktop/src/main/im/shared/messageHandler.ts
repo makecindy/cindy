@@ -109,7 +109,7 @@ export function createMessageHandler(
 
     if (options.guestGate && event.speaker) {
       if (event.speaker.isOwner === true) {
-        options.guestGate.ownerSpoke(event);
+        await options.guestGate.ownerSpoke(event);
       } else if (!(await options.guestGate.admit(event, async (text) => {
         await im.sendMarkdownText(event.senderId, text, { threadTs: event.scopeKey });
       }))) {
@@ -387,7 +387,7 @@ export function createMessageHandler(
       ? turnPermissionPolicy.autoReviewContext.requesterAuthority === 'owner'
       : isCommandAuthorized(event);
     if (adapter.prepareAgentTurnText) {
-      handedOverAck = event.messageId ? ackProcessingEarly(im, event.messageId) : null;
+      if (!adapter.queuedEmoji) handedOverAck = event.messageId ? ackProcessingEarly(im, event.messageId) : null;
       try {
         if (!notificationSessionId && !event.delivery) {
           event.assertCurrent?.();

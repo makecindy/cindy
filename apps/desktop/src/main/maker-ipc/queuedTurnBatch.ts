@@ -2,7 +2,11 @@ import { isDeepStrictEqual } from 'node:util';
 import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 import { isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
 import type { AgentInputMakerMessage, AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
-import { HOST_ONLY_AGENT_PREFIX } from '../../shared/agentInputQueue.js';
+import {
+  HOST_ONLY_AGENT_PREFIX,
+  isOrcaPeerDeliveryItem,
+  isUncertainIsolatedQueueItem,
+} from '../../shared/agentInputQueue.js';
 import { isOrcaCollaborationMessage } from './orcaQueueNote.js';
 import { queuedAppMessageGuard } from '../mcp-apps/message.js';
 import type { AgentInputSendOpts } from './agent-input-coordinator.js';
@@ -17,6 +21,7 @@ export const QUEUE_BATCH_SEPARATOR = '\n\n---\n\n';
 const workerHeader = (count: number) => `[Auto-bridged batch: ${count} worker reports]\n\n`;
 
 export function queuedTurnBatchSource(item: AgentInputQueuedMessage): string | null {
+  if (isUncertainIsolatedQueueItem(item)) return null;
   if (item.origin?.kind !== 'orca' && item.origin?.kind !== 'session') return null;
   if (item.sourcePlugin || item.botTaskCoordination || item.sharedTaskAuthor ||
       item.feishuGuestScope || item.channelGuestInput ||
@@ -45,6 +50,25 @@ export function queuedTurnBatchSource(item: AgentInputQueuedMessage): string | n
   }
   if (item.origin.kind === 'orca') {
     if (!isOrcaCollaborationMessage(item) || item.origin.autoBridgeBatchCount !== undefined && item.origin.autoBridgeBatchCount !== 1) return null;
+    if (isOrcaPeerDeliveryItem(item)) {
+      if (!item.origin.senderSessionId) return null;
+      const peer = item.orcaPeerDelivery!;
+      if (peer.messageKind === 'correction' || peer.correctsMessageId) return null;
+      const epochPart = peer.linkEpoch !== undefined ? `:e:${peer.linkEpoch}` : '';
+      if (peer.messageKind === 'reply' || peer.replyToMessageId) {
+        if (peer.assignmentId) {
+          return `orca-peer-reply:${item.origin.senderSessionId}${epochPart}:a:${peer.assignmentId}`;
+        }
+        if (peer.replyToMessageId) {
+          return `orca-peer-reply:${item.origin.senderSessionId}${epochPart}:r:${peer.replyToMessageId}`;
+        }
+        return null;
+      }
+      if (peer.assignmentId) {
+        return `orca-peer:${item.origin.senderSessionId}${epochPart}:a:${peer.assignmentId}`;
+      }
+      return `orca-peer:${item.origin.senderSessionId}${epochPart}`;
+    }
     if (item.origin.autoBridge) {
       if (item.files?.length || item.mentions?.length) return null;
       try {
@@ -78,6 +102,9 @@ export function sameQueueBatchDispatchOptions(a: AgentInputQueuedMessage, b: Age
     Boolean(a.silent) === Boolean(b.silent) &&
     isDeepStrictEqual(a.quietArchiveOnSilentComplete, b.quietArchiveOnSilentComplete) &&
     Boolean(a.orcaReportDelivery) === Boolean(b.orcaReportDelivery) &&
+    Boolean(a.orcaPeerDelivery) === Boolean(b.orcaPeerDelivery) &&
+    a.orcaPeerDelivery?.linkEpoch === b.orcaPeerDelivery?.linkEpoch &&
+    a.orcaPeerDelivery?.assignmentId === b.orcaPeerDelivery?.assignmentId &&
     isDeepStrictEqual(a.sourceDevice, b.sourceDevice) &&
     isDeepStrictEqual(a.createOpts, b.createOpts) && isDeepStrictEqual(a.vendorOptions, b.vendorOptions);
 }
@@ -136,7 +163,12 @@ export function retainQueuedBatchCallbacks(sendOpts: AgentInputSendOpts, error?:
 
 export function queuedBatchDeliveryUncertain(attempt: QueuedTurnBatchAttempt | undefined, error: unknown): boolean {
   const failure = error as { code?: unknown; name?: unknown } | undefined;
-  if (attempt?.accepted || failure?.code === 'TURN_DISPATCH_UNCONFIRMED' || failure?.name === 'TurnDispatchUnconfirmedError') return true;
+  if (
+    attempt?.accepted
+    || failure?.code === 'TURN_DISPATCH_UNCONFIRMED'
+    || failure?.code === 'DELIVERY_UNKNOWN'
+    || failure?.name === 'TurnDispatchUnconfirmedError'
+  ) return true;
   if (failure?.code === 'TURN_DISPATCH_REJECTED' || failure?.name === 'TurnDispatchRejectedError') return false;
   return attempt?.handedToVendor === true;
 }

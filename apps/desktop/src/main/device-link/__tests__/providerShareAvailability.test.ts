@@ -6,7 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildUserProvider, BUNDLED_CATALOG, type ProviderRuntimeModelConfig, type CatalogModel } from '@cindy/model-providers';
 import { deriveAvailableModels } from '../../maker-host/catalog-to-descriptors.js';
 import { providerShareGuestPeer, ProviderShareScopeChangedError, type ProviderShareOwned } from '@cindy/device-link';
+import { syncProviderShareReshare, decideProviderShareReshare } from '../providerShareReshareStore.js';
+import { reshareKeyFor } from '../../remote-agent/host/groupRelay.js';
 const f = vi.hoisted(() => ({
+  received: null as { shareId: string; hostDeviceId: string; providerId: string; memberId: string; status: string } | null,
+  ownerQuota: true,
   root: '', endpoint: 'https://fake.invalid', usage: null as any, connected: true, scope: 'owner', epoch: 0, self: 'owner-pc', remote: true, budget: false,
   invoke: vi.fn(), netFetch: vi.fn(), log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }, request: vi.fn(), remember: vi.fn(), reconcile: vi.fn(), apply: vi.fn(), invalidate: vi.fn(),
   members: [] as any[], leases: [] as any[], group: { allowFast: false } as { allowFast: boolean } | undefined,
@@ -39,7 +43,8 @@ vi.mock('../providerShareAvailabilityGuests.js', () => ({
 vi.mock('../../provider-group/store.js', () => ({ readProviderGroup: () => f.group }));
 vi.mock('../../provider-group/fastPolicyStore.js', () => ({ groupFastPolicyStore: { receive: async () => {}, requireOrigin: () => {}, outgoing: () => ({ group: f.fast }) } }));
 vi.mock('../../provider-group/runtime.js', () => ({ getProviderGroupDirectory: () => ({ resolveMembers: async () => f.members }) }));
-vi.mock('../../maker-host/remote-provider-access-store.js', () => ({ isRemoteProviderInvocationAllowed: () => true }));
+vi.mock('../../maker-host/remote-provider-access-store.js', () => ({ isRemoteProviderInvocationAllowed: () => true,
+  isProviderShareInvocationAllowed: () => true }));
 vi.mock('../../maker-host/createDesktopProviderService.js', () => ({ getDesktopProviderService: () => ({ listProviders: async () => [{ id: 'group', auth: { method: f.subscription ? 'oauth' : 'api-key', native: 'codex' }, connected: f.connected, models: { codex: [{ id: 'allowed' }] } }] }) }));
 vi.mock('../remoteModelAccess.js', () => ({ remoteModelAccess: { allowsDelegatedExecution: (_p: string, model: string) => !f.budget && model === 'allowed' } }));
 vi.mock('../settings-store.desktop.js', () => ({ readDeviceLinkSettings: () => ({ remoteControlEnabled: f.remote, disabledControlDeviceIds: [], revokedControllers: [] }) }));
@@ -47,7 +52,8 @@ vi.mock('../providerShareCrossRegion.js', () => ({
   isCrossRegionShare: (shareId: string) => f.crossRegionShares.has(shareId),
   crossRegionAvailabilityRequest: (...args: any[]) => f.crossRegionRequest(...args),
 }));
-vi.mock('../providerShareGuest.js', () => ({ findReceivedShare: () => ({ standbyOnline: true }), providerShareAccessEpoch: () => f.epoch }));
+vi.mock('../providerShareGuest.js', () => ({ findReceivedShare: () => f.received ?? { standbyOnline: true }, providerShareAccessEpoch: () => f.epoch }));
+vi.mock('../providerShareBudgetRuntime.js', () => ({ ownerTokenLimitAllows: () => f.ownerQuota }));
 vi.mock('../providerShareDelegatedAccess.js', () => ({ applyProviderShareDelegation: (...args: any[]) => f.apply(...args), delegatedProviderShareLeases: () => f.leases,
   invalidateProviderShareDelegation: (...args: any[]) => f.invalidate(...args) }));
 vi.mock('../../maker-host/subscription-fast-policy.js', () => ({ notifySubscriptionFastPolicyChanged: async () => {} }));
@@ -74,6 +80,8 @@ const model = { id: 'allowed', name: 'Fake model', contextWindow: 200000, effort
 const owned = { shareId: 'share', hostDeviceId: 'owner-pc', providerId: 'group', members: [{ memberId: 'member', status: 'active', joinedAt: '2026-11-08T00:00:00Z' }] } as ProviderShareOwned;
   beforeEach(async () => {
   vi.clearAllMocks();
+  f.received = null;
+  f.ownerQuota = true;
   resetAllStandbySyncBackoff();
   f.group = { allowFast: false }; f.fast = { revision: 7, allowFast: false }; f.subscription = false; f.agentNetShares.clear(); f.crossRegionShares.clear(); f.crossRegionRequest.mockReset(); f.legacyAllowed = true;
   realDelegation.clearProviderShareDelegations(); f.apply.mockReset(); f.reconcile.mockReset(); f.invalidate.mockReset();
@@ -88,6 +96,79 @@ const owned = { shareId: 'share', hostDeviceId: 'owner-pc', providerId: 'group',
 });
 afterEach(() => { realDelegation.clearProviderShareDelegations(); fs.rmSync(dir, { recursive: true, force: true }); });
 describe('standby client production entry points (all identities/providers are local fakes)', () => {
+  it('advertises reshared executors separately and reuses only the same upstream membership while offline', async () => {
+    const upstream = { shareId: 'upstream', memberId: 'pool-owner', providerId: 'local', hostDeviceId: 'other-account', status: 'active' };
+    f.received = upstream;
+    f.members[0].member = { ...f.members[0].member, kind: 'share', agentDeviceId: 'share:upstream', hostDeviceId: upstream.hostDeviceId };
+    const policy = async () => {
+      f.request.mockClear();
+      await publishShareAvailability([owned]);
+      return f.request.mock.calls.find(([url]) => url.endsWith('/publish'))![1].body.policy;
+    };
+    const legacy = await policy();
+    expect(legacy).not.toHaveProperty('reshareExecutors');
+    expect(legacy).not.toHaveProperty('reshareGrants');
+    expect(legacy.executors).toEqual([]);
+    expect(legacy.members[0].models).toEqual([]);
+    let registered: unknown[] = [];
+    f.request.mockImplementation(async (url: string) => url.endsWith('/policy')
+      ? { revision: 5, reshareSupported: true, executors: [], reshareExecutors: registered } : {});
+    const first = await policy();
+    expect(first.executors).toEqual([]);
+    expect(first.reshareExecutors).toMatchObject([{ deviceId: 'other-account', providerId: 'local', limit: 2,
+      reshare: { shareId: 'upstream', memberId: 'pool-owner' }, models: [{ id: 'allowed', kind: 'codex' }] }]);
+    expect(first.members[0].models).toEqual(['allowed']);
+    registered = first.reshareExecutors;
+    f.members[0].state = 'offline';
+    expect((await policy()).reshareExecutors).toEqual(registered);
+    f.received = { ...upstream, memberId: 'replacement' };
+    expect((await policy()).reshareExecutors).toEqual([]);
+    f.received = upstream;
+    f.crossRegionShares.add('upstream');
+    expect((await policy()).reshareExecutors).toEqual([]);
+    f.crossRegionShares.clear();
+    f.agentNetShares.add('upstream');
+    expect((await policy()).reshareExecutors).toEqual([]);
+  });
+  it('publishes approvals without a local group, withdraws them on revocation and can resume after disabled convergence', async () => {
+    const joinedAt = Date.parse(owned.members[0].joinedAt);
+    const peer = { shareId: 'share', memberId: 'member', deviceId: 'pool-host' };
+    const key = reshareKeyFor('downstream', 'other-guest');
+    f.group = undefined;
+    const synced = await syncProviderShareReshare(peer, [{ key, name: 'Guest' }], joinedAt + 1);
+    const id = synced.added[0].id;
+    f.request.mockImplementation(async (url: string) => url.endsWith('/policy')
+      ? { revision: 5, reshareSupported: true, executors: [] } : {});
+    const actions = async () => {
+      f.request.mockClear();
+      await publishShareAvailability([owned]);
+      return f.request.mock.calls.map(([url]) => url.split('/').pop());
+    };
+    expect(await actions()).toEqual(['policy', 'disable']);
+    expect(await actions()).toEqual([]);
+    await decideProviderShareReshare(id, 'approve', joinedAt + 2);
+    expect(await actions()).toEqual(['policy', 'publish']);
+    const published = () => f.request.mock.calls[1][1].body.policy;
+    expect(published().executors).toEqual([]);
+    expect(published().reshareGrants).toEqual([{ memberId: 'member', joinedAt, deviceId: 'pool-host', key, models: ['allowed'] }]);
+    expect(f.remember).toHaveBeenCalledWith('share', 'group');
+    f.budget = true;
+    expect(await actions()).toEqual(['policy', 'publish']);
+    expect(published().reshareGrants).toEqual([]);
+    f.budget = false;
+    f.ownerQuota = false;
+    expect(await actions()).toEqual(['policy', 'publish']);
+    expect(published().reshareGrants).toEqual([]);
+    f.ownerQuota = true;
+    f.connected = false;
+    expect(await actions()).toEqual(['policy', 'publish']);
+    expect(published().reshareGrants).toEqual([]);
+    await decideProviderShareReshare(id, 'reject', joinedAt + 3);
+    f.request.mockImplementation(async (url: string) => url.endsWith('/policy')
+      ? { revision: 0, reshareSupported: true, hasReshareGrants: true, executors: [] } : {});
+    expect(await actions()).toEqual(['policy', 'disable']);
+    expect(await actions()).toEqual([]);
+  });
   it.each(['mixed', 'pure image', 'explicit image', 'other provider'] as const)(
     'preserves only locally confirmed chat eligibility for an authorized %s standby model', async variant => {
       const baseUrl = variant === 'other provider' ? 'https://models.example/v1' : 'https://openrouter.ai/api/v1';

@@ -695,7 +695,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
 
   async function exercise(original: 'a' | 'b', failure: 'cold' | 'run' | 'cold-auth' | 'send-auth' | 'idle-send' | 'reconnect' | 'scheduled-reconnect' | 'session-reconnect' | 'live-quota-reconnect' | 'relay-cold',
     { disconnectHandoff = false, replayAttachments = false, orcaInput,
-      stopRecoveryAt, automaticOrigin, liveQuotaInput, liveQuotaBoundary, inputBeforeQuotaReply, quotaInputStage = 'call',
+      stopRecoveryAt, automaticOrigin, liveQuotaInput, liveQuotaBoundary, inputBeforeQuotaReply, quotaInputStage = 'call', assignedWeekly,
       quotaInvalidation, relayQuota = false, relayCold, relayAccountFailure = 'quota', namedPoolAccount, fallbackComputer = false, rejectIpcSelection = false, reviewEdge, reviewSetting, ordinarySend = false, reviewNew, moveDuringQuotaRecovery = false, publicationRace, pausedOriginal = false, relayLiveFailure, relayLiveCancel, reopenQuotaInput }: {
         reopenQuotaInput?: 'ui' | 'report' | 'report-race' | 'no-replacement' | 'paused' | 'revoked' | 'unknown-send' | 'ordinary'
           | 'daemon' | 'agent-net' | 'report-race-agent-net' | 'daemon-before-write' | 'stop-before-write' | 'replacement-unknown'
@@ -708,6 +708,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         relayLiveFailure?: 'paused' | 'removed' | 'login' | 'member';
         relayLiveCancel?: 'stop' | 'new-input';
         pausedOriginal?: boolean;
+        assignedWeekly?: boolean;
         reviewNew?: 'direct-fifo' | 'mcp-unconfirmed' | 'mcp-transport-error' | 'direct-no-offer' | 'initial-transport-error' | 'clear-inflight' | 'admission-pause' | 'prepare-failed';
         reviewSetting?: 'permission' | 'plan';
         ordinarySend?: boolean;
@@ -1259,7 +1260,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             }
             return JSON.parse(JSON.stringify(reply ?? null));
           },
-          ...(reviewNew === 'direct-no-offer' && opens.length < 2 ? { groupAssigned: true } : {}),
+          ...(assignedWeekly || (reviewNew === 'direct-no-offer' && opens.length < 2) ? { groupAssigned: true } : {}),
           recoverSharedReconnect: reconnect,
           log: { info: message => { if (message === 'remote agent connection released by the other computer') reclaimed = true; }, warn() {} },
           rgPath: RG, prepareMcp: async () => ({ servers: new Map(orcaInput
@@ -1785,7 +1786,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           await updatePool('anthropic', value => ({ ...value, accounts: value.accounts.map(account => account.id === accounts[original]
             ? { ...account, paused: true } : account) }));
         } else {
-          if (reopenQuotaInput && reopenQuotaInput !== 'unknown-send' && reopenQuotaInput !== 'ordinary') {
+          if (assignedWeekly || (reopenQuotaInput && reopenQuotaInput !== 'unknown-send' && reopenQuotaInput !== 'ordinary')) {
             poolCli.weeklyLimited.add(originalDir);
             if (reopenQuotaInput === 'no-replacement') {
               await updatePool('anthropic', pool => ({ ...pool, accounts: pool.accounts.filter(account => account.id === accounts[original]) }));
@@ -3105,7 +3106,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           expect(acceptQueuedInput).toHaveBeenCalledOnce();
           expect(writeHandoff).toHaveBeenCalledOnce();
         }
-        if (pausedOriginal && liveQuota) {
+        if ((pausedOriginal || assignedWeekly) && liveQuota) {
           expect(opens).toHaveLength(2);
         } else {
           expect(opens).toHaveLength(3);
@@ -3365,6 +3366,8 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
   it.each(['single', 'replacement-start', 'stop', 'stop-after-offer', 'quota-reset'] as const)(
     'preserves the original native session when live quota recovery ends at %s', { timeout: 90_000 },
     async liveQuotaBoundary => exercise('a', 'live-quota-reconnect', { liveQuotaBoundary }));
+  it('switches a live group-assigned Claude task on weekly exhaustion with both accounts enabled', { timeout: 90_000 },
+    async () => exercise('a', 'live-quota-reconnect', { assignedWeekly: true }));
   it('switches automatically when the bound shared account is paused on a live run', { timeout: 90_000 },
     async () => exercise('a', 'live-quota-reconnect', { pausedOriginal: true }));
   it('switches automatically when the bound shared account is paused after idle reclaim', { timeout: 90_000 },
