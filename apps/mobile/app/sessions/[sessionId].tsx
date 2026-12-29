@@ -11432,7 +11432,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         const effort = selection.effort ?? null;
         const fastMode = selection.modelId === currentSession.model ? currentSession.fastMode ?? false : false;
         const applied = await runControlAction(async () => {
-          // 只观察后续模型写入，旧请求结束时推进的快照不能让新选择失效。
           const modelWrite = sessionMetaWriteGuard.begin(sessionId, [], ['model']);
           if (currentSession.agentSwitchIntent || currentSession.pluginEngineSwitchIntent) {
             const switchResult = await maker.switchSessionAgent(
