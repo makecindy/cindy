@@ -1103,13 +1103,13 @@ function install(state: State, route: Route): void {
       const gateNow = Date.now();
       if (backoff?.parked) {
         const retryAt = Math.max(backoff.retryAt, gateNow + MOBILE_SHARING_4XX_BACKOFF_MS[MOBILE_SHARING_4XX_BACKOFF_MS.length - 1]);
-        throw Object.assign(new Error('AGENT_NET_SHARING_BACKOFF'), { retryAt });
+        throw Object.assign(new Error('AGENT_NET_SHARING_BACKOFF'), { retryAt, quietBackoff: true });
       }
       const gateRetryAt = route.kind === 'shared-task'
         ? Math.max(backoff?.retryAt ?? 0, mobileServerRetryAt(backoff?.serverRetry, gateNow))
         : (backoff?.retryAt ?? 0);
       if (gateRetryAt > gateNow) {
-        throw Object.assign(new Error('AGENT_NET_SHARING_BACKOFF'), { retryAt: gateRetryAt });
+        throw Object.assign(new Error('AGENT_NET_SHARING_BACKOFF'), { retryAt: gateRetryAt, quietBackoff: true });
       }
       let live: Live;
       try {

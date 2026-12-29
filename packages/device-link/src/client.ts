@@ -350,7 +350,7 @@ interface ReliableRequestTiming {
 export interface DeviceLinkClientOptions {
   directRuntime?: DirectRuntime & { confirmExecutorStopped?(): Promise<void> };
   directRuntimeEnabled?(): boolean;
-  connectAllowed?(): boolean;
+  waitUntilOnlineAllowed?(): boolean;
   transportAllowed?(): boolean;
   transportCapabilities?(): readonly string[];
   transportAttestation?(peer: string, requestId: string): unknown;
@@ -1327,7 +1327,7 @@ export class DeviceLinkClient {
   waitUntilOnline(timeoutMs?: number, signal?: AbortSignal): Promise<void> {
     if (signal?.aborted) return Promise.reject(signal.reason);
     if (this.status === 'online') return Promise.resolve();
-    if (this.stopped || this.opts.connectAllowed?.() === false) {
+    if (this.stopped || this.opts.waitUntilOnlineAllowed?.() === false) {
       return Promise.reject(new DeviceLinkError('NOT_CONNECTED', this.stopped ? 'client stopped' : 'connect disabled'));
     }
     const timeout = timeoutMs ?? this.timing.requestTimeoutMs;
@@ -3343,37 +3343,8 @@ export class DeviceLinkClient {
     try { await this.openConnection(reason); } finally { done(); }
   }
 
-  private discardLiveSocket(reason: string, closeReason = 'reconnecting'): void {
-    const prev = this.ws;
-    this.ws = null;
-    if (!prev) return;
-    this.log.info(
-      `discarding live socket for reconnect (reason=${reason}, pending=${this.pending.size}, onlineForMs=${
-        this.onlineSinceAt === null ? 'never-online' : Math.max(0, Date.now() - this.onlineSinceAt)
-      })`,
-    );
-    this.onlineSinceAt = null;
-    try {
-      prev.close(1000, closeReason);
-    } catch {
-      closeOrTerminate(prev);
-    }
-    this.failNonReliablePending(
-      new DeviceLinkError('NOT_CONNECTED', `connection restarted (${reason})`),
-    );
-  }
-
   private async openConnection(reason: string): Promise<void> {
     if (this.stopped) return;
-    if (this.opts.connectAllowed?.() === false) {
-      this.clearTimers();
-      this.resetLegacyInboundQueue();
-      this.connectAttemptDeadlineWallAt = 0;
-      ++this.connEpoch;
-      this.discardLiveSocket(reason, 'connect disabled');
-      this.setStatus('connecting');
-      return;
-    }
     if (this.deferUntilServerRetry(reason)) return;
     this.clearNetworkProbe();
     this.resetLegacyInboundQueue();
@@ -3385,7 +3356,24 @@ export class DeviceLinkClient {
     this.lastSocketErrorMessage = null;
     this.log.debug(`connecting (reason=${reason})`);
 
-    this.discardLiveSocket(reason);
+    const prev = this.ws;
+    this.ws = null;
+    if (prev) {
+      this.log.info(
+        `discarding live socket for reconnect (reason=${reason}, pending=${this.pending.size}, onlineForMs=${
+          this.onlineSinceAt === null ? 'never-online' : Math.max(0, Date.now() - this.onlineSinceAt)
+        })`,
+      );
+      this.onlineSinceAt = null;
+      try {
+        prev.close(1000, 'reconnecting');
+      } catch {
+        closeOrTerminate(prev);
+      }
+      this.failNonReliablePending(
+        new DeviceLinkError('NOT_CONNECTED', `connection restarted (${reason})`),
+      );
+    }
 
     let token: string | null = null;
     try {
@@ -3398,11 +3386,6 @@ export class DeviceLinkClient {
       this.log.warn('getToken failed', err);
     }
     if (this.stopped || epoch !== this.connEpoch) return;
-    if (this.opts.connectAllowed?.() === false) {
-      this.connectAttemptDeadlineWallAt = 0;
-      this.setStatus('connecting');
-      return;
-    }
     if (!token) {
       this.scheduleReconnect();
       return;
@@ -3428,7 +3411,11 @@ export class DeviceLinkClient {
         this.markRegistrationRemoved();
         return;
       }
-      this.log.warn('createWebSocket failed', err);
+      if ((err as { quietBackoff?: unknown } | null | undefined)?.quietBackoff === true) {
+        this.log.debug('createWebSocket deferred by local backoff', err);
+      } else {
+        this.log.warn('createWebSocket failed', err);
+      }
       const wallNow = Date.now();
       const serverWaitMs = serverRetryWaitFromError(err, wallNow);
       this.serverRetryWallUntil = serverWaitMs > 0 ? wallNow + serverWaitMs : 0;
@@ -3641,11 +3628,6 @@ export class DeviceLinkClient {
     const replacedFloorMs = this.replacedReconnectFloorMs;
     this.replacedReconnectFloorMs = 0;
     if (this.stopped || this.reconnectTimer) return;
-    if (this.opts.connectAllowed?.() === false) {
-      this.connectAttemptDeadlineWallAt = 0;
-      this.setStatus('connecting');
-      return;
-    }
     if (this.systemSuspendHoldTimer) {
       this.setStatus('connecting');
       return;

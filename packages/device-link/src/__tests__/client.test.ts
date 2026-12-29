@@ -129,7 +129,7 @@ function makeHarness(opts?: {
   peerResetReadRetry?: ConstructorParameters<typeof DeviceLinkClient>[0]['peerResetReadRetry'];
   invokeMetrics?: ConstructorParameters<typeof DeviceLinkClient>[0]['invokeMetrics'];
   frameAuth?: ConstructorParameters<typeof DeviceLinkClient>[0]['frameAuth'];
-  connectAllowed?: () => boolean;
+  waitUntilOnlineAllowed?: () => boolean;
   transportAllowed?: () => boolean;
   retainDirectPathsOnRelayLoss?: boolean;
   directRuntime?: DirectRuntime;
@@ -159,7 +159,7 @@ function makeHarness(opts?: {
     backoffOfflineLinkOpen: opts?.backoffOfflineLinkOpen,
     invokeMetrics: opts?.invokeMetrics,
     frameAuth: opts?.frameAuth,
-    connectAllowed: opts?.connectAllowed,
+    waitUntilOnlineAllowed: opts?.waitUntilOnlineAllowed,
     transportAllowed: opts?.transportAllowed,
     retainDirectPathsOnRelayLoss: opts?.retainDirectPathsOnRelayLoss,
     directRuntime: opts?.directRuntime,
@@ -9008,50 +9008,35 @@ describe('DeviceLinkClient', () => {
     expect(h.sockets.length).toBe(0);
   });
 
-  it('waitUntilOnline:connectAllowed 返回 false 且未上线时立即 NOT_CONNECTED，已上线断连后离开 online 且恢复后可立即 connectNow', async () => {
+  it('waitUntilOnline:waitUntilOnlineAllowed 返回 false 且未上线时立即 NOT_CONNECTED，且已上线与退避重连循环不受抑制', async () => {
     vi.useFakeTimers();
     let allowed = false;
-    const h = makeHarness({ connectAllowed: () => allowed, transportAllowed: () => allowed });
+    let blockSocket = true;
+    const warn = vi.fn();
+    const debug = vi.fn();
+    const h = makeHarness({
+      waitUntilOnlineAllowed: () => allowed,
+      logger: { debug, info: vi.fn(), warn, error: vi.fn() },
+      beforeSocket: () => {
+        if (blockSocket) throw Object.assign(new Error('LOCAL_PARKED'), { retryAt: Date.now() + 60_000, quietBackoff: true });
+      },
+    });
     try {
       h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
       await expect(h.client.waitUntilOnline(5_000)).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
       expect(h.sockets.length).toBe(0);
+      expect(warn).not.toHaveBeenCalled();
 
       allowed = true;
-      h.client.connectNow('host-online', { keepInFlightAttempt: true });
-      await vi.advanceTimersByTimeAsync(0);
+      blockSocket = false;
+      await vi.advanceTimersByTimeAsync(65_000);
+      expect(h.sockets.length).toBe(1);
       h.current().ack();
       expect(h.client.getStatus()).toBe('online');
 
       allowed = false;
       await expect(h.client.waitUntilOnline(50)).resolves.toBeUndefined();
-      h.current().emit('close', 1006);
-      expect(h.client.getStatus()).toBe('connecting');
-      await vi.advanceTimersByTimeAsync(500);
-      expect(h.sockets.length).toBe(1);
-      await expect(h.client.waitUntilOnline(5_000)).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
-
-      allowed = true;
-      h.client.connectNow('host-online', { keepInFlightAttempt: true });
-      await vi.advanceTimersByTimeAsync(0);
-      expect(h.sockets.length).toBe(2);
-      h.current().ack();
-      expect(h.client.getStatus()).toBe('online');
-
-      const liveBeforeSuppress = h.current();
-      allowed = false;
-      h.client.restartConnection('network-probe-timeout');
-      await vi.advanceTimersByTimeAsync(0);
-      expect(liveBeforeSuppress.closed).toEqual({ code: 1000, reason: 'connect disabled' });
-      expect(h.client.getStatus()).toBe('connecting');
-      expect(h.sockets.length).toBe(2);
-
-      allowed = true;
-      h.client.connectNow('host-online', { keepInFlightAttempt: true });
-      await vi.advanceTimersByTimeAsync(0);
-      expect(h.sockets.length).toBe(3);
-      h.current().ack();
-      expect(h.client.getStatus()).toBe('online');
     } finally {
       h.client.stop();
       vi.useRealTimers();
