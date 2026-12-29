@@ -1134,7 +1134,8 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       const modelSelectionOrigin = internalOptions.deviceLinkModelSelectionOrigin;
       const localWindowRebuild = modelSelectionOrigin === undefined &&
         !runtimeStatus.orcaRole && !parseOrcaRemoteLead(runtimeStatus.orcaRemoteLead);
-      const followingLocalPiRoute = piConfigurationRefresh && localWindowRebuild &&
+      const followingLocalPiRoute = piConfigurationRefresh && modelSelectionOrigin === undefined &&
+        !parseOrcaRemoteLead(runtimeStatus.orcaRemoteLead) &&
         internalOptions.routeChangeAttribution?.by === 'scheduler' && !internalOptions.applyingUnattendedSelection &&
         !runtimeStatus.remoteHostId && !runtimeStatus.agentDeviceId && !isDeviceLinkInvoke();
       let piPreview = runtimeAgentKind === 'pi' && (runtimeRouteChanged || piConfigurationRefresh) && liveSessionBeforeRouteChange

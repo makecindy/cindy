@@ -758,6 +758,39 @@ describe('turn change-set sidecar store', () => {
     await expect(fs.stat(target)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it('allows reapply after resolving a conflict at the start of the file', async () => {
+    const target = path.join(workdir, 'text.txt');
+    const before = 'old\ncontext\n';
+    const after = 'new\ncontext\n';
+    await fs.writeFile(target, before);
+    await beginTurnChangeSet({
+      sessionId: 'session-1',
+      anchorClientId: 'user-1',
+      provider: 'claude-code',
+      cwd: workdir,
+    });
+    await captureKnownFileBefore({
+      sessionId: 'session-1',
+      provider: 'claude-code',
+      cwd: workdir,
+      targetPath: 'text.txt',
+    });
+    await fs.writeFile(target, after);
+    await finalizeTurnChangeSet('session-1', null, 'complete');
+    const [recorded] = await listTurnChangeSets('session-1');
+
+    await applyTurnChangeSetAction('session-1', recorded!.id, 'undo');
+    expect(await fs.readFile(target, 'utf8')).toEqual(before);
+    const conflicting = 'prefix\n' + before;
+    await fs.writeFile(target, conflicting);
+    await expect(applyTurnChangeSetAction('session-1', recorded!.id, 'reapply')).rejects.toMatchObject({ kind: 'conflict' });
+    expect(await fs.readFile(target, 'utf8')).toBe(conflicting);
+
+    await fs.writeFile(target, before);
+    await applyTurnChangeSetAction('session-1', recorded!.id, 'reapply');
+    expect(await fs.readFile(target, 'utf8')).toBe(after);
+  });
+
   it('preserves a UTF-8 BOM byte-for-byte through Claude undo and reapply', async () => {
     const target = path.join(workdir, 'bom.txt');
     const before = Buffer.from([0xef, 0xbb, 0xbf, ...Buffer.from('old\n')]);
