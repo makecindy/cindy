@@ -68,7 +68,8 @@ import {
 import { useUpdateQueue } from '@/features/remote-connection-v2/updateAll/updateQueueStore';
 import { DeviceIdentityConflictNotice } from '@/features/device-link/DeviceIdentityConflict';
 import { TaskRemoteDesktopButton } from '@/features/remote-desktop/TaskRemoteDesktopButton';
-import { RemoteTaskShortcutButton } from '@/cindy-brain/RemoteTaskShortcutButton';
+import { TaskShortcutButton } from '@/cindy-brain/TaskShortcutButton';
+import { useLocalTaskShortcuts } from '@/cindy-brain/useLocalTaskShortcuts';
 import { useRemoteTaskShortcuts } from '@/cindy-brain/useRemoteTaskShortcuts';
 import {
   TASK_LIVE_SCREEN_LIMIT,
@@ -667,16 +668,20 @@ function MainLayoutContent() {
     remoteDesktopDeviceId && rightSidebarSessionId ? liveScreenEntries : [];
   const isMac = window.electronAPI?.platform === 'darwin';
   const remoteShortcuts = useRemoteTaskShortcuts(remoteDesktopDeviceId, taskRightSidebarSessionId);
-  const remoteShortcutButton = remoteShortcuts && (
-    <RemoteTaskShortcutButton
+  const localShortcuts = useLocalTaskShortcuts(
+    rightSidebarWorkdirInfo.deviceLinkDeviceId ? null : taskRightSidebarSessionId,
+  );
+  const taskShortcuts = remoteShortcuts ?? localShortcuts;
+  const taskShortcutButton = taskShortcuts && (
+    <TaskShortcutButton
       key={JSON.stringify([remoteDesktopDeviceId, taskRightSidebarSessionId])}
-      shortcuts={remoteShortcuts}
-      className={isMac ? 'mr-1' : undefined}
+      shortcuts={taskShortcuts}
+      className={isMac ? (remoteDesktopDeviceId || rightSidebarAvailable ? 'mr-1' : 'mr-2') : undefined}
     />
   );
-  const remoteTaskEntriesWidth = remoteDesktopDeviceId
-    ? (1 + (remoteShortcuts ? 1 : 0) + Math.min(taskLiveScreenEntries.length, TASK_LIVE_SCREEN_LIMIT)) * 32
-    : 0;
+  const taskEntriesWidth =
+    ((taskShortcuts ? 1 : 0) +
+      (remoteDesktopDeviceId ? 1 + Math.min(taskLiveScreenEntries.length, TASK_LIVE_SCREEN_LIMIT) : 0)) * 32;
   const rowRef = useRef<HTMLDivElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const sidebarBlockRef = useRef<HTMLDivElement>(null);
@@ -2323,11 +2328,11 @@ function MainLayoutContent() {
                 style={{
                   ['--content-top-left-actions-inset' as string]:
                     !isMac && rightSidebarSide === 'left'
-                      ? `${(showWindowsRightSidebarTrigger ? 32 : 0) + remoteTaskEntriesWidth}px`
+                      ? `${(showWindowsRightSidebarTrigger ? 32 : 0) + taskEntriesWidth}px`
                       : '0px',
                   ['--content-top-right-actions-inset' as string]:
                     !isMac && rightSidebarSide === 'right'
-                      ? `${(showWindowsRightSidebarTrigger ? 32 : 0) + remoteTaskEntriesWidth}px`
+                      ? `${(showWindowsRightSidebarTrigger ? 32 : 0) + taskEntriesWidth}px`
                       : '0px',
                 }}
               >
@@ -2339,7 +2344,7 @@ function MainLayoutContent() {
                   rightSidebarAvailable={rightSidebarAvailable}
                   trailing={
                     pluginTitlebarEntries.length > 0 ||
-                    (isMac && remoteDesktopDeviceId) ||
+                    (isMac && (remoteDesktopDeviceId || taskShortcutButton)) ||
                     (!isSettingsRoute && isSidebarCollapsed) ? (
                       <>
                         {pluginTitlebarEntries.length > 0 && (
@@ -2352,9 +2357,9 @@ function MainLayoutContent() {
                         {!isSettingsRoute && isSidebarCollapsed && (
                           <DeviceConnectionIndicator variant="header" className="mr-1" />
                         )}
+                        {isMac && taskShortcutButton}
                         {isMac && remoteDesktopDeviceId && (
                           <>
-                            {remoteShortcutButton}
                             {rightSidebarSessionId && (
                               <TaskLiveScreenButtons
                                 sessionId={rightSidebarSessionId}
@@ -2381,7 +2386,7 @@ function MainLayoutContent() {
                       <Outlet context={outletContext} />
                     </FadeSwitcher>
                   </RightSidebarHostProvider>
-                  {!isMac && (showWindowsRightSidebarTrigger || remoteDesktopDeviceId) && (
+                  {!isMac && (showWindowsRightSidebarTrigger || remoteDesktopDeviceId || taskShortcutButton) && (
                     <div
                       data-task-corner-actions=""
                       data-testid="right-sidebar-fixed-trigger"
@@ -2396,9 +2401,9 @@ function MainLayoutContent() {
                         } as React.CSSProperties
                       }
                     >
+                      {taskShortcutButton}
                       {remoteDesktopDeviceId && (
                         <>
-                          {remoteShortcutButton}
                           {rightSidebarSessionId && (
                             <TaskLiveScreenButtons
                               sessionId={rightSidebarSessionId}
