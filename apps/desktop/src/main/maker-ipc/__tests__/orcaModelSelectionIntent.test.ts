@@ -38,7 +38,11 @@ let codexReselectionAdmission = '';
 let stageAxisAdapter = '';
 let scheduledAxisAdapter = '';
 let workerRuntimeAdapter = '';
+let pendingSelectionStage = '';
 function visit(node: ts.Node) {
+  if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'stagePendingSelection' && node.initializer) {
+    pendingSelectionStage = `const stagePendingSelection = ${node.initializer.getText(source)};`;
+  }
   if (ts.isFunctionDeclaration(node) && node.name?.text === 'readSubscriptionRuntimeSession') {
     subscriptionRuntimeRead = node.getText(source);
   }
@@ -84,8 +88,10 @@ function visit(node: ts.Node) {
     }
   }
   if (ts.isIfStatement(node) && node.expression.getText(source).includes('!internalOptions.applyingUserSelectionOnSend')
-    && node.thenStatement.getText(source).includes('pendingUntilSend: true')) {
-    branches.push(node.getText(source));
+    && (node.thenStatement.getText(source).includes('pendingUntilSend: true')
+      || node.thenStatement.getText(source).includes('return stagePendingSelection()'))) {
+    branches.push(node.thenStatement.getText(source).includes('return stagePendingSelection()')
+      ? `${pendingSelectionStage}\n${node.getText(source)}` : node.getText(source));
   }
   if (ts.isIfStatement(node) && node.thenStatement.getText(source).includes('targetContextWindow = confirmedContextWindow ?? targetContextWindow')) {
     piWindowOverride = node.getText(source);
@@ -874,6 +880,7 @@ describe('Orca model-only picker intent admission', () => {
         agentKind: 'codex', model: 'old', providerId: 'old-provider', effort: 'low', fastMode: false };
       const internalOptions = { source: 'user', applyingUserSelectionOnSend: false };
       const bindings = {
+        stageExplicitAgentSelection: false,
         internalOptions, runtimeStatus, sessionId: 's1', model: 'new', providerId: 'provider',
         targetProviderId: 'provider', effectiveProviderId: 'provider', currentProviderId: 'old-provider',
         agentKind: 'codex', dbToMakerAgentKind: (kind: string) => kind,
