@@ -64,6 +64,17 @@ function permission(suggestions?: unknown[]): PendingPermission {
 }
 
 describe('PermissionPrompt 的会话级授权按钮', () => {
+  it('作者回复保留原评价和将提交的内容，不重复展示工具参数', () => {
+    const onRespond = vi.fn();
+    const input = { plugin_id: 'private-id', review_id: 'review-id', review: '两个主题？', text: '可以分别订阅。' };
+    const description = '评价 · 两个主题？\n\n回复 · 可以分别订阅。\n\n审核后公开';
+    const { container } = render(<PermissionPrompt permission={{ ...permission(), toolName: 'ghost_reply_to_review', input, description }} onRespond={onRespond} />);
+    expect(container.textContent).toContain(description);
+    expect(container.textContent).not.toContain(input.plugin_id);
+    expect(container.querySelector('pre')).toBeNull();
+    expect(onRespond).not.toHaveBeenCalled();
+  });
+
   it('供应商分享的凭证确认提供本任务允许，并回传本机提供的授权标记', () => {
     const onRespond = vi.fn();
     render(<PermissionPrompt permission={permission([PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL])} onRespond={onRespond} />);
