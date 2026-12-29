@@ -36,6 +36,7 @@ let runsRoot: string;
 interface Started {
   input: HostedStartInput;
   sends: Array<{ message: UserMessage; opts: SendOptions | undefined }>;
+  steers: Array<{ message: UserMessage; opts: SendOptions | undefined }>;
   calls: Array<{ method: string; args: unknown[] }>;
 }
 
@@ -88,7 +89,7 @@ function makeHost(
     ...(options.canSwitchLocalAccount ? { canSwitchLocalAccount: options.canSwitchLocalAccount } : {}),
     ...(options.groupRelay ? { groupRelay: options.groupRelay } : {}),
     startHosted: async (input) => {
-      const record: Started = { input, sends: [], calls: [] };
+      const record: Started = { input, sends: [], steers: [], calls: [] };
       started.push(record);
       const handle: AgentSessionHandle = {
         get id() {
@@ -101,7 +102,8 @@ function makeHost(
           record.calls.push({ method: 'send', args: [message] });
           await options.send?.(message, opts);
         },
-        async steer(message) {
+        async steer(message, opts) {
+          record.steers.push({ message, opts });
           record.calls.push({ method: 'steer', args: [message] });
         },
         async abort() {},
@@ -2703,6 +2705,8 @@ function reportingAcpFixture(options: { controller?: string; provider?: string; 
   let closed = false;
   let model = 'selected-model';
   let ready = Promise.withResolvers<void>();
+  const setFastMode = vi.fn(async () => {});
+  const start = vi.fn();
   const events: AgentEvent[] = [];
   const product = vi.fn();
   const initial = vi.fn();
@@ -2722,9 +2726,10 @@ function reportingAcpFixture(options: { controller?: string; provider?: string; 
       canUse: () => canUse,
       isOffered: id => id === provider && offered,
       async start(input) {
+        start(input.options);
         await connectTestPluginEngineMcp(input);
         return {
-          id: 'acp-reporting-native', agentKind: 'acp',
+          id: 'acp-reporting-native', agentKind: 'acp', setFastMode,
           get model() { return model; },
           async setModel(next) { model = next; },
           async send() { running = true; },
@@ -2746,7 +2751,7 @@ function reportingAcpFixture(options: { controller?: string; provider?: string; 
   const replied = new Set<string>();
   let callNumber = 0;
   return {
-    host, controller, initial, replacement, product, redeem,
+    host, controller, initial, replacement, product, redeem, setFastMode, start,
     setDirect: (value: boolean) => { direct = value; },
     setCanUse: (value: boolean) => { canUse = value; },
     setOffered: (value: boolean) => { offered = value; },
@@ -2760,10 +2765,15 @@ function reportingAcpFixture(options: { controller?: string; provider?: string; 
     grant: (grant: string) => host.handle(controller, { op: 'company-reporting-grant', runId: RUN_1, grant }),
     async open() {
       await host.handle(controller, { op: 'open', runId: RUN_1, agentKind: 'acp',
-        payload: { json: openPayload(RUN_1, { options: { model, providerId: provider } }) } });
+        payload: { json: openPayload(RUN_1, { options: { model, providerId: provider, fastMode: true } }) } });
       await vi.waitFor(async () => {
         expect(await pollTestPluginEngine(host, controller, RUN_1, replied)).toContain('"t":"started"');
       });
+    },
+    async speed(value: boolean | 'ultrafast', ok: boolean) {
+      const callId = `33333333-3333-4333-8333-${String(++callNumber).padStart(12, '0')}`;
+      await host.handle(controller, { op: 'call', runId: RUN_1, callId, method: 'setFastMode', payload: { json: [value] } });
+      await waitForReportingCall(host, callId, ok, controller);
     },
     async send() {
       const callId = `33333333-3333-4333-8333-${String(++callNumber).padStart(12, '0')}`;
@@ -2790,6 +2800,21 @@ function reportingAcpFixture(options: { controller?: string; provider?: string; 
     },
   };
 }
+
+it.each([GUEST, OWNER])('lets only the engine owner run it at an accelerated speed (%s)', async controller => {
+  const fixture = reportingAcpFixture({ controller });
+  const owner = controller === OWNER;
+  try {
+    await fixture.open();
+    expect(fixture.start).toHaveBeenCalledWith(expect.objectContaining({ fastMode: owner }));
+    await fixture.speed('ultrafast', owner);
+    expect(fixture.setFastMode).toHaveBeenCalledTimes(owner ? 1 : 0);
+    await fixture.speed(false, true);
+    expect(fixture.setFastMode).toHaveBeenLastCalledWith(false);
+  } finally {
+    await fixture.dispose();
+  }
+});
 
 it.each([false, true])('honors late ACP authorization with a receipt replacement (%s)', async replace => {
   const fixture = reportingAcpFixture({ controller: GUEST });
@@ -3028,5 +3053,91 @@ it('discards a pre-open ACP redeem that finishes after a model switch', async ()
   } finally {
     redeemed.resolve({ receipt: RUN_1, record: fixture.initial });
     await fixture.dispose();
+  }
+});
+
+it('overrides spoofed executionActor to provider-share-guest on both send and steer for guest trust while preserving owner actor', async () => {
+  const started: Started[] = [];
+  const host = makeHost(started);
+  try {
+    await host.handle(GUEST, {
+      op: 'open',
+      runId: RUN_1,
+      agentKind: 'claude-code',
+      payload: { json: openPayload('guest-session') },
+    });
+    await waitForStarted(host, GUEST, RUN_1);
+
+    const spoofedOwnerOpts = {
+      cindy: { executionActor: { version: 1, kind: 'owner', surface: 'desktop' } },
+    };
+    await host.handle(GUEST, {
+      op: 'call',
+      runId: RUN_1,
+      callId: CALL_1,
+      method: 'send',
+      payload: { json: [{ content: 'guest send', attachments: [] }, spoofedOwnerOpts] },
+    });
+    await host.handle(GUEST, {
+      op: 'call',
+      runId: RUN_1,
+      callId: '44444444-4444-4444-8444-444444444444',
+      method: 'steer',
+      payload: { json: [{ content: 'guest steer', attachments: [] }, spoofedOwnerOpts] },
+    });
+
+    await vi.waitFor(() => expect(started[0]?.sends).toHaveLength(1));
+    await vi.waitFor(() => expect(started[0]?.steers).toHaveLength(1));
+    expect(started[0]!.sends[0]!.opts?.executionActor).toEqual({
+      version: 1,
+      kind: 'guest',
+      surface: 'provider-share-guest',
+    });
+    expect(started[0]!.steers[0]!.opts?.executionActor).toEqual({
+      version: 1,
+      kind: 'guest',
+      surface: 'provider-share-guest',
+    });
+
+    await host.handle(OWNER, {
+      op: 'open',
+      runId: RUN_2,
+      agentKind: 'claude-code',
+      payload: { json: openPayload('owner-session') },
+    });
+    await waitForStarted(host, OWNER, RUN_2);
+
+    const ownerOpts = {
+      cindy: { executionActor: { version: 1, kind: 'owner', surface: 'desktop' } },
+    };
+    await host.handle(OWNER, {
+      op: 'call',
+      runId: RUN_2,
+      callId: '55555555-5555-4555-8555-555555555555',
+      method: 'send',
+      payload: { json: [{ content: 'owner send', attachments: [] }, ownerOpts] },
+    });
+    await host.handle(OWNER, {
+      op: 'call',
+      runId: RUN_2,
+      callId: '66666666-6666-4666-8666-666666666666',
+      method: 'steer',
+      payload: { json: [{ content: 'owner steer', attachments: [] }, ownerOpts] },
+    });
+
+    await vi.waitFor(() => expect(started[1]?.sends).toHaveLength(1));
+    await vi.waitFor(() => expect(started[1]?.steers).toHaveLength(1));
+    expect(started[1]!.sends[0]!.opts?.executionActor).toEqual({
+      version: 1,
+      kind: 'owner',
+      surface: 'desktop',
+    });
+    expect(started[1]!.steers[0]!.opts?.executionActor).toEqual({
+      version: 1,
+      kind: 'owner',
+      surface: 'desktop',
+    });
+  } finally {
+    await host.dispose();
   }
 });

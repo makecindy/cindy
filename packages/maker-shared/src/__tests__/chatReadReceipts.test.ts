@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createOthersReadOverlay, isReadByOthers, othersReadMap, parseReadReceiptFrame } from '../chatReadReceipts';
+import { createOthersReadOverlay, isReadByOthers, othersReadMap, parseReadReceiptFrame, projectMessageReaders } from '../chatReadReceipts';
 
 const frame = (data: unknown, extra: Record<string, unknown> = {}) => ({
   type: 'ephemeral', scope: 'actor:me', actorId: 'reader', kind: 'receipt', data: typeof data === 'string' ? data : JSON.stringify(data), ...extra });
@@ -67,5 +67,59 @@ describe('read receipts', () => {
     expect(overlay.advance('r', [{ key: 'main', seq: 9n }])).toBe(true);
     overlay.positions('r', [{ thread_key: 'main', read_seq: '5' }], [{ seq: '9' }]);
     expect(overlay.advance('r', [{ key: 'root', seq: 4n }])).toBe(false);
+  });
+
+  it('projects large-group relevant readers and unread lists while deduplicating and ignoring relevant when listed', () => {
+    const members = [
+      { id: 'a', kind: 'human', state: 'joined' },
+      { id: 'b', kind: 'human', state: 'joined' },
+      { id: 'c', kind: 'human', state: 'left' },
+    ];
+    const names: Record<string, string> = { a: 'Ada', b: 'Bo', c: 'Cy' };
+    const large = projectMessageReaders({
+      messageId: 'm1',
+      eligibleCount: 180,
+      readCount: 37,
+      listed: false,
+      readers: [],
+      relevant: {
+        readers: [
+          { actorId: 'a', readAt: '2026-12-28T06:00:00.000Z' },
+          { actorId: 'a', readAt: '2026-12-28T06:01:00.000Z' },
+        ],
+        unread: [
+          { actorId: 'a' },
+          { actorId: 'b' },
+          { actorId: 'c' },
+        ],
+        truncated: true,
+      },
+    }, members, id => names[id] ?? null);
+    expect(large).toEqual({
+      messageId: 'm1',
+      eligibleCount: 180,
+      readCount: 37,
+      listed: false,
+      readers: [],
+      relevant: {
+        readers: [{ actorId: 'a', name: 'Ada', readAt: Date.parse('2026-12-28T06:00:00.000Z'), formerMember: false }],
+        unread: [
+          { actorId: 'b', name: 'Bo', readAt: null, formerMember: false },
+          { actorId: 'c', name: 'Cy', readAt: null, formerMember: true },
+        ],
+        truncated: true,
+      },
+    });
+
+    const small = projectMessageReaders({
+      messageId: 'm2',
+      eligibleCount: 5,
+      readCount: 1,
+      listed: true,
+      readers: [{ actorId: 'a', readAt: null }],
+      relevant: { readers: [], unread: [{ actorId: 'b' }] },
+    }, members, id => names[id] ?? null);
+    expect(small.relevant).toBeUndefined();
+    expect(small.readers).toHaveLength(1);
   });
 });

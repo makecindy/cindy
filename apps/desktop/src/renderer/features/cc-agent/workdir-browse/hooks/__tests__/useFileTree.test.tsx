@@ -559,6 +559,97 @@ describe('useFileTree refresh scheduling', () => {
     }
   });
 
+  it('ignores a pre-delete trailing scan and coalesces the acknowledgement with duplicate unlinks', async () => {
+    vi.useFakeTimers();
+    const workdir = '/delete-during-refresh';
+    const file = { name: 'old.txt', relPath: 'old.txt', type: 'file', size: 1, mtimeMs: 1 } as const;
+    const first = deferred<DirEntry[]>();
+    const trailing = deferred<DirEntry[]>();
+    const fresh = deferred<DirEntry[]>();
+    mocks.listDir.mockResolvedValueOnce([file]).mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(trailing.promise).mockReturnValueOnce(fresh.promise);
+    const view = renderHook(() => useFileTree({ workdir }));
+    onTestFinished(() => {
+      view.unmount();
+      vi.useRealTimers();
+    });
+    const tick = async () => act(async () => { await vi.advanceTimersByTimeAsync(60); });
+    await tick();
+    const emit = mocks.eventCallbacks[0];
+    emit({ workdir, relPath: file.relPath });
+    await tick();
+    emit({ workdir, relPath: file.relPath });
+    await tick();
+    await act(async () => { first.resolve([file]); });
+    expect(mocks.listDir).toHaveBeenCalledTimes(3);
+    act(() => view.result.current.onFileDeleted(file.relPath));
+    expect(view.result.current.entries.get('')).toEqual([]);
+    for (let i = 0; i < 10; i++) emit({ workdir, relPath: file.relPath, type: 'unlink' });
+    await tick();
+    expect(mocks.listDir).toHaveBeenCalledTimes(3);
+    await act(async () => { trailing.resolve([file]); });
+    expect(view.result.current.entries.get('')).toEqual([]);
+    expect(mocks.listDir).toHaveBeenCalledTimes(4);
+    const replacement = { ...file, mtimeMs: 2 };
+    await act(async () => { fresh.resolve([replacement]); });
+    expect(view.result.current.entries.get('')).toEqual([replacement]);
+    expect(view.result.current.loadingPaths.size).toBe(0);
+  });
+
+  it.each([undefined, 'old-target.txt'])('reads the new content of a recreated file without an unlink event (link target %s)', async (symlinkTarget) => {
+    const workdir = '/delete-and-recreate-' + (symlinkTarget ?? 'plain');
+    const file = { name: 'note.txt', relPath: 'note.txt', type: 'file', size: 3, mtimeMs: 1 };
+    const other = { ...file, name: 'other.txt', relPath: 'other.txt' };
+    mocks.listDir.mockResolvedValueOnce([{ ...file, symlinkTarget }, other])
+      .mockResolvedValueOnce([other]).mockResolvedValue([file, other]);
+    let version = 'old';
+    mocks.readFile.mockImplementation(async ({ relPath }) => ({ ok: true,
+      data: { relPath, content: version, size: 3, mtimeMs: 1, truncated: false } }));
+    const view = renderHook((path: string) => ({
+      tree: useFileTree({ workdir }),
+      content: useFileContent(workdir, path).content,
+    }), { initialProps: file.relPath });
+    onTestFinished(() => view.unmount());
+    await waitFor(() => expect(view.result.current.content).toMatchObject({ content: 'old' }));
+    expect(hasFileTreeWatcher(workdir, null, null)).toBe(true);
+    view.rerender(other.relPath);
+    await waitFor(() => expect(view.result.current.content).toMatchObject({ relPath: other.relPath }));
+    act(() => view.result.current.tree.onFileDeleted(file.relPath));
+    await waitFor(() => expect(mocks.listDir).toHaveBeenCalledTimes(2));
+    version = 'new';
+    await act(async () => { await view.result.current.tree.refresh(); });
+    view.rerender(file.relPath);
+    await waitFor(() => expect(view.result.current.content).toMatchObject({ relPath: file.relPath, content: 'new' }));
+    expect(mocks.readFile).toHaveBeenCalledTimes(3);
+  });
+
+  it('discards late deletion acknowledgements after switching hosts or losing access', async () => {
+    vi.useFakeTimers();
+    const deviceId = 'delete-peer';
+    const file = { name: 'keep.txt', relPath: 'keep.txt', type: 'file', size: 1, mtimeMs: 1 };
+    mocks.listDir.mockResolvedValue([file]);
+    const view = renderHook((remoteHostId: string) => useFileTree({ workdir: '/project', remoteHostId, deviceId }),
+      { initialProps: 'first' });
+    onTestFinished(() => {
+      view.unmount();
+      revokedDevicesStore.clearAll();
+      vi.useRealTimers();
+    });
+    const tick = async () => act(async () => { await vi.advanceTimersByTimeAsync(60); });
+    await tick();
+    const previous = view.result.current.onFileDeleted;
+    view.rerender('second');
+    await tick();
+    act(() => previous(file.relPath));
+    await tick();
+    expect(view.result.current.entries.get('')).toEqual([file]);
+    act(() => revokedDevicesStore.markRevoked(deviceId));
+    act(() => view.result.current.onFileDeleted(file.relPath));
+    await tick();
+    expect(view.result.current.entries.get('')).toEqual([file]);
+    expect(mocks.listDir).toHaveBeenCalledTimes(2);
+  });
+
   it('limits a directory refresh to one trailing scan during a watcher storm', async () => {
     const entries: readonly DirEntry[] = [
       { name: 'src', relPath: 'src', type: 'directory', size: 0, mtimeMs: 1 },

@@ -636,7 +636,7 @@ export function registerFileBrowserIpc(): void {
     fetchBigFile: fetchRemoteBigFile,
     fetchSshAbsFile: fetchRemoteSshAbsFile,
     deviceMediaFetch: async (deviceId, url, signal, onProgress) => {
-      return readRemoteDeviceFile(deviceId, url, remoteInvoke, { signal, onProgress, yieldsToReads: true });
+      return readRemoteDeviceFile(deviceId, url, remoteInvoke, { cacheFirst: false, signal, onProgress, yieldsToReads: true });
     },
     downloadToFile,
     removeRemote: (key) => void removeRemote(key),
@@ -1064,10 +1064,12 @@ export function registerFileBrowserTreeIpc(options: FileBrowserTreeIpcOptions = 
             content: args.content,
             expectedResolvedPath: args.expectedResolvedPath,
           })
-        : await writeFile(args.workdir, args.relPath, args.content, args.expectedResolvedPath);
+        : await writeFile(args.workdir, args.relPath, args.content, args.expectedResolvedPath, undefined, { preserveAccessAcl: true });
       return { ok: true as const, ...result };
     } catch (err) {
-      log.warn('write-file failed', { relPath: args.relPath, error: String(err) });
+      if (args.remoteHostId || !(err instanceof Error && 'aclFailureLogged' in err && err.aclFailureLogged === true)) {
+        log.warn('write-file failed', { relPath: args.relPath, error: String(err) });
+      }
       return { ok: false as const, message: String(err) };
     }
   }));
