@@ -309,7 +309,6 @@ function decodePreviewXml(bytes: Uint8Array, deadline: number): string {
   root.w = 'w';
   root.mc = 'mc';
   const scopes = [root];
-  // Resolve block alternatives while Requires prefixes still have their local bindings.
   const alternatives: { depth: number; selected: boolean }[] = [];
   let inBody = false;
   let paragraphDepth = 0;
