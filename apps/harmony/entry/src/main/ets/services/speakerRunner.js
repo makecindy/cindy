@@ -1,4 +1,3 @@
-// Keep the native library out of cold start and ordinary dictation.
 let runtime;
 export async function openSpeakerRunner(models) {
   if (!runtime) {
@@ -21,7 +20,6 @@ export async function openSpeakerRunner(models) {
       const tensors={}, output={};
       try {
         for (const [name,{data,dims}] of Object.entries(inputs)) {
-          // The native enum OnnxArkTSType.FLOAT is erased from the JS module.
           tensors[name]=new runtime.OnnxTensor(data.slice().buffer,dims,0);
         }
         result=session.Run(tensors);

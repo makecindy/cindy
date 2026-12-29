@@ -386,6 +386,9 @@ struct Index {
     if (this.view.cloudCompanion && (state.cloudCompanion?.key !== this.view.cloudCompanion.key || state.cloudThread !== this.view.cloudThread)) this.closePreview();
     if (this.cardIndex >= state.cards.length) this.cardIndex = 0;
     if (state.paused && !this.view.paused) this.inputOpen = true;
+    if (state.filteredVoiceTake && state.filteredVoiceTake !== this.view.filteredVoiceTake && state.voice) {
+      this.getUIContext().getPromptAction().showToast({ message: managementText(this.interfaceLocale,'speakerFiltered') });
+    }
     if (!state.voice) this.voiceHeld = false;
     if (state.voice !== this.view.voice) {
       clearInterval(this.voiceTimer);

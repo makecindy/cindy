@@ -1,7 +1,6 @@
 import { SpeakerGate, SPEAKER_GATE_STRICTNESS_THRESHOLDS, isSpeakerGateStrictness, pcm16ToFloat,
   createOnnxSpeakerGateEngine, createOnnxSpeakerEnrollmentEngine, buildSpeakerEnrollment } from './protocol.generated';
 
-// Recording and profile mutations belong to the settings page which initiated them.
 export class SpeakerFilter {
   constructor(app) { this.app=app; this.pending=Promise.resolve(); }
   cancel() {

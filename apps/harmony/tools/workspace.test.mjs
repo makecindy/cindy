@@ -3166,6 +3166,23 @@ test('route a notification, accept a share and recover one attachment-only messa
   await app.addFile('image'); assert.equal(app.state.attachments.length,1); assert.equal(sent.length,0);
   app.startVoice();app.cancelVoice();assert.equal(app.state.draft,'');
   app.startVoice();app.finishVoice();assert.equal(app.state.draft,'验收');app.editDraft('');
+  let notify, createGate;
+  app.settings.speaker.gate=async onFiltered=>{notify=onFiltered;};
+  app.native.dictation=(_,update,_cb,gate)=>{
+    createGate=gate;
+    update('录音中');
+    return {finish(){},cancel(){}};
+  };
+  app.startVoice();
+  await createGate();
+  notify();
+  assert.equal(app.state.filteredVoiceTake,app.voiceTake);
+  const filteredTake=app.state.filteredVoiceTake;
+  app.cancelVoice();
+  app.startVoice();
+  notify();
+  assert.equal(app.state.filteredVoiceTake,filteredTake);
+  app.cancelVoice();
   let partial;
   app.native.dictation = (_, update, cb) => {
     partial = text => update('录音中', text);

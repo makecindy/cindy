@@ -13,7 +13,6 @@ const fingerprint=SPEAKER_MODEL_ASSETS.find(model=>model.role==='embedding').sha
 const alias=owner=>new util.TextEncoder().encodeInto('cn.speaker.1.'+fingerprint.slice(0,16)+'.'+owner);
 const key=owner=>new Map([[asset.Tag.ALIAS,alias(owner)]]);
 
-// The device-unlocked record contains only the two settings and the 192 float coefficients.
 async function read(owner) {
   const query=key(owner);
   query.set(asset.Tag.RETURN_TYPE,asset.ReturnType.ALL);

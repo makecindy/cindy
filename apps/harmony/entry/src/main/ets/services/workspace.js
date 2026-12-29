@@ -4117,6 +4117,12 @@ export class Workspace {
       this.show(finished, 'dictation');
       this.settleVoice(!!final && !error);
     };
+    let notified = false;
+    const filtered = () => {
+      if (notified || !current() || !this.recording || this.backgrounded) return;
+      notified = true;
+      this.show({ filteredVoiceTake: take });
+    };
     this.recording = this.native.dictation(this.context, (voice, preview) => {
       if (!current()) return;
       if (voice === '录音中' && this.heldVoice?.take === take) this.heldVoice.started = true;
@@ -4131,7 +4137,7 @@ export class Workspace {
         return;
       }
       commit(final, error);
-    }, () => this.settings.speaker.gate());
+    }, () => this.settings.speaker.gate(filtered));
   }
   finishVoice() {
     if (!this.recording) return Promise.resolve(false);

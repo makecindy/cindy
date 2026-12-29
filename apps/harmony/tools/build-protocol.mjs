@@ -101,7 +101,7 @@ for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','zh-Hant-x-lzh','de',
       expandMessage: message.renderer.expandMessage,
       collapseMessage: message.renderer.collapseMessage,
     },
-    speakerFilter: settings.voiceSpeakerFilter,
+    speakerFilter: settings.voiceSpeakerFilter, speakerFiltered: message.voiceCall.notice.speakerFiltered,
     giftCard: {
       title: giftCard.title,
       from: giftCard.from,
