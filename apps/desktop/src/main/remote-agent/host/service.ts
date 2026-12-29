@@ -1182,7 +1182,7 @@ export function installRemoteAgentHost(options: {
         return canSwitchHostedPluginEngineAccount(providerId, hostSessionId, model, nativeSessionId, reservePercent);
       }
       if (readProviderGroup(providerId)?.autoSwitch === false) return false;
-      return await canSwitchHostedSubscriptionAccount(providerId, hostSessionId, model, reservePercent)
+      return await canSwitchHostedSubscriptionAccount(providerId, hostSessionId, model, reservePercent, nativeSessionId)
         && readProviderGroup(providerId)?.autoSwitch !== false;
     },
     checkHostedReserve: async ({ trust, providerId, hostSessionId, model, nativeSessionId, controllerReservePercent }) => {
