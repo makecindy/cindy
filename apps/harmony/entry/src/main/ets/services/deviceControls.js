@@ -16,7 +16,8 @@ export class DeviceControls {
   guard() {
     this.view.guard();
     const row = this.view.rows.get(this.target);
-    if (this.closed || this.view.kind !== 'devices' || !row || row.isSelf || row.remoteControlEnabled === false ||
+    if (this.closed || this.view.kind !== 'devices' || !row || row.isSelf || row.remoteControlExplicitlyDisabled === true ||
+      (row.remoteControlEnabled === false && (row.online === true || this.app.available(this.target))) ||
       !['darwin','win32','linux','macos','windows'].includes(row.platform)) unavailable();
   }
   call(host, channel, command, validate) {

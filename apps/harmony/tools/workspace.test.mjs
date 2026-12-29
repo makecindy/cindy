@@ -8305,7 +8305,7 @@ test('computer controls bind device, capability and account, including offline w
   app.session={id:'a'};
   const desktop={id:'desk',title:'Desk',platform:'darwin',online:true};
   const proxy={id:'proxy',title:'Proxy',platform:'win32',online:true};
-  const asleep={id:'asleep',title:'Asleep',platform:'linux',online:false,offline:true};
+  const asleep={id:'asleep',title:'Asleep',platform:'linux',online:false,offline:true,remoteControlEnabled:false};
   app.show({account:'a',relay:'online',devices:[desktop,proxy,asleep]});
   const sid='terminal_fixture';
   app.client={isLinkReady:()=>true,invoke:async(host,{channel,args},timeout,options)=>{
@@ -8354,6 +8354,12 @@ test('computer controls bind device, capability and account, including offline w
   await wake.perform('wake');
   assert.deepEqual(calls.at(-1).req,{op:'wake',targetDeviceId:'asleep'});
   assert.equal(calls.at(-1).host,'proxy');
+  asleep.remoteControlExplicitlyDisabled=true;
+  await assert.rejects(wake.perform('wake'));
+  delete asleep.remoteControlExplicitlyDisabled;
+  asleep.online=true;
+  await assert.rejects(wake.inspect());
+  asleep.online=false;
   app.session={id:'other'};
   await assert.rejects(wake.perform('wake'));
   view.close();
