@@ -23,13 +23,13 @@ function flatten(style: unknown): Style {
 }
 
 class Value {
-  static moved = () => {};
+  static moved = (_value: Value) => {};
   private listeners = new Map<string, () => void>();
   private nextListener = 0;
   constructor(public current: number) {}
   setValue(next: number) {
     this.current = next;
-    Value.moved();
+    Value.moved(this);
     for (const listener of [...this.listeners.values()]) listener();
   }
   addListener(listener: () => void) {
@@ -162,7 +162,14 @@ async function mountChat(os: 'android' | 'ios', arrives = false) {
   />;
   const view = render(chat(!arrives));
   const root = view.container;
-  Value.moved = () => reportLayouts(root);
+  let shownAheadOfReact: { fold: number; gap: number }[] | null = null;
+  Value.moved = value => {
+    if (shownAheadOfReact && [...root.querySelectorAll<Laid>('div')].some(node => node.laidStyle?.height === value)) {
+      const [fold, next] = [row('fold'), row('next')];
+      shownAheadOfReact.push({ fold: fold.bottom - fold.top, gap: next.top - fold.bottom });
+    }
+    reportLayouts(root);
+  };
   const observer = new MutationObserver(() => reportLayouts(root));
   observer.observe(root, { attributes: true, childList: true, subtree: true });
   const container = (name: string) => {
@@ -204,6 +211,12 @@ async function mountChat(os: 'android' | 'ios', arrives = false) {
       const { height } = (container('last').parentElement as Laid).laidStyle!;
       return typeof height === 'number' ? height - row('last').bottom : 'moves apart from the rows';
     },
+    tapWatchingWhatShowsAheadOfReact: async () => {
+      const shown: { fold: number; gap: number }[] = shownAheadOfReact = [];
+      await act(async () => root.querySelector<HTMLElement>('[data-tap]')!.click());
+      shownAheadOfReact = null;
+      return shown;
+    },
     gapBelow: () => row('next').top - row('fold').bottom,
   };
 }
@@ -225,7 +238,8 @@ describe.each(['ios', 'android'] as const)('rows below a folded row that closes 
     await chat.pass(400);
     expect([chat.foldHeight() > MESSAGE, chat.gapBelow()]).toEqual([true, 0]);
     const headerTop = chat.headerTop();
-    await chat.tap();
+    const shown = await chat.tapWatchingWhatShowsAheadOfReact();
+    expect(shown.filter(({ gap }) => gap !== 0)).toEqual([]);
     expect(chat.foldHeight()).toBe(HEADER);
     expect(chat.gapBelow()).toBe(0);
     expect(chat.headerTop()).toBe(headerTop);

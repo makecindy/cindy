@@ -88,20 +88,27 @@ export function ProcessDisclosureBody({ open, revision = open, instant = false, 
       return;
     }
     if (open && contentHeight === 0) return;
+    const settled = () => setDisclosure(current => current.revision === revision && current.open === open ? { revision, open, moving: false } : current);
+    const finishClosing = () => {
+      setMounted(false);
+      setUncovered(0);
+      onClosedRef.current?.();
+    };
+    if (!open && onResize && reduceMotion !== false) {
+      finishClosing();
+      settled();
+      onResize();
+      return;
+    }
     if (atRest.current && !open) height.setValue(furthest);
     atRest.current = false;
-    const settled = () => setDisclosure(current => current.revision === revision && current.open === open ? { revision, open, moving: false } : current);
     if (open && bounded && reduceMotion === false) return animateDisclosureOpening(height, furthest, settled);
     const resizing = onResize ? height.addListener(onResize) : null;
     const animation = Animated.timing(height, { toValue: open ? furthest : 0,
       duration: reduceMotion === false ? listDisclosureMotion.duration : 0, useNativeDriver: false });
     animation.start(({ finished }) => {
       if (!finished) return;
-      if (!open) {
-        setMounted(false);
-        setUncovered(0);
-        onClosedRef.current?.();
-      }
+      if (!open) finishClosing();
       settled();
     });
     return () => {
