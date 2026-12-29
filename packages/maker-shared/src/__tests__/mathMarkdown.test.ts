@@ -930,6 +930,22 @@ describe('命令参数不丢结构(#27779 review)', () => {
     expect(latexToUnicodeApproximation(source)).toBe(expected);
   });
 
+  it.each([
+    ["\\begin{alignat}{2}x&=1 & y&=2\\end{alignat}", "x =1 y =2"],
+    ["\\begin{alignat*}{2}x&=1 & y&=2\\end{alignat*}", "x =1 y =2"],
+    ["\\begin{alignedat}{2}x&=1 & y&=2\\end{alignedat}", "x =1 y =2"],
+    ["\\begin{bmatrix}1&0\\\\[6pt]0&1\\end{bmatrix}", "[1 0; 0 1]"],
+    ["\\begin{bmatrix}1&0\\\\*[2pt]0&1\\end{bmatrix}", "[1 0; 0 1]"],
+    ["\\begin{bmatrix}1&0\\\\ \t[0.5em]0&1\\end{bmatrix}", "[1 0; 0 1]"],
+    ["\\textcolor{red}{a\\ }b", "a b"],
+    ["\\boxed{\\begin{alignedat}{2}x&=1\\end{alignedat}}", "[x =1]"],
+    ["\\begin{matrix}1\\\\[6pt", "1; [6pt"],
+    ["\\begin{matrix}[2]x\\\\[1pt][3]y\\end{matrix}", "[2]x; [3]y"],
+  ])('keeps layout metadata out of both outputs: %s', (source, expected) => {
+    expect(inline(source)).toBe(expected);
+    expect(latexToUnicodeApproximation(source)).toBe(expected);
+  });
+
   it('行内根式也跨过无定界符环境判断整体幂分组', () => {
     expect(inline('\\begin{matrix}\\sqrt{x}\\end{matrix}^2')).toBe('(√x)²');
     expect(latexToUnicodeApproximation('\\begin{matrix}\\sqrt{x}\\end{matrix}^2')).toBe('(√x)²');

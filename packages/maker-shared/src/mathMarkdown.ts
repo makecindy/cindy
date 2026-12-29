@@ -853,6 +853,21 @@ function extendStarredCommandEnd(source: string, start: number, end: number): nu
   return getOwnRecordValue(LATEX_COMMAND_RENDERERS, starred) == null ? end : end + 1;
 }
 
+function skipLatexRowBreakOptions(source: string, from: number, groupEnds: ReadonlyMap<number, number>): number {
+  let cursor = source[from] === '*' ? from + 1 : from;
+  while (source[cursor] === ' ' || source[cursor] === '\t') cursor += 1;
+  const end = source[cursor] === '[' ? groupEnds.get(cursor) : undefined;
+  return end == null ? cursor : end + 1;
+}
+
+function skipLatexEnvironmentOptions(source: string, from: number, environment: string, groupEnds: ReadonlyMap<number, number>): number {
+  if (!/^(?:array|alignat|alignedat)\*?$/.test(environment)) return from;
+  let cursor = from;
+  while (cursor < source.length && /\s/.test(source[cursor])) cursor += 1;
+  const end = source[cursor] === '{' ? groupEnds.get(cursor) : undefined;
+  return end == null ? from : end + 1;
+}
+
 function mapAllChars(text: string, map: Record<string, string>): string | null {
   let out = '';
   for (const ch of text) {
@@ -981,7 +996,8 @@ function replaceLatexStructures(source: string, depth: number): string {
       return remember(scanOnly ? raw : { text: '{}', end: skipSpace(end) });
     }
     if (name === '\\') {
-      return remember(scanOnly ? raw : { text: '; ', end });
+      const cursor = skipLatexRowBreakOptions(source, end, groupEnds);
+      return remember({ text: scanOnly ? source.slice(start, cursor) : '; ', end: cursor });
     }
     const fraction = name === 'frac' || name === 'dfrac' || name === 'tfrac';
     const styleWrapper = LATEX_STYLE_WRAPPERS.has(name);
@@ -1011,10 +1027,7 @@ function replaceLatexStructures(source: string, depth: number): string {
       const envArg = readArg(end, nesting);
       const env = envArg ? envArg.text.trim() : '';
       let cursor = envArg ? envArg.end : end;
-      if (name === 'begin' && env === 'array') {
-        const spec = readArg(cursor, nesting);
-        if (spec) cursor = spec.end;
-      }
+      if (name === 'begin') cursor = skipLatexEnvironmentOptions(source, cursor, env, groupEnds);
       if (scanOnly) return remember({ text: source.slice(start, cursor), end: cursor });
       const delimiters = getOwnRecordValue(LATEX_ENV_DELIMITERS, env);
       return remember({
@@ -1186,6 +1199,10 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
     end = extendStarredCommandEnd(source, start, end);
     const raw = { text: source.slice(start, end), end };
     const name = source.slice(start + 1, end);
+    if (name === '\\') {
+      const cursor = skipLatexRowBreakOptions(source, end, groupEnds);
+      return remember({ text: source.slice(start, cursor), end: cursor });
+    }
     const fraction = name === 'frac' || name === 'dfrac' || name === 'tfrac';
     const styleWrapper = LATEX_STYLE_WRAPPERS.has(name);
     const renderer = getOwnRecordValue(LATEX_COMMAND_RENDERERS, name);
@@ -1224,6 +1241,12 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
       read += 1;
     }
     if (read < required) return remember(raw);
+    if (name === 'begin') {
+      const envStart = skipSpace(end);
+      const envEnd = groupEnds.get(envStart);
+      const environment = source[envStart] === '{' && envEnd != null ? source.slice(envStart + 1, envEnd).trim() : '';
+      cursor = skipLatexEnvironmentOptions(source, cursor, environment, groupEnds);
+    }
     return remember({ text: source.slice(start, cursor), end: cursor });
   };
 
@@ -1325,8 +1348,7 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
         continue;
       }
       if (nextCh === '\\') {
-        i += 2;
-        while (i < source.length && (source[i] === ' ' || source[i] === '\t')) i += 1;
+        i = skipLatexRowBreakOptions(source, i + 2, groupEnds);
         pushCoalesced(out, { kind: 'text', text: '; ' });
         continue;
       }
@@ -1377,10 +1399,7 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
         const arg = readArg(end, depth);
         const env = arg ? arg.text.trim() : '';
         let cursor = arg ? arg.end : end;
-        if (name === 'begin' && env === 'array') {
-          const spec = readArg(cursor, depth);
-          if (spec) cursor = spec.end;
-        }
+        if (name === 'begin') cursor = skipLatexEnvironmentOptions(source, cursor, env, groupEnds);
         const delimiters = getOwnRecordValue(LATEX_ENV_DELIMITERS, env);
         if (delimiters) {
           pushCoalesced(out, { kind: 'text', text: name === 'begin' ? delimiters[0] : delimiters[1] });
