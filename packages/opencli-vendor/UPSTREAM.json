@@ -303,6 +303,9 @@
     },
     "clis/twitter/reply-dm.js": {
       "upstreamSha256": "05b84cbb7c32c5ef0abd6011e14ae87f4e555befce37e646a45d101d1fa75302"
+    },
+    "clis/sinafinance/stock.js": {
+      "upstreamSha256": "935f4d226d0addad6d72da8d7a26c1331dcceaa70325a50788956b91ccc1b408"
     }
   },
   "files": {
@@ -1206,7 +1209,7 @@
     "clis/sinafinance/news.js": "aebf9d98decd8425ae83bc66d39702d0ef3b925a793ec5cbb48d4c5a4c6d6ec0",
     "clis/sinafinance/rolling-news.js": "f8892e96feeb9fb2c0acc338cb4bf05e863c910d49bc52a2144f0ec1f3325294",
     "clis/sinafinance/stock-rank.js": "47e0046029346a72b5fb557978a1798992f9b6378514eb6ae4a56f534740fd9d",
-    "clis/sinafinance/stock.js": "935f4d226d0addad6d72da8d7a26c1331dcceaa70325a50788956b91ccc1b408",
+    "clis/sinafinance/stock.js": "ffa9640888606608d426269a4a82d44aa217fe607227309041e8277d6a80569a",
     "clis/slock/attachment-download.js": "7563f45e77dc24481e6f6fbf546dddeda518ae38402983c3223e88333502eb11",
     "clis/slock/attachment-upload.js": "ea3c7aecb60d2b47d9349d3c7349ed301b97532a845d4f31053dbdf15a0e029c",
     "clis/slock/attachment-url.js": "7c4c0d3d63b9cd682c7f64f532b9f487db2af61793d7a476a43c0414272faeab",
