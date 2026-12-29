@@ -4,18 +4,28 @@ import type { StoredMobileVoiceCredential } from '@/session/mobileVoiceCredentia
 
 const STORAGE_KEY_PREFIX = 'xdt.mobileVoiceInteractionSound.v1';
 const STORAGE_SCOPES_KEY = `${STORAGE_KEY_PREFIX}.scopes`;
-const SCOPE_INDEX_SKIP_OPERATION = 'mobile_voice_interaction_sound_save';
-const SCOPE_INDEX_SKIP_LOG_THROTTLE_MS = 30_000;
+const SAVE_OPERATION = 'mobile_voice_interaction_sound_save';
+const CLEAR_OPERATION = 'mobile_voice_interaction_sound_clear';
+const STORAGE_FAILURE_LOG_THROTTLE_MS = 30_000;
 const KNOWN_STORAGE_ERROR_CODES: ReadonlySet<string> = new Set([
   'EACCES', 'EBUSY', 'EIO', 'ENOENT', 'ENOMEM', 'ENOSPC', 'EPERM', 'EROFS',
 ]);
 
 type ScopeIndexFailureStage = 'read_failed' | 'index_corrupt';
+type StorageFailureOperation = typeof SAVE_OPERATION | typeof CLEAR_OPERATION;
+type StorageFailureStage =
+  | ScopeIndexFailureStage
+  | 'data_read_failed'
+  | 'index_write_failed'
+  | 'data_write_failed'
+  | 'remove_failed'
+  | 'index_shrink_failed'
+  | 'index_remove_failed';
 type ScopeIndexReadResult =
   | { scopes: string[]; readable: true }
   | { scopes: string[]; readable: false; stage: ScopeIndexFailureStage; errorCode: string };
 
-const lastScopeIndexSkipLogAtMs = new Map<ScopeIndexFailureStage, number>();
+const lastStorageFailureLogAtMs = new Map<string, number>();
 
 let accountScope = '';
 const knownScopes = new Set<string>(['']);
@@ -137,22 +147,44 @@ function writeMobileVoiceInteractionSound(host: string, enabled: boolean, writeR
   const writing = persistQueue
     .catch(() => undefined)
     .then(async () => {
-      if (epoch !== cacheEpoch || scope !== accountScope || writeClearEpoch !== clearEpoch) return;
+      const isCurrentWrite = () =>
+        epoch === cacheEpoch && scope === accountScope && writeClearEpoch === clearEpoch;
+      if (!isCurrentWrite()) return;
       if (memoryCache.get(host) !== enabled) return;
       const storageKey = storageKeyForScope(scope);
-      const existing = await readStoredMap(storageKey);
-      if (!existing) return;
-      if (epoch !== cacheEpoch || scope !== accountScope || writeClearEpoch !== clearEpoch) return;
+      const stored = await readStoredMap(storageKey);
+      if (!stored.ok) {
+        if (isCurrentWrite()) {
+          recordStorageFailure(SAVE_OPERATION, 'data_read_failed', stored.errorCode);
+        }
+        return;
+      }
+      clearStorageFailureThrottle(SAVE_OPERATION, 'data_read_failed');
+      const existing = stored.map;
+      if (!isCurrentWrite()) return;
       if (memoryCache.get(host) !== enabled) return;
       existing[host] = enabled;
       let indexed = false;
       try {
         indexed = await addScopeToIndex(scope, () => writeClearEpoch === clearEpoch);
-      } catch {
+      } catch (error) {
+        if (isCurrentWrite()) {
+          recordStorageFailure(SAVE_OPERATION, 'index_write_failed', readKnownErrorCode(error));
+        }
         return;
       }
+      if (indexed) clearStorageFailureThrottle(SAVE_OPERATION, 'index_write_failed');
       if (!indexed || writeClearEpoch !== clearEpoch) return;
-      await AsyncStorage.setItem(storageKey, JSON.stringify(existing)).catch(() => undefined);
+      await AsyncStorage.setItem(storageKey, JSON.stringify(existing)).then(
+        () => {
+          clearStorageFailureThrottle(SAVE_OPERATION, 'data_write_failed');
+        },
+        (error) => {
+          if (isCurrentWrite()) {
+            recordStorageFailure(SAVE_OPERATION, 'data_write_failed', readKnownErrorCode(error));
+          }
+        },
+      );
     })
     .finally(() => {
       if (pendingWritesByScope.get(scope) === writing) pendingWritesByScope.delete(scope);
@@ -172,26 +204,50 @@ export function clearAllMobileVoiceInteractionSounds(): Promise<void> {
   updatedHostRevisions.clear();
   const clearing = persistQueue.catch(() => undefined).then(async () => {
     const persistedScopes = await readScopeIndex();
+    if (persistedScopes.readable) {
+      clearStorageFailureThrottle(CLEAR_OPERATION, 'read_failed');
+      clearStorageFailureThrottle(CLEAR_OPERATION, 'index_corrupt');
+    } else {
+      recordStorageFailure(CLEAR_OPERATION, persistedScopes.stage, persistedScopes.errorCode);
+    }
     for (const scope of persistedScopes.scopes) scopes.add(scope);
     const failedScopes: string[] = [];
+    const failedErrorCodes: string[] = [];
     await Promise.all(
       [...scopes].map(async (scope) => {
         try {
           await AsyncStorage.removeItem(storageKeyForScope(scope));
-        } catch {
+        } catch (error) {
           failedScopes.push(scope);
+          failedErrorCodes.push(readKnownErrorCode(error));
         }
       }),
     );
     if (failedScopes.length > 0) {
+      recordStorageFailure(CLEAR_OPERATION, 'remove_failed', failedErrorCodes[0] ?? 'UNKNOWN');
       for (const scope of failedScopes) knownScopes.add(scope);
       if (persistedScopes.readable) {
-        await AsyncStorage.setItem(STORAGE_SCOPES_KEY, JSON.stringify(failedScopes)).catch(() => undefined);
+        await AsyncStorage.setItem(STORAGE_SCOPES_KEY, JSON.stringify(failedScopes)).then(
+          () => {
+            clearStorageFailureThrottle(CLEAR_OPERATION, 'index_shrink_failed');
+          },
+          (error) => {
+            recordStorageFailure(CLEAR_OPERATION, 'index_shrink_failed', readKnownErrorCode(error));
+          },
+        );
       }
       return;
     }
+    clearStorageFailureThrottle(CLEAR_OPERATION, 'remove_failed');
     if (persistedScopes.readable) {
-      await AsyncStorage.removeItem(STORAGE_SCOPES_KEY).catch(() => undefined);
+      await AsyncStorage.removeItem(STORAGE_SCOPES_KEY).then(
+        () => {
+          clearStorageFailureThrottle(CLEAR_OPERATION, 'index_remove_failed');
+        },
+        (error) => {
+          recordStorageFailure(CLEAR_OPERATION, 'index_remove_failed', readKnownErrorCode(error));
+        },
+      );
     }
   }).finally(() => {
     if (pendingClear === clearing) pendingClear = null;
@@ -215,7 +271,7 @@ export function __resetMobileVoiceInteractionSoundCacheForTests(): void {
   pendingWritesByScope.clear();
   persistQueue = Promise.resolve();
   pendingClear = null;
-  resetScopeIndexWriteSkipDiagnostic();
+  resetStorageFailureDiagnosticsForTests();
 }
 
 function parseStoredMap(raw: string): Record<string, boolean> {
@@ -235,13 +291,16 @@ function parseStoredMap(raw: string): Record<string, boolean> {
   return result;
 }
 
-async function readStoredMap(storageKey: string): Promise<Record<string, boolean> | null> {
+type StoredMapReadResult =
+  | { ok: true; map: Record<string, boolean> }
+  | { ok: false; errorCode: string };
+
+async function readStoredMap(storageKey: string): Promise<StoredMapReadResult> {
   try {
     const raw = await AsyncStorage.getItem(storageKey);
-    if (raw === null) return {};
-    return parseStoredMap(raw);
-  } catch {
-    return null;
+    return { ok: true, map: raw === null ? {} : parseStoredMap(raw) };
+  } catch (error) {
+    return { ok: false, errorCode: readKnownErrorCode(error) };
   }
 }
 
@@ -254,14 +313,23 @@ function readKnownErrorCode(error: unknown): string {
   }
 }
 
-function recordScopeIndexWriteSkip(stage: ScopeIndexFailureStage, errorCode: string): void {
+function storageFailureKey(operation: StorageFailureOperation, stage: StorageFailureStage): string {
+  return `${operation}:${stage}`;
+}
+
+function recordStorageFailure(
+  operation: StorageFailureOperation,
+  stage: StorageFailureStage,
+  errorCode: string,
+): void {
   try {
+    const key = storageFailureKey(operation, stage);
     const now = Date.now();
-    const last = lastScopeIndexSkipLogAtMs.get(stage);
-    if (last !== undefined && now >= last && now - last < SCOPE_INDEX_SKIP_LOG_THROTTLE_MS) return;
-    lastScopeIndexSkipLogAtMs.set(stage, now);
+    const last = lastStorageFailureLogAtMs.get(key);
+    if (last !== undefined && now >= last && now - last < STORAGE_FAILURE_LOG_THROTTLE_MS) return;
+    lastStorageFailureLogAtMs.set(key, now);
     mobileDebugLog('warn', 'voice', 'interaction sound persist skipped', {
-      operation: SCOPE_INDEX_SKIP_OPERATION,
+      operation,
       stage,
       errorCode,
     });
@@ -269,8 +337,20 @@ function recordScopeIndexWriteSkip(stage: ScopeIndexFailureStage, errorCode: str
   }
 }
 
-function resetScopeIndexWriteSkipDiagnostic(): void {
-  lastScopeIndexSkipLogAtMs.clear();
+function clearStorageFailureThrottle(
+  operation: StorageFailureOperation,
+  stage: StorageFailureStage,
+): void {
+  lastStorageFailureLogAtMs.delete(storageFailureKey(operation, stage));
+}
+
+function resetScopeIndexReadFailureDiagnostic(): void {
+  clearStorageFailureThrottle(SAVE_OPERATION, 'read_failed');
+  clearStorageFailureThrottle(SAVE_OPERATION, 'index_corrupt');
+}
+
+function resetStorageFailureDiagnosticsForTests(): void {
+  lastStorageFailureLogAtMs.clear();
 }
 
 async function readScopeIndex(): Promise<ScopeIndexReadResult> {
@@ -288,7 +368,7 @@ async function readScopeIndex(): Promise<ScopeIndexReadResult> {
     }
     const raw: unknown = entry[1];
     if (raw === null) {
-      resetScopeIndexWriteSkipDiagnostic();
+      resetScopeIndexReadFailureDiagnostic();
       return { scopes: [], readable: true };
     }
     if (typeof raw !== 'string') {
@@ -307,7 +387,7 @@ async function readScopeIndex(): Promise<ScopeIndexReadResult> {
     if (scopes.length !== parsed.length) {
       return { scopes, readable: false, stage: 'index_corrupt', errorCode: 'INVALID_INDEX_ENTRY' };
     }
-    resetScopeIndexWriteSkipDiagnostic();
+    resetScopeIndexReadFailureDiagnostic();
     return { scopes, readable: true };
   } catch (error) {
     return { scopes: [], readable: false, stage: 'read_failed', errorCode: readKnownErrorCode(error) };
@@ -318,7 +398,7 @@ async function addScopeToIndex(scope: string, shouldContinue: () => boolean): Pr
   const index = await readScopeIndex();
   if (!shouldContinue()) return false;
   if (!index.readable) {
-    recordScopeIndexWriteSkip(index.stage, index.errorCode);
+    recordStorageFailure(SAVE_OPERATION, index.stage, index.errorCode);
     return false;
   }
   if (index.scopes.includes(scope)) return true;
