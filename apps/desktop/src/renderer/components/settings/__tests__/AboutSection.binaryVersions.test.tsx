@@ -138,6 +138,117 @@ describe('AboutSection agent binary versions', () => {
     expect(relaunchForHarnessUpdate).not.toHaveBeenCalled();
   });
 
+  it('uninstalls and reinstalls a managed CLI from the About menu', async () => {
+    let claudeDisabled = false;
+    const managedCli = vi.fn(async (kind: 'claude-code' | 'codex', action: 'get' | 'uninstall' | 'install') => {
+      if (kind === 'claude-code' && action === 'uninstall') claudeDisabled = true;
+      if (kind === 'claude-code' && action === 'install') claudeDisabled = false;
+      return { disabled: kind === 'claude-code' ? claudeDisabled : false, lockedByEnv: false, cleanupIncomplete: false };
+    });
+    Object.assign(window.electronAPI, { engineRoot: { managedCli } });
+    getBinaryVersion.mockImplementation((kind: 'claude-code' | 'codex', options?: { checkLatest?: boolean }) => {
+      if (kind === 'claude-code' && claudeDisabled) {
+        return Promise.resolve({
+          kind,
+          binaryPath: null,
+          version: null,
+          latestVersion: null,
+          updateAvailable: false,
+          latestCheckFailed: false,
+          error: 'engine_disabled',
+        });
+      }
+      return Promise.resolve(versionResult(kind, options, null));
+    });
+
+    renderRows();
+    await openMenu('Claude Code');
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'settings.about.harnessUninstallButton Claude Code' }));
+    await screen.findByText('settings.about.harnessUninstallDescription Claude Code');
+    fireEvent.click(screen.getByRole('button', { name: 'settings.about.harnessUninstallConfirm Claude Code' }));
+
+    await waitFor(() => expect(managedCli).toHaveBeenCalledWith('claude-code', 'uninstall'));
+    await screen.findByText('settings.about.version.uninstalled');
+
+    await openMenu('Claude Code');
+    expect(screen.getByText('settings.about.harnessUninstalledFootnote')).toBeTruthy();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'settings.about.harnessInstallButton Claude Code' }));
+
+    await waitFor(() => expect(managedCli).toHaveBeenCalledWith('claude-code', 'install'));
+    await waitFor(() => expect(screen.queryByText('settings.about.version.uninstalled')).toBeNull());
+  });
+
+  it('skips checkLatest on mount and locks reinstall when disabled by environment variable', async () => {
+    const managedCli = vi.fn(async (kind: 'claude-code' | 'codex') => ({
+      disabled: kind === 'claude-code',
+      lockedByEnv: kind === 'claude-code',
+    }));
+    Object.assign(window.electronAPI, { engineRoot: { managedCli } });
+    getBinaryVersion.mockImplementation((kind: 'claude-code' | 'codex', options?: { checkLatest?: boolean }) => {
+      if (kind === 'claude-code') {
+        return Promise.resolve({
+          kind,
+          binaryPath: null,
+          version: null,
+          latestVersion: null,
+          updateAvailable: false,
+          latestCheckFailed: false,
+          error: 'engine_disabled',
+        });
+      }
+      return Promise.resolve(versionResult(kind, options, null));
+    });
+
+    renderRows();
+    await screen.findByText('settings.about.version.uninstalled');
+    expect(getBinaryVersion).not.toHaveBeenCalledWith('claude-code', { checkLatest: true });
+
+    await openMenu('Claude Code');
+    expect(screen.getByRole('menuitem', { name: 'settings.about.harnessInstallButton Claude Code' }).getAttribute('aria-disabled')).toBe('true');
+    expect(screen.getByText('settings.about.harnessEnvDisabledFootnote')).toBeTruthy();
+  });
+
+  it('offers retry cleanup in disabled state when residual files remain', async () => {
+    let hasResidualFiles = true;
+    const managedCli = vi.fn(async (kind: 'claude-code' | 'codex', action: 'get' | 'uninstall' | 'install') => {
+      if (kind === 'claude-code' && action === 'uninstall') {
+        hasResidualFiles = false;
+      }
+      return {
+        disabled: kind === 'claude-code',
+        lockedByEnv: false,
+        cleanupIncomplete: false,
+        hasResidualFiles: kind === 'claude-code' ? hasResidualFiles : false,
+      };
+    });
+    Object.assign(window.electronAPI, { engineRoot: { managedCli } });
+    getBinaryVersion.mockImplementation((kind: 'claude-code' | 'codex', options?: { checkLatest?: boolean }) => {
+      if (kind === 'claude-code') {
+        return Promise.resolve({
+          kind,
+          binaryPath: null,
+          version: null,
+          latestVersion: null,
+          updateAvailable: false,
+          latestCheckFailed: false,
+          error: 'engine_disabled',
+        });
+      }
+      return Promise.resolve(versionResult(kind, options, null));
+    });
+
+    renderRows();
+    await screen.findByText('settings.about.version.uninstalled');
+
+    await openMenu('Claude Code');
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'settings.about.harnessCleanupResidualButton' }));
+
+    await waitFor(() => expect(managedCli).toHaveBeenCalledWith('claude-code', 'uninstall'));
+    await openMenu('Claude Code');
+    expect(screen.queryByRole('menuitem', { name: 'settings.about.harnessCleanupResidualButton' })).toBeNull();
+  });
+
   it('shows the existing not-ready state when Pi is unavailable', async () => {
     getState.mockResolvedValue({ currentVersion: null, restartRequired: false, official: { release: null }, upstream: { release: null }, operation: null });
     mockOnline({});

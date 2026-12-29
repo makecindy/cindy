@@ -6,8 +6,28 @@ export default {
   cases: {
     default: { about: 'Read one reply, add paragraph and table cell notes, then restore the original' },
     table: { about: 'Keep the current row visible when another batch arrives above the viewport' },
+    transform: { about: 'Restore the original reply while the translation call is still pending' },
   },
   async check(page, ui) {
+    if (ui.case === 'transform') {
+      const translate = page.getByRole('button', { name: '翻译', exact: true });
+      const original = page.getByText('The draft is ready for review.', { exact: true });
+      const replacement = page.getByText('草稿已准备好，可以审查。', { exact: true });
+      await original.hover();
+      await translate.click();
+      await replacement.hover();
+      await page.getByRole('button', { name: '正在翻译' }).and(page.locator('button[aria-busy="true"]:disabled')).waitFor();
+      await ui.capture('transforming');
+      await page.getByRole('button', { name: await ui.t('pluginUi.restoreOriginal') }).click();
+      await original.hover();
+      await ui.capture('restored');
+      if (ui.role === 'before') return;
+      await translate.and(page.locator('button[aria-busy="false"]:enabled')).waitFor({ timeout: 2000 });
+      await translate.click();
+      await replacement.waitFor();
+      await page.evaluate(() => window.dispatchEvent(new Event('finish-transform')));
+      return;
+    }
     const action = page.getByRole('button', { name: '术语注解', exact: true });
     if (ui.case === 'table') {
       const scroll = page.locator('[data-scroll-container]').first();

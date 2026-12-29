@@ -24,10 +24,8 @@ import {
   BotDmThreadPanel,
   type BotDmThreadPanelState,
 } from '@/features/bots/BotDmThreadViews';
-import {
-  formatTopicTabTitle,
-  type DmThreadTabState,
-} from '@/features/bots/botGroupSidebarSession';
+import type { DmThreadTabState } from '@/features/bots/botGroupSidebarSession';
+import { followDmTopicRead, newTopicTitle, topicTabTitle, useConfirmedDmTopicTitle } from '@/features/bots/dmTopicTitle';
 import type { BotChatIdentity } from '@/features/bots/BotSessionContentHeader';
 import {
   commitRemoteBotDmThreadSession,
@@ -45,6 +43,16 @@ function dmEnsureTitle(text: string | undefined): string {
 }
 
 export function DmThreadTabBody(props: TabKindBodyProps<DmThreadTabState>) {
+  const { state, ctx } = props;
+  const sessionTitle = topicTabTitle(useConfirmedDmTopicTitle(state.threadSessionId, state.deviceId));
+  const lastSave = useRef<string | null>(null);
+  useEffect(() => {
+    if (!sessionTitle || sessionTitle === state.title) return;
+    const save = JSON.stringify([ctx.sessionId, ctx.tabId, state.deviceId, state.threadSessionId, sessionTitle]);
+    if (lastSave.current === save) return;
+    lastSave.current = save;
+    ctx.patchState({ title: sessionTitle });
+  }, [ctx, sessionTitle, state.deviceId, state.threadSessionId, state.title]);
   return props.state.deviceId
     ? <RemoteDmThreadTabBody key={`${props.state.deviceId}:${props.state.rootSessionId}:${props.state.rootClientId}`} {...props} />
     : <LocalDmThreadTabBody {...props} />;
@@ -126,7 +134,7 @@ function RemoteDmThreadTabBody({
     const rootMessage = makerChatStore
       .getSnapshot(rootSessionId)
       .messages.find((message) => message.clientId === state.rootClientId);
-    const derivedTitle = formatTopicTabTitle(rootMessage?.content);
+    const derivedTitle = newTopicTitle(rootMessage?.content);
     if (derivedTitle && !titleRef.current) {
       titleRef.current = derivedTitle;
       ctx.patchState({ title: derivedTitle });
@@ -138,6 +146,7 @@ function RemoteDmThreadTabBody({
       ?? threadsRef.current.get(state.rootClientId)?.sessionId
       ?? projection?.id
       ?? null;
+    const keepReadTitle = knownSessionId ? followDmTopicRead(knownSessionId, deviceId) : null;
     void resolveRemoteBotDmThreadSession({
       deviceId,
       botId: state.botId,
@@ -166,6 +175,7 @@ function RemoteDmThreadTabBody({
         setPanelState({ kind: 'failed', message: tRef.current('bots.dmThread.openFailed') });
         return;
       }
+      if (resolved.session.id === knownSessionId) keepReadTitle?.(resolved.session.title);
       readySessionRef.current = resolved.session.id;
       setPanelState({ kind: 'ready', sessionId: resolved.session.id });
       if (resolved.session.id !== threadSessionIdRef.current) {
@@ -344,7 +354,7 @@ function LocalDmThreadTabBody({
     const rootMessage = makerChatStore
       .getSnapshot(rootSessionId)
       .messages.find((message) => message.clientId === state.rootClientId);
-    const derivedTitle = formatTopicTabTitle(rootMessage?.content);
+    const derivedTitle = newTopicTitle(rootMessage?.content);
     if (derivedTitle && !titleRef.current) {
       titleRef.current = derivedTitle;
       ctx.patchState({ title: derivedTitle });
