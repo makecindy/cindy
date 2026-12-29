@@ -924,7 +924,7 @@ const PI_ERROR_STATUS_KEYS = new Set(['code', 'status', 'statuscode', 'statustex
 const PI_ERROR_IGNORED_KEYS = new Set(['param', 'params', 'parameter', 'requestid', 'id', 'traceid', 'correlationid', 'object']);
 const PI_RECOVERABLE_STATUS_TEXT = /^(?:401|402|408|429|5\d{2})(?:$|[\s:])/;
 const PI_SERVER_ERROR_TEXT = /\b(?:internal[\s_-]?server[\s_-]?error|upstream[\s_-]?server[\s_-]?error|server[\s_-]?error|request[\s_-]?timeout)\b/i;
-const PI_RECOVERY_MAX_DEPTH = 6;
+const PI_RECOVERY_MAX_DEPTH = 12;
 const PI_RECOVERY_MAX_NODES = 128;
 
 function normalizePiErrorKey(key: string): string {
@@ -967,7 +967,7 @@ function hasPiRecoverySignal(root: Record<string, unknown>): boolean {
       const nested = parsePiRecoveryContainer(text);
       if (nested) {
         if (depth < PI_RECOVERY_MAX_DEPTH && queue.length < PI_RECOVERY_MAX_NODES) {
-          queue.push({ value: nested, depth: depth + 1, isStatusKey: false });
+          queue.push({ value: nested, depth, isStatusKey: false });
         }
         continue;
       }
@@ -1031,10 +1031,15 @@ function pi400ErrorEnvelope(rawError: string, signals: NonSecretErrorSignals) {
   if (!legacyRequest && !modelUnavailable && (signals.usageLimit || hasPiRecoverySignal(root))) {
     return { suppressReported400: true };
   }
+  const canShortenModelUnavailable = !modelUnavailable
+    || signals.errorStatus === undefined
+    || signals.errorStatus === 400
+    || signals.errorStatus === 404;
   return {
     errorStatus: 400,
     modelUnavailable,
-    message: whitespaceDelimited && detail && !detail.startsWith('{') && canShortenPiError(root, detail, modelUnavailable)
+    message: whitespaceDelimited && detail && !detail.startsWith('{')
+      && canShortenModelUnavailable && canShortenPiError(root, detail, modelUnavailable)
       ? '400: ' + detail : undefined,
   };
 }
@@ -1187,7 +1192,7 @@ function piAssistantErrorOf(rawError: string, api?: string): PiPendingAssistantE
     ? piUsageResetAtFromMessage(rawError, Date.now()) : null;
   const fallbackReason = api === 'openai-responses' && isPiConcurrencyLimit(rawError)
     ? UPSTREAM_OVERLOAD_REASON
-    : errorStatus === 400 && envelope?.modelUnavailable ? 'model_unavailable'
+    : (errorStatus === 400 || errorStatus === 404) && envelope?.modelUnavailable ? 'model_unavailable'
       : (errorStatus === 404 || signals.reason === 'model_unavailable') ? signals.reason : undefined;
   return {
     message: readableError,

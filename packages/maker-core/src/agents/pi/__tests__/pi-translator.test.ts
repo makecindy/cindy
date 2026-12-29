@@ -826,6 +826,34 @@ describe('pi translator', () => {
     disposePiTranslateContext(ctx);
   });
 
+  it.each(['agent_settled', 'auto_retry_end'] as const)(
+    'preserves model_unavailable when an inferred 404 is shortened and keeps unshortened details for 529 on %s',
+    terminal => {
+      const rejected404 = '400 {"error":{"type":"invalid_request_error","code":"model_not_found","message":"Request rejected (404)"}}';
+      const rejected529 = '400 {"error":{"type":"invalid_request_error","code":"model_not_found","message":"Request rejected (529)"}}';
+      for (const [rawError, expected] of [
+        [rejected404, { errorStatus: 404, reason: 'model_unavailable', message: '400: Request rejected (404)', sdkError: rejected404 }],
+        [rejected529, { errorStatus: 529, message: rejected529, sdkError: rejected529 }],
+      ] as const) {
+        const ctx = createPiTranslateContext(noopLogger);
+        const { queue, events } = makeQueue();
+        translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+        if (terminal === 'agent_settled') {
+          translatePiEvent(ev({ type: 'message_end', message: {
+            role: 'assistant', content: [], stopReason: 'error', errorMessage: rawError,
+          } }), queue, ctx);
+          translatePiEvent(ev({ type: terminal }), queue, ctx);
+        } else {
+          translatePiEvent(ev({ type: terminal, success: false, finalError: rawError }), queue, ctx);
+        }
+        const data = events.find(event => event.type === 'error')?.data;
+        expect(data).toMatchObject({ isTerminal: true, ...expected });
+        if (!('reason' in expected)) expect(data).not.toHaveProperty('reason');
+        disposePiTranslateContext(ctx);
+      }
+    },
+  );
+
   it.each([
     ...['insufficient_quota', 'billing_error', 'rate_limit_error', 'unknown_provider_error'].map(type =>
       ({ type, code: type, message: 'Account unavailable' })),
@@ -850,6 +878,24 @@ describe('pi translator', () => {
     { type: 'invalid_request_error', message: 'Provider request failed', cause: { cause: { stack: 'Error: connect ETIMEDOUT\n    at TCPConnectWrap' } } },
     { type: 'invalid_request_error', message: 'Provider request failed', details: [{ stderr: 'socket hang up' }] },
     { type: 'invalid_request_error', message: 'Provider request failed', errors: [{ name: 'ConnectTimeoutError', message: 'Connection timeout' }] },
+    {
+      type: 'invalid_request_error',
+      message: JSON.stringify({
+        error: {
+          type: 'invalid_request_error',
+          message: JSON.stringify({ error: { code: 'ECONNRESET' } }),
+        },
+      }),
+    },
+    {
+      type: 'invalid_request_error',
+      message: JSON.stringify({
+        error: {
+          type: 'invalid_request_error',
+          message: JSON.stringify({ error: { cause: { stack: 'Error: read ECONNRESET' } } }),
+        },
+      }),
+    },
   ])(
     'keeps non-request Pi 400 responses intact for recovery: %j', error => {
       const ctx = createPiTranslateContext(noopLogger);

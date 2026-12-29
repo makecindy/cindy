@@ -143,6 +143,7 @@ describe('Bot candidate recovery', () => {
         { error: { type: 'invalid_request_error', message: 'Provider request failed', cause: { stack: 'Error: read ECONNRESET' } } },
         { error: { type: 'invalid_request_error', message: 'Provider request failed', cause: { cause: { stack: 'Error: connect ETIMEDOUT\n    at TCPConnectWrap' } } } },
         { error: { type: 'invalid_request_error', message: 'Provider request failed', details: [{ stderr: 'socket hang up' }] } },
+        { error: { type: 'invalid_request_error', message: JSON.stringify({ error: { type: 'invalid_request_error', message: JSON.stringify({ error: { code: 'ECONNRESET' } }) } }) } },
       ].map(body => [undefined, { raw: '400 ' + JSON.stringify(body), exhaustedReason: 'pi-gateway-drop' }, true, null, null] as const),
       [undefined, {
         raw: '400: ' + JSON.stringify({ detail: JSON.stringify({ error: { type: 'invalid_request_error', status: 503, message: 'Upstream request failed' } }) }),
@@ -266,6 +267,14 @@ describe('Bot candidate recovery', () => {
       [404, '{"error":{"type":"model_not_found","message":"The model does not exist"}}', true, 'model', 'model'],
       [404, '404 {"code":"model_not_found","type":"invalid_request_error"}', true, 'model', 'model'],
       [400, { raw: '400 {"error":{"type":"invalid_request_error","code":"model_not_found","message":"Unknown model"}}' }, true, 'model', 'model'],
+      [404, { raw: '400 {"error":{"type":"invalid_request_error","code":"model_not_found","message":"Request rejected (404)"}}' }, true, 'model', 'model'],
+      [terminal === 'auto_retry_end' ? 400 : 404, {
+        raw: '400: {"error":{"type":"invalid_request_error","code":"model_not_found","message":"Request rejected (404)"}}',
+      }, true, 'model', 'model'],
+      [529, {
+        raw: '400 {"error":{"type":"invalid_request_error","code":"model_not_found","message":"Request rejected (529)"}}',
+        interrupted: true,
+      }, true, null, null],
       [400, {
         raw: '400 ' + JSON.stringify({ error: {
           type: 'invalid_request_error', message: JSON.stringify({ error: { code: 'model_not_found', message: 'Unknown model' } }),
