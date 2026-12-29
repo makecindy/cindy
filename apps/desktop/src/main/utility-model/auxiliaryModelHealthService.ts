@@ -14,6 +14,7 @@ import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js
 import { setAuxiliaryChainOutcomeListener } from './auxiliaryChainOutcomeSink.js';
 import { createAuxiliaryModelHealthService } from './auxiliaryModelHealthServiceCore.js';
 import { hasOneshotProviderCredential } from './oneshotProviderUsability.js';
+import { remoteUtilityText } from './remoteUtilityText.js';
 import { getEffectiveAuxiliaryModelRefs } from './resolveAuxiliaryModelChain.js';
 
 const desktopService = createAuxiliaryModelHealthService({
@@ -24,6 +25,7 @@ const desktopService = createAuxiliaryModelHealthService({
   hasCredential: (...args) => hasOneshotProviderCredential(...args),
   isCindyAiPaymentRequired: (model, agentKind) => isXdGatewayPaymentRequiredRoute(model, agentKind),
   cindyAiProviderName: () => getCindyAiProviderName(),
+  describeRemote: (route) => remoteUtilityText.describe(route),
   notify: () => notifyAppSettingsChanged(AUXILIARY_MODEL_HEALTH_SECTION),
   ownerKey: () => activeOwnerScopeKey(),
   log: createLogger('utility-model/auxiliary-model-health'),

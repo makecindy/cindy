@@ -95,6 +95,8 @@ export function PluginPublishDialog({
     if (!plugin) return null;
     if (plugin.publisherKind === 'official') return `${copy}.unavailable.officialGithubRequired`;
     if (!plugin.actions.submitUpdate) return `${copy}.permissionDenied`;
+    if (plugin.delistRequest?.status === 'pending')
+      return `${copy}.errors.PLUGIN_PENDING_DELIST_EXISTS`;
     if (plugin.latestSubmission?.reviewStatus === 'pending' && plugin.latestSubmission.revisionState === 'current')
       return `${copy}.errors.PLUGIN_PENDING_RELEASE_EXISTS`;
     if (plugin.market.version === local.version || plugin.latestSubmission?.version === local.version)
@@ -358,7 +360,7 @@ export function PluginPublishDialog({
             ) : null}
             {target === 'team' ? (
               <Button variant="primary" palette="confirmation" size="lg" loading={teamStarting}
-                disabled={!open || !teamItem || teamStarting || !navigator.onLine} onClick={startTeam}>{t(`${copy}.next`)}</Button>
+                disabled={!open || !teamItem || teamStarting || !navigator.onLine} onClick={startTeam}>{t('settings.ghosts.publish.confirm')}</Button>
             ) : null}
             {publicTarget && publicReady && pickerItem && currentPickerDraft?.prepared ? (
               <Button variant="primary" palette="confirmation" size="lg" loading={submitBusy} disabled={!open || submitBusy || !navigator.onLine}

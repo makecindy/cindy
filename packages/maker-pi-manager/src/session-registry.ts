@@ -43,6 +43,111 @@ const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const MAX_SESSIONS = 36;
 const KILL_GRACE_MS = 3_000;
 const KILL_CONFIRM_MS = 5_000;
+const DETACHED_CONTROL_FRAME_MAX_BYTES = 64 * 1024;
+const CONTROL_FRAME_PREFIX_RE = /^\s*\{\s*"type"\s*:\s*"(extension_ui_(?:request|response|close))"/;
+const MALFORMED_CONTROL_FRAME_PREFIX_RE = /^\s*\{\s*"type"\s*:\s*"(extension_ui_[A-Za-z0-9_]*)/;
+const MALFORMED_REORDERED_CONTROL_FRAME_RE = /^\s*\{[^{}]*[{,\s]"type"\s*:\s*"(extension_ui_[A-Za-z0-9_]*)/;
+const TOP_LEVEL_TYPE_PREFIX_RE = /^\s*\{\s*"type"\s*:\s*"/;
+const CONTROL_FRAME_OVERFLOW_PREFIX_RE = /^\s*\{?\s*"type"\s*:\s*"(extension_ui_[A-Za-z0-9_]*)/;
+const DETACHED_NON_BLOCKING_UI_METHODS = new Set([
+  'notify',
+  'setStatus',
+  'setWidget',
+  'setTitle',
+  'set_editor_text',
+]);
+const DETACHED_KNOWN_BLOCKING_UI_METHODS = new Set([
+  'input',
+  'confirm',
+  'select',
+  'editor',
+]);
+
+type ControlFrameLogType =
+  | 'extension_ui_request'
+  | 'extension_ui_response'
+  | 'extension_ui_close'
+  | 'extension_ui_unknown';
+
+type DetachedLineClassification =
+  | { kind: 'ordinary' }
+  | { kind: 'non-blocking-ui'; frameType: 'extension_ui_request'; method: string }
+  | { kind: 'blocking-control'; frameType: ControlFrameLogType; method?: string };
+
+function normalizeControlFrameLogType(rawType: string): ControlFrameLogType {
+  if (
+    rawType === 'extension_ui_request' ||
+    rawType === 'extension_ui_response' ||
+    rawType === 'extension_ui_close'
+  ) {
+    return rawType;
+  }
+  return 'extension_ui_unknown';
+}
+
+function matchMalformedControlFrameType(text: string): ControlFrameLogType | null {
+  const head = text.slice(0, 1024);
+  const direct = MALFORMED_CONTROL_FRAME_PREFIX_RE.exec(head);
+  if (direct) return normalizeControlFrameLogType(direct[1]);
+  if (TOP_LEVEL_TYPE_PREFIX_RE.test(head)) return null;
+  const reordered = MALFORMED_REORDERED_CONTROL_FRAME_RE.exec(head)?.[1];
+  return reordered ? normalizeControlFrameLogType(reordered) : null;
+}
+
+function matchOverflowControlFrameType(text: string): ControlFrameLogType | null {
+  const head = text.slice(0, 1024);
+  const direct = CONTROL_FRAME_OVERFLOW_PREFIX_RE.exec(head);
+  if (direct) return normalizeControlFrameLogType(direct[1]);
+  if (TOP_LEVEL_TYPE_PREFIX_RE.test(head)) return null;
+  const reordered = MALFORMED_REORDERED_CONTROL_FRAME_RE.exec(head)?.[1];
+  return reordered ? normalizeControlFrameLogType(reordered) : null;
+}
+
+function classifyDetachedStdoutLine(line: string): DetachedLineClassification {
+  if (!line) return { kind: 'ordinary' };
+  const prefixMatch = CONTROL_FRAME_PREFIX_RE.exec(line);
+  const candidate = prefixMatch !== null || (line.startsWith('{') && line.includes('"extension_ui_'));
+  if (!candidate) return { kind: 'ordinary' };
+
+  if (
+    line.length > DETACHED_CONTROL_FRAME_MAX_BYTES ||
+    Buffer.byteLength(line, 'utf8') > DETACHED_CONTROL_FRAME_MAX_BYTES
+  ) {
+    const frameType = prefixMatch
+      ? normalizeControlFrameLogType(prefixMatch[1])
+      : matchMalformedControlFrameType(line);
+    return frameType ? { kind: 'blocking-control', frameType } : { kind: 'ordinary' };
+  }
+
+  try {
+    const parsed = JSON.parse(line) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const record = parsed as Record<string, unknown>;
+      const type = record.type;
+      if (type === 'extension_ui_response' || type === 'extension_ui_close') {
+        return { kind: 'blocking-control', frameType: type };
+      }
+      if (type === 'extension_ui_request') {
+        const method = typeof record.method === 'string' ? record.method : undefined;
+        if (method && DETACHED_NON_BLOCKING_UI_METHODS.has(method)) {
+          return { kind: 'non-blocking-ui', frameType: 'extension_ui_request', method };
+        }
+        return {
+          kind: 'blocking-control',
+          frameType: 'extension_ui_request',
+          method: method && DETACHED_KNOWN_BLOCKING_UI_METHODS.has(method) ? method : 'unknown',
+        };
+      }
+      return { kind: 'ordinary' };
+    }
+  } catch {
+  }
+
+  const malformedType = prefixMatch
+    ? normalizeControlFrameLogType(prefixMatch[1])
+    : matchMalformedControlFrameType(line);
+  return malformedType ? { kind: 'blocking-control', frameType: malformedType } : { kind: 'ordinary' };
+}
 
 export class PiSessionRegistry {
   private readonly sessions = new Map<string, PiSessionState>();
@@ -383,19 +488,20 @@ export class PiSessionRegistry {
       this.logger.warn('session socket error', { sessionId, error: err.message });
     });
 
-    let detachedBuffer = '';
-    const isControlFrame = (text: string): boolean =>
-      /^\s*\{\s*"type"\s*:\s*"extension_ui_(request|response|close)"/.test(text);
+    let detachedParts: Buffer[] = [];
+    let detachedBytes = 0;
+    const takeDetachedBytes = () => {
+      const data = detachedParts.length === 1 ? detachedParts[0] : Buffer.concat(detachedParts, detachedBytes);
+      detachedParts = [];
+      detachedBytes = 0;
+      return data;
+    };
     child.stdout.on('data', (chunk: Buffer) => {
       state.lastActivity = Date.now();
       state.lastActivityMono = process.hrtime.bigint();
       const conn = state.attachedSocket;
       if (conn && !conn.destroyed) {
-        if (detachedBuffer.length > 0) {
-          const prefix = detachedBuffer;
-          detachedBuffer = '';
-          conn.write(prefix);
-        }
+        if (detachedBytes > 0) conn.write(takeDetachedBytes());
         const ok = conn.write(chunk, (err) => {
           if (err && state.attachedSocket === conn) {
             state.attachedSocket = null;
@@ -414,16 +520,28 @@ export class PiSessionRegistry {
           conn.once('close', resume);
         }
       } else {
-        detachedBuffer += chunk.toString('utf8');
-        let nl = detachedBuffer.indexOf('\n');
-        while (nl >= 0) {
-          const line = detachedBuffer.slice(0, nl).trim();
-          detachedBuffer = detachedBuffer.slice(nl + 1);
-          if (line && isControlFrame(line)) {
-            const frameType = /"type"\s*:\s*"([^"]+)"/.exec(line)?.[1] ?? 'unknown';
+        let start = 0;
+        while (start < chunk.length) {
+          const nl = chunk.indexOf(0x0a, start);
+          const part = chunk.subarray(start, nl === -1 ? chunk.length : nl);
+          detachedParts.push(part);
+          detachedBytes += part.length;
+          if (nl === -1) break;
+          start = nl + 1;
+          const line = takeDetachedBytes().toString('utf8').trim();
+          const classification = classifyDetachedStdoutLine(line);
+          if (classification.kind === 'non-blocking-ui') {
+            this.logger.debug?.('pi discarded non-blocking extension UI frame while detached', {
+              sessionId,
+              frameType: classification.frameType,
+              method: classification.method,
+              frameLength: line.length,
+            });
+          } else if (classification.kind === 'blocking-control') {
             this.logger.warn('pi dropped a control frame while detached — killing session (fail-closed)', {
               sessionId,
-              frameType,
+              frameType: classification.frameType,
+              ...(classification.method ? { method: classification.method } : {}),
               frameLength: line.length,
             });
             void this.killChild(state, { allowAttached: true })
@@ -440,14 +558,13 @@ export class PiSessionRegistry {
               });
             return;
           }
-          nl = detachedBuffer.indexOf('\n');
         }
-        if (detachedBuffer.length > 64 * 1024) {
-          if (/^\{?"type"\s*:\s*"extension_ui_/.test(detachedBuffer)) {
-            const frameType = /"type"\s*:\s*"([^"]+)"/.exec(detachedBuffer)?.[1] ?? 'unknown';
+        if (detachedBytes > DETACHED_CONTROL_FRAME_MAX_BYTES) {
+          const overflowType = matchOverflowControlFrameType(takeDetachedBytes().toString('utf8'));
+          if (overflowType) {
             this.logger.warn('pi detached buffer overflowed with control frame prefix — killing session (fail-closed)', {
               sessionId,
-              frameType,
+              frameType: overflowType,
             });
             void this.killChild(state, { allowAttached: true })
               .then((killed) => {
@@ -463,7 +580,6 @@ export class PiSessionRegistry {
               });
             return;
           }
-          detachedBuffer = '';
         }
       }
     });

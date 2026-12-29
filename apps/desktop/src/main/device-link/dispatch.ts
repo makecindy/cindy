@@ -8428,7 +8428,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     await timing.measure('persist', () => persistRemoteSetting(payload.channel, payload.args ?? [], result));
     const projected = await timing.measure('project', async () => projectInvokeResultForTunnel(
         payload.channel,
-        await projectRemoteSessionResult(payload.channel, result),
+        await projectRemoteSessionResult(payload.channel, result, getDeviceLinkInvokeContext()?.sharedTask ? undefined : src),
         subscriptions.controllerSupports(
           src,
           CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2,

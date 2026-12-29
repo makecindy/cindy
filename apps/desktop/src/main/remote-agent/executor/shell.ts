@@ -259,6 +259,7 @@ class OutputBuffer {
 
 export interface RunOptions {
   cwd: string;
+  onLocalProcess?(child: ChildProcess): void;
   timeoutMs?: number;
   signal?: AbortSignal;
   env?: NodeJS.ProcessEnv;
@@ -323,6 +324,7 @@ export function runOnce(script: string, opts: RunOptions): Promise<RunResult> {
         reject(error);
         return;
       }
+      opts.onLocalProcess?.(child);
       const buffer = new OutputBuffer(RUN_MAX_OUTPUT_BYTES);
       let timedOut = false;
       let aborted = false;
@@ -494,6 +496,7 @@ function stopBackgroundChild(job: BackgroundJob): Promise<void> {
 
 export interface ShellSessionOptions {
   env?: () => NodeJS.ProcessEnv;
+  onLocalProcess?(child: ChildProcess): void;
   workingDir: string;
   isAllowedCwd: (cwd: string) => boolean;
   tempDir?: string;
@@ -537,7 +540,7 @@ export class ShellSession {
     const signal = options.signal
       ? AbortSignal.any([this.foregroundAbort.signal, options.signal])
       : this.foregroundAbort.signal;
-    return runOnce(script, { ...options, signal });
+    return runOnce(script, { ...options, signal, onLocalProcess: this.opts.onLocalProcess });
   }
 
   async run(command: string, startCwd: string, timeoutMs: number | undefined, signal?: AbortSignal): Promise<ShellCommandResult> {
@@ -639,6 +642,7 @@ export class ShellSession {
       return { text: `Failed to start command: ${(error as Error).message}`, isError: true };
     }
     fs.closeSync(out);
+    this.opts.onLocalProcess?.(child);
     const kind = classifyBackgroundCommand(command);
     const notifyOnExit = this.opts.onBackgroundJobExit !== undefined && kind === 'work';
     const workTimeoutMs = kind === 'work'
