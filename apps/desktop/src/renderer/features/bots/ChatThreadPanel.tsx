@@ -19,6 +19,8 @@ import { Tip } from '@/components/ui/tooltip';
 import { RenameTopicDialog } from './RenameTopicDialog';
 import { useAttachments } from '@/hooks/useAttachments';
 import { useGroupAttachmentDrop } from '@/hooks/useGroupAttachmentDrop';
+import { JumpToBottomChip } from '@/components/chat/JumpToBottomChip';
+import { useJumpToBottomVisibility } from '@/components/chat/useJumpToBottomVisibility';
 import { ShareSelectionBar } from '@/components/chat/ShareSelectionBar';
 import { shareSelectionStore, useShareSelectionActive } from '@/components/chat/shareSelectionStore';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
@@ -242,6 +244,8 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const mentionPositionLocked = useRef(false);
   useEffect(() => { mentionPositionLocked.current = false; }, [rootId]);
   const processScroll = useProcessDisclosureScroll(scrollRef, contentRef, stickToBottomRef, STICK_TO_BOTTOM_PX);
+  const previousScrollTop = useRef(0);
+  const jumpDown = useJumpToBottomVisibility();
   const resumeFollow = useCallback(() => {
     mentionPositionLocked.current = false;
     processScroll.resumeFollow();
@@ -1070,6 +1074,14 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     if (!wasFollowing && stickToBottomRef.current) refreshRef.current();
     acknowledgeTaskResults();
   };
+  const jumpToBottom = () => {
+    const element = scrollRef.current;
+    if (!element) return;
+    navigateTimeline(() => {
+      resumeFollow();
+      pinToBottom(element);
+    });
+  };
 
   const onRootResolvedRef = useRef(onRootResolved);
   onRootResolvedRef.current = onRootResolved;
@@ -1298,10 +1310,14 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
             onPointerUp={processScroll.onPointerUp}
             onPointerCancel={processScroll.onPointerUp}
             onScroll={event => {
+              const element = event.currentTarget;
               navigateTimeline(() => {
                 const following = processScroll.onScroll(event);
                 stickToBottomRef.current = !mentionPositionLocked.current && following;
               });
+              const atBottom = element.scrollHeight - element.scrollTop - element.clientHeight < STICK_TO_BOTTOM_PX;
+              jumpDown.onScroll(element.scrollTop - previousScrollTop.current, atBottom);
+              previousScrollTop.current = element.scrollTop;
               syncFollowFloating();
             }}>
           <div ref={contentRef} className="flex min-w-0 flex-col">
@@ -1350,6 +1366,11 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
             ) : null}
             </div>
           </div>
+          {!sharing ? (
+            <div inert={!jumpDown.visible}>
+              <JumpToBottomChip visible={jumpDown.visible} bottomOffset={12} onClick={jumpToBottom} />
+            </div>
+          ) : null}
         </div>
         {sharing ? (
           <div className="shrink-0 pb-5">
