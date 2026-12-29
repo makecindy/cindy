@@ -147,6 +147,88 @@ describe('runDbSlimmingMaintenanceInWorker', () => {
     vi.useRealTimers();
   });
 
+  it.each(['start', 'commit'] as const)('terminates and preserves classification when sending %s fails', async command => {
+    vi.useFakeTimers();
+    const child = new FakeUtilityProcess();
+    const controller = new AbortController();
+    const brokenPipe = Object.assign(new Error('IPC pipe closed'), { code: 'EPIPE' });
+    const send = vi.spyOn(child, 'postMessage').mockImplementation(message => {
+      if ((message as { type: string }).type === command) throw brokenPipe;
+    });
+    const rejected = vi.fn();
+    const pending = runDbSlimmingMaintenanceInWorker({
+      userDataDir: 'test-data', dbFilePath: 'test-data/owner.db', request: createRequest(),
+      signal: controller.signal, log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    }, () => child).catch(rejected);
+    if (command === 'commit') child.emit('message', { type: 'ready' });
+    const type = command === 'start' ? 'ready' : 'commit-ready';
+    expect(() => child.emit('message', { type })).not.toThrow();
+    expect(() => child.emit('message', { type })).not.toThrow();
+    controller.abort();
+    expect(child.kill).toHaveBeenCalledOnce();
+    expect(send.mock.calls.filter(([message]) => (message as { type: string }).type === command)).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(1);
+    await Promise.resolve();
+    expect(rejected).not.toHaveBeenCalled();
+    child.emit('exit', 1);
+    await pending;
+    expect(rejected).toHaveBeenCalledExactlyOnceWith(expect.any(
+      command === 'start' ? DbSlimmingWorkerStartupError : DbSlimmingWorkerPreReplacementError,
+    ));
+    expect(rejected.mock.calls[0]?.[0]).toMatchObject({ cause: brokenPipe });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('retains the writer lease when start cannot be sent and the child does not exit', async () => {
+    vi.useFakeTimers();
+    const child = new FakeUtilityProcess();
+    child.kill.mockReturnValue(false);
+    const brokenPipe = Object.assign(new Error('IPC pipe closed'), { code: 'EPIPE' });
+    vi.spyOn(child, 'postMessage').mockImplementation(() => { throw brokenPipe; });
+    const pending = runDbSlimmingMaintenanceInWorker({
+      userDataDir: 'test-data', dbFilePath: 'test-data/owner.db', request: createRequest(),
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    }, () => child).catch((error: unknown) => error);
+    expect(() => child.emit('message', { type: 'ready' })).not.toThrow();
+    expect(child.kill).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(DB_SLIMMING_WORKER_TERMINATION_TIMEOUT_MS);
+    const error = await pending;
+    if (!(error instanceof DbSlimmingWorkerTerminationUnconfirmedError)) {
+      throw new Error('expected unconfirmed termination');
+    }
+    expect(error.cause).toBe(brokenPipe);
+    const release = vi.fn();
+    expect(deferReleaseUntilDbSlimmingWorkerTermination(error, release)).toBe(true);
+    await Promise.resolve();
+    expect(release).not.toHaveBeenCalled();
+    child.emit('exit', 1);
+    await error.terminationConfirmed;
+    expect(release).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('sends commit once and keeps cancellation disabled after commit dispatch', async () => {
+    const child = new FakeUtilityProcess();
+    const controller = new AbortController();
+    const pending = runDbSlimmingMaintenanceInWorker({
+      userDataDir: 'test-data', dbFilePath: 'test-data/owner.db', request: createRequest(),
+      signal: controller.signal, log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    }, () => child).catch((error: unknown) => error);
+    child.emit('message', { type: 'ready' });
+    child.emit('message', { type: 'commit-ready' });
+    child.emit('message', { type: 'commit-ready' });
+    child.emit('message', {
+      type: 'progress', progress: { phase: 'cleaning', progress: 40, cancellable: true },
+    });
+    controller.abort();
+    child.emit('exit', 1);
+    expect(child.posted.filter(message => (message as { type: string }).type === 'commit')).toHaveLength(1);
+    expect(child.kill).not.toHaveBeenCalled();
+    const error = await pending;
+    expect(error?.constructor).toBe(Error);
+    expect(error).toMatchObject({ message: 'database cleanup process exited with code 1' });
+  });
+
   it('allows proportionally more inactivity time for a 20 GiB database', () => {
     expect(dbSlimmingWorkerInactivityTimeoutMs(20 * 1024 ** 3)).toBe(45 * 60_000);
   });

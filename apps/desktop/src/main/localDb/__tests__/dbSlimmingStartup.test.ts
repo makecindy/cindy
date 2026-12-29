@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,10 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { RunDbSlimmingMaintenanceOptions } from '../dbSlimmingMaintenance';
 import { runPendingDbSlimmingAtStartup } from '../dbSlimmingStartup';
+import * as sqliteVecLoader from '../sqliteVecLoader';
 import {
   DbSlimmingCancelledError,
   DbSlimmingWorkerPreReplacementError,
   DbSlimmingWorkerStartupError,
+  runDbSlimmingMaintenanceInWorker,
 } from '../dbSlimmingWorkerClient';
 import {
   cancelDbSlimmingStartupProgress,
@@ -403,6 +406,43 @@ describe('runPendingDbSlimmingAtStartup', () => {
       status: 'failed',
       reason: 'cleanup-failed',
     });
+  });
+
+  it('continues startup when dispatching commit fails and the utility process exits', async () => {
+    const pending = request();
+    writeDbSlimmingRequest(tmpDir, pending);
+    fs.writeFileSync(dbFilePath, 'original database');
+    vi.spyOn(sqliteVecLoader, 'resolveSqliteVecExtPath').mockReturnValue(path.join(tmpDir, 'vec0'));
+    const child = Object.assign(new EventEmitter(), {
+      postMessage: vi.fn((message: { type: string }) => {
+        if (message.type === 'commit') throw Object.assign(new Error('IPC pipe closed'), { code: 'EPIPE' });
+      }),
+      kill: vi.fn(() => true),
+    });
+    const outcome = await runPendingDbSlimmingAtStartup({
+      userDataDir: tmpDir, dbFilePath, ownerId: pending.ownerId, leaseKind: 'writer',
+      loadVectorExtension: () => false, log,
+      runMaintenance: async options => {
+        const result = runDbSlimmingMaintenanceInWorker(options, () => child);
+        try {
+          child.emit('message', { type: 'ready' });
+          child.emit('message', { type: 'commit-ready' });
+          child.emit('message', { type: 'commit-ready' });
+        } finally {
+          child.emit('exit', 1);
+          void result.catch(() => undefined);
+        }
+        return result;
+      },
+    });
+    expect(outcome).toMatchObject({
+      handled: true, originalDatabaseReady: true,
+      result: { status: 'failed', reason: 'cleanup-failed' },
+    });
+    expect(child.postMessage.mock.calls.filter(([message]) => message.type === 'commit')).toHaveLength(1);
+    expect(child.kill).toHaveBeenCalledOnce();
+    expect(readDbSlimmingRequest(tmpDir)).toBeNull();
+    expect(fs.readFileSync(dbFilePath, 'utf8')).toBe('original database');
   });
 
   it('continues startup after a utility process failure before replacement', async () => {

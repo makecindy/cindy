@@ -331,6 +331,7 @@ export function runDbSlimmingMaintenanceInWorker(
       if (settled || terminationRequested) return;
       terminationRequested = true;
       timeoutError = error;
+      clearInterval(vacuumProgressTimer);
       if (watchdogTimer) clearTimeout(watchdogTimer);
       try {
         child.kill();
@@ -340,6 +341,16 @@ export function runDbSlimmingMaintenanceInWorker(
         return;
       }
       armTerminationConfirmation();
+    };
+
+    const sendCommand = (command: DbSlimmingProcessCommand): boolean => {
+      try {
+        child.postMessage(command);
+        return true;
+      } catch (error) {
+        requestTermination(error instanceof Error ? error : new Error(String(error), { cause: error }));
+        return false;
+      }
     };
 
     const armWatchdog = (timeoutMs: number, stage: string): void => {
@@ -352,7 +363,7 @@ export function runDbSlimmingMaintenanceInWorker(
     };
 
     const cancel = (): void => {
-      if (settled || !cancellable || cancelRequested) return;
+      if (settled || terminationRequested || !cancellable) return;
       cancelRequested = true;
       terminationRequested = true;
       if (watchdogTimer) clearTimeout(watchdogTimer);
@@ -381,14 +392,12 @@ export function runDbSlimmingMaintenanceInWorker(
     vacuumProgressTimer.unref?.();
 
     child.on('message', (message: unknown) => {
-      if (terminationRequested) return;
+      if (settled || terminationRequested) return;
       if (!message || typeof message !== 'object' || Array.isArray(message)) return;
       const typed = message as DbSlimmingProcessMessage;
       if (typed.type === 'ready') {
         if (ready || cancelRequested) return;
-        ready = true;
-        armWatchdog(inactivityTimeoutMs, 'running database cleanup');
-        child.postMessage({
+        if (!sendCommand({
           type: 'start',
           input: {
             userDataDir: options.userDataDir,
@@ -396,23 +405,24 @@ export function runDbSlimmingMaintenanceInWorker(
             request: options.request,
             sqliteVecExtensionPath: resolveSqliteVecExtPath(),
           },
-        });
+        })) return;
+        ready = true;
+        armWatchdog(inactivityTimeoutMs, 'running database cleanup');
         return;
       }
       if (isProgressMessage(typed)) {
         lastProgress = Math.max(lastProgress, typed.progress.progress);
         lastPhase = typed.progress.phase;
-        cancellable = typed.progress.cancellable;
+        cancellable = !commitSent && typed.progress.cancellable;
         armWatchdog(inactivityTimeoutMs, `running phase ${typed.progress.phase}`);
-        options.onProgress?.({ ...typed.progress, progress: lastProgress });
+        options.onProgress?.({ ...typed.progress, progress: lastProgress, cancellable });
         return;
       }
       if (typed.type === 'commit-ready') {
-        if (cancelRequested) return;
+        if (!ready || commitSent || !sendCommand({ type: 'commit' })) return;
         cancellable = false;
         commitSent = true;
         armWatchdog(inactivityTimeoutMs, 'committing the cleaned database');
-        child.postMessage({ type: 'commit' });
         return;
       }
       if (typed.type === 'log') {
