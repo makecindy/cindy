@@ -136,6 +136,19 @@ function makeMessageId(roomIndex: number, seq: number): string {
   return `50000000-0000-4000-8${String(roomIndex).padStart(3, '0')}-${String(seq).padStart(12, '0')}`;
 }
 
+interface RoomMessageFixture {
+  id: string;
+  seq: string;
+  authorId: string;
+  author: { kind: string; name: string };
+  content: Array<{ type: string; text: string }>;
+  createdAt: string;
+  deleted: boolean;
+  threadRootId: string | null;
+  replyCount?: number;
+  revision?: number;
+}
+
 interface RoomFixture {
   index: number;
   id: string;
@@ -143,16 +156,8 @@ interface RoomFixture {
   cursor: number;
   revision: number;
   updatedAt: string;
-  messages: Array<{
-    id: string;
-    seq: string;
-    authorId: string;
-    author: { kind: string; name: string };
-    content: Array<{ type: string; text: string }>;
-    createdAt: string;
-    deleted: boolean;
-    threadRootId: string | null;
-  }>;
+  messages: RoomMessageFixture[];
+  changeLog: Array<{ cursor: number; type: string; entityId: string; data: { message: RoomMessageFixture } }>;
 }
 
 function createRooms(count: number): Map<string, RoomFixture> {
@@ -179,6 +184,7 @@ function createRooms(count: number): Map<string, RoomFixture> {
           threadRootId: null,
         },
       ],
+      changeLog: [],
     });
   }
   return map;
@@ -301,6 +307,28 @@ describe('Chat Server room subscription limits, pacing, error rollback, and fall
           })),
         };
       }
+      const changesMatch = /^\/changes\?(.+)$/.exec(route);
+      if (changesMatch) {
+        const params = new URLSearchParams(changesMatch[1]!);
+        const scope = params.get('scope') ?? '';
+        const after = Number(params.get('after') ?? '0');
+        const limit = Number(params.get('limit') ?? '100');
+        if (scope.startsWith('conversation:')) {
+          const room = roomsMap.get(scope.slice(13));
+          if (!room) return { status: 404, body: { error: { code: 'CONVERSATION_NOT_FOUND' } } };
+          const eligible = room.changeLog.filter(entry => entry.cursor > after);
+          const slice = eligible.slice(0, limit);
+          const cursor = slice.length ? String(slice.at(-1)!.cursor) : String(Math.max(after, room.cursor));
+          return {
+            body: {
+              cursor,
+              changes: slice.map(({ type, entityId, data }) => ({ type, entityId, data })),
+              hasMore: eligible.length > limit,
+            },
+          };
+        }
+        return { body: { cursor: String(after), changes: [], hasMore: false } };
+      }
       const snapMatch = /^\/conversations\/([^/]+)\/snapshot$/.exec(route);
       if (snapMatch) {
         const id = snapMatch[1]!;
@@ -326,16 +354,29 @@ describe('Chat Server room subscription limits, pacing, error rollback, and fall
               ...(omitListHead ? {} : { head: String(room.cursor) }),
             },
             members,
-            messages: room.messages,
+            messages: room.messages.slice(0, 100),
             cursor: String(room.cursor),
             reads: [{ thread_key: 'main', read_seq: '0', muted: false }],
           },
         };
       }
-      const msgListMatch = /^\/conversations\/([^/]+)\/messages\?/.exec(route);
+      const msgListMatch = /^\/conversations\/([^/]+)\/messages\?(.+)$/.exec(route);
       if (msgListMatch) {
         const room = roomsMap.get(msgListMatch[1]!);
-        return { body: room?.messages ?? [] };
+        if (!room) return { body: [] };
+        const params = new URLSearchParams(msgListMatch[2]!);
+        const threadRootId = params.get('threadRootId');
+        const before = params.get('before');
+        const after = params.get('after');
+        const limit = Number(params.get('limit') ?? '100');
+        let rows = room.messages.filter(m => (threadRootId ? m.threadRootId === threadRootId : !m.threadRootId));
+        if (before !== null) rows = rows.filter(m => BigInt(m.seq) < BigInt(before));
+        if (after !== null) {
+          rows = rows
+            .filter(m => BigInt(m.seq) > BigInt(after))
+            .sort((a, b) => (BigInt(a.seq) < BigInt(b.seq) ? -1 : BigInt(a.seq) > BigInt(b.seq) ? 1 : 0));
+        }
+        return { body: rows.slice(0, limit) };
       }
       const msgMatch = /^\/conversations\/([^/]+)\/messages\/([^/]+)$/.exec(route);
       if (msgMatch) {
@@ -349,11 +390,16 @@ describe('Chat Server room subscription limits, pacing, error rollback, and fall
     });
   }
 
-  function appendIncomingMessage(room: RoomFixture, text: string, nowIso = new Date().toISOString()) {
+  function appendIncomingMessage(
+    room: RoomFixture,
+    text: string,
+    nowIso = new Date().toISOString(),
+    options: { threadRootId?: string | null } = {},
+  ) {
     room.cursor += 1;
     room.revision += 1;
     room.updatedAt = nowIso;
-    room.messages.unshift({
+    const message: RoomMessageFixture = {
       id: makeMessageId(room.index, room.cursor),
       seq: String(room.cursor),
       authorId: PEER_ID,
@@ -361,8 +407,29 @@ describe('Chat Server room subscription limits, pacing, error rollback, and fall
       content: [{ type: 'text', text }],
       createdAt: nowIso,
       deleted: false,
-      threadRootId: null,
-    });
+      threadRootId: options.threadRootId ?? null,
+    };
+    room.messages.unshift(message);
+    room.changeLog.push({ cursor: room.cursor, type: 'message.created', entityId: message.id, data: { message } });
+    return message;
+  }
+
+  function createMemoryHistoryStore(): NonNullable<BotGroupChatServiceDeps['chatHistoryStore']> {
+    const stores = new Map<string, Map<string, unknown>>();
+    return (_endpoint, _humanActorId, readerId) => {
+      let byRoom = stores.get(readerId);
+      if (!byRoom) {
+        byRoom = new Map();
+        stores.set(readerId, byRoom);
+      }
+      return {
+        read: async roomId => (byRoom!.has(roomId) ? structuredClone(byRoom!.get(roomId)) as never : undefined),
+        write: async (roomId, state) => {
+          if (state === null) byRoom!.delete(roomId);
+          else byRoom!.set(roomId, structuredClone(state));
+        },
+      };
+    };
   }
 
   beforeEach(() => {
@@ -670,6 +737,101 @@ describe('Chat Server room subscription limits, pacing, error rollback, and fall
       expect.objectContaining({ messageId: makeMessageId(1, 2) }),
       expect.any(Function),
     );
+  });
+
+  it('delivers all missed messages across a 101-message non-live catch-up instead of dropping messages outside the 100-message snapshot window', async () => {
+    deps.chatHistoryStore = createMemoryHistoryStore();
+    setupRooms(20);
+    service = withChatServer({ dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+
+    expect((await service.listGroups()).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const socket = fixture.sockets[0]!;
+    const server = attachStrictServer(socket, { maxSubscriptions: 16, maxBurstQueue: 32 });
+    await vi.advanceTimersByTimeAsync(1_500);
+
+    const overflowRoom = roomsMap.get(makeRoomId(1))!;
+    expect(server.activeScopes.has(`conversation:${overflowRoom.id}`)).toBe(false);
+
+    notify.mockClear();
+    onGroupMessagesCreated.mockClear();
+
+    const firstMissed = appendIncomingMessage(overflowRoom, 'Missed message #1');
+    for (let i = 2; i <= 101; i += 1) {
+      appendIncomingMessage(overflowRoom, `Missed message #${i}`);
+    }
+
+    await vi.advanceTimersByTimeAsync(6_000);
+
+    const createdCalls = onGroupMessagesCreated.mock.calls.filter(([roomId]) => roomId === overflowRoom.id);
+    const totalCreated = createdCalls.reduce((sum, [, items]) => sum + (items as unknown[]).length, 0);
+    expect(totalCreated).toBe(101);
+    const notifiedMessageIds = new Set(
+      notify.mock.calls
+        .filter(([event]) => (event as { groupId: string }).groupId === overflowRoom.id)
+        .map(([event]) => (event as { messageId: string }).messageId),
+    );
+    expect(notifiedMessageIds.has(firstMissed.id)).toBe(true);
+  });
+
+  it('invalidates cached thread previews when polling catches an edited reply outside the 100-message snapshot window', async () => {
+    deps.chatHistoryStore = createMemoryHistoryStore();
+    setupRooms(20);
+    const overflowRoom = roomsMap.get(makeRoomId(1))!;
+    const rootMsg = overflowRoom.messages[0]!;
+    rootMsg.replyCount = 1;
+    const replyMsg = appendIncomingMessage(overflowRoom, 'Original reply text', '2026-10-01T00:01:10.000Z', {
+      threadRootId: rootMsg.id,
+    });
+    for (let i = 1; i <= 101; i += 1) {
+      appendIncomingMessage(overflowRoom, `Later main message ${i}`, new Date(Date.UTC(2026, 9, 1, 0, 1, 10 + i)).toISOString());
+    }
+    overflowRoom.changeLog.length = 0;
+
+    service = withChatServer({ dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+    expect((await service.listGroups()).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const socket = fixture.sockets[0]!;
+    const server = attachStrictServer(socket, { maxSubscriptions: 16, maxBurstQueue: 32 });
+    await vi.advanceTimersByTimeAsync(1_500);
+
+    const beforeEdit = await service.getGroup(overflowRoom.id, { beforeSequence: 5, limit: 10 });
+    expect(beforeEdit.ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(500);
+    const cachedBeforeEdit = await service.getGroup(overflowRoom.id, { beforeSequence: 5, limit: 10 });
+    expect(cachedBeforeEdit.ok).toBe(true);
+    if (!cachedBeforeEdit.ok) throw new Error(cachedBeforeEdit.errorCode);
+    const rootBefore = cachedBeforeEdit.group.messages.find(m => m.id === rootMsg.id);
+    expect(rootBefore?.threadPreview?.replies?.[0]?.text).toBe('Original reply text');
+
+    for (let i = 6; i <= 20; i += 1) {
+      expect((await service.getGroup(makeRoomId(i))).ok).toBe(true);
+    }
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(server.activeScopes.has(`conversation:${overflowRoom.id}`)).toBe(false);
+
+    overflowRoom.cursor += 1;
+    overflowRoom.revision += 1;
+    overflowRoom.updatedAt = new Date().toISOString();
+    replyMsg.content = [{ type: 'text', text: 'Edited reply text' }];
+    replyMsg.revision = 2;
+    overflowRoom.changeLog.push({
+      cursor: overflowRoom.cursor,
+      type: 'message.updated',
+      entityId: replyMsg.id,
+      data: { message: structuredClone(replyMsg) },
+    });
+
+    await vi.advanceTimersByTimeAsync(4_500);
+
+    const afterEdit = await service.getGroup(overflowRoom.id, { beforeSequence: 5, limit: 10 });
+    expect(afterEdit.ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(500);
+    const refreshed = await service.getGroup(overflowRoom.id, { beforeSequence: 5, limit: 10 });
+    expect(refreshed.ok).toBe(true);
+    if (!refreshed.ok) throw new Error(refreshed.errorCode);
+    const rootAfter = refreshed.group.messages.find(m => m.id === rootMsg.id);
+    expect(rootAfter?.threadPreview?.replies?.[0]?.text).toBe('Edited reply text');
   });
 });
 

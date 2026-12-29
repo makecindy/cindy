@@ -18,7 +18,7 @@ export type RoomScopeFrame =
 
 export interface RoomSnapshotSummaryInput {
   room: { revision?: number; updated_at?: string; created_at?: string };
-  messages: ReadonlyArray<{ seq: string; createdAt: string; deleted?: boolean }>;
+  messages?: ReadonlyArray<{ seq: string; createdAt: string; deleted?: boolean }>;
 }
 
 export interface RoomListItemInput {
@@ -253,7 +253,8 @@ export function createChatRoomSubscriptions(ports: ChatRoomSubscriptionsPorts) {
 
   function snapshotMaxMessageSeq(snapshot: RoomSnapshotSummaryInput): bigint {
     let maxSeq = 0n;
-    for (const message of snapshot.messages) {
+    const messages = Array.isArray(snapshot.messages) ? snapshot.messages : [];
+    for (const message of messages) {
       if (/^\d+$/.test(message.seq)) {
         const parsed = BigInt(message.seq);
         if (parsed > maxSeq) maxSeq = parsed;
@@ -276,7 +277,8 @@ export function createChatRoomSubscriptions(ports: ChatRoomSubscriptionsPorts) {
 
   function noteSnapshot(roomId: string, snapshot: RoomSnapshotSummaryInput): void {
     let activityAt = Math.max(parseTimestamp(snapshot.room.updated_at), parseTimestamp(snapshot.room.created_at));
-    for (const message of snapshot.messages) {
+    const messages = Array.isArray(snapshot.messages) ? snapshot.messages : [];
+    for (const message of messages) {
       if (!message.deleted) {
         const ts = parseTimestamp(message.createdAt);
         if (ts > activityAt) activityAt = ts;

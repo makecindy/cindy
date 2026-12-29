@@ -2062,11 +2062,20 @@ function createChatServer(
     }
     socketLiveness?.probe();
   }
-  function deliverNonLiveSnapshotMessages(roomId: string, value: Snapshot, options?: { syncBaselineOnly?: boolean }): void {
+  function deliverNonLiveSnapshotMessages(
+    roomId: string,
+    value: Snapshot,
+    options?: { syncBaselineOnly?: boolean; extraMessages?: readonly Message[] },
+  ): void {
     if (!current() || !canWriteRoom(roomId) || isInactiveRoom(value.room)) return;
+    const snapshotMessages = Array.isArray(value.messages) ? value.messages : [];
     if (!connected || !rooms.has(roomId) || options?.syncBaselineOnly || hasLiveSubscription(roomId)) {
       roomSubscriptions.seedDeliveredMessageSeq(roomId, value, Boolean(options?.syncBaselineOnly || hasLiveSubscription(roomId)));
       return;
+    }
+    const prevCursor = rooms.get(roomId);
+    if (prevCursor !== undefined && /^\d+$/.test(prevCursor) && /^\d+$/.test(value.cursor) && BigInt(value.cursor) > BigInt(prevCursor)) {
+      threads.forgetRoom(roomId);
     }
     if (personalList.hidden(roomId)) return;
     const prevDelivered = roomSubscriptions.deliveredMessageSeq(roomId);
@@ -2077,10 +2086,19 @@ function createChatServer(
     if (!notificationBaselines.has(roomId)) {
       notificationBaselines.set(roomId, prevDelivered);
     }
-    const newMessages = value.messages
+    const mergedById = new Map<string, Message>();
+    const addCandidate = (message: Message) => {
+      const existing = mergedById.get(message.id);
+      if (!existing || (message.revision ?? 0) >= (existing.revision ?? 0)) mergedById.set(message.id, message);
+    };
+    for (const message of history()?.cachedMessages<Message>(roomId) ?? []) addCandidate(message);
+    for (const message of options?.extraMessages ?? []) addCandidate(message);
+    for (const message of snapshotMessages) addCandidate(message);
+    const allCandidates = [...mergedById.values()];
+    const newMessages = allCandidates
       .filter(message => !message.deleted && /^\d+$/.test(message.seq) && BigInt(message.seq) > prevDelivered)
       .sort((a, b) => (BigInt(a.seq) < BigInt(b.seq) ? -1 : BigInt(a.seq) > BigInt(b.seq) ? 1 : 0));
-    roomSubscriptions.seedDeliveredMessageSeq(roomId, value, true);
+    roomSubscriptions.seedDeliveredMessageSeq(roomId, { room: value.room, messages: allCandidates }, true);
     const createdMessages = newMessages
       .filter(message => message.origin !== 'system')
       .map(message => ({
@@ -2094,6 +2112,53 @@ function createChatServer(
       }
     }
   }
+  function needsNonLiveDrain(roomId: string, value: Snapshot, options?: { syncBaselineOnly?: boolean }): boolean {
+    if (!current() || !canWriteRoom(roomId) || isInactiveRoom(value.room)) return false;
+    if (!connected || !rooms.has(roomId) || options?.syncBaselineOnly || hasLiveSubscription(roomId) || personalList.hidden(roomId)) return false;
+    const prevDelivered = roomSubscriptions.deliveredMessageSeq(roomId);
+    const snapshotMessages = Array.isArray(value.messages) ? value.messages : [];
+    if (prevDelivered === undefined || snapshotMessages.length < 100) return false;
+    let minSnapshotSeq: bigint | undefined;
+    for (const message of snapshotMessages) {
+      if (!/^\d+$/.test(message.seq)) continue;
+      const seq = BigInt(message.seq);
+      if (minSnapshotSeq === undefined || seq < minSnapshotSeq) minSnapshotSeq = seq;
+    }
+    return minSnapshotSeq !== undefined && minSnapshotSeq > prevDelivered + 1n;
+  }
+  async function drainMissedNonLiveMessages(
+    roomId: string,
+    prevDelivered: bigint | undefined,
+    snapshotMessages: readonly Message[],
+    requestApi: typeof backgroundApi = backgroundApi,
+  ): Promise<Message[]> {
+    if (prevDelivered === undefined || snapshotMessages.length < 100) return [];
+    let minSnapshotSeq: bigint | undefined;
+    for (const message of snapshotMessages) {
+      if (!/^\d+$/.test(message.seq)) continue;
+      const seq = BigInt(message.seq);
+      if (minSnapshotSeq === undefined || seq < minSnapshotSeq) minSnapshotSeq = seq;
+    }
+    if (minSnapshotSeq === undefined || minSnapshotSeq <= prevDelivered + 1n) return [];
+    const collected: Message[] = [];
+    let after = String(prevDelivered);
+    for (let pageIndex = 0; pageIndex < 10; pageIndex += 1) {
+      if (!current() || !connected) break;
+      const rows = await readChatMessages(requestApi, roomId, new URLSearchParams({ after, limit: '100' }));
+      if (!rows.length) break;
+      let highest = BigInt(after);
+      for (const row of rows) {
+        if (/^\d+$/.test(row.seq)) {
+          const seq = BigInt(row.seq);
+          if (seq > highest) highest = seq;
+          if (seq < minSnapshotSeq) collected.push(row);
+        }
+      }
+      if (rows.length < 100 || highest >= minSnapshotSeq || highest <= BigInt(after)) break;
+      after = String(highest);
+    }
+    return collected;
+  }
   async function readSnapshot(roomId: string, options?: { syncBaselineOnly?: boolean }) {
     id.parse(roomId); await ensureRegistered();
     const read = generation(roomId);
@@ -2102,7 +2167,19 @@ function createChatServer(
     checkRoomAccess(false, roomId);
     if (canWriteRoom(roomId)) {
       optimisticReads.reconcileReads(roomId, value.reads);
-      deliverNonLiveSnapshotMessages(roomId, value, options);
+      if (needsNonLiveDrain(roomId, value, options)) {
+        const extraMessages = await drainMissedNonLiveMessages(
+          roomId,
+          roomSubscriptions.deliveredMessageSeq(roomId),
+          Array.isArray(value.messages) ? value.messages : [],
+          api,
+        ).catch(() => null);
+        if (extraMessages !== null && current() && canWriteRoom(roomId) && snapshotConnection === connection && generation(roomId) === read) {
+          deliverNonLiveSnapshotMessages(roomId, value, { ...options, extraMessages });
+        }
+      } else {
+        deliverNonLiveSnapshotMessages(roomId, value, options);
+      }
       roomSubscriptions.noteSnapshot(roomId, value);
       if (value.room.dissolved_at) retirePlanning(roomId);
       if (current() && snapshotConnection === connection && generation(roomId) === read) {
@@ -2152,7 +2229,21 @@ function createChatServer(
         ? await roomCache.snapshot<Snapshot>(roomId)
         : (reusableSnapshot(roomId) ?? await readSnapshot(roomId, { syncBaselineOnly: baselinePending }));
       optimisticReads.reconcileReads(roomId, value.reads);
-      if (roomCache) deliverNonLiveSnapshotMessages(roomId, value, { syncBaselineOnly: baselinePending });
+      if (roomCache) {
+        if (needsNonLiveDrain(roomId, value, { syncBaselineOnly: baselinePending })) {
+          const extraMessages = await drainMissedNonLiveMessages(
+            roomId,
+            roomSubscriptions.deliveredMessageSeq(roomId),
+            Array.isArray(value.messages) ? value.messages : [],
+            backgroundApi,
+          );
+          if (current() && generation(roomId) === version && snapshotConnection === connection) {
+            deliverNonLiveSnapshotMessages(roomId, value, { syncBaselineOnly: baselinePending, extraMessages });
+          }
+        } else {
+          deliverNonLiveSnapshotMessages(roomId, value, { syncBaselineOnly: baselinePending });
+        }
+      }
       roomSubscriptions.noteSnapshot(roomId, value);
       if (current() && generation(roomId) === version && snapshotConnection === connection) {
         if (isInactiveRoom(value.room)) stopFollowingInactiveRoom(roomId, Boolean(value.room.dissolved_at));
@@ -2189,12 +2280,20 @@ function createChatServer(
         return;
       }
       optimisticReads.reconcileReads(roomId, value.reads);
-      deliverNonLiveSnapshotMessages(roomId, value);
+      const extraMessages = await drainMissedNonLiveMessages(
+        roomId,
+        roomSubscriptions.deliveredMessageSeq(roomId),
+        Array.isArray(value.messages) ? value.messages : [],
+      );
+      if (!current() || !connected || snapshotConnection !== connection || generation(roomId) !== version) return;
+      if (!rooms.has(roomId) || personalList.hidden(roomId) || hasLiveSubscription(roomId)) return;
+      deliverNonLiveSnapshotMessages(roomId, value, extraMessages?.length ? { extraMessages } : undefined);
       roomSubscriptions.noteSnapshot(roomId, value);
       roomSubscriptions.commitSyncedListMeta(roomId, observedListMeta);
       advanceRoom(roomId, value.cursor);
       snapshots.set(roomId, { value, generation: version, at: Date.now() });
       publishGroupAttention(value);
+      threads.forgetRoom(roomId);
       changed(roomId, Boolean(roomCache), false);
       executionCore.checkRoomLeases(roomId);
       if (rooms.has(roomId)) autoContinuePlans(roomId);
