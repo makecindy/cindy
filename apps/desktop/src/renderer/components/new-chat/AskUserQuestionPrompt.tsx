@@ -867,7 +867,22 @@ function AskUserQuestionForm({
       isBusy: () => dictationRef.current.isBusy || pendingVoiceStartRef.current,
       canStart: () => viewerState !== 'minimized' && hostVisible,
     });
-    const claim = (phase?: 'start' | 'tap' | 'end') => {
+    const claim = (phase?: 'start' | 'tap' | 'end' | 'cancel') => {
+      if (phase === 'cancel') {
+        const startedFromPress = voiceShortcutStartedPressRef.current;
+        voiceShortcutStartedPressRef.current = false;
+        if (!startedFromPress) return;
+        const hadPendingStart = pendingVoiceStartRef.current;
+        pendingVoiceStartRef.current = false;
+        if (
+          !hadPendingStart &&
+          dictationRef.current.state !== 'submitting' &&
+          dictationRef.current.state !== 'refining'
+        ) {
+          void dictationRef.current.cancel();
+        }
+        return;
+      }
       const now = performance.now();
       if (now - voiceShortcutAtRef.current < 250) return;
       voiceShortcutAtRef.current = now;
