@@ -49,7 +49,7 @@ interface Result {
   omitVersion?: boolean;
   drop?: 'socket' | 'headers' | 'stream';
   text?: string;
-  beforeReply?: () => void;
+  beforeReply?: () => void | Promise<void>;
 }
 
 async function setup(plan: Result[] = [], options: (upstream: string) => Partial<ProxyOptions> = () => ({})) {
@@ -60,12 +60,12 @@ async function setup(plan: Result[] = [], options: (upstream: string) => Partial
   const violations: string[] = [];
   let gatewayCredential = 'fixture-key';
   let identity: string | null = 'thread';
-  const reply = (call: Call, res: ServerResponse) => {
+  const reply = async (call: Call, res: ServerResponse) => {
     const { headers, wire } = call;
     const session = headers['x-delta-session'] as string;
     const delta = headers['x-delta-base'];
     const rule = plan.shift() ?? {};
-    rule.beforeReply?.();
+    if (rule.beforeReply) await rule.beforeReply();
     let current = wire;
     if (Number(headers['content-length']) !== wire.length) throw new Error('wrong content-length');
     if (headers['x-delta-accept'] === '1' && !/^[A-Za-z0-9_-]{22}$/.test(session)) throw new Error('invalid session');
@@ -124,11 +124,11 @@ async function setup(plan: Result[] = [], options: (upstream: string) => Partial
   const server = createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on('data', chunk => chunks.push(chunk));
-    req.on('end', () => {
+    req.on('end', async () => {
       try {
         const call = { wire: Buffer.concat(chunks), headers: req.headers, path: req.url ?? '/' };
         calls.push(call);
-        reply(call, res);
+        await reply(call, res);
       } catch (error) {
         violations.push(String(error));
         res.writeHead(500);
@@ -183,11 +183,11 @@ describe('managed delta HTTP forwarding', () => {
   });
 
 
-  it.each(['applied', 'miss'] as const)('keeps business dispatch correct when rolling off an in-flight %s', async result => {
+  it.each(['applied', 'miss', 'busy'] as const)('keeps business dispatch correct when rolling off an in-flight %s', async result => {
     let enabled = false;
     const disable = () => { enabled = false; discardManagedRequestDeltaBases(); };
     const { post, calls, executed } = await setup([
-      {}, {}, { beforeReply: disable, ...(result === 'miss' ? { rejectDelta: 'miss' } : {}) },
+      {}, {}, { beforeReply: disable, ...(result === 'applied' ? {} : { rejectDelta: result }) },
     ], () => ({ isRequestDeltaEnabled: () => enabled }));
     await (await post(body('disabled'))).text();
     expect(deltaHeaders(calls[0].headers)).toEqual([]);
@@ -199,7 +199,7 @@ describe('managed delta HTTP forwarding', () => {
     expect(during.status).toBe(200);
     await during.text();
     expect(calls[2].headers['x-delta-base']).toBeDefined();
-    if (result === 'miss') {
+    if (result !== 'applied') {
       expect(deltaHeaders(calls[3].headers)).toEqual([]);
       expect(calls[3].wire.toString()).toBe(body('during'));
     }
@@ -208,6 +208,7 @@ describe('managed delta HTTP forwarding', () => {
     expect(deltaHeaders(calls.at(-1)!.headers)).toEqual([]);
     enabled = true;
     await (await post(body('after reactivation'))).text();
+    expect(calls.at(-1)!.headers['x-delta-accept']).toBe('1');
     expect(calls.at(-1)!.headers['x-delta-session']).not.toBe(calls[1].headers['x-delta-session']);
     expect(calls.at(-1)!.headers['x-delta-base']).toBeUndefined();
   });
@@ -370,6 +371,64 @@ describe('managed delta HTTP forwarding', () => {
       expect(calls[3].headers['x-delta-accept']).toBe(cooling ? undefined : '1');
     },
   );
+
+  it.each(['busy', 'unavailable', 'disabled'])('cools the group after %s even if its session was evicted', async result => {
+    let upstream: string;
+    const { post, calls, executed } = await setup([{}, {
+      rejectDelta: result,
+      beforeReply: async () => {
+        const group = requestDeltas.retainGateway(upstream, 'fixture-key');
+        try {
+          const replacement = Buffer.from('{}');
+          const version = `1.${Math.floor(Date.now() / 1000) + 600}.${randomBytes(16).toString('base64url')}.${randomBytes(32).toString('base64url')}`;
+          for (let index = 0; index < 64; index++) {
+            const session = (await requestDeltas.prepare({
+              upstream, identity: 'competing-' + index, path: '/v1/responses', model: 'fixture-model', body: replacement,
+            }, group))!;
+            expect(requestDeltas.markSent(session)).toBe(true);
+            requestDeltas.settle(session, replacement, 200, version);
+          }
+        } finally { requestDeltas.releaseGateway(group); }
+      },
+    }], endpoint => { upstream = endpoint; return {}; });
+    for (const marker of ['seed', 'turn', 'next']) {
+      const response = await post(body(marker));
+      expect(response.status).toBe(200);
+      await response.text();
+    }
+    expect(calls).toHaveLength(4);
+    expect(calls[1].headers['x-delta-base']).toBeDefined();
+    expect(deltaHeaders(calls[2].headers)).toEqual([]);
+    expect(executed).toEqual(['seed', 'turn', 'next'].map(marker => body(marker)));
+    expect(deltaHeaders(calls[3].headers)).toEqual([]);
+  });
+
+  it('does not cool a replacement group when an old request receives busy', async () => {
+    let upstream: string;
+    let replacement: ReturnType<typeof requestDeltas.retainGateway> | undefined;
+    const { post, calls, executed } = await setup([{}, {
+      rejectDelta: 'busy',
+      beforeReply: () => {
+        clearManagedRequestDeltaGateway(upstream, 'fixture-key');
+        replacement = requestDeltas.retainGateway(upstream, 'fixture-key');
+      },
+    }], endpoint => { upstream = endpoint; return {}; });
+    try {
+      await (await post(body('seed'))).text();
+      const stale = await post(body('old'));
+      expect(stale.status).toBe(503);
+      await stale.text();
+      const next = await post(body('new'));
+      expect(next.status).toBe(200);
+      await next.text();
+      expect(calls).toHaveLength(3);
+      expect(calls[1].headers['x-delta-base']).toBeDefined();
+      expect(deltaHeaders(calls[2].headers)).toEqual(['x-delta-accept', 'x-delta-session']);
+      expect(executed).toEqual(['seed', 'new'].map(marker => body(marker)));
+    } finally {
+      if (replacement) requestDeltas.releaseGateway(replacement);
+    }
+  });
 
   it('reports invalid outbound headers on the one permitted miss fallback', async () => {
     let outgoing: Record<string, string> | undefined;

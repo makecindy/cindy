@@ -334,7 +334,7 @@ export class RequestDeltaStore {
   }
 
   cooldown(dispatch: DeltaDispatch): void {
-    if (this.current(dispatch)) dispatch.gateway.cooldownUntil = this.now() + randomInt(55_000, 65_001);
+    if (this.isCurrentGateway(dispatch.gateway)) dispatch.gateway.cooldownUntil = this.now() + randomInt(55_000, 65_001);
   }
 
   isCurrentGateway(gateway: DeltaGateway): boolean {

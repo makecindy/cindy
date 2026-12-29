@@ -1255,14 +1255,15 @@ async function sendForward(
     const deltaResult = upstreamRes.headers['x-delta-result'];
     const rejection = status === 409 && delta?.sentDelta ? deltaRejection(deltaResult) : undefined;
     if (!skipRecovery && delta) {
-      if (!deltaForward?.isEnabled() || !validateDeltaContext?.() || (delta.sentDelta && deltaResult !== 'applied')) {
+      const currentDeltaContext = deltaForward?.isEnabled() && validateDeltaContext?.();
+      if (!currentDeltaContext || (delta.sentDelta && deltaResult !== 'applied')) {
         requestDeltas.invalidate(delta);
       } else if (pendingBody && (!delta.sentDelta || (status >= 200 && status < 300))) {
         requestDeltas.settle(delta, pendingBody, status, upstreamRes.headers['x-delta-version']);
       }
       if (rejection && deltaForward && !deltaForward.retried && pendingBody) {
         deltaForward.retried = true;
-        if (rejection === 'cooldown') requestDeltas.cooldown(delta);
+        if (rejection === 'cooldown' && currentDeltaContext) requestDeltas.cooldown(delta);
         const fullBody = pendingBody;
         const validate = activeBeforeRetry;
         const recoverOversized = activeRecoverOversized;
