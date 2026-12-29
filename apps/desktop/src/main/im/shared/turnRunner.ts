@@ -2842,6 +2842,7 @@ export function createTurnRunner(
             }
           }
           finishDeferredDetachIfIdle(state);
+          if (item.externalAcceptedAt !== undefined) return { kind: 'rejected', reason: 'aborted' };
           return { kind: 'busy', reason: 'session_detaching' };
         }
         if (item.queueMode === 'external' && item.externalAcceptedAt === undefined) {
@@ -4928,7 +4929,12 @@ export function createTurnRunner(
         failure.rawError, failure.turn.recordTopicError, engine,
       );
     }
-    if (!claimed) await completeTurnCallbackAfterAck(failure.turn);
+    if (claimed && failure.turn.queueMode === 'external') {
+      if (!settleClaim(item, failure.reason)) return;
+      await completeTurnCallbackAfterAck(failure.turn);
+    } else if (!claimed) {
+      await completeTurnCallbackAfterAck(failure.turn);
+    }
     if (failure.turn.queueMode === 'internal') {
       try {
         const policyUnsupported = failure.reason.startsWith('TURN_PERMISSION_POLICY_UNSUPPORTED');
@@ -6606,6 +6612,13 @@ export function createTurnRunner(
     return done;
   }
 
+  function cancelQueuedInput(item: QueuedSend): void {
+    if (item.claim?.phase === 'claimed') settleClaim(item, 'aborted', ui.agent.stopDone(0));
+    item.turn.terminalKind = 'aborted';
+    settleTurnTerminal(item.turn);
+    void completeTurnCallbackAfterAck(item.turn);
+  }
+
   function clearPendingSends(state: SessionState, retiring = false): void {
     if (state.dispatchRetryTimer) {
       clearTimeout(state.dispatchRetryTimer);
@@ -6616,10 +6629,8 @@ export function createTurnRunner(
     log.warn(`dropping ${dropped.length} queued message(s) on cleanup/detach`);
     for (const item of dropped) {
       if (retiring && item.queuedFor) { void rejectRetiredInput(item); continue; }
-      if (item.queueMode === 'external') {
-        item.turn.terminalKind = 'aborted';
-        settleTurnTerminal(item.turn);
-        void completeTurnCallbackAfterAck(item.turn);
+      if (item.queueMode === 'external' || item.claim?.phase === 'claimed') {
+        cancelQueuedInput(item);
         continue;
       }
       endOutboundTurnFor(item.turn);
@@ -6828,11 +6839,7 @@ export function createTurnRunner(
       const matches = (turn: TurnState) => turn.userId === userId && turn.scopeKey === scopeKey;
       const removed = state.sendQueue.filter((item) => matches(item.turn));
       state.sendQueue = state.sendQueue.filter((item) => !matches(item.turn));
-      for (const item of removed) {
-        item.turn.terminalKind = 'aborted';
-        settleTurnTerminal(item.turn);
-        void completeTurnCallbackAfterAck(item.turn);
-      }
+      for (const item of removed) cancelQueuedInput(item);
       const active = state.queue[0];
       if (!active || !matches(active)) return { stopped: stoppedBeforeWiring || removed.length > 0, droppedQueued: removed.length };
       active.stopRequested = true;

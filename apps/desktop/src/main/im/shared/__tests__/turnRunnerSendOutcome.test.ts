@@ -4585,7 +4585,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     });
   });
 
-  it.each(['resume', 'stop', 'failure', 'wechat'] as const)(
+  it.each(['resume', 'stop', 'failure', 'pause again', 'wechat'] as const)(
     'keeps ownership of an externally acknowledged input paused before dispatch: %s', async outcome => {
       vi.useFakeTimers();
       const runtime = readImRuntimePorts();
@@ -4595,6 +4595,20 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       let acknowledged = false;
       const provider = vi.fn();
       const receipt = vi.fn();
+      const dispatchedClaim = vi.fn();
+      const rejectedClaim = vi.fn();
+      const persistClaim = vi.fn(() => dispatchedClaim);
+      const complete = vi.fn();
+      const claimed = outcome === 'failure' || outcome === 'pause again' || outcome === 'resume';
+      if (claimed) {
+        runtime.claimQueuedInput = () => () => true;
+        runtime.persistQueuedClaim = persistClaim;
+        runtime.rejectClaimedInput = rejectedClaim;
+        runtime.prepareDirectTurn = async (_id, check, markerWritten) => {
+          check?.();
+          markerWritten?.(1234);
+        };
+      }
       const beforeProviderStart = vi.fn(async () => {
         if (outcome === 'wechat' && !acknowledged) {
           acknowledged = paused = true;
@@ -4615,6 +4629,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       h.send.mockImplementation(async (message, options) => {
         if (acknowledged && outcome === 'failure') throw new Error('disconnected');
         await options?.beforeProviderStart?.();
+        if (acknowledged && outcome === 'pause again') paused = true;
         await options?.onAccepted?.();
         options?.onDispatching?.();
         provider(message);
@@ -4623,7 +4638,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       try {
         const dispatch = await runner.dispatchAgentTurn({
           botContextId: 'cli_test_bot', userId: 'ou_user', userMessageId: 'external-guid',
-          text: 'external input', attachments: [], queueMode: 'external', beforeProviderStart,
+          text: 'external input', attachments: [], queueMode: 'external', beforeProviderStart, onTurnComplete: complete,
         });
         expect(dispatch).toMatchObject({ kind: 'accepted', queued: true });
         if (dispatch.kind !== 'accepted') throw new Error('receipt must not be deferred');
@@ -4635,17 +4650,36 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
         }
         paused = false;
         await vi.advanceTimersByTimeAsync(1_500);
+        if (outcome === 'pause again') {
+          expect(paused).toBe(true);
+          expect(await runner.stopActiveTurn({ botContextId: 'cli_test_bot', userId: 'ou_user' }))
+            .toMatchObject({ droppedQueued: 1 });
+          paused = false;
+          await vi.advanceTimersByTimeAsync(1_000);
+        }
         const sent = outcome === 'resume' || outcome === 'wechat';
         expect(provider).toHaveBeenCalledTimes(sent ? 1 : 0);
         if (sent) h.emit({ type: 'done', data: {} });
         await vi.advanceTimersByTimeAsync(1_000);
         await expect(dispatch.terminal).resolves.toMatchObject({
-          kind: sent ? 'done' : outcome === 'stop' ? 'aborted' : 'error',
+          kind: sent ? 'done' : outcome === 'failure' ? 'error' : 'aborted',
         });
         expect(receipt).toHaveBeenCalledOnce();
         expect(mocks.persistUserMessage).toHaveBeenCalledOnce();
+        if (claimed) {
+          expect(persistClaim).toHaveBeenCalledWith(h.session.id, 'durable-client');
+          expect(dispatchedClaim).toHaveBeenCalledTimes(sent ? 1 : 0);
+          expect(rejectedClaim).toHaveBeenCalledTimes(sent ? 0 : 1);
+          expect(complete).toHaveBeenCalledOnce();
+          await runner.disposeAllSessions();
+          expect(rejectedClaim).toHaveBeenCalledTimes(sent ? 0 : 1);
+        }
       } finally {
         runtime.isExecutionPaused = originalPause;
+        delete runtime.claimQueuedInput;
+        delete runtime.persistQueuedClaim;
+        delete runtime.rejectClaimedInput;
+        delete runtime.prepareDirectTurn;
         await runner.disposeAllSessions();
         vi.useRealTimers();
       }
