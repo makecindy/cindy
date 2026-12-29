@@ -5028,6 +5028,102 @@ describe('AcpSession model and effort', () => {
     }
   });
 
+  it('drains queued permission mode changes before flushing deferred MCP sync recycle', async () => {
+    const firstChoice = deferred<AcpRecord>();
+    const secondChoice = deferred<AcpRecord>();
+    let currentMode = 'default';
+    let modeCalls = 0;
+    const modeConfigOptions = [
+      {
+        id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'default',
+        options: [
+          { value: 'default', name: 'Default' },
+          { value: 'plan', name: 'Plan' },
+          { value: 'accept-edits', name: 'Accept edits' },
+        ],
+      },
+    ];
+    const helperServer: AcpMcpServer = {
+      type: 'http',
+      name: 'cindy_helper',
+      url: 'http://127.0.0.1:4100/mcp/cindy_helper',
+      headers: [],
+    };
+    const slackServer: AcpMcpServer = {
+      type: 'http',
+      name: 'cindy_slack',
+      url: 'http://127.0.0.1:4100/mcp/cindy_slack',
+      headers: [],
+    };
+    const agent = createFakeAgent({
+      configOptions: modeConfigOptions,
+      handlers: {
+        initialize: () => ({
+          protocolVersion: 1,
+          agentCapabilities: { loadSession: true, mcpCapabilities: { http: true, sse: true } },
+          authMethods: [],
+        }),
+        'session/set_config_option': ({ value }) => {
+          modeCalls += 1;
+          const gate = modeCalls === 1 ? firstChoice.promise : secondChoice.promise;
+          return gate.then(() => {
+            if (typeof value === 'string') currentMode = value;
+            return {
+              configOptions: modeConfigOptions.map((opt) => ({ ...opt, currentValue: currentMode })),
+            };
+          });
+        },
+      },
+    });
+    const handle = await openAcpSession({
+      transport: agent.transport,
+      cwd: '/w',
+      clientInfo: { name: 'c', version: '1' },
+      mcpServers: [helperServer],
+      resolveMcpServers: async () => ({
+        servers: [helperServer, slackServer],
+        commit: vi.fn(),
+        discard: vi.fn(),
+      }),
+    });
+    const onMcpRequiresRecycle = vi.fn((targetSession: Session) => {
+      void targetSession.closeAfterCurrentTurn();
+    });
+    const session = new Session({
+      id: 'task',
+      workDir: '/w',
+      agentKind: 'acp',
+      handle,
+      capabilities: handle.capabilities,
+      logger: silentLogger,
+      onMcpRequiresRecycle,
+    });
+    const firstChange = session.setPermissionMode('plan');
+    const secondChange = session.setPermissionMode('acceptEdits');
+    try {
+      await vi.waitFor(() => expect(agent.sent.filter((msg) => msg.method === 'session/set_config_option')).toHaveLength(1));
+      await expect(session.syncMcpServers(1, { autoRecycle: true })).resolves.toEqual({ status: 'deferred' });
+      expect(onMcpRequiresRecycle).not.toHaveBeenCalled();
+
+      firstChoice.resolve({});
+      await firstChange;
+      await vi.waitFor(() => expect(agent.sent.filter((msg) => msg.method === 'session/set_config_option')).toHaveLength(2));
+      expect(onMcpRequiresRecycle).not.toHaveBeenCalled();
+      expect(session.getStatus()).toBe('active');
+      expect(await session.closeIfIdle()).toBe(false);
+
+      secondChoice.resolve({});
+      await secondChange;
+      await vi.waitFor(() => expect(onMcpRequiresRecycle).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(session.getStatus()).toBe('closed'));
+    } finally {
+      firstChoice.resolve({});
+      secondChoice.resolve({});
+      await Promise.allSettled([firstChange, secondChange]);
+      await session.close();
+    }
+  });
+
   it('reports ACP context for the confirmed selection and explicit image support', async () => {
     const choice = deferred<AcpRecord>();
     const next = configOptions.map(option =>

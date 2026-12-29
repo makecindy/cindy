@@ -1686,6 +1686,8 @@ export class Session {
       && this.sendReservation === null
       && this.hostTurnLeases.size === 0
       && this.retirementContinuationGeneration !== this.turnGeneration
+      && this.externalPermissionModeChangesInFlight === 0
+      && this.planModeChangesInFlight === 0
       && !this.hasPendingHostOperation();
   }
 
@@ -1776,6 +1778,8 @@ export class Session {
   private isIdleForRuntimeRecycling(): boolean {
     if (this.status !== 'active' || this.closePromise || this.isTurnRunning() || this.hasUnsettledTurn()
       || this.retirementContinuationGeneration === this.turnGeneration
+      || this.externalPermissionModeChangesInFlight > 0
+      || this.planModeChangesInFlight > 0
       || this.hasPendingHostOperation()) {
       return false;
     }
@@ -2177,6 +2181,7 @@ export class Session {
     });
     const tracked = operation.finally(() => {
       this.externalPermissionModeChangesInFlight -= 1;
+      this.flushPendingMcpSyncIfSettled();
     });
     this.externalPermissionModeChangeChain = tracked.then(
       () => undefined,
