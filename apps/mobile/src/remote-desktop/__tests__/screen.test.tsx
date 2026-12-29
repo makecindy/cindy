@@ -758,6 +758,79 @@ describe("Windows privacy before desktop delivery", () => {
     expect(sent()).toContainEqual(expect.objectContaining({ type: "init" }));
   });
 
+  describe("iOS reconnecting without the Windows lock-screen service", () => {
+    async function mountWindowsSession(lockState: "locked" | "unavailable") {
+      act(() => root.render(null));
+      storage.items.delete(key);
+      fixture.hostPlatform = "win32";
+      fixture.nativeMedia = true;
+      const { createWindowsViewerHost } = await vi.importActual<{
+        createWindowsViewerHost(lockState: "locked" | "unavailable"): {
+          controller: { request(peer: string, message: unknown): Promise<unknown>; stopByUser(): void };
+          readDesktopLockState(): Promise<string>;
+          lockProbe: ReturnType<typeof vi.fn>;
+          spawn: ReturnType<typeof vi.fn>;
+        };
+      }>("../../../../desktop/src/main/remote-desktop/__tests__/windowsViewerHost");
+      const windows = createWindowsViewerHost(lockState);
+      fixture.invoke.mockImplementation((_device, _channel, [request]) => windows.controller.request("phone", request));
+      act(() => root.render(
+        <RemoteDesktopSession deviceId="computer" deviceName="Windows" focused onBack={vi.fn()} />,
+      ));
+      await viewerMessage({ type: "ready" });
+      expect(host.textContent).toContain("remoteDesktop.privacyStartFailed");
+      expectNoDelivery();
+      await act(async () => button("privacyDisable").click());
+      expect(requests().some(({ op }) => op === "start")).toBe(false);
+      return windows;
+    }
+    afterEach(() => { vi.unstubAllGlobals(); });
+
+    it("keeps both unlocked sessions read-only when input probes fail after disabling privacy", async () => {
+      const { controller, readDesktopLockState, lockProbe, spawn } = await mountWindowsSession("unavailable");
+      for (const attempt of [1, 2]) {
+        const requestCount = requests().length;
+        fixture.post.mockClear();
+        lockProbe.mockResolvedValueOnce({ stdout: "unlocked" });
+        await expect(readDesktopLockState()).resolves.toBe("unlocked");
+        await act(async () => button("connect").click());
+        await act(async () => vi.advanceTimersByTimeAsync(350));
+        lockProbe.mockResolvedValueOnce({ stdout: "unlocked" });
+        await expect(readDesktopLockState()).resolves.toBe("unlocked");
+        const frame = sent().find(({ type }) => type === "frame");
+        expect.soft(frame, `connection ${attempt}`).toMatchObject({ jpeg: "QUJD" });
+        expect.soft(host.textContent, `connection ${attempt}`).not.toContain("remoteDesktop.lockScreenServiceRequired");
+        expect(host.textContent).not.toContain("remoteDesktop.permissionHint");
+        expect(host.textContent).not.toContain("remoteDesktop.permissionsTitle");
+        expect.soft(requests().slice(requestCount).map(({ op }) => op), `connection ${attempt}`).not.toContain("stop");
+        expect(spawn).not.toHaveBeenCalled();
+        if (!frame) continue;
+        await viewerMessage({ type: "framePresented", epoch: frame.epoch });
+        act(() => button("operations").click());
+        expect(visibleInputHint()).toBe("remoteDesktop.controlUnavailableHint");
+        await expect(controller.request("phone", {
+          op: "input", lease: frame.epoch, sequence: 1, events: [{ kind: "move", x: 0.5, y: 0.5 }],
+        })).rejects.toThrow();
+        act(() => button("operations").click());
+        controller.stopByUser();
+        await act(async () => vi.advanceTimersByTimeAsync(350));
+      }
+      const starts = requests().filter(({ op }) => op === "start");
+      expect(starts).toHaveLength(2);
+      expect(starts.some(({ privacyScreenOnStart }) => privacyScreenOnStart === true)).toBe(false);
+    });
+
+    it("still stops without delivering frames or input for a confirmed locked desktop", async () => {
+      const { spawn } = await mountWindowsSession("locked");
+      await act(async () => button("connect").click());
+      await act(async () => vi.advanceTimersByTimeAsync(350));
+      expect(host.textContent).toContain("remoteDesktop.lockScreenServiceRequired");
+      expect(requests()).toContainEqual(expect.objectContaining({ op: "stop" }));
+      expect(sent().some(({ type }) => type === "frame")).toBe(false);
+      expect(spawn).not.toHaveBeenCalled();
+    });
+  });
+
   it("stops an unconfirmed start and does not reconnect without a user action", async () => {
     await prepare(true, true, async () => "true");
     await act(async () => vi.advanceTimersByTimeAsync(5000));

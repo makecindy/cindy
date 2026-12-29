@@ -74,6 +74,7 @@ export const CROSS_APP_DESKTOP_TO_MOBILE_PATTERNS = Object.freeze([
 	"apps/desktop/native/menubar/**",
 	"apps/desktop/native/agent-island/**",
 	"apps/desktop/src/renderer/vendor/drawio/**",
+	"apps/desktop/src/main/remote-desktop/__tests__/windowsViewerHost.ts",
 ]);
 
 export const CROSS_APP_MOBILE_TO_HOST_PATTERNS = Object.freeze([

@@ -91,7 +91,7 @@ When you connect from another computer, clipboard sync is on by default. If the 
 
 ## Choose whether to enable lock screen control on Windows
 
-If the viewer says it can’t control the Windows PC right now, try reconnecting first. This message can also appear when Cindy can’t tell whether the PC is locked. If the PC is locked, unlock it locally or check the lock screen control permission.
+If the viewer says it can’t control the Windows PC right now, try reconnecting first. If the PC is locked, unlock it locally or check the lock screen control permission. When Cindy can’t tell whether the PC is locked, it does not treat the PC as locked; if the screen stays visible but input is unavailable, try again later.
 
 Regular desktop control needs no additional permission. For the lock screen and administrator prompts, open **Settings → Remote connection → Remote desktop → Lock screen control** on the remote PC and approve the administrator request locally. Canceling leaves regular desktop access available. Approve again after restarting or updating Cindy.
 

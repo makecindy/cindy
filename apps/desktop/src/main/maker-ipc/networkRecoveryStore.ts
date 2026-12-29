@@ -15,6 +15,7 @@ export interface NetworkRecoverySnapshot {
   item: AgentInputQueuedMessage;
   error: string;
   undispatchedQueueHead?: true;
+  undeliveredActiveTurn?: true;
   childTaskFailureKind?: ChildTaskTerminalFailureKind | null;
   errorReason?: string;
   sleepHeld?: boolean;
@@ -121,7 +122,7 @@ export function createNetworkRecoveryStore(options: {
           ) {
             continue;
           }
-          const { batch: rawBatch, childTaskFailureKind: rawFailureKind, undispatchedQueueHead, ...wait } = v;
+          const { batch: rawBatch, childTaskFailureKind: rawFailureKind, undispatchedQueueHead, undeliveredActiveTurn, ...wait } = v;
           const batch = v.kind === 'active-turn' ? readRecoveryBatch(rawBatch) : undefined;
           const childTaskFailureKind = readSavedChildTaskFailureKind(rawFailureKind);
           Object.defineProperty(waits, sid, {
@@ -132,6 +133,8 @@ export function createNetworkRecoveryStore(options: {
               ...wait,
               ...(undispatchedQueueHead === true && v.kind === 'queue-head' && v.startupInterruptedAt === undefined
                 ? { undispatchedQueueHead: true } : {}),
+              ...(undeliveredActiveTurn === true && v.kind === 'active-turn' && v.startupInterruptedAt === undefined
+                ? { undeliveredActiveTurn: true } : {}),
               item: sanitizeQueuedMessageForPersistence(v.item),
               ...(batch ? { batch } : {}),
               ...(childTaskFailureKind !== undefined ? { childTaskFailureKind } : {}),

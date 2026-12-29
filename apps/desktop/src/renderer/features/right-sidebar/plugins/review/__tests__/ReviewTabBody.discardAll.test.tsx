@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { parseGitDiffs } from '../../../../../../main/git-review/diffParser';
+import { discardTargetFromDiff } from '../../../../../../shared/gitReviewDiscardSnapshot';
 import type { ReviewState } from '..';
 import { ReviewTabBody } from '../ReviewTabBody';
 
@@ -94,7 +95,9 @@ it('shows every discard failure and the parked link name even when Git returns s
   fireEvent.click(await screen.findByRole('button', { name: 'chat.errorBanner.networkShowRaw' }));
   expect(discardAll).toHaveBeenCalledWith({
     sessionId: 'discard-review-fixture',
-    targets: files.map((path) => ({ path, oldPath: null, source: 'unstaged' })),
+    targets: unstaged.map(discardTargetFromDiff),
+    expectedRepoRoot: '/fixture',
+    ignoreWhitespace: false,
   });
   const details = container.querySelector('header pre');
   expect(details?.classList.contains('overflow-auto')).toBe(true);
