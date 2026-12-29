@@ -1349,6 +1349,7 @@ describe('busy ACP session runtime deferral and settlement', () => {
       f.admitPluginEngineTarget.mockReturnValueOnce({
         model: 'gemini-4-carbon',
         effort: resolvedEffort,
+        fastMode: false,
         permissionMode: 'ask',
         engineName: 'Plugin Engine',
       });
@@ -1369,7 +1370,7 @@ describe('busy ACP session runtime deferral and settlement', () => {
       });
       expect(f.persistSessionFields).toHaveBeenCalledWith(
         f.id,
-        { model: 'gemini-4-carbon', effort: resolvedEffort },
+        { model: 'gemini-4-carbon', effort: resolvedEffort, fastMode: false },
         expect.any(Object),
       );
     },

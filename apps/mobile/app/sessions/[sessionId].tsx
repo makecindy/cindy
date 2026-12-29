@@ -11441,16 +11441,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               return false;
             }
           }
-          const effortFence = sessionMetaWriteGuard.captureSnapshot(sessionId, ['effort']);
-          const readEffort = () => remoteSessionStore.getSessions().find(row => row.id === sessionId)?.effort;
-          const effortBeforeSet = readEffort();
+          const effortFence = sessionMetaWriteGuard.captureSnapshot(sessionId, ['effort', 'modelEffortSnapshot']);
           const setResult = await maker.setModel(sessionId, selection.modelId, undefined, { effort, fastMode });
           if (isModelSetSuperseded(setResult)) {
             showTransientNotice(t('models.switchOutcome.previousSettingsRetained'));
             return false;
           }
-          if (typeof setResult?.effectiveEffort === 'string'
-            && !effortFence.staleFields().length && readEffort() === effortBeforeSet) {
+          if (typeof setResult?.effectiveEffort === 'string' && !effortFence.staleFields().length) {
             remoteSessionStore.applySessionPatch(deviceId, sessionId, { effort: setResult.effectiveEffort });
           }
           return true;

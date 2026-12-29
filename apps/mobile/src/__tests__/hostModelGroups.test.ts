@@ -1375,7 +1375,10 @@ function existingTaskPicker(scenario: {
   return { pick, bind, readBinding, result, deps, model: () => currentModel };
 }
 
-it.each(['cleared', 'saved-default', 'concurrent-change', 'metadata-before-response'] as const)(
+it.each([
+  'cleared', 'saved-default', 'concurrent-change',
+  'metadata-before-response', 'metadata-round-trip', 'metadata-same-value', 'list-round-trip', 'patch-round-trip',
+] as const)(
   'confirms a same-ACP route switch across the server-resolved effort echo: %s', async scenario => {
     const deviceId = 'desk';
     const sessionId = `acp-effort-echo-${scenario}`;
@@ -1416,9 +1419,15 @@ it.each(['cleared', 'saved-default', 'concurrent-change', 'metadata-before-respo
         resolve();
       }));
     });
+    const snapshotEfforts = scenario.endsWith('-round-trip') ? ['low', 'high']
+      : scenario === 'metadata-before-response' ? ['low']
+      : scenario === 'metadata-same-value' ? ['high'] : [];
     const setModel = vi.fn(async () => {
-      if (scenario === 'metadata-before-response') {
-        remoteSessionStore.upsertDeviceSession(deviceId, 'Mac', { ...currentSession, model: 'B', effort: 'low' });
+      for (const effort of snapshotEfforts) {
+        const snapshot = { ...currentSession, model: 'B', effort };
+        if (scenario === 'list-round-trip') remoteSessionStore.setDeviceSessions(deviceId, 'Mac', [snapshot]);
+        else if (scenario === 'patch-round-trip') remoteSessionStore.applySessionPatch(deviceId, sessionId, { effort });
+        else remoteSessionStore.upsertDeviceSession(deviceId, 'Mac', snapshot);
       }
       return { deferred: false, superseded: false, effectiveEffort: resolvedEffort };
     });
@@ -1502,7 +1511,7 @@ it.each(['cleared', 'saved-default', 'concurrent-change', 'metadata-before-respo
       const switching = switchRoute('r');
       await readStarted;
       expect(setModel).toHaveBeenCalledExactlyOnceWith(sessionId, 'B', undefined, { effort: null, fastMode: false });
-      if (scenario !== 'metadata-before-response') {
+      if (!snapshotEfforts.length) {
         remoteSessionStore.applyRemotePush(deviceId, 'local-db:sessions:patched', {
           sessionId,
           patch: { model: 'B', effort: pushedEffort },
@@ -1510,8 +1519,8 @@ it.each(['cleared', 'saved-default', 'concurrent-change', 'metadata-before-respo
       }
       finishRead();
       const ok = await switching;
-      if (scenario === 'metadata-before-response') {
-        expect(remoteSessionStore.getSessions().find(row => row.id === sessionId)?.effort).toBe('low');
+      if (snapshotEfforts.length) {
+        expect(remoteSessionStore.getSessions().find(row => row.id === sessionId)?.effort).toBe(snapshotEfforts.at(-1));
       }
       const expectSuccess = scenario !== 'concurrent-change';
       expect(ok).toBe(expectSuccess);
