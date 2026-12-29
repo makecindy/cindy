@@ -985,13 +985,15 @@
       "visibilityTitle": "分享可见者",
       "visibilityNote": "及于此供方之一切受邀者。闭查看之权，不碍模型使用。",
       "allowQuota": "许览余额",
+      "allowQuotaDescription": "启之，受邀者可见各名籍之额度，隐其名。若纳供方入组再分享，他人亦或可见。",
       "allowUsage": "许览耗用明细",
       "saveFailed": "分享查看之权未能存",
       "quotaTitle": "余额",
       "quotaNote": "此乃名籍共用之额度，非专分予君者。",
-      "groupNote": "按名籍分示，百分比不合计。或仅示部分名籍，不含向他人借来之名籍；同一名籍登录多机时，亦或分列。",
+      "groupNote": "隐名分列各籍额度，百分比不合计。同籍登录多机，亦或分列。",
       "account": "名籍 {{number}}",
-      "noOwnAccounts": "此群组无可公开额度之自有名籍",
+      "partialQuota": "部分名籍之额度未公开或暂不可读。",
+      "noQuota": "暂无可阅之名籍额度。",
       "usageNote": "可览分享者与今之用户之历史耗用，金额乃估算之值。",
       "relayNote": "转来之耗用不能辨最终用户，另行汇总，不计入分享者本人。",
       "relay": "转来之耗用",
@@ -1081,6 +1083,12 @@
           "computer": "组内之机",
           "parties": "用者"
         }
+      },
+      "search": {
+        "party": "寻成员",
+        "computer": "寻电脑",
+        "model": "寻模型",
+        "empty": "无相合者"
       },
       "stack": {
         "aria": "柱以何分色",
@@ -6082,6 +6090,10 @@
         "title": "同步电脑端之覆于微信",
         "hint": "开之，则所系个人微信言谈中自电脑端所起之轮，助手终稿亦送达对应微信联系人；惟不并传中间进度、工具调用及误。"
       },
+      "longTaskProcessingNotice": {
+        "title": "长任务处理中提醒",
+        "hint": "开之，则行耗时较长之差事时，个人微信于候待之际，定期传「事犹在理中」之讯；闭之，则惟存「正在输入」之态，常覆、问答、授权之确认及成败之告，皆无所碍。"
+      },
       "unbind": {
         "title": "解系个人微信？",
         "description": "解系则止收遣、删此机微信凭证，并清未竟之行。已立之 Cindy 差事、旧讯与已存附件皆留。",
@@ -6096,7 +6108,8 @@
         "workingDirSaved": "微信新言谈之工作目录已更",
         "workingDirReset": "微信新言谈已复用常例目录",
         "workingDirFailed": "工作目录更之未成，请重择",
-        "syncDesktopRepliesFailed": "电脑端回复同步之开关未成，请重试"
+        "syncDesktopRepliesFailed": "电脑端回复同步之开关未成，请重试",
+        "longTaskProcessingNoticeFailed": "长任务处理中提醒之开关未成，请重试"
       },
       "companion": {
         "assigned": "由所系同伴应答",
@@ -12014,6 +12027,7 @@
           "RELEASE_NOTES_REQUIRED": "尚未送审：请于法器源代码之 ghost.json.releaseNotes 中以一语撰更新说明，安装更新后，重新呈审。译文于市集平台按语分别录入。",
           "VERSION_ALREADY_SUBMITTED": "此版已送审，请改版本号并安装更新后，重新呈审。",
           "PLUGIN_PENDING_RELEASE_EXISTS": "此法器已有一版方在审核，请先观之或罢其审。",
+          "PLUGIN_PENDING_DELIST_EXISTS": "此法器方有下架之请待决，俟其毕后再呈新版。",
           "CONTRIBUTION_PACKAGE_CHANGED": "此机法器于摘要显示后已变，请重整摘要后核对。",
           "PLUGIN_DISABLED_BY_ADMIN": "管理已下架，须由管理复上架",
           "PLUGIN_REVIEW_REQUIRED": "尚无审核通过之版本，暂不可上架。",
@@ -12064,6 +12078,23 @@
         "refreshSummary": "复核",
         "versionConsumedHint": "送审既受理，此版本号不可复用；即便罢审或遭退回，亦须改版本号。",
         "cancelReview": "罢此次审核",
+        "delist": {
+          "more": "余项",
+          "action": "请下架",
+          "confirm": "呈请",
+          "impact": "核准后，市中不可新装或更新，已装者及其资料仍存。",
+          "reason": "下架之由",
+          "selectReason": "择撤下之由",
+          "maintenance": "不复维护",
+          "replacement": "已有替代",
+          "mistake": "误发",
+          "security": "安全或隐私之患",
+          "other": "其他",
+          "placeholder": "请述其由，勿书密钥及私事",
+          "reviewing": "下架待审",
+          "submitted": "已呈下架之请",
+          "rejected": "下架之请未准"
+        },
         "cancelReviewTitle": "罢 {{name}} {{version}} 之审乎？",
         "cancelReviewDescription": "罢审不碍今上架之版。{{version}} 既已呈审，日后须以新版本号再呈。",
         "keepReview": "续审",

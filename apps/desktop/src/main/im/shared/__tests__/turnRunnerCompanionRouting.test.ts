@@ -18,8 +18,13 @@ import { findImQuestionReply } from '../questionPresentation';
 import { getActiveInteractionRoute } from '../../../maker-ipc/interactionRouter';
 import { awaitBotPermissionDispatch, withBotPermissionChangeForBot } from '../../../maker-ipc/botPermissionDispatch';
 import { readChannelToolScope, type IMessageToolScope } from '../channelToolScope';
-import type { ChannelIM } from '@cindy/im';
+import type { ChannelIM, IMMessageEvent } from '@cindy/im';
 import type { ImInputReceipt } from '../types';
+import { AgentInputCoordinator } from '../../../maker-ipc/agent-input-coordinator';
+import { applySessionExecutionPause } from '../../../maker-ipc/sessionExecutionActions';
+import { activateImAccountBoundary } from '../../accountBoundary';
+import { createMessageHandler } from '../messageHandler';
+import type { ImSlashHandlers } from '../slashCommands';
 
 const mocks = vi.hoisted(() => ({
   noteSharedChannelSession: vi.fn(),
@@ -37,6 +42,7 @@ const mocks = vi.hoisted(() => ({
     updateInteractiveCard: vi.fn(),
   },
   getMaker: vi.fn(),
+  isExecutionPaused: vi.fn((_id: string) => false),
   listProviders: vi.fn(),
   readXdGatewayApiKey: vi.fn(),
   bindingGet: vi.fn(),
@@ -112,6 +118,7 @@ import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
 
 bindImRuntimeFixture({
   maker: getMaker,
+  isExecutionPaused: mocks.isExecutionPaused,
   createSession: options => getMaker().createSession(options),
   sessionControl: control,
   listProviders: mocks.listProviders,
@@ -504,6 +511,10 @@ describe('turnRunner: connection handed to a companion bot', () => {
             : { version: 1, kind: 'guest', surface: 'im-bot' },
         );
         if (chat === OWNER) {
+          mocks.isExecutionPaused.mockImplementation(id => id === first.sessionId);
+          expect((await receive(chat, 'paused follow-up')).kind).toBe('busy');
+          expect(h.session.steer).toHaveBeenCalledOnce();
+          mocks.isExecutionPaused.mockReset();
           let inputCurrent = true;
           const cancelled = await receive(chat, 'cancelled follow-up', true, chat, async () => {
             inputCurrent = false;
@@ -527,6 +538,7 @@ describe('turnRunner: connection handed to a companion bot', () => {
         }
       }
     } finally {
+      mocks.isExecutionPaused.mockReset();
       location.mockRestore();
       await rm(directory, { recursive: true, force: true });
     }
@@ -1033,6 +1045,59 @@ describe('turnRunner: connection handed to a companion bot', () => {
       expect.anything(),
     );
     expect(companion.prepareSend).toHaveBeenCalledWith('mimi-main', expect.any(AbortSignal));
+  });
+
+  it('holds Feishu owner messages on the paused canonical task until explicit resume', async () => {
+    vi.useFakeTimers();
+    activateImAccountBoundary();
+    const coordinator = new AgentInputCoordinator({
+      emitProjection: vi.fn(), isTurnRunning: () => false, hasPendingInteraction: () => false,
+    } as unknown as ConstructorParameters<typeof AgentInputCoordinator>[0]);
+    mocks.isExecutionPaused.mockImplementation(id => coordinator.isExecutionPaused(id));
+    const id = 'mimi-main';
+    const h = makeSessionHarness(id);
+    harnesses.set(id, h);
+    mocks.dbSelect.mockImplementation(() => ({ from: () => ({ where: () => ({
+      limit: async () => [{ ...botRows.get(id), status: 'active' }],
+    }) }) }));
+    const adapter: ImChannelAdapter = {
+      ...fakeAdapter, channel: 'feishu', queuedEmoji: 'OneSecond', processingEmoji: 'Typing',
+      prepareAgentTurnText: async event => ({ agentText: event.text }),
+    };
+    runner = createTurnRunner(adapter, fakeRepo, fakeCards, {
+      companion: companion as unknown as ImCompanionRouteDeps, acquirePendingAgentSwitch,
+    });
+    let receive!: (event: IMMessageEvent) => void | Promise<void>;
+    const detach = createMessageHandler(adapter, {} as ImSlashHandlers, runner)({
+      ...mocks.im, onMessage(handler: typeof receive) { receive = handler; return () => {}; },
+    } as unknown as ChannelIM);
+    try {
+      applySessionExecutionPause(id, true, { coordinator });
+      await receive({ channelName: 'feishu', contextId: BOT_CONTEXT, senderId: OWNER, chatId: 'oc_owner',
+        messageId: 'om_paused', text: 'hold this', attachments: [], unsupported: [] });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(companion.resolveSession).toHaveBeenCalledWith(expect.objectContaining({ target: { kind: 'canonical' } }));
+      expect(mocks.logger.error).not.toHaveBeenCalled();
+      expect(mocks.im.sendText).not.toHaveBeenCalled();
+      expect(h.send).not.toHaveBeenCalled();
+      expect(mocks.im.reactToMessage.mock.calls.map(call => call[1])).toEqual(['OneSecond']);
+      expect(mocks.im.startStreamingText).not.toHaveBeenCalled();
+      expect(mocks.persistUserMessage).toHaveBeenCalledWith(expect.objectContaining({ sessionId: id, text: 'hold this' }));
+      await runTurn('g/oc_other', 'independent');
+      expect([...harnesses.values()].find(other => other !== h)?.send).toHaveBeenCalledOnce();
+      expect(coordinator.isExecutionPaused(id)).toBe(true);
+      applySessionExecutionPause(id, false, { coordinator });
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(h.send).toHaveBeenCalledOnce();
+      expect(mocks.persistUserMessage).toHaveBeenCalledWith(expect.objectContaining({
+        sessionId: id, existingClientId: 'client-1', text: 'hold this',
+      }));
+    } finally {
+      detach();
+      await runner.disposeAllSessions();
+      mocks.isExecutionPaused.mockReset();
+      vi.useRealTimers();
+    }
   });
 
   it.each([false, true])('ends a Feishu companion turn on the inline media budget error without recovery (Smart Routing: %s)', async modelGroupAutoSwitch => {

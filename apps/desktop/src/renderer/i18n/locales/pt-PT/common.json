@@ -999,13 +999,15 @@
       "visibilityTitle": "Informações partilhadas",
       "visibilityNote": "Aplica-se a todas as pessoas que utilizam este fornecedor partilhado. Desativar as permissões de visualização não afeta a utilização dos modelos.",
       "allowQuota": "Permitir ver quota restante",
+      "allowQuotaDescription": "Os convidados podem ver a quota restante de cada conta anónima. Se partilharem este fornecedor num grupo, outras pessoas também poderão ver estas quotas.",
       "allowUsage": "Permitir ver detalhes de utilização",
       "saveFailed": "Não foi possível guardar as permissões de partilha",
       "quotaTitle": "Quota restante",
       "quotaNote": "Esta quota é partilhada pela conta, não está reservada para si.",
-      "groupNote": "As contas são apresentadas separadamente; as percentagens não são somadas. Algumas contas podem ser omitidas. As contas emprestadas por outras pessoas são excluídas e a mesma conta em vários computadores pode aparecer mais do que uma vez.",
+      "groupNote": "As contas são anónimas e as percentagens são apresentadas em separado. Uma conta usada em vários computadores pode aparecer mais do que uma vez.",
       "account": "Conta {{number}}",
-      "noOwnAccounts": "Este grupo não tem contas próprias cuja quota possa ser partilhada",
+      "partialQuota": "Algumas quotas não foram partilhadas ou estão temporariamente indisponíveis.",
+      "noQuota": "De momento, não há quotas de conta para apresentar.",
       "usageNote": "O histórico de utilização inclui o proprietário e os utilizadores atuais. Os montantes são estimativas.",
       "relayNote": "A utilização reencaminhada é agrupada separadamente porque os utilizadores finais são desconhecidos. Não é contabilizada como utilização do próprio proprietário.",
       "relay": "Utilização reencaminhada",
@@ -1096,6 +1098,12 @@
           "computer": "Computador do grupo",
           "parties": "Pessoas"
         }
+      },
+      "search": {
+        "party": "Pesquisar pessoas",
+        "computer": "Pesquisar computadores",
+        "model": "Pesquisar modelos",
+        "empty": "Sem resultados"
       },
       "stack": {
         "aria": "Colorir as barras por",
@@ -6221,6 +6229,10 @@
         "title": "Sincronizar respostas do computador para o WeChat",
         "hint": "Quando ativado, as respostas finais dos turnos iniciados no computador numa conversa pessoal do WeChat associada também são enviadas ao contacto do WeChat correspondente. O progresso, as chamadas de ferramentas e os erros não são sincronizados."
       },
+      "longTaskProcessingNotice": {
+        "title": "Avisos de tarefas longas em curso",
+        "hint": "Quando ativado, o WeChat pessoal envia periodicamente um aviso de que uma tarefa longa ainda está em curso. Quando desativado, o estado «a escrever», as respostas normais, as perguntas e pedidos de aprovação e os avisos de conclusão ou falha mantêm-se iguais."
+      },
       "unbind": {
         "title": "Desassociar WeChat pessoal?",
         "description": "A desassociação interrompe as mensagens, remove as credenciais locais do WeChat e limpa as tarefas por concluir. As tarefas existentes da Cindy, o histórico e os anexos guardados são mantidos.",
@@ -6235,7 +6247,8 @@
         "workingDirSaved": "Diretório de trabalho para novas conversas do WeChat atualizado",
         "workingDirReset": "As novas conversas do WeChat utilizam agora o diretório predefinido",
         "workingDirFailed": "Não foi possível atualizar o diretório de trabalho. Selecione-o novamente.",
-        "syncDesktopRepliesFailed": "Não foi possível atualizar a sincronização de respostas do computador. Tente novamente."
+        "syncDesktopRepliesFailed": "Não foi possível atualizar a sincronização de respostas do computador. Tente novamente.",
+        "longTaskProcessingNoticeFailed": "Não foi possível atualizar os avisos de tarefas longas. Tente novamente."
       },
       "companion": {
         "assigned": "As respostas são enviadas pelo amigo associado",
@@ -12201,6 +12214,7 @@
           "RELEASE_NOTES_REQUIRED": "Não submetido para revisão: preencha ghost.json.releaseNotes com as notas da versão num só idioma no código-fonte do plugin, instale o plugin atualizado e submeta-o para revisão. Introduza as traduções separadamente na plataforma do marketplace.",
           "VERSION_ALREADY_SUBMITTED": "Esta versão já foi submetida. Altere o número da versão e instale o plugin atualizado antes de o submeter novamente para revisão.",
           "PLUGIN_PENDING_RELEASE_EXISTS": "Outra versão está em revisão. Veja ou cancele primeiro essa revisão.",
+          "PLUGIN_PENDING_DELIST_EXISTS": "Existe um pedido de remoção em revisão para este plugin. Aguarde a conclusão antes de submeter uma nova versão.",
           "CONTRIBUTION_PACKAGE_CHANGED": "O plugin instalado foi alterado após a apresentação do resumo. Atualize e verifique-o novamente.",
           "PLUGIN_DISABLED_BY_ADMIN": "Retirado por um administrador. Só um administrador o pode voltar a publicar.",
           "PLUGIN_REVIEW_REQUIRED": "Ainda não há nenhuma versão aprovada, por isso não pode ser publicado.",
@@ -12251,6 +12265,23 @@
         "refreshSummary": "Verificar novamente",
         "versionConsumedHint": "Assim que uma submissão for aceite para revisão, o respetivo número de versão não pode ser reutilizado, mesmo após cancelamento ou rejeição.",
         "cancelReview": "Cancelar esta revisão",
+        "delist": {
+          "more": "Mais ações",
+          "action": "Pedir remoção",
+          "confirm": "Enviar pedido",
+          "impact": "Após a aprovação, as instalações e atualizações pela loja serão interrompidas. As cópias instaladas e os dados serão mantidos.",
+          "reason": "Motivo da remoção",
+          "selectReason": "Escolha o motivo",
+          "maintenance": "Fim da manutenção",
+          "replacement": "Substituto disponível",
+          "mistake": "Publicado por engano",
+          "security": "Segurança ou privacidade",
+          "other": "Outro",
+          "placeholder": "Indique o motivo sem incluir chaves ou dados pessoais.",
+          "reviewing": "Remoção em análise",
+          "submitted": "Pedido de remoção enviado",
+          "rejected": "Pedido de remoção recusado"
+        },
         "cancelReviewTitle": "Cancelar a revisão de {{name}} {{version}}?",
         "cancelReviewDescription": "A versão atualmente listada continua disponível. A versão {{version}} foi submetida e não pode voltar a ser submetida. Utilize um novo número de versão.",
         "keepReview": "Manter revisão",

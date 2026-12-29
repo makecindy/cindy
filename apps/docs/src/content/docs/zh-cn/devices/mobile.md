@@ -42,6 +42,9 @@ sources:
   - "apps/mobile/src/plugins/PluginWebPreview.tsx"
   - "apps/mobile/src/plugins/pluginLocalPreview.ts"
   - "apps/mobile/src/plugins/tapTapPlayPreview.ts"
+  - "apps/mobile/src/session/ComposerAttachmentTray.tsx"
+  - "apps/mobile/src/session/mobileLocalAttachmentUpload.ts"
+  - "apps/mobile/src/session/useMobileLocalAttachments.ts"
   - "apps/mobile/src/session/ComposerPrButton.tsx"
   - "apps/mobile/src/session/PromptRecommendation.tsx"
   - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
@@ -110,6 +113,12 @@ verifiedRevision: c869ae4ed739730f71d0091dce8d5693b8a955d4
 随时点左上角 **×** 返回 Cindy 卡片。电脑上的代码改好后，在演示页点游戏名打开详情，再点 **重新加载网页**。
 
 预览只使用当前作品，点赞和关注不会同步到线上。无法加载 TapTap Play 界面时，手机会直接打开游戏，左上角 **×** 仍可返回卡片，右上角可刷新。
+
+## 给任务添加大视频
+
+在 Android 手机或 iPhone 上打开电脑里的任务。点输入框旁的 **＋**，选择**文件**，再选视频。准备期间可以继续输入。卡片在准备时显示的百分比表示已校验的文件比例。开始上传后，有传输进度时会另显示上传百分比。
+
+如果连续 30 秒没有进度更新，卡片会提示你继续等待。也可以在 **×** 可用时点它取消这份附件，输入的文字会保留。进度恢复后，提示会自动消失。
 
 ## 连续查看图片、视频和文稿
 

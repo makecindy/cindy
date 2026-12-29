@@ -548,7 +548,7 @@ import {
 } from '../appSessionState.js';
 import { touchRecentWorkdir } from '../localDb/ipc/recentWorkdirs.js';
 import { createRemoteSessionOpener, createRemoteSessionExecutionResolver } from './remoteSessionCreation.js';
-import { projectForNewTask, registeredTaskProject, validateGroupProjectDir, listVisibleRegisteredProjectPaths } from '../mcp-integrations/projectManagementCore.js';
+import { projectForMakerSession, projectForNewTask, registeredTaskProject, validateGroupProjectDir, listVisibleRegisteredProjectPaths } from '../mcp-integrations/projectManagementCore.js';
 import { teammateWorkspaceDir } from './botProjectMemory.js';
 import { resolveSessionProject, listProjects } from '../mcp-integrations/projectManagement.js';
 import { isRetainableProjectSession } from '../../shared/sessionSource.js';
@@ -7147,6 +7147,10 @@ export function isSessionInTurn(sessionId: string): boolean {
   return sessionTurnActivityTracker.isSessionInTurn(sessionId);
 }
 
+export function isSessionExecutionPaused(sessionId: string): boolean {
+  return agentInputCoordinatorHolder?.isExecutionPaused(sessionId) === true;
+}
+
 export function onSessionDispatchIdle(observer: (sessionId: string) => void): () => void {
   return sessionTurnActivityTracker.addDispatchBoundaryIdleObserver(observer);
 }
@@ -13161,7 +13165,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       assertSessionCreationCurrent();
       if (!co.remoteHostId && !co.resumeSessionId && co.workspaceKind !== 'dialogue' && co.orcaRole !== 'worker') {
         const base = co.id ? worktreeStore.get(co.id)?.baseRepo : undefined;
-        Object.assign(co, await projectForNewTask(base ?? co.workingDir, co.projectDir));
+        Object.assign(co, await projectForMakerSession(co, 'bootstrap', base ?? co.workingDir));
         if (!co.workingDir && co.projectDir) co.workingDir = co.projectDir;
         assertSessionCreationCurrent();
       }
@@ -13282,7 +13286,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           await options.waitForAccountProviderModelsReady();
           assertOwnerCurrent();
           if (o.workspaceKind !== 'dialogue') {
-            Object.assign(o, await projectForNewTask(o.workingDir, o.projectDir));
+            Object.assign(o, await projectForMakerSession(o, 'deferred'));
             if (!o.workingDir && o.projectDir) o.workingDir = o.projectDir;
             assertOwnerCurrent();
           }
@@ -13310,6 +13314,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             notifyPluginSessionCreated,
           });
           assertOwnerCurrent();
+          Object.assign(o, { workspaceKind: row.workspaceKind, projectDir: row.projectDir });
           log.info(
             'create-session invoked',
             buildCreateSessionLogFields(o, {

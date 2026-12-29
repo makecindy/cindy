@@ -3064,14 +3064,14 @@ describe('plugin use details and independent author management', () => {
     expect(within(picker).getByRole('radio', { name: new RegExp(`${prefix}.target.team`) }).getAttribute('aria-checked')).toBe('true');
     const row = within(picker).getByRole('button', { name: `Local Author Plugin · 2.0.0 · ${installed.instanceKey}` });
     await waitFor(() => expect(listPlugins).toHaveBeenCalledTimes(1));
-    const next = within(picker).getByRole('button', { name: `${prefix}.next` });
+    const publish = within(picker).getByRole('button', { name: 'settings.ghosts.publish.confirm' });
     if (usable) {
       await waitFor(() => expect(row.getAttribute('aria-pressed')).toBe('true'));
-      expect(next).toHaveProperty('disabled', false);
+      expect(publish).toHaveProperty('disabled', false);
     } else {
       expect(await within(row).findByText(`${prefix}.errors.VERSION_ALREADY_SUBMITTED`)).toBeTruthy();
       expect(row).toHaveProperty('disabled', true);
-      expect(next).toHaveProperty('disabled', true);
+      expect(publish).toHaveProperty('disabled', true);
     }
     expect(api.list).not.toHaveBeenCalled();
     expect(api.prepare).not.toHaveBeenCalled();
