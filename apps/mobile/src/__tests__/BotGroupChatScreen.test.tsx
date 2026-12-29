@@ -3807,6 +3807,29 @@ describe('group settings', () => {
     expect(byId('botGroup.highlight.' + original.id)).not.toBeNull();
   });
 
+  it('bounds consecutive stalled mention loads across pushes and resets the count on older history', async () => {
+    const mention = { messageId: 'old-mention', sequence: '1', authorName: 'Nana', text: '@我' };
+    h.chat.act.mockImplementation(async () => ({ result: { mentions: [mention], hasMore: false } }));
+    let finish!: () => void;
+    const loadOlder = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+    Object.assign(h.chat, { server: true, verified: true, loadingOlder: false, loadOlder });
+    let current = group({ id: 'mention-push', serverBacked: true, supportsPersonalMask: true,
+      messages: [message('latest', 700, {})], pageOldestSequence: 700, hasMoreBefore: true, plans: [], openPlan: null });
+    await render(current, 'ready', undefined, 'mac', current.id);
+    await click('botGroup.mentionsButton');
+    await click('botGroup.mention.old-mention');
+    for (let attempt = 1; attempt <= 10; attempt++) {
+      expect(loadOlder).toHaveBeenCalledTimes(attempt);
+      current = attempt === 5
+        ? { ...current, pageOldestSequence: 600, messages: [message('older', 600, {}), ...current.messages] }
+        : { ...current, messages: [...current.messages, message('push-' + attempt, 700 + attempt, {})] };
+      await render(current, 'ready', undefined, 'mac', current.id);
+      await act(async () => { finish(); });
+    }
+    expect(loadOlder).toHaveBeenCalledTimes(10);
+    expect(h.alert.mock.lastCall?.[0]).toBe('groupChat.quote.unavailable');
+  });
+
   it('waits for an in-flight older load before paging for an unread personal mention', async () => {
     h.platform.OS = 'ios';
     h.chat.server = true; h.chat.verified = true;
