@@ -48,7 +48,6 @@ export interface PiRpcSpawnOptions {
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
-const REMOTE_KILL_TIMEOUT_MS = 35_000;
 const MAX_STARTUP_STDERR_CHARS = 2000;
 const PI_EXTENSION_TOOL_CONFLICT = /^Error: Failed to load extension "<path:([^>]+)>": Tool "[^"]+" conflicts with <path:([^>]+)>$/;
 const CINDY_TOOL_CONFLICT_HINT = 'Cindy startup hint: A Pi extension registered a tool already provided by Cindy. Disable the conflicting extension in Pi Extensions settings, or turn off its tool override if supported, then retry.';
@@ -232,11 +231,17 @@ export class PiRpcProcess {
 
   close(): Promise<void> {
     if (this.closePromise) return this.closePromise;
-    const attempt = this.performClose().catch((err) => {
-      if (this.closePromise === attempt) this.closePromise = null;
-      throw err;
+    let resolveAttempt!: () => void;
+    let rejectAttempt!: (err: unknown) => void;
+    const attempt = new Promise<void>((resolve, reject) => {
+      resolveAttempt = resolve;
+      rejectAttempt = reject;
     });
     this.closePromise = attempt;
+    this.performClose().then(resolveAttempt, (err) => {
+      if (this.closePromise === attempt) this.closePromise = null;
+      rejectAttempt(err);
+    });
     return attempt;
   }
 
@@ -246,32 +251,13 @@ export class PiRpcProcess {
     const killRemoteSession = this.transport.killRemoteSession;
     if (killRemoteSession) {
       this.failAllPending(this.exitError ?? this.createExitError('pi RPC transport is closed'));
-      let killTimer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        const killPromise = (() => {
-          try {
-            return Promise.resolve(killRemoteSession.call(this.transport));
-          } catch (syncErr) {
-            return Promise.reject(syncErr);
-          }
-        })();
-        void killPromise.catch(() => undefined);
-        await Promise.race([
-          killPromise,
-          new Promise<never>((_resolve, reject) => {
-            killTimer = setTimeout(() => {
-              reject(new Error(`timed out after ${REMOTE_KILL_TIMEOUT_MS}ms`));
-            }, REMOTE_KILL_TIMEOUT_MS);
-            killTimer.unref?.();
-          }),
-        ]);
-      } catch (err) {
-        killError = new Error(
-          `pi killRemoteSession failed: ${err instanceof Error ? err.message : String(err)} — remote daemon session may still be running`,
-        );
-      } finally {
-        if (killTimer) clearTimeout(killTimer);
-      }
+    }
+    try {
+      await killRemoteSession?.call(this.transport);
+    } catch (err) {
+      killError = new Error(
+        `pi killRemoteSession failed: ${err instanceof Error ? err.message : String(err)} — remote daemon session may still be running`,
+      );
     }
     let transportError: unknown = null;
     try {
