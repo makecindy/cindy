@@ -6,6 +6,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 import { VoiceInputSection } from '../../components/settings/VoiceInputSection';
+import { __testing as dataOwnerGenerationTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { useVoiceInputModelSelection } from '@/hooks/useVoiceInputModelSelection';
 import {
   DEFAULT_VOICE_INPUT_REFINEMENT_INSTRUCTIONS,
@@ -127,6 +128,8 @@ function insertAtCaret(textarea: HTMLTextAreaElement, text: string) {
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  dataOwnerGenerationTesting.reset();
+  setDataOwnerGeneration('owner-a', 1);
   pendingUpdates = [];
   dataChangedListeners = [];
   flushPendingSettingsListeners = [];
@@ -184,6 +187,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  dataOwnerGenerationTesting.reset();
   vi.useRealTimers();
 });
 
@@ -472,5 +476,66 @@ describe('VoiceInputSection refinement instructions editor', () => {
       refinementInstructions: '窗口关闭前保存',
     });
     expect(persistedSettings.refinementInstructions).toBe('窗口关闭前保存');
+  });
+
+  it('does not flush an outgoing account draft on unmount or timer after owner switches', async () => {
+    const { view, textarea } = await renderAndExpandEditor();
+    textarea.focus();
+
+    fireEvent.change(textarea, { target: { value: '旧账号未保存草稿' } });
+    expect(updateSettingsMock).not.toHaveBeenCalled();
+
+    setDataOwnerGeneration('owner-b', 2);
+    view.unmount();
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+    });
+
+    expect(updateSettingsMock).not.toHaveBeenCalled();
+  });
+
+  it('ignores a stale snapshot from an earlier save while a newer flushed save is still in flight', async () => {
+    const { textarea } = await renderAndExpandEditor();
+    textarea.focus();
+
+    fireEvent.change(textarea, { target: { value: '去掉语气词A' } });
+    await act(async () => {
+      vi.advanceTimersByTime(600);
+    });
+    expect(updateSettingsMock).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(textarea, { target: { value: '去掉语气词AB' } });
+    fireEvent.blur(textarea);
+    expect(updateSettingsMock).toHaveBeenCalledTimes(2);
+
+    await flushNextUpdate();
+    expect(textarea.value).toBe('去掉语气词AB');
+
+    await flushNextUpdate();
+    expect(textarea.value).toBe('去掉语气词AB');
+    expect(persistedSettings.refinementInstructions).toBe('去掉语气词AB');
+  });
+
+  it('reconciles dirty state against the latest persisted value when undoing back to pre-edit text after an external update', async () => {
+    const { textarea } = await renderAndExpandEditor();
+    textarea.focus();
+
+    fireEvent.change(textarea, { target: { value: '去掉语气词1' } });
+    await act(async () => {
+      persistedSettings = { ...persistedSettings, refinementInstructions: '外部新值' };
+      for (const listener of dataChangedListeners) {
+        listener({ settings: persistedSettings, history: [] });
+      }
+    });
+    expect(textarea.value).toBe('去掉语气词1');
+
+    fireEvent.change(textarea, { target: { value: '去掉语气词' } });
+    fireEvent.blur(textarea);
+    await flushAllUpdates();
+
+    expect(updateSettingsMock).toHaveBeenCalledExactlyOnceWith({
+      refinementInstructions: '去掉语气词',
+    });
+    expect(persistedSettings.refinementInstructions).toBe('去掉语气词');
   });
 });
