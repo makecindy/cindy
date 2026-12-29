@@ -15259,7 +15259,6 @@
       "doneCount_one": "{{count}} erledigt",
       "doneCount_other": "{{count}} erledigt",
       "recentTasks": "Letzte Aufgaben",
-      "silentTasks": "Stille Aufgaben",
       "channelSessions": "Nachrichten-Aufgaben",
       "activeTasksHint": "Das Ansehen von Ergebnissen schließt die Aufgabe nicht ab.",
       "unread": "Ungelesenes Ergebnis",
@@ -20952,6 +20951,10 @@
       "dismissTitle": "Hinweis auf früheren Fehler schließen"
     },
     "worktreeCheckoutPending": "Checkout für {{workspace}} steht aus. Erst dabei wird der Branch {{branch}} erstellt. Der schreibgeschützte Snapshot beschränkt Plugin-Aufrufe und externe Zugriffe und blockiert Desktop-Aktionen. Bitte Cindy, den Checkout durchzuführen und hier fortzufahren. Fehlende Tools allein geben keinen Aufschluss über Plugin-Installation, Berechtigungen oder Gateway-Status.",
+    "worktreeCheckoutRecovery": "Für externe Abfragen per SSH oder mit anderen Tools fordere in dieser Aufgabe eine isolierte Kopie an und bestätige den Checkout. Die Aufgabenberechtigungen gelten weiterhin.",
+    "worktreeCheckoutInsert": "Checkout-Anfrage einfügen",
+    "worktreeCheckoutRequest": "Fordere eine isolierte Kopie an und setze meine externe Abfrage mit den angegebenen Tools fort.",
+    "worktreeCheckoutInsertFailed": "Die Anfrage konnte nicht eingefügt werden. Versuche es erneut, sobald das Eingabefeld verfügbar ist.",
     "worktreeRestoreBanner": {
       "text": "Der Worktree „{{name}}“ dieser Aufgabe wurde bereinigt (Verzeichnis fehlt).",
       "textAutoRestoreFailed": "Der Worktree „{{name}}“ konnte beim Senden nicht automatisch wiederhergestellt werden: {{message}}.",
