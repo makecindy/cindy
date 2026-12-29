@@ -23084,6 +23084,7 @@
         "automations": "Tarefas automatizadas",
         "taskCreated": "Tarefas criadas por outras tarefas",
         "teammates": "Tarefas de amigos",
+        "groupChat": "Tarefas de chats em grupo",
         "im": "Tarefas de IM",
         "emptyProjects": "Projetos vazios"
       },

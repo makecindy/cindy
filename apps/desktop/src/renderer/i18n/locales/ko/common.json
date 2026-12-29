@@ -22670,6 +22670,7 @@
         "automations": "자동화 작업",
         "taskCreated": "다른 작업에서 만든 작업",
         "teammates": "동반자의 작업",
+        "groupChat": "그룹 채팅에서 만든 작업",
         "im": "IM 작업",
         "emptyProjects": "빈 프로젝트"
       },

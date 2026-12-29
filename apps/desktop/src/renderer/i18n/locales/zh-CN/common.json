@@ -22670,6 +22670,7 @@
         "automations": "自动化任务",
         "taskCreated": "由其他任务创建的任务",
         "teammates": "伙伴的任务",
+        "groupChat": "群聊产生的任务",
         "im": "IM 任务",
         "emptyProjects": "空项目"
       },
