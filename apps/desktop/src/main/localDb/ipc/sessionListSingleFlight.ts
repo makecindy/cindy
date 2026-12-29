@@ -2,6 +2,17 @@ export type SessionListStatusFilter = 'active' | 'archived' | null;
 
 const inflight = new Map<string, Promise<unknown>>();
 
+let revision = 0;
+
+export function sessionListRevision(): number {
+  return revision;
+}
+
+export function invalidateSessionListFlight(): void {
+  revision++;
+  inflight.clear();
+}
+
 export function buildSessionListFlightKey(input: {
   userId: string;
   clientEpoch: number;

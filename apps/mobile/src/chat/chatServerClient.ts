@@ -1625,6 +1625,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
     },
     async list(): Promise<ChatRoom[]> {
       const rooms = new Map<string, ChatRoom>();
+      const cursors = new Set<string>();
       let after: string | undefined;
       do {
         const page = await request<ChatRoom[]>(`/conversations?limit=100${after ? `&after=${after}` : ''}`);
@@ -1635,7 +1636,10 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
           if (room.state === 'joined' && room.kind === 'group' && !personalList.hidden(room.id)) rooms.set(room.id, room);
         }
         const next = page.length === 100 ? chatId(page.at(-1)!.id) : undefined;
-        if (next && next === after) throw new Error('INVALID_CHAT_PAGE');
+        if (next) {
+          if (cursors.has(next)) throw new Error('INVALID_CHAT_PAGE');
+          cursors.add(next);
+        }
         after = next;
       } while (after);
       return [...rooms.values()].filter(room => !personalList.hidden(room.id));
@@ -2320,7 +2324,10 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
     async readingPage(roomId: string, page: ChatPage, cursor: string, direction: 'after' | 'before') {
       const room = chatId(roomId);
       const messages = await messagePage(room, `limit=${GROUP_READING_PAGE_SIZE}&${direction}=${chatCursor(cursor)}`);
-      const next = messages.length === GROUP_READING_PAGE_SIZE ? chatCursor(messages.at(-1)!.seq) : null;
+      const next = messages.length === GROUP_READING_PAGE_SIZE
+        ? chatCursor(messages.map(message => chatCursor(message.seq)).reduce((edge, seq) =>
+            direction === 'after' ? (BigInt(seq) > BigInt(edge) ? seq : edge) : (BigInt(seq) < BigInt(edge) ? seq : edge)))
+        : null;
       const [pagePlans, pageFailures] = await Promise.all([readPlans(room, messages), failures(room, messages)]);
       const projection = await (await cache())?.projection<ChatMessage>(room, messages.map(message => message.id));
       if (projection && page.historyRevision && projection.generation !== page.historyRevision) throw new Error('STALE_HISTORY');

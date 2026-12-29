@@ -2,6 +2,9 @@ import { extractIpcError } from '@/utils/ipcError';
 
 const key = (name: string) => `bots.groupChat.server.${name}`;
 
+export const threadAccessLost = (code: string) => ['NOT_FOUND', 'PERMISSION_DENIED', 'FORBIDDEN', 'NOT_MEMBER', 'NOT_A_MEMBER',
+  'CONVERSATION_NOT_FOUND', 'MESSAGE_NOT_FOUND', 'ACTOR_NOT_FOUND', 'ACCOUNT_UNAVAILABLE'].includes(code);
+
 const NON_RETRYABLE_CHAT_AUTH_ERROR_CODES = new Set([
   'AUTH_REQUIRED',
   'ACCOUNT_REAUTH_REQUIRED',

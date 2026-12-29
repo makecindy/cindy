@@ -121,7 +121,7 @@ async function setup(t: TestContext) {
   let live: ShareExecutionScope | null = scope;
   const execution = createHostProviderShareExecution(() => live);
   const host = (decisions?: RemoteAgentHostDeps['decisions']) => {
-    const remote = createRemoteAgentHost({
+    const remote = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       ...execution.guest, decisions, isAgentAvailable: () => true,
       startHosted: async () => { throw new Error('unexpected start'); },
       captureOwner: key, isOwnerCurrent: owner => owner === key(),
@@ -152,7 +152,8 @@ test('execution assembly has no production importer, registered channel or insta
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
     /provider-share-execution|createHostProviderShareExecution|createProviderShareExecutionCore/.test(
       fs.readFileSync(path.join(root, file), 'utf8')));
-  assert.deepEqual(readers.sort(), ['agent/wave4/providerShareExecutionCore.ts', 'assembly/provider-share-execution.ts'].map(file => path.normalize(file)));
+  assert.deepEqual(readers.sort(), ['agent/wave4/providerShareExecutionCore.ts', 'assembly/provider-share-execution.ts',
+    'assembly/provider-share-guest-runtime.ts'].map(file => path.normalize(file)));
   for (const file of readers) {
     assert.doesNotMatch(fs.readFileSync(path.join(root, file), 'utf8'), /setProviderShareAccess|installProviderShareUsageStore|setProviderShareReshareEvents/);
   }

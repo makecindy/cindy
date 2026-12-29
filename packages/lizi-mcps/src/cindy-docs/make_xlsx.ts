@@ -186,7 +186,9 @@ export function inferNumberFormat(
   const nums = numericSamples(values);
   if (nums.length === 0) return undefined;
   const label = header ?? '';
-  const looksPercent = /[%％]|率|占比|比例|百分|percent|rate|ratio|share/i.test(label);
+  const percentWord = /(?:^|[^a-z])(?:percent(?:age)?|rate|ratio|share)s?(?![a-z])/i;
+  const words = label.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([A-Z])([A-Z][a-z])/g, '$1 $2');
+  const looksPercent = /[%％率]|占比|比例|百分/.test(label) || percentWord.test(label) || percentWord.test(words);
   if (looksPercent && nums.every((n) => n >= 0 && n <= 1)) return '0.0%';
   if (nums.every((n) => Number.isInteger(n))) return '#,##0';
   return '#,##0.00';
@@ -311,7 +313,8 @@ export function registerMakeXlsxTool(
           let n = 2;
           while (usedNames.has(unique.toLowerCase())) {
             const suffix = `_${n}`;
-            unique = `${name.slice(0, 31 - suffix.length)}${suffix}`;
+            const prefix = name.slice(0, 31 - suffix.length).replace(/[\uD800-\uDBFF]$/u, '');
+            unique = `${prefix}${suffix}`;
             n += 1;
           }
           usedNames.add(unique.toLowerCase());

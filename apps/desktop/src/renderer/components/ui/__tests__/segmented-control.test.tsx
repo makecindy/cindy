@@ -184,6 +184,47 @@ describe('Segmented edge cases', () => {
     expect(document.activeElement).toBe(composer);
     expect(change).toHaveBeenCalledWith('a');
   });
+
+  it('notifies callers when keyboard navigation returns to the previous controlled value', () => {
+    const change = vi.fn();
+    render(
+      <SegmentedControl
+        aria-label="Appearance"
+        value="black"
+        onValueChange={change}
+        options={[
+          { value: 'default', label: 'Default' },
+          { value: 'black', label: 'Black' },
+          { value: 'custom', label: 'Custom' },
+        ]}
+      />,
+    );
+    const black = screen.getByRole('radio', { name: 'Black' });
+    const custom = screen.getByRole('radio', { name: 'Custom' });
+    black.focus();
+    fireEvent.keyDown(black, { key: 'End' });
+    expect(document.activeElement).toBe(custom);
+    fireEvent.keyDown(custom, { key: 'ArrowLeft' });
+    expect(document.activeElement).toBe(black);
+    expect(change.mock.calls).toEqual([['custom'], ['black']]);
+  });
+
+  it('does not notify when keyboard navigation stays on the single selected option', () => {
+    const change = vi.fn();
+    render(
+      <SegmentedControl
+        aria-label="Only"
+        value="a"
+        onValueChange={change}
+        options={[{ value: 'a', label: 'A' }]}
+      />,
+    );
+    const only = screen.getByRole('radio', { name: 'A' });
+    only.focus();
+    fireEvent.keyDown(only, { key: 'ArrowRight' });
+    fireEvent.keyDown(only, { key: 'Home' });
+    expect(change).not.toHaveBeenCalled();
+  });
 });
 
 describe('Segmented density', () => {

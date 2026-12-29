@@ -75,6 +75,7 @@ describe('默认态与持久化', () => {
       urlOverride: null,
       workspaces: {},
       retiredWorkspaces: {},
+      removedProjects: {},
       projectCatalogMigrated: false,
       bindingsCache: [],
       lifecycleAnnouncementOverride: null,
@@ -354,6 +355,7 @@ describe('旧多连接文件迁移', () => {
       urlOverride: null,
       workspaces: {},
       retiredWorkspaces: {},
+      removedProjects: {},
       projectCatalogMigrated: false,
       bindingsCache: [],
       lifecycleAnnouncementOverride: null,
@@ -566,6 +568,21 @@ describe('provider 与 Cindy 账号隔离', () => {
         projectCatalogMigrated: true,
         feishuDefaultWorkspace: '主仓库',
       });
+    });
+
+    it('移除的项目重开后仍在已移除里; 它若是默认项目, 默认回到对话', () => {
+      const store = makeStore();
+      store.setWorkspaces({ cindy: '/code/cindy', docs: '/docs' });
+      store.setProviderDefaultWorkspace('feishu', 'cindy');
+      store.applyProjectWorkspaces({
+        workspaces: { docs: '/docs' }, retired: {}, removed: { cindy: '/code/cindy' }, renames: [],
+      });
+      expect(makeStore().get()).toMatchObject({
+        workspaces: { docs: '/docs' }, removedProjects: { cindy: '/code/cindy' }, feishuDefaultWorkspace: null,
+      });
+
+      store.applyProjectWorkspaces({ workspaces: { docs: '/docs' }, retired: {}, renames: [] });
+      expect(makeStore().get().removedProjects).toEqual({ cindy: '/code/cindy' });
     });
 
     it('默认项目所有官方机器人共用一个: 任一入口写入或清空, 各处一起变', () => {

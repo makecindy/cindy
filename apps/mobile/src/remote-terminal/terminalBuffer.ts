@@ -96,9 +96,13 @@ function isWideCodePoint(cp: number): boolean {
   );
 }
 
-function charDisplayWidth(ch: string): 1 | 2 {
+const ZERO_WIDTH_RE = /^[\p{Mn}\p{Me}\p{Cf}\u1160-\u11ff\ud7b0-\ud7ff]$/u;
+const MAX_CELL_CHARS = 32;
+
+function charDisplayWidth(ch: string): 0 | 1 | 2 {
   const cp = ch.codePointAt(0);
   if (cp === undefined) return 1;
+  if (cp >= 0x300 && ZERO_WIDTH_RE.test(ch)) return 0;
   return isWideCodePoint(cp) ? 2 : 1;
 }
 
@@ -193,6 +197,7 @@ export class AnsiTerminalBuffer {
   private totalChars = 0;
   private truncated = false;
   private droppedLines = 0;
+  private pasteEnabled = false;
   private pendingEscape = '';
   private controlString: 'osc' | 'other' | null = null;
 
@@ -295,12 +300,21 @@ export class AnsiTerminalBuffer {
     this.cursorRow = 0;
     this.cursorCol = 0;
     this.totalChars = 0;
-    this.pendingEscape = '';
-    this.controlString = null;
+  }
+
+  get bracketedPaste(): boolean {
+    return this.pasteEnabled;
+  }
+
+  resetInputMode(): void {
+    this.pasteEnabled = false;
   }
 
   resetAll(): void {
+    this.resetInputMode();
     this.clear();
+    this.pendingEscape = '';
+    this.controlString = null;
     this.style = { ...DEFAULT_STYLE };
     this.truncated = false;
     this.droppedLines = 0;
@@ -330,6 +344,7 @@ export class AnsiTerminalBuffer {
           break;
         }
         const next = text[i + 1];
+        if (next === 'c') this.resetAll();
         if (next === '[') {
           let j = i + 2;
           while (j < text.length) {
@@ -464,8 +479,22 @@ export class AnsiTerminalBuffer {
     }
   }
 
+  private appendZeroWidth(ch: string): void {
+    const cells = this.currentLine().cells;
+    const col = cells[this.cursorCol - 1]?.continuation ? this.cursorCol - 2 : this.cursorCol - 1;
+    const base = cells[col];
+    if (!base || base.ch.length + ch.length > MAX_CELL_CHARS) return;
+    this.editCurrentLine().cells[col] = { ...base, ch: base.ch + ch };
+    this.totalChars += ch.length;
+    if (this.totalChars > this.maxChars + 512) this.enforceLimits();
+  }
+
   private writeChar(ch: string): void {
     const width = charDisplayWidth(ch);
+    if (width === 0) {
+      this.appendZeroWidth(ch);
+      return;
+    }
     if (this.cols !== null && this.cursorCol + width > this.cols) {
       this.currentLine().wrapped = true;
       this.cursorRow += 1;
@@ -512,6 +541,16 @@ export class AnsiTerminalBuffer {
   }
 
   private handleCsi(params: string, cmd: string): void {
+    if (cmd === 'p' && params === '!') {
+      this.resetInputMode();
+      return;
+    }
+    if (cmd === 'h' || cmd === 'l') {
+      if (/^\?[\d;]+$/.test(params) && params.slice(1).split(';').some((mode) => Number(mode) === 2004)) {
+        this.pasteEnabled = cmd === 'h';
+      }
+      return;
+    }
     if (cmd === 'm') {
       if (/^[\d;:]*$/.test(params)) this.applySgr(params);
       return;

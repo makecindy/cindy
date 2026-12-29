@@ -1353,3 +1353,80 @@ it('reports cancelling a template read without referring to deletion', () =>
       ok: false, errorCode: 'USER_CANCELLED', message: '已取消读取常用团队。',
     });
   }));
+
+it('uses projected modelIdentity fields instead of stale session columns when saving a local worker', () =>
+  withFixture(async ({ call, worker, readWorkers, sessions, workerRow }) => {
+    const switched: OrcaWorkerRecord = {
+      ...worker,
+      id: 'switched-worker',
+      role: 'implementer',
+      sessionId: 'switched-session',
+      session: {
+        ...worker.session,
+        id: 'switched-session',
+        agentKind: 'codex',
+        model: 'gpt-5.4',
+        effort: 'xhigh',
+        providerId: 'anthropic',
+        modelGroupRouteName: 'coding',
+        agentDeviceId: null,
+      },
+      modelIdentity: {
+        agentKind: 'claude-code',
+        model: 'claude-sonnet-4-5',
+        effort: 'low',
+        providerId: 'anthropic',
+        modelGroupRouteName: 'coding',
+      },
+    };
+    const clearedEffort: OrcaWorkerRecord = {
+      ...worker,
+      id: 'cleared-worker',
+      role: 'reviewer',
+      sessionId: 'cleared-session',
+      session: {
+        ...worker.session,
+        id: 'cleared-session',
+        agentKind: 'codex',
+        model: 'gpt-5.4',
+        effort: 'high',
+        providerId: 'openai',
+      },
+      modelIdentity: {
+        agentKind: 'pi',
+        model: 'pi-fast',
+        effort: null,
+        providerId: 'openai',
+      },
+    };
+    sessions.set(switched.sessionId, workerRow);
+    sessions.set(clearedEffort.sessionId, workerRow);
+    readWorkers.mockResolvedValue([switched, clearedEffort]);
+
+    const saved = await call('save_team', { name: 'Effective', use_current_team: true });
+    expect(saved).toMatchObject({
+      ok: true,
+      saved_team: {
+        members: [
+          {
+            role: 'implementer',
+            agent: 'claude-code',
+            model: 'claude-sonnet-4-5',
+            provider_id: 'anthropic',
+            effort: 'low',
+            model_group: 'coding',
+            follows_worker_permission_default: true,
+          },
+          {
+            role: 'reviewer',
+            agent: 'pi',
+            model: 'pi-fast',
+            provider_id: 'openai',
+            follows_worker_permission_default: true,
+          },
+        ],
+      },
+    });
+    expect(saved.saved_team).not.toHaveProperty('members.0.agent_device_id');
+    expect(saved.saved_team).not.toHaveProperty('members.1.effort');
+  }));

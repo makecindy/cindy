@@ -1,6 +1,11 @@
 import { isOrcaWorkerVendorOptions, ORCA_WORKER_USER_QUESTION_DENIAL } from '@cindy/maker-shared/session-identity';
 import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
-import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
+import {
+  REMOTE_RUN_ENDED_REASON,
+  REMOTE_RUN_MANUAL_RECOVERY_REASON,
+  buildToolLoopRecoveryNote,
+  type ToolLoopRecoverySummary,
+} from '@cindy/maker-shared/synthetic-trigger';
 import {
   matchSupportedPermissionMode,
   parseOutputLimitDetails,
@@ -37,6 +42,7 @@ import type {
 } from './types/common.js';
 import type {
   Capabilities,
+  ManualCompactReading,
   ManualCompactResult,
   NavigateSessionTreeOptions,
   NavigateSessionTreeResult,
@@ -447,6 +453,7 @@ export class Session {
   private readonly logger: Logger;
   private readonly toolLoopReviewer: ToolLoopReviewer | undefined;
   private toolLoopUserIntent: AutoReviewUserIntent | undefined;
+  private pendingToolLoopRecovery: ToolLoopRecoverySummary | null = null;
   private permissionModeStateValue: PermissionModeState;
   private permissionModeChangeChain: Promise<void> = Promise.resolve();
   private permissionModeChangesInFlight = 0;
@@ -993,7 +1000,7 @@ export class Session {
         const cancelled = finishCancelledBeforeDispatch();
         if (cancelled !== null) return cancelled;
       }
-      if (
+      while (
         this.pendingMcpSyncGeneration !== null
         && this.pendingMcpSyncGeneration > this.appliedMcpSyncGeneration
       ) {
@@ -1113,8 +1120,11 @@ export class Session {
               && this.unsolicitedTurnGeneration !== reservedTurnGeneration ? 'settled' : 'unsettled';
           });
           onProviderDispatch?.();
+          const runtimeSlashInput = isRuntimeSlashInput(msg.content, this.handle);
           const releaseNotice = this.orcaQuestionReleaseNoticePending
-            && !handleOpts.toolsDisabled && !isRuntimeSlashInput(msg.content, this.handle);
+            && !handleOpts.toolsDisabled && !runtimeSlashInput;
+          const recoverySummary = !runtimeSlashInput ? this.pendingToolLoopRecovery : null;
+          const recoveryNote = recoverySummary ? buildToolLoopRecoveryNote(recoverySummary) : null;
           const outbound: UserMessage = releaseNotice ? {
             ...msg,
             content: [
@@ -1122,7 +1132,11 @@ export class Session {
               { type: 'text', text: '[Cindy host policy] Your Orca Worker assignment has ended. The earlier restriction on user questions has ended. This notice carries no user instruction or permission.' },
             ],
           } : msg;
-          await this.handle.send(outbound, providerOptions);
+          await this.handle.send(
+            recoveryNote ? withToolLoopRecoveryNote(outbound, recoveryNote) : outbound,
+            providerOptions,
+          );
+          if (recoverySummary && this.pendingToolLoopRecovery === recoverySummary) this.pendingToolLoopRecovery = null;
           if (releaseNotice) this.orcaQuestionReleaseNoticePending = false;
         } catch (error) {
           if (this.toolLoopUserIntent === loopIntent) this.toolLoopUserIntent = previousLoopIntent;
@@ -1348,6 +1362,10 @@ export class Session {
     }
   }
 
+  wasStopRejected(): boolean {
+    return this.handle.wasStopRejected?.() ?? false;
+  }
+
   getTurnControlSnapshot(): SessionTurnControlSnapshot {
     const control = this.turnControlState;
     if (!control) {
@@ -1538,6 +1556,10 @@ export class Session {
   countPendingWakeContinuations(): number {
     if (this.status === 'closed' || this.status === 'error') return 0;
     return this.handle.countPendingWakeContinuations?.() ?? 0;
+  }
+
+  isAwaitingBackgroundTasks(): boolean {
+    return this.status === 'active' && this.handle.isAwaitingBackgroundTasks?.() === true;
   }
 
   beginTurnContinuationWait(continuationId?: number): TurnContinuationState | null {
@@ -1819,7 +1841,11 @@ export class Session {
   private emitUnfinishedTurn(message: string, reason: string, interruptedCompaction = false): void {
     const usage = this.handle.getPendingTurnUsage?.();
     if (interruptedCompaction || this.abortRecoveryScheduledFor === this.turnGeneration) {
-      this.fanOutEvent({ type: 'done', data: { status: 'cancelled', ...(usage ? { usage } : {}) }, source: this.eventSource });
+      this.fanOutEvent({ type: 'done', data: {
+        status: 'cancelled',
+        ...(interruptedCompaction ? { replyDelivered: true } : {}),
+        ...(usage ? { usage } : {}),
+      }, source: this.eventSource });
     } else {
       this.fanOutEvent({ type: 'error', data: {
         message, isTerminal: true, reason,
@@ -1996,6 +2022,10 @@ export class Session {
 
   get stablePermissionModeState(): PermissionModeState | null {
     if (this.status !== 'active' || this.terminationStarted) return null;
+    return this.settledPermissionModeState;
+  }
+
+  private get settledPermissionModeState(): PermissionModeState | null {
     if (
       this.permissionModeChangesInFlight > 0 ||
       this.externalPermissionModeChangesInFlight > 0
@@ -2006,7 +2036,19 @@ export class Session {
   }
 
   get stablePlanModeState(): { enabled: boolean; generation: number } | null {
-    if (this.status !== 'active' || this.terminationStarted || this.planModeChangesInFlight > 0) return null;
+    if (this.status !== 'active' || this.terminationStarted) return null;
+    return this.settledPlanModeState;
+  }
+
+  get stoppingDeliveryState() {
+    if (!this.terminationStarted && this.status !== 'aborting') return null;
+    const permission = this.settledPermissionModeState;
+    const plan = this.settledPlanModeState;
+    return permission && plan ? { permission, plan } : null;
+  }
+
+  private get settledPlanModeState(): { enabled: boolean; generation: number } | null {
+    if (this.planModeChangesInFlight > 0) return null;
     const enabled = this.capabilities.planMode?.supported
       ? (this.handle.getExecutionPlanMode ? this.handle.getExecutionPlanMode() : this.getPlanMode())
       : false;
@@ -2264,7 +2306,7 @@ export class Session {
     return this.handle.exportSessionHtml(outputPath);
   }
 
-  async compactSession(instructions?: string, beforeDispatch?: () => Promise<void>): Promise<ManualCompactResult> {
+  async compactSession(instructions?: string, beforeDispatch?: () => Promise<void>, reading?: ManualCompactReading): Promise<ManualCompactResult> {
     this.ensureActive();
     if (this.agentKind === 'codex' && (this.sendReservation !== null || this.hostTurnLeases.size > 0)) {
       throw new Error('Cannot compact while a Codex send is reserved');
@@ -2279,13 +2321,13 @@ export class Session {
       throw new NotSupportedError('manualCompact', { supported: false, reason: 'not-implemented' });
     }
     if (this.agentKind === 'acp' && this.isTurnRunning()) throw this.createSessionRunningError();
-    if (this.agentKind === 'codex') {
+    if (this.agentKind === 'codex' || this.agentKind === 'pi') {
       if (this.isTurnRunning() || this.hasUnsettledTurn()) {
         throw this.createSessionRunningError();
       }
-      this.cancelAbortRecovery();
+      if (this.agentKind === 'codex') this.cancelAbortRecovery();
     }
-    return this.handle.compactSession(instructions, beforeDispatch);
+    return this.handle.compactSession(instructions, beforeDispatch, reading);
   }
 
   async getSessionTree(): Promise<SessionTreeSnapshot> {
@@ -3278,11 +3320,20 @@ export class Session {
         message: `Repeated tool calls (${verdict.count}) indicate a tool loop; this turn was interrupted. You can send the next message to continue.`,
         isTerminal: true,
         reason: 'tool_use_loop_detected',
-        toolLoop: { kind: verdict.reason, count: verdict.count },
+        toolLoop: {
+          kind: verdict.reason,
+          count: verdict.count,
+          ...(verdict.invalidArgs ? { invalidArgs: verdict.invalidArgs } : {}),
+        },
       },
       source: this.eventSource,
     });
     if (generation !== this.turnGeneration) return;
+    this.pendingToolLoopRecovery = {
+      kind: verdict.reason,
+      count: verdict.count,
+      ...(verdict.toolName ? { toolName: verdict.toolName } : {}),
+    };
     void this.abort().catch((error) => {
       this.logger.warn('tool loop interrupt failed', { error: String(error) });
     });
@@ -3880,6 +3931,16 @@ function isRuntimeSlashInput(content: UserMessage['content'], handle: AgentSessi
     || handle.getRuntimeCapabilities?.()?.authorizedSlashCommandNames?.includes(slashName)
     || (handle.getPluginEngineCommandNames?.().some((name) => name === slashName || name === `/${slashName}`) ?? false)
   );
+}
+
+function withToolLoopRecoveryNote(message: UserMessage, note: string): UserMessage {
+  const { content } = message;
+  return {
+    ...message,
+    content: typeof content === 'string'
+      ? `${content}\n\n---\n${note}`
+      : [...content, { type: 'text', text: note }],
+  };
 }
 
 function withSteerContextNote(message: UserMessage, handle: AgentSessionHandle): UserMessage {
