@@ -498,7 +498,7 @@ if [ ! -f "$F" ]; then
   printf 'NOT_EXISTS\n'
   exit 0
 fi
-M=$(stat -f '%m' "$F" 2>/dev/null || stat -c '%Y' "$F" 2>/dev/null || echo '')
+M=$(stat -c '%Y' "$F" 2>/dev/null || stat -f '%m' "$F" 2>/dev/null || echo '')
 printf 'EXISTS %s\n' "$M"
 `;
   const result = await host.exec('bash -l -s', {
@@ -506,14 +506,17 @@ printf 'EXISTS %s\n' "$M"
     timeoutMs: 10_000,
     label: 'check codex auth',
   });
-  const line = result.stdout.trim().split(/\r?\n/).pop() ?? '';
-  if (line === 'NOT_EXISTS') return { remoteExists: false, remoteMtime: null };
-  if (line.startsWith('EXISTS ')) {
-    const epoch = parseInt(line.slice('EXISTS '.length).trim(), 10);
-    const mtime = Number.isFinite(epoch) && epoch > 0
-      ? new Date(epoch * 1000).toISOString()
-      : null;
-    return { remoteExists: true, remoteMtime: mtime };
+  const lines = result.stdout.split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i];
+    if (line === 'NOT_EXISTS') return { remoteExists: false, remoteMtime: null };
+    if (line === 'EXISTS' || line.startsWith('EXISTS ')) {
+      const rawEpoch = line.slice('EXISTS'.length).trim();
+      const epoch = /^\d+$/.test(rawEpoch) ? Number(rawEpoch) : NaN;
+      const date = Number.isFinite(epoch) && epoch > 0 ? new Date(epoch * 1000) : null;
+      const mtime = date && Number.isFinite(date.getTime()) ? date.toISOString() : null;
+      return { remoteExists: true, remoteMtime: mtime };
+    }
   }
   return { remoteExists: false, remoteMtime: null };
 }

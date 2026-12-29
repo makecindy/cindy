@@ -54,6 +54,8 @@ import { admitMobileBoundByokSelection } from '../../maker-ipc/mobileBoundByok';
 import { prepareDispatcherReply } from '../../maker-ipc/archivedDispatcherRestoreCore.js';
 import { remoteRunResume } from '../controller/readRecovery';
 import { RemoteAgentRemoteError } from '../controller/runClient';
+import { SharedCommandHandoff, getHeldCommands, discardHeldCommands } from '../controller/sharedBackgroundHandoff.js';
+import { createBackgroundCommandAccess } from '../../maker-ipc/sessionBackgroundTasksSnapshot.js';
 import { hostRewritesResumeId, probeSharedReconnectQuota, startRemoteAgentSession, takeStoppedSharedReconnectOffer, withSharedReconnectHandoff, withSharedReconnectOfferCapture, type StartRemoteAgentDeps } from '../controller/startRemote';
 import { createRemoteAgentHost, type HostedStartInput } from '../host/runHost';
 import type { RemoteAgentLimits } from '../../../shared/remoteAgentLimits';
@@ -156,7 +158,7 @@ const compiledCapture = compileRegisterPart('  const captureSharedReconnectRecov
 return captureSharedReconnectRecovery;`);
 const compiledAutomaticEnqueue = compileRegisterPart('    onAutomaticEnqueue: (', '    onRejectedUserTurn:', source =>
   `return ({${source}}).onAutomaticEnqueue;`);
-const compiledStopAll = compileRegisterPart('  registerStopSessionBackgroundTasksHandler(createElectronIpcHandlerRegistry(), {',
+const compiledStopAll = compileRegisterPart('  const backgroundCommands = createBackgroundCommandAccess({',
   '  const piSubagentControl = createPiSubagentControl({', source => source);
 const compiledAccountHandoff = compileRegisterPart('    needsNativeSessionHandoff:', '    classifyCodexHistory:',
   source => `return ({${source}}).needsNativeSessionHandoff;`);
@@ -352,7 +354,7 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     watchSessionPermissionChanges, liveSharedClaudeNativeId, liveSharedNativeId, isSubscriptionAccountUnavailableError, RemoteAgentRemoteError,
     createAgentSwitchBoundaryInsert, relocateForFreshStart,
     parseProviderShareAgentDeviceId: providerShareIdOfAgentDeviceId,
-    probeSharedReconnectQuota, takeStoppedSharedReconnectOffer, withSharedReconnectOfferCapture,
+    SharedCommandHandoff, probeSharedReconnectQuota, takeStoppedSharedReconnectOffer, withSharedReconnectOfferCapture,
     readReplayHistoryPage: async (id: string) => ({ messages: await (ports.listMessagesForAgentHandoff as
       ((...args: unknown[]) => Promise<unknown[]>) | undefined)?.(id, 2000, undefined, 'replay') ?? [], complete: true }),
     readAgentHandoffHistoryPage: async (
@@ -379,7 +381,8 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
 }
 
 export function registerSharedAccountStopAll(ports: Record<string, unknown>): void {
-  new Function(...Object.keys(ports), compiledStopAll)(...Object.values(ports));
+  const wiring = { createBackgroundCommandAccess, getHeldCommands, discardHeldCommands, ...ports };
+  new Function(...Object.keys(wiring), compiledStopAll)(...Object.values(wiring));
 }
 
 export interface PoolScenarioOptions {
