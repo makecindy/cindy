@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
 import { BotDmThreadIndexRows, type IndexedTopic } from './BotDmThreadIndexRows';
+import { BotDmTopicRename } from './BotDmTopicRename';
 import { ThreadPanel } from './ThreadPanel';
 import type { ThreadPanelResize } from './useThreadPanelResize';
 
@@ -10,7 +11,8 @@ export interface BotDmThreadIndexRow extends IndexedTopic {
   rootClientId: string;
 }
 
-export function BotDmThreadIndexPanel({ rows, status, resize, openingSessionId, onOpen, onRetryOpen, onRetry, onClose }: {
+export function BotDmThreadIndexPanel({ deviceId, rows, status, resize, openingSessionId, onOpen, onRetryOpen, onRetry, onClose }: {
+  deviceId?: string;
   rows: readonly BotDmThreadIndexRow[];
   status: 'loading' | 'failed' | 'ready';
   resize: ThreadPanelResize;
@@ -24,7 +26,9 @@ export function BotDmThreadIndexPanel({ rows, status, resize, openingSessionId, 
   return (
     <ThreadPanel title={t('bots.groupChat.server.thread.indexTitle')} resize={resize} onClose={onClose}>
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
-        <BotDmThreadIndexRows topics={rows} openingSessionId={openingSessionId} onOpen={onOpen} />
+        <BotDmTopicRename topics={rows} deviceId={deviceId}>
+          {(topics) => <BotDmThreadIndexRows topics={topics} openingSessionId={openingSessionId} onOpen={onOpen} />}
+        </BotDmTopicRename>
         {rows.length === 0 && <p className="p-3 text-13 text-[var(--text-secondary)]">
           {status === 'loading' ? t('bots.groupChat.server.thread.syncingHistory')
             : status === 'failed' ? t('bots.dmThread.openFailed') : t('bots.dmThread.empty')}
