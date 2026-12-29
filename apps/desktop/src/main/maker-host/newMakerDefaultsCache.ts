@@ -1,6 +1,6 @@
 import { mergeProviderMemory } from '../maker-ipc/providerCredentialCommandsCore.js';
 import {
-  sanitizeLocalCustomModelGroupSelection,
+  sanitizeLocalDraftModelGroupSelection,
   sanitizeModelGroupSelection,
   type ModelGroupSelection,
 } from '../../shared/modelGroups.js';
@@ -355,7 +355,7 @@ export function getRemoteNewMakerDefaults(
   const selectedAgentKind = selectedAgentKindFromRoute(cache?.selectedAppDefaultRoute ?? cache?.selectedRoute);
   const selectedAgentDevice = selectedAgentDeviceForVendor(agentKind, vendor);
   const selectedModelGroup = cache
-    ? sanitizeLocalCustomModelGroupSelection(cache.selectedModelGroup)
+    ? sanitizeLocalDraftModelGroupSelection(cache.selectedModelGroup)
     : undefined;
   const rawPluginEngine = cache
     ? sanitizeRemoteSelectedPluginEngine(cache.selectedPluginEngine)

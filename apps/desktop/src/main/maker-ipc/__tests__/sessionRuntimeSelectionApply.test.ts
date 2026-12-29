@@ -219,6 +219,30 @@ function automaticFallbackHarness(
 }
 
 describe('local Codex subscription changes before send', () => {
+  it('reapplies a staged current model to the live Codex thread without reselecting its source', async () => {
+    const f = await selectPoolModel('hot', 'local');
+    const { id } = f.row;
+    const model = 'gpt-5.4';
+    Object.assign(f.row, { agentKind: 'codex', model, contextTokens: 100, effort: 'high' });
+    Object.assign(f.live, { agentKind: 'codex', model });
+    const provider: ProviderView = Object.assign(f.catalog.providers.find(item => item.id === 'openai')!, { connected: true });
+    provider.models.codex = [{ id: model, name: model, contextWindow: 272_000, efforts: ['high'], defaultEffort: 'high' }];
+    await f.select(id, model, 'openai', undefined, { effort: 'high', fastMode: false }, { source: 'user', configStaged: true });
+    expect(f.pendingSwitches.get(id)).toMatchObject({ sameAgentSelection: true, model, providerId: 'openai' });
+    expect(f.pendingSwitches.get(id)?.reselectBuiltinCodexSource).toBeUndefined();
+    expect(f.live.setModel).not.toHaveBeenCalled();
+    await applyPendingAgentSwitchIfIdle({
+      pendingSwitches: f.pendingSwitches, getLiveSession: f.getSession, log: f.log,
+      selectSameAgentModel: createSelectSameAgentModel({
+        applySessionRuntimeSelection: (task, next, source, selection, options) =>
+          f.select(task, next, source, undefined, selection, options),
+      }),
+    } as unknown as MakerSessionAgentSwitchHandlerDeps, id, { bootstrapAfterSwitch: true });
+    expect(f.live.setModel).toHaveBeenCalledExactlyOnceWith(model, expect.objectContaining({ providerId: 'openai' }));
+    expect(f.closeSession).not.toHaveBeenCalled();
+    expect(f.pendingSwitches.get(id)).toBeUndefined();
+  });
+
   it.each(['live', 'cold', 'unavailable', 'same-account'] as const)('handles a staged source change (%s)', async scenario => {
     const f = await selectPoolModel('hot', 'local', { cold: scenario === 'cold' || scenario === 'same-account' });
     const { id } = f.row;
