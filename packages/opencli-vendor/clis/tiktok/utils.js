@@ -544,6 +544,24 @@ function detectUnavailableProfileMessage() {
   return '';
 }
 
+const PROFILE_RELATION_LABELS = [
+  'Follow', 'Follow back', '关注', '回关', 'フォロー', 'フォローバック',
+  'Following', '已关注', 'フォロー中',
+  'Friends', '互关', 'フレンド',
+  'Requested', 'Pending', '已申请', '已请求', '请求中', '待通过', 'リクエスト済み',
+];
+
+function hasExplicitProfileFollowButton(container, targetLower) {
+  if (!container || typeof container.querySelectorAll !== 'function') return false;
+  return Array.from(container.querySelectorAll('[data-e2e="follow-button"]'))
+    .some((btn) => !isInsideExcludedProfileSection(btn, container) && !hasOtherUserHandle(btn, targetLower, container));
+}
+
+function hasTargetRelationControl(container, targetLower) {
+  return hasExplicitProfileFollowButton(container, targetLower)
+    || findProfileButtonByText(PROFILE_RELATION_LABELS, container, targetLower) !== null;
+}
+
 function findProfileHeaderRoot(username) {
   const target = normalizeTikTokHandle(username);
   if (!target) return null;
@@ -566,6 +584,7 @@ function findProfileHeaderRoot(username) {
     return null;
   }
 
+  let fallbackHeader = null;
   const explicitHeaderSelectors = [
     '[data-e2e="user-page-header"]',
     '[data-e2e="user-info"]',
@@ -576,47 +595,46 @@ function findProfileHeaderRoot(username) {
     const candidates = Array.from(document.querySelectorAll(sel))
       .filter((el) => !isInsideExcludedProfileSection(el, null));
     for (const header of candidates) {
-      if (matchedTitle && typeof header.contains === 'function' && header.contains(matchedTitle)) {
+      const matchesHeader = matchedTitle
+        ? (typeof header.contains === 'function' && header.contains(matchedTitle))
+        : (typeof header.querySelector === 'function'
+          && (() => {
+            const innerTitle = header.querySelector('[data-e2e="user-title"], h1');
+            return Boolean(innerTitle && normalizeTikTokHandle(innerTitle.textContent) === target);
+          })());
+      if (!matchesHeader) continue;
+      if (hasTargetRelationControl(header, target)) {
         return header;
       }
-      if (!matchedTitle && typeof header.querySelector === 'function') {
-        const innerTitle = header.querySelector('[data-e2e="user-title"], h1');
-        if (innerTitle && normalizeTikTokHandle(innerTitle.textContent) === target) {
-          return header;
-        }
+      if (!fallbackHeader) {
+        fallbackHeader = header;
       }
     }
   }
 
   if (matchedTitle) {
     let current = matchedTitle.parentElement;
-    for (let depth = 0; depth < 5 && current; depth++) {
+    for (let depth = 0; depth < 6 && current; depth++) {
       const tag = String(current.tagName || '').toLowerCase();
       if (tag === 'body' || tag === 'html') break;
       const e2e = current.getAttribute ? String(current.getAttribute('data-e2e') || '') : '';
       const isPageShell = tag === 'main' || e2e === 'user-page';
-      const hasExplicitFollowBtn = typeof current.querySelectorAll === 'function'
-        && Array.from(current.querySelectorAll('[data-e2e="follow-button"]'))
-          .some((btn) => !isInsideExcludedProfileSection(btn, current) && !hasOtherUserHandle(btn, target, current));
-      if (hasExplicitFollowBtn) {
+      if (hasExplicitProfileFollowButton(current, target)) {
         return current;
       }
       if (isPageShell) break;
       if (typeof current.querySelector === 'function' && current.querySelector(PROFILE_EXCLUDED_SELECTOR)) {
         break;
       }
-      const hasActionBtn = typeof current.querySelectorAll === 'function'
-        && Array.from(current.querySelectorAll('button, [role="button"]'))
-          .some((btn) => !isInsideExcludedProfileSection(btn, current) && !hasOtherUserHandle(btn, target, current));
-      if (hasActionBtn || tag === 'header' || e2e === 'user-page-header' || e2e === 'user-info') {
+      if (findProfileButtonByText(PROFILE_RELATION_LABELS, current, target) !== null) {
         return current;
       }
       current = current.parentElement;
     }
-    return matchedTitle.parentElement || matchedTitle;
+    return fallbackHeader || matchedTitle.parentElement || matchedTitle;
   }
 
-  return null;
+  return fallbackHeader;
 }
 
 function findProfileButtonByText(texts, root, username) {

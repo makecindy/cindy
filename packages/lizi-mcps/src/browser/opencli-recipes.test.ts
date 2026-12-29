@@ -975,6 +975,131 @@ describe("bundled OpenCLI recipes", () => {
       ],
     }));
     await expect(executeAdapter('tiktok/follow', { username: 'alice' }, unconfirmedTikTokFollowPage)).rejects.toThrow(/STATE_VERIFY_FAIL/);
+
+    const clickedSiblingFollow: string[] = [];
+    const siblingFollowPage = createTikTokPage(() => buildFakeDom({
+      tag: 'body',
+      children: [{
+        tag: 'div',
+        attrs: { 'data-e2e': 'user-page' },
+        children: [
+          {
+            tag: 'div',
+            children: [
+              {
+                tag: 'div',
+                children: [
+                  { tag: 'h1', attrs: { 'data-e2e': 'user-title' }, text: 'alice' },
+                  { tag: 'button', text: 'Share', onClick: () => { clickedSiblingFollow.push('share'); } },
+                  { tag: 'button', text: 'More', onClick: () => { clickedSiblingFollow.push('more'); } },
+                ],
+              },
+              {
+                tag: 'div',
+                children: [{
+                  tag: 'button',
+                  attrs: { 'data-e2e': 'follow-button' },
+                  text: 'Follow',
+                  onClick: el => {
+                    clickedSiblingFollow.push('alice');
+                    el.textContent = 'Following';
+                  },
+                }],
+              },
+            ],
+          },
+          {
+            tag: 'section',
+            attrs: { 'data-e2e': 'suggest-accounts' },
+            children: [{
+              tag: 'button',
+              text: 'Follow',
+              onClick: () => { clickedSiblingFollow.push('bob'); },
+            }],
+          },
+        ],
+      }],
+    }));
+    const siblingFollowRes = await executeAdapter('tiktok/follow', { username: 'alice' }, siblingFollowPage);
+    expect(siblingFollowRes).toEqual([{ username: 'alice', url: 'https://www.tiktok.com/@alice', result: 'followed' }]);
+    expect(clickedSiblingFollow).toEqual(['alice']);
+
+    const clickedSiblingUnfollow: string[] = [];
+    const siblingUnfollowPage = createTikTokPage(() => buildFakeDom({
+      tag: 'body',
+      children: [{
+        tag: 'div',
+        attrs: { 'data-e2e': 'user-page' },
+        children: [
+          {
+            tag: 'div',
+            children: [
+              {
+                tag: 'div',
+                children: [
+                  { tag: 'h1', attrs: { 'data-e2e': 'user-title' }, text: 'alice' },
+                  { tag: 'button', text: 'Share', onClick: () => { clickedSiblingUnfollow.push('share'); } },
+                  { tag: 'button', text: 'More', onClick: () => { clickedSiblingUnfollow.push('more'); } },
+                ],
+              },
+              {
+                tag: 'div',
+                children: [{
+                  tag: 'button',
+                  text: 'Following',
+                  onClick: el => {
+                    clickedSiblingUnfollow.push('alice');
+                    el.textContent = 'Follow';
+                  },
+                }],
+              },
+            ],
+          },
+          {
+            tag: 'section',
+            attrs: { 'data-e2e': 'suggest-accounts' },
+            children: [{
+              tag: 'button',
+              text: 'Following',
+              onClick: () => { clickedSiblingUnfollow.push('carol'); },
+            }],
+          },
+        ],
+      }],
+    }));
+    const siblingUnfollowRes = await executeAdapter('tiktok/unfollow', { username: 'alice' }, siblingUnfollowPage);
+    expect(siblingUnfollowRes).toEqual([{ username: 'alice', url: 'https://www.tiktok.com/@alice', result: 'unfollowed' }]);
+    expect(clickedSiblingUnfollow).toEqual(['alice']);
+
+    const clickedShareOnlyMissing: string[] = [];
+    const shareOnlyMissingPage = createTikTokPage(() => buildFakeDom({
+      tag: 'body',
+      children: [{
+        tag: 'div',
+        attrs: { 'data-e2e': 'user-page' },
+        children: [
+          {
+            tag: 'div',
+            children: [
+              { tag: 'h1', attrs: { 'data-e2e': 'user-title' }, text: 'alice' },
+              { tag: 'button', text: 'Share', onClick: () => { clickedShareOnlyMissing.push('share'); } },
+              { tag: 'button', text: 'More', onClick: () => { clickedShareOnlyMissing.push('more'); } },
+            ],
+          },
+          {
+            tag: 'section',
+            attrs: { 'data-e2e': 'suggest-accounts' },
+            children: [{
+              tag: 'button',
+              text: 'Follow',
+              onClick: () => { clickedShareOnlyMissing.push('bob'); },
+            }],
+          },
+        ],
+      }],
+    }));
+    await expect(executeAdapter('tiktok/follow', { username: 'alice' }, shareOnlyMissingPage)).rejects.toThrow(/BUTTON_NOT_FOUND/);
+    expect(clickedShareOnlyMissing).toEqual([]);
   });
 
   it.each(['instagram', 'xiaohongshu', 'wechat-channels'])('reports %s publishing failures without temporary screenshot paths', async site => {
