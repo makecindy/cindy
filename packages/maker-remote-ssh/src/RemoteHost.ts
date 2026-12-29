@@ -580,17 +580,41 @@ export class RemoteHost {
       let settled = false;
       let activeStopped = false;
       let removeChannelListeners: (() => void) | undefined;
-      const complete = () => {
+      const guardedChannels = new WeakSet<ClientChannel>();
+      const swallowTeardownError = () => undefined;
+      const guardClosingChannel = (channel: ClientChannel | undefined) => {
+        if (!channel || guardedChannels.has(channel)) return;
+        guardedChannels.add(channel);
+        const onTeardownClose = () => {
+          channel.off('error', swallowTeardownError);
+          channel.off('close', onTeardownClose);
+        };
+        channel.on('error', swallowTeardownError);
+        channel.once('close', onTeardownClose);
+      };
+      const complete = (channelClosed = false) => {
         if (settled) return false;
         settled = true;
         clearTimeout(timer);
         opts?.signal?.removeEventListener('abort', abort);
+        if (active && !channelClosed) {
+          guardClosingChannel(active);
+        }
         removeChannelListeners?.();
         return true;
       };
       const close = (channel: ClientChannel | undefined) => {
-        try { channel?.signal('TERM'); } catch { }
-        try { channel?.close(); } catch { }
+        guardClosingChannel(channel);
+        try {
+          channel?.signal('TERM');
+        } catch {
+          swallowTeardownError();
+        }
+        try {
+          channel?.close();
+        } catch {
+          swallowTeardownError();
+        }
       };
       const stopActive = () => {
         if (!active || activeStopped) return;
@@ -647,7 +671,7 @@ export class RemoteHost {
           stderr += stderrDecoder.write(kept);
         };
         const onClose = (exitCode: number | null, signal: string | null) => {
-          if (!complete()) return;
+          if (!complete(true)) return;
           stdout += stdoutDecoder.end();
           stderr += stderrDecoder.end();
           resolve({ stdout, stderr, exitCode, signal, ...(truncated ? { truncated: true } : {}) });

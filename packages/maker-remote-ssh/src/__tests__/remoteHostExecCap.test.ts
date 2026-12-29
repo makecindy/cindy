@@ -284,4 +284,137 @@ describe('RemoteHost.exec deadline', () => {
     expect(h.client.end).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  class DeferredCloseChannel extends EventEmitter {
+    stderr = new EventEmitter();
+    signals: string[] = [];
+    closed = false;
+
+    signal(sig: string): void {
+      this.signals.push(sig);
+    }
+
+    close(): void {
+      this.closed = true;
+    }
+
+    write(): void {
+      return;
+    }
+
+    end(): void {
+      return;
+    }
+  }
+
+  it('absorbs post-abort and post-timeout channel errors without uncaught exceptions and settles once with original reason', async () => {
+    const h = readyHost();
+    const controller = new AbortController();
+    const abortReason = new Error('caller cancelled');
+    const abortCh = new DeferredCloseChannel();
+    const abortSettled = vi.fn();
+    const abortPending = h.host.exec('abort-cmd', { signal: controller.signal, timeoutMs: 50 }).catch(abortSettled);
+    h.callbacks[0]!(undefined, abortCh as unknown as FakeChannel);
+    controller.abort(abortReason);
+    expect(() => abortCh.emit('error', new Error('stdin EPIPE after abort'))).not.toThrow();
+    await abortPending;
+    expect(abortSettled).toHaveBeenCalledExactlyOnceWith(abortReason);
+    expect(abortCh.closed).toBe(true);
+    expect(abortCh.stderr.eventNames()).toEqual([]);
+    abortCh.emit('close', null, null);
+    expect(abortCh.eventNames()).toEqual([]);
+
+    const timeoutCh = new DeferredCloseChannel();
+    const timeoutSettled = vi.fn();
+    const timeoutPending = h.host.exec('timeout-cmd', { timeoutMs: 50, label: 'slow-op' }).catch(timeoutSettled);
+    h.callbacks[1]!(undefined, timeoutCh as unknown as FakeChannel);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(() => timeoutCh.emit('error', new Error('channel error after timeout'))).not.toThrow();
+    await timeoutPending;
+    expect(timeoutSettled).toHaveBeenCalledExactlyOnceWith(new Error('slow-op timed out after 50ms'));
+    expect(timeoutCh.closed).toBe(true);
+    expect(timeoutCh.stderr.eventNames()).toEqual([]);
+    timeoutCh.emit('close', null, null);
+    expect(timeoutCh.eventNames()).toEqual([]);
+  });
+
+  it('absorbs immediate error on a late-opening channel after deadline or abort and closes the channel', async () => {
+    const h = readyHost();
+    const failure = vi.fn();
+    const pending = h.host.exec('late-err', { timeoutMs: 50, label: 'late-op' }).catch(failure);
+    await vi.advanceTimersByTimeAsync(50);
+    await pending;
+
+    const lateCh = new DeferredCloseChannel();
+    const origClose = lateCh.close.bind(lateCh);
+    lateCh.close = () => {
+      origClose();
+      lateCh.emit('error', new Error('sync error during late close'));
+    };
+    expect(() => h.callbacks[0]!(undefined, lateCh as unknown as FakeChannel)).not.toThrow();
+    expect(() => lateCh.emit('error', new Error('async error right after late close'))).not.toThrow();
+    expect(lateCh.signals).toEqual(['TERM']);
+    expect(lateCh.closed).toBe(true);
+    expect(failure).toHaveBeenCalledExactlyOnceWith(new Error('late-op timed out after 50ms'));
+
+    lateCh.emit('close', null, null);
+    expect(lateCh.eventNames()).toEqual([]);
+    expect(lateCh.stderr.eventNames()).toEqual([]);
+  });
+
+  it('handles repeated errors after close initiation and keeps listener counts bounded across repeated exec calls', async () => {
+    const h = readyHost();
+    const ch = new DeferredCloseChannel();
+    const controller = new AbortController();
+    const reason = new Error('cancelled');
+    const pending = h.host.exec('multi-err', { signal: controller.signal, timeoutMs: 50 }).catch((e) => e);
+    h.callbacks[0]!(undefined, ch as unknown as FakeChannel);
+    controller.abort(reason);
+
+    expect(ch.closed).toBe(true);
+    expect(() => ch.emit('error', new Error('first teardown error'))).not.toThrow();
+    expect(() => ch.emit('error', new Error('second teardown error'))).not.toThrow();
+    expect(await pending).toBe(reason);
+
+    ch.emit('close', null, null);
+    expect(ch.eventNames()).toEqual([]);
+    expect(ch.stderr.eventNames()).toEqual([]);
+
+    const sharedSignalController = new AbortController();
+    for (let i = 0; i < 8; i += 1) {
+      const iterCh = new DeferredCloseChannel();
+      const iterPending = h.host
+        .exec(`iter-${i}`, { signal: sharedSignalController.signal, timeoutMs: 50 })
+        .catch((e) => e);
+      h.callbacks[h.callbacks.length - 1]!(undefined, iterCh as unknown as FakeChannel);
+      if (i % 2 === 0) {
+        await vi.advanceTimersByTimeAsync(50);
+        expect(() => iterCh.emit('error', new Error(`teardown-${i}`))).not.toThrow();
+        expect(() => iterCh.emit('error', new Error(`teardown-repeat-${i}`))).not.toThrow();
+        iterCh.emit('close', null, null);
+      } else {
+        iterCh.emit('close', 0, null);
+      }
+      await iterPending;
+      expect(iterCh.eventNames()).toEqual([]);
+      expect(iterCh.stderr.eventNames()).toEqual([]);
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('propagates normal in-flight channel errors to the caller without swallowing while still absorbing a follow-up error', async () => {
+    const h = readyHost();
+    const ch = new DeferredCloseChannel();
+    const primary = new Error('ssh stream broken');
+    const pending = h.host.exec('normal-err', { timeoutMs: 50 });
+    h.callbacks[0]!(undefined, ch as unknown as FakeChannel);
+
+    ch.emit('error', primary);
+    await expect(pending).rejects.toBe(primary);
+
+    expect(() => ch.emit('error', new Error('secondary error before close'))).not.toThrow();
+    ch.emit('close', null, null);
+    expect(ch.eventNames()).toEqual([]);
+    expect(ch.stderr.eventNames()).toEqual([]);
+  });
 });
