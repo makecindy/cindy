@@ -4077,6 +4077,141 @@ test('a lost handoff response with a failed recovery read stays unconfirmed and 
   assert.equal(f.current().attachments.filter((file) => file.filename === 'once.txt').length, 1);
 });
 
+test('a saved attachment is accepted when its waiting render resumes during deletion', async () => {
+  const waitingHeld = Promise.withResolvers();
+  const releaseWaiting = Promise.withResolvers();
+  const deleteReadHeld = Promise.withResolvers();
+  const releaseDeleteRead = Promise.withResolvers();
+  let gateWaiting = false;
+  let waitingCalls = 0;
+  let armDeleteRead = false;
+  const f = fixture({
+    richText: true,
+    appContext: async () => {
+      if (!gateWaiting) return;
+      if (++waitingCalls !== 2) return;
+      gateWaiting = false;
+      waitingHeld.resolve();
+      await releaseWaiting.promise;
+    },
+    read: async () => {
+      if (!armDeleteRead) return;
+      armDeleteRead = false;
+      deleteReadHeld.resolve();
+      await releaseDeleteRead.promise;
+      return { ok: false, execution: 'not_executed', message: '删除未执行' };
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  gateWaiting = true;
+  const attaching = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-saved-deleting',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'saved.txt', bytes: 5, contentId: 'cid-saved' },
+  });
+  await waitingHeld.promise;
+  assert.equal((await f.tool('get'))?.ok, true);
+  armDeleteRead = true;
+  const deleting = f.tool('delete', { sourceCallId: 'delete-call' });
+  await deleteReadHeld.promise;
+  releaseWaiting.resolve();
+  await attaching;
+  assert.equal(f.receipts.find((item) => item.clickId === 'attach-saved-deleting')?.status, 'accepted');
+  releaseDeleteRead.resolve();
+  await deleting;
+  assert.equal(f.current().attachments.filter((file) => file.filename === 'saved.txt').length, 1);
+});
+
+test('a failed pending cleanup keeps the edit unconfirmed and blocks retry', async () => {
+  const renderHeld = Promise.withResolvers();
+  const heldRender = [];
+  const deleteReadHeld = Promise.withResolvers();
+  const releaseDeleteRead = Promise.withResolvers();
+  let armRender = false;
+  let holdRender = false;
+  let armDeleteOnRead = false;
+  let armDeleteRead = false;
+  let failCleanup = false;
+  let deleting;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (armRender) {
+        armRender = false;
+        holdRender = true;
+      }
+      return null;
+    },
+    appContext: async () => {
+      if (!holdRender) return;
+      holdRender = false;
+      renderHeld.resolve();
+      await new Promise((resolve) => heldRender.push(resolve));
+    },
+    sendCard: async (card) => {
+      if (armDeleteOnRead && card.type === 'mail-draft-records' && card.op === 'read') {
+        armDeleteOnRead = false;
+        armDeleteRead = true;
+        deleting = f.tool('delete', { sourceCallId: 'delete-call' });
+      }
+      if (card.type !== 'mail-draft-records' || card.op !== 'mutate') return;
+      const text = JSON.stringify(card.upsert);
+      if (failCleanup && !text.includes('pendingAttachments')) {
+        failCleanup = false;
+        return { ok: false };
+      }
+    },
+    read: async () => {
+      if (!armDeleteRead) return;
+      armDeleteRead = false;
+      deleteReadHeld.resolve();
+      await releaseDeleteRead.promise;
+      return { ok: false, execution: 'not_executed', message: '删除未执行' };
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  armRender = true;
+  const attaching = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-cleanup-fail',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'pending-fail.txt', bytes: 5, contentId: 'cid-pf' },
+  });
+  await renderHeld.promise;
+  armDeleteOnRead = true;
+  heldRender.shift()();
+  await deleteReadHeld.promise;
+  failCleanup = true;
+  releaseDeleteRead.resolve();
+  await deleting;
+  await attaching;
+  const receipt = f.receipts.find((item) => item.clickId === 'attach-cleanup-fail');
+  assert.equal(receipt?.status, 'rejected');
+  assert.match(receipt?.note ?? '', /尚未确认/);
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-cleanup-retry',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'pending-fail.txt', bytes: 5, contentId: 'cid-pf-retry' },
+  });
+  const retry = f.receipts.find((item) => item.clickId === 'attach-cleanup-retry');
+  assert.equal(retry?.status, 'rejected');
+  assert.match(retry?.note ?? '', /尚未确认/);
+  assert.equal(f.writes.filter((write) => !write.send).length, 0);
+});
+
 test('deleting a draft clears its pending attachment references', async () => {
   const f = fixture({ richText: true });
   await f.present();

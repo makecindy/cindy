@@ -1646,6 +1646,8 @@ var cindyMail = (function () {
           undefined,
           () => liveForAttachment() && !edit.error && edit.revision === attachmentRevision,
         );
+        if (edit.savedAttachments?.has(message.mailAttachment))
+          return { ok: true, accepted: true };
         if (!liveForAttachment()) {
           discardUnsavedAttachment();
           return { ok: false, execution: 'not_executed', message: copy.failed };
@@ -1659,12 +1661,12 @@ var cindyMail = (function () {
             const records = await mailRecords().catch(() => null);
             failedRecord = records?.[key] ?? null;
           }).catch(() => {});
+          if (edit.savedAttachments?.has(message.mailAttachment))
+            return { ok: true, accepted: true };
           if (!liveForAttachment()) {
             discardUnsavedAttachment();
             return { ok: false, execution: 'not_executed', message: copy.failed };
           }
-          if (edit.savedAttachments?.has(message.mailAttachment))
-            return { ok: true, accepted: true };
           if (failedRecord && failedRecord.state !== 'draft') {
             edit.error = recordFailure(failedRecord.state);
             return edit.error;
@@ -1681,21 +1683,21 @@ var cindyMail = (function () {
         try {
           currentRecord = await navigator.locks.request("mail-compose:" + key, async () => (await mailRecords())[key]);
         } catch (error) {
+          if (edit.savedAttachments?.has(message.mailAttachment))
+            return { ok: true, accepted: true };
           if (!liveForAttachment()) {
             discardUnsavedAttachment();
             return { ok: false, execution: 'not_executed', message: copy.failed };
           }
-          if (edit.savedAttachments?.has(message.mailAttachment))
-            return { ok: true, accepted: true };
           await rollbackAttachment(copy.failed);
-          return { ok: false, execution: 'not_executed', message: copy.failed };
-        }
-        if (!liveForAttachment()) {
-          discardUnsavedAttachment();
           return { ok: false, execution: 'not_executed', message: copy.failed };
         }
         if (edit.savedAttachments?.has(message.mailAttachment))
           return { ok: true, accepted: true };
+        if (!liveForAttachment()) {
+          discardUnsavedAttachment();
+          return { ok: false, execution: 'not_executed', message: copy.failed };
+        }
         if (currentRecord && currentRecord.state !== 'draft') {
           edit.error = recordFailure(currentRecord.state);
           return edit.error;
@@ -1777,6 +1779,7 @@ var cindyMail = (function () {
         if (!liveForAttachment()) {
           discardUnsavedAttachment();
           if (handoff === 'pending') {
+            let cleanupFailed = false;
             await navigator.locks.request("mail-compose:" + key, async () => {
               await mailRecords(records => {
                 const current = records[key];
@@ -1784,8 +1787,12 @@ var cindyMail = (function () {
                 const remaining = current.pendingAttachments.filter(a => attachmentKey(a) !== attachmentKey(message.mailAttachment));
                 if (remaining.length) current.pendingAttachments = remaining;
                 else delete current.pendingAttachments;
-              }, key).catch(() => {});
-            }).catch(() => {});
+              }, key);
+            }).catch(() => { cleanupFailed = true; });
+            if (cleanupFailed) {
+              edit.error = recordFailure('pending');
+              return edit.error;
+            }
           }
           return { ok: false, execution: 'not_executed', message: copy.failed };
         }
