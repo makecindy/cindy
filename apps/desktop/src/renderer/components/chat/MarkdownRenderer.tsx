@@ -2321,10 +2321,10 @@ function MessageMarkdown(incoming: MarkdownRendererProps) {
       node.kind === 'audio' ? <InlineXdtAudioPlayer src={src} sessionId={props.currentSessionId} /> : <ChatVideoView src={src} filename={richString(node, 'alt', 'video')} variant="tool-output" sessionId={remote ? props.currentSessionId : undefined} />);
   };
   const parts = useMemo(
-    () => (props.renderRichAnswers && !degradedPlainText ? splitRichAnswer(source) : []),
-    [source, props.renderRichAnswers, degradedPlainText],
+    () => (props.renderRichAnswers ? splitRichAnswer(source) : []),
+    [source, props.renderRichAnswers],
   );
-  if (degradedPlainText) {
+  if (degradedPlainText && parts.every(part => part.kind === 'markdown')) {
     return (
       <PlainTextMarkdownFallback
         content={source}
@@ -2343,5 +2343,7 @@ function MessageMarkdown(incoming: MarkdownRendererProps) {
     ? <RichAnswer renderMedia={renderMediaFor(part.key)} resolveImage={(raw, render) => resolveMediaFor(raw, 'image', render)} key={part.key} source={part.source} complete={part.complete || !props.isStreaming}
         stateKey={`${props.streamFadeKey ?? instanceKey}:${part.key}`}
         renderMarkdown={(content, id) => <MarkdownRendererBase {...props} svgPreview={false} content={content} streamFadeKey={`${props.streamFadeKey}:${part.key}:${id}`} gallerySection={section(part.key, id)} />} />
+    : degradedPlainText
+    ? <PlainTextMarkdownFallback key={part.key} content={part.source} />
     : <MarkdownRendererBase {...props} key={part.key} messagePart={part.key} content={part.source} isStreaming={!part.complete && props.isStreaming} mediaStreaming={props.isStreaming ?? false} streamFadeKey={`${props.streamFadeKey}:${part.key}`} gallerySection={section(part.key)} />)}</div>;
 }
