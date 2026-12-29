@@ -1615,6 +1615,14 @@ var cindyMail = (function () {
         edit.fields.bodyHtml = nextBodyHtml;
         edit.revision++;
         const attachmentRevision = edit.revision;
+        const discardUnsavedAttachment = () => {
+          if (mailEdits.get(key) !== edit) return;
+          if (edit.revision === attachmentRevision) edit.revision = Math.max(previousRevision, edit.savedRevision);
+          edit.additions = (edit.additions || []).filter(a => a !== message.mailAttachment);
+          if (edit.fields.bodyHtml === nextBodyHtml) edit.fields.bodyHtml = previousBodyHtml;
+          if (attachmentImagePattern && typeof edit.fields.bodyHtml === 'string')
+            edit.fields.bodyHtml = edit.fields.bodyHtml.replace(attachmentImagePattern, '');
+        };
         const rollbackAttachment = async (note) => {
           if (!liveForAttachment()) return;
           if (edit.revision === attachmentRevision) edit.revision = Math.max(previousRevision, edit.savedRevision);
@@ -1639,13 +1647,7 @@ var cindyMail = (function () {
           () => liveForAttachment() && !edit.error && edit.revision === attachmentRevision,
         );
         if (!liveForAttachment()) {
-          if (mailEdits.get(key) === edit) {
-            if (edit.revision === attachmentRevision) edit.revision = Math.max(previousRevision, edit.savedRevision);
-            edit.additions = (edit.additions || []).filter(a => a !== message.mailAttachment);
-            if (edit.fields.bodyHtml === nextBodyHtml) edit.fields.bodyHtml = previousBodyHtml;
-            if (attachmentImagePattern && typeof edit.fields.bodyHtml === 'string')
-              edit.fields.bodyHtml = edit.fields.bodyHtml.replace(attachmentImagePattern, '');
-          }
+          discardUnsavedAttachment();
           return { ok: false, execution: 'not_executed', message: copy.failed };
         }
         if (!waitingShown && liveForAttachment() && !edit.error && !edit.savedAttachments?.has(message.mailAttachment) && (
@@ -1657,8 +1659,10 @@ var cindyMail = (function () {
             const records = await mailRecords().catch(() => null);
             failedRecord = records?.[key] ?? null;
           }).catch(() => {});
-          if (!liveForAttachment())
+          if (!liveForAttachment()) {
+            discardUnsavedAttachment();
             return { ok: false, execution: 'not_executed', message: copy.failed };
+          }
           if (edit.savedAttachments?.has(message.mailAttachment))
             return { ok: true, accepted: true };
           if (failedRecord && failedRecord.state !== 'draft') {
@@ -1677,15 +1681,19 @@ var cindyMail = (function () {
         try {
           currentRecord = await navigator.locks.request("mail-compose:" + key, async () => (await mailRecords())[key]);
         } catch (error) {
-          if (!liveForAttachment())
+          if (!liveForAttachment()) {
+            discardUnsavedAttachment();
             return { ok: false, execution: 'not_executed', message: copy.failed };
+          }
           if (edit.savedAttachments?.has(message.mailAttachment))
             return { ok: true, accepted: true };
           await rollbackAttachment(copy.failed);
           return { ok: false, execution: 'not_executed', message: copy.failed };
         }
-        if (!liveForAttachment())
+        if (!liveForAttachment()) {
+          discardUnsavedAttachment();
           return { ok: false, execution: 'not_executed', message: copy.failed };
+        }
         if (edit.savedAttachments?.has(message.mailAttachment))
           return { ok: true, accepted: true };
         if (currentRecord && currentRecord.state !== 'draft') {
