@@ -1339,6 +1339,7 @@ function devEnvEntries(env) {
     ['XDT_LOGIN_SCENARIO', env.XDT_LOGIN_SCENARIO],
     ['VITE_SPLASH_PHASE_FIXTURE', env.VITE_SPLASH_PHASE_FIXTURE],
     ['VITE_CINDY_ORCA_TEAM_MODE', orcaTeamMode === undefined ? undefined : orcaTeamMode === '1' ? '1' : '0'],
+    ['CINDY_ORCA_PEER_COLLAB', env.CINDY_ORCA_PEER_COLLAB],
     ['XDT_USER_DATA_DIR', env.XDT_USER_DATA_DIR],
     ['XDT_USER_DATA_DIR_EPOCH', env.XDT_USER_DATA_DIR_EPOCH],
     ['XDT_DEVICE_ID_OVERRIDE', env.XDT_DEVICE_ID_OVERRIDE],

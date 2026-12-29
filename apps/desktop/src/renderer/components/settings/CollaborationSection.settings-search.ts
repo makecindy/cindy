@@ -55,6 +55,18 @@ export const collaborationSettings = defineSettings({
     sectionKey: 'settings.sections.collaboration',
     descriptionKey: 'settings.collaboration.idleReleaseHint',
   },
+  peerCollab: {
+    id: 'settings.collaboration.peerCollab',
+    isVisible: ({ orcaPeerCollabAvailable, managedCloudInstance }) =>
+      Boolean(orcaPeerCollabAvailable) && !managedCloudInstance,
+    fallbackTargetId: 'settings-collaboration',
+    tab: 'general',
+    targetId: 'settings-search-settings-collaboration-peerCollab',
+    titleKey: 'settings.collaboration.peerCollab',
+    sectionKey: 'settings.sections.collaboration',
+    descriptionKey: 'settings.collaboration.peerCollabHint',
+    aliases: ['peer collab', '通信编排', '成员互发', '横向协同', '团队连线'],
+  },
 });
 
 export default {
