@@ -229,6 +229,45 @@ describe('device-link IPC diagnostics', () => {
     }
   });
 
+  it('never records a code sent by the peer as a local cause', async () => {
+    const recorder = vi.fn();
+    setStructuredDiagnosticRecorder(recorder);
+    const h = harness();
+    const channel = 'maker:model-catalog:read';
+    try {
+      for (const code of ['METADATA_SCOPE_HOST_DENIED', 'METADATA_SCOPE_OTHER', 'MODEL_VISIBILITY_NOT_READY', 'DEVICE_LINK_STANDBY']) {
+        const reply = { ok: false, error: { code, message: 'Metadata scope changed' } } as never;
+        h.invoke.mockResolvedValueOnce(reply);
+        await expect(h.observed.invoke('private-peer', channel, [])).resolves.toBe(reply);
+      }
+      const forged = Object.assign(new Error('[METADATA_SCOPE_HOST_DENIED] private'), { code: 'METADATA_SCOPE_HOST_DENIED' });
+      h.invoke.mockRejectedValueOnce(forged);
+      await expect(h.observed.invoke('private-peer', channel, [])).rejects.toBe(forged);
+      expect(h.emit.mock.calls.map(([event, row]) => [event, row.code])).toEqual([['transport first failure', 'UNKNOWN']]);
+      expect(recorder.mock.calls.map(([event]) => event.meta.reason)).toEqual([undefined]);
+    } finally {
+      h.diagnostics.flush();
+      setStructuredDiagnosticRecorder(null);
+    }
+  });
+
+  it('keeps the original result and error when their details cannot be read', async () => {
+    const h = harness();
+    const unreadable = { get: () => { throw new Error('unreadable'); } };
+    const error = Object.defineProperty(new Error('private'), 'message', unreadable);
+    h.invoke.mockRejectedValueOnce(error);
+    expect(await h.observed.invoke('peer', CHANNEL, []).catch((caught: unknown) => caught === error)).toBe(true);
+    for (const reply of [
+      { ok: false, error: Object.defineProperty({}, 'code', { ...unreadable, enumerable: true }) },
+      Object.defineProperty({}, 'ok', { ...unreadable, enumerable: true }),
+    ]) {
+      h.invoke.mockResolvedValueOnce(reply as never);
+      expect(await h.observed.invoke('peer', CHANNEL, []) === reply).toBe(true);
+    }
+    h.diagnostics.flush();
+    expect(h.emit).toHaveBeenCalledWith('transport summary', expect.objectContaining({ code: 'UNKNOWN', completed: 3 }));
+  });
+
   it('does not let a logging failure alter the result or thrown error', async () => {
     const h = harness();
     h.emit.mockImplementation(() => {

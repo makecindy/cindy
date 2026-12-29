@@ -40,13 +40,20 @@ export function isDeviceLinkDiagnosticCode(code: string): boolean {
   return Object.hasOwn(ERROR_CODES, code);
 }
 
-const LOCAL_SYNC_CODES: ReadonlySet<string> = new Set([
-  'METADATA_SCOPE_ACCOUNT', 'METADATA_SCOPE_HOST_DENIED', 'METADATA_SCOPE_TARGET_DENIED', 'METADATA_SCOPE_HOST_FENCE', 'METADATA_SCOPE_TARGET_FENCE', 'METADATA_SCOPE_LOCAL_ACCESS',
-  'METADATA_SCOPE_ROUTED_SOURCE', 'METADATA_SCOPE_SOURCE', 'METADATA_SCOPE_OTHER',
+const LOCAL_GUARD_CODES: ReadonlySet<string> = new Set([
   'MODEL_VISIBILITY_NOT_READY', 'DEVICE_LINK_CONTROL_DISABLED', 'DEVICE_LINK_STANDBY', 'REMOTE_AGENT_UNAVAILABLE',
 ]);
+const LOCAL_SYNC_CODES: ReadonlySet<string> = new Set([
+  ...LOCAL_GUARD_CODES,
+  'METADATA_SCOPE_ACCOUNT', 'METADATA_SCOPE_HOST_DENIED', 'METADATA_SCOPE_TARGET_DENIED', 'METADATA_SCOPE_HOST_FENCE', 'METADATA_SCOPE_TARGET_FENCE', 'METADATA_SCOPE_LOCAL_ACCESS',
+  'METADATA_SCOPE_ROUTED_SOURCE', 'METADATA_SCOPE_SOURCE', 'METADATA_SCOPE_OTHER',
+]);
 
-export function localSyncDiagnosticCode(code: unknown): string | undefined {
+export function localGuardDiagnosticCode(code: unknown): string | undefined {
+  return typeof code === 'string' && LOCAL_GUARD_CODES.has(code) ? code : undefined;
+}
+
+function localSyncDiagnosticCode(code: unknown): string | undefined {
   return typeof code === 'string' && LOCAL_SYNC_CODES.has(code) ? code : undefined;
 }
 

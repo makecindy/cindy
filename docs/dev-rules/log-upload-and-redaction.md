@@ -124,17 +124,27 @@
 | --- | --- |
 | `METADATA_SCOPE_ROUTED_SOURCE` | 读取期间，任务电脑通知它的模型来源有变化，重读后又遇到变化 |
 | `METADATA_SCOPE_SOURCE` | 同上，但通知直接来自提供模型的电脑 |
-| `METADATA_SCOPE_TARGET_DENIED` | 同一来源的另一项读取被明确拒绝，同时进行的读取一并作废 |
-| `METADATA_SCOPE_HOST_DENIED` | 任务电脑明确拒绝了另一项读取，同时进行的读取一并作废 |
-| `METADATA_SCOPE_TARGET_FENCE`、`METADATA_SCOPE_HOST_FENCE` | 来源或任务电脑的目录被整体作废，但本机没有收到拒绝。普通的连接关闭、对方通知目录失效都会这样，不能当成被拒绝 |
+| `METADATA_SCOPE_TARGET_DENIED` | 同一来源的另一项读取命中了现有的拒绝判定，同时进行的读取一并作废。可能是真的拒绝，也可能只是暂时不可用 |
+| `METADATA_SCOPE_HOST_DENIED` | 同上，但命中判定的是对任务电脑的读取 |
+| `METADATA_SCOPE_TARGET_FENCE`、`METADATA_SCOPE_HOST_FENCE` | 来源或任务电脑的目录被整体作废，本次读取期间没有命中拒绝判定。撤销访问、普通的连接关闭、对方通知目录失效都会这样，单凭它分不出是哪一种 |
 | `METADATA_SCOPE_LOCAL_ACCESS` | 本机不再允许这次读取，例如远程控制已关闭，且没有发现上面几种变化 |
 | `METADATA_SCOPE_ACCOUNT` | 账号、线路已切换，或本机清空了全部目录状态 |
-| `METADATA_SCOPE_OTHER` | 读取作废，但没有取到上面任何一种证据 |
+| `METADATA_SCOPE_OTHER` | 读取作废，但没有取到上面任何一种证据，或取证时出错 |
 | `MODEL_VISIBILITY_NOT_READY` | 收到的目录已过有效期，或来源目录还没就绪 |
 
-- 几种变化同时发生时只记一个，依次取账号、明确拒绝、整体作废、本机不允许、来源变化。因此 `*_SOURCE` 表示没有同时发现前几种变化，前几种不排除来源也变了。
-- `*_SOURCE` 只说明收到了变化通知，不说明对方为什么发。任务电脑被来源拒绝时也会发同样的通知，要结合下一条判断。
-- `reason=IPC_ERROR` 表示错误由任务电脑返回，看 `meta.code`：`METADATA_SCOPE_CHANGED` 是任务电脑自己的读取作废，`REMOTE_AGENT_SHARE_UNAVAILABLE` 是共享来源拒绝，`DEVICE_LINK_*` 是任务电脑连不上来源。
+- 几种变化同时发生时只记一个，依次取账号、命中拒绝判定、整体作废、本机不允许、来源变化。因此 `*_SOURCE` 表示没有同时发现前几种变化，前几种不排除来源也变了。
+- `*_SOURCE` 只说明两次读取期间都收到了变化通知，不能证明来源在连续变更。任务电脑的读取命中拒绝判定时也会发同样的通知。
+- 没看到 `*_DENIED` 不能排除拒绝：它只在另一项读取同时进行时才会出现。
+- 这些 `reason` 只来自本机抛出的错误，对端返回同名的码不算。
+- `reason=IPC_ERROR` 表示错误由对端（这里是任务电脑）返回，看 `meta.code`：
+  - `METADATA_SCOPE_CHANGED`：任务电脑自己的读取作废，原因没有传回来，不能证明来源在连续变更。
+  - `REMOTE_AGENT_SHARE_UNAVAILABLE`：共享来源不可用。来源离线且备用目录暂时读不到，与来源真的拒绝，返回的码和文案完全相同，目前分不开。
+  - `DEVICE_LINK_ACCESS_REVOKED`：提供模型的电脑撤销了任务电脑的访问。
+  - `DEVICE_LINK_BUSY`：繁忙或被限流。
+  - `DEVICE_LINK_TIMEOUT`、`DEVICE_LINK_DEVICE_UNRESPONSIVE`：读取超时、对方没有响应。
+  - `DEVICE_LINK_DEVICE_OFFLINE`、`DEVICE_LINK_NOT_CONNECTED`：来源离线、连接没有建立或已断开。
+- `reason=PRECONDITION_FAILED` 也由任务电脑返回，包含来源不存在、读取后消失、来源拒绝、账号变化和未分类的失败，不能单独当成拒绝。
+- 同一次失败可能同时留下 `REMOTE_AGENT_SHARE_UNAVAILABLE` 和并行读取的 `METADATA_SCOPE_TARGET_DENIED`，不能算作两份独立证据。
 - 每个窗口、电脑、通道和原因的组合，每 30 秒最多记一条。条数不是请求次数；原因分细后，同一段时间可能记出更多条，不能直接和旧版本比。
 
 ### 排查 Android 进程退出

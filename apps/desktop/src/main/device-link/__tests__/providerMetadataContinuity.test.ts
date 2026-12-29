@@ -1683,6 +1683,32 @@ describe('scope change cause', () => {
     expect(metadataScopeChangeCode(await pending)).toBe('METADATA_SCOPE_HOST_DENIED');
   });
 
+  it.each([
+    ['captureScopeFacts', 'METADATA_SCOPE_OTHER'],
+    ['scopeChangeCodeSince', 'METADATA_SCOPE_OTHER'],
+    ['writeScopeChangeLog', 'METADATA_SCOPE_HOST_FENCE'],
+  ])('keeps the original outcome when %s cannot collect evidence', async (stage, code) => {
+    const host = hexTarget(stage);
+    const endpoint = identity.endpoint;
+    let blocked = 0;
+    Object.defineProperty(identity, 'endpoint', { configurable: true, enumerable: true, get: () => {
+      if (new Error().stack?.includes(stage)) { blocked += 1; throw new Error('endpoint unavailable'); }
+      return endpoint;
+    } });
+    try {
+      const request = vi.fn(async () => { invalidate(host); return catalog(); });
+      const error = await caught(read(host, CONTROLLED_MODEL_CATALOG_CHANNEL, routed(), request));
+      expect(error).toMatchObject({ message: 'Metadata scope changed' });
+      expect(metadataScopeChangeCode(error)).toBe(code);
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(blocked).toBe(1);
+      const healthy = await read(host, 'maker:provider:list', [], catalog);
+      expect(healthy).toMatchObject({ ok: true });
+    } finally {
+      Object.defineProperty(identity, 'endpoint', { configurable: true, enumerable: true, writable: true, value: endpoint });
+    }
+  });
+
   it('leaves other failures unnamed', () => {
     expect(metadataScopeChangeCode(failure())).toBeUndefined();
     expect(metadataScopeChangeCode('Metadata scope changed')).toBeUndefined();

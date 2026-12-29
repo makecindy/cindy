@@ -1,19 +1,22 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { REMOTE_INVOKE_ALLOWLIST, diagnosticResourceCollection } from '@cindy/device-link';
 import type { DeviceLinkIpcDeps } from './ipc';
-import { isDeviceLinkDiagnosticCode, localSyncDiagnosticCode, recordSyncDiagnostic } from '../log-upload/diagnosticSink';
+import { isDeviceLinkDiagnosticCode, localGuardDiagnosticCode, recordSyncDiagnostic } from '../log-upload/diagnosticSink';
 import { metadataScopeChangeCode } from './providerMetadataContinuity.js';
 
-function errorCode(error: unknown): string {
+function localThrowCode(error: unknown, code: unknown): string | undefined {
+  return metadataScopeChangeCode(error)
+    ?? localGuardDiagnosticCode(code)
+    ?? (error instanceof Error ? localGuardDiagnosticCode(/^\[([A-Z_]+)\]/.exec(error.message.slice(0, 96))?.[1]) : undefined);
+}
+
+function errorCode(error: unknown, thrownLocally: boolean): string {
   const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
   if (typeof code === 'string' && isDeviceLinkDiagnosticCode(code)) return code;
   if (error instanceof Error && error.message.startsWith('[DEVICE_LINK_NOT_CONNECTED]')) {
     return 'MAPPED_NOT_CONNECTED';
   }
-  const local = localSyncDiagnosticCode(metadataScopeChangeCode(error))
-    ?? localSyncDiagnosticCode(code)
-    ?? (error instanceof Error ? localSyncDiagnosticCode(/^\[([A-Z_]+)\]/.exec(error.message.slice(0, 96))?.[1]) : undefined);
-  return local ?? 'UNKNOWN';
+  return (thrownLocally ? localThrowCode(error, code) : undefined) ?? 'UNKNOWN';
 }
 
 type Operation = 'open-link' | 'invoke' | 'subscribe' | 'unsubscribe';
@@ -57,6 +60,25 @@ function rawErrorText(error: unknown): string | undefined {
     return error.message.slice(0, 512);
   }
   return undefined;
+}
+
+interface FailureFacts { code: string; rawError?: string }
+
+function describeFailure(error: unknown, thrownLocally: boolean): FailureFacts {
+  try {
+    return { code: errorCode(error, thrownLocally), rawError: rawErrorText(error) };
+  } catch {
+    return { code: 'UNKNOWN' };
+  }
+}
+
+function describeResult(result: unknown): FailureFacts {
+  try {
+    if (!result || typeof result !== 'object' || !('ok' in result) || result.ok !== false) return { code: 'OK' };
+    return describeFailure('error' in result ? result.error : undefined, false);
+  } catch {
+    return { code: 'UNKNOWN' };
+  }
 }
 
 export function createDeviceLinkIpcDiagnostics(
@@ -175,23 +197,17 @@ export function createDeviceLinkIpcDiagnostics(
     call: () => Promise<T>,
     args?: unknown[],
   ): Promise<T> {
-    let code = 'OK';
-    let rawError: string | undefined;
+    let facts: FailureFacts = { code: 'OK' };
     try {
       const result = await call();
-      if (result && typeof result === 'object' && 'ok' in result && result.ok === false) {
-        const failure = 'error' in result ? result.error : undefined;
-        code = errorCode(failure);
-        rawError = rawErrorText(failure);
-      }
+      facts = describeResult(result);
       return result;
     } catch (error) {
-      code = errorCode(error);
-      rawError = rawErrorText(error);
+      facts = describeFailure(error, true);
       throw error;
     } finally {
       try {
-        record(windowId, deviceId, operation, channel, code, rawError, args);
+        record(windowId, deviceId, operation, channel, facts.code, facts.rawError, args);
       } catch {
       }
     }

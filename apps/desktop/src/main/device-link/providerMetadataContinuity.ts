@@ -603,13 +603,25 @@ export function metadataScopeChangeCode(error: unknown): MetadataScopeChangeCode
   if (!(error instanceof Error) || error.message !== 'Metadata scope changed') return undefined;
   return scopeChangeCodes.get(error) ?? 'METADATA_SCOPE_OTHER';
 }
-function noteScopeChangeCode(error: unknown, before: ScopeFacts, target: string, allowed: () => boolean, hostTarget?: string): void {
-  if (!(error instanceof Error) || error.message !== 'Metadata scope changed' || scopeChangeCodes.has(error)) return;
+function captureScopeFacts(target: string, hostTarget?: string): ScopeFacts | undefined {
+  try { return scopeFacts(target, hostTarget); } catch { return undefined; }
+}
+function noteScopeChangeCode(
+  error: unknown, before: ScopeFacts | undefined, target: string, allowed: () => boolean, hostTarget?: string,
+): void {
+  try {
+    if (!before || !(error instanceof Error) || error.message !== 'Metadata scope changed' || scopeChangeCodes.has(error)) return;
+    scopeChangeCodes.set(error, scopeChangeCodeSince(before, target, allowed, hostTarget));
+  } catch { }
+}
+function scopeChangeCodeSince(
+  before: ScopeFacts, target: string, allowed: () => boolean, hostTarget?: string,
+): MetadataScopeChangeCode {
   const after = scopeFacts(target, hostTarget);
   const locallyAllowed = (): boolean => {
     try { return allowed(); } catch { return false; }
   };
-  const code: MetadataScopeChangeCode = isAppSessionBoundaryPending() || after.owner !== before.owner
+  return isAppSessionBoundaryPending() || after.owner !== before.owner
     || after.endpoint !== before.endpoint || after.generation !== before.generation ? 'METADATA_SCOPE_ACCOUNT'
     : after.hostDenial !== before.hostDenial ? 'METADATA_SCOPE_HOST_DENIED'
     : after.denial !== before.denial ? 'METADATA_SCOPE_TARGET_DENIED'
@@ -619,10 +631,12 @@ function noteScopeChangeCode(error: unknown, before: ScopeFacts, target: string,
     : after.hostRoutedSource !== before.hostRoutedSource ? 'METADATA_SCOPE_ROUTED_SOURCE'
     : after.source !== before.source ? 'METADATA_SCOPE_SOURCE'
     : 'METADATA_SCOPE_OTHER';
-  scopeChangeCodes.set(error, code);
 }
 const scopeLogAt = new Map<string, number>();
-function logScopeChange(
+function logScopeChange(...args: Parameters<typeof writeScopeChangeLog>): void {
+  try { writeScopeChangeLog(...args); } catch { }
+}
+function writeScopeChangeLog(
   target: string,
   channel: string,
   before: ScopeFacts,
@@ -710,7 +724,7 @@ async function readProviderMetadataOnce(
     ignoreReconnects: true,
     ...(hostTarget ? { hostTarget } : {}),
   });
-  const capturedFacts = scopeFacts(target, hostTarget);
+  const capturedFacts = captureScopeFacts(target, hostTarget);
   capturedScope.remainingTrustMs = (value: unknown): number => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return 0;
     return resolved.liveShareCatalog ? 0 : (readProviderMetadataContinuity(value)?.remainingMs ?? 0);
