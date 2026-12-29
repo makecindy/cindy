@@ -471,7 +471,7 @@ interface GroupSwitchRound {
   tried: Set<string>;
   at: number;
   relayResumeSwitch?: RelayResumeSwitch;
-  pendingPluginQuota?: { token: string; providerId: string; model: string; nativeSessionId: string };
+  pendingLocalQuota?: { token: string; providerId: string; model: string; nativeSessionId: string; kind: Run['kind'] };
 }
 
 interface GroupSwitchOffer {
@@ -3354,9 +3354,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         || decision.cause === 'auth'
         || failureDescription.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
     const localMemberActive = relayDeps?.isMemberAllowed?.(run.providerId, PROVIDER_GROUP_LOCAL_MEMBER_KEY) !== false;
-    const pending = round?.pendingPluginQuota;
-    const retry = isPlugin && phase === 'start' && decision.action === 'switch' && decision.cause === 'usage-limit'
-      && pending && pending.providerId === run.providerId && pending.model === model
+    const pending = round?.pendingLocalQuota;
+    const retry = run.localAccountSwitchOnly && phase === 'start' && decision.action === 'switch' && decision.cause === 'usage-limit'
+      && pending && pending.kind === run.kind && pending.providerId === run.providerId && pending.model === model
       && pending.nativeSessionId === run.resumeSessionId
       && takeGroupSwitchToken(run.controller, run.hostSessionId, pending.token) ? pending : undefined;
     if (localAccountRecovery && localMemberActive && member.memberKey === PROVIDER_GROUP_LOCAL_MEMBER_KEY && acceptsSwitch
@@ -3378,7 +3378,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             model,
             ...(run.localAccountSwitchOnly && !isPlugin ? { trust: run.trust } : {}),
             ...(run.trust === 'owner' && run.controllerReservePercent ? { controllerReservePercent: run.controllerReservePercent } : {}),
-            ...(isPlugin && nativeSessionId ? { nativeSessionId } : {}),
+            ...((isPlugin || run.kind === 'claude-code') && nativeSessionId ? { nativeSessionId } : {}),
           }),
           new Promise<false>(resolve => {
             timer = setTimeout(() => { probeTimedOut = true; resolve(false); }, 2_000);
@@ -3399,11 +3399,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (available) {
         if (retry) {
           if (!round || groupSwitchRounds.get(key(run.controller, run.hostSessionId)) !== round
-            || round.pendingPluginQuota !== retry || !takeGroupSwitchToken(run.controller, run.hostSessionId, retry.token)) {
+            || round.pendingLocalQuota !== retry || !takeGroupSwitchToken(run.controller, run.hostSessionId, retry.token)) {
             logDecision('not-issued', 'probe-invalidated');
             return null;
           }
-          delete round.pendingPluginQuota;
+          delete round.pendingLocalQuota;
           logDecision('issued', 'switchAvailable');
           return retry.token;
         }
@@ -3411,9 +3411,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         exclude.delete(member.memberKey);
         logDecision('issued', 'switchAvailable');
         const token = issueGroupSwitchToken(run, exclude, member, trace);
-        if (isPlugin && nativeSessionId && decision.cause === 'usage-limit') {
+        if (run.localAccountSwitchOnly && (isPlugin || phase === 'run') && nativeSessionId && decision.cause === 'usage-limit') {
           const issued = groupSwitchRounds.get(key(run.controller, run.hostSessionId))!;
-          issued.pendingPluginQuota = { token, providerId, model, nativeSessionId };
+          issued.pendingLocalQuota = { token, providerId, model, nativeSessionId, kind: run.kind };
         }
         return token;
       }
@@ -4601,7 +4601,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (method === 'send' && run.lastSendCallId === callId) {
         const pluginSendFailure = run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND && run.localAccountSwitchOnly
           ? pluginAccountSendFailureOf(error, info) : null;
-        const sendFailure = isAccountSendFailure(info) ? info : pluginSendFailure;
+        const assignedQuota = run.kind === 'claude-code' && run.localAccountSwitchOnly && info.code === 'SUBSCRIPTION_ACCOUNT_LIMITED';
+        const sendFailure = assignedQuota || isAccountSendFailure(info) ? info : pluginSendFailure;
         const accountFailure = run.accountFailure !== undefined || sendFailure !== null;
         const previous = info.code === 'TURN_DISPATCH_REJECTED' && !accountFailure && !run.closing
           ? run.terminalOwnership?.rejectSend(callId) : undefined;
@@ -4622,7 +4623,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }
         if (run.accountFailure) await run.accountFailure.delivery;
         else if (sendFailure && !reserveReplacementOffered) {
-          await deliverAccountFailure(run, localGroupMember(run.providerId ?? ''), sendFailure, handle?.model ?? run.authorizedModel ?? '');
+          await deliverAccountFailure(run, localGroupMember(run.providerId ?? ''), sendFailure, handle?.model ?? run.authorizedModel ?? '',
+            assignedQuota ? () => {} : undefined);
         }
       }
       append(run, { t: 'result', callId, ok: false, error: info });
