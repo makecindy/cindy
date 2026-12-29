@@ -2078,6 +2078,9 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       await db.exec("UPDATE messages SET role = 'tool_result' WHERE id = 'private-msg-1'");
       expect(await requestPrivate()).toMatchObject({ ok: false });
       await db.exec("UPDATE messages SET role = 'user' WHERE id = 'private-msg-1'");
+      await fs.truncate(privatePdfPath, 25 * 1024 * 1024 + 1);
+      expect(await requestPrivate()).toMatchObject({ ok: false, errorCode: 'FILE_TOO_LARGE' });
+      await fs.writeFile(privatePdfPath, pdf3);
       if (process.platform !== 'win32') {
         const moved = path.join(privateDir, 'moved.pdf');
         await fs.rename(privatePdfPath, moved);

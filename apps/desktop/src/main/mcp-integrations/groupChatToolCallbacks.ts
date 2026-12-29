@@ -37,7 +37,7 @@ export interface GroupChatToolCallbackDeps {
   avatar?: GroupAvatarDeps;
 }
 
-async function readPrivateAttachmentFile(rawPath: string, maxBytes: number, sessionId: string, workingDir: string | null): Promise<Buffer> {
+async function inspectPrivateAttachment(rawPath: string, sessionId: string, workingDir: string | null) {
   if (!path.isAbsolute(rawPath) || rawPath.includes('\0') || isNetworkOrDevicePath(rawPath)) {
     throw new Error('ATTACHMENT_UNAVAILABLE');
   }
@@ -52,6 +52,11 @@ async function readPrivateAttachmentFile(rawPath: string, maxBytes: number, sess
   }
   const expected = await fs.stat(real, { bigint: true });
   if (!expected.isFile() || expected.nlink !== 1n || !expected.ino) throw new Error('UNSAFE_FILE');
+  return { real, expected };
+}
+
+async function readPrivateAttachmentFile(rawPath: string, maxBytes: number, sessionId: string, workingDir: string | null): Promise<Buffer> {
+  const { real, expected } = await inspectPrivateAttachment(rawPath, sessionId, workingDir);
   if (expected.size > BigInt(maxBytes)) throw new Error('FILE_TOO_LARGE');
   const handle = await fs.open(rawPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
@@ -195,6 +200,14 @@ async function resolveDefaultAttachmentSource(
       errorCode: 'ATTACHMENT_UNAVAILABLE',
       message: '指定的私聊附件缺少可读的本机受控路径。',
     };
+  }
+  try {
+    const { expected } = await inspectPrivateAttachment(rawPath, sessionId, session.workingDir);
+    if (expected.size > BigInt(MAX_PRIVATE_PDF_BYTES)) {
+      return { ok: false, errorCode: 'FILE_TOO_LARGE', message: '单个 PDF 附件不能超过 25 MiB。' };
+    }
+  } catch {
+    return { ok: false, errorCode: 'ATTACHMENT_UNAVAILABLE', message: '无法读取指定的私聊附件文件。' };
   }
   const rawName =
     typeof file.originalName === 'string' && file.originalName.trim()
