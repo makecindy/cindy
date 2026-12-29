@@ -1,4 +1,4 @@
-import { parseProviderSharePeer, ProviderShareScopeChangedError, type ProviderShareOwned } from '@cindy/device-link';
+import { parseProviderSharePeer, type ProviderShareOwned } from '@cindy/device-link';
 import { remoteInvocationModels } from '@cindy/model-providers';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { effectiveConcurrencyLimit } from '../../shared/providerGroup.js';
@@ -8,7 +8,8 @@ import { getDesktopProviderService } from '../maker-host/createDesktopProviderSe
 import { isProviderShareInvocationAllowed } from '../maker-host/remote-provider-access-store.js';
 import { captureProviderManagementScope } from '../provider-group/managementScope.js';
 import { listProviderGroupReshareCleanups, readProviderGroup } from '../provider-group/store.js';
-import { agentNetSharingRoute, ownedProviderShareSource, requestAgentNetSharing, signAgentNetPoolRoute, type AgentNetSharingRoute } from './agentNetSharing.js';
+import { agentNetSharingRoute, ownedProviderShareSource, signAgentNetPoolRoute } from './agentNetSharing.js';
+import { disableAgentNetPoolPolicy, ownedAgentNetPoolRoute, publishAgentNetPoolPolicy, type AgentNetPoolPolicyEntry } from './agentNetPoolPublish.js';
 import { providerShareOwnerKey } from './providerShareApi.js';
 import { hasAgentNetPoolRegistration, rememberAvailabilityShare, withAvailabilityPolicyLock } from './providerShareAvailabilityPolicy.js';
 import { findReceivedShare } from './providerShareGuest.js';
@@ -16,22 +17,7 @@ import { getProviderShareUsageStore } from './providerShareUsageStore.js';
 import { remoteModelAccess } from './remoteModelAccess.js';
 import { readDeviceLinkSettings } from './settings-store.desktop.js';
 
-const PUBLISH = '/api/device-link/provider-shares/pool/publish';
-
-interface AgentNetPoolPolicyEntry {
-  memberId: string;
-  sourceShareId: string;
-  sourceMemberId: string;
-  models: string[];
-  limit: number | null;
-  pin: ReturnType<typeof signAgentNetPoolRoute>;
-}
-
-function ownedRoute(shareId: string): AgentNetSharingRoute | null {
-  const route = agentNetSharingRoute('provider-share', shareId);
-  return route?.v === 2 && !route.guest && !route.memberId && !route.retired && route.networkId.startsWith('account:')
-    && route.hostDeviceId === getDeviceId() ? route : null;
-}
+export { disableAgentNetPoolPolicy };
 
 export async function buildAgentNetPoolPolicy(share: ProviderShareOwned): Promise<AgentNetPoolPolicyEntry[]> {
   const { providerId, shareId, hostDeviceId } = share;
@@ -40,7 +26,7 @@ export async function buildAgentNetPoolPolicy(share: ProviderShareOwned): Promis
   const check = captureProviderManagementScope();
   const providers = await getDesktopProviderService().listProviders({ allowSideEffects: false });
   check();
-  const route = ownedRoute(shareId), group = readProviderGroup(providerId);
+  const route = ownedAgentNetPoolRoute(shareId), group = readProviderGroup(providerId);
   const settings = readDeviceLinkSettings();
   const view = providers.find(row => row.id === providerId);
   if (!route || !group || !settings.agentNetEnabled || !settings.remoteControlEnabled || !view || view.suspended
@@ -87,38 +73,19 @@ export async function buildAgentNetPoolPolicy(share: ProviderShareOwned): Promis
   return Buffer.byteLength(JSON.stringify({ shareId, entries })) <= 16_384 ? entries : [];
 }
 
-async function publish(route: AgentNetSharingRoute, entries: AgentNetPoolPolicyEntry[], guard: () => void): Promise<void> {
-  const shareId = route.resourceId;
-  const check = () => {
-    guard();
-    const current = ownedRoute(shareId);
-    if (current?.networkId !== route.networkId || current.server !== route.server || current.rootPublicKey !== route.rootPublicKey)
-      throw new ProviderShareScopeChangedError();
-  };
-  check();
-  await requestAgentNetSharing(route, PUBLISH, { method: 'POST', body: { shareId, entries }, isCurrent: () => { check(); return true; } });
-  check();
-}
-
-export async function disableAgentNetPoolPolicy(shareId: string): Promise<void> {
-  const route = ownedRoute(shareId);
-  if (!route) throw new ProviderShareScopeChangedError();
-  await publish(route, [], captureProviderManagementScope());
-}
-
 export async function syncAgentNetPoolPolicy(share: ProviderShareOwned, guard: () => void): Promise<void> {
   guard();
   const { shareId, providerId } = share;
-  if (share.hostDeviceId !== getDeviceId() || !ownedRoute(shareId)) return;
+  if (share.hostDeviceId !== getDeviceId() || !ownedAgentNetPoolRoute(shareId)) return;
   await withAvailabilityPolicyLock(async () => {
     guard();
-    const route = ownedRoute(shareId);
+    const route = ownedAgentNetPoolRoute(shareId);
     if (!route) return;
     const registered = hasAgentNetPoolRegistration(shareId);
     const entries = await buildAgentNetPoolPolicy(share).catch(() => []);
     guard();
     if (!registered && !entries.length) return;
     if (!registered) await rememberAvailabilityShare(shareId, providerId, 'agent-net');
-    await publish(route, entries, guard);
+    await publishAgentNetPoolPolicy(route, entries, guard);
   });
 }

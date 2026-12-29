@@ -81,7 +81,8 @@ import { selectedAgentNetSharingRoute, rememberAgentNetSharingService, requestAg
   joinAgentNetSharedTask, agentNetSharingRoute, stopAgentNetSharing, captureAgentNetSharingBoundaryClose, bindAgentNetSharing,
   listAgentNetSharedTasks, rememberAgentNetSharingHost, retireAgentNetSharingGuest, forgetAgentNetSharingRelay,
   waitAgentNetProviderExecutorProof, checkAgentNetProviderExecutor, wakeAgentNetSharing,
-  agentNetSharingMediaTarget, agentNetSharingVaultUnreadable, backupUnreadableAgentNetSharingVaults, takePendingAgentNetProviderShareDiscovery,
+  agentNetSharingMediaTarget, agentNetSharingMediaClient, agentNetSharingVaultUnreadable, backupUnreadableAgentNetSharingVaults, takePendingAgentNetProviderShareDiscovery,
+  registerAgentNetPoolHosts,
   legacyProviderShareSource, newProviderShareSource, ownedProviderShareSource, providerShareSourceConfirmed, reachableProviderShareSources } from '../agentNetSharing.js';
 import { checkProviderShareDelegation, isAgentNetProviderShare, isLegacyProviderShareAvailabilityAllowed, resolveAgentNetProviderShareLink, providerShareApi, providerShareLinkFor, providerShareHiddenByEncryptedOnly } from '../providerShareApi.js';
 import { forgetSharedTaskList, sharedTaskApi } from '../sharedTaskApi.js';
@@ -1038,6 +1039,95 @@ it('uses the signed pool host only while the original host is offline and the ro
     await refreshReceivedSharesAfterCurrent('host-return');
     expect(resolveRemoteAgentTarget('share:downstream')).toBe(providerShareHostPeer(share.shareId, share.hostDeviceId));
   } finally { stopProviderShareGuest(); }
+});
+
+it('resolves encrypted media for an ephemeral guest pool route', async () => {
+  const identity = generateIdentity('self-device');
+  const { root, bootstrap } = createPrivateNetwork('Pool media', identity);
+  const networkId = 'account:account-owner-a';
+  const certificate = issueCertificate(root, { identity, networkId, subject: 'account-owner-a', role: 'owner' });
+  state.api = new AgentNetClient('https://official.example.test', identity, certificate, bootstrap.rootPublicKey, undefined, { fetch: state.http });
+  const host = generateIdentity('pool-owner');
+  const issuer = issueCertificate(root, { identity: host, networkId, subject: 'account-owner-a', role: 'member' });
+  const share = { shareId: 'downstream', memberId: 'member-c', providerId: 'group', providerLabel: 'Pool',
+    hostDeviceId: host.deviceId, deviceName: 'Host', owner: { displayName: 'A', avatarUrl: null, region: 'global' },
+    status: 'active', hostOnline: false, hostCapable: true };
+  const sourceIdentity = generateIdentity('source-host');
+  const sourceNet = createPrivateNetwork('Source', sourceIdentity);
+  const sourceNetworkId = 'account:account-owner-b';
+  const sourceCert = issueCertificate(sourceNet.root, { identity: sourceIdentity, networkId: sourceNetworkId, subject: 'account-owner-b', role: 'owner' });
+  const resourceId = 'pool-05d8fbf5-4026-48ce-b40f-9347304da50c';
+  const source = { resourceId, memberId: share.memberId, networkId: sourceNetworkId, rootPublicKey: sourceNet.bootstrap.rootPublicKey,
+    hostDeviceId: sourceIdentity.deviceId, providerId: 'actual-provider', hostDeviceOnline: true };
+  const pin = { certificate: issuer, signature: signature(host.signingPrivateKey, JSON.stringify(['cindy-agent-net/pool-route/1',
+    share.shareId, share.memberId, source.networkId, source.rootPublicKey, source.hostDeviceId, source.providerId])) };
+  const candidate = { ...source, pin };
+  let delegation: Delegation | null = null;
+  state.http.mockImplementation(async (url: string, init?: RequestInit) => {
+    const u = String(url);
+    if (u.endsWith('/sharing-origins')) return Response.json({ origins: [] });
+    if (u.endsWith('/api/agent-net/sharing/transport')) {
+      const body = JSON.parse(String(init?.body));
+      delegation = createDelegation(sourceIdentity, sourceCert, { kind: 'provider-share', resourceId: body.resourceId,
+        scope: { memberId: body.memberId, guestSubject: 'account-owner-a', memberVersion: 1 },
+        guest: { deviceId: 'self-device', signingKey: body.signingKey, transportKey: body.transportKey } });
+      return Response.json({ id: delegation.id, status: 'ready', networkId: sourceNetworkId, rootPublicKey: source.rootPublicKey,
+        certificate: sourceCert, delegation });
+    }
+    if (u.endsWith('/provider-shares/received')) return Response.json({ shares: [{ ...share, poolRoutes: [candidate] }] });
+    return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+  });
+  const peer = providerShareHostPeer(source.resourceId, source.hostDeviceId);
+  const socket = Object.assign(new EventEmitter(), { readyState: 1, bufferedAmount: 0,
+    relayConnected: () => true, closing: () => false, send() {},
+    close() { socket.readyState = 3; socket.emit('close', 1000); }, terminate() { socket.close(); },
+    replaceClient: vi.fn(async () => {}),
+    scopedPeerTarget: (target: string) => delegation && target === peer
+      ? { delegation, relayId: source.hostDeviceId, transportKey: sourceCert.transportKey } : null,
+  });
+  vi.mocked(openScopedAgentNetAppSocket).mockImplementation(async () =>
+    socket as unknown as Awaited<ReturnType<typeof openScopedAgentNetAppSocket>>);
+  const options = { getWsUrl: () => 'wss://unused.example.test', getToken: async () => null,
+    getHello: () => ({ deviceName: 'Guest', platform: 'test', appVersion: '1', remoteControlEnabled: false, busy: false }),
+    createWebSocket: () => { throw new Error('PRIMARY_MUST_NOT_BE_REQUIRED'); } };
+  const primary = new RoutedDeviceLinkClient(options), stop = bindAgentNetSharing(primary, options);
+  startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+  try {
+    await refreshReceivedShares('pool-media');
+    primary.connectionFor(peer).start();
+    await vi.waitFor(() => expect(delegation).not.toBeNull());
+    const media = agentNetSharingMediaTarget(peer);
+    expect(media).toMatchObject({ recipient: source.hostDeviceId, grantId: delegation!.id });
+    expect(agentNetSharingMediaClient(media!.slot, sourceNetworkId, peer)?.delegation?.id).toBe(delegation!.id);
+    expect(agentNetSharingMediaClient(media!.slot, 'account:someone-else', peer)).toBeNull();
+  } finally { stop(); stopProviderShareGuest(); }
+});
+
+it('resolves encrypted media for an ephemeral host pool route', () => {
+  const identity = generateIdentity('self-device');
+  const { root, bootstrap } = createPrivateNetwork('Host pool media', identity);
+  const networkId = 'account:account-owner-a';
+  const certificate = issueCertificate(root, { identity, networkId, subject: 'account-owner-a', role: 'owner' });
+  state.api = new AgentNetClient('https://official.example.test', identity, certificate, bootstrap.rootPublicKey, undefined, { fetch: state.http });
+  rememberAgentNetSharingHost('provider-share', 'source-share', selectedAgentNetSharingRoute('provider-share')!);
+  const options = { getWsUrl: () => 'wss://unused.example.test', getToken: async () => null,
+    getHello: () => ({ deviceName: 'Host', platform: 'test', appVersion: '1', remoteControlEnabled: false, busy: false }),
+    createWebSocket: () => { throw new Error('PRIMARY_MUST_NOT_BE_REQUIRED'); } };
+  const stop = bindAgentNetSharing(new RoutedDeviceLinkClient(options), options);
+  const resourceId = 'pool-00000000-0000-4000-8000-000000000009';
+  const guestIdentity = generateIdentity('guest-device');
+  const delegation = createDelegation(identity, certificate, { kind: 'provider-share', resourceId,
+    scope: { memberId: 'member-c', guestSubject: 'account-owner-c', memberVersion: 1 },
+    guest: { deviceId: guestIdentity.deviceId, signingKey: guestIdentity.signingKey, transportKey: guestIdentity.transportKey } });
+  state.scopedTarget.mockReturnValue({ relayId: 'guest:grant', transportKey: guestIdentity.transportKey, delegation });
+  try {
+    registerAgentNetPoolHosts('source-share', [resourceId]);
+    const peer = providerShareGuestPeer(resourceId, 'member-c', guestIdentity.deviceId);
+    const media = agentNetSharingMediaTarget(peer);
+    expect(media).toMatchObject({ recipient: 'guest:grant', grantId: delegation.id });
+    expect(agentNetSharingMediaClient(media!.slot, networkId, peer)).toBe(state.api);
+    expect(agentNetSharingMediaClient(media!.slot, 'account:someone-else', peer)).toBeNull();
+  } finally { stop(); }
 });
 
 it.each([false, true])('refreshes after the startup read when Agent-Net becomes ready (runtime stopped: %s)', async stopped => {

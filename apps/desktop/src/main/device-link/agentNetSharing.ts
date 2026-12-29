@@ -925,6 +925,26 @@ function business(state: Session, route: AgentNetSharingRoute): AgentNetSharingC
 export function agentNetSharingRoute(kind: Kind, resourceId: string): AgentNetSharingRoute | null {
   return owner().vault.routes.find(r => r.kind === kind && r.resourceId === resourceId) ?? null;
 }
+function poolSharingRoute(kind: Kind, resourceId: string): AgentNetSharingRoute | null {
+  if (kind !== 'provider-share') return null;
+  const state = owner(), guest = state.poolRoutes.get(resourceId);
+  if (guest) return guest;
+  const source = state.poolHosts.get(resourceId);
+  if (!source) return null;
+  const route = state.vault.routes.find(r => r.kind === kind && r.resourceId === source);
+  return route && !route.retired ? { ...route, resourceId } : null;
+}
+function sharingMediaRoute(kind: Kind, resourceId: string): AgentNetSharingRoute | null {
+  return agentNetSharingRoute(kind, resourceId) ?? poolSharingRoute(kind, resourceId);
+}
+function sharingMediaRoutes(state: Session): AgentNetSharingRoute[] {
+  const pool = [...state.poolRoutes.values()];
+  for (const [id, source] of state.poolHosts) {
+    const route = state.vault.routes.find(r => r.kind === 'provider-share' && r.resourceId === source);
+    if (route && !route.retired) pool.push({ ...route, resourceId: id });
+  }
+  return pool;
+}
 function connectionKey(route: AgentNetSharingRoute): string {
   return route.memberId ? keyOf(route.kind, route.resourceId) : JSON.stringify([route.v, route.server, route.networkId, route.rootPublicKey]);
 }
@@ -944,7 +964,7 @@ function sharingTargetMissingReason(route: AgentNetSharingRoute, live: ReturnTyp
 export function agentNetSharingMediaTarget(peer: string) {
   const task = parseSharedTaskPeer(peer), provider = parseProviderSharePeer(peer);
   if (!task && !provider) return null;
-  const route = agentNetSharingRoute(task ? 'shared-task' : 'provider-share', task?.sharedTaskId ?? provider!.shareId);
+  const route = sharingMediaRoute(task ? 'shared-task' : 'provider-share', task?.sharedTaskId ?? provider!.shareId);
   if (!route) return null;
   if (route.retired) throw new Error('AGENT_NET_SHARING_RETIRED');
   const state = owner(), live = state.sockets.get(connectionKey(route));
@@ -961,7 +981,8 @@ export function agentNetSharingMediaTarget(peer: string) {
 }
 export function agentNetSharingMediaClient(slot: string, networkId: string, caller?: string, sharedTaskId?: string): AgentNetClient | null {
   const task = parseSharedTaskPeer(caller), provider = parseProviderSharePeer(caller);
-  const state = owner(), route = state.vault.routes.find(r => mediaSlot(r, provider?.role === 'guest' ? provider.memberId : r.memberId) === slot && r.networkId === networkId);
+  const state = owner(), route = [...state.vault.routes, ...sharingMediaRoutes(state)].find(
+    r => mediaSlot(r, provider?.role === 'guest' ? provider.memberId : r.memberId) === slot && r.networkId === networkId);
   if (!route) return null;
   if (route.retired) throw new Error('AGENT_NET_SHARING_RETIRED');
   if (sharedTaskId && (route.kind !== 'shared-task' || route.resourceId !== sharedTaskId)) throw new Error('AGENT_NET_MEDIA_SCOPE_MISMATCH');

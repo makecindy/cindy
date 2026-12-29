@@ -257,6 +257,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     const initialOwnerPeer = initialShareId && initialOwner?.hostDeviceId
       ? receivedHostPeer(initialOwner) : undefined;
     const initialOwnerCloseEpoch = initialOwnerPeer ? getRemoteLinkCloseEpoch(initialOwnerPeer) : undefined;
+    const poolPeer = initialOwner && initialOwnerPeer && poolTargetFor(initialOwner) ? initialOwnerPeer : undefined;
     const initialAccessEpoch = initialShareId && initialOwner?.status === 'active'
       ? providerShareAccessEpoch(initialShareId) : undefined;
     let assertOwnerLinkCurrent: (() => void) | undefined;
@@ -458,6 +459,17 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         await renewSharedLink(initialOwnerPeer);
         requireCurrent();
       }
+    } else if (poolPeer && initialOwner) {
+      target = poolPeer;
+      startupOwnerPeer = target;
+      assertOwnerLinkCurrent = () => {
+        const live = findReceivedShareForExecution(initialOwner.shareId);
+        if (!live || receivedHostPeer(live) !== poolPeer || !poolTargetFor(live)
+          || getRemoteLinkCloseEpoch(poolPeer) !== initialOwnerCloseEpoch)
+          throw new Error('[ACCESS_REVOKED] Shared pool route changed during startup');
+      };
+      await renewSharedLink(poolPeer);
+      requireCurrent();
     } else if (shareId && (opts.resumeSessionId || (standbyPlacement && !switchToken))) {
       if (!sessionId) throw new Error('[REMOTE_AGENT_INVALID] shared history requires its task identity');
       const allocationStartedAt = Date.now();
@@ -499,17 +511,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           if (!authorized?.()) throw new Error('[ACCESS_REVOKED] Shared standby permission changed during startup');
         };
       }
-    } else if (initialOwner && poolTargetFor(initialOwner) && initialOwnerPeer) {
-      target = initialOwnerPeer;
-      startupOwnerPeer = target;
-      assertOwnerLinkCurrent = () => {
-        const live = findReceivedShareForExecution(initialOwner.shareId);
-        if (!live || receivedHostPeer(live) !== initialOwnerPeer || !poolTargetFor(live)
-          || getRemoteLinkCloseEpoch(initialOwnerPeer) !== initialOwnerCloseEpoch)
-          throw new Error('[ACCESS_REVOKED] Shared pool route changed during startup');
-      };
-      await renewSharedLink(initialOwnerPeer);
-      requireCurrent();
     } else if (!skipDirect && shareId && sessionId && !deps.isGroupAssigned?.(sessionId) && !switchToken
       && findReceivedShareForExecution(shareId)?.status === 'active') {
       const taskKey = `${shareId}:${sessionId}`;
@@ -1105,7 +1106,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       const ownsDirectIdentity = !!sessionId
         && liveDirectGuestSessions.get(sessionId)?.identity === directIdentity;
       if (pinned) throw error;
-      if (target !== input.deviceId && shareId && sessionId) {
+      if (target !== input.deviceId && shareId && sessionId && !poolPeer) {
         if ((opts.resumeSessionId || standbyPlacement) && recoverLostHistoryGrant && !startupAbort.signal.aborted
           && isSharedTaskAuthorizationDenied(error)) {
           const original = parseProviderSharePeer(target);
@@ -1215,7 +1216,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       throw attempt.signal.reason;
     }
     if (restartedHistory) return handle;
-    if (shareId && sessionId && target !== input.deviceId) {
+    if (shareId && sessionId && target !== input.deviceId && !poolPeer) {
       const taskKey = `${shareId}:${sessionId}`;
       const targetDeviceId = parseProviderSharePeer(target)?.deviceId;
       const reportOwner = activeOwnerScopeKey();
@@ -1632,6 +1633,33 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
             throw error;
           }
         }
+      }
+    } else if (poolPeer && sessionId && shareId) {
+      const identity = liveDirectGuestSessions.get(sessionId)?.identity;
+      const close = handle.close.bind(handle);
+      let closed = false;
+      let stopPoolWatch = () => {};
+      const cleanup = () => {
+        closed = true;
+        stopPoolWatch();
+        if (identity && liveDirectGuestSessions.get(sessionId)?.identity === identity) liveDirectGuestSessions.delete(sessionId);
+      };
+      stopPoolWatch = onProviderShareReceivedChanged(() => {
+        if (closed) return;
+        const current = findReceivedShareForExecution(shareId);
+        if (current && current.status === 'active' && poolTargetFor(current) && receivedHostPeer(current) === poolPeer
+          && providerShareAccessEpoch(shareId) === initialAccessEpoch && activeOwnerScopeKey() === ownerScope
+          && !isAppSessionBoundaryPending()) return;
+        cleanup();
+        const teardown: SharedAccessTeardown = { reason: 'account-boundary', sharedAccessEnd: 'shared-permission-changed' };
+        void close(teardown).catch((error: unknown) => {
+          log.warn('shared pool task close notification failed', { error: String(error) });
+        });
+      });
+      handle.close = async (options) => { cleanup(); await close(options); };
+      if (handle.detach) {
+        const detach = handle.detach.bind(handle);
+        handle.detach = async (options) => { cleanup(); await detach(options); };
       }
     }
     try {
