@@ -58,7 +58,9 @@ export async function downloadSshDirectory(
   const cancelled = () => new Error('DOWNLOAD_CANCELLED');
   if (signal?.aborted) throw cancelled();
   let active: SshTarStream | undefined;
+  let stopped = false;
   const stop = () => {
+    stopped = true;
     const tar = active;
     active = undefined;
     tar?.kill();
@@ -80,6 +82,7 @@ export async function downloadSshDirectory(
     if (signal?.aborted) throw cancelled();
     let received = 0;
     let failure: unknown = tar.stream.errored;
+    let streamEnded = false;
     const recordFailure = (error: Error) => { failure = error; };
     tar.stream.once('error', recordFailure);
     async function* chunks() {
@@ -91,10 +94,17 @@ export async function downloadSshDirectory(
           yield chunk;
         }
       } catch (error) {
-        failure = error;
+        if (!stopped && !failure) failure = error;
+      } finally {
+        streamEnded = true;
       }
     }
     const input = Readable.from(chunks(), { objectMode: false });
+    const destroyInput = input._destroy.bind(input);
+    input._destroy = (error, callback) => {
+      if (!streamEnded) stop();
+      destroyInput(error, callback);
+    };
     let skipped: number;
     try {
       skipped = await extract(input);

@@ -2,7 +2,8 @@ import { EventEmitter, getEventListeners } from 'node:events';
 import { promises as fsp } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { PassThrough } from 'node:stream';
+import { PassThrough, Writable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -13,7 +14,7 @@ vi.mock('../../logger', () => ({
 vi.mock('../remote-deps.js', () => ({ getRemoteFileBrowser: vi.fn() }));
 
 import { downloadChatEntry, type ChatDownloadDeps } from '../chat-download';
-import { sshTarStream } from '../sshDirectoryDownloadCore';
+import { downloadSshDirectory, sshTarStream } from '../sshDirectoryDownloadCore';
 import { packDirectory } from '../dir-archive';
 import { isWorkdirRoot } from '../../../shared/workdirPath';
 
@@ -466,15 +467,7 @@ describe('downloadChatEntry', () => {
     }
 
     async function expectCancelled(result: ReturnType<typeof downloadChatEntry>) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        const deadline = new Promise<string>((resolve) => {
-          timer = setTimeout(() => resolve('still waiting for SSH'), 1000);
-        });
-        expect(await Promise.race([result, deadline])).toMatchObject(cancelled);
-      } finally {
-        clearTimeout(timer);
-      }
+      expect(await result).toMatchObject(cancelled);
     }
 
     it.each([0, 1])('preserves files, progress and skip counts for remote exit %i', async (code) => {
@@ -605,6 +598,29 @@ describe('downloadChatEntry', () => {
       }
       expect(kill).toHaveBeenCalledTimes(1);
       expect(await fsp.readdir(downloads)).toEqual([]);
+    });
+
+    it('stops an idle SSH source immediately when extraction destroys the input', async () => {
+      const { channel, kill, tar } = openChannel();
+      await expect(
+        downloadSshDirectory(
+          async () => tar,
+          async (input) => {
+            const sink = new Writable({
+              write(_chunk, _enc, cb) {
+                cb();
+              },
+            });
+            setImmediate(() => sink.destroy(new Error('staging disappeared')));
+            await pipeline(input, sink);
+            return 0;
+          },
+          vi.fn(),
+        ),
+      ).rejects.toThrow('staging disappeared');
+      expect(kill).toHaveBeenCalledTimes(1);
+      expect(tar.stream.destroyed).toBe(true);
+      expect(channel.eventNames()).toEqual([]);
     });
   });
 
