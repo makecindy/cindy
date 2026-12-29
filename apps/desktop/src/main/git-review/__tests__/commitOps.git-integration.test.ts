@@ -58,12 +58,13 @@ afterAll(async () => {
   await repoTemplate.dispose();
 });
 
-async function installBackgroundHook(name: 'post-commit' | 'pre-push') {
+async function installBackgroundHook(name: 'post-commit' | 'pre-push' | 'clean-filter') {
+  const filter = name === 'clean-filter';
   const release = path.join(repoPath, '.git', `${name}-release`);
   const finished = path.join(repoPath, '.git', `${name}-finished`);
   await fs.writeFile(path.join(repoPath, '.git', 'hooks', name), `#!/bin/sh
 (i=0; while [ ! -f .git/${name}-release ] && [ $i -lt 40 ]; do sleep 0.1; i=$((i+1)); done
-echo background; touch .git/${name}-finished) &
+echo background; touch .git/${name}-finished) ${filter ? '>/dev/null &\ncat' : '&'}
 `, { mode: 0o755 });
   return {
     async expectStillRunning() {
@@ -172,6 +173,19 @@ describe('git-review commitOps', () => {
 
     await hook.expectStillRunning();
     expect((await runGit(['rev-parse', 'HEAD'], { cwd: repoPath })).stdout.trim()).toBe(result.commitOid);
+  });
+
+  it('stages and commits while a clean filter background process keeps running', async () => {
+    await fs.writeFile(path.join(repoPath, 'file.txt'), 'filtered\n');
+    const status = await readStatus(scope());
+    const filter = await installBackgroundHook('clean-filter');
+    await fs.writeFile(path.join(repoPath, '.git', 'info', 'attributes'), 'file.txt filter=background\n');
+    await runGit(['config', 'filter.background.clean', 'sh .git/hooks/clean-filter'], { cwd: repoPath });
+
+    const result = await commitStagedChanges(scope(), status, 'filtered', { includeUnstaged: true });
+
+    await filter.expectStillRunning();
+    expect((await runGit(['show', `${result.commitOid}:file.txt`], { cwd: repoPath })).stdout).toBe('filtered\n');
   });
 
   it('commits then pushes while hook background processes keep running', async () => {
