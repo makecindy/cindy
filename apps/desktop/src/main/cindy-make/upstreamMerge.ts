@@ -6,7 +6,7 @@ import type {
   MakeFeatureMergePlan,
 } from '../../shared/cindyMakeMerge.js';
 import { CINDY_PERSONAL_BRANCH, makeSourceCheckoutPath, makeSourceRoot } from './sourcePaths.js';
-import { removeMergeWorktreeResidue } from './mergeCleanupResidue.js';
+import { removeMergeWorktreeResidue, unlinkIgnoredWorkspaceLinks } from './mergeCleanupResidue.js';
 import { PERSONAL_TRACKING_REF } from './personalRemote.js';
 import { uncarriedChanges } from './carriedChanges.js';
 
@@ -199,6 +199,11 @@ export async function cleanupMergedCandidate(
       tip = normalized.commit;
       await retainLegacyTip();
     } else await assertNoGitOperation(git, worktree);
+    if (
+      process.platform === 'win32' &&
+      !(await unlinkIgnoredWorkspaceLinks(worktree, git, canCleanup))
+    )
+      return false;
     try {
       await git(['-c', 'core.longpaths=true', 'worktree', 'remove', worktree], source);
     } catch (error) {
