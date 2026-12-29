@@ -21122,6 +21122,7 @@
       "remoteCompactEncryptedContent": "A compactação do contexto falhou porque o modelo não conseguiu ler o histórico encriptado. A continuação automática não foi concluída. Tente novamente para recuperar.",
       "inputItemLimit": "O pedido tem demasiados itens de entrada. Crie uma nova tarefa apenas com as informações necessárias para continuar.",
       "contextOverflow": "Este pedido excede o limite de contexto do modelo. Crie uma tarefa com o objetivo e as informações necessárias para continuar. Se o texto ou os anexos forem grandes, envie-os por partes.",
+      "piContextWindowEstimate": "A estimativa local indica que incluir os resultados das ferramentas pode exceder o limite de contexto do modelo. Por isso, este pedido não foi enviado ao modelo. Comprima o contexto e tente novamente ou inicie uma nova tarefa com menos conteúdo.",
       "attachmentAccessDeniedTitle": "O Cindy não consegue ler o anexo de origem; a mensagem não foi enviada.",
       "attachmentSourceUnavailableNamed": "O anexo «{{name}}» já não está disponível",
       "attachmentSourceUnavailable": "Um anexo já não está disponível",

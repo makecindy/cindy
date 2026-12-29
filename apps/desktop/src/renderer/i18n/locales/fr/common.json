@@ -21122,6 +21122,7 @@
       "remoteCompactEncryptedContent": "La compaction du contexte a échoué, car le modèle n'a pas pu lire l'historique chiffré. La reprise automatique n'a pas abouti. Réessayez pour tenter une récupération.",
       "inputItemLimit": "Cette requête contient trop d’éléments en entrée. Créez une nouvelle tâche avec uniquement les informations nécessaires pour continuer.",
       "contextOverflow": "Cette requête dépasse la limite de contexte du modèle. Créez une tâche en précisant votre objectif et les informations nécessaires pour continuer. Si votre texte ou vos pièces jointes sont volumineux, envoyez-les en plusieurs parties.",
+      "piContextWindowEstimate": "D’après une estimation locale, les résultats des outils risquent de faire dépasser la limite de contexte du modèle. Cette requête n’a donc pas été envoyée au modèle. Compactez le contexte et réessayez, ou créez une tâche avec moins de contenu.",
       "attachmentAccessDeniedTitle": "Cindy ne peut pas lire la pièce jointe source ; le message n'a pas été envoyé.",
       "attachmentSourceUnavailableNamed": "La pièce jointe « {{name}} » est indisponible",
       "attachmentSourceUnavailable": "Une pièce jointe est indisponible",
