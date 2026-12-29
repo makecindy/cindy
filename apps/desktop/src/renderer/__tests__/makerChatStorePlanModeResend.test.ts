@@ -4,6 +4,15 @@ const mocks = vi.hoisted(() => ({
   toastError: vi.fn(),
   sessionGet: vi.fn(),
   remoteInvoke: vi.fn(),
+  materializeAnnotatedAttachments: vi.fn(
+    async (files: readonly AttachedFile[] | undefined): Promise<AttachedFile[] | undefined> =>
+      files ? [...files] : undefined,
+  ),
+}));
+
+vi.mock('@/lib/annotationBurnIn', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/annotationBurnIn')>()),
+  materializeAnnotatedAttachmentsForSend: mocks.materializeAnnotatedAttachments,
 }));
 
 vi.mock('@/lib/toast', () => ({
@@ -1121,5 +1130,245 @@ describe('makerChatStore plan mode preservation across failures and resends', ()
     expect(retriedQueued.text).toBe('adjust during implementation');
     expect(retriedQueued.createOpts.planMode).toBe(false);
     expect(retriedQueued.createOpts.preservePlanMode).toBe(true);
+  });
+
+  it('preserves steer retryPlanMode across remote annotated-image materialization and 401 auto-retry', async () => {
+    vi.useFakeTimers();
+    remoteProjectsStore.pinSessionOrigin('mac-mini', REMOTE_SESSION_ID);
+    mocks.sessionGet.mockResolvedValue({
+      agentKind: 'cc',
+      remoteHostId: 'ssh-host-1',
+      sdkSessionId: null,
+      fastMode: false,
+      planModeEnabled: false,
+      contextTokens: 0,
+      contextWindow: 0,
+      totalCostUsd: 0,
+      workingDir: WD,
+      model: MODEL,
+      effort: EFFORT,
+      permissionMode: PERM,
+    });
+    const remoteEnqueues: QueuedMessage[] = [];
+    const remoteSteers: QueuedMessage[] = [];
+    mocks.remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === 'maker:input:enqueue') {
+        remoteEnqueues.push(args[1] as QueuedMessage);
+        return emptyProjection(String(args[0]));
+      }
+      if (channel === 'maker:input:steer') {
+        remoteSteers.push(args[1] as QueuedMessage);
+        return true;
+      }
+      if (channel === 'maker:input:getProjection') {
+        return emptyProjection(String(args[0]));
+      }
+      if (channel === 'maker:set-plan-mode' || channel === 'localDb:sessions:touchUserSend') {
+        return undefined;
+      }
+      if (channel === 'localDb:sessions:get') {
+        return await mocks.sessionGet(args[0]);
+      }
+      return undefined;
+    });
+
+    makerChatStore.setSessionRuntime(REMOTE_SESSION_ID, {
+      agentKind: 'claude-code',
+      remoteHostId: 'ssh-host-1',
+      planModeEnabled: true,
+    });
+
+    await makerChatStore.sendMessage(REMOTE_SESSION_ID, 'initial remote plan turn', MODEL, EFFORT, PERM, WD);
+    await flushMicrotasks();
+    const initialQueued = remoteEnqueues[0];
+    expect(initialQueued).toBeDefined();
+    onDbMessageCreated?.({
+      sessionId: REMOTE_SESSION_ID,
+      message: {
+        id: 'db-remote-initial',
+        clientId: initialQueued.clientId,
+        sessionId: REMOTE_SESSION_ID,
+        role: 'user',
+        content: 'initial remote plan turn',
+        createdAt: initialQueued.chatMessage.createdAt ?? new Date().toISOString(),
+      },
+    });
+    expect(makerChatStore.getSnapshot(REMOTE_SESSION_ID).planModeEnabled).toBe(false);
+    expect(makerChatStore.getSnapshot(REMOTE_SESSION_ID).messages.at(-1)?.retryPlanMode).toBe(true);
+
+    const materializeDeferred = Promise.withResolvers<AttachedFile[] | undefined>();
+    mocks.materializeAnnotatedAttachments.mockImplementationOnce(() => materializeDeferred.promise);
+
+    const annotatedImage: AttachedFile = {
+      ...makeImageFile(),
+      annotationStrokes: [{ points: [{ x: 0.1, y: 0.2 }, { x: 0.4, y: 0.5 }] }],
+    };
+    const accepted = await makerChatStore.steerMessage(
+      REMOTE_SESSION_ID,
+      'annotated steer while planning',
+      MODEL,
+      EFFORT,
+      PERM,
+      WD,
+      [annotatedImage],
+    );
+    expect(accepted).toBe(true);
+    expect(makerChatStore.getSnapshot(REMOTE_SESSION_ID).messages.at(-1)?.retryPlanMode).toBe(true);
+
+    materializeDeferred.resolve([
+      {
+        ...makeImageFile(),
+        path: '/tmp/screenshot-burned.png',
+        annotationStrokes: undefined,
+      },
+    ]);
+    await flushMicrotasks();
+
+    const materializedRow = makerChatStore.getSnapshot(REMOTE_SESSION_ID).messages.at(-1);
+    expect(materializedRow?.content).toContain('annotated steer while planning');
+    expect(materializedRow?.retryPlanMode).toBe(true);
+    expect(remoteSteers).toHaveLength(1);
+    expect(remoteSteers[0]?.createOpts.planMode).toBe(false);
+
+    onDbMessageCreated?.({
+      sessionId: REMOTE_SESSION_ID,
+      message: {
+        id: 'db-remote-steer',
+        clientId: remoteSteers[0].clientId,
+        sessionId: REMOTE_SESSION_ID,
+        role: 'user',
+        content: remoteSteers[0].text,
+        createdAt: remoteSteers[0].chatMessage.createdAt ?? new Date().toISOString(),
+      },
+    });
+    expect(makerChatStore.getSnapshot(REMOTE_SESSION_ID).messages.at(-1)?.retryPlanMode).toBe(true);
+
+    await makerChatStore.setPlanMode(REMOTE_SESSION_ID, true);
+    remoteEnqueues.length = 0;
+
+    onEvent?.({
+      sessionId: REMOTE_SESSION_ID,
+      event: {
+        type: 'error',
+        source: 'claude-code',
+        data: { sdkError: 'authentication_failed', errorStatus: 401, message: '401 expired' },
+      },
+    });
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(1500);
+    await flushMicrotasks();
+
+    const retriedQueued = remoteEnqueues[0];
+    expect(retriedQueued).toBeDefined();
+    expect(retriedQueued.text).toBe('annotated steer while planning');
+    expect(retriedQueued.createOpts.planMode).toBe(true);
+    expect(retriedQueued.createOpts.preservePlanMode).toBe(true);
+    expect(makerChatStore.getSnapshot(REMOTE_SESSION_ID).planModeEnabled).toBe(true);
+  });
+
+  it('preserves normal steer retryPlanMode after plan_review approval across remote annotated-image materialization', async () => {
+    remoteProjectsStore.pinSessionOrigin('mac-mini', REMOTE_SESSION_ID);
+    const remoteEnqueues: QueuedMessage[] = [];
+    const remoteSteers: QueuedMessage[] = [];
+    mocks.remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === 'maker:input:enqueue') {
+        remoteEnqueues.push(args[1] as QueuedMessage);
+        return emptyProjection(String(args[0]));
+      }
+      if (channel === 'maker:input:steer') {
+        remoteSteers.push(args[1] as QueuedMessage);
+        return true;
+      }
+      if (channel === 'maker:input:getProjection') {
+        return emptyProjection(String(args[0]));
+      }
+      if (
+        channel === 'maker:set-plan-mode' ||
+        channel === 'maker:resolve-interaction' ||
+        channel === 'localDb:sessions:touchUserSend'
+      ) {
+        return { accepted: true };
+      }
+      return undefined;
+    });
+
+    makerChatStore.setSessionRuntime(REMOTE_SESSION_ID, {
+      agentKind: 'claude-code',
+      remoteHostId: 'ssh-host-1',
+      planModeEnabled: true,
+    });
+
+    await makerChatStore.sendMessage(REMOTE_SESSION_ID, 'initial remote plan turn', MODEL, EFFORT, PERM, WD);
+    await flushMicrotasks();
+    const initialQueued = remoteEnqueues[0];
+    onDbMessageCreated?.({
+      sessionId: REMOTE_SESSION_ID,
+      message: {
+        id: 'db-remote-initial-approve',
+        clientId: initialQueued.clientId,
+        sessionId: REMOTE_SESSION_ID,
+        role: 'user',
+        content: 'initial remote plan turn',
+        createdAt: initialQueued.chatMessage.createdAt ?? new Date().toISOString(),
+      },
+    });
+
+    onEvent?.({
+      sessionId: REMOTE_SESSION_ID,
+      event: {
+        type: 'plan_review',
+        source: 'claude-code',
+        data: { requestId: 'pr-remote-approve-1', plan: '1. apply fix', planFilePath: '/tmp/plan.md' },
+      },
+    });
+    makerChatStore.respondToPlanReview(REMOTE_SESSION_ID, 'pr-remote-approve-1', true);
+    await flushMicrotasks();
+
+    await makerChatStore.setPlanMode(REMOTE_SESSION_ID, true);
+
+    const materializeDeferred = Promise.withResolvers<AttachedFile[] | undefined>();
+    mocks.materializeAnnotatedAttachments.mockImplementationOnce(() => materializeDeferred.promise);
+
+    const annotatedImage: AttachedFile = {
+      ...makeImageFile(),
+      annotationStrokes: [{ points: [{ x: 0.2, y: 0.3 }, { x: 0.6, y: 0.7 }] }],
+    };
+    const accepted = await makerChatStore.steerMessage(
+      REMOTE_SESSION_ID,
+      'annotated steer after approval',
+      MODEL,
+      EFFORT,
+      PERM,
+      WD,
+      [annotatedImage],
+    );
+    expect(accepted).toBe(true);
+    expect(makerChatStore.getSnapshot(REMOTE_SESSION_ID).messages.at(-1)?.retryPlanMode).toBe(false);
+
+    materializeDeferred.resolve([
+      {
+        ...makeImageFile(),
+        path: '/tmp/screenshot-burned-2.png',
+        annotationStrokes: undefined,
+      },
+    ]);
+    await flushMicrotasks();
+
+    expect(makerChatStore.getSnapshot(REMOTE_SESSION_ID).messages.at(-1)?.retryPlanMode).toBe(false);
+    expect(remoteSteers).toHaveLength(1);
+    expect(remoteSteers[0]?.createOpts.planMode).toBe(true);
+
+    onDbMessageCreated?.({
+      sessionId: REMOTE_SESSION_ID,
+      message: {
+        id: 'db-remote-steer-approved',
+        clientId: remoteSteers[0].clientId,
+        sessionId: REMOTE_SESSION_ID,
+        role: 'user',
+        content: remoteSteers[0].text,
+        createdAt: remoteSteers[0].chatMessage.createdAt ?? new Date().toISOString(),
+      },
+    });
+    expect(makerChatStore.getSnapshot(REMOTE_SESSION_ID).messages.at(-1)?.retryPlanMode).toBe(false);
   });
 });

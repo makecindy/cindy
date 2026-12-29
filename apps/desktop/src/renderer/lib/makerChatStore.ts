@@ -13423,6 +13423,16 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
         : { ...s, pendingQueue: [...s.pendingQueue, entry] },
     );
   } else {
+    const optimisticMessage = { ...queued.chatMessage, isPendingPersist: true };
+    if (record.deliveryMode === 'steer') {
+      const owningTurnPlanMode = resolveActiveTurnPlanMode(sessionId, queued.clientId);
+      if (typeof owningTurnPlanMode === 'boolean') {
+        optimisticMessage.retryPlanMode = owningTurnPlanMode;
+      } else {
+        delete optimisticMessage.retryPlanMode;
+      }
+      syncSteeredMessagePlanMode(sessionId, queued.clientId, owningTurnPlanMode);
+    }
     setState(sessionId, (s) =>
       s.messages.some((m) => m.clientId === queued.clientId)
         ? s
@@ -13430,7 +13440,7 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
             ...s,
             messages: [
               ...s.messages,
-              reserveRemoteUser({ ...queued.chatMessage, isPendingPersist: true }, s.messages),
+              reserveRemoteUser(optimisticMessage, s.messages),
             ],
           },
     );
@@ -15762,6 +15772,8 @@ function completeRemoteOptimisticMaterialization(
   queued.createOpts = previousQueued.createOpts;
   if (typeof previousQueued.createOpts.planMode === 'boolean') {
     queued.chatMessage.retryPlanMode = previousQueued.createOpts.planMode;
+  } else {
+    delete queued.chatMessage.retryPlanMode;
   }
   if (previousQueued.userName === undefined) delete queued.userName;
   else queued.userName = previousQueued.userName;
@@ -15789,8 +15801,21 @@ function completeRemoteOptimisticMaterialization(
     const messages = state.messages.map((message) => {
       if (message.clientId !== clientId || message.isPendingPersist !== true) return message;
       changed = true;
-      return { ...queued.chatMessage, isPendingPersist: true,
-        ...(message.localSendPrecedingClientIds ? { localSendPrecedingClientIds: message.localSendPrecedingClientIds } : {}) };
+      const nextMessage = {
+        ...queued.chatMessage,
+        isPendingPersist: true,
+        ...(message.localSendPrecedingClientIds
+          ? { localSendPrecedingClientIds: message.localSendPrecedingClientIds }
+          : {}),
+      };
+      if (record.deliveryMode === 'steer') {
+        if (typeof message.retryPlanMode === 'boolean') {
+          nextMessage.retryPlanMode = message.retryPlanMode;
+        } else {
+          delete nextMessage.retryPlanMode;
+        }
+      }
+      return nextMessage;
     });
     return changed ? { ...state, pendingQueue, messages } : state;
   });
