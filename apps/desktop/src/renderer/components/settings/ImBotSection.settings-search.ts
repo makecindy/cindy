@@ -208,6 +208,7 @@ export const imBotSettings = defineSettings({
     keywordKeys: [
       'settings.wechatBot.unbind.title', 'settings.wechatBot.unbind.description',
       'settings.wechatBot.syncDesktopReplies.title', 'settings.wechatBot.syncDesktopReplies.hint',
+      'settings.wechatBot.longTaskProcessingNotice.title', 'settings.wechatBot.longTaskProcessingNotice.hint',
     ],
     aliases: ['WeChat', '微信', '个人微信'],
   },
