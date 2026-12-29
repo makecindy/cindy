@@ -59,7 +59,7 @@ import {
   promoteTrailingPlainListParagraph,
 } from './ComposerListNodes';
 import { WindowsSelectionReplacement } from './WindowsSelectionReplacement';
-import { ComposerLineEdgeKeymap } from './ComposerLineEdgeKeymap';
+import { ComposerLineEdgeKeymap, moveToPreviousBlankLine } from './ComposerLineEdgeKeymap';
 import {
   ComposerVimExtension,
   handleComposerVimKeyDown,
@@ -2478,6 +2478,8 @@ export function ChatInput({
             suppressListNormalizationRef.current = false;
           });
         }
+
+        if (moveToPreviousBlankLine(view, event)) return true;
 
         if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
           const history = userHistoryRef.current.entries;
