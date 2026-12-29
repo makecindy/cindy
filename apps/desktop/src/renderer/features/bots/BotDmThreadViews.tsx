@@ -121,6 +121,7 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
   const token = completion?.attention ? completion.completionToken : undefined;
   const activeRead = useRef<((at: number) => void) | null>(null);
   const readAttempt = useRef(0);
+  const [completionVersion, setCompletionVersion] = useState(0);
   const dismissedInForeground = useRef(false);
   useLayoutEffect(() => {
     const reset = () => {
@@ -130,7 +131,9 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
     reset();
     if (!readableThreadId) return;
     const unsubscribe = subscribeSessionCompletion(sessionId => {
-      if (sessionId === readableThreadId) reset();
+      if (sessionId !== readableThreadId) return;
+      reset();
+      setCompletionVersion(version => version + 1);
     });
     window.addEventListener('blur', reset);
     return () => {
@@ -171,7 +174,8 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
     }).catch(error => {
       log.warn('Topic read confirmation failed', { code: extractIpcError(error)?.code ?? 'INTERNAL' });
     });
-  }, [bot.id, readableThreadId, rootClientId, rootSessionId, lastAssistantAt, completion, token]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- MessageStream rechecks the visible reply when another done invalidates a pending read.
+  }, [bot.id, readableThreadId, rootClientId, rootSessionId, lastAssistantAt, completion, token, completionVersion]);
 
   useLayoutEffect(() => {
     activeRead.current = onReadThrough;

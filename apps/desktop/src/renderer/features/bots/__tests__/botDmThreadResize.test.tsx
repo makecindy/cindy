@@ -202,7 +202,7 @@ describe('private topic read positions', () => {
         patchState: vi.fn(), onVisibilityChange: () => () => {}, setCloseInterceptor: () => () => {} }}
       state={{ botId: 'bot', rootSessionId: 'chat', rootClientId: 'c1', threadSessionId }} />;
 
-  it.each(['sidebar', 'history'])('rechecks the %s first frame when the matching summary arrives without another focus', async entry => {
+  function setupMessageStream() {
     vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
     vi.stubGlobal('CSS', { escape: (value: string) => value, supports: () => false });
     Object.assign(window.electronAPI, {
@@ -210,6 +210,32 @@ describe('private topic read positions', () => {
       onWindowFocusChange: () => () => {},
     });
     vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  }
+
+  it('rechecks a read stream when another done invalidates the pending confirmation', async () => {
+    setupMessageStream();
+    const thread = { rootSessionId: 'chat', rootClientId: 'c1', sessionId: 'thread-1', lastAssistantAt: 200, replyCount: 1 };
+    const stale = Promise.withResolvers<typeof thread[]>();
+    const fresh = Promise.withResolvers<typeof thread[]>();
+    h.list.mockResolvedValueOnce([thread]).mockReturnValueOnce(stale.promise).mockReturnValue(fresh.promise);
+    h.messages = [{ clientId: 'reply', role: 'assistant', content: 'Latest reply', createdAt: new Date(200).toISOString(), turnCompleted: true }];
+    h.snapshots.set(thread.sessionId, { messages: h.messages });
+    addSessionAttention(thread.sessionId);
+    const view = render(sidebar(true));
+    await waitFor(() => expect(h.list).toHaveBeenCalledTimes(2));
+    act(() => addSessionAttention(thread.sessionId));
+    await act(async () => stale.resolve([thread]));
+    expect(getSessionAttentionKind(thread.sessionId)).toBe('done');
+    expect(h.clearAttention).not.toHaveBeenCalled();
+    await waitFor(() => expect(h.list).toHaveBeenCalledTimes(3));
+    await act(async () => fresh.resolve([thread]));
+    expect(getSessionAttentionKind(thread.sessionId)).toBeUndefined();
+    expect(h.clearAttention).toHaveBeenCalledExactlyOnceWith(thread.sessionId, 'passive', undefined, { dismissReadCompletions: true });
+    view.unmount();
+  });
+
+  it.each(['sidebar', 'history'])('rechecks the %s first frame when the matching summary arrives without another focus', async entry => {
+    setupMessageStream();
     const rootSessionId = entry === 'history' ? 'previous' : 'chat';
     const thread = { rootSessionId, rootClientId: 'c1', sessionId: 'thread-1', lastAssistantAt: 200, replyCount: 1 };
     const list = Promise.withResolvers<typeof thread[]>();
@@ -276,7 +302,7 @@ describe('private topic read positions', () => {
     const view = render(sidebar(true));
     await screen.findByText('bots.groupChat.server.replyCount');
     act(() => h.readThrough!(100));
-    addSessionAttention(old.sessionId);
+    act(() => addSessionAttention(old.sessionId));
     await act(async () => check.resolve([old]));
     expect(getSessionAttentionKind(old.sessionId)).toBe('done');
     expect(h.clearAttention).not.toHaveBeenCalled();
@@ -343,7 +369,7 @@ describe('private topic read positions', () => {
     await screen.findByText('bots.groupChat.server.replyCount');
     h.clearAttention.mockClear();
     addSessionAttention('chat');
-    addSessionAttention(thread.sessionId);
+    act(() => addSessionAttention(thread.sessionId));
     expect(isBotDmThreadUnread(thread)).toBe(true);
     await act(async () => { h.readThrough!(200); });
     expect(getBotLastReadAtMap()).toEqual({ 'thread:thread-1': 100 });
@@ -359,7 +385,7 @@ describe('private topic read positions', () => {
     expect(getSessionAttentionKind(thread.sessionId)).toBeUndefined();
     expect(getSessionAttentionKind('chat')).toBe('done');
     expect(h.clearAttention).toHaveBeenCalledExactlyOnceWith(thread.sessionId, 'passive', 'turn-1', { dismissReadCompletions: true });
-    addSessionAttention(thread.sessionId);
+    act(() => addSessionAttention(thread.sessionId));
     act(() => h.readThrough!(150));
     expect(h.clearAttention).toHaveBeenCalledTimes(1);
     expect(getSessionAttentionKind(thread.sessionId)).toBe('done');
