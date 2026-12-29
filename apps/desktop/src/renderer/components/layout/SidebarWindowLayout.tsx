@@ -9,7 +9,11 @@ import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLin
 import { onRequestRightSidebarVisibility } from '@/features/right-sidebar/lib/sidebarCommands';
 import { executeSidebarCommand } from '@/features/right-sidebar/lib/executeSidebarCommand';
 import { mergeSidebarWindowBack } from '@/features/right-sidebar/lib/mergeSidebarWindowBack';
-import { closeTab, getBucket, getTabSnapshot, importTabSnapshot } from '@/features/right-sidebar/store';
+import {
+  closeDisplayedSidebarTab,
+  type DisplayedSidebarTab,
+} from '@/features/right-sidebar/lib/closeDisplayedSidebarTab';
+import { getBucket, getTabSnapshot, importTabSnapshot } from '@/features/right-sidebar/store';
 import { browserWebviewPool } from '@/features/right-sidebar/lib/browserWebviewPool';
 import { markPtyDetached } from '@/features/right-sidebar/plugins/terminal/lib/xtermEntries';
 import { getGlobalTabs, setActiveSidebarSessionId, type PluginViewTabState } from '@/features/right-sidebar/globalTabs';
@@ -56,8 +60,14 @@ export function SidebarWindowLayout() {
     contextRef.current = next;
     setContextState(next);
   }, []);
+  const activeTabRef = useRef<DisplayedSidebarTab | null>(null);
   const [activeNamedView, setActiveNamedView] = useState(false);
   const handleActiveTabChange = useCallback((id: string | null) => {
+    const currentCtx = contextRef.current;
+    activeTabRef.current = {
+      sessionId: currentCtx?.available ? currentCtx.sessionId : null,
+      tabId: id,
+    };
     setActiveNamedView(getGlobalTabs().some(tab => tab.id === id &&
       Boolean((tab.state as PluginViewTabState | null)?.resourceViewId)));
   }, []);
@@ -216,14 +226,14 @@ export function SidebarWindowLayout() {
 
   useCloseShortcutShellOwner();
   useAppShortcut('close-tab-or-window', () => {
-    if (interactiveSessionId) {
-      const bucket = getBucket(interactiveSessionId);
-      if (bucket.activeTabId) {
-        void closeTab(interactiveSessionId, bucket.activeTabId).catch((err) => {
-          log.warn('close tab via shortcut failed', err);
-        });
-        return true;
-      }
+    const shellInteractive = windowVisible && (Boolean(interactiveSessionId) || activeNamedView);
+    if (
+      shellInteractive &&
+      closeDisplayedSidebarTab(activeTabRef.current, interactiveSessionId, (err) => {
+        log.warn('close tab via shortcut failed', err);
+      })
+    ) {
+      return true;
     }
     void window.electronAPI.rightSidebarWindow.close().catch((err) => {
       log.warn('close window via shortcut failed', err);

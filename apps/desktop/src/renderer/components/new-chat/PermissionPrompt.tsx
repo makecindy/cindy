@@ -223,6 +223,7 @@ export function PermissionPrompt({
     ? input.preview : null;
   const awaitingPreview = avatar && !interaction.avatarLoaded;
   const isMediaDownload = toolName === 'cindy.media.download';
+  const isReviewReply = toolName === 'ghost_reply_to_review' && Boolean(description);
   const isPluginInstallConsent = toolName === GHOST_INSTALL_CONSENT_TOOL_NAME;
   const isFirstInstall = isPluginInstallConsent && input.operation === 'install';
   const [consentHead, ...consentBody] = isPluginInstallConsent
@@ -243,8 +244,8 @@ export function PermissionPrompt({
       : t(key.replace('interaction.presentation.permission.', 'newChat.permissionPrompt.'), { defaultValue: fallback, ...values }),
   });
   const attachmentSummary = useMemo(
-    () => (!avatar && !isMcpUrl && !isPluginInstallConsent ? parsePermissionAttachmentSummary(permission.attachmentSummary) : undefined),
-    [avatar, isMcpUrl, isPluginInstallConsent, permission.attachmentSummary],
+    () => (!avatar && !isMcpUrl && !isPluginInstallConsent && !isReviewReply ? parsePermissionAttachmentSummary(permission.attachmentSummary) : undefined),
+    [avatar, isMcpUrl, isPluginInstallConsent, isReviewReply, permission.attachmentSummary],
   );
   const attachmentMessageText = attachmentSummary && typeof input.text === 'string' && input.text.trim().length > 0
     ? input.text.trim()
@@ -390,13 +391,17 @@ export function PermissionPrompt({
         </div>
       </div>
 
-      {autoReviewUnavailable && permission.sourceDescription && (
+      {autoReviewUnavailable && permission.sourceDescription && !isReviewReply && (
         <p className="mt-1.5 whitespace-pre-wrap break-words text-13 font-normal text-[var(--status-bar-meta)]">
           {permission.sourceDescription}
         </p>
       )}
+      {isReviewReply && autoReviewUnavailable && (
+        <p className="mt-1.5 max-h-[40dvh] overflow-y-auto whitespace-pre-wrap break-words text-13 text-[var(--status-bar-meta)]">{description}</p>
+      )}
       {promptDescription && (
-        <p className="mt-1.5 whitespace-pre-wrap break-words text-13 font-normal leading-tight text-[var(--status-bar-meta)]">
+        <p className={cn('mt-1.5 whitespace-pre-wrap break-words text-13 font-normal leading-tight text-[var(--status-bar-meta)]',
+          isReviewReply && 'max-h-[40dvh] overflow-y-auto leading-relaxed')}>
           {promptDescription}
         </p>
       )}
@@ -590,7 +595,7 @@ export function PermissionPrompt({
           </div>
         );
       })()}
-      {!avatar && !showInstallSummary && !attachmentSummary && <div
+      {!avatar && !showInstallSummary && !isReviewReply && !attachmentSummary && <div
         className={cn(
           'mt-3 overflow-auto rounded-lg border px-3.5 py-2.5',
           'border-[var(--perm-code-border)] bg-[var(--perm-code-bg)]',
