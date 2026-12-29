@@ -91,12 +91,28 @@ function inspectSingleDesktopMediaLedger(profileDir: string, db?: LedgerDb): str
   ) {
     throw new Error('Profile does not have a single owner ledger');
   }
+  const values = [
+    String(snapshot.clientEpoch),
+    owner,
+    regularIdentity(realProfile, true),
+    regularIdentity(expectedFile, false),
+  ];
   for (const entry of entries) {
     if (entry === expectedName || entry === `${expectedName}.model-defaults-origin.v1.json`) {
       continue;
     }
-    if (entry === `${expectedName}.migration-runtime.json`) {
+    if (entry === `${expectedName}.migration-runtime.json` || entry === `${expectedName}.schema-writer.lock`) {
       regularIdentity(path.join(realProfile, entry), false);
+      continue;
+    }
+    if (entry === `${expectedName}.schema-readers`) {
+      const readersDir = path.join(realProfile, entry);
+      values.push(regularIdentity(readersDir, true));
+      for (const reader of fsSync.readdirSync(readersDir, { withFileTypes: true })) {
+        if (!reader.isFile() || DATABASE_ENTRY_RE.test(reader.name)) {
+          throw new Error('Unexpected schema reader metadata entry');
+        }
+      }
       continue;
     }
     const base = entry.replace(/-(wal|shm|journal)$/, '');
@@ -108,12 +124,6 @@ function inspectSingleDesktopMediaLedger(profileDir: string, db?: LedgerDb): str
       throw new Error('Multiple or unrecognized databases in profile');
     }
   }
-  const values = [
-    String(snapshot.clientEpoch),
-    owner,
-    regularIdentity(realProfile, true),
-    regularIdentity(expectedFile, false),
-  ];
   const ownersDir = path.join(realProfile, 'owners');
   const ownersStat = fsSync.lstatSync(ownersDir, { bigint: true, throwIfNoEntry: false });
   if (ownersStat) {

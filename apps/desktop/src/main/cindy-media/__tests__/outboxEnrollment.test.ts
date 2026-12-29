@@ -7,7 +7,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { WRITER_ADMISSION_LEDGER_FILE } from '@cindy/maker-core/handover-gate';
 import { dataOwnerStorageKey } from '../../dataOwnerPath';
-import { ownerDatabasePath } from '../../localDb/modelDefaultsProfile';
+import { ownerDatabasePath, prepareModelDefaultsProfile } from '../../localDb/modelDefaultsProfile';
+import { acquireSchemaMigrationReaderLease } from '../../localDb/schemaMigrationLease';
 import { describeErrorChain } from '../../utils/errorChain';
 import type { LedgerDb } from '../ledger';
 
@@ -45,6 +46,7 @@ const schema = await import('../../localDb/schema');
 const ledger = await import('../ledger');
 const blobStore = await import('../blobStore.desktop');
 const { integrationCachePut } = await import('../integrationCache');
+const { ingestMedia } = await import('../ingest');
 const { enrollDesktopOutboxRootOnLockAcquired } = await import('../outboxEnrollmentCore');
 const { enrollOutboxBlobRoot } = await import('../outboxProtection');
 const { CACHE_LIMIT_BYTES, recycleRolledBackBlob } = await import('../recycler');
@@ -501,5 +503,166 @@ describe('desktop outbox root enrollment without isolatedOutboxRoot patch', () =
     expect((await makeHandlers().cleanup({
       draftUrls: [], zeroRefHashes: [afterQuit.hash], evictCacheHashes: [], deadDirNames: [], cleanTmpFiles: false,
     })).zeroRef.deleted).toBe(0);
+  });
+
+  it('serializes concurrent same-hash ingestMedia with pinned blob deletion so newly referenced bytes survive', async () => {
+    revokeEnrollment = enrollOutboxBlobRoot(harness.userData);
+    const bytes = 'republished-same-hash-image';
+    const entry = await seedAgedBlob(bytes);
+    const realLstat = fs.promises.lstat.bind(fs.promises);
+    let reingest: Promise<unknown> | undefined;
+    let reingestSettled = false;
+    const lstatSpy = vi.spyOn(fs.promises, 'lstat').mockImplementation(async (...args) => {
+      const target = String(args[0]);
+      if (!reingest && target.endsWith(path.sep + entry.hash + entry.ext)) {
+        expect(await ledger.getBlobInfo(entry.hash, db)).toBeNull();
+        reingest = ingestMedia(
+          {
+            buffer: Buffer.from(bytes),
+            mimeType: 'image/png',
+            refs: [{ refKind: 'session-attachment', refId: 'new-session' }],
+          },
+          db,
+        ).finally(() => {
+          reingestSettled = true;
+        });
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(reingestSettled).toBe(false);
+      }
+      return realLstat(...args);
+    });
+    try {
+      const cleaned = await makeHandlers().cleanup({
+        draftUrls: [],
+        zeroRefHashes: [entry.hash],
+        evictCacheHashes: [],
+        deadDirNames: [],
+        cleanTmpFiles: false,
+      });
+      expect(cleaned.zeroRef.deleted).toBe(1);
+      expect(reingest).toBeDefined();
+      await reingest;
+    } finally {
+      lstatSpy.mockRestore();
+    }
+
+    expect(await ledger.getBlobInfo(entry.hash, db)).not.toBeNull();
+    expect(await ledger.sessionCanRead(entry.hash, 'new-session', db)).toBe(true);
+    expect(fs.readFileSync(blobStore.resolveHashRef(entry.hash, entry.ext).absPath, 'utf8')).toBe(bytes);
+
+    const inflightBytes = 'inflight-same-hash-image';
+    const inflightEntry = await seedAgedBlob(inflightBytes);
+    const writeDone = Promise.withResolvers<void>();
+    const allowRecord = Promise.withResolvers<void>();
+    const realWrite = blobStore.writeBlob;
+    const writeSpy = vi.spyOn(blobStore, 'writeBlob').mockImplementationOnce(async (params) => {
+      const result = await realWrite(params);
+      writeDone.resolve();
+      await allowRecord.promise;
+      return result;
+    });
+    let pendingIngest: Promise<unknown> | undefined;
+    try {
+      pendingIngest = ingestMedia(
+        {
+          buffer: Buffer.from(inflightBytes),
+          mimeType: 'image/png',
+          refs: [{ refKind: 'session-attachment', refId: 'inflight-session' }],
+        },
+        db,
+      );
+      await writeDone.promise;
+      let cleanupSettled = false;
+      const cleanupPromise = makeHandlers().cleanup({
+        draftUrls: [],
+        zeroRefHashes: [inflightEntry.hash],
+        evictCacheHashes: [],
+        deadDirNames: [],
+        cleanTmpFiles: false,
+      }).finally(() => {
+        cleanupSettled = true;
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(cleanupSettled).toBe(false);
+      allowRecord.resolve();
+      const [cleanedInflight] = await Promise.all([cleanupPromise, pendingIngest]);
+      expect(cleanedInflight.zeroRef).toEqual({ deleted: 0, freedBytes: 0, skipped: 1 });
+    } finally {
+      allowRecord.resolve();
+      await pendingIngest?.catch(() => {});
+      writeSpy.mockRestore();
+    }
+    expect(await ledger.sessionCanRead(inflightEntry.hash, 'inflight-session', db)).toBe(true);
+    expect(fs.readFileSync(blobStore.resolveHashRef(inflightEntry.hash, inflightEntry.ext).absPath, 'utf8')).toBe(inflightBytes);
+  });
+
+  it('allows verified current-ledger schema-readers directory and startup metadata while rejecting foreign or tainted metadata', async () => {
+    const dbPath = ownerDatabasePath(harness.userData, harness.owner);
+    prepareModelDefaultsProfile(dbPath);
+    const readerLease = await acquireSchemaMigrationReaderLease(dbPath);
+    expect(readerLease.acquired).toBe(true);
+    if (readerLease.acquired) readerLease.lease.release();
+    expect(fs.existsSync(`${dbPath}.schema-readers`)).toBe(true);
+    fs.writeFileSync(`${dbPath}.migration-runtime.json`, '{"version":1}');
+    fs.writeFileSync(`${dbPath}.schema-writer.lock`, '{"pid":1}');
+
+    revokeEnrollment = enrollOutboxBlobRoot(harness.userData);
+    const cleanable = await seedAgedBlob('schema-readers-cleanable');
+    const cleaned = await makeHandlers().cleanup({
+      draftUrls: [],
+      zeroRefHashes: [cleanable.hash],
+      evictCacheHashes: [],
+      deadDirNames: [],
+      cleanTmpFiles: false,
+    });
+    expect(cleaned.zeroRef).toEqual({ deleted: 1, freedBytes: cleanable.bytes, skipped: 0 });
+
+    const foreignReaders = `${ownerDatabasePath(harness.userData, 'owner-2')}.schema-readers`;
+    fs.mkdirSync(foreignReaders, { recursive: true });
+    const guarded = await seedAgedBlob('foreign-schema-readers');
+    try {
+      const blockedByForeign = await makeHandlers().cleanup({
+        draftUrls: [],
+        zeroRefHashes: [guarded.hash],
+        evictCacheHashes: [],
+        deadDirNames: [],
+        cleanTmpFiles: false,
+      });
+      expect(blockedByForeign.zeroRef).toEqual({ deleted: 0, freedBytes: 0, skipped: 1 });
+    } finally {
+      fs.rmSync(foreignReaders, { recursive: true, force: true });
+    }
+
+    const rogueDb = path.join(`${dbPath}.schema-readers`, 'rogue.db');
+    fs.writeFileSync(rogueDb, 'not-a-lease');
+    try {
+      const blockedByRogue = await makeHandlers().cleanup({
+        draftUrls: [],
+        zeroRefHashes: [guarded.hash],
+        evictCacheHashes: [],
+        deadDirNames: [],
+        cleanTmpFiles: false,
+      });
+      expect(blockedByRogue.zeroRef).toEqual({ deleted: 0, freedBytes: 0, skipped: 1 });
+    } finally {
+      fs.rmSync(rogueDb, { force: true });
+    }
+
+    const linkedTarget = path.join(harness.userData, 'reader-link-target');
+    fs.writeFileSync(linkedTarget, 'x');
+    const linkedEntry = path.join(`${dbPath}.schema-readers`, 'linked.json');
+    fs.symlinkSync(linkedTarget, linkedEntry);
+    try {
+      const blockedByLink = await makeHandlers().cleanup({
+        draftUrls: [],
+        zeroRefHashes: [guarded.hash],
+        evictCacheHashes: [],
+        deadDirNames: [],
+        cleanTmpFiles: false,
+      });
+      expect(blockedByLink.zeroRef).toEqual({ deleted: 0, freedBytes: 0, skipped: 1 });
+    } finally {
+      fs.rmSync(linkedEntry, { force: true });
+    }
   });
 });

@@ -1,5 +1,6 @@
 import { removeMediaCandidates } from './storageMaintenanceCore.js';
 import { createLogger } from '../logger';
+import { withBlobDeleteExclusive } from './blobIngestGate.js';
 import * as blobStore from './blobStore.desktop';
 import * as ledger from './ledger';
 import { filterOutboxCandidates, getEnrolledOutboxRootAssertion } from './outboxProtection.js';
@@ -94,7 +95,11 @@ async function deleteZeroRefBefore(
   const assertEnrolled = getEnrolledOutboxRootAssertion(db);
   return removeMediaCandidates({
     records: ledger, database: db,
-    withUnprotected: (items, consume) => filterOutboxCandidates(items, consume, assertEnrolled),
+    withUnprotected: (items, consume) => filterOutboxCandidates(
+      items,
+      (hash) => withBlobDeleteExclusive(() => consume(hash)),
+      assertEnrolled,
+    ),
     deleteFile: (hash, ext, check) => blobStore.deleteBlobFile(hash, ext, 'blobs', () => {
       check();
       assertEnrolled?.(blobStore.getBlobsRoot());
@@ -119,7 +124,11 @@ export async function evictCacheBlobs(
   const assertEnrolled = getEnrolledOutboxRootAssertion(db);
   return removeMediaCandidates({
     records: ledger, database: db,
-    withUnprotected: (items, consume) => filterOutboxCandidates(items, consume, assertEnrolled),
+    withUnprotected: (items, consume) => filterOutboxCandidates(
+      items,
+      (hash) => withBlobDeleteExclusive(() => consume(hash)),
+      assertEnrolled,
+    ),
     deleteFile: (hash, ext, check) => blobStore.deleteBlobFile(hash, ext, 'blobs', () => {
       check();
       assertEnrolled?.(blobStore.getBlobsRoot());
