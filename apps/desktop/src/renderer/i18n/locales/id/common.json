@@ -15209,7 +15209,6 @@
       "doneCount_one": "{{count}} selesai",
       "doneCount_other": "{{count}} selesai",
       "recentTasks": "Tugas terkini",
-      "silentTasks": "Tugas senyap",
       "channelSessions": "Tugas pesan",
       "activeTasksHint": "Melihat hasil tidak menyelesaikan tugas.",
       "unread": "Hasil belum dibaca",
@@ -20934,6 +20933,10 @@
       "dismissTitle": "Tutup pemberitahuan kegagalan sebelumnya"
     },
     "worktreeCheckoutPending": "Ruang kerja {{workspace}} menunggu checkout. Cabang {{branch}} baru dibuat saat checkout. Snapshot hanya baca membatasi panggilan plugin dan akses eksternal serta memblokir tindakan desktop. Minta Cindy melakukan checkout dan melanjutkan di sini. Tidak munculnya alat saja tidak menunjukkan status pemasangan atau izin plugin maupun kondisi gateway.",
+    "worktreeCheckoutRecovery": "Untuk kueri eksternal melalui SSH atau alat lain, minta salinan terisolasi dalam tugas ini dan konfirmasi checkout. Izin tugas tetap berlaku.",
+    "worktreeCheckoutInsert": "Sisipkan permintaan checkout",
+    "worktreeCheckoutRequest": "Ajukan permintaan salinan terisolasi dan lanjutkan kueri eksternal saya dengan alat yang saya tentukan.",
+    "worktreeCheckoutInsertFailed": "Permintaan tidak dapat disisipkan. Coba lagi saat kolom input tersedia.",
     "worktreeRestoreBanner": {
       "text": "worktree “{{name}}” untuk tugas ini sudah dibersihkan (direktori tidak ada).",
       "textAutoRestoreFailed": "Worktree “{{name}}” tidak bisa dipulihkan otomatis saat pesan dikirim: {{message}}.",
