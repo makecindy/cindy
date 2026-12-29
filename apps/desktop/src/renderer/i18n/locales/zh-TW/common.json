@@ -4402,7 +4402,41 @@
       "timeRange7d": "最近 7 天",
       "timeRange30d": "最近 30 天",
       "quickSelect7d": "勾選最近 7 天（{{count}}）",
-      "quickSelectExistingDir": "僅選資料夾仍在的"
+      "quickSelectExistingDir": "僅選資料夾仍在的",
+      "original": {
+        "title": "開啟引擎裡的原會話",
+        "description": "插件引擎自己儲存的會話，展開時才會讀取。與匯入不同，在 Cindy 中繼續對話會寫回原引擎會話。",
+        "refresh": "重新整理列表",
+        "loading": "正在讀取會話…",
+        "empty": "沒有可以顯示的會話",
+        "notListable": "這個引擎沒有提供會話列表。",
+        "cannotContinue": "這個引擎只提供會話列表，沒有提供續接能力，所以不能在 Cindy 中開啟。",
+        "truncated": "列表沒有讀完整，只顯示已經讀到的會話。",
+        "copied": "已匯入過副本",
+        "open": "開啟原會話",
+        "openTask": "開啟任務",
+        "more": "顯示更多",
+        "confirm": {
+          "title": "開啟原會話？",
+          "body": "在 Cindy 中繼續對話會寫回原引擎會話（{{engine}}）。如果它正在別處執行，請先等它結束。"
+        },
+        "issue": {
+          "engine-unavailable": "這個引擎現在不能用。請在「設定 → 模型供應商」裡檢查後重試。",
+          "signed-out": "這個引擎需要重新登入。登入後再試。",
+          "timeout": "引擎沒有及時回應，請重試。",
+          "not-listed": "列表裡找不到這個會話了，請重新整理列表。",
+          "missing-dir": "原資料夾已不存在，不能開啟這個會話。",
+          "directory-unconfirmed": "暫時無法確認原資料夾是否存在，請重試。",
+          "cannot-continue": "這個引擎沒有提供續接能力，不能開啟原會話。",
+          "other-account": "它已經在用這個引擎的另一個帳號，無法用預設帳號開啟。",
+          "failed": "沒能接上原引擎，原會話沒有改動。請重試。"
+        },
+        "marker": {
+          "from": "{{source}} 的原會話 · {{date}}",
+          "shown": "以上是原會話的歷史記錄。繼續對話會寫回原引擎會話。",
+          "unavailable": "已接上原會話，但 {{source}} 沒有提供歷史記錄，之前的訊息在這裡看不到。繼續對話會寫回原引擎會話。"
+        }
+      }
     },
     "connections": {
       "codex": {
@@ -17450,7 +17484,8 @@
       "you": "你",
       "rootNotLoaded": "原訊息不在已載入的紀錄裡",
       "rootUnavailable": "原訊息已不在私聊裡，無法開話題",
-      "openFailed": "話題沒有開啟，請重試"
+      "openFailed": "話題沒有開啟，請重試",
+      "empty": "還沒有話題"
     },
     "projects": {
       "title": "關聯專案",
@@ -20694,7 +20729,8 @@
       "usageLimitReachedWithProvider": "{{provider}} 帳號已達到用量上限",
       "usageLimitReachedWithResetWithProvider": "{{provider}} 帳號已達到用量上限，預計於 {{resetAt}} 恢復。",
       "usageLimitReachedNoResetWithProvider": "{{provider}} 帳號已達到用量上限。請等待用量上限重設，或切換其他模型後再重試。",
-      "invalidEncryptedContentWithProvider": "{{provider}} 無法讀取部分歷史內容。可切回原供應商，或在新任務中繼續。"
+      "invalidEncryptedContentWithProvider": "{{provider}} 無法讀取部分歷史內容。可切回原供應商，或在新任務中繼續。",
+      "acpPolicyRefusal": "引擎根據其存取策略拒絕了本輪請求。"
     },
     "backgroundActivity": {
       "status": "背景子任務執行中，模型用量仍在消耗…",
@@ -26773,7 +26809,8 @@
       "starting": "建立中…",
       "cancel": "取消",
       "failed": "新建目標失敗",
-      "busy": "已有建立正在進行，請稍候再試"
+      "busy": "已有建立正在進行，請稍候再試",
+      "attachmentsNotIncluded": "目前輸入框中的附件、圖片與網頁註釋不會自動帶入目標，建立後會保留在輸入框中。"
     },
     "usageLimitedUntil": "{{time}} 恢復",
     "capacityRetryAt": "{{time}} 重試",

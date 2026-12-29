@@ -118,6 +118,15 @@ try {
 - 执行电脑确认创建失败且没有遗留检出、分支或会话时，保存终态，并在原有 `abandoned` 结果追加可选的 `creationFailure`。同一编号重放返回相同失败。新 Lead 核对四个编号后释放待创建占位。旧 Lead 忽略附加字段，仍可用原编号归档来确认已清理。缺失回执或清理未确认时继续保留原编号。
 - 未创建会话的请求也可按原编号归档或放弃。执行端先封住迟到的创建，只有预备记录和创建时保存的物理身份都能核对时才回收。确认无会话和运行时后，如果必须保留目录，可返回终态 `abandoned` 并追加可选的 `retainedWorktreePath`，无法确认路径时为 `null`。Lead 核对四个编号后释放占位，旧 Lead 忽略附加字段。目录路径仅供显示。
 
+## ACP 会话级审批标记（`acpSessionApproval`）与模式切换失效通知
+
+- 当 ACP 引擎在 `session/request_permission` 的 `allow_always` 选项上显式声明 `_meta.cindy.scope: "session"` 且满足宿主安全边界（非只读审查、`hostToolsOnly`、受限 `permissionGate`、`auto` 模式转人工或 `prompt-each-time` MCP 策略）时，执行端在 `InteractionRequest.suggestions` 中下发不透明会话标记 `{ type: "acpSessionApproval", destination: "session" }`，并在 `metadata.permissionScope` 标记 `"session"`（否则标记 `"once"`）。
+- `sharedTaskDispatch` 白名单接受仅含 `type` 与 `destination: "session"` 的 `acpSessionApproval` 放行项，并仍要求与当前挂起请求的 `suggestions` 逐项匹配。
+- 权限模式切换失效通知：当宿主调用 `setPermissionMode`（含引擎未声明 `auto` 模式、`applyAgentMode` 回落到 `default`/`ask` 未发送 `session/set_config_option` 的场景）或 `setPlanMode` 改变模式时，执行端立即向引擎发送 JSON-RPC 2.0 通知 `_cindy/invalidateSessionPermissions`（`{ sessionId, reason: "permission_mode_changed" | "plan_mode_changed", permissionMode, planMode?, generation }`，无需回复），同时递增本地 `sessionPermissionGeneration`，将切换瞬间仍挂起的旧交互审批降级为 `allow_once`。声明 `_meta.cindy.scope: "session"` 的引擎收到该通知后须立即清除对应会话的内存级 `allow_always` 缓存。
+- 运行中途切换生效时机：通知在切换时即写入 stdin，不等当前 `session/prompt` 结束。支持轮中并发消费 stdin 通知的引擎自当前轮下一次工具调用起即生效（已派发执行中的调用不回溯中止）；仅在轮次间隙消费 stdin 通知的引擎由管道顺序保证最晚在下一轮 `session/prompt` 开始前生效。
+- 滚动兼容：新控制端或旧控制端收到 `acpSessionApproval` 不透明标记时按既有 `destination: "session"` 通用文案展示「本任务总是允许」，不虚报工具匹配粒度；旧执行端不发该标记与失效通知、仅发 `permissionScope: "once"` 或省略 `suggestions`；未实现 `_cindy/invalidateSessionPermissions` 的旧引擎按 JSON-RPC 2.0 / ACP `_` 前缀扩展通知规则直接忽略，无 RPC 错误；旧中转与移动端无需协议升级。
+
+
 ## 消息来源定位
 
 - 任务来源锚点 `senderMessageClientId`、`createdBySession.messageClientId` 和群聊来源的 `messageId` / `threadRootId` 均为可选字段。宿主只选发送侧可见对话中的消息；向共享任务访客脱敏时不保留任务来源锚点。缺失或无效时仍可打开有权访问的来源任务或群聊。
@@ -128,6 +137,12 @@ try {
 - 可选 ACP v1 扩展，不增加 ACP 方法、不改主协议、`ghost.json`、作者清单或 `PUT /harnesses`。普通任务的宿主在 `initialize` 请求的 `_meta.cindy.contextSnapshot` 追加 `{version:1}`；理解的引擎可在回包同字段回复 `{version:1,maxUtf8Bytes}`，上限需为正安全整数。
 - 双方同意且文本不大于两方预算（宿主最多 32 KiB UTF-8）时，`session/new|load|resume` 的同字段带 `{version:1,snapshotId,text}`。插件在系统级仅装入一次，成功结果同字段回 `{snapshotId}`；未确认不派发用户轮次。本次不同时发送旧 `systemPrompt` 或在消息重复附加快照。缺声明、未知版本或超预算按旧流程；在旧宿主上运行的新插件也须保留旧流程。快照 ID 仅用于关联回执，不授予权限。
 - 不持久化正文，不锁定旧会话的方式，不新增 Device Link 载荷。同次 Cindy 运行且授权范围相同的缓存命中可复用，降级补一次；缓存淘汰后再次打开或冷恢复时按启动时数据重建，不记忆前一次协商方式。短路回退不改原有工具、撤权或派发规则。压缩沿用 `session/update` 中 `usage_update._meta.cindy.compacted: true`，使用快照时只恢复需要的动态提示。
+
+## ACP 发起者身份透传与策略拒绝
+
+- `maker:remote-agent:v1` 的 `send` / `steer` 选项在 `cindy` 命名空间下追加可选 `executionActor?: { version: 1, kind: "owner" | "automation" | "guest" | "unknown", surface?: string }`。解码端校验 `version === 1` 与合法枚举值，非法或缺失时静默忽略；跨账号分享（`trust === "guest"`）由执行端强制覆写为 `guest`（`surface: "provider-share-guest"`）。
+- ACP 侧 `session/prompt` 与 `_session/steering` 默认 append-only 附带 `_meta.cindy.actor`，不新增 `initialize` 协商字段，不改变正文投递；旧插件和旧执行端忽略该字段。
+- ACP `session/prompt` 响应在 `stopReason: "refusal"` 下可追加可选 `_meta.cindy.refusal = { kind: "policy", message?: string }`；旧宿主忽略该扩展并维持既有 `refusal` 行为，新宿主将其映射为 `acp-policy-refusal` 终止本轮且不换模重试。
 
 ## ACP 插件需要用户处理的错误
 

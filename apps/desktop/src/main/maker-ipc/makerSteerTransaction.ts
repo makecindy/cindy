@@ -22,6 +22,7 @@ import { REPLY_QUOTE_SOURCE_CONTENT } from './chatReplyQuoteNote.js';
 import { isMobileControllerInvoke } from '../device-link/invoke-context.js';
 import { blockSharedGuestMemoryForTurn, isSharedGuestMemoryConfirmedForTurn } from '../maker-host/sharedGuestMemoryGuard.js';
 import { markSharedGuestSteer } from '../maker-host/sharedGuestTurnRegistry.js';
+import { resolveExecutionActorFromTurnContext } from '../policy/executionPolicyBridgeCore.js';
 import { buildClientEnvironmentNote, isDeviceInputSource, DEVICE_INPUT_ORIGIN, type DeviceInputOrigin, shouldPrependMobileClientPromptNote } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote, readWireSourceDevice } from './messageSourceNote.js';
 import { SIDE_CHAT_CONTEXT } from './sideChatContext.js';
@@ -328,8 +329,22 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       noteInteractionRouteSteer(sess);
       noteAppSteer(sessionId);
       const guarded = so[MCP_APP_MESSAGE_GUARD] || so.beforeProviderStart || appContext?.text;
+      const steerOriginKind = typeof (so.sourceOrigin as { kind?: unknown } | undefined)?.kind === 'string'
+        ? (so.sourceOrigin as { kind: string }).kind
+        : undefined;
+      const executionActor = resolveExecutionActorFromTurnContext({
+        sessionId,
+        sharedTaskGuest: Boolean(so.sharedTaskAuthor),
+        feishuGuest: Boolean(so.feishuGuestScope),
+        channelGuest: so.channelGuestInput === true,
+        originKind: steerOriginKind,
+        sourcePlugin: Boolean(so.sourcePlugin),
+        forwardedRequest: Boolean(so[FORWARDED_REQUEST_RECEIPT]),
+        fromMobileClient: so.fromMobileClient === true,
+      });
       if (handoffPhase) handoffPhase.engineHandoffEntered = true;
       await sess.steer(steerPayload as never, {
+        executionActor,
         onProviderDispatch: () => { awaitingSteerAck = true; },
         ...(guarded ? {
           beforeProviderStart: async () => {

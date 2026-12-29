@@ -4402,7 +4402,41 @@
       "timeRange7d": "近七日",
       "timeRange30d": "近三十日",
       "quickSelect7d": "选近七日（{{count}}）",
-      "quickSelectExistingDir": "仅选目录犹存者"
+      "quickSelectExistingDir": "仅选目录犹存者",
+      "original": {
+        "title": "启引擎所藏原谈",
+        "description": "法器引擎自存之谈录，展之方读。异于导入，于 Cindy 续谈，则书归原谈。",
+        "refresh": "重取其目",
+        "loading": "方读谈录…",
+        "empty": "无谈可示",
+        "notListable": "此引擎未供谈录之目。",
+        "cannotContinue": "此引擎唯供其目，不可续谈，故不能启于 Cindy。",
+        "truncated": "其目未全，唯示已读者。",
+        "copied": "副本已纳",
+        "open": "启原谈",
+        "openTask": "启差事",
+        "more": "更示",
+        "confirm": {
+          "title": "启原谈乎？",
+          "body": "于 Cindy 续谈，则书归 {{engine}} 之原谈。若其方行于他处，请俟其毕。"
+        },
+        "issue": {
+          "engine-unavailable": "此引擎今不可用。请于「规制 → 模型供方」察之，而后再试。",
+          "signed-out": "此引擎须重新登录。登录后再试。",
+          "timeout": "引擎逾时未应，请再试。",
+          "not-listed": "目中已无此谈，请重取其目。",
+          "missing-dir": "原卷匣已不存，此谈不可启。",
+          "directory-unconfirmed": "原卷匣存否未明，请再试。",
+          "cannot-continue": "此引擎不可续谈。",
+          "other-account": "此已属该引擎之他号，不可以默认之号启之。",
+          "failed": "未能接于原谈，原谈未改。请再试。"
+        },
+        "marker": {
+          "from": "{{source}} 之原谈 · {{date}}",
+          "shown": "以上为原谈旧录。续谈则书归原谈。",
+          "unavailable": "已接原谈，然 {{source}} 未供旧录，前言不见于此。续谈则书归原谈。"
+        }
+      }
     },
     "connections": {
       "codex": {
@@ -17450,7 +17484,8 @@
       "you": "君",
       "rootNotLoaded": "原讯不在已载之录中",
       "rootUnavailable": "原讯已不在私聊中，不能开话题",
-      "openFailed": "话题未开，请再试"
+      "openFailed": "话题未开，请再试",
+      "empty": "尚无话题"
     },
     "projects": {
       "title": "关联之案",
@@ -20686,7 +20721,8 @@
       "usageLimitReachedWithProvider": "{{provider}} 账号已届用量上限",
       "usageLimitReachedWithResetWithProvider": "{{provider}} 账号已届用量上限，计于 {{resetAt}} 复。",
       "usageLimitReachedNoResetWithProvider": "{{provider}} 账号已届用量上限。请俟限复，或更他型再试。",
-      "invalidEncryptedContentWithProvider": "{{provider}} 未能读部分密志。可归原供方，或另起新事以续。"
+      "invalidEncryptedContentWithProvider": "{{provider}} 未能读部分密志。可归原供方，或另起新事以续。",
+      "acpPolicyRefusal": "引擎依其准入之规，拒此一轮之请。"
     },
     "backgroundActivity": {
       "status": "后台子差事方行，模型耗用未止…",
@@ -26773,7 +26809,8 @@
       "starting": "方立…",
       "cancel": "罢",
       "failed": "立新目标未成",
-      "busy": "已有一事方立，请稍候再试"
+      "busy": "已有一事方立，请稍候再试",
+      "attachmentsNotIncluded": "输入框中所附文件、图像与网页批注不随目标而去，立成后仍留于框中。"
     },
     "usageLimitedUntil": "{{time}} 复",
     "capacityRetryAt": "{{time}} 再试",
