@@ -3,7 +3,7 @@ import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContri
 
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { createElement, createRef, Fragment, type ReactNode } from 'react';
+import { Activity, createElement, createRef, Fragment, type ReactNode } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
@@ -548,5 +548,113 @@ describe('SelectionQuoteButton — message body selection actions', () => {
     act(() => nativeAddToChat());
     expect(getDraft(sessionId)).toBeUndefined();
     expect(selection.isCollapsed).toBe(false);
+  });
+
+  it.each(['nested', 'sibling'] as const)(
+    'dismisses the portal menu and clears hidden selection when Activity hides (%s)',
+    async (layout) => {
+      const containerRef = createRef<HTMLDivElement>();
+      const onAskInSideChat = vi.fn(async () => true);
+      const renderActivity = (mode: 'visible' | 'hidden') => {
+        const button = createElement(SelectionQuoteButton, {
+          sessionId,
+          containerRef,
+          dismissOnCopy: true,
+          onAskInSideChat,
+        });
+        const stream = createElement('div', { ref: containerRef }, createElement('p', null, assistantText));
+        const content = layout === 'nested'
+          ? createElement('div', null, button, stream)
+          : createElement(Fragment, null, button, createElement('div', null, stream));
+        return createElement(Activity, { mode, children: content });
+      };
+      const view = render(renderActivity('visible'));
+      const selection = selectText(screen.getByText(assistantText));
+      expect(screen.getByRole('button', { name: 'chat.quote.addToChat' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'chat.sideChat.title' })).toBeTruthy();
+
+      act(() => { view.rerender(renderActivity('hidden')); });
+      expect(screen.queryByRole('button', { name: 'chat.quote.addToChat' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'chat.sideChat.title' })).toBeNull();
+      expect(selection.isCollapsed).toBe(true);
+
+      act(() => { view.rerender(renderActivity('visible')); });
+      expect(screen.queryByRole('button', { name: 'chat.quote.addToChat' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'chat.sideChat.title' })).toBeNull();
+    },
+  );
+
+  it('dismisses the menu on outside mousedown without reopening on outside mouseup', async () => {
+    await renderMessages(vi.fn(async () => true));
+    selectText(screen.getByText(assistantText));
+    expect(screen.getByRole('button', { name: 'chat.quote.addToChat' })).toBeTruthy();
+
+    const outside = screen.getByText('Outside the message stream');
+    fireEvent.mouseDown(outside);
+    expect(screen.queryByRole('button', { name: 'chat.quote.addToChat' })).toBeNull();
+
+    fireEvent.mouseUp(outside);
+    act(() => { vi.advanceTimersByTime(16); });
+    expect(screen.queryByRole('button', { name: 'chat.quote.addToChat' })).toBeNull();
+  });
+
+  it.each(['copy', 'scroll'] as const)(
+    'does not revive a stale selection after %s on unrelated clicks, while allowing a new selection',
+    async (dismissTrigger) => {
+      const stream = await renderMessages(vi.fn(async () => true));
+      const answer = screen.getByText(assistantText);
+      const outside = screen.getByText('Outside the message stream');
+      const selection = selectText(answer);
+      expect(screen.getByRole('button', { name: 'chat.quote.addToChat' })).toBeTruthy();
+
+      if (dismissTrigger === 'copy') {
+        fireEvent.copy(stream);
+      } else {
+        fireEvent.scroll(document);
+      }
+      expect(screen.queryByRole('button', { name: 'chat.quote.addToChat' })).toBeNull();
+      expect(selection.isCollapsed).toBe(false);
+
+      fireEvent.mouseDown(outside);
+      fireEvent.mouseUp(outside);
+      act(() => { vi.advanceTimersByTime(16); });
+      expect(screen.queryByRole('button', { name: 'chat.quote.addToChat' })).toBeNull();
+
+      const internalButton = stream.querySelector('button');
+      if (internalButton) {
+        fireEvent.mouseDown(internalButton);
+        fireEvent.mouseUp(internalButton);
+        act(() => { vi.advanceTimersByTime(16); });
+        expect(screen.queryByRole('button', { name: 'chat.quote.addToChat' })).toBeNull();
+      }
+
+      act(() => {
+        selection.removeAllRanges();
+        document.dispatchEvent(new Event('selectionchange'));
+      });
+      selectText(screen.getByText(userText));
+      expect(screen.getByRole('button', { name: 'chat.quote.addToChat' })).toBeTruthy();
+    },
+  );
+
+  it('still opens the menu when a drag starts inside the stream and releases outside', async () => {
+    await renderMessages(vi.fn(async () => true));
+    const answer = screen.getByText(assistantText);
+    const outside = screen.getByText('Outside the message stream');
+    const textNode = document.createTreeWalker(answer, NodeFilter.SHOW_TEXT).nextNode()!;
+    const range = document.createRange();
+    range.setStart(textNode, 0);
+    range.setEnd(textNode, textNode.textContent!.length);
+    Object.defineProperty(range, 'getClientRects', {
+      value: () => [new DOMRect(120, 100, 160, 20)],
+    });
+
+    fireEvent.mouseDown(answer);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    fireEvent.mouseUp(outside);
+    act(() => { vi.advanceTimersByTime(16); });
+    expect(screen.getByRole('button', { name: 'chat.quote.addToChat' })).toBeTruthy();
   });
 });
