@@ -322,6 +322,7 @@ import {
   activePiHistoryFromTree,
   findPiTreeEntry,
   normalizePiSessionTree,
+  PI_INVALID_REQUEST_RETRY_BLOCKED,
   piRetryBranch,
   piContextTokensFromTree,
   rawPiSessionTreeLeafId,
@@ -6211,7 +6212,8 @@ export class PiAgent extends BaseAgent {
           if (!message.startsWith(prefix) || message.length > prefix.length + 2048) return;
           try {
             const data = JSON.parse(message.slice(prefix.length));
-            if (data?.error === 'Pi retry would discard output or session state' || data?.error === 'Pi retry has no failed response') {
+            if (data?.error === 'Pi retry would discard output or session state'
+                || data?.error === PI_INVALID_REQUEST_RETRY_BLOCKED || data?.error === 'Pi retry has no failed response') {
               rejected = data.error;
               return;
             }
