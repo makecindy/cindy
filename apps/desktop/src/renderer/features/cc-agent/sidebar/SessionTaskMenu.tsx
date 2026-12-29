@@ -75,6 +75,7 @@ interface Props {
   allowSnoozeWhenWriteBlocked?: boolean;
   allowUnarchiveWhenWriteBlocked?: boolean;
   allowArchiveWhenWriteBlocked?: boolean;
+  allowDeleteWhenWriteBlocked?: boolean;
   sideOffset?: number;
   returnFocus: () => void;
   restoreFocusOnEscape?: boolean;
@@ -127,6 +128,7 @@ function ActiveSessionTaskMenu({
   allowSnoozeWhenWriteBlocked = false,
   allowUnarchiveWhenWriteBlocked = false,
   allowArchiveWhenWriteBlocked = false,
+  allowDeleteWhenWriteBlocked = false,
   sideOffset = 4,
   returnFocus,
   restoreFocusOnEscape = false,
@@ -634,7 +636,7 @@ function ActiveSessionTaskMenu({
             {archived || handledCompleted
               ? !isArchivedOrcaWorkerSession(session) && item('unarchive', onUnarchive, ownerActionsBlocked && !allowUnarchiveWhenWriteBlocked)
               : !empty && item('archived', onArchive, ownerActionsBlocked && !(allowArchiveWhenWriteBlocked && !guest))}
-            {item('delete', onDelete, ownerActionsBlocked)}
+            {item('delete', onDelete, ownerActionsBlocked && !allowDeleteWhenWriteBlocked)}
           </div>
         )}
       </DropdownMenuContent>
