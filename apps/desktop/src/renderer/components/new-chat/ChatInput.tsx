@@ -62,6 +62,7 @@ import { WindowsSelectionReplacement } from './WindowsSelectionReplacement';
 import { ComposerLineEdgeKeymap } from './ComposerLineEdgeKeymap';
 import {
   ComposerVimExtension,
+  getComposerVimVisualRange,
   handleComposerVimKeyDown,
   resetComposerVimToInsert,
   setComposerVimEnabled,
@@ -2135,6 +2136,11 @@ export function ChatInput({
       ComposerVimExtension.configure({
         enabled: vimModeEnabled,
         onStateChange: (snapshot) => onComposerVimStateChangeRef.current(snapshot),
+        getEditor: () => editorRef.current,
+        onBoundaryVerticalScroll: (direction) => {
+          scrollMainPane(direction, 'step');
+        },
+        shouldConsumeKey: () => promptPreviewInputGuardRef.current(),
       }),
       EmptyDocSelectionGuard,
       CjkPunctDecoration,
@@ -2147,8 +2153,14 @@ export function ChatInput({
       ComposerEscapePassthrough,
     ],
     editorProps: {
-      transformCopied: transformComposerCopiedSlice,
-      clipboardTextSerializer: (slice) => serializeEditorSlice(editorRef.current, slice),
+      transformCopied: (slice, view) =>
+        transformComposerCopiedSlice(slice, view, getComposerVimVisualRange(view.state)),
+      clipboardTextSerializer: (slice) =>
+        serializeEditorSlice(
+          editorRef.current,
+          slice,
+          editorRef.current ? getComposerVimVisualRange(editorRef.current.state) : null,
+        ),
       handleTextInput: (view, from, _to, text) => {
         markComposerTypingActivity();
         pulseComposerTypingActive(companionTypingSessionIdRef.current);
@@ -9970,7 +9982,7 @@ export function ChatInput({
                       : 'flex items-center gap-2'
                   }
                 >
-                  {vimModeEnabled && composerVimState.mode === 'normal' && (
+                  {vimModeEnabled && composerVimState.mode !== 'insert' && (
                     <Badge
                       tone="accent"
                       size="xs"
@@ -9979,8 +9991,8 @@ export function ChatInput({
                       aria-live="polite"
                     >
                       {composerVimState.pendingKeys
-                        ? `${t('newChat.vim.normalBadge')} ${composerVimState.pendingKeys}`
-                        : t('newChat.vim.normalBadge')}
+                        ? `${t(composerVimState.mode === 'visual' ? 'newChat.vim.visualBadge' : 'newChat.vim.normalBadge')} ${composerVimState.pendingKeys}`
+                        : t(composerVimState.mode === 'visual' ? 'newChat.vim.visualBadge' : 'newChat.vim.normalBadge')}
                     </Badge>
                   )}
                   {showSecondaryStop && (
