@@ -54,6 +54,7 @@ import {
 import { createSetSessionEffort, createSetSessionFastMode, createStagePendingUserRuntimeAxis } from '../sessionRuntimeAxisSettings.js';
 import { callbacksFromSessionModule } from '../../../renderer/features/cc-agent/__tests__/loadSidebarCallback.js';
 import { createEffortChangeCoordinator, enqueueEffortChange } from '../../../renderer/components/new-chat/effortChangeQueue.js';
+import { MAKER_INVOKE } from '../channels.js';
 import {
   createHandleSetModel, piModelSelectionUnderLockOptions, type InternalRuntimeSelectionOptions, type SessionRuntimeSelectionPorts,
 } from '../sessionRuntimeSelectionApply.js';
@@ -531,8 +532,13 @@ describe('remembering a local model', () => {
     ...(['explicit', 'model-group'] as const).flatMap(reason =>
       (['effort', 'fast'] as const).flatMap(axis => [false, true].map(coldAxis =>
         ({ reason, busy: 'tracker' as const, axis, productionCallback: true, coldAxis, activeOverride: !coldAxis, uiAxis: true })))),
-  ])(
-    'restores a busy Codex tool choice only when explicit ($reason, $busy, $axis, callback=$productionCallback, cold-axis=$coldAxis, override=$activeOverride, ui=$uiAxis)', async ({ reason, busy, axis, productionCallback, coldAxis, activeOverride, uiAxis }) => {
+    { engine: 'pi' as const, reason: 'explicit' as const, busy: 'tracker' as const, axis: undefined,
+      productionCallback: false, coldAxis: false, activeOverride: false, uiAxis: false },
+    ...[true, false].flatMap(targetFastAllowed => [false, true].map(coldAxis =>
+      ({ targetFastAllowed, reason: 'model-group' as const, busy: 'tracker' as const, axis: 'fast' as const,
+        productionCallback: true, coldAxis, activeOverride: !coldAxis, uiAxis: true }))),
+  ].map(test => ({ engine: 'codex' as 'codex' | 'pi', targetFastAllowed: undefined as boolean | undefined, ...test })))(
+    'restores a busy $engine tool choice only when explicit ($reason, $busy, $axis, callback=$productionCallback, cold-axis=$coldAxis, override=$activeOverride, ui=$uiAxis, target-fast=$targetFastAllowed)', async ({ reason, busy, axis, productionCallback, coldAxis, activeOverride, uiAxis, engine, targetFastAllowed }) => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-pending-restart-'));
     const file = path.join(directory, 'sessions.db');
     let sqlite = new Database(file);
@@ -562,14 +568,15 @@ describe('remembering a local model', () => {
         recordUserSessionRuntimeMutation, vi.fn(), peekModelGroupSessionBinding, vi.fn(async () => {}));
     }
     const model = 'gpt-5.4';
-    Object.assign(f.row, { agentKind: 'codex', model, contextTokens: 100 });
-    Object.assign(f.live, { agentKind: 'codex', model });
+    Object.assign(f.row, { agentKind: engine, model, contextTokens: 100 });
+    Object.assign(f.live, { agentKind: engine, model });
     const provider = f.catalog.providers.find(item => item.id === 'openai')!;
     Object.assign(provider, { connected: true });
-    provider.models.codex = [{ id: model, name: model, contextWindow: 250_000, efforts: ['low', 'high'], defaultEffort: 'high', supportsFastMode: true }];
+    provider.models[engine] = [{ id: model, name: model, contextWindow: 250_000, efforts: ['low', 'high'], defaultEffort: 'high', supportsFastMode: true }];
     f.catalog.providers.push({ ...provider, id: 'codex-target' });
-    const pickedKey = ['codex', 'codex-target', model].join('\0');
-    const baseline = { agentKind: 'codex' as const, model, providerId: 'openai', effort: 'high' as const, fastMode: false };
+    const pickedKey = [engine, 'codex-target', model].join('\0');
+    const baseline = { agentKind: engine, model, providerId: 'openai', effort: 'high' as const, fastMode: false };
+    const expectedFast = axis === 'fast' && targetFastAllowed !== false;
     const effectiveOverride = { ...baseline, providerId: 'active-override' };
     const previousGeneration = activeOverride ? acceptSessionRuntimeMutation({
       sessionId: id, source: 'agent', profile: effectiveOverride, deferred: false,
@@ -651,8 +658,8 @@ describe('remembering a local model', () => {
         captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
         updateScheduledPreference: vi.fn(), updateSavedScheduledAxis: vi.fn(async () => false),
         resolvePendingRuntimeAxisPatch: async (_id: string, patch: object) => patch,
-        readSessionRuntimeProfiles: async () => ({ effective: {
-          agentKind: 'codex', model, providerId: 'openai', effort: 'high', fastMode: false,
+        readSessionRuntimeProfiles: async () => ({ baseline, effective: {
+          agentKind: engine, model, providerId: 'openai', effort: 'high', fastMode: false,
         } }),
         markRemoteSettingPersistedInsideHandler: vi.fn(),
         persistSessionFields: async (_id: string, patch: object) => { Object.assign(f.row, patch); },
@@ -660,15 +667,18 @@ describe('remembering a local model', () => {
         rememberTaskEffort: vi.fn(async (sessionId: string, effort: string) => {
           if (reason === 'model-group') markModelGroupSessionTaskEffort(sessionId, effort);
         }),
-        createSubscriptionFastPolicy: () => ({ isAllowed: () => true }),
+        createSubscriptionFastPolicy: (_sid: string, getProviderId: () => string | null | undefined) => ({
+          isAllowed: () => targetFastAllowed === undefined ||
+            (getProviderId() === 'codex-target' ? targetFastAllowed : !targetFastAllowed),
+        }),
         log: f.log,
       };
       if (uiAxis) {
         await f.pendingSwitches.restore?.(id);
         const loadCallback = callbacksFromSessionModule('../../components/new-chat/ChatInput.tsx');
         let switchHandler!: (...args: unknown[]) => Promise<unknown>;
-        registerMakerSessionAgentSwitchHandler({ handle: (_channel: string, handler: unknown) => {
-          switchHandler = handler as typeof switchHandler;
+        registerMakerSessionAgentSwitchHandler({ handle: (channel: string, handler: unknown) => {
+          if (channel === MAKER_INVOKE.SWITCH_SESSION_AGENT) switchHandler = handler as typeof switchHandler;
         } } as Parameters<typeof registerMakerSessionAgentSwitchHandler>[0], {
           ...f.agentSwitchDeps, getSessionRow: async () => f.row, getLiveSession: f.getSession,
           pendingSwitches: f.pendingSwitches, selectSameAgentModel, log: f.log,
@@ -688,7 +698,7 @@ describe('remembering a local model', () => {
           else Reflect.deleteProperty(globalThis, 'window');
         });
         const bindings = {
-          sessionId: id, settingsLocked: false, runtimeAgentKind: 'codex', agentDeviceId: null,
+          sessionId: id, settingsLocked: false, runtimeAgentKind: engine, agentDeviceId: null,
           activeModel: model, activeEffort: 'high', effectiveSourceId: 'codex-target', selectedProviderId: 'codex-target',
           modelGroups: { managedMeta: { pendingSwitch: true, isSourceRoute: true } }, fastMode: false,
           makerChatStore: { getAgentSwitchIntent: () => {
@@ -698,7 +708,7 @@ describe('remembering a local model', () => {
           builtinAgentSwitchIntent: (intent: unknown) => intent, performAgentSwitch: switchAgent, performAgentSwitchRef: { current: switchAgent },
           deviceLinkDeviceId: undefined, getSessionDeviceId: () => undefined,
           enqueueEffortChange, effortChangeCoordinatorRef: { current: createEffortChangeCoordinator() },
-          modelMemory: null, currentModelAgentKind: 'codex', getDataOwnerGeneration: () => 0, isDataOwnerGenerationCurrent: () => true,
+          modelMemory: null, currentModelAgentKind: engine, getDataOwnerGeneration: () => 0, isDataOwnerGenerationCurrent: () => true,
           syncSessionDraftModelPrefs: vi.fn(), setRememberedEffort: vi.fn(), onEffortDidChange: vi.fn(), rememberProviderChoice: vi.fn(),
           onFastModeChange: (enabled: boolean) => setFast(id, enabled), log: f.log, t: (key: string) => key, toast: { error: vi.fn() },
         };
@@ -708,7 +718,7 @@ describe('remembering a local model', () => {
         expect(await edit(axis === 'effort' ? 'low' : true)).toBe(true);
       } else if (axis === 'effort') await createSetSessionEffort(axisPorts as never)(id, 'low', true);
       else await createSetSessionFastMode(axisPorts as never)(id, true);
-      if (!coldAxis) expect(f.pendingSwitches.get(id)).toMatchObject(axis === 'effort' ? { effort: 'low' } : { fastMode: true });
+      if (!coldAxis) expect(f.pendingSwitches.get(id)).toMatchObject(axis === 'effort' ? { effort: 'low' } : { fastMode: expectedFast });
       if (axis === 'effort') expect(axisPorts.rememberTaskEffort).toHaveBeenCalledExactlyOnceWith(id, 'low');
       if (axis === 'effort' && reason === 'model-group') expect(peekModelGroupSessionBinding(id)?.taskEffortLevel).toBe('low');
       if (activeOverride) expect(projectSessionRuntimeControl(id, baseline).runtimeEffective).toEqual(effectiveOverride);
@@ -719,7 +729,7 @@ describe('remembering a local model', () => {
     clearSessionRuntimeControlState(id);
     f.pendingSwitches.forget(id);
     await f.pendingSwitches.restore?.(id);
-    if (reason === 'fallback') {
+    if (reason === 'fallback' || engine === 'pi') {
       expect(saved).toBeNull();
       expect(f.pendingSwitches.get(id)).toBeUndefined();
     } else {
@@ -731,10 +741,10 @@ describe('remembering a local model', () => {
         selectSameAgentModel, log: f.log } as unknown as MakerSessionAgentSwitchHandlerDeps, id);
       expect(f.pendingSwitches.get(id)).toBeUndefined();
       expect(f.row).toMatchObject({ model, providerId: 'codex-target', sdkSessionId: 'native-history' });
-      if (axis) expect(f.row).toMatchObject({ effort: axis === 'effort' ? 'low' : 'high', fastMode: axis === 'fast' });
+      if (axis) expect(f.row).toMatchObject({ effort: axis === 'effort' ? 'low' : 'high', fastMode: expectedFast });
       expect(saved).toMatchObject({ choice: { kind: 'manual', intent: {
-        targetAgentKind: 'codex', targetAgentDeviceId: null, model, providerId: 'codex-target', runtimeSource: 'agent',
-        effort: axis === 'effort' ? 'low' : 'high', fastMode: axis === 'fast',
+        targetAgentKind: engine, targetAgentDeviceId: null, model, providerId: 'codex-target', runtimeSource: 'agent',
+        effort: axis === 'effort' ? 'low' : 'high', fastMode: expectedFast,
       } } });
       expect((await f.choices.read(id))?.choice.kind).toBe('applied');
       if (reason === 'model-group') expect((await f.choices.read(id))?.choice).toMatchObject({

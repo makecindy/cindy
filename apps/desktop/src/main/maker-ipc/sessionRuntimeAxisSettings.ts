@@ -579,17 +579,21 @@ export function createSetSessionFastMode(ports: {
         if (remoteResponse) markRemoteSettingPersistedInsideHandler(remoteResponse);
         return remoteResponse;
       }
-      const fastProfile = (await readSessionRuntimeProfiles(sessionId))?.effective;
+      const profiles = await readSessionRuntimeProfiles(sessionId);
+      const pendingSelection = userIntent?.rememberAgentSelection || isUserPendingAgentSwitchIntent(userIntent) ? userIntent : null;
+      const fastProfile = pendingSelection
+        ? { providerId: pendingSelection.providerId,
+            agentDeviceId: pendingSelection.targetAgentDeviceId === undefined
+              ? profiles?.baseline.agentDeviceId : pendingSelection.targetAgentDeviceId }
+        : profiles?.effective;
       assertOwnerCurrent();
       if (!isFastAllowed({ agentDeviceId: fastProfile?.agentDeviceId,
-        providerId: fastProfile?.providerId ?? getSessionProvider(sessionId) })) enabled = false;
+        providerId: pendingSelection ? fastProfile?.providerId : fastProfile?.providerId ?? getSessionProvider(sessionId) })) enabled = false;
       if (enabled === 'ultrafast') {
-        const pendingSelection = userIntent?.rememberAgentSelection || isUserPendingAgentSwitchIntent(userIntent) ? userIntent : null;
         const targetAgentKind = pendingSelection?.targetAgentKind;
         if (targetAgentKind === 'acp') {
           throwIpcError('PRECONDITION_FAILED', 'Ultrafast is unavailable for the selected account and model');
         }
-        const profiles = await readSessionRuntimeProfiles(sessionId);
         const profile = pendingSelection && targetAgentKind
           ? { ...pendingSelection, agentKind: targetAgentKind,
               agentDeviceId: pendingSelection.targetAgentDeviceId === undefined

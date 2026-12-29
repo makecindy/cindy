@@ -855,7 +855,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           ...(retainedThinking !== undefined ? { thinking: retainedThinking } : {}),
         };
       }
-      const stageExplicitAgentSelection = internalOptions.source === 'agent' && routeExplicit &&
+      const stageExplicitAgentSelection = currentAgentKind === 'codex' && internalOptions.source === 'agent' && routeExplicit &&
         internalOptions.deferWhileRunning === true &&
         agentSwitchPending.canRememberRemoteSelection?.() === true &&
         !runtimeStatus.remoteHostId && !runtimeStatus.agentDeviceId &&
