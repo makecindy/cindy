@@ -1042,15 +1042,24 @@ it.each([
     scenario: 'an old Pi Ollama task saved with the nominal window reopens after the catalog refresh',
     savedWindow: 262_144,
     savedProviderId: MANAGED_OLLAMA_PROVIDER_ID,
+    currentProviderId: MANAGED_OLLAMA_PROVIDER_ID,
     expectGuidance: true,
   },
   {
     scenario: 'a reopened Pi task keeps a custom Ollama template error after switching to built-in Ollama',
     savedWindow: 32_768,
     savedProviderId: 'custom-ollama',
+    currentProviderId: MANAGED_OLLAMA_PROVIDER_ID,
     expectGuidance: false,
   },
-])('handles $scenario', async ({ savedWindow, savedProviderId, expectGuidance }) => {
+  {
+    scenario: 'a reopened Pi task keeps built-in Ollama guidance for an old error after switching to custom Ollama',
+    savedWindow: 262_144,
+    savedProviderId: MANAGED_OLLAMA_PROVIDER_ID,
+    currentProviderId: 'custom-ollama',
+    expectGuidance: true,
+  },
+])('handles $scenario', async ({ savedWindow, savedProviderId, currentProviderId, expectGuidance }) => {
   const model = 'qwen3.6:35b-a3b-q4_K_M';
   h.providers = [{
     id: MANAGED_OLLAMA_PROVIDER_ID, name: 'Ollama', source: 'user', connected: true,
@@ -1059,7 +1068,7 @@ it.each([
   } as unknown as ProviderView];
   const row: Session = {
     ...session('Reopened Ollama task'), id: 'reopened-ollama-task', agentKind: 'pi',
-    providerId: MANAGED_OLLAMA_PROVIDER_ID, model, source: 'desktop',
+    providerId: currentProviderId, model, source: 'desktop',
     contextWindow: savedWindow, contextTokens: 32_042,
   };
   const prompt = { id: 'user', sessionId: row.id, clientId: 'user', role: 'user',
@@ -1111,14 +1120,25 @@ it.each([
   {
     scenario: 'a reopened Pi task keeps a live custom Ollama template error after switching to built-in Ollama',
     savedProviderId: 'custom-ollama',
+    currentProviderId: MANAGED_OLLAMA_PROVIDER_ID,
+    savedWindow: 32_768,
     expectGuidance: false,
   },
   {
     scenario: 'a reopened Pi task shows guidance for a live built-in Ollama template error',
     savedProviderId: MANAGED_OLLAMA_PROVIDER_ID,
+    currentProviderId: MANAGED_OLLAMA_PROVIDER_ID,
+    savedWindow: 32_768,
     expectGuidance: true,
   },
-])('handles $scenario projected by the host input queue', async ({ savedProviderId, expectGuidance }) => {
+  {
+    scenario: 'a reopened Pi task keeps built-in Ollama guidance for a live error after switching to custom Ollama',
+    savedProviderId: MANAGED_OLLAMA_PROVIDER_ID,
+    currentProviderId: 'custom-ollama',
+    savedWindow: 262_144,
+    expectGuidance: true,
+  },
+])('handles $scenario projected by the host input queue', async ({ savedProviderId, currentProviderId, savedWindow, expectGuidance }) => {
   const model = 'qwen3.6:35b-a3b-q4_K_M';
   h.providers = [{
     id: MANAGED_OLLAMA_PROVIDER_ID, name: 'Ollama', source: 'user', connected: true,
@@ -1127,8 +1147,8 @@ it.each([
   } as unknown as ProviderView];
   const row: Session = {
     ...session('Reopened live Ollama task'), id: 'reopened-live-ollama-task', agentKind: 'pi',
-    providerId: MANAGED_OLLAMA_PROVIDER_ID, model, source: 'desktop',
-    contextWindow: 32_768, contextTokens: 32_042,
+    providerId: currentProviderId, model, source: 'desktop',
+    contextWindow: savedWindow, contextTokens: 32_042,
   };
   const prompt = { id: 'user', sessionId: row.id, clientId: 'user', role: 'user',
     content: '继续检查日志', createdAt: row.createdAt };
@@ -1184,6 +1204,92 @@ it.each([
     } else {
       expect(view.getByText(i18n.t('chat.errorBanner.replyFailed'))).toBeTruthy();
       expect(noticeText).not.toMatch(/上下文/);
+    }
+  } finally {
+    cleanup();
+    makerChatStore.purgeSession(row.id);
+    makerChatStore.__teardownGlobalListeners();
+  }
+});
+
+it.each([
+  {
+    scenario: 'a reopened Pi task keeps a live custom Ollama template error while its persisted row is still loading',
+    savedProviderId: 'custom-ollama',
+    expectGuidance: false,
+  },
+  {
+    scenario: 'a reopened Pi task shows guidance for a live built-in Ollama template error once its persisted row loads',
+    savedProviderId: MANAGED_OLLAMA_PROVIDER_ID,
+    expectGuidance: true,
+  },
+])('handles $scenario', async ({ savedProviderId, expectGuidance }) => {
+  const model = 'qwen3.6:35b-a3b-q4_K_M';
+  h.providers = [{
+    id: MANAGED_OLLAMA_PROVIDER_ID, name: 'Ollama', source: 'user', connected: true,
+    auth: { method: 'none' }, agents: ['pi'], routing: { pi: {} },
+    models: { pi: [{ id: model, name: model, contextWindow: 32_768, contextWindowVerified: true, efforts: [], defaultEffort: null }] },
+  } as unknown as ProviderView];
+  const row: Session = {
+    ...session('Reopened delayed Ollama task'), id: 'reopened-delayed-ollama-task', agentKind: 'pi',
+    providerId: MANAGED_OLLAMA_PROVIDER_ID, model, source: 'desktop',
+    contextWindow: 32_768, contextTokens: 32_042,
+  };
+  const prompt = { id: 'user', sessionId: row.id, clientId: 'user', role: 'user',
+    content: '继续检查日志', createdAt: row.createdAt };
+  const savedError = {
+    id: 'error', sessionId: row.id, clientId: 'error', role: 'error',
+    content: { message: `500 ${JSON.stringify({ error: { message: missingUserQuery } })}`, providerId: savedProviderId },
+    createdAt: new Date(Date.parse(row.createdAt) + 1_000).toISOString(),
+  };
+  installSessionViewApi({ platform: 'win32', row, detail: Promise.resolve(row), message: prompt });
+  window.electronAPI.localDb.messages.list = async () => [prompt] as never;
+  const rowRead = Promise.withResolvers<Array<typeof savedError>>();
+  window.electronAPI.localDb.messages.aroundClientId = async () => rowRead.promise as never;
+  const unsubscribe = () => () => {};
+  const projections = new Set<(projection: AgentInputProjection) => void>();
+  Object.assign(window.electronAPI.maker, {
+    onInputProjection: (listener: (projection: AgentInputProjection) => void) => {
+      projections.add(listener);
+      return () => projections.delete(listener);
+    },
+    onStatusChanged: unsubscribe, persistTurnErrorDeferred: vi.fn(async () => undefined),
+  });
+  Object.assign(window.electronAPI.localDb.messages, { onCreated: unsubscribe, onDeleted: unsubscribe, onErrorPersisted: unsubscribe });
+  Object.assign(window.electronAPI.localDb, { onMessagesDeleted: unsubscribe, onSessionErrorPersisted: unsubscribe });
+  makerChatStore.__teardownGlobalListeners();
+  makerChatStore.initGlobalListeners();
+  try {
+    await i18n.changeLanguage('zh-CN');
+    const view = render(<ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+      <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter initialEntries={['/cc-agent/reopened-delayed-ollama-task']}>
+        <CCAgentSessionView sessionIdProp={row.id} sessionSnapshotProp={row} navigationMode="route-owner" />
+      </MemoryRouter></FeatureSidebarSlotProvider>
+    </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
+    await view.findByText(prompt.content);
+    await waitFor(() => expect(makerChatStore.getSnapshot(row.id).historyLoaded).toBe(true));
+    const projected: AgentInputProjection = {
+      ...await window.electronAPI.maker.input.getProjection(row.id),
+      error: savedError.content.message,
+      errorPersistId: savedError.clientId,
+      errorReason: null,
+      errorRetryText: null,
+    };
+    act(() => { for (const notify of projections) notify(projected); });
+    await waitFor(() => expect(makerChatStore.getSnapshot(row.id).error).toBe(savedError.content.message));
+    const liveNotices = () => [...view.container.querySelectorAll('[data-notice-tone]')]
+      .filter(node => node.getAttribute('data-testid') !== 'error-message-card')
+      .map(node => node.textContent ?? '').join(' ');
+    await waitFor(() => expect(view.getByText(i18n.t('chat.errorBanner.replyFailed'))).toBeTruthy());
+    expect(liveNotices()).not.toMatch(/上下文/);
+    await act(async () => { rowRead.resolve([savedError]); await rowRead.promise; });
+    await waitFor(() => expect(makerChatStore.getSnapshot(row.id).liveErrorPersistedRow?.clientId).toBe(savedError.clientId));
+    if (expectGuidance) {
+      await waitFor(() => expect(liveNotices()).toMatch(/上下文/));
+      expect(liveNotices()).toMatch(/压缩|新建任务|缩小|分段|精简/);
+    } else {
+      expect(view.getByText(i18n.t('chat.errorBanner.replyFailed'))).toBeTruthy();
+      expect(liveNotices()).not.toMatch(/上下文/);
     }
   } finally {
     cleanup();

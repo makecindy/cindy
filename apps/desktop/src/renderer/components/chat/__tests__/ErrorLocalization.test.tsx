@@ -247,6 +247,7 @@ it('suggests context recovery for a local Pi Ollama template error only when mea
     { contextTokens: 32_042, contextWindow: undefined },
     { providerId: 'openai' },
     { providerId: MANAGED_OLLAMA_PROVIDER_ID, errorSourceProviderId: 'custom-ollama' },
+    { providerId: MANAGED_OLLAMA_PROVIDER_ID, errorSourceProviderPending: true },
     { agentKind: 'codex' as const },
     { remoteHostId: 'host-1' },
   ]) {

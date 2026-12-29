@@ -162,6 +162,7 @@ interface ErrorBannerProps {
   onSwitchToClaudeSubscription?: () => Promise<void>;
   onViewBalance?: () => void;
   errorSourceProviderId?: string | null;
+  errorSourceProviderPending?: boolean;
   errorSourceProviderName?: string;
   silentEncryptedRetryEnabled?: boolean;
   onForkStripEncrypted?: () => void | Promise<void>;
@@ -252,6 +253,7 @@ export function ErrorBanner({
   onSwitchToClaudeSubscription,
   onViewBalance,
   errorSourceProviderId,
+  errorSourceProviderPending = false,
   errorSourceProviderName,
   silentEncryptedRetryEnabled = false,
   onForkStripEncrypted,
@@ -459,6 +461,7 @@ export function ErrorBanner({
   );
   const ollamaContextNearLimit =
     !reasonKey
+    && !errorSourceProviderPending
     && agentKind === 'pi'
     && isLocalAuthSession
     && (explicitErrorSourceProviderId ?? normalizedProviderId) === MANAGED_OLLAMA_PROVIDER_ID

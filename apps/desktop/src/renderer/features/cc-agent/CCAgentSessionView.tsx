@@ -2002,6 +2002,7 @@ function CCAgentSessionContent({
     errorInstanceId,
     errorPersistId,
     liveErrorPersistedRow,
+    liveErrorPersistedRowPending,
     disposedErrorPersistId,
     credentialSwitchWait,
     continuationInFlightClientId,
@@ -2919,6 +2920,10 @@ function CCAgentSessionContent({
   const liveErrorSourceProviderId = liveErrorReason === 'acp-usage-limit'
     ? errorSourceProviderId ?? boundAcpQuota?.errorProviderId ?? null
     : livePersistedErrorProviderId ?? legacyLiveErrorSourceProviderId;
+  const liveErrorSourceProviderPending = Boolean(error && errorPersistId
+    && errorTailMsg?.clientId !== errorPersistId
+    && liveErrorPersistedRow?.clientId !== errorPersistId
+    && liveErrorPersistedRowPending);
   const boundAcpResetAt = boundAcpQuota?.errorUsageResetAt;
   const liveUsageLimitRecovery = boundAcpResetAt !== undefined && usageLimitRecovery?.resetAtMs !== boundAcpResetAt
     ? { ...usageLimitRecovery, isAccountUsageLimit: true, resetAtMs: boundAcpResetAt } : usageLimitRecovery;
@@ -2943,12 +2948,12 @@ function CCAgentSessionContent({
   }, [errorTailKind, errorTailMsg]);
   const piOllamaContextWindow = useMemo(() => {
     const reported = agentStatus.contextWindow;
-    if (session?.agentKind !== 'pi' || session.providerId !== MANAGED_OLLAMA_PROVIDER_ID || !session.model) {
+    if (session?.agentKind !== 'pi' || !session.model) {
       return reported;
     }
     const catalogWindow = resolveProviderModelContextWindow({
       providers,
-      providerId: session.providerId,
+      providerId: MANAGED_OLLAMA_PROVIDER_ID,
       modelId: session.model,
       agentKind: 'pi',
     });
@@ -2958,7 +2963,7 @@ function CCAgentSessionContent({
     return typeof reported === 'number' && Number.isFinite(reported) && reported > 0
       ? Math.min(catalogWindow, reported)
       : catalogWindow;
-  }, [agentStatus.contextWindow, providers, session?.agentKind, session?.model, session?.providerId]);
+  }, [agentStatus.contextWindow, providers, session?.agentKind, session?.model]);
   const sharedTaskRecovery = useSharedTaskRecovery({
     sessionId: sessionId ?? undefined,
     agentDeviceId: session?.agentDeviceId,
@@ -7289,6 +7294,7 @@ function CCAgentSessionContent({
                 }
                 onViewBalance={canAccessBilling ? handleViewBalance : undefined}
                 errorSourceProviderId={liveErrorSourceProviderId}
+                errorSourceProviderPending={liveErrorSourceProviderPending}
                 errorSourceProviderName={findPluginEngine(errorPluginEngines ?? [], liveErrorSourceProviderId)?.name}
                 silentEncryptedRetryEnabled={silentEncryptedRetryEnabled}
                 onForkStripEncrypted={
