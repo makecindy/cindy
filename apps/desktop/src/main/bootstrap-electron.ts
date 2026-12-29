@@ -465,7 +465,7 @@ import * as imageCacheStore from './imageCacheStore.desktop';
 import { readCachedImage } from './cindy-media/readCachedImage';
 import { forwardAttachment, isAttachmentTransfer } from './cindy-media/attachmentTransferCore.js';
 import { captureSessionImageOwner, forwardSessionImage } from './cindy-media/sessionImageClient.js';
-import { registerLightboxMediaIpc } from './lightboxMediaIpc';
+import { openNoFollowLocalSaveSource, registerLightboxMediaIpc } from './lightboxMediaIpc';
 import { collectStreamWithLimit, REMOTE_IMAGE_MAX_BYTES } from './lightboxMediaActions';
 import { createChatAttachmentSaveHandler } from './chatAttachmentSave';
 import { createChatAttachmentStageHandler } from './chatAttachmentStage';
@@ -10953,20 +10953,7 @@ const registerIpcHandlers = () => {
       fileExists: (absPath) => fs.existsSync(absPath),
       statSize: async (absPath) => (await fs.promises.stat(absPath)).size,
       statSource: (absPath) => fs.promises.stat(absPath, { bigint: true }),
-      openSource: async (absPath) => {
-        const noFollow = typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
-        const handle = await fs.promises.open(absPath, fs.constants.O_RDONLY | noFollow);
-        return {
-          readStat: () => handle.stat({ bigint: true }),
-          copyTo: async (targetPath) => {
-            await pipeline(
-              handle.createReadStream({ autoClose: false, start: 0 }),
-              fs.createWriteStream(targetPath),
-            );
-          },
-          close: () => handle.close(),
-        };
-      },
+      openSource: openNoFollowLocalSaveSource,
       copyFile: (src, dest) => fs.promises.copyFile(src, dest),
       writeFile: (dest, data) => fs.promises.writeFile(dest, data),
       readFile: (absPath) => fs.promises.readFile(absPath),

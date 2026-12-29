@@ -1,6 +1,8 @@
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
 import { describe, expect, it, vi } from 'vitest';
 import type { IpcMain, IpcMainInvokeEvent } from 'electron';
-import { registerLightboxMediaIpc } from '../lightboxMediaIpc';
+import { openNoFollowLocalSaveSource, registerLightboxMediaIpc } from '../lightboxMediaIpc';
 import { markAppContentWindow } from '../windowFocusClassifier';
 import * as path from 'node:path';
 import { buildRemoteMediaUrl } from '../../shared/remoteMediaUrl';
@@ -408,6 +410,40 @@ describe('saveAs', () => {
     ).rejects.toThrow(/\[NOT_FOUND\]/);
     expect(deps.showSaveDialog).not.toHaveBeenCalled();
     expect(deps.copyFile).not.toHaveBeenCalled();
+  });
+
+  it('preserves restrictive source permissions when copying via openNoFollowLocalSaveSource', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-save-perm-'));
+    try {
+      const src = path.join(dir, 'private.html');
+      const freshDst = path.join(dir, 'copied-new.html');
+      const existingDst = path.join(dir, 'copied-existing.html');
+      await fs.writeFile(src, 'secret-html', { mode: 0o600 });
+      await fs.writeFile(existingDst, 'old-public', { mode: 0o644 });
+      if (process.platform !== 'win32') {
+        await fs.chmod(src, 0o600);
+        await fs.chmod(existingDst, 0o644);
+      }
+
+      const opened = await openNoFollowLocalSaveSource(src);
+      try {
+        await opened.copyTo(freshDst);
+        await opened.copyTo(existingDst);
+      } finally {
+        await opened.close();
+      }
+
+      expect(await fs.readFile(freshDst, 'utf8')).toBe('secret-html');
+      expect(await fs.readFile(existingDst, 'utf8')).toBe('secret-html');
+      if (process.platform !== 'win32') {
+        const freshStat = await fs.stat(freshDst, { bigint: true });
+        const existingStat = await fs.stat(existingDst, { bigint: true });
+        expect(Number(freshStat.mode & 0o777n)).toBe(0o600);
+        expect(Number(existingStat.mode & 0o777n)).toBe(0o600);
+      }
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 });
 
