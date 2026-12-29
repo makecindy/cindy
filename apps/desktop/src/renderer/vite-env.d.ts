@@ -2297,11 +2297,11 @@ interface ElectronAPI {
      */
     consumeShortcutRecoveryFailure: () => Promise<{ failed: boolean }>;
     onGlobalShortcutTrigger: (
-      callback: (payload?: { id?: string; phase?: 'start' | 'tap' | 'end' }) => void,
+      callback: (payload?: { id?: string; phase?: 'start' | 'tap' | 'end' | 'cancel' }) => void,
     ) => () => void;
     claimGlobalShortcutTrigger: (id: string) => void;
     onGlobalOverlayCommand: (
-      callback: (command: { type: 'start' | 'submit' | 'cancel' }) => void,
+      callback: (command: { type: 'start' | 'submit' } | { type: 'cancel'; restorePasteTarget?: boolean }) => void,
     ) => () => void;
     adviseDictionaryLearning: (payload: VoiceInputDictionaryAdviceInput) => Promise<
       | {
@@ -2328,7 +2328,9 @@ interface ElectronAPI {
       rawTranscriptText?: string,
     ) => Promise<VoiceInputGlobalResult>;
     restoreGlobalPasteTargetFocus: () => Promise<VoiceInputGlobalResult>;
-    closeGlobalOverlay: (options?: { preservePasteTarget?: boolean }) => Promise<{ ok: true }>;
+    closeGlobalOverlay: (
+      options?: { preservePasteTarget?: boolean; restorePasteTarget?: boolean },
+    ) => Promise<{ ok: true }>;
     showGlobalOverlay: () => Promise<VoiceInputGlobalResult>;
     beginGlobalOverlayDrag: () => void;
     moveGlobalOverlayDrag: () => void;
@@ -4657,6 +4659,15 @@ interface ElectronAPI {
   };
   engineRoot: {
     source(kind: 'claude-code' | 'codex', action: 'get' | 'choose' | 'reset'): Promise<{ path: string; invalid: boolean }>;
+    managedCli?(
+      kind: 'claude-code' | 'codex',
+      action: 'get' | 'uninstall' | 'install',
+    ): Promise<{
+      disabled: boolean;
+      lockedByEnv: boolean;
+      cleanupIncomplete?: boolean;
+      hasResidualFiles?: boolean;
+    }>;
     get(): Promise<string>;
     choose(): Promise<string>;
     reset(): Promise<string>;
@@ -6340,6 +6351,8 @@ interface ElectronAPI {
       status: (requestId?: string) => Promise<import('../shared/sessionImport').ImportJobView | null>;
       cancel: (requestId: string) => Promise<boolean>;
       relocate: (sessionId: string, workingDir: string) => Promise<{ ok: true }>;
+      listOriginal: (request: { providerId: string; cwd?: string }) => Promise<import('../shared/sessionImport').OriginalSessionList>;
+      openOriginal: (request: { providerId: string; id: string }) => Promise<import('../shared/sessionImport').OriginalSessionOpening>;
       onProgress: (cb: (view: import('../shared/sessionImport').ImportJobView) => void) => () => void;
     };
     sessionShare: {

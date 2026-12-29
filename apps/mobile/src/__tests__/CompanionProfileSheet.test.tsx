@@ -87,7 +87,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const resource = { ref: { collectionId: 'teammates', kind: 'bot', id: 'bot' }, display: { title: 'Cindy' }, links: [], revision: 'v1' };
 const panel = { id: 'profile', values: { name: 'Cindy' }, action: { id: 'grant', label: 'Save', fields: [{ id: 'name', label: 'Name', kind: 'text' }] } };
 let root: Root | undefined;
-async function render() { root ??= createRoot(document.createElement('div')); await act(async () => root!.render(createElement(CompanionProfileSheet, { visible: true, resource, collectionId: 'teammates', deviceId: 'host', deviceName: 'Mac', online: true, onClose: h.close, onClosed: h.closed, onDeleted: h.deleted, onOpenSearch() {} }))); }
+async function render(online = true) { root ??= createRoot(document.createElement('div')); await act(async () => root!.render(createElement(CompanionProfileSheet, { visible: true, resource, collectionId: 'teammates', deviceId: 'host', deviceName: 'Mac', online, onClose: h.close, onClosed: h.closed, onDeleted: h.deleted, onOpenSearch() {} }))); }
 beforeEach(() => { vi.clearAllMocks(); h.account = 1; h.read.mockResolvedValue({ resource, panels: [panel, { ...panel, id: 'models', values: { modelChain: '[]', followsDefault: false }, action: { id: 'model-grant', fields: [{ id: 'modelChain', kind: 'multiline' }, { id: 'followsDefault', kind: 'toggle' }] } }] }); h.invoke.mockResolvedValue({ effects: [] }); });
 afterEach(() => { act(() => root?.unmount()); root = undefined; });
 it('keeps the draft and page when saving during dismissal fails', async () => {
@@ -564,6 +564,376 @@ it('opens per-buddy wallpaper settings after dismissing the sheet without requir
   });
 });
 
+const never = () => new Promise(() => undefined);
+const savedToast = { effects: [{ kind: 'toast', message: 'Saved' }] };
+const profileAt = (revision: string, name: string, actionId: string) => ({
+  resource: { ...resource, revision, display: { title: name } },
+  panels: [{ ...panel, values: { name }, action: { ...panel.action, id: actionId } }],
+});
+async function saveProfileName(name: string) {
+  await render(); await act(async () => h.view.onOpen('profile'));
+  await act(async () => h.view.onChange({ name }));
+  h.invoke.mockResolvedValueOnce(savedToast);
+  await act(async () => h.view.onSubmit(h.view.panel));
+}
+
+it('unlocks a saved page and shows the saved value while the follow-up read is still pending', async () => {
+  await render();
+  h.read.mockImplementation(never);
+  await saveProfileName('Nova');
+  expect(h.view.busy).toBe(false); expect(h.view.dirty).toBe(false); expect(h.view.receipt).toBe('Saved');
+  expect(h.view.values.name).toBe('Nova'); expect(h.view.name).toBe('Nova');
+  await act(async () => h.view.onBack());
+  expect(h.view.page).toBe('home'); expect(h.view.name).toBe('Nova');
+  await act(async () => h.view.onClose());
+  expect(h.close).toHaveBeenCalledOnce();
+});
+
+it('leaves right after the write when closing with a draft', async () => {
+  await render(); await act(async () => h.view.onOpen('profile'));
+  await act(async () => h.view.onChange({ name: 'Nova' }));
+  h.invoke.mockResolvedValueOnce(savedToast); h.read.mockImplementation(never);
+  await act(async () => h.view.onClose());
+  expect(h.invoke).toHaveBeenCalledOnce(); expect(h.close).toHaveBeenCalledOnce();
+});
+
+it('keeps the receipt and the saved value when the follow-up read fails', async () => {
+  await render();
+  h.read.mockRejectedValue(new Error('TIMEOUT'));
+  await saveProfileName('Nova');
+  expect(h.view.busy).toBe(false); expect(h.view.error).toBe(false); expect(h.view.receipt).toBe('Saved');
+  expect(h.view.values.name).toBe('Nova'); expect(h.view.name).toBe('Nova');
+});
+
+it('ignores a follow-up read that fails after switching accounts', async () => {
+  await render();
+  let fail!: (cause: Error) => void;
+  h.read.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+  await saveProfileName('Nova');
+  h.account++; await render();
+  await act(async () => fail(new Error('TIMEOUT')));
+  expect(h.view.error).toBe(false); expect(h.view.receipt).toBeNull(); expect(h.view.name).toBe('Cindy');
+});
+
+it('reads a fresh action before saving again instead of replaying the spent one', async () => {
+  await render();
+  h.read.mockImplementationOnce(never);
+  await saveProfileName('Nova');
+  await act(async () => h.view.onChange({ name: 'Nova 2' }));
+  h.read.mockResolvedValue(profileAt('v2', 'Nova', 'grant-2'));
+  h.invoke.mockResolvedValueOnce(savedToast);
+  await act(async () => h.view.onSubmit(h.view.panel));
+  expect(h.invoke.mock.calls.map(call => call[2].actionId)).toEqual(['grant', 'grant-2']);
+  expect(h.invoke.mock.calls[1][2].input).toEqual({ name: 'Nova 2' });
+  expect(h.view.conflict).toBe(false); expect(h.view.error).toBe(false);
+});
+
+it('keeps the second draft and does not write when the fresh action cannot be read', async () => {
+  await render();
+  h.read.mockRejectedValue(new Error('TIMEOUT'));
+  await saveProfileName('Nova');
+  await act(async () => h.view.onChange({ name: 'Nova 2' }));
+  await act(async () => h.view.onSubmit(h.view.panel));
+  expect(h.invoke).toHaveBeenCalledOnce(); expect(h.view.busy).toBe(false);
+  expect(h.view.error).toBe(true); expect(h.view.dirty).toBe(true); expect(h.view.values.name).toBe('Nova 2');
+});
+
+it.each([
+  ['the value that was just saved', 'Nova', false],
+  ['a different value from the computer', 'Desktop edit', true],
+])('keeps a new draft when the follow-up read returns %s', async (_case, remote, conflict) => {
+  await render();
+  let finish!: (value: unknown) => void;
+  h.read.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await saveProfileName('Nova');
+  await act(async () => h.view.onChange({ name: 'Nova 2' }));
+  await act(async () => finish(profileAt('v2', remote, 'grant-2')));
+  expect(h.view.values.name).toBe('Nova 2'); expect(h.view.dirty).toBe(true); expect(h.view.conflict).toBe(conflict);
+});
+
+it('offers the conflict choice when saving again finds a different value on the computer', async () => {
+  await render();
+  h.read.mockImplementationOnce(never);
+  await saveProfileName('Nova');
+  await act(async () => h.view.onChange({ name: 'Nova 2' }));
+  h.read.mockResolvedValue(profileAt('v2', 'Desktop edit', 'grant-2'));
+  await act(async () => h.view.onSubmit(h.view.panel));
+  expect(h.invoke).toHaveBeenCalledOnce(); expect(h.view.busy).toBe(false);
+  expect(h.view.conflict).toBe(true); expect(h.view.values.name).toBe('Nova 2');
+});
+
+it('confirms with the refreshed action when the follow-up read lands behind an open confirmation', async () => {
+  const restart = (id: string) => ({ id: 'restart', values: {}, action: { id, label: 'Restart', confirmation: { title: 'Restart' } } });
+  h.read.mockResolvedValueOnce({ resource, panels: [panel, restart('restart-1')] });
+  await render();
+  let finish!: (value: unknown) => void;
+  h.read.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await saveProfileName('Nova');
+  await act(async () => h.view.onBack());
+  await act(async () => h.view.onConfirm(h.view.data.panels.find((item: { id: string }) => item.id === 'restart')));
+  const refreshed = profileAt('v2', 'Nova', 'grant-2');
+  await act(async () => finish({ ...refreshed, panels: [...refreshed.panels, restart('restart-2')] }));
+  expect(h.view.confirmation.id).toBe('restart');
+  await act(async () => h.view.onSubmit(h.view.confirmation, true));
+  expect(h.invoke.mock.calls.at(-1)?.[2]).toMatchObject({ actionId: 'restart-2', input: {} });
+});
+
+const skillsId = 'settings:bot/skills';
+const learnedId = `${skillsId}/learned`;
+const skillForm = { id: 'skill', values: { body: 'Original' }, action: { id: 'skill-save', label: 'Save', fields: [{ id: 'body', label: 'Content', kind: 'multiline' }] } };
+const skillRemove = { id: 'remove', values: {}, action: { id: 'skill-remove', label: 'Delete' } };
+const editorAt = (id: string, panels: unknown[], revision = 'v1') => ({ resource: { ...resource, ref: { ...resource.ref, id }, revision }, panels });
+const skillList = (...ids: string[]) => editorAt(skillsId, [{ id: 'skills', values: {}, entries: ids.map(id => ({ id, title: id, resourceId: `${skillsId}/${id}` })) }]);
+
+it.each([
+  ['is still pending', never],
+  ['fails', () => Promise.reject(new Error('TIMEOUT'))],
+])('unlocks a saved sub-editor when the follow-up read %s', async (_case, followUp) => {
+  await render();
+  h.read.mockResolvedValueOnce(editorAt(learnedId, [skillForm]));
+  await act(async () => h.view.onEditor(learnedId));
+  await act(async () => h.view.onChange({ body: 'Edited' }));
+  h.invoke.mockResolvedValueOnce(savedToast); h.read.mockImplementation(followUp);
+  await act(async () => h.view.onSubmit(h.view.panel));
+  expect(h.view.busy).toBe(false); expect(h.view.error).toBe(false); expect(h.view.receipt).toBe('Saved');
+  expect(h.view.page).toBe('editor'); expect(h.view.values.body).toBe('Edited'); expect(h.view.dirty).toBe(false);
+  await act(async () => h.view.onClose());
+  expect(h.close).toHaveBeenCalledOnce();
+});
+
+it('reads a fresh sub-editor action before saving it again', async () => {
+  await render();
+  h.read.mockResolvedValueOnce(editorAt(learnedId, [skillForm]));
+  await act(async () => h.view.onEditor(learnedId));
+  await act(async () => h.view.onChange({ body: 'Edited' }));
+  h.invoke.mockResolvedValue(savedToast); h.read.mockImplementationOnce(never);
+  await act(async () => h.view.onSubmit(h.view.panel));
+  await act(async () => h.view.onChange({ body: 'Edited twice' }));
+  h.read.mockResolvedValue(editorAt(learnedId, [{ ...skillForm, values: { body: 'Edited' }, action: { ...skillForm.action, id: 'skill-save-2' } }], 'v2'));
+  await act(async () => h.view.onSubmit(h.view.panel));
+  expect(h.invoke.mock.calls.map(call => call[2].actionId)).toEqual(['skill-save', 'skill-save-2']);
+  expect(h.invoke.mock.calls[1][2]).toMatchObject({ resourceRef: { id: learnedId }, input: { body: 'Edited twice' } });
+});
+
+it.each([
+  ['is still pending', never],
+  ['fails', () => Promise.reject(new Error('TIMEOUT'))],
+])('returns to the list without a removed skill when the list read %s', async (_case, followUp) => {
+  setMobileAuthOwner('skill-remove-owner', 'global');
+  await render();
+  h.read.mockResolvedValueOnce(skillList('learned', 'other'));
+  await act(async () => h.view.onEditor(skillsId));
+  h.read.mockResolvedValueOnce(editorAt(learnedId, [skillForm, skillRemove]));
+  await act(async () => h.view.onEditor(learnedId));
+  h.invoke.mockResolvedValueOnce(savedToast); h.read.mockImplementation(followUp);
+  await act(async () => h.view.onSubmit(skillRemove, true));
+  expect(h.view.busy).toBe(false); expect(h.view.error).toBe(false); expect(h.view.receipt).toBe('Saved');
+  expect(h.view.editor.resource.ref.id).toBe(skillsId); expect(h.view.panel).toBeUndefined();
+  expect(h.view.editor.panels[0].entries.map((entry: { id: string }) => entry.id)).toEqual(['other']);
+  setMobileAuthOwner(null);
+});
+
+it('offers a retry with the receipt when the list with a new skill cannot be read', async () => {
+  await render();
+  const newId = `${skillsId}/new`;
+  h.read.mockResolvedValueOnce(editorAt(newId, [skillForm]));
+  await act(async () => h.view.onEditor(newId));
+  await act(async () => h.view.onChange({ body: 'Brand new' }));
+  h.invoke.mockResolvedValueOnce(savedToast); h.read.mockRejectedValue(new Error('TIMEOUT'));
+  await act(async () => h.view.onSubmit(h.view.panel));
+  expect(h.view.busy).toBe(false); expect(h.view.loading).toBe(false);
+  expect(h.view.receipt).toBe('Saved'); expect(h.view.error).toBe(true); expect(h.view.panel).toBeUndefined();
+  h.read.mockResolvedValue(skillList('brand-new'));
+  await act(async () => h.view.onRetry());
+  expect(h.view.error).toBe(false); expect(h.view.editor.resource.ref.id).toBe(skillsId);
+  expect(h.invoke).toHaveBeenCalledOnce();
+});
+
+it('catches up the home page after leaving a saved sub-editor early', async () => {
+  await render();
+  const avatarId = 'settings:bot/avatar';
+  h.read.mockResolvedValueOnce(editorAt(avatarId, [{ id: 'avatar', values: { avatarImageBase64: '' }, action: { id: 'avatar-save', label: 'Save', fields: [{ id: 'avatarImageBase64', label: 'Avatar', kind: 'text' }] } }]));
+  await act(async () => h.view.onEditor(avatarId));
+  await act(async () => h.view.onChange({ avatarImageBase64: 'portrait' }));
+  h.invoke.mockResolvedValueOnce(savedToast); h.read.mockImplementationOnce(never);
+  await act(async () => h.view.onSubmit(h.view.panel));
+  h.read.mockResolvedValue(profileAt('v2', 'Cindy', 'grant-2'));
+  await act(async () => h.view.onBack());
+  expect(h.view.page).toBe('home'); expect(h.view.data.resource.revision).toBe('v2'); expect(h.view.error).toBe(false);
+});
+
+const deferRead = () => {
+  let finish!: (value: unknown) => void;
+  h.read.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  return (value: unknown) => act(async () => finish(value));
+};
+const reconnect = async () => { await render(false); await render(); };
+const newSkillId = `${skillsId}/new`;
+async function saveNewSkill() {
+  await render();
+  h.read.mockResolvedValueOnce(editorAt(newSkillId, [skillForm]));
+  await act(async () => h.view.onEditor(newSkillId));
+  await act(async () => h.view.onChange({ body: 'Brand new' }));
+  h.invoke.mockResolvedValueOnce(savedToast);
+  const finishList = deferRead();
+  await act(async () => h.view.onSubmit(h.view.panel));
+  expect(h.view.loading).toBe(true);
+  return finishList;
+}
+
+it('shows the list with a new skill when the computer reconnects before the list arrives', async () => {
+  const finishList = await saveNewSkill();
+  await reconnect();
+  await finishList(skillList('brand-new'));
+  expect(h.view.loading).toBe(false); expect(h.view.editor.panels[0].entries[0].id).toBe('brand-new');
+  await act(async () => h.view.onBack());
+  await act(async () => h.view.onOpen('profile'));
+  expect(h.view.page).toBe('profile'); expect(h.view.loading).toBe(false);
+});
+
+it('does not keep other pages loading after leaving the new skill list while offline', async () => {
+  const finishList = await saveNewSkill();
+  await render(false);
+  await act(async () => h.view.onBack());
+  await render();
+  await finishList(skillList('brand-new'));
+  await act(async () => h.view.onOpen('profile'));
+  expect(h.view.page).toBe('profile'); expect(h.view.loading).toBe(false); expect(h.view.panel.id).toBe('profile');
+});
+
+it('finishes opening a sub-editor when the computer reconnects during the read', async () => {
+  await render();
+  const finishEditor = deferRead();
+  await act(async () => h.view.onEditor(learnedId));
+  await reconnect();
+  await finishEditor(editorAt(learnedId, [skillForm]));
+  expect(h.view.loading).toBe(false); expect(h.view.panel.id).toBe('skill'); expect(h.view.values.body).toBe('Original');
+});
+
+it('does not let a sub-editor read that lands after leaving replace another page draft', async () => {
+  await render();
+  const finishEditor = deferRead();
+  await act(async () => h.view.onEditor(learnedId));
+  await act(async () => h.view.onBack());
+  await act(async () => h.view.onOpen('profile'));
+  await act(async () => h.view.onChange({ name: 'Nova' }));
+  await finishEditor(editorAt(learnedId, [skillForm]));
+  expect(h.view.loading).toBe(false); expect(h.view.values).toEqual({ name: 'Nova' });
+});
+
+it.each([true, false])('keeps the sub-editor error to its own read (editor read fails=%s)', async editorFails => {
+  await render();
+  let failHome!: (cause: Error) => void;
+  await render(false);
+  h.read.mockImplementationOnce(() => new Promise((_resolve, reject) => { failHome = reject; }));
+  await render();
+  if (editorFails) h.read.mockRejectedValueOnce(new Error('TIMEOUT'));
+  else h.read.mockResolvedValueOnce(editorAt(learnedId, [skillForm]));
+  await act(async () => h.view.onEditor(learnedId));
+  expect(h.view.error).toBe(editorFails);
+  await act(async () => failHome(new Error('TIMEOUT')));
+  expect(h.view.error).toBe(editorFails);
+  await reconnect();
+  expect(h.view.error).toBe(editorFails);
+});
+
+it('still catches up the home page when an older home read lands after a sub-editor save', async () => {
+  await render();
+  h.read.mockResolvedValueOnce(editorAt(learnedId, [skillForm]));
+  await act(async () => h.view.onEditor(learnedId));
+  await act(async () => h.view.onChange({ body: 'Edited' }));
+  let written!: (value: unknown) => void;
+  h.invoke.mockImplementationOnce(() => new Promise(resolve => { written = resolve; }));
+  await act(async () => h.view.onSubmit(h.view.panel));
+  await render(false);
+  const finishOldHome = deferRead();
+  await render();
+  h.read.mockImplementationOnce(never);
+  await act(async () => written(savedToast));
+  await finishOldHome(profileAt('v1', 'Cindy', 'grant'));
+  h.read.mockResolvedValue(profileAt('v2', 'Cindy', 'grant-2'));
+  await act(async () => h.view.onBack());
+  await act(async () => h.view.onBack());
+  expect(h.view.data.resource.revision).toBe('v2');
+});
+
+const route = { harness: 'pi', model: 'saved', providerId: 'provider', effort: 'low', fastMode: false };
+const profileWithRoute = (revision: string, saved: object, actionId: string) => ({
+  resource: { ...resource, revision },
+  panels: [panel, { id: 'models', acceptsModelSelection: true, values: { modelChain: JSON.stringify([saved]), followsDefault: false },
+    action: { id: actionId, label: 'Save', fields: [{ id: 'modelChain', kind: 'multiline' }, { id: 'followsDefault', kind: 'toggle' }] } }],
+});
+it.each([
+  ['effort', { effort: 'high' }],
+  ['fast mode', { fastMode: true }],
+  ['computer', { agentDeviceId: 'other-pc' }],
+  ['model group', { modelGroup: 'group-1' }],
+])('offers the conflict choice when only the %s of the model changed on the computer', async (_case, changed) => {
+  h.read.mockResolvedValueOnce(profileWithRoute('v1', route, 'model-1'));
+  await render();
+  h.read.mockImplementationOnce(never);
+  await saveProfileName('Nova');
+  await act(async () => h.view.onBack());
+  await act(async () => h.view.onOpen('models'));
+  await act(async () => h.model.onChange({ modelChain: JSON.stringify([{ ...route, model: 'picked' }]), followsDefault: false }));
+  h.read.mockResolvedValue(profileWithRoute('v2', { ...route, ...changed }, 'model-2'));
+  await act(async () => h.view.onSubmit(h.view.panel));
+  expect(h.invoke).toHaveBeenCalledOnce(); expect(h.view.conflict).toBe(true); expect(h.view.busy).toBe(false);
+});
+
+it.each([
+  ['the same route', { ...route }, { ...route }],
+  ['another candidate of the same model group', { ...route, modelGroup: 'group-1' }, { ...route, model: 'other', effort: 'high', modelGroup: 'group-1' }],
+])('saves the model again when the computer returns %s', async (_case, before, after) => {
+  h.read.mockResolvedValueOnce(profileWithRoute('v1', before, 'model-1'));
+  await render();
+  h.read.mockImplementationOnce(never);
+  await saveProfileName('Nova');
+  await act(async () => h.view.onBack());
+  await act(async () => h.view.onOpen('models'));
+  await act(async () => h.model.onChange({ modelChain: JSON.stringify([{ ...route, model: 'picked' }]), followsDefault: false }));
+  h.read.mockResolvedValue(profileWithRoute('v2', after, 'model-2'));
+  await act(async () => h.view.onSubmit(h.view.panel));
+  expect(h.view.conflict).toBe(false); expect(h.invoke.mock.calls.map(call => call[2].actionId)).toEqual(['grant', 'model-2']);
+});
+
+it.each([
+  ['changed on the computer', 'Desktop edit', true],
+  ['unchanged', 'Edited', false],
+])('checks a just-saved skill that is %s before deleting it', async (_case, body, conflict) => {
+  await render();
+  h.read.mockResolvedValueOnce(editorAt(learnedId, [skillForm, skillRemove]));
+  await act(async () => h.view.onEditor(learnedId));
+  await act(async () => h.view.onChange({ body: 'Edited' }));
+  h.invoke.mockResolvedValue(savedToast); h.read.mockImplementationOnce(never);
+  await act(async () => h.view.onSubmit(h.view.panel));
+  h.read.mockResolvedValue(editorAt(learnedId, [{ ...skillForm, values: { body } }, { ...skillRemove, action: { ...skillRemove.action, id: 'skill-remove-2' } }], 'v2'));
+  await act(async () => h.view.onSubmit(skillRemove, true));
+  expect(h.view.conflict).toBe(conflict); expect(h.view.busy).toBe(false);
+  expect(h.invoke.mock.calls.map(call => call[2].actionId)).toEqual(conflict ? ['skill-save'] : ['skill-save', 'skill-remove-2']);
+});
+
+it('reads a fresh action after a saved sub-editor is closed and reopened', async () => {
+  setMobileAuthOwner('editor-reopen-owner', 'global');
+  await render();
+  h.read.mockResolvedValueOnce(editorAt(learnedId, [skillForm]));
+  await act(async () => h.view.onEditor(learnedId));
+  await act(async () => h.view.onChange({ body: 'Edited' }));
+  h.invoke.mockResolvedValue(savedToast); h.read.mockImplementationOnce(never);
+  await act(async () => h.view.onSubmit(h.view.panel));
+  await act(async () => h.view.onClose());
+  await act(async () => root!.unmount()); root = undefined;
+  const finishHome = deferRead();
+  await render(); await act(async () => h.view.onOpen('profile'));
+  await act(async () => h.view.onChange({ name: 'Nova' }));
+  await finishHome(profileAt('v2', 'Cindy', 'grant-2'));
+  expect(h.view.conflict).toBe(false); expect(h.view.values.name).toBe('Nova');
+  h.read.mockResolvedValue(profileAt('v2', 'Cindy', 'grant-2'));
+  await act(async () => h.view.onSubmit(h.view.panel));
+  expect(h.invoke.mock.calls.map(call => call[2].actionId)).toEqual(['skill-save', 'grant-2']);
+  setMobileAuthOwner(null);
+});
+
 it('keeps an active skill draft when a cached editor background refresh arrives', async () => {
   setMobileAuthOwner('profile-stale-load-owner', 'global');
   clearCompanionProfileCache();
@@ -838,4 +1208,210 @@ it('keeps the delete keepLocalProject toggle when a late skill editor load arriv
     clearCompanionProfileCache();
     setMobileAuthOwner(null);
   }
+});
+
+it('keeps the saved value when a home read issued before saving lands afterwards', async () => {
+  await render();
+  const finishOlder = deferRead();
+  await reconnect();
+  h.read.mockImplementationOnce(never);
+  await saveProfileName('Nova');
+  await finishOlder(profileAt('v1', 'Cindy', 'grant'));
+  expect(h.view.name).toBe('Nova'); expect(h.view.values.name).toBe('Nova');
+  expect(h.view.dirty).toBe(false); expect(h.view.conflict).toBe(false);
+});
+
+it('keeps the saved sub-editor value when the background read of a cached editor lands after saving', async () => {
+  setMobileAuthOwner('saved-cached-editor-owner', 'global');
+  await render();
+  h.read.mockResolvedValueOnce(editorAt(learnedId, [skillForm]));
+  await act(async () => h.view.onEditor(learnedId));
+  await act(async () => h.view.onBack());
+  const finishOlder = deferRead();
+  await act(async () => h.view.onEditor(learnedId));
+  await act(async () => h.view.onChange({ body: 'Edited' }));
+  h.invoke.mockResolvedValueOnce(savedToast); h.read.mockImplementation(never);
+  await act(async () => h.view.onSubmit(h.view.panel));
+  await finishOlder(editorAt(learnedId, [skillForm]));
+  expect(h.view.values.body).toBe('Edited'); expect(h.view.dirty).toBe(false); expect(h.view.conflict).toBe(false);
+  await act(async () => h.view.onBack());
+  await act(async () => h.view.onEditor(learnedId));
+  expect(h.view.values.body).toBe('Edited');
+  setMobileAuthOwner(null);
+});
+
+it.each([
+  ['the value that was just saved', 'Edited', false],
+  ['a different value from the computer', 'Desktop edit', true],
+])('keeps a new sub-editor draft when the follow-up read returns %s', async (_case, remote, conflict) => {
+  await render();
+  h.read.mockResolvedValueOnce(editorAt(learnedId, [skillForm]));
+  await act(async () => h.view.onEditor(learnedId));
+  await act(async () => h.view.onChange({ body: 'Edited' }));
+  h.invoke.mockResolvedValueOnce(savedToast);
+  const finish = deferRead();
+  await act(async () => h.view.onSubmit(h.view.panel));
+  await act(async () => h.view.onChange({ body: 'Edited twice' }));
+  await finish(editorAt(learnedId, [{ ...skillForm, values: { body: remote } }], 'v2'));
+  expect(h.view.values.body).toBe('Edited twice'); expect(h.view.dirty).toBe(true); expect(h.view.conflict).toBe(conflict);
+});
+
+it('does not show the first saved value when its read lands after a second save', async () => {
+  await render();
+  const finishFirst = deferRead();
+  await saveProfileName('Nova');
+  await act(async () => h.view.onChange({ name: 'Nova 2' }));
+  h.read.mockResolvedValueOnce(profileAt('v2', 'Nova', 'grant-2')).mockImplementation(never);
+  h.invoke.mockResolvedValueOnce(savedToast);
+  await act(async () => h.view.onSubmit(h.view.panel));
+  await finishFirst(profileAt('v2', 'Nova', 'grant-2'));
+  expect(h.view.name).toBe('Nova 2'); expect(h.view.values.name).toBe('Nova 2');
+  expect(h.view.dirty).toBe(false); expect(h.view.conflict).toBe(false);
+});
+
+it('takes untouched fields from the follow-up read while keeping the new draft', async () => {
+  const about = (revision: string, name: string, bio: string) => ({
+    resource: { ...resource, revision },
+    panels: [{ ...panel, values: { name, bio }, action: { ...panel.action, fields: [...panel.action.fields, { id: 'bio', label: 'Bio', kind: 'text' }] } }],
+  });
+  h.read.mockResolvedValueOnce(about('v1', 'Cindy', 'Helper'));
+  await render();
+  await act(async () => h.view.onOpen('profile'));
+  await act(async () => h.view.onChange({ name: 'Nova', bio: 'Helper' }));
+  h.invoke.mockResolvedValue(savedToast);
+  const finish = deferRead();
+  await act(async () => h.view.onSubmit(h.view.panel));
+  await act(async () => h.view.onChange({ name: 'Nova 2', bio: 'Helper' }));
+  await finish(about('v2', 'Nova', 'Desktop bio'));
+  expect(h.view.values).toEqual({ name: 'Nova 2', bio: 'Desktop bio' }); expect(h.view.conflict).toBe(false);
+  h.read.mockResolvedValue(about('v2', 'Nova', 'Desktop bio'));
+  await act(async () => h.view.onRetry());
+  expect(h.view.conflict).toBe(false); expect(h.view.dirty).toBe(true);
+  await act(async () => h.view.onSubmit(h.view.panel));
+  expect(h.invoke.mock.calls[1][2].input).toEqual({ name: 'Nova 2' });
+});
+
+it('does not let a home read issued during a sub-editor write replace the saved cache', async () => {
+  setMobileAuthOwner('during-write-owner', 'global');
+  await render();
+  h.read.mockResolvedValueOnce(editorAt(learnedId, [skillForm]));
+  await act(async () => h.view.onEditor(learnedId));
+  await act(async () => h.view.onChange({ body: 'Edited' }));
+  let accept!: (value: unknown) => void;
+  h.invoke.mockImplementationOnce(() => new Promise(resolve => { accept = resolve; }));
+  await act(async () => { void h.view.onSubmit(h.view.panel); });
+  const finishHome = deferRead();
+  await reconnect();
+  h.read.mockImplementation(never);
+  await act(async () => accept(savedToast));
+  await finishHome(profileAt('v1', 'Cindy', 'grant'));
+  await act(async () => h.view.onClose());
+  await act(async () => root!.unmount()); root = undefined;
+  await render(); await act(async () => h.view.onOpen('profile'));
+  await act(async () => h.view.onChange({ name: 'Nova' }));
+  h.read.mockResolvedValue(profileAt('v2', 'Cindy', 'grant-2'));
+  h.invoke.mockResolvedValueOnce(savedToast);
+  await act(async () => h.view.onSubmit(h.view.panel));
+  expect(h.invoke.mock.calls.map(call => call[2].actionId)).toEqual(['skill-save', 'grant-2']);
+  setMobileAuthOwner(null);
+});
+
+const skillWith = (body: string, grant: string, revision = 'v1', disabled = false) => editorAt(learnedId, [
+  { ...skillForm, values: { body }, action: { ...skillForm.action, disabled } },
+  { ...skillRemove, action: { ...skillRemove.action, id: grant, confirmation: { title: 'Delete Skill' } } },
+], revision);
+const removePanel = () => h.view.editor.panels.find((item: { id: string }) => item.id === 'remove');
+const sentActions = () => h.invoke.mock.calls.map(call => call[2].actionId);
+async function confirmRemovalBehindSave() {
+  await render();
+  h.read.mockResolvedValueOnce(skillWith('Original', 'remove-1'));
+  await act(async () => h.view.onEditor(learnedId));
+  await act(async () => h.view.onChange({ body: 'Edited' }));
+  h.invoke.mockResolvedValueOnce(savedToast);
+  const finish = deferRead();
+  await act(async () => h.view.onSubmit(h.view.panel));
+  await act(async () => h.view.onConfirm(removePanel()));
+  return finish;
+}
+
+it('does not delete a skill that changed while its removal was being confirmed after a save', async () => {
+  const finish = await confirmRemovalBehindSave();
+  await finish(skillWith('Desktop edit', 'remove-2', 'v2'));
+  h.read.mockResolvedValue(skillWith('Desktop edit', 'remove-3', 'v2'));
+  await act(async () => h.view.onSubmit(h.view.confirmation, true));
+  expect(sentActions()).toEqual(['skill-save']);
+  expect(h.view.confirmation).toBeNull(); expect(h.view.conflict).toBe(true); expect(h.view.busy).toBe(false);
+});
+
+it('does not delete a skill that changed behind the confirmation of a cached editor', async () => {
+  setMobileAuthOwner('cached-removal-owner', 'global');
+  await render();
+  h.read.mockResolvedValueOnce(skillWith('Original', 'remove-1'));
+  await act(async () => h.view.onEditor(learnedId));
+  await act(async () => h.view.onBack());
+  const finish = deferRead();
+  await act(async () => h.view.onEditor(learnedId));
+  await act(async () => h.view.onConfirm(removePanel()));
+  await finish(skillWith('Desktop edit', 'remove-2', 'v2'));
+  h.read.mockResolvedValue(skillWith('Desktop edit', 'remove-3', 'v2'));
+  await act(async () => h.view.onSubmit(h.view.confirmation, true));
+  expect(sentActions()).toEqual([]);
+  expect(h.view.confirmation).toBeNull(); expect(h.view.conflict).toBe(true);
+  setMobileAuthOwner(null);
+});
+
+it('deletes an unchanged skill with the authorization read at confirmation time', async () => {
+  const finish = await confirmRemovalBehindSave();
+  await finish(skillWith('Edited', 'remove-2', 'v2'));
+  h.read.mockResolvedValue(skillWith('Edited', 'remove-3', 'v2'));
+  h.invoke.mockResolvedValueOnce(savedToast);
+  await act(async () => h.view.onSubmit(h.view.confirmation, true));
+  expect(sentActions()).toEqual(['skill-save', 'remove-3']);
+  expect(h.view.conflict).toBe(false);
+});
+
+it('sends no removal when the confirmation is canceled after the skill changed', async () => {
+  const finish = await confirmRemovalBehindSave();
+  await finish(skillWith('Desktop edit', 'remove-2', 'v2'));
+  await act(async () => h.view.onConfirm(null));
+  expect(h.view.confirmation).toBeNull(); expect(sentActions()).toEqual(['skill-save']);
+  expect(h.view.values.body).toBe('Desktop edit');
+  h.read.mockResolvedValue(skillWith('Desktop edit', 'remove-3', 'v2'));
+  h.invoke.mockResolvedValueOnce(savedToast);
+  await act(async () => h.view.onConfirm(removePanel()));
+  await act(async () => h.view.onSubmit(h.view.confirmation, true));
+  expect(sentActions()).toEqual(['skill-save', 'remove-3']);
+});
+
+it('deletes an unchanged skill whose edit form is disabled', async () => {
+  await render();
+  h.read.mockResolvedValue(skillWith('Original', 'remove-1', 'v1', true));
+  await act(async () => h.view.onEditor(learnedId));
+  h.invoke.mockResolvedValueOnce(savedToast);
+  await act(async () => h.view.onConfirm(removePanel()));
+  await act(async () => h.view.onSubmit(h.view.confirmation, true));
+  expect(sentActions()).toEqual(['remove-1']); expect(h.view.conflict).toBe(false);
+});
+
+it('does not delete a previewed skill whose content changed outside its visible fields', async () => {
+  const preview = (revision: string) => editorAt(learnedId, [
+    { id: 'capability', text: 'Preview', values: { enabled: true }, action: { id: 'capability-save', label: 'Save', fields: [{ id: 'enabled', label: 'Use', kind: 'toggle' }] } },
+    { ...skillRemove, action: { ...skillRemove.action, confirmation: { title: 'Delete Skill' } } },
+  ], revision);
+  await render();
+  h.read.mockResolvedValueOnce(preview('v1'));
+  await act(async () => h.view.onEditor(learnedId));
+  await act(async () => h.view.onConfirm(removePanel()));
+  h.read.mockResolvedValue(preview('v2'));
+  await act(async () => h.view.onSubmit(h.view.confirmation, true));
+  expect(sentActions()).toEqual([]); expect(h.view.conflict).toBe(true);
+});
+
+it('flags a draft when the follow-up read still returns the value from before the save', async () => {
+  await render();
+  const finish = deferRead();
+  await saveProfileName('Nova');
+  await act(async () => h.view.onChange({ name: 'Nova 2' }));
+  await finish(profileAt('v1', 'Cindy', 'grant-2'));
+  expect(h.view.values.name).toBe('Nova 2'); expect(h.view.dirty).toBe(true); expect(h.view.conflict).toBe(true);
 });

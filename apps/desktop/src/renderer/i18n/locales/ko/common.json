@@ -3450,6 +3450,22 @@
       "harnessUpdateAvailable": "업데이트 있음",
       "harnessCheck": "업데이트 확인",
       "harnessCheckedAt": "마지막 확인: {{time}}",
+      "harnessUninstallButton": "{{name}} 제거",
+      "harnessCleanupResidualButton": "남은 파일 정리",
+      "harnessUninstallTitle": "{{name}} 제거",
+      "harnessUninstallDescription": "이 컴퓨터에서 Cindy가 관리하는 {{name}} CLI 파일을 삭제하고, {{name}}을 사용하는 로컬 작업을 중지하며, 자동 백그라운드 다운로드를 끕니다. 언제든 여기에서 다시 설치할 수 있습니다.",
+      "harnessUninstallConfirm": "{{name}} 제거",
+      "harnessUninstalling": "제거 중…",
+      "harnessUninstalledToast": "{{name}}을 제거하고 자동 다운로드를 껐습니다",
+      "harnessUninstallPartialToast": "{{name}} 자동 다운로드는 껐지만 일부 파일이 사용 중입니다. Cindy를 재시작한 뒤 다시 제거하여 정리를 완료하세요.",
+      "harnessUninstallFailed": "{{name}}을 제거할 수 없습니다. 나중에 다시 시도하세요.",
+      "harnessUninstalledFootnote": "이 컴퓨터에서 제거되었습니다. 자동 다운로드가 꺼져 있습니다.",
+      "harnessEnvDisabledFootnote": "환경 변수로 비활성화되어 있습니다. 자동 다운로드가 꺼져 있습니다.",
+      "harnessInstallButton": "{{name}} 설치",
+      "harnessInstalling": "설치 중…",
+      "harnessInstalledToast": "{{name}}이 설치되었습니다",
+      "harnessInstallFailed": "{{name}}을 설치할 수 없습니다. 네트워크를 확인한 뒤 다시 시도하세요.",
+      "harnessUninstalledError": "이 컴퓨터에서 제거되었습니다. 사용하려면 설정 → 정보에서 다시 설치하세요.",
       "logsDirLabel": "로그 디렉터리",
       "openLogsDir": "열기",
       "openLogsDirTooltip": "시스템 파일 관리자에서 로그 디렉터리 열기",
@@ -3565,7 +3581,8 @@
       "version": {
         "loading": "감지 중…",
         "notReady": "아직 준비되지 않음",
-        "unknown": "알 수 없음"
+        "unknown": "알 수 없음",
+        "uninstalled": "제거됨"
       },
       "storage": {
         "dialogueDirectoryTitle": "대화 작업 공간",
@@ -4440,7 +4457,41 @@
       "timeRange7d": "최근 7일",
       "timeRange30d": "최근 30일",
       "quickSelect7d": "최근 7일 선택 ({{count}})",
-      "quickSelectExistingDir": "폴더가 남아 있는 항목만"
+      "quickSelectExistingDir": "폴더가 남아 있는 항목만",
+      "original": {
+        "title": "엔진의 원래 대화 열기",
+        "description": "플러그인 엔진이 직접 보관하는 대화입니다. 펼칠 때만 읽습니다. 가져오기와 달리 Cindy에서 이어가면 원래 대화에 기록됩니다.",
+        "refresh": "목록 새로 고침",
+        "loading": "대화를 읽는 중…",
+        "empty": "표시할 대화가 없습니다",
+        "notListable": "이 엔진은 대화 목록을 제공하지 않습니다.",
+        "cannotContinue": "이 엔진은 대화 목록만 제공하고 이어가는 기능은 제공하지 않아 Cindy에서 열 수 없습니다.",
+        "truncated": "목록이 완전하지 않습니다. 지금까지 읽은 대화만 표시합니다.",
+        "copied": "사본을 이미 가져옴",
+        "open": "원래 대화 열기",
+        "openTask": "작업 열기",
+        "more": "더 보기",
+        "confirm": {
+          "title": "원래 대화를 열까요?",
+          "body": "Cindy에서 대화를 이어가면 {{engine}}의 원래 대화에 기록됩니다. 다른 곳에서 실행 중이면 끝날 때까지 기다리세요."
+        },
+        "issue": {
+          "engine-unavailable": "지금은 이 엔진을 사용할 수 없습니다. ‘설정 → 제공자’에서 확인한 후 다시 시도하세요.",
+          "signed-out": "이 엔진에 다시 로그인해야 합니다. 로그인한 후 다시 시도하세요.",
+          "timeout": "엔진이 제시간에 응답하지 않았습니다. 다시 시도하세요.",
+          "not-listed": "이 대화가 더 이상 목록에 없습니다. 목록을 새로 고치세요.",
+          "missing-dir": "원래 폴더가 없어 이 대화를 열 수 없습니다.",
+          "directory-unconfirmed": "원래 폴더가 있는지 확인하지 못했습니다. 다시 시도하세요.",
+          "cannot-continue": "이 엔진은 대화를 이어가는 기능을 제공하지 않습니다.",
+          "other-account": "이미 이 엔진의 다른 계정에 속해 있어 기본 계정으로 열 수 없습니다.",
+          "failed": "원래 대화에 연결하지 못했습니다. 원래 대화는 변경되지 않았습니다. 다시 시도하세요."
+        },
+        "marker": {
+          "from": "{{source}}의 원래 대화 · {{date}}",
+          "shown": "위 내용은 원래 대화의 기록입니다. 이어가면 원래 대화에 기록됩니다.",
+          "unavailable": "원래 대화에 연결했지만 {{source}}에서 기록을 제공하지 않아 이전 메시지는 여기에 표시되지 않습니다. 이어가면 원래 대화에 기록됩니다."
+        }
+      }
     },
     "connections": {
       "codex": {
@@ -17491,7 +17542,8 @@
       "you": "나",
       "rootNotLoaded": "원본 메시지가 불러온 기록에 없습니다",
       "rootUnavailable": "원본 메시지가 이 채팅에 없어 스레드를 시작할 수 없습니다",
-      "openFailed": "스레드를 열지 못했습니다. 다시 시도하세요."
+      "openFailed": "스레드를 열지 못했습니다. 다시 시도하세요.",
+      "empty": "아직 스레드가 없습니다"
     },
     "projects": {
       "title": "연결된 프로젝트",
@@ -17610,7 +17662,7 @@
         "remoteOffline": "{{device}}이(가) 오프라인입니다. 온라인 상태에서 다시 시도하세요.",
         "remoteControlOff": "{{device}}에서 원격 제어가 꺼져 있습니다.",
         "remoteMainTaskUnavailable": "대상 동반자의 기본 작업을 사용할 수 없습니다. {{device}}에서 {{target}}을 열고 다시 시도하세요.",
-        "remoteModelUnavailable": "{{device}}에서 사용 가능한 기본 모델을 설정한 뒤 다시 시도하세요.",
+        "remoteModelUnavailable": "‘{{device}}’에서 ‘제공자 → 스마트 라우팅 → 동반자 모델’을 여세요. 사용 가능한 기본 모델을 선택한 뒤 동반자 복사를 다시 시도하세요.",
         "cindyBlocked": "기본 Cindy 정체성은 다른 컴퓨터로 복사할 수 없습니다.",
         "failed": "“{{name}}” 설정을 {{device}}(으)로 복사하지 못했습니다. 다시 시도하세요.",
         "partialRemoteCreate": "「{{device}}」에 「{{createdName}}」을(를) 만들었지만 설정 적용에 실패했습니다. 아래에서 확인한 뒤 업데이트를 다시 시도하세요."
@@ -20748,7 +20800,8 @@
       "usageLimitReachedWithProvider": "{{provider}} 계정이 사용 한도에 도달했습니다",
       "usageLimitReachedWithResetWithProvider": "{{provider}} 계정이 사용 한도에 도달했습니다. {{resetAt}}경 초기화될 예정입니다.",
       "usageLimitReachedNoResetWithProvider": "{{provider}} 계정이 사용 한도에 도달했습니다. 한도가 초기화될 때까지 기다리거나 다른 모델로 전환하세요.",
-      "invalidEncryptedContentWithProvider": "{{provider}}에서 이전 대화의 암호화된 일부 기록을 읽을 수 없습니다. 원래 프로바이더로 돌아가거나 새 작업에서 계속하세요."
+      "invalidEncryptedContentWithProvider": "{{provider}}에서 이전 대화의 암호화된 일부 기록을 읽을 수 없습니다. 원래 프로바이더로 돌아가거나 새 작업에서 계속하세요.",
+      "acpPolicyRefusal": "엔진의 접근 정책에 따라 이번 요청이 거부되었습니다."
     },
     "backgroundActivity": {
       "status": "백그라운드 하위 작업 실행 중, 모델 사용량을 소비하고 있습니다…",
@@ -24876,6 +24929,7 @@
       "singlePrompt": "중단된 다음 자동화를 점검하여 근본 원인과 사용 가능한 해결 방안을 찾아 주세요.\n\n자동화: {{name}}\n{{details}}\n\n먼저 자동화, 구독 사용량, 제공자, 로그 도구로 현재 상태와 여유 있는 대안을 확인하세요. 자동화 설정 변경, 모델 경로 전환, 재실행은 바로 진행하지 말고 명확한 진단과 선택지를 제시해 한 번에 확인받은 뒤 실행해 주세요.",
       "multiPrompt_other": "중단된 다음 자동화 {{count}}건을 점검하여 공통 원인과 개별 상태를 정리하고 해결 방안을 찾아 주세요.\n\n{{details}}\n\n먼저 자동화, 구독 사용량, 제공자, 로그 도구로 현재 상태와 여유 있는 대안을 확인하세요. 자동화 설정 변경, 모델 경로 전환, 재실행은 바로 진행하지 말고 명확한 진단과 선택지를 제시해 한 번에 확인받은 뒤 실행해 주세요."
     },
+    "permissionAutoPaused": "{{runs}}회 연속 실행 시 도구{{tools}} 사용이 승인되지 않아 자동으로 일시 중지되었습니다. ‘자동 리뷰’로 전환하거나 도구 사용을 승인한 다음 일정을 재개하세요.",
     "groupRunPending": "실행에 성공했습니다. 그룹 전송을 확인해야 합니다. 실행한 컴퓨터에서 자동화를 여세요.",
     "groupRunHistory": "그룹 전송 확인을 기다리는 결과가 실행 기록에 남아 있습니다. 확인은 이후 실행에 적용됩니다.",
     "groupConfirmOnDevice": "{{device}}에서 이 자동화를 열어 그룹과 발신자를 확인하세요.",
@@ -27723,7 +27777,7 @@
     },
     "requirements": {
       "platform": "Windows x64, macOS x64/arm64, Linux x64/arm64를 지원합니다. 해당 OS에서 빌드하세요.",
-      "git": "실행 가능한 Git 2.x 이상이 필요합니다. GitHub 계정은 필요하지 않습니다.",
+      "git": "실행 가능한 Git 2.36 이상이 필요합니다(버전이 낮으면 Git을 업데이트하세요). GitHub 계정은 필요하지 않습니다.",
       "gitLfs": "소스의 대용량 파일을 가져오려면 Git LFS가 필요합니다.",
       "node": "Node.js ≥ 22.12가 필요합니다.",
       "pnpm": "pnpm ≥ 10.7 및 < 11이 필요하며 10.33.2를 권장합니다. 검사 중 자동 다운로드는 비활성화됩니다.",
@@ -29674,6 +29728,7 @@
   "crashDiagnosis": {
     "title": "Cindy가 예기치 않게 종료되었습니다",
     "description": "원인을 진단할까요? 종료 정보와 민감 정보를 제거한 로그를 작업 초안으로 준비합니다. 확인 후 전송할 수 있습니다. 강제 종료나 정전으로도 발생할 수 있습니다.",
+    "windowsHangHint": "Windows 이벤트 뷰어에 이번 종료 시각과 일치하는 Cindy의 AppHang 기록이 있다면 당시 앱이 응답하지 않았다는 뜻입니다.",
     "windowProcessKilled": {
       "title": "Cindy의 창 프로세스가 외부에서 종료되었습니다",
       "description": "다른 프로그램이나 시스템이 창 프로세스를 강제로 종료하여 Cindy가 닫혔습니다. 원인을 진단할까요? 종료 정보와 민감 정보를 제거한 로그를 작업 초안으로 준비합니다. 확인 후 전송할 수 있습니다."

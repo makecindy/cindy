@@ -5,7 +5,12 @@ import {
   type ImBotAdapterInput,
 } from '@cindy/maker-shared/execution-policy';
 import { AcpActionRequiredError, AgentStartupStoppedError, AgentStartupCleanupPendingError } from '@cindy/maker-core';
-import { evaluateImBotTurn, shouldHardDenyChannelDestructive } from '../../policy/executionPolicyBridgeCore.js';
+import {
+  evaluateImBotTurn,
+  resolveImBotExecutionActor,
+  shouldHardDenyChannelDestructive,
+} from '../../policy/executionPolicyBridgeCore.js';
+import type { ExecutionActor } from '@cindy/maker-shared/execution-policy';
 import { readTopicBindingCreatedAt } from '../feishu/topicBinding.js';
 import { taskFileHandoffRoot } from '../../maker-ipc/taskFileHandoff';
 
@@ -1768,7 +1773,11 @@ export function createTurnRunner(
             turnPermissionPolicy: withGuestMemoryConfirmation(args.turnPermissionPolicy),
           }
         : {}),
-      ...(effectiveRequesterIsOwner ? { requesterIsOwner: true } : {}),
+      ...(effectiveRequesterIsOwner
+        ? { requesterIsOwner: true }
+        : args.requesterIsOwner === false || args.channelToolScope?.requesterIsOwner === false
+          ? { requesterIsOwner: false }
+          : {}),
       ...(guestCapped ? { guestCapped: true } : {}),
       ...(companionChatId && target.botOwned ? {
         companionGroup: { botId: botContextId, companionId: target.botOwned.botId, chatId: companionChatId },
@@ -1850,6 +1859,7 @@ export function createTurnRunner(
     try {
       item.checkNew?.();
       await session.steer(item.userMessage, {
+        executionActor: resolveImTurnExecutionActor(item),
         [MAIN_OWNED_SEND_CONTEXT]: {
           origin: { kind: 'im', channel, taskId: item.turn.userMessageId ?? undefined },
           rawChannelText: item.text,
@@ -2023,7 +2033,10 @@ export function createTurnRunner(
     };
   }
 
-  function imBotPolicyInput(item: QueuedSend, isOwner: boolean): ImBotAdapterInput {
+  function imBotPolicyInput(
+    item: Pick<QueuedSend, 'channelToolScope' | 'guestCapped'>,
+    isOwner: boolean | undefined,
+  ): ImBotAdapterInput {
     return {
       channel: channel as ImBotAdapterChannel,
       isOwner,
@@ -2031,6 +2044,22 @@ export function createTurnRunner(
       companion: adapter.isCompanionBot?.() === true,
       guestCapped: item.guestCapped === true,
     };
+  }
+
+  function resolveImTurnExecutionActor(
+    item: Pick<QueuedSend, 'rowId' | 'requesterIsOwner' | 'channelToolScope' | 'guestCapped' | 'turnPermissionPolicy'>,
+    effectiveTurnPolicy?: TurnPermissionPolicy,
+  ): ExecutionActor {
+    const isOwner = resolveLiveTurnRequesterIsOwner(item)
+      ? true
+      : item.requesterIsOwner === false || item.channelToolScope?.requesterIsOwner === false
+        ? false
+        : undefined;
+    return resolveImBotExecutionActor({
+      ...imBotPolicyInput(item, isOwner),
+      sessionId: item.rowId,
+      turnPolicy: effectiveTurnPolicy ?? item.turnPermissionPolicy,
+    });
   }
 
   function companionGroupPermission(
@@ -2443,6 +2472,7 @@ export function createTurnRunner(
       const sendResult = await sendWithDirectTurn(item, state.makerSession, prepare => state.makerSession.send(outgoingMessage as typeof item.userMessage, {
         planMode: false,
         origin: sendOriginForTurn(state, item, userId, item.turn.scopeKey, item.turn.notificationReply, effectiveTurnPolicy),
+        executionActor: resolveImTurnExecutionActor(item, effectiveTurnPolicy),
         [MAIN_OWNED_SEND_CONTEXT]: {
           origin: { kind: 'im', channel, taskId: item.turn.userMessageId ?? undefined },
           rawChannelText: item.text,
@@ -4681,7 +4711,7 @@ export function createTurnRunner(
   function beginOutboundTurnFor(turn: TurnState): void {
     if (turn.outboundTurnToken !== null || !richIm?.beginOutboundTurn) return;
     try {
-      turn.outboundTurnToken = richIm.beginOutboundTurn(turn.userId);
+      turn.outboundTurnToken = richIm.beginOutboundTurn(turn.userId, turn.userMessageId ?? undefined);
     } catch (err) {
       log.warn(
         `beginOutboundTurn failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
@@ -5641,6 +5671,7 @@ export function createTurnRunner(
       const sendResult = await sendWithDirectTurn(item, state.makerSession, prepare => state.makerSession.send(retryOutgoing as typeof item.userMessage, {
         planMode: false,
         origin: sendOriginForTurn(state, item, userId, turn.scopeKey, turn.notificationReply, effectiveTurnPolicy),
+        executionActor: resolveImTurnExecutionActor(item, effectiveTurnPolicy),
         [MAIN_OWNED_SEND_CONTEXT]: {
           origin: { kind: 'im', channel, taskId: turn.userMessageId ?? undefined },
           rawChannelText: useContinuationPrompt ? CONTINUE_AFTER_ERROR_PROMPT : item.text,

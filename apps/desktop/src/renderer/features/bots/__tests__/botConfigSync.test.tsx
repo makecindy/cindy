@@ -1763,6 +1763,50 @@ describe('syncBotConfigAcrossDevices', () => {
 });
 
 describe('BotConfigSyncDialog', () => {
+  it('guides the user to the destination buddy model settings and lets them retry the copy', async () => {
+    const { BotModelSelectionRequiredError } = await import('../botStore');
+    mocks.localProfiles = [];
+    getCompanionProfileSnapshot.mockResolvedValue({
+      ok: true,
+      snapshot: {
+        name: 'Remote Writer',
+        description: '',
+        identitySource: '',
+        userContextSource: '',
+        skills: [],
+        capabilities: {},
+      },
+    });
+    mocks.addBotProfileAndWait
+      .mockRejectedValueOnce(new BotModelSelectionRequiredError())
+      .mockResolvedValueOnce(makeLocalBot({ id: 'copied-buddy', name: 'Remote Writer' }));
+    const onOpenChange = vi.fn();
+    render(
+      <BotConfigSyncDialog
+        open
+        onOpenChange={onOpenChange}
+        source={{
+          kind: 'remote',
+          bot: { id: 'bot_remote', name: 'Remote Writer', deviceId: 'desk-b', deviceName: 'Studio Mac', online: false },
+          cloudSynced: true,
+        }}
+      />,
+    );
+
+    const submit = screen.getByRole('button', { name: 'bots.configSync.submitCreate' });
+    fireEvent.click(submit);
+    const message = (await screen.findByRole('alert')).textContent;
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(mocks.toastSuccess).not.toHaveBeenCalled();
+
+    fireEvent.click(submit);
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(mocks.addBotProfileAndWait).toHaveBeenCalledTimes(2);
+    expect(mocks.toastSuccess).toHaveBeenCalledOnce();
+    expect(message).toBe('bots.configSync.errors.remoteModelUnavailable:{"name":"Remote Writer","device":"bots.cloud.thisComputer"}');
+  });
+
   it('identifies the destination for main task recovery and lets the user retry', async () => {
     setRemoteBotsSnapshot([{
       id: 'peer', deviceId: 'desk-b', deviceName: 'Studio Mac', name: 'Editor', avatar: '', avatarColor: '',

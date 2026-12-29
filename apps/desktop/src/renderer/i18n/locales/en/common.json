@@ -3488,6 +3488,22 @@
       "harnessUpdateAvailable": "Update available",
       "harnessCheck": "Check for updates",
       "harnessCheckedAt": "Last checked: {{time}}",
+      "harnessUninstallButton": "Uninstall {{name}}",
+      "harnessCleanupResidualButton": "Clean up remaining files",
+      "harnessUninstallTitle": "Uninstall {{name}}",
+      "harnessUninstallDescription": "This removes Cindy’s local {{name}} CLI files, stops any running local sessions using {{name}}, and turns off automatic background downloads. You can reinstall it here anytime.",
+      "harnessUninstallConfirm": "Uninstall {{name}}",
+      "harnessUninstalling": "Uninstalling…",
+      "harnessUninstalledToast": "{{name}} uninstalled and automatic downloads turned off",
+      "harnessUninstallPartialToast": "Automatic downloads for {{name}} are turned off, but some files are still in use. Restart Cindy and uninstall again to finish cleanup.",
+      "harnessUninstallFailed": "Could not uninstall {{name}}. Try again later.",
+      "harnessUninstalledFootnote": "Uninstalled from this computer. Automatic downloads are turned off.",
+      "harnessEnvDisabledFootnote": "Disabled by environment variable. Automatic downloads are turned off.",
+      "harnessInstallButton": "Install {{name}}",
+      "harnessInstalling": "Installing…",
+      "harnessInstalledToast": "{{name}} installed",
+      "harnessInstallFailed": "Could not install {{name}}. Check your network and try again.",
+      "harnessUninstalledError": "Uninstalled from this computer. Reinstall it in Settings → About to use it.",
       "logsDirLabel": "Logs directory",
       "openLogsDir": "Open",
       "openLogsDirTooltip": "Open the logs directory in the system file manager",
@@ -3603,7 +3619,8 @@
       "version": {
         "loading": "Detecting…",
         "notReady": "Not ready yet",
-        "unknown": "Unknown"
+        "unknown": "Unknown",
+        "uninstalled": "Uninstalled"
       },
       "storage": {
         "dialogueDirectoryTitle": "Chat workspace",
@@ -4489,7 +4506,41 @@
       "timeRange7d": "Last 7 days",
       "timeRange30d": "Last 30 days",
       "quickSelect7d": "Select last 7 days ({{count}})",
-      "quickSelectExistingDir": "Only existing folders"
+      "quickSelectExistingDir": "Only existing folders",
+      "original": {
+        "title": "Open Original Conversations",
+        "description": "Conversations your plugin engines keep themselves. They are read only when you expand an engine. Unlike an import, continuing one in Cindy writes back to the original conversation.",
+        "refresh": "Refresh List",
+        "loading": "Reading conversations…",
+        "empty": "No conversations to show",
+        "notListable": "This engine doesn’t provide a conversation list.",
+        "cannotContinue": "This engine only lists its conversations. It doesn’t offer a way to continue them, so they can’t be opened in Cindy.",
+        "truncated": "The list is incomplete. Only the conversations read so far are shown.",
+        "copied": "Copy already imported",
+        "open": "Open Original",
+        "openTask": "Show in Cindy",
+        "more": "Show More",
+        "confirm": {
+          "title": "Open the original conversation?",
+          "body": "Continuing in Cindy writes back to the original conversation in {{engine}}. If it’s running somewhere else, let it finish first."
+        },
+        "issue": {
+          "engine-unavailable": "This engine isn’t available right now. Check it in Settings → Providers, then try again.",
+          "signed-out": "This engine needs you to sign in again. Sign in, then try again.",
+          "timeout": "The engine didn’t respond in time. Try again.",
+          "not-listed": "This conversation is no longer in the list. Refresh the list.",
+          "missing-dir": "The original folder no longer exists, so this conversation can’t be opened.",
+          "directory-unconfirmed": "Couldn’t confirm that the original folder exists. Try again.",
+          "cannot-continue": "This engine doesn’t offer a way to continue its conversations.",
+          "other-account": "This one already belongs to another account of this engine, so it can’t be opened with the default account.",
+          "failed": "Couldn’t connect to the original conversation. It hasn’t been changed. Try again."
+        },
+        "marker": {
+          "from": "Original conversation in {{source}} · {{date}}",
+          "shown": "Everything above is from the original conversation. New messages are written back to it.",
+          "unavailable": "Connected to the original conversation, but {{source}} didn’t provide its history, so earlier messages aren’t visible here. New messages are written back to it."
+        }
+      }
     },
     "connections": {
       "codex": {
@@ -17598,7 +17649,8 @@
       "you": "You",
       "rootNotLoaded": "The original message is not in the loaded history",
       "rootUnavailable": "The original message is no longer in this chat, so a thread can’t start here",
-      "openFailed": "The thread didn’t open. Try again."
+      "openFailed": "The thread didn’t open. Try again.",
+      "empty": "No threads yet"
     },
     "projects": {
       "title": "Linked Projects",
@@ -17725,7 +17777,7 @@
         "remoteOffline": "{{device}} is offline. Bring it online and try again.",
         "remoteControlOff": "{{device}} does not allow remote control.",
         "remoteMainTaskUnavailable": "The target buddy’s main session is unavailable. Open {{target}} on {{device}}, then try again.",
-        "remoteModelUnavailable": "Set an available default buddy model on {{device}}, then try again.",
+        "remoteModelUnavailable": "On {{device}}, go to Providers → Smart routing → Buddy models. Choose an available default model, then try copying the buddy again.",
         "cindyBlocked": "Default Cindy identity cannot be copied across computers.",
         "failed": "Could not copy “{{name}}” configuration to {{device}}. Try again.",
         "partialRemoteCreate": "Created “{{createdName}}” on “{{device}}”, but applying its settings failed. Confirm below to retry updating it."
@@ -20887,7 +20939,8 @@
       "usageLimitReachedWithProvider": "Your {{provider}} account has reached its usage limit",
       "usageLimitReachedWithResetWithProvider": "Your {{provider}} account has reached its usage limit. Expected to reset at {{resetAt}}.",
       "usageLimitReachedNoResetWithProvider": "Your {{provider}} account has reached its usage limit. Wait for the limit to reset or switch to another model.",
-      "invalidEncryptedContentWithProvider": "{{provider}} cannot read some encrypted history from earlier turns. Switch back to the original provider or continue in a new session."
+      "invalidEncryptedContentWithProvider": "{{provider}} cannot read some encrypted history from earlier turns. Switch back to the original provider or continue in a new session.",
+      "acpPolicyRefusal": "The engine declined this turn under its access policy."
     },
     "backgroundActivity": {
       "status": "Background subtasks running, still consuming model usage…",
@@ -25052,6 +25105,7 @@
       "multiPrompt_one": "Investigate this blocked automation, find the root cause, and identify available fixes:\n\n{{details}}\n\nUse the available automation, subscription usage, provider, and log tools to check current status and healthy alternatives first. Present a clear diagnosis and recommended options so I can confirm in one step before you change automation settings, switch model routes, or re-run it.",
       "multiPrompt_other": "Investigate these {{count}} blocked automations, summarize shared and individual causes, and identify available fixes:\n\n{{details}}\n\nUse the available automation, subscription usage, provider, and log tools to check current status and healthy alternatives first. Present a clear diagnosis and recommended options so I can confirm in one step before you change automation settings, switch model routes, or re-run them."
     },
+    "permissionAutoPaused": "Auto-paused after {{runs}} consecutive runs blocked by unattended permission approval{{tools}}. Switch to Auto-review or approve the tool, then resume the schedule.",
     "groupRunPending": "Run succeeded. Group delivery needs confirmation. Open the automation on its computer.",
     "groupRunHistory": "A result stayed in run history pending group delivery confirmation. Confirmation applies to future runs.",
     "groupConfirmOnDevice": "Open this automation on {{device}} to check the group and sender.",
@@ -27912,7 +27966,7 @@
     },
     "requirements": {
       "platform": "Windows x64, macOS x64/arm64, and Linux x64/arm64 are supported. Build on the corresponding OS.",
-      "git": "Requires working Git 2.x or newer. No GitHub account is needed.",
+      "git": "Requires working Git 2.36 or newer (upgrade Git if older). No GitHub account is needed.",
       "gitLfs": "Requires Git LFS to retrieve large files in the source.",
       "node": "Requires Node.js ≥ 22.12.",
       "pnpm": "Requires pnpm ≥ 10.7 and < 11; 10.33.2 is recommended. Automatic downloads are disabled for this check.",
@@ -29872,6 +29926,7 @@
   "crashDiagnosis": {
     "title": "Cindy exited unexpectedly",
     "description": "Would you like to diagnose what happened? We’ll prepare a session draft with exit details and redacted logs for you to review before sending. An unexpected exit can also result from a forced quit or power loss.",
+    "windowsHangHint": "If Windows Event Viewer shows an AppHang event for Cindy at the time of this exit, the app had stopped responding.",
     "windowProcessKilled": {
       "title": "Cindy’s window process was terminated externally",
       "description": "The window process was forcibly ended by another program or the system, which closed Cindy. Would you like to diagnose what happened? We’ll prepare a session draft with exit details and redacted logs for you to review before sending."
