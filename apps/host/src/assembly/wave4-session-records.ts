@@ -1,4 +1,11 @@
-import type { ComposerDraftAttachment, ComposerDraftRecord, ComposerDraftListResult, ComposerDraftMutateResult } from '@cindy/device-link';
+import type {
+  ComposerDraftAnnotationImageSize,
+  ComposerDraftAnnotationMark,
+  ComposerDraftAttachment,
+  ComposerDraftListResult,
+  ComposerDraftMutateResult,
+  ComposerDraftRecord,
+} from '@cindy/device-link';
 import { COMPOSER_DRAFT_CHANGED_CHANNEL } from '@cindy/device-link';
 import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
 import {
@@ -25,6 +32,16 @@ const attachmentFields = {
   stagedPathShared: 'optional', annotationStrokes: 'optional', annotationImageSize: 'optional',
   addedAt: 'required', sourceDeviceId: 'optional',
 } satisfies ResultFields<ComposerDraftAttachment>;
+const annotationMarkFields = {
+  points: 'required', kind: 'optional', ink: 'optional', size: 'optional',
+  filled: 'optional', text: 'optional', step: 'optional', fitted: 'optional',
+} satisfies ResultFields<ComposerDraftAnnotationMark>;
+const annotationPointFields = {
+  x: 'required', y: 'required',
+} satisfies ResultFields<ComposerDraftAnnotationMark['points'][number]>;
+const annotationImageSizeFields = {
+  width: 'required', height: 'required',
+} satisfies ResultFields<ComposerDraftAnnotationImageSize>;
 
 const jobFields = {
   result: {
@@ -42,13 +59,25 @@ export const wave4SessionRecords = {
   resultFields: {
     'maker:composer-draft:list': {
       result: { drafts: 'required', revision: 'required', clearedBySessionKey: 'optional' } satisfies ResultFields<ComposerDraftListResult>,
-      'result.drafts[]': draftFields, 'result.drafts[].attachments[]': attachmentFields,
+      'result.drafts[]': draftFields,
+      'result.drafts[].attachments[]': attachmentFields,
+      'result.drafts[].attachments[].annotationStrokes[]': annotationMarkFields,
+      'result.drafts[].attachments[].annotationStrokes[].points[]': annotationPointFields,
+      'result.drafts[].attachments[].annotationImageSize': annotationImageSizeFields,
     },
     'maker:composer-draft:mutate': {
       result: {
         applied: 'required', draft: 'required', revision: 'required', clearedAt: 'optional', attachment: 'optional',
       } satisfies ResultFields<ComposerDraftMutateResult>,
-      'result.draft': draftFields, 'result.draft.attachments[]': attachmentFields, 'result.attachment': attachmentFields,
+      'result.draft': draftFields,
+      'result.draft.attachments[]': attachmentFields,
+      'result.draft.attachments[].annotationStrokes[]': annotationMarkFields,
+      'result.draft.attachments[].annotationStrokes[].points[]': annotationPointFields,
+      'result.draft.attachments[].annotationImageSize': annotationImageSizeFields,
+      'result.attachment': attachmentFields,
+      'result.attachment.annotationStrokes[]': annotationMarkFields,
+      'result.attachment.annotationStrokes[].points[]': annotationPointFields,
+      'result.attachment.annotationImageSize': annotationImageSizeFields,
     },
     'local-db:session-import:relocate': { result: { ok: 'required' } },
     'local-db:session-import:list-original': {

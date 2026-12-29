@@ -5889,4 +5889,124 @@ describe('composerDraftSyncBridge', () => {
     expect(getDraft(sessionKey)?.attachments[0]?.annotationStrokes).toBeUndefined();
     resetComposerDraftSyncForTest();
   });
+
+  it('preserves pending local annotation clears when an earlier in-flight add pushes a snapshot with the old strokes', async () => {
+    resetComposerDraftSyncForTest();
+    const deviceId = 'mac-clear-race';
+    const remoteKey = remoteNewMakerDraftKey(deviceId);
+    const localBlob = `cindy-media://blobs/${'5'.repeat(64)}.png`;
+    const remoteBlob = `cindy-media://blobs/${'6'.repeat(64)}.png`;
+    const cropStrokes: ImageAnnotationStroke[] = [
+      { kind: 'crop', points: [{ x: 0.1, y: 0.1 }, { x: 0.8, y: 0.8 }] },
+    ];
+    let resolvePendingAnnotate!: () => void;
+    const pendingAnnotateGate = new Promise<void>((resolve) => {
+      resolvePendingAnnotate = resolve;
+    });
+    const mutateCalls: Array<Record<string, unknown>> = [];
+    let rev = 0;
+
+    remoteInvoke.mockImplementation(async (_devId: string, channel: string, args: unknown[]) => {
+      if (channel !== COMPOSER_DRAFT_MUTATE_CHANNEL) return null;
+      const mutation = args[0] as Record<string, unknown>;
+      mutateCalls.push(mutation);
+      const attInput = mutation.attachment as Record<string, unknown>;
+      rev += 1;
+      const att: ComposerDraftAttachment = {
+        id: attInput.id as string,
+        name: attInput.name as string,
+        mimeType: attInput.mimeType as string,
+        size: attInput.size as number,
+        ext: attInput.ext as string,
+        category: 'image',
+        mediaUrl: remoteBlob,
+        ...(attInput.annotationStrokes ? { annotationStrokes: attInput.annotationStrokes as ComposerDraftAttachment['annotationStrokes'] } : {}),
+        ...(attInput.annotationImageSize ? { annotationImageSize: attInput.annotationImageSize as ComposerDraftAttachment['annotationImageSize'] } : {}),
+        addedAt: 1000 + rev,
+      };
+      const draft: ComposerDraftRecord = {
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        text: '',
+        attachments: [att],
+        revision: rev,
+        updatedAt: 1000 + rev,
+      };
+      if (mutateCalls.length === 2) {
+        await pendingAnnotateGate;
+      }
+      return { applied: true, revision: rev, attachment: att, draft };
+    });
+
+    setComposerDraftOwner(ownerId);
+    await waitForComposerDraftHydration();
+
+    const baseImage: AttachedFile = {
+      id: 'remote-img-clear-race',
+      name: 'shot.png',
+      path: 'clipboard://shot.png',
+      ext: '.png',
+      size: 1024,
+      category: 'image',
+      mimeType: 'image/png',
+      url: localBlob,
+    };
+    saveDraft(remoteKey, { text: null, attachments: [baseImage] });
+    await vi.waitFor(() => expect(getDraft(remoteKey)?.attachments[0]?.remoteMediaUrl).toBe(remoteBlob));
+    expect(mutateCalls).toHaveLength(1);
+
+    const materialized = getDraft(remoteKey)!.attachments[0]!;
+    saveDraft(remoteKey, {
+      text: null,
+      attachments: [{ ...materialized, annotationStrokes: cropStrokes, annotationImageSize: { width: 800, height: 600 } }],
+    });
+    await vi.waitFor(() => expect(mutateCalls).toHaveLength(2));
+
+    saveDraft(remoteKey, {
+      text: null,
+      attachments: [{ ...materialized, annotationStrokes: undefined, annotationImageSize: undefined }],
+    });
+    expect(getDraft(remoteKey)?.attachments[0]?.annotationStrokes).toBeUndefined();
+
+    remotePushCb?.({
+      deviceId,
+      channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+      payload: {
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        op: 'addAttachment',
+        revision: 2,
+        updatedAt: 2000,
+        draft: {
+          sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+          text: '',
+          attachments: [
+            {
+              id: 'remote-img-clear-race',
+              name: 'shot.png',
+              mimeType: 'image/png',
+              size: 1024,
+              ext: '.png',
+              category: 'image',
+              mediaUrl: remoteBlob,
+              annotationStrokes: cropStrokes,
+              annotationImageSize: { width: 800, height: 600 },
+              addedAt: 2000,
+            },
+          ],
+          revision: 2,
+          updatedAt: 2000,
+        },
+      },
+    });
+    expect(getDraft(remoteKey)?.attachments[0]?.annotationStrokes).toBeUndefined();
+    expect(getDraft(remoteKey)?.attachments[0]?.annotationImageSize).toBeUndefined();
+
+    resolvePendingAnnotate();
+    await vi.waitFor(() => expect(mutateCalls).toHaveLength(3));
+    const thirdAtt = mutateCalls[2]!.attachment as Record<string, unknown>;
+    expect(thirdAtt.remoteMaterializedOnTarget).toBe(true);
+    expect(thirdAtt.mediaUrl).toBe(remoteBlob);
+    expect(thirdAtt.annotationStrokes).toBeUndefined();
+    expect(getDraft(remoteKey)?.attachments[0]?.annotationStrokes).toBeUndefined();
+    resetComposerDraftSyncForTest();
+  });
 });

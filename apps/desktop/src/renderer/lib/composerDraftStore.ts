@@ -399,11 +399,30 @@ export function mergeIncomingAttachments(
     }
     const hasLocalUnburnedStrokes = !prev.annotated && (prev.annotationStrokes?.length ?? 0) > 0;
     const incomingHasStrokes = (item.annotationStrokes?.length ?? 0) > 0;
+    const sameImageForAnnotations =
+      sameUnderlying || (!prev.remoteMediaUrl && prev.size === item.size);
+    if (!prev.annotated && sameImageForAnnotations && preserveLocalAnnotationIds?.has(item.id)) {
+      if (hasLocalUnburnedStrokes) {
+        return {
+          ...merged,
+          annotationStrokes: prev.annotationStrokes,
+          ...(prev.annotationImageSize ? { annotationImageSize: prev.annotationImageSize } : {}),
+          ...(prev.annotationSourceUrl ? { annotationSourceUrl: prev.annotationSourceUrl } : {}),
+          ...(prev.annotationRegions ? { annotationRegions: prev.annotationRegions } : {}),
+          ...(prev.annotationCrop ? { annotationCrop: prev.annotationCrop } : {}),
+          ...(prev.baseAnnotated ? { baseAnnotated: prev.baseAnnotated } : {}),
+        };
+      }
+      const cleared = { ...merged };
+      delete cleared.annotationStrokes;
+      delete cleared.annotationImageSize;
+      return cleared;
+    }
     const shouldPreserveLocalAnnotations =
       hasLocalUnburnedStrokes &&
-      (sameUnderlying || (!prev.remoteMediaUrl && prev.size === item.size)) &&
-      (preserveLocalAnnotationIds?.has(item.id) ||
-        (!incomingHasStrokes && !hostAuthoritativeAnnotationIds?.has(item.id)));
+      sameImageForAnnotations &&
+      !incomingHasStrokes &&
+      !hostAuthoritativeAnnotationIds?.has(item.id);
     if (shouldPreserveLocalAnnotations) {
       return {
         ...merged,
