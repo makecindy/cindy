@@ -2158,7 +2158,15 @@ export class Scheduler extends EventEmitter {
           current.scheduleRevision === persistentBackoff.expectedScheduleRevision) &&
         (persistentBackoff.expectedUpdatedAt === undefined ||
           current.updatedAt === persistentBackoff.expectedUpdatedAt);
-      if (ownsSchedule) {
+      const rescheduledOnce = current.status === 'active' && !current.recurring && !current.manual &&
+        current.nextFireAt !== undefined && (
+          (source === 'recovery' && schedule.nextFireAt !== undefined) ||
+          current.cronExpr !== schedule.cronExpr || current.timezone !== schedule.timezone ||
+          current.intervalMs !== schedule.intervalMs
+        );
+      if (ownsSchedule && rescheduledOnce) {
+        patch.lastFiredAt = undefined;
+      } else if (ownsSchedule) {
         patch.lastFiredAt = interruptedAutomaticRun
           ? Math.max(current.lastFiredAt ?? firedAt, firedAt)
           : firedAt;
