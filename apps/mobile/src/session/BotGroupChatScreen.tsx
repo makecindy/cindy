@@ -1236,7 +1236,6 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       return;
     }
     if (chat.verified === false || chat.loadingOlder) return;
-    // A push can invalidate an older load without advancing the history cursor.
     const cursor = tailFloor ?? latestGroup?.messages[0]?.sequence;
     if (jumpAttempts.current === 0 || (personalLocate.current === jumpTarget && cursor !== undefined
       && (jumpCursor.current === undefined || cursor < jumpCursor.current))) {
