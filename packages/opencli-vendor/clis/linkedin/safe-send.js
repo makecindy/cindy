@@ -148,6 +148,8 @@ function buildThreadProbeScript() {
       }
       return String(node.innerText || node.textContent || '');
     };
+    const isConnectionBadgeText = (value) => /^(?:[•·]\s*)?(?:(?:1st|2nd|3rd\+?)(?:\s+degree\s+connection)?|degree\s+connection)$/i.test(clean(value));
+    const stripConnectionBadge = (value) => clean(value).replace(/\s*[•·]\s*(?:1st|2nd|3rd\+?|degree connection).*$/i, '').trim();
     const readHeaderText = (el) => {
       if (!el) return '';
       if (typeof el.querySelector === 'function' && el.querySelector(HIDDEN_A11Y_SELECTOR)) {
@@ -157,8 +159,8 @@ function buildThreadProbeScript() {
       if (typeof el.querySelectorAll === 'function') {
         const ariaHiddenTexts = Array.from(el.querySelectorAll('span[aria-hidden="true"]'))
           .filter((node) => !node.closest || !node.closest(HIDDEN_A11Y_SELECTOR))
-          .map((node) => clean(node.innerText || node.textContent))
-          .filter((value) => value && /[\p{L}\p{N}]/u.test(value));
+          .map((node) => stripConnectionBadge(node.innerText || node.textContent))
+          .filter((value) => value && !isConnectionBadgeText(value) && /[\p{L}\p{N}]/u.test(value));
         if (ariaHiddenTexts.length > 0) {
           const ariaHiddenText = clean(ariaHiddenTexts.join(' '));
           const nonAriaHiddenText = clean(

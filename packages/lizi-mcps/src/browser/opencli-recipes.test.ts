@@ -321,6 +321,7 @@ describe("bundled OpenCLI recipes", () => {
       text: string;
       parent: FakeElement | null;
       children: FakeElement[];
+      childNodes?: Array<FakeElement | { nodeType: 3; nodeValue: string; textContent: string }>;
       disabled: boolean;
       offsetParent: object | null;
       innerHTML: string;
@@ -439,7 +440,7 @@ describe("bundled OpenCLI recipes", () => {
       threadUrl: string;
       expectedName: string;
       activeHeader: string;
-      headerMode?: 'profile-link' | 'detail-heading' | 'visually-hidden-dup' | 'aria-hidden-dup' | 'aria-hidden-badge';
+      headerMode?: 'profile-link' | 'detail-heading' | 'visually-hidden-dup' | 'aria-hidden-dup' | 'aria-hidden-badge' | 'aria-hidden-dup-with-badge' | 'aria-hidden-dup-with-badge-childnodes';
       activeMessages?: string[];
       includeMessageArea?: boolean;
       sidebarName?: string;
@@ -465,11 +466,29 @@ describe("bundled OpenCLI recipes", () => {
             createEl('span', { attrs: { 'aria-hidden': 'true' }, text: fixture.activeHeader }),
             createEl('span', { classes: ['custom-a11y'], text: fixture.activeHeader }),
           ])
-          : fixture.headerMode === 'aria-hidden-badge'
-            ? createEl('h2', { classes: ['msg-entity-lockup__entity-title'], text: fixture.activeHeader }, [
-              createEl('span', { attrs: { 'aria-hidden': 'true' }, text: '• 1st' }),
-            ])
-            : createEl('h2', { classes: ['msg-entity-lockup__entity-title'], text: fixture.activeHeader });
+          : fixture.headerMode === 'aria-hidden-dup-with-badge' || fixture.headerMode === 'aria-hidden-dup-with-badge-childnodes'
+            ? (() => {
+              const nameSpan = createEl('span', { attrs: { 'aria-hidden': 'true' }, text: fixture.activeHeader });
+              const a11ySpan = createEl('span', { classes: ['custom-a11y'], text: fixture.activeHeader });
+              const badgeSpan = createEl('span', { attrs: { 'aria-hidden': 'true' }, text: '• 1st' });
+              const heading = createEl('h2', { classes: ['msg-entity-lockup__entity-title'] }, [
+                nameSpan,
+                a11ySpan,
+                badgeSpan,
+              ]);
+              if (fixture.headerMode === 'aria-hidden-dup-with-badge-childnodes') {
+                nameSpan.childNodes = [{ nodeType: 3, nodeValue: fixture.activeHeader, textContent: fixture.activeHeader }];
+                a11ySpan.childNodes = [{ nodeType: 3, nodeValue: fixture.activeHeader, textContent: fixture.activeHeader }];
+                badgeSpan.childNodes = [{ nodeType: 3, nodeValue: '• 1st', textContent: '• 1st' }];
+                heading.childNodes = [nameSpan, a11ySpan, badgeSpan];
+              }
+              return heading;
+            })()
+            : fixture.headerMode === 'aria-hidden-badge'
+              ? createEl('h2', { classes: ['msg-entity-lockup__entity-title'], text: fixture.activeHeader }, [
+                createEl('span', { attrs: { 'aria-hidden': 'true' }, text: '• 1st' }),
+              ])
+              : createEl('h2', { classes: ['msg-entity-lockup__entity-title'], text: fixture.activeHeader });
       const headerNode = fixture.headerMode === 'detail-heading'
         ? createEl('header', {}, [createEl('h2', { text: fixture.activeHeader })])
         : createEl('div', { classes: ['msg-title-bar'] }, [
@@ -736,6 +755,31 @@ describe("bundled OpenCLI recipes", () => {
       recipient: 'Lin Lin • 1st',
       reason: 'verified',
     }]);
+
+    for (const headerMode of ['aria-hidden-dup-with-badge', 'aria-hidden-dup-with-badge-childnodes'] as const) {
+      for (const name of ['Alice Wang', 'Lin Lin']) {
+        for (const send of [false, true]) {
+          const dupWithBadge = await runAgainstFixture({
+            pageUrl: aliceThread,
+            threadUrl: aliceThread,
+            expectedName: name,
+            activeHeader: name,
+            headerMode,
+            activeMessages: ['See you Friday'],
+            sidebarName: 'Bob Chen',
+            send,
+          });
+          expect(dupWithBadge.error).toBeUndefined();
+          expect(dupWithBadge.sent).toBe(send);
+          expect(dupWithBadge.result).toMatchObject([{
+            status: send ? 'sent' : 'verified_dry_run',
+            recipient: name,
+            reason: 'verified',
+            thread_url: aliceThread,
+          }]);
+        }
+      }
+    }
 
     expect(linkedinSafeSend.assessThreadSafety({
       url: aliceThread,
