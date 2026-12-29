@@ -80,7 +80,11 @@ export interface OrcaWorkerReportQueueDeps
     workerSessionId: string,
     queuedMessageId: string,
   ): WorkerReportWithdrawalStanding;
-  adoptQueuedReport(workerSessionId: string, queuedMessageId: string): void;
+  adoptQueuedReport(
+    workerSessionId: string,
+    queuedMessageId: string,
+    absorbedQueuedMessageIds?: readonly string[],
+  ): void;
   log: { info: (message: string, meta?: Record<string, unknown>) => void };
 }
 
@@ -287,7 +291,11 @@ export function createOrcaWorkerReportQueue(deps: OrcaWorkerReportQueueDeps): Or
           };
         }
         if (carriesCurrentAssignment) {
-          deps.adoptQueuedReport(params.workerSessionId, params.queuedMessageIds[0]!);
+          deps.adoptQueuedReport(
+            params.workerSessionId,
+            params.queuedMessageIds[0]!,
+            params.queuedMessageIds.slice(1),
+          );
         }
         deps.log.info('orca worker merged queued reports', {
           workerId: params.workerId,

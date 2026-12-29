@@ -21892,7 +21892,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!result.ok && result.dispatchOutcome.kind === 'host-send' && result.dispatchOutcome.code === 'DELIVERY_UNKNOWN') {
         return { accepted: false, deliveryUnknown: true as const };
       }
-      return { accepted: result.ok, ...(!result.ok && result.reportRejected ? { reportRejected: true as const } : {}) };
+      return {
+        accepted: result.ok,
+        ...(result.ok && result.mode === 'queued' && result.clientId ? { queuedMessageId: result.clientId } : {}),
+        ...(result.ok && result.mode !== 'queued' ? { delivered: true as const } : {}),
+        ...(!result.ok && result.reportRejected ? { reportRejected: true as const } : {}),
+      };
     },
     log,
   }));
@@ -21978,8 +21983,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     reportWithdrawalStanding: (workerSessionId, queuedMessageId) =>
       orcaTeamService.workerReportWithdrawalStanding(workerSessionId, queuedMessageId),
-    adoptQueuedReport: (workerSessionId, queuedMessageId) =>
-      orcaTeamService.adoptWorkerQueuedReport(workerSessionId, queuedMessageId),
+    adoptQueuedReport: (workerSessionId, queuedMessageId, absorbedQueuedMessageIds) =>
+      orcaTeamService.adoptWorkerQueuedReport(workerSessionId, queuedMessageId, absorbedQueuedMessageIds),
     log,
   });
   void restoreOrcaRemoteWorkersForCurrentOwner();

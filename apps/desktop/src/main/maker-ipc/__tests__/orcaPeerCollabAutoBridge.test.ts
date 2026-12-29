@@ -33,6 +33,7 @@ import {
   createOrcaInterAgentDispatcher,
   type DispatchOrcaInterAgentMessageResult,
 } from '../orcaInterAgentDispatcher.js';
+import { createOrcaWorkerReportQueue } from '../orcaWorkerReportQueue.js';
 import {
   createDbOrcaTeamResolvers,
   createOrcaPeerCollabHub,
@@ -7233,5 +7234,150 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
         await h.dispose();
       }
     }
+  });
+
+  it('retains per-assignment queued-report withdrawal protection after settling peer assignments across turns, multi-assignment coverage, restore, and merge', async () => {
+    const h = createDesktopPr4Harness();
+    disposers.push(() => h.dispose());
+
+    const leadSid = 'lead-withdraw';
+    const wSid = 's-withdraw-w1';
+    const peerSid = 's-withdraw-peer';
+    seedTeam(h.rawDb, 'team-withdraw', leadSid, [
+      { workerId: 'w-withdraw-1', sessionId: wSid, label: 'Alpha' },
+      { workerId: 'w-withdraw-peer', sessionId: peerSid, label: 'Beta' },
+    ]);
+    await h.hub.setTeamLinks({
+      teamId: 'team-withdraw',
+      actor: 'lead',
+      changes: [{ memberASessionId: wSid, memberBSessionId: peerSid, action: 'connect' }],
+    });
+
+    const d1 = await h.team.sendToWorker({
+      callerLeadSessionId: leadSid,
+      targetSessionId: wSid,
+      message: 'Assignment 1',
+    });
+    expect(d1.ok).toBe(true);
+    const idA1 = h.deliveredTurns.get(wSid)!.at(-1)!.clientId;
+
+    const finishA1 = h.team.captureLocalWorkerReport(wSid, { assignmentId: idA1 });
+    await finishA1(true, { delivered: false, queuedMessageId: 'rep-a1-only' });
+
+    expect(h.team.hasPendingWorkerReport(wSid)).toBe(false);
+    expect(h.team.workerReportWithdrawalStanding(wSid, 'rep-a1-only')).toBe('last');
+    expect(h.team.workerReportWithdrawalStanding(wSid, 'rep-older-untracked')).toBe('other-assignment');
+
+    const leadQueue: Array<{
+      clientId: string;
+      text: string;
+      origin: { kind: 'orca'; senderLabel: string; senderSessionId: string; displayText?: string };
+    }> = [
+      {
+        clientId: 'rep-older-untracked',
+        text: '[From Orca Worker Alpha]\nOld report',
+        origin: { kind: 'orca', senderLabel: 'Alpha', senderSessionId: wSid, displayText: 'Old report' },
+      },
+      {
+        clientId: 'rep-a1-only',
+        text: '[From Orca Worker Alpha]\nAssignment 1 result',
+        origin: { kind: 'orca', senderLabel: 'Alpha', senderSessionId: wSid, displayText: 'Assignment 1 result' },
+      },
+    ];
+    const reportQueue = createOrcaWorkerReportQueue({
+      getSessionQueueSnapshot: async () => ({
+        pendingQueue: leadQueue.map((item) => ({ ...item, queuedAt: 1 })),
+        consumingClientIds: [],
+        isWorking: true,
+        willQueue: true,
+        queuePaused: false,
+      }),
+      ensureQueueRestored: async () => true,
+      replaceQueuedMessage: (_sessionId, clientId, next) => {
+        const idx = leadQueue.findIndex((item) => item.clientId === clientId);
+        if (idx < 0) return false;
+        leadQueue[idx] = next as (typeof leadQueue)[number];
+        return true;
+      },
+      removeQueuedMessage: (_sessionId, clientId) => {
+        const idx = leadQueue.findIndex((item) => item.clientId === clientId);
+        if (idx < 0) return false;
+        leadQueue.splice(idx, 1);
+        h.team.forgetWorkerQueuedReports(wSid, [clientId]);
+        return true;
+      },
+      mergeQueuedMessages: (_sessionId, clientIds, buildReplacement) => {
+        const first = leadQueue.findIndex((item) => item.clientId === clientIds[0]);
+        if (first < 0) return false;
+        const targets = clientIds.map((_id, offset) => leadQueue[first + offset]);
+        if (targets.some((item, offset) => item?.clientId !== clientIds[offset])) return false;
+        const replacement = buildReplacement(targets.map((item) => ({ ...item!, queuedAt: 1 })));
+        if (!replacement) return false;
+        leadQueue.splice(first, clientIds.length, replacement as (typeof leadQueue)[number]);
+        h.team.forgetWorkerQueuedReports(wSid, clientIds.slice(1));
+        return true;
+      },
+      resolveWorkerRole: async () => 'developer',
+      reportWithdrawalStanding: (workerSessionId, queuedMessageId) =>
+        h.team.workerReportWithdrawalStanding(workerSessionId, queuedMessageId),
+      adoptQueuedReport: (workerSessionId, queuedMessageId, absorbedQueuedMessageIds) =>
+        h.team.adoptWorkerQueuedReport(workerSessionId, queuedMessageId, absorbedQueuedMessageIds),
+      log: { info: () => undefined },
+    });
+    const identity = { workerId: 'w-withdraw-1', workerSessionId: wSid, leadSessionId: leadSid };
+
+    const refusedMidTurn = await reportQueue.cancel({ ...identity, queuedMessageId: 'rep-a1-only' });
+    expect(refusedMidTurn).toMatchObject({ ok: false, errorCode: 'LAST_REPORT' });
+
+    await h.completeTurn(wSid, 'Done A1');
+    const refusedAfterTerminal = await reportQueue.cancel({ ...identity, queuedMessageId: 'rep-a1-only' });
+    expect(refusedAfterTerminal).toMatchObject({ ok: false, errorCode: 'LAST_REPORT' });
+
+    const peerPing = await h.hub.sendPeerMessage({
+      senderSessionId: peerSid,
+      recipientSessionId: wSid,
+      requestId: 'peer-followup-after-a1',
+      body: 'Quick follow-up question',
+    });
+    expect(peerPing.ok).toBe(true);
+    expect(h.team.workerReportWithdrawalStanding(wSid, 'rep-a1-only')).toBe('last');
+    const refusedNextPeerTurn = await reportQueue.cancel({ ...identity, queuedMessageId: 'rep-a1-only' });
+    expect(refusedNextPeerTurn).toMatchObject({ ok: false, errorCode: 'LAST_REPORT' });
+    await h.completeTurn(wSid, 'Peer reply done');
+
+    const merged = await reportQueue.merge({
+      ...identity,
+      queuedMessageIds: ['rep-older-untracked', 'rep-a1-only'],
+      message: 'Combined old + Assignment 1 result',
+    });
+    expect(merged).toMatchObject({ ok: true, queuedMessageId: 'rep-older-untracked' });
+    expect(h.team.workerReportWithdrawalStanding(wSid, 'rep-older-untracked')).toBe('last');
+
+    leadQueue.push({
+      clientId: 'rep-a2-only',
+      text: '[From Orca Worker Alpha]\nAssignment 2 result',
+      origin: { kind: 'orca', senderLabel: 'Alpha', senderSessionId: wSid, displayText: 'Assignment 2 result' },
+    });
+    const finishA2 = h.team.captureLocalWorkerReport(wSid, { assignmentId: 'restored-a2' });
+    await finishA2(true, { delivered: false, queuedMessageId: 'rep-a2-only' });
+    const finishA3Delivered = h.team.captureLocalWorkerReport(wSid, { assignmentId: 'restored-a3' });
+    await finishA3Delivered(true, { delivered: true });
+    expect(h.team.workerReportWithdrawalStanding(wSid, 'rep-a2-only')).toBe('last');
+    const refusedA2DespiteA3Delivered = await reportQueue.cancel({ ...identity, queuedMessageId: 'rep-a2-only' });
+    expect(refusedA2DespiteA3Delivered).toMatchObject({ ok: false, errorCode: 'LAST_REPORT' });
+
+    const finishA2Second = h.team.captureLocalWorkerReport(wSid, { assignmentId: 'restored-a2' });
+    await finishA2Second(true, { delivered: false, queuedMessageId: 'rep-a2-second' });
+    leadQueue.push({
+      clientId: 'rep-a2-second',
+      text: '[From Orca Worker Alpha]\nAssignment 2 revised',
+      origin: { kind: 'orca', senderLabel: 'Alpha', senderSessionId: wSid, displayText: 'Assignment 2 revised' },
+    });
+    expect(h.team.workerReportWithdrawalStanding(wSid, 'rep-a2-only')).toBe('covered');
+    const allowedFirst = await reportQueue.cancel({ ...identity, queuedMessageId: 'rep-a2-only' });
+    expect(allowedFirst).toEqual({ ok: true, queuedMessageId: 'rep-a2-only' });
+    expect(h.team.workerReportWithdrawalStanding(wSid, 'rep-a2-second')).toBe('last');
+    const refusedSecond = await reportQueue.cancel({ ...identity, queuedMessageId: 'rep-a2-second' });
+    expect(refusedSecond).toMatchObject({ ok: false, errorCode: 'LAST_REPORT' });
   });
 });
