@@ -224,7 +224,7 @@ export interface SessionHandoffControlDeps {
     beforeMutation?: () => Promise<void>;
     remotePluginCaller?: SessionControlRemotePluginCaller;
   }): Promise<{ ok: true; result: unknown } | { ok: false; errorCode: string; message: string; data?: Record<string, unknown> }>;
-  listSessionQueue(sessionId: string): Promise<
+  listSessionQueue(sessionId: string, callerSessionId?: string): Promise<
     | { ok: true; messages: unknown[] }
     | { ok: false; errorCode: string; message: string }
   >;

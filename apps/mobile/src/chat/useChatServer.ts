@@ -1,7 +1,7 @@
 import { randomUUID } from 'expo-crypto';
 import { createConversationListState } from '@cindy/maker-shared/chatConversationList';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { AppState } from 'react-native';
+import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
 import { useFocusEffect, useIsFocused } from 'expo-router';
 import type { RemoteActionInvokeResponse } from '@cindy/device-link';
 import { normalizeBotGroupTopicTitle, resolveBotGroupSlowmodeScope, type BotGroupAttachment, type BotGroupRemoteActionId } from '@cindy/maker-shared/botGroupChat';
@@ -488,7 +488,7 @@ export function useChatServerRoster(enabled: boolean) {
     let lastActorHead: string | undefined;
     let poll: ReturnType<typeof setInterval> | undefined;
     const start = () => {
-      if (AppState.currentState !== 'active') return;
+      if (getEffectiveAppState() !== 'active') return;
       activeVisit.current ??= {};
       stopSocket?.();
       socketState = 'connecting';
@@ -543,7 +543,7 @@ export function useChatServerRoster(enabled: boolean) {
       stopSocket = undefined;
     };
     start();
-    const foreground = AppState.addEventListener('change', value => { if (value === 'active') start(); else stop(); });
+    const foreground = subscribeAppForegroundState(value => { if (value === 'active') start(); else stop(); });
     return () => { stop(); foreground.remove(); };
   }, [api, enabled, read]));
   useEffect(() => api.client.personalList.subscribe(({ conversationId, hidden }) => {
@@ -1074,14 +1074,14 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       clear: clearBackoff,
       reset: () => { backoffAttempts = 0; clearBackoff(); },
       schedule: (retryAt?: number) => {
-        if (AppState.currentState !== 'active' || active.current !== identity) return;
+        if (getEffectiveAppState() !== 'active' || active.current !== identity) return;
         clearBackoff();
         const step = GROUP_RECOVERY_BACKOFF_MS[Math.min(backoffAttempts, GROUP_RECOVERY_BACKOFF_MS.length - 1)]!;
         backoffAttempts++;
         const waitMs = Math.max(step, chatRetryWaitMs(retryAt), api.rateLimitRemainingMs());
         const retry = () => {
           backoffTimer = undefined;
-          if (active.current !== identity || AppState.currentState !== 'active' || freshRead.current) return;
+          if (active.current !== identity || getEffectiveAppState() !== 'active' || freshRead.current) return;
           const remaining = api.rateLimitRemainingMs();
           if (remaining > 0) backoffTimer = setTimeout(retry, remaining);
           else void request({ reason: 'changed' });
@@ -1126,7 +1126,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     };
     const start = (opened = false) => {
       stop?.(); socketState = 'endpoint'; clearInterval(recovery); control.reset();
-      if (AppState.currentState !== 'active') return;
+      if (getEffectiveAppState() !== 'active') return;
       if (opened) void request({ reason: 'changed' }); else reload();
       recovery = setInterval(() => {
         if (api.optimisticReads.hasPending(groupId)) void api.flushOptimisticReads(groupId);
@@ -1139,7 +1139,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       let cancelled = false;
       let disposeSocket: (() => void) | undefined;
       stop = () => { cancelled = true; stop = undefined; disposeSocket?.(); };
-      const current = () => !cancelled && valid() && AppState.currentState === 'active';
+      const current = () => !cancelled && valid() && getEffectiveAppState() === 'active';
       void api.endpoint().then(baseUrl => {
         if (!current()) return;
         disposeSocket = subscribeChatServer({ baseUrl, token: api.token, current,
@@ -1319,12 +1319,12 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       }).catch(() => {});
     };
     start(true);
-    const foreground = AppState.addEventListener('change', value => { if (value === 'active') start(); else { stop?.(); clearInterval(recovery); control.clear(); flushChatMessageCache(); } });
+    const foreground = subscribeAppForegroundState(value => { if (value === 'active') start(); else { stop?.(); clearInterval(recovery); control.clear(); flushChatMessageCache(); } });
     return () => { stop?.(); clearInterval(recovery); control.clear(); if (recoveryControl.current === control) recoveryControl.current = null; foreground.remove(); flushChatMessageCache(); };
   }, [api, enabled, groupId, hydrate, identity, loseAccess, recordReadingUpdates, reload, request, threadRootId, valid, view]));
   useEffect(() => {
     if (!enabled || !api.enabled || !groupId || !focused || !notificationKey) return;
-    if (notificationRef.current.triggeredKey === notificationKey || AppState.currentState !== 'active') return;
+    if (notificationRef.current.triggeredKey === notificationKey || getEffectiveAppState() !== 'active') return;
     notificationRef.current.triggeredKey = notificationKey;
     reload();
   }, [enabled, api.enabled, groupId, focused, notificationKey, reload]);
@@ -1908,8 +1908,8 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
   const latest = page.current?.identity === identity ? page.current : null;
   const retryAt = latest?.page.threadRetryAt;
   useEffect(() => {
-    if (!enabled || !focused || retryAt === undefined || AppState.currentState !== 'active') return;
-    const timer = setTimeout(() => { if (valid() && AppState.currentState === 'active') void request({ reason: 'changed' }); }, Math.max(0, retryAt - Date.now()));
+    if (!enabled || !focused || retryAt === undefined || getEffectiveAppState() !== 'active') return;
+    const timer = setTimeout(() => { if (valid() && getEffectiveAppState() === 'active') void request({ reason: 'changed' }); }, Math.max(0, retryAt - Date.now()));
     return () => clearTimeout(timer);
   }, [identity, enabled, focused, retryAt, request]);
   const resolveMessage = useCallback(async (messageId: string): Promise<Pick<ChatMessage, 'id' | 'threadRootId' | 'deleted'> | null> => {

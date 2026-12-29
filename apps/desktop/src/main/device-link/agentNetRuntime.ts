@@ -17,7 +17,7 @@ import { desktopAgentNetRtcRuntime } from './directLink.js';
 import { readRelaySecrets, writeRelaySecrets, relayDataPath, readRelayConfig } from './selfHostedRelayConfig.js';
 import * as authManager from '../authManager.js';
 import { currentOfficialAgentNetClient, ensureOfficialAgentNetClient, officialAgentNetBase, officialAgentNetSlot, officialAgentNetStatementIdentity, outgoingOfficialAgentNetClient } from './agentNetOfficial.js';
-import { agentNetMediaPeerUnavailable } from './agentNetMediaFailure.js';
+import { agentNetMediaPeerUnavailable, type MediaSlotFailure } from './agentNetMediaFailure.js';
 import { desktopAgentNetMediaRoute, resetDesktopAgentNetMediaRoutes } from './agentNetMediaRouteStore.js';
 import { evaluateTransportStatement, type TransportStatementRejectReason } from './agentNetTransportStatement.js';
 import { deviceName } from './deviceName.js';
@@ -155,9 +155,28 @@ export function agentNetDeviceAccepted(deviceId: string): boolean {
   return !rule || (!rule.refused.includes(deviceId) && (rule.allowed === null || rule.allowed.includes(deviceId)));
 }
 const scopedSockets = new Set<AgentNetAppSocket>();
+const MAX_HOST_SHARING_DIAGNOSTICS = 512;
 function sharingDelegationApprover(api: AgentNetClient, assertCurrent: () => void) {
+  const diagnostics = new Map<string, ReturnType<typeof createAgentNetSharingDiagnostics>>();
+  const diagnosticFor = (request: { kind: 'provider-share' | 'shared-task'; resourceId: string }) => {
+    const key = `${request.kind}:${request.resourceId}`;
+    let emit = diagnostics.get(key);
+    if (emit) {
+      diagnostics.delete(key);
+      diagnostics.set(key, emit);
+      return emit;
+    }
+    emit = createAgentNetSharingDiagnostics({ ...request, role: 'host' });
+    while (diagnostics.size >= MAX_HOST_SHARING_DIAGNOSTICS) {
+      const oldest = diagnostics.keys().next().value;
+      if (oldest === undefined) break;
+      diagnostics.delete(oldest);
+    }
+    diagnostics.set(key, emit);
+    return emit;
+  };
   return createDelegationApprover(api, assertCurrent, async request => {
-    const diagnostic = createAgentNetSharingDiagnostics({ ...request, role: 'host' });
+    const diagnostic = diagnosticFor(request);
     const context = { requestId: request.id, requestExpiresAt: request.expiresAt, memberVersion: request.scope.memberVersion };
     const startedAt = Date.now();
     diagnostic({ ...context, stage: 'authorize', outcome: 'started' });
@@ -170,10 +189,10 @@ function sharingDelegationApprover(api: AgentNetClient, assertCurrent: () => voi
     }
   }, (_code, request, error, phase) => {
     if (phase !== 'issue') return;
-    createAgentNetSharingDiagnostics({ ...request, role: 'host' })({ stage: 'issue', outcome: 'failed',
+    diagnosticFor(request)({ stage: 'issue', outcome: 'failed',
       requestId: request.id, requestExpiresAt: request.expiresAt, memberVersion: request.scope.memberVersion, error });
   }, (request, delegation) => {
-    createAgentNetSharingDiagnostics({ ...request, role: 'host' })({ stage: 'issue', outcome: 'ok', grant: delegation,
+    diagnosticFor(request)({ stage: 'issue', outcome: 'ok', grant: delegation,
       requestId: request.id, requestExpiresAt: request.expiresAt, memberVersion: request.scope.memberVersion });
   });
 }
@@ -626,19 +645,23 @@ export function agentNetMediaTarget(peer: string) {
   }
   return { api, recipient: peer, transportKey: certificate.transportKey, slot: activeSelfHostedRelay()?.relayId ?? officialAgentNetSlot() };
 }
-function hasMediaIdentity(slot: string, recheck: boolean): boolean {
-  return !!readRelaySecrets(slot, { retryMissingAgentNet: recheck })?.agentNet;
-}
-export function agentNetClientForMediaSlot(slot: string, networkId: string, recheck = false): AgentNetClient | null {
-  if (isAppSessionBoundaryPending()) return null;
+export function agentNetClientForMediaSlot(slot: string, networkId: string, recheck = false): AgentNetClient | MediaSlotFailure | null {
+  if (isAppSessionBoundaryPending()) return 'session_boundary';
   let api: AgentNetClient | null = null;
   if (officialAgentNetBase() && slot === officialAgentNetSlot()) {
-    if (activeSelfHostedRelay() || !authManager.getCurrentUserId() || !hasMediaIdentity(slot, recheck)) return null;
+    if (activeSelfHostedRelay()) return 'slot_or_relay_mismatch';
+    if (!authManager.getCurrentUserId()) return null;
+    const stored = readRelaySecrets(slot, { retryMissingAgentNet: recheck })?.agentNet;
+    if (!stored) return 'identity_unavailable';
     api = currentOfficialAgentNetClient();
+    if (!api && stored.certificate.expiresAt <= Date.now() && !authManager.getRetiredDeviceIds().includes(stored.certificate.deviceId)) {
+      return 'cert_expired';
+    }
   } else {
     const config = readRelayConfig();
     const route = [config.active, ...config.deployments].find((entry) => entry?.relayId === slot);
-    if ((!route && config.host.relayId !== slot) || !hasMediaIdentity(slot, recheck)) return null;
+    if (!route && config.host.relayId !== slot) return 'slot_or_relay_mismatch';
+    if (!readRelaySecrets(slot, { retryMissingAgentNet: recheck })?.agentNet) return 'identity_unavailable';
     if (route) {
       api = agentNetClientForRelay(slot, route.baseUrl);
       if (api.rootPublicKey !== route.ownerPublicKey) throw new Error('AGENT_NET_IDENTITY_MISMATCH');
@@ -646,7 +669,7 @@ export function agentNetClientForMediaSlot(slot: string, networkId: string, rech
       api = agentNetClientForRelay(slot, `http://127.0.0.1:${config.host.port}`);
     }
   }
-  return api?.certificate.networkId === networkId ? api : null;
+  return api && api.certificate.networkId !== networkId ? 'network_mismatch' : api;
 }
 export function agentNetTransportCapabilities(): readonly string[] {
   return current && isAgentNetActive() && currentSocketScope === agentNetSessionScope() ? ['agent-net-node-v2'] : [];
