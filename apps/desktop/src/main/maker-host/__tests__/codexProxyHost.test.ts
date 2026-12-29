@@ -3641,6 +3641,7 @@ describe('codex proxy host', () => {
           expect.any(Function),
           expect.any(Function),
           expect.any(Function),
+          expect.any(Function),
         ],
         transformResponse: expect.any(Function),
         routingTransform: expect.any(Function),
@@ -9496,7 +9497,7 @@ describe('codex proxy host', () => {
     await host.ensureCodexProxyReady();
 
     const transforms = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0]?.transformRequest ?? [];
-    expect(transforms).toHaveLength(35);
+    expect(transforms).toHaveLength(36);
     const ctx = {
       method: 'POST',
       url: '/v1/responses',
