@@ -80,6 +80,7 @@ const OFFLINE_SECRET_KEY = 'telegram-bot-offline';
 
 const POLL_TIMEOUT_SEC = 50;
 const CONNECT_HANDSHAKE_TIMEOUT_MS = 15_000;
+const PENDING_UPDATE_REPOLL_MS = 150;
 const ALBUM_SETTLE_MS = 1_000;
 const FORWARD_BURST_SETTLE_MS = 600;
 const FORWARD_BURST_MAX_MESSAGES = 6;
@@ -1755,6 +1756,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
             signal,
           ),
         );
+        if (abort.signal.aborted || this.configVersion !== generation) return;
         backoff.reset();
         if (this.status.kind !== 'connected') {
           this.setStatus({ kind: 'connected', appId: String(this.botId) });
@@ -1763,7 +1765,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         if (batch.length && !unseen.length) {
           if (this.cappedOffset(generation) <= requestedOffset) {
             await this.withPollRequestAbort(abort.signal, (signal) =>
-              sleep(batch.length >= 100 ? 1_000 : 100, signal),
+              sleep(batch.length >= 100 ? 1_000 : PENDING_UPDATE_REPOLL_MS, signal),
             );
           }
           continue;
@@ -1832,6 +1834,11 @@ export class TelegramIM extends BaseIM implements ChannelIM {
           this.lastSeenOffset = offset;
           this.persistOffsetCapped();
         }
+        if (batch.length > 0 && this.cappedOffset(generation) < offset) {
+          await this.withPollRequestAbort(abort.signal, (signal) =>
+            sleep(PENDING_UPDATE_REPOLL_MS, signal),
+          );
+        }
       } catch (err) {
         if (abort.signal.aborted || this.configVersion !== generation) return;
         if (err instanceof Error && (err.message === 'aborted' || err.name === 'AbortError')) continue;
@@ -1859,6 +1866,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
   private async stopPolling(): Promise<void> {
     this.connectionRetry.reset();
     this.clearPendingAlbums();
+    this.inflightUpdates.clear();
     this.chatQueues.clear();
     this.pollRequestAbort?.abort();
     this.pollRequestAbort = null;

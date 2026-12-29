@@ -45,6 +45,22 @@ def command(*args):
     return result.stdout
 
 
+def workspace_selector(workspace):
+    if not isinstance(workspace, dict):
+        return None
+    ws_id = workspace.get("id")
+    ws_name = workspace.get("name")
+    if type(ws_id) is int and ws_id > 0:
+        return str(ws_id)
+    if not isinstance(ws_name, str) or not ws_name:
+        return None
+    if any(ord(ch) < 32 for ch in ws_name) or "," in ws_name:
+        return None
+    if ws_name == "special" or ws_name.startswith("special:"):
+        return ws_name
+    return f"name:{ws_name}"
+
+
 class AiVirtualDisplay:
     """Owns one independent Hyprland headless output for AI work."""
 
@@ -53,6 +69,7 @@ class AiVirtualDisplay:
         self.name = "CindyAI-" + uuid.uuid4().hex[:12]
         self.workspace_name = self.name
         self.created = False
+        self.moved_windows = {}
 
     def monitors(self):
         return json.loads(self.run("-j", "monitors", "all"))
@@ -66,6 +83,9 @@ class AiVirtualDisplay:
         ):
             raise ValueError("invalid dimensions")
         if not self.created:
+            ws_rule = f"name:{self.workspace_name},monitor:{self.name},default:true"
+            if self.run("keyword", "workspace", ws_rule).strip() != "ok":
+                raise RuntimeError("workspace rule rejected")
             self.created = True
             if self.run("output", "create", "headless", self.name).strip() != "ok":
                 raise RuntimeError("output create rejected")
@@ -127,6 +147,9 @@ class AiVirtualDisplay:
                     break
         if not target or not re.fullmatch(r"0x[a-f0-9]{1,16}", target.get("address", "")):
             return {"ok": False, "error": "VIRTUAL_DISPLAY_WINDOW_NOT_FOUND"}
+        home = target.get("workspace")
+        home_name = home.get("name") if isinstance(home, dict) else None
+        home_ws = None if home_name == self.workspace_name else workspace_selector(home)
         ws_ref = f"name:{self.workspace_name}"
         move_reply = self.run(
             "dispatch",
@@ -135,6 +158,8 @@ class AiVirtualDisplay:
         ).strip()
         if move_reply != "ok":
             return {"ok": False, "error": "VIRTUAL_DISPLAY_ROUTE_FAILED"}
+        if home_ws is not None:
+            self.moved_windows[target["address"]] = (home_ws, target.get("pid"))
         monitor_reply = self.run(
             "dispatch",
             "moveworkspacetomonitor",
@@ -144,14 +169,48 @@ class AiVirtualDisplay:
             return {"ok": False, "error": "VIRTUAL_DISPLAY_ROUTE_FAILED"}
         return {"ok": True, "moved": True, "focusPreserved": True}
 
+    def _restore_moved_windows(self):
+        if not self.moved_windows:
+            return
+        try:
+            clients = json.loads(self.run("-j", "clients"))
+        except Exception:
+            return
+        if not isinstance(clients, list):
+            return
+        current = {
+            c.get("address"): c
+            for c in clients
+            if isinstance(c, dict) and isinstance(c.get("address"), str)
+        }
+        for address, (home_ws, expected_pid) in list(self.moved_windows.items()):
+            client = current.get(address)
+            if not client:
+                continue
+            if expected_pid is not None and client.get("pid") != expected_pid:
+                continue
+            ws = client.get("workspace")
+            if not isinstance(ws, dict) or ws.get("name") != self.workspace_name:
+                continue
+            try:
+                self.run(
+                    "dispatch",
+                    "movetoworkspacesilent",
+                    f"{home_ws},address:{address}",
+                )
+            except Exception:
+                pass
+
     def destroy(self):
         if not self.created:
             return
         try:
+            self._restore_moved_windows()
             monitors = self.monitors()
             if any(m["name"] == self.name for m in monitors):
                 self.run("output", "remove", self.name)
         finally:
+            self.moved_windows.clear()
             self.created = False
 
 
