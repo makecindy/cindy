@@ -102,7 +102,7 @@ export function readIccCicp(icc: Buffer | undefined): Cicp | null {
   return null;
 }
 
-function hdrTransferOf(cicp: Cicp | null): HdrTransfer | null {
+export function hdrTransferOf(cicp: Cicp | null): HdrTransfer | null {
   if (cicp?.transfer === H273_TRANSFER_PQ) return 'pq';
   if (cicp?.transfer === H273_TRANSFER_HLG) return 'hlg';
   return null;

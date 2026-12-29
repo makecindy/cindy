@@ -8,7 +8,7 @@ import { VideoSitePreview } from './VideoSitePreview';
 import { youtubeVideo } from '@cindy/maker-shared/rich-answer';
 import { splitRichAnswer, richMediaSource, richMarkdown, richString, type RichNode } from '@cindy/maker-shared/rich-answer';
 import { DraftFrameCard } from './DraftFrameCard';
-import { RichAnswer } from './RichAnswer';
+import { RichAnswer, type RichMediaRenderOptions } from './RichAnswer';
 import { WorkspaceMediaSrc } from './useWorkspaceMediaPath';
 
 import { Tip } from '@/components/ui/tooltip';
@@ -16,6 +16,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { parseBotGroupAttachmentLinkHref } from '../../../shared/botGroupChat';
 import { useImageLoadFailure } from './useImageLoadFailure';
 import { ChatLoadingImage } from './ChatLoadingImage';
+import { composerImagePreviewUrl } from '../../../shared/composerImagePreview';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
 import { CHAT_CODE_CLASS, CHAT_CODE_SURFACE_CLASS, CHAT_ICON_BUTTON_CLASS } from './chatChrome';
 import { createContext, createElement, memo, useContext, useId, useCallback, useEffect, useLayoutEffect, useRef, useState, useMemo, isValidElement, type HTMLAttributes, type ReactNode } from 'react';
@@ -750,6 +751,7 @@ function LightboxImage({
   streaming = false,
   allowLocalFileOpen = false,
   documentPreview = false,
+  useOriginalSize = false,
   insideCarousel = false,
   ...props
 }: {
@@ -760,6 +762,7 @@ function LightboxImage({
   streaming?: boolean;
   allowLocalFileOpen?: boolean;
   documentPreview?: boolean;
+  useOriginalSize?: boolean;
   insideCarousel?: boolean;
   [key: string]: unknown;
 }) {
@@ -813,7 +816,9 @@ function LightboxImage({
     await copyImage();
   }
 
-  const previewSrc = isRemoteSrc && src ? toRemoteMediaPreviewUrl(src) : src;
+  const previewSrc = isRemoteSrc && src
+    ? toRemoteMediaPreviewUrl(src)
+    : src && !documentPreview && !useOriginalSize ? composerImagePreviewUrl(src) : src;
   const inlineSrc =
     isRemoteSrc && previewSrc && remoteRetry.manualRetryToken
       ? toRemoteMediaManualRetryUrl(previewSrc, remoteRetry.manualRetryToken)
@@ -1134,6 +1139,11 @@ function useResolvedMarkdownTarget(
     });
   }, [remoteAbsPath, remoteOrigin, workingDir]);
 
+  const lookupHref =
+    target.kind === 'local-candidate' && target.documentHref && !isStreaming && !remoteOrigin &&
+    peekResolveLocalPathSmart(target.href, workingDir)?.status === 'none'
+      ? target.documentHref
+      : target.href;
   const resolveFromCache = useCallback((): MarkdownTarget | null => {
     if (isStreaming || target.kind !== 'local-candidate') return null;
     const candidate = target;
@@ -1150,27 +1160,26 @@ function useResolvedMarkdownTarget(
         kind: decision.kind,
       });
     }
-    const cached = peekResolveLocalPathSmart(candidate.href, workingDir);
+    const cached = peekResolveLocalPathSmart(lookupHref, workingDir);
     return cached ? resolvedLocalFromResult(candidate, cached) : null;
-  }, [isStreaming, target, workingDir, remoteOrigin, remoteAbsPath, remoteHomePath]);
+  }, [isStreaming, target, workingDir, remoteOrigin, remoteAbsPath, remoteHomePath, lookupHref]);
 
   useEffect(() => {
     if (isStreaming || target.kind !== 'local-candidate') return;
-    const candidate = target;
     let cancelled = false;
     if (remoteOrigin) {
       if (!remoteAbsPath || peekRemotePathVerdict(remoteOrigin, workingDir, remoteAbsPath)) return;
       void verifyRemotePathCached(remoteOrigin, workingDir, remoteAbsPath);
       return;
     }
-    if (peekResolveLocalPathSmart(candidate.href, workingDir)) return;
-    void resolveLocalPathSmartCached(candidate.href, workingDir).then(() => {
+    if (peekResolveLocalPathSmart(lookupHref, workingDir)) return;
+    void resolveLocalPathSmartCached(lookupHref, workingDir).then(() => {
       if (!cancelled) setCacheGen((n) => n + 1);
     });
     return () => {
       cancelled = true;
     };
-  }, [isStreaming, remoteOrigin, target, workingDir, remoteAbsPath, resolveFromCache, cacheGen]);
+  }, [isStreaming, remoteOrigin, target, workingDir, remoteAbsPath, resolveFromCache, cacheGen, lookupHref]);
 
   const resolved = resolveFromCache();
   if (remoteOrigin && disableFileSidebar && resolved?.kind === 'resolved-local' && resolved.localKind === 'directory') {
@@ -1324,10 +1333,11 @@ function MarkdownTargetLink({
   const fileCtx = useChatSessionFile();
   const sidebarTargetSessionId = useSidebarTargetSessionId(sessionId ?? fileCtx.sessionId);
   const fileSidebarTargetSessionId = fileCtx.disableFileSidebar ? undefined : sidebarTargetSessionId;
+  const allowDocumentFragment = !fromBarePath && !isRemoteFileOrigin(fileCtx.origin);
   const initialTarget = useMemo(() => {
-    const target = classifyMarkdownLinkTarget(href, localFileRefs);
+    const target = classifyMarkdownLinkTarget(href, localFileRefs, allowDocumentFragment);
     return allowPrivilegedLinks ? target : stripPrivilegedMarkdownTarget(target);
-  }, [href, localFileRefs, allowPrivilegedLinks]);
+  }, [href, localFileRefs, allowPrivilegedLinks, allowDocumentFragment]);
   const target = useResolvedMarkdownTarget(initialTarget, workingDir, isStreaming);
   const openInlineTarget = async (browserTarget?: 'external') => {
     if (target.kind === 'anchor') {
@@ -1366,6 +1376,9 @@ function MarkdownTargetLink({
           };
         } else {
           result = await resolveLocalPathSmart(target.href, workingDir, { refresh: true });
+          if (result.status === 'none' && target.documentHref) {
+            result = await resolveLocalPathSmart(target.documentHref, workingDir, { refresh: true });
+          }
         }
         if (result.status === 'multiple') {
           toast.error(t('chat.markdownRenderer.duplicateFiles', { count: result.candidates.length }));
@@ -1738,7 +1751,9 @@ const PlainTextMarkdownFallback = memo(function PlainTextMarkdownFallback({
   );
 });
 
-const MarkdownRendererBase = memo(function MarkdownRendererBase(props: MarkdownRendererProps) {
+type MarkdownRendererBaseProps = MarkdownRendererProps & { preserveOriginalImage?: boolean };
+
+const MarkdownRendererBase = memo(function MarkdownRendererBase(props: MarkdownRendererBaseProps) {
   const degraded = useMemo(() => shouldDegradeMarkdownToPlainText(props.content), [props.content]);
   if (degraded) {
     return (
@@ -1773,13 +1788,14 @@ const MarkdownRendererFull = memo(function MarkdownRendererFull({
   emitSourceLines = false,
   remoteMediaOrigin: remoteMediaOriginProp,
   enableDocumentGallery = false,
+  preserveOriginalImage = false,
   insideCarousel = false,
   svgPreview = true,
   gallerySection,
   imageCaption,
   galleryMessageKey,
   onPreviewOpenChange,
-}: MarkdownRendererProps) {
+}: MarkdownRendererBaseProps) {
   const embeddedMediaStreaming = mediaStreaming ?? isStreaming;
   const throttledContent = content;
   const unclosedSvgBodies = useMemo(
@@ -1986,6 +2002,7 @@ const MarkdownRendererFull = memo(function MarkdownRendererFull({
               alt={alt}
               onZoom={setLightboxSrc}
               documentPreview={enableDocumentGallery}
+              useOriginalSize={preserveOriginalImage}
               insideCarousel={insideCarousel}
               {...imageProps}
             />
@@ -2040,6 +2057,7 @@ const MarkdownRendererFull = memo(function MarkdownRendererFull({
                       caption: imageCaption,
                     })}
                   documentPreview={enableDocumentGallery}
+                  useOriginalSize={preserveOriginalImage}
                   insideCarousel={insideCarousel}
                   {...imageProps}
                   allowLocalFileOpen={resolveMediaInWorkspace && !mediaOrigin}
@@ -2209,6 +2227,7 @@ const MarkdownRendererFull = memo(function MarkdownRendererFull({
       embeddedMediaStreaming,
       imageCaption,
       enableDocumentGallery,
+      preserveOriginalImage,
       gallerySection,
       insideCarousel,
       onPreviewOpenChange,
@@ -2341,8 +2360,8 @@ function MessageMarkdown(incoming: MarkdownRendererProps) {
       </WorkspaceMediaSrc>
     );
   };
-  const renderMediaFor = (partKey: number) => (node: RichNode) => {
-    if (node.kind === 'image') return <MarkdownRendererBase {...props} content={richMarkdown(node) ?? ''} isStreaming={false} mediaStreaming={props.isStreaming ?? false} gallerySection={section(partKey, node.id)} imageCaption={richString(node, 'caption').trim()} />;
+  const renderMediaFor = (partKey: number) => (node: RichNode, options?: RichMediaRenderOptions) => {
+    if (node.kind === 'image') return <MarkdownRendererBase {...props} content={richMarkdown(node) ?? ''} isStreaming={false} mediaStreaming={props.isStreaming ?? false} gallerySection={section(partKey, node.id)} imageCaption={richString(node, 'caption').trim()} preserveOriginalImage={options?.preserveOriginal} />;
     const raw = richMediaSource(node);
     if (!raw) return null;
     if (node.kind === 'video' && youtubeVideo(raw)) return <VideoSitePreview src={raw} title={richString(node, 'alt', 'YouTube')} />;

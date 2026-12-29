@@ -2200,6 +2200,7 @@ export class PiAgent extends BaseAgent {
       fileOps?: PiRemoteFileOps;
       preview?: boolean;
       offlineValidationOnly?: boolean;
+      resolveModelContextLimit?: AgentDeps['resolveModelContextLimit'];
       contextWindow?: number;
       workingContextWindow?: number;
       sessionContextWindowBudget?: number | null;
@@ -2257,6 +2258,8 @@ export class PiAgent extends BaseAgent {
         cacheRequestRules.push({ provider: runtimeProvider, id: wireModelId, baseUrl: runtimeBaseUrl, api, providerId, routeKey });
       }
     };
+    const resolveModelContextLimit = opts.resolveModelContextLimit
+      ?? ((providerId, modelId) => this.deps.resolveModelContextLimit?.(providerId, modelId) ?? null);
     const models = runtimeModels.flatMap((publicModel: ModelDescriptor) => {
       const m = this.deps.resolvePiGatewayModelDescriptor?.(gatewayProviderId, publicModel.id) ?? publicModel;
       const resolverContext = {
@@ -2315,7 +2318,7 @@ export class PiAgent extends BaseAgent {
           : {}),
         reasoning: m.efforts.length > 0,
         input: supportsImageInput ? ['text', 'image'] : ['text'],
-        contextWindow: Math.max(m.contextWindow, this.deps.resolveModelContextLimit?.(gatewayProviderId ?? 'xd', m.id) ?? 0),
+        contextWindow: Math.max(m.contextWindow, resolveModelContextLimit(gatewayProviderId ?? 'xd', m.id) ?? 0),
         maxTokens: m.id === 'minimax/minimax-m4' && api === 'anthropic-messages'
           ? Math.min(maxTokens, 262_144) : maxTokens,
         cost: {
@@ -2358,7 +2361,7 @@ export class PiAgent extends BaseAgent {
       ).map((m) => {
         const contextWindow = Math.max(
           m.contextWindow && m.contextWindow > 0 ? m.contextWindow : 128_000,
-          this.deps.resolveModelContextLimit?.(np.sourceProviderId ?? np.id, m.id) ?? 0,
+          resolveModelContextLimit(np.sourceProviderId ?? np.id, m.id) ?? 0,
         );
         const wireModelId = m.wireId ?? m.id;
         const compat = m.compat ?? {};
@@ -2391,7 +2394,7 @@ export class PiAgent extends BaseAgent {
         ...(np.inheritModels ? {
           modelOverrides: Object.fromEntries(np.models.flatMap((model) => {
             const window = Math.max(model.contextWindow ?? 0,
-              this.deps.resolveModelContextLimit?.(np.sourceProviderId ?? np.id, model.id) ?? 0);
+              resolveModelContextLimit(np.sourceProviderId ?? np.id, model.id) ?? 0);
             const contextWindow = Number.isSafeInteger(window) && window > 0 ? window : undefined;
             const compat = model.compat;
             return contextWindow || compat ? [[model.wireId ?? model.id, {
@@ -2420,12 +2423,12 @@ export class PiAgent extends BaseAgent {
       compactionModelOverrides[`${provider}/${id}`] = piCompactionModelOverride(window, reserveTokens);
     };
     for (const model of models) addBudget(PI_PROVIDER_ID, model.id, model.contextWindow,
-      this.deps.resolveModelContextLimit?.(gatewayProviderId ?? 'xd', model.id) ?? undefined,
+      resolveModelContextLimit(gatewayProviderId ?? 'xd', model.id) ?? undefined,
       gatewayProviderId ?? 'xd');
     for (const provider of nativeProviders) {
       if (provider.id === PI_PROVIDER_ID) continue;
       for (const model of provider.models) {
-        const workingWindow = this.deps.resolveModelContextLimit?.(provider.sourceProviderId ?? provider.id, model.id) ?? undefined;
+        const workingWindow = resolveModelContextLimit(provider.sourceProviderId ?? provider.id, model.id) ?? undefined;
         const inheritsNativeWindow = provider.inheritModels === true && model.api === undefined
           && model.catalogAddition !== true && model.contextWindow === undefined;
         const learnedWindow = !opts.remote && opts.runtimeBinaryPath && inheritsNativeWindow
@@ -2563,6 +2566,10 @@ export class PiAgent extends BaseAgent {
       ...(imQueryTools ? [PROJECT_QUERY_TOOL.name] : []),
     ];
     const hostedGuest = hosted?.guest === true;
+    const resolveModelContextLimit: NonNullable<AgentDeps['resolveModelContextLimit']> = (providerId, modelId) =>
+      (hostedGuest
+        ? this.deps.resolveModelContextLimit?.(providerId, modelId, { hostedGuest: true })
+        : this.deps.resolveModelContextLimit?.(providerId, modelId)) ?? null;
     const nativeRecovery = !reviewMode && !remote && !opts.deviceHosted && opts.sessionId
       ? this.deps.nativeRecoveryObserver?.(opts.sessionId)
       : undefined;
@@ -2788,7 +2795,7 @@ export class PiAgent extends BaseAgent {
       model: string,
     ): number | undefined =>
       sessionContextWindowBudget
-      ?? this.deps.resolveModelContextLimit?.(source, model)
+      ?? resolveModelContextLimit(source, model)
       ?? undefined;
     const startupWorkingContextWindow = effectiveWorkingContextWindow(authProviderId, opts.model);
     const nativeModel = nativeProviders.find((provider) => provider.id === initialProvider)?.models
@@ -3134,6 +3141,7 @@ export class PiAgent extends BaseAgent {
         remote,
         fileOps,
         preview: true,
+        resolveModelContextLimit,
         contextWindow: startupContextWindow,
         workingContextWindow: startupWorkingContextWindow,
         sessionContextWindowBudget,
@@ -3155,6 +3163,7 @@ export class PiAgent extends BaseAgent {
       authProviderId,
       {
         remote, fileOps, contextWindow: startupContextWindow,
+        resolveModelContextLimit,
         workingContextWindow: startupWorkingContextWindow,
         sessionContextWindowBudget,
         piCompactionPct: sessionPiAutoCompactPct,
@@ -5200,7 +5209,7 @@ export class PiAgent extends BaseAgent {
         const workingContextWindow = effectiveWorkingContextWindow(gatewaySource, runtimeModel.id);
         const contextWindow = Math.max(
           runtimeModel.contextWindow,
-          this.deps.resolveModelContextLimit?.(gatewaySource, runtimeModel.id) ?? 0,
+          resolveModelContextLimit(gatewaySource, runtimeModel.id) ?? 0,
         );
         const maxOutputTokens = runtimeModel.maxOutputTokens && runtimeModel.maxOutputTokens > 0
           ? runtimeModel.maxOutputTokens
@@ -5234,7 +5243,7 @@ export class PiAgent extends BaseAgent {
       const workingContextWindow = effectiveWorkingContextWindow(source, catalogModel);
       const contextWindow = Math.max(
         baseContextWindow,
-        this.deps.resolveModelContextLimit?.(source ?? provider, catalogModel) ?? 0,
+        resolveModelContextLimit(source ?? provider, catalogModel) ?? 0,
       );
       const maxOutputTokens = nativeSpec?.maxTokens && nativeSpec.maxTokens > 0
         ? nativeSpec.maxTokens
@@ -7050,7 +7059,7 @@ export class PiAgent extends BaseAgent {
     ): number => {
       const settings = JSON.parse(buildPiSettingsJsonContent(window,
         effectivePiCompactionPct(source, model, policy), [],
-        budget ?? this.deps.resolveModelContextLimit?.(source, model) ?? undefined));
+        budget ?? resolveModelContextLimit(source, model) ?? undefined));
       return settings.compaction?.reserveTokens ?? PI_NATIVE_DEFAULT_RESERVE_TOKENS;
     };
     const desiredRouterCompactionOverride = (
@@ -7231,7 +7240,7 @@ export class PiAgent extends BaseAgent {
       const knownDescriptor = this.deps.resolvePiRuntimeModelDescriptor
         ? this.deps.resolvePiRuntimeModelDescriptor(sourceId, model)
         : this.capabilities.availableModels.find((candidate) => candidate.id === model);
-      const workingWindow = this.deps.resolveModelContextLimit?.(sourceId, model) ?? 0;
+      const workingWindow = resolveModelContextLimit(sourceId, model) ?? 0;
       let configuredWindow = nativeModel ? nativeModel.contextWindow ?? 128_000
         : knownDescriptor?.contextWindow ?? (sameRoute && gateway ? retainedLiveGatewayModel?.contextWindow : undefined);
       if (inheritsNativeWindow) {
@@ -7273,9 +7282,10 @@ export class PiAgent extends BaseAgent {
           ?? retainedRuntimeModel) : retainedLiveGatewayModel,
         gateway ? requestedProviderId : authProviderId,
         { remote, fileOps, preview: true,
+          resolveModelContextLimit,
           allowedModelIds: hosted?.guestProvider?.modelIds,
           contextWindow: targetContextWindow ?? ctx.contextWindow ?? startupContextWindow,
-          workingContextWindow: previewBudget ?? this.deps.resolveModelContextLimit?.(sourceId, model) ?? undefined,
+          workingContextWindow: previewBudget ?? resolveModelContextLimit(sourceId, model) ?? undefined,
           sessionContextWindowBudget: previewBudget,
           piCompactionPct: sessionPiAutoCompactPct,
           compactionPolicy: previewPolicy,
@@ -7423,6 +7433,7 @@ export class PiAgent extends BaseAgent {
           nextGateway ? (nextDescriptor ?? retainedLiveGatewayModel ?? retainedRuntimeModel) : retainedLiveGatewayModel,
           nextGateway ? requestedProviderId : authProviderId,
           { remote, fileOps, contextWindow: nextDescriptor?.contextWindow ?? ctx.contextWindow,
+            resolveModelContextLimit,
             allowedModelIds: hosted?.guestProvider?.modelIds,
             workingContextWindow: effectiveWorkingContextWindow(sourceId, model),
             sessionContextWindowBudget,
