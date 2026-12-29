@@ -131,6 +131,7 @@ describe('project core memory budget', () => {
   });
 
   it.each([
+    '- README.md must never contain credentials.', '- 项目.md 不要放入真实姓名。',
     '- Keep releases private.', '* CI/CD must stay private.', '+ 优先选择安静的房间。',
     '- **Keep releases private.**', '- _Quiet rooms only._', '- [ ] Ask first.', '- [x] **先征求确认。**',
     '1. *Prefer tea.*', '> “Keep releases private.”',
@@ -143,6 +144,7 @@ describe('project core memory budget', () => {
   });
 
   it.each([
+    ['filename in prose', `archive/${'项目-'.repeat(28)}.md must stay private.`],
     ['nested', `archive/${'topic-'.repeat(12)}.md`],
     ['overlong', `${'topic-'.repeat(25)}.md`],
     ['quoted', `\`archive/${'topic-'.repeat(12)}.md\``],

@@ -21,9 +21,15 @@ function topicPointer(line: string): string | undefined {
 function reserveLeadingPreference(line: string, available: number) {
   const marker = /^(?:(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)?[*_~]*/.exec(line)?.[0] ?? '';
   const text = line.slice(marker.length);
-  if (/^!?\[[^\]]*\]\(/.test(text) || /^\S+\.md(?:[`*_~?#]|\s|$)/i.test(text)) return;
-  if (coreCommentState(line) !== 'none') return;
-  return { line, markerBytes: marker.length, reservedBytes: Math.ceil(available / 2) };
+  if (/^!?\[[^\]]*\]\(/.test(text) || coreCommentState(line) !== 'none') return;
+  const filename = /^\S+\.md(?=[`*_~?#]|\s|$)/i.exec(text)?.[0];
+  let markerBytes = marker.length;
+  if (filename) {
+    const separator = /^[ \t]+(?=\S)/.exec(text.slice(filename.length));
+    if (!separator) return;
+    markerBytes += Buffer.byteLength(filename) + separator[0].length;
+  }
+  return { line, markerBytes, reservedBytes: Math.ceil(available / 2) };
 }
 
 function fitCoreIndex(raw: string, indexPath: string, maxBytes: number): string {
