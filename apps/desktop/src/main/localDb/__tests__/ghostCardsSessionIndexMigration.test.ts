@@ -13,7 +13,9 @@ vi.mock('electron', () => ({ app: { getPath: () => '/unused' } }));
 
 const store = await import('../../cindy-brain/cardStoreDb');
 
-const VERSION_BEFORE_INDEX = 184;
+const INDEX_MIGRATION_SEQ = 185;
+const VERSION_BEFORE_INDEX = INDEX_MIGRATION_SEQ - 1;
+const STATS_STATES = ['no-stats', 'stats-from-before-upgrade', 'fresh-stats'];
 const TASKS = 60;
 const CARDS_PER_TASK = 20;
 const TARGET = 'task-7';
@@ -27,10 +29,15 @@ describeWithDb('ghost_cards session index migration', () => {
   let db: GhostCardDb;
   let captured: Array<{ sql: string; params: unknown[] }>;
 
-  const pending = () => listMigrations(drizzleDir).filter(m => m.seq > VERSION_BEFORE_INDEX);
+  const pending = () => listMigrations(drizzleDir).filter(m => m.seq === INDEX_MIGRATION_SEQ);
   const upgrade = () => runMigrationReplay(sqlite, {
     drizzleDir, currentVersion: VERSION_BEFORE_INDEX, pending: pending(),
   });
+  const upgradeWithStats = (stats: string) => {
+    if (stats === 'stats-from-before-upgrade') sqlite.exec('ANALYZE');
+    upgrade();
+    if (stats === 'fresh-stats') sqlite.exec('ANALYZE');
+  };
   const reads = {
     listGhostCardsBySession: () => store.listGhostCardsBySession(TARGET, db),
     listTaskShortcutCards: () => store.listTaskShortcutCards(TARGET, db),
@@ -84,7 +91,10 @@ describeWithDb('ghost_cards session index migration', () => {
   afterEach(() => sqlite.close());
 
   it('upgrades without a full database backup and keeps every read result and its order', async () => {
-    expect(pending().length).toBeGreaterThan(0);
+    expect(pending()).toEqual([expect.objectContaining({
+      fileName: '0185_ghost_cards_session_index.sql',
+      tsScriptPath: expect.stringMatching(/0185_ghost_cards_session_index\.ts$/),
+    })]);
     expect(decideMigrationBackupRequirement({
       currentVersion: VERSION_BEFORE_INDEX, pending: pending(), betaPinRequired: false,
     })).toMatchObject({ requiresBackup: false, reason: 'additive-only' });
@@ -99,13 +109,26 @@ describeWithDb('ghost_cards session index migration', () => {
     expect(sqlite.prepare('SELECT count(*) FROM ghost_cards').pluck().get()).toBe(TASKS * CARDS_PER_TASK);
   });
 
-  it.each(['no-stats', 'stats-from-before-upgrade', 'fresh-stats'])('reads one task without scanning every card: %s', async (stats) => {
-    if (stats === 'stats-from-before-upgrade') sqlite.exec('ANALYZE');
-    upgrade();
-    if (stats === 'fresh-stats') sqlite.exec('ANALYZE');
+  it.each(STATS_STATES)('reads one task without scanning every card: %s', async (stats) => {
+    upgradeWithStats(stats);
     for (const [name, plan] of Object.entries(await plans())) {
       expect(plan, name).not.toMatch(/\bSCAN ghost_cards\b/);
       expect(plan, name).toContain('USING INDEX ghost_cards_session_id_idx (session_id=?)');
     }
+  });
+
+  it.each(STATS_STATES)('keeps the later of two same-millisecond cards as the last shortcut candidate: %s', async (stats) => {
+    const insert = sqlite.prepare(
+      "INSERT INTO ghost_cards (call_id, ghost_id, session_id, html, height, v, updated_at) VALUES (?, 'g1', 'boundary', ?, 100, 1, ?)",
+    );
+    sqlite.transaction(() => {
+      insert.run('c0', '<p>card</p>', 5_000);
+      insert.run('c1', SHORTCUT_HTML, 5_000);
+      for (let card = 0; card < 255; card += 1) insert.run(`newer-${card}`, '<p>card</p>', 6_000 + card);
+    })();
+    const shortcuts = async () => (await store.listTaskShortcutCards('boundary', db)).map(card => card.callId);
+    expect(await shortcuts()).toEqual(['c1']);
+    upgradeWithStats(stats);
+    expect(await shortcuts()).toEqual(['c1']);
   });
 });
