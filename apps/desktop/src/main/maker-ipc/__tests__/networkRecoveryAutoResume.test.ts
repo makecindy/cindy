@@ -1676,6 +1676,95 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     },
   );
 
+  it('skips persisting the conflict skip key when a scheduler-managed input is excluded from queue snapshots', async () => {
+    const now = Date.now();
+    const sid = 'bot-conflict-scheduler-skip';
+    const conflict = Object.assign(new Error(`[MODEL_SELECTION_UNAVAILABLE] ${ORIGINAL_SUBSCRIPTION_REQUIRED_MESSAGE}`), {
+      code: 'MODEL_SELECTION_UNAVAILABLE',
+      reason: 'BOUND_CODEX_SUBSCRIPTION',
+    });
+    let savedSnapshot: {
+      items: AgentInputQueuedMessage[];
+      orcaReportsStopped: boolean;
+      queuePausedByUser: boolean;
+    } = { items: [], orcaReportsStopped: false, queuePausedByUser: false };
+    let savedAppliedKey: string | undefined;
+
+    const createStack = (holdFirstApply?: Promise<void>) => {
+      let applyCalls = 0;
+      const appliedApply = vi.fn(async () => {
+        applyCalls += 1;
+        if (applyCalls === 1 && holdFirstApply) await holdFirstApply;
+        throw conflict;
+      });
+      const dispatched: string[] = [];
+      let coordinator!: AgentInputCoordinator;
+      const reconcile = createBotModelRouteReconciler({
+        ownerEpoch: () => 'owner',
+        read: async () => ({
+          chain: [{ harness: 'codex', model: 'gpt-5', providerId: 'openai-sub-b', effort: 'medium', fastMode: false }],
+          current: { agentKind: 'codex', model: 'gpt-5', providerId: 'openai', effort: 'medium', fastMode: false },
+          hasRuntimeOverride: false,
+        }),
+        apply: appliedApply,
+        beforeRememberConflict: (sessionId) => coordinator.persistBoundCodexSubscriptionConflictBarrier(sessionId),
+        applied: {
+          get: async () => savedAppliedKey,
+          set: async (_id, key) => { savedAppliedKey = key; },
+        },
+      });
+      coordinator = new AgentInputCoordinator(createCoordinatorDeps({
+        now: () => now + 60_000,
+        loadQueueSnapshot: async () => ({
+          items: structuredClone(savedSnapshot.items),
+          orcaReportsStopped: savedSnapshot.orcaReportsStopped,
+          queuePausedByUser: savedSnapshot.queuePausedByUser,
+        }),
+        persistQueueSnapshot: async (_id, items, orcaReportsStopped = false, queuePausedByUser = false) => {
+          savedSnapshot = {
+            items: structuredClone(items),
+            orcaReportsStopped,
+            queuePausedByUser,
+          };
+        },
+        sendToAgent: async (sessionId, _wireMsg, _createOpts, sendOpts) => {
+          await reconcile(sessionId);
+          dispatched.push(sendOpts?.persistUserMessage?.clientId ?? 'unknown');
+          await sendOpts?.persistUserMessage?.onPersisted?.(sendOpts.signal);
+          return { kind: 'session-dispatch' as const, source: 'test', dispatched: true as const };
+        },
+      }));
+      return { coordinator, appliedApply, dispatched };
+    };
+
+    let releaseFirstApply!: () => void;
+    const firstApplyGate = new Promise<void>((resolve) => { releaseFirstApply = resolve; });
+    const live = createStack(firstApplyGate);
+    await live.coordinator.ensureQueueRestored(sid);
+    await live.coordinator.enqueue(sid, {
+      ...makeQueuedItem('sched-1', 'scheduled check'),
+      hostAcceptedAtMs: now - 60_000,
+      origin: { kind: 'scheduler', scheduleId: 'sched-1', scheduleName: 'nightly', runId: 'run-1' },
+    });
+    await vi.waitFor(() => expect(live.appliedApply).toHaveBeenCalledOnce());
+    await live.coordinator.enqueue(sid, { ...makeQueuedItem('follow-up', 'next'), hostAcceptedAtMs: now - 30_000 });
+    releaseFirstApply();
+    await vi.waitFor(() => expect(live.coordinator.getProjection(sid).error).toBe(conflict.message));
+    expect(live.dispatched).toEqual([]);
+    expect(savedSnapshot.items.map(item => item.clientId)).toEqual(['follow-up']);
+    expect(savedSnapshot.queuePausedByUser).toBe(false);
+    expect(savedAppliedKey).toBeUndefined();
+
+    const restarted = createStack();
+    await restarted.coordinator.ensureQueueRestored(sid);
+    expect(restarted.coordinator.resumeRestoredQueueForStartup(sid)).toBe(true);
+    await vi.waitFor(() => expect(restarted.coordinator.getProjection(sid).error).toBe(conflict.message));
+    expect(restarted.dispatched).toEqual([]);
+    expect(restarted.appliedApply).toHaveBeenCalledOnce();
+    expect(savedSnapshot.queuePausedByUser).toBe(true);
+    expect(savedAppliedKey).toBeTruthy();
+  });
+
   it('settles a classified network failure that expired while Desktop was closed without restarting the turn', async () => {
     const sessionId = 'expired-model-recovery';
     const coordinator = new AgentInputCoordinator(createCoordinatorDeps());

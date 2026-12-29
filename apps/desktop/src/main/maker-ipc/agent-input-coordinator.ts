@@ -2097,17 +2097,25 @@ export class AgentInputCoordinator {
   ): Promise<'persisted' | 'memory-only' | 'skip'> {
     const state = this.states.get(sessionId);
     const active = state?.activeTurn;
+    const activeItem = active?.item;
     if (
-      !state || !active || !active.sendStarted || active.persisted || !active.item ||
-      active.item.autoResume || active.stoppedByUser || state.queueAbortPending
+      !state || !active || !active.sendStarted || active.persisted || !activeItem ||
+      activeItem.autoResume || active.stoppedByUser || state.queueAbortPending ||
+      !this.computeQueueSnapshotItems(sessionId, state).some(saved => saved.clientId === activeItem.clientId)
     ) {
       return 'skip';
     }
-    this.boundCodexSubscriptionConflicts.add(active.item);
+    this.boundCodexSubscriptionConflicts.add(activeItem);
     if (!this.deps.persistQueueSnapshot) return 'persisted';
     if (!this.restoredQueueSessions.has(sessionId)) return 'memory-only';
     await this.maybePersistQueueSnapshot(sessionId);
     await this.deps.awaitQueuePersistence?.(sessionId);
+    if (
+      this.states.get(sessionId) !== state || state.activeTurn !== active || active.persisted ||
+      active.stoppedByUser || state.queueAbortPending || !this.boundCodexSubscriptionConflicts.has(activeItem)
+    ) {
+      return 'skip';
+    }
     return 'persisted';
   }
 
