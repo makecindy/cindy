@@ -88,12 +88,6 @@ export function isInside(child: string, parent: string): boolean {
   return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
 }
 
-function samePhysicalPath(left: string, right: string): boolean {
-  const resolvedLeft = realPathOrAncestor(left);
-  const resolvedRight = realPathOrAncestor(right);
-  return isInside(resolvedLeft, resolvedRight) && isInside(resolvedRight, resolvedLeft);
-}
-
 function stripAliasPrefix(input: string, from: string): string | null {
   const normalizedInput = input.replace(/\\/g, '/');
   const normalizedFrom = from.replace(/\\/g, '/').replace(/\/+$/, '');
@@ -1897,17 +1891,6 @@ export class ExecutorWorkspace {
         throw new ExecutorPathError(
           `Path appears to URL-encode the remote workspace path (for example %20 instead of a space). Use the literal workspace path: ${this.toAgentPath(this.workingDir)}`,
         );
-      }
-    }
-    if (path.isAbsolute(expanded) && !this.isInsideVirtualRoot(normalized)) {
-      const projected = this.toAgentPath(normalized);
-      const canonical = projected === normalized ? null : this.localPathFromAgent(projected);
-      if (
-        canonical !== null
-        && path.resolve(expanded) !== path.resolve(canonical)
-        && samePhysicalPath(expanded, canonical)
-      ) {
-        return path.resolve(this.mapAlias(baseDir), canonical);
       }
     }
     if (this.isInsideVirtualRoot(normalized) || this.isInsideVirtualRoot(expanded)) {

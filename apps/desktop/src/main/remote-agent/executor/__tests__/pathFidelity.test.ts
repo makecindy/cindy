@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import type { AgentEvent, InteractionDecision, InteractionRequest } from '@cindy/maker-core';
 import type { Link, Root } from 'mdast';
@@ -126,6 +127,26 @@ describe('remote provider file paths', () => {
       });
       expect(edit.isError).toBeFalsy();
       expect(fs.readFileSync(note, 'utf8')).toBe('after');
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it('preserves a final home symlink entry when mapping exec-server remove paths', async () => {
+    const home = path.join(root, 'actual-home');
+    const homeLink = path.join(root, 'home-link');
+    const workingDir = path.join(home, 'project');
+    fs.mkdirSync(workingDir, { recursive: true });
+    fs.symlinkSync(home, homeLink, process.platform === 'win32' ? 'junction' : 'dir');
+    const { workspace, executor } = setup(workingDir);
+    const shortHome = `${VIRTUAL_ROOT}/home`;
+    workspace.addAliases([{ from: shortHome, to: home }, { from: shortHome, to: homeLink }]);
+    try {
+      const removePath = pathToFileURL(homeLink).href;
+      expect(workspace.toAgentPath(homeLink)).toBe(shortHome);
+      expect(workspace.resolve(homeLink)).toBe(homeLink);
+      expect(mapExecServerParams({ path: removePath }, workspace, 'fs/remove')).toEqual({ path: removePath });
+      expect(fs.lstatSync(homeLink).isSymbolicLink()).toBe(true);
     } finally {
       await executor.close();
     }
