@@ -30,6 +30,7 @@ interface World {
   targetOld: boolean;
   publicIp: string;
   reachableHosts: string[] | null;
+  otherSshHost?: string;
   controlDisabled: boolean;
   busy: number;
   hold: { promise: Promise<void>; release(): void } | null;
@@ -131,7 +132,11 @@ function makeController(): SshAccessController {
     peer: (deviceId) => (deviceId === TARGET && w.peerKnown ? { desktop: true, name: w.peerName } : null),
     controlDisabled: () => w.controlDisabled,
     invoke,
-    probeAddress: async (host) => { w.probedHosts.push(host); return w.reachableHosts?.includes(host) ?? true; },
+    probeAddress: async (host, _port, fingerprint) => {
+      w.probedHosts.push(host);
+      if (fingerprint !== undefined && (host === w.otherSshHost || fingerprint !== HOST_KEY_FP)) return false;
+      return w.reachableHosts?.includes(host) ?? true;
+    },
     hostAliases: async () => new Map([...w.hosts].map(([alias, host]) => [alias, host.managed ? host.spec?.hostKeyAlias ?? null : null])),
     hostIdentityFile: async (alias) => {
       const host = w.hosts.get(alias);
@@ -589,6 +594,31 @@ describe('SSH access controller: reaching a device whose addresses do not answer
     }
     expect(w.tunnelPorts.size).toBe(route === 'tunnel' ? 1 : 0);
     expect(w.invokes.slice(calls).map((request) => request.action)).toEqual(['status']);
+  });
+
+  it('keeps the working tunnel when another SSH server answers on the cached LAN address', async () => {
+    w.reachableHosts = [];
+    await startReady();
+    const port = w.tunnelPorts.get(TARGET);
+    const calls = w.invokes.length;
+    w.otherSshHost = '10.0.0.5';
+    w.reachableHosts = [w.otherSshHost];
+    target.peerOnline(w.self);
+    await flush();
+    expect(hostSpec()).toMatchObject({ hostname: '127.0.0.1', port });
+    expect(w.tunnelPorts.get(TARGET)).toBe(port);
+    expect(w.invokes).toHaveLength(calls);
+  });
+
+  it('skips a mismatched first candidate when selecting a direct route after a tunnel', async () => {
+    w.reachableHosts = [];
+    await startReady();
+    w.otherSshHost = '203.0.113.7';
+    w.reachableHosts = [w.otherSshHost, '10.0.0.5'];
+    target.peerOnline(w.self);
+    await flush();
+    expect(hostSpec()).toMatchObject({ hostname: '10.0.0.5', port: 22, hostKeyFingerprint: HOST_KEY_FP });
+    expect(w.tunnelPorts.size).toBe(0);
   });
 
   it('returns to LAN after same-revision reconnects away from home and back', async () => {

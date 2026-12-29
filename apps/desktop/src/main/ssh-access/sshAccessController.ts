@@ -62,7 +62,7 @@ export interface SshAccessControllerPorts {
   peer(deviceId: string): SshAccessControllerPeer | null;
   controlDisabled(deviceId: string): boolean;
   invoke(deviceId: string, request: SshAccessRequest): Promise<InvokeResult>;
-  probeAddress(host: string, port: number): Promise<boolean>;
+  probeAddress(host: string, port: number, fingerprint?: string): Promise<boolean>;
   hostAliases(): Promise<ReadonlyMap<string, string | null>>;
   hostIdentityFile(alias: string): Promise<string | null>;
   keyFileExists(file: string): Promise<boolean>;
@@ -410,9 +410,11 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     const endpoint = status.endpoint!;
     const hostKeyAlias = deviceHostKeyAlias(deviceId);
     const hostKey = pinnedHostKey(endpoint.hostKeys);
+    const replacingTunnel = record?.targets[deviceId]?.endpoint?.transport === 'tunnel';
+    const fingerprint = replacingTunnel && hostKey ? sshKeyFingerprint(hostKey) : undefined;
     const candidates = endpoint.addresses.filter((address) => !isBenchmarkFakeIp(address.host));
     const reachable = await Promise.all(candidates.map(async (address) =>
-      (await ports.probeAddress(address.host, endpoint.port)) ? address.host : null));
+      (await ports.probeAddress(address.host, endpoint.port, fingerprint)) ? address.host : null));
     assertCurrent(captured);
     const hostname = reachable.find((host): host is string => host !== null);
     const tunnel = !hostname && !!status.transports?.includes('tunnel');
@@ -603,9 +605,17 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
       && target.status === 'ready' && target.hostAdded && tunnelCurrent(deviceId, target) && !hasFakeIpDirectEndpoint(target)) {
       const endpoint = target.endpoint;
       const candidates = tunnelCandidates.get(deviceId);
-      const reuse = endpoint?.transport === 'direct'
-        ? await ports.probeAddress(endpoint.hostname, endpoint.port)
-        : candidates && !(await Promise.all(candidates.hosts.map((host) => ports.probeAddress(host, candidates.port)))).some(Boolean);
+      let reuse = false;
+      if (endpoint?.transport === 'direct') {
+        reuse = await ports.probeAddress(endpoint.hostname, endpoint.port);
+      } else if (endpoint && candidates) {
+        const hostKey = pinnedHostKey(endpoint.hostKeys);
+        if (hostKey) {
+          const fingerprint = sshKeyFingerprint(hostKey);
+          const matches = await Promise.all(candidates.hosts.map((host) => ports.probeAddress(host, candidates.port, fingerprint)));
+          reuse = !matches.some(Boolean);
+        }
+      }
       assertCurrent(captured);
       if (reuse) {
         if (nameStale(deviceId, target)) await followRename(captured, deviceId, target, key);
