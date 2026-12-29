@@ -280,4 +280,20 @@ describe('column resize safety', () => {
     expect(view.state.doc.toString()).toContain('x\\\\\\\\\\|y');
     expect(view.state.doc.toString()).toContain('p\\\\\\|q');
   });
+
+  it('commits cells with long backslash runs before unrelated pipes linearly', ({ onTestFinished }) => {
+    const longBackslashes = '\\'.repeat(40_000);
+    const view = mountTable('| Name | Status |\n| --- | --- |\n| alpha | ready |');
+    onTestFinished(() => view.destroy());
+
+    const cell = view.dom.querySelector<HTMLTableCellElement>('td')!;
+    cell.tabIndex = -1;
+    cell.focus();
+    cell.textContent = `${longBackslashes}x|y`;
+    cell.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    cell.blur();
+
+    expect(view.dom.querySelector<HTMLTableCellElement>('td')?.textContent).toBe(`${longBackslashes}x|y`);
+    expect(view.state.doc.toString()).toContain(`| ${longBackslashes}x\\|y | ready`);
+  });
 });

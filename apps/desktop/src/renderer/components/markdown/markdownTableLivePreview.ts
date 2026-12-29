@@ -282,33 +282,76 @@ function hasOddBackslashCount(count: number): boolean {
   return count % 2 === 1;
 }
 
-const TABLE_PIPE_ESCAPE_RUN = /\\+(?=\|)/g;
-const TABLE_PIPE_WITH_BACKSLASHES = /(\\*)(\|)/g;
-
 function tablePipeVisibleBackslashCount(backslashes: number): number {
   return Math.floor((backslashes - 1) / 2);
 }
 
+function forEachTablePipeBackslashRun(
+  source: string,
+  visit: (runStart: number, runEnd: number) => void,
+): void {
+  if (!source.includes('|') || !source.includes('\\')) return;
+  let index = 0;
+  while (index < source.length) {
+    if (source[index] !== '\\') {
+      index++;
+      continue;
+    }
+    const runStart = index;
+    while (index < source.length && source[index] === '\\') index++;
+    if (index < source.length && source[index] === '|') {
+      visit(runStart, index);
+    }
+  }
+}
+
 function tableCellEditingText(source: string): string {
-  return source.replace(TABLE_PIPE_ESCAPE_RUN, (backslashes) =>
-    backslashes.slice(0, tablePipeVisibleBackslashCount(backslashes.length)),
-  );
+  if (!source.includes('|') || !source.includes('\\')) return source;
+  let result = '';
+  let cursor = 0;
+  forEachTablePipeBackslashRun(source, (runStart, runEnd) => {
+    const visibleEnd = runStart + tablePipeVisibleBackslashCount(runEnd - runStart);
+    result += source.slice(cursor, visibleEnd);
+    cursor = runEnd;
+  });
+  return cursor === 0 ? source : result + source.slice(cursor);
 }
 
 function tableCellSourceText(text: string): string {
-  return text.replace(TABLE_PIPE_WITH_BACKSLASHES, (_match, backslashes: string, pipe: string) =>
-    `${backslashes}${backslashes}\\${pipe}`,
-  );
+  if (!text.includes('|')) return text;
+  let result = '';
+  let cursor = 0;
+  let index = 0;
+  while (index < text.length) {
+    if (text[index] === '\\') {
+      const runStart = index;
+      while (index < text.length && text[index] === '\\') index++;
+      if (index < text.length && text[index] === '|') {
+        const backslashes = text.slice(runStart, index);
+        result += text.slice(cursor, runStart) + backslashes + backslashes + '\\|';
+        index++;
+        cursor = index;
+      }
+      continue;
+    }
+    if (text[index] === '|') {
+      result += text.slice(cursor, index) + '\\|';
+      index++;
+      cursor = index;
+      continue;
+    }
+    index++;
+  }
+  return cursor === 0 ? text : result + text.slice(cursor);
 }
 
 function tableCellEditingOffset(source: string, offset: number): number {
   let result = offset;
-  for (const match of source.matchAll(TABLE_PIPE_ESCAPE_RUN)) {
-    const hiddenFrom = match.index;
-    const hiddenTo = match.index + match[0].length - tablePipeVisibleBackslashCount(match[0].length);
-    if (hiddenFrom >= offset) break;
-    result -= Math.min(offset, hiddenTo) - hiddenFrom;
-  }
+  forEachTablePipeBackslashRun(source, (runStart, runEnd) => {
+    const hiddenFrom = runStart + tablePipeVisibleBackslashCount(runEnd - runStart);
+    if (hiddenFrom >= offset) return;
+    result -= Math.min(offset, runEnd) - hiddenFrom;
+  });
   return result;
 }
 
@@ -319,10 +362,10 @@ function collectCellInlineMarkerRanges(
   const tokens = matchInlineMarkdownTokens(text);
   const out: Array<{ from: number; to: number }> = [];
   const base = cell.contentFrom;
-  for (const match of text.matchAll(TABLE_PIPE_ESCAPE_RUN)) {
-    const hiddenLength = match[0].length - tablePipeVisibleBackslashCount(match[0].length);
-    out.push({ from: base + match.index, to: base + match.index + hiddenLength });
-  }
+  forEachTablePipeBackslashRun(text, (runStart, runEnd) => {
+    const hiddenFrom = runStart + tablePipeVisibleBackslashCount(runEnd - runStart);
+    out.push({ from: base + hiddenFrom, to: base + runEnd });
+  });
   for (const token of tokens) {
     if (token.kind === 'break') {
       out.push({ from: base + token.start, to: base + token.end });
