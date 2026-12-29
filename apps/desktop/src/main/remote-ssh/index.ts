@@ -1341,7 +1341,8 @@ function startNetworkRecovery(): void {
     const retried = pool?.retryAfterNetworkChange() ?? [];
     if (retried.length > 0) log.info('ssh network recovery', { reason, hosts: retried });
   };
-  const stopWatch = watchNetworkChanges(() => retry('network'));
+  const onNetworkChange = () => retry('network');
+  const stopWatch = watchNetworkChanges(onNetworkChange, { onTunnelAddressesChanged: onNetworkChange });
   const onResume = () => {
     nudgeNetworkWatch();
     retry('resume');

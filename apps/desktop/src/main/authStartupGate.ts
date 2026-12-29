@@ -50,6 +50,7 @@ export async function resolveColdStartTimeoutRecovery<TCurrent, TPending, TRecov
   authChangedSinceInitialize: boolean;
   loginCommitPending: boolean;
   loginCommittedSinceInitialize: boolean;
+  refreshAccepted?: boolean;
   isStartupFallbackEpoch: (epoch: number) => boolean;
   timeoutStartEpoch: number;
   currentEpoch: number;
@@ -58,7 +59,7 @@ export async function resolveColdStartTimeoutRecovery<TCurrent, TPending, TRecov
   recover: () => Promise<TRecovered>;
 }): Promise<TCurrent | TPending | TRecovered> {
   if (input.ownerTransitionPending || input.loginCommitPending) return input.pendingState;
-  if (input.loginCommittedSinceInitialize) return input.currentState;
+  if (input.loginCommittedSinceInitialize || input.refreshAccepted) return input.currentState;
   if (input.authChangedSinceInitialize || input.currentEpoch !== input.timeoutStartEpoch) {
     if (
       input.currentEpoch === input.timeoutStartEpoch ||

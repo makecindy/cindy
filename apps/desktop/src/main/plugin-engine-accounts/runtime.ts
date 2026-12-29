@@ -2166,6 +2166,7 @@ export async function acquirePluginEngineAccount(
   const startEngineGen = syncEngineGeneration(state, engineKey);
   const bindings = keys.map(key => readPluginEngineBinding(engineKey, key)).filter(Boolean);
   let binding = bindings[0];
+  let inferredDefault = false;
   if (routedAccountId) {
     const nativeKey = options.resuming && keys.find(key => key.startsWith('native:'));
     if (nativeKey && (readPluginEngineBinding(engineKey, nativeKey)?.accountId ?? 'default') !== routedAccountId)
@@ -2173,6 +2174,9 @@ export async function acquirePluginEngineAccount(
     binding = undefined;
   } else if (bindings.some(entry => entry?.accountId !== binding?.accountId)) {
     throw new Error('The task subscription account changed');
+  } else if (!binding && options.resuming && keys.some(key => key.startsWith('native:'))) {
+    inferredDefault = true;
+    binding = { accountId: 'default', via: providerId };
   }
   const pool = effectivePluginEnginePool(engineKey);
   if (options.stayOnProvider && routedAccountId) {
@@ -2581,7 +2585,13 @@ export async function acquirePluginEngineAccount(
         assertCurrent();
       };
       assertBindCurrent();
-      await writePluginEngineBindings(engineKey, ids, selected, via, { assertCurrent: assertBindCurrent });
+      await writePluginEngineBindings(
+        engineKey,
+        ids,
+        inferredDefault ? { inferredAccountId: selected } : selected,
+        via,
+        { assertCurrent: assertBindCurrent },
+      );
       if (options.stayOnProvider) checkDispatchable(true);
       else assertCurrent();
     },

@@ -18,7 +18,7 @@ import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
 import { resolveDesktopHostedReservePercent } from '../device-link/providerShareReserveRuntime.js';
 import { readModelGroupReserveForDispatch, readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
 import { parsePluginEngineProviderId } from './ids.js';
-import { readPluginEngineBinding, readPluginEnginePool, writePluginEngineBindings } from './store.js';
+import { readPluginEngineBinding, readPluginEnginePool } from './store.js';
 import {
   acquirePluginEngineAccount,
   concretePluginQuotaModel,
@@ -527,11 +527,11 @@ export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
             options.sessionId ? `task:${options.sessionId}` : '',
             options.resumeSessionId ? `native:${options.resumeSessionId}` : '',
           ].filter(Boolean);
-          if (!routedAccountId && options.resumeSessionId && !keys.some(key => readPluginEngineBinding(ref.engineKey, key))) {
-            if (hosted && (ref.suffix !== null || options.deviceHosted?.guest)) {
+          if (hosted && !routedAccountId && options.resumeSessionId && !keys.some(key => readPluginEngineBinding(ref.engineKey, key))) {
+            if (ref.suffix !== null || options.deviceHosted?.guest) {
               throw new AgentStartupStoppedError(new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable'));
             }
-            if (hosted && !isPluginEngineDefaultAccountOnBase(ref.engineKey)) {
+            if (!isPluginEngineDefaultAccountOnBase(ref.engineKey)) {
               const pool = readPluginEnginePool(ref.engineKey);
               const defaultAccount = pool?.accounts.find(entry => entry.id === 'default');
               const canProbeDefault = Boolean(
@@ -547,26 +547,6 @@ export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
               }
               if (!isPluginEngineDefaultAccountOnBase(ref.engineKey)) {
                 throw new AgentStartupStoppedError(new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable'));
-              }
-            }
-            if (!keys.some(key => readPluginEngineBinding(ref.engineKey, key))) {
-              const resumeEngineGen = getPluginHarnessRegistry().engineGeneration?.(ref.engineKey);
-              try {
-                await writePluginEngineBindings(ref.engineKey, keys, 'default', ref.providerId, {
-                  onlyIfUnbound: true,
-                  assertCurrent: () => {
-                    if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) {
-                      throw new Error('Subscription account owner changed');
-                    }
-                    if (hosted && (!pluginEngineHasAccountPool(ref.engineKey)
-                      || (resumeEngineGen !== undefined && getPluginHarnessRegistry().engineGeneration?.(ref.engineKey) !== resumeEngineGen)
-                      || !isPluginEngineDefaultAccountOnBase(ref.engineKey))) {
-                      throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
-                    }
-                  },
-                });
-              } catch (error) {
-                throw new AgentStartupStoppedError(error);
               }
             }
           }

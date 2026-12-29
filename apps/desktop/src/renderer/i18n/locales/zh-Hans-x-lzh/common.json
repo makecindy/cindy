@@ -3450,6 +3450,22 @@
       "harnessUpdateAvailable": "有新版",
       "harnessCheck": "察更新",
       "harnessCheckedAt": "前察：{{time}}",
+      "harnessUninstallButton": "卸除 {{name}}",
+      "harnessCleanupResidualButton": "清扫余档",
+      "harnessUninstallTitle": "卸除 {{name}}",
+      "harnessUninstallDescription": "将删去 Cindy 于本机所托管之 {{name}} CLI 诸档，止现用 {{name}} 之本机诸务，并闭后台自下之能。日后可随时复装于此。",
+      "harnessUninstallConfirm": "确认卸除",
+      "harnessUninstalling": "卸除中…",
+      "harnessUninstalledToast": "已卸除 {{name}} 并闭自动下载",
+      "harnessUninstallPartialToast": "已闭 {{name}} 自动下载，然尚有残档见占，重启 Cindy 后可再行卸除。",
+      "harnessUninstallFailed": "卸除 {{name}} 未遂，请稍后再试。",
+      "harnessUninstalledFootnote": "已自本机卸除，不复自动预下或更新。",
+      "harnessEnvDisabledFootnote": "已由环境变量禁用，不复自动下载。",
+      "harnessInstallButton": "装设 {{name}}",
+      "harnessInstalling": "装设中…",
+      "harnessInstalledToast": "已装设 {{name}}",
+      "harnessInstallFailed": "装设 {{name}} 未遂，请察网络后再试。",
+      "harnessUninstalledError": "已自本机卸除。欲用之，请往「设置 → 关于」复装。",
       "logsDirLabel": "日志目录",
       "openLogsDir": "启",
       "openLogsDirTooltip": "于系统文件管理器中启日志目录",
@@ -3565,7 +3581,8 @@
       "version": {
         "loading": "方测…",
         "notReady": "尚未就绪",
-        "unknown": "未详"
+        "unknown": "未详",
+        "uninstalled": "已卸除"
       },
       "storage": {
         "dialogueDirectoryTitle": "言谈工作区",
@@ -14231,6 +14248,7 @@
     "browser": {
       "newTab": "新分页",
       "audible": "方奏音频",
+      "agentControlling": "代工方御此页",
       "urlPlaceholder": "输网址或寻之关键词",
       "goBack": "退",
       "goForward": "进",
@@ -15393,6 +15411,7 @@
       "actionFailed": "操作未竟，请稍后再试。",
       "deleteFailed": "删除未竟。",
       "localCopyDeleted": "仅删此机之同伴副本。",
+      "importedAutomationsNotRestored": "原器中下列自运未复：{{names}}。",
       "restart": "重启同伴",
       "restartDescription": "止当前之行而重备，言谈录、记忆与卷皆存。",
       "restarting": "方重启…",
@@ -17592,7 +17611,7 @@
         "remoteOffline": "「{{device}}」已离网，请俟在网后再试。",
         "remoteControlOff": "「{{device}}」未开遥驭。",
         "remoteMainTaskUnavailable": "此同伴之主差事暂不可用。请于「{{device}}」启「{{target}}」后再试。",
-        "remoteModelUnavailable": "请先于「{{device}}」定可用之常模，再试。",
+        "remoteModelUnavailable": "请于「{{device}}」启「模型供方 → 智能路由 → 同伴之模型」，择一可用之常模，乃复试复制。",
         "cindyBlocked": "常设 Cindy 本身不可跨机复录。",
         "failed": "未能录「{{name}}」之置至「{{device}}」，请再试。",
         "partialRemoteCreate": "已于「{{device}}」立「{{createdName}}」，然写设未竟。确下项可续更之。"
@@ -24859,6 +24878,7 @@
       "singlePrompt": "请为我查察下述受阻之自动差事，明其缘由与今可用之解法：\n\n自动差事：{{name}}\n{{details}}\n\n请先以自动差事、订阅用量、供方与日志诸具核查实况及尚有余裕之替选；先陈明断语与建议，列简目待我一覆确认后，再易设定、换模型之源或重行。",
       "multiPrompt_other": "请为我查察下述 {{count}} 桩受阻之自动差事，综其共因与各况，并明今可用之解法：\n\n{{details}}\n\n请先以自动差事、订阅用量、供方与日志诸具核查实况及尚有余裕之替选；先陈明断语与建议，列简目待我一覆确认后，再易设定、换模型之源或重行。"
     },
+    "permissionAutoPaused": "连行 {{runs}} 次，工具之请{{tools}}皆无人准，故已自停。请改用「自审」或允其用此工具，再续此务。",
     "groupRunPending": "计划已执行成功；群投递待确认。请在执行电脑的自动化详情中查看。",
     "groupRunHistory": "有一次运行的结果因等待群投递确认而保留在记录里。确认仅对今后的运行生效。",
     "groupConfirmOnDevice": "请在「{{device}}」上打开此计划的自动化详情，核对群聊和发送身份。",
@@ -27706,7 +27726,7 @@
     },
     "requirements": {
       "platform": "支 Windows x64、macOS x64/arm64、Linux x64/arm64，须于相应系统上构建。",
-      "git": "须可行之 Git 2.x 或更新之版，无须 GitHub 名籍。",
+      "git": "须可行之 Git 2.36 或更新之版，若版过旧请先升级 Git；无须 GitHub 名籍。",
       "gitLfs": "须 Git LFS，以取源代码中之大型文件。",
       "node": "须 Node.js ≥ 22.12。",
       "pnpm": "须 pnpm ≥ 10.7 且 < 11；宜 10.33.2。检查时禁自动下载。",
@@ -29665,6 +29685,7 @@
   "crashDiagnosis": {
     "title": "Cindy 前次异常而止",
     "description": "欲究其因乎？将取退出之记与已隐敏文之日志，备为差事草稿，阅定乃发。强止或断电，亦可致此。",
+    "windowsHangHint": "若 Windows 事件查看器所载 Cindy AppHang 与此次退出同时，则知其时应用未应。",
     "windowProcessKilled": {
       "title": "Cindy 前次窗程为外所止",
       "description": "窗程为他程序或系统强止，致 Cindy 闭。欲究其因乎？将取退出之记与已隐敏文之日志，备为差事草稿，阅定乃发。"
@@ -29806,7 +29827,7 @@
     "title": "智能路由",
     "description": "合模型供方已有之数源为一项。择模型时于「智能路由」取之，此番用何源，由 Cindy 定夺。",
     "routes": "路",
-    "routesDescription": "合数源为一项。智能模型聚数指定之模型，由路择其一而用；智能供方合同家之数账号、数电脑为一，择模型如常，由路定用何者。同家者自合之。",
+    "routesDescription": "智能模型择君所定之模型。智能供方自合一家之账号与电脑，君择模型，路择来源。欲依时段换模型，先建两智能模型路由，再于常用路由之「例外」择「某时段」。",
     "sourceCount_one": "{{count}} 源",
     "sourceCount_other": "{{count}} 源",
     "strategy": {
