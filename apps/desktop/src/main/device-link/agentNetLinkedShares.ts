@@ -1133,7 +1133,7 @@ function install(s: State, link: JoinedLink): void {
       reconnectMaxMs: TRANSIENT_BACKOFF_LADDER_MS[TRANSIENT_BACKOFF_LADDER_MS.length - 1],
     },
     getWsUrl: () => route.server.replace(/^http/, 'ws') + '/api/agent-net/guest/ws',
-    transportAllowed: () => { try { guard(); return true; } catch { return false; } },
+    transportAllowed: () => { try { guard(); return s.hostOnline.get(link.shareId) !== false; } catch { return false; } },
     getToken: async () => { guard(); return 'agent-net-scoped-node'; },
     createWebSocket: async () => {
       guard();
@@ -1264,6 +1264,8 @@ function install(s: State, link: JoinedLink): void {
 }
 
 function wakeLiveShare(live: Live, reason: 'host-online' | 'network-changed' | 'system-resume' | 'agent-net-ready'): void {
+  const s = currentState();
+  if (reason !== 'host-online' && s?.hostOnline.get(live.link.shareId) === false) return;
   const now = Date.now();
   if (live.serverRetryUntil > now) return;
   if (reason === 'host-online' && now - live.lastWakeAt < HOST_RECONNECT_WAKE_FLOOR_MS) return;
@@ -1401,7 +1403,8 @@ export function linkReceivedProviderShares(input: {
   s.lastPoll = input;
   for (const share of input.received) {
     if (share.hostDeviceId) s.hostDevices.set(share.shareId, share.hostDeviceId);
-    noteHostPresence(s, share.shareId, Boolean(share.hostDeviceOnline ?? share.hostOnline));
+    const reportedOnline = share.hostDeviceOnline ?? share.hostOnline;
+    if (typeof reportedOnline === 'boolean') noteHostPresence(s, share.shareId, reportedOnline);
   }
   for (const shareId of staleJoinedShareIds(s.vault.joined, input.received, input.confirmedShareIds)) forgetJoined(s, shareId);
   if (!guestEligible()) return;

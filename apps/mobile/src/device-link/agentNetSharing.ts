@@ -54,6 +54,7 @@ interface MobileTransportServerRetry {
 interface MobileTransportBackoff {
   failures: number;
   authRejectStreak?: number;
+  hostUnavailableStreak?: number;
   retryAt: number;
   serverRetry?: MobileTransportServerRetry;
   parked?: boolean;
@@ -91,6 +92,8 @@ let current: State | null = null;
 let lifecycle = 0;
 let privateSharingRelay: { base: string; root: string } | null = null;
 const MOBILE_SHARING_4XX_BACKOFF_MS = [60_000, 2 * 60_000, 5 * 60_000, 15 * 60_000, 30 * 60_000] as const;
+const MOBILE_HOST_UNAVAILABLE_BACKOFF_MS = [15_000, 60_000, 2 * 60_000, 5 * 60_000, 15 * 60_000, 30 * 60_000] as const;
+const MOBILE_DEFAULT_SCOPED_RECONNECT_MAX_MS = 5 * 60_000;
 const MOBILE_RENEW_TRANSIENT_BACKOFF_MS = [5_000, 10_000, 30_000, 60_000, 2 * 60_000, 5 * 60_000] as const;
 const MOBILE_AUTH_REJECT_FIRST_RETRY_MS = 5_000;
 const MOBILE_PARKED_HALF_OPEN_COOLDOWN_MS = [30 * 60_000, 60 * 60_000] as const;
@@ -302,8 +305,14 @@ function dropLive(state: State, key: string): void {
 }
 function resetScopedConnection(state: State, route: Route, initialBackoff?: MobileTransportBackoff | 'single-probe'): void {
   const key = routeKey(route);
-  if (initialBackoff === 'single-probe') state.transportBackoff.set(key, { failures: 2, authRejectStreak: 2, retryAt: 0 });
-  else if (initialBackoff) state.transportBackoff.set(key, initialBackoff);
+  if (initialBackoff === 'single-probe') {
+    state.transportBackoff.set(key, {
+      failures: 2,
+      authRejectStreak: 2,
+      hostUnavailableStreak: MOBILE_HOST_UNAVAILABLE_BACKOFF_MS.length - 1,
+      retryAt: 0,
+    });
+  } else if (initialBackoff) state.transportBackoff.set(key, initialBackoff);
   else state.transportBackoff.delete(key);
   state.connections.get(key)?.stop();
   state.connections.delete(key);
@@ -1092,6 +1101,7 @@ function install(state: State, route: Route): void {
   const { client, options } = state.binding, key = routeKey(route);
   if (route.retired) { state.pins.set(key, client.registerScopedConnection(route, 'blocked')); return; }
   const scoped = new DeviceLinkClient({ ...options, scopedPeersOnly: true, frameAuth: undefined, directRuntime: undefined,
+    timing: { ...options.timing, reconnectMaxMs: options.timing?.reconnectMaxMs ?? MOBILE_DEFAULT_SCOPED_RECONNECT_MAX_MS },
     transportAllowed: () => mobileAgentNetSharingEnabled() && !state.transportBackoff.get(key)?.parked, getWsUrl: () => route.server.replace(/^http/, 'ws') + '/api/agent-net/guest/ws',
     getToken: async () => { state.guard(); return 'agent-net-scoped-native'; },
     createWebSocket: async () => {
@@ -1136,6 +1146,20 @@ function install(state: State, route: Route): void {
               ...(serverRetry ? { serverRetry } : {}),
               ...(parked ? { parked: true } : {}),
             });
+          } else if (error instanceof Error && error.message === 'AGENT_NET_SHARING_HOST_UNAVAILABLE') {
+            const hostUnavailableStreak = (currentBackoff?.hostUnavailableStreak ?? 0) + 1;
+            const delayMs = MOBILE_HOST_UNAVAILABLE_BACKOFF_MS[Math.min(hostUnavailableStreak - 1, MOBILE_HOST_UNAVAILABLE_BACKOFF_MS.length - 1)];
+            const parked = hostUnavailableStreak >= MOBILE_HOST_UNAVAILABLE_BACKOFF_MS.length && !state.unlistedGuestRoutes.has(key);
+            const retryAt = Math.max(route.kind === 'provider-share' ? serverRetryAt : 0, now + delayMs);
+            state.transportBackoff.set(key, {
+              failures: currentBackoff?.failures ?? 0,
+              ...(currentBackoff?.authRejectStreak ? { authRejectStreak: currentBackoff.authRejectStreak } : {}),
+              hostUnavailableStreak,
+              retryAt,
+              ...(serverRetry ? { serverRetry } : {}),
+              ...(parked ? { parked: true } : {}),
+            });
+            throw Object.assign(new Error('AGENT_NET_SHARING_HOST_UNAVAILABLE'), { retryAt });
           } else if (serverRetry && serverRetryAt > now) {
             state.transportBackoff.set(key, {
               failures: currentBackoff?.failures ?? 0,

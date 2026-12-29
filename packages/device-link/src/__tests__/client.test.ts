@@ -9006,6 +9006,24 @@ describe('DeviceLinkClient', () => {
     expect(h.sockets.length).toBe(0);
   });
 
+  it('waitUntilOnline:transportAllowed 返回 false 且未上线时立即 NOT_CONNECTED(不卡超时)', async () => {
+    let allowed = false;
+    const h = makeHarness({ transportAllowed: () => allowed });
+    h.client.start();
+    const startedAt = Date.now();
+    await expect(h.client.waitUntilOnline(5_000)).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+    expect(h.sockets.length).toBe(0);
+
+    allowed = true;
+    h.client.connectNow('transport-enabled');
+    await tick();
+    h.current().ack();
+    allowed = false;
+    await expect(h.client.waitUntilOnline(50)).resolves.toBeUndefined();
+    h.client.stop();
+  });
+
   it('默认行为(桌面)不受影响:不调用 connectNow/waitUntilOnline 时,断线仍按退避不提前重连', async () => {
     const h = makeHarness({ timing: { reconnectBaseMs: 50, reconnectMaxMs: 200 } });
     h.client.start();

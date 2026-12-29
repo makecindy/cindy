@@ -1326,8 +1326,8 @@ export class DeviceLinkClient {
   waitUntilOnline(timeoutMs?: number, signal?: AbortSignal): Promise<void> {
     if (signal?.aborted) return Promise.reject(signal.reason);
     if (this.status === 'online') return Promise.resolve();
-    if (this.stopped) {
-      return Promise.reject(new DeviceLinkError('NOT_CONNECTED', 'client stopped'));
+    if (this.stopped || this.opts.transportAllowed?.() === false) {
+      return Promise.reject(new DeviceLinkError('NOT_CONNECTED', this.stopped ? 'client stopped' : 'transport disabled'));
     }
     const timeout = timeoutMs ?? this.timing.requestTimeoutMs;
     return new Promise<void>((resolve, reject) => {
@@ -3343,7 +3343,7 @@ export class DeviceLinkClient {
   }
 
   private async openConnection(reason: string): Promise<void> {
-    if (this.stopped) return;
+    if (this.stopped || this.opts.transportAllowed?.() === false) return;
     if (this.deferUntilServerRetry(reason)) return;
     this.clearNetworkProbe();
     this.resetLegacyInboundQueue();
@@ -3384,7 +3384,7 @@ export class DeviceLinkClient {
     } catch (err) {
       this.log.warn('getToken failed', err);
     }
-    if (this.stopped || epoch !== this.connEpoch) return;
+    if (this.stopped || epoch !== this.connEpoch || this.opts.transportAllowed?.() === false) return;
     if (!token) {
       this.scheduleReconnect();
       return;
@@ -3622,7 +3622,7 @@ export class DeviceLinkClient {
   private scheduleReconnect(serviceRestart = false): void {
     const replacedFloorMs = this.replacedReconnectFloorMs;
     this.replacedReconnectFloorMs = 0;
-    if (this.stopped || this.reconnectTimer) return;
+    if (this.stopped || this.reconnectTimer || this.opts.transportAllowed?.() === false) return;
     if (this.systemSuspendHoldTimer) {
       this.setStatus('connecting');
       return;

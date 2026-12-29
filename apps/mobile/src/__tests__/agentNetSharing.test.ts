@@ -1212,3 +1212,91 @@ it.each([
     stop?.();
   }
 });
+
+it('backs off and parks mobile sharing connections on repeated AGENT_NET_SHARING_HOST_UNAVAILABLE and re-parks on failed single probe', async () => {
+  vi.useFakeTimers();
+  let primary: RoutedDeviceLinkClient | undefined;
+  let stop: (() => void) | undefined;
+  try {
+    const guestSubject = agentNetSharingSubject('guest', 'global', 'global');
+    const row = { sharedTaskId: receipt.resourceId, sessionId: 'remote-session', hostDeviceId: receipt.hostDeviceId,
+      ownerAccountId: 'remote-owner', title: 'Host Unavailable Park', status: 'active', revision: 1 };
+    let transportCalls = 0;
+    let requestCounter = 0;
+    fake.http.mockImplementation(async (url: string) => {
+      if (url.endsWith('/join')) return Response.json({ sharedTaskId: receipt.resourceId, memberId: 'guest-member', status: 'joined', created: false });
+      if (url.endsWith('/sharing/transport')) {
+        transportCalls += 1;
+        requestCounter += 1;
+        return Response.json({
+          id: `pending-${requestCounter}`, status: 'pending', networkId: receipt.networkId,
+          rootPublicKey: receipt.rootPublicKey, certificate: networkBootstrap.ownerCertificate,
+        });
+      }
+      if (url.endsWith('/sharing/transport/status')) {
+        return Response.json({
+          id: `pending-${requestCounter}`, status: 'pending', networkId: receipt.networkId,
+          rootPublicKey: receipt.rootPublicKey, certificate: networkBootstrap.ownerCertificate,
+        });
+      }
+      if (url.endsWith('/shared-tasks/' + receipt.resourceId)) {
+        return Response.json({
+          ...row,
+          guests: [{ accountId: guestSubject, memberId: 'guest-member', version: 1, deviceIds: [context.deviceId], displayName: 'Guest', joinedAt: 1 }],
+        });
+      }
+      return Response.json({ sharedTasks: [row] });
+    });
+
+    await joinMobileAgentNetSharedTask(link(), 'Guest', context);
+    const options = { getWsUrl: () => 'wss://unavailable.example.test', getToken: async () => null,
+      createWebSocket: () => { throw new Error('PRIMARY_MUST_NOT_BE_REQUIRED'); },
+      getHello: () => ({ deviceName: 'Phone', platform: 'test', appVersion: '1', remoteControlEnabled: false, busy: false }) };
+    primary = new RoutedDeviceLinkClient(options);
+    stop = bindMobileAgentNetSharing(primary, options, context);
+    const peer = sharedTaskHostPeer(receipt.resourceId, receipt.hostDeviceId);
+    const list = () => requestMobileAgentNetSharedTask('/api/device-link/shared-tasks', { method: 'GET' }, context, vi.fn());
+
+    await vi.advanceTimersByTimeAsync(10);
+    primary.start();
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(transportCalls).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(transportCalls).toBe(1);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(transportCalls).toBe(2);
+
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(transportCalls).toBe(3);
+
+    await vi.advanceTimersByTimeAsync(160_000);
+    expect(transportCalls).toBe(4);
+
+    await vi.advanceTimersByTimeAsync(340_000);
+    expect(transportCalls).toBe(5);
+
+    await vi.advanceTimersByTimeAsync(940_000);
+    expect(transportCalls).toBe(6);
+
+    await expect(primary.connectionFor(peer).waitUntilOnline(5_000)).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+
+    await vi.advanceTimersByTimeAsync(2 * 60 * 60_000);
+    expect(transportCalls).toBe(6);
+
+    await list();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(transportCalls).toBe(6);
+
+    await vi.advanceTimersByTimeAsync(30 * 60_000 + 1_000);
+    await list();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(transportCalls).toBe(7);
+
+    await vi.advanceTimersByTimeAsync(45 * 60_000);
+    expect(transportCalls).toBe(7);
+  } finally {
+    primary?.stop();
+    stop?.();
+  }
+});

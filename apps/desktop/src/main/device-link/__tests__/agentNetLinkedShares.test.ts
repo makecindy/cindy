@@ -1546,3 +1546,49 @@ it('grants from a cached delegation when the local clock is 60s fast', async () 
   expect(relay.current().issuedAt).toBeLessThanOrEqual(serverNow + 30_000);
   expect(relay.current().executors).toEqual([expect.objectContaining({ certificate: executorCert, generation: second!.generation })]);
 });
+
+it('gates linked share transport while hostOnline is false and wakes once host comes online', async () => {
+  vi.useFakeTimers();
+  const ownerNet = accountNetwork('remote-host', 'owner-offline');
+  const route = {
+    server: OFFICIAL,
+    networkId: 'account:owner-offline',
+    rootPublicKey: ownerNet.rootPublicKey,
+    hostDeviceId: 'remote-host',
+    region: 'global' as const,
+  };
+  let transportCalls = 0;
+  state.http.mockImplementation(async (url: string) => {
+    if (String(url).endsWith('/sharing/transport')) {
+      transportCalls += 1;
+      return Response.json({
+        id: `pending-${transportCalls}`, status: 'pending', networkId: route.networkId,
+        rootPublicKey: route.rootPublicKey, certificate: ownerNet.certificate,
+      });
+    }
+    if (String(url).endsWith('/sharing/transport/status')) {
+      return Response.json({
+        id: `pending-${transportCalls}`, status: 'pending', networkId: route.networkId,
+        rootPublicKey: route.rootPublicKey, certificate: ownerNet.certificate,
+      });
+    }
+    return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+  });
+  const invoke = vi.fn(async () => ({ ok: true as const, result: { version: 1, route } }));
+  const stop = bindGuest();
+  try {
+    linkReceivedProviderShares({ received: [share({ hostOnline: true })], confirmedShareIds: new Set(['share-1']), isAgentNetShare: () => false, invoke });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(transportCalls).toBe(1);
+
+    linkReceivedProviderShares({ received: [share({ hostOnline: false })], confirmedShareIds: new Set(['share-1']), isAgentNetShare: () => false, invoke });
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(transportCalls).toBe(1);
+
+    linkReceivedProviderShares({ received: [share({ hostOnline: true })], confirmedShareIds: new Set(['share-1']), isAgentNetShare: () => false, invoke });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(transportCalls).toBe(2);
+  } finally {
+    stop();
+  }
+});
