@@ -3859,7 +3859,7 @@ function getCindyGhostsMcpDeps(
           ok: true,
           transferId: started.transferId,
           uploadId: started.uploadId,
-          note: '已开始发布并弹出确认屏。用 ghost_forge_publish_status 查询进度;用户取消或确认后才会继续传输。',
+          note: '已开始处理发布请求。默认沿用当前可见范围，首次发布、无法读取范围或要求调整时会显示确认屏。用 ghost_forge_publish_status 查询进度和审核状态。',
         };
       } catch (err) {
         releaseForgePackStaging(ticket.stagingPath);
