@@ -171,7 +171,7 @@ async function deleteViaCreatorManage(page, workId) {
           } catch {
             return;
           }
-          for (const key of ['aweme_id', 'item_id', 'work_id', 'video_id', 'group_id']) {
+          for (const key of ['aweme_id', 'item_id', 'work_id', 'group_id']) {
             for (const paramValue of parsed.searchParams.getAll(key)) {
               checkExplicitId(paramValue);
             }
@@ -211,7 +211,6 @@ async function deleteViaCreatorManage(page, workId) {
           if (!el) continue;
           if (typeof el.getAttribute === 'function') {
             checkExplicitId(el.getAttribute('data-aweme-id'));
-            checkExplicitId(el.getAttribute('data-video-id'));
             checkExplicitId(el.getAttribute('data-work-id'));
             checkExplicitId(el.getAttribute('data-item-id'));
             checkExplicitId(el.getAttribute('data-group-id'));
@@ -223,7 +222,6 @@ async function deleteViaCreatorManage(page, workId) {
           }
           if (el.dataset) {
             checkExplicitId(el.dataset.awemeId);
-            checkExplicitId(el.dataset.videoId);
             checkExplicitId(el.dataset.workId);
             checkExplicitId(el.dataset.itemId);
             checkExplicitId(el.dataset.groupId);

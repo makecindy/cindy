@@ -241,6 +241,8 @@ describe("bundled OpenCLI recipes", () => {
       href?: string;
       coverSrc?: string;
       dataItemId?: string;
+      dataVideoId?: string;
+      videoSrc?: string;
       playCount?: string;
     }
     interface FakeWorkSpec {
@@ -341,9 +343,11 @@ describe("bundled OpenCLI recipes", () => {
       for (const spec of cards) {
         const cardAttrs: Record<string, string> = { class: 'video-card-item' };
         if (spec.dataItemId) cardAttrs['data-item-id'] = spec.dataItemId;
+        if (spec.dataVideoId) cardAttrs['data-video-id'] = spec.dataVideoId;
         const card = append(root, createNode('div', cardAttrs));
         if (spec.href) append(card, createNode('a', { href: spec.href }, '查看'));
         if (spec.coverSrc) append(card, createNode('img', { src: spec.coverSrc }));
+        if (spec.videoSrc) append(card, createNode('video', { src: spec.videoSrc }));
         append(card, createNode('div', { class: 'info-title' }, spec.title));
         if (spec.playCount !== undefined) append(card, createNode('span', { class: 'play-count' }, spec.playCount));
         append(card, createNode('button', {}, '继续编辑'));
@@ -540,6 +544,40 @@ describe("bundled OpenCLI recipes", () => {
     );
     expect(titleZeroIgnoresSiblingPlayCount.clickedCards).toEqual(['1001']);
     expect(titleZeroIgnoresSiblingPlayCount.outcome).toEqual({ ok: true, result: [{ status: '✅ 已通过后台管理删除 1001' }] });
+
+    const playbackVideoIdWithItemId = await runDeleteScenario(
+      [{ aweme_id: '1001', desc: '甲' }, { aweme_id: '1002', desc: '乙' }],
+      [
+        {
+          id: '1002',
+          title: '乙',
+          dataItemId: '1002',
+          dataVideoId: 'v0200fg10000other',
+          videoSrc: 'https://v3-web.douyinvod.com/play?video_id=v0200fg10000other',
+        },
+        {
+          id: '1001',
+          title: '甲',
+          dataItemId: '1001',
+          dataVideoId: 'v0200fg10000target',
+          videoSrc: 'https://v3-web.douyinvod.com/play?video_id=v0200fg10000target',
+        },
+      ],
+      '1001',
+    );
+    expect(playbackVideoIdWithItemId.clickedCards).toEqual(['1001']);
+    expect(playbackVideoIdWithItemId.outcome).toEqual({ ok: true, result: [{ status: '✅ 已通过后台管理删除 1001' }] });
+
+    const playbackVideoIdWithTitleFallback = await runDeleteScenario(
+      [{ aweme_id: '1001', desc: '甲' }, { aweme_id: '1002', desc: '乙' }],
+      [
+        { id: '1002', title: '乙', videoSrc: 'https://v3-web.douyinvod.com/play?video_id=v0200fg10000other' },
+        { id: '1001', title: '甲', videoSrc: 'https://v3-web.douyinvod.com/play?video_id=v0200fg10000target' },
+      ],
+      '1001',
+    );
+    expect(playbackVideoIdWithTitleFallback.clickedCards).toEqual(['1001']);
+    expect(playbackVideoIdWithTitleFallback.outcome).toEqual({ ok: true, result: [{ status: '✅ 已通过后台管理删除 1001' }] });
   });
 
   it.each(['instagram', 'xiaohongshu', 'wechat-channels'])('reports %s publishing failures without temporary screenshot paths', async site => {
