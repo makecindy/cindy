@@ -76,6 +76,7 @@ export type MarkdownTarget =
       href: string;
       originalHref: string;
       documentFallbacks?: MarkdownDocumentFallbacks;
+      attachmentFallback?: string;
       localKind: MarkdownLocalKind;
       line?: number;
       column?: number;
@@ -203,7 +204,9 @@ function classifyLocalCandidate(
 ): MarkdownTarget {
   const knownPath = resolveKnownLocalFileHref(href, files);
   const lineInfo = splitLocalLineSuffix(originalHref, allowFragment);
-  if (knownPath) {
+  const hasRelativeDirectory = /[\\/]|%2f|%5c/i.test(href) &&
+    !/^(?:file:\/\/|[\\/]|[a-z]:[\\/]|~[\\/]|%2f|%5c)/i.test(href);
+  if (knownPath && !hasRelativeDirectory) {
     return {
       kind: 'resolved-local',
       href,
@@ -217,6 +220,7 @@ function classifyLocalCandidate(
     kind: 'local-candidate',
     href,
     originalHref,
+    ...(knownPath && hasRelativeDirectory ? { attachmentFallback: knownPath } : {}),
     localKind,
     ...(lineInfo.line !== undefined ? { line: lineInfo.line } : {}),
     ...(lineInfo.column !== undefined ? { column: lineInfo.column } : {}),

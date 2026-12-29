@@ -277,6 +277,14 @@ describe('classifyMarkdownLinkTarget', () => {
     });
   });
 
+  it.each(['docs/guide.md', 'docs/guide.md#L1', 'docs%2Fguide.md'])(
+    'defers the same-name attachment for relative path %s', (href) => {
+      expect(classifyMarkdownLinkTarget(href, [
+        { name: 'guide.md', path: '/uploads/guide.md' },
+      ])).toMatchObject({ kind: 'local-candidate', attachmentFallback: '/uploads/guide.md' });
+    },
+  );
+
   it('resolves uploaded local file refs synchronously when the basename is unique', () => {
     expect(classifyMarkdownLinkTarget('Report.DOCX', [
       { name: 'Report.DOCX', path: 'C:\\Users\\me\\Downloads\\Report.DOCX' },

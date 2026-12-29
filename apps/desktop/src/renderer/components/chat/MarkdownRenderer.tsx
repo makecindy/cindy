@@ -1129,6 +1129,9 @@ function* localLinkLookups(
       }
     }
   }
+  if (result.status === 'none' && target.attachmentFallback) {
+    return { result: { status: 'unique', absPath: target.attachmentFallback, kind: 'file' } };
+  }
   return { result };
 }
 
