@@ -410,10 +410,12 @@ function RemoteAttachmentBody({
         if (uri && uri !== local) remove(uri);
         releaseShareSource?.();
         if (alive.current) setSharing(false);
-        shareWork.current = null;
       }
     })();
     shareWork.current = work;
+    void work.finally(() => {
+      if (shareWork.current === work) shareWork.current = null;
+    }).catch(() => {});
   }, [file, local, name, t]);
   const save = useCallback(() => {
     const saveMethod = nativeFileSave();
@@ -465,10 +467,12 @@ function RemoteAttachmentBody({
         if (uri && uri !== local) removeShareTempFile(uri);
         releaseShareSource?.();
         if (alive.current) setSaving(false);
-        shareWork.current = null;
       }
     })();
     shareWork.current = work;
+    void work.finally(() => {
+      if (shareWork.current === work) shareWork.current = null;
+    }).catch(() => {});
   }, [file, local, name, t]);
   return (
     <View style={[styles.root, { backgroundColor: colors.surface }]}>

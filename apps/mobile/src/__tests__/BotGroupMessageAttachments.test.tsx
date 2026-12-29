@@ -225,7 +225,7 @@ import { MessageContentLongPressContext } from '@/session/messageContentLongPres
 import { HorizontalSwipeClaimContext } from '@/session/horizontalSwipeClaim';
 import { SelectionQuoteContext } from '@/session/selectionQuote';
 import { __testing as mediaCacheTesting } from '@/chat/chatServerMediaCache';
-import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { invalidateMobileAuthOwnerForSwitch, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { getActiveNativeModalCount, hasActiveNativeModal } from '@/session/nativeModalPresentation';
 import { presentNativeInformationalAlert } from '@/session/nativeInformationalAlert';
 import { collectGarbage, countAlive } from './fixtures/collectGarbage';
@@ -1214,6 +1214,35 @@ describe('Android group file save to phone', () => {
     download.mockResolvedValueOnce('file:///cache/share/sample.xlsx');
     await act(async () => shareButton.click());
     expect(vi.mocked(shareAsync)).toHaveBeenCalledOnce();
+  });
+
+  it('lets the same preview share and save again after an account switch rejects a save and the account is restored', async () => {
+    platformState.os = 'android';
+    act(() => setMobileAuthOwner('account-before-switch'));
+    const save = vi.fn().mockResolvedValue('saved');
+    platformState.saveFileAs = save;
+    try {
+      const { media, download } = await renderUnsupported();
+      const saveButton = () => host!.querySelector<HTMLElement>('[data-testid="message.attachmentPreviewSave"]')!;
+      const shareButton = () => host!.querySelector<HTMLElement>('[data-testid="message.attachmentPreviewShare"]')!;
+      act(() => invalidateMobileAuthOwnerForSwitch());
+      await act(async () => saveButton().click());
+      expect(download).not.toHaveBeenCalled();
+      expect(save).not.toHaveBeenCalled();
+      expect(Alert.alert).not.toHaveBeenCalled();
+
+      act(() => setMobileAuthOwner('account-before-switch'));
+      download.mockResolvedValueOnce('file:///cache/share/sample.xlsx')
+        .mockResolvedValueOnce('file:///cache/share/sample.xlsx');
+      await act(async () => shareButton().click());
+      expect(download).toHaveBeenCalledWith(media.url, mimeType, 'sample.xlsx', expect.any(AbortSignal));
+      expect(vi.mocked(shareAsync)).toHaveBeenCalledOnce();
+      await act(async () => saveButton().click());
+      expect(download).toHaveBeenCalledTimes(2);
+      expect(save).toHaveBeenCalledExactlyOnceWith('file:///cache/share/sample.xlsx', 'sample.xlsx', mimeType);
+    } finally {
+      act(() => setMobileAuthOwner(null));
+    }
   });
 
   it('saves a previewable group PDF from the preview header', async () => {
