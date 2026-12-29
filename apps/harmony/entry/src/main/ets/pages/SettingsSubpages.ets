@@ -1,3 +1,4 @@
+import { SpeakerSettings } from './SpeakerSettings';
 import { managementText } from '../services/homeManagement';
 import { AppWallpaper } from './AppWallpaper';
 import { common } from '@kit.AbilityKit';
@@ -295,6 +296,7 @@ export struct WallpaperSheet {
 
 @Component
 export struct VoiceSettingsSheet {
+  @StorageProp('interfaceLocale') private speakerLocale:string='zh-CN';
   @StorageProp('uiTypeScale') private uiScale: number = 1;
   @StorageProp('voiceAutoSend') private autoSend: boolean = false;
   @State private search: string = '';
@@ -408,6 +410,7 @@ export struct VoiceSettingsSheet {
             onTap: () => { this.subpage = 'main'; this.failure = ''; } })
         }
         Text(
+          this.subpage === 'speaker' ? managementText(this.speakerLocale,'speakerFilter.title') :
           this.subpage === 'dictionary' ? $r('app.string.settings_dictionary') :
           $r('app.string.settings_voice')
         ).fontSize(18 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).layoutWeight(1)
@@ -434,10 +437,15 @@ export struct VoiceSettingsSheet {
               Text($r('app.string.settings_chinese')).fontSize(16 * this.uiScale).fontColor($r('app.color.muted'))
             }.id('voice-lang-row').width('100%').constraintSize({ minHeight: 50 })
             Divider().strokeWidth('1px').color($r('app.color.line'))
+            OptionRow({label:managementText(this.speakerLocale,'speakerFilter.title'),value:'',control:'voice-speaker-filter',
+              action:()=>{this.subpage='speaker';}})
+            Divider().strokeWidth('1px').color($r('app.color.line'))
             OptionRow({ label: $r('app.string.settings_dictionary'), value: '', control: 'voice-dict-row',
               action: () => { this.openDictionary(); } })
           }.width('100%')
         }.layoutWeight(1).width('100%').align(Alignment.Top)
+      } else if (this.subpage === 'speaker' && this.service) {
+        SpeakerSettings({speaker:this.service.speaker,locale:this.speakerLocale})
       } else if (this.subpage === 'dictionary') {
         Row({ space: 8 }) {
           Search({ value: this.search, placeholder: $r('app.string.search') }).layoutWeight(1)

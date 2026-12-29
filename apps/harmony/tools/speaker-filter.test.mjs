@@ -1,0 +1,126 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {build} from 'esbuild';
+import {fileURLToPath} from 'node:url';
+
+const code=await build({
+  entryPoints:[fileURLToPath(new URL('../entry/src/main/ets/services/speakerFilter.js',import.meta.url))],
+  write:false, bundle:true, format:'esm', platform:'node',
+  plugins:[{name:'shared-speaker-contract',setup(b) {
+    b.onResolve({filter:/^\.\/protocol\.generated$/},()=>({path:'shared',namespace:'speech'}));
+    b.onLoad({filter:/.*/,namespace:'speech'},()=>({
+      resolveDir:fileURLToPath(new URL('../../../packages/voice-input-core/src/',import.meta.url)),
+      contents:"export * from './SpeakerGate'; export * from './speakerEnrollment'; export * from './speaker-onnx/onnxSpeakerEngine';"
+    }));
+  }}]
+});
+const {SpeakerFilter}=await import('data:text/javascript;base64,'+Buffer.from(code.outputFiles[0].text).toString('base64'));
+
+function fixture() {
+  const saved=new Map(), log=[];
+  const port={
+    async read(owner){return saved.get(owner);},
+    async write(owner,value){log.push(owner); if(value) saved.set(owner,value); else saved.delete(owner);},
+    async ensureModels(){return [{}];},
+    async record(){return new Int16Array(4*16000).fill(1234).buffer;},
+    async open(){return {
+      async run(model) {
+        return model==='vad'
+          ? {prob:{data:[0.98]},new_h:{data:new Float32Array(128)},new_c:{data:new Float32Array(128)}}
+          : {embedding:{data:new Float32Array(192).fill(.25)}};
+      },
+      close(){log.push('closed');}
+    };}
+  };
+  const app={session:{id:'one'},authEpoch:1,native:{speaker:port}};
+  return {filter:new SpeakerFilter(app),app,port,saved,log};
+}
+
+test('three clips use the shared enrollment and gate, retain only the vector, allow disabling and deletion', async()=>{
+  const {filter,saved,log}=fixture();
+  assert.equal(await filter.gate(),undefined);
+  const page=filter.begin();
+  assert.equal((await page.run('load')).enrolled,false);
+  await assert.rejects(page.run('enroll'));
+  for(let i=1;i<=3;i++) assert.equal((await page.run('record')).clips,i);
+  assert.equal((await page.run('enroll')).enabled,true);
+  assert.deepEqual(Object.keys(saved.get('one')).sort(),['embedding','enabled','level']);
+  assert.equal(saved.get('one').embedding.length,192);
+  assert.equal((await page.run('level','strict')).level,'strict');
+  await assert.rejects(page.run('level','other'));
+  const gate=await filter.gate();
+  let bytes=0;
+  gate.begin(pcm=>{bytes+=pcm.byteLength;});
+  gate.push(new ArrayBuffer(32000));
+  await gate.finish();
+  gate.abort();
+  assert.equal(bytes,32000);
+  assert.deepEqual(log,['one','closed','one','closed']);
+  assert.equal((await page.run('toggle','off')).enabled,false);
+  assert.equal(await filter.gate(),undefined);
+  await page.run('delete');
+  assert.equal(saved.size,0);
+});
+
+test('short input, cancellation, account replacement and late recording never replace a profile', async()=>{
+  const {filter,port,app,saved}=fixture();
+  const page=filter.begin();
+  await page.run('load');
+  port.record=async()=>new ArrayBuffer(640);
+  await assert.rejects(page.run('record'),/too_short/);
+  let resolve,stopped=false;
+  port.record=async(_,op)=>new Promise(done=>{resolve=done;op.cancel=()=>{stopped=true;};});
+  const capture=page.run('record');
+  filter.cancel();
+  assert.ok(stopped);
+  resolve(new ArrayBuffer(64000));
+  await assert.rejects(capture,/cancelled/);
+  const next=filter.begin();
+  await next.run('load');
+  app.authEpoch++;
+  await assert.rejects(next.run('delete'),/cancelled/);
+  assert.equal(saved.size,0);
+});
+
+test('dictation forwards gated audio only, flushes the filter before finishing and drops late frames', async t=>{
+  const calls=[];
+  let push,write,emit,listener,active;
+  const mic={on(event,callback){if(event==='readData')push=callback;},off(){},start:async()=>{},stop:async()=>{},release:async()=>{}};
+  const ready=new Promise(resolve=>{active=resolve;});
+  globalThis.speakerPorts={
+    audio:{createAudioCapturer:async()=>mic,AudioSampleFormat:{},AudioEncodingType:{},SourceType:{}},
+    access:{createAtManager:()=>({requestPermissionsFromUser:async()=>({authResults:[0]})})},
+    util:{generateRandomUUID:()=>'test'},
+    speechRecognizer:{createEngine:async()=>({
+      setListener:value=>{listener=value;},startListening:()=>listener.onStart(),
+      writeAudio:(_,pcm)=>calls.push(['pcm',pcm.length,pcm[0]]),finish:()=>calls.push('finish'),
+      cancel(){},shutdown(){}
+    })}
+  };
+  t.after(()=>{delete globalThis.speakerPorts;});
+  const bundle=await build({
+    entryPoints:[fileURLToPath(new URL('../entry/src/main/ets/services/dictation.js',import.meta.url))],
+    write:false, bundle:true, format:'esm', platform:'node',
+    plugins:[{name:'mic',setup(b){
+      b.onResolve({filter:/^@/},a=>({namespace:'mic',path:a.path}));
+      b.onLoad({filter:/.*/,namespace:'mic'},a=>({contents:'export default globalThis.speakerPorts.'+
+        (a.path.endsWith('abilityAccessCtrl')?'access':a.path.split('.').at(-1))}));
+    }}]
+  });
+  const {dictation}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+  const input=dictation({},state=>{if(state==='录音中')active();},()=>{},async()=>({
+    begin:callback=>{emit=callback;},
+    push:buffer=>{write=buffer;},
+    finish:async()=>{calls.push('gate');emit(new Uint8Array(write.byteLength).fill(7).buffer);},
+    abort:()=>calls.push('abort')
+  }));
+  t.after(()=>input.cancel());
+  await ready;
+  push(new Uint8Array(1280).fill(19).buffer);
+  assert.deepEqual(calls,[]);
+  await input.finish();
+  assert.deepEqual(calls,['gate',['pcm',640,7],['pcm',640,7],'finish']);
+  input.cancel();
+  emit(new ArrayBuffer(640));
+  assert.equal(calls.at(-1),'abort');
+});

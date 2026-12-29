@@ -1,5 +1,7 @@
 {
   "name": "entry",
   "version": "0.1.0",
-  "dependencies": {}
+  "dependencies": {
+    "@ohos/onnxruntime": "1.0.0"
+  }
 }

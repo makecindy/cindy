@@ -1,3 +1,4 @@
+import { SpeakerFilter } from './speakerFilter';
 import { RelaySettings } from './relaySettings';
 import { ComputerSettings } from './computerSettings';
 import { accountUrl, request } from './platform';
@@ -64,6 +65,7 @@ export function shareExpiry(locale, remaining) {
 
 export class SettingsService {
   constructor(app) {
+    this.speaker = new SpeakerFilter(app);
     this.relays = new RelaySettings(app);
     this.app = app;
     this.events = [];

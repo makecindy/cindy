@@ -1222,6 +1222,7 @@ export class Workspace {
         if(this.callController!==controller)return 'dismissed';
         return permission;
       },
+      createSpeakerGate:filtered=>this.settings.speaker.gate(filtered),
       startAudio:options=>this.native.callAudio({...options,canStart:()=>!this.backgrounded && this.callController===controller && options.canStart()}),
       shouldPlayCue:()=>!this.backgrounded && this.callController===controller, shouldEmitLevel:()=>false,
       invoke:async(peer,channel,args,opts)=>{
@@ -3599,6 +3600,7 @@ export class Workspace {
   setBackgrounded(backgrounded) {
     if (this.backgrounded === backgrounded) return;
     this.backgrounded = backgrounded;
+    if (backgrounded) this.settings.speaker.cancel();
     if (this.state.backgrounded !== backgrounded) this.show({ backgrounded });
     const version = this.version;
     const watch = this.taskWatch;
@@ -4129,7 +4131,7 @@ export class Workspace {
         return;
       }
       commit(final, error);
-    });
+    }, () => this.settings.speaker.gate());
   }
   finishVoice() {
     if (!this.recording) return Promise.resolve(false);
@@ -4185,6 +4187,7 @@ export class Workspace {
       await this.endCompanionCall();
       if (this.session?.id !== owner) return;
     }
+    this.settings.speaker.cancel();
     this.native?.invalidateExternal?.();
     this.share = null;
     this.notification = null;

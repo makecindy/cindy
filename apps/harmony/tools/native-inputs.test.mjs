@@ -155,6 +155,7 @@ async function nativeInputs(name) {
     './platform': 'export const { request, readSession, saveSession, notificationPreferences }=globalThis.nativeInputTest;',
     './nativeMedia': 'export let cleanStaging,cleanExpiredShares,pickFile,uploadFile,uploadPublicAvatarFile,stageFilePreview,readPreviewBytes,downloadFilePreview;',
     './dictation': 'export let dictation;',
+    './nativeSpeaker': 'export let speaker;',
     './callAudio': 'export let callAudio, callPermission;',
     './sso': 'export function receiveWant(){}',
     './protocol.generated': "export const deviceLinkApiBaseUrl='https://test.invalid', chatApiBaseUrl='https://chat.test.invalid';export let buildLegacyAttachmentOssRef; export const parseSharedTaskInvitationIntent=value=>null;export const parseAgentNetSharingInvitation=value=>null;"

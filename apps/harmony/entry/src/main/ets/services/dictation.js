@@ -3,7 +3,8 @@ import access from '@ohos.abilityAccessCtrl';
 import util from '@ohos.util';
 import speechRecognizer from '@hms.ai.speechRecognizer';
 
-export function dictation(ctx, update, complete) {
+export function dictation(ctx, update, complete, createGate) {
+  let gate;
   const id = util.generateRandomUUID(true);
   let engine, mic, ended = false, finishing = false, partial = '', finalText = '';
   let remainder = new Uint8Array(0), timer;
@@ -19,6 +20,7 @@ export function dictation(ctx, update, complete) {
   function end(text, error) {
     if (ended) return;
     ended = true;
+    gate?.abort();
     clearTimeout(timer);
     releaseMic();
     if (engine) {
@@ -27,7 +29,7 @@ export function dictation(ctx, update, complete) {
     }
     complete(text, error);
   }
-  function finish() {
+  async function finish() {
     if (ended || finishing) return;
     if (!engine || !mic) { end('',''); return; }
     finishing = true;
@@ -35,6 +37,8 @@ export function dictation(ctx, update, complete) {
     releaseMic();
     update('正在转写');
     try {
+      if (gate) await gate.finish();
+      if (ended) return;
       engine.finish(id);
       if (!ended) timer = setTimeout(() => end('', '语音识别超时，请重试'), 8000);
     } catch { end('', '无法完成语音识别'); }
@@ -44,6 +48,9 @@ export function dictation(ctx, update, complete) {
     if (ended) return;
     if (result.authResults[0] !== 0) throw new Error('请在系统设置中允许 Cindy 使用麦克风');
     timer = setTimeout(() => end('', '设备未能启动离线语音识别'), 15000);
+    gate = await createGate?.().catch(() => undefined);
+    if (ended) { gate?.abort(); return; }
+    gate?.begin(writePcm);
     const created = await speechRecognizer.createEngine({ language: 'zh-CN', online: 1 });
     if (ended) { created.shutdown(); return; }
     engine = created;
@@ -61,6 +68,15 @@ export function dictation(ctx, update, complete) {
     });
     engine.startListening({ sessionId: id, audioInfo: { audioType: 'pcm', sampleRate: 16000, soundChannel: 1, sampleBit: 16 } });
   }
+  function writePcm(buffer) {
+    if (ended) return;
+    const bytes = new Uint8Array(remainder.length + buffer.byteLength);
+    bytes.set(remainder); bytes.set(new Uint8Array(buffer), remainder.length);
+    let i = 0;
+    try { for (; i + 640 <= bytes.length; i += 640) engine.writeAudio(id, bytes.slice(i,i+640)); }
+    catch { end('', '录音已中断'); return; }
+    remainder = bytes.slice(i);
+  }
   async function beginCapture() {
     const source = await audio.createAudioCapturer({ streamInfo: { samplingRate: 16000, channels: 1,
       sampleFormat: audio.AudioSampleFormat.SAMPLE_FORMAT_S16LE, encodingType: audio.AudioEncodingType.ENCODING_TYPE_RAW },
@@ -70,12 +86,8 @@ export function dictation(ctx, update, complete) {
     source.on('audioInterrupt', event => { if (event.eventType === audio.InterruptType.INTERRUPT_TYPE_BEGIN) end('', '录音已中断'); });
     source.on('readData', buffer => {
       if (ended || finishing) return;
-      const bytes = new Uint8Array(remainder.length + buffer.byteLength);
-      bytes.set(remainder); bytes.set(new Uint8Array(buffer), remainder.length);
-      let i = 0;
-      try { for (; i + 640 <= bytes.length; i += 640) engine.writeAudio(id, bytes.slice(i,i+640)); }
-      catch { end('', '录音已中断'); return; }
-      remainder = bytes.slice(i);
+      if (gate) gate.push(buffer);
+      else writePcm(buffer);
     });
     await source.start();
     if (ended || finishing) return;

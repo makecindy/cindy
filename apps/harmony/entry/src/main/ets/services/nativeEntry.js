@@ -8,6 +8,7 @@ import { receiveWant } from './sso';
 import { cleanStaging, cleanExpiredShares, pickFile, uploadFile, uploadPublicAvatarFile, stageFilePreview, readPreviewBytes, downloadFilePreview } from './nativeMedia';
 import { callAudio, callPermission } from './callAudio';
 import { dictation } from './dictation';
+import { speaker } from './nativeSpeaker';
 import { readSession, saveSession, request, notificationPreferences } from './platform';
 import { parseSharedTaskInvitationIntent, parseAgentNetSharingInvitation, deviceLinkApiBaseUrl, chatApiBaseUrl } from './protocol.generated';
 
@@ -105,6 +106,7 @@ function readAppVersion() {
 
 export function installInputs(workspace) {
   workspace.native = {
+    speaker,
     cleanStaging, cleanExpiredShares, pickFile, uploadPublicAvatar: uploadPublicAvatarFile, stageFilePreview, readPreviewBytes, downloadFilePreview, dictation, callAudio, callPermission, readAppVersion,
     uploadFile(ctx, uri, token, transfer, existing, chatApi, name, sharedTaskId) {
       const media = chatApi || sharedTaskId ? undefined : workspace.settings?.relays?.media();

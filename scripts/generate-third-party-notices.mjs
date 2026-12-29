@@ -1252,7 +1252,7 @@ export function buildWindowsEntries(repoRoot = REPO_ROOT) {
   });
 }
 
-function buildHarmonyArtifact() {
+function buildHarmonyArtifact(apacheText) {
   const inventory = readJson(path.join(REPO_ROOT, "docs/legal/vendor/harmony-asset-licenses.json"));
   const source = fs.readFileSync(path.join(MOBILE_DIR, "src/session/richContentAssets.generated.ts"), "utf8").replace(/\r\n/g, "\n");
   if (createHash("sha256").update(source).digest("hex") !== inventory.assetSha256) {
@@ -1281,6 +1281,18 @@ function buildHarmonyArtifact() {
     manual: [
       ...buildProviderBrandingEntries(),
       drawioViewerNotice(),
+      ...buildSpeakerModelEntries(apacheText),
+      onnxRuntimeEntry("1.23.2"),
+      bundledComponent({
+        name: "@ohos/onnxruntime", version: "1.0.0", license: "MIT",
+        url: "https://gitcode.com/OpenHarmony-ApplicationTPC/ohos_onnxruntime",
+        licenseText: MIT_TEXT("Copyright (c) Microsoft Corporation"),
+      }),
+      bundledComponent({
+        name: "@ohos/aki", version: "1.2.26", license: "Apache-2.0",
+        url: "https://gitcode.com/openharmony-sig/aki",
+        licenseText: "Copyright (c) 2022-2023 Huawei Device Co. LTD\n\n" + apacheText,
+      }),
       ...inventory.icons.map((icon) => bundledComponent({
         ...icon, name: `${icon.name} SVG paths`, licenseText: normalizeNoticeText(icon.licenseText),
       })),
@@ -1290,7 +1302,7 @@ function buildHarmonyArtifact() {
       }),
     ],
     productName: "Cindy native phone application — HarmonyOS",
-    description: ["原生鸿蒙 HAP 的共享协议、离线公式与图表，以及随包字体、图标的许可声明。"],
+    description: ["原生鸿蒙 HAP 的共享协议、离线公式与图表、字体、图标、端侧推理库及按需下载的说话人模型的许可声明。"],
     notes: [
       "KaTeX、Mermaid、兼容层及 SVG 路径按实际随包素材披露。系统 Kit 由设备提供，DevEco 与 esbuild 用于构建。",
       "提供商标识用于标明对应服务；图形著作权许可与商标使用条件分别适用。",
@@ -1843,7 +1855,7 @@ function generateThirdPartyNotices() {
     "Apache License 2.0: https://www.apache.org/licenses/LICENSE-2.0";
 
   const artifactDefinitions = {
-    "mobile-harmony": buildHarmonyArtifact(),
+    "mobile-harmony": buildHarmonyArtifact(apacheText),
     "desktop-win": {
       closure: mergeClosures(desktopWinNpm, cargoClosure),
       manual: [
