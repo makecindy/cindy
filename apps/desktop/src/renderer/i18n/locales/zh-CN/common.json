@@ -22318,6 +22318,7 @@
       "hostOffline": "远程设备已离线，暂时无法同步",
       "degraded": "与远程设备的连接不稳定，正在自动重试…",
       "actionsUnavailable": "远程设备暂不可用，恢复连接后才能修改该任务",
+      "stopNotDelivered": "停止没有送到那台电脑，任务可能仍在运行",
       "resync": "重新同步",
       "loading": "正在读取任务…",
       "syncing": "正在同步任务…",

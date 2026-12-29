@@ -22318,6 +22318,7 @@
       "hostOffline": "遠端裝置已離線，暫不能同步",
       "degraded": "與遠端裝置之連線不穩，方自動再試…",
       "actionsUnavailable": "遠端裝置暫不可用，復連後方可改此差事",
+      "stopNotDelivered": "止令未達彼機，差事或猶在行",
       "resync": "再同步",
       "loading": "方讀差事…",
       "syncing": "方同步差事…",

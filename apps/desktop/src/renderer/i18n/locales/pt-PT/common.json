@@ -22727,6 +22727,7 @@
       "hostOffline": "O dispositivo remoto está offline; não é possível sincronizar agora",
       "degraded": "A ligação ao dispositivo remoto está instável — a tentar novamente automaticamente…",
       "actionsUnavailable": "O dispositivo remoto não está disponível. Volte a ligá-lo antes de alterar esta tarefa.",
+      "stopNotDelivered": "Não foi possível enviar a paragem para o dispositivo remoto. Esta tarefa ainda pode estar em execução.",
       "resync": "Voltar a sincronizar",
       "loading": "A carregar tarefa…",
       "syncing": "A sincronizar a tarefa…",

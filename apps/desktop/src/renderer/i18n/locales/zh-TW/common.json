@@ -22318,6 +22318,7 @@
       "hostOffline": "遠端裝置已離線，暫時無法同步",
       "degraded": "與遠端裝置的連線不穩定，正在自動重試…",
       "actionsUnavailable": "遠端裝置暫不可用，恢復連線後才能修改該任務",
+      "stopNotDelivered": "停止未能送到那台電腦，任務可能仍在執行",
       "resync": "重新同步",
       "loading": "正在讀取任務…",
       "syncing": "正在同步任務…",

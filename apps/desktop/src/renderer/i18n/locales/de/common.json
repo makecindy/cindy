@@ -22468,6 +22468,7 @@
       "hostOffline": "Das entfernte Gerät ist offline; Synchronisierung derzeit nicht möglich",
       "degraded": "Die Verbindung zum entfernten Gerät ist instabil — automatischer Neuversuch…",
       "actionsUnavailable": "Das entfernte Gerät ist nicht verfügbar. Verbinde es erneut, bevor du diese Aufgabe änderst.",
+      "stopNotDelivered": "Stopp konnte nicht an das entfernte Gerät gesendet werden. Diese Aufgabe läuft möglicherweise noch.",
       "resync": "Erneut synchronisieren",
       "loading": "Aufgabe wird geladen…",
       "syncing": "Aufgabe wird synchronisiert…",
