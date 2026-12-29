@@ -4,6 +4,9 @@ import { IconAction, PillAction } from './Controls';
 import { DeviceManagementList, ManagementListRow } from './ManagementRows';
 import { DeviceMachineStatusCard, PeerUpdateSheet, ScheduleRunDetailSheet, SessionImportSheet } from './HomeManagementSubsheets';
 import { PluginDetailSheet } from './PluginSubsheets';
+import { DeviceControls } from '../services/deviceControls';
+import { ComputerSettingsSheet } from './ComputerSettingsSheet';
+import { DeviceTerminalSheet } from './DeviceTerminalSheet';
 import { ProviderSharesSheet } from './SettingsSubpages';
 import { titleTypography } from './titleTypography';
 
@@ -28,6 +31,46 @@ export struct HomeManagementPage {
   openUrl:(url:string)=>void=()=>{};
   showDeviceTasks:(id:string)=>void=()=>{};
   openDesktop:(id:string)=>void=()=>{};
+  private controls?: DeviceControls;
+  @State private controlActions:string[]=[];
+
+  private openComputer(row:ManageRow):void {
+    this.selected=row;
+    this.layer='device';
+    this.controlActions=[];
+    const controls=this.session?.controls(row.id);
+    this.controls=controls;
+    if (!controls || row.device?.section==='other') return;
+    controls.inspect().then((actions:string[])=>{
+      if (controls===this.controls && this.selected?.id===row.id) this.controlActions=actions;
+    }).catch(()=>{});
+  }
+
+  private controlLabel(action:string):string {
+    if(action==='terminal')return this.copy('terminal.title');
+    if(action==='lock')return this.copy('screen.lockButton');
+    return this.copy('wol.'+action+'Button');
+  }
+
+  private async control(row:ManageRow,action:string):Promise<void> {
+    const controls=this.controls;
+    if (!controls || this.busy || row.id!==this.selected?.id || !this.controlActions.includes(action)) return;
+    if (action==='terminal') { this.subsheet='terminal'; return; }
+    const power=['shutdown','restart','sleep'].includes(action);
+    const description=power ? managementText(this.locale,'wol.'+action+'ConfirmDescription',{name:row.title,appName:'Cindy'}) : row.title;
+    if (!await this.confirm(this.controlLabel(action),description)) return;
+    if (controls!==this.controls || this.selected?.id!==row.id || this.layer!=='device') return;
+    this.run(async()=>{
+      try {
+        await controls.perform(action);
+        const key=action==='lock'?'screen.locked':action==='wake'?'wol.feedback.sent':'wol.feedback.'+action+'Sent';
+        if (this.controls===controls) this.getUIContext().getPromptAction().showToast({message:managementText(this.locale,key,{name:row.title})});
+      } catch {
+        if (this.controls===controls) this.getUIContext().getPromptAction().showToast({message:$r('app.string.feedback_action_unavailable')});
+      }
+    });
+  }
+
   private canOpenComputer(row:ManageRow):boolean {
     return !!row.device?.ready && this.devices.some((d:DeviceRow)=>d.id===row.id && !d.offline);
   }
@@ -124,7 +167,7 @@ export struct HomeManagementPage {
   private back():boolean{
     if(this.busy){this.session?.close();this.close();return true;}
     if(this.layer==='rename'){this.layer=this.renameOrigin;return true;}
-    if(this.layer==='device'){this.layer='main';this.selected=undefined;return true;}
+    if(this.layer==='device'){this.controls?.dispose();this.controls=undefined;this.layer='main';this.selected=undefined;return true;}
     if(this.layer==='fields'){this.layer=this.selected?'resource':'collection';return true;}
     if(this.layer==='resource'){this.run((s:ManagementView)=>this.loadCollection(s,false));return true;}
     if(this.layer!=='main'){this.layer='main';this.selected=undefined;this.run(async(s:ManagementView)=>{this.rows=await s.list();});return true;}
@@ -214,12 +257,24 @@ export struct HomeManagementPage {
         if(this.canOpenComputer(r)) {
           ListItem(){ ManagementListRow({title:this.copy('tasks'),chevron:true,control:'device-detail-tasks',open:()=>this.showDeviceTasks(r.id)}) }
           ListItem(){ ManagementListRow({title:$r('app.string.task_desktop'),chevron:true,control:'device-detail-desktop',open:()=>this.openDesktop(r.id)}) }
+          ListItem(){ ManagementListRow({title:this.copy('mcp.title'),chevron:true,control:'device-detail-mcp',open:()=>{this.subsheet='mcp';}}) }
           ListItem(){ ManagementListRow({title:$r('app.string.peer_update_title'),chevron:true,control:'device-detail-update',open:()=>{this.subsheet='peer-update';}}) }
           ListItem(){ ManagementListRow({title:$r('app.string.session_import_title'),chevron:true,control:'device-detail-import',open:()=>{this.subsheet='session-import';}}) }
           ListItem(){ ManagementListRow({title:$r('app.string.provider_shares_title'),chevron:true,control:'device-detail-shares',open:()=>{this.subsheet='provider-shares';}}) }
         }
       }.margin({left:16,right:16}).backgroundColor($r('app.color.panel')).borderRadius(16).clip(true)
         .divider({strokeWidth:'1px',color:$r('app.color.line'),startMargin:16,endMargin:16})
+      if(this.controlActions.length) {
+        ListItemGroup() {
+          ForEach(this.controlActions,(action:string)=>{
+            if ((action==='wake' && !this.canOpenComputer(r)) || (action!=='wake' && this.canOpenComputer(r))) {
+              ListItem(){ ManagementListRow({title:this.controlLabel(action),control:'device-control-'+action,chevron:action==='terminal',
+                destructive:action==='shutdown'||action==='restart',open:()=>this.control(r,action)}) }
+            }
+          },(action:string)=>action)
+        }.margin({left:16,right:16}).backgroundColor($r('app.color.panel')).borderRadius(16).clip(true)
+          .divider({strokeWidth:'1px',color:$r('app.color.line'),startMargin:16,endMargin:16})
+      }
       if(this.canOpenComputer(r)) {
         ListItemGroup() {
           ListItem() { DeviceMachineStatusCard({ view: this.session, hostId: r.id }) }
@@ -261,7 +316,7 @@ export struct HomeManagementPage {
       DeviceManagementList({rows:this.rows,locale:this.locale,busy:this.busy,failed:!!this.problem,
         offlineExpanded:$offlineExpanded,otherExpanded:$otherExpanded,scroller:this.listScroller,
         refresh:()=>this.run(async(s:ManagementView)=>{this.rows=await s.list();}),
-        open:(r:ManageRow)=>{this.selected=r;this.layer='device';},
+        open:(r:ManageRow)=>this.openComputer(r),
         act:(r:ManageRow,key:string)=>this.act(r,key)})
         .visibility(this.layer==='main'?Visibility.Visible:Visibility.Hidden)
       if(this.selected && (this.layer==='device' || (this.layer==='rename' && this.renameOrigin==='device'))) {
@@ -283,8 +338,12 @@ export struct HomeManagementPage {
           if (sessionId && hid) this.openTask(hid, sessionId);
         }
       })
-    } else if (this.subsheet === 'provider-shares') {
-      ProviderSharesSheet({ service: this.workspace?.settings })
+    } else if (this.subsheet === 'provider-shares' && this.selected) {
+      ProviderSharesSheet({ service: this.workspace?.settings, hostId:this.selected.id })
+    } else if (this.subsheet === 'mcp' && this.selected) {
+      ComputerSettingsSheet({ service:this.workspace?.settings, mcp:true, hostId:this.selected.id })
+    } else if (this.subsheet === 'terminal' && this.selected && this.canOpenComputer(this.selected)) {
+      DeviceTerminalSheet({ controls:this.controls,locale:this.locale,computer:this.selected.title })
     } else if (this.subsheet === 'plugin-detail' && this.selected) {
       PluginDetailSheet({
         view: this.session,

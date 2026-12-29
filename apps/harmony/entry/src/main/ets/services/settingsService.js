@@ -285,8 +285,8 @@ export class SettingsService {
     };
   }
 
-  async listProviderShares() {
-    const hosts = this.onlineHosts();
+  async listProviderShares(hostId) {
+    const hosts = this.onlineHosts().filter(host => hostId === undefined || hostId === host.id);
     const groups = [];
     for (const host of hosts) {
       try {

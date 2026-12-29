@@ -8298,6 +8298,67 @@ test('schedule writes send project or dialogue workspaceKind and omit it when wo
   view.close();
 });
 
+test('computer controls bind device, capability and account, including offline wake through a verified proxy', async t=>{
+  globalThis.harmonyPorts={};t.after(()=>{delete globalThis.harmonyPorts;});
+  const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#device-scope');
+  const app=new Workspace(()=>{}), calls=[];
+  app.session={id:'a'};
+  const desktop={id:'desk',title:'Desk',platform:'darwin',online:true};
+  const proxy={id:'proxy',title:'Proxy',platform:'win32',online:true};
+  const asleep={id:'asleep',title:'Asleep',platform:'linux',online:false,offline:true};
+  app.show({account:'a',relay:'online',devices:[desktop,proxy,asleep]});
+  const sid='terminal_fixture';
+  app.client={isLinkReady:()=>true,invoke:async(host,{channel,args},timeout,options)=>{
+    options.beforeDispatch();
+    const req=args[0];
+    calls.push({host,channel,req});
+    if(req.action==='manage-share')return {ok:true,result:{shares:[]}};
+    assert.equal(options.noResultCache,true);
+    const result={
+      probe:{selfSubnets:[],wakeableTargets:host==='proxy'?[{deviceId:'asleep',subnetCidrs:['192.168.1.0/24']}]:[],
+        remotePowerEnabled:true,supportedPowerActions:['sleep']},
+      sessions:{sessions:[]},status:{version:1,enabled:true},power:{accepted:true,action:'sleep'},lockScreen:{locked:true},
+      wake:{targetDeviceId:'asleep',proxyDeviceId:'proxy',packetsSent:1},
+      open:{version:1,sessionId:sid,generation:'v1',shellId:'zsh',shellDisplayName:'zsh',pid:7,cwd:'',cols:64,rows:24,cursor:0,status:'running'},
+      read:{sessionId:sid,generation:'v1',chunks:[{seq:1,data:'demo'}],cursor:1,hasMore:false,exit:null},
+      close:{},write:{}
+    }[req.op];
+    assert.ok(result);
+    return {ok:true,result};
+  }};
+  assert.deepEqual((await app.settings.listProviderShares('desk')).map(g=>g.deviceId),['desk']);
+  assert.deepEqual(calls.map(c=>c.host),['desk']);
+  assert.deepEqual(await app.settings.listProviderShares('asleep'),[]);
+  assert.deepEqual((await app.settings.listProviderShares()).map(g=>g.deviceId),['desk','proxy']);
+  const view=app.management.open('devices');
+  view.rows=new Map([desktop,proxy,asleep].map(d=>[d.id,d]));
+  const controls=view.controls('desk');
+  assert.deepEqual(await controls.inspect(),['terminal','lock','sleep']);
+  await assert.rejects(controls.perform('shutdown'));
+  await controls.perform('sleep');
+  await controls.perform('lock');
+  assert.deepEqual(calls.slice(-2).map(c=>[c.host,c.req.op]),[['desk','power'],['desk','lockScreen']]);
+  let text;
+  const terminal=controls.terminal((phase,output)=>{text=output;});
+  t.after(()=>terminal.dispose());
+  await terminal.start();
+  assert.equal(text.trim(),'demo');
+  assert.equal(calls.filter(c=>c.req.op==='write').length,0);
+  await terminal.write('fixture');
+  assert.equal(text.trim(),'demo');
+  assert.equal(calls.find(c=>c.req.op==='write').req.sessionId,sid);
+  const wake=view.controls('asleep');
+  assert.equal(calls.at(-1).req.op,'close');
+  await assert.rejects(terminal.write('stale'));
+  assert.deepEqual(await wake.inspect(),['wake']);
+  await wake.perform('wake');
+  assert.deepEqual(calls.at(-1).req,{op:'wake',targetDeviceId:'asleep'});
+  assert.equal(calls.at(-1).host,'proxy');
+  app.session={id:'other'};
+  await assert.rejects(wake.perform('wake'));
+  view.close();
+});
+
 test('management view supports peer update, machine status, session import and schedule run details', async t => {
   const peerCalls = [];
   let sessionJobPolls = 0;

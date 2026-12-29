@@ -1,3 +1,4 @@
+import { DeviceControls } from './deviceControls';
 import { HomeDrawerReads } from './homeDrawer';
 import { openControllerLink } from './controllerLink';
 import util from '@ohos.util';
@@ -74,6 +75,11 @@ export class HomeManagement {
   }
 }
 class ManagementView {
+  controls(host) {
+    this.guard();
+    this.activeControls?.dispose();
+    return this.activeControls = new DeviceControls(this,host);
+  }
   constructor(app, kind, host) {
     this.app = app;
     this.kind = kind;
@@ -784,6 +790,7 @@ class ManagementView {
   close() {
     if (this.closed) return;
     const pending = this.operation;
+    this.activeControls?.dispose();
     this.closed = true;
     if (pending) this.plugins?.cancelForCleanup(pending.id).catch(() => {});
     this.rows.clear();

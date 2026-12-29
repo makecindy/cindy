@@ -35,6 +35,7 @@ import { messageMedia } from './media';
 import { openCache } from './cache';
 import { approvalKey, messageFileTarget, taskPage, messageActionRows, mergePage, presentCards, questionAnswer, decisionFor } from './taskModel';
 import util from '@ohos.util';
+import { DL_REMOTE_TERMINAL_EVENT_CHANNEL } from './protocol.generated';
 import { TaskTextStream } from './taskTextStream';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource, isTeammateTask, consumeRemoteSessionSync, ambiguousBotGroupMentionLabels, resolveBotGroupMentions, retainBotGroupTrackedMentions, readChatReplyQuote, resolveRemoteInvokeTimeoutMs, buildTaskDeepLink, patchSessionWithDeleteTarget, isSharedTaskPeer, mobileSessionBulkPatch, normalizeScheduleList, buildMobileModelSections, flattenProviderSections, actualSourceIdForModel, nativeDefaultSourceId, modelKey, modelNeedsReselection, mobileQuotaSource, MODEL_FAVORITES_GET, MODEL_FAVORITES_APPLY, parseModelFavorites, providerPickerListArgs, deviceLinkApiBaseUrl, DeviceLinkClient, DEVICE_LINK_MEDIA_FETCH_CHANNEL, isPayloadDesktopLocalMediaUrl, buildLegacyAttachmentOssRef, parseAttachmentOssRef, isSharedTaskMediaKey, permissionModeOrAsk, isTurnContinuationBoundaryEvent, dbToMakerAgentKind, dbToMakerEngineKind } from './protocol.generated';
 import { accountUrl, directoryUrl, relayUrl, request, patchSelfName, deviceIdentity, homeDisplayPreferences, readSession, saveSession, createSocket } from './platform';
@@ -806,6 +807,7 @@ export class Workspace {
       if (env.kind !== 'push') return;
       const { channel, payload } = env.payload || {};
       if (channel === 'maker:remote-resources:changed' && payload?.collectionId === 'plugins') this.management.drawer.invalidatePlugins(env.src);
+      if (channel === DL_REMOTE_TERMINAL_EVENT_CHANNEL) { this.terminalPush?.(env.src,payload); return; }
       this.guestTasks.changed(env.src,channel,payload);
       if(channel===DL_VOICE_CALL_EVENT_CHANNEL)this.callPush?.(env.src,payload);
       this.home?.push(env.src, channel, payload);
