@@ -582,11 +582,18 @@ async function readIndexState(
       ...(retainedCwdPathBaseIds.length > 0 ? { cwdPathBaseIds: retainedCwdPathBaseIds } : {}),
     };
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-      log.warn('turn change-set index read failed', { sessionId, error });
-      if (strict) throw error;
-    }
+    if (isMissingIndexError(error)) return { version: 3, entries: [], detailBytes: {} };
+    if (strict) throw error;
+    log.warn('turn change-set index read failed', { sessionId, error });
     return { version: 3, entries: [], detailBytes: {} };
+  }
+}
+
+function isMissingIndexError(error: unknown): boolean {
+  try {
+    return (error as NodeJS.ErrnoException | null | undefined)?.code === 'ENOENT';
+  } catch {
+    return false;
   }
 }
 
