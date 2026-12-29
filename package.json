@@ -142,6 +142,7 @@
   },
   "devDependencies": {
     "@types/ws": "^8.18.1",
+    "@vitest/utils": "^3.2.7",
     "js-yaml": "^4.3.3",
     "node-gyp": "12.4.0",
     "react": "19.2.3",

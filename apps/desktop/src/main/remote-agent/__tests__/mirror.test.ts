@@ -77,6 +77,51 @@ it('propagates strict standby cleanup failure without an owner usage-ledger entr
   await expect(purge(peer => peer === controller, true)).rejects.toThrow('standby history busy');
 });
 
+it.each([
+  { change: 'owner', strict: true },
+  { change: 'host', strict: false },
+  { change: 'device', strict: true },
+])('preserves the replacement guest index when the $change changes during member cleanup', async ({ change, strict }) => {
+  const controller = providerShareGuestPeer('s', 'm', 'G');
+  const runsRoot = path.join(root, 'remote-agent');
+  const index = path.join(runsRoot, 'guest-sessions.json');
+  const snapshot = (peer: string) => JSON.stringify({
+    [createHash('sha256').update(peer).digest('hex').slice(0, 32)]: {
+      controller: peer, hostSessionIds: [randomUUID()], nativeIds: [],
+    },
+  });
+  write(index, snapshot(controller));
+  const replacement = snapshot(providerShareGuestPeer('other', 'm', 'G'));
+  let changed = false;
+  const replace = () => {
+    changed = true;
+    write(index, replacement);
+  };
+  const current = createRemoteAgentHost({
+    checkHostedReserve: async () => 'ok' as const,
+    runsRoot, isAgentAvailable: () => true, startHosted: async input => idleHandle(input),
+    isControllerAuthorized: () => false, captureOwner: () => 'owner', isOwnerCurrent: () => true,
+    purgeHostedTranscripts: async () => { if (change !== 'device') replace(); },
+  });
+  const purge = createProviderShareMemberPurger({ userDataDir: root, current,
+    usage: createProviderShareUsageStore(path.join(root, 'usage.json')),
+    ownerScope: () => changed && change === 'owner' ? 'other' : 'owner',
+    ownerDeviceId: () => changed && change === 'device' ? 'N' : 'M',
+    isCurrent: () => !(changed && change === 'host'), hasAccess: () => false });
+  const writeFile = fsp.writeFile.bind(fsp);
+  const spy = vi.spyOn(fsp, 'writeFile').mockImplementation(async (target, ...args) => {
+    await writeFile(target, ...args);
+    if (change === 'device' && String(target).startsWith(index + '.')) replace();
+  });
+  try {
+    await expect(purge(peer => peer === controller, strict)).rejects.toThrow('cleanup owner changed');
+    expect(fs.readFileSync(index, 'utf8')).toBe(replacement);
+  } finally {
+    spy.mockRestore();
+    await current.dispose();
+  }
+});
+
 describe('reapproved member cleanup admission', () => {
   it('cannot fork an old native session after a reused member ID is admitted again', async () => {
     const ledger = path.join(root, 'usage.json');
@@ -1357,8 +1402,14 @@ describe('shadow on the other computer', () => {
     write(path.join(project, '.claude', 'rules', 'imports.md'), `@${path.join(outer, 'd0', 'mapped-import.md')}\n@${path.join(outer, 'imported.md')}\n`);
     const mappedRule = active === 'expanded' ? 'AGENTS.md' : 'CLAUDE.md';
     write(path.join(outer, 'd0', mappedRule), 'mapped ancestor\n');
-    const containerRule = active === 'named' ? 'AGENTS.md' : 'CLAUDE.md';
-    write(path.join(outer, containerRule), 'container ancestor\n');
+    if (active !== 'expanded') {
+      write(path.join(outer, 'd0', 'CLAUDE.local.md'), 'mapped local rules\n');
+    }
+    write(path.join(outer, 'AGENTS.md'), 'other rules\n');
+    if (active !== 'named') {
+      write(path.join(outer, 'CLAUDE.md'), 'container ancestor\n');
+      write(path.join(outer, 'CLAUDE.local.md'), 'container local rules\n');
+    }
     if (active === 'expanded') {
       write(path.resolve(project, '../'.repeat(14), 'CLAUDE.md'), 'level 14');
       write(path.resolve(project, '../'.repeat(15), 'CLAUDE.md'), 'level 15');
@@ -1471,12 +1522,23 @@ describe('shadow on the other computer', () => {
     const mappedAncestorDir = up(input.shadowDir, levels - 1);
     expect(mappedAncestorDir).toBe(path.join(containerDir, activeSegments[0]!));
     expect(fs.readFileSync(path.join(mappedAncestorDir, mappedRule), 'utf8')).toBe('mapped ancestor\n');
+    if (active !== 'expanded') {
+      expect(fs.readFileSync(path.join(mappedAncestorDir, 'CLAUDE.local.md'), 'utf8')).toBe('mapped local rules\n');
+    }
     expect(fs.readFileSync(path.join(mappedAncestorDir, 'mapped-import.md'), 'utf8')).toBe('mapped import\n');
-    expect(fs.existsSync(path.join(containerDir, 'CLAUDE.md'))).toBe(false);
+    const boundaryRules = path.join(containerDir, 'CLAUDE.md');
+    const boundaryLocalRules = path.join(containerDir, 'CLAUDE.local.md');
+    if (active !== 'named') {
+      expect(fs.readFileSync(boundaryRules, 'utf8')).toBe('container ancestor\n');
+      expect(fs.readFileSync(boundaryLocalRules, 'utf8')).toBe('container local rules\n');
+    } else {
+      expect(fs.existsSync(boundaryRules)).toBe(false);
+      expect(fs.existsSync(boundaryLocalRules)).toBe(false);
+    }
+    expect(fs.existsSync(path.join(containerDir, 'AGENTS.md'))).toBe(false);
     expect(fs.existsSync(path.join(containerDir, 'imported.md'))).toBe(false);
     const twinDir = path.resolve(twinWorkspaceDir(input.shadowDir, input.mirrorRoot)!);
 
-    expect(fs.existsSync(path.join(containerDir, containerRule))).toBe(false);
     if (resume) {
       expect(input.options.resumeSessionId).toBe('sdk-1');
       const namedDir = path.join(containerDir, ...namedWorkspaceSegments(controllerKey));
@@ -1504,6 +1566,7 @@ describe('shadow on the other computer', () => {
       { id: 5, method: 'fs/getMetadata', target: containerDir, local: true },
       { id: 6, method: 'fs/readFile', target: path.join(containerDir, '.git'), local: true },
       { id: 7, method: 'fs/getMetadataBatch', targets: [sibling, path.join(containerDir, 'nope.txt')], local: true },
+      { id: 8, method: 'fs/readFile', target: boundaryRules, local: true },
     ];
     const ws = new WebSocket(`${input.tunnel.url.replace(/^http/, 'ws')}/ws/exec-server`, { headers: { authorization: `Bearer ${input.tunnel.token}` } });
     const replies = new Map<number, { error?: { code?: number }; result?: { results?: Array<{ Err?: { code?: number } }> } }>();

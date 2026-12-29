@@ -875,6 +875,16 @@ test('setup guide compare and swap preserves a dismissal made in another documen
   assert.equal((await f.a.invoke(guide, { recheck: true }) as { show: boolean }).show, true);
 });
 
+test('setup pending probe respects dismissal in another window during discovery', async t => {
+  const f = await setupWindows(t);
+  await fs.writeFile(f.migration, JSON.stringify({ lastRun: null, suggestionDismissed: true, pendingMigrationOffer: true }));
+  f.session.onRead = async () => { await ok(f.b.api.invoke(dismiss, { kind: 'pending-offer' })); };
+  const answer = await f.a.invoke(guide, { pendingOnly: true });
+  assert.deepEqual(f.session.actions, ['caps', 'snapshot']);
+  assert.ok(!(await read(f.migration)).pendingMigrationOffer);
+  assert.deepEqual(answer, { show: false, migration: false, legacyMigrated: false });
+});
+
 test('setup negotiated native proxy returns the original plan without exposing the snapshot or transport ticket', async t => {
   const f = await setupWindows(t);
   const plan = await f.a.viaProxy(preview, 'peer', { forceRefresh: true }) as Record<string, unknown>;

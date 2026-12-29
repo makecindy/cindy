@@ -34,6 +34,9 @@ vi.mock('../../../../main/maker-host/createDesktopProviderService.js', () => ({
 }));
 vi.mock('../../../../main/maker-host/remote-provider-access-store.js', () => ({
   isRemoteProviderInvocationAllowed: () => true,
+  isProviderShareInvocationAllowed: () => true,
+  isProviderShareSourceBlocked: () => false,
+  blockedProviderShareSources: () => [],
   onRemoteProviderAccessChanged: () => () => undefined,
 }));
 vi.mock('../../../../main/i18n.desktop.js', () => ({ t: (key: string) => key }));
@@ -123,7 +126,7 @@ vi.mock('../../../../main/device-link/providerShareGuestPrefs.js', () => ({
   invalidateProviderShareGuestPrefsCache: vi.fn(),
 }));
 vi.mock('../../../../main/device-link/providerShareQuota.js', () => ({
-  readProviderShareQuota: async () => ({
+  createDesktopShareQuotaReader: () => async () => ({
     group: false,
     partial: false,
     accounts: [
@@ -304,6 +307,12 @@ it('round-trips permissions, private projection and live revocation through the 
   expect(state.historyReads).toBe(1);
   expect(screen.getByText('Guest Alice')).toBeTruthy();
   expect(screen.getByText('Shared Owner')).toBeTruthy();
+  const search = screen.getByRole('searchbox', { name: 'providerGroup.usage.search.party' });
+  fireEvent.change(search, { target: { value: 'private-guest' } });
+  expect(screen.queryByTestId('provider-usage-row')).toBeNull();
+  fireEvent.change(search, { target: { value: ' guest alice ' } });
+  expect(screen.getByTestId('provider-usage-row').textContent).toContain('Guest Alice');
+  expect(state.historyReads).toBe(1);
   fireEvent.click(screen.getByRole('tab', { name: 'providerGroup.usage.stack.model' }));
   expect(screen.getAllByTestId('provider-usage-model')).toHaveLength(2);
   fireEvent.click(screen.getByRole('tab', { name: 'providerGroup.usage.stack.party' }));

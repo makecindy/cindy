@@ -24,6 +24,15 @@ function setup(revoke = async (_id: string) => {}) {
 afterEach(() => vi.useRealTimers());
 
 describe('instance retirement', () => {
+  it('protects outstanding operations only for their own instance', () => {
+    const { gate } = setup();
+    const operation = gate.begin('art');
+    expect(gate.hasOperations('art')).toBe(true);
+    expect(gate.hasOperations('other')).toBe(false);
+    operation.release();
+    expect(gate.hasOperations('art')).toBe(false);
+  });
+
   it.each(['updated', 'removed', 'owner-changed', 'exit-failed'] as const)(
     'retires captured Host operations across Desktop handover: %s', async scenario => {
     const exit = deferred();
@@ -43,7 +52,7 @@ describe('instance retirement', () => {
     const taskOrigins = { reset: vi.fn<(enabled: boolean) => void>() };
     const resumeHeldDeliveries = vi.fn();
     const invalidateReporting = vi.fn();
-    const changeChecks = { dispose: vi.fn(() => { order.push('changeChecks.dispose'); }) };
+    const changeChecks = { dispose: vi.fn(() => { order.push('changeChecks.dispose'); }), cancelFor: vi.fn() };
     const deviceSync = { refresh: vi.fn(), invalidate: vi.fn() };
     const pluginPipe = {
       pause: vi.fn(() => {
@@ -113,6 +122,7 @@ describe('instance retirement', () => {
     old.release();
     await vi.waitFor(() => expect(pluginPipe.drain).toHaveBeenCalledWith(undefined, 3_000));
     expect(cancelMediaPreferences).toHaveBeenCalledWith('anonymous');
+    expect(changeChecks.cancelFor).toHaveBeenCalledWith('anonymous');
     if (scenario !== 'owner-changed') {
       expect(resumeSettled).toBe(false);
     }
@@ -155,7 +165,7 @@ describe('instance retirement', () => {
       pause: vi.fn(),
       drain: vi.fn(async () => false),
     };
-    const changeChecks = { dispose: vi.fn() };
+    const changeChecks = { dispose: vi.fn(), cancelFor: vi.fn() };
     const deviceSync = { refresh: vi.fn(), invalidate: vi.fn() };
     const fixture = createGhostProductionCallbacks<{
       retirement: PluginRetirement;
@@ -218,6 +228,7 @@ describe('instance retirement', () => {
     const pipeDrain = deferred();
     const cancelMediaPreferences = vi.fn();
     const invalidatePlugin = vi.fn();
+    const cancelChangeChecks = vi.fn();
     const order: string[] = [];
     const sandbox = {
       revokeStale: vi.fn(async () => {
@@ -246,6 +257,7 @@ describe('instance retirement', () => {
       browserExtensions: { reconcile() {} }, reconcilePluginHarnesses() {},
       library: { disposeGhost: async () => {} }, sandbox, pluginPipe, deviceSync,
       cardDelivery: hostCardDelivery(), agentRequests: hostAgentRequests(), pipeQueries: { cancelMediaPreferences, invalidatePlugin },
+      changeChecks: { cancelFor: cancelChangeChecks },
       log: { warn() {} },
     });
     const old = fixture.retirement.begin('anonymous'); old.release();
@@ -259,6 +271,8 @@ describe('instance retirement', () => {
     expect(cancelMediaPreferences).toHaveBeenCalledBefore(pluginPipe.drain);
     expect(invalidatePlugin).toHaveBeenCalledExactlyOnceWith('anonymous');
     expect(invalidatePlugin).toHaveBeenCalledBefore(pluginPipe.drain);
+    expect(cancelChangeChecks).toHaveBeenCalledWith('anonymous');
+    expect(cancelChangeChecks).toHaveBeenCalledBefore(pluginPipe.drain);
     expect(stopSettled).toBe(false);
     expect(sandbox.revokeStale).toHaveBeenCalledTimes(1);
     expect(fixture.retirement.admit('anonymous')).not.toBeNull();
@@ -297,6 +311,7 @@ describe('instance retirement', () => {
       library: { disposeGhost: async () => {} }, sandbox: { revokeStale: async () => {} }, pluginPipe: { drain: async () => true },
       deviceSync: { refresh() {}, invalidate() {} },
       cardDelivery: hostCardDelivery(), agentRequests: hostAgentRequests(), pipeQueries: { cancelMediaPreferences() {}, invalidatePlugin },
+      changeChecks: { cancelFor: vi.fn() },
       log: { warn() {} },
     });
     fixture.retirement.begin('anonymous').release();
@@ -316,7 +331,7 @@ describe('instance retirement', () => {
     })({
       PluginRetirement, suspended: new Set(), owner: 'owner', current: () => current, getGhost: () => ghost, pausedReason: () => undefined,
       options: { invalidateFileConfirmations() {} }, runtime: { stop() {} }, node: { stopAndWait: async () => {} },
-      onAppSessionInvalidated: (run: () => void) => run, changeChecks: { dispose() {} }, track: (p: Promise<unknown>) => p,
+      onAppSessionInvalidated: (run: () => void) => run, changeChecks: { dispose() {}, cancelFor: vi.fn() }, track: (p: Promise<unknown>) => p,
       marketInstalls: { clear: async () => {} }, githubSetup: { cancel: async () => {} },
       agentRequests: hostAgentRequests(), pipeQueries: { cancelMediaPreferences() {}, invalidatePlugin }, log: { warn() {} },
     });

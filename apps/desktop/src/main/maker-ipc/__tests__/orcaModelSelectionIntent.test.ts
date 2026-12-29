@@ -1,3 +1,4 @@
+import { assertStandardSpeedHonored } from '../pluginEngineSessionAdmission';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
@@ -37,7 +38,11 @@ let codexReselectionAdmission = '';
 let stageAxisAdapter = '';
 let scheduledAxisAdapter = '';
 let workerRuntimeAdapter = '';
+let pendingSelectionStage = '';
 function visit(node: ts.Node) {
+  if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'stagePendingSelection' && node.initializer) {
+    pendingSelectionStage = `const stagePendingSelection = ${node.initializer.getText(source)};`;
+  }
   if (ts.isFunctionDeclaration(node) && node.name?.text === 'readSubscriptionRuntimeSession') {
     subscriptionRuntimeRead = node.getText(source);
   }
@@ -83,8 +88,10 @@ function visit(node: ts.Node) {
     }
   }
   if (ts.isIfStatement(node) && node.expression.getText(source).includes('!internalOptions.applyingUserSelectionOnSend')
-    && node.thenStatement.getText(source).includes('pendingUntilSend: true')) {
-    branches.push(node.getText(source));
+    && (node.thenStatement.getText(source).includes('pendingUntilSend: true')
+      || node.thenStatement.getText(source).includes('return stagePendingSelection()'))) {
+    branches.push(node.thenStatement.getText(source).includes('return stagePendingSelection()')
+      ? `${pendingSelectionStage}\n${node.getText(source)}` : node.getText(source));
   }
   if (ts.isIfStatement(node) && node.thenStatement.getText(source).includes('targetContextWindow = confirmedContextWindow ?? targetContextWindow')) {
     piWindowOverride = node.getText(source);
@@ -147,7 +154,7 @@ function axisCatalogBindings(row: object = {}) {
   const providers = [{ id: 'provider', connected: true, agents: ['codex', 'pi'], routing: { codex: {}, pi: {} },
     models: { codex: models, pi: models } }] as unknown as ProviderView[];
   return {
-    effectiveSourceIdForModel, findCatalogModel, resolveSessionRuntimeAxes,
+    effectiveSourceIdForModel, findCatalogModel, resolveSessionRuntimeAxes, assertStandardSpeedHonored,
     getActiveCatalog: () => ({}),
     getDesktopProviderService: () => ({ listProviders: async () => providers }),
     readUsableAgentDeviceProviders: vi.fn(async () => providers),
@@ -263,7 +270,7 @@ describe('owner settings during an automatic turn', () => {
     expect(updateScheduledPreference).toHaveBeenCalledExactlyOnceWith('s1', patch);
   });
 
-  it('updates effort and refuses Fast against a saved plugin-engine baseline', async () => {
+  it('updates effort and admits speed against a saved plugin-engine baseline', async () => {
     const baseline = { scopeId: 'run', agentKind: 'acp', model: 'gemini-4', providerId: 'acp-plugin:agy:agy',
       effort: 'low', fastMode: false };
     const updateScheduledPreference = vi.fn(async () => {});
@@ -273,12 +280,20 @@ describe('owner settings during an automatic turn', () => {
       ...axisCatalogBindings(), parseScheduledModelBaseline,
       getDbClient: () => ({ drizzle: { select: () => query } }),
       sessions: {}, eq: vi.fn(), updateScheduledPreference,
-      admitPluginEngineTarget: (target: { effort?: unknown }) => ({ effort: target.effort === 'high' ? 'high' : '' }),
+      admitPluginEngineTarget: (target: { effort?: unknown; fastMode?: unknown }) => {
+        if (target.fastMode === true) throw new Error('[ACP_SPEED_UNAVAILABLE] not offered');
+        return { effort: target.effort === 'high' ? 'high' : '', fastMode: target.fastMode ?? false };
+      },
     });
     expect(await update('s1', { effort: 'high' }, assertCurrent)).toBe(true);
     expect(assertCurrent).toHaveBeenCalledOnce();
     expect(updateScheduledPreference).toHaveBeenCalledExactlyOnceWith('s1', { effort: 'high' });
-    await expect(update('s1', { fastMode: true }, assertCurrent)).rejects.toThrow(/Fast is unavailable for plugin engines/);
+    await expect(update('s1', { fastMode: true }, assertCurrent)).rejects.toThrow('[ACP_SPEED_UNAVAILABLE]');
+    expect(updateScheduledPreference).toHaveBeenCalledOnce();
+    expect(await update('s1', { fastMode: 'ultrafast' }, assertCurrent)).toBe(true);
+    expect(updateScheduledPreference).toHaveBeenLastCalledWith('s1', { fastMode: 'ultrafast' });
+    expect(await update('s1', { fastMode: false }, assertCurrent)).toBe(true);
+    expect(updateScheduledPreference).toHaveBeenLastCalledWith('s1', { fastMode: false });
   });
 
   it('admits effort updates against a remote plugin-engine baseline and pending switch via remote admission', async () => {
@@ -865,6 +880,7 @@ describe('Orca model-only picker intent admission', () => {
         agentKind: 'codex', model: 'old', providerId: 'old-provider', effort: 'low', fastMode: false };
       const internalOptions = { source: 'user', applyingUserSelectionOnSend: false };
       const bindings = {
+        stageExplicitAgentSelection: false,
         internalOptions, runtimeStatus, sessionId: 's1', model: 'new', providerId: 'provider',
         targetProviderId: 'provider', effectiveProviderId: 'provider', currentProviderId: 'old-provider',
         agentKind: 'codex', dbToMakerAgentKind: (kind: string) => kind,

@@ -13,7 +13,7 @@ import type { CatalogModel, ModelInterfaceSnapshot } from '@cindy/model-provider
 import { createModelImageInputUnsupportedError } from '../../../shared/inputError.js';
 import { isTextOnlyCodexRoute } from '../../maker-host/sessionImageInputCore.js';
 import { configureSessionModelInterfaceStorage, sessionModelInterface } from '../../maker-host/session-model-interface.js';
-import { getAgentInputAttachmentBlockType, isAutomaticInputOriginKind, shouldTouchInputActivity, type AgentInputCreateOpts, type AgentInputProjection, type AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
+import { getAgentInputAttachmentBlockType, isAutomaticInputOriginKind, isOrcaPeerDeliveryItem, shouldTouchInputActivity, type AgentInputCreateOpts, type AgentInputProjection, type AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import type { SchedulerQueuedPreparation } from '../schedulerQueuedPreparation.js';
 import type { SavedUsageLimitWait } from '../usageLimitRecoveryStore.js';
 import type { UsageLimitAutoResume } from '../usageLimitAutoResume.js';
@@ -88,10 +88,12 @@ export function createSchedulerDispatchRecoveryHarness(touchSessionActivityInDb?
   const pending = new Map<string, { runId: string; attemptToken: number; retryClientId?: string; usageLimitToken?: number; networkRecoveryToken?: number }>();
   const bindings = {
     pendingSchedulerAutoResumeRunBySession: pending,
-    touchSessionActivityInDb, shouldTouchInputActivity,
+    touchSessionActivityInDb, shouldTouchInputActivity, isOrcaPeerDeliveryItem,
+    orcaPeerCollabHubForEvents: null,
     orcaInterAgentDispatcher: { discardQueuedOrcaInterAgentAcceptedCallback() {} },
     schedulerFailureDetail: (message: string) => message,
     settleTaskActionInput: async () => {}, welcomeDispatchReceipts: { settle() {} },
+    noteRestoredQuestionInputAccepted: () => {},
     autoResumeAttemptToken: (item: AgentInputQueuedMessage) => item.autoResume ? item.autoResumeInfo?.sessionTotal ?? null : null,
   };
   const body = [
@@ -124,6 +126,7 @@ export function createUsageLimitedTurnErrorHarness(bindings: Record<string, unkn
     workerInputs: new WeakSet<object>(),
     modelGroupInputs: new WeakMap<object, string>(),
     readStructuredUsageResetAt,
+    isSmartRoutedTurn: () => false,
     ...bindings,
     waitForUsageLimitAfterGroup: fallback,
   };
@@ -427,7 +430,7 @@ export function createInputSteerHarness(coordinator: AgentInputCoordinator, opti
     getInputSessionRow: async () => ({ clearedAt: null }),
     getMakerIfReady: () => null,
     remoteInputClientIdWasPersisted: () => false,
-    materializeQueuedOssAttachmentsDeferred: (_sid: string, item: AgentInputQueuedMessage) => ({ item }),
+    materializeQueuedOssAttachmentsDeferred: async (_sid: string, item: AgentInputQueuedMessage) => ({ item }),
     hydrateQueuedAgentReferences: sameItem,
     stampTurnUiLanguage: sameItem,
     stampTrustedDesktopQueuedOrigin,
@@ -436,6 +439,9 @@ export function createInputSteerHarness(coordinator: AgentInputCoordinator, opti
     isAutomaticInputOriginKind,
     holdStartupImageCheck: options.holdStartupImageCheck ?? noop,
     noteStartupUserInput: options.noteStartupUserInput ?? noop,
+    claimRestoredQuestionFollowUp: noop,
+    releaseRestoredQuestionFollowUp: noop,
+    settleRestoredQuestionFollowUp: noop,
     getAgentInputAttachmentBlockType,
     ...createImageGateBindings(options.codexImageRoute),
     prepareDeviceLinkAutoTitle: async () => noop,
@@ -542,7 +548,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     remoteInputClientIdWasPersisted: options.wasPersisted ?? (() => false),
     hasInputDeliveryCancellation: () => false,
     awaitAgentInputQueueSnapshotPersistence: options.awaitQueuePersistence ?? noop,
-    materializeQueuedOssAttachmentsDeferred: (_sid: string, item: AgentInputQueuedMessage) => ({ item }),
+    materializeQueuedOssAttachmentsDeferred: async (_sid: string, item: AgentInputQueuedMessage) => ({ item }),
     hydrateQueuedAgentReferences: options.hydrateAgentReferences ?? sameItem,
     readMessageLinkDevice: () => options.messageLinkDevice ?? { own: [] },
     stampTurnUiLanguage: sameItem,
@@ -552,6 +558,9 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     isAutomaticInputOriginKind,
     holdStartupImageCheck: options.holdStartupImageCheck ?? noop,
     noteStartupUserInput: options.noteStartupUserInput ?? noop,
+    claimRestoredQuestionFollowUp: noop,
+    releaseRestoredQuestionFollowUp: noop,
+    settleRestoredQuestionFollowUp: noop,
     getAgentInputAttachmentBlockType,
     ...createImageGateBindings(options.codexImageRoute),
     prepareDeviceLinkAutoTitle: options.prepareAutoTitle ?? (async () => noop),

@@ -2761,6 +2761,7 @@ async function recoverAccountFreeOwnerAtStartup(
     ? () =>
         coldStartTimeoutFallbacks.containsOnlyFallbacks(startEpoch, authStateEpoch) &&
         !coldStartRecoveryStopped &&
+        !coldStartRefreshAccepted &&
         accessToken === null &&
         currentUser === null
     : undefined;
@@ -3314,6 +3315,7 @@ let coldStartAuthInFlight: Promise<AuthState> | null = null;
 let localSessionBlock: AuthState['localSessionBlock'];
 let coldStartRecoveryActive = false;
 let coldStartGateTimedOut = false;
+let coldStartRefreshAccepted = false;
 let coldStartRecoveryStopped = false;
 let stopColdStartNetworkWatch: (() => void) | null = null;
 const COLD_START_CREDENTIAL_RECOVERY_KEY = '__reconcile__';
@@ -3367,6 +3369,7 @@ function startColdStartRecoveryTask(run: () => Promise<AuthState>): Promise<Auth
   localSessionBlock = undefined;
   coldStartRecoveryActive = true;
   coldStartGateTimedOut = false;
+  coldStartRefreshAccepted = false;
   ensureColdStartNetworkWatch();
   const task = run().finally(() => {
     const shouldNotify =
@@ -3379,6 +3382,7 @@ function startColdStartRecoveryTask(run: () => Promise<AuthState>): Promise<Auth
       coldStartAuthInFlight = null;
       coldStartRecoveryActive = false;
       coldStartGateTimedOut = false;
+      coldStartRefreshAccepted = false;
     }
     if (shouldNotify) {
       notifyRenderer();
@@ -3425,6 +3429,7 @@ function stopColdStartRecovery(notify = true): void {
   if (localSessionBlock && getActiveAppSession().mode !== 'local') localSessionBlock = undefined;
   coldStartRecoveryStopped = true;
   coldStartRecoveryActive = false;
+  coldStartRefreshAccepted = false;
   clearColdStartNetworkWatch();
   coldStartRetryWait?.(true);
   if (notify && wasRecovering) {
@@ -5201,6 +5206,7 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
           loginCommitPending: sealedLoginFlowCommitDepths.size > 0,
           authChangedSinceInitialize: authStateEpoch !== initializeStartEpoch,
           loginCommittedSinceInitialize: settledLoginCommitCount !== settledLoginsAtInitialize,
+          refreshAccepted: coldStartRefreshAccepted,
           isStartupFallbackEpoch: (epoch) =>
             epoch > initializeStartEpoch &&
             coldStartTimeoutFallbacks.containsOnlyFallbacks(initializeStartEpoch, epoch),
@@ -5571,6 +5577,7 @@ async function runColdStartRefreshFlow(
   let expectedActiveVaultAccountKey = ownershipRecovery.expectedActiveVaultAccountKey;
   let flowAuthEpoch = epochAtStart;
   let publishedByThisFlow = false;
+  coldStartRefreshAccepted = false;
   const epochChanged = (point: string): boolean => {
     if (coldStartRecoveryStopped) return true;
     if (!publishedByThisFlow && accessToken !== null && currentUser !== null) {
@@ -5672,7 +5679,10 @@ async function runColdStartRefreshFlow(
       );
     }
     const { result: refreshResult, attempts, failureAction, rejectedTokens, requestedToken } = run;
-    if (refreshResult.ok) log.info('cold-start auth stage', { stage: 'credential-commit-start' });
+    if (refreshResult.ok) {
+      coldStartRefreshAccepted = true;
+      log.info('cold-start auth stage', { stage: 'credential-commit-start' });
+    }
     const credentialCommit = refreshResult.ok
       ? await commitDesktopRefreshCredentials(
           refreshResult.data as RefreshResponse,
@@ -6613,18 +6623,50 @@ async function runLoginAction(
       error instanceof Error &&
       (error.name === 'PiSubagentAccountBoundaryError' ||
         (error as { code?: unknown }).code === 'SUBAGENT_BOUNDARY_BLOCKED');
+    const errorLocalSessionBlock =
+      error instanceof Error &&
+      'localSessionBlock' in error &&
+      (error.localSessionBlock === 'other-instance' ||
+        error.localSessionBlock === 'unavailable')
+        ? error.localSessionBlock
+        : null;
     const code = error instanceof AuthApiError
       ? error.code
       : isSubagentBoundaryBlocked
         ? 'SUBAGENT_BOUNDARY_BLOCKED'
-        : 'AUTH_REQUEST_FAILED';
+        : errorLocalSessionBlock
+          ? 'AUTH_SERVICE_UNAVAILABLE'
+          : 'AUTH_REQUEST_FAILED';
     const status = error instanceof AuthApiError ? error.statusCode : 0;
     const serverCode = error instanceof AuthApiError ? (error.serverCode ?? 'none') : 'none';
     const retryKnown = error instanceof AuthApiError && error.retryAt !== undefined ? 'yes' : 'no';
     const requestId = error instanceof AuthApiError ? (error.requestId ?? 'none') : 'none';
+    const rawErrorName = error instanceof Error ? error.name : '';
+    const safeErrorName = /^[A-Za-z0-9_]{1,64}$/.test(rawErrorName) ? rawErrorName : 'unknown';
+    const nonApiDiagnostic = errorLocalSessionBlock
+      ? ` localSessionBlock=${errorLocalSessionBlock}`
+      : !(error instanceof AuthApiError) && !isSubagentBoundaryBlocked
+        ? ` errorName=${safeErrorName}`
+        : '';
     log.warn(
-      `login action failed action=${action.type} status=${status} code=${code} serverCode=${serverCode} retryKnown=${retryKnown} requestId=${requestId}`,
+      `login action failed action=${action.type} status=${status} code=${code} serverCode=${serverCode} retryKnown=${retryKnown} requestId=${requestId}${nonApiDiagnostic}`,
     );
+    if (
+      errorLocalSessionBlock &&
+      !accessToken &&
+      !coldStartAuthInFlight &&
+      getActiveAppSession().mode === 'signed-out'
+    ) {
+      localSessionBlock = errorLocalSessionBlock;
+      coldStartRecoveryStopped = false;
+      loginFlowState = loginPreparingErrorState(code);
+      notifyRenderer();
+      return {
+        success: false,
+        code,
+        state: loginFlowState,
+      };
+    }
     const flowCannotRetry = [
       'INVALID_LOGIN_TICKET',
       'INVALID_BIND_TICKET',
