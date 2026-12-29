@@ -18,7 +18,7 @@ import {
 import { cancelNativeBackgroundUpload } from '@/session/nativeBackgroundUpload';
 import { buildOutboxItem } from '@/session/sessionOutbox';
 import type { DurableOutboxRecord, DurableUpload } from '@/session/durableOutbox';
-import { enqueueChatMessage, enqueueChatShare, pendingChatProjection, settleChatOutbox } from './chatOutbox';
+import { enqueueChatMessage, enqueueChatShare, isChatSendCandidate, pendingChatProjection, settleChatOutbox } from './chatOutbox';
 import { BUILD_AUTH_REGION, getActiveMobileSessionRealm, getMobileEndpointForRealm, loadMobileEndpointsForRealm } from '@/config/env';
 import { createChatInviteShares } from './chatInviteShare';
 import { cacheChatRoster, forgetRemoteResource, hideCachedChatRooms, markRemoteResourceRead, peekCachedChatRoster, type ChatRosterRow, readCachedChatRoster } from '@/device-link/remoteResourceCache';
@@ -661,21 +661,29 @@ function changeAffectsThreadAggregate(change: { type: string; data: unknown }, t
   return Array.isArray(message.content) && message.content.some(block => block?.type === 'card' && block.namespace === 'cindy.thread-share');
 }
 
-const EMPTY_ROOM_OUTBOX: readonly DurableOutboxRecord[] = [];
+type RoomOutbox = {
+  pending: readonly DurableOutboxRecord[];
+  pendingBlocker?: { clientId: string; threadRootId?: string };
+};
 
-function useRoomOutboxRows(accountId: string | null, groupId: string, threadRootId?: string): readonly DurableOutboxRecord[] {
+function useRoomOutboxRows(accountId: string | null, groupId: string, threadRootId?: string): RoomOutbox {
   const getSnapshot = useMemo(() => {
     let source: readonly DurableOutboxRecord[] | null = null;
-    let rows: readonly DurableOutboxRecord[] = EMPTY_ROOM_OUTBOX;
+    let snapshot: RoomOutbox = { pending: [] };
     return () => {
       const records = mobileDurableOutbox.getSnapshot();
-      if (records === source) return rows;
-      const next = records.filter(row => accountId !== null && row.accountId === accountId
-        && row.chat?.roomId === groupId && row.chat.input.threadRootId === threadRootId);
+      if (records === source) return snapshot;
+      const room = records.filter(row => accountId !== null && row.accountId === accountId && row.chat?.roomId === groupId);
+      const next = room.filter(row => row.chat!.input.threadRootId === threadRootId);
+      const head = next.some(row => row.state === 'queued') ? room.find(isChatSendCandidate) : undefined;
+      const blocker = head?.state === 'failed' && !head.suspended && !head.chat?.messageId ? head : undefined;
       source = records;
-      if (next.length === rows.length && next.every((row, index) => row === rows[index])) return rows;
-      rows = next;
-      return next;
+      const pending = next.length === snapshot.pending.length && next.every((row, index) => row === snapshot.pending[index])
+        ? snapshot.pending : next;
+      if (pending === snapshot.pending && blocker?.item.clientId === snapshot.pendingBlocker?.clientId
+        && blocker?.chat?.input.threadRootId === snapshot.pendingBlocker?.threadRootId) return snapshot;
+      snapshot = { pending, pendingBlocker: blocker && { clientId: blocker.item.clientId, threadRootId: blocker.chat!.input.threadRootId } };
+      return snapshot;
     };
   }, [accountId, groupId, threadRootId]);
   return useSyncExternalStore(mobileDurableOutbox.subscribe, getSnapshot);
@@ -701,7 +709,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
   const stopOwner = useMemo(() => ({}), [identity, enabled, focused]);
   const stopOwnerRef = useRef(stopOwner); stopOwnerRef.current = stopOwner;
   const pendingAccount = enabled && api.current() ? getMobileAuthOwner().accountKey : null;
-  const pending = useRoomOutboxRows(pendingAccount, groupId, threadRootId);
+  const { pending, pendingBlocker } = useRoomOutboxRows(pendingAccount, groupId, threadRootId);
   const cached = (() => {
     if (!enabled || !api.enabled || !groupId || api.client.personalList.hidden(groupId)) return null;
     const saved = peekChatMessages(groupId, threadRootId);
@@ -1130,7 +1138,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       }, 30000);
       let cancelled = false;
       let disposeSocket: (() => void) | undefined;
-      stop = () => { cancelled = true; disposeSocket?.(); };
+      stop = () => { cancelled = true; stop = undefined; disposeSocket?.(); };
       const current = () => !cancelled && valid() && AppState.currentState === 'active';
       void api.endpoint().then(baseUrl => {
         if (!current()) return;
@@ -1378,15 +1386,23 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     }
     if (action === 'cancel') {
       if (row.enqueueStarted || row.state === 'sending') throw new Error('MESSAGE_ALREADY_SENDING');
-      await mobileDurableOutbox.remove(row);
-      cancelAdoptedInFlightUploads(row);
-      for (const upload of row.uploads) {
+      const owner = getMobileAuthOwner();
+      const cancelled = await mobileDurableOutbox.cancelPending(row, current => {
+        if (!isMobileAuthOwnerCurrent(owner) || owner.accountKey !== current.accountId) throw new Error('OWNER_CHANGED');
+        if (current.enqueueStarted || current.state === 'sending' || current.chat?.messageId) {
+          throw new Error('MESSAGE_ALREADY_SENDING');
+        }
+        return 'remove';
+      });
+      if (!cancelled) return;
+      cancelAdoptedInFlightUploads(cancelled);
+      for (const upload of cancelled.uploads) {
         if (upload.pendingTransfer?.transferId) {
           void cancelNativeBackgroundUpload(upload.pendingTransfer.transferId).catch(() => undefined);
         }
       }
-      if (row.uploads.length > 0) {
-        void removeOutboxFiles(row).catch(() => undefined);
+      if (cancelled.uploads.length > 0) {
+        void removeOutboxFiles(cancelled).catch(() => undefined);
       }
     } else if (row.state === 'failed' && !row.suspended) {
       await mobileDurableOutbox.update(row, { state: 'queued', error: undefined });
@@ -1915,7 +1931,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
   }, [api, enabled, groupId, latest, optimisticReadVersion]);
   return { state: state.identity === identity ? state.value : { kind: 'loading' } as BotGroupChatState,
     listHidden: api.current() && api.client.personalList.hidden(groupId),
-    online: state.identity === identity && state.online, verified: state.identity === identity && state.verified && (!notificationKey || state.verifiedNotification === notificationKey), reload, act, pending, pendingAction, threadMeta, followThread, shareToMain, react, reactors,
+    online: state.identity === identity && state.online, verified: state.identity === identity && state.verified && (!notificationKey || state.verifiedNotification === notificationKey), reload, act, pending, pendingBlocker, pendingAction, threadMeta, followThread, shareToMain, react, reactors,
     listThreads, backfillThreads, threadsSyncing: state.identity === identity && threadsSyncing,
     canQueue: enabled && api.enabled && state.identity === identity && state.value.kind === 'ready' && !api.client.personalList.hidden(groupId),
     acceptListState, isListHidden: () => api.client.personalList.hidden(groupId), loadReadingPage, loadOlder, loadingOlder: state.loadingOlder, media, markRead, uploadAttachment, resolveMessage };

@@ -138,6 +138,48 @@ describe('schedule model', () => {
     });
   });
 
+  it('describes fixed intervals precisely and gives manual and one-time modes priority', () => {
+    const fixedIntervalCases = [
+      [10_000, '每 10 秒'],
+      [30_000, '每 30 秒'],
+      [70_000, '每 70 秒'],
+      [100_000, '每 100 秒'],
+      [90_001, '每 90.001 秒'],
+      [90_000, '每 1.5 分钟'],
+      [61 * 60_000, '每 61 分钟'],
+      [75 * 60_000, '每 75 分钟'],
+      [90 * 60_000, '每 90 分钟'],
+      [1_441 * 60_000, '每 1441 分钟'],
+      [25 * 60 * 60_000, '每 25 小时'],
+      [2 * 60 * 60_000, '每 2 小时'],
+      [2 * 86_400_000, '每 2 天'],
+    ] as const;
+
+    for (const [intervalMs, expectedTiming] of fixedIntervalCases) {
+      expect(summarizeSchedule(schedule({ intervalMs }), [], NOW).detail)
+        .toBe(`${expectedTiming} · 新任务 · Claude · xdt-maker`);
+    }
+
+    expect(summarizeSchedule(schedule({ recurring: false, intervalMs: 90_000 }), [], NOW).detail)
+      .toBe('单次任务 · 新任务 · Claude · xdt-maker');
+    expect(summarizeSchedule(schedule({ manual: true, recurring: false, intervalMs: 90_000 }), [], NOW).detail)
+      .toBe('手动触发 · 新任务 · Claude · xdt-maker');
+
+    const localizer = {
+      translate: (
+        key: string,
+        fallback: string,
+        values?: Readonly<Record<string, string | number | boolean | null | undefined>>,
+      ) => {
+        if (key === 'devices.automations.presentation.duration.minutes') return `minute:${values?.count}`;
+        if (key === 'devices.automations.presentation.schedule.every') return `every:${values?.duration}`;
+        return fallback;
+      },
+    };
+    expect(summarizeSchedule(schedule({ intervalMs: 90_000 }), [], NOW, localizer).detail)
+      .toBe('every:minute:1.5 · 新任务 · Claude · xdt-maker');
+  });
+
   it('summarizes persistent and bound schedule session behavior', () => {
     expect(summarizeSchedule(schedule({
       persistentSession: true,

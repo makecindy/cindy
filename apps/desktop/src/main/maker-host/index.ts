@@ -48,6 +48,7 @@ import { builtinAgentKindOrNull } from './engineKind.js';
 import { readCodexThreadStorageReadOnly, prepareCodexResumeSession, resolveCodexThreadStorage, recordCodexThreadLocation } from './codex-thread-storage.js';
 import { createSessionArchiveSync, prepareArchiveSessions } from './session-archive-sync.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { pluginEngineStartFastMode } from '../maker-ipc/pluginEnginesIpc.js';
 import { readSessionSenderMessageAnchor } from '../maker-ipc/senderMessageAnchor.js';
 import { setSessionArchiveSyncRequester } from '../localDb/sessionArchiveSync.js';
 import { getActiveAppSession, activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
@@ -90,8 +91,10 @@ import {
 } from './active-catalog.js';
 import {
   createCodexModelBackfillCoordinator,
+  type CodexBackfillOutcome,
   type CodexModelBackfillCoordinator,
 } from './codex-model-backfill.js';
+import { unobservedStage, type ReadinessStageObserver } from './readiness-stage-timings.js';
 import { createOrcaWorkerBridgeMcpProvider, type OrcaBridgeMcpDeps } from '@cindy/orca-workflow';
 import { createWorkerBatchStore, LspServerPool } from '@cindy/mcps';
 import { listCustomMcpRuntimeGenerations } from './custom-mcp-store.desktop.js';
@@ -160,6 +163,7 @@ import {
   getOrcaWorkerReportQueue,
   getSessionActiveInputClientIds,
   getSessionInputProvenance,
+  hasQueuedWorkerUserInput,
   isActiveInputOwnerAuthored,
   confirmTaskAction,
   isActiveInputAccountScoped,
@@ -200,6 +204,7 @@ import {
   trustReceivedShareCredentialConsent,
 } from '../device-link/providerShareGuest.js';
 import { t } from '../i18n.desktop.js';
+import { createAutoReviewAskText } from './autoReviewAskText.js';
 import { MACHINE_STATUS_CHANNEL } from '@cindy/device-link';
 import { invokeDeviceValue } from '../maker-ipc/orcaRemoteWorkers.js';
 import { readOrcaReportRecord } from '../maker-ipc/orcaReportRecord.js';
@@ -257,6 +262,7 @@ import { createReadImageHook } from './claude-hooks/read-image-hook.js';
 import { createDesktopInputShellGuardEvaluator } from './claude-hooks/desktop-input-shell-guard-hook.js';
 import { createMacosHeadlessChromeShellGuardEvaluator } from './claude-hooks/macos-headless-chrome-shell-guard-hook.js';
 import { readAgentResourceSettings } from './agent-resource-settings-store.js';
+import { heavyCommandLimit } from './cpu-pressure.js';
 import { createCommandConcurrencyGate } from './command-concurrency-gate.js';
 import {
   deriveAvailableModels,
@@ -566,11 +572,13 @@ export const reviewAutoPermissionAction: AutoReviewDelegate = createAutoPermissi
   managesRetries: true,
   resolveRequestTimeoutMs: () => AUTO_REVIEW_ROUTER_GUARD_TIMEOUT_MS,
   requestText: (request, prompt, { signal }) => requestAutoReviewText(prompt, signal, request.sessionId),
+  hostAskText: createAutoReviewAskText(t),
 });
 const reviewToolLoop = createToolLoopReviewer({
   requestText: (prompt, opts) => requestUtilityText(getMaker(), prompt, { ...opts, source: 'tool-loop-review' }),
 });
 
+reviewAutoPermissionAction.hasQueuedWorkerUserInput = sessionId => hasQueuedWorkerUserInput(sessionId);
 reviewAutoPermissionAction.prepareRequest = async request => {
   if (!autoReviewContextResolver) throw new Error('Authorization context is not ready');
   return autoReviewContextResolver(request);
@@ -1371,7 +1379,10 @@ export function getMaker(): Maker {
     ];
     _mcpProviders['claude-code'] = claudeMcpProviders;
     const commandConcurrencyGate = createCommandConcurrencyGate({
-      readMaxConcurrent: () => readAgentResourceSettings().maxConcurrentCommands,
+      readMaxConcurrent: () => {
+        const { maxConcurrentCommands: total, capToolchainThreads } = readAgentResourceSettings();
+        return { total, heavy: heavyCommandLimit(total, capToolchainThreads) };
+      },
       log: desktopMakerLogger.child('command-gate'),
     });
     const claudeCommandGate: ClaudeCommandGateAdapter = {
@@ -1638,7 +1649,8 @@ export function getMaker(): Maker {
       get binaryPath() { return codexPath(); },
       logger: desktopMakerLogger,
       disableCodexPluginRuntime: true,
-      registerLocalCodexAppServerProcess: ({ pid, role, child }) => registerCodexProcessRole(pid, role, child),
+      registerLocalCodexAppServerProcess: ({ pid, role, child, sessionId }) =>
+        registerCodexProcessRole(pid, role, child, sessionId ?? null),
       mcpProviders: codexMcpProviders,
       get capabilityRouting() {
         return codexCapabilityRouting.capabilityRouting();
@@ -2360,9 +2372,7 @@ export function getMaker(): Maker {
       toolLoopReviewer: reviewToolLoop,
       lifecycleHooks: {
         beforeTurn: async (session, signal, start) => {
-          if (session.agentKind === 'acp' && !session.agentDeviceId && !session.remoteHostId) {
-            await WorktreeManager.ensureBackgroundCheckoutReady(session.id, signal);
-          }
+          await WorktreeManager.ensureLocalTurnCheckoutReady(session, signal);
           await applyProjectDirectoriesForTurn(session, start);
         },
         assertUserInputSupported: (session, message) => {
@@ -2682,6 +2692,7 @@ export function getMaker(): Maker {
       },
       getGhostRosterPrompt: getEngineGhostRosterPrompt,
       listSessionSkills: desktopPluginEngineSkillLister,
+      resolveStartFastMode: pluginEngineStartFastMode,
     });
     botRuntimeResourcePreflight = async (opts) => {
       const preflightOpts = { ...opts };
@@ -2736,9 +2747,10 @@ export function getMaker(): Maker {
         (getActiveCatalog().providers.find((p) => p.id === 'openai')?.models.codex?.length ?? 0) >
         0,
       isModelListStale: () => isDesktopCodexModelsCacheStale(codexCatalogVersion()),
-      refreshLive: () =>
+      refreshLive: (observePhases) =>
         makerRef.refreshAgentLocalModels('codex', {
           credentialMode: 'oauth-bearer',
+          ...(observePhases ? { observePhases } : {}),
         }),
       onApplied: () => refreshSelectableModelsAndBroadcast({}),
       log: desktopMakerLogger,
@@ -2780,17 +2792,25 @@ export function getMaker(): Maker {
   return _maker;
 }
 
-export async function requestCodexModelBackfill(options?: { liveModelsApplied?: boolean }): Promise<void> {
+async function settleCodexModelBackfill(
+  options?: Parameters<CodexModelBackfillCoordinator['request']>[0],
+): Promise<CodexBackfillOutcome | undefined> {
   const coordinator = _codexModelBackfill;
-  if (!coordinator) return;
+  if (!coordinator) return undefined;
   try {
     const outcome = await coordinator.request(options);
     desktopMakerLogger.debug('codex model backfill request settled', { outcome });
+    return outcome;
   } catch (err) {
     desktopMakerLogger.warn('codex model backfill request threw', {
       error: err instanceof Error ? err.message : String(err),
     });
+    return 'error';
   }
+}
+
+export async function requestCodexModelBackfill(options?: { liveModelsApplied?: boolean }): Promise<void> {
+  await settleCodexModelBackfill(options);
 }
 
 export function resetCodexModelBackfillState(): void {
@@ -2986,12 +3006,17 @@ export function cancelCodexAuthModeChange(): void {
   guard?.release();
 }
 
-export async function finalizeCodexAfterAuthModeChange(options: { prepareMcpEnvironment?: boolean } = {}): Promise<void> {
+export async function finalizeCodexAfterAuthModeChange(
+  options: { prepareMcpEnvironment?: boolean; observe?: ReadinessStageObserver } = {},
+): Promise<void> {
+  const observe = options.observe ?? unobservedStage;
   const guard = _codexCredentialChangeGuard;
   const agent = _codexAgent;
   try {
     if (options.prepareMcpEnvironment && _mcpProviders.codex) {
-      await getCodexExtraSpawnConfig({ mcpProviders: _mcpProviders.codex, logger: desktopMakerLogger });
+      const mcpProviders = _mcpProviders.codex;
+      await observe('codex-environment-start', () =>
+        getCodexExtraSpawnConfig({ mcpProviders, logger: desktopMakerLogger }));
     }
   } catch (error) {
     if (_codexCredentialChangeGuard === guard) _codexCredentialChangeGuard = null;
@@ -3005,11 +3030,13 @@ export async function finalizeCodexAfterAuthModeChange(options: { prepareMcpEnvi
   _codexCredentialChangeGuard = null;
   if (guard || agent) {
     try {
-      if (guard) {
-        await guard.finalize();
-      } else {
-        await agent?.disposeLocalHostForCredentialChange();
-      }
+      await observe('codex-host-dispose', async () => {
+        if (guard) {
+          await guard.finalize();
+        } else {
+          await agent?.disposeLocalHostForCredentialChange();
+        }
+      });
       clearCodexProxyAuthInjection();
       await broadcastCodexRuntimeRoute();
     } catch (e) {
@@ -3020,24 +3047,30 @@ export async function finalizeCodexAfterAuthModeChange(options: { prepareMcpEnvi
     }
   }
   clearChatgptBridgeCredentialCache();
-  await refreshDiscoveredCodexModels();
+  await observe('codex-model-snapshot', async () => { await refreshDiscoveredCodexModels(); });
   resetCodexModelBackfillState();
-  await requestCodexModelBackfill();
+  await observe(
+    'codex-model-backfill',
+    (observePhases) => settleCodexModelBackfill(observePhases ? { observePhases } : undefined),
+    { outcome: (outcome) => outcome },
+  );
   syncOpenAiMediaAfterCodexAuthChange();
   await broadcastCodexAuthStateChanged();
 }
 
 export async function restartCodexAfterAuthModeChange(
   refreshEnvironment?: () => Promise<void | boolean>,
+  observe: ReadinessStageObserver = unobservedStage,
 ): Promise<void> {
-  await prepareCodexForAuthModeChange({ allLocalHosts: !!refreshEnvironment });
+  await observe('codex-prepare', () =>
+    prepareCodexForAuthModeChange({ allLocalHosts: !!refreshEnvironment }));
   const ownedGuard = _codexCredentialChangeGuard;
   try {
     if (refreshEnvironment) {
-      if (await refreshEnvironment() === false) return;
+      if (await observe('codex-environment-shutdown', refreshEnvironment) === false) return;
     }
     if (_codexCredentialChangeGuard !== ownedGuard) return;
-    await finalizeCodexAfterAuthModeChange({ prepareMcpEnvironment: !!refreshEnvironment });
+    await finalizeCodexAfterAuthModeChange({ prepareMcpEnvironment: !!refreshEnvironment, observe });
   } finally {
     if (_codexCredentialChangeGuard === ownedGuard) cancelCodexAuthModeChange();
   }

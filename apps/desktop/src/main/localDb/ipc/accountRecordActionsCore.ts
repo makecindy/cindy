@@ -3,7 +3,7 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { DbClient } from '../client/DbClient.js';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { sessions, messages } from '../schema.js';
-import { sessionPatchToRow, sessionToCamel } from '../mapper.js';
+import { safeStringify, serializeMessageContent, sessionPatchToRow, sessionToCamel } from '../mapper.js';
 import { selectSessionWithCount } from '../sessionQueries.js';
 import { botDmThreadRouteKey } from '../../../shared/botDmThread.js';
 import type { ProjectArchiveMember, ProjectArchiveRequest } from '../../../shared/projectArchive.js';
@@ -72,11 +72,14 @@ export function assertAccountMessageContentAvailable(serialized: string): void {
     throwIpcError('UNSUPPORTED_CAPABILITY', 'Attachment reference updates require a guarded media publisher');
 }
 
-export function editAccountMessage(db: Database.Database, sessionId: string, clientId: string, serialized: string, guard: MessageWrite) {
-  if (!guard.commitMedia) assertAccountMessageContentAvailable(serialized);
+export function editAccountMessage(db: Database.Database, sessionId: string, clientId: string, content: unknown, guard: MessageWrite) {
+  if (!guard.commitMedia) assertAccountMessageContentAvailable(safeStringify(content));
   return accountTransaction(db, guard, () => {
     const store = drizzle(db);
     const key = and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId));
+    const existing = store.select({ role: messages.role }).from(messages).where(key).get();
+    const serialized = serializeMessageContent(existing?.role, content);
+    if (!guard.commitMedia) assertAccountMessageContentAvailable(serialized);
     store.update(messages).set({
       agentMeta: sql`CASE WHEN json_valid(${messages.agentMeta})
         THEN json_remove(${messages.agentMeta}, '$.autoReviewUserText') ELSE ${messages.agentMeta} END`,

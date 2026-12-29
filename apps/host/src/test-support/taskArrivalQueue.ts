@@ -7,12 +7,16 @@ import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/cl
 import { createHostMessageStore } from '../message-store.js';
 import { createFakeMaker } from './input-queue-maker.mjs';
 
-export function createArrivalQueue(raw: Database.Database, sent: string[], sessionControlAdmission?: SessionControlAdmission) {
+export function createArrivalQueue(
+  raw: Database.Database, sent: string[], sessionControlAdmission?: SessionControlAdmission,
+  hooks: { beforeGoalStop?: (id: string) => Promise<unknown> | undefined } = {},
+) {
   raw.exec('CREATE TABLE IF NOT EXISTS bot_session_links(session_id TEXT, bot_id TEXT, role TEXT, route_key TEXT)');
   const maker = createFakeMaker();
   maker.onSent((id: string) => { sent.push(maker.getSession(id)!.sent.at(-1)); });
   const store = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish() {}, commitMediaRefs: async () => null });
   const queue = createInputQueue({
+    ...hooks,
     sessionControlAdmission, getMaker: () => maker, hub: { publish() {} }, sent() {},
     readSession: getSessionRowSnapshotStrict, persistMessage: store,
     admitLocalRoute: async () => {}, readAuthorizationHistory: async () => [],

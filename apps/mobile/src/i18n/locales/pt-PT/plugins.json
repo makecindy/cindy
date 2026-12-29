@@ -104,6 +104,7 @@
   "computerAuthorization": "É necessário um callback no computador",
   "oauthUpdateRequired": "Atualize Cindy neste telemóvel para concluir a autorização no navegador.",
   "computerAuthorizationHint": "Este método de início de sessão utiliza um callback no computador. Conclua-o através da entrada do computador neste cartão e, em seguida, volte para verificar o estado.",
+  "authorizationDisconnected": "A ligação ao computador foi interrompida e não foi possível confirmar a autorização. Volte a ligar-se e tente novamente.",
   "authorizationCheckHint": "Verifique o estado deste passo de configuração. As ações não confirmadas não são repetidas automaticamente.",
   "connectionHost": "Anfitrião da ligação (domínio HTTPS)",
   "connectionToken": "Token de ligação",
@@ -129,6 +130,9 @@
   "automationBoundModelSelectionUnsupported": "Este dispositivo ainda não pode substituir o modelo, o fornecedor ou as definições de raciocínio de uma tarefa agendada associada a uma tarefa existente.",
   "automationUnconfirmed": "O resultado da gravação não está confirmado. Verifique a lista de automatizações no computador; este formulário não voltará a criá-la.",
   "returnToPlugin": "Voltar ao plugin",
+  "minimizePlay": "Minimizar e voltar à conversa",
+  "resumePlay": "Continuar a jogar · {{title}}",
+  "endPlay": "Terminar o teste",
   "computerPreview": "Pré-visualização Web a partir do seu computador",
   "previewFailed": "Não foi possível carregar a pré-visualização. Verifique a ligação do computador e o serviço Web.",
   "unsupportedOperation": "Esta versão não suporta esta ação. Consulte os detalhes do plugin no computador para ver as ações disponíveis.",
@@ -150,6 +154,10 @@
     "computerSettings": "Para configurar este plugin, abra os respetivos detalhes em Cindy → Plugins no computador.",
     "computerSettingsTitle": "Conclua a configuração no computador",
     "runtimeIssue": "O plugin parou inesperadamente. Tente abri-lo novamente ou utilizá-lo numa tarefa.",
+    "accountReconnect": {
+      "here": "Abra este plugin no Cindy em {{device}} para voltar a ligar a conta ou tente novamente mais tarde.",
+      "source": "Esta conta é fornecida por outro plugin. Volte a ligá-la nesse plugin, no Cindy em {{device}}, ou tente novamente mais tarde."
+    },
     "runtimeFused": "O plugin parou após falhas repetidas. Desative-o e volte a ativá-lo para tentar novamente.",
     "status": {
       "offline": "Computador offline. Volte a ligar para utilizar este plugin.",
@@ -189,6 +197,8 @@
   "mailAttaching": "A adicionar anexo…",
   "mailAttachFailed": "Não foi possível adicionar o anexo. Verifique a ligação e tente novamente.",
   "mailAttachTooLarge": "Cada anexo de email deve ter, no máximo, 16 MB.",
+  "mailBodyTooLong": "A mensagem excede o limite de comprimento. Encurte o texto antes de enviar.",
+  "mailBodyInvalidCharacter": "A mensagem contém carateres de controlo não suportados. Remova-os antes de enviar.",
   "mailRemoveAttachment": "Remover {{name}}",
   "management": {
     "checkResult": "Verificar resultado",
@@ -367,6 +377,7 @@
       "resultUnknown": "Resultado não confirmado",
       "writeFailed": "Falha na operação de definições",
       "readFailed": "Não foi possível carregar as definições",
+      "accountReconnect": "Poderá ser necessário voltar a ligar a conta",
       "managementFailed": "Falha na operação",
       "confirmation": "Rever permissões do plugin"
     },

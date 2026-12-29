@@ -2,7 +2,7 @@ import { normalizeProviderRequest } from '@cindy/model-compat';
 import { createHash } from 'node:crypto';
 import type { Effort, ProviderModelRecord } from '@cindy/model-providers';
 import { reconcileOutboundReasoningEffort } from './outbound-reasoning-effort.js';
-import { createPiProviderFetch, nativeBridgeApiKey, NATIVE_BRIDGE_SESSION_HEADER } from './pi-provider-transport.js';
+import { createPiProviderFetch, lunaChatToolPayload, nativeBridgeApiKey, NATIVE_BRIDGE_SESSION_HEADER } from './pi-provider-transport.js';
 import {
   createResponsesHandler,
   LocalUnsupportedFeatureError,
@@ -47,6 +47,12 @@ async function readBoundedErrorText(response: Response): Promise<string> {
   }
 }
 
+function omitDefaultChatOutputBudget(payload: unknown): unknown {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return payload;
+  return Object.fromEntries(Object.entries(payload).filter(([key]) =>
+    key !== 'max_tokens' && key !== 'max_completion_tokens'));
+}
+
 export function createClaudeProviderBridge(options: {
   url: string;
   protocol: 'openai-chat' | 'openai-responses';
@@ -62,8 +68,14 @@ export function createClaudeProviderBridge(options: {
   fetchImpl: typeof fetch;
   onDiagnostic?: (diagnostic: ResponsesBridgeDiagnostic) => void;
 }): ResponsesBridgeHandler {
-  const nativeFetch = options.model ? createPiProviderFetch({ row: {
-    ...options.model, supportsFastMode: options.supportsFastMode ?? options.model.supportsFastMode,
+  const customChatOutputBudget = options.model !== undefined
+    && options.protocol === 'openai-chat'
+    && options.model.execution.pi.api === 'openai-completions'
+    && options.model.maxOutput === undefined;
+  const createNativeFetch = (maxOutput?: number, omitDefaultOutputTokens = false) => options.model ? createPiProviderFetch({ row: {
+    ...options.model,
+    ...(maxOutput !== undefined ? { maxOutput } : {}),
+    supportsFastMode: options.supportsFastMode ?? options.model.supportsFastMode,
   },
     providerId: options.providerId ?? 'custom',
     catalogPresetId: options.catalogPresetId,
@@ -72,8 +84,10 @@ export function createClaudeProviderBridge(options: {
     apiKey: nativeBridgeApiKey(options.headers),
     headers: Object.fromEntries(Object.entries(options.headers).filter(([name]) =>
       !['authorization', 'x-api-key', 'anthropic-version', 'anthropic-beta'].includes(name.toLowerCase()))),
+    ...(omitDefaultOutputTokens ? { onPayload: omitDefaultChatOutputBudget } : {}),
     fetchImpl: options.fetchImpl,
   }) : undefined;
+  const nativeFetch = createNativeFetch();
   const upstreamFetch: typeof fetch = async (_url, init) => {
     const responses = JSON.parse(String(init?.body)) as ResponsesRequest;
     if (responses.reasoning) {
@@ -82,7 +96,19 @@ export function createClaudeProviderBridge(options: {
       else delete responses.reasoning.effort;
       init = { ...init, body: JSON.stringify(responses) };
     }
-    if (nativeFetch) return nativeFetch(_url, init);
+    let effectiveNativeFetch = nativeFetch;
+    if (customChatOutputBudget && options.model) {
+      const requestedOutputTokens = typeof responses.max_output_tokens === 'number'
+        && Number.isSafeInteger(responses.max_output_tokens) && responses.max_output_tokens > 0
+        ? responses.max_output_tokens : undefined;
+      effectiveNativeFetch = createNativeFetch(
+        requestedOutputTokens !== undefined
+          ? Math.min(requestedOutputTokens, options.model.contextWindow ?? requestedOutputTokens)
+          : undefined,
+        requestedOutputTokens === undefined,
+      );
+    }
+    if (effectiveNativeFetch) return effectiveNativeFetch(_url, init);
     if (options.protocol === 'openai-responses') return options.fetchImpl(options.url, init);
     let translated: ReturnType<typeof translateResponsesRequestWithContext>;
     try {
@@ -97,10 +123,11 @@ export function createClaudeProviderBridge(options: {
         : error.message;
       throw new LocalUnsupportedFeatureError(error.feature, message);
     }
-    const send = (request: typeof translated.request): Promise<Response> => options.fetchImpl(options.url, {
-      ...init,
-      body: JSON.stringify(normalizeProviderRequest(request, { harness: 'claude-code', protocol: 'openai-chat', upstreamBase: options.url, model: responses.model }, { reasoningEffortAlreadyMapped: true })),
-    });
+    const send = (request: typeof translated.request): Promise<Response> => {
+      const normalized = normalizeProviderRequest(request, { harness: 'claude-code', protocol: 'openai-chat', upstreamBase: options.url, model: responses.model }, { reasoningEffortAlreadyMapped: true });
+      const body = lunaChatToolPayload(normalized, { api: 'openai-completions', id: responses.model });
+      return options.fetchImpl(options.url, { ...init, body: JSON.stringify(body) });
+    };
     let upstream = await send(translated.request);
     if (!upstream.ok && options.capabilities?.systemMessagePolicy === undefined
       && options.capabilities?.developerRole !== 'developer') {

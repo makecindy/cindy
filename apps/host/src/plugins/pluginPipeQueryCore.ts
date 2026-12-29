@@ -55,6 +55,8 @@ import { PluginTaskError } from '../../../desktop/src/main/maker-ipc/pluginTaskE
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { HostPluginCapabilityConsent } from './pluginCapabilityConsentCore.js';
 import type { HostPluginHostRequests } from './pluginHostRequestCore.js';
+import type { HostPluginImProjectRequest } from './pluginImProjectsCore.js';
+import { HOST_PLUGIN_INVOCATION_UNSUPPORTED_MESSAGE, hostPluginInvocationRefusal } from './pluginInvocationGateCore.js';
 
 export const HOST_PLUGIN_TASK_OPERATIONS = [
   'capabilities',
@@ -66,7 +68,6 @@ export const HOST_PLUGIN_TASK_OPERATIONS = [
   'setHidden',
 ] as const;
 
-const IM_PROJECT_TASK_KINDS: ReadonlySet<string> = new Set(['imProjects', 'imProjectConfig', 'confirmImPermission', 'followImProject']);
 const IM_LANE_TASK_KINDS: ReadonlySet<string> = new Set([
   'listBindings', 'setPairingCandidates', 'reportStatus', 'ensureLane', 'listLanes', 'archiveLane', 'resetLane', 'setLaneModel',
 ]);
@@ -82,6 +83,9 @@ export interface HostPluginPipeObservePorts {
   selfDeviceId?(): string | null;
   projectTasks(project: string, assertAuthorized: () => void): Promise<PluginObserveTask[]>;
   sessionStatus(ids: string[], assertAuthorized: () => void): Promise<PluginSessionStatus[]>;
+  remoteSessionStatus?(ids: string[], deviceId: string, guard: () => void): Promise<PluginSessionStatus[]>;
+  openTask?(taskId: string, guard: () => void): Promise<void>;
+  openSession?(sessionId: string, guard: () => void): Promise<void>;
 }
 
 export interface HostPluginPipeCompanionsPorts {
@@ -90,6 +94,7 @@ export interface HostPluginPipeCompanionsPorts {
   reply(companionId: string, assertAuthorized: () => void): Promise<PluginCompanionReply | null>;
   history(companionId: string, limit: number, assertAuthorized: () => void): Promise<PluginCompanionHistory | null>;
   interaction?(companionId: string, ref: string, assertAuthorized: () => void): Promise<PluginCompanionInteractionDetail>;
+  open?(companionId: string, ref: string | undefined, assertAuthorized: () => void): Promise<void>;
   answer?(
     ghostId: string,
     companionId: string,
@@ -106,6 +111,7 @@ export interface HostPluginPipeTargetsPorts {
   session(kind: 'task' | 'bot', id: string, assertAuthorized: () => void): Promise<string>;
   deliverySettled?(taskId: string, clientId: string, assertAuthorized: () => void): Promise<boolean>;
   deliver?(pluginId: string, request: PluginTargetRequest, assertAuthorized: () => void, canWrite: () => boolean): Promise<unknown>;
+  delegationExecution?(): boolean;
 }
 
 export interface HostPluginPipeTasksPorts {
@@ -126,12 +132,36 @@ export interface HostPluginPipeTasksPorts {
     assertAuthorized: () => void,
   ): Promise<{ items: PluginTaskView[]; nextCursor: string | null }>;
   get(pluginId: string, taskId: string, assertAuthorized: () => void): Promise<PluginTaskView>;
+  canWriteAccess?(): boolean;
+  canFullAccessWriteRequest?(): boolean;
   requestWriteAccess?(
     pluginId: string,
     request: Extract<PluginTaskRequest, { kind: 'requestWriteAccess' }>,
     assertWritable: () => void,
   ): Promise<{ granted: false } | { granted: true; task: PluginTaskView }>;
-  getRun(pluginId: string, runId: string, assertAuthorized: () => void): Promise<PluginTaskRun>;
+  canTeam?(): boolean;
+  canReadTeam?(): boolean;
+  startTeam?(
+    pluginId: string,
+    request: Extract<PluginTaskRequest, { kind: 'startTeam' }>,
+    assertWritable: () => void,
+  ): Promise<unknown>;
+  setTeamPlan?(
+    pluginId: string,
+    request: Extract<PluginTaskRequest, { kind: 'setTeamPlan' }>,
+    assertWritable: () => void,
+  ): Promise<unknown>;
+  getTeam?(
+    pluginId: string,
+    request: Extract<PluginTaskRequest, { kind: 'getTeam' }>,
+    assertAuthorized: () => void,
+  ): Promise<unknown>;
+  releaseWorker?(
+    pluginId: string,
+    request: Extract<PluginTaskRequest, { kind: 'releaseWorker' }>,
+    assertWritable: () => void,
+  ): Promise<unknown>;
+  getRun(pluginId: string, runId: string, assertAuthorized: () => void, allowPreview?: () => boolean): Promise<PluginTaskRun>;
   listRuns(
     pluginId: string,
     taskId: string,
@@ -152,11 +182,16 @@ export interface HostPluginPipeTasksPorts {
   ): Promise<PluginTaskView>;
   models?(pluginId: string, assertAuthorized: () => void): Promise<unknown>;
   canSetModel?(): boolean;
+  canPluginDefaultModel?(): boolean;
+  canRunPreview?(): boolean;
   setModel?(pluginId: string, request: Extract<PluginTaskRequest, { kind: 'setModel' }>, assertWritable: () => void): Promise<unknown>;
   canOpen?(): boolean;
   open?(pluginId: string, taskId: string, assertAuthorized: () => void): Promise<unknown>;
   canArchive?(): boolean;
   archive?(pluginId: string, taskId: string, assertWritable: () => void): Promise<PluginTaskView>;
+  canImProjects?(): boolean;
+  imProject?(pluginId: string, request: HostPluginImProjectRequest, check: () => void): Promise<unknown>;
+  canRestoreImProject?(): boolean;
   canPage?(): boolean;
   page?(
     pluginId: string,
@@ -167,6 +202,7 @@ export interface HostPluginPipeTasksPorts {
 
 export interface HostPluginPipeQueryPorts {
   getGhost(id: string): InstalledGhost | null;
+  invocationsCarried?(): boolean;
   availableGhosts(): readonly InstalledGhost[];
   readOrgImLane: typeof readRegisteredOrgImLane;
   sendToPlugin(id: string, payload: GhostPipeCompanionsChanged): boolean;
@@ -180,11 +216,13 @@ export interface HostPluginPipeQueryPorts {
 
 export interface HostPluginPipeQueries {
   flushTaskWrites?(id?: string): Promise<unknown> | undefined;
+  canPluginDefaultModel?(): boolean;
   handleHostRequest(id: string, payload: unknown, ctx: HostPluginPipeQueryContext, signal: AbortSignal): unknown;
   handleObserveRequest(id: string, payload: unknown, ctx: HostPluginPipeQueryContext): Promise<unknown>;
   handleCompanionsRequest(id: string, payload: unknown, ctx: HostPluginPipeQueryContext): Promise<unknown>;
   handleTargetsRequest(id: string, payload: unknown, ctx: HostPluginPipeQueryContext): Promise<unknown>;
   handleTasksRequest(id: string, payload: unknown, ctx: HostPluginPipeQueryContext): Promise<PluginTaskResult>;
+  mediaWaitSignal(id: string): AbortSignal;
   cancelMediaPreferences(id: string): void;
   revalidate(): void;
   invalidateCompanions(): void;
@@ -207,6 +245,7 @@ const TARGET_ERROR_CODES = new Set([
   'DELIVERY_REJECTED',
   'STALE_REVISION',
   'ROUTE_UNAVAILABLE',
+  'WORKTREE_UNAVAILABLE',
 ]);
 
 function targetFailure(error: unknown) {
@@ -244,6 +283,14 @@ function structuredFailure(code: string, message = code, retryable = false) {
 export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): HostPluginPipeQueries {
   let disposed = false;
   const mediaPreferences = new Map<string, AbortController>();
+  const mediaWaitSignal = (id: string) => {
+    let lifecycle = mediaPreferences.get(id);
+    if (!lifecycle) {
+      lifecycle = new AbortController();
+      mediaPreferences.set(id, lifecycle);
+    }
+    return lifecycle.signal;
+  };
 
   const taskRevisionOf = (id: string): string | null => {
     const ghost = ports.getGhost(id);
@@ -327,13 +374,8 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     }
     const live = () => !disposed && !ctx.isBoundaryPending() && ctx.isLive() && ctx.isDbOwnerCurrent();
     if (kind === 'cindy-preference') {
-      let lifecycle = mediaPreferences.get(id);
-      if (!lifecycle) {
-        lifecycle = new AbortController();
-        mediaPreferences.set(id, lifecycle);
-      }
       return ports.hostRequests.cindyPreference(
-        () => ports.getGhost(id), request?.capability, live, AbortSignal.any([signal, lifecycle.signal]),
+        () => ports.getGhost(id), request?.capability, live, AbortSignal.any([signal, mediaWaitSignal(id)]),
       );
     }
     if (kind === 'resource-usage') return ports.hostRequests.resourceUsage(() => ports.getGhost(id), live);
@@ -359,23 +401,25 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
         throw codedError('PERMISSION_DENIED');
       }
     };
+    const isLocalDevice = (deviceId: string | undefined) =>
+      deviceId === undefined || deviceId === 'local' || deviceId === (ports.observe.selfDeviceId?.() ?? null);
     const adapter: PluginObserveAdapter = {
       projectTasks: project => ports.observe.projectTasks(project, assertAuthorized),
-      openTask: async (_taskId, guard) => {
+      openTask: async (taskId, guard) => {
         guard();
-        throw codedError('UNSUPPORTED_CAPABILITY');
+        if (!ports.observe.openTask) throw codedError('UNSUPPORTED_CAPABILITY');
+        await ports.observe.openTask(taskId, guard);
       },
-      openSession: async (_sessionId, _deviceId, guard) => {
+      openSession: async (sessionId, deviceId, guard) => {
         guard();
-        throw codedError('UNSUPPORTED_CAPABILITY');
+        if (!isLocalDevice(deviceId) || !ports.observe.openSession) throw codedError('UNSUPPORTED_CAPABILITY');
+        await ports.observe.openSession(sessionId, guard);
       },
       sessionStatus: async (ids, deviceId, guard) => {
         guard();
-        const selfId = ports.observe.selfDeviceId?.() ?? null;
-        if (deviceId !== undefined && deviceId !== 'local' && deviceId !== selfId) {
-          throw codedError('UNSUPPORTED_CAPABILITY');
-        }
-        return await ports.observe.sessionStatus(ids, guard);
+        if (isLocalDevice(deviceId)) return await ports.observe.sessionStatus(ids, guard);
+        if (!ports.observe.remoteSessionStatus) throw codedError('UNSUPPORTED_CAPABILITY');
+        return await ports.observe.remoteSessionStatus(ids, deviceId!, guard);
       },
     };
     return await handlePluginObserveRequest(
@@ -402,7 +446,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     if (answering && ports.getGhost(id)?.manifest.agent?.targets !== true) {
       return structuredFailure('PERMISSION_DENIED');
     }
-    const unsupported = request?.kind === 'open' || (answering && !ports.companions.answer);
+    const unsupported = (request?.kind === 'open' && !ports.companions.open) || (answering && !ports.companions.answer);
     if (!unsupported && !await consented(id, ctx, answering ? ['companions', 'tasks', 'targets'] : ['companions'])) {
       return structuredFailure('PERMISSION_DENIED');
     }
@@ -432,9 +476,10 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
       avatar: (companionId, guard) => ports.companions.avatar(companionId, guard),
       reply: (companionId, guard) => ports.companions.reply(companionId, guard),
       history: (companionId, limit, guard) => ports.companions.history(companionId, limit, guard),
-      open: async (_companionId, _ref, guard) => {
+      open: async (companionId, ref, guard) => {
         guard();
-        throw codedError('UNSUPPORTED_CAPABILITY');
+        if (!ports.companions.open) throw codedError('TARGET_UNAVAILABLE');
+        await ports.companions.open(companionId, ref, guard);
       },
       interaction: async (companionId, ref, guard) => {
         guard();
@@ -482,8 +527,15 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     if (ports.getGhost(id)?.manifest.agent?.targets !== true) {
       return structuredFailure('PERMISSION_DENIED');
     }
+    const invocationRefusal = hostPluginInvocationRefusal(payload, () => (
+      !disposed && !ctx.isBoundaryPending() && ctx.isLive() && ctx.isDbOwnerCurrent() && targetRevisionOf(id) !== null
+    ), ports.invocationsCarried?.() === true);
+    if (invocationRefusal) return structuredFailure(invocationRefusal);
     const delegating = request?.kind === 'send' && request.delegation !== undefined;
-    if (!delegating && !await consented(id, ctx, ['tasks', 'targets'])) return structuredFailure('PERMISSION_DENIED');
+    const delegationUnsupported = delegating && ports.targets.delegationExecution?.() !== true;
+    if (!delegationUnsupported && !await consented(id, ctx, delegating ? ['tasks', 'targets', 'delegation'] : ['tasks', 'targets'])) {
+      return structuredFailure('PERMISSION_DENIED');
+    }
     const revision = targetRevisionOf(id);
     if (!revision) return structuredFailure('PERMISSION_DENIED');
     const assertAuthorized = () => {
@@ -491,7 +543,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
         throw codedError('PERMISSION_DENIED');
       }
     };
-    if (delegating) {
+    if (delegationUnsupported) {
       try { assertAuthorized(); } catch { return structuredFailure('PERMISSION_DENIED'); }
       return structuredFailure('UNSUPPORTED_CAPABILITY');
     }
@@ -503,7 +555,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
           remoteRoutes: false,
           delegation: {
             version: 1,
-            execution: false,
+            execution: ports.targets.delegationExecution?.() === true,
             targetKinds: ['bot'],
             delivery: ['queue'],
             receiptQuery: true,
@@ -603,11 +655,14 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     if (!validPluginTaskRequest(payload)) {
       return structuredFailure('INVALID_REQUEST', 'Invalid task request');
     }
-    if (!await consented(id, ctx, ['tasks'])) {
-      return structuredFailure('PERMISSION_DENIED', 'Plugin task capability is unavailable');
+    const invocationRefusal = hostPluginInvocationRefusal(payload, () => (
+      !disposed && !ctx.isBoundaryPending() && ctx.isLive() && ctx.isDbOwnerCurrent() && taskRevisionOf(id) !== null
+    ), ports.invocationsCarried?.() === true);
+    if (invocationRefusal === 'PERMISSION_DENIED') {
+      return structuredFailure(invocationRefusal, 'Plugin task capability is unavailable');
     }
-    const revision = taskRevisionOf(id);
-    if (!revision) {
+    if (invocationRefusal) return structuredFailure(invocationRefusal, HOST_PLUGIN_INVOCATION_UNSUPPORTED_MESSAGE);
+    if (!await consented(id, ctx, ['tasks'])) {
       return structuredFailure('PERMISSION_DENIED', 'Plugin task capability is unavailable');
     }
     const needsTargets = payload.kind === 'imProjects'
@@ -615,8 +670,12 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
       || payload.kind === 'imProjectConfig'
       || payload.kind === 'confirmImPermission'
       || (payload.kind === 'create' && payload.imProject !== undefined);
-    if (needsTargets && !hasPluginTargetApproval(ports.getGhost(id))) {
+    if (needsTargets && !await consented(id, ctx, ['targets'])) {
       return structuredFailure('PERMISSION_DENIED', 'Shared IM projects require agent.targets approval');
+    }
+    const revision = taskRevisionOf(id);
+    if (!revision) {
+      return structuredFailure('PERMISSION_DENIED', 'Plugin task capability is unavailable');
     }
     const declaresHidden = () => ghostDeclaresHiddenTasks(ports.getGhost(id)?.manifest);
     if (((payload.kind === 'create' && payload.hidden === true) || payload.kind === 'setHidden') && !declaresHidden()) {
@@ -644,6 +703,15 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
       const canDispatch = Boolean(ports.tasks.dispatch && ports.tasks.canDispatch?.() && ctx.canWrite());
       const canCreate = Boolean(ports.tasks.create && ports.tasks.canCreate?.() && ctx.canWrite());
       const writable = (port: unknown, ready?: () => boolean) => Boolean(port && ready?.() && ctx.canWrite());
+      const canFullAccessWriteRequest = writable(ports.tasks.requestWriteAccess, ports.tasks.canFullAccessWriteRequest);
+      const canWriteAccess = canFullAccessWriteRequest || writable(ports.tasks.requestWriteAccess, ports.tasks.canWriteAccess);
+      const canTeam = writable(ports.tasks.startTeam, ports.tasks.canTeam)
+        && Boolean(ports.tasks.setTeamPlan && ports.tasks.releaseWorker && ports.tasks.getTeam);
+      const canReadTeam = Boolean(ports.tasks.getTeam && ports.tasks.canReadTeam?.());
+      const imProjects = canCreate && canDispatch && writable(ports.tasks.imProject, ports.tasks.canImProjects);
+      const canSetModel = writable(ports.tasks.setModel, ports.tasks.canSetModel);
+      const canPluginDefaultModel = canSetModel && Boolean(ports.tasks.canPluginDefaultModel?.());
+      const canRunPreview = ctx.canWrite() && Boolean(ports.tasks.canRunPreview?.());
       return {
         ok: true,
         data: {
@@ -654,31 +722,35 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
             ...(ports.tasks.models ? ['models' as const] : []),
             ...(canCreate ? ['create' as const] : []),
             ...(canDispatch ? ['send' as const, 'cancel' as const] : []),
-            ...(writable(ports.tasks.setModel, ports.tasks.canSetModel) ? ['setModel' as const] : []),
+            ...(canWriteAccess ? ['requestWriteAccess' as const] : []),
+            ...(canTeam ? ['startTeam' as const, 'setTeamPlan' as const, 'releaseWorker' as const] : []),
+            ...(canReadTeam ? ['getTeam' as const] : []),
+            ...(canSetModel ? ['setModel' as const] : []),
             ...(ports.tasks.open && ports.tasks.canOpen?.() ? ['open' as const] : []),
             ...(writable(ports.tasks.archive, ports.tasks.canArchive) ? ['archive' as const] : []),
             ...(writable(ports.tasks.page, ports.tasks.canPage) ? ['createPage' as const, 'updatePage' as const] : []),
+            ...(imProjects ? ['imProjects' as const, 'imProjectConfig' as const, 'confirmImPermission' as const, 'followImProject' as const] : []),
           ],
           targets: ['own-plugin-local-session'],
           maxPageSize: 100,
           exactRoute: canCreate,
           remoteRoutes: false,
-          pluginDefaultModel: false,
+          pluginDefaultModel: canPluginDefaultModel,
           sourceCallContext: false,
-          invocationContext: false,
+          invocationContext: ports.invocationsCarried?.() === true,
           messageContext: false,
-          messageRelay: false,
+          messageRelay: canDispatch,
           autoTitle: canCreate && canDispatch && Boolean(ports.tasks.canAutoTitle?.()),
           createPermissionMode: canCreate,
-          teamWorkerPermissions: false,
-          teamArchivedWorkers: false,
-          fullAccessWriteRequest: false,
-          runPreview: false,
+          teamWorkerPermissions: canTeam,
+          teamArchivedWorkers: canReadTeam,
+          fullAccessWriteRequest: canFullAccessWriteRequest,
+          runPreview: canRunPreview,
           runProgress: true,
           followUps: false,
-          imProjects: false,
-          imProjectOverrides: false,
-          imProjectRestore: false,
+          imProjects,
+          imProjectOverrides: imProjects,
+          imProjectRestore: imProjects && ports.tasks.canRestoreImProject?.() === true,
           companionImLanes: false,
           companionImGroupPluginTools: false,
           hiddenTasks: declaresHidden(),
@@ -687,7 +759,6 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     }
     try {
       assertAuthorized();
-      if (IM_PROJECT_TASK_KINDS.has(payload.kind)) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Shared IM projects are unavailable on this Host');
       if (IM_LANE_TASK_KINDS.has(payload.kind)) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'IM task lanes are unavailable on this Host');
       let data: unknown;
       switch (payload.kind) {
@@ -699,12 +770,36 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
           if (!ports.tasks.requestWriteAccess) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task operation is unavailable');
           data = await ports.tasks.requestWriteAccess(id, payload, assertWritable);
           break;
+        case 'startTeam':
+          assertWritable();
+          if (!ports.tasks.startTeam) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task operation is unavailable');
+          data = await ports.tasks.startTeam(id, payload, assertWritable);
+          break;
+        case 'setTeamPlan':
+          assertWritable();
+          if (!ports.tasks.setTeamPlan) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task operation is unavailable');
+          data = await ports.tasks.setTeamPlan(id, payload, assertWritable);
+          break;
+        case 'getTeam':
+          if (!ports.tasks.getTeam) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task operation is unavailable');
+          data = await ports.tasks.getTeam(id, payload, assertAuthorized);
+          break;
+        case 'releaseWorker':
+          assertWritable();
+          if (!ports.tasks.releaseWorker) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task operation is unavailable');
+          data = await ports.tasks.releaseWorker(id, payload, assertWritable);
+          break;
         case 'get':
           data = await ports.tasks.get(id, payload.taskId, assertAuthorized);
           break;
         case 'getRun':
           if (payload.lane !== undefined) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'IM task lanes are unavailable');
-          data = await ports.tasks.getRun(id, payload.runId, assertAuthorized);
+          data = await ports.tasks.getRun(
+            id,
+            payload.runId,
+            assertAuthorized,
+            () => !disposed && !ctx.isBoundaryPending() && ctx.canWrite() && ctx.isDbOwnerCurrent() && taskRevisionOf(id) === revision,
+          );
           break;
         case 'listRuns':
           if (payload.lane !== undefined) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'IM task lanes are unavailable');
@@ -747,6 +842,20 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
           if (!ports.tasks.archive) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task operation is unavailable');
           data = await ports.tasks.archive(id, payload.taskId, assertWritable);
           break;
+        case 'imProjects':
+        case 'imProjectConfig':
+        case 'confirmImPermission':
+        case 'followImProject': {
+          const request: HostPluginImProjectRequest = payload.kind === 'imProjectConfig' || payload.kind === 'confirmImPermission'
+            || payload.kind === 'followImProject' ? payload : { kind: 'imProjects' };
+          const readOnly = request.kind === 'imProjects' || request.kind === 'imProjectConfig';
+          if (!ports.tasks.imProject || !ports.tasks.canImProjects?.()) {
+            throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Shared IM projects are unavailable on this Host');
+          }
+          if (!readOnly) assertWritable();
+          data = await ports.tasks.imProject(id, request, readOnly ? assertAuthorized : assertWritable);
+          break;
+        }
         case 'createPage':
         case 'updatePage':
           assertWritable();
@@ -774,11 +883,13 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
   }
 
   return {
+    canPluginDefaultModel: () => !disposed && Boolean(ports.tasks.setModel && ports.tasks.canSetModel?.() && ports.tasks.canPluginDefaultModel?.()),
     handleHostRequest,
     handleObserveRequest,
     handleCompanionsRequest,
     handleTargetsRequest,
     handleTasksRequest,
+    mediaWaitSignal,
     cancelMediaPreferences(id) {
       const lifecycle = mediaPreferences.get(id);
       mediaPreferences.delete(id);

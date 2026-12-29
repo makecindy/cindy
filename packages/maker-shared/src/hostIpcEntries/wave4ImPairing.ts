@@ -38,7 +38,7 @@ const lane = object({
 });
 const result = object({ hook: object({
   enabled: flag, companionBotId: optional(nullable), lifecycleAnnouncement: flag, url: text,
-  workspaces: { type: 'record', values: text }, status, lastError: nullable,
+  workspaces: { type: 'record', values: text }, removedProjects: optional({ type: 'record', values: text }), status, lastError: nullable,
   binding: { ...object({ state: choice('none', 'pending', 'confirmed', 'denied', 'expired', 'failed', 'revoked'),
     slackUserId: nullable, slackUserName: nullable, message: nullable, authorizeUrl: nullable, reason: nullable,
     installUrl: nullable, teamName: nullable }), nullable: true },
@@ -51,6 +51,7 @@ const result = object({ hook: object({
   dingtalk: lane,
 }) });
 const feishuReply = object({
+  directTopics: { ...flag, literal: true, optional: true },
   progressCard: { ...flag, literal: false, optional: true },
   reactions: { ...flag, literal: false, optional: true },
 });

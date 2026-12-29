@@ -21,6 +21,7 @@ import {
   findTrailingRefusedUserClientId,
   handoffPreviewText,
   hasTrailingSafetyRefusal,
+  isHandoffSafetyRefusal,
   isPureControlSlashCommand,
   prependHandoffToUserMessage,
   resolvePluginHandoffMaxUtf8Bytes,
@@ -71,6 +72,8 @@ describe('mixed-source companion replay budget', () => {
     ['mobile', { sourceDevice: { deviceId: 'mobile', name: 'Phone', platform: 'mobile' } }],
     ['confirmed IM turn without a speaker field', { imSource: createLocalImSource('slack', decision(cancel)), delivery: 'turn', autoReviewUserText: decision(cancel) }],
     ['authenticated hook', { origin: { kind: 'scheduler', scheduleId: 'hook:chat' }, hookSource: { im: 'slack' },
+      delivery: 'turn', autoReviewUserText: decision(cancel) }],
+    ['authenticated WeCom hook', { origin: { kind: 'scheduler', scheduleId: 'hook:chat' }, hookSource: { im: 'wecom' },
       delivery: 'turn', autoReviewUserText: decision(cancel) }],
     ['verified relay', { origin: session('relay', 'Relay'), autoReviewUserText: { kind: 'agent-request',
       request: { sessionId: 'S', clientId: 'input', plainBody: true, delegatedText: decision(cancel) } } }],
@@ -139,6 +142,17 @@ describe('mixed-source companion replay budget', () => {
     expect(handoff.indexOf('session_id: s-4) 发送]\nR4')).toBeGreaterThan(handoff.indexOf(protectedText));
     expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(2400);
     expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(6000);
+  });
+
+  it('protects the latest direct input when group members speak through a plugin', () => {
+    const cancellation = 'a'.repeat(645) + ' CANCEL X ' + 'a'.repeat(645);
+    const guests = Array.from({ length: 6 }, (_, index) => ({ ...msg('user', 'G' + index + ': ' + 'z'.repeat(2000)), agentMeta: {
+      delivery: 'turn', channelGuestInput: true, sourcePlugin: { pluginId: 'p', name: 'Group', relay: {
+        platform: 'wechat', chatType: 'group', sender: { id: 'g', name: 'Chris', isOwner: false } } } } }));
+    const { handoff } = buildHandoff([msg('user', 'First request'), msg('user', cancellation), ...guests]
+      .map((row, createdAt) => ({ ...row, createdAt })), { ...options, targetContextWindow: 8000, maxUtf8Bytes: 6000 });
+    expect(handoff).toContain(cancellation);
+    expect(handoff).toContain('G5: ');
   });
 
   it('keeps the direct input and latest report when attachment markers exceed the byte budget', () => {
@@ -3095,5 +3109,26 @@ describe('agent-switch continuity under pressure', () => {
     const fresh = buildHandoff(delta, { ...input, parkedContextTokens: 99_000 });
     expect(fresh.effectiveMode).toBe('full');
     expect(fresh.handoff).toContain('run before');
+  });
+
+  it('excludes acp-policy-refusal from isHandoffSafetyRefusal even when stopReason is refusal', () => {
+    expect(isHandoffSafetyRefusal({
+      role: 'error',
+      content: JSON.stringify({
+        reason: 'acp-policy-refusal',
+        stopReason: 'refusal',
+        message: 'Guest turn declined under engine access policy.',
+      }),
+      createdAt: 1,
+    })).toBe(false);
+    expect(isHandoffSafetyRefusal({
+      role: 'error',
+      content: JSON.stringify({
+        reason: 'provider-safety-refusal',
+        stopReason: 'refusal',
+        message: 'Blocked by model safety policy.',
+      }),
+      createdAt: 2,
+    })).toBe(true);
   });
 });

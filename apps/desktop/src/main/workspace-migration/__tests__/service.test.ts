@@ -13,6 +13,8 @@ import {
   withWorkspaceMoveDeletion,
   withWorkspaceMaintenanceReceipt,
 } from '../service.js';
+import { prepareWorkspaceProfile } from '../ownerRoot.js';
+import { ownerScopedPath } from '../../dataOwnerPath.js';
 import { copyTree, directoryIdentity, inspectTree } from '../tree.js';
 import {
   getWorkspaceMigrationStartupProgress,
@@ -306,6 +308,145 @@ describe('offline workspace relocation', () => {
     await previousProcess();
     await recoverWorkspaceMovesAtStartup(owner, true);
   }
+
+  describe.each(['root', 'ancestor'])('approved %s junction', (layout) => {
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    let physicalSource: string;
+
+    beforeEach(async () => {
+      const previous = getUserDataDir();
+      const physical = await fs.realpath(path.join(temporary, 'profile'));
+      const alias = path.join(temporary, 'alias');
+      await fs.symlink(layout === 'root' ? physical : path.dirname(physical), alias, linkType);
+      const profile = layout === 'root' ? alias : path.join(alias, 'profile');
+      const physicalOwner = ownerScopedPath(physical, 'test-owner');
+      await fs.rename(owner, physicalOwner);
+      owner = ownerScopedPath(profile, 'test-owner');
+      source = path.join(owner, 'bots', bot, 'workspace');
+      physicalSource = await fs.realpath(source);
+      configureUserDataDir(profile);
+      const binding = prepareWorkspaceProfile(profile, physical, 'test-owner');
+      binding.bind();
+      return () => {
+        binding.discard();
+        configureUserDataDir(previous);
+      };
+    });
+
+    async function linkSkills() {
+      await fs.symlink(path.join(source, '.cindy', 'memory'), path.join(source, 'skills'), linkType);
+    }
+
+    async function expectMoved() {
+      const status = await workspaceMoveStatus(owner, bot);
+      expect(status.error).toBeUndefined();
+      expect(status).toMatchObject({ phase: 'completed', backupRemaining: false });
+      expect(await fs.readFile(path.join(source, 'script.js'), 'utf8')).toBe('original-script');
+      expect(await fs.readFile(path.join(source, 'skills', 'fts.db'), 'utf8')).toBe('database-and-wal-sample');
+    }
+
+    it.runIf(process.platform !== 'win32')('preserves parent traversal through an external symlink', async () => {
+      const external = path.join(temporary, 'external');
+      const subdir = path.join(external, 'subdir');
+      await fs.mkdir(subdir, { recursive: true });
+      await fs.writeFile(path.join(external, 'script.js'), 'external-script');
+      await fs.symlink(subdir, path.join(source, 'bridge'));
+      await fs.symlink(`${source}/bridge/../script.js`, path.join(source, 'linked-script'));
+      await moveTo(target);
+      expect(await fs.readFile(path.join(target, 'linked-script'), 'utf8')).toBe('external-script');
+    });
+
+    it('moves an internal absolute junction out and back through the profile alias', async () => {
+      await linkSkills();
+      await moveTo(target);
+      await expectMoved();
+      expect(await fs.realpath(source)).toBe(await fs.realpath(target));
+      await fs.unlink(path.join(target, 'skills'));
+      await linkSkills();
+      await moveTo(source);
+      await expectMoved();
+      expect(await fs.realpath(source)).toBe(physicalSource);
+      await expect(fs.lstat(target)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    it.runIf(process.platform !== 'win32')('cleans a pre-upgrade backup with external and dangling alias links', async () => {
+      const external = path.join(temporary, 'external');
+      await fs.mkdir(external);
+      await fs.writeFile(path.join(external, 'in.js'), 'external-script');
+      await linkSkills();
+      await fs.symlink(external, path.join(source, 'bridge'));
+      await requestWorkspaceMove(owner, bot, target, current);
+      const { backup } = await workspaceMoveStatus(owner, bot);
+      await copyTree(physicalSource, target);
+      for (const dir of [source, target]) {
+        await fs.symlink(path.join(source, 'bridge', 'in.js'), path.join(dir, 'external-link'));
+        await fs.symlink(path.join(source, 'none', 'x'), path.join(dir, 'dangling-link'));
+      }
+      const { digest } = await inspectTree(target);
+      const targetIdentity = await directoryIdentity(target);
+      await fs.rename(source, backup!);
+      await fs.symlink(target, source, linkType);
+      await previousProcess({ phase: 'switching', digest, targetIdentity });
+      await recoverWorkspaceMovesAtStartup(owner, true);
+      await expectMoved();
+      await expect(fs.lstat(backup!)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await fs.readFile(path.join(target, 'external-link'), 'utf8')).toBe('external-script');
+    });
+
+    it.runIf(process.platform !== 'win32')('moves an internal link through another internal alias link', async () => {
+      await linkSkills();
+      await fs.symlink(path.join(source, 'skills', 'fts.db'), path.join(source, 'extra'));
+      await moveTo(target);
+      await expectMoved();
+      expect(await fs.readFile(path.join(target, 'extra'), 'utf8')).toBe('database-and-wal-sample');
+    });
+
+    it.runIf(process.platform !== 'win32')('moves an internal alias link whose parent traversal stays inside the workspace', async () => {
+      await linkSkills();
+      await fs.symlink(`${source}/.cindy/../script.js`, path.join(source, 'extra'));
+      await moveTo(target);
+      await expectMoved();
+      expect(await fs.readFile(path.join(target, 'extra'), 'utf8')).toBe('original-script');
+    });
+
+    it('cleans a pre-upgrade backup with a self-referencing alias link', async () => {
+      await linkSkills();
+      await moveTo(target);
+      await expectMoved();
+      const second = path.join(path.dirname(target), 'second-move');
+      await requestWorkspaceMove(owner, bot, second, current);
+      const saved = await receipt();
+      const backup = path.join(path.dirname(physicalSource), `.workspace-before-move-${saved.value.id}`);
+      await copyTree(target, second, false, undefined, physicalSource, second);
+      for (const dir of [target, second]) {
+        await fs.symlink(source, path.join(dir, 'self'), linkType);
+      }
+      const { digest } = await inspectTree(second, physicalSource);
+      const targetIdentity = await directoryIdentity(second);
+      await fs.rename(physicalSource, backup);
+      await fs.symlink(second, physicalSource, linkType);
+      await previousProcess({ phase: 'switching', digest, targetIdentity });
+      await recoverWorkspaceMovesAtStartup(owner, true);
+      await expectMoved();
+      await expect(fs.lstat(backup)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await fs.readlink(path.join(second, 'self'))).toBe(source);
+    });
+
+    it('cleans an unchanged backup after a crash following cutover', async () => {
+      await linkSkills();
+      await requestWorkspaceMove(owner, bot, target, current);
+      const { backup } = await workspaceMoveStatus(owner, bot);
+      await copyTree(physicalSource, target);
+      const digest = (await inspectTree(physicalSource)).digest;
+      const targetIdentity = await directoryIdentity(target);
+      await fs.rename(source, backup!);
+      await fs.symlink(target, source, linkType);
+      await previousProcess({ phase: 'switching', digest, targetIdentity });
+      await recoverWorkspaceMovesAtStartup(owner, true);
+      await expectMoved();
+      await expect(fs.lstat(backup!)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+  });
 
   it('moves a buddy to a second location, back to default, and away again', async () => {
     await moveTo(target);

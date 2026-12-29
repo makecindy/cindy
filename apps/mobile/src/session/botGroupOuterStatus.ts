@@ -27,7 +27,7 @@ export function resolveMobileBotGroupOuterState(
   );
   const unreadCount = row.chatUnread
     ? (mainUnread ? row.chatUnread.count : row.chatUnread.threadCount)
-    : undefined;
+    : mainUnread ? 1 : undefined;
   const rawUnread = unreadCount !== undefined ? unreadCount > 0 : mainUnread;
   const rawMentioned = Boolean(
     rawUnread

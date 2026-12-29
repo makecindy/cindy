@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   read: vi.fn(), action: vi.fn(), upsert: vi.fn(), push: null as null | ((device: string, payload: any) => void),
   link: { openLink: vi.fn(), connectionEpoch: 1, status: 'online', invoke: vi.fn(), onRemoteResourceChanged: vi.fn(), subscribe: vi.fn(), unsubscribe: vi.fn() },
 }));
+vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => true }));
 vi.mock('react-native', async () => {
   const { createElement: el } = await import('react');
   const view = ({ children, testID }: any) => el('div', { 'data-testid': testID }, children);
@@ -53,6 +54,7 @@ vi.mock('@/device-link/remoteResources', async (importOriginal) => ({ ...await i
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: { getSessionDeviceId: () => null, upsertDeviceSession: h.upsert } }));
 vi.mock('@/theme', () => ({ useThemedStyles: () => ({}), useTheme: () => ({ colors: {} }) }));
 import Screen from '../../app/resources/[collectionId]/[resourceId]';
+import { beginPendingOpen } from '@/session/pendingOpen';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const resource = (stage: string) => ({ ref: { collectionId: 'teammates', kind: 'bot', id: 'bot-1' }, display: { title: 'Mimi' }, revision: stage, links: stage === 'ready' ? [{ rel: 'conversation', target: { kind: 'session', sessionId: 'chat-1' } }] : [], blocks: [{ id: 'invitation', primitive: 'status', fallbackMarkdown: '', data: { stage } }], actions: stage === 'failed' ? [{ id: 'opaque-retry', label: 'Retry' }] : [] });
 let container: HTMLDivElement;
@@ -66,6 +68,14 @@ beforeEach(() => {
   container = document.createElement('div'); root = createRoot(container);
 });
 afterEach(() => { act(() => root.unmount()); });
+it('clears the tapped companion as soon as its page is shown', async () => {
+  h.read.mockResolvedValue(resource('skills'));
+  const request = beginPendingOpen({ kind: 'companion', id: 'bot-1', deviceId: 'mac' })!;
+  await act(async () => { request.go(() => {}); await new Promise(requestAnimationFrame); });
+  expect([request.sent, request.live]).toEqual([true, true]);
+  await act(async () => root.render(createElement(Screen)));
+  expect(request.live).toBe(false);
+});
 it('keeps preparation in place and opens the canonical chat only after the host is ready', async () => {
   h.read.mockResolvedValue(resource('skills'));
   await act(async () => root.render(createElement(Screen)));

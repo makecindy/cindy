@@ -11,7 +11,7 @@ import { AgentNetSharingClient, AgentNetSharingError, AgentNetSharingTransport,
   type AgentNetAppSocket, type SharingExecutorInput } from '@cindy/agent-net';
 import { identityFromSeed, signature, verifyCertificate, verifyDelegation, type Identity } from '@cindy/agent-net-relay';
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
-import { MAX_GRANT_LIFETIME_MS, agentNetMediaBinding, agentNetSharingSubject, delegationPayload,
+import { MAX_GRANT_LIFETIME_MS, agentNetMediaBinding, agentNetSharingSubject, certificatePolicyValid, delegationPayload,
   type Delegation, type DelegationRequest } from '@cindy/agent-net-protocol';
 import type { DeviceLinkPeerLinkView, DeviceLinkProviderShareRouteView } from '../../shared/deviceLinkIpc.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
@@ -715,12 +715,22 @@ export async function grantLinkedProviderShareExecutor(input: SharingExecutorInp
         .filter(e => e.expiresAt > at && e.certificate.deviceId !== input.executorDeviceId);
       if (executors.length >= 32) throw new Error('AGENT_NET_EXECUTOR_LIMIT');
       executors.push({ certificate: executorCertificate, generation, expiresAt });
-      const plain = { ...delegation, issuedAt: Math.max(Date.now(), delegation.issuedAt), executors };
-      const updated = { ...plain, signature: signature(api.identity.signingPrivateKey, delegationPayload(plain)) };
-      if (!verifyDelegation(api.rootPublicKey, updated)) throw new Error('INVALID_AGENT_NET_EXECUTOR_GRANT');
+      const buildUpdated = () => {
+        s.guard();
+        const now = Date.now();
+        const calibrated = Math.max(Math.min(api.proofNow(), now), delegation.issuedAt);
+        const issuedAt = executors.every(e => certificatePolicyValid(e.certificate, calibrated))
+          ? calibrated : Math.max(now, delegation.issuedAt);
+        const plain = { ...delegation, issuedAt, executors };
+        const next = { ...plain, signature: signature(api.identity.signingPrivateKey, delegationPayload(plain)) };
+        if (!verifyDelegation(api.rootPublicKey, next)) throw new Error('INVALID_AGENT_NET_EXECUTOR_GRANT');
+        return next;
+      };
+      let updated = buildUpdated();
       try {
         const result = await api.request<{ delegation: Delegation }>('POST', '/grants',
-          { delegation: updated, previousSignature: delegation.signature }, { signal });
+          { delegation: updated, previousSignature: delegation.signature },
+          { signal, rebuildInput: () => { updated = buildUpdated(); return { delegation: updated, previousSignature: delegation.signature }; } });
         s.guard();
         if (result.delegation.signature !== updated.signature) throw new Error('UNCONFIRMED_AGENT_NET_EXECUTOR_GRANT');
         const stillValid = currentHostedGuest();
@@ -796,12 +806,18 @@ export async function revokeLinkedProviderShareExecutor(
       if (!delegation) return;
       const executors = (delegation.executors ?? []).filter(e => e.expiresAt > Date.now()
         && !(e.certificate.deviceId === input.executorDeviceId && e.generation === input.generation));
-      const plain = { ...delegation, issuedAt: Math.max(Date.now(), delegation.issuedAt), executors };
-      const updated = { ...plain, signature: signature(api.identity.signingPrivateKey, delegationPayload(plain)) };
-      if (!verifyDelegation(api.rootPublicKey, updated)) throw new Error('INVALID_AGENT_NET_EXECUTOR_GRANT');
+      const buildUpdated = () => {
+        s.guard();
+        const plain = { ...delegation, issuedAt: Math.max(Math.min(api.proofNow(), Date.now()), delegation.issuedAt), executors };
+        const next = { ...plain, signature: signature(api.identity.signingPrivateKey, delegationPayload(plain)) };
+        if (!verifyDelegation(api.rootPublicKey, next)) throw new Error('INVALID_AGENT_NET_EXECUTOR_GRANT');
+        return next;
+      };
+      let updated = buildUpdated();
       try {
         const result = await api.request<{ delegation?: Delegation }>('POST', '/grants',
-          { delegation: updated, previousSignature: delegation.signature }, { signal });
+          { delegation: updated, previousSignature: delegation.signature },
+          { signal, rebuildInput: () => { updated = buildUpdated(); return { delegation: updated, previousSignature: delegation.signature }; } });
         s.guard();
         const confirmed = result?.delegation?.signature === updated.signature ? result.delegation : null;
         const currentHosted = s.vault.hosted.find(h => h.shareId === input.shareId);
