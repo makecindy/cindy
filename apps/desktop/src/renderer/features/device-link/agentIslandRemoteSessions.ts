@@ -136,6 +136,7 @@ export function buildAgentIslandSidebarVisibilityInput(
       hideAutomations: context.rules.hideAutomations,
       hideIm: context.rules.hideIm === true,
       hideTaskCreated: context.rules.hideTaskCreated,
+      hideGroupChat: context.rules.hideGroupChat === true,
       hideTeammates: context.rules.creators === 'none',
     },
   };

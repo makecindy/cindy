@@ -4,6 +4,11 @@ import type { ReactNode } from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createInstance } from 'i18next';
 import { classifyCodexError } from '../../../../../../../packages/maker-core/src/agents/codex/translator.js';
+import { createPiTranslateContext, translatePiEvent } from '../../../../../../../packages/maker-core/src/agents/pi/translator.js';
+import { createAsyncQueue } from '../../../../../../../packages/maker-core/src/agents/shared/async-queue.js';
+import { createConsoleLogger } from '../../../../../../../packages/maker-core/src/interfaces/logger.js';
+import type { AgentEvent } from '../../../../../../../packages/maker-core/src/types/events.js';
+import type { Message } from '@/lib/ccAgent.types';
 import { I18nextProvider } from 'react-i18next';
 import { MemoryRouter } from 'react-router-dom';
 import { usePendingToolRoute } from '@/lib/toolFailureRecovery';
@@ -41,7 +46,7 @@ import { UserMessage } from '../UserMessage';
 import { ErrorTailErrorBanner } from '../InterruptedTurnBanner';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 import { Tooltip } from '@/components/ui/tooltip';
-import { decodeRemoteErrorMessage, remoteErrorMessageForBanner, handleStreamEvent, EMPTY_SESSION_STATE } from '@/lib/makerChatStore';
+import { decodeRemoteErrorMessage, remoteErrorMessageForBanner, handleStreamEvent, mapServerMessages, EMPTY_SESSION_STATE } from '@/lib/makerChatStore';
 import { buildErrorDiagnosisPrompt, prefillErrorDiagnosisDraft } from '@/lib/errorDiagnosisPrompt';
 import { clearDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
@@ -155,6 +160,48 @@ it.each([
   expect(screen.queryByText(zhCN.chat.errorBanner.inputItemLimit)).toBeNull();
   fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
   expect(resume).toHaveBeenCalledOnce();
+});
+
+it('distinguishes a Pi preflight estimate from a provider rejection live and after reopening', async () => {
+  const ctx = createPiTranslateContext(createConsoleLogger());
+  const queue = createAsyncQueue<AgentEvent>();
+  const push = vi.spyOn(queue, 'push');
+  translatePiEvent({ type: 'agent_start' }, queue, ctx);
+  ctx.requestWindowExceeded = true;
+  translatePiEvent({ type: 'agent_settled' }, queue, ctx);
+  const event = push.mock.calls.find(([item]) => item.type === 'error')![0];
+  const sessionId = 'pi-preflight';
+  const live = handleStreamEvent({ ...EMPTY_SESSION_STATE, isStreaming: true }, {
+    sessionId, source: 'pi', type: 'error', data: event.data,
+  } as Parameters<typeof handleStreamEvent>[1]);
+  const message = 'Even with shortened tool results, this request may exceed the context window. Compact the task or start a new task with smaller inputs.';
+  expect(live).toMatchObject({ error: message, errorReason: 'context-overflow' });
+  const [saved] = mapServerMessages([{
+    id: 'error', clientId: 'error', sessionId, role: 'error', createdAt: '2026-01-01T00:00:00Z',
+    content: { message, reason: 'context-overflow' },
+  }] as Message[]);
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const { rerender } = render(<I18nextProvider i18n={i18n}>
+    <ErrorBanner error={live.error!} errorReason={live.errorReason} agentKind="pi" onRetry={vi.fn()} onContinueAfterError={vi.fn()} />
+  </I18nextProvider>);
+  const checkEstimate = () => {
+    expect(screen.getByText(/本地预估.*可能超过.*未向模型发送.*压缩上下文/)).toBeTruthy();
+    expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
+  };
+  checkEstimate();
+  rerender(<I18nextProvider i18n={i18n}>
+    <ErrorTailErrorBanner errorText={saved!.content} errorReason={saved!.errorReason} onContinue={vi.fn()} onDismiss={vi.fn()} />
+  </I18nextProvider>);
+  checkEstimate();
+  rerender(<I18nextProvider i18n={i18n}>
+    <ErrorMessageCard message={saved!.content} reason={saved!.errorReason} />
+  </I18nextProvider>);
+  checkEstimate();
+  rerender(<I18nextProvider i18n={i18n}>
+    <ErrorMessageCard message={message} reason="context_length_exceeded" />
+  </I18nextProvider>);
+  expect(screen.getByText(zhCN.chat.errorBanner.contextOverflow)).toBeTruthy();
 });
 
 it.each(['context-overflow', 'context_length_exceeded', undefined])('guides a request overflow to a new task (%s)', async reason => {

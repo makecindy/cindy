@@ -54,6 +54,7 @@ export interface BuildHandoffOptions {
   nextInputTokens?: number;
   maxUtf8Bytes?: number;
   includeToolResults?: boolean;
+  allowLocalWriteReceipts?: boolean;
   hasCindyHelper?: boolean;
   sqlTruncated?: boolean;
   compactMode?: boolean;
@@ -1118,7 +1119,7 @@ export function findTrailingRefusedUserClientId(messages: HandoffSourceMessage[]
   return undefined;
 }
 
-function isHostInternalAssistantMeta(meta: Record<string, unknown> | undefined): boolean {
+export function isHostInternalAssistantMeta(meta: Record<string, unknown> | null | undefined): boolean {
   if (!meta) return false;
   return Boolean(
     meta.botCollaboration
@@ -1974,10 +1975,62 @@ export function buildUserReplayHandoff(
   };
 }
 
+interface HandoffFraming {
+  before: string[];
+  after: string[];
+  writeLedger?: () => string | undefined;
+}
+
+function fileWriteReceipts(messages: HandoffSourceMessage[], paths: string[]): string[] | undefined {
+  const lastUser = messages.findLastIndex(row => row.role === 'user');
+  const request = messages[lastUser];
+  if (!request || !isEditableVisibleUserRow(request) || describeHandoffUserSource(request)
+    || isRemoteExecBackgroundWakeupClientId(request.clientId)) return;
+  const requester = asRecord(parseJsonObjectString(request.agentMeta));
+  if (requester?.sharedTaskAuthor || requester?.engineReported || hasSubagentParent({ agentMeta: requester })) return;
+  const calls = new Set<string>();
+  const results = new Map<string, boolean | undefined>();
+  const writes = new Map<string, string>();
+  for (const [index, row] of messages.entries()) {
+    if (row.role !== 'tool_use' && row.role !== 'tool_result') continue;
+    const id = row.toolUseId;
+    const meta = asRecord(parseJsonObjectString(row.agentMeta));
+    if (row.role === 'tool_result') {
+      if (!id) continue;
+      if (results.has(id)) return;
+      if (index > lastUser && hasSubagentParent({ agentMeta: meta })) return;
+      results.set(id, typeof meta?.toolResultIsError === 'boolean' ? meta.toolResultIsError : undefined);
+      continue;
+    }
+    if (id) {
+      if (calls.has(id) || results.has(id)) return;
+      calls.add(id);
+    }
+    if (index < lastUser) continue;
+    const content = asRecord(parseJsonObjectString(row.content));
+    const name = typeof content?.toolName === 'string' ? content.toolName.toLowerCase() : '';
+    if (!content || (!FILE_EDIT_TOOL_NAMES_LOWER.has(name) && content.acpKind !== 'edit')) continue;
+    if (!id?.trim() || (name !== 'write' && name !== 'edit') || content.acpKind || hasSubagentParent({ agentMeta: meta })
+      || (content.toolUseId !== undefined && content.toolUseId !== id)) return;
+    const input = asRecord(content.input);
+    const path = input?.path ?? input?.file_path;
+    if (!input || typeof path !== 'string' || !path || path !== path.trim() || /[\r\n\0\u2028\u2029]/.test(path)
+      || path.length > HANDOFF_LEDGER_PATH_CHARS || writes.has(path)
+      || extractEditPathsFromToolUse(input, content).length !== 1) return;
+    writes.set(path, id);
+  }
+  if (writes.size !== paths.length || !paths.every(path => writes.has(path))) return;
+  const lines = paths.map(path => {
+    const failed = results.get(writes.get(path)!);
+    return (failed === undefined ? '? ' : failed ? 'ERR ' : 'OK ') + path;
+  });
+  return ['Writes:', ...lines];
+}
+
 function buildHandoffJointBudget(
   entries: ReplayEntry[],
   opts: BuildHandoffOptions,
-  framing: { before: string[]; after: string[] },
+  framing: HandoffFraming,
   heading: string,
   charLimit: number,
   effectiveCharScale: number,
@@ -2059,6 +2112,10 @@ function buildHandoffJointBudget(
     : undefined;
   if (completeWords !== undefined && !condensed?.keepsLatestRequest) {
     return { handoff: completeWords, handoffCoverage: 'condensed' };
+  }
+  if (framing.writeLedger && before[1] === framing.before[1] && fitsAll(condensedFrame)) {
+    const receipt = framing.writeLedger();
+    if (receipt && receipt.length <= before[1]!.length) before[1] = receipt;
   }
   const text = render(condensed?.lines ?? [], true);
   if (fitsAll(text)) {
@@ -2197,7 +2254,7 @@ function escapeXmlAttr(value: string): string {
 function assembleHandoffSections(
   messages: HandoffSourceMessage[],
   opts: BuildHandoffOptions,
-): { framing: { before: string[]; after: string[] }; workLedgerCount: number } {
+): { framing: HandoffFraming; workLedgerCount: number } {
   const sections: string[] = [];
   const rebuild = isRebuildReason(opts.reason);
   if (rebuild) {
@@ -2264,6 +2321,7 @@ function assembleHandoffSections(
     ? messages
     : opts.workStateMessages ?? messages;
   const work = extractWorkState(workSource, isCrossEngineHandoff(opts));
+  let writeLedger: HandoffFraming['writeLedger'];
   const workLedgerCount = work.changedFiles.length + work.commands.length + work.failedPaths.length;
   if (workLedgerCount > 0) {
     const lines: string[] = [];
@@ -2282,7 +2340,17 @@ function assembleHandoffSections(
       lines.push('Failed attempts:');
       for (const path of work.failedPaths) lines.push(`- ${formatHistoricalImageMentions(path, opts)}`);
     }
-    sections.push(`== Work ledger (auto-extracted) ==\n${lines.join('\n')}`);
+    const ledger = (rows: string[]) => ['== Work ledger (auto-extracted) ==', ...rows].join('\n');
+    sections.push(ledger(lines));
+    if (opts.allowLocalWriteReceipts && work.changedFiles.length > 1 && opts.reason === 'context-overflow' && opts.mode === 'full'
+      && !opts.companion && !opts.sqlTruncated && !opts.workStateMessages && opts.includeToolResults !== false
+      && (opts.fromAgentKind === 'pi' || opts.fromAgentKind === 'claude-code') && opts.fromAgentKind === opts.toAgentKind) {
+      writeLedger = () => {
+        const writes = fileWriteReceipts(messages, work.changedFiles);
+        if (!writes || work.changedFiles.some(file => formatHistoricalImageMentions(file, opts) !== file)) return;
+        return ledger([...writes, ...lines.slice(work.changedFiles.length + 1)]);
+      };
+    }
   }
 
   const before = sections.splice(0);
@@ -2320,7 +2388,7 @@ function assembleHandoffSections(
 
   if (!rebuild) sections.push(PRIOR_TASK_CONTEXT_CLOSE);
   sections.push(handoffTerminator(opts));
-  return { framing: { before, after: sections }, workLedgerCount };
+  return { framing: { before, after: sections, writeLedger }, workLedgerCount };
 }
 
 export function buildForkOriginHandoff(parentSessionId: string): string {

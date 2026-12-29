@@ -2,6 +2,7 @@
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useSyncExternalStore, type ReactNode } from 'react';
 import { sharedTaskHostPeer } from '@cindy/device-link';
+import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
@@ -328,14 +329,35 @@ describe('an opened topic title', () => {
     expect(pillTitle()).toBe('Newer name');
   });
 
-  it('reopens with the current name straight away', async () => {
+  it.each(['Final name', DEFAULT_DRAFT_SESSION_TITLE])('reopens with the current name %s straight away', async (name) => {
     const view = render(<Pill state={localTab} />);
     await waitFor(() => expect(pillTitle()).toBe('Old name'));
-    patched('topic', 'Final name');
+    patched('topic', name);
     view.unmount();
     h.get.mockReturnValue(new Promise(() => undefined));
     render(<Pill state={localTab} />);
-    expect(pillTitle()).toBe('Final name');
+    expect(pillTitle()).toBe(name);
+  });
+
+  it.each(['', DEFAULT_DRAFT_SESSION_TITLE])('keeps the original message for an unnamed topic with stored title "%s"', async (title) => {
+    h.get.mockResolvedValue({ id: 'topic', title });
+    render(<Pill state={localTab} />);
+    await settle();
+    expect(h.get).toHaveBeenCalled();
+    expect(getConfirmedDmTopicTitle('topic')).toBeUndefined();
+    expect(pillTitle()).toBe(localTab.title);
+  });
+
+  it('keeps a saved name across a matching read without sharing it with another device', async () => {
+    h.get.mockResolvedValue({ id: 'topic', title: DEFAULT_DRAFT_SESSION_TITLE });
+    h.invoke.mockResolvedValue({ id: 'topic', title: DEFAULT_DRAFT_SESSION_TITLE });
+    await renameDmTopic({ sessionId: 'topic', title: DEFAULT_DRAFT_SESSION_TITLE });
+    const view = render(<Pill state={localTab} />);
+    await settle();
+    expect(pillTitle()).toBe(DEFAULT_DRAFT_SESSION_TITLE);
+    view.rerender(<Pill state={{ ...localTab, deviceId: 'home' }} />);
+    await settle();
+    expect(pillTitle()).toBe(localTab.title);
   });
 
   it('follows only the owning computer and reads again after the connection returns', async () => {
@@ -442,17 +464,27 @@ describe('an opened topic title', () => {
     expect(h.patchState).toHaveBeenLastCalledWith({ title: 'Renamed' });
   });
 
-  it('saves a name with the tab only once it is confirmed', async () => {
+  it.each(['Not saved yet', DEFAULT_DRAFT_SESSION_TITLE])('saves %s with the tab only once it is confirmed', async (title) => {
     const write = Promise.withResolvers<unknown>();
     h.update.mockReturnValue(write.promise);
     render(<><Pill state={localTab} /><DmThreadTabBody state={localTab} ctx={tabCtx(h.patchState)} active={false} /></>);
     await waitFor(() => expect(h.patchState).toHaveBeenCalledWith({ title: 'Old name' }));
     let renaming!: Promise<void>;
-    act(() => { renaming = renameDmTopic({ sessionId: 'topic', title: 'Not saved yet' }); });
-    expect(pillTitle()).toBe('Not saved yet');
-    expect(h.patchState).not.toHaveBeenCalledWith({ title: 'Not saved yet' });
-    await act(async () => { write.resolve({ id: 'topic', title: 'Not saved yet' }); await renaming; });
-    expect(h.patchState).toHaveBeenLastCalledWith({ title: 'Not saved yet' });
+    act(() => { renaming = renameDmTopic({ sessionId: 'topic', title }); });
+    expect(pillTitle()).toBe(title);
+    expect(h.patchState).not.toHaveBeenCalledWith({ title });
+    await act(async () => { write.resolve({ id: 'topic', title }); await renaming; });
+    expect(h.patchState).toHaveBeenLastCalledWith({ title });
+  });
+
+  it('restores the previous name when a rename to the draft label fails', async () => {
+    h.update.mockRejectedValueOnce(new Error('offline'));
+    render(<Pill state={localTab} />);
+    await waitFor(() => expect(pillTitle()).toBe('Old name'));
+    await act(async () => {
+      await expect(renameDmTopic({ sessionId: 'topic', title: DEFAULT_DRAFT_SESSION_TITLE })).rejects.toThrow('offline');
+    });
+    expect(pillTitle()).toBe('Old name');
   });
 
   it('does not keep saving when the tab cannot be stored', async () => {
@@ -505,17 +537,17 @@ describe('the topic list', () => {
     h.getProfile.mockReset().mockResolvedValue({ id: 'bot', sessions });
   });
 
-  it('keeps its order after a rename and opens the topic under the new name', async () => {
+  it.each(['Renamed', DEFAULT_DRAFT_SESSION_TITLE])('keeps its order after a rename and opens the topic under %s', async (name) => {
     render(list());
     fireEvent.click(screen.getByText('Topics'));
     await screen.findByText('First');
     expect(rowTitles()).toEqual(['Third', 'Second', 'First']);
-    fireEvent.change(await openRename('First'), { target: { value: 'Renamed' } });
+    fireEvent.change(await openRename('First'), { target: { value: name } });
     fireEvent.click(screen.getByRole('button', { name: 'bots.save' }));
     await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull());
-    expect(rowTitles()).toEqual(['Third', 'Second', 'Renamed']);
-    fireEvent.click(screen.getByText('Renamed'));
-    expect(h.openTab).toHaveBeenCalledWith(expect.objectContaining({ threadSessionId: 'a', title: 'Renamed' }));
+    expect(rowTitles()).toEqual(['Third', 'Second', name]);
+    fireEvent.click(screen.getByText(name));
+    expect(h.openTab).toHaveBeenCalledWith(expect.objectContaining({ threadSessionId: 'a', title: name }));
   });
 
   it('shows a name changed elsewhere and keeps an open editor through a background refresh', async () => {

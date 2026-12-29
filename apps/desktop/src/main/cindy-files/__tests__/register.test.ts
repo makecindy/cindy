@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import { EventEmitter } from 'node:events';
@@ -170,8 +171,23 @@ describe('Cindy file IPC', () => {
     expect(state.send).not.toHaveBeenCalled();
   });
 
+  it('keeps the claimed plugin digest when the same path is reused before installation', async () => {
+    const source = await file({ 'ghost.json': { id: 'first' } });
+    const packageSha256 = createHash('sha256').update(fs.readFileSync(source)).digest('hex');
+    const owner = { dataOwnerId: 'owner', ownerGeneration: 1 };
+    const targetWindow = { isDestroyed: () => false, webContents: sender };
+    queuePendingCindyInstall(source, targetWindow as never, owner, () => owner);
+    const request = { pendingInstallId: peekPendingCindyInstall(sender.id)!.id };
+    const result = await invoke(request);
+    await file({ 'ghost.json': { id: 'second' } });
+    expect(result).toEqual({ type: 'plugin', selection: { filePath: source, packageSha256 } });
+    expect(await invoke(request)).toEqual({ type: 'cancelled' });
+  });
+
   it('delegates plugins and distinguishes unsupported from corrupted files without writes', async () => {
-    expect(await invoke(await file({ 'ghost.json': { id: 'legacy' } }))).toEqual({ type: 'plugin' });
+    const source = await file({ 'ghost.json': { id: 'legacy' } });
+    const packageSha256 = createHash('sha256').update(fs.readFileSync(source)).digest('hex');
+    expect(await invoke(source)).toEqual({ type: 'plugin', selection: { filePath: source, packageSha256 } });
     expect(await invoke(await file({ 'cindy.json': { formatVersion: 1, type: 'future' } }))).toEqual({ type: 'unsupported' });
     expect(await invoke(await file({ 'cindy.json': null }))).toEqual({ type: 'invalid' });
     expect(fs.existsSync(state.home)).toBe(false);
