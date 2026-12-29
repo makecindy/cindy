@@ -12,7 +12,7 @@ import { createBrowserMcpServer } from "./server.js";
 import { OpenCliPage, runOpenCliAdapter } from "./opencli-page.js";
 import { loadRecipes, RecipeSchema, type Recipe } from "./recipe-loader.js";
 import { runRecipe } from "./recipe-runner.js";
-import { executeAdapter, type IPage } from '@jackwener/opencli/cindy';
+import { collectOptionSources, executeAdapter, type IPage } from '@jackwener/opencli/cindy';
 import { saveBase64ToFile } from '@jackwener/opencli/utils';
 import { withRecipeHost, recipeDiagnosticPath, recipeOutputPath, recipeCopySource, readRecipeFileSync, readSecretJSON, writeSecretJSON } from '@jackwener/opencli/cindy/host';
 import { mkdtemp, mkdir, writeFile, rm, readFile, realpath, access, readdir, truncate } from 'node:fs/promises';
@@ -1583,5 +1583,180 @@ describe("bundled OpenCLI recipes", () => {
       await client.close();
       await server.close();
     }
+  });
+
+  it("propagates explicit non-positional option sources to deepseek/ask model selection", async () => {
+    const createDeepSeekPage = (url: string) => {
+      const clickedRadios: number[] = [];
+      let selectModelCalls = 0;
+      let sendMessageCalls = 0;
+      const radios = [0, 1, 2].map((index) => ({
+        getAttribute: (name: string) => (name === "aria-checked" && index === 0 ? "true" : "false"),
+        click: () => {
+          clickedRadios.push(index);
+        },
+      }));
+      const page = {
+        goto: vi.fn(async () => {}),
+        wait: vi.fn(async () => {}),
+        evaluate: vi.fn(async (js: string) => {
+          if (js === "window.location.href") return url;
+          if (js.includes('div[role="radio"]')) {
+            selectModelCalls++;
+            return runInNewContext(js, {
+              document: {
+                querySelectorAll: (selector: string) => (selector === 'div[role="radio"]' ? radios : []),
+              },
+            });
+          }
+          if (js.includes("insertText")) {
+            sendMessageCalls++;
+            return { ok: true };
+          }
+          if (js.includes("querySelectorAll('.ds-toggle-button')")) return { ok: true, toggled: false };
+          if (js.includes("document.querySelectorAll('.ds-message').length")) return 0;
+          if (js.includes("const bubbles = document.querySelectorAll")) {
+            return { count: 1, last: "fixture reply", thinkText: null, answerText: null, thinkTime: null };
+          }
+          throw new Error(`Unexpected evaluate script: ${js}`);
+        }),
+      } as unknown as IPage;
+      return {
+        page,
+        clickedRadios,
+        getSelectModelCalls: () => selectModelCalls,
+        getSendMessageCalls: () => sendMessageCalls,
+      };
+    };
+
+    const freshExpert = createDeepSeekPage("https://chat.deepseek.com/");
+    expect(
+      await executeAdapter("deepseek/ask", { prompt: "hello", model: "expert" }, freshExpert.page),
+    ).toEqual([{ response: "fixture reply" }]);
+    expect(freshExpert.getSelectModelCalls()).toBe(1);
+    expect(freshExpert.clickedRadios).toEqual([1]);
+    expect(freshExpert.getSendMessageCalls()).toBe(1);
+
+    const freshVision = createDeepSeekPage("https://chat.deepseek.com/");
+    expect(
+      await executeAdapter("deepseek/ask", { prompt: "hello", model: "vision" }, freshVision.page),
+    ).toEqual([{ response: "fixture reply" }]);
+    expect(freshVision.getSelectModelCalls()).toBe(1);
+    expect(freshVision.clickedRadios).toEqual([2]);
+
+    const conversationUrl = "https://chat.deepseek.com/a/chat/s/11111111-1111-1111-1111-111111111111";
+    const existingWithModel = createDeepSeekPage(conversationUrl);
+    await expect(
+      executeAdapter("deepseek/ask", { prompt: "hello", model: "expert" }, existingWithModel.page),
+    ).rejects.toThrow("Cannot switch to expert model inside an existing conversation.");
+    expect(existingWithModel.getSelectModelCalls()).toBe(0);
+    expect(existingWithModel.getSendMessageCalls()).toBe(0);
+
+    const freshDefault = createDeepSeekPage("https://chat.deepseek.com/");
+    expect(
+      await executeAdapter("deepseek/ask", { prompt: "hello" }, freshDefault.page),
+    ).toEqual([{ response: "fixture reply" }]);
+    expect(freshDefault.getSelectModelCalls()).toBe(0);
+    expect(freshDefault.clickedRadios).toEqual([]);
+
+    const existingDefault = createDeepSeekPage(conversationUrl);
+    expect(
+      await executeAdapter("deepseek/ask", { prompt: "hello" }, existingDefault.page),
+    ).toEqual([{ response: "fixture reply" }]);
+    expect(existingDefault.getSelectModelCalls()).toBe(0);
+
+    const existingUndefinedAndSpoofed = createDeepSeekPage(conversationUrl);
+    expect(
+      await executeAdapter(
+        "deepseek/ask",
+        { prompt: "hello", model: undefined, __opencliOptionSources: { model: "cli" } },
+        existingUndefinedAndSpoofed.page,
+      ),
+    ).toEqual([{ response: "fixture reply" }]);
+    expect(existingUndefinedAndSpoofed.getSelectModelCalls()).toBe(0);
+
+    const existingNullModel = createDeepSeekPage(conversationUrl);
+    expect(
+      await executeAdapter("deepseek/ask", { prompt: "hello", model: null }, existingNullModel.page),
+    ).toEqual([{ response: "fixture reply" }]);
+    expect(existingNullModel.getSelectModelCalls()).toBe(0);
+
+    const runnerClickedRadios: number[] = [];
+    const runnerRadios = [0, 1, 2].map((index) => ({
+      getAttribute: (name: string) => (name === "aria-checked" && index === 0 ? "true" : "false"),
+      click: () => {
+        runnerClickedRadios.push(index);
+      },
+    }));
+    const runnerResult = await runRecipe(
+      loadRecipes().get("opencli:deepseek/ask")!,
+      { prompt: "hello", model: "expert" },
+      {
+        targetId: "deepseek-target",
+        call: async (request: BrowserControlRequest) => {
+          if (request.action === "act" && request.request?.kind === "evaluate") {
+            const fn = request.request.fn ?? "";
+            if (fn.includes("MutationObserver")) {
+              return { ok: true, action: request.action, data: { targetId: "deepseek-target", result: true } };
+            }
+            if (fn.includes("window.location.href")) {
+              return { ok: true, action: request.action, data: { targetId: "deepseek-target", result: "https://chat.deepseek.com/" } };
+            }
+            if (fn.includes("aria-checked")) {
+              const result = runInNewContext(`(${fn})()`, {
+                document: {
+                  querySelectorAll: (selector: string) => (selector === 'div[role="radio"]' ? runnerRadios : []),
+                },
+              });
+              return { ok: true, action: request.action, data: { targetId: "deepseek-target", result } };
+            }
+            if (fn.includes("insertText")) {
+              return { ok: true, action: request.action, data: { targetId: "deepseek-target", result: { ok: true } } };
+            }
+            if (fn.includes("querySelectorAll('.ds-toggle-button')")) {
+              return { ok: true, action: request.action, data: { targetId: "deepseek-target", result: { ok: true, toggled: false } } };
+            }
+            if (fn.includes("document.querySelectorAll('.ds-message').length")) {
+              return { ok: true, action: request.action, data: { targetId: "deepseek-target", result: 0 } };
+            }
+            if (fn.includes("const bubbles = document.querySelectorAll")) {
+              return {
+                ok: true,
+                action: request.action,
+                data: {
+                  targetId: "deepseek-target",
+                  result: { count: 1, last: "fixture reply", thinkText: null, answerText: null, thinkTime: null },
+                },
+              };
+            }
+          }
+          throw new Error(`Unexpected browser request: ${JSON.stringify(request)}`);
+        },
+      },
+    );
+    expect(runnerResult.ok).toBe(true);
+    expect(runnerResult.output).toEqual([{ response: "fixture reply" }]);
+    expect(runnerClickedRadios).toEqual([1]);
+
+    expect(
+      collectOptionSources(
+        [
+          { name: "prompt", positional: true, required: true },
+          { name: "model" },
+          { name: "think", type: "boolean", default: false },
+          { name: "timeout", type: "int", default: 120 },
+          { name: "file" },
+          { name: "search", type: "boolean", default: false },
+        ],
+        {
+          prompt: "hello",
+          model: "expert",
+          think: false,
+          timeout: undefined,
+          file: null,
+          extra: "ignored",
+        },
+      ),
+    ).toEqual({ model: "cli", think: "cli" });
   });
 });

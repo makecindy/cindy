@@ -12,6 +12,9 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket, WebSocketServer } from 'ws';
 
+const PRODUCT_MESSAGE = { type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'prompt' }] };
+const withProduct = (input: unknown[]) => [PRODUCT_MESSAGE, ...input];
+
 vi.mock('../../mcp-integrations/codexEnvironment.desktop.js', () => ({
   hasAttestedCodexDescendantMcpContext: () => false,
   canCodexDescendantCallGhost: async () => false,
@@ -1096,6 +1099,87 @@ describe('Codex proxy gated WebSocket passthrough for OpenAI OAuth sessions', ()
     else setSessionProvider('native-session', 'second');
     await closed;
     await expectUpgradeStatus(url, collabHeaders, 426);
+  });
+
+  const audioRejection = {
+    type: 'invalid_request_error', code: 'unsupported_parameter', param: 'input',
+    message: 'Audio input is not supported for this request.',
+  };
+  const audioPart = { type: 'input_audio', audio_url: 'data:audio/mpeg;base64,SUQz' };
+  const toolAudio = { type: 'function_call_output', call_id: 'call_1', output: [audioPart] };
+  const userAudio = { role: 'user', content: [audioPart] };
+
+  async function startAudioReplay(event: object) {
+    const upstream = await startLoopbackWsUpstream((ws, _body, count) => {
+      ws.send(JSON.stringify(count === 1 ? event : { type: 'response.completed' }));
+    });
+    const host = createLiveCodexHost({ upstreamUrl: upstream.url, extraOpenAiProviders: new Set(['native-loopback']) });
+    host.setCodexProxyAuthInjection('oauth-bearer');
+    setSessionProvider('native-session', 'native-loopback');
+    host.registerComposed('native-session', 'native-root', 'prompt');
+    await host.ensureCodexProxyReady();
+    return { host, upstream, endpoint: host.getCodexProxyEndpoint() };
+  }
+
+  it('does not arm HTTP recovery for a user-only audio rejection or strip the next tool result', async () => {
+    const event = { type: 'error', status: 400, error: audioRejection };
+    const { host, upstream, endpoint } = await startAudioReplay(event);
+    const headers = { 'thread-id': 'native-root' };
+    const client = await openClientWs(wsUrl(endpoint), headers);
+    const model = 'gpt-5.5';
+    expect(await sendAndReceiveJson(client, { type: 'response.create', model, input: [userAudio] })).toEqual(event);
+    expect(host.armCodexHttpRecovery({
+      sessionId: 'native-session', threadId: 'native-root', message: audioRejection.message,
+    })).toBeNull();
+    const response = await fetch(endpoint + '/v1/responses', {
+      method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ model, input: [toolAudio] }),
+    });
+    expect(await response.json()).toMatchObject({ id: 'resp_http' });
+    expect(upstream.httpReceived.map(body => body.input)).toEqual([withProduct([toolAudio])]);
+  });
+
+  it.each([
+    { status: 429, param: 'input' },
+    { status: 400, param: 'temperature' },
+  ])('preserves child WS rejection status $status and param $param before recovering audio', async ({ status, param }) => {
+    const event = { type: 'error', status, error: { ...audioRejection, param } };
+    const { endpoint } = await startAudioReplay(event);
+    const client = await openClientWs(wsUrl(endpoint), collabHeaders);
+    const request = { type: 'response.create', model: 'gpt-5.5', input: [toolAudio] };
+    const outcome = new Promise<unknown>(resolve => {
+      client.once('message', data => resolve(JSON.parse(data.toString())));
+      client.once('close', () => resolve('disconnected'));
+    });
+    client.send(JSON.stringify(request));
+    expect(await outcome).toEqual(event);
+    expect((await sendAndReceiveJson(client, request)).type).toBe('response.completed');
+  });
+
+  it.each(['same', 'user-only', 'other-model'])('checks the first HTTP replay after a child tool audio rejection (%s)', async mode => {
+    const { upstream, endpoint } = await startAudioReplay({ type: 'response.failed', response: { error: audioRejection } });
+    const client = await openClientWs(wsUrl(endpoint), collabHeaders);
+    const model = 'gpt-5.5';
+    const outcome = new Promise<string>(resolve => {
+      client.once('message', () => resolve('error delivered'));
+      client.once('close', () => resolve('disconnected'));
+    });
+    client.send(JSON.stringify({ type: 'response.create', model, input: [toolAudio] }));
+    expect(await outcome).toBe('disconnected');
+    const replay = async (input: unknown[], replayModel = model) => {
+      const res = await fetch(endpoint + '/v1/responses', {
+        method: 'POST', headers: { ...collabHeaders, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: replayModel, input }),
+      });
+      expect(await res.json()).toMatchObject({ id: 'resp_http' });
+    };
+    const first = mode === 'user-only' ? [userAudio] : [toolAudio];
+    await replay(first, mode === 'other-model' ? 'gpt-5.4' : model);
+    await replay([toolAudio]);
+    const omitted = { ...toolAudio, output: [{ type: 'input_text', text: '[Audio omitted: this model does not accept audio input.]' }] };
+    expect(upstream.httpReceived.map(body => body.input)).toEqual(
+      mode === 'same' ? [withProduct([omitted]), withProduct([omitted])] : [withProduct(first), withProduct([toolAudio])],
+    );
   });
 
   it.each(['error', 'response.failed'])('recovers a child %s over HTTP without downgrading its parent', async type => {
