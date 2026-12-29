@@ -1,11 +1,12 @@
 import { getMobileMessageWebViewMetrics } from '../session/mobileMessageWebViewMetrics';
 import { countHeldHistoryMessages, countRemoteHistoryHolders } from '../session/remoteHistoryViews';
 import { countRemoteSessionStoreSubscribers } from '../session/remoteSessionStore';
+import type { StallTiming } from './jsStallWatchdog';
 import type { JsHeapSnapshot } from './jankMetrics';
 import { readJsHeapSnapshot } from './runtimeHealth';
 
 export type HeapContext = ReturnType<typeof readHeapContext>;
-export type JsStallContext = ReturnType<typeof readJsStallContext>;
+export type JsStallContext = ReturnType<typeof readJsStallContext> & Partial<StallTiming>;
 
 export function readHeapContext(heap: JsHeapSnapshot) {
   return {
