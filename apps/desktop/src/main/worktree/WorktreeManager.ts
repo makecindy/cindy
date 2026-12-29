@@ -1223,22 +1223,23 @@ async function copyRelocatedSymlink(
   assertWriteAllowed?: () => void,
 ): Promise<boolean> {
   const target = await fs.readlink(srcPath);
-  const needsJunction = process.platform === 'win32' && !assertWriteAllowed
+  const windowsDirectory = process.platform === 'win32' && !assertWriteAllowed
+    && path.win32.isAbsolute(target)
     && await isDirectorySymlinkTarget(srcPath, destPath, target);
-  if (path.isAbsolute(target) && !needsJunction) return false;
+  if (path.isAbsolute(target) && !windowsDirectory) return false;
 
   const srcParent = path.dirname(srcPath);
   const destParent = path.dirname(destPath);
-  const resolvedTarget = path.resolve(srcParent, target);
+  const resolvedTarget = windowsDirectory ? target : path.resolve(srcParent, target);
   const repoRelativeTarget = path.relative(repoRoot, resolvedTarget);
   const outsideRepo =
     repoRelativeTarget === '..' ||
     repoRelativeTarget.startsWith(`..${path.sep}`) ||
     path.isAbsolute(repoRelativeTarget);
-  const copiedTarget = outsideRepo || path.isAbsolute(target)
+  const copiedTarget = windowsDirectory || outsideRepo
     ? resolvedTarget
     : path.relative(srcParent, resolvedTarget) || '.';
-  if (!needsJunction && !outsideRepo
+  if (!windowsDirectory && !outsideRepo
     && path.resolve(destParent, target) === path.resolve(destParent, copiedTarget)) {
     return false;
   }
@@ -1257,8 +1258,9 @@ async function copyRelocatedSymlink(
     await fs.mkdir(destParent, { recursive: true });
   }
   assertWriteAllowed?.();
-  if (needsJunction) {
-    await fs.symlink(copiedTarget, destPath, 'junction');
+  if (windowsDirectory) {
+    const isUnc = path.win32.toNamespacedPath(target).toUpperCase().startsWith('\\\\?\\UNC\\');
+    await fs.symlink(copiedTarget, destPath, isUnc ? 'dir' : 'junction');
   } else {
     await createCopiedSymlink(copiedTarget, destPath, srcPath);
   }

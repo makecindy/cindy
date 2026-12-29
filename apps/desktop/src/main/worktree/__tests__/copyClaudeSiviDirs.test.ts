@@ -161,6 +161,40 @@ describe('copyClaudeSiviDirs', () => {
     expect(await read(worktree, '.claude/skills/guide.md')).toBe('shared guide');
   });
 
+  it('Windows 复用工作树时保留仓库内相对目录链接', async () => {
+    await write(baseRepo, 'shared/guide.md', 'base');
+    await write(worktree, 'shared/guide.md', 'worktree');
+    await fs.mkdir(path.join(baseRepo, '.claude'));
+    const target = path.join('..', 'shared');
+    const dest = path.join(worktree, '.claude', 'skills');
+    await fs.symlink(target, path.join(baseRepo, '.claude', 'skills'), 'dir');
+    const link = vi.spyOn(fs, 'symlink');
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+
+    await copyClaudeSiviDirs(baseRepo, worktree);
+
+    expect(link).not.toHaveBeenCalledWith(target, dest, 'junction');
+    expect(await fs.readlink(dest)).toBe(target);
+    expect(await read(worktree, '.claude/skills/guide.md')).toBe('worktree');
+  });
+
+  it.each([
+    ['复用', {}, '\\\\server\\share\\skills'],
+    ['恢复', { overwriteExisting: false }, '\\\\?\\UNC\\server\\share\\skills'],
+  ] as const)('Windows %s工作树时用普通目录符号链接复制 UNC 目标', async (_, options, target) => {
+    await fs.mkdir(path.join(baseRepo, '.claude'));
+    const shared = path.join(baseRepo, 'shared');
+    await fs.mkdir(shared);
+    await fs.symlink(shared, path.join(baseRepo, '.claude', 'skills'), 'junction');
+    vi.spyOn(fs, 'readlink').mockResolvedValueOnce(target);
+    const link = vi.spyOn(fs, 'symlink').mockResolvedValueOnce(undefined);
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+
+    await copyClaudeSiviDirs(baseRepo, worktree, options);
+
+    expect(link).toHaveBeenCalledWith(target, path.join(worktree, '.claude', 'skills'), 'dir');
+  });
+
   it('copies directory links inside .claude using junction on Windows when assertWriteAllowed is enabled', async () => {
     const sharedSkills = await fs.mkdtemp(path.join(os.tmpdir(), 'copy-cs-skills-'));
     try {
