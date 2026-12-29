@@ -1101,6 +1101,59 @@ describe("bundled OpenCLI recipes", () => {
     }));
     await expect(executeAdapter('tiktok/follow', { username: 'alice' }, shareOnlyMissingPage)).rejects.toThrow(/BUTTON_NOT_FOUND/);
     expect(clickedShareOnlyMissing).toEqual([]);
+
+    const clickedMultiDialogUnfollow: string[] = [];
+    const multiDialogUnfollowPage = createTikTokPage(() => {
+      const root = buildFakeDom({
+        tag: 'body',
+        children: [
+          {
+            tag: 'div',
+            attrs: { role: 'dialog' },
+            children: [{
+              tag: 'button',
+              text: 'Close',
+              onClick: () => { clickedMultiDialogUnfollow.push('unrelated-close'); },
+            }],
+          },
+          {
+            tag: 'div',
+            attrs: { 'data-e2e': 'user-page' },
+            children: [{
+              tag: 'header',
+              attrs: { 'data-e2e': 'user-page-header' },
+              children: [
+                { tag: 'h1', attrs: { 'data-e2e': 'user-title' }, text: 'alice' },
+                {
+                  tag: 'button',
+                  attrs: { 'data-e2e': 'follow-button' },
+                  text: 'Following',
+                  onClick: el => {
+                    clickedMultiDialogUnfollow.push('alice-open');
+                    root.children.push(buildFakeDom({
+                      tag: 'div',
+                      attrs: { role: 'dialog' },
+                      children: [{
+                        tag: 'button',
+                        text: 'Unfollow',
+                        onClick: () => {
+                          clickedMultiDialogUnfollow.push('alice-confirm');
+                          el.textContent = 'Follow';
+                        },
+                      }],
+                    }, root));
+                  },
+                },
+              ],
+            }],
+          },
+        ],
+      });
+      return root;
+    });
+    const multiDialogUnfollowRes = await executeAdapter('tiktok/unfollow', { username: 'alice' }, multiDialogUnfollowPage);
+    expect(multiDialogUnfollowRes).toEqual([{ username: 'alice', url: 'https://www.tiktok.com/@alice', result: 'unfollowed' }]);
+    expect(clickedMultiDialogUnfollow).toEqual(['alice-open', 'alice-confirm']);
   });
 
   it('sorts finite numbers numerically in pipeline sort while preserving string and mixed handling', async () => {

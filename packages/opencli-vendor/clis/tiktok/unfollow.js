@@ -73,8 +73,15 @@ function buildUnfollowScript(username) {
     if (profileButtonExists(FOLLOW_LABELS, root, username) && !profileButtonExists(RELATION_LABELS, root, username)) {
       return true;
     }
-    const dialogRoot = document.querySelector('[role="dialog"]');
-    confirmBtn = findButtonByText(CONFIRM_LABELS, dialogRoot || document);
+    const dialogs = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"]'));
+    confirmBtn = null;
+    for (const dialog of dialogs) {
+      confirmBtn = findButtonByText(CONFIRM_LABELS, dialog);
+      if (confirmBtn) break;
+    }
+    if (!confirmBtn) {
+      confirmBtn = findButtonByText(CONFIRM_LABELS, document);
+    }
     return confirmBtn !== null;
   }, { timeoutMs: 3000 });
   if (confirmBtn) {
