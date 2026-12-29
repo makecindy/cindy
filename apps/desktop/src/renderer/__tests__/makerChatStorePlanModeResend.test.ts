@@ -1770,10 +1770,11 @@ describe('makerChatStore plan mode preservation across failures and resends', ()
       effort: EFFORT,
       permissionMode: PERM,
     });
-    makerChatStore.setSessionRuntime(SESSION_ID, {
+    makerChatStore.mirrorSessionFields(SESSION_ID, {
       agentKind: 'acp',
       planModeEnabled: false,
     });
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentKind).toBe('acp');
 
     await makerChatStore.sendMessage(SESSION_ID, 'blocked normal acp', MODEL, EFFORT, PERM, WD);
     const initialQueued = enqueueMock.mock.calls[0]?.[1] as QueuedMessage;
