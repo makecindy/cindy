@@ -77,6 +77,50 @@ it('propagates strict standby cleanup failure without an owner usage-ledger entr
   await expect(purge(peer => peer === controller, true)).rejects.toThrow('standby history busy');
 });
 
+it.each([
+  { change: 'owner', strict: true },
+  { change: 'host', strict: false },
+  { change: 'device', strict: true },
+])('preserves the replacement guest index when the $change changes during member cleanup', async ({ change, strict }) => {
+  const controller = providerShareGuestPeer('s', 'm', 'G');
+  const runsRoot = path.join(root, 'remote-agent');
+  const index = path.join(runsRoot, 'guest-sessions.json');
+  const snapshot = (peer: string) => JSON.stringify({
+    [createHash('sha256').update(peer).digest('hex').slice(0, 32)]: {
+      controller: peer, hostSessionIds: [randomUUID()], nativeIds: [],
+    },
+  });
+  write(index, snapshot(controller));
+  const replacement = snapshot(providerShareGuestPeer('other', 'm', 'G'));
+  let changed = false;
+  const replace = () => {
+    changed = true;
+    write(index, replacement);
+  };
+  const current = createRemoteAgentHost({
+    runsRoot, isAgentAvailable: () => true, startHosted: async input => idleHandle(input),
+    isControllerAuthorized: () => false, captureOwner: () => 'owner', isOwnerCurrent: () => true,
+    purgeHostedTranscripts: async () => { if (change !== 'device') replace(); },
+  });
+  const purge = createProviderShareMemberPurger({ userDataDir: root, current,
+    usage: createProviderShareUsageStore(path.join(root, 'usage.json')),
+    ownerScope: () => changed && change === 'owner' ? 'other' : 'owner',
+    ownerDeviceId: () => changed && change === 'device' ? 'N' : 'M',
+    isCurrent: () => !(changed && change === 'host'), hasAccess: () => false });
+  const writeFile = fsp.writeFile.bind(fsp);
+  const spy = vi.spyOn(fsp, 'writeFile').mockImplementation(async (target, ...args) => {
+    await writeFile(target, ...args);
+    if (change === 'device' && String(target).startsWith(index + '.')) replace();
+  });
+  try {
+    await expect(purge(peer => peer === controller, strict)).rejects.toThrow('cleanup owner changed');
+    expect(fs.readFileSync(index, 'utf8')).toBe(replacement);
+  } finally {
+    spy.mockRestore();
+    await current.dispose();
+  }
+});
+
 describe('reapproved member cleanup admission', () => {
   it('cannot fork an old native session after a reused member ID is admitted again', async () => {
     const ledger = path.join(root, 'usage.json');
