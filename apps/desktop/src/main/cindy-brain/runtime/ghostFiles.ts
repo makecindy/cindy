@@ -4,6 +4,7 @@ import { isSafeGhostRelativePath } from '../../../shared/ghost.js';
 
 export const GHOST_BOOT_PATH = '/__boot__';
 export const GHOST_MAIL_SDK_PATH = '/__cindy_mail__.js';
+export const GHOST_BRIDGE_ERROR_PATH = '/__cindy_bridge_error__.js';
 
 export function resolveGhostFilePath(installDir: string, pathname: string): string | null {
   let decoded: string;
@@ -49,6 +50,7 @@ export function ghostBootHtml(entry: string): string {
     '<html><head><meta charset="utf-8">',
     `<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https:">`,
     '</head><body>',
+    `<script src="${GHOST_BRIDGE_ERROR_PATH}"></script>`,
     `<script src="${GHOST_MAIL_SDK_PATH}"></script>`,
     `<script src="${src}"></script>`,
     '</body></html>',
