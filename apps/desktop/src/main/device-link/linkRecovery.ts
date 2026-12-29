@@ -11,6 +11,7 @@ import {
 
 export const MEMBER_LINK_NOT_OPEN_MESSAGE = 'Member request was not admitted: reopen the control link';
 export const COMPANION_LINK_NOT_OPEN_MESSAGE = 'Companion read was not admitted: reopen the control link';
+const COMPANION_CONTROLLER_CHANGED_MESSAGE = 'Companion controller changed';
 const LINK_RECOVERY_COOLDOWN_MS = 3_000;
 
 export interface AcceptedRemoteHandshake {
@@ -41,7 +42,10 @@ export async function recoverCompanionRead(
   reopen: () => Promise<unknown>,
   read: (check: () => void) => Promise<InvokeResultPayload>,
 ): Promise<InvokeResultPayload> {
-  if (result.ok || result.error.code !== 'LINK_NOT_OPEN' || result.error.message !== COMPANION_LINK_NOT_OPEN_MESSAGE
+  const detached = result.ok ? false
+    : (result.error.code === 'LINK_NOT_OPEN' && result.error.message === COMPANION_LINK_NOT_OPEN_MESSAGE)
+      || (result.error.code === 'ACCESS_REVOKED' && result.error.message === COMPANION_CONTROLLER_CHANGED_MESSAGE);
+  if (!detached
     || currentHandshake() !== handshake || performance.now() < (handshake.companionRetryAfter ?? 0)) return result;
   assertCurrent();
   try {
