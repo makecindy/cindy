@@ -73,7 +73,10 @@
           {
             "actions": ["ohos.want.action.viewData"],
             "entities": ["entity.system.browsable"],
-            "uris": [{ "scheme": "cindy", "host": "session" }]
+            "uris": [
+              { "scheme": "cindy", "host": "session" },
+              { "scheme": "xdt-maker", "host": "session" }
+            ]
           },
           {
             "actions": [

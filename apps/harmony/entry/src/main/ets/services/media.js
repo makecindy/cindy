@@ -20,11 +20,12 @@ export function messageMedia(attachments) {
 
 const chatId = id => typeof id === 'string' && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id);
 export function taskLink(uri) {
-  if (typeof uri !== 'string' || uri.length > 2048) return;
-  const match = /^cindy(?:cn)?:\/\/session\/([^/?#]+)(?:\?([^#]+))?$/.exec(uri);
+  if (typeof uri !== 'string' || uri.length > 2048 || /\s/.test(uri)) return;
+  const match = /^(?:cindy(?:cn)?|xdt-maker):\/\/session\/([^/?#]+)(?:\?([^#]+))?$/.exec(uri);
   if (!match) return;
   try {
-    const valid = value => /^[a-zA-Z0-9_.:@~-]{1,256}$/.test(value) && value !== '.' && value !== '..';
+    const valid = value => /^[a-zA-Z0-9_.:@~ \/-]{1,256}$/.test(value) &&
+      value.split('/').every(part => part.trim() && part.trim() !== '.' && part.trim() !== '..');
     const task = decodeURIComponent(match[1]);
     if (!valid(task)) return;
     const params = new Map();
