@@ -4402,7 +4402,41 @@
       "timeRange7d": "近七日",
       "timeRange30d": "近三十日",
       "quickSelect7d": "選近七日（{{count}}）",
-      "quickSelectExistingDir": "僅選目錄猶存者"
+      "quickSelectExistingDir": "僅選目錄猶存者",
+      "original": {
+        "title": "啟引擎所藏原談",
+        "description": "法器引擎自存之談錄，展之方讀。異於匯入，於 Cindy 續談，則書歸原談。",
+        "refresh": "重取其目",
+        "loading": "方讀談錄…",
+        "empty": "無談可示",
+        "notListable": "此引擎未供談錄之目。",
+        "cannotContinue": "此引擎唯供其目，不可續談，故不能啟於 Cindy。",
+        "truncated": "其目未全，唯示已讀者。",
+        "copied": "副本已納",
+        "open": "啟原談",
+        "openTask": "啟差事",
+        "more": "更示",
+        "confirm": {
+          "title": "啟原談乎？",
+          "body": "於 Cindy 續談，則書歸 {{engine}} 之原談。若其方行於他處，請俟其畢。"
+        },
+        "issue": {
+          "engine-unavailable": "此引擎今不可用。請於「規制 → 模型供方」察之，而後再試。",
+          "signed-out": "此引擎須重新登入。登入後再試。",
+          "timeout": "引擎逾時未應，請再試。",
+          "not-listed": "目中已無此談，請重取其目。",
+          "missing-dir": "原卷匣已不存，此談不可啟。",
+          "directory-unconfirmed": "原卷匣存否未明，請再試。",
+          "cannot-continue": "此引擎不可續談。",
+          "other-account": "此已屬該引擎之他號，不可以預設之號啟之。",
+          "failed": "未能接於原談，原談未改。請再試。"
+        },
+        "marker": {
+          "from": "{{source}} 之原談 · {{date}}",
+          "shown": "以上為原談舊錄。續談則書歸原談。",
+          "unavailable": "已接原談，然 {{source}} 未供舊錄，前言不見於此。續談則書歸原談。"
+        }
+      }
     },
     "connections": {
       "codex": {
@@ -17450,7 +17484,8 @@
       "you": "君",
       "rootNotLoaded": "原訊不在已載之錄中",
       "rootUnavailable": "原訊已不在私聊中，不能開話題",
-      "openFailed": "話題未開，請再試"
+      "openFailed": "話題未開，請再試",
+      "empty": "尚無話題"
     },
     "projects": {
       "title": "關聯之案",
@@ -20686,7 +20721,8 @@
       "usageLimitReachedWithProvider": "{{provider}} 帳號已屆用量上限",
       "usageLimitReachedWithResetWithProvider": "{{provider}} 帳號已屆用量上限，計於 {{resetAt}} 復。",
       "usageLimitReachedNoResetWithProvider": "{{provider}} 帳號已屆用量上限。請俟限復，或更他型再試。",
-      "invalidEncryptedContentWithProvider": "{{provider}} 未能讀部分密誌。可歸原供方，或另起新事以續。"
+      "invalidEncryptedContentWithProvider": "{{provider}} 未能讀部分密誌。可歸原供方，或另起新事以續。",
+      "acpPolicyRefusal": "引擎依其准入之規，拒此一輪之請。"
     },
     "backgroundActivity": {
       "status": "後臺子差事方行，模型耗用未止…",
@@ -29621,6 +29657,7 @@
   "crashDiagnosis": {
     "title": "Cindy 前次異常而止",
     "description": "欲究其因乎？將取退出之記與已隱敏文之日誌，備為差事草稿，閱定乃發。強止或斷電，亦可致此。",
+    "windowsHangHint": "若 Windows 事件檢視器所載 Cindy AppHang 與此次退出同時，則知其時應用未應。",
     "windowProcessKilled": {
       "title": "Cindy 前次窗程為外所止",
       "description": "窗程為他程式或系統強止，致 Cindy 閉。欲究其因乎？將取退出之記與已隱敏文之日誌，備為差事草稿，閱定乃發。"
