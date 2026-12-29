@@ -1,4 +1,4 @@
-import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
+import { onceWebContentsEvent, subscribeWebContentsEvents } from '../webContentsEventHubCore.js';
 import {
   registerVoiceConversationIpc,
   type VoiceConversationDictationCoordinator,
@@ -76,7 +76,12 @@ import {
   isAppSessionBoundaryPending,
 } from '../appSessionState.js';
 import { claudeUpstreamEndpoint } from '../maker-host/runtime-configs.js';
-import { throwIpcError } from '../utils/ipcValidate.js';
+import {
+  requireBoolean,
+  requireBoundedString,
+  requireObject,
+  throwIpcError,
+} from '../utils/ipcValidate.js';
 import {
   CodexResponsesTextModelClient,
   prewarmCodexResponsesEndpoint,
@@ -363,8 +368,36 @@ async function ensureVoiceConversationSuspendedForDictation(): Promise<boolean> 
   return voiceConversationDictation.suspendForDictation();
 }
 
+const dictationCaptures = new Map<WebContents, { ids: Set<string>; clear: () => void }>();
+
 function syncWakeWordDictationPause(): void {
-  getWakeWordService().setPaused('dictation', hasActiveDictationActivity());
+  const paused = dictationCaptures.size > 0 || hasActiveDictationActivity();
+  getWakeWordService().setPaused('dictation', paused);
+}
+
+function setDictationCapture(sender: WebContents, captureId: string, active: boolean): void {
+  const captures = dictationCaptures.get(sender);
+  if (!active) {
+    if (captures?.ids.delete(captureId) && captures.ids.size === 0) captures.clear();
+    return;
+  }
+  if (captures) {
+    captures.ids.add(captureId);
+    return;
+  }
+  const clear = () => {
+    unsubscribe();
+    dictationCaptures.delete(sender);
+    syncWakeWordDictationPause();
+  };
+  const unsubscribe = subscribeWebContentsEvents(
+    sender,
+    ['did-navigate', clear],
+    ['render-process-gone', clear],
+    ['destroyed', clear, 'once'],
+  );
+  dictationCaptures.set(sender, { ids: new Set([captureId]), clear });
+  syncWakeWordDictationPause();
 }
 
 function maybeResumeVoiceConversationAfterDictation(): void {
@@ -2591,6 +2624,20 @@ export function registerVoiceInputIpc(): void {
       assertTrustedAppRendererEvent(event);
     }
     return refreshVoiceInputReadinessCache('ipc');
+  });
+
+  ipcMain.handle('voice-input:set-dictation-capture', (event, payload: unknown) => {
+    if (isGlobalVoiceInputOverlaySender(event.sender)) {
+      if (!isTrustedTopLevelCindyRendererEvent(event)) {
+        throwIpcError('PERMISSION_DENIED', 'Dictation requires the trusted voice overlay');
+      }
+    } else {
+      assertTrustedAppRendererEvent(event);
+    }
+    const data = requireObject(payload);
+    const captureId = requireBoundedString(data.captureId, 'captureId', 128);
+    const active = requireBoolean(data.active, 'active');
+    setDictationCapture(event.sender, captureId, active);
   });
 
   ipcMain.handle('voice-input:get-overlay-start-checks', (event) => {

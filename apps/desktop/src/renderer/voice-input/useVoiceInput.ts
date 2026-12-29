@@ -49,7 +49,6 @@ import {
   type VoiceInputChatMessage,
 } from './refinementContext';
 import {
-  WebMicAudioEngine,
   disposeKeepAliveVoiceInputMicrophone,
   isMicrophoneDeviceUnavailableError,
   isSelectedMicrophoneUnavailableError,
@@ -59,7 +58,7 @@ import {
 } from './WebMicAudioEngine';
 import { prewarmVoiceInputAudio } from './audioContextPool';
 import { createVoiceInputAudioProfile } from './audioProfile';
-import { startVoiceInputCaptureSession } from './captureSession';
+import { startVoiceInputCaptureSession, type VoiceInputCapture } from './captureSession';
 import { captureEventDiagnostic } from './captureDiagnostics';
 import { trackPendingVoiceInputRun, type PendingVoiceInputRun } from './pendingVoiceInputRun';
 import { streamRetainedAudioToMain } from './failedAudioReplay';
@@ -266,7 +265,7 @@ export function useVoiceInput(
   const { settings: voiceInputSettings } = useVoiceInputSettings();
   const promptCodexSessionExpired = useCodexSessionExpiredPrompt();
   const stateRef = useRef<VoiceInputState>('idle');
-  const engineRef = useRef<WebMicAudioEngine | null>(null);
+  const engineRef = useRef<VoiceInputCapture | null>(null);
   const startCueGateRef = useRef<StartCueGate | null>(null);
   const startCueEchoTrackerRef = useRef<StartCueEchoTracker>(createStartCueEchoTracker());
   const runIdRef = useRef<string | null>(null);
@@ -429,8 +428,7 @@ export function useVoiceInput(
     const engine = engineRef.current;
     if (!engine) return;
     try {
-      await engine.drainBufferedAudio();
-      await engine.stop();
+      await engine.drainBufferedAudio().finally(() => engine.stop());
     } finally {
       if (engineRef.current === engine) {
         engineRef.current = null;

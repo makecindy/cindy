@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { VoiceInputCustomAsrConfig } from '../../../shared/voiceInputCustomAsr.js';
 import type { AsrEvent } from '@cindy/voice-input-core';
@@ -45,6 +46,8 @@ const m = vi.hoisted(() => {
     customAsr: undefined as VoiceInputCustomAsrConfig | undefined,
     isOverlaySender: false,
     isTrustedTopLevelSender: false,
+    assertTrustedApp: vi.fn(),
+    setPaused: vi.fn(),
     overlayTarget: null as { processName: string; bundleId?: string } | null,
     overlayContext: null as { selectionBefore: string; selectedText: string; selectionAfter: string } | null,
     voiceConversationLease: false,
@@ -110,7 +113,7 @@ vi.mock('../../maker-host/active-catalog.js', () => ({
   }),
 }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({
-  assertTrustedAppRendererEvent: vi.fn(),
+  assertTrustedAppRendererEvent: m.assertTrustedApp,
   isTrustedTopLevelCindyRendererEvent: () => m.isTrustedTopLevelSender,
 }));
 vi.mock('../../model-access/gatewayKeyRejection.js', () => ({ reportCindyGatewayKeyRejected: vi.fn() }));
@@ -140,7 +143,7 @@ vi.mock('../VoiceInputDataStore.js', () => ({ registerVoiceInputDataStoreIpc: vi
 vi.mock('../speaker/index.js', () => ({ registerVoiceSpeakerFilterIpc: vi.fn(), getSpeakerFilterService: () => ({ createGate: () => undefined }) }));
 vi.mock('../wake-word/index.js', () => ({
   registerWakeWordIpc: vi.fn(),
-  getWakeWordService: () => ({ setPaused: vi.fn(), applySettings: vi.fn() }),
+  getWakeWordService: () => ({ setPaused: m.setPaused, applySettings: vi.fn() }),
 }));
 vi.mock('../local-asr/index.js', () => ({
   registerVoiceLocalAsrIpc: vi.fn(),
@@ -245,6 +248,8 @@ beforeEach(() => {
   m.providerUpstream = 'https://relay.example.invalid/v1';
   m.isOverlaySender = false;
   m.isTrustedTopLevelSender = false;
+  m.assertTrustedApp.mockReset();
+  m.setPaused.mockClear();
   m.overlayTarget = null;
   m.overlayContext = null;
   m.voiceConversationLease = false;
@@ -266,6 +271,121 @@ afterEach(async () => {
   await systemAudioMuteGuard.restoreAll();
   m.plans.length = 0;
   vi.clearAllTimers(); vi.useRealTimers();
+});
+
+describe('wake word pause during local dictation capture', () => {
+  function captureWindow() {
+    const sender = Object.assign(new EventEmitter(), createWindowEvent().sender);
+    const event = { sender };
+    windows.push(event);
+    const capture = (captureId: string, active: boolean) =>
+      invoke('set-dictation-capture', event, { captureId, active });
+    return { event, sender, capture };
+  }
+
+  it('only lets trusted app windows or the trusted top-level overlay change capture state', () => {
+    const { event, capture } = captureWindow();
+    m.assertTrustedApp.mockImplementationOnce(() => { throw new Error('untrusted app'); });
+    expect(() => capture('one', true)).toThrow('untrusted app');
+    expect(m.assertTrustedApp).toHaveBeenCalledWith(event);
+    m.isOverlaySender = true;
+    expect(() => capture('one', true)).toThrow('PERMISSION_DENIED');
+    expect(m.setPaused).not.toHaveBeenCalled();
+    m.isTrustedTopLevelSender = true;
+    capture('one', true);
+    m.isTrustedTopLevelSender = false;
+    expect(() => capture('one', false)).toThrow('PERMISSION_DENIED');
+    expect(m.setPaused).toHaveBeenCalledExactlyOnceWith('dictation', true);
+    m.isTrustedTopLevelSender = true;
+    capture('one', false);
+    expect(m.setPaused).toHaveBeenLastCalledWith('dictation', false);
+    expect(m.assertTrustedApp).toHaveBeenCalledOnce();
+  });
+
+  it('rejects malformed capture boundaries before changing the pause', () => {
+    const { event } = captureWindow();
+    for (const payload of [null, [], { active: true }, { captureId: ' ', active: true },
+      { captureId: 'x'.repeat(129), active: true }, { captureId: 'a', active: 1 }]) {
+      expect(() => invoke('set-dictation-capture', event, payload)).toThrow('INVALID_PARAMS');
+    }
+    expect(m.setPaused).not.toHaveBeenCalled();
+  });
+
+  it('keeps overlapping captures separate by window and ID without suspending manual calls', () => {
+    const first = captureWindow();
+    const second = captureWindow();
+    m.voiceConversationLease = true;
+    first.capture('old', true);
+    first.capture('old', true);
+    first.capture('new', true);
+    second.capture('old', true);
+    first.capture('old', false);
+    first.capture('old', false);
+    second.capture('new', false);
+    second.capture('old', false);
+    expect(m.setPaused).not.toHaveBeenCalledWith('dictation', false);
+    expect(first.sender.listenerCount('did-navigate')).toBe(1);
+    first.capture('new', false);
+    expect(m.setPaused).toHaveBeenLastCalledWith('dictation', false);
+    expect(first.sender.listenerCount('did-navigate')).toBe(0);
+    expect(m.suspendVoiceCall).not.toHaveBeenCalled();
+    expect(m.resumeVoiceCall).not.toHaveBeenCalled();
+  });
+
+  it.each(['did-navigate', 'render-process-gone', 'destroyed'])(
+    'releases only the affected document on %s', (signal) => {
+      const first = captureWindow();
+      const second = captureWindow();
+      first.capture('a', true);
+      first.capture('b', true);
+      first.sender.emit('did-navigate-in-page');
+      first.sender.emit('did-frame-navigate');
+      expect(m.setPaused).toHaveBeenCalledExactlyOnceWith('dictation', true);
+      second.capture('a', true);
+      first.sender.emit(signal);
+      for (const name of ['did-navigate', 'render-process-gone', 'destroyed']) {
+        expect(first.sender.listenerCount(name)).toBe(0);
+      }
+      expect(m.setPaused).not.toHaveBeenCalledWith('dictation', false);
+      second.capture('a', false);
+      expect(m.setPaused).toHaveBeenLastCalledWith('dictation', false);
+    },
+  );
+
+  it.each(['capture', 'recognition'])('keeps wake paused when %s ends first', async (endFirst) => {
+    const { event, capture } = captureWindow();
+    const provider = plan();
+    provider.disposed.resolve();
+    capture('a', true);
+    const starting = start(event);
+    await provider.started.promise;
+    if (endFirst === 'capture') capture('a', false);
+    provider.connect.resolve();
+    expect(await starting).toMatchObject({ ok: true });
+    if (endFirst === 'recognition') await invoke('cancel', event);
+    expect(m.setPaused).not.toHaveBeenCalledWith('dictation', false);
+    if (endFirst === 'capture') await invoke('cancel', event);
+    else capture('a', false);
+    expect(m.setPaused).toHaveBeenLastCalledWith('dictation', false);
+  });
+
+  it('keeps wake paused across a pending mute, active mute and a replacement capture', async () => {
+    const { event, capture } = captureWindow();
+    const gate = m.deferred();
+    const entered = m.deferred();
+    m.setMuted.mockImplementationOnce(async () => { entered.resolve(); await gate.promise; });
+    capture('a', true);
+    const muting = invoke('mute-system-audio', event);
+    await entered.promise;
+    capture('a', false);
+    gate.resolve();
+    expect(await muting).toEqual({ ok: true });
+    capture('b', true);
+    expect(await invoke('restore-system-audio', event)).toEqual({ ok: true });
+    expect(m.setPaused).not.toHaveBeenCalledWith('dictation', false);
+    capture('b', false);
+    expect(m.setPaused).toHaveBeenLastCalledWith('dictation', false);
+  });
 });
 
 describe('registered main dictation lifecycle (#6656)', () => {

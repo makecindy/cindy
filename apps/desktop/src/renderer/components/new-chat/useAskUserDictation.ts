@@ -26,7 +26,7 @@ import {
   VOICE_INPUT_REFINEMENT_CACHE_SCOPE,
 } from '@/voice-input/refinementContext';
 import { resolveVoiceInputStartGuards } from '@/voice-input/startGuards';
-import { startVoiceInputCaptureSession } from '@/voice-input/captureSession';
+import { startVoiceInputCaptureSession, type VoiceInputCapture } from '@/voice-input/captureSession';
 import { captureEventDiagnostic } from '@/voice-input/captureDiagnostics';
 import { trackPendingVoiceInputRun, type PendingVoiceInputRun } from '@/voice-input/pendingVoiceInputRun';
 import { streamRetainedAudioToMain } from '@/voice-input/failedAudioReplay';
@@ -46,7 +46,6 @@ import {
 } from '@/voice-input/eventScope';
 import { useSpeakerFilterNotice } from '@/voice-input/useSpeakerFilterNotice';
 import type { RecordingSamplesRef } from '@/voice-input/ComposerRecordingBars';
-import type { WebMicAudioEngine } from '@/voice-input/WebMicAudioEngine';
 import { useTranslation } from 'react-i18next';
 
 import { replaceUneditedSpan, spliceText, type TextRange } from './askUserDictation';
@@ -125,7 +124,7 @@ export function useAskUserDictation(
   const attemptRef = useRef(0);
   const runIdRef = useRef<string | null>(null);
   const pendingStartRunRef = useRef<PendingVoiceInputRun | null>(null);
-  const engineRef = useRef<WebMicAudioEngine | null>(null);
+  const engineRef = useRef<VoiceInputCapture | null>(null);
   const startCueGateRef = useRef<StartCueGate | null>(null);
   const startCueEchoTrackerRef = useRef<StartCueEchoTracker>(createStartCueEchoTracker());
   const anchorRef = useRef<Anchor | null>(null);

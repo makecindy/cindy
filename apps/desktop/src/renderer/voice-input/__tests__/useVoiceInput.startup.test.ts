@@ -141,6 +141,8 @@ function mount(options: { shouldApplyToEditor?: () => boolean } = {}) {
     restoreSystemAudio: vi.fn().mockResolvedValue({ ok: true }),
     appendAudio: vi.fn(),
     drainAudioQueue: vi.fn().mockResolvedValue({ ok: true }),
+    setDictationCapture: vi.fn<(payload: { captureId: string; active: boolean }) => Promise<void>>()
+      .mockResolvedValue(undefined),
     setRendererMicrophonePermissionVerified: vi.fn().mockResolvedValue({ ok: true }),
     getMicrophonePermissionCached: vi.fn(() => ({ ok: false, status: 'unknown' })),
     getSystemPermissionsCached: vi.fn(() => ({ accessibility: { ok: true } })),
@@ -776,6 +778,43 @@ describe('local voice capture independent of startup checks and cloud', () => {
       trace: expect.objectContaining(chunk(200).trace),
     });
     h.mute.resolve({ ok: true });
+  });
+
+  it('cancels before a late wake pause acknowledgement without opening the microphone', async () => {
+    const h = mount();
+    const pause = deferred<void>();
+    const preflight = deferred<boolean>();
+    h.api.setDictationCapture.mockReturnValueOnce(pause.promise);
+    await act(async () => { h.result.current.start({ beforeStart: () => preflight.promise }); });
+    const [{ captureId }] = h.api.setDictationCapture.mock.calls[0];
+    expect(h.api.setDictationCapture).toHaveBeenCalledExactlyOnceWith({ captureId, active: true });
+    expect(mocks.startEngine).not.toHaveBeenCalled();
+    await act(async () => {
+      h.mute.resolve({ ok: true });
+      await h.result.current.cancel();
+      pause.resolve();
+      preflight.resolve(true);
+    });
+    expect(h.api.setDictationCapture).toHaveBeenCalledTimes(2);
+    expect(h.api.setDictationCapture).toHaveBeenLastCalledWith({ captureId, active: false });
+    expect(mocks.startEngine).not.toHaveBeenCalled();
+    expect(h.api.start).not.toHaveBeenCalled();
+  });
+
+  it('stops capture and releases its pause even when draining fails', async () => {
+    const h = mount();
+    await act(async () => {
+      h.mute.resolve({ ok: true });
+      h.result.current.start();
+      h.connection.resolve({ ok: true, runId: 'drain-error' });
+    });
+    const [{ captureId }] = h.api.setDictationCapture.mock.calls[0];
+    mocks.drainEngine.mockRejectedValueOnce(new Error('drain failed'));
+    await act(async () => { await expect(h.result.current.stop()).rejects.toThrow('drain failed'); });
+    expect(mocks.stopEngine).toHaveBeenCalledOnce();
+    expect(h.api.setDictationCapture).toHaveBeenLastCalledWith({ captureId, active: false });
+    await act(async () => { await h.result.current.cancel(); });
+    expect(h.api.setDictationCapture).toHaveBeenCalledTimes(2);
   });
 
   it('starts local capture before a slow preflight, and stops it if preflight declines', async () => {

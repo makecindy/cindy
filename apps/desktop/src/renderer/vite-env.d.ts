@@ -2144,6 +2144,7 @@ interface ElectronAPI {
       accessibility: { ok: true; status: string } | { ok: false; status: string; error: string };
     };
     requestMicrophonePermission: () => Promise<{ ok: true } | { ok: false; error: string }>;
+    setDictationCapture: (payload: { captureId: string; active: boolean }) => Promise<void>;
     setRendererMicrophonePermissionVerified: (verified: boolean) => Promise<{ ok: true }>;
     getSystemPermissions: () => Promise<{
       microphone: { ok: true; status: string } | { ok: false; status: string; error: string };

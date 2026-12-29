@@ -71,6 +71,23 @@ describe('voiceInputOverlayPreload', () => {
     ];
   });
 
+  async function checkCaptureBridge(bridge: Pick<Window['electronAPI']['voiceInput'], 'setDictationCapture'>) {
+    for (const active of [true, false]) {
+      const payload = { captureId: 'capture', active };
+      await bridge.setDictationCapture(payload);
+      expect(mocks.invoke).toHaveBeenLastCalledWith('voice-input:set-dictation-capture', payload);
+    }
+  }
+
+  it('forwards capture boundaries from the app window', async () => {
+    try {
+      const { createVoiceInputBridge } = await import('../voiceInputBridge');
+      await checkCaptureBridge(createVoiceInputBridge());
+    } finally {
+      process.argv = originalArgv;
+    }
+  });
+
   it('exposes narrow voice overlay API without extra sync IPCs and replays hidden state', async () => {
     try {
       const invoke = mocks.invoke.getMockImplementation()!;
@@ -106,6 +123,7 @@ describe('voiceInputOverlayPreload', () => {
       });
       await api.voiceInput.getOverlayStartChecks();
       expect(api.voiceInput.getReadinessCached()?.provider).toBe('litellm-volcengine-sauc-asr');
+      await checkCaptureBridge(api.voiceInput);
 
       const microphoneChannel = 'voice-input:microphone-permission-changed';
       const denied = { ok: false, status: 'denied', error: 'Microphone denied' };
