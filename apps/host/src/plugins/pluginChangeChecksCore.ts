@@ -19,6 +19,7 @@ export interface HostPluginChangeChecksPorts {
 export interface HostPluginChangeChecks {
   request(callerId: string, payload: unknown): Promise<unknown>;
   result(senderId: string, payload: unknown): void;
+  cancelFor(pluginId: string): void;
   dispose(): void;
 }
 
@@ -56,6 +57,7 @@ export function createHostPluginChangeChecks(ports: HostPluginChangeChecksPorts)
   return {
     request: (callerId, payload) => slot.request(callerId, payload),
     result: (senderId, payload) => slot.result(senderId, payload),
+    cancelFor: pluginId => slot.cancelFor(pluginId),
     dispose: () => slot.dispose(),
   };
 }
