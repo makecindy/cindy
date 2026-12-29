@@ -8,6 +8,9 @@ import { Keyboard, processColor, StyleSheet, type ViewProps } from 'react-native
 import { useTranslation } from 'react-i18next';
 import { playHaptic } from '@/platform/haptics';
 import { useTheme } from '@/theme';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
+import { DL_VOICE_CALL_CHANNEL, isScopedPeer } from '@cindy/device-link';
+import { parseRemoteVoiceSettingsResult } from '@/voice-call/mobileVoiceSettingsModel';
 import { mobileVoiceCallStore } from '@/voice-call/mobileVoiceCallStore';
 import { isMobileRealtimeAudioAvailable } from '@/session/mobileRealtimeAudio';
 import {
@@ -30,7 +33,7 @@ import {
   presentMobileVoiceOverlay,
   updateMobileVoiceOverlay,
 } from './mobileVoiceOverlayStore';
-import { diagnosticHoldId } from '@/debug/holdToTalkDiagnostics';
+import { diagnosticHoldId, diagnosticHoldTouch } from '@/debug/holdToTalkDiagnostics';
 import { logMobileVoice } from './mobileVoiceDiagnostics';
 import { composeVoiceOverlayText } from './voiceDraftText';
 import type {
@@ -148,6 +151,7 @@ function colorValue(value: string): number | null {
 export function useComposerHoldToTalk({
   enabled,
   tapEnabled = true,
+  inputFocused = false,
   onAction,
   onHoldStart,
   onHoldActiveChange,
@@ -157,6 +161,14 @@ export function useComposerHoldToTalk({
 }: ComposerHoldToTalkOptions): ComposerHoldToTalk {
   const { t, i18n } = useTranslation();
   const { colors, mode } = useTheme();
+  const { invoke } = useDeviceLinkActions();
+  const readInteractionSound = useCallback(async (deviceId: string) => {
+    if (isScopedPeer(deviceId)) return undefined;
+    const raw = await invoke(deviceId, DL_VOICE_CALL_CHANNEL, [{ op: 'get-settings' }], {
+      noResultCache: true,
+    });
+    return parseRemoteVoiceSettingsResult(raw)?.playInteractionSound;
+  }, [invoke]);
   const [spokenLocaleVersion, setSpokenLocaleVersion] = useState(0);
   useEffect(() => {
     void hydrateMobileSpokenLocale();
@@ -335,7 +347,7 @@ export function useComposerHoldToTalk({
         capture(input);
         if (!released.current) overlaySink.update(input);
       },
-    }).then((earlyOutcome) => {
+    }, readInteractionSound).then((earlyOutcome) => {
       if (externalRunSeqRef.current !== seq || !earlyOutcome) return;
       onCleanup();
       deliverOutcome(earlyOutcome);
@@ -344,7 +356,7 @@ export function useComposerHoldToTalk({
       onCleanup();
       deliverOutcome({ kind: 'failed', reason: 'recognition' });
     });
-  }, [capture, deliverOutcome, released]);
+  }, [capture, deliverOutcome, readInteractionSound, released]);
 
   const finishHybridDriverRun = useCallback((
     seq: number,
@@ -442,6 +454,7 @@ export function useComposerHoldToTalk({
       tapMode,
       holdId: holdIdRef.current,
       nativeDiagnostics: typeof diagnosticsActive !== 'boolean' ? 'unsupported' : diagnosticsActive ? 'active' : 'inactive',
+      ...diagnosticHoldTouch(event.nativeEvent),
     });
     const cleanupHold = () => cleanupNativeHold(seq);
     const draftSnapshot = draftSnapshotRef?.current;
@@ -505,12 +518,12 @@ export function useComposerHoldToTalk({
     return () => subscription.remove();
   }, [handleExternalAction, useExternalHybrid]);
 
-  const tapOverlayAvailable = Boolean(
-    tapEnabled
-    && hybridDriver
+  const tapDriverAvailable = Boolean(
+    hybridDriver
     && !callActive
     && isMobileRealtimeAudioAvailable(),
   );
+  const tapOverlayAvailable = tapEnabled && tapDriverAvailable;
 
   const openTapOverlay = useCallback((options?: OpenTapOverlayOptions): boolean => {
     if (!tapEnabled || voiceCallActive() || !isMobileRealtimeAudioAvailable() || activeRunKindRef.current !== null) {
@@ -602,7 +615,7 @@ export function useComposerHoldToTalk({
     const handleAction = (kind: HoldToTalkOverlayAction) => {
       if (externalRunSeqRef.current !== seq || finishingSeqRef.current === seq) return;
       if (kind === 'minimize') {
-        if (!tapMinimizeCapable) return;
+        if (useNative && !tapMinimizeCapable) return;
         clearTapOverlaySubscription();
         activeNativeSessionIdRef.current = undefined;
         activeFallbackOverlayIdRef.current = null;
@@ -620,8 +633,8 @@ export function useComposerHoldToTalk({
         const didPresent = presentMobileVoiceOverlay({
           sessionId,
           tapMode: true,
-          minimizeSupported: tapMinimizeCapable,
-          strings: stringsRef.current,
+          minimizeSupported: true,
+          strings: { ...stringsRef.current, minimize: t('composer.holdToTalk.minimize') },
           onAction: handleAction,
         });
         if (didPresent) {
@@ -697,7 +710,7 @@ export function useComposerHoldToTalk({
     return true;
   }, [clearNotice, clearTapOverlaySubscription, draftSnapshotRef, endHold, enterMinimized, finishHybridDriverRun,
     latestOverlayRef, leaveMinimized, minimizedRef, released, resetMinimized, startHybridDriverRun,
-    tapEnabled, updateMinimized]);
+    t, tapEnabled, updateMinimized]);
 
   const cancelActiveRun = useCallback((reason: 'unmount' | 'unavailable') => {
     if (activeRunKindRef.current !== null) {
@@ -731,10 +744,11 @@ export function useComposerHoldToTalk({
 
   const usable = NativeTarget != null && available && !callActive;
   useEffect(() => {
+    if (activeRunKindRef.current === 'fallbackTap' && released.current && tapDriverAvailable) return;
     if ((!usable && !tapOverlayAvailable) || (!tapOverlayAvailable && minimizedRef.current)) {
       cancelActiveRun('unavailable');
     }
-  }, [cancelActiveRun, minimizedRef, tapOverlayAvailable, usable]);
+  }, [cancelActiveRun, minimizedRef, released, tapDriverAvailable, tapOverlayAvailable, usable]);
 
   useEffect(() => () => cancelActiveRun('unmount'), [cancelActiveRun]);
 
@@ -744,10 +758,11 @@ export function useComposerHoldToTalk({
     }
   }, []);
 
+  const holdGestureEnabled = enabled && !inputFocused && pendingSend === null;
   const element = NativeTarget && usable ? (
     <>
       <NativeTarget
-        enabled={enabled && pendingSend === null}
+        enabled={holdGestureEnabled}
         {...(useExternalHybrid ? { externalEngine: true } : {})}
         limitSeconds={useExternalHybrid ? UNLIMITED_NATIVE_OVERLAY_SECONDS : undefined}
         locale={locale}

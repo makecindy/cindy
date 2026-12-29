@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
-import { getPluginToolUi } from '@cindy/plugin-protocol';
+import { getPluginToolUi, messageActionApproval } from '@cindy/plugin-protocol';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
 import { sharedPluginConnection, type AppServerConfig } from '../../mcp-apps/connection.js';
@@ -121,6 +121,23 @@ it('projects all installed Host declarations while keeping unapproved legacy pag
   expect(readPluginHostUi(instance)?.host.settings).toHaveLength(1);
   expect(readPluginHostUi(instance)?.host.views).toHaveLength(1);
   expect(state.configs.size).toBe(0);
+});
+
+it('revokes pending message actions when just the message grant disappears on the same installation', () => {
+  const f = fixture();
+  f.ghost.manifest.id = 'note-registry';
+  const host = { contributions: [{ id: 'note', title: 'Note', position: 'message.actions', tool: 'open', messageAccess: 'append' as const }] };
+  f.ghost.manifest.mcpApps = { ui: getPluginToolUi(f.ghost.manifest), host };
+  f.ghost.approvedMessageActions = messageActionApproval(host);
+  const instance = installedGhostStoragePart(f.ghost);
+  f.refresh();
+  const previous = readPluginHostUi(instance)!;
+  expect(previous.host.contributions?.[0].messageAccess).toBe('append');
+  f.setGhost({ ...f.ghost, approvedMessageActions: undefined });
+  expect(() => previous.config.plugin!.assertCurrent()).toThrow('MCP_APP_SERVER_CHANGED');
+  f.refresh();
+  expect(readPluginHostUi(instance)).not.toBe(previous);
+  expect(readPluginHostUi(instance)?.host.contributions?.[0].messageAccess).toBeUndefined();
 });
 
 it('preserves Host UI bindings across unchanged directory refreshes and revokes changed approval', () => {

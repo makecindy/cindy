@@ -54,6 +54,7 @@ vi.mock('@/theme', async () => {
 vi.mock('@/chat/chatServerClient', () => ({ chatRateLimitDeadline: () => undefined }));
 vi.mock('@/components/MobilePrimitives', () => ({ MainWindowActionButton: () => null }));
 vi.mock('@/session/BotGroupAvatars', () => ({ BotGroupAvatar: () => null }));
+vi.mock('@/plugins/groupPluginShare', () => ({ readGroupPluginPreview: vi.fn() }));
 vi.mock('@/session/CompanionSheet', () => ({ CompanionSheet: ({ children }: { children: ReactNode }) => children }));
 vi.mock('@/session/FileBrowserSegmentedControl', () => ({ FileBrowserSegmentedControl: () => null }));
 
@@ -315,6 +316,20 @@ it.each([
   expect(timeText('newer')).toBe(initial);
   expect(native.rowRenders).toBe(mounted + (minutes === 0 ? 0 : 1));
   expect(listThreads).toHaveBeenCalledTimes(1);
+});
+
+it('refreshes a relative time label across its own minute boundary within the same wall-clock minute', async () => {
+  const repliedAt = Date.UTC(2026, 11, 22, 6, 45, 25);
+  vi.useFakeTimers({ toFake: ['Date'], now: repliedAt + 59_000 });
+  const threads = [thread('target', repliedAt)];
+  await draw({ threads });
+  const mounted = native.rowRenders;
+  expect(timeText('target')).toBe(i18n.t('groupChat.thread.lastMinutes', { count: 0 }));
+
+  vi.setSystemTime(repliedAt + 61_000);
+  await draw({ threads, onSelect: () => {} });
+  expect(timeText('target')).toBe(i18n.t('groupChat.thread.lastMinutes', { count: 1 }));
+  expect(native.rowRenders).toBe(mounted + 1);
 });
 
 it('re-renders the rows in the new language and keeps the calendar date in the device locale', async () => {

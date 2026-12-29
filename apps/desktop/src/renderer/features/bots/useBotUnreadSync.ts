@@ -22,6 +22,10 @@ export function useBotUnreadSync(): void {
       }, 120);
     };
     scheduledRefresh.current = refresh;
+    const refreshForSession = (sessionId: string, stamp: Parameters<typeof isDataOwnerPushCurrent>[0]) => {
+      if (isDataOwnerPushCurrent(stamp)
+        && getBotProfiles().some(bot => bot.sessions.some(session => session.id === sessionId))) refresh();
+    };
     const maker = window.electronAPI?.maker;
     const subscriptions = [
       maker?.onBotProfileChanged?.(refresh),
@@ -34,6 +38,10 @@ export function useBotUnreadSync(): void {
         if ((role === 'tool_use' || role === 'tool_result' || role === 'thinking')
           && makerChatStore.getRunningSnapshot().get(payload.sessionId)?.isRunning) return;
         if (getBotProfiles().some(bot => bot.sessions.some(session => session.id === payload.sessionId))) refresh();
+      }),
+      window.electronAPI?.localDb?.messages?.onDeleted?.((payload, stamp) => refreshForSession(payload.sessionId, stamp)),
+      window.electronAPI?.localDb?.sessionsPush?.onPatched?.((payload, stamp) => {
+        if (payload.patch?.status !== undefined || payload.patch?.clearedAt !== undefined) refreshForSession(payload.sessionId, stamp);
       }),
     ];
     window.addEventListener('focus', refresh);

@@ -77,7 +77,10 @@ vi.mock('@/features/right-sidebar/lib/openInSidebarBrowser', () => ({
 }));
 
 vi.mock('@/lib/toast', () => ({
-  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(() => 'feedback'), update: vi.fn() },
+  toast: {
+    success: vi.fn(), error: vi.fn(), info: vi.fn(() => 'feedback'), update: vi.fn(),
+    loading: vi.fn(() => 'loading'), dismiss: vi.fn(),
+  },
 }));
 
 import { SessionNavigationModeProvider } from '@/features/cc-agent/embeddedSessionNavigation';

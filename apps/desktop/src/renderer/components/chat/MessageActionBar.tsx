@@ -18,7 +18,7 @@ import {
 import { useStableTranslation as useTranslation } from '@/hooks/useStableTranslation';
 import { cn } from '@/lib/utils';
 import { MENU_ITEM_CLASS } from '@/features/cc-agent/sidebar/menuStyles';
-import { CHAT_COLOR_TRANSITION_CLASS, CHAT_ICON_BUTTON_CLASS } from './chatChrome';
+import { CHAT_COLOR_TRANSITION_CLASS, MESSAGE_ACTION_BUTTON_CLASS as actionButtonClass, MESSAGE_ACTION_ICON_CLASS as actionIconClass } from './chatChrome';
 import { MessageReadAloudContext } from './MessageReadAloudContext';
 import { PluginUiSlot, PluginUiMessageMenuItem, runPluginUiEntry, type PluginUiEntry, type PluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { ChatReplyIcon } from './ChatReplyIcon';
@@ -86,16 +86,6 @@ interface MessageActionBarProps {
 }
 
 const COPIED_RESET_MS = 2000;
-
-const actionButtonClass = cn(
-  CHAT_ICON_BUTTON_CLASS,
-  'group h-6 w-6 border-none bg-transparent',
-  'enabled:hover:bg-[var(--cmd-palette-item-hover)]',
-);
-const actionIconClass = cn(
-  CHAT_COLOR_TRANSITION_CLASS,
-  'text-[var(--cmd-palette-item-meta)] group-hover:text-[var(--msg-assistant-text)]',
-);
 
 export function MessageActionBar({
   pluginUi,
@@ -329,7 +319,8 @@ export function MessageActionBar({
     </Tooltip.Root>
   );
 
-  const inlineReplyAction = companionFooter && !replyAction?.inline ? undefined : replyAction;
+  const topicMenuAction = companionFooter && !replyAction?.inline ? replyAction : undefined;
+  const inlineReplyAction = topicMenuAction ? undefined : replyAction;
   const replyBtn = (inlineReplyAction || (simplifiedBotConversation && onAddToChat)) && (
     <Tooltip.Root key="reply">
       <Tooltip.Trigger asChild>
@@ -448,7 +439,7 @@ export function MessageActionBar({
   );
 
   const [costText, tokensText] = (() => {
-    if (companionFooter || compact || align !== 'left' || simplifiedBotConversation) return [null, null];
+    if (compact || align !== 'left') return [null, null];
     const effectiveTurnMoney =
       turnMoney ??
       (typeof turnCostUsd === 'number' && turnCostUsd > 0
@@ -468,12 +459,9 @@ export function MessageActionBar({
       displayedCostIsEstimate ? { ...displayedMoney, kind: 'value-estimate' } : displayedMoney,
       turnUsageDetails,
     ) : null;
-    const costLabel = parts ? [
-      ...parts.conversation.map(money => money.kind === 'value-estimate'
+    const costLabel = parts ? [...parts.conversation, ...parts.additional].map(money => money.kind === 'value-estimate'
         ? t('chat.messageActionBar.turnCostEstimatedValue', { cost: formatTurnCostMoney(money) })
-        : formatTurnCostMoney(money)),
-      ...parts.additional.map(formatTurnCostMoney),
-    ].join(' + ') : '';
+        : formatTurnCostMoney(money)).join(' + ') : '';
 
     const turnCostTooltipNode =
       displayedMoney && displayedMoney.amount > 0 && turnUsageDetails ? (
@@ -718,11 +706,11 @@ export function MessageActionBar({
             {t('chat.shareImage.entry')}
           </DropdownMenuItem>
         )}
-        {companionFooter && replyAction && (
+        {topicMenuAction && (
           <DropdownMenuItem className={MENU_ITEM_CLASS} disabled={inFlight}
             onSelect={(event) => { event.stopPropagation(); pendingTopicRef.current = true; }}>
             <MessagesSquare size={14} strokeWidth={2} className="shrink-0" />
-            {replyAction.label}
+            {topicMenuAction.label}
           </DropdownMenuItem>
         )}
         {addToChatInMenu && (
@@ -791,7 +779,7 @@ export function MessageActionBar({
         )}
         {pluginMenuEntries.length > 0 && (
           <>
-            {(compact || companionFooter && (onShareAsImage || replyAction) || addToChatInMenu || menuActions?.length || copyLinkText || onEditInMenu || canRewind) && <DropdownMenuSeparator />}
+            {(compact || companionFooter && onShareAsImage || topicMenuAction || addToChatInMenu || menuActions?.length || copyLinkText || onEditInMenu || canRewind) && <DropdownMenuSeparator />}
             {pluginMenuEntries.map(entry => <PluginUiMessageMenuItem key={`${entry.instanceId}:${entry.contribution.id}`}
               entry={entry} sessionId={sessionId ?? null} clientId={clientId} disabled={inFlight} className={MENU_ITEM_CLASS}
               onSelect={() => void handlePluginMenuAction(entry)} />)}
@@ -860,7 +848,8 @@ export function MessageActionBar({
   );
 
   const items = companionFooter
-    ? [copyBtn, quoteBtn || botReplyBtn, replyBtn, readAloudBtn, editBtn, moreMenu]
+    ? [copyBtn, quoteBtn || botReplyBtn, replyBtn, readAloudBtn, editBtn, moreMenu,
+        (costText || tokensText) ? <span key="usage" className="inline-flex items-center">{costText || tokensText}</span> : null]
     : compact
     ? align === 'left' ? [quoteBtn || botReplyBtn, replyBtn, readAloudBtn, reactionBtn, editBtn, moreMenu] : [moreMenu, editBtn, reactionBtn, readAloudBtn, replyBtn, quoteBtn || botReplyBtn]
     : align === 'left'
@@ -875,7 +864,7 @@ export function MessageActionBar({
           editBtn,
           moreMenu,
           timeText,
-          simplifiedBotConversation ? null : costText || tokensText,
+          costText || tokensText,
         ]
       : [timeText, copyBtn, shareBtn, forkBtn, quoteBtn, replyBtn, readAloudBtn, reactionBtn, editBtn, moreMenu];
 

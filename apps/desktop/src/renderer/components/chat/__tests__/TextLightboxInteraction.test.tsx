@@ -60,8 +60,26 @@ function gitFileContext(overrides: Partial<ChatSessionFileContextValue> = {}) {
   return { sessionId: 'task', workingDir: '/alias', localConfirmed: true, origin: { kind: 'local' } as const, ...overrides };
 }
 
-function renderDocument(filePath: string, context = gitFileContext()) {
-  return <ChatSessionFileProvider value={context}><TextLightbox filePath={filePath} onClose={vi.fn()} /></ChatSessionFileProvider>;
+function renderDocument(filePath: string, context = gitFileContext(), refreshToken = 0) {
+  return <ChatSessionFileProvider value={context}><TextLightbox filePath={filePath} refreshToken={refreshToken} onClose={vi.fn()} /></ChatSessionFileProvider>;
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((settle) => { resolve = settle; });
+  return { promise, resolve };
+}
+
+function mockGitDiff(version: () => number) {
+  const stat = vi.fn(async ({ relPath }) => relPath
+    ? { type: 'file' }
+    : { type: 'directory', resolvedPath: '/repo' });
+  const fileDiff = vi.fn(async ({ sessionId, path, source }) => ({
+    scope: { sessionId, repoRoot: '/repo' },
+    diff: { id: source + path, source, path, kind: 'text', hunks: [{ header: `${source} ${path} v${version()}` }] },
+  }));
+  Object.assign(window.electronAPI, { fileBrowser: { stat }, gitReview: { fileDiff } });
+  return { fileDiff, stat };
 }
 
 function mockReview() {
@@ -97,6 +115,190 @@ it('reads only on demand, rebases an aliased workspace and keeps staged and unst
   fireEvent.click(screen.getByRole('button', { name: i18n.t('chat.ghostHook.viewOriginal') }));
   expect(screen.getByText('current file')).toBeTruthy();
   expect(window.electronAPI.readTextFilePreview).toHaveBeenCalledOnce();
+});
+
+it('refreshes the open code changes once after the file reload completes and keeps them in view', async () => {
+  mockFile('current file v1');
+  let version = 1;
+  const { fileDiff, stat } = mockGitDiff(() => version);
+  type PreviewResult = Awaited<ReturnType<typeof window.electronAPI.readTextFilePreview>>;
+  const reloads: Array<ReturnType<typeof deferred<PreviewResult>>> = [];
+  const readTextFilePreview = vi.mocked(window.electronAPI.readTextFilePreview);
+  const onRefreshed = vi.fn();
+  function Host() {
+    const [refreshToken, setRefreshToken] = useState(0);
+    return (
+      <ChatSessionFileProvider value={gitFileContext({ workingDir: '/repo' })}>
+        <TextLightbox
+          filePath="/repo/file.txt"
+          refreshToken={refreshToken}
+          onRefreshed={onRefreshed}
+          changedBadge={<button onClick={() => { version += 1; setRefreshToken((token) => token + 1); }}>refresh file</button>}
+          onClose={vi.fn()}
+        />
+      </ChatSessionFileProvider>
+    );
+  }
+  render(<Host />);
+  await screen.findByText('current file v1');
+  openFileActions();
+  fireEvent.click(screen.getByText(i18n.t('chat.agentActionRow.verb.gitDiff')));
+  await screen.findByText('unstaged file.txt v1');
+  expect(screen.getByText('staged file.txt v1')).toBeTruthy();
+  expect(stat).toHaveBeenCalledTimes(2);
+  expect(fileDiff).toHaveBeenCalledTimes(2);
+  readTextFilePreview.mockImplementation(() => {
+    const reload = deferred<PreviewResult>();
+    reloads.push(reload);
+    return reload.promise;
+  });
+
+  const staged = deferred<void>();
+  const readDiff = fileDiff.getMockImplementation()!;
+  fileDiff.mockImplementationOnce(readDiff).mockImplementationOnce(async request => {
+    await staged.promise;
+    return readDiff(request);
+  });
+  fireEvent.click(screen.getByText('refresh file'));
+  expect(readTextFilePreview).toHaveBeenCalledTimes(2);
+  expect(stat).toHaveBeenCalledTimes(2);
+  expect(fileDiff).toHaveBeenCalledTimes(2);
+  expect(onRefreshed).not.toHaveBeenCalled();
+  expect(screen.queryByText(i18n.t('rightSidebar.review.loadingTitle'))).toBeNull();
+  expect(screen.getByText('unstaged file.txt v1')).toBeTruthy();
+  await act(async () => { reloads.shift()!.resolve({ success: true, data: 'current file v2', size: 16 }); });
+  expect(onRefreshed).toHaveBeenCalledWith(true);
+  expect(fileDiff).toHaveBeenCalledTimes(4);
+  expect(screen.getByRole('status').textContent).toBe(i18n.t('rightSidebar.review.loadingTitle'));
+  expect(screen.getByText('unstaged file.txt v1')).toBeTruthy();
+  expect(screen.getByText('staged file.txt v1')).toBeTruthy();
+  expect(screen.queryByText('unstaged file.txt v2')).toBeNull();
+  await act(async () => { staged.resolve(); });
+  await screen.findByText('unstaged file.txt v2');
+  expect(screen.queryByRole('status')).toBeNull();
+  expect(screen.getByText('staged file.txt v2')).toBeTruthy();
+  expect(screen.queryByText('unstaged file.txt v1')).toBeNull();
+  expect(screen.queryByText('staged file.txt v1')).toBeNull();
+  expect(stat).toHaveBeenCalledTimes(4);
+  expect(fileDiff).toHaveBeenCalledTimes(4);
+  expect(readTextFilePreview).toHaveBeenCalledTimes(2);
+
+  fireEvent.click(screen.getByText('refresh file'));
+  expect(readTextFilePreview).toHaveBeenCalledTimes(3);
+  expect(stat).toHaveBeenCalledTimes(4);
+  expect(fileDiff).toHaveBeenCalledTimes(4);
+  await act(async () => { reloads.shift()!.resolve({ success: true, data: 'current file v3', size: 16 }); });
+  await screen.findByText('unstaged file.txt v3');
+  expect(screen.getByText('staged file.txt v3')).toBeTruthy();
+  expect(stat).toHaveBeenCalledTimes(6);
+  expect(fileDiff).toHaveBeenCalledTimes(6);
+});
+
+it('replaces a failed diff with loading on retry and ignores its late failure after a newer refresh', async () => {
+  mockFile('current file');
+  let version = 1;
+  const { fileDiff } = mockGitDiff(() => version);
+  const preview = () => renderDocument('/repo/file.txt', gitFileContext({ workingDir: '/repo' }), version - 1);
+  const view = render(preview());
+  await screen.findByText('current file');
+  openFileActions();
+  fireEvent.click(screen.getByText(i18n.t('chat.agentActionRow.verb.gitDiff')));
+  await screen.findByText('unstaged file.txt v1');
+
+  fileDiff.mockRejectedValueOnce(new Error('failed'));
+  version = 2;
+  view.rerender(preview());
+  await screen.findByText(i18n.t('rightSidebar.review.errorTitle'));
+  expect(screen.queryByText('unstaged file.txt v1')).toBeNull();
+
+  const retry = deferred<void>();
+  fileDiff.mockImplementationOnce(async () => {
+    await retry.promise;
+    throw new Error('late failure');
+  });
+  version = 3;
+  view.rerender(preview());
+  await screen.findByText(i18n.t('rightSidebar.review.loadingTitle'));
+  expect(screen.queryByText(i18n.t('rightSidebar.review.errorTitle'))).toBeNull();
+  version = 4;
+  view.rerender(preview());
+  await screen.findByText('unstaged file.txt v4');
+  await act(async () => { retry.resolve(); });
+  expect(screen.getByText('unstaged file.txt v4')).toBeTruthy();
+  expect(screen.getByText('staged file.txt v4')).toBeTruthy();
+  expect(screen.queryByRole('status')).toBeNull();
+  expect(fileDiff).toHaveBeenCalledTimes(6);
+});
+
+it('does not reread the open code changes when a language change reloads the file', async () => {
+  mockFile('current file v1');
+  let version = 1;
+  const { fileDiff, stat } = mockGitDiff(() => version);
+  const readTextFilePreview = vi.mocked(window.electronAPI.readTextFilePreview);
+  readTextFilePreview
+    .mockResolvedValueOnce({ success: true, data: 'current file v1', size: 14 })
+    .mockResolvedValueOnce({ success: true, data: 'current file reloaded', size: 21 });
+  const previousLanguage = i18n.language;
+  const nextLanguage = previousLanguage === 'en' ? 'zh-CN' : 'en';
+  const view = render(renderDocument('/repo/file.txt', gitFileContext({ workingDir: '/repo' })));
+  await screen.findByText('current file v1');
+  openFileActions();
+  fireEvent.click(screen.getByText(i18n.t('chat.agentActionRow.verb.gitDiff')));
+  await screen.findByText('unstaged file.txt v1');
+  expect(stat).toHaveBeenCalledTimes(2);
+  expect(fileDiff).toHaveBeenCalledTimes(2);
+
+  await act(async () => { await i18n.changeLanguage(nextLanguage); });
+  await vi.waitFor(() => expect(readTextFilePreview).toHaveBeenCalledTimes(2));
+  fireEvent.click(screen.getByRole('button', { name: i18n.t('chat.ghostHook.viewOriginal') }));
+  await screen.findByText('current file reloaded');
+  expect(stat).toHaveBeenCalledTimes(2);
+  expect(fileDiff).toHaveBeenCalledTimes(2);
+  view.unmount();
+  await act(async () => { await i18n.changeLanguage(previousLanguage); });
+});
+
+it.each(['oversize', 'error'] as const)('keeps updating the open code changes when a refresh reload ends in %s', async (reason) => {
+  mockFile('current file v1');
+  let version = 1;
+  const { fileDiff, stat } = mockGitDiff(() => version);
+  const readTextFilePreview = vi.mocked(window.electronAPI.readTextFilePreview);
+  readTextFilePreview.mockResolvedValueOnce({ success: true, data: 'current file v1', size: 14 });
+  const failedReload = reason === 'oversize'
+    ? { success: false, reason: 'oversize' as const, size: 20_000_000, limitMb: 10 }
+    : { success: false, error: 'read failed', size: 0 };
+  function Host() {
+    const [refreshToken, setRefreshToken] = useState(0);
+    return (
+      <ChatSessionFileProvider value={gitFileContext({ workingDir: '/repo' })}>
+        <TextLightbox
+          filePath="/repo/file.txt"
+          refreshToken={refreshToken}
+          changedBadge={<button onClick={() => { version += 1; setRefreshToken((token) => token + 1); }}>refresh file</button>}
+          onClose={vi.fn()}
+        />
+      </ChatSessionFileProvider>
+    );
+  }
+  render(<Host />);
+  await screen.findByText('current file v1');
+  openFileActions();
+  fireEvent.click(screen.getByText(i18n.t('chat.agentActionRow.verb.gitDiff')));
+  await screen.findByText('unstaged file.txt v1');
+  expect(stat).toHaveBeenCalledTimes(2);
+  expect(fileDiff).toHaveBeenCalledTimes(2);
+
+  readTextFilePreview.mockResolvedValueOnce(failedReload);
+  fireEvent.click(screen.getByText('refresh file'));
+  await screen.findByText('unstaged file.txt v2');
+  expect(screen.getByText('staged file.txt v2')).toBeTruthy();
+
+  readTextFilePreview.mockResolvedValueOnce(failedReload);
+  fireEvent.click(screen.getByText('refresh file'));
+  await screen.findByText('unstaged file.txt v3');
+  expect(screen.getByText('staged file.txt v3')).toBeTruthy();
+  expect(stat).toHaveBeenCalledTimes(6);
+  expect(fileDiff).toHaveBeenCalledTimes(6);
 });
 
 it.each([
@@ -266,4 +468,50 @@ it('closes its menu before the document on Escape', async () => {
   fireEvent.keyDown(document.body, { key: 'Escape' });
   await act(async () => { await vi.advanceTimersByTimeAsync(250); });
   expect(close).toHaveBeenCalledOnce();
+});
+
+function mockOversizeFile(name: string) {
+  const openPath = vi.fn().mockResolvedValue({ success: true });
+  const showItemInFolder = vi.fn().mockResolvedValue({ success: true });
+  const chatDownload = vi.fn().mockResolvedValue({ ok: true, path: '/downloads/' + name, stale: false, skipped: 0 });
+  const size = 11 * 1024 * 1024;
+  Object.defineProperty(window, 'electronAPI', {
+    configurable: true,
+    value: {
+      openPath,
+      showItemInFolder,
+      readTextFilePreview: vi.fn().mockResolvedValue({ success: false, reason: 'oversize', size, limitMb: 10 }),
+      fileBrowser: {
+        onTransferProgress: () => () => {},
+        chatCancel: vi.fn().mockResolvedValue(undefined),
+        chatFetch: vi.fn().mockResolvedValue({ ok: true, stale: false, size, cachePath: '/cache/copy-' + name }),
+        chatDownload,
+      },
+    },
+  });
+  return { openPath, showItemInFolder, chatDownload };
+}
+
+const remoteContext = () => gitFileContext({
+  workingDir: '/remote', localConfirmed: false, origin: { kind: 'device', deviceId: 'device-1' },
+});
+
+it.each(['build.js', 'build.py'])('downloads oversized remote %s instead of opening it', async (name) => {
+  const { openPath, showItemInFolder, chatDownload } = mockOversizeFile(name);
+  render(renderDocument('/remote/' + name, remoteContext()));
+  fireEvent.click(await screen.findByRole('button', { name: i18n.t('chat.remoteFile.downloadToLocal') }));
+  await vi.waitFor(() => expect(showItemInFolder).toHaveBeenCalledExactlyOnceWith({ filePath: '/downloads/' + name }));
+  expect(chatDownload).toHaveBeenCalledWith(expect.objectContaining({ absPath: '/remote/' + name }));
+  expect(screen.queryByRole('button', { name: i18n.t('chat.textLightbox.openInSystem') })).toBeNull();
+  expect(openPath).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['/remote/log.txt', remoteContext(), '/cache/copy-log.txt'],
+  ['/alias/build.py', gitFileContext(), '/alias/build.py'],
+])('still opens oversized %s in the system app', async (filePath, context, target) => {
+  const { openPath } = mockOversizeFile(filePath.split('/').pop()!);
+  render(renderDocument(filePath, context));
+  fireEvent.click(await screen.findByRole('button', { name: i18n.t('chat.textLightbox.openInSystem') }));
+  await vi.waitFor(() => expect(openPath).toHaveBeenCalledExactlyOnceWith(target));
 });

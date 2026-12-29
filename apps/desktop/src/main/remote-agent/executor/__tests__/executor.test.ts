@@ -133,6 +133,47 @@ describe('workspace', () => {
     await executor.close();
   });
 
+  it('does not resolve every known directory synchronously when returning tool results', async () => {
+    vi.stubEnv('PATH', '');
+    const file = path.join(project, 'notes.txt');
+    fs.writeFileSync(file, `see ${file}\n`);
+    const measure = async (count: number) => {
+      const aliases = Array.from({ length: count }, (_, index) => {
+        const target = path.join(outside, `known-${count}-${index}`);
+        fs.mkdirSync(target);
+        return { from: `/Users/agent/known-${index}`, to: target };
+      });
+      const workspace = new ExecutorWorkspace({
+        workingDir: project,
+        aliases: [{ from: '/Users/agent/workspace', to: project }, ...aliases],
+      });
+      workspace.setVirtualRoot('/Users/agent');
+      const executor = new RemoteExecutor({
+        workspace,
+        gate: new ExecutorGate(workspace, 'normal'),
+        rgPath: RG,
+        tempDir: path.join(root, `shell-temp-${count}`),
+      });
+      await executor.callTool('BashOutput', { bash_id: 'missing' });
+      const native = vi.spyOn(fs.realpathSync, 'native');
+      try {
+        const result = await executor.callTool('Read', { file_path: '/Users/agent/workspace/notes.txt' });
+        const resolved = native.mock.calls.filter(([target]) => String(target).includes(`known-${count}-`)).length;
+        return { output: text(result), resolved };
+      } finally {
+        native.mockRestore();
+        await executor.close();
+      }
+    };
+
+    for (const count of [1, 40]) {
+      const { output, resolved } = await measure(count);
+      expect(output).toContain('/Users/agent/workspace');
+      expect(output).not.toContain(project);
+      expect(resolved).toBe(0);
+    }
+  });
+
   it('virtualizes PATH directories not already covered by an alias and expands ~ to the real home', () => {
     const covered = path.join(root, 'covered');
     const tools = path.join(covered, 'tools');
@@ -169,6 +210,38 @@ describe('workspace', () => {
 });
 
 describe('permission ceiling', () => {
+  it.each([
+    (next: string) => `echo $'\\''; ${next} #'`,
+    (next: string) => `echo $'\\'; ${next} #'`,
+  ])('splits commands by shell quote rules before full access checks (%#)', (build) => {
+    const workspace = new ExecutorWorkspace({ workingDir: project });
+    const gate = new ExecutorGate(workspace, 'full', Date.now, { confirmCredentials: true, homeDir: outside });
+    const exec = (command: string) => gate.authorize({ kind: 'exec', command: build(command), cwd: project }).ok;
+    expect(exec('pwd')).toBe(true);
+    expect(exec('cat .env')).toBe(false);
+    expect(exec(`rm -rf ${outside}`)).toBe(false);
+  });
+
+  it('checks the real text of quoted arguments under full access', () => {
+    const workspace = new ExecutorWorkspace({ workingDir: project });
+    const gate = new ExecutorGate(workspace, 'full', Date.now, { confirmCredentials: true, homeDir: outside });
+    const exec = (command: string) => gate.authorize({ kind: 'exec', command, cwd: project }).ok;
+    expect(exec(`rm -rf $'${outside}'`)).toBe(false);
+    expect(exec(`bash -c $'echo ok\\nrm -rf ${outside}'`)).toBe(false);
+    expect(exec(`sh -c "echo \\\\'; rm -rf ${outside} #'"`)).toBe(false);
+    expect(exec("cat $'.env'")).toBe(false);
+    expect(exec("cat $'\\x2eenv'")).toBe(false);
+    expect(exec("rm -rf $'\\x2f'")).toBe(false);
+    expect(exec("printf $'a\\nb'")).toBe(true);
+    expect(exec("echo $'\\033[31mred'")).toBe(true);
+    expect(exec("rm -rf $'build output'")).toBe(true);
+  });
+
+  function expectedWorkspaceParent(): string {
+    const parent = path.dirname(project).replace(/\\/g, '/');
+    return process.platform === 'darwin' ? parent.replace(/^\/private(?=\/(?:tmp|var|etc)(?:\/|$))/, '') : parent;
+  }
+
   it('lets ordinary work through and holds red lines until the user confirms on this computer', () => {
     let now = 1_000;
     const workspace = new ExecutorWorkspace({ workingDir: project });
@@ -335,6 +408,44 @@ describe('permission ceiling', () => {
     }
   });
 
+  it('asks before full-mode trailing-slash glob deletes of the workspace parent, like bare globs', async () => {
+    const fakeHome = process.platform === 'win32' ? 'C:\\Users\\qa21026' : '/Users/qa21026';
+    const workspace = new ExecutorWorkspace({ workingDir: project });
+    const gate = new ExecutorGate(workspace, executorGateModeFor('bypassPermissions'), Date.now, { homeDir: fakeHome, shell: 'posix' });
+    const bareAction = { kind: 'exec' as const, command: 'cd .. && rm -rf *', cwd: project };
+    const slashAction = { kind: 'exec' as const, command: 'cd .. && rm -rf */', cwd: project };
+    const subdirAction = { kind: 'exec' as const, command: 'rm -rf */', cwd: project };
+
+    const bareMatch = gate.catastrophicDeleteTarget(bareAction);
+    expect(bareMatch).not.toBeNull();
+    expect(bareMatch).toMatchObject({ resolvedPath: expectedWorkspaceParent(), reason: 'workspace-ancestor' });
+    expect(gate.catastrophicDeleteTarget(slashAction)).toMatchObject({
+      resolvedPath: bareMatch?.resolvedPath,
+      reason: bareMatch?.reason,
+    });
+    expect(gate.catastrophicDeleteTarget(subdirAction)).toBeNull();
+    expect(gate.authorize(subdirAction)).toEqual({ ok: true, elevated: true });
+    const denied = gate.authorize(slashAction);
+    expect(denied.ok).toBe(false);
+    expect(denied.reason).toContain(bareMatch?.resolvedPath);
+
+    const ask = vi.fn().mockResolvedValue(false);
+    const interactive = new RemoteExecutor({ workspace, gate, rgPath: 'unused', confirm: ask });
+    try {
+      expect(await interactive.confirm(slashAction)).toBe(false);
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(ask).toHaveBeenLastCalledWith(
+        slashAction,
+        expect.any(AbortSignal),
+        false,
+        expect.objectContaining({ resolvedPath: bareMatch?.resolvedPath, reason: bareMatch?.reason }),
+      );
+      expect(gate.authorize(slashAction).ok).toBe(false);
+    } finally {
+      await interactive.close();
+    }
+  });
+
   it('uses resolved cmd fallback dialect and execServer argv shell wrappers for catastrophic delete checks', async () => {
     const fakeHome = process.platform === 'win32' ? 'C:\\Users\\yaobo' : '/Users/yaobo';
     const fsRoot = path.parse(project).root;
@@ -381,7 +492,14 @@ describe('permission ceiling', () => {
         command: `powershell -NoProfile -Command 'Remove-Item -Recurse -Force "${virtualParent}"'`,
       });
       expect(blockedPs.isError).toBe(true);
-      expect(text(blockedPs)).toContain(parentDir.replace(/\\/g, '/'));
+      const protectedPath = text(blockedPs).match(/protected path "([^"]+)"/)?.[1];
+      expect(protectedPath).toBeDefined();
+      if (process.platform === 'darwin') {
+        expect(path.isAbsolute(protectedPath!)).toBe(true);
+        expect(fs.realpathSync(protectedPath!)).toBe(parentDir);
+      } else {
+        expect(protectedPath).toBe(parentDir.replace(/\\/g, '/'));
+      }
     } finally {
       await mappedExecutor.close();
     }
@@ -435,6 +553,17 @@ describe('permission ceiling', () => {
         await fallbackExecutor.close();
       }
     }
+  });
+
+  it('reads backslashes in command names by shell rules in full mode', () => {
+    const gate = new ExecutorGate(new ExecutorWorkspace({ workingDir: project }), 'full', Date.now, {
+      confirmCredentials: true, homeDir: outside, shell: 'posix',
+    });
+    const allows = (command: string) => gate.authorize({ kind: 'exec', command, cwd: project }).ok;
+    expect(allows('\\ls')).toBe(true);
+    expect(allows('r\\m -rf build')).toBe(true);
+    expect(allows('r\\m -rf ~')).toBe(false);
+    expect(allows('ca\\t .env')).toBe(false);
   });
 });
 
@@ -778,6 +907,71 @@ describe('Claude Code style file tools', () => {
     expect(text(await executor.callTool('Edit', { file_path: path.join(project, 'none.txt'), old_string: 'a', new_string: 'b' }))).toContain('does not exist');
   });
 
+  it.each([
+    ['GBK', Buffer.from('6e616d650ac4e3bac30a', 'hex')],
+    ['Big5', Buffer.from('6e616d650aa741a66e0a', 'hex')],
+    ['Latin-1', Buffer.from('name\ncafé\n', 'latin1')],
+  ])('refuses to edit %s text instead of damaging it', async (_name, bytes) => {
+    const { executor } = makeExecutor();
+    const file = path.join(project, 'legacy.txt');
+    fs.writeFileSync(file, bytes);
+    await executor.callTool('Read', { file_path: file });
+    const result = await executor.callTool('Edit', { file_path: file, old_string: 'name', new_string: 'title' });
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain('not valid UTF-8');
+    expect(fs.readFileSync(file).equals(bytes)).toBe(true);
+    expect(captured).toEqual([]);
+  });
+
+  it('refuses to edit a notebook that is not UTF-8', async () => {
+    const { executor } = makeExecutor();
+    const file = path.join(project, 'legacy.ipynb');
+    const bytes = Buffer.from(JSON.stringify({ nbformat: 4, nbformat_minor: 5, metadata: {},
+      cells: [{ id: 'c1', cell_type: 'markdown', source: 'café', metadata: {} }, { id: 'c2', cell_type: 'markdown', source: 'b', metadata: {} }] }), 'latin1');
+    fs.writeFileSync(file, bytes);
+    await executor.callTool('Read', { file_path: file });
+    const result = await executor.callTool('NotebookEdit', { notebook_path: file, cell_id: 'c2', new_source: 'c' });
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain('not valid UTF-8');
+    expect(fs.readFileSync(file).equals(bytes)).toBe(true);
+  });
+
+  it('keeps the BOM and non-ASCII text of a UTF-8 file it edits', async () => {
+    const { executor } = makeExecutor();
+    const file = path.join(project, 'bom.txt');
+    fs.writeFileSync(file, '\uFEFFname\n你好\n');
+    await executor.callTool('Read', { file_path: file });
+    expect((await executor.callTool('Edit', { file_path: file, old_string: 'name', new_string: 'title' })).isError).toBeUndefined();
+    expect(fs.readFileSync(file).equals(Buffer.from('\uFEFFtitle\n你好\n'))).toBe(true);
+  });
+
+  it.each([
+    ['single', '\ufeff甲\nold\r\n尾\n', 'old', 'new', '\ufeff甲\nnew\r\n尾\n'],
+    ['multiline', 'a\r\nb\nc\r\nd\n', 'b\r\nc', 'B\nC', 'a\r\nB\nC\r\nd\n'],
+    ['all', 'a\nold\r\nold\nend', 'old', '$&', 'a\n$&\r\n$&\nend'],
+    ['insert', 'a\r\nold\nend\r\nz\n', 'old', 'one\ntwo', 'a\r\none\ntwo\nend\r\nz\n'],
+    ['delete', 'a\nb\r\nc\nd\r\n', 'b\n', '', 'a\nc\nd\r\n'],
+    ['repeat', 'a\r\nb\nc\na\nb\r\nc', 'a\nb', 'X', 'X\nc\nX\r\nc'],
+    ['context', 'a\nb\r\nc\nd\r\n', 'a\nb\nc\n', 'a\nc\n', 'a\nc\nd\r\n'],
+    ['insert-two', 'head\r\nleft\nright\r\ntail\n', 'left\nright\n', 'left\nx\ny\nright\n',
+      'head\r\nleft\nx\ny\nright\r\ntail\n'],
+    ['middle-by-position', 'a\r\nkeep\nb\r\nend', 'a\nkeep\nb\n', 'keep\nB\n', 'keep\r\nB\nend'],
+    ['append', 'head\r\nnext\r\nlast\nend', 'end', 'end\nnew', 'head\r\nnext\r\nlast\nend\nnew'],
+    ['grow-middle', 'a\nb\r\nc\nd', 'a\nb\nc\n', 'a\nB\nx\nc\n', 'a\nB\r\nx\r\nc\nd'],
+    ['lf', 'a\nold\n', 'old', 'new', 'a\nnew\n'],
+    ['crlf', 'a\r\nold\r\n', 'old', 'one\ntwo', 'a\r\none\r\ntwo\r\n'],
+  ])('preserves untouched line endings during Edit: %s', async (kind, input, old_string, new_string, expected) => {
+    const { executor } = makeExecutor();
+    const file = path.join(project, 'mixed.txt');
+    fs.writeFileSync(file, input);
+    await executor.callTool('Read', { file_path: file });
+    const result = await executor.callTool('Edit', {
+      file_path: file, old_string, new_string, replace_all: kind === 'all' || kind === 'repeat',
+    });
+    expect(result.isError).toBeFalsy();
+    expect(fs.readFileSync(file)).toEqual(Buffer.from(expected));
+  });
+
   it('edits notebook cells by id', async () => {
     const { executor } = makeExecutor();
     const file = path.join(project, 'n.ipynb');
@@ -982,6 +1176,73 @@ describe.runIf(posix)('Claude Code style Bash', () => {
     gate.recordApproval({ kind: 'exec', command, cwd: project });
     expect((await executor.callTool('Bash', { command })).isError).toBeUndefined();
     expect(fs.existsSync(outside)).toBe(false);
+  });
+});
+
+describe('background command handoff', () => {
+  const command = () => `"${process.execPath.replace(/\\/g, '/')}" -e "console.log('ready'); const t=setInterval(()=>{if(require('fs').existsSync('finish')){clearInterval(t);console.log('finished')}},30)"`;
+
+  it('keeps the same process, output cursor and exit notification after the old executor closes', async () => {
+    const before = vi.fn();
+    const after = vi.fn();
+    const { executor: source } = makeExecutor('normal', { onBackgroundJobExit: before });
+    const { executor: target } = makeExecutor('normal', { onBackgroundJobExit: after });
+    try {
+      const result = await source.callTool('Bash', { command: command(), run_in_background: true });
+      expect(result.isError).toBeFalsy();
+      const [{ taskId }] = source.listActiveBackgroundTasks();
+      const output = source.findBackgroundTaskOutputFile(taskId)!;
+      await vi.waitFor(() => expect(fs.readFileSync(output, 'utf8')).toContain('ready'), { timeout: 5000 });
+      expect(text(await source.callTool('BashOutput', { bash_id: taskId }))).toContain('ready');
+      source.transferBackgroundJobsTo(target);
+      expect(source.stopBackgroundTask(taskId)).toBe(false);
+      await source.close();
+      expect(target.findBackgroundTaskOutputFile(taskId)).toBe(output);
+      expect(target.listActiveBackgroundTasks()).toMatchObject([{ taskId }]);
+      fs.writeFileSync(path.join(project, 'finish'), '');
+      await vi.waitFor(() => expect(after).toHaveBeenCalledExactlyOnceWith(
+        { id: taskId, exitCode: 0, errored: false }, 0,
+      ), { timeout: 5000 });
+      const tail = text(await target.callTool('BashOutput', { bash_id: taskId }));
+      expect(tail).toContain('finished');
+      expect(tail).not.toContain('ready');
+      expect(before).not.toHaveBeenCalled();
+      await target.close();
+      expect(fs.existsSync(output)).toBe(false);
+    } finally {
+      await Promise.all([source.close(), target.close()]);
+    }
+  });
+
+  it('transfers work counts and stop control without reactivating cancelled notifications', async () => {
+    const counts: string[] = [];
+    const exit = vi.fn();
+    const updates = vi.fn();
+    const shell = (name: string, epoch: number) => new ShellSession({
+      workingDir: project, tempDir: path.join(root, name), isAllowedCwd: cwd => cwd === project,
+      backgroundNotificationEpoch: () => epoch, onBackgroundJobExit: exit,
+      onBackgroundWorkChanged: count => counts.push(`${name}:${count}`),
+      onBackgroundTaskUpdate: updates,
+    });
+    const source = shell('old', 1);
+    const target = shell('new', 2);
+    try {
+      await source.startBackground(command(), project);
+      await source.startBackground(command(), project, 0);
+      const [active, cancelled] = source.listActiveBackgroundTasks();
+      source.transferBackgroundJobsTo(target);
+      await source.close();
+      expect(counts).toEqual(['old:1', 'new:1', 'old:0']);
+      expect(target.stopBackgroundTask(active.taskId)).toBe(true);
+      expect(counts.at(-1)).toBe('new:0');
+      expect(updates).toHaveBeenLastCalledWith(expect.objectContaining({ taskId: active.taskId, status: 'stopped' }));
+      fs.writeFileSync(path.join(project, 'finish'), '');
+      await vi.waitFor(async () => expect((await target.readBackground(cancelled.taskId)).text)
+        .toContain('<status>completed</status>'), { timeout: 5000 });
+      expect(exit).not.toHaveBeenCalled();
+    } finally {
+      await Promise.all([source.close(), target.close()]);
+    }
   });
 });
 

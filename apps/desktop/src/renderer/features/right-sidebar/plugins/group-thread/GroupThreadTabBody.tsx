@@ -35,6 +35,7 @@ import { useCompanionCloud } from '@/features/bots/companionCloudStore';
 import { GroupMaskProvider } from '@/features/bots/GroupMaskProvider';
 import { ChatThreadPanel, type BotGroupSharedReplies } from '@/features/bots/ChatThreadPanel';
 import { BotGroupViewSessionContext } from '@/features/bots/botGroupViewSessionContext';
+import { GroupPluginTopicTab, useGroupPluginSummary } from '@/features/bots/GroupPluginShare';
 import { ChatThreadListPanel } from '@/features/bots/ChatThreadListPanel';
 import type { BotGroupDetail, BotGroupMessageView, BotGroupThreadSummary } from '../../../../../shared/botGroupChat';
 import { closeTab } from '../../store';
@@ -245,16 +246,17 @@ export function GroupThreadTabBody({
   }, [ctx.sessionId, ctx.tabId]);
 
   const handleRevealShare = useTopicTimelineReveal(groupId, ctx.tabId);
-  const handleViewSession = useCallback((sessionId: string, deviceId?: string) => {
-    void window.electronAPI?.sidebarTabWindow?.navigateGroupTopic?.(ctx.tabId, { type: 'session', sessionId, deviceId })
-      .catch(() => undefined);
+  const handleViewSession = useCallback((sessionId: string, deviceId?: string, messageClientId?: string) => {
+    void window.electronAPI?.sidebarTabWindow?.navigateGroupTopic?.(ctx.tabId, {
+      type: 'session', sessionId, deviceId, ...(messageClientId ? { messageClientId } : {}),
+    }).catch(() => undefined);
   }, [ctx.tabId]);
 
   const selfDeviceId = useCompanionCloud().selfDeviceId;
-  const handleViewEntry = useCallback((sessionId: string, deviceId: string) => {
+  const handleViewEntry = useCallback((sessionId: string, deviceId: string, messageClientId?: string) => {
     if (speakers.some((speaker) => speaker.sessionId === sessionId && !speaker.target && speaker.executor && !speaker.executor.here)) return;
     if (deviceId !== 'local' && !selfDeviceId) return;
-    handleViewSession(sessionId, deviceId === selfDeviceId ? 'local' : deviceId);
+    handleViewSession(sessionId, deviceId === selfDeviceId ? 'local' : deviceId, messageClientId);
   }, [handleViewSession, selfDeviceId, speakers]);
 
   const { confirm } = useConfirmDialog();
@@ -310,7 +312,34 @@ export function GroupThreadTabBody({
     [groupId, reload, t],
   );
 
+  const handleRenameTopic = useCallback(
+    async (message: BotGroupMessageView, title: string): Promise<boolean> => {
+      if (!groupId) return false;
+      const owner = getDataOwnerGeneration();
+      try {
+        const result = await window.electronAPI?.maker?.chatServer?.manage?.({
+          groupId,
+          action: { type: 'renameTopic', messageId: message.id, title },
+        });
+        if (!isDataOwnerGenerationCurrent(owner)) return false;
+        if (!result?.ok) {
+          toast.error(t(result?.errorCode ? chatErrorKey(result.errorCode) : 'bots.groupChat.timeline.renameTopicFailed'));
+          return false;
+        }
+        void reload();
+        return true;
+      } catch {
+        if (isDataOwnerGenerationCurrent(owner)) toast.error(t('bots.groupChat.timeline.renameTopicFailed'));
+        return false;
+      }
+    },
+    [groupId, reload, t],
+  );
+
   const [resolvedRoot, setResolvedRoot] = useState<BotGroupMessageView | null>(null);
+  const rootSummary = useGroupPluginSummary(
+    resolvedRoot?.authorKind === 'user' && !resolvedRoot.deleted && !resolvedRoot.title?.trim() ? resolvedRoot.content : '',
+  );
   const handleRootResolved = useCallback((root: BotGroupMessageView) => {
     setResolvedRoot(root);
   }, []);
@@ -319,7 +348,7 @@ export function GroupThreadTabBody({
     if (!resolvedRoot || resolvedRoot.id !== state.rootId) return;
     const summary = group?.threads?.find((item) => item.rootId === state.rootId);
     const nextTitle = formatGroupThreadTabTitle({
-      root: resolvedRoot,
+      root: rootSummary ? { ...resolvedRoot, content: rootSummary } : resolvedRoot,
       summary,
       members: group?.members,
       t,
@@ -327,15 +356,23 @@ export function GroupThreadTabBody({
     if (nextTitle && nextTitle !== state.title) {
       ctx.patchState({ title: nextTitle });
     }
-  }, [ctx, group?.members, group?.threads, resolvedRoot, state.rootId, state.title, t]);
+  }, [ctx, group?.members, group?.threads, resolvedRoot, rootSummary, state.rootId, state.title, t]);
 
-  const focus = useMemo(
-    () =>
-      state.focusMessageId && state.focusNonce
-        ? { messageId: state.focusMessageId, nonce: state.focusNonce, personalMention: state.focusMentionNonce === state.focusNonce }
-        : null,
-    [state.focusMessageId, state.focusNonce, state.focusMentionNonce],
-  );
+  const [locatedInPanel, setLocatedInPanel] = useState<number>();
+  const { focusMessageId, focusNonce, focusMentionNonce, consumedFocusNonce } = state;
+  const focus = useMemo(() => {
+    if (!focusMessageId || !focusNonce) return null;
+    if (consumedFocusNonce === focusNonce && locatedInPanel !== focusNonce) return null;
+    return {
+      messageId: focusMessageId,
+      nonce: focusNonce,
+      personalMention: focusMentionNonce === focusNonce,
+      onLocated: () => {
+        setLocatedInPanel(focusNonce);
+        ctx.patchState({ consumedFocusNonce: focusNonce });
+      },
+    };
+  }, [ctx, locatedInPanel, focusMessageId, focusNonce, focusMentionNonce, consumedFocusNonce]);
 
   if (!groupId || !state.rootId) {
     return (
@@ -384,6 +421,7 @@ export function GroupThreadTabBody({
           onRevealShare={handleRevealShare}
           onDeleteMessage={(messageId) => void handleDeleteMessage(messageId)}
           onToggleLockTopic={(message) => void handleToggleLockTopic(message)}
+          onRenameTopic={handleRenameTopic}
           onViewSession={isSidebarTabWindow() ? handleViewSession : undefined}
           onClose={handleClose}
           onRootResolved={handleRootResolved}
@@ -395,7 +433,7 @@ export function GroupThreadTabBody({
   if (isSidebarWindow()) {
     return (
       <MemoryRouter initialEntries={[`/bots/groups/${encodeURIComponent(group.id)}`]}>
-        {content}
+        <GroupPluginTopicTab.Provider value={ctx.tabId}>{content}</GroupPluginTopicTab.Provider>
       </MemoryRouter>
     );
   }

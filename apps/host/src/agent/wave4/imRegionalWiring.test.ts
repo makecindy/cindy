@@ -26,7 +26,8 @@ import { createHostConfirmations } from '../../host-confirmations.js';
 import { createEventHub } from '../../events.mjs';
 import { IM_DEFAULT_SETTINGS } from '../../../../desktop/src/shared/imDefaultSettings.js';
 import { getImOrchestrator } from '../../../../desktop/src/main/im/shared/orchestrator.js';
-import { addBotImConnectionRecord, readBotImConnection, updateBotImConnectionRecord } from '../../../../desktop/src/main/im/shared/botImConnectionStore.js';
+import { addBotImConnectionRecord, readBotImConnection, removeBotImConnectionRecord, secretKeyPrefixFor, updateBotImConnectionRecord } from '../../../../desktop/src/main/im/shared/botImConnectionStore.js';
+import { withBotProfileLocks } from '../../../../desktop/src/main/maker-ipc/botProfileLock.js';
 import { withCrossProcessLock } from '../../../../desktop/src/main/device-link/crossProcessLock.js';
 import { createOwnerScopedImSecretStore } from '../../../../desktop/src/main/im/ownerScopedSecretStore.js';
 import { dataOwnerStorageKey } from '../../../../desktop/src/main/dataOwnerPath.js';
@@ -35,6 +36,7 @@ import { createHostServer } from '../../server.mjs';
 import { lifoCleanup } from '../../test-support/cleanup.mjs';
 import { configureHostOwner } from '../claude-auth.mjs';
 import { admitHostProfile } from '../handover-admission.js';
+import { serializeTeammateChange } from '../im-teammate-sources.js';
 import { createWave4RuntimeOwners, type Wave4OwnerSources } from './runtimeOwners.js';
 import { holdImAccountBoundary } from './imAccountBoundaryOwners.js';
 import { createImRegionalRuntime, type RegionalOffer } from './imRegionalRuntimeCore.js';
@@ -175,12 +177,19 @@ async function fixture(context: TestContext, proof = true) {
   const center = createImRegionalRuntime(ports, offer)!;
   const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   const queued = Promise.withResolvers<void>();
+  const invoked = new Map<string, PromiseWithResolvers<void>>();
+  const invocation = (channel: string) => {
+    let pending = invoked.get(channel);
+    if (!pending) invoked.set(channel, pending = Promise.withResolvers<void>());
+    return pending;
+  };
   const route = createHostIpcRoute({ instanceId, readOwnerStamp, entries: [entry, ...entries], assertWritable,
     bindings: { ...Object.fromEntries(entries.map(({ channel }) => [channel, ((args, ctx) => {
       const run = owners.capture(ctx)?.operation('im', channel);
       assert.ok(run);
       const result = run(args);
       if (channel.endsWith('update-imessage-config')) queued.resolve();
+      invocation(channel).resolve();
       return result;
     }) satisfies import('../../ipc-bindings/index.js').HostIpcBinding])), [entry.channel]: async (_, ctx) => {
       const view = owners.capture(ctx)!.teammate()!;
@@ -265,7 +274,8 @@ async function fixture(context: TestContext, proof = true) {
   assert.equal((await transfer).phase, 'drained');
   await assert.rejects(b.request('take'));
   const activate = async () => { await a.request('take'); await a.request('active'); await center.whenTeammatesReady(); };
-  return { db: opened.db, transports: offer.team.transports, queued: queued.promise, disk, a, b, gate, center, state, telegram, registered, entered, release, activate,
+  return { db: opened.db, transports: offer.team.transports, queued: queued.promise, invoked: (channel: string) => invocation(channel).promise,
+    disk, a, b, gate, center, state, telegram, registered, entered, release, activate,
     proofs, disconnected, ledger: path.join(rootDir, 'bot-im-connections.json'),
     statuses, polls, waiting, scanned, late, secrets, lose: occupancy.release,
     reclaimHost(operationId: string, expectedEpoch: number) {
@@ -475,6 +485,27 @@ test('regional live differentiates missing iMessage config from a missing transp
   await assert.rejects(f.a.call('get-imessage-config', await add()), /IM_CONNECTION_NOT_LIVE/);
 });
 
+test('regional iMessage settings wait for a companion delete without blocking what that delete still has to do', async t => {
+  const f = await fixture(t);
+  const im = await addBotImConnectionRecord({ botId: 'bot', channel: 'imessage' });
+  const config = { serverUrl: 'http://127.0.0.1:5678', ownerAddress: 'owner@example.test', chatGuids: ['any;-;owner@example.test'], listenHost: '127.0.0.1', listenPort: 18747 };
+  assert.ok(f.secrets.write(secretKeyPrefixFor(im.id) + 'bluebubbles-config', JSON.stringify(config)));
+  t.mock.method(BlueBubblesIM.prototype, 'init', async () => {});
+  await f.activate();
+  let saving!: Promise<void>;
+  await withBotProfileLocks(['bot'], async () => {
+    saving = assert.rejects(f.a.call('update-imessage-config', { id: im.id, config }), /NOT_FOUND|IM_CONNECTION_CHANGED/);
+    await f.queued;
+    // real-wait: give the save time to reach the lock this delete is holding
+    await new Promise(resolve => setTimeout(resolve, 200));
+    await Promise.race([serializeTeammateChange(() => removeBotImConnectionRecord(im.id)),
+      // real-wait: a blocked delete must fail here instead of hanging the whole file
+      new Promise((_, reject) => { setTimeout(reject, 5_000, new Error('the delete is stuck behind the settings change')).unref(); })]);
+  });
+  await saving;
+  assert.equal(readBotImConnection(im.id), null);
+});
+
 test('regional group activation accepts a second toggle queued behind a committing one', async t => {
   const f = await fixture(t);
   const im = await addBotImConnectionRecord({ botId: 'bot', channel: 'imessage' });
@@ -535,4 +566,30 @@ test('regional group activation writes only through the live team, reads back th
   f.state.held = false;
   assert.deepEqual(await readFile(f.ledger), before);
   assert.equal(readBotImConnection(im.id)?.groupActivation?.[chat], 'always');
+});
+
+test('regional reads queued behind a committing group activation use the committed record', async t => {
+  const f = await fixture(t);
+  const im = await addBotImConnectionRecord({ botId: 'bot', channel: 'imessage' });
+  await f.activate();
+  assert.ok(f.secrets.write(secretKeyPrefixFor(im.id) + 'bluebubbles-config', JSON.stringify({
+    serverUrl: 'http://192.168.1.2:1234', ownerAddress: 'owner@example.com',
+    chatGuids: ['iMessage;-;+15550100'], listenHost: '127.0.0.1', listenPort: 4321,
+  })));
+  const locked = Promise.withResolvers<void>(), unlock = Promise.withResolvers<void>(), reached = Promise.withResolvers<void>();
+  const holder = withCrossProcessLock(f.ledger + '.lock', { label: 'fixture-holder', waitMs: 5_000 }, async () => {
+    locked.resolve();
+    await unlock.promise;
+  });
+  await locked.promise;
+  t.mock.method(BlueBubblesIM.prototype, 'groupAuthorization', () => { reached.resolve(); return null; });
+  const toggle = f.a.call('set-group-activation', { id: im.id, chatId: 'iMessage;+;group-a', mode: 'always' });
+  await reached.promise;
+  const read = f.b.call('get-imessage-config', { id: im.id });
+  await f.invoked('botImConnection:get-imessage-config');
+  unlock.resolve();
+  await holder;
+  assert.deepEqual(await toggle, { connectionId: im.id, groups: [] });
+  assert.equal((await read).listenPort, 4321);
+  assert.equal(readBotImConnection(im.id)?.groupActivation?.['iMessage;+;group-a'], 'always');
 });

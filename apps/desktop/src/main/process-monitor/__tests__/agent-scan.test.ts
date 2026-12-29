@@ -51,9 +51,9 @@ describe('parsePosixProcessTable', () => {
 });
 
 describe('parseWindowsProcessTable', () => {
-  it('解析 pid|ppid|workingSet|cpuTime|creationTicks|cmd,命令行含管道符不截断', () => {
+  it('解析 pid|ppid|workingSet|cpuTime|creationTicks|executablePath|cmd,命令行含管道符不截断', () => {
     const out = [
-      '4321|100|104857600|1500000|638901092960000000|C:\\bin\\claude.exe run | tee log',
+      '4321|100|104857600|1500000|638901092960000000||C:\\bin\\claude.exe run | tee log',
       'not|a|row',
       '',
     ].join('\r\n');
@@ -82,7 +82,7 @@ describe('createWindowsProcessScanner', () => {
     const runWorker = vi
       .fn<() => Promise<string>>()
       .mockRejectedValueOnce(Object.assign(new Error('read ENOTCONN'), { code: 'ENOTCONN' }))
-      .mockResolvedValue('4321|100|1024|0|638901092960000000|C:\\bin\\claude.exe');
+      .mockResolvedValue('4321|100|1024|0|638901092960000000||C:\\bin\\claude.exe');
     const scan = createWindowsProcessScanner({ runWorker, now: () => nowMs });
 
     await expect(scan()).rejects.toMatchObject({ code: 'ENOTCONN' });

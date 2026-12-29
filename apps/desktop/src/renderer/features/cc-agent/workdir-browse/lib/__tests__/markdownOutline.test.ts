@@ -91,6 +91,18 @@ describe('extractMarkdownHeadings', () => {
     ]);
   });
 
+  it('keeps quoted angle brackets inside inline HTML attributes while extracting visible ATX heading text', () => {
+    const md = [
+      '## <span title="a > b">Hello</span> adjacent <em title=\'x < y\'>world</em>',
+      '### <span title=\'c > d\'>Next</span> <strong title="e < f">section</strong>',
+    ].join('\n');
+
+    expect(extractMarkdownHeadings(md)).toEqual([
+      { id: 'h-1', level: 2, text: 'Hello adjacent world', line: 1 },
+      { id: 'h-2', level: 3, text: 'Next section', line: 2 },
+    ]);
+  });
+
   it('skips YAML frontmatter closed by --- or ... without swallowing headings after a horizontal rule', () => {
     const withFrontmatter = [
       '---',

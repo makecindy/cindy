@@ -202,6 +202,17 @@ export function createChatHistory(input: {
         for (const key of invalid) delete state.pages[key];
         if (invalid.length) needsSave = true;
       }
+      for (const [key, ids] of Object.entries(state.pages)) {
+        const query = new URLSearchParams(key);
+        if (query.get('after') === null || query.get('before') !== null) continue;
+        const seq = (id: string) => {
+          const value = state.messages[id]?.seq;
+          return value && isCursor(value) ? BigInt(value) : null;
+        };
+        if (ids.some(id => seq(id) === null)) continue;
+        const ordered = [...ids].sort((a, b) => seq(a)! < seq(b)! ? -1 : seq(a)! > seq(b)! ? 1 : 0);
+        if (ordered.some((id, index) => id !== ids[index])) { state.pages[key] = ordered; needsSave = true; }
+      }
       if (Object.keys(state.pages).length > maxPages) needsSave = true;
       if (needsSave) await save(room, state);
     }
@@ -422,7 +433,11 @@ export function createChatHistory(input: {
     const messages = await input.api<M[]>(`/conversations/${room}/messages?${key}`);
     if (!Array.isArray(messages)) throw new Error('CHAT_RESPONSE_INVALID');
     for (const message of messages) merge(room, state, message);
-    const ids = messages.map(m => m.id); state.pages[key] = ids;
+    const query = new URLSearchParams(key);
+    const ordered = query.get('after') !== null && query.get('before') === null && messages.every(m => isCursor(m.seq))
+      ? [...messages].sort((a, b) => BigInt(a.seq) < BigInt(b.seq) ? -1 : BigInt(a.seq) > BigInt(b.seq) ? 1 : 0)
+      : messages;
+    const ids = ordered.map(m => m.id); state.pages[key] = ids;
     state.stalePages = state.stalePages?.filter(value => value !== key);
     clearAggregates(state, ids);
     await save(room, state, key);
