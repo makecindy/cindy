@@ -293,6 +293,10 @@ export function captureWritableGrant(context: object, sessionId: string, target:
   };
 }
 
+export function captureNewTaskDirectories(context: object, sessionId: string) {
+  return (contexts.get(context) ?? deny()).capture(sessionId, []);
+}
+
 export function capturePickedDirectory(context: object, sessionId: string, directory: string) {
   return (contexts.get(context) ?? deny()).capturePicked(sessionId, directory);
 }

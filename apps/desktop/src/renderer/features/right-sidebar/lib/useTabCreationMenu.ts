@@ -13,6 +13,7 @@ import { sessionsStore } from '@/lib/sessionsStore';
 import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { listTabKindMenuMetas, useTabKindRegistryVersion } from '../registry';
 import type { TabKindId, TabKindMenuMeta } from '../types';
+import { supersedeDmThreadOpen } from './dmThreadOpenIntent';
 import { canOpenSideChat, openSideChatTab, type SideChatTabPlacement } from './openSideChatTab';
 import {
   addGlobalPluginTab, globalTabTitleForGhost, isGlobalTabCapableGhost,
@@ -130,6 +131,7 @@ export function useTabCreationMenu({
         ghost: plugin.ghost,
       });
       if (tab) {
+        supersedeDmThreadOpen();
         options?.onGlobalTabSelected?.(tab.id, plugin.open);
         setActiveGlobalTabId(tab.id);
         acceptPluginViewIntent(capturePluginViewIntent(plugin.instanceId, 'panel'), plugin.ghost);
@@ -139,6 +141,7 @@ export function useTabCreationMenu({
     if (!sessionId || !items.some(item => item.kind === kind && !item.disabled)) return;
     if (kind === 'side-chat') {
       if (pending.current === sessionId) return;
+      supersedeDmThreadOpen();
       pending.current = sessionId;
       setOpeningSessionId(sessionId);
       const opening = openSideChatTab(sessionId, {
@@ -150,6 +153,7 @@ export function useTabCreationMenu({
       });
       return;
     }
+    supersedeDmThreadOpen();
     onSelect(kind);
   };
 

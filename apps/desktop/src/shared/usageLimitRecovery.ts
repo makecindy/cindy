@@ -1,4 +1,6 @@
 import {
+  ACP_ACTION_REQUIRED_REASON,
+  ACP_POLICY_REFUSAL_REASON,
   hasExplicitPaymentRequiredText,
   isAccountUsageLimitReachedText,
   isProviderSafetyRefusalError,
@@ -286,7 +288,7 @@ function parseTimeOfDayResetAt(
   opts?: UsageLimitRecoveryParseOptions,
 ): number | null {
   const match = text.match(
-    /\b(?:resets?(?:\s+at)?|try\s+again\s+at)\s+(?:([a-z]{3})[a-z]*\.?\s+(\d{1,2}),\s*(\d{4})\s+(?:at\s+)?)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b(?:\s*\(([^)]+)\))?/i,
+    /\b(?:resets?(?:\s+at)?|try\s+again\s+at)\s+(?:([a-z]{3})[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,\s*(\d{4})\s+(?:at\s+)?)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b(?:\s*\(([^)]+)\))?/i,
   );
   if (!match) return null;
   let hour = Number(match[4]);
@@ -438,6 +440,8 @@ export function extractUsageLimitRecoveryHint(
       ),
     );
   if (
+    reason === ACP_ACTION_REQUIRED_REASON ||
+    reason === ACP_POLICY_REFUSAL_REASON ||
     codexErrorInfo === 'cyberPolicy' ||
     codexErrorInfo === 'misalignmentPolicyViolation' ||
     sdkError === 'content_filter' ||

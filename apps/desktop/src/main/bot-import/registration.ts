@@ -1,71 +1,49 @@
-import { BrowserWindow, ipcMain } from 'electron';
-import { COMPANION_IMPORT_BOTS_PRIMITIVE, COMPANION_IMPORT_CHUNK_PRIMITIVE, COMPANION_IMPORT_GROK_BOT_PRIMITIVE, type CompanionImportSelection, type CompanionImportSubmission } from '@cindy/maker-shared/companion-import';
-import { remoteResourceRegistry, RemoteResourceRegistryError } from '../device-link/remoteResourceRegistry.js';
+import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from 'electron';
+import type { CompanionImportSelection } from '@cindy/maker-shared/companion-import';
+import { remoteResourceRegistry } from '../device-link/remoteResourceRegistry.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
-import { listCompanionImportSources, previewCompanionImport, startCompanionImport, getCompanionImportResult, readRemoteCompanionImport, submitRemoteCompanionImport, listNativeBotPackages, inviteNativeBotPackage, getGrokBotImportGuide, openGrokBotApp, pickGrokBotExportFile, importGrokBotExportText } from './host.js';
+import { listCompanionImportSources, previewCompanionImport, startCompanionImport, getCompanionImportResult, readRemoteCompanionImport, submitRemoteCompanionImport, listNativeBotPackages, inviteNativeBotPackage, getGrokBotImportGuide, importGrokBotExportFile, importGrokBotExportText, openGrokBotApp, chooseGrokBotExportFile } from './host.js';
 import type { BotPackageIdentity } from '../../shared/botMarket.js';
 import { throwCompanionImportIpcError } from './importIpcErrorCore.js';
+import { createCompanionImportRemoteProvider } from './remoteResourceCore.js';
 import { CompanionImportError } from './types.js';
 
+function handle(channel: string, run: (input: unknown, controller: string, event: IpcMainInvokeEvent) => Promise<unknown>): void {
+  ipcMain.handle(channel, async (event, input: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    try { return await run(input, `renderer:${event.sender.id}`, event); }
+    catch (error) { return throwCompanionImportIpcError(error); }
+  });
+}
+
+function text(input: unknown): string {
+  if (typeof input !== 'string') throw new CompanionImportError('INVALID_REQUEST');
+  return input;
+}
+
+const pickExport = (event: IpcMainInvokeEvent) => chooseGrokBotExportFile(BrowserWindow.fromWebContents(event.sender));
+
+export async function pickHostGrokBotExport(event: IpcMainInvokeEvent, read: (input: { filePath: string }) => Promise<unknown>): Promise<unknown> {
+  const filePath = await pickExport(event).catch(throwCompanionImportIpcError);
+  return filePath ? read({ filePath }) : undefined;
+}
+
 export function registerCompanionImport(): void {
-  ipcMain.handle('companion-import', async (event, operation: unknown, input: unknown) => {
-    assertTrustedAppRendererEvent(event);
-    const controller = `renderer:${event.sender.id}`;
-    try {
-      if (operation === 'sources') return await listCompanionImportSources(controller);
-      if (operation === 'preview' && typeof input === 'string') return await previewCompanionImport(input, controller);
-      if (operation === 'start') return await startCompanionImport(input as CompanionImportSelection, controller);
-      if (operation === 'status' && typeof input === 'string') return await getCompanionImportResult(input);
-      if (operation === 'grok-bot-guide') return await getGrokBotImportGuide();
-      if (operation === 'open-grok-bot') return await openGrokBotApp();
-      if (operation === 'pick-grok-bot-file') return await pickGrokBotExportFile(controller, BrowserWindow.fromWebContents(event.sender));
-      if (operation === 'import-grok-bot-text' && typeof input === 'string') return await importGrokBotExportText(input, controller);
-      throw new CompanionImportError('INVALID_REQUEST');
-    } catch (error) { throwCompanionImportIpcError(error); }
+  handle('companion-import:sources', (_input, controller) => listCompanionImportSources(controller));
+  handle('companion-import:preview', async (input, controller) => previewCompanionImport(text(input), controller));
+  handle('companion-import:start', (input, controller) => startCompanionImport(input as CompanionImportSelection, controller));
+  handle('companion-import:status', async input => getCompanionImportResult(text(input)));
+  handle('companion-import:grok-bot-guide', () => getGrokBotImportGuide());
+  handle('companion-import:open-grok-bot', () => openGrokBotApp());
+  handle('companion-import:pick-grok-bot-file', async (_input, controller, event) => {
+    const filePath = await pickExport(event);
+    return filePath ? importGrokBotExportFile(filePath, controller) : undefined;
   });
-  ipcMain.handle('companion-packages:list', async event => {
-    assertTrustedAppRendererEvent(event);
-    try { return await listNativeBotPackages(); } catch (error) { throwCompanionImportIpcError(error); }
-  });
-  ipcMain.handle('companion-packages:invite', async (event, input: unknown) => {
-    assertTrustedAppRendererEvent(event);
-    try { return await inviteNativeBotPackage(input as BotPackageIdentity, `renderer:${event.sender.id}`); }
-    catch (error) { throwCompanionImportIpcError(error); }
-  });
-  ipcMain.handle('companion-packages:status', async (event, requestId: unknown) => {
-    assertTrustedAppRendererEvent(event);
-    try {
-      if (typeof requestId !== 'string') throw new CompanionImportError('INVALID_REQUEST');
-      return await getCompanionImportResult(requestId);
-    } catch (error) { throwCompanionImportIpcError(error); }
-  });
-  remoteResourceRegistry.register({
-    collection: { id: 'companion-import', resourceKind: 'import', title: 'Import', placement: 'hidden', icon: { name: 'import', fallbackText: '↓' } },
-    async list() { return { collectionId: 'companion-import', revision: '1', items: [] }; },
-    async get(context, request) {
-      try {
-        const id = request.ref.id;
-        const data = await readRemoteCompanionImport(id, context.controllerDeviceId,
-          request.client.primitives.includes(COMPANION_IMPORT_CHUNK_PRIMITIVE),
-          request.client.primitives.includes(COMPANION_IMPORT_BOTS_PRIMITIVE),
-          request.client.primitives.includes(COMPANION_IMPORT_GROK_BOT_PRIMITIVE));
-        return { ref: request.ref, revision: '1', display: { title: 'Import' }, links: [],
-          blocks: [{ id: 'import', primitive: 'companion-import', fallbackMarkdown: 'Hermes / OpenClaw / Grok Bot', data }],
-          actions: id.startsWith('preview:') ? [{ id: 'import', label: 'Import' }] : [] };
-      } catch (error) {
-        const code = error instanceof CompanionImportError ? error.code : 'IMPORT_FAILED';
-        throw new RemoteResourceRegistryError(code === 'IMPORT_CLIENT_UPGRADE_REQUIRED' ? 'UNSUPPORTED_CAPABILITY' : 'NOT_FOUND', code);
-      }
-    },
-    async invoke(context, request) {
-      try {
-        if (request.actionId !== 'import' || !request.resourceRef?.id.startsWith('preview:')) throw new CompanionImportError('INVALID_REQUEST');
-        const result = await submitRemoteCompanionImport(request.input as unknown as CompanionImportSubmission, context.controllerDeviceId);
-        if (!result) return { effects: [] };
-        return { effects: [{ kind: 'navigate', target: { kind: 'resource', ref: { collectionId: 'companion-import', kind: 'import', id: `result:${result.requestId}` } } }] };
-      } catch (error) {
-        throw new RemoteResourceRegistryError(error instanceof CompanionImportError ? 'INVALID_PARAMS' : 'INTERNAL', error instanceof CompanionImportError ? error.code : 'IMPORT_FAILED');
-      }
-    },
-  });
+  handle('companion-import:import-grok-bot-text', async (input, controller) => importGrokBotExportText(text(input), controller));
+  handle('companion-packages:list', () => listNativeBotPackages());
+  handle('companion-packages:invite', (input, controller) => inviteNativeBotPackage(input as BotPackageIdentity, controller));
+  handle('companion-packages:status', async input => getCompanionImportResult(text(input)));
+  remoteResourceRegistry.register(createCompanionImportRemoteProvider({
+    read: readRemoteCompanionImport, submit: submitRemoteCompanionImport,
+  }));
 }

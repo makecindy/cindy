@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { BROWSER_WEBVIEW_POOL_CAPACITY, browserWebviewPool } from '../browserWebviewPool';
+import { getBrowserTabAutomationFeedback } from '../browserAutomationFeedback';
 import {
   _resetRsbBrowserBridgeForTests,
   consumePendingKillCause,
@@ -37,17 +38,25 @@ interface FakeIpcApi {
   setForeground: ReturnType<typeof vi.fn>;
   forceKill: ReturnType<typeof vi.fn>;
   onResourceEvent: ReturnType<typeof vi.fn>;
+  onAutomationFeedback: ReturnType<typeof vi.fn>;
   pinCb: ((p: { tabId: string }) => void) | null;
   unpinCb: ((p: { tabId: string }) => void) | null;
   tabOpCb: ((req: unknown) => void) | null;
   resourceCb: ((event: unknown) => void) | null;
+  automationFeedbackCb: ((event: unknown) => void) | null;
 }
 
 function installFakeIpc(): FakeIpcApi {
   const api: FakeIpcApi = {
     report: vi.fn(async () => ({ ok: true })),
     release: vi.fn(async () => ({ ok: true })),
-    snapshot: vi.fn(async () => ({ ok: true, dropped: [], kept: 0, pinnedTabIds: [] })),
+    snapshot: vi.fn(async () => ({
+      ok: true,
+      dropped: [],
+      kept: 0,
+      pinnedTabIds: [],
+      controlledTabIds: [],
+    })),
     onPin: vi.fn(),
     onUnpin: vi.fn(),
     onTabOpRequest: vi.fn(),
@@ -55,10 +64,12 @@ function installFakeIpc(): FakeIpcApi {
     setForeground: vi.fn(async () => ({ ok: true })),
     forceKill: vi.fn(async () => ({ ok: true })),
     onResourceEvent: vi.fn(),
+    onAutomationFeedback: vi.fn(),
     pinCb: null,
     unpinCb: null,
     tabOpCb: null,
     resourceCb: null,
+    automationFeedbackCb: null,
   };
   api.onPin.mockImplementation((cb: (p: { tabId: string }) => void) => {
     api.pinCb = cb;
@@ -82,6 +93,12 @@ function installFakeIpc(): FakeIpcApi {
     api.resourceCb = cb;
     return () => {
       api.resourceCb = null;
+    };
+  });
+  api.onAutomationFeedback.mockImplementation((cb: (event: unknown) => void) => {
+    api.automationFeedbackCb = cb;
+    return () => {
+      api.automationFeedbackCb = null;
     };
   });
   (window as unknown as { electronAPI?: { rsbBrowserBridge: FakeIpcApi } }).electronAPI = {
@@ -809,5 +826,41 @@ describe('rsbBrowserBridge — read-only logical tab list (Issue #16277)', () =>
       ok: false,
       error: 'logical tab list unavailable',
     });
+  });
+
+  it('forwards automation feedback, syncs snapshot controlled tabs, and clears on release or close', async () => {
+    const api = installFakeIpc();
+    api.snapshot.mockResolvedValueOnce({
+      ok: true,
+      dropped: [],
+      kept: 1,
+      pinnedTabIds: [],
+      controlledTabIds: ['tab-snap'],
+    });
+    const teardown = initRsbBrowserBridge();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    expect(getBrowserTabAutomationFeedback('tab-snap').controlled).toBe(true);
+
+    browserWebviewPool.acquire('tab-live');
+    api.automationFeedbackCb?.({ kind: 'control-state', tabId: 'tab-live', active: true });
+    api.automationFeedbackCb?.({
+      kind: 'cursor',
+      tabId: 'tab-live',
+      cursor: { x: 88, y: 144, action: 'click', pressed: true, seq: 1 },
+    });
+    expect(getBrowserTabAutomationFeedback('tab-live')).toEqual({
+      controlled: true,
+      cursor: { x: 88, y: 144, action: 'click', pressed: true, seq: 1 },
+    });
+
+    browserWebviewPool.release('tab-live');
+    expect(getBrowserTabAutomationFeedback('tab-live')).toEqual({
+      controlled: false,
+      cursor: null,
+    });
+
+    teardown();
+    expect(getBrowserTabAutomationFeedback('tab-snap').controlled).toBe(false);
   });
 });

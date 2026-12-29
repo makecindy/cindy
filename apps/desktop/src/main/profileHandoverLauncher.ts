@@ -30,6 +30,7 @@ import {
   resolveVerifiedWindowsPhysicalPath,
   sameVerifiedWindowsPhysicalPath,
 } from './windowsPhysicalPathCore.js';
+import { isWindowsUpdateRunning } from './windowsUpdateLock.js';
 
 type Context = Readonly<{
   packaged: boolean;
@@ -627,6 +628,7 @@ export async function enterManagedDesktop(
   diagnostic?: StartupDiagnostic,
 ) {
   try {
+    if (input.platform === 'win32' && isWindowsUpdateRunning(input)) return 'coordinate';
     const check = await verify();
     const verifiedInput: Installation = check.release && input.commit === undefined
       ? { ...input, commit: check.release.commit }

@@ -362,6 +362,20 @@ describe('findRetryableDismissedErrorTailClientId', () => {
       retryable: false,
     });
   });
+
+  it('marks acp-policy-refusal tail errors non-retryable and keeps the sanitized explanation', () => {
+    const rows = [errorRow('e1', '2026-01-01T00:00:02.000Z', {
+      reason: 'acp-policy-refusal',
+      message: 'Policy declined guest turn: unauthorized quota rule.',
+    })];
+    const state = resolveSessionTailBanner(baseInput({ messages: rows }));
+    expect(state).toMatchObject({
+      kind: 'error-tail',
+      text: 'Policy declined guest turn: unauthorized quota rule.',
+      retryable: false,
+    });
+    expect(findRetryableDismissedErrorTailClientId(rows, new Set(['e1']))).toBeNull();
+  });
 });
 
 describe('resolveSessionTailBanner — interrupted', () => {

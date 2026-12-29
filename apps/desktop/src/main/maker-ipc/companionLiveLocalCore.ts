@@ -19,7 +19,7 @@ import { summarizeInteraction } from '../mcp-integrations/taskPhase.js';
 export const PLUGIN_COMPANION_REPLY_MAX = 8000;
 export const PLUGIN_COMPANION_MESSAGE_MAX = 2000;
 const MIRROR_PAGE_ROWS = 100;
-const OWNER_ONLY_TOOLS: ReadonlySet<string> = new Set([...OWNER_ONLY_HOST_CONFIRMATION_TOOL_NAMES, 'ghost_contribution_submit', 'ghost_cancel_plugin_review']);
+const OWNER_ONLY_TOOLS: ReadonlySet<string> = new Set([...OWNER_ONLY_HOST_CONFIRMATION_TOOL_NAMES, 'ghost_contribution_submit', 'ghost_cancel_plugin_review', 'ghost_delist_plugin']);
 
 const unavailable = (): never => { throw Object.assign(new Error('TARGET_UNAVAILABLE'), { code: 'TARGET_UNAVAILABLE' }); };
 const notReady = (): never => { throw Object.assign(new Error('HOST_NOT_READY'), { code: 'HOST_NOT_READY' }); };

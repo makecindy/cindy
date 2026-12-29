@@ -299,7 +299,7 @@ export function createSlashHandlers(
         }
         const { row } = target;
         if (row.agentKind === 'acp') {
-          const engine = await readImPluginEngine(row);
+          const engine = await readImPluginEngine(row, true);
           const section = engine ? pluginEngineModelSection(engine) : null;
           if (!section) {
             await safeSendText(ctx, imText('imBot.text.shared.slash.pluginEngineModelsUnavailable'));

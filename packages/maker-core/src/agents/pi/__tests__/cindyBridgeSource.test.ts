@@ -710,7 +710,8 @@ function compiledBridgeModule(): string {
   return compiledBridgeModuleCode;
 }
 
-async function loadRejectedRequestHooks(): Promise<{
+async function loadRejectedRequestHooks(env: Record<string, string> = {}): Promise<{
+  tools: Map<string, { description: string; parameters: unknown }>;
   hooks: Map<string, Array<(event: any, ctx: any) => unknown>>;
   fire: (name: string, event: any, ctx: any) => Promise<any>;
   commands: Map<string, (args: string, ctx: any) => unknown>;
@@ -735,11 +736,12 @@ async function loadRejectedRequestHooks(): Promise<{
       return nodeRequire(id);
     },
     process: {
-      env: { PI_CODING_AGENT_DIR: '/cindy-bridge-test-no-such-home' },
+      env: { PI_CODING_AGENT_DIR: '/cindy-bridge-test-no-such-home', ...env },
       cwd: () => '/work', platform: process.platform, version: process.version,
     },
     performance,
   });
+  const tools = new Map<string, { description: string; parameters: unknown }>();
   const pi = {
     on: (name: string, handler: (event: any, ctx: any) => unknown) => {
       const list = hooks.get(name) ?? [];
@@ -749,7 +751,7 @@ async function loadRejectedRequestHooks(): Promise<{
     registerCommand: (name: string, definition: { handler: (args: string, ctx: any) => unknown }) => {
       commands.set(name, definition.handler);
     },
-    registerTool: () => undefined,
+    registerTool: (tool: { name: string; description: string; parameters: unknown }) => tools.set(tool.name, tool),
     appendEntry: () => undefined,
     getSettings: () => undefined,
   };
@@ -759,8 +761,24 @@ async function loadRejectedRequestHooks(): Promise<{
     for (const handler of hooks.get(name) ?? []) result = (await handler(event, ctx)) ?? result;
     return result;
   };
-  return { hooks, fire, commands };
+  return { hooks, fire, commands, tools };
 }
+
+it('explains desktop actions in the snapshot worktree tool and blocked calls without adding a purpose', async () => {
+  const { fire, tools } = await loadRejectedRequestHooks({
+    CINDY_PI_REVIEW_ONLY: '1', CINDY_PI_IM_PROJECT_QUERY: '1',
+    CINDY_PI_TURN_TOOL_POLICY: 'instance', CINDY_PI_IM_QUERY_TOOLS: 'snapshot',
+  });
+  const tool = tools.get('cindy_request_worktree');
+  expect(tool?.parameters).toEqual({ type: 'object', properties: {}, additionalProperties: false });
+  expect.soft(tool?.description).toContain('explicitly requested desktop actions');
+  expect.soft(tool?.description).not.toContain('external_read');
+  for (const toolName of ['bash', 'ghost_call', 'desktop_click']) {
+    expect.soft(await fire('tool_call', { toolName, input: {} }, {})).toMatchObject({
+      block: true, reason: expect.stringMatching(/cindy_request_worktree.*desktop actions/),
+    });
+  }
+});
 
 it('inspects input item limits in the registered Pi retry command', async () => {
   const { commands } = await loadRejectedRequestHooks();
@@ -879,6 +897,16 @@ function loadQuestionTool(): { execute: (...args: any[]) => Promise<any> } {
   });
   return tool;
 }
+
+it('keeps reserved question titles out of internal dispatch', async () => {
+  const question = 'cindy:tool-lifecycle';
+  const input = vi.fn().mockResolvedValueOnce('allow').mockResolvedValueOnce('回答');
+  const result = await loadQuestionTool().execute('id', { questions: [{ question }] }, undefined, undefined, { ui: { input } });
+  const title = input.mock.calls[1]![0] as string;
+  expect(title.startsWith('cindy:')).toBe(false);
+  expect(title.trim()).toBe(question);
+  expect(result.details.answers).toEqual({ [question]: '回答' });
+});
 
 function loadPackageTool(): { execute: (...args: any[]) => Promise<any> } {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
@@ -1638,6 +1666,17 @@ describe('cindy-bridge extension source', () => {
             command: `cd ${nestedDir} <ordinary-link.txt && cat <${nestedOrdinaryReadName}`,
           }),
         )).toEqual([]);
+        for (const command of [
+          `echo $'\\''; cat <${secretLink} #'`,
+          `echo $'\\'; cat <${secretLink} #'`,
+          `echo $$'\\''; cat <${secretLink} #'`,
+          `echo $$'\\'; cat <${secretLink} #'`,
+        ]) {
+          expect(context.bashInputReadEvidence?.({ command }), command)
+            .toEqual({ targets: [secretLink], unresolved: false });
+        }
+        expect(context.bashInputReadEvidence?.({ command: "echo $'it\\'s'; cat notes.txt" }))
+          .toEqual({ targets: [], unresolved: false });
         const readWriteSecretCommand = `cat 3<>${secretLink}`;
         expect(context.parseShellInputRedirections?.(readWriteSecretCommand)).toEqual({
           command: readWriteSecretCommand,
@@ -2594,6 +2633,331 @@ describe('cindy-bridge extension source', () => {
     expect(ctx.abort).not.toHaveBeenCalled();
   });
 
+  it('uses the last measured usage instead of re-estimating sealed history before a small tool continuation', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const model = { api: 'openai-responses', id: 'gpt-6.3-astra', contextWindow: 272_000 };
+    let usageTokens: number | undefined;
+    const ctx = {
+      model, abort: vi.fn(), ui: { setStatus: vi.fn() },
+      getContextUsage: () => usageTokens === undefined ? undefined
+        : ({ tokens: usageTokens, contextWindow: model.contextWindow }),
+    };
+    const base = {
+      instructions: 'i'.repeat(100_000),
+      tools: [{ type: 'function', name: 'read', parameters: { type: 'object', properties: {} } }],
+      input: [{ role: 'user', content: '检查日志' }],
+    };
+    expect(await fire('before_provider_request', { payload: base }, ctx)).toBe(base);
+    usageTokens = 91_024;
+    const results = Array.from({ length: 4 }, (_, index) => ({
+      type: 'function_call_output', call_id: 'call_' + index, output: 'a'.repeat(1441),
+    }));
+    const payload = {
+      ...base,
+      input: [
+        ...base.input,
+        { role: 'assistant', content: '读取完成', encrypted_content: 'x'.repeat(1_000_000) },
+        ...results,
+      ],
+    };
+    const next = await fire('before_provider_request', { payload }, ctx);
+    expect(next).toBe(payload);
+    expect(next.input.at(-1).output).toBe('a'.repeat(1441));
+    expect(ctx.abort).not.toHaveBeenCalled();
+    expect(ctx.ui.setStatus).not.toHaveBeenCalled();
+  });
+
+  it('uses high measured usage plus a tiny tool result instead of full-payload estimation', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const model = { api: 'openai-responses', id: 'gpt-6.3-astra', contextWindow: 272_000 };
+    let usageTokens: number | undefined;
+    const ctx = {
+      model, abort: vi.fn(), ui: { setStatus: vi.fn() },
+      getContextUsage: () => usageTokens === undefined ? undefined
+        : ({ tokens: usageTokens, contextWindow: model.contextWindow }),
+    };
+    const base = {
+      instructions: 'i'.repeat(100_000),
+      tools: [{ type: 'function', name: 'read', parameters: { type: 'object', properties: {} } }],
+      input: [{ role: 'user', content: '继续' }],
+    };
+    expect(await fire('before_provider_request', { payload: base }, ctx)).toBe(base);
+    usageTokens = 222_386;
+    const payload = {
+      ...base,
+      input: [
+        ...base.input,
+        { role: 'assistant', content: '处理中', encrypted_content: 'x'.repeat(1_000_000) },
+        { type: 'function_call_output', call_id: 'call', output: 'a'.repeat(40) },
+      ],
+    };
+    expect(await fire('before_provider_request', { payload }, ctx)).toBe(payload);
+    expect(ctx.abort).not.toHaveBeenCalled();
+  });
+
+  it('falls back to full estimation when usage is unknown or history changed and still shortens huge new tool output', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const model = { api: 'openai-responses', id: 'model-a', contextWindow: 272_000 };
+    const makeCtx = (tokens?: () => number | undefined) => ({
+      model, abort: vi.fn(), ui: { setStatus: vi.fn() },
+      ...(tokens ? { getContextUsage: () => {
+        const value = tokens();
+        return value === undefined ? undefined : { tokens: value, contextWindow: model.contextWindow };
+      } } : {}),
+    });
+    const base = {
+      instructions: 'i'.repeat(1_100_000),
+      tools: [{ type: 'function', name: 'read', parameters: { type: 'object', properties: {} } }],
+      input: [{ role: 'user', content: '检查日志' }],
+    };
+    const payload = {
+      ...base,
+      input: [
+        ...base.input,
+        { role: 'assistant', content: 'done' },
+        { type: 'function_call_output', call_id: 'call', output: 'a'.repeat(40) },
+      ],
+    };
+
+    let changedTokens: number | undefined = 1000;
+    const changedSystemCtx = makeCtx(() => changedTokens);
+    await fire('before_provider_request', { payload: base }, changedSystemCtx);
+    changedTokens = 91_024;
+    await fire('before_provider_request', { payload: { ...payload, instructions: base.instructions + 'x' } }, changedSystemCtx);
+    expect(changedSystemCtx.abort).toHaveBeenCalledOnce();
+    expect(changedSystemCtx.ui.setStatus).toHaveBeenCalledWith('cindy:request-window', 'overflow');
+
+    const unknownCtx = makeCtx();
+    await fire('before_provider_request', { payload: base }, unknownCtx);
+    await fire('before_provider_request', { payload }, unknownCtx);
+    expect(unknownCtx.abort).toHaveBeenCalledOnce();
+
+    let editedTokens: number | undefined = 1000;
+    const editedCtx = makeCtx(() => editedTokens);
+    await fire('before_provider_request', { payload: base }, editedCtx);
+    editedTokens = 91_024;
+    const edited = { ...payload, input: [{ role: 'user', content: '改过' }, ...payload.input.slice(1)] };
+    await fire('before_provider_request', { payload: edited }, editedCtx);
+    expect(editedCtx.abort).toHaveBeenCalledOnce();
+
+    let shortenedTokens: number | undefined = 1000;
+    const shortenedCtx = makeCtx(() => shortenedTokens);
+    const shortBase = { ...base, instructions: 'i'.repeat(100_000) };
+    await fire('before_provider_request', { payload: shortBase }, shortenedCtx);
+    shortenedTokens = 91_024;
+    const hugePayload = {
+      ...shortBase,
+      input: [
+        ...shortBase.input,
+        { role: 'assistant', content: 'done' },
+        ...Array.from({ length: 4 }, (_, index) => ({
+          type: 'function_call_output', call_id: 'call_' + index, output: 'a'.repeat(200_000),
+        })),
+      ],
+    };
+    const shortened = await fire('before_provider_request', { payload: hugePayload }, shortenedCtx);
+    expect(shortened.input.at(-1).output).toContain('[Tool output shortened');
+    expect(shortenedCtx.abort).not.toHaveBeenCalled();
+  });
+
+  it('subtracts projected savings from measured history before aborting', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const model = { api: 'openai-completions', contextWindow: 65_536 };
+    let usageTokens: number | undefined;
+    const ctx = {
+      model, abort: vi.fn(), ui: { setStatus: vi.fn() },
+      getContextUsage: () => usageTokens === undefined ? undefined
+        : ({ tokens: usageTokens, contextWindow: model.contextWindow }),
+    };
+    const base = {
+      messages: [
+        { role: 'user', content: 'read' },
+        { role: 'assistant', content: null, tool_calls: [{ id: 'call', type: 'function', function: { name: 'read', arguments: '{}' } }] },
+        { role: 'tool', tool_call_id: 'call', content: 'a'.repeat(140_000) },
+      ],
+      max_tokens: 4096,
+    };
+    expect(await fire('before_provider_request', { payload: base }, ctx)).toBe(base);
+    usageTokens = 63_000;
+    const payload = {
+      ...base,
+      messages: [
+        ...base.messages,
+        { role: 'assistant', content: 'done' },
+        { role: 'tool', tool_call_id: 'call2', content: 'a'.repeat(40) },
+      ],
+    };
+    const next = await fire('before_provider_request', { payload }, ctx);
+    expect(next.messages[2].content).toContain('[Tool output shortened');
+    expect(ctx.abort).not.toHaveBeenCalled();
+  });
+
+  it('does not trust stale usage on retry without a new response', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const model = { api: 'openai-completions', contextWindow: 8192 };
+    const ctx = {
+      model, abort: vi.fn(), ui: { setStatus: vi.fn() },
+      getContextUsage: () => ({ tokens: 5000, contextWindow: model.contextWindow }),
+    };
+    const payload = {
+      system: 's'.repeat(8000),
+      messages: [
+        { role: 'assistant', tool_calls: [{ id: 'a', type: 'function', function: { name: 'read', arguments: '{}' } }] },
+        { role: 'tool', tool_call_id: 'a', content: 'b'.repeat(100) },
+      ],
+      max_tokens: 7168,
+    };
+    const first = await fire('before_provider_request', { payload }, ctx);
+    const second = await fire('before_provider_request', { payload }, ctx);
+    expect(second.max_tokens).toBe(first.max_tokens);
+    expect(first.max_tokens).toBeGreaterThan(4000);
+    expect(ctx.abort).not.toHaveBeenCalled();
+  });
+
+  it('falls back to full estimation when the assistant response differs from the raw payload', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const model = { api: 'openai-completions', contextWindow: 8192 };
+    let usageTokens: number | undefined;
+    const ctx = {
+      model, abort: vi.fn(), ui: { setStatus: vi.fn() },
+      getContextUsage: () => usageTokens === undefined ? undefined
+        : ({ tokens: usageTokens, contextWindow: model.contextWindow }),
+    };
+    const tools = [{ type: 'function', function: { name: 'read' } }];
+    const base = { system: 's'.repeat(30_000), tools, messages: [{ role: 'user', content: 'go' }] };
+    expect(await fire('before_provider_request', { payload: base }, ctx)).toBe(base);
+    usageTokens = 2000;
+    const payload = {
+      ...base,
+      messages: [
+        ...base.messages,
+        { role: 'assistant', content: 'working', tool_calls: [
+          { id: 'call_ok', type: 'function', function: { name: 'read', arguments: '{}' } },
+          { id: 'call_bad', type: 'function', function: { name: '', arguments: '{}' } },
+        ] },
+        { role: 'tool', tool_call_id: 'call_ok', content: 'ok' },
+        { role: 'tool', tool_call_id: 'call_bad', content: 'done' },
+      ],
+    };
+    const next = await fire('before_provider_request', { payload }, ctx);
+    expect(next).toBeUndefined();
+    expect(ctx.abort).toHaveBeenCalledOnce();
+    expect(ctx.ui.setStatus).toHaveBeenCalledWith('cindy:request-window', 'overflow');
+  });
+
+  it('rejects trust when the wire model changes between requests', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const model = { api: 'openai-responses', id: 'runtime-model', contextWindow: 8192 };
+    let usageTokens: number | undefined;
+    const ctx = {
+      model, abort: vi.fn(), ui: { setStatus: vi.fn() },
+      getContextUsage: () => usageTokens === undefined ? undefined
+        : ({ tokens: usageTokens, contextWindow: model.contextWindow }),
+    };
+    const base = {
+      model: 'wire-a',
+      instructions: 'i'.repeat(30_000),
+      tools: [{ type: 'function', name: 'read', parameters: { type: 'object', properties: {} } }],
+      input: [{ role: 'user', content: 'go' }],
+    };
+    expect(await fire('before_provider_request', { payload: base }, ctx)).toBe(base);
+    usageTokens = 2000;
+    const payload = {
+      ...base,
+      model: 'wire-b',
+      input: [
+        ...base.input,
+        { role: 'assistant', content: 'done' },
+        { type: 'function_call_output', call_id: 'call', output: 'ok' },
+      ],
+    };
+    const next = await fire('before_provider_request', { payload }, ctx);
+    expect(next).toBeUndefined();
+    expect(ctx.abort).toHaveBeenCalledOnce();
+  });
+
+  it('rejects trust when the provider endpoint changes between requests', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const model = { api: 'openai-responses', id: 'runtime-model', baseUrl: 'https://a.example/v1', contextWindow: 8192 };
+    let usageTokens: number | undefined;
+    const ctx = {
+      model, abort: vi.fn(), ui: { setStatus: vi.fn() },
+      getContextUsage: () => usageTokens === undefined ? undefined
+        : ({ tokens: usageTokens, contextWindow: model.contextWindow }),
+    };
+    const base = {
+      instructions: 'i'.repeat(30_000),
+      tools: [{ type: 'function', name: 'read', parameters: { type: 'object', properties: {} } }],
+      input: [{ role: 'user', content: 'go' }],
+    };
+    expect(await fire('before_provider_request', { payload: base }, ctx)).toBe(base);
+    usageTokens = 2000;
+    model.baseUrl = 'https://b.example/v1';
+    const payload = {
+      ...base,
+      input: [
+        ...base.input,
+        { role: 'assistant', content: 'done' },
+        { type: 'function_call_output', call_id: 'call', output: 'ok' },
+      ],
+    };
+    const next = await fire('before_provider_request', { payload }, ctx);
+    expect(next).toBeUndefined();
+    expect(ctx.abort).toHaveBeenCalledOnce();
+  });
+
+  it('rejects trust when a historical image identity changes', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const model = { api: 'openai-responses', id: 'runtime-model', contextWindow: 8192 };
+    let usageTokens: number | undefined;
+    const ctx = {
+      model, abort: vi.fn(), ui: { setStatus: vi.fn() },
+      getContextUsage: () => usageTokens === undefined ? undefined
+        : ({ tokens: usageTokens, contextWindow: model.contextWindow }),
+    };
+    const image = (detail: string) => ({
+      type: 'input_image', image_url: 'data:image/png;base64,AAAA', detail,
+    });
+    const base = {
+      instructions: 'i'.repeat(30_000),
+      tools: [{ type: 'function', name: 'read', parameters: { type: 'object', properties: {} } }],
+      input: [{ role: 'user', content: [{ type: 'input_text', text: 'go' }, image('low')] }],
+    };
+    expect(await fire('before_provider_request', { payload: base }, ctx)).toBe(base);
+    usageTokens = 2000;
+    const payload = {
+      ...base,
+      input: [
+        { role: 'user', content: [{ type: 'input_text', text: 'go' }, image('high')] },
+        { role: 'assistant', content: 'done' },
+        { type: 'function_call_output', call_id: 'call', output: 'ok' },
+      ],
+    };
+    const next = await fire('before_provider_request', { payload }, ctx);
+    expect(next).toBeUndefined();
+    expect(ctx.abort).toHaveBeenCalledOnce();
+  });
+
+  it('reserves answer room for fixed thinking budgets after a tool continuation shrinks the output limit', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const model = { api: 'openai-completions', contextWindow: 8192, samplingParams: { thinking_token_budget: 7000 } };
+    const ctx = { model, abort: vi.fn(), ui: { setStatus: vi.fn() } };
+    const messages = [
+      { role: 'assistant', tool_calls: [{ id: 'a', type: 'function', function: { name: 'read', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'a', content: '界'.repeat(1500) },
+    ];
+    for (const field of ['max_tokens', 'max_completion_tokens']) {
+      const payload = { messages, [field]: 8192, thinking_token_budget: 7000 };
+      const next = await fire('before_provider_request', { payload }, ctx);
+      expect(next[field]).toBeLessThan(7000);
+      expect(next.thinking_token_budget).toBe(next[field] - 1024);
+      expect(payload.thinking_token_budget).toBe(7000);
+      expect(await fire('before_provider_request', { payload: { ...payload, [field]: 1024 } }, ctx))
+        .not.toHaveProperty('thinking_token_budget');
+    }
+    expect(ctx.abort).not.toHaveBeenCalled();
+  });
+
   it('keeps all results when only the output ceiling and JSON separators exceed the window', async () => {
     const { fire } = await loadRejectedRequestHooks();
     const ctx = { model: { api: 'openai-completions', contextWindow: 65536 }, abort: vi.fn(), ui: { setStatus: vi.fn() } };
@@ -3222,6 +3586,9 @@ describe('cindy-bridge extension source', () => {
       "printf '%s\\0' 'pi remove npm:context-mode' | parallel",
       'find . -exec env -u PI_CODING_AGENT_DIR pi install npm:context-mode +',
       'echo safe && pi install npm:context-mode',
+      "echo $'\\''; pi install npm:context-mode #'",
+      "echo $'\\'; pi install npm:context-mode #'",
+      "pi $'install' npm:context-mode",
     ];
     for (const command of commands) {
       expect(mutatesPiPackages({ command }), command).toBe(true);
@@ -3747,6 +4114,234 @@ describe('cindy-bridge extension source', () => {
       ).toContain(sourcePath);
     },
   );
+
+  it.each([
+    ["claude worktree", ["repo", ".claude", "worktrees", "topic"]],
+    ["codex worktree", [".codex", "worktrees", "ab12", "repo"]],
+  ])(
+    "allows Pi review reads and search inside a %s while keeping nested credentials and escapes blocked",
+    (_label, workspaceSegments) => {
+      const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+      const helperStart = source.indexOf("function isInsideRoot");
+      const helperEnd = source.indexOf("function reviewGrepOutputPath");
+      const patternStart = source.indexOf("const REVIEW_CREDENTIAL_PATH_PATTERNS");
+      const patternEnd = source.indexOf("const CREDENTIAL_SELECTOR_GLOBS");
+      expect(helperStart).toBeGreaterThan(-1);
+      expect(helperEnd).toBeGreaterThan(helperStart);
+      expect(patternStart).toBeGreaterThan(-1);
+      expect(patternEnd).toBeGreaterThan(patternStart);
+
+      const executableSource = [
+        source.slice(patternStart, patternEnd),
+        source.slice(helperStart, helperEnd),
+        "(globalThis as any).normalizeReviewReadInput = normalizeReviewReadInput;",
+        "(globalThis as any).reviewSearchPathIsVisible = reviewSearchPathIsVisible;",
+      ].join("\n");
+      const compiled = ts.transpileModule(executableSource, {
+        compilerOptions: {
+          module: ts.ModuleKind.None,
+          target: ts.ScriptTarget.ES2022,
+        },
+      }).outputText;
+
+      const tempRoot = mkdtempSync(path.join(tmpdir(), "cindy-pi-worktree-review-"));
+      try {
+        const workingDir = path.join(tempRoot, ...workspaceSegments);
+        const sourceFile = path.join(workingDir, "src", "index.ts");
+        const dotenvFile = path.join(workingDir, ".env");
+        const nestedClaude = path.join(workingDir, ".claude", "settings.json");
+        const nestedCodex = path.join(workingDir, ".codex", "auth.json");
+        const outsideCred = path.join(tempRoot, ".claude", "credentials.json");
+        mkdirSync(path.dirname(sourceFile), { recursive: true });
+        mkdirSync(path.dirname(nestedClaude), { recursive: true });
+        mkdirSync(path.dirname(nestedCodex), { recursive: true });
+        mkdirSync(path.dirname(outsideCred), { recursive: true });
+        writeFileSync(sourceFile, "export const piOk = true;");
+        writeFileSync(dotenvFile, "SECRET=1");
+        writeFileSync(nestedClaude, '{"token":"secret"}');
+        writeFileSync(nestedCodex, '{"token":"secret"}');
+        writeFileSync(outsideCred, '{"token":"outside"}');
+
+        const context: Record<string, any> = {
+          path,
+          process: { cwd: () => workingDir, platform: process.platform },
+          Buffer,
+          lstatSync,
+          readFileSync,
+          realpathSync,
+          statSync,
+        };
+        runInNewContext(compiled, context);
+
+        const readInput = { path: "src/index.ts" };
+        expect(context.normalizeReviewReadInput("read", readInput, [workingDir])).toBe(true);
+        expect(readInput.path).toBe(realpathSync(sourceFile));
+        expect(context.reviewSearchPathIsVisible("src/index.ts", [workingDir], workingDir)).toBe(true);
+
+        for (const denied of [".env", ".claude/settings.json", ".codex/auth.json", outsideCred]) {
+          expect(context.normalizeReviewReadInput("read", { path: denied }, [workingDir])).toBe(false);
+          expect(context.reviewSearchPathIsVisible(denied, [workingDir], workingDir)).toBe(false);
+        }
+
+        if (canLinkFile) {
+          const escapeLink = path.join(workingDir, "src", "escape.json");
+          symlinkSync(outsideCred, escapeLink);
+          expect(context.normalizeReviewReadInput("read", { path: escapeLink }, [workingDir])).toBe(false);
+          expect(context.reviewSearchPathIsVisible(escapeLink, [workingDir], workingDir)).toBe(false);
+        }
+      } finally {
+        rmSync(tempRoot, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each([
+    [".config", ["gh", "hosts.yml"]],
+    [".cargo", ["credentials.toml"]],
+    [".m2", ["settings.xml"]],
+  ])(
+    "preserves root-spanning credential denials in Pi review reads and search for %s",
+    (parentName, childSegments) => {
+      const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+      const helperStart = source.indexOf("function isInsideRoot");
+      const helperEnd = source.indexOf("function reviewGrepOutputPath");
+      const patternStart = source.indexOf("const REVIEW_CREDENTIAL_PATH_PATTERNS");
+      const patternEnd = source.indexOf("const CREDENTIAL_SELECTOR_GLOBS");
+      const executableSource = [
+        source.slice(patternStart, patternEnd),
+        source.slice(helperStart, helperEnd),
+        "(globalThis as any).normalizeReviewReadInput = normalizeReviewReadInput;",
+        "(globalThis as any).reviewSearchPathIsVisible = reviewSearchPathIsVisible;",
+      ].join("\n");
+      const compiled = ts.transpileModule(executableSource, {
+        compilerOptions: {
+          module: ts.ModuleKind.None,
+          target: ts.ScriptTarget.ES2022,
+        },
+      }).outputText;
+
+      const tempRoot = mkdtempSync(path.join(tmpdir(), "cindy-pi-root-span-review-"));
+      try {
+        for (const workingDir of [
+          path.join(tempRoot, parentName),
+          path.join(tempRoot, "repo", ".claude", "worktrees", "topic", parentName),
+        ]) {
+          const secretFile = path.join(workingDir, ...childSegments);
+          mkdirSync(path.dirname(secretFile), { recursive: true });
+          writeFileSync(secretFile, "secret");
+          const relativeSecret = path.join(...childSegments);
+          const context: Record<string, any> = {
+            path,
+            process: { cwd: () => workingDir, platform: process.platform },
+            Buffer,
+            lstatSync,
+            readFileSync,
+            realpathSync,
+            statSync,
+          };
+          runInNewContext(compiled, context);
+
+          expect(context.normalizeReviewReadInput("read", { path: relativeSecret }, [workingDir])).toBe(
+            false,
+          );
+          expect(context.reviewSearchPathIsVisible(relativeSecret, [workingDir], workingDir)).toBe(
+            false,
+          );
+        }
+      } finally {
+        rmSync(tempRoot, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("includes UNC volume and share names in Pi bridge non-exempt credential checks", () => {
+    const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+    const helperStart = source.indexOf("function isInsideRoot");
+    const helperEnd = source.indexOf("function reviewGrepOutputPath");
+    const patternStart = source.indexOf("const REVIEW_CREDENTIAL_PATH_PATTERNS");
+    const patternEnd = source.indexOf("const CREDENTIAL_SELECTOR_GLOBS");
+    const executableSource = [
+      source.slice(patternStart, patternEnd),
+      source.slice(helperStart, helperEnd),
+      "(globalThis as any).reviewBridgePathIsSensitiveRoot = reviewBridgePathIsSensitiveRoot;",
+      "(globalThis as any).reviewBridgePathIsSensitiveWithinRoot = reviewBridgePathIsSensitiveWithinRoot;",
+    ].join("\n");
+    const compiled = ts.transpileModule(executableSource, {
+      compilerOptions: {
+        module: ts.ModuleKind.None,
+        target: ts.ScriptTarget.ES2022,
+      },
+    }).outputText;
+
+    const context: Record<string, any> = {
+      path,
+      process: { cwd: () => "/", platform: process.platform },
+      Buffer,
+      lstatSync,
+      readFileSync,
+      realpathSync,
+      statSync,
+    };
+    runInNewContext(compiled, context);
+
+    const allowedUncRoot = "\\\\server\\share\\.claude\\worktrees\\topic";
+    const allowedForwardUncRoot = "//server/share/.claude/worktrees/topic";
+    expect(context.reviewBridgePathIsSensitiveRoot(allowedUncRoot)).toBe(false);
+    expect(context.reviewBridgePathIsSensitiveRoot(allowedForwardUncRoot)).toBe(false);
+    expect(
+      context.reviewBridgePathIsSensitiveWithinRoot(
+        `${allowedUncRoot}\\src\\index.ts`,
+        allowedUncRoot,
+      ),
+    ).toBe(false);
+    expect(
+      context.reviewBridgePathIsSensitiveWithinRoot(
+        `${allowedForwardUncRoot}/src/index.ts`,
+        allowedUncRoot,
+      ),
+    ).toBe(false);
+    expect(
+      context.reviewBridgePathIsSensitiveWithinRoot(
+        `${allowedUncRoot}\\src\\index.ts`,
+        allowedForwardUncRoot,
+      ),
+    ).toBe(false);
+    expect(
+      context.reviewBridgePathIsSensitiveWithinRoot(
+        `${allowedUncRoot}\\.env`,
+        allowedUncRoot,
+      ),
+    ).toBe(true);
+    expect(
+      context.reviewBridgePathIsSensitiveWithinRoot(
+        `${allowedForwardUncRoot}/.env`,
+        allowedUncRoot,
+      ),
+    ).toBe(true);
+
+    for (const deniedUncRoot of [
+      "\\\\server\\.ssh\\.claude\\worktrees\\topic",
+      "//server/.ssh/.claude/worktrees/topic",
+      "\\\\server\\.aws\\.claude\\worktrees\\topic",
+      "//server/.aws/.claude/worktrees/topic",
+      "\\\\server\\.env\\repo\\.claude\\worktrees\\topic",
+      "\\\\server\\.config\\gh\\.claude\\worktrees\\topic",
+      "//server/.config/gh/.claude/worktrees/topic",
+      "\\\\server\\.claude\\worktrees\\topic",
+      "//server/.claude/worktrees/topic",
+      "\\\\.ssh\\share\\.claude\\worktrees\\topic",
+      "//.ssh/share/.claude/worktrees/topic",
+    ]) {
+      expect(context.reviewBridgePathIsSensitiveRoot(deniedUncRoot), deniedUncRoot).toBe(true);
+      expect(
+        context.reviewBridgePathIsSensitiveWithinRoot(
+          `${deniedUncRoot}\\src\\index.ts`,
+          deniedUncRoot,
+        ),
+        `${deniedUncRoot}\\src\\index.ts`,
+      ).toBe(true);
+    }
+  });
 });
 
 it('re-surfaces the disclosure set once after compaction instead of editing every run prompt', () => {
