@@ -20,6 +20,7 @@ import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import type { DeviceLinkConnectionStatus, Session } from '@/lib/ccAgent.types';
 import type { RecentWorkdirRow } from './remoteRecentWorkdirs';
+import { sessionsStore } from '@/lib/sessionsStore';
 import { areSessionsStructurallyEqual } from '@/lib/reconcileSessionIdentity';
 import { sessionRowKey } from '@/features/cc-agent/sidebar/sessionRowKey';
 import type { ListStatusFilter } from '@/lib/sessionService';
@@ -944,17 +945,21 @@ function standaloneCreation(session: Pick<Session, 'id' | 'deviceLinkDeviceId'>)
   return preview;
 }
 
-export function captureFailedPreviewDiscard(session?: Pick<Session, 'id' | 'deviceLinkDeviceId'>) {
-  const deviceId = session?.deviceLinkDeviceId;
-  if (!session || !deviceId) return;
+type PreviewDeletion = { kind: 'blocked' } | { kind: 'discard'; discard: () => Promise<boolean> };
+
+export function capturePreviewDeletion(session?: Pick<Session, 'id' | 'deviceLinkDeviceId'>): PreviewDeletion | undefined {
+  if (!session || !creationPreviews.has(session.id)) return;
+  const deviceId = session.deviceLinkDeviceId;
+  if (!deviceId || creationPreviews.get(session.id)?.row.deviceLinkDeviceId !== deviceId) return { kind: 'blocked' };
   const preview = standaloneCreation(session);
-  if (!preview?.editAfterFailure || preview.dispatching || preview.handedOff) return;
+  if (!preview) return;
+  if (!preview.editAfterFailure || preview.dispatching || preview.handedOff) return { kind: 'blocked' };
   const { id } = session;
   const remove = captureFailedCreationRemoval(id, deviceId, preview.message.clientId);
   const matches = (candidate?: CreationPreview) =>
     candidate?.row.deviceLinkDeviceId === deviceId && candidate.message.clientId === preview.message.clientId &&
     candidate.editAfterFailure === preview.editAfterFailure && !candidate.dispatching && !candidate.handedOff;
-  return async () => {
+  const discard = async () => {
     if (!remove || !await remove(() => matches(standaloneCreation(session)))) return false;
     if (!matches(creationPreviews.get(id))) return false;
     const stillStandalone = !!standaloneCreation(session);
@@ -966,8 +971,10 @@ export function captureFailedPreviewDiscard(session?: Pick<Session, 'id' | 'devi
       dropSessionOverlays(id);
     }
     recompute();
+    if (stillStandalone && !sessionDeviceIndex.has(id) && !sessionsStore.findById(id)) emitRemoved(id);
     return stillStandalone;
   };
+  return { kind: 'discard', discard };
 }
 
 const actions = {

@@ -55,7 +55,7 @@ describe('delete confirmation collaboration hint', () => {
     const runSessionAction = vi.fn();
     await loadHeaderCallback('handleDelete', {
       t, isOrcaLeadSession, confirmDialog, runSessionAction, session, remoteWritesBlocked: false,
-      captureFailedPreviewDiscard: () => undefined, readOnly: false, sharedGuest: false,
+      capturePreviewDeletion: () => undefined, readOnly: false, sharedGuest: false,
       resolveWorktreeRemovalPreflight: async () => 'dirty', deleteWorktreeWarningKey: () => WORKTREE,
     })();
     expect(confirmDialog).toHaveBeenCalledExactlyOnceWith({

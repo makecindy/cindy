@@ -78,7 +78,7 @@ import {
 import { moveTaskNow } from './sidebar/taskMoveDispatch';
 import type { SessionMoveTarget } from './sidebar/sessionMoveTarget';
 import { SessionShareExportDialog } from './sidebar/SessionShareExportDialog';
-import { captureFailedPreviewDiscard, remoteProjectsStore, useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
+import { capturePreviewDeletion, remoteProjectsStore, useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
 import {
   removeOfflineInboxIntent,
   useOfflineInboxIntent,
@@ -517,11 +517,12 @@ export function SessionContentHeader({
   ]);
 
   const handleDelete = useCallback(async () => {
-    const discardFailedPreview = captureFailedPreviewDiscard(session);
-    if (readOnly || sharedGuest || (remoteWritesBlocked && !discardFailedPreview)) {
+    const deletion = capturePreviewDeletion(session);
+    if (deletion?.kind === 'blocked' || readOnly || sharedGuest || (remoteWritesBlocked && !deletion)) {
       showRemoteWriteBlockedToast();
       return;
     }
+    const discardFailedPreview = deletion?.discard;
     const warningKey = discardFailedPreview ? null : deleteWorktreeWarningKey(
       await resolveWorktreeRemovalPreflight(session.id, session.deviceLinkDeviceId),
     );
@@ -536,6 +537,10 @@ export function SessionContentHeader({
       confirmVariant: 'destructive',
     });
     if (!ok) return;
+    if (!discardFailedPreview && capturePreviewDeletion(session)) {
+      showRemoteWriteBlockedToast();
+      return;
+    }
     const visibleSessionIds = getVisibleSidebarSessionIds();
     const hasVisibleListContext = visibleSessionIds.includes(session.id);
     const nextSessionId = pickSessionIdAfterRemoval(
@@ -820,7 +825,7 @@ export function SessionContentHeader({
             allowSnoozeWhenWriteBlocked={canOfflineInboxQueue && !isInboxWorking}
             allowUnarchiveWhenWriteBlocked={canUndoOfflineComplete}
             allowArchiveWhenWriteBlocked={canQueueOfflineArchive}
-            allowDeleteWhenWriteBlocked={!readOnly && !sharedGuest && menuOpen && !!captureFailedPreviewDiscard(session)}
+            allowDeleteWhenWriteBlocked={!readOnly && !sharedGuest && menuOpen && capturePreviewDeletion(session)?.kind === 'discard'}
             returnFocus={() => menuTriggerRef.current?.focus()}
             onRename={startEdit}
             onPin={() => void handleTogglePin()}

@@ -93,7 +93,7 @@ import {
   useOrcaLeadWorkerAttentionKind,
 } from '../lib/orcaLeadWorkerAttention';
 import { useSessionAttentionUrgency } from '../contexts/SessionAttentionUrgencyContext';
-import { captureFailedPreviewDiscard, remoteProjectsStore, useRemoteSessionScheduleInfo } from '@/features/device-link/remoteProjectsStore';
+import { capturePreviewDeletion, remoteProjectsStore, useRemoteSessionScheduleInfo } from '@/features/device-link/remoteProjectsStore';
 import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { useRemoteLeadWorkerRunning } from '../lib/sessionLampAggregation';
 import { useSessionBoundSchedules } from '@/features/scheduler/lib/scheduleSessionBinding';
@@ -661,7 +661,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     onAction(session.id, 'unarchive');
   }, [canUnarchive, pendingOfflineArchive, remoteWritesBlocked, session.id, onAction, t]);
   const handleDeleteSelect = useCallback(() => {
-    if (remoteWritesBlocked && !captureFailedPreviewDiscard(session)) {
+    if (remoteWritesBlocked && capturePreviewDeletion(session)?.kind !== 'discard') {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
       return;
     }
@@ -1424,7 +1424,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
             allowSnoozeWhenWriteBlocked={canOfflineInboxQueue && !hideInboxActions}
             allowUnarchiveWhenWriteBlocked={pendingOfflineArchive}
             allowArchiveWhenWriteBlocked={canQueueOfflineArchive}
-            allowDeleteWhenWriteBlocked={menuPos !== null && !!captureFailedPreviewDiscard(session)}
+            allowDeleteWhenWriteBlocked={menuPos !== null && capturePreviewDeletion(session)?.kind === 'discard'}
             session={session} open={menuPos !== null} sideOffset={2} writeBlocked={remoteWritesBlocked}
             returnFocus={() => cardRef.current?.focus()}
             restoreFocusOnEscape

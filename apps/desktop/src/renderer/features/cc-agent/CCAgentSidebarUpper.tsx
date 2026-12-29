@@ -246,7 +246,7 @@ import {
   type AutomationSessionGroup,
 } from './lib/automationSidebarGrouping';
 import {
-  captureFailedPreviewDiscard,
+  capturePreviewDeletion,
   remoteProjectsStore,
   useRemoteScheduleIndex,
   useRemoteUnreadScheduleRows,
@@ -3178,7 +3178,12 @@ function ExpandedView({
           beforeArchive: () => closeOwnedSharedTask(sharedTaskId),
         });
       }
-      const discardFailedPreview = action === 'delete' ? captureFailedPreviewDiscard(session) : undefined;
+      const previewDeletion = action === 'delete' ? capturePreviewDeletion(session) : undefined;
+      if (previewDeletion?.kind === 'blocked') {
+        toast.error(t('ccAgent.sidebar.deleteFailed'));
+        return;
+      }
+      const discardFailedPreview = previewDeletion?.discard;
       if (
         isRemoteSessionWriteBlocked(session) && !discardFailedPreview &&
         !(action === 'complete' && canHandleOfflineInbox)
@@ -3387,6 +3392,11 @@ function ExpandedView({
   const handleConfirm = useStableCallback(async () => {
     const { sessionId, action, sharedTaskId, session: confirmSession, onDeleteSuccess } = confirm;
     const session = confirmSession ?? sessionsById.get(sessionId);
+    if (!confirm.discardFailedPreview && capturePreviewDeletion(session)) {
+      toast.error(t('ccAgent.sidebar.deleteFailed'));
+      setConfirm(CONFIRM_INITIAL);
+      return;
+    }
     if (!confirm.discardFailedPreview && isRemoteSessionWriteBlocked(session)) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
       setConfirm(CONFIRM_INITIAL);
@@ -3395,12 +3405,14 @@ function ExpandedView({
     if (!confirm.discardFailedPreview && !(await closeOwnedSharedTask(sharedTaskId))) {
       return;
     }
+    const activeId = confirm.discardFailedPreview && session?.deviceLinkDeviceId !== viewedSessionDeviceId
+      ? undefined : viewedSessionId;
     const deleteRedirectRoute =
-      sessionId === viewedSessionId
+      sessionId === activeId
         ? await resolveSessionRemovalRedirect(new Set([sessionId]), sessionId)
         : null;
     const deleted = await runSessionAction(sessionId, action, {
-      activeSessionId: viewedSessionId,
+      activeSessionId: activeId,
       ...(confirmSession && { statusWriteTarget: confirmSession.deviceLinkDeviceId
         ? { kind: 'device-link', deviceId: confirmSession.deviceLinkDeviceId } as const
         : { kind: 'local' } as const }),
@@ -3435,7 +3447,17 @@ function ExpandedView({
     if (bulkActionPending !== null) return;
     const action = beginBulkSessionAction(confirmDialog);
     const candidates = selectedSessions.filter((session) => session.status !== 'deleted');
-    const discards = new Map(candidates.map(session => [session, captureFailedPreviewDiscard(session)]));
+    const discards = new Map(candidates.map(session => [session, capturePreviewDeletion(session)]));
+    const ambiguous = candidates.some(session => {
+      const deletion = discards.get(session);
+      if (!deletion) return false;
+      return deletion.kind === 'blocked' || [allSessionsForAttention, sessions, remoteProjectSessions].some(rows =>
+        rows.some(row => row.id === session.id && row.deviceLinkDeviceId !== session.deviceLinkDeviceId));
+    });
+    if (ambiguous) {
+      toast.error(t('ccAgent.sidebar.deleteFailed'));
+      return;
+    }
     const statusWrites = candidates.filter(session => !discards.get(session));
     if (statusWrites.some(isRemoteSessionWriteBlocked)) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
@@ -3489,9 +3511,9 @@ function ExpandedView({
     try {
       for (const session of candidates) {
         if (!action.isCurrent()) return;
-        const discard = discards.get(session);
-        if (discard) {
-          if (!await discard()) failed.add(session.id);
+        const deletion = discards.get(session);
+        if (deletion || capturePreviewDeletion(session)) {
+          if (deletion?.kind !== 'discard' || !await deletion.discard()) failed.add(session.id);
           continue;
         }
         makerChatStore.closeSessionQuery(session.id);

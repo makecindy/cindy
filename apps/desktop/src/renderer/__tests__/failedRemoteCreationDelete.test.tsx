@@ -8,7 +8,7 @@ import { loadSidebarCallback } from '@/features/cc-agent/__tests__/loadSidebarCa
 import { useSessionLifecycleActions } from '@/features/cc-agent/hooks/useSessionLifecycleActions';
 import { isRemoteSessionWriteBlocked } from '@/features/cc-agent/lib/remoteSessionWriteGuard';
 import { resumePersistedRemoteCreation } from '@/features/cc-agent/remoteSessionHandoff';
-import { captureFailedPreviewDiscard, remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { capturePreviewDeletion, remoteProjectsStore, subscribeRemoteSessionRemoval } from '@/features/device-link/remoteProjectsStore';
 import { __resetStickySessionOriginForTest } from '@/features/device-link/stickySessionOrigin';
 import {
   hasPersistedRemoteOutboxSession, hydrateDesktopRemoteOutbox, notifyRemoteOutboxReconnect,
@@ -86,10 +86,10 @@ async function openDelete(connected = true) {
   const sessionsById = new Map([[sessionId, session]]);
   const bindings = {
     t: (key: string) => key, sessionsById, sessionsByIdRef: { current: sessionsById }, setConfirm,
-    remoteProjectsStore, captureFailedPreviewDiscard, isRemoteSessionWriteBlocked, isSharedTaskPeer: () => false,
+    remoteProjectsStore, capturePreviewDeletion, isRemoteSessionWriteBlocked, isSharedTaskPeer: () => false,
     resolveWorktreeRemovalPreflight: vi.fn(), deleteWorktreeWarningKey: () => null,
-    viewedSessionId: sessionId, runSessionAction, resolveSessionRemovalRedirect: async () => '/cc-agent/next',
-    closeOwnedSharedTask: async () => true, CONFIRM_INITIAL: { open: false }, toast: { warning: vi.fn() },
+    viewedSessionId: sessionId, viewedSessionDeviceId: deviceId, runSessionAction, resolveSessionRemovalRedirect: async () => '/cc-agent/next',
+    closeOwnedSharedTask: async () => true, CONFIRM_INITIAL: { open: false }, toast: { warning: vi.fn(), error: vi.fn() },
   };
   const open = async () => {
     await loadSidebarCallback('handleActionClick', bindings)(sessionId, 'delete', undefined, session);
@@ -108,7 +108,14 @@ async function openDelete(connected = true) {
 
 it.each([true, false])('discards only the confirmed failed preview and does not resume it (connected %s)', async connected => {
   const { accept, router, bindings } = await openDelete(connected);
-  await accept();
+  const forget = vi.fn();
+  const unsubscribe = subscribeRemoteSessionRemoval(forget);
+  try {
+    await accept();
+    expect(forget).toHaveBeenCalledExactlyOnceWith(sessionId);
+  } finally {
+    unsubscribe();
+  }
   expect(invoke).not.toHaveBeenCalled();
   expect(bindings.resolveWorktreeRemovalPreflight).not.toHaveBeenCalled();
   expect(remove).toHaveBeenCalledExactlyOnceWith({ sessionId, clientId, kind: 'creation' });
@@ -151,7 +158,7 @@ it.each(['owner', 'real row', 'retry', 'different device on disk', 'pending on d
     expect(invoke).not.toHaveBeenCalled();
     expect(records).toHaveLength(1);
     expect(remoteProjectsStore.getCreationPreview(sessionId)).toBeDefined();
-    if (change === 'real row') expect(captureFailedPreviewDiscard(session)).toBeUndefined();
+    if (change === 'real row') expect(capturePreviewDeletion(session)).toBeUndefined();
   },
 );
 
@@ -177,12 +184,19 @@ it('does not clear a replacement preview while a removal is pending', async () =
 });
 
 it('leaves real rows on other devices alone and never treats them as a failed preview', async () => {
-  const { accept, session } = await openDelete();
+  const { accept, session, router, bindings } = await openDelete();
   const other = { ...session, deviceLinkDeviceId: 'other' };
   remoteProjectsStore.setDeviceSessions('other', 'Other', [other]);
-  expect(captureFailedPreviewDiscard(other)).toBeUndefined();
-  expect(captureFailedPreviewDiscard({ id: sessionId })).toBeUndefined();
-  await accept();
+  bindings.viewedSessionDeviceId = 'other';
+  const forget = vi.fn();
+  const unsubscribe = subscribeRemoteSessionRemoval(forget);
+  try {
+    await accept();
+    expect(forget).not.toHaveBeenCalled();
+  } finally {
+    unsubscribe();
+  }
+  expect(router.state.location.pathname).toBe('/cc-agent/' + sessionId);
   expect(remoteProjectsStore.getDeviceSessions('other')).toHaveLength(1);
   expect(remoteProjectsStore.getSessionDeviceId(sessionId)).toBe('other');
   expect(invoke).not.toHaveBeenCalled();
@@ -198,6 +212,7 @@ it('bulk delete preflights and writes only the real task in a mixed selection', 
   const navigate = vi.fn();
   await loadSidebarCallback('handleBulkDelete', {
     ...bindings, bulkActionPending: null, selectedSessions: [session, real],
+    sessions: [], allSessionsForAttention: [], remoteProjectSessions: [session, real],
     confirmDialog: async () => true, summarizeWorktreesForRemoval: summarize, setBulkActionPending: vi.fn(),
     sidebarScrollRef: { current: null }, getVisibleSidebarSessionIds: () => [sessionId, real.id],
     makerChatStore: { closeSessionQuery: vi.fn(), purgeSession },
@@ -210,4 +225,53 @@ it('bulk delete preflights and writes only the real task in a mixed selection', 
   expect(purgeSession).toHaveBeenCalledExactlyOnceWith(real.id);
   expect(records).toEqual([]);
   expect(navigate).toHaveBeenCalledWith('/cc-agent/next');
+});
+
+it.each([undefined, 'second-device'])('refuses an ambiguous bulk selection with the same id on %s', async otherDevice => {
+  const { session, bindings } = await openDelete();
+  const other = { ...session, deviceLinkDeviceId: otherDevice };
+  const rows = {
+    sessions: otherDevice ? [] : [other], allSessionsForAttention: [],
+    remoteProjectSessions: otherDevice ? [other, session] : [session],
+  };
+  const sessionsById = loadSidebarCallback('sessionsById', rows)();
+  const selectedSessions = loadSidebarCallback('selectedSessions', {
+    sessionsById, selectedSessionIds: new Set([other.id]),
+  })();
+  const confirmDialog = vi.fn(async () => true);
+  const error = vi.fn();
+  await loadSidebarCallback('handleBulkDelete', {
+    ...bindings, ...rows, bulkActionPending: null, selectedSessions, confirmDialog, toast: { error },
+  })();
+  expect(error).toHaveBeenCalledWith('ccAgent.sidebar.deleteFailed');
+  expect(confirmDialog).not.toHaveBeenCalled();
+  expect(remove).not.toHaveBeenCalled();
+  expect(invoke).not.toHaveBeenCalled();
+  expect(records).toEqual([failed]);
+});
+
+it.each([undefined, 'other'])('never deletes the real row on %s through a conflicting preview', async otherDevice => {
+  const { cancel, bindings, session } = await openDelete();
+  cancel();
+  bindings.setConfirm.mockClear();
+  const other = { ...session, deviceLinkDeviceId: otherDevice };
+  await loadSidebarCallback('handleActionClick', bindings)(sessionId, 'delete', undefined, other);
+  expect(bindings.toast.error).toHaveBeenCalledWith('ccAgent.sidebar.deleteFailed');
+  expect(bindings.setConfirm).not.toHaveBeenCalled();
+  expect(bindings.resolveWorktreeRemovalPreflight).not.toHaveBeenCalled();
+  expect(remove).not.toHaveBeenCalled();
+  expect(records).toEqual([failed]);
+});
+
+it('refuses deletion of an in-flight standalone creation', async () => {
+  const { cancel, bindings, session } = await openDelete();
+  cancel();
+  const preview = remoteProjectsStore.getCreationPreview(sessionId)!;
+  remoteProjectsStore.setCreationPreview({ ...preview, dispatching: true, editAfterFailure: undefined });
+  bindings.setConfirm.mockClear();
+  await loadSidebarCallback('handleActionClick', bindings)(sessionId, 'delete', undefined, session);
+  expect(bindings.setConfirm).not.toHaveBeenCalled();
+  expect(bindings.toast.error).toHaveBeenCalledWith('ccAgent.sidebar.deleteFailed');
+  expect(remove).not.toHaveBeenCalled();
+  expect(invoke).not.toHaveBeenCalled();
 });
