@@ -1,12 +1,13 @@
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { SupportedLocale } from '../../../desktop/src/shared/locale.js';
 import type { HostAssemblyContext, HostFamilyAssembly } from '../assembly/context.js';
 import { HOST_FAMILY_ASSEMBLY, assembleHostFamilies, assembledResultFields } from '../assembly/manifest.js';
+import { attachNativeInternalBindings } from '../assembly/native-internal-ipc.js';
 import { BOT_DIRECTORY_RESULT_FIELDS, botDirectoryIpcBindings, type BotDirectoryDeps } from './bot-directory.js';
 import { BOT_IM_SETTINGS_RESULT_FIELDS, botImSettingsIpcBindings, type BotImSettingsDeps } from './bot-im-settings.js';
 import { BOT_PROFILES_RESULT_FIELDS, botProfilesIpcBindings, type BotProfilesDeps } from './bot-profiles.js';
 import { builtinApiKeyFamilyBindings, type BuiltinApiKeyFamilyDeps } from './builtin-api-key.js';
-import { CINDY_MEDIA_RESULT_FIELDS, cindyMediaIpcBindings, type CindyMediaDeps } from './cindy-media.js';
 import { CLOUD_COMPUTER_RESULT_FIELDS, cloudComputerIpcBindings, type CloudComputerDeps } from './cloud-computer.js';
 import { DATABASE_SIZE_WARNING_RESULT_FIELDS, databaseSizeWarningIpcBindings, type DatabaseSizeWarningDeps } from './database-size-warning.js';
 import { GIT_WORKTREE_RESULT_FIELDS, gitWorktreeIpcBindings, type GitWorktreeDeps } from './git-worktree.js';
@@ -39,7 +40,10 @@ import { SKILLHUB_RESULT_FIELDS, skillhubIpcBindings, type SkillhubIpcDeps } fro
 
 type HostBindingContext = HostIpcHandlerContext & {
   readonly uiLocale?: SupportedLocale;
+  readonly paging?: { connection: string; sequence: number; clientVersion: string };
   readonly registerReplyCheck?: (check: () => boolean) => void;
+  readonly platformClient?: Pick<ReturnType<typeof import('../platform/client-bridge.js').createPlatformClientBridge>, 'readPluginTransfer'> &
+    Partial<Pick<ReturnType<typeof import('../platform/client-bridge.js').createPlatformClientBridge>, 'captureCindyFileWindow' | 'captureLibraryPickWindow' | 'captureSetupWindow' | 'requestMaintenanceDirectory'>>;
 };
 export type { HostBindingContext as HostIpcHandlerContext };
 export type HostIpcBinding = (args: readonly unknown[], ctx: HostBindingContext) => unknown;
@@ -52,7 +56,6 @@ const INLINE_HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...BOT_DIRECTORY_RESULT_FIELDS,
   ...BOT_IM_SETTINGS_RESULT_FIELDS,
   ...BOT_PROFILES_RESULT_FIELDS,
-  ...CINDY_MEDIA_RESULT_FIELDS,
   ...CLOUD_COMPUTER_RESULT_FIELDS,
   ...DATABASE_SIZE_WARNING_RESULT_FIELDS,
   ...GIT_WORKTREE_RESULT_FIELDS,
@@ -97,7 +100,6 @@ export type HostIpcBindingsDeps =
   & BotImSettingsDeps
   & BotProfilesDeps
   & BuiltinApiKeyFamilyDeps
-  & CindyMediaDeps
   & CloudComputerDeps
   & DatabaseSizeWarningDeps
   & GitWorktreeDeps
@@ -126,13 +128,27 @@ export type HostIpcBindingsDeps =
   & PluginMarketIpcDeps
   & SkillhubIpcDeps;
 
-export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<string, Record<string, HostIpcBinding>> {
+export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps, assembly?: HostAssemblyContext): Record<string, Record<string, HostIpcBinding>> {
+  if (assembly) {
+    deps = {
+      ...deps,
+      cachedServerIcon: assembly.captureCachedServerIconOperation,
+      isWorktreeTurnRunning: deps.isWorktreeTurnRunning ?? ((sessionId, worktreePath) => {
+        const check = assembly.worktreeWrites.isWorktreePathBusy;
+        if (!check) {
+          throwIpcError('UNSUPPORTED_CAPABILITY', 'Worktree turn busy check is not available');
+        }
+        return check(sessionId, worktreePath);
+      }),
+      onWorktreeChanged: deps.onWorktreeChanged ?? ((sessionId, owner) =>
+        assembly.worktreeWrites.publishWorktreeChanged?.(sessionId, owner)),
+    };
+  }
   return {
     'bot-directory': botDirectoryIpcBindings(deps),
     'bot-im-settings': botImSettingsIpcBindings(deps),
     'bot-profiles': botProfilesIpcBindings(deps),
     'builtin-api-key': builtinApiKeyFamilyBindings(deps),
-    'cindy-media': cindyMediaIpcBindings(deps),
     'cloud-computer': cloudComputerIpcBindings(deps),
     'database-size-warning': databaseSizeWarningIpcBindings(deps),
     'git-worktree': gitWorktreeIpcBindings(deps),
@@ -184,5 +200,6 @@ export function createHostIpcBindings(
   manifest: readonly HostFamilyAssembly[] = HOST_FAMILY_ASSEMBLY,
 ): Record<string, HostIpcBinding> {
   if (!assembly) throw new Error('createHostIpcBindings needs the Host assembly context');
-  return mergeHostIpcBindings(assembleHostFamilies(manifest, assembly, createHostIpcFamilyBindings(deps)));
+  return attachNativeInternalBindings(
+    mergeHostIpcBindings(assembleHostFamilies(manifest, assembly, createHostIpcFamilyBindings(deps, assembly))), manifest, assembly);
 }

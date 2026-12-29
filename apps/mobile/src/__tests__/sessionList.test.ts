@@ -1,5 +1,8 @@
 import { performance } from 'node:perf_hooks';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
+import { archivedPageNeedsScheduleHistory, loadDeviceSessionScheduleIndex, loadSharedSessionScheduleIndex, invalidateScheduleIndexForDevice } from '@/session/scheduleIndex';
+import { mergeAutomationItems } from '@/session/homeSections';
 import { resolveMobileSessionRowStatus } from '@/session/sessionRightStatus';
 import { i18n } from '@/i18n';
 import {
@@ -26,7 +29,9 @@ beforeAll(async () => {
 });
 
 it('translates repeated list labels once per build and refreshes on language changes', async () => {
-  const spy = vi.spyOn(i18n, 't');
+  const { translator } = i18n as unknown as { translator: { translate: (...args: unknown[]) => unknown } };
+  i18n.addResource('zh-CN', 'common', 'sessionListTest.reset', '');
+  const spy = vi.spyOn(translator, 'translate');
   try {
     const translate = createSessionListTranslator();
     const first = translate('devices.detail.filter.active');
@@ -219,10 +224,14 @@ describe('sessionList', () => {
 
   it('shows the same plugin task running, awaiting a response and completed in the remote list', () => {
     const page = session('page', { source: 'plugin-page', deviceLinkDeviceId: 'provider', _count: { messages: 0 } });
-    const render = (phase: RemoteSession['pluginPageActivityPhase'], preview: string, doneUnread = false) => {
+    const render = (
+      phase: RemoteSession['pluginPageActivityPhase'],
+      preview: string,
+      livePhase?: 'completed' | 'error',
+    ) => {
       const [section] = buildRemoteSessionSections([{ ...page, pluginPageActivityPhase: phase, preview }], Date.now(), {
-        liveActivityIndex: new Map(doneUnread ? [['page', {
-          sessionId: 'page', phase: 'completed', attention: true, compactDetail: '',
+        liveActivityIndex: new Map(livePhase ? [['page', {
+          sessionId: 'page', phase: livePhase, attention: true, compactDetail: '',
         }]] : []),
       });
       const item = section.data[0];
@@ -231,7 +240,8 @@ describe('sessionList', () => {
     };
     expect(render('running', '正在检查第 2 页')).toEqual(['正在检查第 2 页', 'running']);
     expect(render('needs-interaction', '上一步进展')).toEqual(['等待你处理', 'awaiting']);
-    expect(render('completed', '已检查 3 页', true)).toEqual(['已检查 3 页', 'done']);
+    expect(render('completed', '已检查 3 页', 'completed')).toEqual(['已检查 3 页', 'done']);
+    expect(render('completed', '已检查 3 页', 'error')).toEqual(['已检查 3 页', 'done']);
     expect(render('completed', '已检查 3 页')).toEqual(['已检查 3 页', 'time']);
   });
 
@@ -281,6 +291,60 @@ describe('sessionList', () => {
       unreadCount: 1,
       running: true,
     });
+  });
+
+  it('resolves visible archive sessions across the device window on Home refresh and detail re-entry', async () => {
+    const schedules = ['weekly', 'other'].map(id => ({ id, name: 'Weekly', status: 'active' }));
+    const runs = Array.from({ length: 52 }, (_, i) => ({
+      sessionId: `session-${i}`, runId: `run-${i}`, scheduleName: 'Weekly',
+      scheduleId: i < 2 || i >= 46 ? 'weekly' : 'other',
+      status: 'success', firedAt: i + 1, readAt: i + 2,
+    }));
+    const invoke = vi.fn(async (_device: string, channel: string, args: { compact?: boolean }[]) => {
+      if (channel === 'maker:schedule:list') return schedules;
+      if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: args[0]?.compact ? runs.slice(-50) : runs };
+      throw new Error(channel);
+    }) as unknown as RemoteInvoke;
+    const device = 'home-archive';
+    const groups = (index: Awaited<ReturnType<typeof loadDeviceSessionScheduleIndex>>, withBindings = false) => {
+      const items = runs.map(row => toRemoteSessionListItem(session(row.sessionId, {
+        title: '[Schedule] Weekly', source: 'scheduler', status: 'archived', deviceLinkDeviceId: device,
+        ...(withBindings ? { archivedSchedule: { id: row.scheduleId, name: row.scheduleName } } : {}),
+      }), 100, index));
+      const secondDevice = items.slice(-2).map(item => ({
+        ...item, session: { ...item.session, id: `second-${item.session.id}`, deviceLinkDeviceId: 'second' },
+      }));
+      return mergeAutomationItems([...items, ...secondDevice], 100).map(item => item.automationGroup);
+    };
+    const expected = runs.filter(run => run.scheduleId === 'weekly').map(run => run.sessionId).sort();
+    const compact = groups(await loadDeviceSessionScheduleIndex(device, invoke));
+    expect(compact.map(group => group?.sessionCount)).toEqual([2, 44, 6, 2]);
+    const page = runs.map(row => session(row.sessionId, {
+      source: 'scheduler', deviceLinkDeviceId: device, archivedSchedule: { id: row.scheduleId, name: row.scheduleName },
+    }));
+    const pageIds = page.map(row => row.id);
+    const unbound = session('orphan', { source: 'scheduler', deviceLinkDeviceId: device, archivedSchedule: null });
+    const legacy = session('legacy', { source: 'scheduler', deviceLinkDeviceId: device });
+    expect(archivedPageNeedsScheduleHistory(device, [...pageIds, unbound.id], [...page, unbound, legacy])).toBe(false);
+    expect(archivedPageNeedsScheduleHistory(device, [legacy.id], [legacy])).toBe(true);
+    expect(archivedPageNeedsScheduleHistory('other-device', [legacy.id], [legacy])).toBe(false);
+    const pageGroups = groups(await loadDeviceSessionScheduleIndex(device, invoke), true);
+    expect(pageGroups.map(group => group?.sessionCount)).toEqual([8, 44, 2]);
+    expect(pageGroups[0]?.sessionIds.slice().sort()).toEqual(expected);
+    const loadArchive = () => loadDeviceSessionScheduleIndex(device, invoke, undefined, true);
+    const assertComplete = (index: Awaited<ReturnType<typeof loadArchive>>) => {
+      const archived = groups(index);
+      expect(archived).toHaveLength(3);
+      expect(archived.map(group => group?.sessionCount)).toEqual([8, 44, 2]);
+      expect(archived[0]?.sessionIds.slice().sort()).toEqual(expected);
+    };
+    assertComplete(await loadArchive());
+    invalidateScheduleIndexForDevice(device);
+    const refreshed = await loadArchive();
+    assertComplete(refreshed);
+    const maker = createMobileMakerTransport({ deviceId: device, invoke });
+    expect(await loadSharedSessionScheduleIndex(device, maker, undefined, { includeHistory: true })).toBe(refreshed);
+    expect(groups(await loadDeviceSessionScheduleIndex(device, invoke))).toEqual(compact);
   });
 
   it('groups multiple automation-generated sessions from the same schedule', () => {

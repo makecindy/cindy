@@ -460,6 +460,26 @@ describe('make_xlsx', () => {
     expect(wb.worksheets.map((w) => w.name)).toEqual(['a_b_c', 'a_b_c_2']);
   });
 
+  it('工作表重名追加后缀时不截断字符，返回的表名能从文件原样读回', async () => {
+    const client = await connect();
+    const prefix = 'A'.repeat(28);
+    const apple = `${prefix}🍎`;
+    const smile = `${prefix}😀`;
+    const fits = `${prefix.slice(1)}🍎`;
+    const names = [apple, apple, smile, smile, fits, fits];
+    const expected = [apple, `${prefix}_2`, smile, `${prefix}_3`, fits, `${fits}_2`];
+    const result = await callTool(client, 'make_xlsx', {
+      sheets: names.map((name, i) => ({ name, rows: [[i + 1]] })),
+      outPath: 'unique-names.xlsx',
+    });
+    expect(result.ok).toBe(true);
+    expect(result.sheets).toEqual(expected.map(name => ({ name, rows: 1 })));
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.readFile(result.path as string);
+    expect(wb.worksheets.map(sheet => sheet.name)).toEqual(expected);
+    expect(wb.worksheets.map(sheet => sheet.getCell('A1').value)).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+
   it('工作表名按 Excel 的大小写不敏感语义去重,保留展示名称', async () => {
     const client = await connect();
     const result = await callTool(client, 'make_xlsx', {
@@ -1533,7 +1553,8 @@ describe('render_pdf', () => {
 
   it('htmlPath 走边界校验后把已验证字节交给 host,不再传可变路径', async () => {
     const seen: DocsPdfRenderInput[] = [];
-    await fs.writeFile(path.join(workdir, 'src.html'), '<p>x</p>', 'utf-8');
+    const html = '<p>x</p><script src="./app.js"></script>';
+    await fs.writeFile(path.join(workdir, 'src.html'), html, 'utf-8');
     const client = await connect({
       renderHtmlToPdf: async (input) => {
         seen.push(input);
@@ -1548,7 +1569,7 @@ describe('render_pdf', () => {
     expect(result.ok).toBe(true);
     expect(seen[0]!.html).toBeUndefined();
     expect(seen[0]!.htmlBytes).toBeDefined();
-    expect(Buffer.from(seen[0]!.htmlBytes!).toString('utf8')).toBe('<p>x</p>');
+    expect(Buffer.from(seen[0]!.htmlBytes!).toString('utf8')).toBe(html);
   });
 
   it('htmlPath 按 BOM 解码 UTF-16 后再交给资源扫描与渲染', async () => {
@@ -2975,5 +2996,19 @@ describe('工具错误遥测', () => {
     });
     await callTool(client, 'read_sheet', { path: 'ghost.csv' });
     expect(warn).toHaveBeenCalled();
+  });
+
+  it('authorizeCall.run 抛出自带 code 的错误时保留原错误码', async () => {
+    const client = await connect({
+      authorizeCall: async () => ({
+        ok: true,
+        run: async () => {
+          throw new DocsPathError('PATH_NOT_ALLOWED', '路径控制权已变更', '请重试');
+        },
+      }),
+    });
+    const result = await callTool(client, 'make_docx', { outPath: 'a.docx', markdown: 'hi' });
+    expect(result.ok).toBe(false);
+    expect(result.errorCode).toBe('PATH_NOT_ALLOWED');
   });
 });

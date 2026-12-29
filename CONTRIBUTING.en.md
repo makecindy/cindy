@@ -22,6 +22,12 @@ is outside the scope of this repository.
   installed through SkillHub or manually. Do not put credentials in Git
   configuration or repository files.
 
+## Finding code contributors
+
+Find the change in [merged pull requests](https://github.com/makecindy/cindy/pulls?q=is%3Apr+is%3Amerged) and open the PR’s **Commits** tab to see who authored each commit. You can also browse the repository’s [commit history](https://github.com/makecindy/cindy/commits/main/).
+
+Code contributions and feedback credits are tracked separately. Merging a PR or releasing the change does not automatically add code contributors to the [wall](CONTRIBUTORS.md).
+
 ## Crediting feedback
 
 People who report bugs or suggest features on GitHub Issues, X, or Discord can confirm their preferred public credit in the original conversation. A nickname is enough for the wall. For Git co-authorship, supply a name and public commit email (a GitHub noreply address works). Omit the record for anonymous or unconfirmed credits.

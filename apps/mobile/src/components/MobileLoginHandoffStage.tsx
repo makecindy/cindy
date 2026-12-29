@@ -30,13 +30,13 @@ import { ThemeOverrideProvider, useTheme } from '@/theme';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { resolveLoginWindowSurface } from '@/auth/loginGroupPlacement';
 
-const heroAsset = require('../../assets/login/login-hero.png');
+const heroAsset = require('../../assets/login/login-hero.webp');
 const sloganAsset = require('../../assets/login/login-slogan.png');
 const sloganDarkAsset = require('../../assets/login/login-slogan-dark.png');
 const wordmarkAsset = require('../../assets/login/login-wordmark.png');
 const wordmarkDarkAsset = require('../../assets/login/login-wordmark-dark.png');
-const heroPadPortraitAsset = require('../../assets/login/login-hero-pad-portrait.png');
-const heroPadLandscapeAsset = require('../../assets/login/login-hero-pad-landscape.png');
+const heroPadPortraitAsset = require('../../assets/login/login-hero-pad-portrait.webp');
+const heroPadLandscapeAsset = require('../../assets/login/login-hero-pad-landscape.webp');
 
 export function useLoginSurface(): LoginSurfaceLayout {
   const window = useAdaptiveWindow();

@@ -9,9 +9,10 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/c
 import { createChatGroupQuote } from '../chatGroupQuote.js';
 import { ChatResponseError } from '../chatServerErrors.js';
 import { createChatGroupProjection, type ChatRequest, type Member, type Message, type Room, type Snapshot } from '../chatServerGroupCore.js';
-import { createChatServerAgentTools } from '../chatServerAgentTools.js';
+import { createChatServerAgentTools, type GroupPluginMarket } from '../chatServerAgentTools.js';
 import { createGroupToolAuthorityRegistry, GroupToolDenial } from '../botGroupToolAuthorizationCore.js';
 import { createGroupChatToolCallbacks } from '../../mcp-integrations/groupChatToolCallbacks.js';
+import { buildWireMessageSourceNote } from '../messageSourceNote.js';
 
 const SELF_ID = '10000000-0000-4000-8000-000000000001';
 const PEER_HUMAN_ID = '10000000-0000-4000-8000-000000000002';
@@ -193,10 +194,12 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
   function createHarness(
     opts: {
       supportsMessageSearch?: boolean;
+      pluginMarket?: GroupPluginMarket;
       canPostAsBot?: (actorId: string) => boolean;
       ensureAssistantSessionsReady?: () => Promise<void>;
       assistantSessions?: () => Record<string, { sessionId: string }>;
       extraRooms?: Room[];
+      extraMembers?: Member[];
       onSnapshot?: (roomId: string) => void;
       onSharePost?: () => void;
       legacySearchOverride?: (roomId: string, url: URL) => Message[];
@@ -404,7 +407,7 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       if (!room) throw new Error('CONVERSATION_NOT_FOUND');
       return {
         room,
-        members: MEMBERS,
+        members: opts.extraMembers ? [...MEMBERS, ...opts.extraMembers] : MEMBERS,
         messages: messagesByRoom.get(roomId) ?? [],
         cursor: '12',
       };
@@ -429,6 +432,11 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
         guard?.check?.();
         return api(`/conversations/${roomId}/messages`, 'POST', body, actorId);
       },
+      async postReaction(roomId, messageId, body, actorId, guard) {
+        if (guard?.prepare) await guard.prepare();
+        guard?.check?.();
+        return api(`/conversations/${roomId}/messages/${messageId}/reactions`, 'POST', body, actorId);
+      },
       changed,
       recentSnapshot: snapshotOf,
       quoteSnapshot: createChatGroupQuote(api, projection),
@@ -449,6 +457,7 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
 
     const callbacks = createGroupChatToolCallbacks({
       getService: () => service,
+      pluginMarket: opts.pluginMarket,
       withAccountDataAccess: async (_sessionId, op) => op(async () => undefined),
       authorizeGroupLane: (sessionId, botId) =>
         authorityRegistry.authorizeGroupTool(sessionId, botId, 'owner-action'),
@@ -1083,7 +1092,80 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     expect(conflictAttempt).toMatchObject({ ok: false, errorCode: 'QUOTE_UNAVAILABLE' });
   });
 
-  it.each(['quoted main message', 'thread reply', 'cached main retry'] as const)(
+  it.each(['main', 'thread'])('sends a public plugin as the teammate and retries the same %s payload', async lane => {
+    const pluginId = 'c' + 'a'.repeat(24);
+    const url = 'https://share.example/s/' + 'a'.repeat(32);
+    const lookup = vi.fn().mockResolvedValue('public');
+    const share = vi.fn().mockResolvedValue(url);
+    const posts: Record<string, unknown>[] = [];
+    const h = createHarness({ pluginMarket: { lookup, share }, onPostMessage: (_room, payload) => {
+      posts.push(payload);
+      if (posts.length === 1) throw Error('ECONNRESET');
+    } });
+    const input = { callerSessionId: 'bot-private', asTeammate: true, groupId: ROOM_ALPHA, pluginId, text: '试试这个', idempotencyKey: 'retry-card' };
+    const send = () => lane === 'main' ? h.callbacks.sendMessage(input) : h.callbacks.replyThread({ ...input, targetMessageId: MSG_THREAD_REPLY_1 });
+    expect((await send()).ok).toBe(false);
+    expect((await send()).ok).toBe(true);
+    expect(posts).toHaveLength(2);
+    expect(posts[0]).toMatchObject({ content: [{ type: 'text', text: '试试这个\n' + url }] });
+    expect(posts[1]).toEqual(posts[0]);
+    expect(share).toHaveBeenCalledExactlyOnceWith(pluginId);
+    expect(h.requests.filter(req => req.method === 'POST').map(req => req.actorId)).toEqual([BOT_ACTOR_ID, BOT_ACTOR_ID]);
+  });
+
+  it.each(['main', 'thread'])('coalesces concurrent %s plugin shares while checking both callers', async lane => {
+    const pluginId = 'c' + 'a'.repeat(24);
+    let finish!: (url: string) => void;
+    const pending = new Promise<string>(resolve => { finish = resolve; });
+    const lookup = vi.fn().mockResolvedValue('public');
+    const share = vi.fn().mockReturnValueOnce(pending).mockResolvedValue('https://share.example/s/' + 'b'.repeat(32));
+    const h = createHarness({ pluginMarket: { lookup, share } });
+    const input = { groupId: ROOM_ALPHA, asBotId: 'bot-nova', pluginMarket: { lookup, share }, pluginId, text: '试试这个', idempotencyKey: 'concurrent-card' };
+    const send = () => lane === 'main' ? h.service.sendMessage(input) : h.service.replyThread({ ...input, targetMessageId: MSG_MAIN_USER });
+    const first = send();
+    await vi.waitFor(() => expect(share).toHaveBeenCalledTimes(1));
+    const second = send();
+    await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(2));
+    finish('https://share.example/s/' + 'a'.repeat(32));
+    expect((await Promise.all([first, second])).map(result => result.ok)).toEqual([true, true]);
+    expect(share).toHaveBeenCalledTimes(1);
+    const posts = h.requests.filter(req => req.method === 'POST');
+    expect(posts).toHaveLength(2);
+    expect(posts[1].body).toEqual(posts[0].body);
+  });
+
+  it.each(['main', 'thread'])('rechecks enterprise access before a plugin-only %s retry and never creates a public share', async lane => {
+    const pluginId = 'c' + 'b'.repeat(24);
+    const lookup = vi.fn().mockResolvedValueOnce('organization').mockResolvedValue(null);
+    const share = vi.fn();
+    const h = createHarness({ pluginMarket: { lookup, share } });
+    const input = { callerSessionId: 'bot-private', asTeammate: true, groupId: ROOM_ALPHA, pluginId, text: '', idempotencyKey: 'enterprise-retry' };
+    const send = () => lane === 'main' ? h.callbacks.sendMessage(input) : h.callbacks.replyThread({ ...input, targetMessageId: MSG_THREAD_REPLY_1 });
+    expect((await send()).ok).toBe(true);
+    expect((await send()).ok).toBe(false);
+    expect(h.requests.filter(req => req.method === 'POST')).toMatchObject([{ actorId: BOT_ACTOR_ID,
+      body: { content: [{ type: 'text', text: '[[cindy:org-plugin:' + pluginId + ']]' }] } }]);
+    expect(share).not.toHaveBeenCalled();
+  });
+
+  it('rejects local and inaccessible plugins, invalid targets and stale teammate grants before sharing', async () => {
+    const pluginId = 'c' + 'a'.repeat(24);
+    const lookup = vi.fn().mockResolvedValue(null);
+    const share = vi.fn();
+    let claimable = true;
+    const h = createHarness({ pluginMarket: { lookup, share }, canPostAsBot: () => claimable });
+    const input = { callerSessionId: 'bot-private', asTeammate: true, groupId: ROOM_ALPHA, text: '推荐', pluginId };
+    expect((await h.callbacks.sendMessage({ ...input, pluginId: 'local:dev' })).ok).toBe(false);
+    expect((await h.callbacks.replyThread({ ...input, targetMessageId: 'no' })).ok).toBe(false);
+    expect(lookup).not.toHaveBeenCalled();
+    expect((await h.callbacks.sendMessage(input)).ok).toBe(false);
+    lookup.mockImplementation(async () => { claimable = false; return 'public'; });
+    expect((await h.callbacks.sendMessage(input)).ok).toBe(false);
+    expect(share).not.toHaveBeenCalled();
+    expect(h.requests.filter(req => req.method === 'POST')).toHaveLength(0);
+  });
+
+  it.each(['quoted main message', 'thread reply', 'cached main retry', 'reaction'] as const)(
     'blocks a companion %s if this installation loses eligibility during the final guard',
     async entry => {
       let claimable = true;
@@ -1099,7 +1181,16 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       });
       const outcome = await (entry === 'thread reply'
         ? h.service.replyThread({ ...input, targetMessageId: MSG_THREAD_REPLY_1, beforeWrite })
-        : h.service.sendMessage({ ...mainInput, beforeWrite }));
+        : entry === 'reaction'
+          ? h.service.setReaction({
+              groupId: ROOM_ALPHA,
+              asBotId: 'bot-nova',
+              messageId: MSG_MAIN_USER,
+              emoji: '👀',
+              present: true,
+              beforeWrite,
+            })
+          : h.service.sendMessage({ ...mainInput, beforeWrite }));
       expect(beforeWrite).toHaveBeenCalledTimes(1);
       expect(outcome).toMatchObject({ ok: false, errorCode: 'BOT_UNAVAILABLE' });
       expect(h.requests.filter(r => r.method === 'POST')).toHaveLength(entry === 'cached main retry' ? 1 : 0);
@@ -1142,7 +1233,8 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     }));
     for (const entry of ['private', 'forwarded', 'group'] as const) {
       const sessionId = entry === 'group' ? 'lane-owner' : 'bot-private';
-      const h = createHarness();
+      const pluginId = 'c' + 'k'.repeat(24);
+      const h = createHarness({ pluginMarket: { lookup: async () => 'organization', share: vi.fn() } });
       const authorizeCall = createDesktopTaskActionAuthorizer({
         input: () => ({
           key: entry, boundary: 'active-turn', ownerInput: entry === 'private', automatic: entry !== 'private',
@@ -1172,9 +1264,156 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
         expect(h.requests.filter(r => r.method === 'POST'), entry).toEqual([expect.objectContaining({
           route: `/conversations/${ROOM_BETA}/messages`, actorId: BOT_ACTOR_ID, body: expect.objectContaining({ mentions: [PEER_HUMAN_ID] }),
         })]);
+        const card = await client.callTool({ name: 'call_tool', arguments: { name: 'send_group_message', args: {
+          as_teammate: true, group_id: ROOM_BETA, plugin_id: pluginId,
+        } } });
+        const [sent] = card.content as Array<{ text: string }>;
+        expect(JSON.parse(sent.text), entry).toMatchObject({ ok: true, author_actor_id: BOT_ACTOR_ID });
+        expect(h.requests.at(-1)).toMatchObject({ actorId: BOT_ACTOR_ID, body: {
+          content: [{ type: 'text', text: '[[cindy:org-plugin:' + pluginId + ']]' }],
+        } });
       } finally {
         await client.close();
         await server.close();
+      }
+    }
+  });
+
+  it.each([undefined, MSG_MAIN_USER])('distinguishes a posted mention from confirmed teammate execution (quote %s)', async quoteMessageId => {
+    const peerId = '10000000-0000-4000-8000-000000000005';
+    const h = createHarness({ extraMembers: [{
+      ...MEMBERS.find(member => member.id === BOT_ACTOR_ID)!,
+      id: peerId, name: 'Pine', displayName: 'Pine', ownerActorId: PEER_HUMAN_ID, ownerName: 'Alice',
+    }] });
+    const result = await h.callbacks.sendMessage({
+      callerSessionId: 'bot-private', groupId: ROOM_ALPHA, asTeammate: true, text: 'Please review',
+      mentionActorIds: [BOT_ACTOR_ID, PEER_HUMAN_ID, peerId, peerId], quoteMessageId,
+    });
+    expect(result).toMatchObject({
+      ok: true, message_id: expect.any(String), quoted_message_id: quoteMessageId ?? null,
+      mentioned_teammate_actor_ids: [peerId], teammate_execution_status: 'unconfirmed',
+      note: expect.stringContaining('无法确认'),
+    });
+    expect(h.requests.filter(request => request.method === 'POST')).toEqual([
+      expect.objectContaining({ actorId: BOT_ACTOR_ID, body: expect.objectContaining({ mentions: [PEER_HUMAN_ID, peerId] }) }),
+    ]);
+  });
+
+  it.each([MSG_MAIN_USER, MSG_THREAD_REPLY_1])('reports an unconfirmed teammate mention in the existing thread via %s', async targetMessageId => {
+    const groupId = '20000000-0000-4000-8000-000000000091';
+    const peerId = '10000000-0000-4000-8000-000000000005';
+    const room = { ...makeRoom(groupId, 'Review'), response_mode: 'mentioned' as const };
+    const harness = createHarness({
+      extraRooms: [room],
+      extraMembers: [{ ...MEMBERS.find(member => member.id === BOT_ACTOR_ID)!, id: peerId, name: 'Pine', displayName: 'Pine' }],
+    });
+    const root = makeMessage({ id: MSG_MAIN_USER, seq: '10', authorId: PEER_HUMAN_ID });
+    delete root.replyCount;
+    harness.messagesByRoom.set(groupId, [root, makeMessage({
+      id: MSG_THREAD_REPLY_1, seq: '12', authorId: peerId, threadRootId: root.id,
+    })]);
+    const result = await harness.callbacks.replyThread({
+      callerSessionId: 'bot-private', groupId, targetMessageId, asTeammate: true, text: 'Review complete',
+      mentionActorIds: [BOT_ACTOR_ID, PEER_HUMAN_ID, peerId, peerId],
+    });
+    expect(harness.requests.filter(request => request.method === 'POST')).toEqual([
+      expect.objectContaining({
+        route: `/conversations/${groupId}/messages`, actorId: BOT_ACTOR_ID,
+        body: expect.objectContaining({ threadRootId: root.id, mentions: [PEER_HUMAN_ID, peerId] }),
+      }),
+    ]);
+    expect(result).toMatchObject({
+      ok: true, group_id: groupId, message_id: expect.any(String), author_actor_id: BOT_ACTOR_ID,
+      thread_root_id: root.id, created_new_thread: false,
+      mentioned_teammate_actor_ids: [peerId], teammate_execution_status: 'unconfirmed',
+      note: expect.stringContaining('无法确认'),
+    });
+  });
+
+  it('follows the group-thread reply hint as the teammate and mentions the sender actor', async () => {
+    const groupId = '20000000-0000-4000-8000-000000000092';
+    const senderActorId = '10000000-0000-4000-8000-000000000006';
+    const root = makeMessage({ id: MSG_MAIN_USER, seq: '10', authorId: PEER_HUMAN_ID });
+    delete root.replyCount;
+    const room = { ...makeRoom(groupId, 'Release'), response_mode: 'mentioned' as const };
+    const harness = createHarness({
+      extraRooms: [room],
+      extraMembers: [{ ...MEMBERS.find(member => member.id === BOT_ACTOR_ID)!, id: senderActorId, name: 'A', displayName: 'A' }],
+    });
+    harness.messagesByRoom.set(groupId, [
+      root,
+      makeMessage({ id: MSG_THREAD_REPLY_1, seq: '12', authorId: PEER_HUMAN_ID, threadRootId: root.id }),
+    ]);
+    const note = buildWireMessageSourceNote({ origin: {
+      kind: 'session', senderSessionId: 'group-lane-a', senderSessionTitle: '群话题 A',
+      senderBotId: 'bot-a', senderBotName: 'A',
+      groupThread: { groupId, groupName: 'Release', speakerId: senderActorId, speakerName: 'A',
+        threadRootId: root.id, replyAsTeammate: true },
+    } }, { sendToSession: { agentKind: 'claude-code', supportsRemote: true } });
+    expect(note).toContain('reply_group_thread');
+    expect(note).not.toContain('send_to_session');
+    const groupMatch = /group_id="([^"]+)"/.exec(note ?? '');
+    const targetMatch = /target_message_id="([^"]+)"/.exec(note ?? '');
+    const actorMatch = /mention_actor_ids=\["([^"]+)"\]/.exec(note ?? '');
+    expect(groupMatch?.[1]).toBe(groupId);
+    expect(targetMatch?.[1]).toBe(root.id);
+    expect(actorMatch?.[1]).toBe(senderActorId);
+    const result = await harness.callbacks.replyThread({
+      callerSessionId: 'bot-private',
+      groupId: groupMatch![1]!,
+      targetMessageId: targetMatch![1]!,
+      asTeammate: true,
+      text: '发布检查完成',
+      mentionActorIds: [actorMatch![1]!],
+    });
+    expect(harness.requests.filter(request => request.method === 'POST')).toEqual([
+      expect.objectContaining({
+        route: `/conversations/${groupId}/messages`,
+        actorId: BOT_ACTOR_ID,
+        body: expect.objectContaining({ threadRootId: root.id, mentions: [senderActorId] }),
+      }),
+    ]);
+    expect(result).toMatchObject({
+      ok: true, group_id: groupId, thread_root_id: root.id, author_actor_id: BOT_ACTOR_ID,
+      created_new_thread: false, mentioned_teammate_actor_ids: [senderActorId],
+      teammate_execution_status: 'unconfirmed', note: expect.stringContaining('无法确认'),
+    });
+  });
+
+  it('ignores unavailable mentions and replies outside the visible thread when reporting a new thread', async () => {
+    const harness = createHarness({ extraMessages: { [ROOM_BETA]: [
+      makeMessage({ id: MSG_MAIN_USER, seq: '10', authorId: PEER_HUMAN_ID }),
+      makeMessage({ id: MSG_THREAD_REPLY_1, seq: '11', authorId: SELF_ID, threadRootId: MSG_MAIN_USER, deleted: true }),
+      makeMessage({ id: MSG_SHARED, seq: '12', authorId: ASSISTANT_ID, threadRootId: MSG_MAIN_USER, content: [{
+        type: 'card', namespace: 'cindy.group-assistant', schemaRevision: 1, fallback: 'Choose a computer',
+        data: { type: 'executor_unavailable', reason: 'unbound', sourceMessageId: MSG_MAIN_USER, requesterId: PEER_HUMAN_ID },
+      }] }),
+    ] } });
+    const input = {
+      callerSessionId: 'bot-private', groupId: ROOM_BETA, targetMessageId: MSG_MAIN_USER, asTeammate: true, text: 'Review',
+    };
+    const denied = await harness.callbacks.replyThread({ ...input, mentionActorIds: ['10000000-0000-4000-8000-000000000099'] });
+    expect(denied).toMatchObject({ ok: false, errorCode: 'MENTION_UNAVAILABLE' });
+    expect(denied).not.toHaveProperty('teammate_execution_status');
+    expect(harness.requests.filter(request => request.method === 'POST')).toHaveLength(0);
+    expect(await harness.callbacks.replyThread(input)).toMatchObject({ ok: true, group_id: ROOM_BETA, created_new_thread: true });
+  });
+
+  it('omits teammate execution status for human sends and mentions without another teammate', async () => {
+    const h = createHarness();
+    for (const args of [
+      { asTeammate: false, mentionActorIds: [BOT_ACTOR_ID] },
+      { asTeammate: true, mentionActorIds: [BOT_ACTOR_ID, PEER_HUMAN_ID] },
+      { asTeammate: true },
+    ]) {
+      const input = { callerSessionId: 'bot-private', groupId: ROOM_ALPHA, text: 'Update', ...args };
+      for (const result of [
+        await h.callbacks.sendMessage(input),
+        await h.callbacks.replyThread({ ...input, targetMessageId: MSG_MAIN_USER }),
+      ]) {
+        expect(result.ok).toBe(true);
+        expect(result).not.toHaveProperty('teammate_execution_status');
+        expect(result).not.toHaveProperty('mentioned_teammate_actor_ids');
       }
     }
   });
@@ -1212,6 +1451,135 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     expect(h.requests.filter(r => r.method === 'POST' && r.route.endsWith('/messages')).at(-1)?.actorId).toBe(
       BOT_ACTOR_ID,
     );
+
+    const botReactAdd = await h.callbacks.setReaction({
+      callerSessionId: 'bot-private',
+      groupId: ROOM_ALPHA,
+      messageId: MSG_MAIN_USER,
+      emoji: '👀',
+      present: true,
+      asTeammate: true,
+    });
+    expect(botReactAdd).toMatchObject({
+      ok: true,
+      group_id: ROOM_ALPHA,
+      message_id: MSG_MAIN_USER,
+      emoji: '👀',
+      present: true,
+      actor_id: BOT_ACTOR_ID,
+    });
+    expect(h.requests.filter(r => r.method === 'POST' && r.route.endsWith('/reactions')).at(-1)).toMatchObject({
+      route: `/conversations/${ROOM_ALPHA}/messages/${MSG_MAIN_USER}/reactions`,
+      actorId: BOT_ACTOR_ID,
+      body: expect.objectContaining({ emoji: '👀', present: true }),
+    });
+
+    const botReactRemove = await h.callbacks.setReaction({
+      callerSessionId: 'bot-private',
+      groupId: ROOM_ALPHA,
+      messageId: MSG_MAIN_USER,
+      emoji: '👀',
+      present: false,
+      asTeammate: true,
+    });
+    expect(botReactRemove).toMatchObject({
+      ok: true,
+      group_id: ROOM_ALPHA,
+      message_id: MSG_MAIN_USER,
+      emoji: '👀',
+      present: false,
+      actor_id: BOT_ACTOR_ID,
+    });
+    expect(h.requests.filter(r => r.method === 'POST' && r.route.endsWith('/reactions')).at(-1)).toMatchObject({
+      route: `/conversations/${ROOM_ALPHA}/messages/${MSG_MAIN_USER}/reactions`,
+      actorId: BOT_ACTOR_ID,
+      body: expect.objectContaining({ emoji: '👀', present: false }),
+    });
+
+    releases.push(
+      authorityRegistry.registerGroupToolAuthority('lane-owner', {
+        botId: 'bot-nova',
+        mode: 'owner',
+        sourceGroup: { groupId: ROOM_ALPHA, name: 'Cindy 研发讨论' },
+        isCurrent: () => true,
+        validate: async () => undefined,
+      }),
+      authorityRegistry.registerGroupToolAuthority('lane-guest', {
+        botId: 'bot-nova',
+        mode: 'tools',
+        sourceGroup: { groupId: ROOM_ALPHA, name: 'Cindy 研发讨论' },
+        isCurrent: () => true,
+        validate: async () => undefined,
+      }),
+    );
+    expect(
+      await h.callbacks.setReaction({
+        callerSessionId: 'lane-owner',
+        messageId: MSG_MAIN_USER,
+        emoji: '👍',
+        present: true,
+        asTeammate: true,
+      }),
+    ).toMatchObject({ ok: true, group_id: ROOM_ALPHA, actor_id: BOT_ACTOR_ID });
+    expect(
+      await h.callbacks.setReaction({
+        callerSessionId: 'lane-guest',
+        messageId: MSG_MAIN_USER,
+        emoji: '👍',
+        present: true,
+        asTeammate: true,
+      }),
+    ).toMatchObject({ ok: false, errorCode: 'GROUP_AUTHORIZATION_REQUIRED' });
+
+    expect(
+      await h.callbacks.setReaction({
+        callerSessionId: 'ordinary-task',
+        groupId: ROOM_ALPHA,
+        messageId: MSG_MAIN_USER,
+        emoji: '👍',
+        present: true,
+        asTeammate: true,
+      }),
+    ).toMatchObject({ ok: false, errorCode: 'TEAMMATE_IDENTITY_UNAVAILABLE' });
+
+    expect(
+      await h.callbacks.setReaction({
+        callerSessionId: 'bot-paused-private',
+        groupId: ROOM_ALPHA,
+        messageId: MSG_MAIN_USER,
+        emoji: '👍',
+        present: true,
+        asTeammate: true,
+      }),
+    ).toMatchObject({ ok: false, errorCode: 'TEAMMATE_IDENTITY_UNAVAILABLE' });
+
+    const remoteHostedHarness = createHarness({ canPostAsBot: () => false });
+    expect(
+      await remoteHostedHarness.callbacks.setReaction({
+        callerSessionId: 'bot-private',
+        groupId: ROOM_ALPHA,
+        messageId: MSG_MAIN_USER,
+        emoji: '👍',
+        present: true,
+        asTeammate: true,
+      }),
+    ).toMatchObject({ ok: false, errorCode: 'BOT_UNAVAILABLE' });
+    expect(remoteHostedHarness.requests.filter(r => r.method === 'POST')).toEqual([]);
+
+    const nonMemberRoomId = '20000000-0000-4000-8000-000000000098';
+    const nonMemberHarness = createHarness({
+      extraRooms: [makeRoom(nonMemberRoomId, 'No Bot Room')],
+    });
+    expect(
+      await nonMemberHarness.service.setReaction({
+        groupId: nonMemberRoomId,
+        messageId: MSG_MAIN_USER,
+        emoji: '👍',
+        present: true,
+        asBotId: 'bot-missing',
+      }),
+    ).toMatchObject({ ok: false, errorCode: 'NOT_GROUP_MEMBER' });
+    expect(nonMemberHarness.requests.filter(r => r.method === 'POST')).toEqual([]);
 
     expect(
       await h.callbacks.sendMessage({

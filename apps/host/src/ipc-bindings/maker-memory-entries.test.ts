@@ -9,15 +9,31 @@ import {
   HOST_IPC_FAMILIES,
   hostIpcFingerprint,
 } from '@cindy/maker-shared/host-ipc-registry';
+import {
+  REMOTE_RESOURCE_PROTOCOL_VERSION,
+  sharedTaskGuestPeer,
+} from '@cindy/device-link';
+import {
+  MAKER_MEMORY_REMOTE_ACTION,
+  MAKER_MEMORY_REMOTE_COLLECTION_ID,
+  parseMakerMemoryRemoteEnvelope,
+  type MakerMemoryRemoteDetail,
+  type MakerMemoryRemoteReadResult,
+} from '@cindy/maker-shared/maker-memory-remote';
 import { USER_MEMORY_SCOPE_KEY, type AgentEvent, type Session } from '@cindy/maker-core';
 
 import {
+  activeOwnerScopeKey,
   getActiveDataOwnerPushStamp,
   isAppSessionBoundaryPending,
 } from '../../../desktop/src/main/appSessionState.js';
+import { RemoteResourceRegistry } from '../../../desktop/src/main/device-link/remoteResourceRegistry.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
-import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { botLearningTracker, createBotLearningTracker } from '../../../desktop/src/main/maker-ipc/botLearningTracker.js';
+import { createMakerMemoryEntriesService } from '../../../desktop/src/main/maker-ipc/makerMemoryEntriesService.js';
+import { createMakerMemoryRemoteProvider } from '../../../desktop/src/main/maker-ipc/makerMemoryRemoteResource.js';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
@@ -326,4 +342,145 @@ test('createHostMemoryReceipts shares the global botLearningTracker so V2 teamma
   const row = f.sqlite.prepare('SELECT agent_meta FROM messages WHERE client_id = ?').get('reply-bot-1') as { agent_meta: string };
   const meta = JSON.parse(row.agent_meta) as { botLearning?: Array<{ key: string; title: string; scope?: string }> };
   assert.deepEqual(meta.botLearning, [{ kind: 'memory', key: 'project_deploy.md', title: 'Deploy rules', action: 'created', scope: 'project' }]);
+});
+
+test('Host maker-memory remote resource serves own-account read/update/delete and enforces profile hold, owner, and shared-task guards', async (t) => {
+  const f = await setupFixture(t);
+  const userStore = await f.manager.getStore(USER_MEMORY_SCOPE_KEY, { skipDisabledCheck: true });
+  const seeded = await userStore.write({
+    type: 'feedback',
+    name: 'host-remote',
+    title: 'Host Remote Memory',
+    description: 'Editable over Device Link',
+    body: 'Initial host memory body.',
+  });
+
+  const registry = new RemoteResourceRegistry();
+  let held = false;
+  let ownerChanged = false;
+  let writeChecks = 0;
+  const provider = createMakerMemoryRemoteProvider((context, write) => {
+    const ownerScope = activeOwnerScopeKey();
+    const db = getCurrentDbClientSnapshot();
+    const assertCurrent = () => {
+      if (held) throw holdError('HOST_PROFILE_IN_USE_BY_DESKTOP: held');
+      if (write) context.assertWrite?.();
+      if (
+        ownerChanged
+        || isAppSessionBoundaryPending()
+        || activeOwnerScopeKey() !== ownerScope
+        || db !== getCurrentDbClientSnapshot()
+      ) {
+        throwIpcError('OWNER_CHANGED', 'Active memory entries account changed');
+      }
+    };
+    assertCurrent();
+    return createMakerMemoryEntriesService({
+      getManager: () => {
+        assertCurrent();
+        return f.manager;
+      },
+      resolveTaskScopeKey: async () => null,
+      captureOwner: () => ({ assertCurrent }),
+    });
+  });
+  registry.register(provider);
+
+  const client = { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: [] };
+  const assertWrite = () => {
+    writeChecks += 1;
+  };
+
+  const readRes = await registry.invoke(
+    { controllerDeviceId: 'own-macbook' },
+    {
+      client,
+      collectionId: MAKER_MEMORY_REMOTE_COLLECTION_ID,
+      actionId: MAKER_MEMORY_REMOTE_ACTION.READ,
+      input: { scope: 'user', filename: seeded.filename },
+    },
+  );
+  const readEnv = parseMakerMemoryRemoteEnvelope<MakerMemoryRemoteReadResult>(readRes.result);
+  assert.equal(readEnv?.ok, true);
+  if (!readEnv?.ok) throw new Error('expected ok');
+  assert.equal(readEnv.value.detail.body, 'Initial host memory body.');
+
+  const updateRes = await registry.invoke(
+    { controllerDeviceId: 'own-macbook', assertWrite },
+    {
+      client,
+      collectionId: MAKER_MEMORY_REMOTE_COLLECTION_ID,
+      actionId: MAKER_MEMORY_REMOTE_ACTION.UPDATE,
+      input: {
+        scopeKey: USER_MEMORY_SCOPE_KEY,
+        filename: seeded.filename,
+        title: 'Host Remote Memory v2',
+        body: 'Updated over Device Link.',
+        expectedUpdatedAt: readEnv.value.detail.updatedAt,
+      },
+    },
+  );
+  const updateEnv = parseMakerMemoryRemoteEnvelope<MakerMemoryRemoteDetail>(updateRes.result);
+  assert.equal(updateEnv?.ok, true);
+  if (!updateEnv?.ok) throw new Error('expected ok');
+  assert.equal(updateEnv.value.title, 'Host Remote Memory v2');
+  assert.ok(writeChecks >= 2);
+
+  held = true;
+  const heldRes = await registry.invoke(
+    { controllerDeviceId: 'own-macbook' },
+    {
+      client,
+      collectionId: MAKER_MEMORY_REMOTE_COLLECTION_ID,
+      actionId: MAKER_MEMORY_REMOTE_ACTION.READ,
+      input: { scope: 'user', filename: seeded.filename },
+    },
+  );
+  assert.equal(parseMakerMemoryRemoteEnvelope(heldRes.result)?.ok, false);
+  held = false;
+
+  ownerChanged = true;
+  const ownerRes = await registry.invoke(
+    { controllerDeviceId: 'own-macbook' },
+    {
+      client,
+      collectionId: MAKER_MEMORY_REMOTE_COLLECTION_ID,
+      actionId: MAKER_MEMORY_REMOTE_ACTION.READ,
+      input: { scope: 'user', filename: seeded.filename },
+    },
+  );
+  const ownerEnv = parseMakerMemoryRemoteEnvelope(ownerRes.result);
+  assert.equal(ownerEnv?.ok, false);
+  if (!ownerEnv || ownerEnv.ok) throw new Error('expected error envelope');
+  assert.equal(ownerEnv.code, 'OWNER_CHANGED');
+  ownerChanged = false;
+
+  const guestPeer = sharedTaskGuestPeer('shared-task-host', 'guest-1', 'b'.repeat(64));
+  await assert.rejects(
+    registry.invoke(
+      { controllerDeviceId: guestPeer },
+      {
+        client,
+        collectionId: MAKER_MEMORY_REMOTE_COLLECTION_ID,
+        actionId: MAKER_MEMORY_REMOTE_ACTION.READ,
+        input: { scope: 'user', filename: seeded.filename },
+      },
+    ),
+    { code: 'UNSUPPORTED_CAPABILITY' },
+  );
+
+  const deleteRes = await registry.invoke(
+    { controllerDeviceId: 'own-macbook', assertWrite },
+    {
+      client,
+      collectionId: MAKER_MEMORY_REMOTE_COLLECTION_ID,
+      actionId: MAKER_MEMORY_REMOTE_ACTION.DELETE,
+      input: {
+        scopeKey: USER_MEMORY_SCOPE_KEY,
+        filename: seeded.filename,
+        expectedUpdatedAt: updateEnv.value.updatedAt,
+      },
+    },
+  );
+  assert.deepEqual(parseMakerMemoryRemoteEnvelope(deleteRes.result), { ok: true, value: { deleted: true } });
 });

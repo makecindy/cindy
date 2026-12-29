@@ -245,14 +245,33 @@ it('preserves only official permission failures from a matching card result', as
   }
 });
 
-it('reports a personal app permission hint only on a confirmed CardKit refusal', async () => {
+it('reports only the scopes returned on a confirmed CardKit or message send refusal', async () => {
   const req = { op: 'create' as const, operationId: 'op', requestId: 'turn', cardId: 'card', revision: 1, card: {}, expiresAt: 1 };
-  for (const [state, missing, mapped] of [[{}, true, true], [{}, false, false], [{ entityId: 'entity' }, true, false]] as const) {
-    const error = new FeishuApiError({ code: 99991672, msg: 'denied', missingCardWritePermission: missing });
+  for (const [state, missingPermissions] of [
+    [{}, ['cardkit:card:write']],
+    [{}, []],
+    [{ entityId: 'entity' }, ['im:message:send_as_bot']],
+  ] as const) {
+    const error = new FeishuApiError({ code: 99991672, msg: 'denied', missingPermissions });
     const operation = applyCardKit({ callApi: vi.fn().mockRejectedValue(error) }, { chatId: 'room' },
       state, req, async () => {}, () => {}, [], 1);
-    if (mapped) await expect(operation).rejects.toThrow('CARD_PERMISSION_MISSING_PERSONAL_APP');
-    else await expect(operation).rejects.toBe(error);
+    await expect(operation).rejects.toMatchObject({ message: 'CARD_PERMISSION_MISSING_PERSONAL_APP', permissions: missingPermissions });
+  }
+});
+
+it('uses the app that received the CardKit refusal and omits identity if the binding changes', async () => {
+  const req = { op: 'create' as const, operationId: 'op', requestId: 'turn', cardId: 'card', revision: 1, card: {}, expiresAt: 1 };
+  const app = { appId: 'cli_0123456789abcdef', service: 'lark' as const };
+  const error = new FeishuApiError({ code: 99991672, msg: 'https://untrusted.example', missingPermissions: ['cardkit:card:write', 'im:chat:readonly'] });
+  for (const current of [app, { ...app, appId: 'cli_abcdef0123456789' }]) {
+    const linkApp = vi.fn().mockReturnValueOnce(app).mockReturnValue(current);
+    const operation = applyCardKit({ callApi: vi.fn().mockRejectedValue(error), getCardSetupApp: linkApp },
+      { chatId: 'room' }, {}, req, async () => {}, () => {}, [], 1);
+    await expect(operation).rejects.toMatchObject({
+      message: 'CARD_PERMISSION_MISSING_PERSONAL_APP',
+      appId: current === app ? app.appId : undefined,
+      service: current === app ? 'lark' : undefined,
+    });
   }
 });
 

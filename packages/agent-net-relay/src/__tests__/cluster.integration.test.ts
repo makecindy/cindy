@@ -461,6 +461,49 @@ describe('replicated official relay', () => {
     await expect(guest.directory()).rejects.toMatchObject({ code: 'GRANT_INVALID' });
   });
 
+  it('answers a guest account membership lookup on every replica right after approval, even on one that missed the network change', async () => {
+    const actors = { 'Bearer unit-owner': { accountId: 'owner-account', deviceId: 'owner' },
+      'Bearer accepting-computer': { accountId: 'guest-account', deviceId: 'accepting-computer' } };
+    const set = await replicaSet({ sharing: {
+      async authenticate(req) { const actor = actors[req.headers.authorization as keyof typeof actors];
+        if (!actor) throw new AppError('UNAUTHORIZED', 401, 'Unit auth rejected'); return { ...actor, networkId: NETWORK }; },
+      async authenticateAccount(req) {
+        if (req.headers.authorization !== 'AgentNetAccount second-computer') throw new AppError('AUTH_REQUIRED', 401, 'Unit account auth rejected');
+        return { accountId: 'guest-account', deviceId: 'second-computer' };
+      },
+      providers: { hostCapability: 'provider-share-v1', identityCards: {
+        async verify() { return { displayName: 'Unit verified person', avatarUrl: null, region: 'global' as const }; },
+        async inspect() { throw new Error('No cross-region fixture'); },
+      } },
+    } });
+    const a = await set.start('replica-a'), b = await set.start('replica-b');
+    const laggingId = Array.from({ length: 64 }, (_, i) => 'lagging-' + i)
+      .find(id => clusterOwner(NETWORK, [...set.backend.members(), { id, url: 'http://127.0.0.1:1' }])!.id !== id)!;
+    const subscribe = set.backend.onChange;
+    const hidden = vi.spyOn(set.backend, 'onChange').mockImplementation(listener => subscribe(entries => {
+      const visible = entries.filter(item => !item.key.startsWith('network:'));
+      if (visible.length) listener(visible);
+    }));
+    const lagging = await set.start(laggingId);
+    hidden.mockRestore();
+    await set.enroll(a, 'owner');
+    const home = clusterOwner(NETWORK, set.backend.members())!.id === 'replica-a' ? a : b, entry = home === a ? b : a;
+    const host = set.client(home, 'owner');
+    const call = async (relay: RelayHandle, target: string, method: string, input: unknown, authorization: string, proof = false) => {
+      const resource = API + '/sharing' + target, body = input === undefined ? '' : JSON.stringify(input);
+      const response = await fetch(relay.url + resource, { method, headers: { authorization, ...(body ? { 'content-type': 'application/json' } : {}),
+        ...(proof ? { 'x-agent-net-authorization': host.header(method, resource, body) } : {}) }, ...(body ? { body } : {}) });
+      return { status: response.status, body: await response.json() as any };
+    };
+    const link = await call(home, '/provider-shares/links', 'POST', { providerId: 'unit-provider', providerLabel: 'Provider', deviceName: 'Host',
+      identityCard: 'unit-verified-card' }, 'Bearer unit-owner', true);
+    const asked = await call(entry, '/provider-shares/requests', 'POST', { invitation: link.body.invitation, identityCard: 'unit-verified-card' }, 'Bearer accepting-computer');
+    expect((await call(home, '/provider-shares/requests/' + asked.body.requestId + '/approve', 'POST', {}, 'Bearer unit-owner', true)).status).toBe(200);
+    for (const relay of [lagging, entry, home])
+      expect((await call(relay, '/provider-shares/memberships', 'GET', undefined, 'AgentNetAccount second-computer')).body)
+        .toEqual({ memberships: [{ shareId: link.body.shareId, networkId: NETWORK, rootPublicKey: set.rootPublicKey }] });
+  });
+
   it('closes live guest sessions when a linked Device Link share is unlinked or moved to another host on another replica', async () => {
     let clock = Date.now();
     const actors = {
@@ -717,5 +760,104 @@ describe('replicated official relay: write contention', () => {
     expect(newer.sharingStorage().read()).toMatchObject({ linkedShares: [linked], bindings: [{ resourceId: 'task' }] });
     expect((await backend.snapshot()).find(entry => entry.key === 'sharing')?.value).toMatchObject({ linkedShares: [linked] });
     newer.close(); older.close();
+  });
+});
+
+describe('replicated official relay: sweep ownership', () => {
+  it('broadcasts offline and writes lastSeenAt only from the owning replica on sweep disconnect, and skips 1012 handoff', async () => {
+    const start = Date.now();
+    let clock = start;
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const set = await replicaSet({ now: () => clock });
+      await set.start('replica-a');
+      await set.start('replica-b');
+      const { home, entry, homeId } = set.roles();
+      const nonOwnerId = set.backend.members().find(m => m.id !== homeId)!.id;
+      await set.enroll(entry, 'owner');
+      await set.enroll(entry, 'member');
+
+      const ownerClient = set.client(home, 'owner');
+      const memberClient = set.client(home, 'member');
+      const memberLink = await memberClient.connect();
+      set.uplinks.push(memberLink);
+      const memberAnnounced = once(memberLink, 'directory');
+      memberLink.presence(true, ['files']);
+      await memberAnnounced;
+
+      clock += 5_000;
+      const ownerLink = await ownerClient.connect();
+      set.uplinks.push(ownerLink);
+      const ownerAnnounced = once(ownerLink, 'directory');
+      ownerLink.presence(true, ['files']);
+      await ownerAnnounced;
+      await vi.waitFor(() => expect(ownerLink.devices.find(d => d.certificate.deviceId === 'member')?.online).toBe(true));
+
+      const commits: Array<{ origin: string; keys: string[] }> = [];
+      const origCommit = set.backend.commit.bind(set.backend);
+      vi.spyOn(set.backend, 'commit').mockImplementation(async (input) => {
+        if (input.writes.length > 0) {
+          commits.push({ origin: input.origin, keys: input.writes.map(w => w.key) });
+        }
+        return origCommit(input);
+      });
+
+      const offlineViews: boolean[] = [];
+      ownerLink.on('directory', () => {
+        const m = ownerLink.devices.find(d => d.certificate.deviceId === 'member');
+        if (m) offlineViews.push(m.online);
+      });
+
+      const closed = once(memberLink, 'close');
+      clock = start + 90_001;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect((await closed)[0]).toBe(1001);
+      await vi.waitFor(() => expect(offlineViews).toEqual([false]));
+      await vi.waitFor(async () => {
+        const list = await ownerClient.directory();
+        expect(list.find(d => d.certificate.deviceId === 'member')?.lastSeenAt).toBe(start + 90_001);
+      });
+      expect(commits.some(c => c.origin.includes(nonOwnerId))).toBe(false);
+      expect(commits.filter(c => c.origin.includes(homeId) && c.keys.includes('network:' + NETWORK))).toHaveLength(1);
+
+      const commitsBeforeMove = commits.length;
+      const movedClose = once(ownerLink, 'close');
+      const takeoverId = set.joinerTakingOver('replica-takeover-');
+      await set.start(takeoverId);
+      expect((await movedClose)[0]).toBe(1012);
+      clock += 10_000;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(commits.length).toBe(commitsBeforeMove);
+      expect(offlineViews).toEqual([false]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('logs the last-seen stage and code when the owning replica cannot commit a sweep disconnect', async () => {
+    let clock = Date.now();
+    const logged: Array<{ fields: Record<string, unknown>; message: string }> = [];
+    const record = (fields: Record<string, unknown>, message: string) => { logged.push({ fields, message }); };
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const set = await replicaSet({ now: () => clock, logger: { info: record, warn: record, error: record } });
+      await set.start('replica-a');
+      await set.start('replica-b');
+      const { home } = set.roles();
+      await set.enroll(home, 'member');
+      const link = await set.client(home, 'member').connect();
+      set.uplinks.push(link);
+      const published = once(link, 'directory');
+      link.presence(true, ['files']);
+      await published;
+
+      vi.spyOn(set.backend, 'commit').mockImplementationOnce(async () => { throw new Error('/private/relay-secret'); });
+      const closed = once(link, 'close');
+      clock += 90_001;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect((await closed)[0]).toBe(1001);
+
+      await vi.waitFor(() => expect(logged.filter(entry => entry.message === 'agent-net state cleanup failed'))
+        .toEqual([{ fields: { stage: 'last-seen', code: 'STATE_UNAVAILABLE' }, message: 'agent-net state cleanup failed' }]));
+      expect(JSON.stringify(logged)).not.toContain('relay-secret');
+    } finally { vi.useRealTimers(); }
   });
 });

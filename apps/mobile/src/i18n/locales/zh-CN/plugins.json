@@ -102,6 +102,7 @@
   "computerAuthorization": "需要电脑上的回调",
   "oauthUpdateRequired": "请更新此手机上的 Cindy，以完成浏览器授权。",
   "computerAuthorizationHint": "此账号连接方式使用电脑本地回调。请使用此卡片的电脑入口完成连接，然后回到这里查看状态。",
+  "authorizationDisconnected": "与电脑的连接中断，无法确认授权结果。请在重新连接后重试。",
   "authorizationCheckHint": "请查看此配置步骤的状态；未确认的操作不会自动重发。",
   "connectionHost": "连接地址（HTTPS 域名）",
   "connectionToken": "连接密钥",
@@ -127,6 +128,9 @@
   "automationBoundModelSelectionUnsupported": "这台设备暂不支持覆盖绑定任务的模型、供应商或推理设置",
   "automationUnconfirmed": "保存结果尚未确认。请在电脑上查看自动化列表；这里不会重复创建。",
   "returnToPlugin": "返回插件",
+  "minimizePlay": "收起，回到对话",
+  "resumePlay": "继续玩 · {{title}}",
+  "endPlay": "结束试玩",
   "computerPreview": "来自电脑的网页预览",
   "previewFailed": "预览加载失败，请检查电脑连接和网页服务。",
   "unsupportedOperation": "当前版本不支持此操作。请在电脑上的插件详情中查看可用操作。",
@@ -148,6 +152,10 @@
     "computerSettings": "请在电脑端 Cindy 的「插件」中打开此插件详情，完成配置。",
     "computerSettingsTitle": "需在电脑上完成配置",
     "runtimeIssue": "插件上次运行异常，可重新打开或在任务中重试。",
+    "accountReconnect": {
+      "here": "请在「{{device}}」的 Cindy 中打开此插件重新连接，也可以稍后重试。",
+      "source": "此账号由另一个插件提供。请在「{{device}}」的 Cindy 中到那个插件里重新连接，也可以稍后重试。"
+    },
     "runtimeFused": "插件多次运行失败，已停止。关闭后重新启用，再试一次。",
     "status": {
       "offline": "电脑未连接，连接后可使用插件。",
@@ -187,6 +195,8 @@
   "mailAttaching": "正在添加附件…",
   "mailAttachFailed": "附件未能添加，请检查连接后重试。",
   "mailAttachTooLarge": "单个邮件附件不能超过 16 MB。",
+  "mailBodyTooLong": "正文超出长度上限，请删减后再发送。",
+  "mailBodyInvalidCharacter": "正文包含不支持的控制字符，请移除后再发送。",
   "mailRemoveAttachment": "移除 {{name}}",
   "management": {
     "checkResult": "核实结果",
@@ -293,6 +303,7 @@
       "networkSecretGhCliDetail": "主机按需读取本机 gh 登录令牌，并且只注入 GitHub API 请求；插件代码无法读取或保存令牌。若 gh 不可用，可在插件设置中配置备用 Personal Access Token。",
       "networkSecretOrganizationIdentity": "将使用你的 Cindy 企业身份作为凭证「{{name}}」",
       "networkSecretOrganizationIdentityDetail": "Cindy 会按需签发短时身份断言，仅由主机发送给明确列出的服务域名；插件代码无法读取或保存令牌。",
+      "networkSecretPublicIdentity": "使用 Cindy 身份：向插件后端提供此插件专属的固定 ID（不含邮箱、手机号等联系方式）",
       "networkSecretOauth": "将引导你在 {{host}} 完成 OAuth 授权（{{name}}）",
       "networkSecretOauthDetail": "授权流程与全部令牌由主机代管，插件代码无法读取；客户端凭证由你在本插件详情页自填。下方为其申请的权限范围（scopes）原文，请确认后再放行。",
       "networkConnections": "可连接你添加的 {{label}} 地址",
@@ -364,6 +375,7 @@
       "resultUnknown": "结果待确认",
       "writeFailed": "设置操作失败",
       "readFailed": "设置加载失败",
+      "accountReconnect": "账号可能需要重新连接",
       "managementFailed": "操作失败",
       "confirmation": "确认插件权限"
     },

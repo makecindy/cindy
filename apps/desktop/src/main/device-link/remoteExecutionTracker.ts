@@ -1,4 +1,4 @@
-import { DL_SESSION_HANDOFF_CHANNEL, SESSION_ACTIVITY_CHANNEL } from '@cindy/device-link';
+import { CREATE_SESSION_AND_ENQUEUE_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, SESSION_ACTIVITY_CHANNEL } from '@cindy/device-link';
 import { isTerminalAgentErrorEvent } from '@cindy/maker-core';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 import { MAKER_PUSH } from '../maker-ipc/channels.js';
@@ -11,6 +11,7 @@ const REMOTE_EXECUTION_CHANNELS: ReadonlySet<string> = new Set([
   'maker:send',
   'maker:steer',
   'maker:input:enqueue',
+  CREATE_SESSION_AND_ENQUEUE_CHANNEL,
   'maker:input:steer',
   'maker:input:resume',
   'maker:input:retry-last-error',
@@ -104,6 +105,11 @@ export function extractRemoteCommandSessionId(
       ?? nonEmptyString(res?.sessionId)
       ?? nonEmptyString(req?.sessionId)
       ?? nonEmptyString(req?.targetSessionId);
+  }
+  if (channel === CREATE_SESSION_AND_ENQUEUE_CHANNEL) {
+    const res = recordOf(result);
+    const req = recordOf(args[0]);
+    return nonEmptyString(res?.sessionId) ?? nonEmptyString(req?.id);
   }
   if (channel === 'maker:resolve-interaction') {
     const requestId = nonEmptyString(args[0]);
@@ -294,7 +300,9 @@ export function createRemoteExecutionTracker(options: {
       const token = Symbol(channel);
       const inputClientId = sessionId && (channel === 'maker:input:enqueue' || channel === 'maker:input:steer')
         ? nonEmptyString(recordOf(args[1])?.clientId)
-        : undefined;
+        : sessionId && channel === CREATE_SESSION_AND_ENQUEUE_CHANNEL
+          ? nonEmptyString(recordOf(recordOf(args[0])?.firstMessage)?.clientId)
+          : undefined;
       if (sessionId && inputClientId) {
         let owners = inputOwners.get(sessionId);
         if (!owners) inputOwners.set(sessionId, owners = new Map());

@@ -1,6 +1,7 @@
 interface MediaUpload {
   deviceId?: string; size: number; contentType: string;
   read(offset: number, length: number): Promise<Uint8Array>;
+  onProgress?(loaded: number, total: number): void;
   signal?: AbortSignal; assertCurrent?(): void;
 }
 export type MobileMediaPreparation = Pick<MediaUpload, 'deviceId' | 'signal' | 'assertCurrent'>;
@@ -23,11 +24,12 @@ export const canUploadEncryptedMobileMedia = (device?: string): boolean => backe
 export function assertMobileLegacyMediaAllowed(): void {
   if (backend?.requiresEncryption()) throw new Error('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
 }
-export async function tryUploadEncryptedMobileMedia(options: MediaUpload, prepared?: () => void) {
+export async function tryUploadEncryptedMobileMedia(options: MediaUpload, prepared?: () => void, onStart?: () => void) {
   const selected = backend;
   const check = prepared ?? await prepareMobileAgentNetMedia(options);
   check();
   if (selected?.available(options.deviceId)) {
+    onStart?.();
     const result = await selected.upload({ ...options, assertCurrent: () => { check(); options.assertCurrent?.(); } });
     if (!result) throw new Error('AGENT_NET_MEDIA_PEER_UNAVAILABLE');
     return result;

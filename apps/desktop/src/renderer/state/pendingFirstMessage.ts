@@ -1,22 +1,35 @@
+import type { JSONContent } from '@tiptap/core';
 import type { AttachedFile, MentionedResource } from '@/lib/fileTypes';
+import type { BrowserCommentDraftItem } from '@/lib/browserComments';
 import type { PastedTextRange, SlashCommandRange } from '@/lib/imageRef';
 import type { AgentInputReference } from '@cindy/maker-shared/agent-input-projection';
+import type { NewTaskTeamDraft } from '@/features/cc-agent/newTaskTeamDraft';
 import type { DeferredUiAssignment } from '@/features/cc-agent/deferredUiAssignment';
 import type { BuiltInSkillDraftIntent } from '@/lib/composerDraftStore';
 import type { UnifiedCommand } from '@/lib/slashCommands';
 
-export interface PendingRemoteCollab {
+export type PendingRemoteCollab = {
   deviceId: string;
-  options: Record<string, unknown>;
   pendingLeadInput?: string;
+} & (
+  | { options: Record<string, unknown>; team?: never }
+  | { options?: never; team: NewTaskTeamDraft }
+);
+
+export interface FirstMessageIdentity {
+  clientId: string;
+  createdAt: string;
 }
 
 export interface PendingPayload {
   text: string;
+  firstMessageIdentity?: FirstMessageIdentity;
   builtInSkillIntent?: BuiltInSkillDraftIntent;
   selectedSlashCommand?: UnifiedCommand;
   files?: AttachedFile[];
   mentions?: MentionedResource[];
+  recoveryDraftDoc?: JSONContent | null;
+  browserComments?: BrowserCommentDraftItem[];
   vendorOptions?: Record<string, unknown>;
   quotesEncoded?: boolean;
   voiceDictation?: boolean;
@@ -24,24 +37,41 @@ export interface PendingPayload {
   pastedTextRanges?: PastedTextRange[];
   slashCommandRanges?: SlashCommandRange[];
   remoteCollab?: PendingRemoteCollab;
+  newTaskTeam?: NewTaskTeamDraft;
+  teamLeadInputPending?: boolean;
   deferredUiAssignment?: DeferredUiAssignment;
+  onExpire?: () => void;
   createdAt: number;
 }
 
 const map = new Map<string, PendingPayload>();
+const timers = new Map<string, ReturnType<typeof setTimeout>>();
 
 const PENDING_TTL_MS = 60_000;
 
+function clearPendingTimer(sessionId: string): void {
+  const timer = timers.get(sessionId);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    timers.delete(sessionId);
+  }
+}
+
 export function setPending(sessionId: string, payload: Omit<PendingPayload, 'createdAt'>): void {
-  map.set(sessionId, { ...payload, createdAt: Date.now() });
-  setTimeout(() => {
-    if (map.has(sessionId)) {
-      map.delete(sessionId);
-    }
+  clearPendingTimer(sessionId);
+  const entry: PendingPayload = { ...payload, createdAt: Date.now() };
+  map.set(sessionId, entry);
+  const timer = setTimeout(() => {
+    if (timers.get(sessionId) === timer) timers.delete(sessionId);
+    if (map.get(sessionId) !== entry) return;
+    map.delete(sessionId);
+    entry.onExpire?.();
   }, PENDING_TTL_MS);
+  timers.set(sessionId, timer);
 }
 
 export function consumePending(sessionId: string): PendingPayload | null {
+  clearPendingTimer(sessionId);
   const v = map.get(sessionId);
   if (!v) return null;
   map.delete(sessionId);
@@ -79,14 +109,21 @@ export function consumePendingGoal(sessionId: string): PendingGoalPayload | null
 }
 
 const RECOVERY_STORAGE_KEY = 'xdt:pendingHandoffRecovery:v1';
-const RECOVERY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const RECOVERY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 export type RecoverableHandoffKind = 'message' | 'goal';
+
+export interface RecoverableHandoffDraft {
+  text?: JSONContent | null;
+  attachments?: AttachedFile[];
+  browserComments?: BrowserCommentDraftItem[];
+}
 
 interface RecoverableHandoff {
   kind: RecoverableHandoffKind;
   text: string;
   builtInSkillIntent?: BuiltInSkillDraftIntent;
+  draft?: RecoverableHandoffDraft;
   createdAt: number;
 }
 
@@ -99,7 +136,29 @@ function recoveryStorageKey(): string {
 }
 
 export function setPendingHandoffOwner(ownerId: string | null): void {
+  if (activeDataOwnerId !== ownerId) {
+    for (const timer of timers.values()) clearTimeout(timer);
+    timers.clear();
+    map.clear();
+    goalMap.clear();
+  }
   activeDataOwnerId = ownerId;
+}
+
+function parseRecoveryDraft(raw: unknown): RecoverableHandoffDraft | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const value = raw as Record<string, unknown>;
+  const text = value.text === null || (value.text && typeof value.text === 'object' && !Array.isArray(value.text))
+    ? (value.text as JSONContent | null)
+    : undefined;
+  const attachments = Array.isArray(value.attachments) ? (value.attachments as AttachedFile[]) : undefined;
+  const browserComments = Array.isArray(value.browserComments) ? (value.browserComments as BrowserCommentDraftItem[]) : undefined;
+  if (text === undefined && !attachments && !browserComments) return undefined;
+  return {
+    ...(text !== undefined ? { text } : {}),
+    ...(attachments ? { attachments } : {}),
+    ...(browserComments ? { browserComments } : {}),
+  };
 }
 
 function parseRecoveryTable(raw: string): {
@@ -132,6 +191,7 @@ function parseRecoveryTable(raw: string): {
       pruned = true;
       continue;
     }
+    const parsedDraft = parseRecoveryDraft(entry.draft);
     table[sessionId] = {
       kind: entry.kind as RecoverableHandoffKind,
       text: entry.text as string,
@@ -146,32 +206,35 @@ function parseRecoveryTable(raw: string): {
             },
           }
         : {}),
+      ...(parsedDraft ? { draft: parsedDraft } : {}),
     };
   }
   return { table, pruned };
 }
 
-function readRecoveryTable(): Record<string, RecoverableHandoff> {
+function readRecoveryTable(key = recoveryStorageKey()): Record<string, RecoverableHandoff> {
   let raw: string | null;
   try {
-    raw = window.localStorage.getItem(recoveryStorageKey());
+    raw = window.localStorage.getItem(key);
   } catch {
     return {};
   }
   if (!raw) return {};
   const { table, pruned } = parseRecoveryTable(raw);
-  if (pruned) writeRecoveryTable(table);
+  if (pruned) writeRecoveryTable(table, key);
   return table;
 }
 
-function writeRecoveryTable(table: Record<string, RecoverableHandoff>): void {
+function writeRecoveryTable(table: Record<string, RecoverableHandoff>, key = recoveryStorageKey()): boolean {
   try {
     if (Object.keys(table).length === 0) {
-      window.localStorage.removeItem(recoveryStorageKey());
-      return;
+      window.localStorage.removeItem(key);
+      return true;
     }
-    window.localStorage.setItem(recoveryStorageKey(), JSON.stringify(table));
+    window.localStorage.setItem(key, JSON.stringify(table));
+    return true;
   } catch {
+    return false;
   }
 }
 
@@ -180,30 +243,37 @@ export function rememberRecoverableHandoff(
   kind: RecoverableHandoffKind,
   text: string,
   builtInSkillIntent?: BuiltInSkillDraftIntent,
-): void {
-  if (!sessionId || text === '') return;
+  draft?: RecoverableHandoffDraft,
+  createdAt?: number,
+): boolean {
+  if (!sessionId || text === '') return false;
   const table = readRecoveryTable();
-  table[sessionId] = {
-    kind, text, createdAt: Date.now(),
+  const base: RecoverableHandoff = {
+    kind, text, createdAt: createdAt ?? Date.now(),
     ...(builtInSkillIntent ? { builtInSkillIntent } : {}),
   };
-  writeRecoveryTable(table);
+  table[sessionId] = draft ? { ...base, draft } : base;
+  if (writeRecoveryTable(table)) return true;
+  if (!draft) return false;
+  table[sessionId] = base;
+  return writeRecoveryTable(table);
 }
 
-function forgetRecoverableHandoff(sessionId: string): void {
+function forgetRecoverableHandoff(sessionId: string, key: string): void {
   if (!sessionId) return;
-  const table = readRecoveryTable();
+  const table = readRecoveryTable(key);
   if (!(sessionId in table)) return;
   delete table[sessionId];
-  writeRecoveryTable(table);
+  writeRecoveryTable(table, key);
 }
 
 export async function deliverRecoverableHandoff(
   sessionId: string,
   deliver: () => boolean | Promise<boolean>,
 ): Promise<boolean> {
+  const key = recoveryStorageKey();
   const delivered = await deliver();
-  if (delivered) forgetRecoverableHandoff(sessionId);
+  if (delivered) forgetRecoverableHandoff(sessionId, key);
   return delivered;
 }
 
@@ -228,6 +298,8 @@ export function takeRecoverableHandoffPayload(
 }
 
 export function __clearAllForTest(): void {
+  for (const timer of timers.values()) clearTimeout(timer);
+  timers.clear();
   map.clear();
   goalMap.clear();
   activeDataOwnerId = null;

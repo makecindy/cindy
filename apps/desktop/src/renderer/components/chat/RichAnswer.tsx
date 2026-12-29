@@ -23,7 +23,6 @@ import {
   Fragment,
   cloneElement,
   createContext,
-  createElement,
   isValidElement,
   type ReactElement,
   useMemo,
@@ -40,8 +39,8 @@ import {
 import { useTranslation } from 'react-i18next';
 import {
   richVisualStyle,
+  richWrappedHeight,
   richColor,
-  richVector,
   RichAnswerStream,
   RichInteractionMemory,
   RichSubmissionController,
@@ -60,6 +59,7 @@ import {
   type RichData,
   type RichStepStatus,
   RICH_EXPRESSION_ARGUMENT_LIMIT,
+  RICH_WIDTH,
   type RichSendIssue,
   richAction,
   richChart,
@@ -88,12 +88,14 @@ import {
   type RichValues,
 } from '@cindy/maker-shared/rich-answer';
 import { RichAnnotate, type RichImageResolver } from './RichAnnotate';
+import { RICH_ANSWER_PALETTE, RichVectorSvg } from './RichVectorSvg';
 import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { useAuth } from '@/contexts/AuthContext';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input, Textarea } from '@/components/ui/input';
 import { Slider } from '@/components/ui/slider';
+import { TrackbarRow } from '@/components/ui/trackbar-row';
 import { useSessionQuickSend } from './SessionQuickSendContext';
 import './rich-answer.css';
 
@@ -103,15 +105,7 @@ export function isInvalidRichImageSource(source: string): boolean {
     && !/^cindy-media:\/\/client-wallpaper\/[a-f0-9]{64}\.(webp|mp4)$/.test(source);
 }
 
-const palette: RichPalette = {
-  primary: 'var(--text-primary)',
-  secondary: 'var(--text-secondary)',
-  tertiary: 'var(--text-tertiary)',
-  success: 'var(--status-success)',
-  warning: 'var(--warning-fg)',
-  danger: 'var(--error-fg)',
-  border: 'var(--border-default)',
-};
+const palette: RichPalette = RICH_ANSWER_PALETTE;
 const answerIcons = {
   mail: Mail,
   calendar: CalendarDays,
@@ -350,6 +344,28 @@ export function RichAnswer({
     />
   );
 }
+function wrappedRowHeight(node: RichNode, width: number | undefined) {
+  if (width === undefined || width > 600 || (node.kind !== 'row' && node.kind !== 'grid') || richString(node, 'layout') === 'aside') return undefined;
+  const visual = richVisualStyle(node, palette);
+  const weights = Array.isArray(node.props.weights)
+    ? node.props.weights.filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0)
+    : [];
+  const grid = node.kind === 'grid' || Array.isArray(node.props.weights);
+  const wideColumns = grid
+    ? Math.max(1, Math.round(weights.length || richNumber(node, 'columns', 2)))
+    : Math.max(1, node.children.length);
+  const narrowColumns = grid
+    ? Math.max(1, Math.round(richNumber(node, 'mobileColumns', 1)))
+    : visual.flexDirection === 'row' || visual.flexDirection === 'row-reverse'
+      ? wideColumns
+      : 1;
+  return richWrappedHeight(
+    visual,
+    node.children.length,
+    narrowColumns,
+    wideColumns,
+  );
+}
 function RichAnswerDocument({
   source,
   complete,
@@ -378,21 +394,41 @@ function RichAnswerDocument({
       void memory.flush();
     };
   }, []);
+  const needsWidth = useMemo(() => {
+    if (source.includes(RICH_WIDTH) || source.includes('\\u')) return true;
+    for (const node of doc.nodes.values()) {
+      if (node.kind !== 'row' && node.kind !== 'grid') continue;
+      if (typeof richVisualStyle(node, palette).height === 'number') return true;
+      const style = node.props.style;
+      const height = style && typeof style === 'object' && !Array.isArray(style)
+        ? (style as Record<string, unknown>).height
+        : undefined;
+      if (height && typeof height === 'object' && !Array.isArray(height) &&
+        (typeof (height as Record<string, unknown>).ref === 'string' || typeof (height as Record<string, unknown>).op === 'string'))
+        return true;
+    }
+    return false;
+  }, [doc, source]);
   const [answerWidth, measureAnswer] = useAnswerWidth();
-  const rootValues = richResolvedValues(doc, richWithWidth(edited, answerWidth));
+  const rootValues = richResolvedValues(doc, needsWidth ? richWithWidth(edited, answerWidth) : edited);
   const change = (key: string, v: RichData) => memory.set(stateKey, { [key]: v });
   const nodeAt = (id: string, values: RichValues): RichNode | undefined => {
     const found = doc.nodes.get(id);
     return found && richLaidOut(found, values);
   };
+  const shownNode = (found: RichNode, values: RichValues): RichNode =>
+    SHOWN_LAYOUT_KINDS.has(found.kind) ? richShownLayout(found, (child) => {
+      const shown = nodeAt(child, values);
+      return !!shown && richHidden(shown);
+    }) : found;
   const awaited = richAwaitedResults(doc, rootValues);
   const apply = (node: RichNode, values: RichValues) => memory.set(stateKey, richAction(node, values));
-  const render = (id: string, values: RichValues = rootValues, path = ''): ReactNode => {
+  const render = (id: string, values: RichValues = rootValues, path = '', width = answerWidth): ReactNode => {
     const node = nodeAt(id, values);
     if (!node || richHidden(node)) return null;
-    const content = renderContent(id, values, path);
+    const content = renderContent(id, values, path, width);
     const result = node.props.expand === true && isValidElement(content)
-      ? <RichExpandable label={richString(node, 'label')} body={(width) => renderContent(id, richWithWidth(values, width), path)}>{content}</RichExpandable>
+      ? <RichExpandable label={richString(node, 'label')} body={(dialogWidth) => renderContent(id, richWithWidth(values, dialogWidth), path, dialogWidth)}>{content}</RichExpandable>
       : content;
     const visual = richVisualStyle(node, palette);
     if (!isValidElement(result) || !Object.keys(visual).length) return result;
@@ -400,6 +436,13 @@ function RichAnswerDocument({
     const media = ['image', 'video', 'audio'].includes(node.kind);
     const box = { ...visual };
     if (media) for (const key of ['height', 'minHeight', 'maxHeight']) delete box[key];
+    const wrappedHeight = node.kind === 'row' || node.kind === 'grid'
+      ? wrappedRowHeight(shownNode(node, values), width)
+      : undefined;
+    if (wrappedHeight) {
+      box.height = wrappedHeight.height;
+      box.minHeight = `${wrappedHeight.minHeight}px`;
+    }
     if (typeof box.width === 'number' && box.maxWidth === undefined) box.maxWidth = '100%';
     if (typeof box.minWidth === 'number') box.minWidth = `min(${box.minWidth}px, 100%)`;
     const variables: Record<string, string | number> = {};
@@ -422,13 +465,10 @@ function RichAnswerDocument({
       } as CSSProperties,
     });
   };
-  const renderContent = (id: string, values: RichValues, path: string): ReactNode => {
+  const renderContent = (id: string, values: RichValues, path: string, width: number | undefined = answerWidth): ReactNode => {
     const found = nodeAt(id, values);
     if (!found || richHidden(found)) return null;
-    const node = SHOWN_LAYOUT_KINDS.has(found.kind) ? richShownLayout(found, (child) => {
-      const shown = nodeAt(child, values);
-      return !!shown && richHidden(shown);
-    }) : found;
+    const node = shownNode(found, values);
     const imageSource = node.kind === 'image' ? richString(node, 'src').trim() : '';
     if (isInvalidRichImageSource(imageSource)) {
       const message = t('richAnswer.requestImageAgainMessage', {
@@ -454,7 +494,7 @@ function RichAnswerDocument({
       );
     const bind = richString(node, 'bind', id),
       label = richString(node, 'label');
-    const children = node.children.map((child) => <Fragment key={child}>{render(child, values, path)}</Fragment>);
+    const children = node.children.map((child) => <Fragment key={child}>{render(child, values, path, width)}</Fragment>);
     if (['image', 'video', 'audio'].includes(node.kind) && renderMedia) {
       const dynamic = node.props.src !== null && typeof node.props.src === 'object';
       const src = dynamic ? richMediaSource(node, values) : null;
@@ -479,22 +519,8 @@ function RichAnswerDocument({
         </div>
       );
     switch (node.kind) {
-      case 'svg': {
-        const vector = richVector(node, palette);
-        return (
-          <svg
-            data-chat-rich-svg
-            role="img"
-            aria-label={label || richString(node, 'alt')}
-            viewBox={vector.viewBox}
-            style={{ width: '100%', height: 'auto', display: 'block', fill: 'currentColor' }}
-          >
-            {vector.shapes.map(({ type, props: { fill, stroke, ...props }, text }, index) =>
-              createElement(type, { ...props, style: { fill, stroke }, key: index }, text),
-            )}
-          </svg>
-        );
-      }
+      case 'svg':
+        return <RichVectorSvg node={node} label={label || richString(node, 'alt')} />;
       case 'heading':
         return <h3 className="rich-answer-heading">{richLabel(node, values)}</h3>;
       case 'text':
@@ -562,15 +588,16 @@ function RichAnswerDocument({
       case 'range': {
         const range = richRange(node, values[bind]);
         return (
-          <div className="rich-answer-control">
-            <div className="rich-answer-control-label">
-              <span>{label}</span>
-              <output>
-                {range.value}
-                {richString(node, 'suffix')}
+          <TrackbarRow
+            label={label}
+            value={
+              <output className="w-[min(10ch,30cqi)] min-w-0 text-right tabular-nums">
+                {range.value}{richString(node, 'suffix')}
               </output>
-            </div>
+            }
+          >
             <Slider
+              data-chat-copy-exclude
               aria-label={label}
               min={range.min}
               max={range.max}
@@ -578,7 +605,7 @@ function RichAnswerDocument({
               value={[range.value]}
               onValueChange={(v) => change(bind, v[0])}
             />
-          </div>
+          </TrackbarRow>
         );
       }
       case 'input': {
@@ -719,7 +746,7 @@ function RichAnswerDocument({
             </div>
             {node.children.map((child) => (
               <div key={child} role="tabpanel" hidden={selected !== child}>
-                {render(child, values, path)}
+                {render(child, values, path, width)}
               </div>
             ))}
           </div>
@@ -735,7 +762,7 @@ function RichAnswerDocument({
               const scope = richRepeatScope(values, as, item, index, items.length);
               return (
                 <div key={index} className="rich-answer-layout rich-answer-stack rich-answer-repeat-item">
-                  {node.children.map((child) => <Fragment key={child}>{render(child, scope, `${path}#${index}`)}</Fragment>)}
+                  {node.children.map((child) => <Fragment key={child}>{render(child, scope, `${path}#${index}`, width)}</Fragment>)}
                 </div>
               );
             })}
@@ -887,14 +914,23 @@ function RichAnswerDocument({
     }
   };
   return (
-    <div ref={measureAnswer} className="rich-answer" data-rich-answer>
+    <div ref={needsWidth ? measureAnswer : undefined} className="rich-answer" data-rich-answer>
       {doc.roots.map((id) => (
         <Fragment key={id}>{render(id)}</Fragment>
       ))}
-      {doc.issues > 0 && (
-        <p className="rich-answer-caption" role="status">
+      {(doc.issues > 0 || doc.rejectedCount > 0) && (
+        <div className="rich-answer-caption" role="status">
           {t('richAnswer.incomplete')}
-        </p>
+          {doc.rejectedLines.map(({ line, seq, id, reason, field }, index) => (
+            <div key={index}>
+              {[t('richAnswer.rejection.line', { line }), seq !== undefined && `seq=${seq}`,
+                id && `id=${id}`, t(`richAnswer.rejection.${reason}`, { field })].filter(Boolean).join(' · ')}
+            </div>
+          ))}
+          {doc.rejectedCount > doc.rejectedLines.length && (
+            <div>{t('richAnswer.rejection.more', { count: doc.rejectedCount - doc.rejectedLines.length })}</div>
+          )}
+        </div>
       )}
     </div>
   );

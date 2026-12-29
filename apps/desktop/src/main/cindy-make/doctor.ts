@@ -41,8 +41,8 @@ export function initialDoctorReport(
 
 export function isSupportedMakeHost(platform: string, arch: string): boolean {
   return (
-    (platform === 'win32' && arch === 'x64') ||
-    ((platform === 'darwin' || platform === 'linux') && (arch === 'x64' || arch === 'arm64'))
+    (platform === 'win32' || platform === 'darwin' || platform === 'linux') &&
+    (arch === 'x64' || arch === 'arm64')
   );
 }
 

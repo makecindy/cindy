@@ -23,7 +23,7 @@ export type CcManagerInstallProgress =
 
 export type CcManagerInstallEventCallback = (event: CcManagerInstallProgress) => void;
 
-export async function probeCcManager(host: RemoteHost): Promise<CcManagerProbeResult> {
+export async function probeCcManager(host: Pick<RemoteHost, 'exec'>): Promise<CcManagerProbeResult> {
   const script = String.raw`#!/usr/bin/env bash
 set -u
 SERVER_VER="${'$'}{1:-v1}"
@@ -78,7 +78,7 @@ exit 0
 }
 
 export async function installCcManagerBundle(
-  host: RemoteHost,
+  host: Pick<RemoteHost, 'exec'>,
   opts: {
     ccManagerBundlePath: string;
     proxyBundlePath?: string;
@@ -133,14 +133,14 @@ export async function installCcManagerBundle(
   return { ready: true, probe: probe2 };
 }
 
-export async function uninstallCcManager(host: RemoteHost): Promise<void> {
+export async function uninstallCcManager(host: Pick<RemoteHost, 'exec'>): Promise<void> {
   await host.exec(
     `bash -c 'rm -rf "$HOME/.xdt-server/v1/cc-manager"'`,
     { timeoutMs: 10_000, label: 'cc-manager-uninstall' },
   );
 }
 
-async function uploadBundle(host: RemoteHost, bytes: Buffer, remotePath: string): Promise<void> {
+async function uploadBundle(host: Pick<RemoteHost, 'exec'>, bytes: Buffer, remotePath: string): Promise<void> {
   const script = buildUploadScript(remotePath);
   const result = await host.exec(`bash -c ${shellQuote(script)}`, {
     input: bytes,

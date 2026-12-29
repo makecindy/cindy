@@ -4,12 +4,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { dataOwnerStorageKey } from '../../dataOwnerPath.js';
 const context = vi.hoisted(() => ({ root: '', owner: 'first', generation: 1, pending: false,
-  connected: true, modelsPerAgent: 1, routeStamp: '1:0', catalogRevision: 1,
+  connected: true, modelsPerAgent: 1, routeStamp: '1:0', catalogRevision: 1, managedCloud: true,
   log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 vi.mock('electron', () => ({ app: { getPath: () => context.root } }));
 const prepareImDefaults = vi.hoisted(() => vi.fn<(channel?: string) => Promise<void>>(async () => {}));
 vi.mock('../../im/index.js', () => ({ prepareImDefaultSettingsChange: prepareImDefaults }));
-vi.mock('../../instance-runtime/config.js', () => ({ getInstanceConfig: () => ({}) }));
+vi.mock('../../instance-runtime/config.js', () => ({ getInstanceConfig: () => context.managedCloud ? {} : null }));
+vi.mock('../managementRuntime.js', () => ({}));
+vi.mock('../snapshotRuntime.js', () => ({}));
 vi.mock('../../logger.js', () => ({ createLogger: () => context.log }));
 vi.mock('../../maker-host/logger-adapter.js', () => ({ desktopMakerLogger: { child: () => context.log } }));
 vi.mock('../../appSessionState.js', () => ({
@@ -46,19 +48,22 @@ vi.mock('../../maker-host/createDesktopProviderService.js', () => ({ getDesktopP
 vi.mock('../../maker-host/active-catalog.js', () => ({ getActiveCatalog: () => ({ providers: [] }), getActiveCatalogRevision: () => context.catalogRevision }));
 vi.mock('../../maker-host/provider-route.js', () => ({ getProviderRouteMutationStamp: () => context.routeStamp }));
 vi.mock('../../usage/ledgerCurrency.js', () => ({ currentLedgerCurrency: () => 'USD' }));
-vi.mock('../../usage/accountReferencePrice.js', () => ({ accountReferencePriceQuote: () => ({ currency: 'USD', inputPerMtok: 2, outputPerMtok: 10, source: 'reference' }) }));
+vi.mock('../../usage/accountReferencePrice.js', () => ({ accountReferencePriceQuote: () => ({ currency: 'USD', inputPerMtok: 2, outputPerMtok: 10, source: 'reference' }), isOfficialDeepSeekDirectTarget: () => false }));
 vi.mock('../../cindy-brain/index.js', () => ({ getHostPluginPreferenceContext: () => [{ id: 'fixture-plugin', name: 'Fixture Plugin', supported: { cindy: true, agent: true, model: true, mainView: true }, options: { 'image.generate': [{ id: 'fixture-image', label: 'Fixture Image' }] } }], notifyHostPluginPreferenceChanged: vi.fn() }));
 vi.mock('../../maker-host/provider-order-store.js', () => ({ readProviderOrder: () => [] }));
 vi.mock('../../utility-model/oneshotProviderUsability.js', () => ({ hasOneshotProviderCredential: () => true }));
-vi.mock('../../utility-model/textOneshotPinOptions.js', () => ({ buildTextOneshotPinOptions: () => [{ id: 'fixture-pin', label: 'Fixture Auxiliary Model' }] }));
+vi.mock('../../utility-model/textOneshotPinOptions.js', () => ({ buildTextOneshotPinOptions: () => [{ id: pin, label: 'Fixture Auxiliary Model' }] }));
 const canClaimLegacy = vi.hoisted(() => vi.fn(() => false));
 vi.mock('../../ownerNamespaceMigration.js', () => ({ isLegacyOwnerNamespaceClaimedByOtherOwner: () => true, hasExclusiveSharedLegacyUserDataAccess: () => false, hasLegacyOwnerNamespaceClaim: canClaimLegacy }));
 
 import { configureHostSettingsApplication, getHostSettings, getHostSettingsOperation, updateHostSettings } from '../index.js';
 import { normalizeHostSettingsChange, type HostSettingsDomain, type HostSettingsUpdate } from '../../../shared/hostSettings.js';
 import { modelSettingsChoices, readModelSettings, validateModelSettingsChange, commitModelSettings } from '../additionalModels.js';
-import { settingsWebReadResultSchema } from '../../../shared/settingsWeb.js';
-import { readModelContextLimit } from '../../maker-host/model-context-limit-store.js';
+import { settingsWebReadResultSchema, settingsWebResultSchema, type SettingsWebCommand } from '../../../shared/settingsWeb.js';
+import { writeModelGroupsConfig } from '../../model-groups/store.js';
+import { writeAuxiliaryModelSettingsPatch, readAuxiliaryModelSettings } from '../../utility-model/auxiliary-model-settings-store.js';
+import { createDesktopDeviceRemoteSettingsHandler } from '../deviceLinkRuntime.js';
+import { __testing as contextLimits, readModelContextLimit, writeModelContextLimit, writeModelContextLimits } from '../../maker-host/model-context-limit-store.js';
 import { readModelDisableOverrides } from '../../maker-host/model-disable-store.js';
 import { readSubagentModelSettings, writeSubagentModelSettingsPatch } from '../../maker-host/subagent-model-settings-store.js';
 import { createHostImDefaultsStore, readImDefaultSettings } from '../../im/defaultSettingsStore.js';
@@ -69,6 +74,7 @@ import { configureUserDataDir } from '../../userDataPath.js';
 import { registerRuntimeSectionsForTest } from './settingsSectionFixture.js';
 import { registerRuntimeSettingsSection, runtimeSettingsSections } from '../../app-settings/runtime.js';
 const caller = { id: 'model-test', assertCurrent() {} };
+const pin = 'cat:fixture-provider:codex:fixture-model';
 const route = { providerId: 'fixture-provider', modelId: 'fixture-model' };
 async function request(domain: HostSettingsDomain, values: Pick<HostSettingsUpdate, 'set' | 'clear'>) {
   const state = await getHostSettings(caller, domain);
@@ -76,7 +82,7 @@ async function request(domain: HostSettingsDomain, values: Pick<HostSettingsUpda
   return { domain, expectedRevision: state.revision, operationId: state.operationId, ...values };
 }
 registerRuntimeSectionsForTest();
-beforeEach(() => { configureHostSettingsApplication({ models: { read: readModelSettings, validate: validateModelSettingsChange, commit: commitModelSettings }, databaseWarning() {} }); context.root = fs.mkdtempSync(path.join(os.tmpdir(), 'settings-models-')); configureUserDataDir(context.root); context.owner = 'first'; context.generation++; context.pending = false; context.connected = true; context.modelsPerAgent = 1; vi.clearAllMocks(); });
+beforeEach(() => { configureHostSettingsApplication({ models: { read: readModelSettings, validate: validateModelSettingsChange, commit: commitModelSettings }, databaseWarning() {} }); context.root = fs.mkdtempSync(path.join(os.tmpdir(), 'settings-models-')); configureUserDataDir(context.root); context.owner = 'first'; context.generation++; context.pending = false; context.connected = true; context.modelsPerAgent = 1; context.managedCloud = true; vi.clearAllMocks(); });
 afterEach(() => fs.rmSync(context.root, { recursive: true, force: true }));
 describe('model and IM settings native persistence', () => {
   it('leaves saved cross-device IM routes untouched when the editor cannot represent them', async () => {
@@ -131,11 +137,170 @@ describe('model and IM settings native persistence', () => {
     expect(await updateHostSettings(caller, await request('pluginCindy', { set: { inflightLimits: [{ ghostId: 'fixture-plugin', limit: 3 }] } }))).toMatchObject({ saved: true });
     expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toMatchObject({ ...previous, inflightLimits: { 'fixture-plugin': 3 } });
   });
+  describe('plugin task routes', () => {
+    const remote = { agentKind: 'codex', providerId: 'fixture-provider', model: 'fixture-model', effort: 'high', fastMode: false,
+      modelGroup: 'group-a', agentDeviceId: 'old-computer' };
+    const edited = { ...remote, permissionMode: 'plan', workingDir: '/fixture/edited' };
+    const other = { ...remote, model: 'other-model', modelGroup: 'group-b', agentDeviceId: 'other-computer', permissionMode: 'auto', workingDir: '/fixture/other' };
+    const groupOnly = { modelGroup: 'group-c' };
+    const sessions = { 'other-plugin': 'fixture-session' };
+    const editedRow = { ghostId: 'fixture-plugin', harness: 'codex', providerId: 'fixture-provider', modelId: 'fixture-model', effort: 'high', fastMode: false };
+    const otherRow = { ...editedRow, ghostId: 'other-plugin', modelId: 'other-model' };
+    const groupOnlyRow = { ghostId: 'group-only-plugin', harness: null, providerId: null, modelId: null, effort: null, fastMode: null };
+    const file = () => path.join(context.root, 'owners', 'test-first', 'ghost-errand-prefs.json');
+    const saved = () => JSON.parse(fs.readFileSync(file(), 'utf8'));
+    beforeEach(() => {
+      context.modelsPerAgent = 2;
+      configureAdditionalNativeOperations({ plugins: nativePluginSettings } as never);
+      fs.mkdirSync(path.dirname(file()), { recursive: true });
+      fs.writeFileSync(file(), JSON.stringify({ errand: { 'fixture-plugin': edited, 'other-plugin': other, 'group-only-plugin': groupOnly }, sessions }));
+    });
+    it('moves only the edited plugin to the chosen local model', async () => {
+      expect(await getHostSettings(caller, 'pluginErrand')).toMatchObject({ status: 'ready', value: { routes: [editedRow, otherRow, groupOnlyRow] } });
+      expect(await updateHostSettings(caller, await request('pluginErrand', {
+        set: { routes: [{ ...editedRow, modelId: 'fixture-1', effort: 'low' }, otherRow, groupOnlyRow] },
+      }))).toMatchObject({ saved: true });
+      expect(saved()).toEqual({ errand: {
+        'fixture-plugin': { agentKind: 'codex', providerId: 'fixture-provider', model: 'fixture-1', effort: 'low', fastMode: false,
+          agentDeviceId: null, permissionMode: 'plan', workingDir: '/fixture/edited' },
+        'other-plugin': other, 'group-only-plugin': groupOnly,
+      }, sessions });
+    });
+    it('keeps the smart route and target computer when only the effort changes', async () => {
+      expect(await updateHostSettings(caller, await request('pluginErrand', {
+        set: { routes: [{ ...editedRow, effort: 'low' }, otherRow, groupOnlyRow] },
+      }))).toMatchObject({ saved: true });
+      expect(saved()).toEqual({ errand: { 'fixture-plugin': { ...edited, effort: 'low' }, 'other-plugin': other, 'group-only-plugin': groupOnly }, sessions });
+    });
+    it('removes the whole route, including the target computer, only from the plugin that was reset', async () => {
+      expect(await updateHostSettings(caller, await request('pluginErrand', { set: { routes: [otherRow, groupOnlyRow] } }))).toMatchObject({ saved: true });
+      expect(saved()).toEqual({ errand: {
+        'fixture-plugin': { permissionMode: 'plan', workingDir: '/fixture/edited' }, 'other-plugin': other, 'group-only-plugin': groupOnly,
+      }, sessions });
+    });
+  });
+  it.each(['ask', 'bypassPermissions'])('keeps a local-only %s plugin permission while the rest stays editable', async permissionMode => {
+    configureAdditionalNativeOperations({ plugins: nativePluginSettings } as never);
+    const dir = path.join(context.root, 'owners', 'test-first'); fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'ghost-errand-prefs.json');
+    const saved = (id: string) => JSON.parse(fs.readFileSync(file, 'utf8')).errand[id];
+    fs.writeFileSync(file, JSON.stringify({ errand: {
+      'fixture-plugin': { permissionMode, effort: 'high' }, 'other-plugin': { permissionMode: 'plan' },
+    } }));
+    expect(await getHostSettings(caller, 'pluginErrand')).toMatchObject({ status: 'ready', value: {
+      permissions: [{ ghostId: 'other-plugin', permissionMode: 'plan' }],
+      routes: [{ ghostId: 'fixture-plugin', effort: 'high' }],
+    } });
+
+    expect(await updateHostSettings(caller, await request('pluginErrand', { clear: ['routes', 'permissions'] }))).toMatchObject({ saved: true });
+    expect(saved('fixture-plugin')).toEqual({ permissionMode });
+    expect(saved('other-plugin')).toBeUndefined();
+
+    const permissions = (mode: string) => ({ set: { permissions: [{ ghostId: 'fixture-plugin', permissionMode: mode }] } });
+    await expect(request('pluginErrand', permissions(permissionMode)).then(change => updateHostSettings(caller, change))).rejects.toThrow();
+    expect(saved('fixture-plugin')).toEqual({ permissionMode });
+    expect(await updateHostSettings(caller, await request('pluginErrand', permissions('plan')))).toMatchObject({ saved: true });
+    expect(saved('fixture-plugin')).toEqual({ permissionMode: 'plan' });
+  });
   it('passive reads do not claim legacy files or create defaults', async () => {
     for (const domain of ['subagentModel', 'auxiliaryModel', 'imGlobal', 'imFeishu', 'imWechat'] as const) {
       expect(await getHostSettings(caller, domain)).toMatchObject({ status: 'ready', customizedKeys: [] });
     }
     expect(fs.readdirSync(context.root)).toEqual([]);
+  });
+  it('reads the two desktop model settings over Device Link without granting a save', async () => {
+    context.managedCloud = false;
+    configureHostSettingsApplication({ databaseWarning() {} });
+    const handler = createDesktopDeviceRemoteSettingsHandler();
+    const send = async (command: SettingsWebCommand) => settingsWebResultSchema.parse(
+      await handler.handle({ op: 'command', command }, 'controller', () => {}),
+    );
+    const settings = [
+      ['subagentModel', { claudeCode: route }],
+      ['auxiliaryModel', { models: [pin] }],
+    ] as const;
+    const result = await send({ kind: 'readBatch', domains: ['subagentModel', 'auxiliaryModel', 'modelVisibility', 'personalization', 'terminal'] });
+    if (!result.ok || !('entries' in result)) throw new Error('Expected a settings batch');
+    expect(result.entries.map(({ domain, result }) => [domain, result.ok && result.settings.status])).toEqual([
+      ['subagentModel', 'ready'], ['auxiliaryModel', 'ready'], ['modelVisibility', 'unavailable'],
+      ['personalization', 'unavailable'], ['terminal', 'ready'],
+    ]);
+    for (const [domain, set] of settings) {
+      const read = result.entries.find(entry => entry.domain === domain)?.result;
+      if (!read?.ok || read.settings.status !== 'ready') throw new Error(`Expected readable ${domain}`);
+      const { operationId, revision } = read.settings;
+      expect(await send({ kind: 'update', change: { domain, operationId, expectedRevision: revision, set } })).toMatchObject({
+        ok: true, receipt: { saved: false, code: 'UNREADABLE' },
+      });
+    }
+    expect(fs.readdirSync(context.root)).toEqual([]);
+  });
+  it('projects only the selected desktop route name without adding writable models', async () => {
+    context.managedCloud = false;
+    configureHostSettingsApplication({ databaseWarning() {} });
+    const handler = createDesktopDeviceRemoteSettingsHandler();
+    const selected = { modelId: 'route:chosen', providerId: null };
+    writeSubagentModelSettingsPatch({ claudeCode: selected.modelId, claudeCodeProviderId: null });
+    const file = path.join(context.root, 'owners', 'test-first', 'model-groups.json');
+    const read = async () => {
+      const command = { kind: 'read', domain: 'subagentModel' };
+      const result = settingsWebReadResultSchema.parse(await handler.handle({ op: 'command', command }, 'controller', () => {}));
+      if (!result.ok || result.settings.status !== 'ready' || result.settings.domain !== 'subagentModel') {
+        throw new Error('Expected readable Subagent settings');
+      }
+      expect(result.settings.value.claudeCode).toEqual(selected);
+      return result.settings.choices?.claudeCode;
+    };
+    for (const name of ['Target route', 'Renamed route']) {
+      fs.writeFileSync(file, JSON.stringify({ routes: [
+        { id: 'other', name: 'Other route' },
+        { id: 'chosen', name, note: 'Private note', candidates: [{ agentKind: 'cc', providerId: 'private', model: 'source' }] },
+      ] }));
+      expect(await read()).toEqual([{ value: selected, label: name }]);
+    }
+    expect((await modelSettingsChoices('subagentModel')).claudeCode).toEqual([{ value: route, label: 'Fixture Model · Fixture Provider' }]);
+    await expect(validateModelSettingsChange('subagentModel', {
+      set: { claudeCode: { ...selected, modelId: 'route:other' } }, clear: [],
+    })).rejects.toThrow('MODEL_UNAVAILABLE');
+    fs.writeFileSync(file, '{"routes":[]}');
+    expect(await read()).toEqual([]);
+    fs.writeFileSync(file, '{');
+    expect(await read()).toEqual([]);
+    expect(fs.readFileSync(file, 'utf8')).toBe('{');
+  });
+  it.each([
+    { models: ['route:gone'] },
+    { models: ['route:gone', pin, 'route:kept'] },
+    { models: ['route:kept', 'route:gone', pin] },
+    { models: [] },
+  ])('keeps saved auxiliary slots readable over Device Link for $models', async ({ models }) => {
+    context.managedCloud = false;
+    configureHostSettingsApplication({ databaseWarning() {} });
+    writeModelGroupsConfig({ routes: [{
+      id: 'kept', name: 'Kept route', strategy: 'expiring',
+      candidates: [{ agentKind: 'codex', providerId: route.providerId, model: route.modelId }],
+    }] });
+    if (models.length) await writeAuxiliaryModelSettingsPatch({ models });
+    const handler = createDesktopDeviceRemoteSettingsHandler();
+    const result = settingsWebResultSchema.parse(await handler.handle({
+      op: 'command', command: { kind: 'readBatch', domains: ['auxiliaryModel', 'terminal'] },
+    }, 'controller', () => {}));
+    if (!result.ok || !('entries' in result)) throw new Error('Expected a settings batch');
+    expect(result.entries.map(entry => entry.result)).toMatchObject([
+      { ok: true, settings: { domain: 'auxiliaryModel', status: 'ready', value: { models }, choices: { models: [
+        { value: 'route:kept', label: 'Kept route' },
+        { value: pin, label: 'Fixture Auxiliary Model' },
+      ] } } },
+      { ok: true, settings: { domain: 'terminal', status: 'ready' } },
+    ]);
+    expect(readAuxiliaryModelSettings().models).toEqual(models);
+  });
+  it('rejects reintroducing a removed auxiliary route after clearing it', async () => {
+    await writeAuxiliaryModelSettingsPatch({ models: ['route:gone'] });
+    expect(await updateHostSettings(caller, await request('auxiliaryModel', { clear: ['models'] }))).toMatchObject({ saved: true });
+    expect(await updateHostSettings(caller, await request('auxiliaryModel', { set: { models: ['route:gone'] } })))
+      .toMatchObject({ saved: false, code: 'MODEL_UNAVAILABLE' });
+    expect(readAuxiliaryModelSettings().models).toEqual([]);
   });
   it('updates and clears both halves of the native subagent route', async () => {
     expect(await updateHostSettings(caller, await request('subagentModel', { set: { claudeCode: route } }))).toMatchObject({ saved: true });
@@ -242,6 +407,30 @@ describe('model and IM settings native persistence', () => {
     expect(await getHostSettings(caller, 'visionBridge')).toMatchObject({ status: 'unavailable', revision: null });
     await expect(validateModelSettingsChange('visionBridge', { set: { enabled: true }, clear: [] })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
   });
+  it('rejects local limits that exceed capacity together with received-share limits', async () => {
+    writeModelContextLimits(Array.from({ length: contextLimits.MAX_ENTRIES }, (_, i) => ({
+      ...route, agent: 'codex' as const, agentDeviceId: `share:${i}`,
+    })), 200_000);
+    const before = await getHostSettings(caller, 'modelContext');
+    expect(before.status).toBe('ready');
+    const entries = [{ ...route, harness: 'codex', limit: 32000 }];
+    expect(await updateHostSettings(caller, await request('modelContext', { set: { entries } }))).toMatchObject({ saved: false, code: 'INVALID_PARAMS' });
+    expect(await getHostSettings(caller, 'modelContext')).toMatchObject({ status: 'ready', revision: before.revision, customizedKeys: [] });
+    writeModelContextLimit('codex', route.providerId, route.modelId, null, 'share:0');
+    expect(await updateHostSettings(caller, await request('modelContext', { set: { entries } }))).toMatchObject({ saved: true });
+    expect(readModelContextLimit('codex', route.providerId, route.modelId)).toBe(32000);
+  });
+  it('keeps modelContext readable and preserves received-share scoped limits when editing local limits', async () => {
+    writeModelContextLimit('claude-code', route.providerId, route.modelId, 200_000, 'share:alpha');
+    expect(await getHostSettings(caller, 'modelContext')).toMatchObject({ status: 'ready', customizedKeys: [] });
+    const target = { ...route, harness: 'codex' };
+    expect(await updateHostSettings(caller, await request('modelContext', { set: { entries: [{ ...target, limit: 32000 }] } }))).toMatchObject({ saved: true });
+    expect(readModelContextLimit('codex', route.providerId, route.modelId)).toBe(32000);
+    expect(readModelContextLimit('claude-code', route.providerId, route.modelId, 'share:alpha')).toBe(200_000);
+    expect(await updateHostSettings(caller, await request('modelContext', { clear: ['entries'] }))).toMatchObject({ saved: true });
+    expect(readModelContextLimit('codex', route.providerId, route.modelId)).toBeNull();
+    expect(readModelContextLimit('claude-code', route.providerId, route.modelId, 'share:alpha')).toBe(200_000);
+  });
   it('updates actual context limits and disabled model/provider maps', async () => {
     const target = { ...route, harness: 'codex' };
     expect(await updateHostSettings(caller, await request('modelContext', { set: { entries: [{ ...target, limit: 32000 }] } }))).toMatchObject({ saved: true });
@@ -336,4 +525,26 @@ it('preserves modelGroup on effort-only IM updates and clears modelGroup on defa
   expect(afterReset.status).toBe('ready');
   expect((afterReset as { value: Record<string, unknown>; isCustomized: boolean }).value.modelGroup).toBeUndefined();
   expect((afterReset as { isCustomized: boolean }).isCustomized).toBe(false);
+});
+
+it('maps unsupported time-of-use modelPrices writes to INVALID_PARAMS', async () => {
+  const result = await updateHostSettings(caller, await request('modelPrices', {
+    set: {
+      entries: [{
+        harness: 'pi',
+        providerId: route.providerId,
+        modelId: route.modelId,
+        currency: 'USD',
+        inputPerMtok: 3,
+        outputPerMtok: 9,
+        cacheReadPerMtok: 0.3,
+        cacheCreatePerMtok: null,
+        timeOfUse: {
+          schedule: 'deepseek-official',
+          offPeak: { inputPerMtok: 1.5, outputPerMtok: 4.5, cacheReadPerMtok: 0.15, cacheCreatePerMtok: null },
+        },
+      }],
+    },
+  }));
+  expect(result).toMatchObject({ saved: false, code: 'INVALID_PARAMS' });
 });

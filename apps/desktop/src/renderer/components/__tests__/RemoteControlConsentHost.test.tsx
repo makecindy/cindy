@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { RemoteControlConsentPrompt } from '../../../shared/deviceLinkIpc';
+import { EventEmitter } from 'node:events';
+import { DEVICE_LINK_PUSH, type RemoteControlConsentPrompt } from '../../../shared/deviceLinkIpc';
+import { createRemoteControlConsentSubscriptions } from '../../../preload/remoteControlConsentSubscriptions';
 import { ConfirmDialogProvider } from '../ui/confirm-dialog-provider';
 import { RemoteControlConsentHost } from '../RemoteControlConsentHost';
 
@@ -18,20 +20,14 @@ describe('RemoteControlConsentHost', () => {
     pushRequest = undefined;
     pushDismissed = undefined;
     answer.mockReset().mockResolvedValue(true);
+    const ipc = new EventEmitter();
+    const subscriptions = createRemoteControlConsentSubscriptions(ipc);
+    pushRequest = request => { ipc.emit(DEVICE_LINK_PUSH.REMOTE_CONTROL_CONSENT_REQUEST, {}, request); };
+    pushDismissed = id => { ipc.emit(DEVICE_LINK_PUSH.REMOTE_CONTROL_CONSENT_DISMISSED, {}, id); };
     (window as unknown as { electronAPI: unknown }).electronAPI = {
       deviceLink: {
-        onRemoteControlConsentRequest: (callback: typeof pushRequest) => {
-          pushRequest = callback;
-          return () => {
-            pushRequest = undefined;
-          };
-        },
-        onRemoteControlConsentDismissed: (callback: typeof pushDismissed) => {
-          pushDismissed = callback;
-          return () => {
-            pushDismissed = undefined;
-          };
-        },
+        onRemoteControlConsentRequest: subscriptions.onRequest,
+        onRemoteControlConsentDismissed: subscriptions.onDismissed,
         answerRemoteControlConsent: answer,
       },
     };
@@ -66,6 +62,24 @@ describe('RemoteControlConsentHost', () => {
     expect(screen.getByText(/A-AAA-202603-22/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '开启远程控制' }));
     await waitFor(() => expect(answer).toHaveBeenCalledExactlyOnceWith('req-1', true));
+  });
+
+  it('shows a request received before the environment guard mounts the host and still requires a click', async () => {
+    pushRequest?.(sample());
+    expect(answer).not.toHaveBeenCalled();
+    render(<ConfirmDialogProvider><RemoteControlConsentHost /></ConfirmDialogProvider>);
+    expect(await screen.findByText('允许远程控制这台电脑？')).toBeTruthy();
+    expect(answer).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '开启远程控制' }));
+    await waitFor(() => expect(answer).toHaveBeenCalledExactlyOnceWith('req-1', true));
+  });
+
+  it('never shows a request cancelled while the host was waiting for initialization', () => {
+    pushRequest?.(sample());
+    pushDismissed?.('req-1');
+    render(<ConfirmDialogProvider><RemoteControlConsentHost /></ConfirmDialogProvider>);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(answer).not.toHaveBeenCalled();
   });
 
   it('submits false when user declines and deduplicates repeated request IDs', async () => {

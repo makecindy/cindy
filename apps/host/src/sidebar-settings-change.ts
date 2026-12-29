@@ -13,7 +13,15 @@ export interface SidebarSettingsValue {
   hiddenMainViewGhostIds: string[];
 }
 
-export async function applySidebarSettingsChange(raw: unknown): Promise<SidebarSettingsValue> {
+export async function applySidebarSettingsChange(
+  raw: unknown,
+  publish: (event: {
+    type: 'settings_changed';
+    domain: 'sidebar';
+    value: SidebarSettingsValue;
+    projectVisibilityOwner?: ReturnType<typeof getActiveDataOwnerPushStamp>;
+  }) => void,
+): Promise<SidebarSettingsValue> {
   const change = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
   if (change.op !== 'pinnedOrder' && change.op !== 'projectHidden' && change.op !== 'mainViewHidden') {
     throwIpcError('INVALID_PARAMS', 'sidebar settings accept one change at a time; reload the page');
@@ -22,13 +30,21 @@ export async function applySidebarSettingsChange(raw: unknown): Promise<SidebarS
   if (!owner.dataOwnerId || change.dataOwnerId !== owner.dataOwnerId) {
     throwIpcError('PRECONDITION_FAILED', 'sidebar change was made for another account');
   }
+  let projectVisibilityChanged = false;
   if (change.op === 'pinnedOrder') {
     await savePinnedOrder({ ...owner, mutation: change.mutation });
   } else if (change.op === 'projectHidden') {
-    await setProjectHidden({ ...owner, projectKey: change.projectKey, hidden: change.hidden });
+    projectVisibilityChanged = await setProjectHidden({ ...owner, projectKey: change.projectKey, hidden: change.hidden });
   } else {
     await setMainViewHidden({ ...owner, ghostId: change.ghostId, hidden: change.hidden });
   }
   const { pinnedOrder, hiddenProjectKeys, hiddenMainViewGhostIds } = loadSidebarSettingsSnapshot();
-  return { pinnedOrder, hiddenProjectKeys, hiddenMainViewGhostIds };
+  const value = { pinnedOrder, hiddenProjectKeys, hiddenMainViewGhostIds };
+  publish({
+    type: 'settings_changed',
+    domain: 'sidebar',
+    value,
+    ...(projectVisibilityChanged ? { projectVisibilityOwner: owner } : {}),
+  });
+  return value;
 }

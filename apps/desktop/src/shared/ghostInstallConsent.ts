@@ -1,7 +1,10 @@
+import { validByokDownloadHosts } from './byokBridgeDownloadHosts.js';
 import {
   diffInstalledGhostPermissionItems,
   ghostInstallApprovalToken,
+  ghostMayStartUnrestrictedTask,
   ghostPermissionItems,
+  isByokAcpBridgeManifest,
   ghostPermissionProjectionKey,
   type GhostManifest,
   type GhostTrustLevel,
@@ -67,10 +70,6 @@ export interface GhostInstallConsentRisk {
   credentialNames?: string[];
 }
 
-function mayStartUnrestrictedTask(manifest: GhostManifest | undefined): boolean {
-  return manifest?.showTaskPreferences === false && manifest.agent?.tasks === true;
-}
-
 function consentRiskConsequence(item: GhostPermissionItem, unrestrictedDispatch: boolean): ConsentRiskConsequence | undefined {
   if (Object.hasOwn(consentRiskConsequences, item.key)) {
     return consentRiskConsequences[item.key as keyof typeof consentRiskConsequences];
@@ -87,7 +86,7 @@ function installConsentRisks(
   unchanged: readonly GhostPermissionItem[] = [],
   previous?: GhostManifest,
 ): GhostInstallConsentRisk[] {
-  const unrestrictedDispatch = mayStartUnrestrictedTask(manifest);
+  const unrestrictedDispatch = ghostMayStartUnrestrictedTask(manifest);
   const changedKeys = new Set(changed.map(item => item.key));
   const addedNativeCredentials = changed.some(item => item.key.startsWith('node:secret:'));
   const permissions = [...changed, ...unchanged];
@@ -100,7 +99,7 @@ function installConsentRisks(
     if (!consequence) return [];
     const nativeProgram = permission.key === 'node:execute';
     const scopeExpanded = (nativeProgram && addedNativeCredentials)
-      || (consequence === 'unrestrictedTasks' && !mayStartUnrestrictedTask(previous));
+      || (consequence === 'unrestrictedTasks' && !ghostMayStartUnrestrictedTask(previous));
     const retained = !changedKeys.has(permission.key) && !scopeExpanded;
     return [{
       permission,
@@ -140,6 +139,7 @@ export interface GhostInstallConsentRequest {
   purpose?: 'task-capability' | 'share-replace' | 'ui-capability';
   requestId: string;
   installationSource?: import('@cindy/maker-shared/mcp-apps').PluginInstallationSource;
+  pluginScope?: 'public' | 'organization';
   trust?: GhostTrustLevel;
   initiator: GhostInstallConsentInitiator;
   origin: GhostInstallConsentOrigin;
@@ -150,6 +150,7 @@ export interface GhostInstallConsentRequest {
   target?: { namespace: string | null; sourceChanged: boolean; otherCopies: number; organizationIdentityUnavailable?: true };
   runningEngineTurnCount?: number;
   allowDeferAfterEngineTurns?: true;
+  allowAlwaysForForge?: true;
   facts: GhostInstallConsentFacts;
 }
 
@@ -157,18 +158,38 @@ export function validRunningEngineTurnCount(value: unknown): number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0;
 }
 
-export function ghostConsentPermissionItems(manifest: GhostManifest): GhostPermissionItem[] {
-  return ghostPermissionItems(manifest).filter((item) => item.kind !== 'tool');
+const BYOK_BRIDGE_ENGINE_PERMISSIONS = new Set(['code', 'resident', 'node:execute', 'harnesses', 'harnesses:byok-model-relay', 'confirm']);
+
+export function byokBindingMayDeferNetwork(manifest: GhostManifest): boolean {
+  const network = manifest.network;
+  return isByokAcpBridgeManifest(manifest) && !!network && !network.connections?.length
+    && !network.secrets?.length && validByokDownloadHosts(network.hosts);
 }
 
-function withoutTools(items: readonly GhostPermissionItem[]): GhostPermissionItem[] {
-  return items.filter((item) => item.kind !== 'tool');
+export function isByokBindingBasePermission(key: string, manifest: GhostManifest): boolean {
+  return BYOK_BRIDGE_ENGINE_PERMISSIONS.has(key)
+    || (key.startsWith('network:host:') && byokBindingMayDeferNetwork(manifest));
+}
+
+export function byokAcpBridgeHasExtraPermissions(manifest: GhostManifest): boolean {
+  return isByokAcpBridgeManifest(manifest)
+    && ghostPermissionItems(manifest).some(item => item.kind !== 'tool' && !isByokBindingBasePermission(item.key, manifest));
+}
+
+function installConsentItems(items: readonly GhostPermissionItem[], manifest: GhostManifest): GhostPermissionItem[] {
+  const bindingOnly = isByokAcpBridgeManifest(manifest);
+  return items.filter(item => item.kind !== 'tool' && !(bindingOnly && item.key === 'harnesses:byok-model-relay'));
+}
+
+export function ghostConsentPermissionItems(manifest: GhostManifest): GhostPermissionItem[] {
+  return installConsentItems(ghostPermissionItems(manifest), manifest);
 }
 
 export function evaluateGhostInstallConsent(
   installed: InstalledGhost | null | undefined,
   next: GhostManifest,
   force = false,
+  deferredDownloadHosts?: readonly string[],
 ): GhostInstallConsentFacts | null {
   if (!installed) {
     const permissions = ghostConsentPermissionItems(next);
@@ -183,9 +204,23 @@ export function evaluateGhostInstallConsent(
     };
   }
   const diff = diffInstalledGhostPermissionItems(installed, next);
-  const added = withoutTools(diff.added);
+  let added = installConsentItems(diff.added, next);
+  let unchangedDownloads = 0;
+  if (deferredDownloadHosts?.length) {
+    const deferred = new Set(deferredDownloadHosts);
+    const previous = new Set(installed.deferredDownloadHosts);
+    added = added.flatMap(item => {
+      const host = item.labelArgs?.host;
+      if (item.labelKey !== 'networkHost' || !host || !deferred.has(host)) return [item];
+      if (previous.has(host)) {
+        unchangedDownloads++;
+        return [];
+      }
+      return [{ ...item, key: `network:download:${host}`, labelKey: 'downloadHost', detailKey: 'downloadHostApproval' }];
+    });
+  }
   if (!force && added.length === 0 && !diff.builtinOauthClientChanged) return null;
-  const unchanged = withoutTools(diff.unchanged);
+  const unchanged = installConsentItems(diff.unchanged, next);
   const unchangedPageBrowserFeatures = unchanged.find(item => item.key === 'ui:pages')?.pageBrowserFeatures;
   const risks = installConsentRisks(next, added, unchanged, installed.manifest);
   return {
@@ -195,8 +230,8 @@ export function evaluateGhostInstallConsent(
     version: next.version,
     previousVersion: installed.manifest.version,
     added,
-    removed: withoutTools(diff.removed),
-    unchangedCount: unchanged.length,
+    removed: installConsentItems(diff.removed, next),
+    unchangedCount: unchanged.length + unchangedDownloads,
     ...(unchangedPageBrowserFeatures ? { unchangedPageBrowserFeatures } : {}),
     builtinOauthClientChanged: diff.builtinOauthClientChanged,
     ...(risks.length ? { risks } : {}),

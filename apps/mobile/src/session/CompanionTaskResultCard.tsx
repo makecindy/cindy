@@ -15,7 +15,7 @@ import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { parseMobileMarkdownInlines } from './messageMarkdown';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { ChatFilePathContext, type ChatFilePathContextValue, type ChatFilePathTarget } from '@/session/chatFilePathContext';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import type { RemotePathStatResult } from '@/device-link/mobileMakerTransport';
 import {
   peekRemotePathVerdict,
@@ -34,7 +34,7 @@ function ResultFileAction({
   childSessionId?: string | null;
   deviceId: string;
 }) {
-  const { openLink, invoke } = useDeviceLink();
+  const { openLink, invoke } = useDeviceLinkActions();
   const push = useGuardedPush();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -69,7 +69,7 @@ function ResultFileAction({
 
 function useResultFileContext(deviceId: string, childSessionId: string | null | undefined, workdir: string | undefined) {
   const parent = useContext(ChatFilePathContext);
-  const { openLink, invoke } = useDeviceLink();
+  const { openLink, invoke } = useDeviceLinkActions();
   const push = useGuardedPush();
   return useMemo<ChatFilePathContextValue | null>(() => {
     if (!deviceId || !childSessionId || !workdir) return null;

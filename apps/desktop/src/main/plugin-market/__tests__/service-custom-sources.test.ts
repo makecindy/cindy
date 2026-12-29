@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import { runMarketOperation } from '../stage5MarketCatalogCore.js';
+import { discoveredPackageReads } from '../sources/discover.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,6 +12,7 @@ import type { InstalledGhost } from '../../../shared/ghost.js';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import JSZip from 'jszip';
+import { GHOST_MANIFEST_SUMMARY_MAX_CHARS } from '@cindy/plugin-protocol';
 
 const runtime = vi.hoisted(() => ({
   userDataRoot: '',
@@ -70,6 +73,7 @@ vi.mock('../../authManager.js', () => ({
 }));
 vi.mock('../../appSessionState.js', () => ({
   getActiveAppSession: vi.fn(() => ({ ...runtime.session })),
+  peekCommittedAppSession: () => ({ ...runtime.session }),
   isAppSessionBoundaryPending: vi.fn(() => runtime.boundaryPending),
   ownerScopedUserDataPath: vi.fn((...parts: string[]) =>
     path.join(runtime.userDataRoot, 'owners', runtime.session.dataOwnerId ?? 'local', ...parts),
@@ -82,6 +86,7 @@ vi.mock('../../logger.js', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 vi.mock('../../cindy-brain/index.js', () => ({
+  readInitializedGhostUninstallRoster: vi.fn(() => runtime.ghosts),
   refreshPluginUsageBindings: vi.fn(async () => undefined),
   confirmLegacyLibraryReattach: async () => false,
   getGhostManager: () => ({
@@ -157,7 +162,8 @@ vi.mock('../../cindy-brain/index.js', () => ({
   hasRunningGhostCindyWork: vi.fn(() => runtime.cindyWork),
   rejectReservedGhostIdForCustomMarket: vi.fn(),
   isBuiltinGhostRemovedByUser: (id: string) => runtime.builtinRemoved.has(id),
-  uninstallGhostAndCleanup: runtime.uninstall,
+  uninstallGhostAndCleanup: (id: string, options: unknown, withLedger?: (remove: (commit: () => void) => Promise<void>) => Promise<void>) =>
+    withLedger ? withLedger(async commit => { await runtime.uninstall(id, options); commit(); }) : runtime.uninstall(id, options),
 }));
 vi.mock('../download.js', () => ({
   downloadVerifiedPlugin: vi.fn(async () => undefined),
@@ -184,7 +190,7 @@ import {
   ghostManifestDigest,
   type PluginMarketInstallationRecord,
 } from '../ledger';
-import { PluginMarketService, type PluginMarketInstallContext } from '../service';
+import { PluginMarketService, type PluginMarketInstallContext } from '../service.desktop.js';
 
 const TEST_INSTALL_CONTEXT: PluginMarketInstallContext = {
   consent: { prompt: async () => true, initiator: 'user' },
@@ -283,6 +289,7 @@ function writeLocalMarket(
     id: string;
     version?: string;
     minCindyVersion?: string;
+    whenToUse?: string;
     icon?: string;
     iconBytes?: string | Buffer;
   }>,
@@ -300,6 +307,7 @@ function writeLocalMarket(
           plugin.icon ? { icon: plugin.icon } : {},
         ),
         ...(plugin.minCindyVersion ? { minCindyVersion: plugin.minCindyVersion } : {}),
+        ...(plugin.whenToUse ? { whenToUse: plugin.whenToUse } : {}),
       }),
     );
     fs.writeFileSync(path.join(pluginDir, 'main.js'), '// entry');
@@ -1333,6 +1341,52 @@ describe('PluginMarketService 自定义市场图标', () => {
     }
   });
 
+  it('loads a protected icon through a saved source alias and keeps its original directory binding', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-market-icon-'));
+    roots.push(root);
+    const dir = writeLocalMarket(root, 'team-lib', [
+      { rel: 'plugins/alpha', id: 'alpha', icon: 'icon.png', iconBytes: 'ALPHA' },
+    ]);
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    const alias = path.join(root, 'alias');
+    fs.symlinkSync(dir, alias, linkType);
+    const h = harness([], [{ name: 'team-lib', dir: alias }]);
+    const run = <T>(fn: () => Promise<T>) => runMarketOperation({ assertCurrent() {}, scope: () => ({
+      owner: 'owner', holdGeneration: 1, serverRoot: 'https://fixture.invalid', document: 'fixture', realm: 'global',
+    }) }, fn);
+    const item = (await run(() => h.service.snapshot({ customSourcesOnly: true }))).items[0]!;
+    expect(item.customIconKey).toBeTruthy();
+    const request = { pluginId: item.pluginId, expectedIconKey: item.customIconKey! };
+    const original = MarketSourceManager.prototype.withDiscoveredSource;
+    let replace = false;
+    let calls = 0;
+    const discovery = vi.spyOn(MarketSourceManager.prototype, 'withDiscoveredSource')
+      .mockImplementation(function (this: MarketSourceManager, name, visitor, options) {
+        return original.call(this, name, async entry => {
+          if (!entry.result.ok) throw new Error('expected fixture');
+          const plugin = entry.result.marketplace.plugins[0]!;
+          const reads = discoveredPackageReads.get(plugin)!;
+          const read = reads.read.bind(reads);
+          reads.read = async (file, limit) => {
+            calls++;
+            if (replace) {
+              fs.renameSync(plugin.dir, plugin.dir + '-original');
+              fs.symlinkSync(fs.realpathSync(plugin.dir + '-original'), plugin.dir, linkType);
+            }
+            return read(file, limit);
+          };
+          return visitor(entry);
+        }, options);
+      });
+    try {
+      expect(await run(() => h.service.localIcons([request]))).toMatchObject([{ status: 'loaded', dataUrl: 'data:image/png;base64,QUxQSEE=' }]);
+      replace = true;
+      const result = await run(() => h.service.localIcons([request]));
+      expect(result[0]?.status).not.toBe('loaded');
+      expect(calls).toBe(2);
+    } finally { discovery.mockRestore(); }
+  });
+
   it('treats missing, oversized and invalid-extension icons as deterministic absence', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-custom-fixture-'));
     roots.push(root);
@@ -1705,15 +1759,27 @@ describe('PluginMarketService 自定义市场 detail/install', () => {
     expect(runtime.install).toHaveBeenCalledTimes(1);
   });
 
-  it('returns the validated manifest for custom plugin detail', async () => {
+  it('returns capability guidance from the validated custom plugin manifest', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-custom-fixture-'));
     roots.push(root);
-    const dir = writeLocalMarket(root, 'team-lib', [{ rel: 'plugins/alpha', id: 'alpha' }]);
+    const whenToUse = 'Inspect project release schedules';
+    const rawHint = ` \u202e${whenToUse}\u2069 `;
+    const dir = writeLocalMarket(root, 'team-lib', [
+      { rel: 'plugins/alpha', id: 'alpha', whenToUse: rawHint },
+      { rel: 'plugins/beta', id: 'beta', whenToUse: ' \u202e \u2069 ' },
+    ]);
     const h = harness([], [{ name: 'team-lib', dir }]);
 
     const detail = await h.service.detail(customMarketPluginId('team-lib', 'alpha'));
-    expect(detail.manifest?.id).toBe('alpha');
+    expect(detail.manifest).toMatchObject({ id: 'alpha', whenToUse: rawHint });
     expect(detail.sourceType).toBe('local-market');
+    expect(detail.whenToUse).toBe(whenToUse);
+    const { items } = await h.service.query({ scope: 'custom' });
+    expect(items.find(item => item.ghostId === 'alpha')).toMatchObject({ whenToUse });
+    const beta = items.find(item => item.ghostId === 'beta');
+    expect(beta).toBeDefined();
+    expect(beta).not.toHaveProperty('whenToUse');
+    await expect(h.service.detail(customMarketPluginId('team-lib', 'beta'))).resolves.not.toHaveProperty('whenToUse');
     await expect(
       h.service.detail(customMarketPluginId('team-lib', 'missing')),
     ).rejects.toMatchObject({
@@ -1724,6 +1790,47 @@ describe('PluginMarketService 自定义市场 detail/install', () => {
     ).rejects.toMatchObject({
       code: 'NOT_FOUND',
     });
+  });
+
+  it('omits whitespace-only and oversized hints at the custom catalog projection boundary', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-custom-fixture-'));
+    roots.push(root);
+    const dir = writeLocalMarket(root, 'team-lib', [
+      { rel: 'plugins/blank', id: 'blank' },
+      { rel: 'plugins/long', id: 'long' },
+    ]);
+    const h = harness([], [{ name: 'team-lib', dir }]);
+    const discover = MarketSourceManager.prototype.forEachDiscoveredSource;
+    const discovery = vi.spyOn(MarketSourceManager.prototype, 'forEachDiscoveredSource')
+      .mockImplementation(function (this: MarketSourceManager, visit) {
+        return discover.call(this, entry => {
+          if (entry.result.ok) {
+            const [blank, long] = entry.result.marketplace.plugins;
+            blank!.manifest.whenToUse = ' \n\t ';
+            long!.manifest.whenToUse = 'x'.repeat(GHOST_MANIFEST_SUMMARY_MAX_CHARS + 1);
+          }
+          return visit(entry);
+        });
+      });
+    try {
+      const { items } = await h.service.query({ scope: 'custom' });
+      expect(items.map(item => item.ghostId).sort()).toEqual(['blank', 'long']);
+      for (const item of items) expect(item).not.toHaveProperty('whenToUse');
+    } finally {
+      discovery.mockRestore();
+    }
+  });
+
+  it('matches custom market search queries against manifest whenToUse', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-custom-fixture-'));
+    roots.push(root);
+    const dir = writeLocalMarket(root, 'team-lib', [
+      { rel: 'plugins/alpha', id: 'alpha', whenToUse: 'Inspect Jira sprints and triage backlog tickets' },
+      { rel: 'plugins/beta', id: 'beta', whenToUse: 'Generate diagrams' },
+    ]);
+    const h = harness([], [{ name: 'team-lib', dir }]);
+    const { items } = await h.service.query({ scope: 'custom', query: 'triage backlog' });
+    expect(items.map(item => item.ghostId)).toEqual(['alpha']);
   });
 
   it('installs a custom market plugin and records local-market provenance', async () => {
@@ -2490,16 +2597,19 @@ describe('PluginMarketService 自定义市场 detail/install', () => {
     return sourceIds.keyId()!;
   }
 
-  async function installedAlphaWithUpdate(record: { source?: 'local-market' | 'git-market'; binding?: (sourceKey: string, rawManifestSha256: string) => object }) {
+  async function installedAlphaWithUpdate(record: { source?: 'local-market' | 'git-market'; binding?: (sourceKey: string, rawManifestSha256: string) => object; oldFields?: Record<string, unknown>; nextFields?: Record<string, unknown> }) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-custom-fixture-'));
     roots.push(root);
     const dir = writeLocalMarket(root, 'team-lib', [{ rel: 'plugins/alpha', id: 'alpha', version: '2.0.0' }]);
+    if (record.nextFields) {
+      fs.writeFileSync(path.join(dir, 'plugins', 'alpha', 'ghost.json'), JSON.stringify(ghostManifest('alpha', '2.0.0', record.nextFields)));
+    }
     const h = harness([], [{ name: 'team-lib', dir }]);
     const installedDir = path.join(root, 'installed-alpha');
     fs.mkdirSync(installedDir, { recursive: true });
-    const rawManifest = JSON.stringify(ghostManifest('alpha', '1.0.0'));
+    const rawManifest = JSON.stringify(ghostManifest('alpha', '1.0.0', record.oldFields));
     fs.writeFileSync(path.join(installedDir, 'ghost.json'), rawManifest);
-    runtime.ghosts = [{ manifest: ghostManifest('alpha', '1.0.0'), dir: installedDir, enabled: true }];
+    runtime.ghosts = [{ manifest: ghostManifest('alpha', '1.0.0', record.oldFields), dir: installedDir, enabled: true }];
     const sourceKey = marketSourceKey({ type: 'local', path: dir });
     const rawManifestSha256 = crypto.createHash('sha256').update(rawManifest).digest('hex');
     const pluginId = customMarketPluginId('team-lib', 'alpha');
@@ -2507,7 +2617,7 @@ describe('PluginMarketService 自定义市场 detail/install', () => {
       pluginId, ghostId: 'alpha', releaseId: customMarketReleaseId('team-lib', 'alpha', '1.0.0'), version: '1.0.0',
       sha256: 'custom-unverified', scope: 'public', organizationId: null, source: record.source ?? 'local-market',
       installed: true, updatedAt: '2026-07-30T02:00:00.000Z', sourceKey,
-      manifestDigest: ghostManifestDigest(ghostManifest('alpha', '1.0.0')), rawManifestSha256,
+      manifestDigest: ghostManifestDigest(ghostManifest('alpha', '1.0.0', record.oldFields)), rawManifestSha256,
       ...(record.binding
         ? { sourceIdBinding: record.binding(sourceKey, rawManifestSha256) as NonNullable<PluginMarketInstallationRecord['sourceIdBinding']> }
         : {}),
@@ -2594,6 +2704,33 @@ describe('PluginMarketService 自定义市场 detail/install', () => {
       }
     },
   );
+
+  it('waits for the user when an update turns off the task settings card', async () => {
+    const { h, pluginId } = await installedAlphaWithUpdate({
+      oldFields: { agent: { tasks: true } },
+      nextFields: { agent: { tasks: true }, showTaskPreferences: false },
+    });
+    const old = runtime.ghosts[0];
+    const prompt = vi.fn<PluginMarketInstallContext['consent']['prompt']>(async () => false);
+
+    const held = await h.service.snapshot();
+    expect(held.items[0]).toMatchObject({ installState: 'update-available', updateRequiresConsent: true });
+    const detail = await h.service.detail(pluginId);
+    const update = () => h.service.install(pluginId, { expectedReleaseId: detail.releaseId, expectedManifest: detail.manifest,
+      expectedInstalledApproval: APPROVED_INSTALL_TOKEN }, { consent: { prompt, initiator: 'user' } });
+    await expect(update()).rejects.toMatchObject({ code: 'MUTATION_CANCELLED' });
+    expect(runtime.install).not.toHaveBeenCalled();
+    expect(runtime.ghosts).toEqual([old]);
+    expect(h.ledger.installationForGhost('alpha')?.version).toBe('1.0.0');
+
+    prompt.mockResolvedValue(true);
+    await update();
+    expect(prompt.mock.lastCall?.[0]).toMatchObject({
+      origin: 'custom-market',
+      facts: { kind: 'update', added: [{ key: 'agent:tasks' }], risks: [{ consequence: 'unrestrictedTasks' }] },
+    });
+    expect(runtime.install).toHaveBeenCalledOnce();
+  });
 
   it('holds a background update whose actual source changed and asks before switching', async () => {
     const keyId = await currentSourceKeyId();
@@ -2825,6 +2962,29 @@ describe('PluginMarketService 自定义市场 detail/install', () => {
 
     h.ledger.upsertInstallation({ ...legacyGit, source: 'local-market' });
     expect((await h.service.detail(pluginId)).installedSourceId).toBe(candidateSourceId);
+  });
+
+  it('prepares a custom market update while busy and applies it after the call finishes', async () => {
+    const { h, pluginId } = await installedAlphaWithUpdate({});
+    h.service.configureIdleUpgradeGate({
+      readSyncGlobalBusy: () => false,
+      readAsyncGlobalBusy: async () => false,
+      readPluginLastActivityAt: () => Date.now(),
+      readSystemIdle: () => ({ idleState: 'active', idleTimeSeconds: 0 }),
+    });
+    runtime.pendingCalls = true;
+    try {
+      await h.service.snapshot();
+      expect((await h.service.detail(pluginId)).pendingUpdateVersion).toBe('2.0.0');
+      expect(runtime.install).not.toHaveBeenCalled();
+      runtime.pendingCalls = false;
+      await h.service.runIdleUpgradeCheck();
+      expect(runtime.install).toHaveBeenCalledOnce();
+      expect(h.service.pendingIdleUpgradeCount()).toBe(0);
+    } finally {
+      runtime.pendingCalls = false;
+      h.service.disposeIdleUpgradeGate();
+    }
   });
 
   it('blocks a queued idle custom update when the approval receipt mismatches sourceIdBinding before drain, while still draining legacy unverified records', async () => {

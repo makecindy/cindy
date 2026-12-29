@@ -5,6 +5,7 @@ import { eq, sql } from 'drizzle-orm';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { LedgerDb } from '../ledger';
+import { captureUnhandledRejections, createAsyncProxyLedgerDb, drainAsyncTurn } from './asyncProxyDb';
 
 vi.mock('electron', () => ({
   app: { getPath: () => '/tmp/never-used-here' },
@@ -23,7 +24,7 @@ const { default: migration0071 } = (await import('../../../../drizzle/scripts/00
 const HASH_A = 'a'.repeat(64);
 const HASH_B = 'b'.repeat(64);
 
-function freshDb(): LedgerDb {
+function freshRawDb(): Database.Database {
   const raw = new Database(':memory:');
   raw.pragma('foreign_keys = ON');
   for (const migrationPath of [MIGRATION_0000, MIGRATION_0070]) {
@@ -34,7 +35,11 @@ function freshDb(): LedgerDb {
     }
   }
   migration0071.run(raw);
-  return drizzle(raw, { schema }) as unknown as LedgerDb;
+  return raw;
+}
+
+function freshDb(): LedgerDb {
+  return drizzle(freshRawDb(), { schema }) as unknown as LedgerDb;
 }
 
 let db: LedgerDb;
@@ -761,5 +766,138 @@ describe('touchBlob(惰性刷新,读路径永不被拖垮)', () => {
       },
     } as unknown as LedgerDb;
     await expect(ledger.touchBlob(HASH_A, broken)).resolves.toBeUndefined();
+  });
+});
+
+describe('addRef on worker-backed drizzle proxy', () => {
+  it('waits for asynchronous insert completion before resolving', async () => {
+    const raw = freshRawDb();
+    const insertStarted = Promise.withResolvers<void>();
+    const releaseInsert = Promise.withResolvers<void>();
+    const proxyDb = createAsyncProxyLedgerDb(raw, async (op, sqlText, _params, execute) => {
+      if (op === 'run' && sqlText.includes('insert into "media_refs"')) {
+        insertStarted.resolve();
+        await releaseInsert.promise;
+      }
+      return execute();
+    });
+    try {
+      await ledger.recordBlob({ hash: HASH_A, ext: '.png', mimeType: 'image/png', bytes: 8 }, proxyDb);
+      let settled = false;
+      const pending = ledger.addRef(
+        { id: 'async-ref-1', hash: HASH_A, refKind: 'session-attachment', refId: 'sess-async' },
+        proxyDb,
+      ).then((id) => {
+        settled = true;
+        return id;
+      });
+      await insertStarted.promise;
+      await drainAsyncTurn();
+      expect(settled).toBe(false);
+      expect(raw.prepare('select id from media_refs').all()).toEqual([]);
+
+      releaseInsert.resolve();
+      await expect(pending).resolves.toBe('async-ref-1');
+      expect(raw.prepare('select id, ref_id from media_refs').all()).toEqual([
+        { id: 'async-ref-1', ref_id: 'sess-async' },
+      ]);
+    } finally {
+      releaseInsert.resolve();
+      raw.close();
+    }
+  });
+
+  it('propagates asynchronous FK and transport rejections without unhandled rejections', async () => {
+    const raw = freshRawDb();
+    let failInsert = false;
+    const proxyDb = createAsyncProxyLedgerDb(raw, async (op, sqlText, _params, execute) => {
+      if (failInsert && op === 'run' && sqlText.includes('insert into "media_refs"')) {
+        throw new Error('worker transport failed');
+      }
+      return execute();
+    });
+    try {
+      const unhandled = await captureUnhandledRejections(async () => {
+        await expect(
+          ledger.addRef({ hash: HASH_A, refKind: 'session-attachment', refId: 'sess-fk' }, proxyDb),
+        ).rejects.toThrow();
+
+        await ledger.recordBlob({ hash: HASH_A, ext: '.png', mimeType: 'image/png', bytes: 8 }, proxyDb);
+        failInsert = true;
+        await expect(
+          ledger.addRef({ hash: HASH_A, refKind: 'session-attachment', refId: 'sess-err' }, proxyDb),
+        ).rejects.toThrow('worker transport failed');
+      });
+      expect(unhandled).toEqual([]);
+      expect(raw.prepare('select id from media_refs').all()).toEqual([]);
+    } finally {
+      raw.close();
+    }
+  });
+});
+
+describe('commitSessionAttachmentBlobSync on synchronous database handle', () => {
+  it('pins cache blobs, deduplicates refs, rejects missing/mismatched blobs, and rolls back atomically', () => {
+    const raw = freshRawDb();
+    try {
+      expect(
+        ledger.commitSessionAttachmentBlobSync(
+          { hash: HASH_A, ext: '.png', sessionId: 'sess-sync', originKind: 'user' },
+          raw,
+        ),
+      ).toBe(false);
+
+      raw.prepare(
+        'insert into media_blobs (hash, ext, mime_type, bytes, is_cache, created_at, last_access_at) values (?, ?, ?, ?, ?, ?, ?)',
+      ).run(HASH_A, '.png', 'image/png', 8, 1, 1, 1);
+
+      expect(
+        ledger.commitSessionAttachmentBlobSync(
+          { hash: HASH_A, ext: '.jpg', sessionId: 'sess-sync', originKind: 'user' },
+          raw,
+        ),
+      ).toBe(false);
+
+      expect(() =>
+        raw.transaction(() => {
+          expect(
+            ledger.commitSessionAttachmentBlobSync(
+              { hash: HASH_A, ext: '.png', sessionId: 'sess-sync', originKind: 'tool' },
+              raw,
+            ),
+          ).toBe(true);
+          throw new Error('abort transaction');
+        })(),
+      ).toThrow('abort transaction');
+      expect(raw.prepare('select is_cache from media_blobs where hash = ?').get(HASH_A)).toEqual({ is_cache: 1 });
+      expect(raw.prepare('select id from media_refs').all()).toEqual([]);
+
+      raw.transaction(() => {
+        expect(
+          ledger.commitSessionAttachmentBlobSync(
+            { hash: HASH_A, ext: '.png', sessionId: 'sess-sync', originKind: 'tool' },
+            raw,
+          ),
+        ).toBe(true);
+        expect(
+          ledger.commitSessionAttachmentBlobSync(
+            { hash: HASH_A, ext: '.png', sessionId: 'sess-sync', originKind: 'tool' },
+            raw,
+          ),
+        ).toBe(true);
+      })();
+      expect(raw.prepare('select is_cache from media_blobs where hash = ?').get(HASH_A)).toEqual({ is_cache: 0 });
+      expect(raw.prepare('select hash, ref_kind, ref_id, origin_session_id, origin_kind from media_refs').all()).toEqual([
+        {
+          hash: HASH_A,
+          ref_kind: 'session-attachment',
+          ref_id: 'sess-sync',
+          origin_session_id: 'sess-sync',
+          origin_kind: 'tool',
+        },
+      ]);
+    } finally {
+      raw.close();
+    }
   });
 });

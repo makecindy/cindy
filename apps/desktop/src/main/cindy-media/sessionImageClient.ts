@@ -2,6 +2,7 @@ import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-s
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { getSensitiveMediaBlocklist, isPathAllowedAgainst } from '../filePathPolicy.js';
+import { resolveRealpathWithPercentFallback } from '../percentEncodedPathCore.js';
 import { CACHEABLE_IMAGE_EXTS, classifyLightboxMediaUrl, mimeTypeForExt, prepareSessionImageBytes,
   REMOTE_IMAGE_MAX_BYTES, type LightboxMediaDeps } from '../lightboxMediaActions.js';
 import { readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
@@ -38,13 +39,23 @@ export async function forwardSessionImage(args: readonly unknown[], deps: Client
   if (source.kind === 'unsupported') throwIpcError('INVALID_PARAMS', 'Unsupported image source');
   let image: { buffer: Buffer; mimeType: string; name: string; ext: string };
   if (source.kind === 'image-cache' || source.kind === 'local-file') {
-    const file = source.kind === 'image-cache' ? deps.resolveLegacy(url) : source.absPath;
-    const real = await fs.realpath(file);
-    const ext = path.extname(file).toLowerCase();
+    const rawFile = source.kind === 'image-cache' ? deps.resolveLegacy(url) : source.absPath;
     const profile = await fs.realpath(deps.profileDir);
     const blocked = [...getSensitiveMediaBlocklist(), ...(source.kind === 'local-file' ? [profile] : [])];
+    const resolved = await resolveRealpathWithPercentFallback(rawFile, {
+      allowFallback: source.kind === 'local-file',
+      isAllowed: (candidate) => isPathAllowedAgainst(candidate, blocked),
+      realpathFn: fs.realpath,
+    });
+    if (!resolved.ok) {
+      if (resolved.reason === 'denied') throwIpcError('PERMISSION_DENIED', 'Image path unavailable');
+      throw resolved.error;
+    }
+    const file = resolved.absPath;
+    const real = resolved.realPath;
+    const ext = path.extname(file).toLowerCase();
     const legacyChanged = source.kind === 'image-cache' && real !== path.join(profile, path.relative(deps.profileDir, file));
-    if (!isPathAllowedAgainst(file, blocked) || !isPathAllowedAgainst(real, blocked)
+    if (!isPathAllowedAgainst(real, blocked)
       || !CACHEABLE_IMAGE_EXTS.has(ext) || legacyChanged) {
       throwIpcError('PERMISSION_DENIED', 'Image path unavailable');
     }

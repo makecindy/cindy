@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import type { RevokeReceipt } from './edge/edgeManager.js';
 import fs from 'node:fs/promises';
 import WebSocket from 'ws';
 import {
@@ -15,7 +16,8 @@ import {
   type PresenceSnapshot,
   type PushOwnerStamp,
 } from '@cindy/device-link';
-import { buildRemoteDaemonPaths } from './paths.js';
+import { authenticateDaemon, DaemonApiChannel, type DaemonApiOptions, type DaemonApiResponse } from './bridgeAuth.js';
+import { buildRemoteDaemonPaths, releaseVersionOf } from './paths.js';
 import {
   REMOTE_DAEMON_BRIDGE_PROTOCOL_VERSION,
   REMOTE_DAEMON_LOAD_VIDEO_ICE,
@@ -38,6 +40,7 @@ export interface RemoteDaemonBridgeClientOptions {
   kind: 'desktop' | 'host';
   appVersion: string;
   capabilities?: string[];
+  desktopStandby?: boolean;
   onInvoke: (srcDeviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
   loadDesktopVideoIce?: (peerDeviceId: string) => Promise<DesktopVideoIceConfig>;
   onInboundLinkAccepted?: (link: DaemonInboundLinkSnapshot) => void;
@@ -53,12 +56,25 @@ export interface RemoteDaemonBridgeClientOptions {
     channel: string;
     payload: unknown;
     ownerStamp?: PushOwnerStamp;
+    id?: string;
   }) => void;
   onRemoteLinkClose?: (event: { srcDeviceId: string; reason?: LinkClosePayload['reason'] }) => void;
   onRemoteDesktopChanged?: (active: ActiveRemoteDesktopSummary | null) => void;
   onUpgradeStateChanged?: (upgrade: UpgradeStateSnapshot) => void;
   onEdgeStateChanged?: (edge: RemoteDaemonEdgeState) => void;
   onDisconnected?: (reason: string) => void;
+}
+
+interface OutboundDeliveryState {
+  requestWritten?: boolean;
+  preSendApproved?: boolean;
+  preSendRefusedBeforeApproval?: boolean;
+}
+
+function outboundRequestInFlight(state: OutboundDeliveryState, reportedWrite?: boolean): boolean {
+  if (state.requestWritten || reportedWrite) return true;
+  if (reportedWrite === false) return false;
+  return !(state.preSendRefusedBeforeApproval && !state.preSendApproved);
 }
 
 function assertLoopbackUrl(rawUrl: string): URL {
@@ -92,8 +108,31 @@ export async function discoverRemoteDaemon(rootDir: string): Promise<{
   }
 }
 
+async function requireDaemon(rootDir: string) {
+  const discovered = await discoverRemoteDaemon(rootDir);
+  if (!discovered) throw new Error('REMOTE_DAEMON_NOT_FOUND');
+  if (discovered.endpoint.mutualAuth !== true) throw new Error('REMOTE_DAEMON_UPGRADE_REQUIRED');
+  return { endpoint: discovered.endpoint, identity: { token: discovered.token, instanceId: discovered.endpoint.instanceId } };
+}
+
+export async function openDaemonApi(rootDir: string): Promise<{
+  endpoint: DaemonEndpointRecord;
+  request: (path: string, options?: DaemonApiOptions) => Promise<DaemonApiResponse>;
+  close: () => void;
+}> {
+  const { endpoint, identity } = await requireDaemon(rootDir);
+  const ws = new WebSocket(endpoint.wsUrl);
+  await authenticateDaemon(ws, identity);
+  const api = new DaemonApiChannel(ws);
+  ws.on('message', (data) => {
+    const message = JSON.parse(String(data)) as DaemonToUpstreamMessage;
+    if (message.type === 'api-response') api.settle(message);
+  });
+  return { endpoint, request: (path, options) => api.request(path, options), close: () => ws.close() };
+}
+
 export async function waitForBridgeConnect<Bridge>(connect: () => Promise<Bridge | null>): Promise<Bridge | null> {
-  const attempts = 15;
+  const attempts = 50;
   for (let attempt = 0; attempt < attempts; attempt++) {
     try {
       return await connect();
@@ -108,10 +147,14 @@ export async function waitForBridgeConnect<Bridge>(connect: () => Promise<Bridge
 
 export class RemoteDaemonBridgeClient {
   private readonly options: RemoteDaemonBridgeClientOptions;
-  private endpoint: DaemonEndpointRecord | null = null;
-  private token = '';
+  private api: DaemonApiChannel | null = null;
   private ws: WebSocket | null = null;
   private connected = false;
+  private desktopSession?: string;
+  private revokeScope?: string;
+  private durableRevocation = false;
+  private legacyRevoke = false;
+  private revision = 0;
   private daemonVersion: string | null = null;
   private activeRemoteDesktop: ActiveRemoteDesktopSummary | null = null;
   private upgradeSnapshot: UpgradeStateSnapshot | null = null;
@@ -127,12 +170,17 @@ export class RemoteDaemonBridgeClient {
       reject: (err: Error) => void;
       timer: ReturnType<typeof setTimeout>;
       preSend?: () => void;
-    }
+      onRequestWritten?: () => void;
+    } & OutboundDeliveryState
   >();
   private intentionalDisconnect = false;
 
   constructor(options: RemoteDaemonBridgeClientOptions) {
     this.options = options;
+  }
+
+  get supportsOutboundPreSendCheck(): boolean {
+    return this.daemonSupportsOutboundPreSendCheck;
   }
 
   get isConnected(): boolean {
@@ -141,6 +189,10 @@ export class RemoteDaemonBridgeClient {
 
   get connectedDaemonVersion(): string | null {
     return this.daemonVersion;
+  }
+
+  get matchesDesktopVersion(): boolean {
+    return this.daemonVersion !== null && releaseVersionOf(this.daemonVersion) === this.options.appVersion;
   }
 
   get currentRemoteDesktop(): ActiveRemoteDesktopSummary | null {
@@ -180,25 +232,20 @@ export class RemoteDaemonBridgeClient {
     inboundLinks: DaemonInboundLinkSnapshot[];
     presenceSnapshots: PresenceSnapshot[];
   }> {
-    const discovered = await discoverRemoteDaemon(this.options.rootDir);
-    if (!discovered) {
-      throw new Error('REMOTE_DAEMON_NOT_FOUND');
-    }
-    if (discovered.endpoint.instanceId === previousInstanceId) {
+    const { endpoint, identity } = await requireDaemon(this.options.rootDir);
+    if (endpoint.instanceId === previousInstanceId) {
       throw new Error('REMOTE_DAEMON_AWAITING_RESTART');
     }
-    this.endpoint = discovered.endpoint;
-    this.token = discovered.token;
     this.intentionalDisconnect = false;
 
     return new Promise((resolve, reject) => {
-      const ws = new WebSocket(discovered.endpoint.wsUrl, {
-        headers: {
-          authorization: `Bearer ${discovered.token}`,
-          'x-cindy-daemon-instance': discovered.endpoint.instanceId,
-        },
-      });
+      const ws = new WebSocket(endpoint.wsUrl);
+      const api = new DaemonApiChannel(ws);
       this.ws = ws;
+      this.api = api;
+      this.connected = false;
+      this.revokeScope = undefined;
+      this.legacyRevoke = false;
       let settled = false;
 
       const timer = setTimeout(() => {
@@ -210,19 +257,21 @@ export class RemoteDaemonBridgeClient {
       }, 5_000);
       timer.unref?.();
 
-      ws.once('open', () => {
-        this.send({
+      const sendHello = () => {
+        const hello: UpstreamToDaemonMessage = {
           type: 'hello',
           protocolVersion: REMOTE_DAEMON_BRIDGE_PROTOCOL_VERSION,
           kind: this.options.kind,
           appVersion: this.options.appVersion,
           pid: process.pid,
+          ...(this.options.desktopStandby ? { desktopStandby: true } : {}),
           ...(this.options.loadDesktopVideoIce ? { desktopVideoIce: true } : {}),
           ...(this.options.capabilities?.length ? { capabilities: [...this.options.capabilities] } : {}),
-        });
-      });
+        };
+        ws.send(JSON.stringify(hello));
+      };
 
-      ws.on('message', (data) => {
+      const onMessage = (data: WebSocket.RawData) => {
         let parsed: unknown;
         try {
           parsed = JSON.parse(String(data));
@@ -233,6 +282,24 @@ export class RemoteDaemonBridgeClient {
         const msg = parsed as DaemonToUpstreamMessage;
         if (msg.type === 'welcome') {
           clearTimeout(timer);
+          if (this.ws !== ws) {
+            ws.close();
+            return reject(new Error('REMOTE_DAEMON_CONNECTION_REPLACED'));
+          }
+          if (msg.instanceId !== endpoint.instanceId) {
+            ws.close();
+            return reject(new Error('REMOTE_DAEMON_INSTANCE_MISMATCH'));
+          }
+          this.desktopSession = msg.desktopSession;
+          if (this.options.desktopStandby && !this.desktopSession) {
+            ws.close();
+            reject(new Error('REMOTE_DAEMON_STANDBY_UNSUPPORTED'));
+            return;
+          }
+          this.revokeScope = 'revokeScope' in msg && typeof msg.revokeScope === 'string' ? msg.revokeScope : undefined;
+          this.revision = 0;
+          this.durableRevocation = msg.durableRevocation === true;
+          this.legacyRevoke = !('revokeScope' in msg) && !('durableRevocation' in msg);
           this.connected = true;
           this.daemonVersion = msg.daemonVersion;
           this.activeRemoteDesktop = msg.activeRemoteDesktop;
@@ -259,6 +326,10 @@ export class RemoteDaemonBridgeClient {
               presenceSnapshots: this.currentPresenceSnapshots,
             });
           }
+          return;
+        }
+        if (msg.type === 'api-response') {
+          api.settle(msg);
           return;
         }
         if (msg.type === 'inbound-link-accepted') {
@@ -290,6 +361,7 @@ export class RemoteDaemonBridgeClient {
             channel: msg.channel,
             payload: msg.payload,
             ...(msg.ownerStamp ? { ownerStamp: msg.ownerStamp } : {}),
+            ...(typeof msg.id === 'string' && msg.id ? { id: msg.id } : {}),
           });
           return;
         }
@@ -298,6 +370,14 @@ export class RemoteDaemonBridgeClient {
             srcDeviceId: msg.srcDeviceId,
             reason: msg.reason,
           });
+          return;
+        }
+        if (msg.type === 'outbound-request-written') {
+          const waiter = this.pendingOutbound.get(msg.id);
+          if (waiter) {
+            waiter.requestWritten = true;
+            waiter.onRequestWritten?.();
+          }
           return;
         }
         if (msg.type === 'outbound-pre-send-check') {
@@ -314,12 +394,14 @@ export class RemoteDaemonBridgeClient {
           }
           try {
             waiter.preSend();
+            waiter.preSendApproved = true;
             this.send({
               type: 'outbound-pre-send-check-result',
               checkId: msg.checkId,
               ok: true,
             });
           } catch (err) {
+            if (!waiter.preSendApproved) waiter.preSendRefusedBeforeApproval = true;
             this.send({
               type: 'outbound-pre-send-check-result',
               checkId: msg.checkId,
@@ -335,17 +417,22 @@ export class RemoteDaemonBridgeClient {
           if (!waiter) return;
           this.pendingOutbound.delete(msg.id);
           clearTimeout(waiter.timer);
+          if (msg.type === 'outbound-invoke-result' && msg.requestWritten === true) waiter.onRequestWritten?.();
+          const inFlight = msg.type !== 'outbound-invoke-result' || outboundRequestInFlight(waiter, msg.requestWritten);
           if (msg.ok) {
             waiter.resolve(msg.result);
           } else if (typeof msg.errorCode === 'string' && msg.errorCode) {
             waiter.reject(
-              new DeviceLinkError(
+              Object.assign(new DeviceLinkError(
                 msg.errorCode as DeviceLinkErrorCode,
                 msg.error || 'REMOTE_DAEMON_OUTBOUND_FAILED',
-              ),
+              ), waiter.onRequestWritten ? { inFlight } : {}),
             );
           } else {
-            waiter.reject(new Error(msg.error || 'REMOTE_DAEMON_OUTBOUND_FAILED'));
+            waiter.reject(waiter.onRequestWritten
+              ? Object.assign(new DeviceLinkError('NOT_CONNECTED', msg.error || 'REMOTE_DAEMON_OUTBOUND_FAILED'),
+                { inFlight })
+              : new Error(msg.error || 'REMOTE_DAEMON_OUTBOUND_FAILED'));
           }
           return;
         }
@@ -371,6 +458,17 @@ export class RemoteDaemonBridgeClient {
         if (msg.type === 'invoke') {
           void this.handleInvoke(msg.id, msg.srcDeviceId, msg.channel, msg.args);
         }
+      };
+
+      authenticateDaemon(ws, identity).then(() => {
+        if (this.ws !== ws) return ws.close();
+        ws.on('message', onMessage);
+        sendHello();
+      }, (error: Error) => {
+        clearTimeout(timer);
+        if (settled) return;
+        settled = true;
+        reject(error);
       });
 
       ws.once('error', (err) => {
@@ -383,6 +481,10 @@ export class RemoteDaemonBridgeClient {
 
       ws.once('close', (code, reasonBuf) => {
         clearTimeout(timer);
+        if (this.ws !== ws && this.ws) {
+          if (!settled) reject(new Error('REMOTE_DAEMON_CONNECTION_REPLACED'));
+          return;
+        }
         this.connected = false;
         this.daemonSupportsOutboundPreSendCheck = false;
         this.inboundLinks.clear();
@@ -426,7 +528,8 @@ export class RemoteDaemonBridgeClient {
     for (const [id, waiter] of this.pendingOutbound) {
       this.pendingOutbound.delete(id);
       clearTimeout(waiter.timer);
-      waiter.reject(new DeviceLinkError('NOT_CONNECTED', message));
+      waiter.reject(Object.assign(new DeviceLinkError('NOT_CONNECTED', message),
+        waiter.onRequestWritten ? { inFlight: outboundRequestInFlight(waiter) } : {}));
     }
   }
 
@@ -434,6 +537,7 @@ export class RemoteDaemonBridgeClient {
     message: Extract<UpstreamToDaemonMessage, { type: 'outbound-open-link' | 'outbound-invoke' }>,
     timeoutMs: number,
     preSend?: () => void,
+    onRequestWritten?: () => void,
   ): Promise<T> {
     if (preSend) {
       try {
@@ -457,8 +561,11 @@ export class RemoteDaemonBridgeClient {
     return new Promise<T>((resolve, reject) => {
       const waitMs = Math.max(timeoutMs + 2_000, 10_000);
       const timer = setTimeout(() => {
-        if (!this.pendingOutbound.delete(outboundMessage.id)) return;
-        reject(new DeviceLinkError('INVOKE_TIMEOUT', 'Remote daemon outbound request timed out'));
+          const waiter = this.pendingOutbound.get(outboundMessage.id);
+          if (!waiter) return;
+          this.pendingOutbound.delete(outboundMessage.id);
+          reject(Object.assign(new DeviceLinkError('INVOKE_TIMEOUT', 'Remote daemon outbound request timed out'),
+            onRequestWritten ? { inFlight: outboundRequestInFlight(waiter) } : {}));
       }, waitMs);
       timer.unref?.();
       this.pendingOutbound.set(outboundMessage.id, {
@@ -466,6 +573,14 @@ export class RemoteDaemonBridgeClient {
         reject,
         timer,
         ...(preSend ? { preSend } : {}),
+        ...(onRequestWritten ? { onRequestWritten: (() => {
+          let notified = false;
+          return () => {
+            if (notified) return;
+            notified = true;
+            try { onRequestWritten(); } catch { }
+          };
+        })() } : {}),
       });
       try {
         this.ws!.send(JSON.stringify(outboundMessage), (err) => {
@@ -474,7 +589,8 @@ export class RemoteDaemonBridgeClient {
           if (!waiter) return;
           this.pendingOutbound.delete(outboundMessage.id);
           clearTimeout(waiter.timer);
-          waiter.reject(new DeviceLinkError('NOT_CONNECTED', err.message));
+          waiter.reject(Object.assign(new DeviceLinkError('NOT_CONNECTED', err.message),
+            onRequestWritten ? { inFlight: outboundRequestInFlight(waiter) } : {}));
         });
       } catch (err) {
         const waiter = this.pendingOutbound.get(outboundMessage.id);
@@ -482,7 +598,8 @@ export class RemoteDaemonBridgeClient {
           this.pendingOutbound.delete(outboundMessage.id);
           clearTimeout(waiter.timer);
           waiter.reject(
-            new DeviceLinkError('NOT_CONNECTED', err instanceof Error ? err.message : String(err)),
+            Object.assign(new DeviceLinkError('NOT_CONNECTED', err instanceof Error ? err.message : String(err)),
+              onRequestWritten ? { inFlight: outboundRequestInFlight(waiter) } : {}),
           );
         }
       }
@@ -512,11 +629,12 @@ export class RemoteDaemonBridgeClient {
     targetDeviceId: string,
     payload: InvokePayload,
     timeoutMs = 30_000,
-    options?: { preSend?: () => void },
+    options?: { preSend?: () => void; onRequestWritten?: () => void },
   ): Promise<InvokeResultPayload> {
     return this.sendOutboundRequest<InvokeResultPayload>(
       {
         type: 'outbound-invoke',
+        ...(options?.onRequestWritten ? { trackRequestWritten: true } : {}),
         id: crypto.randomUUID(),
         targetDeviceId,
         payload,
@@ -524,6 +642,7 @@ export class RemoteDaemonBridgeClient {
       },
       timeoutMs,
       options?.preSend,
+      options?.onRequestWritten,
     );
   }
 
@@ -531,8 +650,8 @@ export class RemoteDaemonBridgeClient {
     this.send({ type: 'outbound-close-link', targetDeviceId, reason });
   }
 
-  private send(msg: UpstreamToDaemonMessage): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+  private send(msg: UpstreamToDaemonMessage & { revision?: number }): void {
+    if (!this.ws || !this.isConnected) return;
     this.ws.send(JSON.stringify(msg));
   }
 
@@ -541,51 +660,75 @@ export class RemoteDaemonBridgeClient {
   }
 
   syncEdgeConfig(config: RemoteDaemonEdgeConfig): void {
-    this.send({ type: 'edge-config-sync', config });
+    this.send({ type: 'edge-config-sync', config, revision: ++this.revision });
+  }
+
+  private request(path: string, options?: DaemonApiOptions): Promise<DaemonApiResponse> {
+    if (!this.api || !this.isConnected) return Promise.reject(new Error('REMOTE_DAEMON_NOT_CONNECTED'));
+    return this.api.request(path, options);
   }
 
   async configureEdge(config: RemoteDaemonEdgeConfig): Promise<RemoteDaemonEdgeState> {
-    if (!this.endpoint) throw new Error('REMOTE_DAEMON_NOT_CONNECTED');
-    const res = await fetch(`${this.endpoint.url}/api/edge/config`, {
-      method: 'POST',
-      headers: {
-        ...this.authHeaders(),
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify(config),
+    const res = await this.request('/api/edge/config', {
+      method: 'POST', body: { config, scope: this.revokeScope ?? '', revision: ++this.revision },
     });
-    if (!res.ok) {
-      const text = await res.text().catch(() => '');
-      throw new Error(`REMOTE_DAEMON_EDGE_CONFIG_FAILED: ${res.status} ${text}`);
-    }
-    const payload = (await res.json()) as { edge: RemoteDaemonEdgeState };
+    if (res.status !== 200) throw new Error(`REMOTE_DAEMON_EDGE_CONFIG_FAILED: ${res.status} ${JSON.stringify(res.body)}`);
+    const payload = res.body as { edge: RemoteDaemonEdgeState };
     this.edgeState = payload.edge;
     return payload.edge;
+  }
+
+  get revocationId(): string | undefined {
+    if (!this.revokeScope) return;
+    return crypto.createHash('sha256').update(JSON.stringify([this.revokeScope, this.revision])).digest('hex');
+  }
+
+  async reconcileEdgeRevocation(requestId: string): Promise<RevokeReceipt> {
+    if (!this.durableRevocation || !/^[a-f0-9]{64}$/.test(requestId)) return { status: 'failed', reason: 'unconfirmed' };
+    return this.requestEdgeReceipt({ requestId });
   }
 
   revokeEdge(reason: RemoteDaemonEdgeRevokeReason): void {
     this.send({ type: 'edge-revoke', reason });
   }
 
-  async revokeEdgeAndWait(reason: RemoteDaemonEdgeRevokeReason): Promise<void> {
-    if (!this.endpoint) {
-      this.revokeEdge(reason);
-      return;
+  revokeEdgeAndWait(reason: RemoteDaemonEdgeRevokeReason, options: { receipt: true }): Promise<RevokeReceipt>;
+  revokeEdgeAndWait(reason: RemoteDaemonEdgeRevokeReason): Promise<void>;
+  async revokeEdgeAndWait(reason: RemoteDaemonEdgeRevokeReason, _options?: { receipt: true }): Promise<void | RevokeReceipt> {
+    return this.requestEdgeReceipt({ reason });
+  }
+
+  private async requestEdgeReceipt(action: { requestId: string } | { reason: RemoteDaemonEdgeRevokeReason }): Promise<RevokeReceipt> {
+    const scope = this.revokeScope;
+    const revision = this.revision;
+    const socket = this.ws;
+    if (!this.isConnected) return { status: 'failed', reason: 'disconnected' };
+    try {
+      if (!scope) {
+        if (this.legacyRevoke && 'reason' in action) this.revokeEdge(action.reason);
+        return { status: 'failed', reason: 'unconfirmed' };
+      }
+      const route = 'requestId' in action ? 'reconcile' : 'revoke';
+      const res = await this.request(`/api/edge/${route}`, {
+        method: 'POST', timeoutMs: 2000, body: { ...action, scope, revision },
+      });
+      if (res.status === 409) return { status: 'failed', reason: 'stale_connection' };
+      if (res.status === 200) {
+        const data = res.body as { scope?: unknown; revision?: unknown; requestId?: unknown; receipt?: RevokeReceipt; edge?: RemoteDaemonEdgeState };
+        if (scope !== data.scope || revision !== data.revision || socket !== this.ws ||
+            ('requestId' in action && action.requestId !== data.requestId) ||
+            !this.isConnected || revision !== this.revision) return { status: 'failed', reason: 'stale_connection' };
+        if (data.receipt?.status === 'confirmed') {
+          if (data.edge) this.edgeState = data.edge;
+          return { status: 'confirmed' };
+        }
+        if (data.receipt?.status === 'pending_reconcile') return { status: 'pending_reconcile', reason: 'cleanup_failed' };
+        if (data.receipt?.reason === 'marker_failed') return { status: 'failed', reason: 'marker_failed' };
+      }
+    } catch {
+      return { status: 'failed', reason: socket === this.ws && this.isConnected ? 'unconfirmed' : 'stale_connection' };
     }
-    const res = await fetch(`${this.endpoint.url}/api/edge/revoke`, {
-      method: 'POST',
-      headers: {
-        ...this.authHeaders(),
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({ reason }),
-    });
-    if (!res.ok) {
-      this.revokeEdge(reason);
-      return;
-    }
-    const payload = (await res.json()) as { edge?: RemoteDaemonEdgeState };
-    if (payload.edge) this.edgeState = payload.edge;
+    return { status: 'failed', reason: 'unconfirmed' };
   }
 
   sendPush(
@@ -595,7 +738,7 @@ export class RemoteDaemonBridgeClient {
     guard?: { connectionEpoch: number; linkGeneration: number },
     ownerStamp?: PushOwnerStamp,
   ): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (!this.ws || !this.isConnected) return;
     const message: UpstreamToDaemonMessage = {
       type: 'push',
       targetDeviceId,
@@ -617,7 +760,7 @@ export class RemoteDaemonBridgeClient {
   }
 
   sendNotify(payload: NotifyPayload): boolean {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    if (!this.isConnected) return false;
     this.send({ type: 'notify', payload });
     return true;
   }
@@ -631,52 +774,94 @@ export class RemoteDaemonBridgeClient {
   }
 
   async fetchStatus(): Promise<DaemonStatusSnapshot> {
-    if (!this.endpoint) throw new Error('REMOTE_DAEMON_NOT_CONNECTED');
-    const res = await fetch(`${this.endpoint.url}/api/status`, {
-      headers: this.authHeaders(),
+    const res = await this.request('/api/status');
+    if (res.status !== 200) throw new Error(`REMOTE_DAEMON_STATUS_FAILED: ${res.status}`);
+    return res.body as DaemonStatusSnapshot;
+  }
+
+  get isDesktopStandby(): boolean {
+    return this.isConnected && Boolean(this.desktopSession);
+  }
+
+  private permissionProbe?: {
+    time: number;
+    result: Promise<{
+      capture: boolean;
+      control: boolean;
+      macSupervisor?: boolean;
+      lockState?: 'locked' | 'unlocked' | 'unavailable';
+      lockScreenServiceReady?: boolean;
+    }>;
+  };
+
+  async desktopPermissions() {
+    if (!this.isDesktopStandby) throw new Error('REMOTE_DAEMON_NOT_CONNECTED');
+    if (!this.permissionProbe || Date.now() - this.permissionProbe.time > 2000) {
+      const result = this.request('/api/remote-desktop/permissions', { timeoutMs: 6000 }).then(res => {
+        if (res.status !== 200) throw new Error('REMOTE_DAEMON_PERMISSION_CHECK_FAILED');
+        const body = res.body as {
+          capture: boolean;
+          control: boolean;
+          macSupervisor?: boolean;
+          lockState?: unknown;
+          lockScreenServiceReady?: unknown;
+        };
+        const lockState: 'locked' | 'unlocked' | 'unavailable' | undefined =
+          body.lockState === 'locked' || body.lockState === 'unlocked' || body.lockState === 'unavailable'
+            ? body.lockState
+            : undefined;
+        return {
+          capture: body.capture === true,
+          control: body.control === true,
+          ...(body.macSupervisor === true ? { macSupervisor: true } : {}),
+          ...(lockState !== undefined ? { lockState } : {}),
+          ...(typeof body.lockScreenServiceReady === 'boolean'
+            ? { lockScreenServiceReady: body.lockScreenServiceReady }
+            : {}),
+        };
+      });
+      this.permissionProbe = { time: Date.now(), result };
+    }
+    return this.permissionProbe!.result;
+  }
+
+  async prepareMacStandby(supervisorPid: number): Promise<boolean> {
+    const session = this.desktopSession;
+    if (!session || !this.isDesktopStandby || this.activeRemoteDesktop) return false;
+    const response = await this.request('/api/remote-desktop/prepare-mac-standby', {
+      method: 'POST', timeoutMs: 3000, body: { session, supervisorPid },
     });
-    if (!res.ok) throw new Error(`REMOTE_DAEMON_STATUS_FAILED: ${res.status}`);
-    return (await res.json()) as DaemonStatusSnapshot;
+    if (response.status !== 200) return false;
+    const body = response.body as { ready?: unknown };
+    return body.ready === true && session === this.desktopSession && this.isDesktopStandby;
+  }
+
+  async requestDesktop(peer: string, request: unknown): Promise<unknown> {
+    if (!this.isDesktopStandby) throw new Error('REMOTE_DAEMON_NOT_CONNECTED');
+    const response = await this.request('/api/remote-desktop/request', {
+      method: 'POST', timeoutMs: 45000, body: { peer, request, session: this.desktopSession },
+    });
+    const body = response.body as { error?: string; result?: unknown };
+    if (response.status !== 200) throw new Error(body.error ?? 'DESKTOP_UNAVAILABLE');
+    return body.result;
   }
 
   async stopRemoteDesktopLease(lease: string): Promise<boolean> {
-    if (!this.endpoint || !this.isConnected) throw new Error('REMOTE_DAEMON_NOT_CONNECTED');
-    const res = await fetch(`${this.endpoint.url}/api/remote-desktop/stop-lease`, {
-      method: 'POST',
-      headers: { ...this.authHeaders(), 'content-type': 'application/json' },
-      body: JSON.stringify({ lease }),
-      redirect: 'error',
-      signal: AbortSignal.timeout(5_000),
+    const res = await this.request('/api/remote-desktop/stop-lease', {
+      method: 'POST', timeoutMs: 5_000, body: { lease },
     });
-    if (!res.ok) throw new Error(`REMOTE_DAEMON_STOP_DESKTOP_FAILED: ${res.status}`);
-    const payload = (await res.json()) as { stopped: boolean };
-    return payload.stopped === true;
+    if (res.status !== 200) throw new Error(`REMOTE_DAEMON_STOP_DESKTOP_FAILED: ${res.status}`);
+    return (res.body as { stopped: boolean }).stopped === true;
   }
 
   async stageDaemonUpgrade(request: StageUpgradeRequest): Promise<UpgradeStateSnapshot> {
-    if (!this.endpoint) throw new Error('REMOTE_DAEMON_NOT_CONNECTED');
-    const res = await fetch(`${this.endpoint.url}/api/upgrade/stage`, {
-      method: 'POST',
-      headers: {
-        ...this.authHeaders(),
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify(request),
+    const res = await this.request('/api/upgrade/stage', {
+      method: 'POST', timeoutMs: 10 * 60_000, body: { ...request },
     });
-    if (!res.ok) {
-      const text = await res.text().catch(() => '');
-      throw new Error(`REMOTE_DAEMON_STAGE_FAILED: ${res.status} ${text}`);
-    }
-    const snapshot = (await res.json()) as UpgradeStateSnapshot;
+    if (res.status !== 200) throw new Error(`REMOTE_DAEMON_STAGE_FAILED: ${res.status} ${JSON.stringify(res.body)}`);
+    const snapshot = res.body as UpgradeStateSnapshot;
     this.upgradeSnapshot = snapshot;
     return snapshot;
-  }
-
-  private authHeaders(): Record<string, string> {
-    return {
-      authorization: `Bearer ${this.token}`,
-      'x-cindy-daemon-instance': this.endpoint?.instanceId ?? '',
-    };
   }
 
   disconnect(): void {

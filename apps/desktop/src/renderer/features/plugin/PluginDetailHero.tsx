@@ -24,16 +24,20 @@ export interface PluginDetailHeroProps {
   id: string;
   name: string;
   author?: string | null;
-  status?: string | null;
+  status?: ReactNode;
   version?: string | null;
   versionLabel?: VersionLabel;
   marketItem?: PluginMarketItem | null;
   onReviews?: MouseEventHandler<HTMLButtonElement>;
   origin?: PluginPresentationOrigin;
   publisherKind?: PluginMarketItem['publisherKind'];
+  organizationAdopted?: boolean;
+  byokManaged?: boolean;
   installationPending?: boolean;
   iconContainerRef?: Ref<HTMLSpanElement>;
   iconDataUrl?: string;
+  placeholderIconDataUrl?: string;
+  iconAbsent?: boolean;
   officialCatalog?: boolean;
   onIconLoad?: () => void;
   onIconLoadError?: () => void;
@@ -55,9 +59,13 @@ export function PluginDetailHero({
   onReviews,
   origin,
   publisherKind,
+  organizationAdopted,
+  byokManaged,
   installationPending,
   iconContainerRef,
   iconDataUrl,
+  placeholderIconDataUrl,
+  iconAbsent,
   officialCatalog,
   onIconLoad,
   onIconLoadError,
@@ -73,7 +81,7 @@ export function PluginDetailHero({
   const rating = usePluginRatingStatistics(sharedMarketItem ?? null);
   const downloadCount = sharedMarketItem?.downloadStatistics?.requestCount ?? (sharedMarketItem ? undefined : usage?.downloadCount);
   const weeklyUsage = sharedMarketItem?.usageStatistics?.usageCountLast7Days;
-  const usageCount = weeklyUsage ?? sharedMarketItem?.usageStatistics?.usageCount ?? (sharedMarketItem ? undefined : usage?.usageCount);
+  const usageCount = marketItem ? weeklyUsage : usage?.usageCount;
   const releaseDate = sharedMarketItem?.publishedAt ? new Date(sharedMarketItem.publishedAt) : null;
   const visibleAuthor = origin === 'public' && publisherKind !== 'official' ? null : author;
   const identityLabel = versionLabel === 'listed'
@@ -154,9 +162,16 @@ export function PluginDetailHero({
       })}
     </dl>
   ) : null;
+  const pendingVersion = marketItem?.installState === 'update-available' && versionLabel !== 'listed'
+    ? marketItem.pendingUpdateVersion : undefined;
   const detailFacts = (
     <>
       {factRows}
+      {pendingVersion ? (
+        <p className="mt-2 text-12 leading-[1.5] text-[var(--text-secondary)] [overflow-wrap:anywhere]">
+          {t(`${copy}.pendingUpdate`, { value: pendingVersion.startsWith('v') ? pendingVersion : `v${pendingVersion}` })}
+        </p>
+      ) : null}
     </>
   );
   return (
@@ -165,6 +180,8 @@ export function PluginDetailHero({
         <div className="plugin-detail-identity-icon">
           <GhostPluginIcon iconId={id} iconName={name} size="detail"
             iconContainerRef={iconContainerRef} iconDataUrl={iconDataUrl}
+            placeholderIconDataUrl={placeholderIconDataUrl}
+            iconAbsent={iconAbsent}
             officialCatalog={officialCatalog}
             onIconLoad={onIconLoad}
             onIconLoadError={onIconLoadError} />
@@ -177,7 +194,7 @@ export function PluginDetailHero({
               {identityLabel ? (
                 <span className="min-w-0 text-15 leading-[1.467] text-[var(--text-secondary)] [overflow-wrap:anywhere]">{identityLabel}</span>
               ) : null}
-              <PluginPublisherBadge origin={origin} kind={publisherKind} />
+              <PluginPublisherBadge origin={origin} kind={publisherKind} organizationAdopted={organizationAdopted} byokManaged={byokManaged} />
             </div>
           </div>
           <div className="plugin-detail-identity-controls" style={WINDOW_NO_DRAG_STYLE}>
@@ -204,7 +221,7 @@ export function PluginDetailEnableControl({ name, enabled, disabled, onToggle }:
     'hover:bg-[var(--surface-hover-soft)]',
     disabled ? 'cursor-not-allowed' : 'cursor-pointer',
   )}>
-    <span className={cn('min-w-0 text-13 text-[var(--text-secondary)] [overflow-wrap:anywhere]', disabled && 'opacity-60')}>
+    <span className={cn('plugin-detail-enable-label min-w-0 text-13 text-[var(--text-secondary)] [overflow-wrap:anywhere]', disabled && 'opacity-60')}>
       {t(enabled ? 'settings.ghosts.detail.enabledLabel' : 'settings.ghosts.detail.disabledLabel')}
     </span>
     <Switch id={id} checked={enabled} disabled={disabled} onCheckedChange={onToggle}

@@ -26,6 +26,7 @@ export type ProviderGroupRemoteInvoke = (
 ) => Promise<{ ok: boolean; result?: unknown; error?: { code?: string; message?: string } }>;
 
 export interface ProviderGroupRemoteClient {
+  boundReserve(ownerDeviceId: string, providerId: string, sessionId: string, model: string, reservePercent: number): Promise<boolean | undefined>;
   pick(ownerDeviceId: string, input: {
     sessionId: string;
     providerId: string;
@@ -33,6 +34,7 @@ export interface ProviderGroupRemoteClient {
     model: string;
     exclude: readonly string[];
     quotaRebalance?: string;
+    reservePercent?: number;
     allowOffline?: boolean;
   }): Promise<ProviderGroupRemotePick>;
   cool(ownerDeviceId: string, input: {
@@ -43,7 +45,7 @@ export interface ProviderGroupRemoteClient {
     model?: string;
   }): Promise<void>;
   leases(ownerDeviceId: string, seq: number, entries: readonly ProviderGroupRemoteLease[]): Promise<void>;
-  view(ownerDeviceId: string, providerId: string, modelOrOptions?: string | { model?: string; agentKind?: 'claude-code' | 'codex' | 'pi'; includeGuestSupport?: boolean; display?: ProviderGroupDisplayRead }): Promise<ProviderGroupView>;
+  view(ownerDeviceId: string, providerId: string, modelOrOptions?: string | { model?: string; agentKind?: 'claude-code' | 'codex' | 'pi'; includeGuestSupport?: boolean; display?: ProviderGroupDisplayRead; reservePercent?: number }): Promise<ProviderGroupView>;
   usage(ownerDeviceId: string, report: { seq: number; sinceDay: string | null; rows: readonly ProviderGroupRemoteUsageRow[] }, beforeSend?: () => void): Promise<void>;
 }
 
@@ -80,6 +82,13 @@ export function createProviderGroupRemoteClient(invoke: ProviderGroupRemoteInvok
   }
 
   return {
+    async boundReserve(ownerDeviceId, providerId, sessionId, model, reservePercent) {
+      const result = await call(ownerDeviceId, { action: 'bound-reserve', providerId, sessionId, model, reservePercent });
+      if (result && typeof result === 'object' && 'belowReserve' in result && typeof result.belowReserve === 'boolean') {
+        return result.belowReserve;
+      }
+      return undefined;
+    },
     async pick(ownerDeviceId, input) {
       const recoverShares = options.captureShareRecovery?.();
       try {
@@ -91,16 +100,21 @@ export function createProviderGroupRemoteClient(invoke: ProviderGroupRemoteInvok
           model: input.model,
           exclude: [...input.exclude],
           ...(input.quotaRebalance ? { quotaRebalance: input.quotaRebalance } : {}),
+          ...(input.reservePercent ? { reservePercent: input.reservePercent } : {}),
         });
         if (input.quotaRebalance && (!raw || typeof raw !== 'object'
           || (raw as { quotaRebalance?: unknown }).quotaRebalance !== true)) return { kind: 'none' };
+        if (input.reservePercent && (!raw || typeof raw !== 'object'
+          || (raw as { reserveApplied?: unknown }).reserveApplied !== true)) return { kind: 'unavailable' };
         const pick = parseProviderGroupRemotePick(raw, input.providerId);
         if (pick.kind === 'member' && pick.member.kind === 'share' && pick.member.agentDeviceId) {
           await recoverShares?.([pick.member.agentDeviceId]);
         }
         return pick;
       } catch (error) {
-        if (error instanceof ProviderGroupRemoteUnsupportedError) return { kind: 'none' };
+        if (error instanceof ProviderGroupRemoteUnsupportedError) {
+          return input.reservePercent ? { kind: 'unavailable' } : { kind: 'none' };
+        }
         throw error;
       }
     },
@@ -138,6 +152,7 @@ export function createProviderGroupRemoteClient(invoke: ProviderGroupRemoteInvok
         providerId,
         ...(model ? { model } : {}),
         ...(agentKind ? { agentKind } : {}),
+        ...(typeof modelOrOptions === 'object' && modelOrOptions.reservePercent ? { reservePercent: modelOrOptions.reservePercent } : {}),
         ...(typeof modelOrOptions === 'object' && modelOrOptions.display ? { display: modelOrOptions.display } : {}),
         ...(includeGuestSupport ? { includeGuestSupport: true } : {}),
       }), providerId);

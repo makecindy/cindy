@@ -28,7 +28,7 @@ A provider is a source of models (with its own billing). Every model you can pic
 
 **Plugin engines as providers:**
 
-- Installed and enabled plugins that declare an ACP task engine appear in the left column with a **Plugin** badge (along with remote plugin engines opened by your other online computers).
+- Installed and enabled plugins that declare an ACP session engine appear in the left column with a **Plugin** badge (along with remote plugin engines opened by your other online computers).
 - You can rename, hide from the model picker, disable/enable, turn individual models on or off, open **Advanced settings**, manage multiple accounts (when supported by the plugin), and turn on **Allow remote use** or **Remote & Sharing** (when the plugin supports remote/guest workspaces). Sign-in and CLI installation stay on the plugin's own page (**Open plugin**).
 
 **Managing a provider:**

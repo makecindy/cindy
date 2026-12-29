@@ -12,6 +12,7 @@ import { WorkerThreadTransport } from '../WorkerThreadTransport.js';
 import type { DbClient } from '../DbClient.js';
 import { buildDbWorkerBundle } from '../../__tests__/dbWorkerTestUtils.js';
 
+import { memberFenceVersion, memberWriter } from '../../../device-link/memberWriteFence.js';
 import { createDbClient } from '../DbClient.js';
 
 describe('DbClient', () => {
@@ -70,6 +71,75 @@ describe('DbClient', () => {
       }
     }
   });
+});
+
+it.each(['file', 'inline', 'handle'])('checks the captured member generation inside the %s transaction', async mode => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'member-tx-'));
+  const dbPath = path.join(dir, 'members.db');
+  const drizzleDir = path.join(dir, 'migrations');
+  fs.mkdirSync(drizzleDir);
+  const observer = new Database(dbPath);
+  let client: DbClient | undefined;
+  try {
+    const workerScriptPath = mode === 'file' ? await buildDbWorkerBundle(path.join(dir, 'build')) : undefined;
+    client = mode === 'handle' ? createDbClientForHandle({ db: observer, drizzle: drizzle(observer, { schema }) })
+      : await createDbClient({ dbPath, drizzleDir, workerScriptPath, useInlineWorker: mode === 'inline',
+        betterSqliteModulePath: require.resolve('better-sqlite3') });
+    await client.query('SELECT 1');
+    observer.exec(`CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE sessions (id TEXT, status TEXT, source TEXT, orca_role TEXT);
+      CREATE TABLE orca_teams (id TEXT, status TEXT, lead_session_id TEXT);
+      INSERT INTO sessions VALUES ('lead','active','desktop',NULL);
+      INSERT INTO orca_teams VALUES ('team','active','lead');`);
+    const peerKey = 'orca-member:controller:fixture';
+    const version = () => memberFenceVersion(observer, peerKey);
+    const captured = version();
+    observer.prepare('INSERT INTO migration_meta VALUES (?,?)').run(peerKey, 'allow:restored');
+    const write = (version: string) => memberWriter.run({ peerKey, version }, () =>
+      client!.tx('orca.markMemberRole', { sessionId: 'lead', role: 'lead' }, [], () => {}));
+    await expect(write(captured)).rejects.toThrow('Member authority changed');
+    expect(observer.prepare('SELECT orca_role FROM sessions').pluck().get()).toBeNull();
+    await expect(write(version())).resolves.toMatchObject({ changed: true });
+  } finally {
+    await client?.dispose();
+    observer.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it.each(['file', 'inline', 'handle'])('rolls back side-chat promotion on lease loss at commit in %s mode', async mode => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-promotion-tx-'));
+  const dbPath = path.join(dir, 'promotion.db');
+  const drizzleDir = path.join(dir, 'migrations');
+  fs.mkdirSync(drizzleDir);
+  const observer = new Database(dbPath);
+  let client: DbClient | undefined;
+  try {
+    const workerScriptPath = mode === 'file' ? await buildDbWorkerBundle(path.join(dir, 'build')) : undefined;
+    client = mode === 'handle' ? createDbClientForHandle({ db: observer, drizzle: drizzle(observer, { schema }) })
+      : await createDbClient({ dbPath, drizzleDir, workerScriptPath, useInlineWorker: mode === 'inline',
+        betterSqliteModulePath: require.resolve('better-sqlite3') });
+    await client.query('SELECT 1');
+    observer.exec(`CREATE TABLE sessions (id TEXT, source TEXT, status TEXT, side_chat_promoted INTEGER, parent_session_id TEXT);
+      CREATE TABLE orca_teams (id TEXT, lead_session_id TEXT);
+      CREATE TABLE orca_workers (id TEXT, team_id TEXT);
+      INSERT INTO sessions VALUES ('lead', 'side-chat', 'active', 0, 'parent');
+      INSERT INTO orca_teams VALUES ('team', 'lead');
+      INSERT INTO orca_workers VALUES ('worker', 'team');`);
+    const args = { sessionId: 'lead', teamId: 'team', workerId: 'worker' };
+    const assertCommit = vi.fn(() => undefined);
+    assertCommit.mockImplementationOnce(() => undefined);
+    if (mode !== 'handle') assertCommit.mockImplementationOnce(() => undefined);
+    assertCommit.mockImplementationOnce(() => { throw new Error('Lease expired'); });
+    await expect(client.tx('orca.promoteSideChatLead', args, [], assertCommit)).rejects.toThrow(/expired/i);
+    expect(observer.prepare('SELECT side_chat_promoted FROM sessions').pluck().get()).toBe(0);
+    await expect(client.tx('orca.promoteSideChatLead', args, [], assertCommit)).resolves.toEqual({ parentSessionId: 'parent' });
+    expect(observer.prepare('SELECT side_chat_promoted FROM sessions').pluck().get()).toBe(1);
+  } finally {
+    await client?.dispose();
+    observer.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 describe('runtime SQLite corruption containment', () => {

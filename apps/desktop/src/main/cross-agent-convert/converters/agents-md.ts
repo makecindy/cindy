@@ -10,7 +10,7 @@ export interface ConvertOutcome {
   detail?: string;
 }
 
-export async function convertAgentsMd(item: MigrationItem): Promise<ConvertOutcome> {
+export async function convertAgentsMd(item: MigrationItem, assertBeforeWrite?: () => void): Promise<ConvertOutcome> {
   const stillMissing = await isMissingOrEmptyTextFile(item.target);
   if (!stillMissing) {
     return { status: 'skipped', detail: '目标已存在' };
@@ -28,6 +28,7 @@ export async function convertAgentsMd(item: MigrationItem): Promise<ConvertOutco
 
   const rewritten = rewriteTerms(raw, item.direction);
 
+  assertBeforeWrite?.();
   try {
     await fs.writeFile(item.target, rewritten, { encoding: 'utf8', flag: 'wx' });
   } catch (err) {

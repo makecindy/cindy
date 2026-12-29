@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { AppState } from 'react-native';
+import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import {
   getMobilePendingRemoteReadDevices,
   publishMobileReplayedScheduleReads,
@@ -7,11 +8,13 @@ import {
   subscribeMobileRemoteReadsQueued,
 } from './remoteReadReplay';
 import { invalidateScheduleIndexForDevice, loadSharedSessionScheduleIndex } from './scheduleIndex';
+import { getPendingHostGroupReadDevices, replayPendingHostGroupReads, subscribePendingHostGroupReads } from './pendingHostGroupReads';
 
 export function useMobileRemoteReadRecovery(
   invoke: Parameters<typeof replayMobilePendingRemoteReadsForDevice>[0]['invoke'],
   getReadyGeneration: (deviceId: string) => string | undefined,
   connectionVersion: string,
+  openLink: (deviceId: string) => Promise<unknown>,
 ): void {
   useEffect(() => {
     let disposed = false;
@@ -20,6 +23,7 @@ export function useMobileRemoteReadRecovery(
       if (disposed || generation === undefined || AppState.currentState !== 'active') return;
       const isStillCurrent = () => !disposed && AppState.currentState === 'active'
         && getReadyGeneration(deviceId) === generation;
+      void replayPendingHostGroupReads(deviceId, invoke, isStillCurrent, openLink);
       void replayMobilePendingRemoteReadsForDevice({
         deviceId,
         invoke: (target, channel, args, options) => invoke(target, channel, args, {
@@ -40,13 +44,26 @@ export function useMobileRemoteReadRecovery(
       });
     };
     const recoverPending = () => {
-      for (const deviceId of getMobilePendingRemoteReadDevices()) recover(deviceId);
+      for (const deviceId of new Set([...getMobilePendingRemoteReadDevices(), ...getPendingHostGroupReadDevices()])) recover(deviceId);
     };
     const removeQueuedListener = subscribeMobileRemoteReadsQueued(recover);
+    const removeGroupQueuedListener = subscribePendingHostGroupReads(recover);
+    let prevUnresponsive = unresponsiveDevicesStore.getSnapshot();
+    const removeUnresponsiveListener = unresponsiveDevicesStore.subscribe(() => {
+      const next = unresponsiveDevicesStore.getSnapshot();
+      const recovered: string[] = [];
+      for (const deviceId of prevUnresponsive) {
+        if (!next.has(deviceId)) recovered.push(deviceId);
+      }
+      prevUnresponsive = next;
+      for (const deviceId of recovered) recover(deviceId);
+    });
     recoverPending();
     return () => {
       disposed = true;
       removeQueuedListener();
+      removeGroupQueuedListener();
+      removeUnresponsiveListener();
     };
-  }, [connectionVersion, getReadyGeneration, invoke]);
+  }, [connectionVersion, getReadyGeneration, invoke, openLink]);
 }

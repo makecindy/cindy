@@ -6,6 +6,7 @@ import { payload, sampleToolArgs } from './hostToolSamplesFixture.js';
 import { afterAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds, type PluginHostToolPorts } from '../hostToolSlot.js';
 import type { InstalledGhost } from '../../../shared/ghost.js';
+import type { ModelPriceOverridesSnapshot } from '../../usage/modelPriceOverrideStore.js';
 
 const tempDirs: string[] = [];
 const tempDir = (prefix: string) => {
@@ -20,7 +21,7 @@ import { authorizePluginHostToolCall, clearHostToolProviders, createHostToolRunt
 import { createTaskToolCallAuthorizer } from '../../maker-ipc/taskToolCallAuthorizer.js';
 import { captureTaskActionSyncGuard, captureTaskActionDeliveryGuard, hasTaskActionAuthorization, bindTaskActionInput, taskActionInputGuard } from '../../maker-ipc/taskActionAuthorization.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
-import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
+import { createGhostProductionCallbacks, hostAgentRequests, hostCardDelivery } from './ghostProductionCallbacksFixture.js';
 import { findGhostTargetForInstanceIdIn } from '../ghostAvailability.js';
 import { createGhostPageBridge } from '../../../shared/ghostPageBridge.js';
 import type { HostToolCaller, HostToolRuntime, SchedulerMcpDeps, SshHostSnapshotLike } from '@cindy/mcps';
@@ -45,7 +46,7 @@ const uiPipe = createGhostProductionCallbacks<{
 }>({ variables: ['executionPipe'], callbacks: { send: ['ipcMain.handle', 'ghost-pipe:send'] } });
 const production = createGhostProductionCallbacks<{
   requestPluginHostToolCall(id: string, payload: unknown, current: () => boolean): Promise<unknown>;
-}>({ functions: ['requestPluginHostToolCall'] });
+}>({ functions: ['requestPluginHostToolCall', 'requestCurrentPluginHostToolCall'] });
 
 const lifecycle = createGhostProductionCallbacks<{ getGhostRuntime(): GhostRuntime }>({
   functions: ['getGhostRuntime', 'disposePluginRuntimeHostServices'], initialize: 'let runtimeSingleton = null;',
@@ -155,6 +156,7 @@ const serviceSamples: Record<string, Record<string, unknown>> = {
   click: pointer, double_click: pointer, right_click: pointer, scroll: pointer,
   drag: { pid: 1, window_id: 2, from_x: 1, from_y: 2, to_x: 3, to_y: 4 },
   set_value: { pid: 1, window_id: 2, element_index: 0 },
+  run_steps: { pid: 1, window_id: 2, steps: [{ tool: 'click', args: pointer }] },
   hotkey: { keys: ['cmd', 'c'] },
   verify_state: { pid: 1, window_id: 2, expect: [{ window: { exists: true } }] },
   start_recording: { output_dir: 'output' },
@@ -324,6 +326,57 @@ it.each(['get_provider_usage_history', 'get_provider_group'])('requires usage in
   expect(call).toHaveBeenCalledOnce();
 });
 
+it('requires discovery permission for host_devices without a session and suppresses revoked replies', async () => {
+  const f = fixture();
+  let revoke = false;
+  const listDevices = vi.fn(async () => {
+    if (revoke) f.ghost.enabled = false;
+    return {
+      devices: [
+        { deviceId: 'local', deviceName: 'Local', local: true, online: true, available: true },
+        { deviceId: 'studio-1', deviceName: 'Studio', local: false, online: true, available: true },
+      ],
+      crossDeviceAvailable: true,
+    };
+  });
+  const ports: PluginHostToolPorts = { ...f.ports, createRuntime: (_server, caller) => {
+    const server = createXdtHelperMcpServer(
+      { hostServices: { list: () => ({ scope: 'local', services: [] }), listDevices }, authorizeCall: authorizePluginHostToolCall },
+      { agentKind: 'codex', workingDir: '', hostCaller: caller },
+    );
+    return { ...server.hostTools, close: () => server.close() };
+  } };
+  const request = (args: Record<string, unknown> = {}) => handlePluginHostToolRequest('dashboard', {
+    type: 'host-tool-request', server: 'cindy_helper', tool: 'host_devices', args,
+  }, () => true, ports);
+
+  f.ghost.manifest.agent!.hostTools = ['usage'];
+  expect(code(await request())).toBe('PERMISSION_DENIED');
+  f.ghost.manifest.agent!.hostTools = ['history'];
+  expect(code(await request())).toBe('PERMISSION_DENIED');
+  expect(listDevices).not.toHaveBeenCalled();
+
+  f.ghost.manifest.agent!.hostTools = ['discovery'];
+  expect(code(await request({ extra: true }))).toBe('INVALID_ARGS');
+  expect(listDevices).not.toHaveBeenCalled();
+
+  const allowed = await request();
+  expect(allowed.isError).not.toBe(true);
+  expect(JSON.parse(allowed.content[0].type === 'text' ? allowed.content[0].text : '{}')).toMatchObject({
+    ok: true,
+    crossDeviceAvailable: true,
+    devices: [
+      { deviceId: 'local', local: true, online: true, available: true },
+      { deviceId: 'studio-1', local: false, online: true, available: true },
+    ],
+  });
+
+  revoke = true;
+  const late = await request();
+  expect(code(late)).toBe('PERMISSION_DENIED');
+  expect(JSON.stringify(late)).not.toContain('studio-1');
+});
+
 describe('installed group approval', () => {
   it.each([
     { server: 'cindy_helper', tool: 'list_sessions', group: 'history', args: { limit: 10 } },
@@ -387,7 +440,7 @@ describe('installed group approval', () => {
 
 const desktopEntry = createGhostProductionCallbacks<{
   requestPluginHostToolCall(id: string, payload: unknown, current: () => boolean): Promise<unknown>;
-}>({ functions: ['requestPluginHostToolCall'] });
+}>({ functions: ['requestPluginHostToolCall', 'requestCurrentPluginHostToolCall'] });
 
 describe('plugin Host tool entry', () => {
   it.each(['owner', 'approval'] as const)('rechecks %s after asynchronous runtime cleanup before returning tool data', async change => {
@@ -447,7 +500,11 @@ describe('plugin Host tool entry', () => {
     } }], owner);
     const handles: Array<SandboxHandle & { gone(): void }> = [];
     const noop = () => {};
-    const deps = { GhostRuntime,
+    const retire = vi.fn(async () => {});
+    const cancelMediaPreferences = vi.fn();
+    const invocationState = vi.fn();
+    const gate = { admit: () => null, retire };
+    const deps = { GhostRuntime, pluginRetirement: gate,
       electronSandboxAdapter: { create() {
         let onGone: ((details: { reason: string }) => void) | null = null;
         const handle = { load: async () => {}, destroy: noop, onGone: (fn: (details: { reason: string }) => void) => { onGone = fn; },
@@ -464,11 +521,13 @@ describe('plugin Host tool entry', () => {
       invocationRuntimeGenerations: new Map(), broadcastGhostRuntimeStates: noop,
     };
     const runtime = environment === 'desktop' ? lifecycle(deps).getGhostRuntime() : hostLifecycle({
-      GhostRuntime, sandbox: { adapter: deps.electronSandboxAdapter }, log: deps.log,
+      GhostRuntime, retirement: gate, sandbox: { adapter: deps.electronSandboxAdapter }, log: deps.log,
       network: { disposeGhost: noop }, fsSlot: { disposePlugin: noop },
       options: { publish: noop, onPluginStopped: disposePluginHostTools, chromium: { available: true } },
-      dispatcher: { onRuntimeState: noop },
+      dispatcher: { onRuntimeState: noop }, invocations: { runtimeState: invocationState },
       isCurrent: () => true, profileHoldMessage: () => null, desktopPause: null, closed: false, publish: noop,
+      cardDelivery: hostCardDelivery(), agentRequests: hostAgentRequests(), pipeQueries: { cancelMediaPreferences },
+      routineEvents: { stateChanged: noop },
     }).runtime;
     const ghost = fixture().ghost;
     try {
@@ -476,9 +535,15 @@ describe('plugin Host tool entry', () => {
       expect((await old.call('status')).content[0]).toMatchObject({ text: '1' });
       await runtime.spawn(ghost);
       expect((await old.call('status')).content[0]).toMatchObject({ text: '2' });
+      expect(cancelMediaPreferences).not.toHaveBeenCalled();
       if (action === 'stop') runtime.stop('dashboard');
       if (action === 'crash') handles.at(-1)!.gone();
       if (action === 'update') await runtime.spawn({ ...ghost, manifest: { ...ghost.manifest, version: '2.0.0' }, approval: { state: 'approved', revision: 'r2' } });
+      if (environment === 'host') {
+        expect(cancelMediaPreferences).toHaveBeenCalledWith('dashboard');
+        expect(invocationState).toHaveBeenCalledWith('dashboard', action === 'crash' ? 'crashed' : 'stopping');
+      }
+      expect(retire).not.toHaveBeenCalled();
       await expect(old.call('status')).rejects.toThrow('CONNECTION_CLOSED');
       if (action !== 'update') await runtime.spawn(ghost);
       expect((await createHostToolRuntime('cindy_computer', caller)!.call('status')).content[0]).toMatchObject({ text: '1' });
@@ -565,6 +630,20 @@ describe('plugin Host tool entry', () => {
   it('rejects a self-reported plugin identity outside the gateway scope', async () => {
     expect(await authorizePluginHostToolCall({ sessionId: undefined, caller: { kind: 'plugin', pluginId: 'dashboard', dataOwnerId: 'owner', ownerGeneration: 1 },
       server: 'cindy_helper', tool: 'archive_sessions', args: {} })).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+  });
+
+  it('counts each authorized product operation, including execution failures, without counting discovery or denial', async () => {
+    const f = fixture();
+    const record = vi.fn();
+    f.ports.onActionAdmitted = record;
+    await f.call('list_sessions');
+    await f.call('schedule_list');
+    await f.call('inaccessible');
+    expect(record).not.toHaveBeenCalled();
+    await f.call('archive_sessions');
+    f.invoke.mockRejectedValueOnce(new Error('execution failed'));
+    await f.call('archive_sessions');
+    expect(record.mock.calls).toEqual([['dashboard'], ['dashboard']]);
   });
 
   it('binds existing write and queued-delivery guards to the plugin approval without a task identity', async () => {
@@ -1262,11 +1341,14 @@ describe('plugin model price quotes', () => {
     models: unknown,
     tool = 'quote',
     registryOverride?: unknown,
+    overrides?: () => ModelPriceOverridesSnapshot,
+    displayProvider: (id: string) => undefined = () => undefined,
   ) => handlePluginHostToolRequest('dashboard', {
     type: 'host-tool-request', server: 'model-prices', tool, args: { models },
   }, () => true, {
     ...f.ports,
     ...(registryOverride === undefined ? {} : { modelRegistry: () => registryOverride as import('@cindy/model-providers').ModelRegistry | null }),
+    modelPriceOverrides: overrides ? { read: overrides, displayProvider } : undefined,
   });
   const body = (value: Awaited<ReturnType<typeof handlePluginHostToolRequest>>) =>
     JSON.parse(value.content[0].type === 'text' ? value.content[0].text : '{}');
@@ -1285,6 +1367,60 @@ describe('plugin model price quotes', () => {
     expect(entries['deepseek-v4.1-flash'].quotes[0]).toMatchObject({ providerId: 'deepseek', inputPerMtok: 0.3 });
     expect(entries['step-5'].quotes).toEqual([]);
     expect(entries['glm-5.3-flash'].quotes[0].cacheReadPerMtok).toBeNull();
+  });
+
+  it('appends matching local overrides alongside unchanged reference quotes for approved usage callers', async () => {
+    const f = fixture();
+    const displayProvider = vi.fn(() => undefined);
+    const overrides = vi.fn((): ModelPriceOverridesSnapshot => ({
+      [JSON.stringify(['anthropic', 'claude-code', 'claude-sonnet-4-6'])]: {
+        providerId: 'anthropic', agent: 'claude-code', modelId: 'claude-sonnet-4-6',
+        values: { inputPerMtok: 2 }, baseReference: { currency: 'USD',
+          inputPerMtok: 3, outputPerMtok: 9, cacheReadPerMtok: null, cacheCreatePerMtok: null },
+        updatedAt: '2026-01-01',
+      },
+      [JSON.stringify(['custom:gateway', 'codex', 'private-model'])]: {
+        providerId: 'custom:gateway', agent: 'codex', modelId: 'private-model',
+        values: { currency: 'CNY', inputPerMtok: 4, outputPerMtok: 0, cacheReadPerMtok: null },
+        baseReference: null, updatedAt: '2026-01-01',
+      },
+    }));
+    const models = ['anthropic/sonnet', 'CUSTOM:GATEWAY/PRIVATE-MODEL', 'private-model', 'anthropic/private-model', 'missing'];
+    const publicResult = body(await pricesCall(f, models, 'quote', registry(), overrides, displayProvider));
+    expect(overrides).not.toHaveBeenCalled();
+    expect(displayProvider).not.toHaveBeenCalled();
+    expect(publicResult.capabilities).toBeUndefined();
+    f.ghost.manifest.agent!.hostTools = ['usage'];
+    const answer = body(await pricesCall(f, models, 'quote', registry(), overrides, displayProvider));
+    expect(overrides).toHaveBeenCalledOnce();
+    expect(displayProvider.mock.calls).toEqual([['anthropic'], ['custom:gateway']]);
+    expect(answer.capabilities).toEqual({ userOverrides: true });
+    expect(answer.source).toBe('model-registry');
+    expect(answer.quotes[0].quotes[0]).toEqual(publicResult.quotes[0].quotes[0]);
+    expect(answer.quotes[0].quotes[1]).toMatchObject({
+      providerId: 'anthropic', modelId: 'claude-sonnet-4-6', agents: ['claude-code'], source: 'user-override',
+      inputPerMtok: 2, outputPerMtok: 9,
+    });
+    for (const index of [1, 2]) {
+      expect(answer.quotes[index].quotes).toEqual([expect.objectContaining({
+        providerId: 'custom:gateway', modelId: 'private-model', agents: ['codex'], source: 'user-override',
+        currency: 'CNY', inputPerMtok: 4, outputPerMtok: 0, cacheReadPerMtok: null,
+      })]);
+      expect(answer.quotes[index].quotes[0]).not.toHaveProperty('updatedAt');
+      expect(answer.quotes[index].quotes[0]).not.toHaveProperty('baseReference');
+    }
+    expect(answer.quotes.slice(3)).toEqual(publicResult.quotes.slice(3));
+    f.ghost.approval = { state: 'invalid' };
+    expect(code(await pricesCall(f, models, 'quote', registry(), overrides))).toBe('PERMISSION_DENIED');
+    expect(overrides).toHaveBeenCalledOnce();
+  });
+
+  it('advertises override support for an approved usage caller with an empty local store', async () => {
+    const f = fixture();
+    f.ghost.manifest.agent!.hostTools = ['usage'];
+    const answer = body(await pricesCall(f, ['missing'], 'quote', registry(), () => ({})));
+    expect(answer.capabilities).toEqual({ userOverrides: true });
+    expect(answer.quotes).toEqual([{ model: 'missing', quotes: [] }]);
   });
 
   it('normalizes dated anthropic wire ids and bare family aliases', async () => {
@@ -1517,5 +1653,48 @@ describe('plugin model price quotes', () => {
     f.ghost.enabled = true;
     f.ghost.approval = { state: 'invalid' };
     expect(code(await pricesCall(f, ['glm-5.3-flash'], 'quote', registry()))).toBe('PERMISSION_DENIED');
+  });
+});
+
+describe('provider-info host tool', () => {
+  const call = (f: ReturnType<typeof fixture>, args: Record<string, unknown> = { providerId: 'openai' }) =>
+    handlePluginHostToolRequest('dashboard', { type: 'host-tool-request', server: 'provider-info', tool: 'inspect', args },
+      () => true, f.ports);
+
+  it('requires approved usage before resolving any route', async () => {
+    const f = fixture();
+    f.ports.providerInfo = vi.fn();
+    expect(code(await call(f))).toBe('PERMISSION_DENIED');
+    expect(f.ports.providerInfo).not.toHaveBeenCalled();
+    f.ghost.manifest.agent!.hostTools = ['usage'];
+    expect(code(await call(f, { providerId: 'openai', sessionId: null }))).toBe('INVALID_PARAMS');
+    expect(f.ports.providerInfo).not.toHaveBeenCalled();
+  });
+
+  it('passes the validated session through the real host slot and redacts errors', async () => {
+    const f = fixture();
+    f.ghost.manifest.agent!.hostTools = ['usage'];
+    f.ports.providerInfo = vi.fn(async () => ({
+      connected: true, topology: 'local', accessKind: 'api', billingMode: 'metered',
+    } as const));
+    const args = { providerId: 'openai', sessionId: 'owned-task', agentKind: 'codex' };
+    const result = await call(f, args);
+    expect(f.ports.providerInfo).toHaveBeenCalledWith(args);
+    const response = result.content[0];
+    expect(JSON.parse(response.type === 'text' ? response.text : '{}')).toMatchObject({ connected: true, billingMode: 'metered', quota: null });
+    f.ports.providerInfo = vi.fn(async () => { throw new Error('PERMISSION_DENIED'); });
+    expect(code(await call(f, args))).toBe('PERMISSION_DENIED');
+  });
+
+  it.each(['owner', 'approval', 'uninstall'])('drops results when %s changes during lookup', async change => {
+    const f = fixture();
+    f.ghost.manifest.agent!.hostTools = ['usage'];
+    f.ports.providerInfo = vi.fn(async () => {
+      if (change === 'owner') f.changeOwner();
+      else if (change === 'approval') f.ghost.approval = { state: 'approved', revision: 'r2' };
+      else f.remove();
+      return { connected: true, topology: 'local', accessKind: 'api', billingMode: 'metered' } as const;
+    });
+    expect(code(await call(f))).toBe('PERMISSION_DENIED');
   });
 });

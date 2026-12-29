@@ -7,6 +7,7 @@ import {
   parseFilePeerFile,
   parseFilePeerPreview,
   parseFilePeerRequest,
+  parseFilePeerVideoCompat,
 } from "../filePeer";
 import { REMOTE_INVOKE_ALLOWLIST } from "../allowlist";
 
@@ -51,6 +52,16 @@ describe("file transfer signaling", () => {
       .toEqual({ action: "stream-read", connection, ticket: connection, offset: 5, maxBytes: 256 * 1024 });
     expect(parseFilePeerRequest({ action: "stream-rpc", connection, payload: "{}", body: "aGk=", timeoutMs: 10 * 60 * 60_000 }))
       .toEqual({ action: "stream-rpc", connection, payload: "{}", body: "aGk=", timeoutMs: 60 * 60_000 });
+  });
+  it("keeps only the exact task-copy purpose on caps and stream-open so untagged requests stay byte-identical", () => {
+    expect(parseFilePeerRequest({ action: "caps", purpose: "task-copy" })).toEqual({ action: "caps", purpose: "task-copy" });
+    expect(parseFilePeerRequest({ action: "stream-open", sessionBound: true, purpose: "task-copy" }))
+      .toEqual({ action: "stream-open", sessionBound: true, purpose: "task-copy" });
+    for (const purpose of [undefined, "plugin-package", "Task-Copy", 1, null, ["task-copy"]]) {
+      expect(parseFilePeerRequest({ action: "caps", purpose })).toEqual({ action: "caps" });
+      expect(parseFilePeerRequest({ action: "stream-open", purpose })).toEqual({ action: "stream-open" });
+    }
+    expect(parseFilePeerRequest({ action: "offer", sdp: "v=0", purpose: "task-copy" })).toEqual({ action: "offer", sdp: "v=0" });
   });
   it("enables session-bound lifetime only with explicit boolean opt-in", () => {
     const offer = { action: "offer", sdp: "v=0" };
@@ -113,6 +124,24 @@ describe("file transfer signaling", () => {
     expect(parseFilePeerRequest({ ...base, range, preview: { maxWidth: 1024, format: 'webp' } })).toEqual({
       ...base,
       range,
+    });
+  });
+  it("parses optional videoCompat on open requests with or without range and ignores unknown values", () => {
+    const base = { action: "open", connection, url: "xdt-file://local/?path=/tmp/clip.webm" };
+    const range = { start: 0, end: 4095, version: "b".repeat(64) };
+    expect(parseFilePeerVideoCompat("mp4")).toBe("mp4");
+    for (const bad of [undefined, null, "", "h264", "webm", 1, true, {}]) {
+      expect(parseFilePeerVideoCompat(bad)).toBeUndefined();
+      expect(parseFilePeerRequest({ ...base, videoCompat: bad })).toEqual(base);
+    }
+    expect(parseFilePeerRequest({ ...base, videoCompat: "mp4" })).toEqual({
+      ...base,
+      videoCompat: "mp4",
+    });
+    expect(parseFilePeerRequest({ ...base, range, videoCompat: "mp4" })).toEqual({
+      ...base,
+      range,
+      videoCompat: "mp4",
     });
   });
   it("accepts empty files, optional preview marker, and rejects unbounded metadata", () => {

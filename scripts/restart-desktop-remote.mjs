@@ -15,6 +15,7 @@ import {
   buildDesktopDevVerdictFromFailure,
   buildDesktopDevVerdictFromWhoami,
   desktopRestartArgvConflictMessage,
+  MOCK_KEYCHAIN_ARG,
   normalizeDesktopRestartArgv,
   UI_MOCK_ARG,
   printDesktopDevVerdict,
@@ -1330,12 +1331,14 @@ export function darwinEnvPrefix(env = process.env) {
 }
 
 function devEnvEntries(env) {
+  const orcaTeamMode = env.VITE_CINDY_ORCA_TEAM_MODE;
   return [
     ['NODE_OPTIONS', env.NODE_OPTIONS],
     ['CINDY_AUTH_REGION', env.CINDY_AUTH_REGION],
     ['XDT_VOICE_INPUT_RECORD', env.XDT_VOICE_INPUT_RECORD],
     ['XDT_LOGIN_SCENARIO', env.XDT_LOGIN_SCENARIO],
     ['VITE_SPLASH_PHASE_FIXTURE', env.VITE_SPLASH_PHASE_FIXTURE],
+    ['VITE_CINDY_ORCA_TEAM_MODE', orcaTeamMode === undefined ? undefined : orcaTeamMode === '1' ? '1' : '0'],
     ['XDT_USER_DATA_DIR', env.XDT_USER_DATA_DIR],
     ['XDT_USER_DATA_DIR_EPOCH', env.XDT_USER_DATA_DIR_EPOCH],
     ['XDT_DEVICE_ID_OVERRIDE', env.XDT_DEVICE_ID_OVERRIDE],
@@ -1527,6 +1530,23 @@ function launchInSystemTerminal(mode, startupArgs) {
   console.warn('==> Non-interactive terminal detected, but no system terminal launcher is configured for this platform.');
   console.warn('==> Falling back to current process; this may fail if electron-forge requires a TTY.');
   return null;
+}
+
+export function buildDesktopDevStartupArgs({
+  argv = [],
+  rootDir: targetRoot = rootDir,
+  endpointManifestFile,
+  handoffProfile,
+  handoffId,
+} = {}) {
+  const startupArgs = argv.some((arg) => arg === '--endpoints-file' || arg.startsWith('--endpoints-file='))
+    ? [`--endpoints-file=${path.resolve(targetRoot, endpointManifestFile)}`]
+    : [];
+  if (handoffProfile) startupArgs.push(...handoffElectronArgs(handoffProfile, handoffId));
+  if (argv.includes(MOCK_KEYCHAIN_ARG) && !startupArgs.includes(MOCK_KEYCHAIN_ARG)) {
+    startupArgs.push(MOCK_KEYCHAIN_ARG);
+  }
+  return startupArgs;
 }
 
 function startDesktopDev(mode, reuseTerminal = false, startupArgs = [], handoffLogPath, detachTerminal = false) {
@@ -1835,6 +1855,13 @@ async function main() {
     isolatedAuthAuthorizedByRestart = true;
     console.log('==> Isolated auth: this sandbox will NOT share codex OAuth credentials with ~/.codex.');
   }
+  if (startupConfig && argv.includes(MOCK_KEYCHAIN_ARG) && !hasIsolationIntent(argv, process.env)) {
+    exitWithFailure(
+      'STARTUP_FAILED',
+      '--use-mock-keychain requires --isolated: shared userData must not use the mock keychain',
+      ['==> --use-mock-keychain requires --isolated: 共享 userData 不能使用 mock keychain'],
+    );
+  }
   const checkoutPaths = repositoryWorktreePaths();
   const belongsToThisCheckout = (proc) => commandBelongsToCheckout(proc.command, rootDir, checkoutPaths);
   if (handoffProfile) {
@@ -2065,10 +2092,13 @@ async function main() {
       isolationName: process.env.XDT_ISOLATED_NAME || '',
     });
   }
-  const startupArgs = argv.some((arg) => arg === '--endpoints-file' || arg.startsWith('--endpoints-file='))
-    ? [`--endpoints-file=${path.resolve(rootDir, startupConfig.endpointManifestFile)}`]
-    : [];
-  if (handoffProfile) startupArgs.push(...handoffElectronArgs(handoffProfile, handoffId));
+  const startupArgs = buildDesktopDevStartupArgs({
+    argv,
+    rootDir,
+    endpointManifestFile: startupConfig?.endpointManifestFile,
+    handoffProfile,
+    handoffId,
+  });
   const terminalLogPath = startDesktopDev(
     mode,
     reuseTerminal,

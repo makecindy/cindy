@@ -1,6 +1,40 @@
 import { describe, expect, it } from 'vitest';
 
-import { deriveStableComposerHistory } from '../composerHistoryProjection';
+import { deriveStableComposerHistory, projectComposerHistory } from '../composerHistoryProjection';
+
+describe('projectComposerHistory', () => {
+  it('skips message reads when only the composer rerenders', () => {
+    let reads = 0;
+    const messages = [
+      {
+        get role() {
+          reads++;
+          return 'user';
+        },
+        content: 'first',
+      },
+    ];
+    const initial = projectComposerHistory(messages, { messages: undefined, entries: [] });
+    expect(initial.entries).toEqual([{ content: 'first' }]);
+
+    reads = 0;
+    expect(projectComposerHistory(messages, initial)).toBe(initial);
+    expect(reads).toBe(0);
+  });
+
+  it('refreshes same-length replacements and clears history when messages disappear', () => {
+    const initial = projectComposerHistory(
+      [{ role: 'user', content: 'first' }],
+      { messages: undefined, entries: [] },
+    );
+    const updated = projectComposerHistory(
+      [{ role: 'user', content: 'second', quotesEncoded: true }],
+      initial,
+    );
+    expect(updated.entries).toEqual([{ content: 'second', quotesEncoded: true }]);
+    expect(projectComposerHistory(undefined, updated).entries).toEqual([]);
+  });
+});
 
 describe('deriveStableComposerHistory', () => {
   it('keeps the same array while only assistant streaming content changes', () => {

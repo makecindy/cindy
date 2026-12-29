@@ -4,11 +4,23 @@ import { promisify } from 'node:util';
 
 import { app } from 'electron';
 
-import { allUserDataDirNames } from '@cindy/maker-shared/brand-identity';
-
-import { CURRENT_CINDY_REGION } from '../shared/brandRegion.js';
-import { buildClaudePathMarkers } from './claude-orphan-reaper.js';
+import { engineRoot } from './agent-binaries/managed-root.js';
+import type { RegisteredLocalAgentProcess } from './process-monitor/codex-process-registry.js';
+import { matchesWindowsLocalExecutable } from './process-monitor/localWindowsAgent.js';
+import {
+  classifyAgentCommandLine,
+  registerEngineRootMarkers,
+  registerUserDataMarkers,
+} from './process-monitor/agent-scan.js';
+export {
+  classifyAgentCommandLine,
+  registerEngineRootMarkers,
+  registerUserDataMarkers,
+  buildCodexPathMarkers,
+  buildLinuxPathMarkers,
+} from './process-monitor/agent-scan.js';
 import { createLogger } from './logger';
+import { markMainLoopOperation } from './diagnostics/eventLoopLagMonitorCore.js';
 import {
   readAgentResourceSettings,
   type AgentProcessPriority,
@@ -47,114 +59,6 @@ export interface AgentProcessPriorityWatcher {
   start(): void;
   stop(): void;
   tickOnce(): Promise<void>;
-}
-
-export function buildCodexPathMarkers(dirNames: readonly string[]): string[] {
-  return dirNames.flatMap((dirName) => {
-    const dir = dirName.toLowerCase();
-    return [
-      `appdata\\roaming\\${dir}\\codex\\`,
-      `appdata\\roaming\\${dir}\\codex-package\\`,
-      `appdata/roaming/${dir}/codex/`,
-      `appdata/roaming/${dir}/codex-package/`,
-      `/library/application support/${dir}/codex/`,
-      `/library/application support/${dir}/codex-package/`,
-    ];
-  });
-}
-
-export function buildLinuxPathMarkers(
-  dirNames: readonly string[],
-  kind: 'claude-code' | 'codex',
-): string[] {
-  return dirNames.flatMap((dirName) => {
-    const dir = dirName.toLowerCase();
-    const installSubdirs = kind === 'codex' ? ['codex', 'codex-package'] : [kind];
-    return [
-      ...installSubdirs.map((installSubdir) => `/.config/${dir}/${installSubdir}/`),
-      `/.config/${dir}/agent-runtime/${kind}/`,
-    ];
-  });
-}
-
-const CLAUDE_MARKERS = [
-  ...buildClaudePathMarkers(allUserDataDirNames(CURRENT_CINDY_REGION)),
-  ...buildLinuxPathMarkers(allUserDataDirNames(CURRENT_CINDY_REGION), 'claude-code'),
-  'apps\\claude-code-bin\\',
-  'apps/claude-code-bin/',
-];
-
-const CODEX_MARKERS = [
-  ...buildCodexPathMarkers(allUserDataDirNames(CURRENT_CINDY_REGION)),
-  ...buildLinuxPathMarkers(allUserDataDirNames(CURRENT_CINDY_REGION), 'codex'),
-  'apps\\codex-bin\\',
-  'apps\\codex-package-bin\\',
-  'apps/codex-package-bin/',
-  'apps/codex-bin/',
-];
-
-const PI_MARKERS = [
-  'apps\\pi-bin\\',
-  'apps/pi-bin/',
-  ...allUserDataDirNames(CURRENT_CINDY_REGION).flatMap((dirName) => {
-    const dir = dirName.toLowerCase();
-    return [
-      `appdata\\roaming\\${dir}\\pi\\`,
-      `appdata/roaming/${dir}/pi/`,
-      `/library/application support/${dir}/pi/`,
-      `/.config/${dir}/pi/`,
-    ];
-  }),
-];
-
-const runtimeUserDataMarkers: { claude: string[]; codex: string[]; pi: string[] } = {
-  claude: [],
-  codex: [],
-  pi: [],
-};
-
-export function registerUserDataMarkers(userDataPath: string): void {
-  const markersFor = (kind: 'claude-code' | 'codex' | 'pi'): string[] => {
-    const lower = userDataPath.toLowerCase();
-    const variants = new Set([lower.replace(/\\/g, '/'), lower.replace(/\//g, '\\')]);
-    const out: string[] = [];
-    const installSubdirs = kind === 'codex' ? ['codex', 'codex-package'] : [kind];
-    for (const v of variants) {
-      const sep = v.includes('\\') ? '\\' : '/';
-      for (const installSubdir of installSubdirs) {
-        out.push(`${v}${sep}${installSubdir}${sep}`);
-      }
-      out.push(`${v}${sep}agent-runtime${sep}${kind}${sep}`);
-    }
-    return out;
-  };
-  runtimeUserDataMarkers.claude = markersFor('claude-code');
-  runtimeUserDataMarkers.codex = markersFor('codex');
-  runtimeUserDataMarkers.pi = markersFor('pi');
-}
-
-export function classifyAgentCommandLine(
-  cmdLineLower: string,
-): 'claude' | 'codex' | 'pi' | null {
-  if (
-    CLAUDE_MARKERS.some((m) => cmdLineLower.includes(m)) ||
-    runtimeUserDataMarkers.claude.some((m) => cmdLineLower.includes(m))
-  ) {
-    return 'claude';
-  }
-  if (
-    CODEX_MARKERS.some((m) => cmdLineLower.includes(m)) ||
-    runtimeUserDataMarkers.codex.some((m) => cmdLineLower.includes(m))
-  ) {
-    return 'codex';
-  }
-  if (
-    PI_MARKERS.some((m) => cmdLineLower.includes(m)) ||
-    runtimeUserDataMarkers.pi.some((m) => cmdLineLower.includes(m))
-  ) {
-    return 'pi';
-  }
-  return null;
 }
 
 const POSIX_PS_ROW_RE = /^(\d+)\s+(\d+)\s+(.+)$/;
@@ -265,18 +169,54 @@ async function scanPosix(acpHarnessPids: readonly number[] = []): Promise<AgentP
 
 export const WINDOWS_AGENT_PROCESS_NAMES = ['claude.exe', 'codex.exe', 'pi.exe'] as const;
 
+function normalizeRegisteredLocalProcesses(
+  entries: readonly RegisteredLocalAgentProcess[] | undefined,
+): Array<{ pid: number; kind: 'claude' | 'codex'; executablePath: string }> {
+  if (!entries || entries.length === 0) return [];
+  const out = new Map<number, { pid: number; kind: 'claude' | 'codex'; executablePath: string }>();
+  for (const entry of entries) {
+    if (
+      typeof entry.pid === 'number' &&
+      Number.isSafeInteger(entry.pid) &&
+      entry.pid > 0 &&
+      (entry.kind === 'claude' || entry.kind === 'codex') &&
+      typeof entry.executablePath === 'string' &&
+      entry.executablePath.trim().length > 0 &&
+      !out.has(entry.pid)
+    ) {
+      out.set(entry.pid, { pid: entry.pid, kind: entry.kind, executablePath: entry.executablePath });
+    }
+  }
+  return [...out.values()];
+}
+
 export function buildWindowsScanScript(
   selfPid: number,
   acpHarnessPids: readonly number[] = [],
+  localAgentProcesses: readonly RegisteredLocalAgentProcess[] = [],
 ): string {
   const filter = WINDOWS_AGENT_PROCESS_NAMES.map((name) => `Name='${name}'`).join(' OR ');
   const lines = [
+    '[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)',
     `Get-CimInstance Win32_Process -Filter "${filter}" |`,
     'ForEach-Object {',
     '  $cmd = ([string]$_.CommandLine) -replace "`r|`n", " "',
     '  Write-Output ("{0}|{1}|{2}" -f $_.ProcessId, $_.ParentProcessId, $cmd)',
     '}',
   ];
+  const validLocal = normalizeRegisteredLocalProcesses(localAgentProcesses);
+  if (validLocal.length > 0 && Number.isSafeInteger(selfPid) && selfPid > 0) {
+    const localFilter = validLocal.map((entry) => `ProcessId=${entry.pid}`).join(' OR ');
+    lines.push(
+      `Get-CimInstance Win32_Process -Filter "${localFilter}" -Property ProcessId,ParentProcessId,ExecutablePath,CommandLine |`,
+      `Where-Object { $_.ParentProcessId -eq ${selfPid} } |`,
+      'ForEach-Object {',
+      '  $exe = ([string]$_.ExecutablePath) -replace "`r|`n", " "',
+      '  $cmd = ([string]$_.CommandLine) -replace "`r|`n", " "',
+      '  Write-Output ("LOCAL|{0}|{1}|{2}|{3}" -f $_.ProcessId, $_.ParentProcessId, $exe, $cmd)',
+      '}',
+    );
+  }
   const validHarnessPids = normalizeAcpHarnessPids(acpHarnessPids);
   if (validHarnessPids.length > 0 && Number.isSafeInteger(selfPid) && selfPid > 0) {
     const harnessFilter = validHarnessPids.map((pid) => `ProcessId=${pid}`).join(' OR ');
@@ -309,14 +249,34 @@ export function parseWindowsAgentProcesses(
   stdout: string,
   selfPid: number,
   acpHarnessPids: readonly number[] = [],
+  localAgentProcesses: readonly RegisteredLocalAgentProcess[] = [],
 ): AgentProcessRow[] {
   const rows: AgentProcessRow[] = [];
   const seen = new Set<number>();
   const acpCandidates: Array<{ pid: number; ppid: number; name: string }> = [];
+  const localByPid = new Map(
+    normalizeRegisteredLocalProcesses(localAgentProcesses).map((entry) => [entry.pid, entry]),
+  );
 
   for (const raw of stdout.split(/\r?\n/)) {
     const line = raw.trim();
     if (!line) continue;
+    if (line.startsWith('LOCAL|')) {
+      const parts = line.split('|');
+      if (parts.length < 5) continue;
+      const pid = Number.parseInt(parts[1]?.trim() ?? '', 10);
+      const ppid = Number.parseInt(parts[2]?.trim() ?? '', 10);
+      if (!Number.isFinite(pid) || !Number.isFinite(ppid) || ppid !== selfPid || seen.has(pid)) {
+        continue;
+      }
+      const entry = localByPid.get(pid);
+      if (!entry || !matchesWindowsLocalExecutable(entry.executablePath, parts[3] ?? '', parts.slice(4).join('|'))) {
+        continue;
+      }
+      seen.add(pid);
+      rows.push({ pid, kind: entry.kind });
+      continue;
+    }
     if (line.startsWith('ACP|')) {
       const parts = line.split('|');
       if (parts.length < 4) continue;
@@ -372,14 +332,17 @@ export function parseWindowsAgentProcesses(
   return rows;
 }
 
-async function scanWindows(acpHarnessPids: readonly number[] = []): Promise<AgentProcessRow[]> {
-  const script = buildWindowsScanScript(process.pid, acpHarnessPids);
+async function scanWindows(
+  acpHarnessPids: readonly number[] = [],
+  localAgentProcesses: readonly RegisteredLocalAgentProcess[] = [],
+): Promise<AgentProcessRow[]> {
+  const script = buildWindowsScanScript(process.pid, acpHarnessPids, localAgentProcesses);
   const { stdout } = await execFileAsync(
     'powershell.exe',
     ['-NoProfile', '-NonInteractive', '-Command', script],
     { encoding: 'utf8', timeout: 10_000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 },
   );
-  return parseWindowsAgentProcesses(stdout, process.pid, acpHarnessPids);
+  return parseWindowsAgentProcesses(stdout, process.pid, acpHarnessPids, localAgentProcesses);
 }
 
 function readSafeAcpHarnessPids(
@@ -393,11 +356,24 @@ function readSafeAcpHarnessPids(
   }
 }
 
+function readSafeLocalAgentProcesses(
+  listLocalAgentProcesses?: () => readonly RegisteredLocalAgentProcess[],
+): readonly RegisteredLocalAgentProcess[] {
+  if (!listLocalAgentProcesses) return [];
+  try {
+    return listLocalAgentProcesses();
+  } catch {
+    return [];
+  }
+}
+
 function defaultScanAgentProcesses(
   listAcpHarnessPids?: () => readonly number[],
+  listLocalAgentProcesses?: () => readonly RegisteredLocalAgentProcess[],
 ): Promise<AgentProcessRow[]> {
   const harnessPids = readSafeAcpHarnessPids(listAcpHarnessPids);
-  return process.platform === 'win32' ? scanWindows(harnessPids) : scanPosix(harnessPids);
+  if (process.platform !== 'win32') return scanPosix(harnessPids);
+  return scanWindows(harnessPids, readSafeLocalAgentProcesses(listLocalAgentProcesses));
 }
 
 function priorityValue(tier: AgentProcessPriority): number {
@@ -524,6 +500,7 @@ export function createAgentProcessPriorityWatcher(
     start() {
       if (timer) return;
       timer = setInterval(() => {
+        markMainLoopOperation('timer:agent-process-priority');
         void tickOnce();
       }, intervalMs);
       timer.unref?.();
@@ -547,6 +524,7 @@ export const __testing = {
 
 export interface StartAgentProcessPriorityWatcherOptions {
   listAcpHarnessPids?: () => readonly number[];
+  listLocalAgentProcesses?: () => readonly RegisteredLocalAgentProcess[];
 }
 
 export function startAgentProcessPriorityWatcher(
@@ -555,6 +533,11 @@ export function startAgentProcessPriorityWatcher(
   const log = createLogger('agent-process-priority');
   try {
     registerUserDataMarkers(app.getPath('userData'));
+    try {
+      registerEngineRootMarkers(engineRoot());
+    } catch {
+      registerEngineRootMarkers('');
+    }
   } catch (err) {
     log.warn('userData marker registration failed; static brand markers only', {
       error: err instanceof Error ? err.message : String(err),
@@ -562,7 +545,8 @@ export function startAgentProcessPriorityWatcher(
   }
   const watcher = createAgentProcessPriorityWatcher({
     readPriority: () => readAgentResourceSettings().processPriority,
-    scanAgentProcesses: () => defaultScanAgentProcesses(options?.listAcpHarnessPids),
+    scanAgentProcesses: () =>
+      defaultScanAgentProcesses(options?.listAcpHarnessPids, options?.listLocalAgentProcesses),
     applyPriority: makeDefaultApplyPriority(log),
     log,
   });

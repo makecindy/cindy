@@ -1,4 +1,5 @@
 import {
+  COMPANION_DELETE_KEEP_PROJECT_PRIMITIVE,
   REMOTE_RESOURCE_GET_CHANNEL,
   REMOTE_RESOURCE_PROTOCOL_VERSION,
   type RemoteResource,
@@ -208,7 +209,7 @@ export const botSettingsRef = (id: string): RemoteResourceRef => ({
 });
 export const settingsClient = (locale: string) => ({
   protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION,
-  primitives: ['status', 'session-link', 'markdown', 'form', 'action', 'list'],
+  primitives: ['status', 'session-link', 'markdown', 'form', 'action', 'list', COMPANION_DELETE_KEEP_PROJECT_PRIMITIVE],
   locale,
 });
 export async function readRemoteBotSettings(deviceId: string, id: string, locale: string) {

@@ -28,12 +28,38 @@ const authorUsage = object({
   dailyAverage: object(deviceCounts(deviceCount('unavailable', 'suppressed'))),
 });
 
+const count = { type: 'number', integer: true } as const;
+const authorInstallations = object({
+  schemaVersion: count,
+  metrics: { type: 'array', optional: true, maxItems: 3, items: enumText('installs', 'updates', 'uninstalls') },
+  timeZone: enumText('UTC'),
+  asOf: text,
+  days: { type: 'array', maxItems: 14, items: object({
+    date: text, counts: nullable(object({
+      installs: nullable(count), updates: nullable(count), uninstalls: nullable(count),
+    })),
+  }) },
+});
+
 const pluginId = bounded(512);
 const read = { contractVersion: 1, audience: ['local'], access: 'read', sender: 'trusted-app-renderer' } as const;
 
 export const PLUGIN_MARKET_IPC: readonly HostIpcEntry[] = [
+
+  { ...read, channel: 'plugin-market:author-installations', params: [pluginId],
+    result: nullable(authorInstallations) },
   { ...read, channel: 'plugin-market:author-usage', params: [pluginId],
     result: nullable(authorUsage) },
+  { ...read, access: 'write', nativeOnly: true, documentScope: 'connection', channel: 'plugin-market:cached-server-icon',
+    params: [object({ sha256: bounded(64), variant: enumText('thumb', 'full'), url: { ...bounded(2048), optional: true, nullable: true },
+      fetch: { ...boolean, optional: true } })], result: nullable({ ...text, maxLength: 1_398_150 }) },
+  { ...read, contractVersion: 2, nativeOnly: true, channel: 'plugin-market:cancel-official-model-plugins', params: [], result: { type: 'void' } },
   { ...read, channel: 'plugin-market:git-preflight', params: [],
     result: object({ ok: boolean, version: nullable(text) }) },
+  { ...read, contractVersion: 2, nativeOnly: true, channel: 'plugin-market:official-model-plugins',
+    params: [{ ...text, maxLength: 4096, optional: true, nullable: true }],
+    result: object({ items: { type: 'array', items: object({
+      pluginId: text, ghostId: text, namespace: { ...text, optional: true, nullable: true }, name: text, description: nullable(text),
+    }) }, incomplete: { ...boolean, optional: true }, nextCursor: nullable(text),
+      officialIds: { type: 'array', items: text }, totalOfficial: nullable({ type: 'number', integer: true }) }) },
 ];

@@ -250,10 +250,14 @@ function ServerMaskProvider({ groupId, children, visible, readerKey }: {
     try {
       const snapshot = await reader.read();
       if (snapshot && current()) {
-        if (snapshot.state) setState(snapshot.state);
+        if (snapshot.state) {
+          const nextState = snapshot.state;
+          setState(previous => (previous && JSON.stringify(previous) === JSON.stringify(nextState) ? previous : nextState));
+        }
         if ('mentionError' in snapshot) throw snapshot.mentionError;
         desktopMentionReads.reconcile(groupId, snapshot.mentions, readVersion);
-        setMentions(snapshot.mentions);
+        setMentions(previous => (previous.length === snapshot.mentions.length
+          && JSON.stringify(previous) === JSON.stringify(snapshot.mentions) ? previous : snapshot.mentions));
         setError(failed.current.size > 0 || desktopMentionReads.hasPermanentFailure(groupId));
         setConnectionLost(false);
         if (desktopMentionReads.hasPending(groupId)) flushMentionReadsRef.current(false);
@@ -389,7 +393,7 @@ function ServerMaskProvider({ groupId, children, visible, readerKey }: {
     attributions:{},
   };
   },[state,drafts,history,error,connectionLost,act,reload]);
-  return <GroupMentionContext.Provider value={history.unreadMentions.length || readFailed ? history : null}>
+  return <GroupMentionContext.Provider value={history.unreadMentions.length || readFailed || saving || desktopMentionReads.hasPending(groupId) ? history : null}>
     <GroupMaskContext.Provider value={value}>{children}</GroupMaskContext.Provider>
   </GroupMentionContext.Provider>;
 }

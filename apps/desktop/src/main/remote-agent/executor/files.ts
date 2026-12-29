@@ -2,9 +2,10 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import readline from 'node:readline';
 
 import { getDefaultImageResizer } from '@cindy/maker-core';
+
+import { onLines } from './lines';
 
 export const EXECUTOR_RAW_READ_MAX_BYTES = 16 * 1024 * 1024;
 export const CC_READ_MAX_FULL_BYTES = 256 * 1024;
@@ -67,9 +68,20 @@ export async function rawReadFile(absPath: string): Promise<Buffer> {
   return fsp.readFile(absPath);
 }
 
-function textOrNull(data: Buffer): string | null {
+function utf8OrNull(data: Buffer): string | null {
   const text = data.toString('utf8');
-  return data.includes(0) || !Buffer.from(text, 'utf8').equals(data) ? null : text;
+  return Buffer.from(text, 'utf8').equals(data) ? text : null;
+}
+
+function textOrNull(data: Buffer): string | null {
+  return data.includes(0) ? null : utf8OrNull(data);
+}
+
+function notUtf8Result(displayPath: string): ToolResult {
+  return textResult(
+    `Cannot edit ${displayPath}: the file is not valid UTF-8, so editing it as text would damage its contents. Use Bash with a tool that keeps the file's original encoding instead.`,
+    true,
+  );
 }
 
 export async function readExistingText(absPath: string): Promise<string | null> {
@@ -124,18 +136,32 @@ export async function rawReaddir(absPath: string): Promise<string[]> {
   return fsp.readdir(absPath);
 }
 
+const GIT_LFS_POINTER_MAX_BYTES = 1024;
+const GIT_LFS_POINTER_PREFIX = 'version https://git-lfs.github.com/spec/v1';
+
+function detectImageMimeFromBytes(b: Buffer): string | null {
+  if (b.length >= 8 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
+  if (b.length >= 6 && (b.subarray(0, 6).toString('latin1') === 'GIF87a' || b.subarray(0, 6).toString('latin1') === 'GIF89a')) return 'image/gif';
+  if (b.length >= 12 && b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
+  return null;
+}
+
+function isGitLfsPointer(data: Buffer): boolean {
+  if (data.length === 0 || data.length > GIT_LFS_POINTER_MAX_BYTES) return false;
+  const text = textOrNull(data);
+  if (!text) return false;
+  const lines = text.split(/\r?\n/);
+  return lines[0] === GIT_LFS_POINTER_PREFIX && lines.some((line) => /^oid sha256:[0-9a-f]{64}$/.test(line));
+}
+
 export async function detectImageMime(absPath: string): Promise<string | null> {
   let handle: fsp.FileHandle | undefined;
   try {
     handle = await fsp.open(absPath, 'r');
     const header = Buffer.alloc(16);
     const { bytesRead } = await handle.read(header, 0, 16, 0);
-    const b = header.subarray(0, bytesRead);
-    if (b.length >= 8 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
-    if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
-    if (b.length >= 6 && (b.subarray(0, 6).toString('latin1') === 'GIF87a' || b.subarray(0, 6).toString('latin1') === 'GIF89a')) return 'image/gif';
-    if (b.length >= 12 && b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
-    return null;
+    return detectImageMimeFromBytes(header.subarray(0, bytesRead));
   } catch {
     return null;
   } finally {
@@ -153,24 +179,20 @@ export function createRipgrepRunner(rgPath: string): RipgrepRunner {
     const lines: string[] = [];
     let stderr = '';
     let stopped = false;
-    const reader = readline.createInterface({ input: child.stdout });
-    reader.on('line', (line) => {
+    onLines(child.stdout, (line) => {
       if (stopped) return;
       lines.push(line);
       if (lines.length >= maxLines) {
         stopped = true;
         child.kill();
+        return false;
       }
-    });
+    }).catch(reject);
     child.stderr.on('data', (chunk: Buffer) => {
       if (stderr.length < 8192) stderr += chunk.toString();
     });
-    child.on('error', (error) => {
-      reader.close();
-      reject(error);
-    });
+    child.on('error', reject);
     child.on('close', (code) => {
-      reader.close();
       if (!stopped && code !== 0 && code !== 1) {
         reject(new ExecutorToolError(stderr.trim() || `ripgrep exited with code ${String(code)}`));
         return;
@@ -318,8 +340,11 @@ export async function ccRead(
   }
   const ext = path.extname(absPath).toLowerCase();
   if (IMAGE_MIME[ext] || CONVERTIBLE_IMAGE_EXTENSIONS.has(ext)) {
-    const result = await readImage(absPath);
-    readState.record(absPath, stat.mtimeMs);
+    if (stat.size === 0) {
+      return textResult(`Image file is empty: ${displayPath}.`, true);
+    }
+    const result = await readImage(absPath, displayPath);
+    if (!result.isError) readState.record(absPath, stat.mtimeMs);
     return result;
   }
   const videoMime = VIDEO_MIME[ext];
@@ -376,34 +401,61 @@ export async function ccRead(
 }
 
 async function readLineRange(absPath: string, start: number, limit: number): Promise<{ lines: string[]; total: number }> {
-  const stream = fs.createReadStream(absPath, { encoding: 'utf8' });
-  const reader = readline.createInterface({ input: stream, crlfDelay: Infinity });
+  const stream = fs.createReadStream(absPath);
   const lines: string[] = [];
   let total = 0;
   try {
-    for await (const line of reader) {
+    await onLines(stream, (line) => {
       total += 1;
       if (total >= start && lines.length < limit) lines.push(line);
-    }
+    });
   } finally {
-    reader.close();
     stream.destroy();
   }
   return { lines, total };
 }
 
-async function readImage(absPath: string): Promise<ToolResult> {
+async function readImage(absPath: string, displayPath = absPath): Promise<ToolResult> {
+  const resizer = getDefaultImageResizer();
   let target = absPath;
   try {
-    target = await getDefaultImageResizer().process(absPath);
+    target = await resizer.process(absPath);
   } catch {
     target = absPath;
   }
-  const mime = IMAGE_MIME[path.extname(target).toLowerCase()] ?? (await detectImageMime(target));
-  if (!mime) return textResult(`Unsupported image format: ${path.extname(absPath) || 'unknown'}.`, true);
+  const targetStat = await fsp.stat(target);
+  if (targetStat.size === 0) {
+    return textResult(`Image file is empty: ${displayPath}.`, true);
+  }
+  if (targetStat.size > CC_IMAGE_MAX_BYTES) {
+    return textResult(`Image is too large to send to the model (${targetStat.size} bytes).`, true);
+  }
   const data = await fsp.readFile(target);
+  if (data.length === 0) {
+    return textResult(`Image file is empty: ${displayPath}.`, true);
+  }
   if (data.length > CC_IMAGE_MAX_BYTES) {
     return textResult(`Image is too large to send to the model (${data.length} bytes).`, true);
+  }
+  const mime = detectImageMimeFromBytes(data);
+  if (!mime) {
+    if (isGitLfsPointer(data)) {
+      return textResult(
+        `Image file ${displayPath} is a Git LFS pointer (the actual file has not been downloaded). Run \`git lfs pull\` before reading it.`,
+        true,
+      );
+    }
+    const ext = path.extname(absPath).toLowerCase();
+    if (CONVERTIBLE_IMAGE_EXTENSIONS.has(ext)) {
+      return textResult(`Unsupported image format: ${ext || 'unknown'}.`, true);
+    }
+    return textResult(
+      `Image file ${displayPath} is not a valid PNG, JPEG, GIF, or WebP image (unrecognized file header).`,
+      true,
+    );
+  }
+  if (!(await resizer.validateBuffer(data))) {
+    return textResult(`Image file ${displayPath} could not be decoded.`, true);
   }
   return { content: [{ type: 'image', data: data.toString('base64'), mimeType: mime }] };
 }
@@ -428,6 +480,12 @@ async function readVideo(absPath: string, displayPath: string, mimeType: string,
   const data = await fsp.readFile(absPath);
   if (data.length === 0) return textResult(`Video file is empty: ${displayPath}.`, true);
   if (data.length > maxBytes) return textResult(formatVideoTooLarge(data.length, maxBytes), true);
+  if (isGitLfsPointer(data)) {
+    return textResult(
+      `Video file ${displayPath} is a Git LFS pointer (the actual file has not been downloaded). Run \`git lfs pull\` before reading it.`,
+      true,
+    );
+  }
   return {
     content: [{
       type: 'resource',
@@ -503,7 +561,7 @@ export interface FileWriteHooks {
 
 export async function ccWrite(
   absPath: string,
-  content: string,
+  content: string | Uint8Array,
   readState: ReadStateTracker,
   hooks: FileWriteHooks,
   displayPath = absPath,
@@ -516,7 +574,8 @@ export async function ccWrite(
   }
   await hooks.beforeWrite(absPath);
   await fsp.mkdir(path.dirname(absPath), { recursive: true });
-  await fsp.writeFile(absPath, content, 'utf8');
+  if (typeof content === 'string') await fsp.writeFile(absPath, content, 'utf8');
+  else await fsp.writeFile(absPath, content);
   const after = await fsp.stat(absPath);
   readState.record(absPath, after.mtimeMs);
   return textResult(stat ? `The file ${displayPath} has been updated successfully.` : `File created successfully at: ${displayPath}`);
@@ -545,6 +604,39 @@ function countOccurrences(haystack: string, needle: string): number {
   return count;
 }
 
+function restoreEditEndings(original: string, text: string, needle: string, replacement: string, updated: string): string {
+  const endings = original.match(/\r?\n/g)!;
+  if (!endings.includes('\n')) return updated.replace(/\n/g, '\r\n');
+  const before = needle.split('\n').slice(0, -1);
+  const after = replacement.split('\n').slice(0, -1);
+  let prefix = 0;
+  let suffix = 0;
+  const shared = Math.min(before.length, after.length);
+  while (prefix < shared && before[prefix] === after[prefix]) prefix++;
+  while (prefix + suffix < shared && before.at(-1 - suffix) === after.at(-1 - suffix)) suffix++;
+
+  const output: string[] = [];
+  let start = 0;
+  let line = 0;
+  for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, start)) {
+    const first = line + countOccurrences(text.slice(start, at), '\n');
+    while (line < first) output.push(endings[line++]);
+    const end = first + before.length;
+    const adjacent = endings[first] ?? endings[first - 1];
+    for (let i = 0; i < after.length; i++) {
+      const source = i >= after.length - suffix
+        ? end - (after.length - i)
+        : Math.min(first + i, end - suffix - 1);
+      output.push(source >= first ? endings[source] : adjacent);
+    }
+    line = end;
+    start = at + needle.length;
+  }
+  while (line < endings.length) output.push(endings[line++]);
+  let index = 0;
+  return updated.replace(/\n/g, () => output[index++]);
+}
+
 export async function ccEdit(
   absPath: string,
   input: CcEditInput,
@@ -569,7 +661,8 @@ export async function ccEdit(
   }
   const problem = await readState.check(absPath);
   if (problem) return textResult(problem, true);
-  const original = await fsp.readFile(absPath, 'utf8');
+  const original = utf8OrNull(await fsp.readFile(absPath));
+  if (original === null) return notUtf8Result(displayPath);
   const crlf = original.includes('\r\n');
   const originalText = crlf ? original.replace(/\r\n/g, '\n') : original;
   const edit = mapEdit?.(oldString, newString, originalText) ?? { oldString, newString };
@@ -595,8 +688,9 @@ export async function ccEdit(
   }
   const updated = input.replace_all ? text.split(needle).join(replacement) : text.replace(needle, () => replacement);
   const restored = edit.restore?.(updated) ?? updated;
+  const content = crlf ? restoreEditEndings(original, text, needle, replacement, restored) : restored;
   await hooks.beforeWrite(absPath);
-  await fsp.writeFile(absPath, crlf ? restored.replace(/\n/g, '\r\n') : restored, 'utf8');
+  await fsp.writeFile(absPath, content, 'utf8');
   readState.record(absPath, (await fsp.stat(absPath)).mtimeMs);
   return textResult(`The file ${displayPath} has been updated successfully.`);
 }
@@ -634,6 +728,7 @@ export async function ccNotebookEdit(
   readState: ReadStateTracker,
   hooks: FileWriteHooks,
   mapSource: (source: string, original?: string) => string = (source) => source,
+  displayPath = absPath,
 ): Promise<ToolResult> {
   if (path.extname(absPath).toLowerCase() !== '.ipynb') {
     return textResult('File must be a Jupyter notebook (.ipynb file). For editing other file types, use the Edit tool.', true);
@@ -642,7 +737,8 @@ export async function ccNotebookEdit(
   if (!stat) return textResult('Notebook file does not exist.', true);
   const problem = await readState.check(absPath);
   if (problem) return textResult(problem, true);
-  const raw = await fsp.readFile(absPath, 'utf8');
+  const raw = utf8OrNull(await fsp.readFile(absPath));
+  if (raw === null) return notUtf8Result(displayPath);
   let notebook: Notebook;
   try {
     notebook = JSON.parse(raw) as Notebook;

@@ -36,6 +36,7 @@ const MAX_PROBE_RTTS: usize = 16;
 const ACTIVE_QUIET_US: u64 = 300_000;
 const ACTIVE_QUIET_RTTS: u64 = 3;
 const FAILING_TIMEOUTS: u32 = 3;
+const FAILING_TIMEOUTS_AFTER_SWITCH: u32 = 2;
 const DEAD_QUIET_US: u64 = 300_000;
 const SILENCE_PING_US: u64 = 1_000_000;
 const SILENCE_PING_RTTS: u64 = 4;
@@ -418,6 +419,7 @@ struct Paths {
     costs: Vec<(u64, u8)>,
     alternates: Vec<u64>,
     active_heard: u64,
+    active_heard_since_switch: bool,
     previous_srtt_us: u64,
 }
 
@@ -433,6 +435,7 @@ impl Paths {
             costs: Vec::new(),
             alternates: Vec::new(),
             active_heard: now_us,
+            active_heard_since_switch: true,
             previous_srtt_us: 0,
         }
     }
@@ -478,6 +481,7 @@ impl Paths {
     fn on_received(&mut self, now_us: u64, path: u64, bytes: usize) {
         if path == self.active {
             self.active_heard = now_us;
+            self.active_heard_since_switch = true;
         }
         if let Some(candidate) = self.candidates.iter_mut().find(|candidate| candidate.path == path) {
             candidate.received += bytes as u64;
@@ -521,10 +525,19 @@ impl Paths {
         if path == self.active {
             return false;
         }
-        if let Some(candidate) = self.candidates.iter_mut().find(|candidate| candidate.path == path) {
+        if let Some(index) = self.candidates.iter().position(|candidate| candidate.path == path) {
+            let candidate = &mut self.candidates[index];
             candidate.proactive = true;
-            if switch_on_pass {
-                candidate.switch_on_pass = true;
+            if switch_on_pass && !candidate.switch_on_pass {
+                if candidate.challenges >= MAX_CHALLENGES {
+                    self.candidates.remove(index);
+                    self.push_candidate(now_us, path, interval_us, false, true, true);
+                } else {
+                    candidate.switch_on_pass = true;
+                    candidate.due_at = now_us;
+                    candidate.deadline = candidate.deadline.max(now_us + interval_us * VALIDATION_RTOS);
+                }
+                return true;
             }
             return false;
         }
@@ -534,7 +547,10 @@ impl Paths {
 
     fn fallback(&self) -> Option<u64> {
         let active = self.cost(self.active);
-        self.alternates.iter().copied().find(|&path| self.cost(path) > active && self.candidate(path).is_none())
+        self.alternates.iter().copied().find(|&path| {
+            self.cost(path) > active
+                && self.candidate(path).is_none_or(|candidate| !candidate.switch_on_pass)
+        })
     }
 
     fn next_challenge(&mut self, now_us: u64, max_packet_size: usize) -> Option<(u64, u64, usize, bool)> {
@@ -577,6 +593,7 @@ impl Paths {
         let previous = self.active;
         self.active = path;
         self.active_heard = now_us;
+        self.active_heard_since_switch = false;
         self.previous_srtt_us = srtt_us;
         self.candidates.clear();
         self.recent_responses.retain(|&(known, _)| known != path);
@@ -889,7 +906,8 @@ impl<C: Crypto> SecureConnection<C> {
     }
 
     fn active_dead(connection: &Connection, paths: &Paths, now_us: u64) -> bool {
-        connection.timeouts_in_a_row() >= FAILING_TIMEOUTS && Self::active_quiet(connection, paths, now_us, DEAD_QUIET_US)
+        let threshold = if paths.active_heard_since_switch { FAILING_TIMEOUTS } else { FAILING_TIMEOUTS_AFTER_SWITCH };
+        connection.timeouts_in_a_row() >= threshold && Self::active_quiet(connection, paths, now_us, DEAD_QUIET_US)
     }
 
     fn observe_peer_path(&mut self, now_us: u64, path: u64, same_route: bool) {

@@ -1,4 +1,5 @@
 import {
+  hasPendingSessionInterruption,
   projectSessionActivity,
   resolveSessionRightStatus,
   type SessionActivitySnapshot,
@@ -8,6 +9,7 @@ import {
 
 import type { Session } from '@/lib/ccAgent.types';
 import type { AttentionKind } from '@/lib/sessionAttentionStore';
+import { isInterruptedAwaitingAnswer } from '@/hooks/usePendingAlertAttention';
 
 export { resolveSessionRightStatus as resolveSidebarRightStatus } from '@cindy/maker-shared/session-activity';
 
@@ -45,6 +47,7 @@ export interface SidebarRightStatusInput {
   isUrgentFromContext: boolean;
   isRunning: boolean;
   hasAttentionNotification: boolean;
+  restoredAwaitingQuestion?: boolean;
 }
 
 export function projectSidebarSessionActivity({
@@ -58,20 +61,26 @@ export function projectSidebarSessionActivity({
   isUrgentFromContext,
   isRunning,
   hasAttentionNotification,
+  restoredAwaitingQuestion,
 }: SidebarRightStatusInput): SessionActivitySnapshot {
-  const errorAttention =
-    isUrgentFromContext || (hasAttentionNotification && attentionKind === 'error');
-  const awaitingAttention = hasAttentionNotification && attentionKind === 'awaiting';
-  const doneAttention = hasAttentionNotification && !errorAttention && !awaitingAttention;
+  const pluginPageHasActivePhase = liveActivity?.source === 'plugin-page' &&
+    (liveActivity.phase === 'running' || liveActivity.phase === 'needs-interaction');
+  const errorAttention = !pluginPageHasActivePhase &&
+    (isUrgentFromContext || (hasAttentionNotification && attentionKind === 'error'));
+  const awaitingAttention = !pluginPageHasActivePhase &&
+    hasAttentionNotification && attentionKind === 'awaiting';
+  const doneAttention = !pluginPageHasActivePhase &&
+    hasAttentionNotification && !errorAttention && !awaitingAttention;
+  const awaitingAnswer = isInterruptedAwaitingAnswer(sessionId) && hasPendingSessionInterruption(interruption);
   return projectSessionActivity({
-    interruption,
+    interruption: awaitingAnswer ? undefined : interruption,
     sessionId,
     recordStatus: liveActivity?.recordStatus ?? recordStatus,
     title,
     source: liveActivity?.source ?? 'fallback',
     livePhase: liveActivity?.phase ?? null,
     running: isRunning || liveActivity?.currentTurnActive === true,
-    waitingForUser: awaitingAttention || pendingIssueConfirm === true,
+    waitingForUser: awaitingAttention || pendingIssueConfirm === true || awaitingAnswer || restoredAwaitingQuestion === true,
     terminal: errorAttention ? 'error' : doneAttention ? 'completed' : null,
     startedAtMs: liveActivity?.startedAtMs,
     lastActivityAtMs: liveActivity?.lastActivityAtMs,
@@ -90,4 +99,8 @@ export function resolveSessionRowRightStatus(
   if (kind !== 'time') return kind;
   if (autoContinueWaiting) return 'auto-continue';
   return hasQueuedInput ? 'queued' : kind;
+}
+
+export function isSidebarRightStatusUnreadOrBusy(kind: SidebarRightStatusKind): boolean {
+  return kind === 'running' || kind === 'done' || kind === 'awaiting' || kind === 'error';
 }

@@ -87,6 +87,11 @@ it('includes Google Gemini subscription search target only when local official p
   const choices = providerSearchChoices([], presets, 'en', 'Ollama', 'llama.cpp', {}, true);
   const matchByGemini = matchProviderChoices(choices, 'gemini').find(p => p.key === 'google-gemini-subscription');
   const matchByAgy = matchProviderChoices(choices, 'antigravity').find(p => p.key === 'google-gemini-subscription');
+  const matchByUltra = matchProviderChoices(choices, 'Google AI Ultra').find(p => p.key === 'google-gemini-subscription');
+  const matchByCredits = matchProviderChoices(choices, 'API credits').find(p => p.key === 'google-gemini-subscription');
   expect(matchByGemini?.target).toEqual({ kind: 'google-gemini-subscription' });
+  expect(matchByGemini?.metaKey).toBe('wizard.metaOAuthOrApi');
   expect(matchByAgy?.target).toEqual({ kind: 'google-gemini-subscription' });
+  expect(matchByUltra?.target).toEqual({ kind: 'google-gemini-subscription' });
+  expect(matchByCredits?.target).toEqual({ kind: 'google-gemini-subscription' });
 });

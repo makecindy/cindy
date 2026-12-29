@@ -1,28 +1,19 @@
-import { requireString, throwIpcError } from '../utils/ipcValidate';
+import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
+import { readOwnerCachedImage } from './ownerCachedImage.js';
 
-interface CachedImage {
-  base64: string;
-  mimeType: string;
-}
-
-export async function readCachedImage(
-  params: { url: string },
-  deps: {
-    readBlob: (url: string) => Promise<{ buffer: Buffer; mimeType: string }>;
-    readLegacy: (url: string) => Promise<CachedImage>;
-  },
-): Promise<CachedImage> {
-  const url = requireString(params?.url, 'url');
-  try {
-    if (url.startsWith('cindy-media://')) {
-      const { buffer, mimeType } = await deps.readBlob(url);
-      return { base64: buffer.toString('base64'), mimeType };
+export async function readCachedImage(params: { url: string }, profile: string) {
+  const owner = getActiveDataOwnerPushStamp();
+  const snapshot = getCurrentDbClientSnapshot();
+  if (!snapshot) throwIpcError('PRECONDITION_FAILED', 'Media storage is not ready');
+  function check() {
+    const current = getActiveDataOwnerPushStamp();
+    if (!owner.dataOwnerId || snapshot?.userId !== owner.dataOwnerId || getCurrentDbClientSnapshot() !== snapshot ||
+        current.dataOwnerId !== owner.dataOwnerId || current.ownerGeneration !== owner.ownerGeneration || isAppSessionBoundaryPending()) {
+      throwIpcError('OWNER_CHANGED', 'The active media owner changed');
     }
-    return await deps.readLegacy(url);
-  } catch (error) {
-    if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
-      throwIpcError('NOT_FOUND', 'Image file not found');
-    }
-    throwIpcError('INTERNAL', 'Image could not be read');
   }
+  try { return await readOwnerCachedImage(snapshot.client.drizzle, profile, params?.url, check); }
+  finally { check(); }
 }

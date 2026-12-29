@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, renderHook } from '@testing-library/react';
+import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { createMemoryRouter, RouterProvider, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { RemoteConnectionStatus } from '@/features/cc-agent/hooks/useRemoteSessionConnection';
@@ -15,6 +17,20 @@ import {
   getStickySessionDeviceId,
 } from '@/features/device-link/stickySessionOrigin';
 import type { Session } from '@/lib/ccAgent.types';
+import * as sessionService from '@/lib/sessionService';
+import { CCAgentIndexRedirect } from '@/features/cc-agent/CCAgentIndexRedirect';
+import { FinishRouteIntent } from '@/features/cc-agent/__tests__/FinishRouteIntent';
+import { loadSidebarCallback } from '@/features/cc-agent/__tests__/loadSidebarCallback';
+import { clearLastView, saveLastChatView } from '@/features/cc-agent/lib/lastViewStore';
+import { isRemoteSessionWriteBlocked } from '@/features/cc-agent/lib/remoteSessionWriteGuard';
+import {
+  getVisibleSidebarSessionIds, pickSessionIdAfterRemoval, useCanRedirectAfterDelete, useDeletedSessionExit,
+} from '@/features/cc-agent/lib/sessionRemovalNavigation';
+
+vi.mock('@/hooks/useCCSessions', () => {
+  const sessions = [{ id: 'first', status: 'active' }, { id: 'neighbor', status: 'active' }];
+  return { useCCSessions: () => ({ sessions, isLoading: false }) };
+});
 
 function makeSession(id: string, status: Session['status'] = 'active'): Session {
   return {
@@ -32,6 +48,7 @@ interface HarnessProps {
   remoteConn: RemoteConnectionStatus;
   ownsWindowRoute: boolean;
   onExit: () => void;
+  onDeleted?: () => void;
   onToastEnded: () => void;
   onNotifySharedTaskEnded?: (deviceId: string | undefined) => boolean;
   onIgnoredByEmbeddedView?: (sessionId: string) => void;
@@ -49,6 +66,7 @@ function useExitHarness(props: HarnessProps) {
     remoteConn: props.remoteConn,
     ownsWindowRoute: props.ownsWindowRoute,
     onExit: props.onExit,
+    onDeleted: props.onDeleted ?? props.onExit,
     onToastEnded: props.onToastEnded,
     onNotifySharedTaskEnded: props.onNotifySharedTaskEnded ?? (() => false),
     onIgnoredByEmbeddedView: props.onIgnoredByEmbeddedView,
@@ -64,9 +82,105 @@ describe('useRemoteSessionExit (real remoteProjectsStore)', () => {
 
   afterEach(() => {
     cleanup();
+    clearLastView();
+    vi.unstubAllGlobals();
     remoteProjectsStore.clear();
     remoteProjectsStore.__resetPinnedOriginsForTest();
     __resetStickySessionOriginForTest();
+  });
+
+  it.each([
+    ['deleted', '/cc-agent/neighbor'],
+    ['search jump then deletion', '/cc-agent/neighbor'],
+    ['deleted then Settings', '/settings'],
+    ['device removed', '/cc-agent/first'],
+    ['absent from snapshot', '/cc-agent/first'],
+  ] as const)('keeps the correct destination when %s precedes the remaining bulk receipt', async (event, expected) => {
+    const device = 'fixture-device';
+    const order = ['first', 'active', 'other', 'neighbor'];
+    const otherDevice = 'second-fixture-device';
+    const searchJump = event === 'search jump then deletion'
+      ? { kind: 'conversation-search', sessionId: 'active', messageId: 'hit', messageClientId: 'client-hit' }
+      : undefined;
+    remoteProjectsStore.setDeviceSessions(device, 'Fixture A', [makeSession('active')]);
+    remoteProjectsStore.setDeviceSessions(otherDevice, 'Fixture B', [makeSession('other')]);
+    const selected = [...remoteProjectsStore.getDeviceSessions(device), ...remoteProjectsStore.getDeviceSessions(otherDevice)];
+    saveLastChatView({ kind: 'session', sessionId: 'first' });
+    const first = Promise.withResolvers<Session>();
+    const second = Promise.withResolvers<Session>();
+    const invoke = vi.fn((peer: string) => peer === device ? first.promise : second.promise);
+    vi.stubGlobal('electronAPI', { deviceLink: { getState: async () => ({}), invoke } });
+    const done = vi.fn();
+    const notifyOffline = vi.fn();
+
+    function Task() {
+      const navigate = useNavigate();
+      const onDeleted = useDeletedSessionExit();
+      const canRedirectAfterDelete = useCanRedirectAfterDelete();
+      useExitHarness({
+        sessionId: 'active', remoteConn: 'connected', ownsWindowRoute: true,
+        onDeleted,
+        onExit: () => navigate('/cc-agent', { replace: true }),
+        onToastEnded: notifyOffline,
+      });
+      const sidebar = { current: document };
+      const resolveSessionRemovalRedirect = loadSidebarCallback('resolveSessionRemovalRedirect', {
+        sidebarScrollRef: sidebar, getVisibleSidebarSessionIds, pickSessionIdAfterRemoval,
+        sessionsById: new Map(), resolveSessionRoute: (id: string) => '/cc-agent/' + id,
+      });
+      const run = loadSidebarCallback('handleBulkDelete', {
+        bulkActionPending: null, selectedSessions: selected, viewedSessionId: 'active',
+        sidebarScrollRef: sidebar, getVisibleSidebarSessionIds, resolveSessionRemovalRedirect,
+        canRedirectAfterDelete, navigate, remoteProjectsStore, sessionService,
+        confirmDialog: async () => true, summarizeWorktreesForRemoval: async () => ({}),
+        isRemoteSessionWriteBlocked, makerChatStore: { closeSessionQuery: vi.fn(), purgeSession: vi.fn() },
+        discardComposerDraft: vi.fn(), cleanupSessionLayoutPrefs: vi.fn(), setBulkActionPending: vi.fn(),
+        setSelectedSessionIds: vi.fn(), setSelectionAnchorSessionId: vi.fn(), t: (key: string) => key,
+        toast: { success: vi.fn() },
+      });
+      return <>
+        {order.map(id => <span key={id} data-sidebar-session-row="true" data-session-id={id} />)}
+        {searchJump && <FinishRouteIntent />}
+        <button onClick={() => void run().then(done)}>Delete selected</button>
+      </>;
+    }
+    const router = createMemoryRouter([
+      { path: '/cc-agent/active', element: <Task /> },
+      { path: '/cc-agent', element: <CCAgentIndexRedirect /> },
+      { path: '/cc-agent/:id', element: <p>Surviving task</p> },
+      { path: '/settings', element: <h1>Settings</h1> },
+    ], { initialEntries: [{ pathname: '/cc-agent/active', state: searchJump && { searchJump } }] });
+    try {
+      render(<RouterProvider router={router} />);
+      const user = userEvent.setup();
+      await user.click(screen.getByRole('button', { name: 'Delete selected' }));
+      const firstWrite = [device, 'local-db:sessions:patch-meta', ['active', { status: 'deleted' }]];
+      const secondWrite = [otherDevice, 'local-db:sessions:patch-meta', ['other', { status: 'deleted' }]];
+      expect(invoke.mock.calls).toEqual([firstWrite]);
+      if (searchJump) {
+        const { key } = router.state.location;
+        await user.click(screen.getByRole('button', { name: 'Finish jump' }));
+        expect(router.state.location.pathname).toBe('/cc-agent/active');
+        expect(router.state.location.state.searchJump).toBeUndefined();
+        expect(router.state.location.key).not.toBe(key);
+        expect(done).not.toHaveBeenCalled();
+      }
+      act(() => {
+        if (event === 'device removed') remoteProjectsStore.removeDevice(device);
+        else if (event === 'absent from snapshot') remoteProjectsStore.setDeviceSessions(device, 'Fixture A', []);
+        else remoteProjectsStore.applyPatch(device, 'active', { status: 'deleted' });
+      });
+      await waitFor(() => expect(router.state.location.pathname).toBe('/cc-agent/first'));
+      expect(notifyOffline).toHaveBeenCalledTimes(event === 'device removed' ? 1 : 0);
+      await act(async () => first.resolve(makeSession('active', 'deleted')));
+      expect(invoke.mock.calls).toEqual([firstWrite, secondWrite]);
+      if (event === 'deleted then Settings') await act(() => router.navigate('/settings'));
+      await act(async () => second.resolve(makeSession('other', 'deleted')));
+      await waitFor(() => expect(done).toHaveBeenCalledOnce());
+      expect(router.state.location.pathname).toBe(expected);
+    } finally {
+      router.dispose();
+    }
   });
 
   it('整库 clear()(如 HMR / MainLayout 重挂)时不退出、不误弹远程连接结束 toast,重拉后无缝恢复', () => {

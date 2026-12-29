@@ -1,11 +1,12 @@
 import { isSharedTaskPeer, type HostTaskActivityCompanion } from '@cindy/device-link';
-import { isTeammateOwnInboxTask, taskInboxSection, taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
+import { isTeammateOwnInboxTask, parseTurnInboxPolicy, taskInboxSection, taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import {
   isSessionProjectNotificationsMuted,
   type ProjectAliasesByDevice,
 } from '@cindy/maker-shared/project-alias-sync';
 import { normalizeProjectOrderPath } from '@cindy/maker-shared/project-order-sync';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
+import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import type { RemoteSessionLiveActivity } from '@cindy/maker-shared/session-list';
 import { sessionTaskProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import {
@@ -22,8 +23,7 @@ import type { HomeTaskFilterMetadata } from '@/session/homeTaskFilterMetadata';
 import type { HomeViewPreferences } from '@/session/homeViewPreferenceStore';
 import {
   normalizeTaskTeammateSelection,
-  taskTeammateId,
-  taskTeammateKey,
+  taskCreatorTeammateKey,
 } from '@/session/teammateTaskSource';
 import type { RemoteSession } from '@/session/types';
 import { isSharedHomeSession } from '@/session/sharedHomeGroup';
@@ -38,6 +38,7 @@ export interface AgentActivityState {
   url: string;
   staleDetail: string;
   companion?: HostTaskActivityCompanion;
+  labels?: { attention: string; running: string; stale: string };
 }
 
 export interface MobileLiveActivityFilterScope {
@@ -50,7 +51,9 @@ export interface MobileLiveActivityFilterScope {
 export interface ProjectAgentActivityOptions {
   scope?: MobileLiveActivityFilterScope;
   nowMs?: number;
+  ongoingOnly?: boolean;
   isRunning?: (session: RemoteSession) => boolean;
+  hasRunningWorker?: (session: RemoteSession) => boolean;
   pendingInteractionCount?: (session: RemoteSession) => number;
   visibleWorkerIds?: ReadonlySet<string>;
   projectAliases?: ProjectAliasesByDevice;
@@ -128,7 +131,10 @@ export function createMobileLiveActivityScopeMatcher(
   options?: Pick<
     ProjectAgentActivityOptions,
     'nowMs' | 'visibleWorkerIds' | 'cloudTeammateIds' | 'cindyTeammateIds' | 'homeMetadata' | 'pendingInteractionCount'
-  > & { readActivity?: (session: RemoteSession) => RemoteSessionLiveActivity | null },
+  > & {
+    readActivity?: (session: RemoteSession) => RemoteSessionLiveActivity | null;
+    scheduleIndex?: HomeTaskFilterMetadata['scheduleIndex'];
+  },
 ) {
   const nowMs = options?.nowMs ?? Date.now();
   const cloudIds = options?.cloudTeammateIds ?? EMPTY_ID_SET;
@@ -156,12 +162,97 @@ export function createMobileLiveActivityScopeMatcher(
     return matchesContent({
       session,
       lastActivityAt: getSessionListActivityAt(session) ?? session.createdAt,
+      scheduleInfo: options?.scheduleIndex?.get(session.id) ?? null,
       liveActivity: options?.readActivity?.(session) ?? null,
       pendingInteractionCount: options?.pendingInteractionCount?.(session) ?? 0,
-    }, () => {
-      const id = taskTeammateId(session);
-      return id ? taskTeammateKey(id, deviceId, cloudIds, cindyIds) : undefined;
-    });
+    }, () => options?.homeMetadata?.teammateKey?.(session) ?? taskCreatorTeammateKey(session, cloudIds, cindyIds),
+    () => options?.homeMetadata?.isGroupAssistant?.(session) === true);
+  };
+}
+
+export interface TaskBadgeCounts {
+  waitingCount: number;
+  unreadCount: number;
+  runningCount: number;
+  badgeCount: number;
+}
+
+interface FilteredActivityCandidate {
+  session: RemoteSession;
+  status: AgentActivityState['status'];
+}
+
+function collectFilteredActivityCandidates(
+  sessions: readonly RemoteSession[],
+  read: (session: RemoteSession) => RemoteSessionLiveActivity | null,
+  options?: ProjectAgentActivityOptions,
+): FilteredActivityCandidate[] {
+  const nowMs = options?.nowMs ?? Date.now();
+  const scope = options?.scope;
+  const matchesScope = createMobileLiveActivityScopeMatcher(scope, { ...options, nowMs, readActivity: read });
+  return sessions.flatMap(session => {
+    if (!matchesScope(session)) return [];
+
+    const activity = read(session);
+    const running = Boolean(options?.isRunning?.(session)) || activity?.phase === 'running';
+    const workerRunning = !running && Boolean(options?.hasRunningWorker?.(session));
+    const pendingCount = options?.pendingInteractionCount?.(session) ?? 0;
+    const isAwaiting = pendingCount > 0 || activity?.phase === 'needs-interaction';
+    const isError = activity?.phase === 'error' && activity.attention === true;
+    const projectMuted = Boolean(
+      options?.projectAliases && isSessionProjectNotificationsMuted(session, options.projectAliases),
+    );
+    const turnInboxPolicy = activity?.turnInboxPolicy ?? parseTurnInboxPolicy(session.lastTurnInboxPolicy) ?? undefined;
+    const silentCompletion = turnInboxPolicy === 'silent'
+      || (projectMuted && turnInboxPolicy !== 'notify');
+    const isUnread = activity?.phase === 'completed' && activity.attention === true && !silentCompletion;
+
+    if (scope?.taskListMode === 'inbox' && !session.pinnedAt) {
+      const section = taskInboxSection(session, {
+        waiting: isAwaiting || isError,
+        running: running || workerRunning,
+        unread: isUnread,
+        teammate: isTeammateOwnInboxTask(session),
+        turnInboxPolicy,
+        projectMuted,
+        autoRuns: options?.homeMetadata?.autoRuns?.(session),
+      }, nowMs);
+      if (section !== 'inbox' && (section !== 'working' || !(running || workerRunning))) return [];
+      if (section === 'inbox' && options?.inboxCompletePreviewIds?.has(session.id)) return [];
+    }
+
+    let status: AgentActivityState['status'];
+    if (isAwaiting) status = 'attention';
+    else if (!options?.ongoingOnly && isError) status = 'error';
+    else if (running) status = 'running';
+    else if (!options?.ongoingOnly && isUnread) status = 'completed';
+    else if (workerRunning) status = 'running';
+    else return [];
+
+    return [{ session, status }];
+  });
+}
+
+export function projectTaskBadgeCounts(
+  sessions: readonly RemoteSession[],
+  read: (session: RemoteSession) => RemoteSessionLiveActivity | null,
+  options?: Omit<ProjectAgentActivityOptions, 'ongoingOnly'>,
+): TaskBadgeCounts {
+  const candidates = collectFilteredActivityCandidates(sessions, read, options);
+  let waitingCount = 0;
+  let unreadCount = 0;
+  let runningCount = 0;
+  for (const candidate of candidates) {
+    if (!isTaskListSession(candidate.session) && !options?.visibleWorkerIds?.has(candidate.session.id)) continue;
+    if (candidate.status === 'attention') waitingCount += 1;
+    else if (candidate.status === 'error' || candidate.status === 'completed') unreadCount += 1;
+    else if (candidate.status === 'running') runningCount += 1;
+  }
+  return {
+    waitingCount,
+    unreadCount,
+    runningCount,
+    badgeCount: waitingCount + unreadCount,
   };
 }
 
@@ -173,46 +264,7 @@ export function projectAgentActivity(
   staleDetail: string,
   options?: ProjectAgentActivityOptions,
 ): { row: RemoteSession; state: AgentActivityState } | null {
-  const nowMs = options?.nowMs ?? Date.now();
-  const scope = options?.scope;
-  const matchesScope = createMobileLiveActivityScopeMatcher(scope, { ...options, nowMs, readActivity: read });
-  const candidates = sessions.flatMap(session => {
-    if (!matchesScope(session)) return [];
-
-    const activity = read(session);
-    const running = Boolean(options?.isRunning?.(session)) || activity?.phase === 'running';
-    const pendingCount = options?.pendingInteractionCount?.(session) ?? 0;
-    const isAwaiting = pendingCount > 0 || activity?.phase === 'needs-interaction';
-    const isError = activity?.phase === 'error' && activity.attention === true;
-    const projectMuted = Boolean(
-      options?.projectAliases && isSessionProjectNotificationsMuted(session, options.projectAliases),
-    );
-    const silentCompletion = activity?.turnInboxPolicy === 'silent'
-      || (projectMuted && activity?.turnInboxPolicy !== 'notify');
-    const isUnread = activity?.phase === 'completed' && activity.attention === true && !silentCompletion;
-
-    if (scope?.taskListMode === 'inbox' && !session.pinnedAt) {
-      const section = taskInboxSection(session, {
-        waiting: isAwaiting || isError,
-        running,
-        unread: isUnread,
-        teammate: isTeammateOwnInboxTask(session),
-        turnInboxPolicy: activity?.turnInboxPolicy,
-        projectMuted,
-      }, nowMs);
-      if (section !== 'inbox' && section !== 'working') return [];
-      if (section === 'inbox' && options?.inboxCompletePreviewIds?.has(session.id)) return [];
-    }
-
-    let status: AgentActivityState['status'];
-    if (isAwaiting) status = 'attention';
-    else if (isError) status = 'error';
-    else if (running) status = 'running';
-    else if (isUnread) status = 'completed';
-    else return [];
-
-    return [{ session, status }];
-  });
+  const candidates = collectFilteredActivityCandidates(sessions, read, options);
   const rank: Record<AgentActivityState['status'], number> = {
     attention: 0,
     error: 1,
@@ -233,6 +285,9 @@ export function projectAgentActivity(
       attentionCount: candidates.filter(candidate => candidate.status === 'attention').length,
       url: url(selected.session),
       staleDetail,
+      ...(options?.ongoingOnly
+        ? { labels: { attention: labels.attention, running: labels.running, stale: staleDetail } }
+        : {}),
     },
   };
 }

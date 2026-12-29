@@ -1,3 +1,4 @@
+import { isTaskListSession, type TaskListSessionIdentity } from '@cindy/maker-shared/session-identity';
 import { useCallback, useEffect, useState, type ComponentType } from 'react';
 import { isSharedTaskPeer } from '@cindy/device-link';
 
@@ -42,6 +43,7 @@ export interface SearchResultTaskMenuActions {
     sessionId: string,
     action: 'delete' | 'archive' | 'unarchive',
     session?: Session,
+    onDeleteSuccess?: () => void,
   ) => void | Promise<unknown>;
   onRename: (sessionId: string, newTitle: string, session?: Session) => void | Promise<unknown>;
   onTogglePin: (
@@ -57,9 +59,9 @@ export interface SearchResultTaskMenuActions {
   projectOptions?: readonly FolderPickerOption[];
 }
 
-export function canOpenSearchResultTaskMenu(summary: ConversationSearchSessionSummary): boolean {
+export function canOpenSearchResultTaskMenu(summary: ConversationSearchSessionSummary, known?: TaskListSessionIdentity): boolean {
   const role = summary.companion?.role;
-  return role !== 'canonical' && role !== 'history';
+  return isTaskListSession(known ?? summary) && role !== 'canonical' && role !== 'history';
 }
 
 export function buildFallbackSessionFromSearchSummary(

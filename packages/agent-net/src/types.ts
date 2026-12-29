@@ -1,7 +1,7 @@
 import type { KeyObject } from 'node:crypto';
 import type { AgentNetUplink } from '@cindy/agent-net-relay/client';
 import type { PathRouteEvent } from './pathRouter.js';
-import type { AgentNetRtcRuntime } from './webrtcOverlay.js';
+import type { AgentNetRtcRetryMemory, AgentNetRtcRuntime } from './webrtcOverlay.js';
 export type PathPreference = 'auto' | 'direct' | 'relay';
 export type PeerRelayVia = RelayRoute['via'] | 'webrtc';
 
@@ -45,7 +45,8 @@ export interface PeerChannel {
   readonly sessionBodies?: boolean;
   path?(): 'direct' | 'relay' | null;
   pathMetrics?(mode?: 'passive'): PeerPathMetrics;
-  setPathPreference?(preference: PathPreference): void;
+  setPathPreference?(preference: PathPreference, retryWebRtc?: boolean): void;
+  directStalled?(): void;
   directAddress?(): { address: string; port: number } | null;
   onPathChange?(handler: (path: 'direct' | 'relay' | null) => void): void;
   onAdopted?(): void;
@@ -79,6 +80,13 @@ export interface SessionWire {
   onDrain?(handler: () => void): void;
 }
 export const DRAIN_LOW_WATER_BYTES = 128 * 1024;
+export const DEFAULT_DIAL_TIMEOUT_MS = 3_000;
+export const MAX_DIAL_TIMEOUT_MS = 30_000;
+export function dialTimeoutMs(requested: unknown): number {
+  return typeof requested === 'number' && Number.isFinite(requested) && requested > 0
+    ? Math.min(MAX_DIAL_TIMEOUT_MS, Math.max(100, Math.round(requested)))
+    : DEFAULT_DIAL_TIMEOUT_MS;
+}
 export interface RelayRoute {
   via: 'udp' | 'websocket';
   rttMs: number | null;
@@ -128,9 +136,25 @@ export function isUsableIpv6Candidate(address: string): boolean {
   if (/^(fe[89ab][0-9a-f]:|ff)/i.test(address)) return false;
   return true;
 }
-export function candidatePriorityRank(address: string): number {
+const EXPLICIT_VPN_ADDRESS = /^(100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|fd7a:115c:a1e0:)/i;
+const EXPLICIT_VPN_INTERFACE = /^(tailscale|wg|wireguard|zerotier|zt|wt\d+|vpn)/i;
+const GENERIC_TUNNEL_INTERFACE = /^(utun|tun|tap)/i;
+const VIRTUAL_BRIDGE_INTERFACE = /^(docker|br-|br\d|veth|vboxnet|vmnet|virbr|bridge|vEthernet)/i;
+export function isVpnInterfaceName(interfaceName: string): boolean {
+  return EXPLICIT_VPN_INTERFACE.test(interfaceName) || GENERIC_TUNNEL_INTERFACE.test(interfaceName);
+}
+export function isVirtualBridgeInterfaceName(interfaceName: string): boolean {
+  return VIRTUAL_BRIDGE_INTERFACE.test(interfaceName);
+}
+export function isVpnCandidate(address: string, interfaceName = ''): boolean {
+  return EXPLICIT_VPN_ADDRESS.test(address) || isVpnInterfaceName(interfaceName);
+}
+export function candidatePriorityRank(address: string, interfaceName = ''): number {
+  if (EXPLICIT_VPN_ADDRESS.test(address) || EXPLICIT_VPN_INTERFACE.test(interfaceName)) return -2;
+  if (GENERIC_TUNNEL_INTERFACE.test(interfaceName)) return -1;
   const priv = isPrivateCandidateAddress(address);
   const v6 = address.includes(':');
+  if (priv && isVirtualBridgeInterfaceName(interfaceName)) return 4;
   if (!priv && !v6) return 0;
   if (!priv && v6) return 1;
   if (priv && !v6) return 2;
@@ -198,14 +222,18 @@ export function formatPeerRelayDiagnosticsLog(info: PeerRelayDiagnostics): strin
   parts.push(`localCandidates=public:${info.localPublicCandidates},local:${info.localLocalCandidates})`);
   return parts.join(' ');
 }
+export interface NetworkChangedOptions {
+  resetWebRtcBackoff?: boolean;
+}
 export interface Transport {
   readonly id: string;
   readonly dial: unknown;
   connect(entry: RosterEntry): Promise<PeerChannel>;
   close(): Promise<void>;
-  networkChanged?(): void;
+  networkChanged?(options?: NetworkChangedOptions): void;
+  refreshLocalCandidates?(): void;
   setStunServers?(servers: readonly string[]): void;
-  relayStalled?(): void;
+  relayStalled?(peerId?: string): void;
   admissionChanged?(): void;
   relayRoute?(): RelayRoute | null;
   relayUdpRttMs?(): number | null;
@@ -221,6 +249,7 @@ export interface TransportOptions {
   relayIdOf?(remoteId: string): string | undefined;
   admittedPeers?(): { id: string; relayId: string }[];
   admissionVersion?(): number;
+  onFatal?(): void;
   onLocalPortChanged?(port: number, reason: UdpRebindReason): void;
   udpRebindCooldownMs?: number;
   udpBlackholeTimeoutMs?: number;
@@ -230,16 +259,20 @@ export interface TransportOptions {
   bindPort?: number;
   stunServers?: string[];
   publicCandidatesOnly?: boolean;
+  hasRoute?: (address: string) => boolean;
+  routes?: readonly string[];
   identity?: KeyObject;
   module?: WebAssembly.Module;
   tap?(datagram: Uint8Array, via: 'udp' | 'relay'): void;
   udpTraffic?: BigUint64Array;
   resolveUdpServer?(server: string): Promise<string>;
+  resolveUdpServerCandidates?(server: string): Promise<readonly string[]>;
   onLog?(level: 'info' | 'warn', message: string): void;
   portMapping?: boolean;
   createPortMap?(onMapped: (mapping: PortMappingEntry | null) => void): PortMapController;
   webrtcRuntime?: AgentNetRtcRuntime;
   webrtcRole?: 'initiator' | 'responder';
+  webrtcRetryMemory?: AgentNetRtcRetryMemory;
 }
 export class ChannelEvents {
   private dataHandler: ((bytes: Uint8Array, streamId?: number) => void) | null = null;

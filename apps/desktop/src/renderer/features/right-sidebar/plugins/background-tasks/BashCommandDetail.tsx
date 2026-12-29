@@ -5,6 +5,7 @@ import {
   ArrowDown,
   ArrowLeft,
   CheckCircle2,
+  CircleDashed,
   CircleStop,
   ExternalLink,
   FolderOpen,
@@ -47,6 +48,7 @@ import {
 import { openUrlInSidebarBrowser } from '../../lib/openInSidebarBrowser';
 import { requestChatTaskFocus } from './chatTaskFocusIntent';
 import type { SessionTaskItem } from './listSessionTasks';
+import { settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
 
 const DETAIL_OUTPUT_MAX_LINES = 500;
 const LOCAL_POLL_MS = 2_000;
@@ -69,6 +71,7 @@ function parseTime(value: string | undefined): number | undefined {
 
 export function BashCommandDetail({
   item,
+  unconfirmed = false,
   sessionId,
   messages,
   remote,
@@ -77,6 +80,7 @@ export function BashCommandDetail({
   onBack,
 }: {
   item: SessionTaskItem;
+  unconfirmed?: boolean;
   sessionId: string | null;
   messages: readonly ChatMessage[];
   remote: boolean;
@@ -141,7 +145,7 @@ export function BashCommandDetail({
     }
   } else {
     const failed = item.status === 'failed';
-    const StatusIcon = failed ? AlertCircle : item.status === 'stopped' ? CircleStop : CheckCircle2;
+    const StatusIcon = unconfirmed ? CircleDashed : failed ? AlertCircle : item.status === 'stopped' ? CircleStop : CheckCircle2;
     badge = (
       <span
         className={cn(
@@ -152,7 +156,7 @@ export function BashCommandDetail({
         )}
       >
         <StatusIcon size={13} aria-hidden="true" />
-        {t(`chat.agentTask.status.${item.status}`)}
+        {unconfirmed ? t('rightSidebar.backgroundTasks.unconfirmed') : t(`chat.agentTask.status.${item.status}`)}
       </span>
     );
     if (exitCode !== undefined) statusParts.push(t('rightSidebar.backgroundTasks.exitCode', { code: exitCode }));
@@ -184,7 +188,7 @@ export function BashCommandDetail({
     ? service
       ? t('rightSidebar.backgroundTasks.hintService')
       : t('rightSidebar.backgroundTasks.hintWork')
-    : item.status === 'stopped'
+    : unconfirmed || item.status === 'stopped'
       ? null
       : t('rightSidebar.backgroundTasks.hintEnded');
 
@@ -250,7 +254,7 @@ export function BashCommandDetail({
               </div>
             </div>
             {!remote && (
-              <Button variant="cta" size="sm" compact onClick={() => void openUrlInSidebarBrowser(sessionId, serviceUrl)}>
+              <Button variant="cta" size="sm" compact onClick={() => void settleUserSidebarOpen(openUrlInSidebarBrowser(sessionId, serviceUrl))}>
                 <ExternalLink size={12} aria-hidden="true" />
                 {t('rightSidebar.backgroundTasks.openInSidebar')}
               </Button>
@@ -270,9 +274,11 @@ export function BashCommandDetail({
         )}
 
         <OutputSection
+          hasOutputRecord={Boolean(sessionId && taskId)}
           result={result}
           lines={lines}
           running={running}
+          unconfirmed={unconfirmed}
           remote={remote}
           ageMs={ageMs}
           outputFile={canReveal ? outputFile : undefined}
@@ -305,16 +311,20 @@ export function BashCommandDetail({
 }
 
 function OutputSection({
+  hasOutputRecord,
   result,
   lines,
   running,
+  unconfirmed,
   remote,
   ageMs,
   outputFile,
 }: {
+  hasOutputRecord: boolean;
   result: BackgroundTaskOutputTailResult | undefined;
   lines: readonly string[];
   running: boolean;
+  unconfirmed: boolean;
   remote: boolean;
   ageMs: number | undefined;
   outputFile?: string;
@@ -343,7 +353,9 @@ function OutputSection({
     ? ageMs !== undefined
       ? t('rightSidebar.backgroundTasks.outputUpdated', { time: formatTaskElapsed(ageMs, t) })
       : null
-    : t('rightSidebar.backgroundTasks.finalOutput');
+    : unconfirmed
+      ? null
+      : t('rightSidebar.backgroundTasks.finalOutput');
 
   return (
     <section className="flex min-h-0 flex-1 flex-col">
@@ -381,7 +393,9 @@ function OutputSection({
         )}
       </div>
       <div className="relative flex min-h-[120px] flex-1 flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-chip)]">
-        {result === undefined ? null : result.ok ? (
+        {result === undefined && hasOutputRecord ? (
+          <div role="status" className="px-3 py-3 text-12 text-[var(--text-tertiary)]">{t('ccAgent.common.loading')}</div>
+        ) : result?.ok ? (
           lines.length === 0 ? (
             <div className="px-3 py-3 text-12 text-[var(--text-tertiary)]">{t('chat.agentTask.noOutputYet')}</div>
           ) : (
@@ -415,7 +429,7 @@ function OutputSection({
               {t('rightSidebar.backgroundTasks.outputUnavailableTitle')}
             </div>
             <div className="max-w-[280px] text-12 leading-[1.5] text-[var(--text-secondary)]">
-              {t(outputUnavailableMessageKey(result, { remote, running }))}
+              {t(result ? outputUnavailableMessageKey(result, { remote, running }) : 'rightSidebar.backgroundTasks.outputMissingRecord')}
             </div>
           </div>
         )}

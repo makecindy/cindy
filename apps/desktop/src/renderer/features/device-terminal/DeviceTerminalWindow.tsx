@@ -19,6 +19,7 @@ import { WindowControls } from '@/components/title-bar/WindowControls';
 import { TERMINAL_CANVAS } from '@/features/right-sidebar/plugins/terminal/lib/terminalCanvasColors';
 import { createTerminalFontController } from '@/features/right-sidebar/plugins/terminal/lib/terminalFont';
 import { useTerminalFontSettings } from '@/features/right-sidebar/plugins/terminal/lib/useTerminalFontSettings';
+import { createXtermWriteBatcher, type XtermWriteBatcher } from '@/features/right-sidebar/plugins/terminal/lib/xtermPool';
 import { useMacFullscreen } from '@/hooks/useMacFullscreen';
 import i18n from '@/i18n';
 import { extractIpcError } from '@/utils/ipcError';
@@ -48,7 +49,7 @@ export function DeviceTerminalWindow() {
   const { isMac, isFullscreen } = useMacFullscreen();
   const { terminalFamily, terminalSize } = useTerminalFontSettings();
   const slotRef = useRef<HTMLDivElement>(null);
-  const terminalRef = useRef<{ terminal: Terminal; fit: FitAddon } | null>(null);
+  const terminalRef = useRef<{ terminal: Terminal; fit: FitAddon; writeBatcher: XtermWriteBatcher } | null>(null);
   const fontRef = useRef<ReturnType<typeof createTerminalFontController> | null>(null);
   const generationRef = useRef(0);
   const boundRef = useRef(false);
@@ -71,12 +72,18 @@ export function DeviceTerminalWindow() {
       const entry = terminalRef.current;
       if (!entry || generation !== generationRef.current) return;
       fit();
+      const { cols, rows } = entry.terminal;
       setPhase({ kind: 'starting' });
       void api
-        .start(generation, entry.terminal.cols, entry.terminal.rows)
+        .start(generation, cols, rows)
+        .then(() => {
+          if (generation !== generationRef.current || terminalRef.current !== entry) return;
+          const { cols: latestCols, rows: latestRows } = entry.terminal;
+          if (latestCols !== cols || latestRows !== rows) api.resize(generation, latestCols, latestRows);
+        })
         .then(() => {
           if (generation !== generationRef.current) return;
-          setPhase({ kind: 'running' });
+          setPhase((current) => (current.kind === 'starting' ? { kind: 'running' } : current));
           entry.terminal.focus();
         })
         .catch((error: unknown) => {
@@ -98,6 +105,7 @@ export function DeviceTerminalWindow() {
       generationRef.current = next.generation;
       boundRef.current = next.target !== null;
       setSnapshot(next);
+      terminalRef.current?.writeBatcher.clear();
       terminalRef.current?.terminal.reset();
       if (next.target) {
         start(next.generation);
@@ -138,7 +146,8 @@ export function DeviceTerminalWindow() {
       return false;
     });
     terminal.open(slot);
-    terminalRef.current = { terminal, fit: fitAddon };
+    const writeBatcher = createXtermWriteBatcher(terminal);
+    terminalRef.current = { terminal, fit: fitAddon, writeBatcher };
     fontRef.current = createTerminalFontController(
       terminal,
       () => slot.clientWidth > 0 && slot.clientHeight > 0,
@@ -152,10 +161,13 @@ export function DeviceTerminalWindow() {
       if (boundRef.current) api.resize(generationRef.current, cols, rows);
     });
     const offData = api.onData(({ generation, chunk }) => {
-      if (generation === generationRef.current) terminal.write(chunk);
+      if (generation === generationRef.current) writeBatcher.write(chunk);
     });
     const offExit = api.onExit(({ generation, exit }) => {
-      if (generation === generationRef.current) setPhase({ kind: 'exited', exit });
+      if (generation === generationRef.current) {
+        writeBatcher.flush();
+        setPhase({ kind: 'exited', exit });
+      }
     });
     const observer = new ResizeObserver(() => {
       if (!fontRef.current?.flush()) fit();
@@ -168,6 +180,7 @@ export function DeviceTerminalWindow() {
       resize.dispose();
       offData();
       offExit();
+      writeBatcher.dispose();
       fontRef.current?.dispose();
       fontRef.current = null;
       terminalRef.current = null;
@@ -201,6 +214,7 @@ export function DeviceTerminalWindow() {
   const name = snapshot?.target?.name ?? '';
   const reconnect = () => {
     if (!boundRef.current) return;
+    terminalRef.current?.writeBatcher.flush();
     terminalRef.current?.terminal.write('\r\n');
     start(generationRef.current);
   };

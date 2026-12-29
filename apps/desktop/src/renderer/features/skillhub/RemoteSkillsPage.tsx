@@ -31,6 +31,7 @@ import {
 import {
   SkillhubTargetContext,
   useSkillhubTarget,
+  type SkillMutationResult,
   type SkillhubTarget,
   type SkillhubBrowseApi,
 } from './SkillhubTargetContext';
@@ -81,7 +82,13 @@ export function RemoteSkillsPage({
     revision = useRef(0);
   const activeRead = useRef<number | null>(null);
   onlineRef.current = online;
-  const operation = useRef<{ id: string; resolve(result: RemoteSkillReceipt): void } | null>(null);
+  const operation = useRef<{
+    id: string;
+    kind: RemoteSkillMutation;
+    lastReceipt: RemoteSkillReceipt | null;
+    resolve(result: SkillMutationResult): void;
+  } | null>(null);
+  const needsSnapshot = useRef(false);
   const confirming = useRef(new Set<string>());
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
@@ -157,6 +164,7 @@ export function RemoteSkillsPage({
       }
       const next = parseRemoteSkills(await invoke('snapshot', { installedOnly: true }));
       if (!writable() || read !== revision.current) return [];
+      needsSnapshot.current = false;
       setSnapshot(next);
       snapshotRef.current = next;
       setStatus((previous) => (previous === 'readFailed' ? null : previous));
@@ -177,13 +185,14 @@ export function RemoteSkillsPage({
   }, [active, capabilities.management, refresh]);
   const accept = useCallback(
     (next: RemoteSkillReceipt) => {
-      if (!current() || next.operationId !== operation.current?.id) return;
+      const pending = operation.current;
+      if (!current() || !pending || next.operationId !== pending.id) return;
+      pending.lastReceipt = next;
       setReceipt(next);
       if (['succeeded', 'cancelled', 'failed'].includes(next.phase)) {
         confirming.current.delete(next.operationId);
-        const pending = operation.current;
         operation.current = null;
-        pending?.resolve(next);
+        pending.resolve(next);
         setStatus(null);
         if (next.phase === 'succeeded') void refresh();
       }
@@ -193,20 +202,41 @@ export function RemoteSkillsPage({
   const poll = useCallback(async () => {
     const pending = operation.current;
     if (!pending || !writable()) return;
+    const { lastReceipt } = pending;
+    const read = revision.current;
     try {
       accept(
         parseRemoteSkillReceipt(await invoke('operation', { operationId: pending.id }), pending.id),
       );
-    } catch {
-      if (current() && operation.current === pending) setStatus('unknown');
+    } catch (error) {
+      if (
+        !writable() ||
+        operation.current !== pending ||
+        pending.lastReceipt !== lastReceipt ||
+        revision.current !== read
+      )
+        return;
+      if (!lastReceipt || extractIpcError(error)?.code !== 'NOT_FOUND') {
+        setStatus('unknown');
+        return;
+      }
+      confirming.current.delete(pending.id);
+      operation.current = null;
+      needsSnapshot.current = true;
+      setReceipt(null);
+      setStatus(null);
+      pending.resolve({ phase: 'receiptLost' });
+      if (pending.kind !== 'install') toast.warning(t('settings.ghosts.remote.receiptLost'));
+      await refresh();
     }
-  }, [accept, current, invoke, writable]);
+  }, [accept, invoke, refresh, t, writable]);
   useEffect(() => {
     alive.current = true;
     return () => {
       alive.current = false;
       const pending = operation.current;
       if (pending) {
+        operation.current = null;
         pending.resolve({ operationId: pending.id, phase: 'cancelled' });
         if (isDataOwnerGenerationCurrent(owner))
           void invoke('cancel', { operationId: pending.id }).catch(() => {});
@@ -226,14 +256,19 @@ export function RemoteSkillsPage({
     }
   }, [online, active, refresh, poll]);
   useEffect(() => {
-    if (!online || !operation.current) return;
+    if (!online || !receipt || !operation.current) return;
     const timer = setInterval(() => {
       void poll();
     }, 1200);
     return () => clearInterval(timer);
   }, [online, receipt, poll]);
   useEffect(() => {
-    if (!online || receipt?.phase !== 'confirmation' || confirming.current.has(receipt.operationId))
+    if (
+      !online ||
+      receipt?.phase !== 'confirmation' ||
+      operation.current?.id !== receipt.operationId ||
+      confirming.current.has(receipt.operationId)
+    )
       return;
     const id = receipt.operationId;
     confirming.current.add(id);
@@ -244,7 +279,12 @@ export function RemoteSkillsPage({
       })
       .catch(() => {
         confirming.current.delete(id);
-        if (current() && operation.current?.id === id) setStatus('unknown');
+        if (current() && operation.current?.id === id) {
+          setReceipt((previous) =>
+            previous?.phase === 'confirmation' ? { operationId: id, phase: 'running' } : previous,
+          );
+          setStatus('unknown');
+        }
       });
   }, [online, receipt, device.deviceId, current, accept]);
   useEffect(() => {
@@ -275,15 +315,15 @@ export function RemoteSkillsPage({
       market?: { name: string; catalogScope?: 'market' | 'team'; latestVersion: string },
       project?: RemoteSkillProject,
     ) => {
-      if (!writable() || !capabilities.management || operation.current)
+      if (!writable() || !capabilities.management || operation.current || needsSnapshot.current)
         throw new Error('UNAVAILABLE');
       const item = skill
         ? snapshotRef.current?.items.find((entry) => entry.id === skill.id)
         : undefined;
       if (skill && !item) throw new Error('STALE_TARGET');
       const id = crypto.randomUUID();
-      const completion = new Promise<RemoteSkillReceipt>((resolve) => {
-        operation.current = { id, resolve };
+      const completion = new Promise<SkillMutationResult>((resolve) => {
+        operation.current = { id, kind, lastReceipt: null, resolve };
       });
       setReceipt({ operationId: id, phase: 'running' });
       void (async () => {
@@ -407,9 +447,10 @@ export function RemoteSkillsPage({
   );
   const target = useMemo<SkillhubTarget>(() => {
     return {
+      deviceId: device.deviceId,
       name: device.name,
       ready: online && capabilities.catalog,
-      writable: online && capabilities.management && !operation.current,
+      writable: online && capabilities.management && !operation.current && !needsSnapshot.current,
       refreshing,
       state,
       projects,
@@ -442,6 +483,7 @@ export function RemoteSkillsPage({
     snapshot,
     state,
     projects,
+    device.deviceId,
     device.name,
     online,
     capabilities,

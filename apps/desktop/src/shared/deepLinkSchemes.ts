@@ -23,9 +23,22 @@ export function isDeepLinkProviderConnectId(value: unknown): value is string {
   );
 }
 
+export const DEEP_LINK_IM_BOT_APPS = ['wechat', 'feishu', 'telegram', 'slack', 'discord', 'wecom', 'dingtalk', 'x'] as const;
+export type DeepLinkImBotApp = (typeof DEEP_LINK_IM_BOT_APPS)[number];
+
+export function isDeepLinkImBotApp(value: unknown): value is DeepLinkImBotApp {
+  return typeof value === 'string' && (DEEP_LINK_IM_BOT_APPS as readonly string[]).includes(value);
+}
+
 export const DEEP_LINK_SCHEME_RE_GROUP = `(?:${DEEP_LINK_SCHEMES.map((scheme) =>
   scheme.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
 ).join('|')})`;
+
+const LAUNCH_PREFIX = new RegExp('^' + DEEP_LINK_SCHEME_RE_GROUP + '://', 'i');
+
+export function matchLaunchDeepLinkPrefix(url: string): string | null {
+  return LAUNCH_PREFIX.exec(url)?.[0].toLowerCase() ?? null;
+}
 
 export function matchDeepLinkPrefix(url: string): string | null {
   if (typeof url !== 'string') return null;

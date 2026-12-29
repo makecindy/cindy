@@ -54,7 +54,7 @@ export interface ProviderGroupHostReadDeps {
   listProviderViews(): Promise<ProviderView[]>;
   localDeviceId(): string | null;
   ownerKey(): string;
-  runtime: Pick<HostProviderGroupRuntime, 'router' | 'directory' | 'remoteClient' | 'receivedShareState' | 'captureRemoteAccess'>;
+  runtime: Pick<HostProviderGroupRuntime, 'router' | 'directory' | 'remoteClient' | 'receivedShareState' | 'readsSharedComputers' | 'captureRemoteAccess'>;
 }
 
 function unsupported(): never {
@@ -73,6 +73,16 @@ function isHostReadAction(action: unknown): action is (typeof PROVIDER_GROUP_HOS
   return typeof action === 'string' && (PROVIDER_GROUP_HOST_READ_ACTIONS as readonly string[]).includes(action);
 }
 
+export function hostProviderGroupMemberLocator(deps: Pick<ProviderGroupHostReadDeps, 'listProviderViews' | 'localDeviceId'>): ProviderGroupMemberLocator {
+  return {
+    async resolveImplicitProvider(agentKind: AgentKind, model: string, agentDeviceId?: string) {
+      if (agentDeviceId) return null;
+      return effectiveSourceIdForModel(await deps.listProviderViews(), null, model, agentKind);
+    },
+    localDeviceId: deps.localDeviceId,
+  };
+}
+
 export function createProviderGroupHostReadDeps(deps: ProviderGroupHostReadDeps): ProviderGroupCommandDeps {
   const { runtime } = deps;
   const groups = hostProviderGroupView(deps.groups);
@@ -80,13 +90,8 @@ export function createProviderGroupHostReadDeps(deps: ProviderGroupHostReadDeps)
     if (hasShareMember(view.config)) refuseShareMembers(runtime.receivedShareState());
     return view;
   };
-  const locator: ProviderGroupMemberLocator = {
-    async resolveImplicitProvider(agentKind: AgentKind, model: string, agentDeviceId?: string) {
-      if (agentDeviceId) return null;
-      return effectiveSourceIdForModel(await deps.listProviderViews(), null, model, agentKind);
-    },
-    localDeviceId: deps.localDeviceId,
-  };
+  const refuseUnreachableShares = (view: ProviderGroupView) => runtime.readsSharedComputers ? view : refuseShares(view);
+  const locator = hostProviderGroupMemberLocator(deps);
   return {
     listLocalAccounts: deps.listProviderViews,
     mergeLocalAccounts: unsupported,
@@ -95,13 +100,13 @@ export function createProviderGroupHostReadDeps(deps: ProviderGroupHostReadDeps)
     router: {
       ...runtime.router,
       view: async (providerId, options) => {
-        if (hasShareMember(groups.readProviderGroup(providerId))) refuseShareMembers(runtime.receivedShareState());
-        return refuseShares(await runtime.router.view(providerId, options));
+        if (!runtime.readsSharedComputers && hasShareMember(groups.readProviderGroup(providerId))) refuseShareMembers(runtime.receivedShareState());
+        return refuseUnreachableShares(await runtime.router.view(providerId, options));
       },
     },
     directory: {
       ...runtime.directory,
-      listCandidates: () => refuseShareMembers(runtime.receivedShareState()),
+      listCandidates: runtime.readsSharedComputers ? runtime.directory.listCandidates : () => refuseShareMembers(runtime.receivedShareState()),
     },
     readGroup: groups.readProviderGroup,
     writeGroup: unsupported,

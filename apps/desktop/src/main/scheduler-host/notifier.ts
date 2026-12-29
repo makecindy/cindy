@@ -1,8 +1,11 @@
+import { classifyScheduleFailure, isScheduleModelAccessDenied } from '@cindy/maker-shared/schedule-model';
+import type { NotifySender } from '@cindy/device-link';
 import type { Notifier, Schedule, ScheduleRun } from '@cindy/maker-scheduler';
 import { stripXdtFileLinks, stripXdtImageLinks, type FeishuIM } from '@cindy/im';
 
-import type { Logger } from '@cindy/maker-scheduler';
+import { omitScheduleRemoteSource, type Logger } from '@cindy/maker-scheduler';
 
+import { imText } from '../im/shared/imText';
 import { stripTrailingPathSeparators } from '../../shared/pathText';
 import type { WecomGroupNotificationPublisher } from '../wecomGroupNotification';
 
@@ -21,12 +24,27 @@ export interface ScheduleNotifierRuntime {
   getMobileNotifyGeneration(): number;
   isSessionNotificationsMutedSync(sessionId: string): boolean;
   isRunProjectMuted?(target: { sessionId?: string; workingDir?: string }): Promise<boolean>;
+  resolveMobileTeammate?(target: {
+    sessionId?: string;
+    targetSessionId?: string;
+    workingDir?: string;
+    botId?: string;
+  }): Promise<{ teammateBotId: string; teammateAvatar?: NotifySender['avatar'] } | undefined>;
   showSessionNotification(payload: { sessionId: string; title: string; kind: 'done' | 'error'; body?: string }): void;
   formatFailureNotificationBody?: (run: ScheduleRun) => string | undefined;
   sendMobileSessionNotify(payload: {
     sessionId: string; title: string; kind: 'done' | 'error'; generation: number; detail?: string;
-    eventId: string; attentionExempt: true;
+    eventId: string; attentionExempt: true; teammateBotId?: string; teammateAvatar?: NotifySender['avatar'];
+    linkToTeammate: false;
   }): void;
+}
+
+function notificationError(run: ScheduleRun): string | undefined {
+  return run.status === 'failed' && isScheduleModelAccessDenied({
+    failureKind: classifyScheduleFailure(run), errorMsg: run.errorMsg,
+  })
+    ? imText('chat.errorBanner.modelAccessDenied')
+    : run.errorMsg;
 }
 
 export class ScheduleNotifier implements Notifier {
@@ -76,7 +94,16 @@ export class ScheduleNotifier implements Notifier {
     }
     if (run.sessionId && !mutedByProject && (schedule.notify.desktop || schedule.notify.feishu)) {
       try {
-        const detail = run.status === 'success' ? run.resultText : run.errorMsg;
+        const teammate = await this.runtime.resolveMobileTeammate?.({
+          sessionId: run.sessionId,
+          targetSessionId: schedule.targetSessionId,
+          workingDir: schedule.workingDir,
+          botId: schedule.groupDelivery?.botId,
+        }).catch(() => undefined);
+        if (this.runtime.getMobileNotifyGeneration() !== generation) return;
+        const detail = run.status === 'success'
+          ? [run.groupNeedsConfirmation && imText('scheduler.groupRunPending'), run.resultText].filter(Boolean).join('\n\n')
+          : notificationError(run);
         this.runtime.sendMobileSessionNotify({
           sessionId: run.sessionId,
           title: schedule.name,
@@ -84,7 +111,10 @@ export class ScheduleNotifier implements Notifier {
           generation,
           eventId: `schedule-run:${run.id}`,
           attentionExempt: true,
+          linkToTeammate: false,
           ...(detail ? { detail } : {}),
+          ...(teammate?.teammateBotId ? { teammateBotId: teammate.teammateBotId } : {}),
+          ...(teammate?.teammateAvatar ? { teammateAvatar: teammate.teammateAvatar } : {}),
         });
       } catch (err) {
         this.deps.logger.warn?.('mobile notify failed', err);
@@ -95,7 +125,9 @@ export class ScheduleNotifier implements Notifier {
   private notifyDesktop(schedule: Schedule, run: ScheduleRun): void {
     const body = run.status === 'failed'
       ? this.runtime.formatFailureNotificationBody?.(run)
-      : undefined;
+      : run.groupNeedsConfirmation
+        ? imText('scheduler.groupRunPending')
+        : run.status === 'success' ? run.errorMsg : undefined;
     this.runtime.showSessionNotification({
       sessionId: run.sessionId ?? '',
       title: schedule.name,
@@ -135,12 +167,13 @@ function renderExternalMessage(schedule: Schedule, run: ScheduleRun): string {
   const lines: string[] = [`${statusEmoji(run.status)} **${schedule.name}**`];
 
   if (run.status === 'failed' && run.errorMsg) {
+    const errorMsg = omitScheduleRemoteSource(notificationError(run) ?? run.errorMsg);
     const scriptExit = schedule.executionMode === 'script'
-      ? /^(script exited with code [^:]+: )([\s\S]*)$/.exec(run.errorMsg)
+      ? /^(script exited with code [^:]+: )([\s\S]*)$/.exec(errorMsg)
       : null;
-    const errorText = scriptExit && run.errorMsg.length > 200
+    const errorText = scriptExit && errorMsg.length > 200
       ? `${scriptExit[1]}…${scriptExit[2].slice(-(199 - scriptExit[1].length))}`
-      : truncate(run.errorMsg, 200);
+      : truncate(errorMsg, 200);
     lines.push('', `⚠️ ${errorText}`);
   } else if (run.status === 'success' && run.resultText) {
     const safeResultText = stripXdtFileLinks(stripXdtImageLinks(run.resultText)).trim();

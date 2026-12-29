@@ -26,7 +26,11 @@ export default {
   cases: {
     default: { about: 'Cached companion row: avatar, "connecting" and spinner; no offline banner or takeover', data: { listed: true } },
     'cloud-only': { about: 'Only the cloud entry (never listed here): "connecting" and spinner', data: { listed: false } },
-    'roster-timeout': { about: 'Reachable home with no roster entry offers retry after 30 seconds', data: { listed: false, reachable: true } },
+    'roster-timeout': {
+      about: 'Reachable home with no roster entry offers retry after 30 seconds',
+      timeout: 40_000,
+      data: { listed: false, reachable: true },
+    },
   },
   async ready(page) {
     await page.locator('main p').waitFor();

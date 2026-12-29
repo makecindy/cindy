@@ -189,7 +189,8 @@ describe('「+」面板的搜索框', () => {
     const inner = shell.querySelector('[data-morph-scroll="inner"]') as HTMLElement;
     expect(inner.style.height).toBe(`${expectedHeight}px`);
     const row = screen.getByText('file-0.txt').closest('button') as HTMLElement;
-    expect(row.className).toContain('h-[44px]');
+    expect(row.className).toContain('h-[36px]');
+    expect(row.className).toContain('px-2.5');
     expect(row.className).toContain('shrink-0');
 
     const group = panel;
@@ -226,5 +227,42 @@ describe('「+」面板的搜索框', () => {
     expect(standaloneRoot.hasAttribute('data-morph-scroll')).toBe(false);
     expect(standalone.style.maxHeight).toBe('240px');
     expect(standalone.style.height).toBe('');
+  });
+
+  it('keeps action, resource, plugin, and directory rows on the same height and padding', () => {
+    const mixed: ComposerSuggestionEntry[] = [
+      { kind: 'action', action: { id: 'attach-files', label: 'Add files', run: vi.fn() } },
+      { kind: 'resource', item: { type: 'bot', name: 'Buddy', relPath: 'bot-1' } },
+      { kind: 'resource', item: { type: 'plugin-command', name: 'Art', relPath: 'art', pluginId: 'cindy-art' } },
+      { kind: 'action', action: { id: 'add-extra-dir', label: 'Add dir', run: vi.fn() } },
+    ];
+    render(
+      <AtMentionPanel
+        embedded
+        query=""
+        state={{ kind: 'ready', items: [], truncated: false }}
+        entries={mixed}
+        focusedIndex={0}
+        onFocusedIndexChange={() => {}}
+        onSelect={() => {}}
+        onClose={() => {}}
+        onRetry={() => {}}
+        referenceDirs={{ dirs: ['/workspace/docs'], onRemove: vi.fn() }}
+      />,
+    );
+    const rows = [
+      screen.getByText('Add files').closest('button')!,
+      screen.getByText('Buddy').closest('button')!,
+      screen.getByText('Art').closest('button')!,
+      screen.getByText('docs').closest('[data-menu-row]')!,
+      screen.getByText('Add dir').closest('button')!,
+    ];
+    for (const row of rows) {
+      expect(row.className).toContain('h-[36px]');
+      expect(row.className).toContain('px-2.5');
+      expect(row.className).toContain('gap-2');
+      expect(row.className).toContain('shrink-0');
+    }
+    expect(screen.getAllByRole('separator')).toHaveLength(2);
   });
 });

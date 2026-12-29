@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
+import Database from 'better-sqlite3';
+import { captureExistingProject } from '../existingProjectCore';
+import type { DbClient } from '../../localDb/client/DbClient';
 import path from 'node:path';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
@@ -86,6 +89,97 @@ describe('cross-machine project snapshots', () => {
     state.duringCapture = undefined;
     await fs.rm(state.root, { recursive: true, force: true });
   });
+
+  it('extracts an explicit project snapshot through the pinned destination', async () => {
+    const db = new Database(path.join(state.root, 'recent.db'));
+    try {
+      db.exec('CREATE TABLE recent_workdirs(path TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL)');
+      db.prepare('INSERT INTO recent_workdirs VALUES (?, 1)').run(target);
+      const client: Pick<DbClient, 'withMemberDatabase'> = { withMemberDatabase: read => read(db) };
+      const selection = captureExistingProject({ db: client, assertCurrent() {} }, target);
+      const child = path.join(target, 'task');
+      selection.create(child);
+      await fs.writeFile(path.join(target, 'draft'), 'project');
+      await fs.writeFile(path.join(source, 'draft'), 'from source');
+      const snapshot = await snapshotWorkspace(source, artifacts, randomUUID());
+      await selection.restore(child, dir => restoreWorkspace(snapshot, artifacts, dir));
+      expect(await fs.readFile(path.join(child, 'draft'), 'utf8')).toBe('from source');
+      expect(await fs.readFile(path.join(target, 'draft'), 'utf8')).toBe('project');
+    } finally {
+      db.close();
+    }
+  });
+
+  it.each(['empty', 'untracked', 'committed'])('copies a newly initialized repository (%s)', async kind => {
+    await git(source, 'init', '-b', 'feature/start');
+    if (kind !== 'empty') await fs.writeFile(path.join(source, 'draft'), 'first draft');
+    if (kind === 'committed') {
+      await git(source, 'add', 'draft');
+      await git(source, '-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-m', 'first');
+    }
+    const before = await inventoryWorktree(source);
+    const snapshot = await snapshotWorkspace(source, artifacts, randomUUID());
+    await restoreWorkspace(snapshot, artifacts, target);
+    expect(await inventoryWorktree(target)).toEqual(before);
+    expect(await inventoryWorktree(source)).toEqual(before);
+    expect(await git(source, 'for-each-ref', 'refs/cindy/migration')).toBe('');
+    if (kind !== 'empty') expect(await fs.readFile(path.join(target, 'draft'), 'utf8')).toBe('first draft');
+    expect(await git(target, 'symbolic-ref', 'HEAD')).toBe('refs/heads/feature/start\n');
+    if (kind === 'committed') {
+      expect(await git(target, 'rev-parse', 'HEAD')).toBe(await git(source, 'rev-parse', 'HEAD'));
+    } else {
+      expect(await fs.readdir(artifacts)).not.toContain('repository.bundle');
+      for (const dir of [source, target]) {
+        expect(await git(dir, 'for-each-ref')).toBe('');
+        expect(await git(dir, 'ls-files')).toBe('');
+        expect(await git(dir, 'status', '--porcelain')).toBe(kind === 'empty' ? '' : '?? draft\n');
+      }
+    }
+  });
+
+  it.each(['staged', 'missing object', 'invalid ref', 'broken HEAD', 'broken index'] as const)(
+    'rejects a newly initialized repository with %s',
+    async kind => {
+      await git(source, 'init', '-b', 'main');
+      await fs.writeFile(path.join(source, 'draft'), 'first draft');
+      const dotGit = path.join(source, '.git');
+      if (kind === 'staged') await git(source, 'add', 'draft');
+      if (kind === 'missing object') await fs.writeFile(path.join(dotGit, 'refs/heads/main'), 'd'.repeat(40) + '\n');
+      if (kind === 'invalid ref') await fs.writeFile(path.join(dotGit, 'refs/heads/main'), 'broken\n');
+      if (kind === 'broken HEAD') await fs.writeFile(path.join(dotGit, 'HEAD'), 'broken\n');
+      if (kind === 'broken index') await fs.writeFile(path.join(dotGit, 'index'), 'broken\n');
+      await expect(snapshotWorkspace(source, artifacts, randomUUID())).rejects.toThrow();
+      expect(await fs.readFile(path.join(source, 'draft'), 'utf8')).toBe('first draft');
+      if (kind === 'staged') expect(await git(source, 'show', ':draft')).toBe('first draft');
+    },
+  );
+
+  it.each(['stage', 'commit', 'switch'])('rejects a newly initialized repository changed during packing (%s)', async kind => {
+    await git(source, 'init', '-b', 'main');
+    await fs.writeFile(path.join(source, 'draft'), 'first draft');
+    state.duringArchive = async () => {
+      if (kind === 'stage') await git(source, 'add', 'draft');
+      if (kind === 'commit') await git(source, '-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '--allow-empty', '-m', 'first');
+      if (kind === 'switch') await git(source, 'symbolic-ref', 'HEAD', 'refs/heads/next');
+    };
+    await expect(snapshotWorkspace(source, artifacts, randomUUID())).rejects.toThrow('MIGRATION_WORKSPACE_CHANGED');
+  });
+
+  it('rejects a newly initialized repository that disappears during packing', async () => {
+    await git(source, 'init', '-b', 'main');
+    state.duringArchive = () => fs.rename(path.join(source, '.git'), path.join(state.root, 'saved-git'));
+    await expect(snapshotWorkspace(source, artifacts, randomUUID())).rejects.toThrow();
+  });
+
+  it.each(['refs/tags/other', 'refs/heads/bad..branch'])(
+    'rejects a newly initialized repository with an invalid destination branch (%s) before extracting',
+    async unbornHeadRef => {
+      await fs.writeFile(path.join(source, 'draft'), 'first draft');
+      const snapshot = await snapshotWorkspace(source, artifacts, randomUUID());
+      await expect(restoreWorkspace({ ...snapshot, unbornHeadRef }, artifacts, target)).rejects.toThrow();
+      expect(await fs.readdir(target)).toEqual([]);
+    },
+  );
 
   it('copies ordinary directory bytes without consuming the shared source', async () => {
     await fs.mkdir(path.join(source, 'ignored'));

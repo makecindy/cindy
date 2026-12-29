@@ -1,4 +1,11 @@
-import type { PushOwnerStamp } from '@cindy/device-link';
+import type {
+  InvokePayload,
+  InvokeResultPayload,
+  LinkAcceptPayload,
+  LinkOpenPayload,
+  PresenceSnapshot,
+  PushOwnerStamp,
+} from '@cindy/device-link';
 import { RemoteDaemonBridgeClient, waitForBridgeConnect } from '../../remote-daemon/src/bridgeClient.js';
 import { resolveRemoteDaemonRoot } from '../../remote-daemon/src/paths.js';
 import type {
@@ -25,6 +32,9 @@ export interface HostRemoteDaemonBridgeOptions {
   loadDesktopVideoIce?: ConstructorParameters<typeof RemoteDaemonBridgeClient>[0]['loadDesktopVideoIce'];
   onInboundLinkAccepted?: ConstructorParameters<typeof RemoteDaemonBridgeClient>[0]['onInboundLinkAccepted'];
   onInboundLinkClosed?: ConstructorParameters<typeof RemoteDaemonBridgeClient>[0]['onInboundLinkClosed'];
+  onPeerPresence?: ConstructorParameters<typeof RemoteDaemonBridgeClient>[0]['onPeerPresence'];
+  onRemotePush?: ConstructorParameters<typeof RemoteDaemonBridgeClient>[0]['onRemotePush'];
+  onRemoteLinkClose?: ConstructorParameters<typeof RemoteDaemonBridgeClient>[0]['onRemoteLinkClose'];
   onRemoteDesktopChanged?: (active: ActiveRemoteDesktopSummary | null) => void;
   onUpgradeStateChanged?: (upgrade: UpgradeStateSnapshot) => void;
   onEdgeStateChanged?: (edge: RemoteDaemonEdgeState) => void;
@@ -48,6 +58,19 @@ export interface AttachedHostRemoteDaemonBridge {
     guard?: { connectionEpoch: number; linkGeneration: number },
     ownerStamp?: PushOwnerStamp,
   ): void;
+  openOutboundLink(
+    targetDeviceId: string,
+    payload: LinkOpenPayload,
+    timeoutMs?: number,
+    options?: { preSend?: () => void },
+  ): Promise<LinkAcceptPayload>;
+  invokeOutbound(
+    targetDeviceId: string,
+    payload: InvokePayload,
+    timeoutMs?: number,
+    options?: { preSend?: () => void; onRequestWritten?: () => void },
+  ): Promise<InvokeResultPayload>;
+  currentPresenceSnapshots(): PresenceSnapshot[];
   notifyNetworkChanged(): void;
   prepareForHostUpgrade(targetVersion: string): void;
   dispose(): void;
@@ -74,6 +97,9 @@ async function connectHostBridge(options: HostRemoteDaemonBridgeOptions): Promis
     loadDesktopVideoIce: options.loadDesktopVideoIce,
     onInboundLinkAccepted: options.onInboundLinkAccepted,
     onInboundLinkClosed: options.onInboundLinkClosed,
+    onPeerPresence: options.onPeerPresence,
+    onRemotePush: options.onRemotePush,
+    onRemoteLinkClose: options.onRemoteLinkClose,
     onRemoteDesktopChanged: options.onRemoteDesktopChanged,
     onUpgradeStateChanged: options.onUpgradeStateChanged,
     onEdgeStateChanged: options.onEdgeStateChanged,
@@ -95,6 +121,11 @@ async function connectHostBridge(options: HostRemoteDaemonBridgeOptions): Promis
     revokeEdgeAndWait: (reason) => client.revokeEdgeAndWait(reason),
     sendPush: (targetDeviceId, channel, payload, guard, ownerStamp) =>
       client.sendPush(targetDeviceId, channel, payload, guard, ownerStamp),
+    openOutboundLink: (targetDeviceId, payload, timeoutMs, openOptions) =>
+      client.openOutboundLink(targetDeviceId, payload, timeoutMs, openOptions),
+    invokeOutbound: (targetDeviceId, payload, timeoutMs, invokeOptions) =>
+      client.invokeOutbound(targetDeviceId, payload, timeoutMs, invokeOptions),
+    currentPresenceSnapshots: () => client.currentPresenceSnapshots,
     notifyNetworkChanged: () => client.notifyNetworkChanged(),
     prepareForHostUpgrade: (targetVersion) => client.prepareForAppUpgrade(targetVersion),
     dispose: () => client.disconnect(),

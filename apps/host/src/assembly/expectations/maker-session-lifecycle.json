@@ -1,0 +1,3 @@
+{
+  "replyChannels": ["local-db:sessions:create:v2", "maker:create-session", "maker:persist-turn-error-deferred", "maker:resolve-session-workspace-kind", "maker:review:start"]
+}

@@ -27,6 +27,7 @@ export default {
     shared: { about: 'Every member is a provider shared by someone else: choosing a model keeps the merged entry and the selection', data: { shared: true } },
     running: { about: 'A running task: the merged entry is listed, and choosing its model asks the route instead of switching to a member', data: { running: true } },
     plugin: { about: 'Merged plugin engine route in a running task: effort adjustment updates row & trigger without jumping back, and starring saves real member favorites', data: { pluginRoute: true } },
+    'plugin-favorites': { about: 'Only the local member favorite appears above the merged plugin route, while both members keep their global favorites', data: { pluginRoute: true } },
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -74,6 +75,32 @@ export default {
     if (ui.case === 'hidden') {
       assert.deepEqual((await rail()).filter(key => key.startsWith('provider:')), ['provider:xd', 'provider:openai', 'provider:byok-1']);
       await ui.capture('members-listed');
+      return;
+    }
+    if (ui.case === 'plugin-favorites') {
+      const provider = 'acp-plugin:agy:agy';
+      const favorites = page.locator('[data-plugin-engine-favorite]');
+      const starMember = async (railKey) => {
+        await page.locator(`[data-rail-item="plugin-engine:${railKey}"]`).click();
+        const row = page.locator(`[data-plugin-engine-model="${provider}#gemini-4-neon"]`);
+        await row.hover();
+        await row.getByRole('button', { name: await ui.t('newChat.modelSelector.unified.addFavorite') }).click();
+      };
+      await starMember(`mac-studio:${provider}`);
+      await openMerged(':all');
+      assert.equal(await favorites.count(), 0);
+      await ui.capture('remote-only');
+      await starMember(provider);
+      await openMerged(':all');
+      assert.equal(await favorites.count(), 1);
+      await ui.capture('local-and-remote');
+      await favorites.click();
+      assert.equal((await calls()).picked.at(-1)?.route.id, 'src:agy:gemini-4-neon');
+      await trigger.click();
+      await page.locator('[data-rail-item="all"]').click();
+      await page.locator('[data-picker-sub-tab=":favorites"]').click();
+      assert.equal(await favorites.count(), 2);
+      await ui.capture('global-favorites');
       return;
     }
     if (ui.case === 'plugin') {

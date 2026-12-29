@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   buildIosActionSheetSpec,
@@ -208,5 +208,44 @@ describe("iOS chrome presenters stay on the system menu path", () => {
     );
     expect(readTextLf(resolve(process.cwd(), "src/settings/SettingsSubpage.tsx"), "utf8"))
       .toContain("backTestID={`${testID}.backButton`}");
+  });
+
+  it("routes all iOS action sheets through showActionMenu instead of direct ActionSheetIOS calls", () => {
+    const collectSourceFiles = (dir: string): string[] => {
+      const files: string[] = [];
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = resolve(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (entry.name === "__tests__" || entry.name === "node_modules") continue;
+          files.push(...collectSourceFiles(full));
+        } else if (/\.[cm]?[jt]sx?$/.test(entry.name) && !/\.test\.[cm]?[jt]sx?$/.test(entry.name)) {
+          files.push(full);
+        }
+      }
+      return files;
+    };
+
+    const directCallers = [
+      ...collectSourceFiles(resolve(process.cwd(), "src")),
+      ...collectSourceFiles(resolve(process.cwd(), "app")),
+    ]
+      .filter((file) => /\bActionSheetIOS\b/.test(readTextLf(file, "utf8")))
+      .map((file) => relative(process.cwd(), file).replace(/\\/g, "/"))
+      .sort();
+
+    expect(directCallers).toEqual(["src/platform/chrome/showActionMenu.ts"]);
+
+    const groupMessageText = readTextLf(
+      resolve(process.cwd(), "src/session/BotGroupMessageText.tsx"),
+      "utf8",
+    );
+    const securitySettings = readTextLf(
+      resolve(process.cwd(), "src/remote-desktop/RemoteDesktopSecuritySettings.tsx"),
+      "utf8",
+    );
+    expect(groupMessageText).toContain("showActionMenu({");
+    expect(groupMessageText).not.toContain("ActionSheetIOS");
+    expect(securitySettings).toContain("showActionMenu({");
+    expect(securitySettings).not.toContain("ActionSheetIOS");
   });
 });

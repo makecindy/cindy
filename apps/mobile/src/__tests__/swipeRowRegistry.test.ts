@@ -33,6 +33,15 @@ describe('buildSessionActionMenu', () => {
     expect(buildSessionActionMenu('2026-01-01T00:00:00.000Z', 'active', snooze).map((item) => item.action))
       .toEqual(['rename', 'unpin', 'snooze', 'archive', 'delete']);
   });
+
+  it('includes markUnread only on active sessions when eligible', () => {
+    expect(
+      buildSessionActionMenu(null, 'active', undefined, false, false, true).map((item) => item.action),
+    ).toEqual(['rename', 'pin', 'markUnread', 'archive', 'delete']);
+    expect(
+      buildSessionActionMenu(null, 'archived', undefined, false, false, true).map((item) => item.action),
+    ).toEqual(['rename', 'pin', 'restore', 'delete']);
+  });
 });
 
 describe('sessionOptionsInboxMode', () => {

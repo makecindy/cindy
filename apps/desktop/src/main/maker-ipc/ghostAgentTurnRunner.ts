@@ -4,7 +4,7 @@ import type { ModelGroupSessionBinding } from '../model-groups/sessionBindings.j
 import type { GhostAgentTurnRunner, GhostAgentTurnRunResult } from '../cindy-brain/agentSlot.js';
 
 type GhostAgentSendResult =
-  | { ok: true; targetSessionId: string; wakeKind: 'created' | 'resumed' | 'already-active' | 'queued' | 'provisioning' }
+  | { ok: true; targetSessionId: string; wakeKind: 'created' | 'resumed' | 'already-active' | 'queued' | 'provisioning' | 'steered' }
   | Extract<GhostAgentTurnRunResult, { ok: false }>;
 
 export interface GhostAgentTurnRunnerDeps {
@@ -77,6 +77,7 @@ export function createGhostAgentTurnRunner(deps: GhostAgentTurnRunnerDeps): Ghos
         case 'resumed':
           return 'resumed';
         case 'already-active':
+        case 'steered':
           return 'active';
         case 'queued':
           return 'queued';

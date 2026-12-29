@@ -7,6 +7,7 @@ import {
 
 const STORAGE_PREFIX = 'cindy.composerDraft.v1:';
 const REMOTE_STORAGE_PREFIX = 'cindy.remoteComposerDraft.v1:';
+const LOCAL_REPLAY_STORAGE_PREFIX = 'cindy.localComposerDraftReplay.v1:';
 export const COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS = 400;
 export const COMPOSER_DRAFT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const COMPOSER_DRAFT_MAX_ENTRIES = 200;
@@ -178,6 +179,47 @@ export function clearMigratedPersistedComposerDrafts(
   }
 }
 
+export function writePersistedLocalComposerDraftReplay(
+  ownerPrefix: string,
+  key: string,
+  replay: StoredComposerDraft,
+): boolean {
+  if (!key.startsWith(ownerPrefix)) return false;
+  try {
+    const store = storage();
+    if (!store) return false;
+    const raw = JSON.stringify(replay);
+    if (raw.length * 2 > COMPOSER_DRAFT_MAX_BYTES + 1024) return false;
+    const currentKey = LOCAL_REPLAY_STORAGE_PREFIX + key;
+    const previousRaw = store.getItem(currentKey);
+    if (previousRaw === raw) return true;
+    const previous = previousRaw ? parseStored(previousRaw) : null;
+    if (previous && previous.updatedAt > replay.updatedAt) return false;
+    store.setItem(currentKey, raw);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function captureLocalComposerDraftStaging(key: string, text: JSONContent | null): (() => void) | undefined {
+  try {
+    const store = storage();
+    const storageKey = LOCAL_REPLAY_STORAGE_PREFIX + key;
+    const raw = store?.getItem(storageKey);
+    const staged = raw && parseStored(raw);
+    if (!store || !staged || JSON.stringify(staged.text) !== JSON.stringify(text ?? { type: 'doc', content: [] })) return;
+    return () => {
+      try {
+        if (store.getItem(storageKey) === raw) store.removeItem(storageKey);
+      } catch {
+      }
+    };
+  } catch {
+    return;
+  }
+}
+
 export interface PersistedRemoteComposerDraftPendingClear {
   reason: ComposerDraftClearReason;
   baseRevision?: number;
@@ -280,25 +322,66 @@ function parseStoredRemoteSnapshot(raw: string): PersistedRemoteComposerDraftSna
 export function writePersistedRemoteComposerDraft(
   ownerScopedKey: string,
   snapshot: PersistedRemoteComposerDraftSnapshot,
+  preserveExistingOnFailure = false,
+  confirmation?: { revision: number; localUpdatedAt: number },
 ): boolean {
   const store = storage();
   if (!store) return false;
   const key = remoteStorageKeyFor(ownerScopedKey);
+  const clearsText = snapshot.dirtyText && snapshot.text === null;
+  let previousRaw: string | null = null;
+  let previous: PersistedRemoteComposerDraftSnapshot | null = null;
+  let nextValue: string | undefined;
   try {
+    if (clearsText || confirmation) {
+      previousRaw = store.getItem(key);
+      const current = previousRaw ? parseStoredRemoteSnapshot(previousRaw) : null;
+      if (current?.deviceId === snapshot.deviceId && current.sessionKey === snapshot.sessionKey) {
+        if (confirmation) {
+          const currentRemovedAttachmentIds = [...(current.pendingRemovedAttachmentIds ?? [])].sort();
+          const nextRemovedAttachmentIds = [...(snapshot.pendingRemovedAttachmentIds ?? [])].sort();
+          const sameSnapshotIntent =
+            JSON.stringify(current.text ?? null) === JSON.stringify(snapshot.text ?? null) &&
+            current.pendingClear?.reason === snapshot.pendingClear?.reason &&
+            current.pendingClear?.baseRevision === snapshot.pendingClear?.baseRevision &&
+            current.pendingClear?.clearedAt === snapshot.pendingClear?.clearedAt &&
+            currentRemovedAttachmentIds.length === nextRemovedAttachmentIds.length &&
+            currentRemovedAttachmentIds.every((id, index) => id === nextRemovedAttachmentIds[index]);
+          if (
+            current.revision > confirmation.revision ||
+            ((current.dirtyText && current.updatedAt > confirmation.localUpdatedAt) && !sameSnapshotIntent) ||
+            ((current.pendingClear && current.pendingClear.clearedAt > confirmation.localUpdatedAt) && !sameSnapshotIntent)
+          ) {
+            return false;
+          }
+        }
+        previous = current;
+      }
+    }
     const value = JSON.stringify(snapshot);
-    if (value.length * 2 > COMPOSER_DRAFT_MAX_BYTES) {
-      store.removeItem(key);
+    if (value.length * 2 <= COMPOSER_DRAFT_MAX_BYTES) {
+      nextValue = value;
+      store.setItem(key, value);
+      return true;
+    }
+  } catch {
+  }
+  try {
+    if (!clearsText && !confirmation) {
+      if (!preserveExistingOnFailure) store.removeItem(key);
       return false;
     }
-    store.setItem(key, value);
-    return true;
-  } catch {
-    try {
+    if (previous && ((clearsText && previous.text) || (confirmation && previous.dirtyText)) &&
+        store.getItem(key) === previousRaw) {
       store.removeItem(key);
-    } catch {
+      if (nextValue !== undefined && store.getItem(key) === null) {
+        store.setItem(key, nextValue);
+        return true;
+      }
     }
-    return false;
+  } catch {
   }
+  return false;
 }
 
 export function removePersistedRemoteComposerDraft(ownerScopedKey: string): void {
@@ -327,10 +410,13 @@ export function readPersistedRemoteComposerDrafts(
       const localKey = key.slice(prefix.length);
       const raw = store.getItem(key);
       const snapshot = raw ? parseStoredRemoteSnapshot(raw) : null;
+      const confirmedEmpty = snapshot !== null && snapshot.text === null && !snapshot.dirtyText &&
+        !snapshot.pendingClear && !snapshot.pendingRemovedAttachmentIds?.length;
       if (
         !snapshot ||
         !isPersistableRemoteLocalKey(localKey) ||
-        now - snapshot.updatedAt > COMPOSER_DRAFT_TTL_MS
+        now - snapshot.updatedAt > COMPOSER_DRAFT_TTL_MS ||
+        confirmedEmpty
       ) {
         stale.push(key);
         continue;

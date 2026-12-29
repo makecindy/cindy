@@ -7,7 +7,10 @@
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
+#import <CoreAudio/CoreAudio.h>
 #import <dlfcn.h>
+#import <errno.h>
+#import <pthread.h>
 #import <signal.h>
 #import <unistd.h>
 #import <stdatomic.h>
@@ -15,6 +18,27 @@
 
 static _Atomic(time_t) lastRequest;
 static atomic_bool awaitingFrame;
+static _Atomic(int) activePhotos;
+static pthread_mutex_t stdoutLock = PTHREAD_MUTEX_INITIALIZER;
+
+static BOOL writeFrameData(NSData *data) {
+  const uint8_t *bytes = data.bytes;
+  size_t remaining = data.length;
+  while (remaining) {
+    ssize_t count = write(STDOUT_FILENO, bytes, remaining);
+    if (count <= 0) return NO;
+    bytes += count;
+    remaining -= count;
+  }
+  return YES;
+}
+
+static BOOL writeStdoutData(NSData *header, NSData *payload) {
+  pthread_mutex_lock(&stdoutLock);
+  BOOL ok = writeFrameData(header) && (!payload || writeFrameData(payload));
+  pthread_mutex_unlock(&stdoutLock);
+  return ok;
+}
 
 // Compatibility capture for an already logged-in macOS session. These public
 // legacy symbols are unavailable at compile time in SDK 15+, and may eventually
@@ -25,9 +49,8 @@ typedef CFTypeRef (*CreateStream)(CGDirectDisplayID, size_t, size_t, int32_t,
                                  CFDictionaryRef, dispatch_queue_t, FrameHandler);
 typedef CGError (*StartStream)(CFTypeRef);
 
-static NSData *encodeCaptureSurface(CIContext *context, CGColorSpaceRef color, IOSurfaceRef surface,
-                                    double quality, long frameLimit, BOOL overlay) {
-  CIImage *image = [CIImage imageWithIOSurface:surface];
+static NSData *encodeCaptureImage(CIContext *context, CGColorSpaceRef color, CIImage *image,
+                                  double quality, long frameLimit, BOOL overlay) {
   NSData *jpeg = [context JPEGRepresentationOfImage:image colorSpace:color
     options:@{(__bridge NSString *)kCGImageDestinationLossyCompressionQuality: @(quality)}];
   NSUInteger limit = (NSUInteger)frameLimit;
@@ -45,6 +68,11 @@ static NSData *encodeCaptureSurface(CIContext *context, CGColorSpaceRef color, I
     }
   }
   return jpeg.length <= limit ? jpeg : nil;
+}
+
+static NSData *encodeCaptureSurface(CIContext *context, CGColorSpaceRef color, IOSurfaceRef surface,
+                                    double quality, long frameLimit, BOOL overlay) {
+  return encodeCaptureImage(context, color, [CIImage imageWithIOSurface:surface], quality, frameLimit, overlay);
 }
 
 // Changed area since the last reply, as a union on a coarse grid: a region
@@ -202,6 +230,21 @@ static double changedShare(const ChangeGrid *grid) {
 - (void)requestExit:(int)code; // May be called from any queue.
 @end
 
+static BOOL isUserStoppedStreamError(NSError *error) {
+  if (@available(macOS 12.3, *)) {
+    NSError *current = error;
+    for (int depth = 0; current && depth < 4; depth++) {
+      if ([current.domain isEqualToString:SCStreamErrorDomain] &&
+          current.code == SCStreamErrorUserStopped) {
+        return YES;
+      }
+      id underlying = current.userInfo[NSUnderlyingErrorKey];
+      current = [underlying isKindOfClass:[NSError class]] ? underlying : nil;
+    }
+  }
+  return NO;
+}
+
 @implementation CaptureLifetime
 - (instancetype)initWithShutdownTimeout:(int64_t)timeout exitHandler:(void (^)(int))exitHandler {
   if ((self = [super init])) {
@@ -244,7 +287,7 @@ static double changedShare(const ChangeGrid *grid) {
     dispatch_async(self->_queue, ^{
       if (self->_finished) return;
       self->_starting = NO;
-      if (error) [self requestExit:5];
+      if (error) [self requestExit:isUserStoppedStreamError(error) ? 6 : 5];
       else if (self.stopping) [self stopStream];
     });
   }];
@@ -259,6 +302,8 @@ static double changedShare(const ChangeGrid *grid) {
         dispatch_time(DISPATCH_TIME_NOW, self->_shutdownTimeout), DISPATCH_TIME_FOREVER, 0);
       dispatch_source_set_event_handler(self->_deadline, ^{ [self finishExit]; });
       dispatch_resume(self->_deadline);
+    } else if (code == 6 && self->_exitCode == 5) {
+      self->_exitCode = 6;
     }
     // stopCapture must follow start's completion; stopping a not-yet-started
     // stream cannot prevent a late successful start in the system service.
@@ -307,7 +352,10 @@ API_AVAILABLE(macos(12.3))
       return;
     }
     if (status && status.integerValue == SCFrameStatusStopped) {
-      [self.lifetime requestExit:5];
+      CaptureLifetime *lifetime = self.lifetime;
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), lifetime.queue, ^{
+        if (!lifetime.stopping) [lifetime requestExit:5];
+      });
       return;
     }
     CVPixelBufferRef buffer = CMSampleBufferGetImageBuffer(sample);
@@ -341,7 +389,9 @@ API_AVAILABLE(macos(12.3))
     free(rects);
   }
 }
-- (void)stream:(SCStream *)stream didStopWithError:(NSError *)error { [self.lifetime requestExit:5]; }
+- (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
+  [self.lifetime requestExit:isUserStoppedStreamError(error) ? 6 : 5];
+}
 @end
 
 static NSString *standardCursorShape(NSCursor *cursor) {
@@ -373,17 +423,95 @@ static NSString *standardCursorShape(NSCursor *cursor) {
   return @"default";
 }
 
-// Window-only views report the cursor relative to the window's live frame.
-static CGRect windowBounds(CGWindowID window) {
+static BOOL windowPlacement(CGWindowID window, CGRect *boundsOut, BOOL *onScreenOut) {
+  if (boundsOut) *boundsOut = CGRectNull;
+  if (onScreenOut) *onScreenOut = NO;
   CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, window);
-  CGRect bounds = CGRectNull;
+  BOOL found = NO;
   if (list && CFArrayGetCount(list) > 0) {
+    found = YES;
     CFDictionaryRef info = CFArrayGetValueAtIndex(list, 0);
     CFDictionaryRef raw = CFDictionaryGetValue(info, kCGWindowBounds);
-    if (!raw || !CGRectMakeWithDictionaryRepresentation(raw, &bounds)) bounds = CGRectNull;
+    CGRect bounds = CGRectNull;
+    if (raw && CGRectMakeWithDictionaryRepresentation(raw, &bounds) && boundsOut) *boundsOut = bounds;
+    CFTypeRef onscreen = CFDictionaryGetValue(info, kCGWindowIsOnscreen);
+    if (onscreen && CFGetTypeID(onscreen) == CFBooleanGetTypeID() && onScreenOut) {
+      *onScreenOut = CFBooleanGetValue((CFBooleanRef)onscreen) ? YES : NO;
+    } else if (onscreen && CFGetTypeID(onscreen) == CFNumberGetTypeID() && onScreenOut) {
+      int value = 0;
+      if (CFNumberGetValue((CFNumberRef)onscreen, kCFNumberIntType, &value)) *onScreenOut = value != 0;
+    }
   }
   if (list) CFRelease(list);
+  return found;
+}
+
+static CGRect windowBounds(CGWindowID window) {
+  CGRect bounds = CGRectNull;
+  windowPlacement(window, &bounds, NULL);
   return bounds;
+}
+
+@protocol ExcludedWindowIdentity <NSObject>
+@property(nonatomic, readonly) CGWindowID windowID;
+@end
+
+static NSArray<NSNumber *> *parseExcludedWindowIDs(NSString *excluded) {
+  if (!excluded.length) return @[];
+  NSArray<NSString *> *parts = [excluded componentsSeparatedByString:@","];
+  NSMutableArray<NSNumber *> *result = [NSMutableArray arrayWithCapacity:parts.count];
+  NSMutableSet<NSNumber *> *seen = [NSMutableSet setWithCapacity:parts.count];
+  for (NSString *part in parts) {
+    const char *raw = part.UTF8String;
+    if (!raw || raw[0] < '0' || raw[0] > '9') return nil;
+    char *end = NULL;
+    unsigned long value = strtoul(raw, &end, 10);
+    if (!end || *end != '\0' || value == 0 || value > UINT32_MAX) return nil;
+    NSNumber *number = @((uint32_t)value);
+    if (![seen containsObject:number]) {
+      [seen addObject:number];
+      [result addObject:number];
+    }
+  }
+  return result.count ? result : nil;
+}
+
+static BOOL isExcludedWindowOffDisplay(
+  CGWindowID window,
+  CGRect displayBounds,
+  BOOL (^inspect)(CGWindowID, CGRect *, BOOL *)
+) {
+  if (CGRectIsNull(displayBounds) || CGRectIsEmpty(displayBounds)) return NO;
+  CGRect bounds = CGRectNull;
+  BOOL onScreen = NO;
+  if (!inspect(window, &bounds, &onScreen)) return NO;
+  if (!onScreen || CGRectIsNull(bounds) || CGRectIsEmpty(bounds)) return NO;
+  return !CGRectIntersectsRect(bounds, displayBounds);
+}
+
+static BOOL selectExcludedWindows(
+  NSArray<NSNumber *> *targetIDs,
+  NSArray *shareableWindows,
+  CGRect displayBounds,
+  BOOL (^inspect)(CGWindowID, CGRect *, BOOL *),
+  NSMutableArray *matchedOut
+) {
+  if (!targetIDs.count) return NO;
+  NSMutableSet<NSNumber *> *remaining = [NSMutableSet setWithArray:targetIDs];
+  for (id window in shareableWindows) {
+    CGWindowID wid = [(id<ExcludedWindowIdentity>)window windowID];
+    NSNumber *key = @(wid);
+    if ([remaining containsObject:key]) {
+      [matchedOut addObject:window];
+      [remaining removeObject:key];
+    }
+  }
+  for (NSNumber *missing in remaining) {
+    if (!isExcludedWindowOffDisplay((CGWindowID)missing.unsignedIntValue, displayBounds, inspect)) {
+      return NO;
+    }
+  }
+  return YES;
 }
 
 // The pointer moves constantly but its image rarely changes. Encode the PNG
@@ -465,10 +593,108 @@ static NSDictionary *readCursor(CGRect bounds, CursorImageCache *cache) {
 
 static void appendText(NSMutableData *data, const char *text) { [data appendBytes:text length:strlen(text)]; }
 
+static double displayBackingScale(CGDirectDisplayID display) {
+  double backing = 1.0;
+  CGDisplayModeRef displayMode = CGDisplayCopyDisplayMode(display);
+  if (displayMode) {
+    backing = MAX(1.0, (double)CGDisplayModeGetPixelHeight(displayMode) / MAX(1.0, (double)CGDisplayPixelsHigh(display)));
+    CGDisplayModeRelease(displayMode);
+  }
+  return backing;
+}
+
+static BOOL parseWindowPhotoCommand(const char *line, uint64_t *reqIdOut, CGWindowID *windowIdOut) {
+  if (!line || line[0] != ' ') return NO;
+  const char *cursor = line + 1;
+  if (*cursor < '0' || *cursor > '9') return NO;
+  char *end = NULL;
+  errno = 0;
+  unsigned long long reqId = strtoull(cursor, &end, 10);
+  if (errno != 0 || !end || end == cursor || end - cursor > 16 || reqId == 0 || *end != ' ') return NO;
+  cursor = end + 1;
+  if (*cursor < '0' || *cursor > '9') return NO;
+  errno = 0;
+  unsigned long wid = strtoul(cursor, &end, 10);
+  if (errno != 0 || !end || end == cursor || *end != '\0' || wid == 0 || wid > UINT32_MAX) return NO;
+  if (reqIdOut) *reqIdOut = (uint64_t)reqId;
+  if (windowIdOut) *windowIdOut = (CGWindowID)wid;
+  return YES;
+}
+
+static NSData *formatWindowPhotoReply(uint64_t reqId, NSData *jpeg) {
+  NSMutableData *data = [NSMutableData dataWithCapacity:(jpeg ? (jpeg.length + 2) / 3 * 4 : 0) + 64];
+  char header[48];
+  snprintf(header, sizeof(header), "{\"photo\":%llu,\"jpeg\":", (unsigned long long)reqId);
+  appendText(data, header);
+  if (jpeg.length) {
+    appendText(data, "\"");
+    [data appendData:[jpeg base64EncodedDataWithOptions:0]];
+    appendText(data, "\"}\n");
+  } else {
+    appendText(data, "null}\n");
+  }
+  return data;
+}
+
+API_AVAILABLE(macos(12.3))
+@interface OneShotWindowPhotoOutput : NSObject <SCStreamOutput, SCStreamDelegate>
+@property(copy) void (^onSurface)(IOSurfaceRef);
+@property(copy) void (^onError)(void);
+@property(strong) SCStream *stream;
+@end
+@implementation OneShotWindowPhotoOutput
+- (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sample ofType:(SCStreamOutputType)type {
+  if (type != SCStreamOutputTypeScreen || !CMSampleBufferIsValid(sample)) return;
+  @autoreleasepool {
+    CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sample, false);
+    NSDictionary *info = attachments && CFArrayGetCount(attachments) > 0
+      ? (__bridge NSDictionary *)CFArrayGetValueAtIndex(attachments, 0) : nil;
+    NSNumber *status = [info[SCStreamFrameInfoStatus] isKindOfClass:NSNumber.class] ? info[SCStreamFrameInfoStatus] : nil;
+    if (status && (status.integerValue == SCFrameStatusIdle ||
+                   status.integerValue == SCFrameStatusBlank ||
+                   status.integerValue == SCFrameStatusSuspended)) return;
+    if (status && status.integerValue == SCFrameStatusStopped) {
+      void (^err)(void) = self.onError;
+      if (err) err();
+      return;
+    }
+    CVPixelBufferRef buffer = CMSampleBufferGetImageBuffer(sample);
+    IOSurfaceRef surface = buffer ? CVPixelBufferGetIOSurface(buffer) : NULL;
+    if (!surface) return;
+    void (^handler)(IOSurfaceRef) = self.onSurface;
+    if (handler) handler(surface);
+  }
+}
+- (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
+  void (^err)(void) = self.onError;
+  if (err) err();
+}
+@end
+
+static int serveCursor(CGDirectDisplayID display) {
+  signal(SIGPIPE, SIG_IGN);
+  CursorImageCache *cache = [CursorImageCache new];
+  NSDictionary *previous = nil;
+  char byte;
+  while (read(STDIN_FILENO, &byte, 1) == 1) {
+    @autoreleasepool {
+      if (byte != 'c') return 2;
+      NSDictionary *value = readCursor(CGDisplayBounds(display), cache);
+      if (![previous isEqual:value]) {
+        NSData *data = value ? [NSJSONSerialization dataWithJSONObject:value options:0 error:NULL] : nil;
+        if (data ? !writeFrameData(data) : write(STDOUT_FILENO, "null", 4) != 4) return 5;
+        previous = value;
+      }
+      if (write(STDOUT_FILENO, "\n", 1) != 1) return 5;
+    }
+  }
+  return 0;
+}
+
 // SCShareableContent can fail while macOS switches login state (unlock, fast
 // user switching). Retry briefly inside this helper before failing the capture.
-static const int contentAttempts = 4;
-static const int64_t contentRetryDelay = 300 * NSEC_PER_MSEC;
+static const int contentAttempts = 6;
+static const int64_t contentRetryDelay = 200 * NSEC_PER_MSEC;
 // `start` runs on the lifetime queue; it returns NO to retry with fresh content.
 API_AVAILABLE(macos(12.3))
 static void loadShareableContent(CaptureLifetime *lifetime, BOOL excludeDesktop, BOOL onScreenOnly,
@@ -486,8 +712,51 @@ static void loadShareableContent(CaptureLifetime *lifetime, BOOL excludeDesktop,
     }];
 }
 
+static BOOL parseCaptureMode(
+  int argc,
+  const char *argv[],
+  BOOL *configuredOut,
+  BOOL *separateCursorOut,
+  BOOL *onRequestOut
+) {
+  BOOL configured = NO;
+  BOOL separateCursor = NO;
+  BOOL onRequest = NO;
+  if (argc == 7 || argc == 8) {
+    if (strcmp(argv[2], "cursor-overlay") == 0) {
+      configured = YES;
+      separateCursor = YES;
+    } else if (strcmp(argv[2], "cursor-overlay-demand") == 0) {
+      configured = YES;
+      separateCursor = YES;
+      onRequest = YES;
+    } else if (strcmp(argv[2], "video") == 0) {
+      configured = YES;
+    } else if (strcmp(argv[2], "video-demand") == 0) {
+      configured = YES;
+      onRequest = YES;
+    } else {
+      return NO;
+    }
+  } else if (argc != 2 && argc != 3) {
+    return NO;
+  }
+  if (configuredOut) *configuredOut = configured;
+  if (separateCursorOut) *separateCursorOut = separateCursor;
+  if (onRequestOut) *onRequestOut = onRequest;
+  return YES;
+}
+
 int main(int argc, const char *argv[]) {
   @autoreleasepool {
+    if (argc == 2 && strcmp(argv[1], "--check-coreaudio") == 0) {
+      AudioObjectPropertyAddress devices = {
+        kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain
+      };
+      UInt32 size = 0;
+      OSStatus status = AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &devices, 0, NULL, &size);
+      return status == noErr ? 0 : 6;
+    }
     // SkyLight can deadlock in initDisplayState() on some macOS 13 systems
     // (seen on dual-GPU MacBookPro14,3) when a display-status query is the
     // first display API call in a process: CGDisplayIsOnline() below resolves
@@ -495,12 +764,20 @@ int main(int argc, const char *argv[]) {
     // Any plain CG display call completes the connection setup first and
     // avoids it, so warm up before validating the display id.
     CGMainDisplayID();
+    if (argc == 3 && strcmp(argv[1], "--cursor-only") == 0) {
+      char *end = NULL;
+      unsigned long display = strtoul(argv[2], &end, 10);
+      if (!*argv[2] || *end || display > UINT32_MAX || !CGDisplayIsOnline((uint32_t)display)) return 2;
+      if (!CGPreflightScreenCaptureAccess()) return 3;
+      return serveCursor((CGDirectDisplayID)display);
+    }
     // Desktop sessions and local recordings opt into deferred encoding.
-    // Overlay: <display> cursor-overlay[-demand] <fps> <quality> <physical max edge, 0 = logical> <max JPEG bytes> [excluded | window:<id>]
-    BOOL onRequest = (argc == 7 || argc == 8) && strcmp(argv[2], "cursor-overlay-demand") == 0;
-    BOOL overlay = onRequest || ((argc == 7 || argc == 8) && strcmp(argv[2], "cursor-overlay") == 0);
-    if (argc != 2 && argc != 3 && !overlay) return 2;
-    NSString *excluded = (overlay && argc == 8) || (!overlay && argc == 3)
+    // Configured: <display> (cursor-overlay|video)[-demand] <fps> <quality> <physical max edge, 0 = logical> <max JPEG bytes> [excluded | window:<id>]
+    BOOL configured = NO;
+    BOOL separateCursor = NO;
+    BOOL onRequest = NO;
+    if (!parseCaptureMode(argc, argv, &configured, &separateCursor, &onRequest)) return 2;
+    NSString *excluded = (configured && argc == 8) || (!configured && argc == 3)
       ? [NSString stringWithUTF8String:argv[argc - 1]] : @"";
     // 代输入 live view: only this one window is captured, never the rest of the screen.
     CGWindowID onlyWindow = 0;
@@ -508,15 +785,15 @@ int main(int argc, const char *argv[]) {
       char *windowEnd = NULL;
       const char *digits = argv[argc - 1] + 7;
       unsigned long id = strtoul(digits, &windowEnd, 10);
-      if (!overlay || !*digits || *windowEnd || id == 0 || id > UINT32_MAX) return 2;
+      if (!separateCursor || !*digits || *windowEnd || id == 0 || id > UINT32_MAX) return 2;
       onlyWindow = (CGWindowID)id;
       excluded = @"";
     }
-    int fps = overlay && strcmp(argv[3], "60") == 0 ? 60 : (overlay ? 30 : 15);
-    double quality = overlay ? atof(argv[4]) : 0.55;
+    int fps = configured && strcmp(argv[3], "60") == 0 ? 60 : (configured ? 30 : 15);
+    double quality = configured ? atof(argv[4]) : 0.55;
     if (quality < 0.1 || quality > 1) return 2;
-    long physicalEdge = overlay ? atol(argv[5]) : 0;
-    long frameLimit = overlay ? atol(argv[6]) : 180000;
+    long physicalEdge = configured ? atol(argv[5]) : 0;
+    long frameLimit = configured ? atol(argv[6]) : 180000;
     if (physicalEdge < 0 || physicalEdge > 8192 || frameLimit < 100000 || frameLimit > 4000000) return 2;
     char *end = NULL;
     unsigned long value = strtoul(argv[1], &end, 10);
@@ -537,7 +814,7 @@ int main(int argc, const char *argv[]) {
     if (!width || !height) return 2;
     // CGDisplayPixelsWide reports logical points on HiDPI modes. Higher tiers
     // capture backing pixels instead, bounded by the requested long edge.
-    double edgeLimit = overlay ? 4096.0 : 1280.0;
+    double edgeLimit = configured ? 4096.0 : 1280.0;
     if (physicalEdge) {
       CGDisplayModeRef mode = CGDisplayCopyDisplayMode(display);
       if (mode) {
@@ -549,11 +826,7 @@ int main(int argc, const char *argv[]) {
       double logicalEdge = (double)MAX(CGDisplayPixelsWide(display), CGDisplayPixelsHigh(display));
       edgeLimit = MAX((double)physicalEdge, MIN(edgeLimit, logicalEdge));
     }
-    // This is a negotiated capture mode, not a snapshot of cursor availability.
-    // A temporarily hidden/unreadable cursor must not permanently bake the
-    // cursor into video or stop subsequent shape/visibility polling.
-    BOOL separateCursor = overlay;
-    // Preserve full selected display resolution for the cursor-overlay path.
+    // Preserve full selected display resolution for configured capture modes.
     // The legacy compatibility path retains its original inexpensive bounds.
     double scale = MIN(1.0, edgeLimit / MAX(width, height));
     width = MAX(1, (size_t)(width * scale)); height = MAX(1, (size_t)(height * scale));
@@ -576,9 +849,11 @@ int main(int argc, const char *argv[]) {
     CIContext *context = [CIContext contextWithOptions:@{ kCIContextCacheIntermediates: @NO }];
     CGColorSpaceRef color = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CaptureFrameStore *frames = [[CaptureFrameStore alloc] initWithOnRequest:onRequest encoder:^NSData *(IOSurfaceRef surface) {
-      return encodeCaptureSurface(context, color, surface, quality, frameLimit, overlay);
+      return encodeCaptureSurface(context, color, surface, quality, frameLimit, configured);
     }];
     __block BOOL requested = NO;
+    __block BOOL binaryReply = NO;
+    __block uint64_t requestNumber = 0;
     // The picture version the parent last received in full.
     __block uint64_t sentVersion = 0;
     atomic_store(&lastRequest, time(NULL));
@@ -616,15 +891,22 @@ int main(int argc, const char *argv[]) {
         if (!same && !latest) return;
         requested = NO;
         NSMutableData *data;
-        if (overlay) {
-          refreshCursor();
-          data = [NSMutableData dataWithCapacity:(latest.length + 2) / 3 * 4 + cursorJSON.length + 64];
+        if (configured) {
+          if (separateCursor) refreshCursor();
+          NSUInteger encodedSize = binaryReply ? 0 : (latest.length + 2) / 3 * 4;
+          data = [NSMutableData dataWithCapacity:encodedSize + cursorJSON.length + 128];
           if (same) appendText(data, "{\"same\":true");
           else {
-            // Base64 needs no JSON escaping; append it without an intermediate string.
-            appendText(data, "{\"jpeg\":\"");
-            [data appendData:[latest base64EncodedDataWithOptions:0]];
-            appendText(data, "\"");
+            if (binaryReply) {
+              char header[64];
+              snprintf(header, sizeof(header), "{\"bytes\":%zu,\"pacedFps\":%d", (size_t)latest.length, fps);
+              appendText(data, header);
+            } else {
+              appendText(data, "{\"jpeg\":\"");
+              [data appendData:[latest base64EncodedDataWithOptions:0]];
+              appendText(data, "\"");
+              if (onRequest) appendText(data, ",\"binary\":true");
+            }
             double change = [frames takeChange];
             if (change >= 0) {
               char number[32];
@@ -644,14 +926,141 @@ int main(int argc, const char *argv[]) {
           data = [[latest base64EncodedDataWithOptions:0] mutableCopy];
           appendText(data, "\n");
         }
-        const uint8_t *bytes = data.bytes;
-        size_t remaining = data.length;
-        while (remaining) {
-          ssize_t count = write(STDOUT_FILENO, bytes, remaining);
-          if (count <= 0) { quit(0); return; }
-          bytes += count; remaining -= count;
-        }
+        if (!writeStdoutData(data, binaryReply && !same ? latest : nil)) { quit(0); return; }
         atomic_store(&awaitingFrame, false);
+      }
+    };
+    dispatch_queue_attr_t photoQueueAttributes = dispatch_queue_attr_make_with_autorelease_frequency(
+      DISPATCH_QUEUE_SERIAL, DISPATCH_AUTORELEASE_FREQUENCY_WORK_ITEM);
+    dispatch_queue_t photoQueue = dispatch_queue_create("cindy.desktop.capture.photo", photoQueueAttributes);
+    CIContext *photoContext = [CIContext contextWithOptions:@{ kCIContextCacheIntermediates: @NO }];
+    void (^captureInlineWindowPhoto)(uint64_t, CGWindowID) = ^(uint64_t reqId, CGWindowID targetWindow) {
+      atomic_fetch_add(&activePhotos, 1);
+      __block atomic_bool settled = ATOMIC_VAR_INIT(false);
+      void (^finishPhoto)(NSData *) = ^(NSData *jpeg) {
+        if (atomic_exchange(&settled, true)) return;
+        atomic_fetch_sub(&activePhotos, 1);
+        if (lifetime.stopping) return;
+        NSData *replyData = formatWindowPhotoReply(reqId, jpeg);
+        if (!writeStdoutData(replyData, nil)) quit(0);
+      };
+      if (@available(macOS 12.3, *)) {
+        [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:YES
+          completionHandler:^(SCShareableContent *content, NSError *error) {
+            if (lifetime.stopping || error || !content) { finishPhoto(nil); return; }
+            SCWindow *selected = nil;
+            for (SCWindow *candidate in content.windows) {
+              if (candidate.windowID == targetWindow) { selected = candidate; break; }
+            }
+            if (!selected || selected.frame.size.width < 1 || selected.frame.size.height < 1) {
+              finishPhoto(nil);
+              return;
+            }
+            CGDirectDisplayID photoDisplay = display;
+            uint32_t matchCount = 0;
+            CGDirectDisplayID matched = kCGNullDirectDisplay;
+            if (CGGetDisplaysWithRect(selected.frame, 1, &matched, &matchCount) == kCGErrorSuccess && matchCount > 0) {
+              photoDisplay = matched;
+            }
+            double backing = displayBackingScale(photoDisplay);
+            double windowWidth = selected.frame.size.width * backing;
+            double windowHeight = selected.frame.size.height * backing;
+            double fit = MIN(1.0, 2800.0 / MAX(windowWidth, windowHeight));
+            SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:selected];
+            SCStreamConfiguration *config = [SCStreamConfiguration new];
+            config.width = MAX(2, (size_t)(windowWidth * fit) & ~(size_t)1);
+            config.height = MAX(2, (size_t)(windowHeight * fit) & ~(size_t)1);
+            if ([config respondsToSelector:@selector(setScalesToFit:)]) [config setValue:@YES forKey:@"scalesToFit"];
+            if ([config respondsToSelector:@selector(setPreservesAspectRatio:)]) [config setValue:@NO forKey:@"preservesAspectRatio"];
+            config.showsCursor = NO;
+            config.pixelFormat = kCVPixelFormatType_32BGRA;
+            if (@available(macOS 14.0, *)) {
+              [SCScreenshotManager captureImageWithFilter:filter configuration:config
+                completionHandler:^(CGImageRef cgImage, NSError *shotError) {
+                  if (lifetime.stopping || shotError || !cgImage) { finishPhoto(nil); return; }
+                  CGImageRetain(cgImage);
+                  dispatch_async(photoQueue, ^{
+                    @autoreleasepool {
+                      NSData *jpeg = encodeCaptureImage(photoContext, color, [CIImage imageWithCGImage:cgImage], 0.9, 3000000, YES);
+                      CGImageRelease(cgImage);
+                      finishPhoto(jpeg);
+                    }
+                  });
+                }];
+              return;
+            }
+            config.minimumFrameInterval = CMTimeMake(1, 30);
+            config.queueDepth = 1;
+            OneShotWindowPhotoOutput *shotOutput = [OneShotWindowPhotoOutput new];
+            SCStream *shotStream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:shotOutput];
+            shotOutput.stream = shotStream;
+            dispatch_source_t shotTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, photoQueue);
+            __block BOOL shotStarting = YES;
+            __block BOOL shotStopped = NO;
+            __block BOOL shotStopSent = NO;
+            void (^stopShot)(void) = ^{
+              shotStopped = YES;
+              dispatch_source_cancel(shotTimer);
+              shotOutput.onSurface = nil;
+              shotOutput.onError = nil;
+              if (shotStarting || shotStopSent) return;
+              shotStopSent = YES;
+              [shotStream stopCaptureWithCompletionHandler:^(NSError *stopErr) {
+                (void)stopErr;
+                (void)shotOutput;
+                (void)shotStream;
+              }];
+            };
+            shotOutput.onSurface = ^(IOSurfaceRef surface) {
+              CFRetain(surface);
+              IOSurfaceIncrementUseCount(surface);
+              dispatch_async(photoQueue, ^{
+                @autoreleasepool {
+                  if (shotStopped) {
+                    IOSurfaceDecrementUseCount(surface);
+                    CFRelease(surface);
+                    return;
+                  }
+                  NSData *jpeg = encodeCaptureSurface(photoContext, color, surface, 0.9, 3000000, YES);
+                  IOSurfaceDecrementUseCount(surface);
+                  CFRelease(surface);
+                  stopShot();
+                  finishPhoto(jpeg);
+                }
+              });
+            };
+            shotOutput.onError = ^{
+              dispatch_async(photoQueue, ^{
+                stopShot();
+                finishPhoto(nil);
+              });
+            };
+            dispatch_source_set_timer(shotTimer, dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC), DISPATCH_TIME_FOREVER, 0);
+            dispatch_source_set_event_handler(shotTimer, ^{
+              stopShot();
+              finishPhoto(nil);
+            });
+            dispatch_resume(shotTimer);
+            NSError *addErr = nil;
+            if (![shotStream addStreamOutput:shotOutput type:SCStreamOutputTypeScreen sampleHandlerQueue:photoQueue error:&addErr]) {
+              dispatch_async(photoQueue, ^{ shotStarting = NO; shotStopSent = YES; stopShot(); finishPhoto(nil); });
+              return;
+            }
+            [shotStream startCaptureWithCompletionHandler:^(NSError *startErr) {
+              dispatch_async(photoQueue, ^{
+                shotStarting = NO;
+                if (startErr) {
+                  shotStopSent = YES;
+                  stopShot();
+                  finishPhoto(nil);
+                } else if (shotStopped) {
+                  stopShot();
+                }
+              });
+            }];
+          }];
+      } else {
+        finishPhoto(nil);
       }
     };
     void (^acceptFrame)(IOSurfaceRef, const CGRect *, size_t) = ^(IOSurfaceRef surface, const CGRect *rects, size_t count) {
@@ -661,7 +1070,7 @@ int main(int argc, const char *argv[]) {
         CGSize spaces[] = { CGSizeMake(IOSurfaceGetWidth(surface), IOSurfaceGetHeight(surface)), pixelSpace, pointSpace };
         [frames acceptSurface:surface dirty:rects count:count spaces:spaces spaceCount:sizeof(spaces) / sizeof(spaces[0])];
       }
-      reply();
+      if (!binaryReply || frames.version != sentVersion) reply();
     };
     typedef const CGRect *(*UpdateRects)(CFTypeRef, int32_t, size_t *);
     UpdateRects updateRects = (UpdateRects)dlsym(RTLD_DEFAULT, "CGDisplayStreamUpdateGetRects");
@@ -684,13 +1093,7 @@ int main(int argc, const char *argv[]) {
       }
     }
     if (onlyWindow) {
-      double backing = 1;
-      CGDisplayModeRef displayMode = CGDisplayCopyDisplayMode(display);
-      if (displayMode) {
-        backing = MAX(1.0, (double)CGDisplayModeGetPixelHeight(displayMode) / MAX(1.0, (double)CGDisplayPixelsHigh(display)));
-        CGDisplayModeRelease(displayMode);
-      }
-      if (!physicalEdge) backing = 1; // the logical tier stays in points
+      double backing = physicalEdge ? displayBackingScale(display) : 1.0;
       if (@available(macOS 12.3, *))
       loadShareableContent(lifetime, YES, YES, 0, ^BOOL(SCShareableContent *content) {
             SCWindow *selected = nil;
@@ -722,20 +1125,23 @@ int main(int argc, const char *argv[]) {
             return YES;
           });
     } else if (excluded.length) {
-      NSArray<NSString *> *ids = [excluded componentsSeparatedByString:@","];
-      // Explicit exclusion is mandatory: NSWindowSharingNone alone is ignored
-      // by modern ScreenCaptureKit. Never fall back to an unfiltered stream.
+      NSArray<NSNumber *> *excludedIDs = parseExcludedWindowIDs(excluded);
+      if (!excludedIDs.count) return 2;
       if (@available(macOS 12.3, *))
       loadShareableContent(lifetime, NO, NO, 0, ^BOOL(SCShareableContent *content) {
             SCDisplay *selected = nil;
             for (SCDisplay *candidate in content.displays) if (candidate.displayID == display) selected = candidate;
             NSMutableArray<SCWindow *> *windows = [NSMutableArray array];
-            for (SCWindow *window in content.windows)
-              if ([ids containsObject:[NSString stringWithFormat:@"%u", window.windowID]]) [windows addObject:window];
-            // ScreenCaptureKit may omit windows belonging to another display from
-            // this display's shareable-content snapshot. A partial match is
-            // still valid; an empty match is fail-closed.
-            if (!selected || windows.count == 0) return NO;
+            if (!selected || !selectExcludedWindows(
+                  excludedIDs,
+                  content.windows,
+                  CGDisplayBounds(selected.displayID),
+                  ^BOOL(CGWindowID wid, CGRect *boundsOut, BOOL *onScreenOut) {
+                    return windowPlacement(wid, boundsOut, onScreenOut);
+                  },
+                  windows)) {
+              return NO;
+            }
             SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:selected excludingWindows:windows];
             SCStreamConfiguration *config = [SCStreamConfiguration new];
             config.width = width; config.height = height;
@@ -759,7 +1165,7 @@ int main(int argc, const char *argv[]) {
         (__bridge CFDictionaryRef)@{(__bridge NSString *)*intervalKey: @(1.0/fps), (__bridge NSString *)*cursorKey: separateCursor ? @NO : @YES}, queue, receiveFrame);
       if (!stream || start(stream) != kCGErrorSuccess) return 5;
     }
-    if (overlay) dispatch_async(queue, refreshCursor);
+    if (separateCursor) dispatch_async(queue, refreshCursor);
     signal(SIGPIPE, SIG_IGN);
     // stdin is a private parent pipe: one byte asks for one latest frame. EOF
     // and a stalled parent both stop capture before exiting the helper.
@@ -768,19 +1174,52 @@ int main(int argc, const char *argv[]) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
       char byte;
       while (read(STDIN_FILENO, &byte, 1) == 1) {
-        if (byte != 'f') { quit(2); return; }
-        atomic_store(&lastRequest, time(NULL));
-        atomic_store(&awaitingFrame, true);
-        dispatch_async(queue, ^{ requested = YES; reply(); });
+        if (byte == 'f' || (onRequest && byte == 'b')) {
+          atomic_store(&lastRequest, time(NULL));
+          atomic_store(&awaitingFrame, true);
+          dispatch_async(queue, ^{
+            requested = YES;
+            binaryReply = byte == 'b';
+            uint64_t number = ++requestNumber;
+            if (!binaryReply || !sentVersion || frames.version != sentVersion) {
+              reply();
+              return;
+            }
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / fps), queue, ^{
+              if (requested && requestNumber == number) reply();
+            });
+          });
+        } else if (byte == 'w') {
+          char line[64];
+          size_t len = 0;
+          BOOL sawNewline = NO;
+          while (len < sizeof(line) - 1 && read(STDIN_FILENO, &byte, 1) == 1) {
+            if (byte == '\n') { sawNewline = YES; break; }
+            line[len++] = byte;
+          }
+          line[len] = '\0';
+          uint64_t reqId = 0;
+          CGWindowID targetWindow = 0;
+          if (!sawNewline || !parseWindowPhotoCommand(line, &reqId, &targetWindow)) {
+            quit(2);
+            return;
+          }
+          atomic_store(&lastRequest, time(NULL));
+          captureInlineWindowPhoto(reqId, targetWindow);
+        } else {
+          quit(2);
+          return;
+        }
       }
       quit(0);
     });
     dispatch_source_t watchdog = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
     dispatch_source_set_timer(watchdog, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), NSEC_PER_SEC, 0);
     dispatch_source_set_event_handler(watchdog, ^{
-      // A pending frame extends the idle limit beyond the parent's cold-start
-      // wait, but never indefinitely: a parent that stopped reading is stalled.
-      if (time(NULL) - atomic_load(&lastRequest) > (atomic_load(&awaitingFrame) ? 15 : 5)) quit(0);
+      // A pending frame or inline window photo extends the idle limit beyond the
+      // parent's cold-start wait, but never indefinitely.
+      BOOL busy = atomic_load(&awaitingFrame) || atomic_load(&activePhotos) > 0;
+      if (time(NULL) - atomic_load(&lastRequest) > (busy ? 15 : 5)) quit(0);
     });
     dispatch_resume(watchdog);
     dispatch_main();

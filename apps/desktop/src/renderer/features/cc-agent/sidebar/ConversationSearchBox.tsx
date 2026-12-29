@@ -1,12 +1,17 @@
+import { isSearchableSession, isTaskListSession } from '@cindy/maker-shared/session-identity';
+import { useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
+import type { ProjectKeyComparisonScope } from '../../../../shared/projectKeys';
 import { conversationSearchPluginSource } from '@cindy/maker-shared/conversation-search';
 import type { PluginSessionFilter } from '@cindy/maker-shared/mcp-apps';
 import { PluginSessionIcon } from './PluginSessionIcon';
 import { TaskTagDots } from '@/features/task-tags/TaskTags';
 import { parseConversationSearchQuery, setConversationSearchAll } from '@cindy/maker-shared/conversation-search';
 import {
+  getCatalogBackedLockKey,
   getSearchDraft,
   getSearchMatchAll,
   getSearchProjectScope,
+  setCatalogBackedLockKey,
   setSearchDraft,
   setSearchMatchAll,
   setSearchProjectScope,
@@ -115,10 +120,11 @@ import { conversationSearchTitle } from '../../../../shared/conversationSearch';
 import { highlightSegments } from '../lib/highlightSegments';
 import { keywordRanges } from './keywordRanges';
 import { FilterReminderDot } from './FilterReminderDot';
-import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { remoteProjectsStore, useRemoteRecentWorkdirs } from '@/features/device-link/remoteProjectsStore';
 import { conversationSearchResultKey } from '@/lib/conversationSearchFanout';
 import {
   projectKeyComparisonKey,
+  projectSearchSessionIds,
   type ProjectNode as ProjectNodeData,
 } from '../lib/projectGrouping';
 import {
@@ -149,21 +155,41 @@ type Option<T extends string> = {
   labelKey: string;
 };
 
+export function useConversationSearchLockRelease() {
+  const catalogs = useRemoteRecentWorkdirs();
+  const projectKeyScope = useRemoteProjectKeyScope(window.electronAPI.platform);
+  return useCallback((args: {
+    lockedProjectKey: string;
+    visibleProjects: readonly ProjectNodeData[];
+    machineSelection: MachineSelection;
+  }) => {
+    const lockKey = projectKeyComparisonKey(args.lockedProjectKey, projectKeyScope);
+    const match = args.visibleProjects.find(
+      project => projectKeyComparisonKey(project.projectKey, projectKeyScope) === lockKey,
+    );
+    const tracked = lockKey !== null && getCatalogBackedLockKey() === lockKey;
+    setCatalogBackedLockKey((tracked || match?.isPersistentRemote) ? lockKey : null);
+    return shouldReleaseConversationSearchLock({
+      ...args, localPlatform: projectKeyScope, authoritativeRemoteCatalogs: tracked ? catalogs : undefined,
+    });
+  }, [catalogs, projectKeyScope]);
+}
+
 export function reconcileProjectSelectionWithVisibleProjects(
   selection: readonly string[],
   visibleProjects: readonly Pick<ProjectNodeData, 'projectKey'>[],
-  localPlatform: string,
+  projectKeyScope: ProjectKeyComparisonScope,
 ): string[] {
   const currentProjectKeyByComparison = new Map<string, string>();
   for (const project of visibleProjects) {
-    const comparisonKey = projectKeyComparisonKey(project.projectKey, localPlatform);
+    const comparisonKey = projectKeyComparisonKey(project.projectKey, projectKeyScope);
     if (comparisonKey != null) currentProjectKeyByComparison.set(comparisonKey, project.projectKey);
   }
 
   const next: string[] = [];
   const seen = new Set<string>();
   for (const selectedProjectKey of selection) {
-    const comparisonKey = projectKeyComparisonKey(selectedProjectKey, localPlatform);
+    const comparisonKey = projectKeyComparisonKey(selectedProjectKey, projectKeyScope);
     const currentProjectKey = comparisonKey == null
       ? null
       : currentProjectKeyByComparison.get(comparisonKey) ?? null;
@@ -230,7 +256,7 @@ export function useConversationSearch({
   onResultChosen,
 }: UseConversationSearchParams) {
   const { t } = useTranslation();
-  const localPlatform = window.electronAPI.platform;
+  const projectKeyScope = useRemoteProjectKeyScope(window.electronAPI.platform);
   const pluginSource = useMemo(() => conversationSearchPluginSource(pluginSources), [pluginSources]);
   const unnamedLabel = t('ccAgent.common.unnamedSession');
   const query = useSyncExternalStore(subscribeSearchDraft, getSearchDraft);
@@ -293,15 +319,15 @@ export function useConversationSearch({
   const selectedProjectSessionIds = useMemo(() => {
     if (lockedSessionGroup) return lockedSessionGroup.sessionIds;
     if (!Array.isArray(projectSelection)) return null;
-    const selected = buildProjectKeyComparisonSet(projectSelection, localPlatform);
+    const selected = buildProjectKeyComparisonSet(projectSelection, projectKeyScope);
     const selectedProjects = allKnownProjects.filter((project) => {
-      const comparisonKey = projectKeyComparisonKey(project.projectKey, localPlatform);
+      const comparisonKey = projectKeyComparisonKey(project.projectKey, projectKeyScope);
       return comparisonKey != null && selected.has(comparisonKey);
     });
     let indexedSessionIds = selectedProjects
       .filter((project) => project.deviceLinkDeviceId == null)
-      .flatMap((project) => project.sessions.map((session) => session.id));
-    const lockedProjectComparisonKey = projectKeyComparisonKey(lockedProjectKey, localPlatform);
+      .flatMap((project) => projectSearchSessionIds(project));
+    const lockedProjectComparisonKey = projectKeyComparisonKey(lockedProjectKey, projectKeyScope);
     const lockedMatchesSelection =
       lockedProjectComparisonKey != null &&
       selected.size === 1 &&
@@ -324,17 +350,17 @@ export function useConversationSearch({
     lockedProjectDeviceId,
     lockedProjectKey,
     lockedProjectSessionIds,
-    localPlatform,
+    projectKeyScope,
     projectSelection,
     lockedSessionGroup,
   ]);
   const selectedProjectTargets = useMemo(() => {
     if (lockedSessionGroup) return null;
     if (!Array.isArray(projectSelection)) return null;
-    const selected = buildProjectKeyComparisonSet(projectSelection, localPlatform);
+    const selected = buildProjectKeyComparisonSet(projectSelection, projectKeyScope);
     const fromVisible = allKnownProjects
       .filter((project) => {
-        const comparisonKey = projectKeyComparisonKey(project.projectKey, localPlatform);
+        const comparisonKey = projectKeyComparisonKey(project.projectKey, projectKeyScope);
         return comparisonKey != null && selected.has(comparisonKey);
       })
       .flatMap((project) => {
@@ -344,7 +370,7 @@ export function useConversationSearch({
         return [{ deviceId, workingDir }];
       });
     if (fromVisible.length > 0) return fromVisible;
-    const lockedComparison = projectKeyComparisonKey(lockedProjectKey, localPlatform);
+    const lockedComparison = projectKeyComparisonKey(lockedProjectKey, projectKeyScope);
     if (
       lockedProjectDeviceId &&
       lockedProjectWorkingDir &&
@@ -360,7 +386,7 @@ export function useConversationSearch({
     return null;
   }, [
     allKnownProjects,
-    localPlatform,
+    projectKeyScope,
     lockedProjectDeviceId,
     lockedProjectKey,
     lockedProjectWorkingDir,
@@ -652,6 +678,7 @@ export function useConversationSearch({
     matchAll,
     setMatchAll,
     trimmed,
+    requestQuery,
     sortBy,
     setSortBy,
     statusFilter,
@@ -681,6 +708,7 @@ export type { SearchResultTaskMenuActions };
 
 export function SearchResultsBody({
   trimmed,
+  highlightQuery,
   status,
   results,
   onSelect,
@@ -695,6 +723,7 @@ export function SearchResultsBody({
 }: {
   poolCapped?: boolean;
   trimmed: string;
+  highlightQuery?: string;
   status: 'idle' | 'searching' | 'done' | 'error';
   results: ConversationSearchResultItem[];
   onSelect: (
@@ -712,21 +741,18 @@ export function SearchResultsBody({
 }) {
   const { t } = useTranslation();
   const [mutationState, setMutationState] = useState<{
-    resultsRef: ConversationSearchResultItem[];
     localPatches: ReadonlyMap<string, Partial<Session>>;
     remotePatches: ReadonlyMap<string, Partial<Session>>;
     localDeletedIds: ReadonlySet<string>;
-    remoteDeletedIds: ReadonlySet<string>;
+    remoteDeletedKeys: ReadonlySet<string>;
   }>(() => ({
-    resultsRef: results,
     localPatches: new Map(),
     remotePatches: new Map(),
     localDeletedIds: new Set(),
-    remoteDeletedIds: new Set(),
+    remoteDeletedKeys: new Set(),
   }));
 
   useEffect(() => {
-    if (results.length === 0) return undefined;
     const localIds = new Set(
       results.filter((item) => !item.session.deviceLinkDeviceId).map((item) => item.session.id),
     );
@@ -735,83 +761,68 @@ export function SearchResultsBody({
         .filter((item) => Boolean(item.session.deviceLinkDeviceId))
         .map((item) => `${item.session.deviceLinkDeviceId}:${item.session.id}`),
     );
-    const remoteIds = new Set(
-      results.filter((item) => Boolean(item.session.deviceLinkDeviceId)).map((item) => item.session.id),
-    );
-    const resetBase = () => ({
-      resultsRef: results,
-      localPatches: new Map<string, Partial<Session>>(),
-      remotePatches: new Map<string, Partial<Session>>(),
-      localDeletedIds: new Set<string>(),
-      remoteDeletedIds: new Set<string>(),
+    setMutationState((prev) => (
+      prev.localPatches.size === 0 && prev.remotePatches.size === 0
+        ? prev
+        : { ...prev, localPatches: new Map(), remotePatches: new Map() }
+    ));
+    const unsubLocal = sessionsStore.subscribePatches?.((sessionId, patch) => {
+      setMutationState((prev) => {
+        const inResults = localIds.has(sessionId);
+        if (!inResults) {
+          if (!prev.localDeletedIds.has(sessionId)) return prev;
+          if (patch.status === undefined || patch.status === 'deleted') return prev;
+          const nextDeleted = new Set(prev.localDeletedIds);
+          nextDeleted.delete(sessionId);
+          return { ...prev, localDeletedIds: nextDeleted };
+        }
+        const nextPatches = new Map(prev.localPatches);
+        const existing = nextPatches.get(sessionId);
+        nextPatches.set(sessionId, existing ? { ...existing, ...patch } : patch);
+        const nextDeleted = new Set(prev.localDeletedIds);
+        if (patch.status === 'deleted') nextDeleted.add(sessionId);
+        else if (patch.status !== undefined) nextDeleted.delete(sessionId);
+        return {
+          ...prev,
+          localPatches: nextPatches,
+          localDeletedIds: nextDeleted,
+        };
+      });
     });
-    const unsubLocal =
-      localIds.size > 0
-        ? sessionsStore.subscribePatches?.((sessionId, patch) => {
-            if (!localIds.has(sessionId)) return;
-            setMutationState((prev) => {
-              const base = prev.resultsRef === results ? prev : resetBase();
-              const nextPatches = new Map(base.localPatches);
-              const existing = nextPatches.get(sessionId);
-              nextPatches.set(sessionId, existing ? { ...existing, ...patch } : patch);
-              const nextDeleted = new Set(base.localDeletedIds);
-              if (patch.status === 'deleted') nextDeleted.add(sessionId);
-              return {
-                ...base,
-                localPatches: nextPatches,
-                localDeletedIds: nextDeleted,
-              };
-            });
-          })
-        : undefined;
-    const unsubRemotePatch =
-      remoteKeys.size > 0
-        ? remoteProjectsStore.subscribePatches?.((deviceId, sessionId, patch) => {
-            const key = `${deviceId}:${sessionId}`;
-            if (!remoteKeys.has(key)) return;
-            setMutationState((prev) => {
-              const base = prev.resultsRef === results ? prev : resetBase();
-              const nextPatches = new Map(base.remotePatches);
-              const existing = nextPatches.get(key);
-              nextPatches.set(key, existing ? { ...existing, ...patch } : patch);
-              const nextDeleted = new Set(base.remoteDeletedIds);
-              if (patch.status === 'deleted') nextDeleted.add(sessionId);
-              return {
-                ...base,
-                remotePatches: nextPatches,
-                remoteDeletedIds: nextDeleted,
-              };
-            });
-          })
-        : undefined;
-    const unsubRemoteRemoved =
-      remoteIds.size > 0
-        ? remoteProjectsStore.subscribeRemoved?.((sessionId) => {
-            if (!remoteIds.has(sessionId)) return;
-            setMutationState((prev) => {
-              const base = prev.resultsRef === results ? prev : resetBase();
-              if (base.remoteDeletedIds.has(sessionId)) return base;
-              const nextDeleted = new Set(base.remoteDeletedIds);
-              nextDeleted.add(sessionId);
-              return { ...base, remoteDeletedIds: nextDeleted };
-            });
-          })
-        : undefined;
+    const unsubRemotePatch = remoteProjectsStore.subscribePatches?.((deviceId, sessionId, patch) => {
+      const key = `${deviceId}:${sessionId}`;
+      setMutationState((prev) => {
+        const inResults = remoteKeys.has(key);
+        if (!inResults) {
+          if (!prev.remoteDeletedKeys.has(key)) return prev;
+          if (patch.status === undefined || patch.status === 'deleted') return prev;
+          const nextDeletedKeys = new Set(prev.remoteDeletedKeys);
+          nextDeletedKeys.delete(key);
+          return { ...prev, remoteDeletedKeys: nextDeletedKeys };
+        }
+        const nextPatches = new Map(prev.remotePatches);
+        const existing = nextPatches.get(key);
+        nextPatches.set(key, existing ? { ...existing, ...patch } : patch);
+        const nextDeletedKeys = new Set(prev.remoteDeletedKeys);
+        if (patch.status === 'deleted') nextDeletedKeys.add(key);
+        else if (patch.status !== undefined) nextDeletedKeys.delete(key);
+        return {
+          ...prev,
+          remotePatches: nextPatches,
+          remoteDeletedKeys: nextDeletedKeys,
+        };
+      });
+    });
     return () => {
       unsubLocal?.();
       unsubRemotePatch?.();
-      unsubRemoteRemoved?.();
     };
   }, [results]);
 
-  const activeLocalPatches =
-    mutationState.resultsRef === results ? mutationState.localPatches : null;
-  const activeRemotePatches =
-    mutationState.resultsRef === results ? mutationState.remotePatches : null;
-  const activeLocalDeletedIds =
-    mutationState.resultsRef === results ? mutationState.localDeletedIds : null;
-  const activeRemoteDeletedIds =
-    mutationState.resultsRef === results ? mutationState.remoteDeletedIds : null;
+  const activeLocalPatches = mutationState.localPatches;
+  const activeRemotePatches = mutationState.remotePatches;
+  const activeLocalDeletedIds = mutationState.localDeletedIds;
+  const activeRemoteDeletedKeys = mutationState.remoteDeletedKeys;
 
   const patchForItem = (item: ConversationSearchResultItem): Partial<Session> | undefined =>
     item.session.deviceLinkDeviceId
@@ -824,7 +835,7 @@ export function SearchResultsBody({
       const isRemote = Boolean(item.session.deviceLinkDeviceId);
       if (
         isRemote
-          ? activeRemoteDeletedIds?.has(item.session.id)
+          ? activeRemoteDeletedKeys?.has(`${item.session.deviceLinkDeviceId}:${item.session.id}`)
           : activeLocalDeletedIds?.has(item.session.id)
       ) {
         return false;
@@ -833,7 +844,11 @@ export function SearchResultsBody({
       const patch = isRemote
         ? activeRemotePatches?.get(`${item.session.deviceLinkDeviceId}:${item.session.id}`)
         : activeLocalPatches?.get(item.session.id);
-      const effectiveStatus = live?.status ?? patch?.status ?? item.session.status;
+      const identity = { ...(live ?? item.session), ...patch };
+      const effectiveStatus = isRemote && !isTaskListSession(identity)
+        ? patch?.status ?? item.session.status
+        : live?.status ?? patch?.status ?? item.session.status;
+      if (!isSearchableSession({ ...identity, status: effectiveStatus }, statusFilter)) return false;
       if (effectiveStatus === 'deleted') return false;
       if (statusFilter !== 'all' && effectiveStatus !== statusFilter) return false;
       return true;
@@ -841,7 +856,7 @@ export function SearchResultsBody({
   }, [
     activeLocalDeletedIds,
     activeLocalPatches,
-    activeRemoteDeletedIds,
+    activeRemoteDeletedKeys,
     activeRemotePatches,
     results,
     statusFilter,
@@ -865,7 +880,7 @@ export function SearchResultsBody({
             <SearchResultRow
               key={conversationSearchResultKey(item)}
               item={item}
-              query={trimmed}
+              query={highlightQuery ?? trimmed}
               onSelect={onSelect}
               taskMenu={taskMenu}
               sessionPatch={patchForItem(item)}
@@ -911,7 +926,7 @@ export function SearchResultsBody({
         <SearchResultRow
           key={conversationSearchResultKey(item)}
           item={item}
-          query={trimmed}
+          query={highlightQuery ?? trimmed}
           onSelect={onSelect}
           taskMenu={taskMenu}
           sessionPatch={patchForItem(item)}
@@ -984,6 +999,8 @@ export function ConversationSearchBox({
     onResultChosen: handleResultChosen,
   });
   searchDismissRef.current = search.dismiss;
+  const shouldReleaseLock = useConversationSearchLockRelease();
+  const projectKeyScope = useRemoteProjectKeyScope(window.electronAPI.platform);
   useEffect(() => {
     if (!open) return;
     const lockedProjectKey = search.lockedProjectKey;
@@ -992,12 +1009,11 @@ export function ConversationSearchBox({
         isProjectHidden(
           lockedProjectKey,
           hiddenProjectKeys,
-          window.electronAPI.platform,
+          projectKeyScope,
         ) ||
-        shouldReleaseConversationSearchLock({
+        shouldReleaseLock({
           lockedProjectKey,
           visibleProjects: allKnownProjects,
-          localPlatform: window.electronAPI.platform,
           machineSelection,
         })
       ) {
@@ -1010,7 +1026,7 @@ export function ConversationSearchBox({
     const next = reconcileProjectSelectionWithVisibleProjects(
       search.projectSelection,
       allKnownProjects,
-      window.electronAPI.platform,
+      projectKeyScope,
     );
     if (
       next.length === search.projectSelection.length &&
@@ -1022,6 +1038,8 @@ export function ConversationSearchBox({
     allKnownProjects,
     hiddenProjectKeys,
     machineSelection,
+    shouldReleaseLock,
+    projectKeyScope,
     search.clearLock,
     search.lockedProjectKey,
     search.projectSelection,
@@ -1210,6 +1228,7 @@ export function ConversationSearchBox({
         <SearchResultsBody
           poolCapped={search.poolCapped}
           trimmed={search.trimmed}
+          highlightQuery={search.requestQuery}
           status={search.status}
           results={search.results}
           onSelect={search.handleSelect}
@@ -1286,16 +1305,16 @@ export function SearchFilterMenu({
   onOpenChange?: (open: boolean) => void;
 }) {
   const { t } = useTranslation();
-  const localPlatform = window.electronAPI.platform;
+  const projectKeyScope = useRemoteProjectKeyScope(window.electronAPI.platform);
   const statusValue = optionLabel(STATUS_OPTIONS, status, t);
   const agentValue = optionLabel(AGENT_OPTIONS, agentKind, t);
   const lastActivityValue = optionLabel(LAST_ACTIVITY_OPTIONS, lastActivity, t);
   const sortValue = optionLabel(SORT_OPTIONS, sortBy, t);
-  const lockedProjectComparisonKey = projectKeyComparisonKey(lockedProjectKey, localPlatform);
+  const lockedProjectComparisonKey = projectKeyComparisonKey(lockedProjectKey, projectKeyScope);
   const lockedProject = lockedProjectComparisonKey
     ? allKnownProjects.find(
         (project) =>
-          projectKeyComparisonKey(project.projectKey, localPlatform) ===
+          projectKeyComparisonKey(project.projectKey, projectKeyScope) ===
           lockedProjectComparisonKey,
       ) ?? null
     : null;
@@ -1315,7 +1334,7 @@ export function SearchFilterMenu({
             : t('ccAgent.sidebar.filterSelectedProjects', { count: projects.length })
     );
   const selectedProjects =
-    Array.isArray(projects) ? buildProjectKeyComparisonSet(projects, localPlatform) : null;
+    Array.isArray(projects) ? buildProjectKeyComparisonSet(projects, projectKeyScope) : null;
   const projectsLocked = lockedProjectKey !== null || lockedSessionGroupName != null;
   const allProjects = projects === 'all' && !projectsLocked;
 
@@ -1442,7 +1461,7 @@ export function SearchFilterMenu({
           {choosableProjects.length > 0 && <DropdownMenuSeparator />}
           <div className="max-h-[280px] overflow-y-auto">
             {choosableProjects.map((project) => {
-              const comparisonKey = projectKeyComparisonKey(project.projectKey, localPlatform);
+              const comparisonKey = projectKeyComparisonKey(project.projectKey, projectKeyScope);
               const selected = comparisonKey != null && (selectedProjects?.has(comparisonKey) ?? false);
               const remoteIdentity = getRemoteProjectMachineIdentity(project);
               return (
@@ -1452,7 +1471,7 @@ export function SearchFilterMenu({
                   onSelect={(event) => event.preventDefault()}
                   onCheckedChange={() => {
                     onProjectsChange(
-                      nextProjectSelection(projects, project.projectKey, localPlatform),
+                      nextProjectSelection(projects, project.projectKey, projectKeyScope),
                     );
                   }}
                   disabled={projectsLocked}
@@ -1563,14 +1582,14 @@ function optionLabel<T extends string>(
 function nextProjectSelection(
   prev: ProjectSelection,
   projectKey: string,
-  localPlatform: string,
+  projectKeyScope: ProjectKeyComparisonScope,
 ): ProjectSelection {
   if (!Array.isArray(prev)) return [projectKey];
-  const comparisonKey = projectKeyComparisonKey(projectKey, localPlatform);
+  const comparisonKey = projectKeyComparisonKey(projectKey, projectKeyScope);
   if (comparisonKey == null) return prev;
-  if (prev.some((key) => projectKeyComparisonKey(key, localPlatform) === comparisonKey)) {
+  if (prev.some((key) => projectKeyComparisonKey(key, projectKeyScope) === comparisonKey)) {
     const next = prev.filter(
-      (key) => projectKeyComparisonKey(key, localPlatform) !== comparisonKey,
+      (key) => projectKeyComparisonKey(key, projectKeyScope) !== comparisonKey,
     );
     return next.length > 0 ? next : 'all';
   }
@@ -1621,7 +1640,6 @@ function SearchResultRow({
     [],
   );
 
-  const canOpenMenu = Boolean(taskMenu) && canOpenSearchResultTaskMenu(item.session);
   const liveSession = taskMenu?.resolveSession(item.session) ?? null;
   const remoteConnectionStatus =
     item.session.deviceLinkDeviceId && liveSession === null
@@ -1640,9 +1658,11 @@ function SearchResultRow({
     remoteConnectionStatus,
   });
 
+  const canOpenMenu = Boolean(taskMenu) && canOpenSearchResultTaskMenu(item.session, resolvedSession);
   const isSharedGuest = isSharedTaskPeer(resolvedSession.deviceLinkDeviceId ?? '');
   const remoteDisconnected = isRemoteSessionWriteBlocked(resolvedSession);
   const splitDragEnabled =
+    isTaskListSession(resolvedSession) &&
     !isSharedGuest &&
     menuPos === null &&
     isSplitGroupDragSource({
@@ -1741,9 +1761,6 @@ function SearchResultRow({
       if (!canOpenMenu) return;
       event.preventDefault();
       event.stopPropagation();
-      if (resolvedSession.deviceLinkDeviceId) {
-        remoteProjectsStore.pinSessionOrigin(resolvedSession.deviceLinkDeviceId, resolvedSession.id);
-      }
       if (!isSharedTaskPeer(resolvedSession.deviceLinkDeviceId ?? '')) {
         prefetchDirtyWorktreeForRemoval(resolvedSession.id, resolvedSession.deviceLinkDeviceId);
       }

@@ -9,6 +9,15 @@ import type { HomeSessionPrInfo } from '@/session/homeSessionPrStore';
 const h = vi.hoisted(() => ({
   mode: 'light' as 'light' | 'dark',
   prInfo: null as HomeSessionPrInfo | null,
+  online: false,
+  visible: false,
+  invalidationSubCount: 0,
+  invoke: vi.fn(),
+  isActive: () => h.visible,
+  onResume: () => () => {},
+  getConnectionEpoch: () => 1,
+  getDevicePresenceEpoch: () => 1,
+  getPeerLinkIdentity: () => 'peer-1',
 }));
 
 vi.mock('react-native', () => ({
@@ -38,12 +47,23 @@ vi.mock('react-i18next', () => ({
 }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1, user: { id: 'u1' } }) }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({
-  useDeviceLink: () => ({ status: 'offline', connectionEpoch: 1, getPresenceAvailability: () => false, invoke: vi.fn() }),
+  useDeviceLink: () => ({ status: h.online ? 'online' : 'offline', connectionEpoch: 1, getPresenceAvailability: () => h.online, invoke: vi.fn() }),
+}));
+vi.mock('@/device-link/deviceLinkStateStore', () => ({
+  useDeviceLinkPeerConnection: () => ({ connectionEpoch: 1, online: h.online }),
+}));
+vi.mock('@/device-link/useDeviceLinkActions', () => ({
+  useDeviceLinkActions: () => ({
+    invoke: h.invoke,
+    getConnectionEpoch: h.getConnectionEpoch,
+    getDevicePresenceEpoch: h.getDevicePresenceEpoch,
+    getPeerLinkIdentity: h.getPeerLinkIdentity,
+  }),
 }));
 vi.mock('@/components/AppText', () => ({ Text: ({ children }: any) => el('span', {}, children) }));
 vi.mock('@/utils/useMinuteNow', () => ({ useMinuteNow: () => 0 }));
 vi.mock('@/session/remoteSessionStore', () => ({
-  useRemoteSessionStoreVisibility: () => ({ isActive: () => false, onResume: () => () => {} }),
+  useRemoteSessionStoreVisibility: () => ({ isActive: h.isActive, onResume: h.onResume }),
   useRemoteSessionUsage: () => null,
 }));
 vi.mock('@/theme', async () => {
@@ -53,12 +73,19 @@ vi.mock('@/theme', async () => {
   };
 });
 vi.mock('@/session/homeSessionPrStore', () => ({
+  expireHomeSessionPr: vi.fn(),
+  guardPrReads: (invoke: unknown) => invoke,
   homeSessionPrCacheKey: (...parts: unknown[]) => parts.join(':'),
   hydrateHomeSessionPr: vi.fn(async () => {}),
   loadHomeSessionPr: vi.fn(),
+  prReadLinkGeneration: (_link: unknown, scope: string, target: string) => `${scope}:${target}`,
   readHomeSessionPr: () => h.prInfo,
   refreshHomeSessionPr: vi.fn(() => 0),
   subscribeHomeSessionPr: () => () => {},
+  subscribeHomeSessionPrInvalidation: () => {
+    h.invalidationSubCount += 1;
+    return () => {};
+  },
 }));
 
 import { HomeRowDisplayContext, HomeSessionInfoMeta } from '@/session/HomeSessionInfoMeta';
@@ -140,6 +167,55 @@ describe('HomeSessionInfoMeta PR attention dot', () => {
       } else {
         expect(dot).toBeNull();
       }
+    }
+  });
+});
+
+describe('HomeSessionInfoMeta refreshKey stability', () => {
+  it('does not cancel an in-flight PR load or re-subscribe when session.updatedAt ticks', async () => {
+    const store = await import('@/session/homeSessionPrStore');
+    const cancel = vi.fn();
+    const loadSpy = vi.spyOn(store, 'loadHomeSessionPr').mockImplementation(() => {
+      return Object.assign(new Promise<HomeSessionPrInfo | null>(() => {}), { cancel }) as never;
+    });
+    const refreshSpy = vi.spyOn(store, 'refreshHomeSessionPr').mockImplementation((_key, load) => {
+      load(null, { reuseStatuses: false });
+      return 0;
+    });
+    h.online = true;
+    h.visible = true;
+    h.invalidationSubCount = 0;
+    try {
+      const renderAt = async (updatedAt: string) => {
+        const nextItem = {
+          ...item,
+          session: { ...item.session, updatedAt },
+        } as unknown as RemoteSessionListItem;
+        await act(async () => {
+          root.render(
+            el(
+              HomeRowDisplayContext.Provider,
+              { value: { viewMode: 'list', taskInfoFields: ['pr'] } },
+              el(HomeSessionInfoMeta, { item: nextItem, textStyle: {} }),
+            ),
+          );
+        });
+      };
+      refreshSpy.mockClear();
+      loadSpy.mockClear();
+      await renderAt('2026-12-01T00:00:00Z');
+      expect(h.invalidationSubCount).toBe(1);
+      expect(refreshSpy).toHaveBeenCalledTimes(1);
+
+      await renderAt('2026-12-01T00:00:01Z');
+      expect(h.invalidationSubCount).toBe(1);
+      expect(cancel).not.toHaveBeenCalled();
+      expect(refreshSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      h.online = false;
+      h.visible = false;
+      refreshSpy.mockRestore();
+      loadSpy.mockRestore();
     }
   });
 });

@@ -1,3 +1,4 @@
+import { useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
 import { MountedMenuContent } from './MountedMenuContent';
 import { SectionCollapse } from './SectionCollapse';
 import { useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
@@ -31,6 +32,7 @@ import {
   Filter,
   Folder,
   Folders,
+  GitBranch,
   GitPullRequest,
   Globe,
   Info,
@@ -94,10 +96,11 @@ import type {
 } from '../hooks/useSidebarFilter';
 import {
   BUILTIN_HARNESS_KEYS,
+  canHideEmptyProjects,
   DEFAULT_TASK_INFO_FIELDS,
   DIALOGUE_FILTER_KEY,
   projectFilterIncludes,
-  sidebarContentFilterCount,
+  sidebarNarrowFilterCount,
 } from '../hooks/helpers/sidebarFilterCore';
 import { useTaskInfoFields, type TaskInfoField } from '../hooks/useTaskInfoFields';
 import { ModeFolderListIcon } from '@/components/sidebar/TaskListModeToggle';
@@ -176,6 +179,7 @@ const TASK_IDENTITY_OPTIONS: ReadonlyArray<Option<TaskInfoField>> = [
 ];
 
 const TASK_META_OPTIONS: ReadonlyArray<Option<TaskInfoField>> = [
+  { value: 'unmerged', labelKey: 'ccAgent.sidebar.unmergedChanges.label', Icon: GitBranch },
   { value: 'time', labelKey: 'ccAgent.sidebar.taskInfo.time', Icon: Clock },
   { value: 'pr', labelKey: 'ccAgent.sidebar.taskInfo.pr', Icon: GitPullRequest },
   { value: 'worktree', labelKey: 'ccAgent.sidebar.taskInfo.worktree', Icon: Folders },
@@ -521,7 +525,7 @@ export function SidebarFilterPopover({
   const { t } = useTranslation();
   const { mode: taskListMode, switchMode, showIntro: showInboxIntro, intro: inboxIntro } = useTaskListModeSwitch();
   const inboxMode = taskListMode === 'inbox';
-  const localPlatform = window.electronAPI.platform;
+  const projectKeyScope = useRemoteProjectKeyScope(window.electronAPI.platform);
   const selectedMachineForOrder = useEffectiveSelectedMachineId();
   const localHostProjectOrder = useLocalHostProjectOrder();
   const remoteHostProjectOrders = useRemoteHostProjectOrders(selectedMachineForOrder);
@@ -554,6 +558,7 @@ export function SidebarFilterPopover({
     hideAutomations,
     hideIm = false,
     hideTaskCreated,
+    hideEmptyProjects = false,
     setStatus,
     toggleProject,
     setProjectsAll,
@@ -571,6 +576,7 @@ export function SidebarFilterPopover({
     setHideAutomations,
     setHideIm,
     setHideTaskCreated,
+    setHideEmptyProjects,
     setProjectOrder: setViewerProjectOrder,
   } = filter;
 
@@ -588,9 +594,14 @@ export function SidebarFilterPopover({
         }]
       : []),
     {
-      key: 'project', Icon: Folder, checked: groupBy === 'project',
-      onToggle: () => setGroupBy(groupBy === 'project' ? 'flat' : 'project'),
+      key: 'project', Icon: Folder, checked: groupBy !== 'flat',
+      onToggle: () => setGroupBy(groupBy !== 'flat' ? 'flat' : 'project'),
       hintKey: undefined,
+    },
+    {
+      key: 'worktree', Icon: GitBranch, checked: groupBy === 'worktree',
+      onToggle: () => setGroupBy(groupBy === 'worktree' ? 'project' : 'worktree'),
+      hintKey: 'ccAgent.sidebar.filterGroupByHint.worktree',
     },
     {
       key: 'dialogue', Icon: MessageSquare, checked: groupDialogue, onToggle: () => setGroupDialogue(!groupDialogue),
@@ -636,7 +647,7 @@ export function SidebarFilterPopover({
   const setProjectOrder = (next: FilterProjectOrder) => {
     if (
       projectOrderScope.kind === 'viewer' ||
-      groupBy !== 'project' ||
+      groupBy === 'flat' ||
       projectOrderWriteLedger(projectOrderScope, hostSnapshotForWrite) === 'viewer'
     ) {
       setViewerProjectOrder(next);
@@ -667,14 +678,9 @@ export function SidebarFilterPopover({
           });
         return;
       }
-      const current =
-        controllerManualOrderForDevice(
-          projectOrderScope.deviceId,
-          remoteHostProjectOrders.orders.get(projectOrderScope.deviceId),
-        ) ?? hostKeys;
       void remoteHostProjectOrders
         .apply(projectOrderScope.deviceId, {
-          manualProjectOrder: current,
+          initialManualProjectOrder: hostKeys,
           projectOrder: 'custom',
         })
         .then((result) => {
@@ -690,11 +696,6 @@ export function SidebarFilterPopover({
       return;
     }
     void remoteHostProjectOrders.apply(projectOrderScope.deviceId, {
-      manualProjectOrder:
-        controllerManualOrderForDevice(
-          projectOrderScope.deviceId,
-          remoteHostProjectOrders.orders.get(projectOrderScope.deviceId),
-        ) ?? [],
       projectOrder: 'activity',
     });
   };
@@ -738,6 +739,12 @@ export function SidebarFilterPopover({
       key: 'teammates', Icon: Users, checked: creators === 'none',
       onToggle: () => (creators === 'none' ? setCreatorsAll() : setCreatorsNone()),
     },
+    ...(canHideEmptyProjects(filter, taskListMode) && setHideEmptyProjects
+      ? [{
+          key: 'emptyProjects', Icon: Folder, checked: hideEmptyProjects,
+          onToggle: () => setHideEmptyProjects(!hideEmptyProjects),
+        }]
+      : []),
   ];
   const activeHides = hideChoices.filter((choice) => choice.checked);
   const hideValue =
@@ -745,8 +752,7 @@ export function SidebarFilterPopover({
       .map((choice) => t(`ccAgent.sidebar.hideOptions.${choice.key}`))
       .join(t('ccAgent.sidebar.taskInfoSummarySeparator')) || t('ccAgent.sidebar.filterSummaryNone');
 
-  const activeFilterCount = sidebarContentFilterCount(filter);
-  const narrowFilterCount = activeFilterCount - activeHides.length;
+  const narrowFilterCount = sidebarNarrowFilterCount(filter);
   const filterSummary =
     narrowFilterCount > 0
       ? t('ccAgent.sidebar.filterSummaryActive', { count: narrowFilterCount })
@@ -818,7 +824,7 @@ export function SidebarFilterPopover({
             <button
               type="button"
               aria-label={ariaLabel}
-              aria-pressed={inboxMode ? activeFilterCount > 0 : isFilterActive}
+              aria-pressed={inboxMode ? narrowFilterCount + activeHides.length > 0 : isFilterActive}
               className={cn(
                 'relative flex h-7 w-7 items-center justify-center rounded-lg',
                 'text-[var(--sidebar-list-muted)]',
@@ -895,7 +901,7 @@ export function SidebarFilterPopover({
                       tip={option.tipKey ? t(option.tipKey) : undefined}
                     />
                   ))}
-                  {groupBy === 'project' && (
+                  {groupBy !== 'flat' && (
                     <>
                       <DropdownMenuSeparator />
                       <DropdownMenuLabel>{t('ccAgent.sidebar.filterProjectOrderHeading')}</DropdownMenuLabel>
@@ -1003,7 +1009,7 @@ export function SidebarFilterPopover({
                       const selected =
                         projects === 'all' ||
                         (projectsAsSet != null &&
-                          projectFilterIncludes(projectsAsSet, project.projectKey, localPlatform));
+                          projectFilterIncludes(projectsAsSet, project.projectKey, projectKeyScope));
                       const remoteIdentity = getRemoteProjectMachineIdentity(project);
                       return (
                         <div key={project.projectKey} className="flex items-center">

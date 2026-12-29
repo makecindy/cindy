@@ -613,7 +613,7 @@ describe('resolveAgentCapability', () => {
     ).toBe(true);
   });
 
-  it('默认档缺省回落 medium(仅当 efforts 含 medium)', () => {
+  it('默认档缺省时优先高，不支持时回落到中', () => {
     const p = view({
       id: 'xd',
       authStrategy: 'gateway-key',
@@ -627,10 +627,10 @@ describe('resolveAgentCapability', () => {
       },
     });
     const cap = (id: string) => resolveAgentCapability([p], 'xd', id, 'claude-code');
-    expect(cap('no-default')?.defaultEffort).toBe('medium');
-    expect(cap('no-default')?.defaultEffortSource).toBe('fallback-medium');
-    expect(cap('no-medium')?.defaultEffort).toBeNull();
-    expect(cap('no-medium')?.defaultEffortSource).toBe('none');
+    expect(cap('no-default')?.defaultEffort).toBe('high');
+    expect(cap('no-default')?.defaultEffortSource).toBe('fallback-high');
+    expect(cap('no-medium')?.defaultEffort).toBe('high');
+    expect(cap('no-medium')?.defaultEffortSource).toBe('fallback-high');
     expect(cap('not-adjustable')?.defaultEffort).toBeNull();
     expect(cap('bad-default')?.defaultEffort).toBe('medium');
     expect(cap('bad-default')?.defaultEffortSource).toBe('fallback-medium');
@@ -663,13 +663,47 @@ describe('resolveAgentCapability', () => {
     expect(cap('desc-order')?.defaultEffort).toBe('high');
     expect(cap('desc-order')?.defaultEffortSource).toBe('catalog');
     expect(cap('shuffled')?.efforts).toEqual(['low', 'high', 'xhigh']);
-    expect(cap('shuffled')?.defaultEffort).toBeNull();
-    expect(cap('shuffled')?.defaultEffortSource).toBe('none');
+    expect(cap('shuffled')?.defaultEffort).toBe('high');
+    expect(cap('shuffled')?.defaultEffortSource).toBe('fallback-high');
   });
 });
 
 describe('unifiedModelEntries', () => {
   const providers = [anthropic, openai, xai, xd];
+
+  it('单供应商目录扩大时，候选与能力解析的型号读取次数接近线性增长', () => {
+    function readsFor(size: number) {
+      let reads = 0;
+      const models = Array.from({ length: size }, (_, i) => {
+        const id = `vendor/model-${i}`;
+        return {
+          ...m(id, { mode: 'chat' }),
+          get id() {
+            reads++;
+            return id;
+          },
+        };
+      });
+      const provider = view({ id: 'openrouter', source: 'user', models: { pi: models } });
+      const entries = unifiedModelEntries({ providers: [provider], scope: 'session' });
+      expect(entries).toHaveLength(size);
+      expect(entries.at(-1)?.capabilities.pi?.wireModelId).toBe(`vendor/model-${size - 1}`);
+      return reads;
+    }
+
+    expect(readsFor(450)).toBeLessThan(readsFor(100) * 6);
+  });
+
+  it('同一引擎的重复型号仍以首条为准，下一次打开重新读取目录', () => {
+    const models = [m('shared', { mode: 'chat', name: 'First' }), m('shared', { mode: 'chat', name: 'Second' })];
+    const provider = view({ id: 'openrouter', source: 'user', models: { pi: models } });
+    const open = () => unifiedModelEntries({ providers: [provider] });
+    expect(open().map(row => row.displayName)).toEqual(['First']);
+    models[0] = m('shared', { mode: 'chat', disabled: true });
+    expect(open()).toEqual([]);
+    models.shift();
+    expect(open().map(row => row.displayName)).toEqual(['Second']);
+  });
 
   it('bridge 壳与 root 条目合并成一行(Chris 实测的双行 bug)', () => {
     const entries = unifiedModelEntries({ providers: [openai], isVisible: alwaysVisible });
@@ -695,6 +729,24 @@ describe('unifiedModelEntries', () => {
     const row = entries.find((entry) => entry.modelId === 'my-model');
     expect(row?.capabilities.codex?.efforts).toEqual(['low', 'high']);
     expect(row?.capabilities.codex?.defaultEffort).toBe('low');
+  });
+
+  it('forwards effortsUnknown onto UnifiedAgentCapability while omitting it when undefined', () => {
+    const byom = view({
+      id: 'custom:mine',
+      source: 'user',
+      models: {
+        'claude-code': [
+          m('alias-unknown', { efforts: [], defaultEffort: null, effortsUnknown: true }),
+          m('alias-explicit-none', { efforts: [], defaultEffort: null, effortsUnknown: false }),
+          m('alias-omitted', { efforts: [], defaultEffort: null }),
+        ],
+      },
+    });
+    const entries = unifiedModelEntries({ providers: [byom], isVisible: alwaysVisible });
+    expect(entries.find((e) => e.modelId === 'alias-unknown')?.capabilities['claude-code']?.effortsUnknown).toBe(true);
+    expect(entries.find((e) => e.modelId === 'alias-explicit-none')?.capabilities['claude-code']?.effortsUnknown).toBe(false);
+    expect(entries.find((e) => e.modelId === 'alias-omitted')?.capabilities['claude-code']).not.toHaveProperty('effortsUnknown');
   });
 
   it('每个候选都有 wire id,且 wire id 必在该引擎目录里真实存在', () => {

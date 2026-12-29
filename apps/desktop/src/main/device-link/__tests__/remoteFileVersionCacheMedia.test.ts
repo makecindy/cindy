@@ -6,6 +6,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { LedgerDb } from '../../cindy-media/ledger';
+import { useIsolatedOutboxRoot } from '../../cindy-media/__tests__/isolatedOutboxRoot.js';
 
 const state = vi.hoisted(() => ({ root: '', db: undefined as LedgerDb | undefined }));
 vi.mock('electron', () => ({ app: { getPath: () => state.root } }));
@@ -93,6 +94,7 @@ it.each([
 ])(
   'first remote write respects global usage $otherBytes; retained=$retained',
   async ({ otherBytes, retained }) => {
+    useIsolatedOutboxRoot(state.root);
     const other = await seedOtherCache(otherBytes);
     const consumer = path.join(state.root, 'consumer.png');
     await fs.writeFile(consumer, png);
@@ -112,6 +114,18 @@ it.each([
     expect(await fs.readFile(other.absPath)).toEqual(Buffer.from('other'));
   },
 );
+
+it('keeps cache bytes and ledger entries under pressure in a mixed root', async () => {
+  const other = await seedOtherCache(CACHE_LIMIT_BYTES);
+  const cache = remoteFileVersionCache('device', 'url', metadata)!;
+  await cache.put(png);
+  const cached = await cache.get();
+  expect(cached).not.toBeNull();
+  expect(await fs.readFile(cached!)).toEqual(png);
+  expect((await getStorageStats(state.db)).cacheBytes).toBe(CACHE_LIMIT_BYTES + png.length);
+  expect((await integrationCacheGet('other:full', state.db))?.absPath).toBe(other.absPath);
+  expect(await fs.readFile(other.absPath)).toEqual(Buffer.from('other'));
+});
 
 it.each(['shared', 'pinned'])('pressure preserves a newly reused %s blob', async (protection) => {
   await seedOtherCache(CACHE_LIMIT_BYTES);

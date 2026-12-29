@@ -6,7 +6,8 @@ import {
   type RemoteDesktopCapabilities,
   type RemoteLiveScreen,
 } from "@cindy/device-link";
-import { useDeviceLink } from "@/device-link/DeviceLinkContext";
+import { useDeviceLinkPeerConnection } from "@/device-link/deviceLinkStateStore";
+import { useDeviceLinkActions } from "@/device-link/useDeviceLinkActions";
 
 export const LIVE_SCREEN_ACTIVE_REFRESH_MS = 15_000;
 export const LIVE_SCREEN_IDLE_REFRESH_MS = 30_000;
@@ -69,10 +70,9 @@ export function useTaskLiveScreens(
   sessionId: string | undefined,
   active: boolean,
 ): RemoteLiveScreen[] {
-  const link = useDeviceLink();
-  const online = link.status === "online";
-  const connectionEpoch = link.connectionEpoch;
-  const invoke = link.invoke;
+  const { invoke } = useDeviceLinkActions();
+  const { status, connectionEpoch } = useDeviceLinkPeerConnection();
+  const online = status === "online";
   const [state, setState] = useState<{
     key: string;
     screens: RemoteLiveScreen[];

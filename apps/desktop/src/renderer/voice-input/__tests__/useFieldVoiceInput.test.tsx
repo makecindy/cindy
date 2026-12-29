@@ -82,6 +82,7 @@ vi.mock('@/voice-input/captureSession', () => ({
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
   getDataOwnerGeneration: () => ({ ...mocks.owner }),
   isDataOwnerGenerationCurrent: (owner: typeof mocks.owner) => owner.generation === mocks.owner.generation,
+  subscribeDataOwnerGeneration: () => () => {},
 }));
 vi.mock('@/lib/logger', () => ({ createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn() }) }));
 
@@ -92,7 +93,7 @@ import { VoiceInputButton } from '../VoiceInputButton';
 import { PlanActionCard } from '@/components/new-chat/PlanActionCard';
 import { ImageLightbox } from '@/components/chat/ImageLightbox';
 
-type Trigger = { id: string; phase?: 'start' | 'tap' | 'end' };
+type Trigger = { id: string; phase?: 'start' | 'tap' | 'end' | 'cancel' };
 const events = new Set<(event: VoiceInputRendererEvent) => void>();
 const shortcuts = new Set<(event: Trigger) => void>();
 const emit = (event: VoiceInputRendererEvent) => events.forEach((listener) => listener(event));
@@ -177,6 +178,7 @@ beforeEach(() => {
   mocks.onSamples = null;
   mocks.captureVoiced = true;
   mocks.captureStarts = 0;
+  mocks.settings.shortcut = null;
   mocks.owner.generation = 1;
   mocks.guards.mockResolvedValue({ ok: true, permission: { ok: true }, readiness: { ok: true } });
   voiceApi.start.mockResolvedValue({ ok: true, runId: 'run-1', transport: 'direct' });
@@ -253,6 +255,49 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
     );
     expect(button.className).toContain('opacity-40');
   });
+
+  it('consumes repeats of the shortcut alone and ends a pending press on blur', async () => {
+    mocks.settings.shortcut = {
+      trigger: 'keyboard', code: 'Space', key: ' ',
+      modifiers: { ctrl: true, shift: true, alt: false, meta: false, fn: false },
+    };
+    render(<Tooltip.Provider><FieldHarness id="keyboard" /></Tooltip.Provider>);
+    const field = screen.getByRole('textbox', { name: 'keyboard' });
+    field.focus();
+    const chord = { code: 'Space', key: ' ', ctrlKey: true, shiftKey: true };
+    await act(async () => { expect(fireEvent.keyDown(field, chord)).toBe(false); });
+    expect(fireEvent.keyDown(field, { ...chord, repeat: true })).toBe(false);
+    await act(async () => { fireEvent.blur(window); });
+    expect(voiceApi.start).toHaveBeenCalledTimes(1);
+    expect(voiceApi.stop).toHaveBeenCalledTimes(1);
+    expect((field as HTMLTextAreaElement).value).toBe('Hello world.');
+  });
+
+  it.each([{ code: 'KeyA', key: 'a' }, { code: 'AltLeft', key: 'Alt', altKey: true }])(
+    'stops a short press when $code joins without consuming the extra key',
+    async (extra) => {
+      mocks.settings.shortcut = {
+        trigger: 'keyboard', code: 'Space', key: ' ',
+        modifiers: { ctrl: true, shift: true, alt: false, meta: false, fn: false },
+      };
+      const onSubmitted = vi.fn();
+      render(<Tooltip.Provider><FieldHarness id="keyboard" onSubmitted={onSubmitted} /></Tooltip.Provider>);
+      const field = screen.getByRole('textbox', { name: 'keyboard' });
+      field.focus();
+      const modifiers = { ctrlKey: true, shiftKey: true };
+      const chord = { code: 'Space', key: ' ', ...modifiers };
+      await act(async () => { fireEvent.keyDown(field, chord); });
+      fireEvent.keyDown(field, { code: 'ControlRight', key: 'Control', ...modifiers });
+      fireEvent.keyUp(field, { code: 'ControlRight', key: 'Control', ...modifiers });
+      expect(voiceApi.stop).not.toHaveBeenCalled();
+      await act(async () => { expect(fireEvent.keyDown(field, { ...modifiers, ...extra })).toBe(true); });
+      expect(voiceApi.stop).toHaveBeenCalledTimes(1);
+      expect(fireEvent.keyDown(field, { ...chord, repeat: true })).toBe(false);
+      fireEvent.keyUp(field, chord);
+      expect(voiceApi.start).toHaveBeenCalledTimes(1);
+      expect(onSubmitted).not.toHaveBeenCalled();
+    },
+  );
 
   it('arbitrates single active voice owner across mounted fields and returns finalized text on stop()', async () => {
     const onSubmittedA = vi.fn();
@@ -799,7 +844,11 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
       disconnect: ReturnType<typeof vi.fn>;
       onended: (() => void) | null;
     }> = [];
-    const parameter = { setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() };
+    const parameter = {
+      setValueAtTime: vi.fn(),
+      exponentialRampToValueAtTime: vi.fn(),
+      setValueCurveAtTime: vi.fn(),
+    };
     const audioContextCtor = vi.fn(function () {
       const ctx = {
         state: 'running',
@@ -853,5 +902,46 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
       for (const ctx of createdContexts) ctx.state = 'closed';
       vi.unstubAllGlobals();
     }
+  });
+
+  it('cancels dictation started by a global shortcut press when cancel arrives, without aborting hands-free stop', async () => {
+    render(
+      <Tooltip.Provider>
+        <FieldHarness id="chord-cancel" />
+      </Tooltip.Provider>,
+    );
+    const input = screen.getByRole('textbox', { name: 'chord-cancel' });
+    input.focus();
+
+    await act(async () => {
+      shortcuts.forEach((listener) => listener({ id: 'p1', phase: 'start' }));
+    });
+    expect(voiceApi.start).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('chord-cancel-voice').getAttribute('aria-pressed')).toBe('true');
+
+    await act(async () => {
+      shortcuts.forEach((listener) => listener({ id: 'p1', phase: 'cancel' }));
+    });
+    expect(voiceApi.cancel).toHaveBeenCalledTimes(1);
+    expect(voiceApi.stop).not.toHaveBeenCalled();
+    expect(screen.getByTestId('chord-cancel-voice').getAttribute('aria-pressed')).toBe('false');
+
+    await act(async () => {
+      shortcuts.forEach((listener) => listener({ id: 'p2', phase: 'start' }));
+    });
+    await act(async () => {
+      shortcuts.forEach((listener) => listener({ id: 'p2', phase: 'tap' }));
+    });
+    expect(screen.getByTestId('chord-cancel-voice').getAttribute('aria-pressed')).toBe('true');
+
+    await act(async () => {
+      shortcuts.forEach((listener) => listener({ id: 'p3', phase: 'start' }));
+    });
+    expect(voiceApi.stop).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      shortcuts.forEach((listener) => listener({ id: 'p3', phase: 'cancel' }));
+    });
+    expect(voiceApi.cancel).toHaveBeenCalledTimes(1);
   });
 });

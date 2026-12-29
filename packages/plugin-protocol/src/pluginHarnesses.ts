@@ -156,6 +156,7 @@ export const GHOST_HARNESS_MODEL_PROTOCOLS = [
   'openai-responses',
   'openai-chat',
   'anthropic-messages',
+  'google-generative-ai',
 ] as const;
 export type GhostHarnessModelProtocol = (typeof GHOST_HARNESS_MODEL_PROTOCOLS)[number];
 
@@ -163,6 +164,7 @@ export const GHOST_HARNESS_HOST_MODEL_PROXY_URL_ENV = 'CINDY_HOST_MODEL_PROXY_UR
 export const GHOST_HARNESS_HOST_MODEL_PROXY_TOKEN_ENV = 'CINDY_HOST_MODEL_PROXY_TOKEN';
 export const GHOST_HARNESS_HOST_MODEL_PROTOCOL_ENV = 'CINDY_HOST_MODEL_PROTOCOL';
 export const GHOST_HARNESS_HOST_MODEL_ID_ENV = 'CINDY_HOST_MODEL_ID';
+export const GHOST_HARNESS_HOST_MODEL_PROFILE_DIR_ENV = 'CINDY_HOST_MODEL_PROFILE_DIR';
 export const GHOST_HARNESS_HOST_MODEL_CONTEXT_WINDOW_ENV = 'CINDY_HOST_MODEL_CONTEXT_WINDOW';
 export const GHOST_HARNESS_HOST_MODEL_MAX_OUTPUT_TOKENS_ENV = 'CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS';
 
@@ -215,8 +217,11 @@ const HARNESS_MODES_MAX = 16;
 export interface GhostHarnessUsage {
   updatedAt: number;
   windows?: { label: string; remainingPercent: number; resetsAt?: number; windowMinutes?: number; models?: string[] }[];
+  windowsTruncated?: true;
   balances?: { currency: string; amount: string }[];
 }
+
+export const GHOST_HARNESS_USAGE_WINDOWS_MAX = 24;
 
 function validTimestamp(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= 8.64e15;
@@ -226,9 +231,10 @@ export function parseGhostHarnessUsage(raw: unknown): GhostHarnessUsage | undefi
   if (!isRecord(raw) || !validTimestamp(raw.updatedAt)) return undefined;
   const usage: GhostHarnessUsage = { updatedAt: raw.updatedAt };
   if (raw.windows !== undefined) {
-    if (!Array.isArray(raw.windows) || raw.windows.length > 24) return undefined;
+    if (!Array.isArray(raw.windows)) return undefined;
     usage.windows = [];
-    for (const row of raw.windows) {
+    if (raw.windowsTruncated === true || raw.windows.length > GHOST_HARNESS_USAGE_WINDOWS_MAX) usage.windowsTruncated = true;
+    for (const row of raw.windows.slice(0, GHOST_HARNESS_USAGE_WINDOWS_MAX)) {
       if (!isRecord(row) || !plainText(row.label, 120)
         || typeof row.remainingPercent !== 'number' || !Number.isFinite(row.remainingPercent)
         || row.remainingPercent < 0 || row.remainingPercent > 100
@@ -252,6 +258,11 @@ export function parseGhostHarnessUsage(raw: unknown): GhostHarnessUsage | undefi
     }
   }
   return usage.windows?.length || usage.balances?.length ? usage : undefined;
+}
+
+export function routableHarnessUsage(usage: GhostHarnessUsage | null | undefined): GhostHarnessUsage | null | undefined {
+  if (!usage?.windowsTruncated) return usage;
+  return { updatedAt: usage.updatedAt, ...(usage.balances ? { balances: usage.balances } : {}) };
 }
 
 function parseModelIdList(raw: unknown): string[] | undefined | null {
@@ -368,6 +379,16 @@ export interface GhostHarnessModel {
   group?: string;
   efforts?: GhostHarnessEffort[];
   defaultEffort?: GhostHarnessEffort;
+  speeds?: GhostHarnessSpeed[];
+}
+
+export const GHOST_HARNESS_SPEEDS = ['standard', 'fast', 'ultrafast'] as const;
+export type GhostHarnessSpeed = (typeof GHOST_HARNESS_SPEEDS)[number];
+
+export function normalizeGhostHarnessSpeeds(raw: unknown): GhostHarnessSpeed[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const speeds = GHOST_HARNESS_SPEEDS.filter((speed) => raw.includes(speed));
+  return speeds.length > 0 ? speeds : undefined;
 }
 
 export const GHOST_HARNESS_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
@@ -375,6 +396,7 @@ export type GhostHarnessEffort = (typeof GHOST_HARNESS_EFFORTS)[number];
 
 export const GHOST_HARNESS_MODELS_MAX = 200;
 const MODEL_EFFORTS_MAX = 16;
+const MODEL_SPEEDS_MAX = 16;
 const REASON_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const MESSAGE_MAX = 200;
 const VERSION_MAX = 64;
@@ -502,12 +524,18 @@ function parseHarnessModels(raw: unknown): { ok: true; models: GhostHarnessModel
     }
     const efforts = parseModelEfforts(entry.efforts, entry.defaultEffort);
     if (!efforts.ok) return { ok: false, reason: `model ${entry.id} ${efforts.reason}` };
+    if (entry.speeds !== undefined && (!Array.isArray(entry.speeds) || entry.speeds.length > MODEL_SPEEDS_MAX
+      || !entry.speeds.every((value) => typeof value === 'string' && value.length > 0 && value.length <= 32))) {
+      return { ok: false, reason: `model ${entry.id} speeds must be an array of at most ${MODEL_SPEEDS_MAX} speed ids` };
+    }
+    const speeds = normalizeGhostHarnessSpeeds(entry.speeds);
     models.push({
       id: entry.id,
       name: entry.name,
       ...(entry.description !== undefined ? { description: entry.description as string } : {}),
       ...(entry.group !== undefined ? { group: entry.group as string } : {}),
       ...efforts.fields,
+      ...(speeds ? { speeds } : {}),
     });
   }
   return { ok: true, models };

@@ -78,7 +78,10 @@ export class GhostRuntime {
     const entry = this.getEntry(id);
     const identity = sandboxIdentity(ghost);
     if (entry.state === 'starting' || entry.state === 'running') {
-      if (entry.identity === identity) return { ok: true, state: entry.state };
+      if (entry.identity === identity) {
+        const blocked = this.options.startBlockedReason?.(id);
+        return blocked ? { ok: false, reason: blocked } : { ok: true, state: entry.state };
+      }
       this.options.log?.info('ghost sandbox restarts for the updated install', { id });
       this.stop(id);
     }
@@ -126,7 +129,10 @@ export class GhostRuntime {
     return { ok: true, state: this.stateOf(id) };
   }
 
-  async spawnForTool(ghost: InstalledGhost): Promise<{ ok: true } | { ok: false; reason: string }> {
+  async spawnForTool(
+    ghost: InstalledGhost,
+    options: { startupTimeoutMs?: number | null } = {},
+  ): Promise<{ ok: true } | { ok: false; reason: string }> {
     const starting = this.spawn(ghost);
     const id = installedGhostStoragePart(ghost);
     const entry = this.entries.get(id);
@@ -142,7 +148,7 @@ export class GhostRuntime {
       const finish = (result: { ok: true } | { ok: false; reason: string }) => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
+        if (timer !== undefined) clearTimeout(timer);
         observers.delete(check);
         if (observers.size === 0) this.readinessObservers.delete(id);
         resolve(result);
@@ -153,7 +159,9 @@ export class GhostRuntime {
           finish({ ok: false, reason: '插件启动已停止或实例已更换' });
         } else if (entry.state === 'running') finish({ ok: true });
       };
-      const timer = setTimeout(() => finish({ ok: false, reason: '插件启动等待超时' }), 30_000);
+      const startupTimeoutMs = options.startupTimeoutMs === undefined ? 30_000 : options.startupTimeoutMs;
+      const timer = startupTimeoutMs === null ? undefined
+        : setTimeout(() => finish({ ok: false, reason: '插件启动等待超时' }), startupTimeoutMs);
       observers.add(check);
       void starting.then(result => result.ok ? check() : finish(result),
         () => finish({ ok: false, reason: '插件启动失败' }));

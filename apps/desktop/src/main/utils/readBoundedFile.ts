@@ -1,3 +1,4 @@
+import { realpathForContainment } from '../utils/maintenanceDirectory.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -6,6 +7,7 @@ export const GHOST_MANIFEST_MAX_BYTES = 512 * 1024;
 export interface ReadBoundedFileOptions {
   noFollowFlag?: number | null;
   containWithin?: string;
+  attestOpenFile?: (fd: number) => Promise<boolean>;
   nonBlocking?: boolean;
   rejectHardLinks?: boolean;
   verifyContentStability?: boolean;
@@ -117,7 +119,7 @@ async function verifyStillWithinRoot(
   try {
     const [pathStat, realFilePath] = await Promise.all([
       fs.promises.stat(filePath, { bigint: true }),
-      fs.promises.realpath(filePath),
+      realpathForContainment(filePath),
     ]);
     if (!sameInode(pathStat, handleStat)) return false;
     return isRealPathWithinRoot(realFilePath, realRoot);
@@ -180,6 +182,7 @@ export async function readBoundedFileNoFollowWithStat(
     if (options?.containWithin !== undefined) {
       if (!(await verifyStillWithinRoot(stat, filePath, options.containWithin))) return null;
     }
+    if (options?.attestOpenFile && !(await options.attestOpenFile(handle.fd))) return null;
     if (options?.maxBytesForPrefix) {
       const prefix = await readToLength(handle, Math.min(Number(stat.size), 4096));
       const limit = options.maxBytesForPrefix(prefix);
@@ -317,4 +320,36 @@ export function readBoundedFileNoFollowSync(
   options?: ReadBoundedFileNoFollowSyncOptions,
 ): Buffer | null {
   return readBoundedFileNoFollowSyncWithStat(filePath, maxBytes, options)?.bytes ?? null;
+}
+
+export async function readBoundedHandleRange(
+  file: fs.promises.FileHandle,
+  totalSize: number,
+  offset: number,
+  length?: number,
+  maxBytes?: number,
+): Promise<{ bytes: Buffer; totalSize: number } | 'changed' | 'range_invalid' | 'too_large'> {
+  if (!Number.isSafeInteger(totalSize) || totalSize < 0 ||
+      !Number.isSafeInteger(offset) || offset < 0 ||
+      (length !== undefined && (!Number.isSafeInteger(length) || length < 1))) {
+    return 'range_invalid';
+  }
+  if ((totalSize === 0 ? offset > 0 : offset >= totalSize) ||
+      (length !== undefined && offset + length > totalSize)) {
+    return 'range_invalid';
+  }
+  const count = length ?? (totalSize - offset);
+  if (maxBytes !== undefined && count > maxBytes) {
+    return 'too_large';
+  }
+  const bytes = Buffer.allocUnsafe(count);
+  let read = 0;
+  while (read < count) {
+    const { bytesRead } = await file.read(bytes, read, count - read, offset + read);
+    if (bytesRead === 0) break;
+    read += bytesRead;
+  }
+  const after = await file.stat({ bigint: true });
+  if (read !== count || after.size !== BigInt(totalSize)) return 'changed';
+  return { bytes, totalSize };
 }

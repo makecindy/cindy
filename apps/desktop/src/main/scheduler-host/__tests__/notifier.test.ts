@@ -1,12 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { CODEX_MODEL_ACCESS_DENIED_MESSAGE } from '@cindy/maker-shared/model-access-error';
 import type { BrowserWindow } from 'electron';
-import type { Schedule, ScheduleRun } from '@cindy/maker-scheduler';
+import { ScheduleRemoteSourceError, type Schedule, type ScheduleRun } from '@cindy/maker-scheduler';
 import type { FeishuIM } from '@cindy/im';
 
 import { showDesktopSessionEvent } from '../../notificationService';
 import { getMobileNotifyGeneration, sendMobileSessionNotify } from '../../device-link';
+import { buildSessionNotifyPayload } from '../../device-link/mobileNotify';
 import { DesktopNotifier } from '../notifier.desktop';
-import { getResolvedMainLocale, t } from '../../i18n.desktop';
+import { deliverForcedFailureNotification } from '../forcedFailureRun';
+import { getResolvedMainLocale, setMainLocale, t } from '../../i18n.desktop';
 
 vi.mock('../../notificationService', () => ({
   showDesktopSessionEvent: vi.fn(),
@@ -31,6 +34,14 @@ const boundProject = { workingDir: '/worktree', projectDir: '/repo/bound' };
 const getSessionRowSnapshot = vi.fn(async (_sessionId: string) => boundProject);
 vi.mock('../../localDb/sessionDispatchSnapshot', () => ({
   getSessionRowSnapshot: (sessionId: string) => getSessionRowSnapshot(sessionId),
+}));
+
+const readScheduleNotificationTeammate = vi.fn(async (_target: unknown) => undefined as {
+  teammateBotId: string;
+  teammateAvatar?: { kind: 'preset' | 'symbol' | 'jpeg'; value: string };
+} | undefined);
+vi.mock('../../localDb/sessionNotificationPreview', () => ({
+  readScheduleNotificationTeammate: (target: unknown) => readScheduleNotificationTeammate(target),
 }));
 
 const schedule = {
@@ -89,6 +100,15 @@ describe('DesktopNotifier desktop status mapping', () => {
     vi.clearAllMocks();
     isSessionNotificationsMutedSync.mockReset().mockReturnValue(false);
     isSessionProjectMutedSync.mockReset().mockReturnValue(false);
+    readScheduleNotificationTeammate.mockReset().mockResolvedValue(undefined);
+  });
+
+  it('announces pending delivery as a completed run and retains its output', async () => {
+    const { notifier } = createNotifier();
+    await notifier.notify(schedule, { ...run('success'), groupNeedsConfirmation: true, resultText: 'fixture output' });
+    const body = vi.mocked(showDesktopSessionEvent).mock.calls.at(-1)?.[1].body;
+    expect(body).toBeTruthy();
+    expect(sendMobileSessionNotify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'done', detail: body + '\n\nfixture output' }));
   });
 
   it.each([undefined, '/repo/old'])('绑定任务以当前项目判断免打扰，而非调度目录 %s', async (workingDir) => {
@@ -162,6 +182,18 @@ describe('DesktopNotifier desktop status mapping', () => {
     expect(publishMarkdown).toHaveBeenCalled();
   });
 
+  it('localizes Codex model access denial in desktop, mobile and external notifications', async () => {
+    const { notifier, publishMarkdown, sendMarkdownText } = createNotifier();
+    await notifier.notify({ ...schedule, notify: { desktop: true, feishu: true, wecomGroup: true } }, {
+      ...run('failed'), errorMsg: CODEX_MODEL_ACCESS_DENIED_MESSAGE + ' (HTTP 403)',
+    });
+    const message = t('chat.errorBanner.modelAccessDenied', getResolvedMainLocale());
+    expect(showDesktopSessionEvent).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({ body: message }));
+    expect(sendMobileSessionNotify).toHaveBeenCalledWith(expect.objectContaining({ detail: message }));
+    expect(publishMarkdown).toHaveBeenCalledWith(expect.stringContaining(message));
+    expect(sendMarkdownText.mock.calls[0][1]).toContain(message);
+  });
+
   it('maps a successful run to done', async () => {
     const { notifier } = createNotifier();
 
@@ -202,6 +234,7 @@ describe('DesktopNotifier desktop status mapping', () => {
       generation: 7,
       eventId: 'schedule-run:run-1',
       attentionExempt: true,
+      linkToTeammate: false,
     });
   });
 
@@ -326,6 +359,20 @@ describe('DesktopNotifier desktop status mapping', () => {
     expect(sendMobileSessionNotify).not.toHaveBeenCalled();
   });
 
+  it('keeps the name of the refusing source out of WeCom group notifications', async () => {
+    const publishMarkdown = vi.fn().mockResolvedValue(undefined);
+    const { notifier } = createNotifier({ publishMarkdown });
+    const reason = '[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] this provider is not allowed for remote use on this computer';
+
+    await notifier.notify(
+      { ...schedule, notify: { desktop: false, feishu: false, wecomGroup: true } } as Schedule,
+      { ...run('failed'), errorMsg: new ScheduleRemoteSourceError(reason, 'Shared by Alex').message },
+    );
+
+    expect(publishMarkdown).toHaveBeenCalledWith(expect.stringContaining(reason));
+    expect(publishMarkdown).not.toHaveBeenCalledWith(expect.stringContaining('Alex'));
+  });
+
   it('does not expose local attachment references in WeCom group notifications', async () => {
     const { notifier, publishMarkdown } = createNotifier();
     const groupSchedule = {
@@ -447,4 +494,111 @@ it('names a plugin-engine refusal instead of a model outage in the desktop OS no
   expect(payload?.body).toBe(
     t('ccAgent.sidebar.inbox.health.automationPluginEngineDesc', getResolvedMainLocale()),
   );
+});
+
+it('forwards companion identity and avatar for companion-owned schedule runs and skips after logout', async () => {
+  vi.clearAllMocks();
+  readScheduleNotificationTeammate.mockResolvedValueOnce({
+    teammateBotId: 'bot-filo',
+    teammateAvatar: { kind: 'preset', value: 'cindy' },
+  });
+  const { notifier } = createNotifier();
+  await notifier.notify(
+    {
+      ...schedule,
+      targetSessionId: 'target-1',
+      workingDir: '/tmp/owners/o1/bots/bot-filo/workspace',
+      groupDelivery: { groupId: 'g-1', botId: 'bot-filo' } as Schedule['groupDelivery'],
+    },
+    { ...run('success'), resultText: '日报已生成' },
+  );
+  expect(readScheduleNotificationTeammate).toHaveBeenCalledWith({
+    sessionId: 'session-1',
+    targetSessionId: 'target-1',
+    workingDir: '/tmp/owners/o1/bots/bot-filo/workspace',
+    botId: 'bot-filo',
+  });
+  expect(sendMobileSessionNotify).toHaveBeenCalledWith(expect.objectContaining({
+    sessionId: 'session-1',
+    teammateBotId: 'bot-filo',
+    teammateAvatar: { kind: 'preset', value: 'cindy' },
+  }));
+
+  const [push] = vi.mocked(sendMobileSessionNotify).mock.lastCall!;
+  expect(buildSessionNotifyPayload({
+    ...push,
+    selfDeviceId: 'desktop-1',
+    fallbackBody: '已完成',
+  })).toMatchObject({
+    deepLink: '/sessions/session-1?deviceId=desktop-1',
+    sender: {
+      avatar: { kind: 'preset', value: 'cindy' },
+    },
+  });
+
+  vi.clearAllMocks();
+  readScheduleNotificationTeammate.mockResolvedValueOnce({ teammateBotId: 'bot-filo' });
+  vi.mocked(getMobileNotifyGeneration).mockReturnValueOnce(7).mockReturnValueOnce(7).mockReturnValueOnce(8);
+  await notifier.notify(schedule, run('success'));
+  expect(sendMobileSessionNotify).not.toHaveBeenCalled();
+});
+
+it('delivers auto-pause reason on desktop and bypasses project mute even when the run succeeded', async () => {
+  vi.clearAllMocks();
+  isSessionProjectMutedSync.mockReturnValue(true);
+  const { notifier, sendMarkdownText } = createNotifier();
+  const reason = 'Auto-paused after 2 consecutive runs blocked by unattended permission approval (Shell).';
+  const projectSchedule = {
+    ...schedule,
+    workingDir: '/repo/muted',
+    notify: { desktop: true, feishu: true },
+  } as Schedule;
+
+  await deliverForcedFailureNotification({
+    schedule: projectSchedule,
+    runId: 'run-2',
+    errorMsg: reason,
+    run: {
+      ...run('success'),
+      id: 'run-2',
+      resultText: 'Could not run Shell.',
+    },
+    now: 3,
+    autoPaused: true,
+    notifier,
+  });
+
+  expect(showDesktopSessionEvent).toHaveBeenCalledWith(expect.any(Function), {
+    sessionId: 'session-1',
+    title: '每日检查',
+    kind: 'done',
+    body: reason,
+  });
+  expect(sendMarkdownText).toHaveBeenCalledOnce();
+  expect(sendMobileSessionNotify).toHaveBeenCalledWith(expect.objectContaining({
+    sessionId: 'session-1',
+    eventId: 'schedule-run:run-2:auto-paused',
+    detail: `Could not run Shell.\n\n${reason}`,
+  }));
+});
+
+it('localizes the permission auto-pause reason and recovery steps in Chinese', async ({ onTestFinished }) => {
+  vi.clearAllMocks();
+  const locale = getResolvedMainLocale();
+  setMainLocale('zh-CN');
+  onTestFinished(() => setMainLocale(locale));
+  const { notifier } = createNotifier();
+  await deliverForcedFailureNotification({
+    schedule,
+    runId: 'run-1',
+    run: run('success'),
+    now: 3,
+    autoPaused: true,
+    permissionBlocks: { count: 2, tools: ['Shell'] },
+    errorMsg: 'Auto-paused after 2 consecutive runs blocked by unattended permission approval (Shell). Switch the task to Auto-review or approve the tool, then resume the schedule.',
+    notifier,
+  });
+  expect(showDesktopSessionEvent).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({
+    body: '连续 2 次运行时无人批准工具权限 (Shell)，任务已自动暂停。请切换到“自动审批”或批准工具权限，然后恢复任务。',
+  }));
 });

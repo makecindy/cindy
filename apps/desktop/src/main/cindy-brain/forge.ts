@@ -1,4 +1,5 @@
-import { getPluginToolUi } from '@cindy/plugin-protocol';
+import { sanitizeNavIconFile, type NavIconWarning, type NavIconResult } from '@cindy/plugin-protocol/nav-icon';
+import { getPluginToolUi, hasInvalidGhostNavIcon } from '@cindy/plugin-protocol';
 import { MCP_APPS_MAX_BYTES } from '../mcp-apps/protocol.js';
 import interactiveExampleManifest from '../../../resources/system-skills/cindy-plugin-creator/references/examples/interactive-pages/static/ghost.json?raw';
 import interactiveExampleMain from '../../../resources/system-skills/cindy-plugin-creator/references/examples/interactive-pages/static/main.js?raw';
@@ -107,7 +108,7 @@ const MAX_NODE_TOTAL_BYTES = PLUGIN_MEMBER_UPLOAD_MAX_UNCOMPRESSED_BYTES;
 const MAX_BASIC_CINDY_BYTES = 8 * 1024 * 1024;
 const MAX_NODE_CINDY_BYTES = PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES;
 
-const ZIP_FILE_OPTIONS = { createFolders: false } as const;
+const FORGE_ZIP_ENTRY_DATE = new Date(Date.UTC(2020, 0, 1));
 const FORGE_AI_ICON_PATH = 'assets/icon.png';
 
 function shouldSkip(name: string): boolean {
@@ -117,8 +118,16 @@ function shouldSkip(name: string): boolean {
   return false;
 }
 
+type ForgeNavIconReport = { changes: string[]; warnings: NavIconWarning[] };
+
+export interface ForgePackOptions extends ForgeOutsideGrantOptions {
+  sessionWorkdir?: string | null;
+  forbiddenRootDirs?: readonly string[];
+  iconPng?: Buffer;
+}
+
 export type ForgePackResult =
-  | { ok: true; cindyPath: string; manifest: GhostManifest; buf: Buffer }
+  | { ok: true; cindyPath: string; manifest: GhostManifest; buf: Buffer; navIcon?: ForgeNavIconReport }
   | {
       ok: false;
       errorCode:
@@ -131,7 +140,12 @@ export type ForgePackResult =
         | 'SOURCE_IS_INSTALLED_PLUGIN'
         | 'PERMISSION_DENIED';
       message: string;
+      navIcon?: Extract<NavIconResult, { ok: false }> & { file: string };
     };
+
+export type ForgePreparedResult =
+  | (Omit<Extract<ForgePackResult, { ok: true }>, 'cindyPath'> & { sourceDir: string })
+  | Extract<ForgePackResult, { ok: false }>;
 
 export const FORGE_SCAFFOLD_TEMPLATES = [
   'plain',
@@ -162,6 +176,7 @@ interface ForgeScaffoldInput {
   id: string;
   name: string;
   description?: string;
+  whenToUse?: string;
   minCindyVersion: string;
 }
 
@@ -201,13 +216,13 @@ function staleForgeGrant(
 }
 
 function scaffoldManifest(input: ForgeScaffoldInput): Record<string, unknown> {
+  const description = input.description?.trim();
+  const whenToUse = input.whenToUse?.trim();
   const common = {
     schemaVersion: 3,
     minCindyVersion: input.minCindyVersion,
     id: input.id,
     name: input.name,
-    description: input.description?.trim() || `${input.name} 插件`,
-    whenToUse: input.description?.trim() || `需要使用 ${input.name} 提供的能力时`,
     version: '1.0.0',
     kind: 'chip',
     entry: 'main.js',
@@ -215,6 +230,8 @@ function scaffoldManifest(input: ForgeScaffoldInput): Record<string, unknown> {
   if (input.template === 'agent-action') {
     return {
       ...common,
+      description: description || '用一张卡片选择继续当前对话、从这里分叉或新建任务。',
+      whenToUse: whenToUse || `用户想试用「${input.name}」的操作卡片，选择继续、分叉或新建任务时`,
       card: {},
       agent: {},
       tools: [
@@ -229,6 +246,8 @@ function scaffoldManifest(input: ForgeScaffoldInput): Record<string, unknown> {
   if (input.template === 'node-json-rpc') {
     return {
       ...common,
+      description: description || '把输入的文字原样返回，检查本地进程能否正常响应。',
+      whenToUse: whenToUse || `用户想测试「${input.name}」的本地进程通信或文字回传时`,
       tools: [
         {
           name: 'node_echo',
@@ -251,6 +270,8 @@ function scaffoldManifest(input: ForgeScaffoldInput): Record<string, unknown> {
   if (input.template === 'node-mcp') {
     return {
       ...common,
+      description: description || '把输入的文字原样返回，检查本地 MCP 服务是否连通。',
+      whenToUse: whenToUse || `用户想测试「${input.name}」的 MCP 服务连接或文字回传时`,
       tools: [
         {
           name: 'echo_via_mcp',
@@ -272,6 +293,8 @@ function scaffoldManifest(input: ForgeScaffoldInput): Record<string, unknown> {
   }
   return {
     ...common,
+    description: description || '发送一句问候，检查插件能否正常响应。',
+    whenToUse: whenToUse || `用户想测试「${input.name}」是否正常运行或查看问候示例时`,
     tools: [
       {
         name: 'hello',
@@ -733,8 +756,9 @@ export async function scaffoldGhostDir(
     template,
     files: Object.keys(files).sort(),
     nextSteps: [
-      '按需要修改 ghost.json、main.js 和 worker 源码。',
-      '图标尚未设置。按插件用途推荐一个图形，沿用用户已选来源。用户同意后才生成插件图标。',
+      '按 Forge 手册 §0 把已确定的入口、权限和验收条件对应到本次实现；后续修改先从会话和当前源码恢复这些决定。',
+      '骨架未设置列表图标。沿用用户已选的图片、生成方案或默认符号；还没选时先给出具体推荐。用户同意后才生成插件列表图标。',
+      '修改 ghost.json、main.js 和所需的 worker。按 §2 将 description 写成给用户的一句话，whenToUse 单独写真实使用场景。交付前按 §7.2 核对文案和首次使用路径。',
       '只交付 .cindy 时调用 ghost_forge_pack。用户要求安装或更新时调用 ghost_forge_install，它会校验并打包。',
       'Node 模板不允许在安装或首次运行时执行 npm install、npx 或 postinstall。',
     ],
@@ -746,7 +770,7 @@ async function buildGhostPackage(
   expectedRealDir?: string,
   options?: { authoring: true; iconPng?: Buffer },
 ): Promise<
-  | { ok: true; buf: Buffer; manifest: GhostManifest; manifestRaw: Record<string, unknown> }
+  | { ok: true; buf: Buffer; manifest: GhostManifest; manifestRaw: Record<string, unknown>; navIcon?: ForgeNavIconReport }
   | Exclude<ForgePackResult, { ok: true }>
 > {
   try {
@@ -812,6 +836,18 @@ async function buildGhostPackage(
     if (reservedNamespace) {
       return { ok: false, errorCode: 'MANIFEST_INVALID', message: `清单不合格:${reservedNamespace}` };
     }
+    if (options?.authoring && manifestRaw && typeof manifestRaw === 'object' && 'mainView' in manifestRaw) {
+      if (hasInvalidGhostNavIcon(manifestRaw)) {
+        return { ok: false, errorCode: 'MANIFEST_INVALID', message: 'mainView.navIcon 必须是包内 .svg 文件的安全相对路径' };
+      }
+      const view = manifestRaw.mainView;
+      if (view && typeof view === 'object' && 'navIcon' in view) {
+        const minimum = 'minCindyVersion' in manifestRaw ? manifestRaw.minCindyVersion : undefined;
+        if (typeof minimum !== 'string' || (compareCindyVersions(minimum, '0.1.92') ?? -1) < 0) {
+          return { ok: false, errorCode: 'MANIFEST_INVALID', message: '声明 mainView.navIcon 时，请设置 minCindyVersion 为 0.1.92 或更高版本' };
+        }
+      }
+    }
     if (manifestRaw && typeof manifestRaw === 'object' && !Array.isArray(manifestRaw) &&
         'mcpApps' in manifestRaw && manifestRaw.mcpApps && typeof manifestRaw.mcpApps === 'object' &&
         'ui' in manifestRaw.mcpApps &&
@@ -855,6 +891,8 @@ async function buildGhostPackage(
       mustExist.push(manifest.node.entry, ...(manifest.node.entries ?? []));
     }
     if (manifest.panel?.html) mustExist.push(manifest.panel.html);
+    const navIconPath = options?.authoring ? manifest.mainView?.navIcon : undefined;
+    if (navIconPath) mustExist.push(navIconPath);
     if (manifest.mainView?.html) mustExist.push(manifest.mainView.html);
     if (manifest.taskView?.html) mustExist.push(manifest.taskView.html);
     if (manifest.settingsHtml) mustExist.push(manifest.settingsHtml);
@@ -1185,7 +1223,9 @@ async function buildGhostPackage(
     }
 
     const zip = new JSZip();
+    const zipFileOptions = { createFolders: false, ...(options?.authoring ? { date: FORGE_ZIP_ENTRY_DATE } : {}) };
     let packedBytes = 0;
+    let navIcon: ForgeNavIconReport | undefined;
     for (const f of files) {
       let content: Buffer;
       let unixPermissions: number;
@@ -1234,6 +1274,16 @@ async function buildGhostPackage(
           }
         }
       }
+      if (f.rel === navIconPath) {
+        const cleaned = sanitizeNavIconFile(content, navIconPath);
+        if (!cleaned.ok) return { ok: false, errorCode: 'MANIFEST_INVALID', message: navIconPath + '：' + cleaned.reason, navIcon: { ...cleaned, file: navIconPath } };
+        const keepSigned = signatureEntry !== undefined && !content.equals(Buffer.from(cleaned.svg));
+        if (!signatureEntry) content = Buffer.from(cleaned.svg);
+        navIcon = {
+          changes: keepSigned ? [...cleaned.changes, '插件已签名，包里保留原文件，安装后会自动清洗再显示'] : cleaned.changes,
+          warnings: cleaned.warnings,
+        };
+      }
       packedBytes += content.byteLength;
       if (packedBytes > maxTotalBytes) {
         return {
@@ -1242,7 +1292,7 @@ async function buildGhostPackage(
           message: `总体积超上限(${maxTotalBytes} 字节)`,
         };
       }
-      zip.file(f.rel, content, { ...ZIP_FILE_OPTIONS, unixPermissions });
+      zip.file(f.rel, content, { ...zipFileOptions, unixPermissions });
     }
     if (iconPng !== undefined && !iconSourceEntry) {
       packedBytes += iconPng.byteLength;
@@ -1254,7 +1304,7 @@ async function buildGhostPackage(
         };
       }
       zip.file(FORGE_AI_ICON_PATH, iconPng, {
-        ...ZIP_FILE_OPTIONS,
+        ...zipFileOptions,
         unixPermissions: ARCHIVE_REGULAR_0644,
       });
     }
@@ -1275,6 +1325,7 @@ async function buildGhostPackage(
       ok: true,
       buf,
       manifest,
+      ...(navIcon ? { navIcon } : {}),
       manifestRaw: (manifestRaw ?? {}) as Record<string, unknown>,
     };
   } catch (err) {
@@ -1286,17 +1337,10 @@ async function buildGhostPackage(
   }
 }
 
-export async function packGhostDir(
+export async function prepareForgePackage(
   dir: string,
-  options?: {
-    sessionWorkdir?: string | null;
-    forbiddenRootDirs?: readonly string[];
-    iconPng?: Buffer;
-    allowOutsideWorkdir?: boolean;
-    authorizedDir?: string;
-    isCurrent?: () => boolean;
-  },
-): Promise<ForgePackResult> {
+  options?: ForgePackOptions,
+): Promise<ForgePreparedResult> {
   const workdir = options?.sessionWorkdir;
   if (!workdir) {
     return {
@@ -1361,8 +1405,15 @@ export async function packGhostDir(
   if (authoringIssue) {
     return { ok: false, errorCode: 'MANIFEST_INVALID', message: authoringIssue };
   }
+  const { manifest, buf, navIcon } = built;
+  return { ok: true, sourceDir: realSourceDir, manifest, buf, ...(navIcon ? { navIcon } : {}) };
+}
+
+export async function packGhostDir(dir: string, options?: ForgePackOptions): Promise<ForgePackResult> {
+  const built = await prepareForgePackage(dir, options);
+  if (!built.ok) return built;
   const cindyPath = path.join(
-    realSourceDir,
+    built.sourceDir,
     `${built.manifest.id}-${built.manifest.version}.cindy`,
   );
   const staleBeforeWrite = staleForgeGrant(options);
@@ -1376,7 +1427,7 @@ export async function packGhostDir(
       message: `写入打包产物失败:${err instanceof Error ? err.message : String(err)}`,
     };
   }
-  return { ok: true, cindyPath, manifest: built.manifest, buf: built.buf };
+  return { ok: true, cindyPath, manifest: built.manifest, buf: built.buf, ...(built.navIcon ? { navIcon: built.navIcon } : {}) };
 }
 
 function firstGhostAuthoringIssue(raw: Record<string, unknown>): string | null {

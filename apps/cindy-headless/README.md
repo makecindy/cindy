@@ -165,7 +165,7 @@ Generate a portable profile directly from the bundle manifest, then validate it:
 
 ```powershell
 node apps/cindy-headless/dist/cli.cjs profile generate --manifest apps/cindy-headless/bundle/linux-x64/bundle-manifest.json --harness codex --output apps/cindy-headless/bundle/linux-x64/effective-profiles/codex.json
-node apps/cindy-headless/dist/cli.cjs profile validate --profile apps/cindy-headless/bundle/linux-x64/effective-profiles/codex.json
+node apps/cindy-headless/dist/cli.cjs profile validate --profile apps/cindy-headless/bundle/linux-x64/effective-profiles/codex.json --bundle-dir apps/cindy-headless/bundle/linux-x64
 ```
 
 Use `--features` with a comma-separated list to opt into declared boolean switches.
@@ -174,9 +174,9 @@ profile defaults and are not exposed as web switches. A
 custom Pi model additionally requires `--provider`, `--base-url`, `--api`,
 `--context-limit`, and `--max-output-tokens`; the generator writes the matching
 `nativeProviders` entry so the result remains valid and reproducible.
-Keep generated profiles inside the bundle before upload. Their binary and
-prompt paths are intentionally relative to the profile location so the whole
-bundle remains relocatable in the Harbor task container.
+Keep generated profiles inside the bundle before upload. Cindy resolves the
+agent binary and prompt paths in these profiles relative to the bundle root.
+If you move the bundle, pass its new root to `--bundle-dir`.
 
 Validate a profile and inspect compatibility:
 
@@ -224,7 +224,7 @@ checkout to inspect those artifacts, then pass a normalized results file to:
 node apps/cindy-headless/dist/cli.cjs report --manifest <manifest.json> --results <results.json> > report.json
 ```
 
-Reports include per-agent and per-benchmark pass rates, paired outcomes, four-state statuses, tokens, cost, duration, provider routing, unsupported combinations and Wilson 95% intervals. A hard-30 list is publishable only after freezing at least 30 independent historical task records with `freeze-hard-30`.
+Reports include per-agent and per-benchmark pass rates, paired outcomes, four-state statuses, tokens, cost, duration, provider routing, unsupported combinations and Wilson 95% intervals. A hard-30 list is publishable only after freezing at least 30 independent historical task records with `freeze-hard-30`. Each record must have a numeric `solveRate` from 0 to 1 inclusive. The command validates all records before ranking tasks.
 
 Report input is checked against the manifest's supported variant/model/task/repetition
 cells. Duplicate cells, conflicting arm indices, rewards outside [0, 1], and invalid
@@ -335,7 +335,8 @@ upstream model or gateway's actual context capacity.
 
 `run` defaults to `--timeout-owner headless`. In this standalone mode,
 `--timeout-ms` is enforced by Headless and defaults to **1800 seconds
-(1,800,000 ms)**. Headless derives the Maker turn-stall watchdog from that
+(1,800,000 ms)**. Values above 2,147,483,647 ms exceed the Node.js timer limit
+and are rejected before the task starts. Headless derives the Maker turn-stall watchdog from that
 deadline and records `timeoutOwner`, `timeoutMs`, and `turnStallMs` in
 `config.json`.
 

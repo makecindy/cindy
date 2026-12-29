@@ -8,10 +8,11 @@ const HIT_SLOP = { top: 3, bottom: 3 } as const;
 const STACKED = { flexBasis: 'auto', width: '100%' } as const;
 const StackContext = createContext<{ stacked: boolean; onWrap(): void } | null>(null);
 
-export function CompanionCardButton({ label, onPress, primary = false, busy = false, disabled = false, accessibilityLabel, testID, style }: {
+export function CompanionCardButton({ label, onPress, primary = false, destructive = false, busy = false, disabled = false, accessibilityLabel, testID, style }: {
   label: string;
   onPress(): void;
   primary?: boolean;
+  destructive?: boolean;
   busy?: boolean;
   disabled?: boolean;
   accessibilityLabel?: string;
@@ -27,9 +28,9 @@ export function CompanionCardButton({ label, onPress, primary = false, busy = fa
     style={({ pressed }) => [styles.button, primary ? styles.primary : styles.secondary, pressed && styles.pressed, disabled && styles.disabled, stack?.stacked && STACKED, style]}
     testID={testID}>
     {busy
-      ? <ActivityIndicator size="small" color={primary ? colors.ctaText : colors.textSecondary} />
+      ? <ActivityIndicator size="small" color={primary ? colors.ctaText : destructive ? colors.destructive : colors.textSecondary} />
       : <Text onTextLayout={stack && !stack.stacked ? (event) => { if (event.nativeEvent.lines.length > 1) stack.onWrap(); } : undefined}
-        style={[styles.label, primary && styles.labelPrimary]}>{label}</Text>}
+        style={[styles.label, primary && styles.labelPrimary, !primary && destructive && styles.labelDestructive]}>{label}</Text>}
   </Pressable>;
 }
 
@@ -54,4 +55,5 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   disabled: { opacity: 0.45 },
   label: { color: colors.textPrimary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.medium, textAlign: 'center' },
   labelPrimary: { color: colors.ctaText },
+  labelDestructive: { color: colors.destructive },
 });

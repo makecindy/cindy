@@ -5,6 +5,7 @@ import {
 } from '@cindy/maker-shared/message-window';
 import { buildMessageStreamRenderProjection, buildCachedRenderItems, buildRenderItems, groupWorkRuns, selectVisibleMessages, collectTurnFinalAssistantClientIds,
   findLastUserMessageClientId, planSessionBelongsToLatestUserTurn } from '../components/chat/MessageStream';
+import { createStreamingMessageProjection } from '../components/chat/streamingMessageProjection';
 import { deriveNavRailEntries } from '../components/chat/messageNavRailModel';
 import { collectAssistantTurnUsageDetails } from '../lib/userTurnUsage';
 import { buildTurnUsageDetails } from '../../shared/turnUsageDetails';
@@ -12,6 +13,7 @@ import type { HistoryChatMessage } from '../lib/makerChatStore';
 import type { VoiceCallRecord } from '@cindy/maker-core';
 import { BOT_MESSAGE_TIME_GROUP_MS, collectBotMessageTimeGroups } from '../features/bots/botConversationTimeline';
 import { confirmRemoteUsers, projectRemoteUsers, reserveRemoteUser } from '../lib/remoteUserHandoff';
+import { mergeCloudPrependMessages, resolveCompanionCloudScrollbackBotId } from '../features/bots/useCompanionCloudScrollback';
 
 const row = (clientId: string, isStreaming = false): HistoryChatMessage => ({
   id: clientId, clientId, role: clientId === 'user' ? 'user' : 'assistant',
@@ -126,6 +128,116 @@ function fixture() {
 }
 
 describe('desktop remote history uses the shared live-to-history handoff', () => {
+  it('shows a remote tool before the next history read, then hands it off without replaying it', async () => {
+    const { view } = fixture();
+    await view.refresh();
+    const tool: HistoryChatMessage = {
+      ...row('current'), createdAt: '2026-09-08T00:00:02Z', role: 'tool_use',
+      toolName: 'exec', toolInput: null, toolUseId: 'call', remoteToolReceipt: nextHistoryCacheReceipt(),
+    };
+    const project = (streaming = true, tail = [tool]) => buildMessageStreamRenderProjection({
+      historyView: view, historySnapshot: view.getSnapshot(), historyLiveMessages: tail,
+      isSessionStreaming: streaming, generatedFilesItemCache: new Map(), buildRaw: () => { throw new Error(); },
+    }).items.filter(item => item.type === 'work_group');
+    try {
+      expect(project()).toMatchObject([{ isStreaming: true, children: [
+        { type: 'tool_segment', toolCalls: [{ clientId: 'current' }] },
+      ] }]);
+      expect(project(false)).toEqual([]);
+      expect(project(true, [tool, { ...row('result'), role: 'tool_result', toolUseId: 'call' }])).toEqual([]);
+      await view.refresh();
+      expect(project()).toEqual([]);
+    } finally {
+      view.setActive(false);
+    }
+  });
+
+  it('keeps the latest remote tool visible over older preview lines until a work patch takes over', async () => {
+    const items = projectHistoryView([row('user'), {
+      ...row('previous'), role: 'thinking' as const, content: 'previous step', createdAt: '2026-09-08T00:00:02Z',
+    }], true);
+    const work = items.at(-1);
+    if (work?.type !== 'work') throw new Error('Missing work group');
+    work.summary.lines = [{ kind: 'thinking', key: 'previous', text: 'previous step' }];
+    const view = new HistoryViewController<HistoryChatMessage>({
+      page: async () => ({ version: 1, items, hasMore: false, nextCursor: null }),
+      details: async () => { throw new Error('Unexpected details read'); },
+      expanded: async () => undefined,
+    });
+    await view.refresh();
+    const tool: HistoryChatMessage = {
+      ...row('next'), role: 'tool_use', toolName: 'exec', toolUseId: 'call', toolInput: null,
+      remoteToolReceipt: {
+        ...nextHistoryCacheReceipt(), workRevision: work.summary.revision, readReceipt: view.getSnapshot().readReceipt,
+      },
+    };
+    const preview = () => buildMessageStreamRenderProjection({
+      historyView: view, historySnapshot: view.getSnapshot(), historyLiveMessages: [tool],
+      isSessionStreaming: true, generatedFilesItemCache: new Map(), buildRaw: () => { throw new Error(); },
+    }).items.flatMap(item => item.type === 'work_group' ? item.deferred?.lines ?? [] : []);
+    try {
+      expect(preview()).toMatchObject([{ key: 'previous' }, { key: 'next', kind: 'tool', status: 'running' }]);
+      view.applyWorkPatch({
+        version: 1, sessionId: 'session', baseRevision: work.summary.revision,
+        item: { ...work, summary: { ...work.summary, revision: 'updated',
+          lines: [{ kind: 'thinking', key: 'after', text: 'next step' }] } },
+      });
+      expect(preview()).toEqual([{ kind: 'thinking', key: 'after', text: 'next step' }]);
+    } finally {
+      view.setActive(false);
+    }
+  });
+
+  it.each([
+    ['without the tool lines', []],
+    ['with split command lines for the tool', [
+      { kind: 'tool' as const, key: 'next:action:0', toolName: 'exec', descriptor: { kind: 'command' } as never, status: 'running' as const },
+    ]],
+  ])('keeps a remote tool visible exactly once when a read started before it finishes %s', async (_name, extraLines) => {
+    const items = projectHistoryView([row('user'), {
+      ...row('previous'), role: 'thinking' as const, content: 'previous step', createdAt: '2026-09-08T00:00:02Z',
+    }], true);
+    const work = items.at(-1);
+    if (work?.type !== 'work') throw new Error('Missing work group');
+    work.summary.lines = [{ kind: 'thinking', key: 'previous', text: 'previous step' }];
+    let release: (() => void) | undefined;
+    let served = items;
+    let gate: Promise<void> | undefined;
+    const view = new HistoryViewController<HistoryChatMessage>({
+      page: async () => {
+        await gate;
+        return { version: 1, items: served, hasMore: false, nextCursor: null };
+      },
+      details: async () => { throw new Error('Unexpected details read'); },
+      expanded: async () => undefined,
+    });
+    await view.refresh();
+    gate = new Promise<void>(resolve => { release = resolve; });
+    const inFlight = view.refresh();
+    const tool: HistoryChatMessage = {
+      ...row('next'), role: 'tool_use', toolName: 'exec', toolUseId: 'call', toolInput: null,
+      remoteToolReceipt: {
+        ...nextHistoryCacheReceipt(), workRevision: work.summary.revision, readReceipt: view.getSnapshot().readReceipt,
+      },
+    };
+    const preview = () => buildMessageStreamRenderProjection({
+      historyView: view, historySnapshot: view.getSnapshot(), historyLiveMessages: [tool],
+      isSessionStreaming: true, generatedFilesItemCache: new Map(), buildRaw: () => { throw new Error(); },
+    }).items.flatMap(item => item.type === 'work_group' ? item.deferred?.lines ?? [] : []);
+    try {
+      served = [...items.slice(0, -1), {
+        ...work, summary: { ...work.summary, revision: 'older-read', lines: [...(work.summary.lines ?? []), ...extraLines] },
+      }];
+      release?.();
+      await inFlight;
+      expect(view.getSnapshot().items.at(-1)).toMatchObject({ summary: { revision: 'older-read' } });
+      expect(preview().filter(line => line.key === 'next' || line.key.startsWith('next:'))).toHaveLength(1);
+      expect(preview()[0]).toMatchObject({ key: 'previous' });
+    } finally {
+      view.setActive(false);
+    }
+  });
+
   it.each([false, true])('lets a newer empty page retire a receipt before the raw deletion push arrives (streamed=%s)', async (streamed) => {
     const { view, render, setSource } = fixture();
     const readReceipt = nextHistoryCacheReceipt();
@@ -311,9 +423,10 @@ describe('desktop remote history uses the shared live-to-history handoff', () =>
     expect(deriveNavRailEntries(visible).map((entry) => entry.answerExcerpt)).toEqual(['old answer', 'current answer', 'second answer']);
     expect(collectAssistantTurnUsageDetails(display, finals).get('reply')?.totalTokens).toBe(11);
     const source = readFileSync(new URL('../components/chat/MessageStream.tsx', import.meta.url), 'utf8');
-    expect(source).toContain('selectVisibleMessages(displayMessages)');
-    expect(source).toContain('planSessionBelongsToLatestUserTurn(displayMessages,');
+    expect(source).toContain('visibleMessagesProjection(displayMessages)');
+    expect(source).toContain('selectVisibleMessages(metadataMessages)');
     expect(source).toContain('const metadataMessages = metadataProjection(displayMessages)');
+    expect(source).toContain('planSessionBelongsToLatestUserTurn(metadataMessages,');
     expect(source).toContain('findFirstUserMessageClientId(metadataMessages,');
     expect(source).toContain('collectAssistantTurnUsageDetails(metadataMessages,');
   });
@@ -417,6 +530,67 @@ describe('desktop remote history uses the shared live-to-history handoff', () =>
   });
 });
 
+it.each(['paused', 'error'])('shows a %s companion cloud search hit in the regular session history', async companionStatus => {
+  const botId = resolveCompanionCloudScrollbackBotId({
+    botChatIdentity: null, companionStatus, remoteDeviceId: null, readOnly: false, sideChatCreatedAt: null,
+    session: { status: 'active', companion: { role: 'canonical', id: 'companion' } },
+  });
+  const { view, setSource } = fixture();
+  const local = [row('user')];
+  const prependMessages = botId ? [{ ...row('cloud-history:old'), id: 'cloud:old' }] : [];
+  setSource(local);
+  try {
+    await view.refresh();
+    const historyLiveMessages = mergeCloudPrependMessages(prependMessages, local, null)
+      .map(message => ({ ...message, id: message.id ?? message.clientId, createdAt: message.createdAt ?? '' }));
+    const { items } = buildMessageStreamRenderProjection({
+      historyView: view, historySnapshot: view.getSnapshot(), historyLiveMessages,
+      includeCloudScrollback: prependMessages.length > 0,
+      isSessionStreaming: false, generatedFilesItemCache: new Map(),
+      buildRaw: () => { throw new Error('Expected a ready history view'); },
+    });
+    expect(items.flatMap(item => item.type === 'message' ? [item.message.id] : [])).toEqual(['cloud:old', 'user']);
+  } finally {
+    view.setActive(false);
+  }
+});
+
+it('keeps older companion questions and replies before the local outline without reviving raw history', async () => {
+  const { view, setSource } = fixture();
+  const cloud = (key: string, role: 'user' | 'assistant', at: number): HistoryChatMessage => ({
+    id: 'cloud:' + key, clientId: 'cloud-history:' + key, role, content: key, createdAt: new Date(at).toISOString(),
+  });
+  const first = cloud('early', 'user', 1000);
+  const reply = cloud('answer', 'assistant', 2000);
+  const recent = { ...row('user'), createdAt: new Date(3500).toISOString() };
+  const mirrored = cloud('mirror', 'user', Date.parse(recent.createdAt));
+  const direct = { ...row('chat-direct:device:direct'), createdAt: new Date(4000).toISOString() };
+  const local = [recent, direct];
+  const loaded = [first, reply, mirrored, cloud('direct', 'assistant', 3000)];
+  setSource(local);
+  try {
+    await view.refresh();
+    const snapshot = view.getSnapshot();
+    const stored = structuredClone(snapshot.items);
+    const raw = [...loaded, ...local, row('unrelated')];
+    const render = (historyLiveMessages: HistoryChatMessage[], botSessionId?: string) =>
+      buildMessageStreamRenderProjection({
+        historyView: view, historySnapshot: snapshot, historyLiveMessages,
+        isSessionStreaming: false, generatedFilesItemCache: new Map(), renderOptions: { botSessionId },
+        buildRaw: () => { throw new Error('Expected a ready history view'); },
+      }).items.flatMap(item => item.type === 'message' ? [item.message.clientId] : []);
+    const localIds = local.map(message => message.clientId);
+    expect(render(raw, 'companion')).toEqual([first.clientId, reply.clientId, ...localIds]);
+    expect(render([cloud('previous', 'user', 500), ...raw], 'companion'))
+      .toEqual(['cloud-history:previous', first.clientId, reply.clientId, ...localIds]);
+    expect(render(local, 'companion')).toEqual(localIds);
+    expect(render(raw)).toEqual(localIds);
+    expect(view.getSnapshot().items).toEqual(stored);
+  } finally {
+    view.setActive(false);
+  }
+});
+
 it.each([false, true])('builds the displayed source and retains tool results (ready=%s)', async ready => {
   const historyRows: HistoryChatMessage[] = [row('user'),
     { ...row('call'), role: 'tool_use', toolName: 'Read', toolUseId: 'tool', toolInput: {} },
@@ -488,6 +662,96 @@ it.each([true, false])('places desktop async ask_user at its reply slot and excl
     expect(visibleKinds).toEqual(['user:u1', 'work_group', 'assistant:a1', 'ask_user:ask1', 'work_group', 'assistant:a2']);
     const workGroups = result.items.filter((item) => item.type === 'work_group');
     expect(workGroups[1]?.type === 'work_group' ? workGroups[1].durationMs : undefined).toBe(30_000);
+  } finally {
+    view.setActive(false);
+  }
+});
+
+it('hides expired-hydrated ask_user rows in historyView while still pending and reveals them once settled', async () => {
+  const base = Date.parse('2026-12-10T01:53:00Z');
+  const at = (sec: number) => new Date(base + sec * 1000).toISOString();
+  const rows: HistoryChatMessage[] = [
+    {
+      id: 'ask-withdrawn', clientId: 'ask-withdrawn', role: 'ask_user', content: 'Old question?', createdAt: at(0),
+      askUserRequestId: 'async-question:old', askUserStatus: 'expired', askUserWithdrawalReason: 'merged',
+      askUserQuestions: [{ id: 'async-question:old', question: 'Old question?' }],
+    },
+    {
+      id: 'ask-pending', clientId: 'ask-pending', role: 'ask_user', content: 'Fix 3 issues?', createdAt: at(10),
+      askUserRequestId: 'async-question:live-1', askUserStatus: 'expired',
+      askUserQuestions: [{ id: 'async-question:live-1', question: 'Fix 3 issues?' }],
+    },
+    { id: 'a1', clientId: 'a1', role: 'assistant', content: 'Summary text.', createdAt: at(15), turnCompleted: true },
+  ];
+  const view = new HistoryViewController<HistoryChatMessage>({
+    page: async () => ({ version: 1, items: [{ type: 'messages', key: 'page', messages: rows }], hasMore: false, nextCursor: null }),
+    details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+    expanded: async () => undefined,
+  });
+  await view.refresh();
+  const historyProjection = createStreamingMessageProjection();
+  try {
+    const whilePending = buildMessageStreamRenderProjection({
+      historyView: view,
+      historySnapshot: view.getSnapshot(),
+      historyLiveMessages: [],
+      isSessionStreaming: false,
+      historyProjection,
+      generatedFilesItemCache: new Map(),
+      renderOptions: { pendingAskUserRequestIds: new Set(['async-question:live-1']) },
+      buildRaw: () => ({ ...buildRenderItems(rows), items: groupWorkRuns(buildRenderItems(rows).items, false) }),
+    });
+    const pendingAskIds = whilePending.items
+      .filter((item) => item.type === 'message' && item.message.role === 'ask_user')
+      .map((item) => item.type === 'message' ? item.message.askUserRequestId : '');
+    expect(pendingAskIds).toEqual(['async-question:old']);
+
+    const afterDismiss = buildMessageStreamRenderProjection({
+      historyView: view,
+      historySnapshot: view.getSnapshot(),
+      historyLiveMessages: [],
+      isSessionStreaming: false,
+      historyProjection,
+      generatedFilesItemCache: new Map(),
+      renderOptions: { pendingAskUserRequestIds: undefined },
+      buildRaw: () => ({ ...buildRenderItems(rows), items: groupWorkRuns(buildRenderItems(rows).items, false) }),
+    });
+    const settledAskIds = afterDismiss.items
+      .filter((item) => item.type === 'message' && item.message.role === 'ask_user')
+      .map((item) => item.type === 'message' ? item.message.askUserRequestId : '');
+    expect(settledAskIds).toEqual(['async-question:old', 'async-question:live-1']);
+
+    const afterAnswerBeforeSnapshotRefresh = buildMessageStreamRenderProjection({
+      historyView: view,
+      historySnapshot: view.getSnapshot(),
+      historyLiveMessages: [
+        {
+          id: 'ask-pending',
+          clientId: 'ask-pending',
+          role: 'ask_user',
+          content: 'Fix 3 issues?',
+          createdAt: at(10),
+          askUserRequestId: 'async-question:live-1',
+          askUserStatus: 'answered',
+          askUserAnswers: { 'async-question:live-1': '先不管' },
+          askUserReply: '先不管',
+          askUserQuestions: [{ id: 'async-question:live-1', question: 'Fix 3 issues?' }],
+        },
+      ],
+      isSessionStreaming: false,
+      historyProjection,
+      generatedFilesItemCache: new Map(),
+      renderOptions: { pendingAskUserRequestIds: undefined },
+      buildRaw: () => ({ ...buildRenderItems(rows), items: groupWorkRuns(buildRenderItems(rows).items, false) }),
+    });
+    const answeredItem = afterAnswerBeforeSnapshotRefresh.items.find(
+      (item) => item.type === 'message' && item.message.askUserRequestId === 'async-question:live-1',
+    );
+    expect(answeredItem?.type === 'message' ? answeredItem.message : null).toMatchObject({
+      askUserStatus: 'answered',
+      askUserAnswers: { 'async-question:live-1': '先不管' },
+      askUserReply: '先不管',
+    });
   } finally {
     view.setActive(false);
   }

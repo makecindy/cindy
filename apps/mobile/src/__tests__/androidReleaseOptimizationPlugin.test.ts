@@ -10,8 +10,12 @@ const nodeFs = require('node:fs') as typeof import('node:fs');
 const buildExpoConfig = require('../../app.config.js') as () => {
   plugins: Array<string | [string, Record<string, unknown>]>;
 };
-const { enableDefaultProguardOptimizations } = require('../../plugins/with-android-release-optimization.js') as {
+const {
+  enableDefaultProguardOptimizations,
+  configureAndroidReleasePackaging,
+} = require('../../plugins/with-android-release-optimization.js') as {
   enableDefaultProguardOptimizations: (source: string) => string;
+  configureAndroidReleasePackaging: (source: string) => string;
 };
 
 const ISOLATED_ENV_PATTERN = /^(?:EXPO_PUBLIC_|CINDY_|EAS_|XDT_)/i;
@@ -192,5 +196,23 @@ describe('Android release R8 configuration', () => {
 
   it('stops prebuild when the default rule-file contract changes', () => {
     expect(() => enableDefaultProguardOptimizations("proguardFiles 'custom.pro'")).toThrow(/Expo template/);
+  });
+
+  it('configures locale filters, resource excludes, and uncompressed .cgz assets idempotently on the Expo template', () => {
+    const templatePath = resolve(dirname(require.resolve('expo/package.json')), 'template.tgz');
+    const template = readEntryFromTgz(templatePath, 'package/android/app/build.gradle');
+    const configured = configureAndroidReleasePackaging(template);
+    expect(configured).toContain('resourceConfigurations += [');
+    expect(configured).toContain('"zh-rCN"');
+    expect(configured).toContain('"b+zh+Hans"');
+    expect(configured).toContain('org/apache/commons/codec/language/bm/**');
+    expect(configured).toContain('META-INF/androidx/**/LICENSE.txt');
+    expect(configured).toContain('noCompress += ["cgz"]');
+    expect(configureAndroidReleasePackaging(configured)).toBe(configured);
+
+    const stale = configured
+      .replace(/resourceConfigurations \+= \[[^\]]*\]/, 'resourceConfigurations += ["en"]')
+      .replace(/excludes \+= \[[^\]]*\]/, 'excludes += ["org/apache/commons/codec/language/bm/**"]');
+    expect(configureAndroidReleasePackaging(stale)).toBe(configured);
   });
 });

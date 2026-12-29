@@ -271,6 +271,19 @@ it("accepts slow configuration for every caller and keeps independent requests b
   expect(vi.getTimerCount()).toBe(0);
 });
 
+it.each([
+  ["statusCode", 401, 401],
+  ["httpStatus", 429, 429],
+  ["statusCode", 0, undefined],
+] as const)("reads the HTTP status a server client exposes as %s=%s", async (field, value, expected) => {
+  const diagnostic = vi.fn();
+  await resolveDesktopIceServers(async () => {
+    throw Object.assign(new Error("private upstream body"), { [field]: value });
+  }, diagnostic);
+  expect(diagnostic.mock.lastCall?.[0]).toMatchObject({ outcome: "request-failed" });
+  expect(diagnostic.mock.lastCall?.[0].status).toBe(expected);
+});
+
 it("reports only safe result categories and counts without altering returned configuration", async () => {
   const diagnostic = vi.fn();
   expect(
@@ -426,4 +439,17 @@ it("bounds a stalled API independently of another peer and ignores late credenti
   await Promise.resolve();
   expect(fallback[0].username).toBeUndefined();
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it("classifies HTTP 404 from a relay without TURN as empty instead of request-failed", async () => {
+  const diagnostic = vi.fn();
+  const result = await resolveDesktopIceServers(async () => {
+    throw Object.assign(new Error("no ICE configuration on this relay"), { status: 404 });
+  }, diagnostic);
+  expect(result.every((server) => !server.credential)).toBe(true);
+  expect(diagnostic).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    outcome: "empty",
+    status: 404,
+    turnUrlCount: 0,
+  }));
 });

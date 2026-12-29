@@ -28,6 +28,7 @@ export function streamingSpeechText(markdown: string, complete: boolean): string
           default: {
             if ('tokens' in token && token.tokens) {
               const text = prose(token.tokens);
+              if (token.type === 'del' && !token.raw.startsWith('~~')) return `~${text}~`;
               return ['paragraph', 'heading', 'blockquote'].includes(token.type)
                 ? `${text}\n`
                 : text;
@@ -47,7 +48,7 @@ export function streamingSpeechText(markdown: string, complete: boolean): string
       .join('');
   return prose(Lexer.lex(markdown))
     .replace(/https?:\/\/\S+/g, '')
-    .replace(/[`*_~]/g, '')
+    .replace(/(\d~(?=\d))|[`*_~]/g, '$1')
     .replace(/\s+/g, ' ')
     .trim();
 }

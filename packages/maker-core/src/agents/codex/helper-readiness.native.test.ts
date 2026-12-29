@@ -50,7 +50,7 @@ it.skipIf(!binaryPath).each(['connected', 'failed'] as const)(
       createTransport: () => createStdioTransport({
         binaryPath: binaryPath!, cwd: root,
         onProcessSpawned: pid => { nativePid = pid; return () => { nativePid = undefined; }; },
-        env: { PATH: process.env.PATH ?? '', HOME: root, USERPROFILE: root, CODEX_HOME: root,
+        env: { PATH: process.env.PATH ?? '', HOME: root, USERPROFILE: root, CODEX_HOME: root, NO_PROXY: '127.0.0.1,localhost',
           ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}) },
         extraArgs: ['-c', `mcp_servers.cindy_helper.url="${endpoint}/helper"`,
           '-c', `mcp_servers.cindy.url="${endpoint}/gateway"`,

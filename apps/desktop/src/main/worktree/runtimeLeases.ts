@@ -11,7 +11,7 @@ import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
 import { isManagedWorktreeDirectoryName } from '../../shared/managedWorktreePaths';
 import { notifyWorktreeRecycleOpportunity } from './recycleEvents';
 import {
-  isLaterProcessThan, isReusedDesktopInstancePid, readDesktopProcessIdentity, type DesktopProcessIdentity,
+  isDesktopProcessAbsent, isLaterProcessThan, isReusedDesktopInstancePid, readDesktopProcessIdentity, type DesktopProcessIdentity,
 } from '../desktopProcessIdentity';
 import { isGitProcessTreeAlive } from './gitExec';
 
@@ -57,15 +57,15 @@ export async function acquireWorktreeRuntimeLease(
 }
 
 const LEASE_HEARTBEAT_MS = 5 * 60_000;
-const heldLeaseFiles = new Set<string>();
+const heldLeaseFiles = new Map<string, string>();
 let leaseHeartbeat: ReturnType<typeof setInterval> | null = null;
 
-function holdLeaseFile(file: string): void {
-  heldLeaseFiles.add(file);
+function holdLeaseFile(file: string, sessionId: string): void {
+  heldLeaseFiles.set(file, sessionId);
   if (leaseHeartbeat) return;
   leaseHeartbeat = setInterval(() => {
     const now = new Date();
-    for (const held of heldLeaseFiles) void fs.utimes(held, now, now).catch(() => undefined);
+    for (const held of heldLeaseFiles.keys()) void fs.utimes(held, now, now).catch(() => undefined);
   }, LEASE_HEARTBEAT_MS);
   leaseHeartbeat.unref?.();
 }
@@ -112,7 +112,7 @@ async function publishRuntimeLease(
     }
     throw error;
   }
-  holdLeaseFile(lease.file);
+  holdLeaseFile(lease.file, sessionId);
   return lease;
 }
 
@@ -278,9 +278,11 @@ async function mayBeEvidenceWriter(pid: number, stampedAtMs: number, writerIdent
     : { processIdentity: writerIdentity };
   const key = `${pid}:${JSON.stringify(recorded)}`;
   if (goneWriterCache.has(key)) return false;
-  const identity = await readDesktopProcessIdentity(pid);
-  if (!pidMayBeAlive(pid)) return false;
-  if (!identity || !isLaterProcessThan(recorded, identity)) return true;
+  if (!startedBeforeBoot(stampedAtMs) || !isDesktopProcessAbsent(pid)) {
+    const identity = await readDesktopProcessIdentity(pid);
+    if (!pidMayBeAlive(pid)) return false;
+    if (!identity || !isLaterProcessThan(recorded, identity)) return true;
+  }
   if (goneWriterCache.size > 512) goneWriterCache.clear();
   goneWriterCache.add(key);
   return false;
@@ -292,8 +294,8 @@ async function isAbandonedLease(
   liveInstancePids: ReadonlySet<number>,
 ): Promise<boolean> {
   if (!isPid(lease.pid) || (lease.pid === process.pid && heldLeaseFiles.has(file))) return false;
-  if (lease.pid !== process.pid && liveInstancePids.has(lease.pid)) return false;
   const { mtimeMs } = await fs.stat(file);
+  if (lease.pid !== process.pid && liveInstancePids.has(lease.pid) && !startedBeforeBoot(mtimeMs)) return false;
   if (lease.pid !== process.pid && await mayBeEvidenceWriter(lease.pid, mtimeMs, lease.processIdentity)) return false;
   const children = [lease.childPid, ...(Array.isArray(lease.childPids) ? lease.childPids : [])];
   for (const child of children) {
@@ -305,7 +307,13 @@ async function isAbandonedLease(
   return Date.now() - mtimeMs > grace;
 }
 
-export async function readWorktreeRuntimePaths(): Promise<Set<string> | null> {
+let hostSingletonProof: ((pid: number, profile: string) => boolean) | undefined;
+
+export function configureWorktreeHostSingletonProof(proof: (pid: number, profile: string) => boolean): void {
+  hostSingletonProof = proof;
+}
+
+async function readCompatibleInstancePids(): Promise<Set<number> | null> {
   const registry = path.join(getUserDataDir(), '.dev-instances');
   const names = new Set((await fs.readdir(registry)).map((name) => name.replace(/\.bak$/, '')));
   const compatiblePids = new Set([process.pid]);
@@ -329,7 +337,9 @@ export async function readWorktreeRuntimePaths(): Promise<Set<string> | null> {
         const identity = await readDesktopProcessIdentity(pid);
         if (await readRecord(name) !== raw) return null;
         if (!pidMayBeAlive(pid)) continue;
-        if (identity ? isReusedDesktopInstancePid(record, identity) : startedBeforeBoot(record.startedAtMs)) {
+        const staleRegistration = startedBeforeBoot(record.startedAtMs)
+          && (!identity || (!startedBeforeBoot(identity.startedAtMs) && isLaterProcessThan(record, identity)));
+        if (staleRegistration || (identity && isReusedDesktopInstancePid(record, identity))) {
           reusedInstanceRecords.set(pid, raw);
           continue;
         }
@@ -346,7 +356,7 @@ export async function readWorktreeRuntimePaths(): Promise<Set<string> | null> {
       const match = /-(\d+)$/.exec(target);
       if (!match) return null;
       const pid = Number(match[1]);
-      if (pidMayBeAlive(pid) && !compatiblePids.has(pid)) {
+      if (pidMayBeAlive(pid) && !compatiblePids.has(pid) && !hostSingletonProof?.(pid, getUserDataDir())) {
         const raw = reusedInstanceRecords.get(pid);
         if (!raw) return null;
         try {
@@ -362,6 +372,18 @@ export async function readWorktreeRuntimePaths(): Promise<Set<string> | null> {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return null;
     }
   }
+  return compatiblePids;
+}
+
+export interface ReadWorktreeRuntimePathsOptions {
+  excludeOwnSessionId?: string;
+}
+
+export async function readWorktreeRuntimePaths(
+  options: ReadWorktreeRuntimePathsOptions = {},
+): Promise<Set<string> | null> {
+  const compatiblePids = await readCompatibleInstancePids();
+  if (!compatiblePids) return null;
   const paths = new Set<string>();
   for (const directory of [runtimeRoot(), sharedRuntimeRoot()]) {
     let leases: string[];
@@ -377,6 +399,8 @@ export async function readWorktreeRuntimePaths(): Promise<Set<string> | null> {
         const file = path.join(directory, name);
         const lease = JSON.parse(await fs.readFile(file, 'utf8'));
         if (lease.version !== 1 || typeof lease.path !== 'string') return null;
+        if (options.excludeOwnSessionId !== undefined && lease.pid === process.pid
+          && heldLeaseFiles.get(file) === options.excludeOwnSessionId) continue;
         if (await isAbandonedLease(file, lease, compatiblePids)) continue;
         paths.add(lease.path);
       } catch (error) {
@@ -385,6 +409,52 @@ export async function readWorktreeRuntimePaths(): Promise<Set<string> | null> {
     }
   }
   return paths;
+}
+
+export async function reapAbandonedWorktreeRuntimeLeases(
+  worktreePath: string,
+  assertWriteAllowed?: () => void,
+): Promise<number> {
+  let compatiblePids: Set<number> | null;
+  try {
+    compatiblePids = await readCompatibleInstancePids();
+  } catch {
+    return 0;
+  }
+  if (!compatiblePids) return 0;
+  const target = await physicalWorktreeKey(worktreePath);
+  let reaped = 0;
+  for (const directory of [runtimeRoot(), sharedRuntimeRoot()]) {
+    let names: string[];
+    try {
+      names = await fs.readdir(directory);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      if (!leaseNamePattern.test(name)) continue;
+      const file = path.join(directory, name);
+      try {
+        const lease = JSON.parse(await fs.readFile(file, 'utf8')) as {
+          version?: unknown;
+          pid?: unknown;
+          path?: unknown;
+          processIdentity?: unknown;
+          childPid?: unknown;
+          childPids?: unknown;
+          heartbeatMs?: unknown;
+        };
+        if (lease.version !== 1 || typeof lease.path !== 'string') continue;
+        if (lease.path !== target && await physicalWorktreeKey(lease.path) !== target) continue;
+        if (!(await isAbandonedLease(file, lease, compatiblePids))) continue;
+        assertWriteAllowed?.();
+        await fs.unlink(file);
+        reaped += 1;
+      } catch {
+      }
+    }
+  }
+  return reaped;
 }
 
 export async function reclaimOrphanedWorktreeRuntimeLeases(

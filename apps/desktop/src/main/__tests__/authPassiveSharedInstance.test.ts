@@ -156,7 +156,7 @@ describe('passive shared-userData instance auth isolation', () => {
     expect(migrationHelper).toContain('if (isPassiveSharedUserDataInstance()) return;');
 
     const beforeEnsureReadyStart = bootstrapSource.indexOf(
-      'beforeEnsureReady: async (userId, recovery) => {',
+      'beforeEnsureReady: async (userId, recovery, request) => {',
     );
     const beforeEnsureReadyEnd = bootstrapSource.indexOf(
       '\n    },\n    onReady:',
@@ -189,9 +189,15 @@ describe('passive shared-userData instance auth isolation', () => {
       dbPassiveGuard,
     );
     expect(beforeEnsureReady.indexOf('adoptLocalProfileDatabase(')).toBeGreaterThan(dbPassiveGuard);
-    expect(exclusiveAdoptionGate).toBeGreaterThan(
-      beforeEnsureReady.indexOf('adoptLocalProfileDatabase('),
+    const adoptionDeps = beforeEnsureReady.indexOf(
+      'const localProfileMigrationDeps = createProductionLocalProfileDataMigrationDeps(',
     );
+    expect(adoptionDeps).toBeGreaterThan(dbPassiveGuard);
+    expect(exclusiveAdoptionGate).toBeGreaterThan(adoptionDeps);
+    expect(beforeEnsureReady.indexOf('resolveGuestAdoptionBeforeEnsure(')).toBeGreaterThan(exclusiveAdoptionGate);
+    expect(
+      beforeEnsureReady.indexOf('adoptLocalProfileDatabase(user.id, localProfileMigrationDeps)'),
+    ).toBeGreaterThan(beforeEnsureReady.indexOf('resolveGuestAdoptionBeforeEnsure('));
     const adoptionFailure = beforeEnsureReady.indexOf(
       "if (localProfileMigration.status === 'failed') {",
     );
@@ -287,11 +293,13 @@ describe('passive shared-userData instance auth isolation', () => {
     const logoutBody = sliceBody('export async function logout(): Promise<void> {', '\n}\n');
     const receiptGuardIdx = logoutBody.indexOf('if (isPassiveSharedUserDataInstance()) {');
     expect(receiptGuardIdx).toBeGreaterThan(-1);
-    expect(logoutBody.indexOf('clearAccountDeletionReceipt();')).toBeGreaterThan(receiptGuardIdx);
+    const rejectPassiveIdx = logoutBody.indexOf("'PASSIVE_AUTH_MUTATION_BLOCKED'");
+    expect(rejectPassiveIdx).toBeGreaterThan(receiptGuardIdx);
+    expect(logoutBody.indexOf('commitWithClearedAccountDeletionReceipt(persist);')).toBeGreaterThan(rejectPassiveIdx);
   });
 
   it('receipt 的显式清理不被闸门波及:renderer 主动 dismiss 在 passive 上必须照常生效', () => {
-    const body = sliceBody('export function clearAccountDeletionReceipt(): void {', '\n}\n');
+    const body = sliceBody('export function clearAccountDeletionReceipt(): Promise<void> {', '\n}\n');
     expect(body).not.toContain('isPassiveSharedUserDataInstance');
     expect(body).toContain('removeSafe(ACCOUNT_DELETION_RECEIPT_KEY);');
   });

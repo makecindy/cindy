@@ -69,6 +69,7 @@ function fixture() {
     close: vi.fn(async () => {}),
   } as unknown as AppConnection;
   const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
     owner: () => owner,
     config: () => config,
     readCard,

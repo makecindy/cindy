@@ -1,3 +1,4 @@
+import type { ProjectSkillLinkWrites } from './projectSkillLinkWrites.js';
 import os from 'node:os';
 import path from 'node:path';
 import fs, { promises as fsp } from 'node:fs';
@@ -57,14 +58,13 @@ export interface SharedProjectSkillLinksResult {
 
 interface PrepareProjectOptions {
   workingDir: string;
+  writes?: ProjectSkillLinkWrites;
 }
 
 const SKILL_SCAN_CONCURRENCY = 4;
 const PROJECT_LINKS_CACHE_TTL_MS = 60_000;
 const PROJECT_LINKS_CACHE_MAX_ENTRIES = 64;
 const MAX_WATCHED_SUBDIRS = 256;
-
-let uncacheableFingerprintSeq = 0;
 
 type RealPathCache = Map<string, Promise<string | null>>;
 
@@ -436,6 +436,7 @@ async function cleanupBrokenManagedLinks(
   staleManagedDiscoveryRoots: string[] = [],
   assertMutationAllowed?: () => void,
   realPathCache?: RealPathCache,
+  writes?: ProjectSkillLinkWrites,
 ): Promise<{ changed: boolean; warnings: string[] }> {
   const warnings: string[] = [];
   let entries;
@@ -505,6 +506,8 @@ async function cleanupBrokenManagedLinks(
     }
     try {
       const removed = await withLinkMutation([candidate.name, path.basename(candidate.targetPath)], async () => {
+        if (writes) return writes.remove(candidate.linkPath, file =>
+          linkIdentity(file) === candidate.identity && sourceIdentity(file) === null);
         if (linkIdentity(candidate.linkPath) !== candidate.identity || sourceIdentity(candidate.linkPath) !== null) return false;
         assertMutationAllowed?.();
         fs.unlinkSync(candidate.linkPath);
@@ -513,6 +516,8 @@ async function cleanupBrokenManagedLinks(
       if (removed === true) {
         changed = true;
         realPathCache?.clear();
+      } else if (typeof removed === 'string') {
+        warnings.push('could not remove Skill projection during cleanup: write permission denied');
       } else {
         warnings.push(
           removed === undefined
@@ -520,7 +525,8 @@ async function cleanupBrokenManagedLinks(
             : 'Skill projection changed during cleanup',
         );
       }
-    } catch {
+    } catch (error) {
+      if (writes) throw error;
       warnings.push('could not verify or remove Skill projection during cleanup');
     }
   }
@@ -559,10 +565,19 @@ async function ensureDirectoryLink(
   targetPath: string,
   useRelativeTarget = false,
   assertMutationAllowed?: () => void,
+  writes?: ProjectSkillLinkWrites,
 ): Promise<{ status: LinkStatus; changed: boolean; reason?: string }> {
   const existing = await inspectDirectoryLink(source, targetPath);
   if (existing) return existing;
 
+  const linkTarget = useRelativeTarget && process.platform !== 'win32'
+      ? path.relative(path.dirname(targetPath), source.path)
+      : source.path;
+  if (writes) {
+    const reason = await writes.create(targetPath, linkTarget, () => assertMutationAllowed?.());
+    if (reason !== undefined) return { status: 'error', changed: false, reason };
+    return { status: 'linked', changed: true };
+  }
   assertMutationAllowed?.();
   try {
     await fsp.mkdir(path.dirname(targetPath), { recursive: true });
@@ -572,9 +587,6 @@ async function ensureDirectoryLink(
 
   assertMutationAllowed?.();
   try {
-    const linkTarget = useRelativeTarget && process.platform !== 'win32'
-      ? path.relative(path.dirname(targetPath), source.path)
-      : source.path;
     await fsp.symlink(linkTarget, targetPath, process.platform === 'win32' ? 'junction' : 'dir');
     return { status: 'linked', changed: true };
   } catch (err) {
@@ -588,6 +600,7 @@ async function linkEntriesIntoRoot(
   useRelativeTarget = false,
   assertMutationAllowed?: () => void,
   realPathCache?: RealPathCache,
+  writes?: ProjectSkillLinkWrites,
 ): Promise<{ actions: LinkAction[]; changed: boolean; warnings: string[]; persistentWarnings: string[] }> {
   const actions: LinkAction[] = [];
   const warnings: string[] = [];
@@ -637,7 +650,7 @@ async function linkEntriesIntoRoot(
       return ensureDirectoryLink(entry, targetPath, useRelativeTarget, () => {
         assertMutationAllowed?.();
         if (sourceIdentity(entry.path) !== entry.identity) throw new Error('Skill source changed during link projection');
-      });
+      }, writes);
     }) ?? { status: 'error' as const, changed: false, reason: 'Skill mutation lease is unavailable' };
     if (result.changed) {
       changed = true;
@@ -682,6 +695,16 @@ export async function shouldProjectToClaudeSkills(
   return readSharedGlobalSkillsSettings().crossAgentSyncEnabled;
 }
 
+async function createSkillsRoot(dirPath: string, label: string, warnings: string[]): Promise<boolean> {
+  try {
+    await fsp.mkdir(dirPath, { recursive: true });
+    return true;
+  } catch (error) {
+    warnings.push(`could not create ${label} (${(error as NodeJS.ErrnoException).code ?? 'UNKNOWN'})`);
+    return false;
+  }
+}
+
 export async function prepareSharedGlobalSkillLinks(
   opts: PrepareOptions = {},
 ): Promise<SharedGlobalSkillLinksResult> {
@@ -696,11 +719,15 @@ export async function prepareSharedGlobalSkillLinks(
     || claudeSessionObserved
     || await pathExists(path.join(paths.homeDir, '.claude'));
   opts.assertOwnerStable?.();
-  await fsp.mkdir(paths.sharedSkillsDir, { recursive: true });
-  opts.assertOwnerStable?.();
-  if (claudeProjectionEnabled) {
-    await fsp.mkdir(paths.claudeSkillsDir, { recursive: true });
+  const warnings: string[] = [];
+  const persistentWarnings: string[] = [];
+  if (!await createSkillsRoot(paths.sharedSkillsDir, '~/.agents/skills', warnings)) {
+    opts.assertOwnerStable?.();
+    return { ...paths, changed: false, actions: [], warnings, persistentWarnings };
   }
+  opts.assertOwnerStable?.();
+  const claudeRootReady = claudeProjectionEnabled
+    && await createSkillsRoot(paths.claudeSkillsDir, '~/.claude/skills', warnings);
   const realPathCache: RealPathCache = new Map();
   const [sharedReal, claudeReal, codexReal] = await Promise.all([
     realPathOrNull(paths.sharedSkillsDir, realPathCache),
@@ -711,8 +738,6 @@ export async function prepareSharedGlobalSkillLinks(
   const claudeRootCompare = claudeReal ?? normalizeForCompare(paths.claudeSkillsDir);
   const codexRootCompare = codexReal ?? normalizeForCompare(paths.codexSkillsDir);
 
-  const warnings: string[] = [];
-  const persistentWarnings: string[] = [];
   const actions: LinkAction[] = [];
   let changed = false;
   const managedRoots = Array.from(new Set([
@@ -733,7 +758,7 @@ export async function prepareSharedGlobalSkillLinks(
   );
   changed = sharedCleanup.changed || changed;
   warnings.push(...sharedCleanup.warnings);
-  if (claudeProjectionEnabled) {
+  if (claudeRootReady) {
     const claudeCleanup = await cleanupBrokenManagedLinks(
       paths.claudeSkillsDir,
       managedRoots,
@@ -766,7 +791,7 @@ export async function prepareSharedGlobalSkillLinks(
     changed = changed || claudeToShared.changed;
 
     const codexToClaude = await linkEntriesIntoRoot(
-      codexEntries,
+      claudeRootReady ? codexEntries : [],
       paths.claudeSkillsDir,
       false,
       opts.assertOwnerStable,
@@ -793,7 +818,7 @@ export async function prepareSharedGlobalSkillLinks(
     persistentWarnings.push(SHARED_GLOBAL_SKILL_SYNC_DISABLED_NOTICE);
   }
 
-  if (claudeProjectionEnabled) {
+  if (claudeRootReady) {
     const sharedEntries = await listSkillEntries('shared', paths.sharedSkillsDir, warnings, realPathCache);
     const sharedToClaude = await linkEntriesIntoRoot(
       sharedEntries,
@@ -937,7 +962,7 @@ async function skillRootTreeFingerprint(
 
 export async function sharedGlobalSkillLinksFingerprint(
   opts: Pick<PrepareOptions, 'homeDir' | 'isCrossAgentSyncEnabled'> = {},
-): Promise<string> {
+): Promise<string | null> {
   const paths = sharedGlobalSkillsPaths(opts.homeDir);
   let crossAgentSyncEnabled: boolean | null;
   try {
@@ -959,10 +984,7 @@ export async function sharedGlobalSkillLinksFingerprint(
   const rootFingerprints: RootTreeFingerprint[] = [];
   for (const dir of [paths.sharedSkillsDir, paths.claudeSkillsDir, paths.codexSkillsDir]) {
     const fp = await skillRootTreeFingerprint(dir, budget);
-    if (fp === null) {
-      uncacheableFingerprintSeq += 1;
-      return JSON.stringify(['uncacheable', uncacheableFingerprintSeq]);
-    }
+    if (fp === null) return null;
     rootFingerprints.push(fp);
   }
   return JSON.stringify([crossAgentSyncEnabled, claudeProjectionAllowed, ...rootFingerprints]);
@@ -1037,7 +1059,7 @@ async function prepareProjectSkillLinks(
   isHomeDir: boolean;
 }> {
   const paths = sharedProjectSkillsPaths(opts.workingDir);
-  if (normalizeForCompare(paths.workingDir) === normalizeForCompare(os.homedir())) {
+  if (!opts.writes && normalizeForCompare(paths.workingDir) === normalizeForCompare(os.homedir())) {
     const global = await prepareSharedGlobalSkillLinks({ homeDir: paths.workingDir });
     return {
       result: {
@@ -1091,7 +1113,7 @@ async function prepareProjectSkillLinks(
       managedRoots,
       ['.claude'],
       undefined,
-      realPathCache,
+      realPathCache, opts.writes,
     );
     changed = sharedCleanup.changed || changed;
     warnings.push(...sharedCleanup.warnings);
@@ -1102,7 +1124,7 @@ async function prepareProjectSkillLinks(
       managedRoots,
       ['.agents'],
       undefined,
-      realPathCache,
+      realPathCache, opts.writes,
     );
     changed = claudeCleanup.changed || changed;
     warnings.push(...claudeCleanup.warnings);
@@ -1134,7 +1156,7 @@ async function prepareProjectSkillLinks(
     paths.sharedSkillsDir,
     true,
     undefined,
-    realPathCache,
+    realPathCache, opts.writes,
   );
   actions.push(...claudeToShared.actions);
   warnings.push(...claudeToShared.warnings);
@@ -1145,7 +1167,7 @@ async function prepareProjectSkillLinks(
     paths.claudeSkillsDir,
     true,
     undefined,
-    realPathCache,
+    realPathCache, opts.writes,
   );
   actions.push(...sharedToClaude.actions);
   warnings.push(...sharedToClaude.warnings);
@@ -1166,7 +1188,7 @@ export async function prepareSharedProjectSkillLinks(
   opts: PrepareProjectOptions,
 ): Promise<SharedProjectSkillLinksResult> {
   const paths = sharedProjectSkillsPaths(opts.workingDir);
-  const key = normalizeForCompare(paths.workingDir);
+  const key = (opts.writes ? 'registered:' : '') + normalizeForCompare(paths.workingDir);
   const isHomeNow = key === normalizeForCompare(os.homedir());
   const cached = projectSkillLinksCache.get(key);
   const now = Date.now();

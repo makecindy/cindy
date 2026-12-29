@@ -6,8 +6,19 @@ import type { AgentKind, CatalogModel, ModelInterfaceSnapshot, ModelRegistry } f
 import { getLocalCatalogOverridesSnapshot } from './active-catalog.js';
 
 let storageRoot: () => string | null = () => null;
+const MAX_PIN_CACHE_ENTRIES = 512;
 const cache = new Map<string, Pin>();
 interface Pin { providerId: string; agent: AgentKind; modelId: string; selection: ModelInterfaceSnapshot }
+function rememberPin(key: string, value: Pin, fileBacked: boolean): void {
+  cache.delete(key);
+  cache.set(key, value);
+  if (!fileBacked) return;
+  while (cache.size > MAX_PIN_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
 export function configureSessionModelInterfaceStorage(root: () => string | null): void {
   storageRoot = root;
   cache.clear();
@@ -19,7 +30,11 @@ function location(sessionId: string, identity: string) {
   return { key: `${root ?? 'memory'}:${name}:${model}`, file: root ? path.join(root, name, `${model}.json`) : null };
 }
 function readPin(key: string, file: string | null): Pin | undefined {
-  if (cache.has(key)) return cache.get(key);
+  if (cache.has(key)) {
+    const hit = cache.get(key)!;
+    rememberPin(key, hit, Boolean(file));
+    return hit;
+  }
   if (!file || !fs.existsSync(file)) return;
   if (fs.statSync(file).size > 65536) throw new Error('MODEL_INTERFACE_SNAPSHOT_INVALID');
   const value: Pin = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -27,7 +42,7 @@ function readPin(key: string, file: string | null): Pin | undefined {
       !['claude-code', 'codex', 'pi'].includes(value.agent) || !value.selection ||
       typeof value.selection.profileId !== 'string' || typeof value.selection.route?.baseUrl !== 'string' ||
       !Array.isArray(value.selection.compatibility)) throw new Error('MODEL_INTERFACE_SNAPSHOT_INVALID');
-  cache.set(key, value);
+  rememberPin(key, value, true);
   return value;
 }
 export function assertModelInterfaceAvailable(selection: ModelInterfaceSnapshot, modelId: string, registry?: ModelRegistry): void {
@@ -44,11 +59,76 @@ export function assertModelInterfaceAvailable(selection: ModelInterfaceSnapshot,
       (!matches[0]?.route.interfaces && profile.modelIds && !profile.modelIds.includes(modelId))) throw new Error('MODEL_INTERFACE_RETIRED');
 }
 
+function sameEfforts(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  return a.every((item, index) => item === b[index]);
+}
+
+function sameInterface(pinned: ModelInterfaceSnapshot, current?: ModelInterfaceSnapshot): boolean {
+  return current !== undefined
+    && current.profileId === pinned.profileId
+    && current.api === pinned.api
+    && current.wireModelId === pinned.wireModelId
+    && current.route.baseUrl === pinned.route.baseUrl
+    && current.route.wireProtocol === pinned.route.wireProtocol
+    && current.route.requestPath === pinned.route.requestPath;
+}
+
+function syncReasoningDefaults(
+  result: ModelInterfaceSnapshot,
+  model: CatalogModel,
+  registry?: ModelRegistry,
+): void {
+  if (!registry || registry.schemaVersion < 6) return;
+  if (!sameInterface(result, model.selectedInterface)) return;
+  const profile = registry.interfaceProfiles?.find(p => p.id === result.profileId);
+  const match = registry.models.flatMap(entry => entry.routes
+    .filter(r => r.providerId === result.providerId && r.modelId === model.id))[0];
+  const binding = match?.interfaces?.find(b => b.profileId === result.profileId);
+  if ((binding?.defaults?.supportsReasoning ?? profile?.defaults?.supportsReasoning ?? match?.defaults?.supportsReasoning) === false) {
+    return;
+  }
+  const defaults = { ...result.defaults };
+  let changed = false;
+  if (model.reasoningOverride && model.reasoningOverride !== 'omit') {
+    if (defaults.supportsReasoning === false) {
+      delete defaults.supportsReasoning;
+      changed = true;
+    }
+  } else if (!model.reasoningOverride) {
+    if (defaults.supportsReasoning === false && model.supportsReasoning !== false) {
+      delete defaults.supportsReasoning;
+      changed = true;
+    } else if (defaults.supportsReasoning === true && model.supportsReasoning !== true) {
+      delete defaults.supportsReasoning;
+      changed = true;
+    }
+    if (defaults.efforts !== undefined && !sameEfforts(defaults.efforts, model.efforts)) {
+      delete defaults.efforts;
+      changed = true;
+    }
+    if (defaults.defaultEffort !== undefined && defaults.defaultEffort !== model.defaultEffort) {
+      delete defaults.defaultEffort;
+      changed = true;
+    }
+    if (defaults.reasoningOffEffort !== undefined && defaults.reasoningOffEffort !== model.reasoningOffEffort) {
+      delete defaults.reasoningOffEffort;
+      changed = true;
+    }
+    if (defaults.reasoningRequired !== undefined && defaults.reasoningRequired !== model.reasoningRequired) {
+      delete defaults.reasoningRequired;
+      changed = true;
+    }
+  }
+  if (changed) result.defaults = defaults;
+}
+
 export function sessionModelInterface(
   sessionId: string, providerId: string, agent: AgentKind, model: CatalogModel,
-  registry?: ModelRegistry, legacyWire?: string, options?: { readOnly?: boolean },
+  registry?: ModelRegistry, legacyWire?: string, options?: { readOnly?: boolean; pinnedOnly?: boolean },
 ): ModelInterfaceSnapshot | undefined {
-  const withLocalImageInput = (selection: ModelInterfaceSnapshot): ModelInterfaceSnapshot => {
+  const withLocalImageInput = (selection: ModelInterfaceSnapshot, isPinned: boolean): ModelInterfaceSnapshot => {
     const patch = getLocalCatalogOverridesSnapshot().patches[`${encodeURIComponent(providerId)}:${model.id}`];
     const value = patch && (!patch.agents || patch.agents.includes(agent))
       ? patch.perAgent?.[agent]?.supportsImageInput ?? patch.base?.supportsImageInput
@@ -62,14 +142,16 @@ export function sessionModelInterface(
         } } : {}),
       };
     }
+    if (isPinned) syncReasoningDefaults(result, model, registry);
     return result;
   };
   const { key, file } = location(sessionId, JSON.stringify([providerId, agent, model.id]));
   const previous = readPin(key, file);
   if (previous?.providerId === providerId && previous.agent === agent && previous.modelId === model.id) {
     assertModelInterfaceAvailable(previous.selection, model.id, registry);
-    return withLocalImageInput(previous.selection);
+    return withLocalImageInput(previous.selection, true);
   }
+  if (options?.pinnedOnly) return;
   if (model.interfaceUnavailable) throw new Error('MODEL_INTERFACE_UNAVAILABLE');
   let selection = model.selectedInterface;
   if (legacyWire && !model.userModelConfig?.interfaceId && !model.userModelConfig?.api && !model.userModelConfig?.piApi && !model.userModelConfig?.route) {
@@ -78,7 +160,7 @@ export function sessionModelInterface(
   }
   if (!selection) return;
   assertModelInterfaceAvailable(selection, model.id, registry);
-  if (options?.readOnly) return withLocalImageInput(selection);
+  if (options?.readOnly) return withLocalImageInput(selection, false);
   const pin = { providerId, agent, modelId: model.id, selection: structuredClone(selection) };
   if (file) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -88,8 +170,8 @@ export function sessionModelInterface(
       fs.renameSync(temporary, file);
     } finally { if (fs.existsSync(temporary)) fs.unlinkSync(temporary); }
   }
-  cache.set(key, pin);
-  return withLocalImageInput(selection);
+  rememberPin(key, pin, Boolean(file));
+  return withLocalImageInput(selection, false);
 }
 
 export function removeSessionModelInterface(sessionId: string): void {

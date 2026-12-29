@@ -1,4 +1,9 @@
-import { buildUserProvider, BUNDLED_CATALOG, DEFAULT_CUSTOM_CONTEXT_WINDOW } from '@cindy/model-providers';
+import {
+  buildUserProvider,
+  BUNDLED_CATALOG,
+  DEFAULT_CUSTOM_CONTEXT_WINDOW,
+  parseModelsListResponse,
+} from '@cindy/model-providers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { customProviderSecretStorageKey } from '@/../shared/providerSecrets';
@@ -795,6 +800,46 @@ describe('findWithdrawnCustomProviderModels', () => {
 });
 
 describe('appendDiscoveredCustomProviderModels', () => {
+  it('refreshes an existing MiMo Token Plan connection with ID-only speech models in place', () => {
+    const existing: ProviderRuntimeModelConfig[] = [
+      { id: 'mimo-v2.5', name: 'MiMo V2.5' },
+      { id: 'mimo-v2.5-tts', name: 'My speech', defaultEnabled: false },
+      { id: 'mimo-v2.5-tts-voiceclone', name: 'My clone', mode: 'chat', defaultEnabled: false },
+    ];
+    const discovered = parseModelsListResponse({ data: [
+      { id: 'mimo-v2.5' },
+      { id: 'mimo-v2.5-tts' },
+      { id: 'mimo-v2.5-tts-voiceclone' },
+      { id: 'mimo-v2.5-tts-voicedesign' },
+      { id: 'mimo-v2.5-tts-v2' },
+      { id: 'mimo-v2.5-pro' },
+    ] })!;
+    const { models, addedIds } = appendDiscoveredCustomProviderModels(
+      existing,
+      discovered,
+      'https://token-plan-cn.xiaomimimo.com/v1/models',
+    );
+    expect(addedIds).toEqual(['mimo-v2.5-tts-voicedesign', 'mimo-v2.5-tts-v2', 'mimo-v2.5-pro']);
+    const provider = buildUserProvider({
+      id: 'mimo-token-plan',
+      name: 'MiMo Token Plan',
+      runtimes: {
+        codex: {
+          baseUrl: 'https://token-plan-cn.xiaomimimo.com/v1',
+          wireProtocol: 'openai-chat',
+          models,
+        },
+      },
+    }, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+    expect(provider.audioModels?.map(model => [model.id, model.defaultEnabled]))
+      .toEqual([['mimo-v2.5-tts-voicedesign', true], ['mimo-v2.5-tts', false]]);
+    expect(provider.audioModels?.every(model => model.nativeApi === undefined)).toBe(true);
+    expect(provider.models.codex!.find(model => model.id === 'mimo-v2.5-tts-voiceclone'))
+      .toMatchObject({ mode: 'chat', defaultEnabled: false });
+    for (const id of ['mimo-v2.5', 'mimo-v2.5-pro', 'mimo-v2.5-tts-v2'])
+      expect(provider.models.codex!.find(model => model.id === id)?.mode, id).toBeUndefined();
+  });
+
   it('repairs confirmed OpenRouter discovery wrappers while preserving explicit model fields and manual IDs', () => {
     const existing = [
       { id: 'anthropic/openai/new[1m]', name: 'Wrong wrapper', discoveredMetadata: {}, contextWindow: 64000 },

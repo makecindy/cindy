@@ -61,8 +61,9 @@ describe("model-level default effort", () => {
   });
 });
 
-describe("medium-first defaults", () => {
+describe("high-first defaults", () => {
   it("uses actual capabilities independent of discovery order", () => {
+    expect(defaultEffortForCapabilities(["medium", "high", "max"])).toBe("high");
     expect(defaultEffortForCapabilities(["max", "low", "medium"])).toBe(
       "medium",
     );
@@ -72,7 +73,7 @@ describe("medium-first defaults", () => {
     expect(defaultEffortForCapabilities(["low"])).toBe("low");
     expect(defaultEffortForCapabilities([])).toBeNull();
   });
-  it("keeps the maintained table consistent across harnesses without fabricating medium", () => {
+  it("keeps the maintained table consistent across harnesses without fabricating high", () => {
     for (const model of expandedRegistryEntries(
       rawRegistry as unknown as ModelRegistry,
     )) {
@@ -80,9 +81,14 @@ describe("medium-first defaults", () => {
       expect(model.defaultEffort, model.id).toBe(
         ["moonshotai/kimi-k2.8-preview", "moonshotai/kimi-k3.1-pro",
           "moonshot-kimi-code/k3.1-pro", "moonshotai/kimi-k3.1-pro-highspeed",
-          "moonshot-kimi-code/k3.1-pro-highspeed"].includes(model.id)
+          "moonshot-kimi-code/k3.1-pro-highspeed", "minimax/minimax-m4",
+          "minimax/minimax-m4-highspeed",
+          "aliyun-model-studio-global/kimi-k3.1-pro",
+          "ollama-cloud/kimi-k3.1-pro"].includes(model.id)
           ? "max"
           : [
+              "anthropic/claude-mythos-5-2",
+              "anthropic/claude-mythos-5-1",
               "xai/grok-4.7",
               "xai/grok-4.7-build-fast",
               "google-gemini-api/gemini-4-neon",

@@ -8,8 +8,9 @@ const h = vi.hoisted(() => {
     onStatusChange: null as null | ((status: { state: string }) => void),
     pending: [] as Pending[],
   };
+  const listExecutableMediaModelsSpy = vi.fn(async () => ({ unavailable: [] }));
   const next = () => new Promise((resolve, reject) => { state.pending.push({ resolve, reject }); });
-  return { state, next };
+  return { state, next, listExecutableMediaModelsSpy };
 });
 
 vi.mock('electron', () => ({
@@ -46,6 +47,12 @@ vi.mock('../../secrets/providerSecretStore.js', () => ({
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'http://model-access.example.test' }));
 vi.mock('../../usage/modelPricing.js', () => ({ replaceGatewayModelPricing: () => ({ xd: {} }), trackGatewayModelPricingSync: () => {} }));
 vi.mock('../../usage/referenceModelPricing.js', () => ({ broadcastReferenceModelPricing: () => {} }));
+vi.mock('../../cindy-brain/index.js', () => ({
+  createWindowGhostInstallConsentPrompt: vi.fn(), republishGhostRoster: vi.fn(),
+}));
+vi.mock('../../plugin-market/service.js', () => ({
+  getPluginMarketService: () => ({ reconcileByokBindings: vi.fn(async () => {}), retryByokBinding: vi.fn() }),
+}));
 vi.mock('../byokIpc.js', () => ({ registerByokIpc: () => {} }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: () => {} }));
 vi.mock('../byokRuntime.js', () => ({ createByokRuntime: () => ({ setOwner: () => {}, sync: async () => {}, getStatus: () => ({}) }) }));
@@ -54,7 +61,7 @@ vi.mock('../credentialsStore.js', () => ({ getModelAccessCredentialsStore: () =>
 vi.mock('../../appCapabilities.js', () => ({ getAppCapabilities: () => ({ canUseCindyGateway: true }) }));
 vi.mock('../gatewayKeyRejection.js', () => ({ installCindyGatewayKeyRejectionReporter: () => {}, noteCindyGatewayKeyReplaced: () => {} }));
 vi.mock('../../cindy-brain/ghostSetupChangeBus.js', () => ({ getGhostSetupChangeBus: () => ({ emitAll: () => {} }) }));
-vi.mock('../mediaModels.js', () => ({ listExecutableMediaModels: async () => ({ unavailable: [] }), resetExecutableMediaModelCache: () => {} }));
+vi.mock('../mediaModels.js', () => ({ listExecutableMediaModels: h.listExecutableMediaModelsSpy, resetExecutableMediaModelCache: () => {} }));
 vi.mock('../quotaCredentialState.js', () => ({ cloudQuotaOwnerKey: () => 'owner', noteQuotaCredentialStatus: () => {}, setQuotaCredentialStatusReader: () => {} }));
 vi.mock('../../maker-host/model-disable-store.js', () => ({
   migrateLegacyNamespacedModelDisableOverrides: () => {}, onProviderDisableChange: () => () => {}, readModelDisableOverrides: () => ({}),
@@ -215,6 +222,21 @@ describe('Host XD snapshot authority matches the desktop', () => {
       { authoritative: false, models: ['claude-sonnet-4-5'], paid, embedding: false },
       { authoritative: true, models: both, paid, embedding: false },
     ]);
+  });
+
+  it('passes synced gateway models to media Guide preflight instead of re-fetching /models', async () => {
+    h.listExecutableMediaModelsSpy.mockClear();
+    await desktopRun(async () => {
+      await credentialsReady();
+      answer('ok');
+      await settle();
+    });
+    expect(h.listExecutableMediaModelsSpy).toHaveBeenCalledWith([], {
+      includeDisabled: true,
+      forceRefresh: true,
+      includeSharedImages: false,
+      gatewayModels: payload.models,
+    });
   });
 });
 

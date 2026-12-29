@@ -1,4 +1,5 @@
 import type { GhostPermissionItem } from './ghost.js';
+import { LOCAL_PLUGIN_NAMESPACE } from './pluginIdentity.js';
 
 type PageFeatures = NonNullable<GhostPermissionItem['pageBrowserFeatures']>;
 type Translate = (key: string, args?: Record<string, string>) => string;
@@ -19,12 +20,53 @@ export function pageBrowserFeatureLines(pages: PageFeatures | undefined, t: Tran
   }));
 }
 
+export type PluginIdentitySource = 'public' | 'organization';
+
+export interface PluginIdentityConsentFacts {
+  origin?: string;
+  pluginScope?: PluginIdentitySource;
+  installationSource?: { kind?: string };
+}
+
+export function consentPluginIdentitySource(request: PluginIdentityConsentFacts): PluginIdentitySource | undefined {
+  if (request.pluginScope === 'public' || request.pluginScope === 'organization') return request.pluginScope;
+  if (request.origin === 'market' || request.origin === 'forge') return 'organization';
+  const kind = request.installationSource?.kind;
+  if (kind === 'market') return 'public';
+  return kind === 'official' || kind === 'unknown' || kind === undefined ? undefined : 'organization';
+}
+
+export function installedPluginIdentitySource(ghost: {
+  installationSource?: { kind?: string };
+  namespace?: string | null;
+  publishingSource?: { kind: string; source?: string };
+}, membershipKind?: 'personal' | 'org' | null): PluginIdentitySource {
+  if (ghost.installationSource?.kind === 'market' || ghost.publishingSource?.kind === 'public-market') return 'public';
+  return membershipKind === 'personal' && ghost.namespace === LOCAL_PLUGIN_NAMESPACE
+    && ghost.publishingSource?.kind === 'local' && ghost.publishingSource.source === 'agent-forge' ? 'public' : 'organization';
+}
+
+function isIdentityPermissionItem(item: GhostPermissionItem): boolean {
+  return item.labelKey === 'networkSecretOrganizationIdentity';
+}
+
+export function permissionItemTitle(
+  item: GhostPermissionItem,
+  t: (key: string, args?: Record<string, unknown>) => string,
+  identitySource?: PluginIdentitySource,
+): string {
+  const labelKey = isIdentityPermissionItem(item) && identitySource === 'public' ? 'networkSecretPublicIdentity' : item.labelKey;
+  return t('settings.ghosts.perm.' + labelKey, item.labelArgs);
+}
+
 export function permissionItemDetail(item: GhostPermissionItem, t: (key: string, args?: Record<string, unknown>) => string, summary = false): string | undefined {
   if (item.detailKey !== 'uiHostAccess') {
     return item.detailKey ? t(`settings.ghosts.perm.${item.detailKey}`, item.detailArgs) : undefined;
   }
   const prefix = 'settings.ghosts.perm.hostUi';
   const [subject, id] = (item.detailArgs?.subject ?? '').split(':');
+  if (subject === 'composerPet') return t(`${prefix}.composerPet`);
+  if (subject === 'messageAccess') return t(`${prefix}.messageAccess.${id}`);
   if (subject === 'capability') return t(`${prefix}.capabilities.${id}`);
   if (subject === 'appearance') return t(`${prefix}.fields.${id}`);
   let detail: Record<string, unknown>;

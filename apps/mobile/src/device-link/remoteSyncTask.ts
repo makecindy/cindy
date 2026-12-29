@@ -128,6 +128,7 @@ export async function waitForCachedSubscription(
   cached: boolean,
   subscription: Promise<unknown>,
   isSubscribed: () => boolean,
+  onSlow?: () => void,
 ): Promise<void> {
   let failed = false;
   const settled = subscription.then(
@@ -137,16 +138,24 @@ export async function waitForCachedSubscription(
   if (!cached) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
-  const deadline = Date.now() + 2000;
+  const startedAt = Date.now();
+  const deadline = startedAt + 2000;
   try {
-    await waitForRemoteSync(run.signal, () => new Promise<void>(resolve => {
+    await waitForRemoteSync(run.signal, () => new Promise<void>((resolve, reject) => {
       const check = () => {
-        if (stopped) return;
+        if (stopped || run.signal.aborted) return;
         if (timer !== undefined) clearTimeout(timer);
         if (failed || isSubscribed() || Date.now() >= deadline) {
           stopped = true;
           resolve();
-        } else timer = setTimeout(check, Math.min(50, deadline - Date.now()));
+          return;
+        }
+        if (onSlow && Date.now() - startedAt >= 500) {
+          const notify = onSlow;
+          onSlow = undefined;
+          try { notify(); } catch (error) { stopped = true; reject(error); return; }
+        }
+        timer = setTimeout(check, Math.min(50, deadline - Date.now()));
       };
       check();
       void settled.then(check);

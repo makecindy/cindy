@@ -1,3 +1,15 @@
+export type {
+  ListSparseProfilesResp,
+  WorktreeSparseProfileOption,
+} from '../../shared/worktreeSparseProfile';
+export type {
+  WorktreeBaseRefreshBlockedReason,
+  WorktreeBaseRefreshResult,
+  WorktreeBaseStaleCode,
+  WorktreeBaseStaleInfo,
+} from '../../shared/worktreeBaseRefresh';
+import type { WorktreeBaseStaleInfo } from '../../shared/worktreeBaseRefresh';
+
 export interface WorktreeMeta {
   sessionId: string;
   name: string;
@@ -6,9 +18,12 @@ export interface WorktreeMeta {
   branch: string;
   sourceBranch: string;
   createdAt: string;
+  pendingCommit?: string;
   quarantinePath?: string;
+  sparseProfile?: string;
   multiboxEnv?: Record<string, string>;
   multiboxWarnings?: string[];
+  baseStale?: WorktreeBaseStaleInfo;
 }
 
 export type WorktreeErrorKind =
@@ -28,10 +43,13 @@ export interface WorktreeError {
 }
 
 export interface CreateWorktreeReq {
+  onDemand?: boolean;
+  agentKind?: string;
   sessionId: string;
   baseRepo: string;
   name: string;
   sourceBranch: string;
+  sparseProfile?: string;
 }
 
 export type CreateWorktreeResp =
@@ -49,6 +67,8 @@ export interface DetectCwdResp {
   currentBranch?: string;
   repoRoot?: string;
   supportsRecoveryKeyDiscard?: boolean;
+  supportsOnDemand?: boolean;
+  recommendOnDemand?: boolean;
   supportsCheckout?: boolean;
 }
 

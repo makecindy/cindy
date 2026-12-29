@@ -5,6 +5,11 @@ This inventory applies to Cindy Headless `0.4.3`, based on Cindy upstream commit
 only when the Headless CLI or Harbor adapter can exercise it; vendored source
 alone is not sufficient.
 
+## Pi runtime pin alignment (2026-12-10)
+
+Pi example profiles and the production Pi profile lock follow
+`tools/pi/latest.json` at `1.9.0`.
+
 ## Runtime pin alignment: 2026-12-05
 
 Example and smoke profiles now follow Claude Code `2.1.337` (from

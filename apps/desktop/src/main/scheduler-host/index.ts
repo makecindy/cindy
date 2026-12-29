@@ -4,7 +4,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { and, eq, or } from 'drizzle-orm';
 import { Scheduler, type Logger, type FireContext, type PreRunPluginConfig, type Schedule, type ScheduleRunner, type SchedulerOptions, type Notifier } from '@cindy/maker-scheduler';
-import { isGitlabMrTriggerUrl, isGithubPrTriggerUrl } from '@cindy/maker-scheduler/pr-trigger';
+import { isGithubPrTriggerUrl, timedRoundReadsPrStatus } from '@cindy/maker-scheduler/pr-trigger';
 import type { Maker } from '@cindy/maker-core';
 import type { GhostControlPointResult, GhostScheduleRunPointData } from '../../shared/ghost.js';
 import type { DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
@@ -12,8 +12,9 @@ import type { PluginSkillProjectionRemapTarget } from './hookCommandCore';
 import { schedules, sessions } from '../localDb/schema.js';
 import { isReviewSessionSource } from '../../shared/sessionSource.js';
 import { dbToMakerEngineKind, isPluginEngineKind } from '../../shared/agentKindConversion.js';
-import { assertScheduledHarnessSupported } from '../maker-ipc/scheduledModelSelection';
+import { assertScheduledCompanionModelSupported, assertScheduledHarnessSupported } from '../maker-ipc/scheduledModelSelection';
 import { isDisallowedPluginEngineDeviceId } from '../maker-ipc/pluginEngineSessionAdmission';
+import { effectiveScheduledTargetModel } from '../../shared/scheduledCompanionModel';
 import type { DrizzleScheduleStorage, SchedulerDrizzleDb } from './storage';
 import { ProjectAutomationLoader } from './project-automation-loader';
 import type { TeammateProjectState } from './ownTeammateProject';
@@ -61,11 +62,13 @@ export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
   automationAccount?: Parameters<typeof withPluginAutomationHost>[1];
   captureFireContext?: () => () => void;
   createBackgroundInterval?: SchedulerOptions['createBackgroundInterval'];
+  runInBackground: NonNullable<SchedulerOptions['runInBackground']>;
   canTick?: SchedulerOptions['canTick'];
-  assertScheduleAvailable?: (schedule: Schedule) => void;
+  didSystemSuspendSince?: SchedulerOptions['didSystemSuspendSince'];
+  assertScheduleAvailable?: (schedule: Schedule, operation?: 'create' | 'resume' | 'update', previous?: Schedule) => void;
   assertMutationAdmitted?: () => void;
   noteMutationCommitted?: () => void;
-  validateScheduleModel?: (schedule: Schedule) => Promise<void>;
+  modelGroupExists?: (groupId: string) => boolean;
   beforeAutomaticTimers?: (active: Iterable<Schedule>, deps: Deps) => Promise<void>;
   canManageAutomaticSchedule?: (schedule: Schedule) => boolean;
   projectAutomations?: boolean | 'explicit';
@@ -164,12 +167,32 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
           ctx.assertFireContext?.();
           runtime.assertScheduleAvailable?.(schedule);
           const trigger = schedule.prTrigger;
-          const reconciliation = ctx.timed && trigger &&
-            (isGitlabMrTriggerUrl(trigger.url) || trigger.change !== 'any' || !schedule.preRunHook);
+          const reconciliation = ctx.timed && trigger && timedRoundReadsPrStatus(schedule);
           let refreshedMergedAt: number | null = null;
+          const reconciliationStartedAt = reconciliation ? Date.now() : 0;
           if (reconciliation) {
-            if (!deps.refreshSchedulePr) throw new Error('PR status lookup is unavailable on this host');
-            refreshedMergedAt = await deps.refreshSchedulePr(trigger.url, schedule);
+            try {
+              if (!deps.refreshSchedulePr) throw new Error('PR status lookup is unavailable on this host');
+              refreshedMergedAt = await deps.refreshSchedulePr(trigger.url, schedule);
+            } catch (error) {
+              if (!ctx.signal.aborted) {
+                await ctx.onPreRunHookCompleted?.({
+                  status: 'failed',
+                  decision: 'block',
+                  checkSource: 'pr-status',
+                  exitCode: null,
+                  durationMs: Math.max(0, Date.now() - reconciliationStartedAt),
+                  stdout: '',
+                  stderr: '',
+                  stdoutTruncated: false,
+                  stderrTruncated: false,
+                  timedOut: false,
+                  aborted: false,
+                  error: error instanceof Error ? error.message : String(error),
+                });
+              }
+              throw error;
+            }
           }
           const readPrMergedAt = deps.readPrMergedAt;
           const isPrStatusWatch = ctx.trigger?.source === 'pr-status';
@@ -195,16 +218,34 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
             });
             if (ended) {
               deps.logger.info?.('[scheduler-host] PR follow-up ended after merge', { scheduleId: schedule.id, runId: ctx.runId });
-              return { sessionId: '', skipped: true, resultText: ended };
+              return { sessionId: '', skipped: true, resultText: ended, preRunCheckSucceeded: true };
             }
             ctx.assertFireContext?.();
           }
-          if (reconciliation) return {
-            sessionId: '', skipped: true,
-            ...(isGithubPrTriggerUrl(trigger.url) && trigger.change !== 'any' && schedule.preRunHook?.command.trim()
-              ? { resultText: '[PR_HOOK_STATUS_ONLY] Scheduled round checked PR status only; the pre-run hook was not executed. The hook runs when the selected PR change occurs. Set the trigger to any to run the hook every scheduled round.' }
-              : {}),
-          };
+          if (reconciliation) {
+            const hasPreRunHook = Boolean(schedule.preRunHook?.command.trim());
+            await ctx.onPreRunHookCompleted?.({
+              status: 'skipped',
+              decision: 'skip',
+              checkSource: 'pr-status',
+              exitCode: null,
+              durationMs: Math.max(0, Date.now() - reconciliationStartedAt),
+              checkSucceeded: true,
+              stdout: '',
+              stderr: '',
+              stdoutTruncated: false,
+              stderrTruncated: false,
+              timedOut: false,
+              aborted: false,
+            });
+            return {
+              sessionId: '', skipped: true,
+              preRunCheckSucceeded: true,
+              ...(hasPreRunHook && isGithubPrTriggerUrl(trigger.url) && trigger.change !== 'any'
+                ? { resultText: '[PR_HOOK_STATUS_ONLY] Scheduled round checked PR status only; the pre-run hook was not executed. The hook runs when the selected PR change occurs. Set the trigger to any to run the hook every scheduled round.' }
+                : {}),
+            };
+          }
           const stopped = deps.screenControlPoint
             ? await screenScheduleRun(deps.screenControlPoint, schedule, ctx,
               (errorMsg) => notifyPluginStop(schedule, ctx, errorMsg), deps.onPluginControlApplied)
@@ -227,7 +268,9 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       getMaxConcurrentRuns: () => computeDynamicMaxConcurrentRuns(),
       captureFireContext: runtime.captureFireContext,
       createBackgroundInterval: runtime.createBackgroundInterval,
+      runInBackground: (work) => runtime.runInBackground(work),
       canTick: runtime.canTick,
+      didSystemSuspendSince: runtime.didSystemSuspendSince,
       assertScheduleAvailable: runtime.assertScheduleAvailable,
       assertMutationAdmitted: runtime.assertMutationAdmitted,
       noteMutationCommitted: runtime.noteMutationCommitted,
@@ -238,10 +281,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       instanceId: `${process.pid}:${randomUUID()}`,
       processId: process.pid,
       resolvePreRunPlugin: deps.resolvePreRunPlugin,
-      async validateModelSelection(schedule, previous) {
-        if (runtime.validateScheduleModel) await runtime.validateScheduleModel(schedule);
-        return promptRunner.validateModelSelection(schedule, previous);
-      },
+      validateModelSelection: (schedule, previous) => promptRunner.validateModelSelection(schedule, previous),
       isManagedWorkspaceDir: (dir) => {
         return runtime.dialogueWorkspaceRoots().some((root) => {
           const rel = path.relative(root, dir);
@@ -264,6 +304,11 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
         if (isReviewSessionSource(row?.source)) {
           throw new Error('Review tasks cannot be targets of scheduled automations');
         }
+        if (row && row.status !== 'deleted' && selection.modelGroup?.trim()) {
+          selection = effectiveScheduledTargetModel(selection, runtime.modelGroupExists?.(selection.modelGroup.trim()) ?? false);
+        }
+        assertScheduledCompanionModelSupported(row ? { ...row, agentKind: dbToMakerEngineKind(row.agentKind) } : null,
+          selection);
         if (selection.modelAgentKind === 'acp') {
           if (row?.remoteHostId) {
             throw new Error('SSH automation targets must keep their current Harness');
@@ -289,7 +334,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
         } : null, selection.modelAgentKind, selection.modelAgentDeviceId === undefined
           ? undefined : selection.modelAgentDeviceId || null, selection.providerId);
       },
-      notifyForcedFailure: async ({ scheduleId, runId, errorMsg }) => {
+      notifyForcedFailure: async ({ scheduleId, runId, errorMsg, autoPaused, permissionBlocks }) => {
         const schedule = await storage.get(scheduleId);
         if (!schedule) return;
         const run = (await storage.listRuns(scheduleId, 20)).find((r) => r.id === runId);
@@ -298,6 +343,8 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
           runId,
           errorMsg,
           run,
+          ...(autoPaused ? { autoPaused: true } : {}),
+          ...(permissionBlocks ? { permissionBlocks } : {}),
           now: Date.now(),
           notifier,
           touchUserSendInDb: runtime.touchUserSendInDb,
@@ -345,13 +392,18 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
   async function resumeInterruptedScheduleRun(
     sessionId: string,
     enqueuePrompt: SchedulerQueueDeps['enqueuePrompt'],
+    expectedRunId?: string,
   ) {
     const runner = _promptRunner;
     if (!_scheduler || !runner) return null;
     const continuation = withPluginAutomationHost({
       fire: (schedule, ctx) => runner.fireManualContinuation(schedule, ctx, enqueuePrompt),
     }, runtime.automationAccount);
-    return _scheduler.resumeInterruptedRun(sessionId, runtime.wrapInterruptedRunner?.(continuation) ?? continuation);
+    return _scheduler.resumeInterruptedRun(sessionId, runtime.wrapInterruptedRunner?.(continuation) ?? continuation, expectedRunId);
+  }
+
+  async function canPrecheckBusyPrWatch(schedule: Schedule): Promise<boolean> {
+    return await _promptRunner?.canPrecheckBusyPrWatch(schedule) ?? false;
   }
 
   function getSchedulerIfInitialized(): Scheduler | null {
@@ -402,5 +454,5 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
     _storage = null;
     _loader = null;
   }
-  return { startScheduler, resumeInterruptedScheduleRun, getSchedulerIfInitialized, getScheduler, getScheduleStorage, getScheduleStorageIfInitialized, getProjectAutomationLoader, resetScheduler };
+  return { startScheduler, resumeInterruptedScheduleRun, canPrecheckBusyPrWatch, getSchedulerIfInitialized, getScheduler, getScheduleStorage, getScheduleStorageIfInitialized, getProjectAutomationLoader, resetScheduler };
 }

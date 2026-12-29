@@ -18,7 +18,12 @@ import { collectMobileMarkdownImages } from '@/session/messageMarkdown';
 import { countMobileRenderItemDiffs } from '@/session/messagePresentation';
 import type { RemoteMessage } from '@/session/types';
 import { contentToPreview } from '@/utils/contentPreview';
-import { remoteMessageCompletesTurn, remoteUserMessageIsSynthetic } from '@/session/messageNormalize';
+import {
+  assistantInlineImageUrls,
+  remoteMessageCompletesTurn,
+  remoteUserMessageIsSynthetic,
+} from '@/session/messageNormalize';
+import { readOrcaPersistedSource } from '@/session/orcaCollab';
 
 interface PrefixAsyncQuestionMetadata {
   answeredAskRequestIds: ReadonlySet<string>;
@@ -60,10 +65,12 @@ interface BuildMobileStreamingRenderWindowInput {
   messageStructureToken?: object;
   options: MessageRenderOptions & {
     autoResumePending?: Record<string, unknown> | null;
+    retainSyntheticTriggers?: boolean;
     preserveSourceOrder?: boolean;
     sessionId?: string;
     sessionSource?: string | null;
     pendingQuestionIds?: ReadonlySet<string>;
+    keepHiddenTurnBoundaries?: boolean;
   };
   prefixCache?: MobileStreamingRenderPrefixCacheRef;
   previousPrefix?: MobileStreamingRenderPrefixCache | null;
@@ -107,8 +114,17 @@ export function buildMobileStreamingRenderWindow(
     previousPrefix = prefixCache?.current,
     taskUpdates,
   } = input;
-  const cacheKey = options.pendingQuestionIds === undefined ? baseCacheKey
-    : `${baseCacheKey}:questions:${JSON.stringify([...options.pendingQuestionIds].sort())}`;
+  const projectionKey = options.retainSyntheticTriggers
+    ? `${baseCacheKey}:synthetic-triggers`
+    : options.keepHiddenTurnBoundaries
+      ? `${baseCacheKey}:hidden-turn-boundaries`
+      : baseCacheKey;
+  const questionKey = options.pendingQuestionIds === undefined ? projectionKey
+    : `${projectionKey}:questions:${JSON.stringify([...options.pendingQuestionIds].sort())}`;
+  const cacheKey = options.partialWorkBySourceId?.size
+    ? `${questionKey}:partial-work:${JSON.stringify(Array.from(options.partialWorkBySourceId,
+      ([id, range]) => [id, range.key, range.endedAtMs]))}`
+    : questionKey;
   const sessionId = options.sessionId ?? messages[0]?.sessionId ?? '';
   const trustedPreviousBoundary = trustedStreamingBoundaryPrefix({
     changedIndexes: messageStructureChangedIndexes,
@@ -154,6 +170,11 @@ export function buildMobileStreamingRenderWindow(
         && trustedPreviousBoundary.messages.length === stableAssistantBoundary + 1
         && trustedPreviousBoundary.boundaryMessage === messages[stableAssistantBoundary]
         ? trustedPreviousBoundary.asyncQuestionMeta
+        : undefined,
+      trustedPreviousBoundary?.mode === 'truncated-turn'
+        && trustedPreviousBoundary.messages.length === stableAssistantBoundary + 1
+        && trustedPreviousBoundary.boundaryMessage === messages[stableAssistantBoundary]
+        ? false
         : undefined,
     )
   ) {
@@ -536,9 +557,18 @@ function stableAssistantBoundaryCanSplit(
   cachedPrefixToolUseIds?: ReadonlySet<string>,
   cachedPrefixMarkdownImageUrls?: ReadonlySet<string>,
   cachedPrefixAsyncQuestionMeta?: PrefixAsyncQuestionMetadata,
+  cachedPrefixHasEarlierTurnSeal?: boolean,
 ): boolean {
-  const boundaryText = contentToPreview(messages[boundaryIndex]?.content);
+  const boundaryMessage = messages[boundaryIndex];
+  const boundaryText = contentToPreview(boundaryMessage?.content);
   if (!isDeliveryProseText(boundaryText)) return false;
+  if (
+    boundaryMessage
+    && !remoteMessageCompletesTurn(boundaryMessage)
+    && (cachedPrefixHasEarlierTurnSeal ?? hasEarlierSealedAssistantInTurn(messages, boundaryIndex))
+  ) {
+    return false;
+  }
   if (
     collectMobileMarkdownImages(boundaryText).length > 0
     || prefixHasRelocatedAsyncQuestion(messages, boundaryIndex + 1, cachedPrefixAsyncQuestionMeta)
@@ -581,6 +611,31 @@ function stableAssistantBoundaryCanSplit(
     }
   }
   return true;
+}
+
+function hasSubagentParentUuid(message: RemoteMessage): boolean {
+  const parentUuid = message.agentMeta?.parentUuid;
+  return typeof parentUuid === 'string' && parentUuid.length > 0;
+}
+
+function hasEarlierSealedAssistantInTurn(
+  messages: readonly RemoteMessage[],
+  boundaryIndex: number,
+): boolean {
+  for (let index = boundaryIndex - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (hasSubagentParentUuid(message)) continue;
+    if (
+      message.role === 'user'
+      && message.agentMeta?.delivery !== 'steer'
+      && (isPlanUserBoundary(message) || message.agentMeta?.autoResume === true)
+      && readOrcaPersistedSource(message.content) !== 'worker'
+    ) {
+      return false;
+    }
+    if (remoteMessageCompletesTurn(message)) return true;
+  }
+  return false;
 }
 
 function isPlanToolName(toolName: string): boolean {
@@ -667,8 +722,8 @@ function collectAssistantMarkdownImageUrls(
   for (let index = 0; index < end; index += 1) {
     const message = messages[index];
     if (message.role !== 'assistant') continue;
-    for (const image of collectMobileMarkdownImages(contentToPreview(message.content))) {
-      urls.add(image.url);
+    for (const url of assistantInlineImageUrls(message, contentToPreview(message.content))) {
+      urls.add(url);
     }
   }
   return urls;
@@ -749,9 +804,11 @@ function findLastRootUserMessageIndex(messages: readonly RemoteMessage[], includ
     const message = messages[index];
     if (
       message.role === 'user'
+      && !hasSubagentParentUuid(message)
       && (includeSteering || message.agentMeta?.delivery !== 'steer')
       && isPlanUserBoundary(message)
       && !remoteUserMessageIsSynthetic(message.content)
+      && readOrcaPersistedSource(message.content) !== 'worker'
       && !isAnsweredAsyncQuestionClientId(message.clientId)
     ) {
       return index;

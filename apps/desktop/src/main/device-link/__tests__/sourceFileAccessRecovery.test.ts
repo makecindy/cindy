@@ -180,3 +180,210 @@ describe('attachment read failure keeps its own reason', () => {
     expect(read).toHaveBeenCalledOnce();
   });
 });
+
+describe('concurrent recovery for aliases of the same source file', () => {
+  const source = '/private/wechat/shared.png';
+  const alias = '/private/wechat/./shared.png';
+  const deniedFor = (file: string) => Object.assign(new Error('source denied'), { code: 'EPERM', syscall: 'open', path: file });
+
+  it('prompts once and lets queued and late-failing pre-grant reads retry and succeed', async () => {
+    let authorized = false;
+    const dialog = Promise.withResolvers<string | null>();
+    const lateFailureGate = Promise.withResolvers<void>();
+    const selectFile = vi.fn(async () => {
+      const chosen = await dialog.promise;
+      if (chosen) authorized = true;
+      return chosen;
+    });
+    const readA = vi.fn(async () => {
+      if (!authorized) throw deniedFor(source);
+      return 'a-ok';
+    });
+    const readB = vi.fn(async () => {
+      if (!authorized) throw deniedFor(alias);
+      return 'b-ok';
+    });
+    let lateStarted = false;
+    const readC = vi.fn(async () => {
+      if (!lateStarted) {
+        lateStarted = true;
+        await lateFailureGate.promise;
+        throw deniedFor(source);
+      }
+      return 'c-ok';
+    });
+
+    const pending = withSourceFileAccessRecovery({ selectFile, assertCurrent: () => {} }, () => Promise.all([
+      readWithSourceFileAccessRecovery(source, readA),
+      readWithSourceFileAccessRecovery(alias, readB),
+      readWithSourceFileAccessRecovery(source, readC),
+    ]));
+
+    await vi.waitFor(() => expect(selectFile).toHaveBeenCalledTimes(1));
+    dialog.resolve(source);
+    await vi.waitFor(() => expect(readA).toHaveBeenCalledTimes(2));
+    lateFailureGate.resolve();
+
+    await expect(pending).resolves.toEqual(['a-ok', 'b-ok', 'c-ok']);
+    expect(selectFile).toHaveBeenCalledTimes(1);
+    expect(readB).toHaveBeenCalledTimes(2);
+    expect(readC).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not re-prompt or retry when a read started after authorization still fails with EPERM', async () => {
+    let firstPass = true;
+    const selectFile = vi.fn(async () => source);
+    const readFirst = vi.fn(async () => {
+      if (firstPass) {
+        firstPass = false;
+        throw deniedFor(source);
+      }
+      return 'first-ok';
+    });
+    const postGrantError = deniedFor(source);
+    const readAfter = vi.fn(async () => { throw postGrantError; });
+
+    await withSourceFileAccessRecovery({ selectFile, assertCurrent: () => {} }, async () => {
+      await expect(readWithSourceFileAccessRecovery(source, readFirst)).resolves.toBe('first-ok');
+      await expect(readWithSourceFileAccessRecovery(source, readAfter)).rejects.toBe(postGrantError);
+    });
+    expect(selectFile).toHaveBeenCalledTimes(1);
+    expect(readAfter).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects all concurrent aliases without re-prompting when the first dialog is cancelled', async () => {
+    const dialog = Promise.withResolvers<string | null>();
+    const selectFile = vi.fn(async () => dialog.promise);
+    const readA = vi.fn(async () => { throw deniedFor(source); });
+    const readB = vi.fn(async () => { throw deniedFor(source); });
+
+    const pending = withSourceFileAccessRecovery({ selectFile, assertCurrent: () => {} }, () => Promise.allSettled([
+      readWithSourceFileAccessRecovery(source, readA),
+      readWithSourceFileAccessRecovery(source, readB),
+    ]));
+
+    await vi.waitFor(() => expect(selectFile).toHaveBeenCalledTimes(1));
+    dialog.resolve(null);
+
+    const results = await pending;
+    expect(results).toHaveLength(2);
+    for (const entry of results) {
+      expect(entry.status).toBe('rejected');
+      if (entry.status === 'rejected') {
+        expect(entry.reason).toMatchObject({ code: 'DEVICE_LINK_MEDIA_ACCESS_DENIED' });
+      }
+    }
+    expect(selectFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps distinct Windows files in a case-sensitive directory separate during recovery', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    stat.mockReset();
+    const upper = 'C:\\WeChat\\Report.png';
+    const lower = 'C:\\WeChat\\report.png';
+    const granted = new Set<string>();
+    stat.mockImplementation(async (target: string) => {
+      if (target === upper) return { isFile: () => true, dev: 1n, ino: 42n };
+      if (target === lower) return { isFile: () => true, dev: 1n, ino: 43n };
+      throw new Error('ENOENT');
+    });
+    const selectFile = vi.fn(async (target: string) => {
+      granted.add(target);
+      return target;
+    });
+    const readUpper = vi.fn(async () => {
+      if (!granted.has(upper)) throw deniedFor(upper);
+      return 'upper-ok';
+    });
+    const readLower = vi.fn(async () => {
+      if (!granted.has(lower)) throw deniedFor(lower);
+      return 'lower-ok';
+    });
+    try {
+      const results = await withSourceFileAccessRecovery({ selectFile, assertCurrent: () => {} }, () => Promise.all([
+        readWithSourceFileAccessRecovery(upper, readUpper),
+        readWithSourceFileAccessRecovery(lower, readLower),
+      ]));
+      expect(results).toEqual(['upper-ok', 'lower-ok']);
+      expect(selectFile).toHaveBeenCalledTimes(2);
+      expect(selectFile).toHaveBeenNthCalledWith(1, upper);
+      expect(selectFile).toHaveBeenNthCalledWith(2, lower);
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
+  it('reuses Windows authorization across case variants only when file identity matches', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    stat.mockReset();
+    const upper = 'C:\\WeChat\\Report.png';
+    const lower = 'C:\\WeChat\\report.png';
+    let authorized = false;
+    stat.mockImplementation(async () => ({ isFile: () => true, dev: 1n, ino: 42n }));
+    const selectFile = vi.fn(async (target: string) => {
+      authorized = true;
+      return target;
+    });
+    const readUpper = vi.fn(async () => {
+      if (!authorized) throw deniedFor(upper);
+      return 'upper-ok';
+    });
+    const readLower = vi.fn(async () => {
+      if (!authorized) throw deniedFor(lower);
+      return 'lower-ok';
+    });
+    try {
+      const results = await withSourceFileAccessRecovery({ selectFile, assertCurrent: () => {} }, () => Promise.all([
+        readWithSourceFileAccessRecovery(upper, readUpper),
+        readWithSourceFileAccessRecovery(lower, readLower),
+      ]));
+      expect(results).toEqual(['upper-ok', 'lower-ok']);
+      expect(selectFile).toHaveBeenCalledTimes(1);
+      expect(selectFile).toHaveBeenCalledWith(upper);
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
+  it('interrupts pending selectFile and queued serialization waits when batchSignal aborts', async () => {
+    const firstDialog = Promise.withResolvers<string | null>();
+    const otherFile = '/private/wechat/other.png';
+    const followUpFile = '/private/wechat/followup.png';
+    const selectFile = vi.fn(async (target: string) => {
+      if (target === source) return firstDialog.promise;
+      return target;
+    });
+    const batchController = new AbortController();
+    const readFirst = vi.fn(async () => { throw deniedFor(source); });
+    const readSecond = vi.fn(async () => { throw deniedFor(otherFile); });
+
+    await withSourceFileAccessRecovery({ selectFile, assertCurrent: () => {} }, async () => {
+      const first = readWithSourceFileAccessRecovery(source, readFirst, batchController.signal);
+      await vi.waitFor(() => expect(selectFile).toHaveBeenCalledTimes(1));
+      const second = readWithSourceFileAccessRecovery(otherFile, readSecond, batchController.signal);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      batchController.abort();
+      await expect(first).rejects.toThrow('UPLOAD_CANCELLED');
+      await expect(second).rejects.toThrow('UPLOAD_CANCELLED');
+      expect(selectFile).toHaveBeenCalledTimes(1);
+
+      let grantedFollowUp = false;
+      const readFollowUp = vi.fn(async () => {
+        if (!grantedFollowUp) {
+          grantedFollowUp = true;
+          throw deniedFor(followUpFile);
+        }
+        return 'followup-ok';
+      });
+      await expect(readWithSourceFileAccessRecovery(followUpFile, readFollowUp)).resolves.toBe('followup-ok');
+      expect(selectFile).toHaveBeenCalledTimes(2);
+      expect(selectFile).toHaveBeenNthCalledWith(2, followUpFile);
+    });
+
+    firstDialog.reject(new Error('late dialog error'));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+});

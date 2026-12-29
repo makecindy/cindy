@@ -12,7 +12,7 @@ export function modelDefaultEffort(model: {
 }
 
 export function defaultEffortForCapabilities<T extends string>(efforts: readonly T[]): T | null {
-  for (const preferred of ['medium', 'high', 'low', 'xhigh', 'max', 'minimal', 'ultra']) {
+  for (const preferred of ['high', 'medium', 'low', 'xhigh', 'max', 'minimal', 'ultra', 'persistent']) {
     const supported = efforts.find((effort) => effort === preferred);
     if (supported !== undefined) return supported;
   }
@@ -108,6 +108,7 @@ export const EFFORT_VALUES = [
   'xhigh',
   'max',
   'ultra',
+  'persistent',
 ] as const;
 
 type CatalogEffort = import('./types.js').Effort;
@@ -125,6 +126,11 @@ const EFFORT_ORDER: readonly Effort[] = EFFORT_VALUES;
 export function effortRank(e: Effort): number {
   const i = EFFORT_ORDER.indexOf(e);
   return i === -1 ? EFFORT_ORDER.length : i;
+}
+
+export function orderEffortsForDisplay<T extends string>(efforts: readonly T[]): readonly T[] {
+  if (efforts.some((effort) => effortRank(effort) === EFFORT_ORDER.length)) return efforts;
+  return [...efforts].sort((a, b) => effortRank(a) - effortRank(b));
 }
 
 export function lowestEffort(efforts: readonly Effort[]): Effort | null {
@@ -169,6 +175,9 @@ export function nearestSupportedEffort(
 ): Effort | null {
   if (efforts.includes(effort)) return effort;
   if (effort === 'minimal' && efforts.includes('low')) return 'low';
+  if (effort === 'persistent' && efforts.includes('ultra')) return 'ultra';
+  if (effort === 'persistent' && efforts.includes('max')) return 'max';
+  if (effort === 'persistent' && efforts.includes('xhigh')) return 'xhigh';
   if (effort === 'ultra' && efforts.includes('max')) return 'max';
   if (effort === 'ultra' && efforts.includes('xhigh')) return 'xhigh';
   if (effort === 'max' && efforts.includes('xhigh')) return 'xhigh';

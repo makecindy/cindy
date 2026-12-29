@@ -44,10 +44,22 @@ export default {
     } else await group.check.call(this, page, ui);
     const subject = page.locator('[data-ui-page-subject]');
     const timeline = page.getByTestId('bot-group-timeline');
-    const journal = page.locator('[data-teammate-process]');
-    if (await journal.count()) {
-      const toggle = journal.first().locator(':scope > button');
+    const { data } = this.cases[ui.case];
+    const work = page.getByTestId('bot-group-work');
+    const expandable = page.locator('[data-teammate-process]:not([data-expandable="false"])');
+    if (data.workRemote && data.workState) await expandable.first().waitFor();
+    const firstHasNoDetails = data.workNoStart || ['queued', 'unknown'].includes(data.workState);
+    for (const [index, row] of (await work.all()).entries()) {
+      const processRow = row.locator('[data-teammate-process]');
+      assert.equal(await processRow.count(), 1, 'Each execution has a process row');
+      const isStatic = Boolean(data.threadWork || (index === 0 && firstHasNoDetails));
+      assert.equal(await processRow.getAttribute('data-expandable') === 'false', isStatic, 'Only work without details has a static process row');
+      assert.equal(await processRow.locator(':scope > button').count(), isStatic ? 0 : 1, 'Only expandable rows have a disclosure button');
+    }
+    if (await expandable.count()) {
+      const toggle = expandable.first().locator(':scope > button');
       if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'true', 'Process details are open for the narrow layout checks');
     }
     for (const width of [540, 400]) {
       await subject.evaluate((el, width) => {
@@ -108,6 +120,46 @@ export default {
           ? [row.getAttribute('data-bot-group-message-id')] : [];
       }));
       assert.deepEqual(coveredReceipts, [], `Read receipts must stay clear of the toolbar at ${width}px`);
+      if (ui.case === 'read-receipts-mask') {
+        const hoverIssues = [];
+        for (const id of ['mk-short-read', 'mk-short-sent', 'mk-long']) {
+          const row = page.locator(`[data-bot-group-message-id="${id}"]`);
+          await row.scrollIntoViewIfNeeded();
+          await page.mouse.move(0, 0);
+          await row.hover({ position: { x: 5, y: 5 } });
+          await page.waitForFunction((msgId) => {
+            const el = document.querySelector(`[data-bot-group-message-id="${msgId}"] [data-bot-group-message-actions]`);
+            return el && Number(getComputedStyle(el).opacity) > 0.9;
+          }, id);
+          const hover = await row.evaluate((r, msgId) => {
+            const layoutEl = r.querySelector('.chat-bubble-layout');
+            const layout = layoutEl.getBoundingClientRect();
+            const bubble = r.querySelector('[data-testid="bot-group-self-bubble"]').getBoundingClientRect();
+            const bar = r.querySelector('[data-bot-group-message-actions]').getBoundingClientRect();
+            const mark = r.querySelector('[data-testid="read-receipt"]').getBoundingClientRect();
+            const timeline = document.querySelector('[data-testid="bot-group-timeline"]').getBoundingClientRect();
+            const geo = {
+              id: msgId,
+              mode: layoutEl.dataset.narrowToolbar ?? 'none',
+              barWidth: Math.round(bar.width),
+              barHeight: Math.round(bar.height),
+              insideX: bar.left >= timeline.left - 1 && bar.right <= timeline.right + 1,
+              insideLayoutX: bar.left >= layout.left - 1 && bar.right <= layout.right + 1,
+              insideRowY: bar.top >= bubble.top - 1 && bar.bottom <= bubble.bottom + 1,
+              overlapReceipt: !(bar.right <= mark.left || bar.left >= mark.right || bar.bottom <= mark.top || bar.top >= mark.bottom),
+            };
+            const problems = [];
+            if (geo.mode === 'none') problems.push('fallback');
+            if (geo.barHeight > 36) problems.push('wrapped');
+            if (!geo.insideX || !geo.insideLayoutX || !geo.insideRowY) problems.push('outside');
+            if (geo.overlapReceipt) problems.push('receipt');
+            return { geo, problems };
+          }, id);
+          if (hover.problems.length) hoverIssues.push({ ...hover.geo, problems: hover.problems });
+        }
+        await page.mouse.move(0, 0);
+        assert.deepEqual(hoverIssues, [], `Masked self hover toolbars stay single-row, anchored and clear of read receipts at ${width}px`);
+      }
       assert.ok(geometry.overflow <= 1 && geometry.violations.length === 0,
         `${ui.case} at ${width}px must keep content and controls in its pane: ${JSON.stringify(geometry)}`);
       if (geometry.card && geometry.column <= 480) assert.ok(geometry.card >= geometry.column - 39,

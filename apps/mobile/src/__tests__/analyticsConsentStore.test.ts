@@ -27,6 +27,7 @@ import {
   hydrateAnalyticsConsent,
   isAnalyticsAllowed,
   migrateExistingLoginAsConsented,
+  readPrivacyConsentPermission,
   setAnalyticsEnabled,
   subscribeAnalyticsConsent,
 } from '@/analytics/analyticsConsentStore';
@@ -226,5 +227,19 @@ describe('mobile analytics consent store', () => {
       enabled: true,
       enabledCustomized: false,
     });
+  });
+});
+
+describe('privacy consent permission for diagnostics', () => {
+  it('reports allowed, denied or unknown without treating read failures as refusal', async () => {
+    expect(await readPrivacyConsentPermission()).toBe('denied');
+    await acceptPrivacyConsent();
+    expect(await readPrivacyConsentPermission()).toBe('allowed');
+    asyncStore.set(KEY, JSON.stringify({ consent: false }));
+    expect(await readPrivacyConsentPermission()).toBe('denied');
+    asyncStore.set(KEY, '{broken');
+    expect(await readPrivacyConsentPermission()).toBe('unknown');
+    getItem.mockRejectedValueOnce(new Error('storage unavailable'));
+    expect(await readPrivacyConsentPermission()).toBe('unknown');
   });
 });

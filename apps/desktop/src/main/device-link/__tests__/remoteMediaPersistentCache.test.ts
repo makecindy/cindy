@@ -1,3 +1,4 @@
+import { useIsolatedOutboxRoot } from '../../cindy-media/__tests__/isolatedOutboxRoot.js';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -30,6 +31,7 @@ vi.mock('../broadcast-tap', () => ({
   isDataOwnerBroadcastScopeCurrent: (generation: number) => generation === state.generation,
 }));
 
+import * as ledger from '../../cindy-media/ledger';
 import * as schema from '../../localDb/schema';
 import { listAllBlobRecords, listCacheBlobsByLru } from '../../cindy-media/ledger';
 import { resolveHashRef } from '../../cindy-media/blobStore.desktop';
@@ -65,6 +67,7 @@ beforeEach(async () => {
   peer.mockReset();
   fetchMedia.mockReset().mockImplementation(async () => new Response(new Uint8Array(png)));
   state.root = await fs.mkdtemp(path.join(os.tmpdir(), 'remote-image-cache-'));
+  useIsolatedOutboxRoot(state.root);
   state.owner = 'alice';
   state.generation = 1;
   reopen();
@@ -390,4 +393,93 @@ it('does not refill a cache that was cleared during its background write', async
   invalidateRemoteMediaPersistentWrites();
   await expect(pending).rejects.toThrow('REMOTE_MEDIA_CACHE_CLEARED');
   expect(await listCacheBlobsByLru(state.db, 'remote-media')).toEqual([]);
+});
+
+it('waits for a persistent hit’s ledger write before allowing a new cleanup to reclaim bytes', async () => {
+  const cache = remoteMediaPersistentCache('computer', url)!;
+  await cache.put(png, 'image/png');
+  const [record] = await listAllBlobRecords(state.db);
+  const opened = Promise.withResolvers<void>(), gate = Promise.withResolvers<void>();
+  const touch = ledger.touchBlob;
+  const spy = vi.spyOn(ledger, 'touchBlob').mockImplementationOnce(async (...args) => {
+    opened.resolve();
+    await gate.promise;
+    await touch(...args);
+  });
+  const snapshots = vi.fn(async () => []);
+  const clear = vi.fn();
+  const handlers = createStorageIpcHandlers({ db: state.db, getQueueScanTexts: () => [],
+    loadSnapshotPayloads: snapshots, clearRemoteMediaMemory: clear });
+  const params = { scope: 'remote-media' as const, draftUrls: [], zeroRefHashes: [],
+    evictCacheHashes: [record.hash], deadDirNames: [], cleanTmpFiles: false };
+  const hit = cache.get(1024);
+  try {
+    await Promise.race([opened.promise, hit.then(() => { throw Error('hit did not touch ledger'); })]);
+    const cleanup = handlers.cleanup(params);
+    const expected = Promise.all([
+      expect(hit).rejects.toThrow('REMOTE_MEDIA_CACHE_CLEARED'),
+      expect(cleanup).rejects.toThrow(),
+    ]);
+    await expect(remoteMediaPersistentCache('computer', url)!.put(png, 'image/png'))
+      .rejects.toThrow('REMOTE_MEDIA_CACHE_CLEARED');
+    expect(snapshots).not.toHaveBeenCalled();
+    expect(clear).not.toHaveBeenCalled();
+    gate.resolve();
+    await expected;
+    expect(snapshots).not.toHaveBeenCalled();
+    expect(await listAllBlobRecords(state.db)).toHaveLength(1);
+    await expect(cache.get(1024)).rejects.toThrow('REMOTE_MEDIA_CACHE_CLEARED');
+    expect((await handlers.cleanup(params)).cacheEvicted.deleted).toBe(1);
+    expect(await listAllBlobRecords(state.db)).toEqual([]);
+  } finally {
+    gate.resolve();
+    spy.mockRestore();
+  }
+});
+
+it('holds cleanup until both direct and preview publications have unwound after writing their bytes', async () => {
+  const direct = remoteFileVersionCache('computer', url, {
+    version: 'b'.repeat(64), size: png.length, mimeType: 'image/png',
+  })!;
+  const cache = remoteMediaPersistentCache('another-computer', url)!;
+  const first = Promise.withResolvers<void>(), second = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  const write = blobStore.writeBlob;
+  let writes = 0;
+  const spy = vi.spyOn(blobStore, 'writeBlob').mockImplementation(async params => {
+    const result = await write(params);
+    const gate = ++writes === 1 ? first : second;
+    if (writes === 2) entered.resolve();
+    await gate.promise;
+    return result;
+  });
+  const settled = Promise.withResolvers<void>();
+  const publications = [direct.put(png), cache.put(png, 'image/png')];
+  const results = Promise.allSettled(publications);
+  for (const task of publications) void task.then(() => settled.resolve(), () => settled.resolve());
+  try {
+    await Promise.race([entered.promise, settled.promise.then(() => { throw Error('early publication'); })]);
+    const clear = vi.fn();
+    const snapshots = vi.fn(async () => []);
+    const handlers = createStorageIpcHandlers({ db: state.db, getQueueScanTexts: () => [],
+      loadSnapshotPayloads: snapshots, clearRemoteMediaMemory: clear });
+    const cleanup = handlers.cleanup({ scope: 'remote-media', draftUrls: [], zeroRefHashes: [],
+      evictCacheHashes: [], deadDirNames: [], cleanTmpFiles: false });
+    const failed = expect(cleanup).rejects.toThrow();
+    first.resolve();
+    await settled.promise;
+    await expect(direct.invalidate()).rejects.toThrow('REMOTE_MEDIA_CACHE_CLEARED');
+    expect(snapshots).not.toHaveBeenCalled();
+    expect(clear).not.toHaveBeenCalled();
+    second.resolve();
+    await failed;
+    expect((await results).map(item => item.status)).toEqual(['rejected', 'rejected']);
+    expect(await listCacheBlobsByLru(state.db, 'remote-media')).toEqual([]);
+    expect(clear).toHaveBeenCalledOnce();
+  } finally {
+    first.resolve();
+    second.resolve();
+    await results;
+    spy.mockRestore();
+  }
 });

@@ -41,7 +41,6 @@ import { MainWindowActionButton } from "@/components/MobilePrimitives";
 import { SystemNavigationBack, useSystemNavigationBack } from "@/platform/chrome/SystemNavigationBack";
 import { iconSize, lineHeight, navigationChrome, radius, spacing, typeScale, useTheme } from "@/theme";
 import { useLiquidGlassAvailable } from "./useLiquidGlassAvailable";
-import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
 import {
   HTML_BROWSER_CONTROL_SIZE as size,
   type HtmlBrowserChromeProps,
@@ -61,7 +60,7 @@ function WebsitePreviewChrome(p: HtmlBrowserChromeProps) {
   const { t } = useTranslation();
   const glass = useLiquidGlassAvailable();
   const systemBack = useSystemNavigationBack() && !p.standalone;
-  const sharedStatusRow = usePreviewChromeFrame().sharedStatusRow && !p.standalone;
+  const bottomRight = p.bottomRight ?? p.right;
   const [editing, setEditing] = useState(false);
   const addressText = useNativeState(p.address);
   const addressRef = useRef<TextFieldRef>(null);
@@ -289,7 +288,7 @@ function WebsitePreviewChrome(p: HtmlBrowserChromeProps) {
             position: "absolute",
             bottom: p.bottom + (size + spacing.sm),
             left: p.left,
-            right: p.right,
+            right: bottomRight,
             alignItems: "center",
           }}
         >
@@ -338,9 +337,9 @@ function WebsitePreviewChrome(p: HtmlBrowserChromeProps) {
           position: "absolute",
           bottom: p.bottom,
           left: p.left,
-          right: p.right,
+          right: bottomRight,
           flexDirection: "row",
-          gap: spacing.md,
+          gap: spacing.sm,
         }}
       >
         {

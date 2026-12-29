@@ -12,7 +12,7 @@ const DIALECTS = [
   ['[Origem] ', 'Palavras originais do usuário:', 'Complemento do Agent:', '[Origem da tarefa] ', 'ID da tarefa:'],
 ] as const;
 
-function decodeForwardedRequest(body: string) {
+export function decodeForwardedRequest(body: string) {
   if (!body.startsWith('[')) return null;
   const lines = body.split('\n');
   for (const [sourcePrefix, userPrefix, agentPrefix, taskPrefix, taskIdPrefix] of DIALECTS) {

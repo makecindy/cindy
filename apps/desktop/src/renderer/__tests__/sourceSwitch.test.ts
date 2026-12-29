@@ -609,6 +609,27 @@ describe('isSelectedSourceDisconnected — 会话显式来源断连判定', () =
       }),
     ).toBe(true);
   });
+
+  it('插件引擎 providerId 不在内置 ProviderView 列表中，但不得误判为已断开', () => {
+    expect(
+      isSelectedSourceDisconnected({
+        providers: [view('xd', true)],
+        agent: AGENT,
+        modelId: 'gemini-4-neon',
+        selectedProviderId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        providersLoading: false,
+      }),
+    ).toBe(false);
+    expect(
+      isSelectedSourceDisconnected({
+        providers: [view('xd', true)],
+        agent: AGENT,
+        modelId: MODEL_ID,
+        selectedProviderId: 'acp-plugin:example:harness@xd',
+        providersLoading: false,
+      }),
+    ).toBe(false);
+  });
 });
 
 describe('followedAccountSourceProvider — 账号被拆出后旧任务跟着账号走', () => {

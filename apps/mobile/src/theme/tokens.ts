@@ -65,6 +65,8 @@ export interface ThemeColors {
   borderStrong: string;
   textPrimary: string;
   groupMentionText: string;
+  groupMentionSelfBackground: string;
+  groupMentionSelfForeground: string;
   textSecondary: string;
   textTertiary: string;
   textPlaceholder: string;
@@ -316,6 +318,8 @@ export const lightColors: ThemeColors = {
   borderStrong: '#858581',
   textPrimary: '#0F0F0F',
   groupMentionText: '#1D4ED8',
+  groupMentionSelfBackground: '#3463B1',
+  groupMentionSelfForeground: '#FFFFFF',
   textSecondary: '#4D4D4A',
   textTertiary: '#686864',
   textPlaceholder: '#858581',
@@ -427,6 +431,8 @@ export const darkColors: ThemeColors = {
   borderStrong: '#8A8A8A',
   textPrimary: '#EDEDED',
   groupMentionText: '#93C5FD',
+  groupMentionSelfBackground: '#3463B1',
+  groupMentionSelfForeground: '#FFFFFF',
   textSecondary: '#BDBDBD',
   textTertiary: '#999999',
   textPlaceholder: '#757575',
@@ -477,6 +483,11 @@ export const darkColors: ThemeColors = {
 export const palettes: Record<ThemeMode, ThemeColors> = {
   light: lightColors,
   dark: darkColors,
+};
+
+export const androidWallpaperBlurTint: Record<ThemeMode, string> = {
+  light: '#F9F9F9',
+  dark: '#191919',
 };
 
 const accessibleStatusInks = {
@@ -572,6 +583,7 @@ export const READING_SCALE_VALUES = { xs: 0.88, sm: 0.94, md: 1, lg: 1.12, xl: 1
 export type ReadingScale = keyof typeof READING_SCALE_VALUES;
 export const READING_SCALES = Object.keys(READING_SCALE_VALUES) as ReadingScale[];
 export const DEFAULT_READING_SCALE: ReadingScale = 'md';
+export const MAX_SYSTEM_FONT_SCALE = 1.2;
 
 export const retroKeyboardMaterials = {
   iceblue: {
@@ -730,6 +742,7 @@ export const textStyles = {
 } as const;
 
 export const iconSize = {
+  xxs: 10,
   xs: 12,
   sm: 14,
   md: 16,

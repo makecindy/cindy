@@ -10,6 +10,11 @@ const portraits = {
   dash: '../desktop/resources/legacy-teammate-avatars/dash.png',
   lizi: '../desktop/resources/legacy-teammate-avatars/lizi.png',
 };
+const androidPortraits = {
+  cindy: 'assets/bot-presets/cindy.webp',
+  dash: 'assets/bot-presets/dash.webp',
+  lizi: 'assets/bot-presets/lizi.webp',
+};
 
 function extensionInfo() {
   return {
@@ -81,8 +86,9 @@ module.exports = function withCommunicationNotifications(config) {
     const res = path.join(mod.modRequest.platformProjectRoot, 'app/src/main/res');
     fs.mkdirSync(path.join(res, 'drawable-nodpi'), { recursive: true });
     fs.mkdirSync(path.join(res, 'raw'), { recursive: true });
-    for (const [name, file] of Object.entries(portraits)) {
-      fs.copyFileSync(path.resolve(mod.modRequest.projectRoot, file), path.join(res, 'drawable-nodpi', `cindy_teammate_${name}.png`));
+    for (const [name, file] of Object.entries(androidPortraits)) {
+      fs.rmSync(path.join(res, 'drawable-nodpi', `cindy_teammate_${name}.png`), { force: true });
+      fs.copyFileSync(path.resolve(mod.modRequest.projectRoot, file), path.join(res, 'drawable-nodpi', `cindy_teammate_${name}.webp`));
     }
     fs.writeFileSync(path.join(res, 'raw/cindy_chat_keep.xml'),
       '<resources xmlns:tools="http://schemas.android.com/tools" tools:keep="@drawable/cindy_teammate_*" />');

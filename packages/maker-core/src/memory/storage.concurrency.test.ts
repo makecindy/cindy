@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryStorage } from './storage.js';
+import { MemoryFts } from './fts.js';
 import { MakerMemoryStore } from './store.js';
 import { MemoryError } from './types.js';
 import Database from 'better-sqlite3';
@@ -105,6 +106,173 @@ describe('conditional memory mutations', () => {
       await store.delete(legacy, saved.frontmatter.updatedAt);
       expect(await store.search('uniquememorykeyword')).toEqual([]);
       expect((await store.read(filename)).body).toBe('Original');
+    } finally {
+      db.close();
+    }
+  });
+
+  it.each(['write', 'update', 'writeRaw', 'delete'] as const)(
+    'reads committed shards after the index rename fails during %s', async (operation) => {
+      const db = new Database(':memory:');
+      const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+      const store = new MakerMemoryStore({ storageDir: dir, absWorkdir: dir, db, logger });
+      try {
+        const opened = await store.read(filename);
+        const changed = { ...seed, title: 'Changed', description: 'Changed', body: 'Changed' };
+        const raw = await fs.readFile(path.join(dir, filename), 'utf8');
+        const rename = fs.rename.bind(fs);
+        vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+          if (path.basename(String(to)) === 'MEMORY.md') throw new Error('index unavailable');
+          await rename(from, to);
+        });
+        const mutations = {
+          write: () => store.write({ ...changed, mode: 'update' }),
+          update: () => store.update(filename, opened.frontmatter.updatedAt, changed),
+          writeRaw: () => store.writeRaw(filename, raw.replaceAll('Original', 'Changed')),
+          delete: () => store.delete(filename, opened.frontmatter.updatedAt),
+        };
+        await expect(mutations[operation]()).rejects.toThrow('index unavailable');
+        expect((await store.list()).map((r) => r.body)).toEqual(operation === 'delete' ? [] : ['Changed']);
+        const index = await store.getIndex();
+        expect.soft(index).not.toContain('Original');
+        expect.soft(await store.search('Original')).toEqual([]);
+        if (operation !== 'delete') {
+          expect(index).toContain(`[${filename}] Changed`);
+          expect(await store.search('Changed')).toMatchObject([{ filename }]);
+        } else {
+          expect(index).not.toContain(filename);
+        }
+      } finally {
+        db.close();
+      }
+    },
+  );
+
+  it.each(['upsert', 'delete'] as const)('repairs search after an FTS %s failure with a current markdown index', async (operation) => {
+    const db = new Database(':memory:');
+    const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+    const store = new MakerMemoryStore({ storageDir: dir, absWorkdir: dir, db, logger });
+    try {
+      await store.init();
+      const fault = vi.spyOn(MemoryFts.prototype, operation).mockImplementationOnce(() => {
+        throw new MemoryError('io-error', 'fts unavailable');
+      });
+      if (operation === 'delete') await store.delete(filename);
+      else await store.write({ ...seed, mode: 'update', title: 'Changed', description: 'Changed', body: 'Changed' });
+      expect(fault).toHaveBeenCalledOnce();
+      expect(await store.getIndex()).not.toContain('Original');
+      expect(await store.search('Original')).toEqual([]);
+      if (operation === 'upsert') expect(await store.search('Changed')).toMatchObject([{ filename }]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it.each([false, true])('keeps unrelated hits during a read-only FTS deletion (nativeFileEdits=%s)', async (nativeFileEdits) => {
+    const db = new Database(':memory:');
+    const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+    const store = new MakerMemoryStore({ storageDir: dir, absWorkdir: dir, db, logger, nativeFileEdits });
+    try {
+      await store.write({ ...seed, name: 'other', title: 'Other', description: 'Other', body: 'apple' });
+      db.pragma('query_only = ON');
+      await store.delete(filename);
+      expect(await store.search('apple')).toMatchObject([{ filename: 'user_other.md' }]);
+      expect(await store.search('Original')).toEqual([]);
+      db.pragma('query_only = OFF');
+      expect(await store.search('Original')).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('warns once per read-only FTS outage while retrying every search', async () => {
+    const db = new Database(':memory:');
+    const warn = vi.fn();
+    const logger: Logger = { trace() {}, debug() {}, info() {}, warn, error() {}, fatal() {}, child() { return logger; } };
+    const store = new MakerMemoryStore({ storageDir: dir, absWorkdir: dir, db, logger, nativeFileEdits: true });
+    try {
+      await store.init();
+      const rebuild = vi.spyOn(MemoryFts.prototype, 'rebuild');
+      for (const outage of [1, 2]) {
+        await store.write({ ...seed, mode: 'update', body: `apple${outage}` });
+        db.pragma('query_only = ON');
+        rebuild.mockClear();
+        for (let i = 0; i < 4; i++) {
+          expect(await store.search('Original')).toMatchObject([{ filename }]);
+        }
+        expect(rebuild).toHaveBeenCalledTimes(4);
+        expect(warn).toHaveBeenCalledTimes(outage);
+        db.pragma('query_only = OFF');
+        expect(await store.search('Original')).toMatchObject([{ filename }]);
+        expect(rebuild).toHaveBeenCalledTimes(5);
+      }
+    } finally {
+      db.close();
+    }
+  });
+
+  it('retries a native edit when only the incremental FTS upsert fails', async () => {
+    const db = new Database(':memory:');
+    const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+    const store = new MakerMemoryStore({ storageDir: dir, absWorkdir: dir, db, logger, nativeFileEdits: true });
+    try {
+      expect(await store.search('Original')).toMatchObject([{ filename }]);
+      await fs.writeFile(path.join(dir, filename), 'replacement');
+      vi.spyOn(MemoryFts.prototype, 'upsert').mockImplementationOnce(() => {
+        throw new MemoryError('io-error', 'fts unavailable');
+      });
+      expect(await store.search('replacement')).toMatchObject([{ filename }]);
+      expect(await store.search('Original')).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('does not return an old snippet after a body edit while FTS is read-only', async () => {
+    const db = new Database(':memory:');
+    const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+    const store = new MakerMemoryStore({ storageDir: dir, absWorkdir: dir, db, logger });
+    try {
+      await store.write({ ...seed, mode: 'update', body: 'obsolete' });
+      db.pragma('query_only = ON');
+      await store.write({ ...seed, mode: 'update', body: 'replacement' });
+      expect(await store.search('obsolete')).toEqual([]);
+      db.pragma('query_only = OFF');
+      expect(await store.search('replacement')).toMatchObject([{ filename }]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('repairs search after clearing all shards while FTS is read-only', async () => {
+    const db = new Database(':memory:');
+    const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+    const store = new MakerMemoryStore({ storageDir: dir, absWorkdir: dir, db, logger });
+    try {
+      await store.init();
+      db.pragma('query_only = ON');
+      expect(await store.resetAll()).toEqual({ removedCount: 1 });
+      db.pragma('query_only = OFF');
+      expect(await store.search('Original')).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('repairs a held FTS index again when an ordinary deletion lands during the repair', async () => {
+    const db = new Database(':memory:');
+    const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+    const store = new MakerMemoryStore({ storageDir: dir, absWorkdir: dir, db, logger });
+    try {
+      const opened = await store.read(filename);
+      const held = await store.update(filename, opened.frontmatter.updatedAt, { title: 'Held', description: 'Held', body: 'heldkeyword' }, () => false);
+      const paused = pauseNextRead();
+      const repairing = store.search('heldkeyword');
+      await paused.started;
+      await store.delete(filename, held.frontmatter.updatedAt);
+      paused.release();
+      expect(await repairing).toEqual([]);
+      expect(await store.search('heldkeyword')).toEqual([]);
     } finally {
       db.close();
     }

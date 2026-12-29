@@ -1,5 +1,6 @@
 import { RemoteDesktopActionButton } from "./RemoteDesktopActionButton";
 import type { ReactNode } from "react";
+import { ANDROID_SIDE_TOOLBAR_WIDTH } from "./geometry";
 import { Pressable, ScrollView, StyleSheet, View } from "react-native";
 import {
   Keyboard,
@@ -251,7 +252,7 @@ const makeStyles = (colors: ThemeColors) =>
     rail: {
       flexDirection: "column",
       flex: 1,
-      width: 64,
+      width: ANDROID_SIDE_TOOLBAR_WIDTH,
       justifyContent: "space-around",
     },
     tool: {

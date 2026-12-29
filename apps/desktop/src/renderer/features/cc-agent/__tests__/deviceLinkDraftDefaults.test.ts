@@ -306,6 +306,36 @@ describe('resolveDeviceLinkDraftDefaults', () => {
     expect(sel.permissionMode).toBeUndefined();
   });
 
+  it('被控端返回 ask/default 等价权限档时按目标 capabilities ID 对齐', () => {
+    const askToDefault = resolveDeviceLinkDraftDefaults(
+      caps({
+        permissionModes: [
+          { id: 'default', displayName: 'Default' },
+          { id: 'bypassPermissions', displayName: 'Bypass' },
+        ],
+      }),
+      {
+        model: 'claude-opus-4-8',
+        permissionMode: 'ask',
+      },
+    );
+    expect(askToDefault.permissionMode).toBe('default');
+
+    const defaultToAsk = resolveDeviceLinkDraftDefaults(
+      caps({
+        permissionModes: [
+          { id: 'ask', displayName: 'Default' },
+          { id: 'bypassPermissions', displayName: 'Full access' },
+        ],
+      }),
+      {
+        model: 'claude-opus-4-8',
+        permissionMode: 'default',
+      },
+    );
+    expect(defaultToAsk.permissionMode).toBe('ask');
+  });
+
   it('切到非当前选中模型 → 用被控端 per-model 记忆,而非沿用上一个模型', () => {
     const sel = resolveDeviceLinkDraftDefaults(
       caps(),

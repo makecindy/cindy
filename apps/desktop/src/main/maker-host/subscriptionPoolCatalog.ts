@@ -1,4 +1,4 @@
-import type { Catalog } from '@cindy/model-providers';
+import type { Catalog, CatalogModel } from '@cindy/model-providers';
 import type { SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import { isGeneratedSubscriptionProviderName, subscriptionBrandName } from '../../shared/subscriptionProviderName.js';
 import type { readPool, readProviderBoundAccountIds } from '../subscription-accounts/store.js';
@@ -41,6 +41,13 @@ export function publishSubscriptionPoolProviders(ports: SubscriptionPoolPublishe
   } catch (err) {
     ports.log.warn('publishing subscription providers failed', { err: String(err) });
   }
+}
+
+function withoutMembershipSource(model: CatalogModel, preserveExplicit = false): CatalogModel {
+  if (model.membershipSource === undefined || (preserveExplicit && model.membershipSource === 'user-configured')) return model;
+  const next = { ...model };
+  delete next.membershipSource;
+  return next;
 }
 
 export function projectSubscriptionPoolCatalog(catalog: Catalog, ports: SubscriptionPoolCatalogPorts,
@@ -90,11 +97,18 @@ export function projectSubscriptionPoolCatalog(catalog: Catalog, ports: Subscrip
     const legacy = provider.auth.native === 'codex' && aliases && Object.hasOwn(aliases, provider.id);
     if (provider.id !== 'openai' && provider.subscriptionPool !== 'openai' && !legacy) return provider;
     const pooledModels = ports.readSubscriptionPoolCodexModels(provider.id, accountOptions);
-    if (pooledModels === null) return provider;
+    if (pooledModels === null) {
+      if (provider.subscriptionPool !== 'openai' || !provider.models.pi) return provider;
+      return { ...provider, models: { ...provider.models, pi: provider.models.pi.map(model => withoutMembershipSource(model)) } };
+    }
     const openai = ports.getActiveCatalogWithCodexModels(pooledModels).providers.find(entry => entry.id === 'openai');
     if (!openai) return provider;
     if (provider.id === 'openai') return openai;
-    if (provider.subscriptionPool === 'openai') return { ...provider, models: openai.models };
+    if (provider.subscriptionPool === 'openai') return { ...provider, models: {
+      ...openai.models,
+      ...(openai.models.pi ? { pi: openai.models.pi.map(model => model.membershipSource === 'user-configured'
+        ? withoutMembershipSource(model) : model) } : {}),
+    } };
     const originalAccount = pool?.accounts.find(account => account.id === aliases![provider.id]);
     const keepOriginal = !!ports.readMergedProviderAccount(provider.id) || (
       ports.accountProviderId('openai', aliases![provider.id]) === provider.id
@@ -102,8 +116,13 @@ export function projectSubscriptionPoolCatalog(catalog: Catalog, ports: Subscrip
         || (!!originalAccount && !originalAccount.paused && ports.codexAccountState(provider.id).authenticated))
     );
     return { ...provider, models: Object.fromEntries(provider.agents.map(agent => {
-      const models = new Map((keepOriginal ? provider.models[agent] ?? [] : []).map(model => [model.id, model]));
-      for (const model of openai.models[agent] ?? []) if (!models.has(model.id)) models.set(model.id, model);
+      const original = keepOriginal ? provider.models[agent] ?? [] : [];
+      const pooled = openai.models[agent] ?? [];
+      const combinedPi = agent === 'pi' && original.length > 0 && pooled.length > 0;
+      const models = new Map(original.map(model => [model.id, combinedPi ? withoutMembershipSource(model, true) : model]));
+      for (const model of pooled) if (!models.has(model.id))
+        models.set(model.id, agent === 'pi' && (combinedPi || model.membershipSource === 'user-configured')
+          ? withoutMembershipSource(model) : model);
       return [agent, [...models.values()]];
     })) };
   }) };
@@ -112,9 +131,11 @@ export function projectSubscriptionPoolCatalog(catalog: Catalog, ports: Subscrip
     const imported = lenders.get(provider.id);
     if (!imported) return provider;
     const models = Object.fromEntries(provider.agents.map(agent => {
-      const models = new Map((provider.models[agent] ?? []).map(model => [model.id, model]));
+      const combinedPi = agent === 'pi' && imported.some(source => (source.models.pi?.length ?? 0) > 0);
+      const models = new Map((provider.models[agent] ?? []).map(model =>
+        [model.id, combinedPi ? withoutMembershipSource(model, provider.subscriptionPool !== 'openai') : model]));
       for (const source of imported) for (const model of source.models[agent] ?? [])
-        if (!models.has(model.id)) models.set(model.id, model);
+        if (!models.has(model.id)) models.set(model.id, combinedPi ? withoutMembershipSource(model) : model);
       return [agent, [...models.values()]];
     }));
     return { ...provider, models };

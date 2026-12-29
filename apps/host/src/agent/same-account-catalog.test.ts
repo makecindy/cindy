@@ -142,7 +142,7 @@ async function fixture(t: TestContext) {
     invoke: async () => ({ status: 404, body: {} }), subscribe: () => () => {},
     disableShareAvailability: noWrite,
     send: noWrite, preparePiSkillRuntime: noWrite, createRuntimeSession: noWrite, publish: noWrite,
-    closeRuntimeSession: noWrite, abortRuntimeSession: noWrite, onProjectTaskStatus: noWrite, assertRemoteInputControlBoundary: noWrite, setExtraDirs: noWrite,
+    closeRuntimeSession: noWrite, atContext: noWrite, abortRuntimeSession: noWrite, onProjectTaskStatus: noWrite, assertRemoteInputControlBoundary: noWrite, setExtraDirs: noWrite,
     piSubagent: { control: noWrite, stopDetachedTask: noWrite, getLiveSession: () => undefined },
     isBusyForProjectArchive: () => false, sessionInTurn: () => false, hasPendingInteraction: () => false,
     isSessionClaimed: async () => false,
@@ -272,6 +272,83 @@ test('the directory read discards a successful response after the request is rev
   assert.equal(f.countGets(), 1);
   assert.equal(f.frames.length, 0);
   f.assertReadsOnly(before);
+});
+
+test('an unguarded Host device directory only returns account authority for a complete current account response', { timeout: 5_000 }, async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-account-directory-'));
+  configureHostOwner({ userDataDir: profile, ownerId: owner });
+  commitVolatileAppSession('cloud', owner, true);
+  let directory: AccountDeviceDirectory = { devices: [{ ...device(target), online: false }] };
+  let canRegister = true;
+  let reads = 0;
+  let barrier: ReturnType<typeof gate> | undefined;
+  const http = createServer(async (req, res) => {
+    reads++;
+    assert.equal(req.method, 'GET');
+    assert.equal(req.url, '/api/device-link/devices');
+    await barrier?.wait();
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify(directory));
+  });
+  http.listen(0, '127.0.0.1');
+  await once(http, 'listening');
+  const request = createHostServerApi({
+    token: () => 'synthetic-access', locale: () => 'en',
+    refresh: async () => { assert.fail('Unexpected auth refresh'); },
+    invalidate: async () => { assert.fail('Unexpected auth invalidation'); },
+  });
+  const noWrite = () => { assert.fail('An outbound read attempted a write'); };
+  const host = createHostDeviceLink({
+    profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'fixture',
+    getWsUrl: () => assert.fail('Unexpected socket connection'), getToken: async () => 'synthetic-host', canRegister: () => canRegister,
+    profileHold: () => null,
+    listAccountDeviceViews: guard => requestAccountDeviceDirectory(request, 'http://127.0.0.1:' + (http.address() as AddressInfo).port, guard),
+    deviceDirectory: async () => [],
+    invoke: async () => ({ status: 404, body: {} }), subscribe: () => () => {},
+    disableShareAvailability: noWrite,
+    send: noWrite, preparePiSkillRuntime: noWrite, createRuntimeSession: noWrite, publish: noWrite,
+    closeRuntimeSession: noWrite, atContext: () => assert.fail('Unexpected @ context request'), abortRuntimeSession: noWrite, onProjectTaskStatus: noWrite, assertRemoteInputControlBoundary: noWrite, setExtraDirs: noWrite,
+    piSubagent: { control: noWrite, stopDetachedTask: noWrite, getLiveSession: () => undefined },
+    isBusyForProjectArchive: () => false, sessionInTurn: () => false, hasPendingInteraction: () => false,
+    isSessionClaimed: async () => false,
+  });
+  t.after(async () => {
+    barrier?.release();
+    await host.stop();
+    http.closeAllConnections();
+    await new Promise<void>(resolve => http.close(() => resolve()));
+    commitVolatileAppSession('signed-out', null, true);
+    configureHostOwner({ userDataDir: profile, ownerId: null });
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  const offline = await host.listAccountDevices();
+  assert.equal(offline.accountDirectory, true);
+  assert.deepEqual(offline.devices.map(({ deviceId, online }) => ({ deviceId, online })), [{ deviceId: target, online: false }]);
+  directory = { devices: [] };
+  assert.deepEqual(await host.listAccountDevices(), { devices: [], accountDirectory: true });
+  for (const incomplete of [{ devices: [], partial: true }, {}]) {
+    directory = incomplete;
+    await assert.rejects(host.listAccountDevices(), /Device directory is incomplete/);
+  }
+  for (const nonAccount of [{ devices: [], encryptedOnly: true }, { devices: [], accountDirectory: false }]) {
+    directory = nonAccount;
+    assert.deepEqual(await host.listAccountDevices(), { devices: [] });
+  }
+  directory = { devices: [] };
+  barrier = gate();
+  const registrationLost = host.listAccountDevices();
+  await barrier.entered;
+  canRegister = false;
+  barrier.release();
+  assert.deepEqual(await registrationLost, { devices: [] });
+  canRegister = true;
+  barrier = gate();
+  const accountChanged = assert.rejects(host.listAccountDevices());
+  await barrier.entered;
+  commitVolatileAppSession('cloud', 'synthetic-next-owner', true);
+  barrier.release();
+  await accountChanged;
+  assert.equal(reads, 8);
 });
 
 test('a guarded catalog uses the selected device and does not query Harness status', { timeout: 5_000 }, async t => {

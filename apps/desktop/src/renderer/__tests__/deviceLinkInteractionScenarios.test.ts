@@ -236,6 +236,24 @@ afterEach(() => {
 });
 
 describe('device-link 远程交互往返 — permission', () => {
+  it('重连后逐条答复同一被控任务的并发审批，不向本机发送决定', async () => {
+    const s = openRemoteSession();
+    for (const requestId of ['first', 'second']) {
+      host.seedPending(s, { kind: 'permission', requestId, toolName: 'Read', input: {} });
+    }
+    await makerChatStore.reconcilePendingInteractions(s);
+    expect(makerChatStore.getLightSnapshot(s).pendingPermission?.requestId).toBe('second');
+    makerChatStore.respondToPermission(s, { behavior: 'deny' });
+    await flush();
+    expect(makerChatStore.getLightSnapshot(s).pendingPermission?.requestId).toBe('first');
+    makerChatStore.respondToPermission(s, { behavior: 'allow' });
+    await flush();
+    expect(host.resolved.map(call => call.requestId)).toEqual(['second', 'first']);
+    expect(makerChatStore.getLightSnapshot(s).pendingPermission).toBeNull();
+    expect(local.localResolveInteraction).not.toHaveBeenCalled();
+    expect(local.localGetPendingInteractions).not.toHaveBeenCalled();
+  });
+
   it('远程确认失败只重查当前请求，不影响同一被控端的另一条确认', async () => {
     const failedSession = sid();
     const healthySession = sid();
@@ -428,9 +446,10 @@ describe('device-link Desktop-only 确认 — 控制端只读投影', () => {
       resolve(__dirname, '..', 'features', 'cc-agent', 'CCAgentSessionView.tsx'),
       'utf8',
     );
-    const branchStart = src.indexOf(
-      "{!isSharedTaskPeer(remoteDeviceId ?? '') && (pendingPlanReview ||",
-    );
+    const blocked = src.match(/const composerBlocked = ([^;]+);/)?.[1];
+    expect(blocked).toContain("!isSharedTaskPeer(remoteDeviceId ?? '') && (pendingPlanReview ||");
+    expect(blocked).not.toContain('pendingRemoteDesktopConfirmation');
+    const branchStart = src.indexOf('{composerBlocked ? null :');
     const chatInput = src.indexOf('<ChatInput', branchStart);
     expect(branchStart).toBeGreaterThan(-1);
     expect(chatInput).toBeGreaterThan(branchStart);
@@ -1639,7 +1658,7 @@ describe('远程交互接线不变式', () => {
   it('跨窗口 worktree 写穿只合并目标字段，main 镜像读取共享持久快照', () => {
     const src = read('App.tsx');
     expect(src).toContain('const draft = getDraftForOwnerPreferenceSync(owner.dataOwnerId);');
-    expect(src).toContain('setWorktreePreference(worktreeEnabled === true);');
+    expect(src).toContain('setWorktreePreference(worktreeEnabled === true, worktreeMode);');
     expect(src).not.toContain('patchDraft({ worktreeEnabled: worktreeEnabled === true });');
   });
 

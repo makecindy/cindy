@@ -6,6 +6,7 @@ import {
 } from '@cindy/model-providers';
 
 import type { Effort } from '@/lib/userPreferences.types';
+import type { NewTaskPluginEngineSelection } from '../../../shared/pluginEngines';
 
 function effortRank(effort: string): number {
   return (EFFORT_VALUES as readonly string[]).indexOf(effort);
@@ -31,12 +32,14 @@ export function resolveNewMakerDraftEffort(args: {
   efforts: readonly Effort[];
   defaultEffort: Effort | null;
   effortsUnknown?: boolean;
+  preferModelDefault?: boolean;
 }): Effort | null {
-  const { currentEffort, presetEffort, efforts, defaultEffort, effortsUnknown = false } = args;
+  const { currentEffort, presetEffort, efforts, defaultEffort, effortsUnknown = false, preferModelDefault = false } = args;
   if (efforts.length === 0) return effortsUnknown ? currentEffort : null;
-  const preferred = presetEffort ?? currentEffort;
+  const catalogEffort = defaultEffort && efforts.includes(defaultEffort) ? defaultEffort : null;
+  const preferred = presetEffort ?? (preferModelDefault ? catalogEffort : null) ?? currentEffort;
   if (efforts.includes(preferred)) return preferred;
-  if (defaultEffort && efforts.includes(defaultEffort)) return defaultEffort;
+  if (catalogEffort) return catalogEffort;
   return nearestSupportedEffort(efforts, preferred) ?? efforts[0] ?? currentEffort;
 }
 
@@ -76,4 +79,20 @@ export function savedDraftModelIssue({
   if (!effectiveSource) return 'model';
   const effectiveProvider = providers.find((provider) => provider.id === effectiveSource);
   return effectiveProvider?.modelDiscoveryFailure ? 'source' : null;
+}
+
+export function savedPluginEngineIssue(args: {
+  selection: NewTaskPluginEngineSelection | null | undefined;
+  active: boolean;
+  pending: boolean;
+}): 'loading' | 'source' | null {
+  if (!args.selection || args.active) return null;
+  return args.pending ? 'loading' : 'source';
+}
+
+export function savedPluginEngineSelection(args: {
+  selection: NewTaskPluginEngineSelection | null | undefined;
+  active: NewTaskPluginEngineSelection | null | undefined;
+}): NewTaskPluginEngineSelection | null {
+  return args.active ?? args.selection ?? null;
 }

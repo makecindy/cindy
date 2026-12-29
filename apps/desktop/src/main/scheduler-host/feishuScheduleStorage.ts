@@ -8,6 +8,7 @@ import {
   writeGroupScheduleGrant,
 } from './cindyGroupDeliveryStore.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { readRunNotificationSummaries } from './runNotificationStoreCore.js';
 import { DrizzleScheduleStorage as SharedScheduleStorage } from './storage.js';
 
 const ORPHAN_SWEEP_LIMIT = 16;
@@ -45,8 +46,9 @@ export class FeishuScheduleStorage extends SharedScheduleStorage {
     assertWrite?: ConstructorParameters<typeof SharedScheduleStorage>[3],
     assertCleanupAdmitted?: () => void,
     replyOrigins?: ConstructorParameters<typeof SharedScheduleStorage>[4],
+    modelGroupExists?: ConstructorParameters<typeof SharedScheduleStorage>[5],
   ) {
-    super(getDb, broadcast, withReplanRequestLimit, assertWrite, replyOrigins);
+    super(getDb, broadcast, withReplanRequestLimit, assertWrite, replyOrigins, modelGroupExists);
     if (assertCleanupAdmitted) {
       cleanupAdmission.set(this, assertCleanupAdmitted);
       markSweepPending(this);
@@ -91,6 +93,14 @@ export class FeishuScheduleStorage extends SharedScheduleStorage {
     return super.insertRun(...args);
   }
 
+  override async pruneExpiredSchedules(...args: Parameters<SharedScheduleStorage['pruneExpiredSchedules']>) {
+    const owner = getCurrentDbClientSnapshot();
+    const ids = await super.pruneExpiredSchedules(...args);
+    if (ids.length) markSweepPending(this);
+    if (owner && owner === getCurrentDbClientSnapshot()) await sweepOrphanGrants(this);
+    return ids;
+  }
+
   override async delete(id: string) {
     await sweepOrphanGrants(this);
     const owner = getCurrentDbClientSnapshot();
@@ -132,13 +142,16 @@ export class FeishuScheduleStorage extends SharedScheduleStorage {
     if (!owner || owner !== getCurrentDbClientSnapshot()) return rows;
     const readFeishu = readRunDeliveries();
     const readGroup = readGroupRunDeliveries();
+    const readNotification = readRunNotificationSummaries();
     return rows.map(row => {
       const feishuResult = readFeishu(row.id);
       const groupResult = readGroup(row.id);
-      if (!feishuResult && !groupResult) return row;
+      const notification = readNotification(row.id);
+      if (!feishuResult && !groupResult && !notification) return row;
       const summaries = [
         feishuResult ? deliverySummary(feishuResult) : '',
         groupResult ? groupDeliverySummary(groupResult) : '',
+        notification,
       ].filter(Boolean);
       return {
         ...row,

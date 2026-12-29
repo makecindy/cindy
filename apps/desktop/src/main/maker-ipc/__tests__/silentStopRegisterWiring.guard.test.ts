@@ -12,6 +12,7 @@ import type { DbClient } from '../../localDb/client/DbClient';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../localDb/client/current';
 import * as markers from '../../localDb/sessionActiveTurn';
 import * as schema from '../../localDb/schema';
+import { holdSleepDecision } from '../../sleepAware';
 import { bindSessionUsageAccount } from '../../usage/sessionUsageOwner';
 import { SilentStopAutoResumeGuard } from '../silentStopAutoResume';
 import { handleDesktopSilentStopTurnEnd } from '../silentStopTurnEnd.desktop';
@@ -117,6 +118,7 @@ it.each([
   let persistBarrier = Promise.resolve();
   const register = compileRegister({
     getActiveAppSession, getCurrentDbClientSnapshot, log,
+    holdSleepDecision,
     handleDesktopSilentStopTurnEnd,
     bindSessionUsageAccount,
     sessionTurnObserverDependencies: {}, installSessionTurnObserver: () => noop,
@@ -132,6 +134,7 @@ it.each([
     sessionTurnLeaseTracker: { markTurnEnded: noop },
     notifyGoalIdleAfterTurnSettled: noop,
     hasPendingAgentInteractionForSession: () => false,
+    attemptBotCompactRuntimeRefresh: noop,
     noteClaudeSessionTurnState: noop, settlePendingCredentialSwitch: noop,
     settlePendingSessionRuntimeControlHolder: null, deferredCodexRestartHolder: null,
     gatewayCodexRestartHolder: null, refreshRemoteCodexMcpOnTurnSettledHolder: null,
@@ -150,6 +153,7 @@ it.each([
     settleSilentStopDone: () => { throw new Error('fixture should resume'); },
     surfaceSilentStopExhaustedBanner: () => { throw new Error('fixture should not show a failure banner'); },
     drainPersistQueue: () => persistBarrier, markSessionTurnEndedAfterBarrier: markers.markSessionTurnEndedAfterBarrier,
+    clearHeldTurnEndForAutoResume: noop,
     handleSessionEvent(deps: SessionEventDependencies, _session: Session, event: AgentEvent) {
       if (event.type === 'done') eventReceived.resolve({ deps, event });
     },
@@ -192,6 +196,9 @@ it.each([
       if (replacesTurn) persistBarrier = history.promise;
       try {
         expect(register.reconcileSessionTurnIdle(id, 'fixture')).toBe(true);
+        if (boundary === 'live idle without terminal' || replacesTurn) {
+          expect(runtime.getTurnControlSnapshot().active).toBe(false);
+        }
         if (replacesTurn) {
           wallClock.mockReturnValue(now + 50);
           await runtime.send('next input');

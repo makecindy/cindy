@@ -1,0 +1,3 @@
+{
+  "replyChannels": ["local-db:sessions:dismiss-pending-alerts", "local-db:sessions:touchUserSend"]
+}

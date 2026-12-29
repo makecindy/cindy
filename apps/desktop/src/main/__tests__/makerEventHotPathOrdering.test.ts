@@ -32,6 +32,7 @@ describe('maker:event hot path ordering', () => {
     const js = transpileModule(code, { compilerOptions: { target: ScriptTarget.ES2022 } }).outputText;
     const cleared = vi.fn();
     const dropRetained = vi.fn();
+    const forgetPrewarmed = vi.fn();
     const appliedContextWindowBudgets = new Map<string, number | null>([['departing-task', 300_000]]);
     const pendingSessionContextWindowBudgetReconciles = new Set<string>(['departing-task']);
     const deps = {
@@ -39,6 +40,7 @@ describe('maker:event hot path ordering', () => {
       pendingCredentialSwitchHolder: null, deferredCodexRestartHolder: null,
       gatewayCodexRestartHolder: { onSessionSettled: vi.fn() },
       agentInputCoordinatorHolder: null,
+      agentPrewarmerHolder: { forget: forgetPrewarmed },
       refreshRemoteCodexMcpOnTurnSettledHolder: () => { throw new Error('App session is switching'); },
       gitSnapshotCoordinator: { onSessionClosed: vi.fn() },
       clearOrcaMcpHydrated: vi.fn(), knownNonOrcaSessionIds: new Set(),
@@ -56,6 +58,7 @@ describe('maker:event hot path ordering', () => {
     const cleanup = new Function(...Object.keys(deps), `${js}; return cleanupClosedSessionRuntime;`)(...Object.values(deps));
     expect(() => cleanup({ id: 'departing-task' })).not.toThrow();
     expect(deps.gatewayCodexRestartHolder.onSessionSettled).toHaveBeenCalledOnce();
+    expect(forgetPrewarmed).toHaveBeenCalledWith('departing-task');
     expect(cleared).toHaveBeenCalledWith('departing-task');
     expect(appliedContextWindowBudgets.has('departing-task')).toBe(false);
     expect(pendingSessionContextWindowBudgetReconciles.has('departing-task')).toBe(false);
@@ -63,6 +66,38 @@ describe('maker:event hot path ordering', () => {
     expect(deps.clearLocalCapacityTurnInFlight).toHaveBeenCalledWith('departing-task');
     expect(dropRetained).toHaveBeenCalledWith('departing-task');
     expect(deps.handleAgentIslandSessionClosedAfterCleanup).toHaveBeenCalledWith('departing-task', 'process-closed');
+  });
+
+  it('resets agentPrewarmer on owner boundary teardown and quit', () => {
+    const releaseStart = source.indexOf('export function releaseSessionBindingsForOwnerBoundary(');
+    const releaseEnd = source.indexOf('\n}\n', releaseStart);
+    expect(releaseStart).toBeGreaterThan(-1);
+    expect(source.slice(releaseStart, releaseEnd)).toContain('agentPrewarmerHolder?.reset();');
+
+    const stopStart = source.indexOf('export function stopOrcaIdleWatcher(');
+    const stopEnd = source.indexOf('\n}\n', stopStart);
+    expect(stopStart).toBeGreaterThan(-1);
+    expect(source.slice(stopStart, stopEnd)).toContain('agentPrewarmerHolder?.reset();');
+
+    const teardownStart = bootstrapSource.indexOf('async function teardownAuthAccountBoundary(');
+    const teardownEnd = bootstrapSource.indexOf('\nauthManager.setAccountSwitchTeardown(', teardownStart);
+    expect(teardownStart).toBeGreaterThan(-1);
+    const teardownBody = bootstrapSource.slice(teardownStart, teardownEnd);
+    const resetPrewarmIndex = teardownBody.indexOf('resetAgentPrewarmerForOwnerBoundary();');
+    const shutdownIndex = teardownBody.indexOf("await maker.shutdown({ reason: 'account-boundary' })");
+    expect(resetPrewarmIndex).toBeGreaterThan(-1);
+    expect(shutdownIndex).toBeGreaterThan(resetPrewarmIndex);
+  });
+
+  it('guards agentPrewarmer callbacks against pending app-session boundary switches', () => {
+    const prewarmStart = source.indexOf('const agentPrewarmer = createAgentPrewarmer({');
+    const prewarmEnd = source.indexOf('\n  const botFallbackInputs', prewarmStart);
+    expect(prewarmStart).toBeGreaterThan(-1);
+    const prewarmBlock = source.slice(prewarmStart, prewarmEnd);
+    expect(prewarmBlock).toContain('isAppSessionBoundaryPending()');
+    expect(prewarmBlock).toContain('captureDataOwnerBroadcastScope()');
+    expect(prewarmBlock).toContain('isDataOwnerBroadcastScopeCurrent(ownerScope)');
+    expect(prewarmBlock).toContain('agentPrewarmerHolder = agentPrewarmer;');
   });
 
   it('does not read the guarded Maker during account-boundary remote refresh', () => {
@@ -657,6 +692,16 @@ describe('maker:event hot path ordering', () => {
     expect(resetSource).toContain('silentStopAutoResumeGuard.noteSessionReset(sessionId);');
     expect(resetSource).toContain('interruptedTurnAutoResumeGuard.noteSessionReset(sessionId);');
     expect(resetSource).toContain('autoResumeBookkeeping.teardown(sessionId);');
+    expect(resetSource).toContain('usageLimitAutoResume.noteUserAction(sessionId);');
+    expect(resetSource).toContain('networkRecoveryAutoResume.noteUserAction(sessionId);');
+
+    const cancelWaitStart = source.indexOf('MAKER_INVOKE.INPUT_CANCEL_USAGE_LIMIT_WAIT');
+    const cancelWaitEnd = source.indexOf('MAKER_INVOKE.PERSIST_TURN_ERROR_DEFERRED', cancelWaitStart);
+    expect(cancelWaitStart).toBeGreaterThanOrEqual(0);
+    expect(cancelWaitEnd).toBeGreaterThan(cancelWaitStart);
+    const cancelWaitSource = source.slice(cancelWaitStart, cancelWaitEnd);
+    expect(cancelWaitSource).toContain('usageLimitAutoResume.noteUserAction(sid);');
+    expect(cancelWaitSource).not.toContain('usageLimitAutoResume.clear(sid);');
     const stopAllStart = source.indexOf(
       'registerStopSessionBackgroundTasksHandler(createElectronIpcHandlerRegistry(), {',
     );
@@ -915,8 +960,9 @@ describe('maker:event hot path ordering', () => {
       /const subscriptionQuote\s*=\s*isSubscriptionValueRow\s*\?\s*\(\(sessionProviderForBilling\s*\? getCodexProviderSubscriptionValuePrice\(sessionProviderForBilling, m\.model, pricing, undefined, undefined, 'claude-code'\)\s*: undefined\) \?\? getSubscriptionValuePriceFor\('claude-code', m\.model, pricing\)\)\s*:\s*undefined;/,
     );
     expect(claudeDoneSource).toMatch(
-      /computePriceQuoteTurnMoney\(\s*m\.deltas,\s*subscriptionQuote,\s*m\.segments,\s*\)/,
+      /computePriceQuoteTurnMoney\(\s*m\.deltas,\s*subscriptionQuote,\s*m\.segments,?\s*\)/,
     );
+    expect(claudeDoneSource).toContain('requestBoundaryUnknown: true');
     expect(claudeDoneSource).toContain("turnContext.subscriptionKind === 'claude'");
     expect(claudeDoneSource).toContain('const observedClaudeRoute =');
     expect(claudeDoneSource).toContain('readClaudeSessionRoute(session.id)');

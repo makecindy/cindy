@@ -15,19 +15,23 @@ import {
   MAIN_LOG_RECORD_HEAD_RE,
   RECORD_FORMAT_SENTINEL_MSG,
 } from '../../shared/mainLogRecordFormat';
-import { createLogger, initLogger, setLogLevel } from '../logger';
+import { createLogger, flushMainLogSync, getCurrentMainLogPath, initLogger, setLogLevel } from '../logger';
 import { diagnosticOperation, StallDiagnostics } from '@cindy/device-link';
 import { collectLogs } from '../log-upload/collect';
+import { RELAY_SWITCH_LOG_EVENT, RELAY_SWITCH_LOG_SCOPE, RelaySwitchTrace, relaySwitchReason } from '../remote-agent/relaySwitchLogging';
 import { createSessionStartTimer, logSessionStartTiming } from '../maker-ipc/sessionStartTiming';
 
 import { observeExplicitAbort, receiveExplicitStop } from '../maker-ipc/explicitStopDiagnostics';
 import { createAgentNetSharingDiagnostics } from '../device-link/agentNetSharingDiagnostics';
 
 let logDir = '';
+let logUncaught: NodeJS.UncaughtExceptionListener;
 
 beforeAll(() => {
   logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-logger-format-'));
+  const before = new Set(process.listeners('uncaughtException'));
   initLogger({ isDev: false, level: 'trace', logDir });
+  logUncaught = process.listeners('uncaughtException').find(listener => !before.has(listener))!;
 });
 
 afterAll(() => {
@@ -61,6 +65,39 @@ function recordScopes(content: string): string[] {
 }
 
 describe('main 日志的记录边界（写侧）', () => {
+  it('bounds macOS connect warnings without leaking the exception or hiding fatal errors', () => {
+    const lifecycle = createLogger('lifecycle');
+    const now = vi.spyOn(Date, 'now').mockReturnValue(100_000);
+    const darwin = Object.create(process, { platform: { value: 'darwin' } });
+    try {
+      vi.stubGlobal('process', Object.create(darwin, { type: { value: 'browser' } }));
+      const connect = () => {
+        const err = Object.assign(new Error('PRIVATE_CONNECT_ADDRESS'), { code: 'EADDRNOTAVAIL', syscall: 'connect' });
+        logUncaught(err, 'uncaughtException');
+      };
+      connect();
+      connect();
+      now.mockReturnValue(160_000);
+      connect();
+      const reused = Object.assign(new Error('independent-failure'), { code: 'EADDRNOTAVAIL', syscall: 'connect' });
+      logUncaught(reused, 'uncaughtException');
+      lifecycle.error('unrelated cleanup failed', reused);
+      logUncaught(Object.assign(new Error('bind-failure'), { code: 'EADDRNOTAVAIL', syscall: 'bind' }), 'uncaughtException');
+      vi.stubGlobal('process', darwin);
+      logUncaught(Object.assign(new Error('host-failure'), { code: 'EADDRNOTAVAIL', syscall: 'connect' }), 'uncaughtException');
+      flushMainLogSync();
+      const content = fs.readFileSync(getCurrentMainLogPath(), 'utf8');
+      expect(content).not.toContain('PRIVATE_CONNECT_ADDRESS');
+      expect(content).toContain('[ERROR] [lifecycle] unrelated cleanup failed Error: independent-failure');
+      expect(content.match(/\[WARN \] \[process\] transient network error syscall=connect code=EADDRNOTAVAIL/g)).toHaveLength(2);
+      expect(content).toContain('[FATAL] [process] uncaughtException: Error: bind-failure');
+      expect(content).toContain('[FATAL] [process] uncaughtException: Error: host-failure');
+    } finally {
+      now.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('collects bounded sharing renewal diagnostics without private identifiers or error text', async () => {
     setLogLevel('info');
     try {
@@ -125,6 +162,44 @@ describe('main 日志的记录边界（写侧）', () => {
       expect(rows.map(row => row.operation)).toEqual(['caps', 'open', 'other-remote-agent', 'call:send']);
       expect(JSON.stringify(rows)).not.toContain('PRIVATE_');
     } finally { diagnostics.flush(); setLogLevel('trace'); }
+  });
+
+  it('keeps sanitized account switch records on disk and out of manual and crash uploads', async () => {
+    const originalRun = '12345678-0123-4567-89ab-0123456789ab';
+    const nextRun = 'abcdefab-0123-4567-89ab-0123456789ab';
+    const sensitive = ['PRIVATE_CREDENTIAL', 'PRIVATE_TASK_ID', 'PRIVATE_ACCOUNT_ID', 'PRIVATE_DEVICE_ID',
+      'PRIVATE_MESSAGE', 'PRIVATE_HANDOFF', '/Users/PRIVATE_USER/PRIVATE_PATH', 'PRIVATE_ERROR'];
+    const trace = new RelaySwitchTrace('host', originalRun, relaySwitchReason({
+      code: sensitive[0],
+      message: sensitive.join(' '),
+    }, 'run')).forOpen(nextRun)!;
+    trace.downstream(sensitive[0]);
+    trace.record('handoff', 'attempted');
+    trace.record('handoff', 'failed');
+
+    const disk = await readMainLogContaining(RELAY_SWITCH_LOG_EVENT);
+    const rows = disk.split('\n').filter(line => line.includes(RELAY_SWITCH_LOG_EVENT));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toContain(RELAY_SWITCH_LOG_SCOPE);
+    expect(rows[0]).toContain('"runRef":"abcdefab-0123"');
+    expect(rows[0]).toContain('"previousRunRef":"12345678-0123"');
+    expect(rows[0]).not.toContain('downstreamRunRef');
+    for (const value of [...sensitive, originalRun, nextRun]) expect(rows[0]).not.toContain(value);
+
+    const inputs = {
+      logDir, listDir: (dir: string) => fs.promises.readdir(dir),
+      openFile: async (file: string) => {
+        const data = await fs.promises.readFile(file).catch(() => null);
+        return data && { size: async () => data.length,
+          read: async (offset: number, length: number) => data.subarray(offset, offset + length), close: async () => {} };
+      },
+      now: Date.now, homeDir: '/unused-home', joinPath: path.join, yieldToEventLoop: async () => {},
+    };
+    for (const reason of ['manual', 'crash-immediate', 'crash-backfill'] as const) {
+      const { records, stats } = await collectLogs(inputs, { reason, anchors: [Date.now()] });
+      expect(stats.droppedBySource).toBeGreaterThan(0);
+      expect(records.some(record => record.scope === RELAY_SWITCH_LOG_SCOPE || record.msg.includes(RELAY_SWITCH_LOG_EVENT))).toBe(false);
+    }
   });
 
   it('uploads task start timing with fixed stage names only', async () => {

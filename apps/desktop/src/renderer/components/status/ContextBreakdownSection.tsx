@@ -75,7 +75,7 @@ export function ContextBreakdownSection({
     const fetchBreakdown = async () => {
       try {
         const fetcher = window.electronAPI?.maker?.getContextBreakdown;
-        if (!fetcher) return;
+        if (!fetcher) { setBreakdown(null); return; }
 
         const result = await fetcher(sessionId, {
           reportedContextTokens: contextTokensRef.current,
@@ -86,6 +86,7 @@ export function ContextBreakdownSection({
         setBreakdown(result ?? null);
       } catch {
         if (!active || seq !== reqSeqRef.current) return;
+        setBreakdown(null);
       }
     };
 

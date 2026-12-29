@@ -6,7 +6,7 @@ import {
 import { beginBackgroundWork } from '@/notifications/backgroundWork';
 import { isDurableOutboxHandedOff, type DurableOutboxRecord } from './durableOutbox';
 
-const MAX_BUDGET_MS = 20_000;
+const MAX_BUDGET_MS = 25_000;
 const INITIAL_BUDGET_MS = 8_000;
 
 interface DeliveryWindow {
@@ -76,6 +76,6 @@ export function canDeliverNewSessionInBackground(record: DurableOutboxRecord): b
 }
 
 export function endNewSessionBackgroundDelivery(record: DurableOutboxRecord): void {
-  if (!isDurableOutboxHandedOff(record)) return;
+  if (!isDurableOutboxHandedOff(record) && record.state !== 'failed' && record.cleanupOutcome !== 'cancelled') return;
   windowFor(record)?.end();
 }

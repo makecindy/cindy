@@ -27,10 +27,15 @@ import {
 export * from './projectIcons.js';
 export const PROJECT_ALIASES_GET_CHANNEL = 'sidebar-settings:get-project-aliases';
 export const PROJECT_ALIASES_CHANGED_CHANNEL = 'local-db:project-aliases:changed';
-export const HOST_PROJECT_SETTINGS_VERSION = 11 as const;
+export const PROJECT_IMPORTS_LIST_CHANNEL = 'sidebar-settings:list-project-imports';
+export const PROJECT_IMPORTS_CANCEL_CHANNEL = 'sidebar-settings:cancel-project-import';
+export const PROJECT_IMPORTS_DISMISS_CHANNEL = 'sidebar-settings:dismiss-project-import';
+export const PROJECT_IMPORTS_CHANGED_CHANNEL = 'sidebar-settings:project-imports-changed';
+export const HOST_PROJECT_SETTINGS_VERSION = 12 as const;
 export const HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED = 9 as const;
 export const HOST_PROJECT_SETTINGS_VERSION_BRAND_SYMBOLS = 10 as const;
 export const HOST_PROJECT_SETTINGS_VERSION_RICH_COLORS = 11 as const;
+export const HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT = 12 as const;
 const BRAND_SYMBOLS: ReadonlySet<string> = new Set(['CindyMark', 'BrandArrow']);
 
 export function hostProjectSymbols(settingsVersion: number | undefined) {
@@ -65,8 +70,10 @@ export interface HostProjectAliasesSnapshot {
   settingsSupported?: boolean;
   settingsVersion?: number;
   creationRoot?: string;
+  creationRootSource?: 'setting' | 'inferred' | 'default';
   folderAvailability?: import("./projectCreation.js").ProjectFolderAvailability;
   createdProjectKey?: string;
+  importJob?: import("./projectCreation.js").ProjectImportJob;
   platform: string;
   ownerStamp?: SyncedProjectOrderOwnerStamp;
 }
@@ -262,6 +269,7 @@ export function parseHostProjectAliasesSnapshot(raw: unknown): HostProjectAliase
   }
   return {
     aliases,
+    ...((value.creationRootSource === 'setting' || value.creationRootSource === 'inferred' || value.creationRootSource === 'default') && { creationRootSource: value.creationRootSource }),
     ...(typeof value.creationRoot === 'string' ? { creationRoot: value.creationRoot } : {}),
     ...(typeof value.createdProjectKey === 'string' && projectAliasComparisonKey(value.createdProjectKey, value.platform) ? { createdProjectKey: value.createdProjectKey } : {}),
     ...(value.directories !== undefined ? { directories } : {}),
@@ -427,6 +435,7 @@ function snapshotsEqual(
     a.settingsSupported === b.settingsSupported &&
     a.settingsVersion === b.settingsVersion &&
     a.creationRoot === b.creationRoot &&
+    a.creationRootSource === b.creationRootSource &&
     JSON.stringify(a.directories ?? {}) ===
       JSON.stringify(b.directories ?? {}) &&
     JSON.stringify(a.mutedProjects ?? []) ===

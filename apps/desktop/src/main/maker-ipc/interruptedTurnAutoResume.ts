@@ -1,5 +1,7 @@
+import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
 
+import { isGatewayBudgetRejection } from '../../shared/usageLimitRecovery.js';
 import { hasUserVisibleText } from '../../shared/visibleText.js';
 import type { AgentInputToolLoopDetails, ReconnectHandoff } from '../../shared/agentInputQueue.js';
 import type { ProviderGroupUsageLimit } from '../../shared/providerGroup.js';
@@ -10,13 +12,22 @@ import {
   UPSTREAM_OVERLOAD_REASON,
 } from '@cindy/maker-core';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
-import { isProviderSafetyRefusalError } from '@cindy/maker-shared/error-redaction';
+import {
+  isAcpTransientExecutorStepErrorMessage,
+  isAcpUnreadableMediaRejectionMessage,
+  isProviderSafetyRefusalError,
+  PROVIDER_SAFETY_REFUSAL_REASON,
+  UPSTREAM_SERVER_ERROR_REASON,
+} from '@cindy/maker-shared/error-redaction';
 
 export interface InterruptedTurnErrorSignals {
+  actionRequired?: AcpActionRequiredDetails;
+  errorInstanceId?: string;
   message?: string;
   sdkError?: string;
   reason?: string;
   errorStatus?: number;
+  unreadableMedia?: boolean;
   pendingToolCount?: number;
   recordReconnectHandoff?: (reason: ReconnectHandoff) => void;
   toolLoop?: AgentInputToolLoopDetails;
@@ -24,6 +35,7 @@ export interface InterruptedTurnErrorSignals {
   usageLimit?: boolean;
   usageResetAt?: number;
   providerGroupUsageLimit?: ProviderGroupUsageLimit;
+  providerGroupMemberBlocked?: 'paused' | 'removed';
   codexErrorInfo?: string;
   providerId?: string | null;
   hasRecoverableSessionContext?: boolean;
@@ -68,6 +80,10 @@ export function isAcceptedTurnContinuationOnlyReason(reason: unknown): boolean {
   );
 }
 
+export function isMalformedToolMarkupReason(reason: unknown): boolean {
+  return reason === 'malformed-tool-markup' || reason === 'unexecuted-tool-markup';
+}
+
 export function isUnexpectedWorkerStreamEnd(signals: InterruptedTurnErrorSignals): boolean {
   return signals.reason === 'session_event_loop_crashed'
     && signals.message === 'Session event loop stopped unexpectedly without a terminal event';
@@ -79,12 +95,16 @@ export function isRemoteAgentRouteLostReason(reason: unknown): boolean {
 
 export const ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON = 'acp-transient-entity-not-found';
 export const ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON = 'acp-transient-invalid-argument';
+export const ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON = 'acp-transient-model-catalog';
+export const ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON = 'acp-transient-executor-step';
 
 export function isContinuationOnlyAutoResumeReason(reason: unknown): boolean {
   return isAcceptedTurnContinuationOnlyReason(reason) || isRemoteAgentRouteLostReason(reason)
     || reason === 'session_event_loop_crashed'
     || reason === ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON
-    || reason === ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON;
+    || reason === ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON
+    || reason === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON
+    || reason === ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON;
 }
 
 export function shouldPreserveWaitingContinuationOnlyAutoResume(input: {
@@ -182,6 +202,15 @@ const ACP_TRANSIENT_INVALID_ARGUMENT_RE =
 
 export const ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS = 2;
 
+const ACP_TRANSIENT_MODEL_CATALOG_RE =
+  /\bunknown model key MODEL_PLACEHOLDER_M\d+:\s*model not found\b/;
+
+export const ACP_TRANSIENT_MODEL_CATALOG_MAX_CONSECUTIVE_ATTEMPTS = 2;
+
+export const ACP_TRANSIENT_EXECUTOR_STEP_MAX_CONSECUTIVE_ATTEMPTS = 2;
+
+export const UPSTREAM_SERVER_ERROR_MAX_CONSECUTIVE_ATTEMPTS = 2;
+
 export function isAcpTransientEntityNotFoundError(signals: InterruptedTurnErrorSignals): boolean {
   const status = signals.errorStatus;
   if (signals.providerId !== undefined && !isAntigravityProviderId(signals.providerId)) {
@@ -210,10 +239,77 @@ export function isAcpTransientInvalidArgumentError(signals: InterruptedTurnError
   );
 }
 
+export function isAcpTransientModelCatalogError(signals: InterruptedTurnErrorSignals): boolean {
+  if (signals.providerId !== undefined && !isAntigravityProviderId(signals.providerId)) {
+    return false;
+  }
+  return (
+    signals.reason === 'acp-request-failed' &&
+    signals.errorStatus == null &&
+    typeof signals.message === 'string' &&
+    ACP_TRANSIENT_MODEL_CATALOG_RE.test(signals.message)
+  );
+}
+
+export function isAcpTransientExecutorStepError(signals: InterruptedTurnErrorSignals): boolean {
+  if (signals.providerId !== undefined && !isAntigravityProviderId(signals.providerId)) {
+    return false;
+  }
+  return (
+    signals.reason === 'acp-request-failed' &&
+    signals.errorStatus == null &&
+    typeof signals.message === 'string' &&
+    isAcpTransientExecutorStepErrorMessage(signals.message, signals.reason)
+  );
+}
+
+function isAcpTransientRuntimeError(signals: InterruptedTurnErrorSignals): boolean {
+  return isAcpTransientEntityNotFoundError(signals)
+    || isAcpTransientInvalidArgumentError(signals)
+    || isAcpTransientExecutorStepError(signals);
+}
+
+const ACP_SESSION_PROMPT_ERROR_PREFIX_RE = /^ACP session\/prompt failed \(-?\d+\): /;
+
+export function isAcpUnreadableMediaError(signals: InterruptedTurnErrorSignals): boolean {
+  if (signals.reason !== undefined && signals.reason !== '' && signals.reason !== 'acp-request-failed') return false;
+  if (signals.errorStatus != null && signals.errorStatus !== 400) return false;
+  if (signals.unreadableMedia === true) return true;
+  if (typeof signals.message !== 'string' || signals.message.length === 0) return false;
+  return isAcpUnreadableMediaRejectionMessage(signals.message.replace(ACP_SESSION_PROMPT_ERROR_PREFIX_RE, ''));
+}
+
 export function autoResumeReasonForSignals(signals: InterruptedTurnErrorSignals): string | undefined {
   if (isAcpTransientEntityNotFoundError(signals)) return ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON;
   if (isAcpTransientInvalidArgumentError(signals)) return ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON;
+  if (isAcpTransientModelCatalogError(signals)) return ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON;
+  if (isAcpTransientExecutorStepError(signals)) return ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON;
+  if (
+    signals.codexErrorInfo === 'cyberPolicy' ||
+    signals.codexErrorInfo === 'misalignmentPolicyViolation' ||
+    signals.sdkError === 'content_filter' ||
+    isProviderSafetyRefusalError(typeof signals.message === 'string' ? signals.message : '', signals.reason)
+  ) {
+    return typeof signals.reason === 'string' && isProviderSafetyRefusalError('', signals.reason)
+      ? signals.reason
+      : PROVIDER_SAFETY_REFUSAL_REASON;
+  }
   return typeof signals.reason === 'string' && signals.reason.length > 0 ? signals.reason : undefined;
+}
+
+export function acpTransientRebuildMaxAttemptsForReason(reason: string | undefined): number | undefined {
+  switch (reason) {
+    case ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON:
+      return ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS;
+    case ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON:
+      return ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS;
+    case ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON:
+      return ACP_TRANSIENT_MODEL_CATALOG_MAX_CONSECUTIVE_ATTEMPTS;
+    case ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON:
+      return ACP_TRANSIENT_EXECUTOR_STEP_MAX_CONSECUTIVE_ATTEMPTS;
+    default:
+      return undefined;
+  }
 }
 
 export function shouldPreserveWaitingRuntimeRebuildAutoResume(input: {
@@ -233,7 +329,9 @@ export function shouldPreserveWaitingRuntimeRebuildAutoResume(input: {
 }
 
 export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): boolean {
-  if (isOAuthAccountPoolUnavailableError(signals)) return false;
+  if (signals.reason === ACP_ACTION_REQUIRED_REASON || signals.reason === ACP_POLICY_REFUSAL_REASON) return false;
+  if (isAcpUnreadableMediaError(signals)) return false;
+  if (isOAuthAccountPoolUnavailableError(signals) || isGatewayBudgetRejection(signals)) return false;
   const reason = typeof signals.reason === 'string' ? signals.reason : '';
   if (
     signals.codexErrorInfo === 'cyberPolicy' ||
@@ -243,16 +341,17 @@ export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): bo
   ) {
     return false;
   }
+  if (signals.toolLoop || signals.outputLimit) return false;
   if (
     reason === UPSTREAM_OVERLOAD_REASON ||
     reason === 'acp-overloaded' ||
     reason === 'empty-response' ||
-    reason === 'malformed-tool-markup' ||
+    isMalformedToolMarkupReason(reason) ||
     isAcceptedTurnContinuationOnlyReason(reason)
   ) {
     return true;
   }
-  if (reason.length > 0 && reason !== 'acp-request-failed') return false;
+  if (reason.length > 0 && reason !== 'acp-request-failed' && reason !== UPSTREAM_SERVER_ERROR_REASON) return false;
   if (
     signals.usageLimit === true ||
     signals.codexErrorInfo === 'usageLimitExceeded' ||
@@ -263,10 +362,12 @@ export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): bo
   const status = signals.errorStatus;
   if (DETERMINISTIC_NON_RETRYABLE_SDK_ERRORS.has(signals.sdkError ?? '')) return false;
   if (DETERMINISTIC_NON_RETRYABLE_CODEX_ERRORS.has(signals.codexErrorInfo ?? '')) return false;
-  if (isAcpTransientEntityNotFoundError(signals) || isAcpTransientInvalidArgumentError(signals)) {
+  if (isAcpTransientModelCatalogError(signals)) return true;
+  if (isAcpTransientRuntimeError(signals)) {
     return signals.hasRecoverableSessionContext !== false;
   }
   if (status !== undefined && status >= 400 && status < 500) return false;
+  if (reason === UPSTREAM_SERVER_ERROR_REASON) return true;
   if ([502, 503, 504, 529].includes(status ?? 0)) return true;
   if (isStreamTruncationError(signals)) return true;
   const message = signals.message;
@@ -341,6 +442,7 @@ interface SessionGuardState {
   lastTurnStartAt: number;
   lastUserSendAt: number;
   currentAttemptToken: number | null;
+  attemptsAtDispatch: number;
   pendingAttemptToken: number | null;
   sourceSwitched: boolean;
   exhaustedWarned: boolean;
@@ -459,6 +561,7 @@ export class InterruptedTurnAutoResumeGuard {
         lastTurnStartAt: 0,
         lastUserSendAt: 0,
         currentAttemptToken: null,
+        attemptsAtDispatch: 0,
         pendingAttemptToken: null,
         sourceSwitched: false,
         exhaustedWarned: false,
@@ -492,7 +595,10 @@ export class InterruptedTurnAutoResumeGuard {
   noteSourceSwitched(sessionId: string, attemptToken: number): void {
     if (this.noteProgress(sessionId, attemptToken)) {
       const s = this.sessions.get(sessionId);
-      if (s) s.sourceSwitched = true;
+      if (s) {
+        s.sourceSwitched = true;
+        s.attemptsAtDispatch = 0;
+      }
     }
   }
 
@@ -535,9 +641,12 @@ export class InterruptedTurnAutoResumeGuard {
     return true;
   }
 
-  noteAttemptSettled(sessionId: string, attemptToken: number): boolean {
+  noteAttemptSettled(sessionId: string, attemptToken: number, terminalReason?: string): boolean {
     const s = this.sessions.get(sessionId);
     if (!s || s.currentAttemptToken !== attemptToken) return false;
+    if (isMalformedToolMarkupReason(terminalReason)) {
+      s.consecutiveAttempts = Math.max(s.consecutiveAttempts, s.attemptsAtDispatch);
+    }
     s.currentAttemptToken = null;
     s.pendingAttemptToken = null;
     return true;
@@ -632,6 +741,7 @@ export class InterruptedTurnAutoResumeGuard {
     s.sessionTotalResumes += 1;
     const attemptToken = s.sessionTotalResumes;
     s.currentAttemptToken = attemptToken;
+    s.attemptsAtDispatch = s.consecutiveAttempts;
     s.pendingAttemptToken = attemptToken;
     const attempt = s.consecutiveAttempts;
     const delayMs = interruptedTurnResumeDelayMs(attempt, this.deps.random);

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -45,7 +45,7 @@ describe('migrateGhostLibrary', () => {
     await fs.promises.rm(tmp, { recursive: true, force: true });
   });
 
-  const run = () =>
+  const run = (afterBinding = () => {}) =>
     migrateGhostLibrary({
       ghostId: GHOST_ID,
       fromRoot,
@@ -53,6 +53,7 @@ describe('migrateGhostLibrary', () => {
       deps,
       applyBinding: async (c) => {
         appliedBindings.push(c);
+        afterBinding();
         return { ok: true };
       },
     });
@@ -81,6 +82,19 @@ describe('migrateGhostLibrary', () => {
       expect(appliedBindings).toEqual([]);
     }
     expect(fs.existsSync(path.join(fromRoot, 'canvases', 'c1', 'a.png'))).toBe(true);
+  });
+
+  it('keeps the committed binding and preserves the source when the cleanup lease expires', async () => {
+    let current = true;
+    deps.assertCurrent = () => { if (!current) throw new Error('lease expired'); };
+    const warn = vi.fn();
+    deps.log = { info: vi.fn(), warn };
+    await expect(run(() => { current = false; })).resolves.toMatchObject({ ok: true, fromRoot });
+    expect(appliedBindings).toEqual([candidate]);
+    expect(warn).toHaveBeenCalledOnce();
+    const relative = path.join('canvases', 'c1', 'a.png');
+    expect(await fs.promises.readFile(path.join(fromRoot, relative), 'utf8')).toBe('asset-bytes');
+    expect(await fs.promises.readFile(path.join(candidate, GHOST_ID, relative), 'utf8')).toBe('asset-bytes');
   });
 
   it('空间不足 → precheck 拒', async () => {

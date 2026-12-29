@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { lazy, Suspense, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Laptop, ListChecks, X } from 'lucide-react';
 
@@ -11,8 +11,14 @@ import type { SetupMigrationReloadResume } from '../../../shared/setupMigration'
 import { openChecklistRoute } from './checklistTargets';
 import { readPortableRendererPrefs } from './rendererPrefs';
 import { startChecklistWalkthrough } from './SetupMigrationChecklist';
-import { SetupMigrationDialog } from './SetupMigrationDialog';
-import { SetupMigrationWalkthroughBar } from './SetupMigrationWalkthroughBar';
+const SetupMigrationDialog = lazy(() =>
+  import('./SetupMigrationDialog').then((module) => ({ default: module.SetupMigrationDialog })),
+);
+const SetupMigrationWalkthroughBar = lazy(() =>
+  import('./SetupMigrationWalkthroughBar').then((module) => ({
+    default: module.SetupMigrationWalkthroughBar,
+  })),
+);
 import {
   clearSetupMigrationOfferBanner,
   getSetupMigrationState,
@@ -156,6 +162,26 @@ function SetupMigrationOfferBanner() {
   );
 }
 
+function SetupMigrationDialogHost() {
+  const { open } = useSetupMigrationDialog();
+  if (!open) return null;
+  return (
+    <Suspense fallback={null}>
+      <SetupMigrationDialog />
+    </Suspense>
+  );
+}
+
+function SetupMigrationWalkthroughBarHost() {
+  const active = useSetupMigrationWalkthrough() !== null;
+  if (!active) return null;
+  return (
+    <Suspense fallback={null}>
+      <SetupMigrationWalkthroughBar />
+    </Suspense>
+  );
+}
+
 export function SetupMigrationHost() {
   const { mode, dataOwnerId, dataOwnerGeneration, isAuthenticated, isInitializing } = useAuth();
   const signedInOwner =
@@ -287,8 +313,8 @@ export function SetupMigrationHost() {
 
   return (
     <>
-      <SetupMigrationDialog />
-      <SetupMigrationWalkthroughBar />
+      <SetupMigrationDialogHost />
+      <SetupMigrationWalkthroughBarHost />
       <SetupMigrationOfferBanner />
     </>
   );

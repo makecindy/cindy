@@ -3,12 +3,14 @@ import { formatQuoteForSend } from '@cindy/maker-shared/chat-quotes';
 import { buildTodoReferenceHref } from '@cindy/maker-shared/agent-input-projection';
 import {
   appendComposerNode,
+  applyRemoteSyncedDraftText,
   composerDocumentFromEncodedMessage,
   composerDocumentFromSerializedMessage,
   composerDocumentProjectedText,
   composerCaretPosition,
   composerSelectionOffset,
   displayComposerSlashRuntimeAliases,
+  emptyComposerDocument,
   hydrateComposerMessageReferenceBodies,
   isLongComposerPaste,
   mentionComposerNode,
@@ -21,6 +23,7 @@ import {
   type ComposerDocument,
   removeComposerNode,
   replaceComposerTextRange,
+  resolveComposerDraftSyncAction,
   restoreComposerSlashRuntimeAliases,
   serializeComposerDocument,
   sessionLinkComposerNode,
@@ -269,6 +272,28 @@ describe('mobile composer document', () => {
     });
   });
 
+  it('restores sent ranges on repeated body text after a CRLF quote', () => {
+    const body = '/help payload';
+    const quote = formatQuoteForSend({ text: [body, '', body].join('\n') });
+    const encoded = [quote, body].join('\n\n');
+    const content = encoded.replaceAll('\n', '\r\n');
+    const bodyStart = content.length - body.length;
+    const restored = composerDocumentFromSerializedMessage(content, {
+      quotesEncoded: true,
+      pastedTextRanges: [{ start: bodyStart + 6, end: content.length, display: 'Pasted text' }],
+      slashCommandRanges: [{ start: bodyStart, end: bodyStart + 5 }],
+    });
+    const serializedBodyStart = encoded.length - body.length;
+
+    expect(serializeComposerDocument(restored)).toEqual({
+      text: encoded,
+      quotesEncoded: true,
+      agentReferences: [],
+      pastedTextRanges: [{ start: serializedBodyStart + 6, end: encoded.length, display: 'Pasted text' }],
+      slashCommandRanges: [{ start: serializedBodyStart, end: serializedBodyStart + 5 }],
+    });
+  });
+
   it('roundtrips message, conversation and project references while keeping deep-link wire text', () => {
     const messageHref = 'cindy://session/session-a?message=message-a';
     const sessionHref = 'cindy://session/session-b';
@@ -414,5 +439,66 @@ describe('mobile composer document', () => {
       { type: 'mention', kind: 'file', label: 'a', raw: '@"a"' },
       { type: 'quote', quote: { text: 'valid', sourcePath: 'a.ts', startLine: 3, endLine: 8 } },
     ]);
+  });
+
+  it('skips text sync when only non-projected quote nodes change and keeps send clears accurate', () => {
+    const quoteOnly = appendComposerNode(emptyComposerDocument(), { type: 'quote', quote: { text: '原回复' } });
+    expect(resolveComposerDraftSyncAction('', quoteOnly, false)).toEqual({ kind: 'none' });
+    expect(resolveComposerDraftSyncAction('', quoteOnly, true)).toEqual({ kind: 'none' });
+
+    const textWithQuote = appendComposerNode(textComposerDocument('你好'), { type: 'quote', quote: { text: '原回复' } });
+    expect(resolveComposerDraftSyncAction('你好', textWithQuote, false)).toEqual({ kind: 'none' });
+    expect(resolveComposerDraftSyncAction('你好', textComposerDocument('你好'), false)).toEqual({ kind: 'none' });
+
+    const edited = appendComposerNode(quoteOnly, { type: 'text', text: '继续问' });
+    expect(resolveComposerDraftSyncAction('', edited, false)).toEqual({ kind: 'syncText', text: '继续问' });
+    expect(resolveComposerDraftSyncAction('继续问', quoteOnly, false)).toEqual({ kind: 'syncText', text: '' });
+
+    expect(resolveComposerDraftSyncAction('继续问', emptyComposerDocument(), true)).toEqual({ kind: 'clear', reason: 'sent' });
+    expect(resolveComposerDraftSyncAction('', emptyComposerDocument(), true)).toEqual({ kind: 'clear', reason: 'sent' });
+    expect(resolveComposerDraftSyncAction('/goal test', quoteOnly, true)).toEqual({ kind: 'clear', reason: 'sent' });
+  });
+
+  it('preserves rich atoms on identical remote draft text and keeps local quotes when hydrating text', () => {
+    const quote = { text: '选中片段' };
+    const messageLink = sessionLinkComposerNode({
+      href: 'cindy://session/s-1?message=m-1',
+      label: '原消息',
+      titled: true,
+      agentText: '原消息正文',
+    });
+    const richDoc: ComposerDocument = {
+      version: 1,
+      nodes: [
+        { type: 'quote', quote },
+        messageLink,
+        { type: 'text', text: '你好' },
+      ],
+    };
+    const projected = composerDocumentProjectedText(richDoc);
+    expect(applyRemoteSyncedDraftText(richDoc, projected)).toBe(richDoc);
+
+    const quoteOnly: ComposerDocument = { version: 1, nodes: [{ type: 'quote', quote }] };
+    expect(applyRemoteSyncedDraftText(quoteOnly, '')).toBe(quoteOnly);
+    expect(applyRemoteSyncedDraftText(quoteOnly, '   ')).toBe(quoteOnly);
+    expect(applyRemoteSyncedDraftText(quoteOnly, '电脑端已有草稿')).toEqual({
+      version: 1,
+      nodes: [{ type: 'quote', quote }, { type: 'text', text: '电脑端已有草稿' }],
+    });
+
+    const quoteWithWhitespace: ComposerDocument = {
+      version: 1,
+      nodes: [{ type: 'quote', quote }, { type: 'text', text: '   ' }],
+    };
+    expect(applyRemoteSyncedDraftText(quoteWithWhitespace, '')).toBe(quoteWithWhitespace);
+    expect(applyRemoteSyncedDraftText(quoteWithWhitespace, '电脑端已有草稿')).toEqual({
+      version: 1,
+      nodes: [{ type: 'quote', quote }, { type: 'text', text: '电脑端已有草稿' }],
+    });
+
+    expect(applyRemoteSyncedDraftText(richDoc, '来自另一台设备')).toEqual(
+      textComposerDocument('来自另一台设备'),
+    );
+    expect(applyRemoteSyncedDraftText(richDoc, '')).toEqual(emptyComposerDocument());
   });
 });

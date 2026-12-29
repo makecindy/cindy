@@ -30,10 +30,10 @@ export default {
       availability: { state: 'available' }, models: [{ id: 'fixture-model', displayName: 'Fixture Model' }],
       permissionModes: [], remoteUse: { supported: true, enabled: true }, defaultModelAllowed: false,
     }]]]); export const useDevicesPluginEngines = () => ({ catalogues, read: () => {} });` },
-    'src/renderer/hooks/useModelRouteDevices': `const devices = [{ deviceId: 'shared:fixture', name: 'Shared Anthropic' }]; export const useModelRouteDevices = ({ leadAgentDeviceId }) => ({ devices, leadAgentDeviceId: leadAgentDeviceId ?? null });`,
+    'src/renderer/hooks/useModelRouteDevices': `const devices = [{ deviceId: 'share:models', name: 'Shared Anthropic' }]; export const useModelRouteDevices = ({ leadAgentDeviceId }) => ({ devices, leadAgentDeviceId: leadAgentDeviceId ?? null });`,
     'src/renderer/hooks/useProviders': { partial: `const snapshot = ${snapshot}; export const useProviders = () => snapshot;` },
     'src/renderer/hooks/useDeviceProviders': { partial: `const snapshot = ${snapshot}; export const useDeviceProviders = () => snapshot;` },
-    'src/renderer/hooks/useDevicesProviders': { partial: `const snapshot = ${snapshot}; const devices = new Map([['shared:fixture', snapshot]]); export const useDevicesProviders = () => devices;` },
+    'src/renderer/hooks/useDevicesProviders': { partial: `const snapshot = ${snapshot}; const devices = new Map([['share:models', snapshot]]); export const useDevicesProviders = () => devices;` },
     'src/renderer/hooks/useAgentCapabilities': { partial: `const capabilities = ${caps}; export const useAgentCapabilities = () => ({ capabilities, loading: false, error: null });` },
     'src/renderer/hooks/useAvailableAgents': { partial: `const agents = ['claude-code', 'codex']; export const useModelPickerAgents = () => agents; export const useAvailableAgents = () => ({availableVendors: new Set(['cc', 'codex']), loaded: true, loading: false});` },
     'src/renderer/hooks/useFeishuBot': 'export const useFeishuBot = () => ({status: "disconnected"});',
@@ -72,9 +72,10 @@ export default {
       await ui.capture('buddy-model-menu');
       const follow = page.getByText(label, { exact: true });
       const bounds = await follow.boundingBox();
-      assert.ok(bounds && bounds.y >= 0 && bounds.y + bounds.height <= page.viewportSize().height, 'Buddy inheritance label is clipped by the viewport');
+      const height = await page.evaluate(() => window.innerHeight);
+      assert.ok(bounds && bounds.y >= 0 && bounds.y + bounds.height <= height, 'Buddy inheritance label is clipped by the viewport');
       await follow.click();
-      await page.keyboard.press('Escape');
+      await page.getByRole('button', { name: label, exact: true }).waitFor();
       await ui.capture('buddy-follow-selected');
       await page.getByRole('button', { name: await ui.t('scheduler.editor.promptDialog.saveAria'), exact: true }).click();
       await page.getByTestId('reopen-editor').click();
@@ -139,7 +140,7 @@ export default {
     await page.getByRole('button', { name: 'Anthropic · Shared Anthropic', exact: true }).click();
     await ui.capture('shared-catalog');
     await page.getByText('Claude Sonnet 4.6', { exact: true }).filter({ visible: true }).click();
-    await page.waitForFunction(() => document.querySelector('[data-testid="automation-model"]')?.getAttribute('data-device') === 'shared:fixture');
+    await page.waitForFunction(() => document.querySelector('[data-testid="automation-model"]')?.getAttribute('data-device') === 'share:models');
     assert.equal(await page.getByTestId('automation-model').getAttribute('data-provider'), 'anthropic');
     assert.equal(await trigger.locator('[data-remote-source-mark]').count(), 1);
     await ui.capture('shared-selected');

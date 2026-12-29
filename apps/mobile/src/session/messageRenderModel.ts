@@ -3,6 +3,8 @@ import {
   buildMessageRenderItems,
   extractTodosFromSourceMessage,
   formatDuration,
+  isRunningAgentTaskItem,
+  isSteerUserRow,
   type MessageRenderAgentTaskItem,
   type MessageRenderItem,
   type MessageRenderOptions,
@@ -15,6 +17,7 @@ import {
   type MessageRenderWorkChildItem,
   type MessageRenderWorkGroupItem,
 } from '@cindy/maker-shared/message-render';
+import { isContinuationMessage } from '@cindy/maker-shared/synthetic-trigger';
 import type { AgentTaskStatus, AgentTaskUpdate } from '@cindy/maker-shared/agent-task';
 import type { MobilePendingSendItem } from '@/session/pendingSendItems';
 import type { MobileBotStartedTask } from '@/session/companionStartedTasks';
@@ -22,9 +25,10 @@ import { normalizeRemoteMessages, type NormalizedRemoteMessage } from '@/session
 import type { RemoteMessage } from '@/session/types';
 import {
   buildSubagentAwareRenderItems,
-  buildSubagentResultMeta,
   hasSubagentMessages,
 } from '@/session/subagentGrouping';
+
+import type { MobileTurnChanges } from '@/session/mobileTurnChanges';
 
 const MAX_VALID_DATE_MS = 8.64e15;
 export type MobileTodoItem = MessageRenderTodoItem;
@@ -59,6 +63,12 @@ export interface MobileForkOriginItem {
   forkedAtMessageId: string;
 }
 
+export interface MobileHistoryGapItem {
+  type: 'history_gap';
+  key: string;
+  loading: boolean;
+}
+
 export interface MobileBotStartedTasksItem {
   type: 'bot_started_tasks';
   key: string;
@@ -76,22 +86,26 @@ export type MobileMessageRenderItem =
   | MobileMessageItem
   | MobileSubagentGroupItem
   | MobileForkOriginItem
+  | MobileHistoryGapItem
   | MobileBotStartedTasksItem
+  | { type: 'turn_changes'; key: string; summary: MobileTurnChanges }
   | MobilePendingSendItem;
 
 export function buildMobileMessageRenderItems(
   messages: readonly RemoteMessage[],
   options: MessageRenderOptions & {
     autoResumePending?: Record<string, unknown> | null;
+    retainSyntheticTriggers?: boolean;
     sessionId?: string;
     preserveSourceOrder?: boolean;
     sessionSource?: string | null;
     pendingQuestionIds?: ReadonlySet<string>;
+    keepHiddenTurnBoundaries?: boolean;
   } = {},
   taskUpdates?: ReadonlyMap<string, AgentTaskUpdate>,
 ): MobileMessageRenderItem[] {
   const normalized = normalizeRemoteMessages(messages, options);
-  scopeUnsettledToolsToActiveTail(normalized);
+  scopeUnsettledToolsToActiveTail(normalized, options.isSessionStreaming === true);
   markTurnFinalAssistants(normalized, options.isSessionStreaming === true);
   if (options.autoResumePending) {
     const pendingCreatedAtMs = messageCreatedMs(normalized.at(-1));
@@ -107,18 +121,33 @@ export function buildMobileMessageRenderItems(
     }]));
   }
   collapseConsecutiveAutoResumeCards(normalized);
-  if (!hasSubagentMessages(normalized)) {
-    return dropSyntheticTriggerItems(buildMessageRenderItems(normalized, options, taskUpdates));
-  }
-  return dropSyntheticTriggerItems(
-    buildSubagentAwareRenderItems(normalized, buildSubagentResultMeta(messages), options),
-  );
+  const items = hasSubagentMessages(normalized)
+    ? buildSubagentAwareRenderItems(normalized, messages, options)
+    : buildMessageRenderItems(normalized, options, taskUpdates);
+  return options.retainSyntheticTriggers
+    ? items
+    : items.filter(item => !isHiddenSyntheticTriggerItem(item)
+      || (options.keepHiddenTurnBoundaries && isHiddenTurnBoundary(item)));
 }
 
-function dropSyntheticTriggerItems(items: MobileMessageRenderItem[]): MobileMessageRenderItem[] {
-  return items.filter(
-    (item) => !(item.type === 'message' && item.message.isSyntheticTrigger === true && !item.message.systemCardType),
-  );
+export function countRunningAgentTasks(items: readonly MobileWorkChildItem[]): number {
+  return items.reduce((count, item) => count
+    + (item.type === 'work_group' ? countRunningAgentTasks(item.children) : isRunningAgentTaskItem(item) ? 1 : 0), 0);
+}
+
+export function isHiddenSyntheticTriggerItem(item: MobileMessageRenderItem): boolean {
+  return item.type === 'message' && item.message.isSyntheticTrigger === true && !item.message.systemCardType;
+}
+
+export function dropSyntheticTriggerItems(items: MobileMessageRenderItem[]): MobileMessageRenderItem[];
+export function dropSyntheticTriggerItems(items: readonly MobileMessageRenderItem[]): readonly MobileMessageRenderItem[];
+export function dropSyntheticTriggerItems(items: readonly MobileMessageRenderItem[]): readonly MobileMessageRenderItem[] {
+  return items.some(isHiddenSyntheticTriggerItem) ? items.filter((item) => !isHiddenSyntheticTriggerItem(item)) : items;
+}
+
+export function isHiddenTurnBoundary(item: MobileMessageRenderItem): boolean {
+  return item.type === 'message' && item.message.kind === 'user' && isHiddenSyntheticTriggerItem(item)
+    && !isSteerUserRow(item.message.source) && !isContinuationMessage(item.message.source);
 }
 
 function collapseConsecutiveAutoResumeCards(messages: NormalizedRemoteMessage[]): void {
@@ -140,18 +169,29 @@ export function extractTodosFromMessage(message: RemoteMessage): MobileTodoItem[
   return extractTodosFromSourceMessage(message);
 }
 
+function isTurnBoundaryUserMessage(message: NormalizedRemoteMessage): boolean {
+  return message.kind === 'user'
+    && message.label === 'user'
+    && !isSubagentChildMessage(message)
+    && !isSteerUserRow(message.source);
+}
+
 export function markTurnFinalAssistants(
   normalized: readonly NormalizedRemoteMessage[],
   isSessionStreaming: boolean,
 ): void {
   const suppressTailFinalAssistant = isSessionStreaming && hasActiveLoadedTail(normalized);
   let lastCandidate: NormalizedRemoteMessage | null = null;
-  let sealedAnswerFound = false;
+  let sealedCandidates: NormalizedRemoteMessage[] = [];
   for (const message of normalized) {
-    if (message.kind === 'user' && message.label === 'user' && !isSubagentChildMessage(message)) {
-      if (!sealedAnswerFound && lastCandidate) lastCandidate.isTurnFinalAssistant = true;
+    if (isTurnBoundaryUserMessage(message)) {
+      if (sealedCandidates.length > 0) {
+        for (const sealed of sealedCandidates) sealed.isTurnFinalAssistant = true;
+      } else if (lastCandidate) {
+        lastCandidate.isTurnFinalAssistant = true;
+      }
       lastCandidate = null;
-      sealedAnswerFound = false;
+      sealedCandidates = [];
       continue;
     }
     if (
@@ -161,21 +201,23 @@ export function markTurnFinalAssistants(
     ) {
       lastCandidate = message;
       if (message.turnCompleted === true) {
-        message.isTurnFinalAssistant = true;
-        sealedAnswerFound = true;
+        sealedCandidates.push(message);
       }
     }
   }
-  if (!sealedAnswerFound && lastCandidate && !suppressTailFinalAssistant) {
-    lastCandidate.isTurnFinalAssistant = true;
+  if (!suppressTailFinalAssistant) {
+    if (sealedCandidates.length > 0) {
+      for (const sealed of sealedCandidates) sealed.isTurnFinalAssistant = true;
+    } else if (lastCandidate) {
+      lastCandidate.isTurnFinalAssistant = true;
+    }
   }
 }
 
 function hasActiveLoadedTail(normalized: readonly NormalizedRemoteMessage[]): boolean {
   let lastUserIndex = -1;
   for (let index = normalized.length - 1; index >= 0; index--) {
-    const message = normalized[index];
-    if (message.kind === 'user' && message.label === 'user' && !isSubagentChildMessage(message)) {
+    if (isTurnBoundaryUserMessage(normalized[index])) {
       lastUserIndex = index;
       break;
     }
@@ -192,7 +234,15 @@ function hasActiveLoadedTail(normalized: readonly NormalizedRemoteMessage[]): bo
     }
   }
   if (!lastContent) return false;
-  return lastContent.kind !== 'assistant';
+  if (lastContent.kind !== 'assistant' || isSubagentChildMessage(lastContent)) return true;
+  return lastContent.turnCompleted !== true
+    && tail.some(
+      (message) =>
+        message !== lastContent
+        && message.kind === 'assistant'
+        && message.turnCompleted === true
+        && !isSubagentChildMessage(message),
+    );
 }
 
 function isSubagentChildMessage(message: NormalizedRemoteMessage): boolean {
@@ -202,11 +252,11 @@ function isSubagentChildMessage(message: NormalizedRemoteMessage): boolean {
 
 export function scopeUnsettledToolsToActiveTail(
   normalized: readonly NormalizedRemoteMessage[],
+  isSessionStreaming = false,
 ): void {
   let lastUserIndex = -1;
   for (let index = normalized.length - 1; index >= 0; index--) {
-    const message = normalized[index];
-    if (message.kind === 'user' && message.label === 'user' && !isSubagentChildMessage(message)) {
+    if (isTurnBoundaryUserMessage(normalized[index])) {
       lastUserIndex = index;
       break;
     }
@@ -220,6 +270,7 @@ export function scopeUnsettledToolsToActiveTail(
       && message.body.trim().length > 0
       && message.isStreaming !== true
       && !isSubagentChildMessage(message)
+      && (!isSessionStreaming || message.turnCompleted === true)
     ) {
       settleBeforeIndex = index;
       break;

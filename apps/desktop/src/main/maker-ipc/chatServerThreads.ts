@@ -1,11 +1,13 @@
 import {
   BOT_GROUP_THREAD_PREVIEW_REPLIES,
   BOT_GROUP_THREAD_PREVIEW_RESPONDERS,
+  botGroupOwnWords,
   readBotGroupLiveTaskCard,
   readBotGroupProcessCard,
   readBotGroupQuoteCard,
   readBotGroupTaskCard,
   readBotGroupThreadShareCard,
+  stripBotGroupAttachmentLinks,
 } from '../../shared/botGroupChat.js';
 
 export interface ThreadMessage {
@@ -299,7 +301,7 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
       roomId: string,
       messageIds: readonly string[],
       known: readonly M[],
-      options?: { notifyOnFail?: boolean; progressiveFlush?: boolean; cacheOnly?: boolean },
+      options?: { notifyOnFail?: boolean; progressiveFlush?: boolean },
     ): Map<string, M | null> {
       const fresh = new Map(known.map(message => [message.id, message]));
       const result = new Map<string, M | null>();
@@ -309,7 +311,7 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
         const cacheKey = key(roomId, messageId);
         if (fresh.has(messageId)) result.set(messageId, fresh.get(messageId)!);
         else if (sources.has(cacheKey)) result.set(messageId, sources.get(cacheKey)!);
-        else if (!options?.cacheOnly && !waiting(roomId, cacheKey)) missing.set(messageId, { cacheKey, item: messageId });
+        else if (!waiting(roomId, cacheKey)) missing.set(messageId, { cacheKey, item: messageId });
       }
       fill(roomId, [...missing.values()], async messageId => {
         const value = await io.message(roomId, messageId);
@@ -424,13 +426,13 @@ const THREAD_PREVIEW_TEXT_MAX = 280;
 
 export function threadPreviewText(message: ThreadMessage): string {
   if (readBotGroupThreadShareCard(message)) return '';
-  const text = message.content
+  const text = stripBotGroupAttachmentLinks(message.content
     .flatMap(block => {
       if (block.type === 'media') return [];
       if (readBotGroupQuoteCard(block) || readBotGroupProcessCard(block) || readBotGroupTaskCard(block) || readBotGroupLiveTaskCard(block)) return [];
-      return [block.text ?? block.fallback ?? ''];
+      return [botGroupOwnWords(block.text ?? block.fallback ?? '')];
     })
-    .join(' ')
+    .join(' '))
     .replace(/\[([^\]]+)\]\((?:https?:\/\/|mailto:)[^)\s]+(?:\s+"[^"]*")?\)/g, '$1')
     .replace(/\s+/g, ' ')
     .trim();

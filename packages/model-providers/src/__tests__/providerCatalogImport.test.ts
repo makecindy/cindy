@@ -80,7 +80,7 @@ describe("Pi source import", () => {
     expect(errors).toHaveLength(1);
     const carbon = imported.providers['github-copilot'].find(row => row.id === 'gemini-4-carbon');
     expect(carbon).toEqual({ id: 'gemini-4-carbon', name: 'Gemini 4 Carbon', upstream: argon.baseUrl,
-      reasoning: true, efforts: ['low', 'medium', 'high'], defaultEffort: 'medium',
+      reasoning: true, efforts: ['low', 'medium', 'high'], defaultEffort: 'high',
       execution: { pi: {
         api: 'openai-completions', headers: { 'Editor-Version': 'fixture-editor' },
         compat: { supportsStore: false, supportsReasoningEffort: true },

@@ -17,7 +17,7 @@
   "loadFailed": "Gagal memuat tag. Coba lagi.",
   "retry": "Coba lagi",
   "unavailable": "Komputer ini perlu pembaruan untuk mendukung tag.",
-  "offline": "Hubungkan ke komputer asal sesi untuk mengubah tag.",
+  "offline": "Hubungkan ke komputer asal tugas untuk mengubah tag.",
   "failed": "Gagal menyimpan. Coba lagi.",
   "conflict": "Tag diubah di perangkat lain. Muat ulang lalu coba lagi.",
   "favoritesFull": "Hanya tujuh tag favorit yang diizinkan.",

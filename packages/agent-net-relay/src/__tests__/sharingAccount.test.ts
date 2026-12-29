@@ -1,7 +1,9 @@
 import { expect, it, vi } from 'vitest';
 import type { IncomingMessage } from 'node:http';
 import { createSharingRepositories, emptySharingState, type SharingState } from '@cindy/device-link-sharing/repositories';
-import { createSharedTaskService } from '@cindy/device-link-sharing/shared-tasks';
+import { createSharedTaskService, SHARED_TASK_EXTENDED_GUESTS_CAPABILITY } from '@cindy/device-link-sharing/shared-tasks';
+import { providerShareMembershipsValid } from '@cindy/agent-net-protocol';
+import { AppError } from '@cindy/device-link-sharing/errors';
 import { createAgentNetSharing, sameAccount } from '../sharing.js';
 
 it('accepts a peer-region account only for its own network on a shared relay', () => {
@@ -44,6 +46,66 @@ it('filters received providers by network before querying each host once per req
   networkId = 'network-b';
   expect(await sharing.handle(request, Buffer.alloc(0))).toMatchObject({ shares: [{ shareId: 'share-b', hostOnline: false, hostCapable: false }] });
   expect(hostStatus.mock.calls).toEqual([['same-host', 'network-a'], ['same-host', 'network-b']]);
+});
+
+it('lists only the account\'s current provider memberships across every network without a network identity', async () => {
+  const state: SharingState = emptySharingState();
+  const person = { displayName: 'Unit person', avatarUrl: null, region: 'global' as const };
+  const roots: Record<string, string> = { 'network-a': 'A'.repeat(43), 'network-b': 'Q'.repeat(43) };
+  const rows: [string, string | null, string, 'active' | 'paused' | 'removed' | 'left', 'active' | 'deleted'][] = [
+    ['share-a', 'network-a', 'guest-account', 'active', 'active'], ['share-b', 'network-b', 'x:cn:guest-account', 'active', 'active'],
+    ['share-paused', 'network-b', 'guest-account', 'paused', 'active'], ['share-left', 'network-a', 'guest-account', 'left', 'active'],
+    ['share-removed', 'network-a', 'guest-account', 'removed', 'active'], ['share-deleted', 'network-a', 'guest-account', 'active', 'deleted'],
+    ['share-other', 'network-a', 'other-account', 'active', 'active'], ['share-unbound', null, 'guest-account', 'active', 'active'],
+    ['share-gone', 'network-gone', 'guest-account', 'active', 'active']];
+  for (const [shareId, networkId, guestKey, memberStatus, status] of rows) {
+    if (networkId) state.bindings.push({ kind: 'provider-share', resourceId: shareId, networkId });
+    state.shares.push({ shareId, ownerAccountId: 'owner-account', hostDeviceId: 'host', providerId: shareId, providerLabel: shareId,
+      deviceName: 'Unit host', owner: person, status, createdAt: 1,
+      members: [{ memberId: 'member-' + shareId, guestKey, guest: person, status: memberStatus, version: 1, deviceIds: ['accepting-computer'], joinedAt: 1 }] });
+  }
+  let account = { accountId: 'guest-account', deviceId: 'second-computer' };
+  const admitted: unknown[] = [];
+  const sharing = createAgentNetSharing({
+    authenticate: async () => { throw new Error('Membership lookup must not need a network identity'); },
+    authenticateAccount: async () => account,
+    providers: { hostCapability: 'provider-share-v1', identityCards: {
+      verify: async () => { throw new Error('unused'); }, inspect: async () => { throw new Error('unused'); },
+    } } }, {
+    storage: { read: () => structuredClone(state), transaction: async () => { throw new Error('Membership lookup is read-only'); } },
+    hostStatus: () => { throw new Error('Membership lookup must not probe hosts'); }, now: Date.now, requests: () => [],
+    saveRequest: async () => undefined, changed: () => { throw new Error('Membership lookup must not announce changes'); },
+    member: async () => { throw new Error('unused'); }, grant: () => { throw new Error('unused'); },
+    rootPublicKey: networkId => { if (!roots[networkId]) throw new Error('NETWORK_UNKNOWN'); return roots[networkId]; },
+    remember: () => undefined, admit: actor => { admitted.push(actor); },
+  });
+  const call = (method = 'GET', body = Buffer.alloc(0)) => sharing.handle({ method, url: '/api/agent-net/sharing/provider-shares/memberships', headers: {} } as IncomingMessage, body);
+  const found = await call();
+  expect(found).toEqual({ memberships: [{ shareId: 'share-a', networkId: 'network-a', rootPublicKey: roots['network-a'] },
+    { shareId: 'share-paused', networkId: 'network-b', rootPublicKey: roots['network-b'] }] });
+  expect(providerShareMembershipsValid(found)).toBe(true);
+  expect(admitted).toEqual([account]);
+  account = { accountId: 'x:cn:guest-account', deviceId: 'peer-computer' };
+  expect(await call()).toEqual({ memberships: [{ shareId: 'share-b', networkId: 'network-b', rootPublicKey: roots['network-b'] }] });
+  await expect(call('POST')).rejects.toMatchObject({ statusCode: 404 });
+  await expect(call('GET', Buffer.from('{}'))).rejects.toMatchObject({ statusCode: 400 });
+  account = { accountId: '', deviceId: 'second-computer' };
+  await expect(call()).rejects.toMatchObject({ statusCode: 401 });
+});
+
+it('keeps the membership path behind ordinary network identity when account lookup is not configured', async () => {
+  const authenticate = vi.fn(async () => { throw new AppError('AUTH_REQUIRED', 401, 'Unit auth rejected'); });
+  const sharing = createAgentNetSharing({ authenticate, providers: { hostCapability: 'provider-share-v1', identityCards: {
+    verify: async () => { throw new Error('unused'); }, inspect: async () => { throw new Error('unused'); },
+  } } }, {
+    storage: { read: () => emptySharingState(), transaction: async () => { throw new Error('unused'); } },
+    hostStatus: () => ({ online: false, capabilities: [] }), now: Date.now, requests: () => [], saveRequest: async () => undefined,
+    changed: () => undefined, member: async () => { throw new Error('unused'); }, grant: () => { throw new Error('unused'); },
+    rootPublicKey: () => 'unit-root', remember: () => undefined,
+  });
+  await expect(sharing.handle({ method: 'GET', url: '/api/agent-net/sharing/provider-shares/memberships', headers: {} } as IncomingMessage, Buffer.alloc(0)))
+    .rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+  expect(authenticate).toHaveBeenCalledOnce();
 });
 
 it('round-trips optional sessionSource through self-hosted shared-tasks endpoints', async () => {
@@ -141,4 +203,79 @@ it('admits up to 10 guests per shared task, rejects the 11th, and frees slots af
 
   const detail = await service.get(owner, created.sharedTaskId);
   expect(detail.guests).toHaveLength(10);
+});
+
+it('gates shared-task guest limit by host capability and projects snapshots for legacy callers', async () => {
+  let state: SharingState = emptySharingState();
+  let actor = { accountId: 'owner-account', deviceId: 'host-dev', networkId: 'net-1' };
+  const caps = new Map<string, string[]>([['host-dev', ['shared-task-v2']]]);
+  const sharing = createAgentNetSharing({
+    authenticate: async () => actor,
+    providers: {
+      hostCapability: 'provider-share-v1',
+      identityCards: {
+        verify: async () => { throw new Error('unused'); },
+        inspect: async () => { throw new Error('unused'); },
+      },
+    },
+  }, {
+    storage: {
+      read: () => structuredClone(state),
+      transaction: async work => {
+        const draft = structuredClone(state);
+        const result = await work(draft);
+        state = draft;
+        return result;
+      },
+    },
+    hostStatus: (deviceId) => ({ online: true, capabilities: caps.get(deviceId) ?? [] }),
+    now: () => 1_700_000_000_000,
+    requests: () => [],
+    saveRequest: async () => undefined,
+    changed: () => undefined,
+    member: async () => ({ networkId: 'net-1', deviceId: 'host-dev', subject: 'owner-account' }),
+    grant: () => { throw new Error('unused'); },
+    rootPublicKey: () => 'test-root-key',
+    remember: () => undefined,
+  });
+
+  const call = (method: string, path: string, body?: unknown) => sharing.handle(
+    { method, url: `/api/agent-net/sharing/shared-tasks${path}`, headers: {} } as IncomingMessage,
+    body === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(body)),
+  );
+
+  const created = await call('POST', '', { sessionId: 'sess-compat', title: 'Compat task' }) as { sharedTaskId: string };
+  const { invitation } = await call('POST', `/${created.sharedTaskId}/invites`, {}) as { invitation: string };
+
+  for (let i = 1; i <= 2; i++) {
+    actor = { accountId: `guest-${i}`, deviceId: `dev-${i}`, networkId: 'net-1' };
+    await call('POST', '/join', { invitation, displayName: `Guest ${i}` });
+  }
+  actor = { accountId: 'guest-3', deviceId: 'dev-3', networkId: 'net-1' };
+  await expect(call('POST', '/join', { invitation, displayName: 'Guest 3' }))
+    .rejects.toMatchObject({ code: 'SHARED_TASK_GUEST_LIMIT', statusCode: 409 });
+
+  caps.set('host-dev', ['shared-task-v2', SHARED_TASK_EXTENDED_GUESTS_CAPABILITY]);
+  for (let i = 3; i <= 5; i++) {
+    actor = { accountId: `guest-${i}`, deviceId: `dev-${i}`, networkId: 'net-1' };
+    await call('POST', '/join', { invitation, displayName: `Guest ${i}` });
+  }
+
+  actor = { accountId: 'guest-5', deviceId: 'dev-5', networkId: 'net-1' };
+  const guestDetail = await call('GET', `/${created.sharedTaskId}`) as { guests: { accountId: string }[] };
+  expect(guestDetail.guests).toHaveLength(1);
+  expect(guestDetail.guests[0].accountId).toBe('guest-5');
+
+  actor = { accountId: 'owner-account', deviceId: 'old-phone', networkId: 'net-1' };
+  const oldPhoneDetail = await call('GET', `/${created.sharedTaskId}`) as { guests: { accountId: string }[] };
+  expect(oldPhoneDetail.guests).toHaveLength(3);
+
+  caps.set('new-phone', ['shared-task-v2', SHARED_TASK_EXTENDED_GUESTS_CAPABILITY]);
+  actor = { accountId: 'owner-account', deviceId: 'new-phone', networkId: 'net-1' };
+  const newPhoneDetail = await call('GET', `/${created.sharedTaskId}`) as { guests: { accountId: string }[] };
+  expect(newPhoneDetail.guests).toHaveLength(5);
+
+  actor = { accountId: 'owner-account', deviceId: 'host-dev', networkId: 'net-1' };
+  const hostDetail = await call('GET', `/${created.sharedTaskId}`) as { guests: { accountId: string }[] };
+  expect(hostDetail.guests).toHaveLength(5);
 });

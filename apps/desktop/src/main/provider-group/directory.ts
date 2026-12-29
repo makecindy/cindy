@@ -34,8 +34,10 @@ export interface ProviderGroupDirectoryDeps {
   readDeviceProviders(agentDeviceId: string, options?: { live: true }): Promise<ProviderView[]>;
   readDeviceProviderCatalog?(agentDeviceId: string, options?: { live: true }):
     Promise<{ views: ProviderView[]; stale: boolean; remainingMs?: number }>;
+  captureCatalogAccess?(agentDeviceId: string): (() => void) | undefined;
   readDevicePluginEngines?(agentDeviceId: string, options?: { live: true }): Promise<PluginEngineView[]>;
   listReceivedShares(options?: { retainUnavailable?: true }): readonly ProviderShareReceived[];
+  receivedShareRemoved?(shareId: string): boolean;
   isMobilePlatform(platform: string | null): boolean;
   captureCandidateScope?(): () => boolean;
   onCandidateReadFailed?(agentDeviceId: string, error: unknown): void;
@@ -79,6 +81,8 @@ export interface ResolvedProviderGroupMember {
 }
 
 export interface ResolveMembersOptions {
+  pluginModel?: string;
+  liveShares?: true;
   skipUsage?: boolean;
   quickMs?: number;
   enough?(resolved: ResolvedProviderGroupMember): boolean;
@@ -99,6 +103,13 @@ interface CatalogReadResult {
   wallUntil?: number;
   monoUntil?: number;
   expired?: boolean;
+}
+
+interface CatalogEntry {
+  at: number;
+  ok: boolean;
+  promise: Promise<CatalogReadResult>;
+  assertCurrent?: () => void;
 }
 
 export interface ProviderGroupDirectory {
@@ -126,7 +137,7 @@ function isInterruptedCatalogRead(error: unknown): boolean {
 }
 
 export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): ProviderGroupDirectory & { invalidatePluginGroups(agentDeviceId?: string): void } {
-  const catalogs = new Map<string, { at: number; ok: boolean; promise: Promise<CatalogReadResult> }>();
+  const catalogs = new Map<string, CatalogEntry>();
   let devices: { at: number; promise: Promise<readonly DeviceLinkDeviceView[]> } | null = null;
   const shareOfflineSince = new Map<string, number>();
 
@@ -162,19 +173,37 @@ export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): 
     return deps.readDeviceProviders(agentDeviceId, options).then((views) => ({ views, stale: false }));
   }
 
-  function readCatalogState(agentDeviceId: string, live = false): Promise<ProviderGroupCatalogRead> {
+  function consumeCatalog(agentDeviceId: string, entry: CatalogEntry, freshRead: boolean): Promise<ProviderGroupCatalogRead> {
+    return entry.promise.then(result => {
+      try {
+        entry.assertCurrent?.();
+      } catch (error) {
+        if (catalogs.get(agentDeviceId) === entry) catalogs.delete(agentDeviceId);
+        throw error;
+      }
+      return toCatalogRead(result, freshRead);
+    });
+  }
+
+  async function readCatalogState(agentDeviceId: string, live = false): Promise<ProviderGroupCatalogRead> {
     if (live) return readCatalogUncached(agentDeviceId, true).then((result) => toCatalogRead(result, true));
     const now = deps.now();
     const cached = catalogs.get(agentDeviceId);
     if (cached && now - cached.at < (cached.ok ? CATALOG_TTL_MS : CATALOG_FAILURE_TTL_MS)) {
-      return cached.promise.then((result) => toCatalogRead(result, false));
+      try {
+        cached.assertCurrent?.();
+        return consumeCatalog(agentDeviceId, cached, false);
+      } catch {
+        catalogs.delete(agentDeviceId);
+      }
     }
-    const entry = { at: now, ok: true, promise: readCatalogUncached(agentDeviceId, false) };
+    const assertCurrent = deps.captureCatalogAccess?.(agentDeviceId);
+    const entry: CatalogEntry = { at: now, ok: true, assertCurrent, promise: readCatalogUncached(agentDeviceId, false) };
     entry.promise.catch(() => {
       entry.ok = false;
     });
     catalogs.set(agentDeviceId, entry);
-    return entry.promise.then((result) => toCatalogRead(result, true));
+    return consumeCatalog(agentDeviceId, entry, true);
   }
 
   function readCatalog(agentDeviceId: string, live = false): Promise<ProviderView[]> {
@@ -259,14 +288,19 @@ export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): 
     const shareId = agentDeviceId.slice(PROVIDER_SHARE_AGENT_DEVICE_PREFIX.length);
     const share = deps.listReceivedShares().find((s) => s.shareId === shareId);
     if (!share) {
+      const retained = deps.listReceivedShares({ retainUnavailable: true }).find((s) => s.shareId === shareId);
+      const ownerName = retained?.owner.displayName;
+      const known = ownerName ? { label: ownerName, ownerName } : { label: member.label ?? '' };
       if (options?.live) {
-        const retained = deps.listReceivedShares({ retainUnavailable: true }).find((s) => s.shareId === shareId);
-        if (retained?.status === 'active') {
-          const ownerName = retained.owner.displayName;
-          return { member, label: ownerName, ownerName, state: 'offline' };
-        }
+        return retained?.status === 'active'
+          ? { member, ...known, state: 'offline' }
+          : { member, label: '', state: 'unavailable', reason: 'share-removed' };
       }
-      return { member, label: '', state: 'unavailable', reason: 'share-removed' };
+      if (deps.receivedShareRemoved?.(shareId)) {
+        return { member, ...known, state: 'unavailable', reason: 'share-removed' };
+      }
+      if (retained?.status === 'paused') return { member, ...known, state: 'unavailable', reason: 'share-paused' };
+      return { member, ...known, state: 'offline' };
     }
     const ownerName = share.owner.displayName;
     const label = ownerName;
@@ -345,6 +379,7 @@ export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): 
     const enough = options.enough;
     const resolved = members.map((member, index) => {
       if (settled[index]) return settled[index];
+      if (options.liveShares && member.kind === 'share') return pendingMember(member);
       const value = partial[index];
       if (value?.state === 'ok' && member.kind !== 'share' && value.view
         && providerUsageReaderSource(value.view) === 'codex' && deps.peekCodexUsage) {
@@ -365,12 +400,13 @@ export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): 
           for (const member of config.members) if (member.agentDeviceId) pluginGroups.invalidate(member.agentDeviceId);
         }
         const peers = config.members.some(member => member.kind === 'device') ? await readDevices().catch(() => []) : [];
-        return pluginGroups.resolve(_providerId, config, peers, options?.skipUsage === true);
+        return pluginGroups.resolve(_providerId, config, peers, options?.skipUsage === true, options?.pluginModel);
       }
       if (options?.fresh) {
         devices = null;
         for (const member of config.members) deps.invalidateUsage?.({
           agentDeviceId: member.agentDeviceId ?? '', providerIds: [member.providerId],
+          ...(options.liveShares && member.kind === 'share' ? { preservePending: true } : {}),
         });
         for (const member of config.members) if (member.agentDeviceId) catalogs.delete(member.agentDeviceId);
       }
@@ -378,7 +414,10 @@ export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): 
       const deviceListPromise = needsDevices ? readDevices().catch(() => null) : Promise.resolve(null);
       const partialReads = config.members.map((member) => {
         if (member.kind === 'local') return resolveLocal(member);
-        if (member.kind === 'share') return resolveShare(member);
+        if (member.kind === 'share') {
+          if (options?.liveShares && member.agentDeviceId) catalogs.delete(member.agentDeviceId);
+          return resolveShare(member, options?.liveShares ? { live: true } : undefined);
+        }
         return deviceListPromise.then((deviceList) => resolveDevice(member, deviceList));
       });
       if (options?.skipUsage) return Promise.all(partialReads);

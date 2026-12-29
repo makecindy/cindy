@@ -14,7 +14,10 @@ vi.mock('react-router-dom', () => ({
   useNavigate: () => vi.fn(),
   Navigate: () => <div data-testid="original-task" />,
 }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (s: string) => s }) }));
+vi.mock('react-i18next', async importOriginal => ({
+  ...await importOriginal<typeof import('react-i18next')>(),
+  useTranslation: () => ({ t: (s: string) => s }),
+}));
 vi.mock('@/hooks/useAgentIslandSettings', () => ({
   isAgentIslandSupported: () => mocks.supported,
 }));

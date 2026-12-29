@@ -1,4 +1,4 @@
-import ssh2 from 'ssh2';
+import { loadSsh2 } from './loadSsh2.js';
 
 export interface OpenSshKeyPair {
   privateKey: string;
@@ -10,12 +10,15 @@ const MAX_ATTEMPTS = 8;
 
 type Generate = (comment: string) => Promise<{ public: string; private: string }>;
 
-const ssh2Generate: Generate = (comment) => new Promise((resolve, reject) => {
-  ssh2.utils.generateKeyPair('ed25519', { comment }, (error, pair) => {
-    if (error) reject(error);
-    else resolve(pair);
+const ssh2Generate: Generate = async (comment) => {
+  const { default: ssh2 } = await loadSsh2();
+  return new Promise((resolve, reject) => {
+    ssh2.utils.generateKeyPair('ed25519', { comment }, (error, pair) => {
+      if (error) reject(error);
+      else resolve(pair);
+    });
   });
-});
+};
 
 export async function generateOpenSshEd25519KeyPair(comment: string, generate: Generate = ssh2Generate): Promise<OpenSshKeyPair> {
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {

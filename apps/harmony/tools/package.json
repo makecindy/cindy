@@ -1,0 +1,8 @@
+{
+  "name": "cindy-harmony-build",
+  "private": true,
+  "dependencies": {
+    "esbuild": "0.28.1",
+    "pinyin-pro": "3.29.5"
+  }
+}

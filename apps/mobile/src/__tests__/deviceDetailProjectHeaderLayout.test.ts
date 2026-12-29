@@ -32,12 +32,16 @@ function find(element: Element, type: string): Element | undefined {
   }
 }
 
-function renderProject(searchOpen: boolean) {
+function renderProject(searchOpen: boolean, overrides: Record<string, unknown> = {}) {
   const inset = { contentInsetAdjustmentBehavior: 'automatic' };
+  const listQueryScope = { deviceId: 'device', filter: 'active' };
   const scope: Record<string, unknown> = {
     createElement, projectWorkingDir: '/project', sections: [], displaySections: [],
     showConnectionBanner: false, showCachedHistoryNotice: false, localNetworkStatus: 'available',
-    loading: false, status: 'connected', styles: {}, effectiveError: null,
+    loading: false, status: 'online', styles: {}, effectiveError: null,
+    automationScopeKey: null, listQueryScope, syncedListQueryScope: listQueryScope,
+    deviceUnresponsive: false, error: null, connectionIssue: null, lastSyncedAt: 1,
+    requestedListFilter: 'active', invoke: vi.fn(), LIST_LIMIT: 200,
     simpleScrollScreenSafeAreaEdges: () => ['left', 'right', 'bottom'],
     simpleScrollInsetProps: inset, usesNativeStackHeader: () => true, headerHeight: 88,
     insets: { left: 0, right: 72 },
@@ -47,27 +51,47 @@ function renderProject(searchOpen: boolean) {
     viewport: null, searchOpen, searchQuery: '', indexedSearch: { activeFilterCount: 0 },
     searchFilterA11y: '', searchFilterMenu: {}, setSearchQuery: vi.fn(), setSearchOpen: vi.fn(),
     setSearchFilterOpen: vi.fn(), suppressListEmptyState: true, actionOverlays: null,
+    ...overrides,
   };
   for (const name of ['SafeAreaView', 'SimpleStackHeader', 'View', 'ListDisclosureScope',
-    'SectionList', 'DeviceListCell', 'RefreshControl', 'HomeSearchBar', 'MainWindowActionGroup',
-    'RemoteListSyncingPlaceholder']) scope[name] = name;
+    'SectionList', 'DeviceListCell', 'HomePullRefreshControl', 'HomeSearchBar', 'MainWindowActionGroup',
+    'RemoteListSyncingPlaceholder', 'AgentNetRefusalBanner', 'ConnectionBanner', 'EarlierTasksFooter']) scope[name] = name;
   const tree = new Function(...Object.keys(scope), compiled + '; return renderProject();')(
     ...Object.values(scope),
   ) as Element;
-  return { tree, inset };
+  return { tree, inset, setSearchOpen: scope.setSearchOpen };
 }
 
 describe('device detail project list native layout', () => {
   it.each([false, true])('delivers scroll-edge/inset/clipping props with searchOpen=%s', (searchOpen) => {
-    const { tree, inset } = renderProject(searchOpen);
+    const { tree, inset, setSearchOpen } = renderProject(searchOpen);
     expect(tree.props.edges).toEqual(['left', 'right', 'bottom']);
     expect(find(tree, 'SimpleStackHeader')?.props.scrollEdge).toBe(true);
     expect(find(tree, 'View')?.props.style[1]).toMatchObject({ left: 0, right: 72 });
     const list = find(tree, 'SectionList')!;
     expect(list.props).toMatchObject({ ...inset, removeClippedSubviews: false });
+    expect(list.props.ListFooterComponent).toMatchObject({
+      type: 'EarlierTasksFooter', props: { deviceId: 'device', projectWorkingDir: '/project', filter: 'active' },
+    });
     const search = find(list.props.ListHeaderComponent, searchOpen ? 'HomeSearchBar' : 'MainWindowActionGroup');
     expect(search).toBeDefined();
-    if (searchOpen) expect(search!.props.testIDs.row).toBe('deviceDetail.projectSearchRow');
-    else expect(search!.props.testID).toBe('deviceDetail.projectSearchActions');
+    const pull = list.props.refreshControl.props;
+    if (searchOpen) {
+      expect(search!.props.testIDs.row).toBe('deviceDetail.projectSearchRow');
+      expect(search!.props.autoFocus).toBe(true);
+      expect(pull.onOpenSearch).toBeUndefined();
+    } else {
+      expect(search!.props.testID).toBe('deviceDetail.projectSearchActions');
+      pull.onOpenSearch();
+      expect(setSearchOpen).toHaveBeenCalledWith(true);
+    }
+  });
+
+  it.each([
+    { searchQuery: 'target' }, { loading: true }, { syncedListQueryScope: null },
+    { status: 'connecting' }, { showCachedHistoryNotice: true }, { automationScopeKey: 'schedule' },
+  ])('hides the project continuation when the current list is unavailable (%j)', (overrides) => {
+    const { tree } = renderProject(false, overrides);
+    expect(find(tree, 'SectionList')!.props.ListFooterComponent).toBeUndefined();
   });
 });

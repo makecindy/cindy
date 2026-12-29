@@ -1,4 +1,7 @@
+import type { BigIntStats } from 'node:fs';
+
 export interface DownloadOptions {
+  assertBeforeWrite?: () => void;
   url: string;
   targetPath: string;
   sha256: string;
@@ -25,6 +28,7 @@ export type DownloadRequest = (
 ) => Promise<{ response: Response; release?: () => Promise<void> }>;
 
 export interface DownloadResult {
+  publishedStat?: BigIntStats;
   path: string;
   size: number;
   sha256: string;

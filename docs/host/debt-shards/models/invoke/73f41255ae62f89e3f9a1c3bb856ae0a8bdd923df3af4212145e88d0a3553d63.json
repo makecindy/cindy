@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:provider:models-auto-refresh",
+  "row": "| `maker:provider:models-auto-refresh` | invoke | contract | — | 1 | `maker-ipc/providerHandlers.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

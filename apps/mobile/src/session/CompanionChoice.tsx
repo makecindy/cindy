@@ -7,8 +7,8 @@ import { fontWeight, iconSize, lineHeight, spacing, typeScale, useTheme, useThem
 
 export interface CompanionChoiceOption { value: string; label: string; disabled?: boolean }
 
-export function CompanionChoice({ label, value, options, onChange, disabled }: {
-  label: string; value: string; options: CompanionChoiceOption[]; onChange(value: string): void; disabled: boolean;
+export function CompanionChoice({ label, value, options, onChange, disabled, testID }: {
+  label: string; value: string; options: CompanionChoiceOption[]; onChange(value: string): void; disabled: boolean; testID?: string;
 }) {
   const [expanded, setExpanded] = useState(false); const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -18,7 +18,7 @@ export function CompanionChoice({ label, value, options, onChange, disabled }: {
     if (disabled || !option || option.disabled) return;
     setExpanded(false); onChange(option.value);
   };
-  const trigger = <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled: inactive, expanded: !native && expanded }} disabled={inactive}
+  const trigger = <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled: inactive, expanded: !native && expanded }} disabled={inactive} testID={testID}
     style={[styles.row, inactive && styles.disabled]} onPress={() => { if (!native) setExpanded(!expanded); }}>
     <Text style={styles.label}>{label}</Text>
     <Text style={styles.value} numberOfLines={1}>{options.find(option => option.value === value)?.label ?? value}</Text>
@@ -26,7 +26,7 @@ export function CompanionChoice({ label, value, options, onChange, disabled }: {
   </Pressable>;
   return <View>
     {inactive ? trigger : <NativePullDownMenu actions={options.map((option, index) => ({ id: String(index), title: option.label, state: option.value === value ? 'on' : 'off', disabled: !!option.disabled }))}
-      onAction={id => select(options[Number(id)])}>
+      onAction={id => select(options[Number(id)])} testID={testID}>
       {trigger}
     </NativePullDownMenu>}
     {expanded && !native && !inactive ? options.map(option => <Pressable key={option.value} accessibilityRole="radio" accessibilityState={{ checked: value === option.value, disabled: !!option.disabled }}

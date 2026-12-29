@@ -142,6 +142,11 @@ describe('buildAiModelGroupDiscovery', () => {
     expect(serialized).not.toContain('claude-sonnet-4-6');
   });
 
+  it('excludes merged models with no usable source while preserving unknown availability', () => {
+    expect(buildAiModelGroupDiscovery(config, { providers: [] }).mergedProviderRoutes).toEqual([]);
+    expect(buildAiModelGroupDiscovery(config).mergedProviderRoutes).toHaveLength(1);
+  });
+
   it('recognizes plugin engine candidates and computes availability from pluginEngines catalog', () => {
     const pluginConfig: ModelGroupsConfig = {
       routes: [

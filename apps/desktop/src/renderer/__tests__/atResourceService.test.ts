@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import {
   parseBrowserTabReferenceHref,
   parseDesktopWindowReferenceHref,
@@ -133,6 +134,26 @@ describe('filterAtResources', () => {
 
     expect(results).toHaveLength(8);
     expect(results.every((item) => item.type === 'file')).toBe(true);
+  });
+
+  it('finds scanned names stored in decomposed form and keeps the path as stored', async () => {
+    const stored = ['résumé.txt', '보고서.txt', 'プロジェクト.txt', '项目说明.txt'].map((name) =>
+      name.normalize('NFD'),
+    );
+    stubApi({
+      workspace: {
+        success: true,
+        truncated: false,
+        items: stored.map((name) => ({ type: 'file', name, relPath: `docs/${name}` })),
+      },
+    });
+    const scanned = await scanAtResources('/repo', 'codex');
+    const find = (query: string) => filterAtResources(scanned.items, query).map((item) => item.relPath);
+
+    for (const [index, query] of ['résumé', '보고서', 'プロジェクト', '项目说明'].entries()) {
+      expect(find(query)).toEqual([`docs/${stored[index]}`]);
+    }
+    expect(find('resume')).toEqual([`docs/${stored[0]}`]);
   });
 });
 
@@ -331,6 +352,15 @@ describe('scanAtResources context providers', () => {
     });
   });
 
+  it('keeps a rejected directory registration visible alongside other providers', async () => {
+    const error = 'Select and register the physical directory again.';
+    stubApi({ workspace: { success: false, items: [], error }, context: { success: true,
+      browserTabs: [{ tabId: 'visible', title: 'Docs', url: 'https://example.com' }], desktopWindows: [], unavailable: [] } });
+    const result = await scanAtResources('/project', 'pi', 20, undefined, undefined, { includeLocalContext: true });
+    expect(result.error).toBe(error);
+    expect(result.items.map(item => item.type)).toContain('browser-tab');
+  });
+
   it('keeps local context when the workspace provider fails', async () => {
     stubApi({
       workspaceError: new Error('workspace unavailable'),
@@ -419,6 +449,26 @@ describe('scanAtResources context providers', () => {
       ],
     });
     expect(window.electronAPI.localDb.sessions.list).toHaveBeenCalledWith(100, 'active');
+  });
+
+  it('clips historical task search titles without splitting emoji', async () => {
+    const emoji = '\u{1F642}';
+    const splitPrefix = 'a'.repeat(239);
+    const fitPrefix = 'b'.repeat(238);
+    stubApi({
+      taskSearch: {
+        results: [
+          { session: { id: 'split', title: splitPrefix + emoji + ' notes', status: 'active' } },
+          { session: { id: 'fit', title: fitPrefix + emoji + ' notes', status: 'active' } },
+        ],
+      },
+    });
+
+    const result = await scanAtResources('', 'codex', 2000, 'notes', undefined, {
+      includeTaskHistory: true,
+    });
+
+    expect(result.items.map(item => item.name)).toEqual([splitPrefix, fitPrefix + emoji]);
   });
 
   it('lists device-link task history on the controlled device and freezes its device id', async () => {
@@ -555,6 +605,43 @@ describe('scanAtResources context providers', () => {
       'device-1',
       'local-db:sessions:list',
       [100, 'active'],
+    );
+  });
+
+  it('skips workspace and historical task scans for a shared-task host without falling back to local reads', async () => {
+    const peer = sharedTaskHostPeer('shared-task', 'host-device');
+    stubApi({
+      workspace: { success: true, items: [{ type: 'file', name: 'a.ts', relPath: 'a.ts' }], truncated: false },
+      context: { items: [] },
+      deviceTaskSearchError: new Error('[PERMISSION_DENIED] SharedTask task access denied'),
+      deviceTasks: [],
+      tasks: [],
+      taskSearch: { results: [], vectorUsed: false, vectorSkipReason: null, poolCapped: false },
+    });
+
+    await expect(scanAtResources('/repo', 'codex', 2000, undefined, peer, {
+      includeLocalContext: true,
+      includeTaskHistory: true,
+    })).resolves.toEqual({ success: true, items: [], truncated: false });
+
+    await expect(scanAtResources('/repo', 'codex', 2000, 'notes', peer, {
+      includeLocalContext: true,
+      includeTaskHistory: true,
+    })).resolves.toEqual({ success: true, items: [], truncated: false });
+
+    expect(window.electronAPI.deviceLink.invoke).not.toHaveBeenCalled();
+    expect(window.electronAPI.maker.scanAtResources).not.toHaveBeenCalled();
+    expect(window.electronAPI.maker.listAtContext).not.toHaveBeenCalled();
+    expect(window.electronAPI.localDb.conversations.search).not.toHaveBeenCalled();
+    expect(window.electronAPI.localDb.sessions.list).not.toHaveBeenCalled();
+
+    await scanAtResources('/repo', 'codex', 2000, 'notes', 'device-1', {
+      includeTaskHistory: true,
+    });
+    expect(window.electronAPI.deviceLink.invoke).toHaveBeenCalledWith(
+      'device-1',
+      'maker:scan-at-resources',
+      ['codex', { workingDir: '/repo', cap: 2000, query: 'notes' }],
     );
   });
 

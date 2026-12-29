@@ -45,6 +45,19 @@ function setupWorkerSession() {
 }
 
 describe('create_worker tool', () => {
+  it('confirms the normalized Worker label while keeping the existing receipt label', async () => {
+    const confirmMembers = vi.fn();
+    const registry = new XdtHelperToolRegistry();
+    registerCreateWorkerTool(registry, {
+      sessionId: 'lead-1',
+      createWorker: async () => ({ ok: true, workerId: 'worker-1', workerSessionId: 'worker-session-1' }),
+      captureRosterReceipt: async () => ({ confirmMembers, confirmRoster: vi.fn(), confirmRemoval: vi.fn() }),
+    });
+    const result = await registry.call('create_worker', { role: 'developer', agent: 'codex', label: 'Dev' });
+    expect(parse(result)).toMatchObject({ ok: true, worker_id: 'worker-1', label: 'Dev' });
+    expect(confirmMembers).toHaveBeenCalledExactlyOnceWith([{ workerId: 'worker-1', label: 'dev', role: 'developer' }]);
+  });
+
   it.each([{}, { source_branch: 'release' }])('passes new_worktree %j and returns the actual directory and owned checkout', async (request) => {
     const registry = new XdtHelperToolRegistry();
     const createWorker = vi.fn(async () => ({ ok: true as const, workerId: 'worker', workerSessionId: 'session',
@@ -53,6 +66,20 @@ describe('create_worker tool', () => {
     const result = parse(await registry.call('create_worker', { role: 'developer', agent: 'codex', label: 'worker', new_worktree: request }));
     expect(createWorker).toHaveBeenCalledWith(expect.objectContaining({worktree: request.source_branch === undefined ? {} : { sourceBranch: request.source_branch }}));
     expect(result).toMatchObject({working_dir: '/repo/.cindy-worktrees/new/apps/web', worktree: {path: '/repo/.cindy-worktrees/new', branch: 'cindy/new'}});
+  });
+
+  it('reports unknown execution availability when the host recovers an attached remote Worker', async () => {
+    const { registry, createWorker } = setup();
+    createWorker.mockResolvedValueOnce({
+      ok: true, workerId: 'original-worker', workerSessionId: 'attached-proxy',
+      executionDeviceId: 'worker-desktop', recovered: true,
+    });
+    const result = parse(await registry.call('create_worker', {
+      role: 'developer', agent: 'codex', label: 'dev', execution_device_id: 'worker-desktop',
+      working_dir: '/repo', new_worktree: {},
+    }));
+    expect(result).toMatchObject({ ok: true, worker_id: 'original-worker', worker_session_id: 'attached-proxy',
+      execution_availability: 'unknown' });
   });
 
   it.each([null, true, {source_branch: ''}, {source_branch: '-unsafe'}, {source_branch: 'bad\nbranch'}, {unknown: true}])('rejects malformed new_worktree %j before host creation', async new_worktree => {

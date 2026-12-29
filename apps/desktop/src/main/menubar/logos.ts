@@ -1,5 +1,8 @@
 import { ANTIGRAVITY_MARK_PATH, isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import {
+  CONNECTION_BRANDS,
+  isConnectionBrand,
+  isProviderLogoKind,
   PROVIDER_LOGO_PATHS,
   resolveProviderLogoKind,
   type ProviderLogoKind,
@@ -27,6 +30,7 @@ export const ANTIGRAVITY_LOGO = filled(ANTIGRAVITY_MARK_PATH);
 
 const BRAND_SVG: Partial<Record<ProviderLogoKind, string>> = {
   anthropic: filled(ANTHROPIC_MARK_PATH),
+  cindy: MENUBAR_CINDY_LOGO,
   openai: filled(OPENAI_MARK_PATH),
 };
 
@@ -42,16 +46,38 @@ export function monogramLogo(name: string): string {
   );
 }
 
-export function logoForKind(kind: ProviderLogoKind | null, fallbackName: string): string {
-  if (!kind) return monogramLogo(fallbackName);
-  const brand = BRAND_SVG[kind];
-  if (brand) return brand;
-  if (kind in PROVIDER_LOGO_PATHS) return filled(PROVIDER_LOGO_PATHS[kind as keyof typeof PROVIDER_LOGO_PATHS]);
-  return monogramLogo(fallbackName);
+function normalizeLogoKind(kind: ProviderLogoKind | null | undefined): ProviderLogoKind | null {
+  if (!kind) return null;
+  if (kind === 'openai-spectrum') return 'openai';
+  if (isConnectionBrand(kind)) return CONNECTION_BRANDS[kind];
+  return kind;
 }
 
-export function providerLogo(providerId: string, name: string, routing?: ProviderLogoRouting): string {
-  if (isAntigravityProviderId(providerId)) return logoForKind('google', name);
+export function knownLogoForKind(kind: ProviderLogoKind | null | undefined): string | null {
+  const normalized = normalizeLogoKind(kind);
+  if (!normalized) return null;
+  if (Object.hasOwn(BRAND_SVG, normalized)) return BRAND_SVG[normalized] ?? null;
+  if (Object.hasOwn(PROVIDER_LOGO_PATHS, normalized)) {
+    return filled(PROVIDER_LOGO_PATHS[normalized as keyof typeof PROVIDER_LOGO_PATHS]);
+  }
+  return null;
+}
+
+export function logoForKind(kind: ProviderLogoKind | null, fallbackName: string): string {
+  return knownLogoForKind(kind) ?? monogramLogo(fallbackName);
+}
+
+export function providerLogo(
+  providerId: string,
+  name: string,
+  routing?: ProviderLogoRouting,
+  logoKind?: string | null,
+): string {
+  if (isAntigravityProviderId(providerId, name)) return logoForKind('google', name);
+  if (logoKind && isProviderLogoKind(logoKind)) {
+    const explicit = knownLogoForKind(logoKind);
+    if (explicit) return explicit;
+  }
   return logoForKind(resolveProviderLogoKind(providerId, routing), name);
 }
 

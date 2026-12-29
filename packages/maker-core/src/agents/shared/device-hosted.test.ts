@@ -12,13 +12,13 @@ import {
   deviceHostedBuiltinToolName,
   deviceHostedClaudeNote,
   deviceHostedEnvironmentNote,
+  deviceHostedGhostRoster,
   deviceHostedGuestAgentDenial,
   deviceHostedGuestClaudeMdExcludes,
   deviceHostedGuestSessionRoot,
   deviceHostedPiEnvValue,
   isInsideDeviceHostedRoot,
   deviceHostedSubagentAllows,
-  parseClaudeAgentToolRule,
   type DeviceHostedAgentToolRule,
 } from './device-hosted.js';
 
@@ -105,6 +105,12 @@ describe('device-hosted guest session root', () => {
 });
 
 describe('deviceHostedEnvironmentNote', () => {
+  it('recommends the media import action for image replies when Cindy tools are connected', () => {
+    const note = deviceHostedEnvironmentNote(hosted({ mcpServers: ['cindy'] }), '/shadow');
+    expect(note).toContain('import_image');
+    expect(note).toContain('xdt_image_urls');
+    expect(deviceHostedEnvironmentNote(hosted(), '/shadow')).not.toContain('import_image');
+  });
   it('uses an agent-local workspace while preserving the execution platform and shell', () => {
     const note = deviceHostedEnvironmentNote(hosted({ workingDir: '/Users/agent/ws', platform: 'win32', shell: 'bash', extraDirs: ['/Users/agent/additional'] }), '/Users/agent/ws');
     expect(note).toContain('/Users/agent/ws');
@@ -125,34 +131,51 @@ describe('deviceHostedEnvironmentNote', () => {
   });
 });
 
-describe('parseClaudeAgentToolRule', () => {
-  it('reads name, tools and disallowedTools from frontmatter', () => {
-    expect(parseClaudeAgentToolRule([
-      '---',
-      'name: reviewer',
-      'description: Reviews code',
-      'tools: Read, Grep, Bash(git diff:*)',
-      'disallowedTools: ["Write", \'Edit\']',
-      '---',
-      'Body',
-    ].join('\n'))).toEqual({
-      name: 'reviewer',
-      rule: { tools: ['Read', 'Grep', 'Bash(git diff:*)'], disallowedTools: ['Write', 'Edit'] },
-    });
+describe('deviceHostedClaudeNote', () => {
+  it.each([
+    { model: 'Linux', platform: 'darwin', shell: 'zsh', osVersion: 'macOS 15', workingDir: '/virtual/linux/fs/workspace/p/p' },
+    { model: 'macOS', platform: 'linux', shell: 'bash', osVersion: 'Linux 6.12', workingDir: '/virtual/mac/fs/workspace/p/p' },
+    { model: 'Linux', platform: 'win32', shell: 'bash', osVersion: 'Windows 11', workingDir: '/virtual/linux/fs/workspace/p/p' },
+    { model: 'Windows', platform: 'win32', shell: 'cmd', osVersion: 'Windows 11', workingDir: 'C:\\virtual\\windows\\fs\\workspace\\p\\p' },
+    { model: 'macOS', platform: 'darwin', shell: 'zsh', osVersion: 'macOS 15', workingDir: '/virtual/mac/fs/workspace/p/p' },
+  ] as const)('identifies the two computers for a $model model and a $platform ($shell) task', ({ model, ...workspace }) => {
+    const pathPlatform = model === 'Windows' ? 'win32' : model === 'macOS' ? 'darwin' : 'linux';
+    const note = deviceHostedClaudeNote(hosted({ ...workspace, pathPlatform }), '/shadow');
+
+    expect(note).toContain(`# Workspace\nThe current workspace is \`${workspace.workingDir}\` (${workspace.platform}, shell: ${workspace.shell}, ${workspace.osVersion}).`);
+    expect(note).toContain('Is a git repository: yes.');
+    expect(note).toContain('Claude Code runs on the model computer. The project is on the task computer, where the forwarded `cindy_exec` file and shell tools run.');
+    expect(note).toContain('shadow working directory, platform, Git status and scratchpad in its native `Environment` on the model computer');
+    expect(note).toContain('Use `# Workspace` for the project path and Git status and for the task computer');
+    expect(note).toContain('from the current workspace and prefer relative paths to find and read project files');
+    expect(note).toContain('platform and shell syntax for commands, and follow the actual tool results');
+    expect(note).toContain('Write temporary files needed by task tools through `cindy_exec` in the task workspace or');
+    expect(note).toContain('The native scratchpad is visible only on the model computer.');
+    expect(note).toContain('workspace-relative paths or delivered links for project files and artifacts');
   });
 
-  it('accepts the kebab-case key and CRLF line endings', () => {
-    expect(parseClaudeAgentToolRule('---\r\nname: "docs"\r\ndisallowed-tools: Bash\r\n---\r\n'))
-      .toEqual({ name: 'docs', rule: { disallowedTools: ['Bash'] } });
+  it('retains the common Workspace, forwarded tool mapping and search guidance', () => {
+    const session = hosted();
+    const workspace = deviceHostedEnvironmentNote(session, '/shadow');
+    const note = deviceHostedClaudeNote(session, '/shadow');
+
+    expect(workspace).not.toMatch(/model computer|task computer|scratchpad/);
+    expect(note.startsWith(`${workspace}\n`)).toBe(true);
+    expect(note).toContain('File and shell tools are provided as mcp__cindy_exec__Bash, mcp__cindy_exec__BashOutput, mcp__cindy_exec__KillShell, mcp__cindy_exec__Read, mcp__cindy_exec__Write, mcp__cindy_exec__Edit, mcp__cindy_exec__NotebookEdit. Use them wherever these instructions mention Bash, Read, Write, Edit or NotebookEdit.');
+    expect(note).toContain('Search with the forwarded Bash tool. Use rg for content and rg --files for filenames.');
+    expect(note).toContain('If rg is unavailable, use grep -r and find (findstr /s and dir /s /b in cmd.exe).');
+    expect(note).toContain('Keep search stderr and the search exit status visible. Exit 1 from rg or grep means no matches. Report missing commands and read errors as search failures.');
   });
 
-  it('returns no rule when the agent inherits every tool', () => {
-    expect(parseClaudeAgentToolRule('---\nname: helper\n---\n')).toEqual({ name: 'helper', rule: {} });
-  });
+  it.each([false, true])('omits private paths and tunnel details (guest: %s)', (guest) => {
+    const note = deviceHostedClaudeNote(hosted({
+      guest,
+      homeDir: '/private-fixture/task-home-canary',
+      tunnelUrl: 'http://model-host-canary.invalid/',
+      tunnelToken: 'private-route-canary',
+    }), '/private-fixture/model-shadow-canary');
 
-  it('ignores files without frontmatter or a name', () => {
-    expect(parseClaudeAgentToolRule('# Just markdown')).toBeNull();
-    expect(parseClaudeAgentToolRule('---\ntools: Read\n---\n')).toBeNull();
+    expect(note).not.toMatch(/task-home-canary|model-host-canary|private-route-canary|model-shadow-canary/);
   });
 });
 
@@ -208,6 +231,18 @@ describe('deviceHostedSubagentAllows', () => {
     expect(deviceHostedSubagentAllows('no-push', 'Bash', rules, { command: 'git diff' })).toBe(true);
     expect(deviceHostedSubagentAllows('no-push', 'BashOutput', rules)).toBe(true);
     expect(deviceHostedSubagentAllows('no-push', 'Bash', rules)).toBe(false);
+  });
+
+  it('offers no tools for an empty allow list or a deny list that could not be read', () => {
+    const rules = new Map<string, DeviceHostedAgentToolRule>([
+      ['empty', { tools: [] }],
+      ['unread-deny', { disallowedTools: ['Write'], unreadable: ['disallowedTools'] }],
+      ['unread-allow', { tools: ['Read'], unreadable: ['tools'] }],
+    ]);
+    expect(deviceHostedSubagentAllows('empty', 'Read', rules)).toBe(false);
+    expect(deviceHostedSubagentAllows('unread-deny', 'Read', rules)).toBe(false);
+    expect(deviceHostedSubagentAllows('unread-allow', 'Read', rules)).toBe(true);
+    expect(deviceHostedSubagentAllows('unread-allow', 'Write', rules)).toBe(false);
   });
 
   it('lets background shell helpers follow Bash', () => {
@@ -284,5 +319,15 @@ describe('describeDeviceHostedLinkActivity (#5764)', () => {
       execMaxInFlight: 0,
       httpInFlight: 0,
     }, 10_000)).toBe('execution environment answered 0/0 requests, peak in flight 0, no link activity yet');
+  });
+});
+
+describe('deviceHostedGhostRoster', () => {
+  it('gates snapshot delivery on cindy MCP while preserving legacy same-account fallback', () => {
+    expect(deviceHostedGhostRoster(hosted({ mcpServers: ['client'] }), 'POLICY', () => 'LOCAL')).toBe('');
+    expect(deviceHostedGhostRoster(hosted({ mcpServers: ['cindy'] }), 'POLICY', () => 'LOCAL')).toBe('POLICY');
+    expect(deviceHostedGhostRoster(hosted({ mcpServers: ['cindy'] }), '', () => 'LOCAL')).toBe('');
+    expect(deviceHostedGhostRoster(hosted({ mcpServers: ['cindy_contacts'] }), undefined, () => 'LOCAL')).toBe('LOCAL');
+    expect(deviceHostedGhostRoster(hosted({ mcpServers: ['cindy'], guest: true }), undefined, () => 'LOCAL')).toBe('');
   });
 });

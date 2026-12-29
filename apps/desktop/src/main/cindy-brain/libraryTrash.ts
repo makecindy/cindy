@@ -4,6 +4,8 @@ import * as path from 'node:path';
 export interface TrashGhostLibraryDeps {
   resolveLibraryRoot(ghostId: string): Promise<string | null>;
   trashRoot(): string;
+  assertCurrent?(): void;
+  assertSource?(root: string): void;
   removeBinding(ghostId: string): Promise<void>;
   log?: {
     info: (msg: string, meta?: Record<string, unknown>) => void;
@@ -30,6 +32,7 @@ export async function trashGhostLibrary(
   } catch {
     exists = false;
   }
+  deps.assertCurrent?.();
   if (!exists) {
     await deps.removeBinding(ghostId);
     return { ok: false, errorCode: 'NOT_FOUND', message: 'Library 目录不存在(已撤销位置记录)' };
@@ -38,16 +41,20 @@ export async function trashGhostLibrary(
   const trashedPath = path.join(deps.trashRoot(), `${ghostId}-${stamp}`);
   try {
     await fs.promises.mkdir(deps.trashRoot(), { recursive: true });
+    deps.assertCurrent?.();
+    deps.assertSource?.(root);
     try {
       await fs.promises.rename(root, trashedPath);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err;
-      await copyDirRecursive(root, trashedPath);
+      await copyDirRecursive(root, trashedPath, deps.assertCurrent);
       const before = await collectTreeStats(root);
       const after = await collectTreeStats(trashedPath);
       if (before.files !== after.files || before.bytes !== after.bytes) {
         throw new Error(`跨卷回收校验失败(${after.files}/${before.files} 文件,${after.bytes}/${before.bytes} 字节);原件保留未动`);
       }
+      deps.assertCurrent?.();
+      deps.assertSource?.(root);
       await fs.promises.rm(root, { recursive: true, force: true });
     }
   } catch (err) {
@@ -56,6 +63,7 @@ export async function trashGhostLibrary(
     }
     return { ok: false, errorCode: 'IO', message: `移入回收站失败:${err instanceof Error ? err.message : String(err)}` };
   }
+  deps.assertCurrent?.();
   await deps.removeBinding(ghostId);
   deps.log?.info('library trashed', { ghostId, trashedPath });
   return { ok: true, trashedPath };
@@ -88,16 +96,19 @@ async function collectTreeStats(root: string): Promise<{ files: number; bytes: n
   return { files, bytes };
 }
 
-async function copyDirRecursive(src: string, dest: string): Promise<void> {
+async function copyDirRecursive(src: string, dest: string, assertCurrent?: () => void): Promise<void> {
+  assertCurrent?.();
   await fs.promises.mkdir(dest, { recursive: true });
   const entries = await fs.promises.readdir(src, { withFileTypes: true });
   for (const entry of entries) {
+    assertCurrent?.();
     const from = path.join(src, entry.name);
     const to = path.join(dest, entry.name);
     if (entry.isDirectory()) {
-      await copyDirRecursive(from, to);
+      await copyDirRecursive(from, to, assertCurrent);
     } else if (entry.isSymbolicLink()) {
       const target = await fs.promises.readlink(from);
+      assertCurrent?.();
       await fs.promises.symlink(target, to).catch(() => {});
     } else if (entry.isFile()) {
       await fs.promises.copyFile(from, to);

@@ -1,16 +1,17 @@
 import { currentCopilotUsage, isCopilotUsageProvider } from '../../../shared/copilotUsage';
-import { buildCopilotUsageCard } from '../status/usageCardModel';
+import { buildCopilotUsageCard, buildDeepSeekUsageCard, formatDeepSeekBalanceAmount } from '../status/usageCardModel';
 import { isCommandCodeProviderView } from '../../../shared/commandCodeUsage';
 import type { CommandCodeUsageSnapshot } from '../../../shared/commandCodeUsage';
 import { useProviderAccountUsage } from '@/hooks/useProviderAccountUsage';
+import { useWindowShown } from '@/hooks/useWindowVisible';
 import { COMMAND_CODE_WINDOW_LABELS } from '../status/usageCardModel';
 import { currentStepFunPlanBuckets, isStepFunPlanProvider } from '../../../shared/stepFunPlanUsage';
-import { PROVIDER_ACCOUNT_USAGE_AGENTS } from '../../../shared/providerAccountUsage';
+import { PROVIDER_ACCOUNT_USAGE_AGENTS, type DeepSeekAccountUsageSnapshot } from '../../../shared/providerAccountUsage';
 import { isQianfanPersonalProviderView } from '@/lib/providerAccountUsageView';
 import { currentMimoTokenPlanSnapshot, isMimoTokenPlanUsageProviderView } from '../../../shared/mimoTokenPlanUsage';
 import { kimiUsageWindowMinutes } from '../../../shared/kimiCodingUsage';
 import { opencodeGoUsageWindowMinutes } from '../../../shared/opencodeGoUsage';
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
@@ -45,17 +46,107 @@ import {
 import { QUOTA_TEXT_COLOR_CLASSES, quotaSeverity } from '../status/QuotaBar';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { providerAccountLabel } from '@/lib/providerDisplayName';
-import { isBailianCodingProviderView, isBailianPersonalProviderView } from '@/lib/providerAccountUsageView';
+import { hasDeepSeekOfficialRouteView, isBailianCodingProviderView, isBailianPersonalProviderView } from '@/lib/providerAccountUsageView';
 import { ModelPickerAccountProvider, useModelPickerAccount } from './ModelPickerAccount';
 
 type SourceUsage = ProviderUsageSnapshots & {
   qianfanAgents?: readonly AgentKind[];
+  bailianPersonalAgents: readonly AgentKind[];
   commandCodeByRuntime: Partial<Record<AgentKind, CommandCodeUsageSnapshot | null>>;
   copilotAgents: AgentKind[];
 };
 const NO_USAGE: ReadonlyMap<string, SourceUsage> = new Map();
 const UsageContext = createContext<ReadonlyMap<string, SourceUsage>>(NO_USAGE);
+const GroupUsageContext = createContext<ReadonlyMap<string, ProviderGroupUsage>>(new Map());
 const ClockContext = createContext(0);
+type RuntimeBalances = ReadonlyMap<AgentKind, DeepSeekAccountUsageSnapshot | null>;
+type BalanceReaders = {
+  ids: ReadonlySet<string>;
+  results: ReadonlyMap<string, RuntimeBalances>;
+};
+const NO_BALANCES: ReadonlyMap<string, RuntimeBalances> = new Map();
+const DeepSeekBalanceContext = createContext<BalanceReaders>({ ids: new Set(), results: NO_BALANCES });
+const DeepSeekBalanceTargets = createContext<ReadonlyMap<string, ProviderView>>(new Map());
+
+export type PickerBalanceSource = { provider: ProviderView; deviceId: string | null; group?: ProviderGroupUsage | null };
+
+function localDeepSeekTarget(source: PickerBalanceSource, selfDeviceId: string | null) {
+  if (isSourceRouteProviderId(source.provider.id) || isProviderShareAgentDeviceId(source.deviceId)) return null;
+  const groupUsage = source.group?.kind === 'running' ? source.group.usage : null;
+  if (source.group && !groupUsage) return null;
+  const target = groupUsage?.provider ?? source.provider;
+  const targetDeviceId = groupUsage ? groupUsage.scope.deviceId : source.deviceId;
+  return (targetDeviceId === null || targetDeviceId === selfDeviceId) && isLocalDeepSeekProvider(target) ? target : null;
+}
+
+function isLocalDeepSeekProvider(provider: ProviderView, agent?: AgentKind) {
+  return provider.auth?.method === 'apiKey' && provider.connected && !provider.removed && !provider.suspended
+    && (agent ? !provider.routing[agent]?.disabled && hasDeepSeekOfficialRouteView(provider, agent)
+      : PROVIDER_ACCOUNT_USAGE_AGENTS.some(runtime => !provider.routing[runtime]?.disabled && hasDeepSeekOfficialRouteView(provider, runtime)));
+}
+
+function useDeepSeekRuntimeBalance(provider: ProviderView, agent: AgentKind, active: boolean) {
+  const enabled = isLocalDeepSeekProvider(provider, agent);
+  const { result } = useProviderAccountUsage(enabled ? provider : undefined, agent, null, { active });
+  if (!enabled) return undefined;
+  return result?.status === 'ready' && !result.stale && result.snapshot.kind === 'deepseek-balance' ? result.snapshot : null;
+}
+
+function DeepSeekBalanceReader({ provider, publish }: {
+  provider: ProviderView;
+  publish: (id: string, value: RuntimeBalances | null) => void;
+}) {
+  const shown = useWindowShown();
+  const claude = useDeepSeekRuntimeBalance(provider, 'claude-code', shown);
+  const codex = useDeepSeekRuntimeBalance(provider, 'codex', shown);
+  const pi = useDeepSeekRuntimeBalance(provider, 'pi', shown);
+  const value = useMemo(() => {
+    const byRuntime = new Map<AgentKind, DeepSeekAccountUsageSnapshot | null>();
+    for (const [agent, balance] of [['claude-code', claude], ['codex', codex], ['pi', pi]] as const) {
+      if (balance !== undefined) byRuntime.set(agent, balance);
+    }
+    return byRuntime;
+  }, [claude, codex, pi]);
+  useLayoutEffect(() => { publish(provider.id, value); }, [provider.id, publish, value]);
+  useLayoutEffect(() => () => publish(provider.id, null), [provider.id, publish]);
+  return null;
+}
+
+function DeepSeekBalanceReaders({ inherited, providers, children }: {
+  inherited: BalanceReaders;
+  providers: ReadonlyMap<string, ProviderView>;
+  children: ReactNode;
+}) {
+  const [ownedResults, setOwnedResults] = useState(NO_BALANCES);
+  const publish = useCallback((id: string, result: RuntimeBalances | null) => {
+    setOwnedResults(previous => {
+      if (result === null ? !previous.has(id) : previous.get(id) === result) return previous;
+      const next = new Map(previous);
+      if (result === null) next.delete(id);
+      else next.set(id, result);
+      return next;
+    });
+  }, []);
+  const value = useMemo(() => {
+    if (providers.size === 0) return inherited;
+    const ids = new Set(inherited.ids);
+    const results = new Map(inherited.results);
+    for (const id of providers.keys()) {
+      ids.add(id);
+      const owned = ownedResults.get(id);
+      if (owned) results.set(id, owned);
+    }
+    return { ids, results };
+  }, [inherited, providers, ownedResults]);
+  return (
+    <DeepSeekBalanceContext.Provider value={value}>
+      {children}
+      {[...providers.values()].map(provider => (
+        <DeepSeekBalanceReader key={provider.id} provider={provider} publish={publish} />
+      ))}
+    </DeepSeekBalanceContext.Provider>
+  );
+}
 
 function useCommandCodeRuntimeQuota(provider: ProviderView, local: boolean, agent: AgentKind) {
   const enabled = local && isCommandCodeProviderView(provider, agent);
@@ -99,6 +190,7 @@ function SourceUsageProvider({
     next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, copilot, qianfanPersonal, bailianPersonal, bailianCoding, zhipuByAgent,
       copilotAgents: PROVIDER_ACCOUNT_USAGE_AGENTS.filter(agent => isCopilotUsageProvider(provider, agent)),
       qianfanAgents,
+      bailianPersonalAgents: local ? PROVIDER_ACCOUNT_USAGE_AGENTS.filter(agent => isBailianPersonalProviderView(provider, agent)) : [],
       commandCodeByRuntime: { 'claude-code': claudeCodeQuota, codex: codexQuota, pi: piQuota },
     });
     return next;
@@ -111,41 +203,54 @@ export function ModelSourceUsageProvider({
   scope,
   groupUsageOf,
   isolated = false,
+  favoriteBalanceSources,
   children,
 }: {
   providers: readonly ProviderView[];
   scope: ProviderUsageScope | null;
   groupUsageOf?: (providerId: string) => ProviderGroupUsage | null;
   isolated?: boolean;
+  favoriteBalanceSources?: readonly PickerBalanceSource[];
   children: ReactNode;
 }) {
   const [nowMs, setNowMs] = useState(Date.now);
   const enabled = scope !== null && !isProviderShareAgentDeviceId(scope.deviceId);
   const deviceId = scope?.deviceId ?? null;
   const selfDeviceId = useOptionalAuthDeviceId();
-  const accountProviders = (enabled ? providers : [])
-    .filter(
-      (provider) =>
-        !isSourceRouteProviderId(provider.id) &&
-        (provider.id === 'anthropic' || provider.id === 'openai' || !!provider.subscriptionPool || !!provider.subscriptionAccountPool) &&
-        provider.auth?.method === 'oauth' &&
-        !provider.subscriptionAccount?.reconnectRequired,
-    )
-    .map((provider) => provider.id);
+  const accountProviders = new Set<string>();
+  const groups = new Map<string, ProviderGroupUsage>();
   const previewPool = scope !== null;
   useEffect(() => {
     if (!enabled) return;
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [enabled]);
+  const inheritedBalances = useContext(DeepSeekBalanceContext);
+  const balanceTargets = new Map<string, ProviderView>();
+  const balanceReaders = new Map<string, ProviderView>();
+  const addReader = (target: ProviderView) => {
+    if (!inheritedBalances.ids.has(target.id) && !balanceReaders.has(target.id)) balanceReaders.set(target.id, target);
+  };
   const content = enabled
     ? providers.reduce<ReactNode>((content, row) => {
         if (isSourceRouteProviderId(row.id)) return content;
         const group = groupUsageOf?.(row.id);
+        if (group) groups.set(row.id, group);
         if (group && (group.kind !== 'running' || !group.usage)) return content;
         const provider = group?.kind === 'running' && group.usage ? group.usage.provider : row;
         const readerDeviceId =
           group?.kind === 'running' && group.usage ? group.usage.scope.deviceId : deviceId;
+        if (
+          (readerDeviceId ?? selfDeviceId) === (deviceId ?? selfDeviceId) &&
+          (provider.id === 'anthropic' || provider.id === 'openai' || provider.subscriptionPool || provider.subscriptionAccountPool) &&
+          provider.auth?.method === 'oauth' &&
+          !provider.subscriptionAccount?.reconnectRequired
+        ) accountProviders.add(provider.id);
+        const balanceTarget = localDeepSeekTarget({ provider: row, deviceId, group }, selfDeviceId);
+        if (balanceTarget) {
+          balanceTargets.set(row.id, balanceTarget);
+          addReader(balanceTarget);
+        }
         const source = providerWeeklyQuotaSource(provider);
         const stepFun = isStepFunPlanProvider(provider);
         const mimo = isMimoTokenPlanUsageProviderView(provider);
@@ -171,20 +276,31 @@ export function ModelSourceUsageProvider({
         );
       }, children)
     : children;
+  for (const source of favoriteBalanceSources ?? []) {
+    const target = localDeepSeekTarget(source, selfDeviceId);
+    if (target) addReader(target);
+  }
+  const withBalanceReaders = (
+    <DeepSeekBalanceReaders inherited={inheritedBalances} providers={balanceReaders}>
+      <DeepSeekBalanceTargets.Provider value={balanceTargets}>{content}</DeepSeekBalanceTargets.Provider>
+    </DeepSeekBalanceReaders>
+  );
   return (
     <ModelPickerAccountProvider
       enabled={previewPool}
       taskId={scope?.taskId}
-      providerIds={accountProviders}
+      providerIds={[...accountProviders]}
       deviceId={deviceId === selfDeviceId ? null : deviceId}
     >
-      <ClockContext.Provider value={nowMs}>
-        {isolated ? (
-          <UsageContext.Provider value={NO_USAGE}>{content}</UsageContext.Provider>
-        ) : (
-          content
-        )}
-      </ClockContext.Provider>
+      <GroupUsageContext.Provider value={groups}>
+        <ClockContext.Provider value={nowMs}>
+          {isolated ? (
+            <UsageContext.Provider value={NO_USAGE}>{withBalanceReaders}</UsageContext.Provider>
+          ) : (
+            withBalanceReaders
+          )}
+        </ClockContext.Provider>
+      </GroupUsageContext.Provider>
     </ModelPickerAccountProvider>
   );
 }
@@ -245,6 +361,7 @@ function modelSourceQuota(
       plan: current?.level ?? null,
       windows: current?.windows.filter(window => window.resetsAt === null || window.resetsAt > nowMs).map(window => ({
         labelKey: window.id === 'per5Hour' ? 'providerAccountUsage.kimi.limit_5h' : window.id === 'perWeek' ? 'providerAccountUsage.kimi.limit_7d' : 'providerAccountUsage.kimi.limit_month_total',
+        titleIncludesLabel: true,
         usedPercent: 100 * (1 - window.remaining / window.total),
         resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000,
       })) ?? [],
@@ -344,6 +461,16 @@ function modelSourceQuota(
 
 export function useModelSourceUsage(providerId: string) { return useContext(UsageContext).get(providerId); }
 
+export function useModelSourceGroup(providerId: string) { return useContext(GroupUsageContext).get(providerId); }
+
+export function useModelSourceAccount(providerId: string, deviceId?: string | null) {
+  const sourceGroup = useModelSourceGroup(providerId);
+  const group = deviceId === undefined ? sourceGroup : undefined;
+  const member = group?.kind === 'running' ? group.usage : null;
+  const account = useModelPickerAccount(member?.provider.id ?? providerId, member ? member.scope.deviceId : deviceId);
+  return { account: group && !member ? null : account, group, member };
+}
+
 export function useModelSourceNow() { return useContext(ClockContext); }
 
 export function ModelSourceDetails({
@@ -365,9 +492,20 @@ export function ModelSourceDetails({
 }) {
   const { t, i18n } = useTranslation();
   const usages = useContext(UsageContext);
+  const balances = useContext(DeepSeekBalanceContext);
+  const targets = useContext(DeepSeekBalanceTargets);
+  const target = targets.get(providerId);
+  const deepSeek = agent && target && isLocalDeepSeekProvider(target, agent)
+    ? balances.results.get(target.id)?.get(agent) ?? null : undefined;
+  const deepSeekAmount = deepSeek?.balances.length
+    ? t('providerAccountUsage.deepSeek.chipBalance', {
+        balance: deepSeek.balances.map(line => formatDeepSeekBalanceAmount(line.totalBalance, line.currency, i18n?.resolvedLanguage)).join(' · '),
+      })
+    : null;
+  const deepSeekDetails = deepSeek ? buildDeepSeekUsageCard(deepSeek, t, i18n?.resolvedLanguage).details : undefined;
   const nowMs = useContext(ClockContext);
-  const pickerAccount = useModelPickerAccount(providerId);
-  const codex = (pickerAccount?.kind ?? providerId) === 'openai';
+  const { account: pickerAccount, group, member } = useModelSourceAccount(providerId);
+  const codex = (pickerAccount?.kind ?? member?.provider.id ?? providerId) === 'openai';
   const poolParts = pickerAccount?.members?.map((account, index) => {
     const view = modelSourceQuota(
       {
@@ -421,8 +559,9 @@ export function ModelSourceDetails({
         : formatClaudeSubscriptionPlanLabel(account.plan, account.planTier, account.planDisplayName);
     return { percent, title: [name, memberPlan, detail || '—'].filter(Boolean).join(' · ') };
   });
-  const candidateUsage = usages.get(providerId);
-  const sourceUsage = candidateUsage?.source === 'copilot' && agent && !candidateUsage.copilotAgents.includes(agent)
+  const candidateUsage = group && !member ? undefined : usages.get(providerId);
+  const sourceUsage = deepSeek !== undefined
+    || (candidateUsage?.source === 'copilot' && agent && !candidateUsage.copilotAgents.includes(agent))
     ? undefined : candidateUsage;
   const showQianfan = agent && sourceUsage?.qianfanAgents?.includes(agent);
   const zhipuByAgent = sourceUsage?.zhipuByAgent;
@@ -432,7 +571,9 @@ export function ModelSourceDetails({
     ? { ...sourceUsage, source: 'zhipu-coding-plan' as const, zhipuCodingPlan: zhipuByAgent[agent] }
     : sourceUsage?.source === 'zhipu-coding-plan' && !agent
       ? { ...sourceUsage, zhipuCodingPlan: Object.values(zhipuByAgent ?? {}).find(snapshot => snapshot != null) }
-      : sourceUsage;
+      : sourceUsage?.source === 'bailian-personal' && agent && !sourceUsage.bailianPersonalAgents.includes(agent)
+        ? undefined
+        : sourceUsage;
   const commandCode = agent ? sourceUsage?.commandCodeByRuntime[agent] : undefined;
   const quota: ReturnType<typeof modelSourceQuota> = commandCode === undefined
     ? modelSourceQuota(usage, modelId, nowMs)
@@ -503,7 +644,9 @@ export function ModelSourceDetails({
     ? undefined
     : pickerAccount
       ? pickerAccount.identity
-      : accountIdentity;
+      : group
+        ? member?.provider.openAiAccount?.identity?.trim() || member?.provider.subscriptionAccount?.identity?.trim()
+        : accountIdentity;
   const copilotUsage = sourceUsage;
   const copilotDetails = copilotUsage?.source === 'copilot' && copilotUsage.copilot
     ? buildCopilotUsageCard(copilotUsage.copilot, t, nowMs).details : undefined;
@@ -514,7 +657,7 @@ export function ModelSourceDetails({
       title={
         poolParts?.length
           ? [source, ...poolParts.map((part) => part.title)].join('\n')
-          : [source, ...(qianfanAmount ? [qianfanAmount] : []), ...parts.map((part) => part.title)].join(' · ')
+          : [source, ...deepSeekDetails ?? [], ...(qianfanAmount ? [qianfanAmount] : []), ...parts.map((part) => part.title)].join(' · ')
       }
       className={cn(
         'flex w-0 min-w-full items-center gap-1 whitespace-nowrap pl-[26px] pt-px text-12 font-normal leading-[1.4] text-[var(--text-secondary)]',
@@ -522,6 +665,12 @@ export function ModelSourceDetails({
       )}
     >
       <span className="min-w-0 truncate">{source}</span>
+      {deepSeekAmount && (
+        <>
+          <span aria-hidden className="shrink-0">{' · '}</span>
+          <span className="min-w-0 max-w-[70%] truncate tabular-nums">{deepSeekAmount}</span>
+        </>
+      )}
       {tightest && (
         <span aria-hidden className="shrink-0">
           ·

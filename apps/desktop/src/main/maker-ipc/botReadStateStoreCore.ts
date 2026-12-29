@@ -1,4 +1,3 @@
-import { GROUP_FAILURE_READ_PREFIX } from '@cindy/maker-shared/teammate-status';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -11,7 +10,10 @@ interface BotReadStateShape {
 }
 
 const MAX_BOT_READ_STATE_ENTRIES = 2000;
+const MAX_TOPIC_READ_STATE_ENTRIES = 20_000;
+const TOPIC_KEY_PREFIX = 'thread:';
 const KEY_PATTERN = /^(?:group:|thread:)?[A-Za-z0-9_.-]{1,160}$/;
+const LEGACY_GROUP_FAILURE_READ_PREFIX = 'thread:failure.';
 const FILE = 'bot-read-state.json';
 const MAX_PRUNE_IDS = 5000;
 
@@ -27,21 +29,22 @@ function validBotReadStateEntries(value: unknown): Array<[string, number]> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
   const entries: Array<[string, number]> = [];
   for (const [key, at] of Object.entries(value as Record<string, unknown>)) {
-    if (isBotReadStateKey(key) && validAt(at)) entries.push([key, Math.floor(at)]);
+    if (isBotReadStateKey(key) && !key.startsWith(LEGACY_GROUP_FAILURE_READ_PREFIX) && validAt(at)) {
+      entries.push([key, Math.floor(at)]);
+    }
   }
   return entries;
 }
 
 export function normalizeBotReadState(value: unknown): BotReadStateMap {
   const entries = validBotReadStateEntries(value);
-  if (entries.length <= MAX_BOT_READ_STATE_ENTRIES) return Object.fromEntries(entries);
-  const positions = entries.filter(([key]) => !key.startsWith(GROUP_FAILURE_READ_PREFIX));
-  if (positions.length > MAX_BOT_READ_STATE_ENTRIES) {
-    positions.sort((left, right) => right[1] - left[1]);
-    positions.length = MAX_BOT_READ_STATE_ENTRIES;
+  const topics = entries.filter(([key]) => key.startsWith(TOPIC_KEY_PREFIX));
+  if (entries.length - topics.length <= MAX_BOT_READ_STATE_ENTRIES && topics.length <= MAX_TOPIC_READ_STATE_ENTRIES) {
+    return Object.fromEntries(entries);
   }
-  const failures = entries.filter(([key]) => key.startsWith(GROUP_FAILURE_READ_PREFIX));
-  return Object.fromEntries([...positions, ...failures]);
+  const ordinary = entries.filter(([key]) => !key.startsWith(TOPIC_KEY_PREFIX))
+    .sort((left, right) => right[1] - left[1]).slice(0, MAX_BOT_READ_STATE_ENTRIES);
+  return Object.fromEntries([...ordinary, ...topics.slice(-MAX_TOPIC_READ_STATE_ENTRIES)]);
 }
 
 function mergeBotReadPositions(
@@ -54,6 +57,7 @@ function mergeBotReadPositions(
   for (const [key, at] of validBotReadStateEntries(positions)) {
     const previous = next[key];
     if (mode === 'seed' ? previous !== undefined : previous !== undefined && previous >= at) continue;
+    if (key.startsWith(TOPIC_KEY_PREFIX)) delete next[key];
     next[key] = at;
     changed.push(key);
   }

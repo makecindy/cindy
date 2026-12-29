@@ -16,7 +16,9 @@ import { CINDY_SUBAGENT_RUNNER_SOURCE } from '../../../../../packages/maker-core
 import type { WorktreeMeta } from '../worktree/types';
 import { formatDirectoryIdentity, formatLegacyDirectoryIdentity } from '../worktree/resourceSafety';
 
-const state = vi.hoisted(() => ({ root: '', refs: [] as unknown[], runtimePaths: new Set<string>(), registry: new Map<string, WorktreeMeta>() }));
+const state = vi.hoisted(() => ({
+  root: '', refs: [] as unknown[], runtimePaths: new Set<string>(), realRuntimeLeases: false, registry: new Map<string, WorktreeMeta>(),
+}));
 const managerMocks = vi.hoisted(() => ({ copy: vi.fn(), create: vi.fn() }));
 vi.mock('../userDataPath', () => ({ getUserDataDir: () => state.root, getAppDataDir: () => state.root }));
 vi.mock('../worktree/WorktreeManager', async (original) => ({
@@ -36,10 +38,15 @@ vi.mock('../worktree/worktreeStore', () => ({
   del: async (id: string) => { state.registry.delete(id); },
 }));
 vi.mock('../localDb/client/current', () => ({ getDbClient: () => ({ readLocalWorktreeReferences: async () => state.refs }) }));
-vi.mock('../worktree/runtimeLeases', async (original) => ({
-  ...await original<typeof import('../worktree/runtimeLeases')>(),
-  readWorktreeRuntimePaths: async () => state.runtimePaths,
-}));
+vi.mock('../worktree/runtimeLeases', async (original) => {
+  const actual = await original<typeof import('../worktree/runtimeLeases')>();
+  return {
+    ...actual,
+    readWorktreeRuntimePaths: async (options?: Parameters<typeof actual.readWorktreeRuntimePaths>[0]) => (
+      state.realRuntimeLeases ? actual.readWorktreeRuntimePaths(options) : state.runtimePaths
+    ),
+  };
+});
 vi.mock('../worktree/gitExec', async (original) => {
   const actual = await original<typeof import('../worktree/gitExec')>();
   return { ...actual, gitExec: vi.fn<typeof actual.gitExec>(async (args, cwd, options) => {
@@ -68,7 +75,8 @@ vi.mock('../worktree/gitExec', async (original) => {
 import { checkpointWorktreeForReuse, recycleManagedWorktree, requestWorktreeRecycle } from '../worktree/managedRecycle';
 import { restoreRecordedWorktreeWith } from '../worktree/restoreRecoveryCore';
 import * as recoveryArchive from '../worktree/recoveryArchive';
-import { restoreRecordedWorktree } from '../worktree/restoreRecovery';
+import { restoreRecordedWorktree, restoreRecordedWorktreeOutcome } from '../worktree/restoreRecovery';
+import { restoreWorktreeFromPlan } from '../worktree/restoreMutation';
 import { newRecycleRecord, readRecycleRecord, writeRecycleRecord } from '../worktree/recycleJournal';
 import { auditRegisteredWorktrees, releaseObsoleteRecoverySnapshots } from '../worktree/recycleMaintenance';
 import { listWorktreeRecycleStatus } from '../worktree/recycleControls';
@@ -79,14 +87,14 @@ import { acquireWorktree, releaseWorktree, parkAll } from '../worktree/WorktreeP
 import { commitVolatileAppSession } from '../appSessionState';
 import { createRecoveryArchive } from '../worktree/recoveryArchive';
 import { physicalWorktreeKey, worktreeResourceId } from '../worktree/resourceLock';
-import { releaseWorktreeRuntimeLease } from '../worktree/runtimeLeases';
+import { acquireWorktreeRuntimeLease, releaseWorktreeRuntimeLease } from '../worktree/runtimeLeases';
 import { seedLegacySharedRuntimeLease } from './fixtures/legacySharedRuntimeLease';
 
 const exec = promisify(execFile);
 describe('worktree recovery with real Git', () => {
   let repo: string;
   const git = async (cwd: string, ...args: string[]) => (await exec('git', args, {
-    cwd, windowsHide: true, env: { ...process.env, GIT_CONFIG_GLOBAL: path.join(state.root, 'git-global'), GIT_CONFIG_NOSYSTEM: '1' },
+    cwd, windowsHide: true, env: { ...process.env, GIT_EDITOR: 'true', GIT_CONFIG_GLOBAL: path.join(state.root, 'git-global'), GIT_CONFIG_NOSYSTEM: '1' },
   })).stdout.trim();
   beforeAll(async () => {
     state.root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-recovery-git-')));
@@ -111,6 +119,113 @@ describe('worktree recovery with real Git', () => {
     state.refs.push({ id: name, status: 'archived', source: 'desktop', currentDatabase: true, workingDir: worktree, worktreePath: worktree });
     return meta;
   };
+
+  it.each(['reserved', 'precreated', 'other-device', 'dirty'] as const)(
+    'second remote task preserves an active first checkout (%s) while post-restart leftovers still clean up', async (phase) => {
+      const {
+        precreateRemoteDraftWorktree,
+        recoverPendingRemotePrecreatedWorktrees,
+        __testing,
+      } = await import('../../renderer/features/cc-agent/remotePrecreatedWorktree');
+      await import('../worktree/WorktreeManagerPorts.desktop');
+      const manager = await import('../worktree/WorktreeManager');
+      const { registerPrecreatedWorktreeDiscardHandler } = await import('../maker-ipc/precreatedWorktreeDiscardHandler');
+      const ledger = new Map<string, import('../../shared/remotePrecreatedWorktreeLedger').PendingRemotePrecreatedWorktree>();
+      vi.stubGlobal('localStorage', { getItem: () => null });
+      __testing.resetActiveWorktreeCreations();
+      __testing.setLedgerApi({
+        list: async () => ({ records: [...ledger.values()], storageReadable: true }),
+        register: async (record) => { ledger.set(record.sessionId, record); return { persisted: true }; },
+        forget: async (target) => { ledger.delete(target.sessionId); return { persisted: true }; },
+      });
+      const handle = vi.fn();
+      registerPrecreatedWorktreeDiscardHandler({ handle } as never, {
+        assertCaller: () => {},
+        withSessionLock: async (_id, task) => task(),
+        isSessionClaimed: async () => false,
+        discard: manager.discardPrecreatedWorktree,
+        discardByRecoveryKey: manager.discardPrecreatedWorktreeByRecoveryKey,
+      });
+      const discard = handle.mock.calls[0][1];
+      const started = Promise.withResolvers<void>();
+      const ready = Promise.withResolvers<void>();
+      const first = `first-${phase}`;
+      const directory = path.join(repo, '.cindy-worktrees', first);
+      const discarded: string[] = [];
+      const invoke = async (channel: string, [arg]: unknown[]) => {
+        if (channel === 'local-db:sessions:get') throw new Error('[NOT_FOUND] no session yet');
+        if (channel === 'worktree:discard-precreated') {
+          const result = await discard({}, arg);
+          if (result.discarded) discarded.push((arg as { sessionId: string }).sessionId);
+          return result;
+        }
+        if (channel !== 'worktree:create') throw new Error(channel);
+        const id = (arg as { sessionId: string }).sessionId;
+        const meta = {
+          ...(arg as WorktreeMeta),
+          path: path.join(repo, '.cindy-worktrees', id),
+          branch: `cindy/${id}`,
+          generation: `gen-${id}`,
+          createdAt: new Date().toISOString(),
+        };
+        await git(repo, 'worktree', 'add', '-b', meta.branch, meta.path, 'main');
+        state.registry.set(id, meta);
+        if (id === first) {
+          if (phase === 'dirty') await fs.writeFile(path.join(directory, 'draft.txt'), 'local change');
+          started.resolve();
+          if (phase === 'reserved') await ready.promise;
+        }
+        return { ok: true, meta };
+      };
+      const start = (id: string, deviceId = 'host-a') => precreateRemoteDraftWorktree({
+        sessionId: id,
+        dataOwnerId: 'fixture-owner',
+        deviceId,
+        baseRepo: repo,
+        name: id,
+        sourceBranch: 'main',
+        resolveName: async () => id,
+        makeRecoveryKey: () => `fixture-recovery-${id}`,
+        isCurrent: () => true,
+        progress: { start: vi.fn(), named: vi.fn(), end: vi.fn() },
+        invoke,
+      });
+      try {
+        const a = start(first);
+        if (phase === 'reserved') await Promise.race([started.promise, a]); else await a;
+        expect(ledger.get(first)?.phase).toBe(phase === 'reserved' ? 'reserved' : 'precreated');
+        expect(await fs.readFile(path.join(directory, 'tracked.txt'), 'utf8')).toBe('base\n');
+        const b = await start(`second-${phase}`, phase === 'other-device' ? 'host-b' : 'host-a');
+        ready.resolve();
+        expect(await a).toMatchObject({ ok: true, path: directory });
+        expect(b).toMatchObject({ ok: true });
+        if (phase === 'dirty') {
+          expect(await fs.readFile(path.join(directory, 'draft.txt'), 'utf8')).toBe('local change');
+        }
+        expect(discarded).toEqual([]);
+        expect(syncFs.existsSync(directory)).toBe(true);
+        expect(state.registry.has(first)).toBe(true);
+        expect(await git(repo, 'branch', '--list', `cindy/${first}`)).toContain(`cindy/${first}`);
+
+        if (phase === 'precreated') {
+          __testing.resetActiveWorktreeCreations();
+          const recovered = await recoverPendingRemotePrecreatedWorktrees({
+            deviceId: 'host-a',
+            dataOwnerId: 'fixture-owner',
+            invoke,
+          });
+          expect(recovered).toMatchObject({ attempted: 2, recovered: 2, retained: 0, storageReadable: true });
+          expect(discarded).toEqual(expect.arrayContaining([first, `second-${phase}`]));
+          expect(syncFs.existsSync(directory)).toBe(false);
+        }
+      } finally {
+        ready.resolve();
+        __testing.resetActiveWorktreeCreations();
+        __testing.setLedgerApi(null);
+        vi.unstubAllGlobals();
+      }
+    },
+  );
 
   it.each(['direct', 'registration', 'database'] as const)('explains worktree retention from Pi records via %s', async (source) => {
     const name = `pi-recycle-${source}`;
@@ -388,6 +503,26 @@ process.stdin.on('end', () => process.exit(0));
     } finally {
       vi.mocked(gitExec).mockImplementation(execute);
       await fs.rm(config, { force: true });
+    }
+  }, 30_000);
+
+  it('restores a recycled worktree the same task already reopened, but not one another task is using', async () => {
+    const meta = await createFixture('reopened-by-engine-switch');
+    expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(true);
+    await fs.mkdir(path.join(state.root, '.dev-instances'), { recursive: true });
+    state.realRuntimeLeases = true;
+    const own = (await acquireWorktreeRuntimeLease(meta.sessionId, meta.path))!;
+    const borrower = (await acquireWorktreeRuntimeLease('other-task', meta.path))!;
+    try {
+      expect(await restoreRecordedWorktreeOutcome(meta.sessionId, meta.path)).toBe('in-use');
+      await expect(fs.stat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+      await releaseWorktreeRuntimeLease(borrower);
+      expect(await restoreRecordedWorktreeOutcome(meta.sessionId, meta.path)).toBe(true);
+      expect(await fs.readFile(path.join(meta.path, 'draft.txt'), 'utf8')).toBe('reopened-by-engine-switch contents\n');
+    } finally {
+      state.realRuntimeLeases = false;
+      await releaseWorktreeRuntimeLease(borrower);
+      await releaseWorktreeRuntimeLease(own);
     }
   }, 30_000);
 
@@ -870,6 +1005,11 @@ process.stdin.on('end', () => process.exit(0));
     state.registry.set(next.sessionId, next);
     state.refs.push({ id: next.sessionId, status: 'archived', source: 'desktop', currentDatabase: true, workingDir: next.path, worktreePath: next.path });
     expect(await restoreRecordedWorktree(previous.sessionId, previous.path)).toBe(false);
+    expect(await restoreWorktreeFromPlan(previous.sessionId, {
+      status: { state: 'restorable', worktreePath: previous.path, hasSnapshot: true },
+      parsed: { baseRepo: repo, name: previous.name },
+      branch: previous.branch,
+    }, restoreRecordedWorktreeOutcome)).toMatchObject({ ok: false, reason: 'in-use' });
     expect(await fs.readFile(path.join(next.path, 'draft.txt'), 'utf8')).toBe('successor contents\n');
     expect(await recycleManagedWorktree(next, { canRemove: async () => true })).toBe(true);
     expect((await readRecycleRecord(previous.path, previous.sessionId))?.generation).toBe(previous.generation);
@@ -1416,14 +1556,19 @@ process.stdin.on('end', () => process.exit(0));
     });
     await git(meta.path, 'rebase', '--continue');
 
-    const pidFile = path.join(state.root, 'stalled-fsmonitor.pid');
-    const stallScript = path.join(state.root, 'stall-fsmonitor.mjs');
+    const pidFile = path.join(state.root, 'stalled-filter.pid');
+    const stallScript = path.join(state.root, 'stall-filter.mjs');
+    const gitattributesPath = path.join(meta.path, '.gitattributes');
     await fs.writeFile(
       stallScript,
-      `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 30000);\n`,
+      `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); process.stdin.resume(); setTimeout(() => {}, 30000);\n`,
     );
-    const fsmonitorCmd = `"${process.execPath.replace(/\\/g, '/')}" "${stallScript.replace(/\\/g, '/')}"`;
-    await git(meta.path, 'config', '--local', 'core.fsmonitor', fsmonitorCmd);
+    const stallFilterCmd = `"${process.execPath.replace(/\\/g, '/')}" "${stallScript.replace(/\\/g, '/')}"`;
+    const trackedPath = path.join(meta.path, 'tracked.txt');
+    const pastTime = new Date(Date.now() - 120_000);
+    await fs.writeFile(gitattributesPath, 'tracked.txt filter=stall\n');
+    await git(meta.path, 'config', '--local', 'filter.stall.clean', stallFilterCmd);
+    await fs.utimes(trackedPath, pastTime, pastTime);
     try {
       const startedAt = performance.now();
       const preview = await getRemovalPreview(meta.sessionId, { budgetMs: 300 });
@@ -1441,7 +1586,8 @@ process.stdin.on('end', () => process.exit(0));
       try { process.kill(helperPid, 0); } catch { alive = false; }
       expect(alive).toBe(false);
     } finally {
-      await git(meta.path, 'config', '--local', '--unset', 'core.fsmonitor').catch(() => undefined);
+      await git(meta.path, 'config', '--local', '--unset', 'filter.stall.clean').catch(() => undefined);
+      await fs.rm(gitattributesPath, { force: true }).catch(() => undefined);
     }
   }, 30_000);
 });

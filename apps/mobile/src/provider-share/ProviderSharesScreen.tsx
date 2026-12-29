@@ -57,7 +57,11 @@ function ProviderSharesContent({ onlyDeviceId }: { onlyDeviceId?: string }) {
 
   const value = (share: ShareManagementShare) => share.requests.length > 0
     ? t('providerShare.manage.list.pendingCount', { count: share.requests.length })
-    : t('providerShare.manage.list.membersCount', { count: share.members.length });
+    : share.members.length > 0
+      ? t('providerShare.manage.list.membersCount', { count: share.members.length })
+      : (share.links?.length ?? 0) > 0
+        ? t('providerShare.manage.list.unusedLinksCount', { count: share.links!.length })
+        : t('providerShare.manage.list.membersCount', { count: 0 });
 
   return (
     <SafeAreaView edges={simpleScrollScreenSafeAreaEdges()} style={styles.screen} testID="providerShares.screen">

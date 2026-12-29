@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "feishuBot:registration-cancel",
+  "row": "| `feishuBot:registration-cancel` | invoke | contract | — | 0 | `packages/lizi-im/src/feishu/ipc.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

@@ -1,7 +1,7 @@
 ## 4.8 设置自绘(settingsHtml)+ 自定义参数存取(/kv)
 
 新宿主还可在 `mcpApps.host.settings[]` 登记普通字段，让它出现在 Cindy 统一设置与 Agent 的
-app-settings 中；数据仍使用下文同一份 `/kv`。复杂配置可使用 `settings.section` MCP App 页面。
+app-settings 中；数据仍使用下文同一份 `/kv`。复杂配置可使用 `settings.section` 插件交互视图。
 版本核验与完整声明见[插件界面扩展](plugin-host-ui.md#统一插件设置)。
 旧 settingsHtml 与未登记的 KV 不变，不要求存量插件更新。
 

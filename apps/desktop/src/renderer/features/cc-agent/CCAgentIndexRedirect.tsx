@@ -16,6 +16,7 @@ import { orcaWorkflowsFor } from '@/lib/makerTransport';
 import { loadLastChatView } from './lib/lastViewStore';
 import { makeEntryNewMakerRouteState } from './lib/newMakerRouteState';
 import { mergeSessionSources } from './lib/mergeSessionSources';
+import { useCanRedirectAfterDelete, useSessionRemovalOriginKey } from './lib/sessionRemovalNavigation';
 
 export function CCAgentIndexRedirect() {
   const { t } = useTranslation();
@@ -31,6 +32,7 @@ export function CCAgentIndexRedirect() {
     () =>
       allSessions.filter(
         (session) =>
+          session.orcaRemoteLead == null &&
           session.status !== 'archived' &&
           session.status !== 'deleted' &&
           session.source !== 'bot' &&
@@ -40,6 +42,8 @@ export function CCAgentIndexRedirect() {
     [allSessions],
   );
   const navigate = useNavigate();
+  const sessionRemovalOriginKey = useSessionRemovalOriginKey();
+  const canRedirectAfterDelete = useCanRedirectAfterDelete();
   const hasRedirected = useRef(false);
 
   useEffect(() => {
@@ -48,10 +52,12 @@ export function CCAgentIndexRedirect() {
     let cancelled = false;
     const redirect = (route: string, genericNew = false) => {
       if (cancelled || hasRedirected.current) return;
+      if (sessionRemovalOriginKey && !canRedirectAfterDelete()) return;
       hasRedirected.current = true;
+      const state = genericNew ? makeEntryNewMakerRouteState() : undefined;
       navigate(route, {
         replace: true,
-        ...(genericNew ? { state: makeEntryNewMakerRouteState() } : {}),
+        state: sessionRemovalOriginKey ? { ...state, sessionRemovalOriginKey } : state,
       });
     };
     void (async () => {
@@ -106,7 +112,8 @@ export function CCAgentIndexRedirect() {
     return () => {
       cancelled = true;
     };
-  }, [isLoading, sessions, allSessions, remoteLoadingDeviceIds, remoteInitialDiscoverySettled, navigate]);
+  }, [isLoading, sessions, allSessions, remoteLoadingDeviceIds, remoteInitialDiscoverySettled, navigate,
+    sessionRemovalOriginKey, canRedirectAfterDelete]);
 
   return (
     <div className="flex h-full w-full items-center justify-center">

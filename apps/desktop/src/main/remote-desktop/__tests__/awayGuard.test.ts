@@ -75,7 +75,22 @@ describe('AwayGuardController', () => {
     expect(guard.masked).toBe(false);
   });
 
-  it('keeps the display awake and covers after absence even with no task running', async () => {
+  it('keeps automatic masks in place when display demand drops, then reacquires the display for work', async () => {
+    let demand = false;
+    const { state, away, guard } = setup({ needsDisplay: () => demand });
+    await away(AWAY_MS);
+    expect(state.awake).toBe(false);
+    expect(guard.masked).toBe(true);
+    demand = true;
+    await away(1000);
+    expect(state.awake).toBe(true);
+    demand = false;
+    await away(1000);
+    expect(state.awake).toBe(false);
+    expect(state.events).toEqual(['show']);
+  });
+
+  it('keeps the display awake and covers after absence without a demand source', async () => {
     const { state, guard, away } = setup();
     await away(AWAY_MS - 1_000);
     expect(state.awake).toBe(true);
@@ -408,6 +423,121 @@ describe('AwayGuardController', () => {
     expect(consoleSessionLocked(ioreg(user(5010, ',"CGSSessionScreenIsLocked"=Yes'), user(501, '')), 501)).toBe(false);
     expect(consoleSessionLocked(ioreg('{"kCGSSessionOnConsoleKey"=No,"kCGSSessionUserIDKey"=501}'), 501)).toBe(true);
     expect(consoleSessionLocked(ioreg(user(502, '')), 501)).toBeNull();
+    const realMacLocked =
+      '      "IOConsoleUsers" = ({"kCGSSessionOnConsoleKey"=Yes,"kSCSecuritySessionID"=100020,"kCGSSessionSystemSafeBoot"=No,"kCGSessionLoginDoneKey"=Yes,"kCGSSessionIDKey"=257,"kCGSSessionUserNameKey"="alice","kCGSSessionGroupIDKey"=20,"CGSSessionUniqueSessionUUID"="4B56C507-5A3E-4E90-89AA-A2F3E54EDC97","CGSSessionScreenLockedTime"=1797192008,"kCGSessionLongUserNameKey"="alice","CGSSessionScreenIsLocked"=Yes,"kCGSSessionAuditIDKey"=100020,"kCGSSessionSecureInputPID"=624,"kCGSSessionLoginwindowSafeLogin"=No,"kCGSSessionUserIDKey"=501})';
+    expect(consoleSessionLocked(realMacLocked, 501)).toBe(true);
+    expect(consoleSessionLocked(realMacLocked.replace(',"CGSSessionScreenIsLocked"=Yes', ''), 501)).toBe(false);
+  });
+
+  it('releases display-awake immediately when screenLockedNow arrives during an in-flight lockCover', async () => {
+    let finishLock!: () => void;
+    const { state, guard } = setup({
+      lockAndHideMasks: () => new Promise<void>((resolve) => {
+        finishLock = resolve;
+      }),
+    });
+    await guard.activate();
+    expect(state.awake).toBe(true);
+    const locking = guard.lockCover('lock-key');
+    await Promise.resolve();
+    guard.screenLockedNow();
+    expect(state.awake).toBe(false);
+    finishLock();
+    await locking;
+    expect(guard.masked).toBe(false);
+  });
+
+  it('skips showMasks when screenLockedNow cancels a queued show() and allows an immediate replacement cover', async () => {
+    const first = setup();
+    const cancelled = first.guard.coverRemoteExit();
+    expect(first.guard.masked).toBe(true);
+    first.guard.screenLockedNow();
+    expect(first.guard.masked).toBe(false);
+    await expect(cancelled).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+    expect(first.state.events).toEqual(['hide']);
+
+    const resolvers: Array<() => void> = [];
+    const second = setup({
+      showMasks: () =>
+        new Promise<void>((resolve) => {
+          resolvers.push(() => {
+            second.state.events.push('show');
+            resolve();
+          });
+        }),
+    });
+    second.state.enabled = false;
+    const dropped = second.guard.activate();
+    second.guard.screenLockedNow();
+    const replacement = second.guard.coverRemoteExit();
+    await expect(dropped).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+    expect(resolvers).toHaveLength(1);
+    resolvers[0]();
+    await expect(replacement).resolves.toBeUndefined();
+    expect(second.guard.inputShielded).toBe(true);
+    expect(second.state.events).toEqual(['hide', 'show']);
+    expect(second.state.awake).toBe(true);
+    await second.away(AWAY_GUARD_PREVIEW_MS + AWAY_MS);
+    expect(second.guard.inputShielded).toBe(true);
+    expect(second.state.awake).toBe(true);
+
+    const third = setup();
+    third.state.enabled = false;
+    const droppedSync = third.guard.coverRemoteExit();
+    third.guard.screenLockedNow();
+    const replacementSync = third.guard.coverRemoteExit();
+    await expect(droppedSync).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+    await expect(replacementSync).resolves.toBeUndefined();
+    expect(third.guard.inputShielded).toBe(true);
+    expect(third.state.events).toEqual(['hide', 'show']);
+    expect(third.state.awake).toBe(true);
+  });
+
+  it('ignores a stale showMasks() rejection after screenLockedNow cancels evaluate() and a replacement cover starts', async () => {
+    let rejectStale!: (error: Error) => void;
+    let resolveReplacement!: () => void;
+    let calls = 0;
+    const notifyFailure = vi.fn();
+    const { state, guard, away } = setup({
+      notifyFailure,
+      showMasks: () => {
+        calls++;
+        if (calls === 1) {
+          return new Promise<void>((_resolve, reject) => {
+            rejectStale = reject;
+          });
+        }
+        return new Promise<void>((resolve) => {
+          resolveReplacement = () => {
+            state.events.push('show');
+            resolve();
+          };
+        });
+      },
+    });
+
+    const staleTick = away(AWAY_MS);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(rejectStale).toBeDefined();
+
+    guard.screenLockedNow();
+    const replacement = guard.coverRemoteExit();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(resolveReplacement).toBeDefined();
+
+    rejectStale(new Error('DESKTOP_ACCESSIBILITY_REQUIRED'));
+    await staleTick;
+    expect(guard.masked).toBe(true);
+    expect(notifyFailure).not.toHaveBeenCalled();
+
+    resolveReplacement();
+    await expect(replacement).resolves.toBeUndefined();
+    expect(guard.inputShielded).toBe(true);
+    expect(state.awake).toBe(true);
+    expect(state.events).toEqual(['hide', 'show']);
+    expect(notifyFailure).not.toHaveBeenCalled();
   });
 });
 

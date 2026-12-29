@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -46,6 +47,7 @@ import {
   notifyFloatingVoiceDragStart,
   publishVoiceCallStatus,
   registerVoiceCallSlot,
+  remoteVoiceCallLevelSource,
   sendVoiceCallCommand,
   setFloatingVoicePopoverSide,
   useFloatingVoiceCallSlot,
@@ -70,54 +72,88 @@ const settingsPath = (bot: VoiceCallBot, sessionId: string) =>
     ? '/settings?tab=voice-input'
     : `${conversationPath(bot, sessionId)}?settings=1&settingsPage=voice`;
 
-function sameExceptLevel(a: VoiceCallStatus, b: VoiceCallStatus): boolean {
-  const { state: stateA, ...restA } = a;
-  const { state: stateB, ...restB } = b;
-  return (
-    (Object.keys(restA) as (keyof typeof restA)[]).every((key) => restA[key] === restB[key]) &&
-    (Object.keys(stateA) as (keyof typeof stateA)[]).every(
-      (key) => key === 'level' || stateA[key] === stateB[key],
-    )
-  );
-}
-
 function useVoiceCallPublisher() {
-  const last = useRef<VoiceCallStatus | null>(null);
+  const lastStatus = useRef<VoiceCallStatus | null>(null);
+  const activeInstance = useRef<number | null>(null);
+  const latestLevel = useRef(0);
+  const lastSentLevel = useRef(0);
   const levelTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  return useCallback((next: VoiceCallStatus | null) => {
-    const api = window.electronAPI.voiceConversation;
-    const previous = last.current;
-    last.current = next;
-    if (previous && next && sameExceptLevel(previous, next)) {
-      if (previous.state.level === next.state.level || levelTimer.current) return;
-      levelTimer.current = setTimeout(() => {
-        levelTimer.current = undefined;
-        if (last.current) api.publishCallStatus?.({ level: last.current.state.level });
-      }, LEVEL_PUBLISH_INTERVAL_MS);
-      return;
+
+  const clearTimer = useCallback(() => {
+    if (levelTimer.current !== undefined) {
+      clearTimeout(levelTimer.current);
+      levelTimer.current = undefined;
     }
-    clearTimeout(levelTimer.current);
-    levelTimer.current = undefined;
-    api.publishCallStatus?.({ status: next });
   }, []);
+
+  const publishStatus = useCallback(
+    (instanceId: number | null, next: VoiceCallStatus | null) => {
+      const api = window.electronAPI.voiceConversation;
+      clearTimer();
+      if (next === null || instanceId === null) {
+        activeInstance.current = null;
+        lastStatus.current = null;
+        latestLevel.current = 0;
+        lastSentLevel.current = 0;
+        api.publishCallStatus?.({ status: null });
+        return;
+      }
+      if (activeInstance.current !== instanceId) {
+        activeInstance.current = instanceId;
+        latestLevel.current = 0;
+        lastSentLevel.current = 0;
+      }
+      const attachedLevel = next.open ? latestLevel.current : 0;
+      if (!next.open) latestLevel.current = 0;
+      const payload: VoiceCallStatus = {
+        ...next,
+        state: { ...next.state, level: attachedLevel },
+      };
+      lastStatus.current = payload;
+      lastSentLevel.current = attachedLevel;
+      api.publishCallStatus?.({ status: payload });
+    },
+    [clearTimer],
+  );
+
+  const publishLevel = useCallback((instanceId: number, rawLevel: number) => {
+    if (activeInstance.current !== instanceId || !lastStatus.current?.open) return;
+    const level = Number.isFinite(rawLevel) ? Math.max(0, Math.min(1, rawLevel)) : 0;
+    latestLevel.current = level;
+    if (levelTimer.current !== undefined || Object.is(lastSentLevel.current, level)) return;
+    const api = window.electronAPI.voiceConversation;
+    levelTimer.current = setTimeout(() => {
+      levelTimer.current = undefined;
+      if (activeInstance.current !== instanceId || !lastStatus.current?.open) return;
+      if (Object.is(lastSentLevel.current, latestLevel.current)) return;
+      lastSentLevel.current = latestLevel.current;
+      api.publishCallStatus?.({ level: latestLevel.current });
+    }, LEVEL_PUBLISH_INTERVAL_MS);
+  }, []);
+
+  return useMemo(() => ({ publishStatus, publishLevel }), [publishStatus, publishLevel]);
 }
 
 type HostedCallProps = {
+  instanceId: number;
   bot: VoiceCallBot;
   sessionId: string;
   open: boolean;
   controlsRef: React.RefObject<VoiceCallControls | null>;
   onClose(): void;
-  onStatus(status: VoiceCallStatus): void;
+  onStatus(instanceId: number, status: VoiceCallStatus): void;
+  onLevel(instanceId: number, level: number): void;
 };
 
 function HostedVoiceCall({
+  instanceId,
   bot,
   sessionId,
   open,
   controlsRef,
   onClose,
   onStatus,
+  onLevel,
 }: HostedCallProps) {
   const navigate = useNavigate();
   const light = useSyncExternalStore(
@@ -134,7 +170,11 @@ function HostedVoiceCall({
   useEffect(() => () => clearVoiceCallPageBlocked(sessionId), [sessionId]);
   const floating = useFloatingVoiceCallSlot();
   const [callId, setCallId] = useState<string | null>(null);
-  const [frame, setFrame] = useState<VoicePresentation | null>(null);
+  const frameRef = useRef<VoicePresentation | null>(null);
+  const lastPublishedRef = useRef<{
+    onStatus: HostedCallProps['onStatus'];
+    status: VoiceCallStatus;
+  } | null>(null);
   const blocked = Boolean(
     light.pendingPermission ||
     light.pendingPlanReview ||
@@ -151,9 +191,72 @@ function HostedVoiceCall({
   const questionAsked = light.pendingAskUser !== null;
   const questionVisible = !!slot?.questionBridge;
   const questionElsewhere = questionAsked && !questionVisible;
+  const metaRef = useRef({
+    instanceId,
+    open,
+    bot,
+    sessionId,
+    callId,
+    questionElsewhere,
+    onStatus,
+  });
+  useLayoutEffect(() => {
+    metaRef.current = {
+      instanceId,
+      open,
+      bot,
+      sessionId,
+      callId,
+      questionElsewhere,
+      onStatus,
+    };
+  });
+  const emitStatus = useCallback((frame: VoicePresentation) => {
+    const meta = metaRef.current;
+    const next: VoiceCallStatus = {
+      open: meta.open,
+      bot: meta.bot,
+      sessionId: meta.sessionId,
+      callId: meta.callId,
+      ...frame,
+      questionElsewhere: meta.questionElsewhere,
+    };
+    const prev = lastPublishedRef.current;
+    if (
+      prev &&
+      prev.onStatus === meta.onStatus &&
+      prev.status.open === next.open &&
+      prev.status.bot === next.bot &&
+      prev.status.sessionId === next.sessionId &&
+      prev.status.callId === next.callId &&
+      prev.status.state === next.state &&
+      prev.status.loading === next.loading &&
+      prev.status.blocked === next.blocked &&
+      prev.status.configurationError === next.configurationError &&
+      prev.status.questionPending === next.questionPending &&
+      prev.status.questionElsewhere === next.questionElsewhere
+    ) {
+      return;
+    }
+    lastPublishedRef.current = { onStatus: meta.onStatus, status: next };
+    meta.onStatus(meta.instanceId, next);
+  }, []);
+  const handlePresentation = useCallback(
+    (frame: VoicePresentation) => {
+      frameRef.current = frame;
+      emitStatus(frame);
+    },
+    [emitStatus],
+  );
+  const handleLevel = useCallback(
+    (level: number) => {
+      onLevel(instanceId, level);
+    },
+    [instanceId, onLevel],
+  );
   useEffect(() => {
-    if (frame) onStatus({ open, bot, sessionId, callId, ...frame, questionElsewhere });
-  }, [open, bot, sessionId, callId, frame, questionElsewhere, onStatus]);
+    if (frameRef.current) emitStatus(frameRef.current);
+  }, [instanceId, open, bot, sessionId, callId, questionElsewhere, onStatus, emitStatus]);
   const openConversation = useCallback(
     () => navigate(conversationPath(bot, sessionId)),
     [navigate, bot, sessionId],
@@ -189,19 +292,26 @@ function HostedVoiceCall({
         }
       }}
       onCallIdChange={setCallId}
-      onPresentation={setFrame}
+      onPresentation={handlePresentation}
+      onLevel={handleLevel}
       controlsRef={controlsRef}
       surface={slot?.element ?? floating}
     />
   );
 }
 
-type Hosted = { bot: VoiceCallBot; sessionId: string; phase: 'mounting' | 'open' | 'closing' };
+type Hosted = {
+  instanceId: number;
+  bot: VoiceCallBot;
+  sessionId: string;
+  phase: 'mounting' | 'open' | 'closing';
+};
 
 export function GlobalVoiceCallHost() {
   const [hosted, setHosted] = useState<Hosted | null>(null);
   const hostedRef = useRef(hosted);
   hostedRef.current = hosted;
+  const nextInstanceIdRef = useRef(0);
   const controlsRef = useRef<VoiceCallControls | null>(null);
   const publishRemote = useVoiceCallPublisher();
   const close = useCallback(() => {
@@ -213,7 +323,12 @@ export function GlobalVoiceCallHost() {
       const current = hostedRef.current;
       if (command.type === 'start') {
         if (current && current.phase !== 'closing') return false;
-        const next: Hosted = { bot: command.bot, sessionId: command.sessionId, phase: 'mounting' };
+        const next: Hosted = {
+          instanceId: ++nextInstanceIdRef.current,
+          bot: command.bot,
+          sessionId: command.sessionId,
+          phase: 'mounting',
+        };
         hostedRef.current = next;
         setHosted(next);
         return true;
@@ -239,7 +354,7 @@ export function GlobalVoiceCallHost() {
       removeCommands?.();
       window.electronAPI.voiceConversation.publishCallStatus?.({ ready: false });
       dispose();
-      publishRemote(null);
+      publishRemote.publishStatus(null, null);
     };
   }, [handleCommand, publishRemote]);
   const phase = hosted?.phase;
@@ -249,26 +364,36 @@ export function GlobalVoiceCallHost() {
     const timer = setTimeout(() => {
       setHosted(null);
       publishVoiceCallStatus(null);
-      publishRemote(null);
+      publishRemote.publishStatus(null, null);
     }, sectionCollapseDurationMs() + 50);
     return () => clearTimeout(timer);
   }, [phase, publishRemote]);
   const onStatus = useCallback(
-    (status: VoiceCallStatus) => {
+    (instanceId: number, status: VoiceCallStatus) => {
+      if (hostedRef.current?.instanceId !== instanceId) return;
       publishVoiceCallStatus(status);
-      publishRemote(status);
+      publishRemote.publishStatus(instanceId, status);
+    },
+    [publishRemote],
+  );
+  const onLevel = useCallback(
+    (instanceId: number, level: number) => {
+      if (hostedRef.current?.instanceId !== instanceId) return;
+      publishRemote.publishLevel(instanceId, level);
     },
     [publishRemote],
   );
   return hosted ? (
     <HostedVoiceCall
-      key={`${hosted.bot.deviceId ?? 'local'}:${hosted.bot.id}:${hosted.sessionId}`}
+      key={`${hosted.instanceId}:${hosted.bot.deviceId ?? 'local'}:${hosted.bot.id}:${hosted.sessionId}`}
+      instanceId={hosted.instanceId}
       bot={hosted.bot}
       sessionId={hosted.sessionId}
       open={hosted.phase === 'open'}
       controlsRef={controlsRef}
       onClose={close}
       onStatus={onStatus}
+      onLevel={onLevel}
     />
   ) : null;
 }
@@ -296,6 +421,7 @@ export function RemoteVoiceCallSurface() {
         callOpen={status.open}
         bot={bot}
         state={status.state}
+        levelSource={remoteVoiceCallLevelSource}
         loading={status.loading}
         blocked={status.blocked}
         questionPending={status.questionPending}

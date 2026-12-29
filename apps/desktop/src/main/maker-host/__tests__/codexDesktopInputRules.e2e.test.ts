@@ -24,7 +24,20 @@ describe.skipIf(!existsSync(bundledCodex))('native Codex desktop input rules', (
       'execpolicy', 'check', '--rules', rules, '--resolve-host-executables', '--', ...argv,
     ], { encoding: 'utf8' }));
     expect(check('cua-driver', 'call', 'run_steps').decision).toBe('forbidden');
-    for (const argv of [['cua-driver', '--version'], ['cua-driver', 'status'], ['rg', 'cua-driver call']]) {
+    for (const program of ['/Applications/CuaDriver.app/Contents/MacOS/cua-driver', path.join(os.homedir(), '.local', 'bin', 'cua-driver')]) {
+      expect(check(program, 'click').decision).toBe('forbidden');
+    }
+    for (const argv of [
+      ['cua-driver', 'run-script'], ['cua-driver', 'kill_app'], ['cua-driver', 'clipboard_read'], ['cua-driver', 'hotkey'],
+      ['cua-driver', 'permissions', 'vnc', 'click'], ['cua-driver', 'skills', 'install'], ['cua-driver', 'update', '--apply'],
+      ['cua-driver', 'connect'], ['cliclick', 'c:10,20'], ['xdotool', 'key', 'Return'],
+    ]) {
+      expect(check(...argv).decision).toBe('forbidden');
+    }
+    for (const argv of [
+      ['cua-driver', '--version'], ['cua-driver', 'status'], ['cua-driver', 'permissions', 'status'],
+      ['cua-driver', 'skills', 'status'], ['cua-driver', 'update'], ['xdotool', 'getactivewindow'], ['rg', 'cua-driver call'],
+    ]) {
       expect(check(...argv).matchedRules).toEqual([]);
     }
   });

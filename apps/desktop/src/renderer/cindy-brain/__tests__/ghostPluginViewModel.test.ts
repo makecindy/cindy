@@ -156,47 +156,64 @@ describe('ghostPluginViewModel', () => {
   });
 
   describe('sortInstalledForDisplay', () => {
-    const items = [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }];
+    it('sorts purely by max(updatedAt, installedAt) descending', () => {
+      const items = [
+        { id: 'old-install', name: 'Old', installedAt: 100 },
+        { id: 'updated-latest', name: 'Updated', installedAt: 150, updatedAt: 500 },
+        { id: 'installed-newer-than-update', name: 'Reinstalled', installedAt: 400, updatedAt: 200 },
+        { id: 'update-only', name: 'Update Only', updatedAt: 300 },
+        { id: 'missing-time', name: 'Missing' },
+      ];
 
-    it('surfaces unread notifications first, newest badge on top', () => {
-      expect(
-        sortInstalledForDisplay(items, {
-          recentIds: [],
-          unreadAtById: new Map([
-            ['c', 100],
-            ['a', 300],
-          ]),
-        }).map((item) => item.id),
-      ).toEqual(['a', 'c', 'b', 'd']);
+      expect(sortInstalledForDisplay(items, { locale: 'en' }).map((item) => item.id)).toEqual([
+        'updated-latest',
+        'installed-newer-than-update',
+        'update-only',
+        'old-install',
+        'missing-time',
+      ]);
     });
 
-    it('ranks unread above recently-used, then recent, then base order', () => {
-      expect(
-        sortInstalledForDisplay(items, {
-          recentIds: ['d', 'a'],
-          unreadAtById: new Map([['b', 5]]),
-        }).map((item) => item.id),
-      ).toEqual(['b', 'd', 'a', 'c']);
+    it('ignores status flags such as retirement, disabled, approval, and oauth state', () => {
+      const items = [
+        {
+          id: 'retired-unread',
+          name: 'A',
+          installedAt: 100,
+          retirement: { featureId: 'ios-simulator' as const, unread: true },
+        },
+        { id: 'normal-newer', name: 'Z', installedAt: 300 },
+        { id: 'disabled-mid', name: 'M', installedAt: 200 },
+      ];
+
+      expect(sortInstalledForDisplay(items, { locale: 'en' }).map((item) => item.id)).toEqual([
+        'normal-newer',
+        'disabled-mid',
+        'retired-unread',
+      ]);
     });
 
-    it('keeps base order stable when no signal applies and ignores marketUpdate entirely', () => {
-      expect(
-        sortInstalledForDisplay(items, { recentIds: [], unreadAtById: new Map() }).map(
-          (item) => item.id,
-        ),
-      ).toEqual(['a', 'b', 'c', 'd']);
+    it('breaks equal or missing timestamps by localized display name, origin, then stable order', () => {
+      const items = [
+        { id: 'invalid-nan', name: 'Zeta', installedAt: Number.NaN, updatedAt: -10 },
+        { id: 'public-helper', name: 'Helper', origin: 'public' as const, installedAt: 0 },
+        { id: 'local-helper', name: 'Helper', origin: 'local' as const },
+        { id: 'org-helper', name: 'Helper', origin: 'organization' as const },
+        { id: 'alpha', name: 'Alpha' },
+      ];
+
+      expect(sortInstalledForDisplay(items, { locale: 'en' }).map((item) => item.id)).toEqual([
+        'alpha',
+        'local-helper',
+        'org-helper',
+        'public-helper',
+        'invalid-nan',
+      ]);
     });
 
-    it('breaks unread ties on the same badge time by stable base order', () => {
-      expect(
-        sortInstalledForDisplay(items, {
-          recentIds: [],
-          unreadAtById: new Map([
-            ['d', 7],
-            ['b', 7],
-          ]),
-        }).map((item) => item.id),
-      ).toEqual(['b', 'd', 'a', 'c']);
+    it('keeps original order for minimal items without names or timestamps', () => {
+      const items = [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }];
+      expect(sortInstalledForDisplay(items).map((item) => item.id)).toEqual(['a', 'b', 'c', 'd']);
     });
   });
 
@@ -230,6 +247,15 @@ describe('ghostPluginViewModel', () => {
       id: '_ns__acme__helper',
       ghostId: 'helper',
     });
+  });
+
+  it('carries the organization-added mark only for a verified public market installation', () => {
+    const adopted = installed({ publishingSource: { kind: 'public-market', pluginId: `c${'a'.repeat(24)}` }, organizationAdopted: true });
+    expect(toGhostPluginListItem(adopted)).toMatchObject({ origin: 'public', organizationAdopted: true });
+    expect(toGhostPluginListItem(installed({ publishingSource: { kind: 'public-market', pluginId: `c${'a'.repeat(24)}` } })))
+      .not.toHaveProperty('organizationAdopted');
+    expect(toGhostPluginListItem(installed({ publishingSource: { kind: 'local', source: 'manual' }, organizationAdopted: true })))
+      .not.toHaveProperty('organizationAdopted');
   });
 
   it('maps install-record facts onto the list item', () => {

@@ -5,13 +5,19 @@ import { getTableConfig, type SQLiteTable } from 'drizzle-orm/sqlite-core';
 import { eq } from 'drizzle-orm';
 import { tx as runTx } from '../worker/opHandlers/tx';
 import { ghostCards, messages, migrationMeta, sessionPrRefs, sessions } from '../schema';
+import type { DbClient } from '../client/DbClient';
+import { DB_TRANSPORT_OUTCOME_UNKNOWN } from '../client/DbTransport';
 import { extractCardPrRefs } from '../../git-context/prRefExtractor';
+import { writeMessageContentRow } from '../messageMutations';
 import { reconcileUpdatedToolResultCards } from '../messagePrRefs';
+import { writeMessageRow } from '../messageWrite';
+import { invalidateShownCards } from '../../git-context/shownCards';
 import {
   listPrRefs,
   managePrRefs,
   recomputePrRefsForSession,
   recordPrRefsForCards,
+  recordPrRefsForImportedMessages,
   recordPrRefsForMessage,
   setPrRefsChangedListener,
   trackCardPrRefs,
@@ -25,8 +31,28 @@ vi.mock('../client/current', () => ({
 }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), info: vi.fn() }) }));
 
+let onQuery: ((sql: string) => void) | null = null;
+const reads = { queries: [] as Array<{ sql: string; params: unknown[] }>, bodiesScanned: 0, largestScan: 0 };
+let scanned = 0;
 const sqlite = new Database(':memory:');
-const db = drizzle(sqlite);
+const db = drizzle(sqlite, {
+  logger: {
+    logQuery: (sql, params) => {
+      reads.largestScan = Math.max(reads.largestScan, scanned);
+      scanned = 0;
+      reads.queries.push({ sql, params });
+      onQuery?.(sql);
+    },
+  },
+});
+sqlite.function('like', { deterministic: true }, (pattern, value) => {
+  if (pattern === '%xdt_card_id%') {
+    scanned += 1;
+    reads.bodiesScanned += 1;
+  }
+  const source = String(pattern).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replaceAll('%', '[^]*').replaceAll('_', '[^]');
+  return new RegExp(`^${source}$`, 'i').test(String(value)) ? 1 : 0;
+});
 for (const table of [sessions, messages, sessionPrRefs, migrationMeta, ghostCards] as SQLiteTable[]) {
   const config = getTableConfig(table);
   sqlite.exec(
@@ -35,6 +61,7 @@ for (const table of [sessions, messages, sessionPrRefs, migrationMeta, ghostCard
 }
 sqlite.exec('CREATE UNIQUE INDEX pr_identity ON session_pr_refs(session_id,provider,host,owner,repo,pr_number)');
 sqlite.exec('CREATE UNIQUE INDEX message_identity ON messages(session_id,client_id)');
+sqlite.exec('CREATE INDEX message_order ON messages(session_id,created_at)');
 
 const CALL = '6f1c2f0e-1f4b-4a55-9d1e-2b7a3c4d5e6f';
 const MR = 'https://git.example.com/group/sub/project/-/merge_requests/7';
@@ -42,16 +69,49 @@ const cardHtml = (slot: string, body = '') =>
   `<div data-ghost-width="full"><div data-ghost-pr-status="${slot}">CI</div>${body}</div>`;
 
 function putCard(callId: string, html: string, sessionId: string | null = 's') {
-  db.insert(ghostCards).values({ callId, ghostId: 'cindy-github', sessionId, html, height: 120, v: 1, updatedAt: 1 })
-    .onConflictDoUpdate({ target: ghostCards.callId, set: { html } }).run();
+  const card = { callId, ghostId: 'cindy-github', sessionId, html, height: 120, v: 1, updatedAt: 1 };
+  db.insert(ghostCards).values(card).onConflictDoUpdate({ target: ghostCards.callId, set: { html } }).run();
+  return card;
 }
 
 async function putToolResult(id: string, callId: string, createdAt: number, key = 'xdt_card_id') {
-  const content = JSON.stringify({ ok: true, [key]: callId });
-  db.insert(messages).values({ id, clientId: id, sessionId: 's', role: 'tool_result', content, createdAt }).run();
-  await recordPrRefsForMessage({ id, sessionId: 's', role: 'tool_result', content, createdAt });
+  const body = { clientId: id, role: 'tool_result' as const, content: { ok: true, [key]: callId }, createdAt };
+  const { row } = await writeMessageRow(client(), 's', body);
+  await recordPrRefsForMessage(row);
 }
 
+function putHistory(count: number, from: number) {
+  const insert = sqlite.prepare("INSERT INTO messages (id,client_id,session_id,role,content,created_at) VALUES (?,?,'s','tool_result',?,?)");
+  sqlite.transaction(() => {
+    for (let i = 0; i < count; i += 1) insert.run(`h${from + i}`, `h${from + i}`, JSON.stringify({ ok: true, output: 'x'.repeat(64) }), from + i);
+  })();
+}
+
+function resetReads() {
+  scanned = 0;
+  Object.assign(reads, { queries: [], bodiesScanned: 0, largestScan: 0 });
+}
+
+function messageReadPlans(): string[] {
+  return reads.queries.filter(query => /^select .* from "messages"/.test(query.sql)).flatMap(query =>
+    (sqlite.prepare(`EXPLAIN QUERY PLAN ${query.sql}`).all(...query.params) as Array<{ detail: string }>).map(row => row.detail));
+}
+
+function expectOnlyKeyedMessageReads() {
+  expect(reads.bodiesScanned).toBe(0);
+  const plans = messageReadPlans();
+  expect(plans.length).toBeGreaterThan(0);
+  for (const detail of plans) expect(detail).toMatch(/\((?:id=\?|session_id=\? AND client_id=\?)\)/);
+}
+
+async function updateCard(callId: string, html: string) {
+  const card = putCard(callId, html);
+  h.changed.mockClear();
+  resetReads();
+  trackCardPrRefs(card);
+}
+
+const client = () => h.client as DbClient;
 const prNumbers = async () => (await listPrRefs('s')).map((ref) => ref.prNumber);
 
 beforeEach(() => {
@@ -145,7 +205,7 @@ describe('plugin card PR associations', () => {
     expect(await prNumbers()).toEqual([6]);
 
     await putToolResult('later-poll', CALL, 40, 'xdt_anchor_card_id');
-    db.update(messages).set({ rewindAt: 50 }).where(eq(messages.id, 'first')).run();
+    db.update(messages).set({ rewindAt: 50 }).where(eq(messages.clientId, 'first')).run();
     await recomputePrRefsForSession('s');
     expect(await prNumbers()).toEqual([]);
 
@@ -184,8 +244,7 @@ describe('plugin card PR associations', () => {
     const turn = { id: 'turn', sessionId: 's', role: 'assistant' as const, content: 'done', createdAt: 20 };
     db.insert(messages).values({ ...turn, clientId: 'turn' }).run();
     await recordPrRefsForMessage(turn);
-    putCard('turn', cardHtml('example/repo#12'));
-    trackCardPrRefs({ sessionId: 's', html: cardHtml('example/repo#12') });
+    trackCardPrRefs(putCard('turn', cardHtml('example/repo#12')));
     await vi.waitFor(async () => expect(await prNumbers()).toEqual([12]));
   });
 
@@ -207,9 +266,8 @@ describe('plugin card PR associations', () => {
     putCard(CALL, cardHtml('example/repo#19'));
     await putToolResult('result', 'no-card-yet', 20, 'xdt_image_url');
     expect(await prNumbers()).toEqual([]);
-    const content = JSON.stringify({ ok: true, xdt_card_id: CALL });
-    db.update(messages).set({ content }).where(eq(messages.id, 'result')).run();
-    await reconcileUpdatedToolResultCards({ id: 'result', sessionId: 's', role: 'tool_result', content, createdAt: 20 });
+    const row = await writeMessageContentRow(client(), 's', 'result', { ok: true, xdt_card_id: CALL });
+    await reconcileUpdatedToolResultCards(row!);
     expect(await prNumbers()).toEqual([19]);
   });
 
@@ -221,5 +279,264 @@ describe('plugin card PR associations', () => {
     await putToolResult('orphan', '1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e', 30);
     expect(await prNumbers()).toEqual([]);
     expect(h.changed).not.toHaveBeenCalled();
+  });
+
+  it('does not read the bodies of the whole task when a card that is already shown updates', async () => {
+    putHistory(600, 100);
+    putCard(CALL, cardHtml('example/repo#20'));
+    await putToolResult('result', CALL, 1000);
+    putHistory(600, 1100);
+    for (const prNumber of [21, 22, 23]) {
+      await updateCard(CALL, cardHtml(`example/repo#${prNumber}`, 'refreshed'));
+      await vi.waitFor(async () => expect(await prNumbers()).toContain(prNumber));
+      expectOnlyKeyedMessageReads();
+    }
+    expect((await listPrRefs('s')).map(ref => ref.lastSeenAt)).toEqual([1000, 1000, 1000, 1000]);
+  });
+
+  it('looks through a long task once, in bounded steps, when a card first updates after a restart', async () => {
+    putHistory(700, 100);
+    const old = '3d4e5f6a-7b8c-4d9e-8f1a-2b3c4d5e6f70';
+    for (const [id, callId, createdAt] of [['old', old, 850], ['result', CALL, 900]] as const) {
+      const content = JSON.stringify({ ok: true, xdt_card_id: callId });
+      db.insert(messages).values({ id, clientId: id, sessionId: 's', role: 'tool_result', content, createdAt }).run();
+    }
+    putHistory(700, 1000);
+    putCard(old, cardHtml('example/repo#30'));
+    putCard(CALL, cardHtml('example/repo#31'));
+
+    resetReads();
+    await recordPrRefsForCards('s');
+    expect(await listPrRefs('s')).toMatchObject([{ prNumber: 31, lastSeenAt: 900 }, { prNumber: 30, lastSeenAt: 850 }]);
+    expect(reads.bodiesScanned).toBe(1402);
+    expect(reads.largestScan).toBeLessThanOrEqual(500);
+
+    resetReads();
+    await recordPrRefsForCards('s');
+    await recordPrRefsForCards('s');
+    await putToolResult('again', old, 2000);
+    expect(reads.bodiesScanned).toBe(0);
+    expect(await listPrRefs('s')).toMatchObject([
+      { prNumber: 30, firstSeenAt: 850, lastSeenAt: 2000 }, { prNumber: 31, lastSeenAt: 900 },
+    ]);
+  });
+
+  it('keeps reading by key when a cleared task shows the same card several times', async () => {
+    putCard(CALL, cardHtml('example/repo#35'));
+    for (const at of [1000, 1010, 1020]) await putToolResult(`shown-${at}`, CALL, at);
+    putHistory(300, 1100);
+    db.update(sessions).set({ clearedAt: 1005 }).where(eq(sessions.id, 's')).run();
+    await recomputePrRefsForSession('s');
+    resetReads();
+    await recordPrRefsForCards('s');
+    expectOnlyKeyedMessageReads();
+    expect(await listPrRefs('s')).toMatchObject([{ prNumber: 35, lastSeenAt: 1020 }]);
+  });
+
+  it('keeps card results that share a timestamp across a step boundary or arrive while the task is being read', async () => {
+    const late = '4e5f6a7b-8c9d-4e0f-9a1b-3c4d5e6f7a8b';
+    putHistory(499, 100);
+    for (const id of ['same-1', 'same-2', 'same-3']) {
+      const content = JSON.stringify(id === 'same-3' ? { ok: true, xdt_card_id: CALL } : { ok: true });
+      db.insert(messages).values({ id, clientId: id, sessionId: 's', role: 'tool_result', content, createdAt: 599 }).run();
+    }
+    putHistory(600, 1000);
+    putCard(CALL, cardHtml('example/repo#36'));
+    putCard(late, cardHtml('example/repo#37'));
+    let pages = 0;
+    let arrival: Promise<void> | undefined;
+    onQuery = sql => {
+      if (!/^select "client_id", "content" from "messages"/.test(sql) || (pages += 1) !== 2) return;
+      onQuery = null;
+      arrival = putToolResult('late', late, 50);
+    };
+    try {
+      await recordPrRefsForCards('s');
+    } finally {
+      onQuery = null;
+    }
+    expect(arrival).toBeDefined();
+    await arrival;
+    expect(await listPrRefs('s')).toMatchObject([{ prNumber: 36, lastSeenAt: 599 }, { prNumber: 37, lastSeenAt: 50 }]);
+  });
+
+  it('checks remembered messages against the task as it is now', async () => {
+    putCard(CALL, cardHtml('example/repo#40'));
+    await putToolResult('first', CALL, 20);
+    await putToolResult('second', CALL, 40);
+    const update = async (prNumber: number) => {
+      putCard(CALL, cardHtml(`example/repo#${prNumber}`));
+      await recordPrRefsForCards('s');
+      return (await listPrRefs('s')).find(ref => ref.prNumber === prNumber)?.lastSeenAt;
+    };
+    expect(await update(41)).toBe(40);
+    db.update(messages).set({ rewindAt: 50 }).where(eq(messages.clientId, 'second')).run();
+    expect(await update(42)).toBe(20);
+    db.update(messages).set({ content: '{"ok":true}' }).where(eq(messages.clientId, 'first')).run();
+    expect(await update(43)).toBeUndefined();
+    db.update(messages).set({ rewindAt: null }).run();
+    expect(await update(44)).toBe(40);
+    db.update(sessions).set({ clearedAt: 45 }).where(eq(sessions.id, 's')).run();
+    expect(await update(45)).toBeUndefined();
+  });
+
+  it('finds card results that a bulk write added without announcing each message', async () => {
+    putCard(CALL, cardHtml('example/repo#50'));
+    await putToolResult('first', CALL, 20);
+    for (const [reconcile, at] of [[recordPrRefsForImportedMessages, 60], [recomputePrRefsForSession, 80]] as const) {
+      db.insert(messages).values({
+        id: `bulk-${at}`, clientId: `bulk-${at}`, sessionId: 's', role: 'tool_result',
+        content: JSON.stringify({ ok: true, xdt_card_id: CALL }), createdAt: at,
+      }).run();
+      await reconcile('s');
+      expect(await listPrRefs('s')).toMatchObject([{ prNumber: 50, lastSeenAt: at }]);
+      await recordPrRefsForCards('s');
+      expect(await listPrRefs('s')).toMatchObject([{ prNumber: 50, lastSeenAt: at }]);
+    }
+  });
+
+  it('keeps two cards that update in reverse order sorted by when they were shown in a manually ordered task', async () => {
+    const [first, early, late] = ['1a', '2b', '3c'].map(head => `${head}${CALL.slice(2)}`) as [string, string, string];
+    putCard(first, cardHtml('example/repo#60'));
+    await putToolResult('first', first, 10);
+    const [ref] = await listPrRefs('s');
+    await managePrRefs('s', { action: 'reorder', ids: [ref!.id] }, async () => {});
+    await putToolResult('early', early, 20);
+    await putToolResult('late', late, 30);
+
+    const cards = [putCard(late, cardHtml('example/repo#62')), putCard(early, cardHtml('example/repo#61'))];
+    resetReads();
+    for (const card of cards) trackCardPrRefs(card);
+    await vi.waitFor(async () => expect(await prNumbers()).toHaveLength(3));
+    expect(await prNumbers()).toEqual([62, 61, 60]);
+    expect(reads.bodiesScanned).toBe(0);
+  });
+
+  it('reads a long run of messages with one timestamp in bounded steps', async () => {
+    sqlite.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1300)
+      INSERT INTO messages (id,client_id,session_id,role,content,created_at)
+      SELECT 'same-' || i, 'same-' || i, 's', 'tool_result', CASE i WHEN 1300 THEN ? ELSE '{"ok":true}' END, 100 FROM n`)
+      .run(JSON.stringify({ ok: true, xdt_card_id: CALL }));
+    putCard(CALL, cardHtml('example/repo#63'));
+    resetReads();
+    await recordPrRefsForCards('s');
+    expect(await listPrRefs('s')).toMatchObject([{ prNumber: 63, lastSeenAt: 100 }]);
+    expect(reads.bodiesScanned).toBe(1300);
+    expect(reads.largestScan).toBeLessThanOrEqual(500);
+    const resumed = messageReadPlans().filter(detail => detail.includes('created_at=?'));
+    expect(resumed).toHaveLength(2);
+    for (const detail of resumed) expect(detail).toMatch(/COVERING INDEX \S+ \(session_id=\? AND created_at=\? AND rowid>\?\)/);
+  });
+
+  const LATE = `5e${CALL.slice(2)}`;
+  const writeLate = (mode: 'insert' | 'rewrite') => mode === 'insert'
+    ? writeMessageRow(client(), 's', { clientId: 'late', role: 'tool_result', content: { ok: true, xdt_card_id: LATE }, createdAt: 20 })
+    : writeMessageContentRow(client(), 's', 'late', { ok: true, xdt_card_id: LATE });
+
+  it.each(['insert', 'rewrite'] as const)('finds a card whose %s was saved although the write reported a failure', async mode => {
+    putCard(CALL, cardHtml('example/repo#80'));
+    await putToolResult('first', CALL, 10);
+    if (mode === 'rewrite') await putToolResult('late', 'summary', 20, 'note');
+    const busy = Object.assign(new Error('database busy'), { code: DB_TRANSPORT_OUTCOME_UNKNOWN });
+    client().tx = (async (name: string, args: unknown) => {
+      const saved = runTx(sqlite, { name, args });
+      onQuery = sql => { if (/from "messages"/.test(sql)) throw busy; };
+      if (mode === 'insert') throw busy;
+      return saved;
+    }) as DbClient['tx'];
+    try {
+      await expect(writeLate(mode)).rejects.toThrow();
+    } finally {
+      onQuery = null;
+    }
+    expect(db.select().from(messages).where(eq(messages.clientId, 'late')).get()?.content).toContain(LATE);
+    trackCardPrRefs(putCard(LATE, cardHtml('example/repo#81')));
+    await vi.waitFor(async () => expect(await prNumbers()).toEqual([81, 80]));
+  });
+
+  it.each([
+    ['insert', 'known before the write'], ['rewrite', 'known before the write'],
+    ['insert', 'read while the write waits'], ['rewrite', 'read while the write waits'],
+  ] as const)('keeps the shown order when a newer card updates before the %s is confirmed (task %s)', async (mode, warmed) => {
+    const newer = `6f${CALL.slice(2)}`;
+    putCard(CALL, cardHtml('example/repo#82'));
+    await putToolResult('first', CALL, 10);
+    const [ref] = await listPrRefs('s');
+    await managePrRefs('s', { action: 'reorder', ids: [ref!.id] }, async () => {});
+    if (mode === 'rewrite') await putToolResult('late', 'summary', 20, 'note');
+    await putToolResult('newer', newer, 30);
+    if (warmed === 'read while the write waits') invalidateShownCards(client());
+
+    const [started, confirmed] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const saved = Promise.withResolvers<void>();
+    client().tx = (async (name: string, args: unknown) => {
+      await started.promise;
+      const result = runTx(sqlite, { name, args });
+      saved.resolve();
+      await confirmed.promise;
+      return result;
+    }) as DbClient['tx'];
+    const write = writeLate(mode);
+    if (warmed === 'read while the write waits') await recordPrRefsForCards('s');
+    started.resolve();
+    await saved.promise;
+    putCard(LATE, cardHtml('example/repo#83'));
+    putCard(newer, cardHtml('example/repo#84'));
+    resetReads();
+    await recordPrRefsForCards('s');
+    expect(reads.bodiesScanned).toBe(0);
+    confirmed.resolve();
+    await write;
+    await recordPrRefsForCards('s');
+    expect(await prNumbers()).toEqual([84, 83, 82]);
+  });
+
+  it('starts over when another writer had the task while it was being read', async () => {
+    putHistory(1200, 1000);
+    putCard(CALL, cardHtml('example/repo#64'));
+    let pages = 0;
+    onQuery = sql => {
+      if (!/^select "client_id", "content" from "messages"/.test(sql) || (pages += 1) !== 2) return;
+      onQuery = null;
+      const content = JSON.stringify({ ok: true, xdt_card_id: CALL });
+      db.insert(messages).values({ id: 'outside', clientId: 'outside', sessionId: 's', role: 'tool_result', content, createdAt: 50 }).run();
+      invalidateShownCards(client());
+    };
+    try {
+      await recordPrRefsForCards('s');
+    } finally {
+      onQuery = null;
+    }
+    expect(pages).toBe(2);
+    expect(await listPrRefs('s')).toMatchObject([{ prNumber: 64, lastSeenAt: 50 }]);
+  });
+
+  it('reads a task with too many shown cards again instead of trusting a cut-off list', async () => {
+    db.insert(sessions).values({ id: 'other', title: 'fixture', workingDir: '/fixture', source: 'desktop', createdAt: 1, updatedAt: 1 }).run();
+    const kept = `4d${CALL.slice(2)}`;
+    putCard(kept, cardHtml('example/repo#70'), 'other');
+    db.insert(messages).values({
+      id: 'kept', clientId: 'kept', sessionId: 'other', role: 'tool_result', content: JSON.stringify({ xdt_card_id: kept }), createdAt: 5,
+    }).run();
+    await recordPrRefsForCards('other');
+
+    sqlite.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
+      INSERT INTO messages (id,client_id,session_id,role,content,created_at)
+      SELECT 'many-' || i, 'many-' || i, 's', 'tool_result', '{"xdt_card_id":"card-' || (i % 7) || '"}', i FROM n`);
+    putCard(CALL, cardHtml('example/repo#71'));
+    await putToolResult('last', CALL, 30_000);
+    expect(await listPrRefs('s')).toMatchObject([{ prNumber: 71, lastSeenAt: 30_000 }]);
+
+    putCard('card-1', cardHtml('example/repo#72'));
+    resetReads();
+    await recordPrRefsForCards('s');
+    expect(reads.bodiesScanned).toBe(20_001);
+    expect((await listPrRefs('s')).find(ref => ref.prNumber === 72)).toMatchObject({ lastSeenAt: 20_000 });
+    const lookups = reads.queries.filter(query => / in \(/.test(query.sql)).map(query => query.params.length);
+    expect(Math.max(...lookups)).toBeLessThanOrEqual(502);
+
+    resetReads();
+    await recordPrRefsForCards('other');
+    expect(reads.bodiesScanned).toBe(0);
   });
 });

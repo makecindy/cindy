@@ -23,6 +23,7 @@ const MAX_CACHED_ICONS = 256;
 let iconOwnerId: string | null = null;
 const iconsByRef = new Map<string, string>();
 const iconRefsByDevice = new Map<string, string[]>();
+const persistedIconRefsByDevice = new Map<string, Set<string>>();
 const hydratedIconDevices = new Set<string>();
 const hydratingIconDevices = new Map<string, Promise<void>>();
 
@@ -31,6 +32,7 @@ function ensureIconOwnerScope(ownerId: string | null): void {
   iconOwnerId = ownerId;
   iconsByRef.clear();
   iconRefsByDevice.clear();
+  persistedIconRefsByDevice.clear();
   hydratedIconDevices.clear();
   hydratingIconDevices.clear();
 }
@@ -61,11 +63,16 @@ async function hydratePersistedIcons(deviceId: string): Promise<void> {
         for (const [ref, dataUrl] of Object.entries(savedIcons)) {
           if (typeof dataUrl === 'string' && dataUrl) rememberIcon(ref, dataUrl);
         }
-        if (Array.isArray(saved.refs) && saved.refs.length > 0 && !iconRefsByDevice.has(deviceId)) {
-          iconRefsByDevice.set(
-            deviceId,
-            saved.refs.filter((ref): ref is string => typeof ref === 'string' && iconsByRef.has(ref)),
+        if (Array.isArray(saved.refs) && saved.refs.length > 0) {
+          const validSavedRefs = saved.refs.filter(
+            (ref): ref is string => typeof ref === 'string' && iconsByRef.has(ref),
           );
+          if (!iconRefsByDevice.has(deviceId)) {
+            iconRefsByDevice.set(deviceId, validSavedRefs);
+          }
+          const persisted = persistedIconRefsByDevice.get(deviceId) ?? new Set<string>();
+          for (const ref of validSavedRefs) persisted.add(ref);
+          persistedIconRefsByDevice.set(deviceId, persisted);
         }
       }
       hydratedIconDevices.add(deviceId);
@@ -104,8 +111,17 @@ function resolveCatalogIcons(deviceId: string, ghosts: GhostComposerEntry[]): Gh
   const uniqueRefs = [...new Set(refs)];
   iconRefsByDevice.set(deviceId, uniqueRefs);
   const putter = window.electronAPI?.deviceLink?.mirrorCache?.putPluginIcons;
-  if (typeof putter === 'function' && (uniqueRefs.length > 0 || Object.keys(newlyReceived).length > 0)) {
-    void Promise.resolve(putter(deviceId, uniqueRefs, newlyReceived)).catch(() => undefined);
+  const persisted = persistedIconRefsByDevice.get(deviceId);
+  const hasNewIcons = Object.keys(newlyReceived).length > 0;
+  const hasUnpersistedRef = uniqueRefs.some((ref) => !persisted?.has(ref));
+  if (typeof putter === 'function' && (hasNewIcons || hasUnpersistedRef)) {
+    const nextPersisted = persisted ?? new Set<string>();
+    const newlyTracked = uniqueRefs.filter((ref) => !nextPersisted.has(ref));
+    for (const ref of newlyTracked) nextPersisted.add(ref);
+    persistedIconRefsByDevice.set(deviceId, nextPersisted);
+    void Promise.resolve(putter(deviceId, uniqueRefs, newlyReceived)).catch(() => {
+      for (const ref of newlyTracked) nextPersisted.delete(ref);
+    });
   }
   return resolved;
 }
@@ -114,6 +130,7 @@ export function __resetRemoteComposerGhostsCacheForTests(): void {
   iconOwnerId = null;
   iconsByRef.clear();
   iconRefsByDevice.clear();
+  persistedIconRefsByDevice.clear();
   hydratedIconDevices.clear();
   hydratingIconDevices.clear();
   catalogs.clear();

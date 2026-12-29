@@ -77,11 +77,12 @@ export async function buildMobileMermaidJs(source, resolveDir) {
       platform: 'browser',
       format: 'iife',
       target,
+      charset: 'ascii',
       minify: true,
       legalComments: 'inline',
       write: false,
     }),
-    transform(source, { target, minify: true, legalComments: 'inline' }),
+    transform(source, { target, charset: 'ascii', minify: true, legalComments: 'inline' }),
     readFile(join(resolveDir, 'node_modules/@ungap/structured-clone/LICENSE'), 'utf8'),
   ]);
   return `/*! @ungap/structured-clone\n${cloneLicense.trim()}\n*/\n`

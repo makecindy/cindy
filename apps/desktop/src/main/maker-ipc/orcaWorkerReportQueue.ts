@@ -123,6 +123,7 @@ export function createOrcaWorkerReportQueue(deps: OrcaWorkerReportQueueDeps): Or
   function isOwnReport(item: AgentInputQueuedMessage, identity: WorkerReportQueueIdentity): boolean {
     return (
       isOrcaCollaborationMessage(item) &&
+      item.origin.followUpEvent !== true &&
       autoBridgeReportCount(item) === 1 &&
       item.origin.senderSessionId === identity.workerSessionId
     );

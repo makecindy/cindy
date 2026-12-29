@@ -218,6 +218,84 @@ export function executableCandidates(
   }
 }
 
+function isClosingQuote(text: string, index: number): boolean {
+  let backslashes = 0;
+  for (let i = index - 1; i >= 0 && text[i] === '\\'; i--) backslashes++;
+  return backslashes % 2 === 0;
+}
+
+function topLevelEntries(block: string): Record<string, string> {
+  const entries: Record<string, string> = {};
+  let depth = 0;
+  let quoted = false;
+  let token = '';
+  const flush = () => {
+    const eq = token.indexOf('=');
+    if (eq > 0) {
+      const key = token.slice(0, eq).trim().toLowerCase();
+      let value = token.slice(eq + 1).trim();
+      if (value.startsWith('"') && value.endsWith('"')) value = value.slice(1, -1);
+      entries[key] = value;
+    }
+    token = '';
+  };
+  for (let i = 0; i < block.length; i++) {
+    const ch = block[i];
+    if (quoted) {
+      if (depth === 1) token += ch;
+      if (ch === '"' && isClosingQuote(block, i)) quoted = false;
+      continue;
+    }
+    if (ch === '"') {
+      quoted = true;
+      if (depth === 1) token += ch;
+      continue;
+    }
+    if (ch === '{') {
+      depth++;
+      if (depth > 1) token = '';
+      continue;
+    }
+    if (ch === '}') {
+      depth--;
+      continue;
+    }
+    if (depth !== 1) continue;
+    if (ch === ';') {
+      flush();
+      continue;
+    }
+    token += ch;
+  }
+  return entries;
+}
+
+function launchServicesHandlers(text: string): Record<string, string>[] {
+  const handlers: Record<string, string>[] = [];
+  let depth = 0;
+  let quoted = false;
+  let start = -1;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch === '"' && isClosingQuote(text, i)) quoted = false;
+      continue;
+    }
+    if (ch === '"') {
+      quoted = true;
+      continue;
+    }
+    if (ch === '{') {
+      if (depth === 0) start = i;
+      depth++;
+    } else if (ch === '}' && depth > 0) {
+      depth--;
+      if (depth === 0) handlers.push(topLevelEntries(text.slice(start, i + 1)));
+    }
+  }
+  return handlers;
+}
+
 export function parseDefaultHandler(
   platform: NodeJS.Platform,
   raw: string | null | undefined,
@@ -227,13 +305,12 @@ export function parseDefaultHandler(
   if (!text) return null;
 
   if (platform === 'darwin') {
-    const blocks = [...text.matchAll(/\{[\s\S]*?\}/g)].map((m) => m[0]);
     let last: DefaultBrowserKind = null;
-    for (const block of blocks) {
-      if (!/LSHandlerURLScheme\s*=\s*"?https"?/i.test(block)) continue;
-      const idMatch = block.match(/LSHandlerRoleAll\s*=\s*"?([^";\s]+)"?/i);
-      if (!idMatch) continue;
-      last = mapBundleId(idMatch[1]);
+    for (const handler of launchServicesHandlers(text)) {
+      if (!/^https$/i.test(handler.lshandlerurlscheme ?? '')) continue;
+      const id = handler.lshandlerroleall;
+      if (!id) continue;
+      last = mapBundleId(id);
     }
     if (last) return last;
     return mapBundleId(text);
@@ -346,6 +423,7 @@ export function detectDefaultHandlerFromOs(options?: {
 }
 
 export function resolveSourceBrowserFromOs(options?: {
+  preferredKind?: ChromiumKind;
   platform?: NodeJS.Platform;
   home?: string;
   env?: NodeJS.ProcessEnv;
@@ -360,6 +438,8 @@ export function resolveSourceBrowserFromOs(options?: {
     env: options?.env,
     exists: options?.exists,
   });
+  const preferred = installed.find(browser => browser.kind === options?.preferredKind);
+  if (preferred) return preferred;
   const defaultKind = detectDefaultHandlerFromOs({ platform, run: options?.run });
   return resolveSourceBrowser({ defaultKind, installed });
 }

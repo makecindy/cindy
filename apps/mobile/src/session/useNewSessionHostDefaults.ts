@@ -56,8 +56,11 @@ export function useNewSessionHostDefaults({
   const [hostDraftDefaults, setHostDraftDefaults] = useState<NewSessionHostDefaults | null>(
     () => getNewSessionHostDefaults(selectedDeviceId),
   );
-  const hostDraftDefaultsRef = useRef(hostDraftDefaults);
-  hostDraftDefaultsRef.current = hostDraftDefaults;
+  const effectiveHostDraftDefaults = hostDraftDefaults?.deviceId === selectedDeviceId
+    ? hostDraftDefaults
+    : getNewSessionHostDefaults(selectedDeviceId);
+  const hostDraftDefaultsRef = useRef(effectiveHostDraftDefaults);
+  hostDraftDefaultsRef.current = effectiveHostDraftDefaults;
   const [hostLiveModelGroup, setHostLiveModelGroup] = useState<HostLiveModelGroupState | null>(null);
   const modelGroupUpdateSeqRef = useRef(0);
   useEffect(() => subscribeColdStart(() => {
@@ -103,8 +106,7 @@ export function useNewSessionHostDefaults({
         if (!isCurrent()) return null;
         if (defaults === undefined || isHostDraftDefaultsReady(defaults) || attempt >= 2) {
           if (!isHostDraftDefaultsReady(defaults)) {
-            if (cached) return { runtime: cached.byAgent[agentKind] ?? null };
-            return { runtime: null };
+            return { runtime: getNewSessionHostDefaults(deviceId)?.byAgent[agentKind] ?? null };
           }
           successfulAgents.add(agentKind);
           return {
@@ -171,8 +173,8 @@ export function useNewSessionHostDefaults({
       await load.byAgent[agentKind];
     }
   }, []);
-  const hostDefaultsSettled = !!selectedDeviceId && hostDraftDefaults?.deviceId === selectedDeviceId
-    && draft.agentKind in hostDraftDefaults.byAgent;
+  const hostDefaultsSettled = !!selectedDeviceId && effectiveHostDraftDefaults?.deviceId === selectedDeviceId
+    && draft.agentKind in effectiveHostDraftDefaults.byAgent;
   const hostChoiceOverridesRef = useRef(new Map<string, Partial<Record<NewSessionAgentKind, NewSessionRuntime>>>());
   const hostChoiceOwnerRef = useRef(outboxOwner);
   if (hostChoiceOwnerRef.current !== outboxOwner) {
@@ -248,7 +250,7 @@ export function useNewSessionHostDefaults({
     }).catch(() => undefined);
   }, [maker]);
   return {
-    hostDraftDefaults,
+    hostDraftDefaults: effectiveHostDraftDefaults,
     hostDefaultsSettled,
     hostLiveModelGroup,
     hostRuntimeFor,

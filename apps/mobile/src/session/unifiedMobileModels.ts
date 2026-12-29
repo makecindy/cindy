@@ -1,4 +1,5 @@
-import { unifiedModelEntries, withEffectiveModelContextWindows, type UnifiedModelEntry } from '@cindy/model-providers';
+import { withEffectiveModelContextWindows } from '@cindy/model-providers/remote-models';
+import { unifiedModelEntries, type UnifiedModelEntry } from '@cindy/model-providers/unified-selection';
 import { isModelVisible } from '@cindy/model-providers/sections';
 import type { AgentKind } from '@cindy/model-providers/types';
 import type { ProviderView } from '@cindy/model-providers/registry';

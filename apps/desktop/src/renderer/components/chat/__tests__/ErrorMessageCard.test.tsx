@@ -7,7 +7,14 @@ import { ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_BYOK_MODEL_RELAY_REVOKED_REAS
 import { MemoryRouter, useLocation } from 'react-router-dom';
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key, i18n: { exists: (key: string) => key.startsWith('chat.remoteError.'), language: 'en' } }),
+  useTranslation: () => ({
+    t: (key: string, options?: Record<string, unknown>) => (
+      key.startsWith('logic.errors.toolUseLoopDetectedDetail') && options
+        ? `${key} ${Object.values(options).join(' ')}`
+        : key
+    ),
+    i18n: { exists: (key: string) => key.startsWith('chat.remoteError.'), language: 'en' },
+  }),
   initReactI18next: { type: '3rdParty', init: () => undefined },
 }));
 
@@ -20,6 +27,11 @@ const STREAM_RAW =
 afterEach(cleanup);
 
 describe('ErrorMessageCard', () => {
+  it('explains the correlated request budget failure in task history', () => {
+    render(<ErrorMessageCard reason="request_budget_exceeded" message="This request exceeds the available budget." />);
+    expect(screen.getByText('chat.errorBanner.requestBudgetExceeded')).toBeTruthy();
+  });
+
   it('explains enterprise BYOK model revocation without offering retry', () => {
     render(<ErrorMessageCard reason={ACP_BYOK_MODEL_RELAY_REVOKED_REASON}
       message={ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE} onRetry={vi.fn()} />);
@@ -39,6 +51,20 @@ describe('ErrorMessageCard', () => {
       ? 'chat.errorBanner.acpPluginUpdateInterrupted' : 'chat.errorBanner.replyFailed')).toBeTruthy();
     expect(screen.queryByText(update
       ? 'chat.errorBanner.replyFailed' : 'chat.errorBanner.acpPluginUpdateInterrupted')).toBeNull();
+  });
+
+  it('localizes Antigravity executor missing-tool-step failures and offers retry in history', () => {
+    const onRetry = vi.fn();
+    render(
+      <ErrorMessageCard
+        reason="acp-request-failed"
+        message="ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED"
+        onRetry={onRetry}
+      />,
+    );
+    expect(screen.getByText('chat.errorBanner.acpExecutorStepInterrupted')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
   });
   it.each([
     ['settings.tabs.providers', '/settings?tab=providers'],
@@ -140,16 +166,50 @@ describe('ErrorMessageCard', () => {
   });
 
   it('localizes tool-loop terminal errors without exposing the internal category', () => {
+    const raw = '上游模型 m 连续 3 次 Edit 调用因同类参数错误(missing_required_field)被拒';
     render(
       createElement(ErrorMessageCard, {
-        message: '内部熔断详情：missing_required_field',
+        message: raw,
         reason: 'tool_use_loop_detected',
         toolLoop: { kind: 'contract', count: 3 },
       }),
     );
 
     expect(screen.getByText('logic.errors.toolUseLoopDetectedWithCount')).toBeTruthy();
-    expect(screen.queryByText('内部熔断详情：missing_required_field')).toBeNull();
+    expect(screen.queryByText(raw)).toBeNull();
+    fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+    expect(document.querySelector('pre')?.textContent).toBe(raw);
+  });
+
+  it('shows a sanitized invalid-args summary in expandable tool-loop details', () => {
+    const raw = '内部熔断详情：missing_required_field PRIVATE_RAW';
+    const { container } = render(
+      createElement(ErrorMessageCard, {
+        message: raw,
+        reason: 'tool_use_loop_detected',
+        toolLoop: {
+          kind: 'consecutive',
+          count: 4,
+          invalidArgs: {
+            toolName: 'mcp:cindy_helper:call_tool',
+            errorCode: 'INVALID_ARGS',
+            missing: ['args'],
+            hint: 'PRIVATE_FORGED_HINT',
+            sessionId: 'PRIVATE_SESSION',
+          },
+        } as never,
+      }),
+    );
+
+    expect(screen.getByText('logic.errors.toolUseLoopDetectedConsecutiveWithCount')).toBeTruthy();
+    expect(screen.queryByText(/mcp:cindy_helper:call_tool/)).toBeNull();
+    fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+    const details = container.querySelector('pre')?.textContent ?? '';
+    expect(details).toContain('mcp:cindy_helper:call_tool');
+    expect(details).toContain('INVALID_ARGS');
+    expect(details).toContain('args');
+    expect(details).not.toContain('PRIVATE_');
+    expect(details).not.toContain('missing_required_field');
   });
 
   it('uses the count wording for consecutive-call loops', () => {
@@ -214,6 +274,11 @@ describe('ErrorMessageCard', () => {
       'acp-auth-required',
       'chat.subscriptionAccountError.licenseRequired',
     ],
+    [
+      'The current model source is unavailable.',
+      'provider_auth_or_access',
+      'chat.subscriptionAccountError.sourceUnavailable',
+    ],
   ])('localizes persisted plugin-engine error (%s, reason=%s)', (raw, reason, expectedKey) => {
     render(createElement(ErrorMessageCard, { message: raw, reason }));
     expect(screen.getByText(expectedKey)).toBeTruthy();
@@ -267,5 +332,16 @@ describe('bridge closure reason is not re-attributed', () => {
     render(createElement(ErrorMessageCard, { message: raw, reason: 'bridge_stream_closed' }));
     expect(screen.getByText('chat.errorBanner.replyFailed')).toBeTruthy();
     expect(screen.queryByText(/chat\.errorBanner\.upstreamStatusError/)).toBeNull();
+  });
+
+  it('continues a dismissed interrupted reply whose text was saved', async () => {
+    const onRetry = vi.fn(async () => undefined);
+    render(<ErrorMessageCard message={STREAM_RAW} reason={UPSTREAM_STREAM_INTERRUPTED_REASON} savedInterruptedReply onRetry={onRetry} />);
+
+    expect(screen.getByText('chat.errorBanner.streamInterruptedSavedReply')).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'chat.interruptedBanner.continueAction' }));
+    });
+    expect(onRetry).toHaveBeenCalledOnce();
   });
 });

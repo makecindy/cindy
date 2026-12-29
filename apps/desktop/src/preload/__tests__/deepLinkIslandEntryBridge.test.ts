@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 import { isValidPluginResourceId } from '@cindy/plugin-protocol';
 
-import { handleIncomingDeepLink, openMainWindowDeviceManagement, openMainWindowPluginEngineSettings, openMainWindowSession, setDeepLinkMainWindow, takePendingDeepLink } from '../../main/deepLink';
+import { handleIncomingDeepLink, openMainWindowDeviceManagement, openMainWindowPluginEngineSettings, openMainWindowSession, setDeepLinkMainWindow, takePendingDeepLink, takePendingDeepLinkFromRenderer } from '../../main/deepLink';
+import { commitVolatileAppSession } from '../../main/appSessionState';
 
 vi.mock('electron', () => ({ app: { focus: vi.fn() }, BrowserWindow: class {} }));
 vi.mock('../../main/logger', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn(), debug: vi.fn() }) }));
@@ -39,13 +40,29 @@ function connect() {
     moveTop: vi.fn(),
     focus: vi.fn(),
     show: vi.fn(),
-    webContents: { isLoading: () => false, send: (_channel: string, payload: unknown) => listener?.(payload) },
+    webContents: { mainFrame: {}, isLoading: () => false, send: (_channel: string, payload: unknown) => listener?.(payload) },
   } as unknown as BrowserWindow;
+  commitVolatileAppSession('cloud', 'fixture-owner');
   setDeepLinkMainWindow(win);
+  takePendingDeepLinkFromRenderer({ sender: win.webContents, senderFrame: win.webContents.mainFrame });
   return { received, deliver: (payload: unknown) => listener?.(payload) };
 }
 
 afterEach(() => setDeepLinkMainWindow(null));
+
+it('keeps the same device target for a running instance and a cold start', () => {
+  const { received, deliver } = connect();
+  const target = { type: 'settings', tab: 'remote-control', focusDeviceId: 'guest-42' };
+  const url = 'cindy://devices/guest-42';
+  handleIncomingDeepLink(url, 'second-instance');
+  deliver({ ...target, focusDeviceId: 'guest&tab=other' });
+  deliver({ ...target, tab: 'providers' });
+  expect(received).toEqual([target]);
+  setDeepLinkMainWindow(null);
+  handleIncomingDeepLink(url, 'cold-start-argv');
+  expect(takePendingDeepLink()).toEqual(target);
+  expect(takePendingDeepLink()).toBeNull();
+});
 
 it('delivers the device management dialog through the live bridge and cold-start buffer', () => {
   const { received, deliver } = connect();
@@ -70,6 +87,19 @@ it('delivers cindy://settings/builtin-tools through the live bridge and cold-sta
   setDeepLinkMainWindow(null);
   handleIncomingDeepLink('cindy://settings/builtin-tools', 'argv');
   expect(takePendingDeepLink()).toEqual({ type: 'settings', tab: 'builtin-tools' });
+});
+
+it('delivers cindy://settings/im-bot with group and app through the live bridge and cold-start buffer and drops invalid imApp', () => {
+  const { received, deliver } = connect();
+  const expected = { type: 'settings', tab: 'im-bot', imGroup: 'cindy', imApp: 'feishu' };
+  handleIncomingDeepLink('cindy://settings/im-bot?group=cindy&app=feishu', 'open-url');
+  deliver({ type: 'settings', tab: 'im-bot', imGroup: 'cindy', imApp: 'invalid-app' });
+  deliver({ type: 'settings', tab: 'remote-control', imApp: 'feishu' });
+  expect(received).toEqual([expected]);
+  setDeepLinkMainWindow(null);
+  handleIncomingDeepLink('cindy://settings/im-bot?group=cindy&app=feishu', 'argv');
+  expect(takePendingDeepLink()).toEqual(expected);
+  expect(takePendingDeepLink()).toBeNull();
 });
 
 it('delivers cindy://plugins links through the live bridge and cold-start buffer', () => {
@@ -202,4 +232,31 @@ it('delivers plugin-engine-settings through the live preload bridge and rejects 
     ...validKeys.map((engineKey) => ({ type: 'plugin-engine-settings', engineKey })),
     { type: 'plugin-engine-settings', engineKey: '_root__cindy-antigravity-acp:agy' },
   ]);
+});
+
+it('delivers cindy://ask links through the live bridge and cold-start buffer and drops malformed payloads', () => {
+  const { received, deliver } = connect();
+  const url = 'cindy://ask?plugin=workforce-ai-analysis&namespace=xd&prompt=headcount%20summary';
+  const expected = {
+    type: 'ask',
+    plugin: 'workforce-ai-analysis',
+    namespace: 'xd',
+    prompt: 'headcount summary',
+  };
+  handleIncomingDeepLink(url, 'open-url');
+  expect(takePendingDeepLink()).toEqual(expected);
+  deliver({ type: 'ask', plugin: 'cindy-github', namespace: null, extra: 'drop' });
+  deliver({ type: 'ask' });
+  deliver({ type: 'ask', plugin: '../escape', prompt: 'hi' });
+  deliver({ type: 'ask', namespace: 'xd', prompt: 'hi' });
+  deliver({ type: 'ask', prompt: 'x'.repeat(2001) });
+  deliver({ type: 'ask', prompt: 'bad\x00char' });
+  expect(received).toEqual([
+    expected,
+    { type: 'ask', plugin: 'cindy-github', namespace: null },
+  ]);
+  setDeepLinkMainWindow(null);
+  handleIncomingDeepLink(url, 'argv');
+  expect(takePendingDeepLink()).toEqual(expected);
+  expect(takePendingDeepLink()).toBeNull();
 });

@@ -38,7 +38,7 @@ export function createGitlabTokenChain(deps: {
         if (readScope && scope !== readScope()) return { ok: false, reason: 'no-token' };
         if (token) {
           remember(host, 'plugin');
-          return { ok: true, token };
+          return { ok: true, token, authHeader: 'PRIVATE-TOKEN' };
         }
       }
       const glab = await deps.glab.readTokenDetailed(host);

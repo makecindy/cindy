@@ -6,7 +6,7 @@ import type { BlueBubblesState } from '@cindy/im';
 import { blueBubblesStateStorage } from '../storage';
 
 const h = vi.hoisted(() => ({ directory: '' }));
-vi.mock('../../ownerScopedStorage', () => ({ ownerScopedImUserDataPath: (...parts: string[]) => path.join(h.directory, ...parts) }));
+vi.mock('../../../appSessionState.js', () => ({ ownerScopedUserDataPath: (...parts: string[]) => path.join(h.directory, ...parts) }));
 h.directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-imessage-receipts-'));
 afterAll(() => fs.rmSync(h.directory, { recursive: true, force: true }));
 

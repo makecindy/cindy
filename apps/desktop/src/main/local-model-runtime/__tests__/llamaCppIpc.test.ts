@@ -4,9 +4,11 @@ import { MAKER_INVOKE } from '../../maker-ipc/channels.js';
 const mocks = vi.hoisted(() => ({
   ensure: vi.fn(),
   resolve: vi.fn(),
+  outboundFetch: vi.fn(),
   exists: vi.fn(),
   catalog: vi.fn(),
 }));
+vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({ outboundFetch: mocks.outboundFetch }));
 vi.mock('../../lifecycle.js', () => ({ onQuit: vi.fn() }));
 vi.mock('../../maker-host/active-catalog.js', () => ({
   getActiveLocalModelCatalog: () => undefined,
@@ -197,15 +199,23 @@ describe('managed llama.cpp IPC boundary', () => {
     ).rejects.toThrow('OWNER_CHANGED');
     expect(h.deps.broadcastChanged).not.toHaveBeenCalled();
   });
-  it('reports transfer timeout through the existing visible failure path', async () => {
+  it.each([
+    'DOWNLOAD_BLOCKED',
+    'DOWNLOAD_TIMEOUT',
+    'DOWNLOAD_SIZE',
+    'DOWNLOAD_FAILED',
+    'DOWNLOAD_NETWORK',
+    'DOWNLOAD_FORBIDDEN',
+    'DOWNLOAD_NOT_FOUND',
+  ] as const)('preserves the controlled download failure %s', async (reason) => {
     const h = harness();
-    h.service.download.mockRejectedValueOnce(new Error('DOWNLOAD_TIMEOUT'));
+    h.service.download.mockRejectedValueOnce(new Error(reason));
     await expect(
       h.invoke(MAKER_INVOKE.LLAMACPP_DOWNLOAD, {
         repo: 'owner/repo',
         file: 'a.gguf',
       }),
-    ).rejects.toThrow('LLAMACPP_OPERATION_FAILED');
+    ).rejects.toThrow(`[PRECONDITION_FAILED] ${reason}`);
     expect(mocks.ensure).not.toHaveBeenCalled();
     expect(h.deps.broadcastChanged).not.toHaveBeenCalled();
   });
@@ -255,4 +265,25 @@ describe('managed llama.cpp IPC boundary', () => {
     h.service.install.mockRejectedValue(new DOMException('cancelled', 'AbortError'));
     await expect(h.invoke(MAKER_INVOKE.LLAMACPP_INSTALL)).rejects.toThrow('OPERATION_CANCELLED');
   });
+});
+
+it('supplies Desktop outboundFetch for release, metadata and GGUF requests', async () => {
+  const h = harness();
+  const options = { repo: 'owner/repo', file: 'test.gguf' };
+  const fetchThrough = async (ports: { fetch: typeof fetch }, path: string) => {
+    expect(ports.fetch).toBe(mocks.outboundFetch);
+    return ports.fetch('http://127.0.0.1/' + path);
+  };
+  mocks.resolve.mockImplementationOnce(async (_repo, _signal, ports) => {
+    await fetchThrough(ports, 'metadata');
+    return { files: [] };
+  });
+  h.service.install.mockImplementationOnce(ports => fetchThrough(ports, 'release'));
+  h.service.download.mockImplementationOnce((_options, ports) => fetchThrough(ports, 'gguf'));
+  await h.invoke(MAKER_INVOKE.LLAMACPP_FILES, options.repo);
+  await h.invoke(MAKER_INVOKE.LLAMACPP_INSTALL);
+  await h.invoke(MAKER_INVOKE.LLAMACPP_DOWNLOAD, options);
+  expect(mocks.outboundFetch.mock.calls.map(([url]) => url)).toEqual(
+    ['metadata', 'release', 'gguf'].map(path => 'http://127.0.0.1/' + path),
+  );
 });

@@ -262,9 +262,27 @@ export const voiceInputSettings = defineSettings({
     titleKey: 'settings.voiceInput.shortcut.label',
     sectionKey: 'settings.tabs.voiceInput',
     descriptionKey: 'settings.voiceInput.shortcut.hint',
-    descriptionKeyForContext: ({ platform, voiceGlobalShortcutSupported }) => {
+    keywordKeys: [
+      'settings.voiceInput.shortcut.waylandPortalHyprlandHint',
+    ],
+    descriptionKeyForContext: ({ platform, voiceGlobalShortcutSupported, waylandGlobalShortcuts }) => {
       const supported = voiceGlobalShortcutSupported ?? (platform !== 'linux');
-      return supported ? undefined : 'settings.voiceInput.shortcut.linuxUnsupported';
+      if (supported) return undefined;
+      if (waylandGlobalShortcuts?.isWayland) {
+        if (waylandGlobalShortcuts.portalAvailable) {
+          return waylandGlobalShortcuts.isHyprland
+            ? 'settings.voiceInput.shortcut.waylandPortalHyprlandAvailable'
+            : 'settings.voiceInput.shortcut.waylandPortalAvailable';
+        }
+        if (waylandGlobalShortcuts.unavailableReason === 'app-id-required') {
+          return 'settings.voiceInput.shortcut.waylandPortalAppIdRequired';
+        }
+        if (waylandGlobalShortcuts.unavailableReason === 'helper-dependency-missing') {
+          return 'settings.voiceInput.shortcut.waylandPortalHelperDependencyMissing';
+        }
+        return 'settings.voiceInput.shortcut.waylandPortalUnavailable';
+      }
+      return 'settings.voiceInput.shortcut.linuxUnsupported';
     },
   },
   serviceSource: {
@@ -318,6 +336,13 @@ export const voiceInputSettings = defineSettings({
     fallbackTargetId: 'settings-panel-voice-input',
     titleKey: 'settings.voiceInput.serviceSource.customAsr.protocol.label',
     descriptionKey: 'settings.voiceInput.serviceSource.customAsr.protocol.hint',
+    keywordKeys: [
+      'settings.voiceInput.serviceSource.customAsr.providerSource.label',
+      'settings.voiceInput.serviceSource.customAsr.providerSource.hint',
+      'settings.voiceInput.serviceSource.customAsr.providerSource.ariaLabel',
+      'settings.voiceInput.serviceSource.customAsr.providerSource.standalone',
+      'settings.voiceInput.serviceSource.customAsr.providerSource.standaloneHint',
+    ],
     sectionKey: 'settings.tabs.voiceInput',
     options: [
       {
@@ -327,6 +352,10 @@ export const voiceInputSettings = defineSettings({
       {
         value: 'qwen-realtime',
         labelKey: 'settings.voiceInput.serviceSource.customAsr.protocol.qwen',
+      },
+      {
+        value: 'openai-http-batch',
+        labelKey: 'settings.voiceInput.serviceSource.customAsr.protocol.openaiHttpBatch',
       },
     ],
   },

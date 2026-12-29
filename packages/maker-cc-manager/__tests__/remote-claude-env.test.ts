@@ -42,6 +42,7 @@ describe('remote Claude environment', () => {
       CLAUDE_CODE_SUBSCRIPTION_TYPE: 'stale-tier',
       CLAUDE_CODE_RATE_LIMIT_TIER: 'stale-rate-limit',
       CLAUDE_CODE_SUBAGENT_MODEL: 'stale-model',
+      ANTHROPIC_SMALL_FAST_MODEL: 'shell/model',
       ANTHROPIC_BASE_URL: 'https://stale.example',
       ANTHROPIC_CUSTOM_HEADERS: 'Authorization: Bearer stale',
       CLAUDE_CONFIG_DIR: '/home/remote/.claude',
@@ -62,7 +63,18 @@ describe('remote Claude environment', () => {
       CLAUDE_CODE_ENTRYPOINT: 'claude-desktop',
       CLAUDE_CONFIG_DIR: '/home/remote/.xdt-server/v1/claude-home',
     });
+    const pinned = buildRemoteClaudeSdkEnv({ ANTHROPIC_SMALL_FAST_MODEL: 'session/model' }, daemonEnv);
+    expect(pinned.ANTHROPIC_SMALL_FAST_MODEL).toBe('session/model');
     expect(daemonEnv.CLAUDE_CODE_OAUTH_TOKEN).toBe('stale-remote-oauth');
+  });
+
+  it('keeps SDK request logs off stdout whatever the remote shell or session sets', () => {
+    const remoteEnv = buildRemoteClaudeSdkEnv(
+      { ANTHROPIC_LOG: 'info', anthropic_log: 'debug', KEEP: '1' },
+      { HOME: '/home/remote', ANTHROPIC_LOG: 'debug', Anthropic_Log: 'debug' },
+    );
+
+    expect(remoteEnv).toEqual({ HOME: '/home/remote', KEEP: '1' });
   });
 
   it('strips credentials at boot without removing the remote OS environment', () => {

@@ -270,6 +270,24 @@ describe('audio handler static validation', () => {
     );
     expect(res.status).toBe(200);
   });
+
+  it('falls back to percent-decoded path on ENOENT while re-checking blocklist on decoded path', async () => {
+    const encoded = path.resolve('/tmp/Application%20Support/clip%201.mp3');
+    const decoded = path.resolve('/tmp/Application Support/clip 1.mp3');
+    (fs.realpath as unknown as ReturnType<typeof vi.fn>).mockImplementation(async (p: string) => {
+      if (p === encoded) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      return p;
+    });
+    (fs.stat as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({ isFile: () => true });
+    (fs.readFile as unknown as ReturnType<typeof vi.fn>).mockResolvedValue(Buffer.from('AUDIO'));
+
+    const res = await getHandler()(
+      makeRequest(`xdt-audio://local/?path=${encodeURIComponent(encoded)}`),
+    );
+    expect(res.status).toBe(200);
+    expect(fs.realpath).toHaveBeenNthCalledWith(1, encoded);
+    expect(fs.realpath).toHaveBeenNthCalledWith(2, decoded);
+  });
 });
 
 describe('audio handler range responses', () => {

@@ -7,6 +7,7 @@ const flag = { type: 'boolean' } as const;
 const session = { type: 'json' } as const;
 
 export const COMPANION_PROFILE_IPC: readonly HostIpcEntry[] = [
+  { ...local, channel: 'local-db:bots:create', access: 'write', params: [{ type: 'json' }], result: { type: 'json' } },
   {
     ...local, channel: 'local-db:bots:create-canonical-session', access: 'write',
     params: [{ type: 'object', properties: {
@@ -25,6 +26,9 @@ export const COMPANION_PROFILE_IPC: readonly HostIpcEntry[] = [
     ...local, channel: 'local-db:bots:project-repository', access: 'write',
     readWhenFalseAt: 1, params: [text, flag],
     result: { type: 'string', enum: ['ready', 'needs-identity', 'not-ready', 'unavailable', 'failed'] },
+  },
+  {
+    ...local, channel: 'local-db:bots:retry-invitation', access: 'write', params: [id], result: { type: 'void' },
   },
   {
     ...local, channel: 'local-db:bots:search-history', access: 'read',

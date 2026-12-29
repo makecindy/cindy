@@ -1,4 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
+import { readJsonFixture } from './themeFreezeSupport';
+
+const expectedColorIds = readJsonFixture<{ colors: { id: string }[] }>(
+  import.meta.url,
+  './fixtures/desktop-color-defaults.json',
+).colors.map(color => color.id);
 
 describe('generated effort inputs initialize without DOM or circular imports', () => {
   it.each(['effort-first', 'registry-first'])(
@@ -14,7 +20,7 @@ describe('generated effort inputs initialize without DOM or circular imports', (
       await import('../colors');
       await import('../effortTierColors');
       expect(colorRegistry.getColors()).toEqual(first);
-      expect(first.length).toBe(627);
+      expect(first.map(color => color.id)).toEqual(expectedColorIds);
       expect(first[0].id).toBe('surface');
       expect(effort.effortTierColor('high')).toBe('#3B82F6');
       expect(effort.effortTierColor('unknown')).toBe('#14B8A6');

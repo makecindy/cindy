@@ -77,8 +77,34 @@ export function resolveSourceOwnedComposerExtras<TAttachment, TComment>(input: {
   };
 }
 
+const PLAIN_TEXT_CONTAINER_TYPES = new Set(['doc', 'paragraph', 'listItem']);
+const STRUCTURED_LIST_TYPES = new Set(['bulletList', 'orderedList']);
+
+function isNonTextContentNode(node: JSONContent): boolean {
+  const type = node.type;
+  if (!type) return false;
+  if (type === 'text' || type === 'hardBreak') return false;
+  if (PLAIN_TEXT_CONTAINER_TYPES.has(type) || STRUCTURED_LIST_TYPES.has(type)) return false;
+  return true;
+}
+
+function composerNodeHasContent(node: JSONContent | null | undefined): boolean {
+  if (!node) return false;
+  if (node.type === 'text') return (node.text ?? '').trim().length > 0;
+  if (node.type === 'hardBreak') return false;
+  if (node.type && STRUCTURED_LIST_TYPES.has(node.type)) return true;
+  if (isNonTextContentNode(node)) return true;
+  return (node.content ?? []).some(composerNodeHasContent);
+}
+
+function composerBlockContainsNonTextNode(block: JSONContent): boolean {
+  if (isNonTextContentNode(block)) return true;
+  return (block.content ?? []).some(composerBlockContainsNonTextNode);
+}
+
 function composerBlockPlainText(block: JSONContent): string {
   if (block.type === 'text') return block.text ?? '';
+  if (block.type === 'hardBreak') return '\n';
   return (block.content ?? []).map(composerBlockPlainText).join('');
 }
 
@@ -98,22 +124,23 @@ export function mergeDetachedVoiceTextIntoDocument(
   }
   const voiceBlocks = plainTextToComposerDocument(nextVoiceText).content ?? [];
   const existing = document?.type === 'doc' ? [...(document.content ?? [])] : [];
-  const existingText = composerBlocksPlainText(existing).trim();
-  if (existing.length === 0 || existingText.length === 0) {
+  if (existing.length === 0 || !existing.some(composerNodeHasContent)) {
     return { type: 'doc', content: voiceBlocks };
   }
   if (previousVoiceText) {
     const previousBlocks = plainTextToComposerDocument(previousVoiceText).content ?? [];
-    if (
-      previousBlocks.length > 0 &&
-      previousBlocks.length <= existing.length &&
-      composerBlocksPlainText(existing.slice(-previousBlocks.length)) ===
-        composerBlocksPlainText(previousBlocks)
-    ) {
-      return {
-        type: 'doc',
-        content: [...existing.slice(0, -previousBlocks.length), ...voiceBlocks],
-      };
+    if (previousBlocks.length > 0 && previousBlocks.length <= existing.length) {
+      const trailingBlocks = existing.slice(-previousBlocks.length);
+      if (
+        !trailingBlocks.some(composerBlockContainsNonTextNode) &&
+        trailingBlocks.every((block, index) => block.type === previousBlocks[index]?.type) &&
+        composerBlocksPlainText(trailingBlocks) === composerBlocksPlainText(previousBlocks)
+      ) {
+        return {
+          type: 'doc',
+          content: [...existing.slice(0, -previousBlocks.length), ...voiceBlocks],
+        };
+      }
     }
   }
   return { type: 'doc', content: [...existing, ...voiceBlocks] };
@@ -195,4 +222,33 @@ export function settleArmedDetachedVoiceDraft(nextVoiceText: string): void {
 
 export function clearArmedDetachedVoiceDraft(): void {
   armedDetachedVoiceDraft = null;
+}
+
+const pendingComposerSends = new Map<string, Set<Promise<void>>>();
+
+export function registerPendingComposerSend(storageKey: string, promise: Promise<void>): void {
+  let active = pendingComposerSends.get(storageKey);
+  if (!active) {
+    active = new Set();
+    pendingComposerSends.set(storageKey, active);
+  }
+  const tracked = promise.then(() => {}, () => {}).finally(() => {
+    const set = pendingComposerSends.get(storageKey);
+    if (!set) return;
+    set.delete(tracked);
+    if (set.size === 0) pendingComposerSends.delete(storageKey);
+  });
+  active.add(tracked);
+}
+
+export function hasPendingComposerSend(storageKey: string): boolean {
+  return (pendingComposerSends.get(storageKey)?.size ?? 0) > 0;
+}
+
+export async function waitForPendingComposerSend(storageKey: string): Promise<void> {
+  while (true) {
+    const active = pendingComposerSends.get(storageKey);
+    if (!active || active.size === 0) return;
+    await Promise.all([...active]);
+  }
 }

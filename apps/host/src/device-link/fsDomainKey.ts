@@ -1,6 +1,7 @@
 import fs, { type BigIntStats } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createDarwinLocalFilesystemCheck } from '../darwin-local-filesystem.js';
 
 type AccountInfoProvider = () => { homedir: string };
 type LockDomain = { kind: 'key'; key: string; lockPath: string } | { kind: 'unavailable' };
@@ -30,10 +31,12 @@ type DirectorySnapshot = Readonly<{
 }>;
 const uncertain = { kind: 'uncertain' } as const;
 
-const localFilesystems: Partial<Record<NodeJS.Platform, ReadonlySet<bigint>>> = {
-  darwin: new Set([25n, 26n]),
-  linux: new Set([0xef53n, 0x58465342n, 0x9123683en, 0x01021994n]),
-};
+const linuxFilesystems = new Set([0xef53n, 0x58465342n, 0x9123683en, 0x01021994n]);
+
+function isLocalFilesystem(directory: string): boolean {
+  if (process.platform === 'darwin') return createDarwinLocalFilesystemCheck()(directory);
+  return process.platform === 'linux' && linuxFilesystems.has(fs.statfsSync(directory, { bigint: true }).type);
+}
 
 function sameIdentity(a: Identity, b: Identity): boolean {
   return !!(a.dev && a.ino) && a.dev === b.dev && a.ino === b.ino && a.birthtimeNs === b.birthtimeNs;
@@ -43,8 +46,7 @@ export function captureDirIdentity(
   input: string,
   { followSymlink = false } = {},
 ): DirectorySnapshot | typeof uncertain {
-  const filesystems = localFilesystems[process.platform];
-  if (!input || !filesystems) return uncertain;
+  if (!input || (process.platform !== 'darwin' && process.platform !== 'linux')) return uncertain;
   const name = path.isAbsolute(input) ? input : process.cwd() + path.sep + input;
   const read = followSymlink ? fs.statSync : fs.lstatSync;
   const terminal = followSymlink ? name : name.replace(/(?:\/\.?)+$/, '') || '/';
@@ -54,7 +56,7 @@ export function captureDirIdentity(
     const physicalPath = fs.realpathSync.native(name);
     const actual = fs.lstatSync(physicalPath, { bigint: true });
     if (!actual.isDirectory() || !sameIdentity(before, actual) ||
-        !filesystems.has(fs.statfsSync(physicalPath, { bigint: true }).type)) return uncertain;
+        !isLocalFilesystem(physicalPath)) return uncertain;
     const current = read(terminal, { bigint: true });
     if (!current.isDirectory() || !sameIdentity(actual, current) ||
         fs.realpathSync.native(name) !== physicalPath) return uncertain;

@@ -1,8 +1,9 @@
+import { withDecodedProjectPaths } from '../directoryProbe.js';
 import path from 'node:path';
 
 import { parseJsonLine, readLines } from '../lineReader.js';
 import type { NormalizedMessage, ReadContext, ScanContext, SourceAdapter, SourceListResult, SourceSession } from '../types.js';
-import { anthropicBlocks, decodeDashedPath, dirExistsSync, isRecord, makeTitle, str, toMs, walkFiles } from './common.js';
+import { anthropicBlocks, isRecord, makeTitle, str, toMs, walkFiles } from './common.js';
 
 interface FactoryLocator { file: string }
 
@@ -43,7 +44,7 @@ async function head(file: string): Promise<{ id: string; title: string; cwd: str
   return { id, title, cwd, firstAt, firstUser };
 }
 
-async function list(ctx: ScanContext): Promise<SourceListResult> {
+async function list(ctx: ScanContext, decode: (name: string) => Promise<string | null>): Promise<SourceListResult> {
   const sessions: SourceSession[] = [];
   const seen = new Set<string>();
   let unreadableCount = 0;
@@ -64,7 +65,7 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
           source: 'factory',
           sourceSessionId: id,
           title,
-          cwd: h.cwd || (projectDir === sub ? null : decodeDashedPath(projectDir, dirExistsSync)),
+          cwd: h.cwd || (projectDir === sub ? null : await decode(projectDir)),
           createdAt: h.firstAt || Math.floor(f.mtimeMs),
           updatedAt: Math.floor(f.mtimeMs),
           archived: false,
@@ -89,4 +90,4 @@ async function* read(session: SourceSession, ctx: ReadContext): AsyncIterable<No
   }
 }
 
-export const factoryAdapter: SourceAdapter = { id: 'factory', label: 'Factory', list, read };
+export const factoryAdapter: SourceAdapter = { id: 'factory', label: 'Factory', list: withDecodedProjectPaths(list), read };

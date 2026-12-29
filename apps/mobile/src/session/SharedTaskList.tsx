@@ -9,8 +9,11 @@ import { useTheme } from '@/theme';
 import { useWallpaper } from '@/theme/wallpaper';
 import { HomePresentationFocus } from './HomePresentationFocus';
 import { NativeTaskDrawerHost, NativeHistorySlot } from './NativeResidentHistory';
-import { LocalHomeList, useSessionPaneLayout } from './ResidentHomeList';
+import { LocalHomeList, useSessionPaneLayout, useSlidingSidebarColumn } from './ResidentHomeList';
+import { PaneColumnClip, useSessionPaneMotion } from './sessionPaneMotion';
+import { RemoteSessionStoreSubscriptionGate } from './remoteSessionStore';
 import { SessionDrawerNavigationContext } from './SessionDrawerNavigationContext';
+import { isPaneDetailRoute } from './taskListNavigationPolicy';
 
 type Entry = {
   owner: string; width: number; height: number; active: boolean; children: ReactNode; onDock?: () => void;
@@ -29,18 +32,39 @@ export function SharedTaskListProvider({ children }: { children: ReactNode }) {
   const surfaceId = `shared-task-list:${useId()}`;
   const [entry, setEntry] = useState<Entry | null>(null);
   const geometry = useAdaptiveWindow();
-  const { persistent } = useSessionPaneLayout();
+  const { persistent, sidebarCollapsed = false } = useSessionPaneLayout();
   const segments = useSegments() as string[];
-  const detail = segments[0] === 'sessions' && segments[1] === '[sessionId]'
-    || segments[0] === 'companions' && segments[1] === 'groups' && segments[2] === '[groupId]';
-  const column = persistent && detail;
+  const column = persistent && !sidebarCollapsed && isPaneDetailRoute(segments);
+  const motion = useSessionPaneMotion();
+  const slidingColumn = useSlidingSidebarColumn();
   const { colors } = useTheme();
   const { selected } = useWallpaper();
-  const publish = useCallback((next: Entry) => setEntry(next), []);
+  const publish = useCallback((next: Entry) => setEntry(previous => (
+    previous
+    && previous.owner === next.owner
+    && previous.width === next.width
+    && previous.height === next.height
+    && previous.active === next.active
+    && previous.children === next.children
+    && previous.onDock === next.onDock
+    && previous.navigation === next.navigation
+    && previous.route === next.route
+    && previous.actionNavigation === next.actionNavigation
+    && previous.handleHref === next.handleHref
+      ? previous
+      : next
+  )), []);
   const release = useCallback((owner: string) => setEntry(current =>
     current?.owner === owner && current.active ? { ...current, active: false } : current), []);
   const context = useMemo(() => ({ surfaceId, publish, release }), [surfaceId, publish, release]);
   const supported = !!NativeTaskDrawerHost && !!NativeHistorySlot;
+  const columnWidth = (entry?.width ?? 0) + geometry.insets.left;
+  const columnColor = selected === 'none' ? colors.surface : 'transparent';
+  const columnSlot = ({ active, onDock }: Entry, shown: boolean) => <View pointerEvents={active && shown ? 'auto' : 'none'}
+    accessibilityElementsHidden={!active || !shown}
+    style={{ flex: 1, width: columnWidth, paddingLeft: geometry.insets.left, paddingTop: geometry.insets.top }}>
+    {NativeHistorySlot ? <NativeHistorySlot surfaceId={surfaceId} selected onDock={onDock} style={styles.slot} /> : null}
+  </View>;
   return <Context.Provider value={supported ? context : null}>
     <TaskDrawerPresentationProvider>{children}
     {supported && entry && NativeTaskDrawerHost && NativeHistorySlot ? <>
@@ -49,18 +73,21 @@ export function SharedTaskListProvider({ children }: { children: ReactNode }) {
         <NavigationContext.Provider value={entry.navigation}><NavigationRouteContext.Provider value={entry.route}>
           <NavigationActionContext.Provider value={entry.actionNavigation}>
             <SessionDrawerNavigationContext.Provider value={entry.handleHref}>
-              <LocalHomeList><HomePresentationFocus active={entry.active}>{entry.children}</HomePresentationFocus></LocalHomeList>
+              <LocalHomeList>
+                <RemoteSessionStoreSubscriptionGate enabled={entry.active}>
+                  <HomePresentationFocus active={entry.active}>{entry.children}</HomePresentationFocus>
+                </RemoteSessionStoreSubscriptionGate>
+              </LocalHomeList>
             </SessionDrawerNavigationContext.Provider>
           </NavigationActionContext.Provider>
         </NavigationRouteContext.Provider></NavigationContext.Provider>
       </NativeTaskDrawerHost>
-      {column ? <View pointerEvents={entry.active ? 'auto' : 'none'}
-        accessibilityElementsHidden={!entry.active}
-        style={{ position: 'absolute', left: 0, top: 0, bottom: 0,
-          width: entry.width + geometry.insets.left, paddingLeft: geometry.insets.left, paddingTop: geometry.insets.top,
-          backgroundColor: selected === 'none' ? colors.surface : 'transparent',
-          borderRightWidth: selected === 'none' ? 0 : StyleSheet.hairlineWidth, borderRightColor: colors.border }}>
-        <NativeHistorySlot surfaceId={surfaceId} selected onDock={entry.onDock} style={{ flex: 1 }} />
+      {motion && slidingColumn ? <PaneColumnClip motion={motion} width={geometry.width} backgroundColor={columnColor}
+        dividerColor={selected === 'none' ? undefined : colors.border}>
+        {columnSlot(entry, !slidingColumn.dismissed)}
+      </PaneColumnClip> : column ? <View style={[styles.column, { width: columnWidth, backgroundColor: columnColor,
+        borderRightWidth: selected === 'none' ? 0 : StyleSheet.hairlineWidth, borderRightColor: colors.border }]}>
+        {columnSlot(entry, true)}
       </View> : null}
     </> : null}
     </TaskDrawerPresentationProvider>
@@ -89,3 +116,8 @@ export function SharedTaskListContent({ width, height, active, children, onDock,
   }, [context, owner, focused, retainPresentation]);
   return null;
 }
+
+const styles = StyleSheet.create({
+  column: { position: 'absolute', left: 0, top: 0, bottom: 0 },
+  slot: { flex: 1 },
+});

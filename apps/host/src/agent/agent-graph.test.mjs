@@ -66,10 +66,12 @@ test('every engine the Host assembles resolves per-model context the way the des
   configureHostOwner({ userDataDir: profile, ownerId: 'agent-graph-resolvers' });
   const mcp = createHostMcpRuntime({ appServerIds: () => [], getRemoteMcpBridgeToken: () => null });
   t.after(() => mcp.close());
+  let installedPlugins = [];
   const graph = createHostAgentGraph({
     userDataDir: profile,
     harnessRoot: fixtureHarnessRoot(profile),
     gateway: null,
+    readInstalledPlugins: () => installedPlugins,
     binaryPath: path.join(profile, 'claude'),
     codexBinaryPath: path.join(profile, 'codex'),
     piBinaryPath: path.join(profile, 'pi'),
@@ -131,6 +133,16 @@ test('every engine the Host assembles resolves per-model context the way the des
     assert.deepEqual(agent.capabilities.availableModels.map(model => model.id), expected, `${kind} model list`);
   }
   assert.equal(graph.agent.deps.capabilityRouting, DESKTOP_CAPABILITY_ROUTING_POLICY);
+  const feishuReplacements = () => [...new Set(graph.agent.deps.capabilityRouting.overrides
+    .filter(route => route.capabilityId === 'feishu').map(route => route.replacement.id))];
+  installedPlugins = [{ id: 'xd-feishu', enabled: true }];
+  assert.equal(graph.agent.deps.capabilityRouting, DESKTOP_CAPABILITY_ROUTING_POLICY, 'xd-feishu alone keeps the existing policy');
+  installedPlugins = [{ id: 'feishu', enabled: true }];
+  assert.deepEqual(feishuReplacements(), ['feishu'], 'the public Feishu plugin alone is the replacement');
+  installedPlugins = [{ id: 'xd-feishu', enabled: true }, { id: 'feishu', enabled: true }];
+  assert.deepEqual(feishuReplacements(), ['feishu'], 'the public Feishu plugin wins when both are installed');
+  installedPlugins = [];
+  assert.deepEqual(feishuReplacements(), ['xd-feishu'], 'no Feishu plugin keeps the existing replacement');
   assert.equal(typeof Object.getOwnPropertyDescriptor(graph.codex.deps, 'capabilityRouting')?.get, 'function',
     'Codex routing stays a getter, evaluated after the MCP bridge is prepared');
   assert.equal(typeof graph.codex.deps.resolveCapabilityRouting, 'function');
@@ -196,7 +208,6 @@ test('every engine the Host assembles skips the Skills the user disabled and get
 test('every engine the Host assembles gets the desktop runtime config: product prompt, answer delivery, flags and live memory settings', { timeout: TEST_TIMEOUT_MS }, async t => {
   t = lifoCleanup(t);
   const { ANSWER_DELIVERY_PROMPT, PI_ANSWER_DELIVERY_PROMPT } = await import('@cindy/maker-shared/rich-answer-guide');
-  const { DEFAULT_MODEL_COMPACTION_PCT } = await import('../../../desktop/src/shared/modelContextLimit.ts');
   const { writeMemorySetting } = await import('../../../desktop/src/main/maker-host/memory-settings-store.ts');
   const { commitHostMemorySettings } = await import('./memory-settings.ts');
   const { ownerScopedPath } = await import('../../../desktop/src/main/dataOwnerPath.ts');
@@ -245,8 +256,8 @@ test('every engine the Host assembles gets the desktop runtime config: product p
   assert.equal(claudeFlags.CLAUDE_CODE_ATTRIBUTION_HEADER, '0');
   assert.ok('ENABLE_TOOL_SEARCH' in claudeFlags);
   assert.equal(claudeFlags.CLAUDE_CODE_ENABLE_TODO_TOOLS, '1');
-  assert.equal(claude.autoCompactThresholdPct, DEFAULT_MODEL_COMPACTION_PCT);
-  assert.equal(pi.piAutoCompactThresholdPct, DEFAULT_MODEL_COMPACTION_PCT);
+  assert.equal(claude.autoCompactThresholdPct, undefined);
+  assert.equal(pi.piAutoCompactThresholdPct, undefined);
   assert.equal(typeof claude.shouldHandoffAfterContextAssessment, 'function');
   assert.equal(claude.endpoint, 'https://gateway.test/v1');
   assert.equal(pi.endpoint, 'https://gateway.test/v1');

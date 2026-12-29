@@ -1,3 +1,6 @@
+import { delegatedHostAuth } from './delegatedHostAuth.js';
+import { getActiveAttachedClientData, resolveBusinessUserDataDir } from './attachedClientDataCore.js';
+import { createScopedTtlCache } from './authSnapshotCache.js';
 import { isDefinitiveRefreshError } from './authRefreshError.js';
 import { clearActiveDesktopOrgSplash, syncDesktopOrgSplashCache } from './orgSplashCache.js';
 import { mapMembershipToAuthUser, type User, type CurrentUser } from '../shared/authUser.js';
@@ -23,7 +26,7 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import fs from 'node:fs';
 import { machineIdSync } from 'node-machine-id';
-import { writeDeviceLinkSetting } from './device-link/settings-store.desktop';
+import { initializeCloudDeviceLinkDefaults } from './instance-runtime/device-link-defaults.js';
 import {
   cloudGuestAuthorization,
   cloudGuestFailureReason,
@@ -42,7 +45,6 @@ import {
   discoverPersonalLoginOrganization,
   discoverSsoOrgRealm,
   encodeQrLoginUrl,
-  parseAccountDeletionReceiptRecord,
   parseAuthSessionRecord,
   reduceAuthFlow,
   serializeAccountDeletionReceiptRecord,
@@ -107,14 +109,14 @@ import {
 } from './xdOrgBetaDefault';
 import { canRestoreAuthSessionForMembership } from './authRealmPolicy';
 import {
+  closeAuthLoopbackServer,
   createAuthBrowserAuthorizationSlot,
   createAuthLoopbackDevBridgeSlot,
-  parseAuthLoopbackCallback,
+  handleAuthLoopbackRequest,
   raceAuthBrowserCancellation,
   renderAuthLoopbackPage,
   type AuthLoopbackDevBridge,
 } from './authLoopbackCallback';
-import { createDesktopPollCredentials, runHostedCallbackPolling } from './authHostedCallback';
 import { deviceName as localDeviceName } from './device-link/deviceName';
 import { launchAuthBrowser } from './authBrowserLaunch';
 import { reconcileSavedAccountMetadata, type StoredAccountMetadata } from './authAccountMetadata';
@@ -149,6 +151,8 @@ import {
 } from './authBoundaryQuarantine.js';
 import { buildFocusDeepLink } from './deepLink';
 import { getResolvedMainLocale, t } from './i18n.desktop';
+import { assertLifecycleWriteCurrent, commitLifecycleMutation, withLifecycleWriteCheck, withoutLifecycleWriteCheck, createLifecycleQrDecisions } from './accountLifecycleMutationCore.js';
+import { readLifecycleContactSession, readLifecycleDeletionReceipt, queryLifecycleDeletionStatus } from './accountLifecycleReadCore.js';
 import { atomicWriteFileSync, readAtomicFileSync } from './utils/atomicWriteFile.js';
 import {
   activateClientEndpointRealm,
@@ -202,14 +206,18 @@ import {
   reserveCommittedLocalProfileDataOwnerDetailed,
   reserveLocalProfileDataOwnerDetailed,
 } from './localProfileDataMigration.js';
+import { shouldDeferLocalNativeProviderTransfer } from './guestAdoption.js';
 import {
   buildSafeStorageIssueMeta,
   type SafeStorageIssueExtra,
 } from './safeStorageIssueLog.js';
 import {
+  evaluateColdStartCredentialReadFailure,
   evaluateExplicitLoginVaultRecovery,
+  isUndecryptableCredentialError,
   probeSafeStorageRoundTrip,
   readAtomicSafeRecord,
+  UndecryptableCredentialError,
   type AtomicSafeReadResult,
   type SafeStorageProbeResult,
 } from './authSafeStorageHealth.js';
@@ -264,6 +272,7 @@ export interface AuthState {
   accountDeletionRestored: boolean;
   credentialStoreUnavailable: boolean;
   recoveringSession?: boolean;
+  localSessionBlock?: 'other-instance' | 'unavailable';
   hostUnavailable?: HostUnavailable | null;
 }
 
@@ -378,6 +387,7 @@ let settledLoginCommitCount = 0;
 let pendingAccountDeletionRestored = false;
 let accountDeletionRestoredNoticePending = false;
 let confirmedAccountDeletionCredential: {
+  epoch: number;
   identity: string;
   realm: AuthRegion;
 } | null = null;
@@ -386,6 +396,7 @@ const desktopAuthFetch: typeof fetch = (input, init) => net.fetch(input instance
 
 function createAuthClient(
   realm: AuthRegion = pendingAuthRealm ?? activeAuthRealm,
+  baseUrl: string = authServerUrl(realm),
 ): CindyAuthClient {
   const scenarioFetch = resolveLoginScenarioFetch({
     devModeActive: !app.isPackaged,
@@ -393,7 +404,7 @@ function createAuthClient(
     region: realm,
   });
   return new CindyAuthClient({
-    baseUrl: authServerUrl(realm),
+    baseUrl,
     region: realm,
     deviceId,
     clientType: 'desktop',
@@ -404,6 +415,10 @@ function createAuthClient(
       (diagnostic) => log.warn('login providers non-JSON response', diagnostic),
     ),
     onRequestError: (apiPath, status, error) => {
+      if (/^\/api\/(?:me(?:$|\/identities|\/contact\/)|auth\/(?:qr-login\/|account\/(?:refresh|deletion)))/.test(apiPath)) {
+        log.warn('account lifecycle request failed', { realm, status });
+        return;
+      }
       log.warn('auth request failed', apiPath, { realm, status }, requestErrorMessage(error));
     },
   });
@@ -413,13 +428,12 @@ export function isPassiveSharedUserDataInstance(): boolean {
   return !app.isPackaged && process.env.XDT_PASSIVE_SHARED_USER_DATA === '1';
 }
 
-let delegatedAuthState: AuthState | null = null;
 let authRefreshOverride: ((options?: { serverRejectedToken?: boolean }) => Promise<AuthState>) | null = null;
 export function setAuthRefreshOverride(
   fn: ((options?: { serverRejectedToken?: boolean }) => Promise<AuthState>) | null,
 ): void {
   authRefreshOverride = fn;
-  delegatedAuthState = null;
+  delegatedHostAuth.state = null;
 }
 
 function assertNotClientModeLocalAuthWrite(operation: string): void {
@@ -435,8 +449,8 @@ function assertNotClientModeLocalAuthWrite(operation: string): void {
 export function receiveHostAuthState(state: AuthState): void {
   if (!authRefreshOverride) throw new Error('Host auth state requires explicit client mode');
   const previousOwnerId =
-    delegatedAuthState?.isAuthenticated && delegatedAuthState.user?.id
-      ? delegatedAuthState.user.id
+    delegatedHostAuth.state?.isAuthenticated && delegatedHostAuth.state.user?.id
+      ? delegatedHostAuth.state.user.id
       : null;
   const nextOwnerId =
     state.isAuthenticated && state.user?.id
@@ -454,13 +468,14 @@ export function receiveHostAuthState(state: AuthState): void {
     accountDeletionRestoredNoticePending = false;
     loginFlowState = null;
     canaryFlagStore.clear();
+    invalidateCanaryFlagCache();
   }
   if (state.isAuthenticated && state.user?.id) {
     commitVolatileAppSession('cloud', state.user.id);
   } else {
     commitVolatileAppSession('signed-out');
   }
-  delegatedAuthState = state;
+  delegatedHostAuth.state = state;
   notifyRenderer();
   if (ownerChanged) {
     notifyAuthListeners();
@@ -472,6 +487,31 @@ let passiveLocalSignOut = false;
 let foreignDeviceLocalSignOut = false;
 
 const SAFE_STORAGE_DIR = () => path.join(app.getPath('userData'), 'safe-storage');
+
+const SNAPSHOT_DISK_CACHE_TTL_MS = 2_000;
+const accountDeletionReceiptPresenceCache = createScopedTtlCache<boolean>(SNAPSHOT_DISK_CACHE_TTL_MS);
+const canaryFlagCache = createScopedTtlCache<boolean>(SNAPSHOT_DISK_CACHE_TTL_MS);
+
+function invalidateAccountDeletionReceiptPresenceCache(): void {
+  accountDeletionReceiptPresenceCache.invalidate();
+}
+
+function invalidateCanaryFlagCache(): void {
+  canaryFlagCache.invalidate();
+}
+
+function readCachedCanaryFlag(): boolean {
+  const userData = app.getPath('userData');
+  const layout = getActiveAttachedClientData();
+  const profileDir = resolveBusinessUserDataDir(userData, layout);
+  const scopeKey = `${userData}\0${profileDir}\0${layout?.scope ?? ''}\0${getActiveAppSession().generation}`;
+  return canaryFlagCache.read(scopeKey, () => canaryFlagStore.read());
+}
+
+function hasCachedAccountDeletionReceipt(): boolean {
+  const scopeKey = `${SAFE_STORAGE_DIR()}\0${AUTH_REGION}\0${getActiveAppSession().generation}`;
+  return accountDeletionReceiptPresenceCache.read(scopeKey, () => readPersistedAccountDeletionReceipt() !== null);
+}
 
 const safeStorageIssueLogged = new Set<string>();
 let credentialEncryptionUnavailable = false;
@@ -655,12 +695,23 @@ function writeSafe(key: string, value: string): boolean {
     return false;
   }
   try {
+    assertLifecycleWriteCurrent();
     atomicWriteFileSync(path.join(SAFE_STORAGE_DIR(), `${key}.enc`), encoded, { durable: true });
+    if (key === ACCOUNT_DELETION_RECEIPT_KEY) invalidateAccountDeletionReceiptPresenceCache();
     return true;
   } catch (err) {
     logSafeStorageIssueOnce('persist failed', key, err, { stage: 'io' });
     return false;
   }
+}
+
+function readLifecycleStoredSecret(key: string): AtomicSafeReadResult {
+  return readAtomicSafeRecord({
+    filepath: path.join(SAFE_STORAGE_DIR(), `${key}.enc`),
+    isEncryptionAvailable: () => safeStorage.isEncryptionAvailable(),
+    readFileUtf8: file => fs.readFileSync(file, 'utf8'),
+    decryptBase64: value => safeStorage.decryptString(Buffer.from(value, 'base64')),
+  });
 }
 
 function readAtomicSafeDetailed(key: string, recoverFromBackup = false): AtomicSafeReadResult {
@@ -687,8 +738,8 @@ function readAtomicSafeDetailed(key: string, recoverFromBackup = false): AtomicS
   return result;
 }
 
-function readAtomicSafe(key: string): string | null {
-  const result = readAtomicSafeDetailed(key);
+function readAtomicSafe(key: string, recoverFromBackup = false): string | null {
+  const result = readAtomicSafeDetailed(key, recoverFromBackup);
   return result.status === 'ok' ? result.value : null;
 }
 
@@ -706,6 +757,7 @@ function readAtomicSafeCiphertext(key: string): string | null {
 function writeAtomicSafeCiphertext(key: string, ciphertext: string): boolean {
   assertNotClientModeLocalAuthWrite('writeAtomicSafeCiphertext');
   try {
+    assertLifecycleWriteCurrent();
     atomicWriteFileSync(path.join(SAFE_STORAGE_DIR(), `${key}.enc`), ciphertext);
     return true;
   } catch (err) {
@@ -769,6 +821,7 @@ function writeAtomicSafe(
     return false;
   }
   try {
+    assertLifecycleWriteCurrent();
     atomicWriteFileSync(path.join(SAFE_STORAGE_DIR(), `${key}.enc`), encoded, {
       preserveExistingBackup,
       durable: true,
@@ -785,6 +838,7 @@ function removeAtomicSafeOrThrow(key: string): void {
   const filepath = path.join(SAFE_STORAGE_DIR(), `${key}.enc`);
   try {
     for (const candidate of [`${filepath}.bak`, filepath]) {
+      assertLifecycleWriteCurrent();
       try {
         fs.unlinkSync(candidate);
       } catch (error) {
@@ -805,72 +859,47 @@ function removeSafe(key: string): void {
   assertNotClientModeLocalAuthWrite('removeSafe');
   const filepath = path.join(SAFE_STORAGE_DIR(), `${key}.enc`);
   for (const candidate of [`${filepath}.bak`, filepath]) {
+    assertLifecycleWriteCurrent();
     try {
       fs.unlinkSync(candidate);
     } catch {
     }
   }
+  if (key === ACCOUNT_DELETION_RECEIPT_KEY) invalidateAccountDeletionReceiptPresenceCache();
 }
 
 function commitWithClearedAccountDeletionReceipt(commit: () => void): void {
   assertNotClientModeLocalAuthWrite('commitWithClearedAccountDeletionReceipt');
   if (isPassiveSharedUserDataInstance()) return commit();
-  const filepath = path.join(SAFE_STORAGE_DIR(), `${ACCOUNT_DELETION_RECEIPT_KEY}.enc`);
-  let previousEncrypted: string | null;
+  const primary = path.join(SAFE_STORAGE_DIR(), `${ACCOUNT_DELETION_RECEIPT_KEY}.enc`);
+  const removed = new Map<string, string>();
   try {
-    previousEncrypted = fs.readFileSync(filepath, 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
-      previousEncrypted = null;
-    } else {
-      logSafeStorageIssueOnce(
-        'account transition receipt snapshot failed',
-        ACCOUNT_DELETION_RECEIPT_KEY,
-        error,
-      );
-      throw new AuthApiError(
-        'CREDENTIAL_STORE_UNAVAILABLE',
-        503,
-        'Could not read the previous account deletion receipt',
-      );
-    }
-  }
-  try {
-    fs.unlinkSync(filepath);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-      logSafeStorageIssueOnce(
-        'account transition receipt delete failed',
-        ACCOUNT_DELETION_RECEIPT_KEY,
-        error,
-      );
-      throw new AuthApiError(
-        'CREDENTIAL_STORE_UNAVAILABLE',
-        503,
-        'Could not clear the previous account deletion receipt',
-      );
-    }
-  }
-  try {
-    return commit();
-  } catch (error) {
-    if (previousEncrypted !== null) {
+    for (const filepath of [`${primary}.bak`, primary]) {
       try {
-        atomicWriteFileSync(filepath, previousEncrypted);
-      } catch (restoreError) {
-        logSafeStorageIssueOnce(
-          'account transition receipt restore failed',
-          ACCOUNT_DELETION_RECEIPT_KEY,
-          restoreError,
-        );
-        throw new AuthApiError(
-          'CREDENTIAL_STORE_UNAVAILABLE',
-          503,
-          'Could not restore the previous account deletion receipt',
-        );
+        const previousEncrypted = fs.readFileSync(filepath, 'utf8');
+        assertLifecycleWriteCurrent();
+        fs.unlinkSync(filepath);
+        removed.set(filepath, previousEncrypted);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+          logSafeStorageIssueOnce('account transition receipt clear failed', ACCOUNT_DELETION_RECEIPT_KEY, error);
+          throw new AuthApiError('CREDENTIAL_STORE_UNAVAILABLE', 503, 'Could not clear the previous account deletion receipt');
+        }
       }
     }
+    return commit();
+  } catch (error) {
+    try {
+      for (const [filepath, previousEncrypted] of [...removed].reverse()) {
+        atomicWriteFileSync(filepath, previousEncrypted);
+      }
+    } catch (restoreError) {
+      logSafeStorageIssueOnce('account transition receipt restore failed', ACCOUNT_DELETION_RECEIPT_KEY, restoreError);
+      throw new AuthApiError('CREDENTIAL_STORE_UNAVAILABLE', 503, 'Could not restore the previous account deletion receipt');
+    }
     throw error;
+  } finally {
+    invalidateAccountDeletionReceiptPresenceCache();
   }
 }
 
@@ -883,10 +912,21 @@ function emptyAuthAccountVault(): AuthAccountVault {
   };
 }
 
-function readAuthAccountLogoutTombstones(options: { recoverInvalid?: boolean } = {}): string[] {
-  const raw = readAtomicSafe(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY);
+function readAuthAccountLogoutTombstones(
+  options: { recoverInvalid?: boolean; previousRead?: AtomicSafeReadResult } = {},
+): string[] {
+  const read = options.previousRead;
+  const raw = read
+    ? (read.status === 'ok' ? read.value : null)
+    : readAtomicSafe(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY, isPassiveSharedUserDataInstance());
   if (raw === null) {
-    if (isAtomicPersistedSecretAbsent(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY)) return [];
+    if (
+      read?.status === 'absent' ||
+      ((!read || read.status === 'backend-unavailable') &&
+        isAtomicPersistedSecretAbsent(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY))
+    ) {
+      return [];
+    }
     logUnreadableEncryptedRecord(
       AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY,
       'encrypted auth logout tombstones are temporarily unreadable',
@@ -931,7 +971,10 @@ function readAuthAccountLogoutTombstones(options: { recoverInvalid?: boolean } =
   }
 }
 
-function writeAuthAccountLogoutTombstones(vault: AuthAccountVault): boolean {
+function writeAuthAccountLogoutTombstones(
+  vault: AuthAccountVault,
+  preserveExistingBackup = false,
+): boolean {
   const accountKeys = [...new Set(vault.loggedOutAccountKeys ?? [])];
   if (accountKeys.length === 0) {
     try {
@@ -944,6 +987,7 @@ function writeAuthAccountLogoutTombstones(vault: AuthAccountVault): boolean {
   return writeAtomicSafe(
     AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY,
     JSON.stringify({ version: AUTH_ACCOUNT_LOGOUT_TOMBSTONES_VERSION, accountKeys }),
+    preserveExistingBackup,
   );
 }
 
@@ -977,6 +1021,7 @@ function readAuthAccountVault(
     allowUnreadable?: boolean;
     recoverInvalid?: boolean;
     previousRead?: AtomicSafeReadResult;
+    previousLogoutRead?: AtomicSafeReadResult;
     allowUndecryptableReplacement?: boolean;
     allowUnreadableLogoutTombstones?: boolean;
   } = {},
@@ -985,6 +1030,7 @@ function readAuthAccountVault(
   try {
     persistedLogoutKeys = readAuthAccountLogoutTombstones({
       recoverInvalid: options.recoverInvalid,
+      previousRead: options.previousLogoutRead,
     });
   } catch (error) {
     if (options.allowUnreadableLogoutTombstones) {
@@ -996,7 +1042,9 @@ function readAuthAccountVault(
     }
   }
   const read = options.previousRead;
-  const raw = read ? (read.status === 'ok' ? read.value : null) : readAtomicSafe(AUTH_ACCOUNT_VAULT_KEY);
+  const raw = read
+    ? (read.status === 'ok' ? read.value : null)
+    : readAtomicSafe(AUTH_ACCOUNT_VAULT_KEY, isPassiveSharedUserDataInstance());
   if (raw === null) {
     if (
       read?.status === 'absent' ||
@@ -1128,10 +1176,17 @@ function readAuthAccountVault(
 
 function writeAuthAccountVault(
   vault: AuthAccountVault,
-  options: { replaceUnreadableLogoutTombstones?: boolean; preserveExistingBackup?: boolean } = {},
+  options: {
+    replaceUnreadableLogoutTombstones?: boolean;
+    preserveExistingBackup?: boolean;
+    preserveExistingLogoutBackup?: boolean;
+  } = {},
 ): boolean {
   assertNotClientModeLocalAuthWrite('writeAuthAccountVault');
-  const previousLogoutRaw = readAtomicSafe(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY);
+  const previousLogoutRaw = readAtomicSafe(
+    AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY,
+    isPassiveSharedUserDataInstance(),
+  );
   const previousLogoutWasAbsent =
     previousLogoutRaw === null && isAtomicPersistedSecretAbsent(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY);
   const previousLogoutUnreadable = previousLogoutRaw === null && !previousLogoutWasAbsent;
@@ -1144,7 +1199,7 @@ function writeAuthAccountVault(
   ) {
     return false;
   }
-  if (!writeAuthAccountLogoutTombstones(vault)) return false;
+  if (!writeAuthAccountLogoutTombstones(vault, options.preserveExistingLogoutBackup)) return false;
   if (
     writeAtomicSafe(
       AUTH_ACCOUNT_VAULT_KEY,
@@ -1177,8 +1232,12 @@ function writeAuthAccountVault(
 
 function writeAuthAccountVaultOrThrow(
   vault: AuthAccountVault,
-  options: { replaceUnreadableLogoutTombstones?: boolean; preserveExistingBackup?: boolean } = {},
-): void {
+  options: {
+    replaceUnreadableLogoutTombstones?: boolean;
+    preserveExistingBackup?: boolean;
+    preserveExistingLogoutBackup?: boolean;
+  } = {},
+): undefined {
   if (writeAuthAccountVault(vault, options)) return;
   throw new AuthApiError(
     'CREDENTIAL_STORE_UNAVAILABLE',
@@ -1207,6 +1266,7 @@ async function transactAuthAccountVault<T>(
     allowUnreadableLogoutTombstones?: boolean;
     replaceUnreadableLogoutTombstones?: boolean;
     waitWhileBusyAfterRotation?: boolean;
+    commitLogout?: (persist: () => void) => void;
   } = {},
 ): Promise<T> {
   assertNotClientModeLocalAuthWrite('transactAuthAccountVault');
@@ -1223,7 +1283,14 @@ async function transactAuthAccountVault<T>(
           }
           throw accountVaultLockError(status.reason);
         }
-        const previousVaultRead = readAtomicSafeDetailed(AUTH_ACCOUNT_VAULT_KEY, options.recoverInvalidForExplicitLogin);
+        assertLifecycleWriteCurrent();
+        const recoverVaultFromBackup = Boolean(
+          options.recoverInvalidForExplicitLogin || isPassiveSharedUserDataInstance(),
+        );
+        const previousVaultRead = readAtomicSafeDetailed(
+          AUTH_ACCOUNT_VAULT_KEY,
+          recoverVaultFromBackup,
+        );
         const previousRaw = previousVaultRead.status === 'ok' ? previousVaultRead.value : null;
         const previousWasAbsent = previousVaultRead.status === 'absent';
         const undecryptableVaultRecovery =
@@ -1246,26 +1313,37 @@ async function transactAuthAccountVault<T>(
         const previousVaultCiphertext = undecryptableVaultRecovery?.recover
           ? undecryptableVaultRecovery.previousCiphertext
           : null;
-        const previousLogoutRaw = readAtomicSafe(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY);
+        const previousLogoutRead = readAtomicSafeDetailed(
+          AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY,
+          isPassiveSharedUserDataInstance(),
+        );
+        const previousLogoutRaw = previousLogoutRead.status === 'ok' ? previousLogoutRead.value : null;
         const previousLogoutWasAbsent =
-          previousLogoutRaw === null &&
-          isAtomicPersistedSecretAbsent(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY);
+          previousLogoutRead.status === 'absent' ||
+          (previousLogoutRead.status === 'backend-unavailable' &&
+            isAtomicPersistedSecretAbsent(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY));
         const previousLogoutUnreadable = previousLogoutRaw === null && !previousLogoutWasAbsent;
         const previousLogoutCiphertext = previousLogoutUnreadable
           ? readAtomicSafeCiphertext(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY)
           : null;
         const vault = readAuthAccountVault({
           previousRead: previousVaultRead,
+          previousLogoutRead,
           recoverInvalid: options.recoverInvalidForExplicitLogin,
           allowUndecryptableReplacement: undecryptableVaultRecovery?.recover === true,
           allowUnreadableLogoutTombstones: options.allowUnreadableLogoutTombstones,
         });
-        const result = await operation(vault);
-        writeAuthAccountVaultOrThrow(vault, {
+        const persist = () => writeAuthAccountVaultOrThrow(vault, {
           preserveExistingBackup:
             previousVaultRead.status === 'ok' && previousVaultRead.recoveredFromBackup === true,
+          preserveExistingLogoutBackup:
+            previousLogoutRead.status === 'ok' && previousLogoutRead.recoveredFromBackup === true,
           replaceUnreadableLogoutTombstones:
             options.replaceUnreadableLogoutTombstones || options.recoverInvalidForExplicitLogin,
+        });
+        const result = await commitLifecycleMutation(() => operation(vault), () => {
+          if (options.commitLogout) options.commitLogout(persist);
+          else persist();
         });
         try {
           await afterPersist(result);
@@ -1332,6 +1410,7 @@ async function mutateAuthAccountVault<T>(
     allowUnreadableLogoutTombstones?: boolean;
     replaceUnreadableLogoutTombstones?: boolean;
     waitWhileBusyAfterRotation?: boolean;
+    commitLogout?: (persist: () => void) => void;
   } = {},
 ): Promise<T> {
   return transactAuthAccountVault(operation, () => undefined, options);
@@ -1362,6 +1441,7 @@ async function clearAuthAccountVault(
 
 async function persistLogoutTombstoneOnly(accountKey: string): Promise<void> {
   assertNotClientModeLocalAuthWrite('persistLogoutTombstoneOnly');
+  const current = captureLifecycleSession();
   await withCrossProcessLock(
     authAccountVaultLockPath(),
     { label: 'auth-account-logout-tombstone', waitMs: 5_000 },
@@ -1370,13 +1450,15 @@ async function persistLogoutTombstoneOnly(accountKey: string): Promise<void> {
       const existingKeys = readAuthAccountLogoutTombstones({ recoverInvalid: true });
       const vault = emptyAuthAccountVault();
       vault.loggedOutAccountKeys = [...new Set([...existingKeys, accountKey])];
-      if (!writeAuthAccountLogoutTombstones(vault)) {
+      assertLifecycleSession(current);
+      commitWithClearedAccountDeletionReceipt(() => {
+        if (writeAuthAccountLogoutTombstones(vault)) return;
         throw new AuthApiError(
           'CREDENTIAL_STORE_UNAVAILABLE',
           503,
           'Could not persist saved account logout state',
         );
-      }
+      });
     },
   );
 }
@@ -1426,6 +1508,7 @@ function scheduleDesktopOrgSplashSync(
   membership: AuthMembership | null,
   expectedAuthEpoch: number,
   expectedUserId?: string,
+  assertCurrent?: () => void,
 ): void {
   if (isPassiveSharedUserDataInstance()) return;
   if (authStateEpoch !== expectedAuthEpoch) return;
@@ -1438,6 +1521,7 @@ function scheduleDesktopOrgSplashSync(
   }
   if (!userDataPath) return;
   void syncDesktopOrgSplashCache({
+    assertCurrent,
     userDataPath,
     membership,
     fetchImpl: (input, init) => desktopAuthFetch(input, { ...init, credentials: 'omit' }),
@@ -1751,6 +1835,7 @@ async function refreshPassportSessionSingleFlight(
   client: CindyAuthClient,
   realm: AuthRegion,
   passportId: string,
+  assertCurrent?: () => void,
 ): Promise<PassportAccountRefreshPair> {
   const key = passportVaultKey(realm, passportId);
   const existing = passportAccountRefreshFlights.get(key);
@@ -1780,12 +1865,14 @@ async function refreshPassportSessionSingleFlight(
       throw new AuthApiError('ACCOUNT_REAUTH_REQUIRED', 401, 'Saved account requires login');
     }
     try {
+      assertCurrent?.();
       const pair = await client.refreshAccount(current.accountRefreshToken);
       const pending = {
         expectedAccountRefreshToken: current.accountRefreshToken,
         accountRefreshToken: pair.accountRefreshToken,
       };
       pendingPassportAccountRotations.set(key, pending);
+      assertCurrent?.();
       const result = await replacePassportSessionIfCurrent({
         realm,
         passportId,
@@ -1960,31 +2047,152 @@ async function refreshSavedResourceSession(input: {
 }
 
 function readPersistedAuthSession() {
-  return parseAuthSessionRecord(readSafe(AUTH_SESSION_KEY));
+  const raw = isPassiveSharedUserDataInstance()
+    ? readAtomicSafe(AUTH_SESSION_KEY, true)
+    : readSafe(AUTH_SESSION_KEY);
+  return parseAuthSessionRecord(raw);
 }
 
 async function reconcileDesktopActiveAuthSession(): Promise<
   ReturnType<typeof readPersistedAuthSession>
 > {
+  const throwIfPermanentlyUndecryptable = (
+    entries: readonly { key: string; read: AtomicSafeReadResult }[],
+  ): void => {
+    const decision = evaluateColdStartCredentialReadFailure(
+      entries.map((entry) => entry.read),
+      probeCredentialEncryptionBackend,
+    );
+    if (decision.action !== 'abandon-recovery') return;
+    const failedKey =
+      entries.find((entry) => entry.read.status === 'decrypt-failed')?.key ??
+      entries[0]?.key ??
+      AUTH_ACCOUNT_VAULT_KEY;
+    log.warn(
+      'persisted auth credentials are permanently undecryptable with the active encryption key; skipping cold-start recovery',
+      buildSafeStorageIssueMeta(failedKey, decision.error, {
+        stage: decision.stage,
+        probeOk: decision.probeOk,
+      }),
+    );
+    throw new UndecryptableCredentialError();
+  };
+  const repairRecoveredBackupOrThrow = (
+    key: string,
+    read: AtomicSafeReadResult,
+    errorMessage: string,
+  ): void => {
+    if (
+      isPassiveSharedUserDataInstance() ||
+      read.status !== 'ok' ||
+      read.recoveredFromBackup !== true
+    ) {
+      return;
+    }
+    if (!writeAtomicSafe(key, read.value, true)) {
+      throw new AuthApiError('CREDENTIAL_STORE_UNAVAILABLE', 503, errorMessage);
+    }
+  };
   return withCrossProcessLock(
     authAccountVaultLockPath(),
     { label: 'auth-account-vault-reconcile', waitMs: 5_000 },
     async (status) => {
       if (!status.held) throw accountVaultLockError(status.reason);
-      const vault = readAuthAccountVault();
-      const session = readPersistedAuthSession();
+      const tombstonesRead = readAtomicSafeDetailed(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY, true);
+      const vaultRead = readAtomicSafeDetailed(AUTH_ACCOUNT_VAULT_KEY, true);
+      let vault: AuthAccountVault;
+      try {
+        vault = readAuthAccountVault({
+          previousRead: vaultRead,
+          previousLogoutRead: tombstonesRead,
+        });
+      } catch (error) {
+        if (error instanceof AuthApiError && error.code === 'CREDENTIAL_STORE_UNAVAILABLE') {
+          throwIfPermanentlyUndecryptable([
+            { key: AUTH_ACCOUNT_VAULT_KEY, read: vaultRead },
+            { key: AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY, read: tombstonesRead },
+          ]);
+        }
+        throw error;
+      }
+      repairRecoveredBackupOrThrow(
+        AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY,
+        tombstonesRead,
+        'Could not repair saved account logout state from backup',
+      );
+      repairRecoveredBackupOrThrow(
+        AUTH_ACCOUNT_VAULT_KEY,
+        vaultRead,
+        'Could not repair saved account credentials from backup',
+      );
+      const sessionRead = readAtomicSafeDetailed(AUTH_SESSION_KEY, true);
+      const session =
+        sessionRead.status === 'ok' ? parseAuthSessionRecord(sessionRead.value) : null;
       if (typeof vault.signedOutAt === 'number') {
-        removeSafe(AUTH_SESSION_KEY);
-        removeSafe(LEGACY_RESOURCE_REFRESH_TOKEN_KEY);
-        removeSafe(LEGACY_ACCOUNT_REFRESH_TOKEN_KEY);
-        removeSafe(LEGACY_REFRESH_TOKEN_KEY);
+        if (!isPassiveSharedUserDataInstance()) {
+          removeSafe(AUTH_SESSION_KEY);
+          removeSafe(LEGACY_RESOURCE_REFRESH_TOKEN_KEY);
+          removeSafe(LEGACY_ACCOUNT_REFRESH_TOKEN_KEY);
+          removeSafe(LEGACY_REFRESH_TOKEN_KEY);
+        }
         return null;
       }
       const activeResource = vault.activeAccountKey
         ? vault.resources[vault.activeAccountKey]
         : undefined;
-      if (!activeResource) return session;
+      if (!activeResource) {
+        if (sessionRead.status === 'ok') {
+          if (session !== null) {
+            repairRecoveredBackupOrThrow(
+              AUTH_SESSION_KEY,
+              sessionRead,
+              'Could not repair saved account session from backup',
+            );
+          }
+          return session;
+        }
+        const legacyRead = readAtomicSafeDetailed(LEGACY_RESOURCE_REFRESH_TOKEN_KEY, true);
+        if (legacyRead.status === 'ok') {
+          if (
+            sessionRead.status === 'io-error' ||
+            sessionRead.status === 'backend-unavailable' ||
+            (sessionRead.status === 'decrypt-failed' && !probeCredentialEncryptionBackend().ok)
+          ) {
+            throw new AuthApiError(
+              'CREDENTIAL_STORE_UNAVAILABLE',
+              503,
+              'Saved account session is temporarily unavailable',
+            );
+          }
+          repairRecoveredBackupOrThrow(
+            LEGACY_RESOURCE_REFRESH_TOKEN_KEY,
+            legacyRead,
+            'Could not repair legacy account session from backup',
+          );
+          return session;
+        }
+        if (sessionRead.status !== 'absent' || legacyRead.status !== 'absent') {
+          throwIfPermanentlyUndecryptable([
+            { key: AUTH_SESSION_KEY, read: sessionRead },
+            { key: LEGACY_RESOURCE_REFRESH_TOKEN_KEY, read: legacyRead },
+          ]);
+          throw new AuthApiError(
+            'CREDENTIAL_STORE_UNAVAILABLE',
+            503,
+            'Saved account session is temporarily unavailable',
+          );
+        }
+        return session;
+      }
       if (!session) {
+        if (sessionRead.status === 'io-error' || sessionRead.status === 'backend-unavailable') {
+          throw new AuthApiError(
+            'CREDENTIAL_STORE_UNAVAILABLE',
+            503,
+            'Saved account session is temporarily unavailable',
+          );
+        }
+        if (isPassiveSharedUserDataInstance()) return null;
         writePersistedAuthSessionOrThrow(activeResource.refreshToken, activeResource.realm);
         return {
           version: 1,
@@ -1992,6 +2200,11 @@ async function reconcileDesktopActiveAuthSession(): Promise<
           refreshToken: activeResource.refreshToken,
         };
       }
+      repairRecoveredBackupOrThrow(
+        AUTH_SESSION_KEY,
+        sessionRead,
+        'Could not repair saved account session from backup',
+      );
       return session;
     },
   );
@@ -2158,12 +2371,8 @@ function readActiveVaultRefreshCandidate(): {
 }
 
 function readPersistedAccountDeletionReceipt() {
-  const raw = readSafe(ACCOUNT_DELETION_RECEIPT_KEY);
-  const record = parseAccountDeletionReceiptRecord(raw);
-  if (record) return record;
-  return raw && !raw.trimStart().startsWith('{')
-    ? { version: 1 as const, realm: AUTH_REGION, receiptToken: raw }
-    : null;
+  const result = readLifecycleStoredSecret(ACCOUNT_DELETION_RECEIPT_KEY);
+  return readLifecycleDeletionReceipt(() => result.status === 'ok' ? result.value : null, AUTH_REGION);
 }
 
 function writePersistedAccountDeletionReceipt(
@@ -2210,6 +2419,7 @@ function removeSafeIfUnchanged(key: string, expected: string): RemoveIfUnchanged
       fs.unlinkSync(`${filepath}.bak`);
     } catch {
     }
+    if (key === ACCOUNT_DELETION_RECEIPT_KEY) invalidateAccountDeletionReceiptPresenceCache();
     return 'deleted';
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return 'deleted';
@@ -2447,10 +2657,17 @@ async function withAccountFreeOwnerCommit(opts: {
     }
     return;
   }
+  const assertTransitionCurrent = () => {
+    assertLifecycleWriteCurrent();
+    if (opts.validateBeforeCommit && !opts.validateBeforeCommit()) {
+      throw new AuthApiError('AUTH_FLOW_SUPERSEDED', 409, 'Account-free owner transition was superseded before commit');
+    }
+  };
   try {
     await withGhostSkillProjectionOwnerCommit({
       previousOwnerId,
       nextOwnerId: opts.nextMode === 'local' ? LOCAL_DATA_OWNER_ID : null,
+      assertTransitionCurrent,
       prepareTransition: async ({ ownerChanged }) => {
         notifyRendererAuthBoundaryPending();
         enterOwnerChangeShellPending();
@@ -2469,16 +2686,9 @@ async function withAccountFreeOwnerCommit(opts: {
           await projectionRepairTeardown(opts.reason);
         }
       },
-      prepareCommit: async () => {
-        if (opts.validateBeforeCommit && !opts.validateBeforeCommit()) {
-          throw new AuthApiError(
-            'AUTH_FLOW_SUPERSEDED',
-            409,
-            'Account-free owner transition was superseded before commit',
-          );
-        }
-      },
+      prepareCommit: async () => assertTransitionCurrent(),
       commit: () => {
+        assertTransitionCurrent();
         if (!authCleared) {
           clearAuth({
             notify: false,
@@ -2495,10 +2705,12 @@ async function withAccountFreeOwnerCommit(opts: {
         if (forceBumpGeneration) {
           commitActiveAppSession(opts.nextMode, undefined, true);
         }
+        if (opts.coldStartTimeoutRecovery) localSessionBlock = undefined;
       },
     });
   } catch (error) {
     if (opts.clearOnFailure && (opts.shouldClearOnFailure?.() ?? true)) {
+      assertLifecycleWriteCurrent();
       if (!authCleared) {
         clearAuth({
           notify: false,
@@ -2536,10 +2748,26 @@ async function recoverAccountFreeOwnerAtStartup(
   mode: Extract<AppSessionMode, 'signed-out' | 'local'>,
   reason: string,
   credentialStoreUnavailable = false,
-  opts: { coldStartTimeoutRecovery?: boolean; preserveResourceRefreshUncertainty?: boolean } = {},
+  opts: {
+    coldStartTimeoutRecovery?: boolean;
+    preserveResourceRefreshUncertainty?: boolean;
+    captureLocalBlock?: boolean;
+  } = {},
 ): Promise<void> {
+  const hadLocalSessionBlock = Boolean((opts.captureLocalBlock || opts.coldStartTimeoutRecovery) && localSessionBlock);
+  if (opts.captureLocalBlock && mode !== 'local') localSessionBlock = undefined;
+  const startEpoch = authStateEpoch;
+  const timeoutStillCurrent = opts.coldStartTimeoutRecovery
+    ? () =>
+        coldStartTimeoutFallbacks.containsOnlyFallbacks(startEpoch, authStateEpoch) &&
+        !coldStartRecoveryStopped &&
+        accessToken === null &&
+        currentUser === null
+    : undefined;
+  if (timeoutStillCurrent && !timeoutStillCurrent()) return;
   const ownerId = mode === 'local' ? LOCAL_DATA_OWNER_ID : null;
   if (isGhostSkillProjectionBoundaryStableForOwner(ownerId)) {
+    if (hadLocalSessionBlock) localSessionBlock = undefined;
     if (credentialStoreUnavailable) credentialStoreHealth.noteStartupFailure();
     if (getActiveAppSession().mode !== mode || getActiveAppSession().dataOwnerId !== ownerId) {
       if (isPassiveSharedUserDataInstance()) {
@@ -2549,6 +2777,7 @@ async function recoverAccountFreeOwnerAtStartup(
       }
     }
     requestStableOwnerPostCommit('owner-already-stable');
+    if (hadLocalSessionBlock) notifyRenderer();
     return;
   }
   await withAccountFreeOwnerCommit({
@@ -2558,8 +2787,26 @@ async function recoverAccountFreeOwnerAtStartup(
     notify: false,
     clearOnFailure: mode === 'signed-out',
     preservePersistedRefreshToken: true,
+    validateBeforeCommit: timeoutStillCurrent,
+    shouldClearOnFailure: timeoutStillCurrent,
     coldStartTimeoutRecovery: opts.coldStartTimeoutRecovery,
     preserveResourceRefreshUncertainty: opts.preserveResourceRefreshUncertainty,
+  }).catch((error: unknown) => {
+    const block = error instanceof Error && 'localSessionBlock' in error && error.localSessionBlock;
+    if (opts.captureLocalBlock && (block === 'other-instance' || block === 'unavailable')) {
+      if (!coldStartRecoveryStopped && !accessToken && !currentUser) {
+        localSessionBlock = block;
+        if (!coldStartGateTimedOut) notifyRenderer();
+      }
+      return;
+    }
+    if (
+      timeoutStillCurrent &&
+      !timeoutStillCurrent() &&
+      error instanceof AuthApiError &&
+      error.code === 'AUTH_FLOW_SUPERSEDED'
+    ) return;
+    throw error;
   });
 }
 
@@ -2740,13 +2987,14 @@ function commitCloudAppSession(ownerId: string, authRealmChanged = false): void 
   } else {
     commitActiveAppSession('cloud', ownerId, authRealmChanged);
   }
-  if (authRealmChanged) notifyRenderer();
+  if (authRealmChanged && !isAppSessionBoundaryPending()) notifyRenderer();
 }
 
 async function migrateLocalProviderBindingsAfterCloudCommit(ownerId: string): Promise<void> {
   if (isPassiveSharedUserDataInstance()) return;
   try {
     if (!(await repairStableCloudOwnerDataReservations(ownerId))) return;
+    if (shouldDeferLocalNativeProviderTransfer(ownerId)) return;
     if (migrateLocalNativeProviderAuthBindings(ownerId)) {
       log.info('migrated local native provider bindings to first cloud owner', { ownerId });
     }
@@ -2764,7 +3012,10 @@ async function finishColdStartSignedOut(
   opts: { preserveResourceRefreshUncertainty?: boolean } = {},
 ): Promise<AuthState> {
   coldStartRecoveryActive = false;
-  await recoverAccountFreeOwnerAtStartup('signed-out', reason, credentialStoreUnavailable, opts);
+  await recoverAccountFreeOwnerAtStartup('signed-out', reason, credentialStoreUnavailable, {
+    ...opts,
+    captureLocalBlock: true,
+  });
   return snapshotLoggedOutAuthState();
 }
 
@@ -2800,72 +3051,13 @@ interface BrowserAuthorizationInput {
   state: string;
 }
 
-function sleepUnlessAborted(ms: number, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) return Promise.resolve();
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      signal.removeEventListener('abort', finish);
-      resolve();
-    };
-    const timer = setTimeout(finish, ms);
-    signal.addEventListener('abort', finish, { once: true });
-    if (signal.aborted) finish();
-  });
-}
-
-async function openHostedBrowserAuthorization(
-  client: CindyAuthClient,
-  input: BrowserAuthorizationInput,
-  redirectUri: string,
-  signal: AbortSignal,
-): Promise<{ code: string } | { error: string }> {
-  if (signal.aborted) return { error: 'USER_CANCELLED' };
-
-  const { clientState, pollSecret } = createDesktopPollCredentials();
-  const authUrl = client.buildAuthorizeUrl({ ...input, state: clientState, redirectUri });
-
-  const deadline = Date.now() + BROWSER_AUTH_TIMEOUT_MS;
-
-  const launched = await launchAuthBrowser(() => shell.openExternal(authUrl), signal);
-  if (!launched.opened) return { error: launched.error };
-
-  return runHostedCallbackPolling({
-    poll: async () => {
-      try {
-        return await client.pollDesktopAuthorization(pollSecret, { signal });
-      } catch (error) {
-        if (!signal.aborted) log.warn('hosted auth callback poll failed', error);
-        throw error;
-      }
-    },
-    sleep: (ms) => sleepUnlessAborted(ms, signal),
-    now: () => Date.now(),
-    signal,
-    timeoutMs: Math.max(0, deadline - Date.now()),
-  });
-}
-
 async function openSystemBrowserAuthorization(
   client: CindyAuthClient,
   loginRealm: AuthRegion,
   input: BrowserAuthorizationInput,
   signal: AbortSignal,
 ): Promise<{ code: string } | { error: string }> {
-  const hostedCallbackUrl = getClientEndpointForRealm(loginRealm, 'authDesktopCallbackUrl');
-  return hostedCallbackUrl
-    ? openHostedBrowserAuthorization(client, input, hostedCallbackUrl, signal)
-    : openLoopbackBrowserAuthorization(client, input, signal);
-}
-
-async function openLoopbackBrowserAuthorization(
-  client: CindyAuthClient,
-  input: BrowserAuthorizationInput,
-  signal: AbortSignal,
-): Promise<{ code: string } | { error: string }> {
+  const authApiBaseUrl = getClientEndpointForRealm(loginRealm, 'authApiBaseUrl');
   return new Promise((resolve) => {
     let settled = false;
     let timeout: ReturnType<typeof setTimeout> | null = null;
@@ -2890,19 +3082,9 @@ async function openLoopbackBrowserAuthorization(
       });
     };
     const server = createServer((req, res) => {
-      if (settled || !req.url) {
-        res.writeHead(404).end();
-        return;
-      }
-      const result = parseAuthLoopbackCallback(req.url, input.state);
-      if (!result) {
-        res.writeHead(404).end();
-        return;
-      }
-      const html = renderCallbackPage(result);
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(html);
-      authLoopbackDevBridgeSlot.notifyHtml(html);
+      const result = handleAuthLoopbackRequest(req, res, { state: input.state, authApiBaseUrl });
+      if (!result || settled) return;
+      authLoopbackDevBridgeSlot.notifyHtml(renderCallbackPage(result));
       finish(result);
     });
 
@@ -2912,9 +3094,7 @@ async function openLoopbackBrowserAuthorization(
       launchCancellation.abort();
       signal.removeEventListener('abort', cancel);
       if (timeout !== null) clearTimeout(timeout);
-      if (server.listening) {
-        server.close();
-      }
+      closeAuthLoopbackServer(server);
       resolve(result);
     };
 
@@ -3000,7 +3180,10 @@ function scheduleCanaryFlagSync(input: {
       authEpoch: authStateEpoch,
       userId: currentUser?.id ?? null,
     }),
-    persistFlag: canaryFlagStore.sync,
+    persistFlag: (isCanary: boolean) => {
+      canaryFlagStore.sync(isCanary);
+      invalidateCanaryFlagCache();
+    },
   })
     .then((outcome) => {
       scheduleNonXdOrgBetaDefault({
@@ -3128,6 +3311,7 @@ function scheduleNonXdOrgBetaDefault(input: {
 }
 
 let coldStartAuthInFlight: Promise<AuthState> | null = null;
+let localSessionBlock: AuthState['localSessionBlock'];
 let coldStartRecoveryActive = false;
 let coldStartGateTimedOut = false;
 let coldStartRecoveryStopped = false;
@@ -3145,11 +3329,10 @@ let coldStartRetryWait: ((cancel?: boolean) => void) | null = null;
 
 function isRecoveringSavedSession(): boolean {
   return (
-    coldStartRecoveryActive &&
     accessToken === null &&
     !coldStartRecoveryStopped &&
-    coldStartAuthInFlight !== null &&
-    !credentialStoreHealth.unavailable
+    (localSessionBlock !== undefined ||
+      (coldStartRecoveryActive && coldStartAuthInFlight !== null && !credentialStoreHealth.unavailable))
   );
 }
 
@@ -3180,11 +3363,16 @@ function nudgeColdStartNetworkRecovery(): boolean {
 }
 
 function startColdStartRecoveryTask(run: () => Promise<AuthState>): Promise<AuthState> {
+  const clearedLocalSessionBlock = localSessionBlock !== undefined;
+  localSessionBlock = undefined;
   coldStartRecoveryActive = true;
   coldStartGateTimedOut = false;
   ensureColdStartNetworkWatch();
   const task = run().finally(() => {
-    const shouldNotify = coldStartGateTimedOut && accessToken === null && !coldStartRecoveryStopped;
+    const shouldNotify =
+      accessToken === null &&
+      !coldStartRecoveryStopped &&
+      (coldStartGateTimedOut || (clearedLocalSessionBlock && localSessionBlock === undefined));
     clearColdStartNetworkWatch();
     coldStartTimeoutFallbacks.clear();
     if (coldStartAuthInFlight === task) {
@@ -3234,6 +3422,7 @@ function waitForColdStartRetry(retry: ColdStartRetryState): Promise<void> {
 
 function stopColdStartRecovery(notify = true): void {
   const wasRecovering = isRecoveringSavedSession();
+  if (localSessionBlock && getActiveAppSession().mode !== 'local') localSessionBlock = undefined;
   coldStartRecoveryStopped = true;
   coldStartRecoveryActive = false;
   clearColdStartNetworkWatch();
@@ -3414,7 +3603,9 @@ async function runAuthRefreshWithReplacementRetry(
           expectedActiveVaultAccountKey = key;
         }
       }
+      if (opts.phase === 'cold-start') log.info('cold-start auth stage', { stage: 'refresh-request-start' });
       const result = await requestAuthRefresh(refreshToken, opts.realm);
+      if (opts.phase === 'cold-start') log.info('cold-start auth stage', { stage: 'refresh-response' });
       const code = getRefreshErrorCode(result);
       const terminal = isDefinitiveRefreshFailure(result) || isForeignDeviceRefreshFailure(result);
       if (code === 'INVALID_REFRESH_TOKEN') {
@@ -3595,8 +3786,11 @@ function broadcastToRenderers(channel: string, payload: unknown): void {
 }
 
 function snapshotAuthState(): AuthState {
-  if (delegatedAuthState) return delegatedAuthState;
+  if (delegatedHostAuth.state) return delegatedHostAuth.state;
   const appSession = getActiveAppSession();
+  if (localSessionBlock && (appSession.mode === 'local' || isRecoveringSavedSession())) {
+    return snapshotLoggedOutAuthState();
+  }
   const isCloudAuthenticated =
     appSession.mode === 'cloud' && accessToken !== null && currentUser !== null;
   return {
@@ -3624,9 +3818,9 @@ function snapshotAuthState(): AuthState {
     ownerGeneration: appSession.generation,
     canEnterApp: appSession.mode !== 'signed-out' && !isOwnerChangeShellPending(),
     isAuthenticated: isCloudAuthenticated,
-    isCanary: currentUser !== null && canaryFlagStore.read(),
+    isCanary: currentUser !== null && readCachedCanaryFlag(),
     deviceId,
-    hasAccountDeletionReceipt: readPersistedAccountDeletionReceipt() !== null,
+    hasAccountDeletionReceipt: hasCachedAccountDeletionReceipt(),
     accountDeletionRestored: accountDeletionRestoredNoticePending,
     credentialStoreUnavailable: credentialStoreHealth.unavailable,
     recoveringSession: appSession.mode === 'signed-out' && isRecoveringSavedSession(),
@@ -3645,9 +3839,10 @@ function snapshotLoggedOutAuthState(ownerBoundaryPending = false): AuthState {
     isAuthenticated: false,
     isCanary: false,
     deviceId,
-    hasAccountDeletionReceipt: readPersistedAccountDeletionReceipt() !== null,
+    hasAccountDeletionReceipt: hasCachedAccountDeletionReceipt(),
     accountDeletionRestored: false,
     credentialStoreUnavailable: false,
+    ...(!ownerBoundaryPending && !coldStartRecoveryStopped && localSessionBlock ? { localSessionBlock } : {}),
     recoveringSession: !ownerBoundaryPending && isRecoveringSavedSession(),
   };
 }
@@ -3804,6 +3999,7 @@ function clearAuth(
     coldStartTimeoutFallbacks.record(epochBeforeClear, authStateEpoch);
   } else {
     coldStartTimeoutFallbacks.clear();
+    localSessionBlock = undefined;
     coldStartRecoveryActive = false;
     clearColdStartNetworkWatch();
     coldStartRetryWait?.(true);
@@ -3849,6 +4045,7 @@ function clearAuth(
   if (!isPassiveSharedUserDataInstance()) {
     clearActiveDesktopOrgSplash(app.getPath('userData'));
     canaryFlagStore.clear();
+    invalidateCanaryFlagCache();
   }
   clearPerAccountIntegrationsInBackground();
   if (!opts.deferSessionCommit) {
@@ -3917,6 +4114,7 @@ export function invalidateSession(reason: string): Promise<void> {
     return run;
   }
 
+  assertLifecycleWriteCurrent();
   const rejectedAccountKey =
     currentUser && !isPassiveSharedUserDataInstance()
       ? accountVaultKey(activeAuthRealm, currentUser.id)
@@ -3925,16 +4123,20 @@ export function invalidateSession(reason: string): Promise<void> {
   const releaseBoundary = beginAppSessionBoundary();
   clearAuth({ notify: false, nextMode: 'signed-out', deferSessionCommit: true });
 
+  const afterClear = captureLifecycleSession();
   const run = Promise.resolve().then(async () => {
     if (rejectedAccountKey) {
       try {
-        await removeVaultAccount(rejectedAccountKey);
+        await withLifecycleWriteCheck(() => requireLifecycleSession(afterClear), () => removeVaultAccount(rejectedAccountKey));
       } catch (error) {
         log.warn('failed to remove rejected account from saved-account vault', error);
       }
     }
     try {
+      assertLifecycleSession(afterClear);
       await withAccountFreeOwnerCommit({
+        validateBeforeCommit: afterClear,
+        shouldClearOnFailure: afterClear,
         reason,
         nextMode: 'signed-out',
         notify: false,
@@ -3980,6 +4182,10 @@ export function getCurrentUserId(): string | null {
   return currentUser?.id ?? null;
 }
 
+export function getCurrentOrganizationId(): string | null {
+  return (delegatedHostAuth.state ? delegatedHostAuth.state.user?.orgId : currentUser?.orgId) ?? null;
+}
+
 export function peekCommittedAuthIdentity(): CommittedAuthIdentity | null {
   return projectCommittedAuthIdentity(currentUser, accessToken);
 }
@@ -3990,10 +4196,11 @@ export function getCurrentMembershipDisplayName(): string | undefined {
 }
 
 export function getDeviceId(): string {
-  return deviceId;
+  return delegatedHostAuth.state?.deviceId || deviceId;
 }
 
 export function getRetiredDeviceIds(): readonly string[] {
+  if (getDeviceId() !== deviceId) return [];
   return deviceIdentity.retiredDeviceIds ?? [];
 }
 
@@ -4251,7 +4458,7 @@ export function hasNoPersistedAuthCredentials(): boolean {
   );
 }
 
-export async function enterLocalMode(): Promise<AuthState> {
+export async function enterLocalMode(validateBeforeCommit?: () => boolean): Promise<AuthState> {
   assertNotClientModeLocalAuthWrite('enterLocalMode');
   assertInstanceAuthMutationAllowed();
   stopColdStartRecovery();
@@ -4260,16 +4467,18 @@ export async function enterLocalMode(): Promise<AuthState> {
   await withAccountFreeOwnerCommit({
     reason: 'enter-local-mode',
     nextMode: 'local',
+    validateBeforeCommit,
   });
   return snapshotAuthState();
 }
 
-export async function exitLocalMode(): Promise<AuthState> {
+export async function exitLocalMode(validateBeforeCommit?: () => boolean): Promise<AuthState> {
   assertNotClientModeLocalAuthWrite('exitLocalMode');
   if (getActiveAppSession().mode !== 'local') return snapshotAuthState();
   await withAccountFreeOwnerCommit({
     reason: 'exit-local-mode',
     nextMode: 'signed-out',
+    validateBeforeCommit,
   });
   return snapshotAuthState();
 }
@@ -4302,6 +4511,7 @@ function commitAccountDeletionConfirmation(
     );
   }
   confirmedAccountDeletionCredential = {
+    epoch: authStateEpoch,
     identity: expectedIdentity,
     realm: expectedRealm,
   };
@@ -4310,10 +4520,12 @@ function commitAccountDeletionConfirmation(
 
 async function runProtectedAuthRequest<T>(
   request: () => Promise<T>,
-  ownsCurrentSession: () => boolean = () => true,
+  ownsCurrentSession: () => boolean,
 ): Promise<T> {
   try {
-    return await request();
+    const result = await request();
+    if (!ownsCurrentSession()) throw new AuthApiError('AUTH_FLOW_SUPERSEDED', 409, 'Auth session changed');
+    return result;
   } catch (error) {
     if (
       error instanceof AuthApiError &&
@@ -4321,7 +4533,7 @@ async function runProtectedAuthRequest<T>(
       error.code === 'ACCOUNT_UNAVAILABLE' &&
       ownsCurrentSession()
     ) {
-      void invalidateSession('account-unavailable');
+      void withoutLifecycleWriteCheck(() => invalidateSession('account-unavailable'));
     }
     throw error;
   }
@@ -4331,7 +4543,16 @@ function qrHandoffFailureCode(error: unknown): string {
   return error instanceof AuthApiError ? error.code : 'AUTH_REQUEST_FAILED';
 }
 
-function captureQrHandoffSession(): () => boolean {
+function assertLifecycleSession(isCurrent: () => boolean): void {
+  assertLifecycleWriteCurrent();
+  requireLifecycleSession(isCurrent);
+}
+
+function requireLifecycleSession(isCurrent: () => boolean): void {
+  if (!isCurrent()) throw new AuthApiError('AUTH_FLOW_SUPERSEDED', 409, 'Auth session changed');
+}
+
+function captureLifecycleSession(): () => boolean {
   const epoch = authStateEpoch;
   const realm = activeAuthRealm;
   const userId = currentUser?.id;
@@ -4345,7 +4566,7 @@ export async function createQrLoginHandoff(): Promise<DesktopQrHandoffResult> {
     const realm = activeAuthRealm;
     const created = await runProtectedAuthRequest(
       () => createAuthClient(realm).createQrHandoff(token),
-      captureQrHandoffSession(),
+      captureLifecycleSession(),
     );
     const name = localDeviceName().trim().slice(0, 64);
     const payload = encodeQrLoginUrl(qrLoginDownloadPageUrl(), {
@@ -4370,7 +4591,7 @@ export async function getQrLoginHandoffState(handoffId: string): Promise<Desktop
     const token = accessToken;
     const state = await runProtectedAuthRequest(
       () => createAuthClient(activeAuthRealm).qrHandoffState(token, handoffId),
-      captureQrHandoffSession(),
+      captureLifecycleSession(),
     );
     if (state.status === 'expired') return { success: true, status: 'expired' };
     const requester: QrRequesterInfo | undefined = state.requester;
@@ -4386,6 +4607,8 @@ export async function getQrLoginHandoffState(handoffId: string): Promise<Desktop
   }
 }
 
+const decideLifecycleQr = createLifecycleQrDecisions();
+
 export async function decideQrLoginHandoff(
   handoffId: string,
   approve: boolean,
@@ -4393,9 +4616,12 @@ export async function decideQrLoginHandoff(
   try {
     if (!accessToken) throw new AuthApiError('UNAUTHENTICATED', 401, 'QR handoff requires login');
     const token = accessToken;
-    await runProtectedAuthRequest(
-      () => createAuthClient(activeAuthRealm).decideQrHandoff(token, handoffId, approve),
-      captureQrHandoffSession(),
+    const isCurrent = captureLifecycleSession();
+    const client = createAuthClient(activeAuthRealm);
+    await decideLifecycleQr(authStateEpoch, handoffId, approve,
+      () => runProtectedAuthRequest(() => client.decideQrHandoff(token, handoffId, approve), isCurrent),
+      () => runProtectedAuthRequest(() => client.qrHandoffState(token, handoffId), isCurrent),
+      isCurrent,
     );
     log.info(`qr handoff decided approve=${approve}`);
     return { success: true };
@@ -4408,7 +4634,19 @@ export async function decideQrLoginHandoff(
 
 export function getAccountDeletionAvailability(): Promise<AccountDeletionAvailability> {
   const token = requireAccountDeletionAccessToken();
-  return runProtectedAuthRequest(() => createAuthClient().getAccountDeletionAvailability(token));
+  if (pendingAuthRealm !== null && pendingAuthRealm !== activeAuthRealm) {
+    throw new AuthApiError('AUTH_FLOW_SUPERSEDED', 409, 'Auth realm changed');
+  }
+  return runProtectedAuthRequest(() => createAuthClient().getAccountDeletionAvailability(token), captureLifecycleSession());
+}
+
+async function withLifecycleReceiptLock<T>(current: () => boolean, operation: () => T): Promise<T> {
+  assertLifecycleSession(current);
+  return withCrossProcessLock(authAccountVaultLockPath(), { label: 'auth-account-vault', waitMs: 5_000 }, async lock => {
+    if (!lock.held) throw accountVaultLockError(lock.reason);
+    assertLifecycleSession(current);
+    return operation();
+  });
 }
 
 export async function requestAccountDeletionChallenge(): Promise<DesktopAccountDeletionChallenge> {
@@ -4419,8 +4657,10 @@ export async function requestAccountDeletionChallenge(): Promise<DesktopAccountD
   if (!expectedIdentity) {
     throw new AuthApiError('UNAUTHENTICATED', 401, 'Account deletion requires an active login');
   }
+  const isCurrent = captureLifecycleSession();
   const challenge = await runProtectedAuthRequest(() =>
     createAuthClient(expectedRealm).requestAccountDeletionChallenge(token),
+    isCurrent,
   );
   if (
     currentAccountDeletionAuthIdentity() !== expectedIdentity ||
@@ -4432,8 +4672,9 @@ export async function requestAccountDeletionChallenge(): Promise<DesktopAccountD
       'Account deletion was superseded by a newer auth action',
     );
   }
+  assertLifecycleSession(isCurrent);
   if (
-    !writePersistedAccountDeletionReceipt(challenge.receiptToken, expectedRealm, expectedIdentity)
+    !await withLifecycleReceiptLock(isCurrent, () => writePersistedAccountDeletionReceipt(challenge.receiptToken, expectedRealm, expectedIdentity))
   ) {
     throw new AuthApiError(
       'ACCOUNT_DELETION_RECEIPT_STORE_FAILED',
@@ -4441,6 +4682,7 @@ export async function requestAccountDeletionChallenge(): Promise<DesktopAccountD
       'Could not securely store the account deletion receipt',
     );
   }
+  assertLifecycleSession(isCurrent);
   return {
     challengeId: challenge.challengeId,
     channel: challenge.channel,
@@ -4472,9 +4714,6 @@ export async function confirmAccountDeletion(input: {
     receipt.authIdentity !== expectedIdentity ||
     receipt.realm !== activeAuthRealm
   ) {
-    if (!isPassiveSharedUserDataInstance()) {
-      removeSafe(ACCOUNT_DELETION_RECEIPT_KEY);
-    }
     throw new AuthApiError(
       'ACCOUNT_DELETION_RECEIPT_MISSING',
       400,
@@ -4482,6 +4721,7 @@ export async function confirmAccountDeletion(input: {
     );
   }
   const client = createAuthClient(receipt.realm);
+  const isCurrent = captureLifecycleSession();
   let status: AccountDeletionStatus;
   try {
     status = await runProtectedAuthRequest(() =>
@@ -4490,32 +4730,52 @@ export async function confirmAccountDeletion(input: {
         receiptToken: receipt.receiptToken,
         acknowledged: true,
       }),
+      isCurrent,
     );
   } catch (error) {
     const ambiguous =
       error instanceof AuthApiError &&
       ['NETWORK_ERROR', 'REQUEST_TIMEOUT', 'INVALID_RESPONSE'].includes(error.code);
-    if (!ambiguous) throw error;
+    if (!ambiguous || !isCurrent()) throw error;
     const recovered = await client.getAccountDeletionStatus(receipt.receiptToken).catch(() => null);
-    if (!recovered || recovered.status === 'cancelled') throw error;
+    if (!isCurrent() || !recovered || recovered.status === 'cancelled') throw error;
     status = recovered;
   }
+  assertLifecycleSession(isCurrent);
   return commitAccountDeletionConfirmation(expectedIdentity, receipt.realm, status);
 }
 
 export async function getAccountDeletionStatus(): Promise<AccountDeletionStatus | null> {
-  const receipt = readPersistedAccountDeletionReceipt();
-  if (!receipt) return null;
-  await loadClientEndpointsForRealm(receipt.realm);
-  return createAuthClient(receipt.realm).getAccountDeletionStatus(receipt.receiptToken);
+  const isCurrent = captureLifecycleSession();
+  return queryLifecycleDeletionStatus({
+    readReceipt: readPersistedAccountDeletionReceipt,
+    identity: currentAccountDeletionAuthIdentity(),
+    realm: activeAuthRealm,
+    isCurrent,
+    query: async receipt => {
+      const endpoints = await loadClientEndpointsForRealm(receipt.realm, 'read-only');
+      requireLifecycleSession(isCurrent);
+      return createAuthClient(receipt.realm, endpoints.authApiBaseUrl).getAccountDeletionStatus(receipt.receiptToken);
+    },
+  });
 }
 
-export function clearAccountDeletionReceipt(): void {
-  removeSafe(ACCOUNT_DELETION_RECEIPT_KEY);
+export function clearAccountDeletionReceipt(): Promise<void> {
+  const current = captureLifecycleSession();
+  const receipt = readPersistedAccountDeletionReceipt();
+  const identity = currentAccountDeletionAuthIdentity();
+  if (!receipt || (identity && (receipt.version !== 2 || receipt.authIdentity !== identity || receipt.realm !== activeAuthRealm))) return Promise.resolve();
+  return withLifecycleReceiptLock(current, () => {
+    const stored = readPersistedAccountDeletionReceipt();
+    if (stored?.receiptToken !== receipt.receiptToken || stored.realm !== receipt.realm || stored.version !== receipt.version
+      || (stored.version === 2 && receipt.version === 2 && stored.authIdentity !== receipt.authIdentity)) return;
+    removeSafe(ACCOUNT_DELETION_RECEIPT_KEY);
+  });
 }
 
 export function consumeAccountDeletionRestoredNotice(): boolean {
   if (!accountDeletionRestoredNoticePending) return false;
+  assertLifecycleWriteCurrent();
   accountDeletionRestoredNoticePending = false;
   return true;
 }
@@ -4523,6 +4783,7 @@ export function consumeAccountDeletionRestoredNotice(): boolean {
 export function isConfirmedAccountDeletionSessionCurrent(): boolean {
   return (
     confirmedAccountDeletionCredential !== null &&
+    confirmedAccountDeletionCredential.epoch === authStateEpoch &&
     currentAccountDeletionAuthIdentity() === confirmedAccountDeletionCredential.identity &&
     activeAuthRealm === confirmedAccountDeletionCredential.realm
   );
@@ -4531,11 +4792,12 @@ export function isConfirmedAccountDeletionSessionCurrent(): boolean {
 export async function clearLocalSessionAfterAccountDeletion(): Promise<boolean> {
   if (!isConfirmedAccountDeletionSessionCurrent()) return false;
   const expectedCredential = confirmedAccountDeletionCredential;
+  const stillConfirmed = () => confirmedAccountDeletionCredential === expectedCredential && isConfirmedAccountDeletionSessionCurrent();
   const deletedPassportId = currentUser?.passportId ?? null;
   const deletedRealm = activeAuthRealm;
   if (deletedPassportId && !isPassiveSharedUserDataInstance()) {
     try {
-      await mutateAuthAccountVault((vault) => {
+      await withLifecycleWriteCheck(() => requireLifecycleSession(stillConfirmed), () => mutateAuthAccountVault((vault) => {
         for (const [key, resource] of Object.entries(vault.resources)) {
           if (
             resource.realm === deletedRealm &&
@@ -4546,11 +4808,12 @@ export async function clearLocalSessionAfterAccountDeletion(): Promise<boolean> 
           }
         }
         delete vault.passports[passportVaultKey(deletedRealm, deletedPassportId)];
-      });
-    } catch (error) {
-      log.warn('failed to remove deleted account from saved-account vault', error);
+      }));
+    } catch {
+      log.warn('failed to remove deleted account from saved-account vault');
     }
   }
+  assertLifecycleSession(stillConfirmed);
   await withAccountFreeOwnerCommit({
     reason: 'account-deletion',
     nextMode: 'signed-out',
@@ -4563,7 +4826,7 @@ export async function clearLocalSessionAfterAccountDeletion(): Promise<boolean> 
       expectedCredential !== null &&
       confirmedAccountDeletionCredential === expectedCredential &&
       isConfirmedAccountDeletionSessionCurrent(),
-  });
+  }).catch(() => { throw new Error('Account deletion cleanup unavailable'); });
   return true;
 }
 
@@ -4638,9 +4901,10 @@ export async function updateServerProfile(
 
 export function getContactChangeSession(): { realm: AuthRegion; passportId: string; epoch: number } | null {
   if (!accessToken || !currentUser?.passportId || isPassiveSharedUserDataInstance()) return null;
-  const vault = readAuthAccountVault({ allowUnreadable: true });
-  if (!vault.passports[passportVaultKey(activeAuthRealm, currentUser.passportId)]) return null;
-  return { realm: activeAuthRealm, passportId: currentUser.passportId, epoch: authStateEpoch };
+  return readLifecycleContactSession(
+    { realm: activeAuthRealm, passportId: currentUser.passportId, membershipId: currentUser.id, epoch: authStateEpoch },
+    () => readLifecycleStoredSecret(AUTH_ACCOUNT_VAULT_KEY), () => readLifecycleStoredSecret(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY),
+  );
 }
 
 export function isContactChangeSessionCurrent(session: {
@@ -4657,7 +4921,10 @@ export function isContactChangeSessionCurrent(session: {
 }
 
 export async function issuePassportAccountToken(realm: AuthRegion, passportId: string): Promise<string> {
-  const pair = await refreshPassportSessionSingleFlight(createAuthClient(realm), realm, passportId);
+  const isCurrent = captureLifecycleSession();
+  const pair = await withLifecycleWriteCheck(() => requireLifecycleSession(isCurrent), () =>
+    refreshPassportSessionSingleFlight(createAuthClient(realm), realm, passportId, assertLifecycleWriteCurrent));
+  assertLifecycleSession(isCurrent);
   return pair.accountToken;
 }
 
@@ -4677,9 +4944,11 @@ export async function reloadCurrentMembershipProfile(): Promise<void> {
   const token = accessToken;
   const epochAtStart = authStateEpoch;
   const realm = activeAuthRealm;
-  const me = await runProtectedAuthRequest(() => createAuthClient(realm).getMe(token));
+  const isCurrent = captureLifecycleSession();
+  const me = await runProtectedAuthRequest(() => createAuthClient(realm).getMe(token), isCurrent);
+  assertLifecycleSession(isCurrent);
   const membership = me.membership;
-  scheduleDesktopOrgSplashSync(membership, epochAtStart, membership.id);
+  scheduleDesktopOrgSplashSync(membership, epochAtStart, membership.id, () => assertLifecycleSession(isCurrent));
   if (
     authStateEpoch !== epochAtStart ||
     currentUser === null ||
@@ -4693,7 +4962,9 @@ export async function reloadCurrentMembershipProfile(): Promise<void> {
     email: membership.email,
     name: currentUser.membershipDisplayName || membership.email || currentUser.name,
   };
-  await rememberUpdatedMembershipMetadata(membership, realm, currentUser.passportId);
+  const passportId = currentUser.passportId;
+  await withLifecycleWriteCheck(() => requireLifecycleSession(isCurrent), () => rememberUpdatedMembershipMetadata(membership, realm, passportId));
+  assertLifecycleSession(isCurrent);
   notifyRenderer();
   notifyAuthListeners();
 }
@@ -4724,7 +4995,7 @@ function cloudGuestStore() {
 }
 
 function cloudGuestSignedOut(): boolean {
-  return !currentUser && !accessToken && !pendingAuthRealm && !enterpriseGuestSignIn && !coldStartAuthInFlight &&
+  return !localSessionBlock && !currentUser && !accessToken && !pendingAuthRealm && !enterpriseGuestSignIn && !coldStartAuthInFlight &&
     !isAuthFlowBusy() && !isOwnerChangeShellPending() && !credentialStoreHealth.unavailable &&
     getActiveAppSession().mode !== 'local' &&
     isPersistedSecretAbsent(AUTH_SESSION_KEY) && isPersistedSecretAbsent(LEGACY_RESOURCE_REFRESH_TOKEN_KEY);
@@ -4809,25 +5080,33 @@ function authenticateManagedInstance(): Promise<void> {
 export async function initialize(options: AuthInitializeOptions = {}): Promise<AuthState> {
   if (authRefreshOverride) {
     receiveHostAuthState(await authRefreshOverride());
-    return delegatedAuthState!;
+    return delegatedHostAuth.state!;
   }
+  log.info('cold-start auth stage', { stage: 'initialize-enter' });
+  const logInitializeReturn = () =>
+    log.info('cold-start auth stage', { stage: 'initialize-return' });
   const initializeStartEpoch = authStateEpoch;
   const settledLoginsAtInitialize = settledLoginCommitCount;
   if (isOwnerChangeShellPending()) {
+    logInitializeReturn();
     return snapshotLoggedOutAuthState(true);
   }
   if (getInstanceConfig()) {
     if (!instanceAuthReady(accessToken)) await authenticateManagedInstance();
+    logInitializeReturn();
     return snapshotAuthState();
   }
 
   if (getActiveAppSession().mode === 'local') {
-    await recoverAccountFreeOwnerAtStartup('local', 'cold-start-local-recovery');
+    await recoverAccountFreeOwnerAtStartup('local', 'cold-start-local-recovery', false, { captureLocalBlock: true });
+    logInitializeReturn();
     return snapshotAuthState();
   }
   if (accessToken && currentUser) {
-    if (!isGhostSkillProjectionBoundaryStableForOwner(currentUser.id)) {
+    const ownerTransitionNeeded = !isGhostSkillProjectionBoundaryStableForOwner(currentUser.id);
+    if (ownerTransitionNeeded) {
       const previousSession = getActiveAppSession();
+      log.info('cold-start auth stage', { stage: 'owner-transition-start' });
       await withCloudOwnerCommit({
         previousOwnerId: previousSession.dataOwnerId,
         nextOwnerId: currentUser.id,
@@ -4848,8 +5127,12 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
       }
       commitCloudAppSession(currentUser.id);
     }
+    if (ownerTransitionNeeded) {
+      log.info('cold-start auth stage', { stage: 'owner-transition-end' });
+    }
     await migrateLocalProviderBindingsAfterCloudCommit(currentUser.id);
     requestStableOwnerPostCommit('auth-initialize-stable-cloud');
+    logInitializeReturn();
     return snapshotAuthState();
   }
 
@@ -4857,14 +5140,24 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
   if (passiveLocalSignOut) {
     log.info('passive shared-userData instance stays signed out locally (tombstone)');
     commitVolatileAppSession('signed-out');
+    logInitializeReturn();
     return snapshotLoggedOutAuthState();
   }
   if (foreignDeviceLocalSignOut) {
+    if (localSessionBlock) {
+      const state = await finishColdStartSignedOut('cold-start-refresh-foreign-device');
+      logInitializeReturn();
+      return state;
+    }
     log.info('foreign-device instance stays signed out locally (tombstone)');
     commitVolatileAppSession('signed-out');
+    logInitializeReturn();
     return snapshotLoggedOutAuthState();
   }
-  if (coldStartRecoveryStopped) return snapshotLoggedOutAuthState();
+  if (coldStartRecoveryStopped) {
+    logInitializeReturn();
+    return snapshotLoggedOutAuthState();
+  }
 
   const reloginFlag = readReloginFlag();
   if (reloginFlag && reloginFlag.version === app.getVersion()) {
@@ -4875,6 +5168,7 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
       );
       passiveLocalSignOut = true;
       commitVolatileAppSession('signed-out');
+      logInitializeReturn();
       return snapshotLoggedOutAuthState();
     }
     log.info('relogin marker hit for v%s — clearing persisted auth', reloginFlag.version);
@@ -4886,12 +5180,14 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
     removeSafe(LEGACY_ACCOUNT_REFRESH_TOKEN_KEY);
     removeSafe(LEGACY_REFRESH_TOKEN_KEY);
     clearReloginFlag();
-    return finishColdStartSignedOut('cold-start-relogin-required');
+    const reloginState = await finishColdStartSignedOut('cold-start-relogin-required');
+    logInitializeReturn();
+    return reloginState;
   }
 
-  const awaitColdStartCompletion = (coldStartCompletion: Promise<AuthState>): Promise<AuthState> => {
+  const awaitColdStartCompletion = async (coldStartCompletion: Promise<AuthState>): Promise<AuthState> => {
     const startupTimeoutEpoch = initializeStartEpoch;
-    return awaitWithStartupTimeout(coldStartCompletion, {
+    const state = await awaitWithStartupTimeout(coldStartCompletion, {
       timeoutMs: COLD_START_AUTH_GATE_TIMEOUT_MS,
       onTimeout: async () => {
         if (coldStartRecoveryStopped) return snapshotAuthState();
@@ -4915,7 +5211,17 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
           recover: () =>
             recoverAccountFreeOwnerAtStartup('signed-out', 'cold-start-timeout-recovery', false, {
               coldStartTimeoutRecovery: true,
-            }).then(() => snapshotLoggedOutAuthState()),
+            }).then(() => snapshotAuthState(), (error: unknown) => {
+              const block = error instanceof Error && 'localSessionBlock' in error && error.localSessionBlock;
+              if (block !== 'other-instance' && block !== 'unavailable') throw error;
+              if (coldStartAuthInFlight !== coldStartCompletion || coldStartRecoveryStopped || accessToken ||
+                !coldStartTimeoutFallbacks.containsOnlyFallbacks(initializeStartEpoch, authStateEpoch)) {
+                return snapshotAuthState();
+              }
+              localSessionBlock = block;
+              notifyRenderer();
+              return snapshotLoggedOutAuthState();
+            }),
         });
         if (recovery.ownerBoundaryPending) {
           log.warn(
@@ -4930,10 +5236,13 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
         ),
       onLateError: (err) => log.error('cold-start auth flow threw after startup gate timeout', err),
     });
+    log.info('cold-start auth stage', { stage: 'initialize-return' });
+    return state;
   };
 
   if (coldStartAuthInFlight !== null) {
     if (coldStartRecoveryStopped || authStateEpoch !== initializeStartEpoch) {
+      logInitializeReturn();
       return snapshotAuthState();
     }
     coldStartRecoveryActive = true;
@@ -4945,11 +5254,35 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
     removeSafe(LEGACY_REFRESH_TOKEN_KEY);
     removeSafe(LEGACY_ACCOUNT_REFRESH_TOKEN_KEY);
   }
+  const initializeStartLoginFlowEpoch = loginFlowEpoch;
   let persistedSession: ReturnType<typeof readPersistedAuthSession>;
+  log.info('cold-start auth stage', { stage: 'reconcile-start' });
   try {
     persistedSession = await reconcileDesktopActiveAuthSession();
+    log.info('cold-start auth stage', { stage: 'reconcile-end' });
     credentialStoreHealth.noteRecovered();
   } catch (error) {
+    log.info('cold-start auth stage', { stage: 'reconcile-end' });
+    if (isUndecryptableCredentialError(error)) {
+      if (
+        coldStartRecoveryStopped ||
+        authStateEpoch !== initializeStartEpoch ||
+        loginFlowEpoch !== initializeStartLoginFlowEpoch ||
+        accessToken !== null
+      ) {
+        logInitializeReturn();
+        return snapshotAuthState();
+      }
+      log.warn(
+        'cold-start active credential reconciliation found permanently undecryptable credentials; falling back to explicit login',
+        error,
+      );
+      const recoveredFromUnavailable = credentialStoreHealth.noteRecovered();
+      const state = await finishColdStartSignedOut('cold-start-credential-undecryptable', false);
+      if (recoveredFromUnavailable) notifyRenderer();
+      logInitializeReturn();
+      return state;
+    }
     log.warn(
       'cold-start active credential reconciliation failed; preserving credentials for retry',
       error,
@@ -4961,20 +5294,24 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
       error.code === 'CREDENTIAL_STORE_UNAVAILABLE' &&
       hasCredentials;
     if (!backendUnavailable && hasCredentials) {
-      if (coldStartRecoveryStopped || authStateEpoch !== initializeStartEpoch || accessToken !== null)
+      if (coldStartRecoveryStopped || authStateEpoch !== initializeStartEpoch || accessToken !== null) {
+        logInitializeReturn();
         return snapshotAuthState();
+      }
       const recovery =
         coldStartAuthInFlight ??
         startColdStartRecoveryTask(() => runColdStartCredentialReconcileFlow());
       return awaitColdStartCompletion(recovery);
     }
-    return finishColdStartSignedOut(
+    const unavailableState = await finishColdStartSignedOut(
       'cold-start-credential-reconcile-unavailable',
       credentialEncryptionUnavailable &&
         error instanceof AuthApiError &&
         error.code === 'CREDENTIAL_STORE_UNAVAILABLE' &&
         hasPotentiallyPersistedAuthCredentials(),
     );
+    logInitializeReturn();
+    return unavailableState;
   }
   if (!persistedSession) {
     const legacyToken = readSafe(LEGACY_RESOURCE_REFRESH_TOKEN_KEY);
@@ -4984,11 +5321,35 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
       );
       passiveLocalSignOut = true;
       commitActiveAppSession('signed-out');
+      logInitializeReturn();
       return snapshotLoggedOutAuthState();
     }
-    if (legacyToken && writePersistedAuthSession(legacyToken, AUTH_REGION)) {
-      removeSafe(LEGACY_RESOURCE_REFRESH_TOKEN_KEY);
-      persistedSession = { version: 1, realm: AUTH_REGION, refreshToken: legacyToken };
+    if (legacyToken) {
+      if (writePersistedAuthSession(legacyToken, AUTH_REGION)) {
+        removeSafe(LEGACY_RESOURCE_REFRESH_TOKEN_KEY);
+        persistedSession = { version: 1, realm: AUTH_REGION, refreshToken: legacyToken };
+      } else if (credentialEncryptionUnavailable) {
+        const migrationUnavailableState = await finishColdStartSignedOut(
+          'cold-start-legacy-session-migration-unavailable',
+          true,
+        );
+        logInitializeReturn();
+        return migrationUnavailableState;
+      } else {
+        if (
+          coldStartRecoveryStopped ||
+          authStateEpoch !== initializeStartEpoch ||
+          loginFlowEpoch !== initializeStartLoginFlowEpoch ||
+          accessToken !== null
+        ) {
+          logInitializeReturn();
+          return snapshotAuthState();
+        }
+        const recovery =
+          coldStartAuthInFlight ??
+          startColdStartRecoveryTask(() => runColdStartCredentialReconcileFlow());
+        return awaitColdStartCompletion(recovery);
+      }
     }
   }
   if (!persistedSession) {
@@ -4996,10 +5357,13 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
       const guest=await readCloudGuest();
       if (guest && !await cloudGuestSaved(guest)) {
         if (!enterpriseGuestSignIn &&
-          (coldStartRecoveryStopped || authStateEpoch !== initializeStartEpoch || pendingAuthRealm || currentUser))
+          (coldStartRecoveryStopped || authStateEpoch !== initializeStartEpoch || pendingAuthRealm || currentUser)) {
+          logInitializeReturn();
           return snapshotAuthState();
+        }
         enterpriseGuestSignIn ??= (async () => {
-          await finishColdStartSignedOut('cold-start-cloud-guest');
+          const state = await finishColdStartSignedOut('cold-start-cloud-guest');
+          if (state.localSessionBlock) return state;
           if (coldStartRecoveryStopped || pendingAuthRealm || currentUser) return snapshotAuthState();
           const epoch = loginFlowEpoch;
           const authEpoch = authStateEpoch;
@@ -5021,8 +5385,7 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
             await client.logout(pair.accessToken);
             throw new Error('Cloud guest owner changed');
           }
-          await writeDeviceLinkSetting('remoteControlEnabled', true);
-          await writeDeviceLinkSetting('remoteDesktopEnabled', true);
+          initializeCloudDeviceLinkDefaults(app.getPath('userData'));
           await completeLogin(pair, epoch);
           await markCloudGuestSaved(guest, store);
           confirmCloudGuestWhenOnline(
@@ -5034,7 +5397,7 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
           return snapshotAuthState();
         }).finally(() => { enterpriseGuestSignIn = null; });
         const completion = enterpriseGuestSignIn;
-        return awaitWithStartupTimeout(completion, {
+        const guestState = await awaitWithStartupTimeout(completion, {
           timeoutMs: COLD_START_AUTH_GATE_TIMEOUT_MS,
           onTimeout: () => {
             options.onColdStartPending?.(completion);
@@ -5043,6 +5406,8 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
             return snapshotAuthState();
           },
         });
+        logInitializeReturn();
+        return guestState;
       }
     }
     const socket = process.env.CINDY_CLOUD_DESKTOP_TEST_SOCKET;
@@ -5060,16 +5425,21 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
       });
       try {
         await cloudDesktopTestEnrollment;
+        logInitializeReturn();
         return snapshotAuthState();
       } catch {
         log.warn('Cloud desktop test enrollment unavailable');
       }
     }
-    return finishColdStartSignedOut('cold-start-no-persisted-session');
+    const noSessionState = await finishColdStartSignedOut('cold-start-no-persisted-session');
+    logInitializeReturn();
+    return noSessionState;
   }
   const storedToken = persistedSession.refreshToken;
-  if (coldStartRecoveryStopped || authStateEpoch !== initializeStartEpoch || accessToken !== null)
+  if (coldStartRecoveryStopped || authStateEpoch !== initializeStartEpoch || accessToken !== null) {
+    logInitializeReturn();
     return snapshotAuthState();
+  }
 
   const coldStartCompletion =
     coldStartAuthInFlight ??
@@ -5116,11 +5486,25 @@ async function runColdStartCredentialReconcileFlow(): Promise<AuthState> {
     if (epochChanged('after-credential-reconcile-wait')) return snapshotAuthState();
     retry.backoff.startRuntimeAttempt(0);
     let persistedSession: ReturnType<typeof readPersistedAuthSession>;
+    log.info('cold-start auth stage', { stage: 'reconcile-start' });
     try {
       persistedSession = await reconcileDesktopActiveAuthSession();
+      log.info('cold-start auth stage', { stage: 'reconcile-end' });
       credentialStoreHealth.noteRecovered();
     } catch (error) {
+      log.info('cold-start auth stage', { stage: 'reconcile-end' });
       if (epochChanged('after-credential-reconcile-error')) return snapshotAuthState();
+      if (isUndecryptableCredentialError(error)) {
+        log.warn(
+          'cold-start credential reconciliation found permanently undecryptable credentials; falling back to explicit login',
+          error,
+        );
+        coldStartRetryState = null;
+        const recoveredFromUnavailable = credentialStoreHealth.noteRecovered();
+        const state = await finishColdStartSignedOut('cold-start-credential-undecryptable', false);
+        if (recoveredFromUnavailable && !coldStartGateTimedOut) notifyRenderer();
+        return state;
+      }
       const hasCredentials = hasPotentiallyPersistedAuthCredentials();
       if (
         credentialEncryptionUnavailable &&
@@ -5146,9 +5530,18 @@ async function runColdStartCredentialReconcileFlow(): Promise<AuthState> {
         commitActiveAppSession('signed-out');
         return snapshotLoggedOutAuthState();
       }
-      if (legacyToken && writePersistedAuthSession(legacyToken, AUTH_REGION)) {
-        removeSafe(LEGACY_RESOURCE_REFRESH_TOKEN_KEY);
-        persistedSession = { version: 1, realm: AUTH_REGION, refreshToken: legacyToken };
+      if (legacyToken) {
+        if (writePersistedAuthSession(legacyToken, AUTH_REGION)) {
+          removeSafe(LEGACY_RESOURCE_REFRESH_TOKEN_KEY);
+          persistedSession = { version: 1, realm: AUTH_REGION, refreshToken: legacyToken };
+        } else if (credentialEncryptionUnavailable) {
+          return finishColdStartSignedOut('cold-start-legacy-session-migration-unavailable', true);
+        } else {
+          retry.failure = { ok: false, status: 0, data: {} };
+          retry.backoff.deferColdStartNetwork(0);
+          log.warn('cold-start legacy session migration failed; keeping saved login for retry');
+          continue;
+        }
       }
     }
     if (epochChanged('after-credential-reconcile-success')) return snapshotAuthState();
@@ -5205,6 +5598,7 @@ async function runColdStartRefreshFlow(
 
   try {
     let run: Awaited<ReturnType<typeof runAuthRefreshWithReplacementRetry>>;
+    log.info('cold-start auth stage', { stage: 'refresh-start' });
     for (;;) {
       if (epochChanged('before-recovery-attempt')) return snapshotAuthState();
       if (!expectedActiveVaultAccountKey) {
@@ -5241,6 +5635,7 @@ async function runColdStartRefreshFlow(
         log.warn('persisted auth realm manifest unavailable; keeping session for retry', error);
         continue;
       }
+      log.info('cold-start auth stage', { stage: 'realm-ready' });
       if (epochChanged('before-refresh')) return snapshotAuthState();
       if (refreshPromise !== null) {
         log.info('cold-start refresh waiting for the in-flight runtime refresh of the saved session');
@@ -5277,6 +5672,7 @@ async function runColdStartRefreshFlow(
       );
     }
     const { result: refreshResult, attempts, failureAction, rejectedTokens, requestedToken } = run;
+    if (refreshResult.ok) log.info('cold-start auth stage', { stage: 'credential-commit-start' });
     const credentialCommit = refreshResult.ok
       ? await commitDesktopRefreshCredentials(
           refreshResult.data as RefreshResponse,
@@ -5288,6 +5684,7 @@ async function runColdStartRefreshFlow(
           },
         )
       : undefined;
+    if (refreshResult.ok) log.info('cold-start auth stage', { stage: 'credential-commit-end' });
     if (
       refreshResult.ok &&
       coldStartRetryState?.refreshToken === storedToken &&
@@ -5408,6 +5805,7 @@ async function runColdStartRefreshFlow(
       return finishColdStartSignedOut('cold-start-incompatible-membership');
     }
     const previousSession = getActiveAppSession();
+    log.info('cold-start auth stage', { stage: 'owner-transition-start' });
     await withCloudOwnerCommit({
       previousOwnerId: previousSession.dataOwnerId,
       nextOwnerId: refreshData.membership.id,
@@ -5435,6 +5833,7 @@ async function runColdStartRefreshFlow(
           activateClientEndpointRealm(storedRealm);
           activeAuthRealm = storedRealm;
         }
+        localSessionBlock = undefined;
         coldStartRecoveryActive = false;
         accessToken = refreshData.accessToken;
         currentUser = mapMembershipToAuthUser(refreshData.membership);
@@ -5445,6 +5844,7 @@ async function runColdStartRefreshFlow(
         clearReplacementIntegrationReloadTimers();
       },
     });
+    log.info('cold-start auth stage', { stage: 'owner-transition-end' });
     if (process.platform === 'linux' && refreshData.membership.kind === 'org' &&
       activeAuthRealm === storedRealm && currentUser?.id === refreshData.membership.id) {
       confirmCloudGuestWhenOnline(
@@ -5484,6 +5884,12 @@ async function runColdStartRefreshFlow(
       resetActiveAuthRealmToBuild();
     }
     if (epochChanged('catch-return')) return snapshotAuthState();
+    const block = err instanceof Error && 'localSessionBlock' in err && err.localSessionBlock;
+    if (!publishedByThisFlow && (block === 'other-instance' || block === 'unavailable')) {
+      localSessionBlock = block;
+      if (!coldStartGateTimedOut) notifyRenderer();
+      return snapshotLoggedOutAuthState();
+    }
     await finishColdStartSignedOut('cold-start-local-state-sync-failed', false, {
       preserveResourceRefreshUncertainty: true,
     });
@@ -5695,6 +6101,7 @@ async function completeLogin(
                 acknowledgeInstanceLogin(outcome);
                 if (!isPassiveSharedUserDataInstance()) {
                   canaryFlagStore.clear();
+                  invalidateCanaryFlagCache();
                 }
                 commitCloudAppSession(currentUser.id, authRealmChanged);
                 pendingAuthRealm = null;
@@ -5845,6 +6252,7 @@ async function runLoginAction(
       if (
         !accessToken &&
         (coldStartAuthInFlight ||
+          localSessionBlock ||
           credentialStoreHealth.unavailable ||
           readPersistedAuthSession() ||
           hasPotentiallyPersistedAuthCredentials())
@@ -5856,17 +6264,26 @@ async function runLoginAction(
         ) {
           coldStartRetryState.backoff.release(0);
         }
+        const boundaryEpoch = localSessionBlock ? authStateEpoch : undefined;
         coldStartRetryWait?.();
         await initialize();
         if (coldStartRecoveryStopped) assertLoginFlowCurrent(actionLoginFlowEpoch);
-        if (!accessToken && credentialStoreHealth.unavailable) return getLoginState();
-        if (!accessToken && coldStartAuthInFlight) {
+        if (!accessToken && !localSessionBlock && credentialStoreHealth.unavailable) return getLoginState();
+        if (!accessToken && (coldStartAuthInFlight || localSessionBlock)) {
           notifyRenderer();
           return {
             success: false,
             code: 'AUTH_SERVICE_UNAVAILABLE',
             state: loginPreparingErrorState(),
           };
+        }
+        if (
+          boundaryEpoch !== undefined &&
+          authStateEpoch === boundaryEpoch + 1 &&
+          loginFlowEpoch === actionLoginFlowEpoch + 1 &&
+          !accessToken && !coldStartRecoveryStopped && !loginFlowState
+        ) {
+          return getLoginState();
         }
         assertLoginFlowCurrent(actionLoginFlowEpoch);
         if (accessToken && loginFlowState?.step === 'completed') {
@@ -6196,18 +6613,50 @@ async function runLoginAction(
       error instanceof Error &&
       (error.name === 'PiSubagentAccountBoundaryError' ||
         (error as { code?: unknown }).code === 'SUBAGENT_BOUNDARY_BLOCKED');
+    const errorLocalSessionBlock =
+      error instanceof Error &&
+      'localSessionBlock' in error &&
+      (error.localSessionBlock === 'other-instance' ||
+        error.localSessionBlock === 'unavailable')
+        ? error.localSessionBlock
+        : null;
     const code = error instanceof AuthApiError
       ? error.code
       : isSubagentBoundaryBlocked
         ? 'SUBAGENT_BOUNDARY_BLOCKED'
-        : 'AUTH_REQUEST_FAILED';
+        : errorLocalSessionBlock
+          ? 'AUTH_SERVICE_UNAVAILABLE'
+          : 'AUTH_REQUEST_FAILED';
     const status = error instanceof AuthApiError ? error.statusCode : 0;
     const serverCode = error instanceof AuthApiError ? (error.serverCode ?? 'none') : 'none';
     const retryKnown = error instanceof AuthApiError && error.retryAt !== undefined ? 'yes' : 'no';
     const requestId = error instanceof AuthApiError ? (error.requestId ?? 'none') : 'none';
+    const rawErrorName = error instanceof Error ? error.name : '';
+    const safeErrorName = /^[A-Za-z0-9_]{1,64}$/.test(rawErrorName) ? rawErrorName : 'unknown';
+    const nonApiDiagnostic = errorLocalSessionBlock
+      ? ` localSessionBlock=${errorLocalSessionBlock}`
+      : !(error instanceof AuthApiError) && !isSubagentBoundaryBlocked
+        ? ` errorName=${safeErrorName}`
+        : '';
     log.warn(
-      `login action failed action=${action.type} status=${status} code=${code} serverCode=${serverCode} retryKnown=${retryKnown} requestId=${requestId}`,
+      `login action failed action=${action.type} status=${status} code=${code} serverCode=${serverCode} retryKnown=${retryKnown} requestId=${requestId}${nonApiDiagnostic}`,
     );
+    if (
+      errorLocalSessionBlock &&
+      !accessToken &&
+      !coldStartAuthInFlight &&
+      getActiveAppSession().mode === 'signed-out'
+    ) {
+      localSessionBlock = errorLocalSessionBlock;
+      coldStartRecoveryStopped = false;
+      loginFlowState = loginPreparingErrorState(code);
+      notifyRenderer();
+      return {
+        success: false,
+        code,
+        state: loginFlowState,
+      };
+    }
     const flowCannotRetry = [
       'INVALID_LOGIN_TICKET',
       'INVALID_BIND_TICKET',
@@ -6308,7 +6757,7 @@ export async function dispatchLoginAction(action: unknown): Promise<DesktopLogin
 export async function refresh(options?: { serverRejectedToken?: boolean }): Promise<boolean> {
   if (authRefreshOverride !== null) {
     receiveHostAuthState(await authRefreshOverride(options));
-    return delegatedAuthState!.isAuthenticated;
+    return delegatedHostAuth.state!.isAuthenticated;
   }
   if (getInstanceConfig()) {
     try {
@@ -6785,6 +7234,10 @@ export async function logout(): Promise<void> {
       {
         allowUnreadableLogoutTombstones: savedVaultHasUnreadableLogoutTombstones,
         replaceUnreadableLogoutTombstones: savedVaultHasUnreadableLogoutTombstones,
+        commitLogout: persist => {
+          assertLogoutStillCurrent();
+          commitWithClearedAccountDeletionReceipt(persist);
+        },
       },
     );
   }
@@ -6793,7 +7246,6 @@ export async function logout(): Promise<void> {
   removeSafe(LEGACY_RESOURCE_REFRESH_TOKEN_KEY);
   removeSafe(LEGACY_ACCOUNT_REFRESH_TOKEN_KEY);
   removeSafe(LEGACY_REFRESH_TOKEN_KEY);
-  clearAccountDeletionReceipt();
   let localTransitionError: unknown = null;
   try {
     await withAccountFreeOwnerCommit({

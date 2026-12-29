@@ -22,6 +22,13 @@ vi.mock('../../device-link/broadcast-tap', () => ({ captureDataOwnerBroadcastSco
 vi.mock('../../logger', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
 
 const gif = new Uint8Array([...Buffer.from('GIF89a'), ...new Uint8Array(15), 0x3b]);
+const mp4 = (() => {
+  const bytes = new Uint8Array(24);
+  new DataView(bytes.buffer).setUint32(0, 24);
+  bytes.set(Buffer.from('ftypisom'), 4);
+  bytes.set(Buffer.from('iso2mp41'), 16);
+  return bytes;
+})();
 const db = {};
 const owner = { client: { drizzle: db } };
 const media = { absPath: "C:\\recordings\\a'b $x `name`.gif", hash: 'hash', rollbackRef: mock.rollback };
@@ -37,7 +44,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-it('copies a retained file on Windows, escaping the path and cleaning old refs only after success', async () => {
+it('copies a retained file on Windows by its literal path and cleaning old refs only after success', async () => {
   await copyRegionRecording(gif, 'gif', () => true);
   expect(mock.put).toHaveBeenCalledWith(expect.objectContaining({
     buffer: gif, mimeType: 'image/gif', isCache: false,
@@ -45,8 +52,10 @@ it('copies a retained file on Windows, escaping the path and cleaning old refs o
   }), db);
   expect(mock.exec).toHaveBeenCalledWith('powershell', [
     '-NoProfile', '-NonInteractive', '-Command',
-    "$ErrorActionPreference = 'Stop'; Set-Clipboard -LiteralPath 'C:\\recordings\\a''b $x `name`.gif'",
-  ], expect.objectContaining({ windowsHide: true, timeout: 10_000 }), expect.any(Function));
+    "$ErrorActionPreference = 'Stop'; Set-Clipboard -LiteralPath $env:CINDY_COPY_PATH",
+  ], expect.objectContaining({
+    windowsHide: true, timeout: 10_000, env: expect.objectContaining({ CINDY_COPY_PATH: media.absPath }),
+  }), expect.any(Function));
   expect(mock.cleanup).toHaveBeenCalledWith({ refKind: 'integration-cache', refId: 'recording-clipboard:latest', keepHash: 'hash' }, db);
   expect(mock.exec.mock.invocationCallOrder[0]).toBeLessThan(mock.cleanup.mock.invocationCallOrder[0]);
   expect(mock.rollback).not.toHaveBeenCalled();
@@ -108,10 +117,27 @@ it.each(['owner', 'preview'])('rejects a late clipboard write after %s changes',
 });
 
 it('rejects invalid media before storage or clipboard access', async () => {
-  await expect(copyRegionRecording(gif, 'webm', () => true)).rejects.toThrow('Invalid recording');
+  await expect(copyRegionRecording(gif, 'mp4', () => true)).rejects.toThrow('Invalid recording');
+  await expect(copyRegionRecording(mp4, 'gif', () => true)).rejects.toThrow('Invalid recording');
   await expect(copyRegionRecording(new Uint8Array(20), 'gif', () => true)).rejects.toThrow('Invalid recording');
   expect(mock.put).not.toHaveBeenCalled();
   expect(mock.exec).not.toHaveBeenCalled();
+});
+
+it('copies and saves valid MP4 recordings with video/mp4 metadata', async () => {
+  const mp4Media = { absPath: 'C:\\recordings\\clip.mp4', hash: 'mp4-hash', rollbackRef: mock.rollback };
+  mock.put.mockResolvedValueOnce(mp4Media);
+  await copyRegionRecording(mp4, 'mp4', () => true);
+  expect(mock.put).toHaveBeenCalledWith(expect.objectContaining({
+    buffer: mp4, mimeType: 'video/mp4', isCache: false, cacheKey: 'recording-clipboard:latest',
+  }), db);
+  const savePath = path.join('recordings', 'clip.mp4');
+  mock.saveDialog.mockResolvedValueOnce({ canceled: false, filePath: savePath });
+  expect(await saveRegionRecording(mp4, 'mp4', () => true)).toBe(true);
+  expect(mock.saveDialog).toHaveBeenCalledWith(expect.objectContaining({
+    filters: [{ name: 'MP4', extensions: ['mp4'] }],
+  }));
+  expect(mock.write).toHaveBeenCalledExactlyOnceWith(savePath, mp4);
 });
 
 it('keeps successful clipboard bytes referenced if old-reference cleanup fails', async () => {

@@ -11,6 +11,7 @@ const config: AppServerConfig = {
 
 function host(readKey: () => string) {
   return new McpAppsHost({
+    localPluginEnvironment: () => undefined,
     owner: () => ({}), config: () => config, revisionKey: readKey,
     readCard: async () => { throw new Error('unused'); },
     writeCard: async () => {}, authorizeTool: async () => {}, sendMessage: async () => {},

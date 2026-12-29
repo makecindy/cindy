@@ -1,3 +1,4 @@
+import { PluginLifecycleInvalidated } from './pluginRetirement.js';
 import { MobilePluginPreview, type MobilePreviewReader } from './mobilePreview.js';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -57,6 +58,7 @@ interface Page {
     {
       value: PluginPagePoll['confirms'][number];
       answer(value: boolean): void;
+      invalidate(): void;
       timer: ReturnType<typeof setTimeout>;
     }
   >;
@@ -80,6 +82,7 @@ interface Dependencies {
   setupAssessment?(id: string): GhostSetupAssessment;
   configuration?(id: string, assessment?: GhostSetupAssessment): PluginConfigurationSummary;
   runtimeState?(id: string): string;
+  reconnectSuggestion?: import('./remoteAccountReconnect.js').ReconnectSuggestionLookup;
   revision(ghost: InstalledGhost): string;
   captureOwner(): () => boolean;
   captureController(controllerId: string): () => boolean;
@@ -88,6 +91,7 @@ interface Dependencies {
   setEnabled(id: string, enabled: boolean): Promise<void>;
   bundle(ghost: InstalledGhost, entry: string): Promise<PluginPageFile[]>;
   asset(ghost: InstalledGhost, file: PluginPageFile, offset: number): Promise<PluginPageAsset>;
+  onOpened?(instanceId: string, surface: 'mainView' | 'panel'): void;
   connect(ghost: InstalledGhost, pageId: string, channels: string[]): Promise<void>;
   post(ghost: InstalledGhost, pageId: string, channel: string, data: unknown, sourceId?: string): Promise<void>;
   poll(ghost: InstalledGhost, pageId: string, after: number): Promise<PluginPagePoll['events']>;
@@ -197,6 +201,16 @@ export class MobilePluginPages {
     }
     page.confirms.clear();
     void this.deps.disconnect(page.plugin, page.id).catch(() => {});
+  }
+  invalidateConfirmations(instanceId: string) {
+    for (const page of this.pages.values()) {
+      if (page.plugin !== instanceId) continue;
+      for (const pending of page.confirms.values()) {
+        clearTimeout(pending.timer);
+        pending.invalidate();
+      }
+      page.confirms.clear();
+    }
   }
   invalidate() {
     for (const page of this.pages.values()) {
@@ -595,7 +609,7 @@ export class MobilePluginPages {
     this.check(page);
     if (this.now() - page.touchedAt > 120_000 || page.confirms.size) return fail();
     const id = randomUUID();
-    return new Promise<boolean>((resolve) => {
+    return new Promise<boolean>((resolve, reject) => {
       const timer = setTimeout(() => {
         page.confirms.delete(id);
         resolve(false);
@@ -603,6 +617,7 @@ export class MobilePluginPages {
       page.confirms.set(id, {
         timer,
         answer: resolve,
+        invalidate: () => reject(new PluginLifecycleInvalidated()),
         value: {
           id,
           pluginId: params.ghostId,
@@ -656,6 +671,11 @@ export class MobilePluginPages {
       list: async (context, request) => {
         this.sweep();
         return projection.list(context, request);
+      },
+      get: async (context, request) => {
+        const owner = this.deps.captureOwner();
+        const resource = await projection.get(context, request);
+        return owner() ? resource : fail();
       },
       invoke: async (context, request) => {
         this.sweep();
@@ -826,6 +846,7 @@ export class MobilePluginPages {
             throw error;
           }
           this.pages.set(page.id, page);
+          if (surface === 'mainView' || surface === 'panel') this.deps.onOpened?.(installedGhostStoragePart(ghost), surface);
           const result: PluginPageDocument = {
             pageId: page.id,
             pluginId: installedGhostStoragePart(ghost),

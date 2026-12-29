@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { ipcMain } from 'electron';
 import {
   DeviceLinkClient,
   DeviceLinkError,
@@ -8,10 +9,18 @@ import {
   CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   DL_SESSION_HANDOFF_CHANNEL,
+  DL_VOICE_CALL_CHANNEL,
   DL_SUBSCRIBE_CHANNEL,
   DL_UNSUBSCRIBE_CHANNEL,
   SESSION_ACTIVITY_CHANNEL,
   MAX_FRAME_BYTES,
+  ORCA_WORKER_PERMISSION_PREFERENCE,
+  ORCA_WORKER_ROLES_GET,
+  ORCA_WORKER_ROLES_APPLY,
+  providerShareGuestPeer,
+  providerShareHostPeer,
+  sharedTaskGuestPeer,
+  sharedTaskHostPeer,
   PROTOCOL_VERSION,
   REMOTE_RESOURCE_INVOKE_CHANNEL,
   type InvokeResultPayload,
@@ -24,6 +33,10 @@ import {
 } from '@cindy/device-link';
 import { describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
 import { mergeTruncatedToolPresentation, readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
+import { setControllerPlatform } from '../controllerPlatform';
+import * as appSession from '../../appSessionState.js';
+import { setSharedTaskDispatchHost } from '../sharedTaskDispatch.js';
+import type { SharedTaskHost } from '../sharedTaskHost.js';
 import { versionMessageBody } from '../sessionMessageReuse';
 import { createIpcError } from '../../../shared/ipc-errors';
 import { encodeHistoryViewDelta } from '../historyViewDelta';
@@ -32,6 +45,7 @@ import { handleGithubReadInvoke } from '../../git-context/githubToolRouting';
 import { setGithubReadRuntime } from '../../git-context/githubReadRuntime';
 
 vi.mock('electron', () => ({
+  ipcMain: { handle: vi.fn(), removeHandler: vi.fn() },
   app: {
     getAppPath: () => '/tmp/xdt-maker-test/app',
     getPath: () => '/tmp/xdt-maker-test',
@@ -52,16 +66,20 @@ vi.mock('../settings-store.desktop', () => ({
 }));
 
 import { __testing, dropAllControllers, getActiveControllers, getUpdateRelaunchControllers, runInvoke, setRemoteDesktopSessionActivity, wireInboundDispatch, pushSessionActivityToController, setHistoryToolNameReader, setRemoteTurnChangeAction } from '../dispatch.desktop';
-import { __testing as registry } from '../invoke-registry';
+import { __testing as registry, installInvokeCapture } from '../invoke-registry';
+import { registerRetiredBotDelegationIpc } from '../../maker-ipc/retiredBotDelegationIpc.js';
 import { setRemoteBotSessionLookup, type RemoteSessionLookupKind } from '../remoteBotSessionBoundary';
 import { botDeleteResponse } from '../../localDb/ipc/botRemoteSettingsResource';
 import { currentDbRpcAdmissionClass } from '../../localDb/client/rpcAdmission';
+import { readRecentMainLoopOperations, resetMainLoopOperationsForTest } from '../../diagnostics/eventLoopLagMonitorCore.js';
 import { getDeviceLinkInvokeContext } from '../invoke-context';
 import { HistoryViewController, type HistoryViewPage, type HistoryMessageSource } from '@cindy/maker-shared/message-window';
 import * as subscriptions from '../subscriptions';
 import { SessionActivityRelay } from '../../agent-island/sessionActivityRelay';
 import type { AgentIslandSessionActivity } from '../../../shared/agentIsland';
 import { setHistoryWorkPageReader } from '../historyViewPush';
+import * as voiceConversation from '../../voice-conversation/index.js';
+import type { RemoteVoiceCallBridge } from '../../voice-conversation/remoteBridge.js';
 
 function mkClient(
   over: Partial<{
@@ -98,6 +116,149 @@ beforeEach(() => {
     revokedControllers: [],
   };
   __testing.reset();
+});
+
+it('records sanitized device-link operation tags for inbound handler dispatch', async () => {
+  registry.register('local-db:sessions:list', () => []);
+  resetMainLoopOperationsForTest();
+  try {
+    await expect(runInvoke('ctrl-1', { channel: 'local-db:sessions:list', args: [] }))
+      .resolves.toEqual({ ok: true, result: [] });
+    expect(readRecentMainLoopOperations()).toContain('device-link:local-db:sessions:list');
+
+    for (const channel of [
+      'has space',
+      'slash/channel',
+      'back\\slash',
+      '/tmp/secret',
+      'C:\\Users\\secret\\file.txt',
+      '../secret',
+      'a'.repeat(40),
+    ]) {
+      resetMainLoopOperationsForTest();
+      await runInvoke('ctrl-1', { channel, args: [] });
+      expect(readRecentMainLoopOperations()).toEqual([]);
+    }
+  } finally {
+    resetMainLoopOperationsForTest();
+  }
+});
+
+it('records tags for long allowlisted channels and skips unlisted, revoked or disabled invokes', async () => {
+  const longChannels = [
+    'local-db:messages:estimatedSessionValue',
+    'local-db:orca-workflows:get-by-worker-session',
+    'maker:schedule:list-sidebar-index-runs',
+    'sidebar-settings:list-project-imports',
+  ];
+  for (const channel of longChannels) registry.register(channel, () => 'ok');
+  try {
+    const seen = new Set<string>();
+    for (const channel of longChannels) {
+      resetMainLoopOperationsForTest();
+      await expect(runInvoke('ctrl-1', { channel, args: [] })).resolves.toEqual({ ok: true, result: 'ok' });
+      const tags = readRecentMainLoopOperations();
+      expect(tags).toHaveLength(1);
+      expect(tags[0]).toMatch(/^device-link:[a-zA-Z0-9._:-]+$/);
+      expect(tags[0]!.length).toBeLessThanOrEqual(48);
+      seen.add(tags[0]!);
+    }
+    expect(seen.size).toBe(longChannels.length);
+
+    resetMainLoopOperationsForTest();
+    await expect(runInvoke('ctrl-1', { channel: 'arbitrary-unlisted-channel', args: [] }))
+      .resolves.toMatchObject({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED' } });
+    expect(readRecentMainLoopOperations()).toEqual([]);
+
+    resetMainLoopOperationsForTest();
+    deviceLinkSettings.value.revokedControllers = ['ctrl-revoked'];
+    await expect(runInvoke('ctrl-revoked', { channel: 'local-db:sessions:list', args: [] }))
+      .resolves.toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
+    expect(readRecentMainLoopOperations()).toEqual([]);
+    deviceLinkSettings.value.revokedControllers = [];
+
+    resetMainLoopOperationsForTest();
+    deviceLinkSettings.value.remoteControlEnabled = false;
+    await expect(runInvoke('ctrl-1', { channel: 'local-db:sessions:list', args: [] }))
+      .resolves.toMatchObject({ ok: false, error: { code: 'REMOTE_DISABLED' } });
+    expect(readRecentMainLoopOperations()).toEqual([]);
+    deviceLinkSettings.value.remoteControlEnabled = true;
+  } finally {
+    resetMainLoopOperationsForTest();
+  }
+});
+
+it('only records subscription tags after subscription admission succeeds', () => {
+  resetMainLoopOperationsForTest();
+  try {
+    const result = __testing.handleSubscriptionFrame('ctrl-sub', {
+      channel: DL_SUBSCRIBE_CHANNEL,
+      args: [{ topics: ['sessions'] }],
+    });
+    expect(result).toEqual({ ok: true, result: { ok: true } });
+    expect(readRecentMainLoopOperations()).toContain(`device-link:${DL_SUBSCRIBE_CHANNEL}`);
+
+    resetMainLoopOperationsForTest();
+    deviceLinkSettings.value.revokedControllers = ['ctrl-sub'];
+    const denied = __testing.handleSubscriptionFrame('ctrl-sub', {
+      channel: DL_SUBSCRIBE_CHANNEL,
+      args: [{ topics: ['sessions'] }],
+    });
+    expect(denied).toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
+    expect(readRecentMainLoopOperations()).toEqual([]);
+    deviceLinkSettings.value.revokedControllers = [];
+  } finally {
+    resetMainLoopOperationsForTest();
+  }
+});
+
+it.each([
+  { name: 'current same-account device can opt into provider-share realtime', peer: 'phone', open: true, allowed: true },
+  { name: 'unknown device without an accepted link cannot opt into provider-share realtime', peer: 'unknown' },
+  { name: 'device with a stale accepted link cannot opt into provider-share realtime', peer: 'phone', open: true, stale: true },
+  { name: 'shared-task guest cannot invoke provider-share realtime', peer: sharedTaskGuestPeer('task', 'viewer', 'phone'), scoped: true },
+  { name: 'shared-task collaborator cannot invoke provider-share realtime', peer: sharedTaskGuestPeer('task', 'editor', 'phone'), scoped: true },
+  { name: 'shared-task host cannot invoke provider-share realtime', peer: sharedTaskHostPeer('task', 'phone'), scoped: true },
+  { name: 'model sharing host cannot invoke provider-share realtime', peer: providerShareHostPeer('share', 'phone'), scoped: true },
+  { name: 'model sharing guest cannot invoke provider-share realtime', peer: providerShareGuestPeer('share', 'viewer', 'phone'), scoped: true },
+])('$name', async ({ peer, open, stale, allowed = false, scoped }) => {
+  let generation = 1;
+  const client = { ...mkClient(), getConnectionEpoch: () => 1, getPeerLinkGeneration: () => generation };
+  __testing.setActiveClient(client as never);
+  if (open) {
+    __testing.handleLinkOpen(client as never, peer, 'open', {
+      controllerName: 'Phone', protocolVersion: 1, appVersion: '1.0.0', capabilities: [],
+    });
+    expect(client.sendLinkAccept).toHaveBeenCalled();
+  }
+  if (stale) generation++;
+  setSharedTaskDispatchHost({
+    capturePeer: () => ({
+      author: { sharedTaskId: 'task', sessionId: 'session', memberId: 'guest', accountId: 'other', displayName: 'Guest' },
+      isCurrent: () => true, authorize: () => true,
+    }),
+    peerStatus: () => 'available',
+  } as Pick<SharedTaskHost, 'capturePeer' | 'peerStatus'> as SharedTaskHost);
+  const handleInvoke = vi.fn<RemoteVoiceCallBridge['handleInvoke']>(
+    async (_peer, _request, _push, verifyController) => ({ allowed: verifyController?.() === true }),
+  );
+  const bridge = vi.spyOn(voiceConversation, 'getRemoteVoiceCallBridge')
+    .mockReturnValue({ handleInvoke } as unknown as RemoteVoiceCallBridge);
+  try {
+    const result = await runInvoke(peer, {
+      channel: DL_VOICE_CALL_CHANNEL,
+      args: [{ op: 'probe', sessionId: 'session', allowProviderShare: true }],
+    });
+    if (scoped) {
+      expect(result.ok).toBe(false);
+      expect(handleInvoke).not.toHaveBeenCalled();
+    } else {
+      expect(result).toEqual({ ok: true, result: { allowed } });
+    }
+  } finally {
+    bridge.mockRestore();
+    setSharedTaskDispatchHost(null);
+  }
 });
 
 it.each(['completed', 'error'] as const)('only sends minimal Worker activity to capable controllers (%s)', async phase => {
@@ -155,6 +316,70 @@ it.each(['completed', 'error'] as const)('only sends minimal Worker activity to 
     relay.dispose();
   }
 });
+
+it.each([ORCA_WORKER_ROLES_GET, ORCA_WORKER_ROLES_APPLY, ORCA_WORKER_PERMISSION_PREFERENCE])(
+  'binds %s Worker preference access to the original inbound phone link and owner', async channel => {
+    let generation = 0;
+    const client = { ...mkClient(), getConnectionEpoch: () => 1, getPeerLinkGeneration: () => generation };
+    __testing.setActiveClient(client as never);
+    const open = () => __testing.handleLinkOpen(client as never, 'phone', String(++generation), {
+      controllerName: 'Phone', protocolVersion: 1, appVersion: '1.0.0', capabilities: [],
+    });
+    const guards: (() => void)[] = [];
+    let reconnectDuringInvoke = false;
+    registry.register(channel, () => {
+      const guard = getDeviceLinkInvokeContext()?.assertWorkerPreferenceAccess;
+      if (!guard) throw Error('Missing Worker access guard');
+      guard();
+      if (reconnectDuringInvoke) { open(); guard(); }
+      guards.push(guard);
+      return 'accepted';
+    });
+    const invoke = (src = 'phone') => runInvoke(src, { channel, args: [] });
+    const owner = vi.spyOn(appSession, 'activeOwnerScopeKey').mockReturnValue('cloud:A:1');
+    try {
+      setControllerPlatform('phone', 'ios');
+      for (let round = 0; round < 20; round++) {
+        owner.mockReturnValue(`cloud:A:${2 * round + 1}`);
+        open();
+        await expect(invoke()).resolves.toEqual({ ok: true, result: 'accepted' });
+        const old = guards.at(-1)!;
+        open();
+        await expect(invoke()).resolves.toEqual({ ok: true, result: 'accepted' });
+        const current = guards.at(-1)!;
+        expect(old).toThrow('PERMISSION_DENIED');
+        expect(current).not.toThrow();
+        deviceLinkSettings.value.revokedControllers = ['phone'];
+        expect(current).toThrow('PERMISSION_DENIED');
+        deviceLinkSettings.value.revokedControllers = [];
+        deviceLinkSettings.value.remoteControlEnabled = false;
+        expect(current).toThrow('PERMISSION_DENIED');
+        deviceLinkSettings.value.remoteControlEnabled = true;
+        owner.mockReturnValue(`cloud:B:${2 * round + 2}`);
+        expect(current).toThrow('PERMISSION_DENIED');
+      }
+
+      reconnectDuringInvoke = true;
+      await expect(invoke()).resolves.toMatchObject({ ok: false, error: { message: expect.stringContaining('PERMISSION_DENIED') } });
+      reconnectDuringInvoke = false;
+      setSharedTaskDispatchHost({
+        capturePeer: () => ({
+          author: { sharedTaskId: 'task', sessionId: 'session', memberId: 'guest', accountId: 'other', displayName: 'Guest' },
+          isCurrent: () => true, authorize: () => true,
+        }),
+        peerStatus: () => 'available',
+      } as Pick<SharedTaskHost, 'capturePeer' | 'peerStatus'> as SharedTaskHost);
+      await expect(invoke(sharedTaskGuestPeer('task', 'guest', 'phone'))).resolves.toMatchObject({
+        ok: false, error: { message: expect.stringContaining('PERMISSION_DENIED') },
+      });
+      expect(guards).toHaveLength(40);
+    } finally {
+      owner.mockRestore();
+      setControllerPlatform('phone', null);
+      setSharedTaskDispatchHost(null);
+    }
+  },
+);
 
 it('admits attributed GitHub writes only on the originating Host link', async () => {
   const client = { ...mkClient(), getConnectionEpoch: () => 1, getPeerLinkGeneration: () => 1 };
@@ -383,7 +608,7 @@ describe('history detail interest', () => {
     expect(subscriptions.projectsHistoryDetails('ctrl', 's1')).toBe(false);
   });
   it('does not clear working history when link acceptance fails', () => {
-    const client = mkClient();
+    const client = { ...mkClient(), getConnectionEpoch: () => 1 };
     subscriptions.subscribe('ctrl', ['session:s1']);
     subscriptions.prepareHistoryView('ctrl', 's1')!.update(['work']);
     client.sendLinkAccept.mockImplementation(() => { throw new Error('backpressure'); });
@@ -1274,6 +1499,20 @@ it('preserves structured NOT_FOUND only for the exact client ID read', async () 
 });
 
 describe('remote companion Session visibility at the device-link boundary', () => {
+  it('returns the retirement result for a legacy cancel through the registered device invoke', async () => {
+    const { handle, removeHandler } = ipcMain;
+    installInvokeCapture();
+    try {
+      registerRetiredBotDelegationIpc();
+      expect(await runInvoke('ctrl-1', { channel: 'maker:bot-delegation:cancel', args: ['delegation-id'] }))
+        .toMatchObject({ ok: true, result: { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' } });
+    } finally {
+      registry.reset();
+      ipcMain.handle = handle;
+      ipcMain.removeHandler = removeHandler;
+    }
+  });
+
   it.each([
     ['local-db:sessions:get', ['s1']],
     ['local-db:messages:list', ['s1', {}]],
@@ -1675,6 +1914,16 @@ it('lets a controller fall back to individual reads when a detail batch exceeds 
   });
 });
 
+it('lets a controller fall back to paged history when a nav-index response exceeds the frame budget', () => {
+  const client = mkClient();
+  client.sendInvokeResult.mockImplementationOnce(() => { throw tooLarge(); });
+  expect(__testing.sendInvokeResultSafe(client as never, 'ctrl-1', 'nav',
+    { ok: true, result: [{ id: 'large-nav' }] }, 'local-db:messages:nav-index')).toBe(true);
+  expect(client.sendInvokeResult).toHaveBeenLastCalledWith('ctrl-1', 'nav', {
+    ok: false, error: { code: 'IPC_ERROR', message: '[PRECONDITION_FAILED] REMOTE_NAV_INDEX_TOO_LARGE' },
+  });
+});
+
 
 describe('remote recorded-turn actions', () => {
   const channel = 'maker:turn-change-set:apply';
@@ -1943,6 +2192,22 @@ describe('modern link-open and viewing vs executing controller activity', () => 
     __testing.forwardPush('maker:event', { sessionId, event: { type: 'done' } });
     expect(getActiveControllers()).toEqual([]);
     expect(getUpdateRelaunchControllers()).toEqual([]);
+  });
+
+  it('leaves out the open task view of the computer that asked for the update, but not its remote desktop', () => {
+    __testing.setActiveClient(mkClient() as never);
+    for (const deviceId of ['studio', 'laptop']) {
+      __testing.handleSubscriptionFrame(deviceId, {
+        channel: DL_SUBSCRIBE_CHANNEL,
+        args: [{ topics: ['session:s-open'], controllerName: deviceId }],
+      });
+    }
+    expect(getUpdateRelaunchControllers()).toHaveLength(2);
+    expect(getUpdateRelaunchControllers('studio')).toEqual([{ deviceId: 'laptop', name: 'laptop' }]);
+
+    setRemoteDesktopSessionActivity({ peer: 'studio', controlling: false });
+    expect(getUpdateRelaunchControllers('studio').map(({ deviceId }) => deviceId).sort()).toEqual(['laptop', 'studio']);
+    setRemoteDesktopSessionActivity(null);
   });
 
   it('tracks remote desktop viewing vs active control separately and protects remote desktop from idle relaunch', () => {

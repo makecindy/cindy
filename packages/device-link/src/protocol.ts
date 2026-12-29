@@ -31,7 +31,13 @@ import type { InvokeResultTransfer, InvokeTransferOptions } from './invokeTransf
 import { isProviderSharePeer as isProviderSharePeerLocal } from './providerSharePeer.js';
 import { isSharedTaskPeer as isSharedTaskPeerLocal } from './sharedTaskPeer.js';
 
-export { SHARED_TASK_RELAY_CAPABILITY, sharedTaskDeviceId, parseSharedTaskScope, type SharedTaskScope } from '@cindy/device-link-protocol';
+export {
+  SHARED_TASK_RELAY_CAPABILITY,
+  SHARED_TASK_EXTENDED_GUESTS_CAPABILITY,
+  sharedTaskDeviceId,
+  parseSharedTaskScope,
+  type SharedTaskScope,
+} from '@cindy/device-link-protocol';
 export { sharedTaskHostPeer, sharedTaskGuestPeer, isSharedTaskPeer, parseSharedTaskPeer } from './sharedTaskPeer.js';
 export type { SharedTaskPeer } from './sharedTaskPeer.js';
 export {
@@ -98,6 +104,9 @@ export type DeviceLinkErrorCode = RelayErrorCode
 
 export class DeviceLinkError extends Error {
   inFlight?: boolean;
+  expiredBeforeDelivery?: boolean;
+  awaitingPeerAckMs?: number;
+  sharedFailure?: object;
 
   constructor(
     public readonly code: DeviceLinkErrorCode,
@@ -110,6 +119,10 @@ export class DeviceLinkError extends Error {
 
 export function isInFlightDeviceLinkError(err: unknown): boolean {
   return err instanceof DeviceLinkError && err.inFlight === true;
+}
+
+export function isAwaitingPeerAckError(err: unknown): boolean {
+  return err instanceof DeviceLinkError && err.code === 'BACKPRESSURE' && err.awaitingPeerAckMs !== undefined;
 }
 
 export class DeviceLinkUnsentInvokeError extends DeviceLinkError {

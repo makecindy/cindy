@@ -500,7 +500,7 @@ describe('screenshot window lifecycle', () => {
     await session.open();
     session.painted(owner, owner.mainFrame, session.token);
     session.startLive(owner, owner.mainFrame, session.token, 'video', { x: 0, y: 0, width: 400, height: 300 });
-    const clip = new Uint8Array(20); clip.set([0x1a, 0x45, 0xdf, 0xa3]);
+    const clip = new Uint8Array(24); new DataView(clip.buffer).setUint32(0, 24); clip.set(Buffer.from('ftypisom'), 4); clip.set(Buffer.from('iso2mp41'), 16);
     expect(session.updateRecordingControls(owner, {} as Electron.WebFrameMain, session.token, false, undefined, false)).toBeNull();
     expect(session.updateRecordingControls(owner, owner.mainFrame, session.token, false, { x: NaN, y: 0 }, false)).toBeNull();
     const moved = session.updateRecordingControls(owner, owner.mainFrame, session.token, false, { x: 0, y: 0 }, true)!;
@@ -508,18 +508,18 @@ describe('screenshot window lifecycle', () => {
     expect(windows[0].setIgnoreMouseEvents).toHaveBeenLastCalledWith(false, { forward: true });
     session.updateRecordingControls(owner, owner.mainFrame, session.token, false, moved, false);
     expect(windows[0].setIgnoreMouseEvents).toHaveBeenLastCalledWith(true, { forward: true });
-    expect(session.previewRecording(owner, owner.mainFrame, 'stale', clip, 'webm')).toBe(false);
+    expect(session.previewRecording(owner, owner.mainFrame, 'stale', clip, 'mp4')).toBe(false);
     expect(session.previewRecording(owner, owner.mainFrame, session.token, clip, 'gif')).toBe(false);
-    expect(session.previewRecording(owner, owner.mainFrame, session.token, clip, 'webm')).toBe(false);
+    expect(session.previewRecording(owner, owner.mainFrame, session.token, clip, 'mp4')).toBe(false);
     expect(session.isClosed).toBe(false);
     expect(await session.saveRecording(owner, owner.mainFrame, session.token, clip, 'gif')).toBe(false);
     expect(mocks.saveRecording).not.toHaveBeenCalled();
     mocks.saveRecording.mockResolvedValueOnce(false);
-    expect(await session.saveRecording(owner, owner.mainFrame, session.token, clip, 'webm')).toBe(false);
+    expect(await session.saveRecording(owner, owner.mainFrame, session.token, clip, 'mp4')).toBe(false);
     expect(session.isClosed).toBe(false);
-    expect(await session.saveRecording(owner, owner.mainFrame, session.token, clip, 'webm')).toBe(true);
+    expect(await session.saveRecording(owner, owner.mainFrame, session.token, clip, 'mp4')).toBe(true);
     openRecording.mockReturnValue(true);
-    expect(session.previewRecording(owner, owner.mainFrame, session.token, clip, 'webm')).toBe(true);
+    expect(session.previewRecording(owner, owner.mainFrame, session.token, clip, 'mp4')).toBe(true);
     expect(session.isClosed).toBe(true);
     expect(session.hasEditor).toBe(true);
   });
@@ -527,13 +527,13 @@ describe('screenshot window lifecycle', () => {
   it.each(['darwin', 'win32'] as const)('activates clip preview only when presenting it on %s', (platform) => {
     vi.stubGlobal('process', Object.create(process, { platform: { value: platform } }));
     const preview = new RecordingPreview();
-    const clip = new Uint8Array(20); clip.set([0x1a, 0x45, 0xdf, 0xa3]);
+    const clip = new Uint8Array(24); new DataView(clip.buffer).setUint32(0, 24); clip.set(Buffer.from('ftypisom'), 4); clip.set(Buffer.from('iso2mp41'), 16);
     preview.registerIpc(); preview.prewarm();
     const win = windows[0], event = { sender: win.webContents, senderFrame: win.webContents.mainFrame };
     const signal = (channel: string, ...args: unknown[]) => mocks.handlers.get(channel)!(event, ...args);
     try {
       signal(R.READY);
-      expect(preview.open(clip, 'webm', display)).toBe(true);
+      expect(preview.open(clip, 'mp4', display)).toBe(true);
       const doc = win.webContents.send.mock.calls.find(([name]) => name === R.BEGIN)![1];
       signal(R.PAINTED, 'stale');
       expect(mocks.focus).not.toHaveBeenCalled();
@@ -552,14 +552,14 @@ describe('screenshot window lifecycle', () => {
 
   it('prewarms clip playback, validates its document owner and retains bytes after cancelling save', async () => {
     const preview = new RecordingPreview();
-    const clip = new Uint8Array(20); clip.set([0x1a, 0x45, 0xdf, 0xa3]);
+    const clip = new Uint8Array(24); new DataView(clip.buffer).setUint32(0, 24); clip.set(Buffer.from('ftypisom'), 4); clip.set(Buffer.from('iso2mp41'), 16);
     preview.registerIpc(); preview.prewarm();
     const win = windows[0], event = { sender: win.webContents, senderFrame: win.webContents.mainFrame };
     const signal = (channel: string, ...args: unknown[]) => mocks.handlers.get(channel)!(event, ...args);
     try {
       expect(win.isVisible()).toBe(false);
       signal(R.READY);
-      expect(preview.open(clip, 'webm', display)).toBe(true);
+      expect(preview.open(clip, 'mp4', display)).toBe(true);
       const first = win.webContents.send.mock.calls.find(([name]) => name === R.BEGIN)![1];
       expect(win.isVisible()).toBe(false);
       mocks.handlers.get(R.PAINTED)!({ ...event, senderFrame: {} }, first.token);
@@ -573,7 +573,7 @@ describe('screenshot window lifecycle', () => {
       expect(await signal(R.SAVE, first.token)).toBe(false);
       expect(win.isVisible()).toBe(true);
       expect(await signal(R.SAVE, first.token)).toBe(true);
-      expect(mocks.saveRecording).toHaveBeenLastCalledWith(clip, 'webm', expect.any(Function));
+      expect(mocks.saveRecording).toHaveBeenLastCalledWith(clip, 'mp4', expect.any(Function));
       expect(await mocks.handlers.get(R.COPY)!({ ...event, sender: {} }, first.token)).toBe(false);
       expect(await mocks.handlers.get(R.COPY)!({ ...event, senderFrame: {} }, first.token)).toBe(false);
       expect(await signal(R.COPY, 'stale')).toBe(false);
@@ -582,14 +582,14 @@ describe('screenshot window lifecycle', () => {
       expect(await signal(R.COPY, first.token)).toBe(false);
       expect(win.isVisible()).toBe(true);
       expect(await signal(R.COPY, first.token)).toBe(true);
-      expect(mocks.copyRecording).toHaveBeenLastCalledWith(clip, 'webm', expect.any(Function));
+      expect(mocks.copyRecording).toHaveBeenLastCalledWith(clip, 'mp4', expect.any(Function));
       const stillCurrent = mocks.copyRecording.mock.calls.at(-1)![2] as () => boolean;
       expect(stillCurrent()).toBe(true);
       signal(R.CLOSE, first.token);
       expect(stillCurrent()).toBe(false);
       expect(win.isVisible()).toBe(false);
       expect(win.webContents.send).toHaveBeenCalledWith(R.END);
-      expect(preview.open(clip, 'webm', display)).toBe(true);
+      expect(preview.open(clip, 'mp4', display)).toBe(true);
       const next = win.webContents.send.mock.calls.filter(([name]) => name === R.BEGIN).at(-1)![1];
       signal(R.PAINTED, first.token);
       expect(win.isVisible()).toBe(false);
@@ -601,17 +601,17 @@ describe('screenshot window lifecycle', () => {
 
   it.each([R.SAVE, R.COPY])('invalidates recording previews and pending %s on an owner boundary', async channel => {
     const preview = new RecordingPreview();
-    const clip = new Uint8Array(20); clip.set([0x1a, 0x45, 0xdf, 0xa3]);
+    const clip = new Uint8Array(24); new DataView(clip.buffer).setUint32(0, 24); clip.set(Buffer.from('ftypisom'), 4); clip.set(Buffer.from('iso2mp41'), 16);
     preview.registerIpc(); preview.prewarm();
     const win = windows[0], event = { sender: win.webContents, senderFrame: win.webContents.mainFrame };
     const signal = (name: string, ...args: unknown[]) => mocks.handlers.get(name)!(event, ...args);
     try {
       signal(R.READY);
-      expect(preview.open(clip, 'webm', display, 'old-owner')).toBe(false);
+      expect(preview.open(clip, 'mp4', display, 'old-owner')).toBe(false);
       mocks.boundary = true;
-      expect(preview.open(clip, 'webm', display)).toBe(false);
+      expect(preview.open(clip, 'mp4', display)).toBe(false);
       mocks.boundary = false;
-      expect(preview.open(clip, 'webm', display)).toBe(true);
+      expect(preview.open(clip, 'mp4', display)).toBe(true);
       const doc = win.webContents.send.mock.calls.find(([name]) => name === R.BEGIN)![1];
       signal(R.PAINTED, doc.token);
       let finish!: () => void;
@@ -636,8 +636,8 @@ describe('screenshot window lifecycle', () => {
       finish();
       expect(await exported).toBe(false);
       expect(await signal(channel, doc.token)).toBe(false);
-      expect(preview.open(clip, 'webm', display, 'owner-a:1')).toBe(false);
-      expect(preview.open(clip, 'webm', display)).toBe(true);
+      expect(preview.open(clip, 'mp4', display, 'owner-a:1')).toBe(false);
+      expect(preview.open(clip, 'mp4', display)).toBe(true);
     } finally { preview.dispose(); }
     expect(mocks.invalidations.size).toBe(0);
   });
@@ -1137,6 +1137,81 @@ describe('screenshot window lifecycle', () => {
     escape();
     expect(voice).toHaveBeenCalledTimes(1);
     releaseVoice();
+  });
+
+  it.each(['video', 'gif'] as const)('keeps global Escape during %s countdown and releases it once recording starts', async (mode) => {
+    const largeDisplay = { ...display, bounds: { x: 0, y: 0, width: 1280, height: 900 }, scaleFactor: 1 };
+    mocks.screen.getAllDisplays.mockReturnValue([largeDisplay]);
+    const crop = { getSize: () => ({ width: 400, height: 300 }), toBitmap: () => Buffer.alloc(400 * 300 * 4), resize: () => crop };
+    const source = { getSize: () => ({ width: 1280, height: 900 }), toBitmap: () => Buffer.alloc(1280 * 900 * 4), crop: () => crop } as unknown as NativeImage;
+    const selected = { x: 0, y: 0, width: 400, height: 300 };
+
+    const countdownOverlay = pool.ensure(largeDisplay)!;
+    const countdownOwner = countdownOverlay.window.webContents;
+    pool.markShellReady(countdownOwner, countdownOwner.mainFrame);
+    const countdownSession = new RegionScreenshotSession({
+      pool,
+      captures: [{ display: largeDisplay, image: source }],
+      helper: {} as SnapshotHelper,
+      windows: [],
+      lastRegions: new Map(),
+      onClosed: vi.fn(),
+      onResult: vi.fn(),
+    });
+    await countdownSession.open();
+    countdownSession.painted(countdownOwner, countdownOwner.mainFrame, countdownSession.token);
+    expect(countdownSession.startLive(countdownOwner, countdownOwner.mainFrame, countdownSession.token, mode, selected)).not.toBeNull();
+    expect(mocks.unregister).not.toHaveBeenCalled();
+    const countdownEscape = mocks.register.mock.calls.at(-1)![1] as () => void;
+    countdownEscape();
+    expect(countdownSession.isClosed).toBe(true);
+    expect(mocks.unregister).toHaveBeenCalledTimes(1);
+
+    mocks.register.mockClear();
+    mocks.unregister.mockClear();
+    const voice = vi.fn();
+    const releaseVoice = acquireOverlayEscape(voice)!;
+    const recordingSession = new RegionScreenshotSession({
+      pool,
+      captures: [{ display: largeDisplay, image: source }],
+      helper: {} as SnapshotHelper,
+      windows: [],
+      lastRegions: new Map(),
+      onClosed: vi.fn(),
+      onResult: vi.fn(),
+    });
+    try {
+      await recordingSession.open();
+      recordingSession.painted(countdownOwner, countdownOwner.mainFrame, recordingSession.token);
+      expect(recordingSession.startLive(countdownOwner, countdownOwner.mainFrame, recordingSession.token, mode, selected)).not.toBeNull();
+      mocks.liveCapture.mockResolvedValueOnce({ width: 400, height: 300, data: new Uint8Array(400 * 300 * 4) });
+      expect(await recordingSession.liveFrame(countdownOwner, countdownOwner.mainFrame, recordingSession.token, false)).not.toBeNull();
+
+      const sharedEscape = mocks.register.mock.calls[0][1] as () => void;
+      sharedEscape();
+      expect(recordingSession.isClosed).toBe(false);
+      expect(voice).toHaveBeenCalledTimes(1);
+      releaseVoice();
+      expect(mocks.unregister).toHaveBeenCalledExactlyOnceWith('Escape');
+
+      mocks.register.mockClear();
+      const clip = mode === 'gif'
+        ? new Uint8Array([...Buffer.from('GIF89a'), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x3b])
+        : (() => {
+            const bytes = new Uint8Array(24);
+            new DataView(bytes.buffer).setUint32(0, 24);
+            bytes.set(Buffer.from('ftypisom'), 4);
+            bytes.set(Buffer.from('iso2mp41'), 16);
+            return bytes;
+          })();
+      mocks.saveRecording.mockResolvedValueOnce(false);
+      expect(await recordingSession.saveRecording(countdownOwner, countdownOwner.mainFrame, recordingSession.token, clip, mode === 'gif' ? 'gif' : 'mp4')).toBe(false);
+      expect(mocks.register).not.toHaveBeenCalled();
+      expect(recordingSession.isClosed).toBe(false);
+    } finally {
+      recordingSession.close();
+      releaseVoice();
+    }
   });
 
   it('converts Linux X11 physical window coordinates and excludes overlays on hit-test and scroll', async () => {

@@ -8,11 +8,12 @@ import { MAX_ROOM_SCOPES, type createHostGroupChanges, type HostGroupExecutionFe
 
 const WAKE_COALESCE_MS = 250;
 const LEASE_HEARTBEAT_MS = 15_000;
+const AVAILABILITY_HEARTBEAT_MS = 30_000;
 const SETTLEMENT_RETRY_MS = 2_000;
 const MAX_PARALLEL_ACTIONS = 4;
 const MAX_ROOM_SCANS_PER_PASS = 4;
 const AVAILABILITY_BATCH = 128;
-const ROOM_AUTHORITY_CHANGES = new Set(['execution.changed', 'membership.changed', 'conversation.updated', 'plan.changed']);
+const ROOM_AUTHORITY_CHANGES = new Set(['execution.changed', 'membership.changed', 'conversation.updated', 'plan.changed', 'message.updated', 'message.deleted']);
 const workHint = z.object({ botId: chatId, conversationId: chatId });
 const availability = z.object({ items: z.array(z.object({ botId: chatId, enabled: z.boolean(), pending: z.boolean() })).max(AVAILABILITY_BATCH) });
 
@@ -32,6 +33,7 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
   feed: ReturnType<typeof createHostGroupChanges>;
   autoContinueRooms: { read(): string[]; save(rooms: string[]): void };
   refreshActors(): Promise<ExecutionSupport>;
+  onMessageChanged(room: string, messageId: string, deleted: boolean, data?: unknown): void;
   changed(roomId: string): void;
 }) {
   let support = initial;
@@ -47,6 +49,7 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
   let checking: ReturnType<typeof setInterval> | undefined;
   let retrying: ReturnType<typeof setInterval> | undefined;
   let followingCards: ReturnType<typeof setInterval> | undefined;
+  let heartbeat: ReturnType<typeof setInterval> | undefined;
   let checkingPlan = false;
   let planTimer: ReturnType<typeof setTimeout> | undefined;
   const current = () => !disposed && ports.current();
@@ -376,6 +379,9 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
           const data = change.data as { status?: unknown; botId?: unknown } | undefined;
           const bot = chatId.safeParse(data?.botId);
           const id = chatId.safeParse(change.entityId);
+          if (id.success && (change.type === 'message.updated' || change.type === 'message.deleted')) {
+            ports.onMessageChanged(roomId, id.data, change.type === 'message.deleted', change.data);
+          }
           if (change.type !== 'execution.changed' || data?.status !== 'queued' || !bot.success || !id.success || !claimable(bot.data)) continue;
           core.noteQueuedExecution(bot.data, id.data, roomId);
           noteWork(bot.data, roomId);
@@ -398,6 +404,14 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
     },
   };
   const stopListening = ports.feed.watchExecutor(ports.selfId, listener);
+  heartbeat = setInterval(() => {
+    try {
+      if (!current() || reconciling || needsReconcile) return;
+      needsReconcile = true;
+      schedule();
+    } catch (error) { report(error, 'availability', !disposed); }
+  }, AVAILABILITY_HEARTBEAT_MS);
+  heartbeat.unref();
   scheduleCardSync();
   try {
     for (const id of ports.autoContinueRooms.read()) {
@@ -419,7 +433,7 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
     dispose() {
       disposed = true;
       stopListening();
-      clearTimeout(timer); clearTimeout(planTimer); clearInterval(checking); clearInterval(retrying); stopCardSync();
+      clearTimeout(timer); clearTimeout(planTimer); clearInterval(checking); clearInterval(retrying); stopCardSync(); clearInterval(heartbeat);
       for (const id of roomWatches.keys()) releaseRoom(id);
       core.dispose();
     },

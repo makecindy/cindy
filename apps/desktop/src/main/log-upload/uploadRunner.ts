@@ -95,6 +95,10 @@ async function runUploadInner(
     return { kind: 'skipped-consent-unknown' };
   }
 
+  const previousAutoUploadAtMs = lastAutoUploadAtMs;
+  const restoreThrottle = (): void => {
+    if (request.reason !== 'manual') lastAutoUploadAtMs = previousAutoUploadAtMs;
+  };
   if (request.reason !== 'manual') {
     const since = deps.now() - lastAutoUploadAtMs;
     if (lastAutoUploadAtMs > 0 && since < AUTO_UPLOAD_MIN_INTERVAL_MS) {
@@ -113,6 +117,7 @@ async function runUploadInner(
   const collected = await deps.collect({ reason: request.reason, anchors: request.anchors });
   if (collected.records.length === 0) {
     for (const claim of request.claimed) deps.markers.releaseClaimed(claim);
+    restoreThrottle();
     deps.log.info('log upload collected 0 records; keeping pending markers', collected.stats);
     return { kind: 'empty' };
   }
@@ -132,6 +137,7 @@ async function runUploadInner(
 
   if (!result.ok) {
     for (const claim of request.claimed) deps.markers.releaseClaimed(claim);
+    if (result.status === 0 && result.sentRecords === 0) restoreThrottle();
     deps.log.warn(
       `log upload failed: code=${uploadCode} status=${result.status} ` +
         `batches=${result.batches} sentRecords=${result.sentRecords}`,

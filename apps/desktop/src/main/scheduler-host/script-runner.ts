@@ -18,9 +18,10 @@ import { TASK_MOVING_DEFER_REASON } from '@cindy/maker-scheduler';
 
 import { sessions } from '../localDb/schema';
 import { readTaskMoveStateSafely, taskMoveInputMessage } from '../task-migration/moveFence';
-import { buildSkipResultText, executePreRunHook, formatPreRunHookFailure } from './pre-run-hook';
+import { buildSkipResultText, executePreRunHook, formatPreRunHookFailure, formatSpawnCwdError } from './pre-run-hook';
 import { remapMissingPluginSkillProjection, type PluginSkillProjectionRemapTarget } from './hookCommandCore';
 import { withPreRunHookDiagnosis, type DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
+import { runPreRunHookWithReport, type OnPreRunHookReport } from './pre-run-hook-report.js';
 import { capAppend, killProcessTree } from './proc-util';
 import { skippedInvalidatedProjectFire } from './fireAdmissionCore';
 import type { SchedulerDrizzleDb } from './storage.desktop';
@@ -98,6 +99,7 @@ export interface ScriptScheduleRunnerDeps {
   diagnosePreRunHookFailure?: DiagnosePreRunHookFailure;
   resolvePluginSkillProjection?: () => PluginSkillProjectionRemapTarget | undefined;
   hookEnv?: () => NodeJS.ProcessEnv;
+  onPreRunHookReport?: OnPreRunHookReport;
   isPrWebhookHealthy?: (schedule: Schedule) => boolean;
 }
 
@@ -188,8 +190,9 @@ export class ScriptScheduleRunner {
         throw new Error('bound script execution requires session storage and scheduler');
       }
       const [owner] = await this.deps.getDb()
-        .select({ status: sessions.status, workingDir: sessions.workingDir, remoteHostId: sessions.remoteHostId,
-          source: sessions.source, orcaRole: sessions.orcaRole, orcaRemoteLead: sessions.orcaRemoteLead }).from(sessions)
+        .select({ status: sessions.status, workingDir: sessions.workingDir, worktreePath: sessions.worktreePath,
+          remoteHostId: sessions.remoteHostId, source: sessions.source, orcaRole: sessions.orcaRole,
+          orcaRemoteLead: sessions.orcaRemoteLead }).from(sessions)
         .where(eq(sessions.id, schedule.targetSessionId)).limit(1);
       if (!owner || owner.status === 'deleted' || (owner.status === 'archived' && this.targets.isManagedScheduledTarget(owner))) {
         await this.deps.scheduler.pause(schedule.id, { exemptRunId: ctx.runId });
@@ -201,12 +204,10 @@ export class ScriptScheduleRunner {
         !!schedule.workingDir?.trim() &&
         isSameOrChildPath(schedule.workingDir, owner.workingDir);
       if (restore) {
-        await this.targets.restoreScheduledTarget(
-          schedule.targetSessionId,
-          owner,
-          ctx.signal,
-          ...(scriptUsesOwnerWorktree ? [{ allowUnrestoredWorktreeFallback: false }] : []),
-        );
+        await this.targets.restoreScheduledTarget(schedule.targetSessionId, owner, ctx.signal, {
+          allowUnrestoredWorktreeFallback: !scriptUsesOwnerWorktree,
+          onTargetRestoredFromArchive: ctx.onTargetRestoredFromArchive,
+        });
       }
     }
 
@@ -246,7 +247,9 @@ export class ScriptScheduleRunner {
         ? remapMissingPluginSkillProjection(schedule.preRunHook.command, this.deps.resolvePluginSkillProjection())
         : schedule.preRunHook.command;
       const webhookHealthy = this.deps.isPrWebhookHealthy?.(schedule) === true;
-      const hook = await withPreRunHookDiagnosis(await executePreRunHook({
+      const onReport = this.deps.onPreRunHookReport;
+      const hook = await withPreRunHookDiagnosis(await runPreRunHookWithReport({
+        assertCurrent: ctx.assertFireContext,
         command: effectiveHookCommand,
         timeoutMs: schedule.preRunHook.timeoutMs,
         cwd: schedule.workingDir,
@@ -264,8 +267,12 @@ export class ScriptScheduleRunner {
           ...(ctx.trigger ? { trigger: ctx.trigger } : {}),
           ...(webhookHealthy ? { webhookHealthy: true } : {}),
         },
-      }), effectiveHookCommand, this.deps.diagnosePreRunHookFailure);
+      }, executePreRunHook, this.deps.logger, onReport && ((report) => onReport(schedule, ctx, report))),
+        effectiveHookCommand, this.deps.diagnosePreRunHookFailure);
       const hookOutcome = await ctx.onPreRunHookCompleted?.(hook);
+      if (hook.precheckContext && hookOutcome?.precheckFailures !== undefined) {
+        hook.precheckContext.failures = hookOutcome.precheckFailures;
+      }
       hookState.preRunHookResult = hook;
       if (hook.aborted || ctx.signal.aborted) {
         this.deps.logger.info?.('[script-runner] pre-run hook aborted by pause/delete', {
@@ -331,7 +338,7 @@ export class ScriptScheduleRunner {
         detached: process.platform !== 'win32',
       });
     } catch (error) {
-      throw new Error(`script spawn failed: ${safeError(error).message}`);
+      throw new Error(`script spawn failed: ${await formatSpawnCwdError(error, schedule.workingDir, { signal: ctx.signal })}`);
     }
     child.stdin?.on('error', () => {});
 
@@ -549,8 +556,16 @@ export class ScriptScheduleRunner {
         );
         timer.unref?.();
       };
-      child.on('error', (error) => settle({ code: null, spawnError: error.message }));
-      child.on('close', (code) => settle({ code }));
+      let spawnErrorPending = false;
+      child.on('error', (error) => {
+        spawnErrorPending = true;
+        void formatSpawnCwdError(error, schedule.workingDir, { signal: ctx.signal }).then((spawnError) =>
+          settle({ code: null, spawnError }),
+        );
+      });
+      child.on('close', (code) => {
+        if (!spawnErrorPending) settle({ code });
+      });
     });
 
     const onAbort = (): void => {
@@ -736,6 +751,7 @@ export class ScriptScheduleRunner {
     try {
       await this.deps.notifier.notify(schedule, fauxRun);
     } catch {
+      return;
     }
   }
 }

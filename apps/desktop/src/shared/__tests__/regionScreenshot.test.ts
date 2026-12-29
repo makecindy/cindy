@@ -236,8 +236,22 @@ describe('continuous region capture', () => {
   it('rejects mismatched recording formats and unbounded export buffers', () => {
     const gif = new Uint8Array(20);
     gif.set(new TextEncoder().encode('GIF89a')); gif[19] = 0x3b;
+    const mp4 = new Uint8Array(24);
+    new DataView(mp4.buffer).setUint32(0, 24);
+    mp4.set(new TextEncoder().encode('ftypisom'), 4);
+    mp4.set(new TextEncoder().encode('iso2mp41'), 16);
+    const qt = new Uint8Array(20);
+    new DataView(qt.buffer).setUint32(0, 20);
+    qt.set(new TextEncoder().encode('ftypqt  '), 4);
+    const m4a = new Uint8Array(20);
+    new DataView(m4a.buffer).setUint32(0, 20);
+    m4a.set(new TextEncoder().encode('ftypM4A '), 4);
     expect(validRecordingBytes(gif, 'gif')).toBe(true);
-    expect(validRecordingBytes(gif, 'webm')).toBe(false);
+    expect(validRecordingBytes(gif, 'mp4')).toBe(false);
+    expect(validRecordingBytes(mp4, 'mp4')).toBe(true);
+    expect(validRecordingBytes(mp4, 'gif')).toBe(false);
+    expect(validRecordingBytes(qt, 'mp4')).toBe(false);
+    expect(validRecordingBytes(m4a, 'mp4')).toBe(false);
     expect(validRecordingBytes(Array.from(gif), 'gif')).toBe(false);
     gif[19] = 0;
     expect(validRecordingBytes(gif, 'gif')).toBe(false);

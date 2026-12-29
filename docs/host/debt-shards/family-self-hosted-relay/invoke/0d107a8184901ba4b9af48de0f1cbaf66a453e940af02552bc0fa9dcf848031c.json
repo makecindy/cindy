@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "self-hosted-relay:command",
+  "row": "| `self-hosted-relay:command` | invoke | contract | — | 3 | `device-link/selfHostedRelayRuntime.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

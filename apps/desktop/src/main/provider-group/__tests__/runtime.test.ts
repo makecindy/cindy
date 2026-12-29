@@ -133,7 +133,8 @@ describe('provider group runtime', () => {
       remoteBackgroundInvoke: invoke, getRemoteLinkCloseEpoch: () => 0,
       readSubscriptionPoolUsage: async () => undefined,
       readSubscriptionPoolScheduling: async () => null, readSubscriptionPoolModelAvailability: async () => null,
-      getReceivedShares: () => [], providerShareAccessEpoch: () => 0,
+      getReceivedShares: () => [], providerShareAccessEpoch: () => 0, receivedShareRemoved: () => false,
+      captureCatalogAccess: null,
       listLocalProviders: async () => ordinary, localDeviceName: () => 'This computer', localAppVersion: () => '1.0.0',
       pluginGroups: { listEngines: async () => [engine], readQuota: async () => null },
       listDevices: async () => [{ deviceId: 'mini', name: 'Mini', platform: 'darwin', appVersion: '1.0.0',
@@ -686,7 +687,7 @@ describe('provider group runtime quota account selection', () => {
         full: false, urgency: null, fiveHourTight: false } },
     }));
     const scope = getProviderGroupOwnerScope();
-    const results = await Promise.all(Array.from({ length: 5 }, (_, i) => handleProviderGroupRemote({
+    const results = await Promise.all(Array.from({ length: 5 }, (_, i) => handleProviderGroupRemote({ readLocalReservePercent: () => 0, 
       scope: () => scope, readGroup: () => h.config, isRemoteAllowed: () => true,
       now: Date.now, sessionGroup: async () => null, replaceReportedUsage() {},
     }, i % 2 ? 'phone' : 'laptop', { action: 'pick', providerId: h.localId, sessionId: `runtime-${i}`,

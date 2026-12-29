@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createWorkspaceMigrationIpcHandlers } from '../ipc.js';
+import { createWorkspaceMigrationCommands } from '../ipc.js';
 import { provisionDecoupledWorkspace } from '../service.js';
 import * as processIdentity from '../../desktopProcessIdentity.js';
 
@@ -31,12 +31,12 @@ afterEach(async () => {
   await fs.rm(temporary, { recursive: true, force: true });
 });
 
-function createHarness(overrides: Partial<Parameters<typeof createWorkspaceMigrationIpcHandlers>[0]> = {}) {
+function createHarness(overrides: Partial<Parameters<typeof createWorkspaceMigrationCommands>[0]> = {}) {
   let ownerCurrent = true;
   let currentNow = 1_700_000_000_000;
   const relaunch = vi.fn();
   const selectTargetParentDirectory = vi.fn(async () => targetParent);
-  const handlers = createWorkspaceMigrationIpcHandlers({
+  const handlers = createWorkspaceMigrationCommands({
     captureOwner: () => ({ ownerId: 'owner-1', scopeKey: 'scope-1', ownerRoot }),
     isOwnerCurrent: () => ownerCurrent,
     canSchedule: () => true,

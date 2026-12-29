@@ -1,4 +1,5 @@
 import { useCallback, useSyncExternalStore } from 'react';
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { isWindowHidden } from '@/lib/hiddenAnimationGate';
 import type { SessionFileOrigin } from '@/lib/sessionFileOrigin';
@@ -115,6 +116,7 @@ function visible(): boolean {
 
 function request(entry: Entry, refresh = false, explicit = false): Promise<ResolvedHomePath | null> {
   if (!isDataOwnerGenerationCurrent(entry.owner)) return Promise.resolve(null);
+  if (entry.origin.kind === 'device' && isSharedTaskPeer(entry.origin.deviceId)) return Promise.resolve(null);
   if (explicit) entry.explicit = true;
   if (entry.pending) {
     if (refresh) entry.refreshQueued = true;

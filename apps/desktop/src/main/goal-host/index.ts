@@ -1,3 +1,4 @@
+import { DESKTOP_SLEEP_WORK_GATE, isLocalSleepExecution } from '../sleepAware.js';
 import { randomUUID } from 'node:crypto';
 
 import type { Maker } from '@cindy/maker-core';
@@ -6,6 +7,7 @@ import { accountUsageLimitFromExhaustedResets } from '../../shared/accountUsageL
 import { isOpenCodeGoProvider, opencodeGoUsageEndpoint } from '../../shared/opencodeGoUsage.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { readOpenCodeGoAccountUsage } from '../maker-host/provider-account-usage.js';
+import { readZhipuLimitAfterError } from '../usage/zhipuCodingPlanLimit.js';
 import { providerRoutingForModel } from '../maker-host/provider-route.js';
 import { createLogger } from '../logger.js';
 import {
@@ -22,7 +24,8 @@ import {
   tryGoalModelGroupRecovery,
 } from '../maker-ipc/register.js';
 import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js';
-import { createMessage } from '../localDb/ipc/messages.js';
+import { getSelfDeviceId } from '../device-link/index.js';
+import { commitDesktopGoalEdit, createMessage } from '../localDb/ipc/messages.js';
 import { readGoalSettings, writeGoalSettings } from '../maker-host/goal-settings-store.js';
 import { getSessionRowSnapshot, touchSessionActivityInDb } from '../localDb/ipc/sessions.js';
 import {
@@ -34,7 +37,7 @@ import { readClaudeAccountUsageSnapshot } from '../usage/claudeAccountUsage.js';
 import { onCodexAutoResetRestored } from '../maker-ipc/usage.js';
 import { GoalController, GoalControllerDisposedError } from './controller';
 import { createMakerStartupGate } from '../maker-host/startup-gate.js';
-import { readTurnUsageResetAt } from './usageLimit.js';
+import { OVERLOAD_RESUME_DELAY_MS, readTurnUsageResetAt } from './usageLimit.js';
 import { restoreSessionForGoal } from './sessionRestore.js';
 import { GoalStorage, type GoalDrizzleDb } from './storage';
 import { agentHandoffPending } from '../maker-ipc/agentHandoffPendingSingleton.js';
@@ -63,7 +66,13 @@ export function startGoalController(deps: StartGoalControllerDeps): GoalControll
   const logger = createLogger('goal-host');
   const storage = new GoalStorage(deps.getDb);
   const controller = new GoalController({
+    sleepGate: DESKTOP_SLEEP_WORK_GATE,
+    isLocalSleepExecution: async (sessionId) => {
+      const route = deps.maker.getSession(sessionId) ?? await getSessionRowSnapshot(sessionId);
+      return isLocalSleepExecution({ createOpts: route ?? {} }, getSelfDeviceId());
+    },
     storage,
+    commitEdit: commitDesktopGoalEdit,
     pendingHandoff: agentHandoffPending,
     onIntervention: onUiSessionIntervention,
     getSession: (id): SessionLike | undefined => deps.maker.getSession(id),
@@ -115,6 +124,10 @@ export function startGoalController(deps: StartGoalControllerDeps): GoalControll
       const row = await getSessionRowSnapshot(sessionId);
       const { providerId, modelId } = resolveSessionRuntimeRoute(sessionId, agentKind, row);
       const provider = providerId && getActiveCatalog().providers.find(p => p.id === providerId);
+      if (turnError !== undefined && providerId && provider && row && !sessionUsesOtherMachineAccount(row)) {
+        const plan = await readZhipuLimitAfterError(sessionId, agentKind, providerId, modelId);
+        if (plan?.limited) return plan;
+      }
       if (provider && isOpenCodeGoProvider(provider, agentKind)) {
         if (turnError === undefined || !row || sessionUsesOtherMachineAccount(row)) return null;
         const route = providerRoutingForModel(provider, agentKind, modelId ?? undefined);
@@ -126,13 +139,17 @@ export function startGoalController(deps: StartGoalControllerDeps): GoalControll
       }
       const family = subscriptionFamilyOf(agentKind, providerId);
       if (family === 'codex' && turnError === undefined) return null;
-      if (family) {
-        const otherMachineAccount = sessionUsesOtherMachineAccount(row);
+      const otherMachineAccount = sessionUsesOtherMachineAccount(row);
+      const codexLimit = Boolean(row && providerId && agentKind === 'codex'
+        && (turnError as { codexErrorInfo?: unknown } | null | undefined)?.codexErrorInfo === 'usageLimitExceeded');
+      if (family || codexLimit) {
         if (turnError !== undefined) {
           const fromError = readTurnUsageResetAt(turnError, Date.now(), {
             localTimeZoneTrusted: !otherMachineAccount,
           });
-          if (fromError !== null) return { limited: true, resetAtMs: fromError };
+          if (fromError !== null) {
+            return { limited: true, resetAtMs: Math.max(fromError, Date.now() + OVERLOAD_RESUME_DELAY_MS) };
+          }
         }
         if (otherMachineAccount) return null;
       }

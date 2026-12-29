@@ -38,4 +38,14 @@ export const CINDY_MEDIA_IPC = [
       deadDirs: { type: 'array', items: deadDirectory, maxItems: 3 },
     }),
   },
+  {
+    channel: 'image-cache:read-base64',
+    contractVersion: 1,
+    audience: ['local'],
+    sender: 'trusted-app-renderer',
+    nativeOnly: true,
+    access: 'read',
+    params: [object({ url: { ...text, nonBlank: true, maxLength: 4096 } })],
+    result: object({ base64: text, mimeType: text }),
+  },
 ] as const satisfies readonly HostIpcEntry[];

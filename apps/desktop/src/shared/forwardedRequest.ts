@@ -33,6 +33,7 @@ export interface ForwardedRequestSource {
 export interface AgentRequestReceipt {
   kind: 'agent-request' | 'delegated-continuation';
   request?: ForwardedRequestSource;
+  interrupted?: true;
 }
 
 export function readForwardedRequestSource(value: unknown): ForwardedRequestSource | null {

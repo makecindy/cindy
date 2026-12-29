@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 import type { ImDefaultSettingsChannel } from '../../../shared/imDefaultSettings.js';
 import { normalizeWorkingDirForStorage } from '../../../shared/workingDir.js';
@@ -10,6 +11,7 @@ import { ownerScopedUserDataPath as ownerScopedImUserDataPath } from '../../appS
 const log = createLogger('im/personal-channels');
 const VERSION = 1;
 const BOT_ID_RE = /^[A-Za-z0-9_-]{1,200}$/;
+const LOCK_WAIT_MS = 200;
 
 export const PERSONAL_CHANNELS = ['telegram', 'feishu', 'wecom', 'dingtalk', 'discord', 'wechat'] as const;
 export type PersonalChannel = (typeof PERSONAL_CHANNELS)[number] & ImDefaultSettingsChannel;
@@ -62,8 +64,8 @@ function normalizeDocument(raw: unknown): StoredDocument {
   return doc;
 }
 
-function readDocumentStrict(rootPath?: string): StoredDocument {
-  const text = readAtomicFileSync(filePath(rootPath));
+function readDocumentStrict(file: string): StoredDocument {
+  const text = readAtomicFileSync(file);
   if (text === null) return { version: VERSION, channels: {} };
   return normalizeDocument(JSON.parse(text));
 }
@@ -86,7 +88,7 @@ function readDocument(rootPath?: string): StoredDocument {
     if (identity && cache?.file === file && cache.identity === identity) return cache.doc;
     let doc: StoredDocument;
     try {
-      doc = readDocumentStrict(rootPath);
+      doc = readDocumentStrict(file);
     } catch (err) {
       log.warn(`personal channel choices unreadable; using defaults: ${err instanceof Error ? err.message : String(err)}`);
       doc = { version: VERSION, channels: {} };
@@ -121,33 +123,98 @@ export function listPersonalChannelsForCompanion(
   return channels;
 }
 
-export function clearPersonalChannelChoice(channel: PersonalChannel, rootPath?: string): boolean {
+function withDocumentLock<T>(file: string, mutate: () => T): T {
+  const db = new DatabaseSync(`${file}.lock.sqlite`);
+  try {
+    db.exec(`PRAGMA busy_timeout = ${LOCK_WAIT_MS}`);
+    try {
+      db.exec('BEGIN IMMEDIATE');
+    } catch (error) {
+      const code = (error as { errcode?: number }).errcode;
+      if (code === 5 || code === 6) throw new Error('IM_PERSONAL_CHANNELS_BUSY', { cause: error });
+      throw error;
+    }
+    return mutate();
+  } finally {
+    db.close();
+  }
+}
+
+function commitChoice(
+  file: string,
+  doc: StoredDocument,
+  channel: PersonalChannel,
+  next: PersonalChannelChoice,
+  admit?: () => void,
+): void {
+  const previous = doc.channels[channel] ?? EMPTY;
+  const channels = { ...doc.channels };
+  if (next.projectDir || next.companionBotId) channels[channel] = next;
+  else delete channels[channel];
+  const generation = channel === 'feishu' && previous.companionBotId !== next.companionBotId
+    ? { feishuCardGeneration: (doc.feishuCardGeneration ?? 0) + 1 } : {};
+  cache = null;
+  atomicWriteFileSync(file, `${JSON.stringify({ ...doc, ...generation, channels }, null, 2)}\n`, { beforeWrite: admit });
+}
+
+function clearLocked(
+  channel: PersonalChannel,
+  rootPath: string | undefined,
+  admit: (() => void) | undefined,
+  next: (current: PersonalChannelChoice) => PersonalChannelChoice | null,
+): boolean {
   if (!isPersonalChannel(channel)) return false;
-  const current = readPersonalChannelChoice(channel, rootPath);
-  if (!current.projectDir && !current.companionBotId) return false;
-  writePersonalChannelChoice(channel, { projectDir: null, companionBotId: null }, rootPath);
-  return true;
+  const file = filePath(rootPath);
+  if (!fs.existsSync(path.dirname(file))) return false;
+  return withDocumentLock(file, () => {
+    let doc: StoredDocument;
+    try {
+      doc = readDocumentStrict(file);
+    } catch (err) {
+      log.warn(`personal channel choices unreadable; nothing cleared: ${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    }
+    const current = doc.channels[channel];
+    const cleared = current ? next(current) : null;
+    if (!cleared) return false;
+    commitChoice(file, doc, channel, cleared, admit);
+    return true;
+  });
+}
+
+export function clearPersonalChannelChoice(channel: PersonalChannel, rootPath?: string, admit?: () => void): boolean {
+  return clearLocked(channel, rootPath, admit, () => EMPTY);
+}
+
+export function clearPersonalChannelCompanion(
+  channel: PersonalChannel,
+  botId: string,
+  rootPath?: string,
+  admit?: () => void,
+): boolean {
+  return clearLocked(channel, rootPath, admit, current =>
+    current.companionBotId === botId ? { ...current, companionBotId: null } : null);
 }
 
 export function writePersonalChannelChoice(
   channel: PersonalChannel,
   update: Partial<PersonalChannelChoice>,
   rootPath?: string,
+  admit?: () => void,
 ): PersonalChannelChoice {
   if (!isPersonalChannel(channel)) throw new Error('IM_PERSONAL_CHANNEL_INVALID');
   if (update.companionBotId && !BOT_ID_RE.test(update.companionBotId)) throw new Error('IM_PERSONAL_CHANNEL_INVALID');
-  const doc = readDocumentStrict(rootPath);
-  const previous = doc.channels[channel] ?? EMPTY;
-  const next: PersonalChannelChoice = {
-    projectDir: update.projectDir === undefined ? previous.projectDir
-      : update.projectDir ? normalizeWorkingDirForStorage(update.projectDir) || null : null,
-    companionBotId: update.companionBotId === undefined ? previous.companionBotId : update.companionBotId || null,
-  };
-  const channels = { ...doc.channels };
-  if (next.projectDir || next.companionBotId) channels[channel] = next;
-  else delete channels[channel];
-  cache = null;
-  if (channel === 'feishu' && previous.companionBotId !== next.companionBotId) doc.feishuCardGeneration = (doc.feishuCardGeneration ?? 0) + 1;
-  atomicWriteFileSync(filePath(rootPath), `${JSON.stringify({ ...doc, channels }, null, 2)}\n`);
-  return next;
+  const file = filePath(rootPath);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  return withDocumentLock(file, () => {
+    const doc = readDocumentStrict(file);
+    const previous = doc.channels[channel] ?? EMPTY;
+    const next: PersonalChannelChoice = {
+      projectDir: update.projectDir === undefined ? previous.projectDir
+        : update.projectDir ? normalizeWorkingDirForStorage(update.projectDir) || null : null,
+      companionBotId: update.companionBotId === undefined ? previous.companionBotId : update.companionBotId || null,
+    };
+    commitChoice(file, doc, channel, next, admit);
+    return next;
+  });
 }

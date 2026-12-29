@@ -369,4 +369,78 @@ describe('probeDue(只读探测窗口判定,给 rehydrate 主动探测用)', () 
     expect(h.breaker.acquire(DEV, h.breaker.createCohort(DEV)).decision).toBe('reject');
     expect(h.breaker.acquire(DEV, undefined, { allowProbe: true }).decision).toBe('probe');
   });
+
+  it('expediteProbe 立即开放探测窗口并复位退避，但不会在未收到真实回包前直接关断熔断', () => {
+    const h = harness();
+    expect(h.breaker.expediteProbe(DEV)).toBe(false);
+    openBreaker(h);
+    h.advance(BREAKER_PROBE_BACKOFF_BASE_MS);
+    const failedProbe1 = acquireProbe(h);
+    h.breaker.settle(DEV, failedProbe1, 'timeout');
+    h.advance(BREAKER_PROBE_BACKOFF_BASE_MS * 2);
+    const failedProbe2 = acquireProbe(h);
+    h.breaker.settle(DEV, failedProbe2, 'timeout');
+    expect(h.breaker.probeDue(DEV)).toBe(false);
+
+    expect(h.breaker.expediteProbe(DEV)).toBe(true);
+    expect(h.breaker.isOpen(DEV)).toBe(true);
+    expect(h.breaker.probeDue(DEV)).toBe(true);
+    expect(h.breaker.acquire(DEV, h.breaker.createCohort(DEV)).decision).toBe('reject');
+
+    const expeditedProbe = acquireProbe(h);
+    h.breaker.settle(DEV, expeditedProbe, 'timeout');
+    expect(h.breaker.probeDue(DEV)).toBe(false);
+    h.advance(BREAKER_PROBE_BACKOFF_BASE_MS * 2);
+    expect(h.breaker.probeDue(DEV)).toBe(true);
+
+    const recoveryProbe = acquireProbe(h);
+    h.breaker.settle(DEV, recoveryProbe, 'responded');
+    expect(h.breaker.isOpen(DEV)).toBe(false);
+    expect(h.breaker.expediteProbe(DEV)).toBe(false);
+  });
+
+  it('expediteProbe 在 probeInFlight 期间到达时记录 pendingExpedite，旧探测超时或不定论后立刻开放重试窗口', () => {
+    const h = harness();
+    openBreaker(h);
+    h.advance(BREAKER_PROBE_BACKOFF_BASE_MS);
+    const staleProbe = acquireProbe(h);
+    expect(h.breaker.expediteProbe(DEV)).toBe(false);
+
+    h.breaker.settle(DEV, staleProbe, 'timeout');
+    expect(h.breaker.isOpen(DEV)).toBe(true);
+    expect(h.breaker.probeDue(DEV)).toBe(true);
+
+    const nextProbe = acquireProbe(h);
+    expect(h.breaker.expediteProbe(DEV)).toBe(false);
+    h.breaker.settle(DEV, nextProbe, 'inconclusive');
+    expect(h.breaker.isOpen(DEV)).toBe(true);
+    expect(h.breaker.probeDue(DEV)).toBe(true);
+
+    const finalProbe = acquireProbe(h);
+    h.breaker.settle(DEV, finalProbe, 'responded');
+    expect(h.breaker.isOpen(DEV)).toBe(false);
+  });
+
+  it('expediteProbe 支持 preserveBackoff 与 minIntervalMs，避免切前台或 presence 抖动反复打断退避窗口', () => {
+    const h = harness();
+    openBreaker(h);
+    h.advance(BREAKER_PROBE_BACKOFF_BASE_MS);
+    const firstProbe = acquireProbe(h);
+    h.breaker.settle(DEV, firstProbe, 'timeout');
+
+    h.advance(10_000);
+    expect(h.breaker.expediteProbe(DEV, { preserveBackoff: true, minIntervalMs: 30_000 })).toBe(false);
+    expect(h.breaker.probeDue(DEV)).toBe(false);
+
+    h.advance(20_000);
+    expect(h.breaker.expediteProbe(DEV, { preserveBackoff: true, minIntervalMs: 30_000 })).toBe(true);
+    expect(h.breaker.probeDue(DEV)).toBe(true);
+
+    const secondProbe = acquireProbe(h);
+    h.breaker.settle(DEV, secondProbe, 'timeout');
+    h.advance(BREAKER_PROBE_BACKOFF_BASE_MS * 3);
+    expect(h.breaker.probeDue(DEV)).toBe(false);
+    h.advance(BREAKER_PROBE_BACKOFF_BASE_MS);
+    expect(h.breaker.probeDue(DEV)).toBe(true);
+  });
 });

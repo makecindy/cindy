@@ -24,8 +24,16 @@ export async function runQuery(options: QueryOptions): Promise<QueryResult> {
   const paths = resolvePaths(repoRoot);
   const manifest = readManifest(paths.manifestPath);
 
-  const matchedIds = new Set<string>();
+  const files = new Set(options.files);
   for (const file of options.files) {
+    const relative = file.replace(/^(?:\.[\\/])+/, '');
+    if (relative && !path.win32.isAbsolute(relative) && !/^\.\.(?:[\\/]|$)/.test(relative)) {
+      files.add(relative);
+    }
+  }
+
+  const matchedIds = new Set<string>();
+  for (const file of files) {
     const ids = findKnowledgeIdsForFile(file, manifest);
     for (const id of ids) matchedIds.add(id);
   }

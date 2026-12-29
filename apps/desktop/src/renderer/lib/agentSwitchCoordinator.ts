@@ -78,6 +78,19 @@ export function beginAgentSwitchOperation(sessionId: string): () => void {
   };
 }
 
+export async function runRemoteModelSelection(
+  sessionId: string,
+  select: () => Promise<void | boolean>,
+): Promise<void | boolean> {
+  if (hasPendingAgentSendDispatch(sessionId)) return false;
+  const finish = beginAgentSwitchOperation(sessionId);
+  try {
+    return await select();
+  } finally {
+    finish();
+  }
+}
+
 export function hasPendingAgentSwitchOperation(sessionId: string): boolean {
   return (pendingOperations.get(sessionId)?.size ?? 0) > 0;
 }

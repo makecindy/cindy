@@ -21,6 +21,7 @@ export default {
     image: { about: 'An image in the same floating panel' },
     changed: { about: 'The same document panel with the 「文件已变更」 hint at the top right' },
     stale: { about: 'A remote file whose refetch only reached a cached copy, marked 「历史副本」 in the header' },
+    'cindy-package': { about: 'A Cindy package shows the Cindy install action instead of system preview' },
   },
   async ready(page) {
     await page.waitForFunction(
@@ -44,7 +45,7 @@ export default {
       return { top: r.top, left: r.left, right: r.right, bottom: r.bottom, radius: getComputedStyle(node).borderTopLeftRadius };
     });
     assert.equal(panel.radius, '12px');
-    if (ui.case === 'default' || ui.case === 'stale') {
+    if (ui.case === 'default' || ui.case === 'stale' || ui.case === 'cindy-package') {
       assert.equal(panel.right - panel.left, 480);
       assert.equal(panel.bottom - panel.top, 360);
       assert(Math.abs(panel.left - (viewport.width - panel.right)) <= 1);
@@ -65,6 +66,16 @@ export default {
       const header = page.locator('header').filter({ has: badge });
       assert.equal(await header.count(), 1);
       await badge.click();
+    }
+    if (ui.case === 'cindy-package') {
+      const dialog = page.getByRole('dialog');
+      await dialog.getByText(await ui.t('cindyFiles.packageReadyHint'), { exact: true }).waitFor();
+      const install = dialog.getByRole('button', { name: await ui.t('cindyFiles.installInCindy'), exact: true });
+      await page.getByRole('button', { name: await ui.t('attachmentPreview.more') }).click();
+      assert.equal(await page.getByRole('menuitem', { name: await ui.t('ccAgent.workdirBrowse.systemPreview') }).count(), 0);
+      await page.keyboard.press('Escape');
+      await install.click();
+      await page.waitForFunction(() => !document.querySelector('[data-preview-scrim]') && document.body.dataset.cindyPackageOpened === 'true');
     }
     if (ui.case !== 'default') return;
     const dialog = page.getByRole('dialog');

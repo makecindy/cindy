@@ -1,3 +1,4 @@
+import { createReadStream } from 'node:fs';
 import { mkdir, mkdtemp, realpath, rm, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,12 +12,14 @@ const currentDbClientMocks = vi.hoisted(() => ({
   getCurrentDbClientSnapshot: vi.fn(),
 }));
 
+vi.mock('node:fs', { spy: true });
+
 vi.mock('../../localDb/client/current', () => ({
   getDbClient: currentDbClientMocks.getDbClient,
   getCurrentDbClientSnapshot: currentDbClientMocks.getCurrentDbClientSnapshot,
 }));
 
-import { discoverTranscriptSources, refreshLocalSkillUsageAnalytics } from '../usageIndexer';
+import { discoverTranscriptSources, localSkillUsageCompletedAt, refreshLocalSkillUsageAnalytics } from '../usageIndexer';
 
 const codexThreadId = '019ed672-e5d3-70b0-a160-8bb7e8f3a0b1';
 const desktopCodexThreadId = '019ed672-e5d3-70b0-a160-8bb7e8f3a0b2';
@@ -116,6 +119,23 @@ function createUsageDb(): Database.Database {
       command_call_count INTEGER NOT NULL DEFAULT 0,
       command_failure_count INTEGER NOT NULL DEFAULT 0
     );
+    CREATE TABLE sessions (
+      id TEXT PRIMARY KEY,
+      agent_kind TEXT NOT NULL,
+      sdk_session_id TEXT,
+      remote_host_id TEXT,
+      agent_device_id TEXT
+    );
+    CREATE TABLE messages (
+      id INTEGER PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      role TEXT NOT NULL,
+      content TEXT NOT NULL,
+      tool_use_id TEXT,
+      agent_kind TEXT,
+      agent_meta TEXT,
+      created_at INTEGER NOT NULL
+    );
   `);
   return db;
 }
@@ -132,7 +152,7 @@ function insertUsageExposure(
   rawFilePath: string,
   options: { analyzerVersion?: string; seenAt?: number; sourceMtimeMs?: number } = {},
 ): void {
-  const analyzerVersion = options.analyzerVersion ?? '6';
+  const analyzerVersion = options.analyzerVersion ?? '7';
   db.prepare(`
     INSERT INTO skill_usage_sources (
       raw_file_path, analyzer_version, agent_kind, session_id, sdk_session_id,
@@ -202,7 +222,7 @@ describe('discoverTranscriptSources', () => {
     insertUsageExposure(db, firstPath, { sourceMtimeMs: 100 });
     insertUsageExposure(db, secondPath, { sourceMtimeMs: 200 });
     db.prepare(
-      "INSERT INTO migration_meta (key, value) VALUES ('skill_usage_analyzer_version', '6')",
+      "INSERT INTO migration_meta (key, value) VALUES ('skill_usage_analyzer_version', '7')",
     ).run();
 
     const query = vi.fn(async (sql: string, params: unknown[] = []) => (
@@ -489,8 +509,8 @@ describe('discoverTranscriptSources', () => {
       const activeVersion = db.prepare(`
         SELECT value FROM migration_meta WHERE key = 'skill_usage_analyzer_version'
       `).pluck().get();
-      expect(row).toEqual({ analyzerVersion: '6', skillName: 'word-doc' });
-      expect(activeVersion).toBe('6');
+      expect(row).toEqual({ analyzerVersion: '7', skillName: 'word-doc' });
+      expect(activeVersion).toBe('7');
     } finally {
       db.close();
     }
@@ -590,6 +610,43 @@ describe('discoverTranscriptSources', () => {
     }
   });
 
+  it('closes an in-flight transcript stream on cancellation without emitting an error or persisting usage', async () => {
+    const root = await makeTempRoot();
+    const homeDir = path.join(root, 'home');
+    const codexHome = path.join(homeDir, '.codex');
+    await touchJsonl(path.join(codexHome, 'sessions', '2026', '06', '20', 'rollout-cancelled.jsonl'), nowMs);
+    const options = {
+      homeDir,
+      appDataDir: path.join(root, 'roaming'),
+      userDataDir: path.join(root, 'userData'),
+      platform: 'win32' as const,
+      env: { CODEX_HOME: codexHome },
+      nowMs,
+    };
+    const db = createUsageDb();
+    const controller = new AbortController();
+    const realFs = await vi.importActual<typeof import('node:fs')>('node:fs');
+    let closed: Promise<void> | undefined;
+    const readStream = vi.mocked(createReadStream).mockImplementationOnce((...args) => {
+      const stream = realFs.createReadStream(...args);
+      stream.once('open', () => controller.abort());
+      closed = new Promise<void>(resolve => stream.once('close', resolve));
+      return stream;
+    });
+
+    try {
+      await refreshLocalSkillUsageAnalytics(db, { ...options, signal: controller.signal });
+      expect(controller.signal.aborted).toBe(true);
+      await closed;
+      expect(db.prepare('SELECT COUNT(*) FROM skill_usage_sources').pluck().get()).toBe(0);
+      await refreshLocalSkillUsageAnalytics(db, options);
+      expect(db.prepare('SELECT status FROM skill_usage_sources').pluck().get()).toBe('ok');
+    } finally {
+      readStream.mockClear();
+      db.close();
+    }
+  });
+
   it('keeps cached usage records when a dirty transcript cannot be read', async () => {
     const root = await makeTempRoot();
     const homeDir = path.join(root, 'home');
@@ -601,7 +658,7 @@ describe('discoverTranscriptSources', () => {
       nowMs,
     );
     const db = createUsageDb();
-    insertUsageExposure(db, rawFilePath, { analyzerVersion: '6', sourceMtimeMs: 1 });
+    insertUsageExposure(db, rawFilePath, { analyzerVersion: '7', sourceMtimeMs: 1 });
 
     try {
       await refreshLocalSkillUsageAnalytics(db, {
@@ -670,7 +727,7 @@ describe('discoverTranscriptSources', () => {
       seenAt: nowMs - dayMs,
     });
     insertUsageExposure(db, path.join(codexHome, 'sessions', 'partial-current.jsonl'), {
-      analyzerVersion: '6',
+      analyzerVersion: '7',
       seenAt: nowMs,
     });
 
@@ -682,6 +739,7 @@ describe('discoverTranscriptSources', () => {
         platform: 'win32',
         env: { CODEX_HOME: codexHome },
         nowMs,
+        statSource: async () => null,
       });
 
       const activeVersion = db.prepare(`
@@ -738,7 +796,31 @@ describe('discoverTranscriptSources', () => {
       `).pluck().get();
       expect(readCallCount).toBe(3);
       expect(row.count).toBe(0);
-      expect(activeVersion).toBe('6');
+      expect(activeVersion).toBe('7');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('reports completion only while the latest refresh read every transcript', async () => {
+    const root = await makeTempRoot();
+    const homeDir = path.join(root, 'home');
+    const codexHome = path.join(homeDir, '.codex');
+    await writeJsonl(path.join(codexHome, 'sessions', '2026', '06', '20', 'rollout-0000.jsonl'));
+    const db = createUsageDb();
+    let sizeBytes = 1;
+    const run = (readTranscriptFile: () => Promise<string>) => refreshLocalSkillUsageAnalytics(db, {
+      homeDir, appDataDir: path.join(root, 'roaming'), userDataDir: path.join(root, 'userData'),
+      env: { CODEX_HOME: codexHome }, nowMs,
+      statSource: async () => ({ mtimeMs: nowMs, sizeBytes: sizeBytes++ }),
+      readTranscriptFile,
+    });
+    try {
+      expect(localSkillUsageCompletedAt(db)).toBeNull();
+      await run(async () => '{}\n');
+      expect(localSkillUsageCompletedAt(db)).toEqual(expect.any(Number));
+      await run(async () => { throw new Error('unreadable'); });
+      expect(localSkillUsageCompletedAt(db)).toBeNull();
     } finally {
       db.close();
     }
