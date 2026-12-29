@@ -215,10 +215,10 @@ export function CompanionVoicePanel(props: Props) {
         latest.current.onClose();
       }
     });
-    const removePower = window.electronAPI.voiceInput.onPowerStateChange(() => {
+    const removePower = window.electronAPI.voiceInput.onPowerStateChange(({ reason }) => {
       ++launchVersion.current;
       setLoading(false);
-      controller.setBlocked(true);
+      controller.handlePowerRelease(reason);
     });
     return () => {
       removeAuth();

@@ -7,6 +7,7 @@ import {
   type VoiceExitDecision,
   type VoiceOpeningGreetingResult,
 } from '@/../shared/voiceConversation';
+import type { VoiceInputPowerReleaseReason } from '@/../shared/voiceInputPowerIpc';
 import { SPEAKER_FILTER_NOTICE_MS } from '@cindy/voice-input-core';
 import { remoteVoiceExitIntent } from '@cindy/device-link';
 
@@ -37,6 +38,7 @@ const LEVEL_FLUSH_INTERVAL_MS = 50;
 const LEVEL_EPSILON = 0.02;
 const LEVEL_SILENCE_FLOOR = 0.01;
 type ExitReason =
+  | VoiceInputPowerReleaseReason
   | 'user'
   | 'idle_timeout'
   | 'voice_command'
@@ -1730,6 +1732,15 @@ export class VoiceConversationController {
       void this.deps.api.finishUtterance(this.callId).catch(() => {
         if (epoch === this.epoch) this.fail('connection');
       });
+  }
+
+  handlePowerRelease(reason: VoiceInputPowerReleaseReason): void {
+    if (this.state.phase === 'sleeping') {
+      this.end(reason);
+      this.deps.onAutoEnd();
+      return;
+    }
+    if (this.state.phase !== 'error') this.setBlocked(true);
   }
 
   setBlocked(blocked: boolean): void {

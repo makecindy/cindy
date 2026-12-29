@@ -17,6 +17,8 @@ vi.mock('@/lib/logger', () => ({
 const voiceSettings = vi.hoisted(() => ({
   microphoneDeviceId: null as string | null,
   playInteractionSound: undefined as boolean | undefined,
+  wakeWordEnabled: false,
+  wakeWordContinuousMode: false,
 }));
 vi.mock('@/hooks/useVoiceInputSettings', () => ({
   getVoiceInputSettings: () => voiceSettings,
@@ -84,7 +86,7 @@ import type {
   VoiceConversationEvent,
 } from '@/../shared/voiceConversation';
 import { VoiceCallCoordinator } from '../../../../../main/voice-conversation/callCoordinator';
-import type { WakeWordDetection } from '../../../../../shared/wakeWordIpc';
+import type { WakeWordCaptureCommand, WakeWordDetection } from '../../../../../shared/wakeWordIpc';
 import { WakeWordRuntime } from '../WakeWordRuntime';
 import {
   GlobalVoiceCallHost,
@@ -103,6 +105,9 @@ import {
 const start = vi.fn(async (input: { callId: string }) => ({ callId: input.callId }));
 const end = vi.fn(async () => {});
 const wakeBlocked = vi.fn();
+const onPowerStateChange = vi.fn<typeof window.electronAPI.voiceInput.onPowerStateChange>(
+  () => () => {},
+);
 let coordinator: VoiceCallCoordinator;
 let deliver: (command: VoiceCallCommand) => void = () => {};
 let deliverEvent: (event: VoiceConversationEvent) => void = () => {};
@@ -122,6 +127,8 @@ beforeEach(() => {
   start.mockReset();
   voiceSettings.microphoneDeviceId = null;
   voiceSettings.playInteractionSound = undefined;
+  voiceSettings.wakeWordEnabled = false;
+  voiceSettings.wakeWordContinuousMode = false;
   lastStartedCallId = '';
   deliverEvent = () => {};
   start.mockImplementation(async (input: { callId: string }) => {
@@ -178,7 +185,7 @@ beforeEach(() => {
         },
         submitTurn: vi.fn(async () => true),
       },
-      voiceInput: { onPowerStateChange: () => () => {} },
+      voiceInput: { onPowerStateChange },
       onAuthStateChange: () => () => {},
     },
   });
@@ -229,7 +236,9 @@ it('keeps the error visible but releases wake capture until the next manual retr
   expect(await begin()).toBe(true);
   expect(getVoiceCallStatus()).toMatchObject({ open: true, callId: null, state: { phase: 'error', error: 'connection' } });
   expect(wakeBlocked.mock.calls).toEqual([[true], [false]]);
+  act(() => onPowerStateChange.mock.calls.at(-1)![0]({ reason: 'screen_locked' }));
   await act(() => vi.advanceTimersByTimeAsync(136_354));
+  expect(wakeBlocked).toHaveBeenLastCalledWith(false);
   expect(start).toHaveBeenCalledTimes(1);
   expect(screen.getByRole('alert').textContent).toContain('bots.voiceMode.errors.connection');
   fireEvent.click(screen.getByRole('button', { name: /bots.voiceMode.reconnect/ }));
@@ -239,16 +248,20 @@ it('keeps the error visible but releases wake capture until the next manual retr
   expect(wakeBlocked).toHaveBeenLastCalledWith(true);
 });
 
-it('starts a fresh wake call after repeated terminal failures without dismissing the error by hand', async () => {
+async function renderWakeCall() {
   vi.useFakeTimers();
   voiceSettings.playInteractionSound = false;
   const detection = {
     bot: { id: 'bot-a', name: 'Partner' }, sessionId: 'a', phrase: 'hi Partner', epoch: 1, detectedAt: Date.now(),
   };
   let detect: (value: WakeWordDetection) => void = () => {};
+  let capture: (command: WakeWordCaptureCommand) => void = () => {};
   const wakeWord = {
     getStatus: async () => ({ listening: true, epoch: 1 }),
-    onCapture: () => () => {},
+    onCapture: (callback: typeof capture) => {
+      capture = callback;
+      return () => {};
+    },
     onDetected: (callback: typeof detect) => {
       detect = callback;
       return () => {};
@@ -257,15 +270,79 @@ it('starts a fresh wake call after repeated terminal failures without dismissing
     reportTiming: vi.fn(),
   };
   Object.assign(window.electronAPI, { wakeWord });
-  start.mockRejectedValueOnce(new Error('[VOICE_QUOTA_EXCEEDED] quota'))
-    .mockRejectedValueOnce(new Error('network unavailable'));
   render(<MainWindow />);
   render(<MemoryRouter><WakeWordRuntime /></MemoryRouter>);
   await act(async () => {});
-  const wakeAgain = async () => {
-    await act(async () => detect({ ...detection, detectedAt: Date.now() }));
+  const wakeAgain = async (epoch = 1) => {
+    await act(async () => detect({ ...detection, epoch, detectedAt: Date.now() }));
     await act(() => vi.advanceTimersByTimeAsync(500));
   };
+  return { wakeAgain, capture };
+}
+
+it.each([
+  { reason: 'screen_locked', waking: false },
+  { reason: 'system_suspend', waking: false },
+  { reason: 'screen_locked', waking: true },
+] as const)(
+  'retires a sleeping call on $reason (wake pending: $waking) and accepts a fresh wake',
+  async ({ reason, waking }) => {
+    voiceSettings.wakeWordEnabled = true;
+    voiceSettings.wakeWordContinuousMode = true;
+    const { wakeAgain, capture } = await renderWakeCall();
+    await wakeAgain();
+    const sleepingId = lastStartedCallId;
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(getVoiceCallStatus()?.state.phase).toBe('sleeping');
+    expect(wakeBlocked).toHaveBeenLastCalledWith(false);
+    const startsBeforePower = audio.start.mock.calls.length;
+    const confirmation = Promise.withResolvers<{ inputGeneration: number }>();
+    if (waking) {
+      const setSleeping = vi.mocked(window.electronAPI.voiceConversation.setCallSleeping);
+      setSleeping.mockReturnValueOnce(confirmation.promise);
+      await wakeAgain();
+      expect(setSleeping).toHaveBeenLastCalledWith(sleepingId, false, 1);
+    }
+    act(() => {
+      capture({ enabled: false, epoch: 2 });
+      onPowerStateChange.mock.calls.at(-1)![0]({ reason });
+    });
+    confirmation.resolve({ inputGeneration: 2 });
+    await act(() => vi.advanceTimersByTimeAsync(500));
+    expect(end).toHaveBeenCalledExactlyOnceWith(sleepingId);
+    expect(audio.start).toHaveBeenCalledTimes(startsBeforePower);
+    expect(wakeBlocked).toHaveBeenLastCalledWith(false);
+    expect(getVoiceCallStatus()).toBeNull();
+    await wakeAgain();
+    act(() => capture({ enabled: true, epoch: 3 }));
+    expect(start).toHaveBeenCalledTimes(1);
+    await wakeAgain(3);
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(start.mock.calls[1]![0]).toMatchObject({ wakeEpoch: 3 });
+    expect(lastStartedCallId).not.toBe(sleepingId);
+    expect(getVoiceCallStatus()?.state.phase).toBe('listening');
+  },
+);
+
+it('keeps an active call paused across overlapping lock and suspend events', async () => {
+  const { wakeAgain } = await renderWakeCall();
+  await wakeAgain();
+  const notify = onPowerStateChange.mock.calls.at(-1)![0];
+  act(() => {
+    notify({ reason: 'screen_locked' });
+    notify({ reason: 'system_suspend' });
+  });
+  await act(() => vi.advanceTimersByTimeAsync(500));
+  expect(end).toHaveBeenCalledTimes(1);
+  expect(getVoiceCallStatus()).toMatchObject({ open: true, callId: null, state: { phase: 'paused' } });
+  expect(wakeBlocked).toHaveBeenLastCalledWith(true);
+  expect(start).toHaveBeenCalledTimes(1);
+});
+
+it('starts a fresh wake call after repeated terminal failures without dismissing the error by hand', async () => {
+  start.mockRejectedValueOnce(new Error('[VOICE_QUOTA_EXCEEDED] quota'))
+    .mockRejectedValueOnce(new Error('network unavailable'));
+  const { wakeAgain } = await renderWakeCall();
   await wakeAgain();
   expect(getVoiceCallStatus()?.state.error).toBe('quota');
   const staleEvent = deliverEvent;
