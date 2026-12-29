@@ -1864,11 +1864,26 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('plugin-market:author-installations', pluginId),
     reviewTarget: (request: import('../shared/pluginMarket').PluginReviewTargetRequest): Promise<import('../shared/pluginMarket').PluginReviewTarget> =>
       ipcRenderer.invoke('plugin-market:review-target', request),
-    reviews: (target: import('../shared/pluginMarket').PluginReviewTarget, cursor: string | null = null, textOnly = false): Promise<import('@cindy/plugin-protocol').PluginReviewsPage> =>
-      ipcRenderer.invoke('plugin-market:reviews:v3', target, cursor, textOnly).catch((error: unknown) => {
+    reviews: (
+      target: import('../shared/pluginMarket').PluginReviewTarget,
+      cursor: string | null = null,
+      textOnly = false,
+      options?: { unreplied?: boolean; sort?: 'latest' | 'activity' },
+    ): Promise<import('@cindy/plugin-protocol').PluginReviewsPage> =>
+      ipcRenderer.invoke('plugin-market:reviews:v4', target, cursor, { textOnly, ...options }).catch((error: unknown) => {
         if (extractIpcError(error)?.code !== 'UNSUPPORTED_CAPABILITY') throw error;
-        return ipcRenderer.invoke('plugin-market:reviews', target, cursor);
+        return ipcRenderer.invoke('plugin-market:reviews:v3', target, cursor, textOnly).catch((fallbackError: unknown) => {
+          if (extractIpcError(fallbackError)?.code !== 'UNSUPPORTED_CAPABILITY') throw fallbackError;
+          return ipcRenderer.invoke('plugin-market:reviews', target, cursor);
+        });
       }),
+    feedback: (target: import('../shared/pluginMarket').PluginReviewTarget | null, ids: string[], page?: import('@cindy/plugin-protocol').FeedbackOptions): Promise<import('@cindy/plugin-protocol').ReviewFeedback[] | null> =>
+      ipcRenderer.invoke('plugin-market:feedback', target, ids, ...(page ? [page] : [])).catch((error: unknown) => {
+        if (extractIpcError(error)?.code === 'UNSUPPORTED_CAPABILITY') return [];
+        throw error;
+      }),
+    writeFeedback: (target: import('../shared/pluginMarket').PluginReviewTarget | null, input: import('@cindy/plugin-protocol').FeedbackWrite): Promise<boolean> =>
+      ipcRenderer.invoke('plugin-market:feedback-write', target, input),
     myReview: (target: import('../shared/pluginMarket').PluginReviewTarget): Promise<import('@cindy/plugin-protocol').MyPluginReviewResponse> =>
       ipcRenderer.invoke('plugin-market:my-review', target),
     putMyReview: (target: import('../shared/pluginMarket').PluginReviewTarget, input: Pick<import('@cindy/plugin-protocol').PutMyPluginReview, 'anonymous' | 'stars' | 'text'>): Promise<import('@cindy/plugin-protocol').PutMyPluginReviewResponse> =>
@@ -5804,6 +5819,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   worktreeStorageOverview: (): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse> => ipcRenderer.invoke('worktree:storage-overview'),
   worktreeStorageOverviewV2: (refreshSizes: boolean, cacheOnly?: boolean): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse> => ipcRenderer.invoke('worktree:storage-overview:v2', refreshSizes, ...(cacheOnly === true ? [true] : [])),
   worktreeStorageOverviewV3: (refreshSizes: boolean, cacheOnly?: boolean, viewId?: string, baseRepo?: string, page?: import('../shared/worktreeWorkspaceClutter').WorktreeStoragePageRequest): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse> => ipcRenderer.invoke('worktree:storage-overview:v3', refreshSizes, ...(viewId ? [cacheOnly === true, viewId, ...(page ? [baseRepo ?? null, page] : baseRepo ? [baseRepo] : [])] : cacheOnly === true ? [true] : [])),
+  worktreeDependencyStatus: (sessionId: string): Promise<import('../shared/worktreeDependencies').WorktreeDependencyStatus> =>
+    ipcRenderer.invoke('worktree:dependencies:status', sessionId),
+  worktreeDependencyControl: (req: import('../shared/worktreeDependencies').WorktreeDependencyControl): Promise<import('../shared/worktreeDependencies').WorktreeDependencyStatus> =>
+    ipcRenderer.invoke('worktree:dependencies:control', req),
   worktreeListBranches: (req: { baseRepo: string }): Promise<unknown> =>
     ipcRenderer.invoke('worktree:list-branches', req),
   worktreeListSparseProfiles: (req: {

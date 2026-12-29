@@ -2,7 +2,7 @@ import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON, readAcpActionReq
 import { readProviderErrorDetails } from './errorDiagnosisPrompt';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { isProviderSafetyRefusalError } from '@cindy/maker-shared/error-redaction';
-import { hasPendingSessionInterruption, type SessionInterruptionState } from '@cindy/maker-shared/session-activity';
+import { pendingSessionInterruptionKind, type SessionInterruptionState } from '@cindy/maker-shared/session-activity';
 import { readModelRecoveryAction } from '@cindy/maker-shared/agent-input-projection';
 import {
   APP_EXIT_INTERRUPTED_REASON,
@@ -110,7 +110,7 @@ export function resolveSessionTailBanner(input: ResolveSessionTailBannerInput): 
 
   if (!input.sessionMetadataSyncedForConnection) return null;
   if (input.interruptAcked || !input.session) return null;
-  return hasPendingSessionInterruption(input.session) ? { kind: 'interrupted' } : null;
+  return pendingSessionInterruptionKind(input.session) === 'interrupted' ? { kind: 'interrupted' } : null;
 }
 
 interface ErrorTailMessage {
