@@ -115,10 +115,11 @@ function checkRunKey(node: PrCheckRunIdentity): string | null {
   const workflowRun = node.checkSuite?.workflowRun;
   if (workflowRun || slug === 'github-actions') {
     const workflowId = workflowRun?.workflow?.databaseId;
-    if (typeof workflowId !== 'number' || !Number.isSafeInteger(workflowId)) return null;
-    return [slug, workflowId, node.name].join('\u0000');
+    const event = typeof workflowRun?.event === 'string' ? workflowRun.event.trim() : '';
+    if (typeof workflowId !== 'number' || !Number.isSafeInteger(workflowId) || !event) return null;
+    return [slug, workflowId, event, node.name].join('\u0000');
   }
-  return [slug, '', node.name].join('\u0000');
+  return [slug, '', '', node.name].join('\u0000');
 }
 
 export function supersededPrCheckRuns<Node extends PrCheckRunIdentity>(nodes: readonly Node[]): Set<Node> {

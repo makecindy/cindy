@@ -195,6 +195,8 @@
   "mailAttaching": "正在添加附件…",
   "mailAttachFailed": "附件未能添加，请检查连接后重试。",
   "mailAttachTooLarge": "单个邮件附件不能超过 16 MB。",
+  "mailBodyTooLong": "正文超出长度上限，请删减后再发送。",
+  "mailBodyInvalidCharacter": "正文包含不支持的控制字符，请移除后再发送。",
   "mailRemoveAttachment": "移除 {{name}}",
   "management": {
     "checkResult": "核实结果",

@@ -849,6 +849,7 @@ const profileOccupancy = await startHostProfileCutover(profileDir, cutoverStartu
     if (exitCode !== undefined) process.exit(exitCode);
     throw error;
   });
+const runtimeAdmission = profileOccupancy.runtimeAdmission;
 if (managedPhase === 'preflight') {
   profileOccupancy.release();
   serviceLease.release();
@@ -1708,7 +1709,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   const pluginOwner = activeOwnerScopeKey();
   const completeLiveStartup = liveRuntime.beginStartup();
   const completeWave4Startup = await wave4.beginStartup();
-  const startupLease = profileOccupancy.admission;
+  const startupLease = runtimeAdmission;
   const databaseEpoch = ownerDatabaseEpoch;
   const originalDatabase = getCurrentDbClientSnapshot();
   const credentials = await createCredentialStore({ userDataDir: dataDir,
@@ -1923,11 +1924,11 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     groupRooms: {
       profile: dataDir,
       realm: () => account.realm ?? resolveHostRegion(),
-      admission: () => profileOccupancy.admission,
+      admission: () => runtimeAdmission,
       groupEntry: () => groupEntry,
     },
     admission: taskWriteAdmission,
-    lease: () => sessionControlAdmission?.current() ?? profileOccupancy.admission,
+    lease: () => sessionControlAdmission?.current() ?? runtimeAdmission,
     readOwnerStamp: readSessionOwnerStamp,
     platform: () => platformClient,
     drafts: sessionDraftPorts,
@@ -2075,6 +2076,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       isTaskCardOpener: (id, target) => groupEntry?.isTaskCardOpener(id, target) === true,
       handoff: () => groupTaskHandoff, authority: hostGroupTools, deviceId: () => currentDeviceId,
       readSource: async id => sessionStorage?.get(id),
+      authorizeOrdinarySessionSend: (target, caller) =>
+        orca ? orca.peerCollabHub.authorizeOrdinarySessionSend(target, caller) : Promise.resolve({ allowed: true as const }),
     }),
     listActiveSessionIds: () => {
       const running = [...listHostInTurnSessionIds(), ...inputQueue.listSessionsPreparingHandoffFirstInput()];
@@ -2157,7 +2160,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       modelGroups: () => hostModelGroups, auxiliaryModels: () => hostAuxiliaryModels }),
     cindyImages: createHostPluginCindyImagePorts({ modelAccess: () => modelAccess,
       holdGeneration: () => inputQueue.profileHoldGeneration(), assertWritable: () => assertHostIpcWritable() }),
-    cindyVideos: createHostPluginCindyVideoPorts({ modelAccess: () => modelAccess,
+    cindyVideos: createHostPluginCindyVideoPorts({ gatewayMedia: sessionControlAdmission ? () => modelServices.gatewayMedia : undefined, modelAccess: () => modelAccess,
       holdGeneration: () => inputQueue.profileHoldGeneration(), assertWritable: () => assertHostIpcWritable() }),
     cindyTextModels: createHostPluginCindyTextModelPorts({ graph: () => agentGraph, gatewayMedia: () => modelServices.gatewayMedia, modelAccess: () => modelAccess, auxiliaryModels: () => hostAuxiliaryModels, readCustomProviderKey: (providerId, agentKind) => providerConfig?.readKey(providerId, agentKind) ?? null, pricing: () => usagePricing.getGatewayModelPricing(), holdGeneration: () => inputQueue.profileHoldGeneration(), assertWritable: () => assertHostIpcWritable() }),
     cindySearch: createHostPluginCindySearchPorts({ gatewayMedia: () => modelServices.gatewayMedia, modelAccess: () => modelAccess,
@@ -2968,7 +2971,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     im: { official: captureOfficialIm },
   }, {
     ownerId, accountEpoch, accountRealm, fallbackRegion: resolveHostRegion, startupLease, originalDatabase,
-    originalGraph: agentGraph, readCurrent: () => ({ graph: agentGraph, lease: profileOccupancy.admission }),
+    originalGraph: agentGraph, readCurrent: () => ({ graph: agentGraph, lease: runtimeAdmission }),
     queue: inputQueue as Pick<typeof taskWriteAdmission, 'profileHoldGeneration'>,
     worktrees: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(dataDir),
     assertWritable: assertHostIpcWritable, registerWave4OwnerPorts: wave4.registerOwnerPorts, captureWave4: wave4.capture,
@@ -3299,7 +3302,7 @@ const ensureHostAttachedWorktreeReady = (sessionId: string, workingDir: string) 
     assertWritable: assertHostIpcWritable,
     profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
   });
-const sessionControlAdmission = createSessionControlAdmission(profileOccupancy.admission,
+const sessionControlAdmission = createSessionControlAdmission(runtimeAdmission,
   () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp(), onAppSessionInvalidated);
 const inputQueue = createInputQueue({
   getLocalDeviceId: () => currentDeviceId,
@@ -3343,7 +3346,10 @@ const inputQueue = createInputQueue({
     isSessionRestarting: (id: string) =>
       (agentGraph?.gatewayRestart.isSessionRestarting(id) ?? false)
       || (agentGraph?.deferredCodexRestart.isSessionRestarting(id) ?? false),
-    afterTurnSettled: () => {
+    afterTurnSettled: (sessionId: string) => {
+      if (!inputQueue.isTurnRunning(sessionId)) {
+        platformTools?.browser.clearEmbeddedBrowserMarksForSession(sessionId);
+      }
       agentGraph?.gatewayRestart.onSessionSettled();
       agentGraph?.deferredCodexRestart.onSessionSettled();
       void hostSsh?.management?.afterTurnSettled().catch(() => {});
@@ -3642,6 +3648,7 @@ const hostScheduler = createHostScheduler({
     modelGroupStart: {
       prepare: (...args) => hostModelGroups.sessionStart.prepare(...args),
       attach: (...args) => { hostModelGroups.sessionStart.attach(...args); },
+      readSourceBinding: (...args) => hostModelGroups.readActiveBinding(...args),
     },
     broadcastCreated: (sessionId) => sessionDraftPorts.emitSessionCreated(sessionId),
   }),
@@ -3923,6 +3930,8 @@ const hostSessionControl = createHostSessionControl({
   },
   detachSessionModelGroup: async (id, beforeMutation) =>
     (await hostModelGroups.handlers.unbindSession({ sessionId: id }, undefined, beforeMutation)).unbound,
+  authorizeSessionQueueRead: (id, caller) =>
+    orca ? orca.peerCollabHub.authorizeSessionQueueRead(id, caller) : Promise.resolve({ allowed: true as const }),
   assertLocalOrcaExecution: async (id, row) => {
     if (!orca) throw new Error('Collaboration runtime is unavailable');
     await orca.assertLocalExecution(id, row);
@@ -4357,7 +4366,7 @@ function runtimeCreatePorts(): HostRuntimeSessionCreatePorts {
 }
 
 const liveRuntime = createLiveRuntimePorts({
-  lease: () => profileOccupancy.admission, holdGeneration: inputQueue.profileHoldGeneration,
+  lease: () => runtimeAdmission, holdGeneration: inputQueue.profileHoldGeneration,
   assertWritable: assertHostIpcWritable, device: () => deviceLink, memory: () => makerMemory, gateway: () => pluginGateway,
   pluginRevision(id, namespace) {
     const roster = plugins?.readOnlyRoster();
@@ -4427,7 +4436,7 @@ const hostCompanionImCleanup = assembleHostCompanionImCleanup({
 const wave4 = createWave4RuntimeOwners({
   signedOut: wave4Wiring.signedOut,
   ...taskWriteAdmission, profileDir, instanceId,
-  admission: () => profileOccupancy.admission,
+  admission: () => runtimeAdmission,
   heldReason: hostWriteRefusal,
   captureDocument: (req, lease) => hostConfirmations?.captureDocument(req, readSessionOwnerStamp, lease) ?? null,
   sweepDeletedConnections: hostCompanionImCleanup.sweepDeletedConnections,
@@ -4523,7 +4532,7 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
   get ownerConfirmations() { return hostConfirmations; },
   get modelAccessSync() { return modelServices.modelAccessSync(); },
   gatewayMedia: modelServices.gatewayMedia,
-  admission: profileOccupancy.admission, documentScope: null, sessionControlAdmission,
+  admission: runtimeAdmission, documentScope: null, sessionControlAdmission,
   applySessionModelPreference, assertHostIpcWritable, canPublishSkillhub, companionCloudReads, companionProfilePorts,
   companionAutomations: {
     automationLoader: () => hostScheduler.companionAutomationLoader(),
@@ -5038,6 +5047,7 @@ const serverDeps = {
     options,
     deviceLink ? () => deviceLink!.getSessionActivityMap() : undefined,
     () => hostWorktreeProvisioning?.listSnapshots() ?? [],
+    deviceLink ? () => deviceLink!.getPublishableActivityMap() : undefined,
   ),
   refreshAuth: async () => {
     const ok = await refreshAuthSession();
@@ -6907,6 +6917,7 @@ function startDeviceLink(): void {
   });
   deviceLink = hostSettingsObservation.start(hook => createHostDeviceLink({
     ...hook,
+    unattended: !!unattended,
     maintenance,
     remotePluginCalls: () => pluginGateway,
     providerDirectory: { services: hostWiringServices, link: () => deviceLink, realm, shareSession: () => sharedModelSource.directorySession },

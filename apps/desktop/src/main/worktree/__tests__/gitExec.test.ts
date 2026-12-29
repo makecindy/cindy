@@ -40,6 +40,7 @@ vi.mock('../../workdir-probe-host/index.js', () => ({
 }));
 
 import { detectCwd, resetDetectCwdGitAvailabilityCacheForTests } from '../detectCwd';
+import { classifyError } from '../errorClassifier';
 import { resetMacGitProbeDiagnosticsForTests } from '../macGitProbe';
 import { probeMultiboxVersion, setMultiboxProbeCacheEnabledForTests } from '../multibox';
 import { createReadOnlyGitBudget, readOnlyGitExec } from '../readOnlyGit';
@@ -838,6 +839,81 @@ describe('macOS Git discovery', () => {
     }
     expect(mocks.execFile.mock.calls.filter(([file]) => file === '/usr/bin/xcode-select'))
       .toHaveLength(selected === '/usr/bin/git' ? 1 : 0);
+  });
+
+  describe('developer tools checks on a busy Mac', () => {
+    function installSlowDeveloperToolsCheck(toolsMs: number, selectedGitMs: number) {
+      setPlatform('darwin');
+      resetDetectCwdGitAvailabilityCacheForTests();
+      vi.stubEnv('PATH', '/fixture/bin');
+      vi.stubEnv('DEVELOPER_DIR', `/fixture/busy-${toolsMs}-${selectedGitMs}`);
+      mocks.execFile.mockImplementation((file, argv, options, callback: ExecCb) => {
+        if (argv[2] === 'git-path-probe') {
+          callback(null, '0 apple\n', '');
+          return new EventEmitter();
+        }
+        const [delay, stdout] = file === '/usr/bin/xcode-select' ? [toolsMs, '/Developer\n'] : [selectedGitMs, ''];
+        if (delay < options.timeout) setTimeout(() => callback(null, stdout, ''), delay);
+        else {
+          setTimeout(() => callback(Object.assign(new Error('timed out'), {
+            code: null, killed: true, signal: 'SIGTERM',
+          }), '', ''), options.timeout);
+        }
+        return new EventEmitter();
+      });
+      mocks.spawn.mockImplementation(() => {
+        const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+        queueMicrotask(() => {
+          child.stdout.emit('data', Buffer.from('/project\nmain\n.git\n.git\n'));
+          child.emit('close', 0, null);
+        });
+        return child;
+      });
+    }
+
+    const developerToolsChecks = () =>
+      mocks.execFile.mock.calls.filter(([file]) => file === '/usr/bin/xcode-select').length;
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      resetDetectCwdGitAvailabilityCacheForTests();
+    });
+
+    it('waits for slow checks and shares one that is still running', async () => {
+      installSlowDeveloperToolsCheck(3_000, 4_000);
+      const first = detectCwd('/project');
+      await vi.advanceTimersByTimeAsync(6_000);
+      const second = detectCwd('/another');
+      await vi.advanceTimersByTimeAsync(1_000);
+      const repository = { gitInstalled: true, isGitRepo: true, currentBranch: 'main' };
+      await expect(first).resolves.toMatchObject(repository);
+      await expect(second).resolves.toMatchObject(repository);
+      expect(developerToolsChecks()).toBe(1);
+      expect(mocks.logger.warn).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(4_999);
+      await detectCwd('/cached');
+      expect(developerToolsChecks()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      const refreshed = detectCwd('/refreshed');
+      await vi.advanceTimersByTimeAsync(7_000);
+      await expect(refreshed).resolves.toMatchObject(repository);
+      expect(developerToolsChecks()).toBe(2);
+    });
+
+    it('reports a Git timeout without launching Apple Git when a check never finishes', async () => {
+      installSlowDeveloperToolsCheck(0, Number.POSITIVE_INFINITY);
+      const [result] = await Promise.all([
+        Promise.allSettled([detectCwd('/project')]),
+        vi.advanceTimersByTimeAsync(10_000),
+      ]);
+      const reason = (result[0] as PromiseRejectedResult).reason;
+      expect(reason).toBeInstanceOf(GitExecError);
+      expect(reason).toMatchObject({ timedOut: true });
+      expect(classifyError({ stderr: reason.stderr, cause: reason, timedOut: reason.timedOut }))
+        .toMatchObject({ message: 'Git 操作超时' });
+      expect(mocks.spawn).not.toHaveBeenCalled();
+    });
   });
 
   it('returns unknown for stalled PATH checks and advances the next directory', async () => {

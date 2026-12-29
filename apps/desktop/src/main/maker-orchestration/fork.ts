@@ -11,7 +11,6 @@ import { isClaudeSessionOwnerRefusedError } from '@cindy/maker-shared/error-reda
 
 import { isCompanionShadowed } from '../companion-cloud/homes.js';
 import { assertCindyMakeSessionAvailable } from '../cindy-make/featureGate.js';
-import { parseProviderShareAgentDeviceId } from '../device-link/providerShareGuestCore.js';
 import type { remoteBackgroundInvoke } from '../device-link/index.js';
 import { forkRemoteAgentSession } from '../remote-agent/controller/fork.js';
 import { remoteAgentInvoker } from '../remote-agent/controller/runClient.js';
@@ -1464,7 +1463,6 @@ async function forkSessionAtMessage(
     const forkRemote = async () => {
       const ownerRoute = forkSource.agentDeviceId!;
       options.beforeEffect?.();
-      if (parseProviderShareAgentDeviceId(ownerRoute)) options.setSideChatRetryable?.(false);
       const location = await ports.sharedTask.authorizeHistory(ownerRoute, sourceSessionId, agentKind, forkSource.model,
         undefined, undefined, undefined, options.beforeEffect);
       let childGeneration: string | undefined;
@@ -1472,6 +1470,7 @@ async function forkSessionAtMessage(
         const deviceId = parseProviderSharePeer(location.target)?.deviceId;
         if (!deviceId) throw new Error('[REMOTE_AGENT_INVALID] invalid shared history executor');
         options.beforeEffect?.();
+        options.setSideChatRetryable?.(false);
         const child = await ports.sharedTask.authorizeExecutor(ownerRoute, newSessionId, agentKind, forkSource.model, deviceId, options.beforeEffect ?? true);
         childGeneration = child.generation;
       }

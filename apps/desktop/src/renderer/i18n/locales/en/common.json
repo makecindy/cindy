@@ -989,13 +989,15 @@
       "visibilityTitle": "Shared Information",
       "visibilityNote": "Applies to everyone using this shared provider. Turning off viewing permissions does not affect model use.",
       "allowQuota": "Allow Viewing Remaining Allowance",
+      "allowQuotaDescription": "Invitees can see the remaining allowance for each anonymous account. If they share this provider as part of a group, others may see these allowances too.",
       "allowUsage": "Allow Viewing Usage Details",
       "saveFailed": "Could not save sharing permissions",
       "quotaTitle": "Remaining Allowance",
       "quotaNote": "This allowance is shared by the account, not reserved for you.",
-      "groupNote": "Accounts are shown separately; percentages are not added. Some accounts may be omitted. Accounts borrowed from others are excluded, and the same account on multiple computers may appear more than once.",
+      "groupNote": "Accounts are anonymous and percentages are shown separately. An account used on multiple computers may appear more than once.",
       "account": "Account {{number}}",
-      "noOwnAccounts": "This group has no owned accounts whose allowance can be shared",
+      "partialQuota": "Some allowances have not been shared or are temporarily unavailable.",
+      "noQuota": "No account allowances are available to view right now.",
       "usageNote": "Historical usage includes the owner and current users. Amounts are estimates.",
       "relayNote": "Relayed usage is grouped separately because the end users are unknown. It is not counted as the owner’s own usage.",
       "relay": "Relayed Usage",
@@ -1086,6 +1088,12 @@
           "computer": "Computer in the group",
           "parties": "People"
         }
+      },
+      "search": {
+        "party": "Search people",
+        "computer": "Search computers",
+        "model": "Search models",
+        "empty": "No matches"
       },
       "stack": {
         "aria": "Color the bars by",
@@ -3488,6 +3496,22 @@
       "harnessUpdateAvailable": "Update available",
       "harnessCheck": "Check for updates",
       "harnessCheckedAt": "Last checked: {{time}}",
+      "harnessUninstallButton": "Uninstall {{name}}",
+      "harnessCleanupResidualButton": "Clean up remaining files",
+      "harnessUninstallTitle": "Uninstall {{name}}",
+      "harnessUninstallDescription": "This removes Cindy’s local {{name}} CLI files, stops any running local sessions using {{name}}, and turns off automatic background downloads. You can reinstall it here anytime.",
+      "harnessUninstallConfirm": "Uninstall {{name}}",
+      "harnessUninstalling": "Uninstalling…",
+      "harnessUninstalledToast": "{{name}} uninstalled and automatic downloads turned off",
+      "harnessUninstallPartialToast": "Automatic downloads for {{name}} are turned off, but some files are still in use. Restart Cindy and uninstall again to finish cleanup.",
+      "harnessUninstallFailed": "Could not uninstall {{name}}. Try again later.",
+      "harnessUninstalledFootnote": "Uninstalled from this computer. Automatic downloads are turned off.",
+      "harnessEnvDisabledFootnote": "Disabled by environment variable. Automatic downloads are turned off.",
+      "harnessInstallButton": "Install {{name}}",
+      "harnessInstalling": "Installing…",
+      "harnessInstalledToast": "{{name}} installed",
+      "harnessInstallFailed": "Could not install {{name}}. Check your network and try again.",
+      "harnessUninstalledError": "Uninstalled from this computer. Reinstall it in Settings → About to use it.",
       "logsDirLabel": "Logs directory",
       "openLogsDir": "Open",
       "openLogsDirTooltip": "Open the logs directory in the system file manager",
@@ -3603,7 +3627,8 @@
       "version": {
         "loading": "Detecting…",
         "notReady": "Not ready yet",
-        "unknown": "Unknown"
+        "unknown": "Unknown",
+        "uninstalled": "Uninstalled"
       },
       "storage": {
         "dialogueDirectoryTitle": "Chat workspace",
@@ -4451,7 +4476,41 @@
       "timeRange7d": "Last 7 days",
       "timeRange30d": "Last 30 days",
       "quickSelect7d": "Select last 7 days ({{count}})",
-      "quickSelectExistingDir": "Only existing folders"
+      "quickSelectExistingDir": "Only existing folders",
+      "original": {
+        "title": "Open Original Conversations",
+        "description": "Conversations your plugin engines keep themselves. They are read only when you expand an engine. Unlike an import, continuing one in Cindy writes back to the original conversation.",
+        "refresh": "Refresh List",
+        "loading": "Reading conversations…",
+        "empty": "No conversations to show",
+        "notListable": "This engine doesn’t provide a conversation list.",
+        "cannotContinue": "This engine only lists its conversations. It doesn’t offer a way to continue them, so they can’t be opened in Cindy.",
+        "truncated": "The list is incomplete. Only the conversations read so far are shown.",
+        "copied": "Copy already imported",
+        "open": "Open Original",
+        "openTask": "Show in Cindy",
+        "more": "Show More",
+        "confirm": {
+          "title": "Open the original conversation?",
+          "body": "Continuing in Cindy writes back to the original conversation in {{engine}}. If it’s running somewhere else, let it finish first."
+        },
+        "issue": {
+          "engine-unavailable": "This engine isn’t available right now. Check it in Settings → Providers, then try again.",
+          "signed-out": "This engine needs you to sign in again. Sign in, then try again.",
+          "timeout": "The engine didn’t respond in time. Try again.",
+          "not-listed": "This conversation is no longer in the list. Refresh the list.",
+          "missing-dir": "The original folder no longer exists, so this conversation can’t be opened.",
+          "directory-unconfirmed": "Couldn’t confirm that the original folder exists. Try again.",
+          "cannot-continue": "This engine doesn’t offer a way to continue its conversations.",
+          "other-account": "This one already belongs to another account of this engine, so it can’t be opened with the default account.",
+          "failed": "Couldn’t connect to the original conversation. It hasn’t been changed. Try again."
+        },
+        "marker": {
+          "from": "Original conversation in {{source}} · {{date}}",
+          "shown": "Everything above is from the original conversation. New messages are written back to it.",
+          "unavailable": "Connected to the original conversation, but {{source}} didn’t provide its history, so earlier messages aren’t visible here. New messages are written back to it."
+        }
+      }
     },
     "connections": {
       "codex": {
@@ -6092,6 +6151,10 @@
         "title": "Sync desktop replies to WeChat",
         "hint": "When on, final replies to desktop-local turns in a bound personal WeChat conversation are also sent to its WeChat contact. Progress, tool calls, and errors are not synced."
       },
+      "longTaskProcessingNotice": {
+        "title": "Long-running request reminders",
+        "hint": "When on, personal WeChat periodically sends a “still working on it” notice while a long-running request is in progress. When off, typing status, normal replies, questions and approval requests, and completion or failure notices are unchanged."
+      },
       "unbind": {
         "title": "Unbind personal WeChat?",
         "description": "Unbinding stops messaging, removes local WeChat credentials, and clears unfinished tasks. Existing Cindy sessions, history, and saved attachments remain.",
@@ -6106,7 +6169,8 @@
         "workingDirSaved": "Working directory for new WeChat conversations updated",
         "workingDirReset": "New WeChat conversations now use the default directory",
         "workingDirFailed": "Could not update the working directory. Select it again.",
-        "syncDesktopRepliesFailed": "Could not update desktop reply sync. Try again."
+        "syncDesktopRepliesFailed": "Could not update desktop reply sync. Try again.",
+        "longTaskProcessingNoticeFailed": "Could not update long-running request reminders. Try again."
       },
       "companion": {
         "assigned": "Replies come from the linked buddy",
@@ -10806,7 +10870,7 @@
       "uninstall": "Uninstall",
       "uninstallConfirm": {
         "title": "Uninstall “{{name}}”?",
-        "description": "Its panel and capabilities will be removed. Its layout spot is kept and restored if you install it again.",
+        "description": "Its panel and capabilities will be removed, and this plugin’s settings, sign-in info, and saved files will be permanently deleted. This cannot be undone. Its Library and layout spot are kept; if you install it again, you will need to set it up and sign in again.",
         "cancel": "Cancel"
       },
       "setupGate": {
@@ -12040,6 +12104,7 @@
           "RELEASE_NOTES_REQUIRED": "Not submitted for review: Write one set of release notes in a single language in ghost.json.releaseNotes in the plugin source, install the updated plugin, then submit it for review. Enter translations separately in the marketplace platform.",
           "VERSION_ALREADY_SUBMITTED": "This version was already submitted. Change the version number and install the updated plugin before submitting for review again.",
           "PLUGIN_PENDING_RELEASE_EXISTS": "Another version is under review. View or cancel that review first.",
+          "PLUGIN_PENDING_DELIST_EXISTS": "A delist request is under review for this plugin. Wait until it finishes before submitting a new version.",
           "CONTRIBUTION_PACKAGE_CHANGED": "The installed plugin changed after the summary was shown. Refresh and check it again.",
           "PLUGIN_DISABLED_BY_ADMIN": "Unlisted by an admin. Only an admin can list it again.",
           "PLUGIN_REVIEW_REQUIRED": "No approved version yet, so it can't be listed.",
@@ -12090,6 +12155,23 @@
         "refreshSummary": "Check again",
         "versionConsumedHint": "Once a submission is accepted for review, its version number cannot be reused, even after cancellation or rejection.",
         "cancelReview": "Cancel this review",
+        "delist": {
+          "more": "More actions",
+          "action": "Request delisting",
+          "confirm": "Submit request",
+          "impact": "Once approved, new installs and updates from the marketplace will stop. Installed copies and data will remain.",
+          "reason": "Reason for delisting",
+          "selectReason": "Select a reason",
+          "maintenance": "Maintenance ended",
+          "replacement": "Replaced",
+          "mistake": "Published by mistake",
+          "security": "Security or privacy issue",
+          "other": "Other",
+          "placeholder": "Explain your reason. Leave out secrets and personal information.",
+          "reviewing": "Delisting under review",
+          "submitted": "Delisting request submitted",
+          "rejected": "Delisting request declined"
+        },
         "cancelReviewTitle": "Cancel review of {{name}} {{version}}?",
         "cancelReviewDescription": "The currently listed version stays available. Version {{version}} has been submitted and cannot be submitted again. Use a new version number.",
         "keepReview": "Keep review",
@@ -14292,6 +14374,7 @@
     "browser": {
       "newTab": "New tab",
       "audible": "Playing audio",
+      "agentControlling": "Agent is controlling this tab",
       "urlPlaceholder": "Enter URL or search",
       "goBack": "Back",
       "goForward": "Forward",
@@ -15206,7 +15289,6 @@
       "doneCount_one": "{{count}} done",
       "doneCount_other": "{{count}} done",
       "recentTasks": "Recent sessions",
-      "silentTasks": "Silent sessions",
       "channelSessions": "Channel sessions",
       "activeTasksHint": "Viewing results does not complete a session.",
       "unread": "Unread result",
@@ -15461,6 +15543,7 @@
       "actionFailed": "The action did not finish. Try again shortly.",
       "deleteFailed": "The buddy was not deleted.",
       "localCopyDeleted": "Only the buddy’s copy on this computer was deleted.",
+      "importedAutomationsNotRestored": "These automations in the original app were not restored: {{names}}.",
       "restart": "Restart buddy",
       "restartDescription": "Stop the current run and prepare a fresh start. Conversation history, memories, and files are kept.",
       "restarting": "Restarting…",
@@ -17557,7 +17640,8 @@
       "you": "You",
       "rootNotLoaded": "The original message is not in the loaded history",
       "rootUnavailable": "The original message is no longer in this chat, so a thread can’t start here",
-      "openFailed": "The thread didn’t open. Try again."
+      "openFailed": "The thread didn’t open. Try again.",
+      "empty": "No threads yet"
     },
     "projects": {
       "title": "Linked Projects",
@@ -17672,7 +17756,7 @@
         "remoteOffline": "{{device}} is offline. Bring it online and try again.",
         "remoteControlOff": "{{device}} does not allow remote control.",
         "remoteMainTaskUnavailable": "The target buddy’s main session is unavailable. Open {{target}} on {{device}}, then try again.",
-        "remoteModelUnavailable": "Set an available default buddy model on {{device}}, then try again.",
+        "remoteModelUnavailable": "On {{device}}, go to Providers → Smart routing → Buddy models. Choose an available default model, then try copying the buddy again.",
         "cindyBlocked": "Default Cindy identity cannot be copied across computers.",
         "failed": "Could not copy “{{name}}” configuration to {{device}}. Try again.",
         "partialRemoteCreate": "Created “{{createdName}}” on “{{device}}”, but applying its settings failed. Confirm below to retry updating it."
@@ -20724,6 +20808,9 @@
       "networkRecoveryAutoContinue": "Continues automatically when network returns",
       "networkRecoveryRemoteDeviceAutoContinue": "Continues automatically when device reconnects",
       "networkRecoveryAutoContinueTitle": "This session will continue automatically once connectivity returns, unless you handle it first",
+      "remoteRunWaiting": "The run was interrupted. Waiting for the computer it was running on to recover, then the original conversation will continue.",
+      "remoteRunEnded": "The run was interrupted. If it does not continue on its own, you can continue the original conversation manually.",
+      "remoteRunManual": "The run was interrupted and will not continue on its own. Check the existing results, then continue the original conversation manually.",
       "usageLimitReached": "This model account has reached its usage limit",
       "usageLimitReachedWithReset": "This model account has reached its usage limit. Usage is expected to reset at {{resetAt}}.",
       "usageLimitReachedNoReset": "This model account has reached its usage limit. Wait for the limit to reset, or switch to another model before retrying.",
@@ -20840,7 +20927,8 @@
       "usageLimitReachedWithProvider": "Your {{provider}} account has reached its usage limit",
       "usageLimitReachedWithResetWithProvider": "Your {{provider}} account has reached its usage limit. Expected to reset at {{resetAt}}.",
       "usageLimitReachedNoResetWithProvider": "Your {{provider}} account has reached its usage limit. Wait for the limit to reset or switch to another model.",
-      "invalidEncryptedContentWithProvider": "{{provider}} cannot read some encrypted history from earlier turns. Switch back to the original provider or continue in a new session."
+      "invalidEncryptedContentWithProvider": "{{provider}} cannot read some encrypted history from earlier turns. Switch back to the original provider or continue in a new session.",
+      "acpPolicyRefusal": "The engine declined this turn under its access policy."
     },
     "backgroundActivity": {
       "status": "Background subtasks running, still consuming model usage…",
@@ -20938,6 +21026,37 @@
       "dismissTitle": "Dismiss past failure notice"
     },
     "worktreeCheckoutPending": "Workspace {{workspace}} is pending checkout. Git creates branch {{branch}} at checkout. The read-only snapshot limits plugin calls and web access and blocks desktop actions. Ask Cindy to check out the workspace and continue here. Missing tools alone say nothing about plugin installation, permissions or gateway status.",
+    "worktreeCheckoutRecovery": "For external queries over SSH or other tools, request an isolated copy in this session and confirm checkout. Your current permissions still apply.",
+    "worktreeCheckoutInsert": "Insert checkout request",
+    "worktreeCheckoutRequest": "Request an isolated copy so I can continue my external query with the tools I requested.",
+    "worktreeCheckoutInsertFailed": "Couldn’t insert the request. Try again when the input box is available.",
+    "worktreeDependencies": {
+      "label": "Dependency setup",
+      "approvalTitle": "Set up dependencies for this worktree?",
+      "changedTitle": "Dependencies or install scripts changed. Set up again?",
+      "approvalDescription": "Based on {{lockfile}}, this command will run in the background. Install scripts from the project and its packages may run too. Your session doesn’t wait for it.",
+      "checkLimit": "If you allow this, this computer remembers your choice for the project. You’ll be asked again when the command, lockfile, configuration, install scripts, or files those scripts call directly change. Other files that those files load aren’t checked.",
+      "approve": "Allow and set up",
+      "skip": "Not this time",
+      "showScripts": "Show project install scripts ({{count}})",
+      "hideScripts": "Hide install scripts",
+      "moreScripts": "{{count}} more not listed",
+      "queued": "Waiting to set up dependencies…",
+      "running": "Setting up dependencies…",
+      "cancel": "Cancel",
+      "done": "Dependencies are ready",
+      "cancelled": "Dependency setup canceled",
+      "canContinue": "Your session can continue as usual.",
+      "retry": "Retry",
+      "dismiss": "Dismiss",
+      "actionFailed": "That didn’t work. Try again.",
+      "failures": {
+        "missingManager": "{{manager}} wasn’t found, so dependencies couldn’t be set up. Install it, then retry.",
+        "timeout": "Dependency setup took more than 30 minutes and was stopped.",
+        "exit": "Dependencies aren’t ready: the install command failed.",
+        "start": "Dependencies aren’t ready: the install command couldn’t start."
+      }
+    },
     "worktreeRestoreBanner": {
       "text": "This session's worktree “{{name}}” has been cleaned up (directory missing).",
       "textAutoRestoreFailed": "Worktree “{{name}}” couldn't be restored automatically when your message was sent: {{message}}.",
@@ -21983,6 +22102,8 @@
       "mailRemoveAttachment": "Remove {{name}}",
       "mailUpdated": "Draft updated (read-only)",
       "mailLegacy": "Draft history (read-only)",
+      "mailBodyTooLong": "Message exceeds the length limit. Shorten it before sending.",
+      "mailBodyInvalidCharacter": "Message contains unsupported control characters. Remove them before sending.",
       "taskAutoArchived": "Archived “{{title}}”",
       "taskAutoArchivedUndo": "Undo",
       "taskAutoArchivePending": "Will archive when you leave this session",
@@ -23637,6 +23758,7 @@
         "menuSave": "Save",
         "menuInsertTable": "Insert table",
         "externalChangeBlocked": "The file changed on disk. Autosave paused; save manually to overwrite.",
+        "externalChangeManualBlocked": "The file changed on disk. Save again to overwrite, or reopen the file to load the latest content.",
         "accessAcl": "Cannot preserve file permissions. Copy your draft, check the file permissions and ACL tools, then retry.",
         "targetChanged": "The file now points to a different location. Your draft is still in the editor. Copy it before reopening the file.",
         "notUtf8": "This file is not UTF-8 encoded, so it was not saved to avoid corrupting it. Copy only the text you added, then edit the file in an editor that supports its encoding.",
@@ -25002,6 +25124,7 @@
       "multiPrompt_one": "Investigate this blocked automation, find the root cause, and identify available fixes:\n\n{{details}}\n\nUse the available automation, subscription usage, provider, and log tools to check current status and healthy alternatives first. Present a clear diagnosis and recommended options so I can confirm in one step before you change automation settings, switch model routes, or re-run it.",
       "multiPrompt_other": "Investigate these {{count}} blocked automations, summarize shared and individual causes, and identify available fixes:\n\n{{details}}\n\nUse the available automation, subscription usage, provider, and log tools to check current status and healthy alternatives first. Present a clear diagnosis and recommended options so I can confirm in one step before you change automation settings, switch model routes, or re-run them."
     },
+    "permissionAutoPaused": "Auto-paused after {{runs}} consecutive runs blocked by unattended permission approval{{tools}}. Switch to Auto-review or approve the tool, then resume the schedule.",
     "groupRunPending": "Run succeeded. Group delivery needs confirmation. Open the automation on its computer.",
     "groupRunHistory": "A result stayed in run history pending group delivery confirmation. Confirmation applies to future runs.",
     "groupConfirmOnDevice": "Open this automation on {{device}} to check the group and sender.",
@@ -26958,7 +27081,8 @@
       "starting": "Starting…",
       "cancel": "Cancel",
       "failed": "Failed to create goal",
-      "busy": "Another goal is already being created. Try again in a moment."
+      "busy": "Another goal is already being created. Try again in a moment.",
+      "attachmentsNotIncluded": "Attachments, images, and page comments in the input box are not included in the goal and will stay in the input box."
     },
     "usageLimitedUntil": "resumes {{time}}",
     "capacityRetryAt": "Retrying at {{time}}",
@@ -27861,7 +27985,7 @@
     },
     "requirements": {
       "platform": "Windows x64, macOS x64/arm64, and Linux x64/arm64 are supported. Build on the corresponding OS.",
-      "git": "Requires working Git 2.x or newer. No GitHub account is needed.",
+      "git": "Requires working Git 2.36 or newer (upgrade Git if older). No GitHub account is needed.",
       "gitLfs": "Requires Git LFS to retrieve large files in the source.",
       "node": "Requires Node.js ≥ 22.12.",
       "pnpm": "Requires pnpm ≥ 10.7 and < 11; 10.33.2 is recommended. Automatic downloads are disabled for this check.",
@@ -29821,6 +29945,7 @@
   "crashDiagnosis": {
     "title": "Cindy exited unexpectedly",
     "description": "Would you like to diagnose what happened? We’ll prepare a session draft with exit details and redacted logs for you to review before sending. An unexpected exit can also result from a forced quit or power loss.",
+    "windowsHangHint": "If Windows Event Viewer shows an AppHang event for Cindy at the time of this exit, the app had stopped responding.",
     "windowProcessKilled": {
       "title": "Cindy’s window process was terminated externally",
       "description": "The window process was forcibly ended by another program or the system, which closed Cindy. Would you like to diagnose what happened? We’ll prepare a session draft with exit details and redacted logs for you to review before sending."
@@ -29970,7 +30095,7 @@
     "title": "Smart routing",
     "description": "Combine sources you already have under Model providers into one choice. Pick it under Smart routing in the model picker and Cindy decides which source to use.",
     "routes": "Routes",
-    "routesDescription": "Combine several sources into one choice. A smart model puts several specific models together and picks one to use. A smart provider merges several accounts or computers of the same provider into one: pick a model as usual and the route decides which one runs it. Providers of the same brand are combined automatically.",
+    "routesDescription": "A smart model picks from the models you specify. A smart provider automatically combines accounts and computers from the same provider. You choose the model, and the route chooses the source. To switch models by time of day, create two smart model routes, then choose “A time of day” under “Exceptions” on the usual route.",
     "sourceCount_one": "{{count}} source",
     "sourceCount_other": "{{count}} sources",
     "strategy": {

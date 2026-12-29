@@ -83,7 +83,8 @@ describe('session Agent switch UI wiring', () => {
     expect(source).toContain('maker.getSessionAgentSwitchIntent(sessionId)');
     expect(source).toContain('maker.switchSessionAgent(');
     expect(source).toContain('remoteSessionStore.applySessionPatch(deviceId, sessionId, sessionAgentSwitchIntentPatch(result))');
-    expect(source).toContain('agentSwitch={sessionAgentSwitchSupported ? {');
+    expect(source).toMatch(/const modelSheetAgentSwitch = useMemo\(\s*\(\) => \(sessionAgentSwitchSupported\s*\? \{/);
+    expect(source).toContain('agentSwitch={modelSheetAgentSwitch}');
     expect(source).toContain('targetAgentKind: modelSheetAgentKind');
     expect(source).toContain('...(agentSwitchIntent ? { agentSwitchIntent: null } : {})');
   });
@@ -139,8 +140,8 @@ describe('session Agent switch UI wiring', () => {
     }
     expect(source).toContain("&& !isSharedTaskPeer(deviceId)");
     expect(source).toContain("Object.prototype.hasOwnProperty.call(currentSession, 'agentDeviceId')");
-    expect(source).toContain(
-      'catalogs: modelSheetRemoteCatalogs,\n                    selectedDeviceId: nextAgentDeviceId,',
+    expect(source).toMatch(
+      /catalogs: modelSheetRemoteCatalogs,\s+selectedDeviceId: nextAgentDeviceId,/,
     );
     expect(source).toContain('providerGroup: remoteProviderGroup,');
     expect(source).toContain(
@@ -190,10 +191,13 @@ describe('session Agent switch UI wiring', () => {
     const source = readSource('app/sessions/[sessionId].tsx');
     expect(source).toContain('agentKind={modelSheetAgentKind}');
     expect(source).toContain('capabilities={modelSheetCapabilities}');
-    expect(source).toContain('flatOptions={orcaRemoteAgentDeviceId ? [] : modelSheetRuntimeOptions.modelOptions}');
-    expect(source).toContain('providers={orcaRemoteAgentDeviceId ? [] : composerDeviceProviders.providers}');
+    expect(source).toContain('const EMPTY_MODEL_OPTIONS: readonly MobileModelOption[] = [];');
+    expect(source).toContain('const EMPTY_PROVIDER_VIEWS: readonly ProviderView[] = [];');
+    expect(source).toContain('flatOptions={orcaRemoteAgentDeviceId ? EMPTY_MODEL_OPTIONS : modelSheetRuntimeOptions.modelOptions}');
+    expect(source).toContain('providers={orcaRemoteAgentDeviceId ? EMPTY_PROVIDER_VIEWS : composerDeviceProviders.providers}');
     expect(source).toContain('providersUnsupported={orcaRemoteAgentDeviceId ? false : composerDeviceProviders.unsupported}');
-    expect(source).toContain('...(agentLocationMovable || orcaRemoteAgentDeviceId');
+    expect(source).toMatch(/const modelSheetRemote = useMemo\(\s*\(\) => \(agentLocationMovable \|\| orcaRemoteAgentDeviceId\s*\? \{/);
+    expect(source).toContain('remote: modelSheetRemote,');
     expect(source).toContain('remoteAgentCatalogs.filter((catalog) => catalog.deviceId === orcaRemoteAgentDeviceId)');
     expect(source).toContain('selectedProviderId={modelSheetSelection.providerId}');
     expect(source).toContain('agentKind={agentSwitchIntent.targetAgentKind}');

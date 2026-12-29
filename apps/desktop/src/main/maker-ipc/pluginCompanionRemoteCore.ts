@@ -304,6 +304,7 @@ export function createPluginCompanionRemote(deps: PluginCompanionRemotePorts) {
       }
       guard();
       if (record(result).accepted !== true) unavailable();
+      homeCache.delete(found.device.deviceId);
     },
   };
 }

@@ -17,6 +17,7 @@ import type { PendingOpenTarget } from './pendingOpen';
 import { formatRemoteSessionSidebarTime } from './sessionList';
 import { SessionRightSpinner } from './SessionRightSpinner';
 import { SESSION_ROW_LONG_PRESS_MS } from './sessionRowGestures';
+import { unreadCountLabel } from './teammateUnread';
 
 export const COMPANION_ROW_HEIGHT = 78;
 export const COMPANION_ROW_AVATAR_SIZE = TEAMMATE_AVATAR.row;
@@ -108,7 +109,7 @@ export function CompanionListRow({
         {mutedLabel ? <BellOff size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.textTertiary} accessibilityLabel={mutedLabel} testID="companion.row.muted" /> : null}
         {unread ? unreadCount !== undefined
           ? <Text style={[styles.unreadCount, mentioned && styles.unreadCountMentioned]} accessibilityLabel={unreadLabel} testID="companion.row.unread">
-            {`${mentioned ? '@ ' : ''}${unreadCount > 99 ? '99+' : unreadCount}`}
+            {`${mentioned ? '@ ' : ''}${unreadCountLabel(unreadCount)}`}
           </Text>
           : <View style={styles.unread} accessibilityLabel={unreadLabel} testID="companion.row.unread" /> : null}
       </View>
@@ -141,7 +142,7 @@ export function CompanionListRow({
   );
 }
 
-function CompanionTime({ iso }: { iso: string }) {
+export function CompanionTime({ iso }: { iso: string }) {
   const styles = useReadingThemedStyles(makeStyles);
   useMinuteNow();
   return <Text numberOfLines={1} style={styles.time}>
