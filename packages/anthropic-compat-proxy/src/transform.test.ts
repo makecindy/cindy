@@ -1113,7 +1113,30 @@ describe('Responses tool audio recovery', () => {
     expect(stripResponsesToolAudioFromBody(rewritten)).toBeNull();
   });
 
-  it('matches only the observed rejection and leaves non-tool or malformed content alone', () => {
+  it('recognizes unsupported audio input without treating other unsupported parameters as audio failures', () => {
+    const rule = createResponsesToolAudioRecoveryRule();
+    const message = 'Audio input is not supported for this request.';
+    const error = { type: 'invalid_request_error', param: 'input', code: 'unsupported_parameter', message };
+    const frame = JSON.stringify({ type: 'error', status: 400, error });
+    expect(rule.matches(frame)).toBe(true);
+    expect(rule.matches(message)).toBe(true);
+    expect(rule.matches(`Bad request\n${frame}`)).toBe(true);
+    expect(rule.matches([error.code, error.type, message].join('\n'))).toBe(true);
+    for (const other of [
+      { ...error, message: 'Audio output is not supported for this request.' },
+      { ...error, message: 'Invalid audio format.' },
+      { ...error, message: 'Unsupported parameter.', detail: message },
+      { ...error, param: 'temperature' },
+      { ...error, code: 'rate_limit_exceeded' },
+      { ...error, type: 'authentication_error' },
+    ]) {
+      expect(rule.matches(JSON.stringify({ error: other }))).toBe(false);
+    }
+    expect(rule.matches(JSON.stringify({ status: 429, error }))).toBe(false);
+    expect(rule.matches(`Previous error: ${message}`)).toBe(false);
+  });
+
+  it('recognizes unavailable audio input and leaves non-tool or malformed content alone', () => {
     const rule = createResponsesToolAudioRecoveryRule();
     expect(rule.matches(JSON.stringify({ error: { type: 'invalid_request_error', param: 'input', message: 'Audio input is not available.' } }))).toBe(true);
     for (const error of ['Invalid audio format.', 'Audio output is not available.', 'invalid_encrypted_content', 'rate limit exceeded']) {

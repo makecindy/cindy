@@ -6301,6 +6301,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         .filter((run) => match(run.controller))
         .map((run) => finishRun(run, 'access-revoked', 'navigation')));
     },
+    async abortSessions(sessions: ReadonlyMap<string, ReadonlySet<string>>): Promise<void> {
+      await Promise.all([...runs.values()]
+        .filter(run => run.trust === 'guest' && run.sessionId !== undefined && sessions.get(run.controller)?.has(run.sessionId))
+        .map((run) => finishRun(run, 'access-revoked', 'navigation')));
+    },
     async abortReshare(match: (controller: string) => boolean, reshareKey: string): Promise<void> {
       await Promise.all([...runs.values()]
         .filter((run) => run.reshareKey === reshareKey && match(run.controller))
