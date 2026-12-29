@@ -744,7 +744,8 @@ export function registerHostDelegatedSync(input: {
   readonly map?: (response: unknown) => unknown;
   readonly fallback?: unknown;
   readonly replyFor?: (event: { returnValue: unknown }, value: unknown) => unknown;
-  readonly ipcMain: { on(channel: string, listener: (event: { returnValue: unknown }) => void): void };
+  readonly onRequest?: (event: { returnValue: unknown }, args: readonly unknown[]) => void;
+  readonly ipcMain: { on(channel: string, listener: (event: { returnValue: unknown }, ...args: unknown[]) => void): void };
 }): HostDelegatedSyncHandle {
   let installed = false;
   let hasValue = false;
@@ -754,7 +755,8 @@ export function registerHostDelegatedSync(input: {
   const ensureListener = () => {
     if (installed) return;
     installed = true;
-    input.ipcMain.on(input.channel, (event) => {
+    input.ipcMain.on(input.channel, (event, ...args) => {
+      if (args.length && input.onRequest) return input.onRequest(event, args);
       const value = hasValue ? current : input.fallback;
       event.returnValue = input.replyFor ? input.replyFor(event, value) : value;
     });

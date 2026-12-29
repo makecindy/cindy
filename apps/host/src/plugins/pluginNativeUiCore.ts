@@ -1,3 +1,6 @@
+import { isDraftAppend } from '@cindy/plugin-protocol';
+import { checkDraftAppend } from '../../../desktop/src/main/mcp-apps/draftAppend.js';
+import type { PluginHostUiEntry } from '../../../desktop/src/main/mcp-apps/pluginSessionCore.js';
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { NativePluginUiState } from '../../../desktop/src/main/mcp-apps/nativeState.js';
 import { parsePluginUiInterests, parsePluginUiUpdates } from '../../../desktop/src/main/mcp-apps/pluginUiInterests.js';
@@ -15,6 +18,7 @@ export interface PluginNativeUiDocument {
 
 export interface HostPluginNativeUiPorts {
   owner(): HostIpcOwnerStamp | null;
+  readHostUi(instanceId: string): PluginHostUiEntry | undefined;
   ghost(instanceId: string): InstalledGhost | undefined;
   deliver(instanceId: string, message: { type: 'ui-consumers'; consumers: PluginUiInterest[] }): void;
 }
@@ -29,9 +33,9 @@ function unavailable(): never {
   throwIpcError('PRECONDITION_FAILED', 'MCP_APP_VIEW_UNAVAILABLE');
 }
 
-function allowedContribution(ghost: InstalledGhost, id: string) {
-  return getApprovedGhostHostUi(ghost)?.contributions?.some(item =>
-    item.id === id && item.position !== 'message.body' && item.position !== 'tool.body') === true;
+function contribution(ghost: InstalledGhost, id: string) {
+  return getApprovedGhostHostUi(ghost)?.contributions?.find(item =>
+    item.id === id && item.position !== 'message.body' && item.position !== 'tool.body');
 }
 
 export function createHostPluginNativeUi(ports: HostPluginNativeUiPorts) {
@@ -44,7 +48,15 @@ export function createHostPluginNativeUi(ports: HostPluginNativeUiPorts) {
   function authority(interest: PluginUiInterest) {
     if (closed) return undefined;
     const ghost = ports.ghost(interest.instanceId);
-    if (!ghost || !allowedContribution(ghost, interest.id)) return undefined;
+    const action = ghost && contribution(ghost, interest.id);
+    if (!ghost || !action) return undefined;
+    if (isDraftAppend(action)) {
+      if (!interest.sessionId || interest.clientId || interest.deviceId) return undefined;
+      const entry = ports.readHostUi(interest.instanceId);
+      if (entry && ghostInstallApprovalToken(entry.ghost.approval) === ghostInstallApprovalToken(ghost.approval) &&
+          entry.host.contributions?.some(item => item.id === interest.id && isDraftAppend(item))) return entry;
+      return undefined;
+    }
     const key = JSON.stringify([interest.instanceId, ghostInstallApprovalToken(ghost.approval), interest.id]);
     let value = authorities.get(key);
     if (!value) authorities.set(key, value = Object.freeze({ key }));
@@ -55,6 +67,20 @@ export function createHostPluginNativeUi(ports: HostPluginNativeUiPorts) {
     initialRevision: Date.now() * 1000,
     owner: () => (closed ? null : pluginNativeUiOwnerKey(ports.owner())) ?? UNAVAILABLE_OWNER,
     authority,
+    staticDraftAppend(interest) {
+      const ghost = ports.ghost(interest.instanceId);
+      const action = ghost && contribution(ghost, interest.id);
+      return !!action && isDraftAppend(action) && !action.dynamicItems;
+    },
+    messageHost(instance, itemTemplateId) {
+      if (!itemTemplateId) return;
+      const ghost = ports.ghost(instance);
+      const action = ghost && contribution(ghost, itemTemplateId);
+      if (!action || !isDraftAppend(action)) return;
+      const host = ports.readHostUi(instance)?.readCurrentHost();
+      if (!host) unavailable();
+      return host;
+    },
     demand(instance, consumers) {
       if (!closed) ports.deliver(instance, { type: 'ui-consumers', consumers });
     },
@@ -73,7 +99,16 @@ export function createHostPluginNativeUi(ports: HostPluginNativeUiPorts) {
   }
 
   return {
-    subscribe(document: PluginNativeUiDocument, epoch: unknown, entries: unknown): { updates: PluginUiStateChange[] } {
+    checkDraft(key: object, args: readonly unknown[]) {
+      const owner = ports.owner();
+      const caller = callers.get(key);
+      const document = caller && documents.get(caller)?.document;
+      if (closed || !owner?.dataOwnerId || !caller || !document || document.signal.aborted ||
+          pluginNativeUiOwnerKey(owner) !== pluginNativeUiOwnerKey(document.owner)) unavailable();
+      document.assertCurrent();
+      return checkDraftAppend(args, caller, owner, ports.readHostUi, state);
+    },
+    subscribe(document: PluginNativeUiDocument, epoch: unknown, entries: unknown, supportsDraftAppend = false): { updates: PluginUiStateChange[] } {
       if (closed || typeof epoch !== 'string' || !EPOCH.test(epoch)) throwIpcError('INVALID_PARAMS', 'MCP_APP_INVALID_REQUEST');
       let parsed: PluginUiInterest[];
       try { parsed = parsePluginUiInterests(entries); } catch { throwIpcError('INVALID_PARAMS', 'MCP_APP_INVALID_REQUEST'); }
@@ -91,7 +126,11 @@ export function createHostPluginNativeUi(ports: HostPluginNativeUiPorts) {
       const previous = documents.get(caller);
       if (previous && next <= previous.epoch) throwIpcError('PRECONDITION_FAILED', 'MCP_APP_STALE_INTEREST');
       documents.set(caller, { document, epoch: next });
-      const updates = state.subscribe(caller, epoch, parsed);
+      const updates = state.subscribe(caller, epoch, supportsDraftAppend ? parsed : parsed.filter(interest => {
+        const ghost = ports.ghost(interest.instanceId);
+        const action = ghost && contribution(ghost, interest.id);
+        return !action || !isDraftAppend(action);
+      }));
       if (document.signal.aborted) {
         release(caller);
         unavailable();
@@ -108,7 +147,7 @@ export function createHostPluginNativeUi(ports: HostPluginNativeUiPorts) {
     publish(instanceId: string, payload: unknown) {
       if (closed) unavailable();
       const updates = parsePluginUiUpdates(instanceId, payload);
-      return { ok: true, observed: updates.map(input => state.publish(instanceId, input.id, input.target, () => input.state)) };
+      return { ok: true, observed: state.publishBatch(instanceId, updates) };
     },
     close() {
       closed = true;

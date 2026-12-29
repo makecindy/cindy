@@ -397,7 +397,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
     currentOwner: () => (runtime.current() && database && database === getCurrentDbClientSnapshot() ? database : undefined),
     revision: config => host.serverRevision(config),
   });
-  const unbindPageViews = runtime.bindPluginPageViews(pageViews.resolve, apps.hasActivePluginAppInstance);
+  const unbindPageViews = runtime.bindPluginPageViews(pageViews.resolve, apps.hasActivePluginAppInstance, readHostUi);
   const invokeMcpApp = createNodeMcpAppInvoker(host, () => runtime.assertCurrent(),
     () => readDeviceLinkModelSelectionOrigin() === 'owner', pageViews.bind);
   return {

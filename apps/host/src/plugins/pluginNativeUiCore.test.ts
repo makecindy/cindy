@@ -17,6 +17,7 @@ function fixture() {
   const demands: unknown[] = [];
   const ui = createHostPluginNativeUi({
     owner: () => state.owner,
+    readHostUi: () => undefined,
     ghost: id => id === 'ui' ? state.ghost : undefined,
     deliver: (_id, message) => { demands.push(message.consumers); },
   });

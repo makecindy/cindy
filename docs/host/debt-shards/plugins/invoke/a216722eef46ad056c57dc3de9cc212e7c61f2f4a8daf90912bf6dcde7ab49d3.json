@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "plugin-ui:check-draft-append",
+  "row": "| `plugin-ui:check-draft-append` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": false
+}

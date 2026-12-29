@@ -22,7 +22,7 @@ export class NativePluginUiState {
     remoteAvailable?(deviceId: string): boolean;
     authority(interest: PluginUiInterest): object | undefined;
     staticDraftAppend?(entry: PluginUiInterest): boolean;
-    messageHost?(instance: string): GhostHostUi | undefined;
+    messageHost?(instance: string, itemTemplateId?: string): GhostHostUi | undefined;
     send(caller: string, epoch: string, updates: PluginUiStateChange[]): void;
     demand(instance: string, consumers: PluginUiInterest[]): void;
     initialRevision?: number;
@@ -183,7 +183,7 @@ export class NativePluginUiState {
     const ids = new Set<string>();
     if (raw.items !== undefined && (!Array.isArray(raw.items) || raw.items.length > PLUGIN_UI_INTEREST_LIMIT))
       throw new Error('MCP_APP_INVALID_CONTROL_STATE');
-    const template = raw.items && this.deps.messageHost?.(instance)?.contributions?.find(entry => entry.id === id);
+    const template = raw.items && this.deps.messageHost?.(instance, id)?.contributions?.find(entry => entry.id === id);
     const append = template?.dynamicItems && isDraftAppend(template);
     const items = raw.items?.map(item => {
       if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !item.id || item.id.length > 256 || ids.has(item.id) ||

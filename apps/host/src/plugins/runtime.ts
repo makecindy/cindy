@@ -157,7 +157,7 @@ import { createHostPluginAgentRequests } from './pluginAgentRequestCore.js';
 import { drainPendingLibraryGrantRevocations } from '../agent/wave4/plugin43/libraryGrantRevocationCore.js';
 import { createHostForgeInstallService } from './forgeInstallCore.js';
 import { marketSeedRoots } from '../plugins-installed.js';
-import { createHostPluginNativeUi } from './pluginNativeUiCore.js';
+import { createHostPluginNativeUi, type HostPluginNativeUiPorts } from './pluginNativeUiCore.js';
 import type { HostPluginTaskExecutionPorts } from './pluginTaskCreationCore.js';
 import type { PluginPageBinding } from '../../../desktop/src/main/maker-ipc/pluginTaskService.js';
 import type { HostPluginTaskControlPorts } from './pluginTaskControlsCore.js';
@@ -784,6 +784,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   });
   const readSessionStateRows = createHostPluginSessionStateReader(getDbClient);
   const nativeUi = createHostPluginNativeUi({
+    readHostUi: id => current() && !pausedReason() && retirement.admit(id) === null ? pageViews?.readHostUi(id) : undefined,
     owner: () => (current() && !pausedReason() ? getActiveDataOwnerPushStamp() : null),
     ghost: id => getGhost(id) ?? undefined,
     deliver: (id, message) => { void sandbox.deliver(id, message).catch(() => false); },
@@ -842,6 +843,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   let taskExecution: HostPluginTaskExecutionPorts | undefined;
   let hasActivePanel: ((id: string) => boolean) | undefined;
   let pageViews: {
+    readHostUi: HostPluginNativeUiPorts['readHostUi'];
     resolve(pluginId: string, viewId: string): PluginPageBinding;
     active(id: string): boolean;
   } | undefined;
@@ -2275,7 +2277,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     recordPluginCall,
     flushPluginCalls: invocations.flushOnExit,
     noteDocumentFocus,
-    nativeUi: { subscribe: nativeUi.subscribe, snapshot: nativeUi.snapshot },
+    nativeUi: { subscribe: nativeUi.subscribe, snapshot: nativeUi.snapshot, checkDraft: nativeUi.checkDraft },
     mountCardDelivery: cardDelivery.mount,
     list: () => options.manager.listAsync(), refreshRoster, listAvailableGhosts, reconcile, reconcileRoster, isPluginBusy,
     readPluginLastActivityAt: (id: string) => (closed ? null : (lastInteractiveActivityAt.get(id) ?? null)),
@@ -2375,9 +2377,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     bindPanelActivity(active: (id: string) => boolean) {
       hasActivePanel = active;
     },
-    bindPluginPageViews(resolve: (pluginId: string, viewId: string) => PluginPageBinding, active: (id: string) => boolean) {
+    bindPluginPageViews(resolve: (pluginId: string, viewId: string) => PluginPageBinding, active: (id: string) => boolean,
+      readHostUi: HostPluginNativeUiPorts['readHostUi']) {
       assertCurrent();
-      const binding = { resolve, active };
+      const binding = { resolve, active, readHostUi };
       pageViews = binding;
       return () => { if (pageViews === binding) pageViews = undefined; };
     },

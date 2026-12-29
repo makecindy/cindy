@@ -121,15 +121,24 @@ function capturePluginUiWindow(s: PluginUiServices, request: HostIpcHandlerConte
   return { runtime, broker, registration, assertCurrent };
 }
 
+export function createPluginDraftCheck(s: PluginUiServices) {
+  return function checkPluginDraft(args: readonly unknown[], request: HostIpcHandlerContext) {
+    if (s.hostWriteRefusal()) pluginUiUnavailable('MCP_APP_HOST_BUSY');
+    const { runtime, registration, assertCurrent } = capturePluginUiWindow(s, request);
+    assertCurrent();
+    return runtime.nativeUi.checkDraft(registration, args);
+  };
+}
+
 export function createPluginUiSubscriber(s: PluginUiServices) {
-  return function subscribePluginUi(args: readonly unknown[], request: HostIpcHandlerContext) {
+  return function subscribePluginUi(args: readonly unknown[], request: HostIpcHandlerContext, supportsDraftAppend: boolean) {
     const { runtime, broker, registration, assertCurrent } = capturePluginUiWindow(s, request);
     const document: PluginNativeUiDocument = {
       key: registration, owner: registration.owner, signal: registration.signal, assertCurrent,
       send: (epoch, updates) => broker.sendPluginUiToDocument(registration, { epoch, updates }),
     };
     const body = args[0] as { epoch?: unknown; entries?: unknown } | null;
-    return runtime.nativeUi.subscribe(document, body?.epoch, body?.entries);
+    return runtime.nativeUi.subscribe(document, body?.epoch, body?.entries, supportsDraftAppend);
   };
 }
 
@@ -183,6 +192,7 @@ export function wirePlugins(ports: PluginsServices) {
       },
     },
     getGhostsIpcService: () => ports.ghostsIpcService,
+    checkPluginDraft: createPluginDraftCheck(ports),
     subscribePluginUi: createPluginUiSubscriber(ports),
     invokePluginUiApp: createPluginUiAppInvoker(ports),
   } satisfies Partial<HostAssemblySources>;

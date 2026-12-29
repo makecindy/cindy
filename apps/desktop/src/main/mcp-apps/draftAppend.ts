@@ -8,7 +8,7 @@ const op = 'check-draft-append-v1';
 const fields = new Set(['op', 'instanceId', 'sessionId', 'approvalRevision', 'contributionId', 'stateRevision', 'ownerStamp', 'itemId']);
 const id = (value: unknown, limit: number) => typeof value === 'string' && value.length <= limit && !!value.trim();
 
-function validRequest(value: unknown): value is DraftAppendCheck {
+export function validDraftAppendRequest(value: unknown): value is DraftAppendCheck {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const input = value as Partial<DraftAppendCheck>;
   return input.op === op && Object.keys(input).every(key => fields.has(key)) &&
@@ -25,10 +25,10 @@ interface Authority {
   readCurrentHost(): GhostHostUi | null | undefined;
 }
 
-export function checkDraftAppend(args: unknown[], caller: string, owner: DataOwnerPushStamp,
+export function checkDraftAppend(args: readonly unknown[], caller: string, owner: DataOwnerPushStamp,
   lookup: (instance: string) => Authority | undefined, controls: NativePluginUiState): DraftAppendResult {
   const [input] = args;
-  if (args.length !== 1 || !validRequest(input)) return { op, ok: false, reason: 'invalid' };
+  if (args.length !== 1 || !validDraftAppendRequest(input)) return { op, ok: false, reason: 'invalid' };
   const stale = { op, ok: false, reason: 'stale' } as const;
   if (input.ownerStamp.dataOwnerId !== owner.dataOwnerId || input.ownerStamp.ownerGeneration !== owner.ownerGeneration) return stale;
   const { instanceId, sessionId, contributionId, itemId } = input;

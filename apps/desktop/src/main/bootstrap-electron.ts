@@ -617,7 +617,7 @@ import { attachConsentWriter, invokeHostConsent } from './analyticsSettingsServi
 import { isConsentChannel } from './privacyConsentCore.js';
 import { createHostWindowRoles, nativeWindowPublicKey, type CaptureTrafficWindowInput } from './hostWindowRoleCore.js';
 import { createHostPluginConfirmationsBridge } from './host-window-adapters/hostPluginConfirmationsCore.js';
-import { HOST_PLUGIN_UI_ALIAS, createHostPluginUiWindowRelay } from './host-window-adapters/hostPluginUiWindowCore.js';
+import { HOST_PLUGIN_UI_ALIAS, createHostPluginUiWindowRelay, createHostDraftCheck, draftCheckEntry, interestV2Entry } from './host-window-adapters/hostPluginUiWindowCore.js';
 import { createHostPluginWindowOpenRelay } from './host-window-adapters/hostPluginWindowOpenCore.js';
 import { createHostPluginPickDialog } from './host-window-adapters/hostPluginPickDialogCore.js';
 import { createHostPluginTaskFocus } from './host-window-adapters/hostPluginTaskFocusCore.js';
@@ -2515,7 +2515,7 @@ function installHostClientMode(): boolean {
     vault: () => vaultWindow,
     ipcMain,
     openGithubSignIn,
-    nativeControls: [pluginAppEntry, pluginActionEntry, ...localAgentControls, ...relayHostControls, ...HOST_IPC_ENTRIES.filter(entry => entry.channel.startsWith('device-terminal:'))],
+    nativeControls: [pluginAppEntry, pluginActionEntry, draftCheckEntry, interestV2Entry, ...localAgentControls, ...relayHostControls, ...HOST_IPC_ENTRIES.filter(entry => entry.channel.startsWith('device-terminal:'))],
     aliases: [{ ...HOST_PLUGIN_UI_ALIAS, invoke: pluginViews.invoke },
       { ...HOST_PLUGIN_UI_ALIAS, channel: 'maker:redeem-composer-attachment-drag', invoke: pluginViews.redeemDrag }],
     observeEvent: (channel, event, [sessionId]) => {
@@ -3036,6 +3036,14 @@ function installHostClientMode(): boolean {
     client: hostClient,
     map: (response) => ({ ghosts: Array.isArray(response) ? response : [] }),
     fallback: { ghosts: [] },
+    onRequest: createHostDraftCheck({
+      captureTrusted: event => {
+        const ipcEvent = event as Electron.IpcMainEvent;
+        return isTrustedAppRendererEvent(ipcEvent) ? capturePickerDocument?.(ipcEvent.sender) : undefined;
+      },
+      readOwner: readMemberOwner, proxy: ipcProxy,
+      warn: () => hostIpcLog.warn('Host draft append check unavailable'),
+    }),
     replyFor: (event, value) => isTrustedAppRendererEvent(event as Electron.IpcMainEvent) ? value
       : { ghosts: withoutReconnectSuggestions((value as { ghosts: InstalledGhost[] }).ghosts) },
     ipcMain,
