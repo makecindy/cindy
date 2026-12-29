@@ -646,4 +646,66 @@ describe('local task shortcuts', () => {
     host.pending('one', { ...pending, phase: 'rejected' });
     expect(mocks.error).not.toHaveBeenCalled();
   });
+
+  it.each(['pending', 'rejected', 'unconfirmed'])('does not attribute a delayed %s snapshot to a new click', async phase => {
+    const host = stubLocal();
+    const snapshot = Promise.withResolvers<Record<string, unknown>>();
+    const delivery = Promise.withResolvers<{ ok: boolean }>();
+    host.getCardPendingSnapshot.mockReturnValueOnce(snapshot.promise);
+    host.dispatchCardAction.mockReturnValueOnce(delivery.promise);
+    render(<LocalHeader />);
+    const button = await screen.findByRole('button', { name: 'Play · Orbit' });
+    fireEvent.click(button);
+    await act(async () => snapshot.resolve({
+      one: { clickId: 'older', actionId: 'play', phase, note: 'Old error' },
+    }));
+    const current = { clickId: 'current', actionId: 'play', phase: 'pending' };
+    host.pending('one', current);
+    await act(async () => delivery.resolve({ ok: true }));
+    expect(mocks.error).not.toHaveBeenCalled();
+    host.pending('one', { ...current, phase: 'rejected', note: 'Current error' });
+    expect(mocks.error.mock.calls).toEqual([['Current error']]);
+  });
+
+  it.each([false, true])('handles a buffered rejection after the button disappears (task switched: %s)', async switchTask => {
+    const host = stubLocal();
+    const delivery = Promise.withResolvers<{ ok: boolean }>();
+    host.dispatchCardAction.mockReturnValueOnce(delivery.promise);
+    const view = render(<LocalHeader />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Play · Orbit' }));
+    const current = { clickId: 'current', actionId: 'play', phase: 'pending' };
+    host.pending('one', current);
+    host.pending('one', { ...current, phase: 'rejected' });
+    host.update('one', stoppedHtml);
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(mocks.error).not.toHaveBeenCalled();
+    if (switchTask) await act(async () => { view.rerender(<LocalHeader task="another" />); });
+    await act(async () => delivery.resolve({ ok: false }));
+    expect(mocks.error.mock.calls).toEqual(switchTask ? [] : [['chat.ghostCall.actionRejected']]);
+  });
+
+  it('locks only the menu entries from pending cards and preserves notices for independent clicks', async () => {
+    const host = stubLocal({ game: [localCard(), localCard('two', previewHtml('Rally'))] });
+    const delivery = Promise.withResolvers<{ ok: boolean }>();
+    render(<LocalHeader />);
+    const trigger = await screen.findByRole<HTMLButtonElement>('button', { name: 'settings.ghosts.detail.moreActions' });
+    const pending = { clickId: 'orbit', actionId: 'play', phase: 'pending' };
+    host.dispatchCardAction.mockImplementationOnce(async () => {
+      host.pending('one', pending);
+      return delivery.promise;
+    });
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    await act(async () => { fireEvent.click(await screen.findByRole('menuitem', { name: 'Play · Orbit' })); });
+    expect(trigger.disabled).toBe(false);
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    const orbit = await screen.findByRole('menuitem', { name: 'Play · Orbit' });
+    const rally = screen.getByRole('menuitem', { name: 'Play · Rally' });
+    expect(orbit.getAttribute('aria-disabled')).toBe('true');
+    expect(rally.hasAttribute('aria-disabled')).toBe(false);
+    await act(async () => { fireEvent.click(rally); });
+    expect(host.dispatchCardAction.mock.calls).toEqual([['one', 'play'], ['two', 'play']]);
+    host.pending('one', { ...pending, phase: 'rejected', note: 'Orbit unavailable' });
+    await act(async () => delivery.resolve({ ok: true }));
+    expect(mocks.error.mock.calls).toEqual([['Orbit unavailable']]);
+  });
 });

@@ -71,14 +71,16 @@ export function useLocalTaskShortcuts(sessionId: string | null): TaskShortcuts |
   );
   const encoded = useSyncExternalStore(enabled ? subscribeGhostCards : noSubscription, read);
   const scope = useMemo(() => ({ owner, sessionId }), [owner, sessionId]);
-  const mounted = useRef<typeof scope | null>(null);
+  const mounted = useRef<{ scope: typeof scope; signal: AbortSignal } | null>(null);
 
   useEffect(() => {
     if (!enabled || !sessionId) return;
-    mounted.current = scope;
+    const lifetime = new AbortController();
+    mounted.current = { scope, signal: lifetime.signal };
     const release = retainLocalCardSession(sessionId);
     return () => {
       mounted.current = null;
+      lifetime.abort();
       release();
     };
   }, [enabled, sessionId, scope]);
@@ -86,7 +88,11 @@ export function useLocalTaskShortcuts(sessionId: string | null): TaskShortcuts |
   return useMemo(() => {
     const items = JSON.parse(encoded) as LocalTaskShortcut[];
     return items.length
-      ? { items, isCurrent: () => mounted.current === scope && isDataOwnerGenerationCurrent(scope.owner) }
+      ? {
+        items,
+        isCurrent: () => mounted.current?.scope === scope && isDataOwnerGenerationCurrent(scope.owner),
+        localScopeSignal: () => mounted.current?.scope === scope ? mounted.current.signal : undefined,
+      }
       : undefined;
   }, [encoded, scope]);
 }

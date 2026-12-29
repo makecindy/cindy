@@ -21,6 +21,7 @@ export interface RemoteTaskShortcut extends TaskShortcut {
 export interface TaskShortcuts {
   items: Array<LocalTaskShortcut | RemoteTaskShortcut>;
   isCurrent: () => boolean;
+  localScopeSignal?: () => AbortSignal | undefined;
   refresh?: () => void;
 }
 

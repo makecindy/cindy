@@ -53,7 +53,8 @@ const byCallId = new Map<string, GhostCardEntry>();
 let liveCards: GhostLiveCard[] = [];
 let version = 0;
 let snapshot: GhostCardSnapshot = { version, byCallId, liveCards };
-const listeners = new Set<() => void>();
+type PendingPush = { callId: string; pending: GhostCardPendingView | null };
+const listeners = new Set<(push?: PendingPush) => void>();
 let subscribed = false;
 let unsubscribePendingOwner: (() => void) | undefined;
 let unsubscribePendingHost: (() => void) | undefined;
@@ -158,10 +159,10 @@ export function retainLocalCardSession(sessionId: string): () => void {
   };
 }
 
-function bump(): void {
+function bump(pendingPush?: PendingPush): void {
   version += 1;
   snapshot = { version, byCallId, liveCards };
-  for (const cb of [...listeners]) cb();
+  for (const cb of [...listeners]) cb(pendingPush);
 }
 
 function sweepLive(now: number): void {
@@ -399,7 +400,7 @@ export async function refreshGhostCardPending(targetCallId?: string): Promise<bo
 }
 
 export function ingestCardPending(callId: string, pending: GhostCardPendingView | null): void {
-  if (storeCardPending(callId, pending)) bump();
+  if (storeCardPending(callId, pending)) bump({ callId, pending });
 }
 
 function storeCardPending(callId: string, pending: GhostCardPendingView | null, sourceRead?: Set<string>): boolean {
@@ -427,7 +428,7 @@ export function getGhostCardReportSeq(callId: string): number | undefined {
   return localReportSeq.get(callId) ?? 0;
 }
 
-export function subscribeGhostCards(cb: () => void): () => void {
+export function subscribeGhostCards(cb: (push?: PendingPush) => void): () => void {
   ensureSubscribed();
   listeners.add(cb);
   return () => listeners.delete(cb);
