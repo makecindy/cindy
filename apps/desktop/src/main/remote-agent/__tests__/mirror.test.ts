@@ -1160,6 +1160,70 @@ describe('shadow on the other computer', () => {
     }
   });
 
+  it('projects startup instructions with distinct home symlink-entry and physical-root aliases', async () => {
+    const home = path.join(root, 'real-home');
+    const homeLink = path.join(root, 'home-link');
+    const project = path.join(home, 'project');
+    fs.mkdirSync(project, { recursive: true });
+    linkDir(home, homeLink);
+    const homedir = vi.spyOn(os, 'homedir').mockReturnValue(homeLink);
+    const instructions = [
+      `Remove ${homeLink}.`,
+      `Read ${path.join(homeLink, 'project', 'AGENTS.md')}.`,
+      `Physical home ${home}.`,
+      `Project instructions ${path.join(home, 'project', 'AGENTS.md')}.`,
+    ].join('\n');
+    const inputs: HostedStartInput[] = [];
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const,
+      isAgentAvailable: () => true,
+      startHosted: async (input) => {
+        inputs.push(input);
+        return idleHandle(input);
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: path.join(root, 'host'),
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await startRemoteAgentSession('codex', {
+        sessionId: 'task-home-link', workingDir: project, model: 'gpt-5', permissionMode: 'default',
+      }, {
+        invoke: async (args) => JSON.parse(JSON.stringify(await host.handle('controller-1', JSON.parse(JSON.stringify(args[0]))) ?? null)),
+        rgPath: RG,
+        prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
+        collectProjectFiles: async () => [],
+        collectPersonal: async () => ({ personal: { files: [], instructions }, roots: [] }),
+        isGitRepo: async () => false,
+        newId: randomUUID,
+      });
+
+      const input = inputs[0]!;
+      expect(input.workspace.homeDir).toBe(homeLink);
+      expect(input.workspace.homeDirRealPath).toBe(home);
+      expect(input.personalInstructions).toBe([
+        `Remove ${path.join(input.mirrorRoot, 'home-entry')}.`,
+        `Read ${path.join(input.mirrorRoot, 'home', 'project', 'AGENTS.md')}.`,
+        `Physical home ${path.join(input.mirrorRoot, 'home')}.`,
+        `Project instructions ${path.join(input.shadowDir, 'AGENTS.md')}.`,
+      ].join('\n'));
+
+      const workspace = new ExecutorWorkspace({ workingDir: project });
+      workspace.setAliases(shadowAliases({
+        shadowDir: input.shadowDir, mirrorRoot: input.mirrorRoot, virtualWorkspace: true,
+      }, project, []));
+      workspace.setVirtualRoot(input.mirrorRoot);
+      const homeEntry = path.join(input.mirrorRoot, 'home-entry');
+      expect(mapExecServerParams({ path: pathToFileURL(homeEntry).href }, workspace, 'fs/remove'))
+        .toEqual({ path: pathToFileURL(homeLink).href });
+    } finally {
+      await handle?.close({ reason: 'navigation' });
+      host.dispose();
+      homedir.mockRestore();
+    }
+  });
+
   it('places ancestor instructions at mirrored levels and personal config without overriding the project', async () => {
     const project = path.join(root, 'work', 'team', 'proj');
     fs.mkdirSync(project, { recursive: true });

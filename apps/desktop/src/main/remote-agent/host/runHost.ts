@@ -109,7 +109,7 @@ import { isClaudeSubscriptionStartupRejection, isKnownSubscriptionAccountError, 
 import { decideProviderGroupFailure, describeProviderGroupFailure, providerGroupFailureSignals, providerGroupUnavailableError, REMOTE_AGENT_CLOSED_REASON } from '../../provider-group/failurePolicy';
 import { poolFailuresAfterOutput } from '../../subscription-accounts/session.js';
 import { isAccountUsageLimitError } from '../../maker-ipc/usageLimitAutoResume';
-import { projectPathText } from '../executor/workspace';
+import { projectPathText, type ExecutorPathAlias } from '../executor/workspace';
 import { listManagedSkillFiles, managedSkillDigest } from '../managedSkillDigest';
 import {
   MAX_ANCESTOR_LEVELS,
@@ -2000,9 +2000,14 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       .map((dir) => payload.virtualWorkspace ? virtualFor(dir) : dir);
     if (payload.virtualWorkspace) await Promise.all([...new Set(virtualAll)].map((dir) => fsp.mkdir(dir, { recursive: true })));
     const extraCount = payload.workspace.extraDirs.length;
-    const pathAliases = [{ from: payload.workspace.workingDir, to: shadowDir }];
+    const pathAliases: ExecutorPathAlias[] = [{ from: payload.workspace.workingDir, to: shadowDir }];
     if (payload.virtualWorkspace && payload.workspace.homeDir) {
-      pathAliases.push({ from: payload.workspace.homeDir, to: path.join(mirrorRoot, 'home') });
+      const homeRoot = path.join(mirrorRoot, 'home');
+      pathAliases.push({ from: payload.workspace.homeDir, to: homeRoot });
+      if (payload.workspace.homeDirRealPath) {
+        pathAliases.push({ from: payload.workspace.homeDir, to: path.join(mirrorRoot, 'home-entry'), exact: true });
+        pathAliases.push({ from: payload.workspace.homeDirRealPath, to: homeRoot });
+      }
     }
     let realParent = payload.workspace.workingDir;
     let virtualParent = shadowDir;

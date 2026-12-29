@@ -1543,6 +1543,9 @@ async function prepareAndStartRemoteAgentSession(
     requireOpen();
     const gitRepo = await timing.measure('git-probe', () => deps.isGitRepo(opts.workingDir)).catch(() => false);
     requireOpen();
+    const homeDir = os.homedir();
+    const homePath = process.platform === 'win32' ? path.win32 : path.posix;
+    const homeDirRealPath = realPathOrAncestor(homeDir);
     return {
       sessionId: opts.sessionId!,
       acceptsImageDeliveryReceipts: true,
@@ -1560,7 +1563,9 @@ async function prepareAndStartRemoteAgentSession(
         platform: process.platform,
         shell: shellName(),
         osVersion: `${os.type()} ${os.release()}`,
-        homeDir: os.homedir(),
+        homeDir,
+        ...(normalizedAliasKey(homeDir, homePath) !== normalizedAliasKey(homeDirRealPath, homePath)
+          ? { homeDirRealPath } : {}),
         isGitRepo: gitRepo,
       },
       projectFiles,
