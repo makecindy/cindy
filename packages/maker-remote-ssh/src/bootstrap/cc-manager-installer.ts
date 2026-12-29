@@ -141,7 +141,7 @@ export async function uninstallCcManager(host: Pick<RemoteHost, 'exec'>): Promis
 }
 
 async function uploadBundle(host: Pick<RemoteHost, 'exec'>, bytes: Buffer, remotePath: string): Promise<void> {
-  const script = buildUploadScript(remotePath);
+  const script = buildUploadScript(remotePath, bytes.length);
   const result = await host.exec(`bash -c ${shellQuote(script)}`, {
     input: bytes,
     timeoutMs: 60_000,
@@ -154,13 +154,37 @@ async function uploadBundle(host: Pick<RemoteHost, 'exec'>, bytes: Buffer, remot
   }
 }
 
-export function buildUploadScript(remotePath: string): string {
+export function buildUploadScript(remotePath: string, expectedBytes: number): string {
+  if (!Number.isSafeInteger(expectedBytes) || expectedBytes <= 0) {
+    throw new RangeError(`invalid expectedBytes: ${expectedBytes}`);
+  }
   return [
+    `set -euo pipefail`,
     `REMOTE_PATH=${shellQuote(remotePath)}`,
     `case "$REMOTE_PATH" in`,
     `  '$HOME'/*) REMOTE_PATH="$HOME/\${REMOTE_PATH#\\$HOME/}" ;;`,
+    `  -*) REMOTE_PATH="./$REMOTE_PATH" ;;`,
     `esac`,
-    `mkdir -p "$(dirname "$REMOTE_PATH")" && cat > "$REMOTE_PATH" && chmod 644 "$REMOTE_PATH"`,
+    `[ ! -d "$REMOTE_PATH" ] || { echo "upload target is a directory: $REMOTE_PATH" >&2; exit 1; }`,
+    `REMOTE_DIR="$(dirname "$REMOTE_PATH")"`,
+    `mkdir -p "$REMOTE_DIR"`,
+    `umask 077`,
+    `TMP_PATH=""`,
+    `cleanup() { if [ -n "$TMP_PATH" ]; then rm -f "$TMP_PATH"; fi; }`,
+    `trap cleanup EXIT`,
+    `trap 'exit 129' HUP`,
+    `trap 'exit 130' INT`,
+    `trap 'exit 143' TERM`,
+    `TMP_PATH="$(mktemp "$REMOTE_DIR/.xdt-upload.XXXXXX")"`,
+    `cat > "$TMP_PATH"`,
+    `EXPECTED=${expectedBytes}`,
+    `ACTUAL=$(wc -c < "$TMP_PATH" | tr -d '[:space:]')`,
+    `[ "$ACTUAL" = "$EXPECTED" ] || { echo "size mismatch: expected $EXPECTED got $ACTUAL" >&2; exit 1; }`,
+    `chmod 644 "$TMP_PATH"`,
+    `[ ! -d "$REMOTE_PATH" ] || { echo "upload target is a directory: $REMOTE_PATH" >&2; exit 1; }`,
+    `mv -f "$TMP_PATH" "$REMOTE_PATH"`,
+    `TMP_PATH=""`,
+    `trap - EXIT HUP INT TERM`,
   ].join('\n');
 }
 

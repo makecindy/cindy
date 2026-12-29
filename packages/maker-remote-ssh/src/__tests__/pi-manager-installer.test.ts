@@ -344,6 +344,26 @@ describe('installPiManagerBundle', () => {
     expect(result.error).toContain('disk full');
   });
 
+  it('aborts without executing upload when local bundle is zero bytes', async () => {
+    mockReadFile.mockResolvedValueOnce(Buffer.alloc(0));
+    const execLabels: string[] = [];
+    const host = makeHost('h1', async (_cmd, opts) => {
+      execLabels.push(opts?.label ?? '');
+      if (opts?.label === 'pi-manager-probe') {
+        return res(0, FULL_PROBE);
+      }
+      return res(0, '');
+    });
+
+    const result = await installPiManagerBundle(host, {
+      piManagerBundlePath: '/fake/empty-pi-manager.mjs',
+    });
+
+    expect(result.ready).toBe(false);
+    expect(result.error).toContain('invalid expectedBytes: 0');
+    expect(execLabels).toEqual(['pi-manager-probe']);
+  });
+
   it('aborts when re-probe after upload shows piManagerInstalled=false', async () => {
     const events: any[] = [];
     let probeCall = 0;

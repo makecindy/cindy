@@ -72,7 +72,14 @@ export async function installFileServiceBundle(
   }
 
   const bytes = await fs.readFile(opts.bundlePath);
-  const script = buildUploadScript(probe1.binaryPath);
+  if (bytes.length === 0) {
+    return {
+      ready: false,
+      error: 'upload failed: local bundle is empty (0 bytes)',
+      probe: probe1,
+    };
+  }
+  const script = buildUploadScript(probe1.binaryPath, bytes.length);
   const result = await host.exec(`bash -c ${shellQuoteSh(script)}`, {
     input: bytes,
     timeoutMs: 60_000,

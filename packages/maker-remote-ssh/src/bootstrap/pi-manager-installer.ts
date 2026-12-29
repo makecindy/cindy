@@ -1,5 +1,6 @@
 import * as fs from 'node:fs/promises';
 import type { RemoteHost } from '../RemoteHost.js';
+import { buildUploadScript } from './cc-manager-installer.js';
 
 const CREDENTIAL_SCRUB_RE =
   /(?<![A-Za-z0-9])(sk-(?:ant|or|proj|admin|svcacct)-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|LTAI[A-Za-z0-9]{16,}|A(?:KIA|SIA)[A-Z0-9]{16}|Bearer\s+[A-Za-z0-9._~+/=-]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|-----BEGIN OPENSSH PRIVATE KEY-----|[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,})/g;
@@ -380,23 +381,7 @@ export async function tailDaemonLog(host: Pick<RemoteHost, 'exec' | 'id'>, probe
 }
 
 async function uploadBundle(host: Pick<RemoteHost, 'exec' | 'id'>, bytes: Buffer, remotePath: string): Promise<void> {
-  const script = [
-    `REMOTE_PATH=${shellQuote(remotePath)}`,
-    `case "$REMOTE_PATH" in`,
-    `  '$HOME'/*) REMOTE_PATH="$HOME/\${REMOTE_PATH#\\$HOME/}" ;;`,
-    `esac`,
-    `TMP_PATH="$REMOTE_PATH.tmp.$$"`,
-    `trap 'rm -f "$TMP_PATH"' EXIT`,
-    `mkdir -p "$(dirname "$REMOTE_PATH")"`,
-    `umask 077`,
-    `cat > "$TMP_PATH"`,
-    `EXPECTED=${bytes.length}`,
-    `ACTUAL=$(wc -c < "$TMP_PATH" 2>/dev/null | tr -d '[:space:]' || echo 0)`,
-    `[ "$ACTUAL" = "$EXPECTED" ] || { echo "size mismatch: expected $EXPECTED got $ACTUAL" >&2; exit 1; }`,
-    `chmod 644 "$TMP_PATH"`,
-    `mv -f "$TMP_PATH" "$REMOTE_PATH"`,
-    `trap - EXIT`,
-  ].join('\n');
+  const script = buildUploadScript(remotePath, bytes.length);
   const result = await host.exec(`bash -c ${shellQuote(script)}`, {
     input: bytes,
     timeoutMs: 60_000,
