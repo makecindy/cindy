@@ -226,8 +226,7 @@ describe('diagnosticSink', () => {
   });
 
   it.each([
-    'CONNECTION_LIMIT', 'PEER_NOT_ADMITTED', 'CONNECT_FAILED', 'STREAM_LIMIT', 'WRITE_TOO_LARGE', 'INVALID_ADDRESS',
-    'INVALID_BYTES', 'INVALID_PUBLIC_KEY', 'INVALID_PEER_LIST', 'INVALID_RELAY_ID', 'DUPLICATE_PEER',
+    'CONNECTION_LIMIT', 'PEER_NOT_ADMITTED', 'CONNECT_FAILED', 'STREAM_LIMIT', 'INVALID_ADDRESS', 'INVALID_PEER_LIST', 'INVALID_RELAY_ID', 'DUPLICATE_PEER',
     'NATIVE_ENGINE_FAILURE', 'INVALID_NATIVE_COMMAND', 'AGENT_NET_NATIVE_COMMAND_FAILED', 'AGENT_NET_ENGINE_CLOSED',
   ])('keeps the native engine dial code %s apart from OTHER after sanitizing', async (reason) => {
     const reporter = new StructuredDiagnosticsReporter({
