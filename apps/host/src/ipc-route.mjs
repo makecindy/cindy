@@ -26,6 +26,7 @@ import {
 import { HostIpcOwnerScopeChangedError, parseTypedError, typedErrorStatus } from './typed-error.mjs';
 import { readGhostDisplayLocale, usesHostUiLocale } from '../../desktop/src/shared/ghostDisplayLocale.js';
 import { getHostIpcReplyChecks } from './ipc-reply-checks.ts';
+import { runHostRequest } from './agent/profile-hold.ts';
 
 function matchesPickedProjectPath(channel, args, pickedPath) {
   if (typeof pickedPath !== 'string' || !pickedPath) return false;
@@ -240,15 +241,18 @@ export function createHostIpcRoute(deps) {
       if (scope !== null) {
         if (trustedNativeClient !== true || !validDocument || !ingress.dataOwnerId)
           return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Native window required');
+        const creates = channel === 'local-db:sessions:create:v2';
+        const writable = creates || channel === 'maker:set-writable-dirs';
+        const relocate = channel === 'local-db:session-import:relocate';
         settlement = documents.bind(ctx, { instance, stream, document: documentId, owner: ctx.owner }, body.documentTicket,
           () => {
             assertCallerAuthorized?.();
             return ownerIsCurrent(ctx.owner) && !signal.aborted;
-          }, channel === 'maker:set-writable-dirs', body.args, body.writableSelections, confirm ? {
+          }, writable, creates ? [body.args[0].id, body.args[0].writableDirs] : body.args, body.writableSelections, confirm ? {
             ...deletionTransport,
             next: () => deps.instanceId === instance && ownerIsCurrent({ dataOwnerId: null,
               ownerGeneration: ctx.owner.ownerGeneration + 1 }) && deletionTransport.next(),
-          } : undefined);
+          } : undefined, relocate);
         documents.assertChannelAllowed(ctx, channel);
         if (stream) {
           const signal = getHostDocumentLifetime(ctx);
@@ -266,7 +270,7 @@ export function createHostIpcRoute(deps) {
       }
       if (!clearsDocumentFocus && hostIpcAccessForArgs(entry, body.args) !== 'read') deps.assertWritable();
       isReplyCurrent = deps.captureReplyScope?.(channel);
-      result = await deps.bindings[channel](body.args, ctx);
+      result = await runHostRequest(() => deps.bindings[channel](body.args, ctx));
     } catch (error) {
       if (!signal.aborted && (!ownerIsCurrent(ctx.owner) || error instanceof HostIpcOwnerScopeChangedError)) {
         return reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed');
@@ -303,11 +307,13 @@ export function createHostIpcRoute(deps) {
       return documents.authenticated(streamId, documentId, stamp, () => ownerIsCurrent(stamp));
     },
     manifest() {
+      const relocate = 'local-db:session-import:relocate';
       return {
         protocol: HOST_IPC_PROTOCOL,
         instanceId: deps.instanceId ?? '',
         ...(byChannel.has(HOST_IPC_FOCUS_CHANNEL) && !unsupported.has(HOST_IPC_FOCUS_CHANNEL)
           ? { focusConfirmation: true } : {}),
+        ...(byChannel.has(relocate) && !unsupported.has(relocate) ? { relocationSelections: true } : {}),
         entries: entries
           .filter(entry => !unsupported.has(entry.channel) && entry.audience.includes('local'))
           .map(entry => ({ channel: entry.channel, fingerprint: fingerprints.get(entry.channel) })),

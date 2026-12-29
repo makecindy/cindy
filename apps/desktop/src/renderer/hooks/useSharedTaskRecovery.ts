@@ -1,3 +1,4 @@
+import { remoteRunInterruptionKey } from '@cindy/maker-shared/synthetic-trigger';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -5,7 +6,7 @@ import { sharedTaskRecoveryFor, sharedTaskRecoveryStage } from '../../shared/sha
 import { extractUsageLimitRecoveryHint } from '../../shared/usageLimitRecovery';
 import { makerChatStore } from '@/lib/makerChatStore';
 
-export function useSharedTaskRecovery(input: { sessionId?: string; agentDeviceId?: string | null; agentKind?: string; error: string; active: boolean; handledUsageLimit?: boolean }) {
+export function useSharedTaskRecovery(input: { sessionId?: string; agentDeviceId?: string | null; agentKind?: string; error: string; errorReason?: string | null; active: boolean; handledUsageLimit?: boolean }) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const [manual, setManual] = useState<{ episode?: string; nonce: number }>({ nonce: 0 });
@@ -14,6 +15,8 @@ export function useSharedTaskRecovery(input: { sessionId?: string; agentDeviceId
   const accountLimit = input.agentKind === 'codex'
     && extractUsageLimitRecoveryHint({ message: input.error })?.isAccountUsageLimit;
   const reason = input.handledUsageLimit || accountLimit ? undefined : sharedTaskRecoveryFor(input.error, input.agentDeviceId);
+  const remoteRunKey = remoteRunInterruptionKey(input.errorReason, input.error);
+  const reasonKey = remoteRunKey ? `chat.errorBanner.${remoteRunKey}` : `sharedTaskRecovery.reason.${reason}`;
   const stage = sharedTaskRecoveryStage(input.error) ?? 'unknown';
   const episode = JSON.stringify([input.sessionId, input.agentDeviceId, input.error]);
   const request = manual.episode === episode ? manual.nonce : 0;
@@ -29,7 +32,7 @@ export function useSharedTaskRecovery(input: { sessionId?: string; agentDeviceId
       if (abort.signal.aborted) return;
       const accepted = await confirm({
         title: t('sharedTaskRecovery.title'),
-        description: `${t(`sharedTaskRecovery.stage.${stage}`)}\n\n${t(`sharedTaskRecovery.reason.${reason}`)}\n\n${t('sharedTaskRecovery.description')}`,
+        description: `${t(`sharedTaskRecovery.stage.${stage}`)}\n\n${t(reasonKey)}\n\n${t('sharedTaskRecovery.description')}`,
         textClassName: 'whitespace-pre-line',
         confirmText: t('sharedTaskRecovery.choose'),
         cancelText: t('sharedTaskRecovery.cancel'),
@@ -42,7 +45,7 @@ export function useSharedTaskRecovery(input: { sessionId?: string; agentDeviceId
       if (accepted) setPicker(value => ({ sessionId, nonce: value.nonce + 1 }));
     });
     return () => abort.abort();
-  }, [input.active, input.sessionId, key, episode, request, reason, stage, confirm, t]);
+  }, [input.active, input.sessionId, key, episode, request, reason, reasonKey, stage, confirm, t]);
   const askAgain = useCallback(() => setManual(value => ({ episode, nonce: value.nonce + 1 })), [episode]);
   const openModelPicker = () => setPicker(value => ({ sessionId: input.sessionId, nonce: value.nonce + 1 }));
   const consumeModelPickerRequest = useCallback((nonce: number) => {

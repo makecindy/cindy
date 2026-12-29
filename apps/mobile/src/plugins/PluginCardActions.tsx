@@ -20,6 +20,7 @@ import {
   mailPreviewImages,
   type GhostCardFormField,
 } from "@cindy/maker-shared/ghost-card-form";
+import type { MailBodyValidationError } from "@cindy/maker-shared/mail-text-edit";
 import {
   AccessibilityInfo,
   ActivityIndicator,
@@ -460,6 +461,22 @@ function CardControls({
   const changeGeneration = useRef(0);
   const unconfirmedChange = useRef(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [invalidFields, setInvalidFields] = useState<Record<string, MailBodyValidationError>>({});
+  const invalidFieldsRef = useRef<Record<string, MailBodyValidationError>>({});
+  const formInvalid = Object.keys(invalidFields).length > 0;
+  const setFieldValidationError = useCallback((fieldName: string, error: MailBodyValidationError | null) => {
+    const currentError = invalidFieldsRef.current[fieldName] ?? null;
+    if (currentError === error) return;
+    const next = { ...invalidFieldsRef.current };
+    if (error) next[fieldName] = error;
+    else delete next[fieldName];
+    invalidFieldsRef.current = next;
+    setInvalidFields(next);
+  }, []);
+  useEffect(() => {
+    invalidFieldsRef.current = {};
+    setInvalidFields({});
+  }, [formKey, readonly]);
   const incoming = Object.fromEntries(
     (form ?? []).map((field) => [field.name, field.value]),
   );
@@ -637,7 +654,7 @@ function CardControls({
         (mail.pendingSend && [`mail:cancel:${mail.key}`, `mail:now:${mail.key}`].includes(action.id)) ||
         (mail.state === 'sending' && !!mail.cancelLabel && action.id === `mail:cancel:${mail.key}`)
       ))) ||
-      (action.submit && !form) ||
+      (action.submit && (!form || (!passive && Object.keys(invalidFieldsRef.current).length > 0))) ||
       status !== "online" ||
       !focusedRef.current ||
       AppState.currentState !== "active"
@@ -674,6 +691,13 @@ function CardControls({
     try {
       if (!passive && action.submit) {
         await changeQueue.current;
+        if (Object.keys(invalidFieldsRef.current).length > 0) {
+          if (valid()) {
+            endClick();
+            sending.current = false;
+          }
+          return false;
+        }
         if (unconfirmedChange.current)
           throw new Error("CARD_FORM_SYNC_FAILED");
       }
@@ -910,7 +934,7 @@ function CardControls({
     }
   };
   const attach = async () => {
-    if (!mail || readonly || busy || unknown || uploadAbort.current || status !== 'online') return;
+    if (!mail || readonly || busy || unknown || Object.keys(invalidFieldsRef.current).length > 0 || uploadAbort.current || status !== 'online') return;
     const controller = new AbortController(); uploadAbort.current = controller;
     setUploading(true); setUploadError('');
     const isActive = () => current() && !controller.signal.aborted && mailEditable.current;
@@ -1078,6 +1102,7 @@ function CardControls({
           if (field.kind === 'hidden') return null;
           if (field.kind === 'mail-html') return <MobileMailHtmlPreview key={field.name} html={formValues[field.name]} images={mailPreviewImages(formValues, mail?.images)} deviceId={deviceId}
             disabled={busy || uploading || unknown || status !== 'online'}
+            onValidationErrorChange={readonly ? undefined : error => setFieldValidationError(field.name, error)}
             onChange={readonly ? undefined : (html, text) => {
               const plain = field.name === 'quoteHtml' ? 'quote' : 'body';
               changeField(field.name, html, plain in formValues ? { [plain]: text } : undefined);
@@ -1085,7 +1110,7 @@ function CardControls({
           if (field.kind === 'mail-attachments') {
             const files = visibleMailAttachments(formValues, field.name);
             if (!files.length && (readonly || !mailUpload) && !uploadError) return null;
-            const attachDisabled = busy || uploading || unknown || status !== 'online';
+            const attachDisabled = busy || uploading || unknown || formInvalid || status !== 'online';
             const removeDisabled = busy || uploading;
             return <View key={field.name} style={styles.fullField}>
             {mailUpload && !readonly && <Pressable accessibilityRole="button" accessibilityState={{ disabled: attachDisabled }} disabled={attachDisabled} style={({ pressed }) => [styles.attachButton, attachDisabled && styles.disabled, pressed && !attachDisabled && styles.pressed]} onPress={() => void attach()}><Text style={styles.note}>{uploading ? t('plugins.mailAttaching') : t('plugins.mailAttach')}</Text></Pressable>}
@@ -1463,7 +1488,7 @@ function CardControls({
             const label = host ? t("plugins.openLinkHost", { host }) : action.label;
             const prSecondary = !!settingsAction && !primary && !host && !sendNow;
             const externalLink = !!action.url && !ghostCardSessionLinkId(action.url);
-            const disabled = action.disabled || (!externalLink && (busy || uploading || unknown || status !== "online")) || (readonly && !mail?.pendingSend && !canCancelPreparing && !action.id.startsWith('mail:continue:'));
+            const disabled = action.disabled || Boolean(action.submit && formInvalid) || (!externalLink && (busy || uploading || unknown || status !== "online")) || (readonly && !mail?.pendingSend && !canCancelPreparing && !action.id.startsWith('mail:continue:'));
             return (
               <Pressable
                 key={action.id}

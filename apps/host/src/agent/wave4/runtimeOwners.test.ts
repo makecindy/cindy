@@ -1186,7 +1186,7 @@ const wave4Keys = {
     'botImConnection:remove', 'botImConnection:set-discord-channel-access', 'discordBot:disconnect',
     'discordBot:reconnect', 'discordBot:set-config', 'feishuBot:clear',
     'imPersonalChannel:get', 'imPersonalChannel:set-companion', 'imPersonalChannel:set-project',
-    'maker:hook-control:add-binding', 'maker:hook-control:add-project', 'maker:hook-control:get',
+    'maker:hook-control:add-binding', 'maker:hook-control:add-project', 'maker:hook-control:remove-project', 'maker:hook-control:get',
     'maker:hook-control:provider-bind-revoke', 'maker:hook-control:rebind-team', 'maker:hook-control:revoke-team',
     'maker:hook-control:set-enabled', 'maker:hook-control:set-provider-companion', 'maker:hook-control:set-provider-default-workspace',
     'maker:hook-control:set-provider-enabled', 'telegramBot:disconnect', 'telegramBot:set-config',
@@ -1268,7 +1268,7 @@ async function secondFixture(t: TestContext) {
   return { ...f, second, channel, trace, hold };
 }
 
-test('batch two binds only the 72 named operations and preserves the original batch', async t => {
+test('batch two binds only the 73 named operations and preserves the original batch', async t => {
   const f = await secondFixture(t);
   const window = f.page('bindings');
   const access = window.captureWave4();
@@ -1280,7 +1280,7 @@ test('batch two binds only the 72 named operations and preserves the original ba
       keys.add(name);
     }
   }
-  assert.equal(keys.size, 72);
+  assert.equal(keys.size, 73);
   assert.ok(access.operation('accountMarket', 'auth:account-deletion:confirm'));
   for (const key of ['wechatBot:authorize', 'discordBot:list-channels', 'constructor', 'telegramBot:start'])
     assert.ok(!access.operation('im', key));
@@ -1531,7 +1531,7 @@ test('batch two enforces partial record effects gating and protects core current
 const thirdOperations = {
   maintenance: ['maker:memory:tidy-set-cadence', 'maker:memory:tidy-status', 'worktree:get-auto-cleanup-policy',
     'worktree:set-auto-cleanup-policy', 'maker:turn-change-set:apply'],
-  records: ['cancel', 'relocate', 'scan', 'start', 'status'].map(name => 'local-db:session-import:' + name),
+  records: ['cancel', 'list-original', 'open-original', 'relocate', 'scan', 'start', 'status'].map(name => 'local-db:session-import:' + name),
   chatRooms: [
     ...['continue', 'create', 'delete', 'plan-continue', 'plan-dismiss', 'plan-edit', 'plan-retry', 'plan-start',
       'set-members', 'stop', 'update'].map(name => 'maker:bot-group:' + name),
@@ -1634,10 +1634,10 @@ async function thirdFixture(t: TestContext) {
   return { ...f, page, other, third, room, connection, hold, revokeRoom: () => revision++, startScheduler };
 }
 
-test('batch three binds fifty-one internal operations to their own areas and refuses stale calls', async t => {
+test('batch three binds fifty-three internal operations to their own areas and refuses stale calls', async t => {
   const f = await thirdFixture(t);
   const names = Object.values(thirdOperations).flat();
-  assert.equal(new Set(names).size, 51);
+  assert.equal(new Set(names).size, 53);
   const bound = [];
   for (const area of Object.keys(thirdOperations) as Array<keyof typeof thirdOperations>) {
     const capture = f.page.captureWave4();

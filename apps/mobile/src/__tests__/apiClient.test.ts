@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { __testing as authOwnerTesting, invalidateMobileAuthOwnerForSwitch, rememberMobileAccessToken, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { i18n } from '@/i18n';
 import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 import { serializeMobileDebugRecord } from '@/debug/mobileDebugRecord';
@@ -316,6 +317,54 @@ describe('apiFetchRaw', () => {
       expect(handler).toHaveBeenCalledTimes(1);
     } finally {
       dispose();
+    }
+  });
+
+  it.each([
+    { change: 'nothing', apply: () => {}, calls: 1 },
+    { change: 'the token was renewed', apply: () => rememberMobileAccessToken('token-a2'), calls: 1 },
+    { change: 'a switch is in progress', apply: () => invalidateMobileAuthOwnerForSwitch(), calls: 0 },
+    { change: 'a switch failed', apply: () => { invalidateMobileAuthOwnerForSwitch(); setMobileAuthOwner('account-a'); }, calls: 1 },
+    { change: 'another account signed in', apply: () => { setMobileAuthOwner('account-b'); rememberMobileAccessToken('token-b'); }, calls: 0 },
+    { change: 'the same account moved to another region', apply: () => setMobileAuthOwner('account-a', 'cn'), calls: 0 },
+    { change: 'a switch is in progress for an unknown token', token: 'unknown', apply: () => invalidateMobileAuthOwnerForSwitch(), calls: 0 },
+  ])('ends the session for a late ACCOUNT_UNAVAILABLE only while its account is current: $change', async ({ apply, calls, token = 'token-a' }) => {
+    const handler = vi.fn();
+    const dispose = registerAccountUnavailableHandler(handler);
+    let respond!: (response: Response) => void;
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => { respond = resolve; })));
+    setMobileAuthOwner('account-a');
+    rememberMobileAccessToken('token-a');
+    try {
+      const request = apiFetchRaw('/api/resource', { baseUrl: 'https://resource.example.com', token });
+      apply();
+      respond(new Response(JSON.stringify({ error: { code: 'ACCOUNT_UNAVAILABLE' } }), { status: 401 }));
+      await expect(request).rejects.toMatchObject({ code: 'ACCOUNT_UNAVAILABLE', status: 401 });
+      expect(handler).toHaveBeenCalledTimes(calls);
+    } finally {
+      dispose();
+      authOwnerTesting.reset();
+    }
+  });
+
+  it.each([31, 32])('keeps the account captured at send after %i other token bindings', async count => {
+    const callback = vi.fn();
+    const off = registerAccountUnavailableHandler(callback);
+    const pending = Promise.withResolvers<Response>();
+    vi.stubGlobal('fetch', vi.fn(() => pending.promise));
+    try {
+      setMobileAuthOwner('a', 'cn');
+      rememberMobileAccessToken('fixture-before');
+      const response = apiFetchRaw('/x', { baseUrl: 'https://resource.example.invalid', token: 'fixture-before' });
+      setMobileAuthOwner('b', 'cn');
+      for (let i = 0; i < count; i++) rememberMobileAccessToken('fixture-' + i);
+      pending.resolve(new Response(JSON.stringify({ error: { code: 'ACCOUNT_UNAVAILABLE' } }), { status: 401 }));
+      await expect(response).rejects.toMatchObject({ code: 'ACCOUNT_UNAVAILABLE' });
+      expect(callback).not.toHaveBeenCalled();
+    } finally {
+      off();
+      authOwnerTesting.reset();
+      vi.unstubAllGlobals();
     }
   });
 

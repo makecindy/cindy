@@ -452,7 +452,8 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
             return { kind: 'reply' as const, reply };
           } catch (error) {
             const code = extractIpcError(error)?.code;
-            if ((code === 'REMOTE_AGENT_SHARE_PAUSED' || code === 'REMOTE_AGENT_SHARE_REMOVED')
+            if ((code === 'REMOTE_AGENT_SHARE_PAUSED' || code === 'REMOTE_AGENT_SHARE_REMOVED'
+              || code === 'REMOTE_AGENT_SHARE_LEGACY_DISABLED')
               && providerShareIdOfAgentDeviceId(parseModelCatalogKey(deviceId)?.agentDeviceId)) {
               return { kind: 'reply' as const, reply: [] };
             }

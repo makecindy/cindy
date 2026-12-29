@@ -23,6 +23,30 @@ export interface HostOpenAiAccountSourcesOptions {
   changed?(providerId: string): void;
 }
 
+export interface HostOpenAiAccountReads {
+  isUnavailable(id: string, agent: AgentKind): boolean;
+  isUsable(id: string, model: string, agent: AgentKind): boolean;
+}
+
+const accountReads = new WeakMap<object, HostOpenAiAccountReads>();
+
+export function hostOpenAiAccountReads(sources: object | null): HostOpenAiAccountReads | null {
+  return sources ? accountReads.get(sources) ?? null : null;
+}
+
+const bundleReads = new WeakMap<object, () => HostOpenAiAccountReads | null>();
+
+export function publishHostOpenAiAccountReads(key: object, reads: () => HostOpenAiAccountReads | null): () => void {
+  bundleReads.set(key, reads);
+  return () => { if (bundleReads.get(key) === reads) bundleReads.delete(key); };
+}
+
+export function hostProviderGroupOpenAiAccounts(key: object): HostOpenAiAccountReads | null {
+  return bundleReads.get(key)?.() ?? null;
+}
+
+export type HostOpenAiAccountSources = ReturnType<typeof createHostOpenAiAccountSources>;
+
 export function createHostOpenAiAccountSources(options: HostOpenAiAccountSourcesOptions) {
   const outbound: Outbound = options.outbound ?? hostOutbound.outboundFetch;
   const refuse = (): never => throwIpcError('PRECONDITION_FAILED', 'Account test requires the original window');
@@ -41,7 +65,7 @@ export function createHostOpenAiAccountSources(options: HostOpenAiAccountSources
     models: createProviderModelFetch({ ...oauth, outboundFetch: unbound }),
   });
   if (options.changed) accounts.setOpenAiGroupAccountChangedListener(options.changed);
-  return {
+  const sources = {
     keyChecks: (): LocalProviderKeyChecks[] => accounts.localOpenAiKeyChecks(),
     accountResult: (row: Provider) => accounts.openAiGroupAccountResult(row),
     probeAccount(id: string, agent?: OpenAiGroupApiAgent, control?: AccountActionControl): Promise<OpenAiGroupProbeResult> {
@@ -55,4 +79,9 @@ export function createHostOpenAiAccountSources(options: HostOpenAiAccountSources
       return accounts.testOpenAiGroupApiAccount(id, fetchImpl, agent, control);
     },
   };
+  accountReads.set(sources, {
+    isUnavailable: (id, agent) => accounts.isOpenAiGroupAccountUnavailable(id, agent),
+    isUsable: (id, model, agent) => accounts.isLocalOpenAiGroupAccountUsable(id, id, model, agent),
+  });
+  return sources;
 }

@@ -1,11 +1,16 @@
 import { EventEmitter } from 'node:events';
-import { mkdtemp, writeFile, rename, rm } from 'node:fs/promises';
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtemp, readdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { parse } from 'smol-toml';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   binary: '/fixture/codex' as string | null,
   spawn: vi.fn(),
+  bridge: vi.fn<(resolve: unknown) => Promise<string>>(),
+  resolveProxy: vi.fn(),
+  proxyKeys: ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy'],
   execFile: vi.fn(),
   catalog: vi.fn<() => Promise<string[]>>(),
   error: false,
@@ -16,11 +21,20 @@ const h = vi.hoisted(() => ({
   oldReason: 'oauth_expired',
   oldLogin: vi.fn<(...args: unknown[]) => Promise<{ ok: boolean; reason?: string }>>(async () => ({ ok: true })),
   oldCancel: vi.fn(),
+  unreadable: '',
 }));
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, readFile: (...args: Parameters<typeof actual.readFile>) => h.unreadable && String(args[0]).endsWith(h.unreadable)
+    ? Promise.reject(Object.assign(new Error('fixture-secret-must-not-leak'), { code: 'EACCES' })) : actual.readFile(...args) };
+});
 vi.mock('../../maker-host/codex-custom-context-catalog.js', () => ({ prepareCodexAccountReadCatalog: h.catalog }));
+vi.mock('../../maker-host/cli-proxy-bridge.js', () => ({ ensureCliProxyBridge: h.bridge }));
+vi.mock('../../maker-host/outbound-proxy-resolver.js', () => ({ resolveDesktopOutboundProxy: h.resolveProxy }));
 vi.mock('node:child_process', () => ({ spawn: h.spawn, execFile: h.execFile }));
 vi.mock('@cindy/maker-core', () => ({
   cleanProcessEnv: () => ({
+    ...Object.fromEntries(h.proxyKeys.filter(key => process.env[key]).map(key => [key, process.env[key]])),
     PATH: '/fixture/bin',
     OPENAI_API_KEY: 'fixture-key',
     CODEX_API_KEY: 'fixture-key',
@@ -189,8 +203,15 @@ it('rejects a failed asynchronous proof without sending or exposing its error de
 
 const accountArgs = ['app-server', '--disable', 'plugins', '--disable', 'remote_plugin'];
 const localCatalogArgs = ['-c', 'model_catalog_json="/fixture/shared catalog.json"'];
+const bridgeUrl = 'http://127.0.0.1:5555';
+const bridgeEnv = {
+  HTTPS_PROXY: bridgeUrl, https_proxy: bridgeUrl, CINDY_CLI_PROXY_BRIDGE_URL: bridgeUrl,
+  NO_PROXY: 'localhost,127.0.0.1,::1', no_proxy: 'localhost,127.0.0.1,::1',
+};
 
 beforeEach(() => {
+  for (const key of h.proxyKeys) vi.stubEnv(key, undefined);
+  h.bridge.mockReset().mockResolvedValue(bridgeUrl);
   h.catalog.mockReset().mockResolvedValue(localCatalogArgs);
   h.binary = '/fixture/codex';
   h.error = false;
@@ -258,7 +279,10 @@ beforeEach(() => {
     return child;
   });
 });
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.useRealTimers();
+});
 
 describe('Windows Codex account probe cleanup', () => {
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
@@ -438,6 +462,51 @@ describe('Claude profile renewal', () => {
   });
 });
 describe('official Codex profiles', () => {
+  it('routes identity, quota and model reads through the desktop per-target bridge only in the child', async () => {
+    vi.stubEnv('no_proxy', 'internal.test,localhost');
+    await readNativeAccount('openai', '/fixture/second');
+    await readNativeAccountUsage('openai', '/fixture/second');
+    await codexAccountRpc('/fixture/second', 'model/list', {});
+    expect(h.bridge).toHaveBeenCalledWith(h.resolveProxy);
+    const exclusions = 'internal.test,localhost,127.0.0.1,::1';
+    expect(h.spawn.mock.calls.map(([, , options]) => options.env)).toEqual(Array(3).fill({
+      PATH: '/fixture/bin', CODEX_HOME: '/fixture/second', ...bridgeEnv,
+      NO_PROXY: exclusions, no_proxy: exclusions,
+    }));
+    expect(process.env.HTTPS_PROXY).toBeUndefined();
+    expect(process.env.no_proxy).toBe('internal.test,localhost');
+  });
+
+  it.each(['HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'http_proxy'])('keeps explicit %s and its bypass list', async key => {
+    vi.stubEnv(key, 'http://127.0.0.1:8080');
+    vi.stubEnv('NO_PROXY', 'chatgpt.com');
+    await readNativeAccount('openai', '/fixture/second');
+    expect(h.bridge).not.toHaveBeenCalled();
+    expect(h.spawn.mock.calls[0][2].env).toMatchObject({ [key]: 'http://127.0.0.1:8080', NO_PROXY: 'chatgpt.com' });
+    expect(h.spawn.mock.calls[0][2].env.CINDY_CLI_PROXY_BRIDGE_URL).toBeUndefined();
+  });
+
+  it('keeps browser login, token refresh and credit consumption outside read-only proxy setup', async () => {
+    await loginNativeAccount('openai', '/fixture/second', new AbortController().signal);
+    await codexAccountRpc('/fixture/second', 'account/read', { refreshToken: true });
+    await codexAccountRpc('/fixture/second', 'account/rateLimitResetCredit/consume', {});
+    const profile = { PATH: '/fixture/bin', CODEX_HOME: '/fixture/second' };
+    expect(h.spawn.mock.calls.map(([, , options]) => options.env)).toEqual([
+      profile, { ...profile, ...bridgeEnv }, profile, profile,
+    ]);
+    expect(h.bridge).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports an unavailable bridge without dispatching directly and recovers on the next read', async () => {
+    h.bridge.mockRejectedValueOnce(new Error('fixture-secret-must-not-leak'));
+    const failure = await readNativeAccount('openai', '/fixture/second').catch((error: unknown) => error);
+    expect(isAccountServiceUnreachable(failure)).toBe(true);
+    expect(failure).toMatchObject({ message: 'Codex account request failed' });
+    expect(h.spawn).not.toHaveBeenCalled();
+    await expect(readNativeAccount('openai', '/fixture/second')).resolves.toMatchObject({ authenticated: true });
+    expect(h.spawn.mock.calls[0][2].env.HTTPS_PROXY).toBe(bridgeUrl);
+  });
+
   it.each([false, true])('uses one bounded probe and rejects a replaced credential (%s)', async replace => {
     const profile = await mkdtemp(path.join(tmpdir(), 'codex-reset-profile-'));
     const authFile = path.join(profile, 'auth.json');
@@ -477,7 +546,7 @@ describe('official Codex profiles', () => {
     });
     expect(h.spawn).toHaveBeenCalledExactlyOnceWith(
       h.binary, [...accountArgs, ...localCatalogArgs],
-      expect.objectContaining({ env: { PATH: '/fixture/bin', CODEX_HOME: '/fixture/second' } }),
+      expect.objectContaining({ env: { PATH: '/fixture/bin', CODEX_HOME: '/fixture/second', ...bridgeEnv } }),
     );
     expect(children[0].stdin.write.mock.calls.map(([line]) => JSON.parse(line))).toEqual([
       expect.objectContaining({ id: 1, method: 'initialize' }),
@@ -689,8 +758,8 @@ describe('official Codex profiles', () => {
     expect(result.every((r) => r.authenticated)).toBe(true);
     expect(process.env.CODEX_HOME).toBe(inherited);
     expect(h.spawn.mock.calls.map((c) => c[2].env)).toEqual([
-      { PATH: '/fixture/bin', CODEX_HOME: '/fixture/default' },
-      { PATH: '/fixture/bin', CODEX_HOME: '/fixture/second' },
+      { PATH: '/fixture/bin', CODEX_HOME: '/fixture/default', ...bridgeEnv },
+      { PATH: '/fixture/bin', CODEX_HOME: '/fixture/second', ...bridgeEnv },
     ]);
     children.forEach(expectSuccessfulProbeCleanup);
   });
@@ -887,5 +956,145 @@ describe('official Codex profiles', () => {
     await vi.advanceTimersByTimeAsync(500);
     await pending;
     expect(h.spawn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('renewing a ChatGPT login that is already saved', () => {
+  const login = (token: string) => JSON.stringify({ tokens: { access_token: token, account_id: 'fixture-account' } });
+  const settings = 'cli_auth_credentials_store = "file"\nmodel = "fixture-model"\n';
+  const proxy = 'HTTPS_PROXY=http://proxy.example.test:8080\nSSL_CERT_FILE=/fixture/ca.pem\n';
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  let directory: string;
+  let homes: string[];
+  let finishLogin: (child: ReturnType<typeof createChild>, authPath: string) => void;
+
+  beforeEach(async () => {
+    directory = await mkdtemp(path.join(tmpdir(), 'cindy-codex-renewal-'));
+    await writeFile(path.join(directory, 'auth.json'), login('fixture-token-old'));
+    await writeFile(path.join(directory, 'config.toml'), settings);
+    await writeFile(path.join(directory, '.env'), proxy, { mode: 0o644 });
+    homes = [];
+    const answer = h.spawn.getMockImplementation()!;
+    h.spawn.mockImplementation((binary, args, options) => {
+      if (args[0] !== 'login') return answer(binary, args, options);
+      const child = createChild();
+      child.kill.mockImplementation(() => { child.emit('close', null, 'SIGTERM'); });
+      const authPath = path.join(options.env.CODEX_HOME, 'auth.json');
+      homes.push(options.env.CODEX_HOME);
+      rmSync(authPath, { force: true });
+      queueMicrotask(() => finishLogin(child, authPath));
+      return child;
+    });
+  });
+  afterEach(async () => {
+    h.unreadable = '';
+    Object.defineProperty(process, 'platform', platform);
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  const renew = (signal = new AbortController().signal) => loginNativeAccount('openai', directory, signal, { renew: true });
+  const saved = async () => ({
+    files: (await readdir(directory)).sort(),
+    auth: await readFile(path.join(directory, 'auth.json'), 'utf8').catch(() => 'signed out'),
+    settings: await readFile(path.join(directory, 'config.toml'), 'utf8'),
+    proxy: await readFile(path.join(directory, '.env'), 'utf8').catch(() => 'none'),
+  });
+  const kept = { files: ['.env', 'auth.json', 'config.toml'], auth: login('fixture-token-old'), settings, proxy };
+  const signsIn = () => {
+    const seen: { settings: unknown; proxy?: string; modes: string[] } = { settings: null, modes: [] };
+    finishLogin = (child, authPath) => {
+      const file = (name: string) => path.join(path.dirname(authPath), name);
+      seen.settings = parse(readFileSync(file('config.toml'), 'utf8'));
+      if (existsSync(file('.env'))) seen.proxy = readFileSync(file('.env'), 'utf8');
+      seen.modes = ['config.toml', '.env'].filter(name => existsSync(file(name))).map(name => (statSync(file(name)).mode & 0o777).toString(8));
+      writeFileSync(authPath, login('fixture-token-new'));
+      child.emit('close', 0);
+    };
+    return seen;
+  };
+
+  it.each([
+    { ending: 'is cancelled', reason: 'login_cancelled' },
+    { ending: 'fails', reason: 'login_failed' },
+    { ending: 'is never finished', reason: 'login_failed' },
+    { ending: 'finishes without a ChatGPT login', reason: 'not_a_subscription' },
+    { ending: 'is cancelled just as it finishes', reason: 'login_cancelled' },
+  ])('keeps the saved login when the new one $ending', async ({ ending, reason }) => {
+    const abort = new AbortController();
+    if (ending === 'is never finished') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    finishLogin = (child, authPath) => {
+      if (ending === 'is cancelled') abort.abort();
+      else if (ending === 'fails') child.emit('close', 1);
+      else if (ending === 'is never finished') vi.advanceTimersByTime(5 * 60_000);
+      else {
+        writeFileSync(authPath, ending === 'finishes without a ChatGPT login' ? '{"OPENAI_API_KEY":"fixture-key"}' : login('fixture-token-new'));
+        child.emit('close', 0);
+        if (ending === 'is cancelled just as it finishes') abort.abort();
+      }
+    };
+    await expect(renew(abort.signal)).rejects.toThrow(reason);
+    expect(homes).toHaveLength(1);
+    expect(await saved()).toEqual(kept);
+  });
+
+  it('replaces the saved login once the new one is confirmed', async () => {
+    const seen = signsIn();
+    await expect(renew()).resolves.toBeUndefined();
+    expect(homes[0]).not.toBe(directory);
+    expect(seen).toMatchObject({ settings: { cli_auth_credentials_store: 'file' }, proxy });
+    if (process.platform !== 'win32') expect(seen.modes).toEqual(['600', '600']);
+    expect(await saved()).toEqual({ ...kept, auth: login('fixture-token-new') });
+  });
+
+  it('signs in with only the settings that decide who may sign in and how the network is reached', async () => {
+    await writeFile(path.join(directory, 'config.toml'), [
+      'model = "fixture-model"', 'model_instructions_file = "missing.md"', 'forced_login_method = "chatgpt"',
+      'forced_chatgpt_workspace_id = ["fixture-workspace"]', '[features]', 'respect_system_proxy = true',
+      'system_proxy_fallback = false', 'plugins = true', '',
+    ].join('\n'));
+    const seen = signsIn();
+    await expect(renew()).resolves.toBeUndefined();
+    expect(seen.settings).toEqual({ cli_auth_credentials_store: 'file', forced_login_method: 'chatgpt',
+      forced_chatgpt_workspace_id: ['fixture-workspace'], features: { respect_system_proxy: true, system_proxy_fallback: false } });
+  });
+
+  it.each([
+    { system: 'win32', features: { respect_system_proxy: true, system_proxy_fallback: false } },
+    { system: 'darwin', features: { system_proxy_fallback: false } },
+  ])('follows managed settings in the account folder on $system the way Codex does', async ({ system, features }) => {
+    await writeFile(path.join(directory, 'config.toml'), '[features]\nsystem_proxy_fallback = false\n');
+    await writeFile(path.join(directory, 'managed_config.toml'), '[features]\nrespect_system_proxy = true\n');
+    const seen = signsIn();
+    Object.defineProperty(process, 'platform', { ...platform, value: system });
+    await expect(renew()).resolves.toBeUndefined();
+    expect(seen.settings).toEqual({ cli_auth_credentials_store: 'file', features });
+  });
+
+  it('signs in without an environment file when the account folder has none', async () => {
+    await rm(path.join(directory, '.env'));
+    const seen = signsIn();
+    await expect(renew()).resolves.toBeUndefined();
+    expect(seen.proxy).toBeUndefined();
+    expect((await saved()).auth).toBe(login('fixture-token-new'));
+  });
+
+  it.each(['.env', 'config.toml'])('reports an unreadable %s before signing in and keeps the saved login', async name => {
+    signsIn();
+    h.unreadable = name;
+    await expect(renew()).rejects.toThrow('codex_config_invalid');
+    h.unreadable = '';
+    expect(homes).toEqual([]);
+    expect(await saved()).toEqual(kept);
+  });
+
+  it('still signs a new account in inside its own folder', async () => {
+    await rm(path.join(directory, 'auth.json'));
+    finishLogin = (child, authPath) => {
+      writeFileSync(authPath, login('fixture-token-first'));
+      child.emit('close', 0);
+    };
+    await expect(loginNativeAccount('openai', directory, new AbortController().signal)).resolves.toBeUndefined();
+    expect(homes).toEqual([directory]);
+    expect((await saved()).auth).toBe(login('fixture-token-first'));
   });
 });

@@ -126,6 +126,56 @@ describe('cardStoreDb', () => {
     expect((await store.getGhostCard('old', db))?.ghostId).toBe('cindy-mivo');
   });
 
+  it('skips redundant builtin card updates on subsequent ensure calls for the same ready client', async () => {
+    await store.upsertGhostCard(row('old', { ghostId: 'cindy-mivo' }), db);
+    const updateSpy = vi.spyOn(db, 'update');
+    const sharedClient = { drizzle: db } as DbClient;
+    const discard = vi.fn(() => clearCurrentDbClient(sharedClient));
+    const ensure = createOwnerEnsureCoordinator({
+      isOwnerCurrent: () => true,
+      ensureReady: async () => {
+        setCurrentDbClient(sharedClient, 'owner');
+        return { ready: true };
+      },
+      onReady: store.reconcileRenamedBuiltinGhostCards,
+      discardReadyOwner: discard,
+    });
+
+    await expect(ensure('owner')).resolves.toEqual({ ready: true });
+    expect(updateSpy).toHaveBeenCalledTimes(store.RENAMED_BUILTIN_GHOSTS.length);
+    expect((await store.getGhostCard('old', db))?.ghostId).toBe('xd-mivo');
+
+    updateSpy.mockImplementation(() => {
+      throw new Error('db worker RPC timeout: op="run" exceeded 30s');
+    });
+    await expect(ensure('owner')).resolves.toEqual({ ready: true });
+    expect(updateSpy).toHaveBeenCalledTimes(store.RENAMED_BUILTIN_GHOSTS.length);
+    expect(discard).not.toHaveBeenCalled();
+
+    updateSpy.mockRestore();
+    const nextClient = { drizzle: db } as DbClient;
+    setCurrentDbClient(nextClient, 'owner');
+    const nextUpdateSpy = vi.spyOn(db, 'update');
+    await store.reconcileRenamedBuiltinGhostCards('owner');
+    expect(nextUpdateSpy).toHaveBeenCalledTimes(store.RENAMED_BUILTIN_GHOSTS.length);
+  });
+
+  it('retries builtin card repair on the same client after an earlier failure', async () => {
+    await store.upsertGhostCard(row('old', { ghostId: 'cindy-mivo' }), db);
+    const sharedClient = { drizzle: db } as DbClient;
+    setCurrentDbClient(sharedClient, 'owner');
+    const updateSpy = vi.spyOn(db, 'update');
+    updateSpy.mockImplementationOnce(() => {
+      throw new Error('db worker RPC timeout: op="run" exceeded 30s');
+    });
+
+    await expect(store.reconcileRenamedBuiltinGhostCards('owner')).rejects.toThrow('timeout');
+    expect((await store.getGhostCard('old', db))?.ghostId).toBe('cindy-mivo');
+
+    await store.reconcileRenamedBuiltinGhostCards('owner');
+    expect((await store.getGhostCard('old', db))?.ghostId).toBe('xd-mivo');
+  });
+
   it.each(['_ns__acme__helper', '_archive_helper'])('drains queued inserts before reassigning live and historical actions: %s', async (target) => {
     let releaseWrite!: () => void;
     let now = 1_000_000;
@@ -190,10 +240,11 @@ describe('cardStoreDb', () => {
   });
 
   it('upsert 幂等:同 callId 二次写入覆盖为最新版本', async () => {
-    await store.upsertGhostCard(row('c1', { html: '<p>过程</p>' }), db);
-    await store.upsertGhostCard(row('c1', { html: '<p>终版</p>', height: 400, updatedAt: 2000 }), db);
+    await store.upsertGhostCard(row('c1', { sessionId: 's', html: '<p>过程</p>' }), db);
+    await store.upsertGhostCard(row('c1', { sessionId: 's', html: '<p>终版</p>', height: 400, updatedAt: 2000 }), db);
     const got = await store.getGhostCard('c1', db);
-    expect(got).toEqual({ callId: 'c1', ghostId: 'g1', sessionId: null, html: '<p>终版</p>', height: 400, v: 1 });
+    expect(got).toEqual({ callId: 'c1', ghostId: 'g1', sessionId: 's', html: '<p>终版</p>', height: 400, v: 1, updatedAt: 2000 });
+    expect(await store.listGhostCardsBySession('s', db)).toEqual([got]);
   });
 
   it('取件:无卡返回 null', async () => {

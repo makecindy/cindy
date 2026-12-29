@@ -5,8 +5,10 @@ sidebar:
   order: 1
 sources:
   - "apps/desktop/src/renderer/components/settings/ImBotSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/WechatBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/HookConnectionsSection.tsx"
   - "apps/desktop/src/renderer/components/settings/FeishuBotSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/FeishuReplySettings.tsx"
   - "apps/desktop/src/renderer/components/settings/FeishuCardSetupLinks.tsx"
   - "apps/desktop/src/renderer/components/settings/TelegramBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/DiscordBotSection.tsx"
@@ -31,6 +33,10 @@ Open the desktop IM bot settings and select your platform. Available connection 
 | Telegram / Discord | Create a bot, enter its Bot Token in the form and specify the user allowed to start tasks when prompted. |
 
 Save the connection, then send the bot a direct message such as “Reply: connected.” Once it replies, invite it into the intended group and use the group's configured activation method.
+
+## Keep direct messages in separate threads
+
+In the reply settings for your Feishu or Lark connection, turn on **Direct message threads**. Send a new message in the main chat to start a separate conversation. Reply inside a thread to continue it. This setting is off by default and does not affect groups.
 
 ## Enable cards for a custom Feishu or Lark bot
 
@@ -65,6 +71,10 @@ If the error persists, open the task in the Cindy desktop app, click **Choose an
 ## Where can I find a Feishu topic startup error?
 
 Open the task for that topic in the Cindy desktop app and check its message history. If the task is already open, the error appears there as soon as it is saved. When Cindy has a reason it can share, such as a subscription usage limit, the topic reply and the task history both show it.
+
+## How do I turn off progress reminders in personal WeChat?
+
+Turn off **Long-running request reminders** in your personal WeChat settings to stop periodic “still working on it” messages. You’ll still see the typing indicator and receive replies, questions, approval requests, and completion or failure notices. Reminders are on by default.
 
 ## What if a queued WeChat message expires?
 

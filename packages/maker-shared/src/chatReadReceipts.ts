@@ -91,6 +91,11 @@ export interface MessageReadersReply {
   messageId: string; eligibleCount: number;
   readCount?: number; listed?: boolean;
   readers: Array<{ actorId: string; readAt: string | null }>;
+  relevant?: {
+    readers: Array<{ actorId: string; readAt: string | null }>;
+    unread: Array<{ actorId: string }>;
+    truncated?: boolean;
+  };
 }
 
 export function projectMessageReaders(
@@ -98,17 +103,40 @@ export function projectMessageReaders(
   members: ReadonlyArray<{ id: string; kind: string; state: string }>,
   nameOf: (actorId: string) => string | null,
 ): BotGroupMessageReaders {
-  const memberOf = (actorId: string) => members.find(member => member.id === actorId);
-  const readers = reply.readers.map(({ actorId, readAt }) => {
+  const memberById = new Map(members.map(member => [member.id, member]));
+  const projectReader = (actorId: string, readAt: string | null) => {
     const at = readAt === null ? NaN : Date.parse(readAt);
-    return { actorId, name: nameOf(actorId), readAt: Number.isFinite(at) ? at : null, formerMember: memberOf(actorId)?.state !== 'joined' };
-  });
+    return { actorId, name: nameOf(actorId), readAt: Number.isFinite(at) ? at : null, formerMember: memberById.get(actorId)?.state !== 'joined' };
+  };
+  const readers = reply.readers.map(({ actorId, readAt }) => projectReader(actorId, readAt));
   const listed = reply.listed !== false;
+  let relevant: BotGroupMessageReaders['relevant'];
+  if (!listed && reply.relevant) {
+    const seen = new Set<string>();
+    const relevantReaders = [];
+    for (const entry of reply.relevant.readers) {
+      if (seen.has(entry.actorId)) continue;
+      seen.add(entry.actorId);
+      relevantReaders.push(projectReader(entry.actorId, entry.readAt));
+    }
+    const relevantUnread = [];
+    for (const entry of reply.relevant.unread) {
+      if (seen.has(entry.actorId)) continue;
+      seen.add(entry.actorId);
+      relevantUnread.push(projectReader(entry.actorId, null));
+    }
+    relevant = {
+      readers: relevantReaders,
+      unread: relevantUnread,
+      ...(reply.relevant.truncated === true ? { truncated: true } : {}),
+    };
+  }
   return {
     messageId: reply.messageId,
     eligibleCount: reply.eligibleCount,
     readCount: listed ? readers.length : Math.min(reply.readCount ?? 0, reply.eligibleCount),
     listed,
     readers: listed ? readers : [],
+    ...(relevant ? { relevant } : {}),
   };
 }
