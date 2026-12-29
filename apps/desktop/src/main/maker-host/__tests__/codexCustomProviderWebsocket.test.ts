@@ -277,7 +277,7 @@ describe('custom Provider Codex WebSocket transport', () => {
       { ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, buildUserProvider({
         id: 'ws-provider', name: 'WebSocket Provider', runtimes: { codex: {
           baseUrl: `${upstream.url}/v1`, wireProtocol: 'openai-responses', supportsWebSockets: true,
-          models: [{ id: 'chat-text', name: 'Chat Text' }],
+          models: [{ id: 'chat-text', name: 'Chat Text', reasoning: true, reasoningEfforts: ['low'] }],
         } },
       })] },
     );
@@ -286,7 +286,7 @@ describe('custom Provider Codex WebSocket transport', () => {
     await host.ensureCodexProxyReady();
     setSessionProvider('session-subagent', 'ws-provider');
     host.registerComposed('session-subagent', 'subagent-parent', '', {
-      subagentRoute: { providerId: 'ws-provider', catalogModel: 'chat-text' },
+      subagentRoute: { providerId: 'ws-provider', catalogModel: 'chat-text', reasoningEffort: 'high' },
     });
     const client = await openClient(
       `${host.getCodexProxyEndpoint().replace(/^http/, 'ws')}/_cindy/custom-provider/${routes[0]!.routeId}/responses`,
@@ -298,16 +298,23 @@ describe('custom Provider Codex WebSocket transport', () => {
       },
     );
     const completed = await sendAndReceive(client, {
-      type: 'response.create', model: 'unrouted-placeholder', input: 'subagent',
+      type: 'response.create', model: 'unrouted-placeholder', input: 'subagent', reasoning: { effort: 'high' },
     });
     expect(completed).toMatchObject({ type: 'response.completed' });
     expect(upstream.messages).toHaveLength(1);
     expect(upstream.messages[0]!.model).toBe('chat-text');
+    expect(upstream.messages[0]).toMatchObject({ reasoning: { effort: 'low' } });
+    expect(host.getObservedCodexSubagentIdentity('subagent-child')).toEqual({
+      model: 'chat-text', reasoningEffort: 'low',
+    });
     const cancelled = await sendAndReceive(client, { type: 'response.cancel', response_id: 'resp_response' });
     expect(cancelled).toMatchObject({ type: 'response.completed' });
     expect(upstream.messages).toHaveLength(2);
     expect(upstream.messages[1]).toMatchObject({ type: 'response.cancel' });
     expect(upstream.messages[1]).not.toHaveProperty('model');
+    expect(host.getObservedCodexSubagentIdentity('subagent-child')).toEqual({
+      model: 'chat-text', reasoningEffort: 'low',
+    });
   });
 
   it('adds Copilot SDK defaults to custom Provider WebSocket handshakes without overriding explicit headers', () => {

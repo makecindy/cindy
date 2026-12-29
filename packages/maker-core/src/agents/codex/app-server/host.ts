@@ -465,7 +465,7 @@ export class AppServerHost {
     return {
       dynamicIdentity: true,
       disableSubagents: !childCompatible,
-      disableModelOverrides: true,
+      disableModelOverrides: route.capabilities.imageGeneration === true,
     };
   }
 

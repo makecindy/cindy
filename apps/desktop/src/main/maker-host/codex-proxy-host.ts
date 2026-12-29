@@ -5011,8 +5011,14 @@ async function createCodexProxyHandle(
           const lateRestricted = restrictSubscriptionRequest(fittedParsed, fastSessionId, fastProviderId);
           if (lateRestricted !== null) fitted = Buffer.from(JSON.stringify(lateRestricted));
         }
-        if (bound?.kind === 'collab' && isPlainObject(body) && typeof body.model === 'string') {
-          recordObservedSubagentIdentity(ctx.headers, body.model, observedReasoningEffort(body));
+        const observedBody =
+          bound?.kind === 'custom-provider' && isPlainObject(next) && !isWebSocketCancelFrame(next)
+            ? next
+            : bound?.kind === 'collab' && isPlainObject(body)
+              ? body
+              : undefined;
+        if (observedBody && typeof observedBody.model === 'string') {
+          recordObservedSubagentIdentity(ctx.headers, observedBody.model, observedReasoningEffort(observedBody));
         }
         if (authorizedGuestModel && guestSessionId) {
           const recorder = captureGuestRequestUsage(guestSessionId, authorizedGuestModel);

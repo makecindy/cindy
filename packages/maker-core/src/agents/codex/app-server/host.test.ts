@@ -845,6 +845,11 @@ describe('AppServerHost custom Provider subagent policy', () => {
         },
       ],
     });
+    expect(host.getCustomProviderThreadPolicy('ws-a', 'chat-text')).toEqual({
+      dynamicIdentity: true,
+      disableSubagents: false,
+      disableModelOverrides: false,
+    });
     expect(host.getCustomProviderModelProviderId('ws-a', 'chat-text')).toBe(
       'cindy_custom_cccccccccccccccccccc',
     );
