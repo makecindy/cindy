@@ -193,7 +193,7 @@ export type PersistentPrecheckFailureCategory =
 
 const SHELL_SYNTAX_ERROR_RE = /shell syntax error in command:/i;
 const COMMAND_NOT_FOUND_RE =
-  /(?:command not found|not recognized as an internal or external command|cannot find module|err_module_not_found|no such file or directory)/i;
+  /(?:command not found|not recognized as an internal or external command|不是内部或外部命令|node\.js 18\+ is required on path|cannot find module|err_module_not_found|no such file or directory)/i;
 const AUTH_CONFIG_ERROR_RE =
   /(?:not logged into any github hosts|gh auth login|bad credentials|authentication required|invalid token|missing [a-z0-9_-]*token)/i;
 
