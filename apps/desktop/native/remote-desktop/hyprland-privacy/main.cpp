@@ -35,7 +35,11 @@ static bool awayLocked = false;
 static pid_t lockChild = -1;
 static std::chrono::steady_clock::time_point lockAttempt;
 static std::chrono::steady_clock::time_point lockingSince{};
-static bool fallbackLockAttempted = false;
+static const char *const fallbackLockers[] = {
+    "/usr/bin/hyprlock", "/usr/bin/swaylock", "/usr/bin/waylock", "/usr/bin/gtklock"};
+static constexpr size_t fallbackLockerCount =
+    sizeof(fallbackLockers) / sizeof(fallbackLockers[0]);
+static size_t fallbackLockerIndex = 0;
 extern char **environ;
 // Fixed executable/arguments only; never execute a command received over hyprctl.
 static void requestLock() {
@@ -52,15 +56,17 @@ static void requestLock() {
   posix_spawn(&lockChild, program, nullptr, nullptr, const_cast<char **>(args), environ);
 }
 static void requestFallbackLock() {
-  if (lockChild > 0 && waitpid(lockChild, nullptr, WNOHANG) == 0) return;
-  lockChild = -1;
-  static const char *const lockers[] = {
-      "/usr/bin/hyprlock", "/usr/bin/swaylock", "/usr/bin/waylock", "/usr/bin/gtklock"};
-  for (const char *program : lockers) {
+  if (lockChild > 0) {
+    if (waitpid(lockChild, nullptr, WNOHANG) == 0) return;
+    lockChild = -1;
+  }
+  while (fallbackLockerIndex < fallbackLockerCount) {
+    const char *program = fallbackLockers[fallbackLockerIndex++];
     if (access(program, X_OK) != 0) continue;
     const char *args[] = {program, nullptr};
     if (posix_spawn(&lockChild, program, nullptr, nullptr, const_cast<char **>(args), environ) == 0)
       return;
+    lockChild = -1;
   }
 }
 static bool loading = true;
@@ -273,7 +279,7 @@ static void noteInput(bool physical) {
 static void stop() {
   awayLocked = false;
   lockingSince = {};
-  fallbackLockAttempted = false;
+  fallbackLockerIndex = 0;
   gate.stop();
   token.clear();
   covered.clear();
@@ -584,13 +590,14 @@ static std::string state() {
 }
 static int tick(void *) {
   const auto now = std::chrono::steady_clock::now();
+  if (lockChild > 0 && waitpid(lockChild, nullptr, WNOHANG) != 0) lockChild = -1;
   if (gate.away && g_pSessionLockManager->isSessionLocked()) {
     // The compositor now owns the lock: let it draw and receive authentication
     // input. Retain the token/status until Main acknowledges the transition.
     gate.stop();
     awayLocked = true;
     lockingSince = {};
-    fallbackLockAttempted = false;
+    fallbackLockerIndex = 0;
     damage();
   } else if (active() && now - heartbeat > std::chrono::seconds(6)) {
     if (gate.away) {
@@ -601,18 +608,18 @@ static int tick(void *) {
       }
     } else stop();
   }
-  if (gate.away && gate.phase == PrivacyGate::Pending && !fallbackLockAttempted) {
+  if (gate.away && gate.phase == PrivacyGate::Pending) {
     if (lockingSince == std::chrono::steady_clock::time_point{})
       lockingSince = now;
-    else if (now - lockingSince >= std::chrono::seconds(12)) {
-      fallbackLockAttempted = true;
+    else if (now - lockingSince >= std::chrono::seconds(12) &&
+             lockChild <= 0 &&
+             fallbackLockerIndex < fallbackLockerCount) {
       requestFallbackLock();
     }
   }
   if (active() && gate.phase != PrivacyGate::Confirming &&
       (dimmed() != renderedDim || driftSpot() != renderedSpot))
     damage();
-  if (lockChild > 0 && waitpid(lockChild, nullptr, WNOHANG) != 0) lockChild = -1;
   wl_event_source_timer_update(watchdog, 500);
   return 0;
 }
@@ -779,7 +786,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
              token = key;
              awayLocked = false;
              lockingSince = {};
-             fallbackLockAttempted = false;
+             fallbackLockerIndex = 0;
              gate.away = false;
              labels = next;
              texts.clear();

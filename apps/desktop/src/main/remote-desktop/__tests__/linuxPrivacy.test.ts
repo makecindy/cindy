@@ -702,3 +702,164 @@ it('records a single controlled diagnostic when fallback direct locker launch fa
   expect(recovered).toBe(true);
   expect(diagnostics).toEqual([]);
 });
+
+it('advances to the next direct locker when an earlier spawned locker exits before locking', async () => {
+  vi.useFakeTimers();
+  let state = 'active';
+  const call = vi.fn(async (request: Record<string, unknown>) => {
+    if (request.op === 'stop') return 'off';
+    return state;
+  });
+  let exitFirst!: (code: string) => void;
+  const launched: string[] = [];
+  const diagnostics: Array<{ locker: string; code: string }> = [];
+  const present = (paths: string[]) => async (candidate: string) => paths.includes(candidate);
+  const native: LinuxPrivacyRuntime = {
+    prepare: vi.fn(async () => {}),
+    call,
+    labels: () => [],
+    hasLocker: async () => true,
+    launchDirectLocker: (options) =>
+      launchLinuxDirectLocker({
+        isExecutable: present(['/usr/bin/hyprlock', '/usr/bin/swaylock']),
+        launch: async (executable) => {
+          launched.push(executable);
+          if (executable === '/usr/bin/hyprlock') {
+            return {
+              ok: true,
+              exited: new Promise<string>((resolve) => {
+                exitFirst = resolve;
+              }),
+            };
+          }
+          state = 'locked';
+          return { ok: true, exited: new Promise<string>(() => {}) };
+        },
+        onDiagnostic: (detail) => diagnostics.push(detail),
+        ...options,
+      }),
+  };
+  const owner = new LinuxPrivacyScreen(vi.fn(), async () => async () => {}, native);
+  owners.push(owner);
+  await owner.coverOnExit(() => true);
+  state = 'locking';
+
+  await vi.advanceTimersByTimeAsync(LINUX_LOCK_FALLBACK_DELAY_MS + 1_000);
+  expect(launched).toEqual(['/usr/bin/hyprlock']);
+  expect(owner.active).toBe(true);
+
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(launched).toEqual(['/usr/bin/hyprlock']);
+
+  exitFirst('EXIT_1');
+  await Promise.resolve();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(launched).toEqual(['/usr/bin/hyprlock', '/usr/bin/swaylock']);
+
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(owner.active).toBe(false);
+  expect(diagnostics).toEqual([]);
+});
+
+it('keeps the cover up and logs once when every spawned direct locker exits before locking', async () => {
+  vi.useFakeTimers();
+  let state = 'active';
+  const call = vi.fn(async (request: Record<string, unknown>) => {
+    if (request.op === 'stop') return 'off';
+    return state;
+  });
+  const launched: string[] = [];
+  const diagnostics: Array<{ locker: string; code: string }> = [];
+  const exits: Array<(code: string) => void> = [];
+  const present = (paths: string[]) => async (candidate: string) => paths.includes(candidate);
+  const native: LinuxPrivacyRuntime = {
+    prepare: vi.fn(async () => {}),
+    call,
+    labels: () => [],
+    hasLocker: async () => true,
+    launchDirectLocker: (options) =>
+      launchLinuxDirectLocker({
+        isExecutable: present(['/usr/bin/hyprlock', '/usr/bin/swaylock']),
+        launch: async (executable) => {
+          launched.push(executable);
+          return {
+            ok: true,
+            exited: new Promise<string>((resolve) => {
+              exits.push(resolve);
+            }),
+          };
+        },
+        onDiagnostic: (detail) => diagnostics.push(detail),
+        ...options,
+      }),
+  };
+  const owner = new LinuxPrivacyScreen(vi.fn(), async () => async () => {}, native);
+  owners.push(owner);
+  await owner.coverOnExit(() => true);
+  state = 'locking';
+
+  await vi.advanceTimersByTimeAsync(LINUX_LOCK_FALLBACK_DELAY_MS + 1_000);
+  expect(launched).toEqual(['/usr/bin/hyprlock']);
+  exits[0]('EXIT_1');
+  await Promise.resolve();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(launched).toEqual(['/usr/bin/hyprlock', '/usr/bin/swaylock']);
+  exits[1]('EXIT_2');
+  await Promise.resolve();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(diagnostics).toEqual([{ locker: 'swaylock', code: 'EXIT_2' }]);
+
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(launched).toEqual(['/usr/bin/hyprlock', '/usr/bin/swaylock']);
+  expect(diagnostics).toHaveLength(1);
+  expect(owner.active).toBe(true);
+  expect(owner.inputShielded).toBe(true);
+  expect(call.mock.calls.some(([r]) => r.op === 'stop')).toBe(false);
+});
+
+it('preserves failure deduplication across repeated cover() failures when already idle', async () => {
+  let now = 0;
+  let awake = false;
+  const cover = vi.fn(async () => {});
+  const onError = vi.fn();
+  const notifyFailure = vi.fn<(reason: AwayGuardFailure) => void>();
+  const clearFailure = vi.fn();
+  const controller = new LinuxAwayCoverController({
+    enabled: () => true,
+    coverActive: () => false,
+    remoteSessionActive: () => false,
+    isUnlocked: async () => true,
+    hasLocker: async () => true,
+    prepare: vi.fn(async () => {}),
+    readIdleMs: async () => 60_000,
+    awayAfterMs: () => 60_000,
+    cover,
+    keepAwake: (next) => {
+      awake = next;
+    },
+    now: () => now,
+    onError,
+    notifyFailure,
+    clearFailure,
+  });
+
+  cover.mockRejectedValueOnce(new Error('DESKTOP_PRIVACY_UNAVAILABLE'));
+  await controller.tick();
+  expect(notifyFailure.mock.calls).toEqual([['unavailable']]);
+  expect(clearFailure).not.toHaveBeenCalled();
+  expect(awake).toBe(false);
+
+  now += AWAY_GUARD_RETRY_MS;
+  cover.mockRejectedValueOnce(new Error('DESKTOP_PRIVACY_UNAVAILABLE'));
+  await controller.tick();
+  expect(notifyFailure).toHaveBeenCalledTimes(1);
+  expect(clearFailure).not.toHaveBeenCalled();
+  expect(controller.backgroundFailure).toBe('unavailable');
+  expect(awake).toBe(false);
+
+  now += AWAY_GUARD_RETRY_MS;
+  await controller.tick();
+  expect(clearFailure).toHaveBeenCalledTimes(1);
+  expect(controller.backgroundFailure).toBeUndefined();
+  expect(awake).toBe(true);
+});

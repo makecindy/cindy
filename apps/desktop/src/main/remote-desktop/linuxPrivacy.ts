@@ -103,14 +103,41 @@ function errnoDiagnosticCode(error: unknown): string {
   return typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,31}$/.test(code) ? code : 'SPAWN_FAILED';
 }
 
+function exitDiagnosticCode(code: number | null, signal: NodeJS.Signals | null): string {
+  if (typeof code === 'number' && Number.isInteger(code)) return `EXIT_${code}`;
+  if (typeof signal === 'string' && /^[A-Z0-9_]{1,31}$/.test(signal)) return `SIGNAL_${signal}`;
+  return 'EXITED_EARLY';
+}
+
+const LOCKER_SPAWN_SETTLE_MS = 250;
+
+export interface LinuxDirectLockerAttemptOptions {
+  skipLockers?: ReadonlySet<string>;
+  priorFailure?: { locker: string; code: string } | null;
+  onLaunched?: (launched: {
+    locker: string;
+    executable: string;
+    exited?: Promise<string>;
+  }) => void;
+}
+
 function spawnDetachedLocker(
   executable: string,
-): Promise<{ ok: true } | { ok: false; code: string }> {
+  settleMs = LOCKER_SPAWN_SETTLE_MS,
+): Promise<{ ok: true; exited: Promise<string> } | { ok: false; code: string }> {
   return new Promise((resolve) => {
     let settled = false;
-    const finish = (result: { ok: true } | { ok: false; code: string }) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let markExited!: (code: string) => void;
+    const exited = new Promise<string>((done) => {
+      markExited = done;
+    });
+    const finish = (
+      result: { ok: true; exited: Promise<string> } | { ok: false; code: string },
+    ) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
       resolve(result);
     };
     let child: ReturnType<typeof spawn>;
@@ -123,10 +150,26 @@ function spawnDetachedLocker(
       finish({ ok: false, code: errnoDiagnosticCode(error) });
       return;
     }
-    child.once('error', (error) => finish({ ok: false, code: errnoDiagnosticCode(error) }));
+    child.once('error', (error) => {
+      const code = errnoDiagnosticCode(error);
+      markExited(code);
+      finish({ ok: false, code });
+    });
+    child.once('exit', (code, signal) => {
+      const diag = exitDiagnosticCode(code, signal);
+      markExited(diag);
+      finish({ ok: false, code: diag });
+    });
     child.once('spawn', () => {
       child.unref();
-      finish({ ok: true });
+      if (settleMs <= 0) {
+        finish({ ok: true, exited });
+        return;
+      }
+      timer = setTimeout(() => {
+        finish({ ok: true, exited });
+      }, settleMs);
+      timer.unref();
     });
   });
 }
@@ -134,19 +177,30 @@ function spawnDetachedLocker(
 export async function launchLinuxDirectLocker(
   deps: {
     isExecutable?: (filePath: string) => Promise<boolean>;
-    launch?: (executable: string) => Promise<boolean | { ok: true } | { ok: false; code: string }>;
+    launch?: (
+      executable: string,
+    ) => Promise<boolean | { ok: true; exited?: Promise<string> } | { ok: false; code: string }>;
     onDiagnostic?: (detail: { locker: string; code: string }) => void;
-  } = {},
+  } & LinuxDirectLockerAttemptOptions = {},
 ): Promise<boolean> {
-  const lockers = await findLinuxDirectLockers(deps.isExecutable ?? isExecutable);
+  const lockers = (await findLinuxDirectLockers(deps.isExecutable ?? isExecutable)).filter(
+    (locker) => !deps.skipLockers?.has(locker),
+  );
   const launch = deps.launch ?? spawnDetachedLocker;
   const recordDiagnostic =
     deps.onDiagnostic ?? ((detail) => log.warn('fallback direct locker launch failed', detail));
-  let lastFailure: { locker: string; code: string } | null = null;
+  let lastFailure: { locker: string; code: string } | null = deps.priorFailure ?? null;
   for (const locker of lockers) {
     try {
       const outcome = await launch(locker);
-      if (outcome === true || (typeof outcome === 'object' && outcome.ok)) return true;
+      if (outcome === true || (typeof outcome === 'object' && outcome.ok)) {
+        deps.onLaunched?.({
+          locker: path.basename(locker),
+          executable: locker,
+          exited: typeof outcome === 'object' ? outcome.exited : undefined,
+        });
+        return true;
+      }
       lastFailure = {
         locker: path.basename(locker),
         code: typeof outcome === 'object' ? outcome.code : 'LAUNCH_FAILED',
@@ -253,7 +307,7 @@ export interface LinuxPrivacyRuntime {
   call(request: Record<string, unknown>): Promise<string>;
   labels(): string[];
   hasLocker?(): Promise<boolean>;
-  launchDirectLocker?(): Promise<boolean>;
+  launchDirectLocker?(options?: LinuxDirectLockerAttemptOptions): Promise<boolean>;
   now?(): number;
 }
 const runtime: LinuxPrivacyRuntime = {
@@ -267,7 +321,7 @@ const runtime: LinuxPrivacyRuntime = {
     t('awayGuard.hintLinux'),
   ],
   hasLocker: () => hasLinuxScreenLocker(),
-  launchDirectLocker: () => launchLinuxDirectLocker(),
+  launchDirectLocker: (options) => launchLinuxDirectLocker(options),
   now: Date.now,
 };
 
@@ -285,7 +339,10 @@ export class LinuxPrivacyScreen {
   private persistent = false;
   private lockRequested = false;
   private lockingSince: number | null = null;
-  private fallbackLockAttempted = false;
+  private fallbackLockerRunning = false;
+  private fallbackLockerExhausted = false;
+  private triedFallbackLockers = new Set<string>();
+  private lastFallbackFailure: { locker: string; code: string } | null = null;
   private token: string | null = null;
   private covering: Promise<void> | null = null;
   private timer?: ReturnType<typeof setTimeout>;
@@ -347,8 +404,8 @@ export class LinuxPrivacyScreen {
         )
           throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
         this.persistent = true;
+        this.resetFallbackState();
         this.lockingSince = state === 'locking' ? this.now() : null;
-        this.fallbackLockAttempted = false;
         this.keepAwake(true);
         this.schedule(adoptGeneration, () => true);
       } catch (error) {
@@ -440,25 +497,54 @@ export class LinuxPrivacyScreen {
         const now = this.now();
         if (this.lockingSince === null) this.lockingSince = now;
         if (
-          !this.fallbackLockAttempted &&
+          !this.fallbackLockerRunning &&
+          !this.fallbackLockerExhausted &&
           now - this.lockingSince >= LINUX_LOCK_FALLBACK_DELAY_MS
         ) {
-          this.fallbackLockAttempted = true;
+          this.fallbackLockerRunning = true;
+          let launched = false;
+          let exitTracked = false;
           if (this.native.launchDirectLocker) {
-            await this.native.launchDirectLocker().catch((error) => {
-              log.warn('fallback direct locker launch failed', {
-                code: errnoDiagnosticCode(error),
+            launched = await this.native
+              .launchDirectLocker({
+                skipLockers: this.triedFallbackLockers,
+                priorFailure: this.lastFallbackFailure,
+                onLaunched: ({ locker, executable, exited }) => {
+                  this.triedFallbackLockers.add(executable);
+                  if (!exited) return;
+                  exitTracked = true;
+                  void exited.then((code) => {
+                    if (
+                      this.token !== token ||
+                      generation !== this.generation ||
+                      !this.persistent
+                    ) {
+                      return;
+                    }
+                    this.lastFallbackFailure = { locker, code };
+                    this.fallbackLockerRunning = false;
+                  });
+                },
+              })
+              .catch((error) => {
+                log.warn('fallback direct locker launch failed', {
+                  code: errnoDiagnosticCode(error),
+                });
+                return false;
               });
-              return false;
-            });
           }
           if (!valid()) return;
+          if (!launched) {
+            this.fallbackLockerRunning = false;
+            this.fallbackLockerExhausted = true;
+          } else if (!exitTracked) {
+            this.fallbackLockerExhausted = true;
+          }
         }
         this.schedule(generation, () => true);
         return;
       }
-      this.lockingSince = null;
-      this.fallbackLockAttempted = false;
+      this.resetFallbackState();
       if (this.persistent) this.keepAwake(true);
       if (state === 'pending') {
         const pausing = this.suspendInput();
@@ -495,11 +581,17 @@ export class LinuxPrivacyScreen {
       if (generation === this.generation) this.stop();
     }
   }
+  private resetFallbackState(): void {
+    this.lockingSince = null;
+    this.fallbackLockerRunning = false;
+    this.fallbackLockerExhausted = false;
+    this.triedFallbackLockers.clear();
+    this.lastFallbackFailure = null;
+  }
   stop(): void {
     this.persistent = false;
     this.lockRequested = false;
-    this.lockingSince = null;
-    this.fallbackLockAttempted = false;
+    this.resetFallbackState();
     this.keepAwake(false);
     this.generation++;
     clearTimeout(this.timer);
@@ -579,15 +671,20 @@ export class LinuxAwayCoverController {
         this.deps.keepAwake(false);
         return;
       }
+      if (idle < this.deps.awayAfterMs()) {
+        if (this.lastFailure !== undefined) {
+          this.lastFailure = undefined;
+          this.deps.clearFailure?.();
+        }
+        this.deps.keepAwake(true);
+        return;
+      }
+      await this.deps.cover();
       if (this.lastFailure !== undefined) {
         this.lastFailure = undefined;
         this.deps.clearFailure?.();
       }
       this.deps.keepAwake(true);
-      if (idle < this.deps.awayAfterMs()) return;
-      await this.deps.cover();
-      this.lastFailure = undefined;
-      this.deps.clearFailure?.();
     } catch (error) {
       this.loaded = false;
       this.retryAt = this.deps.now() + AWAY_GUARD_RETRY_MS;
