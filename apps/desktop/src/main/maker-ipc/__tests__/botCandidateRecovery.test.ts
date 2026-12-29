@@ -140,6 +140,9 @@ describe('Bot candidate recovery', () => {
         { type: 'invalid_request_error', error: { type: 'ETIMEDOUT', message: 'Provider request failed' } },
         { type: 'invalid_request_error', message: JSON.stringify({ error: { detail: 'socket hang up' } }) },
         { type: 'invalid_request_error', error: { message: 'Request failed', detail: 'fetch failed' } },
+        { error: { type: 'invalid_request_error', message: 'Provider request failed', cause: { stack: 'Error: read ECONNRESET' } } },
+        { error: { type: 'invalid_request_error', message: 'Provider request failed', cause: { cause: { stack: 'Error: connect ETIMEDOUT\n    at TCPConnectWrap' } } } },
+        { error: { type: 'invalid_request_error', message: 'Provider request failed', details: [{ stderr: 'socket hang up' }] } },
       ].map(body => [undefined, { raw: '400 ' + JSON.stringify(body), exhaustedReason: 'pi-gateway-drop' }, true, null, null] as const),
       [undefined, {
         raw: '400: ' + JSON.stringify({ detail: JSON.stringify({ error: { type: 'invalid_request_error', status: 503, message: 'Upstream request failed' } }) }),
@@ -227,6 +230,10 @@ describe('Bot candidate recovery', () => {
         raw: '400 ' + JSON.stringify({ error: { type: 'invalid_request_error', name: 'ConnectTimeoutError', message: 'Connection timeout' } }),
         interrupted: false,
       }, true, null, null],
+      [400, {
+        raw: '400 ' + JSON.stringify({ error: { type: 'invalid_request_error', message: 'Invalid field', n_prompt_tokens: 503, trace_id: 'ECONNRESET' } }),
+        interrupted: false,
+      }, false, null, null],
       [400, {
         raw: '400 ' + JSON.stringify({ error: { type: 'invalid_request_error', name: 'BadRequestError', message: 'Invalid input' } }),
         interrupted: false,

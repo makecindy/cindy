@@ -846,6 +846,9 @@ describe('pi translator', () => {
     { type: 'invalid_request_error', message: 'Provider request failed', cause: { name: 'ConnectTimeoutError', message: 'Connection timeout' } },
     { type: 'invalid_request_error', message: 'Provider request failed', cause: { name: 'AggregateError', message: 'All attempts failed' } },
     { type: 'invalid_request_error', message: 'Provider request failed', cause: { errno: 'ECONNREFUSED' } },
+    { type: 'invalid_request_error', message: 'Provider request failed', cause: { stack: 'Error: read ECONNRESET' } },
+    { type: 'invalid_request_error', message: 'Provider request failed', cause: { cause: { stack: 'Error: connect ETIMEDOUT\n    at TCPConnectWrap' } } },
+    { type: 'invalid_request_error', message: 'Provider request failed', details: [{ stderr: 'socket hang up' }] },
     { type: 'invalid_request_error', message: 'Provider request failed', errors: [{ name: 'ConnectTimeoutError', message: 'Connection timeout' }] },
   ])(
     'keeps non-request Pi 400 responses intact for recovery: %j', error => {

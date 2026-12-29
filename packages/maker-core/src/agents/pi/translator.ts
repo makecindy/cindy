@@ -878,44 +878,76 @@ function canShortenPiError(body: Record<string, unknown>, detail: string, modelU
   }));
 }
 
-const PI_ERROR_STATUS_KEYS = new Set(['status', 'statuscode', 'statustext', 'httpstatus', 'httpstatuscode']);
-const PI_RECOVERABLE_STATUS_TEXT = /^(?:401|402|408|429|5\d{2})(?:$|\s)/;
+const PI_ERROR_STATUS_KEYS = new Set(['code', 'status', 'statuscode', 'statustext', 'httpstatus', 'httpstatuscode', 'errorcode']);
+const PI_ERROR_IGNORED_KEYS = new Set(['param', 'params', 'parameter', 'requestid', 'id', 'traceid', 'correlationid', 'object']);
+const PI_RECOVERABLE_STATUS_TEXT = /^(?:401|402|408|429|5\d{2})(?:$|[\s:])/;
 const PI_SERVER_ERROR_TEXT = /\b(?:internal[\s_-]?server[\s_-]?error|upstream[\s_-]?server[\s_-]?error|server[\s_-]?error|request[\s_-]?timeout)\b/i;
+const PI_RECOVERY_MAX_DEPTH = 6;
+const PI_RECOVERY_MAX_NODES = 128;
 
-function piErrorStatusValues(record: Record<string, unknown> | undefined): unknown[] {
-  if (!record) return [];
-  return Object.entries(record)
-    .filter(([key]) => PI_ERROR_STATUS_KEYS.has(key.toLowerCase().replace(/[-_ ]/g, '')))
-    .map(([, value]) => value);
+function normalizePiErrorKey(key: string): string {
+  return key.toLowerCase().replace(/[-_ ]/g, '');
 }
 
-function hasPiRecoverySignal(body: Record<string, unknown>, depth = 0): boolean {
-  const { error, details } = piErrorFields(body);
-  const statusFields = [
-    body.code, error?.code,
-    ...piErrorStatusValues(body), ...piErrorStatusValues(error),
+function parsePiRecoveryContainer(text: string): Record<string, unknown> | unknown[] | undefined {
+  if (!text.startsWith('{') && !text.startsWith('[')) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> | unknown[] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function hasPiRecoveryText(text: string, isStatusKey: boolean): boolean {
+  return (isStatusKey && PI_RECOVERABLE_STATUS_TEXT.test(text))
+    || PI_SERVER_ERROR_TEXT.test(text)
+    || matchesProviderRecoveryText(text)
+    || isPiTransportError(text)
+    || isTlsCertificateError(text)
+    || parseOverloadError(text) !== null;
+}
+
+function hasPiRecoverySignal(root: Record<string, unknown>): boolean {
+  const queue: Array<{ value: unknown; depth: number; isStatusKey: boolean }> = [
+    { value: root, depth: 0, isStatusKey: false },
   ];
-  const fields = [
-    ...statusFields,
-    body.type, error?.type, body.name, error?.name, body.errno, error?.errno, body.reason, error?.reason,
-    (error ?? body).error,
-    body.cause, error?.cause,
-    ...(Array.isArray(body.errors) ? body.errors.slice(0, 8) : []),
-    ...(Array.isArray(error?.errors) ? error.errors.slice(0, 8) : []),
-    ...details,
-  ];
-  return fields.some((value, index) => {
-    const text = typeof value === 'number' ? String(value) : typeof value === 'string' ? value.trim() : '';
-    if (text && !text.startsWith('{')) {
-      return (index < statusFields.length && PI_RECOVERABLE_STATUS_TEXT.test(text))
-        || PI_SERVER_ERROR_TEXT.test(text)
-        || matchesProviderRecoveryText(text) || isPiTransportError(text)
-        || isTlsCertificateError(text) || parseOverloadError(text) !== null;
+  for (let cursor = 0; cursor < queue.length && cursor < PI_RECOVERY_MAX_NODES; cursor++) {
+    const { value, depth, isStatusKey } = queue[cursor]!;
+    if (value == null) continue;
+    if (typeof value === 'number') {
+      if (isStatusKey && PI_RECOVERABLE_STATUS_TEXT.test(String(value))) return true;
+      continue;
     }
-    if (depth === PI_ERROR_MAX_DEPTH) return false;
-    const nested = text ? parsePiErrorObject(text) : piErrorObject(value);
-    return !!nested && hasPiRecoverySignal(nested, depth + 1);
-  });
+    if (typeof value === 'string') {
+      const text = value.trim();
+      if (!text) continue;
+      const nested = parsePiRecoveryContainer(text);
+      if (nested) {
+        if (depth < PI_RECOVERY_MAX_DEPTH && queue.length < PI_RECOVERY_MAX_NODES) {
+          queue.push({ value: nested, depth: depth + 1, isStatusKey: false });
+        }
+        continue;
+      }
+      if (hasPiRecoveryText(text, isStatusKey)) return true;
+      continue;
+    }
+    if (depth >= PI_RECOVERY_MAX_DEPTH || typeof value !== 'object') continue;
+    if (Array.isArray(value)) {
+      for (const entry of value.slice(0, 16)) {
+        if (queue.length >= PI_RECOVERY_MAX_NODES) break;
+        queue.push({ value: entry, depth: depth + 1, isStatusKey: false });
+      }
+      continue;
+    }
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      if (queue.length >= PI_RECOVERY_MAX_NODES) break;
+      const normalized = normalizePiErrorKey(key);
+      if (PI_ERROR_IGNORED_KEYS.has(normalized)) continue;
+      queue.push({ value: entry, depth: depth + 1, isStatusKey: PI_ERROR_STATUS_KEYS.has(normalized) });
+    }
+  }
+  return false;
 }
 
 function isLegacyPiColonRequest(body: Record<string, unknown>): boolean {
