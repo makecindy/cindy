@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, exists, inArray, isNull, sql } from 'drizzle-orm';
 import { parseBotDmThreadRouteKey } from '../../shared/botDmThread.js';
 import type { BotModelRoute } from '../../shared/botModelChain.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
@@ -12,14 +12,16 @@ export function dmThreadRoot(link: { role: string; routeKey: string | null }) {
   return link.role === 'thread' ? parseBotDmThreadRouteKey(link.routeKey)?.rootSessionId : undefined;
 }
 
-export async function recordDmThreadModelChoice(client: Client, sessionId: string) {
+export async function recordDmThreadModelChoice(client: Client, sessionId: string, expected?: string) {
   const thread = (await followingDmThreads(client, [sessionId])).get(sessionId);
   if (!thread) return;
-  await client.drizzle.insert(botLifecycleEvents).values({
-    id: `dm-thread-choice:${sessionId}`, botId: thread.botId, sessionId,
-    eventType: 'dm-thread-model-selected', createdAt: Date.now(),
-  }).onConflictDoNothing().run();
-  invalidateSessionGetFlight(sessionId);
+  const current = expected === undefined ? sql`1` : exists(client.drizzle.select({ id: sessions.id }).from(sessions)
+    .where(and(eq(sessions.id, sessionId), eq(sessions.pendingModelChoice, expected))));
+  const { changes } = await client.drizzle.insert(botLifecycleEvents)
+    .select(sql`SELECT ${`dm-thread-choice:${sessionId}`}, ${thread.botId}, ${sessionId},
+      'dm-thread-model-selected', '{}', ${Date.now()} WHERE ${current}`)
+    .onConflictDoNothing().run();
+  if (changes) invalidateSessionGetFlight(sessionId);
 }
 
 export async function readDmRootModel(client: Client, botId: string, rootSessionId: string) {
@@ -48,14 +50,19 @@ export async function readDmRootModel(client: Client, botId: string, rootSession
   };
 }
 
+export const dmThreadFollowsRoot = sql<number>`CASE WHEN ${botSessionLinks.role} = 'thread' THEN
+  EXISTS (SELECT 1 FROM bot_lifecycle_events follow
+    WHERE follow.id = 'dm-thread-follow:' || ${botSessionLinks.sessionId}
+      AND follow.session_id = ${botSessionLinks.sessionId} AND follow.bot_id = ${botSessionLinks.botId})
+  AND NOT EXISTS (SELECT 1 FROM bot_lifecycle_events choice
+    WHERE choice.id = 'dm-thread-choice:' || ${botSessionLinks.sessionId})
+  ELSE 0 END`;
+
 export async function followingDmThreads(client: Client, ids: string[]) {
   const links = await client.drizzle.select({
     sessionId: botSessionLinks.sessionId, botId: botSessionLinks.botId, role: botSessionLinks.role, routeKey: botSessionLinks.routeKey,
   }).from(botSessionLinks)
-    .innerJoin(botLifecycleEvents, and(sql`${botLifecycleEvents.id} = 'dm-thread-follow:' || ${botSessionLinks.sessionId}`,
-      eq(botLifecycleEvents.sessionId, botSessionLinks.sessionId), eq(botLifecycleEvents.botId, botSessionLinks.botId)))
-    .where(and(inArray(botSessionLinks.sessionId, ids), eq(botSessionLinks.role, 'thread'), isNull(botSessionLinks.archivedAt),
-      sql`NOT EXISTS (SELECT 1 FROM bot_lifecycle_events choice WHERE choice.id = 'dm-thread-choice:' || ${botSessionLinks.sessionId})`));
+    .where(and(inArray(botSessionLinks.sessionId, ids), isNull(botSessionLinks.archivedAt), dmThreadFollowsRoot));
   const result = new Map<string, { botId: string; rootSessionId: string }>();
   for (const link of links) {
     const rootSessionId = dmThreadRoot(link);

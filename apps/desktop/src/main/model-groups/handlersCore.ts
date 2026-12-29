@@ -66,7 +66,7 @@ export interface ModelGroupHandlersPorts {
   isDeviceLink(): boolean;
   isProfileHeld?(): boolean;
   deviceLinkOrigin(): 'owner' | 'scoped' | undefined;
-  readSessionTarget(sessionId: string): Promise<ModelGroupSessionTarget | null>;
+  readSessionTarget(sessionId: string): Promise<(ModelGroupSessionTarget & { source?: string | null }) | null>;
   readTaskAccount(sessionId: string, providerId: string, nativeSessionId?: string | null): string | undefined;
   readPendingSessionTarget?(sessionId: string): PendingModelGroupTarget | null;
   onGroupSelected?(sessionId: string): Promise<void>;
@@ -507,7 +507,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
         if (pending && ports.readPendingSessionTarget?.(sessionId)?.pickedKey !== pickedKey) return;
         const entry = readModelGroupSessionBinding(sessionId, { repair: false });
         if (!entry || entry.pickedKey !== pickedKey || entry.manualChoiceRevision !== pending?.manualChoiceRevision) return;
-        if (!pending && ports.onGroupSelected) {
+        if (!pending && current?.source === 'bot' && ports.onGroupSelected) {
           await ports.onGroupSelected(sessionId);
           assertCurrent();
         }

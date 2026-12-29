@@ -466,8 +466,13 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
     }
     if (internalOptions.source === 'user' && !internalOptions.configStaged) {
       await updateScheduledPreference(sessionId, null);
-      await reconcileBotModelRoute.acceptTaskChoice(sessionId,
-        internalOptions.routeExplicit !== false && !internalOptions.runtimeSource ? 'user' : undefined);
+      if (runtimeStatus.source === 'bot' && internalOptions.routeExplicit !== false && !internalOptions.runtimeSource
+          && !internalOptions.applyingUnattendedSelection && !internalOptions.modelChoiceCommit
+          && (!internalOptions.routeChangeAttribution?.by || internalOptions.routeChangeAttribution.by === 'user')) {
+        await reconcileBotModelRoute.acceptTaskChoice(sessionId, 'user');
+      } else {
+        await reconcileBotModelRoute.acceptTaskChoice(sessionId).catch(() => {});
+      }
       if (!internalOptions.preserveModelGroupBinding) {
         unbindModelGroupSession(sessionId);
         await agentSwitchPending.clearDeferredRoute?.(sessionId);

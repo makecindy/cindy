@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { followingDmThreads, recordDmThreadModelChoice } from '../../localDb/botDmThreadModelCore';
 import * as schema from '../../localDb/schema';
 import { applyAgentSwitchToSessionRowWithPorts, persistProviderGroupRouteRow } from '../../localDb/agentSwitchRows';
 import {
@@ -65,7 +66,8 @@ function open() {
     clearDeferredChoice: store.clear,
     commitUnchangedDeferredChoice: store.commit,
     settleAppliedChoice: (id) =>
-      finalizeAppliedSessionModelChoice(store, id, (binding) => persistAppliedModelGroupBinding(id, binding)),
+      finalizeAppliedSessionModelChoice(store, id, (binding) => persistAppliedModelGroupBinding(id, binding),
+        undefined, (sessionId, expected) => recordDmThreadModelChoice(client, sessionId, expected)),
     resolveDeferredSelection: async () => ({
       outcome: 'routed',
       groupName: 'Route',
@@ -88,7 +90,7 @@ function open() {
     performCrossSwitch: vi.fn(),
     evaluateTurnRouting: async () => ({ action: 'keep', reason: 'unbound' }),
   };
-  return { store, ports };
+  return { store, ports, client };
 }
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'applied-receipt-recovery-'));
@@ -326,6 +328,107 @@ function openAfterClose() {
   db.close();
   return open();
 }
+
+function openFollowingThread() {
+  const fixture = open();
+  db.exec(`
+    CREATE TABLE bot_session_links(session_id TEXT PRIMARY KEY, bot_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER);
+    INSERT INTO bot_session_links VALUES('task','bot','thread','dm-thread:root:client',NULL);
+    CREATE TABLE bot_lifecycle_events(id TEXT PRIMARY KEY, bot_id TEXT, session_id TEXT, event_type TEXT, payload_json TEXT, created_at INTEGER);
+    INSERT INTO bot_lifecycle_events VALUES('dm-thread-follow:task','bot','task','dm-thread-model-following','{}',1);
+  `);
+  return fixture;
+}
+
+it.each(['confirmed', 'automatic', 'pending', 'mismatch', 'ordinary'] as const)(
+  'marks a topic only after confirming its current group member (%s)', async mode => {
+    const { client, store } = openFollowingThread();
+    const current = { agentKind: 'pi', model: 'A', providerId: 'a' } as const;
+    const onGroupSelected = vi.fn((id: string) => recordDmThreadModelChoice(client, id));
+    const handlers = createModelGroupHandlers({
+      runtime: () => { throw Error('Unexpected runtime lookup'); },
+      isDeviceLink: () => false, deviceLinkOrigin: () => undefined, routeNotePorts: {} as never,
+      readSessionTarget: async () => ({ ...current, source: mode === 'ordinary' ? 'desktop' : 'bot', status: 'active' }),
+      readSessionModelChoice: store.read, readTaskAccount: () => undefined,
+      readPendingSessionTarget: () => mode === 'pending' ? { ...current, pickedKey: modelGroupCandidateKey(current) } : null,
+      markPendingModelGroupPick: vi.fn(), onGroupSelected,
+      hasLiveSession: () => false, rebuildForAccountChange: vi.fn(),
+    });
+    await handlers.bindSession({
+      sessionId: sid, selection, route: mode === 'mismatch' ? target : current, confirmBinding: mode !== 'automatic',
+    });
+    expect(onGroupSelected).toHaveBeenCalledTimes(mode === 'confirmed' ? 1 : 0);
+    expect((await followingDmThreads(client, [sid])).has(sid)).toBe(mode !== 'confirmed');
+  },
+);
+
+it.each(['same', 'remote', 'agent', 'replaced', 'canceled', 'failed'] as const)(
+  'recovers only a landed user selection across both restarts (%s)', async mode => {
+    const { store } = openFollowingThread();
+    const pending = createPendingAgentSwitchRegistry({ ...store, scopeKey: () => 'fixture' });
+    await pending.set(sid, {
+      targetAgentKind: 'pi', model: 'A', providerId: 'a', sameAgentSelection: true,
+      ...(mode === 'agent' ? {
+        runtimeSource: 'agent' as const, routeChangeAttribution: { by: 'agent' as const, reason: 'explicit' as const },
+        rememberAgentSelection: { targetAgentDeviceId: null },
+      } : mode === 'remote' ? { targetAgentDeviceId: 'mac', rememberRemoteSelection: true as const }
+        : { targetAgentDeviceId: null, rememberLocalSelection: true as const }),
+    });
+    const resumed = openAfterClose();
+    const restored = createPendingAgentSwitchRegistry({ ...resumed.store, scopeKey: () => 'fixture' });
+    await restored.restore!(sid);
+    const intent = restored.get(sid)!;
+    if (mode === 'agent') expect(intent.runtimeSource).toBe('agent');
+    if (mode === 'remote') expect(intent.targetAgentDeviceId).toBe('mac');
+    const expected = intent.persistedModelChoice!;
+    expect((await followingDmThreads(resumed.client, [sid])).has(sid)).toBe(true);
+    if (mode === 'canceled') await restored.clear(sid);
+    else if (mode === 'failed') {
+      await expect(resumed.store.commit(sid, { expected, binding: null, scheduledBaseline: 'changed' })).rejects.toThrow();
+    } else {
+      await resumed.store.commit(sid, { expected, binding: null, ...(mode === 'replaced' ? { superseded: true } : {}) });
+    }
+    const recovered = openAfterClose();
+    await recovered.ports.settleAppliedChoice!(sid);
+    expect((await followingDmThreads(recovered.client, [sid])).has(sid)).toBe(mode !== 'same' && mode !== 'remote');
+    if (mode === 'failed') expect((await recovered.store.read(sid))?.raw).toBe(expected);
+    else expect(await recovered.store.read(sid)).toBeNull();
+  },
+);
+
+it.each(['reset', 'user', 'legacy', 'stale'] as const)(
+  'distinguishes an explicit same-group pick from an effort reset on recovery (%s)', async mode => {
+    const { store } = openFollowingThread();
+    db.exec("UPDATE sessions SET model='B', provider_id='b', effort='high'");
+    expect(bindModelGroupSession(sid, selection, key, Date.now(), { taskEffort: true, taskEffortLevel: 'high' })).toBe(true);
+    if (mode === 'legacy') {
+      await store.write(sid, { kind: 'applied', binding: { selection, pickedKey: key } });
+    } else {
+      await store.write(sid, {
+        kind: 'route', selection, options: { location: { agentDeviceId: null }, fastMode: false },
+        ...(mode === 'reset' ? {} : { userSelected: true as const }),
+      });
+      const resumed = openAfterClose();
+      await expect(runModelGroupBeforeSend({
+        ...resumed.ports,
+        settleAppliedChoice: async () => { throw Error('interrupted'); },
+      }, sid)).rejects.toThrow('interrupted');
+      expect((await resumed.store.read(sid))?.choice.kind).toBe('applied');
+    }
+    const recovered = openAfterClose();
+    if (mode === 'stale') {
+      const receipt = (await recovered.store.read(sid))!;
+      await recovered.store.write(sid, { kind: 'route', selection, options: {} }, receipt.raw);
+      await expect(finalizeAppliedSessionModelChoice(recovered.store, sid, vi.fn(), receipt,
+        (id, expected) => recordDmThreadModelChoice(recovered.client, id, expected))).rejects.toThrow();
+    } else {
+      await runModelGroupBeforeSend(recovered.ports, sid);
+      expect(await recovered.store.read(sid)).toBeNull();
+      expect(readDisk().bindings[sid].pickedKey).toBe(key);
+    }
+    expect((await followingDmThreads(recovered.client, [sid])).has(sid)).toBe(mode !== 'user');
+  },
+);
 
 it('an already detached task returns false without a write failure', () => {
   expect(unbindModelGroupSession(sid)).toBe(false);

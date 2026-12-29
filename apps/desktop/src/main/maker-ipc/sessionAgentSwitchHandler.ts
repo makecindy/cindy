@@ -501,6 +501,12 @@ export function isUserPendingAgentSwitchIntent(
   return !!intent && intent.configStaged !== true && intent.runtimeSource !== 'agent';
 }
 
+function isUserModelPick(intent: PendingAgentSwitchIntent): boolean {
+  if (!isUserPendingAgentSwitchIntent(intent) || intent.rememberAgentSelection || intent.localAutomationSwitch) return false;
+  if (intent.persistedModelChoice) return parseSessionModelChoice(intent.persistedModelChoice)?.choice.userSelected === true;
+  return !intent.routeChangeAttribution?.by || intent.routeChangeAttribution.by === 'user';
+}
+
 export function isExplicitAgentSwitchIntent(
   intent: Pick<PendingAgentSwitchIntent, 'configStaged' | 'runtimeSource' | 'routeChangeAttribution'> | undefined,
 ): boolean {
@@ -746,7 +752,10 @@ export function createPendingAgentSwitchRegistry(
         clearedDeferredRoute = previous?.choice.kind === 'route';
         intent.persistedModelChoice = await persistence.write(
           sessionId,
-          { kind: 'manual', intent: intent.rememberAgentSelection ? { ...intent, ...intent.rememberAgentSelection } : intent },
+          {
+            kind: 'manual', intent: intent.rememberAgentSelection ? { ...intent, ...intent.rememberAgentSelection } : intent,
+            ...(isUserModelPick(intent) ? { userSelected: true as const } : {}),
+          },
           intent.persistedModelChoice ?? previous?.raw ?? null,
         );
         assertCurrent();
@@ -2436,7 +2445,7 @@ async function noteLandedUserRouteSelection(
   sessionId: string,
   intent: PendingAgentSwitchIntent,
 ): Promise<void> {
-  if (!isUserPendingAgentSwitchIntent(intent)) return;
+  if (!isUserModelPick(intent)) return;
   try {
     await deps.onUserRouteSelectionLanded?.(sessionId);
   } catch (err) {
@@ -2590,16 +2599,18 @@ export function applyPendingAgentSwitchIfIdle(
         if (result.deferred || result.superseded) {
           throw new Error('model selection could not be applied before send');
         }
-        await noteLandedUserRouteSelection(deps, sessionId, intent);
         if (result.commitSubscriptionHandoff) assertSelectionCurrent();
+        else await noteLandedUserRouteSelection(deps, sessionId, intent);
         if (deps.pendingSwitches?.get(sessionId) === intent) {
           if (result.commitSubscriptionHandoff && deps.pendingSwitches.forget) deps.pendingSwitches.forget(sessionId);
           else await deps.pendingSwitches.clear(sessionId);
           deps.onPendingSwitchChanged?.(sessionId, null);
         }
-        if (result.commitSubscriptionHandoff &&
-          (deps.pendingSwitches?.get(sessionId) || !result.commitSubscriptionHandoff())) {
-          throw new Error('The task subscription account changed');
+        if (result.commitSubscriptionHandoff) {
+          if (deps.pendingSwitches?.get(sessionId) || !result.commitSubscriptionHandoff()) {
+            throw new Error('The task subscription account changed');
+          }
+          await noteLandedUserRouteSelection(deps, sessionId, intent);
         }
         throwIfAgentSwitchAborted(opts?.signal);
         if (opts?.bootstrapAfterSwitch && !result.commitSubscriptionHandoff &&

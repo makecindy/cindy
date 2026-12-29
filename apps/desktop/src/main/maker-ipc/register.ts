@@ -1,4 +1,6 @@
-import { dmThreadRoot, followingDmThreads, readDmRootModel, recordDmThreadModelChoice, configureDmThreadModels } from '../localDb/botDmThreadModelCore.js';
+import { runSessionGetSingleFlight } from '../localDb/ipc/sessionGetSingleFlight.js';
+import { restoreCodexSourceReselection } from '../subscription-accounts/codexSourceReselection.js';
+import { dmThreadRoot, dmThreadFollowsRoot, followingDmThreads, readDmRootModel, recordDmThreadModelChoice, configureDmThreadModels } from '../localDb/botDmThreadModelCore.js';
 import { inheritedSessionSpeed } from '../../shared/pluginEngines.js';
 import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
 import {
@@ -1932,6 +1934,7 @@ import {
   findModelGroupRoute,
   isAutoModelGroupId,
   modelGroupAutoSwitchFor,
+  modelGroupCandidateAccountId,
   modelGroupCandidateKey,
   sanitizeLocalCustomModelGroupSelection,
   sanitizeLocalDraftModelGroupSelection,
@@ -14245,16 +14248,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   const settleAppliedModelChoice = async (sessionId: string, knownChoice?: StoredSessionModelChoice, assertCurrent?: () => void) => {
     const owner = captureSessionRuntimeControlOwnerEpoch();
-    const receipt = knownChoice ?? await modelChoiceStore.read(sessionId);
-    if (receipt?.choice.kind !== 'applied') return;
-    if (!sessionRuntimeControlOwnerEpochMatches(owner)) throwIpcError('PRECONDITION_FAILED', 'Account changed while applying the route');
-    assertCurrent?.();
-    await recordDmThreadModelChoice(getDbClient(), sessionId);
-    await finalizeAppliedSessionModelChoice(modelChoiceStore, sessionId, (binding) => {
+    const check = () => {
       if (!sessionRuntimeControlOwnerEpochMatches(owner)) throwIpcError('PRECONDITION_FAILED', 'Account changed while applying the route');
       assertCurrent?.();
+    };
+    await finalizeAppliedSessionModelChoice(modelChoiceStore, sessionId, (binding) => {
+      check();
       persistAppliedModelGroupBinding(sessionId, binding);
-    }, receipt);
+    }, knownChoice, async (id, expected, reselection) => {
+      if (reselection) {
+        const following = await followingDmThreads(getDbClient(), [id]);
+        check();
+        if (!following.has(id) || !await restoreCodexSourceReselection(id, reselection.model)) return;
+        check();
+      }
+      await recordDmThreadModelChoice(getDbClient(), id, expected);
+      check();
+    });
   };
   readPendingModelGroupTarget = (sessionId) => projectPendingModelGroupTarget(agentSwitchPending.get(sessionId));
   registerModelGroupPendingSelection({
@@ -14279,7 +14289,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     readSessionModelChoice: modelChoiceStore.read,
     saveDeferredRouteChoice: async (sessionId, selection, options) => {
       const owner = captureSessionRuntimeControlOwnerEpoch();
-      await modelChoiceStore.write(sessionId, { kind: 'route', selection, options });
+      await modelChoiceStore.write(sessionId, { kind: 'route', selection, options, userSelected: true });
       if (!sessionRuntimeControlOwnerEpochMatches(owner)) throwIpcError('PRECONDITION_FAILED', 'Account changed while saving the route');
       cancelPendingModelGroupAlignment(sessionId);
       clearPendingCredentialSwitchForSession(sessionId, { wake: false });
@@ -22641,14 +22651,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           fastMode: false,
           ...(pick.route.agentDeviceId ? { agentDeviceId: pick.route.agentDeviceId } : {}),
         },
+        accountId: pick.route.accountId,
         commit: pick.commit,
-        bind: (sessionId: string) => {
-          bindModelGroupSession(
-            sessionId,
-            { type: 'route', id: groupId },
-            modelGroupCandidateKey(pick.route),
-          );
-        },
+        bind: (sessionId: string) => bindModelGroupSession(
+          sessionId,
+          { type: 'route', id: groupId },
+          modelGroupCandidateKey(pick.route),
+        ),
         reportSwitch: async (sessionId, from) => {
           if (!from.providerId || !from.model) return;
           const configuredRoute = findModelGroupRoute(readModelGroupsConfigForSelected(), { type: 'route', id: groupId });
@@ -22676,7 +22685,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       };
     },
     read: async (sessionId, purpose, options) => {
-      const [row] = await getDbClient().drizzle.select({
+      const owner = getCurrentDbClientSnapshot();
+      if (!owner) throw new Error('DbClient not ready');
+      const [row] = await owner.client.drizzle.select({
+        followsRoot: dmThreadFollowsRoot,
+        sdkSessionId: sessions.sdkSessionId,
         capabilitiesJson: botProfileVersions.capabilitiesJson,
         botId: botSessionLinks.botId,
         role: botSessionLinks.role,
@@ -22711,14 +22724,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const intent = agentSwitchPending.get(sessionId);
       let inherited: BotModelRoute | undefined;
       if (rootId) {
-        if (row.pendingModelChoice || isUserPendingAgentSwitchIntent(intent) || getPendingCredentialSwitchTarget(sessionId)) return null;
-        const client = getDbClient();
-        const following = (await followingDmThreads(client, [sessionId])).get(sessionId);
-        if (!following || following.rootSessionId !== rootId || following.botId !== row.botId) return null;
-        const root = await readDmRootModel(client, row.botId, rootId);
+        if (!row.followsRoot || row.pendingModelChoice || isUserPendingAgentSwitchIntent(intent)
+          || getPendingCredentialSwitchTarget(sessionId)) return null;
+        const readRoot = () => readDmRootModel(owner.client, row.botId, rootId);
+        const root = purpose === 'preview'
+          ? await runSessionGetSingleFlight(rootId, JSON.stringify(['dm-root', owner.clientEpoch, row.botId, rootId]), readRoot)
+          : await readRoot();
         if (!root) return null;
         if (!root.pendingProfile) {
-          inherited = root.route;
+          inherited = { ...root.route };
           if (!root.pendingModelChoice && !inherited.modelGroup && !(await isModelGroupSessionDetachedForDispatch(rootId))) {
             const [primary] = await readEffectiveBotModelChain(JSON.parse(row.capabilitiesJson));
             if (primary?.modelGroup) inherited.modelGroup = primary.modelGroup;
@@ -22733,6 +22747,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         : await readEffectiveBotModelSelection(JSON.parse(row.capabilitiesJson));
       const control = getSessionRuntimeControlSnapshot(sessionId);
       const threadBinding = rootId ? peekModelGroupSessionBinding(sessionId) : null;
+      const threadAccount = rootId && selection.chain[0]?.modelGroup && !row.agentDeviceId && row.providerId
+        ? readDesktopModelGroupTaskAccount(sessionId, row.providerId, row.sdkSessionId) : undefined;
+      const pickedAccount = threadBinding && modelGroupCandidateAccountId(threadBinding.pickedKey);
       const live = maker.getSession(sessionId);
       const groups = readModelGroupsConfigForSelected();
       const modelGroupsSignature = botModelGroupsSignature(selection.chain, groups);
@@ -22743,7 +22760,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         chain: selection.chain,
         ...(rootId ? { dmThread: {
           isIdle: () => isSessionIdleForRouteApply(sessionId),
-          groupBound: !!threadBinding && threadBinding.selection.id === selection.chain[0]?.modelGroup,
+          accountId: threadAccount,
+          groupBound: !!threadBinding && threadBinding.selection.id === selection.chain[0]?.modelGroup
+            && targetMatchesPickedKey(threadBinding.pickedKey, row) && (!pickedAccount || pickedAccount === threadAccount),
           ...(threadBinding && !selection.chain[0]?.modelGroup
             ? { detachGroup: () => unbindModelGroupSession(sessionId, undefined, { throwOnFailure: true }) } : {}),
         } } : {}),
@@ -22773,8 +22792,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     readAppliedGroup: (sessionId) => providerGroupService?.sessionGroup(sessionId) ?? Promise.resolve(null),
     apply: createBotModelRouteApplier({
-      stage: (sessionId, route, current) => stageSessionRouteSelection(
-        sessionId, { ...route, agentDeviceId: route.agentDeviceId ?? null }, current.agentKind, current.providerId),
+      stage: async (sessionId, route, current, accountId) => {
+        if (!accountId || !route.providerId) return stageSessionRouteSelection(
+          sessionId, { ...route, agentDeviceId: route.agentDeviceId ?? null }, current.agentKind, current.providerId);
+        const result = await performSessionAgentSwitch(agentSwitchDeps, {
+          sessionId, targetAgentKind: route.agentKind, model: route.model, providerId: route.providerId,
+          effort: route.effort, fastMode: route.fastMode, agentDeviceId: null,
+          applyNow: true, configStaged: true, preserveModelGroupBinding: true,
+          localSubscriptionAccount: routedLocalAccountStep(sessionId, route.providerId, accountId, true),
+        });
+        if (result.retryPending || result.sameEngineSuperseded || result.deferred
+          || readDesktopModelGroupTaskAccount(sessionId, route.providerId) !== accountId) {
+          throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The selected model group account is unavailable');
+        }
+      },
       isIdle: isSessionIdleForRouteApply,
       applyPendingSwitch: async (sessionId) => {
         const staged = agentSwitchPending.get(sessionId);
@@ -22797,7 +22828,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   configureDmThreadModels(async (id, rootId) => {
     if (!isSessionIdleForRouteApply(id)) return null;
     const generation = getSessionRuntimeControlSnapshot(id).generation;
-    const route = await reconcileBotModelRoute.preview(id);
+    const route = await reconcileBotModelRoute.preview(id).catch(error => {
+      if (isIpcError(error) && error.code === 'MODEL_SELECTION_UNAVAILABLE') return null;
+      throw error;
+    });
     if (!route || !isSessionIdleForRouteApply(id) || generation !== getSessionRuntimeControlSnapshot(id).generation) return null;
     const target = { ...route, agentKind: makerToDbEngineKind(route.agentKind), agentDeviceId: route.agentDeviceId ?? null };
     const effective = route.agentKind === 'acp' ? undefined : { ...route, agentDeviceId: target.agentDeviceId };
@@ -23876,7 +23910,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                   : undefined,
               };
               const modelChoiceCommit = pendingChoice && pendingChoice.choice.kind !== 'applied'
-                ? { expected: pendingChoice.raw, binding }
+                ? { expected: pendingChoice.raw, binding, superseded: true as const }
                 : undefined;
               const result = await performSessionAgentSwitch(agentSwitchDeps, {
                 sessionId: targetSessionId,
@@ -24799,7 +24833,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 } } : {}),
               };
               const modelChoiceCommit = pendingChoice && pendingChoice.choice.kind !== 'applied'
-                ? { expected: pendingChoice.raw, binding }
+                ? { expected: pendingChoice.raw, binding, superseded: true as const }
                 : undefined;
               const result = await performSessionAgentSwitch(agentSwitchDeps, {
                 sessionId: found.sessionId,

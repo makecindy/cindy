@@ -71,12 +71,33 @@ describe('permanent Bot model selection', () => {
       apply: h.apply,
       pickModelGroup: async () => available ? { route: h.state.current, bind, commit } : null,
     });
+    await expect(reconcile.preview('topic')).resolves.toEqual(h.state.current);
+    expect(bind).not.toHaveBeenCalled();
     await expect(reconcile('topic')).rejects.toHaveProperty('code', 'MODEL_SELECTION_UNAVAILABLE');
     available = true;
     await reconcile('topic');
     await reconcile('topic');
     expect(h.apply).not.toHaveBeenCalled();
     expect(bind).toHaveBeenCalledExactlyOnceWith('topic');
+    expect(commit).toHaveBeenCalledOnce();
+  });
+
+  it('retries a failed private topic binding without committing the pick or keeping a different account', async () => {
+    const h = harness();
+    const commit = vi.fn();
+    const bind = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
+    const reconcile = createBotModelRouteReconciler({
+      ownerEpoch: () => 'owner',
+      read: async () => ({ ...h.state, chain: [{ ...h.state.chain[0]!, modelGroup: 'group' }],
+        dmThread: { isIdle: () => true, groupBound: false, accountId: 'old' } }),
+      apply: h.apply,
+      pickModelGroup: async () => ({ route: h.state.current, bind, commit, accountId: 'next' }),
+    });
+    await expect(reconcile('topic')).rejects.toHaveProperty('code', 'PRECONDITION_FAILED');
+    expect(h.apply).toHaveBeenCalledWith('topic', h.state.current, h.state.current, { accountId: 'next' });
+    expect(commit).not.toHaveBeenCalled();
+    await reconcile('topic');
+    expect(bind).toHaveBeenCalledTimes(2);
     expect(commit).toHaveBeenCalledOnce();
   });
 

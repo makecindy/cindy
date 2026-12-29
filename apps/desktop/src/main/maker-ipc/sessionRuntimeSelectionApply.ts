@@ -443,6 +443,9 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         return { deferred: false, superseded: true };
       }
       const routeExplicit = internalOptions.routeExplicit !== false;
+      const explicitBotSelection = runtimeStatus.source === 'bot' && routeExplicit && !internalOptions.configStaged
+        && !internalOptions.runtimeSource && !internalOptions.applyingUnattendedSelection && !internalOptions.modelChoiceCommit
+        && (!internalOptions.routeChangeAttribution?.by || internalOptions.routeChangeAttribution.by === 'user');
       if (
         typeof expectedAgentSwitchRevision === 'number' &&
         agentSwitchPending.revision?.(sessionId) !== expectedAgentSwitchRevision
@@ -664,7 +667,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         }
         if (userSelection) {
           await updateScheduledPreference(sessionId, null);
-          await reconcileBotModelRoute.acceptTaskChoice(sessionId, routeExplicit && !sameAcpModelOnly ? 'user' : undefined);
+          await reconcileBotModelRoute.acceptTaskChoice(sessionId, explicitBotSelection && !sameAcpModelOnly ? 'user' : undefined);
           if (sameAcpModelOnly) {
             if (effort) markModelGroupSessionTaskEffort(sessionId, effort);
           } else if (!internalOptions.preserveModelGroupBinding) {
@@ -1981,7 +1984,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               fastMode: atomicSelection?.fastMode ?? runtimeStatus.fastMode ?? false,
               clearScheduledBaseline: true,
               onCommitted: () => reconcileBotModelRoute.acceptTaskChoice(sessionId,
-                routeExplicit && !internalOptions.runtimeSource && !internalOptions.configStaged ? 'user' : undefined),
+                explicitBotSelection ? 'user' : undefined),
             }
           : undefined;
         const result: Awaited<ReturnType<typeof applyRuntimeSetModelChange>> = routeExplicit
@@ -2327,8 +2330,11 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         if (internalOptions.source === 'user') {
           if (!internalOptions.configStaged) {
             await updateScheduledPreference(sessionId, null);
-            await reconcileBotModelRoute.acceptTaskChoice(sessionId,
-              routeExplicit && !response.deferred && !internalOptions.runtimeSource ? 'user' : undefined);
+            if (explicitBotSelection && !response.deferred && !codexReselection) {
+              await reconcileBotModelRoute.acceptTaskChoice(sessionId, 'user');
+            } else {
+              await reconcileBotModelRoute.acceptTaskChoice(sessionId).catch(() => {});
+            }
             if (!internalOptions.preserveModelGroupBinding) {
               unbindModelGroupSession(sessionId);
               await agentSwitchPending.clearDeferredRoute?.(sessionId);

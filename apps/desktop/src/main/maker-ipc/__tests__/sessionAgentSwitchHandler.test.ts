@@ -3598,6 +3598,22 @@ describe('landed user route selection', () => {
     expect(h.landed).toEqual([]);
   });
 
+  it.each([true, false])('only reports a subscription reselection after the account accepts it (%s)', async accepted => {
+    const pendingSwitches = createPendingAgentSwitchRegistry();
+    const onUserRouteSelectionLanded = vi.fn();
+    const { deps } = makeDeps({
+      pendingSwitches, onUserRouteSelectionLanded,
+      selectSameAgentModel: async () => ({ deferred: false, commitSubscriptionHandoff: () => accepted }),
+    });
+    await pendingSwitches.set('s1', {
+      sameAgentSelection: true, targetAgentKind: 'codex', providerId: 'openai', model: validParams.model,
+    });
+    const landing = applyPendingAgentSwitchIfIdle(deps, 's1');
+    if (accepted) await landing;
+    else await expect(landing).rejects.toThrow('The task subscription account changed');
+    expect(onUserRouteSelectionLanded).toHaveBeenCalledTimes(accepted ? 1 : 0);
+  });
+
   it('keeps the intent when the manual-override marker cannot be persisted', async () => {
     const pending = createPendingAgentSwitchRegistry();
     const { deps } = makeDeps({

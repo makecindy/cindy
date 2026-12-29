@@ -10,10 +10,11 @@ import type { DbClient } from './client/DbClient.js';
 import { invalidateSessionGetFlight } from './ipc/sessionGetSingleFlight.js';
 import { sessions } from './schema.js';
 
-export type SessionModelChoice =
+export type SessionModelChoice = { userSelected?: true } & (
   | { kind: 'manual'; intent: PendingAgentSwitchIntent }
   | { kind: 'route'; selection: ModelGroupSelection; options: ModelGroupDeferredChoice }
-  | { kind: 'applied'; binding: AppliedModelGroupBinding | null; codexSourceReselection?: StoredCodexSourceReselection };
+  | { kind: 'applied'; binding: AppliedModelGroupBinding | null; codexSourceReselection?: StoredCodexSourceReselection }
+);
 
 export interface StoredCodexSourceReselection {
   dataOwnerId: string;
@@ -30,6 +31,7 @@ export interface StoredSessionModelChoice {
 }
 
 export interface SessionModelChoiceCommit {
+  superseded?: true;
   expected: string;
   binding: AppliedModelGroupBinding | null;
   scheduledBaseline?: string | null;
@@ -58,19 +60,20 @@ export function parseSessionModelChoice(raw: string | null): StoredSessionModelC
     const data = JSON.parse(raw);
     if (data?.schema !== 1 || typeof data.revision !== 'string') return null;
     const { kind, revision } = data;
+    const origin = data.userSelected === true ? { userSelected: true as const } : {};
     if (kind === 'manual') {
       const intent = sanitizePendingManualModelChoice(data.intent);
-      return intent ? { raw, revision, choice: { kind, intent } } : null;
+      return intent ? { raw, revision, choice: { ...origin, kind, intent } } : null;
     }
     if (kind === 'route') {
       const selection = sanitizeModelGroupSelection(data.selection);
       const options = sanitizeModelGroupDeferredChoice(data.options);
-      return selection && options ? { raw, revision, choice: { kind, selection, options } } : null;
+      return selection && options ? { raw, revision, choice: { ...origin, kind, selection, options } } : null;
     }
     if (kind === 'applied') {
       if (data.binding === null) {
         const codexSourceReselection = parseCodexSourceReselection(data.codexSourceReselection);
-        return { raw, revision, choice: { kind, binding: null, ...(codexSourceReselection ? { codexSourceReselection } : {}) } };
+        return { raw, revision, choice: { ...origin, kind, binding: null, ...(codexSourceReselection ? { codexSourceReselection } : {}) } };
       }
       const selection = sanitizeModelGroupSelection(data.binding?.selection);
       const pickedKey = data.binding?.pickedKey;
@@ -81,7 +84,7 @@ export function parseSessionModelChoice(raw: string | null): StoredSessionModelC
         const level = options.taskEffort && sanitizeTaskEffortLevel(options.taskEffortLevel);
         binding.options = { taskEffort: options.taskEffort, ...(level ? { taskEffortLevel: level } : {}) };
       }
-      return { raw, revision, choice: { kind, binding } };
+      return { raw, revision, choice: { ...origin, kind, binding } };
     }
     return null;
   } catch {
@@ -110,7 +113,11 @@ export function landedModelChoice(commit: SessionModelChoiceCommit): string {
     assertModelChoiceCurrent(commit.binding === null && current.choice.kind === 'manual'
       && current.choice.intent.reselectBuiltinCodexSource === true && reselection?.model === current.choice.intent.model);
   }
-  return encode({ kind: 'applied', binding: commit.binding, ...(reselection ? { codexSourceReselection: reselection } : {}) }, current.revision);
+  return encode({
+    kind: 'applied', binding: commit.binding,
+    ...(current.choice.userSelected && !commit.superseded ? { userSelected: true as const } : {}),
+    ...(reselection ? { codexSourceReselection: reselection } : {}),
+  }, current.revision);
 }
 
 export function landedModelChoiceFields(commit: SessionModelChoiceCommit) {
@@ -136,10 +143,15 @@ export async function finalizeAppliedSessionModelChoice(
   sessionId: string,
   applyBinding: (binding: SessionModelChoiceCommit['binding']) => void,
   knownChoice?: StoredSessionModelChoice,
+  onUserChoice?: (sessionId: string, expected: string, reselection?: StoredCodexSourceReselection) => Promise<void>,
 ): Promise<void> {
-  const record = knownChoice ?? await store.read(sessionId);
+  const record = await store.read(sessionId);
+  if (knownChoice) assertModelChoiceCurrent(record?.raw === knownChoice.raw);
   if (record?.choice.kind !== 'applied') return;
   applyBinding(record.choice.binding);
+  if (record.choice.userSelected && onUserChoice) {
+    await onUserChoice(sessionId, record.raw, record.choice.codexSourceReselection);
+  }
   if (record.choice.codexSourceReselection) return;
   assertModelChoiceCurrent(await store.clear(sessionId, record.raw));
 }
@@ -178,7 +190,7 @@ export function createSessionModelChoiceStore(db: () => Pick<DbClient, 'drizzle'
       if (choice.kind === 'manual' && !intent) throwIpcError('INVALID_PARAMS', 'Invalid pending model choice');
       const blocked = intent?.blockedLocalInputClientId && choice.kind === 'manual'
         && expected && choice.intent.persistedModelChoice === expected ? parseSessionModelChoice(expected) : null;
-      const raw = encode(intent ? { kind: 'manual', intent } : choice,
+      const raw = encode(intent ? { kind: 'manual', intent, ...(choice.userSelected ? { userSelected: true as const } : {}) } : choice,
         blocked?.choice.kind === 'manual' ? blocked.revision : undefined);
       await assertUpdated(sessionId, await replaceChoice(db(), sessionId, expected, raw), false);
       return raw;

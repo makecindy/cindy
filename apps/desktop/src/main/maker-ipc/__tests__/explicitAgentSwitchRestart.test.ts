@@ -20,6 +20,7 @@ import {
   createPendingAgentSwitchRegistry,
   isUserPendingAgentSwitchIntent,
   pendingModelGroupChoiceRevision,
+  performSessionAgentSwitch,
   type AgentSwitchSessionRow,
   type MakerSessionAgentSwitchHandlerDeps,
 } from '../sessionAgentSwitchHandler';
@@ -69,7 +70,10 @@ function launch() {
     `SELECT id, agent_kind agentKind, model, provider_id providerId, status, NULL remoteHostId, NULL orcaRole,
       sdk_session_id sdkSessionId, agent_device_id agentDeviceId, effort FROM sessions WHERE id=?`,
   ).get(task) as AgentSwitchSessionRow & { effort: string | null };
+  const landed = vi.fn();
   const deps = {
+    onUserRouteSelectionLanded: landed,
+    assertStoredLocalModelAvailable: vi.fn(async () => {}),
     getSessionRow: async () => readRow(),
     getLiveSession: () => null,
     closeSession: async () => {},
@@ -104,7 +108,7 @@ function launch() {
     runtimeSelectionRequiresModelWindowConfirmation: () => false,
   });
   return {
-    store, pending, readRow, write,
+    store, pending, readRow, write, deps, landed,
     pickGroup: async (key = pickedKey) => {
       const result = await write({
         targetSessionId: task, expectedGeneration: 0, preserveModelGroupBinding: true, modelGroupPickedKey: key,
@@ -139,6 +143,31 @@ afterEach(() => {
 });
 
 describe('model switches requested by a tool before restarting', () => {
+  it.each(['user', 'agent', 'config'] as const)('keeps the origin of a cross-engine switch through landing and restart (%s)', async source => {
+    const before = launch();
+    if (source === 'agent') {
+      expect(await before.pickGroup()).toMatchObject({ ok: true, status: 'deferred' });
+    } else {
+      await performSessionAgentSwitch(before.deps, {
+        sessionId: task, targetAgentKind: 'claude-code', model: target.model, providerId: target.providerId,
+        ...(source === 'config' ? { configStaged: true } : {}),
+      });
+    }
+    const applying = source === 'config' ? before : launch();
+    await applyPendingAgentSwitchIfIdle(applying.deps, task);
+    expect(applying.readRow()).toMatchObject({ agentKind: 'cc', model: target.model, providerId: target.providerId });
+    expect(applying.landed).toHaveBeenCalledTimes(source === 'user' ? 1 : 0);
+    const after = launch();
+    const receipt = await after.store.read(task);
+    if (source === 'config') expect(receipt).toBeNull();
+    else expect(receipt?.choice.kind).toBe('applied');
+    const selected = vi.fn();
+    await finalizeAppliedSessionModelChoice(after.store, task, binding => persistAppliedModelGroupBinding(task, binding),
+      undefined, selected);
+    expect(selected).toHaveBeenCalledTimes(source === 'user' ? 1 : 0);
+    expect(await after.store.read(task)).toBeNull();
+  });
+
   it.each([false, true])('lands the smart-routing pick on the next message and keeps the route (effort revised: %s)', async revised => {
     const before = launch();
     expect(await before.pickGroup()).toMatchObject({ ok: true, status: 'deferred', effectiveBoundary: 'next_send' });

@@ -17,9 +17,10 @@ interface RuntimeRoute {
 }
 
 interface BotModelGroupPick {
+  accountId?: string;
   route: RuntimeRoute;
   commit(): void;
-  bind?(sessionId: string): void;
+  bind?(sessionId: string): boolean | void;
   reportSwitch?(sessionId: string, from: RuntimeRoute): Promise<void>;
 }
 
@@ -28,6 +29,7 @@ interface BotRouteState {
   dmThread?: {
     isIdle(): boolean;
     groupBound: boolean;
+    accountId?: string;
     detachGroup?(): void;
   };
   current: RuntimeRoute;
@@ -44,7 +46,8 @@ interface BotRouteState {
 }
 
 interface RouteApplyOptions {
-  preserveScheduledBaseline: boolean;
+  accountId?: string;
+  preserveScheduledBaseline?: boolean;
 }
 
 export function botRouteAcceptsTaskEffort(
@@ -130,7 +133,7 @@ function sameRoute(a: RuntimeRoute, b: RuntimeRoute): boolean {
 }
 
 export function createBotModelRouteApplier(deps: {
-  stage(sessionId: string, route: RuntimeRoute, current: RuntimeRoute): Promise<RuntimeRoute | void>;
+  stage(sessionId: string, route: RuntimeRoute, current: RuntimeRoute, accountId?: string): Promise<RuntimeRoute | void>;
   isIdle(sessionId: string): boolean;
   applyPendingSwitch(sessionId: string): Promise<void>;
   hasPendingSwitch(sessionId: string): boolean;
@@ -143,7 +146,7 @@ export function createBotModelRouteApplier(deps: {
       && !deps.isIdle(sessionId)) {
       throw new BotRouteWaitingForIdleError(() => deps.isIdle(sessionId));
     }
-    const resolved = await deps.stage(sessionId, route, current) ?? route;
+    const resolved = await deps.stage(sessionId, route, current, options?.accountId) ?? route;
     const attemptedAtIdle = deps.isIdle(sessionId);
     if (attemptedAtIdle) await deps.applyPendingSwitch(sessionId);
     if (deps.hasPendingSwitch(sessionId) || getSessionRuntimeControlSnapshot(sessionId).pending) {
@@ -194,7 +197,10 @@ export function createBotModelRouteReconciler(deps: {
       ...(taskEffort ? { context: { effort: taskEffort, taskEffort: true } }
         : sessionEffort ? { context: { effort: sessionEffort } } : {}),
     });
-    if (!pick && state.dmThread) throwIpcError('MODEL_SELECTION_UNAVAILABLE', '主会话的模型组当前不可用');
+    if (!pick && state.dmThread) {
+      if (!picked) return null;
+      throwIpcError('MODEL_SELECTION_UNAVAILABLE', '主会话的模型组当前不可用');
+    }
     if (!pick) return keepTaskEffort(route);
     picked?.(pick);
     return pick.route;
@@ -301,12 +307,16 @@ export function createBotModelRouteReconciler(deps: {
           return;
         }
         const current = state.current;
-        const needsApply = !sameRoute(route, current) || !!(state.next && !sameRoute(route, state.next));
+        const accountId = state.dmThread && !route.agentDeviceId && modelGroupPick?.accountId
+          && (route.providerId !== current.providerId || modelGroupPick.accountId !== state.dmThread.accountId)
+          ? modelGroupPick.accountId : undefined;
+        const needsApply = !!accountId || !sameRoute(route, current) || !!(state.next && !sameRoute(route, state.next));
         try {
           if (state.dmThread && (needsApply || modelGroupPick || state.dmThread.detachGroup) && !state.dmThread.isIdle()) {
             throw new BotRouteWaitingForIdleError(state.dmThread.isIdle);
           }
-          if (needsApply) await deps.apply(sessionId, route, current);
+          if (accountId) await deps.apply(sessionId, route, current, { accountId });
+          else if (needsApply) await deps.apply(sessionId, route, current);
           if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
           if ((revisions.get(sessionId) ?? 0) !== revision) continue;
           if (previousKey === '') {
@@ -321,7 +331,9 @@ export function createBotModelRouteReconciler(deps: {
         if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
         if ((revisions.get(sessionId) ?? 0) !== revision) continue;
         state.dmThread?.detachGroup?.();
-        modelGroupPick?.bind?.(sessionId);
+        if (modelGroupPick?.bind?.(sessionId) === false && state.dmThread) {
+          throwIpcError('PRECONDITION_FAILED', 'The selected route could not be saved');
+        }
         modelGroupPick?.commit();
         configured.set(sessionId, persistKey);
         if (state.dmThread && previous === persistKey) return;
