@@ -21710,6 +21710,7 @@
       "REMOTE_AGENT_EXPIRED": "이 작업은 Agent를 실행하는 컴퓨터에서 이미 종료되었습니다. 다시 보내 주세요.",
       "REMOTE_AGENT_NOT_FOUND": "이 작업은 Agent를 실행하는 컴퓨터에서 이미 종료되었습니다. 다시 보내 주세요.",
       "REMOTE_AGENT_BUSY": "상대 컴퓨터에서 실행 중인 작업이 너무 많습니다. 일부를 종료한 뒤 다시 시도하세요.",
+      "REMOTE_AGENT_MEMBER_RELAY_RATE": "짧은 시간에 너무 많은 공유 작업을 시작했습니다. 잠시 후 다시 시도하세요. 기존 작업은 계속 사용할 수 있습니다.",
       "REMOTE_AGENT_UNSUPPORTED": "상대 컴퓨터에서는 이 Agent를 사용할 수 없습니다. 그 컴퓨터에서 설치하거나 로그인한 뒤 다시 시도하거나, 다른 Agent를 선택하세요.",
       "REMOTE_AGENT_RESUME_UNAVAILABLE": "이 컴퓨터에서는 작업의 이전 실행 상태를 복원할 수 없습니다. 다른 컴퓨터 또는 제공자의 모델을 선택해 컨텍스트를 전달하고 계속하세요. 기존 메시지는 유지됩니다.",
       "REMOTE_AGENT_INVALID": "Agent를 실행하는 컴퓨터와 통신하는 중 오류가 발생했습니다. 다시 시도하고, 계속되면 두 컴퓨터의 Cindy를 모두 최신 버전으로 업데이트하세요.",

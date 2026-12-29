@@ -965,6 +965,7 @@
     "REMOTE_AGENT_EXPIRED": "Tugas ini sudah berakhir di komputer yang menjalankan Agent. Kirim ulang pesanmu.",
     "REMOTE_AGENT_NOT_FOUND": "Tugas ini sudah berakhir di komputer yang menjalankan Agent. Kirim ulang pesanmu.",
     "REMOTE_AGENT_BUSY": "Terlalu banyak tugas berjalan di komputer itu. Akhiri beberapa tugas lalu coba lagi.",
+    "REMOTE_AGENT_MEMBER_RELAY_RATE": "Terlalu banyak tugas bersama dimulai dalam waktu singkat. Coba lagi nanti. Anda tetap dapat menggunakan tugas yang sudah ada.",
     "REMOTE_AGENT_DEVICE_LIMIT": "Perangkat ini sudah mencapai batas tugas jarak jauh. Arsipkan tugas yang tidak terpakai, atau minta pemilik komputer jarak jauh menaikkan batasnya di Remote & Sharing.",
     "REMOTE_AGENT_TOTAL_LIMIT": "Komputer penyedia sudah mencapai batas total tugas jarak jauh. Minta pemiliknya melepas tugas yang tidak terpakai atau menaikkan batasnya di Remote & Sharing.",
     "REMOTE_AGENT_RESUME_LOST": "Percakapan sebelumnya di komputer itu tidak dapat disambungkan, jadi Agent melanjutkan tanpa konteks tersebut.",

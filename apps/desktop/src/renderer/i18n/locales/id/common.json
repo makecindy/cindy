@@ -21796,6 +21796,7 @@
       "REMOTE_AGENT_EXPIRED": "Tugas ini sudah berakhir di komputer yang menjalankan Agent. Kirim ulang pesanmu.",
       "REMOTE_AGENT_NOT_FOUND": "Tugas ini sudah berakhir di komputer yang menjalankan Agent. Kirim ulang pesanmu.",
       "REMOTE_AGENT_BUSY": "Terlalu banyak tugas berjalan di komputer itu. Akhiri beberapa tugas lalu coba lagi.",
+      "REMOTE_AGENT_MEMBER_RELAY_RATE": "Terlalu banyak tugas bersama dimulai dalam waktu singkat. Coba lagi nanti. Anda tetap dapat menggunakan tugas yang sudah ada.",
       "REMOTE_AGENT_UNSUPPORTED": "Agent ini tidak tersedia di komputer itu. Pasang atau masuk di sana dulu, lalu coba lagi, atau pilih Agent lain.",
       "REMOTE_AGENT_RESUME_UNAVAILABLE": "Komputer ini tidak bisa melanjutkan status berjalan tugas sebelumnya. Pilih model dari komputer atau penyedia lain untuk melanjutkan lewat serah terima konteks; pesan asli tetap disimpan.",
       "REMOTE_AGENT_INVALID": "Terjadi kesalahan saat berkomunikasi dengan komputer yang menjalankan Agent. Coba lagi; jika terus terjadi, perbarui Cindy di kedua komputer ke versi terbaru.",

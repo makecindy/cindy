@@ -971,6 +971,7 @@
     "REMOTE_AGENT_EXPIRED": "Cette tâche est déjà terminée sur l'ordinateur qui exécute l'Agent. Renvoyez votre message.",
     "REMOTE_AGENT_NOT_FOUND": "Cette tâche est déjà terminée sur l'ordinateur qui exécute l'Agent. Renvoyez votre message.",
     "REMOTE_AGENT_BUSY": "Trop de tâches sont en cours d'exécution sur l'autre ordinateur. Terminez-en quelques-unes et réessayez.",
+    "REMOTE_AGENT_MEMBER_RELAY_RATE": "Trop de tâches partagées ont été lancées en peu de temps. Réessayez plus tard. Vous pouvez continuer à utiliser les tâches existantes.",
     "REMOTE_AGENT_DEVICE_LIMIT": "Cet appareil a atteint sa limite de tâches distantes. Archivez les tâches inutilisées ou demandez au propriétaire du fournisseur de relever la limite dans Accès distant et partage.",
     "REMOTE_AGENT_TOTAL_LIMIT": "L'ordinateur du fournisseur a atteint sa limite totale de tâches distantes. Demandez au propriétaire de libérer les tâches inutilisées ou de relever la limite dans Accès distant et partage.",
     "REMOTE_AGENT_RESUME_LOST": "La conversation précédente sur l'autre ordinateur n'a pas pu être reconnectée : l'Agent continue donc sans ce contexte.",

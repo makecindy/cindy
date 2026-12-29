@@ -971,6 +971,7 @@
     "REMOTE_AGENT_EXPIRED": "Esta tarefa já foi encerrada no computador que executa o Agent. Envie sua mensagem novamente.",
     "REMOTE_AGENT_NOT_FOUND": "Esta tarefa já foi encerrada no computador que executa o Agent. Envie sua mensagem novamente.",
     "REMOTE_AGENT_BUSY": "Há tarefas demais em execução no outro computador. Encerre algumas e tente novamente.",
+    "REMOTE_AGENT_MEMBER_RELAY_RATE": "Muitas tarefas compartilhadas foram iniciadas em pouco tempo. Tente novamente mais tarde. Você pode continuar usando as tarefas existentes.",
     "REMOTE_AGENT_DEVICE_LIMIT": "Este dispositivo atingiu o limite de tarefas remotas. Arquive tarefas não utilizadas ou peça ao proprietário do provedor para aumentar o limite em Acesso remoto e compartilhamento.",
     "REMOTE_AGENT_TOTAL_LIMIT": "O computador do provedor atingiu o limite total de tarefas remotas. Peça ao proprietário para liberar tarefas não utilizadas ou aumentar o limite em Acesso remoto e compartilhamento.",
     "REMOTE_AGENT_RESUME_LOST": "Não foi possível reconectar a conversa anterior no outro computador, então o Agent continua sem esse contexto.",

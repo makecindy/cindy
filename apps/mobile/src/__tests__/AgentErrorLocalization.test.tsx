@@ -630,10 +630,12 @@ describe.each(SUPPORTED_LOCALES)('known mobile remote errors in %s', locale => {
     expect(normalized.body).toBe(i18n.t(key));
     expect(normalized.body).not.toContain('technical fallback');
   });
-  it.each(['DEVICE_LIMIT', 'TOTAL_LIMIT'])('recognizes wrapped %s errors from the remote computer', async reason => {
+  it.each(['DEVICE_LIMIT', 'TOTAL_LIMIT', 'MEMBER_RELAY_RATE'])('recognizes wrapped %s errors from the remote computer', async reason => {
     await i18n.changeLanguage(locale);
     const message = `LAZY_CREATE_FAILED: [REMOTE_AGENT_BUSY] [${reason}] upstream diagnostic`;
     const key = `session.remoteError.REMOTE_AGENT_${reason}`;
+    expect(i18n.exists(key)).toBe(true);
+    if (reason === 'MEMBER_RELAY_RATE') expect(remoteActionErrorI18nKey(message)).toBe(key);
     expect(unclassifiedAgentErrorI18nKey(message)).toBe(key);
     const [normalized] = normalizeRemoteMessages([row(message)]);
     expect(normalized.body).toBe(i18n.t(key));

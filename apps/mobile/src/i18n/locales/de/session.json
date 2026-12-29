@@ -965,6 +965,7 @@
     "REMOTE_AGENT_EXPIRED": "Diese Aufgabe wurde auf dem Computer, auf dem der Agent läuft, bereits beendet. Sende deine Nachricht erneut.",
     "REMOTE_AGENT_NOT_FOUND": "Diese Aufgabe wurde auf dem Computer, auf dem der Agent läuft, bereits beendet. Sende deine Nachricht erneut.",
     "REMOTE_AGENT_BUSY": "Auf dem anderen Computer laufen zu viele Aufgaben. Beende einige davon und versuch es erneut.",
+    "REMOTE_AGENT_MEMBER_RELAY_RATE": "In kurzer Zeit wurden zu viele geteilte Aufgaben gestartet. Versuche es später erneut. Bestehende Aufgaben kannst du weiter nutzen.",
     "REMOTE_AGENT_DEVICE_LIMIT": "Dieses Gerät hat sein Limit für Remote-Aufgaben erreicht. Archiviere ungenutzte Aufgaben oder bitte den Eigentümer des Anbieters, das Limit unter „Remote & Freigabe“ zu erhöhen.",
     "REMOTE_AGENT_TOTAL_LIMIT": "Der Anbietercomputer hat sein Gesamtlimit für Remote-Aufgaben erreicht. Bitte den Eigentümer, ungenutzte Aufgaben freizugeben oder das Limit unter „Remote & Freigabe“ zu erhöhen.",
     "REMOTE_AGENT_RESUME_LOST": "Die frühere Unterhaltung auf dem anderen Computer konnte nicht wieder verbunden werden. Der Agent fährt daher ohne diesen Kontext fort.",

@@ -22063,6 +22063,7 @@
       "REMOTE_AGENT_EXPIRED": "Esta tarea ya finalizó en la computadora que ejecuta el Agent. Envía tu mensaje nuevamente.",
       "REMOTE_AGENT_NOT_FOUND": "Esta tarea ya finalizó en la computadora que ejecuta el Agent. Envía tu mensaje nuevamente.",
       "REMOTE_AGENT_BUSY": "Se están ejecutando demasiadas tareas en la otra computadora. Termina algunas y vuelve a intentarlo.",
+      "REMOTE_AGENT_MEMBER_RELAY_RATE": "Se iniciaron demasiadas tareas compartidas en poco tiempo. Inténtalo más tarde. Puedes seguir usando las tareas existentes.",
       "REMOTE_AGENT_UNSUPPORTED": "Este Agent no está disponible en la otra computadora. Instálalo o inicia sesión allí, o elige otro Agent.",
       "REMOTE_AGENT_INVALID": "Se produjo un error al comunicarse con la computadora que ejecuta el Agent. Vuelve a intentarlo; si sigue ocurriendo, actualiza Cindy en ambas computadoras.",
       "PLUGIN_ENGINE_RESUME_UNAVAILABLE": "El motor del complemento no ha podido restaurar la conversación anterior. Tus mensajes se conservan. Elige otro motor o inicia una tarea nueva.",
