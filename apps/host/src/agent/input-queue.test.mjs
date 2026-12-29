@@ -11953,6 +11953,32 @@ for (const timing of ['before-replay', 'during-verdict']) {
   });
 }
 
+test('a cold Host send after switching to ACP skips the stored built-in task prompt', async t => {
+  let taskPlugins;
+  const r = await modelChangeRuntime(t, { queue: { getTaskRuntimePlugins: () => taskPlugins } });
+  const id = 'cold-acp-prompt';
+  await r.createTask(id);
+  const { taskPlugins: hooks, pluginId } = attachRuntimeHookFixture(r, [], () => undefined,
+    { systemPrompt: [{ id: 'prompt', order: 0, text: 'Fixture task prompt' }] });
+  taskPlugins = hooks;
+  await writeRuntimePluginSettings(id, { 'system-prompt': [{ pluginId, onFailure: 'block' }] });
+  const { providerId, enable } = await declarePluginEngineFixture(t);
+  enable();
+  await r.selection.switchAgent({ sessionId: id, targetAgentKind: 'acp', model: 'deepseek-v4', providerId });
+  await enqueue(r.h, id, { clientId: 'switch', text: 'first' });
+  const first = r.h.maker.getSession(id);
+  assert.equal(first.agentKind, 'acp');
+  first.emit({ type: 'done', data: {}, sessionTurnGeneration: first.generation, sessionInstanceId: first.instanceId });
+  await waitFor(() => !r.h.queue.projection(id).active);
+  await r.h.maker.closeSession(id);
+  assert.equal(r.h.maker.getSession(id), null);
+  await enqueue(r.h, id, { clientId: 'cold', text: 'resume' });
+  const session = r.h.maker.getSession(id);
+  assert.equal(session.agentKind, 'acp');
+  assert.deepEqual(session.sent, ['resume']);
+  assert.doesNotMatch(session.options.userPrompt ?? '', /Fixture task prompt/);
+});
+
 test('task runtime plugins apply the selected prompt and contextual note on a cold queued send', async t => {
   let taskPlugins;
   const r = await modelChangeRuntime(t, { queue: { getTaskRuntimePlugins: () => taskPlugins } });

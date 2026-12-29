@@ -31,7 +31,7 @@ type PluginHost = ReturnType<typeof createRuntimePluginHost>;
 type ReadProfiles = ReturnType<typeof createReadSessionRuntimeProfiles>;
 
 export function createRuntimePluginTaskPrompt({ maker, ghostTaskSystemPrompt, readSessionRuntimeProfiles }: {
-  maker: Pick<Maker, 'createSession' | 'getSession' | 'closeSession'> & Partial<Pick<Maker, 'getSessionMeta'>>;
+  maker: Pick<Maker, 'createSession' | 'getSession' | 'getSessionMeta' | 'closeSession'>;
   ghostTaskSystemPrompt: PluginHost['ghostTaskSystemPrompt'];
   readSessionRuntimeProfiles: ReadProfiles;
 }) {
@@ -60,7 +60,7 @@ export function createRuntimePluginTaskPrompt({ maker, ghostTaskSystemPrompt, re
       if (!readRuntimePluginSettings(sessionId)?.['system-prompt']?.length) return undefined;
       return readSessionRuntimeProfiles(sessionId).then(async profiles => {
         if (!profiles) {
-          const meta = await maker.getSessionMeta?.(sessionId);
+          const meta = await maker.getSessionMeta(sessionId);
           if (meta?.agentKind === 'acp') {
             readTaskPrompt(sessionId, meta.agentKind);
             return;

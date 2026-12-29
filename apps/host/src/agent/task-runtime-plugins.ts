@@ -20,7 +20,7 @@ type RuntimeSelection = ReturnType<typeof createHostRuntimeSelection>;
 export function createHostTaskRuntimePlugins({
   getMaker, pluginHost, events, selection, publish, log, readClaudeApiKey,
 }: {
-  getMaker(): Pick<Maker, 'getSession' | 'createSession' | 'closeSession'>;
+  getMaker(): Pick<Maker, 'getSession' | 'getSessionMeta' | 'createSession' | 'closeSession'>;
   pluginHost: PluginHost;
   events?: Pick<HostPluginEvents, 'observeSession'>;
   selection: Pick<RuntimeSelection, 'readSessionRuntimeProfiles' | 'applyPluginRoute' | 'getPendingSwitchIntent'>;
@@ -30,6 +30,7 @@ export function createHostTaskRuntimePlugins({
 }) {
   const maker: ReturnType<typeof getMaker> = {
     getSession: id => getMaker().getSession(id),
+    getSessionMeta: id => getMaker().getSessionMeta(id),
     createSession: (opts, signal) => getMaker().createSession(opts, signal),
     closeSession: (id, reason) => getMaker().closeSession(id, reason),
   };
