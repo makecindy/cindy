@@ -3885,9 +3885,29 @@ describe('cross-window tuple sync for exclusive model selections', () => {
       sourcePinned: true,
     });
 
-    expect(store.applyRemoteDraftModelGroupPreference({ type: 'route', id: 'src:merged:opus' })).toBe(false);
     expect(store.applyRemoteDraftModelGroupPreference({ type: 'route', id: 'auto:openai' })).toBe(false);
+    expect(
+      store.applyRemoteDraftModelGroupPreference({
+        type: 'route',
+        id: 'src:merged:opus',
+        deviceId: 'other-pc',
+      } as { type: 'route'; id: string }),
+    ).toBe(false);
     expect(store.getDraft().modelGroup).toBeNull();
+
+    expect(store.applyRemoteDraftModelGroupPreference({ type: 'route', id: 'src:merged:opus' })).toBe(true);
+    expect(store.getDraft()).toMatchObject({
+      modelGroup: { type: 'route', id: 'src:merged:opus' },
+      pluginModel: null,
+      pluginEngine: { providerId: 'acp-plugin:acme:engine', modelId: 'gemini-3-pro', effort: 'high' },
+      pluginEngineSourcePinned: false,
+      sourcePinned: false,
+      deviceLinkDeviceId: 'other-pc',
+      deviceLinkDeviceName: 'Other PC',
+      defaultTupleCustomized: true,
+      defaultTupleSelectionCustomized: true,
+    });
+    expect(store.applyRemoteDraftModelGroupPreference({ type: 'route', id: 'src:merged:opus' })).toBe(false);
 
     expect(store.applyRemoteDraftModelGroupPreference({ type: 'route', id: 'route-fast' })).toBe(true);
     expect(store.getDraft()).toMatchObject({
