@@ -317,8 +317,8 @@ describe('device-link settings cancelAuthorizations', () => {
       expect(host.attempts[0]?.cancelled).toBe(true);
     });
 
-    await host.addProviderWithApiKey('sk-new-provider');
-    expect(host.savedApiKeys()).toEqual(['sk-new-provider']);
+    await host.addProviderWithApiKey('fixture-provider-key-after-leave');
+    expect(host.savedApiKeys()).toEqual(['fixture-provider-key-after-leave']);
 
     await host.attempts[0]!.completeLate();
     expect(host.attempts[0]!.applied).toBe(false);
@@ -377,9 +377,9 @@ describe('device-link settings cancelAuthorizations', () => {
       await Promise.resolve();
     });
 
-    await host.addProviderWithApiKey('sk-after-explicit-cancel');
+    await host.addProviderWithApiKey('fixture-provider-key-after-cancel');
     expect(host.recordedOps.filter((op) => op === 'cancel')).toHaveLength(1);
-    expect(host.savedApiKeys()).toEqual(['sk-after-explicit-cancel']);
+    expect(host.savedApiKeys()).toEqual(['fixture-provider-key-after-cancel']);
   });
 
   it('keeps login running when switching tabs inside the same remote settings page', async () => {
@@ -453,8 +453,8 @@ describe('device-link settings cancelAuthorizations', () => {
       expect(hostA.attempts[0]?.cancelled).toBe(true);
     });
 
-    await hostA.addProviderWithApiKey('sk-after-switch');
-    expect(hostA.savedApiKeys()).toEqual(['sk-after-switch']);
+    await hostA.addProviderWithApiKey('fixture-provider-key-after-switch');
+    expect(hostA.savedApiKeys()).toEqual(['fixture-provider-key-after-switch']);
   });
 
   it('tracks unfinished operations on the client, deduplicates cancel/close, skips completed/rejected ops, and respects owner scope', async () => {
