@@ -17,6 +17,7 @@ import {
 } from './GhostManager.js';
 import { pinDirectory } from '../utils/pinnedDirectory.js';
 import { readToLength } from '../utils/readBoundedFile.js';
+import { replaceFile } from '../utils/replaceFile.js';
 import { sameStableFileState } from './ghostContentTree.js';
 import { GHOST_SIGNATURE_FILE, MAX_SIGNATURE_FILE_BYTES } from './ghostSignature.js';
 import { unixRegularFilePermissionsForArchive } from './ghostZipPermissions.js';
@@ -635,24 +636,10 @@ export async function exportGhostPackage(
   }
 
   try {
-    await fs.promises.rename(tempPath, targetPath);
-  } catch (renameErr) {
-    const code = (renameErr as NodeJS.ErrnoException)?.code;
-    const targetExists =
-      code === 'EPERM' || code === 'EEXIST' || code === 'EACCES'
-        ? await fs.promises.access(targetPath).then(() => true, () => false)
-        : false;
-    if (!targetExists) {
-      await fs.promises.rm(tempPath, { force: true }).catch(() => {});
-      return { status: 'error', code: 'write_failed' };
-    }
-    try {
-      await fs.promises.rm(targetPath, { force: true });
-      await fs.promises.rename(tempPath, targetPath);
-    } catch {
-      await fs.promises.rm(tempPath, { force: true }).catch(() => {});
-      return { status: 'error', code: 'write_failed' };
-    }
+    await replaceFile(tempPath, targetPath);
+  } catch {
+    await fs.promises.rm(tempPath, { force: true }).catch(() => {});
+    return { status: 'error', code: 'write_failed' };
   }
   return { status: 'saved', savedPath: targetPath };
 }
