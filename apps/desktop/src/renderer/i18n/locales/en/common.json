@@ -4499,8 +4499,8 @@
         },
         "marker": {
           "from": "Original conversation in {{source}} · {{date}}",
-          "shown": "Everything above is from the original conversation. New messages are written back to it.",
-          "unavailable": "Connected to the original conversation, but {{source}} didn’t provide its history, so earlier messages aren’t visible here. New messages are written back to it."
+          "shown": "Everything above is from the original conversation. New messages are saved there only while this task is linked to that conversation.",
+          "unavailable": "When opened, {{source}} didn’t provide the original conversation’s history. New messages are saved there only while this task is linked to that conversation."
         }
       }
     },
@@ -21560,6 +21560,7 @@
       },
       "contextRebuild": {
         "labelOverflow": "Context reorganized, continuing",
+        "labelNewSession": "Context reorganized, continuing in a new engine session",
         "labelTimeout": "Last turn didn't respond; context reorganized to continue",
         "labelStrip": "Historical images reorganized",
         "toggleHint": "View handoff context",

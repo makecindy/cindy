@@ -4558,8 +4558,8 @@
         },
         "marker": {
           "from": "Conversation d’origine de {{source}} · {{date}}",
-          "shown": "Tout ce qui précède vient de la conversation d’origine. Les nouveaux messages y sont écrits.",
-          "unavailable": "Connecté à la conversation d’origine, mais {{source}} n’a pas fourni son historique : les messages précédents ne sont pas visibles ici. Les nouveaux messages y sont écrits."
+          "shown": "Tout ce qui précède vient de la conversation d’origine. Les nouveaux messages n’y sont enregistrés que tant que cette tâche y reste liée.",
+          "unavailable": "À l’ouverture, {{source}} n’a pas fourni l’historique de la conversation d’origine. Les nouveaux messages n’y sont enregistrés que tant que cette tâche y reste liée."
         }
       }
     },
@@ -21773,6 +21773,7 @@
       },
       "contextRebuild": {
         "labelOverflow": "Contexte réorganisé, poursuite en cours",
+        "labelNewSession": "Contexte réorganisé. La conversation continue dans une nouvelle session du moteur",
         "labelTimeout": "Le dernier tour n'a pas répondu ; contexte réorganisé pour continuer",
         "labelStrip": "Images de l'historique réorganisées",
         "toggleHint": "Voir le contexte de transfert",
