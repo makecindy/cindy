@@ -71,6 +71,8 @@ import { flushStandbyUsage, importStandbyUsage, recordStandbyUsage } from '../pr
 import { readDeviceProviderCatalog } from '../../remote-agent/controller/deviceCatalog.js';
 import { readRemoteProviderRoute } from '../../remote-agent/controller/deviceCatalog.desktop.js';
 import { remoteAgentProviders } from '../../../renderer/components/new-chat/unifiedModelSelection.js';
+import { LIVE_SHARE_CATALOG_REQUEST } from '../../../shared/controlledModelCatalog.js';
+import { loadBackgroundInvoke } from './backgroundInvokeEntry.js';
 vi.mock('../../device-link', () => ({ remoteBackgroundInvoke: (...args: unknown[]) => f.invoke(...args) }));
 const realApi = await vi.importActual<typeof import('../../serverApiClient.desktop.js')>('../../serverApiClient.desktop.js');
 const realDelegation = await vi.importActual<typeof import('../providerShareDelegatedAccess.js')>('../providerShareDelegatedAccess.js');
@@ -1616,5 +1618,142 @@ describe('standby client production entry points (all identities/providers are l
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('empty standby catalogs while the sharing computer is offline', () => {
+  const empty = { providerId: 'group', providerLabel: 'Fake', models: [] };
+  const filled = { ...empty, models: [{ ...model, kind: 'codex' }] };
+  const offline = { shareId: 'share', hostDeviceId: 'host', status: 'active', hostDeviceOnline: false, hostOnline: true, standbyOnline: true };
+  const reads: Array<[string, unknown[]]> = [
+    ['maker:provider:list', []],
+    ['maker:list-available-agents', []],
+    ['maker:get-capabilities', ['claude-code']],
+    ['maker:get-capabilities', ['codex']],
+    ['maker:get-capabilities', ['pi']],
+  ];
+  const ownerInvoke = vi.fn();
+  let share = { ...offline };
+  let now = 0;
+  const advance = (ms: number) => { now += ms; vi.setSystemTime(now); };
+  const guest = () => loadBackgroundInvoke({
+    backgroundInvokeDevice: ownerInvoke,
+    getReceivedShares: () => [share], findReceivedShareForExecution: () => share,
+    activeOwnerScopeKey: () => f.root, providerShareAccessEpoch: () => f.epoch,
+    readShareAvailabilityCatalog,
+  });
+  const list = (options?: object, args: unknown[] = []) => guest()('share:share', 'maker:provider:list', args, options);
+  const modelCount = (reply: unknown) =>
+    (reply as { result: { providers: Array<{ models: Record<string, unknown[] | undefined> }> } }).result.providers[0].models.codex?.length ?? 0;
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    now = Date.parse('2026-12-30T00:00:00Z');
+    vi.setSystemTime(now);
+    share = { ...offline };
+    ownerInvoke.mockReset();
+    f.request.mockReset();
+    f.request.mockResolvedValue(empty);
+  });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it.each(['same-region', 'cross-region'] as const)('bounds ten minutes of repeated reads across every catalog channel (%s)', async region => {
+    const request = region === 'cross-region' ? f.crossRegionRequest : f.request;
+    if (region === 'cross-region') f.crossRegionShares.add('share');
+    request.mockResolvedValue(empty);
+    const invoke = guest();
+    let calls = 0;
+    for (const end = now + 10 * 60_000; now < end; advance(2_700)) {
+      const [channel, args] = reads[calls++ % reads.length];
+      await expect(invoke('share:share', channel, args)).resolves.toMatchObject({ ok: true });
+    }
+    expect(calls).toBe(223);
+    expect(request.mock.calls.length).toBeLessThanOrEqual(12);
+    expect(request.mock.calls.length).toBeGreaterThanOrEqual(10);
+    expect(ownerInvoke).not.toHaveBeenCalled();
+  });
+
+  it('finds models within a minute without any change signal and keeps every later read live', async () => {
+    for (let tick = 0; tick < 40; tick++) { await list(); advance(15_000); }
+    f.request.mockResolvedValue(filled);
+    advance(60_000);
+    expect(modelCount(await list())).toBe(1);
+    f.request.mockClear();
+    for (let tick = 0; tick < 3; tick++) expect(modelCount(await list())).toBe(1);
+    expect(f.request).toHaveBeenCalledTimes(3);
+    f.request.mockResolvedValue(empty);
+    expect(modelCount(await list())).toBe(0);
+  });
+
+  it.each(['standby returns', 'permission changes', 'account changes', 'endpoint changes', 'live request', 'before sending'] as const)(
+    'reads the new catalog immediately when %s', async signal => {
+      for (let tick = 0; tick < 10; tick++) { await list(); advance(5_000); }
+      f.request.mockClear();
+      f.request.mockResolvedValue(filled);
+      expect(modelCount(await list())).toBe(0);
+      expect(f.request).not.toHaveBeenCalled();
+      if (signal === 'standby returns') resetStandbyCatalogBackoff({ shareId: 'share' });
+      else if (signal === 'permission changes') f.epoch += 1;
+      else if (signal === 'account changes') f.scope = 'other-owner';
+      else if (signal === 'endpoint changes') f.endpoint = 'https://next.invalid';
+      const reply = signal === 'before sending' ? await list({ preSend: () => {} })
+        : await list(undefined, signal === 'live request' ? [LIVE_SHARE_CATALOG_REQUEST] : []);
+      expect(modelCount(reply)).toBe(1);
+      expect(f.request).toHaveBeenCalledTimes(1);
+      expect(modelCount(await list())).toBe(1);
+    });
+
+  it('uses the sharing computer as soon as it returns and rejects a revoked share', async () => {
+    await list();
+    share = { ...offline, hostDeviceOnline: true };
+    ownerInvoke.mockResolvedValue({ ok: true, result: { providers: [{ id: 'owner' }] } });
+    await expect(list()).resolves.toEqual({ ok: true, result: { providers: [{ id: 'owner' }] } });
+    share = { ...offline, status: 'removed' };
+    ownerInvoke.mockResolvedValue({ ok: false, error: { code: 'ACCESS_REVOKED', message: 'removed' } });
+    await expect(list()).resolves.toMatchObject({ ok: false });
+    expect(f.request).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not let a late empty reply hide a newer catalog', async () => {
+    const slow = Promise.withResolvers<unknown>();
+    f.request.mockImplementationOnce(() => slow.promise);
+    const late = list();
+    await vi.waitFor(() => expect(f.request).toHaveBeenCalledTimes(1));
+    f.request.mockResolvedValue(filled);
+    expect(modelCount(await list({ preSend: () => {} }))).toBe(1);
+    slow.resolve(empty);
+    expect(modelCount(await late)).toBe(0);
+    expect(modelCount(await list())).toBe(1);
+    expect(f.request).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['late failure', 'late empty'] as const)('keeps the newest outcome after a %s', async late => {
+    const slow = Promise.withResolvers<unknown>();
+    const missing = Object.assign(new Error('missing'), { statusCode: 404 });
+    f.request.mockImplementationOnce(() => slow.promise);
+    const pending = readShareAvailabilityCatalog('share').catch((error: unknown) => error);
+    await vi.waitFor(() => expect(f.request).toHaveBeenCalledTimes(1));
+    if (late === 'late failure') {
+      f.request.mockResolvedValue(filled);
+      expect(modelCount(await list({ preSend: () => {} }))).toBe(1);
+      slow.reject(missing);
+      expect(await pending).toBe(missing);
+      expect(modelCount(await list())).toBe(1);
+      expect(f.request).toHaveBeenCalledTimes(3);
+    } else {
+      f.request.mockRejectedValue(missing);
+      await expect(readShareAvailabilityCatalog('share', { preSend: () => {} })).rejects.toBe(missing);
+      slow.resolve(empty);
+      await pending;
+      await expect(readShareAvailabilityCatalog('share')).rejects.toMatchObject({ statusCode: 404 });
+      expect(f.request).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it('reads again after the clock moves backwards', async () => {
+    await list();
+    advance(-60_000);
+    f.request.mockResolvedValue(filled);
+    expect(modelCount(await list())).toBe(1);
   });
 });

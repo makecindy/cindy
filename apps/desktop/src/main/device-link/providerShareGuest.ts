@@ -140,6 +140,12 @@ export const {
   getReceivedSharesSnapshot,
 } = guest;
 
+export function retryReceivedShareDirectory(agentDeviceId: string): Promise<string> {
+  const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
+  if (shareId) resetStandbyCatalogBackoff({ shareId });
+  return resolveRemoteAgentTargetWhenReady(agentDeviceId, { retryDirectory: true });
+}
+
 export async function trustReceivedShareCredentialConsent(agentDeviceId: string): Promise<void> {
   const rt = guest.requireSession();
   const shareId = parseProviderShareAgentDeviceId(agentDeviceId);

@@ -19,7 +19,7 @@ import { createShareAvailabilityPublisher } from './providerShareAvailabilityPub
 import { getProviderShareHostLoadedSnapshot, ownedProviderShareGuestAccess } from './providerShareHost.js';
 import { listProviderShareReshares } from './providerShareReshareStore.js';
 import { ownerTokenLimitAllows } from './providerShareBudgetRuntime.js';
-import { parseProviderSharePeer, providerShareGuestPeer, ProviderShareScopeChangedError, type ProviderShareOwned } from '@cindy/device-link';
+import { parseProviderSharePeer, providerShareGuestPeer, ProviderShareScopeChangedError, REMOTE_CATALOG_FRESH_MS, type ProviderShareOwned } from '@cindy/device-link';
 import { reshareKeyFor } from '../remote-agent/host/groupRelay.js';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import { getDeviceId } from '../authManager.js';
@@ -99,6 +99,29 @@ export async function allocateShareAvailability(shareId: string, sessionId: stri
 
 type AvailabilityCatalog = { providers: ProviderView[]; providerOrder: string[]; modelVisibilityOverrides: Record<string, never> };
 const catalogReads = new Map<string, Promise<AvailabilityCatalog>>();
+const EMPTY_CATALOG_REUSE_MAX_MS = 60_000;
+const MAX_CATALOG_OUTCOMES = 256;
+interface CatalogOutcome { sequence: number; empty?: { catalog: AvailabilityCatalog; reads: number; at: number } }
+const catalogOutcomes = new Map<string, CatalogOutcome>();
+let catalogReadSequence = 0;
+
+function reusableEmptyCatalog(readKey: string): AvailabilityCatalog | null {
+  const empty = catalogOutcomes.get(readKey)?.empty;
+  if (!empty) return null;
+  const age = Date.now() - empty.at;
+  const reuseMs = Math.min(EMPTY_CATALOG_REUSE_MAX_MS, REMOTE_CATALOG_FRESH_MS * 2 ** Math.min(empty.reads - 1, 10));
+  return age >= 0 && age < reuseMs ? structuredClone(empty.catalog) : null;
+}
+
+function noteCatalogOutcome(readKey: string, sequence: number, catalog?: AvailabilityCatalog): boolean {
+  const previous = catalogOutcomes.get(readKey);
+  if (previous && previous.sequence > sequence) return false;
+  catalogOutcomes.delete(readKey);
+  if (catalogOutcomes.size >= MAX_CATALOG_OUTCOMES) catalogOutcomes.delete(catalogOutcomes.keys().next().value!);
+  catalogOutcomes.set(readKey, !catalog || catalog.providers.some(provider => provider.connected) ? { sequence }
+    : { sequence, empty: { catalog: structuredClone(catalog), reads: (previous?.empty?.reads ?? 0) + 1, at: Date.now() } });
+  return true;
+}
 
 function catalogBackoffError(kind: StandbySyncFailureKind): ServerApiError {
   if (kind === 'bad_request') return new ServerApiError('HTTP_400', 400, 'Standby catalog unavailable');
@@ -108,7 +131,7 @@ function catalogBackoffError(kind: StandbySyncFailureKind): ServerApiError {
 
 export async function readShareAvailabilityCatalog(
   shareId: string,
-  options?: { preSend?: () => void },
+  options?: { preSend?: () => void; live?: true },
 ): Promise<AvailabilityCatalog> {
   const assertCurrent = captureProviderManagementScope();
   const scopeKey = activeOwnerScopeKey();
@@ -131,13 +154,15 @@ export async function readShareAvailabilityCatalog(
     throw catalogBackoffError(standbyCatalogBackoff.kind(backoffKey) ?? 'not_found');
   }
   const resetGeneration = standbyCatalogBackoffGeneration(shareId);
+  const readKey = JSON.stringify([scopeKey, owner, endpoint, shareId, epoch, resetGeneration]);
   const runRead = async (preSend?: () => void): Promise<AvailabilityCatalog> => {
+    const sequence = ++catalogReadSequence;
     const priorKind = standbyCatalogBackoff.kind(backoffKey);
     const expectedErrors = priorKind ? expectedErrorsForStandbyProbe(priorKind) : undefined;
     try {
       const result = await readCatalog(shareId, preSend, expectedErrors);
       verify();
-      if (standbyCatalogBackoffGeneration(shareId) === resetGeneration) {
+      if (standbyCatalogBackoffGeneration(shareId) === resetGeneration && noteCatalogOutcome(readKey, sequence, result)) {
         standbyCatalogBackoff.success(backoffKey);
       }
       return result;
@@ -145,6 +170,10 @@ export async function readShareAvailabilityCatalog(
       verify();
       const kind = classifyStandbySyncFailure(error);
       if (kind && standbyCatalogBackoffGeneration(shareId) === resetGeneration) {
+        if (!noteCatalogOutcome(readKey, sequence)) {
+          log.debug('shared standby catalog failure superseded', { action: 'catalog', kind, error: String(error) });
+          throw error;
+        }
         const state = standbyCatalogBackoff.fail(backoffKey, kind);
         const details = { action: 'catalog', kind: state.kind, failures: state.failures, backoffMs: state.delayMs, error: String(error) };
         if (state.firstFailure) log.warn('shared standby catalog unavailable', details);
@@ -156,7 +185,8 @@ export async function readShareAvailabilityCatalog(
   if (options?.preSend) {
     return runRead(verify);
   }
-  const readKey = JSON.stringify([scopeKey, owner, endpoint, shareId, epoch, resetGeneration]);
+  const reusable = options?.live ? null : reusableEmptyCatalog(readKey);
+  if (reusable) return reusable;
   let pending = catalogReads.get(readKey);
   if (!pending) {
     pending = runRead().finally(() => {

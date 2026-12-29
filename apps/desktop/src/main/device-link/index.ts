@@ -4113,6 +4113,7 @@ export async function remoteBackgroundInvoke(
     receivedHostPeer(row) === deviceId) : undefined;
   const accessEpoch = share ? providerShareAccessEpoch(share.shareId) : undefined;
   const closeEpoch = getRemoteLinkCloseEpoch(deviceId);
+  const liveShareCatalog = peer?.role === 'host' && isLiveShareCatalogRead(channel, args);
   const readStandbyCatalog = async (): Promise<InvokeResultPayload | null> => {
     if (!isShareAvailabilityRead(channel, args) || options?.liveProviderMetadata
       || !share || share.status !== 'active' || share.standbyOnline === undefined) return null;
@@ -4135,7 +4136,9 @@ export async function remoteBackgroundInvoke(
     try {
       result = options?.preSend
         ? await readShareAvailabilityCatalog(share.shareId, { preSend: verify })
-        : await readShareAvailabilityCatalog(share.shareId);
+        : liveShareCatalog
+          ? await readShareAvailabilityCatalog(share.shareId, { live: true })
+          : await readShareAvailabilityCatalog(share.shareId);
     }
     catch (error) {
       verify();
@@ -4155,7 +4158,6 @@ export async function remoteBackgroundInvoke(
       ?? { ok: false, error: { code: 'IPC_ERROR', message: PROVIDER_SHARE_UNAVAILABLE_MESSAGE } };
   }
 
-  const liveShareCatalog = peer?.role === 'host' && isLiveShareCatalogRead(channel, args);
   const ownerArgs = liveShareCatalog ? [] : args;
   const ownerOptions = liveShareCatalog ? { ...options, liveProviderMetadata: true as const } : options;
   const emptyOnRefusal = options?.emptyPluginListOnShareRefusal && channel === PLUGIN_ENGINES_INVOKE.LIST;

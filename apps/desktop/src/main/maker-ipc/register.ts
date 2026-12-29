@@ -748,7 +748,7 @@ import { materializeSshRemoteMedia } from '../file-browser/ssh-media.js';
 import { readGeneratedImageFile, MAX_GENERATED_IMAGE_BYTES } from '../cindy-media/generatedMedia.js';
 import { createDesktopGeneratedImageDelivery } from '../cindy-media/generatedImageDelivery.desktop.js';
 import { authorizeSharedTaskHistory, liveSharedTaskTarget } from '../remote-agent/controller/providerShareTaskLocation.js';
-import { assertReceivedShareNotRemoved, findReceivedShare, findReceivedShareForExecution, getReceivedShares, parseProviderShareAgentDeviceId, providerShareAccessEpoch, providerShareReceivedChangeSequence, PROVIDER_SHARE_UNAVAILABLE_MESSAGE, resolveRemoteAgentTarget, resolveRemoteAgentTargetWhenReady } from '../device-link/providerShareGuest.js';
+import { assertReceivedShareNotRemoved, findReceivedShare, findReceivedShareForExecution, getReceivedShares, parseProviderShareAgentDeviceId, providerShareAccessEpoch, providerShareReceivedChangeSequence, PROVIDER_SHARE_UNAVAILABLE_MESSAGE, resolveRemoteAgentTarget, resolveRemoteAgentTargetWhenReady, retryReceivedShareDirectory } from '../device-link/providerShareGuest.js';
 import { readReceivedProviderShareQuota } from '../device-link/providerShareRuntime.js';
 import { setGeneratedImageRecovery } from '../cindy-media/generatedImageRecovery.js';
 import {
@@ -13175,7 +13175,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!parseProviderShareAgentDeviceId(deviceId)) throwIpcError('INVALID_PARAMS', 'Invalid shared provider');
       controlledLocationsCache.invalidate();
       const before = providerShareReceivedChangeSequence();
-      await resolveRemoteAgentTargetWhenReady(deviceId, { retryDirectory: true });
+      await retryReceivedShareDirectory(deviceId);
       controlledLocationsCache.invalidate();
       const receivedChangeSequence = providerShareReceivedChangeSequence();
       return receivedChangeSequence === before ? {} : { receivedChangeSequence };

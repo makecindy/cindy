@@ -334,7 +334,11 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
           : null;
         const mayBeContinuitySnapshot = providersRes.status === 'fulfilled'
           && readProviderMetadataContinuity(providersRes.value) !== undefined;
-        if (!earlyDefinitiveKey && statusAllowsStandby && (cachedSourceReady || mayBeContinuitySnapshot)) {
+        const standbyReportedUnavailable = selectedShare && !cachedSourceReady && !mayBeContinuitySnapshot
+          && providersRes.status === 'fulfilled'
+          && resolveRemoteProviderProbe(providersRes, providerAgent, { includeSuspended }).sourceReady !== true;
+        if (!earlyDefinitiveKey && (standbyReportedUnavailable
+          || (statusAllowsStandby && (cachedSourceReady || mayBeContinuitySnapshot)))) {
           const [liveProvidersRes] = await Promise.allSettled([
             invokeModelCatalog(window.electronAPI.deviceLink, deviceId, 'maker:provider:list', [LIVE_SHARE_CATALOG_REQUEST])
               .catch((error: unknown) => {

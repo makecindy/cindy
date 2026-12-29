@@ -141,7 +141,7 @@ import {
   notifyReceivedShareCatalogChanged,
   previewProviderShare,
   refreshReceivedShares,
-  resolveRemoteAgentTargetWhenReady,
+  retryReceivedShareDirectory,
   sendProviderShareRequest,
   setReceivedShareCredentialConsent,
   getProviderShareRequest,
@@ -837,7 +837,7 @@ const guestReads = createProviderShareGuestReads({
   refresh: reason => refreshReceivedShares(reason),
   snapshot: recovery => getReceivedSharesSnapshot(recovery),
   changeSequence: () => providerShareReceivedChangeSequence(),
-  resolveWhenReady: (agentDeviceId, options) => resolveRemoteAgentTargetWhenReady(agentDeviceId, options),
+  resolveWhenReady: agentDeviceId => retryReceivedShareDirectory(agentDeviceId),
 });
 
 const ownerViews = createProviderShareOwnerViews({

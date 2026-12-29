@@ -508,7 +508,7 @@ it.each(['same-region', 'cross-region'])('reaches the standby instead of a warm 
     expect(standby).not.toHaveBeenCalled();
     await expect(read(sharePeer, 'maker:provider:list', [LIVE_SHARE_CATALOG_REQUEST])).resolves.toEqual({ ok: true, result: standbyCatalog });
     expect(owner.mock.calls).toEqual([[[]], [['codex']], [[]]]);
-    expect(standby).toHaveBeenCalledExactlyOnceWith('share');
+    expect(standby).toHaveBeenCalledExactlyOnceWith('share', { live: true });
   } finally {
     invalidateProviderMetadataContinuity();
   }

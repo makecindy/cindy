@@ -552,6 +552,29 @@ it('explains host offline when standby catalog returns an empty disconnected pro
   }));
 });
 
+it.each([[true, 'offline'], [false, 'offline'], [true, 'ready'], [false, 'ready']] as const)(
+  'checks an unavailable standby live once before sending (recovered=%s, owner status=%s)', async (recovered, ownerStatus) => {
+  receivedShare.mockReturnValue({ shareId: 'selected', status: 'active', hostOnline: false, hostDeviceOnline: false, standbyOnline: false });
+  const unavailable = { providers: [{ id: 'shared', name: 'Shared', connected: false, agents: [], routing: {}, models: {} }] };
+  const available = { providers: [{ id: 'shared', name: 'Shared', connected: true, agents: ['pi'], routing: {},
+    models: { pi: [{ id: 'model', name: 'Model', contextWindow: 32_000, efforts: [] }] } }] };
+  const reads: unknown[][] = [];
+  const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]) => {
+    if (channel === 'maker:agent:status') {
+      if (ownerStatus === 'ready') return { binaryReady: true, authReady: true };
+      throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] owner device offline');
+    }
+    reads.push(args);
+    return recovered && args.length > 0 ? available : unavailable;
+  });
+  vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+  const { result } = renderHook(() => useVendorAuthGate());
+  const { send } = setup({ proceed: true, vendor: 'pi', gate: result.current, catalogDeviceId: 'share:selected' });
+  await expect(send('send via standby', 'model', '', 'ask', undefined, undefined, { literalText: true })).resolves.toBe(recovered);
+  expect(reads).toEqual([[], [{ liveShareCatalog: true }]]);
+  expect(confirm).toHaveBeenCalledTimes(recovered ? 0 : 1);
+});
+
 it('blocks a share with stale continuity status when the host is offline without standby', async () => {
   receivedShare.mockReturnValue({ shareId: 'selected', status: 'active', hostOnline: false });
   cachedProviders.mockReturnValue({ providers: [{ id: 'shared', name: 'Shared', connected: true,

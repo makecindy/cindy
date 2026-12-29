@@ -9,6 +9,7 @@ import { providerShareApi as api } from '../providerShareApi';
 import * as prefs from '../providerShareGuestPrefs';
 import * as continuity from '../providerMetadataContinuity';
 import * as guest from '../providerShareGuest';
+import { resetStandbyCatalogBackoff } from '../providerShareAvailabilityBackoff';
 
 const state = vi.hoisted(() => ({
   authenticated: true,
@@ -151,6 +152,18 @@ describe('received share credential consent at remote startup', () => {
     await expect(guest.resolveRemoteAgentTargetWhenReady(target)).resolves.toBe(providerShareHostPeer(row.shareId, row.hostDeviceId));
     expect(gateForStartup().needsCredentialConsent(credentialRead)).toBe(false);
     expect(state.consentInfo).not.toHaveBeenCalled();
+  });
+
+  it('drops the remembered standby result only when the directory is retried by hand', async () => {
+    state.listed = [[row]];
+    guest.startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    await guest.refreshReceivedShares('initial-list');
+    const peer = providerShareHostPeer(row.shareId, row.hostDeviceId);
+
+    await expect(guest.resolveRemoteAgentTargetWhenReady(target, { retryDirectory: true })).resolves.toBe(peer);
+    expect(resetStandbyCatalogBackoff).not.toHaveBeenCalled();
+    await expect(guest.retryReceivedShareDirectory(target)).resolves.toBe(peer);
+    expect(resetStandbyCatalogBackoff).toHaveBeenCalledExactlyOnceWith({ shareId: row.shareId });
   });
 
   it('requires consent after leaving despite a stale preference and limits the diagnostic to once per 30 seconds', async () => {
