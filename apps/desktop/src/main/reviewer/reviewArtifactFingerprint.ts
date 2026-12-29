@@ -278,6 +278,19 @@ async function walk(
   }
 }
 
+function parentCoversFingerprintRoot(parent: string, child: string): boolean {
+  if (!isPathWithin(parent, child)) return false;
+  const relative = path.relative(parent, child);
+  if (!relative) return true;
+  const segments = relative.split(path.sep).filter(Boolean);
+  let prefix = '.';
+  for (const segment of segments) {
+    prefix = `${prefix}/${segment}`;
+    if (isSensitive(segment, prefix)) return false;
+  }
+  return true;
+}
+
 export async function fingerprintReviewArtifacts(
   paths: readonly string[],
   options: ReviewArtifactFingerprintOptions = {},
@@ -325,7 +338,9 @@ export async function fingerprintReviewArtifacts(
   for (const root of [...canonicalRoots].sort(
     (left, right) => left.length - right.length || (left < right ? -1 : left > right ? 1 : 0),
   )) {
-    if (!effectiveRoots.some((parent) => isPathWithin(parent, root))) effectiveRoots.push(root);
+    if (!effectiveRoots.some((parent) => parentCoversFingerprintRoot(parent, root))) {
+      effectiveRoots.push(root);
+    }
   }
   for (const root of effectiveRoots.sort()) {
     addRecord(state, 'root', root);

@@ -429,4 +429,34 @@ describe('review artifact fingerprint', () => {
       ).rejects.toBeInstanceOf(ReviewArtifactFingerprintChangedError);
     }
   });
+
+  it('preserves explicit worktree files when an overlapping ancestor directory is also fingerprinted', async () => {
+    const root = await makeTempDir();
+    const repoRoot = path.join(root, 'repo');
+    const workspace = path.join(repoRoot, '.claude', 'worktrees', 'topic');
+    const sourceFile = path.join(workspace, 'src', 'index.ts');
+    const dotenvFile = path.join(workspace, '.env');
+    const repoClaudeSettings = path.join(repoRoot, '.claude', 'settings.json');
+    await fs.mkdir(path.dirname(sourceFile), { recursive: true });
+    await fs.writeFile(sourceFile, 'export const v = 1;');
+    await fs.writeFile(dotenvFile, 'SECRET=1');
+    await fs.writeFile(repoClaudeSettings, '{"token":"one"}');
+
+    const options = { linkConfinementRoot: workspace };
+    const before = await fingerprintReviewArtifacts([repoRoot, sourceFile], options);
+
+    await fs.writeFile(dotenvFile, 'SECRET=2');
+    await fs.writeFile(repoClaudeSettings, '{"token":"two"}');
+    await expect(fingerprintReviewArtifacts([repoRoot, sourceFile], options)).resolves.toBe(before);
+
+    await expect(
+      prepareWithStableReviewArtifacts(
+        [repoRoot, sourceFile],
+        async () => {
+          await fs.writeFile(sourceFile, 'export const v = 2;');
+        },
+        options,
+      ),
+    ).rejects.toBeInstanceOf(ReviewArtifactChangedDuringPreparationError);
+  });
 });

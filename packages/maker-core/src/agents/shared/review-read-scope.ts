@@ -318,8 +318,9 @@ export async function resolveReviewReadPath(
     .map((grant) => grant.realPath);
   if (
     matchingDirectoryRoots.length > 0
-      ? matchingDirectoryRoots.some((root) =>
-          isReviewSensitiveCredentialPathWithinRoot(realPath, root),
+      ? isReviewSensitiveCredentialPathWithinAnyRoot(
+          realPath,
+          matchingDirectoryRoots,
         )
       : isReviewSensitiveCredentialPath(realPath)
   ) {

@@ -475,5 +475,30 @@ describe("review read scope", () => {
         );
       },
     );
+
+    it("honors the approved worktree grant even when its parent repository directory is also granted", async () => {
+      const root = await makeTempDir();
+      const repoRoot = path.join(root, "repo");
+      const workspace = path.join(repoRoot, ".claude", "worktrees", "topic");
+      const sourceFile = path.join(workspace, "src", "index.ts");
+      const dotenvFile = path.join(workspace, ".env");
+      const repoClaudeSettings = path.join(repoRoot, ".claude", "settings.json");
+      const otherWorktreeFile = path.join(repoRoot, ".claude", "worktrees", "other", "index.ts");
+      await fs.mkdir(path.dirname(sourceFile), { recursive: true });
+      await fs.mkdir(path.dirname(otherWorktreeFile), { recursive: true });
+      await fs.writeFile(sourceFile, "export const ok = true;");
+      await fs.writeFile(dotenvFile, "SECRET=1");
+      await fs.writeFile(repoClaudeSettings, '{"token":"secret"}');
+      await fs.writeFile(otherWorktreeFile, "export const other = true;");
+
+      const grants = await buildReviewReadGrants(workspace, [repoRoot]);
+      const realSource = await fs.realpath(sourceFile);
+
+      expect(await resolveReviewReadPath("src/index.ts", workspace, grants)).toBe(realSource);
+      expect(await resolveReviewReadPath(sourceFile, workspace, grants)).toBe(realSource);
+      expect(await resolveReviewReadPath(".env", workspace, grants)).toBeNull();
+      expect(await resolveReviewReadPath(repoClaudeSettings, workspace, grants)).toBeNull();
+      expect(await resolveReviewReadPath(otherWorktreeFile, workspace, grants)).toBeNull();
+    });
   });
 });
