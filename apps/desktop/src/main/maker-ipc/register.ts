@@ -1443,6 +1443,11 @@ import {
   type OrcaInterAgentDispatcher,
   type OrcaInterAgentMessageSource,
 } from './orcaInterAgentDispatcher.js';
+import { ORCA_PEER_BOARD_CHANGED } from '@cindy/maker-shared/host-ipc-registry';
+import {
+  getDesktopOrcaPeerCollabSettingsService,
+  isOrcaPeerCollabSettingEffectivelyEnabled,
+} from '../maker-host/orca-peer-collab-settings-store.js';
 import { createOrcaPeerCollabStore } from '../localDb/orcaPeerCollabStore.js';
 import {
   createDbOrcaTeamResolvers,
@@ -2337,6 +2342,9 @@ function preparePaletteProjectSkillLinks(workingDir: unknown): Promise<ProjectSk
 const workerTurnStartSequencer = createWorkerTurnStartSequencer(log);
 let orcaTeamServiceForEvents: OrcaTeamService | null = null;
 let orcaPeerCollabHubForEvents: OrcaPeerCollabHub | null = null;
+export function getDesktopOrcaPeerCollabHub(): OrcaPeerCollabHub | null {
+  return orcaPeerCollabHubForEvents;
+}
 let orcaWorkerReportQueueForBridge: OrcaWorkerReportQueue | null = null;
 let orcaRemoteWorkersForHost: OrcaRemoteWorkers | null = null;
 let settlePendingSessionRuntimeControlHolder: ((sessionId: string, reason: string) => void) | null =
@@ -2668,6 +2676,9 @@ export async function resumeStartupQueuedSessionsForCurrentOwner(): Promise<void
   });
   activeStartupQueuedInputResumeRunner = runner;
   try {
+    if (isCurrent() && orcaPeerCollabHubForEvents) {
+      await orcaPeerCollabHubForEvents.reconcileMissedDisableOnTakeover();
+    }
     await runner.run();
     if (isCurrent() && orcaPeerCollabHubForEvents?.isEnabled()) {
       await orcaPeerCollabHubForEvents.recoverPeerCollabOnStartup();
@@ -14769,6 +14780,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   setProviderGroupApplicationLoadListener((id) => leaseReporter.notify(id));
   sessionTurnActivityTracker.setSessionTurnChangeListener((sessionId) => leaseReporter.notify(sessionId));
   sessionTurnActivityTracker.addSessionTurnObserver((sessionId) => {
+    try {
+      if (orcaPeerCollabHubForEvents?.isEnabled()) {
+        void orcaPeerCollabHubForEvents.notifyQueueSessionChanged(sessionId).catch(() => undefined);
+      }
+    } catch {
+    }
     if (sessionTurnActivityTracker.isSessionInTurn(sessionId)) return;
     clearEmbeddedBrowserMarksForSession(sessionId);
     const settle = setTimeout(() => {
@@ -15707,6 +15724,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           gitSnapshotCoordinator?.onTurnAbort(session.id);
         }
         throw err;
+      } finally {
+        if (orcaPeerCollabHubForEvents?.isEnabled()) {
+          void orcaPeerCollabHubForEvents.notifyQueueSessionChanged(session.id).catch(() => undefined);
+        }
       }
     };
     const send = () => dispatch(session);
@@ -21189,6 +21210,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const workerInputs = new WeakSet<object>();
   const orcaInterAgentDispatcher: OrcaInterAgentDispatcher = createOrcaInterAgentDispatcher({
+    isOrcaPeerCollabEnabled: () => isOrcaPeerCollabSettingEffectivelyEnabled(),
     shouldDeferRemoteAutoBridge,
     planOrcaRosterNote: id => orcaTeamRosterNotes.plan(id),
     directWorkerRecovery: {
@@ -21203,6 +21225,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     prepareRestoredReportAcceptance: prepareRestoredOrcaReportAcceptance,
     onDirectInputDispatched: noteDirectInputDispatched,
+    onDirectSendSettled: (sessionId) => {
+      if (orcaPeerCollabHubForEvents?.isEnabled()) {
+        void orcaPeerCollabHubForEvents.notifyQueueSessionChanged(sessionId).catch(() => undefined);
+      }
+    },
     readAutoReviewHistory: sessionId => readAutoReviewHistory(sessionId),
     createId,
     getSessionMeta: (sessionId) => maker.getSessionMeta(sessionId).catch(() => null),
@@ -21914,6 +21941,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   orcaTeamServiceForEvents = orcaTeamService;
   const orcaPeerCollabHub = createOrcaPeerCollabHub({
     store: createOrcaPeerCollabStore(),
+    isEnabled: () => isOrcaPeerCollabSettingEffectivelyEnabled(),
+    getDisableEpoch: () => getDesktopOrcaPeerCollabSettingsService().getDisableEpoch(),
+    getDisableEpochState: () => getDesktopOrcaPeerCollabSettingsService().getDisableEpochState(),
+    getAccountScopeId: () => getCurrentDbClientSnapshot()?.userId ?? '',
+    onBoardChanged: (event) => {
+      if (isAppSessionBoundaryPending()) return;
+      const stamp = getActiveDataOwnerPushStamp();
+      if (!stamp.dataOwnerId) return;
+      for (const window of BrowserWindow.getAllWindows()) {
+        if (isTrustedAppRendererWindow(window)) {
+          window.webContents.send(ORCA_PEER_BOARD_CHANGED, event, stamp);
+        }
+      }
+    },
     ...createDbOrcaTeamResolvers(),
     getCoordinator: () => inputCoordinator,
     dispatchPeerMessage: (params) =>
@@ -25810,7 +25851,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const runSend = () =>
         botInput?.remoteHostId ? sendToAgentAcceptedUnlocked(...args)
           : withCindyMakeProjectUse(app.getPath('userData'), botInput?.workingDir, () => sendToAgentAcceptedUnlocked(...args));
-      return isAutoResumeSend ? withPreSendAutoResumeRebuild(sessionId, runSend) : runSend();
+      try {
+        return await (isAutoResumeSend ? withPreSendAutoResumeRebuild(sessionId, runSend) : runSend());
+      } finally {
+        if (typeof orcaPeerCollabHubForEvents !== 'undefined' && orcaPeerCollabHubForEvents?.isEnabled()) {
+          void orcaPeerCollabHubForEvents.notifyQueueSessionChanged(sessionId).catch(() => undefined);
+        }
+      }
     }, () => lockStage);
   };
   prepareBotSessionForImSendHolder = async (sessionId, signal) => {
@@ -26857,6 +26904,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const inputCoordinator: AgentInputCoordinator = new AgentInputCoordinator({
     sendToSessionHint: confirmedSendToSessionHint,
+    isOrcaPeerCollabEnabled: () => isOrcaPeerCollabSettingEffectivelyEnabled(),
     sessionReadHint: confirmedSessionReadHint,
     remoteAutoBridgeWake: {
       shouldDefer: (sessionId, item) =>
@@ -27523,6 +27571,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       rollbackAgentIslandUserPrompt(sessionId, item.clientId, 'discarded');
       discardQueuedAttachmentOwnership(sessionId, item.clientId);
       orcaInterAgentDispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId);
+      if (!opts?.mergedInto && !opts?.admissionFailed && typeof orcaPeerCollabHubForEvents !== 'undefined' && orcaPeerCollabHubForEvents) {
+        void orcaPeerCollabHubForEvents.reconcileDiscardedReviewNotice({ sessionId, item }).catch(() => undefined);
+      }
       if (item.origin?.kind === 'orca' && item.origin.senderSessionId) {
         orcaTeamServiceForEvents?.forgetWorkerQueuedReports(item.origin.senderSessionId, [item.clientId]);
       }
@@ -27573,6 +27624,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       reconcileHeldTurnEndForAutoResume(projection.sessionId);
       broadcastToAllWindows(MAKER_PUSH.INPUT_PROJECTION, { ...projection, ...restoredQuestionProjection(projection.sessionId) });
+      try {
+        if (typeof orcaPeerCollabHubForEvents !== 'undefined' && orcaPeerCollabHubForEvents?.isEnabled()) {
+          void orcaPeerCollabHubForEvents.notifyQueueSessionChanged(projection.sessionId).catch(() => undefined);
+        }
+      } catch {
+      }
       notifyBackgroundWakeMaybeIdle(projection.sessionId);
       if (!isGoalInputBlocked(projection.sessionId)) notifyGoalIdleAfterTurnSettled(projection.sessionId);
     },
@@ -27650,6 +27707,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       orcaPeerCollabHubForEvents ? orcaPeerCollabHubForEvents.verifyRestoredPeerQueueItems(sid, items) : Promise.resolve(new Map()),
     validatePeerDequeue: (sid, item, mode) =>
       orcaPeerCollabHubForEvents ? orcaPeerCollabHubForEvents.validatePeerDequeue(sid, item, mode) : Promise.resolve({ action: 'allow' as const }),
+    onQueueRestored: (sid) => {
+      if (typeof orcaPeerCollabHubForEvents !== 'undefined' && orcaPeerCollabHubForEvents?.isEnabled()) {
+        void orcaPeerCollabHubForEvents.notifyQueueSessionChanged(sid).catch(() => undefined);
+      }
+    },
     getQueueAttachmentReceipts: (sid, cid) => queuedAttachmentOwnership.getCurrentReceipts(sid, cid),
     restoreQueueAttachments: (sid, cid, receipts) => {
       if (queuedAttachmentOwnership.getCurrentOwnerId(sid, cid)) return;

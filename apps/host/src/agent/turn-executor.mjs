@@ -804,6 +804,16 @@ export function createTurnExecutor(deps) {
         errorReceipts.clear(session);
       }
       if (prepared) noteAutoResumeEventBeforeTerminal(session, event);
+      if (
+        prepared
+        && event.type === 'status'
+        && event.data
+        && turns.get(sessionId)?.running !== true
+        && (isForegroundRunningStatus(event.data, event)
+          || (event.data.isRunning === false && event.turnScope !== 'background'))
+      ) {
+        deps.onForegroundRunning?.(sessionId);
+      }
       let preTerminalDeliveredTurn;
       if (
         prepared

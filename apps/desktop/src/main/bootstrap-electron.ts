@@ -1635,6 +1635,9 @@ import type { CompanionWallpaperMap } from '../shared/companionWallpapers.js';
 import { applyDockIcon } from './app-icon.js';
 import { admitBillingMainWindowFrame } from './billing/admission.js';
 import { isOrcaTeamModeEnabled } from '../shared/orcaTeamMode.js';
+import { registerOrcaPeerCollabIpc } from './maker-ipc/orcaPeerCollabIpc.desktop.js';
+import { getDesktopOrcaPeerCollabHub } from './maker-ipc/register.js';
+import { getDesktopOrcaPeerCollabSettingsService } from './maker-host/orca-peer-collab-settings-store.js';
 import { registerOrcaSavedTeamsIpc } from './maker-ipc/orcaSavedTeamsIpc.desktop.js';
 import { registerOrcaWorkerLabelIpc } from './maker-ipc/orcaWorkerLabelIpc.desktop.js';
 import { openHostBillingPortal, registerBillingIpc } from './billing/index.js';
@@ -8960,6 +8963,10 @@ const registerIpcHandlers = () => {
             if (isTrustedAppRendererWindow(window)) window.webContents.send(channel, revision, owner);
           }
         },
+      });
+      registerOrcaPeerCollabIpc(ipcMain, {
+        getHub: getDesktopOrcaPeerCollabHub,
+        getSettingsService: getDesktopOrcaPeerCollabSettingsService,
       });
       registerMakerTitleIpc({ isSessionTurnPendingCompletion });
       registerWorkingStatusIpc();

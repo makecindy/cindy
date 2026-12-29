@@ -455,6 +455,12 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       ctx.afterSnapshot(id, () => ctx.attachmentOwnership.discardClient(id, item.clientId));
       ctx.acceptedCallbacks.discard(item.clientId);
       deps.getOrca?.()?.discardQueued(id, item);
+      if (!opts?.mergedInto && !opts?.admissionFailed) {
+        const peerHub = deps.getOrca?.()?.peerCollabHub;
+        if (peerHub) {
+          void peerHub.reconcileDiscardedReviewNotice({ sessionId: id, item }).catch(() => undefined);
+        }
+      }
       ctx.schedulePreparations.delete(item.clientId);
       const discarded = ctx.scheduleDiscardWatchers.get(item.clientId);
       ctx.scheduleDiscardWatchers.delete(item.clientId);
@@ -530,6 +536,10 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       if (isOrcaPeerDeliveryItem(item)) {
         await deps.getOrca?.()?.peerCollabHub.confirmPeerMessageDelivered({ sessionId: id, item, mode: 'reconcile' }).catch(() => undefined);
       }
+    },
+    onQueueRestored: (id) => {
+      const peerHub = deps.getOrca?.()?.peerCollabHub;
+      if (peerHub?.isEnabled()) void peerHub.notifyQueueSessionChanged(id).catch(() => undefined);
     },
     onPeerSteerReclaimed: async (id, item) => {
       if (isOrcaPeerDeliveryItem(item)) {

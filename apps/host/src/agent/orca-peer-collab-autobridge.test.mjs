@@ -5261,10 +5261,10 @@ test('SB-4.06/4.09/4.10-N P1-P4 & Point 3 Host: real coordinator-deps handoff su
     });
     assert.equal(corrCancel.ok, true);
     const leadCancelCid = `orca-peer-review:${repP1.message.id}:${corrCancel.message.id}:lead`;
+    failHasConfirmedHandoff = true;
     hP1.coordinator.remove('lead-hp1', leadCancelCid);
     await awaitAgentInputQueueSnapshotPersistence('lead-hp1');
 
-    failHasConfirmedHandoff = true;
     const errRead = await hP1.hub.listPendingReportReviews({ teamId: 'team-hp1', reportId: 'HR-P1' });
     assert.equal(errRead.reviews[0]?.receiptsByCorrectionId?.[corrCancel.message.id]?.lead.state, 'unknown');
     assert.equal(errRead.reviews[0]?.receiptsByCorrectionId?.[corrCancel.message.id]?.lead.errorCode, 'RECEIPT_UNAVAILABLE');

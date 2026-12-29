@@ -317,6 +317,7 @@ import { createHostMcpRuntime } from './agent/mcp-runtime.js';
 import { describeModelCatalog } from '../../desktop/src/main/model-groups/modelCatalog.js';
 import { hostCatalogContext } from './agent/catalog.js';
 import { getHostOrcaSavedTeamsService } from './assembly/orca-saved-teams.js';
+import { getHostOrcaPeerCollabSettingsService } from './assembly/orca-peer-collab.js';
 import { createTaskActionConfirmation } from '../../desktop/src/main/maker-ipc/taskActionConfirmation.js';
 import { captureHostSavedTeamsAccountInput, createHostOrcaMcp } from './agent/orca-mcp.js';
 import { admitDispatchedPluginEngineTarget, admitPluginEngineSession } from '../../desktop/src/main/maker-ipc/pluginEngineSessionAdmission.js';
@@ -1851,6 +1852,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       return deviceLink.listAccountDevices();
     },
     hasConfirmationChannel: id => deviceLink?.hasOrcaConfirmationChannel(id) === true,
+    readOwnerStamp: readSessionOwnerStamp,
     t: i18n.t, publish: event => eventHub.publish(event),
   });
   await ownerOrca.initialize();
@@ -3337,6 +3339,7 @@ const inputQueue = createInputQueue({
   resumeInterruptedScheduleRun: (id: string, enqueue: Parameters<typeof hostScheduler.resumeInterruptedScheduleRun>[1]) =>
     hostScheduler.resumeInterruptedScheduleRun(id, enqueue),
   getOrca: () => orca,
+  isOrcaPeerCollabEnabled: () => getHostOrcaPeerCollabSettingsService(profileDir).isEffectiveEnabled(),
   checkTurnProvider: (session: Session) => agentGraph?.checkTurnProvider(session),
   readModelGroupAutoSwitchMode: hostModelGroups.readAutoSwitchMode,
   onModelGroupSessionAttached: hostModelGroups.sessionStart.attach,

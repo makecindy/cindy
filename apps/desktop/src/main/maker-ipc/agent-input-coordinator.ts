@@ -700,6 +700,7 @@ export interface AgentInputCoordinatorDeps {
   onPeerDeliveryUncertain?: (sessionId: string, item: AgentInputQueuedMessage) => void | Promise<void>;
   onPeerSteerReconciled?: (sessionId: string, item: AgentInputQueuedMessage) => void | Promise<void>;
   onPeerSteerReclaimed?: (sessionId: string, item: AgentInputQueuedMessage) => void | Promise<void>;
+  onQueueRestored?: (sessionId: string) => void;
   onPeerDeliveryNotHandedOff?: (sessionId: string, item: AgentInputQueuedMessage) => void | Promise<void>;
   workerInputs?: WeakSet<object>;
   bindSchedulerRetryDispatch?: (sessionId: string, runId: string, attemptToken: number, clientId: string,
@@ -2540,12 +2541,17 @@ export class AgentInputCoordinator {
     if (this.restoredQueueSessions.has(sessionId)) return Promise.resolve();
     if (!this.deps.loadQueueSnapshot) {
       this.restoredQueueSessions.add(sessionId);
+      this.deps.onQueueRestored?.(sessionId);
       return Promise.resolve();
     }
     this.restoreAttempted.add(sessionId);
     const existing = this.queueRestorePromises.get(sessionId);
     if (existing) return existing;
-    const promise = this.restoreQueueSnapshot(sessionId).finally(() => {
+    const promise = this.restoreQueueSnapshot(sessionId).then(() => {
+      if (this.restoredQueueSessions.has(sessionId)) {
+        this.deps.onQueueRestored?.(sessionId);
+      }
+    }).finally(() => {
       this.queueRestorePromises.delete(sessionId);
     });
     this.queueRestorePromises.set(sessionId, promise);

@@ -321,6 +321,7 @@ describeMigrationReplay('existing side-chat teams', () => {
         '0183_partial_messages_authority_index.sql',
         '0184_orca_peer_collab_hub.sql',
         '0185_ghost_cards_session_index.sql',
+        '0186_orca_peer_collab_board_sync.sql',
       ]);
       expect(columnNames(db, 'schedules')).toContain('model_group');
       expect(columnNames(db, 'schedules')).toContain('schedule_revision');
@@ -1403,6 +1404,237 @@ describeMigrationReplay('migration replay', () => {
         prompt: 'retain this prompt',
         group_delivery: alreadyPresent ? '{"sender":"assistant"}' : null,
       });
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('upgrades populated v184 orca_team_messages through upstream 0185 and 0186 with backfill, indexes, ghost_cards coexistence, cascade epoch bumps, legacy guards, and rollback safety', () => {
+    const { db, cleanup } = createTempDb();
+    try {
+      db.pragma('foreign_keys = ON');
+      const pre185Migrations = listMigrations(drizzleDir()).filter(m => m.seq <= 184);
+      const beforeReplay = runMigrationReplay(db, { drizzleDir: drizzleDir(), pending: pre185Migrations });
+      expect(beforeReplay.finalVersion).toBe(184);
+      expect(columnNames(db, 'orca_team_messages')).not.toContain('change_seq');
+      db.exec(`
+        INSERT INTO sessions (id, title, agent_kind, working_dir, status, created_at, updated_at)
+        VALUES
+          ('lead-186', 'Lead', 'claude-code', '/tmp', 'active', 1, 1),
+          ('sess-a', 'A', 'claude-code', '/tmp', 'active', 1, 1),
+          ('sess-b', 'B', 'claude-code', '/tmp', 'active', 1, 1),
+          ('sess-c', 'C', 'claude-code', '/tmp', 'active', 1, 1),
+          ('sess-d', 'D', 'claude-code', '/tmp', 'active', 1, 1);
+        INSERT INTO orca_teams (id, lead_session_id, status, created_at, updated_at)
+        VALUES ('team-186', 'lead-186', 'active', 1, 1);
+        INSERT INTO orca_workers (id, team_id, session_id, status, label, created_at, updated_at)
+        VALUES
+          ('w-a', 'team-186', 'sess-a', 'idle', 'A', 1, 1),
+          ('w-b', 'team-186', 'sess-b', 'idle', 'B', 1, 1),
+          ('w-c', 'team-186', 'sess-c', 'idle', 'C', 1, 1),
+          ('w-d', 'team-186', 'sess-d', 'idle', 'D', 1, 1);
+        INSERT INTO orca_team_messages
+          (id, team_id, sender_session_id, recipient_session_id, request_id, channel_kind, link_epoch, message_kind, expects_reply, body, delivery_mode, delivery_status, revision, created_at, updated_at)
+        VALUES
+          ('m-1', 'team-186', 'sess-a', 'sess-b', 'r1', 'peer', 1, 'request', 1, 'first', 'queue', 'accepted', 1, 100, 100),
+          ('m-2', 'team-186', 'sess-a', 'sess-c', 'r2', 'peer', 1, 'request', 1, 'second', 'queue', 'accepted', 1, 101, 101);
+      `);
+
+      const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 184 });
+      expect(replay.applied.map(m => m.seq)).toEqual([185, 186]);
+      expect(columnNames(db, 'orca_team_messages')).toContain('change_seq');
+      expect(columnNames(db, 'orca_teams')).toContain('board_change_seq');
+      expect(columnNames(db, 'orca_teams')).toContain('board_epoch');
+      const indexNames = (
+        db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all() as Array<{ name: string }>
+      ).map(r => r.name);
+      expect(indexNames).toContain('ghost_cards_session_id_idx');
+      expect(indexNames).toContain('idx_orca_team_messages_team_created_id');
+      expect(indexNames).toContain('idx_orca_team_messages_team_change_seq');
+
+      const triggerTables = db
+        .prepare("SELECT name, tbl_name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'trg_orca_team_messages_%' OR name LIKE 'trg_sessions_orca_%'")
+        .all() as Array<{ name: string; tbl_name: string }>;
+      expect(triggerTables.map(t => t.tbl_name)).toEqual([
+        'orca_team_messages',
+        'orca_team_messages',
+        'orca_team_messages',
+      ]);
+
+      const backfilled = db
+        .prepare('SELECT id, change_seq FROM orca_team_messages WHERE team_id = ? ORDER BY change_seq ASC')
+        .all('team-186') as Array<{ id: string; change_seq: number }>;
+      expect(backfilled.map(r => r.id)).toEqual(['m-1', 'm-2']);
+      expect(backfilled[0]!.change_seq).toBeGreaterThan(0);
+      expect(backfilled[1]!.change_seq).toBeGreaterThan(backfilled[0]!.change_seq);
+
+      const teamBefore = db
+        .prepare('SELECT board_change_seq, board_epoch FROM orca_teams WHERE id = ?')
+        .get('team-186') as { board_change_seq: number; board_epoch: number };
+      expect(teamBefore.board_change_seq).toBe(backfilled[1]!.change_seq);
+      expect(teamBefore.board_epoch).toBe(1);
+
+      db.prepare('DELETE FROM sessions WHERE id = ?').run('sess-d');
+      const teamAfterUnrelatedDelete = db
+        .prepare('SELECT board_change_seq, board_epoch FROM orca_teams WHERE id = ?')
+        .get('team-186') as { board_change_seq: number; board_epoch: number };
+      expect(teamAfterUnrelatedDelete.board_epoch).toBe(1);
+
+      db.prepare('DELETE FROM sessions WHERE id = ?').run('sess-c');
+      const teamAfterCascade = db
+        .prepare('SELECT board_change_seq, board_epoch FROM orca_teams WHERE id = ?')
+        .get('team-186') as { board_change_seq: number; board_epoch: number };
+      expect(teamAfterCascade.board_change_seq).toBe(teamBefore.board_change_seq);
+      expect(teamAfterCascade.board_epoch).toBe(2);
+
+      db.prepare(`
+        INSERT INTO orca_team_messages
+          (id, team_id, sender_session_id, recipient_session_id, request_id, channel_kind, link_epoch, message_kind, expects_reply, body, delivery_mode, delivery_status, revision, created_at, updated_at)
+        VALUES ('m-legacy', 'team-186', 'sess-a', 'sess-b', 'r-legacy', 'peer', 1, 'request', 1, 'legacy-insert', 'queue', 'accepted', 1, 102, 102)
+      `).run();
+      const legacyRow = db
+        .prepare('SELECT change_seq FROM orca_team_messages WHERE id = ?')
+        .get('m-legacy') as { change_seq: number };
+      const teamAfterLegacyInsert = db
+        .prepare('SELECT board_change_seq, board_epoch FROM orca_teams WHERE id = ?')
+        .get('team-186') as { board_change_seq: number; board_epoch: number };
+      expect(legacyRow.change_seq).toBe(teamBefore.board_change_seq + 1);
+      expect(teamAfterLegacyInsert.board_change_seq).toBe(legacyRow.change_seq);
+      expect(teamAfterLegacyInsert.board_epoch).toBe(3);
+
+      const epochBeforeNormalUpdate = teamAfterLegacyInsert.board_epoch;
+      db.prepare('UPDATE orca_teams SET board_change_seq = board_change_seq + 1 WHERE id = ?').run('team-186');
+      const nextSeq = (
+        db.prepare('SELECT board_change_seq FROM orca_teams WHERE id = ?').get('team-186') as { board_change_seq: number }
+      ).board_change_seq;
+      db.prepare('UPDATE orca_team_messages SET body = ?, change_seq = ? WHERE id = ?').run('normal-update', nextSeq, 'm-legacy');
+      const teamAfterNormalUpdate = db
+        .prepare('SELECT board_epoch FROM orca_teams WHERE id = ?')
+        .get('team-186') as { board_epoch: number };
+      expect(teamAfterNormalUpdate.board_epoch).toBe(epochBeforeNormalUpdate);
+
+      db.prepare('UPDATE orca_team_messages SET body = ? WHERE id = ?').run('legacy-update', 'm-legacy');
+      const teamAfterLegacyUpdate = db
+        .prepare('SELECT board_epoch FROM orca_teams WHERE id = ?')
+        .get('team-186') as { board_epoch: number };
+      expect(teamAfterLegacyUpdate.board_epoch).toBe(epochBeforeNormalUpdate + 1);
+
+      expect(() => {
+        db.transaction(() => {
+          db.prepare('UPDATE orca_teams SET board_change_seq = board_change_seq + 1 WHERE id = ?').run('team-186');
+          const rolledSeq = (
+            db.prepare('SELECT board_change_seq FROM orca_teams WHERE id = ?').get('team-186') as { board_change_seq: number }
+          ).board_change_seq;
+          db.prepare('UPDATE orca_team_messages SET body = ?, change_seq = ? WHERE id = ?').run('rolled-back', rolledSeq, 'm-legacy');
+          throw new Error('forced rollback');
+        })();
+      }).toThrow('forced rollback');
+      const afterRollback = db
+        .prepare('SELECT board_change_seq, board_epoch FROM orca_teams WHERE id = ?')
+        .get('team-186') as { board_change_seq: number; board_epoch: number };
+      expect(afterRollback.board_change_seq).toBe(nextSeq);
+      expect(afterRollback.board_epoch).toBe(epochBeforeNormalUpdate + 1);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('upgrades an empty-team upstream v185 database through 0186 cleanly and accepts subsequent team writes', () => {
+    const { db, cleanup } = createTempDb();
+    try {
+      db.pragma('foreign_keys = ON');
+      const pre186Migrations = listMigrations(drizzleDir()).filter(m => m.seq <= 185);
+      const beforeReplay = runMigrationReplay(db, { drizzleDir: drizzleDir(), pending: pre186Migrations });
+      expect(beforeReplay.finalVersion).toBe(185);
+      expect(
+        db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'ghost_cards_session_id_idx'").get(),
+      ).toBeDefined();
+
+      const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 185 });
+      expect(replay.applied.map(m => m.seq)).toEqual([186]);
+      expect(columnNames(db, 'orca_team_messages')).toContain('change_seq');
+      expect(columnNames(db, 'orca_teams')).toContain('board_change_seq');
+      expect(columnNames(db, 'orca_teams')).toContain('board_epoch');
+      expect(
+        db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'ghost_cards_session_id_idx'").get(),
+      ).toBeDefined();
+
+      db.exec(`
+        INSERT INTO sessions (id, title, agent_kind, working_dir, status, created_at, updated_at)
+        VALUES
+          ('lead-empty-186', 'Lead', 'claude-code', '/tmp', 'active', 1, 1),
+          ('sess-empty-a', 'A', 'claude-code', '/tmp', 'active', 1, 1),
+          ('sess-empty-b', 'B', 'claude-code', '/tmp', 'active', 1, 1);
+        INSERT INTO orca_teams (id, lead_session_id, status, created_at, updated_at)
+        VALUES ('team-empty-186', 'lead-empty-186', 'active', 1, 1);
+      `);
+      const teamRow = db
+        .prepare('SELECT board_change_seq, board_epoch, peer_collab_disable_epoch FROM orca_teams WHERE id = ?')
+        .get('team-empty-186') as { board_change_seq: number; board_epoch: number; peer_collab_disable_epoch: number };
+      expect(teamRow.board_change_seq).toBe(0);
+      expect(teamRow.board_epoch).toBe(1);
+      expect(teamRow.peer_collab_disable_epoch).toBe(0);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('keeps 0186 companion idempotent after newest-row deletion without regressing board_change_seq and backfills zero-seq rows monotonically above max', async () => {
+    const { db, cleanup } = createTempDb();
+    try {
+      db.pragma('foreign_keys = ON');
+      const replay = runMigrationReplay(db, { drizzleDir: drizzleDir() });
+      expect(replay.finalVersion).toBeGreaterThanOrEqual(186);
+      expect(columnNames(db, 'orca_teams')).toContain('peer_collab_disable_epoch');
+
+      db.exec(`
+        INSERT INTO sessions (id, title, agent_kind, working_dir, status, created_at, updated_at)
+        VALUES
+          ('lead-idem', 'Lead', 'claude-code', '/tmp', 'active', 1, 1),
+          ('sess-ia', 'A', 'claude-code', '/tmp', 'active', 1, 1),
+          ('sess-ib', 'B', 'claude-code', '/tmp', 'active', 1, 1);
+        INSERT INTO orca_teams (id, lead_session_id, status, board_change_seq, board_epoch, peer_collab_disable_epoch, created_at, updated_at)
+        VALUES ('team-idem', 'lead-idem', 'active', 12, 2, 4, 1, 1);
+        INSERT INTO orca_team_messages
+          (id, team_id, sender_session_id, recipient_session_id, request_id, channel_kind, link_epoch, message_kind, expects_reply, body, delivery_mode, delivery_status, revision, change_seq, created_at, updated_at)
+        VALUES
+          ('m-i1', 'team-idem', 'sess-ia', 'sess-ib', 'ri1', 'peer', 1, 'request', 1, 'one', 'queue', 'accepted', 1, 10, 100, 100),
+          ('m-i2', 'team-idem', 'sess-ia', 'sess-ib', 'ri2', 'peer', 1, 'request', 1, 'two', 'queue', 'accepted', 1, 12, 101, 101);
+      `);
+      db.prepare('DELETE FROM orca_team_messages WHERE id = ?').run('m-i2');
+
+      const companion = await import('../../../../drizzle/scripts/0186_orca_peer_collab_board_sync') as {
+        run?: (db: Database.Database) => void;
+        default?: { run?: (db: Database.Database) => void };
+      };
+      const run0186 = companion.run ?? companion.default?.run;
+      expect(typeof run0186).toBe('function');
+      run0186!(db);
+
+      const afterFirstRerun = db
+        .prepare('SELECT board_change_seq, board_epoch, peer_collab_disable_epoch FROM orca_teams WHERE id = ?')
+        .get('team-idem') as { board_change_seq: number; board_epoch: number; peer_collab_disable_epoch: number };
+      expect(afterFirstRerun.board_change_seq).toBe(12);
+      expect(afterFirstRerun.peer_collab_disable_epoch).toBe(4);
+
+      db.exec('DROP TRIGGER IF EXISTS trg_orca_team_messages_legacy_insert');
+      db.prepare(`
+        INSERT INTO orca_team_messages
+          (id, team_id, sender_session_id, recipient_session_id, request_id, channel_kind, link_epoch, message_kind, expects_reply, body, delivery_mode, delivery_status, revision, change_seq, created_at, updated_at)
+        VALUES ('m-zero', 'team-idem', 'sess-ia', 'sess-ib', 'ri3', 'peer', 1, 'request', 1, 'zero', 'queue', 'accepted', 1, 0, 102, 102)
+      `).run();
+
+      run0186!(db);
+
+      const zeroRow = db
+        .prepare('SELECT change_seq FROM orca_team_messages WHERE id = ?')
+        .get('m-zero') as { change_seq: number };
+      const afterSecondRerun = db
+        .prepare('SELECT board_change_seq, peer_collab_disable_epoch FROM orca_teams WHERE id = ?')
+        .get('team-idem') as { board_change_seq: number; peer_collab_disable_epoch: number };
+      expect(zeroRow.change_seq).toBe(13);
+      expect(afterSecondRerun.board_change_seq).toBe(13);
+      expect(afterSecondRerun.peer_collab_disable_epoch).toBe(4);
     } finally {
       cleanup();
     }

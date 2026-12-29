@@ -518,9 +518,21 @@ export function createInputQueue(deps) {
       const { tailRecovery: _tailRecovery, ...rest } = value;
       return { ...rest, error: message, errorInstanceId: undefined, errorPersistId: null, queuePaused: true };
     }
+    function notifyPeerBoardQueueChanged(sessionId) {
+      try {
+        const peerHub = deps.getOrca?.()?.peerCollabHub;
+        if (peerHub?.isEnabled()) {
+          void peerHub.notifyQueueSessionChanged(sessionId).catch(() => undefined);
+        }
+      } catch {
+      }
+    }
     function publish(value, ownerStamp) {
-      if (isCurrent()) deps.hub?.publish({ type: 'input_projection', sessionId: value.sessionId, projection: project(value),
-        ...(ownerStamp && { ownerStamp }) });
+      if (isCurrent()) {
+        deps.hub?.publish({ type: 'input_projection', sessionId: value.sessionId, projection: project(value),
+          ...(ownerStamp && { ownerStamp }) });
+        notifyPeerBoardQueueChanged(value.sessionId);
+      }
     }
     function persistenceFailed(id, error) {
       const state = stateFor(id);
@@ -778,8 +790,12 @@ export function createInputQueue(deps) {
       staleTerminals: { isFencedStaleTerminal: (id, meta) => coordinator.isFencedStaleTerminal(id, meta) },
       onImReservationReleased: id => coordinator.wakeSession(id, 'im-reservation-released'),
       onContinuationBoundary: id => coordinator.wakeSession(id, 'turn-continuation-boundary'),
+      onForegroundRunning: notifyPeerBoardQueueChanged,
       onSessionClosed: id => {
-        if (!closing && !profileHold && isCurrent()) coordinator.onExternalTurnSettled(id);
+        if (!closing && !profileHold && isCurrent()) {
+          coordinator.onExternalTurnSettled(id);
+          notifyPeerBoardQueueChanged(id);
+        }
       },
       isSessionErrorSuppressed: (id, event) => isSessionErrorSuppressed(coordinator, id, event),
       onPluginTerminal: (id, execution, event, error, outputId) =>
@@ -789,6 +805,7 @@ export function createInputQueue(deps) {
         if (direct || handedOver) coordinator.wakeSession(id, 'host-turn-settled');
         else coordinator.onTurnEvent(id, type, error, undefined, meta);
         retryTurnSettlement(id, true);
+        notifyPeerBoardQueueChanged(id);
       },
     });
     const mayStartQueuedDispatch = id => !closing && !ownerStopping && !profileHold
@@ -2328,13 +2345,17 @@ export function createInputQueue(deps) {
         refuseWhileHeld();
         const checkNew = deps.maintenance?.captureAdmission();
         assertLearnRevisionSendAvailable(id);
-        return command(id, () => {
+        return command(id, async () => {
           refuseWhileHeld();
           assertLearnRevisionSendAvailable(id);
           if (deps.isWorktreeProvisioningBlocked?.(id)) {
             throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
           }
-          return executor.send(id, message, createOpts, sendOpts, inputRouteSignal(id), checkNew);
+          try {
+            return await executor.send(id, message, createOpts, sendOpts, inputRouteSignal(id), checkNew);
+          } finally {
+            notifyPeerBoardQueueChanged(id);
+          }
         });
       },
       stop,
