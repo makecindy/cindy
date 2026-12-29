@@ -1,7 +1,7 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { serializeAuthSessionRecord } from '@cindy/auth-client';
+import { accountVaultKey, serializeAuthSessionRecord, type AuthRegion } from '@cindy/auth-client';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import type { ActiveAppSession } from '../appSessionState';
 import { AUTH_ACCOUNT_VAULT_KEY, AUTH_SESSION_KEY } from '../authCredentialKeys';
@@ -28,7 +28,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-it.each(['before', 'after'])('keeps the saved login when the vault write finishes %s the startup timeout', async timing => {
+async function setupColdStartSession() {
   // reset-modules: start each cold-start timing case from fresh auth module state on its own userData dir
   vi.resetModules();
   vi.stubEnv('XDT_DEVICE_ID_OVERRIDE', 'test-device');
@@ -40,7 +40,7 @@ it.each(['before', 'after'])('keeps the saved login when the vault write finishe
   vi.spyOn(safeStorage, 'isEncryptionAvailable').mockReturnValue(true);
   (await import('../userDataPath')).configureUserDataDir(dir);
 
-  const realm = import.meta.env.VITE_CINDY_AUTH_REGION === 'global' ? 'global' : 'cn';
+  const realm: AuthRegion = import.meta.env.VITE_CINDY_AUTH_REGION === 'global' ? 'global' : 'cn';
   const membership = {
     id: 'original', passportId: 'passport', kind: 'personal', role: 'owner',
     displayName: 'Original', email: null, orgId: null, orgName: null,
@@ -63,7 +63,6 @@ it.each(['before', 'after'])('keeps the saved login when the vault write finishe
   const auth = await import('../authManager');
   onTestFinished(auth.dispose);
   const session = await import('../appSessionState');
-  const { withCrossProcessLock } = await import('../device-link/crossProcessLock');
   auth.setAccountSwitchTeardown(vi.fn());
   auth.setProjectionRepairTeardown(vi.fn());
   const commits: ActiveAppSession[] = [];
@@ -75,6 +74,12 @@ it.each(['before', 'after'])('keeps the saved login when the vault write finishe
     requested.resolve();
     return response.promise;
   });
+  return { dir, realm, membership, pair, safeStorage, boundary, auth, session, commits, requested, response };
+}
+
+it.each(['before', 'after'])('keeps the saved login when the vault write finishes %s the startup timeout', async timing => {
+  const { dir, membership, pair, auth, session, commits, requested, response } = await setupColdStartSession();
+  const { withCrossProcessLock } = await import('../device-link/crossProcessLock');
 
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   let pending: Promise<AuthState> | undefined;
@@ -96,6 +101,52 @@ it.each(['before', 'after'])('keeps the saved login when the vault write finishe
   await expect(pending ?? startup).resolves.toMatchObject({
     mode: 'cloud', isAuthenticated: true, canEnterApp: true, dataOwnerId: membership.id,
   });
+  expect(commits).not.toContainEqual(expect.objectContaining({ mode: 'signed-out' }));
+  expect(session.getPersistedAppSessionMode()).toBe('cloud');
+}, 15_000);
+
+it('keeps the saved login when the refresh succeeds while the timeout fallback is queued', async () => {
+  const { dir, realm, membership, pair, safeStorage, boundary, auth, session, commits, requested, response } = await setupColdStartSession();
+  const boundaryLocked = Promise.withResolvers<void>();
+  const releaseBoundary = Promise.withResolvers<void>();
+  const holder = boundary.withGhostSkillProjectionOwnerCommit({
+    previousOwnerId: membership.id,
+    nextOwnerId: membership.id,
+    prepareCommit: async () => {
+      boundaryLocked.resolve();
+      await releaseBoundary.promise;
+    },
+    commit: () => {},
+  });
+  await boundaryLocked.promise;
+
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  let pending: Promise<AuthState> | undefined;
+  const startup = auth.initialize({ onColdStartPending: completion => { pending = completion; } });
+  await requested.promise;
+  await vi.advanceTimersByTimeAsync(20_000);
+  await Promise.resolve();
+  expect(pending).toBeDefined();
+  expect(commits).toEqual([]);
+  expect(session.getActiveAppSession()).toMatchObject({ mode: 'signed-out', dataOwnerId: null, generation: 0 });
+
+  response.resolve(Response.json({ ...pair, refreshToken: 'test-rotated' }));
+  const readSaved = (key: string) => JSON.parse(safeStorage.decryptString(
+    Buffer.from(readFileSync(join(dir, 'safe-storage', `${key}.enc`), 'utf8'), 'base64'),
+  ));
+  await vi.waitFor(() => {
+    expect(readSaved(AUTH_ACCOUNT_VAULT_KEY).resources[accountVaultKey(realm, membership.id)].refreshToken).toBe('test-rotated');
+    expect(readSaved(AUTH_SESSION_KEY).refreshToken).toBe('test-rotated');
+  });
+  expect(commits).toEqual([]);
+
+  releaseBoundary.resolve();
+  await holder;
+  await startup;
+  await expect(pending).resolves.toMatchObject({
+    mode: 'cloud', isAuthenticated: true, canEnterApp: true, dataOwnerId: membership.id,
+  });
+  await vi.waitFor(() => expect(session.getActiveAppSession().mode).toBe('cloud'));
   expect(commits).not.toContainEqual(expect.objectContaining({ mode: 'signed-out' }));
   expect(session.getPersistedAppSessionMode()).toBe('cloud');
 }, 15_000);

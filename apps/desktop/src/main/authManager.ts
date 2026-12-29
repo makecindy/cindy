@@ -2761,6 +2761,7 @@ async function recoverAccountFreeOwnerAtStartup(
     ? () =>
         coldStartTimeoutFallbacks.containsOnlyFallbacks(startEpoch, authStateEpoch) &&
         !coldStartRecoveryStopped &&
+        !coldStartRefreshAccepted &&
         accessToken === null &&
         currentUser === null
     : undefined;
