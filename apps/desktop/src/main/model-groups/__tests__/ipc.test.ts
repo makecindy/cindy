@@ -68,7 +68,6 @@ vi.mock('../../localDb/client/current.js', () => ({
   tryGetDbClient: vi.fn(() => null),
 }));
 vi.mock('../../localDb/ipc/messages.js', () => ({ createMessage: vi.fn() }));
-vi.mock('../../localDb/schema.js', () => ({ messages: {} }));
 vi.mock('../../localDb/sessionDispatchSnapshot.js', () => ({
   getSessionRowSnapshot: vi.fn(),
   getSessionRowSnapshotStrict: vi.fn(),
