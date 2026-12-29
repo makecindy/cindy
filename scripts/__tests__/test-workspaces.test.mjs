@@ -196,6 +196,13 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 	assert.equal(desktopRenderer.perf_renderer_bundle, true);
 	assert.equal(desktopRenderer.perf_long_session_memory, true);
 	assert.equal(desktopRenderer.perf_transfer_baseline, false);
+	for (const file of [
+		"apps/desktop/src/shared/ghost.ts",
+		"apps/desktop/src/shared/forwardedRequest.ts",
+		"apps/desktop/src/shared/locale.ts",
+	]) {
+		assert.equal(classifyCiChanges([file]).perf_renderer_bundle, true, file);
+	}
 
 	const desktopMainTestPerf = classifyCiChanges(["apps/desktop/src/main/__tests__/agentToolPath.test.ts"]);
 	assert.equal(desktopMainTestPerf.perf_renderer_bundle, false);

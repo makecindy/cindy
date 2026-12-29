@@ -638,6 +638,7 @@ export function classifyCiChanges(files, options = {}) {
 
 			if (
 				file.startsWith("apps/desktop/src/renderer/") ||
+				file.startsWith("apps/desktop/src/shared/") ||
 				RENDERER_BUNDLE_CONFIG_FILES.has(file)
 			) {
 				perfRendererBundle = true;

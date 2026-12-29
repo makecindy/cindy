@@ -53,6 +53,16 @@ test('renderer bundle budget traces entry closure and flags regressions', () => 
       'assets/shared-ccc.js',
     ]);
 
+    fs.writeFileSync(path.join(dir, 'index.html'), '<!doctype html><html><body><script type="module" src="/assets/index-aaa.js"></script></body></html>');
+    fs.writeFileSync(
+      path.join(dir, 'assets/index-aaa.js'),
+      'import{helper}from"./shared-ccc.js"; console.log(helper());',
+    );
+    assert.deepEqual(collectEntryClosure(dir), [
+      'assets/index-aaa.js',
+      'assets/shared-ccc.js',
+    ]);
+
     const measurement = measureRendererBundle(dir);
     assert.equal(measurement.details.jsChunkCount, 4);
     assert.equal(measurement.details.cssChunkCount, 1);

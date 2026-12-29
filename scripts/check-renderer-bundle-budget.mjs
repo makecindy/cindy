@@ -11,7 +11,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_DIST_DIR = path.join(ROOT, 'apps/desktop/.vite/renderer/main_window');
 const DEFAULT_BUDGET_PATH = path.join(ROOT, 'scripts/renderer-bundle-budget.json');
 const HTML_ASSET_RE = /(?:src|href)=["']\/?(assets\/[^"']+)["']/g;
-const STATIC_JS_IMPORT_RE = /(?:import|export)\s*(?:[^"']*?\s+from\s*)?["'](\.\/[^"']+\.js)["']/g;
+const STATIC_JS_IMPORT_RE = /(?:import|export)\s*(?:[^"']*?\bfrom\s*)?["'](\.\/[^"']+\.js)["']/g;
 
 export function formatKiB(bytes) {
   return `${(bytes / 1024).toFixed(1)} KiB`;
