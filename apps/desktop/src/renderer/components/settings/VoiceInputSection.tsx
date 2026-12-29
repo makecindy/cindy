@@ -26,6 +26,7 @@ import { cn } from '@/lib/utils';
 import { extractIpcError } from '@/utils/ipcError';
 import { dictionaryTermKey } from '@cindy/voice-input-core';
 import {
+  DEFAULT_VOICE_INPUT_REFINEMENT_INSTRUCTIONS,
   MAX_VOICE_INPUT_REFINEMENT_INSTRUCTIONS_CHARS,
   MAX_VOICE_INPUT_DICTIONARY_CSV_BYTES,
   getVoiceInputSettings,
@@ -1128,6 +1129,8 @@ function normalizeVoiceInputSystemPermissions(
   };
 }
 
+const VOICE_INPUT_TEXTAREA_SAVE_DELAY_MS = 600;
+
 function VoiceInputCollapsibleTextarea({
   id,
   label,
@@ -1144,6 +1147,90 @@ function VoiceInputCollapsibleTextarea({
   collapseLabel,
   className,
 }: VoiceInputCollapsibleTextareaProps) {
+  const [draft, setDraft] = useState(value);
+  const draftRef = useRef(value);
+  const persistedValueRef = useRef(value);
+  const lastCommittedRef = useRef(value);
+  const hasUnsavedEditRef = useRef(false);
+  const isComposingRef = useRef(false);
+  const saveTimerRef = useRef<number | null>(null);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+
+  const clearSaveTimer = useCallback(() => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+  }, []);
+
+  const flushDraft = useCallback((reason: 'debounce' | 'blur' | 'commit') => {
+    clearSaveTimer();
+    if (reason === 'debounce' && isComposingRef.current) return;
+    if (reason !== 'debounce') {
+      isComposingRef.current = false;
+    }
+    if (!hasUnsavedEditRef.current) return;
+    const next = draftRef.current;
+    if (reason === 'debounce' && next.trim().length === 0) return;
+    hasUnsavedEditRef.current = false;
+    if (next !== lastCommittedRef.current) {
+      lastCommittedRef.current = next;
+      onChangeRef.current(next);
+    }
+    if (
+      reason !== 'debounce' &&
+      next.trim().length === 0 &&
+      persistedValueRef.current === DEFAULT_VOICE_INPUT_REFINEMENT_INSTRUCTIONS
+    ) {
+      draftRef.current = persistedValueRef.current;
+      lastCommittedRef.current = persistedValueRef.current;
+      setDraft(persistedValueRef.current);
+    }
+  }, [clearSaveTimer]);
+
+  const scheduleSave = useCallback(() => {
+    clearSaveTimer();
+    if (isComposingRef.current) return;
+    if (draftRef.current.trim().length === 0) return;
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      flushDraft('debounce');
+    }, VOICE_INPUT_TEXTAREA_SAVE_DELAY_MS);
+  }, [clearSaveTimer, flushDraft]);
+
+  useEffect(() => {
+    persistedValueRef.current = value;
+    if (hasUnsavedEditRef.current || isComposingRef.current) return;
+    lastCommittedRef.current = value;
+    if (draftRef.current !== value) {
+      draftRef.current = value;
+      setDraft(value);
+    }
+  }, [value]);
+
+  useEffect(() => {
+    if (!expanded) return;
+    return () => {
+      flushDraft('commit');
+    };
+  }, [expanded, flushDraft]);
+
+  const applyDraft = useCallback((next: string, composing: boolean) => {
+    draftRef.current = next;
+    setDraft(next);
+    hasUnsavedEditRef.current = next !== lastCommittedRef.current;
+    if (composing || isComposingRef.current) {
+      clearSaveTimer();
+      return;
+    }
+    if (hasUnsavedEditRef.current) {
+      scheduleSave();
+    } else {
+      clearSaveTimer();
+    }
+  }, [clearSaveTimer, scheduleSave]);
+
   return (
     <SettingsField
       className={className}
@@ -1173,8 +1260,20 @@ function VoiceInputCollapsibleTextarea({
       {expanded ? (
         <textarea data-setting-id={voiceInputSettings.refinementInstructionsLabel.id}
           id={id}
-          value={value}
-          onChange={(event) => onChange(event.currentTarget.value)}
+          value={draft}
+          onCompositionStart={() => {
+            isComposingRef.current = true;
+            clearSaveTimer();
+          }}
+          onCompositionEnd={(event) => {
+            isComposingRef.current = false;
+            applyDraft(event.currentTarget.value, false);
+          }}
+          onChange={(event) => {
+            const composing = 'isComposing' in event.nativeEvent && Boolean(event.nativeEvent.isComposing);
+            applyDraft(event.currentTarget.value, composing);
+          }}
+          onBlur={() => flushDraft('blur')}
           maxLength={maxLength}
           rows={rows}
           aria-label={ariaLabel}
