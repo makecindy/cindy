@@ -248,7 +248,7 @@ import {
   CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1, CREATE_SESSION_AND_ENQUEUE_CHANNEL, PLUGIN_PUBLISH_CONFIRM_CAPABILITY,
   type MobilePluginPublishRequest, isScopedPeer, parseProviderSharePeer, providerShareHostPeer, type ProviderShareReceived,
 } from '@cindy/device-link';
-import { logicalPoolShare, poolTargetByResourceId } from '../device-link/agentNetPoolTarget.js';
+import { logicalPoolShare, poolTargetByResourceId, poolTargetFor } from '../device-link/agentNetPoolTarget.js';
 import { controllerHasTopic, controllerSupports } from '../device-link/subscriptions.js';
 import { handleListDevices, defaultDeps as deviceDirectoryDeps } from '../device-link/ipc.js';
 import { watchNetworkChanges } from '../device-link/networkChanges.js';
@@ -4039,11 +4039,19 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
           record.errorReason === REMOTE_RUN_ENDED_REASON) return null;
         const shareId = parseProviderShareAgentDeviceId(record.agentDeviceId);
         const target = parseProviderSharePeer(peer);
-        if (!shareId || target?.role !== 'host' || target.shareId !== shareId) return null;
+        if (!shareId || target?.role !== 'host' || logicalPoolShare(target.shareId) !== shareId) return null;
         const share = findReceivedShareForExecution(shareId);
-        return share?.status === 'active' && share.hostDeviceId === target.deviceId
-          ? providerShareAccessEpoch(shareId)
-          : null;
+        if (!share || share.status !== 'active') return null;
+        if (target.shareId.startsWith('pool-')) {
+          const poolTarget = poolTargetByResourceId(target.shareId);
+          if (!poolTarget || poolTarget.hostDeviceId !== target.deviceId || poolTarget.memberId !== share.memberId
+            || providerShareHostPeer(poolTarget.resourceId, poolTarget.hostDeviceId) !== peer) return null;
+          const projected = poolTargetFor(share);
+          return (projected?.shareHostDeviceId ?? share.hostDeviceId) === poolTarget.shareHostDeviceId
+            && (projected?.shareProviderId ?? share.providerId) === poolTarget.shareProviderId
+            ? providerShareAccessEpoch(shareId) : null;
+        }
+        return share.hostDeviceId === target.deviceId ? providerShareAccessEpoch(shareId) : null;
       }
       if (read.target !== peer) return null;
       if (!read.shareIdentity) {
@@ -4052,9 +4060,21 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
       }
       const shareId = parseProviderShareAgentDeviceId(read.deviceId);
       const target = parseProviderSharePeer(peer);
-      if (!shareId || target?.role !== 'host' || target.shareId !== shareId) return null;
+      if (!shareId || target?.role !== 'host' || logicalPoolShare(target.shareId) !== shareId) return null;
       const share = findReceivedShareForExecution(shareId);
-      return share && remoteReadShareIdentity(share) === read.shareIdentity ? providerShareAccessEpoch(shareId) : null;
+      if (!share || share.status !== 'active') return null;
+      const poolTarget = target.shareId.startsWith('pool-') ? poolTargetByResourceId(target.shareId) : undefined;
+      const poolRun = !!poolTarget && read.target === providerShareHostPeer(poolTarget.resourceId, poolTarget.hostDeviceId);
+      if (poolRun && poolTarget) {
+        if (poolTarget.hostDeviceId !== target.deviceId || poolTarget.memberId !== share.memberId) return null;
+        const projected = poolTargetFor(share);
+        if ((projected?.shareHostDeviceId ?? share.hostDeviceId) !== poolTarget.shareHostDeviceId
+          || (projected?.shareProviderId ?? share.providerId) !== poolTarget.shareProviderId) return null;
+        const identity = remoteReadShareIdentity({ ...share, hostDeviceId: poolTarget.hostDeviceId,
+          providerId: poolTarget.providerId, status: 'active' });
+        return identity === read.shareIdentity ? providerShareAccessEpoch(shareId) : null;
+      }
+      return remoteReadShareIdentity(share) === read.shareIdentity ? providerShareAccessEpoch(shareId) : null;
     },
     probe: async (peer) => (await remoteBackgroundInvoke(peer, 'maker:provider:list', [], { liveProviderMetadata: true, noResultCache: true })).ok,
   },
