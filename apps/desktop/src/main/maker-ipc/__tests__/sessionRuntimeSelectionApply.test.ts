@@ -1,5 +1,10 @@
+import { createResolvePendingRuntimeAxisPatch } from '../pendingRuntimeAxisPatch';
+import { recordUserSessionRuntimeAxisMutation } from '../sessionRuntimeControl';
+import { ACP_SPEED_NOT_OFFERED_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import type { FastMode } from '@cindy/maker-shared/agent-capabilities';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { openAcpSession, PiByomRouteAbsentError, type AcpLineTransport } from '@cindy/maker-core';
+import { openAcpSession, PiByomRouteAbsentError, type AcpLineTransport, type AgentEvent, type Maker, type Session } from '@cindy/maker-core';
+import type { Schedule } from '@cindy/maker-scheduler';
 import { createXdtHelperMcpServer } from '@cindy/mcps';
 import { BUNDLED_CATALOG, type Catalog, type CatalogModel, type ProviderView } from '@cindy/model-providers';
 import { customProviders } from '../../localDb/schema.js';
@@ -32,7 +37,11 @@ import {
   createCanApplyAutomaticRuntimeSelection,
   createSelectSameAgentModel,
 } from '../sessionRuntimeSelectionLanding.js';
-import { createHandleSetModel, type SessionRuntimeSelectionPorts } from '../sessionRuntimeSelectionApply.js';
+import {
+  createHandleSetModel, piModelSelectionUnderLockOptions, type InternalRuntimeSelectionOptions, type SessionRuntimeSelectionPorts,
+} from '../sessionRuntimeSelectionApply.js';
+import { MakerScheduleRunner, type SchedulerRunnerRuntime } from '../../scheduler-host/runner.js';
+import { ScheduledModelSelectionApplyError } from '../scheduledModelSelection.js';
 import type { ModelWindowSwitchPreparationResult } from '../contextOverflowRollover.js';
 import { testModelChoiceStore } from './helpers/modelChoiceStore.js';
 import { createInputEnqueueHarness } from './inputEnqueueHarness.js';
@@ -157,6 +166,7 @@ async function selectPoolModel(
   }) }) }) } } as never, 'fixture-owner');
   setSessionProvider(id, 'openai');
   return { select, pendingSwitches, needsSubscriptionAccountHandoff, requiresCodexThreadHostTransfer, getSession: () => active,
+    releaseRuntime: () => { active = undefined; },
     catalog, row, live, log, resolveWindow, closeSession, rehydrate, prepareModelWindowSwitch, choices,
     stage: (configStaged: boolean) => select(id, target, 'openai', undefined, undefined,
       { source: 'user', configStaged }),
@@ -254,13 +264,206 @@ describe('local Codex subscription changes before send', () => {
 });
 
 describe('Pi model changes under the session lock', () => {
+  async function scheduledPiSession(providerId = 'openai') {
+    const f = await selectPoolModel('hot', 'local');
+    const { id, model, contextWindow } = f.row;
+    f.row.providerId = providerId;
+    setSessionProvider(id, providerId);
+    f.row.contextTokens = 237_500;
+    f.live.previewModelSwitch.mockResolvedValue({ action: 'hot', targetContextWindow: contextWindow, windowVerified: true, reason: '' });
+    const rollover = createContextOverflowRollover({
+      getSessionRow: async () => ({ ...f.row, clearedAt: null }),
+      getLiveSession: f.getSession, closeSession: f.closeSession, log: f.log,
+      drainPersistQueue: async () => {}, listMessages: vi.fn(), findLatestRebuildMeta: vi.fn(),
+      withCloseSuppressed: async (_id, fn) => fn(), commitRebuild: vi.fn(),
+      setPendingHandoff: vi.fn(), replayUserMessage: vi.fn(),
+    });
+    f.prepareModelWindowSwitch.mockImplementation(rollover.prepareModelWindowSwitch);
+    const refresh = (overrides: Partial<InternalRuntimeSelectionOptions> = {}) =>
+      f.select(id, model, providerId, undefined, undefined, {
+        ...piModelSelectionUnderLockOptions({ model, providerId }, {
+          source: 'agent', refreshPiConfiguration: true, routeChangeAttribution: { by: 'scheduler', reason: 'scheduled' },
+        }),
+        ...overrides,
+      });
+    return { ...f, refresh };
+  }
+
+  it.each([
+    { entry: 'direct', cold: false }, { entry: 'queued', cold: false },
+    { entry: 'direct', cold: true }, { entry: 'queued', cold: true },
+  ])('dispatches repeated $entry runs following the Pi route across 90% usage (cold: $cold)', async ({ entry, cold }) => {
+    const f = await scheduledPiSession();
+    const { id, model, providerId, contextWindow } = f.row;
+    const listeners = new Set<(event: AgentEvent) => void>();
+    const send = vi.fn<Session['send']>(async (_message, options) => {
+      await options?.onAccepted?.();
+      await options?.resolveAutoReviewUserIntent?.();
+      options?.onDispatching?.();
+      for (const listener of listeners) listener({ type: 'done', data: {}, source: 'pi', turnOrigin: options?.origin });
+      return { accepted: true };
+    });
+    Object.assign(f.live, {
+      send, workDir: '/fixture', getStatus: () => 'active', hasStartedClosing: () => false,
+      stablePermissionModeState: { mode: 'ask' }, stablePlanModeState: { enabled: false },
+      onEvent: (listener: (event: AgentEvent) => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    });
+    const runner = new MakerScheduleRunner({
+      maker: {
+        getSession: f.getSession, getSessionMeta: async () => ({ ...f.row, workDir: '/fixture' }),
+        createSession: async () => f.live, isSessionAlive: () => !!f.getSession(),
+        listActiveSessions: () => f.getSession() ? [f.live] : [],
+        getCapabilities: () => ({ availableModels: [] }), recyclePiRuntimeIfResourcesDrifted: async () => false,
+      } as unknown as Maker,
+      getDb: () => ({ update: () => ({ set: () => ({ where: vi.fn() }) }) }) as never,
+      notifier: { notify: vi.fn() }, logger: { ...f.log, error: vi.fn() },
+      applyPiModelSelectionUnderLock: async (sid, nextModel, nextProvider, previous, options) => {
+        const result = await f.select(sid, nextModel, nextProvider, undefined, undefined,
+          piModelSelectionUnderLockOptions(previous, options));
+        if (result.contextWindowConfirmationRequired || result.superseded) {
+          throw new ScheduledModelSelectionApplyError({ model: nextModel, providerId: nextProvider },
+            result.superseded ? 'superseded' : 'context-window-confirmation');
+        }
+        return { status: result.deferred ? 'deferred' : 'applied' };
+      },
+      schedulerQueue: entry === 'queued' ? {
+        isSessionBusy: () => true, hasQueuedPrompt: () => false, isPromptTracked: () => true, removeQueuedPrompt: vi.fn(),
+        enqueuePrompt: async request => {
+          if (cold) f.releaseRuntime();
+          await request.onPreparing?.();
+          await request.onAccepted({ permissionMode: 'ask', planMode: false });
+          await send(request.text, { origin: request.origin });
+          return { clientId: request.origin.runId };
+        },
+      } : undefined,
+    }, {
+      getSessionRowSnapshot: async () => f.row, getSessionFsSnapshot: async () => ({ permissionMode: 'ask', planModeEnabled: false }),
+      restoreScheduledTarget: vi.fn(), isSessionInTurn: () => false, wireSessionToIpc: vi.fn(), noteSilentStopUserSend: vi.fn(),
+      createMessage: vi.fn(), touchUserSendInDb: vi.fn(async () => {}), agentHandoffPending: { peek: async () => null },
+    } as unknown as SchedulerRunnerRuntime);
+    const schedule: Schedule = {
+      id: 'follow-pi', targetSessionId: id, name: 'Follow Pi', prompt: 'Continue', jobType: 'prompt',
+      agentKind: 'pi', source: 'user', kind: 'cron', cronExpr: '* * * * *', timezone: 'UTC',
+      recurring: true, manual: false, workspaceKind: 'project', workingDir: '', useWorktree: false,
+      notify: { desktop: false, feishu: false }, status: 'active', createdAt: 1, updatedAt: 1,
+    };
+    for (const [index, tokens] of [224_999, 225_000, 237_500, 237_500].entries()) {
+      f.row.contextTokens = tokens;
+      if (cold && entry === 'direct') f.releaseRuntime();
+      await expect(runner.fire(schedule, {
+        runId: `run-${index}`, firedAt: Date.now(), signal: new AbortController().signal,
+      }), `dispatch at ${tokens}/${contextWindow}`).resolves.toMatchObject({ sessionId: id });
+      expect(f.live.setModel).toHaveBeenCalledTimes(index + 1);
+      expect(f.live.setModel).toHaveBeenLastCalledWith(model, expect.objectContaining({ providerId }));
+      expect(send).toHaveBeenCalledTimes(index + 1);
+      expect(f.live.setModel.mock.invocationCallOrder[index]).toBeLessThan(send.mock.invocationCallOrder[index]!);
+      expect(f.row.sdkSessionId).toBe('native-history');
+    }
+    expect(f.rehydrate).toHaveBeenCalledTimes(cold ? 4 : 0);
+    expect(f.prepareModelWindowSwitch).not.toHaveBeenCalled();
+    expect(f.closeSession).not.toHaveBeenCalled();
+  });
+
+  it.each(['smaller', 'unverified', 'rebuild', 'provider', 'non-scheduler'] as const)(
+    'keeps Pi confirmation for refresh scenario %s', async scenario => {
+      const f = await scheduledPiSession();
+      const targetContextWindow = scenario === 'smaller' ? 200_000 : f.row.contextWindow;
+      f.live.previewModelSwitch.mockResolvedValue({
+        action: scenario === 'rebuild' ? 'rebuild' : 'hot',
+        targetContextWindow, windowVerified: scenario !== 'unverified' && scenario !== 'rebuild', reason: '',
+      });
+      const result = await f.refresh({
+        ...(scenario === 'provider' ? { previousPiRoute: { model: current, providerId: 'other' } } : {}),
+        ...(scenario === 'non-scheduler' ? { routeChangeAttribution: undefined } : {}),
+      });
+      expect(result).toMatchObject({
+        contextWindowConfirmationRequired: targetContextWindow, contextTokensForConfirmation: f.row.contextTokens,
+      });
+      expect(f.live.setModel).not.toHaveBeenCalled();
+      expect(f.closeSession).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { concurrentStart: false, finalWindow: 200_000 },
+    { concurrentStart: true, finalWindow: 200_000 },
+    { concurrentStart: true, finalWindow: 0 },
+  ])('checks the final Pi window $finalWindow after a verified refresh (concurrent start: $concurrentStart)', async ({
+    concurrentStart, finalWindow,
+  }) => {
+    const f = await scheduledPiSession();
+    if (concurrentStart) {
+      f.releaseRuntime();
+      const start = f.rehydrate.getMockImplementation()!;
+      f.rehydrate.mockImplementationOnce(async () => {
+        await start();
+        throw new ColdPiRehydrationError('bootstrap-failed', 'another start won the race');
+      });
+    }
+    f.live.setModel.mockImplementationOnce(async () => {
+      f.live.getUsageSnapshot = () => ({ contextTokens: f.row.contextTokens, contextWindow: finalWindow });
+    });
+    if (finalWindow) {
+      await expect(f.refresh()).resolves.toMatchObject({ contextWindowConfirmationRequired: finalWindow });
+    } else {
+      await expect(f.refresh()).rejects.toMatchObject({ code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' });
+    }
+    expect(f.rehydrate).toHaveBeenCalledTimes(concurrentStart ? 1 : 0);
+    expect(f.live.setModel).toHaveBeenCalledOnce();
+    expect(f.closeSession).toHaveBeenCalledOnce();
+    expect(f.row.sdkSessionId).toBe('native-history');
+  });
+
+  it.each([true, false])('checks the restored Pi window when live usage is initially zero (verified: %s)', async windowVerified => {
+    const f = await scheduledPiSession();
+    f.releaseRuntime();
+    f.live.getUsageSnapshot = () => ({ contextTokens: 0, contextWindow: f.row.contextWindow });
+    f.live.previewModelSwitch.mockResolvedValue({
+      action: 'hot', targetContextWindow: f.row.contextWindow, windowVerified, reason: '',
+    });
+    const result = await f.refresh();
+    expect(f.rehydrate).toHaveBeenCalledOnce();
+    expect(result.contextWindowConfirmationRequired).toBe(windowVerified ? undefined : f.row.contextWindow);
+    expect(f.live.setModel).toHaveBeenCalledTimes(windowVerified ? 1 : 0);
+    expect(f.closeSession).toHaveBeenCalledTimes(windowVerified ? 0 : 1);
+    expect(f.row.sdkSessionId).toBe('native-history');
+  });
+
+  it('stops before retiring Pi when a scheduled refresh becomes a rebuild at apply', async () => {
+    const f = await scheduledPiSession();
+    f.live.previewModelSwitch.mockResolvedValueOnce({
+      action: 'hot', targetContextWindow: f.row.contextWindow, windowVerified: true, reason: '',
+    }).mockResolvedValue({ action: 'rebuild', targetContextWindow: 200_000, windowVerified: false, reason: '' });
+    await expect(f.refresh()).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+    expect(f.live.setModel).not.toHaveBeenCalled();
+    expect(f.closeSession).not.toHaveBeenCalled();
+  });
+
+  it.each(['ssh', 'scoped'])('keeps the %s Pi route outside the local scheduler exception', async origin => {
+    const f = await scheduledPiSession('remote-pi');
+    if (origin === 'ssh') Object.assign(f.row, { remoteHostId: 'ssh-host' });
+    await expect(f.refresh(origin === 'ssh' ? {} : { deviceLinkModelSelectionOrigin: 'scoped' }))
+      .rejects.toMatchObject({ code: 'MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED' });
+    expect(f.live.setModel).not.toHaveBeenCalled();
+  });
+
+  it('honors a saved Pi route override even when the live route already matches', async () => {
+    const f = await scheduledPiSession();
+    f.prepareModelWindowSwitch.mockResolvedValueOnce('not-needed');
+    await f.refresh({ applyingUnattendedSelection: true });
+    expect(f.prepareModelWindowSwitch).toHaveBeenCalledWith(f.row.id,
+      expect.objectContaining({ confirmedTargetPressure: true, recheckTargetPressure: true }));
+  });
+
   it.each([
     { options: { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: true,
       routeChangeAttribution: { by: 'scheduler', reason: 'scheduled' } }, by: 'scheduler', reason: 'scheduled' },
     { options: { refreshPiConfiguration: true, source: 'agent' }, by: 'agent', reason: 'pi-config-refresh' },
     { options: {}, by: 'user', reason: 'explicit' },
   ] as const)('records the committed route for $by', async ({ options, by, reason }) => {
-    const { piModelSelectionUnderLockOptions } = await import('../sessionRuntimeSelectionApply.js');
     const { peekSessionRouteChange } = await import('../sessionRuntimeControl.js');
     const { select, row, live } = await selectPoolModel('hot');
     const previousRoute = { model: current, providerId: 'openai' };
@@ -318,6 +521,42 @@ describe('remembering a local model', () => {
     expect(f.row).toMatchObject({ providerId, model: reason === 'explicit' ? after : before });
   });
 
+  it.each([
+    { mode: 'hot' as const, reason: 'explicit' as const },
+    { mode: 'rebuild' as const, reason: 'explicit' as const },
+    { mode: 'rebuild' as const, reason: 'fallback' as const },
+  ])('remembers a same-provider Codex model only for an applied explicit tool choice ($mode / $reason)', async ({ mode, reason }) => {
+    const f = await selectPoolModel('hot', 'local');
+    const { id } = f.row;
+    const providerId = 'openai';
+    const before = 'antdigital/deepseek-v4.1-flash-1214';
+    const after = 'auto/deepseek-v4.1-flash-1214';
+    const provider: ProviderView = Object.assign(f.catalog.providers.find(item => item.id === providerId)!, { connected: true });
+    provider.models.codex = [before, after].map(model => ({
+      id: model, name: model, contextWindow: 250_000, contextWindowVerified: true,
+      efforts: ['high'], defaultEffort: 'high',
+    }));
+    Object.assign(f.row, { agentKind: 'codex', providerId, model: before, effort: 'high' });
+    Object.assign(f.live, {
+      agentKind: 'codex',
+      model: before,
+      requiresModelSwitchRebuild: vi.fn(async () => mode === 'rebuild'),
+    });
+    setSessionProvider(id, providerId);
+    const result = await f.select(id, after, providerId, undefined, { effort: 'high', fastMode: false }, {
+      source: 'agent', routeExplicit: true, routeChangeAttribution: { by: 'agent', reason },
+    });
+    expect(result).toMatchObject({ deferred: false, superseded: false });
+    if (mode === 'rebuild') {
+      expect(f.closeSession).toHaveBeenCalledTimes(1);
+    } else {
+      expect(f.live.model).toBe(after);
+    }
+    clearSessionRuntimeControlState(id);
+    clearSessionProvider(id);
+    expect(f.row).toMatchObject({ providerId, model: reason === 'explicit' ? after : before });
+  });
+
   it.each([false, true])('persists only an explicit choice (configStaged: %s)', async configStaged => {
     const fixture = await selectPoolModel('hot');
     await expect(fixture.stage(configStaged)).resolves.toMatchObject({ deferred: true });
@@ -369,19 +608,25 @@ describe('remembering a local model', () => {
   );
 });
 
-describe('automatic selection with unknown usage on a phone send', () => {
+describe('pending selection with unknown usage at send', () => {
   const automatic = { targetAgentKind: 'pi' as const, providerId: 'openai', model: target,
     sameAgentSelection: true, fastMode: false, configStaged: true };
 
-  async function phoneFixture(origin: 'automatic' | 'user' | 'agent' = 'automatic') {
+  async function usageFixture(origin: 'automatic' | 'user' | 'agent' | 'tool' = 'automatic') {
     limits.target = 240_000;
     const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
     const { id } = f.row;
     Object.assign(f.catalog.providers.find(item => item.id === 'openai')!, { connected: true });
     Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
     const { configStaged: _automatic, ...explicit } = automatic;
-    await f.pendingSwitches.set(id, origin === 'automatic' ? { ...automatic }
-      : origin === 'agent' ? { ...explicit, runtimeSource: 'agent' } : explicit);
+    if (origin === 'tool') {
+      await f.select(id, target, 'openai', undefined, { effort: null, fastMode: false }, {
+        source: 'user', runtimeSource: 'agent', routeChangeAttribution: { by: 'agent', reason: 'explicit' },
+      });
+    } else {
+      await f.pendingSwitches.set(id, origin === 'automatic' ? { ...automatic }
+        : origin === 'agent' ? { ...explicit, runtimeSource: 'agent' } : explicit);
+    }
     const selectSameAgentModel = vi.fn(createSelectSameAgentModel({
       applySessionRuntimeSelection: (task, next, source, selection, options) =>
         f.select(task, next, source, undefined, selection, options),
@@ -395,8 +640,14 @@ describe('automatic selection with unknown usage on a phone send', () => {
       send: () => phone(() => applyPendingAgentSwitchIfIdle(deps, id)) };
   }
 
-  it('lets the next phone send through after one failed send without replaying or switching', async () => {
-    const f = await phoneFixture();
+  it.each(['phone', 'desktop'] as const)('delivers a retried %s input once on the original model after rejecting a switch', async entry => {
+    const mobile = entry === 'phone';
+    const f = await usageFixture(mobile ? 'automatic' : 'tool');
+    const invoke = mobile ? f.phone : <T,>(run: () => T) => run();
+    if (!mobile) {
+      expect((await f.choices.read(f.id))?.choice.kind).toBe('manual');
+      f.pendingSwitches.forget(f.id);
+    }
     const outcomes: { controller: string | undefined; error: unknown }[] = [];
     const delivered = vi.fn();
     const coordinator = new AgentInputCoordinator({
@@ -418,22 +669,25 @@ describe('automatic selection with unknown usage on a phone send', () => {
       getSdkSessionId: async () => 'native-history', emitProjection: vi.fn(), touchUserSend: async () => {},
       createUserMessage: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(),
     });
-    const { enqueue } = createInputEnqueueHarness(coordinator, { mobile: true, controllerDeviceId: 'phone' });
-    const clientId = 'phone-input';
-    await f.phone(() => enqueue({}, f.id, { clientId, text: 'hello', persistedContent: 'hello', model: current,
+    const { enqueue } = createInputEnqueueHarness(coordinator, mobile ? { mobile, controllerDeviceId: 'phone' } : { remote: false });
+    const clientId = `${entry}-input`;
+    await invoke(() => enqueue({}, f.id, { clientId, text: 'hello', persistedContent: 'hello', model: current,
       effort: '', permissionMode: 'default', workingDir: '/fixture',
       chatMessage: { clientId, role: 'user', content: 'hello', createdAt: new Date(0).toISOString() },
       createOpts: { agentKind: 'pi', model: current, workingDir: '/fixture' },
     } as Parameters<typeof enqueue>[2]));
     await vi.waitFor(() => expect(coordinator.getProjection(f.id).recovery).toMatchObject({ kind: 'queue-head', clientId }));
-    expect(outcomes).toEqual([{ controller: 'phone', error: expect.objectContaining({ code: 'PRECONDITION_FAILED',
-      message: '[PRECONDITION_FAILED] current context usage is unknown and the target window cannot be verified to retain it' }) }]);
+    expect(outcomes).toEqual([{ controller: mobile ? 'phone' : undefined, error: expect.objectContaining(mobile
+      ? { code: 'PRECONDITION_FAILED',
+        message: '[PRECONDITION_FAILED] current context usage is unknown and the target window cannot be verified to retain it' }
+      : { code: 'MODEL_CONTEXT_USAGE_UNKNOWN' }) }]);
     expect(Reflect.ownKeys(outcomes[0]!.error as object).sort()).toEqual(['code', 'message', 'stack']);
     expect(f.pendingSwitches.get(f.id)).toBeUndefined();
+    expect(await f.choices.read(f.id)).toBeNull();
     expect(f.onPendingSwitchChanged).toHaveBeenLastCalledWith(f.id, null);
     expect(delivered).not.toHaveBeenCalled();
 
-    await f.phone(() => coordinator.retryLastError(f.id, clientId));
+    await invoke(() => coordinator.retryLastError(f.id, clientId));
     await vi.waitFor(() => expect(delivered).toHaveBeenCalledExactlyOnceWith(clientId));
     expect(outcomes).toHaveLength(2);
     expect(f.selectSameAgentModel).toHaveBeenCalledOnce();
@@ -442,8 +696,8 @@ describe('automatic selection with unknown usage on a phone send', () => {
     expect(f.row).toMatchObject({ model: current, sdkSessionId: 'native-history' });
   });
 
-  it.each(['user', 'agent'] as const)('keeps the %s choice when phone usage is unknown', async origin => {
-    const f = await phoneFixture(origin);
+  it.each(['user', 'agent', 'tool'] as const)('keeps the %s choice when phone usage is unknown', async origin => {
+    const f = await usageFixture(origin);
     const staged = f.pendingSwitches.get(f.id);
     await expect(f.send()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
     expect(f.pendingSwitches.get(f.id)).toBe(staged);
@@ -454,15 +708,15 @@ describe('automatic selection with unknown usage on a phone send', () => {
     'app session changed during runtime selection; request dropped',
     'current context usage is unknown and the target window cannot be verified to retain it',
   ])('keeps an automatic choice after an unidentified precondition failure (%s)', async message => {
-    const f = await phoneFixture();
+    const f = await usageFixture();
     const staged = f.pendingSwitches.get(f.id);
     f.selectSameAgentModel.mockRejectedValueOnce(createIpcError('PRECONDITION_FAILED', message));
     await expect(f.send()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
     expect(f.pendingSwitches.get(f.id)).toBe(staged);
   });
 
-  it.each(['phone', 'desktop'] as const)('keeps a user choice still being saved when a %s send fails', async entry => {
-    const f = await phoneFixture();
+  it.each(['phone', 'desktop', 'desktop-tool'] as const)('keeps a user choice still being saved when a %s send fails', async entry => {
+    const f = await usageFixture(entry === 'desktop-tool' ? 'tool' : 'automatic');
     const select = f.selectSameAgentModel.getMockImplementation()!;
     const next = { targetAgentKind: 'pi' as const, providerId: 'openai', model: current, sameAgentSelection: true,
       targetAgentDeviceId: null, rememberLocalSelection: true as const };
@@ -486,7 +740,7 @@ describe('automatic selection with unknown usage on a phone send', () => {
   });
 
   it('still applies an automatic choice when earlier usage is available', async () => {
-    const f = await phoneFixture();
+    const f = await usageFixture();
     Object.assign(f.row, { contextTokens: 147_988 });
     await f.send();
     expect(f.pendingSwitches.get(f.id)).toBeUndefined();
@@ -940,7 +1194,9 @@ describe('busy ACP session runtime deferral and settlement', () => {
   function setupBusyAcp(options: {
     providerId: string;
     initialModel: string;
+    remote?: { offered: readonly FastMode[]; live?: true };
     onLiveSetModel?: (model: string, opts?: { effort?: unknown }) => Promise<void>;
+    onLiveSetFastMode?: (fastMode: FastMode) => Promise<void>;
   }) {
     const id = 'acp-busy-session';
     let inTurn = true;
@@ -949,7 +1205,7 @@ describe('busy ACP session runtime deferral and settlement', () => {
       source: 'desktop',
       status: 'active',
       agentKind: 'acp',
-      agentDeviceId: null as string | null,
+      agentDeviceId: (options.remote ? 'studio' : null) as string | null,
       model: options.initialModel,
       providerId: options.providerId,
       effort: 'medium',
@@ -963,20 +1219,30 @@ describe('busy ACP session runtime deferral and settlement', () => {
       if (options.onLiveSetModel) await options.onLiveSetModel(model, opts);
       live.model = model;
     });
+    let liveFastMode: FastMode = false;
+    const setFastMode = vi.fn(async (next: FastMode) => {
+      if (options.onLiveSetFastMode) await options.onLiveSetFastMode(next);
+      liveFastMode = next;
+    });
     const live = {
       id,
       agentKind: 'acp' as const,
       model: options.initialModel,
       isTurnRunning: () => inTurn,
       setModel,
+      setEffort: vi.fn(async () => {}),
+      getEffort: () => row.effort,
+      getFastMode: () => liveFastMode,
+      setFastMode,
     };
     const closeSessionIfCurrent = vi.fn(async () => true);
     const persistSessionFields = vi.fn(async (_sid: string, patch: Partial<typeof row>) => {
       Object.assign(row, patch);
     });
-    const admitPluginEngineTarget = vi.fn((target: { providerId: string; model: string; effort?: unknown }) => ({
+    const admitPluginEngineTarget = vi.fn((target: { providerId: string; model: string; effort?: unknown; fastMode?: FastMode; carriedFastMode?: FastMode }) => ({
       model: target.model,
       effort: typeof target.effort === 'string' ? target.effort : '',
+      fastMode: target.fastMode ?? target.carriedFastMode ?? false,
       permissionMode: 'ask',
       engineName: 'Plugin Engine',
     }));
@@ -986,6 +1252,11 @@ describe('busy ACP session runtime deferral and settlement', () => {
       getSessionRow: vi.fn(async () => ({ ...row })),
       getLiveSession: () => live,
       admitPluginEngineTarget,
+      admitRemotePluginEngineTarget: vi.fn(async (_deviceId: string, target: { fastMode?: FastMode; carriedFastMode?: FastMode }) => {
+        if (target.fastMode && !options.remote?.offered.includes(target.fastMode)) throw new Error('[ACP_SPEED_UNAVAILABLE]');
+        const speed = target.fastMode ?? target.carriedFastMode ?? false;
+        return { fastMode: options.remote?.offered.includes(speed) ? speed : false };
+      }),
       pendingSwitches,
       onPendingSwitchChanged: vi.fn(),
       closeSession: vi.fn(),
@@ -995,7 +1266,7 @@ describe('busy ACP session runtime deferral and settlement', () => {
     } as unknown as MakerSessionAgentSwitchHandlerDeps;
     const handleSetModel = createHandleSetModel(() => ({
       maker: {
-        getSession: () => live,
+        getSession: () => options.remote && !options.remote.live ? undefined : live,
         getSessionMeta: async () => row,
         closeSession: vi.fn(),
         closeSessionIfCurrent,
@@ -1059,7 +1330,7 @@ describe('busy ACP session runtime deferral and settlement', () => {
           model: row.model,
           providerId: row.providerId,
           effort: (row.effort || null) as 'medium' | 'high' | null,
-          fastMode: false,
+          fastMode: row.fastMode,
         },
       })),
       readUsableAgentDeviceProviders: vi.fn(async () => [] as never),
@@ -1078,12 +1349,16 @@ describe('busy ACP session runtime deferral and settlement', () => {
       row,
       live,
       setModel,
+      setFastMode,
       closeSessionIfCurrent,
       persistSessionFields,
       admitPluginEngineTarget,
       pendingSwitches,
       switchDeps,
       writer,
+      log,
+      applySelection: (model: string, selection: { effort: 'high'; fastMode: FastMode; taskChoice?: true }, source: 'user' | 'fallback' = 'user') =>
+        handleSetModel(id, model, options.providerId, undefined, selection, source === 'user' ? { source } : { source, fastExplicit: false }),
       setBusy: (busy: boolean) => { inTurn = busy; },
       settleTurnEnd: async () => {
         settlePendingSessionRuntimeControl(id, 'event:done');
@@ -1132,9 +1407,86 @@ describe('busy ACP session runtime deferral and settlement', () => {
     expect(f.setModel).toHaveBeenCalledTimes(1);
     expect(f.setModel).toHaveBeenCalledWith('gemini-4-carbon', { effort: 'high' });
     expect(f.persistSessionFields).toHaveBeenCalledTimes(1);
-    expect(f.persistSessionFields).toHaveBeenCalledWith(f.id, { model: 'gemini-4-carbon', effort: 'high' }, expect.any(Object));
+    expect(f.persistSessionFields).toHaveBeenCalledWith(f.id, { model: 'gemini-4-carbon', effort: 'high', fastMode: false }, expect.any(Object));
     expect(f.closeSessionIfCurrent).not.toHaveBeenCalled();
     expect(getPendingSessionRuntimeMutation(f.id)).toBeNull();
+  });
+
+  it.each([true, 'ultrafast'] as const)('applies a deferred ACP model before its %s speed and saves both', async (fastMode) => {
+    const f = setupBusyAcp({ providerId: 'acp-plugin:example:engine', initialModel: 'model-a' });
+    expect(await f.writer({
+      targetSessionId: f.id, expectedGeneration: 0, patch: { model: 'model-b', fastMode },
+    })).toMatchObject({ ok: true, status: 'deferred', pendingMutation: { profile: { model: 'model-b', fastMode } } });
+
+    f.setBusy(false);
+    await f.settleTurnEnd();
+
+    expect(f.setFastMode).toHaveBeenCalledExactlyOnceWith(fastMode);
+    expect(f.setModel.mock.invocationCallOrder[0]!).toBeLessThan(f.setFastMode.mock.invocationCallOrder[0]!);
+    expect(f.row).toMatchObject({ model: 'model-b', fastMode });
+  });
+
+  it('restores the previous ACP model and saves nothing when the engine rejects the speed', async () => {
+    const f = setupBusyAcp({
+      providerId: 'acp-plugin:example:engine',
+      initialModel: 'model-a',
+      onLiveSetFastMode: async () => { throw new Error('[ACP_SPEED_UNAVAILABLE] rejected'); },
+    });
+    f.setBusy(false);
+    await expect(f.applySelection('model-b', { effort: 'high', fastMode: true }))
+      .rejects.toThrow('[ACP_SPEED_UNAVAILABLE] rejected');
+    expect(f.setModel.mock.calls.map(([model]) => model)).toEqual(['model-b', 'model-a']);
+    expect(f.persistSessionFields).not.toHaveBeenCalled();
+    expect(f.row).toMatchObject({ model: 'model-a', fastMode: false });
+  });
+
+  it('keeps the saved speed when a phone changes only the thinking level', async () => {
+    const f = setupBusyAcp({ providerId: 'acp-plugin:example:engine', initialModel: 'model-a' });
+    f.setBusy(false);
+    await f.live.setFastMode('ultrafast');
+    f.row.fastMode = 'ultrafast' as never;
+    await f.applySelection('model-a', { effort: 'high', fastMode: false, taskChoice: true });
+    expect(f.row).toMatchObject({ effort: 'high', fastMode: 'ultrafast' });
+    expect(f.live.getFastMode()).toBe('ultrafast');
+  });
+
+  it('keeps a speed changed while a model switch waits for the turn to end', async () => {
+    const f = setupBusyAcp({ providerId: 'acp-plugin:example:engine', initialModel: 'model-a' });
+    await f.live.setFastMode(true);
+    f.row.fastMode = true as never;
+    expect(await f.writer({ targetSessionId: f.id, expectedGeneration: 0, patch: { model: 'model-b' } }))
+      .toMatchObject({ status: 'deferred', pendingMutation: { profile: { fastMode: true } } });
+    const resolvePending = createResolvePendingRuntimeAxisPatch({ log: f.log } as unknown as Parameters<typeof createResolvePendingRuntimeAxisPatch>[0]);
+    const pendingPatch = await resolvePending(f.id, { fastMode: false });
+    expect(pendingPatch).toEqual({ fastMode: false });
+    recordUserSessionRuntimeAxisMutation(f.id, { fastMode: false }, pendingPatch);
+    await f.live.setFastMode(false);
+    f.row.fastMode = false;
+    f.setBusy(false);
+    await f.settleTurnEnd();
+    expect(f.row).toMatchObject({ model: 'model-b', fastMode: false });
+    expect(f.live.getFastMode()).toBe(false);
+  });
+
+  it('switches a running remote task to a model without its carried speed', async () => {
+    const f = setupBusyAcp({
+      providerId: 'acp-plugin:example:engine', initialModel: 'model-a', remote: { offered: [false], live: true },
+      onLiveSetFastMode: async () => { throw new Error(`${ACP_SPEED_NOT_OFFERED_MESSAGE} Fast speed for the selected model.`); },
+    });
+    f.setBusy(false);
+    await f.applySelection('model-b', { effort: 'high', fastMode: true }, 'fallback');
+    expect(f.row).toMatchObject({ model: 'model-b', fastMode: false });
+    await expect(f.applySelection('model-c', { effort: 'high', fastMode: true })).rejects.toThrow('[ACP_SPEED_UNAVAILABLE]');
+    expect(f.row).toMatchObject({ model: 'model-b', fastMode: false });
+  });
+
+  it('checks a speed with the engine computer before saving it on a task that is not running', async () => {
+    const f = setupBusyAcp({ providerId: 'acp-plugin:example:engine', initialModel: 'model-a', remote: { offered: [false, true] } });
+    f.setBusy(false);
+    await f.applySelection('model-b', { effort: 'high', fastMode: true });
+    expect(f.row).toMatchObject({ model: 'model-b', fastMode: true });
+    await expect(f.applySelection('model-c', { effort: 'high', fastMode: 'ultrafast' })).rejects.toThrow('[ACP_SPEED_UNAVAILABLE]');
+    expect(f.row).toMatchObject({ model: 'model-b', fastMode: true });
   });
 
   it('defers host-routed ACP model updates while busy without closing the live session and closes once at turn end', async () => {

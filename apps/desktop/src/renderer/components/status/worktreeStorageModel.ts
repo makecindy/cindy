@@ -3,6 +3,7 @@ import { basename, formatBytes } from '@/features/cc-agent/workdir-browse/lib/fi
 import type {
   WorktreeCleanupCandidate,
   WorktreeCleanupCandidatesResponse,
+  WorktreeCurrentSize,
 } from '../../../shared/worktreeWorkspaceClutter';
 
 export const WORKTREE_RECLAIM_HIGHLIGHT_BYTES = 512 * 1024 * 1024;
@@ -50,6 +51,8 @@ export interface WorktreeStorageViewModel {
   usesMultibox: boolean;
   isMacOs: boolean;
   hasApproximateSize: boolean;
+  inUseApproximate: boolean;
+  reclaimableApproximate: boolean;
   mainBranch: string | null;
   defaultBranch: string | null;
   isMainOnFeatureBranch: boolean;
@@ -87,8 +90,8 @@ export function formatWorktreeStorageBytes(bytes: number): string {
     : formatBytes(safe);
 }
 
-export function formatMeasuredWorktreeBytes(bytes: number, approximate: boolean): string {
-  return `${approximate ? '≥ ' : ''}${formatWorktreeStorageBytes(bytes)}`;
+export function formatMeasuredWorktreeBytes(bytes: number, approximate: boolean, format = formatWorktreeStorageBytes): string {
+  return `${approximate ? '≥ ' : ''}${format(bytes)}`;
 }
 
 function sessionMatchesWorktree(session: Session, candidateKey: string): boolean {
@@ -151,7 +154,7 @@ export function computeWorktreeStorageViewModel(params: {
   activeSessions: readonly Session[];
   runningSessionIds: ReadonlySet<string>;
   suppressCurrentArchive?: boolean;
-  currentSize?: { bytes: number; measuredAt: number } | null;
+  currentSize?: WorktreeCurrentSize | null;
   nowMs?: number;
 }): WorktreeStorageViewModel {
   const {
@@ -168,7 +171,6 @@ export function computeWorktreeStorageViewModel(params: {
 
   const reclaimableItems: WorktreeStorageReclaimableItem[] = [];
   const inUseItems: WorktreeStorageInUseItem[] = [];
-  let hasApproximateSize = false;
 
   const currentCandidate: WorktreeCleanupCandidate | undefined = currentSessionId && isWorktreeSession && currentWorktreePath
     && !response.items.some(item => normalizeWorktreePathKey(item.path) === currentKey)
@@ -183,11 +185,15 @@ export function computeWorktreeStorageViewModel(params: {
       : item;
     const currentSize = isCurrentCheckout ? params.currentSize : null;
     const candidate = currentSize && (protectedItem.sizeMeasuredAt ?? -Infinity) < currentSize.measuredAt
-      ? { ...protectedItem, sizeBytes: currentSize.bytes, sizeMeasuredAt: currentSize.measuredAt, sizeApproximate: false }
+      ? {
+          ...protectedItem,
+          sizeBytes: currentSize.bytes,
+          sizeMeasuredAt: currentSize.measuredAt,
+          sizeApproximate: currentSize.approximate === true,
+        }
       : protectedItem;
     const sizeBytes = candidate.sizeBytes ?? 0;
     const approximate = candidate.sizeApproximate === true;
-    if (approximate) hasApproximateSize = true;
     const shortName = basename(candidate.path) || candidate.name;
 
     if (candidate.category === 'safe' && !candidate.unchecked) {
@@ -288,6 +294,10 @@ export function computeWorktreeStorageViewModel(params: {
   const inUseBytes = inUseItems.reduce((sum, item) => sum + item.sizeBytes, 0);
   const reclaimableBytes = reclaimableItems.reduce((sum, item) => sum + item.sizeBytes, 0);
   const totalBytes = inUseBytes + reclaimableBytes;
+  const incomplete = (item: WorktreeStorageInUseItem | WorktreeStorageReclaimableItem) =>
+    item.approximate || item.candidate.sizeBytes === undefined;
+  const inUseApproximate = inUseItems.some(incomplete);
+  const reclaimableApproximate = reclaimableItems.some(incomplete);
 
   let inUsePercent = 0;
   let reclaimablePercent = 0;
@@ -336,7 +346,9 @@ export function computeWorktreeStorageViewModel(params: {
     baseRepo: response.baseRepo,
     usesMultibox: response.usesMultibox === true,
     isMacOs: response.isMacOs,
-    hasApproximateSize,
+    hasApproximateSize: inUseApproximate || reclaimableApproximate,
+    inUseApproximate,
+    reclaimableApproximate,
     mainBranch,
     defaultBranch,
     isMainOnFeatureBranch,

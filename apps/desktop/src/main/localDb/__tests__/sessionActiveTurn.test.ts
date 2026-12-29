@@ -18,6 +18,9 @@ import { createDrizzleProxy } from '../client/drizzleProxy.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../client/current.js';
 import * as schema from '../schema.js';
 import { listErrorTailPendingRows } from '../sessionActiveTurn.js';
+import { createMessagePersistence } from '../../messagePersistBroadcaster.js';
+import { AutoResumeBookkeeping } from '../../maker-ipc/autoResumeBookkeeping.js';
+import { latestMessageText } from '../latestMessageText.js';
 
 type SilentStopTestPorts = Parameters<typeof handleDesktopSilentStopTurnEnd>[4];
 
@@ -1475,6 +1478,45 @@ describe('sessionActiveTurn', () => {
     }
     await client.exec("UPDATE sessions SET status = 'active' WHERE id = ?", ['archived']);
     expect(await listInterruptedPendingRows({ sessionId: 'archived' })).toEqual([{ sessionId: 'archived', startedAt }]);
+  });
+
+  it.each([false, true])('keeps a model-group stop out of the recovery snapshot (partial reply %s)', async partial => {
+    const { hasAssistantProgressAfterMessage, getRecoveryContextSnapshot } = await import('../sessionActiveTurn.js');
+    const client = createTestDbClient();
+    const id = 's-group-stop';
+    await seedSession(client, id);
+    const insert = (key: string, role: string, content: unknown, at: number) => client.exec(
+      'INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      [key, key, id, role, JSON.stringify(content), at],
+    );
+    await insert('previous', 'assistant', 'previous reply', 100);
+    await insert('next', 'user', 'summarize this request', 200);
+    if (partial) await insert('partial', 'assistant', 'partial findings', 250);
+    const writes = vi.fn(async (_sessionId: string, row: { clientId: string; role: string; content: unknown }) => {
+      await insert(row.clientId, row.role, row.content, 310);
+    });
+    const persistence = createMessagePersistence({
+      broadcastTap: {}, createDbMessage: writes, onErrorPersisted: vi.fn(),
+    } as never);
+    const book = new AutoResumeBookkeeping({
+      persistSuppressedError: persistence.onTurnErrorEvent, markOutcome: vi.fn(),
+      rollbackGuardPendingResume: vi.fn(), abandonTakeover: vi.fn(),
+    });
+    const error = { reason: 'acp-usage-limit', message: 'Quota exceeded: 429 个人额度已耗尽' };
+    const modelGroupRecoveryStop = { stop: 'candidates-exhausted', candidates: [{ modelName: 'Model', reason: 'limited' }] } as const;
+    book.beginAttempt(id, 1);
+    book.stashSuppressedError(id, error, 1);
+    await insert('later', 'user', 'another request', 310);
+    book.finalizeSuppressedError(id, 1, { surfaceBanner: true, modelGroupRecoveryStop });
+    await persistence.drainPersistQueue();
+    expect(await hasAssistantProgressAfterMessage(id, 'next')).toBe(partial);
+    expect(await getRecoveryContextSnapshot(id, 'next')).toMatchObject({
+      progressCount: partial ? 1 : 0, recentProgress: partial ? [{ role: 'assistant', summary: 'partial findings' }] : [],
+    });
+    expect(await hasAssistantProgressAfterMessage(id, 'later')).toBe(false);
+    expect(await latestMessageText(id, 'assistant')).toBe(partial ? 'partial findings' : 'previous reply');
+    expect(writes).toHaveBeenCalledOnce();
+    expect(writes.mock.calls[0][1]).toMatchObject({ role: 'error', content: { ...error, modelGroupRecoveryStop } });
   });
 
   it('hasAssistantProgressAfterMessage detects agent output after the user row', async () => {

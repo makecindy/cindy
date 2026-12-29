@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE } from '@cindy/maker-shared/interaction';
 import type { PendingPermission } from '@/lib/makerChatStore';
+import { assertSharedTaskInvoke, setSharedTaskInteractionReader, type SharedTaskPeerCapture } from '../../../../main/device-link/sharedTaskDispatch';
 import {
   PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL,
   PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
@@ -28,6 +29,22 @@ vi.mock('@/components/ui/tooltip', () => ({
 import { formatToolInput, PermissionPrompt } from '../PermissionPrompt';
 
 afterEach(cleanup);
+
+it('requires a loaded group picture for the current request before allowing once', () => {
+  const onRespond = vi.fn();
+  const request = { ...permission(), toolName: 'cindy.group.avatar', input: { preview: 'data:image/jpeg;base64,' + 'YQ=='.repeat(200) } };
+  const { rerender } = render(<PermissionPrompt permission={request} onRespond={onRespond} />);
+  const allow = () => screen.getByRole('button', { name: /allowOnce/ });
+  expect(allow().hasAttribute('disabled')).toBe(true);
+  expect(screen.queryByText('newChat.permissionPrompt.viewAll')).toBeNull();
+  const picture = screen.getByRole('img');
+  expect(picture.getAttribute('src')).toBe(request.input.preview);
+  fireEvent.load(picture);
+  fireEvent.click(allow());
+  expect(onRespond).toHaveBeenCalledWith({ behavior: 'allow', updatedInput: { groupAvatarPreview: 'req-1' } });
+  rerender(<PermissionPrompt permission={{ ...request, requestId: 'req-2' }} onRespond={onRespond} />);
+  expect(allow().hasAttribute('disabled')).toBe(true);
+});
 
 const bashRule = {
   type: 'addRules',
@@ -156,6 +173,41 @@ describe('PermissionPrompt 的会话级授权按钮', () => {
     expect(screen.getByTestId('tip-text').textContent).toBe(
       'Bash(curl:*)\nnewChat.permissionPrompt.alwaysAllowScopedHint',
     );
+  });
+
+  it('放开文件夹时在按钮和提示里写明能改哪里', () => {
+    const editRule = {
+      type: 'addRules', behavior: 'allow', destination: 'session',
+      rules: [{ toolName: 'Edit', ruleContent: '//Users/me/app/\\[id\\]/**' }],
+    };
+    render(<PermissionPrompt permission={permission([editRule])} onRespond={vi.fn()} />);
+
+    const scope = 'newChat.permissionPrompt.scopeEditFolder:{"path":"/Users/me/app/[id]"}';
+    expect(screen.getByText(`newChat.permissionPrompt.alwaysAllowScoped:${JSON.stringify({ scope })}`)).toBeTruthy();
+    expect(screen.getByTestId('tip-text').textContent).toBe(`${scope}\nnewChat.permissionPrompt.alwaysAllowScopedHint`);
+  });
+
+  it.each(['Write', 'NotebookEdit'])('共享任务协作者为 %s 点本任务总是允许后主机接受', (toolName) => {
+    const suggestions = [{
+      type: 'addRules', behavior: 'allow', destination: 'session',
+      rules: [{ toolName: 'Edit', ruleContent: '//Users/me/app/**' }],
+    }];
+    const onRespond = vi.fn();
+    render(<PermissionPrompt permission={{ ...permission(suggestions), toolName }} allowPersistentGrant={false} onRespond={onRespond} />);
+    fireEvent.click(screen.getByRole('button', { name: /alwaysAllowScoped/ }));
+    const { behavior, updatedPermissions } = onRespond.mock.calls[0]![0];
+    expect(updatedPermissions).toEqual(suggestions);
+
+    setSharedTaskInteractionReader(() => ({ sessionId: 'task', kind: 'permission', toolName, suggestions }));
+    const host = { author: { sessionId: 'task' }, isCurrent: () => true, authorize: () => true } as unknown as SharedTaskPeerCapture;
+    try {
+      expect(() => assertSharedTaskInvoke(host, {
+        channel: 'maker:resolve-interaction',
+        args: ['req-1', { kind: 'permission', behavior, permissionUpdates: updatedPermissions }],
+      })).not.toThrow();
+    } finally {
+      setSharedTaskInteractionReader(null);
+    }
   });
 
   it('授权项描述不全时不做范围声明', () => {
@@ -398,6 +450,19 @@ describe('PermissionPrompt 的完整内容', () => {
     expect(code(container)).not.toContain('-select 1');
   });
 
+  it('同时带补丁正文时仍先列出全部文件，点开能看到正文', () => {
+    const { container } = render(
+      <PermissionPrompt permission={request('patch', 'apply_patch', { changes, patch: '*** unique-patch' })} onRespond={vi.fn()} />,
+    );
+    const p = 'newChat.permissionPrompt';
+    for (const path of ['README.md', '.env', '备份.sql']) expect(code(container)).toContain(path);
+    expect(code(container)).not.toContain('unique-patch');
+    expect(screen.getByText(new RegExp(`${p}.hiddenCharacters:.*"hidden":\\d+`))).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: `${p}.viewAll` }));
+    expect(code(container)).toContain('-select 1');
+    expect(code(container)).toContain('unique-patch');
+  });
+
   it.each(['mcp__db__run', 'custom_tool'])('%s 的长参数可以查看全部', (toolName) => {
     const { container } = render(
       <PermissionPrompt permission={request('args', toolName, { sql: `${'x'.repeat(900)} TAIL` })} onRespond={vi.fn()} />,
@@ -410,5 +475,16 @@ describe('PermissionPrompt 的完整内容', () => {
   it('内容已经完整时不出现查看全部', () => {
     render(<PermissionPrompt permission={permission()} onRespond={vi.fn()} />);
     expect(screen.queryByRole('button', { name: 'newChat.permissionPrompt.viewAll' })).toBeNull();
+  });
+
+  it.each([
+    ['bash', { command: 'npm test', name: 'browser' }, 'titleCommand', 'npm test'],
+    ['write', { path: '/repo/a.ts', content: 'x', name: 'browser' }, 'titleFileWrite', '/repo/a.ts'],
+    ['read', { path: '/repo/a.ts', name: 'browser' }, 'titleFileRead', '/repo/a.ts'],
+    ['mcp__cindy_browser__call_tool', { name: 'browser', args: { action: 'status' } }, 'titleBrowser', 'status'],
+  ])('%s 的授权内容按工具类型显示', (toolName, input, title, shown) => {
+    const { container } = render(<PermissionPrompt permission={request('kind', toolName, input)} onRespond={vi.fn()} />);
+    expect(container.textContent).toContain(`newChat.permissionPrompt.${title}`);
+    expect(code(container)).toBe(shown);
   });
 });

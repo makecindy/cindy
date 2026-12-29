@@ -136,6 +136,7 @@ function AutoGrowingAnswerTextarea({
 
 interface AskUserQuestionPromptProps {
   keyboardShortcutsEnabled?: boolean;
+  showShortcutHints?: boolean;
   voiceBridge?: VoiceQuestionBridge;
   voiceShortcutPreferred?: boolean;
   hostVisible?: boolean;
@@ -185,6 +186,7 @@ export function AskUserQuestionPrompt({
 
 function AskUserQuestionForm({
   keyboardShortcutsEnabled: keyboardShortcutsRequested = true,
+  showShortcutHints = true,
   sessionId,
   allowImageAttachments = false,
   pending,
@@ -865,7 +867,22 @@ function AskUserQuestionForm({
       isBusy: () => dictationRef.current.isBusy || pendingVoiceStartRef.current,
       canStart: () => viewerState !== 'minimized' && hostVisible,
     });
-    const claim = (phase?: 'start' | 'tap' | 'end') => {
+    const claim = (phase?: 'start' | 'tap' | 'end' | 'cancel') => {
+      if (phase === 'cancel') {
+        const startedFromPress = voiceShortcutStartedPressRef.current;
+        voiceShortcutStartedPressRef.current = false;
+        if (!startedFromPress) return;
+        const hadPendingStart = pendingVoiceStartRef.current;
+        pendingVoiceStartRef.current = false;
+        if (
+          !hadPendingStart &&
+          dictationRef.current.state !== 'submitting' &&
+          dictationRef.current.state !== 'refining'
+        ) {
+          void dictationRef.current.cancel();
+        }
+        return;
+      }
       const now = performance.now();
       if (now - voiceShortcutAtRef.current < 250) return;
       voiceShortcutAtRef.current = now;
@@ -1484,7 +1501,7 @@ function AskUserQuestionForm({
               <span className="text-14 italic text-[var(--ask-option-custom)]">
                 {t('chat.askUserQuestion.customAnswer')}
               </span>
-              <span className="sr-only">{options.length + 1}</span>
+              {showShortcutHints && <span className="sr-only">{options.length + 1}</span>}
             </button>
             {addImageButton}
             {!voiceBridge && (
@@ -1501,14 +1518,14 @@ function AskUserQuestionForm({
                 onStop={() => { void dictationRef.current.stop(); }}
               />
             )}
-            <div
+            {showShortcutHints && <div
               aria-hidden="true"
               data-testid="ask-user-custom-badge"
               onClick={handleCustomOptionClick}
               className="flex h-[28px] w-[28px] shrink-0 cursor-pointer items-center justify-center rounded-lg bg-[var(--ask-badge-bg)] text-13 font-medium text-[var(--ask-badge-text)]"
             >
               {options.length + 1}
-            </div>
+            </div>}
 
           </div>
         )}
@@ -1791,7 +1808,7 @@ function AskUserQuestionForm({
                   )}
                 </div>
               );
-              const numberBadge = (
+              const numberBadge = showShortcutHints && (
                 <div className="ml-3 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--ask-badge-bg)] text-13 font-medium tabular-nums text-[var(--ask-badge-text)]">
                   {idx + 1}
                 </div>

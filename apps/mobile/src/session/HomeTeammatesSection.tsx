@@ -32,7 +32,7 @@ import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { isRemoteResourceUnread, remoteResourceCacheRevision, subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
 import { invokeRemoteResourceAction, type HostedRemoteCollectionItem, type RemoteResourceHostTarget } from '@/device-link/remoteResources';
-import { useGuardedPush } from '@/utils/useGuardedPush';
+import { useGuardedPush, useNavigationReady } from '@/utils/useGuardedPush';
 import { useStableValue } from '@/utils/useStableValue';
 import { useTheme, type ThemeColors } from '@/theme';
 import { useReadingThemedStyles, type ReadingLayout } from '@/theme/useReadingStyles';
@@ -53,6 +53,8 @@ import {
   teammateConversationSessionId,
   useHighlightedHomeSelection,
 } from './HomeActiveSelectionContext';
+import { PendingOpenFill } from './PendingOpenFill';
+import { usePendingOpen, useShownSelection } from './pendingOpen';
 import { homeListStyles, SESSION_ROW_LONG_PRESS_MS } from './HomeListVisuals';
 import { HomeSectionOptionsSheet, type HomeSectionOptionsGroup } from './HomeSectionOptionsSheet';
 import { HomeTeammatesStripActiveTasks, type MobileStripPartnerTaskEntry } from './HomeTeammateTasks';
@@ -71,6 +73,7 @@ import {
   shouldOpenCloudCompanionRoute,
   type TeammatePinState,
 } from './teammateNavigation';
+import { hasTopicUnread, teammateUnread } from './teammateUnread';
 import { botPinFallbackKey, useTeammateLocalPins } from './teammatePinStore';
 import { companionThreadRoute } from './companionThreadRoute';
 import { remoteSessionStore } from './remoteSessionStore';
@@ -153,6 +156,8 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const list = useReadingThemedStyles(homeListStyles);
   const guardedPush = useGuardedPush();
   const push = hostPush ?? guardedPush;
+  const navigationReady = useNavigationReady();
+  const beginPendingOpen = usePendingOpen();
   const navigation = useTeammateNavigation(push);
   const { invoke, openLink } = useDeviceLinkActions();
   const focused = useIsFocused() && active;
@@ -320,12 +325,13 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
       }, i18n.language) as { pinnedAt?: unknown } | undefined;
       if (!mountedRef.current || ownerRef.current !== capturedOwner) return;
       succeeded = true;
+      const confirmedRevision = itemsRef.current.find(row => row.key === rowKey)?.item.revision ?? baseRevision;
       const serverPinnedAt = typeof result?.pinnedAt === 'number' && Number.isFinite(result.pinnedAt) && result.pinnedAt > 0
         ? result.pinnedAt : nextPinnedAt;
       setOptimisticPins((previous) => {
         if (!previous.has(rowKey)) return previous;
         const next = new Map(previous);
-        next.set(rowKey, { pinned: nextPinned, pinnedAt: nextPinned ? serverPinnedAt : 0, baseRevision, confirmed: true });
+        next.set(rowKey, { pinned: nextPinned, pinnedAt: nextPinned ? serverPinnedAt : 0, baseRevision: confirmedRevision, confirmed: true });
         return next;
       });
     } catch {
@@ -366,6 +372,8 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   });
   const openTeammate = (row: HostedRemoteCollectionItem) => {
     if (swipeRegistry?.closeOpenRow()) return;
+    const request = navigationReady() && beginPendingOpen({ kind: 'companion', id: row.item.ref.id, deviceId: row.host.deviceId });
+    if (!request) return;
     const ackKey = teammateKeyForRow(row);
     const summary = activeTasksByTeammate?.get(ackKey);
     const onOpened = summary && summary.unreadDoneCount > 0
@@ -382,17 +390,17 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     })) {
       Keyboard.dismiss();
       const route = cloudCompanionRoute(row, actor.id, i18n.language);
-      if (onOpened) push(route, onOpened);
-      else push(route);
+      request.go(() => onOpened ? push(route, onOpened) : push(route));
     } else if (!online && hasTeammateConversation(row)) {
-      void navigation.openTeammate(row, { watchForOffline: true, onOpened });
-    } else if (onOpened) void navigation.openTeammate(row, { onOpened });
-    else void navigation.openTeammate(row);
+      void navigation.openTeammate(row, { watchForOffline: true, onOpened, request });
+    } else void navigation.openTeammate(row, { onOpened, request });
   };
   const openGroup = (row: HostedRemoteCollectionItem) => {
     if (swipeRegistry?.closeOpenRow()) return;
+    const request = navigationReady() && beginPendingOpen({ kind: 'group', id: row.item.ref.id, deviceId: row.host.deviceId });
+    if (!request) return;
     Keyboard.dismiss();
-    push(botGroupRoute(row.host, row.item.ref.id));
+    request.go(() => push(botGroupRoute(row.host, row.item.ref.id)));
   };
   const activities = useRosterActivities(items);
   const [local, setLocal] = useState<{ owner: string; collapsed: boolean } | null>(null);
@@ -451,9 +459,13 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
       onOpen(row, session, thread) {
         if (swipeRegistry?.closeOpenRow()) return;
         const { deviceId, deviceName } = row.host;
+        const request = navigationReady() && beginPendingOpen({ kind: 'task', id: thread.sessionId, deviceId });
+        if (!request) return;
         Keyboard.dismiss();
-        remoteSessionStore.upsertDeviceSession(deviceId, deviceName, session);
-        push(companionThreadRoute(deviceId, deviceName, row.item.ref.id, thread.sessionId, thread.rootSessionId, thread.rootClientId));
+        request.go(() => {
+          remoteSessionStore.upsertDeviceSession(deviceId, deviceName, session);
+          return push(companionThreadRoute(deviceId, deviceName, row.item.ref.id, thread.sessionId, thread.rootSessionId, thread.rootClientId));
+        });
       },
     },
     onOpenTask,
@@ -465,10 +477,16 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const showStrip = (effectiveViewMode === 'icons' && !collapsed) || collapsedAvatars;
   const headerOnly = collapsed && !collapsedAvatars;
   const [showAll, setShowAll] = useRetainedHomeState(getHomeViewSession(), 'teammatesShowAll', false);
-  const preview = search ? entries : entries.slice(0, HOME_TEAMMATE_PREVIEW_LIMIT);
   const extra = useMemo(() => search ? [] : entries.slice(HOME_TEAMMATE_PREVIEW_LIMIT), [entries, search]);
+  const { folded, hidden } = useMemo(() => {
+    const split = { folded: entries.slice(0, HOME_TEAMMATE_PREVIEW_LIMIT), hidden: [] as typeof entries };
+    for (const entry of extra) (entry.kind === 'bot' && hasTopicUnread(entry.row.item.display) ? split.folded : split.hidden).push(entry);
+    return split;
+  }, [entries, extra]);
+  const hasMore = hidden.length > 0;
+  const preview = !hasMore ? entries : showAll ? entries.slice(0, HOME_TEAMMATE_PREVIEW_LIMIT) : folded;
   const summaryOnHeader = collapsed || showStrip;
-  const summaryEntries = summaryOnHeader ? entries : showAll ? null : extra;
+  const summaryEntries = summaryOnHeader ? entries : showAll ? null : hidden;
   const {
     hasNonGroupUnread,
     mentioned,
@@ -742,7 +760,6 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   }, [onNestedTaskKeys, reachableTaskKeys]);
   const title = t('devices.companions.title');
   const create = (trigger: ReactElement) => showCreate ? creator.renderTrigger(trigger) : null;
-  const hasMore = extra.length > 0;
   const body = shown ? <DisclosureItem clip testID="home.teammates">
     <SwipeableSectionHeader
       rowKey="teammates:header"
@@ -910,11 +927,10 @@ function useAttentionSummary(
     for (const entry of entries ?? []) {
       const { row } = entry;
       if (entry.kind === 'bot') {
-        const mainUnread = isRemoteResourceUnread(userId, row.host.deviceId, row.item.ref.id, row.item.display.lastReplyAt);
         const tmKey = teammateKeyForRow ? teammateKeyForRow(row) : undefined;
         const summary = activeTasksByTeammate && tmKey ? activeTasksByTeammate.get(tmKey) : undefined;
         const taskDoneAck = tmKey ? { partnerKey: tmKey, acknowledgements: taskDoneAckByKey } : undefined;
-        if (mainUnread || hasUnacknowledgedPartnerTaskDone(summary, taskDoneAck)) {
+        if (teammateUnread(userId, row.host.deviceId, row.item.ref.id, row.item.display).unread || hasUnacknowledgedPartnerTaskDone(summary, taskDoneAck)) {
           hasNonGroupUnread = true;
         }
         continue;
@@ -990,6 +1006,7 @@ function StripCell({ entry, pinned, selected, online, connected, quiet, taskSumm
         const { display } = row.item;
         return <BotStripCell deviceId={row.host.deviceId} botId={row.item.ref.id} selected={selected}
           title={resolveRemoteText(display.title, i18n.language)} pinned={pinned} lastReplyAt={display.lastReplyAt}
+          lastReadAt={display.lastReadAt} unreadCount={display.unreadCount} topicUnreadCount={display.topicUnreadCount}
           avatarKind={display.avatar?.kind} avatarValue={display.avatar?.value}
           avatarFallback={display.avatar?.fallbackText} avatarColor={display.avatar?.color}
           sessionId={teammateConversationSessionId(entry.row)} activityPhase={display.teammateActivity?.phase}
@@ -1004,9 +1021,10 @@ function StripCell({ entry, pinned, selected, online, connected, quiet, taskSumm
 }
 
 const StripAvatar = memo(RemoteCompanionAvatar);
-const BotStripCell = memo(function BotStripCell({ deviceId, botId, selected, title, pinned, lastReplyAt,
+const BotStripCell = memo(function BotStripCell({ deviceId, botId, selected: isCurrent, title, pinned, lastReplyAt, lastReadAt, unreadCount, topicUnreadCount,
   avatarKind, avatarValue, avatarFallback, avatarColor, connected, quiet, working, onPress, onLongPress, onTogglePin, sessionId, activityPhase, failed, taskSummary, ackKey }: {
   deviceId: string; botId: string; selected?: boolean; title: string; pinned: boolean; lastReplyAt?: number;
+  lastReadAt?: number; unreadCount?: number; topicUnreadCount?: number;
   sessionId?: string | null; activityPhase?: string; failed: boolean;
   avatarKind?: string; avatarValue?: string; avatarFallback?: string; avatarColor?: string;
   connected: boolean | null; quiet: boolean; working: boolean;
@@ -1017,13 +1035,15 @@ const BotStripCell = memo(function BotStripCell({ deviceId, botId, selected, tit
   const { t } = useTranslation();
   const { colors, mode } = useTheme();
   const wallpaper = useWallpaper();
+  const opens = { kind: 'companion', id: botId, deviceId } as const;
+  const selected = useShownSelection(isCurrent, opens);
   const activeFill = selected ? resolveSidebarActiveFill(colors, mode, wallpaper) : undefined;
   const styles = useReadingThemedStyles(makeStyles);
   const { user } = useAuth();
   const userId = user?.id ?? '';
   const taskDoneAckByKey = useMobilePartnerTaskDoneAckMap(userId);
-  const readUnread = useCallback(() => isRemoteResourceUnread(userId, deviceId, botId, lastReplyAt),
-    [userId, deviceId, botId, lastReplyAt]);
+  const readUnread = useCallback(() => teammateUnread(userId, deviceId, botId, { lastReplyAt, lastReadAt, unreadCount, topicUnreadCount }).unread,
+    [userId, deviceId, botId, lastReplyAt, lastReadAt, unreadCount, topicUnreadCount]);
   const unread = useSyncExternalStore(subscribeRemoteResourceCache, readUnread);
   const baseStatus = useTeammateStatus({ sessionId, deviceId, activities: activityPhase ? [{ phase: activityPhase }] : [],
     online: connected, quietOffline: quiet, working, failed, unread });
@@ -1034,13 +1054,14 @@ const BotStripCell = memo(function BotStripCell({ deviceId, botId, selected, tit
   }, [avatarKind, avatarValue, avatarFallback, avatarColor]);
   const dimmed = connected === false && !quiet;
   const offline = dimmed ? t('devices.resources.hostOffline') : '';
-  return <HomeReadingRow accessibilityRole="button" disabled={false} accessibilityState={{ disabled: false, ...(selected === undefined ? {} : { selected }) }}
+  return <HomeReadingRow accessibilityRole="button" disabled={false} accessibilityState={{ disabled: false, ...(isCurrent === undefined ? {} : { selected: isCurrent }) }}
     accessibilityLabel={[title, pinned ? t('devices.companions.pinned') : '', offline, status !== 'idle' ? t(`devices.companions.avatarStatus.${status}`) : '', unread ? t('devices.companions.unread') : ''].filter(Boolean).join(', ')}
     accessibilityActions={onTogglePin ? [{ name: 'togglePin', label: t(pinned ? 'devices.companions.unpin' : 'devices.companions.pin') }] : undefined}
     onAccessibilityAction={onTogglePin ? (event) => { if (event.nativeEvent.actionName === 'togglePin') onTogglePin(); } : undefined}
     delayLongPress={onLongPress ? SESSION_ROW_LONG_PRESS_MS : undefined}
     onPress={onPress} onLongPress={onLongPress} rowStyle={styles.cell} style={({ pressed }) => [selected && { backgroundColor: activeFill }, pressed && mobileInteractionStyles.pressed]}
     testID={`home.teammatesStrip.bot.${deviceId}.${botId}`}>
+    <PendingOpenFill {...opens} hidden={selected} style={styles.cellFill} />
     <View style={styles.cellAvatar}>
       <View style={dimmed ? { opacity: OFFLINE_AVATAR_OPACITY } : undefined}>
         <StripAvatar avatar={avatar} deviceId={deviceId} name={title} online={connected === true} size={STRIP_AVATAR_SIZE} framed />
@@ -1051,10 +1072,12 @@ const BotStripCell = memo(function BotStripCell({ deviceId, botId, selected, tit
   </HomeReadingRow>;
 });
 
-function GroupStripCell({ entry, pinned, selected, online, connected, quiet, taskSummary, onPress, onLongPress, onTogglePin }: Omit<StripCellProps, 'onBeforeMenuOpen'> & { onLongPress?(): void }) {
+function GroupStripCell({ entry, pinned, selected: isCurrent, online, connected, quiet, taskSummary, onPress, onLongPress, onTogglePin }: Omit<StripCellProps, 'onBeforeMenuOpen'> & { onLongPress?(): void }) {
   const { t, i18n } = useTranslation();
   const { colors, mode } = useTheme();
   const wallpaper = useWallpaper();
+  const opens = { kind: 'group', id: entry.row.item.ref.id, deviceId: entry.row.host.deviceId } as const;
+  const selected = useShownSelection(isCurrent, opens);
   const activeFill = selected ? resolveSidebarActiveFill(colors, mode, wallpaper) : undefined;
   const styles = useReadingThemedStyles(makeStyles);
   const { user } = useAuth();
@@ -1076,13 +1099,14 @@ function GroupStripCell({ entry, pinned, selected, online, connected, quiet, tas
   const status = group ? mergeTeammateTaskStatus(baseStatus, taskSummary, 'group') : baseStatus;
   const dimmed = group ? !online : connected === false && !quiet;
   const offline = dimmed ? t('devices.resources.hostOffline') : '';
-  return <HomeReadingRow accessibilityRole="button" disabled={group && !online} accessibilityState={{ disabled: group && !online, ...(selected === undefined ? {} : { selected }) }}
+  return <HomeReadingRow accessibilityRole="button" disabled={group && !online} accessibilityState={{ disabled: group && !online, ...(isCurrent === undefined ? {} : { selected: isCurrent }) }}
     accessibilityLabel={[title, pinned ? t('devices.companions.pinned') : '', offline, status !== 'idle' ? t(`devices.companions.avatarStatus.${status}`) : '', mentioned ? t('groupChat.thread.mentioned') : '', unread ? t('devices.companions.unread') : ''].filter(Boolean).join(', ')}
     accessibilityActions={onTogglePin ? [{ name: 'togglePin', label: t(pinned ? 'devices.companions.unpin' : 'devices.companions.pin') }] : undefined}
     onAccessibilityAction={onTogglePin ? (event) => { if (event.nativeEvent.actionName === 'togglePin') onTogglePin(); } : undefined}
     delayLongPress={onLongPress ? SESSION_ROW_LONG_PRESS_MS : undefined}
     onPress={onPress} onLongPress={onLongPress} rowStyle={styles.cell} style={({ pressed }) => [selected && { backgroundColor: activeFill }, pressed && mobileInteractionStyles.pressed]}
     testID={`home.teammatesStrip.${group ? 'group' : 'bot'}.${row.host.deviceId}.${row.item.ref.id}`}>
+    <PendingOpenFill {...opens} hidden={selected} style={styles.cellFill} />
     <View style={styles.cellAvatar}>
       <View style={dimmed ? { opacity: OFFLINE_AVATAR_OPACITY } : undefined}>
         {group
@@ -1116,6 +1140,7 @@ const makeStyles = (colors: ThemeColors, reading: ReadingLayout) => StyleSheet.c
   },
   cell: { width: STRIP_CELL_WIDTH, minHeight: TEAMMATE_AVATAR.stripTarget, alignItems: 'center', gap: spacing.xs,
     paddingVertical: (TEAMMATE_AVATAR.stripTarget - STRIP_AVATAR_SIZE) / 2, borderRadius: radius.container },
+  cellFill: { borderRadius: radius.container },
   cellAvatar: { width: STRIP_AVATAR_SIZE, height: STRIP_AVATAR_SIZE },
   cellName: { width: STRIP_CELL_WIDTH, color: colors.textPrimary, fontSize: typeScale.caption, lineHeight: lineHeight.caption,
     fontWeight: fontWeight.medium, textAlign: 'center' },

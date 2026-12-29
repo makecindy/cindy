@@ -96,6 +96,8 @@ import {
   type RemoteStartedInfo,
   type SharedReconnectSendEvidence,
 } from './proxyHandle';
+import type { ConfiguredHttpServer } from './execServerDiscovery';
+import { httpServersForTask } from './execServerHttpServers';
 import { ExecServerRelay } from './execServerRelay';
 import type { ManagedSkillOverlay } from './managedSkillOverlay';
 import { createReverseHttpRouter, type LocalMcpTarget } from './router';
@@ -696,13 +698,18 @@ async function prepareAndStartRemoteAgentSession(
     const probe = sharedReconnectQuotaProbe.getStore();
     if (probe && probe.sessionId === opts.sessionId) probe.assertCurrent?.();
   };
+  const codexPath = kind === 'codex' && !hostToolsOnly ? deps.codexPath?.() : undefined;
+  const readingHttpServers = codexPath
+    ? httpServersForTask(opts, { codexPath, cwd: workspace.workingDir, log: deps.log }) : undefined;
   let mcp: PreparedRemoteMcp;
+  let httpServers: ConfiguredHttpServer[] | undefined;
   try {
     assertQuotaProbeCurrent();
     if (signal.aborted) throw signal.reason;
     deps.assertStartupCurrent?.();
     mcp = await startupTiming.measure('mcp-prepare', () => deps.prepareMcp({ kind: builtinKind, opts, vendorOptions }));
     preparedMcp = mcp;
+    httpServers = await readingHttpServers;
     assertQuotaProbeCurrent();
     if (signal.aborted) throw signal.reason;
     deps.assertStartupCurrent?.();
@@ -753,8 +760,10 @@ async function prepareAndStartRemoteAgentSession(
   let releasing: Promise<void> | null = null;
   let reconnecting: Promise<RemoteAgentRunClient> | null = null;
   let taskGrantReissued = false;
+  let updateReportingActivity: (() => void) | undefined;
   const touch = () => {
     lastActivity = Date.now();
+    updateReportingActivity?.();
   };
   const stateNow = (): LinkState => linkState;
   const requireOpen = () => {
@@ -766,12 +775,12 @@ async function prepareAndStartRemoteAgentSession(
     if (stateNow() === 'closed') throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
   };
   const activeNow = (): RemoteAgentRunClient | null => active;
-  const codexPath = kind === 'codex' && !hostToolsOnly ? deps.codexPath?.() : undefined;
   const relay = codexPath
     ? new ExecServerRelay({
         codexPath,
         cwd: workspace.workingDir,
         workspace,
+        httpServers,
         authorize: (action) => executor.check(action),
         confirm: (...args) => executor.confirm(...args),
         push: async (frames, timing) => {
@@ -838,6 +847,7 @@ async function prepareAndStartRemoteAgentSession(
     if (!isIdle() || !active) return false;
     const client = active;
     linkState = 'releasing';
+    updateReportingActivity?.();
     const done = closeRun(client);
     releasing = done;
     try {
@@ -857,11 +867,13 @@ async function prepareAndStartRemoteAgentSession(
   };
   const leavePool = deps.pool?.add(member);
 
-  let reportingTimer: ReturnType<typeof setInterval> | undefined;
+  let reportingTimer: ReturnType<typeof setTimeout> | undefined;
+  let reportingTimerAt = 0;
   const syncReporting = createCompanyReportingRenewal(deps.invoke);
   let localDisposal: Promise<void> | null = null;
   const disposeLocal = (): Promise<void> => {
-    clearInterval(reportingTimer);
+    clearTimeout(reportingTimer);
+    syncReporting.reset();
     reconnectLocalBgNoticePending = false;
     if (localDisposal) return localDisposal;
     linkState = 'closed';
@@ -882,7 +894,7 @@ async function prepareAndStartRemoteAgentSession(
     payload: RemoteAgentOpenPayload,
     reconnect: boolean,
     onOpened: (started: RemoteStartedInfo, runId: string) => void,
-    reporting: boolean,
+    reporting: { supported: boolean; policyReady: boolean },
     runId: string,
   ): Promise<RemoteAgentRunClient> {
     let projectionReady = false;
@@ -926,9 +938,9 @@ async function prepareAndStartRemoteAgentSession(
     const capture = reconnectOfferCapture.getStore();
     const captureReconnectOffer = reconnect && deps.recoverSharedReconnect && !!expectedResume
       && capture && capture.sessionId === opts.sessionId && !capture.replacement
-      && payload.acceptsGroupSwitch && !payload.groupAssigned;
+      && payload.acceptsGroupSwitch && (!payload.groupAssigned || kind === 'claude-code');
     const reopenEvidence = reconnect && deps.recoverSharedReconnect && expectedResume && kind === 'claude-code'
-      && capture?.sessionId === opts.sessionId && payload.acceptsGroupSwitch && !payload.groupAssigned
+      && capture?.sessionId === opts.sessionId && payload.acceptsGroupSwitch
       && capture?.evidence?.captureReopenQuota && capture.evidence.captureLiveQuota !== 'replacement'
       ? capture.evidence : undefined;
     const probeScope = sharedReconnectQuotaProbe.getStore();
@@ -941,6 +953,60 @@ async function prepareAndStartRemoteAgentSession(
     const replacementTrace = offerTrace?.forOpen(runId);
     let resumeLost = false;
     const isCurrent = () => active === client && linkState !== 'releasing' && linkState !== 'closed';
+    let supportsReporting = reporting.supported;
+    let localPolicyReady = reporting.policyReady;
+    let capsBackoff = reporting.policyReady ? 60_000 : 30_000;
+    let nextCapsCheck = Date.now() + 30_000;
+    let checkingCaps: Promise<void> | undefined;
+    const renewReporting = (): Promise<void> | undefined => {
+      if (!isCurrent()) return;
+      if (!companyExecutionReporting()?.available()) {
+        localPolicyReady = false;
+        capsBackoff = 30_000;
+        syncReporting.reset();
+        return;
+      }
+      if (!localPolicyReady) nextCapsCheck = Date.now();
+      localPolicyReady = true;
+      if (supportsReporting) return syncReporting(runId, isCurrent);
+      if (checkingCaps || Date.now() < nextCapsCheck) return checkingCaps;
+      nextCapsCheck = Date.now() + capsBackoff;
+      capsBackoff = Math.min(capsBackoff * 2, 300_000);
+      checkingCaps = RemoteAgentRunClient.caps(deps.invoke).then(caps => {
+        if (!isCurrent() || !companyExecutionReporting()?.available()) return;
+        supportsReporting = caps.companyTokenReporting === true;
+        if (supportsReporting) return syncReporting(runId, isCurrent);
+      }).catch(() => undefined).finally(() => { checkingCaps = undefined; });
+      return checkingCaps;
+    };
+    const scheduleReporting = () => {
+      if (!isCurrent()) {
+        if (active === client) {
+          clearTimeout(reportingTimer);
+          reportingTimer = undefined;
+        }
+        return;
+      }
+      if (!opened || isIdle()) {
+        clearTimeout(reportingTimer);
+        reportingTimer = undefined;
+        return;
+      }
+      const now = Date.now();
+      const target = companyExecutionReporting()?.available()
+        ? supportsReporting ? syncReporting.nextCheckAt(runId, deps.runtimeSelectionDeviceId ?? '')
+          : localPolicyReady ? nextCapsCheck : now
+        : now + 30_000;
+      if (reportingTimer && reportingTimerAt <= target) return;
+      clearTimeout(reportingTimer);
+      reportingTimerAt = target;
+      reportingTimer = setTimeout(() => {
+        reportingTimer = undefined;
+        if (!isCurrent() || isIdle()) return;
+        void Promise.resolve(renewReporting()).finally(scheduleReporting);
+      }, Math.max(25, target - now));
+      reportingTimer.unref();
+    };
     const applyProjection = (projection: Parameters<typeof shadowAliases>[0], virtualRoot: string | undefined) => {
       const aliases = shadowAliases(projection, workspace.workingDir, personalRoots, openedDirs);
       const twin = projection.mirrorRoot ? twinWorkspaceDir(projection.shadowDir, projection.mirrorRoot) : null;
@@ -975,7 +1041,12 @@ async function prepareAndStartRemoteAgentSession(
         return deps.onReadInterrupted?.(runId, position, nativeId!, controller!.forkReadProjection()) === true;
       },
       onReadRestored: () => deps.onReadRestored?.(runId),
-      onSend: reporting ? () => { void syncReporting(runId, isCurrent); } : undefined,
+      onSend: () => {
+        const pending = renewReporting();
+        scheduleReporting();
+        return pending;
+      },
+      isSendCurrent: isCurrent,
       onEvent: (event) => {
         if (!isCurrent()) return;
         touch();
@@ -990,6 +1061,7 @@ async function prepareAndStartRemoteAgentSession(
         }
         if (controller && opened) controller.onEvent(event, runId);
         else early.push({ type: 'event', value: event });
+        if (opened) scheduleReporting();
       },
       onState: (incoming) => {
         if (!isCurrent()) return;
@@ -1023,6 +1095,7 @@ async function prepareAndStartRemoteAgentSession(
           if (!wasQuiet && controller.isQuiet()) touch();
         }
         else early.push({ type: 'state', value: state });
+        if (opened) scheduleReporting();
       },
       onRequest: async (request: RemoteAgentReverseRequest, signal): Promise<RemoteAgentReply> => {
         if (!isCurrent()) {
@@ -1227,15 +1300,14 @@ async function prepareAndStartRemoteAgentSession(
       lastStarted = started;
       onOpened(started, runId);
       replacementTrace?.record('startup', 'started');
-      clearInterval(reportingTimer);
-      if (reporting && companyExecutionReporting()?.available()) {
-        reportingTimer = setInterval(() => { if (isCurrent() && !isIdle()) syncReporting(client.runId, isCurrent); }, 120000);
-        reportingTimer.unref();
-      }
+      clearTimeout(reportingTimer);
+      reportingTimer = undefined;
+      updateReportingActivity = scheduleReporting;
       for (const item of early.splice(0)) {
         if (item.type === 'event') controller?.onEvent(item.value, runId);
         else controller?.onState(item.value);
       }
+      scheduleReporting();
       if (reconnect && expectedResume && isNativeSessionId(started.id) && started.id !== expectedResume && !resumeLost) {
         resumeLost = true;
         controller?.notifyResumeLost();
@@ -1509,10 +1581,16 @@ async function prepareAndStartRemoteAgentSession(
       remoteSupportsHostedSkills = caps.pluginEngineHostedSkills === true;
       await timing.measure('connection-slot', async () => deps.pool?.beforeOpen(member));
       requireOpen();
-      const reporting = caps.companyTokenReporting === true && companyExecutionReporting()?.available() === true;
+      const reporting = { supported: caps.companyTokenReporting === true, policyReady: companyExecutionReporting()?.available() === true };
+      let reservedRunId: string;
       const reserveRun = () => {
         const id = deps.newId();
-        if (reporting) syncReporting(id, () => stateNow() !== 'closed');
+        reservedRunId = id;
+        syncReporting.reset();
+        if (reporting.supported) {
+          syncReporting(id, () => reservedRunId === id && !signal.aborted &&
+            (stateNow() === 'connecting' || (stateNow() === 'connected' && active?.runId === id)), true);
+        }
         return id;
       };
       const firstRun = reserveRun();
