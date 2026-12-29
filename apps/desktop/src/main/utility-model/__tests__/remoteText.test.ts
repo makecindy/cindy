@@ -144,3 +144,35 @@ it('never reopens a link closed while reading remote text', async () => {
   expect(link.direct).not.toHaveBeenCalled();
   expect(requests()).toHaveLength(3);
 });
+
+it('does not reconnect when the link closes between text polls', async () => {
+  const openRemoteLink = vi.fn();
+  invoke.mockResolvedValueOnce(ok({ ...caps, text: true }))
+    .mockResolvedValueOnce(ok({ accepted: true }))
+    .mockImplementationOnce(() => {
+      setImmediate(() => { link.epoch++; });
+      return ok({ text: '', done: false });
+    }).mockImplementationOnce(() => { openRemoteLink(); return ok({ text: 'late', done: true }); });
+  await expect(requestRemoteText('hello', options)).rejects.toThrow('closed');
+  expect(openRemoteLink).not.toHaveBeenCalled();
+  expect(link.direct, 'leave the job to expire on the host instead of sending release').not.toHaveBeenCalled();
+  expect(requests().map(request => request.action)).toEqual([undefined, 'start', 'read']);
+});
+
+it.each(['preSend', 'reply'])('stops a stale read at %s without releasing on another link', async stage => {
+  const onText = vi.fn();
+  const sent = vi.fn();
+  invoke.mockResolvedValueOnce(ok({ ...caps, text: true }))
+    .mockResolvedValueOnce(ok({ accepted: true }))
+    .mockImplementationOnce((_device, _channel, _args, { preSend }) => {
+      if (stage === 'preSend') link.epoch++;
+      preSend();
+      sent();
+      if (stage === 'reply') link.epoch++;
+      return ok({ text: 'late', done: true });
+    });
+  await expect(requestRemoteText('hello', { ...options, onText })).rejects.toThrow('closed');
+  expect(sent).toHaveBeenCalledTimes(stage === 'reply' ? 1 : 0);
+  expect(onText).not.toHaveBeenCalled();
+  expect(link.direct).not.toHaveBeenCalled();
+});

@@ -356,3 +356,33 @@ it.each(['hold', 'write'] as const)('retains the %s guard on result delivery dur
   await host.handle('a', start);
   await expect(host.handle('a', read)).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
 });
+
+it('reports skipped generation once without logging provider details or cancelled jobs', async () => {
+  const log = { info: vi.fn(), warn: vi.fn() };
+  const skipped = { ok: false, reason: 'no_candidate', attempts: [
+    { status: 'skipped', reason: 'api_key_missing', providerId: 'private detail' },
+  ] } as const;
+  const generate = vi.fn<GenerateRemoteText>().mockResolvedValue(skipped);
+  const host = setup(generate, { log });
+  for (let n = 0; n < 2; n++) {
+    await host.handle('a', start);
+    await expect(host.handle('a', read)).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
+  }
+  expect(log.warn).toHaveBeenCalledExactlyOnceWith('remote text failed', {
+    stage: 'generate', code: 'api_key_missing',
+  });
+  generate.mockResolvedValueOnce({ ok: true, text: 'ok' });
+  await host.handle('a', start);
+  expect(await host.handle('a', read)).toEqual({ text: 'ok', done: true });
+  await host.handle('a', release);
+  expect(log.info).toHaveBeenCalledWith('remote text recovered', { stage: 'generate' });
+  generate.mockImplementationOnce(async (_, { signal }) => {
+    await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+    return skipped;
+  });
+  await host.handle('a', start);
+  await host.handle('a', release);
+  await new Promise(resolve => setImmediate(resolve));
+  expect(generate).toHaveBeenCalledTimes(4);
+  expect(log.warn).toHaveBeenCalledOnce();
+});

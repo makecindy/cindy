@@ -4,6 +4,7 @@ import {
 } from '@cindy/device-link';
 import { usageTokenCount, type AuxiliaryTokens } from '../../shared/auxiliaryUsage.js';
 import { PROVIDER_GROUP_LOCAL_MEMBER_KEY } from '../../shared/providerGroup.js';
+import type { UtilityTextAttempt } from '../../shared/utilityTextResult.js';
 import type { UtilityTextUsageObserver } from './oneShotCandidatesCore.js';
 import type { RemoteAgentHostDeps } from '../remote-agent/host/runHost.js';
 
@@ -20,7 +21,7 @@ export type GenerateRemoteText = (
     onText: (text: string) => void;
     onUsage: UtilityTextUsageObserver;
   },
-) => Promise<{ ok: true; text: string } | { ok: false }>;
+) => Promise<{ ok: true; text: string } | { ok: false; attempts?: readonly Pick<UtilityTextAttempt, 'status' | 'reason'>[] }>;
 
 type Job = {
   controller: string;
@@ -42,6 +43,9 @@ export function createRemoteTextJobs(deps: RemoteAgentHostDeps) {
   function report(stage: Stage, error: unknown) {
     const code = error instanceof Error && 'code' in error && error.code === 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED'
       ? 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED' : 'REMOTE_AGENT_UNAVAILABLE';
+    warnOnce(stage, code);
+  }
+  function warnOnce(stage: Stage, code: string) {
     if (failures.get(stage) === code) return;
     failures.set(stage, code);
     deps.log?.warn('remote text failed', { stage, code });
@@ -142,10 +146,19 @@ export function createRemoteTextJobs(deps: RemoteAgentHostDeps) {
         beforeDispatch: async () => current(), onText: text => update(text.trim(), false),
         onUsage: (tokens, route) => recordUsage(tokens, route.model),
       });
-      if (result.ok) recovered('generate');
-      if (result.ok && !countedTurn) recordUsage({}, model, true);
-      if (result.ok) update(result.text, true);
-      else release(key, job);
+      if (!result.ok) {
+        const attempt = result.attempts?.at(-1);
+        if (!job.abort.signal.aborted && attempt?.status === 'skipped') {
+          const reason = attempt.reason;
+          const known = ['unsupported_transport', 'agent_unavailable', 'model_unavailable', 'not_authenticated',
+            'auth_probe_failed', 'api_key_missing', 'endpoint_missing'];
+          warnOnce('generate', known.includes(reason) ? reason : 'REMOTE_AGENT_UNAVAILABLE');
+        }
+        return release(key, job);
+      }
+      recovered('generate');
+      if (!countedTurn) recordUsage({}, model, true);
+      update(result.text, true);
     }
     void run().catch(error => {
       if (!job.abort.signal.aborted) report(stage, error);

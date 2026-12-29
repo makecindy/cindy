@@ -107,21 +107,21 @@ export async function requestRemoteText(prompt: string, options: Options): Promi
   const start = parseRemoteAgentRequest({ ...options, prompt, op: 'text', action: 'start', requestId });
   if (start.op !== 'text') throw new Error('REMOTE_TEXT_INVALID');
   const peer = connection(options.agentDeviceId, options, 60_000);
-  let releaseAccess: (() => void) | undefined;
+  let checkOriginalLink: (() => void) | undefined;
   try {
     return await peer.run(async () => {
       await peer.probe();
       peer.check();
       if (options.beforeDispatch && !await options.beforeDispatch()) throw new Error('REMOTE_TEXT_UNAVAILABLE');
       peer.check();
-      releaseAccess = captureRemoteControlTargetAccess(options.agentDeviceId);
+      checkOriginalLink = captureRemoteControlTargetAccess(options.agentDeviceId);
       const accepted = await peer.invoke(start);
       if (!accepted || typeof accepted !== 'object' || !('accepted' in accepted) || accepted.accepted !== true) {
         throw new Error('REMOTE_TEXT_INVALID');
       }
       let result = '';
       for (;;) {
-        const reply = await peer.invoke({ op: 'text', action: 'read', requestId, offset: result.length });
+        const reply = await peer.invoke({ op: 'text', action: 'read', requestId, offset: result.length }, checkOriginalLink);
         peer.check();
         if (!reply || typeof reply !== 'object' || !('text' in reply) || !('done' in reply)
           || typeof reply.done !== 'boolean' || typeof reply.text !== 'string'
@@ -137,6 +137,6 @@ export async function requestRemoteText(prompt: string, options: Options): Promi
       }
     });
   } finally {
-    if (releaseAccess) void peer.invoke({ op: 'text', action: 'release', requestId }, releaseAccess).catch(() => undefined);
+    if (checkOriginalLink) void peer.invoke({ op: 'text', action: 'release', requestId }, checkOriginalLink).catch(() => undefined);
   }
 }
