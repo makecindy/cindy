@@ -1843,8 +1843,8 @@ it('preserves custom automatic smart provider names on mobile without scrubbing 
 
 it('clears staged safety-refusal model state when detaching a mobile Smart Routing route', async () => {
   const source = readFileSync(new URL('../../app/sessions/[sessionId].tsx', import.meta.url), 'utf8');
-  const stageStart = source.indexOf('  const switchSessionByModelGroup = useCallback(');
-  const detachStart = source.indexOf('  const detachSessionModelGroup = useCallback(');
+  const stageStart = source.indexOf('  const switchSessionByModelGroup = async (');
+  const detachStart = source.indexOf('  const detachSessionModelGroup = async (');
   const detachEnd = source.indexOf('  const updatePendingRouteDeferredEffort =', detachStart);
   const snippet = [
     source.slice(stageStart, detachStart),
