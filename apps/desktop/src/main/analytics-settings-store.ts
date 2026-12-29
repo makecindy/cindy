@@ -35,6 +35,7 @@ const store = createAnalyticsPreferenceStore(settingsFilePath, log);
 
 type RecordProbe = 'none' | 'valid' | 'invalid';
 let recordProbe: RecordProbe | null = null;
+let lastRefreshInvalid = false;
 
 const BOOLEAN_FIELDS = [
   'privacyConsentAccepted',
@@ -100,6 +101,7 @@ function probeRecordOnce(): RecordProbe {
 
 function refreshProbeAfterWrite(): void {
   recordProbe = store.readState().isCustomized ? 'valid' : 'none';
+  lastRefreshInvalid = false;
 }
 
 export function isAnalyticsConsentRecordReadable(): boolean {
@@ -114,12 +116,14 @@ export function readAnalyticsSettings(): AnalyticsSettings {
 
 export function refreshAnalyticsSettingsFromDisk(): void {
   probeRecordOnce();
+  lastRefreshInvalid = probeSettingsFileNow() === 'invalid';
   store.invalidateIfChanged();
 }
 
 export function acknowledgeConsent(): void {
   store.invalidateIfChanged();
   recordProbe = probeSettingsFileNow();
+  lastRefreshInvalid = recordProbe === 'invalid';
   if (recordProbe !== 'valid' || !store.read().privacyConsentAccepted) throw new Error('Consent receipt unavailable');
 }
 
@@ -143,13 +147,13 @@ export function isReportingBuild(): boolean {
 }
 
 export function isAnalyticsAllowed(): boolean {
-  probeRecordOnce();
+  if (probeRecordOnce() === 'invalid' || lastRefreshInvalid) return false;
   if (!isReportingBuild()) return false;
   return analyticsConsentGranted(store.read());
 }
 
 export function isAnalyticsAllowedInMemory(): boolean {
-  if (recordProbe !== 'valid' || !isReportingBuild()) return false;
+  if (recordProbe !== 'valid' || lastRefreshInvalid || !isReportingBuild()) return false;
   const record = analyticsRecord(store.readCachedOverrides());
   return record?.privacyConsentAccepted === true && (record.analyticsEnabled ?? DEFAULTS.analyticsEnabled) === true;
 }
@@ -220,6 +224,7 @@ export function clearAnalyticsEnabledOverride(): AnalyticsSettings {
 export function resetAnalyticsSettings(): AnalyticsSettings {
   const value = store.reset();
   recordProbe = 'none';
+  lastRefreshInvalid = false;
   return value;
 }
 
@@ -231,6 +236,7 @@ export const __testing = {
   classifyAnalyticsContent,
   resetProbe(): void {
     recordProbe = null;
+    lastRefreshInvalid = false;
   },
   probe: () => recordProbe,
 };

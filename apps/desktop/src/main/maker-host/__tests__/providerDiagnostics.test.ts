@@ -1149,6 +1149,19 @@ describe('runProviderProbe（注入 fetch，不联网）', () => {
     expect(r).toMatchObject({ ok: false, code: 'UPSTREAM_ERROR', status: 200 });
   });
 
+  it.each([
+    { type: 'rate_limit_error', message: 'all accounts are cooling down' },
+    { code: 'rate_limit_exceeded', type: 'insufficient_quota' },
+  ])('reports a rate limit from the first SSE error frame ($type)', async error => {
+    const result = await runProviderProbe(
+      { agent: 'codex', baseUrl: 'https://x.example', modelId: 'm', apiKey: 'k', wireProtocol: 'openai-chat' },
+      async () => new Response(`data: ${JSON.stringify({ error })}\n\n`, {
+        headers: { 'content-type': 'text/event-stream' },
+      }),
+    );
+    expect(result).toMatchObject({ ok: false, code: 'RATE_LIMITED', status: 200 });
+  });
+
   it('openai-chat 探测:200 SSE 无 data 帧 → WIRE_INCOMPATIBLE', async () => {
     const r = await runProviderProbe(
       {

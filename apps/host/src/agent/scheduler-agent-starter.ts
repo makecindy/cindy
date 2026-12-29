@@ -83,6 +83,7 @@ export function createHostScheduleAgentStarter(deps: {
       runtimeSelectionDeviceId: deviceId,
       readProviderGroupBinding: deps.readProviderGroupBinding,
       ...(groupAssigned ? { groupAssigned: true } : {}),
+      startupSignal: options.startupSignal,
       assertStartupCurrent: assertAccess,
       attachmentPreservation: sessionId => attachmentPreservation(sessionId, assertAccess),
       attachmentStorageRoots,

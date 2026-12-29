@@ -1,7 +1,13 @@
 import { WORKTREE_RESERVATION_CONFLICT_REASON } from '@cindy/maker-shared/worktree-paths';
 import { isAcpInlineMediaLimit } from '../../../shared/inputError';
 import type { TFunction } from 'i18next';
-import { CONTEXT_OVERFLOW_REASON, PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON, isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
+import {
+  CONTEXT_OVERFLOW_REASON,
+  PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE,
+  PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON,
+  isContextOverflowErrorMessage,
+  isContextOverflowReason,
+} from '@cindy/maker-shared/context-overflow-error';
 import { providerErrorExplanation } from '@/utils/streamInterruptError';
 import { isInputItemLimitError } from '@/utils/upstreamStatusError';
 import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
@@ -14,6 +20,7 @@ import {
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
   isAcpAccountLicenseRequiredError,
   isAcpSourceUnavailableError,
+  isAcpSpeedUnavailableError,
   isAcpPluginUpdateInterruption,
   isAcpTransientExecutorStepErrorMessage,
   isAcpAccountVerificationRequiredError,
@@ -97,7 +104,9 @@ export function localizeReconnectStall(t: TFunction, handoff?: ReconnectHandoff)
 }
 
 export function isInputLimitGuidance(key: string | undefined): boolean {
-  return key === 'chat.errorBanner.contextOverflow' || key === 'chat.errorBanner.inputItemLimit';
+  return key === 'chat.errorBanner.contextOverflow'
+    || key === 'chat.errorBanner.piContextWindowEstimate'
+    || key === 'chat.errorBanner.inputItemLimit';
 }
 
 export function requiresDifferentModel(key: string | undefined): boolean {
@@ -117,6 +126,7 @@ export function errorReasonI18nKey(reason: string | null | undefined, message: s
     return 'newChat.sourceDisconnected.description';
   }
   if (isAcpPluginUpdateInterruption(message, reason)) return 'chat.errorBanner.acpPluginUpdateInterrupted';
+  if (isAcpSpeedUnavailableError(message)) return 'chat.errorBanner.acpSpeedUnavailable';
   if (isAcpInlineMediaLimit(message, reason)) return 'chat.errorBanner.acpInlineMediaLimit';
   if (isAcpTransientExecutorStepErrorMessage(message, reason)) return 'chat.errorBanner.acpExecutorStepInterrupted';
   if (message.startsWith('provider-rejected-before-dispatch: [ACP_IMAGE_PROMPT_TOO_LARGE] ')) {
@@ -139,6 +149,9 @@ export function errorReasonI18nKey(reason: string | null | undefined, message: s
   }
   if (message.startsWith('provider-rejected-before-dispatch: Provider rejected the Session send before dispatch: ')) {
     return 'chat.errorBanner.messageNotSent';
+  }
+  if (reason === CONTEXT_OVERFLOW_REASON && message === PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE) {
+    return 'chat.errorBanner.piContextWindowEstimate';
   }
   if ((!reason || isContextOverflowReason(reason)) && isRemoteCompactEncryptedContentError(message, reason)) {
     return 'chat.errorBanner.remoteCompactEncryptedContent';
