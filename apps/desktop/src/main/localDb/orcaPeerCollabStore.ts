@@ -347,9 +347,12 @@ export interface OrcaPeerCollabStore {
     summaryMaxChars?: number;
     includeLinks?: boolean;
     includeDisconnectPreview?: boolean;
+    disconnectPreviewPairKeys?: string[];
     excludeMessageIds?: string[];
     confirmedQueuedMessageIds?: string[];
     restoredQueueSessionIds?: string[];
+    unavailableQueueSessionIds?: string[];
+    checkedQueueSessionIds?: string[];
   }): Promise<{ ok: true; data: OrcaBoardSnapshotPageTxData } | { ok: false; errorCode: string; message: string }>;
   listBoardDelta(params: {
     teamId: string;
@@ -759,12 +762,21 @@ export function createOrcaPeerCollabStore(
         ...(params.summaryMaxChars !== undefined ? { summaryMaxChars: params.summaryMaxChars } : {}),
         ...(params.includeLinks !== undefined ? { includeLinks: params.includeLinks } : {}),
         ...(params.includeDisconnectPreview ? { includeDisconnectPreview: true } : {}),
+        ...(params.disconnectPreviewPairKeys !== undefined
+          ? { disconnectPreviewPairKeys: params.disconnectPreviewPairKeys }
+          : {}),
         ...(params.excludeMessageIds?.length ? { excludeMessageIds: params.excludeMessageIds } : {}),
         ...(params.confirmedQueuedMessageIds?.length
           ? { confirmedQueuedMessageIds: params.confirmedQueuedMessageIds }
           : {}),
         ...(params.restoredQueueSessionIds !== undefined
           ? { restoredQueueSessionIds: params.restoredQueueSessionIds }
+          : {}),
+        ...(params.unavailableQueueSessionIds?.length
+          ? { unavailableQueueSessionIds: params.unavailableQueueSessionIds }
+          : {}),
+        ...(params.checkedQueueSessionIds !== undefined
+          ? { checkedQueueSessionIds: params.checkedQueueSessionIds }
           : {}),
       });
       if (!res.ok) {

@@ -149,6 +149,13 @@ export interface OrcaBoardLiveQueueOverlay {
   updatedAt: number;
 }
 
+export type OrcaBoardDisconnectPreviewUnavailableReason = 'QUEUE_EVIDENCE_UNAVAILABLE';
+
+export interface OrcaBoardPairRef {
+  memberASessionId: string;
+  memberBSessionId: string;
+}
+
 export interface OrcaBoardPairDisconnectPreview {
   pairKey: string;
   memberASessionId: string;
@@ -156,6 +163,7 @@ export interface OrcaBoardPairDisconnectPreview {
   voidableMessageIds: string[];
   uncertainMessageIds: string[];
   inFlightMessageIds: string[];
+  unavailableReason?: OrcaBoardDisconnectPreviewUnavailableReason;
 }
 
 export interface OrcaBoardLinkExpectedState {

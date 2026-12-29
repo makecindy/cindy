@@ -8,6 +8,7 @@ import type {
   OrcaBoardLiveQueueResponse,
   OrcaBoardMessageDetailResponse,
   OrcaBoardPageCursor,
+  OrcaBoardPairRef,
   OrcaBoardPendingReviewsResponse,
   OrcaBoardSetTeamLinksResponse,
   OrcaBoardSnapshotResponse,
@@ -32,6 +33,7 @@ export interface OrcaPeerCollabBoardSnapshotRequest {
   includeLinks?: boolean;
   includeLiveQueue?: boolean;
   includeDisconnectPreview?: boolean;
+  disconnectPreviewPairs?: OrcaBoardPairRef[];
 }
 
 export interface OrcaPeerCollabBoardDeltaRequest {
@@ -146,6 +148,24 @@ function parseExpectedIdList(raw: unknown): string[] | undefined | null {
   return parsed;
 }
 
+function parseDisconnectPreviewPairs(raw: unknown): OrcaBoardPairRef[] | undefined | null {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || raw.length > 500) return null;
+  const parsed: OrcaBoardPairRef[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+    const obj = item as Record<string, unknown>;
+    if (!isNonBlankString(obj.memberASessionId) || !isNonBlankString(obj.memberBSessionId)) {
+      return null;
+    }
+    const a = obj.memberASessionId.trim();
+    const b = obj.memberBSessionId.trim();
+    if (a === b) return null;
+    parsed.push({ memberASessionId: a, memberBSessionId: b });
+  }
+  return parsed;
+}
+
 export function createOrcaPeerCollabIpcCore(deps: OrcaPeerCollabIpcCoreDeps) {
   return {
     getSettings(): OrcaPeerCollabSettingsView {
@@ -198,6 +218,8 @@ export function createOrcaPeerCollabIpcCore(deps: OrcaPeerCollabIpcCoreDeps) {
       }
       const beforeCursor = parsePageCursor(obj.beforeCursor);
       if (beforeCursor === null) return invalidParams('Invalid beforeCursor');
+      const disconnectPreviewPairs = parseDisconnectPreviewPairs(obj.disconnectPreviewPairs);
+      if (disconnectPreviewPairs === null) return invalidParams('Invalid disconnectPreviewPairs');
       return hub.getBoardSnapshot({
         teamId: obj.teamId,
         callerSessionId: obj.callerSessionId,
@@ -211,6 +233,7 @@ export function createOrcaPeerCollabIpcCore(deps: OrcaPeerCollabIpcCoreDeps) {
         ...(typeof obj.includeDisconnectPreview === 'boolean'
           ? { includeDisconnectPreview: obj.includeDisconnectPreview }
           : {}),
+        ...(disconnectPreviewPairs !== undefined ? { disconnectPreviewPairs } : {}),
       });
     },
 

@@ -1,16 +1,4 @@
-import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
-
-const dbInstanceIds = new WeakMap<Database.Database, string>();
-
-function getDbInstanceId(db: Database.Database): string {
-  let id = dbInstanceIds.get(db);
-  if (!id) {
-    id = randomUUID();
-    dbInstanceIds.set(db, id);
-  }
-  return id;
-}
 
 export type OrcaBoardResetReason =
   | 'db_instance_changed'
@@ -30,6 +18,7 @@ export interface OrcaPairDisconnectPreview {
   voidableMessageIds: string[];
   uncertainMessageIds: string[];
   inFlightMessageIds: string[];
+  unavailableReason?: 'QUEUE_EVIDENCE_UNAVAILABLE';
 }
 
 export interface OrcaLinkExpectedState {
@@ -467,9 +456,12 @@ export type OrcaPeerCollabTxArgs =
       summaryMaxChars?: number;
       includeLinks?: boolean;
       includeDisconnectPreview?: boolean;
+      disconnectPreviewPairKeys?: string[];
       excludeMessageIds?: string[];
       confirmedQueuedMessageIds?: string[];
       restoredQueueSessionIds?: string[];
+      unavailableQueueSessionIds?: string[];
+      checkedQueueSessionIds?: string[];
     }
   | {
       action: 'listBoardDelta';
@@ -4243,7 +4235,21 @@ export function runOrcaPeerCollabTransaction(
       const boardEpoch = Number(teamRow.board_epoch ?? 1);
       const teamCreatedAt = Number(teamRow.created_at ?? 0);
       const teamStatus = String(teamRow.status ?? 'active');
-      const dbInstanceId = getDbInstanceId(db);
+      const dbInstanceIdsSym = Symbol.for('cindy.orcaPeerCollab.dbInstanceIds');
+      const globalHolder = globalThis as Record<symbol, WeakMap<Database.Database, string> | undefined>;
+      let dbInstanceMap = globalHolder[dbInstanceIdsSym];
+      if (!dbInstanceMap) {
+        dbInstanceMap = new WeakMap<Database.Database, string>();
+        globalHolder[dbInstanceIdsSym] = dbInstanceMap;
+      }
+      let dbInstanceId = dbInstanceMap.get(db);
+      if (!dbInstanceId) {
+        dbInstanceId =
+          typeof globalThis.crypto?.randomUUID === 'function'
+            ? globalThis.crypto.randomUUID()
+            : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+        dbInstanceMap.set(db, dbInstanceId);
+      }
 
       const readAllAuthorizedLinks = (): OrcaTeamLinkRecord[] => {
         const linkRows =
@@ -4369,11 +4375,28 @@ export function runOrcaPeerCollabTransaction(
             args.restoredQueueSessionIds !== undefined
               ? new Set(normalizeIdList(args.restoredQueueSessionIds))
               : undefined;
+          const unavailableQueueSessions = new Set(normalizeIdList(args.unavailableQueueSessionIds));
+          const checkedQueueSessions =
+            args.checkedQueueSessionIds !== undefined
+              ? new Set(normalizeIdList(args.checkedQueueSessionIds))
+              : undefined;
+          const requestedPairKeys =
+            args.disconnectPreviewPairKeys !== undefined
+              ? new Set(normalizeIdList(args.disconnectPreviewPairKeys))
+              : null;
           const plainQueuedCache = new Map<string, Set<string>>();
           disconnectPreviewByPair = {};
+          let hasQueryablePair = false;
           for (const link of allAuthorizedLinks ?? []) {
             if (link.status !== 'active') continue;
             const pairKey = `${link.memberASessionId}::${link.memberBSessionId}`;
+            if (requestedPairKeys !== null && !requestedPairKeys.has(pairKey)) continue;
+            const sessionUnavailable =
+              unavailableQueueSessions.has(link.memberASessionId)
+              || unavailableQueueSessions.has(link.memberBSessionId)
+              || (checkedQueueSessions !== undefined
+                && (!checkedQueueSessions.has(link.memberASessionId)
+                  || !checkedQueueSessions.has(link.memberBSessionId)));
             disconnectPreviewByPair[pairKey] = {
               pairKey,
               memberASessionId: link.memberASessionId,
@@ -4381,49 +4404,70 @@ export function runOrcaPeerCollabTransaction(
               voidableMessageIds: [],
               uncertainMessageIds: [],
               inFlightMessageIds: [],
+              ...(sessionUnavailable ? { unavailableReason: 'QUEUE_EVIDENCE_UNAVAILABLE' as const } : {}),
             };
+            if (!sessionUnavailable) {
+              hasQueryablePair = true;
+            }
           }
-          const activePeerRows =
-            args.callerRole === 'lead'
-              ? (db
-                  .prepare(
-                    `SELECT id, team_id, sender_session_id, recipient_session_id, delivery_status
-                     FROM orca_team_messages
-                     WHERE team_id = ? AND channel_kind = 'peer'
-                       AND delivery_status IN ('pending', 'queued')`,
-                  )
-                  .all(args.teamId) as Record<string, unknown>[])
-              : (db
-                  .prepare(
-                    `SELECT id, team_id, sender_session_id, recipient_session_id, delivery_status
-                     FROM orca_team_messages
-                     WHERE team_id = ? AND channel_kind = 'peer'
-                       AND delivery_status IN ('pending', 'queued')
-                       AND (sender_session_id = ? OR recipient_session_id = ?)`,
-                  )
-                  .all(args.teamId, args.callerSessionId, args.callerSessionId) as Record<string, unknown>[]);
-          for (const row of activePeerRows) {
-            const pair = orderPair(String(row.sender_session_id), String(row.recipient_session_id));
-            if (!pair) continue;
-            const pairKey = `${pair[0]}::${pair[1]}`;
-            const bucket = disconnectPreviewByPair[pairKey];
-            if (!bucket) continue;
-            const rowId = String(row.id);
-            const cls = classifyDisconnectRow(row, {
-              excluded,
-              confirmedQueued,
-              restoredQueueSessions,
-              plainQueuedCache,
-              strictEvidence: true,
-            });
-            if (cls === 'voidable') bucket.voidableMessageIds.push(rowId);
-            else if (cls === 'uncertain') bucket.uncertainMessageIds.push(rowId);
-            else if (cls === 'excluded_in_flight') bucket.inFlightMessageIds.push(rowId);
-          }
-          for (const bucket of Object.values(disconnectPreviewByPair)) {
-            bucket.voidableMessageIds.sort();
-            bucket.uncertainMessageIds.sort();
-            bucket.inFlightMessageIds.sort();
+          if (hasQueryablePair) {
+            const activePeerRows =
+              args.callerRole === 'lead'
+                ? (db
+                    .prepare(
+                      `SELECT id, team_id, sender_session_id, recipient_session_id, delivery_status
+                       FROM orca_team_messages
+                       WHERE team_id = ? AND channel_kind = 'peer'
+                         AND delivery_status IN ('pending', 'queued')`,
+                    )
+                    .all(args.teamId) as Record<string, unknown>[])
+                : (db
+                    .prepare(
+                      `SELECT id, team_id, sender_session_id, recipient_session_id, delivery_status
+                       FROM orca_team_messages
+                       WHERE team_id = ? AND channel_kind = 'peer'
+                         AND delivery_status IN ('pending', 'queued')
+                         AND (sender_session_id = ? OR recipient_session_id = ?)`,
+                    )
+                    .all(args.teamId, args.callerSessionId, args.callerSessionId) as Record<string, unknown>[]);
+            for (const row of activePeerRows) {
+              const pair = orderPair(String(row.sender_session_id), String(row.recipient_session_id));
+              if (!pair) continue;
+              const pairKey = `${pair[0]}::${pair[1]}`;
+              const bucket = disconnectPreviewByPair[pairKey];
+              if (!bucket || bucket.unavailableReason) continue;
+              const rowId = String(row.id);
+              try {
+                const cls = classifyDisconnectRow(row, {
+                  excluded,
+                  confirmedQueued,
+                  restoredQueueSessions,
+                  plainQueuedCache,
+                  strictEvidence: true,
+                });
+                if (cls === 'voidable') bucket.voidableMessageIds.push(rowId);
+                else if (cls === 'uncertain') bucket.uncertainMessageIds.push(rowId);
+                else if (cls === 'excluded_in_flight') bucket.inFlightMessageIds.push(rowId);
+              } catch (err) {
+                if (
+                  err instanceof RollbackResultError
+                  && !err.payload.ok
+                  && err.payload.errorCode === 'QUEUE_EVIDENCE_UNAVAILABLE'
+                ) {
+                  bucket.voidableMessageIds.length = 0;
+                  bucket.uncertainMessageIds.length = 0;
+                  bucket.inFlightMessageIds.length = 0;
+                  bucket.unavailableReason = 'QUEUE_EVIDENCE_UNAVAILABLE';
+                } else {
+                  throw err;
+                }
+              }
+            }
+            for (const bucket of Object.values(disconnectPreviewByPair)) {
+              bucket.voidableMessageIds.sort();
+              bucket.uncertainMessageIds.sort();
+              bucket.inFlightMessageIds.sort();
+            }
           }
         }
         return {

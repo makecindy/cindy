@@ -12,6 +12,7 @@ import type {
   OrcaBoardMessageDetailResponse,
   OrcaBoardMessageSummary,
   OrcaBoardPageCursor,
+  OrcaBoardPairRef,
   OrcaBoardPendingReviewItem,
   OrcaBoardPendingReviewsResponse,
   OrcaBoardReviewNoticePairSummary,
@@ -493,6 +494,7 @@ export interface OrcaPeerCollabHub {
     includeLinks?: boolean;
     includeLiveQueue?: boolean;
     includeDisconnectPreview?: boolean;
+    disconnectPreviewPairs?: OrcaBoardPairRef[];
   }): Promise<OrcaBoardSnapshotResponse | OrcaBoardErrorResponse>;
   syncBoardDelta(params: {
     teamId: string;
@@ -2309,21 +2311,31 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
 
   async function collectDisconnectQueueEvidence(
     sessionIds: Iterable<string>,
-    opts?: { strict?: boolean },
+    opts?: { strict?: boolean; isolateSessionErrors?: boolean },
   ): Promise<{
     excludeMessageIds: string[];
     confirmedQueuedMessageIds: string[];
     restoredQueueSessionIds: string[];
+    unavailableQueueSessionIds: string[];
   }> {
     const strict = opts?.strict === true;
+    const isolateSessionErrors = opts?.isolateSessionErrors === true;
     const uniqueSessions = [...new Set(sessionIds)].filter((sid) => typeof sid === 'string' && sid.length > 0);
     const coordinator = deps.getCoordinator();
+    const exclude = new Set<string>([...pendingDeliveryConfirmations.keys(), ...inFlightPeerDispatches]);
+    const confirmedQueued = new Set<string>();
+    const restoredQueueSessions = new Set<string>();
+    const unavailableQueueSessions = new Set<string>();
+
     for (const sid of uniqueSessions) {
+      let sessionFailed = false;
       if (coordinator?.awaitLatestSnapshotPersistence) {
         try {
           await coordinator.awaitLatestSnapshotPersistence(sid);
         } catch (err) {
-          if (strict) {
+          if (isolateSessionErrors) {
+            sessionFailed = true;
+          } else if (strict) {
             throw new Error(
               err instanceof Error && err.message
                 ? `Queue snapshot persistence unavailable: ${err.message}`
@@ -2332,11 +2344,13 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
           }
         }
       }
-      if (deps.awaitQueuePersistence) {
+      if (!sessionFailed && deps.awaitQueuePersistence) {
         try {
           await deps.awaitQueuePersistence(sid);
         } catch (err) {
-          if (strict) {
+          if (isolateSessionErrors) {
+            sessionFailed = true;
+          } else if (strict) {
             throw new Error(
               err instanceof Error && err.message
                 ? `Queue persistence unavailable: ${err.message}`
@@ -2345,22 +2359,24 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
           }
         }
       }
-    }
-    const exclude = new Set<string>([...pendingDeliveryConfirmations.keys(), ...inFlightPeerDispatches]);
-    const confirmedQueued = new Set<string>();
-    const restoredQueueSessions = new Set<string>();
-    if (coordinator) {
-      for (const sid of uniqueSessions) {
+      if (sessionFailed) {
+        unavailableQueueSessions.add(sid);
+        continue;
+      }
+      if (coordinator) {
         try {
-          for (const id of coordinator.getInFlightPeerDeliveryClientIds(sid)) {
-            exclude.add(id);
-          }
-          const plain = coordinator.getPlainQueuedPeerDeliveryClientIds(sid);
-          if (plain !== null) {
+          const sessionInFlight = [...coordinator.getInFlightPeerDeliveryClientIds(sid)];
+          const sessionPlain = coordinator.getPlainQueuedPeerDeliveryClientIds(sid);
+          for (const id of sessionInFlight) exclude.add(id);
+          if (sessionPlain !== null) {
             restoredQueueSessions.add(sid);
-            for (const id of plain) confirmedQueued.add(id);
+            for (const id of sessionPlain) confirmedQueued.add(id);
           }
         } catch (err) {
+          if (isolateSessionErrors) {
+            unavailableQueueSessions.add(sid);
+            continue;
+          }
           if (strict) {
             throw new Error(
               err instanceof Error && err.message
@@ -2376,6 +2392,7 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
       excludeMessageIds: [...exclude],
       confirmedQueuedMessageIds: [...confirmedQueued],
       restoredQueueSessionIds: [...restoredQueueSessions],
+      unavailableQueueSessionIds: [...unavailableQueueSessions],
     };
   }
 
@@ -6040,6 +6057,13 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
     };
   }
 
+  function canonicalBoardPairKey(a: string, b: string): string | null {
+    const left = a.trim();
+    const right = b.trim();
+    if (!left || !right || left === right) return null;
+    return left < right ? `${left}::${right}` : `${right}::${left}`;
+  }
+
   async function getBoardSnapshot(params: {
     teamId: string;
     callerSessionId: string;
@@ -6051,51 +6075,108 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
     includeLinks?: boolean;
     includeLiveQueue?: boolean;
     includeDisconnectPreview?: boolean;
+    disconnectPreviewPairs?: OrcaBoardPairRef[];
   }): Promise<OrcaBoardSnapshotResponse | OrcaBoardErrorResponse> {
     const auth = await authorizeBoardCaller(params);
     if (!auth.ok) return auth;
-    let previewEvidence:
-      | {
-          excludeMessageIds: string[];
-          confirmedQueuedMessageIds: string[];
-          restoredQueueSessionIds: string[];
+    let requestedPairKeys: string[] | undefined;
+    if (params.includeDisconnectPreview && params.disconnectPreviewPairs !== undefined) {
+      const pairKeySet = new Set<string>();
+      for (const pair of params.disconnectPreviewPairs) {
+        const key = canonicalBoardPairKey(pair.memberASessionId, pair.memberBSessionId);
+        if (!key) {
+          return {
+            ok: false,
+            errorCode: 'INVALID_PARAMS',
+            message: 'Invalid disconnectPreviewPairs entry',
+          };
         }
-      | undefined;
-    if (params.includeDisconnectPreview) {
-      const candidateSessions = auth.roster.workers.map((w) => w.sessionId);
-      try {
-        previewEvidence = await collectDisconnectQueueEvidence(candidateSessions, { strict: true });
-      } catch (err) {
-        return {
-          ok: false,
-          errorCode: 'QUEUE_EVIDENCE_UNAVAILABLE',
-          message:
-            err instanceof Error && err.message
-              ? err.message
-              : 'Queue evidence could not be read reliably',
-        };
+        pairKeySet.add(key);
+      }
+      requestedPairKeys = [...pairKeySet].sort();
+    }
+    const excludeSet = new Set<string>([...pendingDeliveryConfirmations.keys(), ...inFlightPeerDispatches]);
+    const confirmedQueuedSet = new Set<string>();
+    const restoredQueueSessionSet = new Set<string>();
+    const unavailableQueueSessionSet = new Set<string>();
+    const checkedQueueSessionSet = new Set<string>();
+    const mergePreviewEvidence = async (sessionIds: Iterable<string>) => {
+      const toCheck: string[] = [];
+      for (const sid of sessionIds) {
+        if (!sid || checkedQueueSessionSet.has(sid)) continue;
+        checkedQueueSessionSet.add(sid);
+        toCheck.push(sid);
+      }
+      if (toCheck.length === 0) return;
+      const evidence = await collectDisconnectQueueEvidence(toCheck, { isolateSessionErrors: true });
+      for (const id of evidence.excludeMessageIds) excludeSet.add(id);
+      for (const id of evidence.confirmedQueuedMessageIds) confirmedQueuedSet.add(id);
+      for (const id of excludeSet) confirmedQueuedSet.delete(id);
+      for (const sid of evidence.restoredQueueSessionIds) restoredQueueSessionSet.add(sid);
+      for (const sid of evidence.unavailableQueueSessionIds) {
+        unavailableQueueSessionSet.add(sid);
+        restoredQueueSessionSet.delete(sid);
+      }
+    };
+    if (params.includeDisconnectPreview && (requestedPairKeys === undefined || requestedPairKeys.length > 0)) {
+      const activeLinks = await deps.store.listLinks({
+        teamId: params.teamId,
+        activeOnly: true,
+        ...(params.callerRole === 'worker' ? { memberSessionId: params.callerSessionId } : {}),
+      });
+      const requestedPairKeySet = requestedPairKeys ? new Set(requestedPairKeys) : null;
+      const candidateSessions = new Set<string>();
+      for (const link of activeLinks) {
+        if (link.status !== 'active') continue;
+        const key = `${link.memberASessionId}::${link.memberBSessionId}`;
+        if (requestedPairKeySet !== null && !requestedPairKeySet.has(key)) continue;
+        candidateSessions.add(link.memberASessionId);
+        candidateSessions.add(link.memberBSessionId);
+      }
+      await mergePreviewEvidence(candidateSessions);
+    }
+    const readSnapshotPage = () =>
+      deps.store.getBoardSnapshotPage({
+        teamId: params.teamId,
+        callerSessionId: params.callerSessionId,
+        callerRole: params.callerRole,
+        ...(params.channelKind ? { channelKind: params.channelKind } : {}),
+        ...(params.limit !== undefined ? { limit: params.limit } : {}),
+        ...(params.beforeCursor ? { beforeCursor: params.beforeCursor } : {}),
+        ...(params.summaryMaxChars !== undefined ? { summaryMaxChars: params.summaryMaxChars } : {}),
+        ...(params.includeLinks !== undefined ? { includeLinks: params.includeLinks } : {}),
+        ...(params.includeDisconnectPreview ? { includeDisconnectPreview: true } : {}),
+        ...(requestedPairKeys !== undefined ? { disconnectPreviewPairKeys: requestedPairKeys } : {}),
+        ...(params.includeDisconnectPreview && excludeSet.size > 0
+          ? { excludeMessageIds: [...excludeSet] }
+          : {}),
+        ...(params.includeDisconnectPreview && confirmedQueuedSet.size > 0
+          ? { confirmedQueuedMessageIds: [...confirmedQueuedSet] }
+          : {}),
+        ...(params.includeDisconnectPreview
+          ? {
+              restoredQueueSessionIds: [...restoredQueueSessionSet],
+              unavailableQueueSessionIds: [...unavailableQueueSessionSet],
+              checkedQueueSessionIds: [...checkedQueueSessionSet],
+            }
+          : {}),
+      });
+    let page = await readSnapshotPage();
+    if (page.ok && params.includeDisconnectPreview && page.data.disconnectPreviewByPair) {
+      const missingSessions = new Set<string>();
+      for (const entry of Object.values(page.data.disconnectPreviewByPair)) {
+        if (!checkedQueueSessionSet.has(entry.memberASessionId)) {
+          missingSessions.add(entry.memberASessionId);
+        }
+        if (!checkedQueueSessionSet.has(entry.memberBSessionId)) {
+          missingSessions.add(entry.memberBSessionId);
+        }
+      }
+      if (missingSessions.size > 0) {
+        await mergePreviewEvidence(missingSessions);
+        page = await readSnapshotPage();
       }
     }
-    const page = await deps.store.getBoardSnapshotPage({
-      teamId: params.teamId,
-      callerSessionId: params.callerSessionId,
-      callerRole: params.callerRole,
-      ...(params.channelKind ? { channelKind: params.channelKind } : {}),
-      ...(params.limit !== undefined ? { limit: params.limit } : {}),
-      ...(params.beforeCursor ? { beforeCursor: params.beforeCursor } : {}),
-      ...(params.summaryMaxChars !== undefined ? { summaryMaxChars: params.summaryMaxChars } : {}),
-      ...(params.includeLinks !== undefined ? { includeLinks: params.includeLinks } : {}),
-      ...(params.includeDisconnectPreview ? { includeDisconnectPreview: true } : {}),
-      ...(previewEvidence?.excludeMessageIds.length
-        ? { excludeMessageIds: previewEvidence.excludeMessageIds }
-        : {}),
-      ...(previewEvidence?.confirmedQueuedMessageIds.length
-        ? { confirmedQueuedMessageIds: previewEvidence.confirmedQueuedMessageIds }
-        : {}),
-      ...(previewEvidence
-        ? { restoredQueueSessionIds: previewEvidence.restoredQueueSessionIds }
-        : {}),
-    });
     if (!page.ok) {
       return { ok: false, errorCode: page.errorCode, message: page.message };
     }

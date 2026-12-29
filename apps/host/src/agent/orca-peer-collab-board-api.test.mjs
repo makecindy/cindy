@@ -1495,6 +1495,257 @@ test('PR 5 Host assembly enforces per-pair preconditions, exact disconnect previ
       workerPreview.disconnectPreviewByPair?.[pairKey('sh-c', 'sh-d')]?.voidableMessageIds,
       [mCd.message.id],
     );
+
+    const emptyScoped = await e.invoke(CH + 'get-board-snapshot', [{
+      teamId: 'team-hpc',
+      callerSessionId: 'lead-hpc',
+      callerRole: 'lead',
+      includeLinks: true,
+      includeDisconnectPreview: true,
+      disconnectPreviewPairs: [],
+    }]);
+    assertIpcSchema(CH + 'get-board-snapshot', emptyScoped);
+    assert.equal(emptyScoped.ok, true);
+    assert.deepEqual(emptyScoped.disconnectPreviewByPair, {});
+
+    const reconnectAb = await e.invoke(CH + 'set-team-links', [{
+      teamId: 'team-hpc',
+      actor: 'user',
+      changes: [{ memberASessionId: 'sh-a', memberBSessionId: 'sh-b', action: 'connect' }],
+    }]);
+    assert.equal(reconnectAb.ok, true);
+    const mAb2 = await e.orca.peerCollabHub.sendPeerMessage({
+      senderSessionId: 'sh-a',
+      recipientSessionId: 'sh-b',
+      requestId: 'hpc-m-ab2',
+      body: 'HOST_AB_SECRET_2',
+    });
+    assert.equal(mAb2.ok, true);
+
+    const hostCoord = e.inputQueue.orcaCoordinator();
+    const origPlain = hostCoord.getPlainQueuedPeerDeliveryClientIds.bind(hostCoord);
+    hostCoord.getPlainQueuedPeerDeliveryClientIds = (sid) => (sid === 'sh-d' ? null : origPlain(sid));
+    e.rawDb
+      .prepare(`INSERT OR REPLACE INTO agent_input_queue_snapshots (session_id, payload, updated_at) VALUES ('sh-d', '{corrupt-host', ?)`)
+      .run(Date.now());
+
+    const isolatedSnap = await e.invoke(CH + 'get-board-snapshot', [{
+      teamId: 'team-hpc',
+      callerSessionId: 'lead-hpc',
+      callerRole: 'lead',
+      includeLinks: true,
+      includeDisconnectPreview: true,
+    }]);
+    assertIpcSchema(CH + 'get-board-snapshot', isolatedSnap);
+    assert.equal(isolatedSnap.ok, true);
+    assert.deepEqual(isolatedSnap.disconnectPreviewByPair?.[abKey]?.voidableMessageIds, [mAb2.message.id]);
+    assert.equal(isolatedSnap.disconnectPreviewByPair?.[abKey]?.unavailableReason, undefined);
+    assert.equal(isolatedSnap.disconnectPreviewByPair?.[pairKey('sh-c', 'sh-d')]?.unavailableReason, 'QUEUE_EVIDENCE_UNAVAILABLE');
+    assert.deepEqual(isolatedSnap.disconnectPreviewByPair?.[pairKey('sh-c', 'sh-d')]?.voidableMessageIds, []);
+    assert.equal(JSON.stringify(isolatedSnap.disconnectPreviewByPair).includes('HOST_AB_SECRET_2'), false);
+
+    const scopedAb = await e.invoke(CH + 'get-board-snapshot', [{
+      teamId: 'team-hpc',
+      callerSessionId: 'lead-hpc',
+      callerRole: 'lead',
+      includeLinks: true,
+      includeDisconnectPreview: true,
+      disconnectPreviewPairs: [{ memberASessionId: 'sh-a', memberBSessionId: 'sh-b' }],
+    }]);
+    assertIpcSchema(CH + 'get-board-snapshot', scopedAb);
+    assert.equal(scopedAb.ok, true);
+    assert.deepEqual(Object.keys(scopedAb.disconnectPreviewByPair ?? {}), [abKey]);
+    assert.deepEqual(scopedAb.disconnectPreviewByPair?.[abKey]?.voidableMessageIds, [mAb2.message.id]);
+
+    const workerCrossScope = await e.invoke(CH + 'get-board-snapshot', [{
+      teamId: 'team-hpc',
+      callerSessionId: 'sh-a',
+      callerRole: 'worker',
+      includeLinks: true,
+      includeDisconnectPreview: true,
+      disconnectPreviewPairs: [{ memberASessionId: 'sh-c', memberBSessionId: 'sh-d' }],
+    }]);
+    assertIpcSchema(CH + 'get-board-snapshot', workerCrossScope);
+    assert.equal(workerCrossScope.ok, true);
+    assert.deepEqual(workerCrossScope.disconnectPreviewByPair, {});
+
+    const mixedBrokenHost = await e.invoke(CH + 'set-team-links', [{
+      teamId: 'team-hpc',
+      actor: 'user',
+      changes: [
+        {
+          memberASessionId: 'sh-a',
+          memberBSessionId: 'sh-b',
+          action: 'disconnect',
+          expectedLink: { status: 'active', linkEpoch: 3, decisionSource: 'user' },
+          expectedVoidableMessageIds: [mAb2.message.id],
+          expectedUncertainMessageIds: [],
+        },
+        {
+          memberASessionId: 'sh-c',
+          memberBSessionId: 'sh-d',
+          action: 'disconnect',
+          expectedLink: { status: 'active', linkEpoch: 1, decisionSource: 'user' },
+          expectedVoidableMessageIds: [],
+          expectedUncertainMessageIds: [],
+        },
+      ],
+    }]);
+    assertIpcSchema(CH + 'set-team-links', mixedBrokenHost);
+    assert.equal(mixedBrokenHost.ok, false);
+    assert.equal(mixedBrokenHost.errorCode, 'QUEUE_EVIDENCE_UNAVAILABLE');
+
+    const abDisconnectDespiteBadCd = await e.invoke(CH + 'set-team-links', [{
+      teamId: 'team-hpc',
+      actor: 'user',
+      changes: [{
+        memberASessionId: 'sh-a',
+        memberBSessionId: 'sh-b',
+        action: 'disconnect',
+        expectedLink: { status: 'active', linkEpoch: 3, decisionSource: 'user' },
+        expectedVoidableMessageIds: [mAb2.message.id],
+        expectedUncertainMessageIds: [],
+      }],
+    }]);
+    assertIpcSchema(CH + 'set-team-links', abDisconnectDespiteBadCd);
+    assert.equal(abDisconnectDespiteBadCd.ok, true);
+    assert.deepEqual(abDisconnectDespiteBadCd.voidedMessageIds, [mAb2.message.id]);
+    hostCoord.getPlainQueuedPeerDeliveryClientIds = origPlain;
+
+    const longA = 'h'.repeat(256);
+    const longB = 'i'.repeat(256);
+    seedTeam(e.rawDb, 'team-hlong', 'lead-hlong', [
+      { workerId: 'whl-a', sessionId: longA, label: 'LongA' },
+      { workerId: 'whl-b', sessionId: longB, label: 'LongB' },
+    ]);
+    const longConn = await e.invoke(CH + 'set-team-links', [{
+      teamId: 'team-hlong',
+      actor: 'user',
+      changes: [{ memberASessionId: longA, memberBSessionId: longB, action: 'connect' }],
+    }]);
+    assertIpcSchema(CH + 'set-team-links', longConn);
+    assert.equal(longConn.ok, true);
+    const longSnap = await e.invoke(CH + 'get-board-snapshot', [{
+      teamId: 'team-hlong',
+      callerSessionId: 'lead-hlong',
+      callerRole: 'lead',
+      includeLinks: true,
+      includeDisconnectPreview: true,
+    }]);
+    assertIpcSchema(CH + 'get-board-snapshot', longSnap);
+    assert.equal(longSnap.ok, true);
+    assert.equal(longSnap.disconnectPreviewByPair?.[`${longA}::${longB}`]?.pairKey.length, 514);
+    const longConflict = await e.invoke(CH + 'set-team-links', [{
+      teamId: 'team-hlong',
+      actor: 'user',
+      changes: [{
+        memberASessionId: longA,
+        memberBSessionId: longB,
+        action: 'disconnect',
+        expectedLink: { status: 'active', linkEpoch: 99, decisionSource: 'user' },
+        expectedVoidableMessageIds: [],
+        expectedUncertainMessageIds: [],
+      }],
+    }]);
+    assertIpcSchema(CH + 'set-team-links', longConflict);
+    assert.equal(longConflict.ok, false);
+    assert.equal(longConflict.errorCode, 'PRECONDITION_CONFLICT');
+    assert.equal(longConflict.conflicts?.[0]?.pairKey.length, 514);
+
+    const hRaceTeam = 'team-hsteer';
+    seedTeam(e.rawDb, hRaceTeam, 'lead-hsteer', [
+      { workerId: 'whs-a', sessionId: 'shs-a', label: 'SA' },
+      { workerId: 'whs-b', sessionId: 'shs-b', label: 'SB' },
+    ]);
+    await e.setBusy('shs-b', true);
+    const connRace = await e.invoke(CH + 'set-team-links', [{
+      teamId: hRaceTeam,
+      actor: 'user',
+      changes: [{ memberASessionId: 'shs-a', memberBSessionId: 'shs-b', action: 'connect' }],
+    }]);
+    assert.equal(connRace.ok, true);
+    const mSteer = await e.orca.peerCollabHub.sendPeerMessage({
+      senderSessionId: 'shs-a',
+      recipientSessionId: 'shs-b',
+      requestId: 'host-steer-race-1',
+      body: 'HOST_STEER_RACE_PAYLOAD',
+    });
+    assert.equal(mSteer.ok, true);
+    const raceMsgId = mSteer.message.id;
+    hostCoord.setInteractionLock('shs-b', 'host-test-busy', false);
+    const liveB = e.maker.getSession('shs-b');
+    liveB.running = true;
+    liveB.emit({
+      type: 'status',
+      data: { isRunning: true },
+      source: 'claude-code',
+      sessionInstanceId: liveB.instanceId,
+      sessionTurnGeneration: liveB.generation,
+    });
+    let releaseHostSteer;
+    const hostSteerGate = new Promise((resolve) => { releaseHostSteer = resolve; });
+    const origSteerToAgent = hostCoord.deps.steerToAgent;
+    const origGetTurnId = hostCoord.deps.getTurnSessionIdentity;
+    const origGetTurnGen = hostCoord.deps.getTurnGeneration;
+    const origSupportsSteer = hostCoord.deps.supportsSameTurnSteer;
+    const origIsTurnRunning = hostCoord.deps.isTurnRunning;
+    let hostSteerCalls = 0;
+    hostCoord.deps.isTurnRunning = (sid) => (sid === 'shs-b' ? true : origIsTurnRunning(sid));
+    hostCoord.deps.getTurnSessionIdentity = () => liveB;
+    hostCoord.deps.getTurnGeneration = () => 1;
+    hostCoord.deps.supportsSameTurnSteer = () => true;
+    hostCoord.deps.steerToAgent = async (_sid, _msg, opts) => {
+      if (opts?.beforeProviderStart) await opts.beforeProviderStart();
+      hostSteerCalls += 1;
+      await hostSteerGate;
+    };
+    const origAwaitPersist = hostCoord.awaitLatestSnapshotPersistence.bind(hostCoord);
+    let hostSteerPromise = null;
+    let triggeredOnce = false;
+    hostCoord.awaitLatestSnapshotPersistence = async (sid) => {
+      await origAwaitPersist(sid);
+      if (sid === 'shs-b' && !triggeredOnce) {
+        triggeredOnce = true;
+        hostSteerPromise = hostCoord.steerControlInputWithOutcome(
+          'shs-b',
+          { queuedClientId: raceMsgId },
+          {
+            session: liveB,
+            turnGeneration: 1,
+            beforeMutation: async () => {
+              await Promise.resolve();
+            },
+          },
+        );
+      }
+    };
+    const hostRaceDisconnect = await e.invoke(CH + 'set-team-links', [{
+      teamId: hRaceTeam,
+      actor: 'user',
+      changes: [{
+        memberASessionId: 'shs-a',
+        memberBSessionId: 'shs-b',
+        action: 'disconnect',
+        expectedLink: { status: 'active', linkEpoch: 1, decisionSource: 'user' },
+        expectedVoidableMessageIds: [raceMsgId],
+        expectedUncertainMessageIds: [],
+      }],
+    }]);
+    assertIpcSchema(CH + 'set-team-links', hostRaceDisconnect);
+    assert.equal(hostRaceDisconnect.ok, false);
+    assert.equal(hostRaceDisconnect.errorCode, 'PRECONDITION_CONFLICT');
+    assert.equal(hostRaceDisconnect.conflicts?.[0]?.actualInFlightMessageIds?.includes(raceMsgId), true);
+    releaseHostSteer();
+    await hostSteerPromise;
+    assert.equal(hostSteerCalls, 1);
+    hostCoord.deps.isTurnRunning = origIsTurnRunning;
+    await e.setBusy('shs-b', false);
+    assert.equal(hostCoord.getInFlightPeerDeliveryClientIds('shs-b').includes(raceMsgId), false);
+    hostCoord.awaitLatestSnapshotPersistence = origAwaitPersist;
+    hostCoord.deps.steerToAgent = origSteerToAgent;
+    hostCoord.deps.getTurnSessionIdentity = origGetTurnId;
+    hostCoord.deps.getTurnGeneration = origGetTurnGen;
+    hostCoord.deps.supportsSameTurnSteer = origSupportsSteer;
   } finally {
     for (const close of closers) await close().catch(() => {});
     for (const dir of tempRoots) fs.rmSync(dir, { recursive: true, force: true });

@@ -3491,8 +3491,18 @@ describe('PR 5 Desktop shared board IPC, monotonic change_seq sync, triggers, an
           includeLinks: true,
           includeDisconnectPreview: true,
         });
-        expect(failedPreview.ok).toBe(false);
-        if (!failedPreview.ok) expect(failedPreview.errorCode).toBe('QUEUE_EVIDENCE_UNAVAILABLE');
+        expect(failedPreview.ok).toBe(true);
+        if (failedPreview.ok) {
+          expect(failedPreview.disconnectPreviewByPair?.[pairKey('s-a', 's-b')]).toEqual({
+            pairKey: pairKey('s-a', 's-b'),
+            memberASessionId: 's-a',
+            memberBSessionId: 's-b',
+            voidableMessageIds: [],
+            uncertainMessageIds: [],
+            inFlightMessageIds: [],
+            unavailableReason: 'QUEUE_EVIDENCE_UNAVAILABLE',
+          });
+        }
         const failedWrite = await h.ipc.setTeamLinks({
           teamId: 'tm-pc2',
           actor: 'user',
@@ -3521,8 +3531,18 @@ describe('PR 5 Desktop shared board IPC, monotonic change_seq sync, triggers, an
           includeLinks: true,
           includeDisconnectPreview: true,
         });
-        expect(corruptPreview.ok).toBe(false);
-        if (!corruptPreview.ok) expect(corruptPreview.errorCode).toBe('QUEUE_EVIDENCE_UNAVAILABLE');
+        expect(corruptPreview.ok).toBe(true);
+        if (corruptPreview.ok) {
+          expect(corruptPreview.disconnectPreviewByPair?.[pairKey('s-a', 's-b')]).toEqual({
+            pairKey: pairKey('s-a', 's-b'),
+            memberASessionId: 's-a',
+            memberBSessionId: 's-b',
+            voidableMessageIds: [],
+            uncertainMessageIds: [],
+            inFlightMessageIds: [],
+            unavailableReason: 'QUEUE_EVIDENCE_UNAVAILABLE',
+          });
+        }
 
         h.rawDb
           .prepare(`UPDATE agent_input_queue_snapshots SET payload = ? WHERE session_id = 's-b'`)
@@ -3563,5 +3583,585 @@ describe('PR 5 Desktop shared board IPC, monotonic change_seq sync, triggers, an
         await h.dispose();
       }
     }
+  });
+
+  it('isolates disconnect preview faults per pair, narrows preview waits, rejects mixed broken batches atomically, enforces 514-char pairKey bounds, and recovers after fault clears', async () => {
+    const pairKey = (a: string, b: string) => (a < b ? `${a}::${b}` : `${b}::${a}`);
+    const persistCalls: string[] = [];
+    const failingSessions = new Set<string>();
+    const unrestoredSessions = new Set<string>();
+    const h = createDesktopBoardApiHarness({
+      awaitQueuePersistence: async (sid: string) => {
+        persistCalls.push(sid);
+        if (failingSessions.has(sid)) {
+          throw new Error(`persist failed for ${sid}`);
+        }
+      },
+    });
+    const origPlain = h.coordinator.getPlainQueuedPeerDeliveryClientIds.bind(h.coordinator);
+    h.coordinator.getPlainQueuedPeerDeliveryClientIds = (sid: string) =>
+      unrestoredSessions.has(sid) ? null : origPlain(sid);
+    try {
+      seedTeam(h.rawDb, 'tm-iso', 'ld-iso', [
+        { workerId: 'w-a', sessionId: 's-a', label: 'A' },
+        { workerId: 'w-b', sessionId: 's-b', label: 'B' },
+        { workerId: 'w-c', sessionId: 's-c', label: 'C' },
+        { workerId: 'w-d', sessionId: 's-d', label: 'D' },
+        { workerId: 'w-e', sessionId: 's-e', label: 'E' },
+      ]);
+      const abKey = pairKey('s-a', 's-b');
+      const cdKey = pairKey('s-c', 's-d');
+      const connectAb = await h.ipc.setTeamLinks({
+        teamId: 'tm-iso',
+        actor: 'user',
+        changes: [{ memberASessionId: 's-a', memberBSessionId: 's-b', action: 'connect' }],
+      });
+      expect(connectAb.ok).toBe(true);
+
+      const nowMs = Date.now();
+      const seedQueued = async (id: string, sender: string, recipient: string, body: string, offset: number) => {
+        const reserved = await h.store.reservePeerMessage({
+          id,
+          teamId: 'tm-iso',
+          senderSessionId: sender,
+          recipientSessionId: recipient,
+          requestId: `req-${id}`,
+          messageKind: 'request',
+          expectsReply: false,
+          body,
+          deliveryMode: 'queue',
+          now: nowMs + offset,
+        });
+        expect(reserved.ok).toBe(true);
+        const finalized = await h.store.finalizeDelivery({
+          id,
+          nextStatus: 'queued',
+          now: nowMs + offset + 1,
+        });
+        expect(finalized.ok).toBe(true);
+        h.rawDb
+          .prepare(
+            `INSERT OR REPLACE INTO agent_input_queue_snapshots (session_id, payload, updated_at) VALUES (?, ?, ?)`,
+          )
+          .run(
+            recipient,
+            JSON.stringify([{ clientId: id, orcaPeerDelivery: { teamMessageId: id } }]),
+            nowMs + offset + 2,
+          );
+        unrestoredSessions.add(recipient);
+      };
+
+      await seedQueued('m-ab-1', 's-a', 's-b', 'SECRET_BODY_AB_DO_NOT_LEAK', 10);
+
+      failingSessions.add('s-d');
+      persistCalls.length = 0;
+      const eventsBefore = h.boardEvents.length;
+      const noLinkSnap = await h.ipc.getBoardSnapshot({
+        teamId: 'tm-iso',
+        callerSessionId: 'ld-iso',
+        callerRole: 'lead',
+        includeLinks: true,
+        includeDisconnectPreview: true,
+      });
+      assertIpcSchema('maker:orca-peer-collab:get-board-snapshot', noLinkSnap);
+      expect(noLinkSnap.ok).toBe(true);
+      expect(persistCalls).not.toContain('s-d');
+      expect(persistCalls).toContain('s-a');
+      expect(persistCalls).toContain('s-b');
+      expect(h.boardEvents.length).toBe(eventsBefore);
+      if (noLinkSnap.ok) {
+        expect(noLinkSnap.disconnectPreviewByPair?.[abKey]).toEqual({
+          pairKey: abKey,
+          memberASessionId: 's-a',
+          memberBSessionId: 's-b',
+          voidableMessageIds: ['m-ab-1'],
+          uncertainMessageIds: [],
+          inFlightMessageIds: [],
+        });
+        expect(JSON.stringify(noLinkSnap.disconnectPreviewByPair)).not.toContain('SECRET_BODY_AB_DO_NOT_LEAK');
+      }
+
+      const connectCd = await h.ipc.setTeamLinks({
+        teamId: 'tm-iso',
+        actor: 'user',
+        changes: [{ memberASessionId: 's-c', memberBSessionId: 's-d', action: 'connect' }],
+      });
+      expect(connectCd.ok).toBe(true);
+      await seedQueued('m-cd-2', 's-c', 's-d', 'SECRET_BODY_CD', 20);
+
+      persistCalls.length = 0;
+      const emptyScopedSnap = await h.ipc.getBoardSnapshot({
+        teamId: 'tm-iso',
+        callerSessionId: 'ld-iso',
+        callerRole: 'lead',
+        includeLinks: true,
+        includeDisconnectPreview: true,
+        disconnectPreviewPairs: [],
+      });
+      assertIpcSchema('maker:orca-peer-collab:get-board-snapshot', emptyScopedSnap);
+      expect(emptyScopedSnap.ok).toBe(true);
+      expect(persistCalls).toEqual([]);
+      if (emptyScopedSnap.ok) {
+        expect(emptyScopedSnap.disconnectPreviewByPair).toEqual({});
+      }
+
+      persistCalls.length = 0;
+      const abScopedSnap = await h.ipc.getBoardSnapshot({
+        teamId: 'tm-iso',
+        callerSessionId: 'ld-iso',
+        callerRole: 'lead',
+        includeLinks: true,
+        includeDisconnectPreview: true,
+        disconnectPreviewPairs: [{ memberASessionId: 's-b', memberBSessionId: 's-a' }],
+      });
+      assertIpcSchema('maker:orca-peer-collab:get-board-snapshot', abScopedSnap);
+      expect(abScopedSnap.ok).toBe(true);
+      expect([...persistCalls].sort()).toEqual(['s-a', 's-b']);
+      if (abScopedSnap.ok) {
+        expect(Object.keys(abScopedSnap.disconnectPreviewByPair ?? {})).toEqual([abKey]);
+        expect(abScopedSnap.disconnectPreviewByPair?.[abKey]?.voidableMessageIds).toEqual(['m-ab-1']);
+        expect(abScopedSnap.disconnectPreviewByPair?.[abKey]?.unavailableReason).toBeUndefined();
+      }
+
+      persistCalls.length = 0;
+      const workerUnauthorizedPairSnap = await h.ipc.getBoardSnapshot({
+        teamId: 'tm-iso',
+        callerSessionId: 's-a',
+        callerRole: 'worker',
+        includeLinks: true,
+        includeDisconnectPreview: true,
+        disconnectPreviewPairs: [{ memberASessionId: 's-c', memberBSessionId: 's-d' }],
+      });
+      assertIpcSchema('maker:orca-peer-collab:get-board-snapshot', workerUnauthorizedPairSnap);
+      expect(workerUnauthorizedPairSnap.ok).toBe(true);
+      expect(persistCalls).toEqual([]);
+      if (workerUnauthorizedPairSnap.ok) {
+        expect(workerUnauthorizedPairSnap.disconnectPreviewByPair).toEqual({});
+      }
+
+      persistCalls.length = 0;
+      const workerFullSnap = await h.ipc.getBoardSnapshot({
+        teamId: 'tm-iso',
+        callerSessionId: 's-a',
+        callerRole: 'worker',
+        includeLinks: true,
+        includeDisconnectPreview: true,
+      });
+      assertIpcSchema('maker:orca-peer-collab:get-board-snapshot', workerFullSnap);
+      expect(workerFullSnap.ok).toBe(true);
+      expect([...persistCalls].sort()).toEqual(['s-a', 's-b']);
+      if (workerFullSnap.ok) {
+        expect(Object.keys(workerFullSnap.disconnectPreviewByPair ?? {})).toEqual([abKey]);
+        expect(workerFullSnap.disconnectPreviewByPair?.[abKey]?.voidableMessageIds).toEqual(['m-ab-1']);
+      }
+
+      const invalidPairSnap = await h.ipc.getBoardSnapshot({
+        teamId: 'tm-iso',
+        callerSessionId: 'ld-iso',
+        callerRole: 'lead',
+        includeLinks: true,
+        includeDisconnectPreview: true,
+        disconnectPreviewPairs: [{ memberASessionId: 's-a', memberBSessionId: 's-a' }],
+      });
+      expect(invalidPairSnap.ok).toBe(false);
+      if (!invalidPairSnap.ok) expect(invalidPairSnap.errorCode).toBe('INVALID_PARAMS');
+
+      const persistFullSnap = await h.ipc.getBoardSnapshot({
+        teamId: 'tm-iso',
+        callerSessionId: 'ld-iso',
+        callerRole: 'lead',
+        includeLinks: true,
+        includeDisconnectPreview: true,
+      });
+      assertIpcSchema('maker:orca-peer-collab:get-board-snapshot', persistFullSnap);
+      expect(persistFullSnap.ok).toBe(true);
+      if (persistFullSnap.ok) {
+        expect(persistFullSnap.disconnectPreviewByPair?.[abKey]?.voidableMessageIds).toEqual(['m-ab-1']);
+        expect(persistFullSnap.disconnectPreviewByPair?.[abKey]?.unavailableReason).toBeUndefined();
+        expect(persistFullSnap.disconnectPreviewByPair?.[cdKey]?.unavailableReason).toBe('QUEUE_EVIDENCE_UNAVAILABLE');
+        expect(persistFullSnap.disconnectPreviewByPair?.[cdKey]?.voidableMessageIds).toEqual([]);
+      }
+
+      failingSessions.clear();
+      h.rawDb
+        .prepare(`UPDATE agent_input_queue_snapshots SET payload = '{corrupt' WHERE session_id = 's-d'`)
+        .run();
+      const corruptCdSnap = await h.ipc.getBoardSnapshot({
+        teamId: 'tm-iso',
+        callerSessionId: 'ld-iso',
+        callerRole: 'lead',
+        includeLinks: true,
+        includeDisconnectPreview: true,
+      });
+      assertIpcSchema('maker:orca-peer-collab:get-board-snapshot', corruptCdSnap);
+      expect(corruptCdSnap.ok).toBe(true);
+      if (corruptCdSnap.ok) {
+        expect(corruptCdSnap.disconnectPreviewByPair?.[abKey]?.voidableMessageIds).toEqual(['m-ab-1']);
+        expect(corruptCdSnap.disconnectPreviewByPair?.[abKey]?.unavailableReason).toBeUndefined();
+        expect(corruptCdSnap.disconnectPreviewByPair?.[cdKey]?.unavailableReason).toBe('QUEUE_EVIDENCE_UNAVAILABLE');
+        expect(corruptCdSnap.disconnectPreviewByPair?.[cdKey]?.voidableMessageIds).toEqual([]);
+      }
+
+      const eventsBeforeMixed = h.boardEvents.length;
+      const mixedBrokenBatch = await h.ipc.setTeamLinks({
+        teamId: 'tm-iso',
+        actor: 'user',
+        changes: [
+          {
+            memberASessionId: 's-a',
+            memberBSessionId: 's-e',
+            action: 'connect',
+            expectedLink: { status: 'none', linkEpoch: 0, decisionSource: null },
+          },
+          {
+            memberASessionId: 's-a',
+            memberBSessionId: 's-b',
+            action: 'disconnect',
+            expectedLink: { status: 'active', linkEpoch: 1, decisionSource: 'user' },
+            expectedVoidableMessageIds: ['m-ab-1'],
+            expectedUncertainMessageIds: [],
+          },
+          {
+            memberASessionId: 's-c',
+            memberBSessionId: 's-d',
+            action: 'disconnect',
+            expectedLink: { status: 'active', linkEpoch: 1, decisionSource: 'user' },
+            expectedVoidableMessageIds: [],
+            expectedUncertainMessageIds: [],
+          },
+        ],
+      });
+      assertIpcSchema('maker:orca-peer-collab:set-team-links', mixedBrokenBatch);
+      expect(mixedBrokenBatch.ok).toBe(false);
+      if (!mixedBrokenBatch.ok) expect(mixedBrokenBatch.errorCode).toBe('QUEUE_EVIDENCE_UNAVAILABLE');
+      expect(h.boardEvents.length).toBe(eventsBeforeMixed);
+      const linksAfterMixed = h.rawDb
+        .prepare(`SELECT member_a_session_id, member_b_session_id, status FROM orca_team_links WHERE team_id = 'tm-iso' ORDER BY member_a_session_id, member_b_session_id`)
+        .all() as Array<{ member_a_session_id: string; member_b_session_id: string; status: string }>;
+      expect(linksAfterMixed).toEqual([
+        { member_a_session_id: 's-a', member_b_session_id: 's-b', status: 'active' },
+        { member_a_session_id: 's-c', member_b_session_id: 's-d', status: 'active' },
+      ]);
+      const statusesAfterMixed = h.rawDb
+        .prepare(`SELECT id, delivery_status FROM orca_team_messages WHERE team_id = 'tm-iso' ORDER BY id`)
+        .all() as Array<{ id: string; delivery_status: string }>;
+      expect(statusesAfterMixed).toEqual([
+        { id: 'm-ab-1', delivery_status: 'queued' },
+        { id: 'm-cd-2', delivery_status: 'queued' },
+      ]);
+
+      const healthyAbDisconnect = await h.ipc.setTeamLinks({
+        teamId: 'tm-iso',
+        actor: 'user',
+        changes: [
+          {
+            memberASessionId: 's-a',
+            memberBSessionId: 's-b',
+            action: 'disconnect',
+            expectedLink: { status: 'active', linkEpoch: 1, decisionSource: 'user' },
+            expectedVoidableMessageIds: ['m-ab-1'],
+            expectedUncertainMessageIds: [],
+          },
+        ],
+      });
+      assertIpcSchema('maker:orca-peer-collab:set-team-links', healthyAbDisconnect);
+      expect(healthyAbDisconnect.ok).toBe(true);
+      if (healthyAbDisconnect.ok) {
+        expect(healthyAbDisconnect.voidedMessageIds).toEqual(['m-ab-1']);
+      }
+
+      h.rawDb
+        .prepare(`UPDATE agent_input_queue_snapshots SET payload = ? WHERE session_id = 's-d'`)
+        .run(JSON.stringify([{ clientId: 'm-cd-2', orcaPeerDelivery: { teamMessageId: 'm-cd-2' } }]));
+      const recoveredSnap = await h.ipc.getBoardSnapshot({
+        teamId: 'tm-iso',
+        callerSessionId: 'ld-iso',
+        callerRole: 'lead',
+        includeLinks: true,
+        includeDisconnectPreview: true,
+        disconnectPreviewPairs: [{ memberASessionId: 's-c', memberBSessionId: 's-d' }],
+      });
+      assertIpcSchema('maker:orca-peer-collab:get-board-snapshot', recoveredSnap);
+      expect(recoveredSnap.ok).toBe(true);
+      if (recoveredSnap.ok) {
+        expect(recoveredSnap.disconnectPreviewByPair?.[cdKey]).toEqual({
+          pairKey: cdKey,
+          memberASessionId: 's-c',
+          memberBSessionId: 's-d',
+          voidableMessageIds: ['m-cd-2'],
+          uncertainMessageIds: [],
+          inFlightMessageIds: [],
+        });
+      }
+      const recoveredDisconnect = await h.ipc.setTeamLinks({
+        teamId: 'tm-iso',
+        actor: 'user',
+        changes: [
+          {
+            memberASessionId: 's-c',
+            memberBSessionId: 's-d',
+            action: 'disconnect',
+            expectedLink: { status: 'active', linkEpoch: 1, decisionSource: 'user' },
+            expectedVoidableMessageIds: ['m-cd-2'],
+            expectedUncertainMessageIds: [],
+          },
+        ],
+      });
+      assertIpcSchema('maker:orca-peer-collab:set-team-links', recoveredDisconnect);
+      expect(recoveredDisconnect.ok).toBe(true);
+      if (recoveredDisconnect.ok) {
+        expect(recoveredDisconnect.voidedMessageIds).toEqual(['m-cd-2']);
+      }
+
+      const longA = 'a'.repeat(256);
+      const longB = 'b'.repeat(256);
+      seedTeam(h.rawDb, 'tm-long', 'ld-long', [
+        { workerId: 'wl-a', sessionId: longA, label: 'LongA' },
+        { workerId: 'wl-b', sessionId: longB, label: 'LongB' },
+      ]);
+      const longConnect = await h.ipc.setTeamLinks({
+        teamId: 'tm-long',
+        actor: 'user',
+        changes: [{ memberASessionId: longA, memberBSessionId: longB, action: 'connect' }],
+      });
+      assertIpcSchema('maker:orca-peer-collab:set-team-links', longConnect);
+      expect(longConnect.ok).toBe(true);
+      const longPreview = await h.ipc.getBoardSnapshot({
+        teamId: 'tm-long',
+        callerSessionId: 'ld-long',
+        callerRole: 'lead',
+        includeLinks: true,
+        includeDisconnectPreview: true,
+      });
+      assertIpcSchema('maker:orca-peer-collab:get-board-snapshot', longPreview);
+      expect(longPreview.ok).toBe(true);
+      if (longPreview.ok) {
+        expect(longPreview.disconnectPreviewByPair?.[`${longA}::${longB}`]?.pairKey.length).toBe(514);
+      }
+      const longConflict = await h.ipc.setTeamLinks({
+        teamId: 'tm-long',
+        actor: 'user',
+        changes: [
+          {
+            memberASessionId: longA,
+            memberBSessionId: longB,
+            action: 'disconnect',
+            expectedLink: { status: 'active', linkEpoch: 99, decisionSource: 'user' },
+            expectedVoidableMessageIds: [],
+            expectedUncertainMessageIds: [],
+          },
+        ],
+      });
+      assertIpcSchema('maker:orca-peer-collab:set-team-links', longConflict);
+      expect(longConflict.ok).toBe(false);
+      if (!longConflict.ok) {
+        expect(longConflict.errorCode).toBe('PRECONDITION_CONFLICT');
+        expect(longConflict.conflicts?.[0]?.pairKey.length).toBe(514);
+      }
+      const tooLongId = await h.ipc.setTeamLinks({
+        teamId: 'tm-long',
+        actor: 'user',
+        changes: [{ memberASessionId: 'x'.repeat(257), memberBSessionId: longB, action: 'connect' }],
+      });
+      expect(tooLongId.ok).toBe(false);
+      if (!tooLongId.ok) expect(tooLongId.errorCode).toBe('INVALID_PARAMS');
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('prevents disconnect from voiding a queued peer message across queued-to-steer validation and controlInput beforeMutation, and clears in-flight protection cleanly on reject or throw', async () => {
+    const runRaceMode = async (mode: 'removeFromQueue' | 'controlInput' | 'controlInputBeforeMutationThrow') => {
+      const voidNotices: unknown[] = [];
+      let steerCalls = 0;
+      let releaseSteerToAgent!: () => void;
+      const steerToAgentGate = new Promise<void>((resolve) => {
+        releaseSteerToAgent = resolve;
+      });
+      let notifySteerEntered!: () => void;
+      const steerEntered = new Promise<void>((resolve) => {
+        notifySteerEntered = resolve;
+      });
+      let triggerSteerOnPersist: (() => void) | null = null;
+      const h = createDesktopBoardApiHarness({
+        awaitQueuePersistence: async (sid) => {
+          if (sid === 's-b' && triggerSteerOnPersist) {
+            const fn = triggerSteerOnPersist;
+            triggerSteerOnPersist = null;
+            fn();
+          }
+        },
+        onVoidNotices: (notices) => {
+          voidNotices.push(...notices);
+        },
+      });
+      const turnSession = { id: 's-b', sessionInstanceId: 'inst-b' };
+      const origDeps = (h.coordinator as unknown as {
+        deps: {
+          steerToAgent?: (sid: string, msg: unknown, opts?: { beforeProviderStart?: () => Promise<void> }) => Promise<void>;
+          onSteerAccepted?: (sid: string, item: unknown) => Promise<void>;
+          getTurnSessionIdentity?: (sid: string) => unknown;
+          getTurnGeneration?: (sid: string) => number;
+          supportsSameTurnSteer?: (sid: string) => boolean;
+        };
+      }).deps;
+      origDeps.getTurnSessionIdentity = () => turnSession;
+      origDeps.getTurnGeneration = () => 1;
+      origDeps.supportsSameTurnSteer = () => true;
+      origDeps.steerToAgent = async (_sid, _msg, opts) => {
+        if (opts?.beforeProviderStart) {
+          await opts.beforeProviderStart();
+        }
+        steerCalls += 1;
+        notifySteerEntered();
+        await steerToAgentGate;
+      };
+      origDeps.onSteerAccepted = async (sid, item) => {
+        await h.hub.confirmPeerMessageDelivered({ sessionId: sid, item: item as never, mode: 'steer' });
+      };
+
+      try {
+        seedTeam(h.rawDb, 'tm-sr', 'ld-sr', [
+          { workerId: 'w-a', sessionId: 's-a', label: 'A' },
+          { workerId: 'w-b', sessionId: 's-b', label: 'B' },
+        ]);
+        const conn = await h.ipc.setTeamLinks({
+          teamId: 'tm-sr',
+          actor: 'user',
+          changes: [{ memberASessionId: 's-a', memberBSessionId: 's-b', action: 'connect' }],
+        });
+        expect(conn.ok).toBe(true);
+        h.busySessions.add('s-b');
+        await h.coordinator.ensureQueueRestored('s-b');
+        h.coordinator.setInteractionLock('s-b', 'active-turn', true);
+        const sent = await h.hub.sendPeerMessage({
+          senderSessionId: 's-a',
+          recipientSessionId: 's-b',
+          requestId: `req-sr-${mode}`,
+          body: `STEER_RACE_${mode}`,
+        });
+        expect(sent.ok).toBe(true);
+        if (!sent.ok) return;
+        const msgId = sent.message.id;
+        h.coordinator.setInteractionLock('s-b', 'active-turn', false);
+
+        const snap = await h.ipc.getBoardSnapshot({
+          teamId: 'tm-sr',
+          callerSessionId: 'ld-sr',
+          callerRole: 'lead',
+          includeLinks: true,
+          includeDisconnectPreview: true,
+        });
+        expect(snap.ok).toBe(true);
+        if (!snap.ok) return;
+        expect(snap.disconnectPreviewByPair?.['s-a::s-b']?.voidableMessageIds).toEqual([msgId]);
+
+        const queuedItem = (h.coordinator as unknown as {
+          states: Map<string, { pendingQueue: Array<Record<string, unknown>> }>;
+        }).states.get('s-b')?.pendingQueue.find((q) => q.clientId === msgId);
+        expect(queuedItem).toBeTruthy();
+
+        let releaseBeforeMutation!: () => void;
+        const beforeMutationGate = new Promise<void>((resolve) => {
+          releaseBeforeMutation = resolve;
+        });
+        let steerPromise: Promise<unknown> | null = null;
+        triggerSteerOnPersist = () => {
+          if (mode === 'removeFromQueue') {
+            steerPromise = h.coordinator.steer('s-b', queuedItem as never, {
+              removeFromQueue: true,
+              fallbackToTurn: false,
+            });
+          } else {
+            steerPromise = h.coordinator.steerControlInputWithOutcome(
+              's-b',
+              { queuedClientId: msgId },
+              {
+                session: turnSession,
+                turnGeneration: 1,
+                ...(mode === 'controlInputBeforeMutationThrow'
+                  ? {
+                      beforeMutation: async () => {
+                        await beforeMutationGate;
+                        throw new Error('simulated beforeMutation failure');
+                      },
+                    }
+                  : {
+                      beforeMutation: async () => {
+                        await Promise.resolve();
+                      },
+                    }),
+              },
+            );
+          }
+        };
+
+        const disconnectRes = await h.ipc.setTeamLinks({
+          teamId: 'tm-sr',
+          actor: 'user',
+          changes: [
+            {
+              memberASessionId: 's-a',
+              memberBSessionId: 's-b',
+              action: 'disconnect',
+              expectedLink: { status: 'active', linkEpoch: 1, decisionSource: 'user' },
+              expectedVoidableMessageIds: [msgId],
+              expectedUncertainMessageIds: [],
+            },
+          ],
+        });
+        expect(disconnectRes.ok).toBe(false);
+        if (!disconnectRes.ok) {
+          expect(disconnectRes.errorCode).toBe('PRECONDITION_CONFLICT');
+          expect(disconnectRes.conflicts?.[0]?.actualInFlightMessageIds).toContain(msgId);
+        }
+        expect(voidNotices).toHaveLength(0);
+
+        if (mode === 'controlInputBeforeMutationThrow') {
+          releaseBeforeMutation();
+          await expect(steerPromise).rejects.toThrow('simulated beforeMutation failure');
+          expect(steerCalls).toBe(0);
+          expect(h.coordinator.getInFlightPeerDeliveryClientIds('s-b')).not.toContain(msgId);
+          expect(h.coordinator.getPlainQueuedPeerDeliveryClientIds('s-b')).toContain(msgId);
+          const cleanDisconnectAfterFailure = await h.ipc.setTeamLinks({
+            teamId: 'tm-sr',
+            actor: 'user',
+            changes: [
+              {
+                memberASessionId: 's-a',
+                memberBSessionId: 's-b',
+                action: 'disconnect',
+                expectedLink: { status: 'active', linkEpoch: 1, decisionSource: 'user' },
+                expectedVoidableMessageIds: [msgId],
+                expectedUncertainMessageIds: [],
+              },
+            ],
+          });
+          expect(cleanDisconnectAfterFailure.ok).toBe(true);
+          if (cleanDisconnectAfterFailure.ok) {
+            expect(cleanDisconnectAfterFailure.voidedMessageIds).toEqual([msgId]);
+          }
+        } else {
+          await steerEntered;
+          releaseSteerToAgent();
+          await steerPromise;
+          expect(steerCalls).toBe(1);
+          expect(voidNotices).toHaveLength(0);
+          await h.finishTurn('s-b');
+          expect(h.coordinator.getInFlightPeerDeliveryClientIds('s-b')).not.toContain(msgId);
+          const row = h.rawDb
+            .prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`)
+            .get(msgId) as { delivery_status: string };
+          expect(row.delivery_status).toBe('accepted');
+        }
+      } finally {
+        releaseSteerToAgent();
+        await h.dispose();
+      }
+    };
+
+    await runRaceMode('removeFromQueue');
+    await runRaceMode('controlInput');
+    await runRaceMode('controlInputBeforeMutationThrow');
   });
 });

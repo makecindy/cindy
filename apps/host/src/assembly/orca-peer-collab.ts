@@ -58,6 +58,7 @@ const disconnectPreviewFields = {
   voidableMessageIds: 'required',
   uncertainMessageIds: 'required',
   inFlightMessageIds: 'required',
+  unavailableReason: 'optional',
 } as const;
 const actualLinkFields = {
   status: 'required',

@@ -2,6 +2,7 @@ import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
 const contract = { contractVersion: 1, audience: ['local'], sender: 'trusted-app-renderer' } as const;
 const idString = { type: 'string', nonBlank: true, maxLength: 256 } as const;
+const pairKeyString = { type: 'string', nonBlank: true, maxLength: 514 } as const;
 const optionalIdString = { ...idString, optional: true } as const;
 const nullableIdString = { type: 'string', maxLength: 256, nullable: true } as const;
 const callerRoleSchema = { type: 'string', enum: ['lead', 'worker'] } as const;
@@ -112,15 +113,24 @@ const linkViewSchema = {
   },
 } as const satisfies HostIpcSchema;
 
+const disconnectPreviewPairSchema = {
+  type: 'object',
+  properties: {
+    memberASessionId: idString,
+    memberBSessionId: idString,
+  },
+} as const satisfies HostIpcSchema;
+
 const disconnectPreviewSchema = {
   type: 'object',
   properties: {
-    pairKey: idString,
+    pairKey: pairKeyString,
     memberASessionId: idString,
     memberBSessionId: idString,
     voidableMessageIds: { type: 'array', items: idString },
     uncertainMessageIds: { type: 'array', items: idString },
     inFlightMessageIds: { type: 'array', items: idString },
+    unavailableReason: { type: 'string', enum: ['QUEUE_EVIDENCE_UNAVAILABLE'], optional: true },
   },
 } as const satisfies HostIpcSchema;
 
@@ -145,7 +155,7 @@ const actualLinkStateSchema = {
 const linkPreconditionConflictSchema = {
   type: 'object',
   properties: {
-    pairKey: idString,
+    pairKey: pairKeyString,
     memberASessionId: idString,
     memberBSessionId: idString,
     reason: { type: 'string', enum: ['link_changed', 'disconnect_impact_changed'] },
@@ -317,6 +327,12 @@ export const ORCA_PEER_COLLAB_IPC: readonly HostIpcEntry[] = [
         includeLinks: { type: 'boolean', optional: true },
         includeLiveQueue: { type: 'boolean', optional: true },
         includeDisconnectPreview: { type: 'boolean', optional: true },
+        disconnectPreviewPairs: {
+          type: 'array',
+          items: disconnectPreviewPairSchema,
+          maxItems: 500,
+          optional: true,
+        },
       },
     }],
     result: {
