@@ -34,6 +34,7 @@ import {
   deriveExecutionActor,
 } from '@cindy/maker-shared/execution-policy';
 import { parseProviderSharePeer, providerShareGuestPeer } from '@cindy/device-link';
+import { isAgentNetPoolGuest } from '../../device-link/agentNetPoolGuest.js';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../../shared/pluginEngines.js';
 import { pluginEngineFailureCause } from '../../plugin-engine-accounts/runtime.js';
 import { DEFAULT_REMOTE_AGENT_LIMITS, type RemoteAgentLimits, type RemoteAgentLimitUsage } from '../../../shared/remoteAgentLimits.js';
@@ -312,9 +313,9 @@ export interface RemoteAgentHostDeps {
   };
   utilityText?: {
     list: HostedModelList<RemoteHostedUtilityModel>;
-    supportsLocalModel(providerId: string, model: string): boolean;
+    supportsLocalModel(providerId: string, model: string, agentKind: RemoteAgentKind): boolean;
     run(request: RemoteUtilityTextRequest, assertAllowed: () => void, signal: AbortSignal,
-      onUsage: (usage: RemoteDecisionUsage) => void): Promise<RemoteHostedOutcome<RemoteUtilityTextOutput>>;
+      onUsage: (usage: RemoteDecisionUsage) => void, ownComputer: boolean): Promise<RemoteHostedOutcome<RemoteUtilityTextOutput>>;
   };
   decisionMemberAllowed?(providerId: string, member: GroupRelayMember, reshareKey?: string): boolean;
   readLimits?(): RemoteAgentLimits;
@@ -339,6 +340,10 @@ export interface RemoteAgentHostDeps {
     current(): boolean;
     recordGuestUsage: NonNullable<RemoteAgentHostDeps['recordGuestUsage']>;
   };
+  capturePoolGuestExecution?(controller: string): {
+    current(): boolean;
+    recordGuestUsage: NonNullable<RemoteAgentHostDeps['recordGuestUsage']>;
+  } | undefined;
   recordGuestUsage?(controller: string, usage: RunUsageRecord, sessionId?: string): void;
   recordOwnerUsage?(controller: string, usage: RunUsageRecord): void;
   providerAccess?: {
@@ -887,7 +892,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   function releaseHostedModelJob<Output extends object>(
     jobs: RemoteHostedJobs<Output>, controller: string, request: { requestId: string; relay?: string },
   ): { usage?: RemoteDecisionUsage } {
-    const deliver = !request.relay || !deps.captureGuestExecution || trustOf(controller) !== 'guest'
+    const deliver = !request.relay || (!deps.captureGuestExecution && !deps.capturePoolGuestExecution) || trustOf(controller) !== 'guest'
       || !!safeCall(() => jobs.read(controller, request.requestId, request.relay));
     const usage = jobs.release(controller, request.requestId, request.relay);
     return deliver && usage ? { usage } : {};
@@ -898,7 +903,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   ): Promise<Model[]> {
     const owner = deps.captureOwner();
     const isGuest = trustOf(controller) === 'guest';
-    const guestExecution = isGuest ? deps.captureGuestExecution?.(controller) : undefined;
+    const guestExecution = isGuest ? deps.captureGuestExecution?.(controller) ?? deps.capturePoolGuestExecution?.(controller) : undefined;
     const isCurrent = () => deps.isOwnerCurrent(owner) && deps.isControllerAuthorized(controller);
     const assertCurrent = () => {
       if (!isCurrent() || (guestExecution && !guestExecution.current())
@@ -920,6 +925,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     request: { requestId: string; providerId: string; model: string; relay?: string; reshareKey?: string },
     driver: {
       jobs: RemoteHostedJobs<Output>;
+      kinds?: readonly RemoteAgentKind[];
       supportsLocal(): boolean;
       runLocal(assertRoute: () => void, signal: AbortSignal, onUsage: (usage: RemoteDecisionUsage) => void,
         ownComputer: boolean): Promise<RemoteHostedOutcome<Output>>;
@@ -934,7 +940,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     const owner = deps.captureOwner();
     const trust = trustOf(controller);
     const isGuest = trust === 'guest';
-    const guestExecution = isGuest ? deps.captureGuestExecution?.(controller) : undefined;
+    const guestExecution = isGuest ? deps.captureGuestExecution?.(controller) ?? deps.capturePoolGuestExecution?.(controller) : undefined;
     const effectiveTrust: RemoteAgentControllerTrust = request.relay ? 'guest' : trust;
     const recordUsage = (memberKey: string, usage: RemoteDecisionUsage | undefined) => {
       if (!usage || !usage.samples.length || !deps.isOwnerCurrent(owner)) return;
@@ -976,7 +982,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (exclude.has(memberKey)) fail('REMOTE_AGENT_UNAVAILABLE', 'no computer can run this model request');
         exclude.add(memberKey);
       };
-      const kinds: readonly RemoteAgentKind[] = ['codex', 'claude-code', 'pi'];
+      const kinds: readonly RemoteAgentKind[] = driver.kinds ?? ['codex', 'claude-code', 'pi'];
       while (!signal.aborted) {
         assertAllowed();
         let plan: GroupRelayPlan | null = null;
@@ -5641,8 +5647,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (request.action === 'list') return { models: await listHostedModels(controller, request, utilityText.list) };
         startHostedModelJob(controller, request, {
           jobs: utilityTextJobs,
-          supportsLocal: () => utilityText.supportsLocalModel(request.providerId, request.model),
-          runLocal: (assertRoute, signal, onUsage) => utilityText.run(request, assertRoute, signal, onUsage),
+          kinds: [request.agentKind],
+          supportsLocal: () => utilityText.supportsLocalModel(request.providerId, request.model, request.agentKind),
+          runLocal: (assertRoute, signal, onUsage, ownComputer) => utilityText.run(request, assertRoute, signal, onUsage, ownComputer),
           supportsMember: caps => caps.utilityText === true,
           listMember: listRemoteHostedUtilityModels,
           pick: models => pickHostedUtilityModel(models, request),
@@ -5715,6 +5722,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       }
       case 'caps': {
         const guest = trustOf(controller) === 'guest';
+        const poolGuest = isAgentNetPoolGuest(controller);
         const managedSkillDigests = await ownManagedSkillDigests(guest);
         const limits = deps.readLimits?.() ?? DEFAULT_REMOTE_AGENT_LIMITS;
         const caps: RemoteAgentCaps = {
@@ -5734,12 +5742,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           ...(!guest && deps.providerAccess && deps.bindOwnerProviderRoute && deps.runtimeSelectionDeviceId?.()
             ? { runtimeSelectionReceipt: true as const } : {}),
           localApplication: true,
-          ...(deps.forkHosted ? { nativeFork: true } : {}),
+          ...(deps.forkHosted && !poolGuest ? { nativeFork: true } : {}),
           ...(!guest && deps.nativeHistory ? { nativeHistoryTransfer: true, nativeHistoryBackup: true, nativeHistoryClaudeAccountCheck: true as const } : {}),
           ...(deps.imageArtifacts ? { imageRecovery: true, imageRecoveryRelay: true } : {}),
           ...(deps.generateSharedImage ? { sharedImageGeneration: true, sharedBuiltinOpenAiImage: true as const } : {}),
-          ...(deps.decisions ? { decisions: true } : {}),
-          ...(deps.utilityText ? { utilityText: true as const } : {}),
+          ...(deps.decisions && !poolGuest ? { decisions: true } : {}),
+          ...(deps.utilityText && !poolGuest ? { utilityText: true as const } : {}),
           ...(deps.pluginEngines && (!guest || deps.pluginEngines.canUse?.(controller) === true)
             ? { pluginEngines: true as const, pluginEngineHostedSkills: true as const, pluginEngineSkillPolicy: true as const } : {}),
           ...(!guest && deps.pluginEngines?.supportsHostToolsOnly ? { pluginEngineLocalApplication: true as const } : {}),
@@ -5843,7 +5851,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }
         let guestExecution: Run['guestExecution'];
         try {
-          if (controllerTrust === 'guest') guestExecution = deps.captureGuestExecution?.(controller);
+          if (controllerTrust === 'guest') guestExecution = deps.captureGuestExecution?.(controller) ?? deps.capturePoolGuestExecution?.(controller);
         } catch (error) {
           discardPayload(controller, request.payload);
           throw error;
