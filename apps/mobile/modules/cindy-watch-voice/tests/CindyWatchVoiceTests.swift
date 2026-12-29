@@ -595,4 +595,32 @@ final class CindyWatchVoiceTests: XCTestCase {
     XCTAssertEqual(core.state.transportMode, .standaloneDirect)
     XCTAssertNil(core.state.callId)
   }
+
+  func testPendingPhoneCallControlsPreserveMuteAcrossStaleMatchingSnapshot() {
+    var controls = CindyWatchPendingPhoneCallControls()
+
+    let unmute = controls.recordMute(callId: "call-1", muted: false)
+    controls.markMuteSent(unmute)
+
+    let remute = controls.recordMute(callId: "call-1", muted: true)
+    let staleBeforeSend = controls.reconcileMuted(callId: "call-1", phase: .listening, reportedMuted: true)
+    XCTAssertEqual(staleBeforeSend, CindyWatchMutedReconciliation(muted: true, retryMute: remute))
+    XCTAssertEqual(controls.pendingMute, remute)
+
+    controls.markMuteSent(remute)
+    let staleHelloSnapshot = controls.reconcileMuted(callId: "call-1", phase: .listening, reportedMuted: true)
+    XCTAssertEqual(staleHelloSnapshot, CindyWatchMutedReconciliation(muted: true, retryMute: nil))
+    XCTAssertEqual(controls.pendingMute, remute)
+
+    let delayedUnmuteReport = controls.reconcileMuted(callId: "call-1", phase: .listening, reportedMuted: false)
+    XCTAssertEqual(delayedUnmuteReport, CindyWatchMutedReconciliation(muted: true, retryMute: remute))
+    controls.markMuteSent(remute)
+
+    let confirmedMute = controls.reconcileMuted(callId: "call-1", phase: .listening, reportedMuted: true)
+    XCTAssertEqual(confirmedMute, CindyWatchMutedReconciliation(muted: true, retryMute: nil))
+    XCTAssertNil(controls.pendingMute)
+
+    let laterPhoneUnmute = controls.reconcileMuted(callId: "call-1", phase: .listening, reportedMuted: false)
+    XCTAssertEqual(laterPhoneUnmute, CindyWatchMutedReconciliation(muted: false, retryMute: nil))
+  }
 }

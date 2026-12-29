@@ -1111,6 +1111,8 @@ public struct CindyWatchPendingPhoneCallControls: Sendable, Equatable {
   public private(set) var pendingMute: CindyWatchPendingMuteCommand?
   public private(set) var muteNeedsSend = false
   public private(set) var remainingMuteRetries = 0
+  private var sentCurrentMute = false
+  private var awaitingOppositeMuteReport = false
 
   public init() {}
 
@@ -1136,9 +1138,14 @@ public struct CindyWatchPendingPhoneCallControls: Sendable, Equatable {
 
   @discardableResult
   public mutating func recordMute(callId: String, muted: Bool) -> CindyWatchPendingMuteCommand {
+    let sameCall = pendingMute?.callId == callId
+    let oppositeSentInFlight = sameCall && pendingMute?.muted != muted && sentCurrentMute
+    let keepAwaiting = sameCall && pendingMute?.muted == muted && awaitingOppositeMuteReport
+    awaitingOppositeMuteReport = oppositeSentInFlight || keepAwaiting
     let command = CindyWatchPendingMuteCommand(callId: callId, muted: muted)
     pendingMute = command
     muteNeedsSend = true
+    sentCurrentMute = false
     remainingMuteRetries = Self.maxMuteReconcileRetries
     return command
   }
@@ -1146,6 +1153,7 @@ public struct CindyWatchPendingPhoneCallControls: Sendable, Equatable {
   public mutating func markMuteSent(_ command: CindyWatchPendingMuteCommand) {
     if pendingMute == command {
       muteNeedsSend = false
+      sentCurrentMute = true
     }
   }
 
@@ -1158,6 +1166,8 @@ public struct CindyWatchPendingPhoneCallControls: Sendable, Equatable {
   public mutating func clearPendingMute() {
     pendingMute = nil
     muteNeedsSend = false
+    sentCurrentMute = false
+    awaitingOppositeMuteReport = false
     remainingMuteRetries = 0
   }
 
@@ -1211,9 +1221,16 @@ public struct CindyWatchPendingPhoneCallControls: Sendable, Equatable {
       return CindyWatchMutedReconciliation(muted: reportedMuted, retryMute: nil)
     }
     if pendingMute.muted == reportedMuted {
+      if muteNeedsSend {
+        return CindyWatchMutedReconciliation(muted: pendingMute.muted, retryMute: pendingMute)
+      }
+      if awaitingOppositeMuteReport {
+        return CindyWatchMutedReconciliation(muted: pendingMute.muted, retryMute: nil)
+      }
       clearPendingMute()
       return CindyWatchMutedReconciliation(muted: reportedMuted, retryMute: nil)
     }
+    awaitingOppositeMuteReport = false
     if muteNeedsSend {
       return CindyWatchMutedReconciliation(muted: pendingMute.muted, retryMute: pendingMute)
     }
