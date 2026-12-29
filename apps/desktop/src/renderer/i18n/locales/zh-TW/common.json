@@ -1082,6 +1082,12 @@
           "parties": "使用方"
         }
       },
+      "search": {
+        "party": "搜尋成員",
+        "computer": "搜尋電腦",
+        "model": "搜尋模型",
+        "empty": "沒有符合的結果"
+      },
       "stack": {
         "aria": "柱子按什麼分色",
         "party": "按人",
@@ -12028,6 +12034,7 @@
           "RELEASE_NOTES_REQUIRED": "尚未送審：請在插件原始碼的 ghost.json.releaseNotes 中填寫一份單一語言的更新說明，安裝更新後重新提交審核。譯文在市場平台依語言分別輸入。",
           "VERSION_ALREADY_SUBMITTED": "此版本已經送審，請更改版本號並安裝更新後重新提交審核。",
           "PLUGIN_PENDING_RELEASE_EXISTS": "此插件已有版本正在審核，請先查看或取消該次審核。",
+          "PLUGIN_PENDING_DELIST_EXISTS": "此插件有正在處理中的下架申請，請等待處理完成後再提審。",
           "CONTRIBUTION_PACKAGE_CHANGED": "本機插件在摘要顯示後發生變更，請重新整理摘要後核對。",
           "PLUGIN_DISABLED_BY_ADMIN": "管理員已下架，需由管理員重新上架",
           "PLUGIN_REVIEW_REQUIRED": "還沒有審核通過的版本，暫時不能上架。",
@@ -12078,6 +12085,23 @@
         "refreshSummary": "重新檢查",
         "versionConsumedHint": "送審成功受理後，此版本號無法再次使用；取消或退回後也需要更改版本號。",
         "cancelReview": "取消本次審核",
+        "delist": {
+          "more": "更多操作",
+          "action": "申請下架",
+          "confirm": "提交申請",
+          "impact": "審核通過後，使用者將無法從市場安裝或更新插件。已安裝的插件和資料會保留。",
+          "reason": "下架原因",
+          "selectReason": "選擇下架原因",
+          "maintenance": "停止維護",
+          "replacement": "已有替代",
+          "mistake": "誤發佈",
+          "security": "安全或隱私問題",
+          "other": "其他",
+          "placeholder": "請說明下架原因，勿填寫金鑰或個人資訊",
+          "reviewing": "下架審核中",
+          "submitted": "已提交下架申請",
+          "rejected": "下架申請未通過"
+        },
         "cancelReviewTitle": "取消 {{name}} {{version}} 的審核？",
         "cancelReviewDescription": "取消不影響目前上架版本。{{version}} 已經提交審核，之後必須使用新版本號再提交。",
         "keepReview": "繼續審核",
@@ -15156,7 +15180,6 @@
       "showLess": "收起",
       "doneCount_other": "已完成 {{count}}",
       "recentTasks": "近期任務",
-      "silentTasks": "靜默任務",
       "channelSessions": "訊息平台任務",
       "activeTasksHint": "查看結果不會完成任務",
       "unread": "未讀結果",
@@ -20847,6 +20870,10 @@
       "dismissTitle": "關閉歷史失敗提示"
     },
     "worktreeCheckoutPending": "工作區 {{workspace}} 等待簽出。簽出時才會建立分支 {{branch}}。唯讀快照限制插件呼叫和外部存取，暫不支援桌面操作。可在本任務中請 Cindy 簽出後繼續。僅憑工具缺失無法判斷插件是否已安裝、已授權或閘道是否正常。",
+    "worktreeCheckoutRecovery": "如需使用 SSH 等工具查詢外部資訊，請在此任務中申請建立隔離副本並確認簽出。工具和網路存取仍受任務權限限制。",
+    "worktreeCheckoutInsert": "填入簽出請求",
+    "worktreeCheckoutRequest": "請申請建立隔離副本，用我指定的工具繼續查詢外部資訊。",
+    "worktreeCheckoutInsertFailed": "無法填入請求，請在輸入框可用後重試。",
     "worktreeRestoreBanner": {
       "text": "該任務的 worktree「{{name}}」已被回收（目錄不存在）。",
       "textAutoRestoreFailed": "傳送訊息時未能自動恢復 worktree「{{name}}」：{{message}}。",

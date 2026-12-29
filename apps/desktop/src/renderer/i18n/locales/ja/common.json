@@ -1082,6 +1082,12 @@
           "parties": "利用者"
         }
       },
+      "search": {
+        "party": "利用者を検索",
+        "computer": "パソコンを検索",
+        "model": "モデルを検索",
+        "empty": "一致する結果がありません"
+      },
       "stack": {
         "aria": "棒の色分け",
         "party": "利用者",
@@ -12028,6 +12034,7 @@
           "RELEASE_NOTES_REQUIRED": "審査未提出：プラグインのソースにある ghost.json.releaseNotes に1つの言語で更新内容を記載し、更新したプラグインをインストールしてから審査に提出してください。翻訳はマーケットプラットフォームで言語ごとに入力してください。",
           "VERSION_ALREADY_SUBMITTED": "このバージョンは提出済みです。バージョン番号を変更して更新をインストールしてから、審査に再提出してください。",
           "PLUGIN_PENDING_RELEASE_EXISTS": "別のバージョンが審査中です。その審査を確認するか取り消してください。",
+          "PLUGIN_PENDING_DELIST_EXISTS": "このプラグインは掲載停止申請の審査中です。処理が完了してから新しいバージョンを提出してください。",
           "CONTRIBUTION_PACKAGE_CHANGED": "概要の表示後にインストール済みプラグインが変わりました。再読み込みして確認してください。",
           "PLUGIN_DISABLED_BY_ADMIN": "管理者が公開を停止しました。再公開は管理者のみが行えます",
           "PLUGIN_REVIEW_REQUIRED": "審査を通過したバージョンがまだないため、公開できません。",
@@ -12078,6 +12085,23 @@
         "refreshSummary": "再確認",
         "versionConsumedHint": "審査への提出が受理されると、そのバージョン番号は再利用できません。取消・差し戻し後も新しい番号が必要です。",
         "cancelReview": "この審査を取り消す",
+        "delist": {
+          "more": "その他の操作",
+          "action": "公開停止を申請",
+          "confirm": "申請を送信",
+          "impact": "承認後、マーケットからの新規インストールと更新が停止します。インストール済みのプラグインとデータは残ります。",
+          "reason": "公開停止の理由",
+          "selectReason": "理由を選択",
+          "maintenance": "メンテナンス終了",
+          "replacement": "代替あり",
+          "mistake": "誤って公開",
+          "security": "セキュリティまたはプライバシーの問題",
+          "other": "その他",
+          "placeholder": "理由を入力してください。秘密鍵や個人情報は含めないでください。",
+          "reviewing": "公開停止を審査中",
+          "submitted": "公開停止の申請を送信しました",
+          "rejected": "公開停止の申請が却下されました"
+        },
         "cancelReviewTitle": "{{name}} {{version}} の審査を取り消しますか？",
         "cancelReviewDescription": "公開中のバージョンには影響しません。{{version}} は提出済みのため、次回は新しいバージョン番号が必要です。",
         "keepReview": "審査を続ける",
@@ -15156,7 +15180,6 @@
       "showLess": "閉じる",
       "doneCount_other": "完了 {{count}}",
       "recentTasks": "最近のタスク",
-      "silentTasks": "サイレントタスク",
       "channelSessions": "メッセージのタスク",
       "activeTasksHint": "結果を見てもタスクは完了しません。",
       "unread": "未読の結果",
@@ -20848,6 +20871,10 @@
       "dismissTitle": "過去の失敗通知を閉じる"
     },
     "worktreeCheckoutPending": "作業領域 {{workspace}} はチェックアウト待ちです。ブランチ {{branch}} はチェックアウト時に作成されます。読み取り専用のスナップショットではプラグイン呼び出しと外部アクセスが制限され、デスクトップ操作はできません。このタスクで Cindy にチェックアウトして続けるよう依頼できます。ツールが表示されないだけでは、プラグインのインストール状況、認可、ゲートウェイの状態は判断できません。",
+    "worktreeCheckoutRecovery": "SSH などで外部情報を調べるには、このタスクで分離されたコピーの作成を依頼し、チェックアウトを承認してください。タスクの権限は引き続き適用されます。",
+    "worktreeCheckoutInsert": "チェックアウトの依頼を入力",
+    "worktreeCheckoutRequest": "分離されたコピーの作成を申請し、指定したツールで外部情報の調査を続けてください。",
+    "worktreeCheckoutInsertFailed": "依頼を入力できませんでした。入力欄が使えるようになってから再試行してください。",
     "worktreeRestoreBanner": {
       "text": "このタスクの worktree「{{name}}」は回収されました（ディレクトリが存在しません）。",
       "textAutoRestoreFailed": "メッセージ送信時に worktree「{{name}}」を自動で復元できませんでした：{{message}}。",
