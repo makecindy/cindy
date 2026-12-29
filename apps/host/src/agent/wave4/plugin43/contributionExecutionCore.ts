@@ -72,6 +72,7 @@ export interface ContributionSessionPublication {
   detail(session: ContributionSessionCaller, pluginId: string, cursor?: string): Promise<unknown>;
   submission(session: ContributionSessionCaller, pluginId: string, submissionId: string): Promise<unknown>;
   reviewTarget(session: ContributionSessionCaller, pluginId: string, releaseId: string): Promise<{ name: string; release: ContributionReleaseView }>;
+  delist(session: ContributionSessionCaller, input: unknown): Promise<unknown>;
   cancelReview(session: ContributionSessionCaller, pluginId: string, release: unknown, confirmed: ContributionSessionConfirmation): Promise<unknown>;
   mapContributionError(error: unknown): never;
 }
@@ -260,6 +261,7 @@ export function createContributionExecutionBridge(ports: ContributionExecutionPo
       detail: (session, pluginId, cursor) => queries.detail(session, pluginId, cursor),
       submission: (session, pluginId, submissionId) => queries.submission(session, pluginId, submissionId),
       reviewTarget: (session, pluginId, releaseId) => queries.reviewTarget(session, pluginId, releaseId),
+      delist: (session, input) => queries.delist(session, input),
       cancelReview: (session, pluginId, release, confirmed) => queries.cancelReview(session, pluginId, release, confirmed),
       mapContributionError: error => ports.runtime().contributions.mapContributionError(error),
     } satisfies ContributionSessionPublication,
