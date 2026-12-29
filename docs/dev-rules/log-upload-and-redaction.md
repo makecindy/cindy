@@ -29,7 +29,7 @@
 | `MOBILE_HEAP_GROWTH` | 同一段前台活动中，每 5 分钟取一次 JS 已分配量的最低值，比此前的最低值高出至少 400 MiB 且自身达到 700 MiB 时记录，每次 App 运行最多一条。`heapMiBTotal` 是这个最低值，不是当时的读数。`openedTaskCount` 是本段前台新打开的不同任务数。两个阈值没有线上分布数据，先按保守值设定 |
 | `MOBILE_RECOVERY_SLOW` | 页面获得焦点且在前台的累计同步等待达到 10 秒，仍在等待时也记录。`action` 是达到 10 秒时所在的阶段：`connect` 等连接（含电脑离线）、`subscribe` 等订阅确认、`content` 等首屏内容、`settle` 内容已就绪但已读确认等收尾未完成。`connectMs`、`subscribeMs`、`contentMs` 是前三个阶段各自的用时。仅 `action=subscribe` 时另带 `phase` 和 `retryCount`，含义见下文「订阅确认在等什么」 |
 | `MOBILE_LINK_TIMEOUT` | 请求超时且等待至少 10 秒或设备已被判定为无响应，剔除跨前后台、网络状态切换和已撤权请求 |
-| `MOBILE_HISTORY_FALLBACK` | 页面正在用的历史窗口已有内容，因电脑端拒绝历史接口而整窗丢弃。`action` 为 `unsupported_capability`、`channel_not_allowed` 或 `not_registered`，`previousItemCount` 是丢弃前的条数 |
+| `MOBILE_HISTORY_FALLBACK` | 页面正在用的历史窗口已有内容，因电脑端拒绝历史读取而改读原始消息。已显示的内容会保留到原始消息写入，这条记录不代表用户看到了空白，是否变空看 `MOBILE_HISTORY_CLEARED`。`action` 为 `scan-budget`（单个任务超出读取预算）、`split-context`（旧版电脑端无法切分工具上下文）、`unsupported_capability`（其他不支持的情况）、`channel_not_allowed` 或 `not_registered`，`previousItemCount` 是改读前的条数 |
 | `MOBILE_HISTORY_CLEARED` | 同一任务在前台可见时，消息列表由有内容变空并持续 3 秒。用户清空、回退、删除、归档，以及换任务、换账号、关闭页面和切后台都不记录。被设置等其他页面盖住期间变空的，回到任务页后仍空满 3 秒才记录。`action` 是 3 秒后的列表状态：`loading` 仍在读取、`failed` 读取出错、`unavailable` 电脑端没有历史接口、`stale` 只有过期快照、`empty` 最新结果为空 |
 | `MOBILE_VOICE_CALL_DROPPED` | 语音通话在接通前或通话中因错误结束。用户挂断、切后台、缺少麦克风权限和已暂停的通话不记录。`action` 是错误码，`phase` 是中断时的阶段，正在重连时为 `reconnecting`，`durationMs` 从发起通话算起。仅 `action=microphone` 时另带 `stage`、`reason`、`source` 和 `capturedAudioMs`，含义见下文「通话为什么以麦克风错误结束」 |
 | `MOBILE_VOICE_INPUT_FAILED` | 语音输入启动失败、采集中断或识别失败。缺少权限和取消不记录。`action` 是受控原因，`phase` 为 `microphone`、`asr` 或 `recognition`。听写中断按取消收尾。`engine` 为实际尝试的云端引擎（`volcengine`、`qwen`、`whisper` 或 `unknown`），`retryCount` 为本轮已发起的识别恢复次数（含空稿重试和混合通道自主恢复），`capturedAudioMs` 为采集或回放的音频时长 |
