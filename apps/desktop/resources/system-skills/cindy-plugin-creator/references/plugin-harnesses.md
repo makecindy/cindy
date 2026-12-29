@@ -192,7 +192,14 @@ Agent(或入口)能做到时,在 `initialize` 结果的**顶层** `_meta` 里声
 
 `toolCall.kind` 照 ACP 填写(`read`、`edit`、`delete`、`execute` 等),执行命令时把命令放在 `rawInput.command`:聊天的安全
 规则按它们判断,例如群聊里不能删除文件。没有声明的 Agent 收不到这类轮次,聊天里提示当前引擎不支持,本人私聊的普通消息
-照常运行;任务处在「全部允许」时这类轮次同样不运行,与内置引擎一致。声明了就必须做到,做不到时不要声明。
+照常运行;任务处在「全部允许」时这类轮次同样不运行,与内置引擎一致。声明了就必须做到,做不到时不要声明。当受限轮次带
+`permissionGate.scope: "all-tool-calls"` 时，必须覆盖此前由会话级 `allow_always` 缓存的放行规则，仍对该轮每一次工具调用发
+`session/request_permission`。
+
+**会话级「本任务总是允许」（可选）**:ACP 标准里的 `allow_always` 选项未限定作用范围,默认按一次性审批处理（Cindy 向控制端和 IM 卡片标记 `permissionScope: "once"`）。若 Agent 保证某条 `allow_always` 选项只在当前任务内存会话生效、不写入全局/项目磁盘配置文件、会话关闭即失效、在受限轮次（`permissionGate.scope: "all-tool-calls"`）会被覆盖，且在收到 Cindy 权限失效通知后立即清除会话级缓存，可在该 `option` 上显式附带 `_meta.cindy.scope: "session"`。Cindy 仅在普通交互审批（非 `auto` 自动审批转人工、非 `prompt-each-time` MCP 策略、非只读审查/工具限制模式/受限 `permissionGate` 轮次）中向用户展示「本任务总是允许」，并以不透明会话标记（`{ type: "acpSessionApproval", destination: "session" }`）回流；用户选择后回传该 `optionId`，否则回传 `allow_once`。
+
+- **切换权限模式或计划模式时失效（`_cindy/invalidateSessionPermissions`）**：当用户切换权限模式（如 `ask` → `auto`）或切换计划模式时，即使 Agent 未声明 `auto` 模式导致 Cindy 未发送 `session/set_config_option`，Cindy 也会立即发送 JSON-RPC 通知 `_cindy/invalidateSessionPermissions`，参数为 `{ sessionId, reason: "permission_mode_changed" | "plan_mode_changed", permissionMode, planMode?, generation }`（无需回复）。声明了 `_meta.cindy.scope: "session"` 的 Agent 收到该通知后**必须清除**对应 `sessionId` 的全部内存会话级 `allow_always` 缓存，使后续工具调用重新发起 `session/request_permission`（以便进入 `auto` 自动审批或新模式策略）。
+- **运行中途切换的生效时机**：Cindy 在切换发生时立即写入 stdin 通知，不等当前 `session/prompt` 轮次结束。能在运行中并发读取 stdin 通知的 Agent（与处理 `session/cancel` 相同）须在当前轮次下一次工具调用前立即清缓存生效；已派发执行中的工具调用不回溯中止；切换瞬间仍在等待用户确认的挂起审批，即便用户随后点选「本任务总是允许」，Cindy 也会降级回传 `allow_once` 而不写入新模式的缓存。若 Agent 仅在轮次间隙处理非取消类 stdin 通知，受 stdio 顺序保证，最晚在下一轮 `session/prompt` 开始前清缓存生效。旧版 Cindy 忽略 `_meta.cindy.scope` 并按一次性审批处理；未实现该通知的旧 Agent 按 JSON-RPC 2.0 与 ACP `_` 前缀扩展通知约定直接忽略即可。
 
 **发起者身份与策略拒绝（可选消费）**:Cindy 会在每条 `session/prompt` 与 `_session/steering` 请求的 `_meta.cindy.actor` 上默认按 append-only 方式附带发起者身份投影 `{ version: 1, kind: "owner" | "automation" | "guest" | "unknown", surface?: string }`（无需在 `initialize` 协商，旧引擎可安全忽略）。该字段仅作只读元数据，不改变 Cindy 宿主自身权限判定。当引擎需要基于自身访问策略拒绝本轮（且不希望 Cindy 按模型安全拒答触发换模型重试）时，可在 `session/prompt` 返回 `stopReason: "refusal"` 同时附带 `_meta.cindy.refusal: { kind: "policy", message?: string }`；Cindy 会清洗并截断 `message` 后按策略拒绝终止本轮。
 

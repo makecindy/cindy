@@ -118,6 +118,15 @@ try {
 - 执行电脑确认创建失败且没有遗留检出、分支或会话时，保存终态，并在原有 `abandoned` 结果追加可选的 `creationFailure`。同一编号重放返回相同失败。新 Lead 核对四个编号后释放待创建占位。旧 Lead 忽略附加字段，仍可用原编号归档来确认已清理。缺失回执或清理未确认时继续保留原编号。
 - 未创建会话的请求也可按原编号归档或放弃。执行端先封住迟到的创建，只有预备记录和创建时保存的物理身份都能核对时才回收。确认无会话和运行时后，如果必须保留目录，可返回终态 `abandoned` 并追加可选的 `retainedWorktreePath`，无法确认路径时为 `null`。Lead 核对四个编号后释放占位，旧 Lead 忽略附加字段。目录路径仅供显示。
 
+## ACP 会话级审批标记（`acpSessionApproval`）与模式切换失效通知
+
+- 当 ACP 引擎在 `session/request_permission` 的 `allow_always` 选项上显式声明 `_meta.cindy.scope: "session"` 且满足宿主安全边界（非只读审查、`hostToolsOnly`、受限 `permissionGate`、`auto` 模式转人工或 `prompt-each-time` MCP 策略）时，执行端在 `InteractionRequest.suggestions` 中下发不透明会话标记 `{ type: "acpSessionApproval", destination: "session" }`，并在 `metadata.permissionScope` 标记 `"session"`（否则标记 `"once"`）。
+- `sharedTaskDispatch` 白名单接受仅含 `type` 与 `destination: "session"` 的 `acpSessionApproval` 放行项，并仍要求与当前挂起请求的 `suggestions` 逐项匹配。
+- 权限模式切换失效通知：当宿主调用 `setPermissionMode`（含引擎未声明 `auto` 模式、`applyAgentMode` 回落到 `default`/`ask` 未发送 `session/set_config_option` 的场景）或 `setPlanMode` 改变模式时，执行端立即向引擎发送 JSON-RPC 2.0 通知 `_cindy/invalidateSessionPermissions`（`{ sessionId, reason: "permission_mode_changed" | "plan_mode_changed", permissionMode, planMode?, generation }`，无需回复），同时递增本地 `sessionPermissionGeneration`，将切换瞬间仍挂起的旧交互审批降级为 `allow_once`。声明 `_meta.cindy.scope: "session"` 的引擎收到该通知后须立即清除对应会话的内存级 `allow_always` 缓存。
+- 运行中途切换生效时机：通知在切换时即写入 stdin，不等当前 `session/prompt` 结束。支持轮中并发消费 stdin 通知的引擎自当前轮下一次工具调用起即生效（已派发执行中的调用不回溯中止）；仅在轮次间隙消费 stdin 通知的引擎由管道顺序保证最晚在下一轮 `session/prompt` 开始前生效。
+- 滚动兼容：新控制端或旧控制端收到 `acpSessionApproval` 不透明标记时按既有 `destination: "session"` 通用文案展示「本任务总是允许」，不虚报工具匹配粒度；旧执行端不发该标记与失效通知、仅发 `permissionScope: "once"` 或省略 `suggestions`；未实现 `_cindy/invalidateSessionPermissions` 的旧引擎按 JSON-RPC 2.0 / ACP `_` 前缀扩展通知规则直接忽略，无 RPC 错误；旧中转与移动端无需协议升级。
+
+
 ## 消息来源定位
 
 - 任务来源锚点 `senderMessageClientId`、`createdBySession.messageClientId` 和群聊来源的 `messageId` / `threadRootId` 均为可选字段。宿主只选发送侧可见对话中的消息；向共享任务访客脱敏时不保留任务来源锚点。缺失或无效时仍可打开有权访问的来源任务或群聊。

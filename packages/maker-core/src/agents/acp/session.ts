@@ -41,6 +41,7 @@ import type { MessageSourcePlugin } from '@cindy/maker-shared/message-source';
 import type { Effort, PermissionMode, UserContentBlock, UserMessage } from '../../types/common.js';
 import type { ContextUsageData } from '../../types/context-usage.js';
 import type { AgentEvent, InteractionRequest, InteractionResolver, UsageSnapshot } from '../../types/events.js';
+import { createSessionPermissionUpdate, hasSessionPermissionUpdates } from '../../types/permissions.js';
 import { createAsyncQueue } from '../shared/async-queue.js';
 import { detectSupportedImageMime } from '../shared/image-compressor.js';
 import { getDefaultImageResizer } from '../shared/image-resizer.js';
@@ -117,6 +118,7 @@ import {
   ACP_ELICITATION_CREATE_METHOD,
   ACP_ERROR_AUTH_REQUIRED,
   ACP_ERROR_RESOURCE_NOT_FOUND,
+  ACP_INVALIDATE_SESSION_PERMISSIONS_METHOD,
   ACP_PERMISSION_GATE_SCOPE,
   ACP_PROTOCOL_VERSION,
   ACP_SET_MCP_SERVERS_METHOD,
@@ -133,6 +135,7 @@ import {
   type AcpCindyActor,
   type AcpCindyClassifiedError,
   type AcpCindyError,
+  type AcpSessionPermissionsInvalidationReason,
   asRecord,
   normalizeAvailableCommandNames,
   normalizeConfigOptions,
@@ -1214,6 +1217,9 @@ export class AcpSession {
   private permissionMode: 'ask' | 'bypassPermissions' = 'ask';
   private lastNonPlanModeValue: string | null = null;
   private selectedPermissionMode: PermissionMode = 'ask';
+  private sessionPermissionGeneration = 0;
+  private pendingModeTransitions = 0;
+  private applyingInitialSelection = false;
   private backgroundPermission: Pick<ActiveTurn, 'permissionTurnId' | 'gate'> | null = null;
   private resolver: InteractionResolver | null = null;
   private turn: ActiveTurn | null = null;
@@ -1838,12 +1844,17 @@ export class AcpSession {
     if (mode === 'auto' && !this.capabilities.permissionModes.some((entry) => entry.id === 'auto')) {
       throw new NotSupportedError("permissionMode='auto'", { supported: false, reason: 'sdk-missing' });
     }
+    const previousSelected = this.selectedPermissionMode;
     const previousEffective = this.permissionMode;
     this.applyPermissionMode(mode);
     if (!this.initialDirectoryBriefingPending && previousEffective !== this.permissionMode) {
       this.directoryGrantsDirty = true;
     }
-    await this.applyAgentMode(mode);
+    const modeChanged = mode !== previousSelected;
+    if (modeChanged) {
+      this.invalidateSessionPermissions('permission_mode_changed');
+    }
+    await this.applyAgentMode(mode, { suppressInvalidation: modeChanged });
   }
 
   getPlanMode(): boolean | null {
@@ -1864,7 +1875,13 @@ export class AcpSession {
     if (enabled) {
       this.rememberNonPlanMode();
       if (option.currentValue !== planEntry.value) {
-        await this.setConfigValue(option.id, planEntry.value);
+        this.invalidateSessionPermissions('plan_mode_changed', true);
+        this.pendingModeTransitions += 1;
+        try {
+          await this.setConfigValue(option.id, planEntry.value, true);
+        } finally {
+          this.pendingModeTransitions -= 1;
+        }
         this.invalidateReviewContext();
       }
       return;
@@ -1877,7 +1894,13 @@ export class AcpSession {
       ?? mapped.find((entry) => entry.mode === 'default')?.value
       ?? mapped.find((entry) => entry.mode !== 'plan')?.value;
     if (targetValue && targetValue !== option.currentValue) {
-      await this.setConfigValue(option.id, targetValue);
+      this.invalidateSessionPermissions('plan_mode_changed', false);
+      this.pendingModeTransitions += 1;
+      try {
+        await this.setConfigValue(option.id, targetValue, true);
+      } finally {
+        this.pendingModeTransitions -= 1;
+      }
       this.invalidateReviewContext();
     }
   }
@@ -2203,7 +2226,10 @@ export class AcpSession {
     this.lastNonPlanModeValue = option.currentValue;
   }
 
-  private async applyAgentMode(mode: PermissionMode): Promise<void> {
+  private async applyAgentMode(
+    mode: PermissionMode,
+    options: { suppressInvalidation?: boolean } = {},
+  ): Promise<void> {
     const option = findModeOption(this.configOptions);
     const mappedModes = mapModeValues(option);
     const mapped = mappedModes.find((entry) => entry.mode === mode)
@@ -2213,8 +2239,17 @@ export class AcpSession {
         ? mappedModes.find((entry) => entry.mode === 'default') ?? mappedModes.find((entry) => entry.mode === 'ask')
         : undefined);
     if (!option || !mapped || option.currentValue === mapped.value) return;
+    const planModeChanging = (this.getPlanMode() === true) !== (mapped.mode === 'plan');
     if (mode === 'plan') this.rememberNonPlanMode();
-    await this.setConfigValue(option.id, mapped.value);
+    if (!options.suppressInvalidation && planModeChanging) {
+      this.invalidateSessionPermissions('plan_mode_changed', mapped.mode === 'plan');
+    }
+    this.pendingModeTransitions += 1;
+    try {
+      await this.setConfigValue(option.id, mapped.value, true);
+    } finally {
+      this.pendingModeTransitions -= 1;
+    }
     if (mode !== 'plan') this.rememberNonPlanMode();
   }
 
@@ -2225,67 +2260,72 @@ export class AcpSession {
     planMode?: boolean,
     fastMode?: FastMode,
   ): Promise<void> {
-    const requestedModel = model?.trim();
-    let keptEngineModel = false;
-    if (requestedModel && requestedModel !== this.model) {
-      try {
-        await this.setModel(requestedModel);
-      } catch (error) {
-        const mapped = authAware(error, this.initializeResult, this.logger);
-        if (mapped instanceof AcpAuthRequiredError || mapped instanceof AcpAccountError
-          || mapped instanceof AcpNetworkError || error instanceof AcpConnectionClosedError) {
-          throw mapped;
-        }
-        const modelOption = findModelOption(this.configOptions);
-        if (
-          requestedModel !== 'default' &&
-          (this.requireSelectedModel || (this.resumeOutcome === 'new' && !this.model)) &&
-          (!modelOption || modelOption.options.length === 0)
-        ) {
-          throw new AcpModelCatalogUnavailableError(requestedModel, error);
-        }
-        if (this.requireSelectedModel) {
-          if (requestedModel !== 'default' && error instanceof AcpModelNotOfferedError && error.hasAlternatives) {
-            throw new Error(ACP_MODEL_NOT_OFFERED_MESSAGE, { cause: error });
+    this.applyingInitialSelection = true;
+    try {
+      const requestedModel = model?.trim();
+      let keptEngineModel = false;
+      if (requestedModel && requestedModel !== this.model) {
+        try {
+          await this.setModel(requestedModel);
+        } catch (error) {
+          const mapped = authAware(error, this.initializeResult, this.logger);
+          if (mapped instanceof AcpAuthRequiredError || mapped instanceof AcpAccountError
+            || mapped instanceof AcpNetworkError || error instanceof AcpConnectionClosedError) {
+            throw mapped;
           }
+          const modelOption = findModelOption(this.configOptions);
+          if (
+            requestedModel !== 'default' &&
+            (this.requireSelectedModel || (this.resumeOutcome === 'new' && !this.model)) &&
+            (!modelOption || modelOption.options.length === 0)
+          ) {
+            throw new AcpModelCatalogUnavailableError(requestedModel, error);
+          }
+          if (this.requireSelectedModel) {
+            if (requestedModel !== 'default' && error instanceof AcpModelNotOfferedError && error.hasAlternatives) {
+              throw new Error(ACP_MODEL_NOT_OFFERED_MESSAGE, { cause: error });
+            }
+            throw error;
+          }
+          keptEngineModel = true;
+          this.logger?.warn('acp: stored model not applied; keeping the agent default', { error: String(error) });
+        }
+      }
+      if (effort && effort !== this.getEffort()) {
+        try {
+          await this.setEffort(effort);
+        } catch (error) {
+          this.logger?.debug('acp: stored effort not applied', { error: String(error) });
+        }
+      }
+      const speedOffered = fastMode !== undefined
+        && offeredSpeeds(findSpeedOption(this.configOptions)).includes(modelSpeedOf(fastMode));
+      if (fastMode !== undefined && (speedOffered || (fastMode && !keptEngineModel))) {
+        try {
+          await this.setFastMode(fastMode);
+        } catch (error) {
+          if (error instanceof AcpSpeedUnavailableError && error.why === 'not-offered') error.startCapabilities = this.capabilities;
           throw error;
         }
-        keptEngineModel = true;
-        this.logger?.warn('acp: stored model not applied; keeping the agent default', { error: String(error) });
       }
-    }
-    if (effort && effort !== this.getEffort()) {
-      try {
-        await this.setEffort(effort);
-      } catch (error) {
-        this.logger?.debug('acp: stored effort not applied', { error: String(error) });
+      if (permissionMode === 'auto') {
+        await this.setPermissionMode(permissionMode);
+      } else if (permissionMode) {
+        try {
+          await this.applyAgentMode(permissionMode, { suppressInvalidation: true });
+        } catch (error) {
+          this.logger?.debug('acp: stored mode not applied', { error: String(error) });
+        }
       }
-    }
-    const speedOffered = fastMode !== undefined
-      && offeredSpeeds(findSpeedOption(this.configOptions)).includes(modelSpeedOf(fastMode));
-    if (fastMode !== undefined && (speedOffered || (fastMode && !keptEngineModel))) {
-      try {
-        await this.setFastMode(fastMode);
-      } catch (error) {
-        if (error instanceof AcpSpeedUnavailableError && error.why === 'not-offered') error.startCapabilities = this.capabilities;
-        throw error;
+      if (planMode && this.getPlanMode() === false) {
+        try {
+          await this.setPlanMode(true);
+        } catch (error) {
+          this.logger?.debug('acp: stored plan mode not applied', { error: String(error) });
+        }
       }
-    }
-    if (permissionMode === 'auto') {
-      await this.setPermissionMode(permissionMode);
-    } else if (permissionMode) {
-      try {
-        await this.applyAgentMode(permissionMode);
-      } catch (error) {
-        this.logger?.debug('acp: stored mode not applied', { error: String(error) });
-      }
-    }
-    if (planMode && this.getPlanMode() === false) {
-      try {
-        await this.setPlanMode(true);
-      } catch (error) {
-        this.logger?.debug('acp: stored plan mode not applied', { error: String(error) });
-      }
+    } finally {
+      this.applyingInitialSelection = false;
     }
   }
 
@@ -2312,7 +2352,7 @@ export class AcpSession {
     if (this.subagents.handle(this.id, params.sessionId, update) || params.sessionId !== this.id) return;
     switch (update.sessionUpdate) {
       case 'config_option_update':
-        if (Array.isArray(update.configOptions)) this.replaceConfigOptions(update.configOptions);
+        if (Array.isArray(update.configOptions)) this.replaceConfigOptions(update.configOptions, replay ? 'silent' : 'notify');
         return;
       case 'usage_update':
         this.applyUsage(update, replay);
@@ -2324,7 +2364,7 @@ export class AcpSession {
       }
       case 'current_mode_update': {
         const modeId = asNonEmptyString(update.currentModeId);
-        if (modeId) this.applyCurrentModeUpdate(modeId);
+        if (modeId) this.applyCurrentModeUpdate(modeId, replay);
         return;
       }
       case 'available_commands_update': {
@@ -3308,6 +3348,30 @@ export class AcpSession {
     if (this.turn && !this.turn.compaction) this.emitRunningStatus(now);
   }
 
+  private isSessionAllowEligibleNow(): boolean {
+    return !this.reviewMode
+      && !this.hostToolsOnly
+      && this.selectedPermissionMode !== 'auto'
+      && this.getPlanMode() !== true
+      && this.pendingModeTransitions === 0;
+  }
+
+  private invalidateSessionPermissions(
+    reason: AcpSessionPermissionsInvalidationReason,
+    planModeOverride?: boolean,
+  ): void {
+    this.sessionPermissionGeneration += 1;
+    if (this.applyingInitialSelection || this.connection.closed) return;
+    const planMode = planModeOverride !== undefined ? planModeOverride : this.getPlanMode();
+    this.connection.notify(ACP_INVALIDATE_SESSION_PERMISSIONS_METHOD, {
+      sessionId: this.id,
+      reason,
+      permissionMode: this.selectedPermissionMode,
+      ...(planMode !== null ? { planMode } : {}),
+      generation: this.sessionPermissionGeneration,
+    });
+  }
+
   private applyPermissionMode(mode: PermissionMode): void {
     const changed = mode !== this.selectedPermissionMode;
     this.selectedPermissionMode = mode;
@@ -3550,6 +3614,7 @@ export class AcpSession {
     const options = normalizePermissionOptions(params.options);
     const reject = firstOfKind(options, ['reject_once']);
     const allowOnce = firstOfKind(options, ['allow_once']);
+    const allowSessionAlways = options.find((option) => option.kind === 'allow_always' && option.scope === 'session');
     const fields = normalizeToolCallFields(params.toolCall);
     const child = this.subagents.get(params.sessionId);
     const permission = this.turn ?? this.backgroundPermission;
@@ -3699,11 +3764,15 @@ export class AcpSession {
       });
       return rejectDecision(formatPermissionDenial('system', 'Agent did not offer an allow option for this tool call.'));
     };
-    const allowDecision = async (): Promise<AcpPermissionOutcome> => {
-      if (!allowOnce) return rejectMissingAllowOption();
+    const allowDecision = async (
+      resolveOption: () => AcpPermissionOption | undefined = () => allowOnce,
+    ): Promise<AcpPermissionOutcome> => {
+      if (!resolveOption()) return rejectMissingAllowOption();
       await this.captureBeforeAllowedToolCall(toolCall);
       if (signal.aborted || this.closing || this.turn?.cancelTimer) return { outcome: 'cancelled' };
-      return selected(allowOnce);
+      const finalOption = resolveOption();
+      if (!finalOption) return rejectMissingAllowOption();
+      return selected(finalOption);
     };
     if (this.reviewMode) {
       const allowed = await isAcpReviewToolCallAllowed(toolCall, this.cwd, this.reviewReadGrants);
@@ -3949,6 +4018,18 @@ export class AcpSession {
     const forwardAbort = (): void => controller.abort();
     signal.addEventListener('abort', forwardAbort, { once: true });
     this.interactionControllers.add(controller);
+    const permissionGenerationAtRequest = this.sessionPermissionGeneration;
+    const canOfferSessionAllow = Boolean(
+      allowSessionAlways
+      && !child
+      && !gate
+      && !inAutoReview
+      && this.isSessionAllowEligibleNow()
+      && mcpPolicy !== 'prompt-each-time'
+      && !turnPolicyForcePrompt
+      && !nonOwnerImAction
+      && !autoReviewDecision?.unavailable,
+    );
     const baseRequest: InteractionRequest = {
       kind: 'permission',
       requestId: `acp-permission-${randomUUID()}`,
@@ -3957,13 +4038,26 @@ export class AcpSession {
       input: requestInput,
       ...(toolCall.title ? { title: toolCall.title } : {}),
       displayName: acpToolDisplayName(toolCall),
+      ...(canOfferSessionAllow
+        ? {
+            suggestions: [
+              createSessionPermissionUpdate({
+                type: 'acpSessionApproval',
+              }),
+            ],
+          }
+        : {}),
       metadata: {
-        permissionScope: 'once',
+        permissionScope: canOfferSessionAllow ? 'session' : 'once',
         ...(toolCall.kind ? { acpToolKind: toolCall.kind } : {}),
         ...(policyToolName ? { acpPolicyToolName: policyToolName } : {}),
         ...(toolCall.name ? { acpReportedToolName: toolCall.name } : {}),
         ...(toolCall.locations?.length ? { acpLocations: toolCall.locations } : {}),
-        acpOptions: options.map((option) => ({ name: option.name, kind: option.kind })),
+        acpOptions: options.map((option) => ({
+          name: option.name,
+          kind: option.kind,
+          ...(option.scope ? { scope: option.scope } : {}),
+        })),
       },
     };
     const request = annotatePermissionRequestForAutoReview(baseRequest, autoReviewDecision);
@@ -4007,7 +4101,14 @@ export class AcpSession {
         });
         return rejectDecision(formatPermissionDenial('user', denialReason));
       }
-      return await allowDecision();
+      return await allowDecision(() => (
+        canOfferSessionAllow
+        && this.sessionPermissionGeneration === permissionGenerationAtRequest
+        && this.isSessionAllowEligibleNow()
+        && hasSessionPermissionUpdates(decision)
+          ? allowSessionAlways
+          : allowOnce
+      ));
     } catch {
       if (controller.signal.aborted) return { outcome: 'cancelled' };
       if (autoReviewDecision?.unavailable) {
@@ -4323,7 +4424,7 @@ export class AcpSession {
     this.interactionControllers.clear();
   }
 
-  private async setConfigValue(configId: string, value: string): Promise<void> {
+  private async setConfigValue(configId: string, value: string, planModeAlreadyInvalidated = false): Promise<void> {
     let pending = configId === findModelOption(this.configOptions)?.id
       || configId === findEffortOption(this.configOptions)?.id;
     if (pending) this.contextSelectionPending++;
@@ -4340,10 +4441,14 @@ export class AcpSession {
           onResult: (result) => {
             finish();
             if (Array.isArray(result.configOptions)) {
-              this.replaceConfigOptions(result.configOptions);
+              this.replaceConfigOptions(result.configOptions, planModeAlreadyInvalidated ? 'none' : 'notify');
               return;
             }
+            const prevPlanMode = this.getPlanMode();
             this.configOptions = this.configOptions.map((option) => option.id === configId ? { ...option, currentValue: value } : option);
+            if (!planModeAlreadyInvalidated && this.getPlanMode() !== prevPlanMode) {
+              this.invalidateSessionPermissions('plan_mode_changed');
+            }
             this.generationTiming.setModel(this.model);
             this.refreshCapabilities();
           },
@@ -4363,7 +4468,7 @@ export class AcpSession {
     this.observedDefaultEfforts.set(modelId, currentEffort(effortOption));
   }
 
-  private replaceConfigOptions(raw: unknown[]): void {
+  private replaceConfigOptions(raw: unknown[], planModeInvalidation: 'none' | 'silent' | 'notify' = 'notify'): void {
     const prevPlanMode = this.getPlanMode();
     const prevModel = this.model;
     const prevEffort = findEffortOption(this.configOptions);
@@ -4384,7 +4489,15 @@ export class AcpSession {
       this.recordObservedDefaultEffort();
     }
     this.rememberNonPlanMode();
-    if (this.getPlanMode() !== prevPlanMode || this.model !== prevModel) {
+    const planModeChanged = this.getPlanMode() !== prevPlanMode;
+    if (planModeChanged) {
+      if (planModeInvalidation === 'notify') {
+        this.invalidateSessionPermissions('plan_mode_changed');
+      } else if (planModeInvalidation === 'silent') {
+        this.sessionPermissionGeneration += 1;
+      }
+    }
+    if (planModeChanged || this.model !== prevModel) {
       this.invalidateReviewContext();
     }
     if (this.model !== prevModel) {
@@ -4393,12 +4506,20 @@ export class AcpSession {
     this.refreshCapabilities();
   }
 
-  private applyCurrentModeUpdate(modeId: string): void {
+  private applyCurrentModeUpdate(modeId: string, replay = false): void {
     const option = findModeOption(this.configOptions);
     if (!option || option.currentValue === modeId) return;
     if (!option.options.some((entry) => entry.value === modeId)) return;
+    const prevPlanMode = this.getPlanMode();
     this.configOptions = this.configOptions.map((entry) => entry.id === option.id ? { ...entry, currentValue: modeId } : entry);
     this.rememberNonPlanMode();
+    if (this.getPlanMode() !== prevPlanMode) {
+      if (replay) {
+        this.sessionPermissionGeneration += 1;
+      } else {
+        this.invalidateSessionPermissions('plan_mode_changed');
+      }
+    }
     this.invalidateReviewContext();
   }
 
