@@ -38,7 +38,7 @@ const SESSION_PREFIX = 'zero-usage-group';
 afterEach(() => {
   clearCurrentDbClient();
   for (const agentKind of ['codex', 'claude-code'] as const) {
-    for (const suffix of ['unknown-window', 'known-usage', 'no-member', 'direct']) {
+    for (const suffix of ['unknown-window', 'known-usage', 'no-member', 'direct', 'cold-remote', 'cold-local']) {
       const id = `${SESSION_PREFIX}-${agentKind}-${suffix}`;
       clearSessionProvider(id);
       clearSessionRuntimeControlState(id);
@@ -49,7 +49,7 @@ afterEach(() => {
 
 function setupGatewayGroupFixture(options: {
   agentKind: GroupAgentKind;
-  variant: 'unknown-window' | 'known-usage' | 'no-member' | 'direct';
+  variant: 'unknown-window' | 'known-usage' | 'no-member' | 'direct' | 'cold-remote' | 'cold-local';
   contextTokens?: number;
   deviceLinkInvoke?: boolean;
 }) {
@@ -57,6 +57,11 @@ function setupGatewayGroupFixture(options: {
   const id = `${SESSION_PREFIX}-${agentKind}-${variant}`;
   const dbKind = agentKind === 'claude-code' ? 'cc' : 'codex';
   const unknownWindow = variant !== 'known-usage';
+  const cold = variant === 'cold-remote' || variant === 'cold-local';
+  const remoteHostId = variant === 'cold-remote' ? 'ssh-host-1' : null;
+  const sshCodex = variant === 'cold-remote' && agentKind === 'codex';
+  const currentProviderId = sshCodex ? 'openai' : 'gateway-a';
+  const backupProviderId = sshCodex ? 'openai' : 'gateway-b';
   const knownWindow = 200_000;
   const defineModel = (modelId: string, name: string) => ({
     id: modelId,
@@ -65,7 +70,13 @@ function setupGatewayGroupFixture(options: {
     efforts: ['high'],
     defaultEffort: 'high',
   });
-  const defineProvider = (providerId: string, name: string, modelId: string, modelName: string) => ({
+  const defineProvider = (
+    providerId: string,
+    name: string,
+    modelId: string,
+    modelName: string,
+    extraModels: Array<[string, string]> = [],
+  ) => ({
     id: providerId,
     name,
     source: 'user' as const,
@@ -73,12 +84,14 @@ function setupGatewayGroupFixture(options: {
     auth: { method: 'apiKey' as const },
     agents: [agentKind],
     routing: { [agentKind]: {} },
-    models: { [agentKind]: [defineModel(modelId, modelName)] },
+    models: { [agentKind]: [defineModel(modelId, modelName), ...extraModels.map(([id, label]) => defineModel(id, label))] },
   } as unknown as ProviderView);
-  const providers = [
-    defineProvider('gateway-a', 'Gateway A', 'model-a', 'Model A'),
-    defineProvider('gateway-b', 'Gateway B', 'model-b', 'Model B'),
-  ];
+  const providers = sshCodex
+    ? [defineProvider('openai', 'OpenAI', 'model-a', 'Model A', [['model-b', 'Model B']])]
+    : [
+        defineProvider('gateway-a', 'Gateway A', 'model-a', 'Model A'),
+        defineProvider('gateway-b', 'Gateway B', 'model-b', 'Model B'),
+      ];
   const catalog = { providers } as unknown as Pick<Catalog, 'providers'>;
   setActiveCatalog(catalog as Catalog, { authorityCatalog: catalog as Catalog });
   const row = {
@@ -88,10 +101,10 @@ function setupGatewayGroupFixture(options: {
     agentKind: dbKind,
     agentDeviceId: null as string | null,
     model: 'model-a',
-    providerId: 'gateway-a',
+    providerId: currentProviderId,
     effort: 'high',
     fastMode: false,
-    remoteHostId: null as string | null,
+    remoteHostId: remoteHostId as string | null,
     orcaRole: null as 'worker' | 'lead' | null,
     orcaRemoteLead: null as string | null,
     clearedAt: null as number | null,
@@ -127,7 +140,7 @@ function setupGatewayGroupFixture(options: {
     getFastMode: () => false,
     requiresModelSwitchRebuild: vi.fn(async () => false),
   };
-  active = live;
+  active = cold ? undefined : live;
   const applyAgentSwitchToDb = vi.fn(async (_sid: string, patch: Record<string, unknown>) => {
     Object.assign(row, patch);
     if (typeof patch.providerId === 'string') setSessionProvider(id, patch.providerId);
@@ -200,7 +213,7 @@ function setupGatewayGroupFixture(options: {
       return models.some(model => model.id === modelId) ? knownWindow : null;
     },
     readStoredSessionContextWindowBudget: async () => null,
-    listSshCodexProviders: async () => [],
+    listSshCodexProviders: async () => (sshCodex ? providers : []),
     getCodexProxyAuthInjectionState: () => null,
     recordSessionContextSnapshot: vi.fn(async () => {}),
   } as unknown as SessionRuntimeSelectionPorts));
@@ -217,11 +230,11 @@ function setupGatewayGroupFixture(options: {
       }),
     },
   } as never, 'fixture-owner');
-  setSessionProvider(id, 'gateway-a');
+  setSessionProvider(id, currentProviderId);
   const backup: FallbackRouteProfile = {
     agentKind,
     agentDeviceId: null,
-    providerId: 'gateway-b',
+    providerId: backupProviderId,
     model: 'model-b',
     effort: 'high',
     fastMode: false,
@@ -359,6 +372,42 @@ describe('custom gateway model group first-turn 429 with unknown target window',
       });
       expect(f.onCandidateFailed).not.toHaveBeenCalled();
       expect(f.closeSession).toHaveBeenCalledOnce();
+      expect(f.setPendingHandoff).toHaveBeenCalledOnce();
+      expect(f.bootstrapSwitchedSession).toHaveBeenCalledOnce();
+      expect(f.row).toMatchObject({ model: 'model-b', providerId: 'gateway-b', sdkSessionId: null });
+    },
+  );
+
+  it.each(['codex', 'claude-code'] as const)(
+    'does not hand off a cold SSH session or record a candidate failure when windows are unknown (%s)',
+    async agentKind => {
+      const f = setupGatewayGroupFixture({ agentKind, variant: 'cold-remote' });
+      const result = await runFallback(f);
+      expect(result.outcome).toBe('failed');
+      expect(f.onCandidateFailed).not.toHaveBeenCalled();
+      expect(f.applyAgentSwitchToDb).not.toHaveBeenCalled();
+      expect(f.setPendingHandoff).not.toHaveBeenCalled();
+      expect(f.bootstrapSwitchedSession).not.toHaveBeenCalled();
+      expect(f.closeSession).not.toHaveBeenCalled();
+      expect(f.row).toMatchObject({
+        model: 'model-a',
+        providerId: agentKind === 'codex' ? 'openai' : 'gateway-a',
+        sdkSessionId: 'native-history-1',
+      });
+    },
+  );
+
+  it.each(['codex', 'claude-code'] as const)(
+    'hands off a cold local session through the persisted local route when windows are unknown (%s)',
+    async agentKind => {
+      const f = setupGatewayGroupFixture({ agentKind, variant: 'cold-local' });
+      const result = await runFallback(f);
+      expect(result).toMatchObject({
+        outcome: 'switched',
+        sourceSwitch: { from: 'Model A · Gateway A', to: 'Model B · Gateway B' },
+      });
+      expect(f.onCandidateFailed).not.toHaveBeenCalled();
+      expect(f.applyAgentSwitchToDb).toHaveBeenCalledOnce();
       expect(f.setPendingHandoff).toHaveBeenCalledOnce();
       expect(f.bootstrapSwitchedSession).toHaveBeenCalledOnce();
       expect(f.row).toMatchObject({ model: 'model-b', providerId: 'gateway-b', sdkSessionId: null });
