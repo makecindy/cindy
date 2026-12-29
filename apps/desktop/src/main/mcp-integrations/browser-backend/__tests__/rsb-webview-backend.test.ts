@@ -27,6 +27,7 @@ function fakeRegistry(rows: TabRecord[], wcMap: Map<string, WebContents>): FakeR
   const pinHistory: Array<{ op: 'pin' | 'unpin'; tabId: string }> = [];
   const activePinLeases = new Set<symbol>();
   const reg = {
+    onReport: vi.fn(() => vi.fn()),
     listAll: () => rows.slice(),
     listBySession: (sid: string) => rows.filter((r) => r.sessionId === sid),
     getWebContentsByTabId: (tabId: string) => wcMap.get(tabId) ?? null,
@@ -2693,6 +2694,40 @@ describe('RsbWebviewBackend — uploads and page dialogs', () => {
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }
+  });
+
+  it.each(['before', 'after'])('guards tabs registered %s backend startup without a prior capture', async (when) => {
+    const session = new EventEmitter();
+    const wc = fakeWc();
+    Object.assign(wc, { id: 101, once: vi.fn(), removeListener: vi.fn(), session });
+    const registry = new TabRegistry({ lookupWebContents: (id) => id === wc.id ? wc : null, logger: logger() });
+    const record = { sessionId: 's1', tabId: 't1', webContentsId: wc.id };
+    if (when === 'before') registry.report(record);
+    const backend = new RsbWebviewBackend({
+      registry,
+      getActiveSessionId: () => 's1',
+      artifactRoot: () => os.tmpdir(),
+      bridge: { getHostWebContents: () => null, logger: logger() },
+      logger: logger(),
+    });
+    const download = (target: WebContents) => {
+      const event = { preventDefault: vi.fn() };
+      session.emit('will-download', event, {}, target);
+      return event.preventDefault;
+    };
+    try {
+      if (when === 'after') registry.report(record);
+      expect(download(wc)).toHaveBeenCalledTimes(1);
+      registry.report(record);
+      expect(session.listenerCount('will-download')).toBe(1);
+      expect(download(Object.assign(fakeWc(), { id: 202, session }))).not.toHaveBeenCalled();
+      registry.release(record.tabId);
+      expect(download(wc)).not.toHaveBeenCalled();
+    } finally {
+      await backend.dispose();
+    }
+    registry.report(record);
+    expect(session.listenerCount('will-download')).toBe(0);
   });
 
   it('cancels an uncaptured download only on a tab registered to the agent session (#24615)', async () => {

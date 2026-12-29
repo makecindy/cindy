@@ -161,6 +161,7 @@ export class RsbWebviewBackend implements BrowserBackend {
   readonly kind = 'rsb-webview' as const;
   private readonly automation: RsbWebviewAutomation;
   private readonly artifacts?: RsbWebviewArtifacts;
+  private readonly stopObservingTabs?: () => void;
   private readonly dialogs: RsbWebviewDialogs;
   private readonly network: RsbWebviewNetwork;
   private readonly recipeSessions = new RecipeBrowserSessions();
@@ -198,6 +199,14 @@ export class RsbWebviewBackend implements BrowserBackend {
         (wc) => opts.registry.findByWebContentsId(wc.id) !== null,
       )
       : undefined;
+    if (this.artifacts) {
+      const observe = ({ tabId }: { tabId: string }) => {
+        const wc = opts.registry.getWebContentsByTabId(tabId);
+        if (wc) this.artifacts?.observeDownloads(wc);
+      };
+      for (const record of opts.registry.listAll()) observe(record);
+      this.stopObservingTabs = opts.registry.onReport(observe);
+    }
     this.dialogs = new RsbWebviewDialogs(opts.logger);
     this.network = new RsbWebviewNetwork(opts.logger);
   }
@@ -273,6 +282,7 @@ export class RsbWebviewBackend implements BrowserBackend {
   async dispose(): Promise<void> {
     if (this.disposePromise) return this.disposePromise;
     this.disposing = true;
+    this.stopObservingTabs?.();
     this.lifecycleAbort.abort();
     this.disposePromise = this.performDispose();
     return this.disposePromise;
