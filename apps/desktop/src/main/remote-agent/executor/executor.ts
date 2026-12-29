@@ -213,6 +213,10 @@ export class RemoteExecutor {
     this.shell.syncBackgroundWork();
   }
 
+  transferBackgroundJobsTo(target: RemoteExecutor): void {
+    this.shell.transferBackgroundJobsTo(target.shell);
+  }
+
   listActiveBackgroundTasks(): BackgroundTaskSnapshot[] {
     return this.shell.listActiveBackgroundTasks();
   }

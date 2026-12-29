@@ -502,6 +502,8 @@ import type { TunnelHandlers } from '../../remote-agent/host/tunnel.js';
 import { createRemoteAgentHost, GROUP_SWITCH_TOKEN_TTL_MS } from '../../remote-agent/host/runHost.js';
 import { RemoteAgentPoller, RemoteAgentRunClient, remoteAgentInvoker } from '../../remote-agent/controller/runClient.js';
 import { probeSharedReconnectQuota, startRemoteAgentSession, takeGroupSwitchState } from '../../remote-agent/controller/startRemote.js';
+import { RemoteExecutor } from '../../remote-agent/executor/executor.js';
+import { discardHeldCommands, getHeldCommands } from '../../remote-agent/controller/sharedBackgroundHandoff.js';
 import { createInputEnqueueHarness } from '../../maker-ipc/__tests__/inputEnqueueHarness.js';
 import { hasSendToSessionLock, sendToSessionLocks, trackSendToSessionLockRun,
   waitForSendToSessionLock, withSendToSessionLock } from '../../maker-ipc/sendToSessionLock.js';
@@ -10539,6 +10541,10 @@ describe('shared subscription recovery through controller and account allocation
     { original: 'default', phase: 'retry-after-limit', boundary: 'group-assigned' },
     { original: 'default', phase: 'cold', boundary: 'group-assigned' },
     { original: 'second', phase: 'cold-weekly', boundary: 'group-assigned' },
+    { original: 'second', phase: 'cold-weekly', boundary: 'group-assigned-native-only' },
+    { original: 'second', phase: 'live-weekly', boundary: 'group-assigned' },
+    { original: 'second', phase: 'live-weekly', boundary: 'group-assigned-background' },
+    { original: 'second', phase: 'live-weekly', boundary: 'group-assigned-background-retry' },
     { original: 'second', phase: 'reconnect', boundary: 'group-assigned' },
     { original: 'second', phase: 'session-reconnect', boundary: 'group-assigned' },
     { original: 'default', phase: 'run', boundary: 'none' },
@@ -10618,7 +10624,8 @@ describe('shared subscription recovery through controller and account allocation
     h.modelCacheRead.mockRejectedValue(Object.assign(new Error('synthetic missing file'), { code: 'ENOENT' }));
     const a = 'anthropic-sub-aaaaaaaa';
     const b = 'anthropic-sub-bbbbbbbb';
-    const weekly = phase.endsWith('reconnect') || phase === 'cold-weekly';
+    const liveWeekly = phase === 'live-weekly';
+    const weekly = phase.endsWith('reconnect') || phase === 'cold-weekly' || liveWeekly;
     const nextInputDuringOpen = boundary === 'new-input-during-open';
     const nextInputBeforeReplayRpc = boundary === 'registered-input-before-replay-rpc';
     let reachedReplayRpc!: () => void;
@@ -10675,7 +10682,7 @@ describe('shared subscription recovery through controller and account allocation
     const task = `guest-${phase}-${original}-${boundary}`;
     const peer = weekly ? providerShareGuestPeer('fixture-share', 'fixture-member', 'fixture-laptop') : 'share-test-guest';
     const route = 'share:isolated-test';
-    const assigned = boundary === 'group-assigned';
+    const assigned = boundary.startsWith('group-assigned');
     const group = assigned ? normalizeProviderGroupConfig({ autoSwitch: true, members: [
       { kind: 'local' }, { kind: 'share', agentDeviceId: route, providerId: published },
     ] }, 'anthropic') : null;
@@ -10761,7 +10768,9 @@ describe('shared subscription recovery through controller and account allocation
           probeEntered();
           await new Promise<void>(resolve => { resolveProbe = resolve; });
         }
-        const available = await canSwitchHostedSubscriptionAccount(input.providerId, input.hostSessionId, input.model);
+        const available = await canSwitchHostedSubscriptionAccount(
+          input.providerId, input.hostSessionId, input.model, undefined, input.nativeSessionId,
+        );
         probeResults.push(available);
         return available;
       },
@@ -10949,6 +10958,7 @@ describe('shared subscription recovery through controller and account allocation
       isTurnRunning: () => false, hasLiveSession: () => true, continueSession, fallback,
       readResetAt: () => null, now: Date.now, sleep: async () => {}, guestSwitch, log: { info() {}, warn() {} },
     });
+    let restoreBackgroundCommand: (() => void) | undefined;
     if (weekly) vi.useFakeTimers({ toFake: boundary === 'host-quit-offline' || realSendTransport
       ? ['Date', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout']
       : ['Date', 'setInterval', 'clearInterval'] });
@@ -10985,6 +10995,35 @@ describe('shared subscription recovery through controller and account allocation
         await session.send('Keep the codeword PINEAPPLE-42.');
         await settled;
 
+        let checkBackgroundCommand: ((replacement: Session) => void) | undefined;
+        const retryWithBackgroundCommand = boundary === 'group-assigned-background-retry';
+        if (boundary === 'group-assigned-background' || retryWithBackgroundCommand) {
+          const command = { taskId: 'build', taskType: 'local_bash', backgroundCommandKind: 'work' } as const;
+          let owner: RemoteExecutor | undefined;
+          const list = vi.spyOn(RemoteExecutor.prototype, 'listActiveBackgroundTasks').mockImplementation(function (this: RemoteExecutor) {
+            owner ??= this;
+            return owner === this ? [command] : [];
+          });
+          const transfer = vi.spyOn(RemoteExecutor.prototype, 'transferBackgroundJobsTo')
+            .mockImplementation(function (this: RemoteExecutor, target) {
+              expect(this).toBe(owner);
+              owner = target;
+            });
+          const close = vi.spyOn(RemoteExecutor.prototype, 'close');
+          restoreBackgroundCommand = () => { close.mockRestore(); transfer.mockRestore(); list.mockRestore(); };
+          expect(session.listBackgroundTasks()).toEqual([command]);
+          const source = owner!;
+          checkBackgroundCommand = replacement => {
+            expect(replacement).not.toBe(session);
+            expect(transfer).toHaveBeenCalledOnce();
+            expect(owner).not.toBe(source);
+            expect(close.mock.contexts).toEqual([source]);
+            expect(transfer).toHaveBeenCalledBefore(close);
+            expect(source.listActiveBackgroundTasks()).toEqual([]);
+            expect(replacement.listBackgroundTasks()).toEqual([command]);
+            expect(getHeldCommands(task)).toBeUndefined();
+          };
+        }
         const connectedTarget = boundary === 'connected-idle' || boundary === 'cold-target';
         const resetAtMs = Date.now() + 3 * 86_400_000;
         if (boundary === 'host-quit-offline') {
@@ -10993,7 +11032,7 @@ describe('shared subscription recovery through controller and account allocation
           await vi.waitFor(() => expect(session.hasReclaimedSharedRun()).toBe(true));
           expect(host.limitUsage().total).toBe(0);
           executorOnline = false;
-        } else if (!connectedTarget) {
+        } else if (!connectedTarget && !liveWeekly) {
           hostNow += 61_000;
           await vi.advanceTimersByTimeAsync(5_000);
           await vi.waitFor(() => expect(guestLog.info).toHaveBeenCalledWith(
@@ -11002,11 +11041,14 @@ describe('shared subscription recovery through controller and account allocation
           hostNow += 13 * 60 * 60_000;
           await vi.advanceTimersByTimeAsync(5_000);
           vi.mocked(guestLog.info).mockClear();
-
+        }
+        if (!connectedTarget && boundary !== 'host-quit-offline') {
           if (boundary !== 'running-target' && !originalReconnectSucceeds) {
-            const exhausted = await acquireSubscriptionAccount(published, model, [], true, { accountId: original, remote: true });
-            expect(exhausted!.observeFailure({ sdkError: 'rate_limit', usageResetAt: resetAtMs }, model, 'run')).toBe(true);
-            exhausted!.release();
+            if (!liveWeekly) {
+              const exhausted = await acquireSubscriptionAccount(published, model, [], true, { accountId: original, remote: true });
+              expect(exhausted!.observeFailure({ sdkError: 'rate_limit', usageResetAt: resetAtMs }, model, 'run')).toBe(true);
+              exhausted!.release();
+            }
             h.usage.mockImplementation(async (_kind: string, dir: string) => ({ claudeUsage: {
               updatedAt: Date.now(), fiveHour: dir.endsWith('/second') ? null : { utilization: 11, resetsAt: Date.now() / 1000 + 3600 },
               sevenDay: { utilization: dir.endsWith('/second') ? 100 : 3, resetsAt: resetAtMs / 1000 },
@@ -11041,6 +11083,11 @@ describe('shared subscription recovery through controller and account allocation
         if (phase === 'cold-weekly' || boundary === 'cold-target') {
           await session.close();
           live = undefined;
+          if (boundary === 'group-assigned-native-only') {
+            expect(h.bindings.delete(`task:${hostTask}`)).toBe(true);
+            expect(h.bindings.get(`native:${oldNative}`)?.accountId).toBe(original);
+            expect(await canSwitchHostedSubscriptionAccount(published, hostTask, model)).toBe(false);
+          }
         }
         let coordinator: AgentInputCoordinator;
         let holdEditedInput = boundary === 'edited-input' || boundary === 'mixed-merge'
@@ -11110,7 +11157,8 @@ describe('shared subscription recovery through controller and account allocation
           },
           createSessionWithRuntimePlugins: async (opts: StartSessionOptions) => {
             const firstReplacement = replacesStoppedRun && bootstrapped.mock.calls.length === 1;
-            if (firstReplacement && boundary === 'replacement-start-failed') throw new Error('Fixture replacement startup failed');
+            if ((firstReplacement && boundary === 'replacement-start-failed') || retryWithBackgroundCommand)
+              throw new Error('Fixture replacement startup failed');
             const handle = await openRemote(opts.resumeSessionId);
             if (boundary === 'replacement-id-write-failed') {
               row.sdkSessionId = oldNative;
@@ -11181,7 +11229,7 @@ describe('shared subscription recovery through controller and account allocation
               ? { ...opts, reconnectRecovery: { ...recovery, isCurrent: () => !staleInput && recovery.isCurrent() } }
               : opts)).outcome;
           };
-          return boundary === 'host-quit-offline' ? withSendToSessionLock(args[0], dispatch) : dispatch();
+          return boundary === 'host-quit-offline' || liveWeekly ? withSendToSessionLock(args[0], dispatch) : dispatch();
         });
         coordinator = new AgentInputCoordinator({
           closeSessionForRebuild: async () => {},
@@ -11210,6 +11258,10 @@ describe('shared subscription recovery through controller and account allocation
               action: 'rewrite' as const, ghostId: 'fixture', ghostName: 'Fixture', text: 'Rewritten input.',
             }),
           } : {}),
+        }, () => {
+          if (!liveWeekly || !live?.sdkSessionId || live.hasReclaimedSharedRun()) return undefined;
+          const recovery = wiring.captureSharedReconnectRecovery?.(live);
+          return recovery ? { session: live, nativeId: live.sdkSessionId, recovery } : undefined;
         });
         const registeredInput = nextInputBeforeReplayRpc ? createInputEnqueueHarness(coordinator, { remote: false }) : undefined;
         const inputItem = (clientId: string, body: string) => ({
@@ -11854,6 +11906,22 @@ describe('shared subscription recovery through controller and account allocation
         }
         const dispatched = await send.mock.results[0].value.catch((error: unknown) => error);
         expect(probeResults, 'the host must have an eligible spare').toEqual([true]);
+        if (retryWithBackgroundCommand) {
+          expect(dispatched).toBeInstanceOf(Error);
+          expect(bootstrapped).toHaveBeenCalledOnce();
+          expect(live).toBeUndefined();
+          expect(received).toHaveLength(1);
+          expect(getHeldCommands(task)?.listActiveBackgroundTasks()).toEqual([
+            { taskId: 'build', taskType: 'local_bash', backgroundCommandKind: 'work' },
+          ]);
+          guestSession = new Session({ id: task, agentKind: 'claude-code', permissionMode: 'bypassPermissions',
+            workDir: '/controller/work', agentDeviceId: route, handle: await openRemote(), capabilities: {} as never, logger: guestLog });
+          checkBackgroundCommand!(guestSession);
+          expect(starts.at(-1)?.[NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir).toBe('anthropic/default');
+          expect(received).toHaveLength(1);
+          return;
+        }
+        checkBackgroundCommand?.(guestSession!);
         expect(bootstrapped, 'the confirmed rejection must reopen the stale controller Session').toHaveBeenCalledOnce();
         expect(dispatched).toMatchObject({ dispatched: true });
         await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
@@ -11862,13 +11930,13 @@ describe('shared subscription recovery through controller and account allocation
         if (phase === 'session-reconnect') expect(accepted).toHaveBeenCalledOnce();
         expect(persistedError).not.toHaveBeenCalled();
         expect(onUsageLimitedTurnError).not.toHaveBeenCalled();
-        expect(opens).toHaveLength(3);
-        expect(opens[1]).toMatchObject({ acceptsGroupSwitch: true, options: { resumeSessionId: oldNative } });
+        expect(opens).toHaveLength(liveWeekly ? 2 : 3);
+        if (!liveWeekly) expect(opens[1]).toMatchObject({ acceptsGroupSwitch: true, options: { resumeSessionId: oldNative } });
         if (assigned) expect(opens.every(open => open.groupAssigned)).toBe(true);
         else expect(opens[1]).not.toHaveProperty('groupAssigned');
-        expect(opens[2]).toHaveProperty('groupSwitchToken', expect.any(String));
-        expect(opens[2].options).not.toHaveProperty('resumeSessionId');
-        expect(sendCalls).toBe(2);
+        expect(opens.at(-1)).toHaveProperty('groupSwitchToken', expect.any(String));
+        expect(opens.at(-1)!.options).not.toHaveProperty('resumeSessionId');
+        expect(sendCalls).toBe(liveWeekly ? 3 : 2);
         expect(starts).toHaveLength(2);
         expect(starts[1][NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir).toBe('anthropic/default');
         expect(h.bindings.get(`native:${oldNative}`)?.accountId).toBe(original);
@@ -12065,6 +12133,8 @@ describe('shared subscription recovery through controller and account allocation
       expect(fallback).not.toHaveBeenCalled();
       expect(guestSwitch.takeForOpen(task)).toBeUndefined();
     } finally {
+      restoreBackgroundCommand?.();
+      if (restoreBackgroundCommand) await discardHeldCommands(task);
       failOfflineOpen.resolve();
       settleNativeSend.resolve();
       confirmStopped();
