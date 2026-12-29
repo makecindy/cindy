@@ -12,6 +12,8 @@ import { SCREENSHOT_INK } from './screenshotColors';
 import { nativeAudioStream } from '../remote-desktop/nativeAudioStream';
 import type { RecordingAudioOptions } from '../../../shared/recordingAudio';
 
+const FIRST_FRAME_FINISH_TIMEOUT_MS = 5000;
+
 type Phase = 'ready' | 'preparing' | 'countdown' | 'capturing' | 'paused' | 'finishing' | 'done';
 type Point = { x: number; y: number };
 type Mark = { kind: 'pen' | 'arrow' | 'rect'; points: Point[] };
@@ -23,6 +25,7 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
     phase: (begin.mode === 'video' ? 'ready' : 'countdown') as Phase, countdownUntil: 0,
     audio: null as Awaited<ReturnType<typeof nativeAudioStream>> | null, audioFailed: false, audioChanging: false,
     active: true, inFlight: null as Promise<void> | null, recorder: null as CaptureRecorder | null,
+    endFirstFrameWait: null as (() => void) | null,
     canvas: null as HTMLCanvasElement | null,
     ctx: null as CanvasRenderingContext2D | null,
     imageData: undefined as ImageData | undefined,
@@ -148,7 +151,8 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
   async function sample() {
     const state = runtime.current;
     const frame = await bridge.liveFrame(token, false);
-    if (!state.active || state.phase !== 'capturing' || !frame) return;
+    if (!state.active || !frame) return;
+    if (state.phase !== 'capturing' && !state.endFirstFrameWait) return;
     {
       state.bitmap = frame.image;
       paint(frame.image, frame.cursor);
@@ -157,7 +161,7 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
         state.recorder = new CaptureRecorder(state.canvas!, begin.mode === 'gif' ? 'gif' : 'mp4', () => { setStatus('limit'); void finish(); }, undefined, state.audio?.track);
       }
       const now = currentTime();
-      await state.recorder.add(now);
+      await state.recorder.add(now, !!state.endFirstFrameWait);
       if (!state.active || state.phase !== 'capturing') return;
       const wholeSecond = Math.floor(now / 1000);
       if (wholeSecond !== state.lastDisplayedSecond) {
@@ -189,6 +193,10 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
       }
       if (state.phase === 'capturing') {
         state.inFlight = sample().catch(async () => {
+          if (state.endFirstFrameWait) {
+            state.recorder?.dispose();
+            state.recorder = null;
+          }
           if (!state.active || state.phase !== 'capturing') return;
           await pause('captureFailed');
         });
@@ -209,7 +217,7 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
     };
     window.addEventListener('keydown', onKeyDown);
     timer = setTimeout(tick, 250);
-    return () => { state.active = false; clearTimeout(timer); window.removeEventListener('keydown', onKeyDown); state.recorder?.dispose(); stopAudio(); };
+    return () => { state.active = false; state.endFirstFrameWait?.(); clearTimeout(timer); window.removeEventListener('keydown', onKeyDown); state.recorder?.dispose(); stopAudio(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -248,12 +256,30 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
   async function finish() {
     const state = runtime.current;
     if (state.phase !== 'capturing' && state.phase !== 'paused') return;
+    const firstFrame = state.phase === 'capturing' && !state.recorder ? state.inFlight : null;
     const at = currentTime();
     state.elapsed = at; setElapsed(at);
     state.recorder?.pause(at);
     changePhase('finishing');
     const audioPaused = suspendAudio().catch(() => {});
-    await state.inFlight;
+    if (firstFrame) {
+      await new Promise<void>((resolve) => {
+        const endWait = () => {
+          clearTimeout(timer);
+          state.endFirstFrameWait = null;
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          state.recorder?.dispose();
+          state.recorder = null;
+          endWait();
+        }, FIRST_FRAME_FINISH_TIMEOUT_MS);
+        state.endFirstFrameWait = endWait;
+        void firstFrame.then(endWait, endWait);
+      });
+    } else {
+      await state.inFlight;
+    }
     await audioPaused;
     if (!state.active) return;
     try {

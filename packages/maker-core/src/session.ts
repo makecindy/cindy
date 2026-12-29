@@ -1,6 +1,11 @@
 import { isOrcaWorkerVendorOptions, ORCA_WORKER_USER_QUESTION_DENIAL } from '@cindy/maker-shared/session-identity';
 import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
-import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
+import {
+  REMOTE_RUN_ENDED_REASON,
+  REMOTE_RUN_MANUAL_RECOVERY_REASON,
+  buildToolLoopRecoveryNote,
+  type ToolLoopRecoverySummary,
+} from '@cindy/maker-shared/synthetic-trigger';
 import {
   matchSupportedPermissionMode,
   parseOutputLimitDetails,
@@ -449,6 +454,7 @@ export class Session {
   private readonly logger: Logger;
   private readonly toolLoopReviewer: ToolLoopReviewer | undefined;
   private toolLoopUserIntent: AutoReviewUserIntent | undefined;
+  private pendingToolLoopRecovery: ToolLoopRecoverySummary | null = null;
   private permissionModeStateValue: PermissionModeState;
   private permissionModeChangeChain: Promise<void> = Promise.resolve();
   private permissionModeChangesInFlight = 0;
@@ -1115,8 +1121,11 @@ export class Session {
               && this.unsolicitedTurnGeneration !== reservedTurnGeneration ? 'settled' : 'unsettled';
           });
           onProviderDispatch?.();
+          const runtimeSlashInput = isRuntimeSlashInput(msg.content, this.handle);
           const releaseNotice = this.orcaQuestionReleaseNoticePending
-            && !handleOpts.toolsDisabled && !isRuntimeSlashInput(msg.content, this.handle);
+            && !handleOpts.toolsDisabled && !runtimeSlashInput;
+          const recoverySummary = !runtimeSlashInput ? this.pendingToolLoopRecovery : null;
+          const recoveryNote = recoverySummary ? buildToolLoopRecoveryNote(recoverySummary) : null;
           const outbound: UserMessage = releaseNotice ? {
             ...msg,
             content: [
@@ -1124,7 +1133,11 @@ export class Session {
               { type: 'text', text: '[Cindy host policy] Your Orca Worker assignment has ended. The earlier restriction on user questions has ended. This notice carries no user instruction or permission.' },
             ],
           } : msg;
-          await this.handle.send(outbound, providerOptions);
+          await this.handle.send(
+            recoveryNote ? withToolLoopRecoveryNote(outbound, recoveryNote) : outbound,
+            providerOptions,
+          );
+          if (recoverySummary && this.pendingToolLoopRecovery === recoverySummary) this.pendingToolLoopRecovery = null;
           if (releaseNotice) this.orcaQuestionReleaseNoticePending = false;
         } catch (error) {
           if (this.toolLoopUserIntent === loopIntent) this.toolLoopUserIntent = previousLoopIntent;
@@ -3313,6 +3326,11 @@ export class Session {
       source: this.eventSource,
     });
     if (generation !== this.turnGeneration) return;
+    this.pendingToolLoopRecovery = {
+      kind: verdict.reason,
+      count: verdict.count,
+      ...(verdict.toolName ? { toolName: verdict.toolName } : {}),
+    };
     void this.abort().catch((error) => {
       this.logger.warn('tool loop interrupt failed', { error: String(error) });
     });
@@ -3910,6 +3928,16 @@ function isRuntimeSlashInput(content: UserMessage['content'], handle: AgentSessi
     || handle.getRuntimeCapabilities?.()?.authorizedSlashCommandNames?.includes(slashName)
     || (handle.getPluginEngineCommandNames?.().some((name) => name === slashName || name === `/${slashName}`) ?? false)
   );
+}
+
+function withToolLoopRecoveryNote(message: UserMessage, note: string): UserMessage {
+  const { content } = message;
+  return {
+    ...message,
+    content: typeof content === 'string'
+      ? `${content}\n\n---\n${note}`
+      : [...content, { type: 'text', text: note }],
+  };
 }
 
 function withSteerContextNote(message: UserMessage, handle: AgentSessionHandle): UserMessage {
