@@ -4,6 +4,11 @@ export interface PeerRecoveryResult {
   retry: boolean;
 }
 
+export type PeerRecoveryRun = (
+  deviceId: string,
+  isCurrent: () => boolean,
+) => Promise<PeerRecoveryResult>;
+
 export interface PeerRecoverySchedulerOptions {
   maxConcurrent?: number;
   unrefRetryTimers?: boolean;
@@ -20,8 +25,7 @@ export interface PeerRecoverySnapshot {
 
 interface PeerRecoveryEntry {
   phase: PeerRecoveryPhase;
-  generation: number;
-  running: boolean;
+  run: object | null;
   rerun: boolean;
   retryAttempt: number;
   retryTimer: ReturnType<typeof setTimeout> | null;
@@ -70,7 +74,7 @@ export class PeerRecoveryOpenIntentRegistry {
 }
 
 export class PeerRecoveryScheduler {
-  private readonly runPeer: (deviceId: string) => Promise<PeerRecoveryResult>;
+  private readonly runPeer: PeerRecoveryRun;
   private readonly onError?: PeerRecoverySchedulerOptions['onError'];
   private readonly maxConcurrent: number;
   private readonly unrefRetryTimers: boolean;
@@ -104,7 +108,7 @@ export class PeerRecoveryScheduler {
   }
 
   constructor(
-    run: (deviceId: string) => Promise<PeerRecoveryResult>,
+    run: PeerRecoveryRun,
     options: PeerRecoverySchedulerOptions = {},
   ) {
     this.runPeer = run;
@@ -131,7 +135,7 @@ export class PeerRecoveryScheduler {
       clearTimeout(entry.retryTimer);
       entry.retryTimer = null;
     }
-    if (entry.running) {
+    if (entry.run) {
       entry.rerun = true;
       this.publishActiveDeviceIds();
       return;
@@ -146,25 +150,20 @@ export class PeerRecoveryScheduler {
   cancel(deviceId: string, resetAttempt = true): void {
     const entry = this.entries.get(deviceId);
     if (!entry) return;
-    entry.generation += 1;
-    entry.rerun = false;
-    if (resetAttempt) entry.retryAttempt = 0;
-    if (entry.retryTimer) {
-      clearTimeout(entry.retryTimer);
-      entry.retryTimer = null;
-    }
+    this.retire(entry, resetAttempt);
     if (this.queued.delete(deviceId)) {
       const index = this.queue.indexOf(deviceId);
       if (index >= 0) this.queue.splice(index, 1);
     }
-    entry.phase = 'idle';
+    this.drain();
     this.publishActiveDeviceIds();
   }
 
   pause(): void {
     if (this.paused) return;
     this.paused = true;
-    this.cancelAll(true);
+    this.retireAll();
+    this.publishActiveDeviceIds();
   }
 
   resume(): void {
@@ -177,10 +176,9 @@ export class PeerRecoveryScheduler {
   }
 
   clear(): void {
-    this.cancelAll(true);
-    for (const [deviceId, entry] of this.entries) {
-      if (!entry.running) this.entries.delete(deviceId);
-    }
+    this.retireAll();
+    this.entries.clear();
+    this.publishActiveDeviceIds();
   }
 
   getSnapshot(deviceId: string): PeerRecoverySnapshot {
@@ -192,10 +190,24 @@ export class PeerRecoveryScheduler {
     };
   }
 
-  private cancelAll(resetAttempts: boolean): void {
+  private retireAll(): void {
     this.queue.length = 0;
     this.queued.clear();
-    for (const [deviceId] of this.entries) this.cancel(deviceId, resetAttempts);
+    for (const entry of this.entries.values()) this.retire(entry, true);
+  }
+
+  private retire(entry: PeerRecoveryEntry, resetAttempt: boolean): void {
+    if (entry.run) {
+      entry.run = null;
+      this.active -= 1;
+    }
+    entry.rerun = false;
+    entry.phase = 'idle';
+    if (resetAttempt) entry.retryAttempt = 0;
+    if (entry.retryTimer) {
+      clearTimeout(entry.retryTimer);
+      entry.retryTimer = null;
+    }
   }
 
   private getOrCreateEntry(deviceId: string): PeerRecoveryEntry {
@@ -203,8 +215,7 @@ export class PeerRecoveryScheduler {
     if (!entry) {
       entry = {
         phase: 'idle',
-        generation: 0,
-        running: false,
+        run: null,
         rerun: false,
         retryAttempt: 0,
         retryTimer: null,
@@ -224,42 +235,41 @@ export class PeerRecoveryScheduler {
   }
 
   private drain(): void {
-    if (this.paused) return;
-    while (this.active < this.maxConcurrent && this.queue.length > 0) {
+    while (!this.paused && this.active < this.maxConcurrent && this.queue.length > 0) {
       const deviceId = this.queue.shift()!;
       this.queued.delete(deviceId);
       const entry = this.entries.get(deviceId);
-      if (!entry || entry.phase !== 'queued' || entry.running) continue;
+      if (!entry || entry.phase !== 'queued' || entry.run) continue;
       this.start(deviceId, entry);
     }
   }
 
   private start(deviceId: string, entry: PeerRecoveryEntry): void {
-    const generation = entry.generation;
+    const token = {};
     entry.phase = 'running';
-    entry.running = true;
+    entry.run = token;
     entry.rerun = false;
     this.active += 1;
 
     let run: Promise<PeerRecoveryResult>;
     try {
-      run = this.runPeer(deviceId);
+      run = this.runPeer(deviceId, () => entry.run === token);
     } catch (error) {
       try {
         this.onError?.(deviceId, error);
       } catch {
       }
-      this.finish(deviceId, entry, generation, { retry: true });
+      this.finish(deviceId, entry, token, { retry: true });
       return;
     }
     void run.then(
-      (result) => this.finish(deviceId, entry, generation, result),
+      (result) => this.finish(deviceId, entry, token, result),
       (error: unknown) => {
         try {
           this.onError?.(deviceId, error);
         } catch {
         }
-        this.finish(deviceId, entry, generation, { retry: true });
+        this.finish(deviceId, entry, token, { retry: true });
       },
     );
   }
@@ -267,10 +277,11 @@ export class PeerRecoveryScheduler {
   private finish(
     deviceId: string,
     entry: PeerRecoveryEntry,
-    generation: number,
+    token: object,
     result: PeerRecoveryResult,
   ): void {
-    if (entry.generation === generation && !entry.rerun) {
+    if (entry.run !== token) return;
+    if (!entry.rerun) {
       if (!result.retry) {
         entry.retryAttempt = 0;
         entry.phase = 'idle';
@@ -283,7 +294,6 @@ export class PeerRecoveryScheduler {
         entry.phase = 'waiting-retry';
         entry.retryTimer = setTimeout(() => {
           entry.retryTimer = null;
-          if (entry.generation !== generation) return;
           this.enqueue(deviceId, entry);
         }, delay);
         if (this.unrefRetryTimers) {
@@ -291,7 +301,7 @@ export class PeerRecoveryScheduler {
         }
       }
     }
-    entry.running = false;
+    entry.run = null;
     this.active -= 1;
     if (entry.rerun) {
       entry.rerun = false;

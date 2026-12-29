@@ -201,6 +201,97 @@ describe('PeerRecoveryScheduler', () => {
     expect(scheduler.getSnapshot('b').phase).toBe('idle');
   });
 
+  it.each(['cancel', 'pause', 'clear'] as const)('starts a new recovery right after %s without waiting for the retired one', async (retire) => {
+    vi.useFakeTimers();
+    try {
+      const old = deferred<{ retry: boolean }>();
+      const next = deferred<{ retry: boolean }>();
+      const current: Array<() => boolean> = [];
+      const run = vi.fn((_deviceId: string, isCurrent: () => boolean) => {
+        current.push(isCurrent);
+        return current.length === 1 ? old.promise : next.promise;
+      });
+      const scheduler = new PeerRecoveryScheduler(run);
+      scheduler.request('a');
+      expect(current[0]()).toBe(true);
+      if (retire === 'cancel') scheduler.cancel('a');
+      else scheduler[retire]();
+      expect(current[0]()).toBe(false);
+      scheduler.request('a');
+      scheduler.resume();
+      expect(run).toHaveBeenCalledTimes(2);
+      expect(current.map((isCurrent) => isCurrent())).toEqual([false, true]);
+
+      old.resolve({ retry: true });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(run).toHaveBeenCalledTimes(2);
+      expect(scheduler.getSnapshot('a')).toEqual({ deviceId: 'a', phase: 'running', retryAttempt: 0 });
+      next.resolve({ retry: false });
+      await flush();
+      expect(scheduler.getSnapshot('a').phase).toBe('idle');
+      expect(current[1]()).toBe(false);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['cancel', 'pause', 'clear'] as const)('keeps control of a recovery requested while %s is being published', async (retire) => {
+    const current: Array<() => boolean> = [];
+    const scheduler = new PeerRecoveryScheduler((_deviceId, isCurrent) => {
+      current.push(isCurrent);
+      return deferred<{ retry: boolean }>().promise;
+    }, { maxConcurrent: 1 });
+    scheduler.request('a');
+    const off = scheduler.subscribe(() => { off(); scheduler.request('a'); });
+    if (retire === 'cancel') scheduler.cancel('a');
+    else scheduler[retire]();
+    scheduler.resume();
+    expect(current.map((isCurrent) => isCurrent())).toEqual([false, true]);
+    expect(scheduler.getActiveDeviceIds().has('a')).toBe(true);
+    scheduler.cancel('a');
+    expect(current[1]()).toBe(false);
+    scheduler.request('b');
+    expect(current).toHaveLength(3);
+    expect(current[2]()).toBe(true);
+  });
+
+  it('starts nothing after a recovery pauses the scheduler while the queue drains', () => {
+    const started: string[] = [];
+    const scheduler = new PeerRecoveryScheduler((deviceId) => {
+      started.push(deviceId);
+      if (deviceId === 'b') {
+        scheduler.pause();
+        scheduler.request('c');
+      }
+      return deferred<{ retry: boolean }>().promise;
+    }, { maxConcurrent: 1 });
+    scheduler.requestMany(['a', 'b']);
+    scheduler.cancel('a');
+    expect(started).toEqual(['a', 'b']);
+    scheduler.resume();
+    expect(started).toEqual(['a', 'b', 'c']);
+  });
+
+  it('gives a retired recovery slot to the next peer exactly once', async () => {
+    const runs = new Map<string, ReturnType<typeof deferred<{ retry: boolean }>>>();
+    const started: string[] = [];
+    const scheduler = new PeerRecoveryScheduler((deviceId) => {
+      started.push(deviceId);
+      const run = deferred<{ retry: boolean }>();
+      runs.set(deviceId, run);
+      return run.promise;
+    }, { maxConcurrent: 1 });
+
+    scheduler.requestMany(['a', 'b', 'c']);
+    expect(started).toEqual(['a']);
+    scheduler.cancel('a');
+    expect(started).toEqual(['a', 'b']);
+    runs.get('a')?.resolve({ retry: false });
+    await flush();
+    expect(started).toEqual(['a', 'b']);
+    runs.get('b')?.resolve({ retry: false });
+    await flush();
+    expect(started).toEqual(['a', 'b', 'c']);
+  });
+
   it('reruns only the peer requested during its in-flight recovery', async () => {
     const firstA = deferred<{ retry: boolean }>();
     const calls: string[] = [];

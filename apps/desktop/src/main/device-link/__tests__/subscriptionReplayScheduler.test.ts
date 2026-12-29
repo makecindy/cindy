@@ -234,7 +234,7 @@ describe('subscription replay scheduler', () => {
     expect(calls).toEqual([['session:one'], ['session:one', 'session:two']]);
   });
 
-  it('serializes reacquired work behind the cancelled request without losing the new generation', async () => {
+  it('starts reacquired work without waiting for the cancelled request and ignores its late result', async () => {
     const deviceId = 'device-a';
     const first = deferred<unknown>();
     const second = deferred<unknown>();
@@ -257,7 +257,7 @@ describe('subscription replay scheduler', () => {
     scheduler.replay('ws-online');
     scheduler.teardown();
     scheduler.replay('ws-online-reacquire');
-    expect(remoteSubscribe).toHaveBeenCalledTimes(1);
+    expect(remoteSubscribe).toHaveBeenCalledTimes(2);
 
     first.resolve(undefined);
     await Promise.resolve();

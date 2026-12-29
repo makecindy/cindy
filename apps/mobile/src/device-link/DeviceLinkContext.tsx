@@ -257,6 +257,7 @@ import {
   PeerRecoveryOpenIntentRegistry,
   PeerRecoveryScheduler,
   type PeerRecoveryResult,
+  type PeerRecoveryRun,
 } from '@/device-link/peerRecoveryScheduler';
 import {
   clearSessionScheduleIndexCache,
@@ -772,13 +773,13 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   ));
   const [subscriptionWaits] = useState(() => new SubscriptionWaits());
   const forcedPeerRecoveryIntentRef = useRef(new PeerRecoveryOpenIntentRegistry());
-  const runPeerRecoveryRef = useRef<(deviceId: string) => Promise<PeerRecoveryResult>>(
+  const runPeerRecoveryRef = useRef<PeerRecoveryRun>(
     async () => ({ retry: false }),
   );
   const peerRecoverySchedulerRef = useRef<PeerRecoveryScheduler | null>(null);
   if (!peerRecoverySchedulerRef.current) {
     peerRecoverySchedulerRef.current = new PeerRecoveryScheduler(
-      (deviceId) => runPeerRecoveryRef.current(deviceId),
+      (deviceId, isCurrent) => runPeerRecoveryRef.current(deviceId, isCurrent),
       {
         onError: (deviceId, error) => mobileDeviceLinkLogger.warn(
           `peer recovery failed unexpectedly device=${deviceId.slice(0, 8)}`,
@@ -1400,6 +1401,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   const runPeerRecovery = useCallback(async (
     client: PeerLinks,
     targetDeviceId: string,
+    isCurrentRun: () => boolean,
   ): Promise<PeerRecoveryResult> => {
     if (
       client !== clientRef.current
@@ -1464,7 +1466,8 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     const result = await rehydrateDeviceLinkPeer(plan, {
       hasTopic: (deviceId, topic) => registryRef.current.hasTopic(deviceId, topic),
       isCancelled: () => (
-        backgroundReleaseInFlightRef.current
+        !isCurrentRun()
+        || backgroundReleaseInFlightRef.current
         || client !== clientRef.current
         || !canUsePeerData(client, targetDeviceId)
         || revokedDevicesStore.has(targetDeviceId)
@@ -1487,7 +1490,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           deviceId,
         ),
       isPresenceEpochCurrent: (deviceId, capturedPresenceEpoch) =>
-        isPresenceAvailabilityEpochCurrent(
+        isCurrentRun() && isPresenceAvailabilityEpochCurrent(
           presenceAvailabilityEpochsRef.current,
           deviceId,
           capturedPresenceEpoch,
@@ -1570,6 +1573,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
 
     if (
       forcedGeneration !== undefined
+      && isCurrentRun()
       && result.linkOpened
       && client === clientRef.current
       && forcedPeerRecoveryIntentRef.current.complete(targetDeviceId, forcedGeneration)
@@ -1640,10 +1644,10 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   }, [sendTrackedSubscribe]);
 
   useEffect(() => {
-    runPeerRecoveryRef.current = (deviceId) => {
+    runPeerRecoveryRef.current = (deviceId, isCurrent) => {
       const client = clientRef.current;
       if (!client) return Promise.resolve({ retry: false });
-      return runPeerRecovery(client, deviceId);
+      return runPeerRecovery(client, deviceId, isCurrent);
     };
   }, [runPeerRecovery]);
 

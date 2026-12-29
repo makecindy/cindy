@@ -2116,6 +2116,88 @@ describe('Provider pre-send link recovery', () => {
       await vi.waitFor(() => expect(read()).toBeNull());
     });
 
+    it.each(['short background', 'relay reconnect'] as const)('subscribes right after a %s while a read of the previous recovery is still waiting', async trip => {
+      vi.useFakeTimers();
+      try {
+        const client = transport.clients[0];
+        client.openLink.mockResolvedValue(accepted(supported));
+        const slowReads: Array<() => void> = [];
+        client.invoke.mockImplementation((_deviceId, payload, timeout, options) => {
+          options?.preSend?.();
+          if (payload.channel !== 'maker:input:get-projection' || slowReads.length > 0) return Promise.resolve({ ok: true, result: null });
+          return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new DeviceLinkError('INVOKE_TIMEOUT', 'no reply')), timeout ?? 30_000);
+            slowReads.push(() => { clearTimeout(timer); resolve({ ok: true, result: null }); });
+          });
+        });
+        const opened = [...topics, 'session:other'] as const;
+        await subscribe('host', opened);
+        expect(context.getSubscriptionIdentity!('host', opened)).not.toBeNull();
+        await act(async () => { networkEvents.app('active'); await vi.advanceTimersByTimeAsync(0); });
+        expect(slowReads).toHaveLength(1);
+        const before = sentOn(client, 'device-link:subscribe').length;
+        await act(async () => {
+          if (trip === 'short background') {
+            networkEvents.state = 'background'; networkEvents.app('background');
+            await vi.advanceTimersByTimeAsync(1_000);
+            networkEvents.state = 'active'; networkEvents.app('active');
+          } else {
+            client.status = 'connecting'; client.statusChanged('connecting');
+            await vi.advanceTimersByTimeAsync(1_000);
+            client.status = 'online'; client.statusChanged('online');
+          }
+        });
+        const read = context.trackSubscriptionWait!('host', opened);
+        let waitedMs = 0;
+        while (read() !== null && waitedMs < 40_000) {
+          await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+          waitedMs += 100;
+        }
+        const subscribes = () => sentOn(client, 'device-link:subscribe').length - before;
+        expect(waitedMs).toBeLessThanOrEqual(100);
+        expect(subscribes()).toBe(1);
+        const sent = client.invoke.mock.calls.length;
+        await act(async () => { slowReads[0](); await vi.advanceTimersByTimeAsync(60_000); });
+        expect(client.invoke.mock.calls.slice(sent)).toEqual([]);
+      } finally { vi.useRealTimers(); }
+    });
+
+    it('confirms the new subscription when the previous recovery reports the device as disabled first', async () => {
+      vi.useFakeTimers();
+      try {
+        const client = transport.clients[0];
+        client.openLink.mockResolvedValue(accepted(supported));
+        await subscribe();
+        const oldReads: Array<(error: Error) => void> = [];
+        client.invoke.mockImplementation((_deviceId, payload, _timeout, options) => {
+          options?.preSend?.();
+          if (payload.channel === 'device-link:subscribe') return Promise.resolve({ ok: true, result: null });
+          return new Promise((_resolve, reject) => { oldReads.push(reject); });
+        });
+        await act(async () => { networkEvents.app('active'); await vi.advanceTimersByTimeAsync(0); });
+        expect(oldReads.length).toBeGreaterThan(0);
+        const confirmations: Array<() => void> = [];
+        client.invoke.mockImplementation((_deviceId, payload, _timeout, options) => {
+          options?.preSend?.();
+          if (payload.channel !== 'device-link:subscribe') return Promise.resolve({ ok: true, result: null });
+          return new Promise(resolve => { confirmations.push(() => resolve({ ok: true, result: null })); });
+        });
+        await act(async () => {
+          client.status = 'connecting'; client.statusChanged('connecting');
+          await vi.advanceTimersByTimeAsync(1_000);
+          client.status = 'online'; client.statusChanged('online');
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(confirmations).toHaveLength(1);
+        await act(async () => {
+          for (const reject of oldReads) reject(new DeviceLinkError('REMOTE_DISABLED', 'disabled'));
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        await act(async () => { confirmations[0](); await vi.advanceTimersByTimeAsync(0); });
+        expect(context.getSubscriptionIdentity!('host', topics)).not.toBeNull();
+      } finally { vi.useRealTimers(); }
+    });
+
     it('stops trusting a request for every topic once one of them was released', async () => {
       const client = transport.clients[0];
       const pending = holdSubscribes(client);
