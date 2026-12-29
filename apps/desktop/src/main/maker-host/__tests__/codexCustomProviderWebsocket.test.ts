@@ -255,13 +255,16 @@ describe('custom Provider Codex WebSocket transport', () => {
     expect(upstream.upgradeRequests[0]!.headers['chatgpt-account-id']).toBeUndefined();
     expect(upstream.upgradeRequests[0]!.headers['x-openai-actor-authorization']).toBeUndefined();
     expect(upstream.upgradeRequests[0]!.headers['x-api-key']).toBeUndefined();
-    const first = await sendAndReceive(client, { type: 'response.create', model: 'chat-text', input: 'one' });
+    const first = await sendAndReceive(client, {
+      type: 'response.create', model: 'chat-text', input: 'one', reasoning: { effort: 'high' },
+    });
     expect(first).toMatchObject({ type: 'response.completed' });
     const second = await sendAndReceive(client, { type: 'response.create', model: 'chat-text', input: 'two' });
     expect(second).toMatchObject({ type: 'response.completed' });
     expect(upstream.upgradeRequests).toHaveLength(1);
     expect(upstream.messages).toHaveLength(2);
     expect(upstream.messages.map((message) => message.input)).toEqual(['one', 'two']);
+    expect(upstream.messages[0]).not.toHaveProperty('reasoning');
   });
 
   it('declines upgrades for Routes that are not WebSocket-enabled or have per-model endpoint ambiguity', async () => {

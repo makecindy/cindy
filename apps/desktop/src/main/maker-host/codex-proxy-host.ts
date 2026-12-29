@@ -4958,8 +4958,8 @@ async function createCodexProxyHandle(
         const restricted = restrictSubscriptionRequest(body, fastSessionId, fastProviderId);
         const sanitizedReasoning = stripUnverifiableWebSocketReasoning(restricted ?? body) ?? restricted;
         const replay = shortenCodexCallIds(sanitizedReasoning ?? body) ?? sanitizedReasoning;
-        let next = compactOversizedCodexExec(replay ?? body) ?? replay;
-        if (bound?.kind === 'custom-provider' && next && isPlainObject(next)) {
+        let next: unknown = compactOversizedCodexExec(replay ?? body) ?? replay ?? body;
+        if (bound?.kind === 'custom-provider' && isPlainObject(next)) {
           const routeCtx = { reqId: 0, method: 'POST', url: ctx.url, headers: ctx.headers,
             upstreamBase: bound.routing.upstream } as RequestTransformCtx;
           const reconciled = createCustomProviderReasoningTransform([bound.route])(next, routeCtx) ?? next;
@@ -4970,7 +4970,7 @@ async function createCodexProxyHandle(
             ? normalizeResponsesToolItemIds(searchNormalized) ?? searchNormalized
             : searchNormalized;
         }
-        const request = next ? Buffer.from(JSON.stringify(next)) : message;
+        const request = next === body ? message : Buffer.from(JSON.stringify(next));
         const fullReplay = isFullCodexWebSocketReplay(body);
         let recordUsage: ((body: unknown) => void) | undefined;
         let fitted = await fitWebSocketRequest(request, next ?? body, fullReplay, ctx, signal, record => { recordUsage = record; });

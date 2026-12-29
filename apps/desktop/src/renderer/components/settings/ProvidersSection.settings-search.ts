@@ -13,6 +13,8 @@ export const providersSettings = defineSettings({
       'settings.providers.custom.keySync.title',
       'settings.providers.custom.imageGenerationReload.title',
       'settings.providers.custom.imageGenerationReload.description',
+      'settings.providers.custom.fields.runtimeSupportsWebSockets',
+      'settings.providers.custom.fields.runtimeSupportsWebSocketsHint',
     ],
     sectionKey: 'settings.tabs.providers',
   },
