@@ -32,6 +32,7 @@ import {
 } from '../../../messagePersistBroadcaster.desktop';
 import { join, resolve } from 'node:path';
 import { existsSync, mkdirSync, promises as fsPromises, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import fs from 'node:fs';
 
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -6284,6 +6285,39 @@ describe('Bots list unread projection', () => {
     expect(assistantSamplingSettlements.list(id)).toEqual([]);
   });
 
+  it('keeps the first topic seed when its ledger write fails before a later reply arrives', async () => {
+    const { main } = await topicsFor('legacy-topic-seed-write-failure', 0);
+    const id = 'legacy-topic-seed-write-failure';
+    insertMessage(main, { id: 'legacy-seed-root', role: 'user', content: 'Root', createdAt: 10 });
+    h.sqlite!.prepare('INSERT INTO sessions (id, title, source, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(id, id, 'bot', 'active', 20, 20);
+    h.sqlite!.prepare('INSERT INTO bot_session_links (id, bot_id, session_id, role, route_key, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(`link-${id}`, 'bot-1', id, 'thread', `dm-thread:${main}:legacy-seed-root`, 20);
+    insertMessage(id, { id: 'first-reply', role: 'assistant', content: 'First reply', createdAt: 100, agentMeta: { turnCompleted: true } });
+
+    const write = vi.spyOn(fs, 'writeFileSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+    });
+    try {
+      const [initial] = await invoke('local-db:bots:list', undefined);
+      expect(initial.sessions.find((session: { id: string }) => session.id === id)?.unreadCount).toBe(0);
+      expect(write).toHaveBeenCalledOnce();
+      expect(String(write.mock.calls[0]?.[0])).toMatch(/\.bot-read-state\.json\.\d+\.[\da-f-]+\.tmp$/);
+    } finally {
+      write.mockRestore();
+    }
+    const readStateFile = appSessionState.ownerScopedUserDataPath('bot-read-state.json');
+    const afterFailedSeed = existsSync(readStateFile) ? JSON.parse(readFileSync(readStateFile, 'utf8')) : { positions: {} };
+    expect(afterFailedSeed.positions[`thread:${id}`]).toBeUndefined();
+
+    insertMessage(id, { id: 'second-reply', role: 'assistant', content: 'Second reply', createdAt: 200, agentMeta: { turnCompleted: true } });
+    const [listed] = await invoke('local-db:bots:list', undefined);
+    expect(listed.sessions.find((session: { id: string }) => session.id === id)?.unreadCount).toBe(1);
+    const state = JSON.parse(readFileSync(appSessionState.ownerScopedUserDataPath('bot-read-state.json'), 'utf8'));
+    expect(state.positions[`thread:${id}`]).toBe(100);
+    expect(state.acknowledgedPositions[`thread:${id}`]).toBeUndefined();
+  });
+
   it('refreshes settlements between companion reads before seeding a later topic', async () => {
     const { topics: [firstTopic] } = await topicsFor('legacy-cross-companion-settlement', 1);
     await invoke('local-db:bots:create', { id: 'bot-2', name: 'Second', avatar: '🌱', capabilities: { harness: 'pi', model: 'grok-4.5', permissions: 'trusted' } });
@@ -6426,6 +6460,30 @@ describe('Bots list unread projection', () => {
       markBotReadPositions({ 'bot-1': 2000 });
       expect(await unreadFor('bot-1', { 'bot-1': 1000 })).toBe(0);
     } finally { pruneHostBotReads({ botIds: [] }); }
+  });
+
+  it('keeps a restored topic cursor ahead of a host automatic seed and advances it for a real acknowledgement', async () => {
+    const { main } = await topicsFor('restored-topic-cursor', 0);
+    const id = 'restored-topic-cursor-topic';
+    insertMessage(main, { id: 'restored-topic-root', role: 'user', content: 'Root', createdAt: 10 });
+    h.sqlite!.prepare('INSERT INTO sessions (id, title, source, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(id, id, 'bot', 'active', 20, 20);
+    h.sqlite!.prepare('INSERT INTO bot_session_links (id, bot_id, session_id, role, route_key, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(`link-${id}`, 'bot-1', id, 'thread', `dm-thread:${main}:restored-topic-root`, 20);
+    insertMessage(id, { id: 'reply', role: 'assistant', content: 'Unread reply', createdAt: 2000, agentMeta: { turnCompleted: true } });
+
+    await invoke('local-db:bots:list', undefined);
+    const readStateFile = appSessionState.ownerScopedUserDataPath('bot-read-state.json');
+    const afterAutomaticSeed = JSON.parse(readFileSync(readStateFile, 'utf8'));
+    expect(afterAutomaticSeed.positions[`thread:${id}`]).toBe(2000);
+    expect(afterAutomaticSeed.acknowledgedPositions[`thread:${id}`]).toBeUndefined();
+
+    const [restored] = await invoke('local-db:bots:list', { lastReadAtByBotId: { [`thread:${id}`]: 1000 } });
+    expect(restored.sessions.find((session: { id: string }) => session.id === id)?.unreadCount).toBe(1);
+
+    markBotReadPositions({ [`thread:${id}`]: 2500 });
+    const [acknowledged] = await invoke('local-db:bots:list', { lastReadAtByBotId: { [`thread:${id}`]: 1000 } });
+    expect(acknowledged.sessions.find((session: { id: string }) => session.id === id)?.unreadCount).toBe(0);
   });
 
   it('remote reply watermark ignores user activity and private timeline traces', async () => {

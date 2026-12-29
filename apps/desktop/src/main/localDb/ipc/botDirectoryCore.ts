@@ -670,7 +670,7 @@ export function mergeBotReadPositions(
 ): Map<string, number> {
   for (const [key, at] of Object.entries(host)) {
     if (key.startsWith('group:')) continue;
-    const readAt = fromRenderer.has(key) && !key.startsWith('thread:') ? acknowledged[key] ?? 0 : at;
+    const readAt = fromRenderer.has(key) ? acknowledged[key] ?? 0 : at;
     if (readAt > (fromRenderer.get(key) ?? 0)) fromRenderer.set(key, readAt);
   }
   return fromRenderer;

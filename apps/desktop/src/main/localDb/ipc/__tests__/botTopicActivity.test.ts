@@ -376,6 +376,17 @@ it('keeps companion positions when the window also reports more topics than the 
 
 it('takes the further topic position from either side and still ignores group positions', () => {
   const merged = mergeBotReadPositions(new Map([['bot', 5], ['thread:a', 10], ['thread:b', 40]]),
-    { bot: 9, 'thread:a': 30, 'thread:b': 20, 'thread:c': 7, 'group:g': 3 }, { bot: 6 });
+    { bot: 9, 'thread:a': 30, 'thread:b': 20, 'thread:c': 7, 'group:g': 3 }, { bot: 6, 'thread:a': 30 });
   expect(Object.fromEntries(merged)).toEqual({ bot: 6, 'thread:a': 30, 'thread:b': 40, 'thread:c': 7 });
+});
+
+it('keeps a restored topic cursor ahead of an automatic host seed but honors a real host acknowledgement', () => {
+  const restored = mergeBotReadPositions(new Map([['thread:restored', 1000]]), { 'thread:restored': 2000 }, {});
+  expect(restored.get('thread:restored')).toBe(1000);
+
+  const acknowledged = mergeBotReadPositions(new Map([['thread:restored', 1000]]), { 'thread:restored': 2000 }, { 'thread:restored': 2500 });
+  expect(acknowledged.get('thread:restored')).toBe(2500);
+
+  const missing = mergeBotReadPositions(new Map(), { 'thread:new': 2000 }, {});
+  expect(missing.get('thread:new')).toBe(2000);
 });
