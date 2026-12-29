@@ -139,7 +139,11 @@ test('share lifecycle has no production importer, contract or implicit writer', 
   const users = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
     /provider-share-lifecycle|createHostShareLifecycle/.test(fs.readFileSync(path.join(root, file), 'utf8')));
-  assert.deepEqual(users.sort(), [path.join('assembly', 'provider-share-command.ts'), path.join('assembly', 'provider-share-lifecycle.ts')]);
+  assert.deepEqual(users.sort(), [
+    path.join('assembly', 'provider-share-command.ts'),
+    path.join('assembly', 'provider-share-guest-joint.ts'),
+    path.join('assembly', 'provider-share-lifecycle.ts'),
+  ]);
   assert.equal(findHostIpcEntry('provider-share:command'), undefined);
   await f.service.refresh();
   assert.equal(f.boundaries.size + f.membership.size + f.calls.length + f.state.writes, 0);

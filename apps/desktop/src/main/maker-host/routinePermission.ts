@@ -34,7 +34,7 @@ export function beforeQueuedSwitchPermissions(
   stored: Parameters<typeof routinePermissionSnapshot>[1],
   target: EngineKind,
 ): ReturnType<typeof routinePermissionSnapshot> {
-  if (live?.agentKind !== 'pi' || target !== 'acp') return routinePermissionSnapshot(live, stored);
+  if (live?.agentKind !== 'pi' || target === 'pi') return routinePermissionSnapshot(live, stored);
   const selected = live.getPlanMode();
   if (selected !== stored?.planModeEnabled || live.isTurnRunning()) return null;
   const execution = live.stablePlanModeState;

@@ -34,7 +34,6 @@ import { readAutoReviewHistoryPage } from '../../localDb/ipc/messages.js';
 export function bindDesktopImRuntime(): void {
   bindImRuntimePorts({
     runInbound(channel, operation, source) {
-      if (channel !== 'feishu' || source !== 'teammate') return regionalClientGate.runInbound(channel, operation, source);
       return regionalClientGate.runInbound(channel, check =>
         runOutsideTaskActionContext(() => runOutsideDeviceLinkInvokeContext(() => operation(check))), source);
     },
@@ -64,12 +63,12 @@ export function bindDesktopImRuntime(): void {
     resolveLenientSessionRoute: (...args) => resolveLenientSessionRoute(...args),
     resolveNewTaskDefaultModelRoute: (...args) => resolveNewTaskDefaultModelRoute(...args),
     listPluginEngineViews: () => listPluginEngineViews(),
-    listPluginEngineViewsForAdmission: providerId => listPluginEngineViewsForAdmission(providerId),
+    listPluginEngineViewsForAdmission: (providerId, model) => listPluginEngineViewsForAdmission(providerId, model),
     readRemoteProviderViews: deviceId => readDeviceProviderViews(remoteBackgroundInvoke, deviceId),
     readRemoteProviderRoute: route => readImRemoteProviderRoute(route),
     async readRemotePluginEngines(deviceId, showRemoteError) {
       if (!showRemoteError) return readRemotePluginEngines(deviceId);
-      const reply = await remoteBackgroundInvoke(deviceId, PLUGIN_ENGINES_INVOKE.LIST, [{ includeIcons: false }]);
+      const reply = await remoteBackgroundInvoke(deviceId, PLUGIN_ENGINES_INVOKE.LIST, [{ includeIcons: false, forceRefresh: true }]);
       if (!reply.ok) {
         throw new Error(reply.error?.message || '无法读取远程电脑上的插件引擎列表。请稍后重试。');
       }

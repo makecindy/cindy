@@ -6,6 +6,7 @@ describe('plugin subscription login errors', () => {
     ['plugin_login_failed', 'pluginLoginFailed'],
     ['plugin_login_unconfirmed', 'pluginLoginUnconfirmed'],
     ['login_invalid_secret', 'pluginLoginInvalidSecret'],
+    ['timeout', 'pluginLoginTimeout'],
     ['plugin_login_failed: fixture detail', 'failed'],
     ['login_failed', 'failed'],
   ])('maps only exact local error details for %s', (detail, key) => {

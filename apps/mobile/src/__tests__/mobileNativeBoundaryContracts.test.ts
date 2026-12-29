@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
@@ -189,8 +190,10 @@ describe('mobile native boundary contracts', () => {
     );
     expect(carPlayStrings).toContain('"companions" = "Buddies";');
     expect(carPlayStrings).not.toMatch(/=\s*"[^"]*companions?/i);
-    expect(carPlayModule).toContain('AsyncFunction("setTranscript")');
-    expect(carPlayModule).toContain('CarPlayTranscriptPayloadRecord');
+    expect(carPlayModule).not.toContain('setTranscript');
+    expect(carPlayModule).not.toContain('CarPlayTranscriptPayloadRecord');
+    expect(carPlayModule).toContain('AsyncFunction("setRecent")');
+    expect(carPlayModule).toContain('AsyncFunction("speak")');
     expect(carPlayModule).toContain('CindyCarPlayBootstrap.hasConnectedScene');
     expect(carPlayModule).toContain('Property("enabled") { Self.isCarPlayEnabled() }');
     expect(carPlayBootstrap).toContain('connectingSceneSession.role == .carTemplateApplication');
@@ -297,9 +300,14 @@ describe('mobile native boundary contracts', () => {
     expect(carPlayDelegate).toContain('isPoppingToRoot');
     expect(carPlayDelegate).toContain('contentStyleDidChange');
     expect(carPlayDelegate).not.toContain('maybeAutoOpenCaptions');
-    expect(carPlayDelegate).toContain('makeCaptionsBarButton');
+    expect(carPlayDelegate).not.toContain('makeCaptionsBarButton');
+    expect(carPlayDelegate).toContain('makeRecentList');
+    expect(carPlayDelegate).toContain('CPVoiceControlTemplate');
+    expect(carPlayDelegate).toContain('CPListTemplate.maximumItemCount');
     expect(carPlayDelegate).toContain('CPInformationTemplate');
-    expect(carPlayDelegate).toContain('refreshCaptionsIfVisible');
+    expect(carPlayDelegate).not.toContain('refreshCaptionsIfVisible');
+    expect(carPlayDelegate).toContain('reader.stop()');
+    expect(carPlayDelegate).toContain('reader.read(text)');
     expect(carPlayDelegate).toContain('row["hostName"]');
     expect(carPlayDelegate).toContain('row["hostOnline"]');
     const disconnectBlock = carPlayDelegate.slice(carPlayDelegate.indexOf('func disconnect()'));
@@ -700,6 +708,18 @@ describe('iOS Live Activity lock screen banner colors', () => {
     expect(to, end).toBeGreaterThan(from);
     return activity.slice(from, to);
   };
+
+  it.runIf(process.platform === 'darwin')('renders a primary title without overriding system activity tints', () => {
+    const banner = between('private struct AgentActivityBanner: View', '\n}\n') + '\n}';
+    const probe = readFileSync(resolve(process.cwd(), 'scripts/test-agent-activity-banner.swift'), 'utf8');
+    const result = spawnSync('xcrun', ['swift', '-'], {
+      input: [banner, probe].join('\n'),
+      encoding: 'utf8',
+      timeout: 90_000,
+    });
+    if (result.error) throw result.error;
+    expect(result.status, result.stderr + result.stdout).toBe(0);
+  }, 100_000);
 
   it.each(['running', 'attention', 'completed'])('keeps %s text legible on light and unchanged on dark', (status) => {
     const background = palette.match(/static let background = dynamic\(rgb\(0x([0-9A-F]{6})\), rgb\(0x([0-9A-F]{6})\)\)/);

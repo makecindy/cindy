@@ -5,6 +5,7 @@ import type { LockedPublication } from '../maker-host/override-settings-file.js'
 import { randomUUID } from 'node:crypto';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
+import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import {
   SETUP_SNAPSHOT_VERSION,
   parseSetupSnapshot,
@@ -43,7 +44,7 @@ import {
 import type { SetupSettingsGroup } from './settingsGroups.js';
 import { collectSetupSnapshot, type SetupSnapshotSourceDeps } from './snapshot.js';
 import { setupTransferKeys, type SetupTransferApplyDeps } from './transferApply.js';
-import type { SetupPreviewSkill } from './setupLocalSkillPortsCore.js';
+import type { SetupPreviewSkill, TargetSkillFact } from './setupLocalSkillPortsCore.js';
 import { isSetupHostSettings, isSetupHostSkill, SETUP_PROFILE_WRITERS } from './setupWindowHandoffCore.js';
 
 function stringList(value: unknown, max: number): string[] {
@@ -102,7 +103,7 @@ export interface SetupMigrationServiceDeps {
   targetGhosts(): TargetGhostFact[];
   catalog(plugins: SetupSnapshotPlugin[]): Promise<Map<string, TargetCatalogFact>>;
   marketNames(): Promise<Set<string>>;
-  localSkills(wanted?: readonly SetupPreviewSkill[]): Promise<Map<string, { enabled: boolean }>>;
+  localSkills(wanted?: readonly SetupPreviewSkill[]): Promise<Map<string, TargetSkillFact>>;
   mcpIds(): Promise<Set<string>>;
   providerIds(): Promise<Set<string>>;
   builtinTools(): Promise<Map<string, { enabled: boolean; userSet: boolean }>>;
@@ -145,10 +146,6 @@ interface StoredPlan {
 
 export function isSetupMigrationSourceCandidate(device: SetupDeviceFact): boolean {
   return !device.isSelf && !isMobilePlatform(device.platform);
-}
-
-function isMobilePlatform(platform: string): boolean {
-  return platform === 'ios' || platform === 'android';
 }
 
 export function isSetupSnapshotWorthMigrating(snapshot: SetupSnapshot): boolean {

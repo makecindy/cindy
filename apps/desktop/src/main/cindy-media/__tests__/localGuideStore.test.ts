@@ -60,6 +60,34 @@ describe('local media Guides', () => {
     expect(() => store.save(target, 'endpoint-1', { ...guide, operations: [] }, saved.guide.revision)).toThrow('GUIDE_INVALID');
     expect(store.read(target, 'endpoint-1')).toEqual(saved);
   });
+  it('clears only the matching target with a non-empty revision and current connection scope', () => {
+    const file = path.join(folder, 'guides.json');
+    const store = createLocalGuideStore(() => file);
+    expect(() => store.clear(target, 'endpoint-1', 'missing')).toThrow('GUIDE_REVISION_CONFLICT');
+    expect(fs.existsSync(file)).toBe(false);
+    const saved = store.save(target, 'endpoint-1', guide, null);
+    const other = store.save({ ...target, modelId: 'other' }, 'endpoint-1', guide, null);
+    expect(() => store.clear(target, 'endpoint-1', '')).toThrow('GUIDE_REVISION_CONFLICT');
+    expect(() => store.clear(target, 'endpoint-2', saved.guide.revision)).toThrow('GUIDE_REVISION_CONFLICT');
+    expect(() => store.clear(target, 'endpoint-1', 'stale')).toThrow('GUIDE_REVISION_CONFLICT');
+    expect(store.read(target, 'endpoint-1')).toEqual(saved);
+    store.clear(target, 'endpoint-1', saved.guide.revision);
+    expect(store.read(target, 'endpoint-1')).toBeNull();
+    expect(store.revision(target)).toBeNull();
+    expect(store.read({ ...target, modelId: 'other' }, 'endpoint-1')).toEqual(other);
+    expect(() => store.clear(target, 'endpoint-1', saved.guide.revision)).toThrow('GUIDE_REVISION_CONFLICT');
+  });
+  it('clears a target from a surviving atomic backup without losing siblings', () => {
+    const file = path.join(folder, 'guides.json');
+    const store = createLocalGuideStore(() => file);
+    const saved = store.save(target, 'endpoint-1', guide, null);
+    const other = store.save({ ...target, modelId: 'other' }, 'endpoint-1', guide, null);
+    fs.renameSync(file, `${file}.bak`);
+    store.clear(target, 'endpoint-1', saved.guide.revision);
+    expect(store.read(target, 'endpoint-1')).toBeNull();
+    expect(store.read({ ...target, modelId: 'other' }, 'endpoint-1')).toEqual(other);
+    expect(fs.existsSync(`${file}.bak`)).toBe(false);
+  });
   it('isolates endpoints, runtimes and the active owner path', () => {
     let owner = 'one';
     const store = createLocalGuideStore(() => path.join(folder, owner, 'guides.json'));

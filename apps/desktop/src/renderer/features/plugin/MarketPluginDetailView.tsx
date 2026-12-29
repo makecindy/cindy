@@ -105,7 +105,8 @@ export function MarketPluginDetailView({
         : detail.installState === 'conflict'
           ? 'settings.ghosts.market.replace'
           : 'settings.ghosts.market.install';
-  const installAction = installedControls?.restartRequired || (installedControls && detail.installState === 'installed')
+  const waiting = detail.installState === 'update-available' && Boolean(detail.pendingUpdateVersion);
+  const installAction = waiting || installedControls?.restartRequired || (installedControls && detail.installState === 'installed')
     ? undefined : onInstall;
   const actionDisabled = busy || refreshing || Boolean(error) || !manifest || detail.installState === 'installed';
   const replacementDescriptionId = useId();
@@ -162,7 +163,8 @@ export function MarketPluginDetailView({
             source: t(`settings.ghosts.page.origin.${presentationOrigin}`),
           } : undefined}
           author={pluginPresentationAuthor(detail)}
-          version={detail.version}
+          version={waiting ? installedVersion : detail.version}
+          versionLabel={waiting ? 'installed' : 'current'}
           marketItem={detail}
           onReviews={openReviews}
           origin={presentationOrigin}
@@ -171,6 +173,7 @@ export function MarketPluginDetailView({
           iconContainerRef={marketIcon.containerRef}
           iconDataUrl={marketIcon.iconDataUrl}
           placeholderIconDataUrl={marketIcon.placeholderIconDataUrl}
+          iconAbsent={marketIcon.iconAbsent}
           officialCatalog={officialCatalog}
           onIconLoad={marketIcon.onIconLoad}
           onIconLoadError={() => marketIcon.onIconLoadError(onIconLoadError)}

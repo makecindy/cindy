@@ -11,6 +11,9 @@ const syncErrors = {
   SYNC_ABORTED: ['AbortError', 'ABORT_ERR', 'ABORTED', 'CANCELLED', 'CANCELED', 'ERR_CANCELED', 'ERR_REQUEST_CANCELED', 'aborted', 'cancelled'],
   SYNC_UNRESPONSIVE: ['DEVICE_UNRESPONSIVE'],
   SYNC_CHANNEL_NOT_ALLOWED: ['CHANNEL_NOT_ALLOWED'],
+  SYNC_ENCRYPTION_REQUIRED: [],
+  SYNC_UNTRUSTED_TRANSPORT: [],
+  SYNC_TRANSPORT_DISABLED: [],
   SYNC_PAYLOAD_TOO_LARGE: ['PAYLOAD_TOO_LARGE'],
   SYNC_RATE_LIMITED: ['RATE_LIMITED'],
   SYNC_VERSION_MISMATCH: ['VERSION_MISMATCH'],
@@ -19,6 +22,11 @@ const syncErrors = {
   SYNC_PRECONDITION_FAILED: ['PRECONDITION_FAILED'],
   SYNC_INVALID_PARAMS: ['INVALID_PARAMS'],
   SYNC_INTERNAL: ['INTERNAL'],
+  SYNC_BAD_REQUEST: ['BAD_REQUEST'],
+  SYNC_PEER_APP_DISCONNECTED: ['CINDY_UPSTREAM_DISCONNECTED'],
+  SYNC_PEER_APP_UPGRADING: ['CINDY_APP_UPGRADING', 'CINDY_DAEMON_UPGRADING'],
+  SYNC_PEER_APP_SWITCHING: ['CINDY_UPSTREAM_SUPERSEDED', 'REMOTE_DAEMON_STOPPED', 'DAEMON_OWNER_UNAVAILABLE'],
+  SYNC_PEER_APP_TIMEOUT: ['UPSTREAM_INVOKE_TIMEOUT'],
   SYNC_IPC_ERROR: ['IPC_ERROR'],
   SYNC_FAILED: [],
 } as const;
@@ -27,6 +35,17 @@ export type SyncErrorCode = keyof typeof syncErrors;
 const bySourceCode = new Map<string, SyncErrorCode>();
 for (const code of Object.keys(syncErrors) as SyncErrorCode[]) {
   for (const source of syncErrors[code]) bySourceCode.set(source, code);
+}
+
+const transportRefusals: ReadonlyMap<unknown, SyncErrorCode> = new Map([
+  ['Encrypted transport required', 'SYNC_ENCRYPTION_REQUIRED'],
+  ['Untrusted transport mode', 'SYNC_UNTRUSTED_TRANSPORT'],
+  ['Transport disabled by current host policy', 'SYNC_TRANSPORT_DISABLED'],
+]);
+const transportRefusalCodes = new Set(transportRefusals.values());
+
+export function isTransportRefusalCode(code: SyncErrorCode): boolean {
+  return transportRefusalCodes.has(code);
 }
 
 export function isSyncErrorCode(value: unknown): value is SyncErrorCode {
@@ -42,6 +61,13 @@ export function classifySyncErrorCode(error: unknown): SyncErrorCode {
       if (typeof message === 'string') {
         const inner = /^Agent-Net session (?:lost: )?(UNAUTHORIZED|AGENT_NET_SESSION_BACKLOG)$/.exec(message.slice(0, 80));
         if (inner) return bySourceCode.get(inner[1]) ?? structured;
+      }
+    }
+    if (structured === 'SYNC_CHANNEL_NOT_ALLOWED') {
+      try {
+        return transportRefusals.get(record?.message) ?? structured;
+      } catch {
+        return structured;
       }
     }
     if (structured && structured !== 'SYNC_IPC_ERROR') return structured;

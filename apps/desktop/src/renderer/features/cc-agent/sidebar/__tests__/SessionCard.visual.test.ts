@@ -47,6 +47,12 @@ function render(element: ReactElement) {
   return renderDom(element, { wrapper: Tooltip.Provider });
 }
 
+async function flushScheduledFrame(): Promise<void> {
+  await act(async () => {
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  });
+}
+
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   dropdownMenuOpen: false,
@@ -403,7 +409,7 @@ describe('SessionCard visual cases', () => {
     },
   );
 
-  it('scrolls a text row into nearest view only when it becomes active', () => {
+  it('scrolls a text row into nearest view only when it becomes active', async () => {
     const props = {
       session: sessionCardVisualCases[0].session,
       isActive: false,
@@ -421,6 +427,7 @@ describe('SessionCard visual cases', () => {
     expect(scrollIntoView).not.toHaveBeenCalled();
 
     view.rerender(createElement(SessionItem, { ...props, isActive: true }));
+    await flushScheduledFrame();
     expect(scrollIntoView).toHaveBeenCalledExactlyOnceWith({ block: 'nearest', behavior: 'smooth' });
     expect(scrollIntoView.mock.contexts).toEqual([row]);
 
@@ -456,13 +463,14 @@ describe('SessionCard visual cases', () => {
     const sidebar = (pinned: boolean, place: Place) => createElement(Sidebar, { pinned, place });
     const scrollIntoView = vi.mocked(HTMLElement.prototype.scrollIntoView);
     const view = render(sidebar(true, 'pinned'));
-    await Promise.resolve();
+    await flushScheduledFrame();
     scrollIntoView.mockClear();
 
     view.rerender(sidebar(false, 'main'));
     expect(scrollIntoView).not.toHaveBeenCalled();
 
     view.rerender(sidebar(true, 'pinned'));
+    await flushScheduledFrame();
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
 
     scrollIntoView.mockClear();
@@ -475,6 +483,7 @@ describe('SessionCard visual cases', () => {
 
     view.rerender(sidebar(false, 'none'));
     view.rerender(sidebar(false, 'main'));
+    await flushScheduledFrame();
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
   });
 
@@ -2154,25 +2163,47 @@ describe('pinned card attention dot accessible name', () => {
     expect(exposedNames()).toEqual([]);
   });
 
-  const page = (phase: 'needs-interaction' | 'completed' | 'error'): Session => ({
+  const page = (phase: 'running' | 'needs-interaction' | 'completed' | 'error'): Session => ({
     ...pinned, source: 'plugin-page', pluginPageActivityPhase: phase,
   });
   const awaitingRows = (count: number) => screen.queryAllByRole('button', {
     name: (name) => name.split(names.awaiting).length - 1 === count,
   });
 
-  it.each(['done', 'awaiting'] as const)('says the generic plugin page wait once when the unread kind is %s', (kind) => {
+  it.each(kinds)('shows and announces the current plugin page wait once when the unread kind is %s', (kind) => {
     mocks.attentionKindBySession.set(pinned.id, kind);
-    draw('card', page('needs-interaction'), true);
+    const card = draw('card', page('needs-interaction'), true);
+    const indicators = card.container.querySelectorAll('[data-sidebar-right-status]');
+    expect(indicators).toHaveLength(1);
+    expect(indicators[0]?.getAttribute('data-sidebar-right-status')).toBe('awaiting');
+    expect(indicators[0]?.getAttribute('aria-hidden')).toBe('true');
+    expect((indicators[0]?.firstElementChild as HTMLElement | null)?.style.backgroundColor).toBe(
+      'var(--card-status-awaiting)',
+    );
     expect(exposedNames()).toEqual(['awaiting']);
     expect(awaitingRows(1)).toHaveLength(1);
     expect(screen.getByText(names.awaiting).closest('.sr-only')).toBeNull();
   });
 
-  it('keeps only the failure name when an unread failure outranks the page wait', () => {
+  it.each(kinds)('announces the generic plugin page wait once in a pinned list row when the unread kind is %s', (kind) => {
+    mocks.attentionKindBySession.set(pinned.id, kind);
+    const card = draw('list', page('needs-interaction'), true);
+    const indicator = card.container.querySelector('[data-sidebar-right-status]');
+    expect(indicator).not.toBeNull();
+    expect(indicator?.getAttribute('data-sidebar-right-status')).toBe('awaiting');
+    expect(indicator?.getAttribute('aria-hidden')).toBe('true');
+    expect(exposedNames()).toEqual(['awaiting']);
+    expect(awaitingRows(1)).toHaveLength(1);
+  });
+
+  it('shows only the running indicator when a pinned plugin page retries after an unread error', () => {
     mocks.attentionKindBySession.set(pinned.id, 'error');
-    draw('card', page('needs-interaction'), true);
-    expect(exposedNames()).toEqual(['error']);
+    const card = draw('card', page('running'), true);
+    const indicators = card.container.querySelectorAll('[data-sidebar-right-status]');
+    expect(indicators).toHaveLength(1);
+    expect(indicators[0]?.getAttribute('data-sidebar-right-status')).toBe('running');
+    expect(indicators[0]?.getAttribute('aria-label')).toBe('ccAgent.sidebar.status.running');
+    expect(exposedNames()).toEqual([]);
   });
 
   it('keeps the dot name beside a specific plugin page wait', () => {

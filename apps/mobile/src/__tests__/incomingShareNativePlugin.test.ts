@@ -229,4 +229,5 @@ it("preserves original exports ahead of previews and copies temporary URLs withi
   expect(result.stdout).toContain("PASS: bare path file-url, plain-text file URL, public.data file over text preview, and symlink/stream copy");
   expect(result.stdout).toContain("PASS: durable exact-snapshot rejection, retry and replacement");
   expect(result.stdout).toContain("PASS: iOS open-file intake copies Inbox and external files, enforces sandbox/budget boundaries, and rolls back on failure");
+  expect(result.stdout).toContain("PASS: iOS open-file intake accepts the system tmp/<bundle>-Inbox copy and still rejects other tmp, Library and traversal paths");
 }, 180_000);

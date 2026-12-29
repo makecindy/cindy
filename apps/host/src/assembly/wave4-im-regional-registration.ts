@@ -7,6 +7,7 @@ import {
 import { getHostDocumentLifetime } from '../ipc/document-lifetime.js';
 import type { HostIpcBinding, HostIpcHandlerContext, ResultFields } from '../ipc-bindings/index.js';
 import type { readWechatChannelSettings } from '../../../desktop/src/main/im/wechat/channelSettings.js';
+import { legacyWechatChannelSettings } from '../../../desktop/src/main/savedSettingsProjections.js';
 import type { HostFamilyAssembly } from './context.js';
 
 const wecomConfigFields = {
@@ -75,7 +76,7 @@ const resultFields = {
       workingDir: 'required',
       companionBotId: 'optional',
       workingDirAvailable: 'required',
-    } satisfies ResultFields<ReturnType<typeof readWechatChannelSettings>>,
+    } satisfies ResultFields<Omit<ReturnType<typeof readWechatChannelSettings>, 'syncDesktopReplies'>>,
   },
   'wecomBot:disconnect': wecomConfigFields,
   'wecomBot:get-status': wecomConfigFields,
@@ -105,9 +106,12 @@ export const wave4ImRegionalRegistrationFamily = {
   nativeOwnerPushChannels: [...REGIONAL_REGISTRATION_PUSH_CHANNELS],
   resultFields,
   bind(ctx) {
-    const bind = (name: Channel): HostIpcBinding => (args, request) => {
+    const bind = (name: Channel): HostIpcBinding => async (args, request) => {
       getHostDocumentLifetime(request);
-      return ctx.captureRegionalRegistration(request, name)(args);
+      const result = await ctx.captureRegionalRegistration(request, name)(args);
+      return name === 'wechatBot:set-working-directory'
+        ? legacyWechatChannelSettings(result as ReturnType<typeof readWechatChannelSettings>)
+        : result;
     };
     return Object.fromEntries((Object.keys(resultFields) as Channel[]).map(name => [name, bind(name)]));
   },

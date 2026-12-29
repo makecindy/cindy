@@ -1,4 +1,5 @@
 import { createAccessibilitySupportBridge } from './accessibilitySupport';
+import { createComposerClipboardBridge } from './composerClipboard';
 import { createAttachmentSelection } from './attachmentSelectionCore';
 import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands';
 import { MCP_APP_RETENTION_V2_ARGUMENT } from '../shared/mcpAppRetentionFlag';
@@ -12,7 +13,7 @@ import {
   type MainConfirmationChoice,
   type MainConfirmationRequest,
 } from '../shared/mainConfirmation';
-import { COPY_PNG_TO_CLIPBOARD_CHANNEL, type CopyPngToClipboardParams } from '../shared/pngClipboard';
+import { COPY_PNG_TO_CLIPBOARD_CHANNEL, READ_IMAGE_FROM_CLIPBOARD_CHANNEL, type CopyPngToClipboardParams } from '../shared/pngClipboard';
 import { SELECTION_CONTEXT_MENU_ADD_TO_CHAT_CHANNEL } from '../shared/selectionContextMenu';
 
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
@@ -27,6 +28,7 @@ import { workerPrefsOwnerScopeKey } from './workerPrefsOwnerScope';
 import { createVoiceInputBridge } from './voiceInputBridge';
 
 import { createAppearanceSnapshotBridge } from './appearanceSnapshot';
+import { RESOURCE_USAGE_WINDOW_SESSION_CHANNEL } from '../shared/resourceUsageWindow';
 import { LOCAL_SETTINGS_NAVIGATE_CHANNEL } from '../shared/settingsNavigation';
 import { PROVIDER_SHARE_IPC, type ProviderShareCommand } from '../shared/providerShare';
 import { PROVIDER_GROUP_IPC } from '../shared/providerGroup';
@@ -86,7 +88,9 @@ if (selectedAttachments) {
 }
 
 let windowHidden = true;
-onPayload<boolean>('window-hidden-change', (hidden) => {
+let physicalWindowHidden: boolean | undefined;
+onPayloadWithMetadata<boolean, boolean>('window-hidden-change', (hidden, physicalHidden) => {
+  physicalWindowHidden = physicalHidden;
   windowHidden = hidden;
 });
 
@@ -124,6 +128,15 @@ const appearanceSnapshot = createAppearanceSnapshotBridge({ wallpaperAssets: tru
 const fanOutFullscreenChange = (cb: (isFullscreen: boolean) => void): (() => void) =>
   onPayload('fullscreen-change', cb);
 
+let imagePasteDeadline = 0;
+if (process.platform === 'win32' && typeof window !== 'undefined') {
+  window.addEventListener('paste', (event) => {
+    const hasImage = event.isTrusted && Array.from(event.clipboardData?.items ?? [])
+      .some(item => item.kind === 'file' && item.type.startsWith('image/'));
+    imagePasteDeadline = hasImage ? performance.now() + 500 : 0;
+  }, true);
+}
+
 contextBridge.exposeInMainWorld('electronAPI', {
   hostClientMode: process.argv.includes(HOST_CLIENT_MODE_ARGUMENT),
   mcpAppRetentionV2: process.argv.includes(MCP_APP_RETENTION_V2_ARGUMENT),
@@ -141,13 +154,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onSelectionContextMenuAddToChat: (callback: () => void): (() => void) =>
     onPayload(SELECTION_CONTEXT_MENU_ADD_TO_CHAT_CHANNEL, () => callback()),
   accessibilitySupport: createAccessibilitySupportBridge(),
-  onWindowHiddenChange: (cb: (hidden: boolean) => void): (() => void) => {
-    const off = onPayload('window-hidden-change', cb);
-    cb(windowHidden);
+  composerClipboard: createComposerClipboardBridge(),
+  onWindowHiddenChange: (cb: (hidden: boolean, physicalHidden?: boolean) => void): (() => void) => {
+    const notify = (hidden: boolean, physicalHidden?: boolean) => {
+      if (physicalHidden === undefined) cb(hidden);
+      else cb(hidden, physicalHidden);
+    };
+    const off = onPayloadWithMetadata('window-hidden-change', notify);
+    notify(windowHidden, physicalWindowHidden);
     return off;
   },
   preferredSystemLocale: readPreferredSystemLocale(),
   workerPrefsOwnerScopeKey: (ownerId: string): string => workerPrefsOwnerScopeKey(ownerId),
+  orcaSuggestWorkerLabels: (roles: readonly string[]): Promise<import('../shared/orcaWorkerLabelSuggestion').OrcaWorkerLabelSuggestions> =>
+    ipcRenderer.invoke('orca:suggest-worker-labels', roles),
   setForegroundLightboxOpen: (layerId: number, open: boolean): void =>
     ipcRenderer.send('voice-input:foreground-lightbox-state', { layerId, open }),
   voiceInput: createVoiceInputBridge(),
@@ -327,6 +347,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onRecover: (cb: (event: unknown) => void): (() => void) => onPayload('terminal:recover', cb),
   },
   processMonitor: {
+    openSession: (request: { pid: number; processInstanceId: string }): Promise<void> =>
+      ipcRenderer.invoke(RESOURCE_USAGE_WINDOW_SESSION_CHANNEL, request),
     subscribe: (): Promise<unknown> => ipcRenderer.invoke('process-monitor:subscribe'),
     unsubscribe: (): Promise<unknown> => ipcRenderer.invoke('process-monitor:unsubscribe'),
     terminate: (request: unknown): Promise<unknown> => ipcRenderer.invoke('process-monitor:terminate-agent', request),
@@ -350,9 +372,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getFileThumbnail: (params: { path: string; size: number; revalidate?: boolean }): Promise<{
     dataUrl: string | null; byteSize: number;
   } | null> => ipcRenderer.invoke('file:thumbnail', params),
+  canRevealChatFile: (filePath: string): Promise<boolean> => ipcRenderer.invoke('shell:can-reveal-chat-file', filePath),
   showItemInFolder: (params: unknown): Promise<unknown> => ipcRenderer.invoke('shell:show-item-in-folder', params),
   copyPngToClipboard: (params: CopyPngToClipboardParams): Promise<void> =>
     ipcRenderer.invoke(COPY_PNG_TO_CLIPBOARD_CHANNEL, params),
+  readImageFromClipboard: async (): Promise<ArrayBuffer | null> => {
+    if (performance.now() >= imagePasteDeadline) return null;
+    imagePasteDeadline = 0;
+    return ipcRenderer.invoke(READ_IMAGE_FROM_CLIPBOARD_CHANNEL);
+  },
   copyMediaToClipboard: (params: unknown): Promise<unknown> =>
     ipcRenderer.invoke('media:copy-to-clipboard', params),
   openMediaWithDefaultApp: (params: unknown): Promise<void> =>
@@ -386,6 +414,25 @@ contextBridge.exposeInMainWorld('electronAPI', {
     size: number;
     truncated?: boolean;
   }> => ipcRenderer.invoke('read-file-for-attachment', params),
+  readFileBytes: (params: {
+    filePath: string;
+    maxSize?: number;
+  }): Promise<{ bytes: Uint8Array; size: number }> => ipcRenderer.invoke('read-file-bytes', params),
+  readSpreadsheetPreview: (params: {
+    filePath: string;
+    sheetIndex?: number;
+    maxRows?: number;
+    maxColumns?: number;
+  }): Promise<{
+    sheetNames: string[];
+    sheetIndex: number;
+    sheetName: string;
+    rows: string[][];
+    totalRows: number;
+    totalColumns: number;
+    truncatedRows: boolean;
+    truncatedColumns: boolean;
+  }> => ipcRenderer.invoke('read-spreadsheet-preview', params),
   peekFileHeader: (params: {
     filePath: string;
     bytes?: number;
@@ -542,6 +589,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   sidebarTabWindow: {
+    groupPluginShare: {
+      query: ({ scope, query, cursor }: import('../shared/pluginMarket').PluginMarketQuery) =>
+        ipcRenderer.invoke('plugin-market:query', { scope: scope === 'organization' ? scope : 'public', query, cursor, limit: 20 }),
+      organizationPreviews: (ids: string[]) =>
+        ipcRenderer.invoke('plugin-market:organization-previews', ids),
+      publicSharePreview: (url: string) =>
+        ipcRenderer.invoke('plugin-market:public-share-preview', url),
+      prepareShare: (pluginId: string) =>
+        ipcRenderer.invoke('plugin-market:prepare-share', pluginId, { includeAttribution: false }),
+    },
     getState: (): Promise<SidebarTabWindowsState> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:get-state'),
     onStateChanged: (cb: (state: SidebarTabWindowsState) => void): (() => void) =>
@@ -648,7 +705,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     messages: {
       historyView: (
         sessionId: string,
-        opts?: { before?: string | null; lazyDetails?: boolean },
+        opts?: { before?: string | null; lazyDetails?: boolean; retryPending?: boolean },
       ): Promise<unknown> => ipcRenderer.invoke('local-db:messages:view', sessionId, opts),
       workDetails: (
         sessionId: string,
@@ -809,6 +866,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     unstageAll: (params: unknown): Promise<unknown> => ipcRenderer.invoke('git-review:unstage-all', params),
     discardAll: (params: unknown): Promise<unknown> => ipcRenderer.invoke('git-review:discard-all', params),
     commit: (params: unknown): Promise<unknown> => ipcRenderer.invoke('git-review:commit', params),
+    previewLocalMerge: (params: import('../shared/gitReviewWire').LocalMergeRequest): Promise<import('../shared/gitReviewWire').LocalMergeResult> =>
+      ipcRenderer.invoke('git-review:preview-local-merge', params),
+    localMerge: (params: import('../shared/gitReviewWire').LocalMergeRequest & { lease: string }): Promise<import('../shared/gitReviewWire').LocalMergeResult> =>
+      ipcRenderer.invoke('git-review:local-merge', params),
     push: (params: unknown): Promise<unknown> => ipcRenderer.invoke('git-review:push', params),
   },
   maker: {

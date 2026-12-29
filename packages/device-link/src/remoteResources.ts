@@ -61,6 +61,10 @@ export interface RemoteResourceDisplay {
   previewRole?: 'user' | 'assistant';
   lastReplyAt?: number;
   lastReadAt?: number;
+  unreadCount?: number;
+  topicUnreadCount?: number;
+  topicPreview?: RemoteText;
+  topicTimestamp?: number;
   inboxSnooze?: { snoozedUntil: string | null; snoozedAt: string | null; userSendAt: string | null };
   pinned?: boolean;
   pinnedAt?: number;
@@ -195,6 +199,7 @@ export interface RemoteResourceChangedPayload {
   collectionId: string;
   resourceRefs?: RemoteResourceRef[];
   revision?: string;
+  activity?: { kind: 'message'; sessionId: string } | { kind: 'topic-message' | 'read-position' };
 }
 
 const MAX_ID_CHARS = 160;
@@ -315,10 +320,16 @@ export function parseRemoteResourceChangedPayload(
     ? undefined
     : boundedText(record.revision, MAX_CURSOR_CHARS);
   if (record.revision !== undefined && revision === null) return null;
+  const hint = recordOf(record.activity);
+  const sessionId = boundedText(hint?.sessionId, MAX_ID_CHARS);
+  const activity: RemoteResourceChangedPayload['activity'] = hint?.kind === 'message' && sessionId?.trim()
+    ? { kind: 'message', sessionId }
+    : hint?.kind === 'topic-message' || hint?.kind === 'read-position' ? { kind: hint.kind } : undefined;
   return {
     collectionId,
     ...(resourceRefs ? { resourceRefs } : {}),
     ...(revision ? { revision } : {}),
+    ...(activity ? { activity } : {}),
   };
 }
 

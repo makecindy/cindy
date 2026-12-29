@@ -3,6 +3,7 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { TaskActions, ProjectEditor, TaskOption, ProjectDir, ProjectProfile, GoalState, SharingState, SessionUsage, UsageLine, CollaborationState, CostLine, GoalLimits, PrList, PrItem, ResetOffer, WorkerDirectories, QueuedRow } from '../services/taskActions';
 import { RunMetrics } from '../services/workspace';
 import { OptionRow, ChoiceRow, PillAction, IconAction } from './Controls';
+import { managementText } from '../services/homeManagement';
 import { usageLabel } from './TaskUsageCard';
 import { permissionLabel } from './ComposerControls';
 
@@ -33,6 +34,8 @@ export struct TaskActionPanel {
   @State private loadFailed: boolean = false;
   @State private rows: TaskOption[] = [];
   @State private profile?: ProjectProfile = undefined;
+  @State private notificationsMuted: boolean = false;
+  @StorageProp('interfaceLocale') private locale: string = 'zh-CN';
   @State private sharing?: SharingState = undefined;
   @State private goal?: GoalState = undefined;
   @State private collab?: CollaborationState = undefined;
@@ -85,7 +88,7 @@ export struct TaskActionPanel {
     try {
       if (this.kind === 'x-project') {
         const profile = await (this.projectEditor || session!).project();
-        if (generation === this.generation) { this.profile = profile; this.name = profile.name; this.icon = profile.icon; this.dirs = profile.directories; }
+        if (generation === this.generation) { this.profile = profile; this.notificationsMuted = profile.notificationsMuted; this.name = profile.name; this.icon = profile.icon; this.dirs = profile.directories; }
         return;
       }
       if (!session) return;
@@ -182,9 +185,19 @@ export struct TaskActionPanel {
       }
       }
     }
-    PillAction({ label:$r('app.string.save'), prominent:true, onTap:() => this.run(async () => {
-      await (this.projectEditor || this.session!).saveProject(this.name,this.icon,this.dirs); this.close();
-    }) })
+    if (this.profile?.allowMute) {
+      Row({ space: 12 }) {
+        Text(managementText(this.locale, 'muteNotifications')).fontSize(16 * this.uiScale).fontColor($r('app.color.ink')).layoutWeight(1)
+        Toggle({ type: ToggleType.Switch, isOn: this.notificationsMuted }).id('project-mute-switch')
+          .selectedColor($r('app.color.action')).enabled(!this.busy)
+          .accessibilityText(managementText(this.locale, 'muteNotifications'))
+          .onChange((value: boolean) => { this.notificationsMuted = value; })
+      }.width('100%').constraintSize({ minHeight: 48 })
+      Text(managementText(this.locale, 'muteNotificationsHint')).fontSize(13 * this.uiScale)
+        .lineHeight(19 * this.uiScale).fontColor($r('app.color.muted')).width('100%')
+    }
+    PillAction({ label:$r('app.string.save'), prominent:true, available:!this.busy, onTap:() => this.run(() =>
+      this.finish(() => (this.projectEditor || this.session!).saveProject(this.name, this.icon, this.dirs, this.notificationsMuted))) })
   }
   private async loadModels(agent:string):Promise<void> {
     const gen = ++this.modelGeneration, page = this.generation;

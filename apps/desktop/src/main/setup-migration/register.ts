@@ -1,6 +1,7 @@
 import { dispatchSetupApply, installSetupWindow, type SetupApplyContinuation } from './setupWindowCore.js';
 import {
-  setupGlobalSkills, setupLocalSkillImporter, setupLocalSkillState, setupSkillEnabledSetter, setupSkillLookup, setupTransferClient,
+  runSetupSkillWrite, setupGlobalSkills, setupLocalSkillImporter, setupLocalSkillState, setupScannedSkills, setupSkillScanOptions,
+  setupSkillEnabledSetter, setupSkillLookup, setupTransferClient,
 } from './setupLocalSkillPortsCore.js';
 import { createSetupApplyFence } from './setupApplyWriterCore.js';
 import { createFileCallerCapture } from '../cindy-files/localFileActionsCore.js';
@@ -119,6 +120,8 @@ const log = createLogger('setup-migration');
 export interface RegisterSetupMigrationOptions {
   hostClient?: boolean;
   scanHostSkills?(): Promise<unknown>;
+  installHostSkill?(name: string, catalogScope: 'market' | 'team' | null): Promise<{ absolutePath: string }>;
+  setHostSkillEnabled?(absolutePath: string, enabled: boolean): Promise<void>;
   setHostPluginEnabled?: ReturnType<typeof import('./apply.js').hostSetupPluginEnable>;
   getMaker(): Maker;
   getManagedSkillRoots(): readonly string[];
@@ -433,22 +436,17 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
   const scanSkills = async (): Promise<Skill[]> => {
     if (options.hostClient) {
       const result = await options.scanHostSkills?.() as (Partial<ScanResult> & { success?: boolean }) | undefined;
-      if (result?.success !== true || !Array.isArray(result.skills) || result.sources?.some(
-        source => source.scope === 'global' && source.kind === 'skill' && source.status.state === 'error',
-      )) {
-        throw Object.assign(new Error('Host skill scan failed'), { code: 'SKILL_SCAN_FAILED' });
-      }
-      return result.skills;
+      return setupScannedSkills(result?.success === true ? result : undefined, 'Host');
     }
     await joinSharedSkillPreparation(options.prepareSharedSkills, 'setup-migration');
     const result = await scanAllSkills(
-      { projects: [] },
+      setupSkillScanOptions(),
       options.getMaker(),
       options.getManagedSkillRoots(),
       options.getBuiltInSkills(),
       projectSkillList,
     );
-    return result.skills;
+    return setupScannedSkills(result, 'Desktop');
   };
   const globalSkills = async (requireUnique?: string) => setupGlobalSkills(await scanSkills(), requireUnique);
 
@@ -647,8 +645,16 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
         changed: broadcastSkillsChanged,
       });
       return {
-        transfer: setupTransferClient(deviceId, (target, request) =>
-          remoteBackgroundInvoke(target, SETUP_TRANSFER_CHANNEL, [request])),
+        transfer: setupTransferClient(deviceId, async (target, request) => {
+          try {
+            return await remoteBackgroundInvoke(target, SETUP_TRANSFER_CHANNEL, [request]);
+          } catch (error) {
+            if (error instanceof DeviceLinkReadinessError) {
+              throwIpcError('SETUP_LOCAL_CONNECTION_UNAVAILABLE', 'This computer could not connect for migration');
+            }
+            throw error;
+          }
+        }),
         createProvider: async (config, keys) => ((await createCustomProviderFromMain(config, keys)).ok ? 'done' : 'skipped'),
         createMcpServer: (config, token) => createCustomMcpServerForSetup(config, token),
         hasBuiltinKey: (id) => getProviderSecretStore().has(id as ProviderSecretId),
@@ -705,7 +711,13 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       },
       installSkill: async (name, catalogScope, writer) => {
         if (options.hostClient) {
-          throw Object.assign(new Error('Host migration skill installation is unavailable'), { code: 'UNSUPPORTED_CAPABILITY' });
+          if (!options.installHostSkill) {
+            throw Object.assign(new Error('Host migration skill installation is unavailable'), { code: 'UNSUPPORTED_CAPABILITY' });
+          }
+          writer?.assertCurrent();
+          const installed = await options.installHostSkill(name, catalogScope);
+          await writer?.check();
+          return installed;
         }
         const result = await skillInstallService.install(
           { name, ...(catalogScope ? { catalogScope } : {}) },
@@ -725,10 +737,21 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
         broadcastSkillsChanged();
         return { absolutePath: result.absolutePath };
       },
-      setSkillEnabled: options.hostClient ? async () => {
-        throw Object.assign(new Error('Host migration skill activation is unavailable'), { code: 'UNSUPPORTED_CAPABILITY' });
-      } : setSkillEnabled,
-      findSkill: setupSkillLookup(globalSkills, (name) => getSkillInstallLockOwner(name)),
+      setSkillEnabled: options.hostClient
+        ? (absolutePath, enabled, scope) => runSetupSkillWrite(scope, async writer => {
+            if (!options.setHostSkillEnabled) {
+              throw Object.assign(new Error('Host migration skill activation is unavailable'), { code: 'UNSUPPORTED_CAPABILITY' });
+            }
+            writer?.assertCurrent();
+            if (options.scanHostSkills) {
+              await globalSkills();
+              await writer?.check();
+            }
+            await options.setHostSkillEnabled(absolutePath, enabled);
+            await writer?.check();
+          })
+        : setSkillEnabled,
+      findSkill: setupSkillLookup(scanSkills, (name) => getSkillInstallLockOwner(name)),
       pluginSetupMissing,
     },
     readState: () => {
@@ -909,6 +932,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
   if (options.hostClient) {
     installSetupWindow({
       capture, owner: ownerKey, service, fence: applyFence, executionRoot: () => ownerScopedUserDataPath(),
+      canScanHostSkills: typeof options.scanHostSkills === 'function',
       executionOwner: () => ownerKey() && getActiveAppSession().dataOwnerId,
       profile: () => resolveAttachedServiceProfile(app.getPath('userData')),
     });

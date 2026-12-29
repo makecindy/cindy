@@ -122,6 +122,7 @@ vi.mock('@/lib/appShortcutStore', () => ({
   getAppShortcutOverrides: () => ({}),
   getAppShortcutLinuxX11: () => mocks.linuxX11,
   getAppShortcutPlatform: () => mocks.platform,
+  getVoiceShortcutCombos: () => [],
   getWaylandGlobalShortcutsStatus: () => mocks.waylandStatus,
   subscribeAppShortcuts: () => () => {},
 }));

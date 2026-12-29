@@ -60,8 +60,11 @@ import { useAllProjectInfo } from '../hooks/useProjectInfo';
 import { MENU_ITEM_CLASS, MENU_ROW_CLASS } from './menuStyles';
 import { readPluginUiEntries, PluginUiSessionMenuItems } from '@/cindy-brain/PluginUiContributions';
 import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
+import { canOpenSideChat } from '@/features/right-sidebar/lib/sideChatEligibility';
+import { isSidebarWindow } from '@/lib/sidebarWindow';
 
 const TASK_MENU_COLLISION_PADDING = { top: 58, right: 8, bottom: 8, left: 8 };
+const openingSideChatKeys = new Set<string>();
 
 interface Props {
   session: Session;
@@ -254,6 +257,10 @@ function ActiveSessionTaskMenu({
         sharedTaskId: hosted.sharedTaskId,
         title: session.title,
         hostDeviceId: session.deviceLinkDeviceId || undefined,
+        owned: hosted.ownerAccountId && hosted.hostDeviceId && hosted.sessionId === session.id
+            && (!session.deviceLinkDeviceId || hosted.hostDeviceId === session.deviceLinkDeviceId)
+          ? { ...hosted, local: !session.deviceLinkDeviceId }
+          : undefined,
       });
     else setDialog({ kind: 'manage' });
   };
@@ -333,6 +340,14 @@ function ActiveSessionTaskMenu({
     : localProjectInfo;
   const showProjectSettings = !teammateTask && session.workspaceKind === 'project' && !peer &&
     (taskProjectInfo?.settingsVersion ?? 0) >= 6;
+  const showSideChat =
+    !guest &&
+    !pluginPage &&
+    !archived &&
+    !empty &&
+    !session.remoteHostId &&
+    !isSidebarWindow() &&
+    canOpenSideChat(session);
   const pinShortcut = useAppShortcutDisplay('toggle-task-pin');
   const snoozeShortcut = useAppShortcutDisplay('snooze-task');
   const renameShortcut = useAppShortcutDisplay('rename-task');
@@ -378,6 +393,26 @@ function ActiveSessionTaskMenu({
   const handleRenameSelect = () => {
     suppressCloseAutoFocusRef.current = true;
     onRename();
+  };
+  const handleOpenSideChat = () => {
+    const key = `${session.deviceLinkDeviceId ?? ''}:${session.id}`;
+    if (ownerActionsBlocked || openingSideChatKeys.has(key)) return;
+    suppressCloseAutoFocusRef.current = true;
+    openingSideChatKeys.add(key);
+    void import('@/features/right-sidebar/lib/openSideChatTab')
+      .then(({ openSideChatTab }) =>
+        openSideChatTab(session.id, {
+          deviceId: session.deviceLinkDeviceId ?? null,
+          parentSession: session,
+          activateTargetSession: true,
+        }),
+      )
+      .catch(() => {
+        toast.error(t('chat.sideChat.failed'));
+      })
+      .finally(() => {
+        openingSideChatKeys.delete(key);
+      });
   };
   const item = (key: string, action: () => void, disabled = false) => {
     const shortcut = shortcutForKey(key);
@@ -550,6 +585,15 @@ function ActiveSessionTaskMenu({
               {(!archived || pluginPage) && !empty && (
                 <>
                   {separator}
+                  {showSideChat && (
+                    <DropdownMenuItem
+                      className={MENU_ITEM_CLASS}
+                      disabled={ownerActionsBlocked}
+                      onSelect={handleOpenSideChat}
+                    >
+                      {t('chat.sideChat.title')}
+                    </DropdownMenuItem>
+                  )}
                   {item('openInNewWindow', onOpenInNewWindow, ownerActionsBlocked)}
                 </>
               )}

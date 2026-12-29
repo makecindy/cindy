@@ -1,3 +1,4 @@
+import { AppWallpaper } from './AppWallpaper';
 import { AfterEditorLayout } from './AfterEditorLayout';
 import { BuddyCreate } from './BuddyCreate';
 import { MessageActionGlyph } from './CompanionMessageActions';
@@ -26,7 +27,7 @@ import { HomeDrawerFrame } from './HomeDrawerFrame';
 import { DrawerInsets, homeDrawerInsets } from './homeDrawerInsets';
 import { isAccountPanel, isPagePanel, panelAfterNotification, sharePickerAfterUpdate } from './navigationPanels';
 import { SharedGuestPage } from './SharedGuestPage';
-import { GroupProfilePage } from './GroupProfilePage';
+import { GroupProfilePage, groupSectionTitle } from './GroupProfilePage';
 import { CompanionAvatar, companionPortraitKey } from './CompanionAvatar';
 import { RoomConversation } from './RoomConversation';
 import { sharePixels } from './ShareMessage';
@@ -35,7 +36,7 @@ import { LoginBrand } from './LoginBrand';
 import { DeviceNamePage } from './DeviceNamePage';
 import { SettingsPage } from './SettingsPage';
 import { homeDirectoryState, HomeDirectoryState, homeTaskSwipe, HomeTaskSwipe, homeTaskAccessible, homeTaskKey,
-  groupHomeRows, buddySidebarTime, HomeDisplay, readHomeDisplay, matchesHomeDisplay, sortHomeRows, orderHomeGroups, inboxGroups, HomeGroup, matchingCompanions, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from '../services/homeList';
+  groupHomeRows, buddySidebarTime, HomeDisplay, readHomeDisplay, matchesHomeDisplay, sortHomeRows, orderHomeGroups, inboxGroups, scheduleInboxRefresh, HomeGroup, matchingCompanions, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from '../services/homeList';
 import { messageFileTarget } from '../services/taskModel';
 import { TaskActionPanel } from './TaskActionPanel';
 import { TaskSnoozeSheet, PiSessionTreePanel, TaskInfoPanel, RewindPreviewPanel } from './TaskMenuSubsheets';
@@ -85,6 +86,7 @@ interface StatusContent { status: string; key: string }
 @Entry
 @Component
 struct Index {
+  @StorageProp('colorBlindFriendly') private colorBlind: boolean = false;
   @StorageProp('messageTypeScale') private messageScale: number = 1;
   @StorageProp('uiTypeScale') private uiScale: number = 1;
   @State view: ViewState = { companionsCollapsed: false, showCollapsedCompanionAvatars: true, retryable: false, attachments: [], voice: '', transfer: '', pushStatus: '', pushEnabled: false,
@@ -92,6 +94,8 @@ struct Index {
     hasOlder: false, running: false, ssoWaiting: false, ssoMethods: [], verification: '', accounts: [], account: '',
     relay: '', devices: [], tasks: [], messages: [], live: '', device: '', task: '', error: '' };
   @StorageProp('interfaceLocale') @Watch('localeChanged') private interfaceLocale: string = 'zh-CN';
+  @StorageProp('diagnosticsEnabled') @Watch('diagnosticsChanged') private diagnosticLogging: boolean = false;
+  private diagnosticsChanged(): void { this.workspace.settings.setDiagnostics(this.diagnosticLogging); }
   private localeChanged(): void { this.workspace.setLocale(this.interfaceLocale); this.refreshDirectory(); }
 
   @State loginWidth: number = 375;
@@ -122,6 +126,9 @@ struct Index {
   @State renaming: string = '';
   @State actionRow?: Item = undefined;
   @State @Watch('scheduleRoutes') groupProfileKey: string = '';
+  @State @Watch('scheduleRoutes') private groupSection: string = '';
+  private groupTarget: string = '';
+  private groupSaving: boolean = false;
   private paths: NavPathStack = new NavPathStack();
   private routesScheduled: boolean = false;
   @State private directoryData: HomeDirectoryState = homeDirectoryState(this.view);
@@ -236,7 +243,13 @@ struct Index {
   @State inputOpen: boolean = false;
   @State @Watch('scheduleRoutes') selectedFile: MediaInfo | undefined = undefined;
   @State previewSource: string = '';
+  @StorageProp('voiceAutoSend') private autoSendVoice: boolean = false;
+  @State private voiceHeld: boolean = false;
+  private holdX: number = 0;
+  private holdY: number = 0;
   @State voiceElapsed: number = 0;
+  @State private taskMoving: boolean = false;
+  @State private homeMoving: boolean = false;
   private voiceTimer: number = -1;
   @State private modes: ModeChoices = {plan:false,collab:false};
   @State private sharingRows:boolean = false;
@@ -273,7 +286,9 @@ struct Index {
     return source;
   }
 
+  private inboxTimer: number = -1;
   private refreshDirectory(): void {
+    clearTimeout(this.inboxTimer);
     const page = this.directoryPage;
     if (!this.pageVisible || this.routesScheduled || !['home', 'project', 'automation', 'share'].includes(page)) return;
     const entries = this.view.account ? this.directoryEntries(page) : [];
@@ -370,6 +385,7 @@ struct Index {
     if (this.view.cloudCompanion && (state.cloudCompanion?.key !== this.view.cloudCompanion.key || state.cloudThread !== this.view.cloudThread)) this.closePreview();
     if (this.cardIndex >= state.cards.length) this.cardIndex = 0;
     if (state.paused && !this.view.paused) this.inputOpen = true;
+    if (!state.voice) this.voiceHeld = false;
     if (state.voice !== this.view.voice) {
       clearInterval(this.voiceTimer);
       this.voiceElapsed = 0;
@@ -392,7 +408,10 @@ struct Index {
     }
     if (!state.linked || (this.paletteText && state.draft !== this.paletteText)) this.dismissPalette();
     const incoming=!!state.account && !!this.workspace.invitation && (!this.view.account || this.view.invitationRevision!==state.invitationRevision);
+    const incomingRelay = !!state.account && !!this.workspace.settings.relays.invitation &&
+      (!this.view.account || this.view.relayInvitationRevision !== state.relayInvitationRevision);
     this.view = state;
+    if (incomingRelay) this.panel = 'settings';
     if(incoming) this.panel='shared-guest';
     if (searchChanged && this.taskSearchOpen && this.taskQuery.trim()) {
       const ids = this.workspace.searchTask(this.taskQuery);
@@ -437,6 +456,7 @@ struct Index {
     });
     this.updateBars();
     installInputs(this.workspace);
+    this.diagnosticsChanged();
     this.getUIContext().setKeyboardAvoidMode(WindowKeyboardAvoidMode.RESIZE);
     this.run(async () => {
       try { await this.workspace.init(this.getUIContext().getHostContext() as common.UIAbilityContext, this.interfaceLocale); }
@@ -500,6 +520,12 @@ struct Index {
   @State private pageVisible: boolean = true;
 
   private scheduleRoutes(): void {
+    if (!this.groupProfileKey) {
+      if (this.groupSection) this.groupSection = '';
+      this.groupTarget = '';
+      this.groupSaving = false;
+    }
+    if (!this.groupSection && this.groupTarget) this.groupTarget = '';
     if (this.childPanel && this.panel !== this.childPanel) { this.childPanel = ''; this.parentPanel = ''; }
     if (this.routesScheduled) return;
     this.routesScheduled = true;
@@ -512,7 +538,10 @@ struct Index {
         if (this.view.task) next.push('task');
         else if (this.view.cloudCompanion) {
           next.push('cloud');
-          if (this.view.cloudCompanion.group && this.groupProfileKey === this.view.cloudCompanion.key) next.push('group-profile');
+          if (this.view.cloudCompanion.group && this.groupProfileKey === this.view.cloudCompanion.key) {
+            if (this.groupSection !== 'topics') next.push('group-profile');
+            if (this.groupSection) next.push('group-section-' + this.groupSection);
+          }
         }
         else if (this.creating) next.push('new');
         if (this.sharePicker()) next.push('share');
@@ -564,7 +593,13 @@ struct Index {
       return true;
     }
     if (this.view.shareLabel) { this.pickingShareTarget = true; return true; }
-    if (this.groupProfileKey) { this.groupProfileKey = ''; return true; }
+    if (this.groupProfileKey) {
+      if (!this.groupSaving) {
+        if (this.groupSection && this.groupSection !== 'topics') this.groupSection = '';
+        else this.groupProfileKey = '';
+      }
+      return true;
+    }
     if (this.view.cloudCompanion) { if (this.workspace.closeRoomThread()) return true; this.workspace.closeCloudCompanion(); return true; }
     if (!this.view.task && this.automationList) { this.automationList = undefined; return true; }
     if (!this.view.task && this.projectList) { this.projectList = undefined; return true; }
@@ -602,6 +637,7 @@ struct Index {
   }
 
   onPageHide(): void {
+    clearTimeout(this.inboxTimer);
     this.pageVisible = false; this.drawerIntent = ''; this.homeNetwork.stop();
     this.workspace.setForeground(false);
     this.resumeTyping = false; this.caretRevision++;
@@ -707,6 +743,28 @@ struct Index {
     else this.workspace.startVoice();
   }
 
+  private releaseVoice(cancel: boolean): void {
+    if (!this.voiceHeld) return;
+    this.voiceHeld = false;
+    if (cancel || !this.pageVisible || this.busy || this.panel || this.composing) {
+      this.workspace.cancelVoice();
+      return;
+    }
+    this.run(() => this.workspace.finishHeldVoice(this.autoSendVoice, async () => {
+      if (this.pageVisible && !this.panel && !this.composing && this.autoSendVoice) await this.sendFromComposer();
+    }));
+  }
+
+  private voiceTouch(event: TouchEvent): void {
+    const finger = event.touches[0];
+    if (event.type === TouchType.Down && finger) {
+      this.holdX = finger.windowX; this.holdY = finger.windowY;
+    } else if (this.voiceHeld && (event.type === TouchType.Cancel ||
+      (finger && Math.hypot(finger.windowX - this.holdX, finger.windowY - this.holdY) > 44))) {
+      this.releaseVoice(true);
+    }
+  }
+
   @Builder
   voiceMenu() {
     Menu() {
@@ -805,11 +863,11 @@ struct Index {
     if (this.view.running && (this.view.voice || this.view.draft.trim() || this.view.attachments.length || this.view.uploadPending)) {
       this.stopAction()
     }
-    if (this.view.voice) {
+    if (this.view.voice && !this.voiceHeld) {
       Button({ type: ButtonType.Capsule }) {
         Row({ space: 4 }) {
           if (this.view.voice === '录音中') {
-            Row().width(8).height(8).borderRadius(4).backgroundColor($r('app.color.recording'))
+            Row().width(8).height(8).borderRadius(4).backgroundColor((this.colorBlind ? $r('app.color.accessible_error') : $r('app.color.recording')))
             Text(Math.floor(this.voiceElapsed / 60) + ':' + (this.voiceElapsed % 60).toString().padStart(2, '0')).fontSize(14 * this.uiScale).fontColor($r('app.color.ink'))
           } else { LoadingProgress().width(16).height(16).color($r('app.color.muted')) }
         }
@@ -819,11 +877,16 @@ struct Index {
         .onClick(() => { if (this.view.voice === '录音中') this.workspace.finishVoice(); })
     } else {
       ComposerButton({ icon: $r('app.media.composer_mic'), label: $r('app.string.voice'), controlId: 'voice',
-        available: !this.busy && !this.composing && this.view.linked && !this.view.transfer, onTap: () => this.startDictation() })
+        prominent: this.voiceHeld, available: !this.busy && !this.composing && this.view.linked && !this.view.transfer,
+        onTap: () => this.startDictation() })
+        .onTouch((event: TouchEvent) => this.voiceTouch(event))
+        .priorityGesture(LongPressGesture({ duration: 350, repeat: false }).onAction(() => {
+          if (!this.voiceHeld && !this.busy && !this.composing && !this.panel && this.pageVisible) this.voiceHeld = this.workspace.startHeldVoice();
+        }).onActionEnd(() => this.releaseVoice(false)).onActionCancel(() => this.releaseVoice(true)))
     }
     if (this.view.running && !this.view.voice && !this.view.draft.trim() && !this.view.attachments.length && !this.view.uploadPending) {
       this.stopAction()
-    } else if (this.view.voice || this.view.draft.trim() || this.view.attachments.length || this.view.uploadPending || (this.creating && this.view.shareLabel)) {
+    } else if (!this.voiceHeld && (this.view.voice || this.view.draft.trim() || this.view.attachments.length || this.view.uploadPending || (this.creating && this.view.shareLabel))) {
       ComposerButton({ icon: $r('app.media.composer_send'), glyphSize: 18, label: this.view.voice ? $r('app.string.voice_send') :
         this.view.editingMessage ? $r('app.string.message_resend') : this.creating && this.view.shareLabel ? $r('app.string.share_new') : $r('app.string.send'),
         controlId: this.creating ? 'create-send' : 'send', prominent: true, available: !this.busy && !this.composing && this.view.linked &&
@@ -1320,6 +1383,7 @@ struct Index {
             cardId: 'task-projection-error',
             rawError: this.view.taskError.rawError,
             reason: this.view.taskError.reason || '',
+            waitingForComputer: this.view.taskError.waitingForComputer === true,
             retryable: this.view.taskError.retryable,
             dismissable: true,
             busy: this.busy,
@@ -1341,7 +1405,8 @@ struct Index {
           this.run(() => this.workspace.older());
         }
       }).onDidScroll((delta: number) => { this.historyPosition.measure(this.scroll, this.lastTaskItem(), delta); })
-      .onScrollStop(() => { this.pulledHistory = false; }).onReachEnd(() => { this.historyPosition.pin(); })
+      .onScrollStart(() => { this.taskMoving = true; })
+      .onScrollStop(() => { this.taskMoving = false; this.pulledHistory = false; }).onReachEnd(() => { this.historyPosition.pin(); })
   }
 
   @Builder
@@ -1383,8 +1448,8 @@ struct Index {
       } else {
         if (!this.sharingRows && this.view.running) {
           Row({ space: 8 }) {
-            MessageActionGlyph({ icon: $r('app.media.task_prompt_sparkle'), glyphSize: 14, tint: $r('app.color.running') })
-            Text($r('app.string.composer_thinking')).fontSize(14 * this.uiScale).lineHeight(20 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.running')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+            MessageActionGlyph({ icon: $r('app.media.task_prompt_sparkle'), glyphSize: 14, tint: (this.colorBlind ? $r('app.color.accessible_running') : $r('app.color.running')) })
+            Text($r('app.string.composer_thinking')).fontSize(14 * this.uiScale).lineHeight(20 * this.uiScale).fontWeight(FontWeight.Medium).fontColor((this.colorBlind ? $r('app.color.accessible_running') : $r('app.color.running'))).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
             if (this.view.metrics) {
               Button({type:ButtonType.Normal}) { WorkElapsed({ metrics:this.view.metrics }) }
                 .id('task-token-rate').padding({left:4,right:4}).height(32).backgroundColor(Color.Transparent)
@@ -1463,6 +1528,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    clearTimeout(this.inboxTimer);
     this.homeNetwork.stop();
     clearTimeout(this.questionHitTimer);
     this.dismissPalette();
@@ -1690,7 +1756,11 @@ struct Index {
       return groupHomeRows(liveItems, false, true, false, [], [], false);
     }
     const rows = this.homeRows(page, data);
-    if (page === 'home' && this.listOptions(data).inbox) return inboxGroups(rows, Date.now());
+    if (page === 'home' && this.listOptions(data).inbox) {
+      const now = Date.now();
+      this.inboxTimer = scheduleInboxRefresh(rows, now, () => this.refreshDirectory());
+      return inboxGroups(rows, now);
+    }
     const groups = groupHomeRows(rows, this.groupProjects, page !== 'home', page === 'home' && this.listIsFiltered(),
       !this.groupDevices || this.scope || this.query.trim() ? [] : data.devices.map((device: Item) => device.id), this.collapsed, page === 'home');
     return this.listOptions(data).projectOrder === 'custom' ? orderHomeGroups(groups, this.listOptions(data).manual) : groups;
@@ -2291,10 +2361,12 @@ struct Index {
 
   @Builder
   cloudTitle() {
-    if (this.view.cloudCompanion?.group) {
+    if (this.view.cloudThread) {
+      this.conversationTitle(true)
+    } else if (this.view.cloudCompanion?.group) {
       Button({ type: ButtonType.Normal }) { this.conversationTitle(true) }
         .id('group-profile-title-button').width('100%').height('100%').padding(0).backgroundColor(Color.Transparent)
-        .accessibilityText(this.titleCompanion(true)?.title || '').accessibilityDescription($r('app.string.group_profile'))
+        .accessibilityText(this.titleCompanion(true)?.title || '').accessibilityDescription($r('app.string.group_settings'))
         .onClick(() => { this.groupProfileKey = this.view.cloudCompanion?.key || ''; })
     } else if (this.view.cloudCompanion) {
       Button({ type: ButtonType.Normal }) { this.conversationTitle(true) }
@@ -2308,12 +2380,16 @@ struct Index {
 
   @Builder
   groupMenu() {
-    if (this.view.cloudCompanion?.group) {
+    if (this.view.cloudCompanion?.group && !this.view.cloudThread) {
       Row() {
+        if (!this.view.cloudCompanion.host && this.view.cloudProfile) {
+          IconAction({ icon: $r('sys.symbol.message_on_message'), controlId: 'group-topics', label: $r('app.string.group_topics'),
+            onTap: () => { this.groupProfileKey = this.view.cloudCompanion?.key || ''; this.groupSection = 'topics'; } })
+        }
         IconAction({ icon: $r('sys.symbol.gearshape'), controlId: 'group-settings', label: $r('app.string.group_settings'),
           onTap: () => { this.groupProfileKey = this.view.cloudCompanion?.key || ''; } })
       }.height('100%').padding({ right: 12 })
-    } else if (this.view.cloudCompanion) {
+    } else if (this.view.cloudCompanion && !this.view.cloudCompanion.group) {
       Row() {
         IconAction({ icon: $r('sys.symbol.gearshape'), controlId: 'companion-settings', label: $r('app.string.companion_profile_title'),
           onTap: () => { this.panel = 'companion-profile'; } })
@@ -3018,6 +3094,7 @@ struct Index {
   }
 
   private companionDescription(row: Companion): string {
+    if (row.mutedMode) return managementText(this.interfaceLocale, 'group.settings.notifications.' + row.mutedMode);
     return row.group ? this.getUIContext().getHostContext()!.resourceManager.getStringSync($r('app.string.group_chat').id) : '';
   }
 
@@ -3026,8 +3103,8 @@ struct Index {
     Stack({alignContent:Alignment.BottomEnd}) {
       CompanionAvatar({ row, portraitSize:size, load:(buddy:Companion,visible:()=>boolean)=>this.workspace.companionAvatar(buddy,visible) })
       if (row.badge && row.badge !== 'idle') {
-        Circle().width(10).height(10).fill(row.badge === 'error' ? $r('app.color.status_error') : row.badge === 'running' ? $r('app.color.running') :
-          row.badge === 'done' ? $r('app.color.status_done') : row.badge === 'awaiting' ? $r('app.color.status_awaiting') : $r('app.color.buddy_unread'))
+        Circle().width(10).height(10).fill(row.badge === 'error' ? (this.colorBlind ? $r('app.color.accessible_error') : $r('app.color.status_error')) : row.badge === 'running' ? (this.colorBlind ? $r('app.color.accessible_running') : $r('app.color.running')) :
+          row.badge === 'done' ? (this.colorBlind ? $r('app.color.accessible_done') : $r('app.color.status_done')) : row.badge === 'awaiting' ? (this.colorBlind ? $r('app.color.accessible_awaiting') : $r('app.color.status_awaiting')) : $r('app.color.buddy_unread'))
           .stroke($r('app.color.canvas')).strokeWidth(2).id('buddy-dot-'+row.key)
       }
     }.width(size).height(size)
@@ -3063,10 +3140,12 @@ struct Index {
               Text(this.companionSummary(row)).id(row.recentCall || row.preview ? 'companion-preview' : 'companion-subtitle')
                 .fontSize(15 * this.uiScale).lineHeight(26 * this.uiScale).fontColor($r('app.color.muted'))
                 .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-              if (row.unread && row.unread > 0) {
+              if (row.mutedMode) {
+                SymbolGlyph($r('sys.symbol.bell_slash')).fontSize(15).fontColor([$r('app.color.muted')]).id('buddy-muted-' + row.key)
+              } else if (row.unread && row.unread > 0) {
                 Text((row.mentioned ? '@ ' : '') + (row.unread > 99 ? '99+' : row.unread.toString()))
                   .fontSize(13 * this.uiScale).lineHeight(22 * this.uiScale).fontWeight(FontWeight.Medium)
-                  .fontColor($r('app.color.buddy_unread')).id('buddy-unread-' + row.key)
+                  .fontColor(row.group && !row.mentioned ? $r('app.color.muted') : $r('app.color.buddy_unread')).id('buddy-unread-' + row.key)
               } else if (!row.group && row.unreadHint) {
                 Circle().width(8).height(8).fill($r('app.color.buddy_unread')).accessibilityText(this.homeLabel('unread'))
               }
@@ -3079,6 +3158,20 @@ struct Index {
         })
         .onDisAppear(() => { if (!row.group && !row.actor) this.workspace.loadCompanionCall(row.key, false); })
         .accessibilityText([row.title, this.companionSummary(row)].join('，')).accessibilityDescription(this.companionDescription(row)).onClick(() => this.run(() => this.workspace.openCompanion(row.key)))
+    }
+  }
+
+  private quietGroupCount(): number {
+    return this.matchingCompanions().reduce((count: number, row: Companion) =>
+      count + (row.group && !row.mentioned && !row.mutedMode ? (row.unread || (row.unreadHint ? 1 : 0)) : 0), 0);
+  }
+
+  @Builder
+  groupCountBadge() {
+    if (this.quietGroupCount() > 0) {
+      Text(this.quietGroupCount() > 99 ? '99+' : String(this.quietGroupCount())).id('companions-group-unread')
+        .fontSize(13 * this.uiScale).fontColor($r('app.color.muted')).backgroundColor($r('app.color.chip'))
+        .padding({ left: 7, right: 7, top: 2, bottom: 2 }).borderRadius(12)
     }
   }
 
@@ -3096,6 +3189,7 @@ struct Index {
               if (this.matchingCompanions().length && (!this.directoryData.companionsCollapsed || this.query.trim() || !this.directoryData.showCollapsedCompanionAvatars)) {
                 Text(this.matchingCompanions().length.toString()).id('companions-count').fontSize(14 * this.uiScale).fontColor($r('app.color.muted'))
               }
+              if (this.directoryData.companionsCollapsed && !this.query.trim()) { this.groupCountBadge() }
               Blank()
             }.width('100%')
           }.id('companions-header').height(56).layoutWeight(1).padding(DIRECTORY_ROW_INSETS).backgroundColor(Color.Transparent)
@@ -3116,12 +3210,13 @@ struct Index {
       if (!this.directoryData.companionsCollapsed || this.query.trim()) {
         ForEach(this.companionsExpanded || this.query.trim() ? this.matchingCompanions() : this.matchingCompanions().slice(0, 3), (row: Companion) => {
           this.buddyListItem(row)
-        }, (row: Companion) => JSON.stringify([companionPortraitKey(row), row.preview, row.subtitle, row.recentCall, row.badge, row.unread, row.mentioned, row.external, row.updated]))
+        }, (row: Companion) => JSON.stringify([companionPortraitKey(row), row.preview, row.subtitle, row.recentCall, row.badge, row.unread, row.mentioned, row.mutedMode, row.external, row.updated]))
         if (!this.query.trim() && this.matchingCompanions().length > 3) {
           ListItem() {
             Button({type:ButtonType.Normal}) {
               Row({space:6}) {
                 Text(this.companionsExpanded ? $r('app.string.companions_less') : $r('app.string.companions_all', this.matchingCompanions().length)).fontSize(15*this.uiScale).fontColor($r('app.color.muted'))
+                if (!this.companionsExpanded) { this.groupCountBadge() }
                 SymbolGlyph(this.companionsExpanded ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down')).fontSize(12).fontColor([$r('app.color.faint')])
                 Blank()
               }.width('100%')
@@ -3143,7 +3238,7 @@ struct Index {
                 }.id('companion-strip-' + row.key).width(48).padding({ top: 6, bottom: 6 }).borderRadius(8).backgroundColor(Color.Transparent)
                   .accessibilityText(row.title).accessibilityDescription(this.companionDescription(row))
                   .onClick(() => this.run(() => this.workspace.openCompanion(row.key)))
-              }, (row: Companion) => JSON.stringify([companionPortraitKey(row),row.badge]))
+              }, (row: Companion) => JSON.stringify([companionPortraitKey(row),row.badge,row.mutedMode]))
               if (this.canCreateBuddy()) {
                 Button({ type:ButtonType.Normal }) {
                   Column({space:4}) {
@@ -3176,7 +3271,7 @@ struct Index {
 
   private directoryKey(entry: DirectoryEntry, withPr: boolean): string {
     if (entry.kind === 'device') return entry.key + (this.directoryOffline(entry.group!.head.host || '', this.directoryData) ? ':off' : ':on');
-    if (entry.kind === 'heading') return JSON.stringify([entry.key, entry.group!.total, entry.attention, entry.group!.head.projectSettings, entry.group!.head.projectName, entry.group!.head.projectIcon, entry.group!.head.id]);
+    if (entry.kind === 'heading') return JSON.stringify([entry.key, entry.group!.total, entry.attention, entry.group!.head.projectSettings, entry.group!.head.allowProjectMute, entry.group!.head.projectMuted, entry.group!.head.projectName, entry.group!.head.projectIcon, entry.group!.head.id]);
     if (entry.kind === 'moreGroup') return JSON.stringify([entry.key, entry.group!.total]);
     if (entry.kind === 'moreAutomation') return JSON.stringify([entry.key, entry.automation!.total, this.interfaceLocale]);
     if (entry.kind === 'task' && entry.task?.automationGroup) {
@@ -3272,6 +3367,7 @@ struct Index {
             this.directoryItem(page, row.entry)
           }, (row: DirectoryItem<DirectoryEntry>) => row.key)
       }.width('100%').height('100%').cachedCount(3).contentEndOffset(76)
+        .onScrollStart(() => { this.homeMoving = true; }).onScrollStop(() => { this.homeMoving = false; })
       if (page === 'home' && this.directoryData.devices.length) {
         Button({ type: ButtonType.Circle }) { SymbolGlyph($r('sys.symbol.square_and_pencil')).fontSize(23).fontColor([$r('app.color.on_action')]) }
           .id('new-task').width(55).height(55).margin({ right: 16, bottom: 8 }).backgroundColor($r('app.color.action'))
@@ -3426,7 +3522,7 @@ struct Index {
 
   private taskMarkColor(item: Item, data: HomeDirectoryState): Resource {
     return item.status !== 'archived' && item.running && this.rowStatus(item, data) === 'running'
-      ? $r('app.color.running') : $r('app.color.faint');
+      ? (this.colorBlind ? $r('app.color.accessible_running') : $r('app.color.running')) : $r('app.color.faint');
   }
 
   private showsCodexMark(item: Item): boolean {
@@ -3582,8 +3678,8 @@ struct Index {
       if ($$.status === 'running') {
         LoadingProgress().width(16).height(16).color($r('app.color.muted'))
       } else {
-        Row().width(9).height(9).borderRadius(5).backgroundColor($$.status === 'error' ? $r('app.color.status_error') :
-          $$.status === 'awaiting' ? $r('app.color.status_awaiting') : $r('app.color.status_done'))
+        Row().width(9).height(9).borderRadius(5).backgroundColor($$.status === 'error' ? (this.colorBlind ? $r('app.color.accessible_error') : $r('app.color.status_error')) :
+          $$.status === 'awaiting' ? (this.colorBlind ? $r('app.color.accessible_awaiting') : $r('app.color.status_awaiting')) : (this.colorBlind ? $r('app.color.accessible_done') : $r('app.color.status_done')))
       }
     }.id('status-' + $$.key + '-' + $$.status).width(18).height(18).accessibilityText(this.statusLabel($$.status))
   }
@@ -3596,6 +3692,24 @@ struct Index {
           .fontSize(13 * this.uiScale).lineHeight(18 * this.uiScale).fontColor($r('app.color.faint'))
       }
     } else { this.statusMark({ status: this.rowStatus($$.item, $$.data), key: $$.item.id }) }
+  }
+
+  private openProjectSettings(item: Item): void {
+    this.run(async () => {
+      this.homeProjectEditor = this.workspace.homeProject(item.host || '', item.id);
+      this.sessionPanel = undefined;
+      this.panel = 'x-project';
+    });
+  }
+
+  private projectOptions(item: Item): MenuElement[] {
+    const mute = !item.projectMuted;
+    return [
+      { value: this.getUIContext().getHostContext()!.resourceManager.getStringSync($r('app.string.session_project').id),
+        action: () => this.openProjectSettings(item) },
+      { value: managementText(this.interfaceLocale, mute ? 'muteNotifications' : 'unmuteNotifications'),
+        action: () => this.run(() => this.workspace.setHomeProjectMuted(item, mute)) }
+    ];
   }
 
   @Builder
@@ -3611,18 +3725,25 @@ struct Index {
           }
           Text($$.group.kind === 'inbox' ? this.homeLabel($$.group.key) : $$.group.kind === 'pinned' ? $r('app.string.pinned_tasks') : $$.group.head.projectName || this.basename($$.group.head.project || ''))
             .fontSize(16 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+          if ($$.group.kind === 'project' && $$.group.head.projectMuted) {
+            SymbolGlyph($r('sys.symbol.bell_slash')).fontSize(15).fontColor([$r('app.color.muted')])
+              .accessibilityText(managementText(this.interfaceLocale, 'mutedBadge'))
+          }
           if ($$.group.kind === 'project' && !this.scope && (!this.groupDevices || !!this.query.trim()) && this.directoryData.devices.length > 1) {
             Text(this.directoryHostName($$.group.head.host || '')).fontSize(12 * this.uiScale).fontColor($r('app.color.faint')).maxLines(1).constraintSize({maxWidth:'34%'})
           }
         }.width('100%')
       }.layoutWeight(1).height(56).padding(0).backgroundColor(Color.Transparent).onClick(() => this.toggleHomeGroup($$.group.key))
       if ($$.group.kind === 'project' && $$.group.head.projectSettings && !this.busy && homeTaskAccessible($$.group.head, this.directoryData)) {
-        IconAction({ icon: $r('sys.symbol.gearshape'), label: $r('app.string.session_project'), controlId: 'home-project-settings-' + $$.group.key,
-          onTap: () => this.run(async () => {
-            this.homeProjectEditor = this.workspace.homeProject($$.group.head.host || '', $$.group.head.id);
-            this.sessionPanel = undefined;
-            this.panel = 'x-project';
-          }) })
+        if ($$.group.head.allowProjectMute) {
+          Button({ type: ButtonType.Normal }) {
+            SymbolGlyph($r('sys.symbol.ellipsis_circle')).fontSize(20).fontColor([$r('app.color.muted')])
+          }.id('home-project-settings-' + $$.group.key).width(44).height(44).padding(0).backgroundColor(Color.Transparent)
+            .accessibilityText($r('app.string.session_project')).bindMenu(this.projectOptions($$.group.head))
+        } else {
+          IconAction({ icon: $r('sys.symbol.gearshape'), label: $r('app.string.session_project'), controlId: 'home-project-settings-' + $$.group.key,
+            onTap: () => this.openProjectSettings($$.group.head) })
+        }
       }
       Text($$.group.total.toString()).fontSize(13 * this.uiScale).fontColor($r('app.color.faint')).onClick(() => this.toggleHomeGroup($$.group.key))
       if ($$.attention) { this.statusMark({ status: $$.attention, key: $$.group.key }) }
@@ -3681,6 +3802,14 @@ struct Index {
 
   @Builder
   screen(page: string) {
+    Stack() {
+      AppWallpaper({ moving: page === 'task' ? this.taskMoving : this.homeMoving })
+      this.screenContent(page)
+    }.width('100%').height('100%')
+  }
+
+  @Builder
+  screenContent(page: string) {
     Column({ space: 6 }) {
       this.pageNotices(page)
       if (page === 'new') {
@@ -3692,10 +3821,11 @@ struct Index {
           this.taskContent()
         }
       } else if (page === 'settings') {
-        SettingsPage({ settingsService: this.workspace.settings, dictionary: () => this.workspace.voiceDictionary(), prompts: !!this.view.promptEnabled, changePrompts: (v: boolean) => this.run(() => this.workspace.changePrompts(v)), scroller: this.settingsScroller, account: this.view.account, email: this.view.accountEmail || '', avatar: this.view.accountAvatar || '',
+        SettingsPage({ settingsService: this.workspace.settings, dictionary: () => this.workspace.voiceDictionary(), prompts: !!this.view.promptEnabled, changePrompts: (v: boolean) => this.workspace.changePrompts(v), scroller: this.settingsScroller, account: this.view.account, email: this.view.accountEmail || '', avatar: this.view.accountAvatar || '',
             relay: this.view.relay, pushEnabled: this.view.pushEnabled, pushStatus: this.view.pushStatus, pushDetail: this.view.pushDetail || '', busy: this.busy,
             selfName: this.view.selfName || 'Cindy HarmonyOS', pushPreview: this.view.pushPreview ?? true,
             editDeviceName: () => { this.panel = 'device-name'; },
+            relayInvitation: this.view.relayInvitationRevision || 0,
             changePreview: (enabled: boolean) => this.run(() => this.workspace.changePushPreview(enabled)),
             changePush: (enabled: boolean) => this.run(() => this.workspace.changePush(enabled)),
             openNotifications: () => this.run(() => this.workspace.notificationSettings()),
@@ -3705,7 +3835,7 @@ struct Index {
       } else {
         this.directory(page)
       }
-    }.width('100%').height('100%').backgroundColor($r('app.color.canvas'))
+    }.width('100%').height('100%')
   }
 
   @Builder
@@ -3733,14 +3863,19 @@ struct Index {
         } })
     } else if (page === 'task-desktop') {
       TaskDesktopPage({ workspace: this.workspace, close: () => this.closePanel() })
-    } else if (page === 'group-profile') {
+    } else if (page === 'group-profile' || page.startsWith('group-section-')) {
       NavDestination() {
-        if (this.view.cloudCompanion?.group) {
-          GroupProfilePage({ workspace:this.workspace, older:!!this.view.cloudOlder, openTopic:(id:string) => { this.groupProfileKey=''; this.run(()=>this.workspace.openRoomThread(id)); }, group: this.titleCompanion(true)!, profile: this.view.cloudProfile, loading: this.busy || !!this.view.cloudLoading,
+        if (this.view.cloudCompanion?.group && this.groupProfileKey === this.view.cloudCompanion.key) {
+          GroupProfilePage({ workspace: this.workspace, locale: this.interfaceLocale, section: page.slice(14), target: this.groupTarget,
+            group: this.titleCompanion(true)!, profile: this.view.cloudProfile, loading: this.busy || !!this.view.cloudLoading,
+            older: !!this.view.cloudOlder, thread: !!this.view.cloudThread,
+            openSection: (section: string, target: string) => { this.groupTarget = target; this.groupSection = section; },
+            saving: (busy: boolean) => { this.groupSaving = busy; },
+            openTopic: (id: string) => { this.groupProfileKey = ''; this.run(() => this.workspace.openRoomThread(id)); },
             load: (member: Companion, visible: () => boolean) => this.workspace.companionAvatar(member, visible),
             retry: () => this.run(() => this.workspace.retryGroupProfile()) })
         }
-      }.title(this.getUIContext().getHostContext()!.resourceManager.getStringSync($r('app.string.group_profile').id),
+      }.title(page === 'group-section-topics' ? $r('app.string.group_topics') : groupSectionTitle(page.slice(14), this.interfaceLocale, this.view.cloudProfile, this.groupTarget),
         titleTypography(this.uiScale, $r('app.color.canvas'))).onBackPressed(() => this.onBackPress())
     } else if (page === 'preview') {
       NavDestination() {
