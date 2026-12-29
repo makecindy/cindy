@@ -18,11 +18,13 @@ import {
 } from '../../shared/providerGroup.js';
 import type { ProviderGroupBinding } from './bindings.desktop.js';
 import type { ProviderGroupDirectory, ResolvedProviderGroupMember } from './directory.js';
+import type { ProviderGroupFailureCause } from './failurePolicy.js';
 import { applyRouteWeightStep, fiveHourTightFor, pickRouteMember, routeMembersFull, type SchedulableMember } from './scheduler.js';
 import { createGuestSupportReader } from './sharedStatus.js';
 import { providerGroupMemberUsageState, providerGroupRebalanceTarget, providerGroupUsageMatches, PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS,
-  sharedClaudeQuotaConfirmsReplacement, type ProviderGroupUsageInvalidation } from './usage.js';
-import { coolingScope, currentCooling, PROVIDER_GROUP_COOLING_SCOPE_CAP, PROVIDER_GROUP_FAILURE_COOLDOWN_MS, type ProviderGroupPersistedCooling } from './cooling.js';
+  sharedClaudeQuotaAvailableSince, type ProviderGroupUsageInvalidation } from './usage.js';
+import { coolingScope, currentCooling, PROVIDER_GROUP_COOLING_SCOPE_CAP, PROVIDER_GROUP_FAILURE_COOLDOWN_MS,
+  type ProviderGroupCoolingRecovery, type ProviderGroupPersistedCooling } from './cooling.js';
 export { PROVIDER_GROUP_FAILURE_COOLDOWN_MS, type ProviderGroupPersistedCooling } from './cooling.js';
 
 export function providerGroupImageModelId(
@@ -59,7 +61,7 @@ export interface ProviderGroupRouterDeps {
   externalResident?(providerId: string, memberKey: string): number;
   coolingStore?: {
     read(): ProviderGroupPersistedCooling;
-    write(value: ProviderGroupPersistedCooling): void;
+    write(value: ProviderGroupPersistedCooling, recovered?: ProviderGroupCoolingRecovery): void;
   };
   now(): number;
 }
@@ -99,7 +101,7 @@ export interface ProviderGroupRouter {
   memberViews(providerId: string): ReadonlyMap<string, () => Promise<ProviderGroupView>>;
   running(providerId: string, memberKey: string): number;
   pickProgress?(providerId: string): { lastPicked: string | null; roundPicks?: number; weightCounters?: ReadonlyMap<string, number> };
-  markCooling(providerId: string, memberKey: string, until: number, model?: string): void;
+  markCooling(providerId: string, memberKey: string, until: number, model?: string, cause?: ProviderGroupFailureCause): void;
   coolingUntil(providerId: string, memberKey: string, model?: string, resolved?: ResolvedProviderGroupMember): number | null;
   markTried(sessionId: string, memberKey: string): ReadonlySet<string>;
   triedThisTurn(sessionId: string): ReadonlySet<string>;
@@ -120,21 +122,23 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
 } {
   const guestSupportReader = deps.readCaps ? createGuestSupportReader(deps.readCaps) : null;
   const cooling = new Map<string, Record<string, number>>();
-  const coolingReports = new WeakMap<Record<string, number>, { at: number; backoff: Record<string, number> }>();
+  const coolingReports = new WeakMap<Record<string, number>, Map<string, { at: number; backoffUntil: number }>>();
   let hasLegacyCooling = false;
   try {
     for (const [providerId, members] of Object.entries(deps.coolingStore?.read() ?? {})) {
       for (const [memberKey, value] of Object.entries(members)) {
         if (typeof value === 'number') hasLegacyCooling = true;
-        const scopes = currentCooling(value, deps.now());
-        coolingReports.set(scopes, { at: deps.now(), backoff: {} });
+        const now = deps.now();
+        const scopes = currentCooling(value, now);
+        coolingReports.set(scopes, new Map(Object.entries(scopes).map(([scope, until]) =>
+          [scope, { at: now, backoffUntil: until <= now + PROVIDER_GROUP_FAILURE_COOLDOWN_MS ? until : 0 }])));
         cooling.set(coolKey(providerId, memberKey), scopes);
       }
     }
   } catch {
   }
 
-  function persistCooling(): void {
+  function persistCooling(recovered?: ProviderGroupCoolingRecovery): void {
     if (!deps.coolingStore) return;
     const now = deps.now();
     const value: ProviderGroupPersistedCooling = {};
@@ -145,7 +149,7 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
       (value[key.slice(0, split)] ??= {})[key.slice(split + 1)] = scopes;
     }
     try {
-      deps.coolingStore.write(value);
+      deps.coolingStore.write(value, recovered);
     } catch {
     }
   }
@@ -160,13 +164,17 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
   const poolReads = new Map<string, { cooling: Record<string, number>; apply: boolean; result: Promise<boolean | null> }>();
   const previewSchedules = new Map<string, { at: number; summary: SubscriptionPoolScheduling }>();
 
+  function recoverableShareFailure(remembered: Record<string, number>, scope: string, now: number) {
+    const report = coolingReports.get(remembered)?.get(scope);
+    return report && remembered[scope] > now && !(remembered[''] > now) && report.backoffUntil <= now ? report : null;
+  }
+
   function shareRecovered(resolved: ResolvedProviderGroupMember, model: string, remembered: Record<string, number>, scope: string) {
     const now = deps.now();
-    const report = coolingReports.get(remembered);
+    const report = recoverableShareFailure(remembered, scope, now);
     return resolved.member.kind === 'share' && resolved.state === 'ok' && !resolved.pending
-      && !resolved.providerContinuity?.stale && remembered[scope] > now
-      && report !== undefined && !(report.backoff[scope] > now)
-      && sharedClaudeQuotaConfirmsReplacement(resolved.shareQuota, model, now, remembered[scope], report.at);
+      && !resolved.providerContinuity?.stale && report !== null
+      && sharedClaudeQuotaAvailableSince(resolved.shareQuota, model, now, report.at);
   }
 
   async function recoverPoolCooling(providerId: string, resolved: ResolvedProviderGroupMember, model: string, remote: boolean,
@@ -183,7 +191,7 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
         const report = coolingReports.get(remembered);
         if (report) coolingReports.set(next, report);
         cooling.set(key, next);
-        persistCooling();
+        persistCooling({ providerId, memberKey: member.key, scope, until: remembered[scope] });
       }
     };
     if (member.kind === 'share') {
@@ -465,22 +473,30 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
       let picked = select(schedulable);
       if (!picked.key && !pluginGroup && !input.preview && !input.quotaRebalance) {
         const scope = groupCoolingScope(input.providerId, input.model);
+        const exhausted = new Map<string, number>();
         const retry = resolved.filter(r => {
           const { member } = r;
           if (member.kind !== 'share' || paused(r) || input.exclude?.has(member.key)) return false;
+          if (input.agentKind === 'claude-code' && r.shareQuota?.providerKind === 'claude'
+            && usageState(r, input.model, now, input.agentKind).limited) {
+            exhausted.set(member.key, Math.max(r.shareQuota.updatedAt, ...(r.shareQuota.otherAccounts ?? []).map(a => a.updatedAt)));
+          }
           if (cooledUntil(member.key) === null) return r.state === 'offline'
-            || (r.state === 'ok' && (r.providerContinuity?.stale === true || !offersModel(r, input)));
+            || (r.state === 'ok' && (exhausted.has(member.key) || r.providerContinuity?.stale === true || !offersModel(r, input)));
           const remembered = cooling.get(coolKey(input.providerId, member.key));
-          const report = remembered && coolingReports.get(remembered);
-          return input.agentKind === 'claude-code' && !!remembered && !!report && !!scope
-            && !(remembered[''] > now) && !(report.backoff[scope] > now)
-            && remembered[scope] - report.at > PROVIDER_GROUP_FAILURE_COOLDOWN_MS;
+          return input.agentKind === 'claude-code' && !!remembered && !!recoverableShareFailure(remembered, scope, now);
         }).map(r => r.member);
         if (retry.length) {
           const refreshed = await deps.directory.resolveMembers(input.providerId, { ...config, members: retry },
             { fresh: true, liveShares: true, quickMs: PROVIDER_GROUP_PICK_QUICK_MS, enough: () => true });
           for (const r of refreshed) {
             if (r.pending) continue;
+            const limitedAt = exhausted.get(r.member.key);
+            if (limitedAt !== undefined && r.state === 'ok'
+              && !sharedClaudeQuotaAvailableSince(r.shareQuota, input.model, deps.now(), limitedAt)) {
+              resolvedByKey.set(r.member.key, { ...r, shareQuota: resolvedByKey.get(r.member.key)?.shareQuota });
+              continue;
+            }
             resolvedByKey.set(r.member.key, r);
             if (r.member.kind === 'share' && !r.providerContinuity?.stale && offersModel(r, input) && !paused(r)) {
               const options = poolReadOptions(input, r.member);
@@ -595,19 +611,20 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
       };
     },
 
-    markCooling(providerId, memberKey, until, model) {
+    markCooling(providerId, memberKey, until, model, cause) {
       const key = coolKey(providerId, memberKey);
       const now = deps.now();
       const previous = cooling.get(key);
       const scopes = currentCooling(previous, now);
       const scope = groupCoolingScope(providerId, model);
       if (scope && !(scope in scopes) && Object.keys(scopes).length >= PROVIDER_GROUP_COOLING_SCOPE_CAP - 1) return;
-      const backoff = currentCooling(previous && coolingReports.get(previous)?.backoff, now);
-      if (scope && until <= now + PROVIDER_GROUP_FAILURE_COOLDOWN_MS) {
-        backoff[scope] = Math.max(backoff[scope] ?? 0, until);
-      }
+      const reports = new Map(previous && coolingReports.get(previous));
+      for (const previousScope of reports.keys()) if (!(previousScope in scopes)) reports.delete(previousScope);
+      const backoff = cause === undefined ? until <= now + PROVIDER_GROUP_FAILURE_COOLDOWN_MS : cause !== 'usage-limit';
+      const backoffUntil = Math.max(reports.get(scope)?.backoffUntil ?? 0, backoff ? until : 0);
+      reports.set(scope, { at: now, backoffUntil });
       scopes[scope] = Math.max(scopes[scope] ?? 0, until);
-      coolingReports.set(scopes, { at: now, backoff });
+      coolingReports.set(scopes, reports);
       cooling.set(key, scopes);
       persistCooling();
     },
