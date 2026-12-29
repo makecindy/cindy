@@ -27896,7 +27896,7 @@
     },
     "requirements": {
       "platform": "Windows x64, macOS x64/arm64, and Linux x64/arm64 are supported. Build on the corresponding OS.",
-      "git": "Requires working Git 2.x or newer. No GitHub account is needed.",
+      "git": "Requires working Git 2.36 or newer (upgrade Git if older). No GitHub account is needed.",
       "gitLfs": "Requires Git LFS to retrieve large files in the source.",
       "node": "Requires Node.js ≥ 22.12.",
       "pnpm": "Requires pnpm ≥ 10.7 and < 11; 10.33.2 is recommended. Automatic downloads are disabled for this check.",

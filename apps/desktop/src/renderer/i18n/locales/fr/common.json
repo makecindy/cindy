@@ -28241,7 +28241,7 @@
     },
     "requirements": {
       "platform": "Windows x64, macOS x64/arm64 et Linux x64/arm64 sont pris en charge. Compilez sur le système d'exploitation correspondant.",
-      "git": "Nécessite une installation fonctionnelle de Git 2.x ou plus récent. Aucun compte GitHub n'est nécessaire.",
+      "git": "Nécessite une installation fonctionnelle de Git 2.36 ou plus récent (mettez Git à jour si votre version est plus ancienne). Aucun compte GitHub n'est nécessaire.",
       "gitLfs": "Nécessite Git LFS pour récupérer les fichiers volumineux des sources.",
       "node": "Nécessite Node.js ≥ 22.12.",
       "pnpm": "Nécessite pnpm ≥ 10.7 et < 11 ; 10.33.2 est recommandé. Les téléchargements automatiques sont désactivés pour cette vérification.",
