@@ -362,41 +362,69 @@ describe('findRetryableDismissedErrorTailClientId', () => {
       retryable: false,
     });
   });
+
+  it('marks acp-policy-refusal tail errors non-retryable and keeps the sanitized explanation', () => {
+    const rows = [errorRow('e1', '2026-01-01T00:00:02.000Z', {
+      reason: 'acp-policy-refusal',
+      message: 'Policy declined guest turn: unauthorized quota rule.',
+    })];
+    const state = resolveSessionTailBanner(baseInput({ messages: rows }));
+    expect(state).toMatchObject({
+      kind: 'error-tail',
+      text: 'Policy declined guest turn: unauthorized quota rule.',
+      retryable: false,
+    });
+    expect(findRetryableDismissedErrorTailClientId(rows, new Set(['e1']))).toBeNull();
+  });
 });
 
-describe('resolveSessionTailBanner — interrupted(session 双时间戳)', () => {
+describe('resolveSessionTailBanner — interrupted', () => {
+  const interrupted = {
+    status: 'active' as const,
+    activeTurnStartedAt: 2000,
+    interruptedTurnStartedAt: 2000,
+    lastTurnEndedAt: 1000,
+    clearedAt: null,
+  };
+
+  it('does not offer to resume a stale open turn without matching host evidence', () => {
+    for (const marker of [null, undefined, 1500]) {
+      const session = { ...interrupted, interruptedTurnStartedAt: marker };
+      expect(resolveSessionTailBanner(baseInput({ session }))).toBeNull();
+    }
+  });
+
   it('stays quiet until metadata is synced for the current connection', () => {
     expect(resolveSessionTailBanner(baseInput({
-      session: { activeTurnStartedAt: 2000, lastTurnEndedAt: 1000, clearedAt: null },
+      session: interrupted,
       sessionMetadataSyncedForConnection: false,
     }))).toBeNull();
   });
 
-  it('fires when the active turn started after it last ended and nothing acked it', () => {
+  it('offers to resume an unacknowledged interruption confirmed for this turn', () => {
     const state = resolveSessionTailBanner(baseInput({
-      session: { activeTurnStartedAt: 2000, lastTurnEndedAt: 1000, clearedAt: null },
+      session: interrupted,
     }));
     expect(state).toEqual({ kind: 'interrupted' });
   });
 
   it('stays quiet when acked, ended, cleared past, or an error tail exists', () => {
     expect(resolveSessionTailBanner(baseInput({
-      session: { activeTurnStartedAt: 2000, lastTurnEndedAt: 1000, clearedAt: null },
+      session: interrupted,
       interruptAcked: true,
     }))).toBeNull();
     expect(resolveSessionTailBanner(baseInput({
-      session: { activeTurnStartedAt: 1000, lastTurnEndedAt: 2000, clearedAt: null },
+      session: { ...interrupted, lastTurnEndedAt: 3000 },
     }))).toBeNull();
     expect(resolveSessionTailBanner(baseInput({
       session: {
-        activeTurnStartedAt: 2000,
-        lastTurnEndedAt: 1000,
+        ...interrupted,
         clearedAt: new Date(3000).toISOString(),
       },
     }))).toBeNull();
     expect(resolveSessionTailBanner(baseInput({
       messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', { message: 'boom' })],
-      session: { activeTurnStartedAt: 2000, lastTurnEndedAt: 1000, clearedAt: null },
+      session: interrupted,
       hiddenErrorClientIds: new Set(['e1']),
     }))).toBeNull();
   });

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ChevronDown, RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { useSearchParams } from 'react-router-dom';
+import { useSettingsSearchParams } from './settingsSearchContext';
 import { Button } from '@/components/ui/button';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Select } from '@/components/ui/select';
@@ -90,7 +90,7 @@ function buildSelectionForRealtimeModel(model: RealtimeVoiceModel): RealtimeVoic
 
 export function VoiceConversationGlobalSettingsCard() {
   const { t } = useTranslation();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams, replaceSearchParams] = useSettingsSearchParams();
   const secondaryPanelId = useId();
   const api = window.electronAPI.voiceConversation;
   const callOpen = useVoiceCallSummary().open;
@@ -138,8 +138,8 @@ export function VoiceConversationGlobalSettingsCard() {
   const openProvidersTab = useCallback(() => {
     const next = new URLSearchParams(searchParams);
     next.set('tab', 'providers');
-    setSearchParams(next, { replace: true });
-  }, [searchParams, setSearchParams]);
+    replaceSearchParams(next);
+  }, [searchParams, replaceSearchParams]);
 
   const loadAll = useCallback(
     async (refreshCatalog = false) => {

@@ -72,6 +72,16 @@ it('does not queue an action on the visual completion for an in-place task switc
   act(() => state.surface.onClosed()); expect(selected).toHaveBeenCalledOnce();
   expect(state.drawer.sessionListDrawerOverlayMounted).toBe(false);
 });
+it('runs a destination that arrives after the drawer closed and keeps the drawer available', () => {
+  act(() => state.drawer.openSessionListDrawer());
+  act(() => state.drawer.closeSessionListDrawer());
+  act(() => state.surface.onClosed());
+  const late = vi.fn();
+  act(() => state.drawer.queueDrawerNavigation(late));
+  expect(late).toHaveBeenCalledOnce();
+  act(() => state.drawer.openSessionListDrawer());
+  expect(state.surface.open).toBe(true);
+});
 it('docks an exit interrupted by rotation without dispatching the destination a second time', () => {
   act(() => state.drawer.openSessionListDrawer()); const selected = vi.fn(() => change('task'));
   act(() => state.drawer.queueDrawerNavigation(selected));

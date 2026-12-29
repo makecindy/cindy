@@ -820,6 +820,10 @@ function RootDivider({
     };
 
     const onMove = (me: PointerEvent) => {
+      if (typeof me.buttons === 'number' && me.buttons === 0) {
+        finish(false);
+        return;
+      }
       const d = Math.min(dMax, Math.max(dMin, (me.clientX - startX) / available));
       lastD = d;
       scheduleLive({
@@ -843,15 +847,22 @@ function RootDivider({
       document.removeEventListener('pointermove', onMove);
       document.removeEventListener('pointerup', onUp);
       document.removeEventListener('pointercancel', onCancel);
+      document.removeEventListener('visibilitychange', onHidden);
+      window.removeEventListener('blur', onCancel);
       if (commitIt && lastD !== 0) commit(lastD, relay, dragBaseLayout ?? undefined);
       onLive(null);
     };
     const onUp = () => finish(true);
     const onCancel = () => finish(false);
+    const onHidden = () => {
+      if (document.visibilityState === 'hidden') finish(false);
+    };
     activeDragCancelRef.current = onCancel;
     document.addEventListener('pointermove', onMove);
     document.addEventListener('pointerup', onUp);
     document.addEventListener('pointercancel', onCancel);
+    document.addEventListener('visibilitychange', onHidden);
+    window.addEventListener('blur', onCancel);
   };
 
   const onDoubleClick = () => {
@@ -998,6 +1009,10 @@ function ColumnDivider({
     };
 
     const onMove = (moveEvent: PointerEvent) => {
+      if (typeof moveEvent.buttons === 'number' && moveEvent.buttons === 0) {
+        finish(false);
+        return;
+      }
       const delta = Math.min(
         bottomRoom,
         Math.max(-topRoom, (moveEvent.clientY - startY) / available),
@@ -1019,15 +1034,22 @@ function ColumnDivider({
       document.removeEventListener('pointermove', onMove);
       document.removeEventListener('pointerup', onUp);
       document.removeEventListener('pointercancel', onCancel);
+      document.removeEventListener('visibilitychange', onHidden);
+      window.removeEventListener('blur', onCancel);
       if (commitChange && lastDelta !== 0) commit(lastDelta);
       onLive(null);
     };
     const onUp = () => finish(true);
     const onCancel = () => finish(false);
+    const onHidden = () => {
+      if (document.visibilityState === 'hidden') finish(false);
+    };
     activeDragCancelRef.current = onCancel;
     document.addEventListener('pointermove', onMove);
     document.addEventListener('pointerup', onUp);
     document.addEventListener('pointercancel', onCancel);
+    document.addEventListener('visibilitychange', onHidden);
+    window.addEventListener('blur', onCancel);
   };
 
   const onDoubleClick = () => {
@@ -1682,7 +1704,7 @@ export function LayoutRoot({
           <PaneWidthProvider value={rootWidths.panelWidths}>
             <div
               ref={layoutRootRef}
-              data-testid="layout-root-content"
+              data-layout-root="" data-testid="layout-root-content"
               className="flex min-w-0 flex-1 overflow-hidden"
               style={rootStyle}
             >
@@ -1830,7 +1852,7 @@ export function LayoutRoot({
       <PaneWidthProvider value={rootWidths.panelWidths}>
         <div
           ref={layoutRootRef}
-          data-testid="layout-root-content"
+          data-layout-root="" data-testid="layout-root-content"
           className="flex min-w-0 flex-1 overflow-hidden"
           style={rootStyle}
         >

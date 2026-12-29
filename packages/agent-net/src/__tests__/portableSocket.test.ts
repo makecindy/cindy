@@ -1034,10 +1034,12 @@ it('replaces only the relay connection when the phone changes networks', async (
     expect(first.close).toHaveBeenCalledOnce();
     expect(connect).toHaveBeenCalledTimes(2);
     expect(networkChanged).toHaveBeenCalledOnce();
+    expect(networkChanged).toHaveBeenNthCalledWith(1, undefined);
     socket.replaceRelayConnection();
     expect(connect).toHaveBeenCalledTimes(2);
     pending!(second);
     await vi.waitFor(() => expect(networkChanged).toHaveBeenCalledTimes(3));
+    expect(networkChanged).toHaveBeenNthCalledWith(3, { resetWebRtcBackoff: false });
     expect(channelClose).not.toHaveBeenCalled();
     expect(socket.pathTo('b-remote')).toBe('relay');
   } finally { socket.close(); }
@@ -1138,8 +1140,17 @@ it('dials remembered UDP candidates before the relay finishes, suppresses false 
 
     await vi.waitFor(() => expect(failDialRejectors).toHaveLength(2), { timeout: 3_000 });
     expect(connect).toHaveBeenCalledWith({ id: keyOf(failPeer), dial: { relayId: 'e-fail', timeoutMs: 6_000 } });
+    expect(socket.isRetryingPeer('e-fail')).toBe(true);
     failDialRejectors[1]!(new Error('NATIVE_CONNECT_TIMEOUT'));
-    await vi.waitFor(() => expect(offlineEvents).toEqual(['d-offline', 'e-fail']));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(offlineEvents).toEqual(['d-offline']);
+    expect(socket.isRetryingPeer('e-fail')).toBe(true);
+
+    uplink.devices = [makeView(livePeer, true), makeView(stalePeer, true), makeView(offlinePeer, false), makeView(failPeer, false)];
+    uplink.emit('directory');
+    await vi.waitFor(() => expect(offlineEvents).toContain('e-fail'));
+    expect(offlineEvents.filter((id) => id === 'e-fail')).toHaveLength(1);
+    expect(socket.isRetryingPeer('e-fail')).toBe(false);
   } finally {
     socket.close();
   }
@@ -1743,7 +1754,7 @@ it.each(['recover-on-second-dial', 'reject-after-exhausted-dials'] as const)(
             expect.objectContaining({
               kind: 'relay-error',
               id: reqId,
-              payload: expect.objectContaining({ code: 'DEVICE_OFFLINE' }),
+              payload: expect.objectContaining({ code: 'PEER_UNREACHABLE' }),
             }),
           );
         }
@@ -2023,7 +2034,7 @@ it.each(['active-drop-redial-fails', 'replaced-draining-drop'] as const)(
           expect.objectContaining({
             kind: 'relay-error',
             id: 'req-handoff-pres',
-            payload: expect.objectContaining({ code: 'DEVICE_OFFLINE' }),
+            payload: expect.objectContaining({ code: 'PEER_UNREACHABLE' }),
           }),
         );
       } else {
@@ -2224,7 +2235,7 @@ it('widens initial relay dial timeout after a slow WebSocket relay connect and t
 });
 
 it.each(['retry-succeeds', 'retry-fails'] as const)(
-  'preserves pending requests and defers offline presence on first initial dial timeout for a directory-online peer (%s)',
+  'keeps a directory-online peer out of offline presence while its initial dials time out (%s)',
   async (mode) => {
     vi.useFakeTimers();
     const local = generateIdentity(`m-phone-init-${mode}`);
@@ -2338,15 +2349,20 @@ it.each(['retry-succeeds', 'retry-fails'] as const)(
         pendingConnects[1]!.reject(new Error('NATIVE_CONNECT_TIMEOUT'));
         await vi.advanceTimersByTimeAsync(0);
 
-        expect(delivered.filter((m) => m.kind === 'presence-changed' && m.payload?.online === false)).toHaveLength(1);
-        expect(delivered.filter((m) => m.kind === 'relay-error' && m.payload?.code === 'DEVICE_OFFLINE').map((m) => m.id)).toEqual([
-          'req-initial-1',
-          'req-initial-2',
+        expect(delivered.filter((m) => m.kind === 'presence-changed' && m.payload?.online === false)).toEqual([]);
+        expect(delivered.filter((m) => m.kind === 'relay-error').map((m) => [m.id, m.payload?.code])).toEqual([
+          ['req-initial-1', 'PEER_UNREACHABLE'],
+          ['req-initial-2', 'PEER_UNREACHABLE'],
         ]);
 
         await vi.advanceTimersByTimeAsync(3_000);
         expect(pendingConnects.length).toBeGreaterThanOrEqual(3);
         pendingConnects[2]!.reject(new Error('NATIVE_CONNECT_TIMEOUT'));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(delivered.filter((m) => m.kind === 'presence-changed' && m.payload?.online === false)).toEqual([]);
+
+        remoteView.online = false;
+        uplink.emit('directory');
         await vi.advanceTimersByTimeAsync(0);
         expect(delivered.filter((m) => m.kind === 'presence-changed' && m.payload?.online === false)).toHaveLength(1);
       }
@@ -2509,6 +2525,10 @@ it('resetSessionsAfterSuspend disposes attached peer sessions and replaces the r
 
     await vi.advanceTimersByTimeAsync(50);
     expect(uplinkConnects).toBeGreaterThanOrEqual(2);
+
+    networkChanged.mockClear();
+    socket.resetSessionsAfterSuspend({ resetWebRtcBackoff: true });
+    expect(networkChanged).toHaveBeenCalledWith({ resetWebRtcBackoff: true });
   } finally {
     socket.close();
     vi.useRealTimers();

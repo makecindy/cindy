@@ -255,8 +255,12 @@ export function PluginAuthorOverview({ pluginId, published, version, refresh, pr
               return <div key={review.id} className="py-2.5 text-[var(--text-secondary)]">
                 <div className="flex min-w-0 items-center gap-2 text-12">
                   {review.isMine ? <span>{t('settings.ghosts.reviews.mine')}</span> : null}
-                  <span className="flex shrink-0 gap-0.5" role="img" aria-label={t('settings.ghosts.reviews.stars', { count: review.stars })}>
-                    {[1, 2, 3, 4, 5].map(n => <Star key={n} size={12} fill={n <= (review.stars ?? 0) ? 'currentColor' : 'none'} aria-hidden />)}
+                  <span className="flex shrink-0 gap-0.5" role="img"
+                    data-five-stars={review.stars === 5 || undefined}
+                    aria-label={t('settings.ghosts.reviews.stars', { count: review.stars })}>
+                    {[1, 2, 3, 4, 5].map(n => <span key={n} className="plugin-review-glyph" data-filled={n <= (review.stars ?? 0) || undefined}>
+                      <Star className="plugin-review-star-icon" size={12} fill={n <= (review.stars ?? 0) ? 'currentColor' : 'none'} strokeWidth={1.7} aria-hidden="true" />
+                    </span>)}
                   </span>
                   {review.version ? <span className="truncate">v{review.version}</span> : null}
                   {key ? <button type="button" className="truncate hover:text-[var(--text-primary)]" onClick={() => onVersion(key)}>

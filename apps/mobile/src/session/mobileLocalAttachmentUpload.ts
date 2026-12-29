@@ -1,4 +1,6 @@
 import { i18n } from '@/i18n';
+import { nextFileTrace } from '@/debug/fileDiagnostics';
+import { mobileDebugEnabled, mobileDebugLog } from '@/debug/mobileDebugLog';
 import type { RemoteSerializedAttachment } from '@/session/types';
 import type { MobileImagePreprocessInput, MobileImagePreprocessOutput } from '@/session/mobileImagePreprocess';
 import type { AnnotationStroke } from '@/session/imageAnnotationModel';
@@ -7,6 +9,19 @@ import { registerAdoptedInFlightUpload } from './inFlightUploadAdoption';
 import { MobileImageWorkCancelledError } from './mobileImageWorkQueue';
 
 export type MobileLocalAttachmentKind = 'image' | 'file';
+
+export interface AttachmentUploadTiming {
+  trace: number;
+  startedAt: number;
+  transfer?: { route: 'peer' | 'encrypted' | 'oss'; startedAt: number };
+}
+
+function startTiming(kind: MobileLocalAttachmentKind, picker?: { pickedAt: number; ms: number }): AttachmentUploadTiming | undefined {
+  if (kind !== 'file' || !mobileDebugEnabled()) return;
+  const trace = nextFileTrace();
+  if (picker) mobileDebugLog('debug', 'files', 'attachment picker', { trace, ms: picker.ms });
+  return { trace, startedAt: picker?.pickedAt ?? performance.now() };
+}
 
 export interface MobileLocalAttachmentUploadCandidate {
   kind: MobileLocalAttachmentKind;
@@ -68,6 +83,7 @@ export interface MobileLocalAttachmentUploadDeps {
       token: string;
       signal?: AbortSignal;
       isAdopted?: () => boolean;
+      timing?: AttachmentUploadTiming;
       onProgress?: (loaded: number, total: number) => void;
       restartProgress?: () => (loaded: number, total: number) => void;
     },
@@ -106,7 +122,7 @@ export interface MobileLocalAttachmentUploadController {
   waitForDelivering(): Promise<void>;
   enqueue(
     candidates: readonly MobileLocalAttachmentUploadCandidate[],
-    opts: { token: string | Promise<string | null> },
+    opts: { token: string | Promise<string | null>; picker?: { pickedAt: number; ms: number } },
   ): void;
   remove(localId: string): void;
   retry(localId: string, opts: { token: string | Promise<string | null> }): void;
@@ -134,6 +150,7 @@ type TaskOutcome = 'uploaded' | 'failed' | 'discarded';
 
 interface UploadTask {
   localId: string;
+  timing?: AttachmentUploadTiming;
   candidate: MobileLocalAttachmentUploadCandidate;
   token: string | Promise<string | null>;
   state: 'queued' | 'running' | 'failed';
@@ -387,7 +404,7 @@ export function createMobileLocalAttachmentUploadController(
       const uploadPromise = deps.upload(
         { name: prepared.name, size, mimeType: prepared.mimeType || undefined, ...(source.sharedTaskId ? { sharedTaskId: source.sharedTaskId } : {}), ...(source.deviceId ? { deviceId: source.deviceId } : {}) },
         prepared.uri,
-        { token, signal, isAdopted: () => task.adopted === true, onProgress: progressReporter(progressSegment), restartProgress },
+        { token, signal, timing: task.timing, isAdopted: () => task.adopted === true, onProgress: progressReporter(progressSegment), restartProgress },
       );
       task.uploadPromise = uploadPromise;
       task.uploadToken = token;
@@ -451,6 +468,8 @@ export function createMobileLocalAttachmentUploadController(
       if (task.handoff) await task.handoff.promise;
       task.delivering = false;
       if (outcome === 'failed' && !disposed) {
+        task.uploadPromise = undefined;
+        task.uploadToken = undefined;
         cleanupTaskLocalUris(task, true);
         task.state = 'failed';
       } else {
@@ -458,6 +477,14 @@ export function createMobileLocalAttachmentUploadController(
         tasks.delete(task.localId);
       }
       runningCount -= 1;
+      if (task.timing) {
+        const { trace, startedAt, transfer } = task.timing;
+        const now = performance.now();
+        mobileDebugLog('debug', 'files', outcome === 'uploaded' ? 'attachment ready' : `attachment ${outcome}`, {
+          trace, totalMs: Math.round(now - startedAt), route: transfer?.route,
+          transferToReadyMs: transfer && outcome === 'uploaded' ? Math.round(now - transfer.startedAt) : undefined,
+        });
+      }
       task.resolveOutcome(outcome);
       if (!disposed && !task.discarded) notifyPending();
       pump();
@@ -570,6 +597,7 @@ export function createMobileLocalAttachmentUploadController(
         const localId = `local-attachment-upload-${seq}`;
         tasks.set(localId, {
           localId,
+          timing: startTiming(candidate.kind, opts.picker),
           candidate,
           token: opts.token,
           state: 'queued',
@@ -599,6 +627,7 @@ export function createMobileLocalAttachmentUploadController(
       task.retryableFailure = false;
       task.delivering = false;
       task.token = opts.token;
+      task.timing = startTiming(task.candidate.kind);
       task.abort = new AbortController();
       task.outcome = renewed.outcome;
       task.resolveOutcome = renewed.resolveOutcome;

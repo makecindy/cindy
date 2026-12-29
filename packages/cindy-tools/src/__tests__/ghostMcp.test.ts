@@ -341,8 +341,9 @@ describe("cindy_ghosts · ghost_list(总机接线簿,现查现报)", () => {
 });
 
 describe("cindy_ghosts · ghost_info(单插件精准查询)", () => {
-  it("命中时返回 ghost_list 单条的完整形态", async () => {
-    const ghost = { ...ART_GHOST, setup: READY_WITH_REAUTH_SUGGEST };
+  it("命中时返回当前版本与等待空闲的更新信息", async () => {
+    const ghost = { ...ART_GHOST, setup: READY_WITH_REAUTH_SUGGEST, version: "1.0.0",
+      pendingUpdate: { version: "1.1.0", reason: "plugin-busy" as const } };
     const result = await handleGhostInfo(
       fakeDeps({ getAwakeGhost: async () => ({ ok: true, ghost }) }),
       { ghost_id: "art" },
@@ -1377,6 +1378,29 @@ describe("cindy · media MCP 边界", () => {
       .toMatchObject({ ok: true, next_action: 'poll' });
     expect(callMedia).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ action: 'prepare', providerId: 'relay', modelId: 'video', capability: 'video.generate', sourceInvocationId: 'paid-source' }));
   });
+  it("accepts video.draft_to_video at the MCP boundary and still rejects unknown capabilities", async () => {
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const callMedia = vi.fn(async () => ({ ok: true, models: [] }));
+    const server = createCindyGhostsMcpServer(fakeDeps({ callMedia }));
+    const client = new Client({ name: "test", version: "1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    const list = (capability: string) =>
+      client.callTool({ name: "media", arguments: { action: "list_models", capability } });
+    try {
+      expect((await list("video.draft_to_video")).isError).toBeFalsy();
+      expect(callMedia).toHaveBeenCalledExactlyOnceWith({ action: "list_models", capability: "video.draft_to_video" });
+      callMedia.mockClear();
+      expect((await list("video.unknown")).isError).toBe(true);
+      expect(callMedia).not.toHaveBeenCalled();
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it("imports existing screenshots without requiring a model or plugin", async () => {
     const callMedia = vi.fn(async () => ({ ok: true, xdt_image_urls: ['cindy-media://blobs/image.png'] }));
     const deps = fakeDeps({ callMedia });

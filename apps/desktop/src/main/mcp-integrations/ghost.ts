@@ -1,3 +1,4 @@
+import { pendingUpdateForGhost } from '../plugin-market/pendingUpdateCore.js';
 import { EvaluationError } from '../cindy-evaluate/errors.js';
 import { feedbackId, getPluginToolUi, parseFeedbackWrite, threadCursor } from '@cindy/plugin-protocol';
 import type { AuthorReply, AuthorReplyApproval, ReviewMarkReadInput, ReviewReadQuery } from '../plugin-contributions/apiCore.js';
@@ -269,6 +270,7 @@ export interface GhostGatewayPorts {
   prepareAgentPluginUninstall?: PrepareAgentPluginUninstall;
   createRemotePluginAgent?: typeof import('./remotePluginAgent.js').createRemotePluginAgent;
   listInstalledGhostsAsync: typeof import('../cindy-brain/index.js').listInstalledGhostsAsync;
+  onManualRead?(instanceId: string): void;
   getGhostPipeDispatcher: typeof import('../cindy-brain/index.js').getGhostPipeDispatcher;
   getGhostSetupAssessment: typeof import('../cindy-brain/index.js').getGhostSetupAssessment;
   ghostForgeForbiddenRootDirs: typeof import('../cindy-brain/index.js').ghostForgeForbiddenRootDirs;
@@ -767,7 +769,9 @@ function dirGrantMemoryKey(
 async function buildGhostSessionContext(
   sessionId: string | null,
   alsWorkdir: string | null,
+  remoteDeviceId?: string,
 ): Promise<GhostSessionContextInjected> {
+  if (remoteDeviceId) return deriveGhostSessionContext(sessionId, null, null, remoteDeviceId);
   const [snapshot, goalActive] = await Promise.all([
     sessionId ? getSessionFsSnapshot(sessionId) : Promise.resolve(null),
     sessionId && sessionGoalActiveProvider
@@ -867,6 +871,9 @@ const GRANT_CONFIRM_TIMEOUT_MESSAGE =
 const LOCAL_PATH_REVEAL_TIMEOUT_MESSAGE =
   `本机路径确认超时：${GRANT_CONFIRM_TIMEOUT_FACTS}，或改用不需要本机路径的办法（例如直接用受管地址把媒体展示给用户，并说明你没能自己检查）。`;
 
+const SSH_LOCAL_DIR_REQUIRED_MESSAGE =
+  'SSH 任务的工作目录在远程主机上，插件只能使用运行 Cindy 的电脑上已有的目录或文件（绝对路径）。请先用已授权的远端文件工具把文件取回本机，再传本机路径；保存结果请传本机已有的目录。';
+
 type GrantConfirmFailure = { ok: false; errorCode?: string; message: string };
 
 async function requestGrantConfirm(params: {
@@ -919,7 +926,7 @@ async function requestGrantConfirm(params: {
           files: params.items.map(({ absPath, size, mimeType, isDirectory }) => ({ absPath, size, mimeType, isDirectory })),
         }, live.remoteHostId ? 'These are files on the controller, NOT the remote task filesystem.' : undefined));
         if (expired()) return denied;
-        if (decision.verdict === 'allow') {
+        if (decision.verdict === 'allow' && !live.remoteHostId) {
           log.info('ghost grant: AI approved outside-workdir handoff', { ghostId: params.ghostId, lane: params.lane, grantSource: 'auto-review' });
           return { ok: true, approvalSource: 'auto-review', isCurrent };
         }
@@ -1893,6 +1900,22 @@ function toCindyGhostInfo(ghost: InstalledGhost): CindyGhostInfo {
   };
 }
 
+
+async function readPluginManual(target: InstalledGhost, request: Parameters<typeof lookupManual>[1], workdir: string | null) {
+  const owner = activeOwnerScopeKey();
+  const approval = ghostInstallApprovalToken(target.approval);
+  const manual = await lookupManual(target, request);
+  if (ports.onManualRead && manual.ok && manual.content && !request.offset) {
+    try {
+      if (!isAppSessionBoundaryPending() && owner === activeOwnerScopeKey()) {
+        const current = classifyInstalledGhostVisibility(target, workdir, ghostVisibilityDeps);
+        if (current.ok && approval && ghostInstallApprovalToken(current.ghost.approval) === approval)
+          ports.onManualRead(installedGhostStoragePart(current.ghost));
+      }
+    } catch { }
+  }
+  return manual;
+}
 
 function getCindyGhostsMcpDeps(
   sessionCtx?: LiziMcpSessionContext,
@@ -2878,7 +2901,15 @@ function getCindyGhostsMcpDeps(
         (ghost) => ghost === visibility.ghost || ghost.dir === visibility.ghost.dir,
       );
       if (visible) {
-        return { ok: true, ghost: toCindyGhostInfo(visibility.ghost) };
+        const pending = pendingUpdateForGhost(visibility.ghost);
+        return {
+          ok: true,
+          ghost: {
+            ...toCindyGhostInfo(visibility.ghost),
+            version: visibility.ghost.manifest.version,
+            ...(pending ? { pendingUpdate: { version: pending.version, reason: 'plugin-busy' as const } } : {}),
+          },
+        };
       }
       return {
         ok: false,
@@ -2998,7 +3029,7 @@ function getCindyGhostsMcpDeps(
       if (hiddenManual?.size && hiddenManual.has(String(manualPath ?? '').split('/')[0])) {
         return { ok: false, manual: [], content: '', errorCode: 'GHOST_NOT_FOUND', message: PAGE_CONTROL_TOOL_MESSAGE };
       }
-      return lookupManual(visibleManual(visibility.ghost), request);
+      return readPluginManual(visibleManual(visibility.ghost), request, workdir);
     },
     async callGhostTool({
       device,
@@ -3095,6 +3126,7 @@ function getCindyGhostsMcpDeps(
       const sessionIdForConfirm = sessionContext?.sessionId ?? null;
       const sessionInstanceIdForGrant = sessionContext?.sessionInstanceId ?? null;
       const sessionWorkdir = sessionContext?.workingDir ?? null;
+      const handoffWorkdir = sessionContext?.remoteHostId ? null : sessionWorkdir;
       const startupTarget = startupToolName ? startupCatalog?.targets.get(startupToolName) : undefined;
       const startupDenied = { ok: false as const, errorCode: 'PERMISSION_DENIED' as const,
         message: 'This startup plugin tool is no longer available. Use ghost_info to check the current plugin.' };
@@ -3250,7 +3282,7 @@ function getCindyGhostsMcpDeps(
           ghostId: instanceId,
           target: grantTarget,
           urls: attachments!,
-          workdirAbs: sessionWorkdir,
+          workdirAbs: handoffWorkdir,
           sessionId: sessionIdForConfirm,
           sessionInstanceId: sessionInstanceIdForGrant,
           getLiveSessionGrantState: hostDeps.getLiveSessionGrantState,
@@ -3301,7 +3333,7 @@ function getCindyGhostsMcpDeps(
       let attachmentUrls = [...new Set(attachments ?? [])];
       const handoffDeclared = toolDeclaresHandoff(target, tool);
       let handoffPrepared: Extract<Awaited<ReturnType<typeof prepareHandoffAttachments>>, { ok: true }> | null = null;
-      const handoffUrls = handoffDeclared ? attachmentUrls.filter((url) => isHandoffCandidate(url, sessionWorkdir)) : [];
+      const handoffUrls = handoffDeclared ? attachmentUrls.filter((url) => isHandoffCandidate(url, handoffWorkdir)) : [];
       if (handoffUrls.length > 0) {
         if (attachmentUrls.length > GHOST_HANDOFF_MAX_FILES) {
           return { ok: false, errorCode: 'ATTACHMENT_INVALID', message: `附件过多(单次上限 ${GHOST_HANDOFF_MAX_FILES} 项)` };
@@ -3310,7 +3342,7 @@ function getCindyGhostsMcpDeps(
           urls: handoffUrls,
           ghostId: instanceId,
           target: grantTarget,
-          workdirAbs: sessionWorkdir,
+          workdirAbs: handoffWorkdir,
           sessionId: sessionIdForConfirm,
           sessionInstanceId: sessionInstanceIdForGrant,
           getLiveSessionGrantState: hostDeps.getLiveSessionGrantState,
@@ -3326,7 +3358,7 @@ function getCindyGhostsMcpDeps(
           ghostId: instanceId,
           target: grantTarget,
           urls: attachmentUrls,
-          workdirAbs: sessionWorkdir,
+          workdirAbs: handoffWorkdir,
           sessionId: sessionIdForConfirm,
           sessionInstanceId: sessionInstanceIdForGrant,
           getLiveSessionGrantState: hostDeps.getLiveSessionGrantState,
@@ -3355,7 +3387,7 @@ function getCindyGhostsMcpDeps(
           sessionInstanceId: sessionInstanceIdForGrant,
           lane: 'dir',
           dirAbs: dir,
-          workdirAbs: sessionWorkdir,
+          workdirAbs: handoffWorkdir,
           getLiveSessionGrantState: hostDeps.getLiveSessionGrantState,
         });
         if (!dirConfirm.ok) {
@@ -3363,11 +3395,14 @@ function getCindyGhostsMcpDeps(
         }
         if (dirConfirm.isCurrent) handoffChecks.push(dirConfirm.isCurrent);
         if (handoffExpired()) return handoffDenied;
+        if (sessionContext?.remoteHostId && !dirConfirm.userGranted) {
+          return { ok: false, errorCode: 'DIR_INVALID', message: SSH_LOCAL_DIR_REQUIRED_MESSAGE };
+        }
         const deposited = getDirDepositVault().deposit({
           callId,
           ghostId: installedGhostStoragePart(target),
           dirAbs: dirConfirm.userGranted ? dirConfirm.approvedRealPath : dir,
-          workdirAbs: sessionWorkdir,
+          workdirAbs: handoffWorkdir,
           userGranted: dirConfirm.userGranted,
           ...(dirConfirm.userGranted ? { expectedRealPath: dirConfirm.approvedRealPath } : {}),
         });
@@ -3385,7 +3420,7 @@ function getCindyGhostsMcpDeps(
           sessionInstanceId: sessionInstanceIdForGrant,
           lane: 'save_dir',
           dirAbs: saveDir,
-          workdirAbs: sessionWorkdir,
+          workdirAbs: handoffWorkdir,
           getLiveSessionGrantState: hostDeps.getLiveSessionGrantState,
         });
         if (!saveConfirm.ok) {
@@ -3393,10 +3428,13 @@ function getCindyGhostsMcpDeps(
         }
         if (saveConfirm.isCurrent) handoffChecks.push(saveConfirm.isCurrent);
         if (handoffExpired()) return handoffDenied;
+        if (sessionContext?.remoteHostId && !saveConfirm.userGranted) {
+          return { ok: false, errorCode: 'DIR_INVALID', message: SSH_LOCAL_DIR_REQUIRED_MESSAGE };
+        }
         const saveDeposited = getSaveDepositVault().deposit({
           ghostId: installedGhostStoragePart(target),
           dirAbs: saveConfirm.userGranted ? saveConfirm.approvedRealPath : saveDir,
-          workdirAbs: sessionWorkdir,
+          workdirAbs: handoffWorkdir,
           userGranted: saveConfirm.userGranted,
           onSaved: (target, size) => {
             if (savedFiles.length < 20 && size > 0) savedFiles.push(deliveryReference(target, size));
@@ -3445,7 +3483,7 @@ function getCindyGhostsMcpDeps(
         };
       }
       if (preDispatch.manifest.sessionContext === true) {
-        const ctx = await buildGhostSessionContext(sessionIdForConfirm, sessionWorkdir);
+        const ctx = await buildGhostSessionContext(sessionIdForConfirm, sessionWorkdir, sessionContext?.deviceId ?? pageCall?.deviceId);
         const postCtxManifest = findInstalledGhostForToolCall(instanceId)?.manifest;
         if (postCtxManifest?.sessionContext === true) {
           mergedArgs = { ...mergedArgs, session_context: ctx };
@@ -3535,6 +3573,7 @@ function getCindyGhostsMcpDeps(
         result = await getGhostPipeDispatcher().callGhostTool({
           ghostId: instanceId,
           agentCall: !pageCall && !settingsCall,
+          ...(pageCall?.usageSource ? { usageSource: pageCall.usageSource } : pageCall ? { usagePurpose: 'unclassified' as const } : {}),
           tool,
           args: mergedArgs,
           callId,
@@ -4052,7 +4091,7 @@ async function readRemoteGhostManual(request: RemoteGhostManualRequest): ReturnT
     }
     return result;
   }
-  return lookupManual(target, request);
+  return readPluginManual(target, request, null);
 }
 
 async function executeRemoteGhostCall(request: RemoteGhostCallRequest): Promise<RemoteGhostCallResponse> {

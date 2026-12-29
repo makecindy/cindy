@@ -37,7 +37,7 @@ function ReviewRating({ review, showAuthor }: { review: PluginReview; showAuthor
   return <div className="flex min-w-0 items-center gap-2 text-12 text-[var(--text-secondary)]">
     <span role="img" aria-label={t('settings.ghosts.reviews.stars', { count: review.stars })}
       data-five-stars={review.stars === 5 || undefined} className="flex shrink-0 gap-0.5">
-      {[1, 2, 3, 4, 5].map(value => <span key={value} className="plugin-review-color" data-review-tone={value}>
+      {[1, 2, 3, 4, 5].map(value => <span key={value} className="plugin-review-glyph" data-filled={value <= review.stars || undefined}>
         <Star className="plugin-review-star-icon" size={13} fill={value <= review.stars ? 'currentColor' : 'none'} strokeWidth={1.7} aria-hidden="true" />
       </span>)}
     </span>

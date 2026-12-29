@@ -270,9 +270,10 @@ export default {
       const row = page.getByRole('radiogroup');
       await row.getByRole('radio').nth(3).click();
       await row.getByRole('radio').last().click();
-      await row.locator('.plugin-review-five-echo').waitFor({ state: 'detached' });
+      await row.locator('.plugin-review-sparks').waitFor({ state: 'detached' });
       assert.equal(await row.locator('.plugin-review-star-icon').evaluateAll(stars =>
-        new Set(stars.map(star => getComputedStyle(star).fill)).size), 5);
+        new Set(stars.map(star => getComputedStyle(star).fill)).size), 1);
+      await page.getByText(await ui.t('settings.ghosts.reviews.mood5'), { exact: true }).waitFor();
       assert.equal((await counters()).writes, 0);
       await ui.capture('edit-mine-five-stars');
       await page.getByRole('switch', { name: await ui.t('settings.ghosts.reviews.anonymousToggle'), exact: true }).click();

@@ -73,8 +73,9 @@ export interface SidebarTabWindowAdoptRequest {
 }
 
 export type SidebarGroupTopicNavigation =
+  | { type: 'plugin'; pluginId: string }
   | { type: 'message'; messageId: string }
-  | { type: 'session'; sessionId: string; deviceId?: string };
+  | { type: 'session'; sessionId: string; deviceId?: string; messageClientId?: string };
 
 export interface SidebarTabWindowEntryState {
   windowId: string;

@@ -1,3 +1,4 @@
+import { ORCA_WORKER_USER_QUESTION_NOT_ALLOWED, ORCA_WORKER_USER_QUESTION_HINT } from '@cindy/maker-shared/session-identity';
 import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import fsp from 'node:fs/promises';
 import {
@@ -22,6 +23,7 @@ import type {
   InteractionDecision,
   InteractionRequest,
   InteractionResolver,
+  ManualCompactReading,
   ModelCompactionPolicy,
   SendOptions,
   UsageSnapshot,
@@ -61,6 +63,7 @@ export interface RemoteStartedInfo {
   writableDirs?: string[];
   virtualWorkspace?: boolean;
   imessageSendContext?: boolean;
+  cindySendContext?: boolean;
   methods: string[];
   state: Record<string, unknown>;
   requestSessionId?: string;
@@ -82,6 +85,7 @@ export function parseStartedInfo(value: Record<string, unknown>, kind: EngineKin
     shadowDir: str(value.shadowDir) ?? '',
     virtualWorkspace: value.virtualWorkspace === true,
     imessageSendContext: value.imessageSendContext === true,
+    cindySendContext: value.cindySendContext === true,
     ...(str(value.mirrorRoot) ? { mirrorRoot: str(value.mirrorRoot) } : {}),
     previousMirrorRoots: Array.isArray(value.previousMirrorRoots) ? value.previousMirrorRoots.filter((item): item is string => typeof item === 'string') : [],
     extraDirs: Array.isArray(value.extraDirs) ? value.extraDirs.filter((item): item is string => typeof item === 'string') : [],
@@ -261,6 +265,7 @@ export interface RemoteHandleDeps {
   runtimeSelectionDeviceId?: string;
   sharedReconnectSendEvidence?(): SharedReconnectSendEvidence | undefined;
   getExecutorCwd?(): string;
+  isOrcaWorker?(): boolean;
   link?: RemoteAgentLink;
   client?: RemoteAgentRunClient;
   started: RemoteStartedInfo;
@@ -365,6 +370,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
   let runEpoch = 0;
   let activeRunScope = normalizeRunScope(deps.runId) ?? normalizeRunScope(deps.client?.runId) ?? 'epoch-0';
   let imessageSendContext = started.imessageSendContext === true;
+  let cindySendContext = started.cindySendContext === true;
   const link = deps.link ?? fixedRemoteAgentLink(deps.client!);
   const queue = new EventQueue();
   const projection = new RemoteEventProjection(deps.workspace);
@@ -569,6 +575,12 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       throw new RemoteAgentRemoteError({
         code: 'REMOTE_AGENT_PEER_TOO_OLD',
         message: '[REMOTE_AGENT_PEER_TOO_OLD] Update Cindy on the computer providing this supplier to preserve iMessage permissions.',
+      });
+    }
+    if (!cindySendContext && origins.some(origin => origin?.kind === 'im' && origin.channel === 'cindy')) {
+      throw new RemoteAgentRemoteError({
+        code: 'REMOTE_AGENT_PEER_TOO_OLD',
+        message: '[REMOTE_AGENT_PEER_TOO_OLD] Update Cindy on the computer providing this supplier to preserve Cindy message permissions.',
       });
     }
     const callId = deps.newId();
@@ -814,7 +826,8 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       await call('resumeBackgroundTask', taskId, message, childId);
     },
     compactSession: (async (instructions?: string,
-      beforeDispatch?: (() => Promise<void>) & { assertCurrent?: () => void }) => {
+      beforeDispatch?: (() => Promise<void>) & { assertCurrent?: () => void },
+      reading?: ManualCompactReading) => {
       if (started.agentKind !== 'acp') return call('compactSession', instructions);
       const end = link.begin();
       const nativeId = handle.id;
@@ -837,7 +850,8 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
           }
         };
         try {
-          return await client.callWithId(deps.newId(), 'compactSession', [instructions], undefined,
+          return await client.callWithId(deps.newId(), 'compactSession',
+            reading ? [instructions, reading] : [instructions], undefined,
             assertCurrent, undefined, false, undefined, beforeDispatch);
         } catch (error) {
           throw refusal ? refusal.error : error;
@@ -1016,6 +1030,9 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
   }
 
   async function answerInteraction(request: InteractionRequest): Promise<RemoteAgentReply> {
+    if (request.kind === 'ask_user_question' && deps.isOrcaWorker?.()) {
+      return { type: 'error', error: { code: ORCA_WORKER_USER_QUESTION_NOT_ALLOWED, message: ORCA_WORKER_USER_QUESTION_HINT } };
+    }
     if (!resolver) {
       const decision: InteractionDecision = request.kind === 'ask_user_question'
         ? { kind: 'ask_user_question', answers: {}, dismissed: true }
@@ -1108,6 +1125,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       activeRunScope = normalizeRunScope(runId) ?? `epoch-${runEpoch}`;
       terminalOwnership = new RemoteTurnTerminalOwnership();
       imessageSendContext = next.imessageSendContext === true;
+      cindySendContext = next.cindySendContext === true;
       const methodsChanged = syncOptionalMethods(next.methods);
       const previousUsage = state.usage;
       const previousCapabilities = state.negotiatedCapabilities;

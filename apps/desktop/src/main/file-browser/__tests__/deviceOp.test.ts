@@ -1,3 +1,4 @@
+import childProcess from 'node:child_process';
 import { mkdtemp, mkdir, realpath, rm, readFile as fsReadFile, writeFile as fsWriteFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import os from 'node:os';
@@ -97,11 +98,15 @@ vi.mock('../../device-link/sharedTaskFileAccess.js', () => ({
   assertSharedTaskWorkdir: sharedWorkdirMock,
 }));
 const startDirExportMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => string>(() => 'dir_1'));
+const getDirExportStatusMock = vi.hoisted(() =>
+  vi.fn<(...args: unknown[]) => unknown>((id: unknown) =>
+    id === 'dir_1' ? { state: 'packing', packed: 10, sent: 0, total: 0, skipped: 0 } : null,
+  ),
+);
 vi.mock('../dir-export.js', () => ({
   createDirExportDeps: () => ({}),
   startDirExport: startDirExportMock,
-  getDirExportStatus: (id: string) =>
-    id === 'dir_1' ? { state: 'packing', packed: 10, sent: 0, total: 0, skipped: 0 } : null,
+  getDirExportStatus: getDirExportStatusMock,
 }));
 vi.mock('../../maker-host/runtime-configs.js', () => ({
   getRipgrepBinaryPath: () => '/nonexistent/rg',
@@ -127,6 +132,11 @@ vi.mock('../remote-deps.js', () => ({
 }));
 
 import { __deviceOpTesting } from '../device-op.js';
+import {
+  activeOwnerScopeKey,
+  beginAppSessionBoundary,
+  commitVolatileAppSession,
+} from '../../appSessionState.js';
 import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 
 const { handleRemoteOp, onFsWatchSubscribed, onFsWatchReleased } = __deviceOpTesting;
@@ -241,6 +251,36 @@ describe('file-browser device-op', () => {
     ).toMatchObject({
       ok: true,
     });
+  });
+
+  it('writeFile:另一台设备保存 Linux 本地文件时，ACL 查询失败保留原内容', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const exec = vi.spyOn(childProcess, 'execFile');
+    try {
+      Object.defineProperty(process, 'platform', { value: 'linux' });
+      exec.mockImplementation(((_bin: string, _args: string[], done: (err: Error) => void) => {
+        done(Object.assign(new Error('denied'), { code: 'EACCES' }));
+      }) as never);
+      const saved = await handleRemoteOp({ op: 'writeFile', workdir, relPath: 'src/a.ts', content: 'changed\n' });
+      expect(saved).toMatchObject({ ok: false, message: expect.stringContaining('FILE_ACCESS_ACL') });
+      expect(await fsReadFile(path.join(workdir, 'src/a.ts'), 'utf8')).toBe('export const a = 1;\n');
+    } finally {
+      exec.mockRestore();
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
+  it('writeFile:另一台设备保存非 UTF-8 文件时拒绝，原字节不变', async () => {
+    const gbk = Buffer.from([0xd6, 0xd0, 0xce, 0xc4, 0x0a]);
+    await fsWriteFile(path.join(workdir, 'src/gbk.txt'), gbk);
+    const opened = (await handleRemoteOp({ op: 'readFile', workdir, relPath: 'src/gbk.txt' })) as {
+      data: { content: string; notUtf8: boolean };
+    };
+    expect(opened.data.notUtf8).toBe(true);
+    const saved = await handleRemoteOp({ op: 'writeFile', workdir, relPath: 'src/gbk.txt',
+      content: `${opened.data.content}edited\n` });
+    expect(await fsReadFile(path.join(workdir, 'src/gbk.txt'))).toEqual(gbk);
+    expect(saved).toMatchObject({ ok: false, message: expect.stringContaining('FILE_NOT_UTF8') });
   });
 
   describe('shared task guest', () => {
@@ -1158,6 +1198,7 @@ describe('file-browser device-op', () => {
       path.join(await realpath(workdir), 'src'),
       'ctrl-1',
       expect.anything(),
+      expect.objectContaining({ ownerScope: activeOwnerScopeKey(), isCurrent: expect.any(Function) }),
     );
     expect(
       await asController(() =>
@@ -1181,6 +1222,7 @@ describe('file-browser device-op', () => {
       await realpath(workdir),
       'ctrl-1',
       expect.anything(),
+      expect.objectContaining({ ownerScope: activeOwnerScopeKey(), isCurrent: expect.any(Function) }),
     );
     expect(startDirExportMock).toHaveBeenCalledTimes(2);
 
@@ -1189,10 +1231,33 @@ describe('file-browser device-op', () => {
       await asController(() => handleRemoteOp({ op: 'exportDirStart', workdir: blockedDir, relPath: '' })),
     ).toMatchObject({ ok: false, message: expect.stringMatching(/FORBIDDEN/) });
     expect(startDirExportMock).toHaveBeenCalledTimes(2);
+
+    const releaseBoundary = beginAppSessionBoundary();
+    try {
+      expect(
+        await asController(() => handleRemoteOp({ op: 'exportDirStart', workdir, relPath: 'src' })),
+      ).toEqual({ ok: false, message: 'DEVICE_LINK_SCOPE_CHANGED' });
+      expect(startDirExportMock).toHaveBeenCalledTimes(2);
+    } finally {
+      releaseBoundary();
+    }
   });
 
-  it('exportDirStatus 幂等返回进度,未知 transfer 明确失败', async () => {
+  it('exportDirStatus 仅允许同账号控制端查询并传递控制端与账号作用域', async () => {
     expect(await handleRemoteOp({ op: 'exportDirStatus', workdir, transferId: 'dir_1' })).toEqual({
+      ok: false,
+      message: 'REMOTE_UNSUPPORTED',
+    });
+    const asController = <T>(fn: () => Promise<T>) =>
+      runDeviceLinkInvokeContext(
+        { controllerDeviceId: 'ctrl-1', channel: 'file-browser:remote-op' },
+        fn,
+      );
+    expect(
+      await asController(() =>
+        handleRemoteOp({ op: 'exportDirStatus', workdir, transferId: 'dir_1' }),
+      ),
+    ).toEqual({
       ok: true,
       state: 'packing',
       packed: 10,
@@ -1200,10 +1265,94 @@ describe('file-browser device-op', () => {
       total: 0,
       skipped: 0,
     });
-    expect(await handleRemoteOp({ op: 'exportDirStatus', workdir, transferId: 'x' })).toEqual({
+    expect(getDirExportStatusMock).toHaveBeenLastCalledWith('dir_1', {
+      controller: 'ctrl-1',
+      ownerScope: activeOwnerScopeKey(),
+    });
+    expect(
+      await asController(() => handleRemoteOp({ op: 'exportDirStatus', workdir, transferId: 'x' })),
+    ).toEqual({
       ok: false,
       message: 'unknown transfer: x',
     });
+    const releaseBoundary = beginAppSessionBoundary();
+    try {
+      expect(
+        await asController(() =>
+          handleRemoteOp({ op: 'exportDirStatus', workdir, transferId: 'dir_1' }),
+        ),
+      ).toEqual({
+        ok: false,
+        message: 'unknown transfer: dir_1',
+      });
+    } finally {
+      releaseBoundary();
+    }
+  });
+
+  it('exportFileStatus 拒绝跨控制端、账号切换和会话边界期间读取，且 reusable 按控制端隔离', async () => {
+    commitVolatileAppSession('cloud', 'owner-a', true);
+    await fsWriteFile(path.join(workdir, 'src', 'isolated.txt'), 'data', 'utf8');
+    const asController = <T>(controllerDeviceId: string, fn: () => Promise<T>) =>
+      runDeviceLinkInvokeContext(
+        { controllerDeviceId, channel: 'file-browser:remote-op' },
+        fn,
+      );
+
+    const startedA = (await asController('ctrl-a', () =>
+      handleRemoteOp({
+        op: 'exportFileStart',
+        workdir,
+        relPath: 'src/isolated.txt',
+        reusable: true,
+      }),
+    )) as { ok: true; transferId: string };
+    expect(startedA.ok).toBe(true);
+    await vi.waitFor(async () => {
+      const st = (await asController('ctrl-a', () =>
+        handleRemoteOp({ op: 'exportFileStatus', workdir, transferId: startedA.transferId }),
+      )) as { ok: boolean; state?: string; key?: string };
+      expect(st).toMatchObject({ ok: true, state: 'done', key: expect.stringContaining('isolated.txt') });
+    });
+
+    expect(
+      await asController('ctrl-b', () =>
+        handleRemoteOp({ op: 'exportFileStatus', workdir, transferId: startedA.transferId }),
+      ),
+    ).toEqual({ ok: false, message: `unknown transfer: ${startedA.transferId}` });
+    expect(
+      await handleRemoteOp({ op: 'exportFileStatus', workdir, transferId: startedA.transferId }),
+    ).toEqual({ ok: false, message: `unknown transfer: ${startedA.transferId}` });
+
+    const startedB = (await asController('ctrl-b', () =>
+      handleRemoteOp({
+        op: 'exportFileStart',
+        workdir,
+        relPath: 'src/isolated.txt',
+        reusable: true,
+      }),
+    )) as { ok: true; transferId: string };
+    expect(startedB.ok).toBe(true);
+    expect(startedB.transferId).not.toBe(startedA.transferId);
+    expect(uploadMock).toHaveBeenCalledTimes(2);
+
+    const releaseBoundary = beginAppSessionBoundary();
+    try {
+      expect(
+        await asController('ctrl-a', () =>
+          handleRemoteOp({ op: 'exportFileStatus', workdir, transferId: startedA.transferId }),
+        ),
+      ).toEqual({ ok: false, message: `unknown transfer: ${startedA.transferId}` });
+    } finally {
+      releaseBoundary();
+    }
+
+    commitVolatileAppSession('cloud', 'owner-b', true);
+    expect(
+      await asController('ctrl-a', () =>
+        handleRemoteOp({ op: 'exportFileStatus', workdir, transferId: startedA.transferId }),
+      ),
+    ).toEqual({ ok: false, message: `unknown transfer: ${startedA.transferId}` });
   });
 
   it('writeFile accepts contentGz (gzip+base64) and lands the plaintext on disk', async () => {
@@ -1322,6 +1471,17 @@ describe('file-browser device-op', () => {
       content: original,
       expectedResolvedPath: 'actual/a.md',
     });
+  });
+
+  it('nested SSH: returns the non-UTF-8 refusal without rejecting the device invocation', async () => {
+    guardMock.mockResolvedValue({ allowed: false, reason: 'not-found' });
+    dbRowsMock.mockReturnValue([{ remoteHostId: 'host-1' }]);
+    const message = 'FILE_NOT_UTF8: saving would corrupt non-UTF-8 file: a.md';
+    sshRequestMock.mockRejectedValueOnce(new FileServiceRpcError('OPERATION_FAILED', message));
+
+    await expect(
+      handleRemoteOp({ op: 'writeFile', workdir: '/remote/proj', relPath: 'a.md', content: 'x' }),
+    ).resolves.toEqual({ ok: false, message });
   });
 
   it('nested SSH: returns target-change failures without rejecting the device invocation', async () => {

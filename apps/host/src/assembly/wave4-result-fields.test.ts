@@ -92,15 +92,22 @@ test('provider probes keep cancellation, partial listings, protocol attempts and
 
 test('draft results preserve arbitrary document nodes but reject malformed attachments and tombstones', () => {
   const attachment = { id: 'a', name: 'one', mimeType: 'text/plain', size: 1, ext: 'txt', category: 'text', addedAt: 1 };
+  const sharedAttachment = { ...attachment, cacheUrlShared: true, stagedPathShared: true };
   const record = { sessionKey: 's', text: '', attachments: [attachment], revision: 2, updatedAt: 1,
     richDoc: { content: [{ type: 'paragraph', attrs: { custom: true } }] } };
   const list = { drafts: [record], revision: 2 };
   contract('maker:composer-draft:list', list, { ...list, clearedBySessionKey: { s: null } },
     { ...list, drafts: [{ ...record, attachments: [{ ...attachment, extra: true }] }] });
+  contract('maker:composer-draft:list', { ...list, drafts: [{ ...record, attachments: [sharedAttachment] }] },
+    { ...list, drafts: [{ ...record, attachments: [{ ...attachment, cacheUrlShared: 'yes' }] }] },
+    { ...list, drafts: [{ ...record, attachments: [{ ...attachment, stagedPathShared: 1 }] }] });
   const clear = { applied: false, draft: null, revision: 2 };
   contract('maker:composer-draft:mutate', clear, { ...clear, draft: undefined });
   contract('maker:composer-draft:mutate', { ...clear, applied: true, draft: { ...record, richDoc: null }, attachment },
     { ...clear, attachment: { ...attachment, category: 'other' } });
+  contract('maker:composer-draft:mutate',
+    { ...clear, applied: true, draft: { ...record, richDoc: null, attachments: [sharedAttachment] }, attachment: sharedAttachment },
+    { ...clear, attachment: { ...attachment, stagedPathShared: 'true' } });
 });
 
 test('plugin interaction results validate remote cards, pending snapshots, mail previews, task routing and answer calls', () => {
