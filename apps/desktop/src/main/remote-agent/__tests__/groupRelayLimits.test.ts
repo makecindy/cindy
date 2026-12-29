@@ -96,18 +96,37 @@ describe('provider group relay sliding window', () => {
     expect(limits.reserve('account', peer('renewal'), 'direct', 'codex', 'model', true)?.commit()).toBeDefined();
   });
 
+  it.each(['new', 'continuation'] as const)('tracks %s route switches across health recovery without charging old opens', mode => {
+    const { success, limits, runs, advance, open } = fixture();
+    success();
+    advance(60_000);
+    for (const id of ['a', 'b', 'c']) runs.set(id, { relayMeter: open(id), closing: false });
+    const pending = limits.reserve('account', peer('local'), 'task', 'codex', 'model', false, mode);
+    success();
+    const relayMeter = pending!.commit()!;
+    runs.set('local', { relayMeter, closing: false });
+    expect(relayMeter.active).toBe(false);
+    relayMeter.select(true);
+    expect(() => open('full')).toThrow('[MEMBER_RELAY_LIMIT]');
+    relayMeter.select(false);
+    for (let i = 0; i < 12; i++) expect(open('next-' + i)).toBeDefined();
+    expect(() => open('rate')).toThrow('[MEMBER_RELAY_RATE]');
+  });
+
   it('requires recent matching direct evidence and consumes only one matching fallback', () => {
     const { success, limits, advance, open } = fixture();
     success();
     const fallback = () => limits.reserve('account', peer('direct'), 'direct', 'codex', 'model', true)?.commit();
     expect(fallback()).toBeUndefined();
     expect(fallback()).toBeDefined();
-    expect(limits.reserve('account', peer('other'), 'task', 'codex', 'other', true)?.commit()).toBeUndefined();
-    expect(limits.reserve('other', peer('other'), 'task', 'codex', 'model', true)?.commit()).toBeUndefined();
+    for (let i = 0; i < 11; i++) open('device-' + i);
+    expect(() => open('limited')).toThrow('[MEMBER_RELAY_RATE]');
+    expect(limits.reserve('account', peer('other'), 'task', 'codex', 'other', true)?.commit()?.active).toBe(true);
+    expect(limits.reserve('other', peer('other'), 'task', 'codex', 'model', true)?.commit()?.active).toBe(true);
     expect(limits.reserve('account', 'local', 'task', 'codex', 'model', true)).toBeUndefined();
     advance(60_000);
-    expect(open('after-expiry')).toBeUndefined();
+    expect(open('after-expiry')?.active).toBe(true);
     limits.allocated('account', peer('direct'), { ...request, preferredExecutorDeviceId: 'mini' }, { leaseDurationMs: 60_000 });
-    expect(open('after-pinned')).toBeUndefined();
+    expect(open('after-pinned')?.active).toBe(true);
   });
 });

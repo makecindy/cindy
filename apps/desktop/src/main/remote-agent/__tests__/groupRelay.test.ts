@@ -2615,13 +2615,16 @@ describe('provider group guest relay admission', () => {
     } finally { await dispose(); }
   });
 
-  it('fails open without a successful allocation and while direct allocation is degraded', async () => {
+  it('admits relays during cold start and degradation, then counts the survivors when direct allocation recovers', async () => {
     const { env, allocate, open, dispose } = group();
     try {
       const first = await Promise.all(Array.from({ length: 5 }, (_, i) => open('legacy-' + i)));
+      await env.owner.handle(peer('healthy', 'other'), allocation);
+      await expect(open('after-cold-start')).rejects.toThrow('[MEMBER_RELAY_LIMIT]');
+      expect(env.owner.runCount()).toBe(5);
       await Promise.all(first.map(item => item.client.close('close', 'navigation')));
       await env.owner.handle(peer('ok'), allocation);
-      await Promise.all(Array.from({ length: 4 }, (_, i) => open('guest-' + i)));
+      const guests = await Promise.all(Array.from({ length: 4 }, (_, i) => open('guest-' + i)));
       await expect(open('extra')).rejects.toThrow('[MEMBER_RELAY_LIMIT]');
       allocate.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
       await env.owner.handle(peer('restricted'), allocation);
@@ -2638,7 +2641,12 @@ describe('provider group guest relay admission', () => {
       allocate.mockRejectedValueOnce(new Error('allocation unavailable'));
       await expect(env.owner.handle(peer('unavailable'), allocation)).rejects.toThrow('allocation unavailable');
       const degraded = await open('extra');
+      await guests[0].client.close('close', 'navigation');
+      await env.owner.handle(peer('recovered', 'other'), allocation);
+      await expect(open('after-recovery')).rejects.toThrow('[MEMBER_RELAY_LIMIT]');
       await degraded.client.close('close', 'navigation');
+      const replacement = await open('replacement');
+      await replacement.client.close('close', 'navigation');
     } finally { await dispose(); }
   });
 });
