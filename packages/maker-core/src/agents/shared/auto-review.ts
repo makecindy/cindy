@@ -1515,9 +1515,9 @@ function splitExecutableSegmentsWithMeta(
   splitOpts?: ShellQuoteOptions,
 ): SplitExecutableResult {
   const heredocs = preprocessShellHeredocs(source, splitOpts);
-  const segments = splitNormalizedSegments(heredocs.command, splitOpts);
-  for (const line of heredocs.unterminatedLines) {
-    segments.push(...splitNormalizedSegments(line, splitOpts));
+  const segments: ExecutableSegment[] = [];
+  for (const chunk of heredocs.chunks) {
+    segments.push(...splitNormalizedSegments(chunk, splitOpts));
   }
   return {
     segments,

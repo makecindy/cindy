@@ -315,4 +315,58 @@ describe('shell heredoc command splitting', () => {
     expect(findCatastrophicDeleteTarget('n=$((1 << 2))\nrm -rf ~', roots, { homeDir, platform: 'linux' })?.reason)
       .toBe('home-dir');
   });
+
+  it('preserves execution order and inherited cwd for retained heredoc bodies', () => {
+    const command = [
+      'cd ~',
+      "sh <<'EOF'",
+      'rm -rf ../tester',
+      'EOF',
+      'cd /work/project/subdir',
+    ].join('\n');
+    expect(findCatastrophicDeleteTarget(command, roots, { homeDir, platform: 'linux' })?.reason)
+      .toBe('home-dir');
+    expect(classifyShellCommand(command, roots)).toBe('prompt-each-time');
+  });
+
+  it('does not treat redefined functions or aliases as pure data heredoc consumers', () => {
+    for (const command of [
+      "cat() { sh; }\ncat <<'EOF'\nrm -rf ~\nEOF",
+      "cat() { sh; }; cat <<'EOF'\nrm -rf ~\nEOF",
+      "function cat { sh; }\ncat <<'EOF'\nrm -rf ~\nEOF",
+      "alias cat=sh\ncat <<'EOF'\nrm -rf ~\nEOF",
+    ]) {
+      expect(findCatastrophicDeleteTarget(command, roots, { homeDir, platform: 'linux' })?.reason, command)
+        .toBe('home-dir');
+      expect(classifyShellCommand(command, roots), command).toBe('prompt-each-time');
+    }
+  });
+
+  it('handles case-pattern parentheses inside unquoted heredoc command substitutions', () => {
+    for (const command of [
+      'cat <<EOF > a.md\n$(case x in x)\nrm -rf ~\n;; esac)\nEOF',
+      'cat <<EOF > a.md\n$(case x in x)\nr\\m -rf ~\n;; esac)\nEOF',
+      'cat <<EOF > a.md\n$(echo ok; case x in x) echo esac; rm -rf ~ ;; esac)\nEOF',
+    ]) {
+      expect(findCatastrophicDeleteTarget(command, roots, { homeDir, platform: 'linux' })?.reason, command)
+        .toBe('home-dir');
+      expect(classifyShellCommand(command, roots), command).toBe('prompt-each-time');
+    }
+    expect(shellCommandReadsCredentials('cat <<EOF > a.md\n$(case x in x)\ncat .env\n;; esac)\nEOF', roots))
+      .toBe(true);
+  });
+
+  it('keeps non-ASCII whitespace such as U+00A0 inside heredoc delimiter words', () => {
+    const command = 'cat <<EOF\u00A0\nbody\nEOF\u00A0\nrm -rf ~\nEOF';
+    expect(findCatastrophicDeleteTarget(command, roots, { homeDir, platform: 'linux' })?.reason)
+      .toBe('home-dir');
+    expect(classifyShellCommand(command, roots)).toBe('prompt-each-time');
+  });
+
+  it('keeps input-FD duplication inside the inspected heredoc pipeline', () => {
+    const command = "cat <<'EOF' 0<&0 | sh\nrm -rf ~\nEOF";
+    expect(findCatastrophicDeleteTarget(command, roots, { homeDir, platform: 'linux' })?.reason)
+      .toBe('home-dir');
+    expect(classifyShellCommand(command, roots)).toBe('prompt-each-time');
+  });
 });

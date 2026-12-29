@@ -83,6 +83,7 @@ function posixReading(command: string, drivePaths: boolean): string {
         end = spec.endIndex + 1;
       }
     } else if (char === '\n' && pendingHeredocs.length > 0) {
+      const precedingOuter = out.slice(0, lineStartInOut);
       const headerLine = out.slice(lineStartInOut);
       out += '\n';
       let bodyCursor = index + 1;
@@ -98,7 +99,7 @@ function posixReading(command: string, drivePaths: boolean): string {
           bodyCursor = command.length;
           break;
         }
-        if (!heredocPipelineConsumesDataOnly(headerLine, hd.lineOffset)) {
+        if (!heredocPipelineConsumesDataOnly(headerLine, hd.lineOffset, precedingOuter)) {
           out += posixReading(consumed.body, drivePaths);
           out += command.slice(bodyCursor + consumed.body.length, consumed.nextIndex + 1);
         } else if (!hd.quoted) {
