@@ -134,7 +134,7 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
         state.scrollMetricsRef.current.offsetY = offset;
       },
     }), bottomOverlayHeight: undefined,
-    useRef: ref, useCallback: (callback: unknown) => callback,
+    useRef: ref, useCallback: (callback: unknown) => callback, useStableCallback: (callback: unknown) => callback,
     listData, listDataRef: ref(listData), previousItemKeysRef: ref(listData.map(item => item.key)),
     attemptAutoLoadEarlier: vi.fn(), handoffHistoryPrependToUser: vi.fn(),
     scheduleHistoryPrependUserHandoffSettle: vi.fn(), scheduleQueuedLoadEarlierFlush: vi.fn(),

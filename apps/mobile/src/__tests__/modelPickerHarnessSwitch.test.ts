@@ -20,6 +20,7 @@ import {
 import { isSamePluginEngineChoice } from '@/session/pluginEngines';
 import { parseHostModelGroupSessionBinding } from '@/session/hostModelGroups';
 import type { RemoteSession } from '@/session/types';
+import { callbackExpression } from './fixtures/callbackExpression';
 
 const source = ts.createSourceFile('screen.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const callbacks = new Map<string, string>();
@@ -35,7 +36,7 @@ const callbackNames = [
 ];
 function visit(node: ts.Node) {
   if (ts.isVariableDeclaration(node) && callbackNames.includes(node.name.getText(source))) {
-    callbacks.set(node.name.getText(source), (node.initializer as ts.CallExpression).arguments[0].getText(source));
+    callbacks.set(node.name.getText(source), callbackExpression(node.initializer)!.getText(source));
   }
   ts.forEachChild(node, visit);
 }
@@ -617,7 +618,7 @@ it('recovers masked effort and Fast pushes directly in the focused session even 
 function runReconnectEffect(env: Record<string, unknown>): () => void {
   const code = source.getFullText();
   const start = code.lastIndexOf('useEffect(() => {', code.indexOf('const seq = ++agentSwitchIntentLoadSeqRef.current'));
-  const effect = ts.transpileModule(code.slice(start, code.indexOf('const syncSession = useCallback', start)), {
+  const effect = ts.transpileModule(code.slice(start, code.indexOf('const syncSession = ', start)), {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
   let cleanup!: () => void;

@@ -850,6 +850,34 @@ const readingTailCheck = (fresh: boolean | (() => boolean)) => typeof fresh === 
 
 const DISCLOSURE_TAIL_ROWS = 6;
 
+function createListScrollHandler<Position>(
+  onScroll: (event: NativeSyntheticEvent<NativeScrollEvent>, position: Position) => void,
+  position: Position,
+) {
+  return (event: NativeSyntheticEvent<NativeScrollEvent>) => onScroll(event, position);
+}
+
+function createMessageItemRenderer({ actions, companionContinuationKeys, focusedItemKey }: {
+  actions: MessageActions;
+  companionContinuationKeys: ReadonlySet<string>;
+  focusedItemKey: string | null | undefined;
+}) {
+  return ({ item }: { item: MobileMessageRenderItem }) => {
+    if (__DEV__ || mobileDebugEnabled()) recordMobileMessageRenderItem();
+    return (
+      <DisclosureRow rowKey={item.key}>
+        <SidebarRowLayout />
+        <RenderListItemView
+          actions={actions}
+          companionTurnContinuation={companionContinuationKeys.has(item.key)}
+          focused={item.key === focusedItemKey}
+          item={item}
+        />
+      </DisclosureRow>
+    );
+  };
+}
+
 export function MessageRenderer(incomingProps: {
   modelProviders?: readonly TurnModelProvider[];
   modelCatalogDeviceId?: string | null;
@@ -1231,7 +1259,7 @@ export function MessageRenderer(incomingProps: {
     followingDisclosureKeyRef.current = null;
     setProcessLeadingSpace(null);
   });
-  const inspectDisclosure = useCallback((shrinkingBy: number, userMessageKey?: string) => {
+  const inspectDisclosure = useStableCallback((shrinkingBy: number, userMessageKey?: string) => {
     const state = userMessageKey ? listRef.current?.getState() : null;
     if (followingDisclosureKeyRef.current !== userMessageKey) followingDisclosureKeyRef.current = null;
     if (userMessageKey && !conversationHeader && state && state.scrollLength > 0 && state.contentLength > 0
@@ -1242,7 +1270,7 @@ export function MessageRenderer(incomingProps: {
       if (state.contentLength <= state.scrollLength + 1) return;
     }
     processViewport.inspect(shrinkingBy);
-  }, [conversationHeader, processViewport.inspect, processViewport.inspecting]);
+  });
   const initialAnchorDoneRef = useRef(false);
   const companionEntryRef = useRef(companionEntry);
   companionEntryRef.current = companionEntry;
@@ -1476,7 +1504,7 @@ export function MessageRenderer(incomingProps: {
     }
     return times;
   }, [companion, listData]);
-  const acknowledgeCompanionRead = useCallback(() => {
+  const acknowledgeCompanionRead = () => {
     if (!companion || !onCompanionReadThrough || !listRevealed || !initialAnchorDoneRef.current
       || isSessionStreaming || !historyActiveRef.current
       || isReadingPositionActive?.() === false) return;
@@ -1488,7 +1516,7 @@ export function MessageRenderer(incomingProps: {
     if (viewportHeight <= 0 || contentHeight <= 0
       || contentHeight - viewportHeight - offsetY > mobileMessageListNearBottomThreshold(bottomOverlayHeight)) return;
     if (shownCompanionReplyAtRef.current > 0) onCompanionReadThrough(shownCompanionReplyAtRef.current);
-  }, [companion, onCompanionReadThrough, listRevealed, isSessionStreaming, isReadingPositionActive, companionReplyTimes, bottomOverlayHeight]);
+  };
   const acknowledgeCompanionReadRef = useRef(acknowledgeCompanionRead);
   acknowledgeCompanionReadRef.current = acknowledgeCompanionRead;
   const handleCompanionViewableItems = useCallback(({ viewableItems }: OnViewableItemsChangedInfo<MobileMessageRenderItem>) => {
@@ -1503,7 +1531,8 @@ export function MessageRenderer(incomingProps: {
     if (!companion || !onCompanionReadThrough) return;
     const frame = requestAnimationFrame(acknowledgeCompanionRead);
     return () => cancelAnimationFrame(frame);
-  }, [acknowledgeCompanionRead, companion, onCompanionReadThrough, isAwayFromBottom]);
+  }, [companion, onCompanionReadThrough, listRevealed, isSessionStreaming, isReadingPositionActive, companionReplyTimes,
+    bottomOverlayHeight, isAwayFromBottom]);
   const chatFilePathContext = useContext(ChatFilePathContext);
   const [attachmentPayloads, setAttachmentPayloads] = useState<
     MessagePayload[]
@@ -1531,7 +1560,7 @@ export function MessageRenderer(incomingProps: {
     setAttachmentPayloads([]);
     setPayload(preview);
   }, []);
-  const openPayloadFromItem = useCallback((next: MessagePayload, sourceGroupKey: string) => {
+  const openPayloadFromItem = useStableCallback((next: MessagePayload, sourceGroupKey: string) => {
     const preview = asPreviewPayload(next);
     imageOpen.current = preview.kind === 'media' && isLightboxMediaKind(preview.media.kind)
       ? startMessageMediaOpen(preview.media.kind) : undefined;
@@ -1555,7 +1584,7 @@ export function MessageRenderer(incomingProps: {
     setAttachmentPayloads(at >= 0 && mixed && available.length > 1 ? available : []);
     setAttachmentIndex(Math.max(0, at));
     setPayload(preview);
-  }, [chatFilePathContext]);
+  });
   useEffect(() => {
     if (!historyActive) setPayload(null);
   }, [historyActive, payload]);
@@ -2887,7 +2916,7 @@ export function MessageRenderer(incomingProps: {
     scrollToEndProgrammatically(animated, 'explicit');
   }, [cancelHistoryPrependTransaction, scrollToEndProgrammatically]);
 
-  const handleJumpToBottom = useCallback(() => {
+  const handleJumpToBottom = useStableCallback(() => {
     const currentItems = typeof listDataRef !== 'undefined'
       ? listDataRef.current
       : (typeof listData !== 'undefined' ? listData : []);
@@ -2898,12 +2927,12 @@ export function MessageRenderer(incomingProps: {
       reopeningAnchorRef.current = null;
     }
     scrollToBottom();
-  }, [listData, scrollToBottom]);
+  });
 
   const hasPendingInteractionRef = useRef(hasPendingInteraction);
   hasPendingInteractionRef.current = hasPendingInteraction;
 
-  const checkTurnTopAnchor = useCallback((contentHeight: number): 'anchor-reply-top' | 'hold-reply-top' | 'follow-bottom' => {
+  const checkTurnTopAnchor = (contentHeight: number): 'anchor-reply-top' | 'hold-reply-top' | 'follow-bottom' => {
     if (!historyPositioningRef.current) return 'follow-bottom';
     const isStationaryTouch =
       typeof historyTouchStartYRef !== 'undefined'
@@ -3137,7 +3166,7 @@ export function MessageRenderer(incomingProps: {
       }
     }
     return 'follow-bottom';
-  }, [listData, processViewport.inspecting, reconcileReopeningAnchor, scrollToIndexProgrammatically, setIsAwayFromBottom]);
+  };
   const checkTurnTopAnchorRef = useRef(checkTurnTopAnchor);
   checkTurnTopAnchorRef.current = checkTurnTopAnchor;
   useLayoutEffect(() => {
@@ -3231,7 +3260,7 @@ export function MessageRenderer(incomingProps: {
     handleFollowLatestRequest(followLatestRequestKey);
   }, [historyActive, followLatestRequestKey, handleFollowLatestRequest]);
 
-  const beginLoadEarlier = useCallback(() => {
+  const beginLoadEarlier = () => {
     if (!historyActiveRef.current || !onLoadEarlier) return;
     const generation = readingOlderRequestGenerationRef.current + 1;
     readingOlderRequestGenerationRef.current = generation;
@@ -3282,23 +3311,23 @@ export function MessageRenderer(incomingProps: {
     } catch {
       markRequestSettled();
     }
-  }, [getCurrentHistoryTopOffsetAdjustment, historyProgressKey, onLoadEarlier]);
+  };
 
-  const flushQueuedLoadEarlier = useCallback(() => {
+  const flushQueuedLoadEarlier = () => {
     if (!historyActiveRef.current || !historyPositioningRef.current || !queuedLoadEarlierRef.current) return;
     queuedLoadEarlierRef.current = false;
     beginLoadEarlier();
-  }, [beginLoadEarlier]);
+  };
 
-  const scheduleQueuedLoadEarlierFlush = useCallback(() => {
+  const scheduleQueuedLoadEarlierFlush = () => {
     if (queuedLoadEarlierFlushFrameRef.current !== null) return;
     queuedLoadEarlierFlushFrameRef.current = requestAnimationFrame(() => {
       queuedLoadEarlierFlushFrameRef.current = null;
       flushQueuedLoadEarlier();
     });
-  }, [flushQueuedLoadEarlier]);
+  };
 
-  const requestLoadEarlier = useCallback(() => {
+  const requestLoadEarlier = () => {
     if (!onLoadEarlier || readingOlderRef.current || queuedLoadEarlierRef.current) return;
     queuedLoadEarlierRef.current = true;
     readingOlderRef.current = true;
@@ -3307,7 +3336,7 @@ export function MessageRenderer(incomingProps: {
       setIsAwayFromBottom(true);
     }
     scheduleQueuedLoadEarlierFlush();
-  }, [onLoadEarlier, scheduleQueuedLoadEarlierFlush]);
+  };
 
   const previousDetachedViewportRef = useRef(detachedViewport);
   useLayoutEffect(() => {
@@ -3318,7 +3347,7 @@ export function MessageRenderer(incomingProps: {
     cancelHistoryPrependTransaction();
   }, [cancelHistoryPrependTransaction, detachedViewport]);
 
-  const attemptAutoLoadEarlier = useCallback((nativeMetrics?: MessageScrollMetrics) => {
+  const attemptAutoLoadEarlier = (nativeMetrics?: MessageScrollMetrics) => {
     if (!historyActiveRef.current || !onLoadEarlier) return;
     if (readingOlderRef.current || queuedLoadEarlierRef.current) return;
     if (typeof reopeningAnchorRef !== 'undefined' && reopeningAnchorRef.current?.source === 'focus') return;
@@ -3408,15 +3437,7 @@ export function MessageRenderer(incomingProps: {
     lastAutoLoadEarlierKeyRef.current = historyProgressKey;
     if (initialAutoFillAllowed) initialHistoryAutofillRemainingRef.current -= 1;
     requestLoadEarlier();
-  }, [
-    detachedReading,
-    historyProgressKey,
-    loadEarlierAction.disabled,
-    loadEarlierAction.visible,
-    listRevealed,
-    onLoadEarlier,
-    requestLoadEarlier,
-  ]);
+  };
   attemptAutoLoadEarlierRef.current = attemptAutoLoadEarlier;
 
   const repinAfterViewportExpand = useCallback(() => {
@@ -3500,9 +3521,10 @@ export function MessageRenderer(incomingProps: {
     }
   }, [isUserControllingScroll, normalizeMessageScrollMetrics, scrollToOffsetProgrammatically]);
 
-  const handleScroll = useCallback((
+  const handleScroll = (
     event: NativeSyntheticEvent<NativeScrollEvent>,
     isFinalDragSample = false,
+    canSaveReadingPosition = true,
   ) => {
     messageListVisibility.viewportChanged();
     richContent?.onScroll();
@@ -3575,7 +3597,7 @@ export function MessageRenderer(incomingProps: {
       && Math.min(metrics.offsetY, previousOffsetY) >= 0
       && Math.max(metrics.offsetY, previousOffsetY) <= metrics.contentHeight - metrics.viewportHeight
       && Math.abs(metrics.offsetY - previousOffsetY) > MOBILE_ANCHOR_VERIFY_TOLERANCE) {
-      takeOverEntryPosition();
+      if (canSaveReadingPosition) takeOverEntryPosition();
     }
     const debugFlags = Number(isDragSample) | (Number(isMomentumScrollingRef.current) << 1)
       | (Number(readingOlderRef.current) << 2) | (Number(nearBottomRef.current) << 3);
@@ -3598,7 +3620,7 @@ export function MessageRenderer(incomingProps: {
           && (readingPositionActiveRef.current?.() ?? true)) {
           const anchor = captureCurrentHistoryAnchor(true);
           const tail = readingTailRef.current;
-          if (anchor) readingPosition?.write({ anchor, atEnd: false, ...(tail ? { readingTail: tail } : {}) });
+          if (anchor && canSaveReadingPosition) readingPosition?.write({ anchor, atEnd: false, ...(tail ? { readingTail: tail } : {}) });
         }
       }
       attemptAutoLoadEarlier(metrics);
@@ -3693,36 +3715,21 @@ export function MessageRenderer(incomingProps: {
     acknowledgeCompanionReadRef.current();
     attemptAutoLoadEarlier(metrics);
     if (shareSelectionActiveRef.current) scheduleStickyShareCheck();
-    saveCurrentReadingPosition();
-  }, [
-    isUserControllingScroll,
-    reconcileDisclosureViewportShrink,
-    normalizeMessageScrollMetrics,
-    runStickToLatestVerify,
-    captureCurrentHistoryAnchor,
-    saveCurrentReadingPosition,
-    getCurrentHistoryTopOffsetAdjustment,
-    reconcileReopeningAnchor,
-    revealPositionedHistory,
-    readingPosition,
-    takeOverEntryPosition,
-    remoteDeviceId,
-    scrollResetKey,
-    attemptAutoLoadEarlier,
-    bottomOverlayHeight,
-    handoffHistoryPrependToUser,
-    scheduleStickyShareCheck,
-    richContent,
-    messageListVisibility,
-    processViewport.scroll,
-    processViewport.inspecting,
-  ]);
+    if (canSaveReadingPosition) saveCurrentReadingPosition();
+  };
 
-  const handleListScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+  const handleScrollForPosition = useStableCallback((
+    event: NativeSyntheticEvent<NativeScrollEvent>,
+    position: typeof readingPosition,
+  ) => {
     scrollMotion.note(event.nativeEvent.contentOffset.y,
       programmaticScrollInFlightRef.current && reopeningAnchorRef.current !== null);
-    handleScroll(event);
-  }, [handleScroll, scrollMotion]);
+    handleScroll(event, false, position === readingPosition);
+  });
+  const handleListScroll = useMemo(
+    () => createListScrollHandler(handleScrollForPosition, readingPosition),
+    [handleScrollForPosition, readingPosition],
+  );
 
   const handleHistoryTouchStart = useCallback((event: GestureResponderEvent) => {
     if (!historyPositioningRef.current) return;
@@ -3734,7 +3741,7 @@ export function MessageRenderer(incomingProps: {
     handoffHistoryPrependToUser(false);
   }, [clearProgrammaticScroll, handoffHistoryPrependToUser, takeOverEntryPosition]);
 
-  const maybeTriggerHistoryTouch = useCallback((pageY: number) => {
+  const maybeTriggerHistoryTouch = (pageY: number) => {
     const startY = historyTouchStartYRef.current;
     if (
       startY === null
@@ -3751,13 +3758,13 @@ export function MessageRenderer(incomingProps: {
     lastAutoLoadEarlierKeyRef.current = null;
     handoffHistoryPrependToUser();
     attemptAutoLoadEarlier(scrollMetricsRef.current);
-  }, [attemptAutoLoadEarlier, handoffHistoryPrependToUser]);
+  };
 
-  const handleHistoryTouchMove = useCallback((event: GestureResponderEvent) => {
+  const handleHistoryTouchMove = useStableCallback((event: GestureResponderEvent) => {
     maybeTriggerHistoryTouch(event.nativeEvent.pageY);
-  }, [maybeTriggerHistoryTouch]);
+  });
 
-  const handleHistoryTouchEnd = useCallback((event: GestureResponderEvent) => {
+  const handleHistoryTouchEnd = useStableCallback((event: GestureResponderEvent) => {
     maybeTriggerHistoryTouch(event.nativeEvent.pageY);
     historyTouchStartYRef.current = null;
     historyTouchTriggeredRef.current = false;
@@ -3776,16 +3783,9 @@ export function MessageRenderer(incomingProps: {
       }
     }
     runStickToLatestVerify();
-  }, [
-    maybeTriggerHistoryTouch,
-    reconcileDisclosureViewportShrink,
-    runStickToLatestVerify,
-    scheduleAndroidHistoryPrependCommitCheck,
-    scheduleHistoryPrependUserHandoffSettle,
-    scheduleQueuedLoadEarlierFlush,
-  ]);
+  });
 
-  const handleHistoryTouchCancel = useCallback(() => {
+  const handleHistoryTouchCancel = useStableCallback(() => {
     isDraggingRef.current = false;
     historyTouchStartYRef.current = null;
     historyTouchTriggeredRef.current = false;
@@ -3804,18 +3804,12 @@ export function MessageRenderer(incomingProps: {
       }
     }
     runStickToLatestVerify();
-  }, [
-    reconcileDisclosureViewportShrink,
-    runStickToLatestVerify,
-    scheduleAndroidHistoryPrependCommitCheck,
-    scheduleHistoryPrependUserHandoffSettle,
-    scheduleQueuedLoadEarlierFlush,
-  ]);
+  });
 
   const onUserScrollBeginRef = useRef(onUserScrollBegin);
   onUserScrollBeginRef.current = onUserScrollBegin;
 
-  const handleScrollBeginDrag = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+  const handleScrollBeginDrag = useStableCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     onUserScrollBeginRef.current?.();
     if (!historyPositioningRef.current) return;
     disclosureResizePendingRef.current.clear();
@@ -3841,9 +3835,9 @@ export function MessageRenderer(incomingProps: {
     lastLoadNewerKeyRef.current = null;
     attemptAutoLoadEarlier(nativeMetrics);
     handoffHistoryPrependToUser();
-  }, [attemptAutoLoadEarlier, clearProgrammaticScroll, handoffHistoryPrependToUser, richContent, takeOverEntryPosition]);
+  });
 
-  const handleScrollEndDrag = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+  const handleScrollEndDrag = useStableCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     handleScroll(event, true);
     isDraggingRef.current = false;
     dragStartOffsetYRef.current = null;
@@ -3865,14 +3859,7 @@ export function MessageRenderer(incomingProps: {
       }
     }
     runStickToLatestVerify();
-  }, [
-    handleScroll,
-    repinAfterViewportExpand,
-    runStickToLatestVerify,
-    scheduleAndroidHistoryPrependCommitCheck,
-    scheduleHistoryPrependUserHandoffSettle,
-    scheduleQueuedLoadEarlierFlush,
-  ]);
+  });
 
   const handleMomentumScrollBegin = useCallback(() => {
     if (!historyPositioningRef.current) return;
@@ -3880,7 +3867,7 @@ export function MessageRenderer(incomingProps: {
     handoffHistoryPrependToUser();
   }, [handoffHistoryPrependToUser]);
 
-  const handleMomentumScrollEnd = useCallback((event?: NativeSyntheticEvent<NativeScrollEvent>) => {
+  const handleMomentumScrollEnd = useStableCallback((event?: NativeSyntheticEvent<NativeScrollEvent>) => {
     if (event) handleScroll(event);
     isMomentumScrollingRef.current = false;
     scheduleHistoryPrependUserHandoffSettle();
@@ -3897,13 +3884,7 @@ export function MessageRenderer(incomingProps: {
       }
     }
     runStickToLatestVerify();
-  }, [
-    handleScroll,
-    runStickToLatestVerify,
-    scheduleAndroidHistoryPrependCommitCheck,
-    scheduleHistoryPrependUserHandoffSettle,
-    scheduleQueuedLoadEarlierFlush,
-  ]);
+  });
 
   useEffect(() => {
     if (!historyPositioning) {
@@ -3942,15 +3923,16 @@ export function MessageRenderer(incomingProps: {
     }
     getTailFollower().reconcile();
   }, [historyPositioning, getTailFollower, clearProgrammaticScroll, reconcileReopeningAnchor,
-    scheduleHistoryPrependUserHandoffSettle, scheduleHistoryAnchorRestore, scheduleQueuedLoadEarlierFlush]);
+    scheduleHistoryPrependUserHandoffSettle, scheduleHistoryAnchorRestore, historyProgressKey, onLoadEarlier]);
 
-  const handleStartReached = useCallback(() => {
+  const handleStartReached = useStableCallback(() => {
     attemptAutoLoadEarlier();
-  }, [attemptAutoLoadEarlier]);
+  });
 
   useEffect(() => {
     attemptAutoLoadEarlier();
-  }, [attemptAutoLoadEarlier, loadEarlierEvaluationVersion]);
+  }, [detachedReading, historyProgressKey, loadEarlierAction.disabled, loadEarlierAction.visible, listRevealed,
+    onLoadEarlier, loadEarlierEvaluationVersion]);
 
   const handleListLayout = useCallback((event: LayoutChangeEvent) => {
     messageListVisibility.viewportChanged();
@@ -4474,7 +4456,7 @@ export function MessageRenderer(incomingProps: {
     companion, historyActive, historyPositioning, listData, companionEntryVisit, companionEntryReadAt, readingTailFresh,
     canLoadEarlier, loadingEarlier, historyProgressKey, loadEarlierEvaluationVersion, followLatestRequestKey, focusRunKey,
     canUseReadingTail, cancelCompanionUnreadSettle, enterCompanionHistory, holdCompanionLatestReplyAtBottom,
-    isUserControllingScroll, requestLoadEarlier, scrollToBottom, seekCompanionFirstUnread,
+    isUserControllingScroll, onLoadEarlier, scrollToBottom, seekCompanionFirstUnread,
   ]);
 
   useLayoutEffect(() => {
@@ -4736,7 +4718,7 @@ export function MessageRenderer(incomingProps: {
     setIsAwayFromBottom,
   ]);
 
-  const handleLoadEarlierPress = useCallback(() => {
+  const handleLoadEarlierPress = useStableCallback(() => {
     disclosureFollowSuspendedRef.current = false;
     disclosureViewportRef.current = null;
     userScrollForOlderRef.current = true;
@@ -4745,22 +4727,12 @@ export function MessageRenderer(incomingProps: {
     }
     lastAutoLoadEarlierKeyRef.current = null;
     requestLoadEarlier();
-  }, [requestLoadEarlier]);
+  });
 
-  const renderMessageItem = useCallback(({ item }: { item: MobileMessageRenderItem }) => {
-    if (__DEV__ || mobileDebugEnabled()) recordMobileMessageRenderItem();
-    return (
-      <DisclosureRow rowKey={item.key}>
-        <SidebarRowLayout />
-        <RenderListItemView
-          actions={actions}
-          companionTurnContinuation={companionContinuationKeys.has(item.key)}
-          focused={item.key === focusedItemKey}
-          item={item}
-        />
-      </DisclosureRow>
-    );
-  }, [actions, focusedItemKey, companionContinuationKeys]);
+  const renderMessageItem = useMemo(
+    () => createMessageItemRenderer({ actions, companionContinuationKeys, focusedItemKey }),
+    [actions, focusedItemKey, companionContinuationKeys],
+  );
   const messageListExtraData = useMemo(
     () => ({
       ...buildMobileMessageListExtraData(

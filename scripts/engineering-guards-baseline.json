@@ -288,6 +288,9 @@
       "apps/mobile/app/retro-skin-preview.tsx": 1,
       "apps/mobile/src/platform/chrome/HomeStackHeader.tsx": 1,
       "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx": 1
+    },
+    "mobileCallbackOnLiveTaskState": {
+      "apps/mobile/app/sessions/[sessionId].tsx": 2
     }
   }
 }

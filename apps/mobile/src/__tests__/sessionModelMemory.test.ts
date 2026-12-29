@@ -189,8 +189,8 @@ function effortControl(state: Record<string, unknown> = {}) {
     activeSessionModelGroupBinding: null, sessionHostModelGroupsPayload: null,
     composerPluginEngine: null, pluginEngineTask: false, pluginEngineSwitchIntent: null,
     pluginEngineTargetIsRemote: false, pluginEngineTargetId: null,
-    runControlAction: applied, writeSessionAgentSwitchIntent: applied, selectComposerPluginEngine: applied,
-    updatePendingRouteDeferredEffort: applied,
+    stableRunControlAction: applied, stableWriteSessionAgentSwitchIntent: applied, stableSelectComposerPluginEngine: applied,
+    stableUpdatePendingRouteDeferredEffort: applied,
     resolvePluginEngineEffort, PLUGIN_ENGINE_DEFAULT_MODEL, isModelSetSuperseded, rememberModelChoice,
     remoteAgentModelMemoryFor: otherComputerMemory.remoteAgentModelMemoryFor,
     sessionModelMemory: makeSessionModelMemory('mac', send),
@@ -259,7 +259,7 @@ describe('the effort and speed control beside the input box', () => {
   });
 
   it.each([
-    ['the computer did not apply it', { runControlAction: async () => false }],
+    ['the computer did not apply it', { stableRunControlAction: async () => false }],
     ['a custom route runs the task', customRouteTask],
   ])('remembers nothing when %s', async (_name, state) => {
     const { control, send } = effortControl(state);
