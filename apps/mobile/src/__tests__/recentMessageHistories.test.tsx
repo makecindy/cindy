@@ -208,8 +208,8 @@ const topicTurn = companionProcessItems(buildMobileMessageRenderItems([
     content: { ok: true, target_session_id: 'topic', target_title: 'Notes', wake_kind: 'resumed' } },
 ].map((row, index) => ({ ...row, clientId: row.id, sessionId: 'a', createdAt: new Date(Date.UTC(2026, 11, 1) + index * 1000).toISOString() }))), false);
 const NO_HIDDEN_STARTS = new Set<string>();
-function SilentTurnRoute({ id, botId = id }: { id: string; botId?: string }) {
-  const { items, control, noteTopics } = useCompanionSilentTurns({ items: topicTurn, hiddenTurnStarts: NO_HIDDEN_STARTS, enabled: true,
+function SilentTurnRoute({ id, botId = id, sharing = false }: { id: string; botId?: string; sharing?: boolean }) {
+  const { items, control, noteTopics } = useCompanionSilentTurns({ items: topicTurn, hiddenTurnStarts: NO_HIDDEN_STARTS, enabled: !sharing,
     scope: companionChatScope(1, 'pc', id), onScreen: true, detached: false, accountGeneration: 1, deviceId: 'pc' });
   const props = { items, silentTurns: control, onCompanionTopics: noteTopics,
     companionThreadOptions: { deviceId: 'pc', deviceName: 'PC', sessionId: id, botId, enabled: true, avatar: null } };
@@ -516,11 +516,11 @@ describe('resident five-task message lists outside route lifetimes', () => {
   });
   describe('a companion chat whose turn lives on in a topic', () => {
     const FOLDED = ['message', 'silent_turns'];
-    const visit = (id: string | null, botId = id ?? '') => {
+    const visit = (id: string | null, botId = id ?? '', sharing = false) => {
       state.onTask = id !== null;
       return act(async () => {
         if (id) remember(id);
-        root.render(<RecentMessageHistoriesProvider>{id ? <SilentTurnRoute key={id} id={id} botId={botId} /> : <p>Home</p>}</RecentMessageHistoriesProvider>);
+        root.render(<RecentMessageHistoriesProvider>{id ? <SilentTurnRoute key={id} id={id} botId={botId} sharing={sharing} /> : <p>Home</p>}</RecentMessageHistoriesProvider>);
       });
     };
     const answerQueries = async () => {
@@ -561,6 +561,51 @@ describe('resident five-task message lists outside route lifetimes', () => {
       state.focused = true;
       await visit('a');
       for (const rows of drawnRows) expect(rows).toEqual(FOLDED);
+    });
+    it('shows every row while messages are picked for sharing after a trip to another page', async () => {
+      await visit('a');
+      await answerQueries();
+      state.focused = false;
+      await visit('a');
+      state.focused = true;
+      await visit('a');
+      expect(drawnRows.at(-1)).toEqual(FOLDED);
+      await visit('a', 'a', true);
+      expect(drawnRows.at(-1)).toEqual(topicTurn.map(item => item.type));
+      await visit('a');
+      expect(drawnRows.at(-1)).toEqual(FOLDED);
+    });
+    describe('the rows folded while away', () => {
+      type HistoryProps = Parameters<typeof SessionMessageHistory>[0];
+      const rows = (type: string) => [{ type, key: type }] as unknown as HistoryProps['items'];
+      const control = () => ({ leave: () => rows('silent_turns') }) as unknown as NonNullable<HistoryProps['silentTurns']>;
+      const opened = rows('opened');
+      const first = control();
+      const draw = (items: HistoryProps['items'], silentTurns: HistoryProps['silentTurns']) => act(async () => {
+        remember('a');
+        const props = { items, silentTurns, companionThreadOptions: { enabled: false } } as unknown as HistoryProps;
+        root.render(<RecentMessageHistoriesProvider><RecentMessageHistories activeKey={key('a')}>
+          <SessionMessageHistory {...props} />
+        </RecentMessageHistories></RecentMessageHistoriesProvider>);
+      });
+      beforeEach(async () => {
+        await draw(opened, first);
+        state.focused = false;
+        await draw(opened, first);
+        state.focused = true;
+        await draw(opened, first);
+        expect(drawnRows.at(-1)).toEqual(['silent_turns']);
+      });
+      it.each([
+        ['the page published other rows', rows('newer'), first],
+        ['folding was off', opened, undefined],
+        ['another page took over', opened, control()],
+      ])('are gone for good once %s', async (_case, items, silentTurns) => {
+        await draw(items, silentTurns);
+        expect(drawnRows.at(-1)).toEqual([items[0]!.type]);
+        await draw(opened, first);
+        expect(drawnRows.at(-1)).toEqual(['opened']);
+      });
     });
     it('does not change while the app is in the background', async () => {
       await visit('a');

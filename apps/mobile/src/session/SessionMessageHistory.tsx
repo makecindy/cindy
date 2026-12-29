@@ -51,21 +51,24 @@ function CompanionThreadsObserver({
 }
 
 type RendererProps = ComponentProps<typeof MessageRenderer>;
+type FoldedAway = { leave: () => RendererProps['items']; from: RendererProps['items']; items: RendererProps['items'] };
 
 function useItemsFoldedAway(items: RendererProps['items'], silentTurns: RendererProps['silentTurns']): RendererProps['items'] {
   const visible = useMessageHistoryVisible();
   const leave = silentTurns?.leave;
-  const [away, setAway] = useState<{ from: RendererProps['items']; items: RendererProps['items'] } | null>(null);
+  const [away, setAway] = useState<FoldedAway | null>(null);
   const itemsRef = useRef(items);
   itemsRef.current = items;
   useEffect(() => {
     if (visible || !leave) return;
-    const fold = () => setAway({ from: itemsRef.current, items: leave() });
+    const fold = () => setAway({ leave, from: itemsRef.current, items: leave() });
     if (Platform.OS !== 'ios') return fold();
     const timer = setTimeout(fold, IOS_LEAVING_TRANSITION_MS);
     return () => clearTimeout(timer);
   }, [visible, leave]);
-  return away && away.from === items ? away.items : items;
+  const current = away && away.leave === leave && away.from === items ? away : null;
+  if (away !== current) setAway(current);
+  return current ? current.items : items;
 }
 
 export function SessionMessageHistory({ companionThreadOptions, onCompanionTopics, ...props }: Omit<ComponentProps<typeof MessageRenderer>, 'companionThreads'> & {
