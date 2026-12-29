@@ -2816,20 +2816,35 @@ const MINIMAX_RESPONSES_UPSTREAMS: ReadonlySet<string> = new Set([
   'https://api.minimax.io/v1',
 ]);
 
-function isMiniMaxResponsesSession(ctx: RequestTransformCtx, requestModel: string): boolean {
+function isMiniMaxResponsesSession(
+  ctx: RequestTransformCtx,
+  requestModel: string,
+  frozenCustomProviderRoutes?: readonly CodexCustomProviderRoute[],
+): boolean {
   const providerId = providerContextForRequest(ctx.headers, requestModel).providerId;
-  if (!providerId) return false;
-  const upstream = getActiveCatalog().providers.find((provider) => provider.id === providerId)
-    ?.routing.codex?.upstream.replace(/\/+$/, '');
+  const catalogUpstream = providerId
+    ? getActiveCatalog().providers.find((provider) => provider.id === providerId)?.routing.codex?.upstream
+    : undefined;
+  const customRoute = frozenCustomProviderRoutes?.find((route) => (
+    providerId !== null
+      ? route.providerId === providerId
+      : route.responseModels.includes(requestModel)
+        || Object.hasOwn(route.responseRoutingByModel, requestModel)
+  ));
+  const upstream = (catalogUpstream
+    ?? customRoute?.responseRoutingByModel[requestModel]?.upstream
+    ?? customRoute?.routing.upstream)?.replace(/\/+$/, '');
   return upstream !== undefined && MINIMAX_RESPONSES_UPSTREAMS.has(upstream);
 }
 
-function createMiniMaxResponsesCompatTransform(): RequestTransform {
+function createMiniMaxResponsesCompatTransform(
+  frozenCustomProviderRoutes?: readonly CodexCustomProviderRoute[],
+): RequestTransform {
   return (body, ctx) => {
     if (
       !isPlainObject(body)
       || typeof body.model !== 'string'
-      || !isMiniMaxResponsesSession(ctx, body.model)
+      || !isMiniMaxResponsesSession(ctx, body.model, frozenCustomProviderRoutes)
     ) return null;
     return normalizeMiniMaxResponsesRequest(body);
   };
@@ -3976,18 +3991,19 @@ function resolveCodexCustomProviderRoutingDecision(
             && !isProviderRouteMutationInProgress(childRoute.providerId)
             && getProviderRouteCredentialRevision(childRoute.providerId) === subagentCredentialRevisions.get(childRoute);
           if (!current()) return unresolvedCollabSpawnRouteDecision();
-          const crossesProvider = childRoute.providerId !== parentRoute.providerId;
-          const decision = crossesProvider
+          const needsBridge = childRoute.providerId !== parentRoute.providerId
+            || !parentRoute.responseModels.includes(childRoute.catalogModel);
+          const decision = needsBridge
             ? createModelRoutingTransform(frozenAuthInjection, frozenCustomProviderRoutes, sourceHostAlive)(
                 body, { ...ctx, url: '/responses' },
               )
             : resolveCodexCustomProviderRoutingDecision(transformed, ctx, frozenCustomProviderRoutes);
           return Promise.resolve(decision).then((resolved) => {
             if (!resolved || !current()) return unresolvedCollabSpawnRouteDecision();
-            const useProviderTransforms = crossesProvider && Boolean(onCrossProviderChildAuthorized);
+            const useProviderTransforms = needsBridge && Boolean(onCrossProviderChildAuthorized);
             if (useProviderTransforms) onCrossProviderChildAuthorized!(ctx);
             return {
-              ...(crossesProvider ? { pathOverride: '/responses' } : {}),
+              ...(needsBridge ? { pathOverride: '/responses' } : {}),
               ...resolved,
               dispatchGenerationValid: () => current() && (resolved.dispatchGenerationValid?.() ?? true),
               ...(useProviderTransforms ? {} : { transformRequestBody: async (raw, transformCtx) => {
@@ -4319,6 +4335,8 @@ function createTransformRequestChain(
     execAdapter.releaseResponse(requestId);
   };
   namespacedResponsesTransforms.add(execFunctionAdapterTransform);
+  const miniMaxResponsesCompatTransform = createMiniMaxResponsesCompatTransform(frozenCustomProviderRoutes);
+  namespacedResponsesTransforms.add(miniMaxResponsesCompatTransform);
   const transforms: RequestTransform[] = [
     createArmedHttpRecoveryStripTransform(),
     createActiveStripTransform({
@@ -4361,7 +4379,7 @@ function createTransformRequestChain(
     createXaiResponsesCompatTransform(pricing),
     createGatewayGrokResponsesCompatTransform(frozenAuthInjection),
     createByteDanceSeedResponsesCompatTransform(),
-    createMiniMaxResponsesCompatTransform(),
+    miniMaxResponsesCompatTransform,
     createProviderModelRewriteTransform(frozenAuthInjection),
     providerRequestTransform,
     createArmedHttpRecoveryStripTransform(true),
