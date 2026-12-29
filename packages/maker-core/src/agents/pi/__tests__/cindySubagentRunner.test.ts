@@ -189,6 +189,7 @@ async function makeFixture(options: {
   gateFinishOnPidCount?: number;
   poisonResultPath?: boolean;
   profilePrompt?: string;
+  proxySessionAuth?: boolean;
   keepEventLoopAlive?: boolean;
   echoSteer?: boolean;
   legacyBridge?: boolean;
@@ -687,6 +688,7 @@ process.stdin.on('end', () => {
       tools: 'read,grep,find,ls',
       profilePrompt: options.profilePrompt ?? 'fixture prompt',
       provider: 'fixture',
+      ...(options.proxySessionAuth ? { proxySessionAuth: true } : {}),
       model: 'fixture-model',
       thinking: 'high',
       cwd: root,
@@ -2756,6 +2758,74 @@ describe('Cindy durable PI Subagent runner', () => {
         return run?.state === 'stopped' ? run : null;
       });
       await waitForClose(fixture.child, fixture.stderr);
+    });
+
+    it('does not rewrite status.json for each parallel task completion', async () => {
+      const outputText = 'parallel result '.repeat(2_048);
+      const fixture = await makeFixture({
+        tasks: 4,
+        concurrency: 4,
+        gateFinishOnPidCount: 4,
+        outputText,
+        instrumentFs: true,
+        timeoutMs: 30_000,
+      });
+      const completed = await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        return run?.state === 'completed' ? run : null;
+      }, undefined, 'all parallel tasks to complete');
+      await waitForClose(fixture.child, fixture.stderr);
+      expect(completed.tasks).toHaveLength(4);
+      expect(completed.tasks.every((task) => task.status === 'completed' && task.output === outputText)).toBe(true);
+      const metrics = await readFsMetrics(fixture.fsMetricsFile);
+      const statusFsyncs = metrics.filter((entry) => entry.op === 'fsync' && entry.target?.includes('status.json.tmp-')).length;
+      const statusRenames = metrics.filter((entry) => entry.op === 'rename' && entry.to?.endsWith('status.json')).length;
+      expect(statusRenames).toBeLessThanOrEqual(4);
+      expect(statusFsyncs).toBe(statusRenames);
+    });
+
+    it('does not rewrite status.json for each parallel task rejected at launch', async () => {
+      const fixture = await makeFixture({
+        tasks: 4,
+        concurrency: 4,
+        profilePrompt: 'profile prompt. '.repeat(process.platform === 'win32' ? 3_000 : 9_000),
+        instrumentFs: true,
+      });
+      const failed = await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        return run?.state === 'failed' ? run : null;
+      }, undefined, 'all oversized parallel tasks to be rejected');
+      await waitForClose(fixture.child, fixture.stderr);
+      expect(failed.tasks).toHaveLength(4);
+      expect(failed.tasks.every((task) => task.status === 'failed' && /spawn budget/i.test(task.error ?? ''))).toBe(true);
+      expect(await readCommandsIfPresent(fixture.commandsFile)).toBeNull();
+      const metrics = await readFsMetrics(fixture.fsMetricsFile);
+      const statusFsyncs = metrics.filter((entry) => entry.op === 'fsync' && entry.target?.includes('status.json.tmp-')).length;
+      const statusRenames = metrics.filter((entry) => entry.op === 'rename' && entry.to?.endsWith('status.json')).length;
+      expect(statusRenames).toBeLessThanOrEqual(2);
+      expect(statusFsyncs).toBe(statusRenames);
+    });
+
+    it('does not rewrite status.json for each parallel task failing proxy authentication', async () => {
+      const fixture = await makeFixture({
+        tasks: 4,
+        concurrency: 4,
+        proxySessionAuth: true,
+        instrumentFs: true,
+      });
+      const failed = await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        return run?.state === 'failed' ? run : null;
+      }, undefined, 'all parallel tasks to fail proxy authentication');
+      await waitForClose(fixture.child, fixture.stderr);
+      expect(failed.tasks).toHaveLength(4);
+      expect(failed.tasks.every((task) => task.status === 'failed' && /proxy authentication/i.test(task.error ?? ''))).toBe(true);
+      expect(await readCommandsIfPresent(fixture.argsFile)).toBeNull();
+      const metrics = await readFsMetrics(fixture.fsMetricsFile);
+      const statusFsyncs = metrics.filter((entry) => entry.op === 'fsync' && entry.target?.includes('status.json.tmp-')).length;
+      const statusRenames = metrics.filter((entry) => entry.op === 'rename' && entry.to?.endsWith('status.json')).length;
+      expect(statusRenames).toBeLessThanOrEqual(2);
+      expect(statusFsyncs).toBe(statusRenames);
     });
 
     it.each(['partial', 'zero', 'open'] as const)('keeps complete transcript lines after a transient %s write fault', async (fault) => {

@@ -1063,11 +1063,7 @@ function main() {
         task.status = 'failed';
         task.error = 'Subagent proxy authentication failed closed: ' + String(error);
         task.endedAt = Date.now();
-        if (tasks.some(function (entry) { return entry.status === 'running' || entry.status === 'queued'; })) {
-          flushStatusNow();
-        } else {
-          scheduleStatus();
-        }
+        scheduleStatus();
         resolve();
         return;
       }
@@ -1119,11 +1115,7 @@ function main() {
         task.error = 'Subagent command line exceeds the platform spawn budget ('
           + argvUnits + ' > ' + SPAWN_ARGV_BUDGET + ').';
         task.endedAt = Date.now();
-        if (tasks.some(function (entry) { return entry.status === 'running' || entry.status === 'queued'; })) {
-          flushStatusNow();
-        } else {
-          scheduleStatus();
-        }
+        scheduleStatus();
         resolve();
         return;
       }
@@ -1180,11 +1172,7 @@ function main() {
           task.status = 'failed';
           task.error = stderr.trim().slice(-4000) || ('PI child exited with code ' + String(code) + (signal ? ' (' + signal + ')' : ''));
         }
-        if (tasks.some(function (entry) { return entry.status === 'running' || entry.status === 'queued'; })) {
-          flushStatusNow();
-        } else {
-          scheduleStatus();
-        }
+        scheduleStatus();
         resolve();
       }
 
