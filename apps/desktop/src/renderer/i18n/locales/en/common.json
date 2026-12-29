@@ -17707,7 +17707,7 @@
         "remoteOffline": "{{device}} is offline. Bring it online and try again.",
         "remoteControlOff": "{{device}} does not allow remote control.",
         "remoteMainTaskUnavailable": "The target buddy’s main session is unavailable. Open {{target}} on {{device}}, then try again.",
-        "remoteModelUnavailable": "Set an available default buddy model on {{device}}, then try again.",
+        "remoteModelUnavailable": "On {{device}}, go to Providers → Smart routing → Buddy models. Choose an available default model, then try copying the buddy again.",
         "cindyBlocked": "Default Cindy identity cannot be copied across computers.",
         "failed": "Could not copy “{{name}}” configuration to {{device}}. Try again.",
         "partialRemoteCreate": "Created “{{createdName}}” on “{{device}}”, but applying its settings failed. Confirm below to retry updating it."

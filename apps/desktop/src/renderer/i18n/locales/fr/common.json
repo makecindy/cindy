@@ -17897,7 +17897,7 @@
         "remoteOffline": "{{device}} est hors ligne. Remettez-le en ligne puis réessayez.",
         "remoteControlOff": "{{device}} n’autorise pas le contrôle à distance.",
         "remoteMainTaskUnavailable": "La tâche principale de l’ami sélectionné est indisponible. Ouvrez {{target}} sur {{device}}, puis réessayez.",
-        "remoteModelUnavailable": "Définissez un modèle par défaut disponible sur {{device}}, puis réessayez.",
+        "remoteModelUnavailable": "Sur « {{device}} », ouvrez Fournisseurs → Routage intelligent → Modèles des amis. Choisissez un modèle par défaut disponible, puis réessayez de copier l’ami.",
         "cindyBlocked": "L’identité Cindy par défaut ne peut pas être copiée vers un autre ordinateur.",
         "failed": "Impossible de copier la configuration de « {{name}} » vers {{device}}.",
         "partialRemoteCreate": "« {{createdName}} » a été créé sur « {{device}} », mais l’application des paramètres a échoué. Confirmez ci-dessous pour réessayer la mise à jour."

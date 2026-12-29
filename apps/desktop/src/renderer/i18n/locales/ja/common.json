@@ -17592,7 +17592,7 @@
         "remoteOffline": "{{device}} はオフラインです。オンラインにしてから再試行してください。",
         "remoteControlOff": "{{device}} ではリモート操作が許可されていません。",
         "remoteMainTaskUnavailable": "コピー先の仲間のメインタスクを利用できません。{{device}} で「{{target}}」を開いてから、もう一度お試しください。",
-        "remoteModelUnavailable": "{{device}} で利用可能な既定モデルを設定してから再試行してください。",
+        "remoteModelUnavailable": "「{{device}}」で「プロバイダー → スマートルーティング → 仲間のモデル」を開きます。利用可能な既定のモデルを選んでから、もう一度仲間をコピーしてください。",
         "cindyBlocked": "既定の Cindy アイデンティティは別のパソコンへコピーできません。",
         "failed": "「{{name}}」の設定を {{device}} にコピーできませんでした。再試行してください。",
         "partialRemoteCreate": "「{{device}}」に「{{createdName}}」を作成しましたが、設定の適用に失敗しました。下で確定して更新を再試行してください。"
