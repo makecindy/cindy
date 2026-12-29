@@ -317,6 +317,7 @@ import {
   piDoneUsageSnapshot,
   piSubagentUsage,
   piTurnUsageOf,
+  type PiRequestModelLimits,
   type PiTranslateContext,
 } from './translator.js';
 import {
@@ -1708,10 +1709,11 @@ type PiCompactionModelOverride = { reserveTokens: number; keepRecentTokens?: num
 type PiCompactionModelOverrides = Record<string, PiCompactionModelOverride>;
 function piCompactionModelOverride(window: number, reserveTokens: number): PiCompactionModelOverride {
   const threshold = window - reserveTokens;
+  const keepRecentTokens = Math.floor(threshold / 2);
   return {
     reserveTokens,
-    ...(threshold > 0 && threshold <= PI_NATIVE_DEFAULT_KEEP_RECENT_TOKENS
-      ? { keepRecentTokens: Math.floor(threshold / 2) }
+    ...(threshold > 0 && keepRecentTokens < PI_NATIVE_DEFAULT_KEEP_RECENT_TOKENS
+      ? { keepRecentTokens }
       : {}),
   };
 }
@@ -4072,6 +4074,9 @@ export class PiAgent extends BaseAgent {
     ctx.getPriceVariant = opts.getPriceVariant;
     ctx.resolveUsagePriceVariant = opts.resolveUsagePriceVariant;
     ctx.workingContextWindow = startupWorkingContextWindow;
+    ctx.maxOutputTokens = nativeModel?.maxTokens
+      ?? selectedRuntimeModel?.maxOutputTokens
+      ?? publicRuntimeModel?.maxOutputTokens;
     const contextModeRoot = findContextModePackageRoot([
       ...nativePackageRoots,
       ...managedPackageResources.packageRoots,
@@ -4599,14 +4604,43 @@ export class PiAgent extends BaseAgent {
         if (control !== activeModelRequestControl || internalExpired(subagent)) throw new Error('Model request control expired');
         if (!subagent && result.skip) {
           if (ctx.pendingModelRequest === requestIdentity) ctx.pendingModelRequest = undefined;
+          ctx.pendingDispatchedRequestLimits = undefined;
           markPiHostAbortRequested(ctx);
         }
-        if (!result.route) return result;
+        const payloadMaxTokens = (request: Record<string, unknown> | undefined): number | undefined => {
+          const raw = request?.max_completion_tokens ?? request?.max_tokens;
+          return typeof raw === 'number' && Number.isSafeInteger(raw) && raw > 0 ? raw : undefined;
+        };
+        if (!result.route) {
+          if (!subagent && !result.skip) {
+            const resolvedLimits = ctx.resolveRequestModelLimits?.(input.provider, input.model);
+            const requestedMax = input.phase === 'payload'
+              ? payloadMaxTokens(result.request ?? input.request)
+              : undefined;
+            const cappedMaxOutput = requestedMax !== undefined && resolvedLimits?.maxOutputTokens !== undefined
+              ? Math.min(requestedMax, resolvedLimits.maxOutputTokens)
+              : requestedMax ?? resolvedLimits?.maxOutputTokens;
+            if (resolvedLimits || cappedMaxOutput !== undefined) {
+              ctx.pendingDispatchedRequestLimits = {
+                ...(resolvedLimits ?? {}),
+                provider: input.provider,
+                model: input.model,
+                ...(cappedMaxOutput !== undefined ? { maxOutputTokens: cappedMaxOutput } : {}),
+              };
+            }
+          }
+          return result;
+        }
         const route = result.route;
         const target = nativeProviderForSource(route.providerId);
         if (!target && !['xd', PI_PROVIDER_ID].includes(route.providerId)) throw new Error('Requested provider is unavailable');
         const provider = target?.id ?? PI_PROVIDER_ID;
-        return { ...result, route: { provider, model: resolveWireModel(provider, route.model),
+        const wireModel = resolveWireModel(provider, route.model);
+        if (!subagent && !result.skip) {
+          const resolvedLimits = ctx.resolveRequestModelLimits?.(provider, wireModel);
+          if (resolvedLimits) ctx.pendingDispatchedRequestLimits = resolvedLimits;
+        }
+        return { ...result, route: { provider, model: wireModel,
           ...(route.effort ? { thinkingLevel: route.effort === 'ultra' || route.effort === 'persistent' ? 'max' : route.effort } : {}),
           ...(route.fastMode !== undefined ? { fastMode: route.fastMode === true } : {}),
         } };
@@ -5106,7 +5140,7 @@ export class PiAgent extends BaseAgent {
       sessionRpcChain = run.then(() => undefined, () => undefined);
       return run.finally(() => { hostOperationsInFlight -= 1; });
     };
-    type ObservedPiModel = { provider: string; wireModel: string; contextWindow?: number };
+    type ObservedPiModel = { provider: string; wireModel: string; contextWindow?: number; maxTokens?: number };
     const parseObservedPiModel = (data: unknown): ObservedPiModel | undefined => {
       const model = (data as { model?: unknown } | null | undefined)?.model;
       if (!model || typeof model !== 'object') return undefined;
@@ -5118,11 +5152,15 @@ export class PiAgent extends BaseAgent {
       if (!observedProvider || !wireModel || observedProvider === PI_RUNTIME_ROUTER_PROVIDER_ID) return undefined;
       if (observedProvider !== PI_PROVIDER_ID && !nativeProviderById.has(observedProvider)) return undefined;
       const contextWindow = (model as { contextWindow?: unknown }).contextWindow;
+      const maxTokens = (model as { maxTokens?: unknown }).maxTokens;
       return {
         provider: observedProvider,
         wireModel,
         ...(typeof contextWindow === 'number' && Number.isSafeInteger(contextWindow) && contextWindow > 0
           ? { contextWindow }
+          : {}),
+        ...(typeof maxTokens === 'number' && Number.isSafeInteger(maxTokens) && maxTokens > 0
+          ? { maxTokens }
           : {}),
       };
     };
@@ -5145,8 +5183,78 @@ export class PiAgent extends BaseAgent {
       provider !== PI_PROVIDER_ID
         ? resolveSourceProvider(provider)
         : opts.providerId ?? (model.startsWith('chatgpt/') ? 'openai' : model.startsWith('xai/') ? 'xai' : null);
+    const resolveCatalogPiModelLimits = (
+      provider: string,
+      wireModel: string,
+    ): PiRequestModelLimits => {
+      if (provider === PI_PROVIDER_ID) {
+        const gatewaySource = isExplicitPiGatewayProviderId(mutableProviderId) ? mutableProviderId : 'xd';
+        const runtimeModel = this.deps.resolvePiGatewayModelDescriptor?.(gatewaySource, wireModel)
+          ?? this.deps.resolvePiRuntimeModelDescriptor?.(gatewaySource, wireModel)
+          ?? this.deps.resolvePiRuntimeModelDescriptor?.(undefined, wireModel)
+          ?? this.capabilities.availableModels.find((candidate) => candidate.id === wireModel)
+          ?? (retainedLiveGatewayModel?.id === wireModel ? retainedLiveGatewayModel : undefined);
+        if (!runtimeModel) {
+          return { provider, model: wireModel, contextWindow: 0, workingContextWindow: undefined, maxOutputTokens: undefined };
+        }
+        const workingContextWindow = effectiveWorkingContextWindow(gatewaySource, runtimeModel.id);
+        const contextWindow = Math.max(
+          runtimeModel.contextWindow,
+          this.deps.resolveModelContextLimit?.(gatewaySource, runtimeModel.id) ?? 0,
+        );
+        const maxOutputTokens = runtimeModel.maxOutputTokens && runtimeModel.maxOutputTokens > 0
+          ? runtimeModel.maxOutputTokens
+          : piMaxTokensFallback(runtimeModel.contextWindow);
+        return { provider, model: wireModel, contextWindow, workingContextWindow, maxOutputTokens };
+      }
+      const native = nativeProviderById.get(provider);
+      if (!native) {
+        return { provider, model: wireModel, contextWindow: 0, workingContextWindow: undefined, maxOutputTokens: undefined };
+      }
+      const catalogModel = catalogModelForObservedWire(provider, wireModel);
+      const source = sourceProviderForObservedModel(provider, catalogModel);
+      const nativeSpec = native.models.find((candidate) =>
+        (candidate.wireId ?? candidate.id) === wireModel || candidate.id === catalogModel,
+      );
+      const learnedContextWindow = !remote && sessionRuntimeBinaryPath && nativeSpec?.contextWindow === undefined
+        ? this.inheritedNativeContextWindows.get(
+            this.inheritedNativeContextWindowKey(sessionRuntimeBinaryPath, provider, wireModel),
+          )
+        : undefined;
+      const runtimeFallback = this.deps.resolvePiRuntimeModelDescriptor?.(source ?? provider, catalogModel)
+        ?? this.capabilities.availableModels.find((candidate) => candidate.id === catalogModel);
+      const baseContextWindow = nativeSpec?.contextWindow && nativeSpec.contextWindow > 0
+        ? nativeSpec.contextWindow
+        : learnedContextWindow
+          ?? runtimeFallback?.contextWindow
+          ?? (nativeSpec && !native.inheritModels ? 128_000 : undefined);
+      if (baseContextWindow === undefined) {
+        return { provider, model: wireModel, contextWindow: 0, workingContextWindow: undefined, maxOutputTokens: undefined };
+      }
+      const workingContextWindow = effectiveWorkingContextWindow(source, catalogModel);
+      const contextWindow = Math.max(
+        baseContextWindow,
+        this.deps.resolveModelContextLimit?.(source ?? provider, catalogModel) ?? 0,
+      );
+      const maxOutputTokens = nativeSpec?.maxTokens && nativeSpec.maxTokens > 0
+        ? nativeSpec.maxTokens
+        : runtimeFallback?.maxOutputTokens && runtimeFallback.maxOutputTokens > 0
+          ? runtimeFallback.maxOutputTokens
+          : piMaxTokensFallback(contextWindow);
+      return { provider, model: wireModel, contextWindow, workingContextWindow, maxOutputTokens };
+    };
+    let sessionModelLimitsReconciled = true;
     const reconcileObservedPiModel = (observed: ObservedPiModel): boolean => {
-      if (observed.provider === mutablePiProviderId && observed.wireModel === mutableWireModel) return false;
+      if (observed.provider === mutablePiProviderId && observed.wireModel === mutableWireModel) {
+        if (!sessionModelLimitsReconciled && observed.contextWindow !== undefined) {
+          const catalogLimits = resolveCatalogPiModelLimits(observed.provider, observed.wireModel);
+          ctx.contextWindow = observed.contextWindow;
+          ctx.workingContextWindow = effectiveWorkingContextWindow(mutableProviderId, mutableModel);
+          ctx.maxOutputTokens = observed.maxTokens ?? catalogLimits.maxOutputTokens;
+          sessionModelLimitsReconciled = true;
+        }
+        return false;
+      }
       const previous = { model: mutableModel, wireModel: mutableWireModel, provider: mutablePiProviderId };
       const model = catalogModelForObservedWire(observed.provider, observed.wireModel);
       mutableModel = model;
@@ -5157,9 +5265,20 @@ export class PiAgent extends BaseAgent {
       }
       activeEffortSnapshot = resolveAppliedEffortSnapshot(observed.provider, model);
       setPiTranslateModel(ctx, observed.wireModel);
+      const catalogLimits = resolveCatalogPiModelLimits(observed.provider, observed.wireModel);
       if (observed.contextWindow !== undefined) {
         ctx.contextWindow = observed.contextWindow;
         ctx.workingContextWindow = effectiveWorkingContextWindow(mutableProviderId, model);
+        ctx.maxOutputTokens = observed.maxTokens ?? catalogLimits.maxOutputTokens;
+        sessionModelLimitsReconciled = true;
+      } else if (catalogLimits.contextWindow && catalogLimits.contextWindow > 0) {
+        ctx.contextWindow = catalogLimits.contextWindow;
+        ctx.workingContextWindow = catalogLimits.workingContextWindow;
+        ctx.maxOutputTokens = catalogLimits.maxOutputTokens;
+        sessionModelLimitsReconciled = true;
+      } else {
+        ctx.maxOutputTokens = undefined;
+        sessionModelLimitsReconciled = false;
       }
       if (subagentRoutingEnabled) {
         void writeSubagentRuntimeFile({ model: observed.wireModel, provider: observed.provider })
@@ -5208,6 +5327,23 @@ export class PiAgent extends BaseAgent {
       const observed = parseObservedPiModel({ model: { provider: candidate.provider, id: candidate.model } });
       if (observed) reconcileObservedPiModel(observed);
     };
+    const resolvePiModelLimits = (
+      provider: string | undefined,
+      wireModel: string | undefined,
+    ): PiRequestModelLimits | undefined => {
+      if (!provider || !wireModel) return undefined;
+      if (sessionModelLimitsReconciled && provider === mutablePiProviderId && wireModel === mutableWireModel) {
+        return {
+          provider,
+          model: wireModel,
+          contextWindow: ctx.contextWindow,
+          workingContextWindow: ctx.workingContextWindow,
+          maxOutputTokens: ctx.maxOutputTokens,
+        };
+      }
+      return resolveCatalogPiModelLimits(provider, wireModel);
+    };
+    ctx.resolveRequestModelLimits = resolvePiModelLimits;
     const requestPiCompact = async (instructions?: string): Promise<ManualCompactResult> => {
       const command: Record<string, unknown> = { type: 'compact' };
       if (instructions && instructions.trim().length > 0) {
@@ -6713,10 +6849,14 @@ export class PiAgent extends BaseAgent {
       const stateData = (state.data ?? {}) as {
         sessionFile?: string | null;
         sessionId?: string;
-        model?: { contextWindow?: number } | null;
+        model?: { contextWindow?: number; maxTokens?: number } | null;
       };
       if (typeof stateData.model?.contextWindow === 'number' && stateData.model.contextWindow > 0) {
         ctx.contextWindow = stateData.model.contextWindow;
+        sessionModelLimitsReconciled = true;
+      }
+      if (typeof stateData.model?.maxTokens === 'number' && Number.isSafeInteger(stateData.model.maxTokens) && stateData.model.maxTokens > 0) {
+        ctx.maxOutputTokens = stateData.model.maxTokens;
       }
       if (runtimeCaptureStage === 'switch_session') {
         ctx.contextTokens = await restoreContextTokensFromTree();
@@ -7573,7 +7713,7 @@ export class PiAgent extends BaseAgent {
       try {
         const verified = await proc.request({ type: 'get_state' });
         const verifiedModel = (verified.data as {
-          model?: { provider?: unknown; id?: unknown; contextWindow?: unknown } | null;
+          model?: { provider?: unknown; id?: unknown; contextWindow?: unknown; maxTokens?: unknown } | null;
         } | undefined)?.model;
         if (!verified.success || verifiedModel?.provider !== provider || verifiedModel.id !== wireModel ||
             typeof verifiedModel.contextWindow !== 'number' ||
@@ -7596,6 +7736,12 @@ export class PiAgent extends BaseAgent {
         });
         ctx.contextWindow = verifiedWindow;
         ctx.workingContextWindow = effectiveWorkingContextWindow(effectiveProviderId, model);
+        ctx.maxOutputTokens = typeof verifiedModel.maxTokens === 'number'
+          && Number.isSafeInteger(verifiedModel.maxTokens)
+          && verifiedModel.maxTokens > 0
+          ? verifiedModel.maxTokens
+          : undefined;
+        sessionModelLimitsReconciled = true;
       } catch (error) {
         await terminateUnconfirmedCatalogReload(error);
       }

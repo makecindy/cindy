@@ -191,6 +191,7 @@ interface RuntimeState {
     preview?: GhostHarnessUsage;
     identityAtStart: string | null;
     engineGenAtStart: number;
+    failed?: boolean;
   }>;
   running: Map<string, Map<string, QuotaDispatch | undefined>>;
   pendingStarts: Map<string, { accountId: string; token: string; until: number }>;
@@ -1557,7 +1558,12 @@ function readStatusThenUsage(
   })();
 }
 
-async function readUsage(
+interface UsageReadOutcome {
+  usage: GhostHarnessUsage | null;
+  failed: boolean;
+}
+
+async function readUsageOutcome(
   state: RuntimeState,
   ref: { engineKey: string; ghostId: string; harnessId: string },
   accountId: string,
@@ -1565,10 +1571,10 @@ async function readUsage(
   firstReading = force === 'usage-only',
   canWrite: () => boolean = ALWAYS_WRITABLE,
   treatAsActive = false,
-): Promise<GhostHarnessUsage | null> {
+): Promise<UsageReadOutcome> {
   const engineGenAtStart = syncEngineGeneration(state, ref.engineKey);
   const engineAtStart = liveEngine(ref.engineKey);
-  if (!engineAtStart?.reportsUsage) return null;
+  if (!engineAtStart?.reportsUsage) return { usage: null, failed: false };
   const pooledAtStart = Boolean(engineAtStart.accounts?.methods.length);
   const key = accountKey(ref.engineKey, accountId);
   const epochAtStart = state.usageEpoch.get(key) ?? 0;
@@ -1591,12 +1597,12 @@ async function readUsage(
     const persisted = await readPersistedUsageSnapshot<GhostHarnessUsage>(persistKey, {
       validate: (value) => parseGhostHarnessUsage(value) ?? null,
     });
-    if (!isUsageContextCurrent()) return null;
+    if (!isUsageContextCurrent()) return { usage: null, failed: false };
     const snapAfterPersist = state.status.get(key);
     const identityAfterPersist = snapAfterPersist && !snapAfterPersist.failed
       ? usageSnapshotIdentity(ref.engineKey, snapAfterPersist.status)
       : null;
-    if (identityAfterPersist !== identityAtStart) return null;
+    if (identityAfterPersist !== identityAtStart) return { usage: null, failed: false };
     const currentCached = state.usage.get(key);
     matchedCached = currentCached && (currentCached.identity ?? null) === identityAtStart ? currentCached : undefined;
     if (!matchedCached && persisted && !blocksUsage(snapAfterPersist)) {
@@ -1604,14 +1610,16 @@ async function readUsage(
       state.usage.set(key, matchedCached);
     }
   }
-  if (!force && matchedCached && Date.now() - matchedCached.at < USAGE_FRESH_MS) return matchedCached.usage;
+  if (!force && matchedCached && Date.now() - matchedCached.at < USAGE_FRESH_MS) return { usage: matchedCached.usage, failed: false };
   const flight = state.usageFlights.get(key);
   if (flight && flight.identityAtStart !== null && flight.identityAtStart === identityAtStart
     && flight.engineGenAtStart === engineGenAtStart) {
-    return firstReading ? flight.firstReading : flight.complete;
+    const usage = await (firstReading ? flight.firstReading : flight.complete);
+    return { usage, failed: flight.failed === true };
   }
   const firstPreview = Promise.withResolvers<GhostHarnessUsage>();
   const planAtRequest = snapshotAtStart?.capacityPlan;
+  let pendingFlight: { failed?: boolean } | undefined;
   const read = (async () => {
     let timedOut = false;
     let failed = false;
@@ -1674,6 +1682,7 @@ async function readUsage(
       timedOut = false;
       failed = false;
     }
+    if (failed && usage === null) usage = matchedCached?.usage ?? null;
     const previousUsage = state.usage.get(key)?.usage ?? null;
     state.usage.set(key, {
       usage,
@@ -1699,13 +1708,33 @@ async function readUsage(
     }
     if (!!matchedCached?.timedOut !== timedOut || JSON.stringify(previousUsage) !== JSON.stringify(usage)) changed(ref.engineKey, 'usage');
     if (usage && probeResult && canWrite()) reconcileCoolingWithUsage(state, ref.engineKey, accountId, probeResult, readAt, canWrite);
+    if (pendingFlight) pendingFlight.failed = failed;
     return usage;
   })();
-  const pending = { complete: read, firstReading: Promise.race([read, firstPreview.promise]), identityAtStart, engineGenAtStart };
+  const pending = {
+    complete: read,
+    firstReading: Promise.race([read, firstPreview.promise]),
+    identityAtStart,
+    engineGenAtStart,
+    failed: false,
+  };
+  pendingFlight = pending;
   state.usageFlights.set(key, pending);
   void pending.firstReading.catch(() => {});
   void read.finally(() => { if (state.usageFlights.get(key) === pending) state.usageFlights.delete(key); }).catch(() => {});
-  return firstReading ? pending.firstReading : read;
+  return (firstReading ? pending.firstReading : read).then(usage => ({ usage, failed: pending.failed === true }));
+}
+
+async function readUsage(
+  state: RuntimeState,
+  ref: { engineKey: string; ghostId: string; harnessId: string },
+  accountId: string,
+  force: boolean | 'usage-only' = false,
+  firstReading = force === 'usage-only',
+  canWrite: () => boolean = ALWAYS_WRITABLE,
+  treatAsActive = false,
+): Promise<GhostHarnessUsage | null> {
+  return (await readUsageOutcome(state, ref, accountId, force, firstReading, canWrite, treatAsActive)).usage;
 }
 
 function modelQuotaUsage(
@@ -3069,8 +3098,11 @@ export async function readPluginEngineTaskUsage(
         return cached.usage;
       }
     }
-    const usage = await readUsage(state, ref, binding.accountId, options.forceRefresh === true, false, canWrite);
+    const outcome = await readUsageOutcome(state, ref, binding.accountId, options.forceRefresh === true, false, canWrite);
     assertOwner(state);
+    const usage = options.fallbackToOriginal !== true && outcome.failed && outcome.usage
+      ? { ...outcome.usage, readFailed: true as const }
+      : outcome.usage;
     let afterSnap = state.status.get(snapKey);
     if (usage !== null && (!afterSnap || afterSnap.failed || !isStatusFresh(afterSnap, Date.now()))) {
       await readStatusWithBudget(state, ref, binding.accountId, canWrite);
@@ -3120,9 +3152,11 @@ export async function readPluginEngineTaskUsage(
       return cached.usage;
     }
   }
-  const usage = await readUsage(state, ref, binding.accountId, options.forceRefresh === true, false, canWrite, treatAsActive);
+  const outcome = await readUsageOutcome(state, ref, binding.accountId, options.forceRefresh === true, false, canWrite, treatAsActive);
   assertOwner(state);
-  return usage;
+  return options.fallbackToOriginal !== true && outcome.failed && outcome.usage
+    ? { ...outcome.usage, readFailed: true }
+    : outcome.usage;
 }
 
 interface PluginEnginePoolAccountUsage {
