@@ -57,6 +57,9 @@ vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: () => false }));
 
 import { DmThreadTabBody } from '@/features/right-sidebar/plugins/dm-thread/DmThreadTabBody';
 import type { DmThreadTabState } from '@/features/bots/botGroupSidebarSession';
+import { BotDmThreadPanel } from '@/features/bots/BotDmThreadViews';
+import { getTabKind } from '@/features/right-sidebar/registry';
+import '@/features/right-sidebar/plugins/dm-thread';
 
 const root = { id: 'root-row', clientId: 'root', sessionId: 'canonical', role: 'user', content: 'Remote root question', createdAt: '2026-12-01T00:00:00Z' };
 const thread = {
@@ -182,6 +185,30 @@ describe('remote companion topic tab', () => {
     expect(h.localList).not.toHaveBeenCalled();
     expect(h.localEnsure).not.toHaveBeenCalled();
     expect(h.localAround).not.toHaveBeenCalled();
+  });
+
+  it('reads the name once when the tab title, the tab and the topic appear one after another', async () => {
+    const state = { ...restoredState, threadSessionId: 'named-topic' };
+    const context = ctx();
+    const Title = getTabKind('dm-thread')!.TabPillTitle;
+    const settle = () => act(async () => { for (let turn = 0; turn < 40; turn += 1) await Promise.resolve(); });
+    const steps = [
+      <Title key="title" state={state} sessionId="canonical" active={false} t={((key: string) => key) as never} />,
+      <DmThreadTabBody key="tab" state={state} ctx={context} active={false} />,
+      <BotDmThreadPanel key="topic" deviceId="home" bot={{ id: 'writer', name: 'Writer', avatar: null, avatarColor: null }}
+        rootSessionId="canonical" rootClientId="root" state={{ kind: 'ready', sessionId: 'named-topic' }}
+        mentions={[]} onRetry={() => undefined} onClose={() => undefined} />,
+    ];
+    const view = render(<>{steps.slice(0, 1)}</>);
+    await settle();
+    expect(view.container.textContent).toBe('Remote topic');
+    view.rerender(<>{steps.slice(0, 2)}</>);
+    await settle();
+    expect(h.patchState).toHaveBeenCalledWith({ title: 'Remote topic' });
+    view.rerender(<>{steps}</>);
+    await settle();
+    expect(document.querySelector('aside h2')?.textContent).toBe('Remote topic');
+    expect(invokeCalls('local-db:sessions:get', 'home')).toHaveLength(1);
   });
 
   it('does not recreate a missing topic if the tab hides during lookup', async () => {

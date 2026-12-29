@@ -1203,8 +1203,9 @@ describe('remote companion topic list', () => {
       notice('local-db:sessions:patched', { sessionId: id, patch: { title } });
       return sessions[id];
     };
-    const openEditor = async (title: string) => {
-      fireEvent.contextMenu(screen.getByText(title), { clientX: 20, clientY: 20 });
+    const openEditor = (title: string) => openEditorFor(screen.getByText(title));
+    const openEditorFor = async (target: Element) => {
+      fireEvent.contextMenu(target, { clientX: 20, clientY: 20 });
       fireEvent.click(await screen.findByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.rename' }));
       await screen.findByRole('textbox');
     };
@@ -1316,6 +1317,38 @@ describe('remote companion topic list', () => {
         expect(topicTitles()).toContain('Launch plan');
         await settle();
         expect(topicTitles()).toContain('Launch plan');
+      });
+    });
+
+    it('keeps a new name that had to be read back when an earlier list arrives afterwards', async () => {
+      await openWithTab();
+      await openEditorFor(row());
+      const listed = Promise.withResolvers<unknown[]>();
+      const opened = Promise.withResolvers<unknown>();
+      const saved = Promise.withResolvers<void>();
+      const invoke = h.invoke.getMockImplementation()!;
+      const topicReads = () => invokeCalls('local-db:sessions:get').filter(call => call[2][0] === 'older').length;
+      const [listReads, titleReads] = [reads(), topicReads()];
+      const names = () => [topicTitles(), tabTitle()];
+      h.invoke.mockImplementation(async (device: string, channel: string, args: unknown[]) =>
+        channel === 'local-db:sessions:get' && args[0] === 'older' && topicReads() === titleReads + 1 ? opened.promise : invoke(device, channel, args));
+      readSessions = () => listed.promise;
+      save = async (id, title) => { await saved.promise; sessions[id] = topicRow(id, { title }); return sessions[id]; };
+      const earlier = [sessions.older, sessions.newer];
+      await withClock(async (settle) => {
+        await push('local-db:messages:created', { sessionId: 'older' });
+        await settle();
+        act(() => h.relayStatus?.({ status: 'online' }));
+        expect([reads(), topicReads()]).toEqual([[listReads[0]! + 1, listReads[1]! + 1], titleReads + 1]);
+        await submit('Launch plan');
+        await act(async () => opened.resolve(earlier[0]));
+        await act(async () => saved.resolve());
+        expect(topicReads()).toBe(titleReads + 2);
+        expect(names()).toEqual([['Newer topic', 'Launch plan'], 'Launch plan']);
+        await act(async () => listed.resolve(earlier));
+        await settle();
+        expect(names()).toEqual([['Newer topic', 'Launch plan'], 'Launch plan']);
+        expect(reads()).toEqual([listReads[0]! + 1, listReads[1]! + 1]);
       });
     });
 

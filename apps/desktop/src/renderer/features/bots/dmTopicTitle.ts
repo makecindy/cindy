@@ -100,12 +100,15 @@ function readTitle(entry: TopicTitleEntry, force = false): Promise<void> {
       ? await window.electronAPI.deviceLink.invoke(entry.deviceId, 'local-db:sessions:get', [entry.sessionId])
       : await readLocalSessionInFlight(entry.sessionId)) as Session | null;
     if (entry.reading !== request || entry.revision !== revision || !isDataOwnerGenerationCurrent(owner)) return;
-    if (row?.id === entry.sessionId && typeof row.title === 'string') applyTitle(entry, row.title);
+    if (row?.id !== entry.sessionId || typeof row.title !== 'string') return;
+    applyTitle(entry, row.title);
+    if (force) tellFollowers(entry.sessionId, row.title, entry.deviceId);
   };
-  const request: Promise<void> = read().catch(() => undefined).then(() => {
+  const request: Promise<void> = read().then(() => false, () => true).then((failed) => {
     if (entry.reading !== request) return;
     entry.reading = undefined;
     if (entry.readAgain && entry.readers > 0) return readTitle(entry);
+    entry.readAgain = failed;
   });
   entry.reading = request;
   entry.readAgain = false;
@@ -228,7 +231,8 @@ function useTitle(
     if (!sessionId || !windowShown) return;
     const entry = entryFor(sessionId, deviceId);
     entry.readers += 1;
-    if (!entry.justRead) void readTitle(entry);
+    const known = entry.readers > 1 && entry.title !== undefined && !entry.readAgain;
+    if (!known && !entry.justRead) void readTitle(entry);
     entry.justRead = false;
     return () => { entry.readers -= 1; };
   }, [deviceId, owner, sessionId, windowShown]);

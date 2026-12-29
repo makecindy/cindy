@@ -350,6 +350,23 @@ describe('an opened topic title', () => {
     await waitFor(() => expect(pillTitle()).toBe('Renamed while away'));
   });
 
+  it.each([['no name', false], ['an earlier name', true]] as const)('reads again for a later reader when the first read failed with %s remembered', async (_label, remembered) => {
+    const state = { ...localTab, deviceId: 'home' };
+    if (remembered) {
+      const earlier = render(<Pill state={state} />);
+      await waitFor(() => expect(pillTitle()).toBe('Old name'));
+      earlier.unmount();
+    }
+    h.invoke.mockReset().mockRejectedValueOnce(new Error('not connected')).mockResolvedValue({ id: 'topic', title: 'Current name' });
+    const titleReads = () => h.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:get').length;
+    const view = render(<><Pill state={state} /></>);
+    await settle();
+    expect([pillTitle(), titleReads()]).toEqual([remembered ? 'Old name' : 'Original question', 1]);
+    view.rerender(<><Pill state={state} /><DmThreadTabBody state={state} ctx={tabCtx(h.patchState)} active={false} /></>);
+    await settle();
+    expect([pillTitle(), titleReads()]).toEqual(['Current name', 2]);
+  });
+
   it('waits for a hidden window to be shown again and then reads once', async () => {
     render(<><Pill state={{ ...localTab, deviceId: 'home' }} />
       <DmThreadTabBody state={{ ...localTab, deviceId: 'home' }} ctx={tabCtx(h.patchState)} active={false} /></>);
