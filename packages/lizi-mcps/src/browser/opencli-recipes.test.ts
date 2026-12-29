@@ -2187,14 +2187,20 @@ describe("bundled OpenCLI recipes", () => {
     expect(rejectedResult).toMatchObject([{ status: 'not_connectable', recipient: '王 芳', reason: 'connect_button_not_found', connectable: false }]);
   });
 
-  it('rejects partial-name LinkedIn recommendation buttons after credential stripping', async () => {
+  it.each([
+    ['Alice Wang, CPA', 'alice-wang', 'Alice Wang-Smith', 'alice-wang-smith'],
+    ['Chiamaka Mba', 'chiamaka-mba', 'Chiamaka', 'chiamaka'],
+    ['Wei Peng', 'wei-peng', 'Wei', 'wei'],
+  ])('rejects partial-name LinkedIn recommendation buttons and preserves real surnames (%s vs %s)', async (targetName, targetVanity, strangerName, strangerVanity) => {
     const clicked: string[] = [];
     const sentTo: Array<{ target: string; note: string }> = [];
-    let currentUrl = 'https://www.linkedin.com/in/alice-wang/';
+    const targetUrl = `https://www.linkedin.com/in/${targetVanity}/`;
+    const strangerUrl = `https://www.linkedin.com/in/${strangerVanity}/`;
+    let currentUrl = targetUrl;
     let menuOpen = false;
     let dialogTarget: string | null = null;
     let noteDraft = '';
-    const mainText = 'Alice Wang, CPA • 2nd degree connection';
+    const mainText = `${targetName} • 2nd degree connection`;
     const topCardButtons: Array<Record<string, unknown>> = [];
     const topCard = {
       textContent: mainText,
@@ -2210,14 +2216,14 @@ describe("bundled OpenCLI recipes", () => {
       closest: (selector: string) => inTopCard && selector.includes('top-card') ? topCard : null,
       click: onClick,
     });
-    const followBtn = makeBtn('Follow', 'Follow Alice Wang, CPA', () => clicked.push('follow'), true);
+    const followBtn = makeBtn('Follow', `Follow ${targetName}`, () => clicked.push('follow'), true);
     const moreBtn = makeBtn('More', 'More actions', () => {
       clicked.push('more');
       menuOpen = true;
     }, true);
-    const strangerBtn = makeBtn('Connect', 'Invite Alice Wang-Smith to connect', () => {
+    const strangerBtn = makeBtn('Connect', `Invite ${strangerName} to connect`, () => {
       clicked.push('stranger-connect');
-      dialogTarget = 'Alice Wang-Smith';
+      dialogTarget = strangerName;
     }, false);
     topCardButtons.push(followBtn, moreBtn);
     const menuConnectItem = {
@@ -2225,10 +2231,10 @@ describe("bundled OpenCLI recipes", () => {
       innerText: 'Connect',
       textContent: 'Connect',
       offsetParent: {},
-      getAttribute: (name: string) => name === 'aria-label' ? 'Invite Alice Wang, CPA to connect' : null,
+      getAttribute: (name: string) => name === 'aria-label' ? `Invite ${targetName} to connect` : null,
       click: () => {
         clicked.push('owner-menu-connect');
-        dialogTarget = 'Alice Wang, CPA';
+        dialogTarget = targetName;
       },
     };
     const menu = {
@@ -2268,8 +2274,8 @@ describe("bundled OpenCLI recipes", () => {
       evaluate: async (js: string) => {
         if (currentUrl.includes('/mynetwork/invitation-manager/sent/')) {
           const rows = sentTo.map(entry => {
-            const isOwner = entry.target === 'Alice Wang, CPA';
-            const href = isOwner ? 'https://www.linkedin.com/in/alice-wang/' : 'https://www.linkedin.com/in/alice-wang-smith/';
+            const isOwner = entry.target === targetName;
+            const href = isOwner ? targetUrl : strangerUrl;
             const link = { href, innerText: entry.target, textContent: entry.target, getAttribute: () => href, closest: () => null };
             return {
               innerText: entry.target,
@@ -2286,7 +2292,7 @@ describe("bundled OpenCLI recipes", () => {
           return await runInNewContext(js, { document: doc, location: { href: currentUrl }, URL });
         }
         const doc = {
-          title: 'Alice Wang, CPA | LinkedIn',
+          title: `${targetName} | LinkedIn`,
           body: { innerText: mainText, textContent: mainText, querySelector: main.querySelector, querySelectorAll: main.querySelectorAll },
           documentElement: {},
           querySelector: (selector: string) => {
@@ -2312,16 +2318,16 @@ describe("bundled OpenCLI recipes", () => {
       },
     } as unknown as IPage;
     const result = await executeAdapter('linkedin/connect', {
-      'profile-url': 'https://www.linkedin.com/in/alice-wang/',
-      'expected-name': 'Alice Wang, CPA',
-      note: 'Hi Alice',
+      'profile-url': targetUrl,
+      'expected-name': targetName,
+      note: 'Hi',
       send: true,
     }, page);
     expect(clicked).toEqual(['more', 'owner-menu-connect']);
-    expect(sentTo).toEqual([{ target: 'Alice Wang, CPA', note: 'Hi Alice' }]);
+    expect(sentTo).toEqual([{ target: targetName, note: 'Hi' }]);
     expect(result).toMatchObject([{
       status: 'sent_verified',
-      recipient: 'Alice Wang, CPA',
+      recipient: targetName,
       reason: 'sent_invitation_verified',
       delivery_verified: true,
     }]);
