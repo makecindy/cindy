@@ -6172,6 +6172,35 @@ describe('reconciliation and logout cleanup', () => {
     expect(deps.enqueue).not.toHaveBeenCalled();
   });
 
+  it('recovers the host anchor when a confirming retrySafe=false send only has boolean observed history outside the loaded window', async () => {
+    const { store, deps } = await setup();
+    const anchor = { createdAt: '2026-12-29T02:02:00.000Z', rowid: 904 };
+    await store.add({
+      ...message('boolean-only-live'),
+      state: 'confirming',
+      enqueueStarted: true,
+      retrySafe: false,
+      prepared: { clientId: 'boolean-only-live' } as QueuedRemoteMessage,
+    });
+    deps.projection.mockResolvedValue({
+      ...EMPTY_INPUT_PROJECTION,
+      sessionId: 'session-a',
+      inputDeliveryVersion: 1,
+      deliveryReceipts: [{ clientId: 'boolean-only-live', state: 'accepted' }],
+    });
+    deps.history.mockResolvedValue(anchor);
+    const runner = createDurableOutboxDelivery({
+      ...deps,
+      observedHistory: () => true,
+      cacheHistory: async (r, passed) => (passed ?? r.historyAnchor)?.rowid === anchor.rowid,
+    });
+    await runner.run();
+    expect(store.getSnapshot()).toEqual([]);
+    expect(deps.history).toHaveBeenCalledOnce();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    expect(deps.cleanup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cleanupOutcome: 'accepted' }), false);
+  });
+
   it('clears persisted outbox records and local saves across accounts and fences concurrent writes so re-login starts clean', async () => {
     const first = await setup();
     await first.store.add({ ...message('stuck-a'), state: 'confirming', enqueueStarted: true });

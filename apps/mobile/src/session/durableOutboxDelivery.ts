@@ -767,8 +767,8 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       }
       if (!resending && !isDurableOutboxHandedOff(record) && !hasUncreatedHostSession(record)) {
         const earlyObserved = pushedHistory();
-        if (earlyObserved) {
-          await finishHistory(false, isDurableHistoryAnchor(earlyObserved) ? earlyObserved : undefined);
+        if (isDurableHistoryAnchor(earlyObserved)) {
+          await finishHistory(false, earlyObserved);
           return;
         }
       }
