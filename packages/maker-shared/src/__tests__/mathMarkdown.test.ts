@@ -879,6 +879,8 @@ describe('命令参数不丢结构(#27779 review)', () => {
     ['textcolor 参数里的文字空格不被吃掉', '\\textcolor{red}{\\text{if }}x>0', 'if x>0', 'if x>0'],
     ['textcolor 参数里的显式空格不被吃掉', '\\textcolor{red}{a\\,}b', 'a b', 'a b'],
     ['textcolor 参数边上的普通空白仍然被掐掉', '\\textcolor{red}{ x }y', 'xy', 'xy'],
+    ['textcolor 参数末尾的显式空格不被剥离', '\\textcolor{red}{a\\ }b', 'a b', 'a b'],
+    ['boxed 参数末尾的显式空格不被剥离', '\\boxed{a\\ }b', '[a ]b', '[a ]b'],
   ])('%s', (_label, source, expectedInline, expectedShare) => {
     expect(inline(source)).toBe(expectedInline);
     expect(latexToUnicodeApproximation(source)).toBe(expectedShare);

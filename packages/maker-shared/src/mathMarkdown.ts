@@ -804,6 +804,12 @@ function needsOuterGrouping(source: string, next: { char: string; index: number 
   return /[a-zA-Z0-9\\(^_]/.test(next.char) && !isLatexRelationFollower(source, next.index);
 }
 
+function trimRendererArgText(text: string): string {
+  const trimmed = text.trim();
+  if (/(?:^|[^\\])(?:\\\\)*\\$/.test(trimmed) && /\s$/.test(text)) return `${trimmed} `;
+  return trimmed;
+}
+
 function escapeLatexBraces(text: string): string {
   return text.replace(/[{}]/g, (ch) => `\\${ch}`);
 }
@@ -989,8 +995,9 @@ function replaceLatexStructures(source: string, depth: number): string {
       for (let index = 0; index < renderer.arity; index += 1) {
         const arg = readArg(cursor, nesting);
         if (!arg) break;
-        argTexts.push(arg.text.trim());
-        if (!scanOnly) args.push(flattenLatex(replaceLatexStructures(arg.text.trim(), nesting + 1), true, false));
+        const normalized = trimRendererArgText(arg.text);
+        argTexts.push(normalized);
+        if (!scanOnly) args.push(flattenLatex(replaceLatexStructures(normalized, nesting + 1), true, false));
         cursor = arg.end;
       }
       if (scanOnly) return remember({ text: source.slice(start, cursor), end: cursor });
@@ -1350,8 +1357,9 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
         for (let index = 0; index < renderer.arity; index += 1) {
           const arg = readArg(cursor, depth);
           if (!arg) break;
-          rawArgs.push(arg.text.trim());
-          args.push(flattenedArgText(tokenizeInlineMathRange(arg.text.trim(), upright, depth + 1)));
+          const normalized = trimRendererArgText(arg.text);
+          rawArgs.push(normalized);
+          args.push(flattenedArgText(tokenizeInlineMathRange(normalized, upright, depth + 1)));
           cursor = arg.end;
         }
         if (args.length > 0 || renderer.arity === 0) {
