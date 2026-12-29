@@ -1871,6 +1871,146 @@ describe("bundled OpenCLI recipes", () => {
     expect(rejectedResult).toMatchObject([{ status: 'not_connectable', recipient: '王 芳', reason: 'connect_button_not_found', connectable: false }]);
   });
 
+  it('rejects partial-name LinkedIn recommendation buttons after credential stripping', async () => {
+    const clicked: string[] = [];
+    const sentTo: Array<{ target: string; note: string }> = [];
+    let currentUrl = 'https://www.linkedin.com/in/alice-wang/';
+    let menuOpen = false;
+    let dialogTarget: string | null = null;
+    let noteDraft = '';
+    const mainText = 'Alice Wang, CPA • 2nd degree connection';
+    const topCardButtons: Array<Record<string, unknown>> = [];
+    const topCard = {
+      textContent: mainText,
+      querySelectorAll: () => topCardButtons,
+    };
+    const makeBtn = (text: string, ariaLabel: string, onClick: () => void, inTopCard: boolean) => ({
+      tagName: 'BUTTON',
+      innerText: text,
+      textContent: text,
+      offsetParent: {},
+      parentElement: inTopCard ? topCard : null,
+      getAttribute: (name: string) => name === 'aria-label' ? ariaLabel : null,
+      closest: (selector: string) => inTopCard && selector.includes('top-card') ? topCard : null,
+      click: onClick,
+    });
+    const followBtn = makeBtn('Follow', 'Follow Alice Wang, CPA', () => clicked.push('follow'), true);
+    const moreBtn = makeBtn('More', 'More actions', () => {
+      clicked.push('more');
+      menuOpen = true;
+    }, true);
+    const strangerBtn = makeBtn('Connect', 'Invite Alice Wang-Smith to connect', () => {
+      clicked.push('stranger-connect');
+      dialogTarget = 'Alice Wang-Smith';
+    }, false);
+    topCardButtons.push(followBtn, moreBtn);
+    const menuConnectItem = {
+      tagName: 'DIV',
+      innerText: 'Connect',
+      textContent: 'Connect',
+      offsetParent: {},
+      getAttribute: (name: string) => name === 'aria-label' ? 'Invite Alice Wang, CPA to connect' : null,
+      click: () => {
+        clicked.push('owner-menu-connect');
+        dialogTarget = 'Alice Wang, CPA';
+      },
+    };
+    const menu = {
+      offsetParent: {},
+      querySelectorAll: () => [menuConnectItem],
+    };
+    const main = {
+      textContent: mainText,
+      querySelector: (selector: string) => selector.includes('top-card') ? topCard : null,
+      querySelectorAll: () => [followBtn, moreBtn, strangerBtn],
+    };
+    strangerBtn.parentElement = main;
+    const dialogButtons = [
+      { offsetParent: {}, innerText: 'Add a note', textContent: 'Add a note', disabled: false, getAttribute: () => null, click: () => {} },
+      { offsetParent: {}, innerText: 'Send', textContent: 'Send', disabled: false, getAttribute: () => null, click: () => {
+        sentTo.push({ target: dialogTarget ?? '', note: noteDraft });
+      } },
+    ];
+    const textarea = {
+      offsetParent: {},
+      value: '',
+      focus: () => {},
+      dispatchEvent: () => true,
+    };
+    const dialog = { querySelectorAll: () => dialogButtons };
+    const HTMLTextAreaElement = function HTMLTextAreaElement() {};
+    Object.defineProperty(HTMLTextAreaElement.prototype, 'value', {
+      configurable: true,
+      get() { return noteDraft; },
+      set(value: string) { noteDraft = value; },
+    });
+    const page = {
+      goto: async (url: string) => {
+        currentUrl = url;
+      },
+      wait: async () => {},
+      evaluate: async (js: string) => {
+        if (currentUrl.includes('/mynetwork/invitation-manager/sent/')) {
+          const rows = sentTo.map(entry => {
+            const isOwner = entry.target === 'Alice Wang, CPA';
+            const href = isOwner ? 'https://www.linkedin.com/in/alice-wang/' : 'https://www.linkedin.com/in/alice-wang-smith/';
+            const link = { href, innerText: entry.target, textContent: entry.target, getAttribute: () => href, closest: () => null };
+            return {
+              innerText: entry.target,
+              textContent: entry.target,
+              querySelectorAll: () => [link],
+              querySelector: () => null,
+            };
+          });
+          const doc = {
+            title: 'Sent invitations | LinkedIn',
+            body: { innerText: rows.map(r => r.innerText).join('\n') },
+            querySelectorAll: (selector: string) => selector.includes('mn-invitation-card') ? rows : [],
+          };
+          return await runInNewContext(js, { document: doc, location: { href: currentUrl }, URL });
+        }
+        const doc = {
+          title: 'Alice Wang, CPA | LinkedIn',
+          body: { innerText: mainText, textContent: mainText, querySelector: main.querySelector, querySelectorAll: main.querySelectorAll },
+          documentElement: {},
+          querySelector: (selector: string) => {
+            if (selector === 'main') return main;
+            if (selector === '[role="dialog"]') return dialogTarget ? dialog : null;
+            if (selector === '#custom-message') return textarea;
+            return null;
+          },
+          querySelectorAll: (selector: string) => {
+            if (selector.includes('[role="menu"]')) return menuOpen ? [menu] : [];
+            if (selector === 'textarea') return [textarea];
+            return [followBtn, moreBtn, strangerBtn];
+          },
+        };
+        return await runInNewContext(js, {
+          document: doc,
+          window: { HTMLTextAreaElement },
+          Event: class { constructor(public type: string) {} },
+          setTimeout: (run: () => void) => run(),
+          location: { href: currentUrl },
+          URL,
+        });
+      },
+    } as unknown as IPage;
+    const result = await executeAdapter('linkedin/connect', {
+      'profile-url': 'https://www.linkedin.com/in/alice-wang/',
+      'expected-name': 'Alice Wang, CPA',
+      note: 'Hi Alice',
+      send: true,
+    }, page);
+    expect(clicked).toEqual(['more', 'owner-menu-connect']);
+    expect(sentTo).toEqual([{ target: 'Alice Wang, CPA', note: 'Hi Alice' }]);
+    expect(result).toMatchObject([{
+      status: 'sent_verified',
+      recipient: 'Alice Wang, CPA',
+      reason: 'sent_invitation_verified',
+      delivery_verified: true,
+    }]);
+  });
+
   it("propagates explicit non-positional option sources to deepseek/ask model selection", async () => {
     const createDeepSeekPage = (url: string) => {
       const clickedRadios: number[] = [];

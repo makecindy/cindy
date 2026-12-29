@@ -191,14 +191,14 @@ function buildProfileProbeScript(expectedName = '') {
     const labelOf = (el) => clean(textLabel(el) || ariaLabel(el));
     const namesOwner = (el) => {
       const rawAria = ariaLabel(el);
-      const label = rawAria.toLowerCase();
-      if (expectedTokens.length >= 1 && expectedTokens.every((token) => label.includes(token))) return true;
-      if (!expectedNormalized) return false;
+      if (!rawAria || !expectedNormalized) return false;
       const inviteMatch = rawAria.match(/invite\s+(.+?)\s+to\s+connect/i);
-      if (inviteMatch && normalizeName(inviteMatch[1]) === expectedNormalized) return true;
-      const actionMatch = rawAria.match(/^(?:connect|follow|message|more|pending)\s+(.+)$/i);
-      if (actionMatch && normalizeName(actionMatch[1]) === expectedNormalized) return true;
-      return normalizeName(rawAria) === expectedNormalized;
+      if (inviteMatch) return normalizeName(inviteMatch[1]) === expectedNormalized;
+      const actionMatch = rawAria.match(/^(?:connect(?:\s+with)?|follow|message|more|pending)\s+(.+)$/i);
+      if (actionMatch) return normalizeName(actionMatch[1]) === expectedNormalized;
+      if (normalizeName(rawAria) === expectedNormalized) return true;
+      const label = rawAria.toLowerCase();
+      return expectedTokens.length >= 1 && expectedTokens.every((token) => label.includes(token));
     };
     const topCard = main?.querySelector('.pv-top-card, [class*="top-card"]')
       || heading?.closest?.('section, .ph5, [class*="top-card"]')
@@ -416,14 +416,14 @@ function buildOpenConnectDialogScript(expectedName) {
     // sidebar card's "Invite <OtherName> to connect" can never satisfy this.
     const namesOwner = (el) => {
       const rawAria = ariaLabel(el);
-      const al = rawAria.toLowerCase();
-      if (expTokens.length >= 1 && expTokens.every((t) => al.includes(t))) return true;
-      if (!expectedNormalized) return false;
+      if (!rawAria || !expectedNormalized) return false;
       const inviteMatch = rawAria.match(/invite\s+(.+?)\s+to\s+connect/i);
-      if (inviteMatch && normalizeName(inviteMatch[1]) === expectedNormalized) return true;
-      const actionMatch = rawAria.match(/^(?:connect|follow|message|more|pending)\s+(.+)$/i);
-      if (actionMatch && normalizeName(actionMatch[1]) === expectedNormalized) return true;
-      return normalizeName(rawAria) === expectedNormalized;
+      if (inviteMatch) return normalizeName(inviteMatch[1]) === expectedNormalized;
+      const actionMatch = rawAria.match(/^(?:connect(?:\s+with)?|follow|message|more|pending)\s+(.+)$/i);
+      if (actionMatch) return normalizeName(actionMatch[1]) === expectedNormalized;
+      if (normalizeName(rawAria) === expectedNormalized) return true;
+      const al = rawAria.toLowerCase();
+      return expTokens.length >= 1 && expTokens.every((t) => al.includes(t));
     };
     const isForeignInvite = (el) => /invite .* to connect/i.test(ariaLabel(el)) && !namesOwner(el);
     const isConnectText = (el) => /^connect$/i.test(textLabel(el)) && !isForeignInvite(el);
