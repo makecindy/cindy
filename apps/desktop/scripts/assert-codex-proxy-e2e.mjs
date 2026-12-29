@@ -256,6 +256,14 @@ function readBodyDumpFile(file) {
   return records.map((parsed, index) => normalizeBodyDumpRecord(parsed, file, index));
 }
 
+function hasLinkedResponseHistory(body) {
+  if (!body || typeof body !== 'object') return false;
+  if (typeof body.previous_response_id === 'string' && body.previous_response_id.trim()) return true;
+  if (typeof body.conversation === 'string') return body.conversation.trim().length > 0;
+  return Boolean(body.conversation && typeof body.conversation === 'object' && !Array.isArray(body.conversation)
+    && typeof body.conversation.id === 'string' && body.conversation.id.trim().length > 0);
+}
+
 function normalizeBodyDumpRecord(parsed, file, index) {
   const body = parsed.body && typeof parsed.body === 'object' ? parsed.body : parsed;
   const threadId = parsed.threadId ?? parsed.selectedThreadId ?? body.threadId ?? body.selectedThreadId;
@@ -265,6 +273,7 @@ function normalizeBodyDumpRecord(parsed, file, index) {
     threadId: typeof threadId === 'string' ? threadId : '',
     instructions: typeof body.instructions === 'string' ? body.instructions : '',
     input: Array.isArray(body.input) ? body.input : [],
+    linkedContinuation: hasLinkedResponseHistory(body),
     body,
   };
 }
@@ -405,7 +414,7 @@ function assertSentinelBodies(opts) {
       for (const body of matching) {
         const promptText = instructionSurfaceText(body);
         const ownCount = countOccurrences(promptText, expectation.sentinel);
-        if (ownCount !== 1) {
+        if (body.linkedContinuation ? ownCount > 1 : ownCount !== 1) {
           fail(`Sentinel occurrence count for ${bodyLabel(body)}: ${ownCount}, expected 1`);
         }
         for (const other of opts.expectations) {
@@ -420,7 +429,7 @@ function assertSentinelBodies(opts) {
   } else if (opts.sentinel) {
     for (const body of selected) {
       const count = countOccurrences(instructionSurfaceText(body), opts.sentinel);
-      if (count !== 1) {
+      if (count > 1 || (!body.linkedContinuation && count !== 1)) {
         fail(`Sentinel occurrence count for ${bodyLabel(body)}: ${count}, expected 1`);
       }
     }

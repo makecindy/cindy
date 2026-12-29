@@ -97,6 +97,15 @@ function instructionsText(body: unknown): string {
   return body.instructions;
 }
 
+function hasLinkedResponseHistory(body: Record<string, unknown>): boolean {
+  if (typeof body.previous_response_id === 'string' && body.previous_response_id.trim()) return true;
+  if (typeof body.conversation === 'string') return body.conversation.trim().length > 0;
+  const conversation = body.conversation;
+  return isPlainObject(conversation)
+    && typeof conversation.id === 'string'
+    && conversation.id.trim().length > 0;
+}
+
 function findHeader(
   headers: Readonly<Record<string, string>>,
   headerNames: readonly string[],
@@ -239,7 +248,11 @@ export function createInstructionsInjectionTransform(
       return null;
     }
 
-    if (before.includes(productInstructions) || inputHasDeveloperInstructions(body, productInstructions)) {
+    if (
+      hasLinkedResponseHistory(body)
+      || before.includes(productInstructions)
+      || inputHasDeveloperInstructions(body, productInstructions)
+    ) {
       logInjection(buildInjectionLog({
         selected, registryHit: true, beforeBytes, afterBytes: beforeBytes,
         inputDeveloperCount, appended: false, alreadyPresent: true,

@@ -324,6 +324,49 @@ describe('instructions injection transform', () => {
     )).toBeNull();
   });
 
+  it.each([
+    ['previous_response_id', { previous_response_id: 'resp_prev' }],
+    ['conversation id', { conversation: 'conv_prev' }],
+    ['conversation object', { conversation: { id: 'conv_prev' } }],
+  ])('skips injection for linked response history using %s', (_label, link) => {
+    const registry = makeRegistry([['thread-1', 'PRODUCT_PROMPT']]);
+    const logger = makeLogger();
+    const transform = createInstructionsInjectionTransform({ registry, logger });
+    const body = {
+      instructions: 'BASE',
+      ...link,
+      input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'continue' }] }],
+    };
+
+    expect(transform(body, ctx({ 'thread-id': 'thread-1' }))).toBeNull();
+    expect(logger.debugEntries.at(-1)).toMatchObject({
+      event: 'codex_proxy_injection',
+      registryHit: true,
+      appended: false,
+      alreadyPresent: true,
+    });
+  });
+
+  it.each([
+    ['previous_response_id is null', { previous_response_id: null }],
+    ['previous_response_id is empty', { previous_response_id: '' }],
+    ['conversation is null', { conversation: null }],
+    ['conversation is empty', { conversation: '' }],
+  ])('still injects when %s', (_label, link) => {
+    const registry = makeRegistry([['thread-1', 'PRODUCT_PROMPT']]);
+    const transform = createInstructionsInjectionTransform({ registry });
+    const body = {
+      instructions: 'BASE',
+      ...link,
+      input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] }],
+    };
+
+    expect(transform(body, ctx({ 'thread-id': 'thread-1' }))).toEqual({
+      ...body,
+      input: [developerMessage('PRODUCT_PROMPT'), ...body.input],
+    });
+  });
+
   it('still injects when matching text only appears in user or assistant messages or when developer messages differ', () => {
     const registry = makeRegistry([['thread-1', 'PRODUCT_PROMPT']]);
     const transform = createInstructionsInjectionTransform({ registry });

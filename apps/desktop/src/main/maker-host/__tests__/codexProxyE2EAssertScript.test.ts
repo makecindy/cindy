@@ -167,6 +167,61 @@ describe('assert-codex-proxy-e2e script', () => {
       .toContain('bodies=1');
   });
 
+  it('accepts linked response continuations without a local sentinel copy', () => {
+    const bodyDump = path.join(tempDir, 'bodies.ndjson');
+    writeAgentLog([
+      {
+        ts: 1,
+        seq: 1,
+        source: 'proxy',
+        scope: 'codex-proxy',
+        msg: injectionMsg({
+          event: 'codex_proxy_injection',
+          selectedHeaderName: 'thread-id',
+          selectedThreadId: 'thread-1',
+          registryHit: true,
+          instructionsBeforeBytes: 100,
+          instructionsAfterBytes: 100,
+          inputDeveloperCount: 1,
+          appended: true,
+          alreadyPresent: false,
+        }),
+      },
+      {
+        ts: 2,
+        seq: 2,
+        source: 'proxy',
+        scope: 'codex-proxy',
+        msg: injectionMsg({
+          event: 'codex_proxy_injection',
+          selectedHeaderName: 'thread-id',
+          selectedThreadId: 'thread-1',
+          registryHit: true,
+          instructionsBeforeBytes: 100,
+          instructionsAfterBytes: 100,
+          inputDeveloperCount: 0,
+          appended: false,
+          alreadyPresent: true,
+        }),
+      },
+    ]);
+    fs.writeFileSync(
+      bodyDump,
+      JSON.stringify({
+        threadId: 'thread-1',
+        body: {
+          instructions: 'BASE',
+          previous_response_id: 'resp_previous',
+          input: [{ type: 'function_call_output', call_id: 'call_1', output: 'done' }],
+        },
+      }) + '\n',
+      'utf8',
+    );
+
+    expect(runScript(['--thread', 'thread-1', '--sentinel', 'SENTINEL', '--body-dump', bodyDump]))
+      .toContain('bodies=1');
+  });
+
   it('fails when the session sentinel appears in both instructions and a developer input', () => {
     const bodyDump = path.join(tempDir, 'bodies.ndjson');
     writeAgentLog([
