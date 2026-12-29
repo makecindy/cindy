@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { openAcpSession } from '@cindy/maker-core';
 import * as diffParser from '../../git-review/diffParser.js';
+import * as codexTurnDiffRebaseCore from '../codexTurnDiffRebaseCore.js';
 import { runGit } from '../../git-review/gitRunner';
 import { getDbClient } from '../../localDb/client/current.js';
 
@@ -758,6 +759,39 @@ describe('turn change-set sidecar store', () => {
     await expect(fs.stat(target)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it('allows reapply after resolving a conflict at the start of the file', async () => {
+    const target = path.join(workdir, 'text.txt');
+    const before = 'old\ncontext\n';
+    const after = 'new\ncontext\n';
+    await fs.writeFile(target, before);
+    await beginTurnChangeSet({
+      sessionId: 'session-1',
+      anchorClientId: 'user-1',
+      provider: 'claude-code',
+      cwd: workdir,
+    });
+    await captureKnownFileBefore({
+      sessionId: 'session-1',
+      provider: 'claude-code',
+      cwd: workdir,
+      targetPath: 'text.txt',
+    });
+    await fs.writeFile(target, after);
+    await finalizeTurnChangeSet('session-1', null, 'complete');
+    const [recorded] = await listTurnChangeSets('session-1');
+
+    await applyTurnChangeSetAction('session-1', recorded!.id, 'undo');
+    expect(await fs.readFile(target, 'utf8')).toEqual(before);
+    const conflicting = 'prefix\n' + before;
+    await fs.writeFile(target, conflicting);
+    await expect(applyTurnChangeSetAction('session-1', recorded!.id, 'reapply')).rejects.toMatchObject({ kind: 'conflict' });
+    expect(await fs.readFile(target, 'utf8')).toBe(conflicting);
+
+    await fs.writeFile(target, before);
+    await applyTurnChangeSetAction('session-1', recorded!.id, 'reapply');
+    expect(await fs.readFile(target, 'utf8')).toBe(after);
+  });
+
   it('preserves a UTF-8 BOM byte-for-byte through Claude undo and reapply', async () => {
     const target = path.join(workdir, 'bom.txt');
     const before = Buffer.from([0xef, 0xbb, 0xbf, ...Buffer.from('old\n')]);
@@ -1030,6 +1064,52 @@ describe('turn change-set sidecar store', () => {
     await applyTurnChangeSetAction('session-1', recorded!.id, 'reapply');
     expect(await fs.readFile(newTarget, 'utf8')).toBe('same\n');
     await expect(fs.stat(oldTarget)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it.each(['clean', 'smudge'])('undoes and reapplies while a %s filter background process keeps running', async (filter) => {
+    await runGit(['init', '-q'], { cwd: workdir });
+    const target = path.join(workdir, 'a.ts');
+    await fs.writeFile(target, 'new\n', 'utf8');
+    const script = path.join(workdir, '.git', 'background-filter');
+    await fs.writeFile(script, `#!/bin/sh
+touch .git/filter-runs/started-$$
+(i=0; while [ ! -f .git/filter-release ] && [ $i -lt 40 ]; do sleep 0.1; i=$((i+1)); done
+touch .git/filter-runs/finished-$$) >/dev/null &
+cat
+`, { mode: 0o755 });
+    await fs.writeFile(path.join(workdir, '.git', 'info', 'attributes'), 'a.ts filter=background\n');
+    await beginTurnChangeSet({ sessionId: 'session-1', anchorClientId: 'user-1', provider: 'codex', cwd: workdir });
+    noteTurnDiffEvent('session-1', {
+      type: 'turn_diff',
+      source: 'codex',
+      data: {
+        turnId: 'turn-filter',
+        cwd: workdir,
+        diff: ['diff --git a/a.ts b/a.ts', '--- a/a.ts', '+++ b/a.ts', '@@ -1 +1 @@', '-old', '+new', ''].join('\n'),
+      },
+    });
+    await finalizeTurnChangeSet('session-1', 'turn-filter', 'complete');
+    const [recorded] = await listTurnChangeSets('session-1');
+    const release = path.join(workdir, '.git', 'filter-release');
+    const runs = path.join(workdir, '.git', 'filter-runs');
+    const countRuns = async (state: 'started' | 'finished') =>
+      (await fs.readdir(runs)).filter((name) => name.startsWith(state)).length;
+    await runGit(['config', `filter.background.${filter}`, 'sh .git/background-filter'], { cwd: workdir });
+
+    for (const [action, content, state] of [['undo', 'old\n', 'undone'], ['reapply', 'new\n', 'applied']] as const) {
+      await fs.mkdir(runs);
+      const result = await applyTurnChangeSetAction('session-1', recorded!.id, action);
+
+      const started = await countRuns('started');
+      expect(started).toBeGreaterThan(0);
+      expect(await countRuns('finished')).toBe(0);
+      await fs.writeFile(release, '');
+      await vi.waitFor(async () => expect(await countRuns('finished')).toBe(started), { timeout: 5_000 });
+      expect(result).toMatchObject({ action, changed: true, summary: { workspaceState: state } });
+      expect(await fs.readFile(target, 'utf8')).toBe(content);
+      await fs.rm(release);
+      await fs.rm(runs, { recursive: true });
+    }
   });
 
   it('does not advertise a binary-only native patch as reversible', async () => {
@@ -2072,5 +2152,862 @@ describe('turn change-set sidecar store', () => {
     );
     expect(detailRaw).not.toContain('SECRET=');
     expect(detailRaw).not.toContain('outside-new');
+  });
+
+  it('rebases Codex turn diffs from a main Git repository root to a subdirectory workspace and round-trips undo/reapply', async () => {
+    const repo = path.join(root, 'monorepo');
+    const subdir = path.join(repo, 'packages', 'app');
+    const git = (...args: string[]) => runGit(args, { cwd: repo });
+    await fs.mkdir(path.join(subdir, 'src'), { recursive: true });
+    await fs.mkdir(path.join(subdir, 'dir b'), { recursive: true });
+    await git('init', '-q');
+    await fs.writeFile(path.join(subdir, 'src', 'a.txt'), 'one\n', 'utf8');
+    await fs.writeFile(path.join(subdir, 'dir b', 'with space.txt'), 'before\n', 'utf8');
+    await fs.writeFile(path.join(subdir, 'remove.txt'), 'bye\n', 'utf8');
+    await fs.writeFile(path.join(subdir, '中文.txt'), '旧内容\n', 'utf8');
+    await fs.mkdir(path.join(subdir, 'packages', 'app', 'src'), { recursive: true });
+    await fs.writeFile(path.join(subdir, 'packages', 'app', 'src', 'nested.txt'), 'nested-before\n', 'utf8');
+    await git('add', '-A');
+    await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base');
+
+    workdir = subdir;
+    await beginTurnChangeSet({
+      sessionId: 'session-1',
+      anchorClientId: 'user-1',
+      provider: 'codex',
+      cwd: subdir,
+    });
+    await fs.writeFile(path.join(subdir, 'src', 'a.txt'), 'ONE\n', 'utf8');
+    await fs.writeFile(path.join(subdir, 'dir b', 'with space.txt'), 'after\n', 'utf8');
+    await fs.writeFile(path.join(subdir, 'added.txt'), 'created\n', 'utf8');
+    await fs.rm(path.join(subdir, 'remove.txt'));
+    await fs.writeFile(path.join(subdir, '中文.txt'), '新内容\n', 'utf8');
+    await fs.writeFile(path.join(subdir, 'packages', 'app', 'src', 'nested.txt'), 'nested-after\n', 'utf8');
+    await git('add', '-A');
+    const { stdout: diff } = await git('diff', '--cached', '--no-renames');
+    expect(diff).toContain('diff --git a/packages/app/src/a.txt b/packages/app/src/a.txt');
+
+    noteTurnDiffEvent('session-1', {
+      type: 'turn_diff',
+      source: 'codex',
+      data: { turnId: 'turn-subdir-main', cwd: subdir, diff },
+    });
+    await finalizeTurnChangeSet('session-1', 'turn-subdir-main', 'complete');
+
+    const [summary] = await listTurnChangeSets('session-1');
+    expect(summary).toMatchObject({
+      state: 'complete',
+      isReversible: true,
+      incompleteReasons: [],
+    });
+    expect(summary!.files.map((file) => file.path).sort()).toEqual([
+      'added.txt',
+      'dir b/with space.txt',
+      'packages/app/src/nested.txt',
+      'remove.txt',
+      'src/a.txt',
+      '中文.txt',
+    ]);
+    await expect(fs.stat(path.resolve(summary!.cwd, 'src/a.txt'))).resolves.toBeDefined();
+
+    await applyTurnChangeSetAction('session-1', summary!.id, 'undo');
+    expect(await fs.readFile(path.join(subdir, 'src', 'a.txt'), 'utf8')).toBe('one\n');
+    expect(await fs.readFile(path.join(subdir, 'dir b', 'with space.txt'), 'utf8')).toBe('before\n');
+    expect(await fs.readFile(path.join(subdir, 'remove.txt'), 'utf8')).toBe('bye\n');
+    expect(await fs.readFile(path.join(subdir, '中文.txt'), 'utf8')).toBe('旧内容\n');
+    expect(await fs.readFile(path.join(subdir, 'packages', 'app', 'src', 'nested.txt'), 'utf8')).toBe('nested-before\n');
+    await expect(fs.stat(path.join(subdir, 'added.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+
+    await applyTurnChangeSetAction('session-1', summary!.id, 'reapply');
+    expect(await fs.readFile(path.join(subdir, 'src', 'a.txt'), 'utf8')).toBe('ONE\n');
+    expect(await fs.readFile(path.join(subdir, 'dir b', 'with space.txt'), 'utf8')).toBe('after\n');
+    expect(await fs.readFile(path.join(subdir, 'added.txt'), 'utf8')).toBe('created\n');
+    expect(await fs.readFile(path.join(subdir, '中文.txt'), 'utf8')).toBe('新内容\n');
+    expect(await fs.readFile(path.join(subdir, 'packages', 'app', 'src', 'nested.txt'), 'utf8')).toBe('nested-after\n');
+    await expect(fs.stat(path.join(subdir, 'remove.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('rebases Codex turn diffs in a Git worktree subdirectory where .git is a file', async () => {
+    const mainRepo = path.join(root, 'wt-main');
+    const worktreeRoot = path.join(root, 'wt-linked');
+    const gitMain = (...args: string[]) => runGit(args, { cwd: mainRepo });
+    await fs.mkdir(path.join(mainRepo, 'packages', 'app', 'src'), { recursive: true });
+    await gitMain('init', '-q');
+    await fs.writeFile(path.join(mainRepo, 'packages', 'app', 'src', 'a.txt'), 'one\n', 'utf8');
+    await gitMain('add', '-A');
+    await gitMain('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base');
+    await gitMain('worktree', 'add', '-q', '-b', 'wt-branch', worktreeRoot);
+
+    expect((await fs.stat(path.join(worktreeRoot, '.git'))).isFile()).toBe(true);
+    const subdir = path.join(worktreeRoot, 'packages', 'app');
+    workdir = subdir;
+    await beginTurnChangeSet({
+      sessionId: 'session-1',
+      anchorClientId: 'user-1',
+      provider: 'codex',
+      cwd: subdir,
+    });
+    await fs.writeFile(path.join(subdir, 'src', 'a.txt'), 'ONE\n', 'utf8');
+    const { stdout: diff } = await runGit(['diff'], { cwd: worktreeRoot });
+    expect(diff).toContain('diff --git a/packages/app/src/a.txt b/packages/app/src/a.txt');
+
+    noteTurnDiffEvent('session-1', {
+      type: 'turn_diff',
+      source: 'codex',
+      data: { turnId: 'turn-subdir-worktree', cwd: subdir, diff },
+    });
+    await finalizeTurnChangeSet('session-1', 'turn-subdir-worktree', 'complete');
+
+    const [summary] = await listTurnChangeSets('session-1');
+    expect(summary).toMatchObject({
+      state: 'complete',
+      isReversible: true,
+      files: [expect.objectContaining({ path: 'src/a.txt', status: 'modified' })],
+    });
+
+    await applyTurnChangeSetAction('session-1', summary!.id, 'undo');
+    expect(await fs.readFile(path.join(subdir, 'src', 'a.txt'), 'utf8')).toBe('one\n');
+
+    await applyTurnChangeSetAction('session-1', summary!.id, 'reapply');
+    expect(await fs.readFile(path.join(subdir, 'src', 'a.txt'), 'utf8')).toBe('ONE\n');
+  });
+
+  it('marks sibling and outside-subdirectory Codex edits as outside-workspace and filters sensitive files after rebasing', async () => {
+    const repo = path.join(root, 'monorepo-outside');
+    const subdir = path.join(repo, 'packages', 'app');
+    const otherDir = path.join(repo, 'packages', 'other');
+    const siblingPrefixDir = path.join(repo, 'packages', 'app-extra');
+    const git = (...args: string[]) => runGit(args, { cwd: repo });
+    await fs.mkdir(path.join(subdir, 'src'), { recursive: true });
+    await fs.mkdir(otherDir, { recursive: true });
+    await fs.mkdir(siblingPrefixDir, { recursive: true });
+    await git('init', '-q');
+    await fs.writeFile(path.join(subdir, 'src', 'a.txt'), 'one\n', 'utf8');
+    await fs.writeFile(path.join(subdir, '.env'), 'TOKEN=old\n', 'utf8');
+    await fs.writeFile(path.join(otherDir, 'b.txt'), 'other-old\n', 'utf8');
+    await fs.writeFile(path.join(siblingPrefixDir, 'c.txt'), 'extra-old\n', 'utf8');
+    await git('add', '-A');
+    await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base');
+
+    workdir = subdir;
+    await beginTurnChangeSet({
+      sessionId: 'session-1',
+      anchorClientId: 'user-1',
+      provider: 'codex',
+      cwd: subdir,
+    });
+    await fs.writeFile(path.join(subdir, 'src', 'a.txt'), 'ONE\n', 'utf8');
+    await fs.writeFile(path.join(subdir, '.env'), 'TOKEN=secret-new\n', 'utf8');
+    await fs.writeFile(path.join(otherDir, 'b.txt'), 'other-new\n', 'utf8');
+    await fs.writeFile(path.join(siblingPrefixDir, 'c.txt'), 'extra-new\n', 'utf8');
+    const { stdout: diff } = await git('diff');
+
+    noteTurnDiffEvent('session-1', {
+      type: 'turn_diff',
+      source: 'codex',
+      data: { turnId: 'turn-subdir-mixed', cwd: subdir, diff },
+    });
+    await finalizeTurnChangeSet('session-1', 'turn-subdir-mixed', 'complete');
+
+    const [summary] = await listTurnChangeSets('session-1');
+    expect(summary).toMatchObject({
+      state: 'partial',
+      isReversible: true,
+      fileCount: 1,
+    });
+    expect(summary!.incompleteReasons).toEqual(expect.arrayContaining(['outside-workspace', 'sensitive-file']));
+    expect(summary!.files.map((file) => file.path)).toEqual(['src/a.txt']);
+    const detailRaw = await fs.readFile(
+      path.join(mocks.userDataRoot, 'turn-change-sets', 'session-1', `${summary!.id}.json`),
+      'utf8',
+    );
+    expect(detailRaw).not.toContain('TOKEN=');
+    expect(detailRaw).not.toContain('other-new');
+    expect(detailRaw).not.toContain('extra-new');
+
+    await applyTurnChangeSetAction('session-1', summary!.id, 'undo');
+    expect(await fs.readFile(path.join(subdir, 'src', 'a.txt'), 'utf8')).toBe('one\n');
+    expect(await fs.readFile(path.join(otherDir, 'b.txt'), 'utf8')).toBe('other-new\n');
+    expect(await fs.readFile(path.join(siblingPrefixDir, 'c.txt'), 'utf8')).toBe('extra-new\n');
+    expect(await fs.readFile(path.join(subdir, '.env'), 'utf8')).toBe('TOKEN=secret-new\n');
+  });
+
+  it('handles Codex renames inside a subdirectory and excludes renames crossing the subdirectory boundary', async () => {
+    const repo = path.join(root, 'monorepo-rename');
+    const subdir = path.join(repo, 'packages', 'app');
+    const otherDir = path.join(repo, 'packages', 'other');
+    const git = (...args: string[]) => runGit(args, { cwd: repo });
+    await fs.mkdir(path.join(subdir, 'dir b'), { recursive: true });
+    await fs.mkdir(otherDir, { recursive: true });
+    await git('init', '-q');
+    await fs.writeFile(path.join(subdir, 'dir b', 'old.txt'), 'same-inside\n', 'utf8');
+    await fs.writeFile(path.join(subdir, 'leave.txt'), 'leaving-subdir\n', 'utf8');
+    await fs.writeFile(path.join(otherDir, 'enter.txt'), 'entering-subdir\n', 'utf8');
+    await git('add', '-A');
+    await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base');
+
+    workdir = subdir;
+    await beginTurnChangeSet({
+      sessionId: 'session-1',
+      anchorClientId: 'user-1',
+      provider: 'codex',
+      cwd: subdir,
+    });
+    await fs.rename(path.join(subdir, 'dir b', 'old.txt'), path.join(subdir, 'dir b', 'new.txt'));
+    await fs.rename(path.join(subdir, 'leave.txt'), path.join(otherDir, 'left.txt'));
+    await fs.rename(path.join(otherDir, 'enter.txt'), path.join(subdir, 'entered.txt'));
+    await git('add', '-A');
+    const { stdout: diff } = await git('diff', '--cached', '-M');
+
+    noteTurnDiffEvent('session-1', {
+      type: 'turn_diff',
+      source: 'codex',
+      data: { turnId: 'turn-subdir-rename', cwd: subdir, diff },
+    });
+    await finalizeTurnChangeSet('session-1', 'turn-subdir-rename', 'complete');
+
+    const [summary] = await listTurnChangeSets('session-1');
+    expect(summary).toMatchObject({
+      state: 'partial',
+      isReversible: true,
+      incompleteReasons: ['outside-workspace'],
+      files: [expect.objectContaining({ oldPath: 'dir b/old.txt', path: 'dir b/new.txt', status: 'renamed' })],
+    });
+
+    await applyTurnChangeSetAction('session-1', summary!.id, 'undo');
+    expect(await fs.readFile(path.join(subdir, 'dir b', 'old.txt'), 'utf8')).toBe('same-inside\n');
+    await expect(fs.stat(path.join(subdir, 'dir b', 'new.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+
+    await applyTurnChangeSetAction('session-1', summary!.id, 'reapply');
+    expect(await fs.readFile(path.join(subdir, 'dir b', 'new.txt'), 'utf8')).toBe('same-inside\n');
+    await expect(fs.stat(path.join(subdir, 'dir b', 'old.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('keeps Codex turn diffs unchanged when the task workspace is the Git repository root', async () => {
+    const repo = path.join(root, 'repo-root-control');
+    const git = (...args: string[]) => runGit(args, { cwd: repo });
+    await fs.mkdir(path.join(repo, 'src'), { recursive: true });
+    await git('init', '-q');
+    await fs.writeFile(path.join(repo, 'src', 'a.txt'), 'one\n', 'utf8');
+    await git('add', '-A');
+    await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base');
+
+    workdir = repo;
+    await beginTurnChangeSet({
+      sessionId: 'session-1',
+      anchorClientId: 'user-1',
+      provider: 'codex',
+      cwd: repo,
+    });
+    await fs.writeFile(path.join(repo, 'src', 'a.txt'), 'ONE\n', 'utf8');
+    const { stdout: diff } = await git('diff');
+
+    noteTurnDiffEvent('session-1', {
+      type: 'turn_diff',
+      source: 'codex',
+      data: { turnId: 'turn-repo-root', cwd: repo, diff },
+    });
+    await finalizeTurnChangeSet('session-1', 'turn-repo-root', 'complete');
+
+    const [summary] = await listTurnChangeSets('session-1');
+    expect(summary).toMatchObject({
+      state: 'complete',
+      isReversible: true,
+      files: [expect.objectContaining({ path: 'src/a.txt', status: 'modified' })],
+    });
+
+    await applyTurnChangeSetAction('session-1', summary!.id, 'undo');
+    expect(await fs.readFile(path.join(repo, 'src', 'a.txt'), 'utf8')).toBe('one\n');
+  });
+
+  it('rebases binary diffs, clears stale outside-workspace reasons on newer snapshots, and preserves hunk lines verbatim', async () => {
+    const repo = path.join(root, 'monorepo-binary-hunk');
+    const subdir = path.join(repo, 'packages', 'app');
+    const git = (...args: string[]) => runGit(args, { cwd: repo });
+    await fs.mkdir(subdir, { recursive: true });
+    await git('init', '-q');
+    await fs.writeFile(path.join(subdir, 'sample.patch'), '--- a/packages/app/keep.txt\n+++ b/packages/app/keep.txt\n', 'utf8');
+    await git('add', '-A');
+    await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base');
+
+    workdir = subdir;
+    await beginTurnChangeSet({
+      sessionId: 'session-1',
+      anchorClientId: 'user-1',
+      provider: 'codex',
+      cwd: subdir,
+    });
+    noteTurnDiffEvent('session-1', {
+      type: 'turn_diff',
+      source: 'codex',
+      data: {
+        turnId: 'turn-outside-only',
+        cwd: subdir,
+        diff: [
+          'diff --git a/packages/other/out.bin b/packages/other/out.bin',
+          'index 1111111..2222222 100644',
+          'Binary files a/packages/other/out.bin and b/packages/other/out.bin differ',
+          '',
+        ].join('\n'),
+      },
+    });
+    await finalizeTurnChangeSet('session-1', 'turn-outside-only', 'complete');
+    const [outsideOnly] = await listTurnChangeSets('session-1');
+    expect(outsideOnly).toMatchObject({
+      state: 'partial',
+      fileCount: 0,
+      isReversible: false,
+      incompleteReasons: ['outside-workspace'],
+    });
+
+    await beginTurnChangeSet({
+      sessionId: 'session-1',
+      anchorClientId: 'user-2',
+      provider: 'codex',
+      cwd: subdir,
+    });
+    noteTurnDiffEvent('session-1', {
+      type: 'turn_diff',
+      source: 'codex',
+      data: {
+        turnId: 'turn-recovered',
+        cwd: subdir,
+        diff: [
+          'diff --git a/packages/other/tmp.txt b/packages/other/tmp.txt',
+          '--- a/packages/other/tmp.txt',
+          '+++ b/packages/other/tmp.txt',
+          '@@ -1 +1 @@',
+          '-a',
+          '+b',
+          '',
+        ].join('\n'),
+      },
+    });
+    await fs.writeFile(path.join(subdir, 'sample.patch'), '--- a/packages/app/keep.txt\n+++ b/packages/app/changed.txt\n', 'utf8');
+    const { stdout: patchDiff } = await git('diff');
+    noteTurnDiffEvent('session-1', {
+      type: 'turn_diff',
+      source: 'codex',
+      data: {
+        turnId: 'turn-recovered',
+        cwd: subdir,
+        diff: `${patchDiff}diff --git a/packages/app/img.bin b/packages/app/img.bin\nindex 1111111..2222222 100644\nBinary files a/packages/app/img.bin and b/packages/app/img.bin differ\n`,
+      },
+    });
+    await finalizeTurnChangeSet('session-1', 'turn-recovered', 'complete');
+
+    const summaries = await listTurnChangeSets('session-1');
+    const recovered = summaries.find((entry) => entry.providerTurnId === 'turn-recovered');
+    expect(recovered).toMatchObject({
+      state: 'complete',
+      isReversible: false,
+      incompleteReasons: [],
+    });
+    expect(recovered!.files.map((file) => file.path)).toEqual(['sample.patch', 'img.bin']);
+    const [detail] = await getTurnChangeSets('session-1', [recovered!.id]);
+    expect(detail?.diffs[0]?.rawPatch).toContain('+++ b/packages/app/changed.txt');
+    expect(detail?.diffs[1]?.rawPatch).toContain('Binary files a/img.bin and b/img.bin differ');
+  });
+
+  it('rebases and undoes Codex turn diffs when the task cwd is a symlink to a Git subdirectory', async () => {
+    const repo = path.join(root, 'monorepo-symlink');
+    const subdir = path.join(repo, 'packages', 'app');
+    const alias = path.join(root, 'app-symlink');
+    const git = (...args: string[]) => runGit(args, { cwd: repo });
+    await fs.mkdir(path.join(subdir, 'src'), { recursive: true });
+    await git('init', '-q');
+    await fs.writeFile(path.join(subdir, 'src', 'a.txt'), 'one\n', 'utf8');
+    await git('add', '-A');
+    await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base');
+    await fs.symlink(subdir, alias, process.platform === 'win32' ? 'junction' : 'dir');
+
+    workdir = alias;
+    await beginTurnChangeSet({
+      sessionId: 'session-1',
+      anchorClientId: 'user-1',
+      provider: 'codex',
+      cwd: alias,
+    });
+    await fs.writeFile(path.join(subdir, 'src', 'a.txt'), 'ONE\n', 'utf8');
+    const { stdout: diff } = await git('diff');
+
+    noteTurnDiffEvent('session-1', {
+      type: 'turn_diff',
+      source: 'codex',
+      data: { turnId: 'turn-subdir-symlink', cwd: alias, diff },
+    });
+    await finalizeTurnChangeSet('session-1', 'turn-subdir-symlink', 'complete');
+
+    const [summary] = await listTurnChangeSets('session-1');
+    expect(summary).toMatchObject({
+      state: 'complete',
+      isReversible: true,
+      files: [expect.objectContaining({ path: 'src/a.txt', status: 'modified' })],
+    });
+
+    await applyTurnChangeSetAction('session-1', summary!.id, 'undo');
+    expect(await fs.readFile(path.join(subdir, 'src', 'a.txt'), 'utf8')).toBe('one\n');
+  });
+
+  it('refuses to undo an unmarked legacy Codex subdirectory record even when a nested duplicate file matches', async () => {
+    const repo = path.join(root, 'legacy-codex-subdir');
+    const subdir = path.join(repo, 'app');
+    const nestedDuplicate = path.join(subdir, 'app', 'a.txt');
+    const realTarget = path.join(subdir, 'a.txt');
+    await fs.mkdir(path.dirname(nestedDuplicate), { recursive: true });
+    await runGit(['init', '-q'], { cwd: repo });
+    await fs.writeFile(realTarget, 'new\n', 'utf8');
+    await fs.writeFile(nestedDuplicate, 'new\n', 'utf8');
+
+    workdir = subdir;
+    const legacyId = 'legacy-codex-subdir-id';
+    const sidecarDir = path.join(mocks.userDataRoot, 'turn-change-sets', 'session-1');
+    await fs.mkdir(sidecarDir, { recursive: true });
+    const legacyFile = {
+      id: `turn:${legacyId}:app/a.txt`,
+      path: 'app/a.txt',
+      oldPath: null,
+      status: 'modified' as const,
+      additions: 1,
+      deletions: 1,
+    };
+    const legacyDetail = {
+      version: 1,
+      reversibleFormat: 'exact-text-v1',
+      id: legacyId,
+      sessionId: 'session-1',
+      anchorClientId: 'user-1',
+      provider: 'codex',
+      providerTurnId: 'turn-legacy-subdir',
+      cwd: subdir,
+      state: 'complete',
+      incompleteReasons: [],
+      createdAt: 1,
+      completedAt: 2,
+      unifiedDiff: [
+        'diff --git a/app/a.txt b/app/a.txt',
+        '--- a/app/a.txt',
+        '+++ b/app/a.txt',
+        '@@ -1 +1 @@',
+        '-old',
+        '+new',
+        '',
+      ].join('\n'),
+      files: [legacyFile],
+    };
+    const detailRaw = `${JSON.stringify(legacyDetail)}\n`;
+    await fs.writeFile(path.join(sidecarDir, `${legacyId}.json`), detailRaw, 'utf8');
+    await fs.writeFile(
+      path.join(sidecarDir, 'index.json'),
+      `${JSON.stringify({
+        version: 3,
+        entries: [{
+          id: legacyId,
+          sessionId: 'session-1',
+          anchorClientId: 'user-1',
+          provider: 'codex',
+          providerTurnId: 'turn-legacy-subdir',
+          cwd: subdir,
+          state: 'complete',
+          workspaceState: 'applied',
+          isReversible: true,
+          incompleteReasons: [],
+          createdAt: 1,
+          completedAt: 2,
+          files: [legacyFile],
+          fileCount: 1,
+          additions: 1,
+          deletions: 1,
+        }],
+        detailBytes: { [legacyId]: Buffer.byteLength(detailRaw, 'utf8') },
+      })}\n`,
+      'utf8',
+    );
+
+    const [listed] = await listTurnChangeSets('session-1');
+    expect(listed).toMatchObject({ id: legacyId, isReversible: false });
+    const [detail] = await getTurnChangeSets('session-1', [legacyId]);
+    expect(detail).toMatchObject({ id: legacyId, isReversible: false });
+    await expect(applyTurnChangeSetAction('session-1', legacyId, 'undo'))
+      .rejects.toMatchObject({ kind: 'unsupported' } satisfies Partial<TurnChangeSetActionError>);
+    expect(await fs.readFile(nestedDuplicate, 'utf8')).toBe('new\n');
+    expect(await fs.readFile(realTarget, 'utf8')).toBe('new\n');
+  });
+
+  it('keeps unmarked legacy Claude subdirectory records reversible with cwd-relative paths', async () => {
+    const repo = path.join(root, 'legacy-claude-subdir');
+    const subdir = path.join(repo, 'app');
+    const target = path.join(subdir, 'a.txt');
+    await fs.mkdir(subdir, { recursive: true });
+    await runGit(['init', '-q'], { cwd: repo });
+    await fs.writeFile(target, 'new\n', 'utf8');
+
+    workdir = subdir;
+    const legacyId = 'legacy-claude-subdir-id';
+    const sidecarDir = path.join(mocks.userDataRoot, 'turn-change-sets', 'session-1');
+    await fs.mkdir(sidecarDir, { recursive: true });
+    const legacyFile = {
+      id: `turn:${legacyId}:a.txt`,
+      path: 'a.txt',
+      oldPath: null,
+      status: 'modified' as const,
+      additions: 1,
+      deletions: 1,
+    };
+    const legacyDetail = {
+      version: 1,
+      reversibleFormat: 'exact-text-v1',
+      id: legacyId,
+      sessionId: 'session-1',
+      anchorClientId: 'user-1',
+      provider: 'claude-code',
+      providerTurnId: null,
+      cwd: subdir,
+      state: 'complete',
+      incompleteReasons: [],
+      createdAt: 1,
+      completedAt: 2,
+      unifiedDiff: [
+        'diff --git a/a.txt b/a.txt',
+        '--- a/a.txt',
+        '+++ b/a.txt',
+        '@@ -1 +1 @@',
+        '-old',
+        '+new',
+        '',
+      ].join('\n'),
+      files: [legacyFile],
+    };
+    const detailRaw = `${JSON.stringify(legacyDetail)}\n`;
+    await fs.writeFile(path.join(sidecarDir, `${legacyId}.json`), detailRaw, 'utf8');
+    await fs.writeFile(
+      path.join(sidecarDir, 'index.json'),
+      `${JSON.stringify({
+        version: 3,
+        entries: [{
+          id: legacyId,
+          sessionId: 'session-1',
+          anchorClientId: 'user-1',
+          provider: 'claude-code',
+          providerTurnId: null,
+          cwd: subdir,
+          state: 'complete',
+          workspaceState: 'applied',
+          isReversible: true,
+          incompleteReasons: [],
+          createdAt: 1,
+          completedAt: 2,
+          files: [legacyFile],
+          fileCount: 1,
+          additions: 1,
+          deletions: 1,
+        }],
+        detailBytes: { [legacyId]: Buffer.byteLength(detailRaw, 'utf8') },
+      })}\n`,
+      'utf8',
+    );
+
+    const [listed] = await listTurnChangeSets('session-1');
+    expect(listed).toMatchObject({ id: legacyId, isReversible: true });
+    await applyTurnChangeSetAction('session-1', legacyId, 'undo');
+    expect(await fs.readFile(target, 'utf8')).toBe('old\n');
+  });
+
+  it('preserves sensitive directory filtering when the task cwd itself is inside a sensitive Git subdirectory', async () => {
+    const repo = path.join(root, 'repo-sensitive-cwd');
+    const secretsDir = path.join(repo, 'secrets');
+    const tokenFile = path.join(secretsDir, 'token.txt');
+    const git = (...args: string[]) => runGit(args, { cwd: repo });
+    await fs.mkdir(secretsDir, { recursive: true });
+    await git('init', '-q');
+    await fs.writeFile(tokenFile, 'TOKEN=old\n', 'utf8');
+    await git('add', '-A');
+    await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base');
+
+    workdir = secretsDir;
+    await beginTurnChangeSet({
+      sessionId: 'session-1',
+      anchorClientId: 'user-1',
+      provider: 'codex',
+      cwd: secretsDir,
+    });
+    await fs.writeFile(tokenFile, 'TOKEN=leaked-plaintext\n', 'utf8');
+    const { stdout: diff } = await git('diff');
+    expect(diff).toContain('diff --git a/secrets/token.txt b/secrets/token.txt');
+
+    noteTurnDiffEvent('session-1', {
+      type: 'turn_diff',
+      source: 'codex',
+      data: { turnId: 'turn-sensitive-cwd', cwd: secretsDir, diff },
+    });
+    await finalizeTurnChangeSet('session-1', 'turn-sensitive-cwd', 'complete');
+
+    const [summary] = await listTurnChangeSets('session-1');
+    expect(summary).toMatchObject({
+      state: 'partial',
+      fileCount: 0,
+      isReversible: false,
+      incompleteReasons: ['sensitive-file'],
+    });
+    const [detail] = await getTurnChangeSets('session-1', [summary!.id]);
+    expect(detail?.diffs).toHaveLength(0);
+    const detailRaw = await fs.readFile(
+      path.join(mocks.userDataRoot, 'turn-change-sets', 'session-1', `${summary!.id}.json`),
+      'utf8',
+    );
+    expect(detailRaw).not.toContain('leaked-plaintext');
+    expect(detailRaw).not.toContain('TOKEN=');
+  });
+
+  it('rejects a Codex turn diff snapshot when git root probing fails so later undo cannot touch an unrelated nested file', async () => {
+    const repo = path.join(root, 'repo-probe-failed');
+    const subdir = path.join(repo, 'app');
+    const realTarget = path.join(subdir, 'a.txt');
+    const nestedDuplicate = path.join(subdir, 'app', 'a.txt');
+    const git = (...args: string[]) => runGit(args, { cwd: repo });
+    await fs.mkdir(path.dirname(nestedDuplicate), { recursive: true });
+    await git('init', '-q');
+    await fs.writeFile(realTarget, 'old\n', 'utf8');
+    await fs.writeFile(nestedDuplicate, 'new\n', 'utf8');
+    await git('add', '-A');
+    await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base');
+
+    workdir = subdir;
+    await beginTurnChangeSet({
+      sessionId: 'session-1',
+      anchorClientId: 'user-1',
+      provider: 'codex',
+      cwd: subdir,
+    });
+    await fs.writeFile(realTarget, 'new\n', 'utf8');
+    const { stdout: diff } = await git('diff');
+    expect(diff).toContain('diff --git a/app/a.txt b/app/a.txt');
+
+    const probeSpy = vi.spyOn(codexTurnDiffRebaseCore, 'probeCwdRelativeToGitRoot')
+      .mockReturnValueOnce({ relative: null, failed: true });
+    try {
+      noteTurnDiffEvent('session-1', {
+        type: 'turn_diff',
+        source: 'codex',
+        data: { turnId: 'turn-probe-failed', cwd: subdir, diff },
+      });
+    } finally {
+      probeSpy.mockRestore();
+    }
+    await finalizeTurnChangeSet('session-1', 'turn-probe-failed', 'complete');
+
+    const [summary] = await listTurnChangeSets('session-1');
+    expect(summary).toMatchObject({
+      state: 'partial',
+      fileCount: 0,
+      isReversible: false,
+      incompleteReasons: ['read-failed'],
+    });
+    await expect(applyTurnChangeSetAction('session-1', summary!.id, 'undo'))
+      .rejects.toMatchObject({ kind: 'unsupported' } satisfies Partial<TurnChangeSetActionError>);
+    expect(await fs.readFile(nestedDuplicate, 'utf8')).toBe('new\n');
+    expect(await fs.readFile(realTarget, 'utf8')).toBe('new\n');
+
+    await beginTurnChangeSet({
+      sessionId: 'session-1',
+      anchorClientId: 'user-2',
+      provider: 'codex',
+      cwd: subdir,
+    });
+    const transientSpy = vi.spyOn(codexTurnDiffRebaseCore, 'probeCwdRelativeToGitRoot')
+      .mockReturnValueOnce({ relative: 'app', failed: true });
+    try {
+      noteTurnDiffEvent('session-1', {
+        type: 'turn_diff',
+        source: 'codex',
+        data: { turnId: 'turn-probe-recovered', cwd: subdir, diff },
+      });
+    } finally {
+      transientSpy.mockRestore();
+    }
+    noteTurnDiffEvent('session-1', {
+      type: 'turn_diff',
+      source: 'codex',
+      data: { turnId: 'turn-probe-recovered', cwd: subdir, diff },
+    });
+    await finalizeTurnChangeSet('session-1', 'turn-probe-recovered', 'complete');
+
+    const summaries = await listTurnChangeSets('session-1');
+    const recovered = summaries.find((entry) => entry.providerTurnId === 'turn-probe-recovered');
+    expect(recovered).toMatchObject({
+      state: 'complete',
+      isReversible: true,
+      incompleteReasons: [],
+      files: [expect.objectContaining({ path: 'a.txt', status: 'modified' })],
+    });
+    await applyTurnChangeSetAction('session-1', recovered!.id, 'undo');
+    expect(await fs.readFile(realTarget, 'utf8')).toBe('old\n');
+    expect(await fs.readFile(nestedDuplicate, 'utf8')).toBe('new\n');
+  });
+
+  it('lists newly persisted Git subdirectory Codex records without reading detail files or parsing v3 diffs', async () => {
+    const repo = path.join(root, 'repo-subdir-cold-list');
+    const subdir = path.join(repo, 'packages', 'app');
+    const target = path.join(subdir, 'src', 'a.txt');
+    const git = (...args: string[]) => runGit(args, { cwd: repo });
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await git('init', '-q');
+    await fs.writeFile(target, 'one\n', 'utf8');
+    await git('add', '-A');
+    await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base');
+
+    workdir = subdir;
+    await beginTurnChangeSet({
+      sessionId: 'session-1',
+      anchorClientId: 'user-1',
+      provider: 'codex',
+      cwd: subdir,
+    });
+    await fs.writeFile(target, 'ONE\n', 'utf8');
+    const { stdout: diff } = await git('diff');
+    noteTurnDiffEvent('session-1', {
+      type: 'turn_diff',
+      source: 'codex',
+      data: { turnId: 'turn-cold-list', cwd: subdir, diff },
+    });
+    await finalizeTurnChangeSet('session-1', 'turn-cold-list', 'complete');
+
+    const sidecarDir = path.join(mocks.userDataRoot, 'turn-change-sets', 'session-1');
+    const indexPath = path.join(sidecarDir, 'index.json');
+    const readFileSpy = vi.spyOn(fs, 'readFile');
+    const parseDiffSpy = vi.spyOn(diffParser, 'parseGitDiffs');
+    try {
+      const summaries = await listTurnChangeSets('session-1');
+      expect(summaries).toHaveLength(1);
+      expect(summaries[0]).toMatchObject({
+        provider: 'codex',
+        isReversible: true,
+        files: [expect.objectContaining({ path: 'src/a.txt' })],
+      });
+      expect(readFileSpy.mock.calls.map(([file]) => file)).toEqual([indexPath]);
+      expect(parseDiffSpy).not.toHaveBeenCalled();
+    } finally {
+      readFileSpy.mockRestore();
+      parseDiffSpy.mockRestore();
+    }
+  });
+
+  it('refuses undo when the workspace parent path contains the GIT_CEILING_DIRECTORIES delimiter', async () => {
+    const repo = path.join(root, `repo${path.delimiter}x`);
+    const subdir = path.join(repo, 'app');
+    const unrelatedTarget = path.join(subdir, 'a.txt');
+    const nestedTarget = path.join(subdir, 'app', 'a.txt');
+    const git = (...args: string[]) => runGit(args, { cwd: repo });
+    await fs.mkdir(path.dirname(nestedTarget), { recursive: true });
+    await git('init', '-q');
+    await fs.writeFile(unrelatedTarget, 'new\n', 'utf8');
+    await fs.writeFile(nestedTarget, 'old\n', 'utf8');
+    await git('add', '-A');
+    await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base');
+
+    workdir = subdir;
+    await beginTurnChangeSet({
+      sessionId: 'session-1',
+      anchorClientId: 'user-1',
+      provider: 'codex',
+      cwd: subdir,
+    });
+    await fs.writeFile(nestedTarget, 'new\n', 'utf8');
+    const { stdout: diff } = await git('diff');
+    noteTurnDiffEvent('session-1', {
+      type: 'turn_diff',
+      source: 'codex',
+      data: { turnId: 'turn-delimiter-parent', cwd: subdir, diff },
+    });
+    await finalizeTurnChangeSet('session-1', 'turn-delimiter-parent', 'complete');
+
+    const [summary] = await listTurnChangeSets('session-1');
+    expect(summary).toMatchObject({
+      provider: 'codex',
+      state: 'complete',
+      files: [expect.objectContaining({ path: 'app/a.txt' })],
+    });
+    await expect(applyTurnChangeSetAction('session-1', summary!.id, 'undo')).rejects.toMatchObject({
+      name: 'TurnChangeSetActionError',
+      kind: 'unsupported',
+      message: 'Cannot safely isolate Git repository discovery for this workspace path.',
+    });
+    expect(await fs.readFile(unrelatedTarget, 'utf8')).toBe('new\n');
+    expect(await fs.readFile(nestedTarget, 'utf8')).toBe('new\n');
+    expect(summary?.isReversible).toBe(false);
+
+    const indexPath = path.join(mocks.userDataRoot, 'turn-change-sets', 'session-1', 'index.json');
+    const rawIndex = JSON.parse(await fs.readFile(indexPath, 'utf8')) as {
+      entries: Array<Record<string, unknown>>;
+    };
+    rawIndex.entries[0] = { ...rawIndex.entries[0], isReversible: true };
+    await fs.writeFile(indexPath, `${JSON.stringify(rawIndex)}\n`, 'utf8');
+
+    const [reloaded] = await listTurnChangeSets('session-1');
+    expect(reloaded?.isReversible).toBe(false);
+    await expect(applyTurnChangeSetAction('session-1', summary!.id, 'undo')).rejects.toMatchObject({
+      name: 'TurnChangeSetActionError',
+      kind: 'unsupported',
+      message: 'Cannot safely isolate Git repository discovery for this workspace path.',
+    });
+    expect(await fs.readFile(unrelatedTarget, 'utf8')).toBe('new\n');
+    expect(await fs.readFile(nestedTarget, 'utf8')).toBe('new\n');
+  });
+
+  it('refuses git apply before spawning git when ceiling resolution fails during undo', async () => {
+    const repo = path.join(root, 'repo-ceiling-fail-at-apply');
+    const subdir = path.join(repo, 'app');
+    const unrelatedTarget = path.join(subdir, 'a.txt');
+    const nestedTarget = path.join(subdir, 'app', 'a.txt');
+    const git = (...args: string[]) => runGit(args, { cwd: repo });
+    await fs.mkdir(path.dirname(nestedTarget), { recursive: true });
+    await git('init', '-q');
+    await fs.writeFile(unrelatedTarget, 'new\n', 'utf8');
+    await fs.writeFile(nestedTarget, 'old\n', 'utf8');
+    await git('add', '-A');
+    await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base');
+
+    workdir = subdir;
+    await beginTurnChangeSet({
+      sessionId: 'session-1',
+      anchorClientId: 'user-1',
+      provider: 'codex',
+      cwd: subdir,
+    });
+    await fs.writeFile(nestedTarget, 'new\n', 'utf8');
+    const { stdout: diff } = await git('diff');
+    noteTurnDiffEvent('session-1', {
+      type: 'turn_diff',
+      source: 'codex',
+      data: { turnId: 'turn-ceiling-apply-fail', cwd: subdir, diff },
+    });
+    await finalizeTurnChangeSet('session-1', 'turn-ceiling-apply-fail', 'complete');
+
+    const [summary] = await listTurnChangeSets('session-1');
+    expect(summary?.isReversible).toBe(true);
+
+    const realResolve = codexTurnDiffRebaseCore.resolveGitApplyCeilingDirectories;
+    let calls = 0;
+    const ceilingSpy = vi.spyOn(codexTurnDiffRebaseCore, 'resolveGitApplyCeilingDirectories')
+      .mockImplementation((targetCwd, fsOps) => {
+        calls += 1;
+        if (calls >= 3) {
+          return { ok: false, reason: 'realpath-failed' };
+        }
+        return realResolve(targetCwd, fsOps);
+      });
+    try {
+      await expect(applyTurnChangeSetAction('session-1', summary!.id, 'undo')).rejects.toMatchObject({
+        name: 'TurnChangeSetActionError',
+        kind: 'unsupported',
+        message: 'Cannot safely isolate Git repository discovery for this workspace path.',
+      });
+    } finally {
+      ceilingSpy.mockRestore();
+    }
+
+    expect(calls).toBe(3);
+    expect(await fs.readFile(unrelatedTarget, 'utf8')).toBe('new\n');
+    expect(await fs.readFile(nestedTarget, 'utf8')).toBe('new\n');
   });
 });
