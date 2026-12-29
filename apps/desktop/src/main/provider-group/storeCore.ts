@@ -108,7 +108,36 @@ function notifyProviderGroupChanged(providerId: string): void {
     try { listener(providerId); }
     catch (error) { log.warn('provider group change listener failed', { error: String(error) }); }
   }
-} async function writeProviderGroup(
+} function buildGroupMutationPatch(
+  value: ProviderGroupFile,
+  providerId: string,
+  normalized: ProviderGroupConfig | null,
+): Pick<ProviderGroupFile, 'groups' | 'reshareCleanups' | 'bindingCleanups'> {
+  const groups = { ...value.groups };
+  if (normalized) groups[providerId] = normalized;
+  else delete groups[providerId];
+  const remaining = sharedDevices(groups);
+  const reshareCleanups = { ...value.reshareCleanups };
+  for (const device of sharedDevices(value.groups)) {
+    if (!remaining.has(device)) reshareCleanups[device] = randomUUID();
+  }
+  const bindingCleanups = { ...value.bindingCleanups };
+  const keep = normalized ? withLocalProviderGroupAccounts(normalized, providerId).members.map(member => member.key) : null;
+  const previous = value.groups[providerId];
+  if (keep === null || (previous && withLocalProviderGroupAccounts(previous, providerId).members.some(member => !keep.includes(member.key)))) {
+    const previousKeep = bindingCleanups[providerId]?.keepMemberKeys;
+    bindingCleanups[providerId] = {
+      token: randomUUID(),
+      keepMemberKeys: previousKeep === null || keep === null
+        ? null
+        : previousKeep === undefined ? keep : keep.filter((key) => previousKeep.includes(key)),
+      at: Date.now(),
+    };
+  }
+  return { groups, reshareCleanups, bindingCleanups };
+}
+
+async function writeProviderGroup(
   providerId: string,
   config: unknown,
   expectedConfig?: ProviderGroupConfig | null,
@@ -127,28 +156,7 @@ function notifyProviderGroupChanged(providerId: string): void {
     if (expected !== undefined && !isDeepStrictEqual(value.groups[providerId] ?? null, expected)) {
       throwIpcError('PROVIDER_GROUP_CHANGED', 'The provider group changed while it was being edited');
     }
-    const groups = { ...value.groups };
-    if (normalized) groups[providerId] = normalized;
-    else delete groups[providerId];
-    const remaining = sharedDevices(groups);
-    const reshareCleanups = { ...value.reshareCleanups };
-    for (const device of sharedDevices(value.groups)) {
-      if (!remaining.has(device)) reshareCleanups[device] = randomUUID();
-    }
-    const bindingCleanups = { ...value.bindingCleanups };
-    const keep = normalized ? withLocalProviderGroupAccounts(normalized, providerId).members.map(member => member.key) : null;
-    const previous = value.groups[providerId];
-    if (keep === null || (previous && withLocalProviderGroupAccounts(previous, providerId).members.some(member => !keep.includes(member.key)))) {
-      const previousKeep = bindingCleanups[providerId]?.keepMemberKeys;
-      bindingCleanups[providerId] = {
-        token: randomUUID(),
-        keepMemberKeys: previousKeep === null || keep === null
-          ? null
-          : previousKeep === undefined ? keep : keep.filter((key) => previousKeep.includes(key)),
-        at: Date.now(),
-      };
-    }
-    return { groups, reshareCleanups, bindingCleanups };
+    return buildGroupMutationPatch(value, providerId, normalized);
   })));
   assertCurrent();
   notifyProviderGroupChanged(providerId);
@@ -171,35 +179,38 @@ function notifyProviderGroupChanged(providerId: string): void {
   providerId: string,
   updater: (current: ProviderGroupConfig | null) => ProviderGroupConfig | null | undefined,
 ): Promise<ProviderGroupConfig | null> {
+  const assertCurrent = captureProviderManagementScope();
   if (!isLocalProviderGroupId(providerId)) throw new Error('Invalid provider id');
-  const next = await withAvailabilityPolicyMutation(providerId, () => store.updateAtomic(({ value }) => {
-    const current = value.groups[providerId] ?? null;
-    const updated = updater(current);
-    if (updated === undefined) return {};
-    const normalized = updated === null ? null : normalizeLocalProviderGroupConfig(updated, providerId);
-    if (updated !== null && !normalized) throw new Error('Invalid provider group config');
-    const groups = { ...value.groups };
-    if (normalized) groups[providerId] = normalized;
-    else delete groups[providerId];
-    const remaining = sharedDevices(groups);
-    const reshareCleanups = { ...value.reshareCleanups };
-    for (const device of sharedDevices(value.groups)) {
-      if (!remaining.has(device)) reshareCleanups[device] = randomUUID();
-    }
-    return { groups, reshareCleanups };
-  }));
-  notifyProviderGroupChanged(providerId);
+  let mutated = false;
+  const next = await withAvailabilityPolicyMutation(providerId, () => {
+    assertCurrent();
+    return withProviderGroupMutation(() => store.updateAtomic(({ value }) => {
+      assertCurrent();
+      const current = value.groups[providerId] ?? null;
+      const updated = updater(current);
+      if (updated === undefined) return {};
+      const normalized = updated === null ? null : normalizeLocalProviderGroupConfig(updated, providerId);
+      if (updated !== null && !normalized) throw new Error('Invalid provider group config');
+      mutated = true;
+      return buildGroupMutationPatch(value, providerId, normalized);
+    }));
+  });
+  assertCurrent();
+  if (mutated) notifyProviderGroupChanged(providerId);
   return next.groups[providerId] ?? null;
 } function listProviderGroupReshareCleanups(): Readonly<Record<string, string>> {
   store.invalidateIfChanged();
   return store.read().reshareCleanups ?? {};
 } async function completeProviderGroupReshareCleanup(agentDeviceId: string, token: string): Promise<void> {
-  await store.updateAtomic(({ value }) => {
+  const assertCurrent = captureProviderManagementScope();
+  await withProviderGroupMutation(() => store.updateAtomic(({ value }) => {
+    assertCurrent();
     if (value.reshareCleanups?.[agentDeviceId] !== token) return {};
     const reshareCleanups = { ...value.reshareCleanups };
     delete reshareCleanups[agentDeviceId];
     return { reshareCleanups };
-  });
+  }));
+  assertCurrent();
 } const __testing = { normalize };
 return { readProviderGroup, listProviderGroups, onProviderGroupChanged, notifyProviderGroupChanged, writeProviderGroup, listProviderGroupBindingCleanups, completeProviderGroupBindingCleanup, updateProviderGroup, listProviderGroupReshareCleanups, completeProviderGroupReshareCleanup, __testing };
 }

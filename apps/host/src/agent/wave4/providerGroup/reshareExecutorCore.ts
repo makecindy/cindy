@@ -188,7 +188,7 @@ export function createHostGroupReshareCore(ports: HostGroupResharePorts) {
       const removed = await pruneRemovedShareMembers({
         confirmedShareIds: () => (live(target) ? ports.received.confirmedIds() : null),
         listGroups: () => ports.groups.listProviderGroups(),
-        writeGroup: async (providerId, config) => { assertLive(target); return ports.groups.writeProviderGroup(providerId, config); },
+        updateGroup: async (providerId, updater) => { assertLive(target); return ports.groups.updateProviderGroup(providerId, updater); },
         pruneBindings: async (providerId, keep) => { assertLive(target); await ports.pruneBindings(providerId, keep); },
         ownerKey,
         changed: providerId => groupChanged(target, providerId),

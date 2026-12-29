@@ -22,19 +22,28 @@ function setup(received: ReadonlySet<string> | null) {
     anthropic: { strategy: 'expiring', autoSwitch: true, members: [LOCAL, MINI, FROM_A, FROM_D] },
     openai: { strategy: 'expiring', autoSwitch: true, members: [{ ...LOCAL, providerId: 'openai' }] },
   };
-  const writeGroup = vi.fn(async (providerId: string, config: unknown) => {
-    groups = { ...groups, [providerId]: config as ProviderGroupConfig };
-    return config;
+  const updateGroup = vi.fn<PruneRemovedShareMembersDeps['updateGroup']>(async (providerId, updater) => {
+    const current = groups[providerId] ?? null;
+    const updated = updater(current);
+    if (updated !== undefined) {
+      if (updated) groups = { ...groups, [providerId]: updated };
+      else {
+        const next = { ...groups };
+        delete next[providerId];
+        groups = next;
+      }
+    }
+    return groups[providerId] ?? null;
   });
   const deps: PruneRemovedShareMembersDeps = {
     confirmedShareIds: () => received,
     listGroups: () => groups,
-    writeGroup,
+    updateGroup,
     pruneBindings: vi.fn(async () => undefined),
     ownerKey: () => 'owner',
     changed: vi.fn(),
   };
-  return { deps, writeGroup, groups: () => groups };
+  return { deps, updateGroup, groups: () => groups, setGroups: (next: Record<string, ProviderGroupConfig>) => { groups = next; } };
 }
 
 describe('removing computers whose share is gone', () => {
@@ -44,19 +53,19 @@ describe('removing computers whose share is gone', () => {
     expect(env.groups().anthropic.members.map((m) => m.key)).toEqual([LOCAL.key, MINI.key, FROM_D.key]);
     expect(env.deps.pruneBindings).toHaveBeenCalledWith('anthropic', new Set([LOCAL.key, MINI.key, FROM_D.key]));
     expect(env.deps.changed).toHaveBeenCalledWith('anthropic');
-    expect(env.writeGroup).toHaveBeenCalledTimes(1);
+    expect(env.updateGroup).toHaveBeenCalledTimes(1);
   });
 
   it('does nothing while the received list is not known to be complete', async () => {
     const env = setup(null);
     expect(await pruneRemovedShareMembers(env.deps)).toEqual([]);
-    expect(env.writeGroup).not.toHaveBeenCalled();
+    expect(env.updateGroup).not.toHaveBeenCalled();
   });
 
   it('keeps everything when every share is still received (paused shares stay in the list)', async () => {
     const env = setup(new Set(['a1', 'd1']));
     expect(await pruneRemovedShareMembers(env.deps)).toEqual([]);
-    expect(env.writeGroup).not.toHaveBeenCalled();
+    expect(env.updateGroup).not.toHaveBeenCalled();
   });
 
   it('stops when the account changes before writing', async () => {
@@ -68,14 +77,18 @@ describe('removing computers whose share is gone', () => {
       return env.groups();
     };
     expect(await pruneRemovedShareMembers(env.deps)).toEqual([]);
-    expect(env.writeGroup).not.toHaveBeenCalled();
+    expect(env.updateGroup).not.toHaveBeenCalled();
   });
 
   it('does not prune the new account bindings when the account changes while the group write completes', async () => {
     const env = setup(new Set());
     let owner = 'owner';
     env.deps.ownerKey = () => owner;
-    env.writeGroup.mockImplementationOnce(async () => { owner = 'new-owner'; return null; });
+    env.updateGroup.mockImplementationOnce(async (providerId, updater) => {
+      const updated = updater(env.groups()[providerId] ?? null);
+      owner = 'new-owner';
+      return updated ?? null;
+    });
     expect(await pruneRemovedShareMembers(env.deps)).toEqual([]);
     expect(env.deps.pruneBindings).not.toHaveBeenCalled();
     expect(env.deps.changed).not.toHaveBeenCalled();
@@ -89,6 +102,57 @@ describe('removing computers whose share is gone', () => {
     expect(await pruneRemovedShareMembers(env.deps)).toEqual([]);
     expect(env.deps.pruneBindings).toHaveBeenCalledTimes(1);
     expect(env.deps.changed).not.toHaveBeenCalled();
+  });
+
+  it('keeps concurrently added members instead of deleting a group whose stale snapshot only had the gone share', async () => {
+    const env = setup(new Set());
+    env.setGroups({
+      anthropic: { strategy: 'order', autoSwitch: true, members: [FROM_A] },
+    });
+    env.updateGroup.mockImplementationOnce(async (_providerId, updater) => {
+      const latest: ProviderGroupConfig = { strategy: 'order', autoSwitch: true, members: [LOCAL, MINI] };
+      env.setGroups({ anthropic: latest });
+      const updated = updater(latest);
+      expect(updated).toBeUndefined();
+      return latest;
+    });
+
+    expect(await pruneRemovedShareMembers(env.deps)).toEqual([]);
+    expect(env.groups().anthropic.members.map((m) => m.key)).toEqual([LOCAL.key, MINI.key]);
+    expect(env.deps.pruneBindings).not.toHaveBeenCalled();
+    expect(env.deps.changed).not.toHaveBeenCalled();
+  });
+
+  it('preserves concurrent strategy and member edits and never resurrects a deleted group', async () => {
+    const FROM_B2 = member('share:b2:anthropic', 'share', 'share:b2');
+    const env = setup(new Set(['b2']));
+    env.setGroups({
+      anthropic: { strategy: 'order', autoSwitch: true, members: [LOCAL, FROM_A] },
+      openai: { strategy: 'order', autoSwitch: true, members: [{ ...LOCAL, providerId: 'openai' }, { ...FROM_A, providerId: 'openai' }] },
+    });
+    env.updateGroup.mockImplementationOnce(async (providerId, updater) => {
+      const latest: ProviderGroupConfig = { strategy: 'rotate', autoSwitch: true, members: [LOCAL, FROM_A, FROM_B2] };
+      env.setGroups({ ...env.groups(), [providerId]: latest });
+      const updated = updater(latest);
+      expect(updated).toEqual({ strategy: 'rotate', autoSwitch: true, members: [LOCAL, FROM_B2] });
+      if (updated) env.setGroups({ ...env.groups(), [providerId]: updated });
+      return updated ?? null;
+    });
+    env.updateGroup.mockImplementationOnce(async (providerId, updater) => {
+      const next = { ...env.groups() };
+      delete next[providerId];
+      env.setGroups(next);
+      expect(updater(null)).toBeUndefined();
+      return null;
+    });
+
+    expect(await pruneRemovedShareMembers(env.deps)).toEqual([FROM_A.key]);
+    expect(env.groups().anthropic).toEqual({ strategy: 'rotate', autoSwitch: true, members: [LOCAL, FROM_B2] });
+    expect(env.groups().openai).toBeUndefined();
+    expect(env.deps.pruneBindings).toHaveBeenCalledTimes(1);
+    expect(env.deps.pruneBindings).toHaveBeenCalledWith('anthropic', new Set([LOCAL.key, FROM_B2.key]));
+    expect(env.deps.changed).toHaveBeenCalledTimes(1);
+    expect(env.deps.changed).toHaveBeenCalledWith('anthropic');
   });
 });
 

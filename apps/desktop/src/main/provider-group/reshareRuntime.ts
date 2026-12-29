@@ -17,7 +17,7 @@ import { createLogger } from '../logger.js';
 import { pruneProviderGroupBindings } from './bindings.desktop.js';
 import { pruneRemovedShareMembers, recordShareHosts } from './removedShares.js';
 import { createProviderGroupReshare, type ProviderGroupReshare } from './reshare.js';
-import { completeProviderGroupReshareCleanup, listProviderGroupReshareCleanups, listProviderGroups, updateProviderGroup, writeProviderGroup } from './store.js';
+import { completeProviderGroupReshareCleanup, listProviderGroupReshareCleanups, listProviderGroups, updateProviderGroup } from './store.js';
 
 const log = createLogger('provider-group:reshare');
 
@@ -114,7 +114,7 @@ function pruneSoon(): void {
   pruning = withDesktopSubscriptionWriter(() => pruneRemovedShareMembers({
     confirmedShareIds: getConfirmedReceivedShareIds,
     listGroups: listProviderGroups,
-    writeGroup: writeProviderGroup,
+    updateGroup: updateProviderGroup,
     pruneBindings: pruneProviderGroupBindings,
     ownerKey: activeOwnerScopeKey,
     changed: groupChanged,

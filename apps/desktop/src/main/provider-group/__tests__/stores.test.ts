@@ -1097,3 +1097,264 @@ it('keeps plugin and ordinary groups in the same files, with local-only bindings
   expect(bindings.isProviderGroupReleased('plugin-group-task', { providerId })).toBe(true);
   expect(store.readProviderGroup('regular-plugin-test')).toEqual(original);
 });
+
+describe('provider group atomic prune, binding cleanup persistence, and scope isolation', () => {
+  it('keeps concurrent local/device replacement instead of deleting the group or bindings when pruning a gone share', async () => {
+    const { pruneRemovedShareMembers } = await import('../removedShares.js');
+    const providerId = 'prune-cas-only-gone';
+    const initial = (await store.writeProviderGroup(providerId, {
+      strategy: 'order',
+      members: [{ kind: 'share', agentDeviceId: 'share:a1', providerId }],
+    }))!;
+    const entered = { resolve: () => {} };
+    const gate = { resolve: () => {} };
+    const enteredPromise = new Promise<void>((resolve) => { entered.resolve = resolve; });
+    const gatePromise = new Promise<void>((resolve) => { gate.resolve = resolve; });
+    const pruneBindings = vi.fn(async (id: string, keep: ReadonlySet<string> | null) => {
+      await bindings.pruneProviderGroupBindings(id, keep);
+    });
+    const changed = vi.fn();
+
+    const prunePromise = pruneRemovedShareMembers({
+      confirmedShareIds: () => new Set(),
+      listGroups: () => ({ [providerId]: store.readProviderGroup(providerId)! }),
+      updateGroup: async (id, updater) => {
+        entered.resolve();
+        await gatePromise;
+        return store.updateProviderGroup(id, updater);
+      },
+      pruneBindings,
+      ownerKey: () => activeOwner,
+      changed,
+    });
+
+    await enteredPromise;
+    const replaced = (await store.writeProviderGroup(providerId, {
+      strategy: 'order',
+      members: [{ kind: 'local' }, { kind: 'device', agentDeviceId: 'mini', providerId }],
+    }, initial))!;
+    await bindings.writeProviderGroupBinding('prune-cas-local-task', { providerId, memberKey: 'local' }, 1);
+    await bindings.writeProviderGroupBinding('prune-cas-mini-task', { providerId, memberKey: replaced.members[1].key }, 1);
+    for (const [id, cleanup] of Object.entries(store.listProviderGroupBindingCleanups())) {
+      await store.completeProviderGroupBindingCleanup(id, cleanup.token);
+    }
+
+    gate.resolve();
+    expect(await prunePromise).toEqual([]);
+    expect(store.readProviderGroup(providerId)?.members.map((m) => m.key)).toEqual(['local', replaced.members[1].key]);
+    expect(pruneBindings).not.toHaveBeenCalled();
+    expect(changed).not.toHaveBeenCalled();
+    expect(store.listProviderGroupBindingCleanups()[providerId]).toBeUndefined();
+    expect(bindings.readProviderGroupBinding('prune-cas-local-task')?.memberKey).toBe('local');
+    expect(bindings.readProviderGroupBinding('prune-cas-mini-task')?.memberKey).toBe(replaced.members[1].key);
+    await store.writeProviderGroup(providerId, null);
+  });
+
+  it('merges concurrent edits, persists binding and reshare cleanups before pruning, and never resurrects a deleted group', async () => {
+    const { pruneRemovedShareMembers } = await import('../removedShares.js');
+    const providerA = 'prune-cas-merge-a';
+    const providerB = 'prune-cas-delete-b';
+    const initialA = (await store.writeProviderGroup(providerA, {
+      strategy: 'order',
+      members: [{ kind: 'local' }, { kind: 'share', agentDeviceId: 'share:a1', providerId: providerA }],
+    }))!;
+    const initialB = (await store.writeProviderGroup(providerB, {
+      strategy: 'order',
+      members: [{ kind: 'local' }, { kind: 'share', agentDeviceId: 'share:a1', providerId: providerB }],
+    }))!;
+    await bindings.writeProviderGroupBinding('merge-a-local', { providerId: providerA, memberKey: 'local' }, 1);
+    await bindings.writeProviderGroupBinding('merge-a-gone', { providerId: providerA, memberKey: `share:a1:${providerA}` }, 1);
+    await bindings.writeProviderGroupBinding('merge-a-b2', { providerId: providerA, memberKey: `share:b2:${providerA}` }, 1);
+
+    let enteredA = () => {};
+    let releaseA = () => {};
+    const waitEnteredA = new Promise<void>((resolve) => { enteredA = resolve; });
+    const waitReleaseA = new Promise<void>((resolve) => { releaseA = resolve; });
+    const diskSnapshotsBeforePrune: Array<{ bindingCleanups?: Record<string, { keepMemberKeys: string[] | null }>; reshareCleanups?: Record<string, string> }> = [];
+    const pruneBindings = vi.fn(async (id: string, keep: ReadonlySet<string> | null) => {
+      diskSnapshotsBeforePrune.push(JSON.parse(fs.readFileSync(path.join(tmpDir, 'provider-group-prefs.json'), 'utf8')));
+      await bindings.pruneProviderGroupBindings(id, keep);
+    });
+    const changed = vi.fn();
+    const listeners = vi.fn();
+    const off = store.onProviderGroupChanged(listeners);
+
+    try {
+      const prunePromise = pruneRemovedShareMembers({
+        confirmedShareIds: () => new Set(['b2']),
+        listGroups: () => ({
+          ...(store.readProviderGroup(providerA) ? { [providerA]: store.readProviderGroup(providerA)! } : {}),
+          ...(store.readProviderGroup(providerB) ? { [providerB]: store.readProviderGroup(providerB)! } : {}),
+        }),
+        updateGroup: async (id, updater) => {
+          if (id === providerA) {
+            enteredA();
+            await waitReleaseA;
+          }
+          return store.updateProviderGroup(id, updater);
+        },
+        pruneBindings,
+        ownerKey: () => activeOwner,
+        changed,
+      });
+
+      await waitEnteredA;
+      await store.writeProviderGroup(providerA, {
+        strategy: 'rotate',
+        members: [
+          { kind: 'local' },
+          { kind: 'share', agentDeviceId: 'share:a1', providerId: providerA },
+          { kind: 'share', agentDeviceId: 'share:b2', providerId: providerA },
+        ],
+      }, initialA);
+      await store.writeProviderGroup(providerB, null, initialB);
+      listeners.mockClear();
+
+      releaseA();
+      expect(await prunePromise).toEqual([`share:a1:${providerA}`]);
+      expect(store.readProviderGroup(providerA)?.strategy).toBe('rotate');
+      expect(store.readProviderGroup(providerA)?.members.map((m) => m.key)).toEqual(['local', `share:b2:${providerA}`]);
+      expect(store.readProviderGroup(providerB)).toBeNull();
+      expect(diskSnapshotsBeforePrune[0]?.bindingCleanups?.[providerA]?.keepMemberKeys).toEqual(['local', `share:b2:${providerA}`]);
+      expect(diskSnapshotsBeforePrune[0]?.reshareCleanups?.['share:a1']).toMatch(/^[0-9a-f-]{36}$/);
+      expect(pruneBindings).toHaveBeenCalledTimes(1);
+      expect(pruneBindings).toHaveBeenCalledWith(providerA, new Set(['local', `share:b2:${providerA}`]));
+      expect(bindings.readProviderGroupBinding('merge-a-local')?.memberKey).toBe('local');
+      expect(bindings.readProviderGroupBinding('merge-a-b2')?.memberKey).toBe(`share:b2:${providerA}`);
+      expect(bindings.readProviderGroupBinding('merge-a-gone')).toBeNull();
+      expect(bindings.isProviderGroupReleased('merge-a-gone', { providerId: providerA })).toBe(true);
+      expect(changed).toHaveBeenCalledTimes(1);
+      expect(changed).toHaveBeenCalledWith(providerA);
+      expect(listeners).toHaveBeenCalledTimes(1);
+      expect(listeners).toHaveBeenCalledWith(providerA);
+    } finally {
+      off();
+      await store.writeProviderGroup(providerA, null);
+    }
+  });
+
+  it('aborts updateProviderGroup on account switch at availability gate and serializes update and reshare cleanup with provider-group-mutation lock', async () => {
+    const { createProviderGroupStore } = await import('../storeCore.js');
+    const { recordShareHosts } = await import('../removedShares.js');
+    const { withProviderGroupMutation } = await import('../managementScope.js');
+
+    let gateEnter = () => {};
+    let gateRelease = () => {};
+    let blockNextPolicy = false;
+    const waitGateEnter = new Promise<void>((resolve) => { gateEnter = resolve; });
+    const waitGateRelease = new Promise<void>((resolve) => { gateRelease = resolve; });
+    const isolatedStore = createProviderGroupStore({
+      withAvailabilityPolicyMutation: async (_providerId, work) => {
+        if (blockNextPolicy) {
+          blockNextPolicy = false;
+          gateEnter();
+          await waitGateRelease;
+        }
+        return work();
+      },
+    });
+
+    const providerId = 'scope-isolation-group';
+    activeOwner = 'owner-test';
+    await isolatedStore.writeProviderGroup(providerId, {
+      members: [{ kind: 'share', agentDeviceId: 'share:x', providerId }],
+    });
+    activeOwner = 'new-owner';
+    await isolatedStore.writeProviderGroup(providerId, {
+      members: [{ kind: 'share', agentDeviceId: 'share:x', providerId, hostDeviceId: 'hostB' }],
+    });
+    activeOwner = 'owner-test';
+
+    const onChanged = vi.fn();
+    const off = isolatedStore.onProviderGroupChanged(onChanged);
+    const changed = vi.fn();
+    const updaterSpy = vi.fn();
+    blockNextPolicy = true;
+
+    const hostsPromise = recordShareHosts({
+      shareHosts: () => new Map([['x', 'hostA']]),
+      listGroups: () => ({ [providerId]: isolatedStore.readProviderGroup(providerId)! }),
+      updateGroup: (id, updater) => isolatedStore.updateProviderGroup(id, (current) => {
+        updaterSpy(current);
+        return updater(current);
+      }),
+      ownerKey: () => activeOwner,
+      changed,
+    });
+
+    await waitGateEnter;
+    activeOwner = 'new-owner';
+    gateRelease();
+    await expect(hostsPromise).rejects.toThrow(/PRECONDITION_FAILED/);
+    expect(updaterSpy).not.toHaveBeenCalled();
+    expect(isolatedStore.readProviderGroup(providerId)?.members[0]?.hostDeviceId).toBe('hostB');
+    expect(onChanged).not.toHaveBeenCalled();
+    expect(changed).not.toHaveBeenCalled();
+
+    activeOwner = 'owner-test';
+    const removedBeforeLock = await isolatedStore.writeProviderGroup(providerId, null);
+    expect(removedBeforeLock).toBeNull();
+    const cleanupToken = isolatedStore.listProviderGroupReshareCleanups()['share:x'];
+    expect(cleanupToken).toMatch(/^[0-9a-f-]{36}$/);
+    await isolatedStore.writeProviderGroup(providerId, { members: [{ kind: 'local' }] });
+
+    let releaseLock = () => {};
+    let lockEntered = () => {};
+    const waitLockEntered = new Promise<void>((resolve) => { lockEntered = resolve; });
+    const waitLockRelease = new Promise<void>((resolve) => { releaseLock = resolve; });
+    const events: string[] = [];
+
+    const holder = withProviderGroupMutation(async () => {
+      events.push('lock-acquired');
+      lockEntered();
+      await waitLockRelease;
+      events.push('lock-released');
+    });
+    await waitLockEntered;
+
+    const updateTask = isolatedStore.updateProviderGroup(providerId, (current) => {
+      events.push('update-entered');
+      return current ? { ...current, autoSwitch: false } : undefined;
+    });
+    const cleanupTask = isolatedStore.completeProviderGroupReshareCleanup('share:x', cleanupToken!).then(() => {
+      events.push('cleanup-done');
+    });
+    for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    expect(events).toEqual(['lock-acquired']);
+
+    releaseLock();
+    await Promise.all([holder, updateTask, cleanupTask]);
+    expect(events[0]).toBe('lock-acquired');
+    expect(events[1]).toBe('lock-released');
+    expect(events.slice(2).sort()).toEqual(['cleanup-done', 'update-entered']);
+    expect(isolatedStore.readProviderGroup(providerId)?.autoSwitch).toBe(false);
+    expect(isolatedStore.listProviderGroupReshareCleanups()['share:x']).toBeUndefined();
+
+    let secondLockEntered = () => {};
+    const waitSecondLock = new Promise<void>((resolve) => { secondLockEntered = resolve; });
+    const cleanupLockHolder = withProviderGroupMutation(async () => {
+      await new Promise<void>((resolve) => {
+        releaseLock = resolve;
+        secondLockEntered();
+      });
+    });
+    await waitSecondLock;
+    const ownerBToken = (() => {
+      activeOwner = 'new-owner';
+      return isolatedStore.readProviderGroup(providerId);
+    })();
+    expect(ownerBToken?.members[0]?.hostDeviceId).toBe('hostB');
+    activeOwner = 'owner-test';
+    const switchedCleanup = isolatedStore.completeProviderGroupReshareCleanup('share:x', cleanupToken!);
+    activeOwner = 'new-owner';
+    releaseLock();
+    await cleanupLockHolder;
+    await expect(switchedCleanup).rejects.toThrow(/PRECONDITION_FAILED/);
+
+    off();
+    activeOwner = 'owner-test';
+    await isolatedStore.writeProviderGroup(providerId, null);
+    activeOwner = 'new-owner';
+    await isolatedStore.writeProviderGroup(providerId, null);
+  });
+});
