@@ -190,6 +190,33 @@ export function resolveSubscriptionPoolProvider(providerId: string | null | unde
   return legacy ? { kind: 'openai', providerId, ownAccount: legacy } : null;
 }
 
+export function readSubscriptionAccountPoolViewFields(
+  providerId: string | null | undefined,
+): { subscriptionPoolAlias: true; subscriptionPoolTarget?: string } | { subscriptionAccountPool: SubscriptionProvider } | null {
+  if (!providerId) return null;
+  const mergedAccount = readMergedProviderAccount(providerId);
+  if (mergedAccount) {
+    const ref = resolveSubscriptionPoolProvider(providerId);
+    return {
+      subscriptionPoolAlias: true,
+      ...(ref ? { subscriptionPoolTarget: accountProviderId(ref.kind, mergedAccount) } : {}),
+    };
+  }
+  const pool = resolveSubscriptionPoolProvider(providerId);
+  const storedPool = pool ? readPool(pool.kind) : null;
+  if (!pool || !storedPool) return null;
+  if (!pool.apiKey) return { subscriptionAccountPool: pool.kind };
+  const members = apiKeyPoolMembers(providerId);
+  const standalone = members.length === 1
+    && members[0]?.connectionId === providerId
+    && providerAccounts(pool.kind, storedPool.accounts, providerId).length === 0;
+  return standalone ? null : { subscriptionAccountPool: pool.kind };
+}
+
+export function isSubscriptionAccountPoolProvider(providerId: string | null | undefined): boolean {
+  return readSubscriptionAccountPoolViewFields(providerId) !== null;
+}
+
 export function missingSubscriptionProviderKind(providerId: string): SubscriptionProvider | undefined {
   const kind = CREATED_PROVIDER_ID.exec(providerId)?.[1];
   return isKind(kind) && !resolveSubscriptionPoolProvider(providerId) ? kind : undefined;

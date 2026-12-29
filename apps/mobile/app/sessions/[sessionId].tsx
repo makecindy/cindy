@@ -4772,6 +4772,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const fetchSessionMetadata = () => {
       const modelReadFence = sessionMetaWriteGuard.captureSnapshot(sessionId, SESSION_MODEL_SELECTION_FIELDS);
       const controlReadFence = sessionMetaWriteGuard.captureSnapshot(sessionId, SESSION_CONTROL_FIELDS);
+      const titleReadFence = sessionMetaWriteGuard.captureSnapshot(sessionId, ['title']);
       return runConnectionScopedSessionMetadataRead(
         async () => {
           try {
@@ -4808,7 +4809,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             }
           }
           confirmRestoredSession(deviceId, sessionId);
-          const staleFields = [...modelReadFence.staleFields(), ...controlReadFence.staleFields()];
+          const staleFields = [...modelReadFence.staleFields(), ...controlReadFence.staleFields(), ...titleReadFence.staleFields()];
           remoteSessionStore.upsertDeviceSession(
             deviceId,
             deviceName,
@@ -14091,8 +14092,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           )}
       {companionEntry.threadRootSessionId ? (
             <ChatIdentityHeader routeOwnsBackdrop nativeHeader={horizontalSystemHeader} sidebarToggle={sidebarToggle}
-        testIDPrefix="companion.thread" mark={companionPortrait(32)} title={t('groupChat.thread.title')}
-        subtitle={companionName} identityLabel={t('groupChat.thread.title')} onBack={deferredGoBackToHome} />
+        testIDPrefix="companion.thread" mark={companionPortrait(32)}
+        title={projectDraftSessionTitle(currentSession?.title, t('groupChat.thread.title')) || t('groupChat.thread.title')}
+        subtitle={companionName} identityLabel={[t('groupChat.thread.title'), currentSession?.title].filter(Boolean).join(', ')} onBack={deferredGoBackToHome} />
           ) : (
             <CompanionHeader key={`${auth.accountGeneration}:${deviceId}:${companionResource.ref.id}`}
         nativeHeader={horizontalSystemHeader}

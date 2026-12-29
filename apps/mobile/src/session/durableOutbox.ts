@@ -742,6 +742,46 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
       return cancelled;
     },
     ready: (): Promise<void> => store.activate(accountId),
+    clearAll(beforeRemove?: (records: readonly DurableOutboxRecord[]) => Promise<void> | void): Promise<void> {
+      const inMemory = records;
+      accountId = "";
+      const clearEpoch = ++generation;
+      activationFailed = false;
+      records = EMPTY;
+      localSaves = EMPTY_LOCAL_OUTBOX_SAVES;
+      lastSequence = 0;
+      emit();
+      ready = serialize(async () => {
+        if (generation !== clearEpoch) return;
+        const keys = (await storage.getAllKeys()).filter((key) =>
+          key.startsWith(PREFIX),
+        );
+        if (generation !== clearEpoch) return;
+        if (beforeRemove) {
+          const seen = new Set(inMemory.map(keyFor));
+          const recordsToClear: DurableOutboxRecord[] = [...inMemory];
+          const raws = await Promise.all(keys.map((key) => storage.getItem(key)));
+          if (generation !== clearEpoch) return;
+          for (const [index, key] of keys.entries()) {
+            if (seen.has(key)) continue;
+            const raw = raws[index];
+            if (!raw) continue;
+            try {
+              const parsed = JSON.parse(raw) as DurableOutboxRecord;
+              if (parsed && typeof parsed === 'object') recordsToClear.push(parsed);
+            } catch {
+            }
+          }
+          await beforeRemove(recordsToClear);
+          if (generation !== clearEpoch) return;
+        }
+        await Promise.all(keys.map((key) => storage.removeItem(key)));
+      }).catch((error: unknown) => {
+        if (generation === clearEpoch) activationFailed = true;
+        throw error;
+      });
+      return ready;
+    },
   };
   return store;
 }

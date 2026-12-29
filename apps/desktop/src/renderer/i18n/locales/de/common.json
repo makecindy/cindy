@@ -3488,6 +3488,22 @@
       "harnessUpdateAvailable": "Update verfügbar",
       "harnessCheck": "Nach Updates suchen",
       "harnessCheckedAt": "Zuletzt geprüft: {{time}}",
+      "harnessUninstallButton": "{{name}} deinstallieren",
+      "harnessCleanupResidualButton": "Verbleibende Dateien bereinigen",
+      "harnessUninstallTitle": "{{name}} deinstallieren",
+      "harnessUninstallDescription": "Entfernt die von Cindy lokal verwalteten {{name}}-CLI-Dateien, beendet aktive lokale Aufgaben mit {{name}} und deaktiviert automatische Hintergrunddownloads. Du kannst es hier jederzeit wieder installieren.",
+      "harnessUninstallConfirm": "{{name}} deinstallieren",
+      "harnessUninstalling": "Wird deinstalliert…",
+      "harnessUninstalledToast": "{{name}} deinstalliert und automatische Downloads deaktiviert",
+      "harnessUninstallPartialToast": "Automatische Downloads für {{name}} sind deaktiviert, aber einige Dateien werden noch verwendet. Starte Cindy neu und deinstalliere erneut, um die Bereinigung abzuschließen.",
+      "harnessUninstallFailed": "{{name}} konnte nicht deinstalliert werden. Versuche es später erneut.",
+      "harnessUninstalledFootnote": "Auf diesem Computer deinstalliert. Automatische Downloads sind deaktiviert.",
+      "harnessEnvDisabledFootnote": "Per Umgebungsvariable deaktiviert. Automatische Downloads sind deaktiviert.",
+      "harnessInstallButton": "{{name}} installieren",
+      "harnessInstalling": "Wird installiert…",
+      "harnessInstalledToast": "{{name}} installiert",
+      "harnessInstallFailed": "{{name}} konnte nicht installiert werden. Prüfe deine Netzwerkverbindung und versuche es erneut.",
+      "harnessUninstalledError": "Auf diesem Computer deinstalliert. Installiere es unter Einstellungen → Info erneut, um es zu verwenden.",
       "logsDirLabel": "Protokollverzeichnis",
       "openLogsDir": "Öffnen",
       "openLogsDirTooltip": "Protokollverzeichnis im Dateimanager des Systems öffnen",
@@ -3603,7 +3619,8 @@
       "version": {
         "loading": "Wird ermittelt…",
         "notReady": "Noch nicht bereit",
-        "unknown": "Unbekannt"
+        "unknown": "Unbekannt",
+        "uninstalled": "Deinstalliert"
       },
       "storage": {
         "dialogueDirectoryTitle": "Chat-Arbeitsbereich",
@@ -4451,7 +4468,41 @@
       "timeRange7d": "Letzte 7 Tage",
       "timeRange30d": "Letzte 30 Tage",
       "quickSelect7d": "Letzte 7 Tage auswählen ({{count}})",
-      "quickSelectExistingDir": "Nur vorhandene Ordner"
+      "quickSelectExistingDir": "Nur vorhandene Ordner",
+      "original": {
+        "title": "Originalunterhaltungen öffnen",
+        "description": "Unterhaltungen, die deine Plugin-Engines selbst speichern. Sie werden erst beim Aufklappen gelesen. Anders als beim Import wird beim Fortsetzen in Cindy in die Originalunterhaltung zurückgeschrieben.",
+        "refresh": "Liste aktualisieren",
+        "loading": "Unterhaltungen werden gelesen…",
+        "empty": "Keine Unterhaltungen vorhanden",
+        "notListable": "Diese Engine stellt keine Liste ihrer Unterhaltungen bereit.",
+        "cannotContinue": "Diese Engine listet ihre Unterhaltungen nur auf und bietet keine Möglichkeit, sie fortzusetzen. Deshalb lassen sie sich nicht in Cindy öffnen.",
+        "truncated": "Die Liste ist unvollständig. Nur die bisher gelesenen Unterhaltungen werden angezeigt.",
+        "copied": "Kopie bereits importiert",
+        "open": "Original öffnen",
+        "openTask": "Aufgabe öffnen",
+        "more": "Mehr anzeigen",
+        "confirm": {
+          "title": "Originalunterhaltung öffnen?",
+          "body": "Wenn du in Cindy weitermachst, wird in die Originalunterhaltung in {{engine}} zurückgeschrieben. Falls sie gerade woanders läuft, warte, bis sie fertig ist."
+        },
+        "issue": {
+          "engine-unavailable": "Diese Engine ist gerade nicht verfügbar. Prüfe sie unter „Einstellungen → Anbieter“ und versuche es erneut.",
+          "signed-out": "Für diese Engine ist eine neue Anmeldung nötig. Melde dich an und versuche es erneut.",
+          "timeout": "Die Engine hat nicht rechtzeitig geantwortet. Versuche es erneut.",
+          "not-listed": "Diese Unterhaltung ist nicht mehr in der Liste. Aktualisiere die Liste.",
+          "missing-dir": "Der ursprüngliche Ordner fehlt, daher lässt sich diese Unterhaltung nicht öffnen.",
+          "directory-unconfirmed": "Es ließ sich nicht prüfen, ob der ursprüngliche Ordner vorhanden ist. Versuche es erneut.",
+          "cannot-continue": "Diese Engine bietet keine Möglichkeit, ihre Unterhaltungen fortzusetzen.",
+          "other-account": "Dies gehört bereits zu einem anderen Konto dieser Engine und lässt sich nicht mit dem Standardkonto öffnen.",
+          "failed": "Die Verbindung zur Originalunterhaltung ist fehlgeschlagen. Sie wurde nicht verändert. Versuche es erneut."
+        },
+        "marker": {
+          "from": "Originalunterhaltung in {{source}} · {{date}}",
+          "shown": "Alles darüber stammt aus der Originalunterhaltung. Neue Nachrichten werden dorthin zurückgeschrieben.",
+          "unavailable": "Mit der Originalunterhaltung verbunden, aber {{source}} hat keinen Verlauf bereitgestellt. Frühere Nachrichten sind hier nicht sichtbar. Neue Nachrichten werden dorthin zurückgeschrieben."
+        }
+      }
     },
     "connections": {
       "codex": {
@@ -17558,7 +17609,8 @@
       "you": "Du",
       "rootNotLoaded": "Die ursprüngliche Nachricht ist nicht im geladenen Verlauf",
       "rootUnavailable": "Die ursprüngliche Nachricht ist nicht mehr in diesem Chat. Daher kann hier kein Thread gestartet werden.",
-      "openFailed": "Der Thread konnte nicht geöffnet werden. Versuch es erneut."
+      "openFailed": "Der Thread konnte nicht geöffnet werden. Versuch es erneut.",
+      "empty": "Noch keine Threads"
     },
     "projects": {
       "title": "Verknüpfte Projekte",
@@ -17673,7 +17725,7 @@
         "remoteOffline": "{{device}} ist offline. Bringe den Computer online und versuche es erneut.",
         "remoteControlOff": "{{device}} erlaubt keine Fernsteuerung.",
         "remoteMainTaskUnavailable": "Die Hauptaufgabe des ausgewählten Freundes ist nicht verfügbar. Öffne {{target}} auf {{device}} und versuche es erneut.",
-        "remoteModelUnavailable": "Wähle auf {{device}} zuerst ein verfügbares Standardmodell und versuche es erneut.",
+        "remoteModelUnavailable": "Öffne auf „{{device}}“ den Pfad „Anbieter → Smartes Routing → Freund-Modelle“. Wähle dort ein verfügbares Standardmodell und versuche erneut, den Freund zu kopieren.",
         "cindyBlocked": "Die Standard-Cindy-Identität kann nicht auf andere Computer kopiert werden.",
         "failed": "Konfiguration von „{{name}}“ konnte nicht auf {{device}} kopiert werden.",
         "partialRemoteCreate": "„{{createdName}}“ wurde auf „{{device}}“ erstellt, aber die Einstellungen konnten nicht angewendet werden. Bestätige unten, um die Aktualisierung erneut zu versuchen."
@@ -20799,7 +20851,8 @@
       "usageLimitReachedWithProvider": "Dein {{provider}}-Konto hat das Nutzungslimit erreicht",
       "usageLimitReachedWithResetWithProvider": "Dein {{provider}}-Konto hat das Nutzungslimit erreicht. Voraussichtliche Zurücksetzung: {{resetAt}}.",
       "usageLimitReachedNoResetWithProvider": "Dein {{provider}}-Konto hat das Nutzungslimit erreicht. Warte auf die Zurücksetzung oder wechsle das Modell.",
-      "invalidEncryptedContentWithProvider": "{{provider}} kann Teile des verschlüsselten Verlaufs nicht lesen. Wechsle zum ursprünglichen Anbieter zurück oder fahre in einer neuen Aufgabe fort."
+      "invalidEncryptedContentWithProvider": "{{provider}} kann Teile des verschlüsselten Verlaufs nicht lesen. Wechsle zum ursprünglichen Anbieter zurück oder fahre in einer neuen Aufgabe fort.",
+      "acpPolicyRefusal": "Die Engine hat diesen Durchgang gemäß ihrer Zugriffsrichtlinie abgelehnt."
     },
     "backgroundActivity": {
       "status": "Hintergrund-Unteraufgaben laufen, Modellnutzung fällt weiterhin an…",
@@ -25005,6 +25058,7 @@
       "multiPrompt_one": "Untersuche diese blockierte Automatisierung, ermittle die Ursache und verfügbare Lösungen:\n\n{{details}}\n\nPrüfe zuerst den aktuellen Stand und verfügbare Alternativen mit den Werkzeugen für Automatisierungen, Abo-Nutzung, Anbieter und Protokolle. Gib eine klare Diagnose mit kurzen Optionen zur Bestätigung, bevor du Einstellungen änderst, Modellrouten wechselst oder die Automatisierung neu startest.",
       "multiPrompt_other": "Untersuche diese {{count}} blockierten Automatisierungen, fasse gemeinsame sowie einzelne Ursachen zusammen und ermittle verfügbare Lösungen:\n\n{{details}}\n\nPrüfe zuerst den aktuellen Stand und verfügbare Alternativen mit den Werkzeugen für Automatisierungen, Abo-Nutzung, Anbieter und Protokolle. Gib eine klare Diagnose mit kurzen Optionen zur Bestätigung, bevor du Einstellungen änderst, Modellrouten wechselst oder sie neu startest."
     },
+    "permissionAutoPaused": "Automatisch pausiert, weil die Werkzeugfreigabe{{tools}} bei {{runs}} Läufen in Folge ausblieb. Aktiviere „Automatische Prüfung“ oder gib das Werkzeug frei und setze dann den Zeitplan fort.",
     "groupRunPending": "Ausführung erfolgreich. Der Gruppenversand muss bestätigt werden. Öffne die Automatisierung auf dem ausführenden Computer.",
     "groupRunHistory": "Ein Ergebnis blieb im Verlauf, weil der Gruppenversand bestätigt werden musste. Die Bestätigung gilt für künftige Ausführungen.",
     "groupConfirmOnDevice": "Öffne diese Automatisierung auf {{device}}, um Gruppe und Absender zu prüfen.",
@@ -27865,7 +27919,7 @@
     },
     "requirements": {
       "platform": "Windows x64, macOS x64/arm64 und Linux x64/arm64 werden unterstützt. Baue auf dem entsprechenden Betriebssystem.",
-      "git": "Erfordert ein funktionierendes Git 2.x oder neuer. Ein GitHub-Konto ist nicht nötig.",
+      "git": "Erfordert ein funktionierendes Git 2.36 oder neuer (ältere Git-Version aktualisieren). Ein GitHub-Konto ist nicht nötig.",
       "gitLfs": "Erfordert Git LFS, um große Dateien im Quellcode abzurufen.",
       "node": "Erfordert Node.js ≥ 22.12.",
       "pnpm": "Erfordert pnpm ≥ 10.7 und < 11; 10.33.2 wird empfohlen. Automatische Downloads sind für diese Prüfung deaktiviert.",
@@ -29825,6 +29879,7 @@
   "crashDiagnosis": {
     "title": "Cindy wurde unerwartet beendet",
     "description": "Möchtest du die Ursache untersuchen? Wir bereiten einen Aufgabenentwurf mit Beendigungsdetails und bereinigten Protokollen vor, den du vor dem Senden prüfen kannst. Auch erzwungenes Beenden oder ein Stromausfall kann die Ursache sein.",
+    "windowsHangHint": "Ein AppHang-Eintrag für Cindy in der Windows-Ereignisanzeige zum Zeitpunkt des Beendens zeigt, dass die App nicht mehr reagierte.",
     "windowProcessKilled": {
       "title": "Der Fensterprozess von Cindy wurde von außen beendet",
       "description": "Der Fensterprozess wurde von einem anderen Programm oder dem System zwangsweise beendet, wodurch Cindy geschlossen wurde. Möchtest du die Ursache untersuchen? Wir bereiten einen Aufgabenentwurf mit Beendigungsdetails und bereinigten Protokollen vor, den du vor dem Senden prüfen kannst."
@@ -29974,7 +30029,7 @@
     "title": "Smartes Routing",
     "description": "Fasse Quellen, die du unter Modellanbieter bereits hast, zu einer Auswahl zusammen. Wähle sie in der Modellauswahl unter „Smartes Routing“, und Cindy entscheidet, welche Quelle verwendet wird.",
     "routes": "Routen",
-    "routesDescription": "Fasse mehrere Quellen zu einer Auswahl zusammen. Ein smartes Modell stellt mehrere bestimmte Modelle zusammen und wählt eines davon aus. Ein smarter Anbieter vereint mehrere Konten oder Computer desselben Anbieters: Du wählst wie gewohnt ein Modell, und die Route entscheidet, wer es ausführt. Anbieter derselben Marke werden automatisch zusammengefasst.",
+    "routesDescription": "Ein smartes Modell wählt aus den von dir angegebenen Modellen. Ein smarter Anbieter führt Konten und Computer desselben Anbieters automatisch zusammen. Du wählst das Modell, die Route die Quelle. Um je nach Tageszeit das Modell zu wechseln, erstelle zwei smarte Modellrouten und wähle dann bei der üblichen Route unter „Ausnahmen“ „Eine Tageszeit“ aus.",
     "sourceCount_one": "{{count}} Quelle",
     "sourceCount_other": "{{count}} Quellen",
     "strategy": {
