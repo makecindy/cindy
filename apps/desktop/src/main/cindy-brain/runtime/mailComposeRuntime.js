@@ -361,6 +361,22 @@ var cindyMail = (function () {
     function attachmentKey(file) {
       return JSON.stringify([file?.path ?? null, file?.filename ?? null, file?.bytes ?? null, file?.sha256 ?? null, file?.contentId ?? null]);
     }
+    function mergeInlineIntent(record, current) {
+      if (!Array.isArray(record?.pendingAttachments) || !Array.isArray(current?.pendingAttachments)) return;
+      const byKey = new Map(current.pendingAttachments.map(attachment => [attachmentKey(attachment), attachment]));
+      record.pendingAttachments = record.pendingAttachments.map(attachment => {
+        const live = byKey.get(attachmentKey(attachment));
+        if (!live || typeof live !== 'object' || typeof attachment !== 'object') return attachment;
+        if (live.inlineInserted === true) {
+          return attachment.inlineInserted === true ? attachment : { ...attachment, inlineInserted: true };
+        }
+        if (attachment.inlineInserted === true) {
+          const { inlineInserted, ...rest } = attachment;
+          return rest;
+        }
+        return attachment;
+      });
+    }
     function hasQuote(fields) {
       return Boolean(fields?.quote?.trim() || fields?.quoteHtml?.trim());
     }
@@ -830,7 +846,7 @@ var cindyMail = (function () {
           else edit.syncing = true;
           record.state = "pending";
           await mailRecords(function (records) {
-            records[key] = record;
+            mergeInlineIntent(record, records[key]); records[key] = record;
           }, key);
           if (sending) {
             const copy = resolvedCopy || await mailCopy();
@@ -915,7 +931,7 @@ var cindyMail = (function () {
                 record.fingerprint = latest.fingerprint;
                 record.locator = latest.locator;
                 record.state = 'draft';
-                await mailRecords(records => { records[key] = record; }, key);
+                await mailRecords(records => { mergeInlineIntent(record, records[key]); records[key] = record; }, key);
                 edit.error = await conflictError(merged.conflicts);
                 if (!edit.error) {
                   rebased = true;
@@ -945,7 +961,7 @@ var cindyMail = (function () {
               }
               record.state = "draft";
               await mailRecords(function (records) {
-                records[key] = record;
+                mergeInlineIntent(record, records[key]); records[key] = record;
               }, key);
             }
             await showMailDraft(
@@ -969,7 +985,7 @@ var cindyMail = (function () {
             delete record.pendingAttachments;
             try {
               await mailRecords(function (records) {
-                records[key] = record;
+                mergeInlineIntent(record, records[key]); records[key] = record;
               }, key);
             } catch (_) {
             }
@@ -1017,7 +1033,7 @@ var cindyMail = (function () {
             record.fingerprint = edit.readBack.fingerprint;
             record.locator = edit.readBack.locator;
             record.state = 'draft';
-            await mailRecords(records => { records[key] = record; }, key);
+            await mailRecords(records => { mergeInlineIntent(record, records[key]); records[key] = record; }, key);
             if (attachmentConflict) {
               edit.additions = (edit.additions || []).filter(a => !additions.includes(a));
               edit.conflictBase = fields;
@@ -1058,7 +1074,7 @@ var cindyMail = (function () {
             runContext.account = selected;
           }
           await mailRecords(function (records) {
-            records[key] = record;
+            mergeInlineIntent(record, records[key]); records[key] = record;
           }, key);
           if (adapter.richText) {
             const actual = draftValues(edit.readBack), verified = formatMailFields(actual, undefined, edit.readBack.editor.format);
@@ -1126,7 +1142,7 @@ var cindyMail = (function () {
               record.locator = latest.data.readBack.locator;
               record.fingerprint = latest.data.readBack.fingerprint;
               record.state = "pending";
-              await mailRecords(records => { records[key] = record; }, key);
+              await mailRecords(records => { mergeInlineIntent(record, records[key]); records[key] = record; }, key);
               deleteStarted = true;
               result = await adapter.deleteDraft({ record: { ...record }, account, sourceCallId });
               if (result?.ok && result.data?.deleted !== true) result = undefined;
@@ -1143,7 +1159,7 @@ var cindyMail = (function () {
           if (!result.ok) edit.error = result;
           if (result.ok) edit.additions = [];
         }
-        await mailRecords(records => { records[key] = record; }, key);
+        await mailRecords(records => { mergeInlineIntent(record, records[key]); records[key] = record; }, key);
         await mailStatus(record.callId, result.ok ? copy.deleted : result.message || copy.failed,
           "", false, sourceCallId, result.ok ? "deleted" : record.state === "draft" ? "error" : "unconfirmed");
         return result;
@@ -1622,8 +1638,16 @@ var cindyMail = (function () {
           undefined,
           () => liveForAttachment() && !edit.error && edit.revision === attachmentRevision,
         );
-        if (!liveForAttachment())
+        if (!liveForAttachment()) {
+          if (mailEdits.get(key) === edit) {
+            if (edit.revision === attachmentRevision) edit.revision = Math.max(previousRevision, edit.savedRevision);
+            edit.additions = (edit.additions || []).filter(a => a !== message.mailAttachment);
+            if (edit.fields.bodyHtml === nextBodyHtml) edit.fields.bodyHtml = previousBodyHtml;
+            if (attachmentImagePattern && typeof edit.fields.bodyHtml === 'string')
+              edit.fields.bodyHtml = edit.fields.bodyHtml.replace(attachmentImagePattern, '');
+          }
           return { ok: false, execution: 'not_executed', message: copy.failed };
+        }
         if (!waitingShown && liveForAttachment() && !edit.error && !edit.savedAttachments?.has(message.mailAttachment) && (
           edit.revision === attachmentRevision || Boolean(message.mailAttachment.contentId)
         )) {
