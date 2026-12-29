@@ -37,7 +37,7 @@ import {
 } from '@cindy/model-providers';
 import { reconcileOutboundReasoningEffort } from './outbound-reasoning-effort.js';
 import { createPiProviderFetch, handlePiProviderRequest, invocationModelRecord, lunaChatToolPayload, nativeBridgeApiKey, readBoundedResponseText, requiresNativeProviderAuth } from './pi-provider-transport.js';
-import { compactOversizedCodexExec, normalizeProviderRequest, normalizeAgnesResponsesSearch, normalizeUnsupportedCodexWebSearch, normalizeMiniMaxResponsesRequest, normalizeRepeatedResponseToolCallIdsFromBody, normalizeKimiToolHistory, resolveProviderCompatibilityProfile } from '@cindy/model-compat';
+import { compactOversizedCodexExec, deduplicateResponsesToolDeclarations, normalizeProviderRequest, normalizeAgnesResponsesSearch, normalizeUnsupportedCodexWebSearch, normalizeMiniMaxResponsesRequest, normalizeRepeatedResponseToolCallIdsFromBody, normalizeKimiToolHistory, resolveProviderCompatibilityProfile } from '@cindy/model-compat';
 import { createCodexResponsesCompatibilityAdapter, hasResponsesToolAudio, sanitizeXaiTools, hasCacheOnlySearchProhibition, sanitizeByteDanceSeedTools, normalizeByteDanceSeedInput, sanitizeByteDanceSeedReasoning, normalizeStrictGatewayHistory, normalizeDeepSeekV41ToolHistory, sanitizeDeepSeekV4CustomTools, replaceResponsesToolResultImagesWithNotice } from '@cindy/model-compat';
 import { bearerAccessTokenFromHeaders } from './chatgpt-bridge-auth-invalidation.js';
 import {
@@ -4338,6 +4338,16 @@ function createTransformRequestChain(
     if (adapted && lowerNamespaces) onPlaintextResponse?.(ctx);
     return adapted;
   };
+  const replayedToolsTransform: RequestTransform = (body, ctx) => {
+    if (ctx.method !== 'POST' || !ctx.url.split('?', 1)[0]?.replace(/\/+$/, '').endsWith('/responses')
+      || !isPlainObject(body) || !Array.isArray(body.tools) || !Array.isArray(body.input)
+      || !body.input.some(item => isPlainObject(item) && item.type === 'additional_tools')) return null;
+    const { routing } = responsesCompatibilityRoute(body, ctx, frozenAuthInjection, frozenCustomProviderRoutes);
+    if ((routing?.wireProtocol ?? 'openai-responses') !== 'openai-responses') return null;
+    const upstream = ctx.upstreamBase ?? routing?.upstream;
+    if (!upstream || isChatGptUpstreamBase(upstream) || new URL(upstream).hostname === 'api.openai.com') return null;
+    return deduplicateResponsesToolDeclarations(body, 'request');
+  };
   const providerRequestTransform: RequestTransform = (body, ctx) => {
     if (!isPlainObject(body) || !ctx.upstreamBase) return null;
     const routing = responsesCompatibilityRouting(body, ctx, frozenAuthInjection);
@@ -4355,6 +4365,7 @@ function createTransformRequestChain(
   namespacedResponsesTransforms.add(byteDanceSeedResponsesCompatTransform);
   const miniMaxResponsesCompatTransform = createMiniMaxResponsesCompatTransform(frozenCustomProviderRoutes);
   namespacedResponsesTransforms.add(miniMaxResponsesCompatTransform);
+  namespacedResponsesTransforms.add(replayedToolsTransform);
   const transforms: RequestTransform[] = [
     createArmedHttpRecoveryStripTransform(),
     createActiveStripTransform({
@@ -4391,6 +4402,7 @@ function createTransformRequestChain(
     createXdResponsesToolHistoryTransform(frozenAuthInjection),
     createDeepSeekV41ReplayTransform(frozenAuthInjection),
     execFunctionAdapterTransform,
+    replayedToolsTransform,
     createStrictGatewayHistoryCompatTransform(),
     createXaiModelInputSanitizeTransform(),
     sanitizeDeepSeekV4CustomTools,

@@ -6,7 +6,7 @@ import {
   type DiscoveredModel,
 } from '@cindy/model-providers';
 
-import { and, asc, eq, isNull } from 'drizzle-orm';
+import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 
 import type {
   AgentKind,
@@ -1055,9 +1055,32 @@ export async function updateCustomProvider(
       const latest = await db.select().from(customProviders).where(eq(customProviders.id, id)).get();
       return latest ? rowToConfig(latest) : null;
     }
-    if (!nativeAccount) return c;
+    if (!nativeAccount) return null;
   }
   throw new Error('Provider changed while saving settings; retry the update');
+}
+
+export async function renameCustomProvider(
+  id: string,
+  name: string,
+  now: number = Date.now(),
+  options?: { assertWritable?: () => void },
+): Promise<boolean> {
+  const trimmedName = name.trim();
+  if (!trimmedName) return false;
+  const dbClient = getDbClient();
+  const writer = options?.assertWritable ? drizzleForWrite(dbClient, options.assertWritable) : dbClient.drizzle;
+  const current = Number.isSafeInteger(now) ? now : Date.now();
+  options?.assertWritable?.();
+  const result = await writer
+    .update(customProviders)
+    .set({
+      name: trimmedName,
+      updatedAt: sql<number>`CASE WHEN typeof(${customProviders.updatedAt}) = 'integer' AND ${customProviders.updatedAt} >= ${current} AND ${customProviders.updatedAt} < ${Number.MAX_SAFE_INTEGER} THEN ${customProviders.updatedAt} + 1 ELSE ${current} END`,
+    })
+    .where(eq(customProviders.id, id))
+    .run();
+  return result.changes === 1;
 }
 
 export async function updateCustomProviderIfUnchanged(
