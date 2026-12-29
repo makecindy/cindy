@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import * as userData from '../../userDataPath.js';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -142,7 +143,7 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     db = await createDbClient({ transport: 'worker-thread', useInlineWorker: true });
     for (const stmt of [
       `CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, cleared_at INTEGER, working_dir TEXT, remote_host_id TEXT, agent_device_id TEXT)`,
-      `CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, rewind_at INTEGER)`,
+      `CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, rewind_at INTEGER, created_at INTEGER NOT NULL DEFAULT 1)`,
       `INSERT INTO sessions (id, source, status, cleared_at) VALUES ('bot-private', 'bot', 'active', NULL), ('lane-owner', 'bot', 'active', NULL)`,
       `CREATE TABLE bot_profiles (
         id TEXT PRIMARY KEY,
@@ -1784,7 +1785,8 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
   it('aborts send when the 2nd of 3 PDFs fails, reuses the other 2 mediaIds on idempotent retry, and enforces main/thread idempotency', async () => {
     const tmpRoot = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-group-pdf-')));
     const workDir = path.join(tmpRoot, 'work');
-    const privateDir = path.join(tmpRoot, 'private');
+    const privateDir = path.join(tmpRoot, 'cc-agent', 'images', 'bot-private');
+    const userDataDir = vi.spyOn(userData, 'getUserDataDir').mockReturnValue(tmpRoot);
     await fs.mkdir(workDir, { recursive: true });
     await fs.mkdir(privateDir, { recursive: true });
     const pdf1 = Buffer.from('%PDF-1.4\ndoc-one\n');
@@ -1847,12 +1849,19 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
 
     const postedPayloads: Array<{ roomId: string; payload: Record<string, unknown> }> = [];
     let nextMessageIndex = 500;
+    const failedKeys = new Set<string>();
     const h = createHarness({
       alphaExternal: false,
       uploadAttachments: (roomId, source, attachments, actorId, assertCurrent, options) =>
         mediaCore.upload(roomId, source, attachments, actorId, assertCurrent, undefined, undefined, options),
       onPostMessage: (roomId, payload) => {
         postedPayloads.push({ roomId, payload });
+        const key = String(payload.operationId);
+        if (key.startsWith('timeout-pdf-')) {
+          if (failedKeys.has(key)) throw new ChatResponseError('SLOWMODE_ACTIVE', 403);
+          failedKeys.add(key);
+          throw new Error('REQUEST_TIMEOUT');
+        }
         const seq = String(++nextMessageIndex);
         return { id: `30000000-0000-4000-8000-000000000${seq}`, seq };
       },
@@ -2054,7 +2063,48 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       });
       expect(threadChangedAttachment).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
       expect(postedPayloads).toHaveLength(2);
+
+      const requestPrivate = () => call('prepare_group_attachment', {
+        group_id: ROOM_ALPHA,
+        source: { kind: 'private', message_id: 'private-msg-1', attachment_index: 0 },
+      });
+      await db.exec("UPDATE sessions SET cleared_at = 1 WHERE id = 'bot-private'");
+      expect(await requestPrivate()).toMatchObject({ ok: false });
+      expect(await call('send_group_message', {
+        group_id: ROOM_ALPHA, attachment_refs: [ref3.attachment_ref], as_teammate: true,
+      })).toMatchObject({ ok: false });
+      expect(postedPayloads).toHaveLength(2);
+      await db.exec("UPDATE sessions SET cleared_at = NULL WHERE id = 'bot-private'");
+      await db.exec("UPDATE messages SET role = 'tool_result' WHERE id = 'private-msg-1'");
+      expect(await requestPrivate()).toMatchObject({ ok: false });
+      await db.exec("UPDATE messages SET role = 'user' WHERE id = 'private-msg-1'");
+      if (process.platform !== 'win32') {
+        const moved = path.join(privateDir, 'moved.pdf');
+        await fs.rename(privatePdfPath, moved);
+        await fs.symlink(moved, privatePdfPath);
+        expect(await requestPrivate()).toMatchObject({ ok: false });
+      }
+      const unrelated = path.join(tmpRoot, 'unrelated.pdf');
+      await fs.writeFile(unrelated, pdf3);
+      await db.exec(`UPDATE messages SET content = '${JSON.stringify({ files: [{ name: 'third.pdf', path: unrelated }] }).replace(/'/g, "''")}' WHERE id = 'private-msg-1'`);
+      expect(await requestPrivate()).toMatchObject({ ok: false });
+      for (const thread of [false, true]) {
+        const send = (text: string) => call(thread ? 'reply_group_thread' : 'send_group_message', {
+          group_id: ROOM_ALPHA, text, as_teammate: true,
+          attachment_refs: [thread ? threadRef1.attachment_ref : ref1.attachment_ref],
+          ...(thread ? { target_message_id: MSG_THREAD_REPLY_1 } : {}),
+          idempotency_key: thread ? 'timeout-pdf-thread' : 'timeout-pdf-main',
+        });
+        const count = postedPayloads.length;
+        expect(await send('原文')).toMatchObject({ ok: false });
+        expect(await send('原文')).toMatchObject({ ok: false });
+        expect(postedPayloads).toHaveLength(count + 2);
+        expect(await send('改文')).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+        expect(postedPayloads).toHaveLength(count + 2);
+      }
     } finally {
+      userDataDir.mockRestore();
+      await db.exec("UPDATE sessions SET cleared_at = NULL WHERE id = 'bot-private'");
       await client.close();
       await server.close();
       await fs.rm(tmpRoot, { recursive: true, force: true });

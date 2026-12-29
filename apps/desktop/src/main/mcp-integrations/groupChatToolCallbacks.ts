@@ -2,7 +2,7 @@ import { changeGroupAvatar, type GroupAvatarDeps } from './groupAvatar.js';
 import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, gt, isNull, or } from 'drizzle-orm';
 import type { GroupAttachmentSourceInput, GroupChatToolCallbacks, GroupToolOutcome } from '@cindy/mcps';
 import type { MessageSourceGroup } from '@cindy/maker-shared/message-source';
 import { tryGetDbClient } from '../localDb/client/current.js';
@@ -37,15 +37,23 @@ export interface GroupChatToolCallbackDeps {
   avatar?: GroupAvatarDeps;
 }
 
-async function readPrivateAttachmentFile(rawPath: string, maxBytes: number): Promise<Buffer> {
+async function readPrivateAttachmentFile(rawPath: string, maxBytes: number, sessionId: string, workingDir: string | null): Promise<Buffer> {
   if (!path.isAbsolute(rawPath) || rawPath.includes('\0') || isNetworkOrDevicePath(rawPath)) {
     throw new Error('ATTACHMENT_UNAVAILABLE');
   }
   const real = await fs.realpath(rawPath);
+  if ((await fs.lstat(rawPath)).isSymbolicLink() || isNetworkOrDevicePath(real)) throw new Error('UNSAFE_FILE');
+  const root = workingDir && path.isAbsolute(workingDir) && !isNetworkOrDevicePath(workingDir)
+    ? await fs.realpath(workingDir).catch(() => null)
+    : null;
+  if (!root || !real.startsWith(root.endsWith(path.sep) ? root : root + path.sep)) {
+    const { isTaskStorage } = await import('../device-link/sharedTaskFileReferences.js');
+    if (!await isTaskStorage(real, sessionId)) throw new Error('OUTSIDE_WORKSPACE');
+  }
   const expected = await fs.stat(real, { bigint: true });
   if (!expected.isFile() || expected.nlink !== 1n || !expected.ino) throw new Error('UNSAFE_FILE');
   if (expected.size > BigInt(maxBytes)) throw new Error('FILE_TOO_LARGE');
-  const handle = await fs.open(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  const handle = await fs.open(rawPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     const before = await handle.stat({ bigint: true });
     if (
@@ -125,11 +133,26 @@ async function resolveDefaultAttachmentSource(
     }
     return { ok: true, source: { kind: 'workspace', workingDir, path: source.path } };
   }
-  const [row] = await db.drizzle
-    .select({ content: messages.content })
-    .from(messages)
-    .where(and(eq(messages.id, source.messageId), eq(messages.sessionId, sessionId), isNull(messages.rewindAt)))
-    .limit(1);
+  const readMessage = async () => {
+    if (tryGetDbClient() !== db) return undefined;
+    const [current] = await db.drizzle
+      .select({ content: messages.content })
+      .from(messages)
+      .innerJoin(sessions, eq(messages.sessionId, sessions.id))
+      .where(and(
+        eq(messages.id, source.messageId),
+        eq(messages.sessionId, sessionId),
+        eq(messages.role, 'user'),
+        isNull(messages.rewindAt),
+        or(isNull(sessions.clearedAt), gt(messages.createdAt, sessions.clearedAt)),
+        isNull(sessions.remoteHostId),
+        isNull(sessions.agentDeviceId),
+        session.workingDir === null ? isNull(sessions.workingDir) : eq(sessions.workingDir, session.workingDir),
+      ))
+      .limit(1);
+    return current;
+  };
+  const row = await readMessage();
   if (!row) {
     return {
       ok: false,
@@ -173,22 +196,6 @@ async function resolveDefaultAttachmentSource(
       message: '指定的私聊附件缺少可读的本机受控路径。',
     };
   }
-  try {
-    const stat = await fs.stat(await fs.realpath(rawPath), { bigint: true });
-    if (stat.size > BigInt(MAX_PRIVATE_PDF_BYTES)) {
-      return {
-        ok: false,
-        errorCode: 'FILE_TOO_LARGE',
-        message: '单个 PDF 附件不能超过 25 MiB。',
-      };
-    }
-  } catch {
-    return {
-      ok: false,
-      errorCode: 'ATTACHMENT_UNAVAILABLE',
-      message: '无法读取指定的私聊附件文件。',
-    };
-  }
   const rawName =
     typeof file.originalName === 'string' && file.originalName.trim()
       ? file.originalName.trim()
@@ -201,7 +208,10 @@ async function resolveDefaultAttachmentSource(
     source: {
       kind: 'private',
       name,
-      read: maxBytes => readPrivateAttachmentFile(rawPath, maxBytes),
+      read: async maxBytes => {
+        if ((await readMessage())?.content !== row.content) throw new Error('ATTACHMENT_UNAVAILABLE');
+        return readPrivateAttachmentFile(rawPath, Math.min(maxBytes, MAX_PRIVATE_PDF_BYTES), sessionId, session.workingDir);
+      },
     },
   };
 }

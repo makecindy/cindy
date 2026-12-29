@@ -1724,6 +1724,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           } catch (error) {
             if (
               insertedCacheEntry &&
+              !cached &&
               cacheKey &&
               (error instanceof WriteGuardError || error instanceof AgentGroupToolError ||
                 (error instanceof ChatResponseError && error.status >= 400 && error.status < 500 &&
@@ -1939,6 +1940,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           } catch (error) {
             if (
               insertedCacheEntry &&
+              !cached &&
               cacheKey &&
               (error instanceof WriteGuardError || error instanceof AgentGroupToolError ||
                 (error instanceof ChatResponseError && error.status >= 400 && error.status < 500 &&
