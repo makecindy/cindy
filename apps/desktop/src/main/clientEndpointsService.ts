@@ -37,6 +37,7 @@ import {
 } from './endpointManifestDialogCopy';
 import { resolveDesktopEndpointManifest } from './endpointManifestLoader';
 import { createLogger, getLogDir } from './logger';
+import { isUnattendedCloudGuest } from './unattendedCloudGuest';
 import { ENDPOINT_MANIFEST_BASE_URL, ENDPOINT_MANIFEST_PEER_BASE_URL } from '../shared/endpoints';
 import { resolvePreferredSystemLocale } from '../shared/locale';
 import {
@@ -62,6 +63,8 @@ const DEFAULT_REALM_MANIFEST_BASE_URLS: RealmManifestBaseUrls =
 const ATTEMPT_TIMEOUT_MS = 15_000;
 
 const AUTO_RETRY_DELAYS_MS: readonly number[] = [800, 2400];
+
+const UNATTENDED_RETRY_DELAYS_MS: readonly number[] = [15_000, 30_000, 60_000, 120_000, 300_000];
 
 const DIAGNOSIS_TOTAL_BUDGET_MS = 15_000;
 
@@ -435,6 +438,19 @@ export async function promptRetryDialog(
   }
 }
 
+export function createUnattendedManifestRetry(
+  sleep: (ms: number) => Promise<void> = defaultSleep,
+): (context: ManifestPromptContext) => Promise<ManifestPromptResult> {
+  let round = 0;
+  return async (context) => {
+    const delay = UNATTENDED_RETRY_DELAYS_MS[Math.min(round, UNATTENDED_RETRY_DELAYS_MS.length - 1)];
+    round += 1;
+    log.warn('unattended cloud computer retries the endpoint manifest in %dms (reason=%s)', delay, context.reason);
+    await sleep(delay);
+    return 'retry';
+  };
+}
+
 let resolvedEndpoints: ClientEndpointMap | null = null;
 let resolvedRegion: ClientEndpointRegion | null = null;
 let crossRealmOrgLoginEnabled = BUILD_VARIANT !== 'dev';
@@ -727,7 +743,9 @@ export async function initClientEndpoints(recovery?: StartupRecovery): Promise<b
               (url, timeoutMs) => fetchTextViaNet(`${url}?t=${Date.now()}`, timeoutMs),
             )
         : undefined,
-    promptRetry: (context) => promptRetryDialog(context, sourceLabel, dialogLocale, recovery),
+    promptRetry: source.kind === 'cdn' && isUnattendedCloudGuest()
+      ? createUnattendedManifestRetry()
+      : (context) => promptRetryDialog(context, sourceLabel, dialogLocale, recovery),
     exitApp: () => app.exit(1),
     allowHttp: source.kind === 'file',
     expectedRegionWhenPresent: BUILD_AUTH_REGION,

@@ -578,6 +578,7 @@ import { handleOpenFileInBrowser } from './openFileInBrowser';
 import { revealRemoteProgramCopy } from './remoteProgramCopy';
 import { createWindowsFileUrlOpener } from './windowsFileUrlOpener';
 import { createDesktopReadyInitializer, showStartupErrorBox } from './desktopStartupLifecycle.js';
+import { isUnattendedCloudGuest } from './unattendedCloudGuest.js';
 import { fetchReleaseNotes, fetchReleaseNotesIndex } from './releaseNotesService';
 import { resolveWorkspacePathCached, resolveWorkspacePathBatchCached } from './pathResolver';
 import { registerLocalDbIpc } from './localDb/ipc/registerAll';
@@ -9231,6 +9232,7 @@ const registerIpcHandlers = () => {
     needsChoice: () => !hostClientMode && app.isPackaged && !isCindyPersonalRuntime()
       && !(isManagedCliDisabled('claude-code') && isManagedCliDisabled('codex'))
       && needsInitialEngineChoice(),
+    isUnattended: () => isUnattendedCloudGuest(),
     isWindows: process.platform === 'win32',
     userDataPath: () => app.getPath('userData'),
     translate: t,
@@ -13221,6 +13223,10 @@ export const bootstrapElectron = createDesktopReadyInitializer(
   !hostClientMode && app.hasSingleInstanceLock() ? {
     reports: getPreviousRunReports(),
     warn: async () => {
+      if (isUnattendedCloudGuest()) {
+        createLogger('startup-diagnostics').warn('previous instance is stalled; continuing startup on an unattended cloud computer');
+        return;
+      }
       try {
         await showStartupErrorBox(app, dialog, t('login.stalledInstance'));
       } catch {
