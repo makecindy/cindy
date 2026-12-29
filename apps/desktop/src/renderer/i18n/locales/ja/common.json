@@ -14368,7 +14368,7 @@
       "outputMeta": "{{time}} · {{task}}",
       "openFailed": "ファイルを開けませんでした",
       "tabTitle": "近況",
-      "remoteTabConsent": "このタブを開いている間、{{plugin}} に {{device}} 上の {{name}} のデバイス、パートナー、セッションの各 ID の読み取りを許可しますか？",
+      "remoteTabConsent": "このタブを開いている間、{{plugin}} に {{device}} 上の {{name}} のデバイス、仲間、タスクの各 ID の読み取りを許可しますか？",
       "allowRemoteTabOnce": "今回のみ許可",
       "pluginTabLocalOnly": "このプラグインタブはローカルのパートナーでのみ利用できます。{{device}} で開いてください。",
       "pluginTabHostFallback": "ホストコンピューター"

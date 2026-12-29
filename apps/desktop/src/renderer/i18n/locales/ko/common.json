@@ -14368,7 +14368,7 @@
       "outputMeta": "{{time}} · {{task}}",
       "openFailed": "파일을 열지 못했습니다",
       "tabTitle": "근황",
-      "remoteTabConsent": "이 탭이 열려 있는 동안 {{plugin}}에서 {{device}}의 {{name}}에 대한 기기, 파트너 및 세션 ID를 읽도록 허용할까요?",
+      "remoteTabConsent": "이 탭이 열려 있는 동안 {{plugin}}에서 {{device}}의 {{name}}에 대한 기기, 동반자 및 작업 ID를 읽도록 허용할까요?",
       "allowRemoteTabOnce": "이번만 허용",
       "pluginTabLocalOnly": "이 플러그인 탭은 로컬 파트너에서만 사용할 수 있습니다. {{device}}에서 여세요.",
       "pluginTabHostFallback": "호스트 컴퓨터"

@@ -14566,7 +14566,7 @@
       "offlineCount_many": "{{count}} offline",
       "doneCount_many": "{{count}} concluídas",
       "tabTitle": "Resumo",
-      "remoteTabConsent": "Permitir que {{plugin}} leia os IDs do dispositivo, do parceiro e da sessão de {{name}} em {{device}} enquanto esta aba estiver aberta?",
+      "remoteTabConsent": "Permitir que {{plugin}} leia os IDs do dispositivo, do amigo e da tarefa de {{name}} em {{device}} enquanto esta aba estiver aberta?",
       "allowRemoteTabOnce": "Permitir uma vez",
       "pluginTabLocalOnly": "Esta aba de plugin está disponível apenas para parceiros locais. Abra-a em {{device}}.",
       "pluginTabHostFallback": "o computador host"

@@ -14439,7 +14439,7 @@
       "outputMeta": "{{time}} · {{task}}",
       "openFailed": "Datei konnte nicht geöffnet werden",
       "tabTitle": "Überblick",
-      "remoteTabConsent": "Darf {{plugin}} für {{name}} auf {{device}} die Geräte-, Partner- und Sitzungs-ID lesen, solange dieser Tab geöffnet ist?",
+      "remoteTabConsent": "Darf {{plugin}} für {{name}} auf {{device}} die Geräte-, Freundes- und Aufgaben-ID lesen, solange dieser Tab geöffnet ist?",
       "allowRemoteTabOnce": "Einmal erlauben",
       "pluginTabLocalOnly": "Dieser Plugin-Tab ist nur für lokale Begleiter verfügbar. Öffne ihn auf {{device}}.",
       "pluginTabHostFallback": "dem Host-Computer"

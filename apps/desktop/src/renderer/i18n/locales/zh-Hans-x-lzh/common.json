@@ -14368,7 +14368,7 @@
       "outputMeta": "{{time}} · {{task}}",
       "openFailed": "不能启卷",
       "tabTitle": "近况",
-      "remoteTabConsent": "今启此页，许「{{plugin}}」读取 {{device}} 上「{{name}}」之设备、伙伴及会话标识乎？",
+      "remoteTabConsent": "今启此页，许「{{plugin}}」读取 {{device}} 上「{{name}}」之设备、同伴及差事标识乎？",
       "allowRemoteTabOnce": "仅许此次",
       "pluginTabLocalOnly": "此外挂子页仅于本机伙伴可用。请于 {{device}} 开启察看。",
       "pluginTabHostFallback": "该伙伴所在之电脑"
