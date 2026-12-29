@@ -24,6 +24,7 @@ import {
   admitTaskAction,
   isolateTaskActionAuthorizer,
   createTaskActionAuthorizer,
+  hasGroupAttachments,
   tagLocalTaskActionDeliveryGuard,
   TaskActionAuthorizationError,
   type LocalTaskActionDeliveryBaseline,
@@ -604,6 +605,13 @@ export function createDesktopTaskActionAuthorizer(deps: {
             }),
           });
           const admission = await admitTaskAction(call, scope, fingerprint);
+          if (hasGroupAttachments(call)) {
+            if (!admission.ok) return { rejected: admission };
+            if (review.verdict !== 'allow' && review.verdict !== 'ask') {
+              return { rejected: { ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_REQUIRED', message: 'Scheduled action denied.' } };
+            }
+            return { scheduledAttachment: scope, fingerprint };
+          }
           if (!admission.ok) {
             rejectedDecision = admission;
             return null;
