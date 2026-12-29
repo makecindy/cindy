@@ -114,12 +114,25 @@ Var cindyDirectoryMessage
       Push $0
       Push $1
       Push $2
+      Push $3
 
-      StrCpy $0 $INSTDIR
+      StrCpy $0 ""
+      StrLen $1 $INSTDIR
+      StrCpy $2 0
+      cindy_norm_slash:
+        ${If} $2 < $1
+          StrCpy $3 $INSTDIR 1 $2
+          ${If} $3 == "/"
+            StrCpy $3 "\"
+          ${EndIf}
+          StrCpy $0 "$0$3"
+          IntOp $2 $2 + 1
+          Goto cindy_norm_slash
+        ${EndIf}
+
       cindy_norm_strip:
         StrCpy $1 $0 1 -1
         ${If} $1 == "\"
-        ${OrIf} $1 == "/"
           StrCpy $0 $0 -1
           Goto cindy_norm_strip
         ${EndIf}
@@ -156,6 +169,7 @@ Var cindyDirectoryMessage
 
       cindy_norm_done:
       ClearErrors
+      Pop $3
       Pop $2
       Pop $1
       Pop $0

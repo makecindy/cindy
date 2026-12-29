@@ -290,20 +290,25 @@ async function main() {
 
   const normalizeAssertions = [
     [normFresh, normFresh],
+    [normFresh.replaceAll('\\', '/'), normFresh],
     [normEmpty, normEmpty],
+    [normEmpty.replaceAll('\\', '/'), normEmpty],
     [`${normEmpty}\\`, normEmpty],
     [`${normEmpty}/`, normEmpty],
     [normExistingExe, normExistingExe],
     [normExistingUninst, normExistingUninst],
     [normUserOwned, path.join(normUserOwned, 'CindyInstallerProbe')],
+    [normUserOwned.replaceAll('\\', '/'), path.join(normUserOwned, 'CindyInstallerProbe')],
     [`${normUserOwned}\\`, path.join(normUserOwned, 'CindyInstallerProbe')],
     [normParentContains, path.join(normParentContains, 'CindyInstallerProbe')],
     [normSubstring, path.join(normSubstring, 'CindyInstallerProbe')],
     [`${normAppsDir}\\`, path.join(normAppsDir, 'CindyInstallerProbe')],
     [`${normAppsDir}/`, path.join(normAppsDir, 'CindyInstallerProbe')],
+    [normAppsDir.replaceAll('\\', '/'), path.join(normAppsDir, 'CindyInstallerProbe')],
     [normNestedParent, normNestedChild],
     [normNestedChild, path.join(normNestedChild, 'CindyInstallerProbe')],
     ['C:\\', 'C:\\CindyInstallerProbe'],
+    ['C:/', 'C:\\CindyInstallerProbe'],
   ];
   for (const [inputDir, expectedDir] of normalizeAssertions) {
     const normalized = await runCase('normalize', { directory: inputDir });
