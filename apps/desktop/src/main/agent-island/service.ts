@@ -1620,8 +1620,8 @@ export class AgentIslandService {
     this.publish();
   }
 
-  handleInteractionDismissed(sessionId: string, requestId: string): void {
-    retireAnsweredMobileNotifications(sessionId, requestId);
+  handleInteractionDismissed(sessionId: string, requestId: string, options?: { localOnly: boolean }): void {
+    if (!options?.localOnly) retireAnsweredMobileNotifications(sessionId, requestId);
     this.permissionRequests.delete(requestId);
     const now = Date.now();
     applyAgentIslandInteractionDismissed(this.state, sessionId, requestId, now);
@@ -1638,7 +1638,7 @@ export class AgentIslandService {
     sessionId: string,
     requestId: string,
     detail: string,
-    kind: 'plugin_setup' | 'input_handoff' = 'plugin_setup',
+    kind: 'plugin_setup' | 'input_handoff' | 'issue_confirm' = 'plugin_setup',
   ): void {
     const hydrated = this.hydrateMeta({ sessionId });
     this.ensureLocalizedStrings();
@@ -1657,9 +1657,7 @@ export class AgentIslandService {
     applyAgentIslandInteractionRequest(
       this.state,
       hydrated,
-      kind === 'input_handoff'
-        ? { kind: 'input_handoff', requestId, detail }
-        : { kind: 'plugin_setup', requestId, detail },
+      { kind, requestId, detail },
       Date.now(),
     );
     this.ensureMetadata(hydrated.sessionId);

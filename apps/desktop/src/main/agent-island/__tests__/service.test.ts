@@ -12146,3 +12146,94 @@ describe('publishable active sessions match replaySessionActivity', () => {
     }
   });
 });
+
+describe('same-account issue confirmation', () => {
+  async function setup(isCurrentOwner = () => true) {
+    const { AgentIslandService } = await import('../service.js');
+    const { IssueConfirmBridge } = await import('../../github-issue/issueConfirmBridge.js');
+    const service = new AgentIslandService({ getMainWindow: () => null });
+    const send = vi.fn();
+    const muted = vi.fn(() => false);
+    const bridge = new IssueConfirmBridge({
+      broadcast: vi.fn(), timeoutMs: 100,
+      activity: {
+        service: () => service, muted, send,
+        generation: () => 7, detail: () => 'Needs reply', title: () => 'Task',
+      },
+    });
+    const sessionId = 'ordinary';
+    const draft = { title: 'private title', body: 'private body', type: 'bug' as const };
+    const request = () => {
+      const result = bridge.request(sessionId, draft, {
+        appVersion: '1', platform: 'darwin', arch: 'arm64', osVersion: '1',
+        harness: 'Claude Code', modelId: 'private', region: 'cn',
+      }, { platform: { kind: 'platform', login: 'private' } }, undefined, isCurrentOwner);
+      return { result, id: bridge.pendingSnapshots(sessionId).at(-1)!.request.requestId };
+    };
+    return { service, sessionId, send, muted, bridge, draft, request };
+  }
+
+  it('clears expired local activity without retiring notifications under a different owner', async () => {
+    let owned = true;
+    const { service, sessionId, send, request } = await setup(() => owned);
+    vi.useFakeTimers();
+    try {
+      const pending = request();
+      await Promise.resolve();
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(service.getNotificationRequestIds(sessionId)).toEqual([pending.id]);
+      owned = false;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await pending.result).toEqual({ confirmed: false, reason: 'timeout' });
+      expect(service.getNotificationRequestIds(sessionId)).toEqual([]);
+      expect(service.getSessionActivitySnapshot(sessionId)?.phase).not.toBe('needs-interaction');
+      expect(retireAnsweredMobileNotifications).not.toHaveBeenCalledWith(sessionId, pending.id);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('tracks each request independently and sends only generic text', async () => {
+    const { service, sessionId, send, bridge, draft, request } = await setup();
+    const first = request();
+    const second = request();
+    await Promise.resolve();
+    expect(service.getSessionActivitySnapshot(sessionId)).toMatchObject({
+      phase: 'needs-interaction', interactionKind: 'issue_confirm',
+    });
+    expect(send.mock.calls).toEqual([first, second].map(({ id }) => [{
+      sessionId, eventId: id, requestId: id, title: 'Task', kind: 'needs-reply',
+      fallbackBody: 'Needs reply', generation: 7,
+    }]));
+    bridge.resolve(first.id, { confirmed: true, ...draft, publicName: 'Tester' });
+    expect(await first.result).toMatchObject({ confirmed: true });
+    expect(retireAnsweredMobileNotifications).toHaveBeenCalledWith(sessionId, first.id);
+    expect(service.getNotificationRequestIds(sessionId)).toEqual([second.id]);
+    expect(service.getSessionActivitySnapshot(sessionId)?.phase).toBe('needs-interaction');
+    bridge.resolve(second.id, { confirmed: false });
+    expect(retireAnsweredMobileNotifications).toHaveBeenCalledWith(sessionId, second.id);
+    expect(service.getSessionActivitySnapshot(sessionId)?.phase).not.toBe('needs-interaction');
+  });
+
+  it('skips a delayed alert after confirmation and clears a muted request on timeout', async () => {
+    const { service, sessionId, send, muted, bridge, draft, request } = await setup();
+    vi.useFakeTimers();
+    try {
+      const first = request();
+      bridge.resolve(first.id, { confirmed: true, ...draft, publicName: 'Tester' });
+      await first.result;
+      expect(send).not.toHaveBeenCalled();
+      muted.mockReturnValue(true);
+      const second = request();
+      await Promise.resolve();
+      expect(service.getNotificationRequestIds(sessionId)).toEqual([second.id]);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await second.result).toEqual({ confirmed: false, reason: 'timeout' });
+      expect(service.getNotificationRequestIds(sessionId)).toEqual([]);
+      expect(retireAnsweredMobileNotifications).toHaveBeenCalledWith(sessionId, second.id);
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
