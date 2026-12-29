@@ -156,6 +156,7 @@ class CustomToolResponseTransform extends Transform {
   private pending = '';
   private responseArgumentBytes = 0;
   private completedInputBytes = 0;
+  private lastArgumentDeltaAt: number | null = null;
 
   constructor(
     private readonly specs: ReadonlyMap<string, ChatBridgeToolSpec>,
@@ -164,6 +165,13 @@ class CustomToolResponseTransform extends Transform {
     private readonly logger: Pick<ChatBridgeLogger, 'warn'> | undefined,
   ) {
     super();
+  }
+
+  responseStreamDiagnostics(): Record<string, unknown> {
+    return {
+      execArgumentBytes: this.responseArgumentBytes,
+      lastExecArgumentDeltaAt: this.lastArgumentDeltaAt,
+    };
   }
 
   private restoreInput(argumentsText: unknown, spec: ChatBridgeToolSpec, callId: unknown): string {
@@ -288,13 +296,15 @@ class CustomToolResponseTransform extends Transform {
     const conflictsWithActive = argumentItemId !== undefined && active?.itemId !== undefined && argumentItemId !== active.itemId;
     const call = conflictsWithActive ? undefined : active;
     if (event.type === 'response.function_call_arguments.delta' && call) {
-      if (!call.hasExplicitCompletion && typeof event.delta === 'string') {
+      if (!call.hasExplicitCompletion && typeof event.delta === 'string' && event.delta !== '') {
         const deltaBytes = Buffer.byteLength(event.delta, 'utf8');
         if (this.responseArgumentBytes + deltaBytes > MAX_RESPONSE_ARGUMENT_BYTES) {
           throw new Error('adapted custom tool response arguments exceed the 16 MiB limit');
         }
         call.arguments += event.delta;
         this.responseArgumentBytes += deltaBytes;
+        this.lastArgumentDeltaAt = Date.now();
+        return [customToolEvent(event)];
       }
       return [];
     }

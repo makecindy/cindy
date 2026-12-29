@@ -4,6 +4,7 @@ export type McpCallerKind = 'root' | 'descendant' | 'unknown';
 
 export interface McpProviderContext {
   agentKind: AgentKind;
+  claudeToolSearch?: string;
   workingDir: string;
   memoryScopeKey?: string;
   memoryProjectOnly?: boolean;
@@ -26,6 +27,7 @@ export interface CodexHttpMcpServerConfig {
 
 export interface McpProvider {
   name: string;
+  readonly compactWhenClaudeToolSearchDisabled?: boolean;
   displayName?: string;
   readonly remoteCustomMcp?: boolean;
   capability?: {

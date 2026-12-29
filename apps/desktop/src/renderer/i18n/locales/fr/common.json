@@ -4510,7 +4510,41 @@
       "timeRange7d": "7 derniers jours",
       "timeRange30d": "30 derniers jours",
       "quickSelect7d": "Sélectionner les 7 derniers jours ({{count}})",
-      "quickSelectExistingDir": "Uniquement dossiers existants"
+      "quickSelectExistingDir": "Uniquement dossiers existants",
+      "original": {
+        "title": "Ouvrir les conversations d’origine",
+        "description": "Conversations conservées par vos moteurs de plugins. Elles ne sont lues que lorsque vous dépliez un moteur. Contrairement à un import, poursuivre dans Cindy écrit dans la conversation d’origine.",
+        "refresh": "Actualiser la liste",
+        "loading": "Lecture des conversations…",
+        "empty": "Aucune conversation à afficher",
+        "notListable": "Ce moteur ne fournit pas de liste de conversations.",
+        "cannotContinue": "Ce moteur ne fait que lister ses conversations et ne permet pas de les poursuivre. Elles ne peuvent donc pas être ouvertes dans Cindy.",
+        "truncated": "La liste est incomplète. Seules les conversations déjà lues sont affichées.",
+        "copied": "Copie déjà importée",
+        "open": "Ouvrir l’original",
+        "openTask": "Ouvrir la tâche",
+        "more": "Afficher plus",
+        "confirm": {
+          "title": "Ouvrir la conversation d’origine ?",
+          "body": "Poursuivre dans Cindy écrit dans la conversation d’origine de {{engine}}. Si elle est en cours ailleurs, attendez qu’elle se termine."
+        },
+        "issue": {
+          "engine-unavailable": "Ce moteur n’est pas disponible pour le moment. Vérifiez-le dans Paramètres → Fournisseurs, puis réessayez.",
+          "signed-out": "Ce moteur demande une nouvelle connexion. Connectez-vous, puis réessayez.",
+          "timeout": "Le moteur n’a pas répondu à temps. Réessayez.",
+          "not-listed": "Cette conversation n’est plus dans la liste. Actualisez la liste.",
+          "missing-dir": "Le dossier d’origine n’existe plus, cette conversation ne peut donc pas être ouverte.",
+          "directory-unconfirmed": "Impossible de confirmer que le dossier d’origine existe. Réessayez.",
+          "cannot-continue": "Ce moteur ne permet pas de poursuivre ses conversations.",
+          "other-account": "Elle appartient déjà à un autre compte de ce moteur et ne peut pas être ouverte avec le compte par défaut.",
+          "failed": "Connexion à la conversation d’origine impossible. Elle n’a pas été modifiée. Réessayez."
+        },
+        "marker": {
+          "from": "Conversation d’origine de {{source}} · {{date}}",
+          "shown": "Tout ce qui précède vient de la conversation d’origine. Les nouveaux messages y sont écrits.",
+          "unavailable": "Connecté à la conversation d’origine, mais {{source}} n’a pas fourni son historique : les messages précédents ne sont pas visibles ici. Les nouveaux messages y sont écrits."
+        }
+      }
     },
     "connections": {
       "codex": {
@@ -17739,7 +17773,8 @@
       "you": "Vous",
       "rootNotLoaded": "Le message d'origine ne figure pas dans l'historique chargé",
       "rootUnavailable": "Le message d'origine ne figure plus dans cette conversation, il est donc impossible de démarrer un fil ici",
-      "openFailed": "Le fil ne s'est pas ouvert. Réessayez."
+      "openFailed": "Le fil ne s'est pas ouvert. Réessayez.",
+      "empty": "Aucun fil pour le moment"
     },
     "projects": {
       "title": "Projets liés",
@@ -20912,6 +20947,9 @@
       "networkRecoveryAutoContinue": "Reprise automatique au retour du réseau",
       "networkRecoveryRemoteDeviceAutoContinue": "Reprise automatique à la reconnexion de l’appareil",
       "networkRecoveryAutoContinueTitle": "Cette tâche reprendra automatiquement dès le retour de la connexion, sauf action de votre part",
+      "remoteRunWaiting": "L’exécution a été interrompue. En attente du rétablissement de l’ordinateur utilisé ; la conversation d’origine reprendra ensuite.",
+      "remoteRunEnded": "L’exécution a été interrompue. Si elle ne reprend pas automatiquement, vous pouvez poursuivre la conversation d’origine manuellement.",
+      "remoteRunManual": "L’exécution a été interrompue et ne reprendra pas automatiquement. Vérifiez les résultats existants, puis poursuivez la conversation d’origine manuellement.",
       "usageLimitReached": "Le compte du modèle a atteint sa limite d'utilisation",
       "usageLimitReachedWithReset": "Le compte du modèle a atteint sa limite d'utilisation. La réinitialisation est prévue à {{resetAt}}.",
       "usageLimitReachedNoReset": "Le compte du modèle a atteint sa limite d'utilisation. Attendez la réinitialisation de la limite ou passez à un autre modèle avant de réessayer.",
@@ -21028,7 +21066,8 @@
       "usageLimitReachedWithProvider": "Votre compte {{provider}} a atteint sa limite d’utilisation",
       "usageLimitReachedWithResetWithProvider": "Votre compte {{provider}} a atteint sa limite d’utilisation. Réinitialisation prévue le {{resetAt}}.",
       "usageLimitReachedNoResetWithProvider": "Votre compte {{provider}} a atteint sa limite d’utilisation. Attendez la réinitialisation ou changez de modèle.",
-      "invalidEncryptedContentWithProvider": "{{provider}} ne peut pas lire une partie de l’historique chiffré. Revenez au fournisseur d’origine ou continuez dans une nouvelle tâche."
+      "invalidEncryptedContentWithProvider": "{{provider}} ne peut pas lire une partie de l’historique chiffré. Revenez au fournisseur d’origine ou continuez dans une nouvelle tâche.",
+      "acpPolicyRefusal": "Le moteur a refusé ce tour selon sa politique d’accès."
     },
     "backgroundActivity": {
       "status": "Sous-tâches en arrière-plan en cours d'exécution, consommation du modèle toujours en cours…",
@@ -22196,6 +22235,8 @@
       "mailRemoveAttachment": "Retirer {{name}}",
       "mailUpdated": "Brouillon mis à jour (lecture seule)",
       "mailLegacy": "Historique du brouillon (lecture seule)",
+      "mailBodyTooLong": "Le message dépasse la limite de longueur. Raccourcissez-le avant de l’envoyer.",
+      "mailBodyInvalidCharacter": "Le message contient des caractères de contrôle non pris en charge. Supprimez-les avant de l’envoyer.",
       "taskAutoArchived": "« {{title}} » archivée",
       "taskAutoArchivedUndo": "Annuler",
       "taskAutoArchivePending": "Archivage automatique en quittant cette tâche",
@@ -23933,6 +23974,7 @@
         "menuSave": "Enregistrer",
         "menuInsertTable": "Insérer un tableau",
         "externalChangeBlocked": "Le fichier a été modifié sur le disque. Enregistrement automatique suspendu ; enregistrez manuellement pour l'écraser.",
+        "externalChangeManualBlocked": "Le fichier a été modifié sur le disque. Enregistrez de nouveau pour l’écraser, ou rouvrez le fichier pour charger le contenu le plus récent.",
         "accessAcl": "Impossible de conserver les droits d’accès au fichier. Copiez votre brouillon, vérifiez les droits et les outils ACL, puis réessayez.",
         "targetChanged": "Le fichier pointe désormais vers un autre emplacement. Votre brouillon est toujours dans l’éditeur. Copiez-le avant de rouvrir le fichier.",
         "notUtf8": "Ce fichier n’est pas encodé en UTF-8. Il n’a pas été enregistré pour éviter d’en abîmer le contenu. Copiez uniquement le texte que vous avez ajouté, puis modifiez le fichier dans un éditeur compatible avec son encodage.",
@@ -25300,6 +25342,7 @@
       "multiPrompt_one": "Examinez cette automatisation bloquée, trouvez la cause racine et identifiez les solutions disponibles :\n\n{{details}}\n\nVérifiez d’abord l’état actuel et les alternatives disponibles à l’aide des outils d’automatisation, d’utilisation d’abonnement, de fournisseur et de journaux. Présentez un diagnostic clair et des options concises à confirmer en une étape avant de modifier la configuration, changer de modèle ou relancer l’automatisation.",
       "multiPrompt_other": "Examinez ces {{count}} automatisations bloquées, résumez les causes communes et individuelles et identifiez les solutions disponibles :\n\n{{details}}\n\nVérifiez d’abord l’état actuel et les alternatives disponibles à l’aide des outils d’automatisation, d’utilisation d’abonnement, de fournisseur et de journaux. Présentez un diagnostic clair et des options concises à confirmer en une étape avant de modifier la configuration, changer de modèle ou les relancer."
     },
+    "permissionAutoPaused": "Mise en pause automatique après {{runs}} exécutions consécutives sans approbation de l’outil{{tools}}. Activez « Revue auto » ou autorisez l’outil, puis relancez la planification.",
     "groupRunPending": "Exécution réussie. L’envoi au groupe attend une confirmation. Ouvrez l’automatisation sur l’ordinateur qui l’a exécutée.",
     "groupRunHistory": "Un résultat est resté dans l’historique en attente de confirmation de l’envoi au groupe. La confirmation vaut pour les prochaines exécutions.",
     "groupConfirmOnDevice": "Ouvrez cette automatisation sur {{device}} pour vérifier le groupe et l’expéditeur.",
@@ -27287,7 +27330,8 @@
       "starting": "Démarrage…",
       "cancel": "Annuler",
       "failed": "Échec de la création de l'objectif",
-      "busy": "Une autre création est déjà en cours. Veuillez réessayer dans un instant."
+      "busy": "Une autre création est déjà en cours. Veuillez réessayer dans un instant.",
+      "attachmentsNotIncluded": "Les pièces jointes, images et commentaires de page dans la zone de saisie ne sont pas inclus dans l’objectif et resteront dans la zone de saisie."
     },
     "usageLimitedUntil": "reprise {{time}}",
     "capacityRetryAt": "Nouvel essai à {{time}}",
@@ -30191,6 +30235,7 @@
   "crashDiagnosis": {
     "title": "Cindy s’est fermée de manière inattendue",
     "description": "Voulez-vous en diagnostiquer la cause ? Nous préparerons un brouillon de tâche avec les détails de l’arrêt et des journaux expurgés, à vérifier avant envoi. Un arrêt forcé ou une coupure de courant peut aussi en être la cause.",
+    "windowsHangHint": "Si l’Observateur d’événements Windows affiche un événement AppHang pour Cindy à l’heure de la fermeture, l’application ne répondait plus.",
     "windowProcessKilled": {
       "title": "Le processus de fenêtre de Cindy a été arrêté de l’extérieur",
       "description": "Le processus de fenêtre a été arrêté de force par un autre programme ou par le système, ce qui a fermé Cindy. Voulez-vous en diagnostiquer la cause ? Nous préparerons un brouillon de tâche avec les détails de l’arrêt et des journaux expurgés, à vérifier avant envoi."

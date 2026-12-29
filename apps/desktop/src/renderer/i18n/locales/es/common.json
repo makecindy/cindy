@@ -4510,7 +4510,41 @@
       "timeRange7d": "Últimos 7 días",
       "timeRange30d": "Últimos 30 días",
       "quickSelect7d": "Seleccionar últimos 7 días ({{count}})",
-      "quickSelectExistingDir": "Solo carpetas existentes"
+      "quickSelectExistingDir": "Solo carpetas existentes",
+      "original": {
+        "title": "Abrir conversaciones originales",
+        "description": "Conversaciones que guardan tus propios motores de plugins. Solo se leen al desplegar un motor. A diferencia de una importación, si continúas en Cindy se escribe en la conversación original.",
+        "refresh": "Actualizar lista",
+        "loading": "Leyendo conversaciones…",
+        "empty": "No hay conversaciones que mostrar",
+        "notListable": "Este motor no ofrece una lista de conversaciones.",
+        "cannotContinue": "Este motor solo enumera sus conversaciones y no permite continuarlas, así que no se pueden abrir en Cindy.",
+        "truncated": "La lista está incompleta. Solo se muestran las conversaciones leídas hasta ahora.",
+        "copied": "Copia ya importada",
+        "open": "Abrir original",
+        "openTask": "Abrir tarea",
+        "more": "Mostrar más",
+        "confirm": {
+          "title": "¿Abrir la conversación original?",
+          "body": "Si continúas en Cindy, se escribe en la conversación original de {{engine}}. Si se está ejecutando en otro lugar, espera a que termine."
+        },
+        "issue": {
+          "engine-unavailable": "Este motor no está disponible ahora. Revísalo en Configuración → Proveedores e inténtalo de nuevo.",
+          "signed-out": "Este motor requiere que vuelvas a iniciar sesión. Hazlo e inténtalo de nuevo.",
+          "timeout": "El motor no respondió a tiempo. Inténtalo de nuevo.",
+          "not-listed": "Esta conversación ya no está en la lista. Actualiza la lista.",
+          "missing-dir": "La carpeta original ya no existe, así que no se puede abrir esta conversación.",
+          "directory-unconfirmed": "No se pudo confirmar si la carpeta original existe. Inténtalo de nuevo.",
+          "cannot-continue": "Este motor no permite continuar sus conversaciones.",
+          "other-account": "Ya pertenece a otra cuenta de este motor, así que no se puede abrir con la cuenta predeterminada.",
+          "failed": "No se pudo conectar con la conversación original. No se ha modificado. Inténtalo de nuevo."
+        },
+        "marker": {
+          "from": "Conversación original de {{source}} · {{date}}",
+          "shown": "Todo lo anterior procede de la conversación original. Los mensajes nuevos se escriben en ella.",
+          "unavailable": "Conectado a la conversación original, pero {{source}} no proporcionó el historial, así que los mensajes anteriores no se ven aquí. Los mensajes nuevos se escriben en ella."
+        }
+      }
     },
     "connections": {
       "codex": {
@@ -17739,7 +17773,8 @@
       "you": "Tú",
       "rootNotLoaded": "El mensaje original no está en el historial cargado",
       "rootUnavailable": "El mensaje original ya no está en este chat, así que no se puede iniciar un hilo aquí",
-      "openFailed": "El hilo no se abrió. Vuelve a intentarlo."
+      "openFailed": "El hilo no se abrió. Vuelve a intentarlo.",
+      "empty": "Aún no hay hilos"
     },
     "projects": {
       "title": "Proyectos vinculados",
@@ -20912,6 +20947,9 @@
       "networkRecoveryAutoContinue": "Continúa automáticamente al volver la red",
       "networkRecoveryRemoteDeviceAutoContinue": "Continúa automáticamente al reconectar el dispositivo",
       "networkRecoveryAutoContinueTitle": "Esta tarea continuará automáticamente cuando se restablezca la conexión, salvo que intervengas antes",
+      "remoteRunWaiting": "La ejecución se interrumpió. Se está esperando a que se recupere la computadora donde se ejecutaba; después continuará la conversación original.",
+      "remoteRunEnded": "La ejecución se interrumpió. Si no continúa automáticamente, puedes continuar la conversación original manualmente.",
+      "remoteRunManual": "La ejecución se interrumpió y no continuará automáticamente. Revisa los resultados existentes y continúa la conversación original manualmente.",
       "usageLimitReached": "La cuenta del modelo alcanzó su límite de uso",
       "usageLimitReachedWithReset": "La cuenta del modelo alcanzó su límite de uso. Se espera que el uso se restablezca el {{resetAt}}.",
       "usageLimitReachedNoReset": "La cuenta del modelo alcanzó su límite de uso. Espera a que se restablezca el límite o cambia a otro modelo antes de reintentar.",
@@ -21028,7 +21066,8 @@
       "usageLimitReachedWithProvider": "Tu cuenta de {{provider}} ha alcanzado el límite de uso",
       "usageLimitReachedWithResetWithProvider": "Tu cuenta de {{provider}} ha alcanzado el límite de uso. Se espera que se restablezca el {{resetAt}}.",
       "usageLimitReachedNoResetWithProvider": "Tu cuenta de {{provider}} ha alcanzado el límite de uso. Espera a que se restablezca o cambia a otro modelo.",
-      "invalidEncryptedContentWithProvider": "{{provider}} no puede leer parte del historial cifrado. Vuelve al proveedor original o continúa en una tarea nueva."
+      "invalidEncryptedContentWithProvider": "{{provider}} no puede leer parte del historial cifrado. Vuelve al proveedor original o continúa en una tarea nueva.",
+      "acpPolicyRefusal": "El motor rechazó este turno según su política de acceso."
     },
     "backgroundActivity": {
       "status": "Hay subtareas en segundo plano que siguen consumiendo uso del modelo…",
@@ -22196,6 +22235,8 @@
       "mailRemoveAttachment": "Quitar {{name}}",
       "mailUpdated": "Borrador actualizado (solo lectura)",
       "mailLegacy": "Historial de borradores (solo lectura)",
+      "mailBodyTooLong": "El mensaje supera el límite de longitud. Acórtalo antes de enviarlo.",
+      "mailBodyInvalidCharacter": "El mensaje contiene caracteres de control no compatibles. Elimínalos antes de enviarlo.",
       "taskAutoArchived": "Se archivó «{{title}}»",
       "taskAutoArchivedUndo": "Deshacer",
       "taskAutoArchivePending": "Se archivará al salir de esta tarea",
@@ -23933,6 +23974,7 @@
         "menuSave": "Guardar",
         "menuInsertTable": "Insertar tabla",
         "externalChangeBlocked": "El archivo cambió en el disco. El guardado automático está en pausa; guarda manualmente para sobrescribirlo.",
+        "externalChangeManualBlocked": "El archivo cambió en el disco. Guarda de nuevo para sobrescribirlo o vuelve a abrir el archivo para cargar el contenido más reciente.",
         "accessAcl": "No se pueden conservar los permisos del archivo. Copia el borrador, comprueba los permisos y las herramientas de ACL y vuelve a intentarlo.",
         "targetChanged": "El archivo ahora apunta a otra ubicación. Tu borrador sigue en el editor. Cópialo antes de volver a abrir el archivo.",
         "notUtf8": "El archivo no está codificado en UTF-8, así que no se guardó para no dañar su contenido. Copia solo el texto que agregaste y edita el archivo en un editor compatible con su codificación.",
@@ -25300,6 +25342,7 @@
       "multiPrompt_one": "Investiga esta automatización bloqueada, encuentra la causa raíz e identifica las soluciones disponibles:\n\n{{details}}\n\nPrimero revisa el estado actual y las alternativas disponibles con las herramientas de automatizaciones, uso de suscripción, proveedores y registros. Presenta un diagnóstico claro y opciones breves para que pueda confirmar en un solo paso antes de cambiar ajustes, cambiar de modelo o volver a ejecutarla.",
       "multiPrompt_other": "Investiga estas {{count}} automatizaciones bloqueadas, resume las causas comunes e individuales e identifica las soluciones disponibles:\n\n{{details}}\n\nPrimero revisa el estado actual y las alternativas disponibles con las herramientas de automatizaciones, uso de suscripción, proveedores y registros. Presenta un diagnóstico claro y opciones breves para que pueda confirmar en un solo paso antes de cambiar ajustes, cambiar de modelo o volver a ejecutarlas."
     },
+    "permissionAutoPaused": "La tarea se pausó automáticamente tras {{runs}} ejecuciones seguidas sin autorización para usar la herramienta{{tools}}. Activa «Revisión automática» o autoriza la herramienta y reanuda la tarea.",
     "groupRunPending": "Ejecución completada. El envío al grupo requiere confirmación. Abre la automatización en el equipo donde se ejecutó.",
     "groupRunHistory": "Un resultado quedó en el historial a la espera de confirmación de envío al grupo. La confirmación se aplica a futuras ejecuciones.",
     "groupConfirmOnDevice": "Abre esta automatización en {{device}} para revisar el grupo y el remitente.",
@@ -27287,7 +27330,8 @@
       "starting": "Empezando…",
       "cancel": "Cancelar",
       "failed": "No se pudo crear el objetivo",
-      "busy": "Ya hay otra creación en curso. Inténtalo de nuevo en un momento."
+      "busy": "Ya hay otra creación en curso. Inténtalo de nuevo en un momento.",
+      "attachmentsNotIncluded": "Los archivos adjuntos, las imágenes y los comentarios de la página del cuadro de entrada no se incluyen en el objetivo y permanecerán en el cuadro de entrada."
     },
     "usageLimitedUntil": "se reanuda {{time}}",
     "capacityRetryAt": "Se reintentará a las {{time}}",
@@ -30191,6 +30235,7 @@
   "crashDiagnosis": {
     "title": "Cindy se cerró inesperadamente",
     "description": "¿Quieres diagnosticar la causa? Prepararemos un borrador de tarea con los detalles del cierre y registros sin datos sensibles para que lo revises antes de enviarlo. También puede deberse a un cierre forzado o un corte de energía.",
+    "windowsHangHint": "Si el Visor de eventos de Windows muestra un evento AppHang de Cindy a la hora del cierre, la aplicación había dejado de responder.",
     "windowProcessKilled": {
       "title": "El proceso de ventana de Cindy fue terminado externamente",
       "description": "Otro programa o el sistema finalizó por la fuerza el proceso de ventana, lo que cerró Cindy. ¿Quieres diagnosticar la causa? Prepararemos un borrador de tarea con los detalles del cierre y registros sin datos sensibles para que lo revises antes de enviarlo."

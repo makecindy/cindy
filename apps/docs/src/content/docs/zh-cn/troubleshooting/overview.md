@@ -10,6 +10,8 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSidebarUpper.tsx"
   - "apps/remote-daemon/src/edge/daemonServer.ts"
   - "packages/lizi-mcps/src/xdt-helper/host_diagnostics.ts"
+  - "apps/desktop/src/renderer/components/log-support/StartupRecoveryDialogs.tsx"
+  - "apps/desktop/src/main/startup-diagnostics.ts"
   - "apps/desktop/src/renderer/components/settings/McpServersSection.tsx"
   - "apps/desktop/src/main/remote-agent/controller/service.ts"
   - "apps/desktop/src/main/remote-agent/controller/proxyHandle.ts"
@@ -66,6 +68,12 @@ verifiedRevision: 55b55c13da9f95ce8efc3b33b938f44cba037845
 4. 主程序接入后，再从控制端读取该设备的任务，以新一次读取成功确认恢复。设备转离线、横幅消失或重启后状态变化都不足以确认恢复或定位原因。
 
 请 AI 协助时，`list_machines` 可核对设备响应状态。有权限时，`read_host_logs` 可读取本机或同账号在线电脑的脱敏主日志尾部，不含独立待命服务的完整记录。分享前只保留相关时段的错误码和时间，移除账号、凭据、路径和任务内容。
+
+## Windows 提示上次意外退出
+
+打开 Windows 事件查看器，查看「Windows 日志 → 应用程序」。用 Cindy 卡住或消失的时间核对记录。如果同一次退出有 Cindy 的 Application Hang 或 AppHangB1 记录，说明应用当时无响应。单凭上次退出前的最后一次心跳无法确定原因。
+
+在启动提示中点 **诊断问题**，检查草稿中的退出信息和脱敏日志。可以补充卡住的时间和当时的操作，再决定是否发送。
 
 ## 反馈问题
 
