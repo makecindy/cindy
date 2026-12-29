@@ -44,6 +44,7 @@ export function buildSessionInfoPieces(
   t: TFunc,
   hasPrRef = false,
   hasWorktree = false,
+  hasUnmerged = false,
 ): SessionInfoPiece[] {
   const pieces: SessionInfoPiece[] = [];
   for (const field of fields) {
@@ -81,6 +82,10 @@ export function buildSessionInfoPieces(
         title: formatSidebarTimeAbsolute(activityIso),
         dateTime: activityIso,
       });
+      continue;
+    }
+    if (field === 'unmerged' && hasUnmerged) {
+      pieces.push({ key: 'unmerged', text: t('ccAgent.sidebar.unmergedChanges.label') });
       continue;
     }
     if (field === 'pr' && hasPrRef) {
@@ -282,6 +287,7 @@ export function SessionInfoMeta({
   className?: string;
 }) {
   if (pieces.length === 0 && !prRef && !worktree) return null;
+  const leadsWithWorktree = Boolean(worktree) && !pieces.some((piece) => piece.key === 'worktree');
   return (
     <span
       className={cn(
@@ -293,14 +299,12 @@ export function SessionInfoMeta({
       {prRef && !pieces.some((piece) => piece.key === 'pr') && (
         <PrNumberPiece prRef={prRef} isActive={isActive} />
       )}
-      {worktree && !pieces.some((piece) => piece.key === 'worktree') && (
-        <WorktreePiece info={worktree} />
-      )}
+      {worktree && leadsWithWorktree && <WorktreePiece info={worktree} />}
       {pieces.map((piece, index) => (
         <span key={piece.key} className="flex shrink-0 items-center gap-1" title={piece.title}>
           {(index > 0 ||
             (prRef && !pieces.some((p) => p.key === 'pr')) ||
-            (worktree && !pieces.some((p) => p.key === 'worktree'))) && (
+            leadsWithWorktree) && (
             <span aria-hidden className="opacity-50">
               ·
             </span>

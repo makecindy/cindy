@@ -36,6 +36,7 @@ import { bindGeminiImageConnection, geminiImageConnectionId } from '../../../des
 import { GEMINI_CHAT_ENDPOINT } from '../../../desktop/src/shared/geminiApiConnection.ts';
 import { apiKeyPoolMembers, saveApiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.ts';
 import { accountProviderId, createSubscriptionProvider, placeSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/placement.ts';
+import { createRemoteProviderAccessStore } from '../../../desktop/src/main/maker-host/remoteProviderAccessStoreCore.ts';
 import { createProviderGroupStore } from '../../../desktop/src/main/provider-group/storeCore.ts';
 import { createProviderGroupBindings } from '../../../desktop/src/main/provider-group/bindings.ts';
 import { withProviderGroupMutation } from '../../../desktop/src/main/provider-group/managementScope.ts';
@@ -145,6 +146,7 @@ async function createFixture(t: TestContext) {
   const assertWritable = () => { state.onAdmit?.(); if (state.held) throw holdError('desktop-handover'); };
   const groups = createProviderGroupStore({ withAvailabilityPolicyMutation: (_providerId, run) => run() });
   const groupBindings = createProviderGroupBindings(groups);
+  const remoteAccess = createRemoteProviderAccessStore({ withAvailabilityPolicyMutation: (_providerId, run) => run() });
   const deps = {
     providerCustom: {
       getConfig: () => config,
@@ -169,6 +171,7 @@ async function createFixture(t: TestContext) {
       if (state.gate) { state.onGate?.(); await state.gate; }
       return run();
     },
+    stageClearRemoteProviderAccess: (providerId: string) => remoteAccess.stageRemoteProviderAccessClear(providerId),
     broadcastProviderChanged: () => { state.broadcasts += 1; },
     broadcastReferenceModelPricingChanged: () => {},
     isOwnerCurrent: (ingress: { dataOwnerId: string | null; ownerGeneration: number }) => {
@@ -234,7 +237,7 @@ async function createFixture(t: TestContext) {
   const safeStorage = path.join(profileDir, 'safe-storage');
   const readSecret = (logical: string) => credentials.read(ownerKey(logical));
   return {
-    state, config, credentials, failNext, profileDir, groups, hold, requests,
+    state, config, credentials, failNext, profileDir, groups, hold, requests, remoteAccess,
     setAfterRoute(fn: typeof afterRoute) { afterRoute = fn; },
     replaceDb: () => setCurrentDbClient(client, OWNER),
     invoke: (channel: string, ...args: unknown[]): Promise<any> => proxy.invoke(findHostIpcEntry(channel)!, args),
@@ -381,6 +384,8 @@ test('3. a failed delete restores the key, headers, row and provider order slot'
   const orderBefore = readProviderOrder();
   assert.ok(orderBefore.includes('fixture-a'));
   const rowsBefore = f.rows();
+  await f.remoteAccess.setRemoteProviderInvocationEnabled('fixture-a', true);
+  await f.remoteAccess.confirmProviderShareSourcesWithdrawn('fixture-a', ['fixture-source']);
 
   const restore = f.failNext('DELETE');
   const error = await captureErrors(f.invoke('maker:provider:custom:delete', 'fixture-a'));
@@ -391,7 +396,14 @@ test('3. a failed delete restores the key, headers, row and provider order slot'
   assert.deepEqual(f.header(), { 'X-Fixture-Auth': HEADER_1 });
   assert.equal(f.rows(), rowsBefore);
   assert.deepEqual(readProviderOrder(), orderBefore);
+  assert.equal(f.remoteAccess.isProviderShareInvocationAllowed('fixture-a', () => 'fixture-source'), true);
   f.assertNoSecretIn(error);
+
+  assert.deepEqual(await f.invoke('maker:provider:custom:delete', 'fixture-a'), { ok: true });
+  await f.invoke('maker:provider:custom:create', connection(), { codex: KEY_2 });
+  assert.equal(f.remoteAccess.isRemoteProviderInvocationAllowed('fixture-a'), false);
+  assert.deepEqual(f.remoteAccess.blockedProviderShareSources(() => ['fixture-source']),
+    [{ providerId: 'fixture-a', source: 'fixture-source' }]);
 });
 
 test('4. disconnect clears the stored key and keeps the connection', { timeout: TEST_TIMEOUT_MS }, async t => {

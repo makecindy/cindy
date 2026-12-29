@@ -1299,6 +1299,7 @@ describe('Ghost plugin detail sections', () => {
       approval: { state: 'approved', revision: 'rev-1' },
       oauthScopeStale: { secretKey: 'account', missingScopeCount: 2 },
       oauthAuthorizationExpired: expired ? { expiredAccountCount: 1 } : undefined,
+      oauthReauthorizationSuggested: { sourcePluginName: 'Jira' },
     };
     render(
       <GhostPluginDetailView
@@ -1320,7 +1321,18 @@ describe('Ghost plugin detail sections', () => {
     const badge = header.getByText(/newly added permissions/).closest('[role="status"]')!;
     expect(badge.className).toContain('bg-[var(--warning-bg-soft)]');
     expect(header.queryByText('settings.ghosts.page.oauthAuthorizationExpired') !== null).toBe(expired);
+    expect(header.queryByText('settings.ghosts.page.oauthReconnectSuggestedInSource') !== null).toBe(!expired);
     expect(configuration.getByTestId('ghost-settings-webview')).toBeTruthy();
+  });
+
+  it.each([true, false])('names the computer in the header of an enabled remote plugin (enabled: %s)', enabled => {
+    const ghost = { manifest: { schemaVersion: 2, id: 'jira', name: 'Jira', version: '1.0.0', kind: 'chip', entry: 'main.js' },
+      dir: '', enabled, approval: { state: 'approved', revision: 'rev-1' }, oauthReauthorizationSuggested: {} } as unknown as InstalledGhost;
+    render(<GhostPluginDetailView remote remoteAccountNotice="Reconnect on Study Mac" ghost={ghost} detail={toGhostPluginDetail(ghost)}
+      panelStatus={null} onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()} onUpdateFromFile={vi.fn()}
+      onUninstall={vi.fn()} toggleDisabled={false} />);
+    expect(screen.queryByText('Reconnect on Study Mac') !== null).toBe(enabled);
+    expect(screen.queryByText('settings.ghosts.page.oauthReconnectSuggested')).toBeNull();
   });
 
   it('keeps the detail surface on one centered content grid', () => {
