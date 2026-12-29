@@ -1950,6 +1950,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     submit: (preparedId: string) => ipcRenderer.invoke('plugin-contributions:submit', preparedId),
     status: (localId: string) => ipcRenderer.invoke('plugin-contributions:status', localId),
     cancel: (localId: string) => ipcRenderer.invoke('plugin-contributions:cancel', localId),
+    delist: input => ipcRenderer.invoke('plugin-contributions:delist', input),
     cancelReview: (pluginId: string, release: { releaseId: string; sha256: string; revision: string }) => ipcRenderer.invoke('plugin-contributions:cancel-review', { pluginId, release }),
     setAnonymity: (pluginId: string, anonymous: boolean) => ipcRenderer.invoke('plugin-contributions:set-anonymity', { pluginId, anonymous }),
     discard: (preparedId: string) => ipcRenderer.invoke('plugin-contributions:discard', preparedId),

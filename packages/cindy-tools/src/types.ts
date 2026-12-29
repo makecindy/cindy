@@ -521,6 +521,7 @@ export interface CindyGhostsMcpDeps {
     | { action: 'list'; query?: string; filter?: 'all' | 'pending' | 'needs_action' | 'published'; cursor?: string }
     | { action: 'detail'; pluginId: string; cursor?: string }
     | { action: 'submission'; pluginId: string; submissionId: string }
+    | { action: 'delist'; pluginId: string; expectedListingRevision: string; reason: string }
     | { action: 'cancel-review'; pluginId: string; release: { releaseId: string; sha256: string; revision: string } }
   ): Promise<unknown>;
   logger?: {

@@ -314,9 +314,12 @@ vi.mock('../ghostAttachmentResolve.js', () => ({
 
 const communityReadMock = vi.fn();
 const communitySubmitMock = vi.fn();
+const communityDelistMock = vi.fn();
 const communityPreparedMock = vi.fn();
 vi.mock('../../plugin-contributions/host.js', () => ({
   listMyPlugins: (...args: unknown[]) => communityReadMock(...args),
+  myPluginDetail: (...args: unknown[]) => communityReadMock(...args),
+  delistPlugin: (...args: unknown[]) => communityDelistMock(...args),
   submitContribution: (...args: unknown[]) => communitySubmitMock(...args),
   mapContributionError: (error: unknown) => { throw error; },
 }));
@@ -4735,6 +4738,22 @@ describe('personal contribution account surface', () => {
     await expect(check()).rejects.toThrow('PERMISSION_DENIED');
     writable = true; allowed = false;
     await expect(check()).rejects.toThrow('PERMISSION_DENIED');
+  });
+
+  it.each(['allow', 'deny'] as const)('requires an owner confirmation even for a security report (%s)', async behavior => {
+    communityDelistMock.mockReset();
+    communityReadMock.mockResolvedValue({ plugin: { name: 'Pending name', pluginId: 'p', market: { name: 'Listed name', version: '1.0.0' }, listingRevision: 'a'.repeat(64) } });
+    const permission = vi.fn().mockResolvedValue({ kind: 'permission', behavior });
+    liveGrantStateMock.mockReturnValue({ permissionMode: 'bypassPermissions', remoteHostId: null,
+      isCurrent: () => true, contributionAccountAllowed: async () => true });
+    await makeDeps('codex', 'author', 'author-instance', {}, undefined, permission).communityContribution!({
+      action: 'delist', pluginId: 'p', reason: '发现安全隐患', expectedListingRevision: 'a'.repeat(64),
+    });
+    expect(permission).toHaveBeenCalledWith('author', 'author-instance', expect.objectContaining({
+      toolName: 'ghost_delist_plugin', description: expect.stringContaining('Listed name\np\n1.0.0'),
+      metadata: { hostOwnedConfirmation: 'plugin_contribution' },
+    }), expect.any(AbortSignal));
+    expect(communityDelistMock).toHaveBeenCalledTimes(behavior === 'allow' ? 1 : 0);
   });
 
   it.each(['allow', 'block'] as const)('honors Auto %s for the exact public bytes', async (verdict) => {

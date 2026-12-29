@@ -1505,6 +1505,7 @@ describe("cindy_ghosts · server 构建", () => {
       "ghost_contribution_status",
       "ghost_contribution_stop",
       "ghost_contribution_submit",
+      "ghost_delist_plugin",
       "ghost_forge_guide",
       "ghost_forge_install",
       "ghost_forge_pack",
@@ -3029,7 +3030,7 @@ describe('Cindy MCP transport', () => {
       { name: 'market', tool_count: 1 },
       { name: 'media', tool_count: 4 },
       { name: 'forge', tool_count: 6 },
-      { name: 'contribution', tool_count: 6 },
+      { name: 'contribution', tool_count: 7 },
     ] });
     const forge = full.tools.filter(tool => tool.name.startsWith('ghost_forge_'));
     expect(payload(await list({ category: 'forge' })).tools).toEqual(forge.map(({ name, description }) => ({ name, description })));
@@ -3046,7 +3047,7 @@ describe('Cindy MCP transport', () => {
     expect(payload(await list({ name: 'nonexistent' }), true)).toMatchObject({ errorCode: 'NOT_FOUND' });
   });
 
-  it('discloses all 29 Cindy tools consistently with flat tools/list and dispatches deliver_files', async ({ onTestFinished }) => {
+  it('discloses all 30 Cindy tools consistently with flat tools/list and dispatches deliver_files', async ({ onTestFinished }) => {
     const deliverFiles = vi.fn(async (files: { path: string; title?: string }[]) => ({ ok: true, delivered: files }));
     const fullDeps = fakeDeps({
       searchMarket: async () => ({ ok: true, plugins: [] }),
@@ -3067,7 +3068,7 @@ describe('Cindy MCP transport', () => {
 
     const flatList = await flat.client.listTools();
     const progressiveList = await progressive.client.listTools();
-    expect(flatList.tools).toHaveLength(29);
+    expect(flatList.tools).toHaveLength(30);
     expect(progressiveList.tools.map(tool => tool.name).sort()).toEqual(['call_tool', 'list_tools']);
     expect(progressiveList.tools.find(tool => tool.name === 'list_tools')?.annotations).toEqual({
       readOnlyHint: true,
@@ -3236,6 +3237,7 @@ describe('Cindy MCP transport', () => {
         ['ghost_contribution_status', { local_id: 'original-operation' }],
         ['ghost_contribution_stop', { local_id: 'original-operation' }],
         ['ghost_cancel_plugin_review', { plugin_id: 'plugin-1', release_id: 'release-1', sha256: 'a'.repeat(64), revision: '2026-10-16T00:00:00.000Z' }],
+        ['ghost_delist_plugin', { plugin_id: 'plugin-1', listing_revision: 'a'.repeat(64), reason: '发现安全隐患' }],
         ['ghost_my_plugins', { query: 'hello', filter: 'needs_action', cursor: 'list-cursor' }],
         ['ghost_my_plugins', { plugin_id: 'plugin-1', cursor: 'history-cursor' }],
         ['ghost_my_plugins', { plugin_id: 'plugin-1', submission_id: 'submission-1' }],
@@ -3248,6 +3250,7 @@ describe('Cindy MCP transport', () => {
         { action: 'status', id: 'original-operation' },
         { action: 'cancel', id: 'original-operation' },
         { action: 'cancel-review', pluginId: 'plugin-1', release: { releaseId: 'release-1', sha256: 'a'.repeat(64), revision: '2026-10-16T00:00:00.000Z' } },
+        { action: 'delist', pluginId: 'plugin-1', expectedListingRevision: 'a'.repeat(64), reason: '发现安全隐患' },
         { action: 'list', query: 'hello', filter: 'needs_action', cursor: 'list-cursor' },
         { action: 'detail', pluginId: 'plugin-1', cursor: 'history-cursor' },
         { action: 'submission', pluginId: 'plugin-1', submissionId: 'submission-1' },
