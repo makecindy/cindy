@@ -2744,6 +2744,7 @@ export function ProviderConnectionDialog({
                 {(control) => (
                   <SettingsTextInput
                     {...control}
+                    data-settings-search-action="Enter the base URL of the current provider draft"
                     surface="ivory"
                     size={simpleAdding ? 'md' : undefined}
                     value={displayedBaseUrl}
