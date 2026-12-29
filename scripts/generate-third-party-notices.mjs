@@ -1270,6 +1270,12 @@ function buildHarmonyArtifact() {
       licenseText: normalizeNoticeText(entry.licenseText),
     };
   });
+  const agentNet = collectCargoClosure(
+    path.join(REPO_ROOT, "packages", "agent-net-native", "Cargo.toml"),
+    "aarch64-unknown-linux-ohos",
+  );
+  // The local Rust workspace is part of Cindy and covered by the HAP's LICENSE.
+  agentNet.packages = agentNet.packages.filter((entry) => entry.name !== "agent-net-core");
   const katex = packages.find((entry) => entry.name === "katex" &&
     source.includes(`MOBILE_KATEX_VERSION = "${entry.version}"`));
   if (!katex) throw new Error("Missing KaTeX runtime version in the Harmony distribution");
@@ -1277,7 +1283,7 @@ function buildHarmonyArtifact() {
   const licenseStart = ofl.indexOf("SIL OPEN FONT LICENSE Version 1.1");
   if (licenseStart < 0) throw new Error("Missing SIL Open Font License 1.1 text");
   return {
-    closure: { packages, excluded: [], missing: [] },
+    closure: mergeClosures({ packages, excluded: [], missing: [] }, agentNet),
     manual: [
       ...buildProviderBrandingEntries(),
       drawioViewerNotice(),

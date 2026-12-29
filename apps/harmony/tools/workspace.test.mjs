@@ -24,8 +24,11 @@ test('Harmony protocol overrides match Windows and POSIX importers at the same p
 });
 
 const bundled = await build({
-  stdin: { contents: "export { groupDirectory, groupControls } from './groupSettings'; export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { isCompanionActionReady, companionActionConfirmation, companionActionDecision, companionActionSnapshotMatches } from './companionDetails'; export { filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory, topicReplies } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText, taskErrorTitle } from './homeManagement'; export { buildCompactionStormTerminalError } from '../../../../../../../packages/maker-core/src/agents/codex/compaction-storm'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, scheduleInboxRefresh, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
+  stdin: { contents: "export { bindAgentNetGuest } from './protocol.generated'; " +
+    "export { groupDirectory, groupControls } from './groupSettings'; export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { isCompanionActionReady, companionActionConfirmation, companionActionDecision, companionActionSnapshotMatches } from './companionDetails'; export { filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory, topicReplies } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText, taskErrorTitle } from './homeManagement'; export { buildCompactionStormTerminalError } from '../../../../../../../packages/maker-core/src/agents/codex/compaction-storm'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, scheduleInboxRefresh, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
     resolveDir: fileURLToPath(new URL('../entry/src/main/ets/services', import.meta.url)) },
+  // Isolated fixture imports each retain a data URL. Keep that key small even with the shared transport.
+  minify: true,
   platform: 'node', format: 'esm', bundle: true, write: false,
   plugins: [{
     name: 'native-test-ports',
@@ -6481,6 +6484,17 @@ test('admit an invited guest, read and send on its scoped link, then clear acces
     resourceId:'project',hostDeviceId:'fixture-host',region:'cn'};
   const nativeUrl='https://fixture.invalid/api/agent-net/shared-task/join#an2.'+Buffer.from(JSON.stringify(nativeOnly)).toString('base64url');
   await assert.rejects(guest.join(nativeUrl), error=>error.feedbackKey==='guest_agent_net');
+  app.external({agentNetInvitation:nativeUrl});
+  assert.equal(app.invitation,nativeUrl);
+  assert.ok(!JSON.stringify(app.state).includes(nativeUrl));
+  app.guestNetwork={join:async input=>{assert.equal(input,nativeUrl);return {sharedTaskId:'project'};}};
+  assert.equal(await guest.join(app.invitation),'project');
+  app.guestNetwork.join=async()=>({sharedTaskId:'wrong-resource'});
+  await assert.rejects(guest.join(nativeUrl));
+  app.guestNetwork.join=async()=>{throw Error('network unavailable');};
+  await assert.rejects(guest.join(nativeUrl),/network unavailable/);
+  delete app.guestNetwork;
+  app.invitation=undefined;
   assert.equal(log.length,0);
   for (const [failure, expected] of [
     [{ httpStatus: 404 }, 'guest_invite_unavailable'],
@@ -11504,4 +11518,60 @@ test('settings task detail mute updates home and rejects saving after leaving th
   app.version++;
   await assert.rejects(editor.saveProject(profile.name, profile.icon, profile.directories, false));
   assert.equal(writes.length, 1);
+});
+
+test('Agent-Net guest joins only its pinned resource, restores its route and refuses a stale owner', async t => {
+  globalThis.harmonyPorts={};
+  const {bindAgentNetGuest}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#net-guest');
+  const book=new Map(), secrets=new Map(), routes=new Set(), calls=[];
+  let current=true, release, waiting;
+  const receipt={v:3,kind:'shared-task',networkId:'private:fixture',rootPublicKey:'A'.repeat(43),
+    resourceId:'sample-task',hostDeviceId:'fixture-host',region:'cn',invitation:'B'.repeat(43)};
+  const link='https://fixture.invalid/api/agent-net/shared-task/join#an2.'+Buffer.from(JSON.stringify(receipt)).toString('base64url');
+  const ports={
+    id:'fixture-controller',current:()=>current,owner:{accountKey:'cn/demo',accountId:'demo',generation:3},
+    readBook:async key=>book.get(key)??null,writeBook:async(key,value)=>book.set(key,value),
+    readSecret:async key=>secrets.get(key)??null,writeSecret:async(value,key)=>secrets.set(key,value),
+    engine:{
+      create:JSON.parse,destroy(){},
+      command(handle,input) {
+        const op=JSON.parse(input).op;
+        return JSON.stringify({ok:true,value:op==='identity'?{deviceId:handle.deviceId,signingKey:'A'.repeat(43),
+          transportKey:'C'.repeat(43),udpPort:null}:op==='random'?'D'.repeat(43):'E'.repeat(86)});
+      }
+    },
+    apiFetch:async()=>assert.fail('private invitation must not request an official identity'),
+    socket:()=>assert.fail('no host link in this fixture'),
+    fetch:async(url,init)=>{
+      calls.push(url);
+      assert.equal(init.method,'POST');
+      assert.equal(JSON.parse(init.body).invitation,receipt.invitation);
+      if(waiting){waiting(); await new Promise(done=>{release=done;});}
+      return {ok:true,status:200,headers:{get:()=>null},text:async()=>JSON.stringify({
+        status:'joined',sharedTaskId:receipt.resourceId,memberId:'fixture-member',created:true})};
+    }
+  };
+  const client={registerScopedConnection(route){
+    routes.add(route.resourceId);
+    return ()=>routes.delete(route.resourceId);
+  }};
+  const bind=()=>bindAgentNetGuest(ports,client,{getHello:()=>({}),logger:{debug(){},info(){},warn(){},error(){}}});
+  let binding=bind();
+  t.after(()=>binding.close());
+  assert.equal((await binding.join(link,'Guest')).sharedTaskId,receipt.resourceId);
+  assert.deepEqual([...routes],[receipt.resourceId]);
+  assert.ok(book.size && secrets.size);
+  assert.ok(!JSON.stringify([...book]).includes(receipt.invitation));
+  assert.ok(calls.every(url=>url.startsWith('https://fixture.invalid/')));
+  binding.close();
+  assert.equal(routes.size,0);
+  binding=bind();
+  await pause(5);
+  assert.deepEqual([...routes],[receipt.resourceId]);
+  const started=new Promise(done=>{waiting=done;});
+  const pending=binding.join(link,'Guest');
+  await Promise.race([started,pending]);
+  current=false;
+  release();
+  await assert.rejects(pending,/OWNER_CHANGED|ADMISSION|SUPERSEDED/);
 });

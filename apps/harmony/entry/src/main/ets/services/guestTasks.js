@@ -59,18 +59,22 @@ export class GuestTasks {
             app.session?.id === owner &&
             epoch === app.authEpoch &&
             client === app.client &&
-            supportsSharing(client),
+            (supportsSharing(client) || !!app.guestNetwork),
         };
       },
       request: async (path, options) => {
-        const token = await app.token();
-        if (!options.isCurrent()) throw feedbackError('action_unavailable');
-        return request(deviceLinkApiBaseUrl + path, options.body, token, options.method);
+        const legacy = async () => {
+          if (!options.isCurrent() || !supportsSharing(app.client)) throw feedbackError('action_unavailable');
+          const token = await app.token();
+          if (!options.isCurrent() || !supportsSharing(app.client)) throw feedbackError('action_unavailable');
+          return request(deviceLinkApiBaseUrl + path, options.body, token, options.method);
+        };
+        return app.guestNetwork ? app.guestNetwork.request(path, options, legacy) : legacy();
       },
     });
   }
   async list() {
-    if (!supportsSharing(this.app.client)) throw feedbackError('action_unavailable');
+    if (!supportsSharing(this.app.client) && !this.app.guestNetwork) throw feedbackError('action_unavailable');
     const client = this.app.client,
       epoch = this.app.authEpoch,
       owner = this.app.session?.id;
@@ -110,13 +114,14 @@ export class GuestTasks {
     return items.map((t) => ({ id: t.sharedTaskId, title: t.title }));
   }
   async join(input) {
-    const receipt = parseSharedTaskInvitation(input, deviceLinkApiBaseUrl);
-    if (!receipt.ok) {
-      if (parseAgentNetSharingInvitation(input, 'shared-task')) throw feedbackError('guest_agent_net');
-      throw feedbackError('guest_invalid');
-    }
+    const network = parseAgentNetSharingInvitation(input, 'shared-task');
+    const receipt = network ? undefined : parseSharedTaskInvitation(input, deviceLinkApiBaseUrl);
+    if (!network && !receipt?.ok) throw feedbackError('guest_invalid');
+    if (network && (!this.app.guestNetwork || !network.server.startsWith('https://'))) throw feedbackError('guest_agent_net');
     try {
-      const joined = await this.api.join(receipt.invitation, sharedTaskAccountName(this.app.session?.name));
+      const name = sharedTaskAccountName(this.app.session?.name);
+      const joined = network ? await this.app.guestNetwork.join(input, name) : await this.api.join(receipt.invitation, name);
+      if (network && joined.sharedTaskId !== network.receipt.resourceId) throw feedbackError('guest_invalid');
       return joined.sharedTaskId;
     } catch (error) {
       const failure = !error?.code && [404, 410].includes(error?.httpStatus) ? { code: 'NOT_FOUND' } : error;
@@ -380,6 +385,8 @@ export class GuestTasks {
   async pickAttachments(kind, existing = []) {
     const a = this.active;
     if (!a || !this.app.native?.pickFile || !this.app.native?.uploadFile) throw feedbackError('action_unavailable');
+    // A network-scoped resource cannot use ordinary shared-task OSS credentials.
+    if (a.guest && this.app.guestNetwork?.mediaTarget(a.peer)) throw feedbackError('action_unavailable');
     const remaining = Math.max(0, 20 - existing.length);
     if (remaining <= 0) throw feedbackError('action_unavailable');
     const uris = await this.app.native.pickFile(this.app.context, kind === 'image', remaining, kind === 'camera');

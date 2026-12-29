@@ -1,3 +1,4 @@
+import { agentNetGuestPlugin } from './agent-net-plugin.mjs';
 import { build } from 'esbuild';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -134,6 +135,7 @@ const bundle = await build({
       export { DEVICE_LINK_USAGE_WIDGET_SNAPSHOT_CHANNEL } from './packages/maker-shared/src/deviceLinkContract.ts';
       export { MobileVoiceCallController } from './apps/mobile/src/voice-call/MobileVoiceCallController.ts';
       export { DL_VOICE_CALL_EVENT_CHANNEL } from './packages/device-link/src/voiceCall.ts';
+      export { bindAgentNetGuest } from './apps/harmony/tools/agent-net-guest.mjs';
       export { SHARED_TASK_CAPABILITY } from './packages/device-link/src/sharedTask.ts';
       export { createSharedTaskApi } from './packages/device-link/src/sharedTaskApi.ts';
       export { startSharedTaskAccessWatch } from './packages/device-link/src/sharedTaskAccessWatch.ts';
@@ -323,11 +325,11 @@ const bundle = await build({
     "const harmonyNow = () => systemDateTime.getUptime(systemDateTime.TimeType.ACTIVE); " +
     "const harmonyURL = harmonyUrl.URL; const harmonySearchParams = harmonyUrl.URLParams;" },
   define: { 'performance.now': 'harmonyNow', URL: 'harmonyURL', URLSearchParams: 'harmonySearchParams', '__DEV__': 'false' },
-  inject: [fileURLToPath(new URL('abort-controller.mjs', import.meta.url))],
+  inject: ['abort-controller.mjs','text-codec.mjs'].map(name=>fileURLToPath(new URL(name, import.meta.url))),
   metafile: true, bundle: true, format: 'esm', target: 'es2021', minifyWhitespace: true, legalComments: 'none',
   nodePaths: [fileURLToPath(new URL('node_modules', import.meta.url))],
   outfile: 'apps/harmony/entry/src/main/ets/services/protocol.generated.js',
-  plugins: [{
+  plugins: [agentNetGuestPlugin(root),{
     name: 'cindy-workspace',
     setup(b) {
       b.onResolve({filter:/^@cindy\/device-link$/}, ({importer}) =>
@@ -340,10 +342,11 @@ const bundle = await build({
         {path:'plugin-channels',namespace:'harmony'}:undefined);
       b.onLoad({filter:/^plugin-channels$/,namespace:'harmony'},()=>({resolveDir:root,contents:
         "export {isSharedTaskPeer} from './packages/device-link/src/sharedTaskPeer'; export {isProviderSharePeer} from './packages/device-link/src/providerSharePeer'; export {REMOTE_RESOURCE_INVOKE_CHANNEL,REMOTE_RESOURCE_MANIFEST_CHANNEL} from './packages/device-link/src/remoteResources';"}));
-      b.onResolve({filter:/^expo-crypto$/}, ({importer}) => matchesImporter(importer, '/relayAuthCrypto.ts')
+      b.onResolve({filter:/^expo-crypto$/}, ({importer}) => matchesImporter(importer, '/relayAuthCrypto.ts') || matchesImporter(importer, '/agentNetSharing.ts')
         ? {path:'relay-random',namespace:'harmony'} : undefined);
       b.onLoad({filter:/^relay-random$/,namespace:'harmony'}, () => ({contents:
         "import crypto from '@ohos.security.cryptoFramework';export const getRandomBytes=size=>crypto.createRandom().generateRandomSync(size).data;"}));
+      b.onResolve({filter:/^@ohos\.util$/},({path})=>({path,external:true}));
       b.onResolve({ filter: /^@ohos\.security\.cryptoFramework$/ }, ({path}) => ({ path, external: true }));
       b.onResolve({filter:/^@cindy\/device-link$/}, ({importer}) => matchesImporter(importer, '/remoteMcpManagement.ts')
         ? {path:resolve(root,'packages/device-link/src/deviceRemoteSettings.ts')} : undefined);

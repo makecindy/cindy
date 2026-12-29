@@ -6,6 +6,8 @@ import { legalFiles } from './distribution-files.mjs';
 const hap = process.argv[2];
 if (!hap) throw new Error('Usage: node tools/verify-hap.mjs path/to/entry.hap');
 const root = new URL('../../../', import.meta.url);
+const nativeLibraries=execFileSync('unzip', ['-Z1', hap], { encoding: 'utf8' }).split('\n');
+assert.ok(nativeLibraries.includes('libs/arm64-v8a/libcindy_agent_net.so'), 'Missing ARM64 Agent-Net adapter');
 const raw = new URL('apps/harmony/entry/src/main/resources/rawfile/', root);
 const files = Object.entries(legalFiles).map(([name, source]) => [`legal/${name}`, new URL(source, root)]);
 for (const name of ['answer-math.generated.html', 'answer-diagram.generated.html', 'answer-drawio.generated.html', 'desktop-stream.html']) {

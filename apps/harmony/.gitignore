@@ -13,3 +13,5 @@ entry/src/main/resources/rawfile/answer-*.generated.html
 agconnect-services.json
 signing-material/
 entry/src/main/resources/rawfile/legal/
+
+entry/libs/arm64-v8a/libcindy_agent_net.so

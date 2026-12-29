@@ -690,6 +690,8 @@ export class Workspace {
     if (await this.settings.relays.restore()) this.start();
   }
   restartForRelay() {
+    this.guestNetwork?.close();
+    this.guestNetwork=undefined;
     const client = this.client;
     this.client = undefined;
     this.authEpoch++;
@@ -717,6 +719,8 @@ export class Workspace {
     this.start();
   }
   start() {
+    this.guestNetwork?.close();
+    this.guestNetwork=undefined;
     this.client?.stop();
     this.localCache ??= this.cache;
     this.cache = this.settings.relays.scopeCache(this.localCache);
@@ -734,8 +738,10 @@ export class Workspace {
     };
     const relays = this.settings.relays;
     const client = relays.route ? new RoutedDeviceLinkClient({ ...official, ...relays.connection() },
-      { active: () => epoch === this.authEpoch, options: official }) : new DeviceLinkClient(official);
+      { active: () => epoch === this.authEpoch, options: official }) :
+      this.native?.connectGuestNetwork ? new RoutedDeviceLinkClient(official) : new DeviceLinkClient(official);
     this.client = client;
+    this.guestNetwork=this.native?.connectGuestNetwork?.(this,client,official);
     this.homeAccess = new HomeAccess();
     this.homePresence = new Map();
     this.suppressedPeers = new Set();
@@ -3455,7 +3461,11 @@ export class Workspace {
       this.show({ relayInvitationRevision: (this.state.relayInvitationRevision || 0) + 1 });
       return;
     }
-    if (event.agentNetInvitation) { this.report(feedbackError('guest_agent_net')); return; }
+    if (typeof event.agentNetInvitation==='string') {
+      this.invitation=event.agentNetInvitation;
+      this.show({invitationRevision:(this.state.invitationRevision||0)+1});
+      return;
+    }
     if(event.invitation) {
       if(event.invitation.server!==sharedTaskInvitationServer(deviceLinkApiBaseUrl)) { this.report(feedbackError('guest_invalid')); return; }
       this.invitation=event.invitation.invitation;
@@ -4185,6 +4195,8 @@ export class Workspace {
       await this.endCompanionCall();
       if (this.session?.id !== owner) return;
     }
+    this.guestNetwork?.close();
+    this.guestNetwork=undefined;
     this.native?.invalidateExternal?.();
     this.share = null;
     this.notification = null;
