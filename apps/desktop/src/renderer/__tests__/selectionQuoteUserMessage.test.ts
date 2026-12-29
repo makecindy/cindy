@@ -708,6 +708,28 @@ describe('SelectionQuoteButton — message body selection actions', () => {
     expect(screen.getByRole('button', { name: 'chat.sideChat.title' })).toBeTruthy();
   });
 
+  it.each(['before scroll', 'after scroll'] as const)(
+    'keeps a visible menu selection update when selectionchange arrives %s before paint',
+    async (selectionChangeOrder) => {
+      await renderMessages(vi.fn(async () => true));
+      const answer = screen.getByText(assistantText);
+      const selection = selectText(answer, answer, 0, 5);
+      expect(screen.getByRole('button', { name: 'chat.quote.addToChat' })).toBeTruthy();
+
+      fireEvent.mouseDown(answer, { shiftKey: true });
+      setTextSelection(answer);
+      fireEvent.mouseUp(answer, { shiftKey: true });
+      if (selectionChangeOrder === 'before scroll') fireEvent(document, new Event('selectionchange'));
+      fireEvent.scroll(document);
+      if (selectionChangeOrder === 'after scroll') fireEvent(document, new Event('selectionchange'));
+      act(() => { vi.advanceTimersByTime(16); });
+
+      expect(selection.toString()).toBe(assistantText);
+      fireEvent.click(screen.getByRole('button', { name: 'chat.quote.addToChat' }));
+      expect(getDraft(sessionId)?.text?.content?.[0]?.content?.[0]?.attrs?.text).toBe(assistantText);
+    },
+  );
+
   it('opens the menu when a drag releases outside and a queued scroll arrives before paint', async () => {
     await renderMessages(vi.fn(async () => true));
     const answer = screen.getByText(assistantText);

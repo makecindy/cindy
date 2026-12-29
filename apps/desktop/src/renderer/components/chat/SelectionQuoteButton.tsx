@@ -368,15 +368,20 @@ export function SelectionQuoteButton({
       return { text, selection, ...floatingAnchor };
     };
 
-    let selectionFrame = 0;
+    let selectionFrame: { id: number; startedInStream: boolean } | null = null;
     let selectionAtMouseDown: SelectionRangeKey | null = null;
+    const cancelSelectionFrame = () => {
+      if (!selectionFrame) return;
+      cancelAnimationFrame(selectionFrame.id);
+      selectionFrame = null;
+    };
     const onMouseDown = (event: MouseEvent) => {
       const target = event.target instanceof Node ? event.target : null;
       if (target && pillRef.current?.contains(target)) return;
       const currentContainer = containerRef.current;
       const insideContainer = Boolean(target && currentContainer?.contains(target));
       pointerOriginRef.current = insideContainer ? 'inside' : 'outside';
-      cancelAnimationFrame(selectionFrame);
+      cancelSelectionFrame();
       selectionAtMouseDown = readSelectionRangeKey(window.getSelection());
       if (!insideContainer) {
         dismissedSelectionRef.current = selectionAtMouseDown;
@@ -391,8 +396,9 @@ export function SelectionQuoteButton({
       const currentContainer = containerRef.current;
       const targetInsideContainer = Boolean(target && currentContainer?.contains(target));
       if (origin === 'outside' && !targetInsideContainer) return;
-      cancelAnimationFrame(selectionFrame);
-      selectionFrame = requestAnimationFrame(() => {
+      cancelSelectionFrame();
+      const frameId = requestAnimationFrame(() => {
+        selectionFrame = null;
         const previousSelection = origin === 'inside' ? selectionAtMouseDown : null;
         selectionAtMouseDown = null;
         const currentSelection = readSelectionRangeKey(window.getSelection());
@@ -407,9 +413,10 @@ export function SelectionQuoteButton({
         dismissedSelectionRef.current = null;
         setAnchor(readSelectionInStream());
       });
+      selectionFrame = { id: frameId, startedInStream: origin === 'inside' };
     };
     const onCopy = () => {
-      cancelAnimationFrame(selectionFrame);
+      cancelSelectionFrame();
       dismissedSelectionRef.current = readSelectionRangeKey(window.getSelection());
       setAnchor(null);
     };
@@ -420,7 +427,7 @@ export function SelectionQuoteButton({
       }
       if (!currentSelection) {
         dismissedSelectionRef.current = null;
-        cancelAnimationFrame(selectionFrame);
+        cancelSelectionFrame();
         if (anchorRef.current) setAnchor(null);
         return;
       }
@@ -430,14 +437,21 @@ export function SelectionQuoteButton({
       ) {
         dismissedSelectionRef.current = null;
       }
-      if (!anchorRef.current) return;
-      cancelAnimationFrame(selectionFrame);
+      if (!anchorRef.current || selectionFrame?.startedInStream) return;
+      cancelSelectionFrame();
       setAnchor(readSelectionInStream());
     };
     const onScrollOrResize = () => {
       if (!anchorRef.current) return;
-      cancelAnimationFrame(selectionFrame);
-      dismissedSelectionRef.current = readSelectionRangeKey(window.getSelection());
+      const currentSelection = readSelectionRangeKey(window.getSelection());
+      if (
+        selectionFrame?.startedInStream &&
+        currentSelection &&
+        !sameSelectionRangeKey(currentSelection, selectionAtMouseDown) &&
+        !sameSelectionRangeKey(currentSelection, dismissedSelectionRef.current)
+      ) return;
+      cancelSelectionFrame();
+      dismissedSelectionRef.current = currentSelection;
       setAnchor(null);
     };
     const container = containerRef.current;
@@ -453,7 +467,7 @@ export function SelectionQuoteButton({
     document.addEventListener('scroll', onScrollOrResize, true);
     window.addEventListener('resize', onScrollOrResize);
     return () => {
-      cancelAnimationFrame(selectionFrame);
+      cancelSelectionFrame();
       if (dismissOnCopy) container?.removeEventListener('copy', onCopy);
       document.removeEventListener('mousedown', onMouseDown, true);
       document.removeEventListener('mouseup', onMouseUp);
