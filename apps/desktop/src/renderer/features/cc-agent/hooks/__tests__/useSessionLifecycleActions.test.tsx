@@ -1332,7 +1332,6 @@ it('keeps a linked-device paused queue edit when archiving a local row sharing t
   };
   beginQueueComposerEditSession(edit, vi.fn(), releaseRemoteLock, 'remote-device-1');
   mocks.getStickySessionDeviceId.mockReturnValue('remote-device-1');
-  mocks.resolveStatusWriteTarget.mockResolvedValue({ kind: 'local' });
   mocks.setStatus.mockResolvedValue({ id: sessionId, status: 'archived' });
 
   try {
@@ -1340,18 +1339,17 @@ it('keeps a linked-device paused queue edit when archiving a local row sharing t
     await act(async () => {
       await result.current.runSessionAction(sessionId, 'archive', {
         activeSessionId: null,
-        rowTarget: { kind: 'local' },
+        statusWriteTarget: { kind: 'local' },
       });
     });
 
     expect(getQueueComposerEdit(sessionId)).toEqual(edit);
     expect(releaseRemoteLock).not.toHaveBeenCalled();
 
-    mocks.resolveStatusWriteTarget.mockResolvedValue({ kind: 'device-link', deviceId: 'remote-device-1' });
     await act(async () => {
       await result.current.runSessionAction(sessionId, 'archive', {
         activeSessionId: null,
-        rowTarget: { kind: 'device-link', deviceId: 'remote-device-1' },
+        statusWriteTarget: { kind: 'device-link', deviceId: 'remote-device-1' },
       });
     });
 
