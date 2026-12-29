@@ -734,6 +734,7 @@ function createChatServer(
     },
     get executorProject() { return deps.executorProject; },
     get findRegistered() { return deps.findProjectDirsForRepo; },
+    get findRegisteredMany() { return deps.findProjectDirsForRepos; },
     get validate() { return deps.validateProjectDir; },
   });
   const unsubscribeProjects = onProjectCatalogChanged(projectFolders.invalidate);

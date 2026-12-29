@@ -25,10 +25,13 @@ export type ExternalLinkInfo =
 
 const NAME = /^[A-Za-z0-9_.-]+$/;
 const LABEL_MAX = 48;
-const GITHUB_RESERVED = new Set([
-  'about', 'apps', 'collections', 'contact', 'customer-stories', 'enterprise', 'events', 'explore',
-  'features', 'login', 'logout', 'marketplace', 'new', 'notifications', 'orgs', 'organizations',
-  'pricing', 'pulls', 'issues', 'search', 'settings', 'signup', 'sponsors', 'topics', 'trending',
+export const GITHUB_RESERVED_OWNERS: ReadonlySet<string> = new Set([
+  'about', 'account', 'advisories', 'apps', 'codespaces', 'collections', 'contact',
+  'customer-stories', 'dashboard', 'discussions', 'enterprise', 'enterprises', 'events',
+  'explore', 'features', 'issues', 'join', 'login', 'logout', 'marketplace', 'new',
+  'notifications', 'organizations', 'orgs', 'pricing', 'pulls', 'resources', 'search',
+  'security', 'sessions', 'settings', 'signup', 'site', 'solutions', 'sponsors', 'stars',
+  'topics', 'trending', 'users', 'watching',
 ]);
 
 function decodeSegment(segment: string): string {
@@ -56,7 +59,7 @@ function githubLines(hash: string): { start: number; end?: number } | undefined 
 function describeGithub(url: URL): ExternalLinkInfo | null {
   const segments = url.pathname.split('/').filter(Boolean).map(decodeSegment);
   const [owner, repo, section, ...rest] = segments;
-  if (!owner || !repo || !NAME.test(owner) || !NAME.test(repo) || GITHUB_RESERVED.has(owner.toLowerCase())) return null;
+  if (!owner || !repo || !NAME.test(owner) || !NAME.test(repo) || GITHUB_RESERVED_OWNERS.has(owner.toLowerCase())) return null;
   const base = { kind: 'github' as const, url: url.href, owner, repo: repo.replace(/\.git$/i, '') };
   if (section === undefined) return { ...base, type: 'repo' };
   const number = positiveInt(rest[0]);

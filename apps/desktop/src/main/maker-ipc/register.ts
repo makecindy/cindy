@@ -1052,7 +1052,7 @@ import {
   resolveLightestPluginTaskFallback,
 } from './pluginTaskDefaultRoute.js';
 import { reportPluginTaskAuxiliaryFallback } from '../utility-model/auxiliaryModelHealthService.js';
-import { findRepositoryFolders, folderRepositories } from './groupProjectFolder.js';
+import { findRepositoriesFolders, findRepositoryFolders, folderRepositories } from './groupProjectFolder.js';
 import { runGit } from '../git-review/gitRunner.js';
 import { refineGroupTopic } from './groupTaskNaming.js';
 import { groupTaskName } from './groupTaskNaming.desktop.js';
@@ -18490,6 +18490,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const listed = await listVisibleRegisteredProjectPaths();
       if (!listed.ok) throw new Error(listed.message);
       return findRepositoryFolders(listed.paths, repo, {
+        remotes: async (dir) => (await runGit(['config', '--get-regexp', '^remote\\..*\\.url$'], { cwd: dir, timeoutMs: 3000, allowedExitCodes: [0, 1, 128] })).stdout
+          .split('\n').map(line => line.trim().split(/\s+/)[1] ?? '').filter(Boolean),
+        isMainCheckout: async (dir) => (await fsp.stat(path.join(dir, '.git'))).isDirectory(),
+      });
+    },
+    findProjectDirsForRepos: async (repos) => {
+      const listed = await listVisibleRegisteredProjectPaths();
+      if (!listed.ok) throw new Error(listed.message);
+      return findRepositoriesFolders(listed.paths, repos, {
         remotes: async (dir) => (await runGit(['config', '--get-regexp', '^remote\\..*\\.url$'], { cwd: dir, timeoutMs: 3000, allowedExitCodes: [0, 1, 128] })).stdout
           .split('\n').map(line => line.trim().split(/\s+/)[1] ?? '').filter(Boolean),
         isMainCheckout: async (dir) => (await fsp.stat(path.join(dir, '.git'))).isDirectory(),

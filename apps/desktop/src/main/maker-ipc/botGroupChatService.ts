@@ -175,6 +175,7 @@ export interface BotGroupChatServiceDeps {
   isGroupInputLive?: (sessionId: string, clientId: string) => boolean;
   readInputSenderTask?: (sessionId: string, inputClientId: string) => Promise<string | null>;
   findProjectDirsForRepo?: (repository: GroupRepository) => Promise<string[]>;
+  findProjectDirsForRepos?: (repositories: readonly GroupRepository[]) => Promise<ReadonlyMap<string, string[]>>;
   repositoriesOfFolder?: (dir: string) => Promise<GroupRepository[]>;
   projectOfWorkDir?: (dir: string) => Promise<string | null>;
   isLegacyGroupFolder?: (groupId: string, dir: string) => boolean;

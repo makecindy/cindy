@@ -2,7 +2,7 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { createGroupAssistantTasks } from '../groupAssistantTask.js';
 import type { ChatAssistantSessionRecord } from '../chatServerWorkspaces.js';
-import { createGroupProjectFolders, findRepositoryFolders, folderRepositories, requestRepositories, requestRepository } from '../groupProjectFolder.js';
+import { createGroupProjectFolders, findRepositoriesFolders, findRepositoryFolders, folderRepositories, requestRepositories, requestRepository } from '../groupProjectFolder.js';
 
 const cindyRepo = { kind: 'github' as const, repo: 'makecindy/cindy' };
 const room = { id: 'room', name: 'Cindy', project: cindyRepo };
@@ -81,7 +81,7 @@ describe('group execution project', () => {
     const tasks = createGroupAssistantTasks({ folders, ensureSession, current: () => true, groupChannel: () => '群聊',
       store: () => ({ read: () => records, save: value => Object.assign(records, value) }) });
     const group = { id: 'g', name: 'Group' };
-    const follow = (text: string) => tasks.forRequest(group, () => true, 'topic', requestRepository(text));
+    const follow = (text: string) => tasks.forRequest(group, () => true, 'topic', requestRepositories(text));
 
     const initial = await follow('看一下 https://github.com/makecindy/cindy/pull/42');
     expect(initial.sessionId).toBe('task-1');
@@ -110,6 +110,8 @@ describe('group execution project', () => {
       '应用 https://github.com/apps/dco',
       '云开发 https://github.com/codespaces/new',
       '导入 https://github.com/new/import',
+      '活动 https://github.com/events/universe',
+      '活动 https://github.com/events/universe 和 https://docs.google.com/document/d/abc/edit',
       '继续',
     ]) {
       const next = await follow(text);
@@ -165,7 +167,54 @@ describe('group execution project', () => {
     expect(findRegistered).not.toHaveBeenCalled();
 
     expect(requestRepository('https://github.com/settings/tokens')).toBeNull();
+    expect(requestRepository('https://github.com/events/universe')).toBeNull();
     expect(requestRepository('https://github.com/makecindy/cindy/pull/42 https://github.com/settings/tokens')).toEqual(cindyRepo);
+  });
+
+  it('scans registered projects once per resolution across multiple URL candidates', async () => {
+    const dirs = ['/work/cindy', '/work/app', '/work/other'];
+    const remotesByDir: Record<string, string[]> = {
+      '/work/cindy': ['https://github.com/makecindy/cindy.git'],
+      '/work/app': ['https://gitlab.example.com/team/app.git'],
+      '/work/other': ['https://github.com/someone/else.git'],
+    };
+    const readRemotes = vi.fn(async (dir: string) => remotesByDir[dir] ?? []);
+    const isMainCheckout = vi.fn(async () => true);
+    const findRegisteredMany = vi.fn((repos: readonly ({ kind: 'github'; repo: string } | { kind: 'git'; host: string; path: string })[]) =>
+      findRepositoriesFolders(dirs, repos, { remotes: readRemotes, isMainCheckout }));
+    const folders = createGroupProjectFolders({
+      chosen: () => null,
+      findRegisteredMany,
+      validate: async dir => ({ ok: true, dir }),
+      executorProject: async () => '/buddy',
+    });
+
+    const docLinks = Array.from({ length: 10 }, (_, i) => `https://docs.google.com/document/d/doc-${i}/edit`).join(' ');
+    expect(await folders.forWork({ id: 'r' }, { ...options, request: requestRepositories(docLinks) }))
+      .toEqual({ dir: '/buddy', auto: true, continueConversation: true });
+    expect(findRegisteredMany).toHaveBeenCalledTimes(1);
+    expect(readRemotes).toHaveBeenCalledTimes(dirs.length);
+    expect(isMainCheckout).not.toHaveBeenCalled();
+
+    findRegisteredMany.mockClear();
+    readRemotes.mockClear();
+    isMainCheckout.mockClear();
+    expect(await folders.forWork({ id: 'r' }, {
+      ...options,
+      request: requestRepositories(`看一下 https://github.com/makecindy/cindy/pull/42 ${docLinks}`),
+    })).toEqual({ dir: path.resolve('/work/cindy'), auto: true, continueConversation: false });
+    expect(findRegisteredMany).toHaveBeenCalledTimes(1);
+    expect(readRemotes).toHaveBeenCalledTimes(dirs.length);
+    expect(isMainCheckout).toHaveBeenCalledTimes(1);
+
+    findRegisteredMany.mockClear();
+    readRemotes.mockClear();
+    expect(await folders.forWork({ id: 'r' }, {
+      ...options,
+      request: requestRepositories(`https://github.com/a/b https://github.com/c/d ${docLinks}`),
+    })).toEqual({ dir: '/buddy', auto: true, continueConversation: true });
+    expect(findRegisteredMany).not.toHaveBeenCalled();
+    expect(readRemotes).not.toHaveBeenCalled();
   });
 
 });

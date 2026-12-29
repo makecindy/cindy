@@ -2377,15 +2377,15 @@ describe('Chat Server result delivery and refresh', () => {
   });
 
   it('ignores ordinary web links and GitHub non-repo links when routing companion lanes', async () => {
-    deps.findProjectDirsForRepo = vi.fn(async repo => {
-      if (repo.kind === 'github' && repo.repo === 'makecindy/cindy') return ['/projects/cindy'];
-      if (repo.kind === 'git' && repo.host === 'gitlab.example.com' && repo.path === 'team/app') return ['/projects/app'];
-      return [];
-    });
+    deps.findProjectDirsForRepos = vi.fn(async repos => new Map<string, string[]>(repos.map((repo): [string, string[]] => {
+      if (repo.kind === 'github' && repo.repo === 'makecindy/cindy') return ['github.com/makecindy/cindy', ['/projects/cindy']];
+      if (repo.kind === 'git' && repo.host === 'gitlab.example.com' && repo.path === 'team/app') return ['gitlab.example.com/team/app', ['/projects/app']];
+      return [repo.kind === 'github' ? `github.com/${repo.repo}`.toLowerCase() : `${repo.host}/${repo.path}`.toLowerCase(), []];
+    })));
     deps.validateProjectDir = vi.fn(async (dir: string) => ({ ok: true as const, dir }));
     const messages = new Map<string, string>([
-      ['50000000-0000-4000-8000-000000000011', '看一下 https://github.com/makecindy/cindy/pull/42 参考 https://docs.google.com/document/d/abc/edit'],
-      ['50000000-0000-4000-8000-000000000012', '按这个改 https://example.feishu.cn/docx/AbCdEf123/xyz'],
+      ['50000000-0000-4000-8000-000000000011', '看一下 https://github.com/makecindy/cindy/pull/42 参考 https://docs.google.com/document/d/abc/edit 和 https://example.feishu.cn/docx/doc2/xyz'],
+      ['50000000-0000-4000-8000-000000000012', '按这个改 https://github.com/events/universe 和 https://example.feishu.cn/docx/AbCdEf123/xyz'],
       ['50000000-0000-4000-8000-000000000013', '检查 https://github.com/settings/tokens'],
       ['50000000-0000-4000-8000-000000000014', '改看自建仓 https://gitlab.example.com/team/app/-/merge_requests/12'],
     ]);
@@ -2431,6 +2431,7 @@ describe('Chat Server result delivery and refresh', () => {
     expect(calls[2]?.continueConversation).toBe(true);
     expect(calls[3]).toMatchObject({ projectDir: '/projects/app' });
     expect(calls[3]?.continueConversation).toBeUndefined();
+    expect(deps.findProjectDirsForRepos).toHaveBeenCalledTimes(3);
   });
 
   it('names main-group companion tasks from the first request, falls back to quote/room, and preserves title on reuse', async () => {

@@ -1,22 +1,14 @@
 import path from 'node:path';
 import { groupRepositoryKey, parseGroupRepository, readGroupRepository, type GroupRepository } from '@cindy/maker-shared/botGroupChat';
+import { GITHUB_RESERVED_OWNERS } from '@cindy/maker-shared/external-link';
 
 export interface GroupProjectRoom { id: string; name?: string; project?: GroupRepository | null }
 export interface GroupProjectFolder { dir: string | null; auto: boolean }
 export type GroupProjectRequest = GroupRepository | readonly GroupRepository[] | null;
 
-const GITHUB_NON_REPOSITORY_OWNERS = new Set([
-  'about', 'account', 'advisories', 'apps', 'codespaces', 'collections', 'contact',
-  'customer-stories', 'dashboard', 'discussions', 'enterprise', 'enterprises', 'explore',
-  'features', 'issues', 'join', 'login', 'logout', 'marketplace', 'new', 'notifications',
-  'organizations', 'orgs', 'pricing', 'pulls', 'resources', 'search', 'security', 'sessions',
-  'settings', 'signup', 'site', 'solutions', 'sponsors', 'stars', 'topics', 'trending',
-  'users', 'watching',
-]);
-
 function isGitHubNonRepository(repository: GroupRepository): boolean {
   return repository.kind === 'github'
-    && GITHUB_NON_REPOSITORY_OWNERS.has(repository.repo.split('/')[0]!.toLowerCase());
+    && GITHUB_RESERVED_OWNERS.has(repository.repo.split('/')[0]!.toLowerCase());
 }
 
 function isRepositoryList(request: GroupRepository | readonly GroupRepository[]): request is readonly GroupRepository[] {
@@ -50,6 +42,7 @@ export function requestRepository(text: string): GroupRepository | null {
 export function createGroupProjectFolders(deps: {
   chosen: (roomId: string) => string | null;
   findRegistered?: (repository: GroupRepository) => Promise<string[]>;
+  findRegisteredMany?: (repositories: readonly GroupRepository[]) => Promise<ReadonlyMap<string, string[]>>;
   executorProject?: (botId: string) => Promise<string | null>;
   validate?: (dir: string) => Promise<{ ok: true; dir: string } | { ok: false }>;
 }) {
@@ -67,27 +60,44 @@ export function createGroupProjectFolders(deps: {
     }
     const roomRepository = readGroupRepository(room.project);
     const roomKey = roomRepository ? groupRepositoryKey(roomRepository) : null;
+    const candidates = normalizeRequestRepositories(request);
+    const githubCandidates = candidates.filter(candidate => candidate.kind === 'github');
+    const usableCandidates = githubCandidates.length <= 1 ? candidates : [];
+
+    let preloaded: ReadonlyMap<string, string[]> | null = null;
+    if (deps.findRegisteredMany) {
+      const batch = new Map<string, GroupRepository>();
+      if (roomRepository && roomKey) batch.set(roomKey, roomRepository);
+      for (const candidate of usableCandidates) batch.set(groupRepositoryKey(candidate), candidate);
+      if (batch.size > 0) {
+        if (isCurrent && !isCurrent()) throw new Error('OWNER_CHANGED');
+        preloaded = await deps.findRegisteredMany([...batch.values()]);
+        if (isCurrent && !isCurrent()) throw new Error('OWNER_CHANGED');
+      } else {
+        preloaded = new Map<string, string[]>();
+      }
+    }
+
     let roomMatches: string[] | undefined;
-    if (roomRepository) {
-      roomMatches = await deps.findRegistered?.(roomRepository);
+    if (roomRepository && roomKey) {
+      roomMatches = preloaded ? (preloaded.get(roomKey) ?? []) : await deps.findRegistered?.(roomRepository);
       if (roomMatches?.length === 1) {
         const checked = await deps.validate?.(roomMatches[0]!);
         if (checked?.ok) return { dir: checked.dir, auto: true, hasConfirmedRequest: false };
       }
     }
-    const candidates = normalizeRequestRepositories(request);
-    if (candidates.length === 0) return { dir: null, auto: true, hasConfirmedRequest: false };
-    const githubCandidates = candidates.filter(candidate => candidate.kind === 'github');
-    if (githubCandidates.length > 1) return { dir: null, auto: true, hasConfirmedRequest: false };
+    if (usableCandidates.length === 0) return { dir: null, auto: true, hasConfirmedRequest: false };
     let confirmedCount = githubCandidates.length;
     let uniqueRepo: GroupRepository | null = githubCandidates[0] ?? null;
     let uniqueMatches: string[] | undefined;
     const lookup = async (repository: GroupRepository): Promise<string[] | undefined> => {
       if (isCurrent && !isCurrent()) throw new Error('OWNER_CHANGED');
-      if (roomKey && groupRepositoryKey(repository) === roomKey) return roomMatches;
+      const key = groupRepositoryKey(repository);
+      if (preloaded) return preloaded.get(key) ?? [];
+      if (roomKey && key === roomKey) return roomMatches;
       return deps.findRegistered?.(repository);
     };
-    for (const candidate of candidates) {
+    for (const candidate of usableCandidates) {
       if (candidate.kind === 'github') continue;
       const matches = await lookup(candidate);
       if (!matches?.length) continue;
@@ -138,23 +148,49 @@ export function createGroupProjectFolders(deps: {
 }
 export type GroupProjectFolders = ReturnType<typeof createGroupProjectFolders>;
 
-export async function findRepositoryFolders(dirs: readonly string[], repo: GroupRepository, read: {
-  remotes(dir: string): Promise<string[]>;
-  isMainCheckout(dir: string): Promise<boolean>;
-}): Promise<string[]> {
-  const wanted = groupRepositoryKey(repo);
-  const matches: string[] = [];
+export async function findRepositoriesFolders(
+  dirs: readonly string[],
+  repos: readonly GroupRepository[],
+  read: {
+    remotes(dir: string): Promise<string[]>;
+    isMainCheckout(dir: string): Promise<boolean>;
+  },
+): Promise<Map<string, string[]>> {
+  const wanted = new Map<string, string[]>();
+  for (const repo of repos) wanted.set(groupRepositoryKey(repo), []);
+  if (wanted.size === 0) return wanted;
   for (let start = 0; start < dirs.length; start += 8) {
     const batch = dirs.slice(start, start + 8);
     const found = await Promise.all(batch.map(async dir => {
       const remotes = await read.remotes(dir).catch(() => [] as string[]);
-      return remotes.some(url => { const found = parseGroupRepository(url); return !!found && groupRepositoryKey(found) === wanted; })
-        && await read.isMainCheckout(dir).catch(() => false) ? dir : null;
+      const keys = new Set<string>();
+      for (const url of remotes) {
+        const parsed = parseGroupRepository(url);
+        if (!parsed) continue;
+        const key = groupRepositoryKey(parsed);
+        if (wanted.has(key)) keys.add(key);
+      }
+      if (keys.size === 0) return null;
+      return await read.isMainCheckout(dir).catch(() => false) ? { dir: path.resolve(dir), keys } : null;
     }));
-    for (const dir of found) if (dir) matches.push(path.resolve(dir));
+    for (const entry of found) {
+      if (!entry) continue;
+      for (const key of entry.keys) wanted.get(key)!.push(entry.dir);
+    }
   }
-  const unique = [...new Set(matches)];
-  return unique.filter(dir => !unique.some(other => other !== dir && dir.startsWith(other + path.sep)));
+  for (const [key, matches] of wanted) {
+    const unique = [...new Set(matches)];
+    wanted.set(key, unique.filter(dir => !unique.some(other => other !== dir && dir.startsWith(other + path.sep))));
+  }
+  return wanted;
+}
+
+export async function findRepositoryFolders(dirs: readonly string[], repo: GroupRepository, read: {
+  remotes(dir: string): Promise<string[]>;
+  isMainCheckout(dir: string): Promise<boolean>;
+}): Promise<string[]> {
+  const found = await findRepositoriesFolders(dirs, [repo], read);
+  return found.get(groupRepositoryKey(repo)) ?? [];
 }
 
 export function folderRepositories(remotes: readonly { name: string; url: string }[]): GroupRepository[] {

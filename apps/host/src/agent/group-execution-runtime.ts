@@ -18,7 +18,7 @@ import { teammateWorkspaceDir } from '../../../desktop/src/main/maker-ipc/botPro
 import { createBotPermissionSync } from '../../../desktop/src/main/maker-ipc/botPermissionSyncCore.js';
 import { markGroupCindyTask } from '../../../desktop/src/main/maker-ipc/groupCollaborationSkill.js';
 import { refineGroupTopic } from '../../../desktop/src/main/maker-ipc/groupTaskNaming.js';
-import { findRepositoryFolders } from '../../../desktop/src/main/maker-ipc/groupProjectFolder.js';
+import { findRepositoriesFolders, findRepositoryFolders } from '../../../desktop/src/main/maker-ipc/groupProjectFolder.js';
 import { prepareHandoffWorktree, type HandoffWorktreeDeps } from '../../../desktop/src/main/maker-ipc/handoffWorktree.js';
 import { SessionEffortUnsupportedError, SessionModelUnavailableError } from '../../../desktop/src/main/maker-ipc/sessionExecutionSelection.js';
 import { listVisibleRegisteredProjectPaths, projectForNewTask, registeredTaskProject, validateGroupProjectDir } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
@@ -196,6 +196,16 @@ export function bindHostGroupExecutionRuntime(scope: HostGroupExecutionScope, po
         const registered = await listVisibleRegisteredProjectPaths();
         if (!registered.ok) throw new Error(registered.message);
         return findRepositoryFolders(registered.paths, repository, {
+          remotes: async dir => (await runGit(['config', '--get-regexp', '^remote\\..*\\.url$'],
+            { cwd: dir, timeoutMs: 3_000, allowedExitCodes: [0, 1, 128] })).stdout.split('\n').map(line => line.trim().split(/\s+/)[1] ?? '').filter(Boolean),
+          isMainCheckout: async dir => (await stat(path.join(dir, '.git'))).isDirectory(),
+        });
+      },
+      async findRegisteredMany(repositories) {
+        assertCurrent();
+        const registered = await listVisibleRegisteredProjectPaths();
+        if (!registered.ok) throw new Error(registered.message);
+        return findRepositoriesFolders(registered.paths, repositories, {
           remotes: async dir => (await runGit(['config', '--get-regexp', '^remote\\..*\\.url$'],
             { cwd: dir, timeoutMs: 3_000, allowedExitCodes: [0, 1, 128] })).stdout.split('\n').map(line => line.trim().split(/\s+/)[1] ?? '').filter(Boolean),
           isMainCheckout: async dir => (await stat(path.join(dir, '.git'))).isDirectory(),
