@@ -418,12 +418,14 @@ function assertSentinelBodies(opts) {
       if (matching.length === 0) {
         fail(`No transformed body dump records matched expected thread ${expectation.threadId}`);
       }
+      let sentinelBearing = false;
       for (const body of matching) {
         const promptText = instructionSurfaceText(body);
         const ownCount = countOccurrences(promptText, expectation.sentinel);
         if (body.linkedContinuation ? ownCount > 1 : ownCount !== 1) {
           fail(`Sentinel occurrence count for ${bodyLabel(body)}: ${ownCount}, expected 1`);
         }
+        if (ownCount === 1) sentinelBearing = true;
         for (const other of opts.expectations) {
           if (other.threadId === expectation.threadId) continue;
           const otherCount = countOccurrences(promptText, other.sentinel);
@@ -432,13 +434,21 @@ function assertSentinelBodies(opts) {
           }
         }
       }
+      if (!sentinelBearing) {
+        fail(`Thread ${expectation.threadId} has no transformed body dump record containing its sentinel`);
+      }
     }
   } else if (opts.sentinel) {
+    let sentinelBearing = false;
     for (const body of selected) {
       const count = countOccurrences(instructionSurfaceText(body), opts.sentinel);
       if (count > 1 || (!body.linkedContinuation && count !== 1)) {
         fail(`Sentinel occurrence count for ${bodyLabel(body)}: ${count}, expected 1`);
       }
+      if (count === 1) sentinelBearing = true;
+    }
+    if (!sentinelBearing) {
+      fail(`No transformed body dump record contains sentinel "${opts.sentinel}"`);
     }
   }
 

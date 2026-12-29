@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   createInstructionsInjectionTransform,
   createInstructionsRegistry,
+  createInstructionsSeededHistory,
   type InstructionsRegistry,
 } from './instructions-injection.js';
 import type { ProxyLogger, RequestTransformCtx } from './types.js';
@@ -343,10 +344,11 @@ describe('instructions injection transform', () => {
     });
   });
 
-  it('skips linked previous_response_id continuations after the thread has a seeded injection', () => {
+  it('skips linked previous_response_id continuations after the response was accepted', () => {
     const registry = makeRegistry([['thread-1', 'PRODUCT_PROMPT']]);
     const logger = makeLogger();
-    const transform = createInstructionsInjectionTransform({ registry, logger });
+    const seededHistory = createInstructionsSeededHistory();
+    const transform = createInstructionsInjectionTransform({ registry, logger, seededHistory });
     const first = {
       instructions: 'BASE',
       input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] }],
@@ -355,6 +357,7 @@ describe('instructions injection transform', () => {
       ...first,
       input: [developerMessage('PRODUCT_PROMPT'), ...first.input],
     });
+    seededHistory.accept(1, 'resp_prev');
 
     const continuation = {
       instructions: 'BASE',
@@ -370,12 +373,58 @@ describe('instructions injection transform', () => {
     });
   });
 
+  it('injects when previous_response_id references an unaccepted parent after a child injection', () => {
+    const registry = makeRegistry([['thread-1', 'PRODUCT_PROMPT']]);
+    const seededHistory = createInstructionsSeededHistory();
+    const transform = createInstructionsInjectionTransform({ registry, seededHistory });
+    expect(transform({
+      instructions: 'BASE',
+      previous_response_id: 'resp_parent',
+      input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] }],
+    }, ctx({ 'thread-id': 'thread-1' }))).not.toBeNull();
+    seededHistory.accept(1, 'resp_child');
+
+    const retry = {
+      instructions: 'BASE',
+      previous_response_id: 'resp_parent',
+      input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] }],
+    };
+    expect(transform(retry, { ...ctx({ 'thread-id': 'thread-1' }), reqId: 2 })).toEqual({
+      ...retry,
+      input: [developerMessage('PRODUCT_PROMPT'), ...retry.input],
+    });
+  });
+
+  it('does not skip a retry after a rejected request settles without acceptance', () => {
+    const registry = makeRegistry([['thread-1', 'PRODUCT_PROMPT']]);
+    const seededHistory = createInstructionsSeededHistory();
+    const transform = createInstructionsInjectionTransform({ registry, seededHistory });
+    const body = {
+      instructions: 'BASE',
+      conversation: 'conv_rejected',
+      input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] }],
+    };
+    expect(transform(body, ctx({ 'thread-id': 'thread-1' }))).not.toBeNull();
+    transform.onRequestSettled?.(1);
+
+    const retry = {
+      instructions: 'BASE',
+      conversation: 'conv_rejected',
+      input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] }],
+    };
+    expect(transform(retry, { ...ctx({ 'thread-id': 'thread-1' }), reqId: 2 })).toEqual({
+      ...retry,
+      input: [developerMessage('PRODUCT_PROMPT'), ...retry.input],
+    });
+  });
+
   it.each([
     ['conversation id', { conversation: 'conv_prev' }],
     ['conversation object', { conversation: { id: 'conv_prev' } }],
-  ])('skips linked %s continuations after the conversation was seeded', (_label, link) => {
+  ])('skips linked %s continuations after the conversation was accepted', (_label, link) => {
     const registry = makeRegistry([['thread-1', 'PRODUCT_PROMPT']]);
-    const transform = createInstructionsInjectionTransform({ registry });
+    const seededHistory = createInstructionsSeededHistory();
+    const transform = createInstructionsInjectionTransform({ registry, seededHistory });
     const first = {
       instructions: 'BASE',
       ...link,
@@ -385,18 +434,20 @@ describe('instructions injection transform', () => {
       ...first,
       input: [developerMessage('PRODUCT_PROMPT'), ...first.input],
     });
+    seededHistory.accept(1, 'resp_conv');
 
     const continuation = {
       instructions: 'BASE',
       ...link,
       input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'continue' }] }],
     };
-    expect(transform(continuation, ctx({ 'thread-id': 'thread-1' }))).toBeNull();
+    expect(transform(continuation, { ...ctx({ 'thread-id': 'thread-1' }), reqId: 2 })).toBeNull();
   });
 
-  it('remembers a conversation seeded by an existing developer message', () => {
+  it('remembers a conversation seeded by an existing developer message after acceptance', () => {
     const registry = makeRegistry([['thread-1', 'PRODUCT_PROMPT']]);
-    const transform = createInstructionsInjectionTransform({ registry });
+    const seededHistory = createInstructionsSeededHistory();
+    const transform = createInstructionsInjectionTransform({ registry, seededHistory });
     const first = {
       instructions: 'BASE',
       conversation: { id: 'conv_seen' },
@@ -406,13 +457,14 @@ describe('instructions injection transform', () => {
       ],
     };
     expect(transform(first, ctx({ 'thread-id': 'thread-1' }))).toBeNull();
+    seededHistory.accept(1, 'resp_seen');
 
     const continuation = {
       instructions: 'BASE',
       conversation: { id: 'conv_seen' },
       input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'continue' }] }],
     };
-    expect(transform(continuation, ctx({ 'thread-id': 'thread-1' }))).toBeNull();
+    expect(transform(continuation, { ...ctx({ 'thread-id': 'thread-1' }), reqId: 2 })).toBeNull();
   });
 
   it('does not treat top-level instructions as seeded linked history', () => {
@@ -438,7 +490,8 @@ describe('instructions injection transform', () => {
 
   it('injects updated product instructions after a conversation was seeded with the previous prompt', () => {
     const registry = makeRegistry([['thread-1', 'PRODUCT_PROMPT']]);
-    const transform = createInstructionsInjectionTransform({ registry });
+    const seededHistory = createInstructionsSeededHistory();
+    const transform = createInstructionsInjectionTransform({ registry, seededHistory });
     const first = {
       instructions: 'BASE',
       conversation: 'conv_updated',
@@ -449,6 +502,7 @@ describe('instructions injection transform', () => {
       input: [developerMessage('PRODUCT_PROMPT'), ...first.input],
     });
 
+    seededHistory.accept(1, 'resp_updated');
     registry.set('thread-1', 'UPDATED_PRODUCT_PROMPT');
     const continuation = {
       instructions: 'BASE',

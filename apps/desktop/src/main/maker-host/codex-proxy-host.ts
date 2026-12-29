@@ -66,6 +66,8 @@ import {
   createResponsesItemIdLengthRecoveryRule,
   createInstructionsInjectionTransform,
   createInstructionsRegistry,
+  createInstructionsSeededHistory,
+  type InstructionsSeededHistory,
   inputHasDeveloperInstructions,
   createXaiModelInputRecoveryRule,
   createXaiModelInputSanitizeTransform,
@@ -1400,8 +1402,8 @@ function writeTransformedBodyDump(ctx: RequestTransformCtx, body: unknown): void
   }
 }
 
-function createCodexTransform(): RequestTransform {
-  return createInstructionsInjectionTransform({ registry, logger: log });
+function createCodexTransform(seededHistory: InstructionsSeededHistory): RequestTransform {
+  return createInstructionsInjectionTransform({ registry, logger: log, seededHistory });
 }
 
 const NESTED_SUBAGENT_EXEC_GUARD =
@@ -3108,7 +3110,7 @@ function sanitizeUpstreamOriginForLog(upstreamBase: string): string {
   }
 }
 
-function createCodexResponseObserver(): ResponseObserver {
+function createCodexResponseObserver(seededHistory: InstructionsSeededHistory): ResponseObserver {
   const loggedCompressedEncodings = new Set<string>();
   return (ctx) => {
     try { maybeRecordXaiRateLimit(ctx); } catch { }
@@ -3221,6 +3223,9 @@ function createCodexResponseObserver(): ResponseObserver {
         ?? (type && CODEX_RESPONSES_TERMINAL_SSE_EVENTS.has(type) ? type : null);
       if (terminalEvent) {
         seenTerminalEvent = true;
+        if (terminalEvent === 'response.completed' || terminalEvent === 'response.incomplete') {
+          seededHistory.accept(ctx.reqId, readProviderResponseMeta(evt.data).responseId ?? null);
+        }
         if (terminalEvent === 'response.completed') {
           done = logProviderServiceTier(ctx, evt.data);
         } else {
@@ -3331,6 +3336,7 @@ function createCodexResponseObserver(): ResponseObserver {
         }
         const body = parseJsonObject(text + utf8Decoder.end());
         if (!body) return;
+        seededHistory.accept(ctx.reqId, readProviderResponseMeta(body).responseId ?? null);
         done = logProviderServiceTier(ctx, body);
       },
       onError: (err) => {
@@ -4156,7 +4162,9 @@ function createTransformRequestChain(
   guest = false,
   onPlaintextResponse?: (ctx: RequestTransformCtx) => void,
   frozenCustomProviderRoutes?: readonly CodexCustomProviderRoute[],
+  seededHistory?: InstructionsSeededHistory,
 ): RequestTransform[] {
+  const instructionHistory = seededHistory ?? createInstructionsSeededHistory();
   const execFunctionAdapterTransform: RequestTransform = (body, ctx) => {
     if (!isPlainObject(body)) return null;
     const { providerId, routing } = responsesCompatibilityRoute(
@@ -4216,7 +4224,7 @@ function createTransformRequestChain(
     }),
     createProviderAwareGuardianReviewerTransform(frozenAuthInjection),
     createForcedSubagentRequestTransform(),
-    createCodexTransform(),
+    createCodexTransform(instructionHistory),
     createLockedSubagentExecGuardTransform(),
     createGatewayNativeWebSearchTransform(frozenAuthInjection),
     createCrossProviderCompactionCompatTransform(),
@@ -4338,6 +4346,7 @@ async function createCodexProxyHandle(
   let guestWsFallbackToHttp = false;
   const proxyAliveAbort = new AbortController();
   const pricing: XaiRequestPricing = new Map();
+  const seededHistory = createInstructionsSeededHistory();
   const crossProviderRequests = new WeakSet<Readonly<Record<string, string>>>();
   const plaintextCollaborationResponses = new WeakSet<Readonly<Record<string, string>>>();
   const activateCallIdRecovery = createArmedHttpRecoveryStripTransform(true, responsesCallIdLengthRule.id);
@@ -4954,7 +4963,7 @@ async function createCodexProxyHandle(
     upstream: () => buildCodexGatewayBaseUrl(),
     ...(ports.authorizeInbound ? { authorizeInbound: ports.authorizeInbound } : {}),
     transformRequest: createTransformRequestChain(frozenAuthInjection, execAdapter, pricing, guestProviderId !== undefined,
-      ctx => { plaintextCollaborationResponses.add(ctx.headers); }, frozenCustomProviderRoutes).map(
+      ctx => { plaintextCollaborationResponses.add(ctx.headers); }, frozenCustomProviderRoutes, seededHistory).map(
       (transform): RequestTransform => {
         const scoped: RequestTransform = (body, ctx) => {
           if (crossProviderRequests.has(ctx.headers)) {
@@ -5166,7 +5175,7 @@ async function createCodexProxyHandle(
       createResponsesCallIdLimitObserver((threadId, model, upstreamBase) =>
         responsesCallIdLengthStripController.markActive(threadId, model, upstreamBase)),
       createCodexResponseErrorObserver(),
-      createCodexResponseObserver(),
+      createCodexResponseObserver(seededHistory),
       createProviderUpstreamErrorObserver({
         agent: 'codex',
         resolveSessionId: (requestHeaders) => sessionIdFromHeaders(requestHeaders) ?? null,

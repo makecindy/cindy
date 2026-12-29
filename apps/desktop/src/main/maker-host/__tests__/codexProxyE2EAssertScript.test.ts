@@ -207,19 +207,80 @@ describe('assert-codex-proxy-e2e script', () => {
     ]);
     fs.writeFileSync(
       bodyDump,
+      [
+        {
+          threadId: 'thread-1',
+          body: {
+            instructions: 'BASE',
+            input: [
+              {
+                role: 'developer',
+                content: [{ type: 'input_text', text: 'SENTINEL' }],
+              },
+              { type: 'function_call_output', call_id: 'call_0', output: 'start' },
+            ],
+          },
+        },
+        {
+          threadId: 'thread-1',
+          body: {
+            instructions: 'BASE',
+            previous_response_id: 'resp_previous',
+            input: [{ type: 'function_call_output', call_id: 'call_1', output: 'done' }],
+          },
+        },
+      ].map((record) => JSON.stringify(record)).join('\n') + '\n',
+      'utf8',
+    );
+
+    expect(runScript(['--thread', 'thread-1', '--sentinel', 'SENTINEL', '--body-dump', bodyDump]))
+      .toContain('bodies=2');
+  });
+
+  it('rejects zero-copy linked bodies when the expected sentinel is absent', () => {
+    const bodyDump = path.join(tempDir, 'bodies.ndjson');
+    writeAgentLog([
+      {
+        ts: 1,
+        seq: 1,
+        source: 'proxy',
+        scope: 'codex-proxy',
+        msg: injectionMsg({
+          event: 'codex_proxy_injection',
+          selectedHeaderName: 'thread-id',
+          selectedThreadId: 'thread-1',
+          registryHit: true,
+          instructionsBeforeBytes: 100,
+          instructionsAfterBytes: 200,
+          inputDeveloperCount: 1,
+          appended: true,
+          alreadyPresent: false,
+        }),
+      },
+    ]);
+    fs.writeFileSync(
+      bodyDump,
       JSON.stringify({
         threadId: 'thread-1',
         body: {
-          instructions: 'BASE',
-          previous_response_id: 'resp_previous',
+          instructions: 'WRONG_PROMPT',
+          conversation: 'conv_new',
           input: [{ type: 'function_call_output', call_id: 'call_1', output: 'done' }],
         },
       }) + '\n',
       'utf8',
     );
 
-    expect(runScript(['--thread', 'thread-1', '--sentinel', 'SENTINEL', '--body-dump', bodyDump]))
-      .toContain('bodies=1');
+    expect(() => runScript([
+      '--thread', 'thread-1',
+      '--expect', 'thread-1:EXPECTED_PROMPT',
+      '--body-dump', bodyDump,
+    ])).toThrow(/thread-1 has no transformed body dump record containing its sentinel/);
+    expect(() => runScript([
+      '--thread', 'thread-1',
+      '--sentinel', 'EXPECTED_PROMPT',
+      '--body-dump', bodyDump,
+    ])).toThrow(/No transformed body dump record contains sentinel "EXPECTED_PROMPT"/);
   });
 
   it('requires an appended injection seed for every expected thread', () => {

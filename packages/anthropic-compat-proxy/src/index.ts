@@ -57,6 +57,7 @@ export { socks5Connect, Socks5HttpAgent, Socks5HttpsAgent } from './socks5.js';
 export {
   createInstructionsInjectionTransform,
   createInstructionsRegistry,
+  createInstructionsSeededHistory,
   inputHasDeveloperInstructions,
 } from './instructions-injection.js';
 export {
@@ -130,6 +131,7 @@ export {
 export type {
   InstructionsInjectionTransformOptions,
   InstructionsRegistry,
+  InstructionsSeededHistory,
 } from './instructions-injection.js';
 export type {
   ForwardLifecycleObserver,

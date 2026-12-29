@@ -7,11 +7,20 @@ export interface InstructionsRegistry {
   readonly size: number;
 }
 
+export interface InstructionsSeededHistory {
+  stage(reqId: number, productInstructions: string, conversationKey: string | null): void;
+  accept(reqId: number, responseId: string | null): void;
+  discard(reqId: number): void;
+  hasConversationSeed(conversationKey: string, productInstructions: string): boolean;
+  hasResponseSeed(responseId: string, productInstructions: string): boolean;
+}
+
 export interface InstructionsInjectionTransformOptions {
   registry: InstructionsRegistry;
   headerNames?: readonly string[];
   pathMatch?: (url: string) => boolean;
   logger?: ProxyLogger;
+  seededHistory?: InstructionsSeededHistory;
 }
 
 interface InjectionLogContext extends Record<string, unknown> {
@@ -97,8 +106,10 @@ function instructionsText(body: unknown): string {
   return body.instructions;
 }
 
-function hasPreviousResponseLink(body: Record<string, unknown>): boolean {
-  return typeof body.previous_response_id === 'string' && body.previous_response_id.trim().length > 0;
+function previousResponseId(body: Record<string, unknown>): string | null {
+  if (typeof body.previous_response_id !== 'string') return null;
+  const id = body.previous_response_id.trim();
+  return id || null;
 }
 
 function conversationHistoryKey(body: Record<string, unknown>): string | null {
@@ -114,37 +125,67 @@ function conversationHistoryKey(body: Record<string, unknown>): string | null {
   return null;
 }
 
-function threadHistoryKey(threadId: string): string {
-  return `thread:${threadId}`;
-}
-
-const SEEDED_LINKED_HISTORY_LIMIT = 1024;
+const SEEDED_HISTORY_LIMIT = 1024;
 
 function rememberSeededHistory(
   seeded: Map<string, string>,
-  keys: readonly string[],
+  key: string,
   productInstructions: string,
 ): void {
-  for (const key of keys) {
-    seeded.delete(key);
-    seeded.set(key, productInstructions);
-  }
-  while (seeded.size > SEEDED_LINKED_HISTORY_LIMIT) {
+  seeded.delete(key);
+  seeded.set(key, productInstructions);
+  while (seeded.size > SEEDED_HISTORY_LIMIT) {
     const oldest = seeded.keys().next().value;
     if (oldest === undefined) break;
     seeded.delete(oldest);
   }
 }
 
+interface PendingSeed {
+  productInstructions: string;
+  conversationKey: string | null;
+}
+
+export function createInstructionsSeededHistory(): InstructionsSeededHistory {
+  const conversations = new Map<string, string>();
+  const responses = new Map<string, string>();
+  const pending = new Map<number, PendingSeed>();
+  return {
+    stage(reqId, productInstructions, conversationKey) {
+      if (!productInstructions) return;
+      pending.set(reqId, { productInstructions, conversationKey });
+    },
+    accept(reqId, responseId) {
+      const seed = pending.get(reqId);
+      if (!seed) return;
+      pending.delete(reqId);
+      if (seed.conversationKey) {
+        rememberSeededHistory(conversations, seed.conversationKey, seed.productInstructions);
+      }
+      const id = responseId?.trim();
+      if (id) rememberSeededHistory(responses, id, seed.productInstructions);
+    },
+    discard(reqId) {
+      pending.delete(reqId);
+    },
+    hasConversationSeed(conversationKey, productInstructions) {
+      return conversations.get(conversationKey) === productInstructions;
+    },
+    hasResponseSeed(responseId, productInstructions) {
+      return responses.get(responseId) === productInstructions;
+    },
+  };
+}
+
 function historyWasSeeded(
-  seeded: Map<string, string>,
+  seeded: InstructionsSeededHistory,
   body: Record<string, unknown>,
-  threadId: string,
   productInstructions: string,
 ): boolean {
   const conversationKey = conversationHistoryKey(body);
-  if (conversationKey) return seeded.get(conversationKey) === productInstructions;
-  if (hasPreviousResponseLink(body)) return seeded.get(threadHistoryKey(threadId)) === productInstructions;
+  if (conversationKey) return seeded.hasConversationSeed(conversationKey, productInstructions);
+  const responseId = previousResponseId(body);
+  if (responseId) return seeded.hasResponseSeed(responseId, productInstructions);
   return false;
 }
 
@@ -239,9 +280,9 @@ export function createInstructionsInjectionTransform(
   });
 
   const logInjection = createInjectionLogger(opts.logger);
-  const seededHistories = new Map<string, string>();
+  const seededHistory = opts.seededHistory ?? createInstructionsSeededHistory();
 
-  return (body, ctx) => {
+  const transform: RequestTransform = (body, ctx) => {
     if (!pathMatch(ctx.url)) return null;
 
     const inputDeveloperCount = countInputDeveloperMessages(body);
@@ -291,18 +332,17 @@ export function createInstructionsInjectionTransform(
       return null;
     }
 
-    const seedKeys = [threadHistoryKey(selected.value)];
     const conversationKey = conversationHistoryKey(body);
-    if (conversationKey) seedKeys.push(conversationKey);
     const inputHasProductInstructions = inputHasDeveloperInstructions(body, productInstructions);
+    const linkedHistorySeeded = historyWasSeeded(seededHistory, body, productInstructions);
 
     if (
       before.includes(productInstructions)
       || inputHasProductInstructions
-      || historyWasSeeded(seededHistories, body, selected.value, productInstructions)
+      || linkedHistorySeeded
     ) {
-      if (inputHasProductInstructions) {
-        rememberSeededHistory(seededHistories, seedKeys, productInstructions);
+      if (inputHasProductInstructions || linkedHistorySeeded) {
+        seededHistory.stage(ctx.reqId, productInstructions, conversationKey);
       }
       logInjection(buildInjectionLog({
         selected, registryHit: true, beforeBytes, afterBytes: beforeBytes,
@@ -318,11 +358,15 @@ export function createInstructionsInjectionTransform(
       { type: 'message', role: 'developer', content: [{ type: 'input_text', text: productInstructions }] },
       ...inputItems,
     ];
-    rememberSeededHistory(seededHistories, seedKeys, productInstructions);
+    seededHistory.stage(ctx.reqId, productInstructions, conversationKey);
     logInjection(buildInjectionLog({
       selected, registryHit: true, beforeBytes, afterBytes: beforeBytes,
       inputDeveloperCount, appended: true, alreadyPresent: false,
     }));
     return { ...body, input: nextInput };
   };
+  transform.onRequestSettled = (requestId) => {
+    seededHistory.discard(requestId);
+  };
+  return transform;
 }
