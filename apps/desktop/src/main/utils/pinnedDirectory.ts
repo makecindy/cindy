@@ -177,11 +177,14 @@ export function pinDirectory(root: string, directory: string, options?: { allowC
       ? resolution.configuredPhysicalPath
       : options?.assertRoot ? path.resolve(root) : path.join(fs.realpathSync.native(path.dirname(root)), path.basename(root));
     let pinned = physicalRoot;
+    let traversalOnlyAncestors = 0;
     function openDirectory(name: string) {
       const entry = fs.lstatSync(name, { bigint: true });
       if (!entry.isDirectory()) changed();
       const flags = fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW;
-      const fd = fs.openSync(name, fs.constants.O_RDONLY | flags);
+      const linuxOPath = 0o10000000;
+      const access = descriptors.length < traversalOnlyAncestors ? linuxOPath : fs.constants.O_RDONLY;
+      const fd = fs.openSync(name, access | flags);
       descriptors.push(fd);
       const stat = fs.fstatSync(fd, { bigint: true });
       if (!stat.isDirectory() || !sameFile(entry, stat) || !sameFile(fs.lstatSync(name, { bigint: true }), stat)) changed();
@@ -193,6 +196,10 @@ export function pinDirectory(root: string, directory: string, options?: { allowC
     }
     if (options?.assertRoot) {
       const volume = path.parse(physicalRoot).root;
+      if (process.platform === 'linux' && (process.arch === 'x64' || process.arch === 'arm64')) {
+        const workspaceRoot = resolution.status === 'approved' ? resolution.physicalPath : physicalRoot;
+        traversalOnlyAncestors = path.relative(volume, workspaceRoot).split(path.sep).filter(Boolean).length;
+      }
       pinned = openDirectory(volume);
       for (const segment of path.relative(volume, physicalRoot).split(path.sep).filter(Boolean)) {
         pinned = openDirectory(path.join(pinned, segment));

@@ -31,6 +31,29 @@ describe('teammate PDF attachments', () => {
 
   const issue = (file: string) => issueAttachmentRef({ ...target, source: { kind: 'workspace', workingDir, path: file } });
 
+  it.skipIf(process.platform !== 'linux' || process.getuid?.() === 0 || !['x64', 'arm64'].includes(process.arch))(
+    'issues and resolves a PDF below a searchable but unreadable ancestor',
+    async () => {
+      const ancestor = path.join(root, 'traverse-only');
+      const workspace = path.join(ancestor, 'workspace');
+      await fs.mkdir(workspace, { recursive: true });
+      await fs.writeFile(path.join(workspace, 'report.pdf'), pdf);
+      await fs.chmod(ancestor, 0o311);
+      try {
+        await expect(fs.readdir(ancestor)).rejects.toMatchObject({ code: 'EACCES' });
+        const issued = await issueAttachmentRef({
+          ...target, source: { kind: 'workspace', workingDir: workspace, path: 'report.pdf' },
+        });
+        if (!issued.ok) throw new Error(issued.errorCode);
+        expect(await resolveAttachmentRefs({ ...target, refs: [issued.ref] })).toMatchObject({
+          ok: true, files: [{ bytes: pdf }],
+        });
+      } finally {
+        await fs.chmod(ancestor, 0o700);
+      }
+    },
+  );
+
   it('logs only bounded diagnostics for repeated attachment failures', async () => {
     warn.mockClear();
     const fail = (code: string) => issueAttachmentRef({
