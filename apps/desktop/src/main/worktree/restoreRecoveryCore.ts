@@ -244,6 +244,28 @@ async function isCleanRecordedSnapshot(record: RecycleRecord): Promise<boolean> 
   }
 }
 
+async function isRecordedHeadReachableWithoutRecoveryRef(
+  baseRepo: string,
+  worktreePath: string,
+  recordedHead: string,
+): Promise<boolean> {
+  try {
+    await gitExec(['merge-base', '--is-ancestor', recordedHead, 'HEAD'], worktreePath);
+    return true;
+  } catch (error) {
+    if (!(error instanceof GitExecError) || error.exitCode !== 1) return false;
+  }
+  try {
+    const { stdout } = await gitExec(
+      ['for-each-ref', '--contains', recordedHead, '--format=%(refname)', 'refs/heads', 'refs/remotes', 'refs/tags'],
+      baseRepo,
+    );
+    return stdout.trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+
 async function tryAdoptManuallyRecreatedWorktree(
   record: RecycleRecord,
   sessionId: string,
@@ -261,8 +283,13 @@ async function tryAdoptManuallyRecreatedWorktree(
   const refCheck = await checkRestoreReferences(record.meta, sessionId);
   if (refCheck !== true) return refCheck;
   const exactMatch = await worktreeContentMatches(worktreePath, record.snapshot).catch(() => false);
-  if (!exactMatch && !(await isCleanRecordedSnapshot(record))) {
-    return false;
+  if (!exactMatch) {
+    if (!(await isCleanRecordedSnapshot(record))) {
+      return false;
+    }
+    if (!(await isRecordedHeadReachableWithoutRecoveryRef(record.meta.baseRepo, worktreePath, record.snapshot.head))) {
+      return false;
+    }
   }
   const actualHeadRef = await readWorktreeHeadRef(worktreePath).catch(() => null);
   try {

@@ -1674,5 +1674,18 @@ process.stdin.on('end', () => process.exit(0));
     expect(await restoreRecordedWorktreeOutcome(dirty.sessionId, dirty.path)).toBe(false);
     expect((await readRecycleRecord(dirty.path, dirty.sessionId))?.phase).toBe('removed');
     expect(await git(repo, 'rev-parse', dirtyRecord.snapshot!.ref)).toBe(dirtyRecord.snapshot!.commit);
+
+    const detached = await createFixture('manual-recreate-detached');
+    await fs.rm(path.join(detached.path, 'draft.txt'));
+    await git(detached.path, 'checkout', '--detach');
+    await fs.writeFile(path.join(detached.path, 'tracked.txt'), 'unique detached commit\n');
+    await git(detached.path, 'commit', '-am', 'unique detached commit');
+    const detachedHead = await git(detached.path, 'rev-parse', 'HEAD');
+    expect(await recycleManagedWorktree(detached, { canRemove: async () => true })).toBe(true);
+    const detachedRecord = (await readRecycleRecord(detached.path, detached.sessionId))!;
+    await git(repo, 'worktree', 'add', '--detach', detached.path, 'main');
+    expect(await restoreRecordedWorktreeOutcome(detached.sessionId, detached.path)).toBe(false);
+    expect((await readRecycleRecord(detached.path, detached.sessionId))?.phase).toBe('removed');
+    expect(await git(repo, 'rev-parse', detachedRecord.snapshot!.ref)).toBe(detachedHead);
   }, 30_000);
 });

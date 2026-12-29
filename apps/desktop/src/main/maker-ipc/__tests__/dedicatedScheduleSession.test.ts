@@ -111,7 +111,8 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
     resolveSessionProject?: Parameters<typeof createDedicatedScheduleSessionProvisioner>[0]['resolveSessionProject'];
     resolveGitHubRepos?: (dir: string) => Promise<ReadonlySet<string>>;
     readRecycleRecord?: Parameters<typeof createDedicatedScheduleSessionProvisioner>[0]['readRecycleRecord'];
-    createWorktree?: (req: { sessionId: string; baseRepo: string; name: string }) => Promise<CreateWorktreeResp>;
+    listBranches?: (repoDir: string) => Promise<{ current: string; branches: string[] }>;
+    createWorktree?: (req: { sessionId: string; baseRepo: string; name: string; sourceBranch: string }) => Promise<CreateWorktreeResp>;
     modelGroupStart?: NonNullable<Parameters<typeof createDedicatedScheduleSessionProvisioner>[0]['modelGroupStart']>;
   } = {}) {
     const broadcastCreated = vi.fn();
@@ -147,7 +148,7 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
             currentBranch: 'main',
           })),
         suggestName: async () => 'pr-follow',
-        listBranches: async () => ({ current: 'main', branches: ['main'] }),
+        listBranches: opts.listBranches ?? (async () => ({ current: 'main', branches: ['main'] })),
         resolveCommit: async () => 'abc123',
         createWorktree: async (req) => {
           if (opts.createWorktree) return opts.createWorktree(req);
@@ -974,5 +975,41 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
     const [row] = await db.select().from(sessions).where(eq(sessions.id, res.sessionId)).limit(1);
     expect(posix(row!.workingDir)).toBe(posix(realBaseRepo));
     expect(row!.worktreePath).toBeNull();
+  });
+
+  it('preserves a live source worktree branch baseline when creating a dedicated worktree', async () => {
+    const baseRepo = path.join(tmpDir, 'live-repo');
+    const sourceWt = path.join(baseRepo, '.cindy-worktrees', 'src-feature');
+    await seedSourceSession('src-live-wt', {
+      projectDir: baseRepo,
+      workingDir: sourceWt,
+      worktreePath: sourceWt,
+    });
+    const createdReqs: Array<{ baseRepo: string; sourceBranch: string }> = [];
+    const h = makeHarness({
+      projectDir: baseRepo,
+      getForSession: (id) =>
+        id === 'src-live-wt' ? { ...makeWorktreeMeta('src-live-wt', sourceWt, baseRepo), branch: 'cindy/feature' } : null,
+      listBranches: async (dir) =>
+        posix(dir) === posix(sourceWt)
+          ? { current: 'cindy/feature', branches: ['main', 'cindy/feature'] }
+          : { current: 'main', branches: ['main'] },
+      createWorktree: async (req) => {
+        createdReqs.push({ baseRepo: req.baseRepo, sourceBranch: req.sourceBranch });
+        return {
+          ok: true as const,
+          meta: makeWorktreeMeta(req.sessionId, path.join(req.baseRepo, '.cindy-worktrees', req.name), req.baseRepo),
+        };
+      },
+    });
+
+    const res = await h.provision({
+      sourceSessionId: 'src-live-wt',
+      title: 'Live baseline follow',
+      useWorktree: 'auto',
+    });
+
+    expect(res.worktreeStatus).toBe('ready');
+    expect(createdReqs).toEqual([{ baseRepo, sourceBranch: 'cindy/feature' }]);
   });
 });

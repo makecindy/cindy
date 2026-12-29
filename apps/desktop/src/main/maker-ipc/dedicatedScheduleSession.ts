@@ -173,10 +173,10 @@ async function resolveInheritedBaseWorkingDir(
   projectDir: string | null,
   worktree: DedicatedScheduleSessionPorts['worktree'],
   readRecycle: NonNullable<DedicatedScheduleSessionPorts['readRecycleRecord']>,
-): Promise<{ dir: string; unwrapped: boolean }> {
+): Promise<{ dir: string; unwrapped: boolean; liveDispatcherDir?: string }> {
   const own = worktree.getForSession(sourceRow.id);
   if (own && isSamePathOrUnder(candidate, own.path)) {
-    return { dir: own.baseRepo, unwrapped: true };
+    return { dir: own.baseRepo, unwrapped: true, liveDispatcherDir: candidate };
   }
   const registered = worktree.listAll().find((meta) => isSamePathOrUnder(candidate, meta.path));
   if (registered) {
@@ -331,6 +331,7 @@ export function createDedicatedScheduleSessionProvisioner(
 
     let effectiveDispatcherId =
       explicitWorkingDir !== undefined ? undefined : sourceRow.id;
+    let handoffWorktreeDir: string | undefined;
     if (explicitWorkingDir === undefined && resolvedWorkingDir) {
       const inherited = await resolveInheritedBaseWorkingDir(
         resolvedWorkingDir,
@@ -342,7 +343,11 @@ export function createDedicatedScheduleSessionProvisioner(
       await checkCurrent();
       if (inherited.unwrapped) {
         resolvedWorkingDir = inherited.dir;
-        effectiveDispatcherId = undefined;
+        if (inherited.liveDispatcherDir) {
+          handoffWorktreeDir = inherited.liveDispatcherDir;
+        } else {
+          effectiveDispatcherId = undefined;
+        }
       }
     }
     let skippedRepoMismatch = false;
@@ -407,9 +412,11 @@ export function createDedicatedScheduleSessionProvisioner(
         if (matchedWorkingDir) {
           resolvedWorkingDir = matchedWorkingDir;
           effectiveDispatcherId = undefined;
+          handoffWorktreeDir = undefined;
         } else {
           resolvedWorkingDir = undefined;
           effectiveDispatcherId = undefined;
+          handoffWorktreeDir = undefined;
           workspaceKind = 'dialogue';
           project = { ok: true, projectDir: null };
           skippedRepoMismatch = true;
@@ -554,7 +561,7 @@ export function createDedicatedScheduleSessionProvisioner(
       const prep = await prepareHandoffWorktree(
         { ...ports.worktree, createId: () => sessionId },
         effectiveDispatcherId,
-        resolvedWorkingDir,
+        handoffWorktreeDir ?? resolvedWorkingDir,
         baseRef ? { sourceRef: baseRef } : undefined,
       );
       if (prep.ok) {
