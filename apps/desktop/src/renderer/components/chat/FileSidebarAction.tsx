@@ -1,25 +1,21 @@
 import { attachmentPreviewKind } from '@cindy/maker-shared/attachment-preview';
 import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNavigation';
-import { isCsvPath, isXlsxPath } from '@/features/cc-agent/workdir-browse/lib/spreadsheetExt';
+import { isXlsxPath } from '@/features/cc-agent/workdir-browse/lib/spreadsheetExt';
 import { isDroppedFilePreviewSupported } from '@/features/right-sidebar/plugins/file-browser/dropExternalFile';
 import { isSafetyDowngradedAttachment } from '@/lib/chatAttachmentSave';
+import { fileBrowserApiFor } from '@/lib/fileBrowserTransport';
+import { originDeviceId } from '@/lib/sessionFileOrigin';
+import { basename } from '@/lib/utils';
 import { isCindyPackageFilePath } from '../../../shared/cindyFile';
 import { toWorkdirRel } from '../../../shared/workdirPath';
 import { useChatSessionFile, type ChatSessionFileContextValue } from './ChatSessionFileContext';
 import { SidebarPreviewAction } from './SidebarPreviewAction';
 
-export function isDirectSidebarFileCandidate(filePath: string): boolean {
-  const kind = attachmentPreviewKind(filePath);
-  if (kind === 'image' || kind === 'video' || kind === 'audio' || kind === 'model') return false;
-  return (
-    kind === 'text' ||
-    kind === 'markdown' ||
-    kind === 'html' ||
-    kind === 'pdf' ||
-    kind === 'diagram' ||
-    isXlsxPath(filePath) ||
-    isCsvPath(filePath)
-  );
+interface SidebarFileTarget {
+  target: string;
+  rel: string | null;
+  localPath: string | null;
+  projectToCheck?: Pick<ChatSessionFileContextValue, 'workingDir' | 'origin'>;
 }
 
 export function resolveSidebarFileTarget({
@@ -30,28 +26,40 @@ export function resolveSidebarFileTarget({
   localPath,
 }: {
   target: string | undefined;
-  ctx: Pick<ChatSessionFileContextValue, 'sessionId' | 'workingDir'>;
+  ctx: Pick<ChatSessionFileContextValue, 'sessionId' | 'workingDir' | 'origin'>;
   filePath: string;
   name: string;
   localPath: string | null;
-}): { target: string; rel: string | null; localPath: string | null } | null {
-  if (
-    !target ||
-    !ctx.workingDir ||
-    isCindyPackageFilePath(filePath) ||
-    isSafetyDowngradedAttachment({ name, path: filePath })
-  ) {
-    return null;
-  }
+}): SidebarFileTarget | null {
+  if (!target || !ctx.workingDir || isCindyPackageFilePath(filePath)) return null;
   const rel = target === ctx.sessionId ? toWorkdirRel(ctx.workingDir, filePath) : null;
+  const restricted = isSafetyDowngradedAttachment({ name, path: filePath });
+  if (restricted) {
+    if (!rel || name !== basename(rel) || attachmentPreviewKind(rel) !== 'text') return null;
+  }
   if (!rel && (!localPath || !isDroppedFilePreviewSupported(localPath))) return null;
-  return { target, rel, localPath };
+  const projectOnly = restricted || (attachmentPreviewKind(filePath) === 'file' && !isXlsxPath(filePath));
+  return { target, rel, localPath, projectToCheck: rel && projectOnly ? ctx : undefined };
 }
 
 export async function openResolvedFileInSidebar(
-  resolved: { target: string; rel: string | null; localPath: string | null },
+  resolved: SidebarFileTarget,
   isCurrent: () => boolean,
 ): Promise<boolean | undefined> {
+  if (resolved.projectToCheck && resolved.rel) {
+    const { workingDir, origin } = resolved.projectToCheck;
+    try {
+      const stat = await fileBrowserApiFor(originDeviceId(origin)).stat({
+        workdir: workingDir,
+        relPath: resolved.rel,
+        ...(origin.kind === 'ssh' ? { remoteHostId: origin.remoteHostId } : {}),
+      });
+      if (stat.type !== 'file') return undefined;
+    } catch {
+      return undefined;
+    }
+    if (!isCurrent()) return undefined;
+  }
   const browser = await import('@/features/right-sidebar/lib/openInSidebarFileBrowser');
   if (!isCurrent()) return undefined;
   return resolved.rel
@@ -72,7 +80,7 @@ export function FileSidebarAction({ filePath, name, localPath, onOpened }: {
   const resolved = resolveSidebarFileTarget({ target, ctx, filePath, name, localPath });
   if (!resolved) return null;
 
-  const open = (isCurrent: () => boolean) => openResolvedFileInSidebar(resolved, isCurrent);
+  const open = async (isCurrent: () => boolean) => (await openResolvedFileInSidebar(resolved, isCurrent)) ?? false;
 
   return <SidebarPreviewAction open={open} onOpened={onOpened} errorKey="chat.markdownRenderer.openInSidebarFileBrowserFailed" />;
 }
