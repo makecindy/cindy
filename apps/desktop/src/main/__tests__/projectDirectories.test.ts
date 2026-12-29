@@ -1024,6 +1024,75 @@ it('logs a sanitized throttled diagnostic when a legacy writable root fails real
   }
 });
 
+it('keeps dropped legacy writable root warning suppression order-independent across completion orders', async () => {
+  const readonlyDir = await mkdtemp(path.join(h.root, 'readonly-order-'));
+  const firstFail = await mkdtemp(path.join(h.root, 'inaccessible-a-'));
+  const secondFail = await mkdtemp(path.join(h.root, 'inaccessible-b-'));
+  h.row = {
+    ...h.row,
+    extraDirs: '[]',
+    writableDirs: JSON.stringify([firstFail, secondFail]),
+  };
+  await setProjectDirectories(`local:${main}`, [{ path: readonlyDir, access: 'read' }], () => {});
+  await rm(readonlyDir, { recursive: true, force: true });
+
+  const session = {
+    id: 'legacy-write-order',
+    capabilities,
+    setExtraDirs: vi.fn(async () => {}),
+    setWritableDirs: vi.fn(async () => {}),
+  } as unknown as Session;
+
+  const originalRealpath = fsPromises.realpath.bind(fsPromises);
+  let delayedTarget = secondFail;
+  let releaseDelayed: (() => void) | null = null;
+  let gate: Promise<void> = Promise.resolve();
+  const armGate = (target: string) => {
+    delayedTarget = target;
+    gate = new Promise<void>((resolve) => {
+      releaseDelayed = resolve;
+    });
+  };
+
+  const spy = vi.spyOn(fsPromises, 'realpath').mockImplementation((async (
+    target: Parameters<typeof fsPromises.realpath>[0],
+    options?: Parameters<typeof fsPromises.realpath>[1],
+  ) => {
+    const key = String(target);
+    if (key === firstFail || key === secondFail) {
+      if (key === delayedTarget) {
+        await gate;
+      } else {
+        queueMicrotask(() => releaseDelayed?.());
+      }
+      throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    }
+    return originalRealpath(target, options as undefined);
+  }) as typeof fsPromises.realpath);
+
+  try {
+    armGate(secondFail);
+    await expect(applyProjectDirectoriesForTurn(session)).resolves.toBeUndefined();
+    armGate(firstFail);
+    await expect(applyProjectDirectoriesForTurn(session)).resolves.toBeUndefined();
+
+    const dropWarnings = h.warn.mock.calls.filter(
+      ([msg]) => msg === 'Dropping unresolvable legacy writable directories for session turn',
+    );
+    expect(dropWarnings).toHaveLength(1);
+    expect(dropWarnings[0]?.[1]).toEqual({
+      sessionId: 'legacy-write-order',
+      droppedCount: 2,
+      codes: ['EACCES'],
+    });
+  } finally {
+    spy.mockRestore();
+    await rm(readonlyDir, { recursive: true, force: true });
+    await rm(firstFail, { recursive: true, force: true });
+    await rm(secondFail, { recursive: true, force: true });
+  }
+});
+
 it('rejects a missing saved directory when an ancestor was replaced by a symlink', async () => {
   const ancestorDir = await mkdtemp(path.join(h.root, 'redirected-ancestor-'));
   const childDir = path.join(ancestorDir, 'child');

@@ -38,7 +38,10 @@ function maskDirectoryPath(dir: string): string {
 }
 
 function skippedDirectoriesSignature(skipped: readonly SkippedProjectDirectory[]): string {
-  return skipped.map((item) => `${item.access}:${item.code}:${item.path}`).join('\0');
+  return skipped
+    .map((item) => `${item.access}:${item.code}:${item.path}`)
+    .sort()
+    .join('\0');
 }
 
 function summarizeSkippedDirectories(skipped: readonly SkippedProjectDirectory[]) {
@@ -58,7 +61,10 @@ function controlledLegacyWriteErrorCode(error: unknown): string {
 }
 
 function droppedLegacyWritesSignature(dropped: readonly DroppedLegacyWriteDiagnostic[]): string {
-  return dropped.map((item) => `${item.code}:${item.dir}`).join('\0');
+  return dropped
+    .map((item) => `${item.code}:${item.dir}`)
+    .sort()
+    .join('\0');
 }
 
 function summarizeDroppedLegacyWriteCodes(dropped: readonly DroppedLegacyWriteDiagnostic[]): string[] {
