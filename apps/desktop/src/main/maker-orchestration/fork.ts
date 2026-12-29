@@ -918,6 +918,47 @@ function beforePosition(position: MessagePosition) {
       );
 }
 
+const FORK_HISTORY_BUDGET_BYTES = 256 * 1024 * 1024;
+const FORK_ROW_OVERHEAD_BYTES = 256;
+
+async function readForkHistory(
+  db: DbClient['drizzle'],
+  sessionId: string,
+  clearedAt: number | null,
+  boundary?: MessagePosition,
+): Promise<ForkTimelineMessage[]> {
+  const scope = and(
+    eq(messages.sessionId, sessionId),
+    clearedAt === null ? undefined : gt(messages.createdAt, clearedAt),
+    boundary && beforePosition(boundary),
+    isNull(messages.rewindAt),
+  );
+  const budget = sql`(SELECT total(
+    ${FORK_ROW_OVERHEAD_BYTES} + octet_length(id) + octet_length(client_id)
+    + octet_length(role) + octet_length(content) + coalesce(octet_length(tool_use_id), 0)
+    + coalesce(octet_length(agent_meta), 0) + coalesce(octet_length(agent_kind), 0)
+  ) > ${FORK_HISTORY_BUDGET_BYTES} AS exceeded FROM ${messages} WHERE ${scope}) AS fork_budget`;
+  const rows = await db.select({
+    exceeded: sql<number>`fork_budget.exceeded`,
+    id: messages.id,
+    clientId: messages.clientId,
+    role: messages.role,
+    content: messages.content,
+    toolUseId: messages.toolUseId,
+    agentMeta: messages.agentMeta,
+    agentKind: messages.agentKind,
+    createdAt: messages.createdAt,
+    rowid: sql<number | null>`messages.rowid`,
+  }).from(budget)
+    .leftJoin(messages, and(sql`fork_budget.exceeded = 0`, scope))
+    .orderBy(asc(messages.createdAt), asc(messageRowid));
+  if (rows[0]?.exceeded) {
+    throw forkError('UNSUPPORTED_HISTORY', 'History is too large to fork safely. Choose an earlier message or start a new task.');
+  }
+  if (rows[0]?.rowid === null) return [];
+  return rows as ForkTimelineMessage[];
+}
+
 function findFirstUserAfterSwitchBoundary(
   rows: ForkTimelineMessage[],
   targetRole: string,
@@ -1356,28 +1397,7 @@ async function forkSessionAtMessage(
     if (historyBoundary && isBefore(historyBoundary, copyBoundary)) copyBoundary = historyBoundary;
   }
 
-  const sourceMessages = await db
-    .select({
-      id: messages.id,
-      clientId: messages.clientId,
-      role: messages.role,
-      content: messages.content,
-      toolUseId: messages.toolUseId,
-      agentMeta: messages.agentMeta,
-      agentKind: messages.agentKind,
-      createdAt: messages.createdAt,
-      rowid: messageRowid,
-    })
-    .from(messages)
-    .where(
-      and(
-        eq(messages.sessionId, sourceSessionId),
-        source.clearedAt === null ? undefined : gt(messages.createdAt, source.clearedAt),
-        beforePosition(copyBoundary),
-        isNull(messages.rewindAt),
-      ),
-    )
-    .orderBy(asc(messages.createdAt), asc(messageRowid));
+  const sourceMessages = await readForkHistory(db, sourceSessionId, source.clearedAt, copyBoundary);
 
   const sourceMessagesDigest = computeForkSourceMessagesDigest(sourceMessages);
   if (options.onPrepared || options.reserveSideChat) {
@@ -1762,17 +1782,7 @@ async function stripFork(ports: ForkOrchestrationPorts, sourceSessionId: string,
     return latest;
   }, null);
 
-  const sourceMessages = await db
-    .select()
-    .from(messages)
-    .where(
-      and(
-        eq(messages.sessionId, sourceSessionId),
-        source.clearedAt === null ? undefined : gt(messages.createdAt, source.clearedAt),
-        isNull(messages.rewindAt),
-      ),
-    )
-    .orderBy(asc(messages.createdAt), asc(messageRowid));
+  const sourceMessages = await readForkHistory(db, sourceSessionId, source.clearedAt);
   const maxCreatedAt = sourceMessages.reduce(
     (max, message) => Math.max(max, Number(message.createdAt ?? 0)),
     0,
