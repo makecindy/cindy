@@ -7230,7 +7230,13 @@ const registerIpcHandlers = () => {
       excludedWindows: setAwayCaptureExcludedWindows,
       notifyFailure: (reason) => showPrivacyScreenNotification(
         t('settings.windowBehavior.awayGuard.label'),
-        t(reason === 'permission' ? 'settings.windowBehavior.awayGuard.permissionMissing' : 'settings.windowBehavior.awayGuard.previewUnavailable'),
+        t(
+          reason === 'permission'
+            ? 'settings.windowBehavior.awayGuard.permissionMissing'
+            : reason === 'lockerUnavailable'
+              ? 'settings.windowBehavior.awayGuard.lockerUnavailable'
+              : 'settings.windowBehavior.awayGuard.previewUnavailable',
+        ),
         () => openMainWindowSettingsNavigation({
           deviceId: authManager.getDeviceId(), tab: 'general', section: 'settings.windowBehavior.awayGuard.label',
         }),

@@ -3113,6 +3113,7 @@
         "preview": "Try it now",
         "previewStarting": "Opening the privacy screen. Once it covers the screen, press any key to test locking.",
         "previewUnavailable": "Couldn't turn on the privacy screen. The computer's screen may still be visible.",
+        "lockerUnavailable": "Couldn’t turn on the privacy screen because no available screen locker was found in this environment.",
         "delay": {
           "30": "30 sec",
           "60": "1 min",

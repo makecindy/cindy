@@ -34,18 +34,34 @@ static bool retired = false;
 static bool awayLocked = false;
 static pid_t lockChild = -1;
 static std::chrono::steady_clock::time_point lockAttempt;
+static std::chrono::steady_clock::time_point lockingSince{};
+static bool fallbackLockAttempted = false;
 extern char **environ;
 // Fixed executable/arguments only; never execute a command received over hyprctl.
 static void requestLock() {
+  const auto now = std::chrono::steady_clock::now();
+  if (lockingSince == std::chrono::steady_clock::time_point{})
+    lockingSince = now;
   if (lockChild > 0 && waitpid(lockChild, nullptr, WNOHANG) == 0) return;
   lockChild = -1;
-  const auto now = std::chrono::steady_clock::now();
   if (now - lockAttempt < std::chrono::seconds(2)) return;
   lockAttempt = now;
   const bool omarchy = access("/usr/bin/omarchy-shell", X_OK) == 0;
   const char *program = omarchy ? "/usr/bin/omarchy-shell" : "/usr/bin/loginctl";
   const char *args[] = {program, omarchy ? "lock" : "lock-session", omarchy ? "lock" : nullptr, nullptr};
   posix_spawn(&lockChild, program, nullptr, nullptr, const_cast<char **>(args), environ);
+}
+static void requestFallbackLock() {
+  if (lockChild > 0 && waitpid(lockChild, nullptr, WNOHANG) == 0) return;
+  lockChild = -1;
+  static const char *const lockers[] = {
+      "/usr/bin/hyprlock", "/usr/bin/swaylock", "/usr/bin/waylock", "/usr/bin/gtklock"};
+  for (const char *program : lockers) {
+    if (access(program, X_OK) != 0) continue;
+    const char *args[] = {program, nullptr};
+    if (posix_spawn(&lockChild, program, nullptr, nullptr, const_cast<char **>(args), environ) == 0)
+      return;
+  }
 }
 static bool loading = true;
 static std::string token;
@@ -256,6 +272,8 @@ static void noteInput(bool physical) {
 }
 static void stop() {
   awayLocked = false;
+  lockingSince = {};
+  fallbackLockAttempted = false;
   gate.stop();
   token.clear();
   covered.clear();
@@ -565,20 +583,31 @@ static std::string state() {
   return names[gate.phase];
 }
 static int tick(void *) {
+  const auto now = std::chrono::steady_clock::now();
   if (gate.away && g_pSessionLockManager->isSessionLocked()) {
     // The compositor now owns the lock: let it draw and receive authentication
     // input. Retain the token/status until Main acknowledges the transition.
     gate.stop();
     awayLocked = true;
+    lockingSince = {};
+    fallbackLockAttempted = false;
     damage();
-  } else if (active() &&
-      std::chrono::steady_clock::now() - heartbeat > std::chrono::seconds(6)) {
+  } else if (active() && now - heartbeat > std::chrono::seconds(6)) {
     if (gate.away) {
       if (gate.phase != PrivacyGate::Pending) {
         gate.phase = PrivacyGate::Pending;
+        lockingSince = now;
         requestLock(); // Main died: never drop an unprotected curtain.
       }
     } else stop();
+  }
+  if (gate.away && gate.phase == PrivacyGate::Pending && !fallbackLockAttempted) {
+    if (lockingSince == std::chrono::steady_clock::time_point{})
+      lockingSince = now;
+    else if (now - lockingSince >= std::chrono::seconds(12)) {
+      fallbackLockAttempted = true;
+      requestFallbackLock();
+    }
   }
   if (active() && gate.phase != PrivacyGate::Confirming &&
       (dimmed() != renderedDim || driftSpot() != renderedSpot))
@@ -749,6 +778,8 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
              renderedSpot = -1;
              token = key;
              awayLocked = false;
+             lockingSince = {};
+             fallbackLockAttempted = false;
              gate.away = false;
              labels = next;
              texts.clear();

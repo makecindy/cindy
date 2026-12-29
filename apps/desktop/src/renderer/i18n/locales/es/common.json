@@ -3161,6 +3161,7 @@
         "preview": "Probar ahora",
         "previewStarting": "Abriendo la pantalla de privacidad. Cuando cubra la pantalla, pulsa cualquier tecla para probar el bloqueo.",
         "previewUnavailable": "No se pudo activar la pantalla de privacidad. Es posible que la pantalla de la computadora siga visible.",
+        "lockerUnavailable": "No se pudo activar la pantalla de privacidad porque no se encontró un bloqueador de pantalla disponible en este entorno.",
         "delay": {
           "30": "30 s",
           "60": "1 min",

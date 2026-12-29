@@ -88,12 +88,28 @@ export function supportsRemoteExitPrivacy(): boolean {
 
 let linuxPrivacyReady = false;
 let linuxPrivacyLock: (() => Promise<void>) | null = null;
+let linuxPrivacyCheck: (() => Promise<void>) | null = null;
+let linuxBackgroundFailure: AwayGuardFailure | undefined;
+let linuxFailureNotifier: ((reason: AwayGuardFailure) => void) | null = null;
+
+export function setLinuxAwayBackgroundFailure(reason: AwayGuardFailure | undefined): void {
+  linuxBackgroundFailure = reason;
+}
+
+export function notifyLinuxAwayFailure(reason: AwayGuardFailure): void {
+  linuxBackgroundFailure = reason;
+  linuxFailureNotifier?.(reason);
+}
+
 export function setLinuxPrivacyAvailable(
   available: boolean,
   lockCover: (() => Promise<void>) | null = null,
+  checkAvailable: (() => Promise<void>) | null = null,
 ): void {
   linuxPrivacyReady = available && process.platform === 'linux';
   linuxPrivacyLock = linuxPrivacyReady ? lockCover : null;
+  linuxPrivacyCheck = linuxPrivacyReady ? checkAvailable : null;
+  if (!linuxPrivacyReady) linuxBackgroundFailure = undefined;
   keepAwakeController.setPrivacyScreen(privacyScreenEnabled());
 }
 
@@ -159,6 +175,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
       awayAfterMs: () => (deps.delaySeconds() ?? DEFAULT_AWAY_MS / 1000) * 1000,
       needsDisplay: deps.needsDisplay,
     };
+    linuxFailureNotifier = deps.notifyFailure;
     keepAwakeController.setPrivacyScreen(privacyScreenEnabled());
     return;
   }
@@ -669,7 +686,9 @@ export async function readAwayGuardState(
     available: true,
     enabled: settings.enabled,
     permissionAppPath: macPermissionAppPath(process.platform, process.execPath),
-    backgroundFailure: settings.enabled ? controller?.backgroundFailure : undefined,
+    backgroundFailure: settings.enabled
+      ? (process.platform === 'linux' ? linuxBackgroundFailure : controller?.backgroundFailure)
+      : undefined,
     delaySeconds: settings.delaySeconds,
     appearance: cover.appearance,
     ...(cover.customImageDataUrl ? { customImageDataUrl: cover.customImageDataUrl } : {}),
@@ -716,10 +735,15 @@ export function registerAwayGuardIpc(settings: {
           .lockCover('disabled')
           .catch((error) => log.warn('privacy disable lock failed', error));
       } else if (process.platform === 'linux') {
+        linuxBackgroundFailure = undefined;
         void linuxPrivacyLock?.().catch((error) =>
           log.warn('privacy disable lock failed', error),
         );
       }
+    } else if (process.platform === 'linux') {
+      await linuxPrivacyCheck?.().catch((error) =>
+        log.warn('linux privacy availability check failed', error),
+      );
     }
     void controller?.tick();
     shortcut?.sync();

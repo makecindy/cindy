@@ -3110,6 +3110,7 @@
         "preview": "Coba sekarang",
         "previewStarting": "Membuka penutup layar. Setelah layar tertutup, tekan tombol apa saja untuk menguji penguncian.",
         "previewUnavailable": "Tidak dapat menampilkan penutup layar. Mulai ulang Cindy lalu coba lagi.",
+        "lockerUnavailable": "Penutup layar tidak tersedia di lingkungan ini karena tidak ditemukan pengunci layar yang dapat digunakan.",
         "delay": {
           "30": "30 detik",
           "60": "1 menit",

@@ -3161,6 +3161,7 @@
         "preview": "Essayer maintenant",
         "previewStarting": "Ouverture de l’écran de confidentialité. Une fois l’écran masqué, appuyez sur n’importe quelle touche pour tester le verrouillage.",
         "previewUnavailable": "Impossible d'activer l'écran de confidentialité. L'écran de l'ordinateur est peut-être encore visible.",
+        "lockerUnavailable": "Impossible d’activer l’écran de confidentialité car aucun verrouillage d’écran disponible n’a été trouvé dans cet environnement.",
         "delay": {
           "30": "30 s",
           "60": "1 min",

@@ -3075,6 +3075,7 @@
         "preview": "立即试一下",
         "previewStarting": "正在打开隐私屏。遮住后按任意键，即可测试锁屏。",
         "previewUnavailable": "未能打开隐私屏，电脑屏幕可能仍可见。",
+        "lockerUnavailable": "当前环境未找到可用的锁屏程序，隐私屏暂不可用。",
         "delay": {
           "30": "30 秒",
           "60": "1 分钟",

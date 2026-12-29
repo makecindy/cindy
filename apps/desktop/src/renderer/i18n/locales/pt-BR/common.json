@@ -3161,6 +3161,7 @@
         "preview": "Testar agora",
         "previewStarting": "Abrindo a tela de privacidade. Quando a tela estiver coberta, pressione qualquer tecla para testar o bloqueio.",
         "previewUnavailable": "Não foi possível ativar a tela de privacidade. A tela do computador ainda pode estar visível.",
+        "lockerUnavailable": "Não foi possível ativar a tela de privacidade porque nenhum bloqueador de tela disponível foi encontrado neste ambiente.",
         "delay": {
           "30": "30 s",
           "60": "1 min",

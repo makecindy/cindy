@@ -187,7 +187,9 @@ test('away watchdog locks on heartbeat loss and uncovers only after compositor l
 #include <chrono>
 PrivacyGate gate;
 bool awayLocked=false;
-int lockChild=-1, locks=0, stops=0;
+int lockChild=-1, locks=0, fallbackLocks=0, stops=0;
+std::chrono::steady_clock::time_point lockingSince{};
+bool fallbackLockAttempted=false;
 int watchdog=0;
 #include <sys/wait.h>
 int fakeWaitpid(int, void*, int) { return 1; }
@@ -197,7 +199,8 @@ auto* g_pSessionLockManager=&manager;
 auto heartbeat=std::chrono::steady_clock::now();
 bool active() { return gate.phase!=PrivacyGate::Off; }
 void requestLock() { ++locks; }
-void stop() { ++stops; gate.stop(); }
+void requestFallbackLock() { ++fallbackLocks; }
+void stop() { ++stops; gate.stop(); lockingSince={}; fallbackLockAttempted=false; }
 int damaged=0;
 void damage() { ++damaged; }
 void wl_event_source_timer_update(int, int) {}
@@ -225,8 +228,15 @@ int main() {
   heartbeat-=std::chrono::seconds(7);
   tick(nullptr);
   assert(locks==1 && stops==0 && gate.phase==PrivacyGate::Pending);
+  assert(fallbackLocks==0);
   tick(nullptr);
   assert(locks==1 && stops==0); // no automatic command storm when the locker fails
+  assert(fallbackLocks==0);
+  lockingSince-=std::chrono::seconds(12);
+  tick(nullptr);
+  assert(locks==1 && fallbackLocks==1 && stops==0 && active());
+  tick(nullptr);
+  assert(locks==1 && fallbackLocks==1 && stops==0 && active());
   assert(gate.consume(true, 30, true, true));
   manager.locked=true;
   tick(nullptr);

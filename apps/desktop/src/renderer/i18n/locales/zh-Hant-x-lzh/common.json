@@ -3075,6 +3075,7 @@
         "preview": "即試之",
         "previewStarting": "正啟隱私畫面。既蔽，按任意鍵，即可試鎖屏。",
         "previewUnavailable": "未能啟隱私畫面，機屏或仍可見。",
+        "lockerUnavailable": "當前環境未得可用之鎖屏程式，隱私畫面暫不可用。",
         "delay": {
           "30": "30 秒",
           "60": "1 分",

@@ -3161,6 +3161,7 @@
         "preview": "Experimentar agora",
         "previewStarting": "A abrir o ecrã de privacidade. Quando o ecrã estiver tapado, prima qualquer tecla para testar o bloqueio.",
         "previewUnavailable": "Não foi possível ativar o ecrã de privacidade. O ecrã do computador pode continuar visível.",
+        "lockerUnavailable": "Não foi possível ativar o ecrã de privacidade porque não foi encontrado nenhum bloqueador de ecrã disponível neste ambiente.",
         "delay": {
           "30": "30 s",
           "60": "1 min",

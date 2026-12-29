@@ -3113,6 +3113,7 @@
         "preview": "Jetzt ausprobieren",
         "previewStarting": "Der Sichtschutz wird geöffnet. Sobald der Bildschirm verdeckt ist, drücke eine beliebige Taste, um die Sperre zu testen.",
         "previewUnavailable": "Der Sichtschutz konnte nicht aktiviert werden. Der Bildschirm des Computers ist möglicherweise noch sichtbar.",
+        "lockerUnavailable": "Der Sichtschutz ist in dieser Umgebung nicht verfügbar, da keine nutzbare Bildschirmsperre gefunden wurde.",
         "delay": {
           "30": "30 s",
           "60": "1 Min.",
