@@ -2689,15 +2689,21 @@ it('clears tracked sentRequests on relay-error and evicts expired entries monoto
 });
 
 it.each([
-  { refusalCode: 'PROOF_INVALID', callbackMode: 'absent', expectedClose: 1006, expectedCallbackReason: null },
-  { refusalCode: 'CERTIFICATE_INVALID', callbackMode: 'false', expectedClose: 1006, expectedCallbackReason: 'AGENT_NET_UPGRADE_403' },
-  { refusalCode: 'DEVICE_UNKNOWN', callbackMode: 'true', expectedClose: 1006, expectedCallbackReason: 'AGENT_NET_UPGRADE_403' },
-  { refusalCode: 'DEVICE_REVOKED', callbackMode: 'absent', expectedClose: 4410, expectedCallbackReason: null },
-  { refusalCode: 'DEVICE_REVOKED', callbackMode: 'false', expectedClose: 4410, expectedCallbackReason: 'AGENT_NET_CLOSED_4410' },
-  { refusalCode: 'DEVICE_REVOKED', callbackMode: 'true', expectedClose: 1006, expectedCallbackReason: 'AGENT_NET_CLOSED_4410' },
+  { status: 401, refusalCode: null, callbackMode: 'absent', expectedClose: 1006, expectedCallbackReason: null },
+  { status: 403, refusalCode: null, callbackMode: 'false', expectedClose: 1006, expectedCallbackReason: 'AGENT_NET_UPGRADE_403' },
+  { status: 4401, refusalCode: null, callbackMode: 'absent', expectedClose: 1006, expectedCallbackReason: null },
+  { status: 4403, refusalCode: null, callbackMode: 'false', expectedClose: 1006, expectedCallbackReason: 'AGENT_NET_CLOSED_4403' },
+  { status: 4410, refusalCode: null, callbackMode: 'absent', expectedClose: 4410, expectedCallbackReason: null },
+  { status: 401, refusalCode: 'PROOF_INVALID', callbackMode: 'absent', expectedClose: 1006, expectedCallbackReason: null },
+  { status: 403, refusalCode: 'PROOF_INVALID', callbackMode: 'absent', expectedClose: 1006, expectedCallbackReason: null },
+  { status: 403, refusalCode: 'CERTIFICATE_INVALID', callbackMode: 'false', expectedClose: 1006, expectedCallbackReason: 'AGENT_NET_UPGRADE_403' },
+  { status: 403, refusalCode: 'DEVICE_UNKNOWN', callbackMode: 'true', expectedClose: 1006, expectedCallbackReason: 'AGENT_NET_UPGRADE_403' },
+  { status: 403, refusalCode: 'DEVICE_REVOKED', callbackMode: 'absent', expectedClose: 4410, expectedCallbackReason: null },
+  { status: 403, refusalCode: 'DEVICE_REVOKED', callbackMode: 'false', expectedClose: 4410, expectedCallbackReason: 'AGENT_NET_CLOSED_4410' },
+  { status: 403, refusalCode: 'DEVICE_REVOKED', callbackMode: 'true', expectedClose: 1006, expectedCallbackReason: 'AGENT_NET_CLOSED_4410' },
 ] as const)(
-  'reserves close code 4410 for confirmed revocation on verified upgrade refusal ($refusalCode, callback=$callbackMode)',
-  async ({ refusalCode, callbackMode, expectedClose, expectedCallbackReason }) => {
+  'reserves close code 4410 for confirmed revocation ($status, directory=$refusalCode, callback=$callbackMode)',
+  async ({ status, refusalCode, callbackMode, expectedClose, expectedCallbackReason }) => {
     vi.useFakeTimers();
     const local = generateIdentity('a-host');
     const { bootstrap } = createPrivateNetwork('Refusal close code', local);
@@ -2714,6 +2720,11 @@ it.each([
     const onIdentityRefused = callbackMode === 'absent'
       ? undefined
       : vi.fn((_reason: string) => callbackMode === 'true');
+    const directory = vi.fn(async () => {
+      if (refusalCode === null) return [];
+      throw Object.assign(new Error(refusalCode), { code: refusalCode });
+    });
+    const reconnect = status === 401 || status === 403;
     const socket = await AgentNetSocket.openWithBindings({
       client: {
         base: 'https://relay.example.test',
@@ -2723,14 +2734,12 @@ it.each([
         connect: async () => {
           connects += 1;
           if (connects === 1) return uplink;
-          throw new Error('AGENT_NET_UPGRADE_403');
+          throw new Error('AGENT_NET_UPGRADE_' + status);
         },
-        directory: async () => {
-          throw Object.assign(new Error(refusalCode), { code: refusalCode });
-        },
+        directory,
       },
       userId: bootstrap.ownerCertificate.subject,
-      verifyUpgradeRefusal: true,
+      verifyUpgradeRefusal: !reconnect || refusalCode !== null,
       ...(onIdentityRefused ? { onIdentityRefused } : {}),
       bindings: {
         verifyCertificate,
@@ -2745,9 +2754,10 @@ it.each([
     const closed: number[] = [];
     socket.on('close', (code: number) => closed.push(code));
     try {
-      uplink.emit('close', 1006, '');
+      uplink.emit('close', reconnect ? 1006 : status, '');
       await vi.advanceTimersByTimeAsync(1_500);
       expect(closed).toEqual([expectedClose]);
+      expect(directory).toHaveBeenCalledTimes(refusalCode === null ? 0 : 1);
       if (onIdentityRefused) {
         expect(onIdentityRefused).toHaveBeenCalledExactlyOnceWith(expectedCallbackReason);
       }

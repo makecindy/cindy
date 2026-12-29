@@ -1088,11 +1088,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
             const refusal = this.confirmRevocation();
             this.closeWithCode(refusal.then(code => {
               if (code === 'DEVICE_REVOKED') return this.identityRefusalCode('AGENT_NET_CLOSED_4410');
-              if (code !== null) {
-                this.options.onIdentityRefused?.(message);
-                return 1006;
-              }
-              return 1006;
+              return code === null ? 1006 : this.identityRefusalCode(message);
             }));
             const confirmedCode = await refusal;
             if (confirmedCode === 'DEVICE_REVOKED') throw Object.assign(new Error('DEVICE_REVOKED'), { code: 'DEVICE_REVOKED' });
@@ -1734,7 +1730,8 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     this.close(this.identityRefusalCode(reason));
   }
   private identityRefusalCode(reason: string): number {
-    return this.options.onIdentityRefused?.(reason) === true ? 1006 : 4410;
+    const handled = this.options.onIdentityRefused?.(reason) === true;
+    return reason === 'AGENT_NET_CLOSED_4410' && !handled ? 4410 : 1006;
   }
   private async confirmRevocation(): Promise<'DEVICE_REVOKED' | 'PROOF_INVALID' | 'CERTIFICATE_INVALID' | 'DEVICE_UNKNOWN' | null> {
     try { await this.options.client.directory?.(AbortSignal.timeout(3_000)); }
