@@ -390,6 +390,7 @@ export function UserMessageEditBox({
 
   return (
     <div
+      data-user-message-edit=""
       className={cn(
         ownBubble && 'chat-own-bubble',
         'w-full rounded-xl',

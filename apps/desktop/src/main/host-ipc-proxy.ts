@@ -203,6 +203,11 @@ const SHARED_PREFS_V2_CHANNELS = [
   'maker:hook-control:shared-prefs-set',
 ];
 
+const DISCARD_V2_CHANNELS = new Set([
+  'git-review:discard-all',
+  'git-review:discard-file',
+]);
+
 const HOST_STOPPING = 'host_stopping';
 const STARTUP_AUTO_RESUME_SUMMARY = 'local-db:sessions:startup-auto-resume-summary';
 
@@ -928,6 +933,30 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         entry = extended;
       }
     }
+    if (DISCARD_V2_CHANNELS.has(entry.channel)) {
+      const extended = findHostIpcEntry(`${entry.channel}:v2`);
+      if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
+        entry = extended;
+      } else {
+        const payload = args[0] as {
+          expectedRepoRoot?: unknown;
+          ignoreWhitespace?: unknown;
+          targets?: Array<Record<string, unknown>>;
+        } | undefined;
+        const hasV2Fields = Boolean(
+          payload && typeof payload === 'object' && (
+            payload.expectedRepoRoot !== undefined ||
+            payload.ignoreWhitespace !== undefined ||
+            (Array.isArray(payload.targets) && payload.targets.some(
+              target => target && typeof target === 'object' && target.expected !== undefined,
+            ))
+          ),
+        );
+        if (hasV2Fields) {
+          throw unsupported(extended ?? entry);
+        }
+      }
+    }
     if (isModelPageChannel(entry.channel) && [MODEL_PAGE, CANCEL_MODEL_PAGE].some(channel =>
       offered.get(channel) !== hostIpcFingerprint(findHostIpcEntry(channel)!) || mismatched.has(channel))) throw unsupported(entry);
     const fingerprint = hostIpcFingerprint(entry);
@@ -1024,6 +1053,13 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           lifetime.writableSelections = takeClientDirectorySelections({
             instance, document: document.wireId, sessionId: wireArgs[0], owner,
           }, caller.signal, wireArgs[1]);
+        } else if (entry.channel === 'local-db:sessions:create:v2') {
+          const { id, writableDirs } = wireArgs[0] as { id?: unknown; writableDirs?: unknown };
+          if (typeof id === 'string' && Array.isArray(writableDirs)) {
+            lifetime.writableSelections = takeClientDirectorySelections({
+              instance, document: document.wireId, sessionId: id, owner,
+            }, caller.signal, writableDirs);
+          }
         } else if (entry.channel === 'local-db:session-import:relocate') {
           const request = wireArgs[0] as { sessionId?: unknown; workingDir?: unknown } | null;
           if (request && typeof request.sessionId === 'string' && typeof request.workingDir === 'string') {

@@ -7523,7 +7523,7 @@ SECTION 2: npm packages (1496 packages)
 - node-domexception@1.0.0 — MIT — https://github.com/jimmywarting/node-domexception
 - node-fetch@2.7.0 — MIT — https://github.com/bitinn/node-fetch
 - node-fetch@3.3.2 — MIT — https://github.com/node-fetch/node-fetch
-- node-forge@1.4.4 — BSD-3-Clause — https://github.com/digitalbazaar/forge
+- node-forge@1.5.0 — BSD-3-Clause — https://github.com/digitalbazaar/forge
 - node-int64@0.4.0 — MIT — https://github.com/broofa/node-int64
 - node-machine-id@1.1.12 — MIT — https://github.com/automation-stack/node-machine-id
 - node-pty@1.2.0-beta.15 — MIT — https://github.com/microsoft/node-pty
@@ -45940,7 +45940,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[532] Applies to: npm:node-forge@1.4.4
+[532] Applies to: npm:node-forge@1.5.0
 ------------------------------------------------------------------------------
 You may use the Forge project under the terms of either the BSD License or the
 GNU General Public License (GPL) Version 2.

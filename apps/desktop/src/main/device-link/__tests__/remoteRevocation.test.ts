@@ -10,7 +10,7 @@ import { expect, it, vi } from 'vitest';
 import * as deviceLink from '@cindy/device-link';
 import { DeviceLinkError, providerShareHostPeer, type InvokeResultPayload } from '@cindy/device-link';
 import { routeLinkCloseForReopen } from '../transportTimeoutReopen';
-import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isMemberLinkInvoke, recoverMemberInboundLink, requiresSessionLink, MEMBER_LINK_NOT_OPEN_MESSAGE } from '../linkRecovery';
+import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isCompanionLiveRead, isMemberLinkInvoke, recoverCompanionRead, recoverMemberInboundLink, requiresSessionLink, COMPANION_LINK_NOT_OPEN_MESSAGE, MEMBER_LINK_NOT_OPEN_MESSAGE } from '../linkRecovery';
 
 const source = ts.createSourceFile('index.ts', readFileSync(new URL('../index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
 const entries = new Set([
@@ -47,14 +47,14 @@ function setup(daemon: boolean, supportsOutboundPreSendCheck = true) {
   const deps = {
     ...deviceLink,
     routeLinkCloseForReopen, primaryPeerRestartObserver: { onLinkClose() {} }, handleProviderMetadataSourcePush() {},
-    ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isMemberLinkInvoke, recoverMemberInboundLink, requiresSessionLink,
+    ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isCompanionLiveRead, isMemberLinkInvoke, recoverCompanionRead, recoverMemberInboundLink, requiresSessionLink,
     readDeviceLinkSettings: () => settings, activeOwnerScopeKey: vi.fn(() => 'owner'), isAppSessionBoundaryPending: () => false,
     acceptedHandshakeByPeer: new Map(), openLinkCloseEpochs: epochs, revokedByRemote: revoked, openLinkInFlight: new Map(), peerAccessRevision: 0,
     daemonOutboundLinks: new Set(), isDelegatedToLiveDaemon: () => daemon,
     getActiveRemoteDaemonBridge: () => bridge,
     openOutboundLinkViaRemoteDaemon: open, invokeOutboundViaRemoteDaemon: invoke, closeOutboundLinkViaRemoteDaemon: vi.fn(),
     client: { openLink: open, invoke, isLinkReady: () => false, needsLinkRecovery: () => false, isOutboundExplicitlyClosed: () => false },
-    ensureOnlineForRequest: online, assertNotStandby() {}, assertBackgroundLinkAccepted() {}, responsivenessTracker: null,
+    canUpgradeLinkedShareBackgroundLink: () => false, ensureOnlineForRequest: online, assertNotStandby() {}, assertBackgroundLinkAccepted() {}, responsivenessTracker: null,
     invokeProviderMetadataContinuity: (_id: string, _channel: string, _args: unknown[], run: () => unknown) => run(),
     resolveRemoteAgentTargetWhenReady: vi.fn(async (id: string) => id), tryPeerInvoke: async () => null,
     isShareAvailabilityRead: () => false, resolveRemoteInvokeTimeoutMs: () => undefined,
@@ -229,6 +229,98 @@ it.each([false, true])('stops new automatic work after remote revocation, retain
   await h.api.openRemoteLink('host', { explicit: true });
   expect(h.revoked.has('host')).toBe(false);
   await expect(h.read()).resolves.toMatchObject({ ok: true });
+});
+
+const detachedCompanion = { ok: false, error: { code: 'LINK_NOT_OPEN', message: COMPANION_LINK_NOT_OPEN_MESSAGE } } as const;
+const companionList = [{ version: deviceLink.COMPANION_LIVE_VERSION, kind: 'list' }];
+
+it.each([false, true])('shares one handshake for concurrent detached companion reads and retries each only once (daemon=%s)', async daemon => {
+  const h = setup(daemon);
+  await h.api.openRemoteLink('host');
+  h.open.mockClear();
+  h.deps.client.isLinkReady = () => true;
+  const fresh = { ok: true, result: { companions: [] } } as const;
+  h.invoke.mockResolvedValueOnce(detachedCompanion).mockResolvedValueOnce(detachedCompanion)
+    .mockResolvedValueOnce(fresh).mockResolvedValueOnce(detachedCompanion);
+  const read = (args: unknown[]) => h.api.remoteBackgroundInvoke('host', deviceLink.COMPANION_LIVE_CHANNEL, args);
+  const history = [{ ...companionList[0], kind: 'history', companionId: 'bot' }];
+  const results = await Promise.all([read(companionList), read(history)]);
+  expect(results).toEqual(expect.arrayContaining([fresh, detachedCompanion]));
+  expect(h.open).toHaveBeenCalledOnce();
+  expect(h.invoke.mock.calls.map(([, payload]) => payload)).toEqual([companionList, history, companionList, history]
+    .map(args => ({ channel: deviceLink.COMPANION_LIVE_CHANNEL, args })));
+});
+
+it.each(['revoked', 'disabled', 'account', 'replaced', 'closed', 'cancelled'] as const)(
+  'does not deliver a late companion read after the target was %s', async transition => {
+    const h = setup(false);
+    await h.api.openRemoteLink('host');
+    h.deps.client.isLinkReady = () => true;
+    const cancel = new AbortController();
+    const read = () => h.api.remoteBackgroundInvoke('host', deviceLink.COMPANION_LIVE_CHANNEL, companionList, {
+      cancelWait: cancel.signal,
+    });
+    h.invoke.mockResolvedValueOnce(detachedCompanion).mockImplementationOnce(async () => {
+      if (transition === 'revoked') h.revoke();
+      if (transition === 'disabled') h.settings.disabledControlDeviceIds.push('host');
+      if (transition === 'account') h.deps.activeOwnerScopeKey.mockReturnValue('new');
+      if (transition === 'replaced') await h.api.openRemoteLink('host');
+      if (transition === 'closed') h.deps.openLinkCloseEpochs.set('host', 1);
+      if (transition === 'cancelled') cancel.abort();
+      return { ok: true, result: 'private' };
+    });
+    await expect(read()).rejects.toThrow();
+    expect(h.invoke).toHaveBeenCalledTimes(2);
+  },
+);
+
+it('waits before retrying a failed companion handshake and never reopens on an obsolete reply', async () => {
+  const h = setup(false);
+  await h.api.openRemoteLink('host');
+  h.deps.client.isLinkReady = () => true;
+  h.open.mockClear();
+  const reply = [{ version: deviceLink.COMPANION_LIVE_VERSION, kind: 'reply', companionId: 'bot' }];
+  const read = () => h.api.remoteBackgroundInvoke('host', deviceLink.COMPANION_LIVE_CHANNEL, reply);
+  const now = vi.spyOn(performance, 'now').mockReturnValue(100);
+  try {
+    h.invoke.mockResolvedValue(detachedCompanion);
+    h.open.mockRejectedValueOnce(new DeviceLinkError('NOT_CONNECTED', 'offline'));
+    await expect(read()).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+    await expect(read()).resolves.toEqual(detachedCompanion);
+    expect(h.open).toHaveBeenCalledOnce();
+    now.mockReturnValue(3100);
+    h.invoke.mockResolvedValueOnce(detachedCompanion).mockResolvedValueOnce({ ok: true, result: 'new' });
+    await expect(read()).resolves.toEqual({ ok: true, result: 'new' });
+    h.invoke.mockImplementationOnce(async () => {
+      h.deps.acceptedHandshakeByPeer.set('host', {});
+      return detachedCompanion;
+    });
+    await expect(read()).resolves.toEqual(detachedCompanion);
+    expect(h.open).toHaveBeenCalledTimes(2);
+  } finally {
+    now.mockRestore();
+  }
+});
+
+it('does not reopen for other refusals, unknown operations, missing handshakes or scoped peers', async () => {
+  const h = setup(false);
+  h.deps.client.isLinkReady = () => true;
+  h.invoke.mockResolvedValue(detachedCompanion);
+  const read = (args: unknown[], peer = 'host') => h.api.remoteInvoke(peer, deviceLink.COMPANION_LIVE_CHANNEL, args);
+  await expect(read(companionList)).resolves.toEqual(detachedCompanion);
+  await h.api.openRemoteLink('host');
+  h.open.mockClear();
+  for (const result of [denied, { ok: false, error: { code: 'LINK_NOT_OPEN', message: MEMBER_LINK_NOT_OPEN_MESSAGE } } as const]) {
+    h.invoke.mockResolvedValueOnce(result);
+    await expect(read(companionList)).resolves.toEqual(result);
+  }
+  await expect(read([{ version: 1, kind: 'write' }])).resolves.toEqual(detachedCompanion);
+  await expect(read([{ version: 2, kind: 'list' }])).resolves.toEqual(detachedCompanion);
+  const scoped = providerShareHostPeer('share', 'host');
+  h.deps.acceptedHandshakeByPeer.set(scoped, {});
+  await expect(read(companionList, scoped)).resolves.toEqual(detachedCompanion);
+  expect(h.open).not.toHaveBeenCalled();
+  expect(h.invoke).toHaveBeenCalledTimes(6);
 });
 
 it.each([false, true])('does not reopen for a late member recovery reply after revocation (daemon=%s)', async daemon => {

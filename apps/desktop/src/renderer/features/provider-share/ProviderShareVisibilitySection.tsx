@@ -27,7 +27,7 @@ export function ProviderShareVisibilitySection({
   deviceId?: string;
 }) {
   const { t } = useTranslation();
-  const usageDescriptionId = useId();
+  const descriptionId = useId();
   useOptionalAuthUser();
   const owner = getDataOwnerGeneration();
   const [view, setView] = useState<ProviderShareVisibility | null>(null);
@@ -132,15 +132,15 @@ export function ProviderShareVisibilitySection({
             key={key}
             title={t(`providerShare.insights.allow${key === 'quota' ? 'Quota' : 'Usage'}`)}
             hint={
-              key === 'usage' ? (
-                <span id={usageDescriptionId}>
-                  {t('providerShare.insights.allowUsageDescription')}
-                </span>
-              ) : undefined
+              <span id={`${descriptionId}-${key}`}>
+                {key === 'usage'
+                  ? t('providerShare.insights.allowUsageDescription')
+                  : t('providerShare.insights.allowQuotaDescription')}
+              </span>
             }
             trailing={
               <Switch
-                aria-describedby={key === 'usage' ? usageDescriptionId : undefined}
+                aria-describedby={`${descriptionId}-${key}`}
                 checked={currentView?.[key] === true}
                 disabled={!currentView || busy}
                 aria-label={t(`providerShare.insights.allow${key === 'quota' ? 'Quota' : 'Usage'}`)}

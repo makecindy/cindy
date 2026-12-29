@@ -16,6 +16,7 @@ import { accountUsageLimitFromWindows, claudeAccountUsageLimit } from '../../sha
 import type { ProviderGroupMember, ProviderGroupMemberQuota } from '../../shared/providerGroup.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { parseProviderShareInsights } from '../../shared/providerShareInsights.js';
+import { PROVIDER_GROUP_FAILURE_COOLDOWN_MS } from './cooling.js';
 
 export const PROVIDER_GROUP_USAGE_MAX_AGE_MS = 10 * 60_000;
 export const PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS = 1_500;
@@ -281,6 +282,7 @@ interface ProviderGroupShareQuotaAccount {
 
 export interface ProviderGroupShareQuotaSnapshot extends ProviderGroupShareQuotaAccount {
   otherAccounts?: ProviderGroupShareQuotaAccount[];
+  completeSingleAccount?: true;
   providerKind?: 'claude' | 'openai' | 'other';
 }
 
@@ -326,6 +328,8 @@ export function providerGroupShareQuotaFromInsights(
   const [best, ...rest] = candidates;
   return best ? {
     ...best.account,
+    ...(options?.providerKind === 'claude' && !view.quota.group && !view.quota.partial && view.quota.accounts.length === 1
+      ? { completeSingleAccount: true } : {}),
     ...(options?.providerKind !== 'openai' && rest.length > 0 ? { otherAccounts: rest.map(candidate => candidate.account) } : {}),
     ...(options?.providerKind ? { providerKind: options.providerKind } : {}),
   } : null;
@@ -340,7 +344,12 @@ export function providerGroupShareQuotaSnapshot(raw: unknown, now: number): Prov
   if (!best) return null;
   const providerKind = value.providerKind === 'claude' || value.providerKind === 'openai' || value.providerKind === 'other'
     ? value.providerKind : undefined;
-  return { ...best, ...(rest.length > 0 ? { otherAccounts: rest } : {}), ...(providerKind ? { providerKind } : {}) };
+  return {
+    ...best,
+    ...(rest.length > 0 ? { otherAccounts: rest } : {}),
+    ...(providerKind ? { providerKind } : {}),
+    ...(value.completeSingleAccount === true && !value.otherAccounts ? { completeSingleAccount: true } : {}),
+  };
 }
 
 function shareQuotaAccountSnapshot(raw: unknown, now: number): ProviderGroupShareQuotaAccount | null {
@@ -381,22 +390,50 @@ function sharedClaudeAccountState(account: ProviderGroupShareQuotaAccount, model
   const state = quotaWindowsScheduleState(account.windows, now);
   const scopedLeft = scoped ? liveWindowLeft(scoped.utilization, scoped.resetsAt ? scoped.resetsAt * 1000 : null, now) : null;
   const minWindowLeft = tightestLeft([state.minWindowLeft ?? null, scopedLeft]);
-  return { ...state, ...(minWindowLeft !== null ? { minWindowLeft } : {}), ...limit };
+  return { state: { ...state, ...(minWindowLeft !== null ? { minWindowLeft } : {}), ...limit }, scopedLeft };
+}
+
+function singleClaudeQuotaCycleChanged(
+  account: ProviderGroupShareQuotaAccount, model: string, now: number, resetAtMs: number, reportedAt: number,
+): boolean {
+  if (account.updatedAt < reportedAt + PROVIDER_GROUP_FAILURE_COOLDOWN_MS || account.updatedAt > now
+    || !claudeModelFamily(model) || account.windows.length !== 2) return false;
+  const session = account.windows.find(w => w.windowMs === FIVE_HOURS_MS);
+  const week = account.windows.find(w => w.windowMs === WEEK_MS);
+  if (!session?.resetAtMs || !week?.resetAtMs || session.usedPercent >= 100 || week.usedPercent >= 100
+    || session.resetAtMs <= now || session.resetAtMs > account.updatedAt + FIVE_HOURS_MS
+    || week.resetAtMs > account.updatedAt + WEEK_MS) return false;
+  const scoped = matchScopedWindowForModel(account.scoped, model);
+  if (scoped && (scoped.utilization >= 100 || !scoped.resetsAt || scoped.resetsAt * 1000 <= now)) return false;
+  return session.resetAtMs + FIVE_HOURS_MS < resetAtMs && resetAtMs + FIVE_HOURS_MS < week.resetAtMs;
 }
 
 export function sharedClaudeQuotaConfirmsReplacement(
   raw: ProviderGroupShareQuotaSnapshot | null | undefined, model: string, now: number, resetAtMs: number, reportedAt: number,
 ): boolean {
   const snapshot = providerGroupShareQuotaSnapshot(raw, now);
-  if (snapshot?.providerKind !== 'claude' || !snapshot.otherAccounts?.length) return false;
+  if (snapshot?.providerKind !== 'claude') return false;
+  if (!snapshot.otherAccounts?.length) {
+    return snapshot.completeSingleAccount === true && singleClaudeQuotaCycleChanged(snapshot, model, now, resetAtMs, reportedAt);
+  }
   let matched = false;
   let replacement = false;
+  const longCooldown = resetAtMs - reportedAt > PROVIDER_GROUP_FAILURE_COOLDOWN_MS;
+  let healthyAccounts = 0;
   for (const account of [snapshot, ...snapshot.otherAccounts]) {
     if (account.updatedAt <= reportedAt || account.updatedAt > now) continue;
-    const state = sharedClaudeAccountState(account, model, now);
-    if (state.limited && state.resetAtMs === resetAtMs) matched = true;
-    if (!state.limited && (state.minWindowLeft ?? 0) > 0
-      && account.windows.some(w => !isShortWindowMs(w.windowMs) && (w.resetAtMs === null || w.resetAtMs > now))) replacement = true;
+    const { state, scopedLeft } = sharedClaudeAccountState(account, model, now);
+    if (state.limited) {
+      if (state.resetAtMs === resetAtMs) matched = true;
+    } else if ((state.minWindowLeft ?? 0) > 0) {
+      const live = account.windows.filter(w => w.resetAtMs === null || w.resetAtMs > now);
+      if (!live.some(w => !isShortWindowMs(w.windowMs))) continue;
+      replacement = true;
+      if (longCooldown && live.some(w => isShortWindowMs(w.windowMs))) {
+        healthyAccounts++;
+        if ((scopedLeft ?? 0) > 0 || healthyAccounts >= 2) return true;
+      }
+    }
     if (matched && replacement) return true;
   }
   return false;
@@ -422,7 +459,7 @@ export function providerGroupMemberUsageState(
     let nextReset: number | null = null;
     let best: typeof state | undefined;
     for (const account of [snapshot, ...(snapshot.otherAccounts ?? [])]) {
-      const candidate = sharedClaudeAccountState(account, model, now);
+      const candidate = sharedClaudeAccountState(account, model, now).state;
       if (!candidate.limited) {
         if (!best || (candidate.minWindowLeft ?? -1) > (best.minWindowLeft ?? -1)) best = candidate;
       } else if (candidate.resetAtMs !== null) {

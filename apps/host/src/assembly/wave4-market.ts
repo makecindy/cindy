@@ -24,11 +24,13 @@ declare module './family-ports.js' {
 
 const commands = [
   'plugin-market:consume-removal-notice', 'plugin-market:install', 'plugin-market:install-local-share',
+  'plugin-market:organization-previews',
   'plugin-market:snapshot', 'plugin-market:query', 'plugin-market:lookup', 'plugin-market:recommendations',
   'plugin-market:pending-updates',
-  'plugin-market:detail', 'plugin-market:review-target', 'plugin-market:reviews', 'plugin-market:reviews:v2', 'plugin-market:reviews:v3', 'plugin-market:my-review',
+  'plugin-market:feedback', 'plugin-market:feedback-write',
+  'plugin-market:detail', 'plugin-market:review-target', 'plugin-market:reviews', 'plugin-market:reviews:v2', 'plugin-market:reviews:v3', 'plugin-market:reviews:v4', 'plugin-market:my-review',
   'plugin-market:put-my-review', 'plugin-market:local-icons', 'plugin-market:local-share-detail',
-  'plugin-market:prepare-share', 'plugin-market:prepare-local-share', 'plugin-market:release-local-share',
+  'plugin-market:public-share-preview', 'plugin-market:prepare-share', 'plugin-market:prepare-local-share', 'plugin-market:release-local-share',
 ] as const;
 type MarketCommand = typeof commands[number];
 
@@ -171,20 +173,37 @@ export const wave4MarketFamily = {
       'result.counts': { all: 'required', public: 'required', organization: 'required', personal: 'required', custom: 'required',
         official: 'optional', community: 'optional', organizationAdopted: 'optional' } satisfies ResultFields<NonNullable<PluginMarketPage['counts']>>,
     },
+    'plugin-market:feedback': {
+      'result[]': { id: 'required', pluginId: 'required', revision: 'required', kind: 'required',
+        name: 'optional', text: 'optional', version: 'optional', stars: 'optional', updatedAt: 'optional',
+        stamp: 'optional', canReply: 'optional', thread: 'optional',
+      } satisfies ResultFields<import('@cindy/plugin-protocol').ReviewFeedback>,
+      'result[].thread': { revision: 'required', highlights: 'optional', items: 'required',
+        before: 'optional', after: 'optional',
+      } satisfies ResultFields<import('@cindy/plugin-protocol').ReviewThread>,
+      'result[].thread.items[]': { id: 'required', cursor: 'required', role: 'required', status: 'required',
+        text: 'required', time: 'required', anonymous: 'optional', author: 'optional', lead: 'optional',
+      } satisfies ResultFields<import('@cindy/plugin-protocol').ReviewMessage>,
+    },
     'plugin-market:review-target': {
       result: { pluginId: 'required', serverRoot: 'required', ownerKey: 'required', installedVersion: 'required',
         canReadOwnReview: 'optional' } satisfies ResultFields<PluginReviewTarget>,
     },
     'plugin-market:reviews': {
-      result: { items: 'required', nextCursor: 'required', summary: 'required' } satisfies ResultFields<Omit<PluginReviewsPage, 'textCount'>>,
+      result: { items: 'required', nextCursor: 'required', summary: 'required' } satisfies ResultFields<Omit<PluginReviewsPage, 'textCount' | 'unrepliedCount'>>,
       'result.items[]': review, 'result.items[].author': author, ...summary,
     },
     'plugin-market:reviews:v2': {
-      result: { items: 'required', nextCursor: 'required', summary: 'required', textCount: 'optional' } satisfies ResultFields<PluginReviewsPage>,
+      result: { items: 'required', nextCursor: 'required', summary: 'required', textCount: 'optional' } satisfies ResultFields<Omit<PluginReviewsPage, 'unrepliedCount'>>,
       'result.items[]': review, 'result.items[].author': author, ...summary,
     },
     'plugin-market:reviews:v3': {
-      result: { items: 'required', nextCursor: 'required', summary: 'required', textCount: 'optional' } satisfies ResultFields<PluginReviewsPage>,
+      result: { items: 'required', nextCursor: 'required', summary: 'required', textCount: 'optional' } satisfies ResultFields<Omit<PluginReviewsPage, 'unrepliedCount'>>,
+      'result.items[]': { ...review, isMine: 'optional' } satisfies ResultFields<PluginReviewsPage['items'][number]>,
+      'result.items[].author': author, ...summary,
+    },
+    'plugin-market:reviews:v4': {
+      result: { items: 'required', nextCursor: 'required', summary: 'required', textCount: 'optional', unrepliedCount: 'optional' } satisfies ResultFields<PluginReviewsPage>,
       'result.items[]': { ...review, isMine: 'optional' } satisfies ResultFields<PluginReviewsPage['items'][number]>,
       'result.items[].author': author, ...summary,
     },
@@ -195,6 +214,12 @@ export const wave4MarketFamily = {
     'plugin-market:put-my-review': {
       result: { review: 'required', summary: 'required' } satisfies ResultFields<PutMyPluginReviewResponse>,
       ...own, ...summary,
+    },
+    'plugin-market:organization-previews': {
+      'result[]': { pluginId: 'required', name: 'required', description: 'required', icon: 'optional' } satisfies ResultFields<import('@cindy/maker-shared/botGroupChat').GroupPluginPreview>,
+    },
+    'plugin-market:public-share-preview': {
+      result: { pluginId: 'required', name: 'required', description: 'required', icon: 'optional' } satisfies ResultFields<import('@cindy/maker-shared/botGroupChat').GroupPluginPreview>,
     },
     'plugin-market:local-share-detail': {
       result: localShareSnapshotFields,

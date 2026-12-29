@@ -881,6 +881,27 @@ it('offers sole human owner one-step leave-and-dissolve even when their own comp
   expect(row(key('manage'))).toBeTruthy();
 });
 
+it('requires a new selection if the chosen successor leaves before confirmation', async () => {
+  const initial = group(true);
+  const peers = ['u1', 'u2'].map(actorId => ({
+    actorId, botId: actorId, actorKind: 'human' as const, name: actorId, avatar: '', avatarColor: 'blue',
+    status: 'active' as const, isOwned: false, role: 'member' as const,
+  }));
+  const { update } = renderAt({ ...initial, members: [...initial.members, ...peers] });
+  fireEvent.click(row(LEAVE));
+  fireEvent.click(await screen.findByTestId('chat-group-transfer-candidate-u2'));
+  update({ ...initial, members: [...initial.members, peers[0]!] });
+  const confirm = screen.getByTestId('chat-group-transfer-leave-confirm');
+  expect(confirm.hasAttribute('disabled')).toBe(true);
+  fireEvent.click(confirm);
+  expect(mocks.manage).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByTestId('chat-group-transfer-candidate-u1'));
+  fireEvent.click(confirm);
+  await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({
+    groupId: 'room', action: { type: 'member', actorId: 'me', action: 'leave', transferToActorId: 'u1' },
+  }));
+});
+
 it('lets an owner with other human members transfer ownership and leave in one dialog step, defaulting to admin', async () => {
   const peerMember = { actorId: 'u1', botId: 'u1', actorKind: 'human' as const, name: 'Early Member', avatar: '', avatarColor: 'blue', status: 'active' as const, isOwned: false, role: 'member' as const };
   const peerAdmin = { actorId: 'u2', botId: 'u2', actorKind: 'human' as const, name: 'Group Admin', avatar: '', avatarColor: 'green', status: 'active' as const, isOwned: false, role: 'admin' as const };

@@ -1,5 +1,6 @@
 import type { AgentDeps } from '@cindy/maker-core';
 import { isClaudeSubscriptionProvider, type Catalog } from '@cindy/model-providers';
+import { resolveRouteContextWindowBounds, resolveShareClientDefaultWindow } from '../../shared/sessionContextWindow.js';
 
 import { readModelContextLimit, resolveModelCompactionPct } from './model-context-limit-store.js';
 import {
@@ -132,11 +133,16 @@ export type PiModelResolvers = Required<Pick<AgentDeps, 'resolveModelContextLimi
 export function createPiModelResolvers(ports: EngineModelResolverPorts): PiModelResolvers {
   const { getCatalog, resolveContextProviderId } = ports;
   return {
-    resolveModelContextLimit: (providerId, modelId) => {
+    resolveModelContextLimit: (providerId, modelId, options) => {
       const catalog = getCatalog();
       const source = resolveContextProviderId(catalog, 'pi', providerId, modelId);
-      return source ? readModelContextLimit('pi', source, modelId)
-        ?? resolveModelDefaultContextWindow(catalog, 'pi', source, modelId) : null;
+      if (!source) return null;
+      const limit = readModelContextLimit('pi', source, modelId);
+      if (options?.hostedGuest) {
+        const bounds = resolveRouteContextWindowBounds(catalog, 'pi', source, modelId, 'share');
+        if (bounds) return resolveShareClientDefaultWindow(limit, bounds.defaultWindow, bounds.maxWindow);
+      }
+      return limit ?? resolveModelDefaultContextWindow(catalog, 'pi', source, modelId);
     },
     resolveModelCompactionPct: (providerId, modelId) => {
       const source = resolveContextProviderId(getCatalog(), 'pi', providerId, modelId);

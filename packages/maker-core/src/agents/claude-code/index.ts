@@ -5,7 +5,7 @@ import { claudeProfileSessionStore } from './profile-session-store.js';
 import { claudeToolLifecycleHooks } from './tool-lifecycle-hooks.js';
 import { claudeNativeRecoveryHooks } from './native-recovery-hooks.js';
 import { promises as fs } from 'node:fs';
-import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -62,6 +62,7 @@ import {
   AgentNotAuthenticatedError,
   AgentStartupStoppedError,
   AgentStartupCleanupPendingError,
+  TurnDispatchRejectedError,
   TurnPermissionPolicyUnsupportedError,
   PINNED_SKILL_INVOCATION,
   ASYNC_QUESTION_ANSWER,
@@ -81,7 +82,7 @@ import {
 } from '../base-agent.js';
 import { preparePinnedClaudeSkillInvocation } from './pinned-skill-invocation.js';
 import { isBotMcpServerAllowed } from '../shared/bot-runtime-policy.js';
-import { SYSTEM_PROMPT_APPEND as MAKER_SYSTEM_PROMPT_APPEND } from './system-prompt-append.js';
+import { ORCA_DISCOVERY_PROMPT, SYSTEM_PROMPT_APPEND as MAKER_SYSTEM_PROMPT_APPEND } from './system-prompt-append.js';
 import { loadMemoryContext } from '../../memory/context.js';
 import { resolveMemoryScopeKey } from '../../memory/scope-resolver.js';
 import type {
@@ -179,7 +180,7 @@ import {
   type AutoReviewDecision,
 } from '../shared/auto-review-decision.js';
 import type { LinkedRead, ReviewableAction } from '../shared/auto-review.js';
-import { findLinkedReads } from '../shared/linked-reads.js';
+import { findLinkedReads, locateOnHost } from '../shared/linked-reads.js';
 import {
   resolveAgentCredentialMode,
   resolveEffectiveCredentialModeFromAuthSource,
@@ -917,6 +918,10 @@ const CAPABILITIES: Capabilities = {
   extraDirs: { supported: true },
   writableDirs: { supported: true },
 };
+
+const ORCA_COLLAB_PROMPT_MARKER = 'use start_team on cindy_orca';
+const ORCA_WORKER_DISCOVERY_PROMPT =
+  'When a Lead message ends with "(Queue note: ...)" and you need to read those queued Lead messages now, the cindy_orca tool steer_queued_message is not directly declared: call cindy_orca list_tools({name:"steer_queued_message"}) once for its schema, then call cindy_orca call_tool({name:"steer_queued_message", args:{queued_message_id}}). Use it only for queued Lead messages in your own queue; keep sending reports and questions to the Lead with orca_worker_bridge send_to_lead.';
 
 export class ClaudeCodeAgent extends BaseAgent {
   readonly kind = 'claude-code' as const;
@@ -1905,6 +1910,8 @@ export class ClaudeCodeAgent extends BaseAgent {
       }
       return token;
     };
+    const localToolSearch = () => opts.remoteHostId || hosted || opts[LOCAL_AGENT_CLIENT]
+      ? undefined : env.ENABLE_TOOL_SEARCH;
     const buildMcpProviderContext = (liveBuiltinPolicy: boolean): McpProviderContext => {
       const effectiveVendorOptions = liveBuiltinPolicy
         && !isolatedBotProfile(opts.botRuntimeProfile)
@@ -1917,6 +1924,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         : vo;
       const context: McpProviderContext = {
         agentKind: 'claude-code' as const,
+        claudeToolSearch: localToolSearch(),
         workingDir: opts.workingDir,
         ...((makerMemoryEnabled || opts.makerMemoryScopeKey) ? { memoryScopeKey } : {}),
         vendorOptions: effectiveVendorOptions,
@@ -1952,7 +1960,10 @@ export class ClaudeCodeAgent extends BaseAgent {
           continue;
         }
         const previous = appliedHostMcpServers.get(provider.name);
-        const explicitFingerprint = provider.getConfigFingerprint?.(context);
+        const explicitFingerprint = provider.getConfigFingerprint?.(context)
+          ?? (provider.compactWhenClaudeToolSearchDisabled
+            ? `sdk:${provider.name}:${providerIdentity(provider)}:${context.claudeToolSearch === 'false' ? 'hybrid' : 'full'}`
+            : undefined);
         if (
           previous
           && explicitFingerprint !== undefined
@@ -2397,6 +2408,35 @@ export class ClaudeCodeAgent extends BaseAgent {
       directorySensitive?: boolean;
     };
     const pendingInteractions = new Map<string, PendingEntry>();
+    const unapprovedActions = new Map<string, number>();
+    let unapprovedActionSequence = 0;
+    const clearUnapprovedActions = (through: number, sendOpts?: SendOptions): void => {
+      if (!isAutoReviewNewUserInput(sendOpts) || sendOpts?.[ASYNC_QUESTION_ANSWER]) return;
+      for (const [key, sequence] of unapprovedActions) {
+        if (sequence <= through) unapprovedActions.delete(key);
+      }
+    };
+    const permissionActionKeys = (toolName: string, input: unknown, action: ReviewableAction, boundPath?: string): string[] => {
+      let identities: unknown[][];
+      if ((action.kind === 'file-write' || (action.kind === 'read' && action.scope === 'file')) && action.path) {
+        const paths = (hosted ? hosted.pathPlatform ?? hosted.platform : process.platform) === 'win32' ? path.win32 : path.posix;
+        const cwd = hosted?.workingDir ?? opts.workingDir;
+        const requested = paths.resolve(cwd, action.path);
+        const executed = boundPath ? paths.resolve(cwd, boundPath) : requested;
+        const locations = hosted || opts.remoteHostId ? [requested, executed] : [requested, executed, locateOnHost(executed)];
+        identities = [...new Set(locations)].map((location) => [action.kind, location]);
+      } else if (action.kind === 'exec' && action.command) {
+        identities = [[action.kind, action.command]];
+      } else {
+        const params = { ...(input as Record<string, unknown> | null) };
+        if (!toolName.startsWith('mcp__')) delete params.description;
+        identities = [[toolName, params]];
+      }
+      return identities.map((identity) => createHash('sha256').update(JSON.stringify(identity, (_name, value: unknown) =>
+        value && typeof value === 'object' && !Array.isArray(value)
+          ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
+          : value)).digest('hex'));
+    };
 
     const CLAUDE_ASK_USER_QUESTION_DISMISSED_MESSAGE =
       'The question was dismissed before the user answered it. Do not assume an answer or proceed as if the user approved; ask again if needed or wait for the user.';
@@ -2409,7 +2449,7 @@ export class ClaudeCodeAgent extends BaseAgent {
 
     async function dispatchInteraction(
       req: InteractionRequest,
-      opts?: { directorySensitive?: boolean },
+      opts?: { directorySensitive?: boolean; actionKeys?: string[] },
     ): Promise<InteractionDecision> {
       if (!interactionResolver) {
         return safeDefaultDecision(req.kind, 'no_resolver_attached');
@@ -2418,7 +2458,13 @@ export class ClaudeCodeAgent extends BaseAgent {
       return new Promise<InteractionDecision>((resolve) => {
         const entry: PendingEntry = {
           kind: req.kind,
-          resolve,
+          resolve: (decision) => {
+            if (opts?.actionKeys && (decision.kind !== 'permission' || decision.behavior !== 'allow')) {
+              unapprovedActionSequence += 1;
+              for (const key of opts.actionKeys) unapprovedActions.set(key, unapprovedActionSequence);
+            }
+            resolve(decision);
+          },
           settled: false,
           ...(opts?.directorySensitive ? { directorySensitive: true } : {}),
           ...(req.kind === 'permission' && isAutoReviewUnavailableMetadata(req.metadata)
@@ -2430,7 +2476,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           if (entry.settled) return;
           entry.settled = true;
           pendingInteractions.delete(req.requestId);
-          resolve(d);
+          entry.resolve(d);
         };
         resolver(req)
           .then(finalize)
@@ -2662,6 +2708,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       let reviewedWritePath: string | null | undefined;
       let executionInput = input;
       const normalizedAction = normalizeBuiltinToolForAutoReview(toolName, input);
+      let oneTimeConfirmation = false;
       const mcpTarget = resolveMcpToolTarget(toolName, registeredMcpServerNames);
       const reviewInput = (mcpTarget && this.deps.getMcpToolApprovalEvidence?.({
         ...mcpTarget, toolParams: input,
@@ -2685,6 +2732,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         blockedPath: options.blockedPath,
       });
       executionInput = bindClaudeFileReadTarget(toolName, input, linkedReads, options.blockedPath);
+      const actionKeys = permissionActionKeys(toolName, input, normalizedAction, executionInput === input ? undefined : options.blockedPath);
       if (reviewPermissionMode === 'auto' || (mcpApprovalPolicy === 'auto-approve' && !turnPolicyForcePrompt)) {
         const writableRoots = [reviewWorkingDir, ...mutableWritableDirs].filter(
           (d): d is string => typeof d === 'string' && d.length > 0,
@@ -2743,7 +2791,9 @@ export class ClaudeCodeAgent extends BaseAgent {
         if (modeAfterReview !== reviewPermissionMode) {
           forcePrompt = true;
         } else if (!forcePrompt && autoDecision.verdict === 'allow') {
-          return { behavior: 'allow', updatedInput: executionInput };
+          if (!actionKeys.some((key) => unapprovedActions.has(key))) return { behavior: 'allow', updatedInput: executionInput };
+          oneTimeConfirmation = true;
+          forcePrompt = true;
         } else if (!forcePrompt && reviewPermissionMode === 'auto' && autoDecision.verdict === 'block') {
           return {
             behavior: 'deny',
@@ -2784,6 +2834,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           ...(options.blockedPath ? { blockedPath: options.blockedPath } : {}),
           ...(options.decisionReason ? { decisionReason: options.decisionReason } : {}),
           ...(options.agentID ? { agentID: options.agentID } : {}),
+          ...(oneTimeConfirmation ? { permissionScope: 'once' } : {}),
         },
       };
       const requestLogId = permissionRequest.requestId ? approvalLogId('request', permissionRequest.requestId) : '';
@@ -2799,7 +2850,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           unavailable: unavailableHandoff,
           reason: autoReviewAskReason,
         }), executionInput === input ? linkedReads : []),
-        { directorySensitive: directorySensitivePermission },
+        { directorySensitive: directorySensitivePermission, actionKeys },
       );
       logToolApproval(options.toolUseID, {
         stage: 'approval',
@@ -3338,6 +3389,21 @@ export class ClaudeCodeAgent extends BaseAgent {
     const bridgeStateActive = (): boolean =>
       queuedBridgeTurns > 0 || activeBridgeKind !== null || activeBridgeRewindResumeAt !== undefined;
     let q: Query;
+    const disconnectedQueries = new WeakSet<Query>();
+    function assertQueryAcceptsInput(): void {
+      if (disconnectedQueries.has(q)) throw new TurnDispatchRejectedError('Claude input queue is closed');
+    }
+    const userStopsInFlight = new WeakMap<Query, { count: number; recheck?: () => void }>();
+    function beginUserStop(query: Query): () => void {
+      const stops = userStopsInFlight.get(query) ?? { count: 0 };
+      stops.count++;
+      userStopsInFlight.set(query, stops);
+      return () => {
+        if (--stops.count) return;
+        userStopsInFlight.delete(query);
+        stops.recheck?.();
+      };
+    }
     const modelUsageStartsAtZeroQueries = new WeakSet<Query>();
     const resumedStartupQueries = new WeakSet<Query>();
     function restoreBridgeAutoCompactSnapshot(reason: string): void {
@@ -3521,7 +3587,7 @@ export class ClaudeCodeAgent extends BaseAgent {
     }
 
     function triggerAutoCompactIfNeeded(origin: 'idle' | 'bridge' = 'idle'): boolean {
-      if (closed || turnInFlight) return false;
+      if (closed || turnInFlight || disconnectedQueries.has(q)) return false;
       if (!autoCompactController?.shouldCompactNow()) return false;
       const snapshot = autoCompactController.getLatestSnapshot();
       const threshold = autoCompactController.getCurrentThresholdPct();
@@ -4418,6 +4484,16 @@ export class ClaudeCodeAgent extends BaseAgent {
           ...thinkingOpts,
           pathToClaudeCodeExecutable: binaryPath,
           systemPrompt: (() => {
+            const userPrompt = reviewMode || isolatedBotProfile(opts.botRuntimeProfile) ? undefined : opts.userPrompt;
+            const compactOrca = !reviewMode && localToolSearch() === 'false'
+              && appliedHostMcpServers.get('cindy_orca')?.provider.compactWhenClaudeToolSearchDisabled;
+            const compactOrcaLead = compactOrca && vo.orcaRole === 'lead';
+            const compactOrcaWorker = compactOrca && vo.orcaRole === 'worker';
+            const compactOrcaOrdinary = compactOrca && !vo.orcaRole && !isolatedBotProfile(opts.botRuntimeProfile)
+              && userPrompt?.includes(ORCA_COLLAB_PROMPT_MARKER) === true;
+            const orcaDiscovery = compactOrcaLead || compactOrcaOrdinary
+              ? ORCA_DISCOVERY_PROMPT
+              : compactOrcaWorker ? ORCA_WORKER_DISCOVERY_PROMPT : undefined;
             const appendParts = {
               answerDeliveryPrompt: reviewMode ? undefined : this.deps.runtimeConfig.answerDeliveryPrompt,
               makerMemoryRules,
@@ -4428,7 +4504,9 @@ export class ClaudeCodeAgent extends BaseAgent {
               botProfileContextPrompt:
                 reviewMode ? undefined : opts.botProfileContextPrompt,
               botUserProfilePrompt: reviewMode ? undefined : opts.botUserProfilePrompt,
-              userPrompt: reviewMode || isolatedBotProfile(opts.botRuntimeProfile) ? undefined : opts.userPrompt,
+              userPrompt: orcaDiscovery
+                ? [userPrompt, orcaDiscovery].filter(Boolean).join('\n')
+                : userPrompt,
               ...(hosted ? { deviceHostedNote: deviceHostedClaudeNote(hosted, opts.workingDir) } : {}),
             };
             const appendText = buildClaudeSystemPromptAppend(appendParts);
@@ -4506,6 +4584,14 @@ export class ClaudeCodeAgent extends BaseAgent {
                       ? () => this.deps.trackCcDebugFile?.(ccDebugFile, opts.sessionId) ?? (() => {})
                       : undefined,
                     onStderr: vo.onStderrLine as ((line: string) => void) | undefined,
+                    onStdoutEnd: () => disconnectedQueries.add(query),
+                    shouldTerminateAfterStdoutEnd: (recheck) => {
+                      if (closed || querySignal.aborted || canceledBridgeQueries.has(query)) return false;
+                      const stops = userStopsInFlight.get(query);
+                      if (!stops) return true;
+                      stops.recheck = recheck;
+                      return false;
+                    },
                     onExit: (observation) => {
                       if (checkoutExit) {
                         checkoutProcessExits.delete(checkoutExit.promise);
@@ -4520,7 +4606,9 @@ export class ClaudeCodeAgent extends BaseAgent {
                         abortRequested,
                         sessionId: opts.sessionId ?? null,
                       };
-                      if (signal !== null && !abortRequested) {
+                      if (observation.stdoutDisconnected) {
+                        log.warn('Claude Code process exited after stdout disconnected', details);
+                      } else if (signal !== null && !abortRequested) {
                         log.warn('Claude Code SDK process exited after an unrequested signal', details);
                       } else {
                         log.info('Claude Code SDK process exited', details);
@@ -4891,6 +4979,7 @@ export class ClaudeCodeAgent extends BaseAgent {
     let activeContinuationId: number | null = null;
     let continuationCancellationGeneration: number | null = null;
     let stopTerminalEmittedGeneration: number | null = null;
+    let turnStop: { generation: number; pending: number; confirmed: number; rejected: boolean; turnEnded: boolean } | null = null;
     let continuationCancellationRequiresQueryRebuild = false;
     let wakeContractReconcileTimer: NodeJS.Timeout | null = null;
     const clearWakeContractReconciliation = (): void => {
@@ -5186,7 +5275,9 @@ export class ClaudeCodeAgent extends BaseAgent {
         reason,
         continuationId: claim.id,
       });
-      if (emitTurnBoundary('turn_continuation_cancelled', doneData, true)) {
+      const stoppedByUser = turnState.interruptRequested && turnState.interruptGeneration === turnState.generation;
+      const boundaryData = stoppedByUser ? { ...doneData, replyInterrupted: true } : doneData;
+      if (emitTurnBoundary('turn_continuation_cancelled', boundaryData, true)) {
         stopTerminalEmittedGeneration = turnState.generation;
         if (options.acceptLateContinuation) return;
         continuationCancellationGeneration = turnState.generation;
@@ -5569,6 +5660,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         }
       }
       turnInFlight = false;
+      if (turnStop?.generation === turnState.generation) turnStop.turnEnded = true;
       startPendingBashContinuationGrace();
       clearUpstreamResponseIdle();
       if (!endingHostAutoCompact) triggerAutoCompactIfNeeded();
@@ -6308,6 +6400,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         await replayRuntimeDrift(runtimeSnapshot, 'invalid resume rebuild');
         releaseGate();
         if (replayInput) {
+          assertQueryAcceptsInput();
           if (!inputQueue.push(replayInput)) throw new Error('fresh retry input queue rejected replay');
           armUpstreamResponseIdle();
         }
@@ -6670,6 +6763,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       },
 
       async send(message: UserMessage, sendOpts?: SendOptions) {
+        const unapprovedBeforeMessage = unapprovedActionSequence;
         while (idleResumeRebuildGate || planModeEntering()) {
           await (idleResumeRebuildGate ?? planModeEntry?.settled);
         }
@@ -6712,6 +6806,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             throw new Error('Claude send cancelled before acceptance');
           }
         }
+        if (!pendingRewindTo && !activeBridgeRewindResumeAt) assertQueryAcceptsInput();
         const nextToolsDisabled = sendOpts?.toolsDisabled === true;
         if (turnInFlight && activeToolsDisabled !== nextToolsDisabled) {
           if (bridgeCompactQueued) finishSendBeforeUserInput('send_failed_before_user_input');
@@ -6998,11 +7093,13 @@ export class ClaudeCodeAgent extends BaseAgent {
             parent_tool_use_id: null,
             ...(sendOpts?.messageUuid ? { uuid: sendOpts.messageUuid } : {}),
           };
+          assertQueryAcceptsInput();
           const accepted = inputQueue.push(sdkInput);
           if (!accepted) {
             throw new Error('Claude input queue is closed');
           }
           userInputAccepted = true;
+          clearUnapprovedActions(unapprovedBeforeMessage, sendOpts);
           autoCompactController?.onUserInputAccepted();
           for (const message of invalidImageNotices) {
             eventQueue.push({ type: 'error', data: { message, isTerminal: false }, source: 'claude-code' });
@@ -7036,6 +7133,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         }
       },
       async steer(message: UserMessage, sendOpts?: SendOptions) {
+        const unapprovedBeforeMessage = unapprovedActionSequence;
         if (sendOpts?.signal?.aborted) {
           throw new Error('Claude steer cancelled before acceptance');
         }
@@ -7077,6 +7175,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           throw new Error('No active Claude turn to steer');
         }
         warnIfRemoteDesktopAttachment(message.content);
+        assertQueryAcceptsInput();
         const accepted = inputQueue.push({
           type: 'user',
           message: { role: 'user', content },
@@ -7086,6 +7185,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         if (!accepted) {
           throw new Error('No active Claude turn to steer: input queue is closed');
         }
+        clearUnapprovedActions(unapprovedBeforeMessage, sendOpts);
         for (const message of invalidImageNotices) {
           eventQueue.push({ type: 'error', data: { message, isTerminal: false }, source: 'claude-code' });
         }
@@ -7119,9 +7219,11 @@ export class ClaudeCodeAgent extends BaseAgent {
         cancelIdleHostAutoCompact('host_auto_compact_graceful_stop');
         dismissAllPending('graceful_stop', 'deny');
         const wakeIds = runningWakeTaskIds();
-        const stopRequests = stopRunningWakeBackgroundTasks('graceful_stop');
+        const stoppingQuery = q;
+        const finishStop = beginUserStop(stoppingQuery);
         try {
-          await waitForGracefulStopStep(Promise.resolve().then(() => q.interrupt()), stopOpts?.signal);
+          const stopRequests = stopRunningWakeBackgroundTasks('graceful_stop');
+          await waitForGracefulStopStep(Promise.resolve().then(() => stoppingQuery.interrupt()), stopOpts?.signal);
           const { fulfilledWakeIds, rejectedWakeIds } = await waitForGracefulStopStep(
             settleWakeStopRequests(stopRequests),
             stopOpts?.signal,
@@ -7149,15 +7251,20 @@ export class ClaudeCodeAgent extends BaseAgent {
         } catch (error) {
           if (turnState.generation === generation) turnState.interruptRequested = false;
           throw error;
+        } finally {
+          finishStop();
         }
       },
 
       async abort() {
+        const repeatsRejectedStop = turnStop?.generation === turnState.generation && turnStop.rejected && !turnStop.turnEnded;
+        if (turnStop?.pending === 0 && !repeatsRejectedStop) turnStop.rejected = false;
         turnState.rejectedSubscriptionWindows = undefined;
         const bashStopGeneration = lastExplicitSendGeneration;
         clearUpstreamResponseIdle();
         clearPendingTools();
         if (canceledBridgeQueries.has(q)) {
+          if (turnStop) turnStop.rejected = false;
           log.debug('abort ignored because bridge query was already canceled');
           return;
         }
@@ -7195,20 +7302,27 @@ export class ClaudeCodeAgent extends BaseAgent {
           preserveBridgeRetryTarget(abortedBridgeKind, abortedRewindResumeAt);
           emitTurnBoundary(
             'bridge_aborted',
-            discardedBridgeSteers.length > 0
-              ? { ...(suppressedDoneData ?? {}), discardedSteerMessageUuids: discardedBridgeSteers }
-              : suppressedDoneData,
+            {
+              ...suppressedDoneData,
+              ...(discardedBridgeSteers.length > 0 && { discardedSteerMessageUuids: discardedBridgeSteers }),
+              replyInterrupted: true,
+            },
             cancelledContinuation !== null,
           );
           return;
         }
         cancelIdleHostAutoCompact('host_auto_compact_aborted');
         const awaitingContinuationAtUserStop = activeContinuationClaim();
-        if (turnInFlight || awaitingContinuationAtUserStop?.state === 'awaiting') {
+        const foregroundWasInFlight = turnInFlight;
+        const stopsRunningTurn = foregroundWasInFlight || repeatsRejectedStop || awaitingContinuationAtUserStop?.state === 'awaiting';
+        if (stopsRunningTurn) {
           turnState.interruptRequested = true;
           turnState.interruptGeneration = turnState.generation;
         }
-        const foregroundWasInFlight = turnInFlight;
+        const stop = turnStop?.generation === turnState.generation
+          ? turnStop : { generation: turnState.generation, pending: 0, confirmed: 0, rejected: false, turnEnded: false };
+        turnStop = stop;
+        if (stopsRunningTurn) stop.turnEnded = false;
         if (!sendInAcceptPhase) {
           clearPendingTools();
         }
@@ -7236,6 +7350,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           });
         };
         if (hasPendingSteeredInput) {
+          stop.rejected = false;
           void settleWakeStopRequests(stopRequests);
           const cancelledQuery = q;
           const cancelledContinuation = cancelActiveContinuation('user_stop');
@@ -7256,7 +7371,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             retireContinuationTasks(cancelledContinuation);
             emitCancelledContinuationBoundary(cancelledContinuation, 'user_stop', steerDoneData);
           } else if (foregroundWasInFlight && !sendInAcceptPhase) {
-            emitTurnBoundary('user_stop_steered_query', steerDoneData);
+            emitTurnBoundary('user_stop_steered_query', { ...steerDoneData, replyInterrupted: true });
           } else {
             emitDiscardedSteersStatusIfNeeded(steerDoneData);
           }
@@ -7278,15 +7393,29 @@ export class ClaudeCodeAgent extends BaseAgent {
         if (hasPendingSteeredInput) {
           stopRetiringQueries.add(abortingQuery);
         }
+        const finishStop = beginUserStop(abortingQuery);
         const ABORT_INTERRUPT_TIMEOUT_MS = 5_000;
+        let ownConfirmation = 0;
+        const confirmedElsewhere = () => stop.confirmed > ownConfirmation;
+        const superseded = () => turnState.generation !== stop.generation
+          && (confirmedElsewhere() || canceledBridgeQueries.has(abortingQuery));
+        stop.pending += 1;
         try {
-          await Promise.race([
-            q.interrupt(),
-            new Promise<void>((_, reject) =>
-              setTimeout(() => reject(new Error('INTERRUPT_TIMEOUT')), ABORT_INTERRUPT_TIMEOUT_MS),
-            ),
-          ]);
+          try {
+            await Promise.race([
+              q.interrupt(),
+              new Promise<void>((_, reject) =>
+                setTimeout(() => reject(new Error('INTERRUPT_TIMEOUT')), ABORT_INTERRUPT_TIMEOUT_MS),
+              ),
+            ]);
+          } finally {
+            stop.pending -= 1;
+          }
+          ownConfirmation = 1;
+          stop.confirmed += 1;
+          if (superseded()) return;
           const { fulfilledWakeIds } = await settleWakeStopRequests(stopRequests);
+          if (superseded() || canceledBridgeQueries.has(abortingQuery)) return;
           if (lastExplicitSendGeneration === bashStopGeneration) clearPendingBashContinuations();
           const stoppedClaim = markWakeTasksStopped(fulfilledWakeIds, 'user_stop');
           const cancelledContinuation = stoppedClaim ?? cancelActiveContinuation('user_stop');
@@ -7311,7 +7440,7 @@ export class ClaudeCodeAgent extends BaseAgent {
                 generation: turnState.generation,
               });
               if (foregroundWasInFlight && !sendInAcceptPhase) {
-                emitTurnBoundary('user_stop_unconfirmed_wake_tasks', steerDoneData);
+                emitTurnBoundary('user_stop_unconfirmed_wake_tasks', { ...steerDoneData, replyInterrupted: true });
               } else {
                 emitDiscardedSteersStatusIfNeeded(steerDoneData);
               }
@@ -7332,7 +7461,16 @@ export class ClaudeCodeAgent extends BaseAgent {
           }
         } catch (e) {
           const errMsg = e instanceof Error ? e.message : String(e);
+          const settlementTimedOut = errMsg === 'INTERRUPT_TIMEOUT'
+            && !canceledBridgeQueries.has(abortingQuery)
+            && (turnInFlight || activeContinuationClaim()?.state === 'awaiting');
+          if (superseded() || (confirmedElsewhere() && !settlementTimedOut)) {
+            log.debug('late Stop failure ignored after the turn was already stopped', { error: errMsg });
+            return;
+          }
           if (errMsg === 'INTERRUPT_TIMEOUT') {
+            const foregroundUnsettled = confirmedElsewhere() && turnInFlight && !sendInAcceptPhase;
+            stop.confirmed += 1;
             log.warn('interrupt timed out during user stop — closing query', {
               sdkSessionId,
             });
@@ -7342,6 +7480,8 @@ export class ClaudeCodeAgent extends BaseAgent {
             if (cancelledContinuation) {
               retireContinuationTasks(cancelledContinuation);
               emitCancelledContinuationBoundary(cancelledContinuation, 'user_stop', steerDoneData);
+            } else if (foregroundUnsettled) {
+              emitTurnBoundary('user_stop_interrupt_timeout', { ...steerDoneData, replyInterrupted: true });
             } else {
               emitDiscardedSteersStatusIfNeeded(steerDoneData);
             }
@@ -7360,12 +7500,20 @@ export class ClaudeCodeAgent extends BaseAgent {
             terminalBackgroundTaskIds.clear();
             if (!sendInAcceptPhase) turnInFlight = false;
           } else {
+            log.warn('abort threw', { error: String(e) });
             stopRetiringQueries.delete(abortingQuery);
+            if (stopsRunningTurn && !stop.confirmed) stop.rejected = true;
+            if (stop.pending > 0) return;
             turnState.interruptRequested = false;
             if (!sendInAcceptPhase) turnInFlight = false;
-            log.warn('abort threw', { error: String(e) });
           }
+        } finally {
+          finishStop();
         }
+      },
+
+      wasStopRejected() {
+        return turnStop?.generation === turnState.generation && turnStop.rejected && turnStop.confirmed === 0;
       },
 
       async stopBackgroundTask(taskId: string) {
