@@ -1,5 +1,6 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { REMOTE_INVOKE_ALLOWLIST, diagnosticResourceCollection } from '@cindy/device-link';
+import type { AgentNetDialEvidence } from './agentNetDialEvidence.js';
 import type { DeviceLinkIpcDeps } from './ipc';
 import { isDeviceLinkDiagnosticCode, recordSyncDiagnostic } from '../log-upload/diagnosticSink';
 
@@ -34,6 +35,7 @@ export interface DeviceLinkIpcFailure {
   code: string;
   peer: string;
   rawError?: string;
+  dial?: AgentNetDialEvidence | null;
 }
 
 function recordStructuredSyncFailure(failure: DeviceLinkIpcFailure): void {
@@ -44,6 +46,7 @@ function recordStructuredSyncFailure(failure: DeviceLinkIpcFailure): void {
     code: failure.code,
     rawError: failure.rawError,
     peerId: failure.peer,
+    dial: failure.dial,
   });
 }
 
@@ -58,6 +61,7 @@ function rawErrorText(error: unknown): string | undefined {
 export function createDeviceLinkIpcDiagnostics(
   emit: (event: string, fields: Record<string, unknown>, level?: DeviceLinkIpcDiagnosticsLevel) => void,
   onFailure: ((failure: DeviceLinkIpcFailure) => void) | null = recordStructuredSyncFailure,
+  readDialEvidence?: (deviceId: string) => AgentNetDialEvidence | null,
 ) {
   const salt = randomBytes(32);
   const buckets = new Map<string, Bucket>();
@@ -151,7 +155,16 @@ export function createDeviceLinkIpcDiagnostics(
     buckets.set(key, bucket);
     if (code !== 'OK') {
       safeEmit('transport first failure', { ...bucket });
-      notifyFailure({ operation, channel: safeChannel, ...(kind ? { kind } : {}), code, peer, rawError });
+      notifyFailure({ operation, channel: safeChannel, ...(kind ? { kind } : {}), code, peer, rawError, ...dialEvidence(deviceId, code) });
+    }
+  }
+
+  function dialEvidence(deviceId: string, code: string): { dial?: AgentNetDialEvidence | null } {
+    if (!readDialEvidence || (code !== 'NOT_CONNECTED' && code !== 'MAPPED_NOT_CONNECTED')) return {};
+    try {
+      return { dial: readDialEvidence(deviceId) };
+    } catch {
+      return {};
     }
   }
 

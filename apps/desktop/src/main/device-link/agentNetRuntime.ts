@@ -17,6 +17,7 @@ import { desktopAgentNetRtcRuntime } from './directLink.js';
 import { readRelaySecrets, writeRelaySecrets, relayDataPath, readRelayConfig } from './selfHostedRelayConfig.js';
 import * as authManager from '../authManager.js';
 import { currentOfficialAgentNetClient, ensureOfficialAgentNetClient, officialAgentNetBase, officialAgentNetSlot, officialAgentNetStatementIdentity, outgoingOfficialAgentNetClient } from './agentNetOfficial.js';
+import { AgentNetDialFailures, type AgentNetDialEvidence } from './agentNetDialEvidence.js';
 import { agentNetMediaPeerUnavailable } from './agentNetMediaFailure.js';
 import { desktopAgentNetMediaRoute, resetDesktopAgentNetMediaRoutes } from './agentNetMediaRouteStore.js';
 import { evaluateTransportStatement, type TransportStatementRejectReason } from './agentNetTransportStatement.js';
@@ -215,6 +216,7 @@ export function useAgentNetSessions(config: SessionConfig): void {
 }
 export function agentNetSession(peer: string): SessionHandle | null { return sessionSocket(peer)?.session?.(peer) ?? null; }
 const peerConnectedAt = new WeakMap<AgentNetAppSocket, Map<string, number>>();
+const peerDialFailures = new WeakMap<AgentNetAppSocket, AgentNetDialFailures>();
 const notifyCoverage = new WeakMap<AgentNetAppSocket, Set<string>>();
 export function agentNetNotifyCoverage(): ReadonlySet<string> | null {
   const covered = current ? notifyCoverage.get(current) ?? null : null;
@@ -599,6 +601,9 @@ export async function createAgentNetOrLegacySocket<T>(
 }
 export function agentNetShouldUseLegacyPeer(id: string): boolean { return (current ?? previousSocket)?.knowsPeer(id) === false; }
 export function agentNetShouldProbeLegacyPeer(id: string): boolean { return !!current?.knowsPeer(id) && !current.supports(id); }
+export function agentNetDialEvidence(deviceId: string): AgentNetDialEvidence | null {
+  return current ? peerDialFailures.get(current)?.read(deviceId, current) ?? null : null;
+}
 export function agentNetPeerSnapshot(id: string) { return current?.peerSnapshot(id) ?? null; }
 export function agentNetPeerRoutes() {
   return current?.peerRoutes().filter(({ deviceId }) => !isScopedPeer(deviceId) && agentNetDeviceAccepted(deviceId)) ?? [];
@@ -983,6 +988,7 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
   if (!workerFile) throw new Error('AGENT_NET_WORKER_BUNDLE_MISSING');
   let approver = sharingDelegationApprover(api, assertOwner);
   const connectedAt = new Map<string, number>();
+  const dialFailures = new AgentNetDialFailures();
   const notifyCovered = new Set<string>();
   const checkRemoval = async () => {
     try { await api.directory(AbortSignal.timeout(3000)); }
@@ -1014,6 +1020,7 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
       });
     } } : {}),
     onPathChanged(deviceId, route) { if (route) connectedAt.set(deviceId, performance.now()); else connectedAt.delete(deviceId); },
+    onPeerDial(deviceId, report) { dialFailures.note(deviceId, report, socket); },
     onDirectory(directory) {
       assertOwner();
       liveMembers()?.noteDirectory(directory.map((view) => ({ deviceId: view.certificate.deviceId, online: view.online })));
@@ -1043,6 +1050,7 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
     if (attempt !== socketAttempt) throw new Error('AGENT_NET_CONNECTION_SUPERSEDED');
   } catch (error) { socket.close(); throw error; }
   peerConnectedAt.set(socket, connectedAt);
+  peerDialFailures.set(socket, dialFailures);
   notifyCoverage.set(socket, notifyCovered);
   const previous = current;
   current = socket;

@@ -30,7 +30,7 @@ vi.mock('../agentNetOfficial.js', () => ({ officialAgentNetBase: () => state.off
   officialAgentNetStatementIdentity: () => null }));
 vi.mock('../deviceName.js', () => ({ deviceName: () => 'Unit device' }));
 import { ensureOwnerAgentNetBootstrap, currentAgentNetClient, agentNetAllowsLegacy, createAgentNetOrLegacySocket,
-  createAgentNetAppSocket, agentNetPeerSnapshot, agentNetDeviceAccepted, agentNetNoteDeviceLinkDevices, agentNetNoteDeviceRemoved,
+  createAgentNetAppSocket, agentNetDialEvidence, agentNetPeerSnapshot, agentNetDeviceAccepted, agentNetNoteDeviceLinkDevices, agentNetNoteDeviceRemoved,
   isAgentNetActive, agentNetIdentityRefused, agentNetIdentityRefusalReason, agentNetIdentityUnreadable, agentNetReenrollmentApprovalRequired, clearAgentNetLocalIdentityRefusal, onAgentNetIdentityRefusedChange,
   verifyAgentNetTransportAttestation, onAgentNetAttestationAccepted, onAgentNetColdStartAttestationFailed,
   agentNetTransportCapabilities, agentNetTransportAttestation, agentNetListedPhones, officialAgentNetRemoved, onAgentNetRemoved, rejoinOfficialAgentNet,
@@ -238,6 +238,37 @@ it('asks the official services whether this computer was removed: missing from t
     await expect(officialAgentNetRemoved()).resolves.toBe(false);
     expect(state.officialEnsure).not.toHaveBeenCalled();
   } finally { state.secrets = previous; useDeviceLinkDeviceList(async () => null); }
+});
+
+it('keeps dial evidence for the live socket only', async () => {
+  state.official = true; state.enabled = true; state.owner = 'dial-evidence';
+  state.officialEnsure.mockReset().mockResolvedValue({ base: 'https://agent-net.example.test', rootPublicKey: 'root',
+    identity: { deviceId: 'device-a' }, certificate: { deviceId: 'device-a', subject: 'dial-evidence', expiresAt: Date.now() + 86_400_000 * 7 } });
+  vi.spyOn(fs.promises, 'stat').mockRejectedValue(Object.assign(new Error('absent'), { code: 'ENOENT' }));
+  vi.spyOn(fs.promises, 'readFile').mockResolvedValue(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
+  vi.spyOn(fs, 'existsSync').mockReturnValue(true);
+  vi.mocked(outboundFetch).mockResolvedValue(Response.json({}));
+  const fakeSocket = () => {
+    const socket = Object.assign(new EventEmitter(), { close: vi.fn(), relayConnected: () => true, restrictPeers: vi.fn(),
+      relayRoute: () => ({ via: 'udp' as const, rttMs: null }), peerRoutes: () => [] });
+    socket.close.mockImplementation(() => socket.emit('close', 1000));
+    return socket;
+  };
+  const first = fakeSocket(), second = fakeSocket();
+  const open = vi.spyOn(AgentNetWorkerSocket, 'open').mockReset()
+    .mockResolvedValueOnce(first as unknown as AgentNetWorkerSocket).mockResolvedValueOnce(second as unknown as AgentNetWorkerSocket);
+  const failed = { outcome: 'failed', route: 'relay', lanTried: false, elapsedMs: 10_000, timeoutMs: 10_000,
+    timeoutBasis: 'default', rttMs: null, reason: 'NATIVE_CONNECT_TIMEOUT', attempt: 2, listedOnline: true, relayConnected: true } as const;
+  try {
+    await createAgentNetAppSocket();
+    open.mock.calls[0]![0].onPeerDial!('peer', failed);
+    expect(agentNetDialEvidence('peer')).toEqual({ reason: 'NATIVE_CONNECT_TIMEOUT', attempt: 2, relay: 'udp', otherPeerLinked: false });
+    await createAgentNetAppSocket();
+    open.mock.calls[0]![0].onPeerDial!('peer', failed);
+    expect(agentNetDialEvidence('peer')).toEqual({ reason: null, attempt: null, relay: 'udp', otherPeerLinked: false });
+    second.close();
+    expect(agentNetDialEvidence('peer')).toBeNull();
+  } finally { first.close(); second.close(); open.mockRestore(); vi.mocked(outboundFetch).mockReset(); }
 });
 
 it('reports a removal instead of opening a connection every computer of the account refuses', async () => {
