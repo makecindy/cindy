@@ -1415,10 +1415,13 @@ function SessionImportCard({ data }: { data?: Record<string, unknown> }) {
   const { t, i18n } = useTranslation();
   const source = typeof data?.source === 'string' && isImportSourceId(data.source) ? data.source : null;
   const sourceLabel = source ? IMPORT_SOURCE_NAMES[source] : typeof data?.sourceLabel === 'string' ? data.sourceLabel : '';
+  const originalHistory = data?.originalHistory === 'shown' || data?.originalHistory === 'unavailable' ? data.originalHistory : null;
   if (data?.phase === 'end') {
     const customHarness = typeof data.harnessLabel === 'string' && data.harnessLabel.trim() ? data.harnessLabel.trim() : undefined;
     const harness = customHarness ?? (typeof data.harness === 'string' ? IMPORT_HARNESS_LABEL[data.harness] : undefined);
-    const label = data.mode === 'handoff' && harness
+    const label = originalHistory
+      ? t(`settings.sessionImport.original.marker.${originalHistory}`, { source: sourceLabel })
+      : data.mode === 'handoff' && harness
       ? t('settings.sessionImport.marker.endHandoff', { source: sourceLabel, harness })
       : t('settings.sessionImport.marker.end', { source: sourceLabel });
     return (
@@ -1439,7 +1442,7 @@ function SessionImportCard({ data }: { data?: Record<string, unknown> }) {
       <span className="inline-flex items-center gap-2 text-13 font-medium leading-[1.38] text-[var(--text-secondary)]">
         {source && <ImportSourceMark source={source} size={16} />}
         {date
-          ? t('settings.sessionImport.marker.from', { source: sourceLabel, date })
+          ? t(originalHistory ? 'settings.sessionImport.original.marker.from' : 'settings.sessionImport.marker.from', { source: sourceLabel, date })
           : sourceLabel}
       </span>
       {folder && (
