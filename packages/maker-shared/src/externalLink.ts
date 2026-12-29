@@ -31,7 +31,7 @@ export const GITHUB_RESERVED_OWNERS: ReadonlySet<string> = new Set([
   'explore', 'features', 'issues', 'join', 'login', 'logout', 'marketplace', 'new',
   'notifications', 'organizations', 'orgs', 'pricing', 'pulls', 'resources', 'search',
   'security', 'sessions', 'settings', 'signup', 'site', 'solutions', 'sponsors', 'stars',
-  'topics', 'trending', 'users', 'watching',
+  'topics', 'trending', 'user-attachments', 'users', 'watching',
 ]);
 
 function decodeSegment(segment: string): string {

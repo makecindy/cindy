@@ -2377,7 +2377,7 @@ describe('Chat Server result delivery and refresh', () => {
   });
 
   it('ignores ordinary web links and GitHub non-repo links when routing companion lanes', async () => {
-    deps.findProjectDirsForRepos = vi.fn(async repos => new Map<string, string[]>(repos.map((repo): [string, string[]] => {
+    deps.findProjectDirsForRepos = vi.fn(async (repos: readonly groupChatContract.GroupRepository[]) => new Map<string, string[]>(repos.map((repo): [string, string[]] => {
       if (repo.kind === 'github' && repo.repo === 'makecindy/cindy') return ['github.com/makecindy/cindy', ['/projects/cindy']];
       if (repo.kind === 'git' && repo.host === 'gitlab.example.com' && repo.path === 'team/app') return ['gitlab.example.com/team/app', ['/projects/app']];
       return [repo.kind === 'github' ? `github.com/${repo.repo}`.toLowerCase() : `${repo.host}/${repo.path}`.toLowerCase(), []];

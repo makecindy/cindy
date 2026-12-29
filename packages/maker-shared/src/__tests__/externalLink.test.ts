@@ -19,6 +19,7 @@ describe('externalLinkLabel', () => {
     ['https://github.com/settings/tokens', 'github.com/settings/tokens'],
     ['https://github.com/events/universe', 'github.com/events/universe'],
     ['https://github.com/codespaces/new', 'github.com/codespaces/new'],
+    ['https://github.com/user-attachments/assets/abc-123', 'github.com/user-attachments/assets/abc-123'],
     ['https://github.com/makecindy/cindy/pulls?q=is%3Aopen', 'github.com/makecindy/cindy/pulls'],
     ['https://www.example.com/', 'example.com'],
     ['http://localhost:5173/a', 'localhost:5173/a'],
@@ -41,6 +42,7 @@ describe('externalLinkLabel', () => {
     expect(describeExternalLink('https://user:pw@github.com/o/r')).toBeNull();
     expect(describeExternalLink('not a url')).toBeNull();
     expect(GITHUB_RESERVED_OWNERS.has('events')).toBe(true);
+    expect(GITHUB_RESERVED_OWNERS.has('user-attachments')).toBe(true);
     expect(GITHUB_RESERVED_OWNERS.has('actions')).toBe(false);
   });
 });
