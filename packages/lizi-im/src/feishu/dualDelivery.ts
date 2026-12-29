@@ -11,6 +11,7 @@ const MAX_CONFIRMED = 2_000;
 interface PendingLogicalSend {
   threadMessageId: string | null;
   flatMessageIds: Set<string>;
+  flatAbandonCallbacks: Array<() => void>;
   decision: Promise<boolean>;
   resolveDecision: (confirmed: boolean) => void;
   timer: ReturnType<typeof setTimeout>;
@@ -26,6 +27,7 @@ export interface DualDeliveryInput {
   rawContent: string;
   messageId: string;
   threadId: string;
+  onSuppressedAbandon?: () => void;
 }
 
 export type DualDeliveryDecision =
@@ -36,12 +38,28 @@ export type DualDeliveryDecision =
       abandonUnpairedFlat?: () => void;
       commitTopic?: () => boolean;
       abandonTopic?: () => void;
+      detachTopicHolder?: () => void;
     }
   | { kind: 'suppress-main-copy' };
 
 interface RecentFlatRecord {
   ts: number;
   state: 'pending' | 'committed' | 'taken-over' | 'abandoned';
+  suppressedAbandonCallbacks: Array<() => void>;
+}
+
+interface TopicLeaseRecord {
+  appId: string;
+  ts: number;
+  state: 'pending' | 'committed' | 'abandoned';
+  holders: Set<symbol>;
+  abandonRequested: boolean;
+  suppressedAbandonCallbacks: Array<() => void>;
+}
+
+interface ConfirmedRecord {
+  ts: number;
+  committed: boolean;
 }
 
 const dual_SLOT = Symbol('feishu.dual');
@@ -50,8 +68,8 @@ function createDualState() {
     pending: new Map<string, PendingLogicalSend>(),
     recentThreads: new Map<string, number>(),
     recentFlats: new Map<string, RecentFlatRecord>(),
-    topicLeases: new Map<string, RecentFlatRecord>(),
-    confirmed: new Map<string, number>(),
+    topicLeases: new Map<string, TopicLeaseRecord>(),
+    confirmed: new Map<string, ConfirmedRecord>(),
   };
 }
 const S = () => scopeSlot(dual_SLOT, createDualState);
@@ -71,6 +89,17 @@ function logicalSendKey(input: DualDeliveryInput): string | null {
     .update('\0')
     .update(input.rawContent)
     .digest('hex');
+}
+
+function invokeCallbacks(callbacks: Array<() => void>): void {
+  const list = callbacks.splice(0, callbacks.length);
+  for (const cb of list) {
+    try {
+      cb();
+    } catch {
+      continue;
+    }
+  }
 }
 
 function pruneTtlMap(map: Map<string, number>, now: number): void {
@@ -101,24 +130,54 @@ function pruneRecentFlats(now: number): void {
   }
 }
 
-function rememberRecentFlat(key: string, now: number): RecentFlatRecord {
-  const rec: RecentFlatRecord = { ts: now, state: 'pending' };
+function rememberRecentFlat(
+  key: string,
+  now: number,
+  suppressedAbandonCallbacks: Array<() => void> = [],
+): RecentFlatRecord {
+  const rec: RecentFlatRecord = {
+    ts: now,
+    state: 'pending',
+    suppressedAbandonCallbacks: [...suppressedAbandonCallbacks],
+  };
   S().recentFlats.delete(key);
   S().recentFlats.set(key, rec);
   pruneRecentFlats(now);
   return rec;
 }
 
+function clearPendingEntry(key: string, decisionValue: boolean): void {
+  const entry = S().pending.get(key);
+  if (!entry) return;
+  S().pending.delete(key);
+  clearTimeout(entry.timer);
+  entry.resolveDecision(decisionValue);
+}
+
 function commitUnpairedFlatRoute(key: string, rec: RecentFlatRecord): boolean {
   if (rec.state === 'taken-over' || rec.state === 'abandoned') return false;
   if (rec.state === 'committed') return true;
+  if (S().confirmed.get(key)?.committed) return false;
+  if (S().topicLeases.get(key)?.state === 'committed') return false;
   rec.state = 'committed';
   rec.ts = Date.now();
+  rec.suppressedAbandonCallbacks.length = 0;
   if (S().recentFlats.get(key) === rec) {
     S().recentFlats.delete(key);
     S().recentFlats.set(key, rec);
     pruneRecentFlats(rec.ts);
   }
+  const activeTopic = S().topicLeases.get(key);
+  if (activeTopic?.state === 'pending') {
+    activeTopic.state = 'abandoned';
+    activeTopic.ts = rec.ts;
+    activeTopic.abandonRequested = false;
+    activeTopic.holders.clear();
+    activeTopic.suppressedAbandonCallbacks.length = 0;
+    pruneTopicLeases(rec.ts);
+  }
+  clearPendingEntry(key, true);
+  confirmLogicalSend(key, rec.ts, true);
   return true;
 }
 
@@ -139,49 +198,128 @@ function pruneTopicLeases(now: number): void {
   }
 }
 
-function rememberTopicLease(key: string, now: number): RecentFlatRecord {
-  const rec: RecentFlatRecord = { ts: now, state: 'pending' };
+function rememberTopicLease(key: string, now: number, appId: string): TopicLeaseRecord {
+  const rec: TopicLeaseRecord = {
+    appId,
+    ts: now,
+    state: 'pending',
+    holders: new Set(),
+    abandonRequested: false,
+    suppressedAbandonCallbacks: [],
+  };
   S().topicLeases.delete(key);
   S().topicLeases.set(key, rec);
   pruneTopicLeases(now);
   return rec;
 }
 
-function commitTopicRoute(key: string, rec: RecentFlatRecord): boolean {
+function attachSuppressedCallbackToTopic(key: string, cb?: () => void): void {
+  if (!cb) return;
+  const lease = S().topicLeases.get(key);
+  if (lease?.state === 'pending') {
+    lease.suppressedAbandonCallbacks.push(cb);
+  }
+}
+
+function finalizeAbandonedTopicLease(key: string, rec: TopicLeaseRecord): void {
+  rec.state = 'abandoned';
+  rec.ts = Date.now();
+  rec.abandonRequested = false;
+  rec.holders.clear();
+  S().topicLeases.delete(key);
+  S().topicLeases.set(key, rec);
+  pruneTopicLeases(rec.ts);
+
+  const confirmed = S().confirmed.get(key);
+  if (confirmed && !confirmed.committed) {
+    S().confirmed.delete(key);
+  }
+  S().recentThreads.delete(key);
+  const recentFlat = S().recentFlats.get(key);
+  if (recentFlat?.state === 'taken-over') {
+    S().recentFlats.delete(key);
+  }
+  const pendingEntry = S().pending.get(key);
+  if (pendingEntry?.threadMessageId) {
+    const callbacks = pendingEntry.flatAbandonCallbacks.splice(0, pendingEntry.flatAbandonCallbacks.length);
+    clearPendingEntry(key, false);
+    invokeCallbacks(callbacks);
+  }
+  invokeCallbacks(rec.suppressedAbandonCallbacks);
+}
+
+function commitTopicRoute(key: string, rec: TopicLeaseRecord, holder: symbol): boolean {
   if (rec.state !== 'pending') return false;
+  if (!rec.holders.has(holder)) return false;
+  if (S().topicLeases.get(key) !== rec) return false;
+  if (S().confirmed.get(key)?.committed) return false;
+  if (S().recentFlats.get(key)?.state === 'committed') return false;
   rec.state = 'committed';
   rec.ts = Date.now();
-  if (S().topicLeases.get(key) === rec) {
-    S().topicLeases.delete(key);
-    S().topicLeases.set(key, rec);
-    pruneTopicLeases(rec.ts);
+  rec.abandonRequested = false;
+  rec.holders.clear();
+  rec.suppressedAbandonCallbacks.length = 0;
+  S().topicLeases.delete(key);
+  S().topicLeases.set(key, rec);
+  pruneTopicLeases(rec.ts);
+  const activeFlat = S().recentFlats.get(key);
+  if (activeFlat?.state === 'pending') {
+    activeFlat.state = 'taken-over';
+    activeFlat.ts = rec.ts;
+    activeFlat.suppressedAbandonCallbacks.length = 0;
   }
+  clearPendingEntry(key, true);
+  confirmLogicalSend(key, rec.ts, true);
   return true;
 }
 
-function abandonTopicRoute(key: string, rec: RecentFlatRecord): void {
+function detachTopicRouteHolder(key: string, rec: TopicLeaseRecord, holder: symbol): void {
   if (rec.state !== 'pending') return;
-  rec.state = 'abandoned';
-  rec.ts = Date.now();
-  if (S().topicLeases.get(key) === rec) {
-    S().topicLeases.delete(key);
-    S().topicLeases.set(key, rec);
-    pruneTopicLeases(rec.ts);
+  if (!rec.holders.has(holder)) return;
+  if (S().topicLeases.get(key) !== rec) return;
+  rec.holders.delete(holder);
+  if (rec.holders.size === 0 && rec.abandonRequested) {
+    finalizeAbandonedTopicLease(key, rec);
   }
+}
+
+function abandonTopicRoute(key: string, rec: TopicLeaseRecord, holder: symbol): void {
+  if (rec.state !== 'pending') return;
+  if (!rec.holders.has(holder)) return;
+  if (S().topicLeases.get(key) !== rec) return;
+  rec.holders.delete(holder);
+  rec.abandonRequested = true;
+  if (rec.holders.size > 0) return;
+  finalizeAbandonedTopicLease(key, rec);
 }
 
 function topicRouteCallbacks(
   key: string,
-  existingLease?: RecentFlatRecord,
-): { commitTopic: () => boolean; abandonTopic: () => void } {
+  appId: string,
+  existingLease?: TopicLeaseRecord,
+  inheritedCallbacks?: Array<() => void>,
+): {
+  commitTopic: () => boolean;
+  abandonTopic: () => void;
+  detachTopicHolder: () => void;
+} {
   const existing = existingLease ?? S().topicLeases.get(key);
   const lease =
     existing?.state === 'pending' || existing?.state === 'committed'
       ? existing
-      : rememberTopicLease(key, Date.now());
+      : rememberTopicLease(key, Date.now(), appId);
+  const holder = Symbol('feishu.dual.topicHolder');
+  if (lease.state === 'pending') {
+    lease.holders.add(holder);
+    lease.abandonRequested = false;
+    if (inheritedCallbacks && inheritedCallbacks.length > 0) {
+      lease.suppressedAbandonCallbacks.push(...inheritedCallbacks);
+    }
+  }
   return {
-    commitTopic: () => commitTopicRoute(key, lease),
-    abandonTopic: () => abandonTopicRoute(key, lease),
+    commitTopic: () => commitTopicRoute(key, lease, holder),
+    abandonTopic: () => abandonTopicRoute(key, lease, holder),
+    detachTopicHolder: () => detachTopicRouteHolder(key, lease, holder),
   };
 }
 
@@ -194,11 +332,12 @@ function abandonUnpairedFlatRoute(key: string, rec: RecentFlatRecord): void {
     S().recentFlats.set(key, rec);
     pruneRecentFlats(rec.ts);
   }
+  invokeCallbacks(rec.suppressedAbandonCallbacks);
 }
 
 function pruneConfirmed(now: number): void {
-  for (const [key, ts] of S().confirmed) {
-    if (now - ts <= CONFIRMED_TTL_MS && S().confirmed.size <= MAX_CONFIRMED) break;
+  for (const [key, rec] of S().confirmed) {
+    if (now - rec.ts <= CONFIRMED_TTL_MS && S().confirmed.size <= MAX_CONFIRMED) break;
     S().confirmed.delete(key);
   }
 }
@@ -214,8 +353,12 @@ function dispatchRoute(
 
 function settleUnpairedPending(key: string, entry: PendingLogicalSend): void {
   const now = Date.now();
-  if (entry.threadMessageId) rememberRecent(S().recentThreads, key, now);
-  else if (entry.flatMessageIds.size > 0) entry.flatLease = rememberRecentFlat(key, now);
+  if (entry.threadMessageId) {
+    rememberRecent(S().recentThreads, key, now);
+  } else if (entry.flatMessageIds.size > 0) {
+    const callbacks = entry.flatAbandonCallbacks.splice(0, entry.flatAbandonCallbacks.length);
+    entry.flatLease = rememberRecentFlat(key, now, callbacks);
+  }
   entry.resolveDecision(false);
 }
 
@@ -240,6 +383,7 @@ function createPending(key: string): PendingLogicalSend {
   const entry: PendingLogicalSend = {
     threadMessageId: null,
     flatMessageIds: new Set(),
+    flatAbandonCallbacks: [],
     decision,
     resolveDecision,
     timer: setTimeout(() => {
@@ -253,19 +397,23 @@ function createPending(key: string): PendingLogicalSend {
   return entry;
 }
 
-function confirmLogicalSend(key: string, now: number): void {
+function confirmLogicalSend(key: string, now: number, committed = false): void {
+  const existing = S().confirmed.get(key);
+  const nextCommitted = committed || existing?.committed === true;
   S().confirmed.delete(key);
-  S().confirmed.set(key, now);
+  S().confirmed.set(key, { ts: now, committed: nextCommitted });
   pruneConfirmed(now);
 }
 
-function confirmPair(key: string, entry: PendingLogicalSend): void {
+function confirmPair(key: string, entry: PendingLogicalSend): Array<() => void> {
   if (S().pending.get(key) === entry) S().pending.delete(key);
   clearTimeout(entry.timer);
   const now = Date.now();
   if (entry.threadMessageId) rememberRecent(S().recentThreads, key, now);
-  confirmLogicalSend(key, now);
+  confirmLogicalSend(key, now, false);
+  const callbacks = entry.flatAbandonCallbacks.splice(0, entry.flatAbandonCallbacks.length);
   entry.resolveDecision(true);
+  return callbacks;
 }
 
 export async function coordinateDualDelivery(
@@ -279,11 +427,16 @@ export async function coordinateDualDelivery(
   pruneRecentFlats(now);
   pruneTopicLeases(now);
   pruneConfirmed(now);
-  if (S().confirmed.has(key)) {
-    if (input.threadId) {
+
+  const confirmed = S().confirmed.get(key);
+  if (confirmed) {
+    if (!confirmed.committed) {
       const lease = S().topicLeases.get(key);
-      if (lease?.state === 'pending') {
-        return dispatchRoute(topicRouteCallbacks(key, lease));
+      if (input.threadId && lease?.state === 'pending') {
+        return dispatchRoute(topicRouteCallbacks(key, input.appId, lease));
+      }
+      if (!input.threadId && lease?.state === 'pending') {
+        attachSuppressedCallbackToTopic(key, input.onSuppressedAbandon);
       }
     }
     return { kind: 'suppress-main-copy' };
@@ -293,28 +446,38 @@ export async function coordinateDualDelivery(
   }
   if (!input.threadId && S().recentThreads.has(key)) {
     S().recentThreads.delete(key);
-    confirmLogicalSend(key, now);
+    confirmLogicalSend(key, now, false);
+    attachSuppressedCallbackToTopic(key, input.onSuppressedAbandon);
     return { kind: 'suppress-main-copy' };
   }
   const recentFlat = S().recentFlats.get(key);
   if (input.threadId && recentFlat) {
     if (recentFlat.state === 'committed' || recentFlat.state === 'taken-over') {
-      confirmLogicalSend(key, now);
+      confirmLogicalSend(key, now, recentFlat.state === 'committed');
       rememberRecent(S().recentThreads, key, now);
       return { kind: 'suppress-main-copy' };
     }
+    const inherited = recentFlat.suppressedAbandonCallbacks.splice(
+      0,
+      recentFlat.suppressedAbandonCallbacks.length,
+    );
     recentFlat.state = 'taken-over';
     recentFlat.ts = now;
     S().recentFlats.delete(key);
     S().recentFlats.set(key, recentFlat);
-    confirmLogicalSend(key, now);
+    confirmLogicalSend(key, now, false);
     rememberRecent(S().recentThreads, key, now);
-    return dispatchRoute(topicRouteCallbacks(key));
+    return dispatchRoute(topicRouteCallbacks(key, input.appId, undefined, inherited));
   }
   if (!input.threadId && recentFlat) {
     if (recentFlat.state === 'abandoned') {
       S().recentFlats.delete(key);
     } else {
+      if (recentFlat.state === 'pending' && input.onSuppressedAbandon) {
+        recentFlat.suppressedAbandonCallbacks.push(input.onSuppressedAbandon);
+      } else if (recentFlat.state === 'taken-over') {
+        attachSuppressedCallbackToTopic(key, input.onSuppressedAbandon);
+      }
       return { kind: 'suppress-main-copy' };
     }
   }
@@ -324,13 +487,20 @@ export async function coordinateDualDelivery(
 
   if (input.threadId) {
     entry.threadMessageId ??= input.messageId;
-    if (entry.flatMessageIds.size > 0) confirmPair(key, entry);
-    return dispatchRoute(topicRouteCallbacks(key));
+    const inherited = entry.flatMessageIds.size > 0 ? confirmPair(key, entry) : undefined;
+    return dispatchRoute(topicRouteCallbacks(key, input.appId, undefined, inherited));
   }
 
   entry.flatMessageIds.add(input.messageId);
+  if (input.onSuppressedAbandon) {
+    entry.flatAbandonCallbacks.push(input.onSuppressedAbandon);
+  }
   if (entry.threadMessageId && entry.threadMessageId !== input.messageId) {
-    confirmPair(key, entry);
+    const callbacks = confirmPair(key, entry);
+    const lease = S().topicLeases.get(key);
+    if (lease?.state === 'pending' && callbacks.length > 0) {
+      lease.suppressedAbandonCallbacks.push(...callbacks);
+    }
     return { kind: 'suppress-main-copy' };
   }
 
@@ -346,6 +516,15 @@ export async function coordinateDualDelivery(
         abandonUnpairedFlat: () => abandonUnpairedFlatRoute(key, lease),
       })
     : dispatchRoute();
+}
+
+export function abandonDetachedTopicLeases(filter: { appId: string }): void {
+  for (const [key, rec] of [...S().topicLeases.entries()]) {
+    if (rec.state !== 'pending') continue;
+    if (rec.holders.size > 0) continue;
+    if (rec.appId !== filter.appId) continue;
+    finalizeAbandonedTopicLease(key, rec);
+  }
 }
 
 export function pendingTopicLeaseCountForTest(): number {

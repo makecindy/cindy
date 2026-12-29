@@ -12,11 +12,36 @@ import { downloadAttachments } from './attachmentDownloader.js';
 import { readTaskCardAction } from './taskCardAction.js';
 import { parseCardAction } from './cardActionParser.js';
 import { encodeLaneUserId, isFeishuMessageId, isFeishuTopicId } from './codec.js';
-import { coordinateDualDelivery, resetDualDeliveryForTest } from './dualDelivery.js';
+import {
+  abandonDetachedTopicLeases,
+  coordinateDualDelivery,
+  resetDualDeliveryForTest,
+} from './dualDelivery.js';
 import { bindScope, getLog, getScope, runInScope, scopeSlot } from './moduleScope.js';
 import { createFeishuRestHttp } from './restHttp.js';
 import { messages as transportMessages } from './messages.js';
 import type { BotCredentials, FeishuConnectionStatus } from './internal-types.js';
+
+interface InboundClaim {
+  ts: number;
+  token: symbol;
+  generation: number;
+  committed: boolean;
+}
+
+interface ActiveTopicHolder {
+  generation: number;
+  botAppId: string;
+  service: BotCredentials['service'];
+  detach: () => void;
+  abandon: () => void;
+}
+
+interface DetachedTopicAccount {
+  appId: string;
+  service: BotCredentials['service'];
+  generation: number;
+}
 
 const ws_SLOT = Symbol('feishu.ws');
 class DirectTopicUnavailableError extends Error {}
@@ -42,7 +67,9 @@ function createWsState() {
     botOpenId: null as string | null,
     strangerNoticeAt: new Map<string, number>(),
     inboundInFlight: new Map<string, { generation: number }>(),
-    seenInboundMessages: new Map<string, number>(),
+    seenInboundMessages: new Map<string, InboundClaim>(),
+    activeTopicHolders: new Set<ActiveTopicHolder>(),
+    detachedTopicAccounts: new Map<string, DetachedTopicAccount>(),
   };
 }
 const S = () => scopeSlot(ws_SLOT, createWsState);
@@ -68,35 +95,80 @@ function shouldAbandonTopicLease(
   );
 }
 
+function recordDetachedTopicAccount(
+  appId: string,
+  service: BotCredentials['service'],
+  generation: number,
+): void {
+  const key = `${appId}:${service}`;
+  const prev = S().detachedTopicAccounts.get(key);
+  if (!prev || generation > prev.generation) {
+    S().detachedTopicAccounts.set(key, { appId, service, generation });
+  }
+}
+
+function settleStaleTopicHolders(beforeGeneration: number): void {
+  for (const holder of [...S().activeTopicHolders]) {
+    if (holder.generation >= beforeGeneration) continue;
+    S().activeTopicHolders.delete(holder);
+    if (shouldAbandonTopicLease(holder.botAppId, holder.service, holder.generation)) {
+      holder.abandon();
+    } else {
+      holder.detach();
+      recordDetachedTopicAccount(holder.botAppId, holder.service, holder.generation);
+    }
+  }
+  for (const [key, acct] of [...S().detachedTopicAccounts.entries()]) {
+    if (acct.generation >= beforeGeneration) continue;
+    if (shouldAbandonTopicLease(acct.appId, acct.service, acct.generation)) {
+      abandonDetachedTopicLeases({ appId: acct.appId });
+      S().detachedTopicAccounts.delete(key);
+    }
+  }
+}
+
 const INBOUND_DEDUPE_TTL_MS = 10 * 60_000;
 const INBOUND_DEDUPE_MAX_ENTRIES = 1_000;
 
-function claimInboundMessage(appId: string, messageId: string): boolean {
+function claimInboundMessage(appId: string, messageId: string, generation: number): InboundClaim | null {
   const key = `${appId}:${messageId}`;
   const now = Date.now();
-  const seenAt = S().seenInboundMessages.get(key);
-  if (seenAt !== undefined && now - seenAt < INBOUND_DEDUPE_TTL_MS) return false;
+  const existing = S().seenInboundMessages.get(key);
+  if (existing !== undefined && now - existing.ts < INBOUND_DEDUPE_TTL_MS) return null;
+  const claim: InboundClaim = {
+    ts: now,
+    token: Symbol('feishu.ws.inboundClaim'),
+    generation,
+    committed: false,
+  };
   S().seenInboundMessages.delete(key);
-  S().seenInboundMessages.set(key, now);
-  for (const [k, ts] of S().seenInboundMessages) {
+  S().seenInboundMessages.set(key, claim);
+  for (const [k, entry] of S().seenInboundMessages) {
     const withinBudget = S().seenInboundMessages.size <= INBOUND_DEDUPE_MAX_ENTRIES;
-    if (withinBudget && now - ts < INBOUND_DEDUPE_TTL_MS) break;
+    if (withinBudget && now - entry.ts < INBOUND_DEDUPE_TTL_MS) break;
     if (k === key) continue;
     S().seenInboundMessages.delete(k);
   }
-  return true;
+  return claim;
 }
 
-function releaseInboundClaim(appId: string, messageId: string): void {
-  S().seenInboundMessages.delete(`${appId}:${messageId}`);
+function releaseInboundClaim(appId: string, messageId: string, expected?: InboundClaim): void {
+  const key = `${appId}:${messageId}`;
+  if (expected) {
+    const current = S().seenInboundMessages.get(key);
+    if (!current || current !== expected || current.committed) return;
+  }
+  S().seenInboundMessages.delete(key);
 }
 
-function abandonInboundTurn(botAppId: string, messageId: string): void {
-  releaseInboundClaim(botAppId, messageId);
+function abandonInboundTurn(botAppId: string, messageId: string, expected?: InboundClaim): void {
+  releaseInboundClaim(botAppId, messageId, expected);
 }
 
 export function resetInboundDedupeForTest(): void {
   S().seenInboundMessages.clear();
+  S().activeTopicHolders.clear();
+  S().detachedTopicAccounts.clear();
   resetDualDeliveryForTest();
 }
 
@@ -462,6 +534,7 @@ export async function start(
   S().currentBotAppId = creds.appId;
   S().currentService = creds.service;
   if (S().pendingStartAccount === pendingAccount) S().pendingStartAccount = null;
+  settleStaleTopicHolders(startedGeneration);
   setStatus('testing');
 
   const startDetector = new ConflictDetector({
@@ -688,6 +761,7 @@ async function stopCurrentClient(opts: StopOptions): Promise<void> {
   }
   S().acceptingInbound = false;
   S().lifecycleGeneration += 1;
+  settleStaleTopicHolders(S().lifecycleGeneration);
   log.info(
     `[feishu/wsClient] stop requested reason=${opts.reason ?? 'unspecified'} status=${S().currentStatus} hasClient=${S().client ? 'yes' : 'no'} keepStatus=${opts.keepStatus ? 'yes' : 'no'} announceOffline=${opts.announceOffline === false ? 'no' : 'yes'} offlineTimeoutMs=${opts.offlineTimeoutMs ?? DEFAULT_OFFLINE_ANNOUNCE_TIMEOUT_MS}`,
   );
@@ -881,7 +955,8 @@ async function handleIncomingMessage(
   const chatId = data.message.chat_id;
   if (!senderOpenId || !messageId || !chatId) return;
 
-  if (!claimInboundMessage(botAppId, messageId)) {
+  const inboundClaim = claimInboundMessage(botAppId, messageId, generation);
+  if (!inboundClaim) {
     log.info(
       `[feishu/wsClient] drop duplicate inbound message ...${messageId.slice(-8)} ` +
         '(feishu re-push; already handled)',
@@ -900,6 +975,7 @@ async function handleIncomingMessage(
       isGroup,
       senderOpenId,
       mentionedBot,
+      inboundClaim,
     })) === true;
   } finally {
     const entry = S().inboundInFlight.get(`${botAppId}:${messageId}`);
@@ -928,10 +1004,11 @@ async function processClaimedMessage(
     isGroup: boolean;
     senderOpenId: string;
     mentionedBot: boolean;
+    inboundClaim: InboundClaim;
   },
 ): Promise<true | undefined> {
   const log = getLog();
-  const { messageId, chatId, isGroup, senderOpenId, mentionedBot } = base;
+  const { messageId, chatId, isGroup, senderOpenId, mentionedBot, inboundClaim } = base;
   const incomingThreadId = isGroup && isFeishuTopicId(data.message?.thread_id) ? data.message.thread_id : undefined;
   const msgType = data.message?.message_type ?? '';
   const rawContent = data.message?.content ?? '';
@@ -939,6 +1016,8 @@ async function processClaimedMessage(
   let abandonUnpairedFlat: (() => void) | undefined;
   let commitTopic: (() => boolean) | undefined;
   let abandonTopic: (() => void) | undefined;
+  let detachTopicHolder: (() => void) | undefined;
+  let activeTopicHolder: ActiveTopicHolder | null = null;
   if (isGroup) {
     if (!mentionedBot) return;
     if (!ownerGuard.firstAllowed()) {
@@ -964,6 +1043,7 @@ async function processClaimedMessage(
       const paired = await coordinateDualDelivery({
         appId: botAppId, chatId, senderOpenId, createTime, messageType: msgType, rawContent,
         messageId, threadId: incomingThreadId ?? '',
+        onSuppressedAbandon: () => releaseInboundClaim(botAppId, messageId, inboundClaim),
       });
       if (paired.kind === 'suppress-main-copy') {
         log.info('[feishu/wsClient] native thread main-feed copy suppressed');
@@ -973,6 +1053,30 @@ async function processClaimedMessage(
       abandonUnpairedFlat = paired.abandonUnpairedFlat;
       commitTopic = paired.commitTopic;
       abandonTopic = paired.abandonTopic;
+      detachTopicHolder = paired.detachTopicHolder;
+      if (!isActiveConnection(generation, botAppId)) {
+        if (S().inboundInFlight.get(`${botAppId}:${messageId}`)?.generation === generation) {
+          abandonInboundTurn(botAppId, messageId, inboundClaim);
+        }
+        log.info('[feishu/wsClient] drop inbound message: connection changed during dual-delivery coordination');
+        abandonUnpairedFlat?.();
+        if (shouldAbandonTopicLease(botAppId, service, generation)) abandonTopic?.();
+        else if (detachTopicHolder) {
+          detachTopicHolder();
+          recordDetachedTopicAccount(botAppId, service, generation);
+        }
+        return;
+      }
+      if (abandonTopic && detachTopicHolder) {
+        activeTopicHolder = {
+          generation,
+          botAppId,
+          service,
+          detach: detachTopicHolder,
+          abandon: abandonTopic,
+        };
+        S().activeTopicHolders.add(activeTopicHolder);
+      }
     }
   } else {
     if (ownerGuard.tryClaimOwner(senderOpenId)) {
@@ -1003,86 +1107,119 @@ async function processClaimedMessage(
     }
   }
 
-  const parsed = parseIncoming(msgType, rawContent);
-  const senderIsOwner = ownerGuard.check(senderOpenId);
-  if (!senderIsOwner && /^\s*[/!]/.test(parsed.text)) {
-    abandonUnpairedFlat?.();
-    abandonTopic?.();
-    return;
-  }
+  let committed = false;
+  let parsed: ReturnType<typeof parseIncoming>;
+  let senderIsOwner: boolean;
   let attachments: Awaited<ReturnType<typeof downloadAttachments>>['attachments'] = [];
-  let unsupported = parsed.unsupported;
-  if (parsed.attachments.length > 0) {
-    const c = outbound.getBoundClient();
-    if (c) {
-      const downloaded = await downloadAttachments(c, messageId, parsed.attachments);
-      attachments = downloaded.attachments;
-      unsupported = [...unsupported, ...downloaded.unsupported];
-    } else {
-      unsupported = [
-        ...unsupported,
-        {
-          type: 'no_client',
-          label: `${parsed.attachments.length} 个附件下载失败：客户端未就绪`,
-        },
-      ];
-    }
-  }
-
-  const selfOpenId = S().botOpenId;
-  const text =
-    isGroup && data.message?.mentions && selfOpenId
-      ? resolveMentionPlaceholders(parsed.text, data.message.mentions, selfOpenId)
-      : parsed.text;
-
-  if (
-    (msgType === 'interactive' || msgType === 'card') &&
-    !text.trim() &&
-    attachments.length === 0 &&
-    unsupported.length === 0
-  ) {
-    unsupported = [...unsupported, { type: 'interactive', label: '卡片消息' }];
-  }
-
-  if (!text && attachments.length === 0 && unsupported.length === 0 && !(isGroup && parsed.text.trim())) {
-    abandonUnpairedFlat?.();
-    abandonTopic?.();
-    return;
-  }
-
-  const parentMessageId = data.message?.parent_id;
-  const resolvedReply =
-    msgType === 'merge_forward'
-      ? await outbound.resolveReplyMessage(messageId, chatId)
-      : (!isGroup || !incomingThreadId) && parentMessageId
-        ? await outbound.resolveReplyMessage(parentMessageId, chatId)
-        : null;
-
-  if (msgType === 'merge_forward' && !resolvedReply) {
-    unsupported = [...unsupported, { type: 'merge_forward', label: '合并转发内容读取失败' }];
-  }
-
-  if (!isActiveConnection(generation, botAppId)) {
-    if (S().inboundInFlight.get(`${botAppId}:${messageId}`)?.generation === generation) {
-      abandonInboundTurn(botAppId, messageId);
-    }
-    log.info('[feishu/wsClient] drop inbound message: connection changed during processing');
-    abandonUnpairedFlat?.();
-    if (shouldAbandonTopicLease(botAppId, service, generation)) abandonTopic?.();
-    return;
-  }
-
+  let unsupported: ReturnType<typeof parseIncoming>['unsupported'];
+  let text: string;
+  let parentMessageId: string | undefined;
+  let resolvedReply: Awaited<ReturnType<typeof outbound.resolveReplyMessage>> | null;
   let laneUserId: string | null = null;
-  if (isGroup) {
-    const commit = incomingThreadId ? commitTopic : commitUnpairedFlat;
-    if (commit && !commit()) return;
-    laneUserId = encodeLaneUserId(chatId, incomingThreadId ?? null);
-    if (incomingThreadId) {
-      const rootId = data.message?.root_id || (!parentMessageId ? messageId : undefined);
-      outbound.pushReplyAnchor(laneUserId, messageId, isFeishuMessageId(rootId) ? rootId : undefined);
-    } else {
-      outbound.pushReplyAnchor(laneUserId, messageId);
+  try {
+    parsed = parseIncoming(msgType, rawContent);
+    senderIsOwner = ownerGuard.check(senderOpenId);
+    if (!senderIsOwner && /^\s*[/!]/.test(parsed.text)) {
+      abandonUnpairedFlat?.();
+      abandonTopic?.();
+      return;
     }
+    unsupported = parsed.unsupported;
+    if (parsed.attachments.length > 0) {
+      const c = outbound.getBoundClient();
+      if (c) {
+        const downloaded = await downloadAttachments(c, messageId, parsed.attachments);
+        attachments = downloaded.attachments;
+        unsupported = [...unsupported, ...downloaded.unsupported];
+      } else {
+        unsupported = [
+          ...unsupported,
+          {
+            type: 'no_client',
+            label: `${parsed.attachments.length} 个附件下载失败：客户端未就绪`,
+          },
+        ];
+      }
+    }
+
+    const selfOpenId = S().botOpenId;
+    text =
+      isGroup && data.message?.mentions && selfOpenId
+        ? resolveMentionPlaceholders(parsed.text, data.message.mentions, selfOpenId)
+        : parsed.text;
+
+    if (
+      (msgType === 'interactive' || msgType === 'card') &&
+      !text.trim() &&
+      attachments.length === 0 &&
+      unsupported.length === 0
+    ) {
+      unsupported = [...unsupported, { type: 'interactive', label: '卡片消息' }];
+    }
+
+    if (!text && attachments.length === 0 && unsupported.length === 0 && !(isGroup && parsed.text.trim())) {
+      abandonUnpairedFlat?.();
+      abandonTopic?.();
+      return;
+    }
+
+    parentMessageId = data.message?.parent_id;
+    resolvedReply =
+      msgType === 'merge_forward'
+        ? await outbound.resolveReplyMessage(messageId, chatId)
+        : (!isGroup || !incomingThreadId) && parentMessageId
+          ? await outbound.resolveReplyMessage(parentMessageId, chatId)
+          : null;
+
+    if (msgType === 'merge_forward' && !resolvedReply) {
+      unsupported = [...unsupported, { type: 'merge_forward', label: '合并转发内容读取失败' }];
+    }
+
+    if (!isActiveConnection(generation, botAppId)) {
+      if (S().inboundInFlight.get(`${botAppId}:${messageId}`)?.generation === generation) {
+        abandonInboundTurn(botAppId, messageId, inboundClaim);
+      }
+      log.info('[feishu/wsClient] drop inbound message: connection changed during processing');
+      abandonUnpairedFlat?.();
+      if (shouldAbandonTopicLease(botAppId, service, generation)) abandonTopic?.();
+      else if (detachTopicHolder) {
+        detachTopicHolder();
+        recordDetachedTopicAccount(botAppId, service, generation);
+      }
+      return;
+    }
+
+    if (isGroup) {
+      const commit = incomingThreadId ? commitTopic : commitUnpairedFlat;
+      if (commit && !commit()) return;
+      inboundClaim.committed = true;
+      committed = true;
+      laneUserId = encodeLaneUserId(chatId, incomingThreadId ?? null);
+      if (incomingThreadId) {
+        const rootId = data.message?.root_id || (!parentMessageId ? messageId : undefined);
+        outbound.pushReplyAnchor(laneUserId, messageId, isFeishuMessageId(rootId) ? rootId : undefined);
+      } else {
+        outbound.pushReplyAnchor(laneUserId, messageId);
+      }
+    }
+  } catch (err) {
+    if (!committed) {
+      if (S().inboundInFlight.get(`${botAppId}:${messageId}`)?.generation === generation) {
+        abandonInboundTurn(botAppId, messageId, inboundClaim);
+      }
+      abandonUnpairedFlat?.();
+      if (!isActiveConnection(generation, botAppId) && !shouldAbandonTopicLease(botAppId, service, generation)) {
+        if (detachTopicHolder) {
+          detachTopicHolder();
+          recordDetachedTopicAccount(botAppId, service, generation);
+        }
+      } else {
+        abandonTopic?.();
+      }
+    }
+    throw err;
+  } finally {
+    if (activeTopicHolder) S().activeTopicHolders.delete(activeTopicHolder);
   }
 
   const { root_id: root, thread_id: thread } = data.message ?? {};
@@ -1097,7 +1234,7 @@ async function processClaimedMessage(
       const route = storage.resolveDirectTopic(lane, rootId, initial);
       if (route === 'unavailable') {
         if (initial || directTopics() || storage.hasKnownDirectTopic(lane, rootId)) {
-          abandonInboundTurn(botAppId, messageId);
+          abandonInboundTurn(botAppId, messageId, inboundClaim);
           throw new DirectTopicUnavailableError('FEISHU_DIRECT_TOPIC_UNAVAILABLE');
         }
       } else if (route === 'root') {
@@ -1105,6 +1242,7 @@ async function processClaimedMessage(
       }
     }
   }
+  inboundClaim.committed = true;
 
   feishuEvents.emit('message', {
     channelName: 'feishu',
