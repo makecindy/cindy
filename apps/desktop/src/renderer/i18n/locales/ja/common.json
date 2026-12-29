@@ -20846,6 +20846,10 @@
       "dismissTitle": "過去の失敗通知を閉じる"
     },
     "worktreeCheckoutPending": "作業領域 {{workspace}} はチェックアウト待ちです。ブランチ {{branch}} はチェックアウト時に作成されます。読み取り専用のスナップショットではプラグイン呼び出しと外部アクセスが制限され、デスクトップ操作はできません。このタスクで Cindy にチェックアウトして続けるよう依頼できます。ツールが表示されないだけでは、プラグインのインストール状況、認可、ゲートウェイの状態は判断できません。",
+    "worktreeCheckoutRecovery": "SSH などで外部情報を調べるには、このタスクで分離されたコピーの作成を依頼し、チェックアウトを承認してください。タスクの権限は引き続き適用されます。",
+    "worktreeCheckoutInsert": "チェックアウトの依頼を入力",
+    "worktreeCheckoutRequest": "分離されたコピーの作成を申請し、指定したツールで外部情報の調査を続けてください。",
+    "worktreeCheckoutInsertFailed": "依頼を入力できませんでした。入力欄が使えるようになってから再試行してください。",
     "worktreeRestoreBanner": {
       "text": "このタスクの worktree「{{name}}」は回収されました（ディレクトリが存在しません）。",
       "textAutoRestoreFailed": "メッセージ送信時に worktree「{{name}}」を自動で復元できませんでした：{{message}}。",

@@ -20846,6 +20846,10 @@
       "dismissTitle": "이전 실패 알림 닫기"
     },
     "worktreeCheckoutPending": "작업 공간 {{workspace}}의 체크아웃을 기다리는 중입니다. 체크아웃 시 브랜치 {{branch}}가 생성됩니다. 읽기 전용 스냅샷에서는 플러그인 호출과 외부 접근이 제한되며 데스크톱 조작은 불가능합니다. 이 작업에서 Cindy에게 체크아웃 후 계속하도록 요청할 수 있습니다. 도구가 보이지 않는 것만으로는 플러그인 설치, 권한 또는 게이트웨이 상태를 판단할 수 없습니다.",
+    "worktreeCheckoutRecovery": "SSH 등의 도구로 외부 정보를 조회하려면 이 작업에서 격리된 사본을 요청하고 체크아웃을 승인하세요. 작업 권한은 그대로 적용됩니다.",
+    "worktreeCheckoutInsert": "체크아웃 요청 입력",
+    "worktreeCheckoutRequest": "격리된 사본 생성을 요청하고 지정한 도구로 외부 정보 조회를 계속해 주세요.",
+    "worktreeCheckoutInsertFailed": "요청을 입력할 수 없습니다. 입력란을 사용할 수 있을 때 다시 시도하세요.",
     "worktreeRestoreBanner": {
       "text": "이 작업의 worktree({{name}})가 정리되었습니다(디렉터리가 존재하지 않음).",
       "textAutoRestoreFailed": "메시지를 보낼 때 worktree({{name}})를 자동으로 복원하지 못했습니다: {{message}}.",

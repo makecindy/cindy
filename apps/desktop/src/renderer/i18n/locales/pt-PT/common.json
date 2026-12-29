@@ -21189,6 +21189,10 @@
       "dismissTitle": "Fechar aviso de falha anterior"
     },
     "worktreeCheckoutPending": "O espaço {{workspace}} aguarda checkout. O ramo {{branch}} só será criado no checkout. O instantâneo só de leitura limita as chamadas a extensões e o acesso externo e bloqueia ações no ambiente de trabalho. Peça à Cindy para fazer o checkout e continuar aqui. A ausência de uma ferramenta não indica se a extensão está instalada e autorizada ou se o gateway funciona.",
+    "worktreeCheckoutRecovery": "Para consultas externas com SSH ou outras ferramentas, peça uma cópia isolada nesta tarefa e confirme a extração. As permissões da tarefa continuam em vigor.",
+    "worktreeCheckoutInsert": "Inserir pedido de extração",
+    "worktreeCheckoutRequest": "Peça uma cópia isolada e prossiga com a minha consulta externa com as ferramentas indicadas.",
+    "worktreeCheckoutInsertFailed": "Não foi possível inserir o pedido. Tente novamente quando o campo de introdução estiver disponível.",
     "worktreeRestoreBanner": {
       "text": "O worktree «{{name}}» desta tarefa foi limpo (diretório em falta).",
       "textAutoRestoreFailed": "Não foi possível restaurar automaticamente o worktree «{{name}}» ao enviar a mensagem: {{message}}.",
