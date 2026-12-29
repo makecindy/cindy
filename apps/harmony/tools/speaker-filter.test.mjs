@@ -156,11 +156,10 @@ test('a locked cleanup list is never overwritten, and is checked before loading 
   assert.deepEqual(marker,[]);
 });
 
-test('dictation forwards gated audio only, flushes the filter before finishing and drops late frames', async t=>{
+async function dictationFixture(t) {
   const calls=[];
-  let push,write,emit,listener,active;
+  let push,listener;
   const mic={on(event,callback){if(event==='readData')push=callback;},off(){},start:async()=>{},stop:async()=>{},release:async()=>{}};
-  const ready=new Promise(resolve=>{active=resolve;});
   globalThis.speakerPorts={
     audio:{createAudioCapturer:async()=>mic,AudioSampleFormat:{},AudioEncodingType:{},SourceType:{}},
     access:{createAtManager:()=>({requestPermissionsFromUser:async()=>({authResults:[0]})})},
@@ -181,7 +180,72 @@ test('dictation forwards gated audio only, flushes the filter before finishing a
         (a.path.endsWith('abilityAccessCtrl')?'access':a.path.split('.').at(-1))}));
     }}]
   });
-  const {dictation}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+  const {dictation}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64')+'#'+encodeURIComponent(t.name));
+  return {dictation,calls,push:buffer=>push(buffer),recognizer:globalThis.speakerPorts.speechRecognizer};
+}
+
+const flush = () => new Promise(resolve=>setImmediate(resolve));
+
+test('optional filter startup expires independently, discards a late gate and keeps forwarding normal audio', async t=>{
+  const {dictation,calls,push}=await dictationFixture(t);
+  t.mock.timers.enable({apis:['setTimeout']});
+  const delayed=Promise.withResolvers(), states=[], results=[];
+  const input=dictation({},state=>states.push(state),(...args)=>results.push(args),()=>delayed.promise);
+  t.after(()=>input.cancel());
+  await flush();
+  t.mock.timers.tick(1499);
+  await flush();
+  assert.deepEqual(states,[]);
+  t.mock.timers.tick(1);
+  await flush();
+  assert.deepEqual(states,['录音中']);
+  t.mock.timers.tick(15000);
+  delayed.resolve({begin:()=>calls.push('unexpected begin'),abort:()=>calls.push('disposed')});
+  await flush();
+  push(new Uint8Array(640).fill(17).buffer);
+  assert.deepEqual(calls,['disposed',['pcm',640,17]]);
+  assert.deepEqual(results,[]);
+});
+
+test('a stalled recognizer gets its full startup time after filter fallback and shuts down if late', async t=>{
+  const {dictation,recognizer}=await dictationFixture(t);
+  t.mock.timers.enable({apis:['setTimeout']});
+  const loading=Promise.withResolvers(), results=[];
+  let engines=0, closed=0;
+  recognizer.createEngine=async()=>{engines++;return loading.promise;};
+  const input=dictation({},()=>{},(...args)=>results.push(args),()=>new Promise(()=>{}));
+  t.after(()=>input.cancel());
+  await flush();
+  t.mock.timers.tick(1500);
+  await flush();
+  assert.equal(engines,1);
+  t.mock.timers.tick(14999);
+  assert.deepEqual(results,[]);
+  t.mock.timers.tick(1);
+  assert.deepEqual(results,[['','设备未能启动离线语音识别']]);
+  loading.resolve({shutdown:()=>closed++});
+  await flush();
+  assert.equal(closed,1);
+});
+
+test('cancelling while a filter loads never starts speech recognition or adopts the late filter', async t=>{
+  const {dictation,recognizer}=await dictationFixture(t);
+  t.mock.timers.enable({apis:['setTimeout']});
+  const delayed=Promise.withResolvers(), events=[];
+  recognizer.createEngine=async()=>{events.push('engine');};
+  const input=dictation({},()=>{},()=>events.push('cancel'),()=>delayed.promise);
+  await flush();
+  input.cancel();
+  delayed.resolve({abort:()=>events.push('disposed')});
+  await flush();
+  t.mock.timers.tick(20000);
+  assert.deepEqual(events,['cancel','disposed']);
+});
+
+test('dictation forwards gated audio only, flushes the filter before finishing and drops late frames', async t=>{
+  const {dictation,calls,push}=await dictationFixture(t);
+  let write,emit,active;
+  const ready=new Promise(resolve=>{active=resolve;});
   const input=dictation({},state=>{if(state==='录音中')active();},()=>{},async()=>({
     begin:callback=>{emit=callback;},
     push:buffer=>{write=buffer;},

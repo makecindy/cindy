@@ -2,6 +2,7 @@ import audio from '@ohos.multimedia.audio';
 import access from '@ohos.abilityAccessCtrl';
 import util from '@ohos.util';
 import speechRecognizer from '@hms.ai.speechRecognizer';
+import { prepareSpeakerGate } from './speakerGateStartup';
 
 export function dictation(ctx, update, complete, createGate) {
   let gate;
@@ -47,10 +48,10 @@ export function dictation(ctx, update, complete, createGate) {
     const result = await access.createAtManager().requestPermissionsFromUser(ctx, ['ohos.permission.MICROPHONE']);
     if (ended) return;
     if (result.authResults[0] !== 0) throw new Error('请在系统设置中允许 Cindy 使用麦克风');
-    timer = setTimeout(() => end('', '设备未能启动离线语音识别'), 15000);
-    gate = await createGate?.().catch(() => undefined);
+    gate = await prepareSpeakerGate(createGate);
     if (ended) { gate?.abort(); return; }
     gate?.begin(writePcm);
+    timer = setTimeout(() => end('', '设备未能启动离线语音识别'), 15000);
     const created = await speechRecognizer.createEngine({ language: 'zh-CN', online: 1 });
     if (ended) { created.shutdown(); return; }
     engine = created;

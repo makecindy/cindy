@@ -133,7 +133,7 @@ const bundle = await build({
       export { createPluginManagementClient } from './apps/mobile/src/plugins/pluginManagementClient.ts';
       export { marketItemMatchesPlugin } from './apps/mobile/src/plugins/pluginManagementTypes.ts';
       export { DEVICE_LINK_USAGE_WIDGET_SNAPSHOT_CHANNEL } from './packages/maker-shared/src/deviceLinkContract.ts';
-      export { SpeakerGate, SPEAKER_GATE_STRICTNESS_THRESHOLDS, isSpeakerGateStrictness, pcm16ToFloat } from './packages/voice-input-core/src/SpeakerGate.ts';
+      export { SpeakerGate, SPEAKER_FILTER_NOTICE_MS, SPEAKER_GATE_STRICTNESS_THRESHOLDS, isSpeakerGateStrictness, pcm16ToFloat } from './packages/voice-input-core/src/SpeakerGate.ts';
       export { createOnnxSpeakerGateEngine, createOnnxSpeakerEnrollmentEngine } from './packages/voice-input-core/src/speaker-onnx/onnxSpeakerEngine.ts';
       export { buildSpeakerEnrollment } from './packages/voice-input-core/src/speakerEnrollment.ts';
       export { speakerModelCdnPath, SPEAKER_MODEL_ASSETS } from './packages/voice-input-core/src/speakerModels.ts';
