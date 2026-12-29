@@ -87,7 +87,25 @@ export type UtilityTextUsageObserver = (
   route: AuxiliaryAttribution,
 ) => void | Promise<void>;
 
+export type EvaluationFailureCode =
+  | 'BUSY'
+  | 'PAUSED'
+  | 'COOLING'
+  | 'ACCOUNT_CHANGED'
+  | 'ACCOUNT_LIMITED'
+  | 'ACCOUNT_UNAVAILABLE'
+  | 'LOGIN_REQUIRED';
+
+export interface EvaluationAccount {
+  accountId: string;
+  identity: string;
+  selected: (accountId: string) => void;
+}
+
 export type UtilityTextRequestOptions = {
+  evaluation?: EvaluationAccount;
+  onReportedModel?: (model: string) => void;
+  onEvaluationFailure?: (code: EvaluationFailureCode) => void;
   source?: string;
   automaticTitle?: boolean;
   sessionId?: string;
@@ -222,17 +240,24 @@ function isCallerInterruption(error: unknown, failure: UtilityTextExecutionFailu
 const usageContext = new AsyncLocalStorage<{
   record?: AuxiliaryUsageRecorder;
   onUsage?: UtilityTextUsageObserver;
+  onReportedModel?: (model: string) => void;
   route: AuxiliaryAttribution;
 }>();
 async function recordUsage(tokens: ReturnType<typeof parseAuxiliaryTokens>, wire: string, model: string, reported?: string, failed = false) {
   const context = usageContext.getStore();
-  if (!context || !tokens) return;
-  let actualModel = reported ?? model;
-  if (failed && reported && reported !== model) {
+  const reportedModel = reported?.trim() || undefined;
+  if (!context || (!tokens && !(reportedModel && context.onReportedModel))) return;
+  let actualModel = reportedModel ?? model;
+  if (failed && reportedModel && reportedModel !== model) {
     const provider = getCatalog().providers.find(item => item.id === context.route.providerId);
-    const known = provider && Object.values(provider.models).some(models => models?.some(item => item.id === reported));
+    const known = provider && Object.values(provider.models).some(models => models?.some(item => item.id === reportedModel));
     if (!known) actualModel = model;
   }
+  if (context.onReportedModel && reportedModel && (!failed || actualModel === reportedModel)) {
+    try { context.onReportedModel(actualModel); }
+    catch { log.warn('auxiliary usage model listener failed'); }
+  }
+  if (!tokens) return;
   const route = { ...context.route, model: actualModel, transport: wire };
   if (context.record) {
     try { await context.record(tokens, route); }
@@ -321,8 +346,9 @@ function metered<Args extends unknown[], Result>(fn: (...args: Args) => Promise<
     const route = { providerId: opts?.providerId, model: opts?.model, source: opts?.source ?? source, sessionId: opts?.sessionId };
     const record = ports.createUsageRecorder?.(route);
     const onUsage = opts?.onUsage;
-    if (!record && !onUsage) return fn(...args);
-    return usageContext.run({ record, onUsage, route }, () => fn(...args)).finally(() => {
+    const onReportedModel = opts?.onReportedModel;
+    if (!record && !onUsage && !onReportedModel) return fn(...args);
+    return usageContext.run({ record, onUsage, onReportedModel, route }, () => fn(...args)).finally(() => {
       if (!record) return;
       try { record.close(); } catch { log.warn('auxiliary usage recorder cleanup failed'); }
     });
@@ -1017,6 +1043,10 @@ async function requestExplicitProviderText(
 ): Promise<UtilityTextResult> {
   const provider = getCatalog().providers.find((item) => item.id === opts.providerId);
   const agentKind = opts.agentKind ?? inferProviderAgent(provider);
+  if (opts.evaluation && (!provider || !isOpenAiSubscriptionProvider(provider)
+    || agentKind !== 'codex' || !opts.model?.trim() || !opts.beforeDispatch)) {
+    return { ok: false, reason: 'no_candidate', attempts: [] };
+  }
   const configuredModels = agentKind ? provider?.models[agentKind] ?? [] : [];
   const requestedModel = opts.model?.trim();
   const model = requestedModel || configuredModels.find((item) =>
@@ -1141,6 +1171,8 @@ async function requestExplicitProviderText(
       validateResponse: opts.validateResponse,
       beforeDispatch: opts.beforeDispatch,
       routeStillCurrent,
+      evaluation: opts.evaluation,
+      onEvaluationFailure: opts.onEvaluationFailure,
       reservePercent: opts.reservePercent,
     });
   }
@@ -1318,6 +1350,21 @@ function cancelledUtilityTextResult(profile: UtilityModelProfile): UtilityTextRe
   };
 }
 
+function classifyEvaluationAcquireError(error: unknown): EvaluationFailureCode {
+  const message = error instanceof Error ? error.message : '';
+  if (message.includes('SUBSCRIPTION_ACCOUNTS_FULL')) return 'BUSY';
+  if (message.includes('SUBSCRIPTION_ACCOUNT_LIMITED') || message.includes('SUBSCRIPTION_POOL_MODEL_LIMITED') || message.includes('belowReserve')) {
+    return 'ACCOUNT_LIMITED';
+  }
+  if (/\baccount changed\b|account_mismatch/i.test(message)) return 'ACCOUNT_CHANGED';
+  if (message.includes('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED') || message.includes('SUBSCRIPTION_ACCOUNT_SIGNING_IN')) {
+    return 'LOGIN_REQUIRED';
+  }
+  if (/cooling/i.test(message)) return 'COOLING';
+  if (/disabled|paused/i.test(message)) return 'PAUSED';
+  return 'ACCOUNT_UNAVAILABLE';
+}
+
 async function requestBuiltinProviderText(
   prompt: string,
   input: {
@@ -1336,6 +1383,8 @@ async function requestBuiltinProviderText(
     validateResponse?: (text: string) => boolean;
     beforeDispatch?: (route: UtilityTextDispatchRoute) => Promise<boolean>;
     routeStillCurrent?: () => boolean;
+    evaluation?: EvaluationAccount;
+    onEvaluationFailure?: (code: EvaluationFailureCode) => void;
     reservePercent?: number;
   },
 ): Promise<UtilityTextResult> {
@@ -1442,14 +1491,27 @@ async function requestBuiltinProviderText(
       let lease: Awaited<ReturnType<NonNullable<OneShotCandidatesPorts['acquireSubscriptionAccount']>>> = null;
       try {
         let creds: Awaited<ReturnType<typeof getChatgptBridgeAuth>>;
+        let auth: Awaited<ReturnType<typeof getChatgptBridgeAuthForDispatch>> | undefined;
         let credentialStillCurrent: (() => boolean) | undefined;
         try {
           const normalizedModel = catalogModel ? input.model.replace(/^chatgpt\//, '').replace(/\[1m\]$/, '') : undefined;
           lease = await ports.acquireSubscriptionAccount?.(
             input.provider.id, normalizedModel,
-            [], false, { resuming: false, ...(input.reservePercent ? { reservePercent: input.reservePercent } : {}) },
+            [], false, {
+              resuming: false,
+              ...(input.reservePercent ? { reservePercent: input.reservePercent } : {}),
+              ...(input.evaluation ? {
+                accountId: input.evaluation.accountId,
+                evaluationIdentity: input.evaluation.identity,
+                excludeCreditsFallback: true,
+              } : {}),
+            },
           ) ?? null;
           if (signal.aborted) return cancelledUtilityTextResult(profile);
+          if (input.evaluation && (!lease || lease.accountId !== input.evaluation.accountId)) {
+            input.onEvaluationFailure?.(lease ? 'ACCOUNT_CHANGED' : 'ACCOUNT_UNAVAILABLE');
+            return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'not_authenticated')] };
+          }
           if (!lease && input.reservePercent) {
             const belowReserve = await ports.readLegacySubscriptionBelowReserve('openai', normalizedModel, input.reservePercent);
             if (signal.aborted) return cancelledUtilityTextResult(profile);
@@ -1462,24 +1524,40 @@ async function requestBuiltinProviderText(
             lease.running(true);
           }
           if (input.beforeDispatch || lease) {
-            const auth = await getChatgptBridgeAuthForDispatch(
+            auth = await getChatgptBridgeAuthForDispatch(
               lease && input.provider.subscriptionPool === 'openai' ? 'openai' : input.provider.id,
               lease?.account,
             );
             creds = auth;
             credentialStillCurrent = () => {
-              try { lease?.assertDispatchable(); return auth.canDispatch(); }
+              try { lease?.assertDispatchable(); return auth!.canDispatch(); }
               catch { return false; }
             };
           } else {
             creds = await (input.provider.id === 'openai' ? getChatgptBridgeAuth() : getChatgptBridgeAuth(input.provider.id));
           }
-        } catch {
+        } catch (error) {
+          if (!signal.aborted && input.evaluation) {
+            try { input.onEvaluationFailure?.(classifyEvaluationAcquireError(error)); }
+            catch { log.warn('evaluation failure listener failed'); }
+          }
           return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'not_authenticated')] };
         }
         if (signal.aborted) return cancelledUtilityTextResult(profile);
         if (!creds.accountId) {
+          if (input.evaluation) {
+            try { input.onEvaluationFailure?.('LOGIN_REQUIRED'); }
+            catch { log.warn('evaluation failure listener failed'); }
+          }
           return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'not_authenticated')] };
+        }
+        if (input.evaluation) {
+          if (!lease || lease.accountId !== input.evaluation.accountId || (auth && !auth.canDispatch())) {
+            try { input.onEvaluationFailure?.('ACCOUNT_CHANGED'); }
+            catch { log.warn('evaluation failure listener failed'); }
+            return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'not_authenticated')] };
+          }
+          input.evaluation.selected(lease.accountId);
         }
         const accountId = creds.accountId;
         const result = await executeCandidates([{

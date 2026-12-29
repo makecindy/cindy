@@ -241,8 +241,18 @@ async function getChatgptBridgeAuth(providerId = 'openai', account?: NativeSubsc
       throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
     if (!(await account.readState()).authenticated)
       throw new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login');
+    account.assertCurrent();
+    throwIfOwnerBoundDispatchUnsafe(scopeAtStart);
     let tokens = await account.readCodexTokens();
-    if (isExpired(tokens.accessToken)) tokens = await account.readCodexTokens(true);
+    account.assertCurrent();
+    throwIfOwnerBoundDispatchUnsafe(scopeAtStart);
+    if (tokens.canDispatch && !tokens.canDispatch()) throw new Error('OpenAI authorization changed while preparing the request');
+    if (isExpired(tokens.accessToken)) {
+      const priorAccountId = tokens.chatgptAccountId;
+      tokens = await account.readCodexTokens(true);
+      if (tokens.chatgptAccountId !== priorAccountId)
+        throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account changed');
+    }
     account.assertCurrent();
     throwIfOwnerBoundDispatchUnsafe(scopeAtStart);
     if (tokens.canDispatch && !tokens.canDispatch()) throw new Error('OpenAI authorization changed while preparing the request');
@@ -292,6 +302,7 @@ async function getChatgptBridgeAuthForDispatch(providerId = 'openai', account?: 
   accessToken: string; accountId: string | null; canDispatch(): boolean;
 }> {
   const ownerScope = activeOwnerScopeKey();
+  throwIfOwnerBoundDispatchUnsafe(ownerScope);
   if (account) {
     const auth = await getChatgptBridgeAuth(providerId, account);
     return { ...auth, canDispatch: () => {
