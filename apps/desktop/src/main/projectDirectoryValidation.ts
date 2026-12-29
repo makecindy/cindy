@@ -46,6 +46,25 @@ function missingDirectoryErrorCode(error: unknown): string | null {
   return code === 'ENOENT' || code === 'ENOTDIR' ? code : null;
 }
 
+async function hasRedirectedPathComponent(directory: string): Promise<boolean> {
+  let current = path.resolve(directory);
+  for (;;) {
+    try {
+      const stat = await fs.lstat(current);
+      if (stat.isSymbolicLink()) return true;
+      if (stat.isDirectory()) {
+        const real = await fs.realpath(current);
+        return !sameProjectDirectory(current, real, false);
+      }
+    } catch (error) {
+      if (!missingDirectoryErrorCode(error)) throw error;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) return false;
+    current = parent;
+  }
+}
+
 async function resolveDirectory(
   host: string | null,
   directory: string,
@@ -70,8 +89,7 @@ async function resolveDirectory(
     } catch (error) {
       const code = allowMissing ? missingDirectoryErrorCode(error) : null;
       if (code) {
-        const link = await fs.lstat(directory).catch(() => null);
-        if (link?.isSymbolicLink())
+        if (await hasRedirectedPathComponent(directory))
           throwIpcError(
             'WRITABLE_DIRECTORY_TARGET_CHANGED',
             'Project directory target changed',

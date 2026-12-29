@@ -1,7 +1,7 @@
 import { isPassiveSharedUserDataInstance } from '../authManager.js';
 import { selectDesktopCodexAuth, sshCodexAuthActions, type SshCodexAuthExecutor } from './sshCodexAuthCore.js';
 import { createSshKeyOperations, captureSshAgentSession } from './sshKeyOperationsCore.js';
-import { captureLocalSshDocument, assertSshDocument, assertSshOwner, statRemotePath, listRemoteDir, withReadySshHost } from './sshConnectedPathCore.js';
+import { captureLocalSshDocument, assertSshDocument, assertSshOwner, probeRemoteDirectoryPath, statRemotePath, listRemoteDir, withReadySshHost } from './sshConnectedPathCore.js';
 import { cleanupPiDaemons } from './piCleanupCore.js';
 import { createSshUpgradeSessions } from './remoteSshUpgradeCore.js';
 import { isDeviceHost, projectSshHost, redactHostLocalPaths, type HostSnapshotWithPrefs } from './remoteSshSnapshotCore.js';
@@ -1779,7 +1779,7 @@ export function registerRemoteSshIpc(): void {
 
 export async function probeRemoteWorkingDirectory(hostId: string, inputPath: string): Promise<string> {
   await ensureRemoteHostReady(hostId);
-  const result = await statRemotePath(requireConnectedHost(hostId), inputPath);
+  const result = await probeRemoteDirectoryPath(requireConnectedHost(hostId), inputPath);
   if (result.kind === 'missing')
     throw Object.assign(new Error('Remote working directory is unavailable'), { code: 'ENOENT' });
   if (result.kind !== 'dir') throw new Error('Remote working directory is unavailable');

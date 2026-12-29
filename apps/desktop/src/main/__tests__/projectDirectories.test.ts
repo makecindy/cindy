@@ -886,6 +886,86 @@ it('rejects a saved directory replaced by a symlink pointing beneath a regular f
   }
 });
 
+it('drops dangling legacy writable aliases when a read-only project default is skipped', async () => {
+  const readonlyDir = await mkdtemp(path.join(h.root, 'readonly-target-'));
+  const unrelatedWritable = await mkdtemp(path.join(h.root, 'unrelated-writable-'));
+  const writableAlias = path.join(h.root, 'writable-alias');
+  await symlink(readonlyDir, writableAlias, process.platform === 'win32' ? 'junction' : 'dir');
+  h.row = {
+    ...h.row,
+    extraDirs: '[]',
+    writableDirs: JSON.stringify([writableAlias, unrelatedWritable]),
+  };
+  await setProjectDirectories(`local:${main}`, [{ path: readonlyDir, access: 'read' }], () => {});
+  await rm(readonlyDir, { recursive: true, force: true });
+
+  const observed = { read: [] as string[], write: [] as string[] };
+  const session = {
+    id: 'dangling-writable-alias',
+    capabilities,
+    setExtraDirs: async (dirs: string[]) => {
+      observed.read = dirs;
+    },
+    setWritableDirs: async (dirs: string[]) => {
+      observed.write = dirs;
+    },
+  } as unknown as Session;
+
+  try {
+    await expect(applyProjectDirectoriesForTurn(session)).resolves.toBeUndefined();
+    expect(observed).toEqual({ read: [], write: [unrelatedWritable] });
+
+    const start: CreateSessionOptions = {
+      ...workerStart(),
+      extraDirs: [],
+      writableDirs: [writableAlias, unrelatedWritable],
+    };
+    await expect(prepareClaudeWorkerProjectDirectories('worker', start)).resolves.toBeUndefined();
+    expect(start.writableDirs).toEqual([unrelatedWritable]);
+  } finally {
+    await rm(writableAlias, { recursive: true, force: true });
+    await rm(readonlyDir, { recursive: true, force: true });
+    await rm(unrelatedWritable, { recursive: true, force: true });
+  }
+});
+
+it('rejects a missing saved directory when an ancestor was replaced by a symlink', async () => {
+  const ancestorDir = await mkdtemp(path.join(h.root, 'redirected-ancestor-'));
+  const childDir = path.join(ancestorDir, 'child');
+  const otherDir = await mkdtemp(path.join(h.root, 'redirected-other-'));
+  const nonexistentTarget = path.join(h.root, 'redirected-nonexistent-target');
+  await mkdir(childDir);
+  await setProjectDirectories(`local:${main}`, [{ path: childDir, access: 'read' }], () => {});
+  await rm(ancestorDir, { recursive: true, force: true });
+  await symlink(
+    nonexistentTarget,
+    ancestorDir,
+    process.platform === 'win32' ? 'junction' : 'dir',
+  );
+  h.row = { ...h.row, projectDir: main, workingDir: main, extraDirs: '[]', writableDirs: '[]' };
+  const session = {
+    id: 'redirected-ancestor-session',
+    capabilities,
+    setExtraDirs: vi.fn(),
+    setWritableDirs: vi.fn(),
+  } as unknown as Session;
+
+  try {
+    await expect(applyProjectDirectoriesForTurn(session)).rejects.toThrow('TARGET_CHANGED');
+    expect(session.setExtraDirs).not.toHaveBeenCalled();
+    expect(session.setWritableDirs).not.toHaveBeenCalled();
+
+    await rm(ancestorDir, { recursive: true, force: true });
+    await symlink(otherDir, ancestorDir, process.platform === 'win32' ? 'junction' : 'dir');
+    await expect(applyProjectDirectoriesForTurn(session)).rejects.toThrow('TARGET_CHANGED');
+    expect(session.setExtraDirs).not.toHaveBeenCalled();
+    expect(session.setWritableDirs).not.toHaveBeenCalled();
+  } finally {
+    await rm(ancestorDir, { recursive: true, force: true });
+    await rm(otherDir, { recursive: true, force: true });
+  }
+});
+
 it('still rejects missing project root, symlink redirection, dangling symlinks, non-directory files, overlapping paths, and strict save validation', async () => {
   const savedMissing = await mkdtemp(path.join(h.root, 'strict-missing-'));
   await rm(savedMissing, { recursive: true, force: true });

@@ -1,3 +1,4 @@
+import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
@@ -13,6 +14,7 @@ import { sessions } from './localDb/schema.js';
 import { readProjectDirectories } from './projectDirectoryStore.js';
 import { getActiveDataOwnerPushStamp, getDataOwnerLifetime, isAppSessionBoundaryPending } from './appSessionState.js';
 import {
+  libraryRootFromSlot,
   libraryRootForRuntime,
   directoryGrantsForRuntime,
   excludeDirectoryGrantConflictsWithSlots,
@@ -135,6 +137,20 @@ async function resolveSessionDirectories(sessionId: string, inherited: boolean, 
     ? [...new Set([...read, ...skippedReadPaths])]
     : read;
   const projectWrites = new Set(projectDefaults.filter(item => item.access === 'write').map(item => item.path));
+  const localLegacyWrite = !row.remoteHostId && skippedReadPaths.length
+    ? (
+        await Promise.all(
+          [...new Set(legacyWrite)].map(async (dir) => {
+            try {
+              await fs.realpath(libraryRootFromSlot(dir));
+              return dir;
+            } catch {
+              return null;
+            }
+          }),
+        )
+      ).filter((dir): dir is string => dir !== null)
+    : [...new Set(legacyWrite)];
   const write = row.remoteHostId
     ? [...new Set([...legacyWrite, ...projectWrites])].filter(
         (item) =>
@@ -151,7 +167,7 @@ async function resolveSessionDirectories(sessionId: string, inherited: boolean, 
             return within(item, blocked) || within(blocked, item);
           }),
       )
-    : await excludeDirectoryGrantConflictsWithSlots([...new Set(legacyWrite)], blockedForWrite, [...projectWrites]);
+    : await excludeDirectoryGrantConflictsWithSlots(localLegacyWrite, blockedForWrite, [...projectWrites]);
   const assertCurrent = () => {
     const current = getActiveDataOwnerPushStamp();
     if (

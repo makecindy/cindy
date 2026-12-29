@@ -129,11 +129,11 @@ export async function withReadySshHost<T>(id: string, current: () => void,
   return result;
 }
 
-export async function statRemotePath(
+export async function probeRemoteDirectoryPath(
   host: RemoteHost,
   inputPath: string,
   beforeDispatch?: () => void,
-): Promise<{ kind: 'dir' | 'file' | 'missing'; resolvedPath: string }> {
+): Promise<{ kind: 'dir' | 'file' | 'missing' | 'symlink-missing'; resolvedPath: string }> {
   if (/[\r\n\0]/.test(inputPath)) throw new Error('Remote path contains unsupported control characters');
   const script = `
 case "$1" in
@@ -164,6 +164,19 @@ elif [ -e "$p" ]; then
   kind=file
 else
   kind=missing
+  cur="$p"
+  while [ "${'$'}{cur%/}" != "$cur" ] && [ "$cur" != "/" ]; do
+    cur="${'$'}{cur%/}"
+  done
+  while [ -n "$cur" ] && [ "$cur" != "/" ] && [ "$cur" != "." ]; do
+    if [ -L "$cur" ]; then
+      kind=symlink-missing
+      break
+    fi
+    next="$(dirname -- "$cur")"
+    [ "$next" = "$cur" ] && break
+    cur="$next"
+  done
 fi
 resolved="$(abs_for "$p" && printf '.')" || exit 64
 resolved="${'$'}{resolved%.}"
@@ -186,10 +199,22 @@ printf '%s %s\\n' "$kind" "$resolved"
   }
   const kindRaw = line.slice(0, spaceIdx);
   const resolvedPath = line.slice(spaceIdx + 1);
-  if (kindRaw !== 'dir' && kindRaw !== 'file' && kindRaw !== 'missing') {
+  if (kindRaw !== 'dir' && kindRaw !== 'file' && kindRaw !== 'missing' && kindRaw !== 'symlink-missing') {
     throw new Error(`unexpected stat kind: "${kindRaw}"`);
   }
   return { kind: kindRaw, resolvedPath };
+}
+
+export async function statRemotePath(
+  host: RemoteHost,
+  inputPath: string,
+  beforeDispatch?: () => void,
+): Promise<{ kind: 'dir' | 'file' | 'missing'; resolvedPath: string }> {
+  const result = await probeRemoteDirectoryPath(host, inputPath, beforeDispatch);
+  return {
+    kind: result.kind === 'symlink-missing' ? 'missing' : result.kind,
+    resolvedPath: result.resolvedPath,
+  };
 }
 
 export interface SshPhysicalDirectory {
