@@ -7156,4 +7156,82 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
       await h.dispose();
     }
   });
+
+  it('reserves assignments under worker transition before releasing automatic report delivery so overlapping terminals never duplicate', async () => {
+    const scenarios: Array<{ mode: 'accepted' | 'unknown' | 'rejected'; expectedCalls: number; expectedStatus: string }> = [
+      { mode: 'accepted', expectedCalls: 1, expectedStatus: 'settled' },
+      { mode: 'unknown', expectedCalls: 1, expectedStatus: 'delivery_unknown' },
+      { mode: 'rejected', expectedCalls: 2, expectedStatus: 'settled' },
+    ];
+    for (const scenario of scenarios) {
+      let releaseFirstDelivery: (() => void) | null = null;
+      let firstBlocked = false;
+      const h = createDesktopPr4Harness({
+        sendAutoBridgeOverride: async () => {
+          if (!firstBlocked) {
+            firstBlocked = true;
+            await new Promise<void>((resolve) => {
+              releaseFirstDelivery = resolve;
+            });
+            if (scenario.mode === 'accepted') return { accepted: true };
+            if (scenario.mode === 'unknown') return { accepted: false, deliveryUnknown: true };
+            return { accepted: false };
+          }
+          return { accepted: true };
+        },
+      });
+      try {
+        seedTeam(h.rawDb, `team-res-${scenario.mode}`, `lead-res-${scenario.mode}`, [
+          { workerId: `w-res-${scenario.mode}`, sessionId: `s-res-${scenario.mode}`, label: 'Alpha' },
+        ]);
+        const d1 = await h.team.sendToWorker({
+          callerLeadSessionId: `lead-res-${scenario.mode}`,
+          targetSessionId: `s-res-${scenario.mode}`,
+          message: `Task for ${scenario.mode}`,
+        });
+        expect(d1.ok).toBe(true);
+        const sid = `s-res-${scenario.mode}`;
+        const idA = h.deliveredTurns.get(sid)!.at(-1)!.clientId;
+        const baseSnap = h.coordinator.getActiveTurnDeliveredInputs(sid)!;
+
+        const cap1 = h.team.captureWorkerTerminalTurn(sid, {
+          deliveredTurn: { ...baseSnap, vendorTurnGeneration: 10 },
+          vendorTurnGeneration: 10,
+          sessionInstanceId: h.instanceIdOf(sid),
+        });
+        const cap2 = h.team.captureWorkerTerminalTurn(sid, {
+          deliveredTurn: { ...baseSnap, vendorTurnGeneration: 11 },
+          vendorTurnGeneration: 11,
+          sessionInstanceId: h.instanceIdOf(sid),
+        });
+
+        const p1 = h.team.handleWorkerTerminalTurn({
+          sessionId: sid,
+          status: 'done',
+          finalText: `RESULT_TURN_1_${scenario.mode}`,
+          capture: cap1,
+        });
+        while (!releaseFirstDelivery) {
+          await Promise.resolve();
+        }
+        const p2 = h.team.handleWorkerTerminalTurn({
+          sessionId: sid,
+          status: 'done',
+          finalText: `RESULT_TURN_2_${scenario.mode}`,
+          capture: cap2,
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(h.autoBridgeCalls).toHaveLength(1);
+
+        releaseFirstDelivery();
+        await Promise.all([p1, p2]);
+
+        expect(h.autoBridgeCalls).toHaveLength(scenario.expectedCalls);
+        expect(h.team.getWorkerPendingLeadAssignments(sid).find((a) => a.assignmentId === idA)?.status).toBe(scenario.expectedStatus);
+      } finally {
+        await h.dispose();
+      }
+    }
+  });
 });
