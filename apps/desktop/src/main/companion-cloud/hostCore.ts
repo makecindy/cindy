@@ -188,7 +188,7 @@ async function readMemoriesAndSkills(values: CompanionPreferenceValue[], userDat
   for (const { filename, content } of await readTeammateMemories(await teammateMemoryDirs(userDataDir, botId, projectMode))) {
     values.push({ key: `${COMPANION_MEMORY_PREFIX}${filename}`, value: { filename, content } });
   }
-  for (const skill of await listBotSkillSourcesForBot(botId)) {
+  for (const skill of await listBotSkillSourcesForBot(botId, { readOnly: true })) {
     values.push(skillSourceValue(skill));
     const files = await listBotSkillFilesForBot(botId, skill.slug, skill.enabled);
     if (files.length) values.push({ key: `${COMPANION_SKILL_FILES_PREFIX}${skill.slug}`, value: null, localFiles: files });
@@ -196,7 +196,7 @@ async function readMemoriesAndSkills(values: CompanionPreferenceValue[], userDat
 }
 
 async function readSkillContent(botId: string, slug: string): Promise<string | null> {
-  return readBotSkillSourceForBot(botId, slug);
+  return readBotSkillSourceForBot(botId, slug, { cloudRestore: true });
 }
 
 type MaterializeLocal = Omit<CompanionMaterializeHost, 'latestRows'>;
@@ -328,10 +328,12 @@ function createMaterializer(input: CompanionCloudHostPorts): MaterializeLocal {
     restoreMemory: input.restoreMemory,
     removeMemory: input.removeMemory,
     readSkill: readSkillContent,
-    saveSkill: async (botId, slug, content, enabled) => { await saveBotSkillSourceForBot(botId, slug, content, { enabled }); },
-    removeSkill: async (botId, slug) => { await deleteBotSkillForBot(botId, slug); },
-    readSkillFiles: (botId, slug) => readBotSkillFilesForBot(botId, slug),
-    applySkillFiles: (botId, slug, files, fetch, options) => applyBotSkillFilesForBot(botId, slug, files, fetch, options),
+    saveSkill: async (botId, slug, content, enabled) => { await saveBotSkillSourceForBot(botId, slug, content, { enabled, cloudRestore: true }); },
+    removeSkill: async (botId, slug) => {
+      if (!await deleteBotSkillForBot(botId, slug, { cloudRestore: true })) throw new Error('Skill was not removed');
+    },
+    readSkillFiles: (botId, slug) => readBotSkillFilesForBot(botId, slug, { cloudRestore: true }),
+    applySkillFiles: (botId, slug, files, fetch, options) => applyBotSkillFilesForBot(botId, slug, files, fetch, { ...options, cloudRestore: true }),
     ensureCanonicalSession: input.ensureCanonicalSession,
     localMessageTimes: async (sessionId, fromMs) => (await getDbClient().drizzle
       .select({ role: messages.role, createdAt: messages.createdAt, clientId: messages.clientId, rewindAt: messages.rewindAt }).from(messages)
@@ -477,7 +479,7 @@ export function createCompanionCloudHostCore(input: CompanionCloudHostPorts): Co
       if (scope !== 'skills') return readCompanionValues(botId, input.selfDeviceId?.() ?? null);
       const userDataDir = ownerScopedUserDataPath();
       await assertWorkspaceMoveReady(userDataDir, botId);
-      const skills = await listBotSkillSourcesForBot(botId);
+      const skills = await listBotSkillSourcesForBot(botId, { readOnly: true });
       await assertWorkspaceMoveReady(userDataDir, botId);
       return skills.map(skillSourceValue);
     },

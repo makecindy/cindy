@@ -81,7 +81,7 @@ export async function listSkillFolderFiles(skillDir: string): Promise<LocalBotSk
 async function hasRealParents(skillDir: string, target: string): Promise<boolean> {
   const parts = path.relative(skillDir, path.dirname(target)).split(path.sep).filter(Boolean);
   let current = skillDir;
-  for (const part of parts) {
+  for (const part of ['.', ...parts]) {
     current = path.join(current, part);
     const stat = await fs.lstat(current).catch((error: NodeJS.ErrnoException) => {
       if (error?.code === 'ENOENT') return null;
@@ -102,6 +102,7 @@ async function removeEmptyFolders(dir: string, root: string): Promise<void> {
 
 export async function applySkillFolderFiles(skillDir: string, files: BotSkillFile[],
   fetch: (file: BotSkillFile) => Promise<string | null>, options: { removeOthers: boolean; keep?: string[] }): Promise<string[]> {
+  if (!(await fs.lstat(skillDir)).isDirectory()) throw new Error('Invalid skill folder');
   const missing: string[] = [];
   const wanted = files.filter(file => isSkillFilePath(file.path));
   const current = new Map((await listSkillFolderFiles(skillDir)).map(file => [file.path, file]));
@@ -109,6 +110,7 @@ export async function applySkillFolderFiles(skillDir: string, files: BotSkillFil
     const keep = new Set([...wanted.map(file => file.path), ...(options.keep ?? [])]);
     for (const [relative, file] of current) {
       if (keep.has(relative)) continue;
+      if (!await hasRealParents(skillDir, file.absolutePath)) throw new Error('Skill folder changed during restore');
       await fs.rm(file.absolutePath, { force: true });
       await removeEmptyFolders(path.dirname(file.absolutePath), skillDir);
     }

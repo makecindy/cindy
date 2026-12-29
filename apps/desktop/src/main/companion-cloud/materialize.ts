@@ -214,6 +214,8 @@ export async function materializeCompanion(input: {
   const applied = new Map<string, { hash: string; revision: number; clearedAtMs?: number }>();
   const profileRow = prefs.get(COMPANION_PROFILE_KEY);
   if (profileRow && profile) applied.set(COMPANION_PROFILE_KEY, { hash: valueHash(profileRow.value), revision: profileRow.revision });
+  const previouslyBlocked = new Set(known?.actorId === actor.id ? known.restoreBlockedKeys : undefined);
+  const hasSkillKey = (key: string) => prefs.has(key) || knownPrefs[key]?.local || (known?.actorId === actor.id && known.stored?.[key]?.local);
   const failedKeys = new Set<string>();
   const permanentBlockedKeys = new Set<string>();
   const skippedAutomationKeys = new Map<string, CompanionAutomationRestoreResult>();
@@ -248,7 +250,8 @@ export async function materializeCompanion(input: {
     } else if (key.startsWith(COMPANION_SKILL_PREFIX)) {
       const slug = key.slice(COMPANION_SKILL_PREFIX.length);
       const content = text(record(value)?.content);
-      await apply('skill', [key], async () => {
+      const filesKey = COMPANION_SKILL_FILES_PREFIX + slug;
+      await apply('skill', hasSkillKey(filesKey) ? [key, filesKey] : [key], async () => {
         const current = await host.readSkill(botId, slug);
         if (value === null) {
           if (current !== null) await step(() => host.removeSkill(botId, slug, fence));
@@ -266,9 +269,11 @@ export async function materializeCompanion(input: {
     for (const [key, row] of prefs) {
       if (!key.startsWith(COMPANION_SKILL_FILES_PREFIX)) continue;
       const slug = key.slice(COMPANION_SKILL_FILES_PREFIX.length);
+      const sourceKey = COMPANION_SKILL_PREFIX + slug;
+      if (failedKeys.has(sourceKey)) continue;
       const list = row.value === null ? { files: [], omitted: [], truncated: false } : parseCompanionSkillFiles(row.value);
       if (!list) continue;
-      await apply('skill-files', [key], async () => {
+      await apply('skill-files', hasSkillKey(sourceKey) ? [key, sourceKey] : [key], async () => {
         const fetch = companionSkillFileFetch(await step(() => input.roomId()), list.files, input.download!, log);
         const missing = await step(() => host.applySkillFiles!(botId, slug, list.files, fetch, { removeOthers: !list.truncated, keep: list.omitted }, fence));
         const held = missing.length && host.readSkillFiles ? await step(() => host.readSkillFiles!(botId, slug)) : [];
@@ -283,7 +288,13 @@ export async function materializeCompanion(input: {
       });
     }
   }
-
+  for (const key of previouslyBlocked) {
+    if (!key.startsWith(COMPANION_SKILL_FILES_PREFIX)) continue;
+    const sourceKey = COMPANION_SKILL_PREFIX + key.slice(COMPANION_SKILL_FILES_PREFIX.length);
+    if (!previouslyBlocked.has(sourceKey)) continue;
+    if (!applied.has(key)) applied.delete(sourceKey);
+    if (!applied.has(sourceKey)) applied.delete(key);
+  }
   const notices: CompanionArrivalNotice[] = known?.actorId === actor.id ? [...(known.arrivalNotices ?? [])] : [];
   if (!local && !notices.includes('permissions')) notices.push('permissions');
   const capabilitiesRow = prefs.get(COMPANION_CAPABILITIES_KEY);

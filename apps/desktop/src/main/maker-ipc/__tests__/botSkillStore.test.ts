@@ -37,6 +37,34 @@ afterEach(async () => {
   await fs.rm(userDataDir, { recursive: true, force: true });
 });
 
+it.each(['directory', 'file', 'legacy read', 'toggle'])('preserves ordinary linked skill behavior (%s)', async mode => {
+  const slot = path.join(botSkillsDir(userDataDir, 'bot-1'), 'brew');
+  const target = path.join(userDataDir, 'original');
+  const file = path.join(target, 'SKILL.md');
+  await fs.mkdir(target);
+  await fs.mkdir(path.dirname(slot), { recursive: true });
+  if (mode === 'file') {
+    await fs.mkdir(slot);
+    await fs.symlink(file, path.join(slot, 'SKILL.md'), 'file');
+  } else await fs.symlink(target, slot, process.platform === 'win32' ? 'junction' : 'dir');
+  if (mode === 'toggle') {
+    await fs.writeFile(file, 'recipe');
+    await setBotSkillEnabled(userDataDir, 'bot-1', 'brew', false);
+    await setBotSkillEnabled(userDataDir, 'bot-1', 'brew', true);
+    expect((await fs.lstat(slot)).isSymbolicLink()).toBe(true);
+    expect(await fs.readFile(file, 'utf8')).toBe('recipe');
+  } else if (mode === 'legacy read') {
+    await fs.writeFile(file, '---\nname: Brew\ndescription: Coffee\nupdatedAt: now\n---\nrecipe');
+    await readBotSkill(userDataDir, 'bot-1', 'brew');
+    expect(await fs.readFile(file, 'utf8')).toContain('displayName: "Brew"');
+  } else {
+    await fs.writeFile(file, 'recipe');
+    await saveBotSkillSource(userDataDir, 'bot-1', 'brew', 'edited', { expectedUpdatedAt: '' });
+    expect(await fs.readFile(file, 'utf8')).toBe('edited');
+    expect((await fs.lstat(mode === 'file' ? path.join(slot, 'SKILL.md') : slot)).isSymbolicLink()).toBe(true);
+  }
+});
+
 const SAMPLE = {
   name: 'weekly-report',
   description: 'How I put together the weekly report',
