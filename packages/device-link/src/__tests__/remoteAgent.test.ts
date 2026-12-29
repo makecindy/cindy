@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  bypassInvokeScheduling,
   PROVIDER_GROUP_REMOTE_CHANNEL,
   REMOTE_AGENT_CHANNEL,
   REMOTE_AGENT_MAX_INLINE_PAYLOAD_CHARS,
@@ -630,6 +631,18 @@ describe('single-turn remote text', () => {
     op: 'text', action: 'start', requestId: runId, providerId: 'local-model', model: 'sample',
     agentKind: 'pi', prompt: '你好', systemPrompt: '简短回答', maxTokens: 4096, disableReasoning: true,
   };
+
+  it('allows only text release to bypass a saturated foreground queue', () => {
+    const release = { op: 'text', action: 'release', requestId: runId };
+    for (const request of [
+      { op: 'text' }, start, { op: 'text', action: 'read', requestId: runId, offset: 0 },
+      { op: 'decisions', action: 'release', requestId: runId }, { op: 'release', requestId: runId },
+    ]) {
+      expect(bypassInvokeScheduling({ channel: REMOTE_AGENT_CHANNEL, args: [request] })).toBe(false);
+    }
+    expect(bypassInvokeScheduling({ channel: PROVIDER_GROUP_REMOTE_CHANNEL, args: [release] })).toBe(false);
+    expect(bypassInvokeScheduling({ channel: REMOTE_AGENT_CHANNEL, args: [release] })).toBe(true);
+  });
 
   it('negotiates explicit support and keeps only generation fields', () => {
     const caps = { version: 1, maxRuns: 16, uploadChunkBytes: 1024, maxPayloadBytes: 8192 };
